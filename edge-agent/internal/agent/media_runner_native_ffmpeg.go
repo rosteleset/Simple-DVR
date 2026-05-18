@@ -2,9 +2,316 @@
 
 package agent
 
+/*
+#cgo pkg-config: libavformat libavcodec libavutil
+
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <libavcodec/codec_par.h>
+#include <libavformat/avformat.h>
+#include <libavutil/avutil.h>
+#include <libavutil/dict.h>
+#include <libavutil/error.h>
+#include <libavutil/mem.h>
+#include <libavutil/rational.h>
+#include <libavutil/time.h>
+
+typedef struct SesameNativeStats {
+	int64_t packets_total;
+	int64_t video_packets;
+	int64_t audio_packets;
+	int64_t bytes;
+	int64_t out_time_ms;
+	int64_t last_packet_unix_ms;
+} SesameNativeStats;
+
+typedef struct SesameNativeContext {
+	AVFormatContext *input;
+	AVFormatContext *output;
+	int *stream_mapping;
+	int stream_mapping_size;
+	int video_input_index;
+	int64_t video_packet_index;
+	double rewrite_fps;
+	volatile int abort_requested;
+	SesameNativeStats stats;
+} SesameNativeContext;
+
+static int sesame_native_interrupt(void *opaque) {
+	SesameNativeContext *ctx = (SesameNativeContext *)opaque;
+	if (ctx == NULL) {
+		return 0;
+	}
+	return ctx->abort_requested ? 1 : 0;
+}
+
+static SesameNativeContext *sesame_native_alloc(void) {
+	avformat_network_init();
+	SesameNativeContext *ctx = (SesameNativeContext *)av_mallocz(sizeof(SesameNativeContext));
+	if (ctx != NULL) {
+		ctx->video_input_index = -1;
+	}
+	return ctx;
+}
+
+static void sesame_native_abort(SesameNativeContext *ctx) {
+	if (ctx != NULL) {
+		ctx->abort_requested = 1;
+	}
+}
+
+static void sesame_native_free(SesameNativeContext *ctx) {
+	if (ctx == NULL) {
+		return;
+	}
+	if (ctx->output != NULL) {
+		if (!(ctx->output->oformat->flags & AVFMT_NOFILE) && ctx->output->pb != NULL) {
+			avio_closep(&ctx->output->pb);
+		}
+		avformat_free_context(ctx->output);
+		ctx->output = NULL;
+	}
+	if (ctx->input != NULL) {
+		avformat_close_input(&ctx->input);
+	}
+	if (ctx->stream_mapping != NULL) {
+		av_free(ctx->stream_mapping);
+		ctx->stream_mapping = NULL;
+	}
+	av_free(ctx);
+}
+
+static int sesame_native_write_trailer(SesameNativeContext *ctx) {
+	if (ctx == NULL || ctx->output == NULL) {
+		return 0;
+	}
+	return av_write_trailer(ctx->output);
+}
+
+static int sesame_native_open_input(SesameNativeContext *ctx, const char *input_url, const char *rtsp_transport) {
+	if (ctx == NULL || input_url == NULL) {
+		return AVERROR(EINVAL);
+	}
+	AVDictionary *opts = NULL;
+	av_dict_set(&opts, "rtsp_transport", rtsp_transport != NULL && rtsp_transport[0] != '\0' ? rtsp_transport : "tcp", 0);
+	av_dict_set(&opts, "timeout", "5000000", 0);
+	av_dict_set(&opts, "stimeout", "5000000", 0);
+	av_dict_set(&opts, "fflags", "+genpts+igndts+discardcorrupt", 0);
+	av_dict_set(&opts, "analyzeduration", "5000000", 0);
+	av_dict_set(&opts, "probesize", "5000000", 0);
+	if (rtsp_transport != NULL && strcmp(rtsp_transport, "udp") == 0) {
+		av_dict_set(&opts, "buffer_size", "2097152", 0);
+		av_dict_set(&opts, "reorder_queue_size", "1024", 0);
+	}
+
+	ctx->input = avformat_alloc_context();
+	if (ctx->input == NULL) {
+		av_dict_free(&opts);
+		return AVERROR(ENOMEM);
+	}
+	ctx->input->interrupt_callback.callback = sesame_native_interrupt;
+	ctx->input->interrupt_callback.opaque = ctx;
+	ctx->input->flags |= AVFMT_FLAG_GENPTS | AVFMT_FLAG_IGNDTS | AVFMT_FLAG_DISCARD_CORRUPT;
+
+	int ret = avformat_open_input(&ctx->input, input_url, NULL, &opts);
+	av_dict_free(&opts);
+	if (ret < 0) {
+		return ret;
+	}
+	ctx->input->interrupt_callback.callback = sesame_native_interrupt;
+	ctx->input->interrupt_callback.opaque = ctx;
+	ctx->input->flags |= AVFMT_FLAG_GENPTS | AVFMT_FLAG_IGNDTS | AVFMT_FLAG_DISCARD_CORRUPT;
+
+	ret = avformat_find_stream_info(ctx->input, NULL);
+	if (ret < 0) {
+		return ret;
+	}
+	return 0;
+}
+
+static int sesame_native_open_output(SesameNativeContext *ctx, const char *output_url, double rewrite_fps) {
+	if (ctx == NULL || ctx->input == NULL || output_url == NULL) {
+		return AVERROR(EINVAL);
+	}
+	ctx->rewrite_fps = rewrite_fps;
+	ctx->stream_mapping_size = (int)ctx->input->nb_streams;
+	ctx->stream_mapping = (int *)av_malloc_array(ctx->stream_mapping_size, sizeof(int));
+	if (ctx->stream_mapping == NULL) {
+		return AVERROR(ENOMEM);
+	}
+	for (int i = 0; i < ctx->stream_mapping_size; i++) {
+		ctx->stream_mapping[i] = -1;
+	}
+
+	int ret = avformat_alloc_output_context2(&ctx->output, NULL, "flv", output_url);
+	if (ret < 0 || ctx->output == NULL) {
+		return ret < 0 ? ret : AVERROR_UNKNOWN;
+	}
+	ctx->output->interrupt_callback.callback = sesame_native_interrupt;
+	ctx->output->interrupt_callback.opaque = ctx;
+	ctx->output->avoid_negative_ts = AVFMT_AVOID_NEG_TS_MAKE_ZERO;
+	ctx->output->max_interleave_delta = 0;
+
+	int output_index = 0;
+	int video_seen = 0;
+	int audio_seen = 0;
+	for (unsigned int i = 0; i < ctx->input->nb_streams; i++) {
+		AVStream *in_stream = ctx->input->streams[i];
+		enum AVMediaType codec_type = in_stream->codecpar->codec_type;
+		int include = 0;
+		if (codec_type == AVMEDIA_TYPE_VIDEO && !video_seen) {
+			include = 1;
+			video_seen = 1;
+			ctx->video_input_index = (int)i;
+		} else if (rewrite_fps <= 0 && codec_type == AVMEDIA_TYPE_AUDIO && !audio_seen) {
+			include = 1;
+			audio_seen = 1;
+		}
+		if (!include) {
+			continue;
+		}
+
+		AVStream *out_stream = avformat_new_stream(ctx->output, NULL);
+		if (out_stream == NULL) {
+			return AVERROR(ENOMEM);
+		}
+		ret = avcodec_parameters_copy(out_stream->codecpar, in_stream->codecpar);
+		if (ret < 0) {
+			return ret;
+		}
+		out_stream->codecpar->codec_tag = 0;
+		out_stream->time_base = in_stream->time_base;
+		ctx->stream_mapping[i] = output_index++;
+	}
+	if (ctx->video_input_index < 0) {
+		return AVERROR_STREAM_NOT_FOUND;
+	}
+
+	if (!(ctx->output->oformat->flags & AVFMT_NOFILE)) {
+		ret = avio_open2(&ctx->output->pb, output_url, AVIO_FLAG_WRITE, &ctx->output->interrupt_callback, NULL);
+		if (ret < 0) {
+			return ret;
+		}
+	}
+
+	AVDictionary *mux_opts = NULL;
+	av_dict_set(&mux_opts, "flvflags", "no_duration_filesize", 0);
+	ret = avformat_write_header(ctx->output, &mux_opts);
+	av_dict_free(&mux_opts);
+	return ret;
+}
+
+static int sesame_native_open(SesameNativeContext *ctx, const char *input_url, const char *output_url, const char *rtsp_transport, double rewrite_fps) {
+	int ret = sesame_native_open_input(ctx, input_url, rtsp_transport);
+	if (ret < 0) {
+		return ret;
+	}
+	return sesame_native_open_output(ctx, output_url, rewrite_fps);
+}
+
+static int sesame_native_step(SesameNativeContext *ctx) {
+	if (ctx == NULL || ctx->input == NULL || ctx->output == NULL) {
+		return AVERROR(EINVAL);
+	}
+	AVPacket *pkt = av_packet_alloc();
+	if (pkt == NULL) {
+		return AVERROR(ENOMEM);
+	}
+
+	for (;;) {
+		int ret = av_read_frame(ctx->input, pkt);
+		if (ret < 0) {
+			av_packet_free(&pkt);
+			return ret;
+		}
+		int input_index = pkt->stream_index;
+		if (input_index < 0 || input_index >= ctx->stream_mapping_size || ctx->stream_mapping[input_index] < 0) {
+			av_packet_unref(pkt);
+			continue;
+		}
+
+		int output_index = ctx->stream_mapping[input_index];
+		AVStream *in_stream = ctx->input->streams[input_index];
+		AVStream *out_stream = ctx->output->streams[output_index];
+		int is_video = input_index == ctx->video_input_index;
+		int packet_size = pkt->size;
+		int64_t out_time_ms = ctx->stats.out_time_ms;
+
+		if (is_video && ctx->rewrite_fps > 0) {
+			AVRational fps = av_d2q(ctx->rewrite_fps, 1001000);
+			if (fps.num <= 0 || fps.den <= 0) {
+				fps.num = 15;
+				fps.den = 1;
+			}
+			AVRational frame_duration = (AVRational){fps.den, fps.num};
+			int64_t duration = av_rescale_q(1, frame_duration, out_stream->time_base);
+			if (duration <= 0) {
+				duration = 1;
+			}
+			int64_t ts = ctx->video_packet_index * duration;
+			pkt->pts = ts;
+			pkt->dts = ts;
+			pkt->duration = duration;
+			ctx->video_packet_index++;
+			out_time_ms = av_rescale_q(ts, out_stream->time_base, (AVRational){1, 1000});
+		} else {
+			av_packet_rescale_ts(pkt, in_stream->time_base, out_stream->time_base);
+			if (pkt->pts != AV_NOPTS_VALUE) {
+				out_time_ms = av_rescale_q(pkt->pts, out_stream->time_base, (AVRational){1, 1000});
+			} else if (pkt->dts != AV_NOPTS_VALUE) {
+				out_time_ms = av_rescale_q(pkt->dts, out_stream->time_base, (AVRational){1, 1000});
+			}
+		}
+
+		pkt->stream_index = output_index;
+		pkt->pos = -1;
+
+		ctx->stats.packets_total++;
+		if (is_video) {
+			ctx->stats.video_packets++;
+		} else {
+			ctx->stats.audio_packets++;
+		}
+		ctx->stats.bytes += packet_size;
+		ctx->stats.out_time_ms = out_time_ms;
+		ctx->stats.last_packet_unix_ms = av_gettime() / 1000;
+
+		ret = av_interleaved_write_frame(ctx->output, pkt);
+		av_packet_free(&pkt);
+		return ret;
+	}
+}
+
+static void sesame_native_get_stats(SesameNativeContext *ctx, SesameNativeStats *stats) {
+	if (stats == NULL) {
+		return;
+	}
+	memset(stats, 0, sizeof(*stats));
+	if (ctx != NULL) {
+		*stats = ctx->stats;
+	}
+}
+
+static void sesame_native_error_string(int err, char *buf, size_t buf_size) {
+	if (buf == NULL || buf_size == 0) {
+		return;
+	}
+	if (av_strerror(err, buf, buf_size) < 0) {
+		snprintf(buf, buf_size, "ffmpeg error %d", err);
+	}
+}
+*/
+import "C"
+
 import (
 	"context"
 	"fmt"
+	"strings"
+	"time"
+	"unsafe"
 )
 
 type NativeFFmpegRunner struct {
@@ -20,5 +327,114 @@ func (r *NativeFFmpegRunner) Name() string {
 }
 
 func (r *NativeFFmpegRunner) Run(ctx context.Context, req MediaRunRequest) error {
-	return fmt.Errorf("%s runner is compiled in but not implemented yet", r.Name())
+	camera := req.Camera
+	r.agent.logs.Printf(
+		"starting media runner=%s camera=%s publish=%s",
+		r.Name(),
+		camera.ID,
+		redactURL(req.PublishURL),
+	)
+
+	native := C.sesame_native_alloc()
+	if native == nil {
+		return fmt.Errorf("native_ffmpeg_alloc_failed")
+	}
+	defer C.sesame_native_free(native)
+
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			C.sesame_native_abort(native)
+		case <-done:
+		}
+	}()
+	defer close(done)
+
+	inputURL := C.CString(camera.RTSPURL)
+	outputURL := C.CString(req.PublishURL)
+	transport := C.CString(normalizeRTSPTransport(camera.RTSPTransport))
+	defer C.free(unsafe.Pointer(inputURL))
+	defer C.free(unsafe.Pointer(outputURL))
+	defer C.free(unsafe.Pointer(transport))
+
+	rewriteFPS := C.double(camera.RTMPTimestampRewriteFPS)
+	ret := C.sesame_native_open(native, inputURL, outputURL, transport, rewriteFPS)
+	if ret < 0 {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		err := nativeAVError("open", ret)
+		req.emitStats(MediaStats{
+			Connected:      false,
+			LastProgressAt: nowUTC(),
+			LastMessage:    "open_failed",
+			LastError:      err.Error(),
+			LastErrorClass: classifyMediaErrorText(err.Error()),
+		})
+		return err
+	}
+
+	req.emitStats(MediaStats{
+		Connected:      true,
+		LastProgressAt: nowUTC(),
+		LastMessage:    "native_started",
+	})
+
+	lastEmit := time.Now()
+	for {
+		ret = C.sesame_native_step(native)
+		stats := nativeStats(native)
+		if ret < 0 {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			err := nativeAVError("step", ret)
+			stats.Connected = false
+			stats.LastProgressAt = nowUTC()
+			stats.LastMessage = "native_exited"
+			stats.LastError = err.Error()
+			stats.LastErrorClass = classifyMediaErrorText(err.Error())
+			req.emitStats(stats)
+			return err
+		}
+		if time.Since(lastEmit) >= time.Second {
+			stats.Connected = true
+			stats.LastProgressAt = nowUTC()
+			stats.LastMessage = "native_progress"
+			req.emitStats(stats)
+			lastEmit = time.Now()
+		}
+	}
+}
+
+func nativeStats(native *C.SesameNativeContext) MediaStats {
+	var stats C.SesameNativeStats
+	C.sesame_native_get_stats(native, &stats)
+	outputTimeMs := int64(stats.out_time_ms)
+	outputBytes := int64(stats.bytes)
+	bitrate := 0.0
+	if outputTimeMs > 0 {
+		bitrate = float64(outputBytes*8) / float64(outputTimeMs)
+	}
+	return MediaStats{
+		Connected:         true,
+		LastProgressAt:    nowUTC(),
+		OutputBytes:       outputBytes,
+		OutputBitrateKbps: bitrate,
+		OutputTimeMs:      outputTimeMs,
+		VideoFrames:       int64(stats.video_packets),
+		Speed:             0,
+		LastMessage:       "native_progress",
+	}
+}
+
+func nativeAVError(operation string, ret C.int) error {
+	buf := make([]C.char, 256)
+	C.sesame_native_error_string(ret, &buf[0], C.size_t(len(buf)))
+	message := strings.TrimSpace(C.GoString(&buf[0]))
+	if message == "" {
+		message = fmt.Sprintf("ffmpeg error %d", int(ret))
+	}
+	return fmt.Errorf("native_ffmpeg_%s_failed: %s", operation, message)
 }

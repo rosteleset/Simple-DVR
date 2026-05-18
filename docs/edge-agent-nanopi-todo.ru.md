@@ -511,6 +511,10 @@ SesameDVR
   - не использовать decode/encode;
   - interrupt callback для корректного stop/reconnect/timeouts;
   - точные counters/metrics без парсинга stderr;
+  - first recovery target: Tapo/`uae-1`-style RTSP streams with `CSeq`
+    warnings, packet stalls and non-monotonic timestamps;
+  - restart/reopen RTSP session on packet-level no-progress or repeated
+    protocol errors, then resume publishing from a fresh timestamp anchor;
   - отдельный soak-test перед включением по умолчанию.
 - [x] Для NanoPi default backend на первом этапе:
   - [x] `ffmpeg_process`;
@@ -653,7 +657,16 @@ SesameDVR
 
 ## Compatibility and future transports
 
-- [ ] Future: SRT ingest for unstable networks.
+- [ ] Future: SRT agent media transport for unstable WAN links:
+  - agent -> SesameDVR media publish over SRT as an alternative to RTMP/FLV;
+  - keep RTSP camera pull local to the agent, so SRT only covers the
+    NanoPi -> SesameDVR leg;
+  - per-camera transport choice: `rtmp` by default, optional `srt`;
+  - token/session authorization should reuse the existing push ingest registry;
+  - expose transport, reconnects, packet loss and latency in agent/stream
+    diagnostics;
+  - SRT is not expected to fix RTSP camera-side `CSeq`/packet loss problems,
+    but should make the WAN leg more resilient.
 - [ ] Future: WHIP/WebRTC ingest for browser/mobile/app publishers.
 - [ ] Future: agent-to-SesameDVR encrypted media tunnel without RTMP if RTMP
   codec/container limitations become a blocker.
