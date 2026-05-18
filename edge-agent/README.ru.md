@@ -242,6 +242,26 @@ RTSP-over-TCP interleaved поток (`CSeq ... expected, ... received`), мож
 до 30 секунд. Прогресс берётся из `ffmpeg -progress pipe:1` и отображается в
 локальном `/api/status` и local UI.
 
-Будущий backend `native_ffmpeg` должен использовать libavformat/libavutil для
-RTSP demux и RTMP mux без decode/encode. В текущем коде он заведён как
-build-tag skeleton, но ещё не реализован.
+Опциональный backend `native_ffmpeg` использует libavformat/libavutil для RTSP
+demux и RTMP/FLV mux без decode/encode. Он собирается только с build tag
+`ffmpeg_native`; обычная сборка по умолчанию продолжает использовать
+`ffmpeg_process`.
+
+Для OpenWrt/FriendlyWrt можно сначала собрать минимальные shared FFmpeg
+headers/libs:
+
+```sh
+edge-agent/install/build-ffmpeg-native-openwrt.sh
+```
+
+После этого агент собирается так:
+
+```sh
+export CGO_ENABLED=1
+export CGO_CFLAGS="-I/opt/sesame-ffmpeg-native/include"
+export CGO_LDFLAGS="-L/opt/sesame-ffmpeg-native/lib -Wl,-rpath,/opt/sesame-ffmpeg-native/lib"
+go build -tags ffmpeg_native -o bin/sesame-dvr-edge-agent ./cmd/sesame-dvr-edge-agent
+```
+
+Перед включением `mediaRunner=native_ffmpeg` на камерах нужен отдельный
+soak-test. `ffmpeg_process` должен оставаться fallback.
