@@ -1335,12 +1335,17 @@ video {
 .agents-layout {
   display: grid;
   grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+  align-items: start;
   gap: 16px;
 }
 
 .agent-list-panel,
 .agent-detail-panel {
   min-width: 0;
+}
+
+.agent-list-panel {
+  overflow: hidden;
 }
 
 .agent-list {
@@ -1355,6 +1360,7 @@ video {
   width: 100%;
   min-height: 68px;
   gap: 12px;
+  overflow: hidden;
   padding: 12px;
   text-align: left;
 }
@@ -1365,7 +1371,17 @@ video {
 }
 
 .agent-list-item span:first-child {
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
+}
+
+.agent-list-item .pill {
+  flex: 0 0 auto;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agent-list-item strong,
@@ -1395,6 +1411,16 @@ video {
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface-2);
+}
+
+.agent-detail-head > div {
+  min-width: 0;
+}
+
+.agent-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agent-detail-head h4,
