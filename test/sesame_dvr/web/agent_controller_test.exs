@@ -472,6 +472,184 @@ defmodule SesameDvr.Web.AgentControllerTest do
     assert conn.resp_body == image
   end
 
+  test "agent remote camera config update requires reason and awaits command result" do
+    _secret = create_enrolled_agent!("agt-camera-config")
+    {:ok, agent} = Store.fetch_agent("agt-camera-config")
+
+    missing_reason_conn =
+      conn(
+        :put,
+        "/api/agents/agt-camera-config/cameras/cam-a/config",
+        Jason.encode!(%{"camera" => %{"name" => "Camera A"}})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert missing_reason_conn.status == 422
+
+    assert %{"error" => "agent_config_reason_required"} =
+             Jason.decode!(missing_reason_conn.resp_body)
+
+    assert {:push, {:text, _welcome_json}, state} = AgentSocket.init(%{agent: agent})
+
+    task =
+      Task.async(fn ->
+        conn(
+          :put,
+          "/api/agents/agt-camera-config/cameras/cam-a/config",
+          Jason.encode!(%{
+            "reason" => "operator edit",
+            "camera" => %{
+              "name" => "Camera A",
+              "rtspUrl" => "rtsp://user:secret@10.0.0.10/stream",
+              "enabled" => true
+            }
+          })
+        )
+        |> put_json_content_type()
+        |> Router.call([])
+      end)
+
+    assert_receive {:agent_command,
+                    %{
+                      commandId: command_id,
+                      command: "update_camera_config",
+                      payload: %{
+                        "reason" => "operator edit",
+                        "camera" => %{
+                          "id" => "cam-a",
+                          "agentCameraId" => "cam-a",
+                          "name" => "Camera A"
+                        }
+                      }
+                    }}
+
+    result =
+      Jason.encode!(%{
+        "type" => "command_result",
+        "commandId" => command_id,
+        "ok" => true,
+        "result" => %{
+          "camera" => %{
+            "agentCameraId" => "cam-a",
+            "name" => "Camera A",
+            "rtspUrlRedacted" => "rtsp://user:[redacted]@10.0.0.10/stream"
+          }
+        }
+      })
+
+    assert {:ok, ^state} = AgentSocket.handle_in({result, [opcode: :text]}, state)
+
+    conn = Task.await(task)
+    assert conn.status == 200
+
+    assert %{"agentCameraId" => "cam-a", "camera" => %{"agentCameraId" => "cam-a"}} =
+             Jason.decode!(conn.resp_body)
+  end
+
+  test "agent remote camera delete requires explicit confirmation" do
+    _secret = create_enrolled_agent!("agt-camera-delete")
+    {:ok, agent} = Store.fetch_agent("agt-camera-delete")
+
+    denied_conn =
+      conn(
+        :delete,
+        "/api/agents/agt-camera-delete/cameras/cam-a/config",
+        Jason.encode!(%{"reason" => "remove stale camera", "confirm" => "delete wrong"})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert denied_conn.status == 422
+
+    assert %{"error" => "agent_config_delete_confirmation_required"} =
+             Jason.decode!(denied_conn.resp_body)
+
+    assert {:push, {:text, _welcome_json}, state} = AgentSocket.init(%{agent: agent})
+
+    task =
+      Task.async(fn ->
+        conn(
+          :delete,
+          "/api/agents/agt-camera-delete/cameras/cam-a/config",
+          Jason.encode!(%{"reason" => "remove stale camera", "confirm" => "delete cam-a"})
+        )
+        |> put_json_content_type()
+        |> Router.call([])
+      end)
+
+    assert_receive {:agent_command,
+                    %{
+                      commandId: command_id,
+                      command: "delete_camera_config",
+                      payload: %{
+                        "cameraId" => "cam-a",
+                        "reason" => "remove stale camera"
+                      }
+                    }}
+
+    result =
+      Jason.encode!(%{
+        "type" => "command_result",
+        "commandId" => command_id,
+        "ok" => true,
+        "result" => %{"cameraId" => "cam-a"}
+      })
+
+    assert {:ok, ^state} = AgentSocket.handle_in({result, [opcode: :text]}, state)
+
+    conn = Task.await(task)
+    assert conn.status == 200
+    assert %{"agentCameraId" => "cam-a", "deleted" => true} = Jason.decode!(conn.resp_body)
+  end
+
+  test "agent remote settings update is sent through command API" do
+    _secret = create_enrolled_agent!("agt-remote-config")
+    {:ok, agent} = Store.fetch_agent("agt-remote-config")
+    assert {:push, {:text, _welcome_json}, state} = AgentSocket.init(%{agent: agent})
+
+    task =
+      Task.async(fn ->
+        conn(
+          :put,
+          "/api/agents/agt-remote-config/remote-config",
+          Jason.encode!(%{
+            "reason" => "change worker limit",
+            "config" => %{"maxConcurrentMedia" => 4}
+          })
+        )
+        |> put_json_content_type()
+        |> Router.call([])
+      end)
+
+    assert_receive {:agent_command,
+                    %{
+                      commandId: command_id,
+                      command: "update_agent_config",
+                      payload: %{
+                        "reason" => "change worker limit",
+                        "config" => %{"maxConcurrentMedia" => 4}
+                      }
+                    }}
+
+    result =
+      Jason.encode!(%{
+        "type" => "command_result",
+        "commandId" => command_id,
+        "ok" => true,
+        "result" => %{
+          "config" => %{"maxConcurrentMedia" => 4},
+          "restartRequired" => false
+        }
+      })
+
+    assert {:ok, ^state} = AgentSocket.handle_in({result, [opcode: :text]}, state)
+
+    conn = Task.await(task)
+    assert conn.status == 200
+    assert %{"config" => %{"maxConcurrentMedia" => 4}} = Jason.decode!(conn.resp_body)
+  end
+
   test "agent commands time out when no result arrives" do
     _secret = create_enrolled_agent!("agt-command-timeout")
     {:ok, agent} = Store.fetch_agent("agt-command-timeout")

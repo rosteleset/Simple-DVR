@@ -833,6 +833,22 @@ func (c *ControlClient) runCommand(ctx context.Context, msg ControlMessage) (any
 			return nil, err
 		}
 		return map[string]any{"cameraId": cameraID}, nil
+	case "update_agent_config":
+		patch, err := agentConfigPatchFromCommandPayload(msg.Payload)
+		if err != nil {
+			return nil, err
+		}
+		restartRequired := patch.Listen != nil
+		if err := c.agent.SaveConfig(func(cfg *Config) error {
+			applyAgentConfigPatch(cfg, patch)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"config":          c.agent.Config().Public(),
+			"restartRequired": restartRequired,
+		}, nil
 	case "start_media":
 		payload, err := mediaCommandPayloadFromJSON(msg.Payload)
 		if err != nil {
@@ -997,6 +1013,84 @@ func cameraConfigFromCommandPayload(payload json.RawMessage) (CameraConfig, erro
 		return CameraConfig{}, fmt.Errorf("camera config is required")
 	}
 	return camera, nil
+}
+
+type agentConfigPatch struct {
+	AgentName                 *string `json:"agentName"`
+	Listen                    *string `json:"listen"`
+	ServerURL                 *string `json:"serverUrl"`
+	ControlURL                *string `json:"controlUrl"`
+	MediaRunner               *string `json:"mediaRunner"`
+	FFmpegPath                *string `json:"ffmpegPath"`
+	SnapshotFFmpegPath        *string `json:"snapshotFfmpegPath"`
+	MaxConcurrentMedia        *int    `json:"maxConcurrentMedia"`
+	MediaNoProgressTimeoutSec *int    `json:"mediaNoProgressTimeoutSec"`
+}
+
+func agentConfigPatchFromCommandPayload(payload json.RawMessage) (agentConfigPatch, error) {
+	var envelope struct {
+		Config *agentConfigPatch `json:"config"`
+	}
+	if err := decodeCommandPayload(payload, &envelope); err != nil {
+		return agentConfigPatch{}, err
+	}
+	if envelope.Config != nil {
+		if !agentConfigPatchHasChanges(*envelope.Config) {
+			return agentConfigPatch{}, fmt.Errorf("agent config patch is required")
+		}
+		return *envelope.Config, nil
+	}
+
+	var patch agentConfigPatch
+	if err := decodeCommandPayload(payload, &patch); err != nil {
+		return agentConfigPatch{}, err
+	}
+	if !agentConfigPatchHasChanges(patch) {
+		return agentConfigPatch{}, fmt.Errorf("agent config patch is required")
+	}
+	return patch, nil
+}
+
+func agentConfigPatchHasChanges(patch agentConfigPatch) bool {
+	return patch.AgentName != nil ||
+		patch.Listen != nil ||
+		patch.ServerURL != nil ||
+		patch.ControlURL != nil ||
+		patch.MediaRunner != nil ||
+		patch.FFmpegPath != nil ||
+		patch.SnapshotFFmpegPath != nil ||
+		patch.MaxConcurrentMedia != nil ||
+		patch.MediaNoProgressTimeoutSec != nil
+}
+
+func applyAgentConfigPatch(cfg *Config, patch agentConfigPatch) {
+	if patch.AgentName != nil {
+		cfg.AgentName = *patch.AgentName
+	}
+	if patch.Listen != nil {
+		cfg.Listen = *patch.Listen
+	}
+	if patch.ServerURL != nil {
+		cfg.ServerURL = strings.TrimRight(*patch.ServerURL, "/")
+	}
+	if patch.ControlURL != nil {
+		cfg.ControlURL = *patch.ControlURL
+	}
+	if patch.MediaRunner != nil {
+		cfg.MediaRunner = *patch.MediaRunner
+	}
+	if patch.FFmpegPath != nil {
+		cfg.FFmpegPath = *patch.FFmpegPath
+	}
+	if patch.SnapshotFFmpegPath != nil {
+		cfg.SnapshotFFmpegPath = *patch.SnapshotFFmpegPath
+	}
+	if patch.MaxConcurrentMedia != nil {
+		cfg.MaxConcurrentMedia = *patch.MaxConcurrentMedia
+	}
+	if patch.MediaNoProgressTimeoutSec != nil {
+		cfg.MediaNoProgressTimeoutSec = *patch.MediaNoProgressTimeoutSec
+	}
 }
 
 func firstNonEmpty(values ...string) string {

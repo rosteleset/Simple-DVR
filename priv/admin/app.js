@@ -132,7 +132,10 @@
     selectedAgentId: null,
     agentCreatingNew: false,
     agentFormDirty: false,
+    agentSettingsFormDirty: false,
     agentCameras: [],
+    agentCameraConfigEditingId: null,
+    agentCameraConfigFormDirty: false,
     agentOnvifEventsByCamera: {},
     agentCommands: [],
     agentLogs: [],
@@ -384,6 +387,37 @@
     refreshAgentDetail: document.getElementById("refresh-agent-detail"),
     agentCameraActionButtons: document.querySelectorAll("[data-agent-camera-action]"),
     agentOperationResult: document.getElementById("agent-operation-result"),
+    agentRemoteAgentName: document.getElementById("agent-remote-agent-name"),
+    agentRemoteListen: document.getElementById("agent-remote-listen"),
+    agentRemoteServerUrl: document.getElementById("agent-remote-server-url"),
+    agentRemoteControlUrl: document.getElementById("agent-remote-control-url"),
+    agentRemoteMediaRunner: document.getElementById("agent-remote-media-runner"),
+    agentRemoteFfmpegPath: document.getElementById("agent-remote-ffmpeg-path"),
+    agentRemoteSnapshotFfmpegPath: document.getElementById("agent-remote-snapshot-ffmpeg-path"),
+    agentRemoteMaxMedia: document.getElementById("agent-remote-max-media"),
+    agentRemoteNoProgressTimeout: document.getElementById("agent-remote-no-progress-timeout"),
+    agentRemoteSettingsReason: document.getElementById("agent-remote-settings-reason"),
+    saveAgentRemoteSettings: document.getElementById("save-agent-remote-settings"),
+    newAgentCameraConfig: document.getElementById("new-agent-camera-config"),
+    agentCameraConfigForm: document.getElementById("agent-camera-config-form"),
+    agentCameraConfigTitle: document.getElementById("agent-camera-config-title"),
+    agentCameraConfigId: document.getElementById("agent-camera-config-id"),
+    agentCameraConfigName: document.getElementById("agent-camera-config-name"),
+    agentCameraConfigRtspUrl: document.getElementById("agent-camera-config-rtsp-url"),
+    agentCameraConfigRtspTransport: document.getElementById("agent-camera-config-rtsp-transport"),
+    agentCameraConfigRewriteFps: document.getElementById("agent-camera-config-rewrite-fps"),
+    agentCameraConfigSnapshotUrl: document.getElementById("agent-camera-config-snapshot-url"),
+    agentCameraConfigOnvifHost: document.getElementById("agent-camera-config-onvif-host"),
+    agentCameraConfigOnvifPort: document.getElementById("agent-camera-config-onvif-port"),
+    agentCameraConfigOnvifPath: document.getElementById("agent-camera-config-onvif-path"),
+    agentCameraConfigOnvifUsername: document.getElementById("agent-camera-config-onvif-username"),
+    agentCameraConfigOnvifPassword: document.getElementById("agent-camera-config-onvif-password"),
+    agentCameraConfigReason: document.getElementById("agent-camera-config-reason"),
+    agentCameraConfigEnabled: document.getElementById("agent-camera-config-enabled"),
+    agentCameraConfigForwarding: document.getElementById("agent-camera-config-forwarding"),
+    agentCameraConfigOnvifEnabled: document.getElementById("agent-camera-config-onvif-enabled"),
+    saveAgentCameraConfig: document.getElementById("save-agent-camera-config"),
+    deleteAgentCameraConfig: document.getElementById("delete-agent-camera-config"),
     agentNetwork: document.getElementById("agent-network"),
     agentCameraCount: document.getElementById("agent-camera-count"),
     agentCameras: document.getElementById("agent-cameras"),
@@ -1582,6 +1616,10 @@
         return ["onvif_events"];
       case "collect_diagnostics":
         return ["diagnostics"];
+      case "update_agent_config":
+      case "update_camera_config":
+      case "delete_camera_config":
+        return ["camera_config"];
       default:
         return [];
     }
@@ -6341,6 +6379,9 @@
   async function loadAgentDetail(agentId, options = {}) {
     if (!agentId) {
       state.agentOnvifEventsByCamera = {};
+      state.agentCameraConfigEditingId = null;
+      state.agentCameraConfigFormDirty = false;
+      state.agentSettingsFormDirty = false;
       renderAgentDetail(null);
       return;
     }
@@ -6358,6 +6399,9 @@
     state.agentLogs = Array.isArray(logsData.logs) ? logsData.logs : [];
     upsertAgent(agent);
     markAgentFormClean();
+    if (!state.agentCameraConfigFormDirty && !state.agentCameras.some((camera) => camera.agentCameraId === state.agentCameraConfigEditingId)) {
+      state.agentCameraConfigEditingId = null;
+    }
     renderAgentDetail(agent);
     if (options.renderList !== false) renderAgents();
   }
@@ -6498,8 +6542,29 @@
         button.title = error;
       });
     }
+    const remoteConfigError =
+      licenseError || agentCapabilityError(selected, agentCommandCapabilities("update_agent_config"));
+    if (els.saveAgentRemoteSettings) {
+      els.saveAgentRemoteSettings.disabled = Boolean(remoteConfigError);
+      els.saveAgentRemoteSettings.title = remoteConfigError;
+    }
+    if (els.newAgentCameraConfig) {
+      els.newAgentCameraConfig.disabled = Boolean(remoteConfigError);
+      els.newAgentCameraConfig.title = remoteConfigError;
+    }
+    if (els.saveAgentCameraConfig) {
+      els.saveAgentCameraConfig.disabled = Boolean(remoteConfigError);
+      els.saveAgentCameraConfig.title = remoteConfigError;
+    }
+    if (els.deleteAgentCameraConfig) {
+      els.deleteAgentCameraConfig.disabled = Boolean(remoteConfigError) || !state.agentCameraConfigEditingId;
+      els.deleteAgentCameraConfig.title =
+        remoteConfigError || (!state.agentCameraConfigEditingId ? tr("agentCameraNotSelected", "Камера не выбрана") : "");
+    }
     setSystemOperationMessage(els.agentOperationResult, "license", licenseError);
     renderAgentEnrollment(selected);
+    renderAgentRemoteSettings(selected);
+    renderAgentCameraConfigForm(selected);
     renderAgentNetwork(selected);
     renderAgentCameras(selected);
     renderAgentOnvifStatus(selected);
@@ -6546,6 +6611,117 @@
     els.agentEnrollment.value =
       `sesame-dvr-edge-agent enroll --server ${serverUrl} --agent-id ${agent.id} --password '<enrollment-password>'`;
     els.copyAgentEnrollment.disabled = false;
+  }
+
+  function renderAgentRemoteSettings(agent, options = {}) {
+    if (!els.agentRemoteAgentName) return;
+    const config = agent && agent.runtime && agent.runtime.config ? agent.runtime.config : {};
+    const shouldPopulate = options.reset || !state.agentSettingsFormDirty;
+    const disabled = !agent || Boolean(agentCapabilityError(agent, agentCommandCapabilities("update_agent_config")));
+    const fields = [
+      els.agentRemoteAgentName,
+      els.agentRemoteListen,
+      els.agentRemoteServerUrl,
+      els.agentRemoteControlUrl,
+      els.agentRemoteMediaRunner,
+      els.agentRemoteFfmpegPath,
+      els.agentRemoteSnapshotFfmpegPath,
+      els.agentRemoteMaxMedia,
+      els.agentRemoteNoProgressTimeout,
+      els.agentRemoteSettingsReason
+    ].filter(Boolean);
+    fields.forEach((field) => {
+      field.disabled = disabled;
+    });
+    if (els.saveAgentRemoteSettings) els.saveAgentRemoteSettings.disabled = disabled;
+    if (!shouldPopulate) return;
+    els.agentRemoteAgentName.value = config.agentName || "";
+    els.agentRemoteListen.value = config.listen || "";
+    els.agentRemoteServerUrl.value = config.serverUrl || "";
+    els.agentRemoteControlUrl.value = config.controlUrl || "";
+    els.agentRemoteMediaRunner.value = config.mediaRunner || "";
+    els.agentRemoteFfmpegPath.value = config.ffmpegPath || "";
+    els.agentRemoteSnapshotFfmpegPath.value = config.snapshotFfmpegPath || "";
+    els.agentRemoteMaxMedia.value = config.maxConcurrentMedia != null ? String(config.maxConcurrentMedia) : "";
+    els.agentRemoteNoProgressTimeout.value =
+      config.mediaNoProgressTimeoutSec != null ? String(config.mediaNoProgressTimeoutSec) : "";
+    els.agentRemoteSettingsReason.value = "";
+  }
+
+  function renderAgentCameraConfigForm(agent, options = {}) {
+    if (!els.agentCameraConfigForm) return;
+    const camera = state.agentCameras.find((item) => item.agentCameraId === state.agentCameraConfigEditingId) || null;
+    const cameraConfig = agentRuntimeCamera(agent, state.agentCameraConfigEditingId) || camera;
+    const editing = Boolean(camera);
+    if (!editing && state.agentCameraConfigEditingId && !state.agentCameraConfigFormDirty) {
+      state.agentCameraConfigEditingId = null;
+    }
+    const disabled = !agent || Boolean(agentCapabilityError(agent, agentCommandCapabilities("update_camera_config")));
+    const shouldPopulate = options.reset || !state.agentCameraConfigFormDirty;
+    els.agentCameraConfigTitle.textContent = editing
+      ? tr("editAgentCamera", "Конфигурация камеры агента")
+      : tr("newAgentCamera", "Новая камера агента");
+    const fields = [
+      els.agentCameraConfigId,
+      els.agentCameraConfigName,
+      els.agentCameraConfigRtspUrl,
+      els.agentCameraConfigRtspTransport,
+      els.agentCameraConfigRewriteFps,
+      els.agentCameraConfigSnapshotUrl,
+      els.agentCameraConfigOnvifHost,
+      els.agentCameraConfigOnvifPort,
+      els.agentCameraConfigOnvifPath,
+      els.agentCameraConfigOnvifUsername,
+      els.agentCameraConfigOnvifPassword,
+      els.agentCameraConfigReason,
+      els.agentCameraConfigEnabled,
+      els.agentCameraConfigForwarding,
+      els.agentCameraConfigOnvifEnabled
+    ].filter(Boolean);
+    fields.forEach((field) => {
+      field.disabled = disabled;
+    });
+    els.agentCameraConfigId.disabled = disabled || editing;
+    if (els.saveAgentCameraConfig) els.saveAgentCameraConfig.disabled = disabled;
+    if (els.deleteAgentCameraConfig) els.deleteAgentCameraConfig.disabled = disabled || !editing;
+    if (!shouldPopulate) return;
+    const onvif = cameraConfig && cameraConfig.onvif && typeof cameraConfig.onvif === "object" ? cameraConfig.onvif : {};
+    els.agentCameraConfigId.value = cameraConfig ? cameraConfig.agentCameraId || cameraConfig.id || "" : "";
+    els.agentCameraConfigName.value = cameraConfig ? cameraConfig.name || "" : "";
+    els.agentCameraConfigRtspUrl.value = "";
+    els.agentCameraConfigRtspUrl.placeholder =
+      cameraConfig && cameraConfig.rtspUrlRedacted
+        ? `${cameraConfig.rtspUrlRedacted} (${tr("leaveBlankToKeep", "оставьте пустым, чтобы сохранить")})`
+        : tr("rtspUrlRequiredForNewCamera", "rtsp://... для новой камеры");
+    els.agentCameraConfigRtspTransport.value = cameraConfig && cameraConfig.rtspTransport === "udp" ? "udp" : "tcp";
+    els.agentCameraConfigRewriteFps.value =
+      cameraConfig && cameraConfig.rtmpTimestampRewriteFps ? String(cameraConfig.rtmpTimestampRewriteFps) : "";
+    els.agentCameraConfigSnapshotUrl.value = "";
+    els.agentCameraConfigSnapshotUrl.placeholder =
+      cameraConfig && cameraConfig.snapshotUrlRedacted
+        ? `${cameraConfig.snapshotUrlRedacted} (${tr("leaveBlankToKeep", "оставьте пустым, чтобы сохранить")})`
+        : "";
+    els.agentCameraConfigOnvifHost.value = onvif.host || "";
+    els.agentCameraConfigOnvifPort.value = onvif.port != null ? String(onvif.port) : "80";
+    els.agentCameraConfigOnvifPath.value = onvif.path || "/onvif/device_service";
+    els.agentCameraConfigOnvifUsername.value = onvif.username || "";
+    els.agentCameraConfigOnvifPassword.value = "";
+    els.agentCameraConfigReason.value = "";
+    els.agentCameraConfigEnabled.checked = cameraConfig ? cameraConfig.enabled !== false : true;
+    els.agentCameraConfigForwarding.checked = cameraConfig ? cameraConfig.forwardingEnabled !== false : true;
+    els.agentCameraConfigOnvifEnabled.checked = Boolean(onvif.enabled);
+  }
+
+  function agentRuntimeCamera(agent, agentCameraId) {
+    const cameras =
+      agent &&
+      agent.runtime &&
+      agent.runtime.config &&
+      Array.isArray(agent.runtime.config.cameras)
+        ? agent.runtime.config.cameras
+        : [];
+    if (!agentCameraId) return null;
+    return cameras.find((camera) => camera && (camera.agentCameraId === agentCameraId || camera.id === agentCameraId)) || null;
   }
 
   function renderAgentNetwork(agent) {
@@ -6599,8 +6775,24 @@
       const onvifStatus = onvifByCamera.get(camera.agentCameraId) || camera.onvifStatus;
       const item = document.createElement("div");
       item.className = "agent-camera-item";
-      item.innerHTML = "<strong></strong><span></span><small></small>";
+      item.innerHTML = `
+        <div class="agent-camera-item-head">
+          <strong></strong>
+          <div class="agent-camera-item-actions">
+            <button type="button" data-agent-camera-edit>Изменить</button>
+            <button type="button" class="danger" data-agent-camera-delete>Удалить</button>
+          </div>
+        </div>
+        <span></span>
+        <small></small>
+      `;
+      item.dataset.agentCameraId = camera.agentCameraId || "";
       item.querySelector("strong").textContent = camera.name || camera.agentCameraId;
+      const configError = licenseFeatureError("edge_agent") || agentCapabilityError(agent, agentCommandCapabilities("update_camera_config"));
+      item.querySelectorAll("[data-agent-camera-edit], [data-agent-camera-delete]").forEach((button) => {
+        button.disabled = Boolean(configError);
+        button.title = configError;
+      });
       item.querySelector("span").textContent = [
         agentValueSummary(camera.mediaStatus, tr("media", "media")),
         agentOnvifStatusSummary(onvifStatus)
@@ -6911,6 +7103,9 @@
     state.selectedAgentId = state.agents[0] ? state.agents[0].id : null;
     markAgentFormClean();
     state.agentCameras = [];
+    state.agentSettingsFormDirty = false;
+    state.agentCameraConfigEditingId = null;
+    state.agentCameraConfigFormDirty = false;
     state.agentOnvifEventsByCamera = {};
     state.agentCommands = [];
     state.agentLogs = [];
@@ -6973,6 +7168,147 @@
     await loadAgentDetail(agent.id);
     els.agentOperationResult.textContent = JSON.stringify(summary, null, 2);
     toast(tr("agentBulkCommandQueued", "Bulk команда отправлена: {ok}/{total}", { ok: summary.ok, total: summary.total }));
+  }
+
+  async function saveAgentRemoteSettings() {
+    const agent = agentById(state.selectedAgentId);
+    if (!agent) throw new Error("agent is not selected");
+    const reason = els.agentRemoteSettingsReason.value.trim();
+    if (!reason) throw new Error(tr("reasonRequired", "Укажите причину операции"));
+    const config = {};
+    putTrimmed(config, "agentName", els.agentRemoteAgentName.value);
+    putTrimmed(config, "listen", els.agentRemoteListen.value);
+    putTrimmed(config, "serverUrl", els.agentRemoteServerUrl.value);
+    putTrimmed(config, "controlUrl", els.agentRemoteControlUrl.value);
+    putTrimmed(config, "mediaRunner", els.agentRemoteMediaRunner.value);
+    putTrimmed(config, "ffmpegPath", els.agentRemoteFfmpegPath.value);
+    putTrimmed(config, "snapshotFfmpegPath", els.agentRemoteSnapshotFfmpegPath.value);
+    putInteger(config, "maxConcurrentMedia", els.agentRemoteMaxMedia.value);
+    putInteger(config, "mediaNoProgressTimeoutSec", els.agentRemoteNoProgressTimeout.value);
+    if (Object.keys(config).length === 0) throw new Error(tr("nothingToSave", "Нет изменений для сохранения"));
+    if (!window.confirm(tr("confirmAgentRemoteConfig", "Применить настройки на агенте {id}?", { id: agent.id }))) return;
+    const result = await jsonApi(`/api/agents/${encodeURIComponent(agent.id)}/remote-config`, "PUT", {
+      reason,
+      config
+    });
+    els.agentOperationResult.textContent = JSON.stringify(result, null, 2);
+    state.agentSettingsFormDirty = false;
+    await loadAgentDetail(agent.id);
+    toast(tr("agentRemoteSettingsSaved", "Настройки агента отправлены"));
+  }
+
+  function startNewAgentCameraConfig() {
+    state.agentCameraConfigEditingId = null;
+    state.agentCameraConfigFormDirty = false;
+    renderAgentCameraConfigForm(agentById(state.selectedAgentId), { reset: true });
+    if (els.agentCameraConfigId) els.agentCameraConfigId.focus();
+  }
+
+  function editAgentCameraConfig(agentCameraId) {
+    if (!agentCameraId) return;
+    state.agentCameraConfigEditingId = agentCameraId;
+    state.agentCameraConfigFormDirty = false;
+    renderAgentCameraConfigForm(agentById(state.selectedAgentId), { reset: true });
+    if (els.agentCameraConfigName) els.agentCameraConfigName.focus();
+  }
+
+  async function saveAgentCameraConfig(event) {
+    if (event) event.preventDefault();
+    const agent = agentById(state.selectedAgentId);
+    if (!agent) throw new Error("agent is not selected");
+    const cameraId = els.agentCameraConfigId.value.trim();
+    const reason = els.agentCameraConfigReason.value.trim();
+    if (!cameraId) throw new Error("camera id is required");
+    if (!reason) throw new Error(tr("reasonRequired", "Укажите причину операции"));
+    const editing = Boolean(state.agentCameraConfigEditingId);
+    const camera = agentCameraConfigPayload(editing);
+    if (!editing && !camera.rtspUrl) throw new Error("rtspUrl is required for a new camera");
+    if (!window.confirm(tr("confirmAgentCameraConfig", "Сохранить конфигурацию камеры {id} на агенте?", { id: cameraId }))) return;
+    const result = await jsonApi(
+      `/api/agents/${encodeURIComponent(agent.id)}/cameras/${encodeURIComponent(cameraId)}/config`,
+      "PUT",
+      { reason, camera }
+    );
+    els.agentOperationResult.textContent = JSON.stringify(result, null, 2);
+    state.agentCameraConfigEditingId = cameraId;
+    state.agentCameraConfigFormDirty = false;
+    await loadAgentDetail(agent.id);
+    toast(tr("agentCameraConfigSaved", "Конфигурация камеры отправлена агенту"));
+  }
+
+  async function deleteAgentCameraConfig(agentCameraId = null) {
+    const agent = agentById(state.selectedAgentId);
+    if (!agent) throw new Error("agent is not selected");
+    const cameraId = agentCameraId || state.agentCameraConfigEditingId || els.agentCameraConfigId.value.trim();
+    if (!cameraId) throw new Error("camera id is required");
+    let reason = els.agentCameraConfigReason.value.trim();
+    if (!reason && agentCameraId) {
+      reason = (window.prompt(tr("agentCameraDeleteReasonPrompt", "Причина удаления камеры из конфигурации агента")) || "").trim();
+    }
+    if (!reason) throw new Error(tr("reasonRequired", "Укажите причину операции"));
+    const confirmText = `delete ${cameraId}`;
+    const message = tr("confirmDeleteAgentCameraConfig", "Удалить камеру {id} из конфигурации агента? Для подтверждения будет отправлено: {confirm}", {
+      id: cameraId,
+      confirm: confirmText
+    });
+    if (!window.confirm(message)) return;
+    const result = await jsonApi(
+      `/api/agents/${encodeURIComponent(agent.id)}/cameras/${encodeURIComponent(cameraId)}/config`,
+      "DELETE",
+      { reason, confirm: confirmText }
+    );
+    els.agentOperationResult.textContent = JSON.stringify(result, null, 2);
+    state.agentCameraConfigEditingId = null;
+    state.agentCameraConfigFormDirty = false;
+    await loadAgentDetail(agent.id);
+    toast(tr("agentCameraConfigDeleted", "Камера удалена из конфигурации агента"));
+  }
+
+  function agentCameraConfigPayload(editing) {
+    const camera = {
+      id: els.agentCameraConfigId.value.trim(),
+      name: els.agentCameraConfigName.value.trim(),
+      enabled: els.agentCameraConfigEnabled.checked,
+      forwardingEnabled: els.agentCameraConfigForwarding.checked,
+      rtspTransport: els.agentCameraConfigRtspTransport.value || "tcp",
+      onvif: {
+        enabled: els.agentCameraConfigOnvifEnabled.checked,
+        host: els.agentCameraConfigOnvifHost.value.trim(),
+        port: intOrNull(els.agentCameraConfigOnvifPort.value) || 80,
+        path: els.agentCameraConfigOnvifPath.value.trim() || "/onvif/device_service",
+        username: els.agentCameraConfigOnvifUsername.value.trim()
+      }
+    };
+    putTrimmed(camera, "rtspUrl", els.agentCameraConfigRtspUrl.value);
+    putTrimmed(camera, "snapshotUrl", els.agentCameraConfigSnapshotUrl.value);
+    putFloat(camera, "rtmpTimestampRewriteFps", els.agentCameraConfigRewriteFps.value);
+    putTrimmed(camera.onvif, "password", els.agentCameraConfigOnvifPassword.value);
+    if (!editing && !camera.name) camera.name = camera.id;
+    return camera;
+  }
+
+  function putTrimmed(target, key, value) {
+    const trimmed = String(value || "").trim();
+    if (trimmed) target[key] = trimmed;
+  }
+
+  function putInteger(target, key, value) {
+    const parsed = intOrNull(value);
+    if (parsed != null) target[key] = parsed;
+  }
+
+  function putFloat(target, key, value) {
+    const trimmed = String(value || "").trim();
+    if (!trimmed) return;
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed)) target[key] = parsed;
+  }
+
+  function intOrNull(value) {
+    const trimmed = String(value || "").trim();
+    if (!trimmed) return null;
+    const parsed = Number.parseInt(trimmed, 10);
+    return Number.isFinite(parsed) ? parsed : null;
   }
 
   function aggregateClientSessionRows(webrtcRows, hlsRows) {
@@ -10418,7 +10754,10 @@
         state.selectedAgentId = null;
         state.agentCreatingNew = true;
         state.agentFormDirty = false;
+        state.agentSettingsFormDirty = false;
         state.agentCameras = [];
+        state.agentCameraConfigEditingId = null;
+        state.agentCameraConfigFormDirty = false;
         state.agentCommands = [];
         state.agentLogs = [];
         renderAgents();
@@ -10433,6 +10772,9 @@
         if (!item) return;
         state.selectedAgentId = item.dataset.agentId;
         markAgentFormClean();
+        state.agentSettingsFormDirty = false;
+        state.agentCameraConfigEditingId = null;
+        state.agentCameraConfigFormDirty = false;
         guarded(() => loadAgentDetail(state.selectedAgentId));
       });
     }
@@ -10456,6 +10798,58 @@
     els.agentCameraActionButtons.forEach((button) => {
       button.addEventListener("click", () => guarded(() => runAgentCameraBulkAction(button.dataset.agentCameraAction)));
     });
+    if (els.saveAgentRemoteSettings) {
+      const markSettingsDirty = () => {
+        state.agentSettingsFormDirty = true;
+      };
+      [
+        els.agentRemoteAgentName,
+        els.agentRemoteListen,
+        els.agentRemoteServerUrl,
+        els.agentRemoteControlUrl,
+        els.agentRemoteMediaRunner,
+        els.agentRemoteFfmpegPath,
+        els.agentRemoteSnapshotFfmpegPath,
+        els.agentRemoteMaxMedia,
+        els.agentRemoteNoProgressTimeout,
+        els.agentRemoteSettingsReason
+      ].filter(Boolean).forEach((field) => {
+        field.addEventListener("input", markSettingsDirty);
+        field.addEventListener("change", markSettingsDirty);
+      });
+      els.saveAgentRemoteSettings.addEventListener("click", () => guarded(saveAgentRemoteSettings));
+    }
+    if (els.newAgentCameraConfig) {
+      els.newAgentCameraConfig.addEventListener("click", startNewAgentCameraConfig);
+    }
+    if (els.agentCameraConfigForm) {
+      els.agentCameraConfigForm.addEventListener("input", () => {
+        state.agentCameraConfigFormDirty = true;
+      });
+      els.agentCameraConfigForm.addEventListener("change", () => {
+        state.agentCameraConfigFormDirty = true;
+      });
+      els.agentCameraConfigForm.addEventListener("submit", (event) => guarded(() => saveAgentCameraConfig(event)));
+    }
+    if (els.deleteAgentCameraConfig) {
+      els.deleteAgentCameraConfig.addEventListener("click", () => guarded(() => deleteAgentCameraConfig()));
+    }
+    if (els.agentCameras) {
+      els.agentCameras.addEventListener("click", (event) => {
+        if (!(event.target instanceof Element)) return;
+        const item = event.target.closest("[data-agent-camera-id]");
+        const cameraId = item && item.dataset.agentCameraId;
+        if (!cameraId) return;
+        if (event.target.closest("[data-agent-camera-edit]")) {
+          editAgentCameraConfig(cameraId);
+        } else if (event.target.closest("[data-agent-camera-delete]")) {
+          state.agentCameraConfigEditingId = cameraId;
+          state.agentCameraConfigFormDirty = false;
+          renderAgentCameraConfigForm(agentById(state.selectedAgentId), { reset: true });
+          guarded(() => deleteAgentCameraConfig(cameraId));
+        }
+      });
+    }
     els.scanOnvif.addEventListener("click", () => guarded(scanOnvifDevices));
     els.refreshOnvif.addEventListener("click", () => guarded(loadOnvifPage));
     els.onvifDetailTabs.forEach((button) => {

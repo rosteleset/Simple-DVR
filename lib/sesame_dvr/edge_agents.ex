@@ -318,6 +318,72 @@ defmodule SesameDvr.EdgeAgents do
     end
   end
 
+  def update_agent_config(agent_id, config, reason, opts \\ [])
+      when is_binary(agent_id) and is_map(config) and is_binary(reason) and is_list(opts) do
+    payload = %{"config" => config, "reason" => reason}
+
+    with {:ok, command} <- command_await(agent_id, "update_agent_config", payload, opts) do
+      log(
+        :info,
+        "Edge agent remote config updated: #{agent_id}",
+        "agent_remote_config_updated",
+        agent_id,
+        %{
+          reason: reason
+        }
+      )
+
+      {:ok,
+       %{agentId: agent_id, command: command, config: command_result_value(command, "config")}}
+    end
+  end
+
+  def update_camera_config(agent_id, camera_id, camera, reason, opts \\ [])
+      when is_binary(agent_id) and is_binary(camera_id) and is_map(camera) and is_binary(reason) and
+             is_list(opts) do
+    camera =
+      camera
+      |> Map.put("id", camera_id)
+      |> Map.put("agentCameraId", camera_id)
+
+    payload = %{"camera" => camera, "reason" => reason}
+
+    with {:ok, command} <- command_await(agent_id, "update_camera_config", payload, opts) do
+      log(
+        :info,
+        "Edge agent camera config updated: #{agent_id}/#{camera_id}",
+        "agent_camera_config_updated",
+        agent_id,
+        %{agentCameraId: camera_id, reason: reason}
+      )
+
+      {:ok,
+       %{
+         agentId: agent_id,
+         agentCameraId: camera_id,
+         command: command,
+         camera: command_result_value(command, "camera")
+       }}
+    end
+  end
+
+  def delete_camera_config(agent_id, camera_id, reason, opts \\ [])
+      when is_binary(agent_id) and is_binary(camera_id) and is_binary(reason) and is_list(opts) do
+    payload = %{"cameraId" => camera_id, "agentCameraId" => camera_id, "reason" => reason}
+
+    with {:ok, command} <- command_await(agent_id, "delete_camera_config", payload, opts) do
+      log(
+        :warning,
+        "Edge agent camera config deleted: #{agent_id}/#{camera_id}",
+        "agent_camera_config_deleted",
+        agent_id,
+        %{agentCameraId: camera_id, reason: reason}
+      )
+
+      {:ok, %{agentId: agent_id, agentCameraId: camera_id, command: command, deleted: true}}
+    end
+  end
+
   def restore_runtime_on_connect(agent_id, opts \\ [])
       when is_binary(agent_id) and is_list(opts) do
     media =
@@ -913,7 +979,7 @@ defmodule SesameDvr.EdgeAgents do
   defp command_capabilities("get_snapshot"), do: []
 
   defp command_capabilities(command)
-       when command in ["update_camera_config", "delete_camera_config"],
+       when command in ["update_camera_config", "delete_camera_config", "update_agent_config"],
        do: ["camera_config"]
 
   defp command_capabilities(_command), do: []
@@ -1230,6 +1296,18 @@ defmodule SesameDvr.EdgeAgents do
 
   defp command_payload(_payload), do: %{}
 
+  defp command_result_value(command, key) when is_map(command) and is_binary(key) do
+    result = Map.get(command, :result) || Map.get(command, "result") || %{}
+    inner = Map.get(result, :result) || Map.get(result, "result") || result
+
+    Map.get(inner, key) ||
+      case key do
+        "camera" -> Map.get(inner, :camera)
+        "config" -> Map.get(inner, :config)
+        _other -> nil
+      end
+  end
+
   defp duplicate_dispatch?(:duplicate), do: true
   defp duplicate_dispatch?(_status), do: nil
 
@@ -1411,12 +1489,14 @@ defmodule SesameDvr.EdgeAgents do
     |> DateTime.to_iso8601()
   end
 
-  defp log(level, message, event, agent_id) do
-    EventLogStore.append(level, message, %{
+  defp log(level, message, event, agent_id, metadata \\ %{}) do
+    base = %{
       source: "edge_agents",
       event: event,
       agentId: agent_id
-    })
+    }
+
+    EventLogStore.append(level, message, Map.merge(base, metadata))
   rescue
     _error -> :ok
   end

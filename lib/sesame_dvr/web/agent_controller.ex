@@ -162,6 +162,64 @@ defmodule SesameDvr.Web.AgentController do
     end
   end
 
+  def update_remote_config(conn, id) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, body, conn} <- read_json_object(conn),
+         {:ok, reason} <- required_reason(body),
+         {:ok, config} <- remote_config_payload(body),
+         {:ok, result} <-
+           EdgeAgents.update_agent_config(id, config, reason, awaited_command_opts(conn, body)) do
+      ControllerHelpers.send_json(conn, 200, result)
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+      _other -> send_error(conn, :invalid_agent_remote_config)
+    end
+  end
+
+  def update_camera_config(conn, id, camera_id) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, body, conn} <- read_json_object(conn),
+         {:ok, reason} <- required_reason(body),
+         {:ok, camera} <- camera_config_payload(body, camera_id),
+         {:ok, result} <-
+           EdgeAgents.update_camera_config(
+             id,
+             camera_id,
+             camera,
+             reason,
+             awaited_command_opts(conn, body)
+           ) do
+      ControllerHelpers.send_json(conn, 200, result)
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+      _other -> send_error(conn, :invalid_agent_camera_config)
+    end
+  end
+
+  def delete_camera_config(conn, id, camera_id) do
+    with {:ok, conn} <- authorize(conn),
+         {:ok, body, conn} <- read_optional_json_object(conn),
+         {:ok, reason} <- required_reason(body),
+         :ok <- require_delete_confirmation(body, camera_id),
+         {:ok, result} <-
+           EdgeAgents.delete_camera_config(
+             id,
+             camera_id,
+             reason,
+             awaited_command_opts(conn, body)
+           ) do
+      ControllerHelpers.send_json(conn, 200, result)
+    else
+      {:error, conn, status, message} -> send_license_error(conn, status, message)
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
   def onvif_events_batch(conn, id) do
     with {:ok, conn} <- authorize(conn),
          agent_secret <- bearer_token(conn) || first_header(conn, "x-agent-secret"),
@@ -338,6 +396,72 @@ defmodule SesameDvr.Web.AgentController do
     ]
   end
 
+  defp awaited_command_opts(conn, body) when is_map(body) do
+    Keyword.put_new(command_opts(conn, body), :await_timeout_ms, 15_000)
+  end
+
+  defp required_reason(body) when is_map(body) do
+    body
+    |> map_get(:reason)
+    |> normalized_string()
+    |> case do
+      nil -> {:error, :agent_config_reason_required}
+      reason -> {:ok, reason}
+    end
+  end
+
+  defp remote_config_payload(body) when is_map(body) do
+    config =
+      case map_get(body, :config) || map_get(body, :settings) do
+        value when is_map(value) -> value
+        _other -> Map.drop(body, ["reason", :reason, "confirm", :confirm])
+      end
+
+    config =
+      Map.drop(config, [
+        "idempotencyKey",
+        :idempotencyKey,
+        "timeoutMs",
+        :timeoutMs,
+        "awaitTimeoutMs",
+        :awaitTimeoutMs
+      ])
+
+    if map_size(config) > 0, do: {:ok, config}, else: {:error, :invalid_agent_remote_config}
+  end
+
+  defp camera_config_payload(body, camera_id) when is_map(body) and is_binary(camera_id) do
+    camera =
+      case map_get(body, :camera) do
+        value when is_map(value) -> value
+        _other -> Map.drop(body, ["reason", :reason, "confirm", :confirm])
+      end
+
+    camera =
+      camera
+      |> Map.drop([
+        "idempotencyKey",
+        :idempotencyKey,
+        "timeoutMs",
+        :timeoutMs,
+        "awaitTimeoutMs",
+        :awaitTimeoutMs
+      ])
+      |> Map.put("id", camera_id)
+      |> Map.put("agentCameraId", camera_id)
+
+    if map_size(camera) > 2, do: {:ok, camera}, else: {:error, :invalid_agent_camera_config}
+  end
+
+  defp require_delete_confirmation(body, camera_id) do
+    expected = "delete #{camera_id}"
+
+    case normalized_string(map_get(body, :confirm)) do
+      ^expected -> :ok
+      _other -> {:error, :agent_config_delete_confirmation_required}
+    end
+  end
+
   defp snapshot_timeout_ms(value) do
     value
     |> integer_param()
@@ -367,6 +491,13 @@ defmodule SesameDvr.Web.AgentController do
   end
 
   defp integer_param(_value), do: nil
+
+  defp normalized_string(value) when is_binary(value) do
+    value = String.trim(value)
+    if value == "", do: nil, else: value
+  end
+
+  defp normalized_string(_value), do: nil
 
   defp snapshot_idempotency_key(_agent_id, _camera_id, true), do: nil
 
@@ -652,6 +783,21 @@ defmodule SesameDvr.Web.AgentController do
 
   defp send_error(conn, :invalid_agent_cameras),
     do: ControllerHelpers.send_json(conn, 422, %{error: "invalid_agent_cameras"})
+
+  defp send_error(conn, :invalid_agent_camera_config),
+    do: ControllerHelpers.send_json(conn, 422, %{error: "invalid_agent_camera_config"})
+
+  defp send_error(conn, :invalid_agent_remote_config),
+    do: ControllerHelpers.send_json(conn, 422, %{error: "invalid_agent_remote_config"})
+
+  defp send_error(conn, :agent_config_reason_required),
+    do: ControllerHelpers.send_json(conn, 422, %{error: "agent_config_reason_required"})
+
+  defp send_error(conn, :agent_config_delete_confirmation_required),
+    do:
+      ControllerHelpers.send_json(conn, 422, %{
+        error: "agent_config_delete_confirmation_required"
+      })
 
   defp send_error(conn, :invalid_agent_command),
     do: ControllerHelpers.send_json(conn, 422, %{error: "invalid_agent_command"})

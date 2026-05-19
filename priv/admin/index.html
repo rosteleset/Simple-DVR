@@ -925,6 +925,132 @@
                 <div id="agent-operation-result" class="operation-result"></div>
               </section>
 
+              <section class="agent-remote-settings-section">
+                <div class="section-head compact">
+                  <h4>Настройки агента</h4>
+                  <button id="save-agent-remote-settings" type="button">Применить</button>
+                </div>
+                <div class="form-grid compact-grid">
+                  <label>
+                    Agent name
+                    <input id="agent-remote-agent-name" autocomplete="off" />
+                  </label>
+                  <label>
+                    Listen
+                    <input id="agent-remote-listen" autocomplete="off" placeholder="0.0.0.0:8080" />
+                  </label>
+                  <label>
+                    Server URL
+                    <input id="agent-remote-server-url" autocomplete="off" />
+                  </label>
+                  <label>
+                    Control URL
+                    <input id="agent-remote-control-url" autocomplete="off" />
+                  </label>
+                  <label>
+                    Media runner
+                    <select id="agent-remote-media-runner">
+                      <option value="">оставить текущее</option>
+                      <option value="ffmpeg_process">ffmpeg_process</option>
+                    </select>
+                  </label>
+                  <label>
+                    FFmpeg path
+                    <input id="agent-remote-ffmpeg-path" autocomplete="off" />
+                  </label>
+                  <label>
+                    Snapshot FFmpeg path
+                    <input id="agent-remote-snapshot-ffmpeg-path" autocomplete="off" />
+                  </label>
+                  <label>
+                    Max media sessions
+                    <input id="agent-remote-max-media" type="number" min="1" max="64" />
+                  </label>
+                  <label>
+                    No-progress timeout, sec
+                    <input id="agent-remote-no-progress-timeout" type="number" min="0" max="3600" />
+                  </label>
+                  <label class="span-full">
+                    Reason
+                    <input id="agent-remote-settings-reason" autocomplete="off" placeholder="зачем меняем настройки агента" />
+                  </label>
+                </div>
+              </section>
+
+              <section class="agent-camera-config-section">
+                <div class="section-head compact">
+                  <div>
+                    <h4 id="agent-camera-config-title">Конфигурация камеры агента</h4>
+                    <p class="panel-note">Пустые секретные поля сохраняют текущие значения на агенте.</p>
+                  </div>
+                  <button id="new-agent-camera-config" type="button">Новая камера</button>
+                </div>
+                <form id="agent-camera-config-form">
+                  <div class="form-grid compact-grid">
+                    <label>
+                      Camera ID
+                      <input id="agent-camera-config-id" autocomplete="off" />
+                    </label>
+                    <label>
+                      Name
+                      <input id="agent-camera-config-name" autocomplete="off" />
+                    </label>
+                    <label class="span-full">
+                      RTSP URL
+                      <input id="agent-camera-config-rtsp-url" autocomplete="off" placeholder="оставьте пустым, чтобы сохранить текущий URL" />
+                    </label>
+                    <label>
+                      RTSP transport
+                      <select id="agent-camera-config-rtsp-transport">
+                        <option value="tcp">tcp</option>
+                        <option value="udp">udp</option>
+                      </select>
+                    </label>
+                    <label>
+                      Timestamp rewrite FPS
+                      <input id="agent-camera-config-rewrite-fps" type="number" min="0" max="120" step="0.01" />
+                    </label>
+                    <label class="span-full">
+                      Snapshot URL
+                      <input id="agent-camera-config-snapshot-url" autocomplete="off" placeholder="оставьте пустым, чтобы сохранить текущий URL" />
+                    </label>
+                    <label>
+                      ONVIF host
+                      <input id="agent-camera-config-onvif-host" autocomplete="off" />
+                    </label>
+                    <label>
+                      ONVIF port
+                      <input id="agent-camera-config-onvif-port" type="number" min="1" max="65535" />
+                    </label>
+                    <label>
+                      ONVIF path
+                      <input id="agent-camera-config-onvif-path" autocomplete="off" placeholder="/onvif/device_service" />
+                    </label>
+                    <label>
+                      ONVIF username
+                      <input id="agent-camera-config-onvif-username" autocomplete="off" />
+                    </label>
+                    <label>
+                      ONVIF password
+                      <input id="agent-camera-config-onvif-password" autocomplete="new-password" type="password" placeholder="оставьте пустым, чтобы сохранить текущий" />
+                    </label>
+                    <label class="span-full">
+                      Reason
+                      <input id="agent-camera-config-reason" autocomplete="off" placeholder="зачем меняем конфигурацию камеры" />
+                    </label>
+                  </div>
+                  <div class="checks">
+                    <label><input id="agent-camera-config-enabled" type="checkbox" checked /> Enabled</label>
+                    <label><input id="agent-camera-config-forwarding" type="checkbox" checked /> Forwarding enabled</label>
+                    <label><input id="agent-camera-config-onvif-enabled" type="checkbox" /> ONVIF enabled</label>
+                  </div>
+                  <div class="button-row">
+                    <button id="save-agent-camera-config" type="submit">Сохранить камеру на агенте</button>
+                    <button id="delete-agent-camera-config" type="button" class="danger">Удалить камеру на агенте</button>
+                  </div>
+                </form>
+              </section>
+
               <section class="agent-network-section">
                 <h4>Local network</h4>
                 <div class="agent-runtime-list" id="agent-network"></div>

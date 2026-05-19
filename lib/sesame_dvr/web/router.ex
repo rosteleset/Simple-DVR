@@ -264,6 +264,14 @@ defmodule SesameDvr.Web.Router do
     AgentController.camera_onvif_events(conn, id, camera_id)
   end
 
+  put "/api/agents/:id/cameras/:camera_id/config" do
+    AgentController.update_camera_config(conn, id, camera_id)
+  end
+
+  delete "/api/agents/:id/cameras/:camera_id/config" do
+    AgentController.delete_camera_config(conn, id, camera_id)
+  end
+
   post "/api/agents/:id/onvif/events/batch" do
     AgentController.onvif_events_batch(conn, id)
   end
@@ -274,6 +282,10 @@ defmodule SesameDvr.Web.Router do
 
   put "/api/agents/:id/cameras" do
     AgentController.replace_cameras(conn, id)
+  end
+
+  put "/api/agents/:id/remote-config" do
+    AgentController.update_remote_config(conn, id)
   end
 
   post "/api/agents/:id/diagnostics" do
