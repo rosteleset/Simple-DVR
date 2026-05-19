@@ -5519,8 +5519,16 @@
     const camera = selectedPushAgentCamera();
     let result;
     if (kind === "scan") {
-      result = await jsonApi(`/api/agents/${encodeURIComponent(agent.id)}/cameras/scan`, "POST", {});
+      result = await jsonApi(`/api/agents/${encodeURIComponent(agent.id)}/cameras/scan`, "POST", { timeoutMs: 60000 });
+      renderPushAgentScanOutput(result);
       await loadPushAgentsForForm(agent.id, camera && camera.agentCameraId);
+      const completed = result && result.commandId
+        ? await waitForAgentCommandResult(agent.id, result.commandId, 65000)
+        : null;
+      if (completed) {
+        renderPushAgentScanOutput(completed);
+        await loadPushAgentsForForm(agent.id, camera && camera.agentCameraId);
+      }
       toast(tr("agentScanQueued", "Скан камер отправлен агенту"));
     } else if (kind === "test") {
       if (!camera) throw new Error("agent camera is not selected");
@@ -5558,10 +5566,54 @@
       throw new Error("unknown agent command");
     }
 
-    if (els.pushAgentOperation) {
+    if (els.pushAgentOperation && kind !== "scan") {
       els.pushAgentOperation.hidden = false;
       els.pushAgentOperation.textContent = JSON.stringify(result, null, 2);
     }
+  }
+
+  async function waitForAgentCommandResult(agentId, commandId, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const data = await api(`/api/agents/${encodeURIComponent(agentId)}/commands`);
+      const commands = Array.isArray(data.commands) ? data.commands : [];
+      const command = commands.find((item) => item && item.commandId === commandId);
+      if (command && agentCommandTerminal(command)) return command;
+      await delay(1000);
+    }
+    return null;
+  }
+
+  function agentCommandTerminal(command) {
+    const status = command && (command.status || command.state);
+    return status === "completed" || status === "failed" || status === "timed_out" || status === "offline";
+  }
+
+  function renderPushAgentScanOutput(command) {
+    if (!els.pushAgentOperation) return;
+    const status = command && (command.status || command.state || command.dispatchStatus || "queued");
+    const candidates = extractAgentScanCandidates(command);
+    const lines = [
+      status === "completed"
+        ? tr("agentScanCompleted", "Сканирование завершено.")
+        : tr("agentScanPending", "Сканирование отправлено агенту. Результат появится здесь после ответа агента."),
+      command && command.commandId ? `commandId=${command.commandId}` : "",
+      `status=${status}`,
+      status === "completed" ? tr("agentScanFoundCount", "найдено: {count}", { count: candidates.length }) : ""
+    ].filter(Boolean);
+
+    if (candidates.length > 0) {
+      lines.push("");
+      candidates.forEach((candidate, index) => {
+        const endpoint = agentOnvifCandidateEndpoint(candidate);
+        lines.push(`${index + 1}. ${agentOnvifCandidateTitle(candidate, endpoint)} - ${agentOnvifCandidateMeta(candidate, endpoint, null)}`);
+      });
+    }
+
+    const payload = agentCommandResultPayload(command) || command;
+    const details = agentCommandTerminal(command) ? `\n\n${JSON.stringify(payload, null, 2)}` : "";
+    els.pushAgentOperation.hidden = false;
+    els.pushAgentOperation.textContent = `${lines.join("\n")}${details}`;
   }
 
   function requireStream() {
