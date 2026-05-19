@@ -2014,11 +2014,12 @@ fn write_static_image_segment_file(
     };
 
     let global_header = octx.format().flags().contains(format::Flags::GLOBAL_HEADER);
-    let output_time_base;
+    let output_stream_index;
     let mut encoder = {
         let mut ost = octx
             .add_stream(codec)
             .map_err(|e| format!("static_output_stream_create_failed:{e}"))?;
+        output_stream_index = ost.index();
 
         let mut encoder = codec::context::Context::new_with_codec(codec)
             .encoder()
@@ -2056,7 +2057,6 @@ fn write_static_image_segment_file(
         };
         ost.set_parameters(&opened);
         set_output_codec_tag(&mut ost, codec::Id::H264);
-        output_time_base = ost.time_base();
         opened
     };
 
@@ -2065,6 +2065,10 @@ fn write_static_image_segment_file(
     output_options.set("movflags", DIRECT_ARCHIVE_MP4_MOVFLAGS);
     octx.write_header_with(output_options)
         .map_err(|e| format!("direct_write_header_failed:{e}"))?;
+    let output_time_base = octx
+        .stream(output_stream_index)
+        .map(|stream| stream.time_base())
+        .ok_or_else(|| "static_output_stream_missing".to_string())?;
 
     let duration_ms = segment_duration.as_millis().clamp(1, i64::MAX as u128) as i64;
     let mut frame = frame.clone();

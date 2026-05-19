@@ -1,0 +1,352 @@
+# Sesame DVR API
+
+Документ описывает HTTP API, доступный в текущем runtime Sesame DVR. Список
+сверен с `lib/sesame_dvr/web/router.ex` и
+`lib/sesame_dvr/web/onvif_runtime_router.ex`.
+
+## Общие правила
+
+- Базовый URL примеров: `http://127.0.0.1:3000`.
+- JSON endpoints принимают и возвращают `application/json`.
+- Для всех `GET` маршрутов также работает `HEAD`, потому что runtime использует
+  `Plug.Head`.
+- Path-параметры `:camera`, `:name`, `:id`, `:volume_id`, `:camera_id` нужно
+  URL-encode'ить.
+- Management API под `/api/...` и Flussonic-compatible API под
+  `/streamer/api/v3/...` защищены management auth.
+- Playback/media endpoints авторизуются настройками конкретного потока:
+  `authMode=none`, `static` или `authBackend`.
+
+## Management Auth
+
+Management endpoints доступны с loopback-адресов без remote-доступа. Для
+удалённого доступа должен быть включён remote management и передан токен одним
+из способов:
+
+```http
+Authorization: Bearer <token>
+Authorization: <token>
+X-Management-Token: <token>
+```
+
+Web UI также может использовать admin session cookie, полученный через
+`POST /api/admin/login`.
+
+## Admin UI и статические ресурсы
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| `GET` | `/admin` | Web UI администрирования. |
+| `GET` | `/admin/:asset` | JS/CSS/assets админки. |
+| `GET` | `/admin/status-icons/:variant/:asset` | Иконки статусов. |
+| `GET` | `/dashboard` | Совместимый вход на dashboard. |
+| `GET` | `/dashboard/:asset` | Assets dashboard. |
+| `GET` | `/player/:asset` | Assets embed/player. |
+| `GET` | `/i18n/:asset` | Файлы локализации UI/player. |
+| `GET` | `/api/i18n` | Текущая локализация через JSON API. |
+
+## Admin Session
+
+| Метод | Путь | Body/Query | Ответ |
+| --- | --- | --- | --- |
+| `GET` | `/api/admin/session` | - | `{authenticated, passwordConfigured, passwordChangeRequired}`. |
+| `POST` | `/api/admin/login` | `{"login":"admin","password":"..."}` или `{"password":"..."}` | Ставит session cookie и возвращает состояние сессии. |
+| `POST` | `/api/admin/logout` | - | Удаляет session cookie. |
+| `POST` | `/api/admin/management-token/rotate` | - | Генерирует новый management token и возвращает его один раз. |
+
+## Playback И Media API
+
+Playback endpoints отдают CORS headers, чтобы embed/player мог работать с
+другого origin.
+
+| Метод | Путь | Query/Body | Назначение |
+| --- | --- | --- | --- |
+| `GET` | `/:camera/embed.html` | `dvr=true|false`, `token` | Встроенный player. |
+| `GET` | `/:camera/playback_info.json` | `token` | Доступность HLS/WebRTC и codec summary. |
+| `GET` | `/:camera/live.m3u8` | `token` | Live HLS playlist. |
+| `GET` | `/:camera/index.m3u8` | `token` | Alias live HLS. |
+| `GET` | `/:camera/video.m3u8` | `token` | Alias live HLS. |
+| `GET` | `/:camera/live.fmp4.m3u8` | `token` | Alias live fMP4 HLS. |
+| `GET` | `/:camera/index.fmp4.m3u8` | `token` | Alias live fMP4 HLS. |
+| `GET` | `/:camera/video.fmp4.m3u8` | `token` | Alias live fMP4 HLS. |
+| `GET` | `/:camera/dvr.m3u8` | `start`, `end`, `token` | Archive HLS по ISO/Unix времени. |
+| `GET` | `/:camera/index-:from-:duration.m3u8` | `token` | Archive HLS по Unix seconds. |
+| `GET` | `/:camera/index-:from-:duration.fmp4.m3u8` | `token` | Archive fMP4 HLS по Unix seconds. |
+| `GET` | `/:camera/archive-:from-:duration.mp4` | `token` | MP4 export archive interval. |
+| `GET` | `/:camera/recording_status.json` | `token` | Flussonic-compatible archive ranges. `from` и `duration` всегда integer seconds. |
+| `GET` | `/:camera/timeline_ranges.json` | `from`, `to`, `bucket`, `token` | Archive ranges для UI timeline с optional bucket aggregation. |
+| `GET` | `/:camera/motion_events.json` | `from`, `to`, `bucket`/`bucketSeconds`, `token` | Агрегированные ONVIF motion intervals по потоку. |
+| `GET` | `/:camera/preview.mp4` | `token` | Самый свежий MP4 preview. |
+| `GET` | `/:camera/preview.jpg` | `token` | Самый свежий JPEG preview. |
+| `GET` | `/:camera/:timestamp-preview.jpg` | `token` | JPEG preview, ближайший к Unix timestamp. |
+| `GET` | `/:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4` | `token` | Date-based MP4 preview. |
+| `GET` | `/:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.jpg` | `token` | Date-based JPEG preview. |
+| `GET` | `/:camera/:resource` | `token` | Generic route для live aliases, preview aliases и других single-resource playback paths. |
+| `GET` | `/:camera/:year/:month/:day/:hour/:minute/:resource` | `token` | Generic route для date-based preview resources. |
+| `POST` | `/:camera/whep/` | SDP offer body | Native WebRTC/WHEP. Возвращает `201`, SDP answer и `Location`. |
+| `DELETE` | `/:camera/whep/:session_id` | - | Закрывает WHEP session. |
+| `GET` | `/dvr/*path_parts` | `token` | Прямой доступ к archive segment файлам default volume. |
+| `GET` | `/dvr/v/:volume_id/:camera/*relative_parts` | `token` | Прямой доступ к archive файлам MultiVolume. |
+
+## System API
+
+| Метод | Путь | Query/Body | Назначение |
+| --- | --- | --- | --- |
+| `GET` | `/api/system/status` | `debug`, `samples`, `includeSamples`, `stateSize`, `cacheTtlMs` | Снимок CPU/RAM/disk/network/streams/runtime. |
+| `GET` | `/api/system/history` | `range`, `max_points`/`maxPoints` | История метрик dashboard. |
+| `GET` | `/api/system/version` | - | Build id, commit, target, NIF metadata. |
+| `GET` | `/api/system/license` | - | License, lease, anchor и native guard status. |
+| `POST` | `/api/system/license/renew` | - | Принудительное продление online lease/license. |
+| `GET` | `/api/system/update/status` | - | Состояние update launcher. |
+| `POST` | `/api/system/update/check` | - | Alias status refresh для update launcher. |
+| `POST` | `/api/system/update/start` | - | Запуск update job. |
+| `POST` | `/api/system/update/rollback` | - | Запуск rollback job, если доступен. |
+| `GET` | `/api/system/orphan-archives` | - | Статус расчёта осиротевших archive/preview данных. |
+| `POST` | `/api/system/orphan-archives/scan` | - | Запускает/обновляет расчёт осиротевших данных. |
+| `DELETE` | `/api/system/orphan-archives` | - | Удаляет найденные осиротевшие archive/preview данные. |
+| `GET` | `/api/system/beam_profile` | `duration_ms`, `limit`, `light` | BEAM reductions/profile snapshot. |
+| `GET` | `/api/system/ingest_profile` | `limit` | Per-stream/per-stage ingest profile. |
+| `GET` | `/api/system/reconciliation_profile` | `duration_ms`, `limit` | Profiling reconciliation work. |
+| `GET` | `/api/system/segment_index_profile` | `iterations`, `range_seconds`, `camera_limit`, `no_playlists` | SegmentIndex diagnostics. |
+
+## Config API
+
+| Метод | Путь | Body | Назначение |
+| --- | --- | --- | --- |
+| `GET` | `/api/config` | - | Глобальная часть `config.json`. |
+| `PATCH` | `/api/config` | JSON object | Обновляет глобальные настройки. |
+
+Глобальные настройки включают `dvrRoot`, `storage`, preview options,
+`authBackendUrl`, `interfaceLanguage`, ONVIF defaults, cleanup intervals,
+license/update settings и другие поля, которые поддерживает `Config.Store`.
+
+## Storage API
+
+| Метод | Путь | Body | Назначение |
+| --- | --- | --- | --- |
+| `GET` | `/api/storage/volumes` | - | Snapshot storage volumes и catalog status. |
+| `GET` | `/api/storage/catalog-jobs/:job_id` | - | Состояние catalog/audit/rebuild job. |
+| `POST` | `/api/storage/catalog-jobs/:job_id/concurrency` | `{"concurrency": 4}` | Меняет concurrency running catalog job. |
+| `POST` | `/api/storage/volumes/:volume_id/audit` | - | Запускает read-only catalog audit. |
+| `POST` | `/api/storage/volumes/:volume_id/rebuild-catalog` | - | Пересобирает global/hour catalog volume. |
+| `POST` | `/api/storage/volumes/:volume_id/enable` | - | Включает volume. |
+| `POST` | `/api/storage/volumes/:volume_id/disable` | - | Отключает volume и writable. |
+| `POST` | `/api/storage/volumes/:volume_id/writable-on` | - | Разрешает новые записи на volume. |
+| `POST` | `/api/storage/volumes/:volume_id/writable-off` | - | Запрещает новые записи на volume. |
+| `POST` | `/api/storage/volumes/:volume_id/drain` | - | Переводит volume в draining: writable off, active writes завершаются. |
+
+## Streams API
+
+Stream body использует поля камеры из `config.json`:
+
+```json
+{
+  "name": "cam1",
+  "source": "rtsp://user:pass@10.0.0.10/stream",
+  "sourceType": "direct",
+  "enabled": true,
+  "retentionDays": "6h",
+  "disableAudio": false,
+  "ingestProducer": "ffmpeg_nif",
+  "authMode": "none",
+  "authToken": ""
+}
+```
+
+`sourceType` принимает:
+
+- `direct`: RTSP/HLS/file URL или другой URL, который поддерживает native ingest.
+- `push`: stream получает media от внешнего publisher через push-ingest frontend.
+- `image`: статический JPEG source. Сначала загрузите JPEG через
+  `PUT /api/streams/:name/static-image`, затем сохраните возвращённый `source`
+  в stream config.
+
+| Метод | Путь | Body/Query | Назначение |
+| --- | --- | --- | --- |
+| `GET` | `/api/streams` | - | Список потоков с config/runtime/archive status. |
+| `GET` | `/api/streams/:name` | - | Один поток. |
+| `POST` | `/api/streams` | Stream body | Создаёт поток. |
+| `PUT` | `/api/streams/:name` | Stream body/patch | Обновляет поток. |
+| `PATCH` | `/api/streams/:name` | Stream patch | Частично обновляет поток. |
+| `DELETE` | `/api/streams/:name` | `purge`/`purgeArchive` | Удаляет поток; optional purge archive. |
+| `GET` | `/api/streams/:name/logs` | `limit` | Bounded runtime logs конкретного потока. |
+| `GET` | `/api/streams/:name/ffprobe` | - | Cached ffprobe/libavformat metadata. |
+| `POST` | `/api/streams/:name/ffprobe` | - | Принудительный ffprobe diagnostics run. |
+| `POST` | `/api/streams/:name/rebuild-catalog` | - | Пересобирает catalog/hour indexes только для потока. |
+| `PUT` | `/api/streams/:name/static-image` | Raw JPEG body, max 15 MB | Загружает JPEG source в `dvrRoot/static-sources`. |
+| `POST` | `/api/streams/:name/start` | - | Runtime-only start; config `enabled` не меняется. |
+| `POST` | `/api/streams/:name/stop` | - | Runtime-only stop; config `enabled` не меняется. |
+| `POST` | `/api/streams/:name/restart` | - | Runtime restart ingest/supervisor. |
+| `POST` | `/api/streams/:name/push-token/rotate` | - | Ротация publish token для `sourceType=push`. |
+| `POST` | `/api/streams/:name/enable` | - | Persisted enable и runtime sync. |
+| `POST` | `/api/streams/:name/disable` | - | Persisted disable и runtime stop. |
+| `POST` | `/api/streams/bulk` | `{"action":"start","names":["cam1"]}` | Асинхронный bulk job. |
+| `GET` | `/api/streams/bulk/:id` | - | Состояние bulk job. |
+
+Bulk `action`: `start`, `stop`, `enable`, `disable`, `delete`.
+Для `delete` можно передать `purge`, `purgeArchive` или `purge_archive`.
+Runtime bulk parallelism управляется `SESAME_DVR_STREAM_BULK_CONCURRENCY`
+и по умолчанию равен `20`.
+
+### Static JPEG Stream Example
+
+```bash
+SOURCE=$(curl -sS -X PUT \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-binary @offline.jpg \
+  http://127.0.0.1:3000/api/streams/offline/static-image | jq -r .source)
+
+curl -X POST \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "{\"name\":\"offline\",\"sourceType\":\"image\",\"source\":\"$SOURCE\",\"enabled\":true}" \
+  http://127.0.0.1:3000/api/streams
+```
+
+## Flussonic-Compatible Stream API
+
+| Метод | Путь | Body/Query | Назначение |
+| --- | --- | --- | --- |
+| `GET` | `/streamer/api/v3/streams` | `select`, `limit`, `stats.alive`, `stats.running`, `stats.bytes_in` | Список потоков в формате, близком к Flussonic. |
+| `GET` | `/streamer/api/v3/streams/:name` | - | Один поток в Flussonic-compatible формате. |
+| `PUT` | `/streamer/api/v3/streams/:name` | Flussonic stream body | Создать/обновить поток или выключить через `disabled:true`. |
+
+Supported input mapping:
+
+- `inputs[0].url` -> `source`
+- `disabled` -> inverse `enabled`
+- `dvr.expiration` seconds -> `retentionDays`
+- `on_play.url` -> global `authBackendUrl` and stream `authMode=authBackend`
+
+Удаление через Flussonic `DELETE` не реализовано намеренно. Для удаления из
+внешней интеграции используйте `PUT` с `{"name":"cam","disabled":true}`.
+
+Пример поиска проблемных running streams без входящего потока:
+
+```text
+GET /streamer/api/v3/streams?select=name&stats.alive=false&stats.running=true&limit=1000&stats.bytes_in=0
+```
+
+## ONVIF API
+
+| Метод | Путь | Body/Query | Назначение |
+| --- | --- | --- | --- |
+| `GET` | `/api/onvif/devices` | `q`, `page`, `pageSize` | Список ONVIF устройств. |
+| `POST` | `/api/onvif/devices/scan` | - | Сканирует ONVIF candidates из RTSP sources в config. |
+| `POST` | `/api/onvif/devices/scan-stream` | `{"name":"stream","dryRun":true}` | Сканирует ONVIF device для одного stream. |
+| `POST` | `/api/onvif/devices/capabilities/check` | `{"ids":["..."]}` | Batch capabilities check, max 200 ids. |
+| `POST` | `/api/onvif/devices` | Device body | Добавляет устройство. |
+| `PUT` | `/api/onvif/devices/:id` | Device body | Полное обновление устройства. |
+| `PATCH` | `/api/onvif/devices/:id` | Device patch | Частичное обновление устройства. |
+| `DELETE` | `/api/onvif/devices/:id` | - | Удаляет устройство и останавливает events collector. |
+| `POST` | `/api/onvif/devices/:id/check` | - | Проверяет устройство и capabilities. |
+| `GET` | `/api/onvif/devices/:id/events/status` | - | Runtime status events collector. |
+| `GET` | `/api/onvif/events/subscriptions` | - | Список всех event collectors. |
+| `POST` | `/api/onvif/events/subscriptions/bulk` | `{"action":"start","ids":["..."]}` | Batch start/stop collectors. |
+| `POST` | `/api/onvif/devices/:id/events/subscribe` | - | Включает и запускает PullPoint collector. |
+| `POST` | `/api/onvif/devices/:id/events/unsubscribe` | - | Останавливает collector и выключает `eventsEnabled`. |
+| `GET` | `/api/onvif/devices/:id/events` | см. ниже | Список/таймлайн событий. |
+| `DELETE` | `/api/onvif/devices/:id/events` | - | Удаляет сохранённые события устройства. |
+
+Device body:
+
+```json
+{
+  "id": "cam1",
+  "name": "cam1",
+  "host": "10.0.0.10",
+  "port": 80,
+  "path": "/onvif/device_service",
+  "username": "admin",
+  "password": "secret",
+  "enabled": true,
+  "eventsEnabled": false,
+  "eventsPullIntervalMs": 5000,
+  "sourceStreams": ["cam1"]
+}
+```
+
+Events query:
+
+- `from`, `to`: Unix seconds, milliseconds, or ISO-like time accepted by parser.
+- `page`, `pageSize`/`limit`: page of list events, max `2000`.
+- `before`, `after`: cursor-like filters by event time.
+- `events=false`: не возвращать list events, только timeline chunk.
+- `timeline=true`: добавить `timelineEvents`.
+- `timelineFrom`, `timelineTo`: границы timeline chunk.
+- `timelineCarry=true`: добавить последнее событие перед `timelineFrom`.
+
+## Edge Agent API
+
+Подробный контракт Edge Agent описан отдельно:
+[docs/edge-agent-api.ru.md](./edge-agent-api.ru.md).
+
+| Метод | Путь | Body/Query | Назначение |
+| --- | --- | --- | --- |
+| `GET` | `/api/agents` | - | Список edge agents. |
+| `POST` | `/api/agents` | Agent body | Создать agent и enrollment. |
+| `POST` | `/api/agents/enroll` | Enrollment body | Enrollment handshake от agent. |
+| `GET` | `/api/agents/:id` | - | Один agent. |
+| `PUT` | `/api/agents/:id` | Agent body/patch | Обновить agent. |
+| `PATCH` | `/api/agents/:id` | Agent patch | Обновить agent. |
+| `DELETE` | `/api/agents/:id` | - | Удалить agent. |
+| `POST` | `/api/agents/:id/enrollment-password` | `{"password":"..."}` | Задать enrollment password. |
+| `POST` | `/api/agents/:id/revoke` | - | Revoke agent. |
+| `POST` | `/api/agents/:id/rotate-secret` | - | Ротация agent secret. |
+| `GET` | `/api/agents/:id/cameras` | - | Камеры, известные agent. |
+| `PUT` | `/api/agents/:id/cameras` | `{"cameras":[...]}` | Заменить список камер agent. |
+| `GET` | `/api/agents/:id/cameras/:camera_id/snapshot.jpg` | `fresh`, `timeoutMs` | Получить snapshot через agent. |
+| `GET` | `/api/agents/:id/cameras/:camera_id/onvif/events` | same as agent event store | События agent camera. |
+| `POST` | `/api/agents/:id/onvif/events/batch` | Batch events | Приём ONVIF events от agent; agent-auth. |
+| `POST` | `/api/agents/:id/cameras/scan` | Optional command body | Команда agent: scan ONVIF cameras. |
+| `POST` | `/api/agents/:id/diagnostics` | Optional command body | Команда agent: diagnostics. |
+| `GET` | `/api/agents/:id/logs` | - | Logs agent. |
+| `GET` | `/api/agents/:id/commands` | - | Commands history/queue. |
+| `POST` | `/api/agents/:id/commands` | `{"command":"...","payload":{},"timeoutMs":...}` | Произвольная команда agent. |
+| `GET` | `/agent/v1/connect` | headers/query auth, WebSocket upgrade | Persistent WebSocket channel agent -> Sesame DVR. |
+
+## Push Ingest Callback API
+
+Эти endpoints вызываются RTMP/SRT frontend'ом или интеграционным publish
+слоем. Они принимают query string, `application/x-www-form-urlencoded` или JSON.
+
+| Метод | Путь | Поля | Назначение |
+| --- | --- | --- | --- |
+| `GET` | `/api/push-ingest/sessions` | - | Active push sessions. |
+| `POST` | `/api/push-ingest/rtmp/publish` | `streamName`/`stream`/`name`, `token`/`publishToken`, optional `args` | Authorize and open publish session. |
+| `POST` | `/api/push-ingest/rtmp/update` | `sessionId` или stream name, bytes/codecs stats | Heartbeat/stats update. |
+| `POST` | `/api/push-ingest/rtmp/done` | `sessionId` или stream name, `reason` | Закрыть publish session. |
+
+## Sessions And Logs
+
+| Метод | Путь | Query | Назначение |
+| --- | --- | --- | --- |
+| `GET` | `/api/sessions` | - | Active WebRTC, HLS и playback client counters. |
+| `GET` | `/api/logs` | `limit` | Merged Sesame DVR + ONVIF runtime event log, max `1000`. |
+
+## ONVIF Runtime Internal API
+
+Когда ONVIF collectors вынесены в отдельный сервис, DVR runtime проксирует часть
+команд во внутренний ONVIF runtime. Эти endpoints не предназначены как внешний
+публичный API.
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| `GET` | `/api/onvif/events/subscriptions` | Runtime collectors snapshot. |
+| `GET` | `/api/logs` | Runtime logs. |
+| `GET` | `/api/system/beam_profile` | BEAM profile ONVIF service. |
+| `GET` | `/api/onvif/devices/:id/events/status` | Collector status. |
+| `POST` | `/api/onvif/runtime/config/reload` | Reload config in ONVIF runtime. |
+| `POST` | `/api/onvif/runtime/devices/:id/events/subscribe` | Runtime-only subscribe. |
+| `POST` | `/api/onvif/runtime/devices/:id/events/unsubscribe` | Runtime-only unsubscribe. |
+
+## Common Error Shape
+
+Management JSON endpoints обычно возвращают:
+
+```json
+{"error": "error_code", "reason": "..."}
+```
+
+Playback/media endpoints могут возвращать plain text ошибки (`403 Forbidden`,
+`404 Not found`, `503 ...`) для совместимости с плеерами и media clients.

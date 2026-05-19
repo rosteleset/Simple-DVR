@@ -88,6 +88,10 @@ mix run --no-halt
 
 ## Основные эндпоинты
 
+Ниже перечислены основные playback/runtime endpoints для быстрой навигации.
+Полный справочник всех HTTP API методов, параметров и payloads:
+[docs/sesame-dvr-api.ru.md](./docs/sesame-dvr-api.ru.md).
+
 - `GET /:camera/live.m3u8` (алиасы: `index.m3u8`, `video.m3u8`, `*.fmp4.m3u8`)
 - `GET /:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
 - `GET /:camera/index-:timestamp-:duration.fmp4.m3u8`
@@ -172,7 +176,7 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 
 Ключевые параметры:
 
-- `dvrRoot`: базовая директория DVR (по умолчанию `/var/dvr`); для legacy/default SingleVolume сегменты пишутся в `dvrRoot/segments`, preview-ролики в `dvrRoot/previews`, загруженные статические JPEG-источники в `dvrRoot/static-sources`, JSONL-файлы ONVIF events в `dvrRoot/onvif-events`
+- `dvrRoot`: базовая директория DVR (по умолчанию `/var/dvr`); для default SingleVolume сегменты пишутся в `dvrRoot/segments`, preview-ролики в `dvrRoot/previews`, загруженные статические JPEG-источники в `dvrRoot/static-sources`, JSONL-файлы ONVIF events в `dvrRoot/onvif-events`
 - `storage`: опциональный блок SingleVolume/MultiVolume хранилища; без него автоматически используется volume `default` с root=`dvrRoot`. В MultiVolume режиме archive URLs используют `/dvr/v/<volume_id>/...`, а writer выбирает volume по policy `single`, `round_robin`, `weighted_round_robin` или `least_used`. Подробно: [docs/dvr-storage-configuration.ru.md](./docs/dvr-storage-configuration.ru.md).
 - `previewEnabled`: включает периодическую генерацию preview-роликов; на больших инсталляциях можно отключить
 - `previewJpegEnabled`: дополнительно сохраняет JPEG preview рядом с MP4 preview и отдает их через `/:camera/preview.jpg` и `/:camera/:timestamp-preview.jpg`
@@ -200,9 +204,13 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 
 Дополнительные runtime-настройки индекса DVR задаются через environment:
 
-- `SESAME_DVR_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`: grace-period перед `segment_index_recent_reconcile_needed` для свежего `mtime` текущей/предыдущей hour-директории, по умолчанию `2000`. Это даёт `SegmentWatcher` время доставить debounce-событие после записи сегмента и снижает ложные warning/reconcile при нормальной гонке `inotify`/debounce. `0` отключает grace-period.
+- `SESAME_DVR_SEGMENT_INDEX_APPLY_DELAY_MS`: маленькое coalescing-окно перед применением накопленных segment events внутри `SegmentIndex`, по умолчанию `250`. Это батчит `writer_committed` уведомления без изменения durability архива; `0` включает немедленное применение для тестов или диагностики.
+- `SESAME_DVR_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`: compatibility grace-period перед `segment_index_recent_reconcile_needed` для свежего `mtime` текущей/предыдущей hour-директории, по умолчанию `2000`. Production catalog-storage path не использует старый recursive filesystem watcher; настройка оставлена для manual/test reconciliation paths. `0` отключает grace-period.
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_AFTER_MS`: idle-delay перед delayed GC/hibernate для раздутого `SegmentIndex`, по умолчанию `15000`. `0` отключает delayed heap shrink.
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_THRESHOLD_BYTES`: порог памяти одного процесса `SegmentIndex` для delayed heap shrink, по умолчанию `67108864` bytes.
+- `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS`: idle debounce перед сбросом накопленных hour-index обновлений из `ArchiveIndexQueue` в `global_segment_catalog.term`, по умолчанию `10000`.
+- `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS`: максимальная задержка dirty global catalog при постоянном ingest, по умолчанию `60000`. Hour `.term` indexes всё равно пишутся сразу; coalescing касается только global catalog snapshot.
+- `SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH`: максимальное число segment registrations в одном batch `ArchiveIndexQueue`, по умолчанию `128`.
 - `SESAME_DVR_STREAM_BULK_CONCURRENCY`: максимальная параллельность runtime start/stop/enable/disable в `POST /api/streams/bulk`, по умолчанию `20`. Bulk enable/disable пишут persistent config один раз на пачку, а затем перезапускают затронутые runtime с этим лимитом параллельности. Delete остаётся последовательным.
 
 `ffmpeg_nif` является единственным ingest backend. Он открывает RTSP/URL через libavformat, пишет self-initializing fMP4 segments напрямую в archive volume, поддерживает native H.264 плюс поддерживаемый браузером HEVC WebRTC/WHEP forwarding, G.711 PCMA/PCMU audio passthrough для WebRTC и умеет генерировать статический H.264/fMP4 archive/HLS и WHEP samples из JPEG-источника. В protected runtime нет CLI fallback при недоступной native `.so`. Сборка локального NIF:

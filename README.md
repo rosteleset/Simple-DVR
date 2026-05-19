@@ -130,6 +130,10 @@ Management API endpoints under `/api/...` do not expose CORS headers.
 `recording_status.json` returns Flussonic-compatible archive ranges with integer
 Unix `from` values and integer `duration` values in seconds.
 
+Full HTTP API reference, including management, playback, ONVIF, Edge Agent,
+push-ingest, and Flussonic-compatible endpoints:
+[docs/sesame-dvr-api.ru.md](./docs/sesame-dvr-api.ru.md).
+
 Protected deployment is documented in
 [docs/INSTALL-PROTECTED.ru.md](./docs/INSTALL-PROTECTED.ru.md). Public
 evaluation install is documented in
@@ -145,7 +149,7 @@ See [config.example.json](./config.example.json).
 
 Key parameters:
 
-- `dvrRoot`: base DVR directory (defaults to `/var/dvr`); for legacy/default SingleVolume, segments are written to `dvrRoot/segments`, preview clips to `dvrRoot/previews`, uploaded static JPEG stream sources to `dvrRoot/static-sources`, and ONVIF event JSONL files to `dvrRoot/onvif-events`
+- `dvrRoot`: base DVR directory (defaults to `/var/dvr`); for the default SingleVolume, segments are written to `dvrRoot/segments`, preview clips to `dvrRoot/previews`, uploaded static JPEG stream sources to `dvrRoot/static-sources`, and ONVIF event JSONL files to `dvrRoot/onvif-events`
 - `storage`: optional SingleVolume/MultiVolume storage block; without it Sesame DVR uses volume `default` with root=`dvrRoot`. In MultiVolume mode archive URLs use `/dvr/v/<volume_id>/...`, and the writer selects a volume with policy `single`, `round_robin`, `weighted_round_robin`, or `least_used`.
 - `previewEnabled`: enables periodic preview clip generation; can be disabled for large installations
 - `previewJpegEnabled`: additionally stores JPEG previews next to MP4 previews and serves them through `/:camera/preview.jpg` and `/:camera/:timestamp-preview.jpg`

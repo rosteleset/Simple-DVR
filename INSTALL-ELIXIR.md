@@ -14,9 +14,8 @@ Sesame DVR is an Elixir service that keeps:
 
 - Elixir 1.19+
 - Erlang/OTP 28+
-- `ffmpeg` for MP4 preview generation and MP4 export
+- `ffprobe` only for on-demand diagnostics metadata refresh
 - for default `ingestProducer: "ffmpeg_nif"`: Rust/Cargo, `pkg-config`, `libclang` for bindgen, and FFmpeg development headers/libraries (`libavformat`, `libavcodec`, `libavutil`, `libavdevice`, `libswresample`, `libswscale`); protected runtime fails closed when the native library is missing or cannot be loaded
-- `inotifywait` from `inotify-tools` on Linux for event-driven archive indexing
 - `nginx` for the usual production `/dvr/` alias setup
 
 ## Config
@@ -68,6 +67,9 @@ mix run --no-halt
 ```
 
 ## API compatibility
+
+Full HTTP API reference, including payloads and query parameters:
+[docs/sesame-dvr-api.ru.md](./docs/sesame-dvr-api.ru.md).
 
 The Elixir runtime keeps these endpoints:
 
@@ -168,7 +170,12 @@ Sesame DVR also runs a runtime reconciler and an ingest producer health check. I
 
 Sesame DVR writes durable archive segments under `dvrRoot/segments/<camera>/...`, preview MP4 files under `dvrRoot/previews/<camera>/...`, and uploaded static JPEG stream sources under `dvrRoot/static-sources`. `ingestProducer` defaults to `ffmpeg_nif`: FFmpeg libraries run through a Rustler NIF for HLS/fMP4 ingest without an external `ffmpeg` OS process. It has internal codec discovery, can generate static H.264/fMP4 archive/HLS plus WHEP samples from `sourceType=image`, and does not need ffprobe-based FFmpeg argument recommendations. In protected runtime a missing or unloadable native `.so` returns an error instead of delegating to CLI ffmpeg. Public HLS segment URLs use `/dvr/<camera>/...`; the HTTP handler maps them to `dvrRoot/segments`.
 
-Sesame DVR runs one root segment watcher for `dvrRoot/segments` instead of one watcher per camera. On Linux it starts `inotifywait` directly and subscribes only to `close_write`, `moved_to`, and `create`, so in-progress `.m4s` `modify` noise does not enter the BEAM mailbox. Completed `.m4s` events are routed by archive path, while new archive hour directories trigger a targeted archive reconciliation. If `inotifywait` cannot watch `dvrRoot/segments`, the watcher writes a warning to the global log, enables polling in segment indexes, and retries with backoff from 1 to 60 seconds. Runtime start also requests an initial archive rescan. Segment indexes also check current/previous hour-dir metadata every 10 seconds; if archive files appear without a watcher event, the index is rebuilt from disk. Preview generation writes outside the watched segment tree, so preview file creation does not affect segment directory metadata.
+Sesame DVR does not run the old recursive filesystem watcher in the production
+catalog-storage path. New segment metadata is registered by
+`ArchiveIndexQueue` as part of the ingest commit flow and written into
+per-hour indexes plus a coalesced `global_segment_catalog.term`. Runtime start
+requests an initial archive reconciliation, and targeted rebuild/audit endpoints
+remain available for recovery after manual filesystem changes.
 
 The previous Membrane ingest producer is preserved only as experimental reference code under `experimental/membrane_ingest/`. It is outside the default Mix build, not available in the admin UI or config API, and not used by the current project runtime. The supported `ingestProducer` value is `ffmpeg_nif`.
 
@@ -509,14 +516,14 @@ You can keep the current deployment shape:
 
 With the default `dvrRoot=/var/dvr`, the `/dvr/` alias should point at `/var/dvr/segments/`, not at `/var/dvr/`.
 If player pages are served from another origin, add CORS headers to this nginx
-`/dvr/` location too; playlists can be proxied by Elixir, but init and media
+`/dvr/` location too; playlists can be proxied by Elixir, but fMP4 media
 segments are usually served directly by nginx.
 
 The nginx worker also needs traverse/read access to the public media root. Keep
 state/config directories private, but make sure `/var/dvr` and
 `/var/dvr/segments` are executable by nginx, for example with
 `sudo chmod 755 /var/dvr /var/dvr/segments`. If this is missing, HLS playlists
-can still return `200`, but `/dvr/.../init-*.mp4` and `.m4s` return `403`; the
+can still return `200`, but `/dvr/.../*.fmp4` segment requests return `403`; the
 browser player then reports `The element has no supported sources`.
 
 ## DVR Layout Migration
@@ -528,7 +535,7 @@ Versions before the split storage layout wrote everything under `/var/dvr/<camer
 - `/var/dvr/onvif-events/...` for ONVIF motion-event JSONL files;
 - public segment URLs remain `/dvr/<camera>/...`.
 
-If you update the code and nginx alias without migrating the data, old archive files under `/var/dvr/<camera>/...` will not be found. Run the migration while Sesame DVR is stopped so ffmpeg cannot write into the old tree during the move.
+If you update the code and nginx alias without migrating the data, old archive files under `/var/dvr/<camera>/...` will not be found. Run the migration while Sesame DVR is stopped so ingest cannot write into the old tree during the move.
 
 Commands for the default `dvrRoot=/var/dvr`. Set `SERVICE` to the systemd unit that actually runs the Elixir service; the rbt staging host uses `sesame-dvr`.
 
@@ -562,7 +569,7 @@ DVR_GROUP="$(systemctl show "$SERVICE" -p Group --value)"
 sudo chown -R "$DVR_USER:$DVR_GROUP" /var/dvr
 
 # nginx must be able to traverse the public media root. Otherwise the playlist
-# opens, but /dvr/.../init-*.mp4 and .m4s return 403.
+# opens, but /dvr/.../*.fmp4 returns 403.
 sudo chmod 755 /var/dvr /var/dvr/segments
 ```
 

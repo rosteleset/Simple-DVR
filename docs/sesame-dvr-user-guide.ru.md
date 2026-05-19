@@ -621,7 +621,7 @@ data.
 - `/var/lib/sesame-dvr/license.json` - лицензия;
 - `/var/lib/sesame-dvr/license-lease.json` - online lease;
 - `/var/lib/sesame-dvr/current_anchor.so` - текущий per-instance anchor;
-- `/var/dvr/segments` - видеоархив legacy/default layout;
+- `/var/dvr/segments` - видеоархив default SingleVolume layout;
 - `/var/dvr/previews` - preview cache;
 - `/var/dvr/onvif-events` - ONVIF events;
 - `/var/dvr/tmp` - временные файлы installer/update/debug;
@@ -862,6 +862,9 @@ sudo sesame-dvr-repair
 места может потребоваться `Проверить` или `Пересобрать каталог`.
 
 ## HTTP endpoints для интеграций
+
+Полный справочник всех HTTP API методов, параметров и payloads:
+[sesame-dvr-api.ru.md](./sesame-dvr-api.ru.md).
 
 Основные playback endpoints:
 
