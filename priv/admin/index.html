@@ -910,17 +910,30 @@
               </section>
 
               <section class="agent-tools">
+                <h4>Действия агента</h4>
                 <div class="button-row">
-                  <button id="scan-agent-cameras" type="button">Scan cameras</button>
-                  <button id="collect-agent-diagnostics" type="button">Diagnostics</button>
+                  <button id="scan-agent-cameras" type="button">Найти камеры</button>
+                  <button id="collect-agent-diagnostics" type="button">Диагностика</button>
                   <button id="refresh-agent-detail" type="button" data-i18n="refresh">Обновить детали</button>
                 </div>
-                <div class="button-row">
-                  <button type="button" data-agent-camera-action="start_media">Start media</button>
-                  <button type="button" data-agent-camera-action="stop_media">Stop media</button>
-                  <button type="button" data-agent-camera-action="restart_media">Restart media</button>
-                  <button type="button" data-agent-camera-action="start_onvif_events">Start ONVIF events</button>
-                  <button type="button" data-agent-camera-action="stop_onvif_events">Stop ONVIF events</button>
+                <div class="agent-bulk-actions">
+                  <div>
+                    <strong>Для всех камер агента</strong>
+                    <small>Команды отправляются всем камерам из текущей конфигурации агента.</small>
+                  </div>
+                  <div class="agent-camera-command-groups">
+                    <div class="agent-camera-command-group">
+                      <span>Media</span>
+                      <button type="button" data-agent-camera-action="start_media">Старт</button>
+                      <button type="button" data-agent-camera-action="restart_media">Рестарт</button>
+                      <button type="button" data-agent-camera-action="stop_media">Стоп</button>
+                    </div>
+                    <div class="agent-camera-command-group">
+                      <span>ONVIF</span>
+                      <button type="button" data-agent-camera-action="start_onvif_events">Старт</button>
+                      <button type="button" data-agent-camera-action="stop_onvif_events">Стоп</button>
+                    </div>
+                  </div>
                 </div>
                 <div id="agent-operation-result" class="operation-result"></div>
               </section>
@@ -1058,7 +1071,7 @@
 
               <section class="agent-cameras-section">
                 <div class="section-head compact">
-                  <h4>Agent cameras</h4>
+                  <h4>Камеры агента</h4>
                   <span id="agent-camera-count">0</span>
                 </div>
                 <div class="agent-camera-list" id="agent-cameras"></div>

@@ -6783,21 +6783,41 @@
             <button type="button" class="danger" data-agent-camera-delete>Удалить</button>
           </div>
         </div>
-        <span></span>
-        <small></small>
+        <span class="agent-camera-status-line"></span>
+        <small class="agent-camera-detail-line"></small>
+        <div class="agent-camera-command-groups">
+          <div class="agent-camera-command-group">
+            <span>Media</span>
+            <button type="button" data-agent-camera-command="start_media">Старт</button>
+            <button type="button" data-agent-camera-command="restart_media">Рестарт</button>
+            <button type="button" data-agent-camera-command="stop_media">Стоп</button>
+          </div>
+          <div class="agent-camera-command-group">
+            <span>ONVIF</span>
+            <button type="button" data-agent-camera-command="start_onvif_events">Старт</button>
+            <button type="button" data-agent-camera-command="stop_onvif_events">Стоп</button>
+          </div>
+        </div>
       `;
       item.dataset.agentCameraId = camera.agentCameraId || "";
       item.querySelector("strong").textContent = camera.name || camera.agentCameraId;
-      const configError = licenseFeatureError("edge_agent") || agentCapabilityError(agent, agentCommandCapabilities("update_camera_config"));
-      item.querySelectorAll("[data-agent-camera-edit], [data-agent-camera-delete]").forEach((button) => {
-        button.disabled = Boolean(configError);
-        button.title = configError;
-      });
-      item.querySelector("span").textContent = [
+      const editError = licenseFeatureError("edge_agent") || agentCapabilityError(agent, agentCommandCapabilities("update_camera_config"));
+      const deleteError = licenseFeatureError("edge_agent") || agentCapabilityError(agent, agentCommandCapabilities("delete_camera_config"));
+      const editButton = item.querySelector("[data-agent-camera-edit]");
+      const deleteButton = item.querySelector("[data-agent-camera-delete]");
+      if (editButton) {
+        editButton.disabled = Boolean(editError);
+        editButton.title = editError || tr("editAgentCameraTitle", "Изменить постоянную конфигурацию камеры на агенте");
+      }
+      if (deleteButton) {
+        deleteButton.disabled = Boolean(deleteError);
+        deleteButton.title = deleteError || tr("deleteAgentCameraTitle", "Удалить камеру из конфигурации агента");
+      }
+      item.querySelector(".agent-camera-status-line").textContent = [
         agentValueSummary(camera.mediaStatus, tr("media", "media")),
         agentOnvifStatusSummary(onvifStatus)
       ].filter(Boolean).join(" · ") || "-";
-      item.querySelector("small").textContent = [
+      item.querySelector(".agent-camera-detail-line").textContent = [
         camera.agentCameraId,
         camera.rtspUrlRedacted,
         camera.rtmpTimestampRewriteFps ? `${tr("timestampRewrite", "timestamp rewrite")} ${camera.rtmpTimestampRewriteFps} fps` : "",
@@ -6805,6 +6825,12 @@
       ]
         .filter(Boolean)
         .join(" · ");
+      item.querySelectorAll("[data-agent-camera-command]").forEach((button) => {
+        const command = button.dataset.agentCameraCommand;
+        const error = licenseFeatureError("edge_agent") || agentCapabilityError(agent, agentCommandCapabilities(command));
+        button.disabled = Boolean(error);
+        button.title = error || agentCameraCommandTitle(command);
+      });
       els.agentCameras.appendChild(item);
     }
   }
@@ -7168,6 +7194,39 @@
     await loadAgentDetail(agent.id);
     els.agentOperationResult.textContent = JSON.stringify(summary, null, 2);
     toast(tr("agentBulkCommandQueued", "Bulk команда отправлена: {ok}/{total}", { ok: summary.ok, total: summary.total }));
+  }
+
+  async function runAgentCameraAction(command, agentCameraId) {
+    const agent = agentById(state.selectedAgentId);
+    if (!agent) throw new Error("agent is not selected");
+    if (!agentCameraId) throw new Error("agent camera is not selected");
+    const result = await jsonApi(`/api/agents/${encodeURIComponent(agent.id)}/commands`, "POST", {
+      command,
+      payload: {
+        cameraId: agentCameraId,
+        agentCameraId
+      }
+    });
+    els.agentOperationResult.textContent = JSON.stringify(result, null, 2);
+    await loadAgentDetail(agent.id);
+    toast(tr("agentCameraCommandQueued", "Команда отправлена камере {id}", { id: agentCameraId }));
+  }
+
+  function agentCameraCommandTitle(command) {
+    switch (command) {
+      case "start_media":
+        return tr("agentStartMediaTitle", "Запустить публикацию media для связанного SesameDVR-потока");
+      case "restart_media":
+        return tr("agentRestartMediaTitle", "Перезапустить публикацию media для связанного SesameDVR-потока");
+      case "stop_media":
+        return tr("agentStopMediaTitle", "Остановить текущую публикацию media на агенте");
+      case "start_onvif_events":
+        return tr("agentStartOnvifTitle", "Запустить сбор ONVIF events для этой камеры");
+      case "stop_onvif_events":
+        return tr("agentStopOnvifTitle", "Остановить сбор ONVIF events для этой камеры");
+      default:
+        return "";
+    }
   }
 
   async function saveAgentRemoteSettings() {
@@ -10847,6 +10906,10 @@
           state.agentCameraConfigFormDirty = false;
           renderAgentCameraConfigForm(agentById(state.selectedAgentId), { reset: true });
           guarded(() => deleteAgentCameraConfig(cameraId));
+        } else {
+          const commandButton = event.target.closest("[data-agent-camera-command]");
+          const command = commandButton && commandButton.dataset.agentCameraCommand;
+          if (command) guarded(() => runAgentCameraAction(command, cameraId));
         }
       });
     }

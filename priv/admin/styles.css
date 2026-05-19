@@ -1447,10 +1447,33 @@ video {
   background: var(--surface);
 }
 
+.agent-tools {
+  display: grid;
+  gap: 10px;
+}
+
 .agent-instructions textarea {
   min-height: 74px;
   margin-top: 10px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.agent-bulk-actions {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.agent-bulk-actions strong,
+.agent-bulk-actions small {
+  display: block;
+}
+
+.agent-bulk-actions small {
+  color: var(--muted);
 }
 
 .agent-camera-list,
@@ -1486,6 +1509,33 @@ video {
 .agent-camera-item-actions button {
   min-height: 32px;
   padding: 6px 10px;
+}
+
+.agent-camera-command-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.agent-camera-command-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.agent-camera-command-group > span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.agent-camera-command-group button {
+  min-height: 30px;
+  padding: 5px 9px;
 }
 
 .agent-runtime-item.is-error {
