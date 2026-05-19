@@ -6959,11 +6959,14 @@
     const endpoint = agentOnvifCandidateEndpoint(candidate);
     if (!endpoint.host) return null;
     const configs = allAgentCameraConfigs(agent);
-    return configs.find((camera) => {
+    const exactOnvifMatch = configs.find((camera) => {
       const cameraEndpoint = agentCameraOnvifEndpoint(camera);
       if (!cameraEndpoint || !cameraEndpoint.host) return false;
       return cameraEndpoint.host === endpoint.host && cameraEndpoint.port === endpoint.port;
-    }) || null;
+    });
+    if (exactOnvifMatch) return exactOnvifMatch;
+
+    return configs.find((camera) => agentCameraNetworkHosts(camera).includes(endpoint.host)) || null;
   }
 
   function allAgentCameraConfigs(agent) {
@@ -6994,6 +6997,35 @@
       port: String(onvif.port || "80").trim(),
       path: normalizeOnvifPath(onvif.path || "/onvif/device_service")
     };
+  }
+
+  function agentCameraNetworkHosts(camera) {
+    const hosts = new Set();
+    const onvif = agentCameraOnvifEndpoint(camera);
+    if (onvif && onvif.host) hosts.add(onvif.host);
+    [
+      camera && camera.rtspUrl,
+      camera && camera.rtspUrlRedacted,
+      camera && camera.source,
+      camera && camera.sourceUrl,
+      camera && camera.snapshotUrl,
+      camera && camera.snapshotUrlRedacted
+    ].forEach((value) => {
+      const host = hostFromUrlLike(value);
+      if (host) hosts.add(host);
+    });
+    return Array.from(hosts);
+  }
+
+  function hostFromUrlLike(value) {
+    const raw = String(value || "").trim();
+    if (!raw) return "";
+    try {
+      return normalizeOnvifHost(new URL(raw).hostname);
+    } catch (_error) {
+      const match = raw.match(/^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]+@)?(\[[^\]]+\]|[^:/?#]+)/i);
+      return match ? normalizeOnvifHost(match[1].replace(/^\[|\]$/g, "")) : "";
+    }
   }
 
   function startAgentCameraFromOnvifCandidate(index) {
