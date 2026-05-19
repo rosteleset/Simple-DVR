@@ -2,6 +2,7 @@
 set -eu
 
 FFMPEG_VERSION="${FFMPEG_VERSION:-6.1.4}"
+SRT_VERSION="${SRT_VERSION:-1.5.4}"
 BUILD_DIR="${BUILD_DIR:-/root/sesame-ffmpeg-edge-build}"
 OUTPUT_PATH="${OUTPUT_PATH:-/usr/bin/ffmpeg-edge}"
 JOBS="${JOBS:-2}"
@@ -10,6 +11,8 @@ KEEP_BUILD_DEPS="${KEEP_BUILD_DEPS:-0}"
 TARBALL="ffmpeg-${FFMPEG_VERSION}.tar.xz"
 SOURCE_DIR="ffmpeg-${FFMPEG_VERSION}"
 URL="https://ffmpeg.org/releases/${TARBALL}"
+SRT_TARBALL="srt-${SRT_VERSION}.tar.gz"
+SRT_URL="https://github.com/Haivision/srt/archive/refs/tags/v${SRT_VERSION}.tar.gz"
 BUILD_DEPS=".sesame-ffmpeg-edge-build-deps"
 
 if [ "$(id -u)" != "0" ]; then
@@ -35,7 +38,8 @@ cleanup() {
 trap cleanup EXIT
 
 if command -v apk >/dev/null 2>&1; then
-	apk add --virtual "${BUILD_DEPS}" gcc make binutils perl curl xz tar gzip srt-dev
+	apk add srt
+	apk add --virtual "${BUILD_DEPS}" gcc make binutils perl curl xz tar gzip pkgconf
 else
 	echo "apk is required on OpenWrt/FriendlyWrt target" >&2
 	exit 1
@@ -44,6 +48,29 @@ fi
 rm -rf "${BUILD_DIR}"
 mkdir -p "${BUILD_DIR}"
 cd "${BUILD_DIR}"
+
+if [ ! -f /usr/include/srt/srt.h ] || [ ! -f /usr/lib/pkgconfig/srt.pc ] || [ ! -e /usr/lib/libsrt.so ]; then
+	curl -L --fail "${SRT_URL}" -o "${SRT_TARBALL}"
+	tar -xf "${SRT_TARBALL}"
+	mkdir -p /usr/include/srt /usr/lib/pkgconfig
+	cp "srt-${SRT_VERSION}"/srtcore/*.h /usr/include/srt/
+	if [ ! -e /usr/lib/libsrt.so ]; then
+		ln -sf libsrt.so.1.5 /usr/lib/libsrt.so
+	fi
+	cat >/usr/lib/pkgconfig/srt.pc <<SRTPC
+prefix=/usr
+exec_prefix=\${prefix}
+libdir=\${prefix}/lib
+includedir=\${prefix}/include
+
+Name: srt
+Description: Secure Reliable Transport
+Version: ${SRT_VERSION}
+Libs: -L\${libdir} -lsrt
+Cflags: -I\${includedir}
+SRTPC
+fi
+
 curl -L --fail "${URL}" -o "${TARBALL}"
 tar -xf "${TARBALL}"
 cd "${SOURCE_DIR}"
