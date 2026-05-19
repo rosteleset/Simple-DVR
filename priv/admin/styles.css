@@ -1425,6 +1425,7 @@ video {
 
 .agent-detail-head h4,
 .agent-instructions h4,
+.agent-diagnostics-section h4,
 .agent-discovery-section h4,
 .agent-network-section h4,
 .agent-cameras-section h4,
@@ -1436,6 +1437,7 @@ video {
 .agent-form,
 .agent-instructions,
 .agent-tools,
+.agent-diagnostics-section,
 .agent-discovery-section,
 .agent-remote-settings-section,
 .agent-camera-config-section,
@@ -1610,6 +1612,17 @@ video {
   max-height: 360px;
   overflow: auto;
   white-space: pre-wrap;
+}
+
+.agent-diagnostics-result {
+  min-height: 140px;
+  max-height: 360px;
+  margin-top: 10px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
 }
 
 .operation-result {

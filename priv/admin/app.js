@@ -390,6 +390,9 @@
     refreshAgentDetail: document.getElementById("refresh-agent-detail"),
     agentCameraActionButtons: document.querySelectorAll("[data-agent-camera-action]"),
     agentOperationResult: document.getElementById("agent-operation-result"),
+    agentDiagnosticsSection: document.getElementById("agent-diagnostics-section"),
+    agentDiagnosticsStatus: document.getElementById("agent-diagnostics-status"),
+    agentDiagnosticsResult: document.getElementById("agent-diagnostics-result"),
     agentOnvifDiscoverySection: document.getElementById("agent-onvif-discovery-section"),
     agentOnvifDiscoveryCount: document.getElementById("agent-onvif-discovery-count"),
     agentOnvifDiscovery: document.getElementById("agent-onvif-discovery"),
@@ -6584,6 +6587,7 @@
     renderAgentRemoteSettings(selected);
     renderAgentCameraConfigForm(selected);
     renderAgentNetwork(selected);
+    renderAgentDiagnostics(selected);
     renderAgentOnvifDiscovery(selected);
     renderAgentCameras(selected);
     renderAgentOnvifStatus(selected);
@@ -6741,6 +6745,59 @@
         : [];
     if (!agentCameraId) return null;
     return cameras.find((camera) => camera && (camera.agentCameraId === agentCameraId || camera.id === agentCameraId)) || null;
+  }
+
+  function renderAgentDiagnostics(agent) {
+    if (!els.agentDiagnosticsSection || !els.agentDiagnosticsResult) return;
+    const selected = agent || agentById(state.selectedAgentId);
+    const command = selected ? latestAgentCommand("collect_diagnostics") : null;
+    if (!selected || !command) {
+      els.agentDiagnosticsSection.hidden = true;
+      els.agentDiagnosticsResult.textContent = "";
+      if (els.agentDiagnosticsStatus) {
+        els.agentDiagnosticsStatus.textContent = "-";
+        els.agentDiagnosticsStatus.className = "pill";
+      }
+      return;
+    }
+
+    const status = command.status || command.state || "queued";
+    els.agentDiagnosticsSection.hidden = false;
+    if (els.agentDiagnosticsStatus) {
+      els.agentDiagnosticsStatus.textContent = status;
+      els.agentDiagnosticsStatus.className = `pill ${status === "completed" ? "is-good" : status === "failed" || status === "timed_out" ? "is-bad" : ""}`;
+    }
+
+    if (status !== "completed" && status !== "failed" && status !== "timed_out") {
+      els.agentDiagnosticsResult.textContent = [
+        tr("agentDiagnosticsPending", "Диагностика отправлена агенту. Результат появится после ответа агента."),
+        command.commandId ? `commandId=${command.commandId}` : "",
+        command.issuedAt ? `${tr("issuedAt", "отправлено")} ${formatIsoDateTime(command.issuedAt)}` : "",
+        command.expiresAt ? `${tr("expiresAt", "истекает")} ${formatIsoDateTime(command.expiresAt)}` : ""
+      ].filter(Boolean).join("\n");
+      return;
+    }
+
+    const result = agentCommandResultPayload(command);
+    els.agentDiagnosticsResult.textContent = JSON.stringify(result || command, null, 2);
+  }
+
+  function latestAgentCommand(commandName) {
+    const commands = Array.isArray(state.agentCommands) ? state.agentCommands : [];
+    return commands
+      .filter((command) => agentCommandName(command) === commandName)
+      .sort((a, b) => String(agentCommandTimestamp(b) || "").localeCompare(String(agentCommandTimestamp(a) || "")))[0] || null;
+  }
+
+  function agentCommandName(command) {
+    return command && (command.command || command.type || command.name);
+  }
+
+  function agentCommandResultPayload(command) {
+    const result = command && command.result;
+    if (!result || typeof result !== "object") return result;
+    const nested = result.result || result.diagnostics || result.payload;
+    return nested && typeof nested === "object" ? nested : result;
   }
 
   function renderAgentOnvifDiscovery(agent) {
