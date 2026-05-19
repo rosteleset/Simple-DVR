@@ -1105,6 +1105,20 @@ defmodule SesameDvr.Web.SystemControllerTest do
     end
   end
 
+  test "serves per-stream bitrate history" do
+    conn = conn(:get, "/api/system/stream-bitrate-history?range=6h") |> Router.call([])
+
+    assert conn.status == 200
+
+    body = Jason.decode!(conn.resp_body)
+    assert body["range"]["id"] == "6h"
+    assert body["range"]["seconds"] == 21_600
+    assert body["ranges"] == ["1h", "6h", "24h", "7d"]
+    assert is_integer(body["intervalMs"])
+    assert is_integer(body["retentionSeconds"])
+    assert is_list(body["samples"])
+  end
+
   test "system status includes backend CPU deltas for stable dashboard rendering" do
     conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
     Process.sleep(50)

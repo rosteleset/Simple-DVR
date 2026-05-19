@@ -30,5 +30,21 @@ defmodule SesameDvr.DiskFlowMetricsTest do
     assert DiskFlowMetrics.archive_commit_unix_ms("cam1") >= before_ms
     assert DiskFlowMetrics.archive_writing?("cam1", 60_000)
     assert %{writtenBytes: 7} = DiskFlowMetrics.counters()
+
+    assert [%{name: "cam1", bytes: 7, segments: 1, lastSegmentUnixMs: 1_000}] =
+             DiskFlowMetrics.archive_stream_counters()
+  end
+
+  test "records per-stream archive byte counters without a file" do
+    DiskFlowMetrics.record_archive_bytes("cam1", 10, 1_000)
+    DiskFlowMetrics.record_archive_bytes("cam1", 5, 2_000)
+    DiskFlowMetrics.record_archive_bytes("cam2", 3, 1_500)
+
+    assert %{writtenBytes: 18} = DiskFlowMetrics.counters()
+
+    assert [
+             %{name: "cam1", bytes: 15, segments: 2, lastSegmentUnixMs: 2_000},
+             %{name: "cam2", bytes: 3, segments: 1, lastSegmentUnixMs: 1_500}
+           ] = DiskFlowMetrics.archive_stream_counters()
   end
 end

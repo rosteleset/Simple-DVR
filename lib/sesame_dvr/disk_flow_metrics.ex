@@ -5,19 +5,37 @@ defmodule SesameDvr.DiskFlowMetrics do
   @written_key :written_bytes_total
   @deleted_key :deleted_bytes_total
 
-  def record_archive_segment(camera_name, path, _segment_unix_ms \\ nil)
+  def record_archive_segment(camera_name, path, segment_unix_ms \\ nil)
       when is_binary(camera_name) and is_binary(path) do
-    record_file_written(path)
+    case file_size(path) do
+      size when is_integer(size) and size > 0 ->
+        record_written_bytes(size)
+        record_archive_stream_bytes(camera_name, size, segment_unix_ms)
+
+      _other ->
+        :ok
+    end
+
     record_archive_commit(camera_name)
   end
 
   def record_file_written(path) when is_binary(path) do
-    case File.stat(path) do
-      {:ok, %{type: :regular, size: size}} -> record_written_bytes(size)
-      {:ok, %{size: size}} -> record_written_bytes(size)
+    case file_size(path) do
+      size when is_integer(size) and size > 0 -> record_written_bytes(size)
       _other -> :ok
     end
   end
+
+  def record_archive_bytes(camera_name, bytes, segment_unix_ms \\ nil)
+
+  def record_archive_bytes(camera_name, bytes, segment_unix_ms)
+      when is_binary(camera_name) and is_integer(bytes) and bytes > 0 do
+    record_written_bytes(bytes)
+    record_archive_stream_bytes(camera_name, bytes, segment_unix_ms)
+    record_archive_commit(camera_name)
+  end
+
+  def record_archive_bytes(_camera_name, _bytes, _segment_unix_ms), do: :ok
 
   def record_written_bytes(bytes), do: increment(@written_key, bytes)
 
@@ -30,6 +48,23 @@ defmodule SesameDvr.DiskFlowMetrics do
       writtenBytes: lookup_counter(table, @written_key),
       deletedBytes: lookup_counter(table, @deleted_key)
     }
+  end
+
+  def archive_stream_counters do
+    table = ensure_table()
+
+    table
+    |> :ets.tab2list()
+    |> Enum.reduce(%{}, &archive_stream_counter_entry/2)
+    |> Enum.map(fn {name, stats} ->
+      %{
+        name: name,
+        bytes: Map.get(stats, :bytes, 0),
+        segments: Map.get(stats, :segments, 0),
+        lastSegmentUnixMs: Map.get(stats, :lastSegmentUnixMs)
+      }
+    end)
+    |> Enum.sort_by(& &1.name)
   end
 
   def archive_commit_unix_ms(camera_name) when is_binary(camera_name) do
@@ -71,6 +106,35 @@ defmodule SesameDvr.DiskFlowMetrics do
     :ok
   end
 
+  defp record_archive_stream_bytes(camera_name, bytes, segment_unix_ms) do
+    table = ensure_table()
+
+    :ets.update_counter(
+      table,
+      archive_stream_bytes_key(camera_name),
+      {2, bytes},
+      {archive_stream_bytes_key(camera_name), 0}
+    )
+
+    :ets.update_counter(
+      table,
+      archive_stream_segments_key(camera_name),
+      {2, 1},
+      {archive_stream_segments_key(camera_name), 0}
+    )
+
+    maybe_record_last_segment_unix_ms(table, camera_name, segment_unix_ms)
+    :ok
+  end
+
+  defp maybe_record_last_segment_unix_ms(table, camera_name, segment_unix_ms)
+       when is_integer(segment_unix_ms) and segment_unix_ms >= 0 do
+    true = :ets.insert(table, {archive_stream_last_segment_key(camera_name), segment_unix_ms})
+    :ok
+  end
+
+  defp maybe_record_last_segment_unix_ms(_table, _camera_name, _segment_unix_ms), do: :ok
+
   defp increment(key, bytes) when is_integer(bytes) and bytes > 0 do
     :ets.update_counter(ensure_table(), key, {2, bytes}, {key, 0})
     :ok
@@ -86,6 +150,40 @@ defmodule SesameDvr.DiskFlowMetrics do
   end
 
   defp archive_commit_key(camera_name), do: {:archive_commit_unix_ms, camera_name}
+  defp archive_stream_bytes_key(camera_name), do: {:archive_stream_bytes, camera_name}
+  defp archive_stream_segments_key(camera_name), do: {:archive_stream_segments, camera_name}
+
+  defp archive_stream_last_segment_key(camera_name),
+    do: {:archive_stream_last_segment_unix_ms, camera_name}
+
+  defp archive_stream_counter_entry({{:archive_stream_bytes, name}, value}, acc)
+       when is_binary(name) and is_integer(value) do
+    put_archive_stream_counter(acc, name, :bytes, value)
+  end
+
+  defp archive_stream_counter_entry({{:archive_stream_segments, name}, value}, acc)
+       when is_binary(name) and is_integer(value) do
+    put_archive_stream_counter(acc, name, :segments, value)
+  end
+
+  defp archive_stream_counter_entry({{:archive_stream_last_segment_unix_ms, name}, value}, acc)
+       when is_binary(name) and is_integer(value) do
+    put_archive_stream_counter(acc, name, :lastSegmentUnixMs, value)
+  end
+
+  defp archive_stream_counter_entry(_entry, acc), do: acc
+
+  defp put_archive_stream_counter(acc, name, key, value) do
+    Map.update(acc, name, %{key => value}, &Map.put(&1, key, value))
+  end
+
+  defp file_size(path) do
+    case File.stat(path) do
+      {:ok, %{type: :regular, size: size}} when is_integer(size) -> size
+      {:ok, %{size: size}} when is_integer(size) -> size
+      _other -> nil
+    end
+  end
 
   defp ensure_table do
     case :ets.whereis(@table) do

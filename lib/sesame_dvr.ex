@@ -19,6 +19,8 @@ defmodule SesameDvr do
   @default_onvif_runtime_port 3001
   @default_system_metrics_history_interval_ms 60_000
   @default_system_metrics_history_retention_ms 7 * 24 * 60 * 60 * 1_000
+  @default_stream_bitrate_history_interval_ms 60_000
+  @default_stream_bitrate_history_retention_ms 7 * 24 * 60 * 60 * 1_000
   @default_onvif_event_retention_days 7
   @default_onvif_event_pull_interval_ms 10_000
 
@@ -101,6 +103,33 @@ defmodule SesameDvr do
         :sesame_dvr,
         :system_metrics_history_retention_ms,
         @default_system_metrics_history_retention_ms
+      )
+  end
+
+  def stream_bitrate_history_path do
+    env_path("SESAME_DVR_STREAM_BITRATE_HISTORY_PATH") ||
+      Application.get_env(
+        :sesame_dvr,
+        :stream_bitrate_history_path,
+        Path.join(state_dir(), "stream-bitrate-history.jsonl")
+      )
+  end
+
+  def stream_bitrate_history_interval_ms do
+    env_int("SESAME_DVR_STREAM_BITRATE_HISTORY_INTERVAL_MS") ||
+      Application.get_env(
+        :sesame_dvr,
+        :stream_bitrate_history_interval_ms,
+        @default_stream_bitrate_history_interval_ms
+      )
+  end
+
+  def stream_bitrate_history_retention_ms do
+    env_int("SESAME_DVR_STREAM_BITRATE_HISTORY_RETENTION_MS") ||
+      Application.get_env(
+        :sesame_dvr,
+        :stream_bitrate_history_retention_ms,
+        @default_stream_bitrate_history_retention_ms
       )
   end
 

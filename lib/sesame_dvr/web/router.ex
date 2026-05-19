@@ -132,6 +132,10 @@ defmodule SesameDvr.Web.Router do
     SystemController.history(conn)
   end
 
+  get "/api/system/stream-bitrate-history" do
+    SystemController.stream_bitrate_history(conn)
+  end
+
   get "/api/system/orphan-archives" do
     SystemController.orphan_archives(conn)
   end

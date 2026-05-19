@@ -11,6 +11,7 @@ defmodule SesameDvr.Web.SystemController do
   alias SesameDvr.ReconciliationProfiler
   alias SesameDvr.Storage.CatalogJobStore
   alias SesameDvr.Storage.VolumeManager
+  alias SesameDvr.StreamBitrateHistory
   alias SesameDvr.SystemMetricsHistory
   alias SesameDvr.SystemMetrics
   alias SesameDvr.UpdateLauncher
@@ -119,6 +120,20 @@ defmodule SesameDvr.Web.SystemController do
     |> send_resp(
       200,
       SystemMetricsHistory.history_json(conn.query_params["range"],
+        max_points:
+          parse_int(conn.query_params["max_points"]) || parse_int(conn.query_params["maxPoints"])
+      )
+    )
+  end
+
+  def stream_bitrate_history(conn) do
+    conn = fetch_query_params(conn)
+
+    conn
+    |> put_resp_content_type("application/json")
+    |> send_resp(
+      200,
+      StreamBitrateHistory.history_json(conn.query_params["range"],
         max_points:
           parse_int(conn.query_params["max_points"]) || parse_int(conn.query_params["maxPoints"])
       )
