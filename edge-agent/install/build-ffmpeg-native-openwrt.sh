@@ -112,7 +112,7 @@ cd "${SOURCE_DIR}"
 	--enable-protocol=rtp \
 	--enable-protocol=rtmp \
 	--enable-libsrt \
-	--enable-protocol=srt \
+	--enable-protocol=libsrt \
 	--enable-demuxer=rtsp \
 	--enable-demuxer=rtp \
 	--enable-demuxer=sdp \

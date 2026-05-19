@@ -110,7 +110,7 @@ cd "${SOURCE_DIR}"
 	--enable-protocol=rtp \
 	--enable-protocol=rtmp \
 	--enable-libsrt \
-	--enable-protocol=srt \
+	--enable-protocol=libsrt \
 	--enable-demuxer=rtsp \
 	--enable-demuxer=rtp \
 	--enable-demuxer=sdp \
@@ -141,7 +141,7 @@ chmod 0755 "${OUTPUT_PATH}"
 
 BUILDCONF="$("${OUTPUT_PATH}" -hide_banner -buildconf 2>&1)"
 printf '%s\n' "${BUILDCONF}" | grep -- '--enable-protocol=rtmp'
-printf '%s\n' "${BUILDCONF}" | grep -- '--enable-protocol=srt'
+printf '%s\n' "${BUILDCONF}" | grep -- '--enable-protocol=libsrt'
 printf '%s\n' "${BUILDCONF}" | grep -- '--enable-demuxer=rtsp'
 printf '%s\n' "${BUILDCONF}" | grep -- '--enable-muxer=flv'
 printf '%s\n' "${BUILDCONF}" | grep -- '--enable-muxer=mpegts'
