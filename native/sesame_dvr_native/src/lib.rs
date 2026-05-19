@@ -3948,20 +3948,6 @@ fn export_jpeg(input_url: &str, output_path: &str, target_width: u32) -> Result<
         .video()
         .map_err(|e| format!("video_decoder_open_failed:{e}"))?;
 
-    let (jpeg_width, jpeg_height) =
-        jpeg_preview_dimensions(decoder.width(), decoder.height(), target_width)?;
-
-    let mut scaler = software::scaling::context::Context::get(
-        decoder.format(),
-        decoder.width(),
-        decoder.height(),
-        format::Pixel::YUVJ420P,
-        jpeg_width,
-        jpeg_height,
-        software::scaling::flag::Flags::BILINEAR,
-    )
-    .map_err(|e| format!("scaler_create_failed:{e}"))?;
-
     for (stream, packet) in ictx.packets() {
         if stream.index() != video_stream_index {
             continue;
@@ -3971,7 +3957,7 @@ fn export_jpeg(input_url: &str, output_path: &str, target_width: u32) -> Result<
             .send_packet(&packet)
             .map_err(|e| format!("decode_packet_failed:{e}"))?;
 
-        if let Some(frame) = receive_jpeg_frame(&mut decoder, &mut scaler)? {
+        if let Some(frame) = receive_jpeg_frame(&mut decoder, target_width)? {
             return encode_jpeg_frame(&frame, output_path);
         }
     }
@@ -3980,7 +3966,7 @@ fn export_jpeg(input_url: &str, output_path: &str, target_width: u32) -> Result<
         .send_eof()
         .map_err(|e| format!("decode_eof_failed:{e}"))?;
 
-    if let Some(frame) = receive_jpeg_frame(&mut decoder, &mut scaler)? {
+    if let Some(frame) = receive_jpeg_frame(&mut decoder, target_width)? {
         return encode_jpeg_frame(&frame, output_path);
     }
 
@@ -4015,23 +4001,12 @@ fn jpeg_preview_dimensions(
 
 fn receive_jpeg_frame(
     decoder: &mut ffmpeg::decoder::Video,
-    scaler: &mut software::scaling::context::Context,
+    target_width: u32,
 ) -> Result<Option<frame::Video>, String> {
     let mut decoded = frame::Video::empty();
 
     match decoder.receive_frame(&mut decoded) {
-        Ok(()) => {
-            let mut converted = frame::Video::empty();
-
-            scaler
-                .run(&decoded, &mut converted)
-                .map_err(|e| format!("scale_frame_failed:{e}"))?;
-
-            converted.set_pts(Some(0));
-            converted.set_color_range(color::Range::JPEG);
-
-            Ok(Some(converted))
-        }
+        Ok(()) => convert_jpeg_frame(&decoded, target_width).map(Some),
 
         Err(ffmpeg::Error::Other {
             errno: ffmpeg::error::EAGAIN,
@@ -4040,6 +4015,41 @@ fn receive_jpeg_frame(
 
         Err(e) => Err(format!("decode_frame_failed:{e}")),
     }
+}
+
+fn convert_jpeg_frame(decoded: &frame::Video, target_width: u32) -> Result<frame::Video, String> {
+    let source_format = decoded.format();
+    let source_width = decoded.width();
+    let source_height = decoded.height();
+
+    if source_format.descriptor().is_none() {
+        return Err("invalid_decoded_pixel_format".to_string());
+    }
+
+    let (jpeg_width, jpeg_height) =
+        jpeg_preview_dimensions(source_width, source_height, target_width)?;
+
+    let mut scaler = software::scaling::context::Context::get(
+        source_format,
+        source_width,
+        source_height,
+        format::Pixel::YUVJ420P,
+        jpeg_width,
+        jpeg_height,
+        software::scaling::flag::Flags::BILINEAR,
+    )
+    .map_err(|e| format!("scaler_create_failed:{e}"))?;
+
+    let mut converted = frame::Video::empty();
+
+    scaler
+        .run(decoded, &mut converted)
+        .map_err(|e| format!("scale_frame_failed:{e}"))?;
+
+    converted.set_pts(Some(0));
+    converted.set_color_range(color::Range::JPEG);
+
+    Ok(converted)
 }
 
 fn encode_jpeg_frame(frame: &frame::Video, output_path: &str) -> Result<(), String> {

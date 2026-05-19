@@ -22,6 +22,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   @max_last_args 80
   @max_arg_bytes 512
   @restart_backoff_max_ms 5 * 60_000
+  @restart_jitter_max_ms 30_000
   @restart_success_reset_seconds 120
   @compact_memory_threshold_bytes 1_000_000
   @metadata_persist_retry_ms 60_000
@@ -303,14 +304,16 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
 
     restart_failures = restart_failures(state) + 1
-    restart_delay_ms = restart_backoff_ms(state, restart_failures)
-    timer = Process.send_after(self(), :start_ffmpeg, restart_delay_ms)
+    backoff_delay_ms = restart_backoff_ms(state, restart_failures)
+    jitter_ms = restart_jitter_ms(state, restart_failures, backoff_delay_ms)
+    scheduled_delay_ms = backoff_delay_ms + jitter_ms
+    timer = Process.send_after(self(), :start_ffmpeg, scheduled_delay_ms)
 
-    if restart_delay_ms > restart_delay_ms(state) do
+    if backoff_delay_ms > restart_delay_ms(state) do
       log_event(
         state.camera.name,
         :warning,
-        "ingest producer restart backoff: #{restart_delay_ms}ms after #{restart_failures} failures"
+        "ingest producer restart backoff: #{scheduled_delay_ms}ms after #{restart_failures} failures (base=#{backoff_delay_ms}ms jitter=#{jitter_ms}ms)"
       )
     end
 
@@ -736,6 +739,26 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
     min(base_delay_ms * factor, @restart_backoff_max_ms)
   end
+
+  defp restart_jitter_ms(_state, _restart_failures, delay_ms) when delay_ms <= 0, do: 0
+
+  defp restart_jitter_ms(state, restart_failures, delay_ms) do
+    jitter_window_ms =
+      delay_ms
+      |> div(2)
+      |> max(1_000)
+      |> min(@restart_jitter_max_ms)
+
+    :erlang.phash2({restart_jitter_key(state), restart_failures}, jitter_window_ms + 1)
+  end
+
+  defp restart_jitter_key(%{camera: %{name: name}}) when is_binary(name) and name != "",
+    do: name
+
+  defp restart_jitter_key(%{camera: %{source: source}}) when is_binary(source) and source != "",
+    do: source
+
+  defp restart_jitter_key(_state), do: :unknown
 
   defp maybe_reset_restart_backoff(state) do
     if restart_failures(state) > 0 and stable_uptime?(state) do

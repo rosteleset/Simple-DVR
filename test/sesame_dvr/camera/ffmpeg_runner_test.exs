@@ -133,7 +133,7 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
 
     assert {:noreply, first_state} = FFmpegRunner.handle_info({:EXIT, :old_port, :normal}, state)
     assert first_state.restart_failures == 1
-    assert Process.read_timer(first_state.restart_timer) <= 1_000
+    assert Process.read_timer(first_state.restart_timer) <= 2_000
     Process.cancel_timer(first_state.restart_timer)
 
     second_input = %{first_state | port: :old_port, restart_timer: nil}
@@ -143,6 +143,7 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
 
     assert second_state.restart_failures == 2
     assert Process.read_timer(second_state.restart_timer) > 1_000
+    assert Process.read_timer(second_state.restart_timer) <= 3_000
     Process.cancel_timer(second_state.restart_timer)
   end
 end
