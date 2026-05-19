@@ -7,6 +7,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Camera.Push
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
@@ -14,6 +15,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.Timestamps
+  alias SesameDvr.Ingest.PushEndpoint
   alias SesameDvr.License
   alias SesameDvr.LicenseGuard
   alias SesameDvr.LicenseLease
@@ -239,7 +241,10 @@ defmodule SesameDvr.Web.RouterTest do
     assert range_conn.status == 206
     assert range_conn.resp_body == binary_part(segment_body, 0, 3)
     assert get_resp_header(range_conn, "accept-ranges") == ["bytes"]
-    assert get_resp_header(range_conn, "content-range") == ["bytes 0-2/#{byte_size(segment_body)}"]
+
+    assert get_resp_header(range_conn, "content-range") == [
+             "bytes 0-2/#{byte_size(segment_body)}"
+           ]
   end
 
   test "admin session bypasses auth backend on HLS playlists", %{camera_name: camera_name} do
@@ -485,6 +490,48 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert conn.status == 403
     assert conn.resp_body == "License blocked: feature_disabled"
+  end
+
+  test "WHEP uses runtime codec metadata from push ingest pull source", %{
+    camera: camera,
+    camera_name: camera_name
+  } do
+    configure_license_guard!(["protected", "webrtc"])
+    stream_name = "#{camera_name}-push"
+
+    push_camera = %{
+      camera
+      | source: "push://#{stream_name}",
+        source_type: "push",
+        push: %Push{transport: "rtmp", stream_name: stream_name}
+    }
+
+    :sys.replace_state(Store, fn config -> %{config | cameras: [push_camera]} end)
+
+    assert :stored =
+             FFprobeStore.put_runtime_metadata(camera_name, PushEndpoint.pull_url(stream_name), %{
+               streams: [%{"codec_type" => "video", "codec_name" => "h264"}],
+               format: %{}
+             })
+
+    old_offer_fun = Application.fetch_env(:sesame_dvr, :webrtc_whep_offer_fun)
+
+    Application.put_env(:sesame_dvr, :webrtc_whep_offer_fun, fn ^camera_name,
+                                                                "offer",
+                                                                "h264",
+                                                                "none" ->
+      {:ok, %{session_id: "rtc-push-test", answer_sdp: "answer"}}
+    end)
+
+    on_exit(fn -> restore_app_env(:webrtc_whep_offer_fun, old_offer_fun) end)
+
+    conn =
+      conn(:post, "/#{camera_name}/whep/", "offer")
+      |> put_req_header("content-type", "application/sdp")
+      |> Router.call([])
+
+    assert conn.status == 201
+    assert conn.resp_body == "answer"
   end
 
   test "valid lease feature override allows archive playlist but blocks WHEP", %{
@@ -1104,6 +1151,7 @@ defmodule SesameDvr.Web.RouterTest do
                status_snapshot: status_snapshot,
                include_mp4_info: true
              )
+
     CatalogReader.clear_cache()
 
     assert :ok = stop_supervised(SegmentIndex)
@@ -1136,6 +1184,7 @@ defmodule SesameDvr.Web.RouterTest do
     conn = conn(:get, "/#{camera_name}/index-#{first_unix + 8}-8.fmp4.m3u8") |> Router.call([])
 
     assert conn.status == 200
+
     assert conn.resp_body =~
              ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_relative}",BYTERANGE="#{first.init_length}@0")
 

@@ -32,6 +32,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
         true ->
           with output = producer_output(config, camera),
                source = ingest_source(camera),
+               metadata_source = metadata_source(camera, source),
                opts = ingest_opts(config, camera, source, output, @direct_archive_init_filename),
                {:ok, ref} <- FFmpegIngest.start(opts) do
             {:ok,
@@ -42,6 +43,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
                committer_module: nil,
                camera_name: camera.name,
                source: source,
+               metadata_source: metadata_source,
                args: compact_args(opts),
                started_at_unix: start_unix
              }}
@@ -208,12 +210,18 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     }
   end
 
-  defp ingest_source(%Camera{source_type: "push", push: %{transport: "rtmp", stream_name: stream_name}})
+  defp ingest_source(%Camera{
+         source_type: "push",
+         push: %{transport: "rtmp", stream_name: stream_name}
+       })
        when is_binary(stream_name) do
     PushEndpoint.pull_url(stream_name)
   end
 
   defp ingest_source(%Camera{source: source}) when is_binary(source), do: source
+
+  defp metadata_source(%Camera{source: source}, _ingest_source) when is_binary(source), do: source
+  defp metadata_source(%Camera{}, ingest_source), do: ingest_source
 
   defp producer_output(%Config{}, %Camera{}) do
     %{
@@ -241,7 +249,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
   defp persist_runtime_metadata(
          %{metadata: %{streams: streams} = metadata},
-         %{camera_name: name, source: source}
+         %{camera_name: name, metadata_source: source}
        )
        when is_binary(name) and is_binary(source) and is_list(streams) and streams != [] do
     FFprobeStore.put_runtime_metadata(name, source, metadata)

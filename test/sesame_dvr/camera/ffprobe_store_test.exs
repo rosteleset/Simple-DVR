@@ -3,6 +3,8 @@ defmodule SesameDvr.Camera.FFprobeStoreTest do
 
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Camera.Push
+  alias SesameDvr.Ingest.PushEndpoint
 
   test "stores ffprobe info and throttles duplicate reservations" do
     name = "probe_store_#{System.unique_integer([:positive])}"
@@ -124,6 +126,46 @@ defmodule SesameDvr.Camera.FFprobeStoreTest do
              videoFps: 25.0,
              audioCodec: "aac",
              bitRate: 3_128_000
+           }
+  end
+
+  test "treats push pull source runtime metadata as current camera metadata" do
+    name = "probe_store_push_#{System.unique_integer([:positive])}"
+    stream_name = "#{name}-stream"
+    source = PushEndpoint.pull_url(stream_name)
+
+    on_exit(fn -> FFprobeStore.clear(name) end)
+
+    assert :stored =
+             FFprobeStore.put_runtime_metadata(name, source, %{
+               streams: [
+                 %{
+                   "codec_type" => "video",
+                   "codec_name" => "h264",
+                   "width" => 1280,
+                   "height" => 720,
+                   "avg_frame_rate" => "25/1"
+                 }
+               ],
+               format: %{}
+             })
+
+    camera = %Camera{
+      name: name,
+      source: "push://#{stream_name}",
+      source_type: "push",
+      push: %Push{transport: "rtmp", stream_name: stream_name}
+    }
+
+    assert FFprobeStore.summary_current(camera) == %{
+             status: "ok",
+             timestamp: FFprobeStore.summary_current(camera).timestamp,
+             videoCodec: "h264",
+             videoWidth: 1280,
+             videoHeight: 720,
+             videoFps: 25.0,
+             audioCodec: nil,
+             bitRate: nil
            }
   end
 

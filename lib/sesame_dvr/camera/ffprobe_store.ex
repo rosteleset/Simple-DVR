@@ -6,6 +6,7 @@ defmodule SesameDvr.Camera.FFprobeStore do
   require Logger
 
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Ingest.PushEndpoint
 
   @cache_version 1
   @running_stale_ms :timer.minutes(5)
@@ -326,7 +327,7 @@ defmodule SesameDvr.Camera.FFprobeStore do
       not Map.has_key?(entry, :source) ->
         Map.get(entry, :info)
 
-      same_probe?(entry, camera.source) ->
+      current_probe?(entry, camera) ->
         Map.get(entry, :info)
 
       true ->
@@ -346,6 +347,26 @@ defmodule SesameDvr.Camera.FFprobeStore do
   end
 
   defp same_probe?(entry, source), do: Map.get(entry, :source) == source
+
+  defp current_probe?(entry, %Camera{} = camera) do
+    source = Map.get(entry, :source)
+    source in current_sources(camera)
+  end
+
+  defp current_sources(%Camera{
+         source: source,
+         source_type: "push",
+         push: %{transport: "rtmp", stream_name: name}
+       })
+       when is_binary(name) do
+    [PushEndpoint.pull_url(name), "push://#{name}"]
+    |> maybe_prepend_source(source)
+  end
+
+  defp current_sources(%Camera{source: source}), do: [source]
+
+  defp maybe_prepend_source(sources, source) when is_binary(source), do: [source | sources]
+  defp maybe_prepend_source(sources, _source), do: sources
 
   defp runtime_metadata_info(source, metadata) do
     streams =
