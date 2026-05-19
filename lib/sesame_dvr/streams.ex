@@ -144,6 +144,21 @@ defmodule SesameDvr.Streams do
     end
   end
 
+  def store_static_image(name, body) when is_binary(name) and is_binary(body) do
+    with :ok <- validate_camera_name(name),
+         :ok <- validate_static_image(body),
+         {:ok, source} <- persist_static_image(Store.get(), name, body) do
+      EventLogStore.append(:info, "Static JPEG source uploaded: #{name}", %{
+        source: "streams",
+        event: "static_image_uploaded",
+        camera: name,
+        bytes: byte_size(body)
+      })
+
+      {:ok, %{name: name, source: source, sourceType: "image", bytes: byte_size(body)}}
+    end
+  end
+
   def bulk(payload, opts \\ [])
 
   def bulk(%{"action" => action, "names" => names} = payload, opts)
@@ -443,7 +458,10 @@ defmodule SesameDvr.Streams do
            streamName: updated.push.stream_name,
            token: token,
            url:
-             PushEndpoint.publish_url(updated.push.stream_name, token, base_url: opts[:base_url])
+             PushEndpoint.publish_url(updated.push.stream_name, token,
+               base_url: opts[:base_url],
+               transport: updated.push.transport
+             )
          }
        }}
     end
@@ -1501,4 +1519,26 @@ defmodule SesameDvr.Streams do
   end
 
   defp validate_retention_days_limit(_retention_days), do: :ok
+
+  defp validate_static_image(body) when byte_size(body) == 0, do: {:error, :empty_static_image}
+
+  defp validate_static_image(<<0xFF, 0xD8, _rest::binary>>), do: :ok
+
+  defp validate_static_image(_body), do: {:error, :invalid_static_image}
+
+  defp persist_static_image(%Config{} = config, name, body) do
+    root = Config.static_sources_root(config)
+    path = Path.join(root, "#{name}.jpg")
+    tmp_path = Path.join(root, ".#{name}.#{System.unique_integer([:positive])}.tmp")
+
+    with :ok <- File.mkdir_p(root),
+         :ok <- File.write(tmp_path, body),
+         :ok <- File.rename(tmp_path, path) do
+      {:ok, "#{path}?v=#{System.system_time(:millisecond)}"}
+    else
+      {:error, reason} ->
+        _ = File.rm(tmp_path)
+        {:error, {:static_image_write_failed, reason}}
+    end
+  end
 end

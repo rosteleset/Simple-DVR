@@ -275,12 +275,17 @@
                     <span data-i18n="sourceType">Тип источника</span>
                     <select id="stream-source-type" name="sourceType">
                       <option value="direct" data-i18n="sourceTypeDirect">Прямой RTSP/HTTP</option>
-                      <option value="push" data-i18n="sourceTypePush">RTMP push</option>
+                      <option value="push" data-i18n="sourceTypePush">Push ingest</option>
+                      <option value="image" data-i18n="sourceTypeImage">JPEG изображение</option>
                     </select>
                   </label>
                   <label id="stream-source-field">
                     Source
                     <input id="stream-source" name="source" required />
+                  </label>
+                  <label id="stream-static-image-field" hidden>
+                    <span data-i18n="staticImageFile">JPEG файл</span>
+                    <input id="stream-static-image" type="file" accept="image/jpeg,.jpg,.jpeg" />
                   </label>
                   <label>
                     Retention
@@ -308,7 +313,7 @@
                 <section class="stream-push-panel" id="stream-push-panel" hidden>
                   <div class="stream-push-header">
                     <div>
-                      <h4 data-i18n="pushIngest">RTMP push</h4>
+                      <h4 data-i18n="pushIngest">Push ingest</h4>
                       <p data-i18n="pushIngestHint">Один push ingest endpoint используется и для внешних publishers, и для Edge Agent камер.</p>
                     </div>
                     <span class="pill" id="stream-push-status">not configured</span>
@@ -319,6 +324,13 @@
                       <select id="stream-push-publisher-kind">
                         <option value="external">External publisher</option>
                         <option value="agent">Edge Agent camera</option>
+                      </select>
+                    </label>
+                    <label>
+                      Transport
+                      <select id="stream-push-transport">
+                        <option value="rtmp">RTMP</option>
+                        <option value="srt">SRT</option>
                       </select>
                     </label>
                     <label id="stream-push-agent-field">
@@ -377,7 +389,7 @@
                     </div>
                   </dl>
                   <div class="stream-push-url-row">
-                    <input id="stream-push-url" readonly placeholder="RTMP publish URL появится после генерации token" />
+                    <input id="stream-push-url" readonly placeholder="Publish URL появится после генерации token" />
                     <button id="copy-push-url" type="button" data-i18n="copy">Скопировать</button>
                   </div>
                   <div class="button-row">
@@ -874,7 +886,7 @@
                   </label>
                   <label>
                     Capabilities
-                    <input id="agent-capabilities" placeholder="rtmp_push, onvif_events" />
+                    <input id="agent-capabilities" placeholder="rtmp_push, srt_push, onvif_events" />
                   </label>
                 </div>
                 <div class="checks">

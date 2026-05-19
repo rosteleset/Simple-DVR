@@ -481,6 +481,8 @@
     sourceType: document.getElementById("stream-source-type"),
     sourceField: document.getElementById("stream-source-field"),
     source: document.getElementById("stream-source"),
+    staticImageField: document.getElementById("stream-static-image-field"),
+    staticImage: document.getElementById("stream-static-image"),
     retention: document.getElementById("stream-retention"),
     ingestProducer: document.getElementById("stream-ingest-producer"),
     authMode: document.getElementById("stream-auth-mode"),
@@ -503,6 +505,7 @@
     pushError: document.getElementById("stream-push-error"),
     pushUrl: document.getElementById("stream-push-url"),
     pushPublisherKind: document.getElementById("stream-push-publisher-kind"),
+    pushTransport: document.getElementById("stream-push-transport"),
     pushAgentField: document.getElementById("stream-push-agent-field"),
     pushAgent: document.getElementById("stream-push-agent"),
     pushAgentCameraField: document.getElementById("stream-push-agent-camera-field"),
@@ -1572,7 +1575,7 @@
       case "start_media":
       case "stop_media":
       case "restart_media":
-        return ["rtmp_push", "media"];
+        return ["rtmp_push", "srt_push", "media"];
       case "scan_onvif":
       case "start_onvif_events":
       case "stop_onvif_events":
@@ -3751,7 +3754,7 @@
       filter: push.session ? "push:connected" : "push:waiting",
       title: push.session
         ? `publisher ${push.session.publisherKind || push.publisherKind || "push"} connected`
-        : "waiting for RTMP publisher"
+        : "waiting for push publisher"
     });
     return specs;
   }
@@ -5025,6 +5028,7 @@
     els.name.value = stream ? stream.name : "";
     if (els.sourceType) els.sourceType.value = streamSourceType(stream);
     els.source.value = stream ? stream.source || "" : "";
+    if (els.staticImage) els.staticImage.value = "";
     els.retention.value = stream && stream.retentionDays != null ? stream.retentionDays : "";
     if (els.ingestProducer) els.ingestProducer.value = stream ? stream.ingestProducer || "" : "";
     els.authMode.value = stream ? stream.authMode || "none" : "none";
@@ -5033,6 +5037,7 @@
     els.disableAudio.checked = stream ? Boolean(stream.disableAudio) : false;
     const push = stream && stream.push ? stream.push : null;
     if (els.pushPublisherKind) els.pushPublisherKind.value = push ? push.publisherKind || "external" : "external";
+    if (els.pushTransport) els.pushTransport.value = push ? push.transport || "rtmp" : "rtmp";
     if (els.pushAgent) els.pushAgent.value = push && push.agentId ? push.agentId : "";
     if (els.pushAgentCamera) els.pushAgentCamera.value = push && push.agentCameraId ? push.agentCameraId : "";
     updateSourceTypeUi(stream);
@@ -5045,6 +5050,7 @@
 
   function streamSourceType(stream) {
     if (stream && stream.sourceType === "push") return "push";
+    if (stream && stream.sourceType === "image") return "image";
     return "direct";
   }
 
@@ -5054,6 +5060,10 @@
 
   function sourceTypeIsPush(value = selectedSourceType()) {
     return value === "push";
+  }
+
+  function sourceTypeIsImage(value = selectedSourceType()) {
+    return value === "image";
   }
 
   function pushStreamName(stream = selectedStream()) {
@@ -5068,20 +5078,38 @@
     if (pushOption) pushOption.disabled = !edgeAllowed && selectedSourceType() !== "push";
     const sourceType = selectedSourceType();
     const push = sourceTypeIsPush(sourceType);
+    const image = sourceTypeIsImage(sourceType);
     const streamName = pushStreamName(stream);
     if (els.sourceField) els.sourceField.hidden = push;
-    els.source.required = !push;
-    els.source.disabled = push;
+    if (els.staticImageField) els.staticImageField.hidden = !image;
+    els.source.required = !push && !image;
+    els.source.disabled = push || image;
     if (push) {
+      els.source.placeholder = "";
       els.source.value = streamName ? `push://${streamName}` : "";
+    } else if (image) {
+      if (stream && stream.sourceType === "image") {
+        els.source.value = stream.source || "";
+      } else {
+        els.source.value = "";
+      }
+      els.source.placeholder = tr("staticImageSourcePlaceholder", "JPEG будет сохранён на сервере");
     } else if (stream) {
       els.source.value = stream.source || "";
+      els.source.placeholder = "";
+    } else {
+      els.source.placeholder = "";
     }
     updatePushPublisherUi(stream);
   }
 
   function selectedPushPublisherKind(stream = selectedStream()) {
     return els.pushPublisherKind ? els.pushPublisherKind.value : stream && stream.push ? stream.push.publisherKind || "external" : "external";
+  }
+
+  function selectedPushTransport(stream = selectedStream()) {
+    if (els.pushTransport && els.pushTransport.value) return els.pushTransport.value;
+    return stream && stream.push ? stream.push.transport || "rtmp" : "rtmp";
   }
 
   function updatePushPublisherUi(stream = selectedStream()) {
@@ -5201,7 +5229,7 @@
       els.scanPushAgentCameras.title = error;
     }
     if (els.testPushAgentCamera) {
-      const error = licenseError || agentCapabilityError(agent, ["rtmp_push", "media", "onvif_events"]);
+      const error = licenseError || agentCapabilityError(agent, ["rtmp_push", "srt_push", "media", "onvif_events"]);
       els.testPushAgentCamera.disabled = Boolean(error) || !camera;
       els.testPushAgentCamera.title = !camera ? tr("agentCameraNotSelected", "Камера агента не выбрана") : error;
     }
@@ -5269,7 +5297,7 @@
     els.rotatePushToken.title = edgeLicenseError
       ? edgeLicenseError
       : !external
-      ? tr("pushTokenOnlyExternal", "Publish URL генерируется только для внешнего RTMP push")
+      ? tr("pushTokenOnlyExternal", "Publish URL генерируется только для внешнего push")
       : state.formDirty
         ? tr("saveChangesBeforeToken", "Сначала сохраните изменения потока")
         : "";
@@ -5304,12 +5332,13 @@
   function formPayload(includeName) {
     const sourceType = selectedSourceType();
     const sourceIsPush = sourceTypeIsPush(sourceType);
+    const sourceIsImage = sourceTypeIsImage(sourceType);
     const streamName = els.name.value.trim();
     const existingPush = selectedStream() && selectedStream().push ? selectedStream().push : null;
     const onvifEventsRequested = Boolean(existingPush && existingPush.onvifEventsRequested);
     const payload = {
       source: sourceIsPush ? `push://${pushStreamName() || streamName}` : els.source.value.trim(),
-      sourceType: sourceIsPush ? "push" : "direct",
+      sourceType: sourceIsPush ? "push" : sourceIsImage ? "image" : "direct",
       push: null,
       enabled: els.enabled.checked,
       disableAudio: els.disableAudio.checked,
@@ -5320,13 +5349,13 @@
     if (sourceType === "push" && selectedPushPublisherKind() === "external") {
       const pushName = pushStreamName() || streamName;
       payload.push = {
-        transport: "rtmp",
+        transport: selectedPushTransport(),
         publisherKind: "external",
         streamName: pushName
       };
     } else if (sourceType === "push" && selectedPushPublisherKind() === "agent") {
       payload.push = {
-        transport: "rtmp",
+        transport: selectedPushTransport(),
         publisherKind: "agent",
         streamName: pushStreamName() || streamName,
         agentId: els.pushAgent ? els.pushAgent.value : "",
@@ -5341,6 +5370,31 @@
     return payload;
   }
 
+  function selectedStaticImageFile() {
+    if (!els.staticImage || !els.staticImage.files || !els.staticImage.files.length) return null;
+    return els.staticImage.files[0];
+  }
+
+  async function uploadStaticImageSource(name) {
+    const file = selectedStaticImageFile();
+    if (!file) return null;
+    const result = await api(`/api/streams/${encodeURIComponent(name)}/static-image`, {
+      method: "PUT",
+      headers: { "content-type": file.type || "image/jpeg" },
+      body: file
+    });
+    if (!result || !result.source) {
+      throw new Error(tr("staticImageUploadFailed", "Не удалось загрузить JPEG источник"));
+    }
+    els.source.value = result.source;
+    return result.source;
+  }
+
+  function staticImageSourceReady(source) {
+    const value = String(source || "").trim().split("#")[0].split("?")[0].toLowerCase();
+    return value.endsWith(".jpg") || value.endsWith(".jpeg");
+  }
+
   function updateAuthTokenState() {
     const isStatic = els.authMode.value === "static";
     els.authToken.disabled = !isStatic;
@@ -5352,8 +5406,20 @@
     const editing = Boolean(selectedStream()) && els.name.disabled;
     const name = els.name.value.trim();
     const payload = formPayload(!editing);
-    if (!name || (payload.sourceType !== "push" && !payload.source)) {
+    if (!name) {
       throw new Error("name and source are required");
+    }
+    if (payload.sourceType === "image") {
+      const uploadedSource = await uploadStaticImageSource(name);
+      if (uploadedSource) payload.source = uploadedSource;
+      if (!staticImageSourceReady(payload.source)) payload.source = "";
+    }
+    if (payload.sourceType !== "push" && !payload.source) {
+      throw new Error(
+        payload.sourceType === "image"
+          ? tr("nameAndStaticImageRequired", "Укажите имя и выберите JPEG файл")
+          : "name and source are required"
+      );
     }
     if (payload.sourceType === "push" && (!payload.push || !payload.push.publisherKind)) {
       throw new Error("push publisher is required");
@@ -5383,7 +5449,7 @@
     const stream = requireStream();
     const push = stream && stream.push ? stream.push : null;
     if (streamSourceType(stream) !== "push" || !push || push.publisherKind !== "external") {
-      throw new Error(tr("pushTokenOnlyExternal", "Publish URL генерируется только для внешнего RTMP push"));
+      throw new Error(tr("pushTokenOnlyExternal", "Publish URL генерируется только для внешнего push"));
     }
     if (state.formDirty) {
       throw new Error(tr("saveChangesBeforeToken", "Сначала сохраните изменения потока"));
@@ -5580,6 +5646,7 @@
           apiItem(tr("apiStreamLogs", "Логи потока"), "GET", `/api/streams/${name}/logs`),
           apiItem(tr("ffprobeInfo", "Ffprobe инфо"), "GET", `/api/streams/${name}/ffprobe`),
           apiItem(tr("apiRunFfprobe", "Запустить ffprobe"), "POST", `/api/streams/${name}/ffprobe`),
+          apiItem(tr("apiUploadStaticImage", "Загрузить JPEG источник"), "PUT", `/api/streams/${name}/static-image`),
           apiItem(tr("apiReplaceSettings", "Заменить настройки"), "PUT", `/api/streams/${name}`),
           apiItem(tr("apiPatchFields", "Изменить поля"), "PATCH", `/api/streams/${name}`),
           apiItem(tr("apiStartRuntime", "Старт runtime"), "POST", `/api/streams/${name}/start`),
@@ -10497,6 +10564,11 @@
         state.formDirty = true;
       });
     }
+    if (els.staticImage) {
+      els.staticImage.addEventListener("change", () => {
+        state.formDirty = true;
+      });
+    }
     if (els.sourceType) {
       els.sourceType.addEventListener("change", () => {
         state.formDirty = true;
@@ -10513,6 +10585,12 @@
         updatePushPublisherUi(selectedStream());
         renderPushPanel(selectedStream());
         if (selectedPushPublisherKind() === "agent") guarded(() => loadPushAgentsForForm());
+      });
+    }
+    if (els.pushTransport) {
+      els.pushTransport.addEventListener("change", () => {
+        state.formDirty = true;
+        renderPushPanel(selectedStream());
       });
     }
     if (els.pushAgent) {

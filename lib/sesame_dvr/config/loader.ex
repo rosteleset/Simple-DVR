@@ -107,7 +107,7 @@ defmodule SesameDvr.Config.Loader do
       invalid_camera_name?(name) ->
         {:error, :invalid_name}
 
-      source_type == "direct" and is_nil(raw_source) ->
+      source_type in ["direct", "image"] and is_nil(raw_source) ->
         {:error, :missing_source}
 
       true ->
@@ -363,12 +363,12 @@ defmodule SesameDvr.Config.Loader do
     |> optional_string("sourceType")
     |> normalize_token(default)
     |> case do
-      value when value in ["direct", "push"] -> value
+      value when value in ["direct", "push", "image"] -> value
       _other -> default
     end
   end
 
-  defp push_value(raw, "direct") do
+  defp push_value(raw, source_type) when source_type in ["direct", "image"] do
     case map_value(raw, "push") do
       nil -> {:ok, nil}
       _push -> {:error, :push_requires_push_source_type}
@@ -390,7 +390,7 @@ defmodule SesameDvr.Config.Loader do
     agent_camera_id = optional_string(raw, "agentCameraId")
 
     cond do
-      transport != "rtmp" ->
+      transport not in ["rtmp", "srt"] ->
         {:error, :invalid_push_transport}
 
       publisher_kind not in ["external", "agent"] ->

@@ -18,6 +18,7 @@ Repository: `https://gitap.ru/SesameWare/SesameDVR.git`
 - Provides a built-in web panel for stream administration and archive monitoring.
 - Stores durable archive segments under the default volume `/var/dvr/segments/<camera>/...` or configured `storage` volumes.
 - Uses `ffmpeg_nif` as the default protected ingest producer: FFmpeg libraries run through a Rustler NIF instead of one external `ffmpeg` OS process per compatible stream and write self-initializing fMP4 segments directly into the archive volume.
+- Supports static JPEG sources: an uploaded JPEG is stored under `/var/dvr/static-sources` and `ffmpeg_nif` turns it into a static H.264/fMP4 stream for archive/HLS and WHEP.
 - Indexes DVR segments through hour indexes and per-volume catalogs for fast restarts and cheap archive status checks.
 - Serves live and archive playlists over HTTP.
 - Generates minute preview clips in `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`
@@ -108,6 +109,7 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /api/streams/:name/logs`
 - `GET /api/streams/:name/ffprobe`
 - `POST /api/streams/:name/ffprobe`
+- `PUT /api/streams/:name/static-image` upload a JPEG source for `sourceType=image`
 - `POST /api/streams`
 - `POST /api/streams/bulk`
 - `GET /api/streams/bulk/:id`
@@ -143,7 +145,7 @@ See [config.example.json](./config.example.json).
 
 Key parameters:
 
-- `dvrRoot`: base DVR directory (defaults to `/var/dvr`); for legacy/default SingleVolume, segments are written to `dvrRoot/segments`, preview clips to `dvrRoot/previews`, ONVIF event JSONL files to `dvrRoot/onvif-events`
+- `dvrRoot`: base DVR directory (defaults to `/var/dvr`); for legacy/default SingleVolume, segments are written to `dvrRoot/segments`, preview clips to `dvrRoot/previews`, uploaded static JPEG stream sources to `dvrRoot/static-sources`, and ONVIF event JSONL files to `dvrRoot/onvif-events`
 - `storage`: optional SingleVolume/MultiVolume storage block; without it Sesame DVR uses volume `default` with root=`dvrRoot`. In MultiVolume mode archive URLs use `/dvr/v/<volume_id>/...`, and the writer selects a volume with policy `single`, `round_robin`, `weighted_round_robin`, or `least_used`.
 - `previewEnabled`: enables periodic preview clip generation; can be disabled for large installations
 - `previewJpegEnabled`: additionally stores JPEG previews next to MP4 previews and serves them through `/:camera/preview.jpg` and `/:camera/:timestamp-preview.jpg`
@@ -158,9 +160,10 @@ Key parameters:
 - `archiveStaleRestartEnabled`: stale-archive watchdog; when the ingest producer is alive but new segments stop appearing, the stream is restarted
 - `archiveStaleRestartAfterSeconds`: stale-archive delay before restarting the ingest producer, defaults to 300 seconds
 - `authBackendUrl`: optional global authorization backend URL compatible with Flussonic play auth requests
-- `cameras[]`: camera list (`name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `ingestProducer`, `authMode`, `authToken`)
+- `cameras[]`: camera list (`name`, `source`, `sourceType`, `enabled`, `retentionDays`, `disableAudio`, `ingestProducer`, `authMode`, `authToken`)
 - `name`: stable camera id used in API paths, archive paths, and stream names; `/`, `.`, and `..` are rejected, use `_` or `-` instead of path separators
-- `source`: input URL or path for the camera stream
+- `sourceType`: input mode, one of `direct`, `push`, or `image`. `image` stores a JPEG source on the server and generates a static video stream from it.
+- `source`: input URL or path for the camera stream; for `sourceType=image` this is the stored JPEG path under `dvrRoot/static-sources`, optionally with a version query after upload
 - `enabled`: desired persisted state; enabled streams start at service boot, while disabled streams stay in config
 - `retentionDays`: retention in days by default; strings can use `d`, `h`, or `m`, for example `1`, `3d`, `6h`, `180m`. If the active license has `limits.retentionDays`, stream settings above that value are rejected and cleanup caps existing or unset stream retention to the license limit.
 - `disableAudio`: forced audio off switch. When it is `false`, Sesame DVR decides per output: HLS writes only copy-compatible audio, and WebRTC publishes only supported passthrough codecs.
@@ -179,7 +182,7 @@ Additional DVR index runtime tuning is configured through environment variables:
 - `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS`: maximum delay for a dirty archive catalog under continuous ingest, defaults to `60000`. Hour `.term` indexes are still written immediately; this only coalesces the global catalog snapshot.
 - `SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH`: max segment registrations handled by one `ArchiveIndexQueue` batch, defaults to `128`.
 
-`ffmpeg_nif` is the only ingest backend. It opens the input with libavformat, writes self-initializing fMP4 segments directly into the archive volume, forwards native H.264 plus browser-supported HEVC WebRTC/WHEP, and supports G.711 PCMA/PCMU WebRTC audio passthrough. Protected runtime has no CLI fallback when the native `.so` is unavailable. Build the local NIF with:
+`ffmpeg_nif` is the only ingest backend. It opens the input with libavformat, writes self-initializing fMP4 segments directly into the archive volume, forwards native H.264 plus browser-supported HEVC WebRTC/WHEP, supports G.711 PCMA/PCMU WebRTC audio passthrough, and can generate static H.264/fMP4 archive/HLS plus WHEP samples from a JPEG source. Protected runtime has no CLI fallback when the native `.so` is unavailable. Build the local NIF with:
 
 ```bash
 scripts/build-sesame-dvr-native.sh
@@ -302,6 +305,14 @@ curl http://127.0.0.1:3000/api/streams
 curl -X POST http://127.0.0.1:3000/api/streams \
   -H 'content-type: application/json' \
   -d '{"name":"cam3","source":"rtsp://login:password@camera-host/stream","enabled":true,"retentionDays":7}'
+
+curl -X PUT http://127.0.0.1:3000/api/streams/static_cam/static-image \
+  -H 'content-type: image/jpeg' \
+  --data-binary @/path/to/image.jpg
+
+curl -X POST http://127.0.0.1:3000/api/streams \
+  -H 'content-type: application/json' \
+  -d '{"name":"static_cam","sourceType":"image","source":"/var/dvr/static-sources/static_cam.jpg","enabled":true}'
 
 curl -X PUT http://127.0.0.1:3000/api/streams/cam3 \
   -H 'content-type: application/json' \

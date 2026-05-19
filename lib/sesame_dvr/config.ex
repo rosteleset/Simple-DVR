@@ -206,6 +206,12 @@ defmodule SesameDvr.Config do
     Path.join(dvr_root, "previews")
   end
 
+  def static_sources_root(%__MODULE__{dvr_root: dvr_root}), do: static_sources_root(dvr_root)
+
+  def static_sources_root(dvr_root) when is_binary(dvr_root) do
+    Path.join(dvr_root, "static-sources")
+  end
+
   def segment_camera_path(%__MODULE__{} = config, camera_name) when is_binary(camera_name) do
     Path.join(segments_root(config), camera_name)
   end

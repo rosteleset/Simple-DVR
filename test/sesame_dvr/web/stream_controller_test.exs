@@ -137,6 +137,29 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert name == camera.name
   end
 
+  test "uploads static JPEG source into DVR root", %{camera: camera} do
+    jpeg = <<0xFF, 0xD8, 0xFF, 0xD9>>
+
+    conn =
+      conn(:put, "/api/streams/#{camera.name}/static-image", jpeg)
+      |> put_req_header("content-type", "image/jpeg")
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "name" => name,
+             "sourceType" => "image",
+             "source" => source,
+             "bytes" => 4
+           } = Jason.decode!(conn.resp_body)
+
+    assert name == camera.name
+    path = Path.join(Store.get().dvr_root, "static-sources/#{camera.name}.jpg")
+    assert String.starts_with?(source, "#{path}?v=")
+    assert File.read!(path) == jpeg
+  end
+
   test "supports Flussonic-compatible stream PUT with raw authorization token" do
     Application.put_env(:sesame_dvr, :management_allow_remote, true)
     Application.put_env(:sesame_dvr, :management_token, "secret-token")

@@ -120,6 +120,7 @@ Runtime management endpoints:
 - `GET /api/streams/:name/logs`
 - `GET /api/streams/:name/ffprobe`
 - `POST /api/streams/:name/ffprobe`
+- `PUT /api/streams/:name/static-image`
 - `POST /api/streams`
 - `POST /api/streams/bulk`
 - `GET /api/streams/bulk/:id`
@@ -138,7 +139,7 @@ That makes local loopback archive export work even without nginx, although nginx
 
 ## Runtime stream management
 
-Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `ingestProducer`, `authMode`, and `authToken`. `name` is used in API paths and archive paths; `/`, `.`, and `..` are rejected, so use `_` or `-` instead of path separators. `retentionDays` accepts a number of days or a string with `d`, `h`, or `m` suffix, for example `1`, `3d`, `6h`, or `180m`; persisted configs are normalized back to days.
+Create or update stream payloads use the same camera fields as `config.json`: `name`, `source`, `sourceType`, `enabled`, `retentionDays`, `disableAudio`, `ingestProducer`, `authMode`, and `authToken`. `sourceType` accepts `direct`, `push`, or `image`; for `image`, upload a JPEG with `PUT /api/streams/:name/static-image`, then store the returned `source` path in the stream config. The returned `source` may include a version query so replacing the same JPEG path still restarts ingest. Uploaded static JPEG sources are stored under `dvrRoot/static-sources`, and `ffmpeg_nif` generates a static H.264/fMP4 archive/HLS stream and WHEP samples from them. `name` is used in API paths and archive paths; `/`, `.`, and `..` are rejected, so use `_` or `-` instead of path separators. `retentionDays` accepts a number of days or a string with `d`, `h`, or `m` suffix, for example `1`, `3d`, `6h`, or `180m`; persisted configs are normalized back to days.
 
 For Flussonic-compatible integrations Sesame DVR also exposes
 `/streamer/api/v3/streams`. `PUT /streamer/api/v3/streams/<name>` accepts a
@@ -165,7 +166,7 @@ Disabled streams remain in config and in `GET /api/streams`, but their camera ru
 
 Sesame DVR also runs a runtime reconciler and an ingest producer health check. If a desired stream loses its camera supervisor, the reconciler starts it again. If a producer runner is alive but has no producer process and no restart already scheduled, the health check schedules a restart and writes an event to the global Sesame DVR log. If the producer is alive but the archive is stale and no new segments appear for longer than `archiveStaleRestartAfterSeconds` (300 seconds by default), the reconciler restarts the producer and writes an `archive_stale_restart` event.
 
-Sesame DVR writes durable archive segments under `dvrRoot/segments/<camera>/...` and preview MP4 files under `dvrRoot/previews/<camera>/...`. `ingestProducer` defaults to `ffmpeg_nif`: FFmpeg libraries run through a Rustler NIF for HLS/fMP4 ingest without an external `ffmpeg` OS process. It has internal codec discovery and does not need ffprobe-based FFmpeg argument recommendations. In protected runtime a missing or unloadable native `.so` returns an error instead of delegating to CLI ffmpeg. Public HLS segment URLs use `/dvr/<camera>/...`; the HTTP handler maps them to `dvrRoot/segments`.
+Sesame DVR writes durable archive segments under `dvrRoot/segments/<camera>/...`, preview MP4 files under `dvrRoot/previews/<camera>/...`, and uploaded static JPEG stream sources under `dvrRoot/static-sources`. `ingestProducer` defaults to `ffmpeg_nif`: FFmpeg libraries run through a Rustler NIF for HLS/fMP4 ingest without an external `ffmpeg` OS process. It has internal codec discovery, can generate static H.264/fMP4 archive/HLS plus WHEP samples from `sourceType=image`, and does not need ffprobe-based FFmpeg argument recommendations. In protected runtime a missing or unloadable native `.so` returns an error instead of delegating to CLI ffmpeg. Public HLS segment URLs use `/dvr/<camera>/...`; the HTTP handler maps them to `dvrRoot/segments`.
 
 Sesame DVR runs one root segment watcher for `dvrRoot/segments` instead of one watcher per camera. On Linux it starts `inotifywait` directly and subscribes only to `close_write`, `moved_to`, and `create`, so in-progress `.m4s` `modify` noise does not enter the BEAM mailbox. Completed `.m4s` events are routed by archive path, while new archive hour directories trigger a targeted archive reconciliation. If `inotifywait` cannot watch `dvrRoot/segments`, the watcher writes a warning to the global log, enables polling in segment indexes, and retries with backoff from 1 to 60 seconds. Runtime start also requests an initial archive rescan. Segment indexes also check current/previous hour-dir metadata every 10 seconds; if archive files appear without a watcher event, the index is rebuilt from disk. Preview generation writes outside the watched segment tree, so preview file creation does not affect segment directory metadata.
 

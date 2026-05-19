@@ -18,6 +18,7 @@
 - Даёт встроенную web-панель для администрирования потоков и мониторинга архива.
 - Сохраняет durable archive-сегменты в default volume `/var/dvr/segments/<camera>/...` или в настроенных `storage` volumes.
 - Использует `ffmpeg_nif` как default protected ingest producer: FFmpeg libraries работают через Rustler NIF вместо отдельного OS-процесса `ffmpeg` на совместимый поток и пишут self-initializing fMP4 segments сразу в archive volume.
+- Поддерживает статические JPEG-источники: загруженный JPEG сохраняется в `/var/dvr/static-sources`, а `ffmpeg_nif` формирует из него статический H.264/fMP4 поток для архива/HLS и WHEP.
 - Индексирует DVR-сегменты через hour indexes и per-volume catalogs для быстрых рестартов и дешёвых archive status checks.
 - Отдает live и archive плейлисты по HTTP.
 - Генерирует минутные preview-ролики в `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`
@@ -138,6 +139,7 @@ mix run --no-halt
 - `GET /api/streams/:name/logs`
 - `GET /api/streams/:name/ffprobe`
 - `POST /api/streams/:name/ffprobe`
+- `PUT /api/streams/:name/static-image` загрузить JPEG-источник для `sourceType=image`
 - `POST /api/streams`
 - `POST /api/streams/bulk`
 - `GET /api/streams/bulk/:id`
@@ -170,7 +172,7 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 
 Ключевые параметры:
 
-- `dvrRoot`: базовая директория DVR (по умолчанию `/var/dvr`); для legacy/default SingleVolume сегменты пишутся в `dvrRoot/segments`, preview-ролики в `dvrRoot/previews`, JSONL-файлы ONVIF events в `dvrRoot/onvif-events`
+- `dvrRoot`: базовая директория DVR (по умолчанию `/var/dvr`); для legacy/default SingleVolume сегменты пишутся в `dvrRoot/segments`, preview-ролики в `dvrRoot/previews`, загруженные статические JPEG-источники в `dvrRoot/static-sources`, JSONL-файлы ONVIF events в `dvrRoot/onvif-events`
 - `storage`: опциональный блок SingleVolume/MultiVolume хранилища; без него автоматически используется volume `default` с root=`dvrRoot`. В MultiVolume режиме archive URLs используют `/dvr/v/<volume_id>/...`, а writer выбирает volume по policy `single`, `round_robin`, `weighted_round_robin` или `least_used`. Подробно: [docs/dvr-storage-configuration.ru.md](./docs/dvr-storage-configuration.ru.md).
 - `previewEnabled`: включает периодическую генерацию preview-роликов; на больших инсталляциях можно отключить
 - `previewJpegEnabled`: дополнительно сохраняет JPEG preview рядом с MP4 preview и отдает их через `/:camera/preview.jpg` и `/:camera/:timestamp-preview.jpg`
@@ -185,9 +187,10 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 - `archiveStaleRestartEnabled`: watchdog stale-архива; если ingest producer жив, но новые сегменты не появляются, поток перезапускается
 - `archiveStaleRestartAfterSeconds`: задержка stale-архива перед перезапуском ingest producer, по умолчанию 300 секунд
 - `authBackendUrl`: опциональный глобальный URL auth backend, совместимый с Flussonic play auth request
-- `cameras[]`: список камер (`name`, `source`, `enabled`, `retentionDays`, `disableAudio`, `ingestProducer`, `authMode`, `authToken`)
+- `cameras[]`: список камер (`name`, `source`, `sourceType`, `enabled`, `retentionDays`, `disableAudio`, `ingestProducer`, `authMode`, `authToken`)
 - `name`: стабильный id камеры для API paths, archive paths и stream names; `/`, `.` и `..` запрещены, вместо path separators используйте `_` или `-`
-- `source`: входной URL или путь к потоку камеры
+- `sourceType`: тип источника, одно из `direct`, `push` или `image`. `image` хранит JPEG на сервере и генерирует из него статический видеопоток.
+- `source`: входной URL или путь к потоку камеры; для `sourceType=image` это путь к сохранённому JPEG в `dvrRoot/static-sources`, при загрузке может добавляться version query
 - `enabled`: желаемое состояние в config; enabled-потоки стартуют при запуске сервиса, disabled-потоки остаются в config
 - `retentionDays`: retention в днях по умолчанию; строковые значения могут использовать `d`, `h` или `m`, например `1`, `3d`, `6h`, `180m`. Если активная лицензия содержит `limits.retentionDays`, настройки потоков выше этого значения отклоняются, а cleanup ограничивает уже сохранённый или пустой stream retention лимитом лицензии.
 - `disableAudio`: принудительное отключение звука. Если `false`, Sesame DVR сам решает по каждому output: HLS пишет только совместимое copy-аудио, WebRTC публикует только поддержанные passthrough codecs.
@@ -202,7 +205,7 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_THRESHOLD_BYTES`: порог памяти одного процесса `SegmentIndex` для delayed heap shrink, по умолчанию `67108864` bytes.
 - `SESAME_DVR_STREAM_BULK_CONCURRENCY`: максимальная параллельность runtime start/stop/enable/disable в `POST /api/streams/bulk`, по умолчанию `20`. Bulk enable/disable пишут persistent config один раз на пачку, а затем перезапускают затронутые runtime с этим лимитом параллельности. Delete остаётся последовательным.
 
-`ffmpeg_nif` является единственным ingest backend. Он открывает RTSP/URL через libavformat, пишет self-initializing fMP4 segments напрямую в archive volume, поддерживает native H.264 плюс поддерживаемый браузером HEVC WebRTC/WHEP forwarding и G.711 PCMA/PCMU audio passthrough для WebRTC. В protected runtime нет CLI fallback при недоступной native `.so`. Сборка локального NIF:
+`ffmpeg_nif` является единственным ingest backend. Он открывает RTSP/URL через libavformat, пишет self-initializing fMP4 segments напрямую в archive volume, поддерживает native H.264 плюс поддерживаемый браузером HEVC WebRTC/WHEP forwarding, G.711 PCMA/PCMU audio passthrough для WebRTC и умеет генерировать статический H.264/fMP4 archive/HLS и WHEP samples из JPEG-источника. В protected runtime нет CLI fallback при недоступной native `.so`. Сборка локального NIF:
 
 ```bash
 scripts/build-sesame-dvr-native.sh
@@ -294,6 +297,14 @@ curl http://127.0.0.1:3000/api/streams
 curl -X POST http://127.0.0.1:3000/api/streams \
   -H 'content-type: application/json' \
   -d '{"name":"cam3","source":"rtsp://login:password@camera-host/stream","enabled":true,"retentionDays":7}'
+
+curl -X PUT http://127.0.0.1:3000/api/streams/static_cam/static-image \
+  -H 'content-type: image/jpeg' \
+  --data-binary @/path/to/image.jpg
+
+curl -X POST http://127.0.0.1:3000/api/streams \
+  -H 'content-type: application/json' \
+  -d '{"name":"static_cam","sourceType":"image","source":"/var/dvr/static-sources/static_cam.jpg","enabled":true}'
 
 curl -X PUT http://127.0.0.1:3000/api/streams/cam3 \
   -H 'content-type: application/json' \
@@ -447,7 +458,7 @@ RBT_HOST=openclaw@rbt.sesameware.com SERVICE=sesame-dvr scripts/rbt-smoke-check.
 
 ## Экспериментальный Membrane backend
 
-Старый код Membrane ingest producer сохранён в `experimental/membrane_ingest/` для справки и будущих прототипов. Он не входит в default Mix build, не показывается в admin UI/API config и не используется runtime проекта. Текущие поддерживаемые ingest producers: только `ffmpeg_nif` и `ffmpeg`.
+Старый код Membrane ingest producer сохранён в `experimental/membrane_ingest/` для справки и будущих прототипов. Он не входит в default Mix build, не показывается в admin UI/API config и не используется runtime проекта. Текущий поддерживаемый ingest producer: `ffmpeg_nif`.
 
 ## Примечания по systemd
 

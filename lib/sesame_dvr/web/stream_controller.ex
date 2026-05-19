@@ -5,6 +5,7 @@ defmodule SesameDvr.Web.StreamController do
   alias SesameDvr.Web.ControllerHelpers
 
   @max_body_bytes 1_000_000
+  @max_static_image_bytes 15_000_000
 
   def index(conn) do
     ControllerHelpers.send_json(conn, 200, %{streams: Streams.list()})
@@ -43,6 +44,16 @@ defmodule SesameDvr.Web.StreamController do
   def rebuild_catalog(conn, name) do
     case Streams.rebuild_catalog(name) do
       {:ok, result} -> ControllerHelpers.send_json(conn, 202, result)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def upload_static_image(conn, name) do
+    with {:ok, body, conn} <- read_body(conn, "", @max_static_image_bytes),
+         {:ok, result} <- Streams.store_static_image(name, body) do
+      ControllerHelpers.send_json(conn, 200, result)
+    else
+      {:error, reason, conn} -> send_error(conn, reason)
       {:error, reason} -> send_error(conn, reason)
     end
   end
@@ -137,7 +148,7 @@ defmodule SesameDvr.Web.StreamController do
   end
 
   defp read_json_object(conn) do
-    with {:ok, body, conn} <- read_body(conn, ""),
+    with {:ok, body, conn} <- read_body(conn, "", @max_body_bytes),
          {:ok, decoded} <- Jason.decode(body),
          true <- is_map(decoded) do
       {:ok, decoded, conn}
@@ -148,12 +159,12 @@ defmodule SesameDvr.Web.StreamController do
     end
   end
 
-  defp read_body(conn, acc) do
-    case Plug.Conn.read_body(conn, length: @max_body_bytes) do
+  defp read_body(conn, acc, max_bytes) do
+    case Plug.Conn.read_body(conn, length: min(max_bytes, 1_000_000), read_length: 1_000_000) do
       {:ok, body, conn} ->
         full_body = acc <> body
 
-        if byte_size(full_body) > @max_body_bytes do
+        if byte_size(full_body) > max_bytes do
           {:error, :body_too_large, conn}
         else
           {:ok, full_body, conn}
@@ -162,10 +173,10 @@ defmodule SesameDvr.Web.StreamController do
       {:more, body, conn} ->
         next_acc = acc <> body
 
-        if byte_size(next_acc) > @max_body_bytes do
+        if byte_size(next_acc) > max_bytes do
           {:error, :body_too_large, conn}
         else
-          read_body(conn, next_acc)
+          read_body(conn, next_acc, max_bytes)
         end
 
       {:error, reason} ->
@@ -271,6 +282,21 @@ defmodule SesameDvr.Web.StreamController do
 
   defp send_error(conn, :body_too_large) do
     ControllerHelpers.send_json(conn, 413, %{error: "body_too_large"})
+  end
+
+  defp send_error(conn, :empty_static_image) do
+    ControllerHelpers.send_json(conn, 400, %{error: "empty_static_image"})
+  end
+
+  defp send_error(conn, :invalid_static_image) do
+    ControllerHelpers.send_json(conn, 422, %{error: "invalid_static_image"})
+  end
+
+  defp send_error(conn, {:static_image_write_failed, reason}) do
+    ControllerHelpers.send_json(conn, 500, %{
+      error: "static_image_write_failed",
+      reason: inspect(reason)
+    })
   end
 
   defp send_error(conn, :invalid_bulk_payload) do

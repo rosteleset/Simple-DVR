@@ -39,6 +39,9 @@ const RTP_TIMESTAMP_WRAP_THRESHOLD: i64 = 1_i64 << 31;
 const TIMESTAMP_GAP_CLAMP_MULTIPLIER: i64 = 5;
 const DIRECT_ARCHIVE_MP4_MOVFLAGS: &str =
     "+frag_keyframe+empty_moov+default_base_moof+skip_trailer";
+const STATIC_IMAGE_TIME_BASE: Rational = Rational(1, 1000);
+const STATIC_IMAGE_FRAME_RATE: Rational = Rational(1, 1);
+const STATIC_IMAGE_BIT_RATE: usize = 400_000;
 const VIDEO_HEADER_PROBE_MAX_PACKETS: usize = 8192;
 const VIDEO_HEADER_PROBE_MAX_WAIT: Duration = Duration::from_secs(35);
 const INGEST_NO_PACKET_OPEN_TIMEOUT_MS: u64 = 15_000;
@@ -1437,6 +1440,28 @@ fn hls_playlist_source(source: &str) -> bool {
         .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".m3u8"))
 }
 
+fn static_jpeg_source_path(source: &str) -> Option<String> {
+    let trimmed = source.trim();
+    let path = trimmed
+        .strip_prefix("jpeg://")
+        .or_else(|| trimmed.strip_prefix("image://"))
+        .or_else(|| trimmed.strip_prefix("file://"))
+        .unwrap_or(trimmed);
+
+    let without_fragment = path.split('#').next().unwrap_or(path);
+    let without_query = without_fragment
+        .split('?')
+        .next()
+        .unwrap_or(without_fragment);
+    let lower = without_query.to_ascii_lowercase();
+
+    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some(without_query.to_string())
+    } else {
+        None
+    }
+}
+
 fn input_stall_timeout_ms_for_source(source: &str) -> u64 {
     if hls_playlist_source(source) {
         HLS_INGEST_NO_PACKET_STALL_TIMEOUT_MS
@@ -1450,7 +1475,10 @@ fn rtsp_source(source: &str) -> bool {
 }
 
 fn continuous_network_source(config: &IngestConfig) -> bool {
-    http_source(&config.source) || config.rtsp_transport_tcp || rtsp_source(&config.source)
+    http_source(&config.source)
+        || config.rtsp_transport_tcp
+        || rtsp_source(&config.source)
+        || source_has_scheme(&config.source, "srt://")
 }
 
 fn source_has_scheme(source: &str, scheme: &str) -> bool {
@@ -1533,6 +1561,12 @@ fn open_ingest_input(
 }
 
 fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), String> {
+    if matches!(config.output_mode, IngestOutputMode::ArchiveFmp4Direct) {
+        if let Some(path) = static_jpeg_source_path(&config.source) {
+            return run_static_image_archive(config, shared, path);
+        }
+    }
+
     let mut ictx = open_ingest_input(&config, &shared)?;
 
     if matches!(config.output_mode, IngestOutputMode::ArchiveFmp4Direct) {
@@ -1868,6 +1902,419 @@ fn probe_output_video_header_before_write(
             "video_header_probe_incomplete:{diagnostic},packets={video_packets}"
         ))
     }
+}
+
+fn run_static_image_archive(
+    config: IngestConfig,
+    shared: Arc<SharedState>,
+    image_path: String,
+) -> Result<(), String> {
+    let output_setup_start = Instant::now();
+    let frame = decode_static_jpeg_frame(&image_path)?;
+    store_static_image_metadata(&shared, &frame);
+    add_elapsed_ns(&shared.stats.output_setup_ns, output_setup_start);
+
+    let segment_duration = static_image_segment_duration(config.segment_duration);
+
+    while !shared.stop.load(Ordering::Relaxed) {
+        let segment_deadline = Instant::now() + segment_duration;
+        write_static_image_segment(&config, &shared, &frame, segment_duration)?;
+
+        if !sleep_until_or_stopped(&shared, segment_deadline) {
+            break;
+        }
+    }
+
+    Ok(())
+}
+
+fn static_image_segment_duration(configured_seconds: f64) -> Duration {
+    if configured_seconds.is_finite() && configured_seconds > 0.0 {
+        Duration::from_secs_f64(configured_seconds.max(0.1))
+    } else {
+        Duration::from_secs(4)
+    }
+}
+
+fn sleep_until_or_stopped(shared: &SharedState, deadline: Instant) -> bool {
+    while !shared.stop.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        if now >= deadline {
+            return true;
+        }
+
+        thread::sleep((deadline - now).min(Duration::from_millis(100)));
+    }
+
+    false
+}
+
+fn write_static_image_segment(
+    config: &IngestConfig,
+    shared: &Arc<SharedState>,
+    frame: &frame::Video,
+    segment_duration: Duration,
+) -> Result<(), String> {
+    let started_unix_ms = unix_epoch_ms();
+    let target = request_archive_target(config, started_unix_ms, Duration::from_secs(10))?;
+
+    if let Some(parent) = std::path::Path::new(&target.tmp_path).parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("archive_target_mkdir_failed:{e}"))?;
+    }
+
+    let write_result = write_static_image_segment_file(
+        &target.tmp_path,
+        &config.camera_name,
+        frame,
+        segment_duration,
+        shared,
+    );
+
+    if let Err(reason) = write_result {
+        let _ = fs::remove_file(&target.tmp_path);
+        return Err(reason);
+    }
+
+    patch_direct_archive_tfdt(&target.tmp_path, &[Some(0)])?;
+
+    if shared.stop.load(Ordering::Relaxed) {
+        let _ = fs::remove_file(&target.tmp_path);
+        return Ok(());
+    }
+
+    fs::rename(&target.tmp_path, &target.segment_path)
+        .map_err(|e| format!("direct_segment_rename_failed:{e}"))?;
+
+    notify_archive_segment_committed(
+        config,
+        &target,
+        started_unix_ms,
+        segment_duration.as_secs_f64().max(0.001),
+    );
+
+    Ok(())
+}
+
+fn write_static_image_segment_file(
+    tmp_path: &str,
+    camera_name: &str,
+    frame: &frame::Video,
+    segment_duration: Duration,
+    shared: &SharedState,
+) -> Result<(), String> {
+    let mut octx =
+        format::output_as(tmp_path, "mp4").map_err(|e| format!("direct_output_open_failed:{e}"))?;
+
+    let (codec, use_x264_options) = if let Some(codec) = encoder::find_by_name("libx264") {
+        (codec, true)
+    } else if let Some(codec) = encoder::find(codec::Id::H264) {
+        (codec, false)
+    } else {
+        return Err("h264_encoder_not_found".to_string());
+    };
+
+    let global_header = octx.format().flags().contains(format::Flags::GLOBAL_HEADER);
+    let output_time_base;
+    let mut encoder = {
+        let mut ost = octx
+            .add_stream(codec)
+            .map_err(|e| format!("static_output_stream_create_failed:{e}"))?;
+
+        let mut encoder = codec::context::Context::new_with_codec(codec)
+            .encoder()
+            .video()
+            .map_err(|e| format!("static_encoder_create_failed:{e}"))?;
+
+        ost.set_time_base(STATIC_IMAGE_TIME_BASE);
+        encoder.set_width(frame.width());
+        encoder.set_height(frame.height());
+        encoder.set_format(format::Pixel::YUV420P);
+        encoder.set_time_base(STATIC_IMAGE_TIME_BASE);
+        encoder.set_frame_rate(Some(STATIC_IMAGE_FRAME_RATE));
+        encoder.set_gop(1);
+        encoder.set_max_b_frames(0);
+        encoder.set_bit_rate(STATIC_IMAGE_BIT_RATE);
+
+        if global_header {
+            encoder.set_flags(codec::Flags::GLOBAL_HEADER);
+        }
+
+        ost.set_parameters(&encoder);
+        let opened = if use_x264_options {
+            let mut options = Dictionary::new();
+            options.set("preset", "ultrafast");
+            options.set("tune", "stillimage");
+            options.set("crf", "30");
+            options.set("repeat_headers", "1");
+            encoder
+                .open_as_with(codec, options)
+                .map_err(|e| format!("static_h264_encoder_open_failed:{e}"))?
+        } else {
+            encoder
+                .open_as(codec)
+                .map_err(|e| format!("static_h264_encoder_open_failed:{e}"))?
+        };
+        ost.set_parameters(&opened);
+        set_output_codec_tag(&mut ost, codec::Id::H264);
+        output_time_base = ost.time_base();
+        opened
+    };
+
+    let h264_parameter_sets = h264_encoder_parameter_sets(&encoder);
+    let mut output_options = Dictionary::new();
+    output_options.set("movflags", DIRECT_ARCHIVE_MP4_MOVFLAGS);
+    octx.write_header_with(output_options)
+        .map_err(|e| format!("direct_write_header_failed:{e}"))?;
+
+    let duration_ms = segment_duration.as_millis().clamp(1, i64::MAX as u128) as i64;
+    let mut frame = frame.clone();
+    frame.set_pts(Some(0));
+
+    encoder
+        .send_frame(&frame)
+        .map_err(|e| format!("static_h264_send_frame_failed:{e}"))?;
+    let mut packet_count = drain_static_image_encoder_packets(
+        &mut encoder,
+        &mut octx,
+        output_time_base,
+        duration_ms,
+        camera_name,
+        &h264_parameter_sets,
+        shared,
+    )?;
+
+    encoder
+        .send_eof()
+        .map_err(|e| format!("static_h264_send_eof_failed:{e}"))?;
+    packet_count += drain_static_image_encoder_packets(
+        &mut encoder,
+        &mut octx,
+        output_time_base,
+        duration_ms,
+        camera_name,
+        &h264_parameter_sets,
+        shared,
+    )?;
+
+    if packet_count == 0 {
+        return Err("static_h264_encoder_no_packet".to_string());
+    }
+
+    octx.write_trailer()
+        .map_err(|e| format!("direct_write_trailer_failed:{e}"))?;
+
+    Ok(())
+}
+
+fn drain_static_image_encoder_packets(
+    encoder: &mut ffmpeg::codec::encoder::video::Encoder,
+    octx: &mut format::context::Output,
+    output_time_base: Rational,
+    duration_ms: i64,
+    camera_name: &str,
+    h264_parameter_sets: &[Vec<u8>],
+    shared: &SharedState,
+) -> Result<usize, String> {
+    let mut packet_count = 0usize;
+
+    loop {
+        let mut packet = Packet::empty();
+
+        match encoder.receive_packet(&mut packet) {
+            Ok(()) => {
+                let bytes = packet.data().map_or(0, |data| data.len());
+                maybe_broadcast_static_image_webrtc_sample(
+                    camera_name,
+                    &packet,
+                    duration_ms,
+                    h264_parameter_sets,
+                );
+                packet.set_pts(packet.pts().or(Some(0)));
+                packet.set_dts(packet.dts().or(Some(0)));
+                packet.set_duration(duration_ms);
+                packet.rescale_ts(STATIC_IMAGE_TIME_BASE, output_time_base);
+                packet.set_position(-1);
+                packet.set_stream(0);
+                packet
+                    .write_interleaved(octx)
+                    .map_err(|e| format!("static_h264_packet_write_failed:{e}"))?;
+                count_packet_stats(shared, media::Type::Video, bytes);
+                packet_count += 1;
+            }
+
+            Err(ffmpeg::Error::Other {
+                errno: ffmpeg::error::EAGAIN,
+            })
+            | Err(ffmpeg::Error::Eof) => return Ok(packet_count),
+
+            Err(e) => return Err(format!("static_h264_packet_receive_failed:{e}")),
+        }
+    }
+}
+
+fn maybe_broadcast_static_image_webrtc_sample(
+    camera_name: &str,
+    packet: &ffmpeg::Packet,
+    duration_ms: i64,
+    h264_parameter_sets: &[Vec<u8>],
+) {
+    if !webrtc_live::has_any_sessions() {
+        return;
+    }
+
+    let Some(data) = packet.data() else {
+        return;
+    };
+
+    let Some(sample_data) = h264_sample_bytes(data, h264_parameter_sets, packet.is_key()) else {
+        return;
+    };
+
+    let duration = Duration::from_millis(duration_ms.max(1) as u64);
+    webrtc_live::broadcast_h264_sample(
+        camera_name,
+        webrtc_live::WebrtcSample {
+            data: sample_data,
+            duration,
+        },
+    );
+}
+
+fn decode_static_jpeg_frame(input_path: &str) -> Result<frame::Video, String> {
+    let mut ictx =
+        format::input(input_path).map_err(|e| format!("static_image_open_failed:{e}"))?;
+
+    let input = ictx
+        .streams()
+        .best(media::Type::Video)
+        .ok_or_else(|| "static_image_no_video_stream".to_string())?;
+    let video_stream_index = input.index();
+
+    let mut decoder = codec::context::Context::from_parameters(input.parameters())
+        .map_err(|e| format!("static_image_decoder_context_create_failed:{e}"))?
+        .decoder()
+        .video()
+        .map_err(|e| format!("static_image_decoder_open_failed:{e}"))?;
+
+    for (stream, packet) in ictx.packets() {
+        if stream.index() != video_stream_index {
+            continue;
+        }
+
+        decoder
+            .send_packet(&packet)
+            .map_err(|e| format!("static_image_decode_packet_failed:{e}"))?;
+
+        if let Some(frame) = receive_static_image_frame(&mut decoder)? {
+            return Ok(frame);
+        }
+    }
+
+    decoder
+        .send_eof()
+        .map_err(|e| format!("static_image_decode_eof_failed:{e}"))?;
+
+    if let Some(frame) = receive_static_image_frame(&mut decoder)? {
+        return Ok(frame);
+    }
+
+    Err("static_image_no_decoded_frame".to_string())
+}
+
+fn receive_static_image_frame(
+    decoder: &mut ffmpeg::decoder::Video,
+) -> Result<Option<frame::Video>, String> {
+    let mut decoded = frame::Video::empty();
+
+    match decoder.receive_frame(&mut decoded) {
+        Ok(()) => convert_static_image_frame(&decoded).map(Some),
+
+        Err(ffmpeg::Error::Other {
+            errno: ffmpeg::error::EAGAIN,
+        })
+        | Err(ffmpeg::Error::Eof) => Ok(None),
+
+        Err(e) => Err(format!("static_image_decode_frame_failed:{e}")),
+    }
+}
+
+fn convert_static_image_frame(decoded: &frame::Video) -> Result<frame::Video, String> {
+    let source_format = decoded.format();
+    let source_width = decoded.width();
+    let source_height = decoded.height();
+
+    if source_format.descriptor().is_none() {
+        return Err("static_image_invalid_pixel_format".to_string());
+    }
+
+    let (video_width, video_height) = static_image_video_dimensions(source_width, source_height)?;
+
+    let mut scaler = software::scaling::context::Context::get(
+        source_format,
+        source_width,
+        source_height,
+        format::Pixel::YUV420P,
+        video_width,
+        video_height,
+        software::scaling::flag::Flags::BILINEAR,
+    )
+    .map_err(|e| format!("static_image_scaler_create_failed:{e}"))?;
+
+    let mut converted = frame::Video::empty();
+
+    scaler
+        .run(decoded, &mut converted)
+        .map_err(|e| format!("static_image_scale_frame_failed:{e}"))?;
+
+    converted.set_pts(Some(0));
+    converted.set_color_range(color::Range::MPEG);
+
+    Ok(converted)
+}
+
+fn static_image_video_dimensions(
+    input_width: u32,
+    input_height: u32,
+) -> Result<(u32, u32), String> {
+    if input_width == 0 || input_height == 0 {
+        return Err("static_image_invalid_dimensions".to_string());
+    }
+
+    Ok((
+        even_video_dimension(input_width),
+        even_video_dimension(input_height),
+    ))
+}
+
+fn even_video_dimension(value: u32) -> u32 {
+    let bounded = value.max(2).min(u32::MAX - 1);
+    if bounded % 2 == 0 {
+        bounded
+    } else {
+        bounded + 1
+    }
+}
+
+fn store_static_image_metadata(shared: &Arc<SharedState>, frame: &frame::Video) {
+    store_metadata(
+        shared,
+        IngestMetadata {
+            streams: vec![StreamMetadata {
+                index: 0,
+                codec_type: "video".to_string(),
+                codec_name: "h264".to_string(),
+                profile: None,
+                level: None,
+                width: Some(i64::from(frame.width())),
+                height: Some(i64::from(frame.height())),
+                avg_frame_rate: Some("1/1".to_string()),
+                r_frame_rate: Some("1/1".to_string()),
+                bit_rate: Some(STATIC_IMAGE_BIT_RATE as i64),
+                sample_rate: None,
+            }],
+            format_bit_rate: Some(STATIC_IMAGE_BIT_RATE as i64),
+        },
+    );
 }
 
 fn run_archive_fmp4_direct(
@@ -5129,6 +5576,25 @@ fn h264_parameter_sets(stream: &ffmpeg::format::stream::Stream<'_>) -> Vec<Vec<u
     }
 }
 
+fn h264_encoder_parameter_sets(encoder: &ffmpeg::codec::encoder::video::Encoder) -> Vec<Vec<u8>> {
+    unsafe {
+        let context = encoder.as_ptr();
+
+        if context.is_null() || (*context).extradata.is_null() || (*context).extradata_size <= 0 {
+            return Vec::new();
+        }
+
+        let data =
+            std::slice::from_raw_parts((*context).extradata, (*context).extradata_size as usize);
+
+        if has_annex_b_start_code(data) {
+            return annex_b_parameter_sets(data);
+        }
+
+        avcc_parameter_sets(data)
+    }
+}
+
 fn hevc_parameter_sets(stream: &ffmpeg::format::stream::Stream<'_>) -> Vec<Vec<u8>> {
     let parameters = stream.parameters();
 
@@ -5982,6 +6448,32 @@ mod tests {
     }
 
     #[test]
+    fn static_jpeg_source_path_detects_local_jpeg_sources() {
+        assert_eq!(
+            static_jpeg_source_path("/var/dvr/static-sources/cam.jpg"),
+            Some("/var/dvr/static-sources/cam.jpg".to_string())
+        );
+        assert_eq!(
+            static_jpeg_source_path("file:///var/dvr/static-sources/cam.JPEG?token=abc"),
+            Some("/var/dvr/static-sources/cam.JPEG".to_string())
+        );
+        assert_eq!(
+            static_jpeg_source_path("image:///var/dvr/static-sources/cam.png"),
+            None
+        );
+    }
+
+    #[test]
+    fn static_image_video_dimensions_are_even_for_h264() {
+        assert_eq!(static_image_video_dimensions(641, 479).unwrap(), (642, 480));
+        assert_eq!(static_image_video_dimensions(640, 480).unwrap(), (640, 480));
+        assert_eq!(
+            static_image_video_dimensions(0, 480).unwrap_err(),
+            "static_image_invalid_dimensions"
+        );
+    }
+
+    #[test]
     fn hls_playlist_source_uses_shorter_stall_timeout() {
         assert_eq!(
             input_stall_timeout_ms_for_source("https://example.test/live.m3u8"),
@@ -6018,6 +6510,10 @@ mod tests {
         )));
         assert!(continuous_network_source(&ingest_config(
             "rtsps://example.test/live",
+            false,
+        )));
+        assert!(continuous_network_source(&ingest_config(
+            "srt://0.0.0.0:10080?mode=listener",
             false,
         )));
         assert!(continuous_network_source(&ingest_config(

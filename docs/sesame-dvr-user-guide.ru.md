@@ -184,8 +184,15 @@ https://<domain>/admin?token=...
 
 - `Имя` - стабильный идентификатор камеры в URL и архиве. Используйте латиницу,
   цифры, дефис или подчёркивание.
+- `Тип источника` - `direct` для RTSP/HTTP, `push` для RTMP push или `image`
+  для статического JPEG-источника.
 - `Source` - RTSP/URL источника, например
-  `rtsp://user:password@10.0.0.10:554/stream1`.
+  `rtsp://user:password@10.0.0.10:554/stream1`. Для `image` это путь к
+  загруженному JPEG в `dvrRoot/static-sources`; после загрузки к нему может
+  добавляться version query, чтобы running-поток перезапустился при замене файла.
+- `JPEG файл` - файл, который web UI загружает на сервер для `sourceType=image`;
+  из него `ffmpeg_nif` формирует статический H.264/fMP4 видеопоток для
+  архива/HLS и WHEP.
 - `Retention` - срок хранения архива. Можно задавать числа в днях или строки
   `7d`, `6h`, `180m`.
 - `Authorization`:
@@ -904,6 +911,7 @@ POST /api/system/update/start
 GET /api/streams
 POST /api/streams
 PUT /api/streams/<name>
+PUT /api/streams/<name>/static-image
 DELETE /api/streams/<name>
 GET /streamer/api/v3/streams
 GET /streamer/api/v3/streams/<name>

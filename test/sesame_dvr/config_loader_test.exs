@@ -114,6 +114,28 @@ defmodule SesameDvr.Config.LoaderTest do
     File.rm(path)
   end
 
+  test "loads static JPEG image stream config" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "static-cam",
+                   "sourceType" => "image",
+                   "source" => "/var/dvr/static-sources/static-cam.jpg"
+                 }
+               ]
+             })
+
+    assert [
+             %{
+               name: "static-cam",
+               source_type: "image",
+               source: "/var/dvr/static-sources/static-cam.jpg",
+               push: nil
+             }
+           ] = config.cameras
+  end
+
   test "loads edge agents and push stream config" do
     assert {:ok, config} =
              Loader.from_map(%{
@@ -195,6 +217,25 @@ defmodule SesameDvr.Config.LoaderTest do
                  }
                ]
              })
+  end
+
+  test "loads SRT push transport" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "srt-push",
+                   "sourceType" => "push",
+                   "push" => %{
+                     "transport" => "srt",
+                     "publisherKind" => "external",
+                     "streamName" => "srt-push"
+                   }
+                 }
+               ]
+             })
+
+    assert [%{source: "push://srt-push", push: %{transport: "srt"}}] = config.cameras
   end
 
   test "rejects unknown playback auth mode" do
