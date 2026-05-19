@@ -52,11 +52,23 @@ rm -rf "${BUILD_DIR}"
 mkdir -p "${BUILD_DIR}" "${PREFIX}"
 cd "${BUILD_DIR}"
 
-if [ ! -f /usr/include/srt/srt.h ] || [ ! -f /usr/lib/pkgconfig/srt.pc ] || [ ! -e /usr/lib/libsrt.so ]; then
+if [ ! -f /usr/include/srt/srt.h ] || [ ! -f /usr/include/srt/version.h ] || [ ! -f /usr/lib/pkgconfig/srt.pc ] || [ ! -e /usr/lib/libsrt.so ]; then
 	curl -L --fail "${SRT_URL}" -o "${SRT_TARBALL}"
 	tar -xf "${SRT_TARBALL}"
 	mkdir -p /usr/include/srt /usr/lib/pkgconfig
 	cp "srt-${SRT_VERSION}"/srtcore/*.h /usr/include/srt/
+	srt_major="${SRT_VERSION%%.*}"
+	srt_rest="${SRT_VERSION#*.}"
+	srt_minor="${srt_rest%%.*}"
+	srt_patch="${srt_rest#*.}"
+	srt_patch="${srt_patch%%[-+]*}"
+	sed \
+		-e "s/@SRT_VERSION_MAJOR@/${srt_major}/g" \
+		-e "s/@SRT_VERSION_MINOR@/${srt_minor}/g" \
+		-e "s/@SRT_VERSION_PATCH@/${srt_patch}/g" \
+		-e "s/@SRT_VERSION@/${SRT_VERSION}/g" \
+		-e '/#cmakedefine SRT_VERSION_BUILD/d' \
+		"srt-${SRT_VERSION}/srtcore/version.h.in" >/usr/include/srt/version.h
 	if [ ! -e /usr/lib/libsrt.so ]; then
 		ln -sf libsrt.so.1.5 /usr/lib/libsrt.so
 	fi
