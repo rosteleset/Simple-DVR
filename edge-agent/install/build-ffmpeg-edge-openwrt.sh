@@ -40,6 +40,9 @@ trap cleanup EXIT
 if command -v apk >/dev/null 2>&1; then
 	apk add srt
 	apk add --virtual "${BUILD_DEPS}" gcc make binutils perl curl xz tar gzip pkgconf
+	if ! command -v pkg-config >/dev/null 2>&1 && command -v pkgconf >/dev/null 2>&1; then
+		ln -sf "$(command -v pkgconf)" /usr/bin/pkg-config
+	fi
 else
 	echo "apk is required on OpenWrt/FriendlyWrt target" >&2
 	exit 1
