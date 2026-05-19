@@ -181,15 +181,30 @@ defmodule SesameDvr.DVR.PlaylistEntries do
   end
 
   defp segment_uri(%Config{} = config, camera_name, relative, entry) do
-    case entry_volume(config, entry) do
-      nil -> legacy_segment_uri(camera_name, relative)
-      volume -> ArchiveStorage.volume_media_url(volume, camera_name, relative)
+    uri =
+      case entry_volume(config, entry) do
+        nil -> legacy_segment_uri(camera_name, relative)
+        volume -> ArchiveStorage.volume_media_url(volume, camera_name, relative)
+      end
+
+    hls_segment_uri(uri, entry)
+  end
+
+  defp segment_uri(_config, camera_name, relative, entry) do
+    camera_name
+    |> legacy_segment_uri(relative)
+    |> hls_segment_uri(entry)
+  end
+
+  defp hls_segment_uri(uri, %{layout: :archive_fmp4}) when is_binary(uri) do
+    if String.ends_with?(uri, ".fmp4") do
+      String.trim_trailing(uri, ".fmp4") <> ".mp4"
+    else
+      uri
     end
   end
 
-  defp segment_uri(_config, camera_name, relative, _entry) do
-    legacy_segment_uri(camera_name, relative)
-  end
+  defp hls_segment_uri(uri, _entry), do: uri
 
   defp legacy_segment_uri(camera_name, relative), do: "/dvr/#{camera_name}/#{relative}"
 

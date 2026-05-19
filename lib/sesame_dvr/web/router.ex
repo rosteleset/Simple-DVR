@@ -505,7 +505,7 @@ defmodule SesameDvr.Web.Router do
 
       true ->
         full_path = ArchiveStorage.segment_path(volume, camera, relative)
-        send_dvr_file(conn, full_path, [camera | relative_parts])
+        send_dvr_file(conn, resolve_hls_mp4_segment_alias(full_path), [camera | relative_parts])
     end
   end
 
@@ -523,7 +523,7 @@ defmodule SesameDvr.Web.Router do
         send_resp(conn, 404, "Not found")
 
       true ->
-        send_dvr_file(conn, full_path, path_parts)
+        send_dvr_file(conn, resolve_hls_mp4_segment_alias(full_path), path_parts)
     end
   end
 
@@ -629,6 +629,23 @@ defmodule SesameDvr.Web.Router do
   end
 
   defp send_dvr_file(conn, _full_path, _path_parts), do: send_resp(conn, 404, "Not found")
+
+  defp resolve_hls_mp4_segment_alias(full_path) when is_binary(full_path) do
+    cond do
+      File.exists?(full_path) ->
+        full_path
+
+      String.ends_with?(full_path, ".mp4") ->
+        fmp4_path = String.trim_trailing(full_path, ".mp4") <> ".fmp4"
+
+        if File.exists?(fmp4_path), do: fmp4_path, else: full_path
+
+      true ->
+        full_path
+    end
+  end
+
+  defp resolve_hls_mp4_segment_alias(full_path), do: full_path
 
   defp authorize_dvr_request(conn, [camera | _relative_parts]) do
     PlaybackClientLimit.authorize_hls(conn, camera)

@@ -208,6 +208,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
 
     {:ok, first_unix} = Timestamps.parse_segment_filename(Path.basename(first_segment_path))
     {:ok, gap_unix} = Timestamps.parse_segment_filename(Path.basename(gap_segment_path))
+
     assert SegmentIndex.ranges(camera.name) == [
              %{from: first_unix, duration: 8},
              %{from: gap_unix, duration: 4}
@@ -283,8 +284,8 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
 
     assert playlist =~ "/dvr/v/dvr-a/#{camera.name}/"
     assert playlist =~ "/dvr/v/dvr-b/#{camera.name}/"
-    assert playlist =~ "1778342400000.fmp4"
-    assert playlist =~ "1778342404000.fmp4"
+    assert playlist =~ "1778342400000.mp4"
+    assert playlist =~ "1778342404000.mp4"
 
     assert {:ok, live_playlist} = SegmentIndex.live_playlist(camera.name, 2)
     assert live_playlist =~ "#EXT-X-MEDIA-SEQUENCE:0\n"
@@ -462,7 +463,11 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
              SegmentIndex.live_entries(camera.name, 6)
 
     assert {:ok, playlist} = SegmentIndex.live_playlist(camera.name, 6)
-    media_basename = Path.basename(relative)
+
+    media_basename =
+      relative
+      |> Path.basename()
+      |> String.replace_suffix(".fmp4", ".mp4")
 
     assert playlist
            |> String.split("\n", trim: true)

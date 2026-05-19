@@ -116,6 +116,20 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     refute css_conn.resp_body =~ ".player-copyright"
   end
 
+  test "serves HLS mp4 alias for archived fmp4 segment files" do
+    config = Store.get()
+    relative = "2026/05/19/16/1779209139905.fmp4"
+    path = Path.join([Config.segments_root(config), "cam1", relative])
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "segment")
+
+    conn = conn(:get, "/dvr/cam1/2026/05/19/16/1779209139905.mp4") |> Router.call([])
+
+    assert conn.status == 200
+    assert get_resp_header(conn, "content-type") == ["video/mp4"]
+    assert conn.resp_body == "segment"
+  end
+
   test "serves public playback info for embed live mode selection" do
     RuntimeState.put_status("cam1", %{running: true, ffmpeg_started_at_unix: 1_777_658_400})
 

@@ -26,14 +26,14 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
 
     assert [
              %{
-               segment_uri: "/dvr/cam1/2024/06/15/14/1000.fmp4",
-               init_uri: "/dvr/cam1/2024/06/15/14/1000.fmp4",
+               segment_uri: "/dvr/cam1/2024/06/15/14/1000.mp4",
+               init_uri: "/dvr/cam1/2024/06/15/14/1000.mp4",
                init_byterange: %{offset: 0, length: ^first_init_length},
                segment_byterange: %{offset: ^first_init_length, length: ^first_media_length}
              },
              %{
-               segment_uri: "/dvr/cam1/2024/06/15/14/1004.fmp4",
-               init_uri: "/dvr/cam1/2024/06/15/14/1004.fmp4",
+               segment_uri: "/dvr/cam1/2024/06/15/14/1004.mp4",
+               init_uri: "/dvr/cam1/2024/06/15/14/1004.mp4",
                init_byterange: %{offset: 0, length: ^second_init_length},
                segment_byterange: %{offset: ^second_init_length, length: ^second_media_length}
              }
@@ -67,8 +67,8 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
 
     assert [
              %{
-               segment_uri: "/dvr/cam1/2024/06/15/14/1000.fmp4",
-               init_uri: "/dvr/cam1/2024/06/15/14/1000.fmp4",
+               segment_uri: "/dvr/cam1/2024/06/15/14/1000.mp4",
+               init_uri: "/dvr/cam1/2024/06/15/14/1000.mp4",
                init_byterange: %{offset: 0, length: 24},
                segment_byterange: %{offset: 24, length: 92},
                init_discontinuity_key: "self_initializing_fmp4:abcdef",
@@ -128,7 +128,7 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
         %{relative: "2024/06/15/14/1004.fmp4", unix: 1004, duration: 4, layout: :archive_fmp4}
       ])
 
-    assert [%{segment_uri: "/dvr/cam1/2024/06/15/14/1000.fmp4"}] = entries
+    assert [%{segment_uri: "/dvr/cam1/2024/06/15/14/1000.mp4"}] = entries
   end
 
   test "builds volume-addressed entries when segment has volume id" do
@@ -162,8 +162,8 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
 
     assert [
              %{
-               segment_uri: "/dvr/v/archive-a/cam1/2026/05/09/19/1778353200000.fmp4",
-               init_uri: "/dvr/v/archive-a/cam1/2026/05/09/19/1778353200000.fmp4",
+               segment_uri: "/dvr/v/archive-a/cam1/2026/05/09/19/1778353200000.mp4",
+               init_uri: "/dvr/v/archive-a/cam1/2026/05/09/19/1778353200000.mp4",
                init_byterange: %{offset: 0, length: ^first_init_length},
                segment_byterange: %{offset: ^first_init_length, length: ^first_media_length}
              }
