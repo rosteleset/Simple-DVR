@@ -1,21 +1,22 @@
 defmodule SesameDvr.Ingest.PushEndpoint do
   @moduledoc false
 
+  alias SesameDvr.Ingest.SrtRouter
+
   @default_srt_base_port 10_080
-  @default_srt_port_range 20_000
   @default_srt_latency_ms 120
 
   def publish_url(stream_name, token, opts \\ [])
       when is_binary(stream_name) and is_binary(token) and is_list(opts) do
     case transport(opts) do
-      "srt" -> srt_url(stream_name, :caller, opts)
+      "srt" -> srt_caller_url(stream_name, opts)
       _rtmp -> publish_root_url(opts[:base_url]) <> "/" <> stream_name <> "?token=" <> token
     end
   end
 
   def pull_url(stream_name, opts \\ []) when is_binary(stream_name) and is_list(opts) do
     case transport(opts) do
-      "srt" -> srt_url(stream_name, :listener, opts)
+      "srt" -> srt_pull_url(stream_name, opts)
       _rtmp -> pull_root_url(opts[:base_url]) <> "/" <> stream_name
     end
   end
@@ -105,13 +106,13 @@ defmodule SesameDvr.Ingest.PushEndpoint do
     end
   end
 
-  defp srt_url(stream_name, mode, opts) do
-    host = srt_host(mode, opts[:base_url])
-    port = srt_port(stream_name)
+  defp srt_caller_url(stream_name, opts) do
+    host = configured_srt_publish_host() || host_from_base_url(opts[:base_url]) || "127.0.0.1"
+    port = configured_srt_base_port()
 
     query =
       [
-        {"mode", Atom.to_string(mode)},
+        {"mode", "caller"},
         {"transtype", "live"},
         {"latency", Integer.to_string(srt_latency_ms() * 1_000)},
         {"pkt_size", "1316"},
@@ -123,48 +124,14 @@ defmodule SesameDvr.Ingest.PushEndpoint do
     URI.to_string(%URI{scheme: "srt", host: host, port: port, query: query})
   end
 
-  defp srt_host(:listener, _base_url), do: configured_srt_bind_host() || "0.0.0.0"
+  defp srt_pull_url(stream_name, _opts) do
+    case SrtRouter.pull_url(stream_name) do
+      {:ok, url} when is_binary(url) ->
+        url
 
-  defp srt_host(:caller, base_url) do
-    configured_srt_publish_host() || host_from_base_url(base_url) || "127.0.0.1"
-  end
-
-  defp srt_port(stream_name) do
-    base = configured_srt_base_port()
-    range = configured_srt_port_range()
-
-    case srt_stream_index(stream_name) do
-      index when is_integer(index) and index >= 0 and index < range ->
-        base + index
-
-      _other ->
-        base + rem(stable_stream_hash(stream_name), range)
+      {:error, reason} ->
+        raise ArgumentError, "SRT router is unavailable for #{stream_name}: #{inspect(reason)}"
     end
-  end
-
-  defp srt_stream_index(stream_name) do
-    SesameDvr.Config.Store.get().cameras
-    |> Enum.flat_map(fn
-      %{source_type: "push", push: %{transport: "srt", stream_name: name}} when is_binary(name) ->
-        [name]
-
-      _other ->
-        []
-    end)
-    |> Enum.uniq()
-    |> Enum.sort()
-    |> Enum.find_index(&(&1 == stream_name))
-  rescue
-    _error -> nil
-  catch
-    :exit, _reason -> nil
-  end
-
-  defp stable_stream_hash(stream_name) do
-    :sha256
-    |> :crypto.hash(stream_name)
-    |> binary_part(0, 4)
-    |> :binary.decode_unsigned()
   end
 
   defp maybe_add_srt_passphrase(query) do
@@ -185,13 +152,6 @@ defmodule SesameDvr.Ingest.PushEndpoint do
     ])
   end
 
-  defp configured_srt_bind_host do
-    configured_string([
-      System.get_env("SESAME_DVR_SRT_BIND_HOST"),
-      Application.get_env(:sesame_dvr, :srt_bind_host)
-    ])
-  end
-
   defp configured_srt_passphrase do
     configured_string([
       System.get_env("SESAME_DVR_SRT_PASSPHRASE"),
@@ -207,17 +167,6 @@ defmodule SesameDvr.Ingest.PushEndpoint do
       ],
       @default_srt_base_port
     )
-  end
-
-  defp configured_srt_port_range do
-    configured_integer(
-      [
-        System.get_env("SESAME_DVR_SRT_PORT_RANGE"),
-        Application.get_env(:sesame_dvr, :srt_port_range)
-      ],
-      @default_srt_port_range
-    )
-    |> max(1)
   end
 
   defp srt_latency_ms do

@@ -518,25 +518,30 @@ rtmp://127.0.0.1/push/<streamName>
 root. Это позволяет публиковать наружу `rtmp://dvr.example.com/push/...`, но
 читать media локально без внешнего маршрута.
 
-## SRT Push MVP
+## SRT Push
 
 SRT используется как альтернативный live-транспорт для того же
-`sourceType: "push"`. В текущем MVP SesameDVR запускает native ingest runtime
-как SRT listener на per-stream UDP port, а Edge Agent подключается как SRT
-caller и отправляет MPEG-TS.
+`sourceType: "push"`. SesameDVR поднимает единый SRT acceptor/router на одном
+публичном UDP-порту. Edge Agent подключается как SRT caller, передаёт MPEG-TS и
+указывает поток через `streamid=sesame:stream=<streamName>`. Router принимает
+соединение и прокидывает байты в локальный listener соответствующего native
+ingest producer, поэтому внешний UDP-порт не выделяется на каждую камеру.
 
 Настройки SesameDVR:
 
 - `SESAME_DVR_SRT_PUBLISH_HOST` - публичный host для agent caller URL;
-- `SESAME_DVR_SRT_BIND_HOST` - bind host listener-а, по умолчанию `0.0.0.0`;
-- `SESAME_DVR_SRT_BASE_PORT` - начало диапазона, по умолчанию `10080`;
-- `SESAME_DVR_SRT_PORT_RANGE` - размер диапазона, по умолчанию `20000`;
+- `SESAME_DVR_SRT_BIND_HOST` - bind host router-а, по умолчанию `0.0.0.0`;
+- `SESAME_DVR_SRT_BASE_PORT` - единый публичный UDP-порт, по умолчанию `10080`;
 - `SESAME_DVR_SRT_LATENCY_MS` - SRT latency, по умолчанию `120`;
-- `SESAME_DVR_SRT_PASSPHRASE` - опциональный общий SRT passphrase.
+- `SESAME_DVR_SRT_PASSPHRASE` - опциональный общий SRT passphrase;
+- `SESAME_DVR_SRT_ROUTER_LOCAL_PORT_BASE`,
+  `SESAME_DVR_SRT_ROUTER_LOCAL_PORT_COUNT` - локальный loopback-диапазон для
+  router -> native ingest delivery.
 
-В отличие от RTMP callback API, текущий SRT MVP не проверяет short-lived token
-внутри SRT handshake: агент получает URL только после авторизованной control
-команды, а сетевую защиту SRT port обеспечивает `SESAME_DVR_SRT_PASSPHRASE`.
+В отличие от RTMP callback API, текущая SRT-маршрутизация не проверяет
+short-lived token внутри SRT handshake: агент получает URL только после
+авторизованной control-команды, а сетевую защиту SRT port обеспечивает
+`SESAME_DVR_SRT_PASSPHRASE`.
 SRT не является локальным буфером догрузки и не решает проблемы RTSP-участка
 камера -> агент.
 

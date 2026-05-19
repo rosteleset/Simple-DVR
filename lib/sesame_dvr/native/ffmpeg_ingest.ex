@@ -292,6 +292,61 @@ defmodule SesameDvr.Native.FFmpegIngest do
     error -> {:error, error}
   end
 
+  def srt_router_start(opts) when is_map(opts) do
+    case nif_srt_router_start(
+           Map.get(opts, :bind_host, "0.0.0.0"),
+           Map.get(opts, :port, 10_080),
+           Map.get(opts, :latency_ms, 120),
+           Map.get(opts, :passphrase),
+           Map.get(opts, :pbkeylen, 16),
+           Map.get(opts, :local_connect_timeout_ms, 10_000),
+           Map.get(opts, :event_pid, self())
+         ) do
+      {:ok, ref} -> {:ok, ref}
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def srt_router_set_routes(ref, routes) when is_list(routes) do
+    case nif_srt_router_set_routes(ref, routes) do
+      :ok -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def srt_router_stop(ref, timeout_ms \\ 3_000) do
+    case nif_srt_router_stop(ref, timeout_ms) do
+      :ok -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def srt_router_stats(ref) do
+    case nif_srt_router_stats(ref) do
+      %{} = stats -> stats
+      other -> %{error: inspect(other)}
+    end
+  rescue
+    error -> %{error: inspect(error)}
+  catch
+    :exit, reason -> %{error: inspect(reason)}
+  end
+
   def stop(ref, timeout_ms \\ 3_000) do
     case nif_stop(ref, timeout_ms) do
       {:ok, _message} -> :ok
@@ -762,6 +817,21 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _target_request_pid
        ),
        do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_srt_router_start(
+         _bind_host,
+         _port,
+         _latency_ms,
+         _passphrase,
+         _pbkeylen,
+         _local_connect_timeout_ms,
+         _event_pid
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_srt_router_set_routes(_ref, _routes), do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_srt_router_stop(_ref, _timeout_ms), do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_srt_router_stats(_ref), do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_resolve_archive_target(
          _request_id,

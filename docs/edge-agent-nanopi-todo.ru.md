@@ -59,7 +59,7 @@ SesameDVR Edge Agent
 SesameDVR Edge Agent
   -> RTMP publish or SRT/MPEG-TS caller
      -> rtmp://dvr.example.com/push/<streamName>?token=...
-     -> srt://dvr.example.com:<per-stream-port>?mode=caller&...
+     -> srt://dvr.example.com:<shared-srt-port>?mode=caller&streamid=sesame:stream=<streamName>
 
 SesameDVR
   -> archive fMP4 writer
@@ -678,8 +678,7 @@ SesameDVR
   - RTSP camera pull remains local to the agent, so SRT only covers the
     NanoPi -> SesameDVR leg;
   - per-stream transport choice: `rtmp` by default, optional `srt`;
-  - SesameDVR generates deterministic per-stream SRT listener/caller URLs from
-    `SESAME_DVR_SRT_BASE_PORT`, `SESAME_DVR_SRT_PORT_RANGE`,
+  - SesameDVR generates SRT caller URLs from `SESAME_DVR_SRT_BASE_PORT`,
     `SESAME_DVR_SRT_PUBLISH_HOST`, `SESAME_DVR_SRT_BIND_HOST`,
     `SESAME_DVR_SRT_LATENCY_MS`;
   - optional `SESAME_DVR_SRT_PASSPHRASE` protects the SRT UDP port with a shared
@@ -689,6 +688,14 @@ SesameDVR
     agent control authorization plus optional passphrase;
   - SRT is not expected to fix RTSP camera-side `CSeq`/packet loss problems and
     is not a store-and-forward buffer.
+- [x] Replace per-stream SRT listener MVP with shared SRT acceptor/router on one
+  public UDP port:
+  - accept multiple agent/external SRT callers on one listener;
+  - route connections by `streamid=sesame:stream=<streamName>`;
+  - authorize by configured stream route plus optional shared SRT passphrase;
+  - feed each accepted MPEG-TS byte stream into the existing per-stream ingest
+    pipeline through local loopback TCP without requiring one public OS UDP port
+    per camera.
 - [ ] Future: WHIP/WebRTC ingest for browser/mobile/app publishers.
 - [ ] Future: agent-to-SesameDVR encrypted media tunnel without RTMP if RTMP
   codec/container limitations become a blocker.

@@ -282,12 +282,12 @@ rtmp://dvr.example.com/push/agent-garage?token=<publishToken>
 srt://dvr.example.com:10080?mode=caller&transtype=live&pkt_size=1316&streamid=sesame%3Astream%3Dagent-garage
 ```
 
-На стороне SesameDVR соответствующий push stream открывается как SRT listener
-на том же per-stream UDP port и принимает MPEG-TS. SRT защищает только участок
-NanoPi -> SesameDVR и не является механизмом локального store-and-forward
-буфера. Для закрытия SRT port общим секретом можно задать на SesameDVR
-`SESAME_DVR_SRT_PASSPHRASE`; тогда passphrase будет добавлена и в listener, и в
-caller URL.
+На стороне SesameDVR единый SRT acceptor/router слушает один публичный UDP-порт
+и маршрутизирует MPEG-TS в нужный поток по `streamid=sesame:stream=<streamName>`.
+SRT защищает только участок NanoPi -> SesameDVR и не является механизмом
+локального store-and-forward буфера. Для закрытия SRT port общим секретом можно
+задать на SesameDVR `SESAME_DVR_SRT_PASSPHRASE`; тогда passphrase будет добавлена
+в caller URL.
 
 По умолчанию используется media backend `ffmpeg_process`. Он запускает `ffmpeg`
 в режиме stream copy:

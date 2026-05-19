@@ -22,6 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod hls_playlist;
 mod license_guard;
 mod segment_index;
+mod srt_router;
 mod webrtc_live;
 
 const HLS_LIST_SIZE: &str = "120";
@@ -482,6 +483,7 @@ fn release_ingest_session() {
 
 fn load(env: Env, _term: Term) -> bool {
     let _ = rustler::resource!(IngestResource, env);
+    srt_router::register_resource(env);
     segment_index::register_resources(env);
     true
 }
@@ -615,6 +617,72 @@ fn nif_start<'a>(
     });
 
     Ok((atoms::ok(), resource).encode(env))
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_srt_router_start<'a>(
+    env: Env<'a>,
+    bind_host: String,
+    port: u16,
+    latency_ms: u64,
+    passphrase: Option<String>,
+    pbkeylen: u16,
+    local_connect_timeout_ms: u64,
+    event_pid: LocalPid,
+) -> NifResult<Term<'a>> {
+    if let Err(error) = license_guard::require_any(&["ffmpeg_ingest", "ffmpeg_nif"]) {
+        return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
+    }
+
+    let pbkeylen = match pbkeylen {
+        0 | 16 | 24 | 32 => pbkeylen,
+        _other => 16,
+    };
+
+    match srt_router::start(srt_router::SrtRouterConfig {
+        bind_host,
+        port,
+        latency_ms,
+        passphrase,
+        pbkeylen,
+        local_connect_timeout_ms,
+        event_pid,
+    }) {
+        Ok(resource) => Ok((atoms::ok(), resource).encode(env)),
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
+    }
+}
+
+#[rustler::nif]
+fn nif_srt_router_set_routes<'a>(
+    env: Env<'a>,
+    resource: ResourceArc<srt_router::SrtRouterResource>,
+    routes: Vec<(String, String, u16)>,
+) -> NifResult<Term<'a>> {
+    match srt_router::set_routes(&resource, routes) {
+        Ok(()) => Ok(atoms::ok().encode(env)),
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_srt_router_stop<'a>(
+    env: Env<'a>,
+    resource: ResourceArc<srt_router::SrtRouterResource>,
+    timeout_ms: u64,
+) -> NifResult<Term<'a>> {
+    match srt_router::stop(&resource, timeout_ms) {
+        Ok(()) => Ok(atoms::ok().encode(env)),
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
+    }
+}
+
+#[rustler::nif]
+fn nif_srt_router_stats<'a>(
+    env: Env<'a>,
+    resource: ResourceArc<srt_router::SrtRouterResource>,
+) -> NifResult<Term<'a>> {
+    srt_router::stats(env, &resource)
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
@@ -1479,6 +1547,7 @@ fn continuous_network_source(config: &IngestConfig) -> bool {
         || config.rtsp_transport_tcp
         || rtsp_source(&config.source)
         || source_has_scheme(&config.source, "srt://")
+        || source_has_scheme(&config.source, "tcp://")
 }
 
 fn source_has_scheme(source: &str, scheme: &str) -> bool {

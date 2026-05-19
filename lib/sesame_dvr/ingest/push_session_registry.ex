@@ -22,6 +22,19 @@ defmodule SesameDvr.Ingest.PushSessionRegistry do
     call({:authorize, stream_name, token, attrs}, {:error, :push_session_registry_unavailable})
   end
 
+  def trusted_connect(stream_name, attrs \\ []) when is_binary(stream_name) and is_list(attrs) do
+    call({:trusted_connect, stream_name, attrs}, {:error, :push_session_registry_unavailable})
+  end
+
+  def trusted_heartbeat(stream_name, stats \\ %{})
+      when is_binary(stream_name) and is_map(stats) do
+    call({:trusted_heartbeat, stream_name, stats}, {:error, :push_session_registry_unavailable})
+  end
+
+  def trusted_finish(stream_name, reason \\ "disconnect") when is_binary(stream_name) do
+    call({:trusted_finish, stream_name, reason}, {:error, :push_session_registry_unavailable})
+  end
+
   def heartbeat(session_id, stats \\ %{}) when is_binary(session_id) and is_map(stats) do
     call({:heartbeat, session_id, stats}, {:error, :push_session_registry_unavailable})
   end
@@ -92,6 +105,33 @@ defmodule SesameDvr.Ingest.PushSessionRegistry do
   end
 
   @impl true
+  def handle_call({:trusted_connect, stream_name, attrs}, _from, state) do
+    now_ms = System.monotonic_time(:millisecond)
+    now = now_iso8601()
+    state = cleanup_stale(state, now_ms, now)
+
+    reply =
+      with :ok <- LicenseGuard.require_any_feature(EdgeAgents.license_features()),
+           {:ok, publish} <- trusted_publish(stream_name),
+           :ok <- ensure_no_active_publisher(state, publish.streamName),
+           :ok <- require_stream_capacity(state) do
+        session = new_session(publish, Keyword.put(attrs, :transport, "srt"), now_ms, now)
+        state = put_session(state, session)
+        {{:ok, public_session(session)}, state}
+      else
+        {:error, {:push_session_already_active, session}} ->
+          {{:error, {:push_session_already_active, public_session(session)}}, state}
+
+        {:error, reason} ->
+          state = record_auth_failure(state, stream_name, reason, attrs, now)
+          {{:error, reason}, state}
+      end
+
+    {result, state} = reply
+    {:reply, result, state}
+  end
+
+  @impl true
   def handle_call({:heartbeat, session_id, stats}, _from, state) do
     case Map.get(state.sessions, session_id) do
       %{status: "active"} = session ->
@@ -116,6 +156,17 @@ defmodule SesameDvr.Ingest.PushSessionRegistry do
   end
 
   @impl true
+  def handle_call({:trusted_heartbeat, stream_name, stats}, _from, state) do
+    case active_session_for_stream(state, stream_name) do
+      %{sessionId: session_id} ->
+        handle_call({:heartbeat, session_id, stats}, self(), state)
+
+      nil ->
+        {:reply, {:error, :push_session_not_found}, state}
+    end
+  end
+
+  @impl true
   def handle_call({:finish, session_id, reason}, _from, state) do
     case Map.get(state.sessions, session_id) do
       nil ->
@@ -126,6 +177,17 @@ defmodule SesameDvr.Ingest.PushSessionRegistry do
         session = close_session(session, reason, now)
         state = put_session(state, session)
         {:reply, {:ok, public_session(session)}, state}
+    end
+  end
+
+  @impl true
+  def handle_call({:trusted_finish, stream_name, reason}, _from, state) do
+    case active_session_for_stream(state, stream_name) do
+      %{sessionId: session_id} ->
+        handle_call({:finish, session_id, reason}, self(), state)
+
+      nil ->
+        {:reply, {:error, :push_session_not_found}, state}
     end
   end
 
@@ -213,6 +275,34 @@ defmodule SesameDvr.Ingest.PushSessionRegistry do
     }
     |> maybe_put(:remoteAddress, normalize_string(attrs[:remote_addr]))
     |> maybe_put(:userAgent, normalize_string(attrs[:user_agent]))
+  end
+
+  defp trusted_publish(stream_name) do
+    config = Store.get()
+
+    config.cameras
+    |> Enum.find(fn
+      %Camera{source_type: "push", push: %{stream_name: ^stream_name}} -> true
+      _other -> false
+    end)
+    |> case do
+      %Camera{push: push} = camera ->
+        {:ok,
+         %{
+           cameraName: camera.name,
+           streamName: push.stream_name,
+           publisherKind: push.publisher_kind,
+           agentId: Map.get(push, :agent_id),
+           agentCameraId: Map.get(push, :agent_camera_id),
+           issuedAt: nil,
+           expiresAt: nil
+         }}
+
+      nil ->
+        {:error, :push_stream_not_found}
+    end
+  rescue
+    _error -> {:error, :push_stream_not_found}
   end
 
   defp normalize_transport(value) when is_binary(value) do

@@ -1080,18 +1080,16 @@ defmodule SesameDvr.Web.AgentControllerTest do
              "rtmp://127.0.0.1/push/cam-push"
   end
 
-  test "SRT push endpoint exposes caller and listener URLs on the same per-stream port" do
+  test "SRT push endpoint exposes one public caller port and local router pull URL" do
     old_publish_host = System.get_env("SESAME_DVR_SRT_PUBLISH_HOST")
     old_bind_host = System.get_env("SESAME_DVR_SRT_BIND_HOST")
     old_base_port = System.get_env("SESAME_DVR_SRT_BASE_PORT")
-    old_port_range = System.get_env("SESAME_DVR_SRT_PORT_RANGE")
     old_latency = System.get_env("SESAME_DVR_SRT_LATENCY_MS")
     old_passphrase = System.get_env("SESAME_DVR_SRT_PASSPHRASE")
 
     System.put_env("SESAME_DVR_SRT_PUBLISH_HOST", "srt.example.com")
     System.put_env("SESAME_DVR_SRT_BIND_HOST", "0.0.0.0")
     System.put_env("SESAME_DVR_SRT_BASE_PORT", "12000")
-    System.put_env("SESAME_DVR_SRT_PORT_RANGE", "10")
     System.put_env("SESAME_DVR_SRT_LATENCY_MS", "250")
     System.put_env("SESAME_DVR_SRT_PASSPHRASE", "0123456789abcdef")
 
@@ -1099,7 +1097,6 @@ defmodule SesameDvr.Web.AgentControllerTest do
       restore_env("SESAME_DVR_SRT_PUBLISH_HOST", old_publish_host)
       restore_env("SESAME_DVR_SRT_BIND_HOST", old_bind_host)
       restore_env("SESAME_DVR_SRT_BASE_PORT", old_base_port)
-      restore_env("SESAME_DVR_SRT_PORT_RANGE", old_port_range)
       restore_env("SESAME_DVR_SRT_LATENCY_MS", old_latency)
       restore_env("SESAME_DVR_SRT_PASSPHRASE", old_passphrase)
     end)
@@ -1111,15 +1108,14 @@ defmodule SesameDvr.Web.AgentControllerTest do
 
     assert publish.scheme == "srt"
     assert publish.host == "srt.example.com"
-    assert publish.port in 12_000..12_009
-    assert pull.scheme == "srt"
-    assert pull.host == "0.0.0.0"
-    assert pull.port == publish.port
+    assert publish.port == 12_000
+    assert pull.scheme == "tcp"
+    assert pull.host == "127.0.0.1"
+    assert pull.port != publish.port
+    assert URI.decode_query(pull.query)["listen"] == "1"
 
     publish_query = URI.decode_query(publish.query)
-    pull_query = URI.decode_query(pull.query)
     assert publish_query["mode"] == "caller"
-    assert pull_query["mode"] == "listener"
     assert publish_query["streamid"] == "sesame:stream=cam-push"
     assert publish_query["latency"] == "250000"
     assert publish_query["passphrase"] == "0123456789abcdef"
