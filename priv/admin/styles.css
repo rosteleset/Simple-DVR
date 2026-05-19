@@ -1425,6 +1425,7 @@ video {
 
 .agent-detail-head h4,
 .agent-instructions h4,
+.agent-discovery-section h4,
 .agent-network-section h4,
 .agent-cameras-section h4,
 .agent-onvif-section h4,
@@ -1435,6 +1436,7 @@ video {
 .agent-form,
 .agent-instructions,
 .agent-tools,
+.agent-discovery-section,
 .agent-remote-settings-section,
 .agent-camera-config-section,
 .agent-network-section,
@@ -1477,6 +1479,7 @@ video {
 }
 
 .agent-camera-list,
+.agent-discovery-list,
 .agent-runtime-list {
   display: grid;
   gap: 8px;
@@ -1484,6 +1487,7 @@ video {
 }
 
 .agent-camera-item,
+.agent-discovery-item,
 .agent-runtime-item {
   display: grid;
   gap: 4px;
@@ -1491,6 +1495,41 @@ video {
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface-2);
+}
+
+.agent-discovery-item {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.agent-discovery-item.is-existing {
+  border-color: rgba(59, 147, 97, 0.22);
+  background: #f7fffa;
+}
+
+.agent-discovery-main {
+  min-width: 0;
+}
+
+.agent-discovery-main strong,
+.agent-discovery-main small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-discovery-main small {
+  color: var(--muted);
+}
+
+.agent-discovery-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: max-content;
 }
 
 .agent-camera-item-head {
@@ -1593,6 +1632,14 @@ video {
   .agents-layout,
   .agent-runtime-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .agent-discovery-item {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .agent-discovery-actions {
+    justify-content: flex-start;
   }
 }
 

@@ -136,6 +136,9 @@
     agentCameras: [],
     agentCameraConfigEditingId: null,
     agentCameraConfigFormDirty: false,
+    agentOnvifDiscoveryAgentId: null,
+    agentOnvifDiscoveryCandidates: [],
+    agentOnvifDiscoveryScannedAt: null,
     agentOnvifEventsByCamera: {},
     agentCommands: [],
     agentLogs: [],
@@ -387,6 +390,9 @@
     refreshAgentDetail: document.getElementById("refresh-agent-detail"),
     agentCameraActionButtons: document.querySelectorAll("[data-agent-camera-action]"),
     agentOperationResult: document.getElementById("agent-operation-result"),
+    agentOnvifDiscoverySection: document.getElementById("agent-onvif-discovery-section"),
+    agentOnvifDiscoveryCount: document.getElementById("agent-onvif-discovery-count"),
+    agentOnvifDiscovery: document.getElementById("agent-onvif-discovery"),
     agentRemoteAgentName: document.getElementById("agent-remote-agent-name"),
     agentRemoteListen: document.getElementById("agent-remote-listen"),
     agentRemoteServerUrl: document.getElementById("agent-remote-server-url"),
@@ -6382,8 +6388,13 @@
       state.agentCameraConfigEditingId = null;
       state.agentCameraConfigFormDirty = false;
       state.agentSettingsFormDirty = false;
+      clearAgentOnvifDiscovery();
       renderAgentDetail(null);
       return;
+    }
+
+    if (state.agentOnvifDiscoveryAgentId && state.agentOnvifDiscoveryAgentId !== agentId) {
+      clearAgentOnvifDiscovery();
     }
 
     const [agentData, camerasData, commandsData, logsData] = await Promise.all([
@@ -6397,6 +6408,7 @@
     state.agentOnvifEventsByCamera = await loadAgentOnvifEventSummaries(agentId, state.agentCameras);
     state.agentCommands = Array.isArray(commandsData.commands) ? commandsData.commands : [];
     state.agentLogs = Array.isArray(logsData.logs) ? logsData.logs : [];
+    syncAgentOnvifDiscoveryFromCommands(agentId);
     upsertAgent(agent);
     markAgentFormClean();
     if (!state.agentCameraConfigFormDirty && !state.agentCameras.some((camera) => camera.agentCameraId === state.agentCameraConfigEditingId)) {
@@ -6433,6 +6445,12 @@
     const index = state.agents.findIndex((item) => item.id === agent.id);
     if (index >= 0) state.agents.splice(index, 1, agent);
     else state.agents.unshift(agent);
+  }
+
+  function clearAgentOnvifDiscovery() {
+    state.agentOnvifDiscoveryAgentId = null;
+    state.agentOnvifDiscoveryCandidates = [];
+    state.agentOnvifDiscoveryScannedAt = null;
   }
 
   function agentById(id) {
@@ -6566,6 +6584,7 @@
     renderAgentRemoteSettings(selected);
     renderAgentCameraConfigForm(selected);
     renderAgentNetwork(selected);
+    renderAgentOnvifDiscovery(selected);
     renderAgentCameras(selected);
     renderAgentOnvifStatus(selected);
     renderAgentCommands();
@@ -6722,6 +6741,305 @@
         : [];
     if (!agentCameraId) return null;
     return cameras.find((camera) => camera && (camera.agentCameraId === agentCameraId || camera.id === agentCameraId)) || null;
+  }
+
+  function renderAgentOnvifDiscovery(agent) {
+    if (!els.agentOnvifDiscoverySection || !els.agentOnvifDiscovery) return;
+    const selected = agent || agentById(state.selectedAgentId);
+    const hasResult =
+      selected &&
+      state.agentOnvifDiscoveryAgentId === selected.id &&
+      state.agentOnvifDiscoveryScannedAt;
+    if (!selected || !hasResult) {
+      els.agentOnvifDiscoverySection.hidden = true;
+      els.agentOnvifDiscovery.innerHTML = "";
+      if (els.agentOnvifDiscoveryCount) els.agentOnvifDiscoveryCount.textContent = "0";
+      return;
+    }
+
+    const candidates = Array.isArray(state.agentOnvifDiscoveryCandidates)
+      ? state.agentOnvifDiscoveryCandidates
+      : [];
+    els.agentOnvifDiscoverySection.hidden = false;
+    if (els.agentOnvifDiscoveryCount) {
+      els.agentOnvifDiscoveryCount.textContent = tr("agentOnvifDiscoveryCount", "{count} найдено", {
+        count: candidates.length
+      });
+    }
+    els.agentOnvifDiscovery.innerHTML = "";
+
+    if (candidates.length === 0) {
+      renderAgentEmpty(els.agentOnvifDiscovery, tr("noAgentOnvifDiscovery", "ONVIF устройства пока не найдены"));
+      return;
+    }
+
+    const actionError =
+      licenseFeatureError("edge_agent") || agentCapabilityError(selected, agentCommandCapabilities("update_camera_config"));
+    candidates.forEach((candidate, index) => {
+      const endpoint = agentOnvifCandidateEndpoint(candidate);
+      const existing = findAgentCameraByOnvifCandidate(candidate, selected);
+      const item = document.createElement("div");
+      item.className = `agent-discovery-item${existing ? " is-existing" : ""}`;
+      item.dataset.agentOnvifDiscoveryIndex = String(index);
+      item.innerHTML = `
+        <div class="agent-discovery-main">
+          <strong></strong>
+          <small></small>
+        </div>
+        <div class="agent-discovery-actions"></div>
+      `;
+
+      item.querySelector("strong").textContent = agentOnvifCandidateTitle(candidate, endpoint);
+      item.querySelector("small").textContent = agentOnvifCandidateMeta(candidate, endpoint, existing);
+      const actions = item.querySelector(".agent-discovery-actions");
+      if (existing) {
+        const pill = document.createElement("span");
+        pill.className = "pill is-good";
+        pill.textContent = tr("alreadyAdded", "уже добавлена");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.agentOnvifEdit = existing.agentCameraId;
+        button.textContent = tr("edit", "Изменить");
+        button.disabled = Boolean(actionError);
+        button.title = actionError || tr("editExistingAgentCamera", "Открыть существующую камеру агента");
+        actions.append(pill, button);
+      } else {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.agentOnvifCreate = String(index);
+        button.textContent = tr("createCamera", "Создать камеру");
+        button.disabled = Boolean(actionError);
+        button.title = actionError || tr("createAgentCameraFromDiscovery", "Подставить ONVIF параметры в форму новой камеры");
+        actions.appendChild(button);
+      }
+      els.agentOnvifDiscovery.appendChild(item);
+    });
+  }
+
+  function syncAgentOnvifDiscoveryFromCommands(agentId) {
+    if (!agentId) return;
+    const command = latestAgentScanCommandWithResult();
+    if (!command) return;
+    const scannedAt = agentCommandTimestamp(command) || new Date().toISOString();
+    const candidates = extractAgentScanCandidates(command);
+    if (
+      state.agentOnvifDiscoveryAgentId === agentId &&
+      state.agentOnvifDiscoveryScannedAt &&
+      String(state.agentOnvifDiscoveryScannedAt) >= String(scannedAt) &&
+      !(state.agentOnvifDiscoveryCandidates.length === 0 && candidates.length > 0)
+    ) {
+      return;
+    }
+    if (candidates.length === 0 && !agentScanCommandCompleted(command)) return;
+    state.agentOnvifDiscoveryAgentId = agentId;
+    state.agentOnvifDiscoveryCandidates = candidates;
+    state.agentOnvifDiscoveryScannedAt = scannedAt;
+  }
+
+  function latestAgentScanCommandWithResult() {
+    const commands = Array.isArray(state.agentCommands) ? state.agentCommands : [];
+    return commands
+      .filter((command) => {
+        const name = command && (command.command || command.type || command.name);
+        return name === "scan_onvif" && (agentScanCommandCompleted(command) || extractAgentScanCandidates(command).length > 0);
+      })
+      .sort((a, b) => String(agentCommandTimestamp(b) || "").localeCompare(String(agentCommandTimestamp(a) || "")))[0] || null;
+  }
+
+  function agentScanCommandCompleted(command) {
+    const status = command && (command.status || command.state);
+    return status === "completed" || status === "failed" || status === "timed_out";
+  }
+
+  function agentCommandTimestamp(command) {
+    return command && (
+      command.completedAt ||
+      command.finishedAt ||
+      command.updatedAt ||
+      command.ackedAt ||
+      command.issuedAt ||
+      command.createdAt
+    );
+  }
+
+  function extractAgentScanCandidates(value) {
+    const candidates = findNestedCandidates(value, 0);
+    return Array.isArray(candidates)
+      ? candidates.filter((candidate) => candidate && typeof candidate === "object")
+      : [];
+  }
+
+  function findNestedCandidates(value, depth) {
+    if (!value || typeof value !== "object" || depth > 7) return null;
+    if (Array.isArray(value.candidates)) return value.candidates;
+    if (Array.isArray(value.devices)) return value.devices;
+    if (Array.isArray(value.results)) return value.results;
+    for (const key of ["result", "payload", "response", "discovery", "data", "command"]) {
+      const nested = value[key];
+      const found = findNestedCandidates(nested, depth + 1);
+      if (Array.isArray(found)) return found;
+    }
+    return null;
+  }
+
+  function agentOnvifCandidateTitle(candidate, endpoint) {
+    const name =
+      candidate.name ||
+      candidate.deviceName ||
+      candidate.friendlyName ||
+      candidate.hostname ||
+      [candidate.manufacturer, candidate.model].filter(Boolean).join(" ");
+    return name || [endpoint.host, endpoint.port].filter(Boolean).join(":") || tr("onvifDevice", "ONVIF устройство");
+  }
+
+  function agentOnvifCandidateMeta(candidate, endpoint, existing) {
+    const parts = [
+      [endpoint.host, endpoint.port].filter(Boolean).join(":"),
+      endpoint.path,
+      candidate.manufacturer,
+      candidate.model,
+      candidate.serialNumber || candidate.serial,
+      existing ? `${tr("agentCamera", "камера")}: ${existing.agentCameraId}` : ""
+    ];
+    const xaddr = firstOnvifXaddr(candidate);
+    if (xaddr) parts.splice(2, 0, xaddr);
+    return parts.filter(Boolean).join(" · ");
+  }
+
+  function firstOnvifXaddr(candidate) {
+    const keys = ["xaddr", "xAddr", "xAddress", "deviceServiceUrl", "serviceUrl", "url"];
+    for (const key of keys) {
+      const value = candidate && candidate[key];
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+    const list = candidate && (candidate.xaddrs || candidate.xAddrs || candidate.urls);
+    if (Array.isArray(list)) {
+      const value = list.find((item) => typeof item === "string" && item.trim());
+      if (value) return value.trim();
+    }
+    return "";
+  }
+
+  function agentOnvifCandidateEndpoint(candidate) {
+    const parsed = parseOnvifEndpoint(firstOnvifXaddr(candidate));
+    const host = normalizeOnvifHost(candidate.host || candidate.ip || candidate.address || parsed.host);
+    const port = String(candidate.port || candidate.onvifPort || parsed.port || "80").trim();
+    const path = normalizeOnvifPath(candidate.path || candidate.onvifPath || parsed.path || "/onvif/device_service");
+    return { host, port, path };
+  }
+
+  function parseOnvifEndpoint(value) {
+    const raw = String(value || "").trim();
+    if (!raw) return {};
+    try {
+      const url = new URL(raw);
+      return {
+        host: url.hostname,
+        port: url.port || (url.protocol === "https:" ? "443" : "80"),
+        path: url.pathname || "/onvif/device_service"
+      };
+    } catch (_error) {
+      return {};
+    }
+  }
+
+  function normalizeOnvifHost(value) {
+    return String(value || "").trim().toLowerCase();
+  }
+
+  function normalizeOnvifPath(value) {
+    const parsed = parseOnvifEndpoint(value);
+    let path = parsed.path || String(value || "").trim();
+    if (!path) path = "/onvif/device_service";
+    if (!path.startsWith("/")) path = `/${path}`;
+    return path.length > 1 ? path.replace(/\/+$/g, "") : path;
+  }
+
+  function findAgentCameraByOnvifCandidate(candidate, agent) {
+    const endpoint = agentOnvifCandidateEndpoint(candidate);
+    if (!endpoint.host) return null;
+    const configs = allAgentCameraConfigs(agent);
+    return configs.find((camera) => {
+      const cameraEndpoint = agentCameraOnvifEndpoint(camera);
+      if (!cameraEndpoint || !cameraEndpoint.host) return false;
+      return cameraEndpoint.host === endpoint.host && cameraEndpoint.port === endpoint.port;
+    }) || null;
+  }
+
+  function allAgentCameraConfigs(agent) {
+    const byId = new Map();
+    for (const camera of state.agentCameras || []) {
+      const id = camera && (camera.agentCameraId || camera.id);
+      if (id) byId.set(id, camera);
+    }
+    const runtimeCameras =
+      agent &&
+      agent.runtime &&
+      agent.runtime.config &&
+      Array.isArray(agent.runtime.config.cameras)
+        ? agent.runtime.config.cameras
+        : [];
+    for (const camera of runtimeCameras) {
+      const id = camera && (camera.agentCameraId || camera.id);
+      if (id) byId.set(id, { ...(byId.get(id) || {}), ...camera, agentCameraId: id });
+    }
+    return Array.from(byId.values());
+  }
+
+  function agentCameraOnvifEndpoint(camera) {
+    const onvif = camera && camera.onvif && typeof camera.onvif === "object" ? camera.onvif : null;
+    if (!onvif) return null;
+    return {
+      host: normalizeOnvifHost(onvif.host),
+      port: String(onvif.port || "80").trim(),
+      path: normalizeOnvifPath(onvif.path || "/onvif/device_service")
+    };
+  }
+
+  function startAgentCameraFromOnvifCandidate(index) {
+    const agent = agentById(state.selectedAgentId);
+    const candidate = state.agentOnvifDiscoveryCandidates[index];
+    if (!agent || !candidate) return;
+    const existing = findAgentCameraByOnvifCandidate(candidate, agent);
+    if (existing) {
+      editAgentCameraConfig(existing.agentCameraId || existing.id);
+      return;
+    }
+    const endpoint = agentOnvifCandidateEndpoint(candidate);
+    startNewAgentCameraConfig();
+    const suggestedId = uniqueAgentCameraId(suggestAgentCameraId(endpoint));
+    els.agentCameraConfigId.value = suggestedId;
+    els.agentCameraConfigName.value = agentOnvifCandidateTitle(candidate, endpoint);
+    const rtspUrl = candidate.rtspUrl || candidate.streamUri || candidate.streamUrl || candidate.mediaUri || "";
+    els.agentCameraConfigRtspUrl.value = rtspUrl;
+    els.agentCameraConfigOnvifHost.value = endpoint.host;
+    els.agentCameraConfigOnvifPort.value = endpoint.port || "80";
+    els.agentCameraConfigOnvifPath.value = endpoint.path || "/onvif/device_service";
+    els.agentCameraConfigOnvifEnabled.checked = true;
+    els.agentCameraConfigEnabled.checked = true;
+    els.agentCameraConfigForwarding.checked = true;
+    els.agentCameraConfigReason.value = tr("agentCameraFromOnvifScanReason", "добавление камеры из ONVIF scan");
+    state.agentCameraConfigFormDirty = true;
+    if (!rtspUrl && els.agentCameraConfigRtspUrl) els.agentCameraConfigRtspUrl.focus();
+    else if (els.agentCameraConfigName) els.agentCameraConfigName.focus();
+  }
+
+  function suggestAgentCameraId(endpoint) {
+    const base = endpoint && endpoint.host
+      ? endpoint.host.replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "")
+      : "onvif-camera";
+    return `cam-${base || "onvif-camera"}`.toLowerCase();
+  }
+
+  function uniqueAgentCameraId(base) {
+    const ids = new Set(allAgentCameraConfigs(agentById(state.selectedAgentId)).map((camera) => camera.agentCameraId || camera.id).filter(Boolean));
+    let value = base;
+    let suffix = 2;
+    while (ids.has(value)) {
+      value = `${base}-${suffix}`;
+      suffix += 1;
+    }
+    return value;
   }
 
   function renderAgentNetwork(agent) {
@@ -7133,6 +7451,7 @@
     state.agentCameraConfigEditingId = null;
     state.agentCameraConfigFormDirty = false;
     state.agentOnvifEventsByCamera = {};
+    clearAgentOnvifDiscovery();
     state.agentCommands = [];
     state.agentLogs = [];
     toast(tr("agentDeleted", "Agent удалён"));
@@ -7145,8 +7464,14 @@
     const path = kind === "scan"
       ? `/api/agents/${encodeURIComponent(agent.id)}/cameras/scan`
       : `/api/agents/${encodeURIComponent(agent.id)}/diagnostics`;
-    const result = await jsonApi(path, "POST", {});
+    const payload = kind === "scan" ? { timeoutMs: 30000 } : {};
+    const result = await jsonApi(path, "POST", payload);
     els.agentOperationResult.textContent = JSON.stringify(result, null, 2);
+    if (kind === "scan") {
+      state.agentOnvifDiscoveryAgentId = agent.id;
+      state.agentOnvifDiscoveryCandidates = extractAgentScanCandidates(result);
+      state.agentOnvifDiscoveryScannedAt = new Date().toISOString();
+    }
     await loadAgentDetail(agent.id);
     toast(kind === "scan" ? tr("agentScanQueued", "Скан камер отправлен агенту") : tr("agentDiagnosticsQueued", "Диагностика запрошена"));
   }
@@ -10817,6 +11142,7 @@
         state.agentCameras = [];
         state.agentCameraConfigEditingId = null;
         state.agentCameraConfigFormDirty = false;
+        clearAgentOnvifDiscovery();
         state.agentCommands = [];
         state.agentLogs = [];
         renderAgents();
@@ -10910,6 +11236,21 @@
           const commandButton = event.target.closest("[data-agent-camera-command]");
           const command = commandButton && commandButton.dataset.agentCameraCommand;
           if (command) guarded(() => runAgentCameraAction(command, cameraId));
+        }
+      });
+    }
+    if (els.agentOnvifDiscovery) {
+      els.agentOnvifDiscovery.addEventListener("click", (event) => {
+        if (!(event.target instanceof Element)) return;
+        const editButton = event.target.closest("[data-agent-onvif-edit]");
+        if (editButton && editButton.dataset.agentOnvifEdit) {
+          editAgentCameraConfig(editButton.dataset.agentOnvifEdit);
+          return;
+        }
+        const createButton = event.target.closest("[data-agent-onvif-create]");
+        if (createButton && createButton.dataset.agentOnvifCreate) {
+          const index = Number.parseInt(createButton.dataset.agentOnvifCreate, 10);
+          if (Number.isFinite(index)) startAgentCameraFromOnvifCandidate(index);
         }
       });
     }
