@@ -242,9 +242,9 @@ RTSP-over-TCP interleaved поток (`CSeq ... expected, ... received`), мож
 до 30 секунд. Прогресс берётся из `ffmpeg -progress pipe:1` и отображается в
 локальном `/api/status` и local UI.
 
-Опциональный backend `native_ffmpeg` использует libavformat/libavutil для RTSP
-demux и RTMP/FLV mux без decode/encode. Он собирается только с build tag
-`ffmpeg_native`; обычная сборка по умолчанию продолжает использовать
+Опциональный backend `native_ffmpeg` использует libavformat/libavcodec/libavutil
+для RTSP demux и RTMP/FLV mux без decode/encode. Он собирается только с build
+tag `ffmpeg_native`; обычная сборка по умолчанию продолжает использовать
 `ffmpeg_process`.
 
 Для OpenWrt/FriendlyWrt можно сначала собрать минимальные shared FFmpeg
@@ -259,9 +259,19 @@ edge-agent/install/build-ffmpeg-native-openwrt.sh
 ```sh
 export CGO_ENABLED=1
 export CGO_CFLAGS="-I/opt/sesame-ffmpeg-native/include"
-export CGO_LDFLAGS="-L/opt/sesame-ffmpeg-native/lib -Wl,-rpath,/opt/sesame-ffmpeg-native/lib"
+export CGO_LDFLAGS="-L/opt/sesame-ffmpeg-native/lib/cgo-shims -L/opt/sesame-ffmpeg-native/lib -Wl,-rpath,/opt/sesame-ffmpeg-native/lib"
 go build -tags ffmpeg_native -o bin/sesame-dvr-edge-agent ./cmd/sesame-dvr-edge-agent
 ```
+
+На FriendlyWrt/OpenWrt helper создаёт build-time shims для `-lpthread` и
+`-lresolv`, потому что musl держит эти символы в `libc`, а Go CGO всё равно
+передаёт эти linker flags.
+
+Если для камеры задан `rtmpTimestampRewriteFps`, native backend применяет
+libavcodec `setts` bitstream filter и отключает audio passthrough, как
+`ffmpeg_process`. Для HEVC publish в RTMP/FLV backend выставляет codec tag
+`hvc1`; без этого некоторые RTMP pull-клиенты получают HEVC stream header,
+который не подходит для дальнейшего fMP4 archive ingest.
 
 Перед включением `mediaRunner=native_ffmpeg` на камерах нужен отдельный
 soak-test. `ffmpeg_process` должен оставаться fallback.

@@ -507,14 +507,22 @@ SesameDVR
 - [x] Добавить build-tag skeleton для опционального `native_ffmpeg` runner.
 - [x] Реализовать initial опциональный `native_ffmpeg` runner:
   - build tag: `ffmpeg_native`;
-  - [x] использовать libavformat/libavutil для RTSP demux и RTMP/FLV mux;
+  - [x] использовать libavformat/libavcodec/libavutil для RTSP demux и RTMP/FLV mux;
   - [x] не использовать decode/encode;
   - [x] interrupt callback для корректного stop/reconnect/timeouts;
   - [x] базовые counters/metrics без парсинга stderr;
   - [x] оставить `ffmpeg_process` fallback.
+  - [x] для `rtmpTimestampRewriteFps` использовать native `setts` bitstream
+    filter, чтобы timestamp rewrite совпадал с `ffmpeg_process`;
+  - [x] для HEVC/RTMP выставлять FLV codec tag `hvc1`, иначе серверный pull
+    может получать непригодный HEVC stream header;
+  - [x] собрать минимальные shared FFmpeg libs на NanoPi и пройти
+    `go test -tags ffmpeg_native ./internal/agent` на целевой `linux/arm64`.
 - [ ] Production hardening для `native_ffmpeg` runner:
-  - first recovery target: Tapo/`uae-1`-style RTSP streams with `CSeq`
+  - [x] first recovery target: Tapo/`uae-1`-style RTSP streams with `CSeq`
     warnings, packet stalls and non-monotonic timestamps;
+  - [x] short production soak on RBT NanoPi agent: `uae-1` H.264 stream1 and
+    `h265-1` HEVC publish both write archive through SesameDVR native ingest;
   - restart/reopen RTSP session on packet-level no-progress or repeated
     protocol errors, then resume publishing from a fresh timestamp anchor;
   - structured libav log callback с привязкой к camera id;

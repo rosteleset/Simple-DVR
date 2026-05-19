@@ -7,15 +7,18 @@ package agent
 
 #include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include <libavcodec/bsf.h>
 #include <libavcodec/codec_par.h>
 #include <libavformat/avformat.h>
 #include <libavutil/avutil.h>
 #include <libavutil/dict.h>
 #include <libavutil/error.h>
 #include <libavutil/mem.h>
+#include <libavutil/opt.h>
 #include <libavutil/rational.h>
 #include <libavutil/time.h>
 
@@ -33,6 +36,8 @@ typedef struct SesameNativeContext {
 	AVFormatContext *output;
 	int *stream_mapping;
 	int stream_mapping_size;
+	AVBSFContext **bitstream_filters;
+	int bitstream_filters_size;
 	int video_input_index;
 	int64_t video_packet_index;
 	double rewrite_fps;
@@ -77,11 +82,67 @@ static void sesame_native_free(SesameNativeContext *ctx) {
 	if (ctx->input != NULL) {
 		avformat_close_input(&ctx->input);
 	}
+	if (ctx->bitstream_filters != NULL) {
+		for (int i = 0; i < ctx->bitstream_filters_size; i++) {
+			if (ctx->bitstream_filters[i] != NULL) {
+				av_bsf_free(&ctx->bitstream_filters[i]);
+			}
+		}
+		av_free(ctx->bitstream_filters);
+		ctx->bitstream_filters = NULL;
+	}
 	if (ctx->stream_mapping != NULL) {
 		av_free(ctx->stream_mapping);
 		ctx->stream_mapping = NULL;
 	}
 	av_free(ctx);
+}
+
+static int sesame_native_init_setts_filter(AVStream *in_stream, double rewrite_fps, AVBSFContext **out_filter) {
+	if (in_stream == NULL || out_filter == NULL || rewrite_fps <= 0) {
+		return AVERROR(EINVAL);
+	}
+
+	const AVBitStreamFilter *filter = av_bsf_get_by_name("setts");
+	if (filter == NULL) {
+		return AVERROR(EINVAL);
+	}
+
+	AVBSFContext *bsf = NULL;
+	int ret = av_bsf_alloc(filter, &bsf);
+	if (ret < 0) {
+		return ret;
+	}
+
+	ret = avcodec_parameters_copy(bsf->par_in, in_stream->codecpar);
+	if (ret < 0) {
+		av_bsf_free(&bsf);
+		return ret;
+	}
+	bsf->time_base_in = in_stream->time_base;
+
+	char pts_expr[96];
+	char duration_expr[96];
+	snprintf(pts_expr, sizeof(pts_expr), "N/(%.12g*TB)", rewrite_fps);
+	snprintf(duration_expr, sizeof(duration_expr), "1/(%.12g*TB)", rewrite_fps);
+
+	ret = av_opt_set(bsf->priv_data, "pts", pts_expr, 0);
+	if (ret >= 0) {
+		ret = av_opt_set(bsf->priv_data, "dts", pts_expr, 0);
+	}
+	if (ret >= 0) {
+		ret = av_opt_set(bsf->priv_data, "duration", duration_expr, 0);
+	}
+	if (ret >= 0) {
+		ret = av_bsf_init(bsf);
+	}
+	if (ret < 0) {
+		av_bsf_free(&bsf);
+		return ret;
+	}
+
+	*out_filter = bsf;
+	return 0;
 }
 
 static int sesame_native_write_trailer(SesameNativeContext *ctx) {
@@ -142,6 +203,11 @@ static int sesame_native_open_output(SesameNativeContext *ctx, const char *outpu
 	if (ctx->stream_mapping == NULL) {
 		return AVERROR(ENOMEM);
 	}
+	ctx->bitstream_filters_size = ctx->stream_mapping_size;
+	ctx->bitstream_filters = (AVBSFContext **)av_calloc(ctx->bitstream_filters_size, sizeof(AVBSFContext *));
+	if (ctx->bitstream_filters == NULL) {
+		return AVERROR(ENOMEM);
+	}
 	for (int i = 0; i < ctx->stream_mapping_size; i++) {
 		ctx->stream_mapping[i] = -1;
 	}
@@ -174,16 +240,29 @@ static int sesame_native_open_output(SesameNativeContext *ctx, const char *outpu
 			continue;
 		}
 
+		AVBSFContext *bsf = NULL;
+		if (codec_type == AVMEDIA_TYPE_VIDEO && rewrite_fps > 0) {
+			ret = sesame_native_init_setts_filter(in_stream, rewrite_fps, &bsf);
+			if (ret < 0) {
+				return ret;
+			}
+			ctx->bitstream_filters[i] = bsf;
+		}
+
 		AVStream *out_stream = avformat_new_stream(ctx->output, NULL);
 		if (out_stream == NULL) {
 			return AVERROR(ENOMEM);
 		}
-		ret = avcodec_parameters_copy(out_stream->codecpar, in_stream->codecpar);
+		ret = avcodec_parameters_copy(out_stream->codecpar, bsf != NULL ? bsf->par_out : in_stream->codecpar);
 		if (ret < 0) {
 			return ret;
 		}
-		out_stream->codecpar->codec_tag = 0;
-		out_stream->time_base = in_stream->time_base;
+		if (out_stream->codecpar->codec_id == AV_CODEC_ID_HEVC) {
+			out_stream->codecpar->codec_tag = ((uint32_t)'h' << 24) | ((uint32_t)'v' << 16) | ((uint32_t)'c' << 8) | ((uint32_t)'1');
+		} else {
+			out_stream->codecpar->codec_tag = 0;
+		}
+		out_stream->time_base = bsf != NULL ? bsf->time_base_out : in_stream->time_base;
 		ctx->stream_mapping[i] = output_index++;
 	}
 	if (ctx->video_input_index < 0) {
@@ -237,10 +316,32 @@ static int sesame_native_step(SesameNativeContext *ctx) {
 		AVStream *in_stream = ctx->input->streams[input_index];
 		AVStream *out_stream = ctx->output->streams[output_index];
 		int is_video = input_index == ctx->video_input_index;
+		AVRational packet_time_base = in_stream->time_base;
+		AVBSFContext *bsf = NULL;
+		if (ctx->bitstream_filters != NULL && input_index < ctx->bitstream_filters_size) {
+			bsf = ctx->bitstream_filters[input_index];
+		}
+		if (bsf != NULL) {
+			ret = av_bsf_send_packet(bsf, pkt);
+			if (ret < 0) {
+				av_packet_free(&pkt);
+				return ret;
+			}
+			ret = av_bsf_receive_packet(bsf, pkt);
+			if (ret == AVERROR(EAGAIN)) {
+				av_packet_unref(pkt);
+				continue;
+			}
+			if (ret < 0) {
+				av_packet_free(&pkt);
+				return ret;
+			}
+			packet_time_base = bsf->time_base_out;
+		}
 		int packet_size = pkt->size;
 		int64_t out_time_ms = ctx->stats.out_time_ms;
 
-		if (is_video && ctx->rewrite_fps > 0) {
+		if (is_video && ctx->rewrite_fps > 0 && bsf == NULL) {
 			AVRational fps = av_d2q(ctx->rewrite_fps, 1001000);
 			if (fps.num <= 0 || fps.den <= 0) {
 				fps.num = 15;
@@ -258,7 +359,7 @@ static int sesame_native_step(SesameNativeContext *ctx) {
 			ctx->video_packet_index++;
 			out_time_ms = av_rescale_q(ts, out_stream->time_base, (AVRational){1, 1000});
 		} else {
-			av_packet_rescale_ts(pkt, in_stream->time_base, out_stream->time_base);
+			av_packet_rescale_ts(pkt, packet_time_base, out_stream->time_base);
 			if (pkt->pts != AV_NOPTS_VALUE) {
 				out_time_ms = av_rescale_q(pkt->pts, out_stream->time_base, (AVRational){1, 1000});
 			} else if (pkt->dts != AV_NOPTS_VALUE) {

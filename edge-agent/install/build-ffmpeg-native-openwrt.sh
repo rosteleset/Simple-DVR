@@ -35,7 +35,7 @@ cleanup() {
 trap cleanup EXIT
 
 if command -v apk >/dev/null 2>&1; then
-	apk add --virtual "${BUILD_DEPS}" gcc make binutils perl curl xz tar gzip
+	apk add --virtual "${BUILD_DEPS}" gcc make binutils perl curl xz tar gzip coreutils-install
 else
 	echo "apk is required on OpenWrt/FriendlyWrt target" >&2
 	exit 1
@@ -57,6 +57,10 @@ cd "${SOURCE_DIR}"
 	--disable-programs \
 	--disable-static \
 	--enable-shared \
+	--disable-avdevice \
+	--disable-avfilter \
+	--disable-swresample \
+	--disable-swscale \
 	--disable-asm \
 	--enable-network \
 	--enable-protocol=file \
@@ -82,6 +86,11 @@ cd "${SOURCE_DIR}"
 make -j"${JOBS}"
 make install
 
+SHIM_DIR="${PREFIX}/lib/cgo-shims"
+mkdir -p "${SHIM_DIR}"
+printf 'INPUT(-lc)\n' >"${SHIM_DIR}/libpthread.so"
+printf 'INPUT(-lc)\n' >"${SHIM_DIR}/libresolv.so"
+
 cat <<EOF
 
 Installed native FFmpeg headers/libs into ${PREFIX}
@@ -89,7 +98,7 @@ Installed native FFmpeg headers/libs into ${PREFIX}
 Build SesameDVR Edge Agent native runner with:
   export CGO_ENABLED=1
   export CGO_CFLAGS="-I${PREFIX}/include"
-  export CGO_LDFLAGS="-L${PREFIX}/lib -Wl,-rpath,${PREFIX}/lib"
+  export CGO_LDFLAGS="-L${PREFIX}/lib/cgo-shims -L${PREFIX}/lib -Wl,-rpath,${PREFIX}/lib"
   go build -tags ffmpeg_native -o bin/sesame-dvr-edge-agent ./cmd/sesame-dvr-edge-agent
 
 Runtime requires the same shared libs:
