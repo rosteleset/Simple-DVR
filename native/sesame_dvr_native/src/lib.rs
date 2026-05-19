@@ -1984,10 +1984,19 @@ fn run_static_image_archive(
     add_elapsed_ns(&shared.stats.output_setup_ns, output_setup_start);
 
     let segment_duration = static_image_segment_duration(config.segment_duration);
+    let segment_duration_ms = static_image_segment_duration_ms(segment_duration);
+    let mut base_decode_time_ms: i64 = 0;
 
     while !shared.stop.load(Ordering::Relaxed) {
         let segment_deadline = Instant::now() + segment_duration;
-        write_static_image_segment(&config, &shared, &frame, segment_duration)?;
+        write_static_image_segment(
+            &config,
+            &shared,
+            &frame,
+            segment_duration,
+            base_decode_time_ms,
+        )?;
+        base_decode_time_ms = base_decode_time_ms.saturating_add(segment_duration_ms);
 
         if !sleep_until_or_stopped(&shared, segment_deadline) {
             break;
@@ -2003,6 +2012,10 @@ fn static_image_segment_duration(configured_seconds: f64) -> Duration {
     } else {
         Duration::from_secs(4)
     }
+}
+
+fn static_image_segment_duration_ms(segment_duration: Duration) -> i64 {
+    segment_duration.as_millis().clamp(1, i64::MAX as u128) as i64
 }
 
 fn sleep_until_or_stopped(shared: &SharedState, deadline: Instant) -> bool {
@@ -2023,6 +2036,7 @@ fn write_static_image_segment(
     shared: &Arc<SharedState>,
     frame: &frame::Video,
     segment_duration: Duration,
+    base_decode_time_ms: i64,
 ) -> Result<(), String> {
     let started_unix_ms = unix_epoch_ms();
     let target = request_archive_target(config, started_unix_ms, Duration::from_secs(10))?;
@@ -2036,15 +2050,19 @@ fn write_static_image_segment(
         &config.camera_name,
         frame,
         segment_duration,
+        base_decode_time_ms,
         shared,
     );
 
-    if let Err(reason) = write_result {
-        let _ = fs::remove_file(&target.tmp_path);
-        return Err(reason);
-    }
+    let base_decode_time_output_ticks = match write_result {
+        Ok(base_decode_time_output_ticks) => base_decode_time_output_ticks,
+        Err(reason) => {
+            let _ = fs::remove_file(&target.tmp_path);
+            return Err(reason);
+        }
+    };
 
-    patch_direct_archive_tfdt(&target.tmp_path, &[Some(0)])?;
+    patch_direct_archive_tfdt(&target.tmp_path, &[Some(base_decode_time_output_ticks)])?;
 
     if shared.stop.load(Ordering::Relaxed) {
         let _ = fs::remove_file(&target.tmp_path);
@@ -2069,8 +2087,9 @@ fn write_static_image_segment_file(
     camera_name: &str,
     frame: &frame::Video,
     segment_duration: Duration,
+    base_decode_time_ms: i64,
     shared: &SharedState,
-) -> Result<(), String> {
+) -> Result<i64, String> {
     let mut octx =
         format::output_as(tmp_path, "mp4").map_err(|e| format!("direct_output_open_failed:{e}"))?;
 
@@ -2139,9 +2158,11 @@ fn write_static_image_segment_file(
         .map(|stream| stream.time_base())
         .ok_or_else(|| "static_output_stream_missing".to_string())?;
 
-    let duration_ms = segment_duration.as_millis().clamp(1, i64::MAX as u128) as i64;
+    let duration_ms = static_image_segment_duration_ms(segment_duration);
+    let base_decode_time_output_ticks =
+        base_decode_time_ms.rescale(STATIC_IMAGE_TIME_BASE, output_time_base);
     let mut frame = frame.clone();
-    frame.set_pts(Some(0));
+    frame.set_pts(Some(base_decode_time_ms));
 
     encoder
         .send_frame(&frame)
@@ -2151,6 +2172,7 @@ fn write_static_image_segment_file(
         &mut octx,
         output_time_base,
         duration_ms,
+        base_decode_time_ms,
         camera_name,
         &h264_parameter_sets,
         shared,
@@ -2164,6 +2186,7 @@ fn write_static_image_segment_file(
         &mut octx,
         output_time_base,
         duration_ms,
+        base_decode_time_ms,
         camera_name,
         &h264_parameter_sets,
         shared,
@@ -2176,7 +2199,7 @@ fn write_static_image_segment_file(
     octx.write_trailer()
         .map_err(|e| format!("direct_write_trailer_failed:{e}"))?;
 
-    Ok(())
+    Ok(base_decode_time_output_ticks)
 }
 
 fn drain_static_image_encoder_packets(
@@ -2184,6 +2207,7 @@ fn drain_static_image_encoder_packets(
     octx: &mut format::context::Output,
     output_time_base: Rational,
     duration_ms: i64,
+    base_decode_time_ms: i64,
     camera_name: &str,
     h264_parameter_sets: &[Vec<u8>],
     shared: &SharedState,
@@ -2202,8 +2226,8 @@ fn drain_static_image_encoder_packets(
                     duration_ms,
                     h264_parameter_sets,
                 );
-                packet.set_pts(packet.pts().or(Some(0)));
-                packet.set_dts(packet.dts().or(Some(0)));
+                packet.set_pts(Some(base_decode_time_ms));
+                packet.set_dts(Some(base_decode_time_ms));
                 packet.set_duration(duration_ms);
                 packet.rescale_ts(STATIC_IMAGE_TIME_BASE, output_time_base);
                 packet.set_position(-1);
