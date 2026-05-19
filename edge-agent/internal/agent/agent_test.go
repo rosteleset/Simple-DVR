@@ -1,6 +1,9 @@
 package agent
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestCameraWantsONVIFCollector(t *testing.T) {
 	base := CameraConfig{
@@ -35,5 +38,69 @@ func TestCameraWantsONVIFCollector(t *testing.T) {
 	missingEndpoint.ONVIF.Host = ""
 	if cameraWantsONVIFCollector(missingEndpoint) {
 		t.Fatalf("camera without ONVIF endpoint should not start collector")
+	}
+}
+
+func TestUpsertCameraPatchPreservesExistingFields(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	initial := defaultConfig()
+	initial.Cameras = []CameraConfig{
+		{
+			ID:                      "cam1",
+			Name:                    "old name",
+			RTSPURL:                 "rtsp://user:secret@example.test/stream",
+			RTSPTransport:           "tcp",
+			SnapshotURL:             "http://example.test/snapshot.jpg",
+			Enabled:                 true,
+			ForwardingEnabled:       true,
+			RTMPTimestampRewriteFPS: 15,
+			ONVIF: ONVIFConfig{
+				Enabled:  true,
+				Host:     "",
+				Port:     2020,
+				Path:     "/onvif/device_service",
+				Username: "user",
+				Password: "secret",
+			},
+		},
+	}
+	if err := saveConfig(configPath, initial); err != nil {
+		t.Fatalf("saveConfig() error = %v", err)
+	}
+
+	app, err := New(configPath)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	id := "cam1"
+	name := "new name"
+	updated, err := app.UpsertCameraPatch(cameraConfigPatch{ID: &id, Name: &name})
+	if err != nil {
+		t.Fatalf("UpsertCameraPatch() error = %v", err)
+	}
+	if updated.Name != "new name" {
+		t.Fatalf("name = %q", updated.Name)
+	}
+	if !updated.Enabled || !updated.ForwardingEnabled {
+		t.Fatalf("booleans were not preserved: enabled=%v forwarding=%v", updated.Enabled, updated.ForwardingEnabled)
+	}
+	if updated.RTMPTimestampRewriteFPS != 15 {
+		t.Fatalf("rewrite fps = %v", updated.RTMPTimestampRewriteFPS)
+	}
+	if !updated.ONVIF.Enabled || updated.ONVIF.Port != 2020 || updated.ONVIF.Username != "user" || updated.ONVIF.Password != "secret" {
+		t.Fatalf("ONVIF config was not preserved: %#v", updated.ONVIF)
+	}
+
+	enabled := false
+	updated, err = app.UpsertCameraPatch(cameraConfigPatch{ID: &id, Enabled: &enabled})
+	if err != nil {
+		t.Fatalf("UpsertCameraPatch(disable) error = %v", err)
+	}
+	if updated.Enabled {
+		t.Fatalf("explicit enabled=false was not applied")
+	}
+	if !updated.ForwardingEnabled {
+		t.Fatalf("forwardingEnabled should remain true")
 	}
 }

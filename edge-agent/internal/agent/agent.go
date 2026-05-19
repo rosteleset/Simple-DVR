@@ -169,6 +169,98 @@ func (a *Agent) UpsertCamera(camera CameraConfig) error {
 	return nil
 }
 
+func (a *Agent) UpsertCameraPatch(patch cameraConfigPatch) (CameraConfig, error) {
+	var updated CameraConfig
+	err := a.SaveConfig(func(cfg *Config) error {
+		cameraID := cameraConfigPatchID(patch)
+		for i := range cfg.Cameras {
+			if cfg.Cameras[i].ID != cameraID {
+				continue
+			}
+			camera := cfg.Cameras[i]
+			applyCameraConfigPatch(&camera, patch)
+			if camera.RTSPURL == "" {
+				return fmt.Errorf("rtspUrl is required")
+			}
+			cfg.Cameras[i] = camera
+			updated = camera
+			return nil
+		}
+
+		camera := CameraConfig{}
+		applyCameraConfigPatch(&camera, patch)
+		if camera.ID == "" {
+			camera.ID = stableCameraID(camera.Name, camera.RTSPURL)
+		}
+		if camera.Name == "" {
+			camera.Name = camera.ID
+		}
+		if camera.RTSPURL == "" {
+			return fmt.Errorf("rtspUrl is required")
+		}
+		cfg.Cameras = append(cfg.Cameras, camera)
+		updated = camera
+		return nil
+	})
+	if err != nil {
+		return CameraConfig{}, err
+	}
+	a.syncCameraONVIFCollector(updated, "camera_config_changed")
+	a.sendCameraSnapshot()
+	return updated, nil
+}
+
+func applyCameraConfigPatch(camera *CameraConfig, patch cameraConfigPatch) {
+	if value := cameraConfigPatchID(patch); value != "" {
+		camera.ID = value
+	}
+	if patch.Name != nil {
+		camera.Name = *patch.Name
+	}
+	if patch.RTSPURL != nil {
+		camera.RTSPURL = *patch.RTSPURL
+	}
+	if patch.RTSPTransport != nil {
+		camera.RTSPTransport = *patch.RTSPTransport
+	}
+	if patch.SnapshotURL != nil {
+		camera.SnapshotURL = *patch.SnapshotURL
+	}
+	if patch.Enabled != nil {
+		camera.Enabled = *patch.Enabled
+	}
+	if patch.ForwardingEnabled != nil {
+		camera.ForwardingEnabled = *patch.ForwardingEnabled
+	}
+	if patch.RTMPTimestampRewriteFPS != nil {
+		camera.RTMPTimestampRewriteFPS = *patch.RTMPTimestampRewriteFPS
+	}
+	if patch.ONVIF != nil {
+		applyONVIFConfigPatch(&camera.ONVIF, *patch.ONVIF)
+	}
+}
+
+func applyONVIFConfigPatch(onvif *ONVIFConfig, patch onvifConfigPatch) {
+	if patch.Enabled != nil {
+		onvif.Enabled = *patch.Enabled
+	}
+	if patch.Host != nil {
+		onvif.Host = *patch.Host
+	}
+	if patch.Port != nil {
+		onvif.Port = *patch.Port
+	}
+	if patch.Path != nil {
+		onvif.Path = *patch.Path
+	}
+	if patch.Username != nil {
+		onvif.Username = *patch.Username
+	}
+	if patch.Password != nil {
+		onvif.Password = *patch.Password
+	}
+}
+
 func (a *Agent) DeleteCamera(id string) error {
 	a.media.Stop(id, "camera_deleted")
 	a.onvif.Stop(id, "camera_deleted")

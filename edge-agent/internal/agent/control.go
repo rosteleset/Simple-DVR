@@ -805,17 +805,14 @@ func (c *ControlClient) runCommand(ctx context.Context, msg ControlMessage) (any
 		c.agent.onvif.Stop(cameraID, "server_command")
 		return map[string]any{"cameraId": cameraID}, nil
 	case "update_camera_config":
-		camera, err := cameraConfigFromCommandPayload(msg.Payload)
+		patch, err := cameraConfigPatchFromCommandPayload(msg.Payload)
 		if err != nil {
 			return nil, err
 		}
-		if camera.ID == "" {
-			camera.ID = stableCameraID(camera.Name, camera.RTSPURL)
-		}
-		if err := c.agent.UpsertCamera(camera); err != nil {
+		updated, err := c.agent.UpsertCameraPatch(patch)
+		if err != nil {
 			return nil, err
 		}
-		updated, _ := c.agent.FindCamera(camera.ID)
 		return map[string]any{"camera": updated.Public()}, nil
 	case "delete_camera_config":
 		var payload struct {
@@ -995,24 +992,83 @@ func decodeCommandPayload(payload json.RawMessage, out any) error {
 	return json.Unmarshal(payload, out)
 }
 
-func cameraConfigFromCommandPayload(payload json.RawMessage) (CameraConfig, error) {
+type cameraConfigPatch struct {
+	CameraID                *string           `json:"cameraId"`
+	AgentCameraID           *string           `json:"agentCameraId"`
+	ID                      *string           `json:"id"`
+	Name                    *string           `json:"name"`
+	RTSPURL                 *string           `json:"rtspUrl"`
+	RTSPTransport           *string           `json:"rtspTransport"`
+	SnapshotURL             *string           `json:"snapshotUrl"`
+	Enabled                 *bool             `json:"enabled"`
+	ForwardingEnabled       *bool             `json:"forwardingEnabled"`
+	RTMPTimestampRewriteFPS *float64          `json:"rtmpTimestampRewriteFps"`
+	ONVIF                   *onvifConfigPatch `json:"onvif"`
+}
+
+type onvifConfigPatch struct {
+	Enabled  *bool   `json:"enabled"`
+	Host     *string `json:"host"`
+	Port     *int    `json:"port"`
+	Path     *string `json:"path"`
+	Username *string `json:"username"`
+	Password *string `json:"password"`
+}
+
+func cameraConfigPatchFromCommandPayload(payload json.RawMessage) (cameraConfigPatch, error) {
 	var envelope struct {
-		Camera CameraConfig `json:"camera"`
+		Camera *cameraConfigPatch `json:"camera"`
 	}
 	if err := decodeCommandPayload(payload, &envelope); err != nil {
-		return CameraConfig{}, err
+		return cameraConfigPatch{}, err
 	}
-	if envelope.Camera.ID != "" || envelope.Camera.Name != "" || envelope.Camera.RTSPURL != "" {
-		return envelope.Camera, nil
+	if envelope.Camera != nil {
+		if !cameraConfigPatchHasChanges(*envelope.Camera) {
+			return cameraConfigPatch{}, fmt.Errorf("camera config patch is required")
+		}
+		return *envelope.Camera, nil
 	}
-	var camera CameraConfig
-	if err := decodeCommandPayload(payload, &camera); err != nil {
-		return CameraConfig{}, err
+
+	var patch cameraConfigPatch
+	if err := decodeCommandPayload(payload, &patch); err != nil {
+		return cameraConfigPatch{}, err
 	}
-	if camera.ID == "" && camera.Name == "" && camera.RTSPURL == "" {
-		return CameraConfig{}, fmt.Errorf("camera config is required")
+	if !cameraConfigPatchHasChanges(patch) {
+		return cameraConfigPatch{}, fmt.Errorf("camera config patch is required")
 	}
-	return camera, nil
+	return patch, nil
+}
+
+func cameraConfigPatchHasChanges(patch cameraConfigPatch) bool {
+	return patch.Name != nil ||
+		patch.RTSPURL != nil ||
+		patch.RTSPTransport != nil ||
+		patch.SnapshotURL != nil ||
+		patch.Enabled != nil ||
+		patch.ForwardingEnabled != nil ||
+		patch.RTMPTimestampRewriteFPS != nil ||
+		(patch.ONVIF != nil && onvifConfigPatchHasChanges(*patch.ONVIF))
+}
+
+func onvifConfigPatchHasChanges(patch onvifConfigPatch) bool {
+	return patch.Enabled != nil ||
+		patch.Host != nil ||
+		patch.Port != nil ||
+		patch.Path != nil ||
+		patch.Username != nil ||
+		patch.Password != nil
+}
+
+func cameraConfigPatchID(patch cameraConfigPatch) string {
+	for _, value := range []*string{patch.CameraID, patch.AgentCameraID, patch.ID} {
+		if value != nil {
+			trimmed := strings.TrimSpace(*value)
+			if trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
 }
 
 type agentConfigPatch struct {
