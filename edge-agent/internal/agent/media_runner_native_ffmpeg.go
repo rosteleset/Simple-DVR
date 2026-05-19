@@ -10,6 +10,7 @@ package agent
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include <libavcodec/bsf.h>
 #include <libavcodec/codec_par.h>
@@ -28,7 +29,10 @@ typedef struct SesameNativeStats {
 	int64_t audio_packets;
 	int64_t bytes;
 	int64_t out_time_ms;
+	int video_codec_id;
+	int audio_codec_id;
 	int64_t last_packet_unix_ms;
+	int64_t last_keyframe_unix_ms;
 } SesameNativeStats;
 
 typedef struct SesameNativeContext {
@@ -58,6 +62,8 @@ static SesameNativeContext *sesame_native_alloc(void) {
 	SesameNativeContext *ctx = (SesameNativeContext *)av_mallocz(sizeof(SesameNativeContext));
 	if (ctx != NULL) {
 		ctx->video_input_index = -1;
+		ctx->stats.video_codec_id = AV_CODEC_ID_NONE;
+		ctx->stats.audio_codec_id = AV_CODEC_ID_NONE;
 	}
 	return ctx;
 }
@@ -152,6 +158,14 @@ static int sesame_native_write_trailer(SesameNativeContext *ctx) {
 	return av_write_trailer(ctx->output);
 }
 
+static int sesame_native_has_scheme(const char *url, const char *scheme) {
+	if (url == NULL || scheme == NULL) {
+		return 0;
+	}
+	size_t len = strlen(scheme);
+	return strncasecmp(url, scheme, len) == 0;
+}
+
 static int sesame_native_open_input(SesameNativeContext *ctx, const char *input_url, const char *rtsp_transport) {
 	if (ctx == NULL || input_url == NULL) {
 		return AVERROR(EINVAL);
@@ -212,7 +226,8 @@ static int sesame_native_open_output(SesameNativeContext *ctx, const char *outpu
 		ctx->stream_mapping[i] = -1;
 	}
 
-	int ret = avformat_alloc_output_context2(&ctx->output, NULL, "flv", output_url);
+	const char *output_format = sesame_native_has_scheme(output_url, "srt://") ? "mpegts" : "flv";
+	int ret = avformat_alloc_output_context2(&ctx->output, NULL, output_format, output_url);
 	if (ret < 0 || ctx->output == NULL) {
 		return ret < 0 ? ret : AVERROR_UNKNOWN;
 	}
@@ -232,9 +247,11 @@ static int sesame_native_open_output(SesameNativeContext *ctx, const char *outpu
 			include = 1;
 			video_seen = 1;
 			ctx->video_input_index = (int)i;
+			ctx->stats.video_codec_id = in_stream->codecpar->codec_id;
 		} else if (rewrite_fps <= 0 && codec_type == AVMEDIA_TYPE_AUDIO && !audio_seen) {
 			include = 1;
 			audio_seen = 1;
+			ctx->stats.audio_codec_id = in_stream->codecpar->codec_id;
 		}
 		if (!include) {
 			continue;
@@ -257,7 +274,7 @@ static int sesame_native_open_output(SesameNativeContext *ctx, const char *outpu
 		if (ret < 0) {
 			return ret;
 		}
-		if (out_stream->codecpar->codec_id == AV_CODEC_ID_HEVC) {
+		if (strcmp(output_format, "flv") == 0 && out_stream->codecpar->codec_id == AV_CODEC_ID_HEVC) {
 			out_stream->codecpar->codec_tag = ((uint32_t)'h' << 24) | ((uint32_t)'v' << 16) | ((uint32_t)'c' << 8) | ((uint32_t)'1');
 		} else {
 			out_stream->codecpar->codec_tag = 0;
@@ -277,7 +294,9 @@ static int sesame_native_open_output(SesameNativeContext *ctx, const char *outpu
 	}
 
 	AVDictionary *mux_opts = NULL;
-	av_dict_set(&mux_opts, "flvflags", "no_duration_filesize", 0);
+	if (strcmp(output_format, "flv") == 0) {
+		av_dict_set(&mux_opts, "flvflags", "no_duration_filesize", 0);
+	}
 	ret = avformat_write_header(ctx->output, &mux_opts);
 	av_dict_free(&mux_opts);
 	return ret;
@@ -338,6 +357,7 @@ static int sesame_native_step(SesameNativeContext *ctx) {
 			}
 			packet_time_base = bsf->time_base_out;
 		}
+		int is_keyframe = is_video && (pkt->flags & AV_PKT_FLAG_KEY);
 		int packet_size = pkt->size;
 		int64_t out_time_ms = ctx->stats.out_time_ms;
 
@@ -378,7 +398,11 @@ static int sesame_native_step(SesameNativeContext *ctx) {
 		}
 		ctx->stats.bytes += packet_size;
 		ctx->stats.out_time_ms = out_time_ms;
-		ctx->stats.last_packet_unix_ms = av_gettime() / 1000;
+		int64_t now_ms = av_gettime() / 1000;
+		ctx->stats.last_packet_unix_ms = now_ms;
+		if (is_keyframe) {
+			ctx->stats.last_keyframe_unix_ms = now_ms;
+		}
 
 		ret = av_interleaved_write_frame(ctx->output, pkt);
 		av_packet_free(&pkt);
@@ -403,6 +427,13 @@ static void sesame_native_error_string(int err, char *buf, size_t buf_size) {
 	if (av_strerror(err, buf, buf_size) < 0) {
 		snprintf(buf, buf_size, "ffmpeg error %d", err);
 	}
+}
+
+static const char *sesame_native_codec_name(int codec_id) {
+	if (codec_id == AV_CODEC_ID_NONE) {
+		return "";
+	}
+	return avcodec_get_name((enum AVCodecID)codec_id);
 }
 */
 import "C"
@@ -506,7 +537,9 @@ func (r *NativeFFmpegRunner) Run(ctx context.Context, req MediaRunRequest) error
 		}
 		if time.Since(lastEmit) >= time.Second {
 			stats.Connected = true
-			stats.LastProgressAt = nowUTC()
+			if stats.LastProgressAt == "" {
+				stats.LastProgressAt = nowUTC()
+			}
 			stats.LastMessage = "native_progress"
 			req.emitStats(stats)
 			lastEmit = time.Now()
@@ -518,21 +551,43 @@ func nativeStats(native *C.SesameNativeContext) MediaStats {
 	var stats C.SesameNativeStats
 	C.sesame_native_get_stats(native, &stats)
 	outputTimeMs := int64(stats.out_time_ms)
-	outputBytes := int64(stats.bytes)
+	packetBytes := int64(stats.bytes)
 	bitrate := 0.0
 	if outputTimeMs > 0 {
-		bitrate = float64(outputBytes*8) / float64(outputTimeMs)
+		bitrate = float64(packetBytes*8) / float64(outputTimeMs)
 	}
+	lastPacketAt := unixMsToRFC3339(int64(stats.last_packet_unix_ms))
+	lastKeyframeAt := unixMsToRFC3339(int64(stats.last_keyframe_unix_ms))
 	return MediaStats{
 		Connected:         true,
-		LastProgressAt:    nowUTC(),
-		OutputBytes:       outputBytes,
+		LastProgressAt:    lastPacketAt,
+		InputBytes:        packetBytes,
+		InputBitrateKbps:  bitrate,
+		OutputBytes:       packetBytes,
 		OutputBitrateKbps: bitrate,
 		OutputTimeMs:      outputTimeMs,
+		VideoCodec:        nativeCodecName(stats.video_codec_id),
+		AudioCodec:        nativeCodecName(stats.audio_codec_id),
 		VideoFrames:       int64(stats.video_packets),
+		PacketsTotal:      int64(stats.packets_total),
+		VideoPackets:      int64(stats.video_packets),
+		AudioPackets:      int64(stats.audio_packets),
+		LastPacketAt:      lastPacketAt,
+		LastKeyframeAt:    lastKeyframeAt,
 		Speed:             0,
 		LastMessage:       "native_progress",
 	}
+}
+
+func nativeCodecName(codecID C.int) string {
+	return strings.TrimSpace(C.GoString(C.sesame_native_codec_name(codecID)))
+}
+
+func unixMsToRFC3339(unixMs int64) string {
+	if unixMs <= 0 {
+		return ""
+	}
+	return time.UnixMilli(unixMs).UTC().Format(time.RFC3339Nano)
 }
 
 func nativeAVError(operation string, ret C.int) error {

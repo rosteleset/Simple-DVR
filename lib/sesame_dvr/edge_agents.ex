@@ -902,13 +902,13 @@ defmodule SesameDvr.EdgeAgents do
 
   defp command_capabilities(command)
        when command in ["start_media", "stop_media", "restart_media"],
-       do: ["rtmp_push", "media"]
+       do: ["rtmp_push", "srt_push", "media"]
 
   defp command_capabilities(command)
        when command in ["scan_onvif", "start_onvif_events", "stop_onvif_events"],
        do: ["onvif_events"]
 
-  defp command_capabilities("test_camera"), do: ["rtmp_push", "media", "onvif_events"]
+  defp command_capabilities("test_camera"), do: ["rtmp_push", "srt_push", "media", "onvif_events"]
   defp command_capabilities("collect_diagnostics"), do: ["diagnostics"]
   defp command_capabilities("get_snapshot"), do: []
 
@@ -1181,12 +1181,17 @@ defmodule SesameDvr.EdgeAgents do
 
   defp agent_publish_payload(%Camera{} = camera, opts) do
     with {:ok, issued} <- PublishTokens.issue_agent_token(camera, ttl_ms: opts[:publish_ttl_ms]) do
+      transport = camera.push.transport || "rtmp"
+
       publish_url =
-        PushEndpoint.publish_url(camera.push.stream_name, issued.token, base_url: opts[:base_url])
+        PushEndpoint.publish_url(camera.push.stream_name, issued.token,
+          base_url: opts[:base_url],
+          transport: transport
+        )
 
       {:ok,
        %{
-         "transport" => "rtmp",
+         "transport" => transport,
          "url" => publish_url,
          "token" => issued.token,
          "expiresAt" => issued.expiresAt,

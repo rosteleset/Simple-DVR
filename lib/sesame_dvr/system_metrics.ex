@@ -8,6 +8,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.EdgeAgents
   alias SesameDvr.Ingest.PushSessionRegistry
+  alias SesameDvr.Retention.Scheduler, as: RetentionScheduler
 
   @proc_root "/proc"
   @hardware_cache_key {__MODULE__, :hardware_snapshot}
@@ -90,9 +91,18 @@ defmodule SesameDvr.SystemMetrics do
       network: network_snapshot(),
       disks: disk_snapshot(opts),
       diskFlow: DiskFlowMetrics.counters(),
+      retention: retention_snapshot(),
       edgeAgents: edge_agent_snapshot(),
       archiveOrphans: archive_orphan_snapshot(opts)
     }
+  end
+
+  defp retention_snapshot do
+    RetentionScheduler.metrics()
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
   end
 
   defp edge_agent_snapshot do

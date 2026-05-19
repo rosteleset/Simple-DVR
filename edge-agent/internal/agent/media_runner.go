@@ -12,6 +12,7 @@ const (
 
 type MediaRunRequest struct {
 	Camera      CameraConfig
+	Transport   string
 	PublishURL  string
 	Config      Config
 	UpdateStats func(MediaStats)
@@ -25,10 +26,19 @@ type MediaRunner interface {
 type MediaStats struct {
 	Connected         bool    `json:"connected"`
 	LastProgressAt    string  `json:"lastProgressAt,omitempty"`
+	InputBytes        int64   `json:"inputBytes,omitempty"`
+	InputBitrateKbps  float64 `json:"inputBitrateKbps,omitempty"`
 	OutputBytes       int64   `json:"outputBytes,omitempty"`
 	OutputBitrateKbps float64 `json:"outputBitrateKbps,omitempty"`
 	OutputTimeMs      int64   `json:"outputTimeMs,omitempty"`
+	VideoCodec        string  `json:"videoCodec,omitempty"`
+	AudioCodec        string  `json:"audioCodec,omitempty"`
 	VideoFrames       int64   `json:"videoFrames,omitempty"`
+	PacketsTotal      int64   `json:"packetsTotal,omitempty"`
+	VideoPackets      int64   `json:"videoPackets,omitempty"`
+	AudioPackets      int64   `json:"audioPackets,omitempty"`
+	LastPacketAt      string  `json:"lastPacketAt,omitempty"`
+	LastKeyframeAt    string  `json:"lastKeyframeAt,omitempty"`
 	Speed             float64 `json:"speed,omitempty"`
 	LastMessage       string  `json:"lastMessage,omitempty"`
 	LastError         string  `json:"lastError,omitempty"`

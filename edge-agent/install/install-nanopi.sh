@@ -14,12 +14,16 @@ AGENT_NAME="nanopi-edge-agent"
 LISTEN="0.0.0.0:8080"
 SERVER_URL=""
 MAX_CONCURRENT_MEDIA="2"
+MEDIA_NO_PROGRESS_TIMEOUT_SEC="30"
+FIREWALL_LAN_IFACE=""
 
 usage() {
   cat <<EOF
 Usage: sudo $0 [--binary /path/to/sesame-dvr-edge-agent]
               [--agent-name NAME] [--listen HOST:PORT] [--server-url URL]
               [--max-concurrent-media N]
+              [--media-no-progress-timeout-sec N]
+              [--open-firewall-lan IFACE]
 
 Installs SesameDVR Edge Agent on Debian/Armbian ARM64 systems.
 Bootstrap options are used only when ${CONFIG_PATH} does not exist yet.
@@ -46,6 +50,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --max-concurrent-media)
       MAX_CONCURRENT_MEDIA="${2:-}"
+      shift 2
+      ;;
+    --media-no-progress-timeout-sec)
+      MEDIA_NO_PROGRESS_TIMEOUT_SEC="${2:-}"
+      shift 2
+      ;;
+    --open-firewall-lan)
+      FIREWALL_LAN_IFACE="${2:-}"
       shift 2
       ;;
     -h|--help)
@@ -78,8 +90,41 @@ if [[ ! "${MAX_CONCURRENT_MEDIA}" =~ ^[0-9]+$ ]]; then
   exit 2
 fi
 
+if [[ ! "${MEDIA_NO_PROGRESS_TIMEOUT_SEC}" =~ ^[0-9]+$ ]]; then
+  echo "Invalid --media-no-progress-timeout-sec: ${MEDIA_NO_PROGRESS_TIMEOUT_SEC}" >&2
+  exit 2
+fi
+
 json_escape() {
   printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+listen_port() {
+  local value="${1##*:}"
+  value="${value%]}"
+  if [[ "${value}" =~ ^[0-9]+$ ]]; then
+    printf '%s\n' "${value}"
+    return 0
+  fi
+  return 1
+}
+
+open_firewall_lan() {
+  local iface="$1"
+  local port="$2"
+  if [[ -z "${iface}" ]]; then
+    return 0
+  fi
+  if ! ip link show "${iface}" >/dev/null 2>&1; then
+    echo "Warning: LAN interface not found, firewall rule not added: ${iface}" >&2
+    return 0
+  fi
+  if command -v ufw >/dev/null 2>&1; then
+    ufw allow in on "${iface}" to any port "${port}" proto tcp comment "SesameDVR Edge Agent local UI" || true
+    return 0
+  fi
+  echo "Warning: --open-firewall-lan requested, but ufw is not installed." >&2
+  echo "         Open TCP port ${port} on LAN interface ${iface} manually if needed." >&2
 }
 
 if [[ ! -x "${SOURCE_BINARY}" ]]; then
@@ -114,13 +159,22 @@ if [[ ! -f "${CONFIG_PATH}" ]]; then
   "ffmpegPath": "ffmpeg",
   "snapshotFfmpegPath": "",
   "maxConcurrentMedia": ${MAX_CONCURRENT_MEDIA},
+  "mediaNoProgressTimeoutSec": ${MEDIA_NO_PROGRESS_TIMEOUT_SEC},
   "cameras": []
 }
 JSON
   install -m 0600 -o "${USER_NAME}" -g "${USER_NAME}" "${tmp_config}" "${CONFIG_PATH}"
   rm -f "${tmp_config}"
-elif [[ "${AGENT_NAME}" != "nanopi-edge-agent" || "${LISTEN}" != "0.0.0.0:8080" || -n "${SERVER_URL}" || "${MAX_CONCURRENT_MEDIA}" != "2" ]]; then
+elif [[ "${AGENT_NAME}" != "nanopi-edge-agent" || "${LISTEN}" != "0.0.0.0:8080" || -n "${SERVER_URL}" || "${MAX_CONCURRENT_MEDIA}" != "2" || "${MEDIA_NO_PROGRESS_TIMEOUT_SEC}" != "30" ]]; then
   echo "Config already exists, bootstrap flags were not applied: ${CONFIG_PATH}" >&2
+fi
+
+if [[ -n "${FIREWALL_LAN_IFACE}" ]]; then
+  if port="$(listen_port "${LISTEN}")"; then
+    open_firewall_lan "${FIREWALL_LAN_IFACE}" "${port}"
+  else
+    echo "Warning: could not derive TCP port from --listen ${LISTEN}; firewall rule not added" >&2
+  fi
 fi
 
 systemctl daemon-reload

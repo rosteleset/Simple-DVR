@@ -26,7 +26,8 @@
   SesameDVR через общий push ingest endpoint.
 - Push ingest endpoint должен быть общим для Edge Agent и камер, которые сами
   умеют публиковать поток наружу.
-- Первый push ingest транспорт: `RTMP publish`.
+- Первый push ingest транспорт: `RTMP publish`; добавлен live-вариант
+  `SRT/MPEG-TS` для участка Edge Agent -> SesameDVR.
 - Транскодирование не является задачей MVP. Агент должен по возможности делать
   stream copy/remux и не тратить CPU на decode/encode.
 - ONVIF collectors запускаются на агенте, потому что камеры находятся в его
@@ -56,8 +57,9 @@ SesameDVR Edge Agent
      -> local camera 192.168.1.20
 
 SesameDVR Edge Agent
-  -> RTMP publish
+  -> RTMP publish or SRT/MPEG-TS caller
      -> rtmp://dvr.example.com/push/<streamName>?token=...
+     -> srt://dvr.example.com:<per-stream-port>?mode=caller&...
 
 SesameDVR
   -> archive fMP4 writer
@@ -136,7 +138,7 @@ SesameDVR
   - `lastSeenAt`.
 - [x] Расширить `Config.Camera` для push source:
   - `sourceType: "direct" | "push"`;
-  - `push.transport: "rtmp"`;
+  - `push.transport: "rtmp" | "srt"`;
   - `push.publisherKind: "external" | "agent"`;
   - `push.streamName`;
   - `push.tokenHash` для внешнего publisher-а;
@@ -415,9 +417,9 @@ SesameDVR
   - procd init script;
   - `/usr/bin/sesame-dvr-edge-agent`;
   - `/etc/sesame-dvr-edge-agent/config.json`.
-- [ ] Доработать installer script для NanoPi:
-  - open local HTTP port only on LAN interface if requested;
-  - optional firewall helper;
+- [x] Доработать installer script для NanoPi:
+  - [x] open local HTTP port only on LAN interface if requested;
+  - [x] optional firewall helper;
   - [x] optional config bootstrap from command-line flags.
 - [ ] Поддержать update mechanism:
   - manual install initially;
@@ -489,9 +491,9 @@ SesameDVR
 - [x] Implement MVP RTSP handling through external `ffmpeg` process.
 - [x] Ввести базовый интерфейс `MediaRunner`:
   - единый lifecycle для `start_media` / `stop_media` / `restart_media`;
-- [ ] Доработать единую диагностику `MediaRunner`:
-  - единая диагностика: codec, keyframe, last packet, reconnect reason;
-  - единая redaction policy для RTSP URL и publish token.
+- [x] Доработать единую диагностику `MediaRunner`:
+  - [x] единая диагностика: codec, keyframe, last packet, reconnect reason;
+  - [x] единая redaction policy для RTSP URL и publish token.
 - [x] Добавить базовую диагностику `ffmpeg_process` runner:
   - connected;
   - output bytes;
@@ -523,8 +525,9 @@ SesameDVR
     warnings, packet stalls and non-monotonic timestamps;
   - [x] short production soak on RBT NanoPi agent: `uae-1` H.264 stream1 and
     `h265-1` HEVC publish both write archive through SesameDVR native ingest;
-  - restart/reopen RTSP session on packet-level no-progress or repeated
-    protocol errors, then resume publishing from a fresh timestamp anchor;
+  - [x] restart/reopen RTSP session on packet-level no-progress, then resume
+    publishing from a fresh timestamp anchor;
+  - repeated protocol errors should feed the same restart path;
   - structured libav log callback с привязкой к camera id;
   - fault-injection тесты stop/reconnect/no-progress;
   - отдельный soak-test перед включением по умолчанию.
@@ -554,11 +557,11 @@ SesameDVR
   - output time;
   - video frames;
   - speed.
-- [ ] Collect native/full media metrics:
-  - input bitrate;
-  - packet counters;
-  - last packet time;
-  - last keyframe time;
+- [x] Collect native/full media metrics:
+  - [x] input bitrate;
+  - [x] packet counters;
+  - [x] last packet time;
+  - [x] last keyframe time;
   - [x] reconnect count;
   - [x] current error.
 - [x] Redact credentials in logs.
@@ -577,9 +580,9 @@ SesameDVR
   - device service endpoint;
   - capabilities;
   - media profiles;
-- [ ] ONVIF device management hardening:
-  - event support.
-- [ ] ONVIF events:
+- [x] ONVIF device management hardening:
+  - [x] event support.
+- [x] ONVIF events:
   - [x] базовый PullPoint collector, если камера его поддерживает;
   - [x] polling fallback if needed;
   - [x] reconnect/backoff;
@@ -669,16 +672,23 @@ SesameDVR
 
 ## Compatibility and future transports
 
-- [ ] Future: SRT agent media transport for unstable WAN links:
-  - agent -> SesameDVR media publish over SRT as an alternative to RTMP/FLV;
-  - keep RTSP camera pull local to the agent, so SRT only covers the
+- [x] SRT agent media transport MVP for unstable WAN links:
+  - agent -> SesameDVR media publish over SRT/MPEG-TS as an alternative to
+    RTMP/FLV;
+  - RTSP camera pull remains local to the agent, so SRT only covers the
     NanoPi -> SesameDVR leg;
-  - per-camera transport choice: `rtmp` by default, optional `srt`;
-  - token/session authorization should reuse the existing push ingest registry;
-  - expose transport, reconnects, packet loss and latency in agent/stream
-    diagnostics;
-  - SRT is not expected to fix RTSP camera-side `CSeq`/packet loss problems,
-    but should make the WAN leg more resilient.
+  - per-stream transport choice: `rtmp` by default, optional `srt`;
+  - SesameDVR generates deterministic per-stream SRT listener/caller URLs from
+    `SESAME_DVR_SRT_BASE_PORT`, `SESAME_DVR_SRT_PORT_RANGE`,
+    `SESAME_DVR_SRT_PUBLISH_HOST`, `SESAME_DVR_SRT_BIND_HOST`,
+    `SESAME_DVR_SRT_LATENCY_MS`;
+  - optional `SESAME_DVR_SRT_PASSPHRASE` protects the SRT UDP port with a shared
+    SRT passphrase;
+  - current MVP does not provide per-session token validation inside the SRT
+    handshake; RTMP callback authorization remains token-based, SRT relies on
+    agent control authorization plus optional passphrase;
+  - SRT is not expected to fix RTSP camera-side `CSeq`/packet loss problems and
+    is not a store-and-forward buffer.
 - [ ] Future: WHIP/WebRTC ingest for browser/mobile/app publishers.
 - [ ] Future: agent-to-SesameDVR encrypted media tunnel without RTMP if RTMP
   codec/container limitations become a blocker.
@@ -763,7 +773,7 @@ MVP should be intentionally small:
   - [x] resource metrics/warnings;
   - [ ] hard runtime limits/watchdog actions.
 - [ ] Multi-agent load test.
-- [ ] Documentation for installation and troubleshooting.
+- [x] Documentation for installation and troubleshooting.
 
 ## Acceptance criteria
 

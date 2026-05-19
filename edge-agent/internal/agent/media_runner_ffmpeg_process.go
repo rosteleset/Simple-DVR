@@ -133,10 +133,18 @@ func ffmpegProcessArgs(req MediaRunRequest) []string {
 		"-max_interleave_delta", "0",
 		"-muxdelay", "0",
 		"-muxpreload", "0",
-		"-f", "flv",
+		"-f", publishMuxer(req),
 		req.PublishURL,
 	)
 	return args
+}
+
+func publishMuxer(req MediaRunRequest) string {
+	transport := normalizePublishTransport(req.Transport, req.PublishURL)
+	if transport == "srt" || strings.HasPrefix(strings.ToLower(req.PublishURL), "srt://") {
+		return "mpegts"
+	}
+	return "flv"
 }
 
 func (r *FFmpegProcessRunner) readProgress(cameraID string, scanner *bufio.Scanner, req MediaRunRequest) {
@@ -246,6 +254,8 @@ func classifyFFmpegFailure(err error, stderrText string) string {
 func classifyMediaErrorText(text string) string {
 	normalized := strings.ToLower(text)
 	switch {
+	case strings.Contains(normalized, "no progress"):
+		return "no_progress"
 	case strings.Contains(normalized, "401 unauthorized") ||
 		strings.Contains(normalized, "unauthorized") ||
 		strings.Contains(normalized, "authorization failed") ||

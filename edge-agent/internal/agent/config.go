@@ -27,8 +27,9 @@ type Config struct {
 	MediaRunner        string         `json:"mediaRunner"`
 	FFmpegPath         string         `json:"ffmpegPath"`
 	SnapshotFFmpegPath string         `json:"snapshotFfmpegPath,omitempty"`
-	MaxConcurrentMedia int            `json:"maxConcurrentMedia"`
-	Cameras            []CameraConfig `json:"cameras"`
+	MaxConcurrentMedia          int            `json:"maxConcurrentMedia"`
+	MediaNoProgressTimeoutSec  int            `json:"mediaNoProgressTimeoutSec,omitempty"`
+	Cameras                     []CameraConfig `json:"cameras"`
 }
 
 type CameraConfig struct {
@@ -63,8 +64,9 @@ type PublicConfig struct {
 	MediaRunner        string               `json:"mediaRunner"`
 	FFmpegPath         string               `json:"ffmpegPath"`
 	SnapshotFFmpegPath string               `json:"snapshotFfmpegPath,omitempty"`
-	MaxConcurrentMedia int                  `json:"maxConcurrentMedia"`
-	Cameras            []PublicCameraConfig `json:"cameras"`
+	MaxConcurrentMedia          int                  `json:"maxConcurrentMedia"`
+	MediaNoProgressTimeoutSec  int                  `json:"mediaNoProgressTimeoutSec"`
+	Cameras                     []PublicCameraConfig `json:"cameras"`
 }
 
 type PublicCameraConfig struct {
@@ -99,6 +101,7 @@ func defaultConfig() Config {
 		MediaRunner:        MediaRunnerFFmpegProcess,
 		FFmpegPath:         "ffmpeg",
 		MaxConcurrentMedia: 2,
+		MediaNoProgressTimeoutSec: 30,
 		Cameras:            []CameraConfig{},
 	}
 }
@@ -152,6 +155,11 @@ func normalizeConfig(cfg *Config) {
 	if cfg.MaxConcurrentMedia <= 0 {
 		cfg.MaxConcurrentMedia = 2
 	}
+	if cfg.MediaNoProgressTimeoutSec < 0 {
+		cfg.MediaNoProgressTimeoutSec = 0
+	} else if cfg.MediaNoProgressTimeoutSec > 3600 {
+		cfg.MediaNoProgressTimeoutSec = 3600
+	}
 	for i := range cfg.Cameras {
 		if cfg.Cameras[i].ID == "" {
 			cfg.Cameras[i].ID = stableCameraID(cfg.Cameras[i].Name, cfg.Cameras[i].RTSPURL)
@@ -191,8 +199,9 @@ func (cfg Config) Public() PublicConfig {
 		MediaRunner:        cfg.MediaRunner,
 		FFmpegPath:         cfg.FFmpegPath,
 		SnapshotFFmpegPath: cfg.SnapshotFFmpegPath,
-		MaxConcurrentMedia: cfg.MaxConcurrentMedia,
-		Cameras:            cameras,
+		MaxConcurrentMedia:         cfg.MaxConcurrentMedia,
+		MediaNoProgressTimeoutSec: cfg.MediaNoProgressTimeoutSec,
+		Cameras:                   cameras,
 	}
 }
 
@@ -255,6 +264,13 @@ func redactURL(raw string) string {
 			parsed.User = url.UserPassword(username, "redacted")
 		}
 	}
+	query := parsed.Query()
+	for _, key := range []string{"token", "publishToken", "publish_token", "passphrase", "password", "secret"} {
+		if query.Has(key) {
+			query.Set(key, "<redacted>")
+		}
+	}
+	parsed.RawQuery = query.Encode()
 	return parsed.String()
 }
 

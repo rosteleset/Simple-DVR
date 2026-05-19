@@ -21,6 +21,7 @@ type MediaSession struct {
 	CameraID   string     `json:"cameraId"`
 	CameraName string     `json:"cameraName"`
 	Backend    string     `json:"backend"`
+	Transport  string     `json:"transport"`
 	PublishURL string     `json:"publishUrl,omitempty"`
 	Running    bool       `json:"running"`
 	StartedAt  string     `json:"startedAt,omitempty"`
@@ -37,7 +38,7 @@ func NewMediaManager(agent *Agent) *MediaManager {
 	return &MediaManager{agent: agent, items: make(map[string]*MediaSession)}
 }
 
-func (m *MediaManager) Start(camera CameraConfig, publishURL string) error {
+func (m *MediaManager) Start(camera CameraConfig, transport string, publishURL string) error {
 	if !camera.Enabled {
 		return fmt.Errorf("camera is disabled")
 	}
@@ -52,6 +53,7 @@ func (m *MediaManager) Start(camera CameraConfig, publishURL string) error {
 	}
 
 	redactedPublishURL := redactURL(publishURL)
+	transport = normalizePublishTransport(transport, publishURL)
 	sessionID := mediaSessionID()
 	var replaceCancel context.CancelFunc
 
@@ -78,6 +80,7 @@ func (m *MediaManager) Start(camera CameraConfig, publishURL string) error {
 		CameraID:   camera.ID,
 		CameraName: camera.Name,
 		Backend:    runner.Name(),
+		Transport:  transport,
 		PublishURL: redactedPublishURL,
 		Running:    true,
 		StartedAt:  nowUTC(),
@@ -91,7 +94,7 @@ func (m *MediaManager) Start(camera CameraConfig, publishURL string) error {
 		replaceCancel()
 	}
 
-	go m.run(ctx, sessionID, runner, camera, publishURL)
+	go m.run(ctx, sessionID, runner, camera, transport, publishURL)
 	return nil
 }
 
@@ -127,18 +130,36 @@ func (m *MediaManager) Status() []MediaSession {
 	return out
 }
 
-func (m *MediaManager) run(ctx context.Context, sessionID string, runner MediaRunner, camera CameraConfig, publishURL string) {
+func (m *MediaManager) run(ctx context.Context, sessionID string, runner MediaRunner, camera CameraConfig, transport string, publishURL string) {
 	backoff := 1 * time.Second
 	for {
 		m.setRetry(camera.ID, sessionID, "")
-		err := runner.Run(ctx, MediaRunRequest{
+		cfg := m.agent.Config()
+		attemptCtx, attemptCancel := context.WithCancel(ctx)
+		progressCh := make(chan MediaStats, 1)
+		watchdogResult := m.watchMediaProgress(
+			attemptCtx,
+			attemptCancel,
+			camera.ID,
+			sessionID,
+			runner.Name(),
+			time.Duration(cfg.MediaNoProgressTimeoutSec)*time.Second,
+			progressCh,
+		)
+		err := runner.Run(attemptCtx, MediaRunRequest{
 			Camera:     camera,
+			Transport:  transport,
 			PublishURL: publishURL,
-			Config:     m.agent.Config(),
+			Config:     cfg,
 			UpdateStats: func(stats MediaStats) {
 				m.updateStats(camera.ID, sessionID, stats)
+				signalMediaProgress(progressCh, stats)
 			},
 		})
+		attemptCancel()
+		if watchdogErr := <-watchdogResult; watchdogErr != nil && ctx.Err() == nil {
+			err = watchdogErr
+		}
 		if ctx.Err() != nil {
 			m.finish(camera.ID, sessionID, nil)
 			return
@@ -163,6 +184,113 @@ func (m *MediaManager) run(ctx context.Context, sessionID string, runner MediaRu
 			backoff *= 2
 		}
 	}
+}
+
+func normalizePublishTransport(transport string, publishURL string) string {
+	transport = strings.ToLower(strings.TrimSpace(transport))
+	scheme := ""
+	if parsed, err := url.Parse(publishURL); err == nil {
+		scheme = strings.ToLower(parsed.Scheme)
+	}
+	if transport == "srt" || scheme == "srt" {
+		return "srt"
+	}
+	return "rtmp"
+}
+
+func (m *MediaManager) watchMediaProgress(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	cameraID string,
+	sessionID string,
+	runnerName string,
+	timeout time.Duration,
+	progress <-chan MediaStats,
+) <-chan error {
+	done := make(chan error, 1)
+	if timeout <= 0 {
+		done <- nil
+		close(done)
+		return done
+	}
+	go func() {
+		defer close(done)
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		lastMarker := int64(0)
+		for {
+			select {
+			case <-ctx.Done():
+				done <- nil
+				return
+			case stats := <-progress:
+				if marker := mediaStatsProgressMarker(stats); marker > 0 && marker != lastMarker {
+					lastMarker = marker
+					resetTimer(timer, timeout)
+				}
+			case <-timer.C:
+				errText := fmt.Sprintf("media no progress for %s", timeout)
+				err := fmt.Errorf("%s", errText)
+				m.agent.logs.Printf("media no-progress watchdog camera=%s runner=%s timeout=%s", cameraID, runnerName, timeout)
+				m.updateStats(cameraID, sessionID, MediaStats{
+					Connected:       false,
+					LastProgressAt:  nowUTC(),
+					LastMessage:     "no_progress_watchdog",
+					LastError:       errText,
+					LastErrorClass:  "no_progress",
+					ReconnectReason: "no_progress",
+				})
+				cancel()
+				done <- err
+				return
+			}
+		}
+	}()
+	return done
+}
+
+func signalMediaProgress(ch chan MediaStats, stats MediaStats) {
+	select {
+	case ch <- stats:
+	default:
+		select {
+		case <-ch:
+		default:
+		}
+		select {
+		case ch <- stats:
+		default:
+		}
+	}
+}
+
+func mediaStatsProgressMarker(stats MediaStats) int64 {
+	switch {
+	case stats.PacketsTotal > 0:
+		return stats.PacketsTotal
+	case stats.VideoPackets+stats.AudioPackets > 0:
+		return stats.VideoPackets + stats.AudioPackets
+	case stats.InputBytes > 0:
+		return stats.InputBytes
+	case stats.OutputBytes > 0:
+		return stats.OutputBytes
+	case stats.OutputTimeMs > 0:
+		return stats.OutputTimeMs
+	case stats.VideoFrames > 0:
+		return stats.VideoFrames
+	default:
+		return 0
+	}
+}
+
+func resetTimer(timer *time.Timer, duration time.Duration) {
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	timer.Reset(duration)
 }
 
 func (m *MediaManager) finish(cameraID string, sessionID string, err error) {

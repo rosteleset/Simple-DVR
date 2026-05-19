@@ -98,6 +98,9 @@ func TestMediaCommandPayloadAcceptsNestedPublish(t *testing.T) {
 	if payload.publishURL() != "rtmp://dvr.example.com/push/gate?token=secret" {
 		t.Fatalf("publishURL = %q", payload.publishURL())
 	}
+	if payload.transport() != "rtmp" {
+		t.Fatalf("transport = %q", payload.transport())
+	}
 	if payload.publishToken() != "secret" {
 		t.Fatalf("publishToken = %q", payload.publishToken())
 	}
@@ -121,8 +124,10 @@ func TestMediaCommandPayloadBuildsURLFromTopLevelFields(t *testing.T) {
 
 	publishURL, err := buildPublishURL(
 		Config{},
+		payload.transport(),
 		payload.publishURL(),
 		payload.rtmpBaseURL(),
+		payload.srtBaseURL(),
 		payload.streamName(),
 		payload.publishToken(),
 	)
@@ -130,6 +135,37 @@ func TestMediaCommandPayloadBuildsURLFromTopLevelFields(t *testing.T) {
 		t.Fatalf("buildPublishURL() error = %v", err)
 	}
 	if publishURL != "rtmp://dvr.example.com/push/gate?token=secret" {
+		t.Fatalf("publishURL = %q", publishURL)
+	}
+}
+
+func TestMediaCommandPayloadBuildsSRTURLFromTopLevelFields(t *testing.T) {
+	raw := json.RawMessage(`{
+		"cameraId": "cam1",
+		"transport": "srt",
+		"streamName": "gate",
+		"publishToken": "secret",
+		"srtBaseUrl": "srt://dvr.example.com:10080"
+	}`)
+
+	payload, err := mediaCommandPayloadFromJSON(raw)
+	if err != nil {
+		t.Fatalf("mediaCommandPayloadFromJSON() error = %v", err)
+	}
+
+	publishURL, err := buildPublishURL(
+		Config{},
+		payload.transport(),
+		payload.publishURL(),
+		payload.rtmpBaseURL(),
+		payload.srtBaseURL(),
+		payload.streamName(),
+		payload.publishToken(),
+	)
+	if err != nil {
+		t.Fatalf("buildPublishURL() error = %v", err)
+	}
+	if publishURL != "srt://dvr.example.com:10080?mode=caller&transtype=live&pkt_size=1316&streamid=sesame%3Astream%3Dgate" {
 		t.Fatalf("publishURL = %q", publishURL)
 	}
 }

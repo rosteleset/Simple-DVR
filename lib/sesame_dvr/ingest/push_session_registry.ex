@@ -197,7 +197,7 @@ defmodule SesameDvr.Ingest.PushSessionRegistry do
     %{
       sessionId: session_id,
       status: "active",
-      transport: "rtmp",
+      transport: normalize_transport(attrs[:transport]),
       cameraName: publish.cameraName,
       streamName: publish.streamName,
       publisherKind: publish.publisherKind,
@@ -214,6 +214,18 @@ defmodule SesameDvr.Ingest.PushSessionRegistry do
     |> maybe_put(:remoteAddress, normalize_string(attrs[:remote_addr]))
     |> maybe_put(:userAgent, normalize_string(attrs[:user_agent]))
   end
+
+  defp normalize_transport(value) when is_binary(value) do
+    value
+    |> String.trim()
+    |> String.downcase()
+    |> case do
+      "srt" -> "srt"
+      _other -> "rtmp"
+    end
+  end
+
+  defp normalize_transport(_value), do: "rtmp"
 
   defp ensure_no_active_publisher(state, stream_name) do
     case active_session_for_stream(state, stream_name) do

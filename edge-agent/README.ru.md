@@ -7,7 +7,8 @@
 
 - локальный web UI: `http://<nanopi-lan-ip>:8080`;
 - control plane: WebSocket over HTTPS к SesameDVR;
-- media plane: локальный RTSP camera pull и RTMP publish в SesameDVR;
+- media plane: локальный RTSP camera pull и push publish в SesameDVR через
+  RTMP/FLV или SRT/MPEG-TS;
 - ONVIF config хранится локально на агенте, события собираются агентом через
   PullPoint, если камера его поддерживает.
 
@@ -65,16 +66,20 @@
 - RTSP -> RTMP forwarding через backend `ffmpeg_process`
   (`ffmpeg -c copy -f flv`).
 - Reconnect loop с exponential backoff для активных media sessions.
+- No-progress watchdog для media sessions: если packet/output counters не
+  обновляются дольше `mediaNoProgressTimeoutSec`, активный runner
+  прерывается и запускается заново через обычный reconnect loop.
 - Базовая диагностика `ffmpeg_process`: output bitrate, bytes, output time,
   frames, speed, restarts, next retry, classified reconnect reason.
-- Заготовка под backend `native_ffmpeg` через build tag `ffmpeg_native`.
+- Опциональный backend `native_ffmpeg` через build tag `ffmpeg_native` с
+  codec metadata, input bitrate, packet counters, last packet/keyframe time и
+  classified reconnect reason.
 - Ring log с redaction токенов/паролей.
 - systemd unit и install script для NanoPi.
 - OpenWrt/FriendlyWrt install script для NanoPi с `apk`/`procd`.
 
 ## Что ещё не реализовано
 
-- Реализация `native_ffmpeg` backend без внешнего процесса `ffmpeg`.
 - Расширенная нормализация ONVIF events.
 - Managed update агента с SesameDVR.
 
@@ -110,6 +115,15 @@ sudo install/install-nanopi.sh \
   --server-url https://dvr.example.com
 ```
 
+Опционально installer может добавить правило `ufw`, открывающее локальный UI
+только на LAN-интерфейсе:
+
+```bash
+sudo install/install-nanopi.sh \
+  --binary ./bin/sesame-dvr-edge-agent \
+  --open-firewall-lan eth0
+```
+
 Сервис:
 
 ```bash
@@ -142,6 +156,15 @@ sudo install/install-openwrt.sh \
 sudo install/install-openwrt.sh --binary ./bin/sesame-dvr-edge-agent --skip-ffmpeg
 ```
 
+Опционально installer может добавить firewall rule в OpenWrt `lan` zone для
+порта локального UI:
+
+```bash
+sudo install/install-openwrt.sh \
+  --binary ./bin/sesame-dvr-edge-agent \
+  --open-firewall-lan
+```
+
 На OpenWrt пакетный `ffmpeg` может быть собран без H.264/H.265 parsers и
 decoder-ов. В таком виде он не подходит даже для RTSP -> RTMP forwarding через
 `-c copy`: FFmpeg не может получить параметры потока и записать FLV/RTMP
@@ -161,13 +184,14 @@ sudo install/build-ffmpeg-edge-openwrt.sh
 }
 ```
 
-`build-ffmpeg-edge-openwrt.sh` включает RTSP/RTMP, FLV muxer, H.264/H.265
-parsers и минимальный decode path для JPEG snapshot fallback. Старый
+`build-ffmpeg-edge-openwrt.sh` включает RTSP/RTMP/SRT, FLV/MPEG-TS muxers,
+H.264/H.265 parsers и минимальный decode path для JPEG snapshot fallback. Старый
 `build-ffmpeg-snapshot-openwrt.sh` оставлен только для случаев, когда системный
 `ffmpegPath` уже умеет RTSP -> RTMP forwarding, но не умеет делать снимки.
 
 Bootstrap-флаги `--agent-name`, `--listen`, `--server-url`,
-`--max-concurrent-media` применяются только при первом создании
+`--max-concurrent-media`, `--media-no-progress-timeout-sec` применяются только
+при первом создании
 `/etc/sesame-dvr-edge-agent/config.json`. Если config уже существует, installer
 его не перезаписывает.
 
@@ -177,6 +201,42 @@ Bootstrap-флаги `--agent-name`, `--listen`, `--server-url`,
 /etc/init.d/sesame-dvr-edge-agent status
 logread -f | grep sesame-dvr-edge-agent
 ```
+
+## Troubleshooting
+
+Проверить, что агент запущен:
+
+```bash
+sudo systemctl status sesame-dvr-edge-agent
+sudo journalctl -u sesame-dvr-edge-agent -n 100 --no-pager
+```
+
+На OpenWrt/FriendlyWrt:
+
+```bash
+/etc/init.d/sesame-dvr-edge-agent status
+logread | grep sesame-dvr-edge-agent | tail -100
+```
+
+Если локальный UI не открывается, проверьте `listen` в
+`/etc/sesame-dvr-edge-agent/config.json`, firewall и LAN-интерфейс. Installer
+не меняет firewall без явного флага `--open-firewall-lan`.
+
+Если media session постоянно перезапускается с `no_progress`, агент не видит
+рост packet/output counters дольше `mediaNoProgressTimeoutSec`. Проверьте RTSP
+URL, `rtspTransport`, доступность камеры из LAN NanoPi и логи runner-а.
+
+Если `ffmpeg_process` падает с `Could not find codec parameters` или ошибками
+FLV/RTMP header, системный `ffmpeg` может быть собран без нужных parsers. Для
+OpenWrt/FriendlyWrt используйте `install/build-ffmpeg-edge-openwrt.sh` и
+укажите `/usr/bin/ffmpeg-edge` в `ffmpegPath`.
+
+Если включён `native_ffmpeg`, убедитесь, что бинарник собран с build tag
+`ffmpeg_native`, а на устройстве доступны совместимые `libavformat`,
+`libavcodec` и `libavutil`.
+
+Если ONVIF events не приходят, проверьте ONVIF endpoint камеры, credentials,
+наличие PullPoint support и статус `ONVIF events` в локальном UI агента.
 
 ## Локальный UI/API
 
@@ -202,6 +262,7 @@ http://<nanopi-lan-ip>:8080
 ```json
 {
   "cameraId": "garage",
+  "transport": "rtmp",
   "streamName": "agent-garage",
   "publishToken": "short-lived-token",
   "rtmpBaseUrl": "rtmp://dvr.example.com"
@@ -215,6 +276,18 @@ rtmp://dvr.example.com/push/agent-garage?token=<publishToken>
 ```
 
 Если сервер уже передал полный `publishUrl`, агент использует его как есть.
+Для `transport=srt` сервер обычно передаёт полный URL вида:
+
+```text
+srt://dvr.example.com:10080?mode=caller&transtype=live&pkt_size=1316&streamid=sesame%3Astream%3Dagent-garage
+```
+
+На стороне SesameDVR соответствующий push stream открывается как SRT listener
+на том же per-stream UDP port и принимает MPEG-TS. SRT защищает только участок
+NanoPi -> SesameDVR и не является механизмом локального store-and-forward
+буфера. Для закрытия SRT port общим секретом можно задать на SesameDVR
+`SESAME_DVR_SRT_PASSPHRASE`; тогда passphrase будет добавлена и в listener, и в
+caller URL.
 
 По умолчанию используется media backend `ffmpeg_process`. Он запускает `ffmpeg`
 в режиме stream copy:
@@ -225,14 +298,14 @@ ffmpeg -rtsp_transport <rtspTransport> -timeout 5000000 \
   -analyzeduration 5000000 -probesize 5000000 \
   -i <rtspUrl> -map 0:v:0? -map 0:a:0? -c copy \
   -avoid_negative_ts make_zero -max_interleave_delta 0 \
-  -muxdelay 0 -muxpreload 0 -f flv <publishUrl>
+  -muxdelay 0 -muxpreload 0 -f <flv|mpegts> <publishUrl>
 ```
 
 Это MVP-режим. Он не декодирует видео и не должен создавать большую CPU-нагрузку,
 но требует установленный `ffmpeg` на NanoPi. Для камер, которые отдают RTSP с
 немонотонными DTS, можно включить `rtmpTimestampRewriteFps` в camera config.
 Тогда агент добавит `-bsf:v setts=...`, перепишет video PTS/DTS без
-перекодирования и отключит audio в RTMP publish, чтобы не публиковать второй
+перекодирования и отключит audio в push publish, чтобы не публиковать второй
 битый таймлайн. По умолчанию `rtspTransport=tcp`; для камер, которые ломают
 RTSP-over-TCP interleaved поток (`CSeq ... expected, ... received`), можно
 поставить `rtspTransport=udp` в настройках конкретной камеры.
@@ -243,7 +316,7 @@ RTSP-over-TCP interleaved поток (`CSeq ... expected, ... received`), мож
 локальном `/api/status` и local UI.
 
 Опциональный backend `native_ffmpeg` использует libavformat/libavcodec/libavutil
-для RTSP demux и RTMP/FLV mux без decode/encode. Он собирается только с build
+для RTSP demux и RTMP/FLV или SRT/MPEG-TS mux без decode/encode. Он собирается только с build
 tag `ffmpeg_native`; обычная сборка по умолчанию продолжает использовать
 `ffmpeg_process`.
 

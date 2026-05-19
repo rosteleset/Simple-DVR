@@ -75,7 +75,7 @@ const (
 	maxCommandHistory = 100
 )
 
-var agentCapabilities = []string{"rtmp_push", "onvif_events", "diagnostics", "camera_config"}
+var agentCapabilities = []string{"rtmp_push", "srt_push", "onvif_events", "diagnostics", "camera_config"}
 
 func NewControlClient(agent *Agent) *ControlClient {
 	return &ControlClient{
@@ -845,15 +845,17 @@ func (c *ControlClient) runCommand(ctx context.Context, msg ControlMessage) (any
 		}
 		publishURL, err := buildPublishURL(
 			c.agent.Config(),
+			payload.transport(),
 			payload.publishURL(),
 			payload.rtmpBaseURL(),
+			payload.srtBaseURL(),
 			payload.streamName(),
 			payload.publishToken(),
 		)
 		if err != nil {
 			return nil, err
 		}
-		if err := c.agent.media.Start(camera, publishURL); err != nil {
+		if err := c.agent.media.Start(camera, payload.transport(), publishURL); err != nil {
 			return nil, err
 		}
 		return map[string]any{"cameraId": camera.ID, "publishUrl": redactURL(publishURL)}, nil
@@ -889,15 +891,17 @@ func (c *ControlClient) runCommand(ctx context.Context, msg ControlMessage) (any
 		}
 		publishURL, err := buildPublishURL(
 			c.agent.Config(),
+			payload.transport(),
 			payload.publishURL(),
 			payload.rtmpBaseURL(),
+			payload.srtBaseURL(),
 			payload.streamName(),
 			payload.publishToken(),
 		)
 		if err != nil {
 			return nil, err
 		}
-		if err := c.agent.media.Start(camera, publishURL); err != nil {
+		if err := c.agent.media.Start(camera, payload.transport(), publishURL); err != nil {
 			return nil, err
 		}
 		return map[string]any{"cameraId": camera.ID, "publishUrl": redactURL(publishURL)}, nil
@@ -911,14 +915,18 @@ type mediaCommandPayload struct {
 	AgentCameraID string `json:"agentCameraId"`
 	ID            string `json:"id"`
 	PublishURL    string `json:"publishUrl"`
+	Transport     string `json:"transport"`
 	StreamName    string `json:"streamName"`
 	PublishToken  string `json:"publishToken"`
 	RTMPBaseURL   string `json:"rtmpBaseUrl"`
+	SRTBaseURL    string `json:"srtBaseUrl"`
 	Publish       struct {
 		URL         string `json:"url"`
+		Transport   string `json:"transport"`
 		StreamName  string `json:"streamName"`
 		Token       string `json:"token"`
 		RTMPBaseURL string `json:"rtmpBaseUrl"`
+		SRTBaseURL  string `json:"srtBaseUrl"`
 	} `json:"publish"`
 }
 
@@ -938,6 +946,16 @@ func (p mediaCommandPayload) publishURL() string {
 	return firstNonEmpty(p.PublishURL, p.Publish.URL)
 }
 
+func (p mediaCommandPayload) transport() string {
+	transport := strings.ToLower(strings.TrimSpace(firstNonEmpty(p.Transport, p.Publish.Transport)))
+	switch transport {
+	case "srt":
+		return "srt"
+	default:
+		return "rtmp"
+	}
+}
+
 func (p mediaCommandPayload) streamName() string {
 	return firstNonEmpty(p.StreamName, p.Publish.StreamName)
 }
@@ -948,6 +966,10 @@ func (p mediaCommandPayload) publishToken() string {
 
 func (p mediaCommandPayload) rtmpBaseURL() string {
 	return firstNonEmpty(p.RTMPBaseURL, p.Publish.RTMPBaseURL)
+}
+
+func (p mediaCommandPayload) srtBaseURL() string {
+	return firstNonEmpty(p.SRTBaseURL, p.Publish.SRTBaseURL)
 }
 
 func decodeCommandPayload(payload json.RawMessage, out any) error {
@@ -1068,12 +1090,27 @@ func controlURL(cfg Config) (string, error) {
 	return parsed.String(), nil
 }
 
-func buildPublishURL(cfg Config, explicitURL string, rtmpBaseURL string, streamName string, token string) (string, error) {
+func buildPublishURL(cfg Config, transport string, explicitURL string, rtmpBaseURL string, srtBaseURL string, streamName string, token string) (string, error) {
 	if explicitURL != "" {
 		return explicitURL, nil
 	}
 	if streamName == "" || token == "" {
 		return "", fmt.Errorf("streamName and publishToken are required")
+	}
+	if transport == "srt" {
+		base := strings.TrimRight(srtBaseURL, "/")
+		if base == "" {
+			parsed, err := url.Parse(cfg.ServerURL)
+			if err != nil {
+				return "", err
+			}
+			base = "srt://" + parsed.Host
+		}
+		separator := "?"
+		if strings.Contains(base, "?") {
+			separator = "&"
+		}
+		return fmt.Sprintf("%s%smode=caller&transtype=live&pkt_size=1316&streamid=%s", base, separator, url.QueryEscape("sesame:stream="+streamName)), nil
 	}
 	base := strings.TrimRight(rtmpBaseURL, "/")
 	if base == "" {

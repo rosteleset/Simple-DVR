@@ -224,11 +224,17 @@ native preview/export helpers из `ffmpeg_nif`; CLI `ffmpeg` fallback удал�
 `Retention.Cleaner` удаляет expired archive hour directories и preview files в
 пределах per-camera budgets, прекращает сканирование текущего hour, когда
 filename показывает non-expired content, и отправляет
-`SegmentIndex.archive_changed/2` только если archive data реально удалялась.
-`Retention.Scheduler` работает по `cleanupIntervalMinutes`; если pass удалил
-большой backlog архива или упёрся в cleanup budget, он планирует ограниченную
-серию коротких catch-up проходов, чтобы почти заполненный диск не ждал полный
-интервал после каждой долгой очистки.
+`SegmentIndex.archive_changed/2` только если archive data реально удалялась. Для
+удаления целого archive hour cleaner берёт размер из `HourIndex`, не обходя
+директорию рекурсивно перед `rm_rf`.
+`Retention.Scheduler` планирует cleanup по start-to-start интервалу
+`cleanupIntervalMinutes`, обрабатывает камеры cursor-срезами
+(`:retention_max_cameras_per_tick`, по умолчанию 200) и сразу продолжает проход,
+если срез не завершил полный список. Короткие catch-up проходы также
+включаются по cleanup budget, удалённому backlog, превышению интервала,
+`:edquot`/ошибкам записи индексов и каталогов, а также высокой заполненности
+volume. В retention log пишутся duration, фактический gap между стартами,
+deleted bytes/files/dirs, cursor и catch-up reason.
 
 ## Диагностика и Dashboard
 

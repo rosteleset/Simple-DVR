@@ -35,7 +35,7 @@ cleanup() {
 trap cleanup EXIT
 
 if command -v apk >/dev/null 2>&1; then
-	apk add --virtual "${BUILD_DEPS}" gcc make binutils perl curl xz tar gzip coreutils-install
+	apk add --virtual "${BUILD_DEPS}" gcc make binutils perl curl xz tar gzip coreutils-install srt-dev
 else
 	echo "apk is required on OpenWrt/FriendlyWrt target" >&2
 	exit 1
@@ -69,11 +69,14 @@ cd "${SOURCE_DIR}"
 	--enable-protocol=udp \
 	--enable-protocol=rtp \
 	--enable-protocol=rtmp \
+	--enable-libsrt \
+	--enable-protocol=srt \
 	--enable-demuxer=rtsp \
 	--enable-demuxer=rtp \
 	--enable-demuxer=sdp \
 	--enable-demuxer=flv \
 	--enable-muxer=flv \
+	--enable-muxer=mpegts \
 	--enable-parser=h264 \
 	--enable-parser=hevc \
 	--enable-parser=aac \

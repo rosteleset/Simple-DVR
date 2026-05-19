@@ -179,6 +179,7 @@ defmodule SesameDvr.Web.PushIngestController do
 
   defp callback_attrs(conn, params) do
     []
+    |> maybe_put(:transport, "rtmp")
     |> maybe_put(:publisher_kind, first_param(params, ["publisherKind", "publisher_kind"]))
     |> maybe_put(:agent_id, first_param(params, ["agentId", "agent_id"]))
     |> maybe_put(:agent_camera_id, first_param(params, ["agentCameraId", "agent_camera_id"]))

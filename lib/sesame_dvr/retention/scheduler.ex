@@ -14,48 +14,94 @@ defmodule SesameDvr.Retention.Scheduler do
   @catchup_delay_ms 1_000
   @max_consecutive_catchups 3
   @catchup_deleted_bytes_threshold 10 * 1024 * 1024 * 1024
+  @default_max_cameras_per_tick 200
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
+  end
+
+  def metrics(timeout \\ 50) do
+    GenServer.call(__MODULE__, :metrics, timeout)
+  catch
+    :exit, _reason -> %{status: "unavailable"}
   end
 
   @impl true
   def init(_state) do
     config = Store.get()
     schedule_tick(config.cleanup_interval_minutes, 0)
-    {:ok, %{catchup_count: 0}}
+
+    {:ok,
+     %{
+       catchup_count: 0,
+       retention_cursor: 0,
+       last_started_mono: nil,
+       last_finished_mono: nil,
+       last_metrics: %{status: "pending"}
+     }}
+  end
+
+  @impl true
+  def handle_call(:metrics, _from, state) do
+    {:reply, Map.get(state, :last_metrics, %{status: "pending"}), state}
   end
 
   @impl true
   def handle_info(:tick, state) do
     started_at = System.monotonic_time()
+    start_gap_ms = monotonic_gap_ms(Map.get(state, :last_started_mono), started_at)
+    finish_gap_ms = monotonic_gap_ms(Map.get(state, :last_finished_mono), started_at)
     {latest_config, config_ms} = timed(&load_latest_config/0)
     now_ms = System.system_time(:millisecond)
+    cleanup_opts = cleanup_opts(state)
 
     {archive_report, archive_ms} =
-      timed(fn -> Cleaner.cleanup_with_report(latest_config, now_ms) end)
+      timed(fn -> Cleaner.cleanup_with_report(latest_config, now_ms, cleanup_opts) end)
 
     {preview_report, previews_ms} =
       timed(fn ->
         Cleaner.cleanup_previews_with_report(
           Config.previews_root(latest_config),
           latest_config.cameras,
-          now_ms
+          now_ms,
+          cleanup_opts
         )
       end)
 
-    {next_delay_ms, next_state} = next_schedule(latest_config, archive_report, state)
+    finished_at = System.monotonic_time()
+    total_ms = elapsed_ms(started_at, finished_at)
 
-    log_retention_tick(latest_config, archive_report, preview_report, %{
-      total_ms: elapsed_ms(started_at),
+    {next_delay_ms, next_state, catchup_reason} =
+      next_schedule(latest_config, archive_report, state, total_ms)
+
+    next_state =
+      next_state
+      |> Map.put(:last_started_mono, started_at)
+      |> Map.put(:last_finished_mono, finished_at)
+
+    timings = %{
+      total_ms: total_ms,
       config_ms: config_ms,
       archive_ms: archive_ms,
       previews_ms: previews_ms,
+      start_gap_ms: start_gap_ms,
+      finish_gap_ms: finish_gap_ms,
+      max_cameras_per_tick: Keyword.get(cleanup_opts, :max_cameras),
       next_delay_ms: next_delay_ms,
-      catchup_count: next_state.catchup_count
-    })
+      catchup_count: next_state.catchup_count,
+      catchup_reason: catchup_reason
+    }
 
-    schedule_tick_ms(next_delay_ms)
+    log_retention_tick(latest_config, archive_report, preview_report, timings)
+
+    next_state =
+      Map.put(
+        next_state,
+        :last_metrics,
+        retention_metrics(latest_config, archive_report, preview_report, timings)
+      )
+
+    schedule_tick_ms(timings.next_delay_ms)
     {:noreply, next_state}
   end
 
@@ -86,8 +132,20 @@ defmodule SesameDvr.Retention.Scheduler do
   end
 
   defp elapsed_ms(started_at) do
-    System.monotonic_time()
+    elapsed_ms(started_at, System.monotonic_time())
+  end
+
+  defp elapsed_ms(started_at, finished_at) do
+    finished_at
     |> Kernel.-(started_at)
+    |> System.convert_time_unit(:native, :millisecond)
+  end
+
+  defp monotonic_gap_ms(nil, _now), do: nil
+
+  defp monotonic_gap_ms(previous, now) do
+    now
+    |> Kernel.-(previous)
     |> System.convert_time_unit(:native, :millisecond)
   end
 
@@ -99,14 +157,69 @@ defmodule SesameDvr.Retention.Scheduler do
         field(:config_ms, timings.config_ms),
         field(:archive_ms, timings.archive_ms),
         field(:previews_ms, timings.previews_ms),
+        field(:start_gap_ms, timings.start_gap_ms),
+        field(:finish_gap_ms, timings.finish_gap_ms),
         field(:cleanup_interval_minutes, config.cleanup_interval_minutes),
+        field(:max_cameras_per_tick, timings.max_cameras_per_tick),
         field(:next_cleanup_delay_ms, timings.next_delay_ms),
         field(:catchup_count, timings.catchup_count),
+        field(:catchup_reason, timings.catchup_reason),
         report_fields(:archive, archive_report),
         report_fields(:previews, preview_report)
       ]
     end)
   end
+
+  defp retention_metrics(config, archive_report, preview_report, timings) do
+    %{
+      status: "ok",
+      cleanupIntervalMinutes: config.cleanup_interval_minutes,
+      totalMs: timings.total_ms,
+      configMs: timings.config_ms,
+      archiveMs: timings.archive_ms,
+      previewsMs: timings.previews_ms,
+      startGapMs: timings.start_gap_ms,
+      finishGapMs: timings.finish_gap_ms,
+      maxCamerasPerTick: timings.max_cameras_per_tick,
+      nextCleanupDelayMs: timings.next_delay_ms,
+      catchupCount: timings.catchup_count,
+      catchupReason: timings.catchup_reason,
+      archive: report_metrics(archive_report),
+      previews: report_metrics(preview_report)
+    }
+  end
+
+  defp report_metrics(report) when is_map(report) do
+    %{
+      mode: Map.get(report, :mode),
+      cameras: Map.get(report, :cameras),
+      skippedCameras: Map.get(report, :retention_skipped_cameras),
+      volumePlacements: Map.get(report, :volume_placements),
+      onlinePlacements: Map.get(report, :online_placements),
+      pendingPlacements: Map.get(report, :pending_placements),
+      deletedDirs: Map.get(report, :deleted_dirs),
+      deletedFiles: Map.get(report, :deleted_files),
+      deletedBytes: Map.get(report, :deleted_bytes),
+      deletedHours: Map.get(report, :deleted_hours),
+      deletedSegments: Map.get(report, :deleted_segments),
+      changedHours: Map.get(report, :changed_hours),
+      budgetExhausted: Map.get(report, :budget_exhausted),
+      deletedBytesUnknownDirs: Map.get(report, :deleted_bytes_unknown_dirs),
+      indexWriteErrors: Map.get(report, :index_write_errors),
+      catalogWriteErrors: Map.get(report, :catalog_write_errors),
+      edquotErrors: Map.get(report, :edquot_errors),
+      volumeHighUsage: Map.get(report, :volume_high_usage),
+      volumeFull: Map.get(report, :volume_full),
+      volumeMaxUsedPercent: Map.get(report, :volume_max_used_percent),
+      totalCameras: Map.get(report, :total_cameras),
+      cameraCursor: Map.get(report, :camera_cursor),
+      processedCameras: Map.get(report, :processed_cameras),
+      nextCameraCursor: Map.get(report, :next_camera_cursor),
+      cursorComplete: Map.get(report, :cursor_complete)
+    }
+  end
+
+  defp report_metrics(_report), do: %{}
 
   defp report_fields(prefix, report) when is_map(report) do
     [
@@ -122,7 +235,22 @@ defmodule SesameDvr.Retention.Scheduler do
       field(:"#{prefix}_deleted_hours", Map.get(report, :deleted_hours)),
       field(:"#{prefix}_deleted_segments", Map.get(report, :deleted_segments)),
       field(:"#{prefix}_changed_hours", Map.get(report, :changed_hours)),
-      field(:"#{prefix}_budget_exhausted", Map.get(report, :budget_exhausted))
+      field(:"#{prefix}_budget_exhausted", Map.get(report, :budget_exhausted)),
+      field(
+        :"#{prefix}_deleted_bytes_unknown_dirs",
+        Map.get(report, :deleted_bytes_unknown_dirs)
+      ),
+      field(:"#{prefix}_index_write_errors", Map.get(report, :index_write_errors)),
+      field(:"#{prefix}_catalog_write_errors", Map.get(report, :catalog_write_errors)),
+      field(:"#{prefix}_edquot_errors", Map.get(report, :edquot_errors)),
+      field(:"#{prefix}_volume_high_usage", Map.get(report, :volume_high_usage)),
+      field(:"#{prefix}_volume_full", Map.get(report, :volume_full)),
+      field(:"#{prefix}_volume_max_used_percent", Map.get(report, :volume_max_used_percent)),
+      field(:"#{prefix}_total_cameras", Map.get(report, :total_cameras)),
+      field(:"#{prefix}_camera_cursor", Map.get(report, :camera_cursor)),
+      field(:"#{prefix}_processed_cameras", Map.get(report, :processed_cameras)),
+      field(:"#{prefix}_next_camera_cursor", Map.get(report, :next_camera_cursor)),
+      field(:"#{prefix}_cursor_complete", Map.get(report, :cursor_complete))
     ]
   end
 
@@ -135,23 +263,82 @@ defmodule SesameDvr.Retention.Scheduler do
   defp format_value(value) when is_float(value), do: :erlang.float_to_binary(value, decimals: 3)
   defp format_value(value), do: inspect(value)
 
-  defp next_schedule(config, archive_report, state) do
-    normal_delay_ms = cleanup_interval_ms(config.cleanup_interval_minutes)
+  defp next_schedule(config, archive_report, state, total_ms) do
+    interval_ms = cleanup_interval_ms(config.cleanup_interval_minutes)
+    normal_delay_ms = max(interval_ms - total_ms, 1_000)
     catchup_count = Map.get(state, :catchup_count, 0)
+    reasons = catchup_reasons(archive_report, total_ms, interval_ms)
 
-    if catchup_needed?(archive_report) and catchup_count < @max_consecutive_catchups do
-      {@catchup_delay_ms, %{state | catchup_count: catchup_count + 1}}
-    else
-      {normal_delay_ms, %{state | catchup_count: 0}}
+    cond do
+      cursor_incomplete?(archive_report) ->
+        {
+          @catchup_delay_ms,
+          state
+          |> Map.put(:catchup_count, 0)
+          |> Map.put(:retention_cursor, Map.get(archive_report, :next_camera_cursor, 0)),
+          format_reasons(reasons)
+        }
+
+      reasons != [] and catchup_count < @max_consecutive_catchups ->
+        {@catchup_delay_ms,
+         state
+         |> Map.put(:catchup_count, catchup_count + 1)
+         |> Map.put(:retention_cursor, 0), format_reasons(reasons)}
+
+      true ->
+        {normal_delay_ms,
+         state
+         |> Map.put(:catchup_count, 0)
+         |> Map.put(:retention_cursor, 0), format_reasons(reasons)}
     end
   end
 
-  defp catchup_needed?(report) when is_map(report) do
-    Map.get(report, :budget_exhausted, 0) > 0 or
+  defp catchup_reasons(report, total_ms, interval_ms) when is_map(report) do
+    []
+    |> maybe_reason(:cursor, cursor_incomplete?(report))
+    |> maybe_reason(:budget, Map.get(report, :budget_exhausted, 0) > 0)
+    |> maybe_reason(
+      :deleted_bytes,
       Map.get(report, :deleted_bytes, 0) >= @catchup_deleted_bytes_threshold
+    )
+    |> maybe_reason(:overrun, total_ms >= interval_ms)
+    |> maybe_reason(:edquot, Map.get(report, :edquot_errors, 0) > 0)
+    |> maybe_reason(:volume_full, Map.get(report, :volume_full, 0) > 0)
+    |> maybe_reason(:volume_high_usage, Map.get(report, :volume_high_usage, 0) > 0)
+    |> Enum.reverse()
   end
 
-  defp catchup_needed?(_report), do: false
+  defp catchup_reasons(_report, total_ms, interval_ms) do
+    []
+    |> maybe_reason(:overrun, total_ms >= interval_ms)
+    |> Enum.reverse()
+  end
+
+  defp maybe_reason(reasons, reason, true), do: [reason | reasons]
+  defp maybe_reason(reasons, _reason, _condition), do: reasons
+
+  defp cursor_incomplete?(report) when is_map(report),
+    do: Map.get(report, :cursor_complete, 1) != 1
+
+  defp cursor_incomplete?(_report), do: false
+
+  defp format_reasons([]), do: "normal"
+  defp format_reasons(reasons), do: reasons |> Enum.map(&Atom.to_string/1) |> Enum.join(",")
+
+  defp cleanup_opts(state) do
+    [camera_cursor: Map.get(state, :retention_cursor, 0), max_cameras: max_cameras_per_tick()]
+  end
+
+  defp max_cameras_per_tick do
+    case Application.get_env(
+           :sesame_dvr,
+           :retention_max_cameras_per_tick,
+           @default_max_cameras_per_tick
+         ) do
+      value when is_integer(value) and value > 0 -> value
+      _other -> @default_max_cameras_per_tick
+    end
+  end
 
   defp cleanup_interval_ms(interval_minutes)
        when is_integer(interval_minutes) and interval_minutes > 0 do

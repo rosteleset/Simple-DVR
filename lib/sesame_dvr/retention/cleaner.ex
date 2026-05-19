@@ -59,11 +59,17 @@ defmodule SesameDvr.Retention.Cleaner do
     active_paths_by_volume_camera = active_write_paths_by_volume_camera(status_snapshot)
     storage_volumes = Config.storage_volumes(config)
     retention_catalogs = retention_catalogs_by_volume(storage_volumes)
+    {cameras, camera_window} = camera_window(config.cameras, opts)
 
     {report, catalog_changes} =
       Enum.reduce(
-        config.cameras,
-        {new_retention_report(:storage), new_retention_catalog_changes()},
+        cameras,
+        {
+          new_retention_report(:storage)
+          |> put_camera_window(camera_window)
+          |> put_volume_pressure_report(status_snapshot),
+          new_retention_catalog_changes()
+        },
         fn
           %Camera{} = camera, {report, catalog_changes} ->
             {camera_report, camera_catalog_changes} =
@@ -87,8 +93,8 @@ defmodule SesameDvr.Retention.Cleaner do
         end
       )
 
-    flush_retention_catalog_changes(catalog_changes)
     report
+    |> merge_retention_reports(flush_retention_catalog_changes(catalog_changes))
   end
 
   defp cleanup_storage_camera_with_report(
@@ -168,10 +174,12 @@ defmodule SesameDvr.Retention.Cleaner do
     :ok
   end
 
-  def cleanup_previews_with_report(previews_root, cameras, now_ms) when is_integer(now_ms) do
+  def cleanup_previews_with_report(previews_root, cameras, now_ms, opts \\ [])
+      when is_integer(now_ms) and is_list(opts) do
     retention_days_limit = LicenseGuard.retention_days_limit()
+    {cameras, camera_window} = camera_window(cameras, opts)
 
-    Enum.reduce(cameras, new_retention_report(:previews), fn
+    Enum.reduce(cameras, new_retention_report(:previews) |> put_camera_window(camera_window), fn
       %Camera{} = camera, report ->
         result = cleanup_preview_camera(previews_root, camera, now_ms, retention_days_limit)
 
@@ -922,6 +930,19 @@ defmodule SesameDvr.Retention.Cleaner do
     Map.update!(result, :changed_hour_indexes, &Map.put(&1, key, update))
   end
 
+  defp put_changed_hour_index(
+         result,
+         _volume,
+         _camera_name,
+         _hour_key,
+         _hour_path,
+         {:error, reason}
+       ) do
+    result
+    |> increment_result(:index_write_errors, 1)
+    |> increment_result(:edquot_errors, if(edquot_reason?(reason), do: 1, else: 0))
+  end
+
   defp put_changed_hour_index(result, _volume, _camera_name, _hour_key, _hour_path, _other) do
     result
   end
@@ -993,16 +1014,29 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp flush_retention_catalog_changes(changes) when is_map(changes) do
-    Enum.each(changes, fn {_key, change} ->
-      _ =
-        GlobalCatalog.apply_retention_changes(
-          change.volume,
-          change.deletes_by_camera,
-          change.upserts |> Map.values() |> Enum.sort_by(&{&1.camera, &1.hour_key, &1.hour_path})
-        )
-    end)
+    Enum.reduce(changes, new_retention_report(:storage), fn {_key, change}, report ->
+      sorted_upserts =
+        change.upserts
+        |> Map.values()
+        |> Enum.sort_by(&{&1.camera, &1.hour_key, &1.hour_path})
 
-    :ok
+      case GlobalCatalog.apply_retention_changes(
+             change.volume,
+             change.deletes_by_camera,
+             sorted_upserts
+           ) do
+        :ok ->
+          report
+
+        {:error, reason} ->
+          report
+          |> increment_report(:catalog_write_errors, 1)
+          |> increment_report(:edquot_errors, if(edquot_reason?(reason), do: 1, else: 0))
+
+        _other ->
+          increment_report(report, :catalog_write_errors, 1)
+      end
+    end)
   end
 
   defp empty_retention_catalog_change(volume) do
@@ -1178,6 +1212,9 @@ defmodule SesameDvr.Retention.Cleaner do
       deleted_dir_count: 0,
       deleted_file_count: 0,
       deleted_bytes: 0,
+      deleted_bytes_unknown_dirs: 0,
+      index_write_errors: 0,
+      edquot_errors: 0,
       expired_dirs_left:
         Application.get_env(
           :sesame_dvr,
@@ -1207,8 +1244,93 @@ defmodule SesameDvr.Retention.Cleaner do
       deleted_hours: 0,
       deleted_segments: 0,
       changed_hours: 0,
-      budget_exhausted: 0
+      budget_exhausted: 0,
+      deleted_bytes_unknown_dirs: 0,
+      index_write_errors: 0,
+      catalog_write_errors: 0,
+      edquot_errors: 0,
+      volume_high_usage: 0,
+      volume_full: 0,
+      volume_max_used_percent: 0.0,
+      total_cameras: 0,
+      camera_cursor: 0,
+      processed_cameras: 0,
+      next_camera_cursor: 0,
+      cursor_complete: 1
     }
+  end
+
+  defp camera_window(cameras, opts) when is_list(cameras) and is_list(opts) do
+    cameras = Enum.filter(cameras, &match?(%Camera{}, &1))
+    total = length(cameras)
+    cursor = opts |> Keyword.get(:camera_cursor, 0) |> normalize_cursor(total)
+    max_cameras = opts |> Keyword.get(:max_cameras) |> normalize_max_cameras(total)
+    selected = Enum.slice(cameras, cursor, max_cameras)
+    processed = length(selected)
+    next_cursor = cursor + processed
+    complete? = next_cursor >= total
+
+    {selected,
+     %{
+       total_cameras: total,
+       camera_cursor: cursor,
+       processed_cameras: processed,
+       next_camera_cursor: if(complete?, do: 0, else: next_cursor),
+       cursor_complete: if(complete?, do: 1, else: 0)
+     }}
+  end
+
+  defp normalize_cursor(cursor, total) when is_integer(cursor) and cursor >= 0 do
+    min(cursor, max(total, 0))
+  end
+
+  defp normalize_cursor(_cursor, _total), do: 0
+
+  defp normalize_max_cameras(nil, total), do: max(total, 1)
+
+  defp normalize_max_cameras(max_cameras, _total)
+       when is_integer(max_cameras) and max_cameras > 0 do
+    max_cameras
+  end
+
+  defp normalize_max_cameras(_max_cameras, total), do: max(total, 1)
+
+  defp put_camera_window(report, camera_window) when is_map(camera_window) do
+    Map.merge(report, camera_window)
+  end
+
+  defp put_volume_pressure_report(report, %{volumes: volumes}) when is_list(volumes) do
+    {high_usage, full, max_used_percent} =
+      Enum.reduce(volumes, {0, 0, 0.0}, fn volume, {high_usage, full, max_used_percent} ->
+        used_percent = numeric_percent(Map.get(volume, :usedPercent))
+        max_used_percent = max(max_used_percent, used_percent)
+
+        high_usage =
+          if volume_high_usage?(volume, used_percent), do: high_usage + 1, else: high_usage
+
+        full = if Map.get(volume, :full) == true, do: full + 1, else: full
+        {high_usage, full, max_used_percent}
+      end)
+
+    %{report | volume_high_usage: high_usage, volume_full: full}
+    |> Map.put(:volume_max_used_percent, max_used_percent)
+  end
+
+  defp put_volume_pressure_report(report, _snapshot), do: report
+
+  defp numeric_percent(value) when is_integer(value), do: value / 1
+  defp numeric_percent(value) when is_float(value), do: value
+  defp numeric_percent(_value), do: 0.0
+
+  defp volume_high_usage?(volume, used_percent) when is_number(used_percent) do
+    threshold =
+      case Map.get(volume, :maxUsagePercent) do
+        value when is_integer(value) -> value / 1
+        value when is_float(value) -> value
+        _other -> 90.0
+      end
+
+    used_percent >= threshold
   end
 
   defp retention_volume_status_opts(opts) do
@@ -1222,6 +1344,16 @@ defmodule SesameDvr.Retention.Cleaner do
   defp merge_retention_reports(report, addition) when is_map(addition) do
     Enum.reduce(addition, report, fn
       {:mode, _mode}, acc ->
+        acc
+
+      {key, _value}, acc
+      when key in [
+             :total_cameras,
+             :camera_cursor,
+             :processed_cameras,
+             :next_camera_cursor,
+             :cursor_complete
+           ] ->
         acc
 
       {key, value}, acc when is_integer(value) ->
@@ -1249,6 +1381,12 @@ defmodule SesameDvr.Retention.Cleaner do
     |> increment_report(:deleted_dirs, Map.get(result, :deleted_dir_count, 0))
     |> increment_report(:deleted_files, Map.get(result, :deleted_file_count, 0))
     |> increment_report(:deleted_bytes, Map.get(result, :deleted_bytes, 0))
+    |> increment_report(
+      :deleted_bytes_unknown_dirs,
+      Map.get(result, :deleted_bytes_unknown_dirs, 0)
+    )
+    |> increment_report(:index_write_errors, Map.get(result, :index_write_errors, 0))
+    |> increment_report(:edquot_errors, Map.get(result, :edquot_errors, 0))
     |> increment_report(:deleted_hours, MapSet.size(result.deleted_hour_keys))
     |> increment_report(:deleted_segments, deleted_segments)
     |> increment_report(:changed_hours, changed_hour_count)
@@ -1261,25 +1399,37 @@ defmodule SesameDvr.Retention.Cleaner do
     dirs <= 0 or files <= 0
   end
 
-  defp delete_expired_dir(_path, %{expired_dirs_left: dirs_left} = result)
+  defp increment_result(result, key, value) when is_integer(value) do
+    Map.update!(result, key, &(&1 + value))
+  end
+
+  defp delete_expired_dir(path, result), do: delete_expired_dir(path, result, :unknown)
+
+  defp delete_expired_dir(_path, %{expired_dirs_left: dirs_left} = result, _bytes_estimate)
        when dirs_left <= 0 do
     result
   end
 
-  defp delete_expired_dir(path, result) do
-    bytes = regular_file_bytes_under(path)
-
+  defp delete_expired_dir(path, result, bytes_estimate) do
     case File.rm_rf(path) do
       {:ok, [_deleted | _rest]} ->
+        bytes = if is_integer(bytes_estimate) and bytes_estimate > 0, do: bytes_estimate, else: 0
         DiskFlowMetrics.record_deleted_bytes(bytes)
 
-        %{
+        result =
+          %{
+            result
+            | deleted?: true,
+              deleted_dir_count: result.deleted_dir_count + 1,
+              deleted_bytes: result.deleted_bytes + bytes,
+              expired_dirs_left: result.expired_dirs_left - 1
+          }
+
+        if bytes_estimate == :unknown do
+          increment_result(result, :deleted_bytes_unknown_dirs, 1)
+        else
           result
-          | deleted?: true,
-            deleted_dir_count: result.deleted_dir_count + 1,
-            deleted_bytes: result.deleted_bytes + bytes,
-            expired_dirs_left: result.expired_dirs_left - 1
-        }
+        end
 
       _other ->
         result
@@ -1288,7 +1438,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp delete_expired_hour_dir(hour_key, hour_path, result) do
     before_dirs_left = result.expired_dirs_left
-    result = delete_expired_dir(hour_path, result)
+    result = delete_expired_dir(hour_path, result, estimated_archive_hour_bytes(hour_path))
 
     if result.expired_dirs_left < before_dirs_left do
       Map.update!(result, :deleted_hour_keys, &MapSet.put(&1, hour_key))
@@ -1345,27 +1495,25 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp regular_file_bytes_under(path) do
-    do_regular_file_bytes_under([path], 0)
-  end
-
-  defp do_regular_file_bytes_under([], acc), do: acc
-
-  defp do_regular_file_bytes_under([path | rest], acc) do
-    case File.stat(path) do
-      {:ok, %{type: :regular, size: size}} when is_integer(size) and size > 0 ->
-        do_regular_file_bytes_under(rest, acc + size)
-
-      {:ok, %{type: :directory}} ->
-        next =
-          Enum.reduce(safe_ls(path), rest, fn name, paths -> [Path.join(path, name) | paths] end)
-
-        do_regular_file_bytes_under(next, acc)
+  defp estimated_archive_hour_bytes(hour_path) do
+    case HourIndex.load(hour_path) do
+      {:ok, %{segments: segments}} when is_list(segments) ->
+        Enum.reduce(segments, 0, fn segment, acc ->
+          case Map.get(segment, :size) do
+            size when is_integer(size) and size > 0 -> acc + size
+            _other -> acc
+          end
+        end)
 
       _other ->
-        do_regular_file_bytes_under(rest, acc)
+        :unknown
     end
   end
+
+  defp edquot_reason?(:edquot), do: true
+  defp edquot_reason?({:error, reason}), do: edquot_reason?(reason)
+  defp edquot_reason?({reason, _detail}), do: edquot_reason?(reason)
+  defp edquot_reason?(_reason), do: false
 
   defp notify_archive_retention_deleted(camera_name, retention_days, result) do
     deleted_hour_keys = result.deleted_hour_keys |> MapSet.to_list() |> Enum.sort()

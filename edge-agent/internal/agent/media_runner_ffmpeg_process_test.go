@@ -9,6 +9,7 @@ func TestClassifyMediaErrorText(t *testing.T) {
 	cases := map[string]string{
 		"rtsp://camera: Server returned 401 Unauthorized": "auth_failure",
 		"Connection timed out while opening input":        "timeout",
+		"media no progress for 30s":                       "no_progress",
 		"rtsp read: End of file":                          "connection_closed",
 		"codec not supported in flv":                      "codec_unsupported",
 		"Could not write header for output file":          "muxer_error",
@@ -75,6 +76,21 @@ func TestFFmpegProcessArgsCanUseUDPRTSPTransport(t *testing.T) {
 	assertArgPair(t, args, "-rtsp_transport", "udp")
 	assertArgPair(t, args, "-buffer_size", "2097152")
 	assertArgPair(t, args, "-reorder_queue_size", "1024")
+}
+
+func TestFFmpegProcessArgsUsesMpegTSForSRT(t *testing.T) {
+	args := ffmpegProcessArgs(MediaRunRequest{
+		Config: Config{FFmpegPath: "ffmpeg"},
+		Camera: CameraConfig{
+			ID:      "cam-a",
+			RTSPURL: "rtsp://camera.local/stream1",
+		},
+		Transport:  "srt",
+		PublishURL: "srt://dvr.example.com:10080?mode=caller&streamid=sesame%3Astream%3Dcam-a",
+	})
+
+	assertArgPair(t, args, "-f", "mpegts")
+	assertArgAbsent(t, args, "flv")
 }
 
 func TestRedactLogLineRedactsURLUserInfo(t *testing.T) {

@@ -356,10 +356,10 @@ defmodule SesameDvr.Camera.FFprobeStore do
   defp current_sources(%Camera{
          source: source,
          source_type: "push",
-         push: %{transport: "rtmp", stream_name: name}
+         push: %{transport: transport, stream_name: name}
        })
        when is_binary(name) do
-    [PushEndpoint.pull_url(name), "push://#{name}"]
+    [PushEndpoint.pull_url(name, transport: transport), "push://#{name}"]
     |> maybe_prepend_source(source)
   end
 

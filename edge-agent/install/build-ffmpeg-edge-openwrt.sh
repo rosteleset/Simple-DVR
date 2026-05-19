@@ -35,7 +35,7 @@ cleanup() {
 trap cleanup EXIT
 
 if command -v apk >/dev/null 2>&1; then
-	apk add --virtual "${BUILD_DEPS}" gcc make binutils perl curl xz tar gzip
+	apk add --virtual "${BUILD_DEPS}" gcc make binutils perl curl xz tar gzip srt-dev
 else
 	echo "apk is required on OpenWrt/FriendlyWrt target" >&2
 	exit 1
@@ -67,11 +67,14 @@ cd "${SOURCE_DIR}"
 	--enable-protocol=udp \
 	--enable-protocol=rtp \
 	--enable-protocol=rtmp \
+	--enable-libsrt \
+	--enable-protocol=srt \
 	--enable-demuxer=rtsp \
 	--enable-demuxer=rtp \
 	--enable-demuxer=sdp \
 	--enable-demuxer=flv \
 	--enable-muxer=flv \
+	--enable-muxer=mpegts \
 	--enable-muxer=image2 \
 	--enable-muxer=image2pipe \
 	--enable-parser=h264 \
@@ -96,8 +99,10 @@ chmod 0755 "${OUTPUT_PATH}"
 
 BUILDCONF="$("${OUTPUT_PATH}" -hide_banner -buildconf 2>&1)"
 printf '%s\n' "${BUILDCONF}" | grep -- '--enable-protocol=rtmp'
+printf '%s\n' "${BUILDCONF}" | grep -- '--enable-protocol=srt'
 printf '%s\n' "${BUILDCONF}" | grep -- '--enable-demuxer=rtsp'
 printf '%s\n' "${BUILDCONF}" | grep -- '--enable-muxer=flv'
+printf '%s\n' "${BUILDCONF}" | grep -- '--enable-muxer=mpegts'
 printf '%s\n' "${BUILDCONF}" | grep -- '--enable-parser=h264'
 printf '%s\n' "${BUILDCONF}" | grep -- '--enable-parser=hevc'
 "${OUTPUT_PATH}" -hide_banner -bsfs 2>/dev/null | grep '^setts$'

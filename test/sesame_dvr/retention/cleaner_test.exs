@@ -287,6 +287,103 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert Map.has_key?(hours, "2026/04/27/12")
   end
 
+  test "processes multi-volume cleanup by camera cursor", %{dvr_root: dvr_root} do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+
+    cameras =
+      for idx <- 1..3 do
+        %Camera{
+          name: "cam-cursor-#{idx}",
+          source: "rtsp://example.invalid/#{idx}",
+          retention_days: 0.01
+        }
+      end
+
+    config = storage_config(volume, cameras)
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    segments =
+      Map.new(cameras, fn camera ->
+        {camera.name,
+         write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])}
+      end)
+
+    assert {:ok, _catalog} = GlobalCatalog.rebuild(volume)
+
+    report =
+      Cleaner.cleanup_with_report(config, now_ms,
+        camera_cursor: 0,
+        max_cameras: 2
+      )
+
+    assert %{
+             total_cameras: 3,
+             camera_cursor: 0,
+             processed_cameras: 2,
+             next_camera_cursor: 2,
+             cursor_complete: 0,
+             cameras: 2,
+             deleted_hours: 2
+           } = report
+
+    refute File.exists?(segments["cam-cursor-1"])
+    refute File.exists?(segments["cam-cursor-2"])
+    assert File.exists?(segments["cam-cursor-3"])
+
+    report =
+      Cleaner.cleanup_with_report(config, now_ms,
+        camera_cursor: report.next_camera_cursor,
+        max_cameras: 2
+      )
+
+    assert %{
+             total_cameras: 3,
+             camera_cursor: 2,
+             processed_cameras: 1,
+             next_camera_cursor: 0,
+             cursor_complete: 1,
+             cameras: 1,
+             deleted_hours: 1
+           } = report
+
+    refute File.exists?(segments["cam-cursor-3"])
+  end
+
+  test "uses hour index size estimate when deleting an expired multi-volume hour", %{
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+
+    camera = %Camera{
+      name: "cam-index-size",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.01
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
+
+    assert {:ok, _catalog} = GlobalCatalog.rebuild(volume)
+
+    report = Cleaner.cleanup_with_report(config, now_ms)
+
+    refute File.exists?(expired)
+
+    assert %{
+             deleted_dirs: 1,
+             deleted_hours: 1,
+             deleted_bytes: 16,
+             deleted_bytes_unknown_dirs: 0
+           } = report
+
+    assert %{deletedBytes: 16} = DiskFlowMetrics.counters()
+  end
+
   test "short multi-volume retention trusts hour index and avoids filesystem scan", %{
     dvr_root: dvr_root
   } do

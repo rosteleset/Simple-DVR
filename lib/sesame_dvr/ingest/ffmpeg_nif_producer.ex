@@ -212,10 +212,10 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
   defp ingest_source(%Camera{
          source_type: "push",
-         push: %{transport: "rtmp", stream_name: stream_name}
+         push: %{transport: transport, stream_name: stream_name}
        })
        when is_binary(stream_name) do
-    PushEndpoint.pull_url(stream_name)
+    PushEndpoint.pull_url(stream_name, transport: transport)
   end
 
   defp ingest_source(%Camera{source: source}) when is_binary(source), do: source

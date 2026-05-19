@@ -220,11 +220,16 @@ generation can be disabled globally with `previewEnabled`.
 `Retention.Cleaner` deletes expired archive hour directories and preview files
 within per-camera budgets, stops scanning a current hour once filenames show
 non-expired content, and sends `SegmentIndex.archive_changed/2` only when
-archive data was actually removed.
-`Retention.Scheduler` runs on `cleanupIntervalMinutes`; when a pass removes a
-large backlog or hits a cleanup budget, it schedules a bounded set of short
-catch-up passes so a disk that is near full can converge without waiting another
-full interval after each long cleanup.
+archive data was actually removed. When deleting a whole archive hour, the
+cleaner uses `HourIndex` size metadata instead of recursively walking the
+directory before `rm_rf`.
+`Retention.Scheduler` uses a start-to-start `cleanupIntervalMinutes` schedule,
+processes cameras in cursor slices (`:retention_max_cameras_per_tick`, default
+200), and immediately continues when a slice did not finish the full camera
+list. Short catch-up passes also trigger on cleanup budget exhaustion, large
+deleted backlog, interval overrun, `:edquot`/index/catalog write errors, and high
+volume usage. Retention logs include duration, actual start gap, deleted
+bytes/files/dirs, cursor state, and catch-up reason.
 
 ## Diagnostics and Dashboard
 

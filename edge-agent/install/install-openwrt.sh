@@ -14,12 +14,16 @@ AGENT_NAME="nanopi-edge-agent"
 LISTEN="0.0.0.0:8080"
 SERVER_URL=""
 MAX_CONCURRENT_MEDIA="2"
+MEDIA_NO_PROGRESS_TIMEOUT_SEC="30"
+OPEN_FIREWALL_LAN="no"
 
 usage() {
 	cat <<EOF
 Usage: $0 [--binary /path/to/sesame-dvr-edge-agent] [--skip-ffmpeg]
           [--agent-name NAME] [--listen HOST:PORT] [--server-url URL]
           [--max-concurrent-media N]
+          [--media-no-progress-timeout-sec N]
+          [--open-firewall-lan]
 
 Installs SesameDVR Edge Agent on OpenWrt/FriendlyWrt using procd.
 Bootstrap options are used only when ${CONFIG_PATH} does not exist yet.
@@ -52,6 +56,14 @@ while [ "$#" -gt 0 ]; do
 			MAX_CONCURRENT_MEDIA="${2:-}"
 			shift 2
 			;;
+		--media-no-progress-timeout-sec)
+			MEDIA_NO_PROGRESS_TIMEOUT_SEC="${2:-}"
+			shift 2
+			;;
+		--open-firewall-lan)
+			OPEN_FIREWALL_LAN="yes"
+			shift
+			;;
 		-h|--help)
 			usage
 			exit 0
@@ -82,8 +94,43 @@ case "${MAX_CONCURRENT_MEDIA}" in
 		;;
 esac
 
+case "${MEDIA_NO_PROGRESS_TIMEOUT_SEC}" in
+	''|*[!0-9]*)
+		echo "Invalid --media-no-progress-timeout-sec: ${MEDIA_NO_PROGRESS_TIMEOUT_SEC}" >&2
+		exit 2
+		;;
+esac
+
 json_escape() {
 	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+listen_port() {
+	value="${1##*:}"
+	value="${value%]}"
+	case "${value}" in
+		''|*[!0-9]*) return 1 ;;
+		*) printf '%s\n' "${value}" ;;
+	esac
+}
+
+open_firewall_lan() {
+	port="$1"
+	if ! command -v uci >/dev/null 2>&1 || [ ! -x /etc/init.d/firewall ]; then
+		echo "Warning: --open-firewall-lan requested, but OpenWrt firewall tooling is unavailable" >&2
+		return 0
+	fi
+	if uci show firewall 2>/dev/null | grep -q "name='Allow-SesameDVR-Edge-Agent'"; then
+		return 0
+	fi
+	section="$(uci add firewall rule)"
+	uci set "firewall.${section}.name=Allow-SesameDVR-Edge-Agent"
+	uci set "firewall.${section}.src=lan"
+	uci set "firewall.${section}.proto=tcp"
+	uci set "firewall.${section}.dest_port=${port}"
+	uci set "firewall.${section}.target=ACCEPT"
+	uci commit firewall
+	/etc/init.d/firewall reload || true
 }
 
 agent_pids() {
@@ -150,12 +197,21 @@ if [ ! -f "${CONFIG_PATH}" ]; then
   "ffmpegPath": "ffmpeg",
   "snapshotFfmpegPath": "",
   "maxConcurrentMedia": ${MAX_CONCURRENT_MEDIA},
+  "mediaNoProgressTimeoutSec": ${MEDIA_NO_PROGRESS_TIMEOUT_SEC},
   "cameras": []
 }
 JSON
 	chmod 0600 "${CONFIG_PATH}"
-elif [ "${AGENT_NAME}" != "nanopi-edge-agent" ] || [ "${LISTEN}" != "0.0.0.0:8080" ] || [ -n "${SERVER_URL}" ] || [ "${MAX_CONCURRENT_MEDIA}" != "2" ]; then
+elif [ "${AGENT_NAME}" != "nanopi-edge-agent" ] || [ "${LISTEN}" != "0.0.0.0:8080" ] || [ -n "${SERVER_URL}" ] || [ "${MAX_CONCURRENT_MEDIA}" != "2" ] || [ "${MEDIA_NO_PROGRESS_TIMEOUT_SEC}" != "30" ]; then
 	echo "Config already exists, bootstrap flags were not applied: ${CONFIG_PATH}" >&2
+fi
+
+if [ "${OPEN_FIREWALL_LAN}" = "yes" ]; then
+	if port="$(listen_port "${LISTEN}")"; then
+		open_firewall_lan "${port}"
+	else
+		echo "Warning: could not derive TCP port from --listen ${LISTEN}; firewall rule not added" >&2
+	fi
 fi
 
 "/etc/init.d/${SERVICE_NAME}" enable

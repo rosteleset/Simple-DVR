@@ -60,7 +60,7 @@ func (l *RingLogger) Lines(limit int) []string {
 }
 
 func redactLogLine(line string) string {
-	replacements := []string{"token=", "password=", "agentSecret=", "secret="}
+	replacements := []string{"token=", "password=", "passphrase=", "agentSecret=", "secret="}
 	out := logURLUserInfoPattern.ReplaceAllString(line, "${1}redacted:redacted@")
 	for _, marker := range replacements {
 		idx := strings.Index(out, marker)

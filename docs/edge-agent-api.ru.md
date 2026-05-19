@@ -12,6 +12,7 @@
 - `push stream` - поток SesameDVR с `sourceType: "push"`.
 - `publisherKind` - тип publisher-а внутри единого push source:
   `external` или `agent`.
+- `push.transport` - live-транспорт push media: `rtmp` по умолчанию или `srt`.
 
 ## HTTP API Для Администратора
 
@@ -390,6 +391,20 @@ Ack:
 }
 ```
 
+Для `transport: "srt"` структура та же, но `publish.url` указывает SRT caller
+URL. Агент публикует RTSP camera stream как MPEG-TS без decode/encode:
+
+```json
+{
+  "publish": {
+    "transport": "srt",
+    "url": "srt://dvr.example.com:10080?mode=caller&transtype=live&pkt_size=1316&streamid=sesame%3Astream%3Dgate",
+    "token": "short-lived-token",
+    "expiresAt": "2026-05-18T00:01:00Z"
+  }
+}
+```
+
 `start_onvif_events` и `stop_onvif_events` принимают тот же идентификатор
 камеры агента:
 
@@ -503,6 +518,28 @@ rtmp://127.0.0.1/push/<streamName>
 root. Это позволяет публиковать наружу `rtmp://dvr.example.com/push/...`, но
 читать media локально без внешнего маршрута.
 
+## SRT Push MVP
+
+SRT используется как альтернативный live-транспорт для того же
+`sourceType: "push"`. В текущем MVP SesameDVR запускает native ingest runtime
+как SRT listener на per-stream UDP port, а Edge Agent подключается как SRT
+caller и отправляет MPEG-TS.
+
+Настройки SesameDVR:
+
+- `SESAME_DVR_SRT_PUBLISH_HOST` - публичный host для agent caller URL;
+- `SESAME_DVR_SRT_BIND_HOST` - bind host listener-а, по умолчанию `0.0.0.0`;
+- `SESAME_DVR_SRT_BASE_PORT` - начало диапазона, по умолчанию `10080`;
+- `SESAME_DVR_SRT_PORT_RANGE` - размер диапазона, по умолчанию `20000`;
+- `SESAME_DVR_SRT_LATENCY_MS` - SRT latency, по умолчанию `120`;
+- `SESAME_DVR_SRT_PASSPHRASE` - опциональный общий SRT passphrase.
+
+В отличие от RTMP callback API, текущий SRT MVP не проверяет short-lived token
+внутри SRT handshake: агент получает URL только после авторизованной control
+команды, а сетевую защиту SRT port обеспечивает `SESAME_DVR_SRT_PASSPHRASE`.
+SRT не является локальным буфером догрузки и не решает проблемы RTSP-участка
+камера -> агент.
+
 ### `POST /api/push-ingest/rtmp/publish`
 
 Вызывается на `on_publish`. Валидирует token, проверяет license limit,
@@ -579,5 +616,5 @@ name=gate&reason=publish_done
 }
 ```
 
-Для внешней RTMP-камеры используется тот же `sourceType: "push"`, но
-`publisherKind: "external"`.
+Для внешней RTMP/SRT-камеры используется тот же `sourceType: "push"`, но
+`publisherKind: "external"` и соответствующий `push.transport`.

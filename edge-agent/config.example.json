@@ -9,6 +9,7 @@
   "ffmpegPath": "ffmpeg",
   "snapshotFfmpegPath": "",
   "maxConcurrentMedia": 2,
+  "mediaNoProgressTimeoutSec": 30,
   "cameras": [
     {
       "id": "garage",

@@ -148,6 +148,7 @@ func (a *Agent) handleConfig(w http.ResponseWriter, r *http.Request) {
 			FFmpegPath         *string `json:"ffmpegPath"`
 			SnapshotFFmpegPath *string `json:"snapshotFfmpegPath"`
 			MaxConcurrentMedia *int    `json:"maxConcurrentMedia"`
+			MediaNoProgressTimeoutSec *int `json:"mediaNoProgressTimeoutSec"`
 		}
 		if err := readJSON(r, &body); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -177,6 +178,9 @@ func (a *Agent) handleConfig(w http.ResponseWriter, r *http.Request) {
 			}
 			if body.MaxConcurrentMedia != nil {
 				cfg.MaxConcurrentMedia = *body.MaxConcurrentMedia
+			}
+			if body.MediaNoProgressTimeoutSec != nil {
+				cfg.MediaNoProgressTimeoutSec = *body.MediaNoProgressTimeoutSec
 			}
 			return nil
 		}); err != nil {
@@ -376,20 +380,22 @@ func (a *Agent) handleCameraAction(w http.ResponseWriter, r *http.Request) {
 		}
 		var body struct {
 			PublishURL   string `json:"publishUrl"`
+			Transport    string `json:"transport"`
 			StreamName   string `json:"streamName"`
 			PublishToken string `json:"publishToken"`
 			RTMPBaseURL  string `json:"rtmpBaseUrl"`
+			SRTBaseURL   string `json:"srtBaseUrl"`
 		}
 		if err := readJSON(r, &body); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		publishURL, err := buildPublishURL(a.Config(), body.PublishURL, body.RTMPBaseURL, body.StreamName, body.PublishToken)
+		publishURL, err := buildPublishURL(a.Config(), body.Transport, body.PublishURL, body.RTMPBaseURL, body.SRTBaseURL, body.StreamName, body.PublishToken)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if err := a.media.Start(camera, publishURL); err != nil {
+		if err := a.media.Start(camera, body.Transport, publishURL); err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
@@ -571,6 +577,7 @@ const indexHTML = `<!doctype html>
         <label>FFmpeg path <input id="ffmpegPath"></label>
         <label>Snapshot FFmpeg path <input id="snapshotFfmpegPath" placeholder="optional, defaults to FFmpeg path"></label>
         <label>Max media sessions <input id="maxConcurrentMedia" type="number" min="1" max="16"></label>
+        <label>No-progress restart, sec <input id="mediaNoProgressTimeoutSec" type="number" min="0" max="3600"></label>
         <label>Enrollment password <input id="enrollmentPassword" type="password"></label>
       </div>
       <div class="row" style="margin-top: 14px">
@@ -638,7 +645,7 @@ const indexHTML = `<!doctype html>
 let statusSnapshot = null;
 let configFormDirty = false;
 let snapshotPreviewUrl = null;
-const configFieldIds = ['agentName', 'listen', 'serverUrl', 'mediaRunner', 'ffmpegPath', 'snapshotFfmpegPath', 'maxConcurrentMedia', 'enrollmentPassword'];
+const configFieldIds = ['agentName', 'listen', 'serverUrl', 'mediaRunner', 'ffmpegPath', 'snapshotFfmpegPath', 'maxConcurrentMedia', 'mediaNoProgressTimeoutSec', 'enrollmentPassword'];
 const LOG_ISO_TIMESTAMP_RE = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\b/g;
 
 async function api(path, options = {}) {
@@ -677,6 +684,7 @@ function render() {
     setValue('ffmpegPath', cfg.ffmpegPath || 'ffmpeg');
     setValue('snapshotFfmpegPath', cfg.snapshotFfmpegPath || '');
     setValue('maxConcurrentMedia', cfg.maxConcurrentMedia || 2);
+    setValue('mediaNoProgressTimeoutSec', cfg.mediaNoProgressTimeoutSec ?? 30);
   }
 
   const control = statusSnapshot.control || {};
@@ -706,12 +714,18 @@ function renderControlStatus(control) {
 function renderMediaStatus(media) {
   const summary = media.filter(x => x.running).length + ' active / ' + media.length + ' known';
   if (!media.length) return summary;
-  return '<div>' + summary + '</div><table style="margin-top:8px"><thead><tr><th>Camera</th><th>Backend</th><th>State</th><th>Bitrate</th><th>Bytes</th><th>Restarts</th></tr></thead><tbody>' +
+  return '<div>' + summary + '</div><table style="margin-top:8px"><thead><tr><th>Camera</th><th>Backend</th><th>Transport</th><th>State</th><th>Bitrate</th><th>Packets</th><th>Last media</th><th>Restarts</th></tr></thead><tbody>' +
     media.map(item => {
       const stats = item.stats || {};
       const state = item.running ? (stats.connected ? 'connected' : (item.nextRetry ? 'retry' : 'starting')) : 'stopped';
-      const bitrate = stats.outputBitrateKbps ? stats.outputBitrateKbps.toFixed(1) + ' Kbps' : '-';
-      return '<tr><td>' + esc(item.cameraName || item.cameraId) + '</td><td>' + esc(item.backend || '') + '</td><td>' + esc(state) + '</td><td>' + bitrate + '</td><td>' + formatBytes(stats.outputBytes || 0) + '</td><td>' + (item.restarts || 0) + '</td></tr>';
+      const codec = [stats.videoCodec, stats.audioCodec].filter(Boolean).join(' / ');
+      const bitrateValue = stats.inputBitrateKbps || stats.outputBitrateKbps || 0;
+      const bitrate = bitrateValue ? bitrateValue.toFixed(1) + ' Kbps' : '-';
+      const bytes = stats.inputBytes || stats.outputBytes || 0;
+      const packets = stats.packetsTotal ? (stats.packetsTotal + ' (' + (stats.videoPackets || 0) + 'v/' + (stats.audioPackets || 0) + 'a)') : (stats.videoFrames ? stats.videoFrames + ' frames' : '-');
+      const lastPacket = formatIsoDateTime(stats.lastPacketAt || stats.lastProgressAt);
+      const lastKeyframe = stats.lastKeyframeAt ? '<div class="muted">key ' + esc(formatIsoDateTime(stats.lastKeyframeAt)) + '</div>' : '';
+      return '<tr><td>' + esc(item.cameraName || item.cameraId) + '</td><td>' + esc(item.backend || '') + (codec ? '<div class="muted">' + esc(codec) + '</div>' : '') + '</td><td>' + esc((item.transport || '').toUpperCase() || '-') + '</td><td>' + esc(state) + '</td><td>' + bitrate + '<div class="muted">' + formatBytes(bytes) + '</div></td><td>' + esc(packets) + '</td><td>' + esc(lastPacket || '-') + lastKeyframe + '</td><td>' + (item.restarts || 0) + '</td></tr>';
     }).join('') + '</tbody></table>';
 }
 
@@ -777,7 +791,8 @@ async function saveConfig() {
     mediaRunner: value('mediaRunner'),
     ffmpegPath: value('ffmpegPath'),
     snapshotFfmpegPath: value('snapshotFfmpegPath'),
-    maxConcurrentMedia: Number(value('maxConcurrentMedia') || 2)
+    maxConcurrentMedia: Number(value('maxConcurrentMedia') || 2),
+    mediaNoProgressTimeoutSec: Number(value('mediaNoProgressTimeoutSec') || 0)
   })});
   configFormDirty = false;
   await refresh();
