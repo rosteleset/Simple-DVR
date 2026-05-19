@@ -904,7 +904,7 @@ write_nginx_proxy_locations() {
   local segments_dir="$2"
 
   cat >> "$site_path" <<EOF
-    location ~ ^/dvr/v/default/([^/]+/[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9]+)\\.m4s$ {
+    location ~ ^/dvr/v/default/([^/]+/[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9]+)\\.(mp4|m4s)$ {
         alias $segments_dir/\$1.fmp4;
         types {
             video/mp4 mp4 m4s fmp4;
@@ -944,6 +944,20 @@ write_nginx_proxy_locations() {
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
         proxy_pass http://127.0.0.1:$PORT;
+    }
+
+    location ~ ^/dvr/([^/]+/[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9]+)\\.(mp4|m4s)$ {
+        alias $segments_dir/\$1.fmp4;
+        types {
+            video/mp4 mp4 m4s fmp4;
+        }
+        access_log off;
+        add_header Cache-Control no-cache always;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
+        add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+        if (\$request_method = OPTIONS) { return 204; }
     }
 
     location /dvr/ {

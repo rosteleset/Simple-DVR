@@ -952,9 +952,9 @@ scripts/rbt-smoke-check.sh
 
 `scripts/rbt-smoke-check.sh` проверяет и внутренний Elixir endpoint
 `127.0.0.1:3000`, и публичный nginx media path: live playlist и первый
-`.fmp4` segment URL. В выводе по каждой камере должно быть `public_media=ok`;
-это ловит ошибку, когда nginx alias есть, но права на `/var/dvr/segments` дают
-внешний `403`.
+archive segment URL (`.mp4`/`.m4s` alias или прямой `.fmp4`). В выводе по
+каждой камере должно быть `public_media=ok`; это ловит ошибку, когда nginx
+alias отсутствует или права на `/var/dvr/segments` дают внешний `403`.
 
 Для live SegmentIndex A/B evidence после deploy рекомендуемый путь - собрать
 единый evidence bundle:
@@ -1101,7 +1101,7 @@ base=https://rbt.sesameware.com:8443
 media=$(mktemp)
 curl -k -fsS "$base/cam1/live.m3u8?media=1" -o "$media"
 init_url=$(sed -n 's/^#EXT-X-MAP:URI="\([^"]*\)"/\1/p' "$media" | head -n 1)
-seg_url=$(grep -E '^/dvr/.+\.fmp4$' "$media" | head -n 1)
+seg_url=$(grep -E '^/dvr/.+\.(mp4|m4s|fmp4)$' "$media" | head -n 1)
 curl -k -fsSI "$base$init_url"
 curl -k -fsSI "$base$seg_url"
 rm -f "$media"

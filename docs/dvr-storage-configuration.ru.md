@@ -43,9 +43,12 @@ MultiVolume archive отдаётся с явным `volume_id`:
 ```
 
 Если публичная публикация настроена installer'ом через `--publish-service`,
-managed nginx site отдаёт оба варианта напрямую с диска. Штатный
-`sesame-dvr-update` обновляет этот nginx-конфиг вместе с runtime, поэтому новые
-storage location'ы не нужно добавлять вручную.
+managed nginx site отдаёт оба варианта напрямую с диска. HLS playlist может
+публиковать archive segments как `.mp4` URL для совместимости с плеерами, но на
+диске остаются реальные `.fmp4`; managed nginx должен мапить такие `.mp4`/`.m4s`
+aliases обратно на соответствующий `.fmp4` файл. Штатный `sesame-dvr-update`
+обновляет этот nginx-конфиг вместе с runtime, поэтому новые storage location'ы
+не нужно добавлять вручную.
 
 ## Режимы
 

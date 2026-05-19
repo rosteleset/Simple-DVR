@@ -126,6 +126,21 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         self.assertLess(ensure_user, prepare_tmp)
         self.assertLess(prepare_tmp, workspace_permissions)
 
+    def test_installer_managed_nginx_maps_hls_mp4_aliases_to_fmp4_files(self):
+        script = INSTALLER.read_text(encoding="utf-8")
+
+        self.assertIn("\\\\.(mp4|m4s)$", script)
+        self.assertIn("^/dvr/v/default/", script)
+        self.assertIn("^/dvr/([^/]+/", script)
+        self.assertIn("alias $segments_dir/\\$1.fmp4;", script)
+
+        default_alias = script.index("^/dvr/v/default/")
+        default_static = script.index("location /dvr/v/default/", default_alias)
+        legacy_alias = script.index("^/dvr/([^/]+/", default_static)
+        legacy_static = script.index("location /dvr/", legacy_alias)
+        self.assertLess(default_alias, default_static)
+        self.assertLess(legacy_alias, legacy_static)
+
 
 if __name__ == "__main__":
     unittest.main()
