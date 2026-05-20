@@ -168,6 +168,9 @@ func (m *MediaManager) run(ctx context.Context, sessionID string, runner MediaRu
 			err = fmt.Errorf("media runner exited")
 		}
 		wait := backoff
+		if transport == "srt" {
+			wait += mediaSRTJitter(camera.ID)
+		}
 		m.markRetry(camera.ID, sessionID, err, wait)
 		m.agent.logs.Printf(
 			"media runner failed camera=%s runner=%s retry_in=%s error=%s",
@@ -184,6 +187,14 @@ func (m *MediaManager) run(ctx context.Context, sessionID string, runner MediaRu
 			backoff *= 2
 		}
 	}
+}
+
+func mediaSRTJitter(cameraID string) time.Duration {
+	sum := 0
+	for _, char := range cameraID {
+		sum += int(char)
+	}
+	return time.Duration(250+sum%750) * time.Millisecond
 }
 
 func normalizePublishTransport(transport string, publishURL string) string {
