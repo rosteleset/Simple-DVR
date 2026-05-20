@@ -2017,7 +2017,7 @@ fn run_static_image_archive(
 
     while !shared.stop.load(Ordering::Relaxed) {
         let segment_deadline = Instant::now() + segment_duration;
-        write_static_image_segment(
+        let fragment_count = write_static_image_segment(
             &config,
             &shared,
             &frame,
@@ -2026,7 +2026,9 @@ fn run_static_image_archive(
             fragment_sequence_number,
         )?;
         base_decode_time_ms = base_decode_time_ms.saturating_add(segment_duration_ms);
-        fragment_sequence_number = fragment_sequence_number.wrapping_add(1).max(1);
+        fragment_sequence_number = fragment_sequence_number
+            .wrapping_add(fragment_count.max(1))
+            .max(1);
 
         if !sleep_until_or_stopped(&shared, segment_deadline) {
             break;
@@ -2093,7 +2095,7 @@ fn write_static_image_segment(
     segment_duration: Duration,
     base_decode_time_ms: i64,
     fragment_sequence_number: u32,
-) -> Result<(), String> {
+) -> Result<u32, String> {
     let started_unix_ms = unix_epoch_ms();
     let target = request_archive_target(config, started_unix_ms, Duration::from_secs(10))?;
 
@@ -2119,11 +2121,12 @@ fn write_static_image_segment(
     };
 
     patch_direct_archive_tfdt(&target.tmp_path, &[Some(base_decode_time_output_ticks)])?;
-    patch_direct_archive_mfhd_sequence(&target.tmp_path, fragment_sequence_number)?;
+    let fragment_count =
+        patch_direct_archive_mfhd_sequence(&target.tmp_path, fragment_sequence_number)?;
 
     if shared.stop.load(Ordering::Relaxed) {
         let _ = fs::remove_file(&target.tmp_path);
-        return Ok(());
+        return Ok(fragment_count);
     }
 
     fs::rename(&target.tmp_path, &target.segment_path)
@@ -2136,7 +2139,7 @@ fn write_static_image_segment(
         segment_duration.as_secs_f64().max(0.001),
     );
 
-    Ok(())
+    Ok(fragment_count)
 }
 
 fn write_static_image_segment_file(
@@ -2149,6 +2152,8 @@ fn write_static_image_segment_file(
 ) -> Result<i64, String> {
     let mut octx =
         format::output_as(tmp_path, "mp4").map_err(|e| format!("direct_output_open_failed:{e}"))?;
+    let frame_plan = static_image_frame_plan(segment_duration);
+    let static_image_gop = frame_plan.len().clamp(1, u32::MAX as usize) as u32;
 
     let (codec, use_x264_options) = if let Some(codec) = encoder::find_by_name("libx264") {
         (codec, true)
@@ -2177,7 +2182,7 @@ fn write_static_image_segment_file(
         encoder.set_format(format::Pixel::YUV420P);
         encoder.set_time_base(STATIC_IMAGE_TIME_BASE);
         encoder.set_frame_rate(Some(STATIC_IMAGE_FRAME_RATE));
-        encoder.set_gop(1);
+        encoder.set_gop(static_image_gop);
         encoder.set_max_b_frames(0);
         encoder.set_bit_rate(STATIC_IMAGE_BIT_RATE);
 
@@ -2215,7 +2220,6 @@ fn write_static_image_segment_file(
         .map(|stream| stream.time_base())
         .ok_or_else(|| "static_output_stream_missing".to_string())?;
 
-    let frame_plan = static_image_frame_plan(segment_duration);
     let base_decode_time_output_ticks =
         base_decode_time_ms.rescale(STATIC_IMAGE_TIME_BASE, output_time_base);
 
@@ -3945,7 +3949,7 @@ fn patch_direct_archive_tfdt(path: &str, stream_start_ticks: &[Option<i64>]) -> 
     patch_mp4_tfdt_range(&mut file, 0, file_len, stream_start_ticks)
 }
 
-fn patch_direct_archive_mfhd_sequence(path: &str, sequence_number: u32) -> Result<(), String> {
+fn patch_direct_archive_mfhd_sequence(path: &str, sequence_number: u32) -> Result<u32, String> {
     let mut file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -3964,8 +3968,9 @@ fn patch_mp4_mfhd_sequence_range(
     start: u64,
     end: u64,
     mut sequence_number: u32,
-) -> Result<(), String> {
+) -> Result<u32, String> {
     let mut offset = start;
+    let mut patched_fragments = 0_u32;
 
     while offset.saturating_add(8) <= end {
         let Some(header) = read_mp4_box_header(file, offset, end)? else {
@@ -3973,13 +3978,17 @@ fn patch_mp4_mfhd_sequence_range(
         };
 
         if &header.kind == b"moof" {
-            patch_moof_mfhd_sequence(
+            let patched = patch_moof_mfhd_sequence(
                 file,
                 offset.saturating_add(header.header_size),
                 header.end,
                 sequence_number,
             )?;
-            sequence_number = sequence_number.wrapping_add(1).max(1);
+
+            if patched {
+                patched_fragments = patched_fragments.wrapping_add(1).max(1);
+                sequence_number = sequence_number.wrapping_add(1).max(1);
+            }
         }
 
         if header.end <= offset {
@@ -3989,7 +3998,7 @@ fn patch_mp4_mfhd_sequence_range(
         offset = header.end;
     }
 
-    Ok(())
+    Ok(patched_fragments)
 }
 
 fn patch_moof_mfhd_sequence(
@@ -3997,7 +4006,7 @@ fn patch_moof_mfhd_sequence(
     start: u64,
     end: u64,
     sequence_number: u32,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let mut offset = start;
 
     while offset.saturating_add(8) <= end {
@@ -4017,7 +4026,7 @@ fn patch_moof_mfhd_sequence(
                 .map_err(|e| format!("direct_mfhd_seek_failed:{e}"))?;
             file.write_all(&sequence_number.to_be_bytes())
                 .map_err(|e| format!("direct_mfhd_write_failed:{e}"))?;
-            return Ok(());
+            return Ok(true);
         }
 
         if header.end <= offset {
@@ -4027,7 +4036,7 @@ fn patch_moof_mfhd_sequence(
         offset = header.end;
     }
 
-    Ok(())
+    Ok(false)
 }
 
 fn patch_mp4_tfdt_range(
@@ -6489,7 +6498,8 @@ mod tests {
         ));
         fs::write(&path, bytes).unwrap();
 
-        patch_direct_archive_mfhd_sequence(path.to_str().unwrap(), 42).unwrap();
+        let patched_fragments =
+            patch_direct_archive_mfhd_sequence(path.to_str().unwrap(), 42).unwrap();
         let patched = fs::read(&path).unwrap();
         let _ = fs::remove_file(&path);
         let values = patched
@@ -6507,6 +6517,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
+        assert_eq!(patched_fragments, 2);
         assert_eq!(values, vec![42, 43]);
     }
 
