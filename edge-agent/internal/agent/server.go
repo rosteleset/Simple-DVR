@@ -140,15 +140,15 @@ func (a *Agent) handleConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, a.Config().Public())
 	case http.MethodPut:
 		var body struct {
-			AgentName          *string `json:"agentName"`
-			Listen             *string `json:"listen"`
-			ServerURL          *string `json:"serverUrl"`
-			ControlURL         *string `json:"controlUrl"`
-			MediaRunner        *string `json:"mediaRunner"`
-			FFmpegPath         *string `json:"ffmpegPath"`
-			SnapshotFFmpegPath *string `json:"snapshotFfmpegPath"`
-			MaxConcurrentMedia *int    `json:"maxConcurrentMedia"`
-			MediaNoProgressTimeoutSec *int `json:"mediaNoProgressTimeoutSec"`
+			AgentName                 *string `json:"agentName"`
+			Listen                    *string `json:"listen"`
+			ServerURL                 *string `json:"serverUrl"`
+			ControlURL                *string `json:"controlUrl"`
+			MediaRunner               *string `json:"mediaRunner"`
+			FFmpegPath                *string `json:"ffmpegPath"`
+			SnapshotFFmpegPath        *string `json:"snapshotFfmpegPath"`
+			MaxConcurrentMedia        *int    `json:"maxConcurrentMedia"`
+			MediaNoProgressTimeoutSec *int    `json:"mediaNoProgressTimeoutSec"`
 		}
 		if err := readJSON(r, &body); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -510,29 +510,50 @@ const indexHTML = `<!doctype html>
   <title>SesameDVR Edge Agent</title>
   <style>
     :root { color-scheme: light; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    * { box-sizing: border-box; }
     body { margin: 0; background: #f7f5f0; color: #171717; }
     header { display: flex; align-items: center; justify-content: space-between; padding: 18px 28px; background: #fff; border-bottom: 1px solid #e7ded2; position: sticky; top: 0; z-index: 2; }
-    main { max-width: 1180px; margin: 0 auto; padding: 24px; display: grid; gap: 18px; }
+    main { max-width: 1280px; margin: 0 auto; padding: 24px; display: grid; gap: 18px; }
     h1, h2, h3 { margin: 0; }
     .card { background: #fff; border: 1px solid #e2d7ca; border-radius: 8px; padding: 18px; box-shadow: 0 10px 30px rgb(0 0 0 / 4%); }
     .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
     .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .section-head { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+    .status-grid { display: grid; grid-template-columns: minmax(280px, 0.95fr) minmax(420px, 1.45fr); gap: 16px; margin-top: 14px; align-items: start; }
+    .status-panel { min-width: 0; display: grid; gap: 8px; align-content: start; }
+    .status-panel h3 { font-size: 15px; }
+    .status-panel.media { grid-column: 2; grid-row: 1 / span 2; }
+    .status-panel.onvif, .status-panel.resources { grid-column: 1 / -1; }
     label { display: grid; gap: 6px; font-weight: 700; color: #727782; }
-    input { font: inherit; padding: 11px 12px; border: 1px solid #ded4c8; border-radius: 6px; min-width: 0; }
-    button { font: inherit; font-weight: 800; padding: 10px 14px; border: 1px solid #d7cabd; border-radius: 6px; background: #fff; cursor: pointer; }
+    input, select { font: inherit; padding: 11px 12px; border: 1px solid #ded4c8; border-radius: 6px; min-width: 0; background: #fff; }
+    button { font: inherit; font-weight: 800; padding: 10px 14px; border: 1px solid #d7cabd; border-radius: 6px; background: #fff; cursor: pointer; white-space: nowrap; }
     button.primary { background: #c79845; border-color: #c79845; color: #fff; }
     button.danger { color: #c9473d; border-color: #efb8b3; }
     code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
     pre { margin: 0; overflow: auto; white-space: pre-wrap; background: #171717; color: #f7f7f7; padding: 14px; border-radius: 6px; max-height: 320px; }
+    .table-wrap { max-width: 100%; overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; }
     th, td { text-align: left; padding: 10px; border-bottom: 1px solid #eee5da; vertical-align: top; }
+    th { color: #727782; font-size: 13px; text-transform: uppercase; letter-spacing: 0; }
+    td { overflow-wrap: anywhere; }
+    .compact-table th, .compact-table td { padding: 8px 10px; }
+    .nowrap { white-space: nowrap; }
+    .url-cell { min-width: 300px; max-width: 520px; overflow-wrap: anywhere; }
+    .actions-cell { width: 1%; min-width: 260px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; align-items: center; }
+    .actions button { padding: 8px 10px; }
     .muted { color: #727782; }
+    .metric { display: grid; gap: 2px; }
     .pill { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: #eef8f0; color: #247042; font-weight: 800; }
     .pill.warn { background: #fff4dc; color: #8a6518; }
     .snapshot-preview { display: grid; gap: 10px; margin-top: 12px; }
     .snapshot-preview img { display: block; width: min(100%, 720px); max-height: 420px; object-fit: contain; background: #111; border: 1px solid #e2d7ca; border-radius: 6px; }
     .error { color: #c9473d; font-weight: 800; }
-    @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } header { position: static; } }
+    @media (max-width: 980px) {
+      .grid, .status-grid { grid-template-columns: 1fr; }
+      .status-panel.media, .status-panel.onvif, .status-panel.resources { grid-column: auto; grid-row: auto; }
+    }
+    @media (max-width: 820px) { main { padding: 14px; } header { position: static; padding: 14px; } .card { padding: 14px; } .actions { justify-content: flex-start; } }
   </style>
 </head>
 <body>
@@ -555,30 +576,30 @@ const indexHTML = `<!doctype html>
     </section>
 
     <section class="card" id="statusCard" hidden>
-      <div class="row" style="justify-content: space-between">
+      <div class="section-head">
         <h2>Статус</h2>
         <button onclick="refresh()">Обновить</button>
       </div>
-      <div class="grid" style="margin-top: 12px">
-        <div><b>Control</b><div id="controlStatus"></div></div>
-        <div><b>Media</b><div id="mediaStatus"></div></div>
-        <div><b>ONVIF events</b><div id="onvifStatus"></div></div>
-        <div><b>Resources</b><div id="resourceStatus"></div></div>
+      <div class="status-grid">
+        <div class="status-panel"><h3>Управление</h3><div id="controlStatus"></div></div>
+        <div class="status-panel media"><h3>Медиа</h3><div id="mediaStatus"></div></div>
+        <div class="status-panel onvif"><h3>События ONVIF</h3><div id="onvifStatus"></div></div>
+        <div class="status-panel resources"><h3>Ресурсы</h3><div id="resourceStatus"></div></div>
       </div>
     </section>
 
     <section class="card" id="configCard" hidden>
       <h2>Подключение к SesameDVR</h2>
       <div class="grid" style="margin-top: 12px">
-        <label>Agent name <input id="agentName"></label>
-        <label>Listen <input id="listen"></label>
-        <label>Server URL <input id="serverUrl"></label>
-        <label>Media runner <input id="mediaRunner"></label>
-        <label>FFmpeg path <input id="ffmpegPath"></label>
-        <label>Snapshot FFmpeg path <input id="snapshotFfmpegPath" placeholder="optional, defaults to FFmpeg path"></label>
-        <label>Max media sessions <input id="maxConcurrentMedia" type="number" min="1" max="16"></label>
-        <label>No-progress restart, sec <input id="mediaNoProgressTimeoutSec" type="number" min="0" max="3600"></label>
-        <label>Enrollment password <input id="enrollmentPassword" type="password"></label>
+        <label>Имя агента <input id="agentName"></label>
+        <label>Локальный адрес <input id="listen"></label>
+        <label>SesameDVR URL <input id="serverUrl"></label>
+        <label>Media backend <input id="mediaRunner"></label>
+        <label>Путь к FFmpeg <input id="ffmpegPath"></label>
+        <label>Путь к FFmpeg для snapshot <input id="snapshotFfmpegPath" placeholder="по умолчанию как FFmpeg path"></label>
+        <label>Максимум media-сессий <input id="maxConcurrentMedia" type="number" min="1" max="16"></label>
+        <label>Рестарт без прогресса, сек <input id="mediaNoProgressTimeoutSec" type="number" min="0" max="3600"></label>
+        <label>Пароль регистрации <input id="enrollmentPassword" type="password"></label>
       </div>
       <div class="row" style="margin-top: 14px">
         <button onclick="saveConfig()">Сохранить</button>
@@ -588,7 +609,7 @@ const indexHTML = `<!doctype html>
     </section>
 
     <section class="card" id="camerasCard" hidden>
-      <div class="row" style="justify-content: space-between">
+      <div class="section-head">
         <h2>Камеры</h2>
         <div class="row">
           <button onclick="scanOnvif()">Сканировать ONVIF</button>
@@ -602,26 +623,26 @@ const indexHTML = `<!doctype html>
         <h3>Камера</h3>
         <div class="grid" style="margin-top: 12px">
           <label>ID <input id="camId"></label>
-          <label>Name <input id="camName"></label>
+          <label>Название <input id="camName"></label>
           <label>RTSP URL <input id="camRtsp"></label>
-          <label>RTSP transport
+          <label>RTSP транспорт
             <select id="camRtspTransport">
               <option value="tcp">TCP</option>
               <option value="udp">UDP</option>
             </select>
           </label>
           <label>Snapshot URL <input id="camSnapshotUrl" placeholder="http://camera/snapshot.jpg"></label>
-          <label>RTMP timestamp rewrite FPS <input id="camRtmpTimestampRewriteFps" type="number" min="0" max="120" step="0.001" placeholder="0 = disabled"></label>
+          <label>RTMP timestamp rewrite FPS <input id="camRtmpTimestampRewriteFps" type="number" min="0" max="120" step="0.001" placeholder="0 = выключено"></label>
           <label>ONVIF host <input id="camOnvifHost"></label>
-          <label>ONVIF port <input id="camOnvifPort" type="number" min="1" max="65535"></label>
+          <label>ONVIF порт <input id="camOnvifPort" type="number" min="1" max="65535"></label>
           <label>ONVIF path <input id="camOnvifPath"></label>
-          <label>ONVIF username <input id="camOnvifUser"></label>
-          <label>ONVIF password <input id="camOnvifPass" type="password"></label>
+          <label>ONVIF login <input id="camOnvifUser"></label>
+          <label>ONVIF пароль <input id="camOnvifPass" type="password"></label>
         </div>
         <div class="row" style="margin-top: 14px">
-          <label><input id="camEnabled" type="checkbox" checked> Enabled</label>
-          <label><input id="camForwarding" type="checkbox" checked> Forward media</label>
-          <label><input id="camOnvifEnabled" type="checkbox"> ONVIF events</label>
+          <label><input id="camEnabled" type="checkbox" checked> Включена</label>
+          <label><input id="camForwarding" type="checkbox" checked> Передавать медиа</label>
+          <label><input id="camOnvifEnabled" type="checkbox"> События ONVIF</label>
         </div>
         <div class="row" style="margin-top: 14px">
           <button class="primary" onclick="saveCamera()">Сохранить камеру</button>
@@ -631,10 +652,10 @@ const indexHTML = `<!doctype html>
     </section>
 
     <section class="card" id="logsCard" hidden>
-      <div class="row" style="justify-content: space-between">
+      <div class="section-head">
         <h2>Журнал</h2>
         <div class="row">
-          <button onclick="downloadDiagnostics()">Diagnostics</button>
+          <button onclick="downloadDiagnostics()">Диагностика</button>
           <button onclick="loadLogs()">Обновить</button>
         </div>
       </div>
@@ -665,7 +686,7 @@ async function refresh() {
 
 function render() {
   const cfg = statusSnapshot.config || {};
-  document.getElementById('subtitle').textContent = cfg.agentName + ' · ' + (cfg.enrolled ? 'enrolled' : 'not enrolled');
+  document.getElementById('subtitle').textContent = cfg.agentName + ' · ' + (cfg.enrolled ? 'зарегистрирован' : 'не зарегистрирован');
   const needsAuth = cfg.adminPasswordSet && !statusSnapshot.authenticated;
   const needsSetup = statusSnapshot.setupNeeded;
   document.getElementById('authCard').hidden = !(needsAuth || needsSetup);
@@ -698,23 +719,23 @@ function render() {
 
 function renderControlStatus(control) {
   const commands = control.commands || [];
-  let html = '<span class="pill ' + (control.connected ? '' : 'warn') + '">' + (control.connected ? 'connected' : 'offline') + '</span>' +
+  let html = '<span class="pill ' + (control.connected ? '' : 'warn') + '">' + (control.connected ? 'подключён' : 'нет связи') + '</span>' +
     '<div class="muted">' + esc(localizeLogTimestamps(control.lastError || control.controlUrl || '')) + '</div>';
   if (commands.length) {
-    html += '<table style="margin-top:8px"><thead><tr><th>Command</th><th>Status</th><th>Time</th><th>Error</th></tr></thead><tbody>' +
+    html += '<div class="table-wrap"><table class="compact-table" style="margin-top:8px"><thead><tr><th>Команда</th><th>Статус</th><th>Время</th><th>Ошибка</th></tr></thead><tbody>' +
       commands.slice(0, 6).map(cmd => {
         const commandTime = cmd.completedAt || cmd.finishedAt || cmd.startedAt || cmd.queuedAt || cmd.issuedAt || '';
-        return '<tr><td><code>' + esc(cmd.name || cmd.commandId) + '</code></td><td>' + esc(cmd.status || '') + '</td><td>' + esc(formatIsoDateTime(commandTime)) + '</td><td>' + esc(localizeLogTimestamps(cmd.error || '')) + '</td></tr>';
+        return '<tr><td><code>' + esc(cmd.name || cmd.commandId) + '</code></td><td>' + esc(statusText(cmd.status || '')) + '</td><td class="nowrap">' + esc(formatIsoDateTime(commandTime)) + '</td><td>' + esc(localizeLogTimestamps(cmd.error || '')) + '</td></tr>';
       }).join('') +
-      '</tbody></table>';
+      '</tbody></table></div>';
   }
   return html;
 }
 
 function renderMediaStatus(media) {
-  const summary = media.filter(x => x.running).length + ' active / ' + media.length + ' known';
+  const summary = media.filter(x => x.running).length + ' активно / ' + media.length + ' всего';
   if (!media.length) return summary;
-  return '<div>' + summary + '</div><table style="margin-top:8px"><thead><tr><th>Camera</th><th>Backend</th><th>Transport</th><th>State</th><th>Bitrate</th><th>Packets</th><th>Last media</th><th>Restarts</th></tr></thead><tbody>' +
+  return '<div>' + summary + '</div><div class="table-wrap"><table class="compact-table" style="margin-top:8px"><thead><tr><th>Камера</th><th>Backend</th><th>Транспорт</th><th>Состояние</th><th>Битрейт</th><th>Пакеты</th><th>Последние данные</th><th>Рестарты</th></tr></thead><tbody>' +
     media.map(item => {
       const stats = item.stats || {};
       const state = item.running ? (stats.connected ? 'connected' : (item.nextRetry ? 'retry' : 'starting')) : 'stopped';
@@ -722,25 +743,25 @@ function renderMediaStatus(media) {
       const bitrateValue = stats.inputBitrateKbps || stats.outputBitrateKbps || 0;
       const bitrate = bitrateValue ? bitrateValue.toFixed(1) + ' Kbps' : '-';
       const bytes = stats.inputBytes || stats.outputBytes || 0;
-      const packets = stats.packetsTotal ? (stats.packetsTotal + ' (' + (stats.videoPackets || 0) + 'v/' + (stats.audioPackets || 0) + 'a)') : (stats.videoFrames ? stats.videoFrames + ' frames' : '-');
+      const packets = stats.packetsTotal ? (stats.packetsTotal + ' (' + (stats.videoPackets || 0) + 'v/' + (stats.audioPackets || 0) + 'a)') : (stats.videoFrames ? stats.videoFrames + ' кадров' : '-');
       const lastPacket = formatIsoDateTime(stats.lastPacketAt || stats.lastProgressAt);
       const lastKeyframe = stats.lastKeyframeAt ? '<div class="muted">key ' + esc(formatIsoDateTime(stats.lastKeyframeAt)) + '</div>' : '';
-      return '<tr><td>' + esc(item.cameraName || item.cameraId) + '</td><td>' + esc(item.backend || '') + (codec ? '<div class="muted">' + esc(codec) + '</div>' : '') + '</td><td>' + esc((item.transport || '').toUpperCase() || '-') + '</td><td>' + esc(state) + '</td><td>' + bitrate + '<div class="muted">' + formatBytes(bytes) + '</div></td><td>' + esc(packets) + '</td><td>' + esc(lastPacket || '-') + lastKeyframe + '</td><td>' + (item.restarts || 0) + '</td></tr>';
-    }).join('') + '</tbody></table>';
+      return '<tr><td><code>' + esc(item.cameraName || item.cameraId) + '</code></td><td>' + esc(item.backend || '') + (codec ? '<div class="muted">' + esc(codec) + '</div>' : '') + '</td><td class="nowrap">' + esc((item.transport || '').toUpperCase() || '-') + '</td><td><span class="pill ' + (state === 'connected' ? '' : 'warn') + '">' + esc(mediaStateText(state)) + '</span></td><td><div class="metric"><span>' + esc(bitrate) + '</span><span class="muted">' + esc(formatBytes(bytes)) + '</span></div></td><td>' + esc(packets) + '</td><td class="nowrap">' + esc(lastPacket || '-') + lastKeyframe + '</td><td>' + (item.restarts || 0) + '</td></tr>';
+    }).join('') + '</tbody></table></div>';
 }
 
 function renderOnvifStatus(items, spool, discovery) {
-  const summary = items.filter(x => x.running).length + ' active / ' + items.length + ' known';
-  const spoolText = spool && spool.queuedEvents ? '<div class="muted">spool ' + (spool.queuedEvents || 0) + ' queued / ' + (spool.droppedEvents || 0) + ' dropped</div>' : '';
-  const discoveryText = discovery && discovery.lastScanAt ? '<div class="muted">discovery ' + (discovery.candidates || []).length + ' candidates · ' + esc(formatIsoDateTime(discovery.lastScanAt)) + '</div>' : '';
+  const summary = items.filter(x => x.running).length + ' активно / ' + items.length + ' всего';
+  const spoolText = spool && spool.queuedEvents ? '<div class="muted">spool ' + (spool.queuedEvents || 0) + ' в очереди / ' + (spool.droppedEvents || 0) + ' потеряно</div>' : '';
+  const discoveryText = discovery && discovery.lastScanAt ? '<div class="muted">поиск: ' + (discovery.candidates || []).length + ' кандидатов · ' + esc(formatIsoDateTime(discovery.lastScanAt)) + '</div>' : '';
   if (!items.length) return summary + spoolText + discoveryText;
-  return '<div>' + summary + '</div><table style="margin-top:8px"><thead><tr><th>Camera</th><th>Mode</th><th>State</th><th>Polls</th><th>Events</th><th>Error</th></tr></thead><tbody>' +
+  return '<div>' + summary + '</div><div class="table-wrap"><table class="compact-table" style="margin-top:8px"><thead><tr><th>Камера</th><th>Режим</th><th>Состояние</th><th>Опросы</th><th>События</th><th>Ошибка</th></tr></thead><tbody>' +
     items.map(item => {
       const state = item.running ? (item.nextRetry ? 'retry' : 'running') : 'stopped';
       const mode = item.mode || '';
-      const eventText = (item.eventsSent || 0) + ' sent / ' + (item.eventsReceived || 0) + ' received';
-      return '<tr><td>' + esc(item.cameraName || item.cameraId) + '</td><td>' + esc(mode) + '</td><td>' + esc(item.state || state) + '</td><td>' + (item.pulls || 0) + '</td><td>' + esc(eventText) + '</td><td>' + esc(localizeLogTimestamps(item.lastError || item.fallbackReason || '')) + '</td></tr>';
-    }).join('') + '</tbody></table>' + spoolText + discoveryText;
+      const eventText = (item.eventsSent || 0) + ' отправлено / ' + (item.eventsReceived || 0) + ' получено';
+      return '<tr><td><code>' + esc(item.cameraName || item.cameraId) + '</code></td><td>' + esc(mode) + '</td><td>' + esc(statusText(item.state || state)) + '</td><td>' + (item.pulls || 0) + '</td><td>' + esc(eventText) + '</td><td>' + esc(localizeLogTimestamps(item.lastError || item.fallbackReason || '')) + '</td></tr>';
+    }).join('') + '</tbody></table></div>' + spoolText + discoveryText;
 }
 
 function renderResources(resources) {
@@ -752,13 +773,13 @@ function renderResources(resources) {
   const rows = [
     ['CPU', pct(cpu.systemPercent) + ' system · ' + pct(cpu.processPercent) + ' agent · load ' + number(cpu.load1)],
     ['RAM', pct(memory.usedPercent) + ' · ' + formatBytes(memory.usedBytes || 0) + ' / ' + formatBytes(memory.totalBytes || 0)],
-    ['Process', formatBytes(process.rssBytes || 0) + ' RSS · ' + (process.threads || 0) + ' threads · ' + (process.goroutines || 0) + ' goroutines']
+    ['Процесс', formatBytes(process.rssBytes || 0) + ' RSS · ' + (process.threads || 0) + ' threads · ' + (process.goroutines || 0) + ' goroutines']
   ];
-  const diskRows = disks.map(disk => ['Disk ' + disk.path, pct(disk.usedPercent) + ' · ' + formatBytes(disk.usedBytes || 0) + ' / ' + formatBytes(disk.totalBytes || 0)]);
+  const diskRows = disks.map(disk => ['Диск ' + disk.path, pct(disk.usedPercent) + ' · ' + formatBytes(disk.usedBytes || 0) + ' / ' + formatBytes(disk.totalBytes || 0)]);
   const warningHtml = warnings.length ? '<div class="error">' + warnings.map(esc).join(', ') + '</div>' : '';
-  return warningHtml + '<table style="margin-top:8px"><tbody>' +
+  return warningHtml + '<div class="table-wrap"><table class="compact-table" style="margin-top:8px"><tbody>' +
     rows.concat(diskRows).map(row => '<tr><th>' + esc(row[0]) + '</th><td>' + esc(row[1]) + '</td></tr>').join('') +
-    '</tbody></table>';
+    '</tbody></table></div>';
 }
 
 function setValue(id, value) {
@@ -831,16 +852,16 @@ function renderCameras(cameras) {
     root.innerHTML = '<p class="muted">Камер пока нет.</p>';
     return;
   }
-  root.innerHTML = '<table><thead><tr><th>ID</th><th>Name</th><th>RTSP</th><th>Transport</th><th>Timestamp</th><th>ONVIF</th><th></th></tr></thead><tbody>' +
-    cameras.map(c => '<tr><td><code>' + esc(c.id) + '</code></td><td>' + esc(c.name) + '</td><td>' + esc(c.rtspUrl) + '</td><td>' + esc((c.rtspTransport || 'tcp').toUpperCase()) + '</td><td>' + esc(c.rtmpTimestampRewriteFps ? c.rtmpTimestampRewriteFps + ' fps' : '-') + '</td><td>' + esc(c.onvif.host || '') + '</td><td class="row">' +
-      '<button onclick="testCamera(\'' + escAttr(c.id) + '\')">Test</button>' +
+  root.innerHTML = '<div class="table-wrap"><table class="compact-table"><thead><tr><th>ID</th><th>Название</th><th>RTSP</th><th>Транспорт</th><th>Timestamp</th><th>ONVIF</th><th></th></tr></thead><tbody>' +
+    cameras.map(c => '<tr><td><code>' + esc(c.id) + '</code></td><td>' + esc(c.name) + '</td><td class="url-cell">' + esc(c.rtspUrl) + '</td><td class="nowrap">' + esc((c.rtspTransport || 'tcp').toUpperCase()) + '</td><td class="nowrap">' + esc(c.rtmpTimestampRewriteFps ? c.rtmpTimestampRewriteFps + ' fps' : '-') + '</td><td>' + esc(c.onvif.host || '') + '</td><td class="actions-cell"><div class="actions">' +
+      '<button onclick="testCamera(\'' + escAttr(c.id) + '\')">RTSP</button>' +
       '<button onclick="testOnvif(\'' + escAttr(c.id) + '\')">ONVIF</button>' +
       '<button onclick="testSnapshot(\'' + escAttr(c.id) + '\')">Snapshot</button>' +
-      '<button onclick="startOnvifEvents(\'' + escAttr(c.id) + '\')">Events</button>' +
-      '<button onclick="stopOnvifEvents(\'' + escAttr(c.id) + '\')">Stop events</button>' +
-      '<button onclick="editCamera(\'' + escAttr(c.id) + '\')">Edit</button>' +
-      '<button class="danger" onclick="deleteCamera(\'' + escAttr(c.id) + '\')">Delete</button>' +
-    '</td></tr>').join('') + '</tbody></table>';
+      '<button onclick="startOnvifEvents(\'' + escAttr(c.id) + '\')">Старт событий</button>' +
+      '<button onclick="stopOnvifEvents(\'' + escAttr(c.id) + '\')">Стоп событий</button>' +
+      '<button onclick="editCamera(\'' + escAttr(c.id) + '\')">Изменить</button>' +
+      '<button class="danger" onclick="deleteCamera(\'' + escAttr(c.id) + '\')">Удалить</button>' +
+    '</div></td></tr>').join('') + '</tbody></table></div>';
 }
 
 function showCameraForm() {
@@ -980,9 +1001,9 @@ async function scanOnvif() {
       root.innerHTML = '<p class="muted">ONVIF устройства не найдены.</p>';
       return;
     }
-    root.innerHTML = '<table><thead><tr><th>Host</th><th>Endpoint</th><th>Scopes</th><th></th></tr></thead><tbody>' +
-      candidates.map((item, index) => '<tr><td>' + esc((item.host || '') + (item.port ? ':' + item.port : '')) + '</td><td>' + esc((item.xaddrs || []).join(' ')) + '</td><td>' + esc((item.scopes || []).join(' ')) + '</td><td><button onclick="useOnvifCandidate(' + index + ')">Use</button></td></tr>').join('') +
-      '</tbody></table>';
+    root.innerHTML = '<div class="table-wrap"><table class="compact-table"><thead><tr><th>Host</th><th>Endpoint</th><th>Scopes</th><th></th></tr></thead><tbody>' +
+      candidates.map((item, index) => '<tr><td class="nowrap">' + esc((item.host || '') + (item.port ? ':' + item.port : '')) + '</td><td class="url-cell">' + esc((item.xaddrs || []).join(' ')) + '</td><td>' + esc((item.scopes || []).join(' ')) + '</td><td class="actions-cell"><div class="actions"><button onclick="useOnvifCandidate(' + index + ')">Использовать</button></div></td></tr>').join('') +
+      '</tbody></table></div>';
     window.__onvifCandidates = candidates;
   } catch (err) {
     root.innerHTML = '<p class="error">' + esc(err.message) + '</p>';
@@ -1030,6 +1051,27 @@ function formatIsoDateTime(value) {
 }
 function localizeLogTimestamps(value) {
   return String(value || '').replace(LOG_ISO_TIMESTAMP_RE, timestamp => formatLogDateTime(timestamp) || timestamp);
+}
+function statusText(value) {
+  const map = {
+    completed: 'завершено',
+    pending: 'ожидает',
+    running: 'выполняется',
+    polling: 'опрос',
+    polling_error: 'ошибка опроса',
+    retry: 'повтор',
+    stopped: 'остановлено'
+  };
+  return map[value] || value;
+}
+function mediaStateText(value) {
+  const map = {
+    connected: 'подключён',
+    retry: 'повтор',
+    starting: 'запуск',
+    stopped: 'остановлен'
+  };
+  return map[value] || value;
 }
 function formatBytes(bytes) {
   if (!bytes) return '-';
