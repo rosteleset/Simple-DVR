@@ -166,7 +166,7 @@ Key parameters:
 - `authBackendUrl`: optional global authorization backend URL compatible with Flussonic play auth requests
 - `cameras[]`: camera list (`name`, `source`, `sourceType`, `enabled`, `retentionDays`, `disableAudio`, `ingestProducer`, `authMode`, `authToken`)
 - `name`: stable camera id used in API paths, archive paths, and stream names; `/`, `.`, and `..` are rejected, use `_` or `-` instead of path separators
-- `sourceType`: input mode, one of `direct`, `push`, or `image`. `image` stores a JPEG source on the server and generates a static video stream from it.
+- `sourceType`: input mode, one of `direct`, `push`, or `image`. `image` stores a JPEG source on the server and generates a static video stream from it; long-term archive is disabled by default, but the stream still keeps the last `liveWindow` fMP4 segments as a live buffer.
 - `source`: input URL or path for the camera stream; for `sourceType=image` this is the stored JPEG path under `dvrRoot/static-sources`, optionally with a version query after upload
 - `enabled`: desired persisted state; enabled streams start at service boot, while disabled streams stay in config
 - `retentionDays`: retention in days by default; strings can use `d`, `h`, or `m`, for example `1`, `3d`, `6h`, `180m`. If the active license has `limits.retentionDays`, stream settings above that value are rejected and cleanup caps existing or unset stream retention to the license limit.
@@ -186,7 +186,7 @@ Additional DVR index runtime tuning is configured through environment variables:
 - `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS`: maximum delay for a dirty archive catalog under continuous ingest, defaults to `60000`. Hour `.term` indexes are still written immediately; this only coalesces the global catalog snapshot.
 - `SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH`: max segment registrations handled by one `ArchiveIndexQueue` batch, defaults to `128`.
 
-`ffmpeg_nif` is the only ingest backend. It opens the input with libavformat, writes self-initializing fMP4 segments directly into the archive volume, forwards native H.264 plus browser-supported HEVC WebRTC/WHEP, supports G.711 PCMA/PCMU WebRTC audio passthrough, and can generate static H.264/fMP4 archive/HLS plus WHEP samples from a JPEG source. Protected runtime has no CLI fallback when the native `.so` is unavailable. Build the local NIF with:
+`ffmpeg_nif` is the only ingest backend. It opens the input with libavformat, writes self-initializing fMP4 segments directly into the archive volume, forwards native H.264 plus browser-supported HEVC WebRTC/WHEP, supports G.711 PCMA/PCMU WebRTC audio passthrough, and can generate static H.264/fMP4 live HLS plus WHEP samples from a JPEG source. Protected runtime has no CLI fallback when the native `.so` is unavailable. Build the local NIF with:
 
 ```bash
 scripts/build-sesame-dvr-native.sh

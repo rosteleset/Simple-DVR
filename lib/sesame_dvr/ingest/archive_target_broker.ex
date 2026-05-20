@@ -193,18 +193,19 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
-  defp live_buffer_segment_limit(%Config{} = _config, %Camera{archive_enabled: true} = camera) do
-    if static_image_camera?(camera), do: 1, else: nil
+  defp live_buffer_segment_limit(%Config{} = config, %Camera{archive_enabled: true} = camera) do
+    if static_image_camera?(camera), do: live_buffer_limit(config), else: nil
   end
 
   defp live_buffer_segment_limit(%Config{} = config, %Camera{} = camera) do
     if static_image_camera?(camera) do
-      1
+      live_buffer_limit(config)
     else
-      config.live_window
-      |> normalize_live_buffer_limit()
+      live_buffer_limit(config)
     end
   end
+
+  defp live_buffer_limit(%Config{} = config), do: normalize_live_buffer_limit(config.live_window)
 
   defp normalize_live_buffer_limit(limit) when is_integer(limit) and limit > 0, do: limit
   defp normalize_live_buffer_limit(_limit), do: 6

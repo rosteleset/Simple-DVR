@@ -165,7 +165,9 @@ Stream body использует поля камеры из `config.json`:
 `archiveEnabled=false` отключает долговременный архив для потока. Ingest всё
 равно пишет минимальный live-buffer, чтобы работали live HLS/WebRTC, но старые
 сегменты этого потока сразу вычищаются из storage/catalog. Для `sourceType=image`
-архив по умолчанию отключён. Для таких потоков `recording_status.json` и
+архив по умолчанию отключён; live-buffer хранит последние `liveWindow`
+самостоятельные fMP4-сегменты, чтобы HLS-плееры не ждали накопления live
+playlist при старте. Для таких потоков `recording_status.json` и
 `timeline_ranges.json` возвращают пустые archive ranges, а `playback_info.json`
 возвращает `archive.enabled=false`.
 
