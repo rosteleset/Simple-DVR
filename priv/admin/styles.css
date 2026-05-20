@@ -1213,24 +1213,6 @@ video {
   margin-top: 12px;
 }
 
-.checkbox-field {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-height: 43px;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--text);
-  font-weight: 700;
-}
-
-.checkbox-field input {
-  width: auto;
-  margin: 0;
-}
-
 .checks {
   display: flex;
   gap: 20px;

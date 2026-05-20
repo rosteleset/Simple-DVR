@@ -291,10 +291,6 @@
                     Retention
                     <input id="stream-retention" name="retentionDays" placeholder="3d / 6h / 180m" />
                   </label>
-                  <label class="checkbox-field stream-archive-option">
-                    <input id="stream-archive-enabled" type="checkbox" />
-                    <span data-i18n="archiveEnabled">Писать архив</span>
-                  </label>
                   <label>
                     <span data-i18n="authorization">Авторизация</span>
                     <select id="stream-auth-mode" name="authMode">
@@ -312,6 +308,7 @@
                 <div class="checks">
                   <label><input id="stream-enabled" type="checkbox" /> Enabled</label>
                   <label><input id="stream-disable-audio" type="checkbox" /> Disable audio</label>
+                  <label><input id="stream-archive-enabled" type="checkbox" /> <span data-i18n="archiveEnabled">Писать архив</span></label>
                 </div>
 
                 <section class="stream-push-panel" id="stream-push-panel" hidden>
