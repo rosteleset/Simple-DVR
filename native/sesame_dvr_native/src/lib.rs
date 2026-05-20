@@ -1984,19 +1984,12 @@ fn run_static_image_archive(
     add_elapsed_ns(&shared.stats.output_setup_ns, output_setup_start);
 
     let segment_duration = static_image_segment_duration(config.segment_duration);
-    let segment_duration_ms = static_image_segment_duration_ms(segment_duration);
-    let mut base_decode_time_ms: i64 = 0;
 
     while !shared.stop.load(Ordering::Relaxed) {
         let segment_deadline = Instant::now() + segment_duration;
-        write_static_image_segment(
-            &config,
-            &shared,
-            &frame,
-            segment_duration,
-            base_decode_time_ms,
-        )?;
-        base_decode_time_ms = base_decode_time_ms.saturating_add(segment_duration_ms);
+        // Static image live segments are independent files. Keep their media timeline local
+        // to the segment; the HLS playlist marks each reset as a discontinuity.
+        write_static_image_segment(&config, &shared, &frame, segment_duration, 0)?;
 
         if !sleep_until_or_stopped(&shared, segment_deadline) {
             break;
