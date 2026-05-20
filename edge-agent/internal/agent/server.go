@@ -38,6 +38,7 @@ func (a *Agent) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write([]byte(indexHTML))
 }
 
@@ -513,16 +514,15 @@ const indexHTML = `<!doctype html>
     * { box-sizing: border-box; }
     body { margin: 0; background: #f7f5f0; color: #171717; }
     header { display: flex; align-items: center; justify-content: space-between; padding: 18px 28px; background: #fff; border-bottom: 1px solid #e7ded2; position: sticky; top: 0; z-index: 2; }
-    main { max-width: 1280px; margin: 0 auto; padding: 24px; display: grid; gap: 18px; }
+    main { max-width: 1440px; margin: 0 auto; padding: 24px; display: grid; gap: 18px; }
     h1, h2, h3 { margin: 0; }
     .card { background: #fff; border: 1px solid #e2d7ca; border-radius: 8px; padding: 18px; box-shadow: 0 10px 30px rgb(0 0 0 / 4%); }
     .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
     .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
     .section-head { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
-    .status-grid { display: grid; grid-template-columns: minmax(280px, 0.95fr) minmax(420px, 1.45fr); gap: 16px; margin-top: 14px; align-items: start; }
+    .status-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 14px; align-items: start; }
     .status-panel { min-width: 0; display: grid; gap: 8px; align-content: start; }
     .status-panel h3 { font-size: 15px; }
-    .status-panel.media { grid-column: 2; grid-row: 1 / span 2; }
     .status-panel.onvif, .status-panel.resources { grid-column: 1 / -1; }
     label { display: grid; gap: 6px; font-weight: 700; color: #727782; }
     input, select { font: inherit; padding: 11px 12px; border: 1px solid #ded4c8; border-radius: 6px; min-width: 0; background: #fff; }
@@ -544,6 +544,21 @@ const indexHTML = `<!doctype html>
     .actions button { padding: 8px 10px; }
     .muted { color: #727782; }
     .metric { display: grid; gap: 2px; }
+    .data-list { display: grid; gap: 10px; margin-top: 8px; }
+    .data-card { border: 1px solid #eee5da; border-radius: 8px; padding: 12px; display: grid; gap: 10px; min-width: 0; background: #fff; }
+    .data-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; min-width: 0; }
+    .title-stack { min-width: 0; display: grid; gap: 2px; }
+    .title-stack strong { font-size: 18px; line-height: 1.2; overflow-wrap: anywhere; }
+    .summary-line { color: #727782; overflow-wrap: anywhere; }
+    .kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px 16px; align-items: start; }
+    .kv { display: grid; gap: 3px; min-width: 0; }
+    .kv-label { color: #727782; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 0; }
+    .kv-value { min-width: 0; overflow-wrap: anywhere; }
+    .kv-value.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .full-span { grid-column: 1 / -1; }
+    .camera-list { display: grid; gap: 12px; margin-top: 12px; }
+    .camera-card { border: 1px solid #eee5da; border-radius: 8px; padding: 14px; display: grid; gap: 12px; }
+    .camera-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
     .pill { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: #eef8f0; color: #247042; font-weight: 800; }
     .pill.warn { background: #fff4dc; color: #8a6518; }
     .snapshot-preview { display: grid; gap: 10px; margin-top: 12px; }
@@ -551,7 +566,9 @@ const indexHTML = `<!doctype html>
     .error { color: #c9473d; font-weight: 800; }
     @media (max-width: 980px) {
       .grid, .status-grid { grid-template-columns: 1fr; }
-      .status-panel.media, .status-panel.onvif, .status-panel.resources { grid-column: auto; grid-row: auto; }
+      .status-panel.onvif, .status-panel.resources { grid-column: auto; }
+      .data-card-head { display: grid; }
+      .camera-actions { justify-content: flex-start; }
     }
     @media (max-width: 820px) { main { padding: 14px; } header { position: static; padding: 14px; } .card { padding: 14px; } .actions { justify-content: flex-start; } }
   </style>
@@ -722,12 +739,19 @@ function renderControlStatus(control) {
   let html = '<span class="pill ' + (control.connected ? '' : 'warn') + '">' + (control.connected ? 'подключён' : 'нет связи') + '</span>' +
     '<div class="muted">' + esc(localizeLogTimestamps(control.lastError || control.controlUrl || '')) + '</div>';
   if (commands.length) {
-    html += '<div class="table-wrap"><table class="compact-table" style="margin-top:8px"><thead><tr><th>Команда</th><th>Статус</th><th>Время</th><th>Ошибка</th></tr></thead><tbody>' +
+    html += '<div class="data-list">' +
       commands.slice(0, 6).map(cmd => {
         const commandTime = cmd.completedAt || cmd.finishedAt || cmd.startedAt || cmd.queuedAt || cmd.issuedAt || '';
-        return '<tr><td><code>' + esc(cmd.name || cmd.commandId) + '</code></td><td>' + esc(statusText(cmd.status || '')) + '</td><td class="nowrap">' + esc(formatIsoDateTime(commandTime)) + '</td><td>' + esc(localizeLogTimestamps(cmd.error || '')) + '</td></tr>';
+        const error = localizeLogTimestamps(cmd.error || '');
+        return '<div class="data-card">' +
+          '<div class="data-card-head">' +
+            '<div class="title-stack"><strong><code>' + esc(cmd.name || cmd.commandId) + '</code></strong><span class="summary-line">' + esc(formatIsoDateTime(commandTime) || '-') + '</span></div>' +
+            '<span class="pill ' + (cmd.status === 'completed' ? '' : 'warn') + '">' + esc(statusText(cmd.status || '')) + '</span>' +
+          '</div>' +
+          (error ? '<div class="kv"><span class="kv-label">Ошибка</span><span class="kv-value">' + esc(error) + '</span></div>' : '') +
+        '</div>';
       }).join('') +
-      '</tbody></table></div>';
+      '</div>';
   }
   return html;
 }
@@ -735,7 +759,7 @@ function renderControlStatus(control) {
 function renderMediaStatus(media) {
   const summary = media.filter(x => x.running).length + ' активно / ' + media.length + ' всего';
   if (!media.length) return summary;
-  return '<div>' + summary + '</div><div class="table-wrap"><table class="compact-table" style="margin-top:8px"><thead><tr><th>Камера</th><th>Backend</th><th>Транспорт</th><th>Состояние</th><th>Битрейт</th><th>Пакеты</th><th>Последние данные</th><th>Рестарты</th></tr></thead><tbody>' +
+  return '<div>' + summary + '</div><div class="data-list">' +
     media.map(item => {
       const stats = item.stats || {};
       const state = item.running ? (stats.connected ? 'connected' : (item.nextRetry ? 'retry' : 'starting')) : 'stopped';
@@ -745,9 +769,22 @@ function renderMediaStatus(media) {
       const bytes = stats.inputBytes || stats.outputBytes || 0;
       const packets = stats.packetsTotal ? (stats.packetsTotal + ' (' + (stats.videoPackets || 0) + 'v/' + (stats.audioPackets || 0) + 'a)') : (stats.videoFrames ? stats.videoFrames + ' кадров' : '-');
       const lastPacket = formatIsoDateTime(stats.lastPacketAt || stats.lastProgressAt);
-      const lastKeyframe = stats.lastKeyframeAt ? '<div class="muted">key ' + esc(formatIsoDateTime(stats.lastKeyframeAt)) + '</div>' : '';
-      return '<tr><td><code>' + esc(item.cameraName || item.cameraId) + '</code></td><td>' + esc(item.backend || '') + (codec ? '<div class="muted">' + esc(codec) + '</div>' : '') + '</td><td class="nowrap">' + esc((item.transport || '').toUpperCase() || '-') + '</td><td><span class="pill ' + (state === 'connected' ? '' : 'warn') + '">' + esc(mediaStateText(state)) + '</span></td><td><div class="metric"><span>' + esc(bitrate) + '</span><span class="muted">' + esc(formatBytes(bytes)) + '</span></div></td><td>' + esc(packets) + '</td><td class="nowrap">' + esc(lastPacket || '-') + lastKeyframe + '</td><td>' + (item.restarts || 0) + '</td></tr>';
-    }).join('') + '</tbody></table></div>';
+      const lastKeyframe = stats.lastKeyframeAt ? formatIsoDateTime(stats.lastKeyframeAt) : '';
+      return '<div class="data-card">' +
+        '<div class="data-card-head">' +
+          '<div class="title-stack"><strong><code>' + esc(item.cameraName || item.cameraId) + '</code></strong><span class="summary-line">' + esc(item.backend || '-') + (codec ? ' · ' + esc(codec) : '') + '</span></div>' +
+          '<span class="pill ' + (state === 'connected' ? '' : 'warn') + '">' + esc(mediaStateText(state)) + '</span>' +
+        '</div>' +
+        '<div class="kv-grid">' +
+          kv('Транспорт', (item.transport || '').toUpperCase() || '-') +
+          kv('Битрейт', bitrate + ' · ' + formatBytes(bytes)) +
+          kv('Пакеты', packets) +
+          kv('Последние данные', lastPacket || '-') +
+          kv('Keyframe', lastKeyframe || '-') +
+          kv('Рестарты', String(item.restarts || 0)) +
+        '</div>' +
+      '</div>';
+    }).join('') + '</div>';
 }
 
 function renderOnvifStatus(items, spool, discovery) {
@@ -755,13 +792,24 @@ function renderOnvifStatus(items, spool, discovery) {
   const spoolText = spool && spool.queuedEvents ? '<div class="muted">spool ' + (spool.queuedEvents || 0) + ' в очереди / ' + (spool.droppedEvents || 0) + ' потеряно</div>' : '';
   const discoveryText = discovery && discovery.lastScanAt ? '<div class="muted">поиск: ' + (discovery.candidates || []).length + ' кандидатов · ' + esc(formatIsoDateTime(discovery.lastScanAt)) + '</div>' : '';
   if (!items.length) return summary + spoolText + discoveryText;
-  return '<div>' + summary + '</div><div class="table-wrap"><table class="compact-table" style="margin-top:8px"><thead><tr><th>Камера</th><th>Режим</th><th>Состояние</th><th>Опросы</th><th>События</th><th>Ошибка</th></tr></thead><tbody>' +
+  return '<div>' + summary + '</div><div class="data-list">' +
     items.map(item => {
       const state = item.running ? (item.nextRetry ? 'retry' : 'running') : 'stopped';
       const mode = item.mode || '';
       const eventText = (item.eventsSent || 0) + ' отправлено / ' + (item.eventsReceived || 0) + ' получено';
-      return '<tr><td><code>' + esc(item.cameraName || item.cameraId) + '</code></td><td>' + esc(mode) + '</td><td>' + esc(statusText(item.state || state)) + '</td><td>' + (item.pulls || 0) + '</td><td>' + esc(eventText) + '</td><td>' + esc(localizeLogTimestamps(item.lastError || item.fallbackReason || '')) + '</td></tr>';
-    }).join('') + '</tbody></table></div>' + spoolText + discoveryText;
+      const error = localizeLogTimestamps(item.lastError || item.fallbackReason || '');
+      return '<div class="data-card">' +
+        '<div class="data-card-head">' +
+          '<div class="title-stack"><strong><code>' + esc(item.cameraName || item.cameraId) + '</code></strong><span class="summary-line">' + esc(mode || '-') + '</span></div>' +
+          '<span class="pill ' + ((item.state || state) === 'running' ? '' : 'warn') + '">' + esc(statusText(item.state || state)) + '</span>' +
+        '</div>' +
+        '<div class="kv-grid">' +
+          kv('Опросы', String(item.pulls || 0)) +
+          kv('События', eventText) +
+          (error ? kv('Ошибка', error, 'full-span') : '') +
+        '</div>' +
+      '</div>';
+    }).join('') + '</div>' + spoolText + discoveryText;
 }
 
 function renderResources(resources) {
@@ -852,16 +900,29 @@ function renderCameras(cameras) {
     root.innerHTML = '<p class="muted">Камер пока нет.</p>';
     return;
   }
-  root.innerHTML = '<div class="table-wrap"><table class="compact-table"><thead><tr><th>ID</th><th>Название</th><th>RTSP</th><th>Транспорт</th><th>Timestamp</th><th>ONVIF</th><th></th></tr></thead><tbody>' +
-    cameras.map(c => '<tr><td><code>' + esc(c.id) + '</code></td><td>' + esc(c.name) + '</td><td class="url-cell">' + esc(c.rtspUrl) + '</td><td class="nowrap">' + esc((c.rtspTransport || 'tcp').toUpperCase()) + '</td><td class="nowrap">' + esc(c.rtmpTimestampRewriteFps ? c.rtmpTimestampRewriteFps + ' fps' : '-') + '</td><td>' + esc(c.onvif.host || '') + '</td><td class="actions-cell"><div class="actions">' +
-      '<button onclick="testCamera(\'' + escAttr(c.id) + '\')">RTSP</button>' +
-      '<button onclick="testOnvif(\'' + escAttr(c.id) + '\')">ONVIF</button>' +
-      '<button onclick="testSnapshot(\'' + escAttr(c.id) + '\')">Snapshot</button>' +
-      '<button onclick="startOnvifEvents(\'' + escAttr(c.id) + '\')">Старт событий</button>' +
-      '<button onclick="stopOnvifEvents(\'' + escAttr(c.id) + '\')">Стоп событий</button>' +
-      '<button onclick="editCamera(\'' + escAttr(c.id) + '\')">Изменить</button>' +
-      '<button class="danger" onclick="deleteCamera(\'' + escAttr(c.id) + '\')">Удалить</button>' +
-    '</div></td></tr>').join('') + '</tbody></table></div>';
+  root.innerHTML = '<div class="camera-list">' +
+    cameras.map(c => {
+      const id = escAttr(c.id);
+      return '<div class="camera-card">' +
+        '<div class="data-card-head">' +
+          '<div class="title-stack"><strong><code>' + esc(c.id) + '</code> · ' + esc(c.name || '') + '</strong><span class="summary-line">' + esc(c.rtspUrl || '') + '</span></div>' +
+          '<div class="camera-actions">' +
+            '<button onclick="testCamera(\'' + id + '\')">RTSP</button>' +
+            '<button onclick="testOnvif(\'' + id + '\')">ONVIF</button>' +
+            '<button onclick="testSnapshot(\'' + id + '\')">Snapshot</button>' +
+            '<button onclick="startOnvifEvents(\'' + id + '\')">Старт событий</button>' +
+            '<button onclick="stopOnvifEvents(\'' + id + '\')">Стоп событий</button>' +
+            '<button onclick="editCamera(\'' + id + '\')">Изменить</button>' +
+            '<button class="danger" onclick="deleteCamera(\'' + id + '\')">Удалить</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="kv-grid">' +
+          kv('Транспорт', (c.rtspTransport || 'tcp').toUpperCase()) +
+          kv('Timestamp', c.rtmpTimestampRewriteFps ? c.rtmpTimestampRewriteFps + ' fps' : '-') +
+          kv('ONVIF', c.onvif.host || '-') +
+        '</div>' +
+      '</div>';
+    }).join('') + '</div>';
 }
 
 function showCameraForm() {
@@ -1051,6 +1112,10 @@ function formatIsoDateTime(value) {
 }
 function localizeLogTimestamps(value) {
   return String(value || '').replace(LOG_ISO_TIMESTAMP_RE, timestamp => formatLogDateTime(timestamp) || timestamp);
+}
+function kv(label, value, extraClass = '') {
+  const className = extraClass ? 'kv ' + extraClass : 'kv';
+  return '<div class="' + className + '"><span class="kv-label">' + esc(label) + '</span><span class="kv-value">' + esc(value || '-') + '</span></div>';
 }
 function statusText(value) {
   const map = {
