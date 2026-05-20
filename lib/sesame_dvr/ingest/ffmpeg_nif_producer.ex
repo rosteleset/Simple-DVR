@@ -14,6 +14,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   alias SesameDvr.Native.FFmpegIngest
 
   @direct_archive_init_filename "self-initializing"
+  @static_image_live_segment_duration 1.0
 
   @impl true
   def name, do: "ffmpeg_nif"
@@ -202,13 +203,43 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       playlist_path: Map.fetch!(output, :playlist_path),
       segment_pattern: Map.fetch!(output, :segment_pattern),
       init_filename: init_filename,
-      segment_duration: config.segment_duration,
+      segment_duration: effective_segment_duration(config, camera, source),
       rtsp_transport_tcp: rtsp_source?(source),
       copy_audio: copy_audio?(camera),
       output_mode: Map.fetch!(output, :output_mode),
       target_request_pid: ArchiveTargetBroker.pid()
     }
   end
+
+  @doc false
+  def effective_segment_duration(%Config{} = config, %Camera{} = camera, source) do
+    if static_image_source?(camera, source) and camera.archive_enabled == false do
+      static_image_live_segment_duration(config.segment_duration)
+    else
+      config.segment_duration
+    end
+  end
+
+  defp static_image_live_segment_duration(duration) when is_number(duration) and duration > 0 do
+    min(duration * 1.0, @static_image_live_segment_duration)
+  end
+
+  defp static_image_live_segment_duration(_duration), do: @static_image_live_segment_duration
+
+  defp static_image_source?(%Camera{source_type: "image"}, _source), do: true
+
+  defp static_image_source?(_camera, source) when is_binary(source) do
+    source
+    |> String.split(["?", "#"], parts: 2)
+    |> List.first()
+    |> String.downcase()
+    |> then(fn source ->
+      String.starts_with?(source, "jpeg://") or String.ends_with?(source, ".jpg") or
+        String.ends_with?(source, ".jpeg")
+    end)
+  end
+
+  defp static_image_source?(_camera, _source), do: false
 
   defp ingest_source(%Camera{
          source_type: "push",
