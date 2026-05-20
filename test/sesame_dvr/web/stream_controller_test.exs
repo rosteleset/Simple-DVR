@@ -609,6 +609,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
           "name" => name,
           "source" => Path.join(System.tmp_dir!(), "missing-new-input.mp4"),
           "enabled" => false,
+          "archiveEnabled" => false,
           "retentionDays" => "6h",
           "ingestProducer" => "ffmpeg_nif",
           "authMode" => "static",
@@ -623,6 +624,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert %{
              "name" => ^name,
              "enabled" => false,
+             "archiveEnabled" => false,
              "supervisorRunning" => false,
              "ingestProducer" => "ffmpeg_nif",
              "effectiveIngestProducer" => "ffmpeg_nif",
@@ -632,6 +634,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
              Jason.decode!(create_conn.resp_body)
 
     assert {:ok, added} = Store.fetch_camera(name)
+    assert added.archive_enabled == false
     assert added.retention_days == 0.25
     assert added.ingest_producer == "ffmpeg_nif"
     assert added.auth_mode == "static"
@@ -643,6 +646,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
         "/api/streams/#{name}",
         Jason.encode!(%{
           "source" => Path.join(System.tmp_dir!(), "missing-updated-input.mp4"),
+          "archiveEnabled" => true,
           "retentionDays" => "180m",
           "rtmpPushUrl" => "rtmp://127.0.0.1/live/#{name}",
           "ingestProducer" => nil,
@@ -659,6 +663,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     assert %{
              "source" => updated_source,
+             "archiveEnabled" => true,
              "ingestProducer" => nil,
              "effectiveIngestProducer" => "ffmpeg_nif",
              "authMode" => "authBackend",
@@ -672,6 +677,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     assert {:ok, updated} = Store.fetch_camera(name)
     assert String.ends_with?(updated.source, "missing-updated-input.mp4")
+    assert updated.archive_enabled == true
     assert updated.retention_days == 0.125
     assert updated.ingest_producer == nil
     assert updated.auth_mode == "authBackend"

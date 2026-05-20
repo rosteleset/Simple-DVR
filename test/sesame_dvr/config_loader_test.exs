@@ -131,6 +131,7 @@ defmodule SesameDvr.Config.LoaderTest do
                name: "static-cam",
                source_type: "image",
                source: "/var/dvr/static-sources/static-cam.jpg",
+               archive_enabled: false,
                push: nil
              }
            ] = config.cameras
@@ -313,6 +314,7 @@ defmodule SesameDvr.Config.LoaderTest do
             "name" => "cam2",
             "source" => "https://example.invalid/video.ts",
             "enabled" => false,
+            "archiveEnabled" => false,
             "retentionDays" => "6h",
             "authMode" => "static",
             "authToken" => "secret-token",
@@ -379,9 +381,11 @@ defmodule SesameDvr.Config.LoaderTest do
     assert is_binary(id)
     assert Enum.at(config.cameras, 0).source == "rtsp://camera-source"
     assert Enum.at(config.cameras, 0).enabled == true
+    assert Enum.at(config.cameras, 0).archive_enabled == true
     assert Enum.at(config.cameras, 0).retention_days == 3
     assert Enum.at(config.cameras, 0).disable_audio == true
     assert Enum.at(config.cameras, 1).enabled == false
+    assert Enum.at(config.cameras, 1).archive_enabled == false
     assert Enum.at(config.cameras, 1).retention_days == 0.25
     assert Enum.at(config.cameras, 1).auth_mode == "static"
     assert Enum.at(config.cameras, 1).auth_token == "secret-token"

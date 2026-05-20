@@ -192,7 +192,11 @@ https://<domain>/admin?token=...
   добавляться version query, чтобы running-поток перезапустился при замене файла.
 - `JPEG файл` - файл, который web UI загружает на сервер для `sourceType=image`;
   из него `ffmpeg_nif` формирует статический H.264/fMP4 видеопоток для
-  архива/HLS и WHEP.
+  live HLS и WHEP.
+- `Писать архив` - включает долговременное хранение сегментов потока. Если
+  выключить, сервер оставляет только минимальный live-buffer для live playback и
+  сразу удаляет старые сегменты этого потока из storage/catalog. Для JPEG
+  источников архив по умолчанию выключен.
 - `Retention` - срок хранения архива. Можно задавать числа в днях или строки
   `7d`, `6h`, `180m`.
 - `Authorization`:
@@ -250,6 +254,10 @@ segments напрямую в выбранный storage volume. Внешний `
 - управление масштабом timeline;
 - переход к выбранному времени;
 - выгрузку MP4-фрагмента.
+
+Если у потока выключено `Писать архив`, embed-плеер работает как live-only:
+не показывает режим `Archive`, не рисует archive timeline и не предлагает MP4
+export, даже если URL открыт с `dvr=true`.
 
 Ссылка на embed-плеер:
 
@@ -885,10 +893,13 @@ DELETE /<camera>/whep/<session_id>
 
 `/<camera>/recording_status.json` отдаёт совместимые с Flussonic диапазоны
 архива; в каждом range поля `from` и `duration` отдаются целыми Unix seconds.
+Для потоков с выключенным `Писать архив` этот endpoint возвращает пустой список
+ranges и `archiveEnabled=false`.
 
 `/<camera>/timeline_ranges.json` используется embed-плеером для шкалы архива.
 Он принимает `from`/`to` в Unix seconds и `bucket` в секундах, возвращает только
 нужное окно ranges и при большом масштабе может агрегировать соседние диапазоны.
+Для live-only потоков возвращает пустой список ranges и `archiveEnabled=false`.
 Внешним интеграциям нужно продолжать использовать `recording_status.json`.
 
 Для административного API `GET /api/onvif/devices/:id/events` параметры `page`/`pageSize` и `before`/`after` загружают список кусками. `timelineFrom`/`timelineTo` задают отдельный кусок `timelineEvents`, `timelineCarry=true` добавляет последнее событие перед началом окна для восстановления состояния, а `events=false` отключает выдачу страницы списка и используется для лёгких timeline-only запросов.

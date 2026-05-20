@@ -158,6 +158,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert %{
              "stream" => "cam1",
              "live" => %{"hls" => true, "running" => true},
+             "archive" => %{"enabled" => true},
              "webrtc" => %{
                "available" => true,
                "running" => true,
@@ -166,6 +167,17 @@ defmodule SesameDvr.Web.PlayerControllerTest do
                "reason" => nil
              }
            } = Jason.decode!(conn.resp_body)
+  end
+
+  test "playback info exposes disabled archive for live-only streams" do
+    :sys.replace_state(Store, fn config ->
+      %{config | cameras: [%{hd(config.cameras) | archive_enabled: false}]}
+    end)
+
+    conn = conn(:get, "/cam1/playback_info.json") |> Router.call([])
+
+    assert conn.status == 200
+    assert %{"archive" => %{"enabled" => false}} = Jason.decode!(conn.resp_body)
   end
 
   test "serves ONVIF motion intervals for embed player timeline" do

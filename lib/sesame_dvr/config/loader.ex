@@ -124,6 +124,8 @@ defmodule SesameDvr.Config.Loader do
              source_type: source_type,
              push: push,
              enabled: boolean_value(raw, "enabled", true),
+             archive_enabled:
+               source_type != "image" and boolean_value(raw, "archiveEnabled", true),
              retention_days: retention_days,
              disable_audio: Map.get(raw, "disableAudio", false) == true,
              ingest_producer: ingest_producer,

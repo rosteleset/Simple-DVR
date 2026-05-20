@@ -62,7 +62,7 @@ Playback endpoints отдают CORS headers, чтобы embed/player мог р�
 | Метод | Путь | Query/Body | Назначение |
 | --- | --- | --- | --- |
 | `GET` | `/:camera/embed.html` | `dvr=true|false`, `token` | Встроенный player. |
-| `GET` | `/:camera/playback_info.json` | `token` | Доступность HLS/WebRTC и codec summary. |
+| `GET` | `/:camera/playback_info.json` | `token` | Доступность HLS/WebRTC, archive flag и codec summary. |
 | `GET` | `/:camera/live.m3u8` | `token` | Live HLS playlist. |
 | `GET` | `/:camera/index.m3u8` | `token` | Alias live HLS. |
 | `GET` | `/:camera/video.m3u8` | `token` | Alias live HLS. |
@@ -145,6 +145,7 @@ Stream body использует поля камеры из `config.json`:
   "source": "rtsp://user:pass@10.0.0.10/stream",
   "sourceType": "direct",
   "enabled": true,
+  "archiveEnabled": true,
   "retentionDays": "6h",
   "disableAudio": false,
   "ingestProducer": "ffmpeg_nif",
@@ -160,6 +161,13 @@ Stream body использует поля камеры из `config.json`:
 - `image`: статический JPEG source. Сначала загрузите JPEG через
   `PUT /api/streams/:name/static-image`, затем сохраните возвращённый `source`
   в stream config.
+
+`archiveEnabled=false` отключает долговременный архив для потока. Ingest всё
+равно пишет минимальный live-buffer, чтобы работали live HLS/WebRTC, но старые
+сегменты этого потока сразу вычищаются из storage/catalog. Для `sourceType=image`
+архив по умолчанию отключён. Для таких потоков `recording_status.json` и
+`timeline_ranges.json` возвращают пустые archive ranges, а `playback_info.json`
+возвращает `archive.enabled=false`.
 
 | Метод | Путь | Body/Query | Назначение |
 | --- | --- | --- | --- |

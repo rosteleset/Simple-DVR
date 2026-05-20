@@ -24,6 +24,8 @@ defmodule SesameDvr.Web.PlayerController do
 
     case ControllerHelpers.fetch_camera(camera_name) do
       {:ok, _config, camera} ->
+        dvr? = dvr? and camera.archive_enabled != false
+
         with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "player", dvr?) do
           serve_file(conn, "index.html", "text/html")
         else
@@ -96,6 +98,9 @@ defmodule SesameDvr.Web.PlayerController do
       live: %{
         hls: true,
         running: running?
+      },
+      archive: %{
+        enabled: camera.archive_enabled != false
       },
       webrtc: %{
         available: webrtc_available?,

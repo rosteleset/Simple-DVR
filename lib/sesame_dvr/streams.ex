@@ -42,6 +42,7 @@ defmodule SesameDvr.Streams do
     source_type: "sourceType",
     push: "push",
     enabled: "enabled",
+    archive_enabled: "archiveEnabled",
     retention_days: "retentionDays",
     disable_audio: "disableAudio",
     ingest_producer: "ingestProducer",
@@ -512,6 +513,7 @@ defmodule SesameDvr.Streams do
       ffmpegStartedAtUnix: runtime.ffmpeg_started_at_unix,
       ffmpegUptimeSeconds: runtime.ffmpeg_uptime_seconds,
       ingestStats: Map.get(runtime, :ingest_stats, %{}),
+      archiveEnabled: archive_enabled?(camera),
       retentionDays: camera.retention_days,
       disableAudio: camera.disable_audio,
       ingestProducer: camera.ingest_producer,
@@ -527,6 +529,9 @@ defmodule SesameDvr.Streams do
 
   defp effective_ingest_producer(_config, %Camera{source_type: "push"}), do: "push"
   defp effective_ingest_producer(config, camera), do: Producer.name(config, camera)
+
+  defp archive_enabled?(%Camera{archive_enabled: false}), do: false
+  defp archive_enabled?(_camera), do: true
 
   defp push_status(nil), do: nil
 
@@ -756,6 +761,41 @@ defmodule SesameDvr.Streams do
     latest_unix = latest_entry_unix(latest_entry)
     current_write = current_archive_write(config, camera, runtime)
 
+    if not archive_enabled?(camera) do
+      %{
+        enabled: false,
+        liveBuffer: true,
+        writing: false,
+        latestUnix: latest_unix,
+        lagSeconds: nil,
+        staleAfterSeconds: nil,
+        reason: nil,
+        message: nil,
+        currentWriteVolumeId: current_write && current_write.volumeId,
+        currentWritePath: current_write && Map.get(current_write, :path),
+        latestVolumeId: latest_entry && Map.get(latest_entry, :volume_id),
+        latestRelative: latest_entry && Map.get(latest_entry, :relative)
+      }
+    else
+      archive_status_for_enabled_archive(
+        runtime,
+        config,
+        ffprobe_summary,
+        latest_entry,
+        latest_unix,
+        current_write
+      )
+    end
+  end
+
+  defp archive_status_for_enabled_archive(
+         runtime,
+         config,
+         ffprobe_summary,
+         latest_entry,
+         latest_unix,
+         current_write
+       ) do
     now_unix = System.system_time(:second)
     lag_seconds = if latest_unix, do: max(now_unix - latest_unix, 0)
     stale_after_seconds = archive_stale_after_seconds(config, ffprobe_summary, latest_unix)
@@ -775,6 +815,8 @@ defmodule SesameDvr.Streams do
       )
 
     %{
+      enabled: true,
+      liveBuffer: false,
       writing: writing,
       latestUnix: latest_unix,
       lagSeconds: lag_seconds,

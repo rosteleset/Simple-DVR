@@ -50,6 +50,7 @@ defmodule SesameDvr.Config do
               source_type: "direct",
               push: nil,
               enabled: true,
+              archive_enabled: true,
               retention_days: nil,
               disable_audio: false,
               ingest_producer: nil,

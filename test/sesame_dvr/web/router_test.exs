@@ -746,6 +746,40 @@ defmodule SesameDvr.Web.RouterTest do
     assert archive_end > archive_start
   end
 
+  test "recording status and timeline do not expose live-buffer ranges when archive is disabled",
+       %{
+         camera_name: camera_name
+       } do
+    :sys.replace_state(Store, fn config ->
+      updated =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera -> %{camera | archive_enabled: false}
+          camera -> camera
+        end)
+
+      %{config | cameras: updated}
+    end)
+
+    recording_conn = conn(:get, "/#{camera_name}/recording_status.json") |> Router.call([])
+
+    timeline_conn =
+      conn(:get, "/#{camera_name}/timeline_ranges.json?bucket=60") |> Router.call([])
+
+    assert recording_conn.status == 200
+
+    assert [%{"archiveEnabled" => false, "ranges" => []}] =
+             Jason.decode!(recording_conn.resp_body)
+
+    assert timeline_conn.status == 200
+
+    assert %{
+             "archiveEnabled" => false,
+             "archiveStart" => nil,
+             "archiveEnd" => nil,
+             "ranges" => []
+           } = Jason.decode!(timeline_conn.resp_body)
+  end
+
   test "normalizes recording range durations for JSON response" do
     assert [
              %{from: 1000, duration: 5, extra: "kept"},

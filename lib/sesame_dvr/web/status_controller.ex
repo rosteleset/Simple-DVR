@@ -16,8 +16,8 @@ defmodule SesameDvr.Web.StatusController do
   def show(conn, camera_name) do
     Profiling.span("web.status_controller.show", %{camera: camera_name}, fn ->
       case ControllerHelpers.fetch_camera(camera_name) do
-        {:ok, config, _camera} ->
-          case archive_status(config, camera_name) do
+        {:ok, config, camera} ->
+          case archive_status(config, camera_name, camera) do
             nil ->
               Plug.Conn.send_resp(conn, 404, "No segments")
 
@@ -31,7 +31,11 @@ defmodule SesameDvr.Web.StatusController do
     end)
   end
 
-  defp archive_status(%Config{storage: %Config.Storage{}} = config, camera_name) do
+  defp archive_status(_config, camera_name, %{archive_enabled: false}) do
+    archive_disabled_status(camera_name)
+  end
+
+  defp archive_status(%Config{storage: %Config.Storage{}} = config, camera_name, _camera) do
     view =
       CatalogReader.load(config,
         status_snapshot: VolumeManager.snapshot(include_catalog_counts: false)
@@ -39,6 +43,7 @@ defmodule SesameDvr.Web.StatusController do
 
     %{
       stream: camera_name,
+      archiveEnabled: true,
       ranges: archive_ranges_for_response(config, camera_name, view),
       gapReasons: CatalogReader.gap_reasons(config, camera_name, view: view),
       unavailableVolumes: view.unavailableVolumes
@@ -49,12 +54,27 @@ defmodule SesameDvr.Web.StatusController do
     :exit, _reason -> legacy_archive_status(camera_name)
   end
 
-  defp archive_status(_config, camera_name), do: legacy_archive_status(camera_name)
+  defp archive_status(_config, camera_name, _camera), do: legacy_archive_status(camera_name)
+
+  defp archive_disabled_status(camera_name) do
+    %{
+      stream: camera_name,
+      archiveEnabled: false,
+      ranges: [],
+      gapReasons: [],
+      unavailableVolumes: []
+    }
+  end
 
   defp legacy_archive_status(camera_name) do
     case runtime_archive_ranges(camera_name) do
       ranges when is_list(ranges) ->
-        %{stream: camera_name, ranges: normalize_ranges_for_response(ranges), gapReasons: []}
+        %{
+          stream: camera_name,
+          archiveEnabled: true,
+          ranges: normalize_ranges_for_response(ranges),
+          gapReasons: []
+        }
 
       _other ->
         nil
@@ -179,7 +199,7 @@ defmodule SesameDvr.Web.StatusController do
           with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "player", true) do
             conn = Plug.Conn.fetch_query_params(conn)
 
-            case timeline_archive_status(config, camera_name, conn.params) do
+            case timeline_archive_status(config, camera_name, camera, conn.params) do
               nil -> ControllerHelpers.send_json(conn, 200, empty_timeline_ranges(camera_name))
               status -> ControllerHelpers.send_json(conn, 200, status)
             end
@@ -193,8 +213,12 @@ defmodule SesameDvr.Web.StatusController do
     end)
   end
 
-  defp timeline_archive_status(%Config{} = config, camera_name, params) do
-    case archive_status(config, camera_name) do
+  defp timeline_archive_status(%Config{}, camera_name, %{archive_enabled: false}, _params) do
+    empty_timeline_ranges(camera_name, false)
+  end
+
+  defp timeline_archive_status(%Config{} = config, camera_name, camera, params) do
+    case archive_status(config, camera_name, camera) do
       nil ->
         nil
 
@@ -209,6 +233,7 @@ defmodule SesameDvr.Web.StatusController do
 
         %{
           stream: camera_name,
+          archiveEnabled: Map.get(status, :archiveEnabled, true),
           ranges: timeline_ranges_for_response(bounds, window_from, window_to, bucket),
           archiveStart: archive_start,
           archiveEnd: archive_end,
@@ -220,9 +245,10 @@ defmodule SesameDvr.Web.StatusController do
     end
   end
 
-  defp empty_timeline_ranges(camera_name) do
+  defp empty_timeline_ranges(camera_name, archive_enabled \\ true) do
     %{
       stream: camera_name,
+      archiveEnabled: archive_enabled,
       ranges: [],
       archiveStart: nil,
       archiveEnd: nil,

@@ -406,6 +406,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "pageStreams"
     assert js_conn.resp_body =~ "renderStreamPagination"
     assert js_conn.resp_body =~ "STREAM_PAGE_SIZE_OPTIONS"
+    assert js_conn.resp_body =~ "archiveEnabled"
     assert js_conn.resp_body =~ "payload.retentionDays = retention"
     refute js_conn.resp_body =~ "srsStreamName"
     refute js_conn.resp_body =~ "whepStreamName"

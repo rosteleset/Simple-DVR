@@ -49,6 +49,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     ensure_archive_index_queue!()
     :ok = ArchiveIndexQueue.flush()
     :sys.replace_state(Store, fn _state -> config end)
+    clear_archive_target_broker_cache()
 
     assert {:ok, target} = ArchiveTargetBroker.target_for("cam1", unix_ms)
     File.mkdir_p!(Path.dirname(target.segment_path))
@@ -63,6 +64,92 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     assert %{pending: 1} = wait_for_queue_pending(1)
     refute File.exists?(HourIndex.path(Path.dirname(target.segment_path)))
     refute File.exists?(GlobalCatalog.path(%Volume{id: target.volume_id, root: root}))
+  end
+
+  test "keeps only latest segment for static image streams" do
+    root = tmp_dir()
+    image_path = Path.join(root, "static-sources/stub.jpg")
+    camera = %Camera{name: "stub", source_type: "image", source: image_path}
+    config = %Config{dvr_root: root, cameras: [camera], segment_duration: 4}
+    old_config = Store.get()
+    old_unix_ms = DateTime.to_unix(~U[2026-05-10 07:59:56Z], :millisecond)
+    latest_unix_ms = DateTime.to_unix(~U[2026-05-10 08:00:00Z], :millisecond)
+
+    on_exit(fn ->
+      _ = ArchiveIndexQueue.flush()
+      :sys.replace_state(Store, fn _state -> old_config end)
+      File.rm_rf(root)
+    end)
+
+    ensure_archive_target_broker!()
+    ensure_archive_index_queue!()
+    :ok = ArchiveIndexQueue.flush()
+    :sys.replace_state(Store, fn _state -> config end)
+    clear_archive_target_broker_cache()
+
+    assert {:ok, old_target} = ArchiveTargetBroker.target_for(camera.name, old_unix_ms)
+    commit_segment(camera.name, old_target, old_unix_ms)
+    assert File.exists?(old_target.segment_path)
+
+    assert {:ok, latest_target} = ArchiveTargetBroker.target_for(camera.name, latest_unix_ms)
+    commit_segment(camera.name, latest_target, latest_unix_ms)
+
+    refute File.exists?(old_target.segment_path)
+    refute File.dir?(Path.dirname(old_target.segment_path))
+    assert File.exists?(latest_target.segment_path)
+    assert %{pending: 0} = ArchiveIndexQueue.stats()
+
+    assert {:ok, hour_index} = HourIndex.load(Path.dirname(latest_target.segment_path))
+
+    assert Enum.map(hour_index.segments, & &1.filename) == [
+             Path.basename(latest_target.segment_path)
+           ]
+
+    assert {:ok, catalog} = GlobalCatalog.load(%Volume{id: latest_target.volume_id, root: root})
+    assert Map.keys(catalog.cameras[camera.name]) == [latest_target.hour_key]
+  end
+
+  test "keeps only live window segments when archive is disabled" do
+    root = tmp_dir()
+    camera = %Camera{name: "live-only", source: "rtsp://example.invalid", archive_enabled: false}
+    config = %Config{dvr_root: root, cameras: [camera], segment_duration: 4, live_window: 2}
+    old_config = Store.get()
+    base_unix_ms = DateTime.to_unix(~U[2026-05-10 07:10:00Z], :millisecond)
+
+    on_exit(fn ->
+      _ = ArchiveIndexQueue.flush()
+      :sys.replace_state(Store, fn _state -> old_config end)
+      File.rm_rf(root)
+    end)
+
+    ensure_archive_target_broker!()
+    ensure_archive_index_queue!()
+    :ok = ArchiveIndexQueue.flush()
+    :sys.replace_state(Store, fn _state -> config end)
+    clear_archive_target_broker_cache()
+
+    targets =
+      for index <- 0..3 do
+        unix_ms = base_unix_ms + index * 4_000
+        assert {:ok, target} = ArchiveTargetBroker.target_for(camera.name, unix_ms)
+        commit_segment(camera.name, target, unix_ms)
+        target
+      end
+
+    [first, second, third, fourth] = targets
+
+    refute File.exists?(first.segment_path)
+    refute File.exists?(second.segment_path)
+    assert File.exists?(third.segment_path)
+    assert File.exists?(fourth.segment_path)
+    assert %{pending: 0} = ArchiveIndexQueue.stats()
+
+    assert {:ok, hour_index} = HourIndex.load(Path.dirname(fourth.segment_path))
+
+    assert Enum.map(hour_index.segments, & &1.filename) == [
+             Path.basename(third.segment_path),
+             Path.basename(fourth.segment_path)
+           ]
   end
 
   defp tmp_dir do
@@ -88,6 +175,24 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
       start_supervised!(ArchiveTargetBroker)
       :ok
     end
+  end
+
+  defp clear_archive_target_broker_cache do
+    :sys.replace_state(ArchiveTargetBroker, &%{&1 | config_cache: nil})
+  end
+
+  defp commit_segment(camera_name, target, unix_ms) do
+    File.mkdir_p!(Path.dirname(target.segment_path))
+    File.write!(target.segment_path, "segment")
+
+    send(
+      ArchiveTargetBroker.pid(),
+      {:sesame_dvr_archive_segment_committed, camera_name, target.volume_id, target.segment_path,
+       target.relative, target.hour_key, unix_ms, 4.0}
+    )
+
+    :sys.get_state(ArchiveTargetBroker)
+    :ok
   end
 
   defp wait_for_queue_pending(expected, attempts \\ 20)

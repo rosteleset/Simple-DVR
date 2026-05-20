@@ -531,6 +531,7 @@
     authMode: document.getElementById("stream-auth-mode"),
     authToken: document.getElementById("stream-auth-token"),
     enabled: document.getElementById("stream-enabled"),
+    archiveEnabled: document.getElementById("stream-archive-enabled"),
     disableAudio: document.getElementById("stream-disable-audio"),
     newStream: document.getElementById("new-stream"),
     startStream: document.getElementById("start-stream"),
@@ -3565,14 +3566,15 @@
     const searched = searchFilteredStreams();
     const enabledStreams = searched.filter((stream) => stream.enabled);
     const runtimeStreams = searched.filter((stream) => stream.runtimeDesired);
+    const archiveRuntimeStreams = runtimeStreams.filter(archiveConfigured);
     return {
       total: state.streams.length,
       enabled: enabledStreams.length,
       disabled: searched.filter((stream) => !stream.enabled).length,
       runtimeDesired: runtimeStreams.length,
       runtimeStopped: searched.filter((stream) => !stream.runtimeDesired).length,
-      archiveWriting: runtimeStreams.filter(archiveWriting).length,
-      archiveNotWriting: runtimeStreams.filter((stream) => !archiveWriting(stream)).length,
+      archiveWriting: archiveRuntimeStreams.filter(archiveWriting).length,
+      archiveNotWriting: archiveRuntimeStreams.filter((stream) => !archiveWriting(stream)).length,
       ffmpegRunning: searched.filter((stream) => stream.runtimeDesired && stream.running).length,
       ffmpegFailed: searched.filter((stream) => stream.runtimeDesired && !stream.running).length,
       ffmpegNif: searched.filter((stream) => effectiveIngestProducer(stream) === "ffmpeg_nif").length,
@@ -3926,12 +3928,13 @@
     if (!stream || !stream.runtimeDesired) return false;
     const status = stream.archiveStatus || null;
     if (!status) return Boolean(stream.running);
+    if (status.enabled === false) return Boolean(stream.running);
     return status.writing === true;
   }
 
   function streamArchiveProblem(stream) {
     const status = stream && stream.archiveStatus ? stream.archiveStatus : null;
-    if (!stream || !stream.runtimeDesired || !status || status.writing) return null;
+    if (!stream || !stream.runtimeDesired || !status || status.writing || status.enabled === false) return null;
     return status;
   }
 
@@ -4365,7 +4368,7 @@
       case "archive-writing":
         return archiveWriting(stream);
       case "archive-not-writing":
-        return Boolean(stream.runtimeDesired && !archiveWriting(stream));
+        return Boolean(stream.runtimeDesired && archiveConfigured(stream) && !archiveWriting(stream));
       case "ffmpeg-running":
         return Boolean(stream.runtimeDesired && stream.running);
       case "ffmpeg-failed":
@@ -4381,6 +4384,11 @@
 
   function archiveWriting(stream) {
     return Boolean(stream.runtimeDesired && stream.archiveStatus && stream.archiveStatus.writing);
+  }
+
+  function archiveConfigured(stream) {
+    const status = stream && stream.archiveStatus ? stream.archiveStatus : null;
+    return !status || status.enabled !== false;
   }
 
   function effectiveIngestProducer(stream) {
@@ -4474,6 +4482,8 @@
     if (!stream.runtimeDesired || !status) return;
     if (status.writing) {
       addPill(tr("archiveWritingPill", "archive writing"), true);
+    } else if (status.enabled === false) {
+      addPill(tr("liveBufferPill", "live only"), true, tr("liveBufferTitle", "Archive is disabled; only the live buffer is kept"));
     } else {
       addPill(archiveProblemLabel(status.reason), false, status.message || "");
     }
@@ -5081,6 +5091,9 @@
     els.authMode.value = stream ? stream.authMode || "none" : "none";
     els.authToken.value = stream ? stream.authToken || "" : "";
     els.enabled.checked = stream ? Boolean(stream.enabled) : true;
+    if (els.archiveEnabled) {
+      els.archiveEnabled.checked = stream ? stream.archiveEnabled !== false : !sourceTypeIsImage();
+    }
     els.disableAudio.checked = stream ? Boolean(stream.disableAudio) : false;
     const push = stream && stream.push ? stream.push : null;
     if (els.pushPublisherKind) els.pushPublisherKind.value = push ? push.publisherKind || "external" : "external";
@@ -5388,6 +5401,7 @@
       sourceType: sourceIsPush ? "push" : sourceIsImage ? "image" : "direct",
       push: null,
       enabled: els.enabled.checked,
+      archiveEnabled: els.archiveEnabled ? els.archiveEnabled.checked : true,
       disableAudio: els.disableAudio.checked,
       ingestProducer: null,
       authMode: els.authMode.value,
@@ -11511,6 +11525,7 @@
     if (els.sourceType) {
       els.sourceType.addEventListener("change", () => {
         state.formDirty = true;
+        if (els.archiveEnabled && sourceTypeIsImage()) els.archiveEnabled.checked = false;
         updateSourceTypeUi(selectedStream());
         renderPushPanel(selectedStream());
         if (sourceTypeIsPush() && selectedPushPublisherKind() === "agent") {

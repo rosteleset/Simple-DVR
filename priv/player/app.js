@@ -39,6 +39,7 @@
   const state = {
     cameraName: cameraNameFromPath(),
     token: "",
+    dvrRequested: true,
     dvrEnabled: true,
     autoplay: true,
     requestedStart: null,
@@ -162,7 +163,7 @@
     readQuery();
     document.title = `${state.cameraName} - Sesame DVR`;
     els.cameraTitle.textContent = state.cameraName;
-    els.app.classList.toggle("no-dvr", !state.dvrEnabled);
+    setDvrEnabled(state.dvrRequested);
     configureBackButton();
     wireEvents();
     observeControlsHeight();
@@ -174,30 +175,16 @@
     updateClock();
     if (!state.autoplay && !state.requestedStart) setStatus("ready", "");
 
-    const playbackInfoReady = loadPlaybackInfo().catch(() => {});
-    if (state.dvrEnabled) {
-      loadRanges().finally(() => {
-        if (state.requestedStart) {
-          guarded(() => playArchiveAt(state.requestedStart));
-        } else if (state.autoplay) {
-          playbackInfoReady.finally(() => guarded(playLive));
-        }
-      });
-      state.rangeTimer = window.setInterval(() => guarded(loadRanges), RANGE_REFRESH_MS);
-      state.rangeGrowthTimer = window.setInterval(optimisticGrowLatestRange, RANGE_GROWTH_MS);
-      state.motionTimer = window.setInterval(() => guarded(invalidateMotionIntervals), RANGE_REFRESH_MS);
-    } else if (state.autoplay) {
-      playbackInfoReady.finally(() => guarded(playLive));
-    }
-
-    if (!state.autoplay && !state.requestedStart) guarded(loadInitialPreview);
+    const playbackInfoReady = loadPlaybackInfo().catch(() => null);
+    playbackInfoReady.then(() => startInitialPlayback());
     state.liveTimer = window.setInterval(updateLiveState, LIVE_REFRESH_MS);
   }
 
   function readQuery() {
     const params = new URLSearchParams(window.location.search);
     state.token = params.get("token") || "";
-    state.dvrEnabled = !["false", "0", "no", "off"].includes((params.get("dvr") || "true").toLowerCase());
+    state.dvrRequested = !["false", "0", "no", "off"].includes((params.get("dvr") || "true").toLowerCase());
+    state.dvrEnabled = state.dvrRequested;
     state.autoplay = !["false", "0", "no", "off"].includes((params.get("autoplay") || "true").toLowerCase());
     state.requestedStart = parseRequestTime(params.get("from") || params.get("start"));
     state.backUrl = safeNavigationUrl(params.get("back_url") || params.get("return_url") || "");
@@ -206,6 +193,82 @@
     const duration = Number(params.get("play_duration") || params.get("duration"));
     if (Number.isFinite(duration) && duration > 0) {
       state.requestedDuration = Math.min(Math.floor(duration), 24 * 3600);
+    }
+  }
+
+  function startInitialPlayback() {
+    if (state.dvrEnabled) {
+      loadRanges().finally(() => {
+        if (state.requestedStart) {
+          guarded(() => playArchiveAt(state.requestedStart));
+        } else if (state.autoplay) {
+          guarded(playLive);
+        }
+      });
+      state.rangeTimer = window.setInterval(() => guarded(loadRanges), RANGE_REFRESH_MS);
+      state.rangeGrowthTimer = window.setInterval(optimisticGrowLatestRange, RANGE_GROWTH_MS);
+      state.motionTimer = window.setInterval(() => guarded(invalidateMotionIntervals), RANGE_REFRESH_MS);
+    } else if (state.autoplay) {
+      guarded(playLive);
+    }
+
+    if (!state.autoplay && (!state.requestedStart || !state.dvrEnabled)) guarded(loadInitialPreview);
+  }
+
+  function setDvrEnabled(enabled) {
+    const next = Boolean(enabled);
+    state.dvrEnabled = next;
+    els.app.classList.toggle("no-dvr", !next);
+
+    if (!next) {
+      state.requestedStart = null;
+      state.ranges = [];
+      state.archiveGapReasons = [];
+      state.recordingStart = null;
+      state.recordingEnd = null;
+      state.rangesLoadedKey = null;
+      state.rangesLoadingKey = null;
+      state.rangesRequestSeq += 1;
+      state.rangesBucketSeconds = 0;
+      state.allStart = null;
+      state.allEnd = null;
+      state.viewStart = null;
+      state.viewEnd = null;
+      state.exportStart = null;
+      state.exportEnd = null;
+      state.exportSelectionEnabled = false;
+      state.motionIntervals = [];
+      state.motionRequestSeq += 1;
+      resetMotionPlaybackWindows();
+      clearDvrTimers();
+      hideExportSelection();
+      updateSelectionToggle();
+      updateArchivePlaybackToggle();
+    }
+
+    renderPlaybackModeMenu();
+  }
+
+  function clearDvrTimers() {
+    if (state.rangeTimer) {
+      window.clearInterval(state.rangeTimer);
+      state.rangeTimer = null;
+    }
+    if (state.rangeGrowthTimer) {
+      window.clearInterval(state.rangeGrowthTimer);
+      state.rangeGrowthTimer = null;
+    }
+    if (state.motionTimer) {
+      window.clearInterval(state.motionTimer);
+      state.motionTimer = null;
+    }
+    if (state.rangesLoadTimer) {
+      window.clearTimeout(state.rangesLoadTimer);
+      state.rangesLoadTimer = null;
+    }
+    if (state.motionLoadTimer) {
+      window.clearTimeout(state.motionLoadTimer);
+      state.motionLoadTimer = null;
     }
   }
 
@@ -568,6 +631,7 @@
         const info = await response.json();
         state.playbackInfo = info && typeof info === "object" ? info : null;
         state.playbackInfoLoaded = true;
+        applyPlaybackArchiveAvailability();
         state.webrtcRuntimeUnavailable = false;
         renderPlaybackModeMenu();
         return state.playbackInfo;
@@ -584,6 +648,23 @@
 
     state.playbackInfoLoading = request;
     return request;
+  }
+
+  function applyPlaybackArchiveAvailability() {
+    if (playbackArchiveEnabled()) {
+      setDvrEnabled(state.dvrRequested);
+    } else {
+      setDvrEnabled(false);
+    }
+  }
+
+  function playbackArchiveEnabled() {
+    const info = state.playbackInfo;
+    if (!info || typeof info !== "object") return true;
+    if (info.archiveEnabled === false) return false;
+    const archive = info.archive;
+    if (archive && typeof archive === "object" && archive.enabled === false) return false;
+    return true;
   }
 
   async function loadRanges() {

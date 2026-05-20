@@ -84,6 +84,7 @@ defmodule SesameDvr.Config.Writer do
       "source" => camera.source,
       "sourceType" => camera.source_type,
       "enabled" => camera.enabled,
+      "archiveEnabled" => camera.archive_enabled,
       "disableAudio" => camera.disable_audio
     }
     |> put_optional("push", push_to_map(camera.push))

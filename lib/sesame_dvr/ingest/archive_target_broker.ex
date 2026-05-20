@@ -14,6 +14,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Native.FFmpegIngest
+  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.HourIndex
 
   @default_config_cache_ttl_ms 1_000
 
@@ -121,7 +123,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
          unix_ms,
          duration
        ) do
-    with {:ok, _camera} <- fetch_camera(context, camera_name),
+    with {:ok, %Camera{} = camera} <- fetch_camera(context, camera_name),
          {:ok, %Volume{} = volume} <- fetch_volume(context, volume_id),
          target <- %{
            layout: :archive_fmp4,
@@ -136,10 +138,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
          },
          segment_metadata <- segment_metadata(duration),
          :ok <-
-           ArchiveIndexQueue.enqueue([
-             {target,
-              [segment_duration: config.segment_duration, segment_metadata: segment_metadata]}
-           ]) do
+           register_archive_segment_for_camera(config, camera, target, segment_metadata) do
       notify_segment_index(context, camera_name, segment_path, %{
         relative: relative,
         volume_id: volume_id,
@@ -151,6 +150,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
         duration_exact: Map.get(segment_metadata, :duration_exact, false)
       })
 
+      maybe_prune_live_buffer_archive(context, camera, target)
       :ok
     else
       {:error, _reason} = error -> error
@@ -178,6 +178,468 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       source_timing: %{source: "native_archive_fmp4_direct"},
       debug: %{writer: "archive_fmp4_direct"}
     }
+  end
+
+  defp register_archive_segment_for_camera(config, camera, target, segment_metadata) do
+    opts = [segment_duration: config.segment_duration, segment_metadata: segment_metadata]
+
+    if live_buffer_segment_limit(config, camera) do
+      FileContract.register_archive_segments([{target, opts}],
+        clear_reader_cache: true,
+        compression_level: 0
+      )
+    else
+      ArchiveIndexQueue.enqueue([{target, opts}])
+    end
+  end
+
+  defp live_buffer_segment_limit(%Config{} = _config, %Camera{archive_enabled: true} = camera) do
+    if static_image_camera?(camera), do: 1, else: nil
+  end
+
+  defp live_buffer_segment_limit(%Config{} = config, %Camera{} = camera) do
+    if static_image_camera?(camera) do
+      1
+    else
+      config.live_window
+      |> normalize_live_buffer_limit()
+    end
+  end
+
+  defp normalize_live_buffer_limit(limit) when is_integer(limit) and limit > 0, do: limit
+  defp normalize_live_buffer_limit(_limit), do: 6
+
+  defp static_image_camera?(%Camera{source_type: "image"}), do: true
+
+  defp static_image_camera?(%Camera{source: source}) when is_binary(source) do
+    source
+    |> String.split(["?", "#"], parts: 2)
+    |> List.first()
+    |> String.downcase()
+    |> then(fn source ->
+      String.starts_with?(source, "jpeg://") or String.ends_with?(source, ".jpg") or
+        String.ends_with?(source, ".jpeg")
+    end)
+  end
+
+  defp static_image_camera?(_camera), do: false
+
+  defp maybe_prune_live_buffer_archive(%{config: config} = context, %Camera{} = camera, target) do
+    case live_buffer_segment_limit(config, camera) do
+      limit when is_integer(limit) and limit > 0 ->
+        case prune_live_buffer_archive(context, camera.name, target, limit) do
+          :ok ->
+            :ok
+
+          {:error, reason} ->
+            Logger.warning(
+              "Archive target broker failed to prune live buffer camera=#{camera.name} reason=#{inspect(reason)}"
+            )
+        end
+
+      _other ->
+        :ok
+    end
+
+    :ok
+  end
+
+  defp prune_live_buffer_archive(
+         %{volumes_by_id: volumes_by_id},
+         camera_name,
+         keep_target,
+         limit
+       ) do
+    volumes_by_id
+    |> Map.values()
+    |> Enum.reduce_while(:ok, fn volume, :ok ->
+      case prune_live_buffer_volume(volume, camera_name, keep_target, limit) do
+        :ok ->
+          {:cont, :ok}
+
+        {:error, _reason} = error ->
+          {:halt, error}
+      end
+    end)
+  end
+
+  defp prune_live_buffer_volume(%Volume{} = volume, camera_name, keep_target, limit) do
+    case GlobalCatalog.load(volume) do
+      {:ok, %{cameras: cameras}} ->
+        camera_hours = Map.get(cameras, camera_name, %{})
+        result = prune_live_buffer_hours(volume, camera_name, camera_hours, keep_target, limit)
+
+        with :ok <- apply_live_buffer_prune_catalog_changes(volume, camera_name, result) do
+          notify_live_buffer_pruned(camera_name, result)
+          :ok
+        end
+
+      :error ->
+        :ok
+    end
+  end
+
+  defp prune_live_buffer_hours(volume, camera_name, camera_hours, keep_target, limit)
+       when is_map(camera_hours) do
+    Enum.reduce(camera_hours, new_prune_result(), fn {hour_key, placements}, result ->
+      placements = List.wrap(placements)
+
+      if volume.id == keep_target.volume_id and hour_key == keep_target.hour_key do
+        prune_live_buffer_current_hour(
+          volume,
+          camera_name,
+          hour_key,
+          placements,
+          keep_target,
+          limit,
+          result
+        )
+      else
+        delete_live_buffer_hour(volume, camera_name, hour_key, placements, keep_target, result)
+      end
+    end)
+  end
+
+  defp new_prune_result do
+    %{
+      deleted_hour_keys: MapSet.new(),
+      deleted_segment_paths: MapSet.new(),
+      hour_updates: []
+    }
+  end
+
+  defp prune_live_buffer_current_hour(
+         volume,
+         camera_name,
+         hour_key,
+         placements,
+         keep_target,
+         limit,
+         result
+       ) do
+    Enum.reduce(placements, result, fn placement, result ->
+      hour_path = placement_hour_path(volume, placement)
+
+      if same_path?(hour_path, keep_target.hour_path) do
+        keep_filename = Path.basename(keep_target.segment_path)
+
+        opts = [
+          fingerprint_samples: false,
+          hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
+        ]
+
+        case HourIndex.load(hour_path, opts) do
+          {:ok, %{segments: segments} = hour_index} when is_list(segments) ->
+            keep_filenames = live_buffer_keep_filenames(segments, keep_filename, limit)
+
+            deleted_filenames =
+              segments
+              |> Enum.map(&Map.get(&1, :filename))
+              |> Enum.filter(&(is_binary(&1) and not MapSet.member?(keep_filenames, &1)))
+
+            if deleted_filenames == [] do
+              result
+            else
+              result = delete_live_buffer_segments(hour_path, deleted_filenames, result)
+
+              case HourIndex.delete_segments_from_index(
+                     camera_name,
+                     hour_key,
+                     hour_path,
+                     hour_index,
+                     deleted_filenames,
+                     opts
+                   ) do
+                {:ok, updated_index} ->
+                  put_live_buffer_hour_update(
+                    result,
+                    camera_name,
+                    hour_key,
+                    hour_path,
+                    updated_index
+                  )
+
+                _error ->
+                  result
+              end
+            end
+
+          _other ->
+            keep_filenames =
+              hour_path
+              |> safe_ls()
+              |> live_buffer_keep_filenames_from_dir(keep_filename, limit)
+
+            deleted_filenames =
+              hour_path
+              |> safe_ls()
+              |> Enum.filter(
+                &(String.ends_with?(&1, ".fmp4") and not MapSet.member?(keep_filenames, &1))
+              )
+
+            if deleted_filenames == [] do
+              result
+            else
+              result = delete_live_buffer_segments(hour_path, deleted_filenames, result)
+
+              case HourIndex.rebuild(camera_name, hour_key, hour_path, opts) do
+                {:ok, updated_index} ->
+                  put_live_buffer_hour_update(
+                    result,
+                    camera_name,
+                    hour_key,
+                    hour_path,
+                    updated_index
+                  )
+
+                _error ->
+                  result
+              end
+            end
+        end
+      else
+        delete_live_buffer_hour(volume, camera_name, hour_key, [placement], keep_target, result)
+      end
+    end)
+  end
+
+  defp live_buffer_keep_filenames(segments, keep_filename, limit) do
+    segments
+    |> Enum.filter(fn segment ->
+      filename = Map.get(segment, :filename)
+      is_binary(filename) and String.ends_with?(filename, ".fmp4")
+    end)
+    |> Enum.sort_by(fn segment -> {Map.get(segment, :unix, 0), Map.get(segment, :filename)} end)
+    |> Enum.take(-limit)
+    |> Enum.map(&Map.get(&1, :filename))
+    |> MapSet.new()
+    |> MapSet.put(keep_filename)
+  end
+
+  defp live_buffer_keep_filenames_from_dir(filenames, keep_filename, limit) do
+    filenames
+    |> Enum.filter(&(is_binary(&1) and String.ends_with?(&1, ".fmp4")))
+    |> Enum.sort()
+    |> Enum.take(-limit)
+    |> MapSet.new()
+    |> MapSet.put(keep_filename)
+  end
+
+  defp delete_live_buffer_hour(volume, _camera_name, hour_key, placements, keep_target, result) do
+    Enum.reduce(placements, result, fn placement, result ->
+      hour_path = placement_hour_path(volume, placement)
+
+      cond do
+        same_path?(hour_path, keep_target.hour_path) ->
+          result
+
+        not safe_under_root?(hour_path, volume.root) ->
+          result
+
+        true ->
+          bytes = path_bytes(hour_path)
+
+          deleted_segment_paths =
+            maybe_deleted_hour_segment_paths(hour_path, hour_key, keep_target)
+
+          case File.rm_rf(hour_path) do
+            {:ok, _removed} ->
+              record_deleted_bytes(bytes)
+              prune_empty_parent_dirs(hour_path, Path.join([volume.root, "segments"]))
+
+              result
+              |> maybe_put_deleted_hour_key(hour_key, keep_target)
+              |> Map.update!(:deleted_segment_paths, &MapSet.union(&1, deleted_segment_paths))
+
+            {:error, _path, _reason} ->
+              result
+          end
+      end
+    end)
+  end
+
+  defp maybe_deleted_hour_segment_paths(hour_path, hour_key, keep_target) do
+    if hour_key == keep_target.hour_key do
+      hour_path
+      |> safe_ls()
+      |> Enum.filter(&String.ends_with?(&1, ".fmp4"))
+      |> Enum.map(&Path.join(hour_path, &1))
+      |> MapSet.new()
+    else
+      MapSet.new()
+    end
+  end
+
+  defp maybe_put_deleted_hour_key(result, hour_key, keep_target) do
+    if hour_key == keep_target.hour_key do
+      result
+    else
+      Map.update!(result, :deleted_hour_keys, &MapSet.put(&1, hour_key))
+    end
+  end
+
+  defp delete_live_buffer_segments(hour_path, filenames, result) do
+    Enum.reduce(filenames, result, fn filename, result ->
+      segment_path = Path.join(hour_path, filename)
+      result = delete_live_buffer_file(segment_path, result)
+      delete_live_buffer_adjacent_previews(hour_path, filename)
+      result
+    end)
+  end
+
+  defp delete_live_buffer_file(path, result) do
+    bytes = regular_file_bytes(path)
+
+    case File.rm(path) do
+      :ok ->
+        record_deleted_bytes(bytes)
+        Map.update!(result, :deleted_segment_paths, &MapSet.put(&1, path))
+
+      {:error, :enoent} ->
+        result
+
+      {:error, _reason} ->
+        result
+    end
+  end
+
+  defp delete_live_buffer_adjacent_previews(hour_path, filename) do
+    basename = Path.basename(filename, Path.extname(filename))
+    preview_dir = Path.join(hour_path, ".previews")
+
+    Enum.each(["mp4", "jpg"], fn extension ->
+      delete_live_buffer_preview_file(Path.join(preview_dir, "#{basename}_preview.#{extension}"))
+    end)
+
+    remove_empty_dir(preview_dir)
+  end
+
+  defp delete_live_buffer_preview_file(path) do
+    bytes = regular_file_bytes(path)
+
+    case File.rm(path) do
+      :ok -> record_deleted_bytes(bytes)
+      {:error, :enoent} -> :ok
+      {:error, _reason} -> :ok
+    end
+  end
+
+  defp put_live_buffer_hour_update(result, camera_name, hour_key, hour_path, hour_index) do
+    update = %{
+      camera: camera_name,
+      hour_key: hour_key,
+      hour_path: hour_path,
+      hour_index: Map.take(hour_index, [:generation, :folder_fingerprint, :summary])
+    }
+
+    Map.update!(result, :hour_updates, &[update | &1])
+  end
+
+  defp apply_live_buffer_prune_catalog_changes(volume, camera_name, result) do
+    deleted_hour_keys =
+      result.deleted_hour_keys
+      |> MapSet.to_list()
+      |> Enum.sort()
+
+    hour_updates = Enum.reverse(result.hour_updates)
+
+    deletes_by_camera =
+      if deleted_hour_keys == [], do: %{}, else: %{camera_name => deleted_hour_keys}
+
+    GlobalCatalog.apply_retention_changes(volume, deletes_by_camera, hour_updates,
+      clear_reader_cache: true,
+      compression_level: 0
+    )
+  end
+
+  defp notify_live_buffer_pruned(camera_name, result) do
+    deleted_hour_keys =
+      result.deleted_hour_keys
+      |> MapSet.to_list()
+      |> Enum.sort()
+
+    deleted_segment_paths =
+      result.deleted_segment_paths
+      |> MapSet.to_list()
+      |> Enum.sort()
+
+    if deleted_hour_keys != [] or deleted_segment_paths != [] do
+      SegmentIndex.retention_deleted(camera_name, %{
+        hour_keys: deleted_hour_keys,
+        segment_paths: deleted_segment_paths
+      })
+    end
+  end
+
+  defp placement_hour_path(%Volume{root: root}, %{hour_path: hour_path})
+       when is_binary(hour_path),
+       do: Path.expand(Path.join(root, hour_path))
+
+  defp same_path?(left, right), do: Path.expand(left) == Path.expand(right)
+
+  defp safe_under_root?(path, root) do
+    path = Path.expand(path)
+    root = Path.expand(root)
+    path == root or String.starts_with?(path, root <> "/")
+  end
+
+  defp safe_ls(path) do
+    case File.ls(path) do
+      {:ok, names} -> names
+      {:error, _reason} -> []
+    end
+  end
+
+  defp path_bytes(path) do
+    case File.lstat(path) do
+      {:ok, %{type: :regular, size: size}} when is_integer(size) and size > 0 ->
+        size
+
+      {:ok, %{type: :directory}} ->
+        path
+        |> safe_ls()
+        |> Enum.reduce(0, fn name, acc -> acc + path_bytes(Path.join(path, name)) end)
+
+      _other ->
+        0
+    end
+  end
+
+  defp regular_file_bytes(path) do
+    case File.stat(path) do
+      {:ok, %{type: :regular, size: size}} when is_integer(size) and size > 0 -> size
+      {:ok, %{size: size}} when is_integer(size) and size > 0 -> size
+      _other -> 0
+    end
+  end
+
+  defp record_deleted_bytes(bytes) when is_integer(bytes) and bytes > 0,
+    do: DiskFlowMetrics.record_deleted_bytes(bytes)
+
+  defp record_deleted_bytes(_bytes), do: :ok
+
+  defp remove_empty_dir(path) do
+    case File.rmdir(path) do
+      :ok -> :ok
+      {:error, _reason} -> :ok
+    end
+  end
+
+  defp prune_empty_parent_dirs(path, stop_dir) do
+    parent = Path.dirname(Path.expand(path))
+    stop_dir = Path.expand(stop_dir)
+
+    cond do
+      parent == stop_dir ->
+        :ok
+
+      not String.starts_with?(parent, stop_dir <> "/") ->
+        :ok
+
+      true ->
+        remove_empty_dir(parent)
+        prune_empty_parent_dirs(parent, stop_dir)
+    end
   end
 
   defp fetch_volume(%{volumes_by_id: volumes_by_id}, volume_id) do
