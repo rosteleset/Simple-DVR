@@ -207,7 +207,24 @@ static int sesame_native_open_input(SesameNativeContext *ctx, const char *input_
 	return 0;
 }
 
-static int sesame_native_open_output(SesameNativeContext *ctx, const char *output_url, double rewrite_fps) {
+static void sesame_native_dict_set_if_nonempty(AVDictionary **opts, const char *key, const char *value) {
+	if (opts != NULL && key != NULL && key[0] != '\0' && value != NULL && value[0] != '\0') {
+		av_dict_set(opts, key, value, 0);
+	}
+}
+
+static int sesame_native_open_output(
+	SesameNativeContext *ctx,
+	const char *output_url,
+	double rewrite_fps,
+	const char *srt_mode,
+	const char *srt_transtype,
+	const char *srt_latency,
+	const char *srt_pkt_size,
+	const char *srt_streamid,
+	const char *srt_passphrase,
+	const char *srt_pbkeylen
+) {
 	if (ctx == NULL || ctx->input == NULL || output_url == NULL) {
 		return AVERROR(EINVAL);
 	}
@@ -287,7 +304,19 @@ static int sesame_native_open_output(SesameNativeContext *ctx, const char *outpu
 	}
 
 	if (!(ctx->output->oformat->flags & AVFMT_NOFILE)) {
-		ret = avio_open2(&ctx->output->pb, output_url, AVIO_FLAG_WRITE, &ctx->output->interrupt_callback, NULL);
+		AVDictionary *io_opts = NULL;
+		if (sesame_native_has_scheme(output_url, "srt://")) {
+			sesame_native_dict_set_if_nonempty(&io_opts, "mode", srt_mode);
+			sesame_native_dict_set_if_nonempty(&io_opts, "transtype", srt_transtype);
+			sesame_native_dict_set_if_nonempty(&io_opts, "latency", srt_latency);
+			sesame_native_dict_set_if_nonempty(&io_opts, "pkt_size", srt_pkt_size);
+			sesame_native_dict_set_if_nonempty(&io_opts, "streamid", srt_streamid);
+			sesame_native_dict_set_if_nonempty(&io_opts, "srt_streamid", srt_streamid);
+			sesame_native_dict_set_if_nonempty(&io_opts, "passphrase", srt_passphrase);
+			sesame_native_dict_set_if_nonempty(&io_opts, "pbkeylen", srt_pbkeylen);
+		}
+		ret = avio_open2(&ctx->output->pb, output_url, AVIO_FLAG_WRITE, &ctx->output->interrupt_callback, &io_opts);
+		av_dict_free(&io_opts);
 		if (ret < 0) {
 			return ret;
 		}
@@ -302,12 +331,25 @@ static int sesame_native_open_output(SesameNativeContext *ctx, const char *outpu
 	return ret;
 }
 
-static int sesame_native_open(SesameNativeContext *ctx, const char *input_url, const char *output_url, const char *rtsp_transport, double rewrite_fps) {
+static int sesame_native_open(
+	SesameNativeContext *ctx,
+	const char *input_url,
+	const char *output_url,
+	const char *rtsp_transport,
+	double rewrite_fps,
+	const char *srt_mode,
+	const char *srt_transtype,
+	const char *srt_latency,
+	const char *srt_pkt_size,
+	const char *srt_streamid,
+	const char *srt_passphrase,
+	const char *srt_pbkeylen
+) {
 	int ret = sesame_native_open_input(ctx, input_url, rtsp_transport);
 	if (ret < 0) {
 		return ret;
 	}
-	return sesame_native_open_output(ctx, output_url, rewrite_fps);
+	return sesame_native_open_output(ctx, output_url, rewrite_fps, srt_mode, srt_transtype, srt_latency, srt_pkt_size, srt_streamid, srt_passphrase, srt_pbkeylen);
 }
 
 static int sesame_native_step(SesameNativeContext *ctx) {
@@ -441,6 +483,7 @@ import "C"
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 	"unsafe"
@@ -448,6 +491,16 @@ import (
 
 type NativeFFmpegRunner struct {
 	agent *Agent
+}
+
+type nativeSRTOptions struct {
+	mode       string
+	transtype  string
+	latency    string
+	pktSize    string
+	streamID   string
+	passphrase string
+	pbkeylen   string
 }
 
 func NewNativeFFmpegRunner(agent *Agent) *NativeFFmpegRunner {
@@ -491,12 +544,27 @@ func (r *NativeFFmpegRunner) Run(ctx context.Context, req MediaRunRequest) error
 	inputURL := C.CString(camera.RTSPURL)
 	outputURL := C.CString(req.PublishURL)
 	transport := C.CString(normalizeRTSPTransport(camera.RTSPTransport))
+	srtOptions := nativeSRTOptionsFromURL(req.PublishURL)
+	srtMode := C.CString(srtOptions.mode)
+	srtTranstype := C.CString(srtOptions.transtype)
+	srtLatency := C.CString(srtOptions.latency)
+	srtPktSize := C.CString(srtOptions.pktSize)
+	srtStreamID := C.CString(srtOptions.streamID)
+	srtPassphrase := C.CString(srtOptions.passphrase)
+	srtPBKeyLen := C.CString(srtOptions.pbkeylen)
 	defer C.free(unsafe.Pointer(inputURL))
 	defer C.free(unsafe.Pointer(outputURL))
 	defer C.free(unsafe.Pointer(transport))
+	defer C.free(unsafe.Pointer(srtMode))
+	defer C.free(unsafe.Pointer(srtTranstype))
+	defer C.free(unsafe.Pointer(srtLatency))
+	defer C.free(unsafe.Pointer(srtPktSize))
+	defer C.free(unsafe.Pointer(srtStreamID))
+	defer C.free(unsafe.Pointer(srtPassphrase))
+	defer C.free(unsafe.Pointer(srtPBKeyLen))
 
 	rewriteFPS := C.double(camera.RTMPTimestampRewriteFPS)
-	ret := C.sesame_native_open(native, inputURL, outputURL, transport, rewriteFPS)
+	ret := C.sesame_native_open(native, inputURL, outputURL, transport, rewriteFPS, srtMode, srtTranstype, srtLatency, srtPktSize, srtStreamID, srtPassphrase, srtPBKeyLen)
 	if ret < 0 {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -544,6 +612,24 @@ func (r *NativeFFmpegRunner) Run(ctx context.Context, req MediaRunRequest) error
 			req.emitStats(stats)
 			lastEmit = time.Now()
 		}
+	}
+}
+
+func nativeSRTOptionsFromURL(rawURL string) nativeSRTOptions {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "srt") {
+		return nativeSRTOptions{}
+	}
+
+	query := parsed.Query()
+	return nativeSRTOptions{
+		mode:       firstNonEmpty(query.Get("mode"), "caller"),
+		transtype:  firstNonEmpty(query.Get("transtype"), "live"),
+		latency:    query.Get("latency"),
+		pktSize:    query.Get("pkt_size"),
+		streamID:   firstNonEmpty(query.Get("streamid"), query.Get("srt_streamid")),
+		passphrase: query.Get("passphrase"),
+		pbkeylen:   query.Get("pbkeylen"),
 	}
 }
 

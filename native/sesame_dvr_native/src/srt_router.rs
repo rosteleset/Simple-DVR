@@ -288,18 +288,14 @@ async fn run_router(bind_addr: String, config: SrtRouterConfig, context: RouterC
 
 async fn handle_connection_request(request: srt_tokio::ConnectionRequest, context: RouterContext) {
     let peer = request.remote().to_string();
-    let Some(stream_name) = stream_name_from_request(&request) else {
-        context.stats.rejected.fetch_add(1, Ordering::Relaxed);
-        send_event(
-            &context.event_pid,
-            "rejected",
-            "",
-            &peer,
-            0,
-            "missing_streamid",
-        );
-        let _ = request.reject(RejectReason::User(400)).await;
-        return;
+    let stream_name = match stream_name_from_request(&request) {
+        Ok(stream_name) => stream_name,
+        Err(reason) => {
+            context.stats.rejected.fetch_add(1, Ordering::Relaxed);
+            send_event(&context.event_pid, "rejected", "", &peer, 0, reason);
+            let _ = request.reject(RejectReason::User(400)).await;
+            return;
+        }
     };
 
     let Some(route) = route_for_stream(&context.routes, &stream_name) else {
@@ -429,12 +425,21 @@ async fn connect_local(route: &Route, timeout: Duration) -> Result<TcpStream, St
     Err(last_error.unwrap_or_else(|| "timeout".to_string()))
 }
 
-fn stream_name_from_request(request: &srt_tokio::ConnectionRequest) -> Option<String> {
-    let stream_id = request.stream_id()?.as_str();
-    stream_name_from_stream_id(stream_id)
+fn stream_name_from_request(
+    request: &srt_tokio::ConnectionRequest,
+) -> Result<String, &'static str> {
+    let stream_id = request.stream_id().ok_or("missing_streamid")?.as_str();
+    stream_name_from_stream_id(stream_id).ok_or("invalid_streamid")
 }
 
 fn stream_name_from_stream_id(stream_id: &str) -> Option<String> {
+    parse_stream_name_from_stream_id(stream_id).or_else(|| {
+        let decoded = percent_decode(stream_id)?;
+        parse_stream_name_from_stream_id(&decoded)
+    })
+}
+
+fn parse_stream_name_from_stream_id(stream_id: &str) -> Option<String> {
     let trimmed = stream_id.trim();
 
     let payload = trimmed
@@ -450,6 +455,40 @@ fn stream_name_from_stream_id(stream_id: &str) -> Option<String> {
             None
         }
     })
+}
+
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    if !bytes.contains(&b'%') {
+        return None;
+    }
+
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) =
+                (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
+            {
+                decoded.push((high << 4) | low);
+                index += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+
+    String::from_utf8(decoded).ok()
+}
+
+fn hex_value(value: u8) -> Option<u8> {
+    match value {
+        b'0'..=b'9' => Some(value - b'0'),
+        b'a'..=b'f' => Some(value - b'a' + 10),
+        b'A'..=b'F' => Some(value - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn non_empty(value: &str) -> Option<String> {
@@ -542,6 +581,14 @@ mod tests {
         );
         assert_eq!(
             stream_name_from_stream_id("#!::stream=cam-a"),
+            Some("cam-a".to_string())
+        );
+        assert_eq!(
+            stream_name_from_stream_id("sesame%3Astream%3Dcam-a"),
+            Some("cam-a".to_string())
+        );
+        assert_eq!(
+            stream_name_from_stream_id("%23%21%3A%3Astream%3Dcam-a"),
             Some("cam-a".to_string())
         );
         assert_eq!(stream_name_from_stream_id("invalid"), None);
