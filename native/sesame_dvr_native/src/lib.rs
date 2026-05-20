@@ -42,6 +42,7 @@ const DIRECT_ARCHIVE_MP4_MOVFLAGS: &str =
     "+frag_keyframe+empty_moov+default_base_moof+skip_trailer";
 const STATIC_IMAGE_TIME_BASE: Rational = Rational(1, 1000);
 const STATIC_IMAGE_FRAME_RATE: Rational = Rational(1, 1);
+const STATIC_IMAGE_FRAME_INTERVAL_MS: i64 = 1_000;
 const STATIC_IMAGE_BIT_RATE: usize = 400_000;
 const VIDEO_HEADER_PROBE_MAX_PACKETS: usize = 8192;
 const VIDEO_HEADER_PROBE_MAX_WAIT: Duration = Duration::from_secs(35);
@@ -2047,6 +2048,31 @@ fn static_image_segment_duration_ms(segment_duration: Duration) -> i64 {
     segment_duration.as_millis().clamp(1, i64::MAX as u128) as i64
 }
 
+fn static_image_frame_plan(segment_duration: Duration) -> Vec<(i64, i64)> {
+    let duration_ms = static_image_segment_duration_ms(segment_duration);
+    let interval_ms = duration_ms.min(STATIC_IMAGE_FRAME_INTERVAL_MS).max(1);
+    let mut frames = Vec::new();
+    let mut packet_time_ms = 0_i64;
+
+    while packet_time_ms < duration_ms {
+        let next_packet_time_ms = packet_time_ms.saturating_add(interval_ms).min(duration_ms);
+        let packet_duration_ms = next_packet_time_ms.saturating_sub(packet_time_ms).max(1);
+        frames.push((packet_time_ms, packet_duration_ms));
+
+        if next_packet_time_ms <= packet_time_ms {
+            break;
+        }
+
+        packet_time_ms = next_packet_time_ms;
+    }
+
+    if frames.is_empty() {
+        frames.push((0, duration_ms.max(1)));
+    }
+
+    frames
+}
+
 fn sleep_until_or_stopped(shared: &SharedState, deadline: Instant) -> bool {
     while !shared.stop.load(Ordering::Relaxed) {
         let now = Instant::now();
@@ -2189,28 +2215,34 @@ fn write_static_image_segment_file(
         .map(|stream| stream.time_base())
         .ok_or_else(|| "static_output_stream_missing".to_string())?;
 
-    let duration_ms = static_image_segment_duration_ms(segment_duration);
+    let frame_plan = static_image_frame_plan(segment_duration);
     let base_decode_time_output_ticks =
         base_decode_time_ms.rescale(STATIC_IMAGE_TIME_BASE, output_time_base);
-    let mut frame = frame.clone();
-    // Keep packet timestamps local to this tiny self-initializing MP4. The fMP4
-    // fragment timeline is made continuous by patching tfdt after muxing.
-    let packet_time_ms = 0;
-    frame.set_pts(Some(packet_time_ms));
 
-    encoder
-        .send_frame(&frame)
-        .map_err(|e| format!("static_h264_send_frame_failed:{e}"))?;
-    let mut packet_count = drain_static_image_encoder_packets(
-        &mut encoder,
-        &mut octx,
-        output_time_base,
-        duration_ms,
-        packet_time_ms,
-        camera_name,
-        &h264_parameter_sets,
-        shared,
-    )?;
+    let mut packet_count = 0_usize;
+    let mut last_frame = (0_i64, 1_i64);
+
+    for (packet_time_ms, packet_duration_ms) in frame_plan {
+        let mut frame = frame.clone();
+        // Keep packet timestamps local to this tiny self-initializing MP4. The fMP4
+        // fragment timeline is made continuous by patching tfdt after muxing.
+        frame.set_pts(Some(packet_time_ms));
+        last_frame = (packet_time_ms, packet_duration_ms);
+
+        encoder
+            .send_frame(&frame)
+            .map_err(|e| format!("static_h264_send_frame_failed:{e}"))?;
+        packet_count += drain_static_image_encoder_packets(
+            &mut encoder,
+            &mut octx,
+            output_time_base,
+            packet_duration_ms,
+            packet_time_ms,
+            camera_name,
+            &h264_parameter_sets,
+            shared,
+        )?;
+    }
 
     encoder
         .send_eof()
@@ -2219,8 +2251,8 @@ fn write_static_image_segment_file(
         &mut encoder,
         &mut octx,
         output_time_base,
-        duration_ms,
-        packet_time_ms,
+        last_frame.1,
+        last_frame.0,
         camera_name,
         &h264_parameter_sets,
         shared,
@@ -2254,6 +2286,7 @@ fn drain_static_image_encoder_packets(
         match encoder.receive_packet(&mut packet) {
             Ok(()) => {
                 let bytes = packet.data().map_or(0, |data| data.len());
+                let packet_time_ms = packet.pts().unwrap_or(packet_time_ms);
                 maybe_broadcast_static_image_webrtc_sample(
                     camera_name,
                     &packet,
@@ -6727,6 +6760,22 @@ mod tests {
         assert_eq!(
             static_image_video_dimensions(0, 480).unwrap_err(),
             "static_image_invalid_dimensions"
+        );
+    }
+
+    #[test]
+    fn static_image_frame_plan_uses_short_samples_inside_segment() {
+        assert_eq!(
+            static_image_frame_plan(Duration::from_secs(4)),
+            vec![(0, 1000), (1000, 1000), (2000, 1000), (3000, 1000)]
+        );
+        assert_eq!(
+            static_image_frame_plan(Duration::from_millis(2500)),
+            vec![(0, 1000), (1000, 1000), (2000, 500)]
+        );
+        assert_eq!(
+            static_image_frame_plan(Duration::from_millis(250)),
+            vec![(0, 250)]
         );
     }
 
