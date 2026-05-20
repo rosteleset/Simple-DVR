@@ -142,7 +142,8 @@ defmodule SesameDvr.DVR.PlaylistEntries do
        )
        when is_map(init_byterange) and is_map(segment_byterange) do
     playlist_entry
-    |> Map.put(:init_uri, segment_uri)
+    |> Map.put(:init_uri, init_segment_uri(segment_uri))
+    |> Map.delete(:init_byterange)
     |> Map.put(:init_discontinuity_key, self_initializing_init_key(playlist_entry))
   end
 
@@ -161,8 +162,8 @@ defmodule SesameDvr.DVR.PlaylistEntries do
       case MP4SegmentInfo.for_file(full_path) do
         {:ok, info} ->
           playlist_entry
-          |> Map.put(:init_uri, segment_uri)
-          |> Map.put(:init_byterange, info.init)
+          |> Map.put(:init_uri, init_segment_uri(segment_uri))
+          |> Map.delete(:init_byterange)
           |> Map.put(:segment_byterange, info.media)
           |> Map.put(:init_discontinuity_key, self_initializing_init_key(info))
           |> maybe_put_exact_duration(info)
@@ -207,6 +208,11 @@ defmodule SesameDvr.DVR.PlaylistEntries do
   defp hls_segment_uri(uri, _entry), do: uri
 
   defp legacy_segment_uri(camera_name, relative), do: "/dvr/#{camera_name}/#{relative}"
+
+  defp init_segment_uri(segment_uri) when is_binary(segment_uri) do
+    separator = if String.contains?(segment_uri, "?"), do: "&", else: "?"
+    segment_uri <> separator <> "init=1"
+  end
 
   defp segment_full_path(%Config{} = config, camera_name, segments_root, entry) do
     case entry_volume(config, entry) do

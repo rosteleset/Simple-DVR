@@ -28,6 +28,7 @@ defmodule SesameDvr.Web.Router do
   alias SesameDvr.Web.StreamController
   alias SesameDvr.Web.SystemController
   alias SesameDvr.Web.WhepController
+  alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.Storage.ArchiveStorage
 
   @live_aliases MapSet.new([
@@ -613,11 +614,7 @@ defmodule SesameDvr.Web.Router do
             track_dvr_request(conn, path_parts)
             {:ok, %{size: size}} = File.stat(full_path)
 
-            conn
-            |> put_dvr_content_type(full_path)
-            |> put_resp_header("cache-control", dvr_cache_control(full_path))
-            |> put_resp_header("accept-ranges", "bytes")
-            |> ControllerHelpers.send_ranged_file(full_path, size)
+            send_dvr_media_file(conn, full_path, size)
 
           {:error, reason} ->
             ControllerHelpers.send_license_error(conn, reason)
@@ -629,6 +626,38 @@ defmodule SesameDvr.Web.Router do
   end
 
   defp send_dvr_file(conn, _full_path, _path_parts), do: send_resp(conn, 404, "Not found")
+
+  defp send_dvr_media_file(conn, full_path, size) do
+    conn = fetch_query_params(conn)
+
+    if hls_init_request?(conn) do
+      send_hls_init_file(conn, full_path)
+    else
+      conn
+      |> put_dvr_content_type(full_path)
+      |> put_resp_header("cache-control", dvr_cache_control(full_path))
+      |> put_resp_header("accept-ranges", "bytes")
+      |> ControllerHelpers.send_ranged_file(full_path, size)
+    end
+  end
+
+  defp send_hls_init_file(conn, full_path) do
+    case MP4SegmentInfo.for_file(full_path) do
+      {:ok, %{init: %{offset: offset, length: length}}} when length > 0 ->
+        conn
+        |> put_dvr_content_type(full_path)
+        |> put_resp_header("cache-control", dvr_cache_control(full_path))
+        |> put_resp_header("content-length", Integer.to_string(length))
+        |> send_file(200, full_path, offset, length)
+
+      _other ->
+        send_resp(conn, 404, "Not found")
+    end
+  end
+
+  defp hls_init_request?(conn) do
+    Map.get(conn.query_params, "init") in ["1", "true"]
+  end
 
   defp resolve_hls_mp4_segment_alias(full_path) when is_binary(full_path) do
     cond do

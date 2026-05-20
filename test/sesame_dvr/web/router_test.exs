@@ -41,6 +41,8 @@ defmodule SesameDvr.Web.RouterTest do
   @second_ms @second_unix * 1_000
   @first_relative "2024/02/28/10/#{@first_ms}.fmp4"
   @second_relative "2024/02/28/10/#{@second_ms}.fmp4"
+  @first_hls_relative "2024/02/28/10/#{@first_ms}.mp4"
+  @second_hls_relative "2024/02/28/10/#{@second_ms}.mp4"
 
   setup do
     dvr_root = Path.join(System.tmp_dir!(), "sms_router_#{System.unique_integer([:positive])}")
@@ -104,8 +106,8 @@ defmodule SesameDvr.Web.RouterTest do
            ]
 
     assert conn.resp_body =~ "#EXTM3U"
-    assert conn.resp_body =~ "/dvr/#{camera_name}/#{@first_relative}"
-    assert conn.resp_body =~ "/dvr/#{camera_name}/#{@second_relative}"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/#{@second_hls_relative}"
   end
 
   test "serves fMP4 live playlist through a codec-aware master playlist when ffprobe cache is current",
@@ -137,8 +139,11 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert media_conn.status == 200
     refute media_conn.resp_body =~ "#EXT-X-STREAM-INF"
-    assert media_conn.resp_body =~ ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{@first_relative}")
-    assert media_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_relative}"
+
+    assert media_conn.resp_body =~
+             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{@first_hls_relative}?init=1")
+
+    assert media_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
 
     alias_conn =
       conn(:get, "/#{camera_name}/live.m3u8?media=0&token=secret-token")
@@ -221,7 +226,7 @@ defmodule SesameDvr.Web.RouterTest do
 
     allowed_conn = conn(:get, "/#{camera_name}/live.m3u8?token=secret-token") |> Router.call([])
     assert allowed_conn.status == 200
-    assert allowed_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_relative}"
+    assert allowed_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
     refute allowed_conn.resp_body =~ "token=secret-token"
 
     segment_body = File.read!(Path.join([segments_root, camera_name, @first_relative]))
@@ -1152,7 +1157,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert media_conn.status == 200
     refute media_conn.resp_body =~ "#EXT-X-STREAM-INF"
     assert media_conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:VOD"
-    assert media_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_relative}"
+    assert media_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
 
     query_conn =
       conn(
@@ -1197,8 +1202,8 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert conn.status == 200
     assert conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:VOD"
-    assert conn.resp_body =~ "/dvr/v/default/#{camera_name}/#{@first_relative}"
-    assert conn.resp_body =~ "/dvr/v/default/#{camera_name}/#{@second_relative}"
+    assert conn.resp_body =~ "/dvr/v/default/#{camera_name}/#{@first_hls_relative}"
+    assert conn.resp_body =~ "/dvr/v/default/#{camera_name}/#{@second_hls_relative}"
   end
 
   test "serves archive playlist with byte ranges for self-initializing fmp4", %{
@@ -1211,6 +1216,8 @@ defmodule SesameDvr.Web.RouterTest do
 
     first = write_fmp4(segments_root, camera_name, first_relative, 100)
     second = write_fmp4(segments_root, camera_name, second_relative, 200)
+    first_hls_relative = String.trim_trailing(first_relative, ".fmp4") <> ".mp4"
+    second_hls_relative = String.trim_trailing(second_relative, ".fmp4") <> ".mp4"
 
     SegmentIndex.archive_changed(camera_name, :test)
     wait_for_entries(camera_name, 4)
@@ -1220,15 +1227,25 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.status == 200
 
     assert conn.resp_body =~
-             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_relative}",BYTERANGE="#{first.init_length}@0")
+             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_hls_relative}?init=1")
 
     refute conn.resp_body =~
-             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_relative}",BYTERANGE="#{second.init_length}@0")
+             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_hls_relative}?init=1")
+
+    refute conn.resp_body =~
+             "#EXT-X-MAP:URI=\"/dvr/#{camera_name}/#{first_hls_relative}?init=1\",BYTERANGE="
 
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{first.media_length}@#{first.init_length}"
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{second.media_length}@#{second.init_length}"
-    assert conn.resp_body =~ "/dvr/#{camera_name}/#{first_relative}"
-    assert conn.resp_body =~ "/dvr/#{camera_name}/#{second_relative}"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/#{first_hls_relative}"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/#{second_hls_relative}"
+
+    init_conn =
+      conn(:get, "/dvr/#{camera_name}/#{first_hls_relative}?init=1")
+      |> Router.call([])
+
+    assert init_conn.status == 200
+    assert byte_size(init_conn.resp_body) == first.init_length
   end
 
   test "serves ranged preview response", %{camera_name: camera_name} do
