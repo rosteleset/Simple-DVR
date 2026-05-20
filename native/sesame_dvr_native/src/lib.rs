@@ -46,6 +46,7 @@ const STATIC_IMAGE_BIT_RATE: usize = 400_000;
 const VIDEO_HEADER_PROBE_MAX_PACKETS: usize = 8192;
 const VIDEO_HEADER_PROBE_MAX_WAIT: Duration = Duration::from_secs(35);
 const INGEST_NO_PACKET_OPEN_TIMEOUT_MS: u64 = 15_000;
+const PUSH_LISTENER_NO_PACKET_OPEN_TIMEOUT_MS: u64 = 120_000;
 const INGEST_NO_PACKET_STALL_TIMEOUT_MS: u64 = 30_000;
 const HLS_INGEST_NO_PACKET_STALL_TIMEOUT_MS: u64 = 10_000;
 const HLS_LIVE_EOF_RETRY_DELAY_MS: u64 = 250;
@@ -152,6 +153,7 @@ struct SharedState {
     stop: AtomicBool,
     input_watchdog_abort: AtomicBool,
     input_watchdog_reset_unix_ms: AtomicU64,
+    input_open_timeout_ms: u64,
     input_stall_timeout_ms: u64,
     status: Mutex<IngestStatus>,
     metadata: Mutex<Option<IngestMetadata>>,
@@ -562,6 +564,7 @@ fn nif_start<'a>(
         stop: AtomicBool::new(false),
         input_watchdog_abort: AtomicBool::new(false),
         input_watchdog_reset_unix_ms: AtomicU64::new(unix_epoch_ms()),
+        input_open_timeout_ms: input_open_timeout_ms_for_source(&config.source),
         input_stall_timeout_ms: input_stall_timeout_ms_for_source(&config.source),
         status: Mutex::new(IngestStatus::Running),
         metadata: Mutex::new(None),
@@ -1403,7 +1406,7 @@ fn input_watchdog_timed_out(shared: &SharedState, now_ms: u64) -> bool {
     if last_packet_ms == 0 {
         let started_ms = shared.stats.started_unix_ms.load(Ordering::Relaxed);
         let base_ms = started_ms.max(reset_ms);
-        return base_ms > 0 && now_ms.saturating_sub(base_ms) > INGEST_NO_PACKET_OPEN_TIMEOUT_MS;
+        return base_ms > 0 && now_ms.saturating_sub(base_ms) > shared.input_open_timeout_ms;
     }
 
     let activity_ms = last_packet_ms.max(reset_ms);
@@ -1530,6 +1533,14 @@ fn static_jpeg_source_path(source: &str) -> Option<String> {
     }
 }
 
+fn input_open_timeout_ms_for_source(source: &str) -> u64 {
+    if local_tcp_listen_source(source) {
+        PUSH_LISTENER_NO_PACKET_OPEN_TIMEOUT_MS
+    } else {
+        INGEST_NO_PACKET_OPEN_TIMEOUT_MS
+    }
+}
+
 fn input_stall_timeout_ms_for_source(source: &str) -> u64 {
     if hls_playlist_source(source) {
         HLS_INGEST_NO_PACKET_STALL_TIMEOUT_MS
@@ -1540,6 +1551,21 @@ fn input_stall_timeout_ms_for_source(source: &str) -> u64 {
 
 fn rtsp_source(source: &str) -> bool {
     source_has_scheme(source, "rtsp://") || source_has_scheme(source, "rtsps://")
+}
+
+fn local_tcp_listen_source(source: &str) -> bool {
+    if !source_has_scheme(source, "tcp://") {
+        return false;
+    }
+
+    let Some(query) = source.split('?').nth(1) else {
+        return false;
+    };
+
+    query.split('&').any(|param| {
+        let param = param.to_ascii_lowercase();
+        param == "listen" || param == "listen=1" || param.starts_with("listen=1#")
+    })
 }
 
 fn continuous_network_source(config: &IngestConfig) -> bool {
@@ -1986,6 +2012,7 @@ fn run_static_image_archive(
     let segment_duration = static_image_segment_duration(config.segment_duration);
     let segment_duration_ms = static_image_segment_duration_ms(segment_duration);
     let mut base_decode_time_ms: i64 = 0;
+    let mut fragment_sequence_number: u32 = 1;
 
     while !shared.stop.load(Ordering::Relaxed) {
         let segment_deadline = Instant::now() + segment_duration;
@@ -1995,8 +2022,10 @@ fn run_static_image_archive(
             &frame,
             segment_duration,
             base_decode_time_ms,
+            fragment_sequence_number,
         )?;
         base_decode_time_ms = base_decode_time_ms.saturating_add(segment_duration_ms);
+        fragment_sequence_number = fragment_sequence_number.wrapping_add(1).max(1);
 
         if !sleep_until_or_stopped(&shared, segment_deadline) {
             break;
@@ -2037,6 +2066,7 @@ fn write_static_image_segment(
     frame: &frame::Video,
     segment_duration: Duration,
     base_decode_time_ms: i64,
+    fragment_sequence_number: u32,
 ) -> Result<(), String> {
     let started_unix_ms = unix_epoch_ms();
     let target = request_archive_target(config, started_unix_ms, Duration::from_secs(10))?;
@@ -2063,6 +2093,7 @@ fn write_static_image_segment(
     };
 
     patch_direct_archive_tfdt(&target.tmp_path, &[Some(base_decode_time_output_ticks)])?;
+    patch_direct_archive_mfhd_sequence(&target.tmp_path, fragment_sequence_number)?;
 
     if shared.stop.load(Ordering::Relaxed) {
         let _ = fs::remove_file(&target.tmp_path);
@@ -3879,6 +3910,91 @@ fn patch_direct_archive_tfdt(path: &str, stream_start_ticks: &[Option<i64>]) -> 
         .len();
 
     patch_mp4_tfdt_range(&mut file, 0, file_len, stream_start_ticks)
+}
+
+fn patch_direct_archive_mfhd_sequence(path: &str, sequence_number: u32) -> Result<(), String> {
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("direct_mfhd_open_failed:{e}"))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("direct_mfhd_metadata_failed:{e}"))?
+        .len();
+
+    patch_mp4_mfhd_sequence_range(&mut file, 0, file_len, sequence_number)
+}
+
+fn patch_mp4_mfhd_sequence_range(
+    file: &mut fs::File,
+    start: u64,
+    end: u64,
+    mut sequence_number: u32,
+) -> Result<(), String> {
+    let mut offset = start;
+
+    while offset.saturating_add(8) <= end {
+        let Some(header) = read_mp4_box_header(file, offset, end)? else {
+            break;
+        };
+
+        if &header.kind == b"moof" {
+            patch_moof_mfhd_sequence(
+                file,
+                offset.saturating_add(header.header_size),
+                header.end,
+                sequence_number,
+            )?;
+            sequence_number = sequence_number.wrapping_add(1).max(1);
+        }
+
+        if header.end <= offset {
+            return Err("direct_mfhd_invalid_box_progress".to_string());
+        }
+
+        offset = header.end;
+    }
+
+    Ok(())
+}
+
+fn patch_moof_mfhd_sequence(
+    file: &mut fs::File,
+    start: u64,
+    end: u64,
+    sequence_number: u32,
+) -> Result<(), String> {
+    let mut offset = start;
+
+    while offset.saturating_add(8) <= end {
+        let Some(header) = read_mp4_box_header(file, offset, end)? else {
+            break;
+        };
+        let content_offset = offset.saturating_add(header.header_size);
+
+        if &header.kind == b"mfhd" {
+            let sequence_offset = content_offset.saturating_add(4);
+
+            if sequence_offset.saturating_add(4) > header.end {
+                return Err("direct_mfhd_invalid_value_size".to_string());
+            }
+
+            file.seek(SeekFrom::Start(sequence_offset))
+                .map_err(|e| format!("direct_mfhd_seek_failed:{e}"))?;
+            file.write_all(&sequence_number.to_be_bytes())
+                .map_err(|e| format!("direct_mfhd_write_failed:{e}"))?;
+            return Ok(());
+        }
+
+        if header.end <= offset {
+            return Err("direct_mfhd_invalid_moof_progress".to_string());
+        }
+
+        offset = header.end;
+    }
+
+    Ok(())
 }
 
 fn patch_mp4_tfdt_range(
@@ -6326,6 +6442,41 @@ mod tests {
         assert_eq!(values, vec![123_456, 127_056]);
     }
 
+    #[test]
+    fn patch_direct_archive_mfhd_sequence_updates_fragments() {
+        let mut bytes = Vec::new();
+        bytes.extend(mp4_box_for_test(b"ftyp", &[0, 0, 0, 0]));
+        bytes.extend(mfhd_moof_for_test(1));
+        bytes.extend(mfhd_moof_for_test(1));
+
+        let path = std::env::temp_dir().join(format!(
+            "sesame-dvr-mfhd-test-{}-{}.mp4",
+            std::process::id(),
+            unix_epoch_ms()
+        ));
+        fs::write(&path, bytes).unwrap();
+
+        patch_direct_archive_mfhd_sequence(path.to_str().unwrap(), 42).unwrap();
+        let patched = fs::read(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        let values = patched
+            .windows(4)
+            .enumerate()
+            .filter_map(|(index, window)| {
+                if window == b"mfhd" {
+                    let value_offset = index + 4 + 4;
+                    Some(u32::from_be_bytes(
+                        patched[value_offset..value_offset + 4].try_into().unwrap(),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(values, vec![42, 43]);
+    }
+
     fn tfdt_moof_for_test(track_id: u32, base_decode_time: u64) -> Vec<u8> {
         let mut tfhd = vec![0, 0, 0, 0];
         tfhd.extend(track_id.to_be_bytes());
@@ -6335,6 +6486,12 @@ mod tests {
         traf.extend(mp4_box_for_test(b"tfhd", &tfhd));
         traf.extend(mp4_box_for_test(b"tfdt", &tfdt));
         mp4_box_for_test(b"moof", &mp4_box_for_test(b"traf", &traf))
+    }
+
+    fn mfhd_moof_for_test(sequence_number: u32) -> Vec<u8> {
+        let mut mfhd = vec![0, 0, 0, 0];
+        mfhd.extend(sequence_number.to_be_bytes());
+        mp4_box_for_test(b"moof", &mp4_box_for_test(b"mfhd", &mfhd))
     }
 
     fn mp4_box_for_test(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
