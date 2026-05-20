@@ -93,6 +93,26 @@ func TestFFmpegProcessArgsUsesMpegTSForSRT(t *testing.T) {
 	assertArgAbsent(t, args, "flv")
 }
 
+func TestFFmpegProcessArgsDoesNotRewriteTimestampsForSRT(t *testing.T) {
+	args := ffmpegProcessArgs(MediaRunRequest{
+		Config: Config{FFmpegPath: "ffmpeg"},
+		Camera: CameraConfig{
+			ID:                      "cam-a",
+			RTSPURL:                 "rtsp://camera.local/stream1",
+			RTMPTimestampRewriteFPS: 25,
+		},
+		Transport:  "srt",
+		PublishURL: "srt://dvr.example.com:10080?mode=caller&streamid=sesame%3Astream%3Dcam-a",
+	})
+
+	assertArgPair(t, args, "-f", "mpegts")
+	assertArgPair(t, args, "-use_wallclock_as_timestamps", "1")
+	assertArgAbsent(t, args, "-bsf:v")
+	assertArgPresent(t, args, "-an")
+	assertArgAbsent(t, args, "0:a:0?")
+	assertArgPair(t, args, "-c", "copy")
+}
+
 func TestRedactLogLineRedactsURLUserInfo(t *testing.T) {
 	input := "Error opening input file rtsp://admin:secret@example.test:554/stream?token=abc"
 	got := redactLogLine(input)

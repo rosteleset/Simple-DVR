@@ -44,7 +44,10 @@ typedef struct SesameNativeContext {
 	int bitstream_filters_size;
 	int video_input_index;
 	int64_t video_packet_index;
+	int64_t wallclock_start_us;
+	int64_t wallclock_last_ts;
 	double rewrite_fps;
+	int rewrite_wallclock;
 	volatile int abort_requested;
 	SesameNativeStats stats;
 } SesameNativeContext;
@@ -62,6 +65,7 @@ static SesameNativeContext *sesame_native_alloc(void) {
 	SesameNativeContext *ctx = (SesameNativeContext *)av_mallocz(sizeof(SesameNativeContext));
 	if (ctx != NULL) {
 		ctx->video_input_index = -1;
+		ctx->wallclock_last_ts = AV_NOPTS_VALUE;
 		ctx->stats.video_codec_id = AV_CODEC_ID_NONE;
 		ctx->stats.audio_codec_id = AV_CODEC_ID_NONE;
 	}
@@ -217,6 +221,8 @@ static int sesame_native_open_output(
 	SesameNativeContext *ctx,
 	const char *output_url,
 	double rewrite_fps,
+	int rewrite_wallclock,
+	int copy_audio,
 	const char *srt_mode,
 	const char *srt_transtype,
 	const char *srt_latency,
@@ -229,6 +235,7 @@ static int sesame_native_open_output(
 		return AVERROR(EINVAL);
 	}
 	ctx->rewrite_fps = rewrite_fps;
+	ctx->rewrite_wallclock = rewrite_wallclock;
 	ctx->stream_mapping_size = (int)ctx->input->nb_streams;
 	ctx->stream_mapping = (int *)av_malloc_array(ctx->stream_mapping_size, sizeof(int));
 	if (ctx->stream_mapping == NULL) {
@@ -265,7 +272,7 @@ static int sesame_native_open_output(
 			video_seen = 1;
 			ctx->video_input_index = (int)i;
 			ctx->stats.video_codec_id = in_stream->codecpar->codec_id;
-		} else if (rewrite_fps <= 0 && codec_type == AVMEDIA_TYPE_AUDIO && !audio_seen) {
+		} else if (copy_audio && codec_type == AVMEDIA_TYPE_AUDIO && !audio_seen) {
 			include = 1;
 			audio_seen = 1;
 			ctx->stats.audio_codec_id = in_stream->codecpar->codec_id;
@@ -275,7 +282,7 @@ static int sesame_native_open_output(
 		}
 
 		AVBSFContext *bsf = NULL;
-		if (codec_type == AVMEDIA_TYPE_VIDEO && rewrite_fps > 0) {
+		if (codec_type == AVMEDIA_TYPE_VIDEO && rewrite_fps > 0 && !rewrite_wallclock) {
 			ret = sesame_native_init_setts_filter(in_stream, rewrite_fps, &bsf);
 			if (ret < 0) {
 				return ret;
@@ -337,6 +344,8 @@ static int sesame_native_open(
 	const char *output_url,
 	const char *rtsp_transport,
 	double rewrite_fps,
+	int rewrite_wallclock,
+	int copy_audio,
 	const char *srt_mode,
 	const char *srt_transtype,
 	const char *srt_latency,
@@ -349,7 +358,7 @@ static int sesame_native_open(
 	if (ret < 0) {
 		return ret;
 	}
-	return sesame_native_open_output(ctx, output_url, rewrite_fps, srt_mode, srt_transtype, srt_latency, srt_pkt_size, srt_streamid, srt_passphrase, srt_pbkeylen);
+	return sesame_native_open_output(ctx, output_url, rewrite_fps, rewrite_wallclock, copy_audio, srt_mode, srt_transtype, srt_latency, srt_pkt_size, srt_streamid, srt_passphrase, srt_pbkeylen);
 }
 
 static int sesame_native_step(SesameNativeContext *ctx) {
@@ -403,7 +412,30 @@ static int sesame_native_step(SesameNativeContext *ctx) {
 		int packet_size = pkt->size;
 		int64_t out_time_ms = ctx->stats.out_time_ms;
 
-		if (is_video && ctx->rewrite_fps > 0 && bsf == NULL) {
+		if (is_video && ctx->rewrite_wallclock) {
+			int64_t now_us = av_gettime_relative();
+			if (ctx->wallclock_start_us <= 0) {
+				ctx->wallclock_start_us = now_us;
+			}
+			int64_t elapsed_us = now_us - ctx->wallclock_start_us;
+			if (elapsed_us < 0) {
+				elapsed_us = 0;
+			}
+			AVRational wallclock_time_base = (AVRational){1, 1000000};
+			int64_t ts = av_rescale_q(elapsed_us, wallclock_time_base, out_stream->time_base);
+			if (ctx->wallclock_last_ts != AV_NOPTS_VALUE && ts <= ctx->wallclock_last_ts) {
+				ts = ctx->wallclock_last_ts + 1;
+			}
+			int64_t duration = 1;
+			if (ctx->wallclock_last_ts != AV_NOPTS_VALUE && ts > ctx->wallclock_last_ts) {
+				duration = ts - ctx->wallclock_last_ts;
+			}
+			pkt->pts = ts;
+			pkt->dts = ts;
+			pkt->duration = duration;
+			ctx->wallclock_last_ts = ts;
+			out_time_ms = elapsed_us / 1000;
+		} else if (is_video && ctx->rewrite_fps > 0 && bsf == NULL) {
 			AVRational fps = av_d2q(ctx->rewrite_fps, 1001000);
 			if (fps.num <= 0 || fps.den <= 0) {
 				fps.num = 15;
@@ -563,8 +595,16 @@ func (r *NativeFFmpegRunner) Run(ctx context.Context, req MediaRunRequest) error
 	defer C.free(unsafe.Pointer(srtPassphrase))
 	defer C.free(unsafe.Pointer(srtPBKeyLen))
 
-	rewriteFPS := C.double(camera.RTMPTimestampRewriteFPS)
-	ret := C.sesame_native_open(native, inputURL, outputURL, transport, rewriteFPS, srtMode, srtTranstype, srtLatency, srtPktSize, srtStreamID, srtPassphrase, srtPBKeyLen)
+	rewriteFPS := C.double(timestampRewriteFPSForRequest(req))
+	rewriteWallclock := C.int(0)
+	if wallclockTimestampsForRequest(req) {
+		rewriteWallclock = 1
+	}
+	copyAudio := C.int(0)
+	if copyAudioForRequest(req) {
+		copyAudio = 1
+	}
+	ret := C.sesame_native_open(native, inputURL, outputURL, transport, rewriteFPS, rewriteWallclock, copyAudio, srtMode, srtTranstype, srtLatency, srtPktSize, srtStreamID, srtPassphrase, srtPBKeyLen)
 	if ret < 0 {
 		if ctx.Err() != nil {
 			return ctx.Err()

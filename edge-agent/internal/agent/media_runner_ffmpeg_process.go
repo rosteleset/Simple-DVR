@@ -105,12 +105,16 @@ func ffmpegProcessArgs(req MediaRunRequest) []string {
 			"-reorder_queue_size", "1024",
 		)
 	}
+	if wallclockTimestampsForRequest(req) {
+		args = append(args,
+			"-use_wallclock_as_timestamps", "1",
+		)
+	}
 	args = append(args,
 		"-i", camera.RTSPURL,
 		"-map", "0:v:0?",
 	)
-	if camera.RTMPTimestampRewriteFPS > 0 {
-		fps := camera.RTMPTimestampRewriteFPS
+	if fps := timestampRewriteFPSForRequest(req); fps > 0 {
 		filter := fmt.Sprintf(
 			"setts=pts=N/(%g*TB):dts=N/(%g*TB):duration=1/(%g*TB)",
 			fps,
@@ -121,6 +125,11 @@ func ffmpegProcessArgs(req MediaRunRequest) []string {
 			"-an",
 			"-c", "copy",
 			"-bsf:v", filter,
+		)
+	} else if !copyAudioForRequest(req) {
+		args = append(args,
+			"-an",
+			"-c", "copy",
 		)
 	} else {
 		args = append(args,
