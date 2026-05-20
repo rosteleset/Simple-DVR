@@ -6743,6 +6743,27 @@ mod tests {
     }
 
     #[test]
+    fn local_tcp_listen_source_uses_push_open_timeout() {
+        assert!(local_tcp_listen_source("tcp://127.0.0.1:20080?listen=1"));
+        assert!(local_tcp_listen_source(
+            "TCP://127.0.0.1:20080?timeout=5000&listen=1"
+        ));
+        assert!(!local_tcp_listen_source("tcp://127.0.0.1:20080"));
+        assert!(!local_tcp_listen_source(
+            "rtsp://127.0.0.1:8554/live?listen=1"
+        ));
+
+        assert_eq!(
+            input_open_timeout_ms_for_source("tcp://127.0.0.1:20080?listen=1"),
+            PUSH_LISTENER_NO_PACKET_OPEN_TIMEOUT_MS
+        );
+        assert_eq!(
+            input_open_timeout_ms_for_source("rtsp://example.test/live"),
+            INGEST_NO_PACKET_OPEN_TIMEOUT_MS
+        );
+    }
+
+    #[test]
     fn hls_http_input_options_use_live_playlist_retries() {
         let mut options = Dictionary::new();
         configure_http_input_options(&mut options, true);
