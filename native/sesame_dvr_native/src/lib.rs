@@ -2162,7 +2162,10 @@ fn write_static_image_segment_file(
     let base_decode_time_output_ticks =
         base_decode_time_ms.rescale(STATIC_IMAGE_TIME_BASE, output_time_base);
     let mut frame = frame.clone();
-    frame.set_pts(Some(base_decode_time_ms));
+    // Keep packet timestamps local to this tiny self-initializing MP4. The fMP4
+    // fragment timeline is made continuous by patching tfdt after muxing.
+    let packet_time_ms = 0;
+    frame.set_pts(Some(packet_time_ms));
 
     encoder
         .send_frame(&frame)
@@ -2172,7 +2175,7 @@ fn write_static_image_segment_file(
         &mut octx,
         output_time_base,
         duration_ms,
-        base_decode_time_ms,
+        packet_time_ms,
         camera_name,
         &h264_parameter_sets,
         shared,
@@ -2186,7 +2189,7 @@ fn write_static_image_segment_file(
         &mut octx,
         output_time_base,
         duration_ms,
-        base_decode_time_ms,
+        packet_time_ms,
         camera_name,
         &h264_parameter_sets,
         shared,
@@ -2207,7 +2210,7 @@ fn drain_static_image_encoder_packets(
     octx: &mut format::context::Output,
     output_time_base: Rational,
     duration_ms: i64,
-    base_decode_time_ms: i64,
+    packet_time_ms: i64,
     camera_name: &str,
     h264_parameter_sets: &[Vec<u8>],
     shared: &SharedState,
@@ -2226,8 +2229,8 @@ fn drain_static_image_encoder_packets(
                     duration_ms,
                     h264_parameter_sets,
                 );
-                packet.set_pts(Some(base_decode_time_ms));
-                packet.set_dts(Some(base_decode_time_ms));
+                packet.set_pts(Some(packet_time_ms));
+                packet.set_dts(Some(packet_time_ms));
                 packet.set_duration(duration_ms);
                 packet.rescale_ts(STATIC_IMAGE_TIME_BASE, output_time_base);
                 packet.set_position(-1);
