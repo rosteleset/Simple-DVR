@@ -18,6 +18,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Storage.HourIndex
 
   @default_config_cache_ttl_ms 1_000
+  @static_image_live_buffer_min_segments 30
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -194,12 +195,12 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   end
 
   defp live_buffer_segment_limit(%Config{} = config, %Camera{archive_enabled: true} = camera) do
-    if static_image_camera?(camera), do: live_buffer_limit(config), else: nil
+    if static_image_camera?(camera), do: static_image_live_buffer_limit(config), else: nil
   end
 
   defp live_buffer_segment_limit(%Config{} = config, %Camera{} = camera) do
     if static_image_camera?(camera) do
-      live_buffer_limit(config)
+      static_image_live_buffer_limit(config)
     else
       live_buffer_limit(config)
     end
@@ -209,6 +210,10 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   defp normalize_live_buffer_limit(limit) when is_integer(limit) and limit > 0, do: limit
   defp normalize_live_buffer_limit(_limit), do: 6
+
+  defp static_image_live_buffer_limit(%Config{} = config) do
+    max(live_buffer_limit(config), @static_image_live_buffer_min_segments)
+  end
 
   defp static_image_camera?(%Camera{source_type: "image"}), do: true
 

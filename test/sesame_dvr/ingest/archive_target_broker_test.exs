@@ -66,15 +66,13 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     refute File.exists?(GlobalCatalog.path(%Volume{id: target.volume_id, root: root}))
   end
 
-  test "keeps live window segments for static image streams" do
+  test "keeps a safety live buffer for static image streams" do
     root = tmp_dir()
     image_path = Path.join(root, "static-sources/stub.jpg")
     camera = %Camera{name: "stub", source_type: "image", source: image_path}
     config = %Config{dvr_root: root, cameras: [camera], segment_duration: 4, live_window: 2}
     old_config = Store.get()
-    old_unix_ms = DateTime.to_unix(~U[2026-05-10 08:00:00Z], :millisecond)
-    middle_unix_ms = DateTime.to_unix(~U[2026-05-10 08:00:04Z], :millisecond)
-    latest_unix_ms = DateTime.to_unix(~U[2026-05-10 08:00:08Z], :millisecond)
+    base_unix_ms = DateTime.to_unix(~U[2026-05-10 08:00:00Z], :millisecond)
 
     on_exit(fn ->
       _ = ArchiveIndexQueue.flush()
@@ -88,30 +86,31 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     :sys.replace_state(Store, fn _state -> config end)
     clear_archive_target_broker_cache()
 
-    assert {:ok, old_target} = ArchiveTargetBroker.target_for(camera.name, old_unix_ms)
-    commit_segment(camera.name, old_target, old_unix_ms)
-    assert File.exists?(old_target.segment_path)
+    targets =
+      for index <- 0..31 do
+        unix_ms = base_unix_ms + index * 4_000
+        assert {:ok, target} = ArchiveTargetBroker.target_for(camera.name, unix_ms)
+        commit_segment(camera.name, target, unix_ms)
+        target
+      end
 
-    assert {:ok, middle_target} = ArchiveTargetBroker.target_for(camera.name, middle_unix_ms)
-    commit_segment(camera.name, middle_target, middle_unix_ms)
-    assert File.exists?(old_target.segment_path)
-    assert File.exists?(middle_target.segment_path)
+    [first, second | kept_targets] = targets
+    latest_target = List.last(targets)
 
-    assert {:ok, latest_target} = ArchiveTargetBroker.target_for(camera.name, latest_unix_ms)
-    commit_segment(camera.name, latest_target, latest_unix_ms)
-
-    refute File.exists?(old_target.segment_path)
-    assert File.dir?(Path.dirname(old_target.segment_path))
-    assert File.exists?(middle_target.segment_path)
-    assert File.exists?(latest_target.segment_path)
+    refute File.exists?(first.segment_path)
+    refute File.exists?(second.segment_path)
+    assert File.dir?(Path.dirname(first.segment_path))
+    assert Enum.all?(kept_targets, &File.exists?(&1.segment_path))
     assert %{pending: 0} = ArchiveIndexQueue.stats()
 
     assert {:ok, hour_index} = HourIndex.load(Path.dirname(latest_target.segment_path))
 
-    assert Enum.map(hour_index.segments, & &1.filename) == [
-             Path.basename(middle_target.segment_path),
-             Path.basename(latest_target.segment_path)
-           ]
+    assert length(hour_index.segments) == 30
+
+    assert List.first(hour_index.segments).filename ==
+             Path.basename(List.first(kept_targets).segment_path)
+
+    assert List.last(hour_index.segments).filename == Path.basename(latest_target.segment_path)
 
     assert {:ok, catalog} = GlobalCatalog.load(%Volume{id: latest_target.volume_id, root: root})
     assert Map.keys(catalog.cameras[camera.name]) == [latest_target.hour_key]
