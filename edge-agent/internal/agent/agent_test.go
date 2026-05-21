@@ -3,6 +3,7 @@ package agent
 import (
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestCameraWantsONVIFCollector(t *testing.T) {
@@ -102,5 +103,46 @@ func TestUpsertCameraPatchPreservesExistingFields(t *testing.T) {
 	}
 	if !updated.ForwardingEnabled {
 		t.Fatalf("forwardingEnabled should remain true")
+	}
+}
+
+func TestMediaStartCreatesRetrySessionWhenRTSPIsTemporarilyUnavailable(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	cfg := defaultConfig()
+	cfg.MediaRunner = MediaRunnerFFmpegProcess
+	cfg.FFmpegPath = "/bin/false"
+	cfg.MaxConcurrentMedia = 1
+	if err := saveConfig(configPath, cfg); err != nil {
+		t.Fatalf("saveConfig() error = %v", err)
+	}
+
+	app, err := New(configPath)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	camera := CameraConfig{
+		ID:                "cam1",
+		Name:              "Camera 1",
+		RTSPURL:           "rtsp://127.0.0.1:1/stream",
+		Enabled:           true,
+		ForwardingEnabled: true,
+	}
+	err = app.media.Start(camera, "srt", "srt://dvr.example.com:10080?mode=caller&streamid=sesame%3Astream%3Dcam1")
+	if err != nil {
+		t.Fatalf("Start() should create a retrying session instead of failing RTSP preflight: %v", err)
+	}
+	defer app.media.Stop(camera.ID, "test_cleanup")
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		sessions := app.media.Status()
+		if len(sessions) == 1 && sessions[0].Running {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("media session was not created: %#v", sessions)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

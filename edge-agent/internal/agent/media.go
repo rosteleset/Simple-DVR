@@ -48,9 +48,6 @@ func (m *MediaManager) Start(camera CameraConfig, transport string, publishURL s
 	if publishURL == "" {
 		return fmt.Errorf("publish URL is required")
 	}
-	if err := validateRTSPReachable(camera.RTSPURL, 5*time.Second); err != nil {
-		return err
-	}
 
 	redactedPublishURL := redactURL(publishURL)
 	transport = normalizePublishTransport(transport, publishURL)
