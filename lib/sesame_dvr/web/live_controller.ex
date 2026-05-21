@@ -17,6 +17,7 @@ defmodule SesameDvr.Web.LiveController do
 
   @static_image_live_window 3
   @static_image_live_segment_duration 1.0
+  @static_image_live_start_offset -1.0
 
   def show(conn, camera_name) do
     show(conn, camera_name, "live.m3u8")
@@ -81,6 +82,7 @@ defmodule SesameDvr.Web.LiveController do
     case SegmentIndex.live_playlist(camera_name, effective_live_window(config, camera)) do
       {:ok, playlist} ->
         HLSSessionStore.track(conn, camera_name, "live-playlist")
+        playlist = maybe_tune_static_image_live_playlist(playlist, camera)
         ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
 
       :error ->
@@ -114,6 +116,7 @@ defmodule SesameDvr.Web.LiveController do
          ) do
       {:ok, playlist} ->
         HLSSessionStore.track(conn, camera_name, "live-playlist")
+        playlist = maybe_tune_static_image_live_playlist(playlist, camera)
         ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
 
       {:error, reason} ->
@@ -134,6 +137,42 @@ defmodule SesameDvr.Web.LiveController do
   end
 
   defp static_image_live_window(_live_window), do: @static_image_live_window
+
+  defp maybe_tune_static_image_live_playlist(playlist, %Camera{} = camera)
+       when is_binary(playlist) do
+    if static_image_live_only?(camera) do
+      insert_static_image_live_tags(playlist)
+    else
+      playlist
+    end
+  end
+
+  defp insert_static_image_live_tags(playlist) do
+    tags =
+      [
+        missing_playlist_tag(playlist, "#EXT-X-INDEPENDENT-SEGMENTS", [
+          "#EXT-X-INDEPENDENT-SEGMENTS\n"
+        ]),
+        missing_playlist_tag(playlist, "#EXT-X-START:", [
+          "#EXT-X-START:TIME-OFFSET=",
+          :erlang.float_to_binary(@static_image_live_start_offset, decimals: 3),
+          ",PRECISE=YES\n"
+        ])
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    if tags == [] do
+      playlist
+    else
+      Regex.replace(~r/#EXT-X-TARGETDURATION:[^\n]*\n/, playlist, fn line ->
+        IO.iodata_to_binary([line | tags])
+      end)
+    end
+  end
+
+  defp missing_playlist_tag(playlist, tag, line) do
+    if String.contains?(playlist, tag), do: nil, else: line
+  end
 
   defp effective_playlist_config(%Config{} = config, %Camera{} = camera) do
     if static_image_live_only?(camera) do
