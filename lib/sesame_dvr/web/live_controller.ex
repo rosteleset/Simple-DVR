@@ -79,17 +79,14 @@ defmodule SesameDvr.Web.LiveController do
   end
 
   defp send_media_playlist(conn, config, camera, camera_name) do
-    if static_image_live_only?(camera) do
-      send_static_image_media_playlist(conn, config, camera, camera_name)
-    else
-      case SegmentIndex.live_playlist(camera_name, effective_live_window(config, camera)) do
-        {:ok, playlist} ->
-          HLSSessionStore.track(conn, camera_name, "live-playlist")
-          ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
+    case SegmentIndex.live_playlist(camera_name, effective_live_window(config, camera)) do
+      {:ok, playlist} ->
+        HLSSessionStore.track(conn, camera_name, "live-playlist")
+        playlist = maybe_tune_static_image_live_playlist(playlist, camera)
+        ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
 
-        :error ->
-          maybe_send_media_playlist_from_entries(conn, config, camera, camera_name)
-      end
+      :error ->
+        maybe_send_media_playlist_from_entries(conn, config, camera, camera_name)
     end
   end
 
@@ -125,45 +122,6 @@ defmodule SesameDvr.Web.LiveController do
       {:error, reason} ->
         ControllerHelpers.send_license_error(conn, reason)
     end
-  end
-
-  defp send_static_image_media_playlist(conn, config, camera, camera_name) do
-    live_snapshot = SegmentIndex.live_entries(camera_name, effective_live_window(config, camera))
-    media_sequence = live_snapshot.total_count - length(live_snapshot.entries)
-    playlist_config = effective_playlist_config(config, camera)
-
-    playlist_entries =
-      playlist_config
-      |> PlaylistEntries.build(camera_name, live_snapshot.entries)
-      |> mark_static_image_segment_boundaries()
-
-    case PlaylistBuilder.build_entries_checked(
-           playlist_entries,
-           :live,
-           playlist_config.segment_duration,
-           media_sequence
-         ) do
-      {:ok, playlist} ->
-        HLSSessionStore.track(conn, camera_name, "live-playlist")
-
-        playlist =
-          playlist
-          |> maybe_tune_static_image_live_playlist(camera)
-
-        ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
-
-      {:error, reason} ->
-        ControllerHelpers.send_license_error(conn, reason)
-    end
-  end
-
-  defp mark_static_image_segment_boundaries(entries) do
-    entries
-    |> Enum.with_index()
-    |> Enum.map(fn
-      {entry, 0} -> entry
-      {entry, _index} -> Map.put(entry, :discontinuity, true)
-    end)
   end
 
   defp static_image_direct_media_playlist?(conn, %Camera{} = camera, resource) do
