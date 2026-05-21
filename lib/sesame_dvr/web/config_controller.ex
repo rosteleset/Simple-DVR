@@ -4,10 +4,12 @@ defmodule SesameDvr.Web.ConfigController do
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Writer
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.ManagementToken
 
   @max_body_bytes 100_000
+  @confirmation_fields ["currentAdminUiPassword", "currentManagementToken"]
 
   def show(conn) do
     config = Store.get()
@@ -16,11 +18,13 @@ defmodule SesameDvr.Web.ConfigController do
 
   def update(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
-         {:ok, config} <- Store.update_global_config(body) do
+         :ok <- validate_sensitive_confirmations(body),
+         updates <- Map.drop(body, @confirmation_fields),
+         {:ok, config} <- Store.update_global_config(updates) do
       EventLogStore.append(:info, "Global config updated", %{
         source: "config",
         event: "config_updated",
-        fields: Enum.sort(Map.keys(body))
+        fields: Enum.sort(Map.keys(updates))
       })
 
       ControllerHelpers.send_json(conn, 200, Writer.global_to_map(config))
@@ -31,24 +35,117 @@ defmodule SesameDvr.Web.ConfigController do
   end
 
   def rotate_management_token(conn) do
-    token = ManagementToken.generate()
+    with {:ok, body, conn} <- read_json_object(conn),
+         :ok <- validate_current_management_token(body) do
+      token = ManagementToken.generate()
 
-    with {:ok, config} <- Store.update_global_config(%{"managementToken" => token}) do
-      sync_management_token_env(token)
+      with {:ok, config} <- Store.update_global_config(%{"managementToken" => token}) do
+        sync_management_token_env(token)
 
-      EventLogStore.append(:info, "Management token rotated", %{
-        source: "config",
-        event: "management_token_rotated"
-      })
+        EventLogStore.append(:info, "Management token rotated", %{
+          source: "config",
+          event: "management_token_rotated"
+        })
 
-      ControllerHelpers.send_json(conn, 200, %{
-        config: Writer.global_to_map(config),
-        managementToken: token
-      })
+        ControllerHelpers.send_json(conn, 200, %{
+          config: Writer.global_to_map(config),
+          managementToken: token
+        })
+      else
+        {:error, reason} -> send_error(conn, reason)
+      end
     else
+      {:error, reason, conn} -> send_error(conn, reason)
       {:error, reason} -> send_error(conn, reason)
     end
   end
+
+  defp validate_sensitive_confirmations(body) do
+    with :ok <- require_current_admin_password(body),
+         :ok <- require_current_management_token(body) do
+      :ok
+    end
+  end
+
+  defp require_current_admin_password(%{"adminUiPassword" => _new_password} = body) do
+    case normalized_secret(body["currentAdminUiPassword"]) do
+      nil ->
+        {:error, :current_admin_password_required}
+
+      password ->
+        if AdminPassword.verify_password(password, AdminPassword.password_hash()) do
+          :ok
+        else
+          {:error, :current_admin_password_invalid}
+        end
+    end
+  end
+
+  defp require_current_admin_password(_body), do: :ok
+
+  defp require_current_management_token(%{"managementToken" => _new_token} = body) do
+    validate_current_management_token(body)
+  end
+
+  defp require_current_management_token(_body), do: :ok
+
+  defp validate_current_management_token(body) do
+    case current_management_token_state() do
+      :not_configured ->
+        :ok
+
+      {:hash, hash} ->
+        case normalized_secret(body["currentManagementToken"]) do
+          nil ->
+            {:error, :current_management_token_required}
+
+          token ->
+            if ManagementToken.verify_token(token, hash),
+              do: :ok,
+              else: {:error, :current_management_token_invalid}
+        end
+
+      {:token, current_token} ->
+        case normalized_secret(body["currentManagementToken"]) do
+          nil ->
+            {:error, :current_management_token_required}
+
+          token ->
+            if secure_equal?(token, current_token),
+              do: :ok,
+              else: {:error, :current_management_token_invalid}
+        end
+    end
+  end
+
+  defp current_management_token_state do
+    case Store.get().management_token_hash do
+      hash when is_binary(hash) and hash != "" ->
+        {:hash, hash}
+
+      _other ->
+        case SesameDvr.management_token() do
+          token when is_binary(token) and token != "" -> {:token, token}
+          _other -> :not_configured
+        end
+    end
+  end
+
+  defp normalized_secret(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      secret -> secret
+    end
+  end
+
+  defp normalized_secret(_value), do: nil
+
+  defp secure_equal?(left, right)
+       when is_binary(left) and is_binary(right) and byte_size(left) == byte_size(right) do
+    Plug.Crypto.secure_compare(left, right)
+  end
+
+  defp secure_equal?(_left, _right), do: false
 
   defp sync_management_token_env(token) when is_binary(token) and token != "" do
     path = management_env_file_path()
@@ -171,6 +268,22 @@ defmodule SesameDvr.Web.ConfigController do
 
   defp send_error(conn, :default_admin_password_forbidden) do
     ControllerHelpers.send_json(conn, 422, %{error: "default_admin_password_forbidden"})
+  end
+
+  defp send_error(conn, :current_admin_password_required) do
+    ControllerHelpers.send_json(conn, 403, %{error: "current_admin_password_required"})
+  end
+
+  defp send_error(conn, :current_admin_password_invalid) do
+    ControllerHelpers.send_json(conn, 403, %{error: "current_admin_password_invalid"})
+  end
+
+  defp send_error(conn, :current_management_token_required) do
+    ControllerHelpers.send_json(conn, 403, %{error: "current_management_token_required"})
+  end
+
+  defp send_error(conn, :current_management_token_invalid) do
+    ControllerHelpers.send_json(conn, 403, %{error: "current_management_token_invalid"})
   end
 
   defp send_error(conn, {:invalid_global_config, reason}) do

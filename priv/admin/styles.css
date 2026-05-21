@@ -221,6 +221,10 @@ label {
   gap: 8px;
 }
 
+.settings-password-current {
+  grid-column: 1 / -1;
+}
+
 .settings-password-status {
   color: var(--muted);
   font-size: 13px;

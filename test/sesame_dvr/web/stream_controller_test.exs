@@ -1133,8 +1133,46 @@ defmodule SesameDvr.Web.StreamControllerTest do
     Application.put_env(:sesame_dvr, :management_token, "secret")
     Application.put_env(:sesame_dvr, :management_allow_remote, true)
 
-    password_conn =
+    missing_current_conn =
       conn(:patch, "/api/config", Jason.encode!(%{"adminUiPassword" => "test-pass-123"}))
+      |> put_json_content_type()
+      |> put_req_header("authorization", "Bearer secret")
+      |> Map.put(:remote_ip, {10, 0, 0, 10})
+      |> Router.call([])
+
+    assert missing_current_conn.status == 403
+
+    assert %{"error" => "current_admin_password_required"} =
+             Jason.decode!(missing_current_conn.resp_body)
+
+    invalid_current_conn =
+      conn(
+        :patch,
+        "/api/config",
+        Jason.encode!(%{
+          "currentAdminUiPassword" => "wrong-password",
+          "adminUiPassword" => "test-pass-123"
+        })
+      )
+      |> put_json_content_type()
+      |> put_req_header("authorization", "Bearer secret")
+      |> Map.put(:remote_ip, {10, 0, 0, 10})
+      |> Router.call([])
+
+    assert invalid_current_conn.status == 403
+
+    assert %{"error" => "current_admin_password_invalid"} =
+             Jason.decode!(invalid_current_conn.resp_body)
+
+    password_conn =
+      conn(
+        :patch,
+        "/api/config",
+        Jason.encode!(%{
+          "currentAdminUiPassword" => "admin",
+          "adminUiPassword" => "test-pass-123"
+        })
+      )
       |> put_json_content_type()
       |> put_req_header("authorization", "Bearer secret")
       |> Map.put(:remote_ip, {10, 0, 0, 10})
@@ -1205,7 +1243,11 @@ defmodule SesameDvr.Web.StreamControllerTest do
            } = Jason.decode!(logged_in_session_conn.resp_body)
 
     rejected_conn =
-      conn(:patch, "/api/config", Jason.encode!(%{"adminUiPassword" => "admin"}))
+      conn(
+        :patch,
+        "/api/config",
+        Jason.encode!(%{"currentAdminUiPassword" => "admin", "adminUiPassword" => "admin"})
+      )
       |> put_json_content_type()
       |> recycle_cookies(login_conn)
       |> Router.call([])
@@ -1216,7 +1258,14 @@ defmodule SesameDvr.Web.StreamControllerTest do
              Jason.decode!(rejected_conn.resp_body)
 
     changed_conn =
-      conn(:patch, "/api/config", Jason.encode!(%{"adminUiPassword" => "new-admin-pass"}))
+      conn(
+        :patch,
+        "/api/config",
+        Jason.encode!(%{
+          "currentAdminUiPassword" => "admin",
+          "adminUiPassword" => "new-admin-pass"
+        })
+      )
       |> put_json_content_type()
       |> recycle_cookies(login_conn)
       |> Router.call([])
@@ -1350,6 +1399,39 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert with_token.status == 200
   end
 
+  test "changing management token via config requires current token", %{config_path: config_path} do
+    Application.put_env(:sesame_dvr, :management_token, "old-token")
+
+    missing_current_conn =
+      conn(:patch, "/api/config", Jason.encode!(%{"managementToken" => "new-token"}))
+      |> put_json_content_type()
+      |> Plug.Conn.put_req_header("authorization", "Bearer old-token")
+      |> Router.call([])
+
+    assert missing_current_conn.status == 403
+
+    assert %{"error" => "current_management_token_required"} =
+             Jason.decode!(missing_current_conn.resp_body)
+
+    update_conn =
+      conn(
+        :patch,
+        "/api/config",
+        Jason.encode!(%{
+          "currentManagementToken" => "old-token",
+          "managementToken" => "new-token"
+        })
+      )
+      |> put_json_content_type()
+      |> Plug.Conn.put_req_header("authorization", "Bearer old-token")
+      |> Router.call([])
+
+    assert update_conn.status == 200
+
+    persisted = config_path |> File.read!() |> Jason.decode!()
+    assert ManagementToken.verify_token("new-token", persisted["managementTokenHash"])
+  end
+
   test "rotates management token and stores only hash", %{config_path: config_path} do
     Application.put_env(:sesame_dvr, :management_token, "old-token")
     Application.put_env(:sesame_dvr, :management_allow_remote, true)
@@ -1359,8 +1441,40 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     System.put_env("SESAME_DVR_ENV_FILE", env_file)
 
-    rotate_conn =
+    missing_current_conn =
       conn(:post, "/api/admin/management-token/rotate", Jason.encode!(%{}))
+      |> put_json_content_type()
+      |> Plug.Conn.put_req_header("authorization", "Bearer old-token")
+      |> Map.put(:remote_ip, {10, 0, 0, 10})
+      |> Router.call([])
+
+    assert missing_current_conn.status == 403
+
+    assert %{"error" => "current_management_token_required"} =
+             Jason.decode!(missing_current_conn.resp_body)
+
+    invalid_current_conn =
+      conn(
+        :post,
+        "/api/admin/management-token/rotate",
+        Jason.encode!(%{"currentManagementToken" => "wrong-token"})
+      )
+      |> put_json_content_type()
+      |> Plug.Conn.put_req_header("authorization", "Bearer old-token")
+      |> Map.put(:remote_ip, {10, 0, 0, 10})
+      |> Router.call([])
+
+    assert invalid_current_conn.status == 403
+
+    assert %{"error" => "current_management_token_invalid"} =
+             Jason.decode!(invalid_current_conn.resp_body)
+
+    rotate_conn =
+      conn(
+        :post,
+        "/api/admin/management-token/rotate",
+        Jason.encode!(%{"currentManagementToken" => "old-token"})
+      )
       |> put_json_content_type()
       |> Plug.Conn.put_req_header("authorization", "Bearer old-token")
       |> Map.put(:remote_ip, {10, 0, 0, 10})

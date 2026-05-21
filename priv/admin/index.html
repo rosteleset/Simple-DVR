@@ -34,6 +34,10 @@
         <h2 data-i18n="changeDefaultAdminPassword">Смените стандартный пароль</h2>
         <p data-i18n="defaultAdminPasswordActive">Стандартный пароль admin активен. Задайте новый пароль перед работой с панелью.</p>
         <label>
+          <span data-i18n="currentPassword">Текущий пароль</span>
+          <input id="first-run-password-current" type="password" autocomplete="current-password" required />
+        </label>
+        <label>
           <span data-i18n="newPassword">Новый пароль</span>
           <input id="first-run-password-input" type="password" autocomplete="new-password" required />
         </label>
@@ -1544,7 +1548,7 @@
               <label for="token-input">Management token</label>
               <div class="settings-password-status" id="management-token-status"></div>
               <div class="input-row settings-token-row">
-                <input id="token-input" type="password" autocomplete="off" />
+                <input id="token-input" type="password" autocomplete="off" placeholder="Текущий management token" data-i18n-placeholder="currentManagementToken" />
                 <button type="submit" data-i18n="apply">Применить</button>
                 <button type="button" id="clear-token" data-i18n="reset">Сброс</button>
               </div>
@@ -1560,6 +1564,7 @@
               <label for="admin-password-input" data-i18n="uiPanelPassword">Пароль UI панели</label>
               <div class="settings-password-status" id="admin-password-status"></div>
               <div class="settings-password-grid">
+                <input class="settings-password-current" id="admin-password-current" type="password" autocomplete="current-password" placeholder="Текущий пароль" data-i18n-placeholder="currentPassword" />
                 <input id="admin-password-input" type="password" autocomplete="new-password" placeholder="Новый пароль" data-i18n-placeholder="newPassword" />
                 <input id="admin-password-confirm" type="password" autocomplete="new-password" placeholder="Повторите пароль" data-i18n-placeholder="repeatPassword" />
               </div>

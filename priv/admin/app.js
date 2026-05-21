@@ -232,10 +232,12 @@
     adminLoginForm: document.getElementById("admin-login-form"),
     adminLoginPassword: document.getElementById("admin-login-password"),
     firstRunPasswordForm: document.getElementById("first-run-password-form"),
+    firstRunPasswordCurrent: document.getElementById("first-run-password-current"),
     firstRunPasswordInput: document.getElementById("first-run-password-input"),
     firstRunPasswordConfirm: document.getElementById("first-run-password-confirm"),
     adminPasswordForm: document.getElementById("admin-password-form"),
     adminPasswordStatus: document.getElementById("admin-password-status"),
+    adminPasswordCurrent: document.getElementById("admin-password-current"),
     adminPasswordInput: document.getElementById("admin-password-input"),
     adminPasswordConfirm: document.getElementById("admin-password-confirm"),
     adminLogout: document.getElementById("admin-logout"),
@@ -730,13 +732,32 @@
       body = text;
     }
     if (!response.ok) {
-      const message = body && (body.message || body.error) ? body.message || body.error : `HTTP ${response.status}`;
+      const message = apiErrorMessage(body, response.status);
       const error = new Error(message);
       error.status = response.status;
       error.body = body;
       throw error;
     }
     return body;
+  }
+
+  function apiErrorMessage(body, status) {
+    const code = body && body.error ? String(body.error) : "";
+
+    if (code === "current_admin_password_required") {
+      return tr("currentAdminPasswordRequired", "Введите текущий пароль");
+    }
+    if (code === "current_admin_password_invalid") {
+      return tr("currentAdminPasswordInvalid", "Текущий пароль неверен");
+    }
+    if (code === "current_management_token_required") {
+      return tr("currentManagementTokenRequired", "Введите текущий management token");
+    }
+    if (code === "current_management_token_invalid") {
+      return tr("currentManagementTokenInvalid", "Текущий management token неверен");
+    }
+
+    return body && (body.message || body.error) ? body.message || body.error : `HTTP ${status}`;
   }
 
   async function jsonApi(path, method, payload) {
@@ -1778,32 +1799,40 @@
 
   async function saveAdminPassword(event) {
     event.preventDefault();
+    const currentPassword = els.adminPasswordCurrent.value.trim();
     const password = els.adminPasswordInput.value.trim();
     const confirm = els.adminPasswordConfirm.value.trim();
 
-    await saveAdminPasswordValue(password, confirm);
+    await saveAdminPasswordValue(currentPassword, password, confirm);
+    els.adminPasswordCurrent.value = "";
     els.adminPasswordInput.value = "";
     els.adminPasswordConfirm.value = "";
   }
 
   async function saveFirstRunAdminPassword(event) {
     event.preventDefault();
+    const currentPassword = els.firstRunPasswordCurrent.value.trim();
     const password = els.firstRunPasswordInput.value.trim();
     const confirm = els.firstRunPasswordConfirm.value.trim();
 
-    await saveAdminPasswordValue(password, confirm);
+    await saveAdminPasswordValue(currentPassword, password, confirm);
+    els.firstRunPasswordCurrent.value = "";
     els.firstRunPasswordInput.value = "";
     els.firstRunPasswordConfirm.value = "";
   }
 
-  async function saveAdminPasswordValue(password, confirm) {
+  async function saveAdminPasswordValue(currentPassword, password, confirm) {
+    if (!currentPassword) throw new Error(tr("enterCurrentAdminPassword", "Введите текущий пароль"));
     if (!password) throw new Error(tr("enterNewPassword", "Введите новый пароль"));
     if (password !== confirm) throw new Error(tr("passwordsDoNotMatch", "Пароли не совпадают"));
     if (password === "admin") {
       throw new Error(tr("defaultAdminPasswordRejected", "Новый пароль не должен быть admin"));
     }
 
-    const data = await jsonApi("/api/config", "PATCH", { adminUiPassword: password });
+    const data = await jsonApi("/api/config", "PATCH", {
+      currentAdminUiPassword: currentPassword,
+      adminUiPassword: password
+    });
     state.serverConfig = data || {};
     renderServerConfig();
     await loadAdminSession();
@@ -1818,9 +1847,15 @@
   }
 
   async function rotateManagementToken() {
+    const currentManagementToken = els.tokenInput.value.trim();
+    if (managementTokenConfiguredForCurrentServer() && !currentManagementToken) {
+      throw new Error(tr("enterCurrentManagementToken", "Введите текущий management token"));
+    }
     if (!window.confirm(tr("confirmRotateManagementToken", "Сгенерировать новый management token? Старый token перестанет работать."))) return;
 
-    const data = await jsonApi("/api/admin/management-token/rotate", "POST", {});
+    const data = await jsonApi("/api/admin/management-token/rotate", "POST", {
+      currentManagementToken
+    });
     const nextToken = data && data.managementToken ? String(data.managementToken) : "";
     if (!nextToken) throw new Error(tr("serverDidNotReturnToken", "Сервер не вернул новый token"));
 
@@ -1838,6 +1873,10 @@
     renderServerConfig();
     await loadAdminSession();
     toast(tr("managementTokenUpdated", "Management token обновлён"));
+  }
+
+  function managementTokenConfiguredForCurrentServer() {
+    return state.serverConfig && state.serverConfig.managementTokenConfigured === true;
   }
 
   async function loadOrphanArchiveStatus() {
