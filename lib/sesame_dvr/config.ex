@@ -57,6 +57,27 @@ defmodule SesameDvr.Config do
               auth_mode: "none",
               auth_token: nil
 
+    def static_image?(%__MODULE__{} = camera) do
+      static_image?(camera, camera.source)
+    end
+
+    def static_image?(%__MODULE__{source_type: "image"}, _source), do: true
+    def static_image?(%__MODULE__{}, source), do: static_image_source?(source)
+    def static_image?(_camera, source), do: static_image_source?(source)
+
+    def static_image_source?(source) when is_binary(source) do
+      source
+      |> String.split(["?", "#"], parts: 2)
+      |> List.first()
+      |> String.downcase()
+      |> then(fn source ->
+        String.starts_with?(source, "jpeg://") or String.ends_with?(source, ".jpg") or
+          String.ends_with?(source, ".jpeg")
+      end)
+    end
+
+    def static_image_source?(_source), do: false
+
     defmodule Push do
       @moduledoc false
 

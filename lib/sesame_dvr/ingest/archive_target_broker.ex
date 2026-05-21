@@ -195,11 +195,11 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   end
 
   defp live_buffer_segment_limit(%Config{} = config, %Camera{archive_enabled: true} = camera) do
-    if static_image_camera?(camera), do: static_image_live_buffer_limit(config), else: nil
+    if Camera.static_image?(camera), do: static_image_live_buffer_limit(config), else: nil
   end
 
   defp live_buffer_segment_limit(%Config{} = config, %Camera{} = camera) do
-    if static_image_camera?(camera) do
+    if Camera.static_image?(camera) do
       static_image_live_buffer_limit(config)
     else
       live_buffer_limit(config)
@@ -214,21 +214,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   defp static_image_live_buffer_limit(%Config{} = config) do
     max(live_buffer_limit(config), @static_image_live_buffer_min_segments)
   end
-
-  defp static_image_camera?(%Camera{source_type: "image"}), do: true
-
-  defp static_image_camera?(%Camera{source: source}) when is_binary(source) do
-    source
-    |> String.split(["?", "#"], parts: 2)
-    |> List.first()
-    |> String.downcase()
-    |> then(fn source ->
-      String.starts_with?(source, "jpeg://") or String.ends_with?(source, ".jpg") or
-        String.ends_with?(source, ".jpeg")
-    end)
-  end
-
-  defp static_image_camera?(_camera), do: false
 
   defp maybe_prune_live_buffer_archive(%{config: config} = context, %Camera{} = camera, target) do
     case live_buffer_segment_limit(config, camera) do

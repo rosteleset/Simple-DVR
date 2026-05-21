@@ -213,7 +213,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
   @doc false
   def effective_segment_duration(%Config{} = config, %Camera{} = camera, source) do
-    if static_image_source?(camera, source) and camera.archive_enabled == false do
+    if Camera.static_image?(camera, source) and camera.archive_enabled == false do
       static_image_live_segment_duration(config.segment_duration)
     else
       config.segment_duration
@@ -225,21 +225,6 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   end
 
   defp static_image_live_segment_duration(_duration), do: @static_image_live_segment_duration
-
-  defp static_image_source?(%Camera{source_type: "image"}, _source), do: true
-
-  defp static_image_source?(_camera, source) when is_binary(source) do
-    source
-    |> String.split(["?", "#"], parts: 2)
-    |> List.first()
-    |> String.downcase()
-    |> then(fn source ->
-      String.starts_with?(source, "jpeg://") or String.ends_with?(source, ".jpg") or
-        String.ends_with?(source, ".jpeg")
-    end)
-  end
-
-  defp static_image_source?(_camera, _source), do: false
 
   defp ingest_source(%Camera{
          source_type: "push",

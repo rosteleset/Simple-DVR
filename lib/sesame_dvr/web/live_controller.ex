@@ -3,6 +3,8 @@ defmodule SesameDvr.Web.LiveController do
 
   import Plug.Conn
 
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
   alias SesameDvr.DVR.PlaylistEntries
   alias SesameDvr.DVR.PlaylistBuilder
   alias SesameDvr.DVR.SegmentIndex
@@ -12,6 +14,9 @@ defmodule SesameDvr.Web.LiveController do
   alias SesameDvr.Web.HLSMasterPlaylist
   alias SesameDvr.Web.PlaybackAuth
   alias SesameDvr.Web.PlaybackClientLimit
+
+  @static_image_live_window 3
+  @static_image_live_segment_duration 1.0
 
   def show(conn, camera_name) do
     show(conn, camera_name, "live.m3u8")
@@ -39,16 +44,30 @@ defmodule SesameDvr.Web.LiveController do
     end)
   end
 
-  defp send_playlist(conn, config, camera, camera_name, resource) do
-    if HLSMasterPlaylist.master_request?(conn, resource) do
-      child_uri = HLSMasterPlaylist.media_playlist_uri(conn, camera_name, resource)
-
-      case HLSMasterPlaylist.build(camera, child_uri) do
-        {:ok, playlist} -> send_master_playlist(conn, camera_name, playlist)
-        :error -> send_media_playlist(conn, config, camera_name)
-      end
+  @doc false
+  def effective_live_window(%Config{} = config, %Camera{} = camera) do
+    if static_image_live_only?(camera) do
+      static_image_live_window(config.live_window)
     else
-      send_media_playlist(conn, config, camera_name)
+      config.live_window
+    end
+  end
+
+  defp send_playlist(conn, config, camera, camera_name, resource) do
+    cond do
+      static_image_direct_media_playlist?(conn, camera, resource) ->
+        send_media_playlist(conn, config, camera, camera_name)
+
+      HLSMasterPlaylist.master_request?(conn, resource) ->
+        child_uri = HLSMasterPlaylist.media_playlist_uri(conn, camera_name, resource)
+
+        case HLSMasterPlaylist.build(camera, child_uri) do
+          {:ok, playlist} -> send_master_playlist(conn, camera_name, playlist)
+          :error -> send_media_playlist(conn, config, camera, camera_name)
+        end
+
+      true ->
+        send_media_playlist(conn, config, camera, camera_name)
     end
   end
 
@@ -58,20 +77,20 @@ defmodule SesameDvr.Web.LiveController do
     ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
   end
 
-  defp send_media_playlist(conn, config, camera_name) do
-    case SegmentIndex.live_playlist(camera_name, config.live_window) do
+  defp send_media_playlist(conn, config, camera, camera_name) do
+    case SegmentIndex.live_playlist(camera_name, effective_live_window(config, camera)) do
       {:ok, playlist} ->
         HLSSessionStore.track(conn, camera_name, "live-playlist")
         ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
 
       :error ->
-        maybe_send_media_playlist_from_entries(conn, config, camera_name)
+        maybe_send_media_playlist_from_entries(conn, config, camera, camera_name)
     end
   end
 
-  defp maybe_send_media_playlist_from_entries(conn, config, camera_name) do
+  defp maybe_send_media_playlist_from_entries(conn, config, camera, camera_name) do
     if SesameDvr.segment_index_elixir_fallback_allowed?() do
-      send_media_playlist_from_entries(conn, config, camera_name)
+      send_media_playlist_from_entries(conn, config, camera, camera_name)
     else
       ControllerHelpers.send_license_error(
         conn,
@@ -81,15 +100,16 @@ defmodule SesameDvr.Web.LiveController do
     end
   end
 
-  defp send_media_playlist_from_entries(conn, config, camera_name) do
-    live_snapshot = SegmentIndex.live_entries(camera_name, config.live_window)
+  defp send_media_playlist_from_entries(conn, config, camera, camera_name) do
+    live_snapshot = SegmentIndex.live_entries(camera_name, effective_live_window(config, camera))
     media_sequence = live_snapshot.total_count - length(live_snapshot.entries)
-    playlist_entries = PlaylistEntries.build(config, camera_name, live_snapshot.entries)
+    playlist_config = effective_playlist_config(config, camera)
+    playlist_entries = PlaylistEntries.build(playlist_config, camera_name, live_snapshot.entries)
 
     case PlaylistBuilder.build_entries_checked(
            playlist_entries,
            :live,
-           config.segment_duration,
+           playlist_config.segment_duration,
            media_sequence
          ) do
       {:ok, playlist} ->
@@ -100,4 +120,32 @@ defmodule SesameDvr.Web.LiveController do
         ControllerHelpers.send_license_error(conn, reason)
     end
   end
+
+  defp static_image_direct_media_playlist?(conn, %Camera{} = camera, resource) do
+    static_image_live_only?(camera) and HLSMasterPlaylist.master_request?(conn, resource)
+  end
+
+  defp static_image_live_only?(%Camera{} = camera) do
+    camera.archive_enabled == false and Camera.static_image?(camera)
+  end
+
+  defp static_image_live_window(live_window) when is_integer(live_window) and live_window > 0 do
+    min(live_window, @static_image_live_window)
+  end
+
+  defp static_image_live_window(_live_window), do: @static_image_live_window
+
+  defp effective_playlist_config(%Config{} = config, %Camera{} = camera) do
+    if static_image_live_only?(camera) do
+      %{config | segment_duration: static_image_live_segment_duration(config.segment_duration)}
+    else
+      config
+    end
+  end
+
+  defp static_image_live_segment_duration(duration) when is_number(duration) and duration > 0 do
+    min(duration * 1.0, @static_image_live_segment_duration)
+  end
+
+  defp static_image_live_segment_duration(_duration), do: @static_image_live_segment_duration
 end

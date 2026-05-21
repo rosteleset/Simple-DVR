@@ -155,6 +155,36 @@ defmodule SesameDvr.Web.RouterTest do
     refute alias_conn.resp_body =~ "media=0"
   end
 
+  test "serves live-only static image top-level playlist directly as media playlist",
+       %{camera_name: camera_name} do
+    :sys.replace_state(Store, fn config ->
+      cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera ->
+            %{
+              camera
+              | source: "/var/dvr/static-sources/#{camera_name}.jpg",
+                source_type: "image",
+                archive_enabled: false
+            }
+
+          camera ->
+            camera
+        end)
+
+      %{config | cameras: cameras}
+    end)
+
+    conn =
+      conn(:get, "/#{camera_name}/index.m3u8?token=secret-token")
+      |> Router.call([])
+
+    assert conn.status == 200
+    refute conn.resp_body =~ "#EXT-X-STREAM-INF"
+    assert conn.resp_body =~ "#EXT-X-MEDIA-SEQUENCE:"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
+  end
+
   test "adds CORS headers to playback media responses", %{camera_name: camera_name} do
     conn =
       conn(:get, "/#{camera_name}/index.fmp4.m3u8")
