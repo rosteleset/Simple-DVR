@@ -6,7 +6,7 @@ defmodule SesameDvr.Web.LiveControllerTest do
   alias SesameDvr.Web.LiveController
 
   test "caps live window for live-only static image streams" do
-    config = %Config{live_window: 6}
+    config = %Config{live_window: 10}
 
     camera = %Camera{
       name: "stub",
@@ -14,7 +14,7 @@ defmodule SesameDvr.Web.LiveControllerTest do
       archive_enabled: false
     }
 
-    assert LiveController.effective_live_window(config, camera) == 3
+    assert LiveController.effective_live_window(config, camera) == 6
   end
 
   test "keeps configured live window for archived static image streams" do

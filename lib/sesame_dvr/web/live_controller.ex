@@ -15,7 +15,7 @@ defmodule SesameDvr.Web.LiveController do
   alias SesameDvr.Web.PlaybackAuth
   alias SesameDvr.Web.PlaybackClientLimit
 
-  @static_image_live_window 3
+  @static_image_live_window 6
   @static_image_live_segment_duration 1.0
   @static_image_live_start_offset -1.0
 
