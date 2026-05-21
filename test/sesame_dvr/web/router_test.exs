@@ -185,7 +185,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~
              ~r/#EXT-X-TARGETDURATION:\d+\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-START:TIME-OFFSET=-1\.000,PRECISE=YES\n#EXT-X-MEDIA-SEQUENCE:/
 
-    assert conn.resp_body =~ "#EXT-X-MEDIA-SEQUENCE:"
+    assert conn.resp_body =~ "#EXT-X-MEDIA-SEQUENCE:1"
     assert conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
   end
 

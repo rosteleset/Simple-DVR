@@ -141,10 +141,18 @@ defmodule SesameDvr.Web.LiveController do
   defp maybe_tune_static_image_live_playlist(playlist, %Camera{} = camera)
        when is_binary(playlist) do
     if static_image_live_only?(camera) do
-      insert_static_image_live_tags(playlist)
+      playlist
+      |> align_static_image_media_sequence()
+      |> insert_static_image_live_tags()
     else
       playlist
     end
+  end
+
+  defp align_static_image_media_sequence(playlist) do
+    Regex.replace(~r/#EXT-X-MEDIA-SEQUENCE:(\d+)/, playlist, fn _line, sequence ->
+      "#EXT-X-MEDIA-SEQUENCE:#{String.to_integer(sequence) + 1}"
+    end)
   end
 
   defp insert_static_image_live_tags(playlist) do
