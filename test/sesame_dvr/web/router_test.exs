@@ -187,6 +187,12 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert conn.resp_body =~ "#EXT-X-MEDIA-SEQUENCE:"
     assert conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
+
+    assert conn.resp_body =~
+             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{@first_hls_relative}?init=1")
+
+    assert conn.resp_body =~
+             ~s(#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI="/dvr/#{camera_name}/#{@second_hls_relative}?init=1")
   end
 
   test "adds CORS headers to playback media responses", %{camera_name: camera_name} do
