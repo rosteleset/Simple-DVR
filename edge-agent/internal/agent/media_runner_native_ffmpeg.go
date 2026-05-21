@@ -3,9 +3,10 @@
 package agent
 
 /*
-#cgo LDFLAGS: -lavformat -lavcodec -lavutil
+#cgo LDFLAGS: -lavformat -lavcodec -lavutil -pthread
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,9 +52,26 @@ typedef struct SesameNativeContext {
 	int64_t wallclock_duration_us;
 	double rewrite_fps;
 	int rewrite_wallclock;
+	int output_is_srt;
 	volatile int abort_requested;
 	SesameNativeStats stats;
 } SesameNativeContext;
+
+// The OpenWrt FFmpeg/SRT stack shares process-wide SRT state. Keep RTSP reads
+// parallel, but serialize SRT muxer I/O so multiple agent cameras do not race.
+static pthread_mutex_t sesame_native_srt_io_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void sesame_native_srt_io_lock_if_needed(SesameNativeContext *ctx) {
+	if (ctx != NULL && ctx->output_is_srt) {
+		pthread_mutex_lock(&sesame_native_srt_io_mutex);
+	}
+}
+
+static void sesame_native_srt_io_unlock_if_needed(SesameNativeContext *ctx) {
+	if (ctx != NULL && ctx->output_is_srt) {
+		pthread_mutex_unlock(&sesame_native_srt_io_mutex);
+	}
+}
 
 static int sesame_native_interrupt(void *opaque) {
 	SesameNativeContext *ctx = (SesameNativeContext *)opaque;
@@ -87,7 +105,9 @@ static void sesame_native_free(SesameNativeContext *ctx) {
 	}
 	if (ctx->output != NULL) {
 		if (!(ctx->output->oformat->flags & AVFMT_NOFILE) && ctx->output->pb != NULL) {
+			sesame_native_srt_io_lock_if_needed(ctx);
 			avio_closep(&ctx->output->pb);
+			sesame_native_srt_io_unlock_if_needed(ctx);
 		}
 		avformat_free_context(ctx->output);
 		ctx->output = NULL;
@@ -162,7 +182,10 @@ static int sesame_native_write_trailer(SesameNativeContext *ctx) {
 	if (ctx == NULL || ctx->output == NULL) {
 		return 0;
 	}
-	return av_write_trailer(ctx->output);
+	sesame_native_srt_io_lock_if_needed(ctx);
+	int ret = av_write_trailer(ctx->output);
+	sesame_native_srt_io_unlock_if_needed(ctx);
+	return ret;
 }
 
 static int sesame_native_has_scheme(const char *url, const char *scheme) {
@@ -279,7 +302,8 @@ static int sesame_native_open_output(
 		ctx->stream_mapping[i] = -1;
 	}
 
-	const char *output_format = sesame_native_has_scheme(output_url, "srt://") ? "mpegts" : "flv";
+	ctx->output_is_srt = sesame_native_has_scheme(output_url, "srt://");
+	const char *output_format = ctx->output_is_srt ? "mpegts" : "flv";
 	int ret = avformat_alloc_output_context2(&ctx->output, NULL, output_format, output_url);
 	if (ret < 0 || ctx->output == NULL) {
 		return ret < 0 ? ret : AVERROR_UNKNOWN;
@@ -341,7 +365,7 @@ static int sesame_native_open_output(
 
 	if (!(ctx->output->oformat->flags & AVFMT_NOFILE)) {
 		AVDictionary *io_opts = NULL;
-		if (sesame_native_has_scheme(output_url, "srt://")) {
+		if (ctx->output_is_srt) {
 			sesame_native_dict_set_if_nonempty(&io_opts, "mode", srt_mode);
 			sesame_native_dict_set_if_nonempty(&io_opts, "transtype", srt_transtype);
 			sesame_native_dict_set_if_nonempty(&io_opts, "latency", srt_latency);
@@ -351,7 +375,9 @@ static int sesame_native_open_output(
 			sesame_native_dict_set_if_nonempty(&io_opts, "passphrase", srt_passphrase);
 			sesame_native_dict_set_if_nonempty(&io_opts, "pbkeylen", srt_pbkeylen);
 		}
+		sesame_native_srt_io_lock_if_needed(ctx);
 		ret = avio_open2(&ctx->output->pb, output_url, AVIO_FLAG_WRITE, &ctx->output->interrupt_callback, &io_opts);
+		sesame_native_srt_io_unlock_if_needed(ctx);
 		av_dict_free(&io_opts);
 		if (ret < 0) {
 			return ret;
@@ -362,7 +388,9 @@ static int sesame_native_open_output(
 	if (strcmp(output_format, "flv") == 0) {
 		av_dict_set(&mux_opts, "flvflags", "no_duration_filesize", 0);
 	}
+	sesame_native_srt_io_lock_if_needed(ctx);
 	ret = avformat_write_header(ctx->output, &mux_opts);
+	sesame_native_srt_io_unlock_if_needed(ctx);
 	av_dict_free(&mux_opts);
 	return ret;
 }
@@ -540,7 +568,9 @@ static int sesame_native_step(SesameNativeContext *ctx) {
 			ctx->stats.last_keyframe_unix_ms = now_ms;
 		}
 
+		sesame_native_srt_io_lock_if_needed(ctx);
 		ret = av_interleaved_write_frame(ctx->output, pkt);
+		sesame_native_srt_io_unlock_if_needed(ctx);
 		av_packet_free(&pkt);
 		return ret;
 	}
