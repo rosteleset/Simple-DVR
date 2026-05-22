@@ -39,12 +39,16 @@ defmodule SesameDvr.Web.RouterTest do
   }
   @first_unix DateTime.to_unix(~U[2024-02-28 10:00:00Z])
   @second_unix @first_unix + 4
+  @third_unix @second_unix + 4
   @first_ms @first_unix * 1_000
   @second_ms @second_unix * 1_000
+  @third_ms @third_unix * 1_000
   @first_relative "2024/02/28/10/#{@first_ms}.fmp4"
   @second_relative "2024/02/28/10/#{@second_ms}.fmp4"
+  @third_relative "2024/02/28/10/#{@third_ms}.fmp4"
   @first_hls_relative "2024/02/28/10/#{@first_ms}.mp4"
   @second_hls_relative "2024/02/28/10/#{@second_ms}.mp4"
+  @third_hls_relative "2024/02/28/10/#{@third_ms}.mp4"
 
   setup do
     dvr_root = Path.join(System.tmp_dir!(), "sms_router_#{System.unique_integer([:positive])}")
@@ -231,6 +235,45 @@ defmodule SesameDvr.Web.RouterTest do
     refute sub_media_conn.resp_body =~ "#EXT-X-STREAM-INF"
     assert sub_media_conn.resp_body =~ "/dvr/#{sub_camera.name}/#{@first_hls_relative}"
     refute sub_media_conn.resp_body =~ "/dvr/#{main_name}/#{@first_hls_relative}"
+  end
+
+  test "aligns multibitrate media playlists to the slowest variant live edge",
+       %{
+         camera: main_camera,
+         camera_name: main_name,
+         segments_root: segments_root
+       } do
+    sub_camera = %Camera{name: "cam1_slow_sub", source: "rtsp://example.invalid/sub"}
+
+    group = %MultiBitrateStream{
+      name: "cam1_synced",
+      variants: [
+        %MultiBitrateVariant{name: "main", stream_name: main_name, bandwidth: 1_400_000},
+        %MultiBitrateVariant{name: "sub", stream_name: sub_camera.name, bandwidth: 700_000}
+      ]
+    }
+
+    :sys.replace_state(Store, fn config ->
+      %{config | cameras: [main_camera, sub_camera], multi_bitrate_streams: [group]}
+    end)
+
+    write_fmp4(segments_root, main_name, @third_relative, 500)
+    SegmentIndex.archive_changed(main_name, :test)
+    wait_for_entries(main_name, 3)
+
+    write_fmp4(segments_root, sub_camera.name, @first_relative, 300)
+    write_fmp4(segments_root, sub_camera.name, @second_relative, 400)
+    start_supervised!({SegmentIndex, sub_camera}, id: {:segment_index, sub_camera.name})
+    wait_for_entries(sub_camera.name, 2)
+
+    main_media_conn =
+      conn(:get, "/#{group.name}/index.m3u8?media=1&variant=main")
+      |> Router.call([])
+
+    assert main_media_conn.status == 200
+    assert main_media_conn.resp_body =~ "/dvr/#{main_name}/#{@first_hls_relative}"
+    assert main_media_conn.resp_body =~ "/dvr/#{main_name}/#{@second_hls_relative}"
+    refute main_media_conn.resp_body =~ "/dvr/#{main_name}/#{@third_hls_relative}"
   end
 
   test "serves live-only static image top-level playlist directly as media playlist",

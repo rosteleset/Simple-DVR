@@ -10,7 +10,7 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.HLSMasterPlaylist
-  alias SesameDvr.Web.LiveController
+  alias SesameDvr.Web.MultiBitratePlaylistBuilder
   alias SesameDvr.Web.PlaybackAuth
   alias SesameDvr.Web.PlaybackClientLimit
 
@@ -63,9 +63,8 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
     case requested_variant(conn, stream) do
       {:ok, %Variant{} = variant} ->
         case Config.fetch_camera(config, variant.stream_name) do
-          {:ok, %Camera{} = camera} ->
-            HLSSessionStore.track(conn, stream.name, "live-multibitrate-media-playlist")
-            LiveController.send_media_playlist(conn, config, camera, camera.name)
+          {:ok, %Camera{}} ->
+            send_synchronized_variant_media_playlist(conn, config, stream, variant)
 
           :error ->
             send_resp(conn, 404, "Variant stream not found")
@@ -76,6 +75,23 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
 
       :error ->
         send_resp(conn, 404, "Variant not found")
+    end
+  end
+
+  defp send_synchronized_variant_media_playlist(conn, config, stream, variant) do
+    case MultiBitratePlaylistBuilder.live_media_playlist(config, stream, variant) do
+      {:ok, playlist} ->
+        HLSSessionStore.track(conn, stream.name, "live-multibitrate-media-playlist")
+        ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
+
+      {:error, :variant_stream_not_found} ->
+        send_resp(conn, 404, "Variant stream not found")
+
+      {:error, :variant_not_found} ->
+        send_resp(conn, 404, "Variant not found")
+
+      {:error, _reason} ->
+        send_resp(conn, 503, "Multibitrate stream is not ready")
     end
   end
 
