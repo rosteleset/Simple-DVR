@@ -3,8 +3,9 @@
 package agent
 
 /*
-#cgo LDFLAGS: -lavformat -lavcodec -lavutil -pthread
+#cgo LDFLAGS: -lavformat -lavcodec -lavutil -lsrt -pthread
 
+#include <netdb.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -23,6 +24,7 @@ package agent
 #include <libavutil/opt.h>
 #include <libavutil/rational.h>
 #include <libavutil/time.h>
+#include <srt/srt.h>
 
 typedef struct SesameNativeStats {
 	int64_t packets_total;
@@ -39,6 +41,7 @@ typedef struct SesameNativeStats {
 typedef struct SesameNativeContext {
 	AVFormatContext *input;
 	AVFormatContext *output;
+	AVIOContext *srt_avio;
 	int *stream_mapping;
 	int stream_mapping_size;
 	AVBSFContext **bitstream_filters;
@@ -53,22 +56,45 @@ typedef struct SesameNativeContext {
 	double rewrite_fps;
 	int rewrite_wallclock;
 	int output_is_srt;
+	int srt_custom_io;
+	int srt_payload_size;
+	int srt_eid;
+	SRTSOCKET srt_socket;
+	char last_error[256];
 	volatile int abort_requested;
 	SesameNativeStats stats;
 } SesameNativeContext;
 
-// The OpenWrt FFmpeg/SRT stack shares process-wide SRT state. Keep RTSP reads
-// parallel, but serialize SRT muxer I/O so multiple agent cameras do not race.
+static void sesame_native_set_last_srt_error(SesameNativeContext *ctx, const char *prefix);
+
+// The FFmpeg SRT URLProtocol uses process-wide state on the OpenWrt builds we
+// use. Native SRT output uses a per-session SRTSOCKET and does not need this
+// fallback lock; keep it only for any non-custom SRT paths.
 static pthread_mutex_t sesame_native_srt_io_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t sesame_native_srt_startup_once = PTHREAD_ONCE_INIT;
+static int sesame_native_srt_startup_result = 0;
+
+static void sesame_native_srt_startup_once_fn(void) {
+	sesame_native_srt_startup_result = srt_startup();
+}
+
+static int sesame_native_srt_startup(SesameNativeContext *ctx) {
+	pthread_once(&sesame_native_srt_startup_once, sesame_native_srt_startup_once_fn);
+	if (sesame_native_srt_startup_result != 0) {
+		sesame_native_set_last_srt_error(ctx, "srt_startup");
+		return AVERROR(EIO);
+	}
+	return 0;
+}
 
 static void sesame_native_srt_io_lock_if_needed(SesameNativeContext *ctx) {
-	if (ctx != NULL && ctx->output_is_srt) {
+	if (ctx != NULL && ctx->output_is_srt && !ctx->srt_custom_io) {
 		pthread_mutex_lock(&sesame_native_srt_io_mutex);
 	}
 }
 
 static void sesame_native_srt_io_unlock_if_needed(SesameNativeContext *ctx) {
-	if (ctx != NULL && ctx->output_is_srt) {
+	if (ctx != NULL && ctx->output_is_srt && !ctx->srt_custom_io) {
 		pthread_mutex_unlock(&sesame_native_srt_io_mutex);
 	}
 }
@@ -87,6 +113,10 @@ static SesameNativeContext *sesame_native_alloc(void) {
 	if (ctx != NULL) {
 		ctx->video_input_index = -1;
 		ctx->wallclock_last_ts = AV_NOPTS_VALUE;
+		ctx->srt_socket = SRT_INVALID_SOCK;
+		ctx->srt_eid = -1;
+		ctx->srt_payload_size = 1316;
+		ctx->last_error[0] = '\0';
 		ctx->stats.video_codec_id = AV_CODEC_ID_NONE;
 		ctx->stats.audio_codec_id = AV_CODEC_ID_NONE;
 	}
@@ -105,12 +135,26 @@ static void sesame_native_free(SesameNativeContext *ctx) {
 	}
 	if (ctx->output != NULL) {
 		if (!(ctx->output->oformat->flags & AVFMT_NOFILE) && ctx->output->pb != NULL) {
-			sesame_native_srt_io_lock_if_needed(ctx);
-			avio_closep(&ctx->output->pb);
-			sesame_native_srt_io_unlock_if_needed(ctx);
+			if (ctx->srt_avio != NULL) {
+				av_freep(&ctx->srt_avio->buffer);
+				avio_context_free(&ctx->srt_avio);
+				ctx->output->pb = NULL;
+			} else {
+				sesame_native_srt_io_lock_if_needed(ctx);
+				avio_closep(&ctx->output->pb);
+				sesame_native_srt_io_unlock_if_needed(ctx);
+			}
 		}
 		avformat_free_context(ctx->output);
 		ctx->output = NULL;
+	}
+	if (ctx->srt_socket != SRT_INVALID_SOCK) {
+		if (ctx->srt_eid >= 0) {
+			srt_epoll_release(ctx->srt_eid);
+			ctx->srt_eid = -1;
+		}
+		srt_close(ctx->srt_socket);
+		ctx->srt_socket = SRT_INVALID_SOCK;
 	}
 	if (ctx->input != NULL) {
 		avformat_close_input(&ctx->input);
@@ -222,6 +266,285 @@ static int64_t sesame_native_nominal_frame_us(double fps) {
 	return sesame_native_i64_clamp(frame_us, 8333, 200000);
 }
 
+static void sesame_native_set_last_error(SesameNativeContext *ctx, const char *message) {
+	if (ctx == NULL || message == NULL) {
+		return;
+	}
+	snprintf(ctx->last_error, sizeof(ctx->last_error), "%s", message);
+}
+
+static void sesame_native_set_last_srt_error(SesameNativeContext *ctx, const char *prefix) {
+	if (ctx == NULL) {
+		return;
+	}
+	const char *srt_error = srt_getlasterror_str();
+	if (srt_error == NULL || srt_error[0] == '\0') {
+		srt_error = "unknown SRT error";
+	}
+	snprintf(ctx->last_error, sizeof(ctx->last_error), "%s: %s", prefix != NULL ? prefix : "srt", srt_error);
+}
+
+static int sesame_native_parse_int(const char *value, int fallback) {
+	if (value == NULL || value[0] == '\0') {
+		return fallback;
+	}
+	char *end = NULL;
+	long parsed = strtol(value, &end, 10);
+	if (end == value || parsed <= 0 || parsed > INT32_MAX) {
+		return fallback;
+	}
+	return (int)parsed;
+}
+
+static int sesame_native_parse_srt_latency_ms(const char *value) {
+	int latency = sesame_native_parse_int(value, 1000);
+	// FFmpeg's SRT URL option is in microseconds; libsrt socket options use ms.
+	if (latency > 10000) {
+		latency = (latency + 999) / 1000;
+	}
+	return latency;
+}
+
+static int sesame_native_srt_setsockopt_string(SRTSOCKET sock, SRT_SOCKOPT opt, const char *value) {
+	if (value == NULL || value[0] == '\0') {
+		return 0;
+	}
+	return srt_setsockopt(sock, 0, opt, value, (int)strlen(value));
+}
+
+static int sesame_native_srt_socket_nonblock(SRTSOCKET sock) {
+	int blocking = 0;
+	if (srt_setsockopt(sock, 0, SRTO_SNDSYN, &blocking, sizeof(blocking)) < 0) {
+		return AVERROR(EIO);
+	}
+	if (srt_setsockopt(sock, 0, SRTO_RCVSYN, &blocking, sizeof(blocking)) < 0) {
+		return AVERROR(EIO);
+	}
+	return 0;
+}
+
+static int sesame_native_srt_epoll_create(SesameNativeContext *ctx, SRTSOCKET sock) {
+	int modes = SRT_EPOLL_ERR | SRT_EPOLL_OUT;
+	int eid = srt_epoll_create();
+	if (eid < 0) {
+		sesame_native_set_last_srt_error(ctx, "srt_epoll_create");
+		return -1;
+	}
+	if (srt_epoll_add_usock(eid, sock, &modes) < 0) {
+		sesame_native_set_last_srt_error(ctx, "srt_epoll_add_usock");
+		srt_epoll_release(eid);
+		return -1;
+	}
+	return eid;
+}
+
+static int sesame_native_srt_wait_writable(SesameNativeContext *ctx, int eid, int timeout_ms) {
+	if (ctx == NULL || eid < 0) {
+		return AVERROR(EINVAL);
+	}
+	int waited_ms = 0;
+	for (;;) {
+		if (ctx->abort_requested) {
+			return AVERROR_EXIT;
+		}
+		SRTSOCKET ready[1];
+		SRTSOCKET errors[1];
+		int ready_len = 1;
+		int error_len = 1;
+		int ret = srt_epoll_wait(eid, errors, &error_len, ready, &ready_len, 100, 0, 0, 0, 0);
+		if (ret >= 0) {
+			if (error_len > 0) {
+				sesame_native_set_last_error(ctx, "srt_epoll_wait: socket error");
+				return AVERROR(EIO);
+			}
+			if (ready_len > 0) {
+				return 0;
+			}
+		} else if (srt_getlasterror(NULL) != SRT_ETIMEOUT) {
+			sesame_native_set_last_srt_error(ctx, "srt_epoll_wait");
+			return AVERROR(EIO);
+		}
+		if (timeout_ms > 0) {
+			waited_ms += 100;
+			if (waited_ms >= timeout_ms) {
+				sesame_native_set_last_error(ctx, "srt_epoll_wait: timeout");
+				return AVERROR(ETIMEDOUT);
+			}
+		}
+	}
+}
+
+static int sesame_native_srt_write_packet(void *opaque, uint8_t *buf, int buf_size) {
+	SesameNativeContext *ctx = (SesameNativeContext *)opaque;
+	if (ctx == NULL || ctx->srt_socket == SRT_INVALID_SOCK || buf == NULL || buf_size < 0) {
+		return AVERROR(EINVAL);
+	}
+	if (ctx->abort_requested) {
+		return AVERROR_EXIT;
+	}
+	int payload_size = ctx->srt_payload_size > 0 ? ctx->srt_payload_size : 1316;
+	int offset = 0;
+	while (offset < buf_size) {
+		if (ctx->abort_requested) {
+			return AVERROR_EXIT;
+		}
+		int chunk = buf_size - offset;
+		if (chunk > payload_size) {
+			chunk = payload_size;
+		}
+		int wait_ret = sesame_native_srt_wait_writable(ctx, ctx->srt_eid, 5000);
+		if (wait_ret < 0) {
+			return wait_ret;
+		}
+		int sent = srt_sendmsg(ctx->srt_socket, (const char *)(buf + offset), chunk, -1, 1);
+		if (sent < 0) {
+			if (srt_getlasterror(NULL) == SRT_EASYNCSND) {
+				continue;
+			}
+			sesame_native_set_last_srt_error(ctx, "srt_sendmsg");
+			return AVERROR(EIO);
+		}
+		if (sent == 0) {
+			sesame_native_set_last_error(ctx, "srt_sendmsg: sent zero bytes");
+			return AVERROR(EIO);
+		}
+		offset += sent;
+	}
+	return buf_size;
+}
+
+static int sesame_native_open_srt_custom_io(
+	SesameNativeContext *ctx,
+	const char *srt_host,
+	const char *srt_port,
+	const char *srt_transtype,
+	const char *srt_latency,
+	const char *srt_pkt_size,
+	const char *srt_streamid,
+	const char *srt_passphrase,
+	const char *srt_pbkeylen
+) {
+	if (ctx == NULL || srt_host == NULL || srt_host[0] == '\0' || srt_port == NULL || srt_port[0] == '\0') {
+		return AVERROR(EINVAL);
+	}
+
+	int payload_size = sesame_native_parse_int(srt_pkt_size, 1316);
+	if (payload_size <= 0 || payload_size > 1456) {
+		payload_size = 1316;
+	}
+	ctx->srt_payload_size = payload_size;
+
+	int startup_ret = sesame_native_srt_startup(ctx);
+	if (startup_ret < 0) {
+		return startup_ret;
+	}
+
+	struct addrinfo hints;
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_socktype = SOCK_DGRAM;
+	hints.ai_family = AF_UNSPEC;
+
+	struct addrinfo *result = NULL;
+	int gai = getaddrinfo(srt_host, srt_port, &hints, &result);
+	if (gai != 0) {
+		snprintf(ctx->last_error, sizeof(ctx->last_error), "getaddrinfo: %s", gai_strerror(gai));
+		return AVERROR(EIO);
+	}
+
+	int ret = AVERROR(EIO);
+	for (struct addrinfo *ai = result; ai != NULL; ai = ai->ai_next) {
+		if (ctx->abort_requested) {
+			ret = AVERROR_EXIT;
+			break;
+		}
+		SRTSOCKET sock = srt_create_socket();
+		if (sock == SRT_INVALID_SOCK) {
+			sesame_native_set_last_srt_error(ctx, "srt_create_socket");
+			continue;
+		}
+
+		int timeout_ms = 15000;
+		int latency_ms = sesame_native_parse_srt_latency_ms(srt_latency);
+		int pbkeylen = sesame_native_parse_int(srt_pbkeylen, 0);
+		SRT_TRANSTYPE transtype = SRTT_LIVE;
+		if (srt_transtype != NULL && strcasecmp(srt_transtype, "file") == 0) {
+			transtype = SRTT_FILE;
+		}
+
+		srt_setsockopt(sock, 0, SRTO_TRANSTYPE, &transtype, sizeof(transtype));
+		srt_setsockopt(sock, 0, SRTO_CONNTIMEO, &timeout_ms, sizeof(timeout_ms));
+		srt_setsockopt(sock, 0, SRTO_SNDTIMEO, &timeout_ms, sizeof(timeout_ms));
+		if (srt_latency != NULL && srt_latency[0] != '\0') {
+			srt_setsockopt(sock, 0, SRTO_LATENCY, &latency_ms, sizeof(latency_ms));
+		}
+		srt_setsockopt(sock, 0, SRTO_PAYLOADSIZE, &payload_size, sizeof(payload_size));
+		sesame_native_srt_setsockopt_string(sock, SRTO_STREAMID, srt_streamid);
+		sesame_native_srt_setsockopt_string(sock, SRTO_PASSPHRASE, srt_passphrase);
+		if (pbkeylen > 0) {
+			srt_setsockopt(sock, 0, SRTO_PBKEYLEN, &pbkeylen, sizeof(pbkeylen));
+		}
+		if (sesame_native_srt_socket_nonblock(sock) < 0) {
+			sesame_native_set_last_srt_error(ctx, "srt_socket_nonblock");
+			srt_close(sock);
+			continue;
+		}
+		int connect_eid = sesame_native_srt_epoll_create(ctx, sock);
+		if (connect_eid < 0) {
+			srt_close(sock);
+			continue;
+		}
+
+		int connect_ret = srt_connect(sock, ai->ai_addr, ai->ai_addrlen);
+		if (connect_ret == 0 || srt_getlasterror(NULL) == SRT_EASYNCSND) {
+			int wait_ret = sesame_native_srt_wait_writable(ctx, connect_eid, timeout_ms);
+			srt_epoll_release(connect_eid);
+			if (wait_ret < 0) {
+				srt_close(sock);
+				ret = wait_ret;
+				continue;
+			}
+			int optlen = sizeof(payload_size);
+			if (srt_getsockopt(sock, 0, SRTO_PAYLOADSIZE, &payload_size, &optlen) == 0 && payload_size > 0) {
+				ctx->srt_payload_size = payload_size;
+			}
+			int write_eid = sesame_native_srt_epoll_create(ctx, sock);
+			if (write_eid < 0) {
+				srt_close(sock);
+				continue;
+			}
+			ctx->srt_socket = sock;
+			ctx->srt_eid = write_eid;
+			ret = 0;
+			break;
+		}
+		sesame_native_set_last_srt_error(ctx, "srt_connect");
+		srt_epoll_release(connect_eid);
+		srt_close(sock);
+	}
+	freeaddrinfo(result);
+	if (ret < 0) {
+		return ret;
+	}
+
+	unsigned char *buffer = (unsigned char *)av_malloc(32768);
+	if (buffer == NULL) {
+		sesame_native_set_last_error(ctx, "srt_avio_buffer_alloc_failed");
+		return AVERROR(ENOMEM);
+	}
+	ctx->srt_avio = avio_alloc_context(buffer, 32768, 1, ctx, NULL, sesame_native_srt_write_packet, NULL);
+	if (ctx->srt_avio == NULL) {
+		av_free(buffer);
+		sesame_native_set_last_error(ctx, "srt_avio_alloc_failed");
+		return AVERROR(ENOMEM);
+	}
+	ctx->srt_avio->max_packet_size = payload_size;
+	ctx->output->pb = ctx->srt_avio;
+	ctx->output->packet_size = payload_size;
+	ctx->output->flags |= AVFMT_FLAG_CUSTOM_IO;
+	ctx->srt_custom_io = 1;
+	return 0;
+}
+
 static int sesame_native_open_input(SesameNativeContext *ctx, const char *input_url, const char *rtsp_transport) {
 	if (ctx == NULL || input_url == NULL) {
 		return AVERROR(EINVAL);
@@ -281,7 +604,9 @@ static int sesame_native_open_output(
 	const char *srt_pkt_size,
 	const char *srt_streamid,
 	const char *srt_passphrase,
-	const char *srt_pbkeylen
+	const char *srt_pbkeylen,
+	const char *srt_host,
+	const char *srt_port
 ) {
 	if (ctx == NULL || ctx->input == NULL || output_url == NULL) {
 		return AVERROR(EINVAL);
@@ -363,18 +688,13 @@ static int sesame_native_open_output(
 		return AVERROR_STREAM_NOT_FOUND;
 	}
 
-	if (!(ctx->output->oformat->flags & AVFMT_NOFILE)) {
-		AVDictionary *io_opts = NULL;
-		if (ctx->output_is_srt) {
-			sesame_native_dict_set_if_nonempty(&io_opts, "mode", srt_mode);
-			sesame_native_dict_set_if_nonempty(&io_opts, "transtype", srt_transtype);
-			sesame_native_dict_set_if_nonempty(&io_opts, "latency", srt_latency);
-			sesame_native_dict_set_if_nonempty(&io_opts, "pkt_size", srt_pkt_size);
-			sesame_native_dict_set_if_nonempty(&io_opts, "streamid", srt_streamid);
-			sesame_native_dict_set_if_nonempty(&io_opts, "srt_streamid", srt_streamid);
-			sesame_native_dict_set_if_nonempty(&io_opts, "passphrase", srt_passphrase);
-			sesame_native_dict_set_if_nonempty(&io_opts, "pbkeylen", srt_pbkeylen);
+	if (ctx->output_is_srt) {
+		ret = sesame_native_open_srt_custom_io(ctx, srt_host, srt_port, srt_transtype, srt_latency, srt_pkt_size, srt_streamid, srt_passphrase, srt_pbkeylen);
+		if (ret < 0) {
+			return ret;
 		}
+	} else if (!(ctx->output->oformat->flags & AVFMT_NOFILE)) {
+		AVDictionary *io_opts = NULL;
 		sesame_native_srt_io_lock_if_needed(ctx);
 		ret = avio_open2(&ctx->output->pb, output_url, AVIO_FLAG_WRITE, &ctx->output->interrupt_callback, &io_opts);
 		sesame_native_srt_io_unlock_if_needed(ctx);
@@ -409,13 +729,15 @@ static int sesame_native_open(
 	const char *srt_pkt_size,
 	const char *srt_streamid,
 	const char *srt_passphrase,
-	const char *srt_pbkeylen
+	const char *srt_pbkeylen,
+	const char *srt_host,
+	const char *srt_port
 ) {
 	int ret = sesame_native_open_input(ctx, input_url, rtsp_transport);
 	if (ret < 0) {
 		return ret;
 	}
-	return sesame_native_open_output(ctx, output_url, rewrite_fps, rewrite_wallclock, copy_audio, srt_mode, srt_transtype, srt_latency, srt_pkt_size, srt_streamid, srt_passphrase, srt_pbkeylen);
+	return sesame_native_open_output(ctx, output_url, rewrite_fps, rewrite_wallclock, copy_audio, srt_mode, srt_transtype, srt_latency, srt_pkt_size, srt_streamid, srt_passphrase, srt_pbkeylen, srt_host, srt_port);
 }
 
 static int sesame_native_step(SesameNativeContext *ctx) {
@@ -595,6 +917,13 @@ static void sesame_native_error_string(int err, char *buf, size_t buf_size) {
 	}
 }
 
+static const char *sesame_native_last_error(SesameNativeContext *ctx) {
+	if (ctx == NULL || ctx->last_error[0] == '\0') {
+		return "";
+	}
+	return ctx->last_error;
+}
+
 static const char *sesame_native_codec_name(int codec_id) {
 	if (codec_id == AV_CODEC_ID_NONE) {
 		return "";
@@ -625,6 +954,8 @@ type NativeFFmpegRunner struct {
 }
 
 type nativeSRTOptions struct {
+	host       string
+	port       string
 	mode       string
 	transtype  string
 	latency    string
@@ -683,6 +1014,8 @@ func (r *NativeFFmpegRunner) Run(ctx context.Context, req MediaRunRequest) error
 	srtStreamID := C.CString(srtOptions.streamID)
 	srtPassphrase := C.CString(srtOptions.passphrase)
 	srtPBKeyLen := C.CString(srtOptions.pbkeylen)
+	srtHost := C.CString(srtOptions.host)
+	srtPort := C.CString(srtOptions.port)
 	defer C.free(unsafe.Pointer(inputURL))
 	defer C.free(unsafe.Pointer(outputURL))
 	defer C.free(unsafe.Pointer(transport))
@@ -693,6 +1026,8 @@ func (r *NativeFFmpegRunner) Run(ctx context.Context, req MediaRunRequest) error
 	defer C.free(unsafe.Pointer(srtStreamID))
 	defer C.free(unsafe.Pointer(srtPassphrase))
 	defer C.free(unsafe.Pointer(srtPBKeyLen))
+	defer C.free(unsafe.Pointer(srtHost))
+	defer C.free(unsafe.Pointer(srtPort))
 
 	rewriteFPS := C.double(timestampRewriteFPSForRequest(req))
 	rewriteWallclock := C.int(0)
@@ -708,12 +1043,12 @@ func (r *NativeFFmpegRunner) Run(ctx context.Context, req MediaRunRequest) error
 			return err
 		}
 	}
-	ret := C.sesame_native_open(native, inputURL, outputURL, transport, rewriteFPS, rewriteWallclock, copyAudio, srtMode, srtTranstype, srtLatency, srtPktSize, srtStreamID, srtPassphrase, srtPBKeyLen)
+	ret := C.sesame_native_open(native, inputURL, outputURL, transport, rewriteFPS, rewriteWallclock, copyAudio, srtMode, srtTranstype, srtLatency, srtPktSize, srtStreamID, srtPassphrase, srtPBKeyLen, srtHost, srtPort)
 	if ret < 0 {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		err := nativeAVError("open", ret)
+		err := nativeAVError(native, "open", ret)
 		req.emitStats(MediaStats{
 			Connected:      false,
 			LastProgressAt: nowUTC(),
@@ -738,7 +1073,7 @@ func (r *NativeFFmpegRunner) Run(ctx context.Context, req MediaRunRequest) error
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			err := nativeAVError("step", ret)
+			err := nativeAVError(native, "step", ret)
 			stats.Connected = false
 			stats.LastProgressAt = nowUTC()
 			stats.LastMessage = "native_exited"
@@ -781,6 +1116,8 @@ func nativeSRTOptionsFromURL(rawURL string) nativeSRTOptions {
 
 	query := parsed.Query()
 	return nativeSRTOptions{
+		host:       parsed.Hostname(),
+		port:       parsed.Port(),
 		mode:       firstNonEmpty(query.Get("mode"), "caller"),
 		transtype:  firstNonEmpty(query.Get("transtype"), "live"),
 		latency:    query.Get("latency"),
@@ -834,7 +1171,13 @@ func unixMsToRFC3339(unixMs int64) string {
 	return time.UnixMilli(unixMs).UTC().Format(time.RFC3339Nano)
 }
 
-func nativeAVError(operation string, ret C.int) error {
+func nativeAVError(native *C.SesameNativeContext, operation string, ret C.int) error {
+	if native != nil {
+		detail := strings.TrimSpace(C.GoString(C.sesame_native_last_error(native)))
+		if detail != "" {
+			return fmt.Errorf("native_ffmpeg_%s_failed: %s", operation, detail)
+		}
+	}
 	buf := make([]C.char, 256)
 	C.sesame_native_error_string(ret, &buf[0], C.size_t(len(buf)))
 	message := strings.TrimSpace(C.GoString(&buf[0]))
