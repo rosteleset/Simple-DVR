@@ -319,7 +319,7 @@
                   <div class="stream-push-header">
                     <div>
                       <h4 data-i18n="pushIngest">Push ingest</h4>
-                      <p data-i18n="pushIngestHint">Один push ingest endpoint используется и для внешних publishers, и для Edge Agent камер.</p>
+                      <p data-i18n="pushIngestHint">Один push ingest endpoint используется и для внешних publishers, и для SesameAgent камер.</p>
                     </div>
                     <span class="pill" id="stream-push-status">not configured</span>
                   </div>
@@ -328,7 +328,7 @@
                       Publisher
                       <select id="stream-push-publisher-kind">
                         <option value="external">External publisher</option>
-                        <option value="agent">Edge Agent camera</option>
+                        <option value="agent">SesameAgent camera</option>
                       </select>
                     </label>
                     <label>
@@ -851,7 +851,7 @@
         <section class="panel">
           <div class="section-head">
             <div>
-              <h3 data-i18n="edgeAgents">Edge Agents</h3>
+              <h3 data-i18n="edgeAgents">SesameAgent</h3>
               <p class="panel-note">Агенты подключаются к SesameDVR сами, получают команды по WebSocket и публикуют media через push ingest.</p>
             </div>
             <div class="button-row">
@@ -1353,7 +1353,7 @@
               <div class="section-head">
                 <div>
                   <h4>ONVIF через агентов</h4>
-                  <p class="panel-note">ONVIF collector-ы, которые работают на Edge Agent и доставляют события в SesameDVR.</p>
+                  <p class="panel-note">ONVIF collector-ы, которые работают на SesameAgent и доставляют события в SesameDVR.</p>
                 </div>
                 <div class="button-row">
                   <button id="refresh-onvif-agent-collectors" type="button">Обновить агентов</button>

@@ -25,7 +25,7 @@ Usage: $0 [--binary /path/to/sesame-dvr-edge-agent] [--skip-ffmpeg]
           [--media-no-progress-timeout-sec N]
           [--open-firewall-lan]
 
-Installs SesameDVR Edge Agent on OpenWrt/FriendlyWrt using procd.
+Installs SesameAgent on OpenWrt/FriendlyWrt using procd.
 Bootstrap options are used only when ${CONFIG_PATH} does not exist yet.
 EOF
 }

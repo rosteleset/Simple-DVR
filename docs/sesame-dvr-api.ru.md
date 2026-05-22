@@ -286,14 +286,14 @@ Events query:
 - `timelineFrom`, `timelineTo`: границы timeline chunk.
 - `timelineCarry=true`: добавить последнее событие перед `timelineFrom`.
 
-## Edge Agent API
+## SesameAgent API
 
-Подробный контракт Edge Agent описан отдельно:
+Подробный контракт SesameAgent описан отдельно:
 [docs/edge-agent-api.ru.md](./edge-agent-api.ru.md).
 
 | Метод | Путь | Body/Query | Назначение |
 | --- | --- | --- | --- |
-| `GET` | `/api/agents` | - | Список edge agents. |
+| `GET` | `/api/agents` | - | Список инстансов SesameAgent. |
 | `POST` | `/api/agents` | Agent body | Создать agent и enrollment. |
 | `POST` | `/api/agents/enroll` | Enrollment body | Enrollment handshake от agent. |
 | `GET` | `/api/agents/:id` | - | Один agent. |

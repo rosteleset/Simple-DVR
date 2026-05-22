@@ -237,7 +237,7 @@ func (a *Agent) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
 		return
 	}
-	w.Header().Set("Content-Disposition", `attachment; filename="sesame-edge-agent-diagnostics.json"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="sesame-agent-diagnostics.json"`)
 	writeJSON(w, a.Diagnostics())
 }
 
@@ -508,7 +508,7 @@ const indexHTML = `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SesameDVR Edge Agent</title>
+  <title>SesameAgent</title>
   <style>
     :root { color-scheme: light; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
     * { box-sizing: border-box; }
@@ -576,7 +576,7 @@ const indexHTML = `<!doctype html>
 <body>
   <header>
     <div>
-      <h1>SesameDVR Edge Agent</h1>
+      <h1>SesameAgent</h1>
       <div class="muted" id="subtitle">загрузка...</div>
     </div>
     <button onclick="logout()">Выйти</button>

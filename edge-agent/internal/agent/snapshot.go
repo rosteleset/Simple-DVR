@@ -218,7 +218,7 @@ func fetchHTTPSnapshot(ctx context.Context, rawURL string, camera CameraConfig, 
 	if err != nil {
 		return SnapshotResult{}, err
 	}
-	req.Header.Set("User-Agent", "sesame-dvr-edge-agent")
+	req.Header.Set("User-Agent", "sesame-agent")
 	if parsed.User == nil && camera.ONVIF.Username != "" {
 		req.SetBasicAuth(camera.ONVIF.Username, camera.ONVIF.Password)
 	}

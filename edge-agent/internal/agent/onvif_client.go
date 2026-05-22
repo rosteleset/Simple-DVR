@@ -132,7 +132,7 @@ func (c *onvifSOAPClient) callWithHeader(ctx context.Context, endpoint string, a
 		return nil, err
 	}
 	req.Header.Set("Content-Type", `application/soap+xml; charset=utf-8; action="`+action+`"`)
-	req.Header.Set("User-Agent", "sesame-dvr-edge-agent")
+	req.Header.Set("User-Agent", "sesame-agent")
 	httpClient := c.http
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 15 * time.Second}

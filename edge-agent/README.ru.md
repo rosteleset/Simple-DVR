@@ -1,4 +1,4 @@
-# SesameDVR Edge Agent
+# SesameAgent
 
 Первичный NanoPi-side MVP для edge-агента SesameDVR.
 

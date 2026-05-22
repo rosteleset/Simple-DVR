@@ -130,7 +130,7 @@ Management API endpoints under `/api/...` do not expose CORS headers.
 `recording_status.json` returns Flussonic-compatible archive ranges with integer
 Unix `from` values and integer `duration` values in seconds.
 
-Full HTTP API reference, including management, playback, ONVIF, Edge Agent,
+Full HTTP API reference, including management, playback, ONVIF, SesameAgent,
 push-ingest, and Flussonic-compatible endpoints:
 [docs/sesame-dvr-api.ru.md](./docs/sesame-dvr-api.ru.md).
 

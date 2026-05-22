@@ -1,5 +1,5 @@
 [Unit]
-Description=SesameDVR Edge Agent
+Description=SesameAgent
 After=network-online.target
 Wants=network-online.target
 

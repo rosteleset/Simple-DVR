@@ -86,7 +86,7 @@ func Dial(ctx context.Context, rawURL string, headers http.Header) (*Conn, error
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Sec-WebSocket-Key", key)
 	req.Header.Set("Sec-WebSocket-Version", "13")
-	req.Header.Set("User-Agent", "sesame-dvr-edge-agent")
+	req.Header.Set("User-Agent", "sesame-agent")
 	for name, values := range headers {
 		for _, value := range values {
 			req.Header.Add(name, value)

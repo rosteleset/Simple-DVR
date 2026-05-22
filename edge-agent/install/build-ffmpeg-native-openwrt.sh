@@ -140,7 +140,7 @@ cat <<EOF
 
 Installed native FFmpeg headers/libs into ${PREFIX}
 
-Build SesameDVR Edge Agent native runner with:
+Build SesameAgent native runner with:
   export CGO_ENABLED=1
   export CGO_CFLAGS="-I${PREFIX}/include"
   export CGO_LDFLAGS="-L${PREFIX}/lib/cgo-shims -L${PREFIX}/lib -Wl,-rpath,${PREFIX}/lib"

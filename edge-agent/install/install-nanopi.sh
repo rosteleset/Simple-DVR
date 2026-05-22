@@ -25,7 +25,7 @@ Usage: sudo $0 [--binary /path/to/sesame-dvr-edge-agent]
               [--media-no-progress-timeout-sec N]
               [--open-firewall-lan IFACE]
 
-Installs SesameDVR Edge Agent on Debian/Armbian ARM64 systems.
+Installs SesameAgent on Debian/Armbian ARM64 systems.
 Bootstrap options are used only when ${CONFIG_PATH} does not exist yet.
 EOF
 }
@@ -120,7 +120,7 @@ open_firewall_lan() {
     return 0
   fi
   if command -v ufw >/dev/null 2>&1; then
-    ufw allow in on "${iface}" to any port "${port}" proto tcp comment "SesameDVR Edge Agent local UI" || true
+    ufw allow in on "${iface}" to any port "${port}" proto tcp comment "SesameAgent local UI" || true
     return 0
   fi
   echo "Warning: --open-firewall-lan requested, but ufw is not installed." >&2

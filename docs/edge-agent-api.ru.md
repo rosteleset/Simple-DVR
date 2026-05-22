@@ -1,6 +1,6 @@
-# SesameDVR Edge Agent API
+# SesameAgent API
 
-Этот документ фиксирует текущий контракт между SesameDVR и `SesameDVR Edge Agent`.
+Этот документ фиксирует текущий контракт между SesameDVR и `SesameAgent`.
 Функциональность доступна только при наличии license feature `edge_agent`.
 
 ## Термины
@@ -522,7 +522,7 @@ root. Это позволяет публиковать наружу `rtmp://dvr.
 
 SRT используется как альтернативный live-транспорт для того же
 `sourceType: "push"`. SesameDVR поднимает единый SRT acceptor/router на одном
-публичном UDP-порту. Edge Agent подключается как SRT caller, передаёт MPEG-TS и
+публичном UDP-порту. SesameAgent подключается как SRT caller, передаёт MPEG-TS и
 указывает поток через `streamid=sesame:stream=<streamName>`. Router принимает
 соединение и прокидывает байты в локальный listener соответствующего native
 ingest producer, поэтому внешний UDP-порт не выделяется на каждую камеру.
@@ -602,7 +602,7 @@ name=gate&reason=publish_done
 
 ## Push Stream Config
 
-Для Edge Agent камеры поток SesameDVR остаётся обычным `sourceType: "push"`:
+Для SesameAgent камеры поток SesameDVR остаётся обычным `sourceType: "push"`:
 
 ```json
 {

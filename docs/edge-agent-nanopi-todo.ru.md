@@ -1,4 +1,4 @@
-# TODO: SesameDVR Edge Agent для NanoPi
+# TODO: SesameAgent для NanoPi
 
 Дата создания: 2026-05-17.
 
@@ -12,7 +12,7 @@
 
 ## Принятые решения
 
-- Агент является отдельным продуктовым компонентом: `SesameDVR Edge Agent`.
+- Агент является отдельным продуктовым компонентом: `SesameAgent`.
 - Агент работает за NAT без входящих портов снаружи: все связи с SesameDVR
   инициирует сам агент.
 - У агента есть локальный web UI, доступный из локальной сети.
@@ -24,10 +24,10 @@
 - Control plane: исходящий `WebSocket over HTTPS` от агента к SesameDVR.
 - Media plane MVP: агент читает локальные камеры по RTSP и публикует поток в
   SesameDVR через общий push ingest endpoint.
-- Push ingest endpoint должен быть общим для Edge Agent и камер, которые сами
+- Push ingest endpoint должен быть общим для SesameAgent и камер, которые сами
   умеют публиковать поток наружу.
 - Первый push ingest транспорт: `RTMP publish`; добавлен live-вариант
-  `SRT/MPEG-TS` для участка Edge Agent -> SesameDVR.
+  `SRT/MPEG-TS` для участка SesameAgent -> SesameDVR.
 - Транскодирование не является задачей MVP. Агент должен по возможности делать
   stream copy/remux и не тратить CPU на decode/encode.
 - ONVIF collectors запускаются на агенте, потому что камеры находятся в его
@@ -36,7 +36,7 @@
   batch API.
 - SesameDVR остаётся владельцем архива, playback, пользователей, лицензии,
   retention и публичных ссылок.
-- Серверная часть Edge Agent в SesameDVR включается отдельной license feature
+- Серверная часть SesameAgent в SesameDVR включается отдельной license feature
   `edge_agent`.
 - Agent config хранит локальные credentials камер, потому что SesameDVR не
   должен напрямую ходить к камерам за NAT.
@@ -46,17 +46,17 @@
 ```text
 Browser in LAN
   -> http://nanopi.local:8080
-     -> SesameDVR Edge Agent local UI
+     -> SesameAgent local UI
 
-SesameDVR Edge Agent
+SesameAgent
   -> HTTPS/WebSocket control connection
      -> https://dvr.example.com/agent/v1/connect
 
-SesameDVR Edge Agent
+SesameAgent
   -> RTSP
      -> local camera 192.168.1.20
 
-SesameDVR Edge Agent
+SesameAgent
   -> RTMP publish or SRT/MPEG-TS caller
      -> rtmp://dvr.example.com/push/<streamName>?token=...
      -> srt://dvr.example.com:<shared-srt-port>?mode=caller&streamid=sesame:stream=<streamName>
@@ -196,7 +196,7 @@ SesameDVR
   - `camera_snapshot`;
   - `media_status`;
   - `onvif_status`;
-- [x] Реализовать прикладную обработку команд на стороне Edge Agent:
+- [x] Реализовать прикладную обработку команд на стороне SesameAgent:
   - [x] `list_cameras`;
   - [x] `scan_onvif`;
   - [x] `test_camera`;
@@ -242,14 +242,14 @@ SesameDVR
   - [x] общий URL вида
     `rtmp://<host>/push/<streamName>?token=<publishToken>`;
   - внешний publisher использует долгоживущий ротируемый token потока;
-  - [x] Edge Agent получает короткоживущий token в команде `start_media`;
+  - [x] SesameAgent получает короткоживущий token в команде `start_media`;
   - [x] token привязан к stream, publisher kind и ожидаемому publisher;
   - [x] publish без валидного token отклоняется на уровне session registry.
 - [ ] Связать RTMP publish session с `Config.Camera`:
   - [x] `camera.name`;
   - [x] `push.streamName`;
   - [x] `push.publisherKind`;
-  - [x] `agentId`/`agentCameraId`, если publisher является Edge Agent;
+  - [x] `agentId`/`agentCameraId`, если publisher является SesameAgent;
   - expected codecs;
   - retention;
   - [x] license stream count.
@@ -349,7 +349,7 @@ SesameDVR
   - [x] сгенерировать/ротировать publish token в UI;
   - [x] показать статус последнего publisher;
   - [x] показать ошибку последней авторизации publish.
-- [x] Для `RTMP push`, когда publisher является Edge Agent камерой:
+- [x] Для `RTMP push`, когда publisher является SesameAgent камерой:
   - [x] select agent;
   - [x] select agent camera;
   - [x] кнопка refresh cameras;
@@ -389,7 +389,7 @@ SesameDVR
 - [x] Добавить API docs для agent endpoints и сообщений:
   `docs/edge-agent-api.ru.md`.
 
-## SesameDVR Edge Agent: platform
+## SesameAgent: platform
 
 - [x] Выбрать implementation language.
   - Рекомендация для NanoPi 1G: Go.
@@ -425,7 +425,7 @@ SesameDVR
   - manual install initially;
   - future: SesameDVR-managed update command.
 
-## SesameDVR Edge Agent: local web UI
+## SesameAgent: local web UI
 
 - [x] Local UI на `http://<agent-lan-ip>:8080`.
 - [x] Локальная авторизация:
@@ -461,7 +461,7 @@ SesameDVR
   - download diagnostics bundle;
   - redaction of passwords/tokens/RTSP credentials.
 
-## SesameDVR Edge Agent: control client
+## SesameAgent: control client
 
 - [x] WebSocket client with reconnect/backoff.
 - [x] Heartbeat:
@@ -485,7 +485,7 @@ SesameDVR
   - local version/build;
   - platform/arch.
 
-## SesameDVR Edge Agent: RTSP -> SesameDVR media
+## SesameAgent: RTSP -> SesameDVR media
 
 - [ ] Implement native RTSP client.
 - [x] Implement MVP RTSP handling through external `ffmpeg` process.
@@ -570,7 +570,7 @@ SesameDVR
   - [x] limit concurrent cameras by config;
   - [x] expose memory pressure warning.
 
-## SesameDVR Edge Agent: ONVIF
+## SesameAgent: ONVIF
 
 - [x] ONVIF discovery in local LAN:
   - WS-Discovery;
@@ -627,7 +627,7 @@ SesameDVR
 
 ## Licensing
 
-- [x] Gate SesameDVR Edge Agent functionality by license feature `edge_agent`.
+- [x] Gate SesameAgent functionality by license feature `edge_agent`.
 - [x] Decide how agent streams count against SesameDVR license:
   - each active pushed camera counts as one stream;
   - agent itself does not count as a stream.

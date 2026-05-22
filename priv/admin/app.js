@@ -4269,7 +4269,7 @@
         label: status === "online" ? "agent online" : "agent offline",
         status: status === "online" ? "good" : "warn",
         filter: `agent:${status}`,
-        title: agent.id ? `${agent.name || agent.id} · ${status}` : "Edge Agent publisher"
+        title: agent.id ? `${agent.name || agent.id} · ${status}` : "SesameAgent publisher"
       });
       const mediaTag = agentMediaStatusTagSpec(push);
       if (mediaTag) specs.push(mediaTag);
@@ -8880,7 +8880,7 @@
             errors,
             suffix
           })
-        : tr("edgeAgentDisabledByLicense", "Edge Agent отключён лицензией");
+        : tr("edgeAgentDisabledByLicense", "SesameAgent отключён лицензией");
     }
 
     if (els.refreshOnvifAgentCollectors) {
@@ -8891,7 +8891,7 @@
     els.onvifAgentCollectors.innerHTML = "";
 
     if (!licenseFeatureEnabled("edge_agent")) {
-      appendOnvifAgentCollectorsEmpty(tr("edgeAgentDisabledByLicense", "Edge Agent отключён лицензией"));
+      appendOnvifAgentCollectorsEmpty(tr("edgeAgentDisabledByLicense", "SesameAgent отключён лицензией"));
       return;
     }
 
@@ -12293,7 +12293,7 @@
       name = "main";
     }
     if (name === "agents" && !licenseFeatureEnabled("edge_agent")) {
-      toast("Edge Agent is disabled by license");
+      toast("SesameAgent is disabled by license");
       name = "main";
     }
     state.activePage = name;

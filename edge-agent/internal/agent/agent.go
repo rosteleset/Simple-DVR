@@ -55,7 +55,7 @@ func New(configPath string) (*Agent, error) {
 }
 
 func (a *Agent) Run(ctx context.Context) error {
-	a.logs.Printf("starting SesameDVR Edge Agent version=%s listen=%s", Version, a.Config().Listen)
+	a.logs.Printf("starting SesameAgent version=%s listen=%s", Version, a.Config().Listen)
 
 	if err := a.onvif.LoadSpool(); err != nil {
 		a.logs.Printf("ONVIF event spool load failed: %s", err)
