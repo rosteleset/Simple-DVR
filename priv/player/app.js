@@ -1328,10 +1328,10 @@
       return;
     }
 
-    const nextRange = nextArchiveRange(archiveEnd);
-    if (!nextRange) return;
+    const nextStart = archiveContinuationTarget(archiveEnd);
+    if (!Number.isFinite(nextStart)) return;
 
-    playArchiveAt(nextRange.from).catch((error) => setStatus(error.message || String(error), "error"));
+    playArchiveAt(nextStart).catch((error) => setStatus(error.message || String(error), "error"));
   }
 
   function enforceMotionPlayback() {
@@ -2375,13 +2375,19 @@
     const current = currentPlaybackUnix();
     if (!Number.isFinite(current)) return null;
 
-    const forward = current + ARCHIVE_RECOVERY_STEP_SECONDS;
+    return archiveContinuationTarget(current) || availableArchiveTime(current);
+  }
+
+  function archiveContinuationTarget(unix) {
+    if (!Number.isFinite(unix)) return null;
+
+    const forward = unix + ARCHIVE_RECOVERY_STEP_SECONDS;
     if (findRange(forward)) return forward;
 
     const nextRange = nextArchiveRange(forward);
     if (nextRange) return nextRange.from;
 
-    return availableArchiveTime(current);
+    return null;
   }
 
   function handleVideoError() {
