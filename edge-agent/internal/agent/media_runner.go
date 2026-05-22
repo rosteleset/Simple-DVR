@@ -71,8 +71,7 @@ func timestampRewriteFPSForRequest(req MediaRunRequest) float64 {
 }
 
 func wallclockTimestampsForRequest(req MediaRunRequest) bool {
-	return normalizePublishTransport(req.Transport, req.PublishURL) == "srt" &&
-		req.Camera.RTMPTimestampRewriteFPS > 0
+	return normalizePublishTransport(req.Transport, req.PublishURL) == "srt"
 }
 
 func copyAudioForRequest(req MediaRunRequest) bool {
