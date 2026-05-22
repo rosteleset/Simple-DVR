@@ -57,6 +57,24 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
     assert playlist =~ "#EXTINF:10.400,"
   end
 
+  test "builds event playlists without endlist" do
+    entries = [
+      %{
+        segment_uri: "/dvr/cam1/2026-04-20/16/20260420_161500.fmp4",
+        init_uri: "/dvr/cam1/init.mp4",
+        duration: 4
+      }
+    ]
+
+    playlist = PlaylistBuilder.build_entries(entries, :event, 4, 7)
+
+    assert playlist =~ "#EXT-X-PLAYLIST-TYPE:EVENT"
+    assert playlist =~ "#EXT-X-MEDIA-SEQUENCE:7"
+    refute playlist =~ "#EXT-X-ENDLIST"
+    assert {:ok, checked} = PlaylistBuilder.build_entries_checked(entries, :event, 4, 7)
+    assert checked == playlist
+  end
+
   test "emits live discontinuity sequence for sliding all-discontinuity windows" do
     entries = [
       %{

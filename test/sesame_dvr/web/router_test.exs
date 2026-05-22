@@ -1207,6 +1207,22 @@ defmodule SesameDvr.Web.RouterTest do
              "/#{camera_name}/dvr.m3u8?media=1&start=2024-02-28T10:00:00Z&end=2024-02-28T10:00:04Z&token=secret-token"
   end
 
+  test "serves sliding archive media playlist as event playlist", %{camera_name: camera_name} do
+    conn =
+      conn(
+        :get,
+        "/#{camera_name}/dvr.m3u8?media=1&start=2024-02-28T10:00:00Z&end=2024-02-28T10:00:04Z&sliding=1&window=300&rate=16&clientStartedMs=0"
+      )
+      |> Router.call([])
+
+    assert conn.status == 200
+    assert get_resp_header(conn, "cache-control") == ["no-cache"]
+    assert conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:EVENT"
+    assert conn.resp_body =~ "#EXT-X-MEDIA-SEQUENCE:0"
+    refute conn.resp_body =~ "#EXT-X-ENDLIST"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
+  end
+
   test "serves explicit-storage archive media playlist from catalog without SegmentIndex actor",
        %{
          camera_name: camera_name,

@@ -116,9 +116,18 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
   defp mode_line(:live, media_sequence),
     do: ["#EXT-X-MEDIA-SEQUENCE:", Integer.to_string(media_sequence), "\n"]
 
+  defp mode_line(:event, media_sequence),
+    do: [
+      "#EXT-X-PLAYLIST-TYPE:EVENT\n",
+      "#EXT-X-MEDIA-SEQUENCE:",
+      Integer.to_string(media_sequence),
+      "\n"
+    ]
+
   defp mode_line(_mode, _media_sequence), do: "#EXT-X-PLAYLIST-TYPE:VOD\n"
 
   defp endlist_line(:live), do: []
+  defp endlist_line(:event), do: []
   defp endlist_line(_mode), do: "#EXT-X-ENDLIST"
 
   defp build_entry_lines([], _segment_duration), do: []

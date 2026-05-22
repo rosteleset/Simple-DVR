@@ -22,22 +22,23 @@ defmodule SesameDvr.Web.ArchiveController do
   alias SesameDvr.Web.PlaybackClientLimit
 
   @mp4_export_cleanup_delay_ms :timer.minutes(30)
+  @archive_sliding_default_window_seconds 900
+  @archive_sliding_min_window_seconds 300
+  @archive_sliding_max_window_seconds 43_200
+  @archive_sliding_safety_seconds 300
+  @archive_sliding_min_rate 0.25
+  @archive_sliding_max_rate 16.0
 
   def playlist_from_query(conn, camera_name, params) do
-    case {Map.get(params, "start"), Map.get(params, "end")} do
-      {nil, _end_at} ->
-        send_resp(conn, 400, "start and end required")
-
-      {_start_at, nil} ->
-        send_resp(conn, 400, "start and end required")
-
-      {start_at, end_at} ->
-        with {:ok, start_unix} <- Timestamps.parse_request_time(start_at),
-             {:ok, end_unix} <- Timestamps.parse_request_time(end_at) do
-          playlist(conn, camera_name, start_unix, end_unix, "dvr.m3u8")
-        else
-          {:error, _reason} -> send_resp(conn, 400, "Invalid timestamp")
-        end
+    with start_at when is_binary(start_at) <- Map.get(params, "start"),
+         {:ok, start_unix} <- Timestamps.parse_request_time(start_at),
+         {:ok, end_unix} <- parse_archive_end(params, start_unix) do
+      playlist(conn, camera_name, start_unix, end_unix, "dvr.m3u8")
+    else
+      nil -> send_resp(conn, 400, "start and end required")
+      {:error, :end_required} -> send_resp(conn, 400, "start and end required")
+      {:error, _reason} -> send_resp(conn, 400, "Invalid timestamp")
+      _other -> send_resp(conn, 400, "Invalid timestamp")
     end
   end
 
@@ -100,46 +101,77 @@ defmodule SesameDvr.Web.ArchiveController do
   end
 
   defp send_playlist(conn, config, camera, camera_name, start_unix, end_unix, resource) do
+    request = archive_playlist_request(conn.params, start_unix, end_unix)
+
     if HLSMasterPlaylist.master_request?(conn, resource) do
       child_uri = HLSMasterPlaylist.media_playlist_uri(conn, camera_name, resource)
 
       case HLSMasterPlaylist.build(camera, child_uri, at_unix: start_unix) do
-        {:ok, playlist} -> send_master_playlist(conn, camera_name, playlist)
-        :error -> send_media_playlist(conn, config, camera_name, start_unix, end_unix)
+        {:ok, playlist} -> send_master_playlist(conn, camera_name, playlist, request)
+        :error -> send_media_playlist(conn, config, camera_name, start_unix, request)
       end
     else
-      send_media_playlist(conn, config, camera_name, start_unix, end_unix)
+      send_media_playlist(conn, config, camera_name, start_unix, request)
     end
   end
 
-  defp send_master_playlist(conn, camera_name, playlist) do
+  defp send_master_playlist(conn, camera_name, playlist, request) do
     HLSSessionStore.track(conn, camera_name, "archive-master-playlist")
 
-    ControllerHelpers.send_hls_playlist(conn, playlist)
+    ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: request.no_cache?)
   end
 
-  defp send_media_playlist(conn, config, camera_name, start_unix, end_unix) do
-    case build_media_playlist_from_catalog(config, camera_name, start_unix, end_unix) do
+  defp send_media_playlist(conn, config, camera_name, start_unix, request) do
+    end_unix = request.end_unix
+
+    case build_media_playlist_from_catalog(
+           config,
+           camera_name,
+           start_unix,
+           end_unix,
+           request.mode
+         ) do
       {:ok, playlist} ->
         HLSSessionStore.track(conn, camera_name, "archive-playlist")
-        ControllerHelpers.send_hls_playlist(conn, playlist)
+        ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: request.no_cache?)
 
       :unavailable ->
-        send_media_playlist_from_segment_index(conn, config, camera_name, start_unix, end_unix)
+        send_media_playlist_from_segment_index(
+          conn,
+          config,
+          camera_name,
+          start_unix,
+          end_unix,
+          request
+        )
 
       {:error, reason} ->
         send_archive_playlist_error(conn, reason)
     end
   end
 
-  defp send_media_playlist_from_segment_index(conn, config, camera_name, start_unix, end_unix) do
-    case safe_segment_index_archive_playlist(camera_name, start_unix, end_unix) do
+  defp send_media_playlist_from_segment_index(
+         conn,
+         config,
+         camera_name,
+         start_unix,
+         end_unix,
+         request
+       ) do
+    case safe_segment_index_archive_playlist(camera_name, start_unix, end_unix, request.mode) do
       {:ok, playlist} ->
         HLSSessionStore.track(conn, camera_name, "archive-playlist")
-        ControllerHelpers.send_hls_playlist(conn, playlist)
+        ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: request.no_cache?)
 
       :error ->
-        maybe_send_media_playlist_from_entries(conn, config, camera_name, start_unix, end_unix)
+        maybe_send_media_playlist_from_entries(
+          conn,
+          config,
+          camera_name,
+          start_unix,
+          end_unix,
+          request
+        )
 
       {:error, reason} ->
         Logger.warning("archive playlist SegmentIndex path failed",
@@ -153,9 +185,16 @@ defmodule SesameDvr.Web.ArchiveController do
     end
   end
 
-  defp maybe_send_media_playlist_from_entries(conn, config, camera_name, start_unix, end_unix) do
+  defp maybe_send_media_playlist_from_entries(
+         conn,
+         config,
+         camera_name,
+         start_unix,
+         end_unix,
+         request
+       ) do
     if SesameDvr.segment_index_elixir_fallback_allowed?() do
-      send_media_playlist_from_entries(conn, config, camera_name, start_unix, end_unix)
+      send_media_playlist_from_entries(conn, config, camera_name, start_unix, end_unix, request)
     else
       ControllerHelpers.send_license_error(
         conn,
@@ -165,14 +204,18 @@ defmodule SesameDvr.Web.ArchiveController do
     end
   end
 
-  defp send_media_playlist_from_entries(conn, config, camera_name, start_unix, end_unix) do
+  defp send_media_playlist_from_entries(conn, config, camera_name, start_unix, end_unix, request) do
     with {:ok, selected_entries} <-
            safe_segment_index_entries_in_range(camera_name, start_unix, end_unix),
          playlist_entries <- PlaylistEntries.build(config, camera_name, selected_entries),
          {:ok, playlist} <-
-           PlaylistBuilder.build_entries_checked(playlist_entries, :vod, config.segment_duration) do
+           PlaylistBuilder.build_entries_checked(
+             playlist_entries,
+             request.mode,
+             config.segment_duration
+           ) do
       HLSSessionStore.track(conn, camera_name, "archive-playlist")
-      ControllerHelpers.send_hls_playlist(conn, playlist)
+      ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: request.no_cache?)
     else
       {:error, reason} ->
         send_archive_playlist_error(conn, reason)
@@ -183,7 +226,8 @@ defmodule SesameDvr.Web.ArchiveController do
          %Config{storage: %Config.Storage{}} = config,
          camera_name,
          start_unix,
-         end_unix
+         end_unix,
+         mode
        ) do
     opts = catalog_reader_opts()
 
@@ -196,7 +240,7 @@ defmodule SesameDvr.Web.ArchiveController do
              hydrate_media_metadata: false
            ),
          {:ok, playlist} <-
-           PlaylistBuilder.build_entries_checked(playlist_entries, :vod, config.segment_duration) do
+           PlaylistBuilder.build_entries_checked(playlist_entries, mode, config.segment_duration) do
       {:ok, playlist}
     end
   rescue
@@ -221,8 +265,144 @@ defmodule SesameDvr.Web.ArchiveController do
       {:error, "archive_playlist_catalog_unavailable"}
   end
 
-  defp build_media_playlist_from_catalog(_config, _camera_name, _start_unix, _end_unix),
+  defp build_media_playlist_from_catalog(_config, _camera_name, _start_unix, _end_unix, _mode),
     do: :unavailable
+
+  defp parse_archive_end(params, start_unix) do
+    case Map.get(params, "end") do
+      end_at when is_binary(end_at) ->
+        Timestamps.parse_request_time(end_at)
+
+      _other ->
+        if archive_sliding_request?(params) do
+          {:ok, start_unix + @archive_sliding_default_window_seconds}
+        else
+          {:error, :end_required}
+        end
+    end
+  end
+
+  defp archive_playlist_request(params, start_unix, requested_end_unix) do
+    if archive_sliding_request?(params) do
+      %{
+        mode: :event,
+        end_unix: archive_sliding_end_unix(params, start_unix, requested_end_unix),
+        no_cache?: true
+      }
+    else
+      %{mode: :vod, end_unix: requested_end_unix, no_cache?: false}
+    end
+  end
+
+  defp archive_sliding_request?(params) when is_map(params) do
+    truthy?(Map.get(params, "sliding")) or truthy?(Map.get(params, "archive_sliding"))
+  end
+
+  defp archive_sliding_request?(_params), do: false
+
+  defp archive_sliding_end_unix(params, start_unix, requested_end_unix) do
+    now_ms = System.system_time(:millisecond)
+
+    window =
+      bounded_integer(
+        Map.get(params, "window"),
+        @archive_sliding_default_window_seconds,
+        @archive_sliding_min_window_seconds,
+        @archive_sliding_max_window_seconds
+      )
+
+    rate =
+      params
+      |> Map.get("rate")
+      |> bounded_float(1.0, @archive_sliding_min_rate, @archive_sliding_max_rate)
+
+    elapsed_seconds =
+      params
+      |> Map.get("clientStartedMs")
+      |> integer_value()
+      |> case do
+        nil -> 0
+        started_ms -> max(0, now_ms - started_ms) / 1000
+      end
+
+    dynamic_end =
+      start_unix + window + @archive_sliding_safety_seconds + ceil(elapsed_seconds * rate)
+
+    hard_end = start_unix + @archive_sliding_max_window_seconds
+
+    max_end =
+      params
+      |> Map.get("maxEnd")
+      |> parse_optional_request_time()
+
+    cap_end = min(hard_end, max_end || hard_end)
+    requested_end = min(requested_end_unix, cap_end)
+
+    dynamic_end
+    |> min(cap_end)
+    |> max(requested_end)
+    |> max(start_unix + 1)
+  end
+
+  defp parse_optional_request_time(value) when is_binary(value) do
+    case Timestamps.parse_request_time(value) do
+      {:ok, unix} -> unix
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp parse_optional_request_time(_value), do: nil
+
+  defp truthy?(value) when is_binary(value) do
+    value = value |> String.trim() |> String.downcase()
+    value in ["1", "true", "yes", "on"]
+  end
+
+  defp truthy?(true), do: true
+  defp truthy?(_value), do: false
+
+  defp bounded_integer(value, default, min_value, max_value) do
+    value
+    |> integer_value()
+    |> case do
+      nil -> default
+      parsed -> parsed
+    end
+    |> min(max_value)
+    |> max(min_value)
+  end
+
+  defp integer_value(value) when is_integer(value), do: value
+
+  defp integer_value(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {parsed, ""} -> parsed
+      _other -> nil
+    end
+  end
+
+  defp integer_value(_value), do: nil
+
+  defp bounded_float(value, default, min_value, max_value) do
+    parsed =
+      cond do
+        is_number(value) ->
+          value * 1.0
+
+        is_binary(value) ->
+          case Float.parse(value) do
+            {parsed, ""} -> parsed
+            _other -> default
+          end
+
+        true ->
+          default
+      end
+
+    parsed
+    |> min(max_value)
+    |> max(min_value)
+  end
 
   defp ensure_fast_playlist_metadata(entries) do
     if Enum.any?(entries, &missing_self_initializing_metadata?/1) do
@@ -244,8 +424,8 @@ defmodule SesameDvr.Web.ArchiveController do
     :exit, _reason -> []
   end
 
-  defp safe_segment_index_archive_playlist(camera_name, start_unix, end_unix) do
-    SegmentIndex.archive_playlist(camera_name, start_unix, end_unix)
+  defp safe_segment_index_archive_playlist(camera_name, start_unix, end_unix, mode) do
+    SegmentIndex.archive_playlist(camera_name, start_unix, end_unix, mode)
   catch
     :exit, {:timeout, _call} -> {:error, :segment_index_timeout}
     :exit, reason -> {:error, reason}

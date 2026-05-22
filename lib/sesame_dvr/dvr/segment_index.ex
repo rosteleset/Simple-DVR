@@ -54,10 +54,13 @@ defmodule SesameDvr.DVR.SegmentIndex do
     GenServer.call(Names.segment_index(camera_name), {:entries_in_range, from_unix, to_unix})
   end
 
-  def archive_playlist(camera_name, from_unix, to_unix)
+  def archive_playlist(camera_name, from_unix, to_unix, mode \\ :vod)
       when is_binary(camera_name) and is_integer(from_unix) and from_unix >= 0 and
-             is_integer(to_unix) and to_unix >= 0 do
-    GenServer.call(Names.segment_index(camera_name), {:archive_playlist, from_unix, to_unix})
+             is_integer(to_unix) and to_unix >= 0 and mode in [:vod, :event] do
+    GenServer.call(
+      Names.segment_index(camera_name),
+      {:archive_playlist, from_unix, to_unix, mode}
+    )
   end
 
   def latest_entry(camera_name) when is_binary(camera_name) do
@@ -334,17 +337,18 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   @impl true
-  def handle_call({:archive_playlist, from_unix, to_unix}, _from, state) do
+  def handle_call({:archive_playlist, from_unix, to_unix, mode}, _from, state) do
     reply =
       Profiling.span(
         "dvr.segment_index.archive_playlist",
         %{
           camera: state.camera.name,
+          mode: mode,
           from_unix: from_unix,
           to_unix: to_unix,
           total_count: state.total_count
         },
-        fn -> archive_playlist_reply(state, from_unix, to_unix) end
+        fn -> archive_playlist_reply(state, from_unix, to_unix, mode) end
       )
 
     {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
@@ -906,9 +910,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
     |> hydrate_entries(state)
   end
 
-  defp archive_playlist_reply(%{native_resource: resource} = state, from_unix, to_unix)
+  defp archive_playlist_reply(%{native_resource: resource} = state, from_unix, to_unix, mode)
        when not is_nil(resource) do
-    case catalog_archive_playlist(state, from_unix, to_unix) do
+    case catalog_archive_playlist(state, from_unix, to_unix, mode) do
       {:ok, playlist} ->
         {:ok, playlist}
 
@@ -925,30 +929,37 @@ defmodule SesameDvr.DVR.SegmentIndex do
              {:ok, playlist} <-
                PlaylistBuilder.build_entries_checked(
                  playlist_entries,
-                 :vod,
+                 mode,
                  state.segment_duration
                ) do
           {:ok, playlist}
         else
           _other ->
-            case NativeSegmentIndex.archive_playlist(
-                   resource,
-                   state.camera.name,
-                   [],
-                   from_unix,
-                   to_unix,
-                   state.segment_duration
-                 ) do
-              {:ok, playlist} -> {:ok, playlist}
-              _fallback_error -> :error
-            end
+            native_archive_playlist_fallback(resource, state, from_unix, to_unix, mode)
         end
     end
   end
 
-  defp archive_playlist_reply(state, from_unix, to_unix) do
-    catalog_archive_playlist(state, from_unix, to_unix)
+  defp archive_playlist_reply(state, from_unix, to_unix, mode) do
+    catalog_archive_playlist(state, from_unix, to_unix, mode)
   end
+
+  defp native_archive_playlist_fallback(resource, state, from_unix, to_unix, :vod) do
+    case NativeSegmentIndex.archive_playlist(
+           resource,
+           state.camera.name,
+           [],
+           from_unix,
+           to_unix,
+           state.segment_duration
+         ) do
+      {:ok, playlist} -> {:ok, playlist}
+      _fallback_error -> :error
+    end
+  end
+
+  defp native_archive_playlist_fallback(_resource, _state, _from_unix, _to_unix, :event),
+    do: :error
 
   defp latest_entry_reply(%{native_resource: resource} = state) when not is_nil(resource) do
     case catalog_latest_entry(state) do
@@ -1073,14 +1084,14 @@ defmodule SesameDvr.DVR.SegmentIndex do
     :exit, _reason -> :error
   end
 
-  defp catalog_archive_playlist(state, from_unix, to_unix) do
+  defp catalog_archive_playlist(state, from_unix, to_unix, mode) do
     with {:ok, config} <- explicit_storage_config(),
          {:ok, entries} <- catalog_entries_in_range(state, from_unix, to_unix),
          playlist_entries <- PlaylistEntries.build(config, state.camera.name, entries),
          {:ok, playlist} <-
            PlaylistBuilder.build_entries_checked(
              playlist_entries,
-             :vod,
+             mode,
              state.segment_duration
            ) do
       {:ok, playlist}

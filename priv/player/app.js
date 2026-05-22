@@ -1,6 +1,7 @@
 (() => {
   const HLS_JS_URL = "https://cdn.jsdelivr.net/npm/hls.js@1.6.7/dist/hls.min.js";
   const ARCHIVE_PLAY_WINDOW_SECONDS = 3600;
+  const ARCHIVE_SLIDING_WINDOW_SECONDS = 900;
   const LIVE_REFRESH_MS = 10000;
   const PLAYBACK_WATCHDOG_MS = 2000;
   const PLAYBACK_STALL_TIMEOUT_MS = 12000;
@@ -78,6 +79,8 @@
     timelineWindow: String(INITIAL_TIMELINE_WINDOW_SECONDS),
     archiveStart: null,
     archiveEnd: null,
+    archiveSliding: false,
+    archivePlaylistMode: "vod",
     playheadUnix: null,
     exportStart: null,
     exportEnd: null,
@@ -201,6 +204,11 @@
     if (Number.isFinite(duration) && duration > 0) {
       state.requestedDuration = Math.min(Math.floor(duration), 24 * 3600);
     }
+
+    const archivePlaylistMode = (params.get("archive_playlist") || params.get("archivePlaylist") || "vod")
+      .trim()
+      .toLowerCase();
+    state.archivePlaylistMode = archivePlaylistMode === "sliding" ? "sliding" : "vod";
   }
 
   function startInitialPlayback() {
@@ -457,7 +465,7 @@
     });
     els.seekBack.addEventListener("click", () => guarded(() => seekRelative(-SEEK_STEP_SECONDS)));
     els.seekForward.addEventListener("click", () => guarded(() => seekRelative(SEEK_STEP_SECONDS)));
-    els.speedSelect.addEventListener("change", applySelectedPlaybackRate);
+    els.speedSelect.addEventListener("change", handlePlaybackRateChange);
     els.selectionToggle.addEventListener("click", () => guarded(toggleExportSelectionMode));
     els.motionPlaybackToggle.addEventListener("click", () => guarded(toggleArchivePlaybackMode));
     els.mobileControlsToggle?.addEventListener("click", toggleMobileControls);
@@ -1318,7 +1326,11 @@
 
     if (state.mode !== "archive") return;
 
-    const archiveEnd = Number.isFinite(state.archiveEnd) ? state.archiveEnd : currentPlaybackUnix();
+    const archiveEnd = state.archiveSliding
+      ? currentPlaybackUnix()
+      : Number.isFinite(state.archiveEnd)
+        ? state.archiveEnd
+        : currentPlaybackUnix();
     if (!Number.isFinite(archiveEnd)) return;
 
     if (state.archivePlaybackMode === "motion") {
@@ -1811,6 +1823,7 @@
     state.mode = "live";
     state.archiveStart = null;
     state.archiveEnd = null;
+    state.archiveSliding = false;
     resetMotionPlaybackWindows();
     state.liveFollow = true;
     state.playheadUnix = nowUnix();
@@ -1839,6 +1852,7 @@
 
     state.archiveStart = null;
     state.archiveEnd = null;
+    state.archiveSliding = false;
     resetMotionPlaybackWindows();
     state.liveFollow = true;
     state.playheadUnix = nowUnix();
@@ -1862,12 +1876,15 @@
     if (!start) throw new Error("Нет записи на выбранное время");
 
     const range = findRange(start);
-    const end = Math.min(range.from + range.duration, start + state.requestedDuration);
+    const rangeEnd = range.from + range.duration;
+    const archiveSliding = archiveSlidingPlaylistEnabled();
+    const end = Math.min(rangeEnd, start + state.requestedDuration);
     if (end <= start) throw new Error("Нет записи на выбранное время");
 
     state.mode = "archive";
     state.archiveStart = start;
-    state.archiveEnd = end;
+    state.archiveEnd = archiveSliding ? rangeEnd : end;
+    state.archiveSliding = archiveSliding;
     state.livePlaybackMode = "hls";
     if (state.archivePlaybackMode === "motion" && !options.skipMotionAlign) resetMotionPlaybackWindows();
     state.liveFollow = false;
@@ -1878,11 +1895,23 @@
     ensurePlayheadVisible(start);
 
     const startIso = new Date(start * 1000).toISOString();
-    const endIso = new Date(end * 1000).toISOString();
-    const path =
-      `/${encodeURIComponent(state.cameraName)}/dvr.m3u8?start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`;
+    const playlistEnd = archiveSliding ? Math.min(rangeEnd, start + ARCHIVE_SLIDING_WINDOW_SECONDS) : end;
+    const endIso = new Date(playlistEnd * 1000).toISOString();
+    const params = new URLSearchParams({
+      start: startIso,
+      end: endIso
+    });
+    if (archiveSliding) {
+      params.set("sliding", "1");
+      params.set("window", String(ARCHIVE_SLIDING_WINDOW_SECONDS));
+      params.set("rate", String(selectedPlaybackRate()));
+      params.set("clientStartedMs", String(Date.now()));
+      params.set("maxEnd", new Date(rangeEnd * 1000).toISOString());
+    }
+    const path = `/${encodeURIComponent(state.cameraName)}/dvr.m3u8?${params.toString()}`;
     await playHls(withPlaybackToken(path), "Archive", {
       live: false,
+      archiveSliding,
       archiveRecoveries: options.archiveRecoveries,
       mediaErrorRecoveries: options.mediaErrorRecoveries,
       networkErrorRecoveries: options.networkErrorRecoveries,
@@ -2077,6 +2106,7 @@
       url,
       label,
       live: Boolean(options.live),
+      archiveSliding: Boolean(options.archiveSliding),
       restarts: 0,
       networkErrorRecoveries: Math.max(0, Number(options.networkErrorRecoveries) || 0),
       archiveRecoveries: Math.max(0, Number(options.archiveRecoveries) || 0),
@@ -2093,7 +2123,7 @@
     startPlaybackWatchdog();
     setStatus("loading", "");
     try {
-      if (els.video.canPlayType("application/vnd.apple.mpegurl")) {
+      if (nativeHlsAvailable()) {
         els.video.src = url;
         applySelectedPlaybackRate();
         await maybePlay();
@@ -2109,6 +2139,7 @@
 
       const live = Boolean(options.live);
       state.hls = new window.Hls({
+        startPosition: live ? -1 : 0,
         lowLatencyMode: live,
         backBufferLength: live ? 60 : ARCHIVE_HLS_BACK_BUFFER_SECONDS,
         maxBufferLength: live ? 30 : ARCHIVE_HLS_MAX_BUFFER_SECONDS,
@@ -2481,10 +2512,37 @@
     return Number.isFinite(rate) && rate > 0 ? rate : 1;
   }
 
+  function nativeHlsAvailable() {
+    return Boolean(els.video.canPlayType("application/vnd.apple.mpegurl"));
+  }
+
+  function archiveSlidingPlaylistEnabled() {
+    return state.archivePlaylistMode === "sliding" && !nativeHlsAvailable();
+  }
+
   function applySelectedPlaybackRate() {
     const rate = selectedPlaybackRate();
     els.video.defaultPlaybackRate = rate;
     els.video.playbackRate = rate;
+  }
+
+  function handlePlaybackRateChange() {
+    applySelectedPlaybackRate();
+    if (state.mode !== "archive" || !state.archiveSliding || !state.hlsContext || state.hlsContext.live) {
+      return;
+    }
+
+    const target = currentPlaybackUnix();
+    if (!Number.isFinite(target)) return;
+
+    const context = state.hlsContext;
+    playArchiveAt(target, {
+      skipMotionAlign: true,
+      archiveRecoveries: context.archiveRecoveries,
+      mediaErrorRecoveries: context.mediaErrorRecoveries,
+      networkErrorRecoveries: context.networkErrorRecoveries,
+      stallRecoveries: context.stallRecoveries
+    }).catch((error) => setStatus(error.message || String(error), "error"));
   }
 
   function togglePlayback() {
@@ -2520,7 +2578,10 @@
     if (state.playheadDrag) return;
     let timelineChanged = false;
     if (state.mode === "archive" && state.archiveStart) {
-      state.playheadUnix = Math.min(state.archiveStart + els.video.currentTime, state.archiveEnd || Infinity);
+      const playheadUnix = state.archiveStart + els.video.currentTime;
+      state.playheadUnix = state.archiveSliding
+        ? playheadUnix
+        : Math.min(playheadUnix, state.archiveEnd || Infinity);
       enforceMotionPlayback();
     } else if (state.mode === "live") {
       state.playheadUnix = nowUnix();

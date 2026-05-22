@@ -92,13 +92,18 @@ fn build_playlist(
             playlist.push_str(&media_sequence.to_string());
             playlist.push('\n');
         }
+    } else if mode == "event" {
+        playlist.push_str("#EXT-X-PLAYLIST-TYPE:EVENT\n");
+        playlist.push_str("#EXT-X-MEDIA-SEQUENCE:");
+        playlist.push_str(&media_sequence.to_string());
+        playlist.push('\n');
     } else {
         playlist.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n");
     }
 
     append_entry_lines(&mut playlist, entries, segment_duration);
 
-    if mode != "live" {
+    if mode != "live" && mode != "event" {
         playlist.push_str("#EXT-X-ENDLIST");
     }
 
@@ -371,6 +376,30 @@ mod tests {
         assert!(playlist.contains("#EXT-X-MEDIA-SEQUENCE:7\n"));
         assert!(playlist.contains("#EXT-X-MAP:URI=\"/dvr/cam1/1000.fmp4\",BYTERANGE=\"1200@0\"\n"));
         assert!(playlist.contains("#EXT-X-BYTERANGE:8100@1200\n"));
+        assert!(!playlist.contains("#EXT-X-ENDLIST"));
+    }
+
+    #[test]
+    fn builds_event_playlist_without_endlist() {
+        let playlist = build_playlist(
+            &[PlaylistEntry {
+                segment_uri: "/dvr/cam1/1000.fmp4".to_string(),
+                init_map: Some(InitMap {
+                    uri: "/dvr/cam1/init.mp4".to_string(),
+                    byterange: None,
+                }),
+                segment_byterange: None,
+                discontinuity_key: Some("map:/dvr/cam1/init.mp4:".to_string()),
+                discontinuity: false,
+                duration: Some(4.0),
+            }],
+            "event",
+            4.0,
+            7,
+        );
+
+        assert!(playlist.contains("#EXT-X-PLAYLIST-TYPE:EVENT\n"));
+        assert!(playlist.contains("#EXT-X-MEDIA-SEQUENCE:7\n"));
         assert!(!playlist.contains("#EXT-X-ENDLIST"));
     }
 
