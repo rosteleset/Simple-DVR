@@ -1164,6 +1164,30 @@ defmodule SesameDvr.Web.StreamControllerTest do
                "variants" => [%{"name" => "main", "streamName" => ^stream_name}]
              }
            ] = persisted["multiBitrateStreams"]
+
+    list_conn = conn(:get, "/api/config/multi-bitrate-streams") |> Router.call([])
+
+    assert list_conn.status == 200
+
+    assert %{
+             "multiBitrateStreams" => [
+               %{
+                 "name" => "api_auto",
+                 "authMode" => "none",
+                 "variants" => [
+                   %{
+                     "name" => "main",
+                     "streamName" => ^stream_name,
+                     "bandwidth" => 1_400_000,
+                     "averageBandwidth" => 1_100_000,
+                     "resolution" => "1920x1080",
+                     "frameRate" => 15.17,
+                     "codecs" => "avc1.640028"
+                   }
+                 ]
+               }
+             ]
+           } = Jason.decode!(list_conn.resp_body)
   end
 
   test "rejects removed CLI ingest producer" do

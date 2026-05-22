@@ -222,7 +222,14 @@
     storageVolumeBusy: null,
     storageVolumeEditId: null,
     storageVolumeCatalogReports: new Map(),
-    storageVolumeJobPollTimer: null
+    storageVolumeJobPollTimer: null,
+    multiBitrateStreams: [],
+    multiBitrateSelectedName: null,
+    multiBitrateEditingOriginalName: null,
+    multiBitrateFilter: "",
+    multiBitrateLoading: false,
+    multiBitrateSaving: false,
+    multiBitrateFormDirty: false
   };
 
   let onvifFilterTimer = null;
@@ -276,6 +283,20 @@
     storageVolumeWritableCheck: document.getElementById("storage-volume-writable-check"),
     storageVolumeDelete: document.getElementById("storage-volume-delete"),
     refreshStorageVolumes: document.getElementById("refresh-storage-volumes"),
+    refreshMultiBitrateStreams: document.getElementById("refresh-multibitrate-streams"),
+    newMultiBitrateStream: document.getElementById("new-multibitrate-stream"),
+    multiBitrateSearch: document.getElementById("multibitrate-search"),
+    multiBitrateList: document.getElementById("multibitrate-list"),
+    multiBitrateForm: document.getElementById("multibitrate-form"),
+    multiBitrateName: document.getElementById("multibitrate-name"),
+    multiBitrateAuthMode: document.getElementById("multibitrate-auth-mode"),
+    multiBitrateAuthToken: document.getElementById("multibitrate-auth-token"),
+    multiBitrateEnabled: document.getElementById("multibitrate-enabled"),
+    multiBitrateVariantList: document.getElementById("multibitrate-variant-list"),
+    multiBitrateStreamOptions: document.getElementById("multibitrate-stream-options"),
+    addMultiBitrateVariant: document.getElementById("add-multibitrate-variant"),
+    saveMultiBitrateStream: document.getElementById("save-multibitrate-stream"),
+    deleteMultiBitrateStream: document.getElementById("delete-multibitrate-stream"),
     serverVersion: document.getElementById("server-version"),
     licenseStatusBadge: document.getElementById("license-status-badge"),
     licenseStatusSummary: document.getElementById("license-status-summary"),
@@ -626,10 +647,12 @@
       [els.refreshOnvifCollectors, tr("refreshEventCollectors", "Обновить сборщики событий")],
       [els.refreshOnvifCapabilities, tr("refreshOnvifCapabilities", "Обновить ONVIF возможности")],
       [els.refreshOnvifEvents, tr("refreshEventLog", "Обновить журнал событий")],
-      [els.refreshStorageVolumes, tr("refresh", "Обновить")]
+      [els.refreshStorageVolumes, tr("refresh", "Обновить")],
+      [els.refreshMultiBitrateStreams, tr("refresh", "Обновить")]
     ].forEach(([button, label]) => setRefreshIconButton(button, label));
 
     setSquareIconButton(els.newStream, "add", tr("newStream", "Новый поток"));
+    setSquareIconButton(els.newMultiBitrateStream, "add", tr("newMultiBitrateStream", "Новый multi-bitrate поток"));
   }
 
   function token() {
@@ -828,6 +851,7 @@
       await loadLicenseStatus();
       await loadUpdateStatus();
       await loadServerConfig();
+      await loadMultiBitrateStreams();
       await loadStreams(true);
     }
     toast(tr("signedIn", "Вход выполнен"));
@@ -844,6 +868,28 @@
     const data = await api("/api/config");
     state.serverConfig = data || {};
     renderServerConfig();
+  }
+
+  async function loadMultiBitrateStreams() {
+    if (state.multiBitrateLoading) return;
+    state.multiBitrateLoading = true;
+    try {
+      const data = await api("/api/config/multi-bitrate-streams");
+      const streams = Array.isArray(data && data.multiBitrateStreams) ? data.multiBitrateStreams : [];
+      state.multiBitrateStreams = streams.map(normalizeMultiBitrateStream);
+      if (
+        state.multiBitrateSelectedName &&
+        !state.multiBitrateStreams.some((stream) => stream.name === state.multiBitrateSelectedName)
+      ) {
+        state.multiBitrateSelectedName = state.multiBitrateStreams[0] ? state.multiBitrateStreams[0].name : null;
+        state.multiBitrateEditingOriginalName = state.multiBitrateSelectedName;
+        state.multiBitrateFormDirty = false;
+      }
+      renderMultiBitrateStreams();
+    } finally {
+      state.multiBitrateLoading = false;
+      renderMultiBitrateStreams();
+    }
   }
 
   async function loadStorageVolumes() {
@@ -1841,6 +1887,7 @@
       await loadLicenseStatus();
       await loadUpdateStatus();
       await loadServerConfig();
+      await loadMultiBitrateStreams();
       await loadStreams(true, { forceRender: true });
     }
     toast(tr("adminPasswordSaved", "Пароль админ-панели сохранён"));
@@ -2431,6 +2478,397 @@
       label.classList.toggle("is-disabled", disabled);
       label.setAttribute("aria-disabled", String(disabled));
     }
+  }
+
+  function normalizeMultiBitrateStream(stream) {
+    const variants = Array.isArray(stream && stream.variants) ? stream.variants : [];
+    return {
+      name: String((stream && stream.name) || "").trim(),
+      enabled: !stream || stream.enabled !== false,
+      authMode: String((stream && stream.authMode) || "none"),
+      authToken: String((stream && stream.authToken) || ""),
+      variants: variants.map(normalizeMultiBitrateVariant).filter((variant) => variant.streamName)
+    };
+  }
+
+  function normalizeMultiBitrateVariant(variant) {
+    return {
+      name: String((variant && variant.name) || "").trim(),
+      streamName: String((variant && variant.streamName) || "").trim(),
+      bandwidth: variant && variant.bandwidth != null ? variant.bandwidth : null,
+      averageBandwidth: variant && variant.averageBandwidth != null ? variant.averageBandwidth : null,
+      resolution: String((variant && variant.resolution) || "").trim(),
+      frameRate: variant && variant.frameRate != null ? variant.frameRate : null,
+      codecs: String((variant && variant.codecs) || "").trim()
+    };
+  }
+
+  function selectedMultiBitrateStream() {
+    return state.multiBitrateStreams.find((stream) => stream.name === state.multiBitrateSelectedName) || null;
+  }
+
+  function renderMultiBitrateStreams() {
+    if (!els.multiBitrateList || !els.multiBitrateForm) return;
+    renderMultiBitrateStreamOptions();
+
+    if (
+      state.multiBitrateEditingOriginalName !== "" &&
+      !state.multiBitrateSelectedName &&
+      state.multiBitrateStreams.length > 0 &&
+      !state.multiBitrateFormDirty
+    ) {
+      state.multiBitrateSelectedName = state.multiBitrateStreams[0].name;
+      state.multiBitrateEditingOriginalName = state.multiBitrateSelectedName;
+    }
+
+    const filtered = filteredMultiBitrateStreams();
+    els.multiBitrateList.innerHTML = "";
+
+    if (state.multiBitrateLoading) {
+      const loading = document.createElement("div");
+      loading.className = "multibitrate-empty";
+      loading.textContent = tr("loading", "Загрузка...");
+      els.multiBitrateList.appendChild(loading);
+    } else if (state.multiBitrateStreams.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "multibitrate-empty";
+      empty.textContent = tr("noMultiBitrateStreams", "Multi-bitrate потоков нет");
+      els.multiBitrateList.appendChild(empty);
+    } else if (filtered.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "multibitrate-empty";
+      empty.textContent = tr("nothingFound", "Ничего не найдено");
+      els.multiBitrateList.appendChild(empty);
+    } else {
+      const fragment = document.createDocumentFragment();
+      filtered.forEach((stream) => fragment.appendChild(multiBitrateListItem(stream)));
+      els.multiBitrateList.appendChild(fragment);
+    }
+
+    renderMultiBitrateForm(
+      state.multiBitrateEditingOriginalName === "" ? null : selectedMultiBitrateStream(),
+      { preserveDirty: state.multiBitrateFormDirty }
+    );
+  }
+
+  function renderMultiBitrateStreamOptions() {
+    if (!els.multiBitrateStreamOptions) return;
+    els.multiBitrateStreamOptions.replaceChildren(
+      ...state.streams.map((stream) => {
+        const option = document.createElement("option");
+        option.value = stream.name;
+        option.label = streamLabel(stream);
+        return option;
+      })
+    );
+  }
+
+  function streamLabel(stream) {
+    const parts = [stream.name];
+    if (stream.width && stream.height) parts.push(`${stream.width}x${stream.height}`);
+    if (stream.codec) parts.push(stream.codec);
+    return parts.join(" · ");
+  }
+
+  function filteredMultiBitrateStreams() {
+    const query = String(state.multiBitrateFilter || "").trim().toLowerCase();
+    if (!query) return state.multiBitrateStreams;
+    return state.multiBitrateStreams.filter((stream) => {
+      const haystack = [
+        stream.name,
+        stream.authMode,
+        ...stream.variants.flatMap((variant) => [variant.name, variant.streamName])
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(query);
+    });
+  }
+
+  function multiBitrateListItem(stream) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = `multibitrate-item${stream.name === state.multiBitrateSelectedName ? " is-active" : ""}`;
+    item.dataset.multibitrateName = stream.name;
+
+    const title = document.createElement("strong");
+    title.textContent = stream.name;
+    item.appendChild(title);
+
+    const details = document.createElement("span");
+    details.textContent = tr("multiBitrateVariantCount", "{count} variants", {
+      count: stream.variants.length
+    });
+    item.appendChild(details);
+
+    const variantNames = document.createElement("small");
+    variantNames.textContent = stream.variants
+      .map((variant) => `${variant.name || "variant"}:${variant.streamName}`)
+      .join(" · ");
+    item.appendChild(variantNames);
+
+    return item;
+  }
+
+  function renderMultiBitrateForm(stream, options = {}) {
+    const preserveDirty = Boolean(options.preserveDirty);
+    const busy = state.multiBitrateLoading || state.multiBitrateSaving;
+    const creatingNew = state.multiBitrateEditingOriginalName === "";
+
+    if (!preserveDirty) {
+      setFieldValue(els.multiBitrateName, stream ? stream.name : "");
+      setSelectValue(els.multiBitrateAuthMode, stream ? stream.authMode || "none" : "none");
+      setFieldValue(els.multiBitrateAuthToken, stream ? stream.authToken || "" : "");
+      if (els.multiBitrateEnabled) els.multiBitrateEnabled.checked = stream ? stream.enabled !== false : true;
+      renderMultiBitrateVariantRows(stream ? stream.variants : []);
+    } else if (els.multiBitrateVariantList && els.multiBitrateVariantList.children.length === 0) {
+      renderMultiBitrateVariantRows(stream ? stream.variants : []);
+    }
+
+    const hasEditable = creatingNew || Boolean(stream) || state.multiBitrateStreams.length === 0;
+    els.multiBitrateForm.querySelectorAll("input, select, button").forEach((field) => {
+      field.disabled = busy || !hasEditable;
+    });
+    if (els.deleteMultiBitrateStream) {
+      els.deleteMultiBitrateStream.disabled = busy || !state.multiBitrateEditingOriginalName;
+    }
+  }
+
+  function renderMultiBitrateVariantRows(variants) {
+    if (!els.multiBitrateVariantList) return;
+    const rows = variants.length > 0 ? variants : [{ name: "main", streamName: "" }];
+    els.multiBitrateVariantList.replaceChildren(
+      ...rows.map((variant, index) => multiBitrateVariantRow(variant, index))
+    );
+  }
+
+  function multiBitrateVariantRow(variant, index) {
+    const row = document.createElement("div");
+    row.className = "multibitrate-variant-row";
+    row.dataset.variantIndex = String(index);
+
+    row.appendChild(labeledInput("Variant", "text", variant.name || defaultVariantName(index), "variant-name"));
+    row.appendChild(labeledInput("Canonical stream", "text", variant.streamName || "", "variant-stream", {
+      list: "multibitrate-stream-options",
+      required: true
+    }));
+    row.appendChild(labeledInput("BANDWIDTH", "number", variant.bandwidth == null ? "" : String(variant.bandwidth), "variant-bandwidth", {
+      min: "1",
+      step: "1"
+    }));
+    row.appendChild(
+      labeledInput(
+        "AVG",
+        "number",
+        variant.averageBandwidth == null ? "" : String(variant.averageBandwidth),
+        "variant-average-bandwidth",
+        { min: "1", step: "1" }
+      )
+    );
+    row.appendChild(labeledInput("Resolution", "text", variant.resolution || "", "variant-resolution", {
+      placeholder: "1920x1080"
+    }));
+    row.appendChild(labeledInput("FPS", "number", variant.frameRate == null ? "" : String(variant.frameRate), "variant-frame-rate", {
+      min: "0.001",
+      step: "0.001"
+    }));
+    row.appendChild(labeledInput("CODECS", "text", variant.codecs || "", "variant-codecs", {
+      placeholder: "avc1.640028"
+    }));
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "danger multibitrate-remove-variant";
+    remove.dataset.removeMultibitrateVariant = "1";
+    remove.textContent = tr("delete", "Удалить");
+    row.appendChild(remove);
+
+    return row;
+  }
+
+  function labeledInput(labelText, type, value, className, attrs = {}) {
+    const label = document.createElement("label");
+    const span = document.createElement("span");
+    span.textContent = labelText;
+    const input = document.createElement("input");
+    input.type = type;
+    input.value = value == null ? "" : String(value);
+    input.className = className;
+    Object.entries(attrs).forEach(([key, attrValue]) => {
+      if (attrValue === true) input.setAttribute(key, "");
+      else if (attrValue !== false && attrValue != null) input.setAttribute(key, String(attrValue));
+    });
+    label.appendChild(span);
+    label.appendChild(input);
+    return label;
+  }
+
+  function defaultVariantName(index) {
+    return index === 0 ? "main" : `variant-${index + 1}`;
+  }
+
+  function startNewMultiBitrateStream() {
+    if (!confirmDiscardMultiBitrateChanges()) return;
+    state.multiBitrateSelectedName = null;
+    state.multiBitrateEditingOriginalName = "";
+    state.multiBitrateFormDirty = false;
+    renderMultiBitrateStreams();
+    if (els.multiBitrateName) els.multiBitrateName.focus();
+  }
+
+  function selectMultiBitrateStream(name) {
+    if (!name || name === state.multiBitrateSelectedName) return;
+    if (!confirmDiscardMultiBitrateChanges()) return;
+    state.multiBitrateSelectedName = name;
+    state.multiBitrateEditingOriginalName = name;
+    state.multiBitrateFormDirty = false;
+    renderMultiBitrateStreams();
+  }
+
+  function confirmDiscardMultiBitrateChanges() {
+    if (!state.multiBitrateFormDirty) return true;
+    return window.confirm(tr("discardUnsavedChanges", "Сбросить несохранённые изменения?"));
+  }
+
+  function markMultiBitrateFormDirty() {
+    state.multiBitrateFormDirty = true;
+  }
+
+  function addMultiBitrateVariantRow() {
+    if (!els.multiBitrateVariantList) return;
+    const index = els.multiBitrateVariantList.querySelectorAll(".multibitrate-variant-row").length;
+    els.multiBitrateVariantList.appendChild(
+      multiBitrateVariantRow({ name: defaultVariantName(index), streamName: "" }, index)
+    );
+    state.multiBitrateFormDirty = true;
+  }
+
+  function removeMultiBitrateVariantRow(button) {
+    const row = button && button.closest(".multibitrate-variant-row");
+    if (row) row.remove();
+    state.multiBitrateFormDirty = true;
+  }
+
+  async function saveMultiBitrateStream(event) {
+    event.preventDefault();
+    const stream = multiBitratePayloadFromForm();
+    const original = state.multiBitrateEditingOriginalName || stream.name;
+    const nextStreams = state.multiBitrateStreams
+      .filter((item) => item.name !== original && item.name !== stream.name)
+      .concat([stream]);
+
+    await persistMultiBitrateStreams(nextStreams, stream.name);
+    toast(tr("multiBitrateStreamSaved", "Multi-bitrate поток сохранён"));
+  }
+
+  async function deleteSelectedMultiBitrateStream() {
+    const original = state.multiBitrateEditingOriginalName || state.multiBitrateSelectedName;
+    if (!original) return;
+    if (
+      !window.confirm(
+        tr("deleteMultiBitrateStreamConfirm", "Удалить multi-bitrate поток {name}?", { name: original })
+      )
+    ) {
+      return;
+    }
+
+    const nextStreams = state.multiBitrateStreams.filter((stream) => stream.name !== original);
+    await persistMultiBitrateStreams(nextStreams, null);
+    toast(tr("multiBitrateStreamDeleted", "Multi-bitrate поток удалён"));
+  }
+
+  async function persistMultiBitrateStreams(streams, selectedName) {
+    state.multiBitrateSaving = true;
+    renderMultiBitrateStreams();
+    try {
+      const data = await jsonApi("/api/config", "PATCH", { multiBitrateStreams: streams });
+      state.serverConfig = data || state.serverConfig;
+      state.multiBitrateSelectedName = selectedName;
+      state.multiBitrateEditingOriginalName = selectedName;
+      state.multiBitrateFormDirty = false;
+      renderServerConfig();
+      await loadMultiBitrateStreams();
+      await loadStreams(true, { forceRender: true, refreshRanges: false });
+    } finally {
+      state.multiBitrateSaving = false;
+      renderMultiBitrateStreams();
+    }
+  }
+
+  function multiBitratePayloadFromForm() {
+    const name = (els.multiBitrateName && els.multiBitrateName.value.trim()) || "";
+    if (!name) throw new Error(tr("multiBitrateNameRequired", "Введите имя multi-bitrate потока"));
+    const canonicalNames = new Set(state.streams.map((stream) => stream.name));
+    if (canonicalNames.has(name)) {
+      throw new Error(tr("multiBitrateNameConflictsWithStream", "Имя уже занято canonical потоком"));
+    }
+    const original = state.multiBitrateEditingOriginalName || name;
+    if (name !== original && state.multiBitrateStreams.some((stream) => stream.name === name)) {
+      throw new Error(tr("multiBitrateNameAlreadyExists", "Multi-bitrate поток с таким именем уже существует"));
+    }
+
+    const authMode = (els.multiBitrateAuthMode && els.multiBitrateAuthMode.value) || "none";
+    const authToken = (els.multiBitrateAuthToken && els.multiBitrateAuthToken.value.trim()) || "";
+    const variants = multiBitrateVariantPayloads(canonicalNames);
+    if (variants.length === 0) {
+      throw new Error(tr("multiBitrateVariantRequired", "Добавьте хотя бы один поток"));
+    }
+
+    const payload = {
+      name,
+      enabled: Boolean(els.multiBitrateEnabled && els.multiBitrateEnabled.checked),
+      authMode,
+      variants
+    };
+    if (authToken) payload.authToken = authToken;
+    return payload;
+  }
+
+  function multiBitrateVariantPayloads(canonicalNames) {
+    return [...els.multiBitrateVariantList.querySelectorAll(".multibitrate-variant-row")].map((row, index) => {
+      const variantName = fieldValue(row, ".variant-name") || defaultVariantName(index);
+      const streamName = fieldValue(row, ".variant-stream");
+      if (!streamName) throw new Error(tr("variantStreamRequired", "Выберите canonical stream для variant {name}", { name: variantName }));
+      if (!canonicalNames.has(streamName)) {
+        throw new Error(tr("variantStreamUnknown", "Canonical stream не найден: {name}", { name: streamName }));
+      }
+
+      const variant = { name: variantName, streamName };
+      putOptionalPositiveInteger(variant, "bandwidth", fieldValue(row, ".variant-bandwidth"), "BANDWIDTH");
+      putOptionalPositiveInteger(variant, "averageBandwidth", fieldValue(row, ".variant-average-bandwidth"), "AVERAGE-BANDWIDTH");
+      putOptionalPositiveNumber(variant, "frameRate", fieldValue(row, ".variant-frame-rate"), "FRAME-RATE");
+
+      const resolution = fieldValue(row, ".variant-resolution");
+      if (resolution) {
+        if (!/^\d+x\d+$/.test(resolution)) {
+          throw new Error(tr("variantResolutionInvalid", "Resolution должен быть в формате 1920x1080"));
+        }
+        variant.resolution = resolution;
+      }
+
+      const codecs = fieldValue(row, ".variant-codecs");
+      if (codecs) variant.codecs = codecs;
+      return variant;
+    });
+  }
+
+  function fieldValue(parent, selector) {
+    const field = parent.querySelector(selector);
+    return field && "value" in field ? field.value.trim() : "";
+  }
+
+  function putOptionalPositiveInteger(target, key, value, label) {
+    if (!value) return;
+    const parsed = Number(value);
+    if (!Number.isInteger(parsed) || parsed <= 0) throw new Error(`${label}: expected positive integer`);
+    target[key] = parsed;
+  }
+
+  function putOptionalPositiveNumber(target, key, value, label) {
+    if (!value) return;
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed) || parsed <= 0) throw new Error(`${label}: expected positive number`);
+    target[key] = parsed;
   }
 
   function renderStorageVolumes() {
@@ -3340,6 +3778,7 @@
     }
     renderLicenseStatus();
     renderSelected();
+    renderMultiBitrateStreams();
     if (refreshRanges) {
       await loadRanges({ forceRender: forceRender || selectionChanged });
     }
@@ -11271,6 +11710,49 @@
     if (els.storageVolumeDelete) {
       els.storageVolumeDelete.addEventListener("click", () => guarded(deleteStorageVolume));
     }
+    if (els.refreshMultiBitrateStreams) {
+      els.refreshMultiBitrateStreams.addEventListener("click", () =>
+        guarded(async () => {
+          if (!confirmDiscardMultiBitrateChanges()) return;
+          state.multiBitrateFormDirty = false;
+          await loadMultiBitrateStreams();
+        })
+      );
+    }
+    if (els.newMultiBitrateStream) {
+      els.newMultiBitrateStream.addEventListener("click", startNewMultiBitrateStream);
+    }
+    if (els.multiBitrateSearch) {
+      els.multiBitrateSearch.addEventListener("input", () => {
+        state.multiBitrateFilter = els.multiBitrateSearch.value;
+        renderMultiBitrateStreams();
+      });
+    }
+    if (els.multiBitrateList) {
+      els.multiBitrateList.addEventListener("click", (event) => {
+        if (!(event.target instanceof Element)) return;
+        const item = event.target.closest("[data-multibitrate-name]");
+        if (item && item.dataset.multibitrateName) selectMultiBitrateStream(item.dataset.multibitrateName);
+      });
+    }
+    if (els.multiBitrateForm) {
+      els.multiBitrateForm.addEventListener("input", markMultiBitrateFormDirty);
+      els.multiBitrateForm.addEventListener("change", markMultiBitrateFormDirty);
+      els.multiBitrateForm.addEventListener("submit", (event) => guarded(() => saveMultiBitrateStream(event)));
+    }
+    if (els.addMultiBitrateVariant) {
+      els.addMultiBitrateVariant.addEventListener("click", addMultiBitrateVariantRow);
+    }
+    if (els.multiBitrateVariantList) {
+      els.multiBitrateVariantList.addEventListener("click", (event) => {
+        if (!(event.target instanceof Element)) return;
+        const button = event.target.closest("[data-remove-multibitrate-variant]");
+        if (button) removeMultiBitrateVariantRow(button);
+      });
+    }
+    if (els.deleteMultiBitrateStream) {
+      els.deleteMultiBitrateStream.addEventListener("click", () => guarded(deleteSelectedMultiBitrateStream));
+    }
     if (els.storageVolumeList) {
       els.storageVolumeList.addEventListener("click", (event) => {
         if (!(event.target instanceof Element)) return;
@@ -11722,6 +12204,7 @@
     renderUpdateBanner();
     renderOrphanArchiveStatus(state.orphanArchivesStatus);
     renderStorageVolumes();
+    renderMultiBitrateStreams();
     renderOnvifAgentCollectors();
     if (state.sessions) renderSessions();
     if (state.activeTab === "ffprobe" && selectedStream()) guarded(loadFfprobe);
@@ -11832,6 +12315,8 @@
         await loadLicenseStatus();
         await loadUpdateStatus();
         await loadServerConfig();
+        await loadStreams(true, { refreshRanges: false });
+        await loadMultiBitrateStreams();
         await loadStorageVolumes();
         await loadOrphanArchiveStatus();
       });
@@ -11913,6 +12398,7 @@
       await loadLicenseStatus();
       await loadUpdateStatus();
       await loadServerConfig();
+      await loadMultiBitrateStreams();
       await loadStreams(true);
     }
   });

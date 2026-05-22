@@ -3453,7 +3453,8 @@ label {
 
 .settings-license,
 .settings-update,
-.settings-storage {
+.settings-storage,
+.settings-multibitrate {
   display: grid;
   gap: 10px;
   margin: 0 0 16px;
@@ -3465,7 +3466,8 @@ label {
 
 .settings-license-head,
 .settings-update-head,
-.settings-storage-head {
+.settings-storage-head,
+.settings-multibitrate-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3477,7 +3479,8 @@ label {
 
 .settings-license-actions,
 .settings-update-actions,
-.settings-storage-actions {
+.settings-storage-actions,
+.settings-multibitrate-actions {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -3485,11 +3488,24 @@ label {
 
 .settings-license-actions button,
 .settings-update-actions button,
-.settings-storage-actions button {
+.settings-storage-actions button,
+.settings-multibitrate-actions button {
   min-height: 28px;
   padding: 4px 10px;
   border-radius: 6px;
   font-size: 11px;
+}
+
+.settings-multibitrate-head h4,
+.settings-multibitrate-head p {
+  margin: 0;
+}
+
+.settings-multibitrate-head p {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .license-status-badge,
@@ -3542,7 +3558,8 @@ label {
 }
 
 .storage-config-form,
-.storage-volume-form {
+.storage-volume-form,
+.multibitrate-form {
   display: grid;
   gap: 12px;
   border: 1px solid var(--line);
@@ -3559,7 +3576,8 @@ label {
 }
 
 .storage-config-form label,
-.storage-volume-form label {
+.storage-volume-form label,
+.multibitrate-form label {
   display: grid;
   min-width: 0;
   gap: 6px;
@@ -3570,9 +3588,140 @@ label {
 }
 
 .storage-config-form select,
-.storage-volume-form input:not([type="checkbox"]) {
+.storage-volume-form input:not([type="checkbox"]),
+.multibitrate-form input:not([type="checkbox"]),
+.multibitrate-form select {
   width: 100%;
   min-width: 0;
+}
+
+.multibitrate-layout {
+  display: grid;
+  grid-template-columns: minmax(240px, 0.32fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.multibitrate-list-panel {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.multibitrate-list {
+  display: grid;
+  gap: 8px;
+  max-height: 420px;
+  overflow: auto;
+}
+
+.multibitrate-item {
+  display: grid;
+  justify-items: start;
+  gap: 3px;
+  width: 100%;
+  min-height: 0;
+  padding: 10px;
+  text-align: left;
+}
+
+.multibitrate-item.is-active {
+  border-color: var(--accent);
+  background: #e5f3f5;
+}
+
+.multibitrate-item strong,
+.multibitrate-item span,
+.multibitrate-item small {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.multibitrate-item small,
+.multibitrate-empty {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.multibitrate-empty {
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.multibitrate-variants-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.multibitrate-variants-head h5 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  text-transform: uppercase;
+}
+
+.multibitrate-variant-list {
+  display: grid;
+  gap: 10px;
+}
+
+.multibitrate-variant-row {
+  display: grid;
+  grid-template-columns:
+    minmax(92px, 0.9fr)
+    minmax(160px, 1.6fr)
+    minmax(96px, 1fr)
+    minmax(96px, 1fr)
+    minmax(106px, 1fr)
+    minmax(76px, 0.8fr)
+    minmax(116px, 1.1fr)
+    auto;
+  gap: 8px;
+  align-items: end;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.58);
+  padding: 10px;
+}
+
+.multibitrate-remove-variant {
+  min-height: 36px;
+  align-self: end;
+}
+
+@media (max-width: 1180px) {
+  .multibitrate-variant-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .multibitrate-remove-variant {
+    justify-self: start;
+  }
+}
+
+@media (max-width: 760px) {
+  .multibitrate-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-multibitrate-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .settings-multibitrate-actions {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .multibitrate-variant-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .storage-config-check,

@@ -16,6 +16,14 @@ defmodule SesameDvr.Web.ConfigController do
     ControllerHelpers.send_json(conn, 200, Writer.global_to_map(config))
   end
 
+  def multi_bitrate_streams(conn) do
+    streams =
+      Store.multi_bitrate_streams()
+      |> Enum.map(&Writer.multi_bitrate_stream_to_map/1)
+
+    ControllerHelpers.send_json(conn, 200, %{multiBitrateStreams: streams})
+  end
+
   def update(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
          :ok <- validate_sensitive_confirmations(body),

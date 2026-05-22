@@ -209,6 +209,10 @@ defmodule SesameDvr.Web.Router do
     ConfigController.show(conn)
   end
 
+  get "/api/config/multi-bitrate-streams" do
+    ConfigController.multi_bitrate_streams(conn)
+  end
+
   patch "/api/config" do
     ConfigController.update(conn)
   end
