@@ -35,6 +35,7 @@ defmodule SesameDvr.Config do
             auth_backend_url: nil,
             storage: nil,
             cameras: [],
+            multi_bitrate_streams: [],
             onvif_devices: [],
             agents: [],
             agent_cameras: []
@@ -122,6 +123,28 @@ defmodule SesameDvr.Config do
               last_seen_at: nil
   end
 
+  defmodule MultiBitrateStream do
+    @moduledoc false
+
+    defstruct name: nil,
+              enabled: true,
+              auth_mode: "none",
+              auth_token: nil,
+              variants: []
+
+    defmodule Variant do
+      @moduledoc false
+
+      defstruct name: nil,
+                stream_name: nil,
+                bandwidth: nil,
+                average_bandwidth: nil,
+                resolution: nil,
+                frame_rate: nil,
+                codecs: nil
+    end
+  end
+
   defmodule OnvifDevice do
     @moduledoc false
 
@@ -191,6 +214,18 @@ defmodule SesameDvr.Config do
 
   def camera_names(%__MODULE__{cameras: cameras}) do
     Enum.map(cameras, & &1.name)
+  end
+
+  def fetch_multi_bitrate_stream(%__MODULE__{multi_bitrate_streams: streams}, name)
+      when is_binary(name) do
+    case Enum.find(streams, &(&1.name == name)) do
+      nil -> :error
+      stream -> {:ok, stream}
+    end
+  end
+
+  def multi_bitrate_stream_names(%__MODULE__{multi_bitrate_streams: streams}) do
+    Enum.map(streams, & &1.name)
   end
 
   def fetch_agent(%__MODULE__{agents: agents}, id) when is_binary(id) do

@@ -3,6 +3,7 @@ defmodule SesameDvr.Config.LoaderTest do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Loader
+  alias SesameDvr.Config.Writer
 
   test "defaults to ffmpeg_nif ingest producer" do
     path = Path.join(System.tmp_dir!(), "sms_loader_#{System.unique_integer([:positive])}.json")
@@ -135,6 +136,77 @@ defmodule SesameDvr.Config.LoaderTest do
                push: nil
              }
            ] = config.cameras
+  end
+
+  test "loads multibitrate streams in the shared playback namespace" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{"name" => "cam-main", "source" => "rtsp://example.invalid/main"},
+                 %{"name" => "cam-sub", "source" => "rtsp://example.invalid/sub"}
+               ],
+               "multiBitrateStreams" => [
+                 %{
+                   "name" => "cam-auto",
+                   "authMode" => "static",
+                   "authToken" => "group-token",
+                   "variants" => [
+                     %{
+                       "name" => "main",
+                       "streamName" => "cam-main",
+                       "bandwidth" => 4_000_000,
+                       "resolution" => "1920x1080"
+                     },
+                     %{
+                       "name" => "sub",
+                       "stream" => "cam-sub",
+                       "averageBandwidth" => 450_000,
+                       "frameRate" => "12.5"
+                     }
+                   ]
+                 }
+               ]
+             })
+
+    assert [
+             %{
+               name: "cam-auto",
+               auth_mode: "static",
+               auth_token: "group-token",
+               variants: [
+                 %{name: "main", stream_name: "cam-main", bandwidth: 4_000_000},
+                 %{name: "sub", stream_name: "cam-sub", average_bandwidth: 450_000}
+               ]
+             }
+           ] = config.multi_bitrate_streams
+
+    assert %{"multiBitrateStreams" => [%{"name" => "cam-auto"}]} = Writer.to_map(config)
+  end
+
+  test "rejects multibitrate streams that collide with canonical stream names" do
+    assert {:error, :duplicate_playback_stream_name} =
+             Loader.from_map(%{
+               "cameras" => [%{"name" => "cam1", "source" => "rtsp://example.invalid/main"}],
+               "multiBitrateStreams" => [
+                 %{
+                   "name" => "cam1",
+                   "variants" => [%{"name" => "main", "streamName" => "cam1"}]
+                 }
+               ]
+             })
+  end
+
+  test "rejects multibitrate variants that reference unknown canonical streams" do
+    assert {:error, {:unknown_variant_stream, "cam-auto", "missing-cam"}} =
+             Loader.from_map(%{
+               "cameras" => [%{"name" => "cam1", "source" => "rtsp://example.invalid/main"}],
+               "multiBitrateStreams" => [
+                 %{
+                   "name" => "cam-auto",
+                   "variants" => [%{"name" => "main", "streamName" => "missing-cam"}]
+                 }
+               ]
+             })
   end
 
   test "loads edge agents and push stream config" do

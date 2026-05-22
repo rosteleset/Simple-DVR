@@ -6,6 +6,8 @@ defmodule SesameDvr.Config.Loader do
   alias SesameDvr.Config.AgentCamera
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Camera.Push
+  alias SesameDvr.Config.MultiBitrateStream
+  alias SesameDvr.Config.MultiBitrateStream.Variant, as: MultiBitrateVariant
   alias SesameDvr.Config.OnvifDevice
   alias SesameDvr.Config.RetentionDuration
   alias SesameDvr.Config.Storage
@@ -37,6 +39,10 @@ defmodule SesameDvr.Config.Loader do
     dvr_root = string_value(raw, "dvrRoot", "/var/dvr")
 
     with {:ok, cameras} <- build_cameras(Map.get(raw, "cameras", [])),
+         {:ok, multi_bitrate_streams} <-
+           build_multi_bitrate_streams(Map.get(raw, "multiBitrateStreams", [])),
+         :ok <- validate_playback_namespace(cameras, multi_bitrate_streams),
+         :ok <- validate_multi_bitrate_stream_references(cameras, multi_bitrate_streams),
          {:ok, onvif_devices} <- build_onvif_devices(Map.get(raw, "onvifDevices", [])),
          {:ok, agents} <- build_agents(Map.get(raw, "agents", [])),
          {:ok, agent_cameras} <- build_agent_cameras(Map.get(raw, "agentCameras", [])),
@@ -69,6 +75,7 @@ defmodule SesameDvr.Config.Loader do
          auth_backend_url: optional_string(raw, "authBackendUrl"),
          storage: storage,
          cameras: cameras,
+         multi_bitrate_streams: multi_bitrate_streams,
          onvif_devices: onvif_devices,
          agents: agents,
          agent_cameras: agent_cameras
@@ -137,6 +144,33 @@ defmodule SesameDvr.Config.Loader do
   end
 
   def build_camera(_raw), do: {:error, :invalid_camera_format}
+
+  def build_multi_bitrate_stream(%{} = raw) do
+    name = required_string(raw, "name")
+
+    cond do
+      is_nil(name) ->
+        {:error, :missing_name}
+
+      invalid_camera_name?(name) ->
+        {:error, :invalid_name}
+
+      true ->
+        with {:ok, auth_mode} <- auth_mode_value(raw),
+             {:ok, variants} <- build_multi_bitrate_variants(Map.get(raw, "variants", [])) do
+          {:ok,
+           %MultiBitrateStream{
+             name: name,
+             enabled: boolean_value(raw, "enabled", true),
+             auth_mode: auth_mode,
+             auth_token: optional_string(raw, "authToken"),
+             variants: variants
+           }}
+        end
+    end
+  end
+
+  def build_multi_bitrate_stream(_raw), do: {:error, :invalid_multi_bitrate_stream_format}
 
   def build_agent(%{} = raw) do
     name = required_string(raw, "name")
@@ -261,6 +295,138 @@ defmodule SesameDvr.Config.Loader do
 
   defp invalid_camera_name?(name) do
     String.contains?(name, "/") or name in [".", ".."]
+  end
+
+  defp build_multi_bitrate_streams(streams) when is_list(streams) do
+    streams
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, []}, fn {stream, index}, {:ok, acc} ->
+      case build_multi_bitrate_stream(stream) do
+        {:ok, built} -> {:cont, {:ok, [built | acc]}}
+        {:error, reason} -> {:halt, {:error, {:invalid_multi_bitrate_stream, index, reason}}}
+      end
+    end)
+    |> case do
+      {:ok, built} -> validate_multi_bitrate_streams(Enum.reverse(built))
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp build_multi_bitrate_streams(_other), do: {:error, :invalid_multi_bitrate_streams}
+
+  defp validate_multi_bitrate_streams(streams) do
+    names = Enum.map(streams, & &1.name)
+
+    if length(names) == length(Enum.uniq(names)) do
+      {:ok, streams}
+    else
+      {:error, :duplicate_multi_bitrate_stream_name}
+    end
+  end
+
+  defp build_multi_bitrate_variants(variants) when is_list(variants) and variants != [] do
+    variants
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, []}, fn {variant, index}, {:ok, acc} ->
+      case build_multi_bitrate_variant(variant, index) do
+        {:ok, built} -> {:cont, {:ok, [built | acc]}}
+        {:error, reason} -> {:halt, {:error, {:invalid_variant, index, reason}}}
+      end
+    end)
+    |> case do
+      {:ok, built} -> validate_multi_bitrate_variants(Enum.reverse(built))
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp build_multi_bitrate_variants([]), do: {:error, :missing_variants}
+  defp build_multi_bitrate_variants(_other), do: {:error, :invalid_variants}
+
+  defp build_multi_bitrate_variant(%{} = raw, index) do
+    stream_name = required_string(raw, "streamName") || required_string(raw, "stream")
+    name = optional_string(raw, "name") || optional_string(raw, "label") || stream_name
+
+    cond do
+      is_nil(stream_name) ->
+        {:error, :missing_stream_name}
+
+      invalid_camera_name?(stream_name) ->
+        {:error, :invalid_stream_name}
+
+      is_nil(name) ->
+        {:error, :missing_name}
+
+      String.contains?(name, ["/", "?", "#"]) or name in [".", ".."] ->
+        {:error, :invalid_name}
+
+      true ->
+        with {:ok, bandwidth} <- optional_positive_int(raw, "bandwidth", :invalid_bandwidth),
+             {:ok, average_bandwidth} <-
+               optional_positive_int(raw, "averageBandwidth", :invalid_average_bandwidth),
+             {:ok, resolution} <- optional_resolution(raw),
+             {:ok, frame_rate} <- optional_positive_float(raw, "frameRate", :invalid_frame_rate) do
+          {:ok,
+           %MultiBitrateVariant{
+             name: name || "variant-#{index + 1}",
+             stream_name: stream_name,
+             bandwidth: bandwidth,
+             average_bandwidth: average_bandwidth,
+             resolution: resolution,
+             frame_rate: frame_rate,
+             codecs: optional_string(raw, "codecs")
+           }}
+        end
+    end
+  end
+
+  defp build_multi_bitrate_variant(_raw, _index), do: {:error, :invalid_variant_format}
+
+  defp validate_multi_bitrate_variants(variants) do
+    names = Enum.map(variants, & &1.name)
+
+    if length(names) == length(Enum.uniq(names)) do
+      {:ok, variants}
+    else
+      {:error, :duplicate_variant_name}
+    end
+  end
+
+  defp validate_playback_namespace(cameras, multi_bitrate_streams) do
+    camera_names = Enum.map(cameras, & &1.name)
+    multi_names = Enum.map(multi_bitrate_streams, & &1.name)
+
+    cond do
+      length(camera_names) != length(Enum.uniq(camera_names)) ->
+        {:error, :duplicate_camera_name}
+
+      length(multi_names) != length(Enum.uniq(multi_names)) ->
+        {:error, :duplicate_multi_bitrate_stream_name}
+
+      MapSet.disjoint?(MapSet.new(camera_names), MapSet.new(multi_names)) ->
+        :ok
+
+      true ->
+        {:error, :duplicate_playback_stream_name}
+    end
+  end
+
+  defp validate_multi_bitrate_stream_references(cameras, multi_bitrate_streams) do
+    camera_names = cameras |> Enum.map(& &1.name) |> MapSet.new()
+
+    multi_bitrate_streams
+    |> Enum.flat_map(fn stream ->
+      Enum.map(stream.variants, &{stream.name, &1.stream_name})
+    end)
+    |> Enum.find(fn {_stream_name, variant_stream_name} ->
+      not MapSet.member?(camera_names, variant_stream_name)
+    end)
+    |> case do
+      nil ->
+        :ok
+
+      {stream_name, variant_stream_name} ->
+        {:error, {:unknown_variant_stream, stream_name, variant_stream_name}}
+    end
   end
 
   defp build_agents(agents) when is_list(agents) do
@@ -534,6 +700,36 @@ defmodule SesameDvr.Config.Loader do
     case integer_parse(value) do
       integer when is_integer(integer) and integer > 0 -> {:ok, integer}
       _other -> {:error, :invalid_events_pull_interval_ms}
+    end
+  end
+
+  defp optional_positive_int(raw, key, error_reason) do
+    case integer_parse(Map.get(raw, key)) do
+      nil -> {:ok, nil}
+      integer when is_integer(integer) and integer > 0 -> {:ok, integer}
+      _other -> {:error, error_reason}
+    end
+  end
+
+  defp optional_positive_float(raw, key, error_reason) do
+    case float_parse(Map.get(raw, key)) do
+      nil -> {:ok, nil}
+      value when is_float(value) and value > 0 -> {:ok, value}
+      _other -> {:error, error_reason}
+    end
+  end
+
+  defp optional_resolution(raw) do
+    case optional_string(raw, "resolution") do
+      nil ->
+        {:ok, nil}
+
+      resolution ->
+        if String.match?(resolution, ~r/^\d+x\d+$/) do
+          {:ok, resolution}
+        else
+          {:error, :invalid_resolution}
+        end
     end
   end
 
@@ -906,6 +1102,18 @@ defmodule SesameDvr.Config.Loader do
   end
 
   defp integer_parse(_value), do: nil
+
+  defp float_parse(value) when is_integer(value), do: value / 1
+  defp float_parse(value) when is_float(value), do: value
+
+  defp float_parse(value) when is_binary(value) do
+    case Float.parse(String.trim(value)) do
+      {number, ""} -> number
+      _other -> nil
+    end
+  end
+
+  defp float_parse(_value), do: nil
 
   defp boolean_value(raw, key, default) do
     case Map.get(raw, key) do

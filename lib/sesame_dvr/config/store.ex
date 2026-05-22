@@ -43,6 +43,13 @@ defmodule SesameDvr.Config.Store do
     end
   end
 
+  def multi_bitrate_streams do
+    case cached_indexed_config() do
+      %Config{} = config -> config.multi_bitrate_streams
+      nil -> GenServer.call(__MODULE__, :multi_bitrate_streams)
+    end
+  end
+
   def onvif_devices do
     case cached_indexed_config() do
       %Config{} = config -> config.onvif_devices
@@ -93,6 +100,13 @@ defmodule SesameDvr.Config.Store do
     case cached_indexed_config() do
       %Config{} = config -> fetch_from_index(config, :camera_by_name, name)
       nil -> GenServer.call(__MODULE__, {:fetch_camera, name})
+    end
+  end
+
+  def fetch_multi_bitrate_stream(name) when is_binary(name) do
+    case cached_indexed_config() do
+      %Config{} = config -> fetch_from_index(config, :multi_bitrate_stream_by_name, name)
+      nil -> GenServer.call(__MODULE__, {:fetch_multi_bitrate_stream, name})
     end
   end
 
@@ -213,6 +227,13 @@ defmodule SesameDvr.Config.Store do
   end
 
   @impl true
+  def handle_call(:multi_bitrate_streams, _from, state) do
+    state = ensure_index(state)
+    state = publish_cache(state)
+    {:reply, state.multi_bitrate_streams, state}
+  end
+
+  @impl true
   def handle_call(:onvif_devices, _from, state) do
     state = ensure_index(state)
     state = publish_cache(state)
@@ -249,6 +270,20 @@ defmodule SesameDvr.Config.Store do
     reply =
       case Map.fetch!(state, :camera_by_name) |> Map.fetch(name) do
         {:ok, camera} -> {:ok, camera}
+        :error -> :error
+      end
+
+    {:reply, reply, state}
+  end
+
+  @impl true
+  def handle_call({:fetch_multi_bitrate_stream, name}, _from, state) do
+    state = ensure_index(state)
+    state = publish_cache(state)
+
+    reply =
+      case Map.fetch!(state, :multi_bitrate_stream_by_name) |> Map.fetch(name) do
+        {:ok, stream} -> {:ok, stream}
         :error -> :error
       end
 
@@ -690,7 +725,7 @@ defmodule SesameDvr.Config.Store do
     "previewJpegScale" => Config.preview_jpeg_scales()
   }
 
-  @structured_global_keys MapSet.new(["storage"])
+  @structured_global_keys MapSet.new(["storage", "multiBitrateStreams"])
 
   @global_config_keys Enum.reduce(
                         [
@@ -760,7 +795,7 @@ defmodule SesameDvr.Config.Store do
         normalize_enum(value, Map.fetch!(@enum_global_values, key))
 
       MapSet.member?(@structured_global_keys, key) ->
-        normalize_structured_config(value)
+        normalize_structured_config(key, value)
     end
   end
 
@@ -804,8 +839,12 @@ defmodule SesameDvr.Config.Store do
 
   defp normalize_enum(_value, _allowed), do: {:error, :invalid_global_config_value}
 
-  defp normalize_structured_config(value) when is_map(value), do: {:ok, value}
-  defp normalize_structured_config(_value), do: {:error, :invalid_global_config_value}
+  defp normalize_structured_config("storage", value) when is_map(value), do: {:ok, value}
+
+  defp normalize_structured_config("multiBitrateStreams", value) when is_list(value),
+    do: {:ok, value}
+
+  defp normalize_structured_config(_key, _value), do: {:error, :invalid_global_config_value}
 
   defp valid_integer?("liveWindow", value), do: value > 0
   defp valid_integer?("previewMaxConcurrency", value), do: value >= 0
@@ -897,6 +936,8 @@ defmodule SesameDvr.Config.Store do
     if Map.get(config, :camera_index_source) == config.cameras and
          is_map(Map.get(config, :camera_by_name)) and
          match?(%MapSet{}, Map.get(config, :camera_names_set)) and
+         Map.get(config, :multi_bitrate_stream_index_source) == config.multi_bitrate_streams and
+         is_map(Map.get(config, :multi_bitrate_stream_by_name)) and
          Map.get(config, :onvif_index_source) == config.onvif_devices and
          is_map(Map.get(config, :onvif_by_id)) and
          match?(%MapSet{}, Map.get(config, :onvif_dedupe_keys)) and
@@ -914,6 +955,7 @@ defmodule SesameDvr.Config.Store do
     config = public_config(config)
 
     camera_by_name = Map.new(config.cameras, &{&1.name, &1})
+    multi_bitrate_stream_by_name = Map.new(config.multi_bitrate_streams, &{&1.name, &1})
     onvif_by_id = Map.new(config.onvif_devices, &{&1.id, &1})
     agent_by_id = Map.new(config.agents, &{&1.id, &1})
     agent_camera_by_key = Map.new(config.agent_cameras, &{Config.agent_camera_key(&1), &1})
@@ -925,6 +967,8 @@ defmodule SesameDvr.Config.Store do
     |> Map.put(:camera_by_name, camera_by_name)
     |> Map.put(:camera_names_set, MapSet.new(Map.keys(camera_by_name)))
     |> Map.put(:camera_index_source, config.cameras)
+    |> Map.put(:multi_bitrate_stream_by_name, multi_bitrate_stream_by_name)
+    |> Map.put(:multi_bitrate_stream_index_source, config.multi_bitrate_streams)
     |> Map.put(:onvif_by_id, onvif_by_id)
     |> Map.put(:onvif_dedupe_keys, onvif_dedupe_keys)
     |> Map.put(:onvif_index_source, config.onvif_devices)
@@ -939,6 +983,8 @@ defmodule SesameDvr.Config.Store do
       :camera_by_name,
       :camera_names_set,
       :camera_index_source,
+      :multi_bitrate_stream_by_name,
+      :multi_bitrate_stream_index_source,
       :onvif_by_id,
       :onvif_dedupe_keys,
       :onvif_index_source,

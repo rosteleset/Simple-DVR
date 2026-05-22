@@ -16,6 +16,21 @@ defmodule SesameDvr.Web.ControllerHelpers do
     end
   end
 
+  def fetch_playback_stream(stream_name) do
+    config = Store.get()
+
+    case Store.fetch_camera(stream_name) do
+      {:ok, camera} ->
+        {:ok, config, {:camera, camera}}
+
+      :error ->
+        case Store.fetch_multi_bitrate_stream(stream_name) do
+          {:ok, stream} -> {:ok, config, {:multi_bitrate_stream, stream}}
+          :error -> :error
+        end
+    end
+  end
+
   def send_json(conn, status, body) do
     json = Jason.encode!(body)
 

@@ -1117,6 +1117,55 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert Enum.map(persisted["storage"]["volumes"], & &1["id"]) == ["volume-a", "volume-b"]
   end
 
+  test "updates multibitrate streams through global admin config", %{
+    camera: camera,
+    config_path: config_path
+  } do
+    update_conn =
+      conn(
+        :patch,
+        "/api/config",
+        Jason.encode!(%{
+          "multiBitrateStreams" => [
+            %{
+              "name" => "api_auto",
+              "authMode" => "none",
+              "variants" => [
+                %{
+                  "name" => "main",
+                  "streamName" => camera.name,
+                  "bandwidth" => 1_400_000,
+                  "averageBandwidth" => 1_100_000,
+                  "resolution" => "1920x1080",
+                  "frameRate" => 15.17,
+                  "codecs" => "avc1.640028"
+                }
+              ]
+            }
+          ]
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert update_conn.status == 200
+    refute Map.has_key?(Jason.decode!(update_conn.resp_body), "multiBitrateStreams")
+
+    assert [%{name: "api_auto", variants: [%{stream_name: stream_name}]}] =
+             Store.get().multi_bitrate_streams
+
+    assert stream_name == camera.name
+
+    persisted = config_path |> File.read!() |> Jason.decode!()
+
+    assert [
+             %{
+               "name" => "api_auto",
+               "variants" => [%{"name" => "main", "streamName" => ^stream_name}]
+             }
+           ] = persisted["multiBitrateStreams"]
+  end
+
   test "rejects removed CLI ingest producer" do
     update_conn =
       conn(:patch, "/api/config", Jason.encode!(%{"ingestProducer" => "ffmpeg"}))

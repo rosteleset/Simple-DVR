@@ -8,6 +8,8 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Camera.Push
+  alias SesameDvr.Config.MultiBitrateStream
+  alias SesameDvr.Config.MultiBitrateStream.Variant, as: MultiBitrateVariant
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
@@ -153,6 +155,82 @@ defmodule SesameDvr.Web.RouterTest do
     assert alias_conn.resp_body =~ "#EXT-X-STREAM-INF:"
     assert alias_conn.resp_body =~ "/#{camera_name}/live.m3u8?media=1&token=secret-token"
     refute alias_conn.resp_body =~ "media=0"
+  end
+
+  test "serves independent multibitrate stream from canonical media playlists",
+       %{
+         camera: main_camera,
+         camera_name: main_name,
+         segments_root: segments_root
+       } do
+    sub_camera = %Camera{
+      name: "cam1_sub",
+      source: "rtsp://example.invalid/sub",
+      auth_mode: "static",
+      auth_token: "sub-secret"
+    }
+
+    group = %MultiBitrateStream{
+      name: "cam1_auto",
+      auth_mode: "static",
+      auth_token: "group-secret",
+      variants: [
+        %MultiBitrateVariant{name: "main", stream_name: main_name},
+        %MultiBitrateVariant{
+          name: "sub",
+          stream_name: sub_camera.name,
+          bandwidth: 700_000,
+          resolution: "640x360"
+        }
+      ]
+    }
+
+    :sys.replace_state(Store, fn config ->
+      %{config | cameras: [main_camera, sub_camera], multi_bitrate_streams: [group]}
+    end)
+
+    on_exit(fn -> FFprobeStore.clear(sub_camera.name) end)
+
+    write_fmp4(segments_root, sub_camera.name, @first_relative, 300)
+    write_fmp4(segments_root, sub_camera.name, @second_relative, 400)
+    start_supervised!({SegmentIndex, sub_camera}, id: {:segment_index, sub_camera.name})
+    wait_for_entries(sub_camera.name, 2)
+
+    put_current_ffprobe(main_camera)
+    put_current_ffprobe(sub_camera)
+
+    denied_conn = conn(:get, "/#{group.name}/index.m3u8") |> Router.call([])
+    assert denied_conn.status == 403
+
+    master_conn =
+      conn(:get, "/#{group.name}/index.m3u8?token=group-secret")
+      |> Router.call([])
+
+    assert master_conn.status == 200
+    assert master_conn.resp_body =~ "#EXT-X-STREAM-INF:"
+
+    assert master_conn.resp_body =~
+             "/#{group.name}/index.m3u8?media=1&variant=main&token=group-secret"
+
+    assert master_conn.resp_body =~
+             "/#{group.name}/index.m3u8?media=1&variant=sub&token=group-secret"
+
+    refute master_conn.resp_body =~ "/#{sub_camera.name}/index.m3u8"
+
+    direct_sub_conn =
+      conn(:get, "/#{sub_camera.name}/index.m3u8?media=1&token=group-secret")
+      |> Router.call([])
+
+    assert direct_sub_conn.status == 403
+
+    sub_media_conn =
+      conn(:get, "/#{group.name}/index.m3u8?media=1&variant=sub&token=group-secret")
+      |> Router.call([])
+
+    assert sub_media_conn.status == 200
+    refute sub_media_conn.resp_body =~ "#EXT-X-STREAM-INF"
+    assert sub_media_conn.resp_body =~ "/dvr/#{sub_camera.name}/#{@first_hls_relative}"
+    refute sub_media_conn.resp_body =~ "/dvr/#{main_name}/#{@first_hls_relative}"
   end
 
   test "serves live-only static image top-level playlist directly as media playlist",

@@ -32,8 +32,7 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
   def build(camera, child_uri, opts \\ [])
 
   def build(%Camera{} = camera, child_uri, opts) when is_binary(child_uri) and is_list(opts) do
-    with %{status: "ok"} = info <- FFprobeStore.get_current(camera),
-         {:ok, attributes} <- stream_inf_attributes(camera, info, opts) do
+    with {:ok, attributes} <- stream_inf_attributes(camera, opts) do
       {:ok,
        IO.iodata_to_binary([
          "#EXTM3U\n",
@@ -50,6 +49,15 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
   end
 
   def build(_camera, _child_uri, _opts), do: :error
+
+  def stream_inf_attributes(%Camera{} = camera, opts \\ []) when is_list(opts) do
+    with %{status: "ok"} = info <- FFprobeStore.get_current(camera),
+         {:ok, attributes} <- stream_inf_attributes(camera, info, opts) do
+      {:ok, attributes}
+    else
+      _other -> :error
+    end
+  end
 
   defp playlist_resource?(resource) when is_binary(resource) do
     MapSet.member?(@playlist_resources, resource) or
@@ -94,6 +102,7 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
           {"CODECS", codecs_attribute([video_codec | audio_codecs])},
           {"CLOSED-CAPTIONS", "NONE"}
         ]
+        |> apply_attribute_overrides(Keyword.get(opts, :attribute_overrides, %{}))
         |> Enum.reject(fn {_key, value} -> is_nil(value) end)
         |> Enum.map_join(",", fn {key, value} -> "#{key}=#{value}" end)
 
@@ -108,6 +117,12 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
   end
 
   defp find_stream(_streams, _codec_type), do: nil
+
+  defp apply_attribute_overrides(attributes, overrides) when is_map(overrides) do
+    Enum.map(attributes, fn {key, value} -> {key, Map.get(overrides, key, value)} end)
+  end
+
+  defp apply_attribute_overrides(attributes, _overrides), do: attributes
 
   defp video_codec_string(%Camera{} = camera, stream, opts) do
     case stream |> Map.get("codec_name") |> normalize_codec() do

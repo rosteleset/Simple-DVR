@@ -6,6 +6,8 @@ defmodule SesameDvr.Config.Writer do
   alias SesameDvr.Config.AgentCamera
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Camera.Push
+  alias SesameDvr.Config.MultiBitrateStream
+  alias SesameDvr.Config.MultiBitrateStream.Variant, as: MultiBitrateVariant
   alias SesameDvr.Config.OnvifDevice
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
@@ -50,6 +52,8 @@ defmodule SesameDvr.Config.Writer do
       "archiveStaleRestartEnabled" => config.archive_stale_restart_enabled,
       "archiveStaleRestartAfterSeconds" => config.archive_stale_restart_after_seconds,
       "cameras" => Enum.map(config.cameras, &camera_to_map/1),
+      "multiBitrateStreams" =>
+        Enum.map(config.multi_bitrate_streams, &multi_bitrate_stream_to_map/1),
       "onvifDevices" => Enum.map(config.onvif_devices, &onvif_device_to_map/1),
       "agents" => Enum.map(config.agents, &agent_to_map/1),
       "agentCameras" => Enum.map(config.agent_cameras, &agent_camera_to_map/1)
@@ -67,6 +71,7 @@ defmodule SesameDvr.Config.Writer do
     |> Map.delete("adminUiPasswordHash")
     |> Map.delete("managementTokenHash")
     |> Map.delete("cameras")
+    |> Map.delete("multiBitrateStreams")
     |> Map.delete("onvifDevices")
     |> Map.delete("agents")
     |> Map.delete("agentCameras")
@@ -92,6 +97,28 @@ defmodule SesameDvr.Config.Writer do
     |> put_optional("ingestProducer", camera.ingest_producer)
     |> put_optional("authMode", camera.auth_mode)
     |> put_optional("authToken", camera.auth_token)
+  end
+
+  def multi_bitrate_stream_to_map(%MultiBitrateStream{} = stream) do
+    %{
+      "name" => stream.name,
+      "enabled" => stream.enabled,
+      "variants" => Enum.map(stream.variants, &multi_bitrate_variant_to_map/1)
+    }
+    |> put_optional("authMode", stream.auth_mode)
+    |> put_optional("authToken", stream.auth_token)
+  end
+
+  defp multi_bitrate_variant_to_map(%MultiBitrateVariant{} = variant) do
+    %{
+      "name" => variant.name,
+      "streamName" => variant.stream_name
+    }
+    |> put_optional("bandwidth", variant.bandwidth)
+    |> put_optional("averageBandwidth", variant.average_bandwidth)
+    |> put_optional("resolution", variant.resolution)
+    |> put_optional("frameRate", variant.frame_rate)
+    |> put_optional("codecs", variant.codecs)
   end
 
   def agent_to_map(%Agent{} = agent) do

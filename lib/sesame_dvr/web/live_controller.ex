@@ -12,6 +12,7 @@ defmodule SesameDvr.Web.LiveController do
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.HLSMasterPlaylist
+  alias SesameDvr.Web.MultiBitrateLiveController
   alias SesameDvr.Web.PlaybackAuth
   alias SesameDvr.Web.PlaybackClientLimit
 
@@ -25,8 +26,8 @@ defmodule SesameDvr.Web.LiveController do
 
   def show(conn, camera_name, resource) do
     Profiling.span("web.live_controller.show", %{camera: camera_name, resource: resource}, fn ->
-      case ControllerHelpers.fetch_camera(camera_name) do
-        {:ok, config, camera} ->
+      case ControllerHelpers.fetch_playback_stream(camera_name) do
+        {:ok, config, {:camera, camera}} ->
           with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", false),
                {:ok, conn} <-
                  ControllerHelpers.authorize_license(conn, ["hls_playlist", "archive"]),
@@ -41,6 +42,9 @@ defmodule SesameDvr.Web.LiveController do
 
         :error ->
           send_resp(conn, 404, "Camera not found")
+
+        {:ok, config, {:multi_bitrate_stream, stream}} ->
+          MultiBitrateLiveController.show(conn, config, stream, resource)
       end
     end)
   end
@@ -78,7 +82,8 @@ defmodule SesameDvr.Web.LiveController do
     ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
   end
 
-  defp send_media_playlist(conn, config, camera, camera_name) do
+  @doc false
+  def send_media_playlist(conn, config, camera, camera_name) do
     case SegmentIndex.live_playlist(camera_name, effective_live_window(config, camera)) do
       {:ok, playlist} ->
         HLSSessionStore.track(conn, camera_name, "live-playlist")
