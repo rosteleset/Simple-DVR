@@ -8,6 +8,13 @@
   const OSD_HIDE_DELAY_MS = 5000;
   const LIVE_STALL_MAX_RECOVERIES = 2;
   const LIVE_MEDIA_ERROR_MAX_RECOVERIES = 3;
+  const ARCHIVE_STALL_MAX_RECOVERIES = 8;
+  const ARCHIVE_MEDIA_ERROR_MAX_RECOVERIES = 8;
+  const ARCHIVE_NETWORK_ERROR_MAX_RECOVERIES = 12;
+  const ARCHIVE_RECOVERY_DELAY_MS = 500;
+  const ARCHIVE_RECOVERY_STEP_SECONDS = 0.5;
+  const ARCHIVE_HLS_MAX_BUFFER_SECONDS = 300;
+  const ARCHIVE_HLS_BACK_BUFFER_SECONDS = 30;
   const MEDIA_ERROR_RECOVERY_DELAY_MS = 250;
   const RANGE_REFRESH_MS = 10000;
   const RANGE_GROWTH_MS = 1000;
@@ -1874,7 +1881,13 @@
     const endIso = new Date(end * 1000).toISOString();
     const path =
       `/${encodeURIComponent(state.cameraName)}/dvr.m3u8?start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`;
-    await playHls(withPlaybackToken(path), "Archive", { live: false });
+    await playHls(withPlaybackToken(path), "Archive", {
+      live: false,
+      archiveRecoveries: options.archiveRecoveries,
+      mediaErrorRecoveries: options.mediaErrorRecoveries,
+      networkErrorRecoveries: options.networkErrorRecoveries,
+      stallRecoveries: options.stallRecoveries
+    });
     if (state.archivePlaybackMode === "motion" && !options.skipMotionAlign) {
       await alignMotionPlaybackToCurrent();
     }
@@ -2065,8 +2078,11 @@
       label,
       live: Boolean(options.live),
       restarts: 0,
+      networkErrorRecoveries: Math.max(0, Number(options.networkErrorRecoveries) || 0),
+      archiveRecoveries: Math.max(0, Number(options.archiveRecoveries) || 0),
       stallRecoveries: Math.max(0, Number(options.stallRecoveries) || 0),
       mediaErrorRecoveries: Math.max(0, Number(options.mediaErrorRecoveries) || 0),
+      archiveRecovering: false,
       mediaErrorRecovering: false,
       lastProgressAt: Date.now(),
       lastMediaTime: progress.mediaTime,
@@ -2091,9 +2107,18 @@
         throw new Error("HLS не поддерживается в этом браузере");
       }
 
+      const live = Boolean(options.live);
       state.hls = new window.Hls({
-        lowLatencyMode: Boolean(options.live),
-        backBufferLength: options.live ? 60 : 180,
+        lowLatencyMode: live,
+        backBufferLength: live ? 60 : ARCHIVE_HLS_BACK_BUFFER_SECONDS,
+        maxBufferLength: live ? 30 : ARCHIVE_HLS_MAX_BUFFER_SECONDS,
+        maxMaxBufferLength: live ? 60 : ARCHIVE_HLS_MAX_BUFFER_SECONDS,
+        fragLoadingMaxRetry: live ? 6 : 12,
+        fragLoadingRetryDelay: 500,
+        fragLoadingMaxRetryTimeout: live ? 8000 : 15000,
+        manifestLoadingMaxRetry: 6,
+        manifestLoadingRetryDelay: 500,
+        manifestLoadingMaxRetryTimeout: 10000,
         liveSyncDurationCount: 3
       });
       state.hls.on(window.Hls.Events.ERROR, (_event, data = {}) => handleHlsError(context, data));
@@ -2118,14 +2143,27 @@
     if (!data.fatal) return;
 
     if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+      if (!context.live) {
+        recoverArchiveNetworkError(context);
+        return;
+      }
       setStatus("network recovery", "");
       state.hls.startLoad(-1);
       return;
     }
 
     if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+      if (!context.live) {
+        recoverArchiveMediaError(context);
+        return;
+      }
       setStatus("media recovery", "");
       state.hls.recoverMediaError();
+      return;
+    }
+
+    if (!context.live) {
+      recoverArchivePlayback(context, "fatal");
       return;
     }
 
@@ -2172,6 +2210,9 @@
     context.lastMediaTime = progress.mediaTime;
     context.lastFrameCount = progress.frameCount;
     context.lastProgressAt = Date.now();
+    context.networkErrorRecoveries = 0;
+    context.archiveRecoveries = 0;
+    context.archiveRecovering = false;
     context.mediaErrorRecoveries = 0;
     context.mediaErrorRecovering = false;
     context.stallRecoveries = 0;
@@ -2207,6 +2248,8 @@
 
     if (context.live && context.stallRecoveries < LIVE_STALL_MAX_RECOVERIES) {
       recoverStalledLive(context);
+    } else if (!context.live && context.stallRecoveries < ARCHIVE_STALL_MAX_RECOVERIES) {
+      recoverStalledArchive(context);
     } else {
       failStalledPlayback(context);
     }
@@ -2232,6 +2275,115 @@
     }, 250);
   }
 
+  function recoverArchiveNetworkError(context) {
+    if (state.hlsContext !== context || !state.hls) return;
+
+    const networkErrorRecoveries = context.networkErrorRecoveries + 1;
+    if (networkErrorRecoveries <= ARCHIVE_NETWORK_ERROR_MAX_RECOVERIES) {
+      Object.assign(context, {
+        networkErrorRecoveries,
+        lastProgressAt: Date.now(),
+        stalled: true
+      });
+      setStatus("network recovery", "");
+      state.hls.startLoad(Math.max(0, els.video.currentTime || 0));
+      return;
+    }
+
+    recoverArchivePlayback(context, "network");
+  }
+
+  function recoverArchiveMediaError(context) {
+    if (state.hlsContext !== context) return;
+    if (context.mediaErrorRecovering) return;
+
+    const mediaErrorRecoveries = context.mediaErrorRecoveries + 1;
+    if (!state.hls) {
+      Object.assign(context, { mediaErrorRecoveries });
+      recoverArchivePlayback(context, "media");
+      return;
+    }
+
+    if (mediaErrorRecoveries <= 2) {
+      Object.assign(context, {
+        mediaErrorRecoveries,
+        mediaErrorRecovering: true,
+        lastProgressAt: Date.now(),
+        stalled: true
+      });
+      setStatus("media recovery", "");
+      try {
+        state.hls.recoverMediaError();
+      } catch (_error) {
+        recoverArchivePlayback(context, "media");
+      }
+      return;
+    }
+
+    if (mediaErrorRecoveries <= ARCHIVE_MEDIA_ERROR_MAX_RECOVERIES) {
+      Object.assign(context, { mediaErrorRecoveries });
+      recoverArchivePlayback(context, "media");
+      return;
+    }
+
+    failMediaPlayback(context);
+  }
+
+  function recoverStalledArchive(context) {
+    if (state.hlsContext !== context) return;
+    Object.assign(context, { stallRecoveries: context.stallRecoveries + 1 });
+    recoverArchivePlayback(context, "stall");
+  }
+
+  function recoverArchivePlayback(context, _reason) {
+    if (state.hlsContext !== context || context.archiveRecovering) return;
+
+    const archiveRecoveries = context.archiveRecoveries + 1;
+    if (archiveRecoveries > ARCHIVE_STALL_MAX_RECOVERIES) {
+      failStalledPlayback(context);
+      return;
+    }
+
+    const target = archiveRecoveryTarget();
+    if (!Number.isFinite(target)) {
+      failStalledPlayback(context);
+      return;
+    }
+
+    Object.assign(context, {
+      archiveRecoveries,
+      archiveRecovering: true,
+      lastProgressAt: Date.now(),
+      stalled: true
+    });
+    setStatus("reconnecting", "");
+
+    const delay = Math.min(ARCHIVE_RECOVERY_DELAY_MS * archiveRecoveries, 3000);
+    window.setTimeout(() => {
+      if (state.hlsContext !== context) return;
+      playArchiveAt(target, {
+        skipMotionAlign: true,
+        archiveRecoveries,
+        mediaErrorRecoveries: context.mediaErrorRecoveries,
+        networkErrorRecoveries: context.networkErrorRecoveries,
+        stallRecoveries: context.stallRecoveries
+      }).catch((error) => setStatus(error.message || String(error), "error"));
+    }, delay);
+  }
+
+  function archiveRecoveryTarget() {
+    const current = currentPlaybackUnix();
+    if (!Number.isFinite(current)) return null;
+
+    const forward = current + ARCHIVE_RECOVERY_STEP_SECONDS;
+    if (findRange(forward)) return forward;
+
+    const nextRange = nextArchiveRange(forward);
+    if (nextRange) return nextRange.from;
+
+    return availableArchiveTime(current);
+  }
+
   function handleVideoError() {
     const context = state.hlsContext;
     if (!context && state.webrtcContext?.live) {
@@ -2246,8 +2398,7 @@
       return;
     }
 
-    setStatus("media error", "error");
-    updatePlayButton();
+    recoverArchiveMediaError(context);
   }
 
   function recoverLiveMediaError(context) {
