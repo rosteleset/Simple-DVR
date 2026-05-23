@@ -380,7 +380,8 @@ defmodule SesameDvr.Config.LoaderTest do
             "name" => "cam1",
             "source" => "rtsp://camera-source",
             "retentionDays" => "3d",
-            "disableAudio" => true
+            "disableAudio" => true,
+            "audioCodec" => "aac"
           },
           %{
             "name" => "cam2",
@@ -456,6 +457,7 @@ defmodule SesameDvr.Config.LoaderTest do
     assert Enum.at(config.cameras, 0).archive_enabled == true
     assert Enum.at(config.cameras, 0).retention_days == 3
     assert Enum.at(config.cameras, 0).disable_audio == true
+    assert Enum.at(config.cameras, 0).audio_codec == "aac"
     assert Enum.at(config.cameras, 1).enabled == false
     assert Enum.at(config.cameras, 1).archive_enabled == false
     assert Enum.at(config.cameras, 1).retention_days == 0.25
@@ -503,6 +505,19 @@ defmodule SesameDvr.Config.LoaderTest do
                    "name" => "cam1",
                    "source" => "rtsp://example.invalid",
                    "ingestProducer" => "ffmpegnif"
+                 }
+               ]
+             })
+  end
+
+  test "rejects unsupported camera audio codec" do
+    assert {:error, {:invalid_camera, 0, :invalid_audio_codec}} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "cam1",
+                   "source" => "rtsp://camera-source",
+                   "audioCodec" => "opus"
                  }
                ]
              })

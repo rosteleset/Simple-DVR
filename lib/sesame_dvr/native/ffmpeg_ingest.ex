@@ -285,6 +285,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
       Map.fetch!(opts, :segment_duration),
       Map.get(opts, :rtsp_transport_tcp, false),
       Map.get(opts, :copy_audio, true),
+      Map.get(opts, :audio_codec, "copy"),
       Map.get(opts, :output_mode, "archive_fmp4_direct"),
       Map.get(opts, :target_request_pid)
     )
@@ -813,6 +814,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _duration,
          _rtsp,
          _audio,
+         _audio_codec,
          _output_mode,
          _target_request_pid
        ),
@@ -1216,6 +1218,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
       nativeThreadId: positive_int(get_stat(stats, "nativeThreadId")),
       nativeThreadName: blank_to_nil(get_stat(stats, "nativeThreadName")),
       copyAudio: get_stat(stats, "copyAudio") == true,
+      audioCodec: blank_to_nil(get_stat(stats, "audioCodec")),
       timestampPlanKey: blank_to_nil(get_stat(stats, "timestampPlanKey")),
       timestampAnchorBacked: get_stat(stats, "timestampAnchorBacked") == true,
       timestampNormalize: get_stat(stats, "timestampNormalize") == true,

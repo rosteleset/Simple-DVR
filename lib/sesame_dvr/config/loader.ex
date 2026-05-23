@@ -121,6 +121,7 @@ defmodule SesameDvr.Config.Loader do
         with {:ok, retention_days} <- retention_days_value(raw),
              {:ok, auth_mode} <- auth_mode_value(raw),
              {:ok, ingest_producer} <- optional_ingest_producer(raw, "ingestProducer"),
+             {:ok, audio_codec} <- optional_audio_codec(raw),
              {:ok, push} <- push_value(raw, source_type) do
           source = raw_source || push_source(push)
 
@@ -135,6 +136,7 @@ defmodule SesameDvr.Config.Loader do
                source_type != "image" and boolean_value(raw, "archiveEnabled", true),
              retention_days: retention_days,
              disable_audio: Map.get(raw, "disableAudio", false) == true,
+             audio_codec: audio_codec,
              ingest_producer: ingest_producer,
              auth_mode: auth_mode,
              auth_token: optional_string(raw, "authToken")
@@ -773,6 +775,25 @@ defmodule SesameDvr.Config.Loader do
     case value |> String.trim() |> String.downcase() |> String.replace(~r/[\s-]+/, "_") do
       "ffmpeg_nif" -> {:ok, "ffmpeg_nif"}
       _other -> {:error, :invalid_ingest_producer}
+    end
+  end
+
+  defp optional_audio_codec(raw) do
+    raw
+    |> optional_string("audioCodec")
+    |> normalize_optional_audio_codec()
+  end
+
+  defp normalize_optional_audio_codec(nil), do: {:ok, nil}
+
+  defp normalize_optional_audio_codec(value) do
+    case value |> String.trim() |> String.downcase() |> String.replace(~r/[\s_-]+/, "") do
+      "" -> {:ok, nil}
+      "copy" -> {:ok, "copy"}
+      "source" -> {:ok, "copy"}
+      "passthrough" -> {:ok, "copy"}
+      "aac" -> {:ok, "aac"}
+      _other -> {:error, :invalid_audio_codec}
     end
   end
 

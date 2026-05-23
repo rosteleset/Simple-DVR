@@ -399,6 +399,7 @@ defmodule SesameDvr.IngestProfiler do
       nativeThreadId: positive_int(get_stat(stats, :nativeThreadId)),
       nativeThreadName: get_stat(stats, :nativeThreadName),
       copyAudio: get_stat(stats, :copyAudio) == true,
+      audioCodec: get_stat(stats, :audioCodec),
       timestampPlanKey: get_stat(stats, :timestampPlanKey),
       timestampAnchorBacked: get_stat(stats, :timestampAnchorBacked) == true,
       timestampNormalize: get_stat(stats, :timestampNormalize) == true,

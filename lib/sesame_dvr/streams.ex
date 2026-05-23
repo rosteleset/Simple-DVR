@@ -45,6 +45,7 @@ defmodule SesameDvr.Streams do
     archive_enabled: "archiveEnabled",
     retention_days: "retentionDays",
     disable_audio: "disableAudio",
+    audio_codec: "audioCodec",
     ingest_producer: "ingestProducer",
     auth_mode: "authMode",
     auth_token: "authToken"
@@ -56,6 +57,7 @@ defmodule SesameDvr.Streams do
     :push,
     :enabled,
     :disable_audio,
+    :audio_codec,
     :ingest_producer
   ]
 
@@ -516,6 +518,7 @@ defmodule SesameDvr.Streams do
       archiveEnabled: archive_enabled?(camera),
       retentionDays: camera.retention_days,
       disableAudio: camera.disable_audio,
+      audioCodec: camera.audio_codec,
       ingestProducer: camera.ingest_producer,
       effectiveIngestProducer: effective_ingest_producer(config, camera),
       onvifStatus: onvif_status,

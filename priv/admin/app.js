@@ -553,6 +553,7 @@
     ingestProducer: document.getElementById("stream-ingest-producer"),
     authMode: document.getElementById("stream-auth-mode"),
     authToken: document.getElementById("stream-auth-token"),
+    audioCodec: document.getElementById("stream-audio-codec"),
     enabled: document.getElementById("stream-enabled"),
     archiveEnabled: document.getElementById("stream-archive-enabled"),
     disableAudio: document.getElementById("stream-disable-audio"),
@@ -5568,6 +5569,7 @@
     if (els.ingestProducer) els.ingestProducer.value = stream ? stream.ingestProducer || "" : "";
     els.authMode.value = stream ? stream.authMode || "none" : "none";
     els.authToken.value = stream ? stream.authToken || "" : "";
+    if (els.audioCodec) els.audioCodec.value = stream ? stream.audioCodec || "" : "";
     els.enabled.checked = stream ? Boolean(stream.enabled) : true;
     if (els.archiveEnabled) {
       els.archiveEnabled.checked = stream ? stream.archiveEnabled !== false : !sourceTypeIsImage();
@@ -5881,6 +5883,7 @@
       enabled: els.enabled.checked,
       archiveEnabled: els.archiveEnabled ? els.archiveEnabled.checked : true,
       disableAudio: els.disableAudio.checked,
+      audioCodec: els.audioCodec ? els.audioCodec.value || null : null,
       ingestProducer: null,
       authMode: els.authMode.value,
       authToken: els.authToken.value.trim() || null

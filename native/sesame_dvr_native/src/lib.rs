@@ -1,7 +1,7 @@
 #![allow(non_local_definitions)]
 
 use ffmpeg::{
-    codec, codec::packet::Mut as PacketMut, color, encoder, ffi, format, frame, log, media,
+    codec, codec::packet::Mut as PacketMut, color, encoder, ffi, filter, format, frame, log, media,
     software, Dictionary, Packet, Rational, Rescale,
 };
 use ffmpeg_next as ffmpeg;
@@ -91,6 +91,40 @@ impl IngestOutputMode {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AudioCodecMode {
+    Disabled,
+    Copy,
+    Aac,
+}
+
+impl AudioCodecMode {
+    fn from_name(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "copy" | "source" | "passthrough" => Some(Self::Copy),
+            "aac" => Some(Self::Aac),
+            "none" | "disabled" | "off" => Some(Self::Disabled),
+            _other => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "none",
+            Self::Copy => "copy",
+            Self::Aac => "aac",
+        }
+    }
+}
+
+fn effective_audio_codec_name(copy_audio: bool, audio_codec: AudioCodecMode) -> &'static str {
+    if copy_audio && !matches!(audio_codec, AudioCodecMode::Disabled) {
+        audio_codec.as_str()
+    } else {
+        "none"
+    }
+}
+
 mod atoms {
     rustler::atoms! {
         ok,
@@ -114,6 +148,7 @@ struct IngestConfig {
     segment_duration: f64,
     rtsp_transport_tcp: bool,
     copy_audio: bool,
+    audio_codec: AudioCodecMode,
     output_mode: IngestOutputMode,
     target_request_pid: Option<LocalPid>,
     timestamp_plan: license_guard::IngestTimestampPlan,
@@ -132,6 +167,7 @@ struct OutputStreamTemplate {
     mapped: usize,
     codec_id: codec::Id,
     parameters: codec::Parameters,
+    time_base: Option<Rational>,
 }
 
 struct DirectArchiveSegment {
@@ -178,6 +214,7 @@ struct IngestStats {
     thread_name: String,
     native_thread_id: AtomicI64,
     copy_audio: bool,
+    audio_codec: String,
     output_mode: String,
     timestamp_plan_key: String,
     timestamp_anchor_backed: bool,
@@ -224,6 +261,7 @@ impl IngestStats {
         camera_name: String,
         thread_name: String,
         copy_audio: bool,
+        audio_codec: AudioCodecMode,
         output_mode: IngestOutputMode,
         timestamp_plan: &license_guard::IngestTimestampPlan,
     ) -> Self {
@@ -232,6 +270,7 @@ impl IngestStats {
             thread_name,
             native_thread_id: AtomicI64::new(0),
             copy_audio,
+            audio_codec: effective_audio_codec_name(copy_audio, audio_codec).to_string(),
             output_mode: output_mode.as_str().to_string(),
             timestamp_plan_key: timestamp_plan.plan_key.clone(),
             timestamp_anchor_backed: timestamp_plan.anchor_backed,
@@ -276,6 +315,307 @@ struct InputStreamInfo {
 struct BufferedPacket {
     ist_index: usize,
     packet: ffmpeg::Packet,
+}
+
+struct AudioAacTranscoder {
+    mapped: usize,
+    filter: filter::Graph,
+    decoder: codec::decoder::Audio,
+    encoder: codec::encoder::audio::Encoder,
+    input_time_base: Rational,
+    output_time_base: Rational,
+    output_parameters: codec::Parameters,
+    generated_duration: i64,
+}
+
+impl AudioAacTranscoder {
+    fn new(ist: &ffmpeg::format::stream::Stream<'_>, mapped: usize) -> Result<Self, String> {
+        let input_time_base = ist.time_base();
+        let mut decoder_builder = codec::context::Context::from_parameters(ist.parameters())
+            .map_err(|e| format!("aac_decoder_context_failed:{e}"))?
+            .decoder();
+        decoder_builder.set_packet_time_base(input_time_base);
+        let mut decoder = decoder_builder
+            .audio()
+            .map_err(|e| format!("aac_decoder_open_failed:{e}"))?;
+
+        let input_channel_layout = audio_decoder_channel_layout(&decoder);
+        if decoder.channel_layout().is_empty() {
+            decoder.set_channel_layout(input_channel_layout);
+        }
+
+        let codec =
+            encoder::find(codec::Id::AAC).ok_or_else(|| "aac_encoder_not_found".to_string())?;
+        let audio_codec = codec
+            .audio()
+            .map_err(|e| format!("aac_encoder_audio_failed:{e}"))?;
+        let mut encoder = codec::context::Context::new_with_codec(codec)
+            .encoder()
+            .audio()
+            .map_err(|e| format!("aac_encoder_context_failed:{e}"))?;
+
+        let source_channels = input_channel_layout
+            .channels()
+            .max(decoder.channels() as i32)
+            .max(1);
+        let output_channel_layout = audio_codec
+            .channel_layouts()
+            .map(|layouts| layouts.best(source_channels))
+            .unwrap_or_else(|| ffmpeg::ChannelLayout::default(source_channels));
+        let sample_rate = decoder.rate().max(8_000);
+        let sample_format = audio_codec
+            .formats()
+            .and_then(|mut formats| formats.next())
+            .unwrap_or_else(|| decoder.format());
+        let bit_rate = decoder
+            .bit_rate()
+            .max(default_aac_bit_rate(output_channel_layout.channels()));
+
+        encoder.set_flags(codec::Flags::GLOBAL_HEADER);
+        encoder.set_rate(sample_rate as i32);
+        encoder.set_channel_layout(output_channel_layout);
+        encoder.set_format(sample_format);
+        encoder.set_bit_rate(bit_rate);
+        encoder.set_time_base((1, sample_rate as i32));
+
+        let encoder = encoder
+            .open_as(codec)
+            .map_err(|e| format!("aac_encoder_open_failed:{e}"))?;
+        let output_time_base = encoder.time_base();
+        let output_parameters: codec::Parameters = (&encoder).into();
+        let generated_duration = encoder.frame_size().max(1) as i64;
+        let filter = build_audio_aac_filter(
+            input_time_base,
+            decoder.format(),
+            input_channel_layout,
+            decoder.rate().max(sample_rate),
+            &encoder,
+        )?;
+
+        Ok(Self {
+            mapped,
+            filter,
+            decoder,
+            encoder,
+            input_time_base,
+            output_time_base,
+            output_parameters,
+            generated_duration,
+        })
+    }
+
+    fn transcode_packet(
+        &mut self,
+        mut packet: ffmpeg::Packet,
+        packet_time_base: Rational,
+    ) -> Result<Vec<ffmpeg::Packet>, String> {
+        packet.rescale_ts(packet_time_base, self.input_time_base);
+        self.decoder
+            .send_packet(&packet)
+            .map_err(|e| format!("aac_decoder_send_failed:{e}"))?;
+        self.receive_decoded_frames()
+    }
+
+    fn flush(&mut self) -> Result<Vec<ffmpeg::Packet>, String> {
+        self.decoder
+            .send_eof()
+            .map_err(|e| format!("aac_decoder_eof_failed:{e}"))?;
+        let mut packets = self.receive_decoded_frames()?;
+        self.filter
+            .get("in")
+            .ok_or_else(|| "aac_filter_input_missing".to_string())?
+            .source()
+            .flush()
+            .map_err(|e| format!("aac_filter_flush_failed:{e}"))?;
+        self.drain_filtered_frames(&mut packets)?;
+        self.encoder
+            .send_eof()
+            .map_err(|e| format!("aac_encoder_eof_failed:{e}"))?;
+        self.drain_encoded_packets(&mut packets)?;
+        Ok(packets)
+    }
+
+    fn receive_decoded_frames(&mut self) -> Result<Vec<ffmpeg::Packet>, String> {
+        let mut packets = Vec::new();
+        let mut decoded = frame::Audio::empty();
+
+        loop {
+            match self.decoder.receive_frame(&mut decoded) {
+                Ok(()) => {
+                    let timestamp = decoded.timestamp();
+                    decoded.set_pts(timestamp);
+                    self.filter
+                        .get("in")
+                        .ok_or_else(|| "aac_filter_input_missing".to_string())?
+                        .source()
+                        .add(&decoded)
+                        .map_err(|e| format!("aac_filter_add_failed:{e}"))?;
+                    self.drain_filtered_frames(&mut packets)?;
+                    decoded = frame::Audio::empty();
+                }
+                Err(error) if ffmpeg_again_or_eof(&error) => break,
+                Err(error) => return Err(format!("aac_decoder_receive_failed:{error}")),
+            }
+        }
+
+        Ok(packets)
+    }
+
+    fn drain_filtered_frames(&mut self, packets: &mut Vec<ffmpeg::Packet>) -> Result<(), String> {
+        let mut filtered = frame::Audio::empty();
+
+        loop {
+            match self
+                .filter
+                .get("out")
+                .ok_or_else(|| "aac_filter_output_missing".to_string())?
+                .sink()
+                .frame(&mut filtered)
+            {
+                Ok(()) => {
+                    self.send_frame_to_encoder(&filtered, packets)?;
+                    self.drain_encoded_packets(packets)?;
+                    filtered = frame::Audio::empty();
+                }
+                Err(error) if ffmpeg_again_or_eof(&error) => break,
+                Err(error) => return Err(format!("aac_filter_receive_failed:{error}")),
+            }
+        }
+
+        Ok(())
+    }
+
+    fn send_frame_to_encoder(
+        &mut self,
+        frame: &frame::Audio,
+        packets: &mut Vec<ffmpeg::Packet>,
+    ) -> Result<(), String> {
+        match self.encoder.send_frame(frame) {
+            Ok(()) => Ok(()),
+            Err(error) if ffmpeg_eagain(&error) => {
+                self.drain_encoded_packets(packets)?;
+                self.encoder
+                    .send_frame(frame)
+                    .map_err(|e| format!("aac_encoder_send_failed:{e}"))
+            }
+            Err(error) => Err(format!("aac_encoder_send_failed:{error}")),
+        }
+    }
+
+    fn drain_encoded_packets(&mut self, packets: &mut Vec<ffmpeg::Packet>) -> Result<(), String> {
+        loop {
+            let mut encoded = ffmpeg::Packet::empty();
+            match self.encoder.receive_packet(&mut encoded) {
+                Ok(()) => {
+                    encoded.set_stream(self.mapped);
+                    packets.push(encoded);
+                }
+                Err(error) if ffmpeg_again_or_eof(&error) => break,
+                Err(error) => return Err(format!("aac_encoder_receive_failed:{error}")),
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn build_audio_aac_filter(
+    input_time_base: Rational,
+    input_format: ffmpeg::format::Sample,
+    input_channel_layout: ffmpeg::ChannelLayout,
+    input_sample_rate: u32,
+    encoder: &codec::encoder::audio::Encoder,
+) -> Result<filter::Graph, String> {
+    let mut graph = filter::Graph::new();
+    let args = format!(
+        "time_base={}:sample_rate={}:sample_fmt={}:channel_layout=0x{:x}",
+        input_time_base,
+        input_sample_rate,
+        input_format.name(),
+        input_channel_layout.bits()
+    );
+
+    graph
+        .add(
+            &filter::find("abuffer").ok_or_else(|| "aac_filter_abuffer_missing".to_string())?,
+            "in",
+            &args,
+        )
+        .map_err(|e| format!("aac_filter_abuffer_failed:{e}"))?;
+    graph
+        .add(
+            &filter::find("abuffersink")
+                .ok_or_else(|| "aac_filter_abuffersink_missing".to_string())?,
+            "out",
+            "",
+        )
+        .map_err(|e| format!("aac_filter_abuffersink_failed:{e}"))?;
+
+    {
+        let mut out = graph
+            .get("out")
+            .ok_or_else(|| "aac_filter_output_missing".to_string())?;
+
+        out.set_sample_format(encoder.format());
+        out.set_channel_layout(encoder.channel_layout());
+        out.set_sample_rate(encoder.rate());
+    }
+
+    graph
+        .output("in", 0)
+        .map_err(|e| format!("aac_filter_output_link_failed:{e}"))?
+        .input("out", 0)
+        .map_err(|e| format!("aac_filter_input_link_failed:{e}"))?
+        .parse("anull")
+        .map_err(|e| format!("aac_filter_parse_failed:{e}"))?;
+    graph
+        .validate()
+        .map_err(|e| format!("aac_filter_validate_failed:{e}"))?;
+
+    if let Some(codec) = encoder.codec() {
+        if !codec
+            .capabilities()
+            .contains(codec::Capabilities::VARIABLE_FRAME_SIZE)
+        {
+            graph
+                .get("out")
+                .ok_or_else(|| "aac_filter_output_missing".to_string())?
+                .sink()
+                .set_frame_size(encoder.frame_size());
+        }
+    }
+
+    Ok(graph)
+}
+
+fn audio_decoder_channel_layout(decoder: &codec::decoder::Audio) -> ffmpeg::ChannelLayout {
+    let layout = decoder.channel_layout();
+    if !layout.is_empty() {
+        return layout;
+    }
+
+    ffmpeg::ChannelLayout::default((decoder.channels() as i32).max(1))
+}
+
+fn default_aac_bit_rate(channels: i32) -> usize {
+    if channels > 1 {
+        128_000
+    } else {
+        64_000
+    }
+}
+
+fn ffmpeg_again_or_eof(error: &ffmpeg::Error) -> bool {
+    ffmpeg_eagain(error) || matches!(error, ffmpeg::Error::Eof)
+}
+
+fn ffmpeg_eagain(error: &ffmpeg::Error) -> bool {
+    matches!(
+        error,
+        ffmpeg::Error::Other {
+            errno: ffmpeg::error::EAGAIN,
+        }
+    )
 }
 
 #[repr(C)]
@@ -510,6 +850,7 @@ fn nif_start<'a>(
     segment_duration: f64,
     rtsp_transport_tcp: bool,
     copy_audio: bool,
+    audio_codec: String,
     output_mode: String,
     target_request_pid: Option<LocalPid>,
 ) -> NifResult<Term<'a>> {
@@ -528,6 +869,13 @@ fn nif_start<'a>(
             return Ok((atoms::error(), format!("invalid_output_mode:{output_mode}")).encode(env))
         }
     };
+    let audio_codec = match AudioCodecMode::from_name(&audio_codec) {
+        Some(codec) => codec,
+        None => {
+            return Ok((atoms::error(), format!("invalid_audio_codec:{audio_codec}")).encode(env))
+        }
+    };
+    let copy_audio = copy_audio && !matches!(audio_codec, AudioCodecMode::Disabled);
     let timestamp_plan =
         match license_guard::ingest_timestamp_plan(&camera_name, &source, copy_audio) {
             Ok(Some(plan)) => plan,
@@ -556,6 +904,7 @@ fn nif_start<'a>(
         },
         rtsp_transport_tcp,
         copy_audio,
+        audio_codec,
         output_mode,
         target_request_pid,
         timestamp_plan,
@@ -573,6 +922,7 @@ fn nif_start<'a>(
             camera_name,
             thread_name.clone(),
             config.copy_audio,
+            config.audio_codec,
             config.output_mode,
             &config.timestamp_plan,
         ),
@@ -823,6 +1173,7 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         )?
         .map_put("nativeThreadName", stats.thread_name.clone())?
         .map_put("copyAudio", stats.copy_audio)?
+        .map_put("audioCodec", stats.audio_codec.clone())?
         .map_put("outputMode", stats.output_mode.clone())?
         .map_put("timestampPlanKey", stats.timestamp_plan_key.clone())?
         .map_put("timestampAnchorBacked", stats.timestamp_anchor_backed)?
@@ -1669,6 +2020,10 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         return run_archive_fmp4_direct(config, shared, ictx);
     }
 
+    if transcode_audio_to_aac(&config) {
+        return Err("aac_audio_transcoding_requires_archive_fmp4_direct".to_string());
+    }
+
     let output_setup_start = Instant::now();
     let (mut octx, output_options) = output_context(&config)?;
 
@@ -1700,9 +2055,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
                 video_selected = true;
                 true
             }
-            media::Type::Audio
-                if config.copy_audio && hls_audio_codec_compatible(codec_id) && !audio_selected =>
-            {
+            media::Type::Audio if copy_audio_stream(&config, codec_id) && !audio_selected => {
                 audio_selected = true;
                 true
             }
@@ -2499,6 +2852,9 @@ fn run_archive_fmp4_direct(
     let mut bitstream_filters = (0..ictx.nb_streams())
         .map(|_| None)
         .collect::<Vec<Option<BitstreamFilter>>>();
+    let mut audio_transcoders = (0..ictx.nb_streams())
+        .map(|_| None)
+        .collect::<Vec<Option<AudioAacTranscoder>>>();
     let mut ost_index = 0i32;
     let mut video_selected = false;
     let mut audio_selected = false;
@@ -2512,14 +2868,19 @@ fn run_archive_fmp4_direct(
         generated_durations[ist_index] =
             estimated_frame_duration(ist.time_base(), ist.avg_frame_rate(), ist.rate());
 
+        let transcode_audio =
+            medium == media::Type::Audio && transcode_audio_to_aac(&config) && !audio_selected;
+
         let include = match medium {
             media::Type::Video if !video_selected => {
                 video_selected = true;
                 true
             }
-            media::Type::Audio
-                if config.copy_audio && hls_audio_codec_compatible(codec_id) && !audio_selected =>
-            {
+            media::Type::Audio if transcode_audio => {
+                audio_selected = true;
+                true
+            }
+            media::Type::Audio if copy_audio_stream(&config, codec_id) && !audio_selected => {
                 audio_selected = true;
                 true
             }
@@ -2531,9 +2892,12 @@ fn run_archive_fmp4_direct(
         }
 
         stream_mapping[ist_index] = ost_index;
+        let mapped = ost_index as usize;
         ost_index += 1;
 
-        if medium == media::Type::Audio && codec_id == codec::Id::AAC {
+        if transcode_audio {
+            audio_transcoders[ist_index] = Some(AudioAacTranscoder::new(&ist, mapped)?);
+        } else if medium == media::Type::Audio && codec_id == codec::Id::AAC {
             bitstream_filters[ist_index] = Some(BitstreamFilter::aac_adtstoasc(
                 &parameters,
                 ist.time_base(),
@@ -2545,7 +2909,12 @@ fn run_archive_fmp4_direct(
         return Err("no_video_stream".to_string());
     }
 
-    let mut output_templates = output_stream_templates(&ictx, &stream_mapping, &bitstream_filters)?;
+    let mut output_templates = output_stream_templates(
+        &ictx,
+        &stream_mapping,
+        &bitstream_filters,
+        &audio_transcoders,
+    )?;
     repair_direct_archive_aac_templates_from_stream_info(
         &input_stream_infos,
         &stream_mapping,
@@ -2655,6 +3024,7 @@ fn run_archive_fmp4_direct(
             &mut generated_next_dts,
             &stream_mapping,
             &mut bitstream_filters,
+            &mut audio_transcoders,
             &mut output_templates,
             &mut timestamp_states,
             &mut segment,
@@ -2683,6 +3053,21 @@ fn run_archive_fmp4_direct(
                     break;
                 }
             }
+        }
+    }
+
+    if ingest_result.is_ok() && !shared.stop.load(Ordering::Relaxed) {
+        if let Err(reason) = flush_direct_archive_audio_transcoders(
+            &config,
+            &shared,
+            &input_stream_infos,
+            &stream_mapping,
+            &mut audio_transcoders,
+            &mut output_templates,
+            &mut timestamp_states,
+            &mut segment,
+        ) {
+            ingest_result = Err(reason);
         }
     }
 
@@ -3350,6 +3735,7 @@ fn output_stream_templates(
     ictx: &format::context::Input,
     stream_mapping: &[i32],
     bitstream_filters: &[Option<BitstreamFilter>],
+    audio_transcoders: &[Option<AudioAacTranscoder>],
 ) -> Result<Vec<OutputStreamTemplate>, String> {
     let mut templates = Vec::new();
 
@@ -3360,15 +3746,29 @@ fn output_stream_templates(
             continue;
         }
 
-        let parameters = match bitstream_filters.get(ist_index).and_then(Option::as_ref) {
-            Some(filter) => filter.output_parameters()?,
-            None => ist.parameters().clone(),
-        };
+        let (codec_id, parameters, time_base) =
+            match audio_transcoders.get(ist_index).and_then(Option::as_ref) {
+                Some(transcoder) => (
+                    codec::Id::AAC,
+                    transcoder.output_parameters.clone(),
+                    Some(transcoder.output_time_base),
+                ),
+                None => {
+                    let parameters = match bitstream_filters.get(ist_index).and_then(Option::as_ref)
+                    {
+                        Some(filter) => filter.output_parameters()?,
+                        None => ist.parameters().clone(),
+                    };
+
+                    (ist.parameters().id(), parameters, None)
+                }
+            };
 
         templates.push(OutputStreamTemplate {
             mapped: mapped as usize,
-            codec_id: ist.parameters().id(),
+            codec_id,
             parameters,
+            time_base,
         });
     }
 
@@ -3388,6 +3788,7 @@ fn process_direct_archive_packet(
     generated_next_dts: &mut [Option<i64>],
     stream_mapping: &[i32],
     bitstream_filters: &mut [Option<BitstreamFilter>],
+    audio_transcoders: &mut [Option<AudioAacTranscoder>],
     output_templates: &mut [OutputStreamTemplate],
     timestamp_states: &mut [TimestampState],
     segment: &mut Option<DirectArchiveSegment>,
@@ -3421,6 +3822,32 @@ fn process_direct_archive_packet(
         ist_time_bases[ist_index],
         generated_durations[ist_index],
     );
+
+    if let Some(transcoder) = audio_transcoders
+        .get_mut(ist_index)
+        .and_then(Option::as_mut)
+    {
+        let output_time_base = transcoder.output_time_base;
+        let generated_duration = transcoder.generated_duration;
+        let encoded_packets = transcoder.transcode_packet(packet, ist_time_bases[ist_index])?;
+
+        for packet in encoded_packets {
+            write_direct_archive_packet_with_time_base(
+                config,
+                shared,
+                info,
+                mapped as usize,
+                packet,
+                output_time_base,
+                generated_duration,
+                output_templates,
+                timestamp_states,
+                segment,
+            )?;
+        }
+
+        return Ok(());
+    }
 
     repair_direct_archive_aac_template_from_packet(
         info,
@@ -3476,15 +3903,88 @@ fn process_direct_archive_packet(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn flush_direct_archive_audio_transcoders(
+    config: &IngestConfig,
+    shared: &SharedState,
+    input_stream_infos: &[InputStreamInfo],
+    stream_mapping: &[i32],
+    audio_transcoders: &mut [Option<AudioAacTranscoder>],
+    output_templates: &mut [OutputStreamTemplate],
+    timestamp_states: &mut [TimestampState],
+    segment: &mut Option<DirectArchiveSegment>,
+) -> Result<(), String> {
+    for (ist_index, transcoder) in audio_transcoders.iter_mut().enumerate() {
+        let Some(transcoder) = transcoder.as_mut() else {
+            continue;
+        };
+        let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
+        if mapped < 0 {
+            continue;
+        }
+        let Some(info) = input_stream_infos.get(ist_index) else {
+            continue;
+        };
+
+        let output_time_base = transcoder.output_time_base;
+        let generated_duration = transcoder.generated_duration;
+        let packets = transcoder.flush()?;
+
+        for packet in packets {
+            write_direct_archive_packet_with_time_base(
+                config,
+                shared,
+                info,
+                mapped as usize,
+                packet,
+                output_time_base,
+                generated_duration,
+                output_templates,
+                timestamp_states,
+                segment,
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn write_direct_archive_packet(
     config: &IngestConfig,
     shared: &SharedState,
     info: &InputStreamInfo,
     ist_index: usize,
     mapped: usize,
-    mut packet: ffmpeg::Packet,
+    packet: ffmpeg::Packet,
     ist_time_bases: &[Rational],
     generated_durations: &[i64],
+    output_templates: &mut [OutputStreamTemplate],
+    timestamp_states: &mut [TimestampState],
+    segment: &mut Option<DirectArchiveSegment>,
+) -> Result<(), String> {
+    write_direct_archive_packet_with_time_base(
+        config,
+        shared,
+        info,
+        mapped,
+        packet,
+        ist_time_bases[ist_index],
+        generated_durations[ist_index],
+        output_templates,
+        timestamp_states,
+        segment,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_direct_archive_packet_with_time_base(
+    config: &IngestConfig,
+    shared: &SharedState,
+    info: &InputStreamInfo,
+    mapped: usize,
+    mut packet: ffmpeg::Packet,
+    input_time_base: Rational,
+    generated_duration: i64,
     output_templates: &mut [OutputStreamTemplate],
     timestamp_states: &mut [TimestampState],
     segment: &mut Option<DirectArchiveSegment>,
@@ -3501,7 +4001,7 @@ fn write_direct_archive_packet(
                 info,
                 mapped,
                 &packet,
-                ist_time_bases[ist_index],
+                input_time_base,
                 output_templates,
             )?
         {
@@ -3541,7 +4041,7 @@ fn write_direct_archive_packet(
                 info,
                 mapped,
                 &packet,
-                ist_time_bases[ist_index],
+                input_time_base,
                 output_templates,
             )?
         {
@@ -3581,12 +4081,12 @@ fn write_direct_archive_packet(
     let output_time_base = ost.time_base();
 
     let timestamp_start = Instant::now();
-    packet.rescale_ts(ist_time_bases[ist_index], output_time_base);
+    packet.rescale_ts(input_time_base, output_time_base);
     normalize_packet_duration(
         &mut packet,
-        ist_time_bases[ist_index],
+        input_time_base,
         output_time_base,
-        generated_durations[ist_index],
+        generated_duration,
     );
     packet.set_position(-1);
     packet.set_stream(mapped);
@@ -3813,6 +4313,9 @@ fn open_direct_archive_segment(
             .add_stream(encoder::find(codec::Id::None))
             .map_err(|e| format!("direct_output_stream_create_failed:{e}"))?;
         ost.set_parameters(template.parameters.clone());
+        if let Some(time_base) = template.time_base {
+            ost.set_time_base(time_base);
+        }
         set_output_codec_tag(&mut ost, template.codec_id);
     }
 
@@ -5080,6 +5583,16 @@ fn hls_audio_codec_compatible(codec_id: codec::Id) -> bool {
         codec_id,
         codec::Id::AAC | codec::Id::AAC_LATM | codec::Id::MP3 | codec::Id::AC3 | codec::Id::EAC3
     )
+}
+
+fn copy_audio_stream(config: &IngestConfig, codec_id: codec::Id) -> bool {
+    config.copy_audio
+        && matches!(config.audio_codec, AudioCodecMode::Copy)
+        && hls_audio_codec_compatible(codec_id)
+}
+
+fn transcode_audio_to_aac(config: &IngestConfig) -> bool {
+    config.copy_audio && matches!(config.audio_codec, AudioCodecMode::Aac)
 }
 
 fn aac_audio_specific_config_from_adts(data: &[u8]) -> Option<[u8; 2]> {
@@ -6600,6 +7113,7 @@ mod tests {
             mapped: 1,
             codec_id: codec::Id::AAC,
             parameters: parameters.clone(),
+            time_base: None,
         };
         assert!(!output_template_ready_for_direct_archive_header(
             &empty_template
@@ -6613,6 +7127,7 @@ mod tests {
             mapped: 1,
             codec_id: codec::Id::AAC,
             parameters,
+            time_base: None,
         };
         assert!(output_template_ready_for_direct_archive_header(
             &ready_template
@@ -7273,6 +7788,7 @@ mod tests {
             segment_duration: 4.0,
             rtsp_transport_tcp,
             copy_audio: false,
+            audio_codec: AudioCodecMode::Copy,
             output_mode: IngestOutputMode::HlsFmp4Fragments,
             target_request_pid: None,
             timestamp_plan: license_guard::IngestTimestampPlan::default(),

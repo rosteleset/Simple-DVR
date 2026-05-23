@@ -94,6 +94,7 @@ defmodule SesameDvr.Config.Writer do
     }
     |> put_optional("push", push_to_map(camera.push))
     |> put_optional("retentionDays", camera.retention_days)
+    |> put_optional("audioCodec", camera.audio_codec)
     |> put_optional("ingestProducer", camera.ingest_producer)
     |> put_optional("authMode", camera.auth_mode)
     |> put_optional("authToken", camera.auth_token)

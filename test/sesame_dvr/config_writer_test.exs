@@ -42,6 +42,7 @@ defmodule SesameDvr.Config.WriterTest do
         %Camera{
           name: "cam1",
           source: "rtsp://example.invalid/stream",
+          audio_codec: "aac",
           ingest_producer: "ffmpeg_nif"
         },
         %Camera{name: "cam2", source: "rtsp://example.invalid/stream2"}
@@ -61,6 +62,7 @@ defmodule SesameDvr.Config.WriterTest do
     assert encoded["ffprobeMaxConcurrency"] == 4
     assert encoded["onvifEventPullIntervalMs"] == 7_000
     assert Enum.at(encoded["cameras"], 0)["ingestProducer"] == "ffmpeg_nif"
+    assert Enum.at(encoded["cameras"], 0)["audioCodec"] == "aac"
 
     assert [
              %{

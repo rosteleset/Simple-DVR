@@ -206,6 +206,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       segment_duration: effective_segment_duration(config, camera, source),
       rtsp_transport_tcp: rtsp_source?(source),
       copy_audio: copy_audio?(camera),
+      audio_codec: audio_codec(camera),
       output_mode: Map.fetch!(output, :output_mode),
       target_request_pid: ArchiveTargetBroker.pid()
     }
@@ -288,6 +289,8 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
           LogRedactor.redact_url(Map.fetch!(opts, :source)),
           "--segment-duration",
           to_string(Map.fetch!(opts, :segment_duration)),
+          "--audio-codec",
+          Map.get(opts, :audio_codec, "copy"),
           "--archive-target",
           "broker"
         ]
@@ -301,6 +304,8 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
           LogRedactor.redact_url(Map.fetch!(opts, :source)),
           "--hls-time",
           to_string(Map.fetch!(opts, :segment_duration)),
+          "--audio-codec",
+          Map.get(opts, :audio_codec, "copy"),
           "--hls-segment-filename",
           Map.fetch!(opts, :segment_pattern),
           Map.fetch!(opts, :playlist_path)
@@ -310,6 +315,10 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
   defp copy_audio?(%Camera{disable_audio: true}), do: false
   defp copy_audio?(_camera), do: true
+
+  defp audio_codec(%Camera{disable_audio: true}), do: "none"
+  defp audio_codec(%Camera{audio_codec: "aac"}), do: "aac"
+  defp audio_codec(_camera), do: "copy"
 
   defp rtsp_source?(source) when is_binary(source), do: String.match?(source, ~r/^rtsps?:\/\//i)
   defp rtsp_source?(_source), do: false

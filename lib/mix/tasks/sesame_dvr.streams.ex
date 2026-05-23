@@ -49,6 +49,7 @@ defmodule Mix.Tasks.SesameDvr.Streams do
     --data JSON          Read JSON body from an inline object
     --disabled           Add or modify with enabled=false
     --retention-days V   Set retentionDays; days by default, or suffix d/h/m
+    --audio-codec CODEC  Set audioCodec; supported values: copy, aac
   """
 
   @switches [
@@ -64,6 +65,7 @@ defmodule Mix.Tasks.SesameDvr.Streams do
     clear_retention_days: :boolean,
     disable_audio: :boolean,
     enable_audio: :boolean,
+    audio_codec: :string,
     file: :string,
     data: :string
   ]
@@ -217,6 +219,7 @@ defmodule Mix.Tasks.SesameDvr.Streams do
       |> put_if_present("source", Keyword.get(opts, :source))
       |> put_enabled(opts)
       |> put_retention_if_present(Keyword.get(opts, :retention_days))
+      |> put_audio_codec_if_present(Keyword.get(opts, :audio_codec))
       |> put_boolean_choice(
         "disableAudio",
         Keyword.get(opts, :disable_audio),
@@ -237,6 +240,7 @@ defmodule Mix.Tasks.SesameDvr.Streams do
     |> put_enabled(opts)
     |> put_retention_if_present(Keyword.get(opts, :retention_days))
     |> put_nil_if("retentionDays", Keyword.get(opts, :clear_retention_days))
+    |> put_audio_codec_if_present(Keyword.get(opts, :audio_codec))
     |> put_boolean_choice(
       "disableAudio",
       Keyword.get(opts, :disable_audio),
@@ -303,6 +307,21 @@ defmodule Mix.Tasks.SesameDvr.Streams do
       end
 
     Map.put(body, "retentionDays", retention_days)
+  end
+
+  defp put_audio_codec_if_present(body, nil), do: body
+
+  defp put_audio_codec_if_present(body, value) do
+    audio_codec =
+      value
+      |> String.trim()
+      |> String.downcase()
+
+    if audio_codec in ["copy", "aac"] do
+      Map.put(body, "audioCodec", audio_codec)
+    else
+      Mix.raise("audioCodec must be one of: copy, aac")
+    end
   end
 
   defp put_boolean_choice(_body, key, true, true), do: Mix.raise("Conflicting #{key} flags")
