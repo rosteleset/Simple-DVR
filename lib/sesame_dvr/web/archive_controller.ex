@@ -12,6 +12,7 @@ defmodule SesameDvr.Web.ArchiveController do
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.Timestamps
+  alias SesameDvr.Onvif
   alias SesameDvr.Profiling
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.VolumeManager
@@ -28,12 +29,40 @@ defmodule SesameDvr.Web.ArchiveController do
   @archive_sliding_safety_seconds 300
   @archive_sliding_min_rate 0.25
   @archive_sliding_max_rate 16.0
+  @motion_playlist_padding_seconds 5
+  @motion_playlist_merge_gap_seconds 10
 
   def playlist_from_query(conn, camera_name, params) do
     with start_at when is_binary(start_at) <- Map.get(params, "start"),
          {:ok, start_unix} <- Timestamps.parse_request_time(start_at),
          {:ok, end_unix} <- parse_archive_end(params, start_unix) do
       playlist(conn, camera_name, start_unix, end_unix, "dvr.m3u8")
+    else
+      nil -> send_resp(conn, 400, "start and end required")
+      {:error, :end_required} -> send_resp(conn, 400, "start and end required")
+      {:error, _reason} -> send_resp(conn, 400, "Invalid timestamp")
+      _other -> send_resp(conn, 400, "Invalid timestamp")
+    end
+  end
+
+  def motion_playlist_from_query(conn, camera_name, params) do
+    with start_at when is_binary(start_at) <- Map.get(params, "start"),
+         {:ok, start_unix} <- Timestamps.parse_request_time(start_at),
+         {:ok, end_unix} <- parse_archive_end(params, start_unix) do
+      motion_archive_playlist(conn, camera_name, start_unix, end_unix)
+    else
+      nil -> send_resp(conn, 400, "start and end required")
+      {:error, :end_required} -> send_resp(conn, 400, "start and end required")
+      {:error, _reason} -> send_resp(conn, 400, "Invalid timestamp")
+      _other -> send_resp(conn, 400, "Invalid timestamp")
+    end
+  end
+
+  def motion_map_from_query(conn, camera_name, params) do
+    with start_at when is_binary(start_at) <- Map.get(params, "start"),
+         {:ok, start_unix} <- Timestamps.parse_request_time(start_at),
+         {:ok, end_unix} <- parse_archive_end(params, start_unix) do
+      motion_archive_map(conn, camera_name, start_unix, end_unix)
     else
       nil -> send_resp(conn, 400, "start and end required")
       {:error, :end_required} -> send_resp(conn, 400, "start and end required")
@@ -91,6 +120,60 @@ defmodule SesameDvr.Web.ArchiveController do
             else
               {:error, conn, status, body} -> send_resp(conn, status, body)
               {:error, reason} -> ControllerHelpers.send_license_error(conn, reason)
+            end
+
+          :error ->
+            send_resp(conn, 404, "Camera not found")
+        end
+      end
+    )
+  end
+
+  defp motion_archive_playlist(conn, camera_name, start_unix, end_unix) do
+    Profiling.span(
+      "web.archive_controller.motion_playlist",
+      %{camera: camera_name, from_unix: start_unix, to_unix: end_unix},
+      fn ->
+        case ControllerHelpers.fetch_camera(camera_name) do
+          {:ok, config, camera} ->
+            with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", true),
+                 {:ok, conn} <-
+                   ControllerHelpers.authorize_license(conn, ["hls_playlist", "archive"]),
+                 :ok <- PlaybackClientLimit.authorize_hls(conn, camera.name),
+                 {:ok, %{playlist: playlist}} <-
+                   build_motion_archive_playlist(config, camera_name, start_unix, end_unix) do
+              HLSSessionStore.track(conn, camera_name, "motion-archive-playlist")
+              ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
+            else
+              {:error, conn, status, body} -> send_resp(conn, status, body)
+              {:error, reason} -> send_archive_playlist_error(conn, reason)
+            end
+
+          :error ->
+            send_resp(conn, 404, "Camera not found")
+        end
+      end
+    )
+  end
+
+  defp motion_archive_map(conn, camera_name, start_unix, end_unix) do
+    Profiling.span(
+      "web.archive_controller.motion_map",
+      %{camera: camera_name, from_unix: start_unix, to_unix: end_unix},
+      fn ->
+        case ControllerHelpers.fetch_camera(camera_name) do
+          {:ok, config, camera} ->
+            with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", true),
+                 {:ok, conn} <-
+                   ControllerHelpers.authorize_license(conn, ["hls_playlist", "archive"]),
+                 {:ok, payload} <-
+                   build_motion_archive_map(config, camera_name, start_unix, end_unix) do
+              conn
+              |> put_resp_header("cache-control", "no-store")
+              |> ControllerHelpers.send_json(200, payload)
+            else
+              {:error, conn, status, body} -> send_resp(conn, status, body)
+              {:error, reason} -> send_archive_playlist_error(conn, reason)
             end
 
           :error ->
@@ -267,6 +350,241 @@ defmodule SesameDvr.Web.ArchiveController do
 
   defp build_media_playlist_from_catalog(_config, _camera_name, _start_unix, _end_unix, _mode),
     do: :unavailable
+
+  defp build_motion_archive_playlist(config, camera_name, start_unix, end_unix)
+       when end_unix > start_unix do
+    with {:ok, payload, playlist_entries} <-
+           build_motion_archive_payload(config, camera_name, start_unix, end_unix),
+         {:ok, playlist} <- build_motion_playlist(playlist_entries, config.segment_duration) do
+      {:ok, Map.put(payload, :playlist, playlist)}
+    end
+  end
+
+  defp build_motion_archive_playlist(_config, _camera_name, _start_unix, _end_unix),
+    do: {:error, "archive_playlist_invalid_range"}
+
+  defp build_motion_archive_map(config, camera_name, start_unix, end_unix)
+       when end_unix > start_unix do
+    with {:ok, payload, _playlist_entries} <-
+           build_motion_archive_payload(config, camera_name, start_unix, end_unix) do
+      {:ok, payload}
+    end
+  end
+
+  defp build_motion_archive_map(_config, _camera_name, _start_unix, _end_unix),
+    do: {:error, "archive_playlist_invalid_range"}
+
+  defp build_motion_archive_payload(config, camera_name, start_unix, end_unix) do
+    windows = motion_archive_windows(camera_name, start_unix, end_unix)
+
+    with {:ok, selected_entries} <-
+           motion_archive_entries(config, camera_name, windows, start_unix, end_unix),
+         playlist_entries <- PlaylistEntries.build(config, camera_name, selected_entries) do
+      mapping = motion_archive_mapping(playlist_entries, config.segment_duration)
+
+      {:ok,
+       %{
+         archiveFrom: start_unix,
+         archiveTo: end_unix,
+         mediaDuration: motion_media_duration(mapping),
+         windows: Enum.map(windows, &%{from: &1.from, to: &1.to}),
+         segments: mapping
+       }, playlist_entries}
+    end
+  end
+
+  defp motion_archive_windows(camera_name, start_unix, end_unix) do
+    camera_name
+    |> Onvif.motion_timeline_for_stream(%{"from" => start_unix, "to" => end_unix})
+    |> Map.get(:intervals, [])
+    |> Enum.filter(&(Map.get(&1, :state) == "motion" or Map.get(&1, "state") == "motion"))
+    |> Enum.map(fn interval ->
+      from = interval |> Map.get(:from, Map.get(interval, "from")) |> numeric_value()
+      to = interval |> Map.get(:to, Map.get(interval, "to")) |> numeric_value()
+
+      %{
+        from: max(start_unix, floor(from - @motion_playlist_padding_seconds)),
+        to: min(end_unix, ceil(to + @motion_playlist_padding_seconds))
+      }
+    end)
+    |> Enum.filter(&(&1.to > &1.from))
+    |> Enum.sort_by(&{&1.from, &1.to})
+    |> merge_motion_windows()
+  rescue
+    error ->
+      Logger.warning("motion archive playlist event lookup failed",
+        camera: camera_name,
+        from_unix: start_unix,
+        to_unix: end_unix,
+        reason: Exception.message(error)
+      )
+
+      []
+  catch
+    :exit, reason ->
+      Logger.warning("motion archive playlist event lookup exited",
+        camera: camera_name,
+        from_unix: start_unix,
+        to_unix: end_unix,
+        reason: inspect(reason)
+      )
+
+      []
+  end
+
+  defp merge_motion_windows(windows) do
+    Enum.reduce(windows, [], fn window, acc ->
+      case acc do
+        [] ->
+          [window]
+
+        [last | rest] ->
+          if window.from <= last.to + @motion_playlist_merge_gap_seconds do
+            [%{last | to: max(last.to, window.to)} | rest]
+          else
+            [window | acc]
+          end
+      end
+    end)
+    |> Enum.reverse()
+  end
+
+  defp motion_archive_entries(_config, _camera_name, [], _start_unix, _end_unix), do: {:ok, []}
+
+  defp motion_archive_entries(config, camera_name, windows, start_unix, end_unix) do
+    from_unix = windows |> List.first() |> Map.get(:from, start_unix)
+    to_unix = windows |> List.last() |> Map.get(:to, end_unix)
+
+    with {:ok, entries} <- archive_entries_in_range(config, camera_name, from_unix, to_unix) do
+      selected =
+        entries
+        |> Enum.filter(&segment_overlaps_windows?(&1, config.segment_duration, windows))
+        |> Enum.sort_by(&(Map.get(&1, :unix) || 0))
+
+      {:ok, selected}
+    end
+  end
+
+  defp archive_entries_in_range(
+         %Config{storage: %Config.Storage{}} = config,
+         camera_name,
+         start_unix,
+         end_unix
+       ) do
+    opts = catalog_reader_opts()
+    {:ok, CatalogReader.entries_in_range(config, camera_name, start_unix, end_unix, opts)}
+  rescue
+    error ->
+      Logger.warning("motion archive playlist catalog entries failed",
+        camera: camera_name,
+        from_unix: start_unix,
+        to_unix: end_unix,
+        reason: Exception.message(error)
+      )
+
+      safe_segment_index_entries_in_range(camera_name, start_unix, end_unix)
+  catch
+    :exit, reason ->
+      Logger.warning("motion archive playlist catalog entries exited",
+        camera: camera_name,
+        from_unix: start_unix,
+        to_unix: end_unix,
+        reason: inspect(reason)
+      )
+
+      safe_segment_index_entries_in_range(camera_name, start_unix, end_unix)
+  end
+
+  defp archive_entries_in_range(_config, camera_name, start_unix, end_unix) do
+    safe_segment_index_entries_in_range(camera_name, start_unix, end_unix)
+  end
+
+  defp segment_overlaps_windows?(entry, segment_duration, windows) do
+    start_unix = Map.get(entry, :unix)
+
+    if is_number(start_unix) do
+      end_unix = start_unix + entry_duration(entry, segment_duration)
+      Enum.any?(windows, &(start_unix < &1.to and end_unix > &1.from))
+    else
+      false
+    end
+  end
+
+  defp build_motion_playlist([], segment_duration) do
+    {:ok,
+     IO.iodata_to_binary([
+       "#EXTM3U\n",
+       "#EXT-X-VERSION:7\n",
+       "#EXT-X-TARGETDURATION:",
+       segment_duration |> target_duration() |> Integer.to_string(),
+       "\n",
+       "#EXT-X-PLAYLIST-TYPE:VOD\n",
+       "#EXT-X-ENDLIST"
+     ])}
+  end
+
+  defp build_motion_playlist(playlist_entries, segment_duration) do
+    PlaylistBuilder.build_entries_checked(playlist_entries, :vod, segment_duration)
+  end
+
+  defp motion_archive_mapping(playlist_entries, segment_duration) do
+    {mapping, _cursor} =
+      Enum.map_reduce(playlist_entries, 0.0, fn entry, media_from ->
+        duration = entry_duration(entry, segment_duration)
+        media_to = media_from + duration
+        archive_from = numeric_value(Map.get(entry, :unix))
+        archive_to = archive_from + duration
+
+        item = %{
+          mediaFrom: round_media_time(media_from),
+          mediaTo: round_media_time(media_to),
+          archiveFrom: archive_from,
+          archiveTo: round_media_time(archive_to),
+          duration: round_media_time(duration),
+          discontinuity: Map.get(entry, :discontinuity) == true
+        }
+
+        {item, media_to}
+      end)
+
+    mapping
+  end
+
+  defp motion_media_duration([]), do: 0
+
+  defp motion_media_duration(mapping) do
+    mapping
+    |> List.last()
+    |> Map.get(:mediaTo, 0)
+  end
+
+  defp entry_duration(%{duration: duration}, _segment_duration)
+       when is_number(duration) and duration > 0,
+       do: duration
+
+  defp entry_duration(_entry, segment_duration)
+       when is_number(segment_duration) and segment_duration > 0,
+       do: segment_duration
+
+  defp entry_duration(_entry, _segment_duration), do: 1
+
+  defp target_duration(segment_duration)
+       when is_number(segment_duration) and segment_duration > 0 do
+    segment_duration
+    |> Float.ceil()
+    |> trunc()
+    |> max(1)
+  end
+
+  defp target_duration(_segment_duration), do: 1
+
+  defp numeric_value(value) when is_integer(value), do: value
+  defp numeric_value(value) when is_float(value), do: value
+  defp numeric_value(_value), do: 0
+
+  defp round_media_time(value) when is_number(value) do
+    Float.round(value * 1.0, 3)
+  end
 
   defp parse_archive_end(params, start_unix) do
     case Map.get(params, "end") do

@@ -7,6 +7,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.OnvifDevice
   alias SesameDvr.Config.Camera.Push
   alias SesameDvr.Config.MultiBitrateStream
   alias SesameDvr.Config.MultiBitrateStream.Variant, as: MultiBitrateVariant
@@ -22,6 +23,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.LicenseGuard
   alias SesameDvr.LicenseLease
   alias SesameDvr.Names
+  alias SesameDvr.Onvif.EventStore
   alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.Router
@@ -1328,6 +1330,101 @@ defmodule SesameDvr.Web.RouterTest do
              "/#{camera_name}/dvr.m3u8?media=1&start=2024-02-28T10:00:00Z&end=2024-02-28T10:00:04Z&token=secret-token"
   end
 
+  test "serves motion-only archive playlist and media time map", %{
+    camera_name: camera_name,
+    segments_root: segments_root
+  } do
+    dir = Path.join(System.tmp_dir!(), "sms_router_events_#{System.unique_integer([:positive])}")
+    old_event_state = :sys.get_state(EventStore)
+    third_unix = @first_unix + 32
+    {:ok, third_relative} = StorageLayout.archive_fmp4_relative_for_unix(third_unix)
+    third_hls_relative = String.trim_trailing(third_relative, ".fmp4") <> ".mp4"
+
+    on_exit(fn ->
+      :sys.replace_state(EventStore, fn _state -> old_event_state end)
+      File.rm_rf(dir)
+    end)
+
+    :sys.replace_state(EventStore, fn _state -> %{dir: dir} end)
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | onvif_devices: [
+            %OnvifDevice{
+              id: "dev1",
+              name: "front yard",
+              host: "camera.local",
+              source_streams: [camera_name]
+            }
+          ]
+      }
+    end)
+
+    write_fmp4(segments_root, camera_name, third_relative, 300)
+    SegmentIndex.archive_changed(camera_name, :test)
+    wait_for_entries(camera_name, 3)
+
+    for {offset, motion} <- [{1, true}, {2, false}, {33, true}, {34, false}] do
+      assert :ok =
+               EventStore.append(
+                 "dev1",
+                 %{
+                   topic: "tns1:RuleEngine/CellMotionDetector/Motion",
+                   eventTime: event_iso(@first_unix + offset),
+                   motion: motion
+                 },
+                 nil
+               )
+    end
+
+    map_conn =
+      conn(
+        :get,
+        "/#{camera_name}/motion_dvr_map.json?start=#{event_iso(@first_unix)}&end=#{event_iso(@first_unix + 40)}"
+      )
+      |> Router.call([])
+
+    assert map_conn.status == 200
+
+    assert %{
+             "archiveFrom" => @first_unix,
+             "mediaDuration" => 12.0,
+             "windows" => [
+               %{"from" => @first_unix, "to" => first_window_to},
+               %{"from" => second_window_from, "to" => _second_window_to}
+             ],
+             "segments" => [
+               %{"mediaFrom" => first_media_from, "mediaTo" => 4.0, "archiveFrom" => @first_unix},
+               %{"mediaFrom" => 4.0, "mediaTo" => 8.0, "archiveFrom" => @second_unix},
+               %{
+                 "mediaFrom" => 8.0,
+                 "mediaTo" => 12.0,
+                 "archiveFrom" => ^third_unix,
+                 "discontinuity" => true
+               }
+             ]
+           } = Jason.decode!(map_conn.resp_body)
+
+    assert first_media_from == 0.0
+    assert first_window_to == @first_unix + 7
+    assert second_window_from == @first_unix + 28
+
+    playlist_conn =
+      conn(
+        :get,
+        "/#{camera_name}/motion_dvr.m3u8?start=#{event_iso(@first_unix)}&end=#{event_iso(@first_unix + 40)}"
+      )
+      |> Router.call([])
+
+    assert playlist_conn.status == 200
+    assert playlist_conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:VOD"
+    assert playlist_conn.resp_body =~ "#EXT-X-DISCONTINUITY"
+    assert playlist_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
+    assert playlist_conn.resp_body =~ "/dvr/#{camera_name}/#{@second_hls_relative}"
+    assert playlist_conn.resp_body =~ "/dvr/#{camera_name}/#{third_hls_relative}"
+  end
+
   test "serves sliding archive media playlist as event playlist", %{camera_name: camera_name} do
     conn =
       conn(
@@ -1496,6 +1593,8 @@ defmodule SesameDvr.Web.RouterTest do
         wait_for_latest_basename(camera_name, basename, attempts - 1)
     end
   end
+
+  defp event_iso(unix), do: unix |> DateTime.from_unix!() |> DateTime.to_iso8601()
 
   defp write_archive_fmp4_segment_at_unix(segments_root, camera_name, unix) do
     datetime = DateTime.from_unix!(unix)

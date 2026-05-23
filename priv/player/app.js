@@ -100,6 +100,9 @@
     motionPlaybackSeeking: false,
     motionPlaybackActiveWindow: null,
     motionPlaybackSeenUntil: null,
+    motionArchiveMap: [],
+    motionArchiveWindows: [],
+    motionArchiveMapKey: null,
     liveFollow: false,
     timelineDrag: null,
     timelinePointers: new Map(),
@@ -945,6 +948,12 @@
     }
   }
 
+  function resetMotionArchiveMap() {
+    state.motionArchiveMap = [];
+    state.motionArchiveWindows = [];
+    state.motionArchiveMapKey = null;
+  }
+
   function normalizeMotionDevices(devices) {
     const byId = new Map();
     for (const device of devices) {
@@ -1286,10 +1295,13 @@
   async function jumpToMotionPlaybackWindow(window) {
     if (!window) return false;
     if (state.archivePlaybackMode !== "motion" || state.mode !== "archive") return false;
+    if (motionArchivePlaybackActive()) return seekMotionArchivePlayback(window.start);
 
+    const previousWindow = state.motionPlaybackActiveWindow;
+    const sameWindow = sameMotionPlaybackWindow(previousWindow, window);
     activateMotionPlaybackWindow(window);
 
-    if (state.mode === "archive" && window.start >= state.archiveStart && window.start < state.archiveEnd) {
+    if (sameWindow && archiveTimeInCurrentPlaylist(window.start)) {
       els.video.currentTime = Math.max(0, window.start - state.archiveStart);
       state.playheadUnix = window.start;
       updateClock();
@@ -1301,6 +1313,22 @@
 
     await playArchiveAt(window.start, { skipMotionAlign: true });
     return true;
+  }
+
+  function sameMotionPlaybackWindow(left, right) {
+    if (!left || !right) return false;
+    return left.start === right.start && left.end === right.end;
+  }
+
+  function archiveTimeInCurrentPlaylist(unix) {
+    return (
+      state.mode === "archive" &&
+      Number.isFinite(unix) &&
+      Number.isFinite(state.archiveStart) &&
+      Number.isFinite(state.archiveEnd) &&
+      unix >= state.archiveStart &&
+      unix < state.archiveEnd
+    );
   }
 
   async function jumpToNextMotionPlayback(searchFrom) {
@@ -1334,7 +1362,10 @@
     if (!Number.isFinite(archiveEnd)) return;
 
     if (state.archivePlaybackMode === "motion") {
-      jumpToNextMotionPlayback(archiveEnd + 0.1).catch((error) =>
+      const nextStart = motionArchivePlaybackActive()
+        ? (motionArchiveLastArchiveTo() || archiveEnd) + 0.1
+        : archiveEnd + 0.1;
+      playMotionArchiveAt(nextStart).catch((error) =>
         setStatus(error.message || String(error), "error")
       );
       return;
@@ -1348,6 +1379,7 @@
 
   function enforceMotionPlayback() {
     if (state.archivePlaybackMode !== "motion" || state.mode !== "archive" || state.motionPlaybackSeeking) return;
+    if (motionArchivePlaybackActive()) return;
     const unix = currentPlaybackUnix();
     if (!Number.isFinite(unix)) return;
 
@@ -1825,6 +1857,7 @@
     state.archiveEnd = null;
     state.archiveSliding = false;
     resetMotionPlaybackWindows();
+    resetMotionArchiveMap();
     state.liveFollow = true;
     state.playheadUnix = nowUnix();
     syncLiveTimelineBounds(state.playheadUnix, true);
@@ -1854,6 +1887,7 @@
     state.archiveEnd = null;
     state.archiveSliding = false;
     resetMotionPlaybackWindows();
+    resetMotionArchiveMap();
     state.liveFollow = true;
     state.playheadUnix = nowUnix();
     syncLiveTimelineBounds(state.playheadUnix, true);
@@ -1869,6 +1903,10 @@
 
   async function playArchiveAt(unix, options = {}) {
     if (!state.dvrEnabled) throw new Error("DVR disabled");
+    if (state.archivePlaybackMode === "motion" && !options.plainArchive) {
+      return playMotionArchiveAt(unix, options);
+    }
+
     if (state.ranges.length === 0) await loadRanges();
     await ensureExactRangesForUnix(unix);
 
@@ -1886,6 +1924,7 @@
     state.archiveEnd = archiveSliding ? rangeEnd : end;
     state.archiveSliding = archiveSliding;
     state.livePlaybackMode = "hls";
+    resetMotionArchiveMap();
     if (state.archivePlaybackMode === "motion" && !options.skipMotionAlign) resetMotionPlaybackWindows();
     state.liveFollow = false;
     state.playheadUnix = start;
@@ -1917,9 +1956,159 @@
       networkErrorRecoveries: options.networkErrorRecoveries,
       stallRecoveries: options.stallRecoveries
     });
-    if (state.archivePlaybackMode === "motion" && !options.skipMotionAlign) {
-      await alignMotionPlaybackToCurrent();
+  }
+
+  async function playMotionArchiveAt(unix, options = {}) {
+    if (!state.dvrEnabled) throw new Error("DVR disabled");
+    if (state.ranges.length === 0) await loadRanges();
+    await ensureExactRangesForUnix(unix);
+
+    const start = availableArchiveTime(unix);
+    if (!start) throw new Error("Нет записи на выбранное время");
+
+    const range = findRange(start);
+    const rangeEnd = range.from + range.duration;
+    const end = Math.min(rangeEnd, start + state.requestedDuration);
+    if (end <= start) throw new Error("Нет записи на выбранное время");
+
+    const payload = await fetchMotionArchivePayload(start, end);
+    const target = motionArchiveSeekTarget(payload.segments, unix);
+    if (!target) throw new Error("Нет событий движения");
+
+    state.mode = "archive";
+    state.archiveStart = start;
+    state.archiveEnd = end;
+    state.archiveSliding = false;
+    state.livePlaybackMode = "hls";
+    state.liveFollow = false;
+    state.playheadUnix = target.archiveUnix;
+    state.motionArchiveMap = payload.segments;
+    state.motionArchiveWindows = payload.windows;
+    state.motionArchiveMapKey = `${start}:${end}`;
+    resetMotionPlaybackWindows({ keepPlaybackPosition: true });
+    els.liveButton.classList.remove("is-live");
+    updateArchivePlaybackToggle();
+    updateJumpInput();
+    ensurePlayheadVisible(target.archiveUnix);
+
+    const params = new URLSearchParams({
+      start: new Date(start * 1000).toISOString(),
+      end: new Date(end * 1000).toISOString(),
+      media: "1"
+    });
+    const path = `/${encodeURIComponent(state.cameraName)}/motion_dvr.m3u8?${params.toString()}`;
+    await playHls(withPlaybackToken(path), "Archive", {
+      live: false,
+      startPosition: target.mediaTime,
+      archiveRecoveries: options.archiveRecoveries,
+      mediaErrorRecoveries: options.mediaErrorRecoveries,
+      networkErrorRecoveries: options.networkErrorRecoveries,
+      stallRecoveries: options.stallRecoveries
+    });
+  }
+
+  async function fetchMotionArchivePayload(start, end) {
+    const params = new URLSearchParams({
+      start: new Date(start * 1000).toISOString(),
+      end: new Date(end * 1000).toISOString()
+    });
+    const path = `/${encodeURIComponent(state.cameraName)}/motion_dvr_map.json?${params.toString()}`;
+    const response = await fetch(withPlaybackToken(path), { headers: { accept: "application/json" } });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    return normalizeMotionArchivePayload(data);
+  }
+
+  function normalizeMotionArchivePayload(data) {
+    const segments = Array.isArray(data?.segments) ? data.segments : [];
+    const windows = Array.isArray(data?.windows) ? data.windows : [];
+
+    return {
+      archiveFrom: Number(data?.archiveFrom),
+      archiveTo: Number(data?.archiveTo),
+      mediaDuration: Number(data?.mediaDuration) || 0,
+      windows: windows
+        .map((window) => ({
+          from: Number(window.from),
+          to: Number(window.to)
+        }))
+        .filter((window) => Number.isFinite(window.from) && Number.isFinite(window.to) && window.to > window.from),
+      segments: segments
+        .map((segment) => ({
+          mediaFrom: Number(segment.mediaFrom),
+          mediaTo: Number(segment.mediaTo),
+          archiveFrom: Number(segment.archiveFrom),
+          archiveTo: Number(segment.archiveTo),
+          duration: Number(segment.duration),
+          discontinuity: segment.discontinuity === true
+        }))
+        .filter(
+          (segment) =>
+            Number.isFinite(segment.mediaFrom) &&
+            Number.isFinite(segment.mediaTo) &&
+            Number.isFinite(segment.archiveFrom) &&
+            Number.isFinite(segment.archiveTo) &&
+            segment.mediaTo > segment.mediaFrom &&
+            segment.archiveTo > segment.archiveFrom
+        )
+        .sort((left, right) => left.mediaFrom - right.mediaFrom || left.archiveFrom - right.archiveFrom)
+    };
+  }
+
+  function motionArchivePlaybackActive() {
+    return state.archivePlaybackMode === "motion" && state.mode === "archive" && state.motionArchiveMap.length > 0;
+  }
+
+  function motionArchiveSeekTarget(segments, archiveUnix) {
+    if (!Array.isArray(segments) || segments.length === 0 || !Number.isFinite(archiveUnix)) return null;
+
+    const exact = segments.find(
+      (segment) => archiveUnix >= segment.archiveFrom && archiveUnix < segment.archiveTo
+    );
+    if (exact) {
+      const offset = Math.max(0, archiveUnix - exact.archiveFrom);
+      return {
+        mediaTime: exact.mediaFrom + Math.min(offset, exact.mediaTo - exact.mediaFrom),
+        archiveUnix
+      };
     }
+
+    const next = segments.find((segment) => segment.archiveFrom > archiveUnix);
+    if (next) return { mediaTime: next.mediaFrom, archiveUnix: next.archiveFrom };
+
+    return null;
+  }
+
+  function motionArchiveTimeFromMediaTime(mediaTime) {
+    const segments = state.motionArchiveMap;
+    if (!Array.isArray(segments) || segments.length === 0 || !Number.isFinite(mediaTime)) return null;
+
+    const segment =
+      segments.find((item) => mediaTime >= item.mediaFrom && mediaTime < item.mediaTo) ||
+      (mediaTime >= segments[segments.length - 1].mediaTo ? segments[segments.length - 1] : null);
+    if (!segment) return null;
+
+    const offset = Math.max(0, Math.min(mediaTime - segment.mediaFrom, segment.mediaTo - segment.mediaFrom));
+    return segment.archiveFrom + offset;
+  }
+
+  function motionArchiveLastArchiveTo() {
+    if (!state.motionArchiveMap.length) return null;
+    return state.motionArchiveMap[state.motionArchiveMap.length - 1].archiveTo;
+  }
+
+  async function seekMotionArchivePlayback(archiveUnix) {
+    const target = motionArchiveSeekTarget(state.motionArchiveMap, archiveUnix);
+    if (target) {
+      els.video.currentTime = Math.max(0, target.mediaTime);
+      state.playheadUnix = target.archiveUnix;
+      updateClock();
+      renderMarkers();
+      if (els.video.paused) await maybePlay();
+      return;
+    }
+
+    await playMotionArchiveAt(archiveUnix);
   }
 
   async function playLiveHls() {
@@ -2102,10 +2291,15 @@
     stopWebRtc();
     stopHls();
     const progress = playbackProgressSample();
+    const live = Boolean(options.live);
+    const startPosition = Number.isFinite(Number(options.startPosition))
+      ? Math.max(0, Number(options.startPosition))
+      : live ? -1 : 0;
     const context = {
       url,
       label,
-      live: Boolean(options.live),
+      live,
+      startPosition,
       archiveSliding: Boolean(options.archiveSliding),
       restarts: 0,
       networkErrorRecoveries: Math.max(0, Number(options.networkErrorRecoveries) || 0),
@@ -2125,6 +2319,9 @@
     try {
       if (nativeHlsAvailable()) {
         els.video.src = url;
+        if (!live && startPosition > 0) {
+          seekNativeHlsStartPosition(startPosition);
+        }
         applySelectedPlaybackRate();
         await maybePlay();
         applySelectedPlaybackRate();
@@ -2137,9 +2334,8 @@
         throw new Error("HLS не поддерживается в этом браузере");
       }
 
-      const live = Boolean(options.live);
       state.hls = new window.Hls({
-        startPosition: live ? -1 : 0,
+        startPosition,
         lowLatencyMode: live,
         backBufferLength: live ? 60 : ARCHIVE_HLS_BACK_BUFFER_SECONDS,
         maxBufferLength: live ? 30 : ARCHIVE_HLS_MAX_BUFFER_SECONDS,
@@ -2154,6 +2350,9 @@
       });
       state.hls.on(window.Hls.Events.ERROR, (_event, data = {}) => handleHlsError(context, data));
       state.hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+        if (!live && startPosition > 0 && Math.abs((els.video.currentTime || 0) - startPosition) > 0.5) {
+          els.video.currentTime = startPosition;
+        }
         applySelectedPlaybackRate();
         maybePlay().then(() => {
           applySelectedPlaybackRate();
@@ -2166,6 +2365,22 @@
       stopHls();
       setStatus(error.message || String(error), "error");
       throw error;
+    }
+  }
+
+  function seekNativeHlsStartPosition(startPosition) {
+    const seek = () => {
+      try {
+        els.video.currentTime = startPosition;
+      } catch (_error) {
+        // Native HLS can reject early seeks until metadata is available.
+      }
+    };
+
+    if (els.video.readyState >= 1) {
+      seek();
+    } else {
+      els.video.addEventListener("loadedmetadata", seek, { once: true });
     }
   }
 
@@ -2560,6 +2775,9 @@
     const current = currentPlaybackUnix();
     if (!current) return;
     const target = current + delta;
+    if (motionArchivePlaybackActive()) {
+      return seekMotionArchivePlayback(target);
+    }
     if (state.mode === "archive" && target >= state.archiveStart && target < state.archiveEnd) {
       els.video.currentTime = Math.max(0, target - state.archiveStart);
       state.playheadUnix = target;
@@ -2578,7 +2796,7 @@
     if (state.playheadDrag) return;
     let timelineChanged = false;
     if (state.mode === "archive" && state.archiveStart) {
-      const playheadUnix = state.archiveStart + els.video.currentTime;
+      const playheadUnix = currentPlaybackUnix();
       state.playheadUnix = state.archiveSliding
         ? playheadUnix
         : Math.min(playheadUnix, state.archiveEnd || Infinity);
@@ -2613,6 +2831,10 @@
 
   function currentPlaybackUnix() {
     if (state.mode === "archive" && state.archiveStart) {
+      if (motionArchivePlaybackActive()) {
+        const mapped = motionArchiveTimeFromMediaTime(els.video.currentTime || 0);
+        if (Number.isFinite(mapped)) return mapped;
+      }
       return state.archiveStart + (els.video.currentTime || 0);
     }
     if (state.mode === "live") return nowUnix();
@@ -3296,13 +3518,19 @@
   }
 
   async function toggleArchivePlaybackMode() {
+    const target = currentPlaybackUnix();
     state.archivePlaybackMode = state.archivePlaybackMode === "motion" ? "all" : "motion";
     resetMotionPlaybackWindows();
     updateArchivePlaybackToggle();
 
     if (state.archivePlaybackMode === "motion" && state.mode === "archive") {
-      await alignMotionPlaybackToCurrent();
+      await playArchiveAt(Number.isFinite(target) ? target : state.playheadUnix);
     } else {
+      resetMotionArchiveMap();
+      if (state.mode === "archive" && Number.isFinite(target)) {
+        await playArchiveAt(target, { plainArchive: true, skipMotionAlign: true });
+        return;
+      }
       restorePlaybackStatus();
     }
   }
