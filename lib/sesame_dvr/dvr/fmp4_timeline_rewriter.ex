@@ -4,12 +4,15 @@ defmodule SesameDvr.DVR.FMP4TimelineRewriter do
   @container_boxes MapSet.new(["moof", "traf", "moov", "trak", "mdia"])
 
   def rewrite_media_timeline(data, opts) when is_binary(data) and is_list(opts) do
-    sequence_number = Keyword.get(opts, :sequence_number)
-    base_decode_time = Keyword.get(opts, :base_decode_time)
+    state = %{
+      sequence_number: Keyword.get(opts, :sequence_number),
+      base_decode_time: Keyword.get(opts, :base_decode_time),
+      first_sequence_number: nil,
+      first_base_decode_time: nil
+    }
 
-    data
-    |> rewrite_boxes(0, byte_size(data), sequence_number, base_decode_time)
-    |> then(&{:ok, &1})
+    {data, _state} = rewrite_boxes(data, 0, byte_size(data), state)
+    {:ok, data}
   rescue
     MatchError -> {:error, :invalid_fragment}
   end
@@ -25,79 +28,93 @@ defmodule SesameDvr.DVR.FMP4TimelineRewriter do
 
   def first_track_timescale(_data), do: nil
 
-  defp rewrite_boxes(data, offset, end_offset, sequence_number, base_decode_time) do
+  defp rewrite_boxes(data, offset, end_offset, state) do
     if offset + 8 <= end_offset do
       case read_box(data, offset, end_offset) do
         {:ok, %{type: type} = box} ->
-          data =
+          {data, state} =
             case type do
-              "mfhd" -> maybe_rewrite_mfhd(data, box, sequence_number)
-              "tfdt" -> maybe_rewrite_tfdt(data, box, base_decode_time)
-              _type -> data
+              "mfhd" -> maybe_rewrite_mfhd(data, box, state)
+              "tfdt" -> maybe_rewrite_tfdt(data, box, state)
+              _type -> {data, state}
             end
 
-          data =
+          {data, state} =
             if MapSet.member?(@container_boxes, type) do
-              rewrite_boxes(
-                data,
-                box.payload_offset,
-                box.end_offset,
-                sequence_number,
-                base_decode_time
-              )
+              rewrite_boxes(data, box.payload_offset, box.end_offset, state)
             else
-              data
+              {data, state}
             end
 
-          rewrite_boxes(data, box.end_offset, end_offset, sequence_number, base_decode_time)
+          rewrite_boxes(data, box.end_offset, end_offset, state)
 
         :error ->
-          data
+          {data, state}
       end
     else
-      data
+      {data, state}
     end
   end
 
-  defp maybe_rewrite_mfhd(data, _box, nil), do: data
-
-  defp maybe_rewrite_mfhd(data, box, sequence_number)
+  defp maybe_rewrite_mfhd(data, box, %{sequence_number: sequence_number} = state)
        when is_integer(sequence_number) and sequence_number >= 0 and sequence_number <= 0xFFFFFFFF do
     offset = box.payload_offset + 4
 
-    if offset + 4 <= box.end_offset do
-      put_u32(data, offset, sequence_number)
+    with true <- offset + 4 <= box.end_offset,
+         original_sequence_number <- read_u32(data, offset),
+         first_sequence_number <- state.first_sequence_number || original_sequence_number,
+         rewritten_sequence_number <-
+           sequence_number + max(original_sequence_number - first_sequence_number, 0),
+         true <- rewritten_sequence_number <= 0xFFFFFFFF do
+      {put_u32(data, offset, rewritten_sequence_number),
+       %{state | first_sequence_number: first_sequence_number}}
     else
-      data
+      _other -> {data, state}
     end
   end
 
-  defp maybe_rewrite_mfhd(data, _box, _sequence_number), do: data
+  defp maybe_rewrite_mfhd(data, _box, state), do: {data, state}
 
-  defp maybe_rewrite_tfdt(data, _box, nil), do: data
-
-  defp maybe_rewrite_tfdt(data, box, base_decode_time)
+  defp maybe_rewrite_tfdt(data, box, %{base_decode_time: base_decode_time} = state)
        when is_integer(base_decode_time) and base_decode_time >= 0 do
+    with {:ok, original_base_decode_time, version, base_offset} <- read_tfdt(data, box),
+         first_base_decode_time <- state.first_base_decode_time || original_base_decode_time,
+         rewritten_base_decode_time <-
+           base_decode_time + max(original_base_decode_time - first_base_decode_time, 0),
+         {:ok, data} <- put_tfdt(data, version, base_offset, rewritten_base_decode_time) do
+      {data, %{state | first_base_decode_time: first_base_decode_time}}
+    else
+      _other -> {data, state}
+    end
+  end
+
+  defp maybe_rewrite_tfdt(data, _box, state), do: {data, state}
+
+  defp read_tfdt(data, box) do
     version_offset = box.payload_offset
     base_offset = box.payload_offset + 4
 
     cond do
       version_offset + 1 > box.end_offset ->
-        data
+        :error
 
       byte_at(data, version_offset) == 1 and base_offset + 8 <= box.end_offset ->
-        put_u64(data, base_offset, base_decode_time)
+        {:ok, read_u64(data, base_offset), 1, base_offset}
 
-      byte_at(data, version_offset) == 0 and base_decode_time <= 0xFFFFFFFF and
-          base_offset + 4 <= box.end_offset ->
-        put_u32(data, base_offset, base_decode_time)
+      byte_at(data, version_offset) == 0 and base_offset + 4 <= box.end_offset ->
+        {:ok, read_u32(data, base_offset), 0, base_offset}
 
       true ->
-        data
+        :error
     end
   end
 
-  defp maybe_rewrite_tfdt(data, _box, _base_decode_time), do: data
+  defp put_tfdt(data, 1, base_offset, value), do: {:ok, put_u64(data, base_offset, value)}
+
+  defp put_tfdt(data, 0, base_offset, value) when value <= 0xFFFFFFFF,
+    do: {:ok, put_u32(data, base_offset, value)}
+
+  defp put_tfdt(_data, _version, _base_offset, _value), do: :error
 
   defp find_track_timescale(data, moov) do
     find_box(data, moov.payload_offset, moov.end_offset, "trak")
@@ -191,6 +208,16 @@ defmodule SesameDvr.DVR.FMP4TimelineRewriter do
   end
 
   defp box_size(_data, _offset, _remaining, _size32), do: :error
+
+  defp read_u32(data, offset) do
+    <<value::32>> = binary_part(data, offset, 4)
+    value
+  end
+
+  defp read_u64(data, offset) do
+    <<value::64>> = binary_part(data, offset, 8)
+    value
+  end
 
   defp put_u32(data, offset, value) do
     <<prefix::binary-size(offset), _old::binary-size(4), suffix::binary>> = data

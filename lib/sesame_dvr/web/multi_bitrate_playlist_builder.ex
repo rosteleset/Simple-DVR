@@ -55,28 +55,33 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
        ) do
     entries
     |> Enum.with_index()
-    |> Enum.map(fn {entry, index} ->
+    |> Enum.map_reduce(0, fn {entry, index}, base_time_us ->
       sequence_number = media_sequence + index
 
-      case segment_proxy_uri(stream.name, variant.name, entry, sequence_number) do
-        nil ->
-          entry
+      entry =
+        case segment_proxy_uri(stream.name, variant.name, entry, sequence_number, base_time_us) do
+          nil ->
+            entry
 
-        segment_uri ->
-          entry
-          |> Map.put(:segment_uri, segment_uri)
-          |> put_proxy_init_uri(segment_uri)
-      end
+          segment_uri ->
+            entry
+            |> Map.put(:segment_uri, segment_uri)
+            |> put_proxy_init_uri(segment_uri)
+        end
+
+      {entry, base_time_us + entry_duration_us(entry)}
     end)
+    |> elem(0)
   end
 
   defp segment_proxy_uri(
          stream_name,
          variant_name,
          %{relative: relative} = entry,
-         sequence_number
+         sequence_number,
+         base_time_us
        )
-       when is_binary(relative) and is_integer(sequence_number) do
+       when is_binary(relative) and is_integer(sequence_number) and is_integer(base_time_us) do
     path =
       [
         "",
@@ -88,14 +93,24 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
       |> Enum.join("/")
 
     query =
-      [{"seq", Integer.to_string(sequence_number)}]
+      [
+        {"seq", Integer.to_string(sequence_number)},
+        {"base_us", Integer.to_string(base_time_us)}
+      ]
       |> maybe_add_volume_query(entry)
       |> URI.encode_query()
 
     path <> "?" <> query
   end
 
-  defp segment_proxy_uri(_stream_name, _variant_name, _entry, _sequence_number), do: nil
+  defp segment_proxy_uri(_stream_name, _variant_name, _entry, _sequence_number, _base_time_us),
+    do: nil
+
+  defp entry_duration_us(%{duration: duration}) when is_number(duration) and duration > 0 do
+    round(duration * 1_000_000)
+  end
+
+  defp entry_duration_us(_entry), do: 0
 
   defp hls_relative(relative) do
     relative

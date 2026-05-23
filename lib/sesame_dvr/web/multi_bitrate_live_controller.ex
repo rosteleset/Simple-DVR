@@ -20,6 +20,7 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
 
   @immutable_cache_control "public, max-age=31536000, immutable"
   @default_video_timescale 90_000
+  @fragment_sequence_stride 32
   @hour_ms 3_600_000
 
   def show(conn, %Config{} = config, %MultiBitrateStream{enabled: true} = stream, resource) do
@@ -150,7 +151,7 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
     case MP4SegmentInfo.for_file(full_path) do
       {:ok, %{init: %{offset: offset, length: length}}} when length > 0 ->
         conn
-        |> put_resp_content_type("video/mp4")
+        |> put_mp4_content_headers()
         |> put_resp_header("cache-control", @immutable_cache_control)
         |> put_resp_header("content-length", Integer.to_string(length))
         |> send_file(200, full_path, offset, length)
@@ -199,7 +200,7 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
          chunk = binary_part(data, offset, length),
          rewritten <- rewrite_media_chunk(conn, data, chunk, relative) do
       conn
-      |> put_resp_content_type("video/mp4")
+      |> put_mp4_content_headers()
       |> put_resp_header("cache-control", @immutable_cache_control)
       |> put_resp_header("accept-ranges", "bytes")
       |> maybe_put_content_range(content_range)
@@ -216,7 +217,7 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
     opts =
       []
       |> maybe_put_sequence_number(conn.query_params)
-      |> maybe_put_base_decode_time(relative, timescale)
+      |> maybe_put_base_decode_time(relative, timescale, conn.query_params)
 
     case FMP4TimelineRewriter.rewrite_media_timeline(chunk, opts) do
       {:ok, rewritten} -> rewritten
@@ -227,8 +228,8 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
   defp maybe_put_sequence_number(opts, %{"seq" => value}) do
     case Integer.parse(value) do
       {sequence_number, ""}
-      when sequence_number >= 0 and sequence_number <= 0xFFFFFFFF ->
-        Keyword.put(opts, :sequence_number, sequence_number)
+      when sequence_number >= 0 and sequence_number <= div(0xFFFFFFFF, @fragment_sequence_stride) ->
+        Keyword.put(opts, :sequence_number, sequence_number * @fragment_sequence_stride)
 
       _other ->
         opts
@@ -237,7 +238,18 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
 
   defp maybe_put_sequence_number(opts, _query_params), do: opts
 
-  defp maybe_put_base_decode_time(opts, relative, timescale)
+  defp maybe_put_base_decode_time(opts, _relative, timescale, %{"base_us" => value})
+       when is_integer(timescale) and timescale > 0 do
+    case Integer.parse(value) do
+      {base_time_us, ""} when base_time_us >= 0 ->
+        Keyword.put(opts, :base_decode_time, div(base_time_us * timescale, 1_000_000))
+
+      _other ->
+        opts
+    end
+  end
+
+  defp maybe_put_base_decode_time(opts, relative, timescale, _query_params)
        when is_integer(timescale) and timescale > 0 do
     case Timestamps.parse_segment_filename_unix_ms(Path.basename(relative)) do
       {:ok, unix_ms} ->
@@ -254,7 +266,13 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
     end
   end
 
-  defp maybe_put_base_decode_time(opts, _relative, _timescale), do: opts
+  defp maybe_put_base_decode_time(opts, _relative, _timescale, _query_params), do: opts
+
+  defp put_mp4_content_headers(conn) do
+    conn
+    |> put_resp_content_type("video/mp4", nil)
+    |> put_resp_header("content-encoding", "identity")
+  end
 
   defp maybe_put_content_range(conn, nil), do: conn
 

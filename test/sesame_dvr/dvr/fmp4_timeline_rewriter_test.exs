@@ -5,11 +5,19 @@ defmodule SesameDvr.DVR.FMP4TimelineRewriterTest do
 
   test "rewrites mfhd sequence number and version 1 tfdt base decode time" do
     fragment =
-      box(
-        "moof",
-        box("mfhd", <<0, 0, 0, 0, 1::32>>) <>
-          box("traf", box("tfdt", <<1, 0, 0, 0, 123::64>>))
-      )
+      [
+        box(
+          "moof",
+          box("mfhd", <<0, 0, 0, 0, 1::32>>) <>
+            box("traf", box("tfdt", <<1, 0, 0, 0, 123::64>>))
+        ),
+        box(
+          "moof",
+          box("mfhd", <<0, 0, 0, 0, 2::32>>) <>
+            box("traf", box("tfdt", <<1, 0, 0, 0, 213::64>>))
+        )
+      ]
+      |> IO.iodata_to_binary()
 
     assert {:ok, rewritten} =
              FMP4TimelineRewriter.rewrite_media_timeline(fragment,
@@ -18,8 +26,11 @@ defmodule SesameDvr.DVR.FMP4TimelineRewriterTest do
              )
 
     assert rewritten =~ <<42::32>>
+    assert rewritten =~ <<43::32>>
     assert rewritten =~ <<9_000::64>>
+    assert rewritten =~ <<9_090::64>>
     refute rewritten =~ <<123::64>>
+    refute rewritten =~ <<213::64>>
   end
 
   test "extracts first track timescale from init boxes" do

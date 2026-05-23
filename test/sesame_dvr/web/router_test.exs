@@ -237,7 +237,7 @@ defmodule SesameDvr.Web.RouterTest do
     refute sub_media_conn.resp_body =~ "#EXT-X-STREAM-INF"
 
     assert sub_media_conn.resp_body =~
-             "/#{group.name}/hls-segment/sub/#{@first_hls_relative}?seq=0"
+             "/#{group.name}/hls-segment/sub/#{@first_hls_relative}?seq=0&base_us=0"
 
     refute sub_media_conn.resp_body =~ "/dvr/#{sub_camera.name}/#{@first_hls_relative}"
     refute sub_media_conn.resp_body =~ "/dvr/#{main_name}/#{@first_hls_relative}"
@@ -245,7 +245,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert sub_media_conn.resp_body =~ "#EXT-X-PROGRAM-DATE-TIME:2024-02-28T10:00:04.000Z"
 
     segment_conn =
-      conn(:get, "/#{group.name}/hls-segment/sub/#{@second_hls_relative}?seq=1")
+      conn(:get, "/#{group.name}/hls-segment/sub/#{@second_hls_relative}?seq=1&base_us=4000000")
       |> put_req_header(
         "range",
         "bytes=#{sub_second.init_length}-#{sub_second.init_length + sub_second.media_length - 1}"
@@ -253,10 +253,10 @@ defmodule SesameDvr.Web.RouterTest do
       |> Router.call([])
 
     assert segment_conn.status == 206
-    assert [content_type] = get_resp_header(segment_conn, "content-type")
-    assert String.starts_with?(content_type, "video/mp4")
+    assert get_resp_header(segment_conn, "content-type") == ["video/mp4"]
+    assert get_resp_header(segment_conn, "content-encoding") == ["identity"]
 
-    expected_base_decode_time = div(rem(@second_ms, 3_600_000) * 90_000, 1_000)
+    expected_base_decode_time = div(4_000_000 * 90_000, 1_000_000)
     assert segment_conn.resp_body =~ <<expected_base_decode_time::64>>
     refute segment_conn.resp_body =~ <<400::64>>
   end
@@ -1417,7 +1417,12 @@ defmodule SesameDvr.Web.RouterTest do
                %{"from" => second_window_from, "to" => _second_window_to}
              ],
              "segments" => [
-               %{"mediaFrom" => first_media_from, "mediaTo" => 4.0, "archiveFrom" => @first_unix},
+               %{
+                 "mediaFrom" => first_media_from,
+                 "mediaTo" => 4.0,
+                 "archiveFrom" => @first_unix,
+                 "uri" => first_uri
+               },
                %{"mediaFrom" => 4.0, "mediaTo" => 8.0, "archiveFrom" => @second_unix},
                %{
                  "mediaFrom" => 8.0,
@@ -1429,6 +1434,7 @@ defmodule SesameDvr.Web.RouterTest do
            } = Jason.decode!(map_conn.resp_body)
 
     assert first_media_from == 0.0
+    assert first_uri == "/dvr/#{camera_name}/#{@first_hls_relative}"
     assert first_window_to == @first_unix + 7
     assert second_window_from == @first_unix + 28
 
@@ -1442,6 +1448,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert playlist_conn.status == 200
     assert playlist_conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:VOD"
     assert playlist_conn.resp_body =~ "#EXT-X-DISCONTINUITY"
+    assert playlist_conn.resp_body =~ "#EXT-X-PROGRAM-DATE-TIME:2024-02-28T10:00:00.000Z"
     assert playlist_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
     assert playlist_conn.resp_body =~ "/dvr/#{camera_name}/#{@second_hls_relative}"
     assert playlist_conn.resp_body =~ "/dvr/#{camera_name}/#{third_hls_relative}"
