@@ -7,12 +7,20 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.MultiBitrateStream
   alias SesameDvr.Config.MultiBitrateStream.Variant
+  alias SesameDvr.DVR.FMP4TimelineRewriter
+  alias SesameDvr.DVR.MP4SegmentInfo
+  alias SesameDvr.DVR.Timestamps
+  alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.HLSMasterPlaylist
   alias SesameDvr.Web.MultiBitratePlaylistBuilder
   alias SesameDvr.Web.PlaybackAuth
   alias SesameDvr.Web.PlaybackClientLimit
+
+  @immutable_cache_control "public, max-age=31536000, immutable"
+  @default_video_timescale 90_000
+  @hour_ms 3_600_000
 
   def show(conn, %Config{} = config, %MultiBitrateStream{enabled: true} = stream, resource) do
     auth_camera = playback_auth_camera(stream)
@@ -33,8 +41,228 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
     send_resp(conn, 404, "Stream not found")
   end
 
+  def segment(conn, stream_name, variant_name, relative_parts) do
+    conn = fetch_query_params(conn)
+
+    with {:ok, config, {:multi_bitrate_stream, %MultiBitrateStream{} = stream}} <-
+           ControllerHelpers.fetch_playback_stream(stream_name),
+         {:ok, %Variant{} = variant} <- variant_for_name(stream, variant_name),
+         {:ok, %Camera{} = camera} <- Config.fetch_camera(config, variant.stream_name),
+         :ok <- PlaybackClientLimit.authorize_hls(conn, stream.name),
+         {:ok, full_path, relative} <-
+           proxy_segment_path(config, camera, relative_parts, conn.query_params) do
+      send_segment_response(conn, full_path, relative)
+    else
+      :error ->
+        send_resp(conn, 404, "Stream not found")
+
+      {:error, :variant_not_found} ->
+        send_resp(conn, 404, "Variant not found")
+
+      {:error, :invalid_path} ->
+        send_resp(conn, 404, "Not found")
+
+      {:error, :not_found} ->
+        send_resp(conn, 404, "Not found")
+
+      {:error, reason} ->
+        ControllerHelpers.send_license_error(conn, reason)
+    end
+  end
+
   defp playback_auth_camera(%MultiBitrateStream{} = stream) do
     %Camera{name: stream.name, auth_mode: stream.auth_mode, auth_token: stream.auth_token}
+  end
+
+  defp variant_for_name(%MultiBitrateStream{variants: variants}, variant_name) do
+    case Enum.find(variants, &(&1.name == variant_name)) do
+      %Variant{} = variant -> {:ok, variant}
+      nil -> {:error, :variant_not_found}
+    end
+  end
+
+  defp proxy_segment_path(config, %Camera{} = camera, relative_parts, query_params)
+       when is_list(relative_parts) do
+    with {:ok, relative} <- proxy_segment_relative(relative_parts),
+         {:ok, full_path} <- resolve_proxy_segment_path(config, camera, relative, query_params),
+         true <- File.regular?(full_path) do
+      {:ok, full_path, relative}
+    else
+      false -> {:error, :not_found}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp proxy_segment_path(_config, _camera, _relative_parts, _query_params),
+    do: {:error, :invalid_path}
+
+  defp proxy_segment_relative([]), do: {:error, :invalid_path}
+
+  defp proxy_segment_relative(relative_parts) do
+    if Enum.any?(relative_parts, &(&1 in ["", ".", "..", "_ingest"])) do
+      {:error, :invalid_path}
+    else
+      relative =
+        relative_parts
+        |> Path.join()
+        |> String.replace_suffix(".mp4", ".fmp4")
+
+      {:ok, relative}
+    end
+  end
+
+  defp resolve_proxy_segment_path(config, camera, relative, %{"volume" => volume_id})
+       when is_binary(volume_id) and volume_id != "" do
+    case ArchiveStorage.volume(config, volume_id) do
+      nil ->
+        {:error, :not_found}
+
+      volume ->
+        case ArchiveStorage.segment_path(volume, camera.name, relative) do
+          nil -> {:error, :invalid_path}
+          full_path -> {:ok, full_path}
+        end
+    end
+  end
+
+  defp resolve_proxy_segment_path(config, camera, relative, _query_params) do
+    root = Path.join(ArchiveStorage.segments_root(config), camera.name)
+
+    case ArchiveStorage.safe_join(root, relative) do
+      nil -> {:error, :invalid_path}
+      full_path -> {:ok, full_path}
+    end
+  end
+
+  defp send_segment_response(conn, full_path, relative) do
+    with {:ok, %{size: size}} when size > 0 <- File.stat(full_path) do
+      if hls_init_request?(conn) do
+        send_proxy_init_file(conn, full_path)
+      else
+        send_rewritten_media_file(conn, full_path, relative, size)
+      end
+    else
+      _other -> send_resp(conn, 404, "Not found")
+    end
+  end
+
+  defp send_proxy_init_file(conn, full_path) do
+    case MP4SegmentInfo.for_file(full_path) do
+      {:ok, %{init: %{offset: offset, length: length}}} when length > 0 ->
+        conn
+        |> put_resp_content_type("video/mp4")
+        |> put_resp_header("cache-control", @immutable_cache_control)
+        |> put_resp_header("content-length", Integer.to_string(length))
+        |> send_file(200, full_path, offset, length)
+
+      _other ->
+        send_resp(conn, 404, "Not found")
+    end
+  end
+
+  defp send_rewritten_media_file(conn, full_path, relative, size) do
+    case ControllerHelpers.range_request(conn, size) do
+      :full ->
+        send_rewritten_media_range(conn, full_path, relative, size, 0, size, nil, 200)
+
+      {:ok, offset, length, content_range} ->
+        send_rewritten_media_range(
+          conn,
+          full_path,
+          relative,
+          size,
+          offset,
+          length,
+          content_range,
+          206
+        )
+
+      :invalid ->
+        conn
+        |> put_resp_header("content-range", "bytes */#{size}")
+        |> send_resp(416, "")
+    end
+  end
+
+  defp send_rewritten_media_range(
+         conn,
+         full_path,
+         relative,
+         _size,
+         offset,
+         length,
+         content_range,
+         status
+       ) do
+    with {:ok, data} <- File.read(full_path),
+         true <- offset + length <= byte_size(data),
+         chunk = binary_part(data, offset, length),
+         rewritten <- rewrite_media_chunk(conn, data, chunk, relative) do
+      conn
+      |> put_resp_content_type("video/mp4")
+      |> put_resp_header("cache-control", @immutable_cache_control)
+      |> put_resp_header("accept-ranges", "bytes")
+      |> maybe_put_content_range(content_range)
+      |> put_resp_header("content-length", Integer.to_string(byte_size(rewritten)))
+      |> send_resp(status, rewritten)
+    else
+      _other -> send_resp(conn, 404, "Not found")
+    end
+  end
+
+  defp rewrite_media_chunk(conn, data, chunk, relative) do
+    timescale = FMP4TimelineRewriter.first_track_timescale(data) || @default_video_timescale
+
+    opts =
+      []
+      |> maybe_put_sequence_number(conn.query_params)
+      |> maybe_put_base_decode_time(relative, timescale)
+
+    case FMP4TimelineRewriter.rewrite_media_timeline(chunk, opts) do
+      {:ok, rewritten} -> rewritten
+      {:error, _reason} -> chunk
+    end
+  end
+
+  defp maybe_put_sequence_number(opts, %{"seq" => value}) do
+    case Integer.parse(value) do
+      {sequence_number, ""}
+      when sequence_number >= 0 and sequence_number <= 0xFFFFFFFF ->
+        Keyword.put(opts, :sequence_number, sequence_number)
+
+      _other ->
+        opts
+    end
+  end
+
+  defp maybe_put_sequence_number(opts, _query_params), do: opts
+
+  defp maybe_put_base_decode_time(opts, relative, timescale)
+       when is_integer(timescale) and timescale > 0 do
+    case Timestamps.parse_segment_filename_unix_ms(Path.basename(relative)) do
+      {:ok, unix_ms} ->
+        base_decode_time =
+          unix_ms
+          |> rem(@hour_ms)
+          |> Kernel.*(timescale)
+          |> div(1_000)
+
+        Keyword.put(opts, :base_decode_time, base_decode_time)
+
+      {:error, _reason} ->
+        opts
+    end
+  end
+
+  defp maybe_put_base_decode_time(opts, _relative, _timescale), do: opts
+
+  defp maybe_put_content_range(conn, nil), do: conn
+
+  defp maybe_put_content_range(conn, content_range),
+    do: put_resp_header(conn, "content-range", content_range)
+
+  defp hls_init_request?(conn) do
+    Map.get(conn.query_params, "init") in ["1", "true"]
   end
 
   defp send_playlist(conn, config, stream, resource) do

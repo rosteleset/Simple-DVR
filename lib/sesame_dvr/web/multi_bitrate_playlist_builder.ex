@@ -25,6 +25,7 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
          playlist_entries <-
            config
            |> PlaylistEntries.build(variant.stream_name, selected_entries)
+           |> with_segment_proxy_uris(stream, variant, media_sequence)
            |> with_program_date_times(),
          {:ok, playlist} <-
            PlaylistBuilder.build_entries_checked(
@@ -45,6 +46,78 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
       end
     end)
   end
+
+  defp with_segment_proxy_uris(
+         entries,
+         %MultiBitrateStream{} = stream,
+         %Variant{} = variant,
+         media_sequence
+       ) do
+    entries
+    |> Enum.with_index()
+    |> Enum.map(fn {entry, index} ->
+      sequence_number = media_sequence + index
+
+      case segment_proxy_uri(stream.name, variant.name, entry, sequence_number) do
+        nil ->
+          entry
+
+        segment_uri ->
+          entry
+          |> Map.put(:segment_uri, segment_uri)
+          |> put_proxy_init_uri(segment_uri)
+      end
+    end)
+  end
+
+  defp segment_proxy_uri(
+         stream_name,
+         variant_name,
+         %{relative: relative} = entry,
+         sequence_number
+       )
+       when is_binary(relative) and is_integer(sequence_number) do
+    path =
+      [
+        "",
+        encode_path_segment(stream_name),
+        "hls-segment",
+        encode_path_segment(variant_name),
+        hls_relative(relative)
+      ]
+      |> Enum.join("/")
+
+    query =
+      [{"seq", Integer.to_string(sequence_number)}]
+      |> maybe_add_volume_query(entry)
+      |> URI.encode_query()
+
+    path <> "?" <> query
+  end
+
+  defp segment_proxy_uri(_stream_name, _variant_name, _entry, _sequence_number), do: nil
+
+  defp hls_relative(relative) do
+    relative
+    |> Path.split()
+    |> Enum.map(&encode_path_segment/1)
+    |> Enum.join("/")
+    |> String.replace_suffix(".fmp4", ".mp4")
+  end
+
+  defp maybe_add_volume_query(params, %{volume_id: volume_id}) when is_binary(volume_id) do
+    [{"volume", volume_id} | params]
+  end
+
+  defp maybe_add_volume_query(params, _entry), do: params
+
+  defp put_proxy_init_uri(%{init_uri: init_uri} = entry, segment_uri) when is_binary(init_uri) do
+    Map.put(entry, :init_uri, segment_uri <> "&init=1")
+  end
+
+  defp put_proxy_init_uri(entry, _segment_uri), do: entry
+
+  defp encode_path_segment(segment), do: URI.encode(segment, &URI.char_unreserved?/1)
 
   defp entry_program_date_time(%{unix_ms: unix_ms}) when is_integer(unix_ms) and unix_ms >= 0 do
     format_program_date_time(unix_ms, :millisecond)

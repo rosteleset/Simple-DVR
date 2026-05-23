@@ -198,7 +198,7 @@ defmodule SesameDvr.Web.RouterTest do
     on_exit(fn -> FFprobeStore.clear(sub_camera.name) end)
 
     write_fmp4(segments_root, sub_camera.name, @first_relative, 300)
-    write_fmp4(segments_root, sub_camera.name, @second_relative, 400)
+    sub_second = write_fmp4(segments_root, sub_camera.name, @second_relative, 400)
     start_supervised!({SegmentIndex, sub_camera}, id: {:segment_index, sub_camera.name})
     wait_for_entries(sub_camera.name, 2)
 
@@ -235,10 +235,30 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert sub_media_conn.status == 200
     refute sub_media_conn.resp_body =~ "#EXT-X-STREAM-INF"
-    assert sub_media_conn.resp_body =~ "/dvr/#{sub_camera.name}/#{@first_hls_relative}"
+
+    assert sub_media_conn.resp_body =~
+             "/#{group.name}/hls-segment/sub/#{@first_hls_relative}?seq=0"
+
+    refute sub_media_conn.resp_body =~ "/dvr/#{sub_camera.name}/#{@first_hls_relative}"
     refute sub_media_conn.resp_body =~ "/dvr/#{main_name}/#{@first_hls_relative}"
     assert sub_media_conn.resp_body =~ "#EXT-X-PROGRAM-DATE-TIME:2024-02-28T10:00:00.000Z"
     assert sub_media_conn.resp_body =~ "#EXT-X-PROGRAM-DATE-TIME:2024-02-28T10:00:04.000Z"
+
+    segment_conn =
+      conn(:get, "/#{group.name}/hls-segment/sub/#{@second_hls_relative}?seq=1")
+      |> put_req_header(
+        "range",
+        "bytes=#{sub_second.init_length}-#{sub_second.init_length + sub_second.media_length - 1}"
+      )
+      |> Router.call([])
+
+    assert segment_conn.status == 206
+    assert [content_type] = get_resp_header(segment_conn, "content-type")
+    assert String.starts_with?(content_type, "video/mp4")
+
+    expected_base_decode_time = div(rem(@second_ms, 3_600_000) * 90_000, 1_000)
+    assert segment_conn.resp_body =~ <<expected_base_decode_time::64>>
+    refute segment_conn.resp_body =~ <<400::64>>
   end
 
   test "aligns multibitrate media playlists to the slowest variant live edge",
@@ -275,9 +295,9 @@ defmodule SesameDvr.Web.RouterTest do
       |> Router.call([])
 
     assert main_media_conn.status == 200
-    assert main_media_conn.resp_body =~ "/dvr/#{main_name}/#{@first_hls_relative}"
-    assert main_media_conn.resp_body =~ "/dvr/#{main_name}/#{@second_hls_relative}"
-    refute main_media_conn.resp_body =~ "/dvr/#{main_name}/#{@third_hls_relative}"
+    assert main_media_conn.resp_body =~ "/#{group.name}/hls-segment/main/#{@first_hls_relative}"
+    assert main_media_conn.resp_body =~ "/#{group.name}/hls-segment/main/#{@second_hls_relative}"
+    refute main_media_conn.resp_body =~ "/#{group.name}/hls-segment/main/#{@third_hls_relative}"
   end
 
   test "serves live-only static image top-level playlist directly as media playlist",
@@ -1659,7 +1679,14 @@ defmodule SesameDvr.Web.RouterTest do
     ftyp = box("ftyp", "isom")
     moov = box("moov", ["metadata", hvcc_payload()])
     styp = box("styp", "msdh")
-    moof = box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, base_decode_time::64>>)))
+
+    moof =
+      box(
+        "moof",
+        box("mfhd", <<0, 0, 0, 0, 1::32>>) <>
+          box("traf", box("tfdt", <<1, 0, 0, 0, base_decode_time::64>>))
+      )
+
     mdat = box("mdat", "media")
 
     File.write!(path, [ftyp, moov, styp, moof, mdat])

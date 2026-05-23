@@ -22,6 +22,7 @@ defmodule SesameDvr.Web.Router do
   alias SesameDvr.Web.PlaybackClientLimit
   alias SesameDvr.Web.PreviewController
   alias SesameDvr.Web.PushIngestController
+  alias SesameDvr.Web.MultiBitrateLiveController
   alias SesameDvr.Web.PlayerController
   alias SesameDvr.Web.SessionController
   alias SesameDvr.Web.StatusController
@@ -575,6 +576,10 @@ defmodule SesameDvr.Web.Router do
     StatusController.motion_events(conn, camera)
   end
 
+  get "/:stream/hls-segment/:variant/*relative_parts" do
+    MultiBitrateLiveController.segment(conn, stream, variant, relative_parts)
+  end
+
   get "/:camera/preview.mp4" do
     PreviewController.latest(conn, camera)
   end
@@ -730,6 +735,10 @@ defmodule SesameDvr.Web.Router do
   defp maybe_send_playback_cors_preflight(conn, _opts), do: conn
 
   defp playback_cors_request?(%Plug.Conn{path_info: ["dvr" | _rest]}), do: true
+
+  defp playback_cors_request?(%Plug.Conn{path_info: [_stream, "hls-segment", _variant | _rest]}),
+    do: true
+
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "dvr.m3u8"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "motion_dvr.m3u8"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "motion_dvr_map.json"]}), do: true
@@ -757,6 +766,10 @@ defmodule SesameDvr.Web.Router do
   defp playback_cors_request?(_conn), do: false
 
   defp hot_media_request?(%Plug.Conn{path_info: ["dvr" | _rest]}), do: true
+
+  defp hot_media_request?(%Plug.Conn{path_info: [_stream, "hls-segment", _variant | _rest]}),
+    do: true
+
   defp hot_media_request?(%Plug.Conn{path_info: [_camera, "dvr.m3u8"]}), do: true
   defp hot_media_request?(%Plug.Conn{path_info: [_camera, "motion_dvr.m3u8"]}), do: true
   defp hot_media_request?(%Plug.Conn{path_info: [_camera, "preview.jpg"]}), do: true

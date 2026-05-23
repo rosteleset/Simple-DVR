@@ -61,9 +61,11 @@ defmodule SesameDvr.DVR.PlaylistEntries do
       :duration_exact,
       :init_byterange,
       :init_signature,
+      :relative,
       :segment_byterange,
       :unix,
-      :unix_ms
+      :unix_ms,
+      :volume_id
     ])
     |> put_unix_ms(relative)
     |> Map.put(:segment_uri, segment_uri)
