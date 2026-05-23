@@ -1579,6 +1579,19 @@ defmodule SesameDvr.Web.RouterTest do
     assert playlist_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
     assert playlist_conn.resp_body =~ "/dvr/#{camera_name}/#{@second_hls_relative}"
     assert playlist_conn.resp_body =~ "/dvr/#{camera_name}/#{third_hls_relative}"
+
+    sliding_playlist_conn =
+      conn(
+        :get,
+        "/#{camera_name}/motion_dvr.m3u8?start=#{event_iso(@first_unix)}&end=#{event_iso(@first_unix + 8)}&sliding=1&window=300&rate=16&clientStartedMs=0&maxEnd=#{event_iso(@first_unix + 40)}"
+      )
+      |> Router.call([])
+
+    assert sliding_playlist_conn.status == 200
+    assert get_resp_header(sliding_playlist_conn, "cache-control") == ["no-cache"]
+    assert sliding_playlist_conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:EVENT"
+    refute sliding_playlist_conn.resp_body =~ "#EXT-X-ENDLIST"
+    assert sliding_playlist_conn.resp_body =~ "/dvr/#{camera_name}/#{third_hls_relative}"
   end
 
   test "serves sliding archive media playlist as event playlist", %{camera_name: camera_name} do

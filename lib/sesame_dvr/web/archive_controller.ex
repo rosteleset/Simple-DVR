@@ -49,7 +49,8 @@ defmodule SesameDvr.Web.ArchiveController do
     with start_at when is_binary(start_at) <- Map.get(params, "start"),
          {:ok, start_unix} <- Timestamps.parse_request_time(start_at),
          {:ok, end_unix} <- parse_archive_end(params, start_unix) do
-      motion_archive_playlist(conn, camera_name, start_unix, end_unix)
+      request = archive_playlist_request(params, start_unix, end_unix)
+      motion_archive_playlist(conn, camera_name, start_unix, request)
     else
       nil -> send_resp(conn, 400, "start and end required")
       {:error, :end_required} -> send_resp(conn, 400, "start and end required")
@@ -62,7 +63,8 @@ defmodule SesameDvr.Web.ArchiveController do
     with start_at when is_binary(start_at) <- Map.get(params, "start"),
          {:ok, start_unix} <- Timestamps.parse_request_time(start_at),
          {:ok, end_unix} <- parse_archive_end(params, start_unix) do
-      motion_archive_map(conn, camera_name, start_unix, end_unix)
+      request = archive_playlist_request(params, start_unix, end_unix)
+      motion_archive_map(conn, camera_name, start_unix, request)
     else
       nil -> send_resp(conn, 400, "start and end required")
       {:error, :end_required} -> send_resp(conn, 400, "start and end required")
@@ -129,7 +131,9 @@ defmodule SesameDvr.Web.ArchiveController do
     )
   end
 
-  defp motion_archive_playlist(conn, camera_name, start_unix, end_unix) do
+  defp motion_archive_playlist(conn, camera_name, start_unix, request) do
+    end_unix = request.end_unix
+
     Profiling.span(
       "web.archive_controller.motion_playlist",
       %{camera: camera_name, from_unix: start_unix, to_unix: end_unix},
@@ -141,9 +145,15 @@ defmodule SesameDvr.Web.ArchiveController do
                    ControllerHelpers.authorize_license(conn, ["hls_playlist", "archive"]),
                  :ok <- PlaybackClientLimit.authorize_hls(conn, camera.name),
                  {:ok, %{playlist: playlist}} <-
-                   build_motion_archive_playlist(config, camera_name, start_unix, end_unix) do
+                   build_motion_archive_playlist(
+                     config,
+                     camera_name,
+                     start_unix,
+                     end_unix,
+                     request.mode
+                   ) do
               HLSSessionStore.track(conn, camera_name, "motion-archive-playlist")
-              ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
+              ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: request.no_cache?)
             else
               {:error, conn, status, body} -> send_resp(conn, status, body)
               {:error, reason} -> send_archive_playlist_error(conn, reason)
@@ -156,7 +166,9 @@ defmodule SesameDvr.Web.ArchiveController do
     )
   end
 
-  defp motion_archive_map(conn, camera_name, start_unix, end_unix) do
+  defp motion_archive_map(conn, camera_name, start_unix, request) do
+    end_unix = request.end_unix
+
     Profiling.span(
       "web.archive_controller.motion_map",
       %{camera: camera_name, from_unix: start_unix, to_unix: end_unix},
@@ -351,16 +363,16 @@ defmodule SesameDvr.Web.ArchiveController do
   defp build_media_playlist_from_catalog(_config, _camera_name, _start_unix, _end_unix, _mode),
     do: :unavailable
 
-  defp build_motion_archive_playlist(config, camera_name, start_unix, end_unix)
+  defp build_motion_archive_playlist(config, camera_name, start_unix, end_unix, mode)
        when end_unix > start_unix do
     with {:ok, payload, playlist_entries} <-
            build_motion_archive_payload(config, camera_name, start_unix, end_unix),
-         {:ok, playlist} <- build_motion_playlist(playlist_entries, config.segment_duration) do
+         {:ok, playlist} <- build_motion_playlist(playlist_entries, mode, config.segment_duration) do
       {:ok, Map.put(payload, :playlist, playlist)}
     end
   end
 
-  defp build_motion_archive_playlist(_config, _camera_name, _start_unix, _end_unix),
+  defp build_motion_archive_playlist(_config, _camera_name, _start_unix, _end_unix, _mode),
     do: {:error, "archive_playlist_invalid_range"}
 
   defp build_motion_archive_map(config, camera_name, start_unix, end_unix)
@@ -549,7 +561,20 @@ defmodule SesameDvr.Web.ArchiveController do
     end
   end
 
-  defp build_motion_playlist([], segment_duration) do
+  defp build_motion_playlist([], :event, segment_duration) do
+    {:ok,
+     IO.iodata_to_binary([
+       "#EXTM3U\n",
+       "#EXT-X-VERSION:7\n",
+       "#EXT-X-TARGETDURATION:",
+       segment_duration |> target_duration() |> Integer.to_string(),
+       "\n",
+       "#EXT-X-PLAYLIST-TYPE:EVENT\n",
+       "#EXT-X-MEDIA-SEQUENCE:0\n"
+     ])}
+  end
+
+  defp build_motion_playlist([], _mode, segment_duration) do
     {:ok,
      IO.iodata_to_binary([
        "#EXTM3U\n",
@@ -562,8 +587,8 @@ defmodule SesameDvr.Web.ArchiveController do
      ])}
   end
 
-  defp build_motion_playlist(playlist_entries, segment_duration) do
-    PlaylistBuilder.build_entries_checked(playlist_entries, :vod, segment_duration)
+  defp build_motion_playlist(playlist_entries, mode, segment_duration) do
+    PlaylistBuilder.build_entries_checked(playlist_entries, mode, segment_duration)
   end
 
   defp motion_archive_mapping(playlist_entries, segment_duration) do

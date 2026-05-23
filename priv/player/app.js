@@ -103,6 +103,9 @@
     motionArchiveMap: [],
     motionArchiveWindows: [],
     motionArchiveMapKey: null,
+    motionArchiveMapUrl: "",
+    motionArchiveMapTimer: null,
+    motionArchiveMapRefreshing: false,
     motionArchiveContinuing: false,
     liveFollow: false,
     timelineDrag: null,
@@ -950,9 +953,12 @@
   }
 
   function resetMotionArchiveMap() {
+    stopMotionArchiveMapRefresh();
     state.motionArchiveMap = [];
     state.motionArchiveWindows = [];
     state.motionArchiveMapKey = null;
+    state.motionArchiveMapUrl = "";
+    state.motionArchiveMapRefreshing = false;
     state.motionArchiveContinuing = false;
   }
 
@@ -1974,38 +1980,42 @@
 
     const range = findRange(start);
     const rangeEnd = range.from + range.duration;
+    const archiveSliding = archiveSlidingPlaylistEnabled();
     const end = Math.min(rangeEnd, start + state.requestedDuration);
     if (end <= start) throw new Error("Нет записи на выбранное время");
 
-    const payload = await fetchMotionArchivePayload(start, end);
+    const playlistEnd = archiveSliding ? Math.min(rangeEnd, start + ARCHIVE_SLIDING_WINDOW_SECONDS) : end;
+    const slidingStartedMs = Date.now();
+    const payloadUrl = motionArchiveMapUrl(start, playlistEnd, archiveSliding, rangeEnd, slidingStartedMs);
+    const payload = await fetchMotionArchivePayload(payloadUrl);
     const target = motionArchiveSeekTarget(payload.segments, unix);
     if (!target) throw new Error("Нет событий движения");
 
     state.mode = "archive";
     state.archiveStart = start;
-    state.archiveEnd = end;
-    state.archiveSliding = false;
+    state.archiveEnd = archiveSliding ? rangeEnd : end;
+    state.archiveSliding = archiveSliding;
     state.livePlaybackMode = "hls";
     state.liveFollow = false;
     state.playheadUnix = target.archiveUnix;
     state.motionArchiveMap = payload.segments;
     state.motionArchiveWindows = payload.windows;
-    state.motionArchiveMapKey = `${start}:${end}`;
+    state.motionArchiveMapKey = `${start}:${archiveSliding ? rangeEnd : end}:${archiveSliding ? "sliding" : "vod"}`;
+    state.motionArchiveMapUrl = payloadUrl;
+    startMotionArchiveMapRefresh();
     resetMotionPlaybackWindows({ keepPlaybackPosition: true });
     els.liveButton.classList.remove("is-live");
     updateArchivePlaybackToggle();
     updateJumpInput();
     ensurePlayheadVisible(target.archiveUnix);
 
-    const params = new URLSearchParams({
-      start: new Date(start * 1000).toISOString(),
-      end: new Date(end * 1000).toISOString(),
-      media: "1"
-    });
+    const params = motionArchivePlaylistParams(start, playlistEnd, archiveSliding, rangeEnd, slidingStartedMs);
+    params.set("media", "1");
     const path = `/${encodeURIComponent(state.cameraName)}/motion_dvr.m3u8?${params.toString()}`;
     await playHls(withPlaybackToken(path), "Archive", {
       live: false,
       startPosition: target.mediaTime,
+      archiveSliding,
       archiveRecoveries: options.archiveRecoveries,
       mediaErrorRecoveries: options.mediaErrorRecoveries,
       networkErrorRecoveries: options.networkErrorRecoveries,
@@ -2013,12 +2023,27 @@
     });
   }
 
-  async function fetchMotionArchivePayload(start, end) {
+  function motionArchivePlaylistParams(start, end, archiveSliding, rangeEnd, startedMs = Date.now()) {
     const params = new URLSearchParams({
       start: new Date(start * 1000).toISOString(),
       end: new Date(end * 1000).toISOString()
     });
-    const path = `/${encodeURIComponent(state.cameraName)}/motion_dvr_map.json?${params.toString()}`;
+    if (archiveSliding) {
+      params.set("sliding", "1");
+      params.set("window", String(ARCHIVE_SLIDING_WINDOW_SECONDS));
+      params.set("rate", String(selectedPlaybackRate()));
+      params.set("clientStartedMs", String(startedMs));
+      params.set("maxEnd", new Date(rangeEnd * 1000).toISOString());
+    }
+    return params;
+  }
+
+  function motionArchiveMapUrl(start, end, archiveSliding, rangeEnd, startedMs) {
+    const params = motionArchivePlaylistParams(start, end, archiveSliding, rangeEnd, startedMs);
+    return `/${encodeURIComponent(state.cameraName)}/motion_dvr_map.json?${params.toString()}`;
+  }
+
+  async function fetchMotionArchivePayload(path) {
     const response = await fetch(withPlaybackToken(path), { headers: { accept: "application/json" } });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
@@ -2067,6 +2092,43 @@
     return state.archivePlaybackMode === "motion" && state.mode === "archive" && state.motionArchiveMap.length > 0;
   }
 
+  function startMotionArchiveMapRefresh() {
+    stopMotionArchiveMapRefresh();
+    if (!state.archiveSliding || !state.motionArchiveMapUrl) return;
+    state.motionArchiveMapTimer = window.setInterval(() => {
+      guarded(refreshMotionArchiveMap);
+    }, RANGE_REFRESH_MS);
+  }
+
+  function stopMotionArchiveMapRefresh() {
+    if (state.motionArchiveMapTimer) {
+      window.clearInterval(state.motionArchiveMapTimer);
+      state.motionArchiveMapTimer = null;
+    }
+  }
+
+  async function refreshMotionArchiveMap() {
+    if (
+      state.motionArchiveMapRefreshing ||
+      !state.archiveSliding ||
+      !motionArchivePlaybackActive() ||
+      !state.motionArchiveMapUrl
+    ) {
+      return;
+    }
+
+    state.motionArchiveMapRefreshing = true;
+    try {
+      const payload = await fetchMotionArchivePayload(state.motionArchiveMapUrl);
+      if (!payload.segments.length) return;
+      state.motionArchiveMap = payload.segments;
+      state.motionArchiveWindows = payload.windows;
+      renderMarkers();
+    } finally {
+      state.motionArchiveMapRefreshing = false;
+    }
+  }
+
   function motionArchiveSeekTarget(segments, archiveUnix) {
     if (!Array.isArray(segments) || segments.length === 0 || !Number.isFinite(archiveUnix)) return null;
 
@@ -2088,9 +2150,12 @@
   }
 
   function motionArchiveTimeFromMediaTime(mediaTime) {
-    const currentSegmentTime = motionArchiveTimeFromCurrentFragment(mediaTime);
-    if (Number.isFinite(currentSegmentTime)) return currentSegmentTime;
+    const mappedTime = motionArchiveTimeFromMap(mediaTime);
+    if (Number.isFinite(mappedTime)) return mappedTime;
+    return motionArchiveTimeFromCurrentFragment(mediaTime);
+  }
 
+  function motionArchiveTimeFromMap(mediaTime) {
     const segments = state.motionArchiveMap;
     if (!Array.isArray(segments) || segments.length === 0 || !Number.isFinite(mediaTime)) return null;
 
@@ -2453,14 +2518,18 @@
     const segments = state.motionArchiveMap;
     if (!frag || !Array.isArray(segments) || segments.length === 0) return null;
 
-    const uri = normalizedMediaUri(frag.relurl || frag.url || "");
-    if (uri) {
-      const byUri = segments.find((segment) => normalizedMediaUri(segment.uri) === uri);
-      if (byUri) return byUri;
-    }
-
     const sn = Number(frag.sn);
     if (Number.isInteger(sn) && sn >= 0 && sn < segments.length) return segments[sn];
+
+    const uri = normalizedMediaUri(frag.relurl || frag.url || "");
+    if (uri) {
+      const byterange = normalizedByteRange(frag);
+      const byUri = segments.find((segment) => {
+        if (normalizedMediaUri(segment.uri) !== uri) return false;
+        return !byterange || !segment.byterange || normalizedByteRange(segment) === byterange;
+      });
+      if (byUri) return byUri;
+    }
 
     const mediaTime = hlsFragmentStartTime(frag, null);
     if (Number.isFinite(mediaTime)) {
@@ -2471,6 +2540,27 @@
     }
 
     return null;
+  }
+
+  function normalizedByteRange(value) {
+    const range = value?.byterange || value?.byteRange || value?.rawByteRange;
+    if (typeof range === "string" && range.length) return range;
+    if (Array.isArray(range) && range.length >= 2) {
+      const start = Number(range[0]);
+      const end = Number(range[1]);
+      if (Number.isFinite(start) && Number.isFinite(end) && end >= start) return `${end - start}@${start}`;
+    }
+
+    const offset = value?.byteRangeStartOffset ?? value?.byteRangeStart ?? value?.startOffset;
+    const end = value?.byteRangeEndOffset ?? value?.byteRangeEnd ?? value?.endOffset;
+    if (Number.isFinite(offset) && Number.isFinite(end) && end >= offset) return `${end - offset}@${offset}`;
+
+    const segmentRange = value?.byterange;
+    if (segmentRange && Number.isFinite(segmentRange.length) && Number.isFinite(segmentRange.offset)) {
+      return `${segmentRange.length}@${segmentRange.offset}`;
+    }
+
+    return "";
   }
 
   function hlsFragmentStartTime(frag, fallbackSegment) {
@@ -3907,6 +3997,7 @@
     if (state.rangesLoadTimer) window.clearTimeout(state.rangesLoadTimer);
     if (state.motionTimer) window.clearInterval(state.motionTimer);
     if (state.motionLoadTimer) window.clearTimeout(state.motionLoadTimer);
+    stopMotionArchiveMapRefresh();
     if (state.liveTimer) window.clearInterval(state.liveTimer);
     clearOsdHideTimer();
     state.controlsResizeObserver?.disconnect();
