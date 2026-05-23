@@ -326,6 +326,7 @@ struct AudioAacTranscoder {
     output_time_base: Rational,
     output_parameters: codec::Parameters,
     generated_duration: i64,
+    next_pts: i64,
 }
 
 impl AudioAacTranscoder {
@@ -401,6 +402,7 @@ impl AudioAacTranscoder {
             output_time_base,
             output_parameters,
             generated_duration,
+            next_pts: 0,
         })
     }
 
@@ -507,6 +509,11 @@ impl AudioAacTranscoder {
             let mut encoded = ffmpeg::Packet::empty();
             match self.encoder.receive_packet(&mut encoded) {
                 Ok(()) => {
+                    stamp_generated_audio_packet(
+                        &mut encoded,
+                        &mut self.next_pts,
+                        self.generated_duration,
+                    );
                     encoded.set_stream(self.mapped);
                     packets.push(encoded);
                 }
@@ -517,6 +524,19 @@ impl AudioAacTranscoder {
 
         Ok(())
     }
+}
+
+fn stamp_generated_audio_packet(
+    packet: &mut ffmpeg::Packet,
+    next_pts: &mut i64,
+    fallback_duration: i64,
+) {
+    let duration = sane_duration(packet.duration(), fallback_duration).max(1);
+    let pts = *next_pts;
+    packet.set_pts(Some(pts));
+    packet.set_dts(Some(pts));
+    packet.set_duration(duration);
+    *next_pts = next_pts.saturating_add(duration);
 }
 
 fn build_audio_aac_filter(
@@ -3746,7 +3766,7 @@ fn output_stream_templates(
             continue;
         }
 
-        let (codec_id, parameters, time_base) =
+        let (codec_id, parameters, explicit_time_base) =
             match audio_transcoders.get(ist_index).and_then(Option::as_ref) {
                 Some(transcoder) => (
                     codec::Id::AAC,
@@ -3763,6 +3783,8 @@ fn output_stream_templates(
                     (ist.parameters().id(), parameters, None)
                 }
             };
+        let time_base = explicit_time_base
+            .or_else(|| copied_audio_output_time_base(parameters.medium(), codec_id, &parameters));
 
         templates.push(OutputStreamTemplate {
             mapped: mapped as usize,
@@ -3774,6 +3796,20 @@ fn output_stream_templates(
 
     templates.sort_by_key(|template| template.mapped);
     Ok(templates)
+}
+
+fn copied_audio_output_time_base(
+    medium: media::Type,
+    codec_id: codec::Id,
+    parameters: &codec::Parameters,
+) -> Option<Rational> {
+    if medium != media::Type::Audio || codec_id != codec::Id::AAC {
+        return None;
+    }
+
+    let sample_rate = unsafe { positive_u32((*parameters.as_ptr()).sample_rate) }?;
+    let sample_rate = i32::try_from(sample_rate).ok()?;
+    Some(Rational(1, sample_rate))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7132,6 +7168,49 @@ mod tests {
         assert!(output_template_ready_for_direct_archive_header(
             &ready_template
         ));
+    }
+
+    #[test]
+    fn copied_aac_output_time_base_uses_sample_rate() {
+        let mut parameters = codec::Parameters::new();
+
+        unsafe {
+            (*parameters.as_mut_ptr()).codec_type = ffi::AVMediaType::AVMEDIA_TYPE_AUDIO;
+            (*parameters.as_mut_ptr()).sample_rate = 8_000;
+        }
+
+        assert_eq!(
+            copied_audio_output_time_base(media::Type::Audio, codec::Id::AAC, &parameters),
+            Some(Rational(1, 8_000))
+        );
+        assert_eq!(
+            copied_audio_output_time_base(media::Type::Video, codec::Id::AAC, &parameters),
+            None
+        );
+        assert_eq!(
+            copied_audio_output_time_base(media::Type::Audio, codec::Id::MP3, &parameters),
+            None
+        );
+    }
+
+    #[test]
+    fn generated_audio_packets_get_contiguous_timestamps() {
+        let mut next_pts = 0;
+        let mut first = Packet::empty();
+        first.set_duration(0);
+        stamp_generated_audio_packet(&mut first, &mut next_pts, 1024);
+
+        let mut second = Packet::empty();
+        second.set_duration(2048);
+        stamp_generated_audio_packet(&mut second, &mut next_pts, 1024);
+
+        assert_eq!(first.pts(), Some(0));
+        assert_eq!(first.dts(), Some(0));
+        assert_eq!(first.duration(), 1024);
+        assert_eq!(second.pts(), Some(1024));
+        assert_eq!(second.dts(), Some(1024));
+        assert_eq!(second.duration(), 2048);
+        assert_eq!(next_pts, 3072);
     }
 
     #[test]
