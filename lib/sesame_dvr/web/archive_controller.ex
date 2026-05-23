@@ -379,7 +379,11 @@ defmodule SesameDvr.Web.ArchiveController do
 
     with {:ok, selected_entries} <-
            motion_archive_entries(config, camera_name, windows, start_unix, end_unix),
-         playlist_entries <- PlaylistEntries.build(config, camera_name, selected_entries) do
+         playlist_entries <-
+           config
+           |> PlaylistEntries.build(camera_name, selected_entries)
+           |> dedupe_motion_playlist_entries() do
+      playlist_entries = put_motion_program_date_times(playlist_entries)
       mapping = motion_archive_mapping(playlist_entries, config.segment_duration)
 
       {:ok,
@@ -465,6 +469,41 @@ defmodule SesameDvr.Web.ArchiveController do
     end
   end
 
+  defp dedupe_motion_playlist_entries(entries) do
+    Enum.uniq_by(entries, &motion_playlist_entry_key/1)
+  end
+
+  defp motion_playlist_entry_key(entry) do
+    {
+      Map.get(entry, :segment_uri),
+      Map.get(entry, :segment_byterange)
+    }
+  end
+
+  defp put_motion_program_date_times(entries) do
+    Enum.map(entries, fn entry ->
+      case motion_program_date_time(entry) do
+        nil -> entry
+        value -> Map.put(entry, :program_date_time, value)
+      end
+    end)
+  end
+
+  defp motion_program_date_time(%{unix_ms: unix_ms}) when is_integer(unix_ms) and unix_ms >= 0 do
+    unix_ms
+    |> DateTime.from_unix!(:millisecond)
+    |> DateTime.to_iso8601()
+  end
+
+  defp motion_program_date_time(%{unix: unix}) when is_number(unix) and unix >= 0 do
+    unix
+    |> floor()
+    |> DateTime.from_unix!()
+    |> DateTime.to_iso8601()
+  end
+
+  defp motion_program_date_time(_entry), do: nil
+
   defp archive_entries_in_range(
          %Config{storage: %Config.Storage{}} = config,
          camera_name,
@@ -541,7 +580,9 @@ defmodule SesameDvr.Web.ArchiveController do
           archiveFrom: archive_from,
           archiveTo: round_media_time(archive_to),
           duration: round_media_time(duration),
-          discontinuity: Map.get(entry, :discontinuity) == true
+          discontinuity: Map.get(entry, :discontinuity) == true,
+          uri: Map.get(entry, :segment_uri),
+          byterange: Map.get(entry, :segment_byterange)
         }
 
         {item, media_to}

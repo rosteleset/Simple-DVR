@@ -164,7 +164,8 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
               |> prepend_entry_chunks(
                 entry.segment_uri,
                 entry_duration(entry, segment_duration),
-                Map.get(entry, :segment_byterange)
+                Map.get(entry, :segment_byterange),
+                Map.get(entry, :program_date_time)
               )
 
             {acc, next_map, discontinuity_key}
@@ -231,22 +232,31 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
   defp prepend_map_chunks(acc, _previous_map, nil), do: acc
   defp prepend_map_chunks(acc, _previous_map, map), do: [[map_line(map), "\n"] | acc]
 
-  defp prepend_entry_chunks(acc, segment_uri, duration, nil) do
+  defp prepend_entry_chunks(acc, segment_uri, duration, nil, program_date_time) do
     [
       [segment_uri, "\n"],
       ["#EXTINF:", extinf_duration(duration), ",\n"]
-      | acc
     ]
+    |> append_program_date_time_chunk(program_date_time)
+    |> Kernel.++(acc)
   end
 
-  defp prepend_entry_chunks(acc, segment_uri, duration, byterange) do
+  defp prepend_entry_chunks(acc, segment_uri, duration, byterange, program_date_time) do
     [
       [segment_uri, "\n"],
       [byterange_line(byterange), "\n"],
       ["#EXTINF:", extinf_duration(duration), ",\n"]
-      | acc
     ]
+    |> append_program_date_time_chunk(program_date_time)
+    |> Kernel.++(acc)
   end
+
+  defp append_program_date_time_chunk(chunks, value)
+       when is_binary(value) and byte_size(value) > 0 do
+    chunks ++ [["#EXT-X-PROGRAM-DATE-TIME:", value, "\n"]]
+  end
+
+  defp append_program_date_time_chunk(chunks, _value), do: chunks
 
   defp map_spec(%{init_uri: nil}), do: nil
 

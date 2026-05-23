@@ -103,6 +103,7 @@
     motionArchiveMap: [],
     motionArchiveWindows: [],
     motionArchiveMapKey: null,
+    motionArchiveContinuing: false,
     liveFollow: false,
     timelineDrag: null,
     timelinePointers: new Map(),
@@ -952,6 +953,7 @@
     state.motionArchiveMap = [];
     state.motionArchiveWindows = [];
     state.motionArchiveMapKey = null;
+    state.motionArchiveContinuing = false;
   }
 
   function normalizeMotionDevices(devices) {
@@ -1362,12 +1364,16 @@
     if (!Number.isFinite(archiveEnd)) return;
 
     if (state.archivePlaybackMode === "motion") {
+      if (state.motionArchiveContinuing) return;
       const nextStart = motionArchivePlaybackActive()
-        ? (motionArchiveLastArchiveTo() || archiveEnd) + 0.1
+        ? motionArchiveContinuationStart(archiveEnd)
         : archiveEnd + 0.1;
-      playMotionArchiveAt(nextStart).catch((error) =>
-        setStatus(error.message || String(error), "error")
-      );
+      state.motionArchiveContinuing = true;
+      playMotionArchiveAt(nextStart, { continuation: true })
+        .catch((error) => setStatus(error.message || String(error), "error"))
+        .finally(() => {
+          state.motionArchiveContinuing = false;
+        });
       return;
     }
 
@@ -2040,7 +2046,9 @@
           archiveFrom: Number(segment.archiveFrom),
           archiveTo: Number(segment.archiveTo),
           duration: Number(segment.duration),
-          discontinuity: segment.discontinuity === true
+          discontinuity: segment.discontinuity === true,
+          uri: typeof segment.uri === "string" ? segment.uri : "",
+          byterange: segment.byterange || null
         }))
         .filter(
           (segment) =>
@@ -2080,6 +2088,9 @@
   }
 
   function motionArchiveTimeFromMediaTime(mediaTime) {
+    const currentSegmentTime = motionArchiveTimeFromCurrentFragment(mediaTime);
+    if (Number.isFinite(currentSegmentTime)) return currentSegmentTime;
+
     const segments = state.motionArchiveMap;
     if (!Array.isArray(segments) || segments.length === 0 || !Number.isFinite(mediaTime)) return null;
 
@@ -2092,9 +2103,39 @@
     return segment.archiveFrom + offset;
   }
 
+  function motionArchiveTimeFromCurrentFragment(mediaTime) {
+    const segment = state.hlsContext?.motionArchiveSegment;
+    if (!segment || !Number.isFinite(mediaTime)) return null;
+
+    const hlsFrom = Number(segment.hlsFrom);
+    const hlsTo = Number(segment.hlsTo);
+    if (!Number.isFinite(hlsFrom) || !Number.isFinite(hlsTo) || hlsTo <= hlsFrom) return null;
+
+    if (mediaTime < hlsFrom - 0.75 || mediaTime > hlsTo + 2) return null;
+
+    const archiveDuration = Math.max(0, segment.archiveTo - segment.archiveFrom);
+    const offset = Math.max(0, Math.min(mediaTime - hlsFrom, archiveDuration));
+    return segment.archiveFrom + offset;
+  }
+
   function motionArchiveLastArchiveTo() {
     if (!state.motionArchiveMap.length) return null;
     return state.motionArchiveMap[state.motionArchiveMap.length - 1].archiveTo;
+  }
+
+  function motionArchiveLastWindowTo() {
+    if (!state.motionArchiveWindows.length) return null;
+    return state.motionArchiveWindows[state.motionArchiveWindows.length - 1].to;
+  }
+
+  function motionArchiveContinuationStart(fallbackUnix) {
+    const candidates = [
+      motionArchiveLastArchiveTo(),
+      motionArchiveLastWindowTo(),
+      fallbackUnix
+    ].filter(Number.isFinite);
+    if (candidates.length === 0) return fallbackUnix + 0.1;
+    return Math.floor(Math.max(...candidates)) + 1;
   }
 
   async function seekMotionArchivePlayback(archiveUnix) {
@@ -2301,6 +2342,7 @@
       live,
       startPosition,
       archiveSliding: Boolean(options.archiveSliding),
+      motionArchiveSegment: null,
       restarts: 0,
       networkErrorRecoveries: Math.max(0, Number(options.networkErrorRecoveries) || 0),
       archiveRecoveries: Math.max(0, Number(options.archiveRecoveries) || 0),
@@ -2349,6 +2391,11 @@
         liveSyncDurationCount: 3
       });
       state.hls.on(window.Hls.Events.ERROR, (_event, data = {}) => handleHlsError(context, data));
+      if (window.Hls.Events.FRAG_CHANGED) {
+        state.hls.on(window.Hls.Events.FRAG_CHANGED, (_event, data = {}) =>
+          noteHlsFragmentChanged(context, data.frag)
+        );
+      }
       state.hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
         if (!live && startPosition > 0 && Math.abs((els.video.currentTime || 0) - startPosition) > 0.5) {
           els.video.currentTime = startPosition;
@@ -2381,6 +2428,77 @@
       seek();
     } else {
       els.video.addEventListener("loadedmetadata", seek, { once: true });
+    }
+  }
+
+  function noteHlsFragmentChanged(context, frag) {
+    if (state.hlsContext !== context || !motionArchivePlaybackActive()) return;
+
+    const segment = motionArchiveSegmentForFragment(frag);
+    if (!segment) {
+      context.motionArchiveSegment = null;
+      return;
+    }
+
+    const hlsFrom = hlsFragmentStartTime(frag, segment);
+    const duration = hlsFragmentDuration(frag, segment);
+    context.motionArchiveSegment = {
+      ...segment,
+      hlsFrom,
+      hlsTo: hlsFrom + duration
+    };
+  }
+
+  function motionArchiveSegmentForFragment(frag) {
+    const segments = state.motionArchiveMap;
+    if (!frag || !Array.isArray(segments) || segments.length === 0) return null;
+
+    const uri = normalizedMediaUri(frag.relurl || frag.url || "");
+    if (uri) {
+      const byUri = segments.find((segment) => normalizedMediaUri(segment.uri) === uri);
+      if (byUri) return byUri;
+    }
+
+    const sn = Number(frag.sn);
+    if (Number.isInteger(sn) && sn >= 0 && sn < segments.length) return segments[sn];
+
+    const mediaTime = hlsFragmentStartTime(frag, null);
+    if (Number.isFinite(mediaTime)) {
+      return (
+        segments.find((segment) => mediaTime >= segment.mediaFrom - 0.25 && mediaTime < segment.mediaTo + 0.25) ||
+        null
+      );
+    }
+
+    return null;
+  }
+
+  function hlsFragmentStartTime(frag, fallbackSegment) {
+    const candidates = [frag?.start, frag?.startPTS, frag?.startDTS, fallbackSegment?.mediaFrom];
+    const value = candidates.find(Number.isFinite);
+    return Number.isFinite(value) ? value : 0;
+  }
+
+  function hlsFragmentDuration(frag, fallbackSegment) {
+    const candidates = [
+      frag?.duration,
+      Number.isFinite(frag?.endPTS) && Number.isFinite(frag?.startPTS) ? frag.endPTS - frag.startPTS : null,
+      fallbackSegment ? fallbackSegment.mediaTo - fallbackSegment.mediaFrom : null,
+      fallbackSegment?.duration
+    ];
+    const value = candidates.find((item) => Number.isFinite(item) && item > 0);
+    return Number.isFinite(value) ? value : 1;
+  }
+
+  function normalizedMediaUri(value) {
+    if (typeof value !== "string" || value.length === 0) return "";
+
+    try {
+      const url = new URL(value, window.location.href);
+      url.searchParams.delete("token");
+      return `${url.pathname}${url.search}`;
+    } catch (_error) {
+      return value;
     }
   }
 
