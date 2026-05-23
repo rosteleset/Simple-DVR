@@ -5,6 +5,7 @@ defmodule SesameDvr.DVR.PlaylistEntries do
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.DVR.RangeBuilder
   alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.DVR.Timestamps
   alias SesameDvr.Storage.ArchiveStorage
 
   def build(config, camera_name, segment_entries, opts \\ []) when is_binary(camera_name) do
@@ -64,10 +65,23 @@ defmodule SesameDvr.DVR.PlaylistEntries do
       :unix,
       :unix_ms
     ])
+    |> put_unix_ms(relative)
     |> Map.put(:segment_uri, segment_uri)
     |> put_duration(config, camera_name, segments_root, entry, opts)
     |> put_init(config, camera_name, segments_root, entry, segment_uri, opts)
     |> List.wrap()
+  end
+
+  defp put_unix_ms(%{unix_ms: unix_ms} = playlist_entry, _relative)
+       when is_integer(unix_ms) and unix_ms >= 0 do
+    playlist_entry
+  end
+
+  defp put_unix_ms(playlist_entry, relative) do
+    case Timestamps.parse_segment_filename_unix_ms(Path.basename(relative)) do
+      {:ok, unix_ms} -> Map.put(playlist_entry, :unix_ms, unix_ms)
+      {:error, _reason} -> playlist_entry
+    end
   end
 
   defp put_duration(
