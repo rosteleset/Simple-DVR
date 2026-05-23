@@ -6,6 +6,7 @@
   const PLAYBACK_WATCHDOG_MS = 2000;
   const PLAYBACK_STALL_TIMEOUT_MS = 12000;
   const PLAYBACK_PROGRESS_EPSILON = 0.25;
+  const PRESENTED_MEDIA_TIME_MAX_AGE_MS = 1500;
   const OSD_HIDE_DELAY_MS = 5000;
   const LIVE_STALL_MAX_RECOVERIES = 2;
   const LIVE_MEDIA_ERROR_MAX_RECOVERIES = 3;
@@ -125,7 +126,11 @@
     fullscreenFallback: false,
     nativeVideoFullscreen: false,
     mobileControlsCollapsed: false,
-    controlsResizeObserver: null
+    controlsResizeObserver: null,
+    videoFrameRequest: null,
+    videoFrameGeneration: 0,
+    videoFrameMediaTime: null,
+    videoFrameObservedAt: 0
   };
 
   const els = {
@@ -183,6 +188,7 @@
     setDvrEnabled(state.dvrRequested);
     configureBackButton();
     wireEvents();
+    startVideoFrameTracking();
     observeControlsHeight();
     updatePlayButton();
     updateMuteButton();
@@ -454,6 +460,66 @@
     if (!state.osdHideTimer) return;
     window.clearTimeout(state.osdHideTimer);
     state.osdHideTimer = null;
+  }
+
+  function startVideoFrameTracking() {
+    if (!els.video || typeof els.video.requestVideoFrameCallback !== "function") return;
+    scheduleVideoFrameTracking();
+  }
+
+  function scheduleVideoFrameTracking() {
+    if (!els.video || typeof els.video.requestVideoFrameCallback !== "function") return;
+    if (state.videoFrameRequest) return;
+
+    const generation = state.videoFrameGeneration;
+    state.videoFrameRequest = els.video.requestVideoFrameCallback((_now, metadata = {}) => {
+      state.videoFrameRequest = null;
+
+      if (generation === state.videoFrameGeneration && Number.isFinite(metadata.mediaTime)) {
+        state.videoFrameMediaTime = Math.max(0, metadata.mediaTime);
+        state.videoFrameObservedAt = Date.now();
+      }
+
+      scheduleVideoFrameTracking();
+    });
+  }
+
+  function stopVideoFrameTracking() {
+    if (
+      state.videoFrameRequest &&
+      els.video &&
+      typeof els.video.cancelVideoFrameCallback === "function"
+    ) {
+      els.video.cancelVideoFrameCallback(state.videoFrameRequest);
+    }
+    state.videoFrameRequest = null;
+    resetVideoFrameClock();
+  }
+
+  function resetVideoFrameClock() {
+    state.videoFrameGeneration += 1;
+    state.videoFrameMediaTime = null;
+    state.videoFrameObservedAt = 0;
+  }
+
+  function recentPresentedMediaTime() {
+    if (!Number.isFinite(state.videoFrameMediaTime)) return null;
+    if (Date.now() - state.videoFrameObservedAt > PRESENTED_MEDIA_TIME_MAX_AGE_MS) return null;
+    return state.videoFrameMediaTime;
+  }
+
+  function currentMediaTimeForPlayback() {
+    const mediaTime = Number(els.video.currentTime || 0);
+    if (motionArchivePlaybackActive()) {
+      const presented = recentPresentedMediaTime();
+      if (Number.isFinite(presented)) return presented;
+    }
+    return mediaTime;
+  }
+
+  function setVideoMediaTime(mediaTime) {
+    resetVideoFrameClock();
+    els.video.currentTime = Math.max(0, Number(mediaTime) || 0);
   }
 
   function wireEvents() {
@@ -1310,7 +1376,7 @@
     activateMotionPlaybackWindow(window);
 
     if (sameWindow && archiveTimeInCurrentPlaylist(window.start)) {
-      els.video.currentTime = Math.max(0, window.start - state.archiveStart);
+      setVideoMediaTime(window.start - state.archiveStart);
       state.playheadUnix = window.start;
       updateClock();
       renderMarkers();
@@ -2206,7 +2272,7 @@
   async function seekMotionArchivePlayback(archiveUnix) {
     const target = motionArchiveSeekTarget(state.motionArchiveMap, archiveUnix);
     if (target) {
-      els.video.currentTime = Math.max(0, target.mediaTime);
+      setVideoMediaTime(target.mediaTime);
       state.playheadUnix = target.archiveUnix;
       updateClock();
       renderMarkers();
@@ -2463,7 +2529,7 @@
       }
       state.hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
         if (!live && startPosition > 0 && Math.abs((els.video.currentTime || 0) - startPosition) > 0.5) {
-          els.video.currentTime = startPosition;
+          setVideoMediaTime(startPosition);
         }
         applySelectedPlaybackRate();
         maybePlay().then(() => {
@@ -2483,7 +2549,7 @@
   function seekNativeHlsStartPosition(startPosition) {
     const seek = () => {
       try {
-        els.video.currentTime = startPosition;
+        setVideoMediaTime(startPosition);
       } catch (_error) {
         // Native HLS can reject early seeks until metadata is available.
       }
@@ -2987,7 +3053,7 @@
       return seekMotionArchivePlayback(target);
     }
     if (state.mode === "archive" && target >= state.archiveStart && target < state.archiveEnd) {
-      els.video.currentTime = Math.max(0, target - state.archiveStart);
+      setVideoMediaTime(target - state.archiveStart);
       state.playheadUnix = target;
       updateClock();
       renderMarkers();
@@ -3039,11 +3105,12 @@
 
   function currentPlaybackUnix() {
     if (state.mode === "archive" && state.archiveStart) {
+      const mediaTime = currentMediaTimeForPlayback();
       if (motionArchivePlaybackActive()) {
-        const mapped = motionArchiveTimeFromMediaTime(els.video.currentTime || 0);
+        const mapped = motionArchiveTimeFromMediaTime(mediaTime);
         if (Number.isFinite(mapped)) return mapped;
       }
-      return state.archiveStart + (els.video.currentTime || 0);
+      return state.archiveStart + mediaTime;
     }
     if (state.mode === "live") return nowUnix();
     return state.playheadUnix;
@@ -3951,6 +4018,7 @@
 
   function stopHls(options = {}) {
     clearPlaybackWatchdog();
+    resetVideoFrameClock();
     if (state.hls) {
       state.hls.destroy();
       state.hls = null;
@@ -3965,6 +4033,7 @@
     const context = state.webrtcContext;
     if (!context) return;
     state.webrtcContext = null;
+    resetVideoFrameClock();
 
     if (context.sessionUrl) {
       fetch(withPlaybackToken(context.sessionUrl), { method: "DELETE", keepalive: true }).catch(() => {});
@@ -3992,6 +4061,7 @@
   function cleanup(options = {}) {
     stopWebRtc(options);
     stopHls(options);
+    stopVideoFrameTracking();
     if (state.rangeTimer) window.clearInterval(state.rangeTimer);
     if (state.rangeGrowthTimer) window.clearInterval(state.rangeGrowthTimer);
     if (state.rangesLoadTimer) window.clearTimeout(state.rangesLoadTimer);
