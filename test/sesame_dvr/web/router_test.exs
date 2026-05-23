@@ -237,6 +237,8 @@ defmodule SesameDvr.Web.RouterTest do
     refute sub_media_conn.resp_body =~ "#EXT-X-STREAM-INF"
     assert sub_media_conn.resp_body =~ "/dvr/#{sub_camera.name}/#{@first_hls_relative}"
     refute sub_media_conn.resp_body =~ "/dvr/#{main_name}/#{@first_hls_relative}"
+    assert sub_media_conn.resp_body =~ "#EXT-X-PROGRAM-DATE-TIME:2024-02-28T10:00:00.000Z"
+    assert sub_media_conn.resp_body =~ "#EXT-X-PROGRAM-DATE-TIME:2024-02-28T10:00:04.000Z"
   end
 
   test "aligns multibitrate media playlists to the slowest variant live edge",

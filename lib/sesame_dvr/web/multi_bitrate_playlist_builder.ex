@@ -22,14 +22,75 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
          {:ok, snapshot} <- snapshot_for_variant(snapshots, variant),
          {:ok, selected_entries, media_sequence} <-
            synchronized_entries(snapshot, config, common_edge),
-         playlist_entries <- PlaylistEntries.build(config, variant.stream_name, selected_entries) do
-      PlaylistBuilder.build_entries_checked(
-        playlist_entries,
-        :live,
-        segment_duration(config),
-        media_sequence
-      )
+         playlist_entries <-
+           config
+           |> PlaylistEntries.build(variant.stream_name, selected_entries)
+           |> with_program_date_times(),
+         {:ok, playlist} <-
+           PlaylistBuilder.build_entries_checked(
+             playlist_entries,
+             :live,
+             segment_duration(config),
+             media_sequence
+           ) do
+      {:ok, insert_program_date_times(playlist, playlist_entries)}
     end
+  end
+
+  defp with_program_date_times(entries) do
+    Enum.map(entries, fn entry ->
+      case entry_program_date_time(entry) do
+        nil -> entry
+        program_date_time -> Map.put(entry, :program_date_time, program_date_time)
+      end
+    end)
+  end
+
+  defp entry_program_date_time(%{unix_ms: unix_ms}) when is_integer(unix_ms) and unix_ms >= 0 do
+    format_program_date_time(unix_ms, :millisecond)
+  end
+
+  defp entry_program_date_time(%{unix: unix}) when is_integer(unix) and unix >= 0 do
+    format_program_date_time(unix, :second)
+  end
+
+  defp entry_program_date_time(%{unix: unix}) when is_float(unix) and unix >= 0 do
+    unix
+    |> Kernel.*(1_000)
+    |> round()
+    |> format_program_date_time(:millisecond)
+  end
+
+  defp entry_program_date_time(_entry), do: nil
+
+  defp format_program_date_time(value, unit) do
+    case DateTime.from_unix(value, unit) do
+      {:ok, date_time} -> DateTime.to_iso8601(date_time)
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp insert_program_date_times(playlist, entries) when is_binary(playlist) do
+    program_date_times = Enum.map(entries, &Map.get(&1, :program_date_time))
+
+    {lines, _remaining_program_date_times} =
+      playlist
+      |> String.split("\n")
+      |> Enum.map_reduce(program_date_times, fn
+        "#EXTINF:" <> _ = line, [program_date_time | rest]
+        when is_binary(program_date_time) ->
+          {["#EXT-X-PROGRAM-DATE-TIME:" <> program_date_time, line], rest}
+
+        "#EXTINF:" <> _ = line, [_missing | rest] ->
+          {line, rest}
+
+        line, remaining ->
+          {line, remaining}
+      end)
+
+    lines
+    |> List.flatten()
+    |> Enum.join("\n")
   end
 
   defp load_snapshots(%Config{} = config, %MultiBitrateStream{variants: variants}) do

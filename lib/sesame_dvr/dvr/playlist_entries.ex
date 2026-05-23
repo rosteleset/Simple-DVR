@@ -61,7 +61,8 @@ defmodule SesameDvr.DVR.PlaylistEntries do
       :init_byterange,
       :init_signature,
       :segment_byterange,
-      :unix
+      :unix,
+      :unix_ms
     ])
     |> Map.put(:segment_uri, segment_uri)
     |> put_duration(config, camera_name, segments_root, entry, opts)
