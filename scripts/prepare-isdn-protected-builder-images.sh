@@ -9,7 +9,6 @@ DIGEST_LOCK_PATH="${DIGEST_LOCK_PATH:-}"
 REQUIRE_DIGEST_LOCK_PATH="${REQUIRE_DIGEST_LOCK_PATH:-}"
 SSH_CONFIG="${SSH_CONFIG:-}"
 RESET_CACHE=0
-INSTALL_BINFMT=auto
 SKIP_PULL=0
 SKIP_NATIVE_BUILD=0
 REBUILD_BEAM_IMAGES=0
@@ -39,8 +38,6 @@ Options:
   --profile NAME            Prepare one protected artifact profile. Can be repeated.
   --profiles "A B C"        Prepare the given space-separated profiles.
   --reset-cache             Remove BEAM build/deps/cache volumes before warming.
-  --install-binfmt          Install arm64 binfmt on the remote host when needed.
-  --no-install-binfmt       Do not install binfmt; fail if arm64 cannot run.
   --skip-pull               Do not pull BEAM images.
   --skip-native-build       Do not build native builder images.
   --rebuild-beam-images     Rebuild BEAM builder images even when they validate.
@@ -82,14 +79,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --reset-cache)
       RESET_CACHE=1
-      shift
-      ;;
-    --install-binfmt)
-      INSTALL_BINFMT=yes
-      shift
-      ;;
-    --no-install-binfmt)
-      INSTALL_BINFMT=no
       shift
       ;;
     --skip-pull)
@@ -187,7 +176,7 @@ COPYFILE_DISABLE=1 tar --no-xattrs -C "$ROOT_DIR" -czf - docker/builder |
   ssh "${SSH_OPTS[@]}" "$REMOTE" "set -euo pipefail; tar -xzf - -C '$REMOTE_WORK_DIR/context'"
 
 ssh "${SSH_OPTS[@]}" "$REMOTE" \
-  "REMOTE_WORK_DIR='$REMOTE_WORK_DIR' DIGEST_LOCK_PATH='$DIGEST_LOCK_PATH' REQUIRE_DIGEST_LOCK_PATH='$REQUIRE_DIGEST_LOCK_PATH' PROFILE_LIST='$PROFILE_LIST' RESET_CACHE='$RESET_CACHE' INSTALL_BINFMT='$INSTALL_BINFMT' SKIP_PULL='$SKIP_PULL' SKIP_NATIVE_BUILD='$SKIP_NATIVE_BUILD' REBUILD_BEAM_IMAGES='$REBUILD_BEAM_IMAGES' REBUILD_NATIVE_IMAGES='$REBUILD_NATIVE_IMAGES' bash -s" <<'REMOTE_SCRIPT'
+  "REMOTE_WORK_DIR='$REMOTE_WORK_DIR' DIGEST_LOCK_PATH='$DIGEST_LOCK_PATH' REQUIRE_DIGEST_LOCK_PATH='$REQUIRE_DIGEST_LOCK_PATH' PROFILE_LIST='$PROFILE_LIST' RESET_CACHE='$RESET_CACHE' SKIP_PULL='$SKIP_PULL' SKIP_NATIVE_BUILD='$SKIP_NATIVE_BUILD' REBUILD_BEAM_IMAGES='$REBUILD_BEAM_IMAGES' REBUILD_NATIVE_IMAGES='$REBUILD_NATIVE_IMAGES' bash -s" <<'REMOTE_SCRIPT'
 set -euo pipefail
 
 CONTEXT="$REMOTE_WORK_DIR/context"
@@ -217,7 +206,7 @@ IMAGE_LOCK_ITEMS="$REMOTE_WORK_DIR/.builder-images.lock.jsonl"
 profile_config() {
   local profile="$1"
   case "$profile" in
-    ubuntu22-amd64|ubuntu22-arm64)
+    ubuntu22-amd64)
       arch="${profile##*-}"
       beam_base_image="hexpm/elixir:1.18.4-erlang-25.3.2.8-ubuntu-jammy-20260410"
       beam_image="sesame-dvr-beam-builder:ubuntu22-otp25-elixir1184-$arch"
@@ -227,7 +216,7 @@ profile_config() {
       cache_prefix="sesame-dvr-builder-ubuntu22-$arch"
       native_cache_prefix="sesame-dvr-native-ubuntu22-ffmpeg4-$arch"
       ;;
-    ubuntu24-amd64|ubuntu24-arm64)
+    ubuntu24-amd64)
       arch="${profile##*-}"
       beam_base_image="hexpm/elixir:1.18.4-erlang-25.3.2.8-ubuntu-noble-20260410"
       beam_image="sesame-dvr-beam-builder:ubuntu24-otp25-elixir1184-$arch"
@@ -247,7 +236,7 @@ profile_config() {
       cache_prefix="sesame-dvr-builder-ubuntu26-$arch"
       native_cache_prefix="sesame-dvr-native-ubuntu26-ffmpeg7-$arch"
       ;;
-    debian12-amd64|debian12-arm64)
+    debian12-amd64)
       arch="${profile##*-}"
       beam_base_image="hexpm/elixir:1.18.4-erlang-25.3.2.8-debian-bookworm-20260421"
       beam_image="sesame-dvr-beam-builder:debian12-otp25-elixir1184-$arch"
@@ -257,7 +246,7 @@ profile_config() {
       cache_prefix="sesame-dvr-builder-debian12-$arch"
       native_cache_prefix="sesame-dvr-native-debian12-ffmpeg5-$arch"
       ;;
-    debian13-amd64|debian13-arm64)
+    debian13-amd64)
       arch="${profile##*-}"
       beam_base_image="hexpm/elixir:1.18.4-erlang-25.3.2.8-debian-trixie-20260421"
       beam_image="sesame-dvr-beam-builder:debian13-otp25-elixir1184-$arch"
@@ -273,38 +262,6 @@ profile_config() {
   esac
 
   platform="linux/$arch"
-}
-
-ensure_arm64_binfmt() {
-  local needs_arm64=0
-  local profile
-  for profile in "${profiles[@]}"; do
-    case "$profile" in
-      *-arm64) needs_arm64=1 ;;
-    esac
-  done
-
-  [[ "$needs_arm64" == "1" ]] || return 0
-  [[ "$host_arch" != "aarch64" && "$host_arch" != "arm64" ]] || return 0
-
-  if docker run --rm --platform linux/arm64 alpine:3.20 uname -m >/dev/null 2>&1; then
-    log "arm64 binfmt is already available"
-    return 0
-  fi
-
-  case "$INSTALL_BINFMT" in
-    auto|yes)
-      log "installing arm64 binfmt through tonistiigi/binfmt"
-      docker run --privileged --rm tonistiigi/binfmt --install arm64 >/dev/null
-      docker run --rm --platform linux/arm64 alpine:3.20 uname -m >/dev/null
-      ;;
-    no)
-      die "arm64 Docker platform is not available; rerun with --install-binfmt"
-      ;;
-    *)
-      die "invalid INSTALL_BINFMT=$INSTALL_BINFMT"
-      ;;
-  esac
 }
 
 ensure_buildx() {
@@ -472,7 +429,7 @@ validate_native_image_platform() {
 
   machine="$(docker run --rm --platform "$platform" "$image" uname -m)"
   case "$platform:$machine" in
-    linux/amd64:x86_64|linux/arm64:aarch64|linux/arm64:arm64) ;;
+    linux/amd64:x86_64) ;;
     *)
       die "$image runtime machine is $machine, expected $platform"
       ;;
@@ -607,7 +564,6 @@ PY
   log "verified builder image identities against $REQUIRE_DIGEST_LOCK_PATH"
 }
 
-ensure_arm64_binfmt
 ensure_buildx
 : > "$IMAGE_LOCK_ITEMS"
 

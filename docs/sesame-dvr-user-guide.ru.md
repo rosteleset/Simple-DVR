@@ -293,6 +293,21 @@ SesameDVR, но не является локальным store-and-forward бу�
 - переход к выбранному времени;
 - выгрузку MP4-фрагмента.
 
+По умолчанию архивный HLS в embed-плеере остаётся конечным VOD playlist, чтобы
+не менять поведение существующих внешних встраиваний. Для новых интеграций
+доступен отдельный режим `archive_playlist=sliding`:
+
+```text
+https://dvr.example.com/cam1/embed.html?dvr=true&archive_playlist=sliding
+```
+
+В этом режиме player запрашивает растущий archive HLS `EVENT` playlist без
+`#EXT-X-ENDLIST`. Сервер сначала отдаёт короткое окно архива, а затем расширяет
+его при повторных запросах hls.js с учётом текущей скорости воспроизведения.
+Это уменьшает видимые перезапуски при длинном архивном просмотре и особенно
+при быстрых скоростях `8x`/`16x`. В браузерах с native HLS режим автоматически
+не используется: они остаются на обычном VOD playlist.
+
 Если у потока выключено `Писать архив`, embed-плеер работает как live-only:
 не показывает режим `Archive`, не рисует archive timeline и не предлагает MP4
 export, даже если URL открыт с `dvr=true`.
@@ -944,6 +959,7 @@ sudo sesame-dvr-repair
 GET /<camera>/embed.html
 GET /<camera>/live.m3u8
 GET /<camera>/dvr.m3u8?start=<unix>&end=<unix>
+GET /<camera>/dvr.m3u8?start=<unix>&end=<unix>&sliding=1
 GET /<camera>/recording_status.json
 GET /<camera>/timeline_ranges.json
 GET /<camera>/motion_events.json
@@ -965,6 +981,11 @@ ranges и `archiveEnabled=false`.
 нужное окно ranges и при большом масштабе может агрегировать соседние диапазоны.
 Для live-only потоков возвращает пустой список ranges и `archiveEnabled=false`.
 Внешним интеграциям нужно продолжать использовать `recording_status.json`.
+
+Обычный `/<camera>/dvr.m3u8?start=...&end=...` отдаёт конечный VOD playlist.
+Растущий archive playlist включается только явно через `sliding=1` или через
+embed-параметр `archive_playlist=sliding`; старые интеграции без этих
+параметров не меняют поведение.
 
 Для административного API `GET /api/onvif/devices/:id/events` параметры `page`/`pageSize` и `before`/`after` загружают список кусками. `timelineFrom`/`timelineTo` задают отдельный кусок `timelineEvents`, `timelineCarry=true` добавляет последнее событие перед началом окна для восстановления состояния, а `events=false` отключает выдачу страницы списка и используется для лёгких timeline-only запросов.
 

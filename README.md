@@ -61,6 +61,7 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 
 - `GET /:camera/live.m3u8` (aliases: `index.m3u8`, `video.m3u8`, `*.fmp4.m3u8`)
 - `GET /:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
+- `GET /:camera/dvr.m3u8?start=<ISO>&end=<ISO>&sliding=1` growing archive HLS playlist for opt-in embed playback
 - `GET /:camera/index-:timestamp-:duration.fmp4.m3u8`
 - `GET /:camera/archive-:from-:duration.mp4`
 - `GET /:camera/embed.html?dvr=true&token=<token>` user embed player
@@ -218,6 +219,7 @@ Current experimental scope:
 The full-screen user player is available at `/:camera/embed.html`. For example:
 `https://example.net/cam1/embed.html?dvr=true&token=<token>`.
 It uses the existing live HLS, DVR timeline, archive seek, and MP4 export endpoints. For `authMode=static`, pass the playback token as the `token` query parameter; `dvr=false` hides archive controls.
+By default archive playback uses the legacy finite VOD playlist for compatibility. Integrations can opt into a growing archive playlist with `archive_playlist=sliding`; the embed player then requests `dvr.m3u8` with `sliding=1` and the server returns an HLS `EVENT` playlist without `#EXT-X-ENDLIST`, extending the archive window while playback advances. This mode is only used through hls.js; native HLS browsers stay on the finite VOD playlist.
 
 Open `http://127.0.0.1:3000/admin` to manage streams and monitor archive availability from a browser.
 
@@ -254,6 +256,7 @@ The panel can:
 - play live HLS from `/:camera/live.m3u8`
 - play live WebRTC through the native Sesame DVR WHEP endpoint for H.264 streams and HEVC streams when the browser supports HEVC WebRTC
 - play archive HLS from `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
+- optionally play archive HLS through a growing `EVENT` playlist when the embed URL has `archive_playlist=sliding`
 - build an MP4 archive link using `/:camera/archive-:from-:duration.mp4`
 - require an explicit export-selection mode on the embed timeline, so motion interval clicks do not accidentally change the MP4 export selection
 - show the selected stream's playback/archive and management API URLs with one-click copy buttons

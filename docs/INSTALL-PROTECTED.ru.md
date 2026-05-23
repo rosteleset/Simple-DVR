@@ -171,8 +171,8 @@ scripts/run-protected-artifact-builder-job.sh \
 Сейчас штатная публичная матрица собирается для Debian/Ubuntu `amd64`,
 включая `ubuntu22-amd64`, `ubuntu24-amd64`, `ubuntu26-amd64`,
 `debian12-amd64` и `debian13-amd64`.
-`arm64` profiles есть в builder scripts, но не входят в обычный publish, пока
-нет клиента на такой архитектуре.
+`arm64` не является поддерживаемой архитектурой для публичных protected
+artifacts.
 Обычные `protected/devel ubuntu22-amd64`, `protected/devel ubuntu24-amd64` и
 `protected/devel ubuntu26-amd64` не требуют ручной сборки: на
 `license.sesameware.com` их поддерживает актуальными

@@ -14,8 +14,11 @@
   URL-encode'ить.
 - Management API под `/api/...` и Flussonic-compatible API под
   `/streamer/api/v3/...` защищены management auth.
-- Playback/media endpoints авторизуются настройками конкретного потока:
+- Playlist/player/WebRTC endpoints авторизуются настройками конкретного потока:
   `authMode=none`, `static` или `authBackend`.
+- `/dvr/...` segment URLs внутри HLS playlists остаются прямыми immutable media
+  URL. В текущей модели stream token защищает получение playlist, а не каждый
+  segment URL отдельно.
 
 ## Management Auth
 
@@ -57,11 +60,13 @@ Web UI также может использовать admin session cookie, по
 ## Playback И Media API
 
 Playback endpoints отдают CORS headers, чтобы embed/player мог работать с
-другого origin.
+другого origin. Параметр `:camera` в таблице означает имя в общем playback
+namespace: обычный canonical stream или, для live HLS routes, multi-bitrate
+stream.
 
 | Метод | Путь | Query/Body | Назначение |
 | --- | --- | --- | --- |
-| `GET` | `/:camera/embed.html` | `dvr=true|false`, `token` | Встроенный player. |
+| `GET` | `/:camera/embed.html` | `dvr=true|false`, `token`, `archive_playlist=vod|sliding` | Встроенный player. |
 | `GET` | `/:camera/playback_info.json` | `token` | Доступность HLS/WebRTC, archive flag и codec summary. |
 | `GET` | `/:camera/live.m3u8` | `token` | Live HLS playlist. |
 | `GET` | `/:camera/index.m3u8` | `token` | Alias live HLS. |
@@ -69,7 +74,7 @@ Playback endpoints отдают CORS headers, чтобы embed/player мог р�
 | `GET` | `/:camera/live.fmp4.m3u8` | `token` | Alias live fMP4 HLS. |
 | `GET` | `/:camera/index.fmp4.m3u8` | `token` | Alias live fMP4 HLS. |
 | `GET` | `/:camera/video.fmp4.m3u8` | `token` | Alias live fMP4 HLS. |
-| `GET` | `/:camera/dvr.m3u8` | `start`, `end`, `token` | Archive HLS по ISO/Unix времени. |
+| `GET` | `/:camera/dvr.m3u8` | `start`, `end`, `token`, `sliding`, `window`, `rate`, `clientStartedMs`, `maxEnd` | Archive HLS по ISO/Unix времени. |
 | `GET` | `/:camera/index-:from-:duration.m3u8` | `token` | Archive HLS по Unix seconds. |
 | `GET` | `/:camera/index-:from-:duration.fmp4.m3u8` | `token` | Archive fMP4 HLS по Unix seconds. |
 | `GET` | `/:camera/archive-:from-:duration.mp4` | `token` | MP4 export archive interval. |
@@ -85,8 +90,74 @@ Playback endpoints отдают CORS headers, чтобы embed/player мог р�
 | `GET` | `/:camera/:year/:month/:day/:hour/:minute/:resource` | `token` | Generic route для date-based preview resources. |
 | `POST` | `/:camera/whep/` | SDP offer body | Native WebRTC/WHEP. Возвращает `201`, SDP answer и `Location`. |
 | `DELETE` | `/:camera/whep/:session_id` | - | Закрывает WHEP session. |
-| `GET` | `/dvr/*path_parts` | `token` | Прямой доступ к archive segment файлам default volume. |
-| `GET` | `/dvr/v/:volume_id/:camera/*relative_parts` | `token` | Прямой доступ к archive файлам MultiVolume. |
+| `GET` | `/dvr/*path_parts` | optional `token` | Прямой доступ к archive segment файлам default volume. |
+| `GET` | `/dvr/v/:volume_id/:camera/*relative_parts` | optional `token` | Прямой доступ к archive файлам MultiVolume. |
+
+### Multi-bitrate live HLS
+
+Multi-bitrate stream занимает то же пространство имён, что и обычные потоки.
+Если имя в `/<name>/index.m3u8` совпадает с включённым multi-bitrate stream,
+сервер отдаёт HLS master playlist с вариантами из его config. То же поведение
+используют live aliases `live.m3u8`, `video.m3u8` и fMP4 aliases.
+
+Child media playlist запрашивается по URL, который сервер сам кладёт в master:
+
+```text
+GET /<name>/index.m3u8?media=1&variant=<variant>
+```
+
+`variant` можно также передать как `v`. Эти URL предназначены для HLS-клиента;
+обычно их не нужно строить вручную. Каждый variant ссылается на уже
+записываемый canonical stream, но playback auth проверяется по config самого
+multi-bitrate stream. Auth settings canonical streams, входящих в состав
+variant list, на master и child playlist такого stream не влияют.
+
+Сегменты в child media playlist остаются обычными `/dvr/...` URL и обслуживаются
+по той же модели, что и сегменты canonical streams: playlist защищён token'ом
+потока, а сами segment URL не получают отдельный signed token.
+
+Ответы для некорректного multi-bitrate playback:
+
+- `400` - media playlist запрошен без `variant`/`v`;
+- `404` - stream выключен или variant не найден;
+- `503` - master playlist пока нельзя собрать, например ещё нет metadata для
+  variant stream и не заданы fallback attributes.
+
+Атрибуты `#EXT-X-STREAM-INF` берутся из cached ffprobe/libavformat metadata
+canonical stream. В config variant можно задать fallback/override fields:
+`bandwidth`, `averageBandwidth`, `resolution`, `frameRate`, `codecs`. Если
+metadata ещё нет, `bandwidth` обязателен, чтобы variant попал в master playlist.
+
+### Archive HLS playlist modes
+
+Обычный `GET /:camera/dvr.m3u8?start=<ISO>&end=<ISO>` возвращает конечный
+VOD playlist с `#EXT-X-ENDLIST`. Это поведение остаётся default для обратной
+совместимости с внешними интеграциями.
+
+Для embed-плеера можно включить отдельный растущий режим:
+
+```text
+GET /<camera>/embed.html?dvr=true&archive_playlist=sliding
+```
+
+В этом режиме player запрашивает media playlist с `sliding=1`. Сервер отдаёт
+HLS `EVENT` playlist без `#EXT-X-ENDLIST`, ставит `Cache-Control: no-cache` и
+расширяет правую границу плейлиста при повторных запросах. Это позволяет hls.js
+продолжать архивное воспроизведение без видимого перезапуска на границе
+исходного VOD-окна.
+
+Параметры server-side `sliding=1`:
+
+- `start` - начало archive playback;
+- `end` - начальная правая граница, нужна для совместимости master/media URL;
+- `window` - базовое окно playlist в секундах, ограничено сервером;
+- `rate` - текущая скорость воспроизведения, чтобы сервер расширял окно быстрее
+  при `8x`/`16x`;
+- `clientStartedMs` - клиентское время старта playlist в milliseconds;
+- `maxEnd` - максимальная правая граница доступного archive range.
+
+Native HLS browsers не используют `archive_playlist=sliding`; для них embed
+остаётся на конечном VOD playlist, чтобы не получить прыжок к live edge.
 
 ## System API
 
@@ -114,11 +185,105 @@ Playback endpoints отдают CORS headers, чтобы embed/player мог р�
 | Метод | Путь | Body | Назначение |
 | --- | --- | --- | --- |
 | `GET` | `/api/config` | - | Глобальная часть `config.json`. |
+| `GET` | `/api/config/multi-bitrate-streams` | - | Список multi-bitrate streams из config. |
 | `PATCH` | `/api/config` | JSON object | Обновляет глобальные настройки. |
 
 Глобальные настройки включают `dvrRoot`, `storage`, preview options,
 `authBackendUrl`, `interfaceLanguage`, ONVIF defaults, cleanup intervals,
 license/update settings и другие поля, которые поддерживает `Config.Store`.
+
+### Multi-bitrate Stream Config
+
+`GET /api/config` намеренно не возвращает `multiBitrateStreams`. Для чтения
+текущего списка используйте отдельный endpoint:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  http://127.0.0.1:3000/api/config/multi-bitrate-streams
+```
+
+Ответ:
+
+```json
+{
+  "multiBitrateStreams": [
+    {
+      "name": "uae-1-auto",
+      "enabled": true,
+      "authMode": "none",
+      "authToken": "",
+      "variants": [
+        {
+          "name": "sub",
+          "streamName": "uae-1-sub",
+          "bandwidth": 650000,
+          "averageBandwidth": 520000,
+          "resolution": "1280x720",
+          "frameRate": 15,
+          "codecs": "avc1.64001F"
+        },
+        {
+          "name": "main",
+          "streamName": "uae-1",
+          "bandwidth": 2200000,
+          "resolution": "1920x1080",
+          "codecs": "avc1.640028"
+        }
+      ]
+    }
+  ]
+}
+```
+
+Создание, обновление и удаление выполняются через существующий
+`PATCH /api/config`. Поле `multiBitrateStreams` заменяет весь список, поэтому
+перед изменением нужно прочитать текущую версию через
+`GET /api/config/multi-bitrate-streams` и отправить полный новый массив.
+Удаление stream - это сохранение массива без него.
+
+```bash
+curl -X PATCH \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "multiBitrateStreams": [
+      {
+        "name": "uae-1-auto",
+        "enabled": true,
+        "authMode": "none",
+        "variants": [
+          {"name": "sub", "streamName": "uae-1-sub", "bandwidth": 650000},
+          {"name": "main", "streamName": "uae-1", "bandwidth": 2200000}
+        ]
+      }
+    ]
+  }' \
+  http://127.0.0.1:3000/api/config
+```
+
+Поля multi-bitrate stream:
+
+- `name` - имя в общем playback namespace. Не может совпадать с canonical
+  stream или другим multi-bitrate stream, не может содержать `/`, не может быть
+  `.` или `..`.
+- `enabled` - включает playback multi-bitrate stream, default `true`.
+- `authMode` - `none`, `static` или `authBackend`.
+- `authToken` - token для `authMode=static`.
+- `variants` - непустой список вариантов.
+
+Поля variant:
+
+- `name` - имя variant в master playlist. Если не задано, используется
+  `streamName`. Alias `label` также принимается во входном JSON. Должно быть
+  уникальным внутри stream, не может содержать `/`, `?`, `#`, не может быть `.`
+  или `..`.
+- `streamName` - имя существующего canonical stream, из которого берётся media
+  playlist. Alias `stream` также принимается во входном JSON.
+- `bandwidth` - fallback/override для `BANDWIDTH`, positive integer.
+- `averageBandwidth` - fallback/override для `AVERAGE-BANDWIDTH`.
+- `resolution` - fallback/override `RESOLUTION` в формате `WIDTHxHEIGHT`.
+- `frameRate` - fallback/override `FRAME-RATE`.
+- `codecs` - fallback/override `CODECS`.
 
 ## Storage API
 

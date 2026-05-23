@@ -169,6 +169,13 @@ Live и archive playlists синтезируются Elixir'ом из `SegmentIn
 binary-search bounds в `SegmentIndex.entries_in_range/3`, поэтому archive
 playlist request не копирует и не сканирует весь список сегментов.
 
+Для совместимости обычный archive request остаётся VOD playlist с
+`#EXT-X-ENDLIST`. Отдельный opt-in режим `sliding=1` строит archive playlist как
+HLS `EVENT`: без `#EXT-X-ENDLIST`, с `Cache-Control: no-cache` и растущей правой
+границей окна. Embed-плеер включает этот режим только при
+`archive_playlist=sliding` и только для hls.js playback; native HLS browsers
+остаются на VOD path.
+
 MP4 archive export сначала использует `Native.FFmpegIngest.export_mp4/2`: Rustler
 NIF открывает сгенерированный archive HLS playlist через libavformat и remux'ит
 его в MP4 с packet copy и `faststart`. Runtime падает fail-closed при

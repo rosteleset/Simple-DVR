@@ -407,7 +407,7 @@ check_target_host() {
   local arch os_id version_id
   arch="$(host_arch)"
   case "$arch" in
-    amd64|arm64) ;;
+    amd64) ;;
     *) die "unsupported architecture $arch; no public artifact is available" ;;
   esac
 
@@ -432,7 +432,6 @@ check_target_host() {
 host_arch() {
   case "$(uname -m)" in
     x86_64|amd64) printf '%s\n' "amd64" ;;
-    aarch64|arm64) printf '%s\n' "arm64" ;;
     *) uname -m ;;
   esac
 }
@@ -893,8 +892,6 @@ def normalize_arch(value):
     return {
         "x86_64": "amd64",
         "amd64": "amd64",
-        "aarch64": "arm64",
-        "arm64": "arm64",
     }.get(value, value)
 
 def sha256_file(path):

@@ -70,9 +70,6 @@ Options:
                                       ubuntu26-amd64,
                                       debian12-amd64,
                                       debian13-amd64,
-                                      ubuntu24-arm64,
-                                      debian12-arm64,
-                                      debian13-arm64,
                                       otp281-ffmpeg58,
                                       video-server.
   --channel <name>                   Artifact channel. Default: $CHANNEL.
@@ -256,7 +253,7 @@ case "$PROFILE" in
     : "${INCLUDE_ERTS:=false}"
     TARGET_ARCH="amd64"
     : "${IMAGE:=sesame-dvr-builder:ubuntu24-otp25-elixir1184-$TARGET_ARCH}"
-    : "${PLATFORM:=linux/arm64}"
+    : "${PLATFORM:=linux/amd64}"
     : "${DOCKERFILE:=$ROOT_DIR/docker/builder/ubuntu24-otp25-elixir1184/Dockerfile}"
     : "${CACHE_PREFIX:=sesame-dvr-builder}"
     : "${NIF_MODE:=reuse}"
@@ -272,7 +269,7 @@ case "$PROFILE" in
     TARGET_KERNEL="8.5.4.2"
     TARGET_STDLIB="4.3.1.3"
     ;;
-  ubuntu22-amd64|ubuntu22-arm64)
+  ubuntu22-amd64)
     : "${INCLUDE_ERTS:=true}"
     TARGET_ARCH="${PROFILE##*-}"
     : "${IMAGE:=sesame-dvr-beam-builder:ubuntu22-otp25-elixir1184-$TARGET_ARCH}"
@@ -292,7 +289,7 @@ case "$PROFILE" in
     TARGET_KERNEL="auto"
     TARGET_STDLIB="auto"
     ;;
-  ubuntu24-amd64|ubuntu24-arm64)
+  ubuntu24-amd64)
     : "${INCLUDE_ERTS:=true}"
     TARGET_ARCH="${PROFILE##*-}"
     : "${IMAGE:=sesame-dvr-beam-builder:ubuntu24-otp25-elixir1184-$TARGET_ARCH}"
@@ -332,7 +329,7 @@ case "$PROFILE" in
     TARGET_KERNEL="auto"
     TARGET_STDLIB="auto"
     ;;
-  debian12-amd64|debian12-arm64)
+  debian12-amd64)
     : "${INCLUDE_ERTS:=true}"
     TARGET_ARCH="${PROFILE##*-}"
     : "${IMAGE:=sesame-dvr-beam-builder:debian12-otp25-elixir1184-$TARGET_ARCH}"
@@ -352,7 +349,7 @@ case "$PROFILE" in
     TARGET_KERNEL="auto"
     TARGET_STDLIB="auto"
     ;;
-  debian13-amd64|debian13-arm64)
+  debian13-amd64)
     : "${INCLUDE_ERTS:=true}"
     TARGET_ARCH="${PROFILE##*-}"
     : "${IMAGE:=sesame-dvr-beam-builder:debian13-otp25-elixir1184-$TARGET_ARCH}"
@@ -376,7 +373,7 @@ case "$PROFILE" in
     : "${INCLUDE_ERTS:=false}"
     TARGET_ARCH="amd64"
     : "${IMAGE:=hexpm/elixir:1.19.5-erlang-28.1-ubuntu-jammy-20260410}"
-    : "${PLATFORM:=linux/arm64}"
+    : "${PLATFORM:=linux/amd64}"
     : "${CACHE_PREFIX:=sesame-dvr-builder-otp281}"
     : "${NIF_MODE:=build}"
     : "${NIF_IMAGE:=sesame-dvr-native-builder:bullseye-ffmpeg58}"
@@ -408,9 +405,6 @@ esac
 case "$TARGET_ARCH" in
   amd64)
     TARGET_PLATFORM_ARCH="x86-64"
-    ;;
-  arm64)
-    TARGET_PLATFORM_ARCH="aarch64|ARM aarch64"
     ;;
   *)
     echo "Unsupported target arch: $TARGET_ARCH" >&2

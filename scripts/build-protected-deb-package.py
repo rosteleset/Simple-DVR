@@ -80,10 +80,11 @@ def debian_arch(value: object) -> str:
     aliases = {
         "x86_64": "amd64",
         "amd64": "amd64",
-        "aarch64": "arm64",
-        "arm64": "arm64",
     }
-    return aliases.get(arch, arch or "amd64")
+    normalized = aliases.get(arch, arch or "amd64")
+    if normalized != "amd64":
+        fail(f"unsupported Debian package architecture {arch!r}; only amd64 is supported")
+    return normalized
 
 
 def sha256_file(path: Path) -> str:

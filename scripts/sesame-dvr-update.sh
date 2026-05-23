@@ -597,7 +597,6 @@ host_arch() {
   arch="$(uname -m)"
   case "$arch" in
     x86_64|amd64) printf '%s\n' "amd64" ;;
-    aarch64|arm64) printf '%s\n' "arm64" ;;
     *) die "unsupported architecture $arch; no public protected artifact is available" ;;
   esac
 }

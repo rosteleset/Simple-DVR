@@ -560,10 +560,11 @@ fallback вместо protected NIF path.
 - [x] Собрать и опубликовать первую protected artifact matrix:
   - Ubuntu 22.04 LTS `amd64`;
   - Ubuntu 24.04 LTS `amd64`;
+  - Ubuntu 26.04 LTS `amd64`;
   - Debian 12 bookworm `amd64`;
   - Debian 13 trixie `amd64`;
-  - `arm64` profiles есть, но временно не входят в default matrix до появления
-    реальных клиентов на этой архитектуре;
+  - `arm64` не является поддерживаемой архитектурой для публичных protected
+    artifacts;
   - все artifacts include-ERTS, protected, channel `protected`;
   - public index verified: tarball SHA/size checks match.
 - [x] Добавить public `sesame-dvr-update` MVP для protected/static artifacts:

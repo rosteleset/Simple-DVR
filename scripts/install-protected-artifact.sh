@@ -1439,7 +1439,6 @@ need_cmd() {
 host_arch() {
   case "$(uname -m)" in
     x86_64|amd64) printf '%s\n' "amd64" ;;
-    aarch64|arm64) printf '%s\n' "arm64" ;;
     *) uname -m ;;
   esac
 }
@@ -1447,7 +1446,6 @@ host_arch() {
 nif_file_pattern() {
   case "${EXPECTED_TARGET_ARCH:-$(host_arch)}" in
     amd64|x86_64) printf '%s\n' 'ELF 64-bit.*x86-64' ;;
-    arm64|aarch64) printf '%s\n' 'ELF 64-bit.*(aarch64|ARM aarch64)' ;;
     *) printf '%s\n' 'ELF 64-bit' ;;
   esac
 }
@@ -2089,7 +2087,7 @@ target_os = target.get("os")
 target_arch = target.get("arch")
 if target_os and target_os != "linux":
     fail(f"unsupported target os {target_os!r}")
-if target_arch and target_arch not in {"amd64", "x86_64", "arm64", "aarch64"}:
+if target_arch and target_arch not in {"amd64", "x86_64"}:
     fail(f"unsupported target arch {target_arch!r}")
 
 license_file = files.get("license") or {}
@@ -2163,7 +2161,6 @@ PY
         target_arch)
           case "$value" in
             x86_64) EXPECTED_TARGET_ARCH="amd64" ;;
-            aarch64) EXPECTED_TARGET_ARCH="arm64" ;;
             *) EXPECTED_TARGET_ARCH="$value" ;;
           esac
           ;;

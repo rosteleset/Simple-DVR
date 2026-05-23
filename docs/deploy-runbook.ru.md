@@ -328,7 +328,7 @@ scripts/build-protected-artifact.sh \
 Legacy no-ERTS profile `ubuntu24-otp25` остаётся отдельным ручным профилем:
 
 ```bash
-docker build --platform linux/arm64 \
+docker build --platform linux/amd64 \
   -t sesame-dvr-builder:ubuntu24-otp25-elixir1184-amd64 \
   -f docker/builder/ubuntu24-otp25-elixir1184/Dockerfile .
 
@@ -539,10 +539,9 @@ https://license.sesameware.com/sesame-dvr-artifacts/
 
 Protected artifacts публикуются в
 `https://license.sesameware.com/sesame-dvr-artifacts/protected/index.json`.
-Штатная матрица: Ubuntu 22.04/24.04, Debian 12/13, `amd64`.
-`arm64` profiles поддерживаются, но собираются только явным `--profile`/
-`--profiles`, чтобы обычный publish не уходил в медленный QEMU/cross-build без
-реального клиента на этой архитектуре.
+Штатная матрица: Ubuntu 22.04/24.04/26.04, Debian 12/13, только `amd64`.
+`arm64` не является поддерживаемой архитектурой для публичных protected
+artifacts.
 Artifacts собираются как include-ERTS release, поэтому bootstrap ставит только
 системные runtime dependencies вроде `ffmpeg` и базовых утилит, без
 `erlang-nox`.
@@ -619,11 +618,9 @@ video-server`. Ниже оставлены ограничения для рас�
 
 - `video-server.freedom1.ru` работает на Linux `x86_64` и OTP/ERTS 28.1
   (`erts-16.1`);
-- amd64 Docker/QEMU на Apple Silicon может ломать startup/compile Erlang/OTP
-  28, поэтому сборка полного self-contained release с ERTS на локальном Mac
-  ненадёжна;
-- локально можно собрать `include_erts: false` release в native Docker arm64,
-  но такой release обязан запускаться серверным `/usr/local/bin/elixir`/ERTS;
+- сборку production artifacts выполнять на Linux `amd64` builder host;
+- локальная сборка production artifacts на Apple Silicon не является
+  поддерживаемым путём;
 - `sesame_dvr_native.so` должен быть Linux `x86-64`. Не копировать macOS/arm64
   NIF. Если Rust/NIF код менялся, Linux `.so` собирается в локальном Docker
   builder и попадает в release/artifact до доставки на сервер клиента. На
@@ -755,13 +752,10 @@ file priv/native/sesame_dvr_native.so
 # ожидаемо: ELF 64-bit LSB shared object, x86-64
 ```
 
-3. Собрать no-ERTS release за пределами RBT, но с exact Ubuntu Erlang package
-   versions RBT. На Apple Silicon не компилировать Elixir deps через amd64
-   QEMU: он может падать ошибкой вида
+3. Собрать no-ERTS release за пределами RBT на Linux `amd64` builder host, но с
+   exact Ubuntu Erlang package versions RBT. На Apple Silicon production
+   artifacts не собирать: QEMU может падать ошибкой вида
    `could not call Module.put_attribute/3 because the module MIME.Mixfile is already compiled`.
-   Надёжный workaround: нативный `linux/arm64` Ubuntu 24.04 container с теми же
-   apt Erlang пакетами и standalone Elixir 1.18.4 `elixir-otp-25.zip`; BEAM
-   файлы architecture-independent, а NIF уже положен как Linux `x86-64`.
    Перед упаковкой проверить boot paths:
 
 ```bash

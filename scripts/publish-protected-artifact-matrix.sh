@@ -232,19 +232,19 @@ trap cleanup EXIT
 profile_target() {
   local profile="$1"
   case "$profile" in
-    ubuntu22-amd64|ubuntu22-arm64)
+    ubuntu22-amd64)
       printf '%s\t%s\t%s\n' "ubuntu" "22.04" "${profile##*-}"
       ;;
-    ubuntu24-amd64|ubuntu24-arm64)
+    ubuntu24-amd64)
       printf '%s\t%s\t%s\n' "ubuntu" "24.04" "${profile##*-}"
       ;;
     ubuntu26-amd64)
       printf '%s\t%s\t%s\n' "ubuntu" "26.04" "${profile##*-}"
       ;;
-    debian12-amd64|debian12-arm64)
+    debian12-amd64)
       printf '%s\t%s\t%s\n' "debian" "12" "${profile##*-}"
       ;;
-    debian13-amd64|debian13-arm64)
+    debian13-amd64)
       printf '%s\t%s\t%s\n' "debian" "13" "${profile##*-}"
       ;;
     *)
