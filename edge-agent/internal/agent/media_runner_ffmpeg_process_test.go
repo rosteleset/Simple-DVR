@@ -110,7 +110,10 @@ func TestFFmpegProcessArgsUsesWallclockTimestampsForSRT(t *testing.T) {
 	assertArgAbsent(t, args, "-bsf:v")
 	assertArgAbsent(t, args, "-an")
 	assertArgPresent(t, args, "0:a:0?")
-	assertArgPair(t, args, "-c", "copy")
+	assertArgPair(t, args, "-c:v", "copy")
+	assertArgPair(t, args, "-c:a", "aac")
+	assertArgPair(t, args, "-b:a", "32k")
+	assertArgPair(t, args, "-af:a:0", "aresample=async=1:first_pts=0")
 }
 
 func TestFFmpegProcessArgsUsesWallclockTimestampsForSRTWithoutConfiguredFPS(t *testing.T) {
@@ -129,7 +132,10 @@ func TestFFmpegProcessArgsUsesWallclockTimestampsForSRTWithoutConfiguredFPS(t *t
 	assertArgAbsent(t, args, "-bsf:v")
 	assertArgAbsent(t, args, "-an")
 	assertArgPresent(t, args, "0:a:0?")
-	assertArgPair(t, args, "-c", "copy")
+	assertArgPair(t, args, "-c:v", "copy")
+	assertArgPair(t, args, "-c:a", "aac")
+	assertArgPair(t, args, "-b:a", "32k")
+	assertArgPair(t, args, "-af:a:0", "aresample=async=1:first_pts=0")
 }
 
 func TestRedactLogLineRedactsURLUserInfo(t *testing.T) {

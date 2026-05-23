@@ -334,6 +334,15 @@ async fn handle_connection_request(request: srt_tokio::ConnectionRequest, contex
 
     if let Err(reason) = result {
         send_event(&context.event_pid, "error", &stream_name, &peer, 0, &reason);
+        context.stats.disconnected.fetch_add(1, Ordering::Relaxed);
+        send_event(
+            &context.event_pid,
+            "disconnected",
+            &stream_name,
+            &peer,
+            0,
+            "",
+        );
     }
 }
 

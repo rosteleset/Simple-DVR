@@ -51,6 +51,16 @@ defmodule SesameDvr.Web.HLSMasterPlaylistTest do
     assert playlist =~ ~s(CODECS="avc1.640029")
   end
 
+  test "uses configured AAC audio when cached stream metadata is video-only", %{camera: camera} do
+    camera = %{camera | audio_codec: "aac"}
+    put_current_metadata(camera)
+
+    assert {:ok, playlist} =
+             HLSMasterPlaylist.build(camera, "/#{camera.name}/index.m3u8?media=1")
+
+    assert playlist =~ ~s(CODECS="avc1.640029,mp4a.40.2")
+  end
+
   test "uses HEVC hvcC metadata from current init segment", %{
     camera: camera,
     segments_root: segments_root

@@ -185,7 +185,8 @@ sudo install/build-ffmpeg-edge-openwrt.sh
 ```
 
 `build-ffmpeg-edge-openwrt.sh` включает RTSP/RTMP/SRT, FLV/MPEG-TS muxers,
-H.264/H.265 parsers и минимальный decode path для JPEG snapshot fallback. Старый
+H.264/H.265 parsers, AAC audio encode path для SRT publish и минимальный decode
+path для JPEG snapshot fallback. Старый
 `build-ffmpeg-snapshot-openwrt.sh` оставлен только для случаев, когда системный
 `ffmpegPath` уже умеет RTSP -> RTMP forwarding, но не умеет делать снимки.
 
@@ -343,10 +344,14 @@ go build -tags ffmpeg_native -o bin/sesame-dvr-edge-agent ./cmd/sesame-dvr-edge-
 передаёт эти linker flags.
 
 Если для камеры задан `rtmpTimestampRewriteFps`, native backend применяет
-libavcodec `setts` bitstream filter и отключает audio passthrough, как
-`ffmpeg_process`. Для HEVC publish в RTMP/FLV backend выставляет codec tag
-`hvc1`; без этого некоторые RTMP pull-клиенты получают HEVC stream header,
-который не подходит для дальнейшего fMP4 archive ingest.
+libavcodec `setts` bitstream filter для RTMP/FLV и отключает audio passthrough,
+как `ffmpeg_process`. Для SRT publish `ffmpeg_process` использует wallclock
+timestamps и транскодирует audio в AAC перед MPEG-TS, чтобы серверный ingest
+видел полноценную audio-дорожку. AAC проходит через `aresample=async=1:first_pts=0`
+с умеренным битрейтом, чтобы выровнять нестабильные RTSP audio timestamps. Для
+HEVC publish в RTMP/FLV backend выставляет codec tag `hvc1`; без этого некоторые
+RTMP pull-клиенты получают HEVC stream header, который не подходит для
+дальнейшего fMP4 archive ingest.
 
 Перед включением `mediaRunner=native_ffmpeg` на камерах нужен отдельный
 soak-test. `ffmpeg_process` должен оставаться fallback.

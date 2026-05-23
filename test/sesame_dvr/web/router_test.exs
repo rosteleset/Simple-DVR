@@ -181,7 +181,7 @@ defmodule SesameDvr.Web.RouterTest do
       auth_mode: "static",
       auth_token: "group-secret",
       variants: [
-        %MultiBitrateVariant{name: "main", stream_name: main_name},
+        %MultiBitrateVariant{name: "main", stream_name: main_name, codecs: "avc1.640028"},
         %MultiBitrateVariant{
           name: "sub",
           stream_name: sub_camera.name,
@@ -214,6 +214,7 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert master_conn.status == 200
     assert master_conn.resp_body =~ "#EXT-X-STREAM-INF:"
+    assert master_conn.resp_body =~ ~s(CODECS="avc1.640028,mp4a.40.2")
 
     assert master_conn.resp_body =~
              "/#{group.name}/index.m3u8?media=1&variant=main&anchor_ms=#{@first_ms}&token=group-secret"

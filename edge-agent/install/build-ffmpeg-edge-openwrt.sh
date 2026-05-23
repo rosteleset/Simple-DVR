@@ -86,6 +86,10 @@ Cflags: -I\${includedir}
 SRTPC
 fi
 
+if [ -f /opt/sesame-srt/lib/pkgconfig/srt.pc ]; then
+	export PKG_CONFIG_PATH="/opt/sesame-srt/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+fi
+
 curl -L --fail "${URL}" -o "${TARBALL}"
 tar -xf "${TARBALL}"
 cd "${SOURCE_DIR}"
@@ -102,6 +106,9 @@ cd "${SOURCE_DIR}"
 	--disable-shared \
 	--enable-static \
 	--disable-asm \
+	--extra-ldflags="-Wl,-rpath,/opt/sesame-srt/lib" \
+	--enable-avfilter \
+	--enable-swresample \
 	--enable-network \
 	--enable-protocol=file \
 	--enable-protocol=pipe \
@@ -123,13 +130,20 @@ cd "${SOURCE_DIR}"
 	--enable-parser=hevc \
 	--enable-parser=aac \
 	--enable-parser=mpegaudio \
+	--enable-decoder=aac \
+	--enable-decoder=pcm_alaw \
+	--enable-decoder=pcm_mulaw \
 	--enable-decoder=h264 \
 	--enable-decoder=hevc \
+	--enable-encoder=aac \
 	--enable-encoder=mjpeg \
 	--enable-bsf=h264_mp4toannexb \
 	--enable-bsf=hevc_mp4toannexb \
 	--enable-bsf=aac_adtstoasc \
 	--enable-bsf=setts \
+	--enable-filter=aformat \
+	--enable-filter=anull \
+	--enable-filter=aresample \
 	--enable-filter=null \
 	--enable-filter=scale \
 	--enable-swscale
@@ -147,6 +161,7 @@ printf '%s\n' "${BUILDCONF}" | grep -- '--enable-muxer=flv'
 printf '%s\n' "${BUILDCONF}" | grep -- '--enable-muxer=mpegts'
 printf '%s\n' "${BUILDCONF}" | grep -- '--enable-parser=h264'
 printf '%s\n' "${BUILDCONF}" | grep -- '--enable-parser=hevc'
+"${OUTPUT_PATH}" -hide_banner -encoders 2>/dev/null | grep ' aac'
 "${OUTPUT_PATH}" -hide_banner -bsfs 2>/dev/null | grep '^setts$'
 
 cat <<EOF

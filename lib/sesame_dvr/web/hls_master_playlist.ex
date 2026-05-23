@@ -119,10 +119,46 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
   defp find_stream(_streams, _codec_type), do: nil
 
   defp apply_attribute_overrides(attributes, overrides) when is_map(overrides) do
-    Enum.map(attributes, fn {key, value} -> {key, Map.get(overrides, key, value)} end)
+    Enum.map(attributes, fn
+      {"CODECS", value} -> {"CODECS", codecs_override(value, Map.get(overrides, "CODECS"))}
+      {key, value} -> {key, Map.get(overrides, key, value)}
+    end)
   end
 
   defp apply_attribute_overrides(attributes, _overrides), do: attributes
+
+  defp codecs_override(value, nil), do: value
+
+  defp codecs_override(value, override) do
+    audio_codecs =
+      value
+      |> codec_list()
+      |> Enum.filter(&audio_codec_string?/1)
+
+    override_codecs = codec_list(override)
+
+    case override_codecs do
+      [] -> override
+      _other -> codecs_attribute(override_codecs ++ (audio_codecs -- override_codecs))
+    end
+  end
+
+  defp codec_list(value) when is_binary(value) do
+    value
+    |> String.trim()
+    |> String.trim_leading("\"")
+    |> String.trim_trailing("\"")
+    |> String.split(",", trim: true)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+  end
+
+  defp codec_list(_value), do: []
+
+  defp audio_codec_string?("mp4a." <> _rest), do: true
+  defp audio_codec_string?("ac-3"), do: true
+  defp audio_codec_string?("ec-3"), do: true
+  defp audio_codec_string?(_codec), do: false
 
   defp video_codec_string(%Camera{} = camera, stream, opts) do
     case stream |> Map.get("codec_name") |> normalize_codec() do
@@ -251,13 +287,14 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
         {:ok, []}
 
       true ->
-        audio_stream_codec_strings(find_stream(streams, "audio"))
+        audio_stream_codec_strings(camera, find_stream(streams, "audio"))
     end
   end
 
-  defp audio_stream_codec_strings(nil), do: {:ok, []}
+  defp audio_stream_codec_strings(%Camera{audio_codec: "aac"}, nil), do: {:ok, ["mp4a.40.2"]}
+  defp audio_stream_codec_strings(_camera, nil), do: {:ok, []}
 
-  defp audio_stream_codec_strings(audio_stream) do
+  defp audio_stream_codec_strings(_camera, audio_stream) do
     case audio_stream |> Map.get("codec_name") |> normalize_codec() do
       codec when codec in ["aac", "aac_latm"] -> {:ok, ["mp4a.40.2"]}
       "mp3" -> {:ok, ["mp4a.40.34"]}

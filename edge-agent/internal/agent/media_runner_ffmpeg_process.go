@@ -114,7 +114,15 @@ func ffmpegProcessArgs(req MediaRunRequest) []string {
 		"-i", camera.RTSPURL,
 		"-map", "0:v:0?",
 	)
-	if fps := timestampRewriteFPSForRequest(req); fps > 0 {
+	if transcodeAudioForSRT(req) {
+		args = append(args,
+			"-map", "0:a:0?",
+			"-c:v", "copy",
+			"-c:a", "aac",
+			"-b:a", "32k",
+			"-af:a:0", "aresample=async=1:first_pts=0",
+		)
+	} else if fps := timestampRewriteFPSForRequest(req); fps > 0 {
 		filter := fmt.Sprintf(
 			"setts=pts=N/(%g*TB):dts=N/(%g*TB):duration=1/(%g*TB)",
 			fps,
@@ -146,6 +154,10 @@ func ffmpegProcessArgs(req MediaRunRequest) []string {
 		req.PublishURL,
 	)
 	return args
+}
+
+func transcodeAudioForSRT(req MediaRunRequest) bool {
+	return normalizePublishTransport(req.Transport, req.PublishURL) == "srt" && copyAudioForRequest(req)
 }
 
 func publishMuxer(req MediaRunRequest) string {
