@@ -53,6 +53,7 @@ typedef struct SesameNativeContext {
 	int64_t wallclock_last_arrival_us;
 	int64_t wallclock_last_ts;
 	int64_t wallclock_duration_us;
+	int64_t audio_wallclock_last_ts;
 	double rewrite_fps;
 	int rewrite_wallclock;
 	int output_is_srt;
@@ -113,6 +114,7 @@ static SesameNativeContext *sesame_native_alloc(void) {
 	if (ctx != NULL) {
 		ctx->video_input_index = -1;
 		ctx->wallclock_last_ts = AV_NOPTS_VALUE;
+		ctx->audio_wallclock_last_ts = AV_NOPTS_VALUE;
 		ctx->srt_socket = SRT_INVALID_SOCK;
 		ctx->srt_eid = -1;
 		ctx->srt_payload_size = 1316;
@@ -374,7 +376,11 @@ static int sesame_native_srt_wait_writable(SesameNativeContext *ctx, int eid, in
 	}
 }
 
+#if LIBAVFORMAT_VERSION_MAJOR >= 61
+static int sesame_native_srt_write_packet(void *opaque, const uint8_t *buf, int buf_size) {
+#else
 static int sesame_native_srt_write_packet(void *opaque, uint8_t *buf, int buf_size) {
+#endif
 	SesameNativeContext *ctx = (SesameNativeContext *)opaque;
 	if (ctx == NULL || ctx->srt_socket == SRT_INVALID_SOCK || buf == NULL || buf_size < 0) {
 		return AVERROR(EINVAL);
@@ -796,6 +802,8 @@ static int sesame_native_step(SesameNativeContext *ctx) {
 			int64_t nominal_us = sesame_native_nominal_frame_us(ctx->rewrite_fps);
 			if (ctx->wallclock_start_us <= 0) {
 				ctx->wallclock_start_us = now_us;
+			}
+			if (ctx->wallclock_last_ts == AV_NOPTS_VALUE) {
 				ctx->wallclock_last_arrival_us = now_us;
 				ctx->wallclock_duration_us = nominal_us;
 				ctx->wallclock_media_us = 0;
@@ -863,6 +871,29 @@ static int sesame_native_step(SesameNativeContext *ctx) {
 			pkt->dts = ts;
 			pkt->duration = duration;
 			ctx->video_packet_index++;
+			out_time_ms = av_rescale_q(ts, out_stream->time_base, (AVRational){1, 1000});
+		} else if (!is_video && ctx->rewrite_wallclock) {
+			int64_t now_us = av_gettime_relative();
+			if (ctx->wallclock_start_us <= 0) {
+				ctx->wallclock_start_us = now_us;
+			}
+			int64_t elapsed_us = now_us - ctx->wallclock_start_us;
+			if (elapsed_us < 0) {
+				elapsed_us = 0;
+			}
+			AVRational wallclock_time_base = (AVRational){1, 1000000};
+			int64_t ts = av_rescale_q(elapsed_us, wallclock_time_base, out_stream->time_base);
+			int64_t duration = pkt->duration > 0 ? av_rescale_q(pkt->duration, packet_time_base, out_stream->time_base) : 1;
+			if (duration <= 0) {
+				duration = 1;
+			}
+			if (ctx->audio_wallclock_last_ts != AV_NOPTS_VALUE && ts <= ctx->audio_wallclock_last_ts) {
+				ts = ctx->audio_wallclock_last_ts + duration;
+			}
+			pkt->pts = ts;
+			pkt->dts = ts;
+			pkt->duration = duration;
+			ctx->audio_wallclock_last_ts = ts;
 			out_time_ms = av_rescale_q(ts, out_stream->time_base, (AVRational){1, 1000});
 		} else {
 			av_packet_rescale_ts(pkt, packet_time_base, out_stream->time_base);

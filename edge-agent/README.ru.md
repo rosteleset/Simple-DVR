@@ -305,9 +305,11 @@ ffmpeg -rtsp_transport <rtspTransport> -timeout 5000000 \
 но требует установленный `ffmpeg` на NanoPi. Для камер, которые отдают RTSP с
 немонотонными DTS, можно включить `rtmpTimestampRewriteFps` в camera config.
 Тогда агент добавит `-bsf:v setts=...`, перепишет video PTS/DTS без
-перекодирования и отключит audio в push publish, чтобы не публиковать второй
-битый таймлайн. По умолчанию `rtspTransport=tcp`; для камер, которые ломают
-RTSP-over-TCP interleaved поток (`CSeq ... expected, ... received`), можно
+перекодирования и отключит audio в RTMP/FLV push publish, чтобы не публиковать
+второй битый таймлайн. SRT/MPEG-TS publish использует wallclock timestamps и
+оставляет audio passthrough включённым. По умолчанию `rtspTransport=tcp`; для
+камер, которые ломают RTSP-over-TCP interleaved поток
+(`CSeq ... expected, ... received`), можно
 поставить `rtspTransport=udp` в настройках конкретной камеры.
 
 Активная media session живёт до команды `stop_media`. Если `ffmpeg` завершился

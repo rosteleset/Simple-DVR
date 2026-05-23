@@ -108,8 +108,8 @@ func TestFFmpegProcessArgsUsesWallclockTimestampsForSRT(t *testing.T) {
 	assertArgPair(t, args, "-f", "mpegts")
 	assertArgPair(t, args, "-use_wallclock_as_timestamps", "1")
 	assertArgAbsent(t, args, "-bsf:v")
-	assertArgPresent(t, args, "-an")
-	assertArgAbsent(t, args, "0:a:0?")
+	assertArgAbsent(t, args, "-an")
+	assertArgPresent(t, args, "0:a:0?")
 	assertArgPair(t, args, "-c", "copy")
 }
 
@@ -127,8 +127,8 @@ func TestFFmpegProcessArgsUsesWallclockTimestampsForSRTWithoutConfiguredFPS(t *t
 	assertArgPair(t, args, "-f", "mpegts")
 	assertArgPair(t, args, "-use_wallclock_as_timestamps", "1")
 	assertArgAbsent(t, args, "-bsf:v")
-	assertArgPresent(t, args, "-an")
-	assertArgAbsent(t, args, "0:a:0?")
+	assertArgAbsent(t, args, "-an")
+	assertArgPresent(t, args, "0:a:0?")
 	assertArgPair(t, args, "-c", "copy")
 }
 
