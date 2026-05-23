@@ -56,16 +56,29 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
     with {:ok, snapshots} <- load_snapshots(config, stream),
          {:ok, common_edge} <- common_live_edge(snapshots, config) do
       snapshots
-      |> Enum.reduce_while({:ok, %{}}, fn snapshot, {:ok, acc} ->
+      |> Enum.reduce_while({:ok, []}, fn snapshot, {:ok, acc} ->
         with {:ok, selected_entries, _media_sequence} <-
                synchronized_entries(snapshot, config, common_edge),
              {:ok, anchor_ms} <- playlist_anchor_ms(selected_entries, nil) do
-          {:cont, {:ok, Map.put(acc, snapshot.variant.name, anchor_ms)}}
+          {:cont, {:ok, [{snapshot.variant.name, anchor_ms} | acc]}}
         else
           {:error, reason} -> {:halt, {:error, reason}}
         end
       end)
+      |> case do
+        {:ok, anchors} -> {:ok, common_anchor_map(anchors)}
+        {:error, _reason} = error -> error
+      end
     end
+  end
+
+  defp common_anchor_map(anchors) do
+    common_anchor =
+      anchors
+      |> Enum.map(&elem(&1, 1))
+      |> Enum.min()
+
+    Map.new(anchors, fn {variant_name, _anchor_ms} -> {variant_name, common_anchor} end)
   end
 
   defp with_program_date_times(entries) do

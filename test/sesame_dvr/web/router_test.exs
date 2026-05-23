@@ -274,6 +274,60 @@ defmodule SesameDvr.Web.RouterTest do
     refute segment_conn.resp_body =~ <<400::64>>
   end
 
+  test "uses a common multibitrate live anchor across offset variants",
+       %{
+         camera: main_camera,
+         camera_name: main_name,
+         segments_root: segments_root
+       } do
+    sub_camera = %Camera{name: "cam1_late_sub", source: "rtsp://example.invalid/sub"}
+
+    group = %MultiBitrateStream{
+      name: "cam1_common_anchor",
+      variants: [
+        %MultiBitrateVariant{name: "main", stream_name: main_name, bandwidth: 1_400_000},
+        %MultiBitrateVariant{name: "sub", stream_name: sub_camera.name, bandwidth: 700_000}
+      ]
+    }
+
+    :sys.replace_state(Store, fn config ->
+      %{config | cameras: [main_camera, sub_camera], multi_bitrate_streams: [group]}
+    end)
+
+    on_exit(fn -> FFprobeStore.clear(sub_camera.name) end)
+
+    write_fmp4(segments_root, sub_camera.name, @second_relative, 400)
+    write_fmp4(segments_root, sub_camera.name, @third_relative, 500)
+    start_supervised!({SegmentIndex, sub_camera}, id: {:segment_index, sub_camera.name})
+    wait_for_entries(sub_camera.name, 2)
+
+    put_current_ffprobe(main_camera)
+    put_current_ffprobe(sub_camera)
+
+    master_conn = conn(:get, "/#{group.name}/index.m3u8") |> Router.call([])
+
+    assert master_conn.status == 200
+
+    assert master_conn.resp_body =~
+             "/#{group.name}/index.m3u8?media=1&variant=main&anchor_ms=#{@first_ms}"
+
+    assert master_conn.resp_body =~
+             "/#{group.name}/index.m3u8?media=1&variant=sub&anchor_ms=#{@first_ms}"
+
+    refute master_conn.resp_body =~ "variant=sub&anchor_ms=#{@second_ms}"
+
+    sub_media_conn =
+      conn(:get, "/#{group.name}/index.m3u8?media=1&variant=sub&anchor_ms=#{@first_ms}")
+      |> Router.call([])
+
+    assert sub_media_conn.status == 200
+
+    assert sub_media_conn.resp_body =~
+             "/#{group.name}/hls-segment/sub/#{@second_hls_relative}?base_us=4000000"
+
+    refute sub_media_conn.resp_body =~ "/#{group.name}/hls-segment/sub/#{@first_hls_relative}"
+  end
+
   test "keeps multibitrate proxy timestamps stable after the live window slides",
        %{
          camera: main_camera,
