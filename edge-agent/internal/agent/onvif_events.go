@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ type ONVIFEventManager struct {
 	agent           *Agent
 	mu              sync.RWMutex
 	items           map[string]*ONVIFCollectorSession
+	motionState     map[string]map[string]bool
 	spool           []spooledONVIFBatch
 	spoolEventCount int
 	spoolDropped    int64
@@ -50,17 +52,23 @@ type ONVIFCollectorSession struct {
 }
 
 type AgentONVIFEvent struct {
-	AgentCameraID string         `json:"agentCameraId"`
-	EventID       string         `json:"eventId,omitempty"`
-	EventType     string         `json:"eventType,omitempty"`
-	Topic         string         `json:"topic,omitempty"`
-	Operation     string         `json:"operation,omitempty"`
-	EventTime     string         `json:"eventTime,omitempty"`
-	UtcMs         int64          `json:"utcMs,omitempty"`
-	SourceStatus  string         `json:"sourceStatus,omitempty"`
-	Payload       map[string]any `json:"payload,omitempty"`
-	Motion        *bool          `json:"motion,omitempty"`
-	Raw           map[string]any `json:"raw,omitempty"`
+	AgentCameraID string            `json:"agentCameraId"`
+	EventID       string            `json:"eventId,omitempty"`
+	EventType     string            `json:"eventType,omitempty"`
+	Topic         string            `json:"topic,omitempty"`
+	Operation     string            `json:"operation,omitempty"`
+	EventTime     string            `json:"eventTime,omitempty"`
+	UtcMs         int64             `json:"utcMs,omitempty"`
+	SourceStatus  string            `json:"sourceStatus,omitempty"`
+	Payload       map[string]any    `json:"payload,omitempty"`
+	Motion        *bool             `json:"motion,omitempty"`
+	Transition    *MotionTransition `json:"motionTransition,omitempty"`
+	Raw           map[string]any    `json:"raw,omitempty"`
+}
+
+type MotionTransition struct {
+	From *bool `json:"from"`
+	To   bool  `json:"to"`
 }
 
 type ONVIFEventSpoolStatus struct {
@@ -88,7 +96,11 @@ const (
 )
 
 func NewONVIFEventManager(agent *Agent) *ONVIFEventManager {
-	return &ONVIFEventManager{agent: agent, items: make(map[string]*ONVIFCollectorSession)}
+	return &ONVIFEventManager{
+		agent:       agent,
+		items:       make(map[string]*ONVIFCollectorSession),
+		motionState: make(map[string]map[string]bool),
+	}
 }
 
 func (m *ONVIFEventManager) Start(camera CameraConfig) error {
@@ -129,6 +141,7 @@ func (m *ONVIFEventManager) Stop(cameraID string, reason string) {
 		m.agent.logs.Printf("stopping ONVIF events camera=%s reason=%s", cameraID, reason)
 		session.cancel()
 	}
+	delete(m.motionState, cameraID)
 }
 
 func (m *ONVIFEventManager) StopAll(reason string) {
@@ -359,6 +372,11 @@ func (m *ONVIFEventManager) deliverEvents(cameraID string, events []AgentONVIFEv
 		return
 	}
 	m.markEventsReceived(cameraID, int64(len(events)))
+	events = m.filterMotionTransitions(cameraID, events)
+	if len(events) == 0 {
+		m.sendStatus(cameraID)
+		return
+	}
 	if err := m.FlushSpool(); err != nil && err.Error() != "control_not_connected" {
 		m.agent.logs.Printf("ONVIF event spool flush deferred error=%s", err)
 	}
@@ -370,6 +388,40 @@ func (m *ONVIFEventManager) deliverEvents(cameraID string, events []AgentONVIFEv
 		return
 	}
 	m.markEventsSent(cameraID, int64(len(events)))
+}
+
+func (m *ONVIFEventManager) filterMotionTransitions(cameraID string, events []AgentONVIFEvent) []AgentONVIFEvent {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	state := m.motionState[cameraID]
+	if state == nil {
+		state = make(map[string]bool)
+		m.motionState[cameraID] = state
+	}
+
+	out := make([]AgentONVIFEvent, 0, len(events))
+	for _, event := range events {
+		if event.Motion == nil {
+			out = append(out, event)
+			continue
+		}
+		key := motionStateKey(event)
+		motion := *event.Motion
+		previous, known := state[key]
+		state[key] = motion
+		if known && previous == motion {
+			continue
+		}
+		if known {
+			prev := previous
+			event.Transition = &MotionTransition{From: &prev, To: motion}
+		} else {
+			event.Transition = &MotionTransition{From: nil, To: motion}
+		}
+		out = append(out, event)
+	}
+	return out
 }
 
 func (m *ONVIFEventManager) FlushSpool() error {
@@ -745,6 +797,27 @@ func motionValue(data map[string]any) *bool {
 		}
 	}
 	return nil
+}
+
+func motionStateKey(event AgentONVIFEvent) string {
+	return strings.Join([]string{
+		event.Topic,
+		sourceStateKey(event.Payload),
+	}, "|")
+}
+
+func sourceStateKey(payload map[string]any) string {
+	source, ok := payload["source"].(map[string]any)
+	if !ok || len(source) == 0 {
+		return ""
+	}
+
+	parts := make([]string, 0, len(source))
+	for key, value := range source {
+		parts = append(parts, fmt.Sprintf("%s=%v", key, value))
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ",")
 }
 
 func stableONVIFEventID(event AgentONVIFEvent) string {

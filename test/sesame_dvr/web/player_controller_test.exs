@@ -363,6 +363,57 @@ defmodule SesameDvr.Web.PlayerControllerTest do
            )
   end
 
+  test "ignores agent ONVIF initialized snapshots without motion transition" do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_player_agent_events_#{System.unique_integer([:positive])}"
+      )
+
+    old_state = :sys.get_state(EventStore)
+
+    on_exit(fn ->
+      :sys.replace_state(EventStore, fn _state -> old_state end)
+      File.rm_rf(dir)
+    end)
+
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | onvif_devices: [
+            %OnvifDevice{
+              id: "agent.test-agent.uae-1",
+              name: "uae-1",
+              host: "test-agent",
+              source_streams: ["cam1"]
+            }
+          ]
+      }
+    end)
+
+    assert :ok =
+             EventStore.append(
+               "agent.test-agent.uae-1",
+               %{
+                 topic: "tns1:RuleEngine/CellMotionDetector/Motion",
+                 operation: "Initialized",
+                 eventTime: "2026-05-01T18:00:10Z",
+                 motion: true
+               },
+               7
+             )
+
+    conn =
+      conn(:get, "/cam1/motion_events.json?from=1777658400&to=1777658450")
+      |> Router.call([])
+
+    assert conn.status == 200
+    assert %{"intervals" => intervals} = Jason.decode!(conn.resp_body)
+    refute Enum.any?(intervals, &(&1["state"] == "motion"))
+  end
+
   test "requires playback auth for static-token embed player" do
     :sys.replace_state(Store, fn config ->
       updated_cameras =

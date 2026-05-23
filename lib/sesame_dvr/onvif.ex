@@ -454,7 +454,8 @@ defmodule SesameDvr.Onvif do
           %{
             unix: unix,
             operation: motion_event_string(event, :operation),
-            motion: motion_event_bool(event, :motion)
+            motion: motion_event_bool(event, :motion),
+            motion_transition: motion_event_transition(event)
           }
         ]
     end
@@ -471,6 +472,13 @@ defmodule SesameDvr.Onvif do
          _motion
        ),
        do: {true, false}
+
+  defp motion_state_after_event(%{motion_transition: %{to: to}}, _available, _previous_motion)
+       when is_boolean(to),
+       do: {true, to}
+
+  defp motion_state_after_event(%{operation: "Initialized"}, available, motion),
+    do: {available, motion}
 
   defp motion_state_after_event(%{motion: motion}, _available, _previous_motion)
        when is_boolean(motion),
@@ -653,6 +661,19 @@ defmodule SesameDvr.Onvif do
       "true" -> true
       "false" -> false
       _other -> nil
+    end
+  end
+
+  defp motion_event_transition(event) do
+    case motion_event_value(event, :motionTransition) do
+      %{} = transition ->
+        case motion_event_bool(transition, :to) do
+          to when is_boolean(to) -> %{to: to}
+          _other -> nil
+        end
+
+      _other ->
+        nil
     end
   end
 

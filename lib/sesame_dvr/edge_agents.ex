@@ -804,6 +804,7 @@ defmodule SesameDvr.EdgeAgents do
           payload: map_or_value(event["payload"]),
           data: map_or_value(event["data"]),
           motion: motion,
+          motionTransition: normalize_motion_transition(event["motionTransition"]),
           raw: map_or_value(event["raw"])
         }
         |> maybe_put(:id, onvif_event_id(agent_id, agent_camera_id, event_hash))
@@ -926,6 +927,23 @@ defmodule SesameDvr.EdgeAgents do
       _other -> nil
     end)
   end
+
+  defp normalize_motion_transition(%{} = transition) do
+    to = boolean_value(map_get(transition, :to))
+
+    cond do
+      is_nil(to) ->
+        nil
+
+      Map.has_key?(transition, "from") or Map.has_key?(transition, :from) ->
+        %{from: boolean_value(map_get(transition, :from)), to: to}
+
+      true ->
+        %{to: to}
+    end
+  end
+
+  defp normalize_motion_transition(_transition), do: nil
 
   defp map_or_value(nil), do: nil
   defp map_or_value(value) when is_map(value), do: Redaction.redact(value)

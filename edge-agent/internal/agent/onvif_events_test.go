@@ -108,6 +108,55 @@ func TestParseONVIFEventMessages(t *testing.T) {
 	}
 }
 
+func TestONVIFEventManagerFiltersMotionTransitions(t *testing.T) {
+	manager := NewONVIFEventManager(nil)
+	truthy := true
+	falsy := false
+	events := []AgentONVIFEvent{
+		{
+			AgentCameraID: "garage",
+			Topic:         "tns1:RuleEngine/CellMotionDetector/Motion",
+			Operation:     "Initialized",
+			Payload:       map[string]any{"source": map[string]any{"Rule": "motion"}},
+			Motion:        &truthy,
+		},
+		{
+			AgentCameraID: "garage",
+			Topic:         "tns1:RuleEngine/CellMotionDetector/Motion",
+			Operation:     "Initialized",
+			Payload:       map[string]any{"source": map[string]any{"Rule": "motion"}},
+			Motion:        &truthy,
+		},
+		{
+			AgentCameraID: "garage",
+			Topic:         "tns1:RuleEngine/CellMotionDetector/Motion",
+			Operation:     "Changed",
+			Payload:       map[string]any{"source": map[string]any{"Rule": "motion"}},
+			Motion:        &falsy,
+		},
+		{
+			AgentCameraID: "garage",
+			Topic:         "tns1:Device/Trigger/DigitalInput",
+			Operation:     "Changed",
+			Payload:       map[string]any{"source": map[string]any{"Input": "1"}},
+		},
+	}
+
+	filtered := manager.filterMotionTransitions("garage", events)
+	if len(filtered) != 3 {
+		t.Fatalf("len(filtered) = %d, want 3", len(filtered))
+	}
+	if filtered[0].Transition == nil || filtered[0].Transition.From != nil || !filtered[0].Transition.To {
+		t.Fatalf("first transition = %#v, want nil -> true", filtered[0].Transition)
+	}
+	if filtered[1].Transition == nil || filtered[1].Transition.From == nil || *filtered[1].Transition.From != true || filtered[1].Transition.To {
+		t.Fatalf("second transition = %#v, want true -> false", filtered[1].Transition)
+	}
+	if filtered[2].Topic != "tns1:Device/Trigger/DigitalInput" || filtered[2].Transition != nil {
+		t.Fatalf("third event = %#v, want unchanged non-motion event", filtered[2])
+	}
+}
+
 func TestONVIFEventSpoolIsBounded(t *testing.T) {
 	manager := NewONVIFEventManager(nil)
 	events := make([]AgentONVIFEvent, maxONVIFSpoolEvents+10)

@@ -1895,6 +1895,7 @@ defmodule SesameDvr.Web.AgentControllerTest do
               "topic" => "tns1:RuleEngine/CellMotionDetector/Motion",
               "utcMs" => 1_777_777_002_000,
               "motion" => false,
+              "motionTransition" => %{"from" => true, "to" => false},
               "payload" => %{"source" => "nanopi"}
             },
             %{
@@ -1943,6 +1944,7 @@ defmodule SesameDvr.Web.AgentControllerTest do
              Jason.decode!(list_conn.resp_body)
 
     assert Enum.any?(events, &(&1["agentCameraId"] == "cam-a"))
+    assert Enum.any?(events, &(&1["motionTransition"] == %{"from" => true, "to" => false}))
 
     config = Store.get()
 
