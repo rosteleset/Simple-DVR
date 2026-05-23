@@ -25,7 +25,6 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
          playlist_entries <-
            config
            |> PlaylistEntries.build(variant.stream_name, selected_entries)
-           |> with_segment_discontinuities()
            |> with_program_date_times(),
          {:ok, playlist} <-
            PlaylistBuilder.build_entries_checked(
@@ -36,10 +35,6 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
            ) do
       {:ok, insert_program_date_times(playlist, playlist_entries)}
     end
-  end
-
-  defp with_segment_discontinuities(entries) do
-    Enum.map(entries, &Map.put(&1, :discontinuity, true))
   end
 
   defp with_program_date_times(entries) do
