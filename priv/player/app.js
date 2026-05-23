@@ -6,7 +6,6 @@
   const PLAYBACK_WATCHDOG_MS = 2000;
   const PLAYBACK_STALL_TIMEOUT_MS = 12000;
   const PLAYBACK_PROGRESS_EPSILON = 0.25;
-  const PRESENTED_MEDIA_TIME_MAX_AGE_MS = 1500;
   const OSD_HIDE_DELAY_MS = 5000;
   const LIVE_STALL_MAX_RECOVERIES = 2;
   const LIVE_MEDIA_ERROR_MAX_RECOVERIES = 3;
@@ -502,16 +501,15 @@
     state.videoFrameObservedAt = 0;
   }
 
-  function recentPresentedMediaTime() {
+  function presentedMediaTime() {
     if (!Number.isFinite(state.videoFrameMediaTime)) return null;
-    if (Date.now() - state.videoFrameObservedAt > PRESENTED_MEDIA_TIME_MAX_AGE_MS) return null;
     return state.videoFrameMediaTime;
   }
 
   function currentMediaTimeForPlayback() {
     const mediaTime = Number(els.video.currentTime || 0);
     if (motionArchivePlaybackActive()) {
-      const presented = recentPresentedMediaTime();
+      const presented = presentedMediaTime();
       if (Number.isFinite(presented)) return presented;
     }
     return mediaTime;
@@ -2202,10 +2200,12 @@
       (segment) => archiveUnix >= segment.archiveFrom && archiveUnix < segment.archiveTo
     );
     if (exact) {
-      const offset = Math.max(0, archiveUnix - exact.archiveFrom);
+      // Archive event playback is segment-based. Starting in the middle of an
+      // HLS fragment can make the browser show preroll/keyframe frames while UI
+      // already points at the requested timestamp, so seek to the fragment edge.
       return {
-        mediaTime: exact.mediaFrom + Math.min(offset, exact.mediaTo - exact.mediaFrom),
-        archiveUnix
+        mediaTime: exact.mediaFrom,
+        archiveUnix: exact.archiveFrom
       };
     }
 
