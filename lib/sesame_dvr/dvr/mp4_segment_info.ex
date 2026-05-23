@@ -227,7 +227,8 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
         init: %{offset: 0, length: moov_end},
         init_signature: init_signature(io, moov_end),
         media: %{offset: moov_end, length: size - moov_end},
-        base_decode_time: first_base_decode_time(io, boxes)
+        base_decode_time: first_base_decode_time(io, boxes),
+        fragment_count: fragment_count(boxes)
       }
 
       {:ok, maybe_put_duration(info, io, boxes)}
@@ -347,6 +348,15 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
   end
 
   defp read_tfdt_base_decode_time(_io, _box), do: nil
+
+  defp fragment_count(boxes) do
+    boxes
+    |> Enum.count(&(&1.type == "moof"))
+    |> case do
+      count when count > 0 -> count
+      _count -> nil
+    end
+  end
 
   defp duration_timescales(io, boxes, init_path) do
     case track_timescales(io, boxes) do

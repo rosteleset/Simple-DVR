@@ -215,6 +215,7 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
 
     opts =
       []
+      |> maybe_put_sequence_number(conn.query_params)
       |> maybe_put_base_decode_time(relative, timescale, conn.query_params)
 
     case FMP4TimelineRewriter.rewrite_media_timeline(chunk, opts) do
@@ -222,6 +223,18 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
       {:error, _reason} -> chunk
     end
   end
+
+  defp maybe_put_sequence_number(opts, %{"frag_seq" => value}) do
+    case Integer.parse(value) do
+      {sequence_number, ""} when sequence_number >= 0 and sequence_number <= 0xFFFFFFFF ->
+        Keyword.put(opts, :sequence_number, sequence_number)
+
+      _other ->
+        opts
+    end
+  end
+
+  defp maybe_put_sequence_number(opts, _query_params), do: opts
 
   defp maybe_put_base_decode_time(opts, _relative, timescale, %{"base_us" => value})
        when is_integer(timescale) and timescale > 0 do

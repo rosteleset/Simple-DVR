@@ -185,6 +185,7 @@ defmodule SesameDvr.DVR.PlaylistEntries do
           |> Map.put(:init_discontinuity_key, self_initializing_init_key(info))
           |> maybe_put_exact_duration(info)
           |> maybe_put_base_decode_time(info.base_decode_time)
+          |> maybe_put_fragment_count(info.fragment_count)
 
         {:error, _reason} ->
           nil
@@ -282,6 +283,13 @@ defmodule SesameDvr.DVR.PlaylistEntries do
   defp maybe_put_base_decode_time(entry, base_decode_time) when is_integer(base_decode_time) do
     Map.put(entry, :base_decode_time, base_decode_time)
   end
+
+  defp maybe_put_fragment_count(entry, fragment_count)
+       when is_integer(fragment_count) and fragment_count > 0 do
+    Map.put(entry, :fragment_count, fragment_count)
+  end
+
+  defp maybe_put_fragment_count(entry, _fragment_count), do: entry
 
   defp self_initializing_init_key(%{init_signature: signature})
        when is_binary(signature) and byte_size(signature) > 0 do

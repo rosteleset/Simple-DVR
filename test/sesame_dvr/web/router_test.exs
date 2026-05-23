@@ -238,11 +238,16 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert sub_media_conn.status == 200
     refute sub_media_conn.resp_body =~ "#EXT-X-STREAM-INF"
+    assert sub_media_conn.resp_body =~ "#EXT-X-MEDIA-SEQUENCE:0"
 
     assert sub_media_conn.resp_body =~
-             "/#{group.name}/hls-segment/sub/#{@first_hls_relative}?base_us=0"
+             "/#{group.name}/hls-segment/sub/#{@first_hls_relative}?base_us=0&frag_seq=0"
 
-    refute sub_media_conn.resp_body =~ "seq="
+    assert sub_media_conn.resp_body =~
+             "/#{group.name}/hls-segment/sub/#{@second_hls_relative}?base_us=4000000&frag_seq=1"
+
+    refute sub_media_conn.resp_body =~ "?seq="
+    refute sub_media_conn.resp_body =~ "&seq="
 
     refute sub_media_conn.resp_body =~ "/dvr/#{sub_camera.name}/#{@first_hls_relative}"
     refute sub_media_conn.resp_body =~ "/dvr/#{main_name}/#{@first_hls_relative}"
@@ -250,7 +255,10 @@ defmodule SesameDvr.Web.RouterTest do
     assert sub_media_conn.resp_body =~ "#EXT-X-PROGRAM-DATE-TIME:2024-02-28T10:00:04.000Z"
 
     segment_conn =
-      conn(:get, "/#{group.name}/hls-segment/sub/#{@second_hls_relative}?base_us=4000000")
+      conn(
+        :get,
+        "/#{group.name}/hls-segment/sub/#{@second_hls_relative}?base_us=4000000&frag_seq=1"
+      )
       |> put_req_header(
         "range",
         "bytes=#{sub_second.init_length}-#{sub_second.init_length + sub_second.media_length - 1}"
@@ -316,13 +324,14 @@ defmodule SesameDvr.Web.RouterTest do
       |> Router.call([])
 
     assert media_conn.status == 200
+    assert media_conn.resp_body =~ "#EXT-X-MEDIA-SEQUENCE:1"
     refute media_conn.resp_body =~ "/#{group.name}/hls-segment/sub/#{@first_hls_relative}"
 
     assert media_conn.resp_body =~
-             "/#{group.name}/hls-segment/sub/#{@second_hls_relative}?base_us=4000000"
+             "/#{group.name}/hls-segment/sub/#{@second_hls_relative}?base_us=4000000&frag_seq=1"
 
     assert media_conn.resp_body =~
-             "/#{group.name}/hls-segment/sub/#{@third_hls_relative}?base_us=8000000"
+             "/#{group.name}/hls-segment/sub/#{@third_hls_relative}?base_us=8000000&frag_seq=2"
   end
 
   test "aligns multibitrate media playlists to the slowest variant live edge",

@@ -5,10 +5,12 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.MultiBitrateStream
   alias SesameDvr.Config.MultiBitrateStream.Variant
+  alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.DVR.PlaylistBuilder
   alias SesameDvr.DVR.PlaylistEntries
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.Timestamps
+  alias SesameDvr.Storage.ArchiveStorage
 
   @min_sample_window 12
   @sample_window_multiplier 3
@@ -22,13 +24,22 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
     with {:ok, snapshots} <- load_snapshots(config, stream),
          {:ok, common_edge} <- common_live_edge(snapshots, config),
          {:ok, snapshot} <- snapshot_for_variant(snapshots, variant),
-         {:ok, selected_entries, media_sequence} <-
+         {:ok, selected_entries, fallback_media_sequence} <-
            synchronized_entries(snapshot, config, common_edge),
          {:ok, anchor_ms} <- playlist_anchor_ms(selected_entries, Keyword.get(opts, :anchor_ms)),
+         media_sequence <-
+           anchored_media_sequence(
+             snapshot.entries,
+             selected_entries,
+             anchor_ms,
+             fallback_media_sequence
+           ),
+         fragment_sequence <-
+           fragment_sequence_base(config, variant, snapshot.entries, selected_entries, anchor_ms),
          playlist_entries <-
            config
            |> PlaylistEntries.build(variant.stream_name, selected_entries)
-           |> with_segment_proxy_uris(stream, variant, anchor_ms)
+           |> with_segment_proxy_uris(stream, variant, anchor_ms, fragment_sequence)
            |> with_program_date_times(),
          {:ok, playlist} <-
            PlaylistBuilder.build_entries_checked(
@@ -70,13 +81,22 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
          entries,
          %MultiBitrateStream{} = stream,
          %Variant{} = variant,
-         anchor_ms
+         anchor_ms,
+         fragment_sequence
        ) do
-    Enum.map(entries, fn entry ->
+    entries
+    |> Enum.map_reduce(fragment_sequence, fn entry, next_fragment_sequence ->
       base_time_us = segment_base_time_us(entry, anchor_ms)
+      fragment_count = entry_fragment_count(entry)
 
       entry =
-        case segment_proxy_uri(stream.name, variant.name, entry, base_time_us) do
+        case segment_proxy_uri(
+               stream.name,
+               variant.name,
+               entry,
+               base_time_us,
+               next_fragment_sequence
+             ) do
           nil ->
             entry
 
@@ -86,17 +106,19 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
             |> put_proxy_init_uri(segment_uri)
         end
 
-      entry
+      {entry, next_fragment_sequence + fragment_count}
     end)
+    |> elem(0)
   end
 
   defp segment_proxy_uri(
          stream_name,
          variant_name,
          %{relative: relative} = entry,
-         base_time_us
+         base_time_us,
+         fragment_sequence
        )
-       when is_binary(relative) and is_integer(base_time_us) do
+       when is_binary(relative) and is_integer(base_time_us) and is_integer(fragment_sequence) do
     path =
       [
         "",
@@ -109,7 +131,8 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
 
     query =
       [
-        {"base_us", Integer.to_string(base_time_us)}
+        {"base_us", Integer.to_string(base_time_us)},
+        {"frag_seq", Integer.to_string(fragment_sequence)}
       ]
       |> maybe_add_volume_query(entry)
       |> URI.encode_query()
@@ -117,8 +140,94 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
     path <> "?" <> query
   end
 
-  defp segment_proxy_uri(_stream_name, _variant_name, _entry, _base_time_us),
+  defp segment_proxy_uri(_stream_name, _variant_name, _entry, _base_time_us, _fragment_sequence),
     do: nil
+
+  defp anchored_media_sequence(entries, selected_entries, anchor_ms, fallback_media_sequence)
+       when is_integer(anchor_ms) and anchor_ms >= 0 do
+    with first_entry when not is_nil(first_entry) <- List.first(selected_entries),
+         first_ms when is_integer(first_ms) and first_ms >= anchor_ms <-
+           entry_unix_ms(first_entry) do
+      entries
+      |> Enum.count(fn entry ->
+        case entry_unix_ms(entry) do
+          unix_ms when is_integer(unix_ms) -> unix_ms >= anchor_ms and unix_ms < first_ms
+          _other -> false
+        end
+      end)
+    else
+      _other -> fallback_media_sequence
+    end
+  end
+
+  defp anchored_media_sequence(_entries, _selected_entries, _anchor_ms, fallback_media_sequence),
+    do: fallback_media_sequence
+
+  defp fragment_sequence_base(config, variant, entries, selected_entries, anchor_ms)
+       when is_integer(anchor_ms) and anchor_ms >= 0 do
+    with first_entry when not is_nil(first_entry) <- List.first(selected_entries),
+         first_ms when is_integer(first_ms) and first_ms >= anchor_ms <-
+           entry_unix_ms(first_entry) do
+      entries
+      |> Enum.filter(fn entry ->
+        case entry_unix_ms(entry) do
+          unix_ms when is_integer(unix_ms) -> unix_ms >= anchor_ms and unix_ms < first_ms
+          _other -> false
+        end
+      end)
+      |> Enum.reduce(0, fn entry, acc ->
+        acc + entry_fragment_count(config, variant, entry)
+      end)
+    else
+      _other -> 0
+    end
+  end
+
+  defp fragment_sequence_base(_config, _variant, _entries, _selected_entries, _anchor_ms), do: 0
+
+  defp entry_fragment_count(%{fragment_count: fragment_count})
+       when is_integer(fragment_count) and fragment_count > 0 do
+    fragment_count
+  end
+
+  defp entry_fragment_count(_entry), do: 1
+
+  defp entry_fragment_count(config, %Variant{} = variant, entry) do
+    case entry_segment_path(config, variant, entry) do
+      path when is_binary(path) ->
+        case MP4SegmentInfo.for_file(path) do
+          {:ok, %{fragment_count: fragment_count}}
+          when is_integer(fragment_count) and fragment_count > 0 ->
+            fragment_count
+
+          _other ->
+            1
+        end
+
+      _other ->
+        1
+    end
+  end
+
+  defp entry_segment_path(%Config{} = config, %Variant{stream_name: stream_name}, %{
+         relative: relative,
+         volume_id: volume_id
+       })
+       when is_binary(relative) and is_binary(volume_id) do
+    case ArchiveStorage.volume(config, volume_id) do
+      nil -> nil
+      volume -> ArchiveStorage.segment_path(volume, stream_name, relative)
+    end
+  end
+
+  defp entry_segment_path(%Config{} = config, %Variant{stream_name: stream_name}, %{
+         relative: relative
+       })
+       when is_binary(relative) do
+    Path.join([ArchiveStorage.segments_root(config), stream_name, relative])
+  end
+
+  defp entry_segment_path(_config, _variant, _entry), do: nil
 
   defp segment_base_time_us(entry, anchor_ms) when is_integer(anchor_ms) and anchor_ms >= 0 do
     case entry_unix_ms(entry) do
@@ -209,26 +318,30 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
   end
 
   defp insert_program_date_times(playlist, entries) when is_binary(playlist) do
-    program_date_times = Enum.map(entries, &Map.get(&1, :program_date_time))
-
-    {lines, _remaining_program_date_times} =
+    if String.contains?(playlist, "#EXT-X-PROGRAM-DATE-TIME:") do
       playlist
-      |> String.split("\n")
-      |> Enum.map_reduce(program_date_times, fn
-        "#EXTINF:" <> _ = line, [program_date_time | rest]
-        when is_binary(program_date_time) ->
-          {["#EXT-X-PROGRAM-DATE-TIME:" <> program_date_time, line], rest}
+    else
+      program_date_times = Enum.map(entries, &Map.get(&1, :program_date_time))
 
-        "#EXTINF:" <> _ = line, [_missing | rest] ->
-          {line, rest}
+      {lines, _remaining_program_date_times} =
+        playlist
+        |> String.split("\n")
+        |> Enum.map_reduce(program_date_times, fn
+          "#EXTINF:" <> _ = line, [program_date_time | rest]
+          when is_binary(program_date_time) ->
+            {["#EXT-X-PROGRAM-DATE-TIME:" <> program_date_time, line], rest}
 
-        line, remaining ->
-          {line, remaining}
-      end)
+          "#EXTINF:" <> _ = line, [_missing | rest] ->
+            {line, rest}
 
-    lines
-    |> List.flatten()
-    |> Enum.join("\n")
+          line, remaining ->
+            {line, remaining}
+        end)
+
+      lines
+      |> List.flatten()
+      |> Enum.join("\n")
+    end
   end
 
   defp load_snapshots(%Config{} = config, %MultiBitrateStream{variants: variants}) do

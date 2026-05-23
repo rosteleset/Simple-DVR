@@ -39,7 +39,8 @@ defmodule SesameDvr.DVR.MP4SegmentInfoTest do
                 init: %{offset: 0, length: init_length},
                 init_signature: init_signature,
                 media: %{offset: init_length, length: media_length},
-                base_decode_time: 123
+                base_decode_time: 123,
+                fragment_count: 1
               }}
   end
 
