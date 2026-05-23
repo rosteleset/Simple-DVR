@@ -8,6 +8,7 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
   alias SesameDvr.DVR.PlaylistBuilder
   alias SesameDvr.DVR.PlaylistEntries
   alias SesameDvr.DVR.SegmentIndex
+  alias SesameDvr.DVR.Timestamps
 
   @min_sample_window 12
   @sample_window_multiplier 3
@@ -15,17 +16,19 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
   def live_media_playlist(
         %Config{} = config,
         %MultiBitrateStream{} = stream,
-        %Variant{} = variant
+        %Variant{} = variant,
+        opts \\ []
       ) do
     with {:ok, snapshots} <- load_snapshots(config, stream),
          {:ok, common_edge} <- common_live_edge(snapshots, config),
          {:ok, snapshot} <- snapshot_for_variant(snapshots, variant),
          {:ok, selected_entries, media_sequence} <-
            synchronized_entries(snapshot, config, common_edge),
+         {:ok, anchor_ms} <- playlist_anchor_ms(selected_entries, Keyword.get(opts, :anchor_ms)),
          playlist_entries <-
            config
            |> PlaylistEntries.build(variant.stream_name, selected_entries)
-           |> with_segment_proxy_uris(stream, variant, media_sequence)
+           |> with_segment_proxy_uris(stream, variant, anchor_ms)
            |> with_program_date_times(),
          {:ok, playlist} <-
            PlaylistBuilder.build_entries_checked(
@@ -35,6 +38,22 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
              media_sequence
            ) do
       {:ok, insert_program_date_times(playlist, playlist_entries)}
+    end
+  end
+
+  def live_media_anchors(%Config{} = config, %MultiBitrateStream{} = stream) do
+    with {:ok, snapshots} <- load_snapshots(config, stream),
+         {:ok, common_edge} <- common_live_edge(snapshots, config) do
+      snapshots
+      |> Enum.reduce_while({:ok, %{}}, fn snapshot, {:ok, acc} ->
+        with {:ok, selected_entries, _media_sequence} <-
+               synchronized_entries(snapshot, config, common_edge),
+             {:ok, anchor_ms} <- playlist_anchor_ms(selected_entries, nil) do
+          {:cont, {:ok, Map.put(acc, snapshot.variant.name, anchor_ms)}}
+        else
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
     end
   end
 
@@ -51,15 +70,13 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
          entries,
          %MultiBitrateStream{} = stream,
          %Variant{} = variant,
-         media_sequence
+         anchor_ms
        ) do
-    entries
-    |> Enum.with_index()
-    |> Enum.map_reduce(0, fn {entry, index}, base_time_us ->
-      sequence_number = media_sequence + index
+    Enum.map(entries, fn entry ->
+      base_time_us = segment_base_time_us(entry, anchor_ms)
 
       entry =
-        case segment_proxy_uri(stream.name, variant.name, entry, sequence_number, base_time_us) do
+        case segment_proxy_uri(stream.name, variant.name, entry, base_time_us) do
           nil ->
             entry
 
@@ -69,19 +86,17 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
             |> put_proxy_init_uri(segment_uri)
         end
 
-      {entry, base_time_us + entry_duration_us(entry)}
+      entry
     end)
-    |> elem(0)
   end
 
   defp segment_proxy_uri(
          stream_name,
          variant_name,
          %{relative: relative} = entry,
-         sequence_number,
          base_time_us
        )
-       when is_binary(relative) and is_integer(sequence_number) and is_integer(base_time_us) do
+       when is_binary(relative) and is_integer(base_time_us) do
     path =
       [
         "",
@@ -94,7 +109,6 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
 
     query =
       [
-        {"seq", Integer.to_string(sequence_number)},
         {"base_us", Integer.to_string(base_time_us)}
       ]
       |> maybe_add_volume_query(entry)
@@ -103,14 +117,50 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
     path <> "?" <> query
   end
 
-  defp segment_proxy_uri(_stream_name, _variant_name, _entry, _sequence_number, _base_time_us),
+  defp segment_proxy_uri(_stream_name, _variant_name, _entry, _base_time_us),
     do: nil
 
-  defp entry_duration_us(%{duration: duration}) when is_number(duration) and duration > 0 do
-    round(duration * 1_000_000)
+  defp segment_base_time_us(entry, anchor_ms) when is_integer(anchor_ms) and anchor_ms >= 0 do
+    case entry_unix_ms(entry) do
+      unix_ms when is_integer(unix_ms) and unix_ms >= anchor_ms -> (unix_ms - anchor_ms) * 1_000
+      unix_ms when is_integer(unix_ms) and unix_ms >= 0 -> 0
+      _other -> 0
+    end
   end
 
-  defp entry_duration_us(_entry), do: 0
+  defp segment_base_time_us(_entry, _anchor_ms), do: 0
+
+  defp playlist_anchor_ms(_entries, anchor_ms) when is_integer(anchor_ms) and anchor_ms >= 0 do
+    {:ok, anchor_ms}
+  end
+
+  defp playlist_anchor_ms(entries, _anchor_ms) do
+    entries
+    |> List.first()
+    |> entry_unix_ms()
+    |> case do
+      anchor_ms when is_integer(anchor_ms) and anchor_ms >= 0 -> {:ok, anchor_ms}
+      _other -> {:error, :variant_not_ready}
+    end
+  end
+
+  defp entry_unix_ms(%{unix_ms: unix_ms}) when is_integer(unix_ms), do: unix_ms
+
+  defp entry_unix_ms(%{unix: unix}) when is_integer(unix), do: unix * 1_000
+
+  defp entry_unix_ms(%{unix: unix}) when is_float(unix), do: round(unix * 1_000)
+
+  defp entry_unix_ms(%{relative: relative}) when is_binary(relative) do
+    relative
+    |> Path.basename()
+    |> Timestamps.parse_segment_filename_unix_ms()
+    |> case do
+      {:ok, unix_ms} -> unix_ms
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp entry_unix_ms(_entry), do: nil
 
   defp hls_relative(relative) do
     relative

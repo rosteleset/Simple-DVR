@@ -20,7 +20,6 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
 
   @immutable_cache_control "public, max-age=31536000, immutable"
   @default_video_timescale 90_000
-  @fragment_sequence_stride 32
   @hour_ms 3_600_000
 
   def show(conn, %Config{} = config, %MultiBitrateStream{enabled: true} = stream, resource) do
@@ -216,7 +215,6 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
 
     opts =
       []
-      |> maybe_put_sequence_number(conn.query_params)
       |> maybe_put_base_decode_time(relative, timescale, conn.query_params)
 
     case FMP4TimelineRewriter.rewrite_media_timeline(chunk, opts) do
@@ -224,19 +222,6 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
       {:error, _reason} -> chunk
     end
   end
-
-  defp maybe_put_sequence_number(opts, %{"seq" => value}) do
-    case Integer.parse(value) do
-      {sequence_number, ""}
-      when sequence_number >= 0 and sequence_number <= div(0xFFFFFFFF, @fragment_sequence_stride) ->
-        Keyword.put(opts, :sequence_number, sequence_number * @fragment_sequence_stride)
-
-      _other ->
-        opts
-    end
-  end
-
-  defp maybe_put_sequence_number(opts, _query_params), do: opts
 
   defp maybe_put_base_decode_time(opts, _relative, timescale, %{"base_us" => value})
        when is_integer(timescale) and timescale > 0 do
@@ -325,7 +310,13 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
   end
 
   defp send_synchronized_variant_media_playlist(conn, config, stream, variant) do
-    case MultiBitratePlaylistBuilder.live_media_playlist(config, stream, variant) do
+    opts =
+      case requested_anchor_ms(conn) do
+        nil -> []
+        anchor_ms -> [anchor_ms: anchor_ms]
+      end
+
+    case MultiBitratePlaylistBuilder.live_media_playlist(config, stream, variant, opts) do
       {:ok, playlist} ->
         HLSSessionStore.track(conn, stream.name, "live-multibitrate-media-playlist")
         ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
@@ -338,6 +329,19 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
 
       {:error, _reason} ->
         send_resp(conn, 503, "Multibitrate stream is not ready")
+    end
+  end
+
+  defp requested_anchor_ms(conn) do
+    case Map.get(conn.query_params, "anchor_ms") do
+      value when is_binary(value) ->
+        case Integer.parse(value) do
+          {anchor_ms, ""} when anchor_ms >= 0 -> anchor_ms
+          _other -> nil
+        end
+
+      _other ->
+        nil
     end
   end
 
@@ -360,26 +364,36 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
          %MultiBitrateStream{variants: variants} = stream,
          resource
        ) do
-    variants
-    |> Enum.reduce_while({:ok, []}, fn variant, {:ok, acc} ->
-      case master_variant(config, stream, variant, conn, resource) do
-        {:ok, lines} -> {:cont, {:ok, [lines | acc]}}
-        {:error, reason} -> {:halt, {:error, reason}}
+    with {:ok, anchors} <- MultiBitratePlaylistBuilder.live_media_anchors(config, stream) do
+      variants
+      |> Enum.reduce_while({:ok, []}, fn variant, {:ok, acc} ->
+        case master_variant(
+               config,
+               stream,
+               variant,
+               conn,
+               resource,
+               Map.get(anchors, variant.name)
+             ) do
+          {:ok, lines} -> {:cont, {:ok, [lines | acc]}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+      |> case do
+        {:ok, []} ->
+          {:error, :no_variants}
+
+        {:ok, lines} ->
+          {:ok, IO.iodata_to_binary(["#EXTM3U\n", "#EXT-X-VERSION:7\n", Enum.reverse(lines)])}
+
+        {:error, _reason} = error ->
+          error
       end
-    end)
-    |> case do
-      {:ok, []} ->
-        {:error, :no_variants}
-
-      {:ok, lines} ->
-        {:ok, IO.iodata_to_binary(["#EXTM3U\n", "#EXT-X-VERSION:7\n", Enum.reverse(lines)])}
-
-      {:error, _reason} = error ->
-        error
     end
   end
 
-  defp master_variant(config, stream, %Variant{} = variant, conn, resource) do
+  defp master_variant(config, stream, %Variant{} = variant, conn, resource, anchor_ms)
+       when is_integer(anchor_ms) and anchor_ms >= 0 do
     with {:ok, %Camera{} = camera} <- Config.fetch_camera(config, variant.stream_name),
          {:ok, attributes} <- variant_attributes(camera, variant) do
       {:ok,
@@ -387,7 +401,7 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
          "#EXT-X-STREAM-INF:",
          attributes,
          "\n",
-         variant_media_uri(conn, stream.name, resource, variant.name),
+         variant_media_uri(conn, stream.name, resource, variant.name, anchor_ms),
          "\n"
        ]}
     else
@@ -395,6 +409,9 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
       {:error, _reason} = error -> error
     end
   end
+
+  defp master_variant(_config, _stream, %Variant{}, _conn, _resource, _anchor_ms),
+    do: {:error, :variant_not_ready}
 
   defp variant_attributes(%Camera{} = camera, %Variant{} = variant) do
     overrides = attribute_overrides(variant)
@@ -448,23 +465,30 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
 
   defp codecs_attribute(_value), do: nil
 
-  defp variant_media_uri(conn, stream_name, resource, variant_name) do
+  defp variant_media_uri(conn, stream_name, resource, variant_name, anchor_ms) do
     base = "/#{URI.encode(stream_name)}/#{URI.encode(resource)}"
-    base <> "?" <> variant_media_query(conn.query_string, variant_name)
+    base <> "?" <> variant_media_query(conn.query_string, variant_name, anchor_ms)
   end
 
-  defp variant_media_query(query, variant_name) do
+  defp variant_media_query(query, variant_name, anchor_ms) do
     params =
       query
       |> String.split("&", trim: true)
       |> Enum.reject(&media_or_variant_query_param?/1)
 
-    Enum.join(["media=1", "variant=#{URI.encode_www_form(variant_name)}" | params], "&")
+    Enum.join(
+      [
+        "media=1",
+        "variant=#{URI.encode_www_form(variant_name)}",
+        "anchor_ms=#{anchor_ms}" | params
+      ],
+      "&"
+    )
   end
 
   defp media_or_variant_query_param?(param) do
     [key | _rest] = String.split(param, "=", parts: 2)
-    URI.decode_www_form(key) in ["media", "variant", "v"]
+    URI.decode_www_form(key) in ["media", "variant", "v", "anchor_ms"]
   rescue
     _error -> false
   end

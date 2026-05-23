@@ -216,10 +216,10 @@ defmodule SesameDvr.Web.RouterTest do
     assert master_conn.resp_body =~ "#EXT-X-STREAM-INF:"
 
     assert master_conn.resp_body =~
-             "/#{group.name}/index.m3u8?media=1&variant=main&token=group-secret"
+             "/#{group.name}/index.m3u8?media=1&variant=main&anchor_ms=#{@first_ms}&token=group-secret"
 
     assert master_conn.resp_body =~
-             "/#{group.name}/index.m3u8?media=1&variant=sub&token=group-secret"
+             "/#{group.name}/index.m3u8?media=1&variant=sub&anchor_ms=#{@first_ms}&token=group-secret"
 
     refute master_conn.resp_body =~ "/#{sub_camera.name}/index.m3u8"
 
@@ -230,14 +230,19 @@ defmodule SesameDvr.Web.RouterTest do
     assert direct_sub_conn.status == 403
 
     sub_media_conn =
-      conn(:get, "/#{group.name}/index.m3u8?media=1&variant=sub&token=group-secret")
+      conn(
+        :get,
+        "/#{group.name}/index.m3u8?media=1&variant=sub&anchor_ms=#{@first_ms}&token=group-secret"
+      )
       |> Router.call([])
 
     assert sub_media_conn.status == 200
     refute sub_media_conn.resp_body =~ "#EXT-X-STREAM-INF"
 
     assert sub_media_conn.resp_body =~
-             "/#{group.name}/hls-segment/sub/#{@first_hls_relative}?seq=0&base_us=0"
+             "/#{group.name}/hls-segment/sub/#{@first_hls_relative}?base_us=0"
+
+    refute sub_media_conn.resp_body =~ "seq="
 
     refute sub_media_conn.resp_body =~ "/dvr/#{sub_camera.name}/#{@first_hls_relative}"
     refute sub_media_conn.resp_body =~ "/dvr/#{main_name}/#{@first_hls_relative}"
@@ -245,7 +250,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert sub_media_conn.resp_body =~ "#EXT-X-PROGRAM-DATE-TIME:2024-02-28T10:00:04.000Z"
 
     segment_conn =
-      conn(:get, "/#{group.name}/hls-segment/sub/#{@second_hls_relative}?seq=1&base_us=4000000")
+      conn(:get, "/#{group.name}/hls-segment/sub/#{@second_hls_relative}?base_us=4000000")
       |> put_req_header(
         "range",
         "bytes=#{sub_second.init_length}-#{sub_second.init_length + sub_second.media_length - 1}"
@@ -259,6 +264,65 @@ defmodule SesameDvr.Web.RouterTest do
     expected_base_decode_time = div(4_000_000 * 90_000, 1_000_000)
     assert segment_conn.resp_body =~ <<expected_base_decode_time::64>>
     refute segment_conn.resp_body =~ <<400::64>>
+  end
+
+  test "keeps multibitrate proxy timestamps stable after the live window slides",
+       %{
+         camera: main_camera,
+         camera_name: main_name,
+         segments_root: segments_root
+       } do
+    sub_camera = %Camera{name: "cam1_anchor_sub", source: "rtsp://example.invalid/sub"}
+
+    group = %MultiBitrateStream{
+      name: "cam1_anchor_auto",
+      variants: [
+        %MultiBitrateVariant{name: "main", stream_name: main_name, bandwidth: 1_400_000},
+        %MultiBitrateVariant{name: "sub", stream_name: sub_camera.name, bandwidth: 700_000}
+      ]
+    }
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | live_window: 2,
+          cameras: [main_camera, sub_camera],
+          multi_bitrate_streams: [group]
+      }
+    end)
+
+    write_fmp4(segments_root, sub_camera.name, @first_relative, 300)
+    write_fmp4(segments_root, sub_camera.name, @second_relative, 400)
+    start_supervised!({SegmentIndex, sub_camera}, id: {:segment_index, sub_camera.name})
+    wait_for_entries(sub_camera.name, 2)
+
+    master_conn = conn(:get, "/#{group.name}/index.m3u8") |> Router.call([])
+
+    assert master_conn.status == 200
+
+    assert master_conn.resp_body =~
+             "/#{group.name}/index.m3u8?media=1&variant=sub&anchor_ms=#{@first_ms}"
+
+    write_fmp4(segments_root, main_name, @third_relative, 500)
+    SegmentIndex.archive_changed(main_name, :test)
+    wait_for_entries(main_name, 3)
+
+    write_fmp4(segments_root, sub_camera.name, @third_relative, 600)
+    SegmentIndex.archive_changed(sub_camera.name, :test)
+    wait_for_entries(sub_camera.name, 3)
+
+    media_conn =
+      conn(:get, "/#{group.name}/index.m3u8?media=1&variant=sub&anchor_ms=#{@first_ms}")
+      |> Router.call([])
+
+    assert media_conn.status == 200
+    refute media_conn.resp_body =~ "/#{group.name}/hls-segment/sub/#{@first_hls_relative}"
+
+    assert media_conn.resp_body =~
+             "/#{group.name}/hls-segment/sub/#{@second_hls_relative}?base_us=4000000"
+
+    assert media_conn.resp_body =~
+             "/#{group.name}/hls-segment/sub/#{@third_hls_relative}?base_us=8000000"
   end
 
   test "aligns multibitrate media playlists to the slowest variant live edge",
