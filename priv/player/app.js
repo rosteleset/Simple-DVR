@@ -2216,9 +2216,12 @@
   }
 
   function motionArchiveTimeFromMediaTime(mediaTime) {
+    const fragmentTime = motionArchiveTimeFromCurrentFragment(mediaTime);
+    if (Number.isFinite(fragmentTime)) return fragmentTime;
+
     const mappedTime = motionArchiveTimeFromMap(mediaTime);
     if (Number.isFinite(mappedTime)) return mappedTime;
-    return motionArchiveTimeFromCurrentFragment(mediaTime);
+    return null;
   }
 
   function motionArchiveTimeFromMap(mediaTime) {
@@ -2528,9 +2531,6 @@
         );
       }
       state.hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
-        if (!live && startPosition > 0 && Math.abs((els.video.currentTime || 0) - startPosition) > 0.5) {
-          setVideoMediaTime(startPosition);
-        }
         applySelectedPlaybackRate();
         maybePlay().then(() => {
           applySelectedPlaybackRate();
