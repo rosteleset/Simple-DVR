@@ -299,7 +299,7 @@ defmodule SesameDvr.Web.MultiBitratePlaylistBuilder do
   defp maybe_add_volume_query(params, _entry), do: params
 
   defp put_proxy_init_uri(%{init_uri: init_uri} = entry, segment_uri) when is_binary(init_uri) do
-    Map.put(entry, :init_uri, segment_uri <> "&init=1")
+    Map.put(entry, :init_uri, segment_uri)
   end
 
   defp put_proxy_init_uri(entry, _segment_uri), do: entry

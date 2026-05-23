@@ -149,7 +149,7 @@ defmodule SesameDvr.Web.RouterTest do
     refute media_conn.resp_body =~ "#EXT-X-STREAM-INF"
 
     assert media_conn.resp_body =~
-             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{@first_hls_relative}?init=1")
+             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{@first_hls_relative}",BYTERANGE=)
 
     assert media_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
 
@@ -1665,13 +1665,10 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.status == 200
 
     assert conn.resp_body =~
-             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_hls_relative}?init=1")
+             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_hls_relative}",BYTERANGE="#{first.init_length}@0")
 
     refute conn.resp_body =~
-             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_hls_relative}?init=1")
-
-    refute conn.resp_body =~
-             "#EXT-X-MAP:URI=\"/dvr/#{camera_name}/#{first_hls_relative}?init=1\",BYTERANGE="
+             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_hls_relative}")
 
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{first.media_length}@#{first.init_length}"
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{second.media_length}@#{second.init_length}"
