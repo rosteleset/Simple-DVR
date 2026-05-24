@@ -548,6 +548,10 @@ defmodule SesameDvr.Web.Router do
     ArchiveController.motion_map_from_query(conn, camera, conn.params)
   end
 
+  get "/:camera/motion-segment/*relative_parts" do
+    ArchiveController.motion_segment(conn, camera, relative_parts)
+  end
+
   get "/:camera/embed.html" do
     PlayerController.index(conn, camera)
   end
@@ -739,6 +743,9 @@ defmodule SesameDvr.Web.Router do
   defp playback_cors_request?(%Plug.Conn{path_info: [_stream, "hls-segment", _variant | _rest]}),
     do: true
 
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "motion-segment" | _rest]}),
+    do: true
+
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "dvr.m3u8"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "motion_dvr.m3u8"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "motion_dvr_map.json"]}), do: true
@@ -768,6 +775,9 @@ defmodule SesameDvr.Web.Router do
   defp hot_media_request?(%Plug.Conn{path_info: ["dvr" | _rest]}), do: true
 
   defp hot_media_request?(%Plug.Conn{path_info: [_stream, "hls-segment", _variant | _rest]}),
+    do: true
+
+  defp hot_media_request?(%Plug.Conn{path_info: [_camera, "motion-segment" | _rest]}),
     do: true
 
   defp hot_media_request?(%Plug.Conn{path_info: [_camera, "dvr.m3u8"]}), do: true

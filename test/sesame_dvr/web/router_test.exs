@@ -1489,6 +1489,13 @@ defmodule SesameDvr.Web.RouterTest do
     third_unix = @first_unix + 32
     {:ok, third_relative} = StorageLayout.archive_fmp4_relative_for_unix(third_unix)
     third_hls_relative = String.trim_trailing(third_relative, ".fmp4") <> ".mp4"
+    first_proxy = "/#{camera_name}/motion-segment/#{@first_hls_relative}?base_us=0&frag_seq=0"
+
+    second_proxy =
+      "/#{camera_name}/motion-segment/#{@second_hls_relative}?base_us=4000000&frag_seq=1"
+
+    third_proxy =
+      "/#{camera_name}/motion-segment/#{third_hls_relative}?base_us=8000000&frag_seq=2"
 
     on_exit(fn ->
       :sys.replace_state(EventStore, fn _state -> old_event_state end)
@@ -1511,7 +1518,7 @@ defmodule SesameDvr.Web.RouterTest do
       }
     end)
 
-    write_fmp4(segments_root, camera_name, third_relative, 300)
+    third_segment = write_fmp4(segments_root, camera_name, third_relative, 300)
     SegmentIndex.archive_changed(camera_name, :test)
     wait_for_entries(camera_name, 3)
 
@@ -1551,18 +1558,26 @@ defmodule SesameDvr.Web.RouterTest do
                  "archiveFrom" => @first_unix,
                  "uri" => first_uri
                },
-               %{"mediaFrom" => 4.0, "mediaTo" => 8.0, "archiveFrom" => @second_unix},
+               %{
+                 "mediaFrom" => 4.0,
+                 "mediaTo" => 8.0,
+                 "archiveFrom" => @second_unix,
+                 "uri" => second_uri
+               },
                %{
                  "mediaFrom" => 8.0,
                  "mediaTo" => 12.0,
                  "archiveFrom" => ^third_unix,
-                 "discontinuity" => true
+                 "discontinuity" => true,
+                 "uri" => third_uri
                }
              ]
            } = Jason.decode!(map_conn.resp_body)
 
     assert first_media_from == 0.0
-    assert first_uri == "/dvr/#{camera_name}/#{@first_hls_relative}"
+    assert first_uri == first_proxy
+    assert second_uri == second_proxy
+    assert third_uri == third_proxy
     assert first_window_to == @first_unix + 7
     assert second_window_from == @first_unix + 28
 
@@ -1577,9 +1592,21 @@ defmodule SesameDvr.Web.RouterTest do
     assert playlist_conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:VOD"
     assert playlist_conn.resp_body =~ "#EXT-X-DISCONTINUITY"
     assert playlist_conn.resp_body =~ "#EXT-X-PROGRAM-DATE-TIME:2024-02-28T10:00:00.000Z"
-    assert playlist_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
-    assert playlist_conn.resp_body =~ "/dvr/#{camera_name}/#{@second_hls_relative}"
-    assert playlist_conn.resp_body =~ "/dvr/#{camera_name}/#{third_hls_relative}"
+    assert playlist_conn.resp_body =~ first_proxy
+    assert playlist_conn.resp_body =~ second_proxy
+    assert playlist_conn.resp_body =~ third_proxy
+
+    third_media_offset = third_segment.init_length
+    third_media_end = third_segment.init_length + third_segment.media_length - 1
+
+    segment_conn =
+      conn(:get, third_proxy)
+      |> put_req_header("range", "bytes=#{third_media_offset}-#{third_media_end}")
+      |> Router.call([])
+
+    assert segment_conn.status == 206
+    assert segment_conn.resp_body =~ <<720_000::64>>
+    refute segment_conn.resp_body =~ <<300::64>>
 
     sliding_playlist_conn =
       conn(
@@ -1592,7 +1619,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert get_resp_header(sliding_playlist_conn, "cache-control") == ["no-cache"]
     assert sliding_playlist_conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:EVENT"
     refute sliding_playlist_conn.resp_body =~ "#EXT-X-ENDLIST"
-    assert sliding_playlist_conn.resp_body =~ "/dvr/#{camera_name}/#{third_hls_relative}"
+    assert sliding_playlist_conn.resp_body =~ third_proxy
   end
 
   test "serves sliding archive media playlist as event playlist", %{camera_name: camera_name} do

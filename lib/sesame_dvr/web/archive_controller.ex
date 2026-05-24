@@ -7,6 +7,8 @@ defmodule SesameDvr.Web.ArchiveController do
 
   alias SesameDvr.Archive.Export
   alias SesameDvr.Config
+  alias SesameDvr.DVR.FMP4TimelineRewriter
+  alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.DVR.PlaylistEntries
   alias SesameDvr.DVR.PlaylistBuilder
   alias SesameDvr.DVR.SegmentIndex
@@ -14,6 +16,7 @@ defmodule SesameDvr.Web.ArchiveController do
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.Onvif
   alias SesameDvr.Profiling
+  alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Web.ControllerHelpers
@@ -31,6 +34,9 @@ defmodule SesameDvr.Web.ArchiveController do
   @archive_sliding_max_rate 16.0
   @motion_playlist_padding_seconds 5
   @motion_playlist_merge_gap_seconds 10
+  @immutable_cache_control "public, max-age=31536000, immutable"
+  @default_video_timescale 90_000
+  @hour_ms 3_600_000
 
   def playlist_from_query(conn, camera_name, params) do
     with start_at when is_binary(start_at) <- Map.get(params, "start"),
@@ -70,6 +76,33 @@ defmodule SesameDvr.Web.ArchiveController do
       {:error, :end_required} -> send_resp(conn, 400, "start and end required")
       {:error, _reason} -> send_resp(conn, 400, "Invalid timestamp")
       _other -> send_resp(conn, 400, "Invalid timestamp")
+    end
+  end
+
+  def motion_segment(conn, camera_name, relative_parts) do
+    conn = fetch_query_params(conn)
+
+    with {:ok, config, camera} <- fetch_motion_segment_camera(camera_name),
+         :ok <- PlaybackClientLimit.authorize_hls(conn, camera.name),
+         {:ok, full_path, relative} <-
+           motion_segment_path(config, camera.name, relative_parts, conn.query_params) do
+      HLSSessionStore.track(conn, camera.name, "motion-archive-segment")
+      send_motion_segment_response(conn, full_path, relative)
+    else
+      :error ->
+        send_resp(conn, 404, "Camera not found")
+
+      {:error, :invalid_path} ->
+        send_resp(conn, 404, "Not found")
+
+      {:error, :not_found} ->
+        send_resp(conn, 404, "Not found")
+
+      {:error, conn, status, body} ->
+        send_resp(conn, status, body)
+
+      {:error, reason} ->
+        ControllerHelpers.send_license_error(conn, reason)
     end
   end
 
@@ -395,7 +428,11 @@ defmodule SesameDvr.Web.ArchiveController do
            config
            |> PlaylistEntries.build(camera_name, selected_entries)
            |> dedupe_motion_playlist_entries() do
-      playlist_entries = put_motion_program_date_times(playlist_entries)
+      playlist_entries =
+        playlist_entries
+        |> put_motion_program_date_times()
+        |> put_motion_segment_proxy_uris(camera_name, config.segment_duration)
+
       mapping = motion_archive_mapping(playlist_entries, config.segment_duration)
 
       {:ok,
@@ -515,6 +552,93 @@ defmodule SesameDvr.Web.ArchiveController do
   end
 
   defp motion_program_date_time(_entry), do: nil
+
+  defp put_motion_segment_proxy_uris(entries, camera_name, segment_duration) do
+    {entries, _media_cursor, _fragment_sequence} =
+      Enum.reduce(entries, {[], 0.0, 0}, fn entry, {acc, media_from, fragment_sequence} ->
+        duration = entry_duration(entry, segment_duration)
+        proxy_uri = motion_segment_proxy_uri(camera_name, entry, media_from, fragment_sequence)
+        fragment_count = entry_fragment_count(entry)
+
+        entry =
+          entry
+          |> Map.put(:segment_uri, proxy_uri)
+          |> put_motion_init_proxy_uri(proxy_uri)
+
+        {[entry | acc], media_from + duration, fragment_sequence + fragment_count}
+      end)
+
+    Enum.reverse(entries)
+  end
+
+  defp motion_segment_proxy_uri(camera_name, entry, media_from, fragment_sequence) do
+    case Map.get(entry, :relative) do
+      relative when is_binary(relative) and relative != "" ->
+        query =
+          [
+            {"base_us", motion_segment_base_us(media_from)},
+            {"frag_seq", fragment_sequence}
+          ]
+          |> maybe_append_motion_volume_query(Map.get(entry, :volume_id))
+          |> URI.encode_query()
+
+        "/" <>
+          Enum.join(
+            [
+              encode_motion_path_segment(camera_name),
+              "motion-segment",
+              motion_segment_hls_relative(relative)
+            ],
+            "/"
+          ) <> "?" <> query
+
+      _other ->
+        Map.get(entry, :segment_uri)
+    end
+  end
+
+  defp motion_segment_base_us(media_from) when is_number(media_from) do
+    media_from
+    |> Kernel.*(1_000_000)
+    |> round()
+  end
+
+  defp motion_segment_base_us(_media_from), do: 0
+
+  defp motion_segment_hls_relative(relative) do
+    relative
+    |> String.replace_suffix(".fmp4", ".mp4")
+    |> Path.split()
+    |> Enum.map(&encode_motion_path_segment/1)
+    |> Enum.join("/")
+  end
+
+  defp encode_motion_path_segment(segment), do: URI.encode(segment, &URI.char_unreserved?/1)
+
+  defp maybe_append_motion_volume_query(query, volume_id)
+       when is_binary(volume_id) and volume_id != "" do
+    query ++ [{"volume", volume_id}]
+  end
+
+  defp maybe_append_motion_volume_query(query, _volume_id), do: query
+
+  defp put_motion_init_proxy_uri(%{init_uri: init_uri} = entry, proxy_uri)
+       when is_binary(init_uri) do
+    Map.put(entry, :init_uri, proxy_uri)
+  end
+
+  defp put_motion_init_proxy_uri(%{init_byterange: init_byterange} = entry, proxy_uri)
+       when is_map(init_byterange) do
+    Map.put(entry, :init_uri, proxy_uri)
+  end
+
+  defp put_motion_init_proxy_uri(entry, _proxy_uri), do: entry
+
+  defp entry_fragment_count(%{fragment_count: fragment_count})
+       when is_integer(fragment_count) and fragment_count > 0,
+       do: fragment_count
+
+  defp entry_fragment_count(_entry), do: 1
 
   defp archive_entries_in_range(
          %Config{storage: %Config.Storage{}} = config,
@@ -841,6 +965,209 @@ defmodule SesameDvr.Web.ArchiveController do
   defp send_archive_playlist_error(conn, reason) do
     ControllerHelpers.send_license_error(conn, reason)
   end
+
+  defp fetch_motion_segment_camera(camera_name) do
+    ControllerHelpers.fetch_camera(camera_name)
+  end
+
+  defp motion_segment_path(config, camera_name, relative_parts, query_params)
+       when is_list(relative_parts) do
+    with {:ok, relative} <- motion_segment_relative(relative_parts),
+         {:ok, full_path} <-
+           resolve_motion_segment_path(config, camera_name, relative, query_params),
+         true <- File.regular?(full_path) do
+      {:ok, full_path, relative}
+    else
+      false -> {:error, :not_found}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp motion_segment_path(_config, _camera_name, _relative_parts, _query_params),
+    do: {:error, :invalid_path}
+
+  defp motion_segment_relative([]), do: {:error, :invalid_path}
+
+  defp motion_segment_relative(relative_parts) do
+    if Enum.any?(relative_parts, &(&1 in ["", ".", "..", "_ingest"])) do
+      {:error, :invalid_path}
+    else
+      relative =
+        relative_parts
+        |> Path.join()
+        |> String.replace_suffix(".mp4", ".fmp4")
+
+      {:ok, relative}
+    end
+  end
+
+  defp resolve_motion_segment_path(config, camera_name, relative, %{"volume" => volume_id})
+       when is_binary(volume_id) and volume_id != "" do
+    case ArchiveStorage.volume(config, volume_id) do
+      nil ->
+        {:error, :not_found}
+
+      volume ->
+        case ArchiveStorage.segment_path(volume, camera_name, relative) do
+          nil -> {:error, :invalid_path}
+          full_path -> {:ok, full_path}
+        end
+    end
+  end
+
+  defp resolve_motion_segment_path(config, camera_name, relative, _query_params) do
+    root = Path.join(ArchiveStorage.segments_root(config), camera_name)
+
+    case ArchiveStorage.safe_join(root, relative) do
+      nil -> {:error, :invalid_path}
+      full_path -> {:ok, full_path}
+    end
+  end
+
+  defp send_motion_segment_response(conn, full_path, relative) do
+    with {:ok, %{size: size}} when size > 0 <- File.stat(full_path) do
+      if motion_hls_init_request?(conn) do
+        send_motion_proxy_init_file(conn, full_path)
+      else
+        send_rewritten_motion_media_file(conn, full_path, relative, size)
+      end
+    else
+      _other -> send_resp(conn, 404, "Not found")
+    end
+  end
+
+  defp send_motion_proxy_init_file(conn, full_path) do
+    case MP4SegmentInfo.for_file(full_path) do
+      {:ok, %{init: %{offset: offset, length: length}}} when length > 0 ->
+        conn
+        |> put_motion_mp4_content_headers()
+        |> put_resp_header("cache-control", @immutable_cache_control)
+        |> put_resp_header("content-length", Integer.to_string(length))
+        |> send_file(200, full_path, offset, length)
+
+      _other ->
+        send_resp(conn, 404, "Not found")
+    end
+  end
+
+  defp send_rewritten_motion_media_file(conn, full_path, relative, size) do
+    case ControllerHelpers.range_request(conn, size) do
+      :full ->
+        send_rewritten_motion_media_range(conn, full_path, relative, 0, size, nil, 200)
+
+      {:ok, offset, length, content_range} ->
+        send_rewritten_motion_media_range(
+          conn,
+          full_path,
+          relative,
+          offset,
+          length,
+          content_range,
+          206
+        )
+
+      :invalid ->
+        conn
+        |> put_resp_header("content-range", "bytes */#{size}")
+        |> send_resp(416, "")
+    end
+  end
+
+  defp send_rewritten_motion_media_range(
+         conn,
+         full_path,
+         relative,
+         offset,
+         length,
+         content_range,
+         status
+       ) do
+    with {:ok, data} <- File.read(full_path),
+         true <- offset + length <= byte_size(data),
+         chunk = binary_part(data, offset, length),
+         rewritten <- rewrite_motion_media_chunk(conn, data, chunk, relative) do
+      conn
+      |> put_motion_mp4_content_headers()
+      |> put_resp_header("cache-control", @immutable_cache_control)
+      |> put_resp_header("accept-ranges", "bytes")
+      |> maybe_put_motion_content_range(content_range)
+      |> put_resp_header("content-length", Integer.to_string(byte_size(rewritten)))
+      |> send_resp(status, rewritten)
+    else
+      _other -> send_resp(conn, 404, "Not found")
+    end
+  end
+
+  defp rewrite_motion_media_chunk(conn, data, chunk, relative) do
+    timescale = FMP4TimelineRewriter.first_track_timescale(data) || @default_video_timescale
+
+    opts =
+      []
+      |> maybe_put_motion_sequence_number(conn.query_params)
+      |> maybe_put_motion_base_decode_time(relative, timescale, conn.query_params)
+
+    case FMP4TimelineRewriter.rewrite_media_timeline(chunk, opts) do
+      {:ok, rewritten} -> rewritten
+      {:error, _reason} -> chunk
+    end
+  end
+
+  defp maybe_put_motion_sequence_number(opts, %{"frag_seq" => value}) do
+    case Integer.parse(value) do
+      {sequence_number, ""} when sequence_number >= 0 and sequence_number <= 0xFFFFFFFF ->
+        Keyword.put(opts, :sequence_number, sequence_number)
+
+      _other ->
+        opts
+    end
+  end
+
+  defp maybe_put_motion_sequence_number(opts, _query_params), do: opts
+
+  defp maybe_put_motion_base_decode_time(opts, _relative, timescale, %{"base_us" => value})
+       when is_integer(timescale) and timescale > 0 do
+    case Integer.parse(value) do
+      {base_time_us, ""} when base_time_us >= 0 ->
+        Keyword.put(opts, :base_decode_time, div(base_time_us * timescale, 1_000_000))
+
+      _other ->
+        opts
+    end
+  end
+
+  defp maybe_put_motion_base_decode_time(opts, relative, timescale, _query_params)
+       when is_integer(timescale) and timescale > 0 do
+    case Timestamps.parse_segment_filename_unix_ms(Path.basename(relative)) do
+      {:ok, unix_ms} ->
+        base_decode_time =
+          unix_ms
+          |> rem(@hour_ms)
+          |> Kernel.*(timescale)
+          |> div(1_000)
+
+        Keyword.put(opts, :base_decode_time, base_decode_time)
+
+      {:error, _reason} ->
+        opts
+    end
+  end
+
+  defp maybe_put_motion_base_decode_time(opts, _relative, _timescale, _query_params), do: opts
+
+  defp motion_hls_init_request?(conn) do
+    Map.get(conn.query_params, "init") in ["1", "true"]
+  end
+
+  defp put_motion_mp4_content_headers(conn) do
+    conn
+    |> put_resp_content_type("video/mp4", nil)
+    |> put_resp_header("content-encoding", "identity")
+  end
+
+  defp maybe_put_motion_content_range(conn, nil), do: conn
+
+  defp maybe_put_motion_content_range(conn, content_range),
+    do: put_resp_header(conn, "content-range", content_range)
 
   defp do_export_mp4(conn, camera_name, from, duration) do
     case ControllerHelpers.fetch_camera(camera_name) do

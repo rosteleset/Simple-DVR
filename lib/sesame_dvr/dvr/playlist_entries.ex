@@ -59,6 +59,7 @@ defmodule SesameDvr.DVR.PlaylistEntries do
       :base_decode_time,
       :duration,
       :duration_exact,
+      :fragment_count,
       :init_byterange,
       :init_signature,
       :relative,
