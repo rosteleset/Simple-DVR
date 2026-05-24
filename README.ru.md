@@ -95,6 +95,8 @@ mix run --no-halt
 - `GET /:camera/live.m3u8` (алиасы: `index.m3u8`, `video.m3u8`, `*.fmp4.m3u8`)
 - `GET /:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
 - `GET /:camera/dvr.m3u8?start=<ISO>&end=<ISO>&sliding=1` растущий archive HLS playlist для opt-in режима embed-плеера
+- `GET /:camera/motion_dvr.m3u8?start=<ISO>&end=<ISO>` archive HLS playlist только по участкам движения для embed-плеера
+- `GET /:camera/motion_dvr_map.json?start=<ISO>&end=<ISO>` карта соответствия media time и реального archive time для воспроизведения по событиям
 - `GET /:camera/index-:timestamp-:duration.fmp4.m3u8`
 - `GET /:camera/archive-:from-:duration.mp4`
 - `GET /:camera/embed.html?dvr=true&token=<token>` пользовательский embed-плеер
@@ -226,6 +228,7 @@ scripts/build-sesame-dvr-native.sh
 `https://example.net/cam1/embed.html?dvr=true&token=<token>`.
 Он использует live HLS, DVR-таймлайн, переход к архивному времени и MP4-выгрузку через существующие playback endpoints. При `authMode=static` передавайте playback token в query-параметре `token`; при `dvr=false` архивные элементы управления скрываются.
 По умолчанию архив воспроизводится через старый конечный VOD playlist для совместимости. Для новых интеграций можно включить растущий архивный playlist параметром `archive_playlist=sliding` в embed URL: плеер будет запрашивать `dvr.m3u8` с `sliding=1`, а сервер отдаст HLS `EVENT` playlist без `#EXT-X-ENDLIST` и будет расширять окно архива по мере продвижения playback. Этот режим используется только через hls.js; браузеры с native HLS остаются на конечном VOD playlist.
+В embed-плеере также есть режим просмотра архива только по событиям движения. Для него плеер запрашивает `motion_dvr.m3u8` и `motion_dvr_map.json`, проигрывает только ONVIF motion-окна с запасом по краям, а UI timeline продолжает показывать реальное время архива. Media fragments отдаются через внутренний proxy `motion-segment`, который переписывает fMP4 decode timestamps в непрерывную media timeline, поэтому hls.js перескакивает промежутки без движения без смены media source между событиями.
 
 Откройте `http://127.0.0.1:3000/admin`, чтобы управлять потоками и смотреть доступность архива из браузера.
 
@@ -267,6 +270,7 @@ Admin UI поддерживает прямые ссылки на выбранн�
 - воспроизводить live WebRTC через native Sesame DVR WHEP endpoint для H.264 потоков и HEVC потоков, когда браузер поддерживает HEVC WebRTC; для `pcm_alaw`/`pcm_mulaw` доступен audio passthrough как `PCMA/8000` или `PCMU/8000`
 - воспроизводить архивный HLS из `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
 - опционально воспроизводить архив через растущий HLS `EVENT` playlist, если embed URL открыт с `archive_playlist=sliding`
+- воспроизводить архив в режиме только движения из `/:camera/motion_dvr.m3u8`, пропуская промежутки без событий и отображая позицию на реальном timeline архива
 - формировать MP4-ссылку на архив через `/:camera/archive-:from-:duration.mp4`
 - включать отдельный режим выделения интервала на embed timeline, чтобы клики по motion-интервалам не меняли export selection случайно
 - показывать URL playback/archive и management API для выбранного потока с кнопками копирования

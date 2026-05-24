@@ -165,6 +165,13 @@ For self-initializing archive `.fmp4` segments:
 binary-search bounds in `SegmentIndex.entries_in_range/3`, so archive playlist
 requests do not copy or scan the full segment list.
 
+Motion-only archive playback is exposed through a separate `motion_dvr.m3u8`.
+`ArchiveController` selects segments that overlap ONVIF motion=true windows and
+serves them through an internal `motion-segment` proxy. The proxy rewrites fMP4
+`tfdt`/`mfhd` timestamps into one continuous media timeline, while
+`motion_dvr_map.json` exposes a sidecar `media time -> archive time` mapping so
+the UI timeline can stay in real archive time.
+
 MP4 archive export uses `Native.FFmpegIngest.export_mp4/2` first: the Rustler
 NIF opens the generated archive HLS playlist through libavformat and remuxes it
 to MP4 with packet copy and `faststart`. Runtime fails closed on native/license
@@ -347,6 +354,9 @@ noticeable CPU.
 - `DVR.PlaylistEntries`, `DVR.PlaylistBuilder`, `DVR.MP4SegmentInfo`: transform
   indexed segment entries into HLS playlists, including byte-range playlists
   for self-initializing `.fmp4` segments.
+- `DVR.FMP4TimelineRewriter`: rewrites `tfdt`/`mfhd` in fMP4 media ranges for
+  motion-only archive HLS, so hls.js sees continuous media time while non-motion
+  archive gaps are skipped.
 - `Previews.Scheduler` and `Previews.Generator`: bounded preview generation.
 - `Retention.Cleaner`: archive and preview cleanup.
 - `Onvif.EventSubscriber`: one PullPoint collector per configured ONVIF device;

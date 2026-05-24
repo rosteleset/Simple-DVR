@@ -176,6 +176,13 @@ HLS `EVENT`: без `#EXT-X-ENDLIST`, с `Cache-Control: no-cache` и расту
 `archive_playlist=sliding` и только для hls.js playback; native HLS browsers
 остаются на VOD path.
 
+Режим архива только по событиям движения строится отдельным
+`motion_dvr.m3u8`. `ArchiveController` выбирает сегменты, пересекающиеся с
+ONVIF motion=true окнами, и отдаёт их через internal `motion-segment` proxy.
+Proxy переписывает fMP4 `tfdt`/`mfhd` timestamps в непрерывную media timeline,
+а `motion_dvr_map.json` отдаёт sidecar mapping `media time -> archive time`,
+чтобы UI timeline показывал реальное время архива.
+
 MP4 archive export сначала использует `Native.FFmpegIngest.export_mp4/2`: Rustler
 NIF открывает сгенерированный archive HLS playlist через libavformat и remux'ит
 его в MP4 с packet copy и `faststart`. Runtime падает fail-closed при
@@ -347,6 +354,9 @@ Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
 - `DVR.PlaylistEntries`, `DVR.PlaylistBuilder`, `DVR.MP4SegmentInfo`:
   преобразуют indexed segment entries в HLS playlists, включая byte-range
   playlists для self-initializing `.fmp4`.
+- `DVR.FMP4TimelineRewriter`: переписывает `tfdt`/`mfhd` в fMP4 media ranges
+  для motion-only archive HLS, чтобы hls.js видел непрерывное media time при
+  пропуске дыр без движения.
 - `Previews.Scheduler` и `Previews.Generator`: bounded preview generation.
 - `Retention.Cleaner`: cleanup archive и preview data.
 - `Onvif.EventSubscriber`: один PullPoint collector на configured ONVIF device;

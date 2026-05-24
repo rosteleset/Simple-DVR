@@ -289,6 +289,7 @@ SesameDVR, но не является локальным store-and-forward бу�
 - переключение к архивному времени;
 - отображение временной шкалы архива;
 - отображение ONVIF events на шкале;
+- воспроизведение архива только по участкам движения;
 - управление масштабом timeline;
 - переход к выбранному времени;
 - выгрузку MP4-фрагмента.
@@ -307,6 +308,13 @@ https://dvr.example.com/cam1/embed.html?dvr=true&archive_playlist=sliding
 Это уменьшает видимые перезапуски при длинном архивном просмотре и особенно
 при быстрых скоростях `8x`/`16x`. В браузерах с native HLS режим автоматически
 не используется: они остаются на обычном VOD playlist.
+
+Кнопка режима движения включает воспроизведение архива только по ONVIF
+motion=true участкам. Плеер строит специальный HLS playlist из событий движения,
+добавляет запас по краям события и пропускает промежутки без движения без
+перезагрузки video source. Индикатор текущего воспроизведения остаётся на
+реальной шкале времени архива: когда HLS перескакивает дыру без события,
+индикатор тоже перескакивает на следующий архивный участок.
 
 Если у потока выключено `Писать архив`, embed-плеер работает как live-only:
 не показывает режим `Archive`, не рисует archive timeline и не предлагает MP4
@@ -960,6 +968,8 @@ GET /<camera>/embed.html
 GET /<camera>/live.m3u8
 GET /<camera>/dvr.m3u8?start=<unix>&end=<unix>
 GET /<camera>/dvr.m3u8?start=<unix>&end=<unix>&sliding=1
+GET /<camera>/motion_dvr.m3u8?start=<unix>&end=<unix>
+GET /<camera>/motion_dvr_map.json?start=<unix>&end=<unix>
 GET /<camera>/recording_status.json
 GET /<camera>/timeline_ranges.json
 GET /<camera>/motion_events.json
@@ -986,6 +996,13 @@ ranges и `archiveEnabled=false`.
 Растущий archive playlist включается только явно через `sliding=1` или через
 embed-параметр `archive_playlist=sliding`; старые интеграции без этих
 параметров не меняют поведение.
+
+`/<camera>/motion_dvr.m3u8?start=...&end=...` отдаёт archive HLS только по
+motion=true интервалам, а `/<camera>/motion_dvr_map.json` отдаёт карту
+соответствия media time и реального archive time. Эти endpoints нужны
+embed-плееру для режима просмотра по событиям: видео идёт непрерывно по
+сегментам с движением, а UI timeline остаётся привязан к настоящему времени
+архива.
 
 Для административного API `GET /api/onvif/devices/:id/events` параметры `page`/`pageSize` и `before`/`after` загружают список кусками. `timelineFrom`/`timelineTo` задают отдельный кусок `timelineEvents`, `timelineCarry=true` добавляет последнее событие перед началом окна для восстановления состояния, а `events=false` отключает выдачу страницы списка и используется для лёгких timeline-only запросов.
 

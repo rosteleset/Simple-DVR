@@ -75,6 +75,8 @@ stream.
 | `GET` | `/:camera/index.fmp4.m3u8` | `token` | Alias live fMP4 HLS. |
 | `GET` | `/:camera/video.fmp4.m3u8` | `token` | Alias live fMP4 HLS. |
 | `GET` | `/:camera/dvr.m3u8` | `start`, `end`, `token`, `sliding`, `window`, `rate`, `clientStartedMs`, `maxEnd` | Archive HLS по ISO/Unix времени. |
+| `GET` | `/:camera/motion_dvr.m3u8` | `start`, `end`, `token`, `sliding`, `window`, `rate`, `clientStartedMs`, `maxEnd` | Archive HLS только по ONVIF motion intervals. |
+| `GET` | `/:camera/motion_dvr_map.json` | `start`, `end`, `token`, `sliding`, `window`, `rate`, `clientStartedMs`, `maxEnd` | Mapping media time -> archive time для motion-only playlist. |
 | `GET` | `/:camera/index-:from-:duration.m3u8` | `token` | Archive HLS по Unix seconds. |
 | `GET` | `/:camera/index-:from-:duration.fmp4.m3u8` | `token` | Archive fMP4 HLS по Unix seconds. |
 | `GET` | `/:camera/archive-:from-:duration.mp4` | `token` | MP4 export archive interval. |
@@ -158,6 +160,40 @@ HLS `EVENT` playlist без `#EXT-X-ENDLIST`, ставит `Cache-Control: no-ca
 
 Native HLS browsers не используют `archive_playlist=sliding`; для них embed
 остаётся на конечном VOD playlist, чтобы не получить прыжок к live edge.
+
+### Motion-only archive HLS
+
+Режим просмотра архива только по событиям движения использует отдельные
+endpoints:
+
+```text
+GET /<camera>/motion_dvr.m3u8?start=<ISO>&end=<ISO>
+GET /<camera>/motion_dvr_map.json?start=<ISO>&end=<ISO>
+```
+
+`motion_dvr.m3u8` строит HLS playlist только из сегментов, которые попадают в
+ONVIF motion=true интервалы с 5-секундным padding по краям. Между непоследовательными
+архивными участками вставляется `#EXT-X-DISCONTINUITY`, но media timeline для
+hls.js остаётся непрерывной: сегменты отдаются через внутренний
+`/<camera>/motion-segment/...` proxy, который переписывает fMP4 `tfdt`/`mfhd`
+timestamps под последовательное воспроизведение.
+
+`motion_dvr_map.json` отдаёт sidecar-карту соответствия непрерывного media time
+и реального времени архива. Embed-плеер использует её, чтобы зелёный индикатор
+и seek по timeline оставались в настоящем archive time, хотя HLS-плейлист
+физически пропускает промежутки без движения.
+
+Параметры:
+
+- `start`, `end` - видимое окно архива;
+- `sliding`/`archive_sliding` - включить растущий HLS `EVENT` playlist;
+- `window`, `rate`, `clientStartedMs`, `maxEnd` - те же параметры расширения
+  правой границы, что и у обычного `dvr.m3u8?sliding=1`.
+
+`motion-segment` является внутренним media endpoint для embed-плеера и не
+предназначен как стабильный public integration API. Внешним интеграциям,
+которым нужна только разметка движения, обычно достаточно
+`motion_events.json`.
 
 ## System API
 
