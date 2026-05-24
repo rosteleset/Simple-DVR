@@ -2493,20 +2493,17 @@
     startPlaybackWatchdog();
     setStatus("loading", "");
     try {
-      if (nativeHlsAvailable()) {
-        els.video.src = url;
-        if (!live && startPosition > 0) {
-          seekNativeHlsStartPosition(startPosition);
-        }
-        applySelectedPlaybackRate();
-        await maybePlay();
-        applySelectedPlaybackRate();
-        setStatus(label, options.live ? "live" : "");
+      if (nativeHlsPreferred()) {
+        await playNativeHls(url, label, options, startPosition);
         return;
       }
 
       await loadHlsJs();
       if (!window.Hls || !window.Hls.isSupported()) {
+        if (nativeHlsAvailable()) {
+          await playNativeHls(url, label, options, startPosition);
+          return;
+        }
         throw new Error("HLS не поддерживается в этом браузере");
       }
 
@@ -2544,6 +2541,17 @@
       setStatus(error.message || String(error), "error");
       throw error;
     }
+  }
+
+  async function playNativeHls(url, label, options, startPosition) {
+    els.video.src = url;
+    if (!options.live && startPosition > 0) {
+      seekNativeHlsStartPosition(startPosition);
+    }
+    applySelectedPlaybackRate();
+    await maybePlay();
+    applySelectedPlaybackRate();
+    setStatus(label, options.live ? "live" : "");
   }
 
   function seekNativeHlsStartPosition(startPosition) {
@@ -3005,8 +3013,24 @@
     return Boolean(els.video.canPlayType("application/vnd.apple.mpegurl"));
   }
 
+  function nativeHlsPreferred() {
+    if (!nativeHlsAvailable()) return false;
+
+    const userAgent = navigator.userAgent || "";
+    const vendor = navigator.vendor || "";
+    const platform = navigator.platform || "";
+    const isAppleTouchDevice =
+      /iPad|iPhone|iPod/.test(userAgent) || (platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const isSafari =
+      /Safari/.test(userAgent) &&
+      /Apple/.test(vendor) &&
+      !/(Chrome|Chromium|CriOS|FxiOS|Edg|EdgiOS|OPR|Android)/.test(userAgent);
+
+    return isSafari || isAppleTouchDevice;
+  }
+
   function archiveSlidingPlaylistEnabled() {
-    return state.archivePlaylistMode === "sliding" && !nativeHlsAvailable();
+    return state.archivePlaylistMode === "sliding" && !nativeHlsPreferred();
   }
 
   function applySelectedPlaybackRate() {
