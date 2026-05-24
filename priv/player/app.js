@@ -1,6 +1,7 @@
 (() => {
   const HLS_JS_URL = "https://cdn.jsdelivr.net/npm/hls.js@1.6.7/dist/hls.min.js";
   const ARCHIVE_PLAY_WINDOW_SECONDS = 3600;
+  const MOTION_ARCHIVE_PLAY_WINDOW_SECONDS = 24 * 3600;
   const ARCHIVE_SLIDING_WINDOW_SECONDS = 900;
   const LIVE_REFRESH_MS = 10000;
   const PLAYBACK_WATCHDOG_MS = 2000;
@@ -2045,10 +2046,9 @@
     const range = findRange(start);
     const rangeEnd = range.from + range.duration;
     const archiveSliding = archiveSlidingPlaylistEnabled();
-    const end = Math.min(rangeEnd, start + state.requestedDuration);
-    if (end <= start) throw new Error("Нет записи на выбранное время");
+    const playlistEnd = motionArchivePlaylistEnd(start, rangeEnd, archiveSliding);
+    if (playlistEnd <= start) throw new Error("Нет записи на выбранное время");
 
-    const playlistEnd = archiveSliding ? Math.min(rangeEnd, start + ARCHIVE_SLIDING_WINDOW_SECONDS) : end;
     const slidingStartedMs = Date.now();
     const payloadUrl = motionArchiveMapUrl(start, playlistEnd, archiveSliding, rangeEnd, slidingStartedMs);
     const payload = await fetchMotionArchivePayload(payloadUrl);
@@ -2057,14 +2057,14 @@
 
     state.mode = "archive";
     state.archiveStart = start;
-    state.archiveEnd = archiveSliding ? rangeEnd : end;
+    state.archiveEnd = archiveSliding ? rangeEnd : playlistEnd;
     state.archiveSliding = archiveSliding;
     state.livePlaybackMode = "hls";
     state.liveFollow = false;
     state.playheadUnix = target.archiveUnix;
     state.motionArchiveMap = payload.segments;
     state.motionArchiveWindows = payload.windows;
-    state.motionArchiveMapKey = `${start}:${archiveSliding ? rangeEnd : end}:${archiveSliding ? "sliding" : "vod"}`;
+    state.motionArchiveMapKey = `${start}:${archiveSliding ? rangeEnd : playlistEnd}:${archiveSliding ? "sliding" : "vod"}`;
     state.motionArchiveMapUrl = payloadUrl;
     startMotionArchiveMapRefresh();
     resetMotionPlaybackWindows({ keepPlaybackPosition: true });
@@ -2085,6 +2085,16 @@
       networkErrorRecoveries: options.networkErrorRecoveries,
       stallRecoveries: options.stallRecoveries
     });
+  }
+
+  function motionArchivePlaylistEnd(start, rangeEnd, archiveSliding) {
+    if (archiveSliding) return Math.min(rangeEnd, start + ARCHIVE_SLIDING_WINDOW_SECONDS);
+
+    const requestedWindow = Number.isFinite(state.requestedDuration)
+      ? state.requestedDuration
+      : ARCHIVE_PLAY_WINDOW_SECONDS;
+    const windowSeconds = Math.max(requestedWindow, MOTION_ARCHIVE_PLAY_WINDOW_SECONDS);
+    return Math.min(rangeEnd, start + windowSeconds);
   }
 
   function motionArchivePlaylistParams(start, end, archiveSliding, rangeEnd, startedMs = Date.now()) {
@@ -2273,7 +2283,9 @@
   }
 
   async function seekMotionArchivePlayback(archiveUnix) {
-    const target = motionArchiveSeekTarget(state.motionArchiveMap, archiveUnix);
+    const target = archiveTimeInCurrentPlaylist(archiveUnix)
+      ? motionArchiveSeekTarget(state.motionArchiveMap, archiveUnix)
+      : null;
     if (target) {
       setVideoMediaTime(target.mediaTime);
       state.playheadUnix = target.archiveUnix;
