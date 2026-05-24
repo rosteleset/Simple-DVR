@@ -1581,6 +1581,55 @@ defmodule SesameDvr.Web.RouterTest do
     assert first_window_to == @first_unix + 7
     assert second_window_from == @first_unix + 28
 
+    limited_map_conn =
+      conn(
+        :get,
+        "/#{camera_name}/motion_dvr_map.json?start=#{event_iso(@first_unix)}&end=#{event_iso(@first_unix + 40)}&motionWindow=8"
+      )
+      |> Router.call([])
+
+    assert limited_map_conn.status == 200
+
+    assert %{
+             "archiveTo" => limited_archive_to,
+             "mediaDuration" => 8.0,
+             "windows" => [
+               %{"from" => limited_first_from, "to" => limited_first_to},
+               %{"from" => limited_second_from, "to" => limited_second_to}
+             ],
+             "segments" => [
+               %{"uri" => ^first_proxy},
+               %{"uri" => ^second_proxy}
+             ]
+           } = Jason.decode!(limited_map_conn.resp_body)
+
+    assert limited_archive_to == @first_unix + 29.0
+    assert limited_first_from == @first_unix
+    assert limited_first_to == @first_unix + 7
+    assert limited_second_from == @first_unix + 28
+    assert limited_second_to == @first_unix + 29.0
+
+    event_aware_map_conn =
+      conn(
+        :get,
+        "/#{camera_name}/motion_dvr_map.json?start=#{event_iso(@first_unix)}&end=#{event_iso(@first_unix + 40)}&motionWindow=12"
+      )
+      |> Router.call([])
+
+    assert event_aware_map_conn.status == 200
+
+    assert %{
+             "archiveTo" => event_aware_archive_to,
+             "mediaDuration" => 12.0,
+             "segments" => [
+               %{"uri" => ^first_proxy},
+               %{"uri" => ^second_proxy},
+               %{"uri" => ^third_proxy}
+             ]
+           } = Jason.decode!(event_aware_map_conn.resp_body)
+
+    assert event_aware_archive_to == third_unix + 4.0
+
     playlist_conn =
       conn(
         :get,

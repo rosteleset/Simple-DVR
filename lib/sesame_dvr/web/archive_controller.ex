@@ -32,6 +32,7 @@ defmodule SesameDvr.Web.ArchiveController do
   @archive_sliding_safety_seconds 300
   @archive_sliding_min_rate 0.25
   @archive_sliding_max_rate 16.0
+  @motion_archive_min_media_window_seconds 1
   @motion_playlist_padding_seconds 5
   @motion_playlist_merge_gap_seconds 10
   @immutable_cache_control "public, max-age=31536000, immutable"
@@ -205,13 +206,7 @@ defmodule SesameDvr.Web.ArchiveController do
                    ControllerHelpers.authorize_license(conn, ["hls_playlist", "archive"]),
                  :ok <- PlaybackClientLimit.authorize_hls(conn, camera.name),
                  {:ok, %{playlist: playlist}} <-
-                   build_motion_archive_playlist(
-                     config,
-                     camera_name,
-                     start_unix,
-                     end_unix,
-                     request.mode
-                   ) do
+                   build_motion_archive_playlist(config, camera_name, start_unix, request) do
               HLSSessionStore.track(conn, camera_name, "motion-archive-playlist")
               ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: request.no_cache?)
             else
@@ -239,7 +234,7 @@ defmodule SesameDvr.Web.ArchiveController do
                  {:ok, conn} <-
                    ControllerHelpers.authorize_license(conn, ["hls_playlist", "archive"]),
                  {:ok, payload} <-
-                   build_motion_archive_map(config, camera_name, start_unix, end_unix) do
+                   build_motion_archive_map(config, camera_name, start_unix, request) do
               conn
               |> put_resp_header("cache-control", "no-store")
               |> ControllerHelpers.send_json(200, payload)
@@ -426,31 +421,37 @@ defmodule SesameDvr.Web.ArchiveController do
   defp build_media_playlist_from_catalog(_config, _camera_name, _start_unix, _end_unix, _mode),
     do: :unavailable
 
-  defp build_motion_archive_playlist(config, camera_name, start_unix, end_unix, mode)
-       when end_unix > start_unix do
+  defp build_motion_archive_playlist(config, camera_name, start_unix, request)
+       when request.end_unix > start_unix do
     with {:ok, payload, playlist_entries} <-
-           build_motion_archive_payload(config, camera_name, start_unix, end_unix),
-         {:ok, playlist} <- build_motion_playlist(playlist_entries, mode, config.segment_duration) do
+           build_motion_archive_payload(config, camera_name, start_unix, request),
+         {:ok, playlist} <-
+           build_motion_playlist(playlist_entries, request.mode, config.segment_duration) do
       {:ok, Map.put(payload, :playlist, playlist)}
     end
   end
 
-  defp build_motion_archive_playlist(_config, _camera_name, _start_unix, _end_unix, _mode),
+  defp build_motion_archive_playlist(_config, _camera_name, _start_unix, _request),
     do: {:error, "archive_playlist_invalid_range"}
 
-  defp build_motion_archive_map(config, camera_name, start_unix, end_unix)
-       when end_unix > start_unix do
+  defp build_motion_archive_map(config, camera_name, start_unix, request)
+       when request.end_unix > start_unix do
     with {:ok, payload, _playlist_entries} <-
-           build_motion_archive_payload(config, camera_name, start_unix, end_unix) do
+           build_motion_archive_payload(config, camera_name, start_unix, request) do
       {:ok, payload}
     end
   end
 
-  defp build_motion_archive_map(_config, _camera_name, _start_unix, _end_unix),
+  defp build_motion_archive_map(_config, _camera_name, _start_unix, _request),
     do: {:error, "archive_playlist_invalid_range"}
 
-  defp build_motion_archive_payload(config, camera_name, start_unix, end_unix) do
-    windows = motion_archive_windows(camera_name, start_unix, end_unix)
+  defp build_motion_archive_payload(config, camera_name, start_unix, request) do
+    end_unix = request.end_unix
+
+    windows =
+      camera_name
+      |> motion_archive_windows(start_unix, end_unix)
+      |> limit_motion_archive_windows(Map.get(request, :motion_media_window))
 
     with {:ok, selected_entries} <-
            motion_archive_entries(config, camera_name, windows, start_unix, end_unix),
@@ -464,11 +465,12 @@ defmodule SesameDvr.Web.ArchiveController do
         |> put_motion_segment_proxy_uris(camera_name, config.segment_duration)
 
       mapping = motion_archive_mapping(playlist_entries, config.segment_duration)
+      archive_to = motion_archive_payload_to(start_unix, end_unix, windows, mapping, request)
 
       {:ok,
        %{
          archiveFrom: start_unix,
-         archiveTo: end_unix,
+         archiveTo: archive_to,
          mediaDuration: motion_media_duration(mapping),
          windows: Enum.map(windows, &%{from: &1.from, to: &1.to}),
          segments: mapping
@@ -515,6 +517,51 @@ defmodule SesameDvr.Web.ArchiveController do
       []
   end
 
+  defp limit_motion_archive_windows(windows, nil), do: windows
+  defp limit_motion_archive_windows([], _media_window), do: []
+
+  defp limit_motion_archive_windows(windows, media_window)
+       when is_number(media_window) and media_window > 0 do
+    {limited, _duration} =
+      Enum.reduce_while(windows, {[], 0.0}, fn window, {acc, duration} ->
+        remaining = media_window - duration
+
+        cond do
+          remaining <= 0 ->
+            {:halt, {acc, duration}}
+
+          window.to <= window.from ->
+            {:cont, {acc, duration}}
+
+          window.to - window.from <= remaining ->
+            {:cont, {[window | acc], duration + (window.to - window.from)}}
+
+          true ->
+            clipped_to = window.from + remaining
+            {:halt, {[%{window | to: clipped_to} | acc], media_window}}
+        end
+      end)
+
+    Enum.reverse(limited)
+  end
+
+  defp limit_motion_archive_windows(windows, _media_window), do: windows
+
+  defp motion_archive_payload_to(_start_unix, end_unix, _windows, _mapping, %{
+         motion_media_window: nil
+       }),
+       do: end_unix
+
+  defp motion_archive_payload_to(start_unix, _end_unix, windows, mapping, _request) do
+    [
+      mapping |> List.last() |> map_numeric_value(:archiveTo),
+      windows |> List.last() |> map_numeric_value(:to),
+      start_unix
+    ]
+    |> Enum.filter(&is_number/1)
+    |> Enum.max()
+  end
+
   defp merge_motion_windows(windows) do
     Enum.reduce(windows, [], fn window, acc ->
       case acc do
@@ -535,8 +582,10 @@ defmodule SesameDvr.Web.ArchiveController do
   defp motion_archive_entries(_config, _camera_name, [], _start_unix, _end_unix), do: {:ok, []}
 
   defp motion_archive_entries(config, camera_name, windows, start_unix, end_unix) do
-    from_unix = windows |> List.first() |> Map.get(:from, start_unix)
-    to_unix = windows |> List.last() |> Map.get(:to, end_unix)
+    from_unix =
+      windows |> List.first() |> Map.get(:from, start_unix) |> numeric_value() |> floor()
+
+    to_unix = windows |> List.last() |> Map.get(:to, end_unix) |> numeric_value() |> ceil()
 
     with {:ok, entries} <- archive_entries_in_range(config, camera_name, from_unix, to_unix) do
       selected =
@@ -828,6 +877,17 @@ defmodule SesameDvr.Web.ArchiveController do
   defp numeric_value(value) when is_float(value), do: value
   defp numeric_value(_value), do: 0
 
+  defp map_numeric_value(nil, _key), do: nil
+
+  defp map_numeric_value(map, key) when is_map(map) do
+    case Map.get(map, key) do
+      value when is_integer(value) or is_float(value) -> value
+      _other -> nil
+    end
+  end
+
+  defp map_numeric_value(_value, _key), do: nil
+
   defp round_media_time(value) when is_number(value) do
     Float.round(value * 1.0, 3)
   end
@@ -847,15 +907,72 @@ defmodule SesameDvr.Web.ArchiveController do
   end
 
   defp archive_playlist_request(params, start_unix, requested_end_unix) do
-    if archive_sliding_request?(params) do
-      %{
-        mode: :event,
-        end_unix: archive_sliding_end_unix(params, start_unix, requested_end_unix),
-        no_cache?: true
-      }
-    else
-      %{mode: :vod, end_unix: requested_end_unix, no_cache?: false}
+    motion_media_window = motion_archive_media_window(params)
+
+    cond do
+      is_number(motion_media_window) ->
+        %{
+          mode: if(archive_sliding_request?(params), do: :event, else: :vod),
+          end_unix: archive_request_cap_end(params, start_unix, requested_end_unix),
+          motion_media_window: motion_media_window,
+          no_cache?: archive_sliding_request?(params)
+        }
+
+      archive_sliding_request?(params) ->
+        %{
+          mode: :event,
+          end_unix: archive_sliding_end_unix(params, start_unix, requested_end_unix),
+          motion_media_window: nil,
+          no_cache?: true
+        }
+
+      true ->
+        %{mode: :vod, end_unix: requested_end_unix, motion_media_window: nil, no_cache?: false}
     end
+  end
+
+  defp motion_archive_media_window(params) when is_map(params) do
+    params
+    |> motion_archive_media_window_value()
+    |> case do
+      nil ->
+        nil
+
+      value ->
+        base =
+          bounded_integer(
+            value,
+            @archive_sliding_default_window_seconds,
+            @motion_archive_min_media_window_seconds,
+            @archive_sliding_max_window_seconds
+          )
+
+        if archive_sliding_request?(params) do
+          min(archive_dynamic_window_seconds(params, base), @archive_sliding_max_window_seconds)
+        else
+          base
+        end
+    end
+  end
+
+  defp motion_archive_media_window(_params), do: nil
+
+  defp motion_archive_media_window_value(params) do
+    Map.get(params, "motionWindow") ||
+      Map.get(params, "motion_window") ||
+      Map.get(params, "motionMediaWindow") ||
+      Map.get(params, "motion_media_window")
+  end
+
+  defp archive_request_cap_end(params, start_unix, requested_end_unix) do
+    max_end =
+      params
+      |> Map.get("maxEnd")
+      |> parse_optional_request_time()
+
+    requested_end_unix
+    |> min(max_end || requested_end_unix)
+    |> max(start_unix + 1)
   end
 
   defp archive_sliding_request?(params) when is_map(params) do
@@ -865,8 +982,6 @@ defmodule SesameDvr.Web.ArchiveController do
   defp archive_sliding_request?(_params), do: false
 
   defp archive_sliding_end_unix(params, start_unix, requested_end_unix) do
-    now_ms = System.system_time(:millisecond)
-
     window =
       bounded_integer(
         Map.get(params, "window"),
@@ -875,22 +990,7 @@ defmodule SesameDvr.Web.ArchiveController do
         @archive_sliding_max_window_seconds
       )
 
-    rate =
-      params
-      |> Map.get("rate")
-      |> bounded_float(1.0, @archive_sliding_min_rate, @archive_sliding_max_rate)
-
-    elapsed_seconds =
-      params
-      |> Map.get("clientStartedMs")
-      |> integer_value()
-      |> case do
-        nil -> 0
-        started_ms -> max(0, now_ms - started_ms) / 1000
-      end
-
-    dynamic_end =
-      start_unix + window + @archive_sliding_safety_seconds + ceil(elapsed_seconds * rate)
+    dynamic_end = start_unix + archive_dynamic_window_seconds(params, window)
 
     hard_end = start_unix + @archive_sliding_max_window_seconds
 
@@ -906,6 +1006,26 @@ defmodule SesameDvr.Web.ArchiveController do
     |> min(cap_end)
     |> max(requested_end)
     |> max(start_unix + 1)
+  end
+
+  defp archive_dynamic_window_seconds(params, window) do
+    now_ms = System.system_time(:millisecond)
+
+    rate =
+      params
+      |> Map.get("rate")
+      |> bounded_float(1.0, @archive_sliding_min_rate, @archive_sliding_max_rate)
+
+    elapsed_seconds =
+      params
+      |> Map.get("clientStartedMs")
+      |> integer_value()
+      |> case do
+        nil -> 0
+        started_ms -> max(0, now_ms - started_ms) / 1000
+      end
+
+    window + @archive_sliding_safety_seconds + ceil(elapsed_seconds * rate)
   end
 
   defp parse_optional_request_time(value) when is_binary(value) do

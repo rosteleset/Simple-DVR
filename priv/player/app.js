@@ -1,7 +1,6 @@
 (() => {
   const HLS_JS_URL = "https://cdn.jsdelivr.net/npm/hls.js@1.6.7/dist/hls.min.js";
   const ARCHIVE_PLAY_WINDOW_SECONDS = 3600;
-  const MOTION_ARCHIVE_PLAY_WINDOW_SECONDS = 24 * 3600;
   const ARCHIVE_SLIDING_WINDOW_SECONDS = 900;
   const LIVE_REFRESH_MS = 10000;
   const PLAYBACK_WATCHDOG_MS = 2000;
@@ -103,6 +102,7 @@
     motionPlaybackSeenUntil: null,
     motionArchiveMap: [],
     motionArchiveWindows: [],
+    motionArchiveRangeEnd: null,
     motionArchiveMapKey: null,
     motionArchiveMapUrl: "",
     motionArchiveMapTimer: null,
@@ -1021,6 +1021,7 @@
     stopMotionArchiveMapRefresh();
     state.motionArchiveMap = [];
     state.motionArchiveWindows = [];
+    state.motionArchiveRangeEnd = null;
     state.motionArchiveMapKey = null;
     state.motionArchiveMapUrl = "";
     state.motionArchiveMapRefreshing = false;
@@ -2046,25 +2047,28 @@
     const range = findRange(start);
     const rangeEnd = range.from + range.duration;
     const archiveSliding = archiveSlidingPlaylistEnabled();
-    const playlistEnd = motionArchivePlaylistEnd(start, rangeEnd, archiveSliding);
+    const playlistEnd = rangeEnd;
     if (playlistEnd <= start) throw new Error("Нет записи на выбранное время");
 
     const slidingStartedMs = Date.now();
-    const payloadUrl = motionArchiveMapUrl(start, playlistEnd, archiveSliding, rangeEnd, slidingStartedMs);
+    const motionWindow = motionArchiveMediaWindowSeconds(archiveSliding);
+    const payloadUrl = motionArchiveMapUrl(start, playlistEnd, archiveSliding, rangeEnd, slidingStartedMs, motionWindow);
     const payload = await fetchMotionArchivePayload(payloadUrl);
     const target = motionArchiveSeekTarget(payload.segments, unix);
     if (!target) throw new Error("Нет событий движения");
+    const archiveEnd = motionArchivePayloadEnd(payload, start, playlistEnd);
 
     state.mode = "archive";
     state.archiveStart = start;
-    state.archiveEnd = archiveSliding ? rangeEnd : playlistEnd;
+    state.archiveEnd = archiveEnd;
     state.archiveSliding = archiveSliding;
     state.livePlaybackMode = "hls";
     state.liveFollow = false;
     state.playheadUnix = target.archiveUnix;
     state.motionArchiveMap = payload.segments;
     state.motionArchiveWindows = payload.windows;
-    state.motionArchiveMapKey = `${start}:${archiveSliding ? rangeEnd : playlistEnd}:${archiveSliding ? "sliding" : "vod"}`;
+    state.motionArchiveRangeEnd = rangeEnd;
+    state.motionArchiveMapKey = `${start}:${rangeEnd}:${motionWindow}:${archiveSliding ? "sliding" : "vod"}`;
     state.motionArchiveMapUrl = payloadUrl;
     startMotionArchiveMapRefresh();
     resetMotionPlaybackWindows({ keepPlaybackPosition: true });
@@ -2073,7 +2077,7 @@
     updateJumpInput();
     ensurePlayheadVisible(target.archiveUnix);
 
-    const params = motionArchivePlaylistParams(start, playlistEnd, archiveSliding, rangeEnd, slidingStartedMs);
+    const params = motionArchivePlaylistParams(start, playlistEnd, archiveSliding, rangeEnd, slidingStartedMs, motionWindow);
     params.set("media", "1");
     const path = `/${encodeURIComponent(state.cameraName)}/motion_dvr.m3u8?${params.toString()}`;
     await playHls(withPlaybackToken(path), "Archive", {
@@ -2087,21 +2091,23 @@
     });
   }
 
-  function motionArchivePlaylistEnd(start, rangeEnd, archiveSliding) {
-    if (archiveSliding) return Math.min(rangeEnd, start + ARCHIVE_SLIDING_WINDOW_SECONDS);
-
+  function motionArchiveMediaWindowSeconds(archiveSliding) {
+    if (archiveSliding) return ARCHIVE_SLIDING_WINDOW_SECONDS;
     const requestedWindow = Number.isFinite(state.requestedDuration)
       ? state.requestedDuration
       : ARCHIVE_PLAY_WINDOW_SECONDS;
-    const windowSeconds = Math.max(requestedWindow, MOTION_ARCHIVE_PLAY_WINDOW_SECONDS);
-    return Math.min(rangeEnd, start + windowSeconds);
+    return Math.max(60, requestedWindow);
   }
 
-  function motionArchivePlaylistParams(start, end, archiveSliding, rangeEnd, startedMs = Date.now()) {
+  function motionArchivePlaylistParams(start, end, archiveSliding, rangeEnd, startedMs = Date.now(), motionWindow = null) {
     const params = new URLSearchParams({
       start: new Date(start * 1000).toISOString(),
       end: new Date(end * 1000).toISOString()
     });
+    if (Number.isFinite(motionWindow) && motionWindow > 0) {
+      params.set("motionWindow", String(Math.round(motionWindow)));
+      params.set("maxEnd", new Date(rangeEnd * 1000).toISOString());
+    }
     if (archiveSliding) {
       params.set("sliding", "1");
       params.set("window", String(ARCHIVE_SLIDING_WINDOW_SECONDS));
@@ -2112,8 +2118,8 @@
     return params;
   }
 
-  function motionArchiveMapUrl(start, end, archiveSliding, rangeEnd, startedMs) {
-    const params = motionArchivePlaylistParams(start, end, archiveSliding, rangeEnd, startedMs);
+  function motionArchiveMapUrl(start, end, archiveSliding, rangeEnd, startedMs, motionWindow) {
+    const params = motionArchivePlaylistParams(start, end, archiveSliding, rangeEnd, startedMs, motionWindow);
     return `/${encodeURIComponent(state.cameraName)}/motion_dvr_map.json?${params.toString()}`;
   }
 
@@ -2162,6 +2168,16 @@
     };
   }
 
+  function motionArchivePayloadEnd(payload, start, fallbackEnd) {
+    const candidates = [
+      Number(payload?.archiveTo),
+      payload?.segments?.length ? payload.segments[payload.segments.length - 1].archiveTo : null,
+      payload?.windows?.length ? payload.windows[payload.windows.length - 1].to : null
+    ].filter((value) => Number.isFinite(value) && value > start);
+    if (candidates.length > 0) return Math.min(Math.max(...candidates), fallbackEnd);
+    return fallbackEnd;
+  }
+
   function motionArchivePlaybackActive() {
     return state.archivePlaybackMode === "motion" && state.mode === "archive" && state.motionArchiveMap.length > 0;
   }
@@ -2197,6 +2213,13 @@
       if (!payload.segments.length) return;
       state.motionArchiveMap = payload.segments;
       state.motionArchiveWindows = payload.windows;
+      const rangeEnd = Number.isFinite(state.motionArchiveRangeEnd)
+        ? state.motionArchiveRangeEnd
+        : state.archiveEnd || Number.MAX_SAFE_INTEGER;
+      state.archiveEnd = Math.max(
+        state.archiveEnd || 0,
+        motionArchivePayloadEnd(payload, state.archiveStart, rangeEnd)
+      );
       renderMarkers();
     } finally {
       state.motionArchiveMapRefreshing = false;
