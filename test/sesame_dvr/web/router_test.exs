@@ -1464,7 +1464,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert media_conn.status == 200
     refute media_conn.resp_body =~ "#EXT-X-STREAM-INF"
     assert media_conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:VOD"
-    assert media_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
+    assert media_conn.resp_body =~ "/#{camera_name}/archive-segment/#{@first_hls_relative}"
 
     query_conn =
       conn(
@@ -1635,7 +1635,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:EVENT"
     assert conn.resp_body =~ "#EXT-X-MEDIA-SEQUENCE:0"
     refute conn.resp_body =~ "#EXT-X-ENDLIST"
-    assert conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
+    assert conn.resp_body =~ "/#{camera_name}/archive-segment/#{@first_hls_relative}"
   end
 
   test "serves explicit-storage archive media playlist from catalog without SegmentIndex actor",
@@ -1667,8 +1667,8 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert conn.status == 200
     assert conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:VOD"
-    assert conn.resp_body =~ "/dvr/v/default/#{camera_name}/#{@first_hls_relative}"
-    assert conn.resp_body =~ "/dvr/v/default/#{camera_name}/#{@second_hls_relative}"
+    assert conn.resp_body =~ "/#{camera_name}/archive-segment/#{@first_hls_relative}"
+    assert conn.resp_body =~ "/#{camera_name}/archive-segment/#{@second_hls_relative}"
   end
 
   test "serves archive playlist with byte ranges for self-initializing fmp4", %{
@@ -1683,6 +1683,10 @@ defmodule SesameDvr.Web.RouterTest do
     second = write_fmp4(segments_root, camera_name, second_relative, 200)
     first_hls_relative = String.trim_trailing(first_relative, ".fmp4") <> ".mp4"
     second_hls_relative = String.trim_trailing(second_relative, ".fmp4") <> ".mp4"
+    first_proxy = "/#{camera_name}/archive-segment/#{first_hls_relative}?base_us=0&frag_seq=0"
+
+    second_proxy =
+      "/#{camera_name}/archive-segment/#{second_hls_relative}?base_us=4000000&frag_seq=1"
 
     SegmentIndex.archive_changed(camera_name, :test)
     wait_for_entries(camera_name, 4)
@@ -1692,22 +1696,34 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.status == 200
 
     assert conn.resp_body =~
-             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{first_hls_relative}",BYTERANGE="#{first.init_length}@0")
+             ~s(#EXT-X-MAP:URI="#{first_proxy}",BYTERANGE="#{first.init_length}@0")
 
-    refute conn.resp_body =~
-             ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{second_hls_relative}")
+    refute conn.resp_body =~ ~s(#EXT-X-MAP:URI="#{second_proxy}")
 
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{first.media_length}@#{first.init_length}"
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{second.media_length}@#{second.init_length}"
-    assert conn.resp_body =~ "/dvr/#{camera_name}/#{first_hls_relative}"
-    assert conn.resp_body =~ "/dvr/#{camera_name}/#{second_hls_relative}"
+    assert conn.resp_body =~ first_proxy
+    assert conn.resp_body =~ second_proxy
 
     init_conn =
-      conn(:get, "/dvr/#{camera_name}/#{first_hls_relative}?init=1")
+      conn(:get, first_proxy)
+      |> put_req_header("range", "bytes=0-#{first.init_length - 1}")
       |> Router.call([])
 
-    assert init_conn.status == 200
+    assert init_conn.status == 206
     assert byte_size(init_conn.resp_body) == first.init_length
+
+    second_media_start = second.init_length
+    second_media_end = second.init_length + second.media_length - 1
+
+    segment_conn =
+      conn(:get, second_proxy)
+      |> put_req_header("range", "bytes=#{second_media_start}-#{second_media_end}")
+      |> Router.call([])
+
+    assert segment_conn.status == 206
+    assert segment_conn.resp_body =~ <<360_000::64>>
+    refute segment_conn.resp_body =~ <<200::64>>
   end
 
   test "serves ranged preview response", %{camera_name: camera_name} do

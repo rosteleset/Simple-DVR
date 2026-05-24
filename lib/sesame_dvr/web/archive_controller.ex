@@ -106,6 +106,33 @@ defmodule SesameDvr.Web.ArchiveController do
     end
   end
 
+  def archive_segment(conn, camera_name, relative_parts) do
+    conn = fetch_query_params(conn)
+
+    with {:ok, config, camera} <- fetch_motion_segment_camera(camera_name),
+         :ok <- PlaybackClientLimit.authorize_hls(conn, camera.name),
+         {:ok, full_path, relative} <-
+           motion_segment_path(config, camera.name, relative_parts, conn.query_params) do
+      HLSSessionStore.track(conn, camera.name, "archive-segment")
+      send_motion_segment_response(conn, full_path, relative)
+    else
+      :error ->
+        send_resp(conn, 404, "Camera not found")
+
+      {:error, :invalid_path} ->
+        send_resp(conn, 404, "Not found")
+
+      {:error, :not_found} ->
+        send_resp(conn, 404, "Not found")
+
+      {:error, conn, status, body} ->
+        send_resp(conn, status, body)
+
+      {:error, reason} ->
+        ControllerHelpers.send_license_error(conn, reason)
+    end
+  end
+
   def playlist_from_resource(conn, camera_name, resource) do
     case Regex.run(~r/^index-(\d+)-(\d+)(?:\.fmp4)?\.m3u8$/, resource, capture: :all_but_first) do
       [from, duration] ->
@@ -336,6 +363,8 @@ defmodule SesameDvr.Web.ArchiveController do
     with {:ok, selected_entries} <-
            safe_segment_index_entries_in_range(camera_name, start_unix, end_unix),
          playlist_entries <- PlaylistEntries.build(config, camera_name, selected_entries),
+         playlist_entries <-
+           put_archive_segment_proxy_uris(playlist_entries, camera_name, config.segment_duration),
          {:ok, playlist} <-
            PlaylistBuilder.build_entries_checked(
              playlist_entries,
@@ -366,7 +395,8 @@ defmodule SesameDvr.Web.ArchiveController do
          playlist_entries <-
            PlaylistEntries.build(config, camera_name, selected_entries,
              hydrate_media_metadata: false
-           ),
+           )
+           |> put_archive_segment_proxy_uris(camera_name, config.segment_duration),
          {:ok, playlist} <-
            PlaylistBuilder.build_entries_checked(playlist_entries, mode, config.segment_duration) do
       {:ok, playlist}
@@ -553,17 +583,38 @@ defmodule SesameDvr.Web.ArchiveController do
 
   defp motion_program_date_time(_entry), do: nil
 
+  defp put_archive_segment_proxy_uris(entries, camera_name, segment_duration) do
+    put_rewritten_segment_proxy_uris(entries, camera_name, segment_duration, "archive-segment")
+  end
+
   defp put_motion_segment_proxy_uris(entries, camera_name, segment_duration) do
+    put_rewritten_segment_proxy_uris(entries, camera_name, segment_duration, "motion-segment")
+  end
+
+  defp put_rewritten_segment_proxy_uris(entries, camera_name, segment_duration, proxy_kind) do
     {entries, _media_cursor, _fragment_sequence} =
       Enum.reduce(entries, {[], 0.0, 0}, fn entry, {acc, media_from, fragment_sequence} ->
         duration = entry_duration(entry, segment_duration)
-        proxy_uri = motion_segment_proxy_uri(camera_name, entry, media_from, fragment_sequence)
+
+        proxy_uri =
+          rewritten_segment_proxy_uri(
+            camera_name,
+            proxy_kind,
+            entry,
+            media_from,
+            fragment_sequence
+          )
+
         fragment_count = entry_fragment_count(entry)
 
         entry =
-          entry
-          |> Map.put(:segment_uri, proxy_uri)
-          |> put_motion_init_proxy_uri(proxy_uri)
+          if rewritten_segment_proxy_entry?(entry) do
+            entry
+            |> Map.put(:segment_uri, proxy_uri)
+            |> put_motion_init_proxy_uri(proxy_uri)
+          else
+            entry
+          end
 
         {[entry | acc], media_from + duration, fragment_sequence + fragment_count}
       end)
@@ -571,9 +622,14 @@ defmodule SesameDvr.Web.ArchiveController do
     Enum.reverse(entries)
   end
 
-  defp motion_segment_proxy_uri(camera_name, entry, media_from, fragment_sequence) do
-    case Map.get(entry, :relative) do
-      relative when is_binary(relative) and relative != "" ->
+  defp rewritten_segment_proxy_entry?(entry) do
+    is_binary(Map.get(entry, :relative)) and is_map(Map.get(entry, :segment_byterange))
+  end
+
+  defp rewritten_segment_proxy_uri(camera_name, proxy_kind, entry, media_from, fragment_sequence) do
+    case {Map.get(entry, :relative), Map.get(entry, :segment_byterange)} do
+      {relative, segment_byterange}
+      when is_binary(relative) and relative != "" and is_map(segment_byterange) ->
         query =
           [
             {"base_us", motion_segment_base_us(media_from)},
@@ -586,7 +642,7 @@ defmodule SesameDvr.Web.ArchiveController do
           Enum.join(
             [
               encode_motion_path_segment(camera_name),
-              "motion-segment",
+              proxy_kind,
               motion_segment_hls_relative(relative)
             ],
             "/"
