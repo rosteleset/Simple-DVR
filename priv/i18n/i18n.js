@@ -78,6 +78,18 @@
     return sourceKeyByValue.get(trimmed) || null;
   }
 
+  function cachedAttrValueMatches(source, value) {
+    const trimmed = String(value == null ? "" : value).trim();
+    if (!source || !trimmed) return false;
+    if (trimmed === source) return true;
+
+    return Object.values(packs).some((pack) => {
+      if (!pack || !pack.strings) return false;
+      const translated = pack.strings[source];
+      return translated != null && String(translated).trim() === trimmed;
+    });
+  }
+
   function preserveWhitespace(original, translated) {
     const prefix = String(original).match(/^\s*/)[0] || "";
     const suffix = String(original).match(/\s*$/)[0] || "";
@@ -95,15 +107,22 @@
   }
 
   function elementAttrSource(element, attr, value) {
+    const trimmed = String(value == null ? "" : value).trim();
     let sources = attrSources.get(element);
     if (!sources) {
       sources = {};
       attrSources.set(element, sources);
     }
 
-    if (sources[attr]) return sources[attr];
+    if (!trimmed) {
+      delete sources[attr];
+      return null;
+    }
+
+    if (sources[attr] && cachedAttrValueMatches(sources[attr], value)) return sources[attr];
     const source = exactKey(value);
     if (source) sources[attr] = source;
+    else delete sources[attr];
     return source;
   }
 
