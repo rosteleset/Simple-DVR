@@ -5645,14 +5645,14 @@
       els.source.placeholder = udpMulticast
         ? tr(
             "udpMulticastSourcePlaceholder",
-            "udp://@239.10.10.10:5000?overrun_nonfatal=1&fifo_size=5000000"
+            "udp://@239.10.10.10:5000?localaddr=192.168.0.1&overrun_nonfatal=1&fifo_size=5000000"
           )
         : "";
     } else {
       els.source.placeholder = udpMulticast
         ? tr(
             "udpMulticastSourcePlaceholder",
-            "udp://@239.10.10.10:5000?overrun_nonfatal=1&fifo_size=5000000"
+            "udp://@239.10.10.10:5000?localaddr=192.168.0.1&overrun_nonfatal=1&fifo_size=5000000"
           )
         : "";
     }

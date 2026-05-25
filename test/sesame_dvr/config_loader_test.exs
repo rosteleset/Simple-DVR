@@ -145,7 +145,8 @@ defmodule SesameDvr.Config.LoaderTest do
                  %{
                    "name" => "multicast-cam",
                    "sourceType" => "udp_multicast",
-                   "source" => "udp://@239.10.10.10:5000?overrun_nonfatal=1&fifo_size=5000000"
+                   "source" =>
+                     "udp://@239.10.10.10:5000?localaddr=192.168.0.1&overrun_nonfatal=1&fifo_size=5000000"
                  }
                ]
              })
@@ -154,7 +155,8 @@ defmodule SesameDvr.Config.LoaderTest do
              %{
                name: "multicast-cam",
                source_type: "udp_multicast",
-               source: "udp://@239.10.10.10:5000?overrun_nonfatal=1&fifo_size=5000000",
+               source:
+                 "udp://@239.10.10.10:5000?localaddr=192.168.0.1&overrun_nonfatal=1&fifo_size=5000000",
                archive_enabled: true,
                push: nil
              }

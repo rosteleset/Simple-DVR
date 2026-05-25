@@ -193,7 +193,8 @@ https://<domain>/admin?token=...
   `push` для RTMP/SRT push или `image` для статического JPEG-источника.
 - `Source` - RTSP/URL источника, например
   `rtsp://user:password@10.0.0.10:554/stream1`. Для `udp_multicast` используйте
-  URL вида `udp://@239.10.10.10:5000?overrun_nonfatal=1&fifo_size=5000000`.
+  URL вида
+  `udp://@239.10.10.10:5000?localaddr=192.168.0.1&overrun_nonfatal=1&fifo_size=5000000`.
   Для `image` это путь к загруженному JPEG в `dvrRoot/static-sources`; после
   загрузки к нему может добавляться version query, чтобы running-поток
   перезапустился при замене файла.

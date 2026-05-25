@@ -598,7 +598,9 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
   test "adds UDP multicast stream source through API" do
     name = "multicast.cam_#{System.unique_integer([:positive])}"
-    source = "udp://@239.10.10.10:5000?overrun_nonfatal=1&fifo_size=5000000"
+
+    source =
+      "udp://@239.10.10.10:5000?localaddr=192.168.0.1&overrun_nonfatal=1&fifo_size=5000000"
 
     create_conn =
       conn(

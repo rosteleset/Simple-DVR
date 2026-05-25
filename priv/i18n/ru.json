@@ -616,7 +616,7 @@
     "staticImageFile": "JPEG файл",
     "staticImageSourcePlaceholder": "JPEG будет сохранён на сервере",
     "staticImageUploadFailed": "Не удалось загрузить JPEG источник",
-    "udpMulticastSourcePlaceholder": "udp://@239.10.10.10:5000?overrun_nonfatal=1&fifo_size=5000000",
+    "udpMulticastSourcePlaceholder": "udp://@239.10.10.10:5000?localaddr=192.168.0.1&overrun_nonfatal=1&fifo_size=5000000",
     "start": "Старт",
     "startAction": "Запустить",
     "startedAt": "Запущено",
