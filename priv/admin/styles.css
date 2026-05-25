@@ -3115,7 +3115,7 @@ video {
   position: fixed;
   right: max(16px, env(safe-area-inset-right));
   bottom: calc(72px + env(safe-area-inset-bottom));
-  z-index: 120;
+  z-index: 2200;
   max-width: min(460px, calc(100vw - 32px));
   border-radius: 7px;
   background: #1f2529;
