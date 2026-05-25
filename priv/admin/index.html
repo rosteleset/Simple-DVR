@@ -280,6 +280,7 @@
                     <select id="stream-source-type" name="sourceType">
                       <option value="direct" data-i18n="sourceTypeDirect">Прямой RTSP/HTTP</option>
                       <option value="udp_multicast" data-i18n="sourceTypeUdpMulticast">UDP multicast</option>
+                      <option value="multi_bitrate_hls" data-i18n="sourceTypeMultiBitrateHls">Multi-bitrate HLS</option>
                       <option value="push" data-i18n="sourceTypePush">Push ingest</option>
                       <option value="image" data-i18n="sourceTypeImage">JPEG изображение</option>
                     </select>
@@ -408,6 +409,18 @@
                   <div class="button-row">
                     <button id="rotate-push-token" type="button" data-i18n="rotatePublishToken">Сгенерировать publish URL</button>
                   </div>
+                </section>
+
+                <section class="stream-multibitrate-panel multibitrate-form" id="multibitrate-form" hidden>
+                  <div class="stream-multibitrate-head">
+                    <div>
+                      <h4>Multi-bitrate HLS</h4>
+                      <p>Variants собираются из уже существующих canonical потоков.</p>
+                    </div>
+                    <button type="button" id="add-multibitrate-variant">Добавить поток</button>
+                  </div>
+                  <div class="multibitrate-variant-list" id="multibitrate-variant-list"></div>
+                  <datalist id="multibitrate-stream-options"></datalist>
                 </section>
 
                 <div class="button-row form-actions">
@@ -1547,63 +1560,6 @@
                 <div class="storage-volume-form-actions">
                   <button type="submit" data-i18n="saveVolume">Сохранить том</button>
                   <button type="button" class="danger" id="storage-volume-delete" data-i18n="delete">Удалить</button>
-                </div>
-              </form>
-            </div>
-          </div>
-          <div class="settings-multibitrate" id="multibitrate-settings">
-            <div class="settings-multibitrate-head">
-              <div>
-                <h4>Multi-bitrate HLS</h4>
-                <p>Собранные плейлисты из уже существующих canonical потоков</p>
-              </div>
-              <div class="settings-multibitrate-actions">
-                <button type="button" id="refresh-multibitrate-streams" data-i18n="refresh">Обновить</button>
-                <button type="button" id="new-multibitrate-stream">Новый</button>
-              </div>
-            </div>
-            <div class="multibitrate-layout">
-              <aside class="multibitrate-list-panel">
-                <input
-                  id="multibitrate-search"
-                  type="search"
-                  autocomplete="off"
-                  placeholder="Поиск по имени или потоку"
-                  aria-label="Поиск multi-bitrate потоков"
-                />
-                <div class="multibitrate-list" id="multibitrate-list"></div>
-              </aside>
-              <form class="multibitrate-form" id="multibitrate-form">
-                <div class="global-settings-grid">
-                  <label>
-                    <span data-i18n="name">Имя</span>
-                    <input id="multibitrate-name" autocomplete="off" required />
-                  </label>
-                  <label>
-                    <span data-i18n="authorization">Авторизация</span>
-                    <select id="multibitrate-auth-mode">
-                      <option value="none">none</option>
-                      <option value="static">static</option>
-                      <option value="authBackend">auth backend</option>
-                    </select>
-                  </label>
-                  <label>
-                    Static token
-                    <input id="multibitrate-auth-token" autocomplete="off" />
-                  </label>
-                </div>
-                <div class="settings-checks">
-                  <label><input id="multibitrate-enabled" type="checkbox" /> Enabled</label>
-                </div>
-                <div class="multibitrate-variants-head">
-                  <h5>Variants</h5>
-                  <button type="button" id="add-multibitrate-variant">Добавить поток</button>
-                </div>
-                <div class="multibitrate-variant-list" id="multibitrate-variant-list"></div>
-                <datalist id="multibitrate-stream-options"></datalist>
-                <div class="button-row form-actions">
-                  <button type="submit" id="save-multibitrate-stream" data-i18n="save">Сохранить</button>
-                  <button type="button" id="delete-multibitrate-stream" class="danger" data-i18n="delete">Удалить</button>
                 </div>
               </form>
             </div>

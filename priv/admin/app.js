@@ -887,6 +887,8 @@
         state.multiBitrateFormDirty = false;
       }
       renderMultiBitrateStreams();
+      renderStreams();
+      if (isMultiBitrateStream(selectedStream())) renderSelected();
     } finally {
       state.multiBitrateLoading = false;
       renderMultiBitrateStreams();
@@ -2509,8 +2511,13 @@
   }
 
   function renderMultiBitrateStreams() {
-    if (!els.multiBitrateList || !els.multiBitrateForm) return;
+    if (!els.multiBitrateForm) return;
     renderMultiBitrateStreamOptions();
+
+    if (!els.multiBitrateList) {
+      if (sourceTypeIsMultiBitrateHls()) renderStreamMultiBitratePanel(selectedStream(), { preserveDirty: state.formDirty });
+      return;
+    }
 
     if (
       state.multiBitrateEditingOriginalName !== "" &&
@@ -2733,6 +2740,7 @@
 
   function markMultiBitrateFormDirty() {
     state.multiBitrateFormDirty = true;
+    state.formDirty = true;
   }
 
   function addMultiBitrateVariantRow() {
@@ -2742,12 +2750,14 @@
       multiBitrateVariantRow({ name: defaultVariantName(index), streamName: "" }, index)
     );
     state.multiBitrateFormDirty = true;
+    state.formDirty = true;
   }
 
   function removeMultiBitrateVariantRow(button) {
     const row = button && button.closest(".multibitrate-variant-row");
     if (row) row.remove();
     state.multiBitrateFormDirty = true;
+    state.formDirty = true;
   }
 
   async function saveMultiBitrateStream(event) {
@@ -2784,6 +2794,12 @@
     try {
       const data = await jsonApi("/api/config", "PATCH", { multiBitrateStreams: streams });
       state.serverConfig = data || state.serverConfig;
+      state.selectedName = selectedName;
+      state.preferredSelectedName = selectedName;
+      state.creatingNew = false;
+      state.formDirty = false;
+      state.lastFormKey = null;
+      resetRangesState();
       state.multiBitrateSelectedName = selectedName;
       state.multiBitrateEditingOriginalName = selectedName;
       state.multiBitrateFormDirty = false;
@@ -2797,9 +2813,12 @@
   }
 
   function multiBitratePayloadFromForm() {
-    const name = (els.multiBitrateName && els.multiBitrateName.value.trim()) || "";
+    const name =
+      (els.multiBitrateName && els.multiBitrateName.value.trim()) ||
+      (els.name && els.name.value.trim()) ||
+      "";
     if (!name) throw new Error(tr("multiBitrateNameRequired", "Введите имя multi-bitrate потока"));
-    const canonicalNames = new Set(state.streams.map((stream) => stream.name));
+    const canonicalNames = canonicalStreamNames();
     if (canonicalNames.has(name)) {
       throw new Error(tr("multiBitrateNameConflictsWithStream", "Имя уже занято canonical потоком"));
     }
@@ -2808,8 +2827,14 @@
       throw new Error(tr("multiBitrateNameAlreadyExists", "Multi-bitrate поток с таким именем уже существует"));
     }
 
-    const authMode = (els.multiBitrateAuthMode && els.multiBitrateAuthMode.value) || "none";
-    const authToken = (els.multiBitrateAuthToken && els.multiBitrateAuthToken.value.trim()) || "";
+    const authMode =
+      (els.multiBitrateAuthMode && els.multiBitrateAuthMode.value) ||
+      (els.authMode && els.authMode.value) ||
+      "none";
+    const authToken =
+      (els.multiBitrateAuthToken && els.multiBitrateAuthToken.value.trim()) ||
+      (els.authToken && els.authToken.value.trim()) ||
+      "";
     const variants = multiBitrateVariantPayloads(canonicalNames);
     if (variants.length === 0) {
       throw new Error(tr("multiBitrateVariantRequired", "Добавьте хотя бы один поток"));
@@ -2817,7 +2842,7 @@
 
     const payload = {
       name,
-      enabled: Boolean(els.multiBitrateEnabled && els.multiBitrateEnabled.checked),
+      enabled: els.multiBitrateEnabled ? Boolean(els.multiBitrateEnabled.checked) : Boolean(els.enabled && els.enabled.checked),
       authMode,
       variants
     };
@@ -3688,7 +3713,55 @@
   }
 
   function selectedStream() {
-    return state.streams.find((stream) => stream.name === state.selectedName) || null;
+    return streamItemByName(state.selectedName);
+  }
+
+  function streamItemByName(name) {
+    if (!name) return null;
+    return state.streams.find((stream) => stream.name === name) || multiBitrateStreamItemByName(name);
+  }
+
+  function multiBitrateStreamItemByName(name) {
+    const stream = state.multiBitrateStreams.find((item) => item.name === name);
+    return stream ? multiBitrateStreamItem(stream) : null;
+  }
+
+  function streamItems() {
+    return state.streams.concat(state.multiBitrateStreams.map(multiBitrateStreamItem));
+  }
+
+  function multiBitrateStreamItem(stream) {
+    return {
+      name: stream.name,
+      source: multiBitrateSourceSummary(stream),
+      sourceType: "multi_bitrate_hls",
+      enabled: stream.enabled !== false,
+      authMode: stream.authMode || "none",
+      authToken: stream.authToken || "",
+      variants: stream.variants || [],
+      multiBitrate: true,
+      running: false,
+      runtimeDesired: false,
+      supervisorRunning: false,
+      restarting: false,
+      archiveEnabled: false,
+      disableAudio: false
+    };
+  }
+
+  function multiBitrateSourceSummary(stream) {
+    const variants = Array.isArray(stream && stream.variants) ? stream.variants : [];
+    return variants
+      .map((variant) => `${variant.name || "variant"}:${variant.streamName}`)
+      .join(" · ");
+  }
+
+  function isMultiBitrateStream(stream) {
+    return Boolean(stream && stream.sourceType === "multi_bitrate_hls");
+  }
+
+  function canonicalStreamNames() {
+    return new Set(state.streams.map((stream) => stream.name));
   }
 
   function loadStreamPageSize() {
@@ -3755,13 +3828,14 @@
     state.streams = streams;
     state.streamsSignature = nextSignature;
     pruneBulkSelection();
-    if (requestedSelection && state.streams.some((stream) => stream.name === requestedSelection)) {
+    if (requestedSelection && streamItemByName(requestedSelection)) {
       state.selectedName = requestedSelection;
       state.creatingNew = false;
     } else if (state.creatingNew) {
       state.selectedName = null;
-    } else if (!keepSelection || !state.streams.some((stream) => stream.name === state.selectedName)) {
-      state.selectedName = state.streams[0] ? state.streams[0].name : null;
+    } else if (!keepSelection || !streamItemByName(state.selectedName)) {
+      const items = streamItems();
+      state.selectedName = items[0] ? items[0].name : null;
     }
     if (optimisticLoaded) {
       if (state.preferredSelectedName === optimisticName) state.preferredSelectedName = null;
@@ -3783,13 +3857,14 @@
     if (refreshRanges) {
       await loadRanges({ forceRender: forceRender || selectionChanged });
     }
-    if (state.activeTab === "logs" && els.autoRefreshLogs.checked) {
+    const selected = selectedStream();
+    if (state.activeTab === "logs" && els.autoRefreshLogs.checked && !isMultiBitrateStream(selected)) {
       await loadLogs();
     }
     if (state.activePage === "logs" && els.autoRefreshEvents.checked) {
       await loadEvents();
     }
-    if (state.activeTab === "ffprobe") {
+    if (state.activeTab === "ffprobe" && !isMultiBitrateStream(selected)) {
       await loadFfprobe();
     }
     if (state.activePage === "clients") {
@@ -3807,7 +3882,7 @@
     const streams = filteredStreams();
     clampStreamPage(streams.length);
     renderStreamPagination(streams.length);
-    if (state.streams.length === 0) {
+    if (streamItems().length === 0) {
       renderStreamEmpty(tr("noStreams", "Потоков нет"));
       updateBulkToolbar();
       updateStreamSidebarScrollTop();
@@ -3830,8 +3905,9 @@
       checkbox.type = "checkbox";
       checkbox.className = "stream-select";
       checkbox.checked = state.bulkSelection.has(stream.name);
+      checkbox.disabled = !streamBulkSelectable(stream);
       checkbox.setAttribute("aria-label", tr("selectStreamNamed", "Выделить {name}", { name: stream.name }));
-      checkbox.dataset.selectStream = stream.name;
+      if (streamBulkSelectable(stream)) checkbox.dataset.selectStream = stream.name;
       item.appendChild(checkbox);
 
       const main = document.createElement("div");
@@ -3863,8 +3939,10 @@
 
       const actions = document.createElement("div");
       actions.className = "stream-quick-actions";
-      actions.appendChild(quickActionButton(tr("start", "Старт"), "start"));
-      actions.appendChild(quickActionButton(tr("stop", "Стоп"), "stop", "danger"));
+      if (streamRuntimeActionable(stream)) {
+        actions.appendChild(quickActionButton(tr("start", "Старт"), "start"));
+        actions.appendChild(quickActionButton(tr("stop", "Стоп"), "stop", "danger"));
+      }
       item.appendChild(actions);
 
       fragment.appendChild(item);
@@ -4043,21 +4121,22 @@
 
   function streamStats() {
     const searched = searchFilteredStreams();
+    const runtimeCapable = searched.filter((stream) => !isMultiBitrateStream(stream));
     const enabledStreams = searched.filter((stream) => stream.enabled);
-    const runtimeStreams = searched.filter((stream) => stream.runtimeDesired);
+    const runtimeStreams = runtimeCapable.filter((stream) => stream.runtimeDesired);
     const archiveRuntimeStreams = runtimeStreams.filter(archiveConfigured);
     return {
-      total: state.streams.length,
+      total: streamItems().length,
       enabled: enabledStreams.length,
       disabled: searched.filter((stream) => !stream.enabled).length,
       runtimeDesired: runtimeStreams.length,
-      runtimeStopped: searched.filter((stream) => !stream.runtimeDesired).length,
+      runtimeStopped: runtimeCapable.filter((stream) => !stream.runtimeDesired).length,
       archiveWriting: archiveRuntimeStreams.filter(archiveWriting).length,
       archiveNotWriting: archiveRuntimeStreams.filter((stream) => !archiveWriting(stream)).length,
-      ffmpegRunning: searched.filter((stream) => stream.runtimeDesired && stream.running).length,
-      ffmpegFailed: searched.filter((stream) => stream.runtimeDesired && !stream.running).length,
-      ffmpegNif: searched.filter((stream) => effectiveIngestProducer(stream) === "ffmpeg_nif").length,
-      restarting: searched.filter((stream) => stream.restarting).length
+      ffmpegRunning: runtimeCapable.filter((stream) => stream.runtimeDesired && stream.running).length,
+      ffmpegFailed: runtimeCapable.filter((stream) => stream.runtimeDesired && !stream.running).length,
+      ffmpegNif: runtimeCapable.filter((stream) => effectiveIngestProducer(stream) === "ffmpeg_nif").length,
+      restarting: runtimeCapable.filter((stream) => stream.restarting).length
     };
   }
 
@@ -4165,7 +4244,7 @@
   }
 
   async function selectStream(name) {
-    const stream = state.streams.find((item) => item.name === name);
+    const stream = streamItemByName(name);
     if (!stream) return;
     if (state.selectedName !== stream.name) resetPlayerState();
     state.selectedName = stream.name;
@@ -4173,10 +4252,12 @@
     state.optimisticStream = null;
     state.creatingNew = false;
     state.formDirty = false;
+    state.multiBitrateFormDirty = false;
     updateAdminRoute();
     resetRangesState();
     renderStreams();
     renderSelected();
+    if (isMultiBitrateStream(stream)) return;
     await loadRanges();
     if (state.activeTab === "logs") await loadLogs();
     if (state.activeTab === "ffprobe") await loadFfprobe();
@@ -4191,6 +4272,14 @@
     return button;
   }
 
+  function streamBulkSelectable(stream) {
+    return !isMultiBitrateStream(stream);
+  }
+
+  function streamRuntimeActionable(stream) {
+    return !isMultiBitrateStream(stream);
+  }
+
   function streamTags(stream) {
     const tags = document.createElement("span");
     tags.className = "stream-tags";
@@ -4201,6 +4290,16 @@
   }
 
   function streamTagSpecs(stream) {
+    if (isMultiBitrateStream(stream)) {
+      return [
+        {
+          label: "Multi-bitrate HLS",
+          status: "media",
+          filter: "source:multi-bitrate-hls",
+          title: tr("multiBitrateHlsTagTitle", "Playback stream assembled from canonical streams")
+        }
+      ];
+    }
     const summary = stream.ffprobeSummary || null;
     const specs = [];
     const runningWithUptime = stream.running && numberValue(stream.ffmpegUptimeSeconds) > 0;
@@ -4548,6 +4647,8 @@
   }
 
   async function quickStreamAction(name, action) {
+    const stream = streamItemByName(name);
+    if (isMultiBitrateStream(stream)) return;
     if (state.selectedName !== name) resetPlayerState();
     state.selectedName = name;
     state.preferredSelectedName = null;
@@ -4570,14 +4671,14 @@
 
   function selectVisibleStreams() {
     for (const stream of pageStreams()) {
-      state.bulkSelection.add(stream.name);
+      if (streamBulkSelectable(stream)) state.bulkSelection.add(stream.name);
     }
     renderStreams();
   }
 
   function selectAllStreams() {
     for (const stream of filteredStreams()) {
-      state.bulkSelection.add(stream.name);
+      if (streamBulkSelectable(stream)) state.bulkSelection.add(stream.name);
     }
     renderStreams();
   }
@@ -4692,7 +4793,8 @@
 
   function updateBulkToolbar() {
     const selected = selectedBulkNames();
-    const visibleCount = pageStreams().length;
+    const visibleCount = pageStreams().filter(streamBulkSelectable).length;
+    const selectableCount = filteredStreams().filter(streamBulkSelectable).length;
     const busy = isBulkJobRunning();
     els.bulkCount.textContent = busy
       ? tr("selectedBulkJobProgress", "{count} выбрано · задача {done}/{total}", {
@@ -4703,7 +4805,7 @@
       : tr("selectedCount", "{count} выбрано", { count: selected.length });
     els.clearStreamSelection.disabled = selected.length === 0 || busy;
     els.selectVisibleStreams.disabled = visibleCount === 0 || busy;
-    els.selectAllStreams.disabled = filteredStreams().length === 0 || busy;
+    els.selectAllStreams.disabled = selectableCount === 0 || busy;
     els.bulkActionButtons.forEach((button) => {
       button.disabled = selected.length === 0 || busy;
     });
@@ -4809,8 +4911,9 @@
 
   function searchFilteredStreams() {
     const query = state.streamFilter.trim().toLowerCase();
-    if (!query) return state.streams;
-    return state.streams.filter((stream) => {
+    const streams = streamItems();
+    if (!query) return streams;
+    return streams.filter((stream) => {
       return [
         stream.name,
         stream.source,
@@ -4835,6 +4938,12 @@
   }
 
   function matchesSummaryFilter(stream, filter) {
+    if (
+      isMultiBitrateStream(stream) &&
+      ["runtime-on", "runtime-off", "archive-writing", "archive-not-writing", "ffmpeg-running", "ffmpeg-failed", "producer-ffmpeg-nif", "restarting"].includes(filter)
+    ) {
+      return false;
+    }
     switch (filter) {
       case "enabled":
         return Boolean(stream.enabled);
@@ -4908,6 +5017,21 @@
       return;
     }
     addPill(stream.enabled ? tr("enabled", "enabled") : tr("disabled", "disabled"), stream.enabled);
+    if (isMultiBitrateStream(stream)) {
+      addPill(
+        tr("multiBitrateVariantCount", "{count} variants", { count: (stream.variants || []).length }),
+        true
+      );
+      resetRangesState();
+      renderEmbedPlayer(stream);
+      fillForm(stream);
+      setButtons(stream);
+      renderStreamCatalogOperation(null);
+      renderApiLinksIfOpen(stream);
+      renderLogs(null);
+      renderFfprobe(null);
+      return;
+    }
     if (stream.runtimeOverride) {
       addPill(tr("runtimeOverridePill", "runtime {value}", { value: stream.runtimeOverride }), stream.runtimeDesired);
     }
@@ -4943,6 +5067,16 @@
       els.embedPlayerEmpty.textContent = tr("selectAStream", "Выберите поток");
       els.embedPlayerEmpty.classList.add("is-visible");
       els.embedPlayerMeta.textContent = "";
+      return;
+    }
+
+    if (isMultiBitrateStream(stream)) {
+      const url = withPlaybackAuth(`/${encodeURIComponent(stream.name)}/live.m3u8`, stream);
+      els.embedPlayer.removeAttribute("src");
+      els.embedPlayer.dataset.src = "";
+      els.embedPlayerEmpty.textContent = tr("multiBitrateNoEmbedPreview", "Multi-bitrate HLS доступен как live.m3u8");
+      els.embedPlayerEmpty.classList.add("is-visible");
+      els.embedPlayerMeta.textContent = `Live HLS: ${absoluteUrl(url)}`;
       return;
     }
 
@@ -4995,16 +5129,17 @@
 
   function setButtons(stream) {
     const hasSelection = Boolean(stream);
+    const runtimeActionable = hasSelection && streamRuntimeActionable(stream);
     const liveAvailable = livePlaybackAvailable(stream);
     const webRtcReady = webRtcCodecReady(stream);
     const onvifAllowed = licenseFeatureEnabled("onvif");
-    els.startStream.disabled = !hasSelection;
-    els.stopStream.disabled = !hasSelection;
-    els.restartStream.disabled = !hasSelection;
-    els.enableStream.disabled = !hasSelection;
-    els.disableStream.disabled = !hasSelection;
+    els.startStream.disabled = !runtimeActionable;
+    els.stopStream.disabled = !runtimeActionable;
+    els.restartStream.disabled = !runtimeActionable;
+    els.enableStream.disabled = !runtimeActionable;
+    els.disableStream.disabled = !runtimeActionable;
     if (els.rebuildStreamCatalog) {
-      els.rebuildStreamCatalog.disabled = !hasSelection || streamCatalogJobRunning(stream);
+      els.rebuildStreamCatalog.disabled = !runtimeActionable || streamCatalogJobRunning(stream);
     }
     els.deleteStream.disabled = !hasSelection;
     if (els.openStreamOnvif) {
@@ -5022,10 +5157,11 @@
           : "";
     els.overlayPlayLiveWebrtc.title = els.playLiveWebrtc.title;
     els.reloadEmbedPlayer.disabled = !hasSelection;
-    els.refreshFfprobe.disabled = !hasSelection;
+    els.refreshFfprobe.disabled = !runtimeActionable;
   }
 
   function livePlaybackAvailable(stream) {
+    if (isMultiBitrateStream(stream)) return false;
     return Boolean(stream && stream.running && streamMediaFresh(stream));
   }
 
@@ -5050,6 +5186,7 @@
   }
 
   function dotClass(stream) {
+    if (isMultiBitrateStream(stream)) return stream.enabled ? "is-waiting" : "is-stopped";
     if (stream.running && streamArchiveProblem(stream)) return "is-waiting";
     if (stream.running) return "is-running";
     if (stream.restarting) return "is-waiting";
@@ -5077,6 +5214,16 @@
       state.archiveGapReasonsSignature = "";
       state.rangesStream = null;
       clearSelection();
+      return;
+    }
+    if (isMultiBitrateStream(stream)) {
+      state.ranges = [];
+      state.rangesSignature = "";
+      state.archiveGapReasons = [];
+      state.archiveGapReasonsSignature = "";
+      state.rangesStream = stream.name;
+      clearSelection();
+      renderRanges();
       return;
     }
     state.rangesLoading = true;
@@ -5560,7 +5707,7 @@
     if (state.formDirty && state.lastFormKey === formKey) return;
     state.lastFormKey = formKey;
     state.formDirty = false;
-    els.name.disabled = Boolean(stream);
+    els.name.disabled = Boolean(stream && !isMultiBitrateStream(stream));
     els.name.value = stream ? stream.name : "";
     if (els.sourceType) els.sourceType.value = streamSourceType(stream);
     els.source.value = stream ? stream.source || "" : "";
@@ -5589,6 +5736,7 @@
   }
 
   function streamSourceType(stream) {
+    if (isMultiBitrateStream(stream)) return "multi_bitrate_hls";
     if (stream && stream.sourceType === "push") return "push";
     if (stream && stream.sourceType === "image") return "image";
     if (stream && stream.sourceType === "udp_multicast") return "udp_multicast";
@@ -5611,6 +5759,10 @@
     return value === "udp_multicast";
   }
 
+  function sourceTypeIsMultiBitrateHls(value = selectedSourceType()) {
+    return value === "multi_bitrate_hls";
+  }
+
   function pushStreamName(stream = selectedStream()) {
     const push = stream && stream.push ? stream.push : null;
     return (push && push.streamName) || els.name.value.trim();
@@ -5621,18 +5773,30 @@
     const edgeAllowed = licenseFeatureEnabled("edge_agent");
     const pushOption = els.sourceType.querySelector('option[value="push"]');
     if (pushOption) pushOption.disabled = !edgeAllowed && selectedSourceType() !== "push";
+    const multiBitrateOption = els.sourceType.querySelector('option[value="multi_bitrate_hls"]');
+    if (multiBitrateOption) {
+      multiBitrateOption.disabled = Boolean(stream && !isMultiBitrateStream(stream) && !state.creatingNew);
+    }
     const sourceType = selectedSourceType();
     const push = sourceTypeIsPush(sourceType);
     const image = sourceTypeIsImage(sourceType);
     const udpMulticast = sourceTypeIsUdpMulticast(sourceType);
+    const multiBitrate = sourceTypeIsMultiBitrateHls(sourceType);
     const streamName = pushStreamName(stream);
-    if (els.sourceField) els.sourceField.hidden = push;
+    if (els.sourceField) els.sourceField.hidden = push || multiBitrate;
     if (els.staticImageField) els.staticImageField.hidden = !image;
-    els.source.required = !push && !image;
-    els.source.disabled = push || image;
+    els.source.required = !push && !image && !multiBitrate;
+    els.source.disabled = push || image || multiBitrate;
+    setControlContainerHidden(els.retention, multiBitrate);
+    setControlContainerHidden(els.audioCodec, multiBitrate);
+    setControlContainerHidden(els.disableAudio, multiBitrate);
+    setControlContainerHidden(els.archiveEnabled, multiBitrate);
     if (push) {
       els.source.placeholder = "";
       els.source.value = streamName ? `push://${streamName}` : "";
+    } else if (multiBitrate) {
+      els.source.placeholder = "";
+      els.source.value = multiBitrateSourceSummary(stream);
     } else if (image) {
       if (stream && stream.sourceType === "image") {
         els.source.value = stream.source || "";
@@ -5657,6 +5821,34 @@
         : "";
     }
     updatePushPublisherUi(stream);
+    renderStreamMultiBitratePanel(stream);
+  }
+
+  function setControlContainerHidden(control, hidden) {
+    if (!control) return;
+    const label = control.closest("label");
+    if (label) label.hidden = Boolean(hidden);
+  }
+
+  function renderStreamMultiBitratePanel(stream = selectedStream(), options = {}) {
+    if (!els.multiBitrateForm) return;
+    const show = sourceTypeIsMultiBitrateHls();
+    els.multiBitrateForm.hidden = !show;
+    if (!show) return;
+
+    if (isMultiBitrateStream(stream)) {
+      state.multiBitrateSelectedName = stream.name;
+      state.multiBitrateEditingOriginalName = stream.name;
+    } else if (!stream || state.creatingNew) {
+      state.multiBitrateSelectedName = null;
+      state.multiBitrateEditingOriginalName = "";
+    }
+
+    renderMultiBitrateStreamOptions();
+    renderMultiBitrateForm(
+      state.multiBitrateEditingOriginalName === "" ? null : selectedMultiBitrateStream(),
+      { preserveDirty: Boolean(options.preserveDirty) }
+    );
   }
 
   function selectedPushPublisherKind(stream = selectedStream()) {
@@ -5879,6 +6071,7 @@
     state.optimisticStream = stream && stream.name ? stream : null;
     state.creatingNew = false;
     state.formDirty = false;
+    state.multiBitrateFormDirty = false;
     state.lastFormKey = null;
     resetRangesState();
     renderStreams();
@@ -5966,6 +6159,11 @@
 
   async function saveStream(event) {
     event.preventDefault();
+    if (sourceTypeIsMultiBitrateHls()) {
+      await saveMultiBitrateStream(event);
+      updateAdminRoute();
+      return;
+    }
     const editing = Boolean(selectedStream()) && els.name.disabled;
     const name = els.name.value.trim();
     const payload = formPayload(!editing);
@@ -6186,6 +6384,25 @@
 
   function apiGroups(stream) {
     const name = encodeURIComponent(stream.name);
+    if (isMultiBitrateStream(stream)) {
+      const mediaItems = [
+        apiItem("Live HLS", "GET", withPlaybackAuth(`/${name}/live.m3u8`, stream)),
+        apiItem("Live HLS alias", "GET", withPlaybackAuth(`/${name}/index.m3u8`, stream)),
+        apiItem("Live HLS video alias", "GET", withPlaybackAuth(`/${name}/video.m3u8`, stream))
+      ];
+
+      return [
+        { title: tr("playbackAndArchive", "Воспроизведение и архив"), items: mediaItems },
+        {
+          title: "Management API",
+          items: [
+            apiItem("Multi-bitrate streams", "GET", "/api/config/multi-bitrate-streams"),
+            apiItem(tr("apiGlobalSettings", "Глобальные настройки"), "PATCH", "/api/config")
+          ]
+        }
+      ];
+    }
+
     const mediaItems = [
       apiItem("Live HLS", "GET", withPlaybackAuth(`/${name}/live.m3u8`, stream)),
       apiItem("Live HLS alias", "GET", withPlaybackAuth(`/${name}/index.m3u8`, stream)),
@@ -6362,7 +6579,7 @@
 
   async function loadLogs() {
     const stream = selectedStream();
-    if (!stream) {
+    if (!stream || isMultiBitrateStream(stream)) {
       renderLogs(null);
       return;
     }
@@ -6694,7 +6911,7 @@
 
   async function loadFfprobe() {
     const stream = selectedStream();
-    if (!stream) {
+    if (!stream || isMultiBitrateStream(stream)) {
       renderFfprobe(null);
       return;
     }
@@ -6707,7 +6924,7 @@
 
   async function refreshFfprobe() {
     const stream = selectedStream();
-    if (!stream) {
+    if (!stream || isMultiBitrateStream(stream)) {
       renderFfprobe(null);
       return;
     }
@@ -12070,7 +12287,9 @@
     if (els.sourceType) {
       els.sourceType.addEventListener("change", () => {
         state.formDirty = true;
-        if (els.archiveEnabled && sourceTypeIsImage()) els.archiveEnabled.checked = false;
+        if (els.archiveEnabled && (sourceTypeIsImage() || sourceTypeIsMultiBitrateHls())) els.archiveEnabled.checked = false;
+        if (els.disableAudio && sourceTypeIsMultiBitrateHls()) els.disableAudio.checked = false;
+        if (els.audioCodec && sourceTypeIsMultiBitrateHls()) els.audioCodec.value = "";
         updateSourceTypeUi(selectedStream());
         renderPushPanel(selectedStream());
         if (sourceTypeIsPush() && selectedPushPublisherKind() === "agent") {
@@ -12131,6 +12350,7 @@
       state.optimisticStream = null;
       state.creatingNew = true;
       state.formDirty = false;
+      state.multiBitrateFormDirty = false;
       state.lastFormKey = null;
       resetRangesState();
       renderStreams();
@@ -12197,6 +12417,11 @@
     }
     els.deleteStream.addEventListener("click", () => guarded(async () => {
       const stream = requireStream();
+      if (isMultiBitrateStream(stream)) {
+        await deleteSelectedMultiBitrateStream();
+        updateAdminRoute();
+        return;
+      }
       const decision = await confirmStreamDeletion([stream.name]);
       if (!decision.confirmed) return;
       const query = decision.purgeArchive ? "?purge=true" : "";
@@ -12231,7 +12456,7 @@
     renderMultiBitrateStreams();
     renderOnvifAgentCollectors();
     if (state.sessions) renderSessions();
-    if (state.activeTab === "ffprobe" && selectedStream()) guarded(loadFfprobe);
+    if (state.activeTab === "ffprobe" && selectedStream() && !isMultiBitrateStream(selectedStream())) guarded(loadFfprobe);
   }
 
   function handleStreamSummaryClick(event) {
@@ -12354,8 +12579,8 @@
     Object.entries(els.panels).forEach(([panelName, panel]) => {
       panel.classList.toggle("is-active", panelName === name);
     });
-    if (name === "logs") guarded(loadLogs);
-    if (name === "ffprobe") guarded(loadFfprobe);
+    if (name === "logs" && !isMultiBitrateStream(selectedStream())) guarded(loadLogs);
+    if (name === "ffprobe" && !isMultiBitrateStream(selectedStream())) guarded(loadFfprobe);
   }
 
   async function guarded(fn) {

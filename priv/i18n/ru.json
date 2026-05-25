@@ -609,6 +609,7 @@
     "sourceType": "Тип источника",
     "sourceTypeDirect": "Прямой RTSP/HTTP",
     "sourceTypeImage": "JPEG изображение",
+    "sourceTypeMultiBitrateHls": "Multi-bitrate HLS",
     "sourceTypePush": "Push ingest",
     "sourceTypeUdpMulticast": "UDP multicast",
     "speed": "Скорость",

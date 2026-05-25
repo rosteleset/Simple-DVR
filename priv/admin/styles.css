@@ -3658,6 +3658,29 @@ label {
   gap: 10px;
 }
 
+.stream-multibitrate-panel {
+  margin-top: 12px;
+}
+
+.stream-multibitrate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.stream-multibitrate-head h4,
+.stream-multibitrate-head p {
+  margin: 0;
+}
+
+.stream-multibitrate-head p {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .multibitrate-variants-head h5 {
   margin: 0;
   color: var(--muted);
