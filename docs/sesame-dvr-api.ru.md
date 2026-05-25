@@ -358,6 +358,8 @@ Stream body использует поля камеры из `config.json`:
 `sourceType` принимает:
 
 - `direct`: RTSP/HLS/file URL или другой URL, который поддерживает native ingest.
+- `udp_multicast`: UDP multicast source, например
+  `udp://@239.10.10.10:5000?overrun_nonfatal=1&fifo_size=5000000`.
 - `push`: stream получает media от внешнего publisher через push-ingest frontend.
 - `image`: статический JPEG source. Сначала загрузите JPEG через
   `PUT /api/streams/:name/static-image`, затем сохраните возвращённый `source`

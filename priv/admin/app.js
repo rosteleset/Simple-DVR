@@ -5591,6 +5591,7 @@
   function streamSourceType(stream) {
     if (stream && stream.sourceType === "push") return "push";
     if (stream && stream.sourceType === "image") return "image";
+    if (stream && stream.sourceType === "udp_multicast") return "udp_multicast";
     return "direct";
   }
 
@@ -5606,6 +5607,10 @@
     return value === "image";
   }
 
+  function sourceTypeIsUdpMulticast(value = selectedSourceType()) {
+    return value === "udp_multicast";
+  }
+
   function pushStreamName(stream = selectedStream()) {
     const push = stream && stream.push ? stream.push : null;
     return (push && push.streamName) || els.name.value.trim();
@@ -5619,6 +5624,7 @@
     const sourceType = selectedSourceType();
     const push = sourceTypeIsPush(sourceType);
     const image = sourceTypeIsImage(sourceType);
+    const udpMulticast = sourceTypeIsUdpMulticast(sourceType);
     const streamName = pushStreamName(stream);
     if (els.sourceField) els.sourceField.hidden = push;
     if (els.staticImageField) els.staticImageField.hidden = !image;
@@ -5636,9 +5642,19 @@
       els.source.placeholder = tr("staticImageSourcePlaceholder", "JPEG будет сохранён на сервере");
     } else if (stream) {
       els.source.value = stream.source || "";
-      els.source.placeholder = "";
+      els.source.placeholder = udpMulticast
+        ? tr(
+            "udpMulticastSourcePlaceholder",
+            "udp://@239.10.10.10:5000?overrun_nonfatal=1&fifo_size=5000000"
+          )
+        : "";
     } else {
-      els.source.placeholder = "";
+      els.source.placeholder = udpMulticast
+        ? tr(
+            "udpMulticastSourcePlaceholder",
+            "udp://@239.10.10.10:5000?overrun_nonfatal=1&fifo_size=5000000"
+          )
+        : "";
     }
     updatePushPublisherUi(stream);
   }
@@ -5873,12 +5889,17 @@
     const sourceType = selectedSourceType();
     const sourceIsPush = sourceTypeIsPush(sourceType);
     const sourceIsImage = sourceTypeIsImage(sourceType);
+    const sourceIsUdpMulticast = sourceTypeIsUdpMulticast(sourceType);
+    let payloadSourceType = "direct";
+    if (sourceIsPush) payloadSourceType = "push";
+    else if (sourceIsImage) payloadSourceType = "image";
+    else if (sourceIsUdpMulticast) payloadSourceType = "udp_multicast";
     const streamName = els.name.value.trim();
     const existingPush = selectedStream() && selectedStream().push ? selectedStream().push : null;
     const onvifEventsRequested = Boolean(existingPush && existingPush.onvifEventsRequested);
     const payload = {
       source: sourceIsPush ? `push://${pushStreamName() || streamName}` : els.source.value.trim(),
-      sourceType: sourceIsPush ? "push" : sourceIsImage ? "image" : "direct",
+      sourceType: payloadSourceType,
       push: null,
       enabled: els.enabled.checked,
       archiveEnabled: els.archiveEnabled ? els.archiveEnabled.checked : true,

@@ -169,8 +169,8 @@ Key parameters:
 - `authBackendUrl`: optional global authorization backend URL compatible with Flussonic play auth requests
 - `cameras[]`: camera list (`name`, `source`, `sourceType`, `enabled`, `retentionDays`, `disableAudio`, `ingestProducer`, `authMode`, `authToken`)
 - `name`: stable camera id used in API paths, archive paths, and stream names; `/`, `.`, and `..` are rejected, use `_` or `-` instead of path separators
-- `sourceType`: input mode, one of `direct`, `push`, or `image`. `image` stores a JPEG source on the server and generates a static video stream from it; long-term archive is disabled by default, but the stream still keeps the last `liveWindow` fMP4 segments as a live buffer.
-- `source`: input URL or path for the camera stream; for `sourceType=image` this is the stored JPEG path under `dvrRoot/static-sources`, optionally with a version query after upload
+- `sourceType`: input mode, one of `direct`, `udp_multicast`, `push`, or `image`. `udp_multicast` accepts UDP multicast input through native ingest; `image` stores a JPEG source on the server and generates a static video stream from it; long-term archive is disabled by default, but the stream still keeps the last `liveWindow` fMP4 segments as a live buffer.
+- `source`: input URL or path for the camera stream; for `sourceType=udp_multicast` use a UDP multicast URL such as `udp://@239.10.10.10:5000?overrun_nonfatal=1&fifo_size=5000000`; for `sourceType=image` this is the stored JPEG path under `dvrRoot/static-sources`, optionally with a version query after upload
 - `enabled`: desired persisted state; enabled streams start at service boot, while disabled streams stay in config
 - `retentionDays`: retention in days by default; strings can use `d`, `h`, or `m`, for example `1`, `3d`, `6h`, `180m`. If the active license has `limits.retentionDays`, stream settings above that value are rejected and cleanup caps existing or unset stream retention to the license limit.
 - `disableAudio`: forced audio off switch. When it is `false`, Sesame DVR decides per output: HLS writes only copy-compatible audio, and WebRTC publishes only supported passthrough codecs.
@@ -316,6 +316,10 @@ curl http://127.0.0.1:3000/api/streams
 curl -X POST http://127.0.0.1:3000/api/streams \
   -H 'content-type: application/json' \
   -d '{"name":"cam3","source":"rtsp://login:password@camera-host/stream","enabled":true,"retentionDays":7}'
+
+curl -X POST http://127.0.0.1:3000/api/streams \
+  -H 'content-type: application/json' \
+  -d '{"name":"multicast_cam","sourceType":"udp_multicast","source":"udp://@239.10.10.10:5000?overrun_nonfatal=1&fifo_size=5000000","enabled":true}'
 
 curl -X PUT http://127.0.0.1:3000/api/streams/static_cam/static-image \
   -H 'content-type: image/jpeg' \

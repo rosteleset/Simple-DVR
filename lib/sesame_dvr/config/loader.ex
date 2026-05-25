@@ -14,6 +14,10 @@ defmodule SesameDvr.Config.Loader do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
 
+  @source_types ~w(direct push image udp_multicast)
+  @source_required_types ~w(direct image udp_multicast)
+  @non_push_source_types ~w(direct image udp_multicast)
+
   def load(path \\ SesameDvr.config_path()) do
     with {:ok, raw} <- File.read(path),
          {:ok, decoded} <- Jason.decode(raw),
@@ -114,7 +118,7 @@ defmodule SesameDvr.Config.Loader do
       invalid_camera_name?(name) ->
         {:error, :invalid_name}
 
-      source_type in ["direct", "image"] and is_nil(raw_source) ->
+      source_type in @source_required_types and is_nil(raw_source) ->
         {:error, :missing_source}
 
       true ->
@@ -122,6 +126,7 @@ defmodule SesameDvr.Config.Loader do
              {:ok, auth_mode} <- auth_mode_value(raw),
              {:ok, ingest_producer} <- optional_ingest_producer(raw, "ingestProducer"),
              {:ok, audio_codec} <- optional_audio_codec(raw),
+             :ok <- validate_source_value(source_type, raw_source),
              {:ok, push} <- push_value(raw, source_type) do
           source = raw_source || push_source(push)
 
@@ -533,12 +538,48 @@ defmodule SesameDvr.Config.Loader do
     |> optional_string("sourceType")
     |> normalize_token(default)
     |> case do
-      value when value in ["direct", "push", "image"] -> value
+      value when value in @source_types -> value
+      value when value in ["udp", "multicast", "udpmulticast"] -> "udp_multicast"
       _other -> default
     end
   end
 
-  defp push_value(raw, source_type) when source_type in ["direct", "image"] do
+  defp validate_source_value("udp_multicast", source) do
+    if udp_multicast_source?(source) do
+      :ok
+    else
+      {:error, :invalid_udp_multicast_source}
+    end
+  end
+
+  defp validate_source_value(_source_type, _source), do: :ok
+
+  defp udp_multicast_source?(source) when is_binary(source) do
+    uri = URI.parse(source)
+
+    uri.scheme == "udp" and valid_udp_port?(uri.port) and multicast_address?(uri.host)
+  end
+
+  defp udp_multicast_source?(_source), do: false
+
+  defp valid_udp_port?(port), do: is_integer(port) and port > 0 and port <= 65_535
+
+  defp multicast_address?(host) when is_binary(host) do
+    case :inet.parse_address(String.to_charlist(host)) do
+      {:ok, {first, _second, _third, _fourth}} when first in 224..239 ->
+        true
+
+      {:ok, {first, _b, _c, _d, _e, _f, _g, _h}} when first >= 0xFF00 and first <= 0xFFFF ->
+        true
+
+      _other ->
+        false
+    end
+  end
+
+  defp multicast_address?(_host), do: false
+
+  defp push_value(raw, source_type) when source_type in @non_push_source_types do
     case map_value(raw, "push") do
       nil -> {:ok, nil}
       _push -> {:error, :push_requires_push_source_type}
