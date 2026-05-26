@@ -38,6 +38,7 @@ defmodule SesameDvr.Streams do
 
   @camera_keys %{
     name: "name",
+    display_name: "displayName",
     source: "source",
     source_type: "sourceType",
     push: "push",
@@ -501,6 +502,7 @@ defmodule SesameDvr.Streams do
 
     %{
       name: camera.name,
+      displayName: camera.display_name,
       source: camera.source,
       sourceType: camera.source_type,
       push: push,

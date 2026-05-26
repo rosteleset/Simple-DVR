@@ -856,6 +856,7 @@ button.stream-stat:hover,
   flex-wrap: wrap;
 }
 
+.stream-display-name,
 .stream-name {
   overflow-wrap: anywhere;
 }
@@ -913,6 +914,17 @@ button.stream-stat:hover,
   overflow: hidden;
   color: var(--muted);
   font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stream-technical-name,
+.multibitrate-technical-name {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4495,6 +4507,7 @@ button.stream-stat:hover,
   font-weight: 760;
 }
 
+.stream-display-name,
 .stream-name {
   overflow-wrap: anywhere;
 }
@@ -4502,6 +4515,13 @@ button.stream-stat:hover,
 .stream-source {
   color: var(--muted);
   font-size: 12px;
+}
+
+.stream-technical-name,
+.multibitrate-technical-name {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .stream-tag,

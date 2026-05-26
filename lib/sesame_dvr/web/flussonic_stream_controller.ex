@@ -64,6 +64,12 @@ defmodule SesameDvr.Web.FlussonicStreamController do
     with {:ok, source_patch} <- source_patch(body),
          {:ok, enabled_patch} <- enabled_patch(body),
          {:ok, retention_patch} <- retention_patch(body) do
+      display_name_patch =
+        case display_name_value(body) do
+          display_name when is_binary(display_name) -> %{"displayName" => display_name}
+          nil -> %{}
+        end
+
       auth_patch =
         case on_play_url(body) do
           url when is_binary(url) -> %{"authMode" => "authBackend"}
@@ -72,6 +78,7 @@ defmodule SesameDvr.Web.FlussonicStreamController do
 
       {:ok,
        %{"name" => name}
+       |> Map.merge(display_name_patch)
        |> Map.merge(source_patch)
        |> Map.merge(enabled_patch)
        |> Map.merge(retention_patch)
@@ -132,6 +139,21 @@ defmodule SesameDvr.Web.FlussonicStreamController do
   defp retention_patch(%{"dvr" => dvr}) when is_map(dvr), do: {:ok, %{}}
   defp retention_patch(%{"dvr" => _dvr}), do: {:error, :invalid_dvr}
   defp retention_patch(_body), do: {:ok, %{}}
+
+  defp display_name_value(body) do
+    optional_string(body, "displayName") || optional_string(body, "title")
+  end
+
+  defp optional_string(raw, key) do
+    case Map.get(raw, key) do
+      value when is_binary(value) ->
+        value = String.trim(value)
+        if value == "", do: nil, else: value
+
+      _other ->
+        nil
+    end
+  end
 
   defp expiration_to_retention_days(seconds) when is_integer(seconds) and seconds >= 0 do
     {:ok, seconds_to_days(seconds)}
@@ -274,7 +296,7 @@ defmodule SesameDvr.Web.FlussonicStreamController do
 
     %{
       name: Map.get(stream, :name),
-      title: Map.get(stream, :name),
+      title: Map.get(stream, :displayName) || Map.get(stream, :name),
       named_by: "config",
       static: true,
       disabled: not enabled,

@@ -92,6 +92,7 @@ defmodule SesameDvr.Config.Writer do
       "archiveEnabled" => camera.archive_enabled,
       "disableAudio" => camera.disable_audio
     }
+    |> put_optional("displayName", camera.display_name)
     |> put_optional("push", push_to_map(camera.push))
     |> put_optional("retentionDays", camera.retention_days)
     |> put_optional("audioCodec", camera.audio_codec)
@@ -106,6 +107,7 @@ defmodule SesameDvr.Config.Writer do
       "enabled" => stream.enabled,
       "variants" => Enum.map(stream.variants, &multi_bitrate_variant_to_map/1)
     }
+    |> put_optional("displayName", stream.display_name)
     |> put_optional("authMode", stream.auth_mode)
     |> put_optional("authToken", stream.auth_token)
   end

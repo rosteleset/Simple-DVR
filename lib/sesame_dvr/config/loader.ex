@@ -133,6 +133,7 @@ defmodule SesameDvr.Config.Loader do
           {:ok,
            %Camera{
              name: name,
+             display_name: display_name(raw),
              source: source,
              source_type: source_type,
              push: push,
@@ -168,6 +169,7 @@ defmodule SesameDvr.Config.Loader do
           {:ok,
            %MultiBitrateStream{
              name: name,
+             display_name: display_name(raw),
              enabled: boolean_value(raw, "enabled", true),
              auth_mode: auth_mode,
              auth_token: optional_string(raw, "authToken"),
@@ -1119,6 +1121,10 @@ defmodule SesameDvr.Config.Loader do
       _other ->
         nil
     end
+  end
+
+  defp display_name(raw) do
+    optional_string(raw, "displayName") || optional_string(raw, "title")
   end
 
   defp string_value(raw, key, default) do

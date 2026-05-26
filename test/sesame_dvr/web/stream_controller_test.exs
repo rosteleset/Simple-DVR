@@ -193,6 +193,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     assert %{
              "name" => "sib.lenina18",
+             "title" => "Сибай, Ленина 18",
              "disabled" => true,
              "inputs" => [%{"url" => input_url}],
              "dvr" => %{"expiration" => 259_200, "reference" => "raid"},
@@ -203,6 +204,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     assert {:ok, camera} = Store.fetch_camera("sib.lenina18")
     assert camera.enabled == false
+    assert camera.display_name == "Сибай, Ленина 18"
     assert camera.source == input_url
     assert camera.retention_days == 3
     assert camera.auth_mode == "authBackend"
@@ -662,6 +664,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
         "/api/streams",
         Jason.encode!(%{
           "name" => name,
+          "displayName" => "Горячий поток",
           "source" => Path.join(System.tmp_dir!(), "missing-new-input.mp4"),
           "enabled" => false,
           "archiveEnabled" => false,
@@ -678,6 +681,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     assert %{
              "name" => ^name,
+             "displayName" => "Горячий поток",
              "enabled" => false,
              "archiveEnabled" => false,
              "supervisorRunning" => false,
@@ -689,6 +693,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
              Jason.decode!(create_conn.resp_body)
 
     assert {:ok, added} = Store.fetch_camera(name)
+    assert added.display_name == "Горячий поток"
     assert added.archive_enabled == false
     assert added.retention_days == 0.25
     assert added.ingest_producer == "ffmpeg_nif"
@@ -700,6 +705,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
         :put,
         "/api/streams/#{name}",
         Jason.encode!(%{
+          "displayName" => "Обновлённый поток",
           "source" => Path.join(System.tmp_dir!(), "missing-updated-input.mp4"),
           "archiveEnabled" => true,
           "retentionDays" => "180m",
@@ -717,6 +723,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     updated_body = Jason.decode!(update_conn.resp_body)
 
     assert %{
+             "displayName" => "Обновлённый поток",
              "source" => updated_source,
              "archiveEnabled" => true,
              "ingestProducer" => nil,
@@ -731,6 +738,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     refute Map.has_key?(updated_body, "srsStreamName")
 
     assert {:ok, updated} = Store.fetch_camera(name)
+    assert updated.display_name == "Обновлённый поток"
     assert String.ends_with?(updated.source, "missing-updated-input.mp4")
     assert updated.archive_enabled == true
     assert updated.retention_days == 0.125
@@ -792,7 +800,12 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert {:ok, %{enabled: false}} = Store.fetch_camera(name)
 
     persisted = config_path |> File.read!() |> Jason.decode!()
-    assert Enum.any?(persisted["cameras"], &(&1["name"] == name and &1["enabled"] == false))
+
+    assert Enum.any?(
+             persisted["cameras"],
+             &(&1["name"] == name and &1["displayName"] == "Обновлённый поток" and
+                 &1["enabled"] == false)
+           )
 
     delete_conn = conn(:delete, "/api/streams/#{name}") |> Router.call([])
 
@@ -1206,6 +1219,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
           "multiBitrateStreams" => [
             %{
               "name" => "api_auto",
+              "displayName" => "API Auto",
               "authMode" => "none",
               "variants" => [
                 %{
@@ -1228,7 +1242,13 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert update_conn.status == 200
     refute Map.has_key?(Jason.decode!(update_conn.resp_body), "multiBitrateStreams")
 
-    assert [%{name: "api_auto", variants: [%{stream_name: stream_name}]}] =
+    assert [
+             %{
+               name: "api_auto",
+               display_name: "API Auto",
+               variants: [%{stream_name: stream_name}]
+             }
+           ] =
              Store.get().multi_bitrate_streams
 
     assert stream_name == camera.name
@@ -1238,6 +1258,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert [
              %{
                "name" => "api_auto",
+               "displayName" => "API Auto",
                "variants" => [%{"name" => "main", "streamName" => ^stream_name}]
              }
            ] = persisted["multiBitrateStreams"]
@@ -1250,6 +1271,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "multiBitrateStreams" => [
                %{
                  "name" => "api_auto",
+                 "displayName" => "API Auto",
                  "authMode" => "none",
                  "variants" => [
                    %{

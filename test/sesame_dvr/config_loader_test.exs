@@ -137,6 +137,34 @@ defmodule SesameDvr.Config.LoaderTest do
     end
   end
 
+  test "loads and writes human-readable display names" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "cam1",
+                   "displayName" => "Камера у входа",
+                   "source" => "rtsp://example.invalid/main"
+                 }
+               ],
+               "multiBitrateStreams" => [
+                 %{
+                   "name" => "cam-auto",
+                   "displayName" => "Авто качество",
+                   "variants" => [%{"name" => "main", "streamName" => "cam1"}]
+                 }
+               ]
+             })
+
+    assert [%{display_name: "Камера у входа"}] = config.cameras
+    assert [%{display_name: "Авто качество"}] = config.multi_bitrate_streams
+
+    assert %{
+             "cameras" => [%{"displayName" => "Камера у входа"}],
+             "multiBitrateStreams" => [%{"displayName" => "Авто качество"}]
+           } = Writer.to_map(config)
+  end
+
   test "loads static JPEG image stream config" do
     assert {:ok, config} =
              Loader.from_map(%{

@@ -58,6 +58,7 @@ defmodule SesameDvr.Config do
     @moduledoc false
 
     defstruct name: nil,
+              display_name: nil,
               source: nil,
               source_type: "direct",
               push: nil,
@@ -139,6 +140,7 @@ defmodule SesameDvr.Config do
     @moduledoc false
 
     defstruct name: nil,
+              display_name: nil,
               enabled: true,
               auth_mode: "none",
               auth_token: nil,

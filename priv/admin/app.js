@@ -547,6 +547,7 @@
     onvifEventsList: document.getElementById("onvif-events-list"),
     form: document.getElementById("stream-form"),
     name: document.getElementById("stream-name"),
+    displayName: document.getElementById("stream-display-name"),
     sourceType: document.getElementById("stream-source-type"),
     sourceField: document.getElementById("stream-source-field"),
     source: document.getElementById("stream-source"),
@@ -2493,6 +2494,7 @@
     const variants = Array.isArray(stream && stream.variants) ? stream.variants : [];
     return {
       name: String((stream && stream.name) || "").trim(),
+      displayName: String((stream && stream.displayName) || "").trim(),
       enabled: !stream || stream.enabled !== false,
       authMode: String((stream && stream.authMode) || "none"),
       authToken: String((stream && stream.authToken) || ""),
@@ -2578,10 +2580,23 @@
   }
 
   function streamLabel(stream) {
-    const parts = [stream.name];
+    const displayName = streamDisplayName(stream);
+    const parts = [displayName || stream.name];
+    if (displayName && stream.name && displayName !== stream.name) parts.push(stream.name);
     if (stream.width && stream.height) parts.push(`${stream.width}x${stream.height}`);
     if (stream.codec) parts.push(stream.codec);
     return parts.join(" · ");
+  }
+
+  function streamDisplayName(stream) {
+    const displayName = String((stream && stream.displayName) || "").trim();
+    return displayName || String((stream && stream.name) || "").trim();
+  }
+
+  function hasCustomDisplayName(stream) {
+    const displayName = String((stream && stream.displayName) || "").trim();
+    const name = String((stream && stream.name) || "").trim();
+    return Boolean(displayName && name && displayName !== name);
   }
 
   function filteredMultiBitrateStreams() {
@@ -2589,6 +2604,7 @@
     if (!query) return state.multiBitrateStreams;
     return state.multiBitrateStreams.filter((stream) => {
       const haystack = [
+        stream.displayName,
         stream.name,
         stream.authMode,
         ...stream.variants.flatMap((variant) => [variant.name, variant.streamName])
@@ -2606,8 +2622,15 @@
     item.dataset.multibitrateName = stream.name;
 
     const title = document.createElement("strong");
-    title.textContent = stream.name;
+    title.textContent = streamDisplayName(stream);
     item.appendChild(title);
+
+    if (hasCustomDisplayName(stream)) {
+      const technicalName = document.createElement("span");
+      technicalName.className = "multibitrate-technical-name";
+      technicalName.textContent = stream.name;
+      item.appendChild(technicalName);
+    }
 
     const details = document.createElement("span");
     details.textContent = tr("multiBitrateVariantCount", "{count} variants", {
@@ -2873,6 +2896,7 @@
       (els.multiBitrateAuthToken && els.multiBitrateAuthToken.value.trim()) ||
       (els.authToken && els.authToken.value.trim()) ||
       "";
+    const displayName = els.displayName ? els.displayName.value.trim() : "";
     const variants = multiBitrateVariantPayloads(canonicalNames);
     if (variants.length === 0) {
       throw new Error(tr("multiBitrateVariantRequired", "Добавьте хотя бы один поток"));
@@ -2884,6 +2908,7 @@
       authMode,
       variants
     };
+    if (displayName) payload.displayName = displayName;
     if (authToken) payload.authToken = authToken;
     return payload;
   }
@@ -3772,6 +3797,7 @@
   function multiBitrateStreamItem(stream) {
     return {
       name: stream.name,
+      displayName: stream.displayName || "",
       source: multiBitrateSourceSummary(stream),
       sourceType: "multi_bitrate_hls",
       enabled: stream.enabled !== false,
@@ -3945,7 +3971,7 @@
       checkbox.className = "stream-select";
       checkbox.checked = state.bulkSelection.has(stream.name);
       checkbox.disabled = !streamBulkSelectable(stream);
-      checkbox.setAttribute("aria-label", tr("selectStreamNamed", "Выделить {name}", { name: stream.name }));
+      checkbox.setAttribute("aria-label", tr("selectStreamNamed", "Выделить {name}", { name: streamDisplayName(stream) }));
       if (streamBulkSelectable(stream)) checkbox.dataset.selectStream = stream.name;
       item.appendChild(checkbox);
 
@@ -3958,10 +3984,10 @@
       const titleContent = document.createElement("span");
       titleContent.className = "stream-title-content";
 
-      const name = document.createElement("span");
-      name.className = "stream-name";
-      name.textContent = stream.name;
-      titleContent.appendChild(name);
+      const displayName = document.createElement("span");
+      displayName.className = "stream-display-name";
+      displayName.textContent = streamDisplayName(stream);
+      titleContent.appendChild(displayName);
       titleContent.appendChild(streamTags(stream));
       title.appendChild(titleContent);
 
@@ -3969,6 +3995,13 @@
       dot.className = `dot ${dotClass(stream)}`;
       title.appendChild(dot);
       main.appendChild(title);
+
+      if (hasCustomDisplayName(stream)) {
+        const technicalName = document.createElement("span");
+        technicalName.className = "stream-technical-name";
+        technicalName.textContent = stream.name;
+        main.appendChild(technicalName);
+      }
 
       const source = document.createElement("span");
       source.className = "stream-source";
@@ -4188,6 +4221,7 @@
     return JSON.stringify(
       streams.map((stream) => [
         stream.name,
+        stream.displayName || "",
         stream.source || "",
         stream.enabled ? 1 : 0,
         stream.running ? 1 : 0,
@@ -4954,6 +4988,7 @@
     if (!query) return streams;
     return streams.filter((stream) => {
       return [
+        stream.displayName,
         stream.name,
         stream.source,
         stream.ingestProducer,
@@ -5042,7 +5077,8 @@
 
   function renderSelected() {
     const stream = selectedStream();
-    els.selectedTitle.textContent = stream ? stream.name : "-";
+    els.selectedTitle.textContent = stream ? streamDisplayName(stream) : "-";
+    els.selectedTitle.title = stream && hasCustomDisplayName(stream) ? stream.name : "";
     els.statusPills.innerHTML = "";
     if (!stream) {
       resetRangesState();
@@ -5056,6 +5092,7 @@
       return;
     }
     addPill(stream.enabled ? tr("enabled", "enabled") : tr("disabled", "disabled"), stream.enabled);
+    if (hasCustomDisplayName(stream)) addPill(tr("technicalNamePill", "id {name}", { name: stream.name }), true);
     if (isMultiBitrateStream(stream)) {
       addPill(
         tr("multiBitrateVariantCount", "{count} variants", { count: (stream.variants || []).length }),
@@ -5748,6 +5785,7 @@
     state.formDirty = false;
     els.name.disabled = Boolean(stream && !isMultiBitrateStream(stream));
     els.name.value = stream ? stream.name : "";
+    if (els.displayName) els.displayName.value = stream ? stream.displayName || "" : "";
     if (els.sourceType) els.sourceType.value = streamSourceType(stream);
     els.source.value = stream ? stream.source || "" : "";
     if (els.staticImage) els.staticImage.value = "";
@@ -6130,6 +6168,7 @@
     const existingPush = selectedStream() && selectedStream().push ? selectedStream().push : null;
     const onvifEventsRequested = Boolean(existingPush && existingPush.onvifEventsRequested);
     const payload = {
+      displayName: els.displayName ? els.displayName.value.trim() || null : null,
       source: sourceIsPush ? `push://${pushStreamName() || streamName}` : els.source.value.trim(),
       sourceType: payloadSourceType,
       push: null,

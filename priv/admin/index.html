@@ -123,7 +123,9 @@
               type="search"
               autocomplete="off"
               aria-label="Поиск потоков"
-              placeholder="Поиск по имени или URL"
+              placeholder="Поиск по названию, имени или URL"
+              data-i18n-aria-label="streamSearchAria"
+              data-i18n-placeholder="streamSearchPlaceholder"
             />
             <div class="bulk-toolbar" id="bulk-toolbar">
               <div class="bulk-summary">
@@ -272,7 +274,7 @@
               <form class="editor" id="stream-form">
                 <div class="form-grid">
                   <label>
-                    <span data-i18n="name">Имя</span>
+                    <span data-i18n="technicalName">Техническое имя</span>
                     <input
                       id="stream-name"
                       name="name"
@@ -281,6 +283,15 @@
                       pattern="[A-Za-z0-9][A-Za-z0-9._-]*"
                       title="Имя должно начинаться с латинской буквы или цифры и содержать только латиницу, цифры, точку, дефис и подчёркивание."
                       data-i18n-title="streamNameAllowedChars"
+                    />
+                  </label>
+                  <label>
+                    <span data-i18n="displayName">Название</span>
+                    <input
+                      id="stream-display-name"
+                      name="displayName"
+                      placeholder="Название для списка потоков"
+                      data-i18n-placeholder="streamDisplayNamePlaceholder"
                     />
                   </label>
                   <label>
