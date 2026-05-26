@@ -274,6 +274,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
         reconcile_queue: [],
         reconcile_current: nil,
         reconcile_reason: nil,
+        live_sequence_by_identity: %{},
+        live_sequence_next: 0,
         pending_retention_delete: empty_retention_delete(),
         total_count: 0,
         latest_entry: nil,
@@ -309,11 +311,11 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_call({:live_playlist, window}, _from, state) do
-    reply =
+    {reply, state} =
       Profiling.span(
         "dvr.segment_index.live_playlist",
         %{camera: state.camera.name, total_count: state.total_count, window: window},
-        fn -> live_playlist_reply(state, window) end
+        fn -> live_playlist_reply_with_state(state, window) end
       )
 
     {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
@@ -861,27 +863,35 @@ defmodule SesameDvr.DVR.SegmentIndex do
     %{entries: entries, total_count: state.total_count}
   end
 
-  defp live_playlist_reply(%{native_resource: resource} = state, window)
+  defp live_playlist_reply_with_state(%{native_resource: resource} = state, window)
        when not is_nil(resource) do
     case catalog_live_playlist(state, window) do
-      {:ok, playlist} ->
-        {:ok, playlist}
+      {:ok, playlist, state} ->
+        {{:ok, playlist}, state}
 
       :error ->
-        case NativeSegmentIndex.live_playlist(
-               resource,
-               state.camera.name,
-               [],
-               window,
-               state.segment_duration
-             ) do
-          {:ok, playlist} -> {:ok, playlist}
-          _other -> :error
-        end
+        reply =
+          case NativeSegmentIndex.live_playlist(
+                 resource,
+                 state.camera.name,
+                 [],
+                 window,
+                 state.segment_duration
+               ) do
+            {:ok, playlist} -> {:ok, playlist}
+            _other -> :error
+          end
+
+        {reply, state}
     end
   end
 
-  defp live_playlist_reply(state, window), do: catalog_live_playlist(state, window)
+  defp live_playlist_reply_with_state(state, window) do
+    case catalog_live_playlist(state, window) do
+      {:ok, playlist, state} -> {{:ok, playlist}, state}
+      :error -> {:error, state}
+    end
+  end
 
   defp entries_in_range_reply(%{native_resource: resource} = state, from_unix, to_unix)
        when not is_nil(resource) do
@@ -1066,7 +1076,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
              opts
            ),
          playlist_entries <- PlaylistEntries.build(config, state.camera.name, entries),
-         media_sequence <- max(total_count - length(entries), 0),
+         {media_sequence, state} <- assign_live_media_sequence(state, entries, total_count),
          {:ok, playlist} <-
            PlaylistBuilder.build_entries_checked(
              playlist_entries,
@@ -1074,7 +1084,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
              state.segment_duration,
              media_sequence
            ) do
-      {:ok, playlist}
+      {:ok, playlist, state}
     else
       _other -> :error
     end
@@ -1292,6 +1302,51 @@ defmodule SesameDvr.DVR.SegmentIndex do
     |> Enum.reverse()
     |> Enum.take(window)
     |> Enum.reverse()
+  end
+
+  defp assign_live_media_sequence(state, [], total_count) do
+    media_sequence = max(total_count, 0)
+    next_sequence = max(Map.get(state, :live_sequence_next, 0), media_sequence)
+
+    {media_sequence, %{state | live_sequence_by_identity: %{}, live_sequence_next: next_sequence}}
+  end
+
+  defp assign_live_media_sequence(state, entries, total_count) do
+    previous_sequences = Map.get(state, :live_sequence_by_identity, %{})
+    fallback_sequence = max(total_count - length(entries), 0)
+
+    media_sequence =
+      case first_known_live_sequence(entries, previous_sequences) do
+        {sequence, index} -> sequence - index
+        nil -> max(fallback_sequence, Map.get(state, :live_sequence_next, 0))
+      end
+      |> max(0)
+
+    next_sequences =
+      entries
+      |> Enum.with_index()
+      |> Map.new(fn {entry, index} -> {reply_entry_identity(entry), media_sequence + index} end)
+
+    next_sequence =
+      next_sequences
+      |> Map.values()
+      |> Enum.max(fn -> media_sequence end)
+      |> Kernel.+(1)
+      |> max(Map.get(state, :live_sequence_next, 0))
+
+    {media_sequence,
+     %{state | live_sequence_by_identity: next_sequences, live_sequence_next: next_sequence}}
+  end
+
+  defp first_known_live_sequence(entries, previous_sequences) do
+    entries
+    |> Enum.with_index()
+    |> Enum.find_value(fn {entry, index} ->
+      case Map.fetch(previous_sequences, reply_entry_identity(entry)) do
+        {:ok, sequence} -> {sequence, index}
+        :error -> nil
+      end
+    end)
   end
 
   defp reply_entry_identity(%{relative: relative}) when is_binary(relative) do

@@ -296,6 +296,60 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "keeps catalog live media sequence anchored to overlapping entries", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    root = Path.dirname(dvr_root)
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "volume-a")}
+    first_unix = 1_778_342_400
+
+    for offset <- [0, 4, 8] do
+      write_archive_fmp4_segment_at_unix(
+        Path.join(volume.root, "segments"),
+        camera.name,
+        first_unix + offset
+      )
+    end
+
+    config = %Config{
+      dvr_root: root,
+      segment_duration: 4,
+      live_window: 6,
+      cleanup_interval_minutes: 5,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "single_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    :sys.replace_state(Store, fn _old_state -> config end)
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: online_status([volume]))
+
+    pid = start_supervised!({SegmentIndex, camera})
+
+    assert {:ok, playlist} = SegmentIndex.live_playlist(camera.name, 2)
+    assert playlist =~ "#EXT-X-MEDIA-SEQUENCE:1\n"
+
+    assert %{entries: [_first_entry, second_entry]} = SegmentIndex.live_entries(camera.name, 2)
+
+    :sys.replace_state(pid, fn state ->
+      %{
+        state
+        | live_sequence_by_identity: %{{:relative, second_entry.relative} => 99},
+          live_sequence_next: 100
+      }
+    end)
+
+    assert {:ok, anchored_playlist} = SegmentIndex.live_playlist(camera.name, 2)
+    assert anchored_playlist =~ "#EXT-X-MEDIA-SEQUENCE:98\n"
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "uses catalog storage mode for explicit default and multi-volume storage", %{
     dvr_root: dvr_root,
     camera: camera
