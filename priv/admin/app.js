@@ -38,6 +38,9 @@
   const TIMELINE_MIN_WINDOW_SECONDS = 60;
   const ONVIF_SCAN_BUTTON_KEY = "scanRtsp";
   const LOG_ISO_TIMESTAMP_RE = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\b/g;
+  const STREAM_NAME_PATTERN = "^[A-Za-z0-9][A-Za-z0-9._-]*$";
+  const STREAM_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+  const STREAM_NAME_MAX_LENGTH = 128;
   const GLOBAL_CONFIG_FIELD_TYPES = {
     dvrRoot: "string",
     ffmpegRestartDelayMs: "integer",
@@ -779,6 +782,9 @@
     }
     if (code === "current_management_token_invalid") {
       return tr("currentManagementTokenInvalid", "Текущий management token неверен");
+    }
+    if (code === "invalid_stream_name" || (code === "invalid_stream" && String(body && body.reason || "").includes("invalid_name"))) {
+      return streamNameValidationMessage();
     }
 
     return body && (body.message || body.error) ? body.message || body.error : `HTTP ${status}`;
@@ -2655,16 +2661,41 @@
     row.className = "multibitrate-variant-row";
     row.dataset.variantIndex = String(index);
 
-    row.appendChild(labeledInput("Variant", "text", variant.name || defaultVariantName(index), "variant-name"));
-    row.appendChild(labeledInput("Canonical stream", "text", variant.streamName || "", "variant-stream", {
+    const main = document.createElement("div");
+    main.className = "multibitrate-variant-main";
+    main.appendChild(labeledInput("Variant", "text", variant.name || defaultVariantName(index), "variant-name", {
+      maxlength: String(STREAM_NAME_MAX_LENGTH),
+      pattern: STREAM_NAME_PATTERN,
+      title: streamNameValidationMessage()
+    }));
+    main.appendChild(labeledInput("Canonical stream", "text", variant.streamName || "", "variant-stream", {
       list: "multibitrate-stream-options",
       required: true
     }));
-    row.appendChild(labeledInput("BANDWIDTH", "number", variant.bandwidth == null ? "" : String(variant.bandwidth), "variant-bandwidth", {
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "danger multibitrate-remove-variant";
+    remove.dataset.removeMultibitrateVariant = "1";
+    remove.textContent = tr("delete", "Удалить");
+    main.appendChild(remove);
+    row.appendChild(main);
+
+    const advanced = document.createElement("details");
+    advanced.className = "multibitrate-variant-advanced";
+    advanced.open = multiBitrateVariantHasOverrides(variant);
+
+    const summary = document.createElement("summary");
+    summary.textContent = tr("multiBitrateVariantOverrides", "Advanced / Overrides");
+    advanced.appendChild(summary);
+
+    const fields = document.createElement("div");
+    fields.className = "multibitrate-variant-advanced-fields";
+    fields.appendChild(labeledInput("BANDWIDTH", "number", variant.bandwidth == null ? "" : String(variant.bandwidth), "variant-bandwidth", {
       min: "1",
       step: "1"
     }));
-    row.appendChild(
+    fields.appendChild(
       labeledInput(
         "AVG",
         "number",
@@ -2673,25 +2704,31 @@
         { min: "1", step: "1" }
       )
     );
-    row.appendChild(labeledInput("Resolution", "text", variant.resolution || "", "variant-resolution", {
+    fields.appendChild(labeledInput("Resolution", "text", variant.resolution || "", "variant-resolution", {
       placeholder: "1920x1080"
     }));
-    row.appendChild(labeledInput("FPS", "number", variant.frameRate == null ? "" : String(variant.frameRate), "variant-frame-rate", {
+    fields.appendChild(labeledInput("FPS", "number", variant.frameRate == null ? "" : String(variant.frameRate), "variant-frame-rate", {
       min: "0.001",
       step: "0.001"
     }));
-    row.appendChild(labeledInput("CODECS", "text", variant.codecs || "", "variant-codecs", {
+    fields.appendChild(labeledInput("CODECS", "text", variant.codecs || "", "variant-codecs", {
       placeholder: "avc1.640028"
     }));
-
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "danger multibitrate-remove-variant";
-    remove.dataset.removeMultibitrateVariant = "1";
-    remove.textContent = tr("delete", "Удалить");
-    row.appendChild(remove);
+    advanced.appendChild(fields);
+    row.appendChild(advanced);
 
     return row;
+  }
+
+  function multiBitrateVariantHasOverrides(variant) {
+    if (!variant) return false;
+    return (
+      variant.bandwidth != null ||
+      variant.averageBandwidth != null ||
+      variant.frameRate != null ||
+      Boolean(String(variant.resolution || "").trim()) ||
+      Boolean(String(variant.codecs || "").trim())
+    );
   }
 
   function labeledInput(labelText, type, value, className, attrs = {}) {
@@ -2818,6 +2855,7 @@
       (els.name && els.name.value.trim()) ||
       "";
     if (!name) throw new Error(tr("multiBitrateNameRequired", "Введите имя multi-bitrate потока"));
+    requireValidStreamName(name);
     const canonicalNames = canonicalStreamNames();
     if (canonicalNames.has(name)) {
       throw new Error(tr("multiBitrateNameConflictsWithStream", "Имя уже занято canonical потоком"));
@@ -2854,6 +2892,7 @@
     return [...els.multiBitrateVariantList.querySelectorAll(".multibitrate-variant-row")].map((row, index) => {
       const variantName = fieldValue(row, ".variant-name") || defaultVariantName(index);
       const streamName = fieldValue(row, ".variant-stream");
+      requireValidStreamName(variantName);
       if (!streamName) throw new Error(tr("variantStreamRequired", "Выберите canonical stream для variant {name}", { name: variantName }));
       if (!canonicalNames.has(streamName)) {
         throw new Error(tr("variantStreamUnknown", "Canonical stream не найден: {name}", { name: streamName }));
@@ -6170,6 +6209,7 @@
     if (!name) {
       throw new Error("name and source are required");
     }
+    requireValidStreamName(name);
     if (payload.sourceType === "image") {
       const uploadedSource = await uploadStaticImageSource(name);
       if (uploadedSource) payload.source = uploadedSource;
@@ -11828,6 +11868,26 @@
       value = value.replaceAll(`{${name}}`, String(replacement));
     });
     return value;
+  }
+
+  function streamNameValidationMessage() {
+    return tr(
+      "streamNameAllowedChars",
+      "Имя должно начинаться с латинской буквы или цифры и содержать только латиницу, цифры, точку, дефис и подчёркивание."
+    );
+  }
+
+  function validStreamName(name) {
+    return (
+      typeof name === "string" &&
+      name.length > 0 &&
+      name.length <= STREAM_NAME_MAX_LENGTH &&
+      STREAM_NAME_RE.test(name)
+    );
+  }
+
+  function requireValidStreamName(name) {
+    if (!validStreamName(name)) throw new Error(streamNameValidationMessage());
   }
 
   function formatNumber(value) {

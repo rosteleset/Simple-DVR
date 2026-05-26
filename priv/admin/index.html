@@ -273,7 +273,15 @@
                 <div class="form-grid">
                   <label>
                     <span data-i18n="name">Имя</span>
-                    <input id="stream-name" name="name" required />
+                    <input
+                      id="stream-name"
+                      name="name"
+                      required
+                      maxlength="128"
+                      pattern="[A-Za-z0-9][A-Za-z0-9._-]*"
+                      title="Имя должно начинаться с латинской буквы или цифры и содержать только латиницу, цифры, точку, дефис и подчёркивание."
+                      data-i18n-title="streamNameAllowedChars"
+                    />
                   </label>
                   <label>
                     <span data-i18n="sourceType">Тип источника</span>

@@ -3695,21 +3695,42 @@ label {
 
 .multibitrate-variant-row {
   display: grid;
-  grid-template-columns:
-    minmax(92px, 0.9fr)
-    minmax(160px, 1.6fr)
-    minmax(96px, 1fr)
-    minmax(96px, 1fr)
-    minmax(106px, 1fr)
-    minmax(76px, 0.8fr)
-    minmax(116px, 1.1fr)
-    auto;
   gap: 8px;
-  align-items: end;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.58);
   padding: 10px;
+}
+
+.multibitrate-variant-main {
+  display: grid;
+  grid-template-columns: minmax(112px, 0.8fr) minmax(220px, 2fr) auto;
+  gap: 8px;
+  align-items: end;
+}
+
+.multibitrate-variant-advanced {
+  border-top: 1px solid rgba(223, 214, 201, 0.72);
+  padding-top: 6px;
+}
+
+.multibitrate-variant-advanced summary {
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.multibitrate-variant-advanced-fields {
+  display: grid;
+  grid-template-columns:
+    minmax(96px, 1fr)
+    minmax(96px, 1fr)
+    minmax(106px, 1fr)
+    minmax(76px, 0.8fr)
+    minmax(116px, 1.1fr);
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .multibitrate-remove-variant {
@@ -3718,7 +3739,8 @@ label {
 }
 
 @media (max-width: 1180px) {
-  .multibitrate-variant-row {
+  .multibitrate-variant-main,
+  .multibitrate-variant-advanced-fields {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -3742,7 +3764,8 @@ label {
     flex-wrap: wrap;
   }
 
-  .multibitrate-variant-row {
+  .multibitrate-variant-main,
+  .multibitrate-variant-advanced-fields {
     grid-template-columns: minmax(0, 1fr);
   }
 }

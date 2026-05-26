@@ -977,6 +977,28 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert %{"error" => "json_object_required"} = Jason.decode!(conn.resp_body)
   end
 
+  test "rejects stream names unsafe for nginx path segments" do
+    for name <- ["камера", "cam 1", "cam%31", "_hidden"] do
+      conn =
+        conn(
+          :post,
+          "/api/streams",
+          Jason.encode!(%{
+            "name" => name,
+            "source" => "rtsp://example.invalid/stream",
+            "enabled" => false
+          })
+        )
+        |> put_json_content_type()
+        |> Router.call([])
+
+      assert conn.status == 422
+
+      assert %{"error" => "invalid_stream", "reason" => ":invalid_name"} =
+               Jason.decode!(conn.resp_body)
+    end
+  end
+
   test "rejects invalid retention duration" do
     conn =
       conn(
@@ -1243,6 +1265,32 @@ defmodule SesameDvr.Web.StreamControllerTest do
                }
              ]
            } = Jason.decode!(list_conn.resp_body)
+  end
+
+  test "rejects unsafe multibitrate names through global admin config", %{camera: camera} do
+    conn =
+      conn(
+        :patch,
+        "/api/config",
+        Jason.encode!(%{
+          "multiBitrateStreams" => [
+            %{
+              "name" => "авто",
+              "variants" => [%{"name" => "main stream", "streamName" => camera.name}]
+            }
+          ]
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 422
+
+    assert %{"error" => "invalid_global_config", "reason" => reason} =
+             Jason.decode!(conn.resp_body)
+
+    assert reason =~ "invalid_multi_bitrate_stream"
+    assert reason =~ "invalid_name"
   end
 
   test "rejects removed CLI ingest producer" do

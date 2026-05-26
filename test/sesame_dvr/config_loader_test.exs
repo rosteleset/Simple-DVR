@@ -115,6 +115,28 @@ defmodule SesameDvr.Config.LoaderTest do
     File.rm(path)
   end
 
+  test "rejects camera names unsafe for nginx path segments" do
+    for name <- [
+          "камера",
+          "cam 1",
+          "cam%31",
+          "cam?1",
+          "cam#1",
+          "_hidden",
+          String.duplicate("a", 129)
+        ] do
+      assert {:error, {:invalid_camera, 0, :invalid_name}} =
+               Loader.from_map(%{
+                 "cameras" => [
+                   %{
+                     "name" => name,
+                     "source" => "rtsp://example.invalid"
+                   }
+                 ]
+               })
+    end
+  end
+
   test "loads static JPEG image stream config" do
     assert {:ok, config} =
              Loader.from_map(%{
@@ -242,6 +264,30 @@ defmodule SesameDvr.Config.LoaderTest do
                  %{
                    "name" => "cam-auto",
                    "variants" => [%{"name" => "main", "streamName" => "missing-cam"}]
+                 }
+               ]
+             })
+  end
+
+  test "rejects unsafe multibitrate stream and variant names" do
+    assert {:error, {:invalid_multi_bitrate_stream, 0, :invalid_name}} =
+             Loader.from_map(%{
+               "cameras" => [%{"name" => "cam1", "source" => "rtsp://example.invalid/main"}],
+               "multiBitrateStreams" => [
+                 %{
+                   "name" => "авто",
+                   "variants" => [%{"name" => "main", "streamName" => "cam1"}]
+                 }
+               ]
+             })
+
+    assert {:error, {:invalid_multi_bitrate_stream, 0, {:invalid_variant, 0, :invalid_name}}} =
+             Loader.from_map(%{
+               "cameras" => [%{"name" => "cam1", "source" => "rtsp://example.invalid/main"}],
+               "multiBitrateStreams" => [
+                 %{
+                   "name" => "cam-auto",
+                   "variants" => [%{"name" => "main stream", "streamName" => "cam1"}]
                  }
                ]
              })

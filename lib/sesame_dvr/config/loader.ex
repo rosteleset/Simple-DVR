@@ -301,7 +301,7 @@ defmodule SesameDvr.Config.Loader do
   def build_onvif_device(_raw), do: {:error, :invalid_onvif_device_format}
 
   defp invalid_camera_name?(name) do
-    String.contains?(name, "/") or name in [".", ".."]
+    not Config.valid_stream_name?(name)
   end
 
   defp build_multi_bitrate_streams(streams) when is_list(streams) do
@@ -363,7 +363,7 @@ defmodule SesameDvr.Config.Loader do
       is_nil(name) ->
         {:error, :missing_name}
 
-      String.contains?(name, ["/", "?", "#"]) or name in [".", ".."] ->
+      not Config.valid_stream_name?(name) ->
         {:error, :invalid_name}
 
       true ->

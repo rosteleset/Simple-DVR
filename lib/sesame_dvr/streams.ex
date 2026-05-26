@@ -1545,11 +1545,7 @@ defmodule SesameDvr.Streams do
   end
 
   defp validate_camera_name(name) do
-    cond do
-      String.contains?(name, "/") -> {:error, :invalid_camera_name}
-      name in [".", ".."] -> {:error, :invalid_camera_name}
-      true -> :ok
-    end
+    if Config.valid_stream_name?(name), do: :ok, else: {:error, :invalid_camera_name}
   end
 
   defp validate_retention_days_limit(retention_days)
