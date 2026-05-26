@@ -7,8 +7,11 @@ defmodule SesameDvr.DVR.FMP4TimelineRewriter do
     state = %{
       sequence_number: Keyword.get(opts, :sequence_number),
       base_decode_time: Keyword.get(opts, :base_decode_time),
+      base_time_us: Keyword.get(opts, :base_time_us),
+      track_timescales: Keyword.get(opts, :track_timescales, %{}),
       first_sequence_number: nil,
-      first_base_decode_time: nil
+      first_base_decode_time_by_track: %{},
+      current_track_id: nil
     }
 
     {data, _state} = rewrite_boxes(data, 0, byte_size(data), state)
@@ -28,6 +31,17 @@ defmodule SesameDvr.DVR.FMP4TimelineRewriter do
 
   def first_track_timescale(_data), do: nil
 
+  def track_timescales(data) when is_binary(data) do
+    data
+    |> find_box(0, byte_size(data), "moov")
+    |> case do
+      nil -> %{}
+      moov -> collect_track_timescales(data, moov.payload_offset, moov.end_offset, %{})
+    end
+  end
+
+  def track_timescales(_data), do: %{}
+
   defp rewrite_boxes(data, offset, end_offset, state) do
     if offset + 8 <= end_offset do
       case read_box(data, offset, end_offset) do
@@ -41,7 +55,12 @@ defmodule SesameDvr.DVR.FMP4TimelineRewriter do
 
           {data, state} =
             if MapSet.member?(@container_boxes, type) do
-              rewrite_boxes(data, box.payload_offset, box.end_offset, state)
+              child_state = maybe_put_current_track_id(data, box, state)
+
+              {data, child_state} =
+                rewrite_boxes(data, box.payload_offset, box.end_offset, child_state)
+
+              {data, %{child_state | current_track_id: state.current_track_id}}
             else
               {data, state}
             end
@@ -75,20 +94,26 @@ defmodule SesameDvr.DVR.FMP4TimelineRewriter do
 
   defp maybe_rewrite_mfhd(data, _box, state), do: {data, state}
 
-  defp maybe_rewrite_tfdt(data, box, %{base_decode_time: base_decode_time} = state)
-       when is_integer(base_decode_time) and base_decode_time >= 0 do
-    with {:ok, original_base_decode_time, version, base_offset} <- read_tfdt(data, box),
-         first_base_decode_time <- state.first_base_decode_time || original_base_decode_time,
+  defp maybe_rewrite_tfdt(data, box, state) do
+    with base_decode_time when is_integer(base_decode_time) and base_decode_time >= 0 <-
+           track_base_decode_time(state),
+         {:ok, original_base_decode_time, version, base_offset} <- read_tfdt(data, box),
+         track_key <- state.current_track_id || :default,
+         first_base_decode_time <-
+           Map.get(state.first_base_decode_time_by_track, track_key, original_base_decode_time),
          rewritten_base_decode_time <-
            base_decode_time + max(original_base_decode_time - first_base_decode_time, 0),
          {:ok, data} <- put_tfdt(data, version, base_offset, rewritten_base_decode_time) do
-      {data, %{state | first_base_decode_time: first_base_decode_time}}
+      {data,
+       %{
+         state
+         | first_base_decode_time_by_track:
+             Map.put(state.first_base_decode_time_by_track, track_key, first_base_decode_time)
+       }}
     else
       _other -> {data, state}
     end
   end
-
-  defp maybe_rewrite_tfdt(data, _box, state), do: {data, state}
 
   defp read_tfdt(data, box) do
     version_offset = box.payload_offset
@@ -116,6 +141,52 @@ defmodule SesameDvr.DVR.FMP4TimelineRewriter do
 
   defp put_tfdt(_data, _version, _base_offset, _value), do: :error
 
+  defp maybe_put_current_track_id(data, %{type: "traf"} = box, state) do
+    %{state | current_track_id: traf_track_id(data, box)}
+  end
+
+  defp maybe_put_current_track_id(_data, _box, state), do: state
+
+  defp traf_track_id(data, box) do
+    data
+    |> find_box(box.payload_offset, box.end_offset, "tfhd")
+    |> case do
+      nil -> nil
+      tfhd -> read_tfhd_track_id(data, tfhd)
+    end
+  end
+
+  defp read_tfhd_track_id(data, %{payload_offset: payload_offset, end_offset: end_offset}) do
+    track_id_offset = payload_offset + 4
+
+    if track_id_offset + 4 <= end_offset do
+      read_u32(data, track_id_offset)
+    end
+  end
+
+  defp track_base_decode_time(%{
+         base_time_us: base_time_us,
+         current_track_id: track_id,
+         track_timescales: track_timescales
+       })
+       when is_integer(base_time_us) and base_time_us >= 0 and is_integer(track_id) and
+              is_map(track_timescales) do
+    case Map.get(track_timescales, track_id) do
+      timescale when is_integer(timescale) and timescale > 0 ->
+        div(base_time_us * timescale, 1_000_000)
+
+      _other ->
+        nil
+    end
+  end
+
+  defp track_base_decode_time(%{base_decode_time: base_decode_time})
+       when is_integer(base_decode_time) and base_decode_time >= 0 do
+    base_decode_time
+  end
+
+  defp track_base_decode_time(_state), do: nil
+
   defp find_track_timescale(data, moov) do
     find_box(data, moov.payload_offset, moov.end_offset, "trak")
     |> case do
@@ -132,6 +203,37 @@ defmodule SesameDvr.DVR.FMP4TimelineRewriter do
       read_mdhd_timescale(data, mdhd_start, mdhd_end)
     else
       _other -> nil
+    end
+  end
+
+  defp trak_track_id(data, trak) do
+    with %{payload_offset: tkhd_start, end_offset: tkhd_end} <-
+           find_box(data, trak.payload_offset, trak.end_offset, "tkhd") do
+      read_tkhd_track_id(data, tkhd_start, tkhd_end)
+    else
+      _other -> nil
+    end
+  end
+
+  defp read_tkhd_track_id(data, payload_offset, end_offset) do
+    cond do
+      payload_offset + 1 > end_offset ->
+        nil
+
+      byte_at(data, payload_offset) == 1 and payload_offset + 24 <= end_offset ->
+        data
+        |> binary_part(payload_offset + 20, 4)
+        |> u32()
+        |> positive_integer()
+
+      byte_at(data, payload_offset) == 0 and payload_offset + 16 <= end_offset ->
+        data
+        |> binary_part(payload_offset + 12, 4)
+        |> u32()
+        |> positive_integer()
+
+      true ->
+        nil
     end
   end
 
@@ -174,6 +276,34 @@ defmodule SesameDvr.DVR.FMP4TimelineRewriter do
         :error ->
           nil
       end
+    end
+  end
+
+  defp collect_track_timescales(data, offset, end_offset, acc) do
+    if offset + 8 <= end_offset do
+      case read_box(data, offset, end_offset) do
+        {:ok, %{type: "trak"} = trak} ->
+          acc =
+            case {trak_track_id(data, trak), trak_timescale(data, trak)} do
+              {track_id, timescale}
+              when is_integer(track_id) and track_id > 0 and is_integer(timescale) and
+                     timescale > 0 ->
+                Map.put(acc, track_id, timescale)
+
+              _other ->
+                acc
+            end
+
+          collect_track_timescales(data, trak.end_offset, end_offset, acc)
+
+        {:ok, box} ->
+          collect_track_timescales(data, box.end_offset, end_offset, acc)
+
+        :error ->
+          acc
+      end
+    else
+      acc
     end
   end
 

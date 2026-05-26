@@ -1276,9 +1276,11 @@ defmodule SesameDvr.Web.ArchiveController do
 
   defp rewrite_motion_media_chunk(conn, data, chunk, relative) do
     timescale = FMP4TimelineRewriter.first_track_timescale(data) || @default_video_timescale
+    track_timescales = FMP4TimelineRewriter.track_timescales(data)
 
     opts =
       []
+      |> maybe_put_motion_track_timescales(track_timescales)
       |> maybe_put_motion_sequence_number(conn.query_params)
       |> maybe_put_motion_base_decode_time(relative, timescale, conn.query_params)
 
@@ -1300,11 +1302,20 @@ defmodule SesameDvr.Web.ArchiveController do
 
   defp maybe_put_motion_sequence_number(opts, _query_params), do: opts
 
+  defp maybe_put_motion_track_timescales(opts, track_timescales)
+       when is_map(track_timescales) and map_size(track_timescales) > 0 do
+    Keyword.put(opts, :track_timescales, track_timescales)
+  end
+
+  defp maybe_put_motion_track_timescales(opts, _track_timescales), do: opts
+
   defp maybe_put_motion_base_decode_time(opts, _relative, timescale, %{"base_us" => value})
        when is_integer(timescale) and timescale > 0 do
     case Integer.parse(value) do
       {base_time_us, ""} when base_time_us >= 0 ->
-        Keyword.put(opts, :base_decode_time, div(base_time_us * timescale, 1_000_000))
+        opts
+        |> Keyword.put(:base_time_us, base_time_us)
+        |> Keyword.put(:base_decode_time, div(base_time_us * timescale, 1_000_000))
 
       _other ->
         opts
@@ -1321,7 +1332,9 @@ defmodule SesameDvr.Web.ArchiveController do
           |> Kernel.*(timescale)
           |> div(1_000)
 
-        Keyword.put(opts, :base_decode_time, base_decode_time)
+        opts
+        |> Keyword.put(:base_time_us, rem(unix_ms, @hour_ms) * 1_000)
+        |> Keyword.put(:base_decode_time, base_decode_time)
 
       {:error, _reason} ->
         opts
