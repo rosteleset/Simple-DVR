@@ -1985,6 +1985,8 @@
       return playMotionArchiveAt(unix, options);
     }
 
+    previewArchiveSeek(availableArchiveTime(unix));
+
     if (state.ranges.length === 0) await loadRanges();
     await ensureExactRangesForUnix(unix);
 
@@ -1996,6 +1998,8 @@
     const archiveSliding = archiveSlidingPlaylistEnabled();
     const end = Math.min(rangeEnd, start + state.requestedDuration);
     if (end <= start) throw new Error("Нет записи на выбранное время");
+
+    previewArchiveSeek(start);
 
     state.mode = "archive";
     state.archiveStart = start;
@@ -2036,8 +2040,31 @@
     });
   }
 
+  function previewArchiveSeek(unix) {
+    if (!Number.isFinite(unix)) return;
+
+    const stopLiveWebRtc = Boolean(state.webrtcContext?.live);
+    state.mode = "archive";
+    state.archiveStart = null;
+    state.archiveEnd = null;
+    state.archiveSliding = false;
+    state.liveFollow = false;
+    state.playheadUnix = unix;
+    els.liveButton.classList.remove("is-live");
+    updateArchivePlaybackToggle();
+    updateClock();
+    updateJumpInput();
+    ensurePlayheadVisible(unix);
+    renderMarkers();
+    setStatus("loading", "");
+
+    if (stopLiveWebRtc) stopWebRtc();
+  }
+
   async function playMotionArchiveAt(unix, options = {}) {
     if (!state.dvrEnabled) throw new Error("DVR disabled");
+    previewArchiveSeek(availableArchiveTime(unix));
+
     if (state.ranges.length === 0) await loadRanges();
     await ensureExactRangesForUnix(unix);
 
@@ -2057,6 +2084,8 @@
     const target = motionArchiveSeekTarget(payload.segments, unix);
     if (!target) throw new Error("Нет событий движения");
     const archiveEnd = motionArchivePayloadEnd(payload, start, playlistEnd);
+
+    previewArchiveSeek(target.archiveUnix);
 
     state.mode = "archive";
     state.archiveStart = start;
