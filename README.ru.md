@@ -194,6 +194,7 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 - `archiveStaleRestartEnabled`: watchdog stale-архива; если ingest producer жив, но новые сегменты не появляются, поток перезапускается
 - `archiveStaleRestartAfterSeconds`: задержка stale-архива перед перезапуском ingest producer, по умолчанию 300 секунд
 - `authBackendUrl`: опциональный глобальный URL auth backend, совместимый с Flussonic play auth request
+- `webrtcUdpPortRange`: опциональный диапазон UDP-портов для native WebRTC ICE sockets, например `40000-40100`; пустое или отсутствующее значение оставляет системный ephemeral range
 - `cameras[]`: список камер (`name`, `source`, `sourceType`, `enabled`, `retentionDays`, `disableAudio`, `ingestProducer`, `authMode`, `authToken`)
 - `name`: стабильный id камеры для API paths, archive paths и stream names; `/`, `.` и `..` запрещены, вместо path separators используйте `_` или `-`
 - `sourceType`: тип источника, одно из `direct`, `push` или `image`. `image` хранит JPEG на сервере и генерирует из него статический видеопоток.
@@ -217,6 +218,8 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 - `SESAME_DVR_STREAM_BULK_CONCURRENCY`: максимальная параллельность runtime start/stop/enable/disable в `POST /api/streams/bulk`, по умолчанию `20`. Bulk enable/disable пишут persistent config один раз на пачку, а затем перезапускают затронутые runtime с этим лимитом параллельности. Delete остаётся последовательным.
 
 `ffmpeg_nif` является единственным ingest backend. Он открывает RTSP/URL через libavformat, пишет self-initializing fMP4 segments напрямую в archive volume, поддерживает native H.264 плюс поддерживаемый браузером HEVC WebRTC/WHEP forwarding, G.711 PCMA/PCMU audio passthrough для WebRTC и умеет генерировать статический H.264/fMP4 archive/HLS и WHEP samples из JPEG-источника. В protected runtime нет CLI fallback при недоступной native `.so`. Сборка локального NIF:
+
+Для firewall-friendly WebRTC deployment задайте глобальный `webrtcUdpPortRange`, например `40000-40100`, и откройте этот UDP диапазон на firewall.
 
 ```bash
 scripts/build-sesame-dvr-native.sh

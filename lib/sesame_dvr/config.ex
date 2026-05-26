@@ -35,6 +35,7 @@ defmodule SesameDvr.Config do
             archive_stale_restart_enabled: true,
             archive_stale_restart_after_seconds: 300,
             auth_backend_url: nil,
+            webrtc_udp_port_range: nil,
             storage: nil,
             cameras: [],
             multi_bitrate_streams: [],
@@ -53,6 +54,15 @@ defmodule SesameDvr.Config do
   end
 
   def valid_stream_name?(_name), do: false
+
+  def valid_udp_port_range?({min, max})
+      when is_integer(min) and is_integer(max) and min > 0 and max <= 65_535 and min <= max,
+      do: true
+
+  def valid_udp_port_range?(_range), do: false
+
+  def udp_port_range_to_string(nil), do: nil
+  def udp_port_range_to_string({min, max}), do: "#{min}-#{max}"
 
   defmodule Camera do
     @moduledoc false

@@ -167,6 +167,7 @@ Key parameters:
 - `archiveStaleRestartEnabled`: stale-archive watchdog; when the ingest producer is alive but new segments stop appearing, the stream is restarted
 - `archiveStaleRestartAfterSeconds`: stale-archive delay before restarting the ingest producer, defaults to 300 seconds
 - `authBackendUrl`: optional global authorization backend URL compatible with Flussonic play auth requests
+- `webrtcUdpPortRange`: optional UDP port range for native WebRTC ICE sockets, for example `40000-40100`; leave empty or omit it to use the OS ephemeral range
 - `cameras[]`: camera list (`name`, `source`, `sourceType`, `enabled`, `retentionDays`, `disableAudio`, `ingestProducer`, `authMode`, `authToken`)
 - `name`: stable camera id used in API paths, archive paths, and stream names; `/`, `.`, and `..` are rejected, use `_` or `-` instead of path separators
 - `sourceType`: input mode, one of `direct`, `udp_multicast`, `push`, or `image`. `udp_multicast` accepts UDP multicast input through native ingest; `image` stores a JPEG source on the server and generates a static video stream from it; long-term archive is disabled by default, but the stream still keeps the last `liveWindow` fMP4 segments as a live buffer.
@@ -205,6 +206,8 @@ ingest hot path only broadcasts copied H.264/HEVC video samples and optional
 G.711 audio packets from the existing libavformat packet loop. HEVC is selected
 only when the camera metadata reports HEVC/H.265 and the browser offer
 advertises `H265/90000` or `HEVC/90000`.
+Set `webrtcUdpPortRange`, for example `40000-40100`, when deployments need a
+narrow firewall allowlist for WebRTC UDP traffic.
 
 Current experimental scope:
 

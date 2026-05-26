@@ -1065,6 +1065,8 @@ fn nif_webrtc_whep_offer(
     offer_sdp: String,
     video_codec: String,
     audio_codec: String,
+    udp_port_min: u16,
+    udp_port_max: u16,
 ) -> NifResult<(Atom, String, String)> {
     if let Err(error) = license_guard::require_any(&["webrtc_whep", "webrtc"]) {
         return Ok((
@@ -1083,6 +1085,11 @@ fn nif_webrtc_whep_offer(
     };
 
     let audio_codec = webrtc_live::WebrtcAudioCodec::from_name(&audio_codec);
+    let udp_port_range =
+        match webrtc_live::WebrtcUdpPortRange::new(udp_port_min, udp_port_max) {
+            Ok(range) => range,
+            Err(reason) => return Ok((atoms::error(), String::new(), reason)),
+        };
     let sample_plan = match license_guard::webrtc_codec_sample_plan(
         &camera_name,
         codec.label(),
@@ -1099,7 +1106,14 @@ fn nif_webrtc_whep_offer(
         }
     };
 
-    match webrtc_live::whep_offer(camera_name, offer_sdp, codec, audio_codec, sample_plan) {
+    match webrtc_live::whep_offer(
+        camera_name,
+        offer_sdp,
+        codec,
+        audio_codec,
+        sample_plan,
+        udp_port_range,
+    ) {
         Ok(answer) => Ok((atoms::ok(), answer.session_id, answer.answer_sdp)),
         Err(reason) => Ok((atoms::error(), String::new(), reason)),
     }

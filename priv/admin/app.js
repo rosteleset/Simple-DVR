@@ -61,6 +61,7 @@
     archiveStaleRestartEnabled: "boolean",
     archiveStaleRestartAfterSeconds: "integer",
     authBackendUrl: "optional-string",
+    webrtcUdpPortRange: "optional-string",
     interfaceLanguage: "string"
   };
   const HLS_BUFFER_CONFIG = {

@@ -61,6 +61,10 @@ defmodule SesameDvr.Config.Writer do
     |> put_optional("adminUiPasswordHash", config.admin_ui_password_hash)
     |> put_optional("managementTokenHash", config.management_token_hash)
     |> put_optional("authBackendUrl", config.auth_backend_url)
+    |> put_optional(
+      "webrtcUdpPortRange",
+      Config.udp_port_range_to_string(config.webrtc_udp_port_range)
+    )
     |> put_storage(config)
   end
 
@@ -76,6 +80,10 @@ defmodule SesameDvr.Config.Writer do
     |> Map.delete("agents")
     |> Map.delete("agentCameras")
     |> Map.put("authBackendUrl", config.auth_backend_url)
+    |> Map.put(
+      "webrtcUdpPortRange",
+      Config.udp_port_range_to_string(config.webrtc_udp_port_range)
+    )
     |> Map.put("adminUiPasswordConfigured", true)
     |> Map.put("adminUiPasswordChangeRequired", not admin_password_configured?(config))
     |> Map.put("managementTokenConfigured", management_token_configured?(config))

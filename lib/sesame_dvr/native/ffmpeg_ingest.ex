@@ -677,18 +677,33 @@ defmodule SesameDvr.Native.FFmpegIngest do
   end
 
   def webrtc_whep_offer(camera_name, offer_sdp) do
-    webrtc_whep_offer(camera_name, offer_sdp, "h264", "none")
+    webrtc_whep_offer(camera_name, offer_sdp, "h264", "none", nil)
   end
 
   def webrtc_whep_offer(camera_name, offer_sdp, video_codec)
       when is_binary(camera_name) and is_binary(offer_sdp) and is_binary(video_codec) do
-    webrtc_whep_offer(camera_name, offer_sdp, video_codec, "none")
+    webrtc_whep_offer(camera_name, offer_sdp, video_codec, "none", nil)
   end
 
   def webrtc_whep_offer(camera_name, offer_sdp, video_codec, audio_codec)
       when is_binary(camera_name) and is_binary(offer_sdp) and is_binary(video_codec) and
              is_binary(audio_codec) do
-    case nif_webrtc_whep_offer(camera_name, offer_sdp, video_codec, audio_codec) do
+    webrtc_whep_offer(camera_name, offer_sdp, video_codec, audio_codec, nil)
+  end
+
+  def webrtc_whep_offer(camera_name, offer_sdp, video_codec, audio_codec, udp_port_range)
+      when is_binary(camera_name) and is_binary(offer_sdp) and is_binary(video_codec) and
+             is_binary(audio_codec) do
+    {udp_port_min, udp_port_max} = udp_port_range_tuple(udp_port_range)
+
+    case nif_webrtc_whep_offer(
+           camera_name,
+           offer_sdp,
+           video_codec,
+           audio_codec,
+           udp_port_min,
+           udp_port_max
+         ) do
       {:ok, session_id, answer_sdp}
       when is_binary(session_id) and is_binary(answer_sdp) and session_id != "" ->
         {:ok, %{session_id: session_id, answer_sdp: answer_sdp}}
@@ -704,6 +719,15 @@ defmodule SesameDvr.Native.FFmpegIngest do
   catch
     :exit, reason -> {:error, reason}
   end
+
+  defp udp_port_range_tuple(nil), do: {0, 0}
+
+  defp udp_port_range_tuple({min, max})
+       when is_integer(min) and is_integer(max) and min > 0 and max <= 65_535 and min <= max do
+    {min, max}
+  end
+
+  defp udp_port_range_tuple(_range), do: {0, 0}
 
   def webrtc_close(session_id) when is_binary(session_id) do
     case nif_webrtc_close(session_id) do
@@ -940,8 +964,15 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp nif_segment_index_resource_latest(_resource), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_segment_index_resource_snapshot(_resource), do: :erlang.nif_error(:nif_not_loaded)
 
-  defp nif_webrtc_whep_offer(_camera_name, _offer_sdp, _video_codec, _audio_codec),
-    do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_webrtc_whep_offer(
+         _camera_name,
+         _offer_sdp,
+         _video_codec,
+         _audio_codec,
+         _udp_port_min,
+         _udp_port_max
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_webrtc_close(_session_id), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_webrtc_sessions, do: :erlang.nif_error(:nif_not_loaded)

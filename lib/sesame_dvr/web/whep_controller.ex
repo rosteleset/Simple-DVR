@@ -14,13 +14,13 @@ defmodule SesameDvr.Web.WhepController do
 
   def play(conn, camera_name) do
     case ControllerHelpers.fetch_camera(camera_name) do
-      {:ok, _config, camera} ->
+      {:ok, config, camera} ->
         with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "webrtc", false),
              {:ok, conn} <- ControllerHelpers.authorize_license(conn, ["webrtc", "webrtc_whep"]),
              :ok <- PlaybackClientLimit.authorize_webrtc(conn),
              {:ok, body, conn} <- read_sdp(conn, ""),
              {:ok, answer} <-
-               webrtc_whep_offer(camera, body) do
+               webrtc_whep_offer(config, camera, body) do
           WebRTCSessionStore.track(conn, camera.name, answer.session_id)
 
           conn
@@ -136,16 +136,26 @@ defmodule SesameDvr.Web.WhepController do
   defp offer_error?(reason) when is_binary(reason), do: String.contains?(reason, "offer")
   defp offer_error?(_reason), do: false
 
-  defp webrtc_whep_offer(camera, body) do
+  defp webrtc_whep_offer(config, camera, body) do
     with {:ok, video_codec} <- webrtc_video_codec(camera) do
       audio_codec = webrtc_audio_codec(camera)
+      udp_port_range = Map.get(config, :webrtc_udp_port_range)
 
       case Application.get_env(:sesame_dvr, :webrtc_whep_offer_fun) do
+        fun when is_function(fun, 5) ->
+          fun.(camera.name, body, video_codec, audio_codec, udp_port_range)
+
         fun when is_function(fun, 4) ->
           fun.(camera.name, body, video_codec, audio_codec)
 
         _other ->
-          FFmpegIngest.webrtc_whep_offer(camera.name, body, video_codec, audio_codec)
+          FFmpegIngest.webrtc_whep_offer(
+            camera.name,
+            body,
+            video_codec,
+            audio_codec,
+            udp_port_range
+          )
       end
     end
   end

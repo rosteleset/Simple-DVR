@@ -13,6 +13,7 @@ base64 = "0.22"
 bytes = "1"
 ffmpeg-next = "8"
 futures = "0.3"
+ice = { package = "webrtc-ice", version = "0.17" }
 interceptor = "0.17"
 libloading = "0.8"
 libc = "0.2"

@@ -1084,7 +1084,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "previewJpegEnabled" => false,
              "previewJpegScale" => "320p",
              "previewMaxConcurrency" => 1,
-             "segmentDuration" => 4
+             "segmentDuration" => 4,
+             "webrtcUdpPortRange" => nil
            } = Jason.decode!(show_conn.resp_body)
 
     assert dvr_root == Store.get().dvr_root
@@ -1101,7 +1102,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
           "previewJpegScale" => "480p",
           "previewMaxConcurrency" => 4,
           "segmentDuration" => 6.5,
-          "previewEnabled" => false
+          "previewEnabled" => false,
+          "webrtcUdpPortRange" => "40000-40100"
         })
       )
       |> put_json_content_type()
@@ -1117,7 +1119,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "previewJpegScale" => "480p",
              "previewMaxConcurrency" => 4,
              "segmentDuration" => 6.5,
-             "previewEnabled" => false
+             "previewEnabled" => false,
+             "webrtcUdpPortRange" => "40000-40100"
            } = Jason.decode!(update_conn.resp_body)
 
     assert Store.get().auth_backend_url == "https://auth.example.test/play"
@@ -1128,6 +1131,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert Store.get().preview_max_concurrency == 4
     assert Store.get().segment_duration == 6.5
     assert Store.get().preview_enabled == false
+    assert Store.get().webrtc_udp_port_range == {40_000, 40_100}
 
     persisted = config_path |> File.read!() |> Jason.decode!()
     assert persisted["authBackendUrl"] == "https://auth.example.test/play"
@@ -1138,6 +1142,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert persisted["previewMaxConcurrency"] == 4
     assert persisted["segmentDuration"] == 6.5
     assert persisted["previewEnabled"] == false
+    assert persisted["webrtcUdpPortRange"] == "40000-40100"
     refute Map.has_key?(persisted, legacy_key("MirrorEnabled"))
     refute Map.has_key?(persisted, legacy_key("PruneMirroredLegacyEnabled"))
     refute Map.has_key?(persisted, legacy_key("PruneMirroredLegacyMinAgeSeconds"))
@@ -1325,6 +1330,21 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     assert %{"error" => "invalid_global_config_value"} = Jason.decode!(update_conn.resp_body)
     assert Store.get().ingest_producer == "ffmpeg_nif"
+  end
+
+  test "rejects invalid WebRTC UDP port range through global admin config" do
+    update_conn =
+      conn(:patch, "/api/config", Jason.encode!(%{"webrtcUdpPortRange" => "40100-40000"}))
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert update_conn.status == 422
+
+    assert %{"error" => "invalid_global_config", "reason" => reason} =
+             Jason.decode!(update_conn.resp_body)
+
+    assert reason =~ "invalid_webrtc_udp_port_range"
+    assert Store.get().webrtc_udp_port_range == nil
   end
 
   test "stores admin ui password hash and allows cookie login", %{config_path: config_path} do

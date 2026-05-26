@@ -51,6 +51,7 @@ defmodule SesameDvr.Config.Loader do
          {:ok, agents} <- build_agents(Map.get(raw, "agents", [])),
          {:ok, agent_cameras} <- build_agent_cameras(Map.get(raw, "agentCameras", [])),
          {:ok, ingest_producer} <- ingest_producer_value(raw, "ingestProducer", "ffmpeg_nif"),
+         {:ok, webrtc_udp_port_range} <- webrtc_udp_port_range_value(raw),
          {:ok, storage} <- storage_value(raw, dvr_root) do
       {:ok,
        %Config{
@@ -77,6 +78,7 @@ defmodule SesameDvr.Config.Loader do
          archive_stale_restart_after_seconds:
            integer_value(raw, "archiveStaleRestartAfterSeconds", 300),
          auth_backend_url: optional_string(raw, "authBackendUrl"),
+         webrtc_udp_port_range: webrtc_udp_port_range,
          storage: storage,
          cameras: cameras,
          multi_bitrate_streams: multi_bitrate_streams,
@@ -718,6 +720,39 @@ defmodule SesameDvr.Config.Loader do
 
       _other ->
         default
+    end
+  end
+
+  defp webrtc_udp_port_range_value(raw) do
+    case Map.get(raw, "webrtcUdpPortRange") do
+      nil ->
+        {:ok, nil}
+
+      value when is_binary(value) ->
+        parse_webrtc_udp_port_range(String.trim(value))
+
+      _other ->
+        {:error, :invalid_webrtc_udp_port_range}
+    end
+  end
+
+  defp parse_webrtc_udp_port_range("") do
+    {:ok, nil}
+  end
+
+  defp parse_webrtc_udp_port_range(value) do
+    case String.split(value, "-", parts: 2) do
+      [min_string, max_string] ->
+        with {min, ""} <- Integer.parse(String.trim(min_string)),
+             {max, ""} <- Integer.parse(String.trim(max_string)),
+             true <- Config.valid_udp_port_range?({min, max}) do
+          {:ok, {min, max}}
+        else
+          _other -> {:error, :invalid_webrtc_udp_port_range}
+        end
+
+      _other ->
+        {:error, :invalid_webrtc_udp_port_range}
     end
   end
 

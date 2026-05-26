@@ -37,6 +37,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert conn.resp_body =~ "Обновления"
     refute conn.resp_body =~ "WHEP base URL"
     assert conn.resp_body =~ "Auth backend URL"
+    assert conn.resp_body =~ "WebRTC UDP port range"
     assert conn.resp_body =~ "Global config"
     assert conn.resp_body =~ ~s(data-i18n="interfaceLanguage")
     assert conn.resp_body =~ ~s(data-global-config-field="interfaceLanguage")
@@ -46,6 +47,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert conn.resp_body =~ ~s(data-global-config-field="previewMaxConcurrency")
     assert conn.resp_body =~ ~s(data-global-config-field="onvifEventPullIntervalMs")
     assert conn.resp_body =~ ~s(data-global-config-field="segmentDuration")
+    assert conn.resp_body =~ ~s(data-global-config-field="webrtcUdpPortRange")
     refute conn.resp_body =~ ~s(data-global-config-field="rtmpPushEnabled")
     refute conn.resp_body =~ ~s(data-global-config-field="srsStreamMonitorEnabled")
     refute conn.resp_body =~ "RTMP push URL"
@@ -89,7 +91,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert conn.resp_body =~ "beam-state-sizes"
     assert conn.resp_body =~ ~s(aria-label="Новый поток")
     assert conn.resp_body =~ "Сводная статистика потоков"
-    assert conn.resp_body =~ "Поиск по имени или URL"
+    assert conn.resp_body =~ "Поиск по названию, имени или URL"
     assert conn.resp_body =~ "3d / 6h / 180m"
     assert conn.resp_body =~ "bulk-toolbar"
     assert conn.resp_body =~ "Все видимые"
@@ -359,6 +361,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "UPDATE_BANNER_DISMISSED_KEY"
     refute js_conn.resp_body =~ "updateFfmpegArgsVisibility"
     assert js_conn.resp_body =~ "GLOBAL_CONFIG_FIELD_TYPES"
+    assert js_conn.resp_body =~ "webrtcUdpPortRange"
     assert js_conn.resp_body =~ "serverConfigPayload"
     assert js_conn.resp_body =~ "globalConfigFields"
     assert js_conn.resp_body =~ "previewJpegLatestUrl"

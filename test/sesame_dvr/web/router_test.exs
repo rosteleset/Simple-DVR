@@ -818,7 +818,9 @@ defmodule SesameDvr.Web.RouterTest do
         push: %Push{transport: "rtmp", stream_name: stream_name}
     }
 
-    :sys.replace_state(Store, fn config -> %{config | cameras: [push_camera]} end)
+    :sys.replace_state(Store, fn config ->
+      %{config | cameras: [push_camera], webrtc_udp_port_range: {40_000, 40_100}}
+    end)
 
     assert :stored =
              FFprobeStore.put_runtime_metadata(camera_name, PushEndpoint.pull_url(stream_name), %{
@@ -831,7 +833,8 @@ defmodule SesameDvr.Web.RouterTest do
     Application.put_env(:sesame_dvr, :webrtc_whep_offer_fun, fn ^camera_name,
                                                                 "offer",
                                                                 "h264",
-                                                                "none" ->
+                                                                "none",
+                                                                {40_000, 40_100} ->
       {:ok, %{session_id: "rtc-push-test", answer_sdp: "answer"}}
     end)
 

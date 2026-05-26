@@ -696,6 +696,7 @@ defmodule SesameDvr.Config.Store do
 
   @string_global_keys MapSet.new(["dvrRoot"])
   @optional_string_global_keys MapSet.new(["authBackendUrl"])
+  @optional_range_string_global_keys MapSet.new(["webrtcUdpPortRange"])
   @password_global_keys MapSet.new(["adminUiPassword", "managementToken"])
 
   @integer_global_keys MapSet.new([
@@ -731,6 +732,7 @@ defmodule SesameDvr.Config.Store do
                         [
                           @string_global_keys,
                           @optional_string_global_keys,
+                          @optional_range_string_global_keys,
                           @integer_global_keys,
                           @number_global_keys,
                           @boolean_global_keys,
@@ -778,6 +780,9 @@ defmodule SesameDvr.Config.Store do
 
       MapSet.member?(@optional_string_global_keys, key) ->
         {:ok, normalize_optional_string(value)}
+
+      MapSet.member?(@optional_range_string_global_keys, key) ->
+        normalize_optional_range_string(value)
 
       MapSet.member?(@password_global_keys, key) ->
         normalize_password(value)
@@ -900,6 +905,16 @@ defmodule SesameDvr.Config.Store do
     value = String.trim(value)
     if value == "", do: nil, else: value
   end
+
+  defp normalize_optional_string(_value), do: nil
+
+  defp normalize_optional_range_string(nil), do: {:ok, nil}
+
+  defp normalize_optional_range_string(value) when is_binary(value) do
+    {:ok, normalize_optional_string(value)}
+  end
+
+  defp normalize_optional_range_string(_value), do: {:error, :invalid_global_config_value}
 
   defp maybe_put_admin_password_hash(raw, nil), do: raw
 

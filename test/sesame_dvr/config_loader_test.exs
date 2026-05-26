@@ -461,6 +461,7 @@ defmodule SesameDvr.Config.LoaderTest do
         "archiveStaleRestartEnabled" => false,
         "archiveStaleRestartAfterSeconds" => 180,
         "authBackendUrl" => "https://auth.example.test/play",
+        "webrtcUdpPortRange" => "40000-40100",
         "onvifDevices" => [
           %{
             "host" => "CAMERA-1.local",
@@ -541,6 +542,7 @@ defmodule SesameDvr.Config.LoaderTest do
     assert config.archive_stale_restart_enabled == false
     assert config.archive_stale_restart_after_seconds == 180
     assert config.auth_backend_url == "https://auth.example.test/play"
+    assert config.webrtc_udp_port_range == {40_000, 40_100}
 
     assert [
              %{
@@ -598,6 +600,19 @@ defmodule SesameDvr.Config.LoaderTest do
                "ingestProducer" => "membrane",
                "cameras" => []
              })
+  end
+
+  test "rejects invalid WebRTC UDP port range" do
+    for value <- ["40100-40000", "0-40100", "40000", "40000:40100", "40000-70000"] do
+      assert {:error, :invalid_webrtc_udp_port_range} =
+               Loader.from_map(%{
+                 "webrtcUdpPortRange" => value,
+                 "cameras" => []
+               })
+    end
+
+    assert {:error, :invalid_webrtc_udp_port_range} =
+             Loader.from_map(%{"webrtcUdpPortRange" => 40_000, "cameras" => []})
   end
 
   test "rejects undocumented ingest producer aliases" do

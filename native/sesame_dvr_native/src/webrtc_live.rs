@@ -1,5 +1,6 @@
 use crate::license_guard::WebrtcSamplePlan;
 use bytes::Bytes;
+use ice::udp_network::{EphemeralUDP, UDPNetwork};
 use interceptor::registry::Registry;
 use media::Sample;
 use once_cell::sync::Lazy;
@@ -16,6 +17,7 @@ use webrtc::api::interceptor_registry::register_default_interceptors;
 use webrtc::api::media_engine::{
     MediaEngine, MIME_TYPE_H264, MIME_TYPE_HEVC, MIME_TYPE_PCMA, MIME_TYPE_PCMU,
 };
+use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
@@ -60,6 +62,26 @@ pub enum WebrtcVideoCodec {
 pub enum WebrtcAudioCodec {
     Pcma,
     Pcmu,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WebrtcUdpPortRange {
+    pub min: u16,
+    pub max: u16,
+}
+
+impl WebrtcUdpPortRange {
+    pub fn new(min: u16, max: u16) -> Result<Option<Self>, String> {
+        if min == 0 && max == 0 {
+            return Ok(None);
+        }
+
+        if min == 0 || max == 0 || max < min {
+            return Err(format!("webrtc_invalid_udp_port_range:{min}-{max}"));
+        }
+
+        Ok(Some(Self { min, max }))
+    }
 }
 
 impl WebrtcVideoCodec {
@@ -174,6 +196,7 @@ pub fn whep_offer(
     video_codec: WebrtcVideoCodec,
     audio_codec: Option<WebrtcAudioCodec>,
     sample_plan: WebrtcSamplePlan,
+    udp_port_range: Option<WebrtcUdpPortRange>,
 ) -> Result<WhepAnswer, String> {
     let runtime = WEBRTC_RUNTIME.as_ref().map_err(Clone::clone)?;
     runtime.block_on(async move {
@@ -183,6 +206,7 @@ pub fn whep_offer(
             video_codec,
             audio_codec,
             sample_plan,
+            udp_port_range,
         )
         .await
     })
@@ -330,6 +354,7 @@ async fn create_whep_session(
     video_codec: WebrtcVideoCodec,
     audio_codec: Option<WebrtcAudioCodec>,
     sample_plan: WebrtcSamplePlan,
+    udp_port_range: Option<WebrtcUdpPortRange>,
 ) -> Result<WhepAnswer, String> {
     if !offer_supports_codec(&offer_sdp, video_codec) {
         return Err(format!(
@@ -348,7 +373,15 @@ async fn create_whep_session(
     let registry = register_default_interceptors(Registry::new(), &mut media_engine)
         .map_err(|e| format!("webrtc_register_interceptors_failed:{e}"))?;
 
+    let mut setting_engine = SettingEngine::default();
+    if let Some(range) = udp_port_range {
+        let udp_network = EphemeralUDP::new(range.min, range.max)
+            .map_err(|e| format!("webrtc_udp_port_range_failed:{e}"))?;
+        setting_engine.set_udp_network(UDPNetwork::Ephemeral(udp_network));
+    }
+
     let api = APIBuilder::new()
+        .with_setting_engine(setting_engine)
         .with_media_engine(media_engine)
         .with_interceptor_registry(registry)
         .build();
@@ -563,6 +596,20 @@ mod tests {
         let offer = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 8\r\na=rtpmap:8 PCMA/16000\r\n";
 
         assert!(!offer_supports_audio_codec(offer, WebrtcAudioCodec::Pcma));
+    }
+
+    #[test]
+    fn udp_port_range_accepts_disabled_or_bounded_range() {
+        assert_eq!(WebrtcUdpPortRange::new(0, 0).unwrap(), None);
+        assert_eq!(
+            WebrtcUdpPortRange::new(40_000, 40_100).unwrap(),
+            Some(WebrtcUdpPortRange {
+                min: 40_000,
+                max: 40_100
+            })
+        );
+        assert!(WebrtcUdpPortRange::new(40_100, 40_000).is_err());
+        assert!(WebrtcUdpPortRange::new(0, 40_100).is_err());
     }
 }
 

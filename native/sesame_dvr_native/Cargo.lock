@@ -1990,6 +1990,7 @@ dependencies = [
  "time",
  "tokio",
  "webrtc",
+ "webrtc-ice",
  "webrtc-media",
 ]
 

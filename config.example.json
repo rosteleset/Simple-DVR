@@ -14,6 +14,7 @@
   "archiveStaleRestartEnabled": true,
   "archiveStaleRestartAfterSeconds": 120,
   "authBackendUrl": "https://auth.example.invalid/play",
+  "webrtcUdpPortRange": "40000-40100",
   "cameras": [
     {
       "name": "cam1",
