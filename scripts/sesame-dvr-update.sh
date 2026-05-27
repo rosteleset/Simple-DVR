@@ -29,8 +29,13 @@ ROLLBACK_STATE_PATH="${SESAME_DVR_ROLLBACK_STATE_PATH:-}"
 
 INSTALL_DIR="/opt/sesame-dvr"
 STATE_DIR="/var/lib/sesame-dvr"
+CONFIG_PATH=""
+ENV_FILE=""
 TMP_DIR="/var/dvr/tmp"
+DVR_ROOT="/var/dvr"
 SERVICE="sesame-dvr"
+SERVICE_USER=""
+SERVICE_GROUP=""
 PORT="${PORT:-3000}"
 ALLOW_UNSUPPORTED_OS=0
 PREFLIGHT_ONLY=0
@@ -83,8 +88,13 @@ Options:
   --install-profile NAME        Apply path/service defaults: standard, rbt, video-server, onvif.
   --install-dir PATH            Default: $INSTALL_DIR
   --state-dir PATH              Default: $STATE_DIR
+  --config-path PATH            Default: <state-dir>/config.json.
+  --env-file PATH               Default: <state-dir>/sesame-dvr.env.
   --tmp-dir PATH                Default: $TMP_DIR
+  --dvr-root PATH               Default: $DVR_ROOT
   --service NAME                Default: $SERVICE
+  --user NAME                   Runtime user passed to the installer.
+  --group NAME                  Runtime group passed to the installer.
   --port PORT                   Local runtime HTTP port. Default: $PORT
   --management-token TOKEN      Token for current-license precheck and installer smoke.
   --publish-service             Refresh managed nginx publication during update.
@@ -439,15 +449,45 @@ while [[ $# -gt 0 ]]; do
       INSTALLER_ARGS+=("$1" "$2")
       shift 2
       ;;
+    --config-path)
+      require_arg "$1" "${2:-}"
+      CONFIG_PATH="$2"
+      INSTALLER_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --env-file)
+      require_arg "$1" "${2:-}"
+      ENV_FILE="$2"
+      INSTALLER_ARGS+=("$1" "$2")
+      shift 2
+      ;;
     --tmp-dir)
       require_arg "$1" "${2:-}"
       TMP_DIR="$2"
       INSTALLER_ARGS+=("$1" "$2")
       shift 2
       ;;
+    --dvr-root)
+      require_arg "$1" "${2:-}"
+      DVR_ROOT="$2"
+      INSTALLER_ARGS+=("$1" "$2")
+      shift 2
+      ;;
     --service)
       require_arg "$1" "${2:-}"
       SERVICE="$2"
+      INSTALLER_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --user)
+      require_arg "$1" "${2:-}"
+      SERVICE_USER="$2"
+      INSTALLER_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --group)
+      require_arg "$1" "${2:-}"
+      SERVICE_GROUP="$2"
       INSTALLER_ARGS+=("$1" "$2")
       shift 2
       ;;
@@ -560,6 +600,16 @@ resolve_update_state_paths() {
   [[ -n "$UPDATE_LOG_PATH" ]] || UPDATE_LOG_PATH="$STATE_DIR/update/update.log"
   [[ -n "$UPDATE_PLAN_PATH" ]] || UPDATE_PLAN_PATH="$STATE_DIR/update/plan.json"
   [[ -n "$ROLLBACK_STATE_PATH" ]] || ROLLBACK_STATE_PATH="$STATE_DIR/update/rollback.json"
+}
+
+preserve_instance_publication_scope() {
+  if [[ "$PUBLISH_SERVICE_MODE" != "auto" || "$SERVICE" == "sesame-dvr" ]]; then
+    return 0
+  fi
+
+  PUBLISH_SERVICE_MODE="disabled"
+  INSTALLER_ARGS+=(--no-publish-service)
+  log "disabled nginx auto-refresh for non-default service $SERVICE"
 }
 
 acquire_update_lock() {
@@ -2044,6 +2094,7 @@ main() {
   need_cmd python3
   need_cmd flock
   resolve_update_state_paths
+  preserve_instance_publication_scope
 
   acquire_update_lock
 

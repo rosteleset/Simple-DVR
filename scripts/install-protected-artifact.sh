@@ -3088,11 +3088,20 @@ write_update_runner_file() {
 set -euo pipefail
 
 STATE_DIR="${SESAME_DVR_STATE_DIR:-/var/lib/sesame-dvr}"
+INSTALL_DIR="${SESAME_DVR_INSTALL_DIR:-/opt/sesame-dvr}"
+CONFIG_PATH="${SESAME_DVR_CONFIG_PATH:-$STATE_DIR/config.json}"
+ENV_FILE="${SESAME_DVR_ENV_FILE:-$STATE_DIR/sesame-dvr.env}"
+TMP_DIR="${SESAME_DVR_TMP_DIR:-/var/dvr/tmp}"
+DVR_ROOT="${SESAME_DVR_DVR_ROOT:-/var/dvr}"
+PRIMARY_SERVICE="${SESAME_DVR_PRIMARY_SERVICE:-sesame-dvr}"
+PORT="${SESAME_DVR_PORT:-${PORT:-3000}}"
 UPDATE_STATE_DIR="${SESAME_DVR_UPDATE_STATE_DIR:-$STATE_DIR/update}"
 UPDATE_STATUS_PATH="${SESAME_DVR_UPDATE_STATUS_PATH:-$UPDATE_STATE_DIR/status.json}"
 UPDATE_LOG_PATH="${SESAME_DVR_UPDATE_LOG_PATH:-$UPDATE_STATE_DIR/update.log}"
 SERVICE_USER="${SESAME_DVR_UPDATE_SERVICE_USER:-sesame-dvr}"
 SERVICE_GROUP="${SESAME_DVR_UPDATE_SERVICE_GROUP:-sesame-dvr}"
+INSTALL_SERVICE_USER="${SESAME_DVR_SERVICE_USER:-$SERVICE_USER}"
+INSTALL_SERVICE_GROUP="${SESAME_DVR_SERVICE_GROUP:-$SERVICE_GROUP}"
 UPDATER="${SESAME_DVR_UPDATER:-/usr/local/sbin/sesame-dvr-update}"
 ACTION="${SESAME_DVR_UPDATE_ACTION:-update}"
 
@@ -3252,15 +3261,24 @@ main() {
     args+=(--wait-seconds "$SESAME_DVR_UPDATE_WAIT_SECONDS")
   fi
 
+  args+=(
+    --install-dir "$INSTALL_DIR"
+    --state-dir "$STATE_DIR"
+    --config-path "$CONFIG_PATH"
+    --env-file "$ENV_FILE"
+    --tmp-dir "$TMP_DIR"
+    --dvr-root "$DVR_ROOT"
+    --service "$PRIMARY_SERVICE"
+    --user "$INSTALL_SERVICE_USER"
+    --group "$INSTALL_SERVICE_GROUP"
+    --port "$PORT"
+  )
+
   local rc
   set +e
   {
     printf '\n[%s] starting Sesame DVR %s\n' "$(timestamp)" "$ACTION"
-    if [[ "${#args[@]}" -gt 0 ]]; then
-      "$UPDATER" "${args[@]}"
-    else
-      "$UPDATER"
-    fi
+    "$UPDATER" "${args[@]}"
     rc=$?
     printf '[%s] Sesame DVR %s exited rc=%s\n' "$(timestamp)" "$ACTION" "$rc"
   } >> "$UPDATE_LOG_PATH" 2>&1
@@ -3301,7 +3319,16 @@ Type=oneshot
 User=root
 Group=root
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/bin
+Environment=SESAME_DVR_INSTALL_DIR=$INSTALL_DIR
 Environment=SESAME_DVR_STATE_DIR=$STATE_DIR
+Environment=SESAME_DVR_CONFIG_PATH=$CONFIG_PATH
+Environment=SESAME_DVR_ENV_FILE=$ENV_FILE
+Environment=SESAME_DVR_TMP_DIR=$TMP_DIR
+Environment=SESAME_DVR_DVR_ROOT=$DVR_ROOT
+Environment=SESAME_DVR_PRIMARY_SERVICE=$PRIMARY_SERVICE
+Environment=SESAME_DVR_PORT=$PORT
+Environment=SESAME_DVR_SERVICE_USER=$SERVICE_USER
+Environment=SESAME_DVR_SERVICE_GROUP=$SERVICE_GROUP
 Environment=SESAME_DVR_UPDATE_STATE_DIR=$update_state_dir
 Environment=SESAME_DVR_UPDATE_STATUS_PATH=$update_state_dir/status.json
 Environment=SESAME_DVR_UPDATE_LOG_PATH=$update_state_dir/update.log
@@ -3340,7 +3367,16 @@ User=root
 Group=root
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/bin
 Environment=SESAME_DVR_UPDATE_ACTION=rollback
+Environment=SESAME_DVR_INSTALL_DIR=$INSTALL_DIR
 Environment=SESAME_DVR_STATE_DIR=$STATE_DIR
+Environment=SESAME_DVR_CONFIG_PATH=$CONFIG_PATH
+Environment=SESAME_DVR_ENV_FILE=$ENV_FILE
+Environment=SESAME_DVR_TMP_DIR=$TMP_DIR
+Environment=SESAME_DVR_DVR_ROOT=$DVR_ROOT
+Environment=SESAME_DVR_PRIMARY_SERVICE=$PRIMARY_SERVICE
+Environment=SESAME_DVR_PORT=$PORT
+Environment=SESAME_DVR_SERVICE_USER=$SERVICE_USER
+Environment=SESAME_DVR_SERVICE_GROUP=$SERVICE_GROUP
 Environment=SESAME_DVR_UPDATE_STATE_DIR=$update_state_dir
 Environment=SESAME_DVR_UPDATE_STATUS_PATH=$update_state_dir/status.json
 Environment=SESAME_DVR_UPDATE_LOG_PATH=$update_state_dir/update.log
