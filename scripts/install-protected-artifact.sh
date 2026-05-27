@@ -1489,6 +1489,7 @@ systemd_unit_needs_repair() {
 
   local required_lines=(
     "Type=simple"
+    "WorkingDirectory=$(runtime_install_dir)"
     "Environment=SESAME_DVR_CONFIG_PATH=$CONFIG_PATH"
     "Environment=SESAME_DVR_STATE_DIR=$STATE_DIR"
     "Environment=SESAME_DVR_LICENSE_REQUIRED=true"
@@ -1498,6 +1499,8 @@ systemd_unit_needs_repair() {
     "Environment=SESAME_DVR_UPDATE_UNIT=$UPDATE_SERVICE.service"
     "Environment=SESAME_DVR_ROLLBACK_UNIT=$ROLLBACK_SERVICE.service"
     "EnvironmentFile=-$ENV_FILE"
+    "ExecStart=$(runtime_install_dir)/bin/sesame_dvr start"
+    "ExecStop=$(runtime_install_dir)/bin/sesame_dvr stop"
     "LimitNOFILE=65535"
   )
 
@@ -3645,7 +3648,18 @@ smoke_inner() {
     fi
   done
 
-  mapfile -t installed_nifs < <(find "$INSTALL_DIR" -path '*/priv/native/sesame_dvr_native.so' -type f -print 2>/dev/null | sort)
+  local current_release_dir=""
+  if [[ -n "${INSTALLED_RELEASE_DIR:-}" && -d "$INSTALLED_RELEASE_DIR" ]]; then
+    current_release_dir="$INSTALLED_RELEASE_DIR"
+  else
+    current_release_dir="$(readlink -f "$INSTALL_DIR/current" 2>/dev/null || true)"
+  fi
+  if [[ -z "$current_release_dir" || ! -d "$current_release_dir" ]]; then
+    current_release_dir="$INSTALL_DIR/current"
+  fi
+
+  echo "release_dir=$current_release_dir"
+  mapfile -t installed_nifs < <(find "$current_release_dir" -path '*/priv/native/sesame_dvr_native.so' -type f -print 2>/dev/null | sort)
   if [[ "${#installed_nifs[@]}" -eq 0 ]]; then
     echo "nif=missing"
     failures=$((failures + 1))
