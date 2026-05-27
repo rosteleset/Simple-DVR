@@ -38,7 +38,8 @@
   const TIMELINE_MIN_WINDOW_SECONDS = 60;
   const ONVIF_SCAN_BUTTON_KEY = "scanRtsp";
   const LOG_ISO_TIMESTAMP_RE = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\b/g;
-  const STREAM_NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u;
+  const STREAM_NAME_PATTERN = "^[A-Za-z0-9][A-Za-z0-9._-]*$";
+  const STREAM_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
   const STREAM_NAME_MAX_LENGTH = 128;
   const GLOBAL_CONFIG_FIELD_TYPES = {
     dvrRoot: "string",
@@ -2877,13 +2878,14 @@
       (els.name && els.name.value.trim()) ||
       "";
     if (!name) throw new Error(tr("multiBitrateNameRequired", "Введите имя multi-bitrate потока"));
-    requireValidStreamName(name);
+    const original = state.multiBitrateEditingOriginalName || "";
+    if (!original || name !== original) requireValidStreamName(name);
     const canonicalNames = canonicalStreamNames();
     if (canonicalNames.has(name)) {
       throw new Error(tr("multiBitrateNameConflictsWithStream", "Имя уже занято canonical потоком"));
     }
-    const original = state.multiBitrateEditingOriginalName || name;
-    if (name !== original && state.multiBitrateStreams.some((stream) => stream.name === name)) {
+    const duplicateOriginal = original || name;
+    if (name !== duplicateOriginal && state.multiBitrateStreams.some((stream) => stream.name === name)) {
       throw new Error(tr("multiBitrateNameAlreadyExists", "Multi-bitrate поток с таким именем уже существует"));
     }
 
@@ -5784,6 +5786,7 @@
     state.formDirty = false;
     els.name.disabled = Boolean(stream && !isMultiBitrateStream(stream));
     els.name.value = stream ? stream.name : "";
+    syncStreamNameConstraint(stream);
     if (els.displayName) els.displayName.value = stream ? stream.displayName || "" : "";
     if (els.sourceType) els.sourceType.value = streamSourceType(stream);
     els.source.value = stream ? stream.source || "" : "";
@@ -6247,7 +6250,7 @@
     if (!name) {
       throw new Error("name and source are required");
     }
-    requireValidStreamName(name);
+    if (!editing) requireValidStreamName(name);
     if (payload.sourceType === "image") {
       const uploadedSource = await uploadStaticImageSource(name);
       if (uploadedSource) payload.source = uploadedSource;
@@ -11911,27 +11914,31 @@
   function streamNameValidationMessage() {
     return tr(
       "streamNameAllowedChars",
-      "Имя должно начинаться с буквы или цифры и содержать только буквы, цифры, точку, дефис и подчёркивание; максимум 128 байт."
+      "Имя должно начинаться с латинской буквы или цифры и содержать только латиницу, цифры, точку, дефис и подчёркивание."
     );
-  }
-
-  function utf8ByteLength(value) {
-    const text = String(value);
-    if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(text).length;
-    return encodeURIComponent(text).replace(/%[0-9A-F]{2}/gi, "x").length;
   }
 
   function validStreamName(name) {
     return (
       typeof name === "string" &&
       name.length > 0 &&
-      utf8ByteLength(name) <= STREAM_NAME_MAX_LENGTH &&
+      name.length <= STREAM_NAME_MAX_LENGTH &&
       STREAM_NAME_RE.test(name)
     );
   }
 
   function requireValidStreamName(name) {
     if (!validStreamName(name)) throw new Error(streamNameValidationMessage());
+  }
+
+  function syncStreamNameConstraint(stream) {
+    if (!els.name) return;
+    els.name.title = streamNameValidationMessage();
+    if (stream && !validStreamName(stream.name)) {
+      els.name.removeAttribute("pattern");
+      return;
+    }
+    els.name.setAttribute("pattern", STREAM_NAME_PATTERN);
   }
 
   function formatNumber(value) {

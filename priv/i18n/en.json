@@ -771,7 +771,7 @@
     "streamHasNoRtspForOnvif": "Stream {name} has no RTSP URL that can be used to fill ONVIF",
     "streamLoad": "Stream load",
     "streamLogLevelFilterAria": "Stream log level filter",
-    "streamNameAllowedChars": "The name must start with a letter or digit and contain only letters, digits, dot, dash, and underscore; 128 bytes maximum.",
+    "streamNameAllowedChars": "The name must start with a Latin letter or digit and contain only Latin letters, digits, dot, dash, and underscore.",
     "streamNameLabel": "Stream {name}",
     "streamNotFound": "Stream {name} not found",
     "streamNotLinked": "stream not linked",
