@@ -6491,8 +6491,8 @@
       apiItem("Live fMP4 alias", "GET", withPlaybackAuth(`/${name}/index.fmp4.m3u8`, stream)),
       apiItem("Live fMP4 video alias", "GET", withPlaybackAuth(`/${name}/video.fmp4.m3u8`, stream)),
       apiItem("Embed player", "GET", embedUrl(stream)),
-      apiItem("Archive status", "GET", `/${name}/recording_status.json`),
-      apiItem("Latest preview", "GET", `/${name}/preview.mp4`),
+      apiItem("Archive status", "GET", withPlaybackAuth(`/${name}/recording_status.json`, stream)),
+      apiItem("Latest preview", "GET", withPlaybackAuth(`/${name}/preview.mp4`, stream)),
       apiItem("Latest JPG preview", "GET", withPlaybackAuth(previewJpegLatestUrl(name), stream))
     ];
 
@@ -6509,7 +6509,7 @@
             stream
           )
         ),
-        apiItem("Archive start preview", "GET", previewAtUrl(name, range.from)),
+        apiItem("Archive start preview", "GET", withPlaybackAuth(previewAtUrl(name, range.from), stream)),
         apiItem(
           "Archive start JPG preview",
           "GET",
@@ -6525,7 +6525,7 @@
           "GET",
           withPlaybackAuth(`/${name}/index-${range.from}-${range.duration}.m3u8`, stream)
         ),
-        apiItem("Archive MP4", "GET", `/${name}/archive-${range.from}-${range.duration}.mp4`)
+        apiItem("Archive MP4", "GET", withPlaybackAuth(`/${name}/archive-${range.from}-${range.duration}.mp4`, stream))
       );
     }
 

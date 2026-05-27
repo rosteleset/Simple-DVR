@@ -14,7 +14,8 @@
   URL-encode'ить.
 - Management API под `/api/...` и Flussonic-compatible API под
   `/streamer/api/v3/...` защищены management auth.
-- Playlist/player/WebRTC endpoints авторизуются настройками конкретного потока:
+- Playback endpoints, включая player, playlists, archive metadata, previews,
+  MP4 export и WebRTC, авторизуются настройками конкретного потока:
   `authMode=none`, `static` или `authBackend`.
 - `/dvr/...` segment URLs внутри HLS playlists остаются прямыми immutable media
   URL. В текущей модели stream token защищает получение playlist, а не каждый

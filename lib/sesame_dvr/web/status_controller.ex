@@ -17,12 +17,16 @@ defmodule SesameDvr.Web.StatusController do
     Profiling.span("web.status_controller.show", %{camera: camera_name}, fn ->
       case ControllerHelpers.fetch_camera(camera_name) do
         {:ok, config, camera} ->
-          case archive_status(config, camera_name, camera) do
-            nil ->
-              Plug.Conn.send_resp(conn, 404, "No segments")
+          with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "player", true) do
+            case archive_status(config, camera_name, camera) do
+              nil ->
+                Plug.Conn.send_resp(conn, 404, "No segments")
 
-            status ->
-              ControllerHelpers.send_json(conn, 200, [status])
+              status ->
+                ControllerHelpers.send_json(conn, 200, [status])
+            end
+          else
+            {:error, conn, status, body} -> Plug.Conn.send_resp(conn, status, body)
           end
 
         :error ->

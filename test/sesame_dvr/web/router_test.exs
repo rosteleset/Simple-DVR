@@ -1039,6 +1039,29 @@ defmodule SesameDvr.Web.RouterTest do
     assert is_integer(duration)
   end
 
+  test "checks static auth on recording ranges json", %{camera_name: camera_name} do
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera ->
+            %{camera | auth_mode: "static", auth_token: "secret-token"}
+
+          camera ->
+            camera
+        end)
+
+      %{config | cameras: updated_cameras}
+    end)
+
+    denied_conn = conn(:get, "/#{camera_name}/recording_status.json") |> Router.call([])
+    assert denied_conn.status == 403
+
+    allowed_conn =
+      conn(:get, "/#{camera_name}/recording_status.json?token=secret-token") |> Router.call([])
+
+    assert allowed_conn.status == 200
+  end
+
   test "returns timeline ranges json for player without changing recording_status shape", %{
     camera_name: camera_name
   } do
@@ -1402,7 +1425,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert get_resp_header(conn, "content-type") == ["image/jpeg"]
   end
 
-  test "checks static auth on jpeg preview endpoints", %{camera_name: camera_name} do
+  test "checks static auth on preview endpoints", %{camera_name: camera_name} do
     :sys.replace_state(Store, fn config ->
       updated_cameras =
         Enum.map(config.cameras, fn
@@ -1423,6 +1446,15 @@ defmodule SesameDvr.Web.RouterTest do
     assert allowed_conn.status == 200
     assert allowed_conn.resp_body == "jpeg"
 
+    denied_mp4_conn = conn(:get, "/#{camera_name}/preview.mp4") |> Router.call([])
+    assert denied_mp4_conn.status == 403
+
+    allowed_mp4_conn =
+      conn(:get, "/#{camera_name}/preview.mp4?token=secret-token") |> Router.call([])
+
+    assert allowed_mp4_conn.status == 200
+    assert allowed_mp4_conn.resp_body == "preview"
+
     first_unix = DateTime.to_unix(~U[2024-02-28 10:00:00Z])
 
     denied_timestamp_conn =
@@ -1437,6 +1469,38 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert allowed_timestamp_conn.status == 200
     assert allowed_timestamp_conn.resp_body == "jpeg"
+
+    denied_date_mp4_conn =
+      conn(:get, "/#{camera_name}/2024/02/28/10/00/00-preview.mp4")
+      |> Router.call([])
+
+    assert denied_date_mp4_conn.status == 403
+
+    allowed_date_mp4_conn =
+      conn(:get, "/#{camera_name}/2024/02/28/10/00/00-preview.mp4?token=secret-token")
+      |> Router.call([])
+
+    assert allowed_date_mp4_conn.status == 200
+    assert allowed_date_mp4_conn.resp_body == "preview"
+
+    denied_date_jpg_conn =
+      conn(:get, "/#{camera_name}/2024/02/28/10/00/00-preview.jpg")
+      |> Router.call([])
+
+    assert denied_date_jpg_conn.status == 403
+
+    allowed_date_jpg_conn =
+      conn(:get, "/#{camera_name}/2024/02/28/10/00/00-preview.jpg?token=secret-token")
+      |> Router.call([])
+
+    assert allowed_date_jpg_conn.status == 200
+    assert allowed_date_jpg_conn.resp_body == "jpeg"
+
+    denied_archive_mp4_conn =
+      conn(:get, "/#{camera_name}/archive-#{first_unix}-4.mp4")
+      |> Router.call([])
+
+    assert denied_archive_mp4_conn.status == 403
   end
 
   test "serves fMP4 archive playlist through a codec-aware master playlist when ffprobe cache is current",

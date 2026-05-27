@@ -16,7 +16,8 @@ defmodule SesameDvr.Web.PreviewController do
   @preview_fallback_window_minutes 10
 
   def show(conn, camera_name, year, month, day, hour, minute, resource) do
-    with {:ok, config, _camera} <- fetch_camera_config(camera_name),
+    with {:ok, config, camera} <- fetch_camera_config(camera_name),
+         {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "preview", true),
          {:ok, second, format} <- parse_preview_resource(resource),
          {year, ""} <- Integer.parse(year),
          {month, ""} <- Integer.parse(month),
@@ -35,6 +36,7 @@ defmodule SesameDvr.Web.PreviewController do
           send_resp(conn, 404, "Preview not found")
       end
     else
+      {:error, conn, status, body} -> send_resp(conn, status, body)
       :error -> send_resp(conn, 404, "Camera not found")
       {:error, _reason} -> send_resp(conn, 404, "Preview not found")
       _other -> send_resp(conn, 404, "Preview not found")
@@ -73,11 +75,13 @@ defmodule SesameDvr.Web.PreviewController do
 
   def latest(conn, camera_name) do
     Profiling.span("web.preview_controller.latest", %{camera: camera_name}, fn ->
-      with {:ok, config, _camera} <- fetch_camera_config(camera_name),
+      with {:ok, config, camera} <- fetch_camera_config(camera_name),
+           {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "preview", true),
            {:ok, preview_path} <-
              latest_preview_path(config, camera_name, :mp4) do
         serve_preview(conn, preview_path, :mp4)
       else
+        {:error, conn, status, body} -> send_resp(conn, status, body)
         :error -> send_resp(conn, 404, "Camera not found")
         {:error, _reason} -> send_resp(conn, 404, "Preview not found")
         _other -> send_resp(conn, 404, "Preview not found")

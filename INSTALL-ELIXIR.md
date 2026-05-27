@@ -187,7 +187,7 @@ Playback authorization:
 - Per-stream `authMode` accepts `none`, `static`, or `authBackend`.
 - `static` compares `?token=...` against per-stream `authToken`.
 - `authBackend` sends a Flussonic-compatible play authorization request to `authBackendUrl`; unavailable fields are sent as `NonAvailable`.
-- HLS authorization is checked on playlist endpoints. Generated playlists keep `/dvr/...` segment URLs clean and do not append token query parameters.
+- Playback authorization is checked on stream playback endpoints: HLS playlists, player/archive metadata, previews, MP4 export, and WHEP. Generated playlists keep `/dvr/...` segment URLs clean and do not append token query parameters.
 
 Optional security settings:
 
