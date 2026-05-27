@@ -252,6 +252,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert dashboard_js_conn.resp_body =~ "orphanArchiveDiskRow"
     assert dashboard_js_conn.resp_body =~ "archiveOrphans"
     assert i18n_js_conn.resp_body =~ "SesameI18n"
+    assert i18n_js_conn.resp_body =~ "element.getAttribute(attr) !== next"
     assert i18n_index_conn.resp_body =~ ~s("en")
     assert i18n_index_conn.resp_body =~ ~s("hy")
     assert i18n_en_conn.resp_body =~ ~s("streams": "Streams")
@@ -272,6 +273,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "filteredStreams"
     assert js_conn.resp_body =~ "apiGroups"
     assert js_conn.resp_body =~ "copyToClipboard"
+    assert js_conn.resp_body =~ ~s|els.name.getAttribute("title") !== title|
     assert js_conn.resp_body =~ "loadOrphanArchiveStatus"
     assert js_conn.resp_body =~ "refreshOrphanArchives"
     assert js_conn.resp_body =~ "/api/system/orphan-archives/scan"

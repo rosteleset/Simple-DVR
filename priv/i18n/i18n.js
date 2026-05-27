@@ -138,7 +138,10 @@
       TRANSLATED_ATTRS.forEach((attr) => {
         const datasetKey = `i18n${attr.replace(/(^|-)([a-z])/g, (_match, _sep, letter) => letter.toUpperCase())}`;
         const key = element.dataset[datasetKey];
-        if (key) element.setAttribute(attr, t(key));
+        if (key) {
+          const next = t(key);
+          if (element.getAttribute(attr) !== next) element.setAttribute(attr, next);
+        }
       });
     }
 

@@ -11933,12 +11933,15 @@
 
   function syncStreamNameConstraint(stream) {
     if (!els.name) return;
-    els.name.title = streamNameValidationMessage();
+    const title = streamNameValidationMessage();
+    if (els.name.getAttribute("title") !== title) els.name.setAttribute("title", title);
     if (stream && !validStreamName(stream.name)) {
-      els.name.removeAttribute("pattern");
+      if (els.name.hasAttribute("pattern")) els.name.removeAttribute("pattern");
       return;
     }
-    els.name.setAttribute("pattern", STREAM_NAME_PATTERN);
+    if (els.name.getAttribute("pattern") !== STREAM_NAME_PATTERN) {
+      els.name.setAttribute("pattern", STREAM_NAME_PATTERN);
+    }
   }
 
   function formatNumber(value) {
