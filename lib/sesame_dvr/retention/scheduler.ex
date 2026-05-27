@@ -215,7 +215,26 @@ defmodule SesameDvr.Retention.Scheduler do
       cameraCursor: Map.get(report, :camera_cursor),
       processedCameras: Map.get(report, :processed_cameras),
       nextCameraCursor: Map.get(report, :next_camera_cursor),
-      cursorComplete: Map.get(report, :cursor_complete)
+      cursorComplete: Map.get(report, :cursor_complete),
+      fileStatMs: Map.get(report, :file_stat_ms),
+      fileStatCount: Map.get(report, :file_stat_count),
+      fileStatSkippedCount: Map.get(report, :file_stat_skipped_count),
+      fileRmMs: Map.get(report, :file_rm_ms),
+      fileRmCount: Map.get(report, :file_rm_count),
+      fileRmErrors: Map.get(report, :file_rm_errors),
+      adjacentPreviewStatMs: Map.get(report, :adjacent_preview_stat_ms),
+      adjacentPreviewStatCount: Map.get(report, :adjacent_preview_stat_count),
+      adjacentPreviewRmMs: Map.get(report, :adjacent_preview_rm_ms),
+      adjacentPreviewRmCount: Map.get(report, :adjacent_preview_rm_count),
+      adjacentPreviewRmErrors: Map.get(report, :adjacent_preview_rm_errors),
+      dirRmMs: Map.get(report, :dir_rm_ms),
+      dirRmCount: Map.get(report, :dir_rm_count),
+      hourIndexLoadMs: Map.get(report, :hour_index_load_ms),
+      hourIndexLoadCount: Map.get(report, :hour_index_load_count),
+      hourIndexUpdateMs: Map.get(report, :hour_index_update_ms),
+      hourIndexUpdateCount: Map.get(report, :hour_index_update_count),
+      catalogFlushMs: Map.get(report, :catalog_flush_ms),
+      catalogFlushCount: Map.get(report, :catalog_flush_count)
     }
   end
 
@@ -250,7 +269,32 @@ defmodule SesameDvr.Retention.Scheduler do
       field(:"#{prefix}_camera_cursor", Map.get(report, :camera_cursor)),
       field(:"#{prefix}_processed_cameras", Map.get(report, :processed_cameras)),
       field(:"#{prefix}_next_camera_cursor", Map.get(report, :next_camera_cursor)),
-      field(:"#{prefix}_cursor_complete", Map.get(report, :cursor_complete))
+      field(:"#{prefix}_cursor_complete", Map.get(report, :cursor_complete)),
+      field(:"#{prefix}_file_stat_ms", Map.get(report, :file_stat_ms)),
+      field(:"#{prefix}_file_stat_count", Map.get(report, :file_stat_count)),
+      field(:"#{prefix}_file_stat_skipped_count", Map.get(report, :file_stat_skipped_count)),
+      field(:"#{prefix}_file_rm_ms", Map.get(report, :file_rm_ms)),
+      field(:"#{prefix}_file_rm_count", Map.get(report, :file_rm_count)),
+      field(:"#{prefix}_file_rm_errors", Map.get(report, :file_rm_errors)),
+      field(:"#{prefix}_adjacent_preview_stat_ms", Map.get(report, :adjacent_preview_stat_ms)),
+      field(
+        :"#{prefix}_adjacent_preview_stat_count",
+        Map.get(report, :adjacent_preview_stat_count)
+      ),
+      field(:"#{prefix}_adjacent_preview_rm_ms", Map.get(report, :adjacent_preview_rm_ms)),
+      field(:"#{prefix}_adjacent_preview_rm_count", Map.get(report, :adjacent_preview_rm_count)),
+      field(
+        :"#{prefix}_adjacent_preview_rm_errors",
+        Map.get(report, :adjacent_preview_rm_errors)
+      ),
+      field(:"#{prefix}_dir_rm_ms", Map.get(report, :dir_rm_ms)),
+      field(:"#{prefix}_dir_rm_count", Map.get(report, :dir_rm_count)),
+      field(:"#{prefix}_hour_index_load_ms", Map.get(report, :hour_index_load_ms)),
+      field(:"#{prefix}_hour_index_load_count", Map.get(report, :hour_index_load_count)),
+      field(:"#{prefix}_hour_index_update_ms", Map.get(report, :hour_index_update_ms)),
+      field(:"#{prefix}_hour_index_update_count", Map.get(report, :hour_index_update_count)),
+      field(:"#{prefix}_catalog_flush_ms", Map.get(report, :catalog_flush_ms)),
+      field(:"#{prefix}_catalog_flush_count", Map.get(report, :catalog_flush_count))
     ]
   end
 

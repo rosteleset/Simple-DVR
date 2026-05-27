@@ -568,8 +568,13 @@ defmodule SesameDvr.Retention.Cleaner do
     before_deleted_segment_paths = result.deleted_segment_paths
     preview_dir_exists? = File.dir?(Path.join(hour_path, ".previews"))
 
+    {hour_segments_result, result} =
+      timed_cleanup_result(result, :hour_index_load_ms, :hour_index_load_count, fn ->
+        retention_hour_segments(hour_path, retention_ms, active_paths)
+      end)
+
     {result, index_update_mode} =
-      case retention_hour_segments(hour_path, retention_ms, active_paths) do
+      case hour_segments_result do
         {:ok, %{segments: segments} = hour_index} ->
           result =
             Enum.reduce_while(segments, result, fn segment, result ->
@@ -600,6 +605,7 @@ defmodule SesameDvr.Retention.Cleaner do
                      hour_path,
                      file_name,
                      nil,
+                     nil,
                      retention_ms,
                      now_ms,
                      result,
@@ -620,24 +626,28 @@ defmodule SesameDvr.Retention.Cleaner do
         |> MapSet.difference(before_deleted_segment_paths)
         |> Enum.map(&Path.basename/1)
 
-      index_result =
+      {index_result, result} =
         case index_update_mode do
           {:indexed, hour_index} ->
-            HourIndex.delete_segments_from_index(
-              camera_name,
-              hour_key,
-              hour_path,
-              hour_index,
-              deleted_filenames,
-              fingerprint_samples: false,
-              hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
-            )
+            timed_cleanup_result(result, :hour_index_update_ms, :hour_index_update_count, fn ->
+              HourIndex.delete_segments_from_index(
+                camera_name,
+                hour_key,
+                hour_path,
+                hour_index,
+                deleted_filenames,
+                fingerprint_samples: false,
+                hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
+              )
+            end)
 
           :rebuild ->
-            HourIndex.rebuild(camera_name, hour_key, hour_path,
-              fingerprint_samples: false,
-              hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
-            )
+            timed_cleanup_result(result, :hour_index_update_ms, :hour_index_update_count, fn ->
+              HourIndex.rebuild(camera_name, hour_key, hour_path,
+                fingerprint_samples: false,
+                hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
+              )
+            end)
         end
 
       result =
@@ -721,6 +731,7 @@ defmodule SesameDvr.Retention.Cleaner do
       hour_path,
       Map.get(segment, :filename),
       segment_unix_ms,
+      Map.get(segment, :size),
       retention_ms,
       now_ms,
       result,
@@ -744,6 +755,7 @@ defmodule SesameDvr.Retention.Cleaner do
       hour_path,
       file_name,
       nil,
+      nil,
       retention_ms,
       now_ms,
       result,
@@ -757,6 +769,7 @@ defmodule SesameDvr.Retention.Cleaner do
          _hour_path,
          file_name,
          _segment_unix_ms,
+         _segment_size,
          _retention_ms,
          _now_ms,
          result,
@@ -772,6 +785,7 @@ defmodule SesameDvr.Retention.Cleaner do
          hour_path,
          file_name,
          segment_unix_ms,
+         segment_size,
          retention_ms,
          now_ms,
          result,
@@ -787,8 +801,8 @@ defmodule SesameDvr.Retention.Cleaner do
             result
           else
             deleted_count_before = MapSet.size(result.deleted_segment_paths)
-            result = delete_expired_file(segment_path, result)
-            delete_adjacent_previews(hour_path, file_name, preview_dir_exists?)
+            result = delete_expired_file(segment_path, result, segment_size)
+            result = delete_adjacent_previews(hour_path, file_name, preview_dir_exists?, result)
             maybe_mark_changed_hour(result, hour_key, deleted_count_before)
           end
 
@@ -831,14 +845,17 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp delete_adjacent_previews(_hour_path, _file_name, false), do: :ok
+  defp delete_adjacent_previews(_hour_path, _file_name, false, result), do: result
 
-  defp delete_adjacent_previews(hour_path, file_name, true) do
+  defp delete_adjacent_previews(hour_path, file_name, true, result) do
     basename = Path.basename(file_name, Path.extname(file_name))
     preview_dir = Path.join(hour_path, ".previews")
 
-    Enum.each(["mp4", "jpg"], fn extension ->
-      _ = delete_file_for_disk_metrics(Path.join(preview_dir, "#{basename}_preview.#{extension}"))
+    Enum.reduce(["mp4", "jpg"], result, fn extension, result ->
+      delete_file_for_disk_metrics(
+        Path.join(preview_dir, "#{basename}_preview.#{extension}"),
+        result
+      )
     end)
   end
 
@@ -1020,11 +1037,16 @@ defmodule SesameDvr.Retention.Cleaner do
         |> Map.values()
         |> Enum.sort_by(&{&1.camera, &1.hour_key, &1.hour_path})
 
-      case GlobalCatalog.apply_retention_changes(
-             change.volume,
-             change.deletes_by_camera,
-             sorted_upserts
-           ) do
+      {catalog_result, report} =
+        timed_retention_report(report, :catalog_flush_ms, :catalog_flush_count, fn ->
+          GlobalCatalog.apply_retention_changes(
+            change.volume,
+            change.deletes_by_camera,
+            sorted_upserts
+          )
+        end)
+
+      case catalog_result do
         :ok ->
           report
 
@@ -1226,7 +1248,24 @@ defmodule SesameDvr.Retention.Cleaner do
           :sesame_dvr,
           :retention_max_expired_files_per_camera,
           @default_max_expired_files_per_camera
-        )
+        ),
+      file_stat_ms: 0,
+      file_stat_count: 0,
+      file_stat_skipped_count: 0,
+      file_rm_ms: 0,
+      file_rm_count: 0,
+      file_rm_errors: 0,
+      adjacent_preview_stat_ms: 0,
+      adjacent_preview_stat_count: 0,
+      adjacent_preview_rm_ms: 0,
+      adjacent_preview_rm_count: 0,
+      adjacent_preview_rm_errors: 0,
+      dir_rm_ms: 0,
+      dir_rm_count: 0,
+      hour_index_load_ms: 0,
+      hour_index_load_count: 0,
+      hour_index_update_ms: 0,
+      hour_index_update_count: 0
     }
   end
 
@@ -1256,7 +1295,26 @@ defmodule SesameDvr.Retention.Cleaner do
       camera_cursor: 0,
       processed_cameras: 0,
       next_camera_cursor: 0,
-      cursor_complete: 1
+      cursor_complete: 1,
+      file_stat_ms: 0,
+      file_stat_count: 0,
+      file_stat_skipped_count: 0,
+      file_rm_ms: 0,
+      file_rm_count: 0,
+      file_rm_errors: 0,
+      adjacent_preview_stat_ms: 0,
+      adjacent_preview_stat_count: 0,
+      adjacent_preview_rm_ms: 0,
+      adjacent_preview_rm_count: 0,
+      adjacent_preview_rm_errors: 0,
+      dir_rm_ms: 0,
+      dir_rm_count: 0,
+      hour_index_load_ms: 0,
+      hour_index_load_count: 0,
+      hour_index_update_ms: 0,
+      hour_index_update_count: 0,
+      catalog_flush_ms: 0,
+      catalog_flush_count: 0
     }
   end
 
@@ -1391,6 +1449,32 @@ defmodule SesameDvr.Retention.Cleaner do
     |> increment_report(:deleted_segments, deleted_segments)
     |> increment_report(:changed_hours, changed_hour_count)
     |> increment_report(:budget_exhausted, if(cleanup_budget_exhausted?(result), do: 1, else: 0))
+    |> increment_report(:file_stat_ms, Map.get(result, :file_stat_ms, 0))
+    |> increment_report(:file_stat_count, Map.get(result, :file_stat_count, 0))
+    |> increment_report(:file_stat_skipped_count, Map.get(result, :file_stat_skipped_count, 0))
+    |> increment_report(:file_rm_ms, Map.get(result, :file_rm_ms, 0))
+    |> increment_report(:file_rm_count, Map.get(result, :file_rm_count, 0))
+    |> increment_report(:file_rm_errors, Map.get(result, :file_rm_errors, 0))
+    |> increment_report(:adjacent_preview_stat_ms, Map.get(result, :adjacent_preview_stat_ms, 0))
+    |> increment_report(
+      :adjacent_preview_stat_count,
+      Map.get(result, :adjacent_preview_stat_count, 0)
+    )
+    |> increment_report(:adjacent_preview_rm_ms, Map.get(result, :adjacent_preview_rm_ms, 0))
+    |> increment_report(
+      :adjacent_preview_rm_count,
+      Map.get(result, :adjacent_preview_rm_count, 0)
+    )
+    |> increment_report(
+      :adjacent_preview_rm_errors,
+      Map.get(result, :adjacent_preview_rm_errors, 0)
+    )
+    |> increment_report(:dir_rm_ms, Map.get(result, :dir_rm_ms, 0))
+    |> increment_report(:dir_rm_count, Map.get(result, :dir_rm_count, 0))
+    |> increment_report(:hour_index_load_ms, Map.get(result, :hour_index_load_ms, 0))
+    |> increment_report(:hour_index_load_count, Map.get(result, :hour_index_load_count, 0))
+    |> increment_report(:hour_index_update_ms, Map.get(result, :hour_index_update_ms, 0))
+    |> increment_report(:hour_index_update_count, Map.get(result, :hour_index_update_count, 0))
   end
 
   defp merge_cleanup_result(report, _result), do: report
@@ -1411,7 +1495,10 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp delete_expired_dir(path, result, bytes_estimate) do
-    case File.rm_rf(path) do
+    {rm_result, result} =
+      timed_cleanup_result(result, :dir_rm_ms, :dir_rm_count, fn -> File.rm_rf(path) end)
+
+    case rm_result do
       {:ok, [_deleted | _rest]} ->
         bytes = if is_integer(bytes_estimate) and bytes_estimate > 0, do: bytes_estimate, else: 0
         DiskFlowMetrics.record_deleted_bytes(bytes)
@@ -1447,15 +1534,20 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp delete_expired_file(_path, %{expired_files_left: files_left} = result)
+  defp delete_expired_file(path, result), do: delete_expired_file(path, result, nil)
+
+  defp delete_expired_file(_path, %{expired_files_left: files_left} = result, _bytes_estimate)
        when files_left <= 0 do
     result
   end
 
-  defp delete_expired_file(path, result) do
-    bytes = regular_file_bytes(path)
+  defp delete_expired_file(path, result, bytes_estimate) do
+    {bytes, result} = file_bytes_for_delete(path, result, bytes_estimate)
 
-    case File.rm(path) do
+    {rm_result, result} =
+      timed_cleanup_result(result, :file_rm_ms, :file_rm_count, fn -> File.rm(path) end)
+
+    case rm_result do
       :ok ->
         DiskFlowMetrics.record_deleted_bytes(bytes)
 
@@ -1467,24 +1559,43 @@ defmodule SesameDvr.Retention.Cleaner do
         |> Map.update!(:deleted_segment_paths, &MapSet.put(&1, path))
 
       {:error, _reason} ->
-        result
+        increment_result(result, :file_rm_errors, 1)
     end
   end
 
-  defp delete_file_for_disk_metrics(path) do
-    bytes = regular_file_bytes(path)
+  defp delete_file_for_disk_metrics(path, result) do
+    {bytes, result} =
+      timed_cleanup_result(result, :adjacent_preview_stat_ms, :adjacent_preview_stat_count, fn ->
+        regular_file_bytes(path)
+      end)
 
-    case File.rm(path) do
+    {rm_result, result} =
+      timed_cleanup_result(result, :adjacent_preview_rm_ms, :adjacent_preview_rm_count, fn ->
+        File.rm(path)
+      end)
+
+    case rm_result do
       :ok ->
         DiskFlowMetrics.record_deleted_bytes(bytes)
-        :ok
+        result
 
       {:error, :enoent} ->
-        :ok
+        result
 
-      {:error, reason} ->
-        {:error, reason}
+      {:error, _reason} ->
+        increment_result(result, :adjacent_preview_rm_errors, 1)
     end
+  end
+
+  defp file_bytes_for_delete(_path, result, bytes_estimate)
+       when is_integer(bytes_estimate) and bytes_estimate > 0 do
+    {bytes_estimate, increment_result(result, :file_stat_skipped_count, 1)}
+  end
+
+  defp file_bytes_for_delete(path, result, _bytes_estimate) do
+    timed_cleanup_result(result, :file_stat_ms, :file_stat_count, fn ->
+      regular_file_bytes(path)
+    end)
   end
 
   defp regular_file_bytes(path) do
@@ -1508,6 +1619,36 @@ defmodule SesameDvr.Retention.Cleaner do
       _other ->
         :unknown
     end
+  end
+
+  defp timed_cleanup_result(result, ms_key, count_key, fun) when is_function(fun, 0) do
+    started_at = System.monotonic_time()
+    value = fun.()
+
+    result =
+      result
+      |> increment_result(ms_key, elapsed_ms(started_at))
+      |> increment_result(count_key, 1)
+
+    {value, result}
+  end
+
+  defp timed_retention_report(report, ms_key, count_key, fun) when is_function(fun, 0) do
+    started_at = System.monotonic_time()
+    value = fun.()
+
+    report =
+      report
+      |> increment_report(ms_key, elapsed_ms(started_at))
+      |> increment_report(count_key, 1)
+
+    {value, report}
+  end
+
+  defp elapsed_ms(started_at) do
+    System.monotonic_time()
+    |> Kernel.-(started_at)
+    |> System.convert_time_unit(:native, :millisecond)
   end
 
   defp edquot_reason?(:edquot), do: true
