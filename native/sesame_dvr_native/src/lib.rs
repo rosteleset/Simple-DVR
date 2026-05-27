@@ -1984,7 +1984,13 @@ fn input_with_dictionary_interrupt(
             opaque: Arc::as_ptr(shared) as *mut libc::c_void,
         };
 
-        let source = CString::new(source).map_err(|_| ffmpeg::Error::InvalidData)?;
+        let source = match CString::new(source) {
+            Ok(source) => source,
+            Err(_) => {
+                close_or_free_input_context(&mut ps);
+                return Err(ffmpeg::Error::InvalidData);
+            }
+        };
         let mut opts = options.disown();
         let res = ffi::avformat_open_input(&mut ps, source.as_ptr(), ptr::null_mut(), &mut opts);
 
@@ -1998,8 +2004,24 @@ fn input_with_dictionary_interrupt(
                     Err(ffmpeg::Error::from(e))
                 }
             },
-            e => Err(ffmpeg::Error::from(e)),
+            e => {
+                close_or_free_input_context(&mut ps);
+                Err(ffmpeg::Error::from(e))
+            }
         }
+    }
+}
+
+unsafe fn close_or_free_input_context(ps: &mut *mut ffi::AVFormatContext) {
+    if ps.is_null() {
+        return;
+    }
+
+    ffi::avformat_close_input(ps);
+
+    if !ps.is_null() {
+        ffi::avformat_free_context(*ps);
+        *ps = ptr::null_mut();
     }
 }
 
