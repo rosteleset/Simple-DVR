@@ -52,6 +52,7 @@ SMOKE_MAX_FFMPEG_CLI_PROCESSES="${SESAME_DVR_SMOKE_MAX_FFMPEG_CLI_PROCESSES:-0}"
 RELEASES_KEEP="${SESAME_DVR_RELEASES_KEEP:-5}"
 MANAGEMENT_TOKEN=""
 PUBLISH_SERVICE=0
+PUBLISH_SERVICE_AUTO_DETECT=1
 PUBLISH_HTTP_PORT="80"
 PUBLISH_SERVER_NAME="_"
 PUBLISH_SERVER_NAME_EXPLICIT=0
@@ -194,6 +195,8 @@ Options:
                              from disk and all other paths proxy to 127.0.0.1:<port>.
                              Also enables remote management with a generated or
                              supplied management token.
+  --no-publish-service       Do not auto-detect or refresh an existing
+                             installer-managed nginx publication.
   --publish-http-port <port> Public nginx HTTP port for --publish-service.
                              Default: 80.
   --publish-server-name NAME nginx server_name for --publish-service. Default: _.
@@ -568,6 +571,11 @@ while [[ $# -gt 0 ]]; do
       ;;
     --publish-service)
       PUBLISH_SERVICE=1
+      shift
+      ;;
+    --no-publish-service)
+      PUBLISH_SERVICE=0
+      PUBLISH_SERVICE_AUTO_DETECT=0
       shift
       ;;
     --publish-http-port)
@@ -1095,6 +1103,7 @@ detect_nginx_server_name() {
 }
 
 maybe_detect_existing_nginx_publication() {
+  [[ "$PUBLISH_SERVICE_AUTO_DETECT" == "1" ]] || return 0
   [[ "$PUBLISH_SERVICE" == "0" ]] || return 0
   [[ "$FINGERPRINT_ONLY" == "0" ]] || return 0
   [[ "$PREFLIGHT_ONLY" == "0" ]] || return 0

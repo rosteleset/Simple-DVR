@@ -469,6 +469,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-publish-service)
       PUBLISH_SERVICE_MODE="disabled"
+      INSTALLER_ARGS+=("$1")
       shift
       ;;
     --publish-http-port)

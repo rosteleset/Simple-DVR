@@ -80,6 +80,28 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         append = script.index("INSTALLER_ARGS+=(--publish-service)", detect)
         self.assertLess(guard, append)
 
+    def test_updater_no_publish_service_disables_installer_nginx_auto_refresh(self):
+        updater = UPDATER.read_text(encoding="utf-8")
+        installer = INSTALLER.read_text(encoding="utf-8")
+
+        self.assertIn("--no-publish-service", updater)
+        self.assertIn('PUBLISH_SERVICE_MODE="disabled"', updater)
+        self.assertIn('INSTALLER_ARGS+=("$1")', updater)
+
+        self.assertIn('PUBLISH_SERVICE_AUTO_DETECT=1', installer)
+        self.assertIn('PUBLISH_SERVICE_AUTO_DETECT=0', installer)
+        self.assertIn('[[ "$PUBLISH_SERVICE_AUTO_DETECT" == "1" ]] || return 0', installer)
+
+        parse = updater.index("--no-publish-service)")
+        mode = updater.index('PUBLISH_SERVICE_MODE="disabled"', parse)
+        pass_through = updater.index('INSTALLER_ARGS+=("$1")', mode)
+        self.assertLess(mode, pass_through)
+
+        detect = installer.index("maybe_detect_existing_nginx_publication()")
+        auto_guard = installer.index('[[ "$PUBLISH_SERVICE_AUTO_DETECT" == "1" ]] || return 0', detect)
+        publish_guard = installer.index('[[ "$PUBLISH_SERVICE" == "0" ]] || return 0', detect)
+        self.assertLess(auto_guard, publish_guard)
+
     def test_installer_auto_refreshes_existing_managed_nginx_publication(self):
         script = INSTALLER.read_text(encoding="utf-8")
 
