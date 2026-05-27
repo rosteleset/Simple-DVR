@@ -1498,6 +1498,7 @@ systemd_unit_needs_repair() {
     "Environment=SESAME_DVR_LICENSE_PATH=$STATE_DIR/license.json"
     "Environment=SESAME_DVR_UPDATE_UNIT=$UPDATE_SERVICE.service"
     "Environment=SESAME_DVR_ROLLBACK_UNIT=$ROLLBACK_SERVICE.service"
+    "Environment=MALLOC_ARENA_MAX=4"
     "EnvironmentFile=-$ENV_FILE"
     "ExecStart=$(runtime_install_dir)/bin/sesame_dvr start"
     "ExecStop=$(runtime_install_dir)/bin/sesame_dvr stop"
@@ -3065,6 +3066,7 @@ Environment=SESAME_DVR_UPDATE_STATUS_PATH=$STATE_DIR/update/status.json
 Environment=SESAME_DVR_UPDATE_LOG_PATH=$STATE_DIR/update/update.log
 Environment=ERL_CRASH_DUMP=/dev/null
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
+Environment=MALLOC_ARENA_MAX=4
 EnvironmentFile=-$ENV_FILE
 ExecStart=$runtime_dir/bin/sesame_dvr start
 ExecStop=$runtime_dir/bin/sesame_dvr stop
