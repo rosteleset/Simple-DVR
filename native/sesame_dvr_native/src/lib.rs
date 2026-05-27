@@ -4141,11 +4141,17 @@ fn write_direct_archive_packet_with_time_base(
     packet.set_position(-1);
     packet.set_stream(mapped);
     // Preserve source timestamp gaps in archive media duration; clamping them creates timeline holes.
+    let previous_dts = timestamp_states[mapped].last_dts;
     normalize_packet_timestamps(
         &mut packet,
         &mut timestamp_states[mapped],
         &config.timestamp_plan,
         false,
+    );
+    force_monotonic_direct_archive_timestamps(
+        &mut packet,
+        &mut timestamp_states[mapped],
+        previous_dts,
     );
     update_direct_archive_duration(segment, mapped, &packet, output_time_base);
     add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
@@ -5451,6 +5457,47 @@ fn normalize_packet_timestamps(
 
     packet.set_dts(Some(dts));
     packet.set_pts(Some(pts));
+    state.last_dts = Some(dts);
+    if duration_step > 0 {
+        state.last_duration = Some(duration_step);
+    }
+}
+
+fn force_monotonic_direct_archive_timestamps(
+    packet: &mut ffmpeg::Packet,
+    state: &mut TimestampState,
+    previous_dts: Option<i64>,
+) {
+    let Some(mut dts) = packet.dts() else {
+        return;
+    };
+
+    let duration_step = timestamp_duration_step(packet, state);
+
+    if let Some(previous_dts) = previous_dts {
+        if dts <= previous_dts {
+            let adjusted_dts =
+                previous_dts.saturating_add(timestamp_monotonic_step(duration_step));
+            let delta = adjusted_dts.saturating_sub(dts);
+            dts = adjusted_dts;
+            packet.set_dts(Some(dts));
+
+            let adjusted_pts = packet
+                .pts()
+                .map(|pts| pts.saturating_add(delta))
+                .unwrap_or(dts);
+            packet.set_pts(Some(adjusted_pts));
+        }
+    } else if packet.pts().is_none() {
+        packet.set_pts(Some(dts));
+    }
+
+    if let Some(pts) = packet.pts() {
+        if pts < dts {
+            packet.set_pts(Some(dts));
+        }
+    }
+
     state.last_dts = Some(dts);
     if duration_step > 0 {
         state.last_duration = Some(duration_step);
@@ -7572,6 +7619,46 @@ mod tests {
 
         assert_eq!(second.dts(), Some(40));
         assert_eq!(second.pts(), Some(50));
+    }
+
+    #[test]
+    fn force_monotonic_direct_archive_timestamps_stitches_segment_overlap() {
+        let mut state = TimestampState {
+            last_dts: Some(154_579),
+            last_duration: Some(40),
+            ..TimestampState::default()
+        };
+        let mut packet = Packet::empty();
+        packet.set_dts(Some(154_339));
+        packet.set_pts(Some(154_339));
+        packet.set_duration(40);
+
+        force_monotonic_direct_archive_timestamps(&mut packet, &mut state, Some(154_579));
+
+        assert_eq!(packet.dts(), Some(154_619));
+        assert_eq!(packet.pts(), Some(154_619));
+        assert_eq!(state.last_dts, Some(154_619));
+        assert_eq!(state.last_duration, Some(40));
+    }
+
+    #[test]
+    fn force_monotonic_direct_archive_timestamps_preserves_forward_gap() {
+        let mut state = TimestampState {
+            last_dts: Some(1_000),
+            last_duration: Some(40),
+            ..TimestampState::default()
+        };
+        let mut packet = Packet::empty();
+        packet.set_dts(Some(1_300));
+        packet.set_pts(Some(1_320));
+        packet.set_duration(40);
+
+        force_monotonic_direct_archive_timestamps(&mut packet, &mut state, Some(1_000));
+
+        assert_eq!(packet.dts(), Some(1_300));
+        assert_eq!(packet.pts(), Some(1_320));
+        assert_eq!(state.last_dts, Some(1_300));
+        assert_eq!(state.last_duration, Some(40));
     }
 
     #[test]
