@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use webrtc::api::interceptor_registry::register_default_interceptors;
 use webrtc::api::media_engine::{
     MediaEngine, MIME_TYPE_H264, MIME_TYPE_HEVC, MIME_TYPE_PCMA, MIME_TYPE_PCMU,
@@ -29,6 +29,7 @@ use webrtc::track::track_local::TrackLocal;
 
 const GATHER_TIMEOUT: Duration = Duration::from_secs(5);
 const SAMPLE_QUEUE: usize = 180;
+const SESSION_CONNECT_TIMEOUT_MS: u64 = 60 * 1000;
 const SESSION_TTL_MS: u64 = 15 * 60 * 1000;
 
 static WEBRTC_RUNTIME: Lazy<Result<Runtime, String>> = Lazy::new(|| {
@@ -180,13 +181,26 @@ struct WebrtcSession {
     video_sender: mpsc::Sender<WebrtcSample>,
     audio_sender: Option<mpsc::Sender<WebrtcSample>>,
     created_unix_ms: u64,
-    closed: AtomicBool,
+    closed: Arc<AtomicBool>,
+    connected: Arc<AtomicBool>,
+}
+
+#[derive(Clone)]
+struct WebrtcWriterState {
+    id: String,
+    sample_plan: WebrtcSamplePlan,
+    pc: Arc<RTCPeerConnection>,
+    closed: Arc<AtomicBool>,
 }
 
 impl WebrtcSession {
     fn is_expired(&self, now_ms: u64) -> bool {
-        self.closed.load(Ordering::Relaxed)
-            || now_ms.saturating_sub(self.created_unix_ms) > SESSION_TTL_MS
+        session_expired(
+            self.created_unix_ms,
+            self.closed.load(Ordering::Relaxed),
+            self.connected.load(Ordering::Relaxed),
+            now_ms,
+        )
     }
 }
 
@@ -213,19 +227,7 @@ pub fn whep_offer(
 }
 
 pub fn close_session(session_id: &str) -> bool {
-    let session = remove_session(session_id);
-
-    if let Some(session) = session {
-        if let Ok(runtime) = WEBRTC_RUNTIME.as_ref() {
-            runtime.spawn(async move {
-                let _ = session.pc.close().await;
-            });
-        }
-
-        true
-    } else {
-        false
-    }
+    remove_session(session_id).is_some()
 }
 
 pub fn has_any_sessions() -> bool {
@@ -461,6 +463,9 @@ async fn create_whep_session(
         (None, None)
     };
 
+    let closed = Arc::new(AtomicBool::new(false));
+    let connected = Arc::new(AtomicBool::new(false));
+
     let session = Arc::new(WebrtcSession {
         id: session_id.clone(),
         camera_name: camera_name.clone(),
@@ -471,19 +476,26 @@ async fn create_whep_session(
         video_sender,
         audio_sender,
         created_unix_ms: unix_epoch_ms(),
-        closed: AtomicBool::new(false),
+        closed: Arc::clone(&closed),
+        connected: Arc::clone(&connected),
     });
 
-    install_connection_cleanup(&pc, session_id.clone());
+    install_connection_cleanup(&pc, session_id.clone(), connected);
+    let writer_state = WebrtcWriterState {
+        id: session_id.clone(),
+        sample_plan: session.sample_plan.clone(),
+        pc: Arc::clone(&pc),
+        closed,
+    };
     spawn_sample_writer(
-        Arc::clone(&session),
+        writer_state.clone(),
         video_track,
         video_receiver,
         SampleKind::Video,
     );
 
     if let (Some(track), Some(receiver)) = (audio_track, audio_receiver) {
-        spawn_sample_writer(Arc::clone(&session), track, receiver, SampleKind::Audio);
+        spawn_sample_writer(writer_state, track, receiver, SampleKind::Audio);
     }
 
     {
@@ -492,6 +504,9 @@ async fn create_whep_session(
         sessions.insert(session_id.clone(), session);
         WEBRTC_SESSION_COUNT.fetch_add(1, Ordering::Relaxed);
     }
+
+    spawn_session_reaper(session_id.clone(), SESSION_CONNECT_TIMEOUT_MS);
+    spawn_session_reaper(session_id.clone(), SESSION_TTL_MS);
 
     Ok(WhepAnswer {
         session_id,
@@ -611,14 +626,64 @@ mod tests {
         assert!(WebrtcUdpPortRange::new(40_100, 40_000).is_err());
         assert!(WebrtcUdpPortRange::new(0, 40_100).is_err());
     }
+
+    #[test]
+    fn unconnected_sessions_expire_after_connect_timeout() {
+        let created = 1_000_000;
+
+        assert!(!session_expired(
+            created,
+            false,
+            false,
+            created + SESSION_CONNECT_TIMEOUT_MS - 1
+        ));
+        assert!(session_expired(
+            created,
+            false,
+            false,
+            created + SESSION_CONNECT_TIMEOUT_MS + 1
+        ));
+    }
+
+    #[test]
+    fn connected_sessions_live_until_session_ttl() {
+        let created = 1_000_000;
+
+        assert!(!session_expired(
+            created,
+            false,
+            true,
+            created + SESSION_CONNECT_TIMEOUT_MS + 1
+        ));
+        assert!(session_expired(
+            created,
+            false,
+            true,
+            created + SESSION_TTL_MS + 1
+        ));
+    }
+
+    #[test]
+    fn closed_sessions_expire_immediately() {
+        assert!(session_expired(1_000_000, true, true, 1_000_001));
+    }
 }
 
-fn install_connection_cleanup(pc: &Arc<RTCPeerConnection>, session_id: String) {
+fn install_connection_cleanup(
+    pc: &Arc<RTCPeerConnection>,
+    session_id: String,
+    connected: Arc<AtomicBool>,
+) {
     pc.on_peer_connection_state_change(Box::new(
         move |state: RTCPeerConnectionState| -> Pin<Box<dyn Future<Output = ()> + Send>> {
             let session_id = session_id.clone();
+            let connected = Arc::clone(&connected);
 
             Box::pin(async move {
+                if matches!(state, RTCPeerConnectionState::Connected) {
+                    connected.store(true, Ordering::Relaxed);
+                }
+
                 if matches!(
                     state,
                     RTCPeerConnectionState::Failed
@@ -633,7 +698,7 @@ fn install_connection_cleanup(pc: &Arc<RTCPeerConnection>, session_id: String) {
 }
 
 fn spawn_sample_writer(
-    session: Arc<WebrtcSession>,
+    writer_state: WebrtcWriterState,
     track: Arc<TrackLocalStaticSample>,
     mut receiver: mpsc::Receiver<WebrtcSample>,
     kind: SampleKind,
@@ -641,13 +706,13 @@ fn spawn_sample_writer(
     if let Ok(runtime) = WEBRTC_RUNTIME.as_ref() {
         runtime.spawn(async move {
             while let Some(sample) = receiver.recv().await {
-                if session.closed.load(Ordering::Relaxed) {
+                if writer_state.closed.load(Ordering::Relaxed) {
                     break;
                 }
 
                 let write_samples = match kind {
-                    SampleKind::Video => session.sample_plan.write_video_samples,
-                    SampleKind::Audio => session.sample_plan.write_audio_samples,
+                    SampleKind::Video => writer_state.sample_plan.write_video_samples,
+                    SampleKind::Audio => writer_state.sample_plan.write_audio_samples,
                 };
 
                 if !write_samples {
@@ -655,7 +720,7 @@ fn spawn_sample_writer(
                 }
 
                 let duration = if sample.duration.is_zero() {
-                    Duration::from_millis(session.sample_plan.fallback_duration_ms)
+                    Duration::from_millis(writer_state.sample_plan.fallback_duration_ms)
                 } else {
                     sample.duration
                 };
@@ -669,13 +734,13 @@ fn spawn_sample_writer(
                     .await
                     .is_err()
                 {
-                    session.closed.store(true, Ordering::Relaxed);
                     break;
                 }
             }
 
-            let _ = remove_session(&session.id);
-            let _ = session.pc.close().await;
+            let _ = remove_session(&writer_state.id);
+            let _ = writer_state.pc.close().await;
+            crate::trim_native_heap();
         });
     }
 }
@@ -684,11 +749,29 @@ fn remove_session(session_id: &str) -> Option<Arc<WebrtcSession>> {
     let session = sessions_guard().remove(session_id);
 
     if let Some(session) = &session {
-        session.closed.store(true, Ordering::Relaxed);
-        decrement_session_count();
+        retire_session(Arc::clone(session));
     }
 
     session
+}
+
+fn remove_session_if_expired(session_id: &str) -> bool {
+    let session = {
+        let now_ms = unix_epoch_ms();
+        let mut sessions = sessions_guard();
+
+        match sessions.get(session_id) {
+            Some(session) if session.is_expired(now_ms) => sessions.remove(session_id),
+            _other => None,
+        }
+    };
+
+    if let Some(session) = session {
+        retire_session(session);
+        true
+    } else {
+        false
+    }
 }
 
 fn prune_expired_sessions(sessions: &mut HashMap<String, Arc<WebrtcSession>>) {
@@ -706,16 +789,41 @@ fn prune_expired_sessions(sessions: &mut HashMap<String, Arc<WebrtcSession>>) {
 
     for id in expired {
         if let Some(session) = sessions.remove(&id) {
-            session.closed.store(true, Ordering::Relaxed);
-            decrement_session_count();
-
-            if let Ok(runtime) = WEBRTC_RUNTIME.as_ref() {
-                runtime.spawn(async move {
-                    let _ = session.pc.close().await;
-                });
-            }
+            retire_session(session);
         }
     }
+}
+
+fn retire_session(session: Arc<WebrtcSession>) {
+    session.closed.store(true, Ordering::Relaxed);
+    decrement_session_count();
+
+    let pc = Arc::clone(&session.pc);
+    drop(session);
+
+    if let Ok(runtime) = WEBRTC_RUNTIME.as_ref() {
+        runtime.spawn(async move {
+            let _ = pc.close().await;
+            crate::trim_native_heap();
+        });
+    } else {
+        crate::trim_native_heap();
+    }
+}
+
+fn spawn_session_reaper(session_id: String, delay_ms: u64) {
+    if let Ok(runtime) = WEBRTC_RUNTIME.as_ref() {
+        runtime.spawn(async move {
+            sleep(Duration::from_millis(delay_ms)).await;
+            let _ = remove_session_if_expired(&session_id);
+        });
+    }
+}
+
+fn session_expired(created_unix_ms: u64, closed: bool, connected: bool, now_ms: u64) -> bool {
+    closed
+        || now_ms.saturating_sub(created_unix_ms) > SESSION_TTL_MS
+        || (!connected && now_ms.saturating_sub(created_unix_ms) > SESSION_CONNECT_TIMEOUT_MS)
 }
 
 fn decrement_session_count() {

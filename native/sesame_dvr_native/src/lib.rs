@@ -961,7 +961,7 @@ fn nif_start<'a>(
             register_ingest_thread(thread_id, &thread_shared);
 
             let result = run_ingest(config, Arc::clone(&thread_shared));
-            trim_native_heap_after_ingest_exit();
+            trim_native_heap();
 
             let next_status = match result {
                 Ok(()) => IngestStatus::Stopped,
@@ -1086,11 +1086,10 @@ fn nif_webrtc_whep_offer(
     };
 
     let audio_codec = webrtc_live::WebrtcAudioCodec::from_name(&audio_codec);
-    let udp_port_range =
-        match webrtc_live::WebrtcUdpPortRange::new(udp_port_min, udp_port_max) {
-            Ok(range) => range,
-            Err(reason) => return Ok((atoms::error(), String::new(), reason)),
-        };
+    let udp_port_range = match webrtc_live::WebrtcUdpPortRange::new(udp_port_min, udp_port_max) {
+        Ok(range) => range,
+        Err(reason) => return Ok((atoms::error(), String::new(), reason)),
+    };
     let sample_plan = match license_guard::webrtc_codec_sample_plan(
         &camera_name,
         codec.label(),
@@ -2026,7 +2025,7 @@ unsafe fn close_or_free_input_context(ps: &mut *mut ffi::AVFormatContext) {
     }
 }
 
-fn trim_native_heap_after_ingest_exit() {
+pub(crate) fn trim_native_heap() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
         libc::malloc_trim(0);
@@ -5506,8 +5505,7 @@ fn force_monotonic_direct_archive_timestamps(
 
     if let Some(previous_dts) = previous_dts {
         if dts <= previous_dts {
-            let adjusted_dts =
-                previous_dts.saturating_add(timestamp_monotonic_step(duration_step));
+            let adjusted_dts = previous_dts.saturating_add(timestamp_monotonic_step(duration_step));
             let delta = adjusted_dts.saturating_sub(dts);
             dts = adjusted_dts;
             packet.set_dts(Some(dts));
