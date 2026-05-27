@@ -991,7 +991,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
   end
 
   test "rejects stream names unsafe for nginx path segments" do
-    for name <- ["камера", "cam 1", "cam%31", "_hidden"] do
+    for name <- ["cam 1", "cam%31", "_hidden"] do
       conn =
         conn(
           :post,
@@ -1010,6 +1010,27 @@ defmodule SesameDvr.Web.StreamControllerTest do
       assert %{"error" => "invalid_stream", "reason" => ":invalid_name"} =
                Jason.decode!(conn.resp_body)
     end
+  end
+
+  test "accepts unicode stream names through API" do
+    name = "Тест#{System.unique_integer([:positive])}"
+
+    conn =
+      conn(
+        :post,
+        "/api/streams",
+        Jason.encode!(%{
+          "name" => name,
+          "source" => "rtsp://example.invalid/stream",
+          "enabled" => false
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 201
+    assert %{"name" => ^name, "enabled" => false} = Jason.decode!(conn.resp_body)
+    assert {:ok, %{name: ^name}} = Store.fetch_camera(name)
   end
 
   test "rejects invalid retention duration" do
@@ -1302,7 +1323,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
         Jason.encode!(%{
           "multiBitrateStreams" => [
             %{
-              "name" => "авто",
+              "name" => "api auto",
               "variants" => [%{"name" => "main stream", "streamName" => camera.name}]
             }
           ]

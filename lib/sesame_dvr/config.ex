@@ -10,7 +10,7 @@ defmodule SesameDvr.Config do
 
   @supported_interface_languages ~w(ru en de fr es it pt bg pl zh ja ko ar hy)
   @preview_jpeg_scales ~w(240p 320p 480p 720p 1080p original)
-  @stream_name_pattern ~r/^[A-Za-z0-9][A-Za-z0-9._-]*$/
+  @stream_name_pattern ~r/^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u
   @stream_name_max_length 128
 
   defstruct dvr_root: "/var/dvr",
@@ -45,7 +45,7 @@ defmodule SesameDvr.Config do
 
   def supported_interface_languages, do: @supported_interface_languages
   def preview_jpeg_scales, do: @preview_jpeg_scales
-  def stream_name_pattern, do: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+  def stream_name_pattern, do: "^[\\p{L}\\p{N}][\\p{L}\\p{N}._-]*$"
   def stream_name_max_length, do: @stream_name_max_length
 
   def valid_stream_name?(name) when is_binary(name) do

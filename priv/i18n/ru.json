@@ -771,7 +771,7 @@
     "streamHasNoRtspForOnvif": "У потока {name} нет RTSP URL, по которому можно заполнить ONVIF",
     "streamLoad": "Нагрузка по потокам",
     "streamLogLevelFilterAria": "Фильтр уровней логов потока",
-    "streamNameAllowedChars": "Имя должно начинаться с латинской буквы или цифры и содержать только латиницу, цифры, точку, дефис и подчёркивание.",
+    "streamNameAllowedChars": "Имя должно начинаться с буквы или цифры и содержать только буквы, цифры, точку, дефис и подчёркивание; максимум 128 байт.",
     "streamNameLabel": "Поток {name}",
     "streamNotFound": "Поток {name} не найден",
     "streamNotLinked": "поток не связан",

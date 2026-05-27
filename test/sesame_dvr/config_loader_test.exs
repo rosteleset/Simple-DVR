@@ -117,7 +117,6 @@ defmodule SesameDvr.Config.LoaderTest do
 
   test "rejects camera names unsafe for nginx path segments" do
     for name <- [
-          "камера",
           "cam 1",
           "cam%31",
           "cam?1",
@@ -135,6 +134,33 @@ defmodule SesameDvr.Config.LoaderTest do
                  ]
                })
     end
+  end
+
+  test "loads unicode stream names from existing configs" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "Тест1",
+                   "source" => "rtsp://example.invalid/main"
+                 }
+               ],
+               "multiBitrateStreams" => [
+                 %{
+                   "name" => "авто",
+                   "variants" => [%{"name" => "основной", "streamName" => "Тест1"}]
+                 }
+               ]
+             })
+
+    assert [%{name: "Тест1"}] = config.cameras
+
+    assert [
+             %{
+               name: "авто",
+               variants: [%{name: "основной", stream_name: "Тест1"}]
+             }
+           ] = config.multi_bitrate_streams
   end
 
   test "loads and writes human-readable display names" do
@@ -303,7 +329,7 @@ defmodule SesameDvr.Config.LoaderTest do
                "cameras" => [%{"name" => "cam1", "source" => "rtsp://example.invalid/main"}],
                "multiBitrateStreams" => [
                  %{
-                   "name" => "авто",
+                   "name" => "cam auto",
                    "variants" => [%{"name" => "main", "streamName" => "cam1"}]
                  }
                ]

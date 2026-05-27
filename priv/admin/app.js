@@ -38,8 +38,7 @@
   const TIMELINE_MIN_WINDOW_SECONDS = 60;
   const ONVIF_SCAN_BUTTON_KEY = "scanRtsp";
   const LOG_ISO_TIMESTAMP_RE = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\b/g;
-  const STREAM_NAME_PATTERN = "^[A-Za-z0-9][A-Za-z0-9._-]*$";
-  const STREAM_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+  const STREAM_NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u;
   const STREAM_NAME_MAX_LENGTH = 128;
   const GLOBAL_CONFIG_FIELD_TYPES = {
     dvrRoot: "string",
@@ -2689,7 +2688,6 @@
     main.className = "multibitrate-variant-main";
     main.appendChild(labeledInput("Variant", "text", variant.name || defaultVariantName(index), "variant-name", {
       maxlength: String(STREAM_NAME_MAX_LENGTH),
-      pattern: STREAM_NAME_PATTERN,
       title: streamNameValidationMessage()
     }));
     main.appendChild(labeledInput("Canonical stream", "text", variant.streamName || "", "variant-stream", {
@@ -11913,15 +11911,21 @@
   function streamNameValidationMessage() {
     return tr(
       "streamNameAllowedChars",
-      "Имя должно начинаться с латинской буквы или цифры и содержать только латиницу, цифры, точку, дефис и подчёркивание."
+      "Имя должно начинаться с буквы или цифры и содержать только буквы, цифры, точку, дефис и подчёркивание; максимум 128 байт."
     );
+  }
+
+  function utf8ByteLength(value) {
+    const text = String(value);
+    if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(text).length;
+    return encodeURIComponent(text).replace(/%[0-9A-F]{2}/gi, "x").length;
   }
 
   function validStreamName(name) {
     return (
       typeof name === "string" &&
       name.length > 0 &&
-      name.length <= STREAM_NAME_MAX_LENGTH &&
+      utf8ByteLength(name) <= STREAM_NAME_MAX_LENGTH &&
       STREAM_NAME_RE.test(name)
     );
   }
