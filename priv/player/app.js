@@ -183,8 +183,7 @@
 
   function init() {
     readQuery();
-    document.title = `${state.cameraName} - Sesame DVR`;
-    els.cameraTitle.textContent = state.cameraName;
+    applyCameraTitle();
     setDvrEnabled(state.dvrRequested);
     configureBackButton();
     wireEvents();
@@ -201,6 +200,21 @@
     const playbackInfoReady = loadPlaybackInfo().catch(() => null);
     playbackInfoReady.then(() => startInitialPlayback());
     state.liveTimer = window.setInterval(updateLiveState, LIVE_REFRESH_MS);
+  }
+
+  function applyCameraTitle() {
+    const label = cameraDisplayLabel();
+    document.title = `${label} - Sesame DVR`;
+    if (els.cameraTitle) els.cameraTitle.textContent = label;
+  }
+
+  function cameraDisplayLabel() {
+    const info = state.playbackInfo;
+    const displayName = info && typeof info === "object"
+      ? String(info.displayName || info.display_name || info.title || "").trim()
+      : "";
+    const streamName = info && typeof info === "object" ? String(info.stream || "").trim() : "";
+    return displayName || streamName || state.cameraName;
   }
 
   function readQuery() {
@@ -718,6 +732,7 @@
         const info = await response.json();
         state.playbackInfo = info && typeof info === "object" ? info : null;
         state.playbackInfoLoaded = true;
+        applyCameraTitle();
         applyPlaybackArchiveAvailability();
         state.webrtcRuntimeUnavailable = false;
         renderPlaybackModeMenu();

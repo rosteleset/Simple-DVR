@@ -97,6 +97,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert js_conn.resp_body =~ "syncFullscreenState"
     assert js_conn.resp_body =~ "back_url"
     assert js_conn.resp_body =~ "configureBackButton"
+    assert js_conn.resp_body =~ "applyCameraTitle"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
@@ -167,6 +168,19 @@ defmodule SesameDvr.Web.PlayerControllerTest do
                "reason" => nil
              }
            } = Jason.decode!(conn.resp_body)
+  end
+
+  test "playback info exposes display name for player title" do
+    :sys.replace_state(Store, fn config ->
+      %{config | cameras: [%{hd(config.cameras) | display_name: "Камера у входа"}]}
+    end)
+
+    conn = conn(:get, "/cam1/playback_info.json") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{"stream" => "cam1", "displayName" => "Камера у входа"} =
+             Jason.decode!(conn.resp_body)
   end
 
   test "playback info exposes disabled archive for live-only streams" do

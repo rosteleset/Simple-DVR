@@ -110,7 +110,18 @@ defmodule SesameDvr.Web.PlayerController do
         reason: reason
       }
     }
+    |> maybe_put_display_name(camera)
   end
+
+  defp maybe_put_display_name(payload, %{display_name: display_name})
+       when is_binary(display_name) do
+    case String.trim(display_name) do
+      "" -> payload
+      value -> Map.put(payload, :displayName, value)
+    end
+  end
+
+  defp maybe_put_display_name(payload, _camera), do: payload
 
   defp webrtc_video_codec(%{status: "ok", videoCodec: codec}), do: normalize_video_codec(codec)
 
