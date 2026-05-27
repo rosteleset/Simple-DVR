@@ -19,6 +19,10 @@ defmodule SesameDvr.Web.ManagementAuth do
       (admin_session_allowed?(conn) or explicit_token_allowed?(conn))
   end
 
+  def explicit_token_authorized?(conn) do
+    remote_allowed_request?(conn) and explicit_token_allowed?(conn)
+  end
+
   def remote_allowed_request?(conn), do: remote_allowed?(conn)
 
   def default_password_login_allowed?(conn) do

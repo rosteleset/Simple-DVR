@@ -11,6 +11,8 @@ defmodule SesameDvr.Web.AdminAuthController do
 
   def session(conn) do
     if ManagementAuth.remote_allowed_request?(conn) do
+      conn = maybe_issue_session_cookie(conn)
+
       ControllerHelpers.send_json(conn, 200, session_payload(conn))
     else
       ControllerHelpers.send_json(conn, 403, %{error: "management_api_local_only"})
@@ -31,14 +33,7 @@ defmodule SesameDvr.Web.AdminAuthController do
          {:ok, %{"password" => password}, conn} <- read_json_object(conn),
          true <- AdminPassword.verify_password(password, password_hash) do
       conn
-      |> put_resp_cookie(
-        AdminPassword.cookie_name(),
-        AdminPassword.issue_session_token(password_hash),
-        http_only: true,
-        max_age: AdminPassword.cookie_max_age(),
-        same_site: "Lax",
-        path: "/"
-      )
+      |> put_admin_session_cookie(password_hash)
       |> ControllerHelpers.send_json(200, %{
         authenticated: true,
         passwordConfigured: true,
@@ -95,6 +90,26 @@ defmodule SesameDvr.Web.AdminAuthController do
     else
       ManagementAuth.authorized?(conn)
     end
+  end
+
+  defp maybe_issue_session_cookie(conn) do
+    if ManagementAuth.explicit_token_authorized?(conn) do
+      put_admin_session_cookie(conn, AdminPassword.password_hash())
+    else
+      conn
+    end
+  end
+
+  defp put_admin_session_cookie(conn, password_hash) do
+    put_resp_cookie(
+      conn,
+      AdminPassword.cookie_name(),
+      AdminPassword.issue_session_token(password_hash),
+      http_only: true,
+      max_age: AdminPassword.cookie_max_age(),
+      same_site: "Lax",
+      path: "/"
+    )
   end
 
   defp read_json_object(conn) do

@@ -1617,6 +1617,55 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert with_token.status == 200
   end
 
+  test "admin session endpoint issues cookie for management token playback bypass", %{
+    camera: camera
+  } do
+    Application.put_env(:sesame_dvr, :management_token, "secret-token")
+    Application.put_env(:sesame_dvr, :management_allow_remote, true)
+
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: name} = existing when name == camera.name ->
+            %{existing | auth_mode: "authBackend"}
+
+          existing ->
+            existing
+        end)
+
+      %{config | auth_backend_url: nil, cameras: updated_cameras}
+    end)
+
+    denied_conn =
+      conn(:get, "/#{camera.name}/embed.html?dvr=true&autoplay=false")
+      |> Map.put(:remote_ip, {203, 0, 113, 10})
+      |> Router.call([])
+
+    assert denied_conn.status == 403
+
+    session_conn =
+      conn(:get, "/api/admin/session")
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> Map.put(:remote_ip, {203, 0, 113, 10})
+      |> Router.call([])
+
+    assert session_conn.status == 200
+    assert %{"authenticated" => true} = Jason.decode!(session_conn.resp_body)
+
+    assert Enum.any?(
+             get_resp_header(session_conn, "set-cookie"),
+             &String.starts_with?(&1, "sesame_svr_admin_session=")
+           )
+
+    allowed_conn =
+      conn(:get, "/#{camera.name}/embed.html?dvr=true&autoplay=false")
+      |> recycle_cookies(session_conn)
+      |> Map.put(:remote_ip, {203, 0, 113, 10})
+      |> Router.call([])
+
+    assert allowed_conn.status == 200
+  end
+
   test "changing management token via config requires current token", %{config_path: config_path} do
     Application.put_env(:sesame_dvr, :management_token, "old-token")
 
