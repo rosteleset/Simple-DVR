@@ -961,6 +961,7 @@ fn nif_start<'a>(
             register_ingest_thread(thread_id, &thread_shared);
 
             let result = run_ingest(config, Arc::clone(&thread_shared));
+            trim_native_heap_after_ingest_exit();
 
             let next_status = match result {
                 Ok(()) => IngestStatus::Stopped,
@@ -2022,6 +2023,13 @@ unsafe fn close_or_free_input_context(ps: &mut *mut ffi::AVFormatContext) {
     if !ps.is_null() {
         ffi::avformat_free_context(*ps);
         *ps = ptr::null_mut();
+    }
+}
+
+fn trim_native_heap_after_ingest_exit() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
     }
 }
 
