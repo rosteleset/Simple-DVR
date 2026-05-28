@@ -14,13 +14,27 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   @catalog_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS"
   @catalog_force_flush_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
   @heap_shrink_threshold_bytes 32 * 1024 * 1024
+  @default_shard_count 16
+  @shard_count_env :archive_catalog_queue_shards
 
   def start_link(opts \\ []) do
-    GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+    name = Keyword.get(opts, :name, __MODULE__)
+    GenServer.start_link(__MODULE__, opts, name: name)
   end
 
   def pid do
     Process.whereis(__MODULE__)
+  end
+
+  def pid_for_update(catalog_update) do
+    catalog_update
+    |> catalog_update_shard_index(shard_count())
+    |> shard_name()
+    |> Process.whereis()
+    |> case do
+      pid when is_pid(pid) -> pid
+      nil -> pid()
+    end
   end
 
   def enqueue(catalog_updates) when is_list(catalog_updates) do
@@ -29,29 +43,64 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
         {:error, :not_running}
 
       _pid ->
-        GenServer.cast(__MODULE__, {:enqueue, catalog_updates})
+        catalog_updates
+        |> Enum.group_by(&catalog_update_shard_index(&1, shard_count()))
+        |> Enum.each(fn {shard_index, updates} ->
+          cast_shard(shard_index, {:enqueue, updates})
+        end)
+
         :ok
     end
   end
 
   def flush(timeout \\ 30_000) do
-    case pid() do
-      nil -> :ok
-      _pid -> safe_call(:flush, timeout)
+    case running_shards() do
+      [] ->
+        :ok
+
+      shards ->
+        shards
+        |> call_shards(:flush, timeout, &shard_flush_fallback/2)
+        |> Enum.find(fn
+          :ok -> false
+          {:error, _reason} -> true
+          _other -> true
+        end)
+        |> case do
+          nil -> :ok
+          {:error, _reason} = error -> error
+          other -> {:error, other}
+        end
     end
   end
 
   def stats(timeout \\ 5_000) do
-    case pid() do
-      nil -> %{pending: 0, running: false}
-      _pid -> safe_call(:stats, timeout, %{pending: 0, running: false, error: :timeout})
+    case running_shards() do
+      [] ->
+        %{pending: 0, running: false}
+
+      shards ->
+        shards
+        |> call_shards(
+          :stats,
+          shard_stats_timeout(timeout, length(shards)),
+          &shard_stats_fallback/2
+        )
+        |> aggregate_stats()
     end
   end
 
   @impl true
   def init(opts) do
+    shard_index = option_ms(opts, :shard_index, 0, 0)
+    shard_count = option_ms(opts, :shard_count, shard_count(), 1)
+    Process.flag(:trap_exit, shard_index == 0)
+
     {:ok,
      %{
+       shard_index: shard_index,
+       shard_count: shard_count,
+       auxiliary_shards: maybe_start_auxiliary_shards(opts, shard_index, shard_count),
        catalog_updates: %{},
        timer_ref: nil,
        dirty_since_ms: nil,
@@ -113,6 +162,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   def handle_call(:stats, _from, state) do
     {:reply,
      %{
+       shardIndex: state.shard_index,
+       shardCount: state.shard_count,
        pending: catalog_updates_pending(state.catalog_updates),
        running: true,
        catalogFlushes: state.flushes,
@@ -140,6 +191,10 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
          |> Map.update!(:failures, &(&1 + 1))
          |> schedule_retry(state.retry_delay_ms)}
     end
+  end
+
+  def handle_info({:EXIT, pid, reason}, state) when is_pid(pid) do
+    {:noreply, maybe_restart_auxiliary_shard(state, pid, reason)}
   end
 
   defp reply_after_flush(reply, state) do
@@ -173,6 +228,26 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   end
 
   defp catalog_update_key(other), do: {:unknown, :erlang.phash2(other)}
+
+  defp catalog_update_volume_key(%{
+         target: %{
+           volume_id: volume_id,
+           volume: %Volume{root: volume_root}
+         }
+       }) do
+    {volume_id, volume_root}
+  end
+
+  defp catalog_update_volume_key(%{target: %{volume_id: volume_id}}), do: volume_id
+  defp catalog_update_volume_key(other), do: {:unknown, :erlang.phash2(other)}
+
+  defp catalog_update_shard_index(_catalog_update, shard_count) when shard_count <= 1, do: 0
+
+  defp catalog_update_shard_index(catalog_update, shard_count) do
+    catalog_update
+    |> catalog_update_volume_key()
+    |> :erlang.phash2(shard_count)
+  end
 
   defp flush_catalog_updates(%{catalog_updates: catalog_updates} = state)
        when map_size(catalog_updates) == 0 do
@@ -258,6 +333,187 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     %{state | timer_ref: nil}
   end
 
+  defp running_shards do
+    0..(shard_count() - 1)
+    |> Enum.map(fn index -> {index, Process.whereis(shard_name(index))} end)
+    |> Enum.filter(fn {_index, pid} -> is_pid(pid) end)
+  end
+
+  defp call_shards(shards, message, timeout, fallback_fun) do
+    task_timeout = normalize_int(timeout, 5_000, 1) + 100
+
+    shards
+    |> Task.async_stream(
+      fn {index, pid} ->
+        safe_call(pid, message, timeout, fallback_fun.(index, pid))
+      end,
+      max_concurrency: max(length(shards), 1),
+      timeout: task_timeout,
+      on_timeout: :kill_task,
+      ordered: false
+    )
+    |> Enum.map(fn
+      {:ok, result} -> result
+      {:exit, _reason} -> {:error, :timeout}
+    end)
+  end
+
+  defp shard_stats_timeout(timeout, shard_total) when is_integer(timeout) and timeout > 0 do
+    max(100, div(timeout, max(shard_total, 1)))
+  end
+
+  defp shard_stats_timeout(timeout, _shard_total), do: timeout
+
+  defp aggregate_stats(shard_stats) do
+    stats = Enum.map(shard_stats, &normalize_shard_stats/1)
+
+    aggregate = %{
+      pending: sum_stats(stats, :pending),
+      running: Enum.any?(stats, &Map.get(&1, :running, false)),
+      catalogFlushes: sum_stats(stats, :catalogFlushes),
+      failures: sum_stats(stats, :failures),
+      shardCount: length(stats),
+      catalogFlushDelayMs: max_stats(stats, :catalogFlushDelayMs),
+      catalogForceFlushMs: max_stats(stats, :catalogForceFlushMs),
+      shards: stats
+    }
+
+    case Enum.find(stats, &Map.has_key?(&1, :error)) do
+      nil -> aggregate
+      error_stats -> Map.put(aggregate, :error, Map.get(error_stats, :error))
+    end
+  end
+
+  defp normalize_shard_stats(%{} = stats), do: stats
+  defp normalize_shard_stats(:ok), do: %{pending: 0, running: true}
+  defp normalize_shard_stats(_other), do: %{pending: 0, running: false, error: :bad_stats}
+
+  defp sum_stats(stats, key) do
+    Enum.reduce(stats, 0, fn stat, acc ->
+      acc + int_stat(stat, key)
+    end)
+  end
+
+  defp max_stats(stats, key) do
+    stats
+    |> Enum.map(&int_stat(&1, key))
+    |> Enum.max(fn -> 0 end)
+  end
+
+  defp int_stat(stat, key) when is_map(stat) do
+    case Map.get(stat, key, 0) do
+      value when is_integer(value) -> value
+      _other -> 0
+    end
+  end
+
+  defp int_stat(_stat, _key), do: 0
+
+  defp shard_stats_fallback(index, pid) do
+    %{
+      shardIndex: index,
+      pending: 0,
+      running: is_pid(pid) and Process.alive?(pid),
+      error: :timeout,
+      mailboxPending: process_info_value(pid, :message_queue_len, 0),
+      memory: process_info_value(pid, :memory, 0)
+    }
+  end
+
+  defp shard_flush_fallback(_index, _pid), do: {:error, :timeout}
+
+  defp process_info_value(pid, key, default) when is_pid(pid) do
+    case Process.info(pid, key) do
+      {^key, value} -> value
+      _other -> default
+    end
+  end
+
+  defp process_info_value(_pid, _key, default), do: default
+
+  defp maybe_start_auxiliary_shards(opts, 0, shard_count) when shard_count > 1 do
+    if Keyword.get(opts, :start_auxiliary_shards, true) do
+      1..(shard_count - 1)
+      |> Enum.reduce(%{}, fn index, acc ->
+        case start_auxiliary_shard(index, shard_count, opts) do
+          {:ok, pid} ->
+            Map.put(acc, index, pid)
+
+          {:error, reason} ->
+            Logger.warning(
+              "Archive catalog queue failed to start shard=#{index} reason=#{inspect(reason)}"
+            )
+
+            acc
+        end
+      end)
+    else
+      %{}
+    end
+  end
+
+  defp maybe_start_auxiliary_shards(_opts, _shard_index, _shard_count), do: %{}
+
+  defp start_auxiliary_shard(index, shard_count, opts) do
+    shard_opts =
+      opts
+      |> Keyword.put(:name, shard_name(index))
+      |> Keyword.put(:shard_index, index)
+      |> Keyword.put(:shard_count, shard_count)
+      |> Keyword.put(:start_auxiliary_shards, false)
+
+    case GenServer.start_link(__MODULE__, shard_opts, name: shard_name(index)) do
+      {:ok, pid} -> {:ok, pid}
+      {:error, {:already_started, pid}} -> {:ok, pid}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp maybe_restart_auxiliary_shard(%{auxiliary_shards: shards} = state, pid, reason) do
+    case Enum.find(shards, fn {_index, shard_pid} -> shard_pid == pid end) do
+      {index, _pid} ->
+        if reason not in [:normal, :shutdown] do
+          Logger.warning(
+            "Archive catalog queue shard exited shard=#{index} reason=#{inspect(reason)}, restarting"
+          )
+        end
+
+        case start_auxiliary_shard(index, state.shard_count, []) do
+          {:ok, new_pid} ->
+            put_in(state.auxiliary_shards[index], new_pid)
+
+          {:error, start_reason} ->
+            Logger.warning(
+              "Archive catalog queue failed to restart shard=#{index} reason=#{inspect(start_reason)}"
+            )
+
+            update_in(state.auxiliary_shards, &Map.delete(&1, index))
+        end
+
+      nil ->
+        state
+    end
+  end
+
+  defp shard_count do
+    :sesame_dvr
+    |> Application.get_env(@shard_count_env, @default_shard_count)
+    |> normalize_int(@default_shard_count, 1)
+  end
+
+  defp shard_name(0), do: __MODULE__
+
+  defp shard_name(index) when is_integer(index) and index > 0 do
+    Module.concat(__MODULE__, "Shard#{index}")
+  end
+
+  defp cast_shard(shard_index, message) do
+    case Process.whereis(shard_name(shard_index)) || pid() do
+      pid when is_pid(pid) -> GenServer.cast(pid, message)
+      nil -> :ok
+    end
+  end
+
   defp option_ms(opts, key, default, min) do
     opts
     |> Keyword.get(key, default)
@@ -270,12 +526,14 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     |> normalize_int(default, 0)
   end
 
-  defp safe_call(message, timeout, fallback \\ {:error, :timeout}) do
-    GenServer.call(__MODULE__, message, timeout)
+  defp safe_call(pid, message, timeout, fallback) when is_pid(pid) do
+    GenServer.call(pid, message, timeout)
   catch
     :exit, {:timeout, _call} -> fallback
     :exit, reason -> {:error, reason}
   end
+
+  defp safe_call(_pid, _message, _timeout, fallback), do: fallback
 
   defp normalize_int(value, _default, min) when is_integer(value), do: max(value, min)
 
