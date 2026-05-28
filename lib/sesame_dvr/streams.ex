@@ -28,7 +28,6 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Streams.BulkJobStore
   alias SesameDvr.Web.ManagementToken
-  alias SesameDvr.Web.PlaybackWarningThrottle
 
   @min_archive_stale_seconds 300
   @hevc_archive_stale_seconds 900
@@ -544,40 +543,7 @@ defmodule SesameDvr.Streams do
   defp stream_warning_statuses(cameras) when is_list(cameras) do
     names = Enum.map(cameras, & &1.name)
 
-    names
-    |> FFmpegLogStore.recent_warnings(@stream_warning_window_seconds)
-    |> merge_warning_statuses(PlaybackWarningThrottle.stream_warning_summaries(names))
-  end
-
-  defp merge_warning_statuses(left, right) do
-    Map.merge(left || %{}, right || %{}, fn _camera_name, left_status, right_status ->
-      merge_warning_status(left_status, right_status)
-    end)
-  end
-
-  defp merge_warning_status(left, right) do
-    sources =
-      ((Map.get(left, :sources) || []) ++ (Map.get(right, :sources) || []))
-      |> Enum.uniq()
-
-    latest =
-      Enum.max_by([left, right], &(Map.get(&1, :lastAtUnix) || 0), fn -> left end)
-
-    left
-    |> Map.merge(right)
-    |> Map.merge(%{
-      active: true,
-      count: (Map.get(left, :count) || 0) + (Map.get(right, :count) || 0),
-      windowSeconds: @stream_warning_window_seconds,
-      sources: sources,
-      source: Enum.join(sources, ","),
-      lastAtUnix: Map.get(latest, :lastAtUnix),
-      lastAt: Map.get(latest, :lastAt),
-      lastLevel: Map.get(latest, :lastLevel),
-      lastMessage: Map.get(latest, :lastMessage),
-      lastReason: Map.get(latest, :lastReason),
-      lastMode: Map.get(latest, :lastMode)
-    })
+    FFmpegLogStore.recent_warnings(names, @stream_warning_window_seconds)
   end
 
   defp warning_status(camera_name, warning_statuses) when is_map(warning_statuses) do

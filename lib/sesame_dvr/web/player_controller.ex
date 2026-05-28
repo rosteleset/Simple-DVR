@@ -5,6 +5,7 @@ defmodule SesameDvr.Web.PlayerController do
 
   require Logger
 
+  alias SesameDvr.Camera.FFmpegLogStore
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Web.ControllerHelpers
@@ -156,6 +157,18 @@ defmodule SesameDvr.Web.PlayerController do
   end
 
   defp write_playback_warning(camera, params, suppressed) do
+    FFmpegLogStore.append(camera.name, :warning, playback_warning_message(params, suppressed), %{
+      source: "playback",
+      event: "archive_playback_recovery",
+      reason: log_value(params["reason"]),
+      mode: log_value(params["mode"]),
+      archiveUnix: log_value(params["archiveUnix"]),
+      targetUnix: log_value(params["targetUnix"]),
+      hlsType: log_value(params["hlsType"]),
+      hlsDetails: log_value(params["hlsDetails"]),
+      suppressed: suppressed
+    })
+
     Logger.warning(
       "archive playback recovery warning " <>
         "camera=#{log_value(camera.name)} " <>
@@ -175,6 +188,16 @@ defmodule SesameDvr.Web.PlayerController do
         "hls_frag_duration=#{log_value(params["hlsFragDuration"])} " <>
         "suppressed=#{log_value(suppressed)}"
     )
+  end
+
+  defp playback_warning_message(params, suppressed) do
+    "Archive playback recovery " <>
+      "reason=#{log_value(params["reason"])} " <>
+      "archive_unix=#{log_value(params["archiveUnix"])} " <>
+      "target_unix=#{log_value(params["targetUnix"])} " <>
+      "hls=#{log_value(params["hlsType"])}/#{log_value(params["hlsDetails"])} " <>
+      "video_error=#{log_value(params["videoError"])} " <>
+      "suppressed=#{log_value(suppressed)}"
   end
 
   defp log_value(value) when is_binary(value) do

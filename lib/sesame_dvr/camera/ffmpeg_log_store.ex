@@ -202,12 +202,13 @@ defmodule SesameDvr.Camera.FFmpegLogStore do
 
   defp warning_summary(entries) do
     latest = Enum.max_by(entries, &entry_unix/1, fn -> nil end)
+    sources = warning_sources(entries)
 
     %{
       active: true,
       count: length(entries),
-      source: "ffmpeg",
-      sources: ["ffmpeg"],
+      source: Enum.join(sources, ","),
+      sources: sources,
       lastAt: Map.get(latest, :timestamp) || Map.get(latest, "timestamp"),
       lastAtUnix: entry_unix(latest),
       lastLevel: Map.get(latest, :level) || Map.get(latest, "level"),
@@ -227,6 +228,15 @@ defmodule SesameDvr.Camera.FFmpegLogStore do
   end
 
   defp entry_unix(_entry), do: 0
+
+  defp warning_sources(entries) do
+    entries
+    |> Enum.map(&(Map.get(&1, :source) || Map.get(&1, "source") || "ffmpeg"))
+    |> Enum.map(&to_string/1)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
+  end
 
   defp normalize_limit(limit) when is_binary(limit) do
     case Integer.parse(limit) do

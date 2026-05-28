@@ -4,6 +4,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
   import Plug.Conn
   import Plug.Test
 
+  alias SesameDvr.Camera.FFmpegLogStore
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config
@@ -22,8 +23,10 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     }
 
     :sys.replace_state(Store, fn _old_state -> config end)
+    FFmpegLogStore.clear("cam1")
 
     on_exit(fn ->
+      FFmpegLogStore.clear("cam1")
       FFprobeStore.clear("cam1")
       RuntimeState.clear("cam1")
       RuntimeState.clear_status("cam1")
@@ -186,14 +189,21 @@ defmodule SesameDvr.Web.PlayerControllerTest do
   end
 
   test "accepts playback warning reports for archive recovery diagnostics" do
+    reason = "stall-#{System.unique_integer([:positive])}"
+
     conn =
       conn(
         :post,
-        "/cam1/playback_warning.json?reason=stall&archiveUnix=1779951600&targetUnix=1779951605"
+        "/cam1/playback_warning.json?reason=#{reason}&archiveUnix=1779951600&targetUnix=1779951605"
       )
       |> Router.call([])
 
     assert conn.status == 204
+
+    assert Enum.any?(FFmpegLogStore.list("cam1", 10), fn entry ->
+             entry.level == "warning" and entry.source == "playback" and
+               String.contains?(entry.message, "Archive playback recovery")
+           end)
   end
 
   test "playback info exposes disabled archive for live-only streams" do
