@@ -8,6 +8,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DVR.SegmentIndex
@@ -22,7 +23,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Storage.VolumeWriteState
 
   @default_config_cache_ttl_ms 1_000
-  @default_shard_count 32
+  @default_shard_count 64
   @default_volume_snapshot_ttl_ms 5_000
   @default_cursor_persist_interval_ms 5_000
   @static_image_live_buffer_min_segments 30
@@ -842,14 +843,64 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   defp select_write_volume(%Config{} = config, camera_name, state) do
     {snapshot, state} = volume_snapshot(config, state)
-    state = maybe_load_volume_cursors(config, state)
 
-    {result, cursors} =
-      VolumeManager.pick_volume(config, snapshot, camera_name, state.volume_cursors)
+    case sticky_camera_write_volume(config, snapshot, camera_name) do
+      {:ok, %Volume{}, _status} = result ->
+        {result, state}
 
-    state = maybe_schedule_volume_cursor_persist(state, cursors)
-    {result, state}
+      :pass ->
+        state = maybe_load_volume_cursors(config, state)
+
+        {result, cursors} =
+          VolumeManager.pick_volume(config, snapshot, camera_name, state.volume_cursors)
+
+        state = maybe_schedule_volume_cursor_persist(state, cursors)
+        {result, state}
+    end
   end
+
+  defp sticky_camera_write_volume(%Config{} = config, snapshot, camera_name)
+       when is_binary(camera_name) do
+    policy = Config.storage(config).write_policy || %WritePolicy{}
+
+    if policy.scope == "camera" and policy.type in ["round_robin", "weighted_round_robin"] do
+      candidates = VolumeManager.writable_candidates(config, snapshot)
+      ids = sticky_candidate_ids(candidates, policy)
+
+      case sticky_candidate(candidates, ids, camera_name) do
+        {%Volume{} = volume, status} -> {:ok, volume, status}
+        nil -> :pass
+      end
+    else
+      :pass
+    end
+  end
+
+  defp sticky_camera_write_volume(_config, _snapshot, _camera_name), do: :pass
+
+  defp sticky_candidate_ids(candidates, %WritePolicy{type: "weighted_round_robin"}) do
+    Enum.flat_map(candidates, fn {%Volume{id: id, weight: weight}, _status} ->
+      List.duplicate(id, normalized_weight(weight))
+    end)
+  end
+
+  defp sticky_candidate_ids(candidates, _policy) do
+    Enum.map(candidates, fn {%Volume{id: id}, _status} -> id end)
+  end
+
+  defp sticky_candidate(_candidates, [], _camera_name), do: nil
+
+  defp sticky_candidate(candidates, ids, camera_name) do
+    id = Enum.at(ids, :erlang.phash2(camera_name, length(ids)))
+
+    Enum.find(candidates, fn
+      {%Volume{id: ^id}, _status} -> true
+      _other -> false
+    end)
+  end
+
+  defp normalized_weight(weight) when is_integer(weight) and weight > 0, do: weight
+  defp normalized_weight(_weight), do: 1
 
   defp volume_snapshot(%Config{} = config, state) do
     now_ms = System.monotonic_time(:millisecond)
