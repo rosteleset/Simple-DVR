@@ -507,9 +507,17 @@ defmodule SesameDvr.Web.SystemController do
       cache_ttl_ms: parse_int(params["cache_ttl_ms"]) || parse_int(params["cacheTtlMs"]) || 5_000,
       include_process_samples:
         debug? or truthy?(params["samples"]) or truthy?(params["includeSamples"]),
+      include_os_processes:
+        not (truthy?(params["no_os_processes"]) or truthy?(params["noOsProcesses"])),
+      include_beam_processes:
+        debug? or truthy?(params["beam"]) or truthy?(params["includeBeam"]) or
+          truthy?(params["include_beam_processes"]) or truthy?(params["includeBeamProcesses"]),
       include_beam_state_size:
         debug? or truthy?(params["state_size"]) or truthy?(params["stateSize"]) or
-          truthy?(params["topStateSize"])
+          truthy?(params["topStateSize"]),
+      include_archive_orphans:
+        debug? or truthy?(params["orphans"]) or truthy?(params["archiveOrphans"]) or
+          truthy?(params["include_archive_orphans"]) or truthy?(params["includeArchiveOrphans"])
     ]
   end
 
