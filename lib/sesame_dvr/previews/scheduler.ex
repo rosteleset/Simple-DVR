@@ -9,6 +9,8 @@ defmodule SesameDvr.Previews.Scheduler do
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.EventLogStore
   alias SesameDvr.Previews.Generator
+  alias SesameDvr.Storage.CatalogReader
+  alias SesameDvr.Storage.VolumeManager
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -153,7 +155,7 @@ defmodule SesameDvr.Previews.Scheduler do
 
     candidates =
       preview_candidates(
-        config.cameras,
+        config,
         latest_seen,
         last_attempted_at_ms,
         started_at_ms,
@@ -185,13 +187,104 @@ defmodule SesameDvr.Previews.Scheduler do
     }
   end
 
-  defp preview_candidates(cameras, latest_seen, last_attempted_at_ms, now_ms, min_interval_ms) do
+  defp preview_candidates(
+         %{storage: %SesameDvr.Config.Storage{}, cameras: cameras} = config,
+         latest_seen,
+         last_attempted_at_ms,
+         now_ms,
+         min_interval_ms
+       ) do
+    opts = catalog_reader_opts()
+
+    case CatalogReader.load(config, opts) do
+      %{catalog: _catalog} = view ->
+        opts = Keyword.put(opts, :view, view)
+
+        preview_candidates_from_latest(
+          cameras,
+          latest_seen,
+          last_attempted_at_ms,
+          now_ms,
+          min_interval_ms,
+          &catalog_latest_preview_key(config, &1, opts)
+        )
+
+      _other ->
+        preview_candidates_from_segment_index(
+          cameras,
+          latest_seen,
+          last_attempted_at_ms,
+          now_ms,
+          min_interval_ms
+        )
+    end
+  rescue
+    _error ->
+      preview_candidates_from_segment_index(
+        config.cameras,
+        latest_seen,
+        last_attempted_at_ms,
+        now_ms,
+        min_interval_ms
+      )
+  catch
+    :exit, _reason ->
+      preview_candidates_from_segment_index(
+        config.cameras,
+        latest_seen,
+        last_attempted_at_ms,
+        now_ms,
+        min_interval_ms
+      )
+  end
+
+  defp preview_candidates(
+         %{cameras: cameras},
+         latest_seen,
+         last_attempted_at_ms,
+         now_ms,
+         min_interval_ms
+       ) do
+    preview_candidates_from_segment_index(
+      cameras,
+      latest_seen,
+      last_attempted_at_ms,
+      now_ms,
+      min_interval_ms
+    )
+  end
+
+  defp preview_candidates_from_segment_index(
+         cameras,
+         latest_seen,
+         last_attempted_at_ms,
+         now_ms,
+         min_interval_ms
+       ) do
+    preview_candidates_from_latest(
+      cameras,
+      latest_seen,
+      last_attempted_at_ms,
+      now_ms,
+      min_interval_ms,
+      &segment_index_latest_preview_key/1
+    )
+  end
+
+  defp preview_candidates_from_latest(
+         cameras,
+         latest_seen,
+         last_attempted_at_ms,
+         now_ms,
+         min_interval_ms,
+         latest_preview_key
+       ) do
     min_interval_ms = max(min_interval_ms, 0)
 
     cameras
     |> Enum.filter(& &1.enabled)
     |> Enum.flat_map(fn camera ->
-      case latest_preview_key(camera.name) do
+      case latest_preview_key.(camera.name) do
         nil ->
           []
 
@@ -210,13 +303,28 @@ defmodule SesameDvr.Previews.Scheduler do
     end)
   end
 
-  defp latest_preview_key(camera_name) do
+  defp catalog_latest_preview_key(config, camera_name, opts) do
+    case CatalogReader.latest_entry(config, camera_name, opts) do
+      %{relative: _relative, unix: _unix} = entry -> Generator.preview_key(entry)
+      _other -> nil
+    end
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp segment_index_latest_preview_key(camera_name) do
     case SegmentIndex.latest_entry(camera_name) do
       %{relative: _relative, unix: _unix} = entry -> Generator.preview_key(entry)
       _other -> nil
     end
   catch
     :exit, _reason -> nil
+  end
+
+  defp catalog_reader_opts do
+    [status_snapshot: VolumeManager.snapshot(include_catalog_counts: false)]
+  catch
+    :exit, _reason -> []
   end
 
   defp throttled?(nil, _now_ms, _min_interval_ms), do: false

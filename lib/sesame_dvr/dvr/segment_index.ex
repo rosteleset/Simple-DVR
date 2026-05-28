@@ -104,20 +104,34 @@ defmodule SesameDvr.DVR.SegmentIndex do
   def entries_in_range(camera_name, from_unix, to_unix)
       when is_binary(camera_name) and is_integer(from_unix) and from_unix >= 0 and
              is_integer(to_unix) and to_unix >= 0 do
-    GenServer.call(Names.segment_index(camera_name), {:entries_in_range, from_unix, to_unix})
+    if explicit_storage_mode?() do
+      catalog_entries_in_range_snapshot(camera_name, from_unix, to_unix)
+    else
+      GenServer.call(Names.segment_index(camera_name), {:entries_in_range, from_unix, to_unix})
+    end
   end
 
   def archive_playlist(camera_name, from_unix, to_unix, mode \\ :vod)
       when is_binary(camera_name) and is_integer(from_unix) and from_unix >= 0 and
              is_integer(to_unix) and to_unix >= 0 and mode in [:vod, :event] do
-    GenServer.call(
-      Names.segment_index(camera_name),
-      {:archive_playlist, from_unix, to_unix, mode}
-    )
+    if explicit_storage_mode?() do
+      catalog_archive_playlist_snapshot(camera_name, from_unix, to_unix, mode)
+    else
+      GenServer.call(
+        Names.segment_index(camera_name),
+        {:archive_playlist, from_unix, to_unix, mode}
+      )
+    end
   end
 
   def latest_entry(camera_name) when is_binary(camera_name) do
-    GenServer.call(Names.segment_index(camera_name), :latest_entry)
+    if explicit_storage_mode?() do
+      catalog_entry = catalog_latest_entry_snapshot(camera_name)
+      hot_entry = hot_latest_entry_snapshot(camera_name)
+      newer_entry(catalog_entry, hot_entry)
+    else
+      GenServer.call(Names.segment_index(camera_name), :latest_entry)
+    end
   end
 
   def hot_latest_entry(camera_name, timeout_ms \\ 500) when is_binary(camera_name) do
@@ -125,7 +139,11 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   def ranges(camera_name) when is_binary(camera_name) do
-    GenServer.call(Names.segment_index(camera_name), :ranges)
+    if explicit_storage_mode?() do
+      catalog_ranges_snapshot(camera_name)
+    else
+      GenServer.call(Names.segment_index(camera_name), :ranges)
+    end
   end
 
   def pid(camera_name) when is_binary(camera_name) do
@@ -1300,6 +1318,92 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp catalog_reader_opts, do: []
+
+  defp catalog_entries_in_range_snapshot(camera_name, from_unix, to_unix) do
+    with {:ok, config} <- explicit_storage_config(),
+         entries when is_list(entries) <-
+           CatalogReader.entries_in_range(
+             config,
+             camera_name,
+             from_unix,
+             to_unix,
+             catalog_reader_opts()
+           ) do
+      entries
+    else
+      _other -> []
+    end
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
+  end
+
+  defp catalog_archive_playlist_snapshot(camera_name, from_unix, to_unix, mode) do
+    with {:ok, config} <- explicit_storage_config(),
+         entries when is_list(entries) <-
+           CatalogReader.entries_in_range(
+             config,
+             camera_name,
+             from_unix,
+             to_unix,
+             catalog_reader_opts()
+           ),
+         playlist_entries <- PlaylistEntries.build(config, camera_name, entries),
+         {:ok, playlist} <-
+           PlaylistBuilder.build_entries_checked(
+             playlist_entries,
+             mode,
+             config.segment_duration
+           ) do
+      {:ok, playlist}
+    else
+      _other -> :error
+    end
+  rescue
+    _error -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp catalog_latest_entry_snapshot(camera_name) do
+    with {:ok, config} <- explicit_storage_config(),
+         %{relative: _relative} = entry <-
+           CatalogReader.latest_entry(config, camera_name, catalog_reader_opts()) do
+      entry
+    else
+      _other -> nil
+    end
+  rescue
+    _error -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp hot_latest_entry_snapshot(camera_name) do
+    case call_segment_index(camera_name, :hot_latest_entry) do
+      %{relative: _relative} = entry -> entry
+      _other -> nil
+    end
+  rescue
+    _error -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp catalog_ranges_snapshot(camera_name) do
+    with {:ok, config} <- explicit_storage_config(),
+         ranges when is_list(ranges) <-
+           CatalogReader.ranges(config, camera_name, catalog_reader_opts()) do
+      ranges
+    else
+      _other -> []
+    end
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
+  end
 
   defp catalog_live_entries_snapshot(camera_name, window) do
     with {:ok, config} <- explicit_storage_config(),
@@ -3601,6 +3705,10 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
+  defp maybe_rebuild_native_resource(%{catalog_storage_mode: true} = state) do
+    %{state | native_resource: nil}
+  end
+
   defp maybe_rebuild_native_resource(state) do
     if NativeSegmentIndex.enabled?() do
       entries = entries_array_to_list(state.entries_array)
@@ -3619,6 +3727,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
+  defp maybe_upsert_native_entries(%{catalog_storage_mode: true} = state, _entries), do: state
+
   defp maybe_upsert_native_entries(%{native_resource: nil} = state, _entries), do: state
 
   defp maybe_upsert_native_entries(%{native_resource: resource} = state, entries)
@@ -3628,6 +3738,13 @@ defmodule SesameDvr.DVR.SegmentIndex do
       :error -> maybe_rebuild_native_resource(state)
     end
   end
+
+  defp maybe_replace_native_hour_entries(
+         %{catalog_storage_mode: true} = state,
+         _hour_key,
+         _entries
+       ),
+       do: state
 
   defp maybe_replace_native_hour_entries(%{native_resource: nil} = state, _hour_key, _entries) do
     state

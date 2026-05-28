@@ -64,7 +64,7 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
     supervisor_running? = Manager.supervisor_running?(camera.name)
     license = LicenseGuard.require_valid()
 
-    with :ok <- ensure_index(camera) do
+    with :ok <- maybe_ensure_index(camera, desired?) do
       cond do
         match?({:error, _reason}, license) and supervisor_running? ->
           {:error, reason} = license
@@ -125,6 +125,9 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
         cycle
     end
   end
+
+  defp maybe_ensure_index(camera, true), do: ensure_index(camera)
+  defp maybe_ensure_index(_camera, false), do: :ok
 
   defp maybe_restart_stale_archive(%Camera{} = camera, config, cycle) do
     runtime = Manager.runtime_status(camera)
