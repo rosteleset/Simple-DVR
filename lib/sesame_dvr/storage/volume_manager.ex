@@ -68,6 +68,19 @@ defmodule SesameDvr.Storage.VolumeManager do
     end)
   end
 
+  def merge_cursors(cursors) when is_map(cursors) do
+    case Process.whereis(__MODULE__) do
+      nil ->
+        :ok
+
+      pid ->
+        GenServer.cast(pid, {:merge_cursors, cursors})
+        :ok
+    end
+  end
+
+  def merge_cursors(_cursors), do: :ok
+
   def writable_candidates(%Config{} = config, %{volumes: statuses}) when is_list(statuses) do
     statuses_by_id = Map.new(statuses, &{&1.id, &1})
 
@@ -183,6 +196,16 @@ defmodule SesameDvr.Storage.VolumeManager do
     opts = Keyword.put_new(opts, :include_catalog_counts, false)
     {snapshot, state} = config_snapshot(config, opts, state)
     select_volume_reply(config, snapshot, camera_name, state)
+  end
+
+  @impl true
+  def handle_cast({:merge_cursors, cursors}, state) when is_map(cursors) do
+    config = Store.get()
+    {snapshot, state} = config_snapshot(config, include_catalog_counts: false)
+    state = maybe_load_cursors(config, state)
+    merged = Map.merge(state.cursors, cursors)
+
+    {:noreply, maybe_persist_cursors(config, snapshot, {:ok, nil, nil}, merged, state)}
   end
 
   @impl true

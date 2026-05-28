@@ -209,7 +209,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       copy_audio: copy_audio?(camera),
       audio_codec: audio_codec(camera),
       output_mode: Map.fetch!(output, :output_mode),
-      target_request_pid: ArchiveTargetBroker.pid(),
+      target_request_pid: ArchiveTargetBroker.pid(camera.name),
       commit_event_pid: ArchiveCommitQueue.pid()
     }
   end

@@ -17,18 +17,39 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Storage.GlobalCatalog
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.VolumeManager
+  alias SesameDvr.Storage.VolumeStatus
+  alias SesameDvr.Storage.VolumeWriteState
 
   @default_config_cache_ttl_ms 1_000
+  @default_shard_count 32
+  @default_volume_snapshot_ttl_ms 1_000
+  @default_cursor_persist_interval_ms 5_000
   @static_image_live_buffer_min_segments 30
   @target_request_drain_limit 256
+  @shard_count_env :archive_target_broker_shards
 
   def start_link(opts \\ []) do
-    GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+    name = Keyword.get(opts, :name, __MODULE__)
+    GenServer.start_link(__MODULE__, opts, name: name)
   end
 
   def pid do
     Process.whereis(__MODULE__)
   end
+
+  def pid(camera_name) when is_binary(camera_name) do
+    camera_name
+    |> shard_index(shard_count())
+    |> shard_name()
+    |> Process.whereis()
+    |> case do
+      pid when is_pid(pid) -> pid
+      nil -> pid()
+    end
+  end
+
+  def pid(_camera_name), do: pid()
 
   def target_for(camera_name, unix_ms)
       when is_binary(camera_name) and is_integer(unix_ms) and unix_ms >= 0 do
@@ -39,10 +60,26 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   @impl true
   def init(opts) do
+    shard_index = option_int(opts, :shard_index, 0, 0)
+    shard_count = option_int(opts, :shard_count, shard_count(), 1)
+    Process.flag(:trap_exit, shard_index == 0)
+
     {:ok,
      %{
+       shard_index: shard_index,
+       shard_count: shard_count,
+       auxiliary_shards: maybe_start_auxiliary_shards(opts, shard_index, shard_count),
        config_cache: nil,
-       config_cache_ttl_ms: option_ms(opts, :config_cache_ttl_ms, @default_config_cache_ttl_ms, 0)
+       config_cache_ttl_ms:
+         option_ms(opts, :config_cache_ttl_ms, @default_config_cache_ttl_ms, 0),
+       volume_snapshot: nil,
+       volume_snapshot_cached_at_ms: nil,
+       volume_snapshot_cache_key: nil,
+       volume_cursors: %{},
+       volume_dirty_cursors: %{},
+       volume_cursors_loaded?: false,
+       volume_cursors_dirty?: false,
+       volume_cursor_persist_timer_ref: nil
      }}
   end
 
@@ -74,6 +111,19 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     {:noreply, state}
   end
 
+  def handle_info(:persist_volume_cursors, state) do
+    state =
+      state
+      |> Map.put(:volume_cursor_persist_timer_ref, nil)
+      |> flush_volume_cursor_persist()
+
+    {:noreply, state}
+  end
+
+  def handle_info({:EXIT, pid, reason}, state) when is_pid(pid) do
+    {:noreply, maybe_restart_auxiliary_shard(state, pid, reason)}
+  end
+
   def handle_info(message, state) do
     Logger.debug("Archive target broker ignored unexpected message: #{inspect(message)}")
     {:noreply, state}
@@ -81,7 +131,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   defp resolve_archive_target_request(state, request_id, camera_name, unix_ms) do
     {context, state} = config_context(state)
-    result = archive_target(context, camera_name, unix_ms)
+    {result, state} = archive_target(context, camera_name, unix_ms, state)
     _ = FFmpegIngest.resolve_archive_target(request_id, result)
     state
   end
@@ -102,6 +152,32 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
+  defp archive_target(%{config: config} = context, camera_name, unix_ms, state) do
+    with {:ok, camera} <- fetch_camera(context, camera_name) do
+      case archive_segment_target(config, camera, unix_ms, state) do
+        {{:ok, target}, state} ->
+          {{:ok, Map.take(target, [:volume_id, :tmp_path, :segment_path, :relative, :hour_key])},
+           state}
+
+        {{:error, _reason} = error, state} ->
+          {error, state}
+
+        {other, state} ->
+          {{:error, {:unexpected_target_result, other}}, state}
+      end
+    else
+      {:error, _reason} = error -> {error, state}
+      :error -> {{:error, :camera_not_found}, state}
+      other -> {{:error, {:unexpected_target_result, other}}, state}
+    end
+  rescue
+    error ->
+      {{:error, Exception.message(error)}, state}
+  catch
+    kind, reason ->
+      {{:error, {kind, reason}}, state}
+  end
+
   defp archive_target(%{config: config} = context, camera_name, unix_ms) do
     with {:ok, camera} <- fetch_camera(context, camera_name),
          {:ok, target} <- FileContract.archive_segment_target(config, camera, unix_ms) do
@@ -117,6 +193,24 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   catch
     kind, reason ->
       {:error, {kind, reason}}
+  end
+
+  defp archive_segment_target(config, camera, unix_ms, state) do
+    if runtime_volume_selection?(config) do
+      case select_write_volume(config, camera.name, state) do
+        {{:ok, %Volume{} = volume, _status}, state} ->
+          {FileContract.archive_segment_target(config, camera, unix_ms, volume: volume), state}
+
+        {{:error, _reason} = error, state} ->
+          {error, state}
+      end
+    else
+      {FileContract.archive_segment_target(config, camera, unix_ms), state}
+    end
+  end
+
+  defp runtime_volume_selection?(%Config{} = config) do
+    Config.storage(config).mode == "multi_volume"
   end
 
   defp fetch_camera(%{cameras_by_name: cameras_by_name}, camera_name) do
@@ -715,7 +809,230 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end)
   end
 
+  defp select_write_volume(%Config{} = config, camera_name, state) do
+    {snapshot, state} = volume_snapshot(config, state)
+
+    state =
+      config
+      |> maybe_load_volume_cursors(state)
+      |> Map.update!(
+        :volume_cursors,
+        &VolumeManager.recover_cursors(config, snapshot, camera_name, &1)
+      )
+
+    {result, cursors} =
+      VolumeManager.pick_volume(config, snapshot, camera_name, state.volume_cursors)
+
+    state = maybe_schedule_volume_cursor_persist(state, cursors)
+    {result, state}
+  end
+
+  defp volume_snapshot(%Config{} = config, state) do
+    now_ms = System.monotonic_time(:millisecond)
+    key = volume_snapshot_cache_key(config)
+
+    cond do
+      is_map(state.volume_snapshot) and state.volume_snapshot_cache_key == key and
+          fresh_volume_snapshot?(state.volume_snapshot_cached_at_ms, now_ms) ->
+        {state.volume_snapshot, state}
+
+      true ->
+        snapshot = VolumeStatus.snapshot(config, include_catalog_counts: false)
+
+        {snapshot,
+         %{
+           state
+           | volume_snapshot: snapshot,
+             volume_snapshot_cached_at_ms: now_ms,
+             volume_snapshot_cache_key: key
+         }}
+    end
+  end
+
+  defp volume_snapshot_cache_key(%Config{} = config) do
+    :erlang.phash2(Config.storage(config))
+  end
+
+  defp fresh_volume_snapshot?(cached_at_ms, now_ms)
+       when is_integer(cached_at_ms) and is_integer(now_ms) do
+    now_ms - cached_at_ms <= volume_snapshot_ttl_ms()
+  end
+
+  defp fresh_volume_snapshot?(_cached_at_ms, _now_ms), do: false
+
+  defp volume_snapshot_ttl_ms do
+    :sesame_dvr
+    |> Application.get_env(:storage_volume_snapshot_ttl_ms, @default_volume_snapshot_ttl_ms)
+    |> normalize_int(@default_volume_snapshot_ttl_ms, 0)
+  end
+
+  defp maybe_load_volume_cursors(%Config{}, %{volume_cursors_loaded?: true} = state), do: state
+
+  defp maybe_load_volume_cursors(%Config{} = config, state) do
+    case config |> Config.storage_volumes() |> VolumeWriteState.load_latest() do
+      {:ok, %{cursors: cursors}} when is_map(cursors) ->
+        %{state | volume_cursors: cursors, volume_cursors_loaded?: true}
+
+      _other ->
+        %{state | volume_cursors_loaded?: true}
+    end
+  end
+
+  defp maybe_schedule_volume_cursor_persist(state, cursors) when is_map(cursors) do
+    dirty_cursors = changed_cursors(state.volume_cursors, cursors)
+
+    if map_size(dirty_cursors) == 0 do
+      state
+    else
+      state
+      |> Map.merge(%{
+        volume_cursors: cursors,
+        volume_dirty_cursors: Map.merge(state.volume_dirty_cursors, dirty_cursors),
+        volume_cursors_dirty?: true
+      })
+      |> schedule_volume_cursor_persist()
+    end
+  end
+
+  defp schedule_volume_cursor_persist(state) do
+    case cursor_persist_interval_ms() do
+      0 ->
+        flush_volume_cursor_persist(state)
+
+      delay_ms ->
+        case state.volume_cursor_persist_timer_ref do
+          nil ->
+            %{
+              state
+              | volume_cursor_persist_timer_ref:
+                  Process.send_after(self(), :persist_volume_cursors, delay_ms)
+            }
+
+          _timer_ref ->
+            state
+        end
+    end
+  end
+
+  defp flush_volume_cursor_persist(%{volume_cursors_dirty?: true} = state) do
+    if map_size(state.volume_dirty_cursors) > 0 do
+      VolumeManager.merge_cursors(state.volume_dirty_cursors)
+    end
+
+    %{state | volume_cursors_dirty?: false, volume_dirty_cursors: %{}}
+  end
+
+  defp flush_volume_cursor_persist(state), do: state
+
+  defp changed_cursors(old_cursors, new_cursors)
+       when is_map(old_cursors) and is_map(new_cursors) do
+    Enum.reduce(new_cursors, %{}, fn {key, value}, acc ->
+      if Map.get(old_cursors, key) == value do
+        acc
+      else
+        Map.put(acc, key, value)
+      end
+    end)
+  end
+
+  defp cursor_persist_interval_ms do
+    :sesame_dvr
+    |> Application.get_env(
+      :storage_volume_cursor_persist_interval_ms,
+      @default_cursor_persist_interval_ms
+    )
+    |> normalize_int(@default_cursor_persist_interval_ms, 0)
+  end
+
+  defp maybe_start_auxiliary_shards(opts, 0, shard_count) when shard_count > 1 do
+    if Keyword.get(opts, :start_auxiliary_shards, true) do
+      1..(shard_count - 1)
+      |> Enum.reduce(%{}, fn index, acc ->
+        case start_auxiliary_shard(index, shard_count, opts) do
+          {:ok, pid} ->
+            Map.put(acc, index, pid)
+
+          {:error, reason} ->
+            Logger.warning(
+              "Archive target broker failed to start shard=#{index} reason=#{inspect(reason)}"
+            )
+
+            acc
+        end
+      end)
+    else
+      %{}
+    end
+  end
+
+  defp maybe_start_auxiliary_shards(_opts, _shard_index, _shard_count), do: %{}
+
+  defp start_auxiliary_shard(index, shard_count, opts) do
+    shard_opts =
+      opts
+      |> Keyword.put(:name, shard_name(index))
+      |> Keyword.put(:shard_index, index)
+      |> Keyword.put(:shard_count, shard_count)
+      |> Keyword.put(:start_auxiliary_shards, false)
+
+    case GenServer.start_link(__MODULE__, shard_opts, name: shard_name(index)) do
+      {:ok, pid} -> {:ok, pid}
+      {:error, {:already_started, pid}} -> {:ok, pid}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp maybe_restart_auxiliary_shard(%{auxiliary_shards: shards} = state, pid, reason) do
+    case Enum.find(shards, fn {_index, shard_pid} -> shard_pid == pid end) do
+      {index, _pid} ->
+        if reason not in [:normal, :shutdown] do
+          Logger.warning(
+            "Archive target broker shard exited shard=#{index} reason=#{inspect(reason)}, restarting"
+          )
+        end
+
+        case start_auxiliary_shard(index, state.shard_count, []) do
+          {:ok, new_pid} ->
+            put_in(state.auxiliary_shards[index], new_pid)
+
+          {:error, start_reason} ->
+            Logger.warning(
+              "Archive target broker failed to restart shard=#{index} reason=#{inspect(start_reason)}"
+            )
+
+            update_in(state.auxiliary_shards, &Map.delete(&1, index))
+        end
+
+      nil ->
+        state
+    end
+  end
+
+  defp shard_count do
+    :sesame_dvr
+    |> Application.get_env(@shard_count_env, @default_shard_count)
+    |> normalize_int(@default_shard_count, 1)
+  end
+
+  defp shard_index(camera_name, shard_count) when is_binary(camera_name) and shard_count > 1 do
+    :erlang.phash2(camera_name, shard_count)
+  end
+
+  defp shard_index(_camera_name, _shard_count), do: 0
+
+  defp shard_name(0), do: __MODULE__
+
+  defp shard_name(index) when is_integer(index) and index > 0 do
+    Module.concat(__MODULE__, "Shard#{index}")
+  end
+
   defp option_ms(opts, key, default, min) do
+    opts
+    |> Keyword.get(key, default)
+    |> normalize_int(default, min)
+  end
+
+  defp option_int(opts, key, default, min) do
     opts
     |> Keyword.get(key, default)
     |> normalize_int(default, min)
