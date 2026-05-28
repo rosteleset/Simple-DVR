@@ -38,6 +38,13 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     assert {:noreply, ^state} = FFmpegRunner.handle_info({:EXIT, :old_port, :normal}, state)
   end
 
+  test "ignores dropped process alias messages" do
+    state = %{port: nil, restart_timer: nil}
+
+    assert {:noreply, ^state} =
+             FFmpegRunner.handle_info({[:alias | make_ref()], :dropped}, state)
+  end
+
   test "reports ingest started time and uptime while producer is alive" do
     started_at_unix = System.system_time(:second) - 65
 

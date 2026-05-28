@@ -159,6 +159,16 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     {:noreply, state}
   end
 
+  @impl true
+  def handle_info({[:alias | _ref], :dropped}, state) do
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(_message, state) do
+    {:noreply, state}
+  end
+
   defp do_start_ffmpeg(config, state) do
     if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
 
