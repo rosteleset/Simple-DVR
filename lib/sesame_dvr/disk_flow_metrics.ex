@@ -19,6 +19,18 @@ defmodule SesameDvr.DiskFlowMetrics do
     record_archive_commit(camera_name)
   end
 
+  def record_archive_commit(camera_name) when is_binary(camera_name) do
+    true =
+      :ets.insert(
+        ensure_table(),
+        {archive_commit_key(camera_name), System.system_time(:millisecond)}
+      )
+
+    :ok
+  end
+
+  def record_archive_commit(_camera_name), do: :ok
+
   def record_file_written(path) when is_binary(path) do
     case file_size(path) do
       size when is_integer(size) and size > 0 -> record_written_bytes(size)
@@ -92,16 +104,6 @@ defmodule SesameDvr.DiskFlowMetrics do
       :undefined -> :ok
       table -> :ets.delete_all_objects(table)
     end
-
-    :ok
-  end
-
-  defp record_archive_commit(camera_name) do
-    true =
-      :ets.insert(
-        ensure_table(),
-        {archive_commit_key(camera_name), System.system_time(:millisecond)}
-      )
 
     :ok
   end

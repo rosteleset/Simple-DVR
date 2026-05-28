@@ -19,6 +19,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   @default_config_cache_ttl_ms 1_000
   @static_image_live_buffer_min_segments 30
+  @target_request_drain_limit 256
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -47,9 +48,11 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   @impl true
   def handle_info({:sesame_dvr_archive_target_request, request_id, camera_name, unix_ms}, state)
       when is_integer(request_id) and is_binary(camera_name) and is_integer(unix_ms) do
-    {context, state} = config_context(state)
-    result = archive_target(context, camera_name, unix_ms)
-    _ = FFmpegIngest.resolve_archive_target(request_id, result)
+    state =
+      state
+      |> resolve_archive_target_request(request_id, camera_name, unix_ms)
+      |> drain_archive_target_requests()
+
     {:noreply, state}
   end
 
@@ -60,6 +63,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       )
       when is_binary(camera_name) and is_binary(volume_id) and is_binary(segment_path) and
              is_binary(relative) and is_binary(hour_key) and is_integer(unix_ms) do
+    state = drain_archive_target_requests(state)
     {context, state} = config_context(state)
 
     case register_committed_segment(
@@ -73,7 +77,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
            duration
          ) do
       :ok ->
-        DiskFlowMetrics.record_archive_segment(camera_name, segment_path, unix_ms)
+        DiskFlowMetrics.record_archive_commit(camera_name)
         :ok
 
       {:error, reason} ->
@@ -88,6 +92,29 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   def handle_info(message, state) do
     Logger.debug("Archive target broker ignored unexpected message: #{inspect(message)}")
     {:noreply, state}
+  end
+
+  defp resolve_archive_target_request(request_id, camera_name, unix_ms, state) do
+    {context, state} = config_context(state)
+    result = archive_target(context, camera_name, unix_ms)
+    _ = FFmpegIngest.resolve_archive_target(request_id, result)
+    state
+  end
+
+  defp drain_archive_target_requests(state, remaining \\ @target_request_drain_limit)
+
+  defp drain_archive_target_requests(state, remaining) when remaining <= 0, do: state
+
+  defp drain_archive_target_requests(state, remaining) do
+    receive do
+      {:sesame_dvr_archive_target_request, request_id, camera_name, unix_ms}
+      when is_integer(request_id) and is_binary(camera_name) and is_integer(unix_ms) ->
+        state
+        |> resolve_archive_target_request(request_id, camera_name, unix_ms)
+        |> drain_archive_target_requests(remaining - 1)
+    after
+      0 -> state
+    end
   end
 
   defp archive_target(%{config: config} = context, camera_name, unix_ms) do
