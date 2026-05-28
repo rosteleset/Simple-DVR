@@ -86,6 +86,13 @@ defmodule SesameDvr.DiskFlowMetrics do
     end
   end
 
+  def archive_stream_last_segment_unix_ms(camera_name) when is_binary(camera_name) do
+    case :ets.lookup(ensure_table(), archive_stream_last_segment_key(camera_name)) do
+      [{_key, unix_ms}] when is_integer(unix_ms) -> unix_ms
+      _other -> nil
+    end
+  end
+
   def archive_writing?(camera_name, stale_ms)
       when is_binary(camera_name) and is_integer(stale_ms) and stale_ms > 0 do
     case archive_commit_unix_ms(camera_name) do

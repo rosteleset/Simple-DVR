@@ -12,6 +12,7 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Config.RetentionDuration
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Writer
+  alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.EdgeAgents
   alias SesameDvr.EventLogStore
   alias SesameDvr.Ingest.Producer
@@ -69,8 +70,9 @@ defmodule SesameDvr.Streams do
     config = Store.get()
     ffprobe_summaries = FFprobeStore.summaries_current(config.cameras)
     runtime_statuses = RuntimeState.runtime_statuses(config.cameras)
+    active_writes = active_archive_writes_by_camera(config, runtime_statuses)
     onvif_statuses = onvif_statuses(config)
-    latest_entries = latest_archive_entries(config, config.cameras)
+    latest_entries = latest_archive_entries(config, config.cameras, hot: false)
     warning_statuses = stream_warning_statuses(config.cameras)
 
     Enum.map(
@@ -82,7 +84,8 @@ defmodule SesameDvr.Streams do
         runtime_statuses,
         onvif_statuses,
         latest_entries,
-        warning_statuses
+        warning_statuses,
+        active_writes
       )
     )
   end
@@ -92,15 +95,18 @@ defmodule SesameDvr.Streams do
 
     case Store.fetch_camera(name) do
       {:ok, camera} ->
+        runtime_statuses = RuntimeState.runtime_statuses([camera])
+
         {:ok,
          stream_status(
            camera,
            config,
            %{name => FFprobeStore.summary_current(camera)},
-           RuntimeState.runtime_statuses([camera]),
+           runtime_statuses,
            onvif_statuses(config),
            latest_archive_entries(config, [camera]),
-           stream_warning_statuses([camera])
+           stream_warning_statuses([camera]),
+           active_archive_writes_by_camera(config, runtime_statuses)
          )}
 
       :error ->
@@ -487,14 +493,18 @@ defmodule SesameDvr.Streams do
     do: set_enabled(name, false, opts)
 
   def stream_status(%Camera{} = camera) do
+    config = Store.get()
+    runtime_statuses = RuntimeState.runtime_statuses([camera])
+
     stream_status(
       camera,
-      Store.get(),
+      config,
       %{camera.name => FFprobeStore.summary_current(camera)},
-      RuntimeState.runtime_statuses([camera]),
-      onvif_statuses(Store.get()),
+      runtime_statuses,
+      onvif_statuses(config),
       nil,
-      stream_warning_statuses([camera])
+      stream_warning_statuses([camera]),
+      active_archive_writes_by_camera(config, runtime_statuses)
     )
   end
 
@@ -505,7 +515,8 @@ defmodule SesameDvr.Streams do
          runtime_statuses,
          onvif_statuses,
          latest_entries,
-         warning_statuses
+         warning_statuses,
+         active_writes
        ) do
     runtime = Map.get(runtime_statuses, camera.name) || RuntimeState.runtime_status(camera)
     ffprobe_summary = Map.get(ffprobe_summaries, camera.name)
@@ -540,7 +551,8 @@ defmodule SesameDvr.Streams do
       authMode: camera.auth_mode,
       authToken: camera.auth_token,
       warningStatus: warning_status(camera.name, warning_statuses),
-      archiveStatus: archive_status(camera, runtime, config, ffprobe_summary, latest_entries),
+      archiveStatus:
+        archive_status(camera, runtime, config, ffprobe_summary, latest_entries, active_writes),
       ffprobeSummary: ffprobe_summary
     }
   end
@@ -786,7 +798,8 @@ defmodule SesameDvr.Streams do
          runtime,
          config,
          ffprobe_summary,
-         latest_entries
+         latest_entries,
+         active_writes
        ) do
     latest_entry =
       if is_map(latest_entries) do
@@ -796,7 +809,7 @@ defmodule SesameDvr.Streams do
       end
 
     latest_unix = latest_entry_unix(latest_entry)
-    current_write = current_archive_write(config, camera, runtime)
+    current_write = current_archive_write(config, camera, runtime, active_writes)
 
     if not archive_enabled?(camera) do
       %{
@@ -867,11 +880,33 @@ defmodule SesameDvr.Streams do
     }
   end
 
-  defp current_archive_write(config, camera, runtime) do
+  defp current_archive_write(_config, camera, _runtime, active_writes)
+       when is_map(active_writes) do
+    Map.get(active_writes, camera.name)
+  end
+
+  defp current_archive_write(config, camera, runtime, _active_writes) do
     [Map.put(runtime, :cameraName, camera.name)]
     |> ActiveWrites.normalize(Config.storage_volumes(config))
     |> List.first()
   end
+
+  defp active_archive_writes_by_camera(%Config{} = config, runtime_statuses)
+       when is_map(runtime_statuses) do
+    runtime_statuses
+    |> Enum.map(fn {camera_name, status} ->
+      (status || %{})
+      |> Map.put(:cameraName, camera_name)
+    end)
+    |> ActiveWrites.normalize(Config.storage_volumes(config))
+    |> Map.new(fn write -> {Map.get(write, :cameraName), write} end)
+  rescue
+    _error -> %{}
+  catch
+    :exit, _reason -> %{}
+  end
+
+  defp active_archive_writes_by_camera(_config, _runtime_statuses), do: %{}
 
   defp archive_problem(
          true,
@@ -941,13 +976,12 @@ defmodule SesameDvr.Streams do
   defp problem_message(%{message: message}), do: message
   defp problem_message(_problem), do: nil
 
-  defp latest_archive_entries(%Config{} = config, cameras) do
+  defp latest_archive_entries(%Config{} = config, cameras, opts \\ []) do
     catalog_entries = catalog_latest_archive_entries(config, cameras)
-    hot_entries = hot_latest_archive_entries(cameras)
 
-    Map.merge(catalog_entries, hot_entries, fn _name, catalog_entry, hot_entry ->
-      newer_latest_entry(catalog_entry, hot_entry)
-    end)
+    catalog_entries
+    |> merge_latest_archive_entries(metrics_latest_archive_entries(cameras))
+    |> maybe_merge_hot_latest_archive_entries(cameras, opts)
   end
 
   defp catalog_latest_archive_entries(%Config{storage: %Config.Storage{}} = config, cameras) do
@@ -1013,6 +1047,45 @@ defmodule SesameDvr.Streams do
 
   defp volume_latest_summary_entry(_volume, _summary), do: nil
 
+  defp metrics_latest_archive_entries(cameras) do
+    cameras
+    |> Enum.flat_map(fn %Camera{name: name} ->
+      case metrics_latest_archive_entry(name) do
+        nil -> []
+        entry -> [{name, entry}]
+      end
+    end)
+    |> Map.new()
+  end
+
+  defp metrics_latest_archive_entry(camera_name) do
+    unix_ms =
+      DiskFlowMetrics.archive_stream_last_segment_unix_ms(camera_name) ||
+        DiskFlowMetrics.archive_commit_unix_ms(camera_name)
+
+    case unix_ms do
+      value when is_integer(value) and value >= 0 ->
+        %{unix_ms: value, unix: div(value, 1_000)}
+
+      _other ->
+        nil
+    end
+  end
+
+  defp maybe_merge_hot_latest_archive_entries(entries, cameras, opts) do
+    if Keyword.get(opts, :hot, true) do
+      merge_latest_archive_entries(entries, hot_latest_archive_entries(cameras))
+    else
+      entries
+    end
+  end
+
+  defp merge_latest_archive_entries(left, right) when is_map(left) and is_map(right) do
+    Map.merge(left, right, fn _name, left_entry, right_entry ->
+      newer_latest_entry(left_entry, right_entry)
+    end)
+  end
+
   defp hot_latest_archive_entries(cameras) do
     cameras
     |> Task.async_stream(
@@ -1034,8 +1107,12 @@ defmodule SesameDvr.Streams do
     catalog_entry =
       Map.get(catalog_latest_archive_entries(config, [%Camera{name: camera_name}]), camera_name)
 
+    metrics_entry = metrics_latest_archive_entry(camera_name)
     hot_entry = hot_latest_archive_entry(camera_name)
-    newer_latest_entry(catalog_entry, hot_entry)
+
+    catalog_entry
+    |> newer_latest_entry(metrics_entry)
+    |> newer_latest_entry(hot_entry)
   end
 
   defp latest_archive_entry(_config, camera_name) do
