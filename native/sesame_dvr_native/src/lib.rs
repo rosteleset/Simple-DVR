@@ -2041,6 +2041,10 @@ fn input_options_for_config(config: &IngestConfig) -> Dictionary<'_> {
         input_options.set("rw_timeout", RTSP_IO_TIMEOUT_US);
     }
 
+    if rtsp_source(&config.source) && !config.copy_audio {
+        input_options.set("allowed_media_types", "video");
+    }
+
     if http_source(&config.source) {
         configure_http_input_options(&mut input_options, hls_playlist_source(&config.source));
     }
@@ -7521,6 +7525,26 @@ mod tests {
         assert_eq!(options.get("http_seekable"), Some("0"));
         assert_eq!(options.get("reconnect_at_eof"), None);
         assert_eq!(options.get("reconnect_streamed"), None);
+    }
+
+    #[test]
+    fn rtsp_input_options_disable_audio_media_when_not_copying_audio() {
+        let mut config = ingest_config("rtsp://example.test/live", true);
+        config.copy_audio = false;
+
+        let options = input_options_for_config(&config);
+
+        assert_eq!(options.get("allowed_media_types"), Some("video"));
+    }
+
+    #[test]
+    fn rtsp_input_options_keep_audio_media_when_copying_audio() {
+        let mut config = ingest_config("rtsp://example.test/live", true);
+        config.copy_audio = true;
+
+        let options = input_options_for_config(&config);
+
+        assert_eq!(options.get("allowed_media_types"), None);
     }
 
     #[test]
