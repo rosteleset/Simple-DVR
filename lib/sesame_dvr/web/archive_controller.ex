@@ -1279,7 +1279,7 @@ defmodule SesameDvr.Web.ArchiveController do
     track_timescales = FMP4TimelineRewriter.track_timescales(data)
 
     opts =
-      []
+      [normalize_decode_timeline: true]
       |> maybe_put_motion_track_timescales(track_timescales)
       |> maybe_put_motion_sequence_number(conn.query_params)
       |> maybe_put_motion_base_decode_time(relative, timescale, conn.query_params)
