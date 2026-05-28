@@ -79,7 +79,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     {:noreply, state}
   end
 
-  defp resolve_archive_target_request(request_id, camera_name, unix_ms, state) do
+  defp resolve_archive_target_request(state, request_id, camera_name, unix_ms) do
     {context, state} = config_context(state)
     result = archive_target(context, camera_name, unix_ms)
     _ = FFmpegIngest.resolve_archive_target(request_id, result)
