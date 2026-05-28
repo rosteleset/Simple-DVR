@@ -504,8 +504,8 @@ defmodule SesameDvr.Streams do
          ffprobe_summaries,
          runtime_statuses,
          onvif_statuses,
-         latest_entries \\ nil,
-         warning_statuses \\ nil
+         latest_entries,
+         warning_statuses
        ) do
     runtime = Map.get(runtime_statuses, camera.name) || RuntimeState.runtime_status(camera)
     ffprobe_summary = Map.get(ffprobe_summaries, camera.name)

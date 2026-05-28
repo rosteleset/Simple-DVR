@@ -551,7 +551,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     end
   end
 
-  defp hour_placement(%Volume{root: root} = volume, hour_key, hour_path, index, writer_id) do
+  defp hour_placement(%Volume{root: root}, hour_key, hour_path, index, writer_id) do
     %{
       hour_key: hour_key,
       hour_path: Path.relative_to(hour_path, root),

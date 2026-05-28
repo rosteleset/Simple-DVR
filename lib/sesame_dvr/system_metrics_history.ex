@@ -575,20 +575,6 @@ defmodule SesameDvr.SystemMetricsHistory do
 
   defp latest_sample_key(samples), do: samples |> List.first() |> map_value(:unixMs)
 
-  defp empty_history(range) do
-    {range_id, range_seconds} = normalize_range(range)
-
-    %{
-      collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
-      range: %{id: range_id, seconds: range_seconds},
-      ranges: ["1h", "6h", "24h", "7d"],
-      intervalMs: SesameDvr.system_metrics_history_interval_ms(),
-      retentionSeconds: div(SesameDvr.system_metrics_history_retention_ms(), 1_000),
-      latest: nil,
-      samples: []
-    }
-  end
-
   defp load_samples(path, retention_ms) do
     cutoff_ms = DateTime.utc_now() |> DateTime.to_unix(:millisecond) |> Kernel.-(retention_ms)
 

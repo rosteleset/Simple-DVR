@@ -2,7 +2,6 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
   @moduledoc false
 
   alias SesameDvr.Config.Storage.Volume
-  alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.IndexNaming
 

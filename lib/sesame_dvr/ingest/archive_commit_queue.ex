@@ -102,7 +102,7 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
   @impl true
   def handle_info(
         {:sesame_dvr_archive_segment_committed, camera_name, volume_id, segment_path, relative,
-         hour_key, unix_ms, duration} = event,
+         hour_key, unix_ms, _duration} = event,
         state
       )
       when is_binary(camera_name) and is_binary(volume_id) and is_binary(segment_path) and

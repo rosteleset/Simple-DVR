@@ -213,7 +213,9 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     schedule_flush(state, delay_ms, force_window?: false)
   end
 
-  defp schedule_flush(%{timer_ref: nil} = state, delay_ms, opts \\ []) do
+  defp schedule_flush(state, delay_ms, opts \\ [])
+
+  defp schedule_flush(%{timer_ref: nil} = state, delay_ms, opts) do
     now_ms = System.monotonic_time(:millisecond)
     dirty_since_ms = state.dirty_since_ms || now_ms
 
