@@ -103,13 +103,13 @@ defmodule SesameDvr.SystemMetricsHistory do
   def history(range \\ @default_range) do
     GenServer.call(__MODULE__, {:history, range}, @call_timeout_ms)
   catch
-    :exit, _reason -> empty_history(range)
+    :exit, _reason -> history_from_file(range, max_points: false)
   end
 
   def history_json(range \\ @default_range, opts \\ []) do
     GenServer.call(__MODULE__, {:history_json, range, opts}, @call_timeout_ms)
   catch
-    :exit, _reason -> Jason.encode!(empty_history(range))
+    :exit, _reason -> Jason.encode!(history_from_file(range, opts))
   end
 
   def record_now do
@@ -490,6 +490,19 @@ defmodule SesameDvr.SystemMetricsHistory do
         json = Jason.encode!(response(state, range_id, max_points: max_points))
         {json, Map.put(state, :history_json_cache, Map.put(history_json_cache, cache_key, json))}
     end
+  end
+
+  defp history_from_file(range, opts) do
+    path = Keyword.get(opts, :path, SesameDvr.system_metrics_history_path())
+    retention_ms = SesameDvr.system_metrics_history_retention_ms()
+
+    %{
+      path: path,
+      interval_ms: SesameDvr.system_metrics_history_interval_ms(),
+      retention_ms: retention_ms,
+      samples: path |> load_samples(retention_ms) |> Enum.reverse()
+    }
+    |> response(range, opts)
   end
 
   defp history_max_points(opts) do
