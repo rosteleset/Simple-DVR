@@ -89,8 +89,14 @@ defmodule SesameDvr.Web.PreviewController do
     end)
   end
 
-  defp latest_preview_path(%Config{preview_mp4_cache_enabled: false}, camera_name, :mp4) do
-    latest_segment_path(camera_name)
+  defp latest_preview_path(%Config{preview_mp4_cache_enabled: false} = config, camera_name, :mp4) do
+    latest_segment_path(config, camera_name)
+  end
+
+  defp latest_preview_path(%Config{storage: %Config.Storage{}} = config, camera_name, format) do
+    with {:error, _reason} <- latest_preview_path_from_hot_index(config, camera_name, format) do
+      latest_preview_path_from_filesystem(Config.previews_root(config), camera_name, format)
+    end
   end
 
   defp latest_preview_path(%Config{} = config, camera_name, format) do
@@ -99,6 +105,19 @@ defmodule SesameDvr.Web.PreviewController do
            latest_preview_path_from_recent_index_entries(config, camera_name, format) do
       latest_preview_path_from_filesystem(Config.previews_root(config), camera_name, format)
     end
+  end
+
+  defp latest_preview_path_from_hot_index(%Config{} = config, camera_name, format) do
+    case SegmentIndex.hot_latest_entry(camera_name, 100) do
+      %{relative: _relative} = entry ->
+        preview_path_from_entry(config, camera_name, entry, format)
+
+      _other ->
+        {:error, :preview_not_found}
+    end
+  catch
+    :exit, _reason ->
+      {:error, :preview_not_found}
   end
 
   defp latest_preview_path_from_index(%Config{} = config, camera_name, format) do
@@ -245,6 +264,17 @@ defmodule SesameDvr.Web.PreviewController do
       end
     end
   end
+
+  defp latest_segment_path(%Config{storage: %Config.Storage{}}, camera_name) do
+    case SegmentIndex.hot_latest_entry(camera_name, 100) do
+      entry when is_map(entry) -> segment_path_from_entry(entry)
+      _other -> {:error, :preview_not_found}
+    end
+  catch
+    :exit, _reason -> {:error, :preview_not_found}
+  end
+
+  defp latest_segment_path(_config, camera_name), do: latest_segment_path(camera_name)
 
   defp latest_segment_path(camera_name) do
     case SegmentIndex.latest_entry(camera_name) do
