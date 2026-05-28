@@ -52,10 +52,35 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   def pid(_camera_name), do: pid()
 
+  def stats(_timeout \\ 5_000) do
+    shards =
+      0..(shard_count() - 1)
+      |> Enum.map(fn index ->
+        pid = Process.whereis(shard_name(index))
+
+        %{
+          shardIndex: index,
+          running: is_pid(pid) and Process.alive?(pid),
+          mailboxPending: process_info_value(pid, :message_queue_len, 0),
+          memory: process_info_value(pid, :memory, 0),
+          currentFunction: process_info_value(pid, :current_function, nil)
+        }
+      end)
+
+    %{
+      running: Enum.any?(shards, & &1.running),
+      shardCount: length(shards),
+      mailboxPending: Enum.reduce(shards, 0, &(&1.mailboxPending + &2)),
+      maxMailboxPending: shards |> Enum.map(& &1.mailboxPending) |> Enum.max(fn -> 0 end),
+      memory: Enum.reduce(shards, 0, &(&1.memory + &2)),
+      shards: shards
+    }
+  end
+
   def target_for(camera_name, unix_ms)
       when is_binary(camera_name) and is_integer(unix_ms) and unix_ms >= 0 do
     Store.get()
-    |> build_config_context()
+    |> build_target_context()
     |> archive_target(camera_name, unix_ms)
   end
 
@@ -783,10 +808,17 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   defp refresh_config_context(state, now_ms) do
     cache =
       Store.get()
-      |> build_config_context()
+      |> build_target_context()
       |> Map.put(:cached_at_ms, now_ms)
 
     {cache, %{state | config_cache: cache}}
+  end
+
+  defp build_target_context(%Config{} = config) do
+    %{
+      config: config,
+      cameras_by_name: Map.new(config.cameras, &{&1.name, &1})
+    }
   end
 
   @doc false
@@ -811,14 +843,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   defp select_write_volume(%Config{} = config, camera_name, state) do
     {snapshot, state} = volume_snapshot(config, state)
-
-    state =
-      config
-      |> maybe_load_volume_cursors(state)
-      |> Map.update!(
-        :volume_cursors,
-        &VolumeManager.recover_cursors(config, snapshot, camera_name, &1)
-      )
+    state = maybe_load_volume_cursors(config, state)
 
     {result, cursors} =
       VolumeManager.pick_volume(config, snapshot, camera_name, state.volume_cursors)
@@ -837,7 +862,11 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
         {state.volume_snapshot, state}
 
       true ->
-        snapshot = VolumeStatus.snapshot(config, include_catalog_counts: false)
+        snapshot =
+          VolumeStatus.snapshot(config,
+            include_catalog_counts: false,
+            active_writes: false
+          )
 
         {snapshot,
          %{
@@ -1040,4 +1069,13 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   defp normalize_int(value, _default, min) when is_integer(value), do: max(value, min)
   defp normalize_int(_value, default, _min), do: default
+
+  defp process_info_value(pid, key, default) when is_pid(pid) do
+    case Process.info(pid, key) do
+      {^key, value} -> value
+      _other -> default
+    end
+  end
+
+  defp process_info_value(_pid, _key, default), do: default
 end
