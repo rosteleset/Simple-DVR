@@ -13,6 +13,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   @retry_delay_ms 5_000
   @catalog_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS"
   @catalog_force_flush_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
+  @heap_shrink_threshold_bytes 32 * 1024 * 1024
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -102,7 +103,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
     case flush_catalog_updates(state) do
       {:ok, state} ->
-        {:reply, :ok, state}
+        reply_after_flush(:ok, state)
 
       {{:error, _reason} = error, state} ->
         {:reply, error, schedule_retry(state, state.retry_delay_ms)}
@@ -127,7 +128,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
     case flush_catalog_updates(state) do
       {:ok, state} ->
-        {:noreply, state}
+        noreply_after_flush(state)
 
       {{:error, reason}, state} ->
         Logger.warning(
@@ -139,6 +140,16 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
          |> Map.update!(:failures, &(&1 + 1))
          |> schedule_retry(state.retry_delay_ms)}
     end
+  end
+
+  defp reply_after_flush(reply, state) do
+    maybe_shrink_heap()
+    {:reply, reply, state, :hibernate}
+  end
+
+  defp noreply_after_flush(state) do
+    maybe_shrink_heap()
+    {:noreply, state, :hibernate}
   end
 
   defp merge_catalog_updates(state, catalog_updates) when is_list(catalog_updates) do
@@ -274,4 +285,14 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   end
 
   defp normalize_int(_value, default, min), do: max(default, min)
+
+  defp maybe_shrink_heap do
+    case Process.info(self(), :memory) do
+      {:memory, bytes} when is_integer(bytes) and bytes >= @heap_shrink_threshold_bytes ->
+        :erlang.garbage_collect(self())
+
+      _other ->
+        :ok
+    end
+  end
 end

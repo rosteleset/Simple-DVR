@@ -20,6 +20,7 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   @max_archive_stale_restarts_per_cycle 5
   @archive_stale_restart_jitter_seconds 300
   @archive_stale_restart_cooldown_ms 30 * 60_000
+  @heap_shrink_threshold_bytes 32 * 1024 * 1024
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -56,7 +57,12 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
         prune_restart_cooldowns(cycle.cooldowns, config)
       )
 
-    {:noreply, next_state}
+    noreply_after_reconcile(next_state)
+  end
+
+  defp noreply_after_reconcile(state) do
+    maybe_shrink_heap()
+    {:noreply, state, :hibernate}
   end
 
   defp reconcile_camera(%Camera{} = camera, config, cycle) do
@@ -363,5 +369,15 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
 
   defp schedule_reconcile(delay_ms) do
     Process.send_after(self(), :reconcile, delay_ms)
+  end
+
+  defp maybe_shrink_heap do
+    case Process.info(self(), :memory) do
+      {:memory, bytes} when is_integer(bytes) and bytes >= @heap_shrink_threshold_bytes ->
+        :erlang.garbage_collect(self())
+
+      _other ->
+        :ok
+    end
   end
 end
