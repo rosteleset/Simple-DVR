@@ -2439,8 +2439,22 @@
       : "";
   }
 
+  function currentStorageSource() {
+    const status = state.storageStatus;
+    const configStorage = state.serverConfig && state.serverConfig.storage;
+
+    if (storageHasVolumes(status)) return { storage: status, hasRuntimeStatus: true };
+    if (storageHasVolumes(configStorage)) return { storage: configStorage, hasRuntimeStatus: false };
+    if (status) return { storage: status, hasRuntimeStatus: true };
+    return { storage: configStorage || {}, hasRuntimeStatus: false };
+  }
+
+  function storageHasVolumes(storage) {
+    return Boolean(storage && Array.isArray(storage.volumes) && storage.volumes.length > 0);
+  }
+
   function currentStorageConfig() {
-    const storage = state.storageStatus || (state.serverConfig && state.serverConfig.storage) || {};
+    const { storage } = currentStorageSource();
     const volumes = Array.isArray(storage.volumes) ? storage.volumes.map(storageVolumeConfig) : [];
     const normalizedVolumes = volumes.length > 0 ? volumes : [defaultStorageVolumeConfig()];
 
@@ -2477,6 +2491,37 @@
     if (minFreeBytes != null) result.minFreeBytes = minFreeBytes;
     if (maxUsagePercent != null) result.maxUsagePercent = maxUsagePercent;
     return result;
+  }
+
+  function storageDisplayVolumes(storage, hasRuntimeStatus) {
+    const volumes = Array.isArray(storage.volumes) ? storage.volumes : [];
+    if (hasRuntimeStatus) return volumes;
+
+    return volumes.map((volume) => {
+      const normalized = storageVolumeConfig(volume);
+
+      return {
+        ...normalized,
+        configuredWritable: normalized.writable,
+        online: null,
+        mounted: null,
+        state: normalized.enabled ? "configured" : "disabled"
+      };
+    });
+  }
+
+  function storageSummaryFromVolumes(volumes) {
+    return {
+      total: volumes.length,
+      enabled: volumes.filter((volume) => volume.enabled !== false).length,
+      online: volumes.filter((volume) => volume.online === true).length,
+      writable: volumes.filter((volume) => volume.writable === true || volume.configuredWritable === true).length,
+      offline: volumes.filter((volume) => volume.enabled !== false && volume.online === false).length,
+      full: volumes.filter((volume) => volume.full === true).length,
+      readOnly: volumes.filter((volume) => volume.readOnly === true).length,
+      retentionPending: volumes.reduce((sum, volume) => sum + (Number(volume.retentionPendingCount) || 0), 0),
+      activeWrites: volumes.reduce((sum, volume) => sum + (Number(volume.activeWriteCount) || 0), 0)
+    };
   }
 
   function storageVolumePayloadFromControls() {
@@ -3041,10 +3086,16 @@
   }
 
   function renderStorageVolumes() {
-    const storage = state.storageStatus || {};
-    const summary = storage.summary || {};
-    const volumes = Array.isArray(storage.volumes) ? storage.volumes : [];
-    const health = storageHealth(summary);
+    const { storage, hasRuntimeStatus } = currentStorageSource();
+    const volumes = storageDisplayVolumes(storage, hasRuntimeStatus);
+    const summary = storage.summary || storageSummaryFromVolumes(volumes);
+    const health = hasRuntimeStatus
+      ? storageHealth(summary)
+      : {
+          label: tr("storageHealthConfigOnly", "конфиг"),
+          className: "is-neutral",
+          title: tr("storageRuntimeStatusUnavailable", "Runtime status хранилища пока недоступен")
+        };
     renderStorageConfigControls();
 
     if (els.storageStatusBadge) {
@@ -3059,8 +3110,16 @@
         [
           [tr("storageMode", "Режим"), storageModeLabel(storage.mode)],
           [tr("storageWritePolicy", "Политика записи"), storageWritePolicyLabel(storage.writePolicy)],
-          [tr("storageOnline", "Онлайн"), `${summary.online || 0}/${summary.total || volumes.length}`],
-          [tr("storageWritable", "Доступно для записи"), `${summary.writable || 0}/${summary.enabled || volumes.length}`],
+          [
+            tr("storageOnline", "Онлайн"),
+            hasRuntimeStatus
+              ? `${summary.online || 0}/${summary.total || volumes.length}`
+              : `-/${summary.total || volumes.length}`
+          ],
+          [
+            tr("storageWritable", "Доступно для записи"),
+            `${summary.writable || 0}/${summary.enabled || volumes.length}`
+          ],
           [tr("storageActiveWrites", "Активные записи"), summary.activeWrites || 0],
           [tr("storageRetentionPending", "Ожидает очистки"), summary.retentionPending || 0]
         ],
@@ -3631,6 +3690,8 @@
         return tr("storageStateReadOnly", "только чтение");
       case "full":
         return tr("storageStateFull", "заполнен");
+      case "configured":
+        return tr("storageStateConfigured", "настроен");
       default:
         return value || tr("unknown", "неизвестно");
     }

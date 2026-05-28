@@ -12,7 +12,9 @@ defmodule SesameDvr.Storage.CatalogReader do
   alias SesameDvr.Storage.VolumeStatus
 
   @view_cache_table :sesame_dvr_storage_catalog_reader_view_cache
+  @status_snapshot_cache_table :sesame_dvr_storage_catalog_reader_status_snapshot_cache
   @default_view_cache_ttl_ms 1_000
+  @default_status_snapshot_cache_ttl_ms 1_000
   @view_cache_max_size 64
 
   def load(%Config{} = config, opts \\ []) do
@@ -24,10 +26,8 @@ defmodule SesameDvr.Storage.CatalogReader do
   end
 
   def clear_cache do
-    case :ets.whereis(@view_cache_table) do
-      :undefined -> :ok
-      table -> :ets.delete_all_objects(table)
-    end
+    clear_table(@view_cache_table)
+    clear_table(@status_snapshot_cache_table)
 
     :ok
   end
@@ -80,9 +80,7 @@ defmodule SesameDvr.Storage.CatalogReader do
         {snapshot, opts}
 
       :error ->
-        snapshot =
-          VolumeStatus.snapshot(config, Keyword.put_new(opts, :include_catalog_counts, false))
-
+        snapshot = cached_status_snapshot(config, opts)
         {snapshot, Keyword.put(opts, :status_snapshot, snapshot)}
     end
   end
@@ -626,6 +624,60 @@ defmodule SesameDvr.Storage.CatalogReader do
   defp normalize_view_cache_ttl_ms(value) when is_integer(value), do: max(value, 0)
   defp normalize_view_cache_ttl_ms(_value), do: @default_view_cache_ttl_ms
 
+  defp cached_status_snapshot(%Config{} = config, opts) do
+    opts = Keyword.put_new(opts, :include_catalog_counts, false)
+
+    if status_snapshot_cache_enabled?(opts) do
+      now_ms = System.monotonic_time(:millisecond)
+      ttl_ms = status_snapshot_cache_ttl_ms(opts)
+      key = status_snapshot_cache_key(config, opts)
+      table = ensure_status_snapshot_cache_table()
+
+      case :ets.lookup(table, key) do
+        [{^key, snapshot, cached_at_ms}] when now_ms - cached_at_ms <= ttl_ms ->
+          snapshot
+
+        _other ->
+          snapshot = VolumeStatus.snapshot(config, opts)
+          :ets.insert(table, {key, snapshot, now_ms})
+          snapshot
+      end
+    else
+      VolumeStatus.snapshot(config, opts)
+    end
+  end
+
+  defp status_snapshot_cache_enabled?(opts) do
+    Keyword.get(opts, :status_snapshot_cache, true) and
+      not Keyword.has_key?(opts, :mountinfo) and
+      not Keyword.has_key?(opts, :exists?) and
+      not Keyword.has_key?(opts, :df) and
+      not Keyword.has_key?(opts, :active_writes) and
+      status_snapshot_cache_ttl_ms(opts) > 0
+  end
+
+  defp status_snapshot_cache_ttl_ms(opts) do
+    opts
+    |> Keyword.get_lazy(:status_snapshot_cache_ttl_ms, fn ->
+      Application.get_env(
+        :sesame_dvr,
+        :storage_catalog_reader_status_snapshot_cache_ttl_ms,
+        @default_status_snapshot_cache_ttl_ms
+      )
+    end)
+    |> normalize_status_snapshot_cache_ttl_ms()
+  end
+
+  defp normalize_status_snapshot_cache_ttl_ms(value) when is_integer(value), do: max(value, 0)
+  defp normalize_status_snapshot_cache_ttl_ms(_value), do: @default_status_snapshot_cache_ttl_ms
+
+  defp status_snapshot_cache_key(%Config{} = config, opts) do
+    {
+      :erlang.phash2(Config.storage(config)),
+      Keyword.get(opts, :include_catalog_counts, false) == true
+    }
+  end
+
   defp view_cache_key(%Config{} = config, status_snapshot, opts) do
     {
       :erlang.phash2(Config.storage(config)),
@@ -667,6 +719,33 @@ defmodule SesameDvr.Storage.CatalogReader do
 
       table ->
         table
+    end
+  end
+
+  defp ensure_status_snapshot_cache_table do
+    case :ets.whereis(@status_snapshot_cache_table) do
+      :undefined ->
+        try do
+          :ets.new(@status_snapshot_cache_table, [
+            :named_table,
+            :public,
+            :set,
+            read_concurrency: true,
+            write_concurrency: true
+          ])
+        rescue
+          ArgumentError -> @status_snapshot_cache_table
+        end
+
+      table ->
+        table
+    end
+  end
+
+  defp clear_table(table_name) do
+    case :ets.whereis(table_name) do
+      :undefined -> :ok
+      table -> :ets.delete_all_objects(table)
     end
   end
 

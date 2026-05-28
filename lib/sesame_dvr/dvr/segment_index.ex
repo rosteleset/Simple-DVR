@@ -29,7 +29,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
   alias SesameDvr.ReconciliationProfiler
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogReader
-  alias SesameDvr.Storage.VolumeManager
 
   def start_link(%Camera{} = camera) do
     GenServer.start_link(__MODULE__, camera,
@@ -1150,11 +1149,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     :exit, _reason -> :error
   end
 
-  defp catalog_reader_opts do
-    [status_snapshot: VolumeManager.snapshot(include_catalog_counts: false)]
-  catch
-    :exit, _reason -> []
-  end
+  defp catalog_reader_opts, do: []
 
   defp overlay_live_entries(
          %{entries: entries, total_count: total_count},
