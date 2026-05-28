@@ -9,6 +9,7 @@ defmodule SesameDvr.Web.PreviewController do
   alias SesameDvr.Profiling
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
 
@@ -16,6 +17,7 @@ defmodule SesameDvr.Web.PreviewController do
   @source_shard_preview_filename_regex ~r/^(\d+)_preview\.(mp4|jpg)$/
   @timestamp_jpeg_resource_regex ~r/^(\d+)-preview\.jpg$/
   @preview_fallback_window_minutes 10
+  @latest_preview_hour_scan_limit 48
 
   def show(conn, camera_name, year, month, day, hour, minute, resource) do
     with {:ok, config, camera} <- fetch_camera_config(camera_name),
@@ -97,6 +99,8 @@ defmodule SesameDvr.Web.PreviewController do
 
   defp latest_preview_path(%Config{storage: %Config.Storage{}} = config, camera_name, format) do
     with {:error, _reason} <- latest_preview_path_from_hot_index(config, camera_name, format),
+         {:error, _reason} <-
+           latest_source_shard_preview_path_from_hour_indexes(config, camera_name, format),
          {:error, _reason} <-
            latest_source_shard_preview_path_from_filesystem(config, camera_name, format) do
       latest_preview_path_from_filesystem(Config.previews_root(config), camera_name, format)
@@ -265,6 +269,8 @@ defmodule SesameDvr.Web.PreviewController do
          format
        ) do
     with {:error, :preview_not_found} <-
+           source_shard_preview_path_from_hour_indexes(config, camera_name, unix, format),
+         {:error, :preview_not_found} <-
            source_shard_preview_path_from_filesystem(config, camera_name, unix, format) do
       Config.previews_root(config)
       |> resolve_preview_path(camera_name, preview_parts, format)
@@ -414,6 +420,8 @@ defmodule SesameDvr.Web.PreviewController do
          format
        ) do
     with {:error, :preview_not_found} <-
+           source_shard_preview_path_from_hour_indexes(config, camera_name, unix, format),
+         {:error, :preview_not_found} <-
            source_shard_preview_path_from_filesystem(config, camera_name, unix, format),
          {:ok, preview_parts} <- preview_parts_from_unix_safe(unix) do
       dvr_root = Config.previews_root(config)
@@ -442,6 +450,45 @@ defmodule SesameDvr.Web.PreviewController do
         :error -> nearest_preview_path_from_filesystem(dvr_root, camera_name, unix, format)
       end
     end
+  end
+
+  defp source_shard_preview_path_from_hour_indexes(
+         %Config{storage: %Config.Storage{}} = config,
+         camera_name,
+         unix,
+         format
+       )
+       when is_binary(camera_name) and is_integer(unix) and format in [:mp4, :jpg] do
+    window = @preview_fallback_window_minutes * 60
+    requested_unix_ms = unix * 1_000
+
+    config
+    |> Config.storage_volumes()
+    |> enabled_storage_volumes()
+    |> Enum.flat_map(fn volume ->
+      source_shard_indexed_preview_candidates_for_time(
+        volume,
+        camera_name,
+        unix,
+        window,
+        format
+      )
+    end)
+    |> Enum.filter(fn {unix_ms, _path} ->
+      abs(unix_ms - requested_unix_ms) <= window * 1_000
+    end)
+    |> Enum.min_by(
+      fn {unix_ms, _path} -> {abs(unix_ms - requested_unix_ms), -unix_ms} end,
+      fn -> nil end
+    )
+    |> case do
+      {_unix_ms, path} -> {:ok, path}
+      nil -> {:error, :preview_not_found}
+    end
+  end
+
+  defp source_shard_preview_path_from_hour_indexes(_config, _camera_name, _unix, _format) do
+    {:error, :preview_not_found}
   end
 
   defp source_shard_preview_path_from_filesystem(
@@ -474,6 +521,32 @@ defmodule SesameDvr.Web.PreviewController do
   end
 
   defp source_shard_preview_path_from_filesystem(_config, _camera_name, _unix, _format) do
+    {:error, :preview_not_found}
+  end
+
+  defp latest_source_shard_preview_path_from_hour_indexes(
+         %Config{storage: %Config.Storage{}} = config,
+         camera_name,
+         format
+       )
+       when is_binary(camera_name) and format in [:mp4, :jpg] do
+    config
+    |> Config.storage_volumes()
+    |> enabled_storage_volumes()
+    |> Enum.flat_map(fn volume ->
+      case latest_source_shard_indexed_preview_candidate(volume, camera_name, format) do
+        nil -> []
+        candidate -> [candidate]
+      end
+    end)
+    |> Enum.max_by(fn {unix_ms, _path} -> unix_ms end, fn -> nil end)
+    |> case do
+      {_unix_ms, path} -> {:ok, path}
+      nil -> {:error, :preview_not_found}
+    end
+  end
+
+  defp latest_source_shard_preview_path_from_hour_indexes(_config, _camera_name, _format) do
     {:error, :preview_not_found}
   end
 
@@ -673,6 +746,116 @@ defmodule SesameDvr.Web.PreviewController do
 
   defp enabled_storage_volumes(_volumes), do: []
 
+  defp source_shard_indexed_preview_candidates_for_time(
+         volume,
+         camera_name,
+         unix,
+         window,
+         format
+       ) do
+    unix
+    |> source_shard_hour_keys(window)
+    |> Enum.flat_map(fn hour_key ->
+      source_shard_indexed_preview_candidates_for_hour(volume, camera_name, hour_key, format)
+    end)
+  end
+
+  defp source_shard_indexed_preview_candidates_for_hour(
+         volume,
+         camera_name,
+         hour_key,
+         format
+       ) do
+    with {:ok, index} <- source_shard_hour_index(volume, camera_name, hour_key) do
+      index
+      |> Map.get(:segments, [])
+      |> Enum.flat_map(fn segment ->
+        source_shard_indexed_preview_candidate(volume, camera_name, index, segment, format)
+      end)
+    else
+      _other -> []
+    end
+  end
+
+  defp source_shard_indexed_preview_candidate(volume, camera_name, index, segment, format) do
+    with filename when is_binary(filename) <- Map.get(segment, :filename),
+         unix_ms when is_integer(unix_ms) <- segment_unix_ms(segment),
+         entry =
+           source_shard_entry_from_segment(volume, index, filename, unix_ms, segment),
+         path when is_binary(path) <-
+           ArchiveStorage.preview_path_for_entry(volume, camera_name, entry, format),
+         true <- File.exists?(path) do
+      [{unix_ms, path}]
+    else
+      _other -> []
+    end
+  end
+
+  defp source_shard_entry_from_segment(volume, index, filename, unix_ms, segment) do
+    %{
+      volume_id: volume.id,
+      hour_key: index.hour_key,
+      relative: Path.join(index.hour_key, filename),
+      unix: div(unix_ms, 1_000),
+      unix_ms: unix_ms,
+      layout: Map.get(segment, :layout) || Map.get(index, :layout)
+    }
+  end
+
+  defp segment_unix_ms(%{unix_ms: unix_ms}) when is_integer(unix_ms), do: unix_ms
+  defp segment_unix_ms(%{unix: unix}) when is_integer(unix), do: unix * 1_000
+
+  defp segment_unix_ms(%{filename: filename}) when is_binary(filename) do
+    filename
+    |> Path.basename(".fmp4")
+    |> Integer.parse()
+    |> case do
+      {unix_ms, ""} -> unix_ms
+      _other -> nil
+    end
+  end
+
+  defp segment_unix_ms(_segment), do: nil
+
+  defp source_shard_hour_index(volume, camera_name, hour_key) do
+    hour_path = ArchiveStorage.hour_path(volume, camera_name, hour_key)
+    opts = [hour_index_writer_id: HourIndex.writer_id_for_volume(volume)]
+
+    HourIndex.load(hour_path, opts)
+  rescue
+    _error -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp latest_source_shard_indexed_preview_candidate(volume, camera_name, format) do
+    volume
+    |> ArchiveStorage.camera_path(camera_name)
+    |> source_shard_latest_hour_keys(@latest_preview_hour_scan_limit)
+    |> Enum.reduce_while(nil, fn hour_key, _acc ->
+      case latest_source_shard_indexed_preview_candidate_in_hour(
+             volume,
+             camera_name,
+             hour_key,
+             format
+           ) do
+        nil -> {:cont, nil}
+        candidate -> {:halt, candidate}
+      end
+    end)
+  end
+
+  defp latest_source_shard_indexed_preview_candidate_in_hour(
+         volume,
+         camera_name,
+         hour_key,
+         format
+       ) do
+    volume
+    |> source_shard_indexed_preview_candidates_for_hour(camera_name, hour_key, format)
+    |> Enum.max_by(fn {unix_ms, _path} -> unix_ms end, fn -> nil end)
+  end
+
   defp source_shard_preview_candidates_for_time(volume, camera_name, unix, window, format) do
     unix
     |> source_shard_hour_keys(window)
@@ -711,52 +894,107 @@ defmodule SesameDvr.Web.PreviewController do
   defp latest_source_shard_preview_candidate(volume, camera_name, format) do
     volume
     |> ArchiveStorage.camera_path(camera_name)
-    |> latest_source_shard_preview_candidate_in_camera_path(format)
-  end
-
-  defp latest_source_shard_preview_candidate_in_camera_path(camera_path, format) do
-    camera_path
-    |> descending_ls()
-    |> Enum.reduce_while(nil, fn year_dir, _acc ->
-      case latest_source_shard_preview_candidate_in_year(Path.join(camera_path, year_dir), format) do
-        nil -> {:cont, nil}
-        candidate -> {:halt, candidate}
-      end
-    end)
-  end
-
-  defp latest_source_shard_preview_candidate_in_year(year_path, format) do
-    year_path
-    |> descending_ls()
-    |> Enum.reduce_while(nil, fn month_dir, _acc ->
-      case latest_source_shard_preview_candidate_in_month(Path.join(year_path, month_dir), format) do
-        nil -> {:cont, nil}
-        candidate -> {:halt, candidate}
-      end
-    end)
-  end
-
-  defp latest_source_shard_preview_candidate_in_month(month_path, format) do
-    month_path
-    |> descending_ls()
-    |> Enum.reduce_while(nil, fn day_dir, _acc ->
-      case latest_source_shard_preview_candidate_in_day(Path.join(month_path, day_dir), format) do
-        nil -> {:cont, nil}
-        candidate -> {:halt, candidate}
-      end
-    end)
-  end
-
-  defp latest_source_shard_preview_candidate_in_day(day_path, format) do
-    day_path
-    |> descending_ls()
-    |> Enum.reduce_while(nil, fn hour_dir, _acc ->
-      hour_path = Path.join(day_path, hour_dir)
+    |> source_shard_latest_hour_keys(@latest_preview_hour_scan_limit)
+    |> Enum.reduce_while(nil, fn hour_key, _acc ->
+      hour_path = ArchiveStorage.hour_path(volume, camera_name, hour_key)
       preview_dir = ArchiveStorage.preview_dir_for_hour(hour_path)
 
       case latest_source_shard_preview_candidate_in_dir(preview_dir, format) do
         nil -> {:cont, nil}
         candidate -> {:halt, candidate}
+      end
+    end)
+  end
+
+  defp source_shard_latest_hour_keys(camera_path, limit)
+       when is_binary(camera_path) and is_integer(limit) and limit > 0 do
+    {hour_keys, _remaining} =
+      camera_path
+      |> descending_ls()
+      |> Enum.reduce_while({[], limit}, fn year_dir, {acc, remaining} ->
+        case source_shard_latest_hour_keys_in_year(
+               Path.join(camera_path, year_dir),
+               [year_dir],
+               remaining
+             ) do
+          {[], remaining} ->
+            {:cont, {acc, remaining}}
+
+          {hour_keys, remaining} ->
+            acc = acc ++ hour_keys
+
+            if remaining <= 0 do
+              {:halt, {acc, remaining}}
+            else
+              {:cont, {acc, remaining}}
+            end
+        end
+      end)
+
+    hour_keys
+  end
+
+  defp source_shard_latest_hour_keys(_camera_path, _limit), do: []
+
+  defp source_shard_latest_hour_keys_in_year(year_path, parts, remaining) do
+    year_path
+    |> descending_ls()
+    |> Enum.reduce_while({[], remaining}, fn month_dir, {acc, remaining} ->
+      {hour_keys, remaining} =
+        source_shard_latest_hour_keys_in_month(
+          Path.join(year_path, month_dir),
+          parts ++ [month_dir],
+          remaining
+        )
+
+      acc = acc ++ hour_keys
+
+      if remaining <= 0 do
+        {:halt, {acc, remaining}}
+      else
+        {:cont, {acc, remaining}}
+      end
+    end)
+  end
+
+  defp source_shard_latest_hour_keys_in_month(month_path, parts, remaining) do
+    month_path
+    |> descending_ls()
+    |> Enum.reduce_while({[], remaining}, fn day_dir, {acc, remaining} ->
+      {hour_keys, remaining} =
+        source_shard_latest_hour_keys_in_day(
+          Path.join(month_path, day_dir),
+          parts ++ [day_dir],
+          remaining
+        )
+
+      acc = acc ++ hour_keys
+
+      if remaining <= 0 do
+        {:halt, {acc, remaining}}
+      else
+        {:cont, {acc, remaining}}
+      end
+    end)
+  end
+
+  defp source_shard_latest_hour_keys_in_day(day_path, parts, remaining) do
+    day_path
+    |> descending_ls()
+    |> Enum.reduce_while({[], remaining}, fn hour_dir, {acc, remaining} ->
+      hour_path = Path.join(day_path, hour_dir)
+
+      if File.dir?(hour_path) do
+        acc = acc ++ [Path.join(parts ++ [hour_dir])]
+        remaining = remaining - 1
+
+        if remaining <= 0 do
+          {:halt, {acc, remaining}}
+        else
+          {:cont, {acc, remaining}}
+        end
+      else
+        {:cont, {acc, remaining}}
       end
     end)
   end
