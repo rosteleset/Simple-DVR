@@ -224,7 +224,8 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   def storage_volumes(conn) do
-    ControllerHelpers.send_json(conn, 200, %{storage: VolumeManager.snapshot()})
+    conn = fetch_query_params(conn)
+    ControllerHelpers.send_json(conn, 200, %{storage: VolumeManager.snapshot(storage_opts(conn))})
   end
 
   def storage_catalog_job(conn, job_id) do
@@ -374,7 +375,7 @@ defmodule SesameDvr.Web.SystemController do
 
     case result do
       {:ok, _volume, _config} ->
-        storage = VolumeManager.refresh()
+        storage = VolumeManager.refresh(include_catalog_counts: false)
         volume = Enum.find(storage.volumes, &(&1.id == volume_id))
 
         EventLogStore.append(:info, "Storage volume config changed", %{
@@ -419,7 +420,7 @@ defmodule SesameDvr.Web.SystemController do
   defp storage_volume_disable_action(conn, volume_id) do
     case Store.disable_storage_volume(volume_id) do
       {:ok, _volume, _config} ->
-        storage = VolumeManager.refresh()
+        storage = VolumeManager.refresh(include_catalog_counts: false)
         volume = Enum.find(storage.volumes, &(&1.id == volume_id))
 
         EventLogStore.append(:info, "Storage volume config changed", %{
@@ -459,7 +460,7 @@ defmodule SesameDvr.Web.SystemController do
   defp storage_volume_drain_action(conn, volume_id) do
     case Store.set_storage_volume_writable(volume_id, false) do
       {:ok, _volume, _config} ->
-        storage = VolumeManager.refresh()
+        storage = VolumeManager.refresh(include_catalog_counts: false)
         volume = Enum.find(storage.volumes, &(&1.id == volume_id))
         active_write_count = Map.get(volume || %{}, :activeWriteCount, 0)
         drain_status = if active_write_count > 0, do: "draining", else: "drained"
@@ -509,6 +510,16 @@ defmodule SesameDvr.Web.SystemController do
       include_beam_state_size:
         debug? or truthy?(params["state_size"]) or truthy?(params["stateSize"]) or
           truthy?(params["topStateSize"])
+    ]
+  end
+
+  defp storage_opts(conn) do
+    params = conn.query_params || %{}
+
+    [
+      include_catalog_counts:
+        truthy?(params["catalog_counts"]) or truthy?(params["catalogCounts"]) or
+          truthy?(params["include_catalog_counts"]) or truthy?(params["includeCatalogCounts"])
     ]
   end
 
