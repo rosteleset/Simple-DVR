@@ -951,10 +951,35 @@ defmodule SesameDvr.Streams do
   end
 
   defp catalog_latest_archive_entries(%Config{storage: %Config.Storage{}} = config, cameras) do
-    opts = catalog_reader_opts()
+    camera_names =
+      cameras
+      |> Enum.map(& &1.name)
+      |> MapSet.new()
 
-    Map.new(cameras, fn %Camera{name: name} ->
-      {name, CatalogReader.latest_summary_entry(config, name, opts)}
+    snapshot = VolumeManager.snapshot(include_catalog_counts: false)
+    online_ids = online_volume_ids(snapshot)
+
+    config
+    |> Config.storage_volumes()
+    |> Enum.filter(&storage_volume_available?(&1, online_ids))
+    |> Enum.flat_map(fn volume ->
+      case VolumeIndex.load(volume) do
+        {:ok, %{cameras: volume_cameras}} when is_map(volume_cameras) ->
+          volume_cameras
+          |> Enum.filter(fn {name, _summary} -> MapSet.member?(camera_names, name) end)
+          |> Enum.flat_map(fn {name, summary} ->
+            case volume_latest_summary_entry(volume, summary) do
+              nil -> []
+              entry -> [{name, entry}]
+            end
+          end)
+
+        _other ->
+          []
+      end
+    end)
+    |> Enum.reduce(%{}, fn {name, entry}, acc ->
+      Map.update(acc, name, entry, &newer_latest_entry(&1, entry))
     end)
   rescue
     _error -> %{}
@@ -964,11 +989,29 @@ defmodule SesameDvr.Streams do
 
   defp catalog_latest_archive_entries(_config, _cameras), do: %{}
 
-  defp catalog_reader_opts do
-    [status_snapshot: VolumeManager.snapshot(include_catalog_counts: false)]
-  catch
-    :exit, _reason -> []
+  defp storage_volume_available?(volume, online_ids) do
+    volume.enabled != false and (is_nil(online_ids) or MapSet.member?(online_ids, volume.id))
   end
+
+  defp online_volume_ids(%{volumes: volumes}) when is_list(volumes) do
+    volumes
+    |> Enum.filter(&Map.get(&1, :online))
+    |> MapSet.new(& &1.id)
+  end
+
+  defp online_volume_ids(_snapshot), do: nil
+
+  defp volume_latest_summary_entry(volume, summary) when is_map(summary) do
+    case Map.get(summary, :latest_segment_unix_ms) do
+      unix_ms when is_integer(unix_ms) and unix_ms >= 0 ->
+        %{unix_ms: unix_ms, unix: div(unix_ms, 1_000), volume_id: volume.id}
+
+      _other ->
+        nil
+    end
+  end
+
+  defp volume_latest_summary_entry(_volume, _summary), do: nil
 
   defp hot_latest_archive_entries(cameras) do
     cameras
