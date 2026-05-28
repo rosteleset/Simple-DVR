@@ -205,9 +205,9 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
     summary = hour_summary(volume, preview_dir, hour_index, writer_id)
     hours = Map.put(Map.get(index, :hours, %{}), hour_key, [summary])
 
-    index
-    |> put_camera_totals(hours)
-    |> save(volume, camera_name, opts)
+    index = put_camera_totals(index, hours)
+
+    save(volume, camera_name, index, opts)
     |> case do
       {:ok, _index} -> :ok
       {:error, _reason} = error -> error

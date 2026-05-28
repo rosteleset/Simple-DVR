@@ -16,8 +16,8 @@ defmodule SesameDvr.Storage.IndexNaming do
 
   def writer_id_for_volume(%{id: id}), do: writer_id_component(id || "volume")
 
-  def filename(default_filename, prefix, suffix, nil), do: default_filename
-  def filename(default_filename, prefix, suffix, ""), do: default_filename
+  def filename(default_filename, _prefix, _suffix, nil), do: default_filename
+  def filename(default_filename, _prefix, _suffix, ""), do: default_filename
 
   def filename(default_filename, prefix, suffix, writer_id) do
     case writer_id_component(writer_id) do

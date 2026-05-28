@@ -55,8 +55,6 @@ defmodule SesameDvr.Previews.Generator do
   end
 
   defp do_generate(camera_name) do
-    config = Store.get()
-
     case SegmentIndex.latest_entry(camera_name) do
       nil ->
         :ok

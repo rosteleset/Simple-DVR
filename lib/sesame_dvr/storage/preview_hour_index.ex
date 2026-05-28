@@ -130,19 +130,21 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
       |> Kernel.++([entry])
       |> Enum.sort_by(&{&1.unix_ms, Atom.to_string(&1.format), &1.path})
 
-    index
-    |> Map.put(:volume_id, volume.id)
-    |> Map.put(:writer_id, writer_id)
-    |> Map.put(:camera, camera_name)
-    |> Map.put(:hour_key, hour_key)
-    |> Map.put(:updated_at_unix, System.system_time(:second))
-    |> Map.put(:preview_dir, Path.relative_to(preview_dir, volume.root))
-    |> Map.put(:counts, counts_by_format(previews))
-    |> Map.put(:from_unix_ms, previews_from_unix_ms(previews))
-    |> Map.put(:to_unix_ms, previews_to_unix_ms(previews))
-    |> Map.put(:latest_by_format, latest_by_format(previews))
-    |> Map.put(:previews, previews)
-    |> save(preview_dir,
+    index =
+      index
+      |> Map.put(:volume_id, volume.id)
+      |> Map.put(:writer_id, writer_id)
+      |> Map.put(:camera, camera_name)
+      |> Map.put(:hour_key, hour_key)
+      |> Map.put(:updated_at_unix, System.system_time(:second))
+      |> Map.put(:preview_dir, Path.relative_to(preview_dir, volume.root))
+      |> Map.put(:counts, counts_by_format(previews))
+      |> Map.put(:from_unix_ms, previews_from_unix_ms(previews))
+      |> Map.put(:to_unix_ms, previews_to_unix_ms(previews))
+      |> Map.put(:latest_by_format, latest_by_format(previews))
+      |> Map.put(:previews, previews)
+
+    save(preview_dir, index,
       writer_id: writer_id,
       compression_level: Keyword.get(opts, :compression_level, 0)
     )

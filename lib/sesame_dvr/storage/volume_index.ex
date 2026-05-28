@@ -142,20 +142,24 @@ defmodule SesameDvr.Storage.VolumeIndex do
           Map.put(acc, camera_name, camera_summary(camera_index))
         end)
 
-      index
-      |> Map.put(:updated_at_unix, System.system_time(:second))
-      |> Map.put(:cameras, cameras)
-      |> save(volume, opts)
+      index =
+        index
+        |> Map.put(:updated_at_unix, System.system_time(:second))
+        |> Map.put(:cameras, cameras)
+
+      save(volume, index, opts)
     end
   end
 
   def delete_camera(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
     case load(volume, opts) do
       {:ok, index} ->
-        index
-        |> Map.put(:updated_at_unix, System.system_time(:second))
-        |> Map.put(:cameras, Map.delete(index.cameras, camera_name))
-        |> save(volume, opts)
+        index =
+          index
+          |> Map.put(:updated_at_unix, System.system_time(:second))
+          |> Map.put(:cameras, Map.delete(index.cameras, camera_name))
+
+        save(volume, index, opts)
         |> case do
           {:ok, _index} -> :ok
           {:error, _reason} = error -> error

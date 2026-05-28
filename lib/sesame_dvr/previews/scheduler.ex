@@ -301,21 +301,6 @@ defmodule SesameDvr.Previews.Scheduler do
     |> Enum.reverse()
   end
 
-  defp catalog_latest_preview_entry(config, camera_name, opts) do
-    case CatalogReader.latest_entry(config, camera_name, opts) do
-      %{relative: _relative, unix: _unix, full_path: _full_path} = entry ->
-        case Generator.preview_key(entry) do
-          nil -> nil
-          latest_key -> {latest_key, entry}
-        end
-
-      _other ->
-        nil
-    end
-  catch
-    :exit, _reason -> nil
-  end
-
   defp segment_index_latest_preview_entry(camera_name) do
     case SegmentIndex.latest_entry(camera_name) do
       %{relative: _relative, unix: _unix, full_path: _full_path} = entry ->

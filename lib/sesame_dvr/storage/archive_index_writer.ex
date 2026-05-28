@@ -47,7 +47,6 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
       case CameraIndex.delete_hours(volume, camera_name, MapSet.to_list(hour_keys), opts) do
         :ok -> {:cont, :ok}
         {:error, _reason} = error -> {:halt, error}
-        :error -> {:halt, {:error, :archive_index_failed}}
       end
     end)
   end
@@ -60,7 +59,6 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
           case VolumeIndex.upsert_cameras(volume, %{camera_name => camera_index}, opts) do
             {:ok, _volume_index} -> {:cont, :ok}
             {:error, _reason} = error -> {:halt, error}
-            :error -> {:halt, {:error, :archive_index_failed}}
           end
 
         :error ->
@@ -69,14 +67,12 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
               case VolumeIndex.upsert_cameras(volume, %{camera_name => camera_index}, opts) do
                 {:ok, _volume_index} -> {:cont, :ok}
                 {:error, _reason} = error -> {:halt, error}
-                :error -> {:halt, {:error, :archive_index_failed}}
               end
 
             :error ->
               case VolumeIndex.delete_camera(volume, camera_name, opts) do
                 :ok -> {:cont, :ok}
                 {:error, _reason} = error -> {:halt, error}
-                :error -> {:halt, {:error, :archive_index_failed}}
               end
           end
       end

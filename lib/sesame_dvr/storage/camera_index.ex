@@ -317,9 +317,9 @@ defmodule SesameDvr.Storage.CameraIndex do
         Map.put(hours, update.hour_key, [placement])
       end)
 
-    index
-    |> put_camera_totals(hours)
-    |> save(volume, camera_name, opts)
+    index = put_camera_totals(index, hours)
+
+    save(volume, camera_name, index, opts)
   end
 
   defp put_camera_totals(index, hours) do
