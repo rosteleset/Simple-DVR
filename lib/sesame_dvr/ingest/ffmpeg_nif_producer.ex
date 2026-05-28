@@ -7,6 +7,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Camera.FFprobeStore
+  alias SesameDvr.Ingest.ArchiveCommitQueue
   alias SesameDvr.Ingest.ArchiveTargetBroker
   alias SesameDvr.Ingest.PushEndpoint
   alias SesameDvr.LicenseGuard
@@ -208,7 +209,8 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       copy_audio: copy_audio?(camera),
       audio_codec: audio_codec(camera),
       output_mode: Map.fetch!(output, :output_mode),
-      target_request_pid: ArchiveTargetBroker.pid()
+      target_request_pid: ArchiveTargetBroker.pid(),
+      commit_event_pid: ArchiveCommitQueue.pid()
     }
   end
 

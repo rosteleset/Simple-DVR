@@ -151,6 +151,7 @@ struct IngestConfig {
     audio_codec: AudioCodecMode,
     output_mode: IngestOutputMode,
     target_request_pid: Option<LocalPid>,
+    commit_event_pid: Option<LocalPid>,
     timestamp_plan: license_guard::IngestTimestampPlan,
 }
 
@@ -873,6 +874,7 @@ fn nif_start<'a>(
     audio_codec: String,
     output_mode: String,
     target_request_pid: Option<LocalPid>,
+    commit_event_pid: Option<LocalPid>,
 ) -> NifResult<Term<'a>> {
     if let Err(error) = license_guard::require_any(&["ffmpeg_ingest", "ffmpeg_nif"]) {
         return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
@@ -927,6 +929,7 @@ fn nif_start<'a>(
         audio_codec,
         output_mode,
         target_request_pid,
+        commit_event_pid,
         timestamp_plan,
     };
 
@@ -1341,7 +1344,7 @@ fn notify_archive_segment_committed(
     unix_ms: u64,
     duration: f64,
 ) {
-    let Some(pid) = config.target_request_pid else {
+    let Some(pid) = config.commit_event_pid.or(config.target_request_pid) else {
         return;
     };
 
@@ -8023,6 +8026,7 @@ mod tests {
             audio_codec: AudioCodecMode::Copy,
             output_mode: IngestOutputMode::HlsFmp4Fragments,
             target_request_pid: None,
+            commit_event_pid: None,
             timestamp_plan: license_guard::IngestTimestampPlan::default(),
         }
     }

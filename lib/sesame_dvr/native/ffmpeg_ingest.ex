@@ -287,7 +287,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
       Map.get(opts, :copy_audio, true),
       Map.get(opts, :audio_codec, "copy"),
       Map.get(opts, :output_mode, "archive_fmp4_direct"),
-      Map.get(opts, :target_request_pid)
+      Map.get(opts, :target_request_pid),
+      Map.get(opts, :commit_event_pid)
     )
   rescue
     error -> {:error, error}
@@ -840,7 +841,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _audio,
          _audio_codec,
          _output_mode,
-         _target_request_pid
+         _target_request_pid,
+         _commit_event_pid
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 

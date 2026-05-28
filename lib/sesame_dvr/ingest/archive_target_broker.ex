@@ -11,6 +11,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DVR.SegmentIndex
+  alias SesameDvr.Ingest.ArchiveCommitQueue
   alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Native.FFmpegIngest
@@ -64,27 +65,11 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       when is_binary(camera_name) and is_binary(volume_id) and is_binary(segment_path) and
              is_binary(relative) and is_binary(hour_key) and is_integer(unix_ms) do
     state = drain_archive_target_requests(state)
-    {context, state} = config_context(state)
 
-    case register_committed_segment(
-           context,
-           camera_name,
-           volume_id,
-           segment_path,
-           relative,
-           hour_key,
-           unix_ms,
-           duration
-         ) do
-      :ok ->
-        DiskFlowMetrics.record_archive_commit(camera_name)
-        :ok
-
-      {:error, reason} ->
-        Logger.warning(
-          "Archive target broker failed to register committed segment camera=#{camera_name} path=#{segment_path} reason=#{inspect(reason)}"
-        )
-    end
+    ArchiveCommitQueue.enqueue(
+      {:sesame_dvr_archive_segment_committed, camera_name, volume_id, segment_path, relative,
+       hour_key, unix_ms, duration}
+    )
 
     {:noreply, state}
   end
@@ -141,16 +126,17 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
-  defp register_committed_segment(
-         %{config: config} = context,
-         camera_name,
-         volume_id,
-         segment_path,
-         relative,
-         hour_key,
-         unix_ms,
-         duration
-       ) do
+  @doc false
+  def register_committed_segment(
+        %{config: config} = context,
+        camera_name,
+        volume_id,
+        segment_path,
+        relative,
+        hour_key,
+        unix_ms,
+        duration
+      ) do
     with {:ok, %Camera{} = camera} <- fetch_camera(context, camera_name),
          {:ok, %Volume{} = volume} <- fetch_volume(context, volume_id),
          target <- %{
@@ -709,7 +695,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     {cache, %{state | config_cache: cache}}
   end
 
-  defp build_config_context(%Config{} = config) do
+  @doc false
+  def build_config_context(%Config{} = config) do
     %{
       config: config,
       cameras_by_name: Map.new(config.cameras, &{&1.name, &1}),

@@ -60,6 +60,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.Archive.Orphans, []},
       {SesameDvr.Storage.VolumeManager, []},
       {SesameDvr.Storage.CatalogJobStore, []},
+      {SesameDvr.Ingest.ArchiveCommitQueue, []},
       {SesameDvr.Ingest.ArchiveTargetBroker, []},
       {SesameDvr.Ingest.ArchiveIndexQueue, []},
       {DynamicSupervisor, strategy: :one_for_one, name: SesameDvr.SegmentIndexDynamicSupervisor},
