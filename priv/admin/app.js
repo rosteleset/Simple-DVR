@@ -1499,7 +1499,7 @@
 
   function apiUnavailableError(error) {
     if (!error) return false;
-    if (error.status === 502 || error.status === 504) return true;
+    if (error.status === 502 || error.status === 503 || error.status === 504) return true;
     if (error.status) return false;
     const message = String(error.message || error || "").toLowerCase();
     return error instanceof TypeError ||

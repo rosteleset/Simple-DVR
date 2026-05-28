@@ -912,6 +912,8 @@ write_nginx_proxy_locations() {
   local segments_dir="$2"
 
   cat >> "$site_path" <<EOF
+    error_page 502 503 504 =503 @sesame_dvr_restart_wait;
+
     location ~ ^/dvr/v/default/([^/]+/[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9]+)\\.(mp4|m4s)$ {
         alias $segments_dir/\$1.fmp4;
         types {
@@ -996,6 +998,58 @@ write_nginx_proxy_locations() {
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
         proxy_buffering off;
+    }
+
+    location @sesame_dvr_restart_wait {
+        internal;
+        default_type text/html;
+        add_header Cache-Control "no-store" always;
+        add_header Retry-After "3" always;
+        return 503 '<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="refresh" content="3">
+    <title>Sesame DVR restart</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        font: 16px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: #f6f4ef;
+        color: #191816;
+      }
+      main {
+        max-width: 520px;
+        padding: 40px;
+        text-align: center;
+      }
+      h1 {
+        margin: 0 0 12px;
+        font-size: 28px;
+        line-height: 1.2;
+      }
+      p {
+        margin: 0;
+        color: #5f5b53;
+      }
+      @media (prefers-color-scheme: dark) {
+        body { background: #151619; color: #f6f4ef; }
+        p { color: #b8b2a8; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Ожидание после перезапуска</h1>
+      <p>Sesame DVR применяет обновление. Страница обновится автоматически.</p>
+    </main>
+  </body>
+</html>';
     }
 
     location / {
