@@ -9,11 +9,11 @@ defmodule SesameDvr.Storage.ArchiveStorage do
   def volumes(%Config{} = config), do: Config.storage_volumes(config)
 
   def ensure_base_dirs(%Config{} = config, opts \\ []) do
+    roots = writable_roots_from_opts(config, opts)
+
     with :ok <- File.mkdir_p(config.dvr_root),
          :ok <- File.mkdir_p(Config.previews_root(config)) do
-      config
-      |> writable_roots(opts)
-      |> Enum.reduce_while(:ok, fn root, :ok ->
+      Enum.reduce_while(roots, :ok, fn root, :ok ->
         case File.mkdir_p(root) do
           :ok -> {:cont, :ok}
           {:error, _reason} = error -> {:halt, error}
@@ -24,10 +24,11 @@ defmodule SesameDvr.Storage.ArchiveStorage do
 
   def ensure_camera_dirs(%Config{} = config, camera_name, opts \\ [])
       when is_binary(camera_name) do
-    with :ok <- ensure_base_dirs(config, opts),
+    roots = writable_roots_from_opts(config, opts)
+
+    with :ok <- ensure_base_dirs(config, Keyword.put(opts, :writable_roots, roots)),
          :ok <- File.mkdir_p(Config.preview_camera_path(config, camera_name)) do
-      config
-      |> writable_roots(opts)
+      roots
       |> Enum.map(&Path.join(&1, camera_name))
       |> Enum.reduce_while(:ok, fn path, :ok ->
         case File.mkdir_p(path) do
@@ -49,14 +50,26 @@ defmodule SesameDvr.Storage.ArchiveStorage do
     end
   end
 
-  defp writable_roots(%Config{} = config, opts) do
-    status = VolumeStatus.snapshot(config, Keyword.put(opts, :include_catalog_counts, false))
+  def writable_roots(%Config{} = config, opts \\ []) do
+    status_opts =
+      opts
+      |> Keyword.delete(:writable_roots)
+      |> Keyword.put(:include_catalog_counts, false)
+
+    status = VolumeStatus.snapshot(config, status_opts)
     online_ids = status.volumes |> Enum.filter(& &1.online) |> MapSet.new(& &1.id)
 
     config
     |> Config.storage_volumes()
     |> Enum.filter(&MapSet.member?(online_ids, &1.id))
     |> Enum.map(&segments_root/1)
+  end
+
+  defp writable_roots_from_opts(%Config{} = config, opts) do
+    case Keyword.get(opts, :writable_roots) do
+      roots when is_list(roots) -> roots
+      _other -> writable_roots(config, opts)
+    end
   end
 
   def default_write_volume(%Config{} = config) do

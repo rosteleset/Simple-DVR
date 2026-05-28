@@ -26,12 +26,13 @@ defmodule SesameDvr.Boot do
   @impl true
   def handle_info(:boot, state) do
     config = Store.get()
+    writable_roots = ArchiveStorage.writable_roots(config)
 
-    :ok = ArchiveStorage.ensure_base_dirs(config)
+    :ok = ArchiveStorage.ensure_base_dirs(config, writable_roots: writable_roots)
     start_storage_catalog_audit(config)
 
     Enum.each(config.cameras, fn camera ->
-      :ok = ArchiveStorage.ensure_camera_dirs(config, camera.name)
+      :ok = ArchiveStorage.ensure_camera_dirs(config, camera.name, writable_roots: writable_roots)
       log_start_result(camera.name, Manager.ensure_started(camera))
     end)
 
