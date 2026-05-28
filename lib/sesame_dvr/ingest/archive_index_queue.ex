@@ -5,6 +5,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
   require Logger
 
+  alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Ingest.FileContract
 
   @first_drain_delay_ms 10_000
@@ -13,7 +14,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   @max_segments_per_batch 128
   @catalog_flush_delay_ms 10_000
   @catalog_force_flush_ms 60_000
-  @default_shard_count 32
+  @default_shard_count 16
   @max_segments_per_batch_env "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH"
   @catalog_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS"
   @catalog_force_flush_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
@@ -50,7 +51,9 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   end
 
   def flush(timeout \\ 30_000) do
-    call_shards(:flush, timeout)
+    with :ok <- call_shards(:flush, timeout) do
+      ArchiveCatalogQueue.flush(timeout)
+    end
   end
 
   def stats(timeout \\ 5_000) do
@@ -69,6 +72,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
           )
         end)
         |> aggregate_stats()
+        |> merge_catalog_queue_stats(ArchiveCatalogQueue.stats(timeout))
     end
   end
 
@@ -206,6 +210,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
   def handle_info(:flush_catalog, state) do
     state = %{state | catalog_timer_ref: nil}
+    _ = ArchiveCatalogQueue.flush(30_000)
 
     case flush_catalog_updates(state) do
       {:ok, state} ->
@@ -257,9 +262,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
       {:ok, catalog_updates} ->
         {:ok,
          state
-         |> merge_catalog_updates(catalog_updates)
+         |> enqueue_catalog_updates(catalog_updates)
          |> Map.update!(:batches_written, &(&1 + 1))
-         |> schedule_catalog_flush(state.catalog_flush_delay_ms)
          |> maybe_clear_timer()}
 
       {:error, :bad_segment_attrs} ->
@@ -301,9 +305,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
           {:ok, catalog_updates} ->
             {:ok,
              state
-             |> merge_catalog_updates(catalog_updates)
+             |> enqueue_catalog_updates(catalog_updates)
              |> Map.update!(:batches_written, &(&1 + 1))
-             |> schedule_catalog_flush(state.catalog_flush_delay_ms)
              |> maybe_clear_timer()}
 
           {:error, reason} = error ->
@@ -482,6 +485,18 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   end
 
   defp registration_key(other), do: {:unknown, other}
+
+  defp enqueue_catalog_updates(state, catalog_updates) when is_list(catalog_updates) do
+    case ArchiveCatalogQueue.enqueue(catalog_updates) do
+      :ok ->
+        state
+
+      {:error, :not_running} ->
+        state
+        |> merge_catalog_updates(catalog_updates)
+        |> schedule_catalog_flush(state.catalog_flush_delay_ms)
+    end
+  end
 
   defp merge_catalog_updates(state, catalog_updates) when is_list(catalog_updates) do
     Map.update!(state, :catalog_updates, fn existing ->
@@ -663,15 +678,35 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     end
   end
 
+  defp merge_catalog_queue_stats(stats, %{running: false}), do: stats
+
+  defp merge_catalog_queue_stats(stats, catalog_stats) when is_map(catalog_stats) do
+    stats
+    |> Map.update!(:catalogUpdatesPending, &(&1 + int_stat(catalog_stats, :pending)))
+    |> Map.update!(:catalogFlushes, &(&1 + int_stat(catalog_stats, :catalogFlushes)))
+    |> Map.update!(:failures, &(&1 + int_stat(catalog_stats, :failures)))
+    |> Map.put(:catalogQueue, catalog_stats)
+  end
+
+  defp merge_catalog_queue_stats(stats, _catalog_stats), do: stats
+
   defp normalize_shard_stats(%{} = stats), do: stats
   defp normalize_shard_stats(_other), do: %{pending: 0, running: false, error: :bad_stats}
 
   defp sum_stats(stats, key) do
     Enum.reduce(stats, 0, fn stat, acc ->
-      value = Map.get(stat, key, 0)
-      if is_integer(value), do: acc + value, else: acc
+      acc + int_stat(stat, key)
     end)
   end
+
+  defp int_stat(stat, key) when is_map(stat) do
+    case Map.get(stat, key, 0) do
+      value when is_integer(value) -> value
+      _other -> 0
+    end
+  end
+
+  defp int_stat(_stat, _key), do: 0
 
   defp max_stats(stats, key) do
     stats
