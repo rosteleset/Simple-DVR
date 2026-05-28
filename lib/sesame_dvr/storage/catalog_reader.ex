@@ -15,7 +15,7 @@ defmodule SesameDvr.Storage.CatalogReader do
   @status_snapshot_cache_table :sesame_dvr_storage_catalog_reader_status_snapshot_cache
   @default_view_cache_ttl_ms 1_000
   @default_status_snapshot_cache_ttl_ms 1_000
-  @view_cache_max_size 64
+  @view_cache_max_size 1
 
   def load(%Config{} = config, opts \\ []) do
     if view_cache_enabled?(opts) do
@@ -44,6 +44,7 @@ defmodule SesameDvr.Storage.CatalogReader do
         view
 
       _other ->
+        :ets.delete_all_objects(table)
         view = load_uncached(config, Keyword.put(opts, :status_snapshot, status_snapshot))
         :ets.insert(table, {key, view, now_ms})
         prune_view_cache(table)

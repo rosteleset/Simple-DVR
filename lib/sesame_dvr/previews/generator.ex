@@ -28,6 +28,13 @@ defmodule SesameDvr.Previews.Generator do
     end)
   end
 
+  def generate(camera_name, %{relative: _relative, full_path: _full_path} = entry)
+      when is_binary(camera_name) do
+    Profiling.span("previews.generator.generate", %{camera: camera_name}, fn ->
+      do_generate(camera_name, entry)
+    end)
+  end
+
   def preview_key(%{relative: relative, unix: unix})
       when is_binary(relative) and is_integer(unix) do
     if StorageLayout.self_initializing?(relative) do
@@ -53,12 +60,18 @@ defmodule SesameDvr.Previews.Generator do
       nil ->
         :ok
 
-      %{relative: relative, full_path: full_path} = entry ->
-        if StorageLayout.self_initializing?(relative) do
-          generate_self_initializing_previews(config, camera_name, full_path, entry)
-        else
-          :ok
-        end
+      %{relative: _relative, full_path: _full_path} = entry ->
+        do_generate(camera_name, entry)
+    end
+  end
+
+  defp do_generate(camera_name, %{relative: relative, full_path: full_path} = entry) do
+    config = Store.get()
+
+    if StorageLayout.self_initializing?(relative) do
+      generate_self_initializing_previews(config, camera_name, full_path, entry)
+    else
+      :ok
     end
   end
 

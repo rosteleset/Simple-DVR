@@ -12,6 +12,9 @@ defmodule SesameDvr.Previews.Scheduler do
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.VolumeManager
 
+  @default_max_candidates_per_scan 50
+  @preview_task_timeout_ms 30_000
+
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
   end
@@ -162,16 +165,20 @@ defmodule SesameDvr.Previews.Scheduler do
         config.preview_min_interval_ms
       )
 
+    :erlang.garbage_collect(self())
+
     latest_done =
       candidates
       |> Task.async_stream(
-        fn {camera, latest_key} ->
+        fn {camera, latest_key, entry} ->
           Process.flag(:priority, :low)
-          _ = Generator.generate(camera.name)
+          _ = Generator.generate(camera.name, entry)
           {camera.name, latest_key}
         end,
         max_concurrency: max(config.preview_max_concurrency, 1),
-        timeout: :infinity
+        ordered: false,
+        timeout: @preview_task_timeout_ms,
+        on_timeout: :kill_task
       )
       |> Enum.reduce(%{}, fn
         {:ok, {camera_name, latest_key}}, acc -> Map.put(acc, camera_name, latest_key)
@@ -181,7 +188,7 @@ defmodule SesameDvr.Previews.Scheduler do
     %{
       latest_seen: latest_done,
       last_attempted_at_ms:
-        Map.new(candidates, fn {camera, _latest_key} ->
+        Map.new(candidates, fn {camera, _latest_key, _entry} ->
           {camera.name, started_at_ms}
         end)
     }
@@ -206,7 +213,7 @@ defmodule SesameDvr.Previews.Scheduler do
           last_attempted_at_ms,
           now_ms,
           min_interval_ms,
-          &catalog_latest_preview_key(config, &1, opts)
+          &catalog_latest_preview_entry(config, &1, opts)
         )
 
       _other ->
@@ -267,7 +274,7 @@ defmodule SesameDvr.Previews.Scheduler do
       last_attempted_at_ms,
       now_ms,
       min_interval_ms,
-      &segment_index_latest_preview_key/1
+      &segment_index_latest_preview_entry/1
     )
   end
 
@@ -277,45 +284,66 @@ defmodule SesameDvr.Previews.Scheduler do
          last_attempted_at_ms,
          now_ms,
          min_interval_ms,
-         latest_preview_key
+         latest_preview_entry
        ) do
     min_interval_ms = max(min_interval_ms, 0)
+    max_candidates = max_candidates_per_scan()
 
     cameras
     |> Enum.filter(& &1.enabled)
-    |> Enum.flat_map(fn camera ->
-      case latest_preview_key.(camera.name) do
+    |> Enum.reduce_while({[], 0}, fn camera, {acc, count} ->
+      case latest_preview_entry.(camera.name) do
         nil ->
-          []
+          {:cont, {acc, count}}
 
-        latest_key ->
+        {latest_key, entry} ->
           cond do
             Map.get(latest_seen, camera.name) == latest_key ->
-              []
+              {:cont, {acc, count}}
 
             throttled?(Map.get(last_attempted_at_ms, camera.name), now_ms, min_interval_ms) ->
-              []
+              {:cont, {acc, count}}
 
             true ->
-              [{camera, latest_key}]
+              next = {[{camera, latest_key, entry} | acc], count + 1}
+
+              if count + 1 >= max_candidates do
+                {:halt, next}
+              else
+                {:cont, next}
+              end
           end
       end
     end)
+    |> elem(0)
+    |> Enum.reverse()
   end
 
-  defp catalog_latest_preview_key(config, camera_name, opts) do
+  defp catalog_latest_preview_entry(config, camera_name, opts) do
     case CatalogReader.latest_entry(config, camera_name, opts) do
-      %{relative: _relative, unix: _unix} = entry -> Generator.preview_key(entry)
-      _other -> nil
+      %{relative: _relative, unix: _unix, full_path: _full_path} = entry ->
+        case Generator.preview_key(entry) do
+          nil -> nil
+          latest_key -> {latest_key, entry}
+        end
+
+      _other ->
+        nil
     end
   catch
     :exit, _reason -> nil
   end
 
-  defp segment_index_latest_preview_key(camera_name) do
+  defp segment_index_latest_preview_entry(camera_name) do
     case SegmentIndex.latest_entry(camera_name) do
-      %{relative: _relative, unix: _unix} = entry -> Generator.preview_key(entry)
-      _other -> nil
+      %{relative: _relative, unix: _unix, full_path: _full_path} = entry ->
+        case Generator.preview_key(entry) do
+          nil -> nil
+          latest_key -> {latest_key, entry}
+        end
+
+      _other ->
+        nil
     end
   catch
     :exit, _reason -> nil
@@ -326,6 +354,15 @@ defmodule SesameDvr.Previews.Scheduler do
   catch
     :exit, _reason -> []
   end
+
+  defp max_candidates_per_scan do
+    :sesame_dvr
+    |> Application.get_env(:preview_max_candidates_per_scan, @default_max_candidates_per_scan)
+    |> normalize_max_candidates_per_scan()
+  end
+
+  defp normalize_max_candidates_per_scan(value) when is_integer(value), do: max(value, 1)
+  defp normalize_max_candidates_per_scan(_value), do: @default_max_candidates_per_scan
 
   defp throttled?(nil, _now_ms, _min_interval_ms), do: false
   defp throttled?(_last_attempted_at_ms, _now_ms, 0), do: false
