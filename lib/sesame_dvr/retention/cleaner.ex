@@ -21,6 +21,7 @@ defmodule SesameDvr.Retention.Cleaner do
   @default_max_expired_files_per_camera 2_000
   @retention_catalog_cache_table :sesame_dvr_retention_catalog_cache
   @default_retention_catalog_cache_ttl_ms 300_000
+  @default_retention_catalog_lookup_enabled false
 
   def cleanup(dvr_root, cameras) when is_binary(dvr_root) and is_list(cameras) do
     cleanup(dvr_root, cameras, System.system_time(:millisecond))
@@ -59,10 +60,10 @@ defmodule SesameDvr.Retention.Cleaner do
     retention_days_limit = LicenseGuard.retention_days_limit()
     status_snapshot = VolumeStatus.snapshot(config, retention_volume_status_opts(opts))
     status_by_id = Map.new(status_snapshot.volumes, &{&1.id, &1})
-    active_paths_by_volume_camera = active_write_paths_by_volume_camera(status_snapshot)
     storage_volumes = Config.storage_volumes(config)
-    retention_catalogs = retention_catalogs_by_volume(storage_volumes)
     {cameras, camera_window} = camera_window(config.cameras, opts)
+    active_paths_by_volume_camera = active_write_paths_by_volume_camera(status_snapshot)
+    retention_catalogs = retention_catalogs_by_volume(storage_volumes, opts)
 
     {report, catalog_changes} =
       Enum.reduce(
@@ -386,13 +387,31 @@ defmodule SesameDvr.Retention.Cleaner do
     result
   end
 
-  defp retention_catalogs_by_volume(volumes) when is_list(volumes) do
-    now_ms = System.monotonic_time(:millisecond)
-    ttl_ms = retention_catalog_cache_ttl_ms()
+  defp retention_catalogs_by_volume(volumes, opts) when is_list(volumes) do
+    if retention_catalog_lookup_enabled?(opts) do
+      now_ms = System.monotonic_time(:millisecond)
+      ttl_ms = retention_catalog_cache_ttl_ms()
 
-    Map.new(volumes, fn volume ->
-      {retention_catalog_change_key(volume), cached_retention_catalog(volume, now_ms, ttl_ms)}
-    end)
+      Map.new(volumes, fn volume ->
+        {retention_catalog_change_key(volume), cached_retention_catalog(volume, now_ms, ttl_ms)}
+      end)
+    else
+      %{}
+    end
+  end
+
+  defp retention_catalog_lookup_enabled?(opts) do
+    case Keyword.get(opts, :retention_catalog_lookup_enabled) do
+      value when is_boolean(value) ->
+        value
+
+      _other ->
+        Application.get_env(
+          :sesame_dvr,
+          :retention_catalog_lookup_enabled,
+          @default_retention_catalog_lookup_enabled
+        ) == true
+    end
   end
 
   defp cached_retention_catalog(volume, _now_ms, ttl_ms) when ttl_ms <= 0 do
@@ -474,7 +493,7 @@ defmodule SesameDvr.Retention.Cleaner do
         |> uniq_retention_hour_dirs()
 
       _missing_camera ->
-        StorageLayout.list_hour_dirs(base_dir)
+        retention_filesystem_candidate_hour_dirs(base_dir, cutoff_ms)
     end
   end
 
@@ -482,11 +501,12 @@ defmodule SesameDvr.Retention.Cleaner do
          _volume,
          _camera_name,
          base_dir,
-         _now_ms,
-         _retention_ms,
+         now_ms,
+         retention_ms,
          _catalog
        ) do
-    StorageLayout.list_hour_dirs(base_dir)
+    cutoff_ms = max(now_ms - retention_ms, 0)
+    retention_filesystem_candidate_hour_dirs(base_dir, cutoff_ms)
   end
 
   defp retention_catalog_camera_hours(%{cameras: cameras}, camera_name) when is_map(cameras) do
@@ -543,6 +563,141 @@ defmodule SesameDvr.Retention.Cleaner do
       :error -> []
     end
   end
+
+  defp retention_filesystem_candidate_hour_dirs(base_dir, cutoff_ms) do
+    with {:ok, relative} <- StorageLayout.archive_fmp4_relative_for_unix_ms(cutoff_ms),
+         cutoff_hour_key <- Path.dirname(relative),
+         true <- StorageLayout.valid_hour_key?(cutoff_hour_key),
+         {:ok, cutoff} <- parse_hour_key(cutoff_hour_key) do
+      base_dir
+      |> safe_ls()
+      |> Enum.flat_map(&retention_filesystem_year_dirs(base_dir, &1, cutoff))
+      |> Enum.sort_by(& &1.hour_key)
+    else
+      _other -> []
+    end
+  end
+
+  defp retention_filesystem_year_dirs(base_dir, year_name, cutoff) do
+    with {:ok, year} <- parse_fixed_int(year_name, 4),
+         true <- year <= cutoff.year,
+         year_path = Path.join(base_dir, year_name),
+         {:ok, %{type: :directory}} <- File.stat(year_path) do
+      year_path
+      |> safe_ls()
+      |> Enum.flat_map(&retention_filesystem_month_dirs(base_dir, year_name, year, &1, cutoff))
+    else
+      _other -> []
+    end
+  end
+
+  defp retention_filesystem_month_dirs(base_dir, year_name, year, month_name, cutoff) do
+    month_limit = if year == cutoff.year, do: cutoff.month, else: 12
+
+    with {:ok, month} <- parse_fixed_int(month_name, 2),
+         true <- month >= 1 and month <= month_limit,
+         month_path = Path.join([base_dir, year_name, month_name]),
+         {:ok, %{type: :directory}} <- File.stat(month_path) do
+      month_path
+      |> safe_ls()
+      |> Enum.flat_map(
+        &retention_filesystem_day_dirs(base_dir, year_name, month_name, year, month, &1, cutoff)
+      )
+    else
+      _other -> []
+    end
+  end
+
+  defp retention_filesystem_day_dirs(
+         base_dir,
+         year_name,
+         month_name,
+         year,
+         month,
+         day_name,
+         cutoff
+       ) do
+    day_limit =
+      if year == cutoff.year and month == cutoff.month do
+        cutoff.day
+      else
+        Date.days_in_month(Date.new!(year, month, 1))
+      end
+
+    with {:ok, day} <- parse_fixed_int(day_name, 2),
+         true <- day >= 1 and day <= day_limit,
+         {:ok, _date} <- Date.new(year, month, day),
+         day_path = Path.join([base_dir, year_name, month_name, day_name]),
+         {:ok, %{type: :directory}} <- File.stat(day_path) do
+      day_path
+      |> safe_ls()
+      |> Enum.flat_map(
+        &retention_filesystem_hour_dir(
+          base_dir,
+          year_name,
+          month_name,
+          day_name,
+          year,
+          month,
+          day,
+          &1,
+          cutoff
+        )
+      )
+    else
+      _other -> []
+    end
+  end
+
+  defp retention_filesystem_hour_dir(
+         base_dir,
+         year_name,
+         month_name,
+         day_name,
+         year,
+         month,
+         day,
+         hour_name,
+         cutoff
+       ) do
+    hour_limit =
+      if year == cutoff.year and month == cutoff.month and day == cutoff.day do
+        cutoff.hour
+      else
+        23
+      end
+
+    with {:ok, hour} <- parse_fixed_int(hour_name, 2),
+         true <- hour >= 0 and hour <= hour_limit,
+         hour_key = Path.join([year_name, month_name, day_name, hour_name]),
+         {:ok, hour_dir} <- StorageLayout.hour_dir_for_key(base_dir, hour_key) do
+      [hour_dir]
+    else
+      _other -> []
+    end
+  end
+
+  defp parse_hour_key(hour_key) do
+    with [year_name, month_name, day_name, hour_name] <- String.split(hour_key, "/", trim: true),
+         {:ok, year} <- parse_fixed_int(year_name, 4),
+         {:ok, month} <- parse_fixed_int(month_name, 2),
+         {:ok, day} <- parse_fixed_int(day_name, 2),
+         {:ok, hour} <- parse_fixed_int(hour_name, 2),
+         {:ok, _date} <- Date.new(year, month, day) do
+      {:ok, %{year: year, month: month, day: day, hour: hour}}
+    else
+      _other -> :error
+    end
+  end
+
+  defp parse_fixed_int(value, size) when is_binary(value) and byte_size(value) == size do
+    case Integer.parse(value) do
+      {parsed, ""} -> {:ok, parsed}
+      _other -> :error
+    end
+  end
+
+  defp parse_fixed_int(_value, _size), do: :error
 
   defp retention_existing_hour_dir(hour_key, hour_path)
        when is_binary(hour_key) and is_binary(hour_path) do
