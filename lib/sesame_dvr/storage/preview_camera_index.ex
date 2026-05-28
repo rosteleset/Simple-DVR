@@ -1,0 +1,516 @@
+defmodule SesameDvr.Storage.PreviewCameraIndex do
+  @moduledoc false
+
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.IndexNaming
+  alias SesameDvr.Storage.PreviewHourIndex
+
+  @version 1
+  @filename ".preview_camera_index.term"
+  @filename_prefix ".preview_camera_index."
+  @filename_suffix ".term"
+
+  def filename(opts \\ []), do: filename_for_writer_id(Keyword.get(opts, :writer_id))
+
+  def path(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
+    volume
+    |> ArchiveStorage.camera_path(camera_name)
+    |> Path.join(filename(opts))
+  end
+
+  def paths(%Volume{} = volume, camera_name) when is_binary(camera_name) do
+    volume
+    |> ArchiveStorage.camera_path(camera_name)
+    |> index_paths()
+  end
+
+  def load(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
+    volume
+    |> ArchiveStorage.camera_path(camera_name)
+    |> index_paths()
+    |> Enum.flat_map(fn index_path ->
+      case load_index_path(index_path, volume.id, camera_name) do
+        {:ok, index} -> [{index_path, index}]
+        :error -> []
+      end
+    end)
+    |> case do
+      [] -> :error
+      [{_path, index}] -> {:ok, index}
+      loaded_indexes -> {:ok, merge_loaded_indexes(volume, camera_name, loaded_indexes, opts)}
+    end
+  end
+
+  def save(%Volume{} = volume, camera_name, index, opts \\ [])
+      when is_binary(camera_name) and is_map(index) do
+    writer_id = writer_id(volume, opts)
+
+    index =
+      index
+      |> Map.put(:version, @version)
+      |> Map.put(:volume_id, volume.id)
+      |> Map.put(:writer_id, writer_id)
+      |> Map.put(:camera, camera_name)
+      |> Map.put_new(:updated_at_unix, System.system_time(:second))
+
+    index_path = path(volume, camera_name, writer_id: writer_id)
+    tmp_path = index_path <> ".tmp"
+    payload = encode(index, Keyword.get(opts, :compression_level, 6))
+
+    with :ok <- File.mkdir_p(Path.dirname(index_path)),
+         :ok <- File.write(tmp_path, payload),
+         :ok <- File.rename(tmp_path, index_path) do
+      {:ok, index}
+    else
+      {:error, _reason} = error ->
+        _ = File.rm(tmp_path)
+        error
+    end
+  end
+
+  def build(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
+    camera_path = ArchiveStorage.camera_path(volume, camera_name)
+    writer_id = writer_id(volume, opts)
+
+    hours =
+      camera_path
+      |> StorageLayout.list_hour_dirs()
+      |> Enum.reduce(%{}, fn %{hour_key: hour_key, path: hour_path}, acc ->
+        preview_dir = ArchiveStorage.preview_dir_for_hour(hour_path)
+
+        case load_or_build_hour_preview_index(volume, camera_name, hour_key, preview_dir, opts) do
+          {:ok, %{counts: counts} = hour_index} when is_map(counts) ->
+            if preview_counts_total(counts) > 0 do
+              Map.put(acc, hour_key, [hour_summary(volume, preview_dir, hour_index, writer_id)])
+            else
+              acc
+            end
+
+          _other ->
+            acc
+        end
+      end)
+
+    empty_index(volume, camera_name, writer_id)
+    |> put_camera_totals(hours)
+  end
+
+  def rebuild(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
+    index = build(volume, camera_name, opts)
+    save(volume, camera_name, index, opts)
+  end
+
+  def upsert_preview(%Config{} = config, camera_name, entry, format, preview_path, opts \\ [])
+      when is_binary(camera_name) and is_map(entry) and format in [:mp4, :jpg] and
+             is_binary(preview_path) do
+    with volume_id when is_binary(volume_id) <- Map.get(entry, :volume_id),
+         %Volume{} = volume <- Config.storage_volume(config, volume_id),
+         hour_key when is_binary(hour_key) <- Map.get(entry, :hour_key),
+         unix_ms when is_integer(unix_ms) <- entry_unix_ms(entry),
+         {:ok, hour_index} <-
+           PreviewHourIndex.upsert_preview(
+             volume,
+             camera_name,
+             hour_key,
+             preview_path,
+             %{
+               unix_ms: unix_ms,
+               format: format,
+               source_segment_unix_ms: unix_ms,
+               source_segment_path: Map.get(entry, :full_path),
+               settings_hash: Keyword.get(opts, :settings_hash)
+             },
+             preview_index_opts(volume, opts)
+           ) do
+      upsert_hour(volume, camera_name, hour_key, Path.dirname(preview_path), hour_index, opts)
+    else
+      _other -> :ok
+    end
+  end
+
+  def latest_preview_path(%Config{} = config, camera_name, format, opts \\ [])
+      when is_binary(camera_name) and format in [:mp4, :jpg] do
+    config
+    |> storage_volumes(opts)
+    |> Enum.flat_map(fn volume ->
+      case load_or_build_readonly(volume, camera_name, opts) do
+        {:ok, index} ->
+          index.hours
+          |> Map.values()
+          |> List.flatten()
+          |> Enum.flat_map(fn hour_summary ->
+            case latest_hour_candidate(volume, camera_name, hour_summary, format, opts) do
+              nil -> []
+              candidate -> [candidate]
+            end
+          end)
+
+        :error ->
+          []
+      end
+    end)
+    |> Enum.max_by(fn {unix_ms, _path} -> unix_ms end, fn -> nil end)
+    |> case do
+      {_unix_ms, path} -> {:ok, path}
+      nil -> {:error, :preview_not_found}
+    end
+  end
+
+  def nearest_preview_path(%Config{} = config, camera_name, unix, format, opts \\ [])
+      when is_binary(camera_name) and is_integer(unix) and format in [:mp4, :jpg] do
+    window = Keyword.get(opts, :window_seconds, 600)
+    requested_unix_ms = unix * 1_000
+
+    config
+    |> storage_volumes(opts)
+    |> Enum.flat_map(fn volume ->
+      case load_or_build_readonly(volume, camera_name, opts) do
+        {:ok, index} ->
+          index.hours
+          |> Enum.flat_map(fn {_hour_key, hour_summaries} ->
+            hour_summaries
+            |> List.wrap()
+            |> Enum.filter(&hour_intersects?(&1, requested_unix_ms, window * 1_000, format))
+            |> Enum.flat_map(&hour_candidates(volume, camera_name, &1, format, opts))
+          end)
+
+        :error ->
+          []
+      end
+    end)
+    |> Enum.filter(fn {unix_ms, _path} -> abs(unix_ms - requested_unix_ms) <= window * 1_000 end)
+    |> Enum.min_by(
+      fn {unix_ms, _path} -> {abs(unix_ms - requested_unix_ms), -unix_ms} end,
+      fn -> nil end
+    )
+    |> case do
+      {_unix_ms, path} -> {:ok, path}
+      nil -> {:error, :preview_not_found}
+    end
+  end
+
+  defp upsert_hour(%Volume{} = volume, camera_name, hour_key, preview_dir, hour_index, opts) do
+    writer_id = writer_id(volume, opts)
+
+    index =
+      case load(volume, camera_name, opts) do
+        {:ok, index} -> index
+        :error -> empty_index(volume, camera_name, writer_id)
+      end
+
+    summary = hour_summary(volume, preview_dir, hour_index, writer_id)
+    hours = Map.put(Map.get(index, :hours, %{}), hour_key, [summary])
+
+    index
+    |> put_camera_totals(hours)
+    |> save(volume, camera_name, opts)
+    |> case do
+      {:ok, _index} -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp load_or_build_readonly(volume, camera_name, opts) do
+    case load(volume, camera_name, opts) do
+      {:ok, index} ->
+        {:ok, index}
+
+      :error ->
+        index =
+          build(
+            volume,
+            camera_name,
+            opts
+            |> Keyword.put(:write, false)
+            |> Keyword.put(:read_only_indexes, true)
+          )
+
+        if map_size(index.hours) == 0, do: :error, else: {:ok, index}
+    end
+  end
+
+  defp load_or_build_hour_preview_index(volume, camera_name, hour_key, preview_dir, opts) do
+    case PreviewHourIndex.load(preview_dir, opts) do
+      {:ok, index} ->
+        {:ok, index}
+
+      :error ->
+        if File.dir?(preview_dir) do
+          index =
+            PreviewHourIndex.build(
+              volume,
+              camera_name,
+              hour_key,
+              preview_dir,
+              preview_index_opts(volume, opts)
+            )
+
+          if Keyword.get(opts, :write, true) == false or
+               Keyword.get(opts, :read_only_indexes, false) do
+            {:ok, index}
+          else
+            PreviewHourIndex.save(preview_dir, index, preview_index_opts(volume, opts))
+          end
+        else
+          :error
+        end
+    end
+  end
+
+  defp latest_hour_candidate(volume, camera_name, hour_summary, format, opts) do
+    hour_candidates(volume, camera_name, hour_summary, format, opts)
+    |> Enum.max_by(fn {unix_ms, _path} -> unix_ms end, fn -> nil end)
+  end
+
+  defp hour_candidates(volume, camera_name, hour_summary, format, opts) do
+    with preview_dir when is_binary(preview_dir) <- preview_dir(volume, hour_summary),
+         hour_key when is_binary(hour_key) <- Map.get(hour_summary, :hour_key),
+         {:ok, hour_index} <-
+           load_or_build_hour_preview_index(
+             volume,
+             camera_name,
+             hour_key,
+             preview_dir,
+             Keyword.put(opts, :write, false)
+           ) do
+      hour_index
+      |> Map.get(:previews, [])
+      |> Enum.filter(&(&1.format == format))
+      |> Enum.flat_map(fn preview ->
+        path = Path.join(volume.root, preview.path)
+
+        if File.exists?(path), do: [{preview.unix_ms, path}], else: []
+      end)
+    else
+      _other -> []
+    end
+  end
+
+  defp hour_intersects?(hour_summary, requested_unix_ms, window_ms, format) do
+    counts = Map.get(hour_summary, :counts, %{})
+    count = Map.get(counts, format, 0)
+    from_ms = Map.get(hour_summary, :from_unix_ms)
+    to_ms = Map.get(hour_summary, :to_unix_ms)
+
+    count > 0 and is_integer(from_ms) and is_integer(to_ms) and
+      from_ms <= requested_unix_ms + window_ms and to_ms >= requested_unix_ms - window_ms
+  end
+
+  defp hour_summary(%Volume{root: root}, preview_dir, hour_index, writer_id) do
+    %{
+      hour_key: Map.get(hour_index, :hour_key),
+      preview_dir: Path.relative_to(preview_dir, root),
+      index_file: PreviewHourIndex.filename(writer_id: writer_id),
+      from_unix_ms: Map.get(hour_index, :from_unix_ms),
+      to_unix_ms: Map.get(hour_index, :to_unix_ms),
+      counts: Map.get(hour_index, :counts, %{}),
+      latest_by_format: Map.get(hour_index, :latest_by_format, %{}),
+      generation: Map.get(hour_index, :generation),
+      fingerprint: Map.get(hour_index, :fingerprint)
+    }
+    |> drop_nil_values()
+  end
+
+  defp preview_dir(%Volume{root: root}, %{preview_dir: preview_dir}) when is_binary(preview_dir),
+    do: Path.join(root, preview_dir)
+
+  defp preview_dir(_volume, _hour_summary), do: nil
+
+  defp put_camera_totals(index, hours) do
+    totals = hour_totals(hours)
+
+    index
+    |> Map.put(:updated_at_unix, System.system_time(:second))
+    |> Map.put(:hour_count, totals.hours)
+    |> Map.put(:preview_count, totals.previews)
+    |> Map.put(:from_unix_ms, hours_from_unix_ms(hours))
+    |> Map.put(:to_unix_ms, hours_to_unix_ms(hours))
+    |> Map.put(:latest_by_format, hours_latest_by_format(hours))
+    |> Map.put(:hours, hours)
+  end
+
+  defp empty_index(%Volume{id: volume_id}, camera_name, writer_id) do
+    %{
+      version: @version,
+      volume_id: volume_id,
+      writer_id: writer_id,
+      camera: camera_name,
+      updated_at_unix: System.system_time(:second),
+      hour_count: 0,
+      preview_count: 0,
+      hours: %{}
+    }
+  end
+
+  defp storage_volumes(%Config{} = config, opts) do
+    online_ids = online_volume_ids(Keyword.get(opts, :status_snapshot))
+
+    config
+    |> Config.storage_volumes()
+    |> Enum.filter(fn volume ->
+      volume.enabled != false and (is_nil(online_ids) or MapSet.member?(online_ids, volume.id))
+    end)
+  end
+
+  defp online_volume_ids(%{volumes: volumes}) when is_list(volumes) do
+    volumes
+    |> Enum.filter(&Map.get(&1, :online))
+    |> MapSet.new(& &1.id)
+  end
+
+  defp online_volume_ids(_status_snapshot), do: nil
+
+  defp hour_totals(hours) do
+    hours
+    |> Map.values()
+    |> List.flatten()
+    |> Enum.reduce(%{hours: 0, previews: 0}, fn summary, acc ->
+      counts = Map.get(summary, :counts, %{})
+      previews = Map.get(counts, :mp4, 0) + Map.get(counts, :jpg, 0)
+      %{hours: acc.hours + 1, previews: acc.previews + previews}
+    end)
+  end
+
+  defp preview_counts_total(counts) when is_map(counts) do
+    Map.get(counts, :mp4, 0) + Map.get(counts, :jpg, 0)
+  end
+
+  defp hours_from_unix_ms(hours) do
+    hours
+    |> Map.values()
+    |> List.flatten()
+    |> Enum.map(&Map.get(&1, :from_unix_ms))
+    |> Enum.filter(&is_integer/1)
+    |> Enum.min(fn -> nil end)
+  end
+
+  defp hours_to_unix_ms(hours) do
+    hours
+    |> Map.values()
+    |> List.flatten()
+    |> Enum.map(&Map.get(&1, :to_unix_ms))
+    |> Enum.filter(&is_integer/1)
+    |> Enum.max(fn -> nil end)
+  end
+
+  defp hours_latest_by_format(hours) do
+    hours
+    |> Map.values()
+    |> List.flatten()
+    |> Enum.flat_map(fn summary ->
+      summary
+      |> Map.get(:latest_by_format, %{})
+      |> Enum.map(fn {format, preview} -> {format, preview} end)
+    end)
+    |> Enum.reduce(%{}, fn {format, preview}, acc ->
+      Map.update(acc, format, preview, fn existing ->
+        if Map.get(preview, :unix_ms, 0) >= Map.get(existing, :unix_ms, 0),
+          do: preview,
+          else: existing
+      end)
+    end)
+  end
+
+  defp merge_loaded_indexes(volume, camera_name, loaded_indexes, _opts) do
+    indexes =
+      loaded_indexes
+      |> Enum.map(fn {_path, index} -> index end)
+      |> Enum.filter(fn
+        %{camera: ^camera_name, hours: hours} when is_map(hours) ->
+          true
+
+        _other ->
+          false
+      end)
+
+    hours =
+      Enum.reduce(indexes, %{}, fn %{hours: hours}, acc ->
+        Map.merge(acc, hours, fn _hour_key, left, right ->
+          List.wrap(left) ++ List.wrap(right)
+        end)
+      end)
+
+    writer_ids =
+      indexes
+      |> Enum.map(&Map.get(&1, :writer_id))
+      |> Enum.filter(&is_binary/1)
+      |> Enum.uniq()
+
+    empty_index(volume, camera_name, Enum.join(writer_ids, "+"))
+    |> put_camera_totals(hours)
+  end
+
+  defp index_paths(camera_path) do
+    camera_path
+    |> Path.join(".preview_camera_index*.term")
+    |> Path.wildcard(match_dot: true)
+    |> Enum.filter(&preview_camera_index_term_path?/1)
+    |> Enum.sort_by(&index_path_sort_key/1)
+  end
+
+  defp preview_camera_index_term_path?(path) do
+    name = Path.basename(path)
+
+    name == @filename or
+      (String.starts_with?(name, @filename_prefix) and String.ends_with?(name, @filename_suffix))
+  end
+
+  defp index_path_sort_key(path) do
+    case Path.basename(path) do
+      @filename -> {0, @filename}
+      name -> {1, name}
+    end
+  end
+
+  defp load_index_path(index_path, volume_id, camera_name) do
+    with {:ok, body} <- File.read(index_path),
+         {:ok, index} <- decode(body),
+         :ok <- validate(index, volume_id, camera_name) do
+      {:ok, index}
+    else
+      _other -> :error
+    end
+  end
+
+  defp validate(%{camera: camera_name, hours: hours}, _volume_id, camera_name)
+       when is_map(hours),
+       do: :ok
+
+  defp validate(_index, _volume_id, _camera_name), do: :error
+
+  defp writer_id(%Volume{} = volume, opts) do
+    Keyword.get_lazy(opts, :writer_id, fn -> HourIndex.writer_id_for_volume(volume) end)
+  end
+
+  defp preview_index_opts(volume, opts) do
+    Keyword.put_new(opts, :writer_id, writer_id(volume, opts))
+  end
+
+  defp filename_for_writer_id(writer_id),
+    do: IndexNaming.filename(@filename, @filename_prefix, @filename_suffix, writer_id)
+
+  defp entry_unix_ms(%{unix_ms: unix_ms}) when is_integer(unix_ms), do: unix_ms
+  defp entry_unix_ms(%{unix: unix}) when is_integer(unix), do: unix * 1_000
+  defp entry_unix_ms(_entry), do: nil
+
+  defp encode(index, compression_level)
+       when is_integer(compression_level) and compression_level > 0,
+       do: :erlang.term_to_binary(index, compressed: min(compression_level, 9))
+
+  defp encode(index, _compression_level), do: :erlang.term_to_binary(index)
+
+  defp decode(body) do
+    case :erlang.binary_to_term(body) do
+      %{version: @version} = index -> {:ok, index}
+      _other -> :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp drop_nil_values(map), do: Map.reject(map, fn {_key, value} -> is_nil(value) end)
+end

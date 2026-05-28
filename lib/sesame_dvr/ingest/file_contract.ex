@@ -8,7 +8,7 @@ defmodule SesameDvr.Ingest.FileContract do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.Storage.ArchiveStorage
-  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.ArchiveIndexWriter
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeManager
 
@@ -154,7 +154,7 @@ defmodule SesameDvr.Ingest.FileContract do
   end
 
   def flush_archive_catalog_updates(catalog_updates) when is_list(catalog_updates) do
-    upsert_archive_catalogs(catalog_updates)
+    upsert_archive_hierarchy_indexes(catalog_updates)
   end
 
   defp register_archive_segment_groups(grouped) when is_map(grouped) do
@@ -167,7 +167,7 @@ defmodule SesameDvr.Ingest.FileContract do
     end)
   end
 
-  defp upsert_archive_catalogs(catalog_updates) when is_list(catalog_updates) do
+  defp upsert_archive_hierarchy_indexes(catalog_updates) when is_list(catalog_updates) do
     catalog_updates
     |> Enum.reverse()
     |> Enum.group_by(fn %{target: target} ->
@@ -191,8 +191,8 @@ defmodule SesameDvr.Ingest.FileContract do
         |> List.first()
         |> Map.get(:opts, [])
 
-      case GlobalCatalog.upsert_hours(volume, hour_updates, opts) do
-        {:ok, _catalog} -> {:cont, :ok}
+      case ArchiveIndexWriter.upsert_hours(volume, hour_updates, opts) do
+        :ok -> {:cont, :ok}
         {:error, _reason} = error -> {:halt, error}
         :error -> {:halt, {:error, :archive_index_failed}}
       end

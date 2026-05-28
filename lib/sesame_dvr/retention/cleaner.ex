@@ -11,8 +11,10 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Storage.ArchiveStorage
-  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.ArchiveIndexWriter
+  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeStatus
 
   @day_ms 24 * 60 * 60 * 1_000
@@ -415,7 +417,7 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp cached_retention_catalog(volume, _now_ms, ttl_ms) when ttl_ms <= 0 do
-    GlobalCatalog.load(volume)
+    retention_catalog(volume)
   end
 
   defp cached_retention_catalog(volume, now_ms, ttl_ms) do
@@ -427,7 +429,7 @@ defmodule SesameDvr.Retention.Cleaner do
         result
 
       _other ->
-        result = GlobalCatalog.load(volume)
+        result = retention_catalog(volume)
 
         if match?({:ok, _catalog}, result) do
           :ets.insert(table, {key, result, now_ms})
@@ -1264,7 +1266,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
       {catalog_result, report} =
         timed_retention_report(report, :catalog_flush_ms, :catalog_flush_count, fn ->
-          GlobalCatalog.apply_retention_changes(
+          ArchiveIndexWriter.apply_retention_changes(
             change.volume,
             change.deletes_by_camera,
             sorted_upserts
@@ -1309,9 +1311,8 @@ defmodule SesameDvr.Retention.Cleaner do
   defp mark_retention_pending(volume, camera_name, now_ms, retention_ms) do
     cutoff_ms = now_ms - retention_ms
 
-    with {:ok, catalog} <- GlobalCatalog.load(volume),
-         cameras when is_map(cameras) <- Map.get(catalog, :cameras),
-         hours when is_map(hours) <- Map.get(cameras, camera_name) do
+    with {:ok, camera_index} <- CameraIndex.load(volume, camera_name),
+         hours when is_map(hours) <- Map.get(camera_index, :hours) do
       updated_hours =
         Map.new(hours, fn {hour_key, placements} ->
           placements =
@@ -1326,10 +1327,38 @@ defmodule SesameDvr.Retention.Cleaner do
           {hour_key, placements}
         end)
 
-      updated_catalog = put_in(catalog, [:cameras, camera_name], updated_hours)
-      _ = GlobalCatalog.save(volume, updated_catalog)
+      updated_index = Map.put(camera_index, :hours, updated_hours)
+
+      with {:ok, saved_index} <-
+             CameraIndex.save(volume, camera_name, updated_index,
+               clear_reader_cache: false,
+               compression_level: 0
+             ) do
+        _ =
+          VolumeIndex.upsert_cameras(volume, %{camera_name => saved_index}, compression_level: 0)
+      end
     else
       _other -> :ok
+    end
+  end
+
+  defp retention_catalog(volume) do
+    case VolumeIndex.load(volume) do
+      {:ok, %{cameras: cameras}} when is_map(cameras) ->
+        catalog_cameras =
+          cameras
+          |> Map.keys()
+          |> Enum.reduce(%{}, fn camera_name, acc ->
+            case CameraIndex.load(volume, camera_name) do
+              {:ok, %{hours: hours}} when is_map(hours) -> Map.put(acc, camera_name, hours)
+              _other -> acc
+            end
+          end)
+
+        {:ok, %{cameras: catalog_cameras}}
+
+      :error ->
+        :error
     end
   end
 

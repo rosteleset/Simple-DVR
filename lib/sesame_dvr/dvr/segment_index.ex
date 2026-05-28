@@ -1206,8 +1206,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp catalog_live_entries(state, window) do
     with {:ok, config} <- explicit_storage_config(),
          opts <- catalog_reader_opts(),
-         view <- CatalogReader.load(config, opts),
-         opts <- Keyword.put(opts, :view, view),
          %{entries: entries, total_count: total_count} <-
            CatalogReader.live_entries(config, state.camera.name, window, opts) do
       {:ok,
@@ -1230,8 +1228,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp catalog_live_playlist(state, window) do
     with {:ok, config} <- explicit_storage_config(),
          opts <- catalog_reader_opts(),
-         view <- CatalogReader.load(config, opts),
-         opts <- Keyword.put(opts, :view, view),
          %{entries: entries, total_count: total_count} <-
            CatalogReader.live_entries(config, state.camera.name, window, opts),
          %{entries: entries, total_count: total_count} <-
@@ -1408,8 +1404,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp catalog_live_entries_snapshot(camera_name, window) do
     with {:ok, config} <- explicit_storage_config(),
          opts <- catalog_reader_opts(),
-         view <- CatalogReader.load(config, opts),
-         opts <- Keyword.put(opts, :view, view),
          %{entries: entries, total_count: total_count} <-
            CatalogReader.live_entries(config, camera_name, window, opts) do
       {:ok, %{config: config, entries: entries, total_count: total_count}}

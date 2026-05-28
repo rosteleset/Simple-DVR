@@ -5,8 +5,9 @@ defmodule SesameDvr.Storage.Migration do
   alias SesameDvr.Storage.ActiveWrites
   alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.CatalogReader
-  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeStatus
 
   @commands [
@@ -201,7 +202,7 @@ defmodule SesameDvr.Storage.Migration do
         copy_errors = Enum.filter(copy_results, &match?({:error, _}, &1))
 
         if copy_errors == [] do
-          _ = GlobalCatalog.rebuild(target_volume, opts)
+          _ = VolumeIndex.rebuild(target_volume, opts)
         end
 
         {:ok,
@@ -279,8 +280,8 @@ defmodule SesameDvr.Storage.Migration do
   end
 
   defp reverse_merge_volume_report(volume, %{online: true} = status, opts) do
-    case GlobalCatalog.build(volume, opts) do
-      %{cameras: cameras} ->
+    case VolumeIndex.build(volume, Keyword.put(opts, :write, false)) do
+      %{cameras: cameras} when is_map(cameras) ->
         segments = catalog_segments(volume, cameras)
 
         %{
@@ -302,39 +303,51 @@ defmodule SesameDvr.Storage.Migration do
     skipped_volume(volume, skip_reason(status))
   end
 
-  defp catalog_segments(volume, cameras) when is_map(cameras) do
-    Enum.flat_map(cameras, fn {camera, hours} ->
-      Enum.flat_map(hours, fn {hour_key, placements} ->
-        Enum.flat_map(placements, fn placement ->
-          hour_path = Path.join(volume.root, placement.hour_path)
+  defp catalog_segments(volume, camera_summaries) when is_map(camera_summaries) do
+    Enum.flat_map(camera_summaries, fn {camera, _summary} ->
+      case CameraIndex.load(volume, camera) do
+        {:ok, %{hours: hours}} when is_map(hours) ->
+          catalog_camera_segments(volume, camera, hours)
 
-          case HourIndex.load(hour_path) do
-            {:ok, %{segments: segments}} ->
-              Enum.map(segments, fn segment ->
-                relative = Path.join([camera, hour_key, segment.filename])
-                path = Path.join(hour_path, segment.filename)
-
-                %{
-                  key: Path.join([camera, hour_key, segment.filename]),
-                  camera: camera,
-                  hourKey: hour_key,
-                  filename: segment.filename,
-                  volumeId: volume.id,
-                  path: path,
-                  targetRelative: Path.join(["segments", relative]),
-                  size: Map.get(segment, :size)
-                }
-              end)
-
-            :error ->
-              []
-          end
-        end)
-      end)
+        _other ->
+          []
+      end
     end)
   end
 
   defp catalog_segments(_volume, _cameras), do: []
+
+  defp catalog_camera_segments(volume, camera, hours) when is_map(hours) do
+    Enum.flat_map(hours, fn {hour_key, placements} ->
+      placements
+      |> List.wrap()
+      |> Enum.flat_map(fn placement ->
+        hour_path = Path.join(volume.root, placement.hour_path)
+
+        case HourIndex.load(hour_path) do
+          {:ok, %{segments: segments}} ->
+            Enum.map(segments, fn segment ->
+              relative = Path.join([camera, hour_key, segment.filename])
+              path = Path.join(hour_path, segment.filename)
+
+              %{
+                key: Path.join([camera, hour_key, segment.filename]),
+                camera: camera,
+                hourKey: hour_key,
+                filename: segment.filename,
+                volumeId: volume.id,
+                path: path,
+                targetRelative: Path.join(["segments", relative]),
+                size: Map.get(segment, :size)
+              }
+            end)
+
+          :error ->
+            []
+        end
+      end)
+    end)
+  end
 
   defp duplicate_groups(segments) do
     segments

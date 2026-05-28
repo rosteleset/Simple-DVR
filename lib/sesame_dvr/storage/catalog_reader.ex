@@ -6,6 +6,7 @@ defmodule SesameDvr.Storage.CatalogReader do
   alias SesameDvr.DVR.PlaylistEntries
   alias SesameDvr.EventLogStore
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.GlobalCatalog
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
@@ -87,6 +88,14 @@ defmodule SesameDvr.Storage.CatalogReader do
   end
 
   def ranges(%Config{} = config, camera_name, opts \\ []) when is_binary(camera_name) do
+    if hierarchical_read_path?(opts) do
+      CameraIndex.ranges(config, camera_name, opts)
+    else
+      legacy_ranges(config, camera_name, opts)
+    end
+  end
+
+  defp legacy_ranges(%Config{} = config, camera_name, opts) do
     view = Keyword.get_lazy(opts, :view, fn -> load(config, opts) end)
     segment_duration = Keyword.get(opts, :segment_duration, config.segment_duration)
 
@@ -107,6 +116,14 @@ defmodule SesameDvr.Storage.CatalogReader do
 
   def entries_in_range(%Config{} = config, camera_name, from_unix, to_unix, opts \\ [])
       when is_binary(camera_name) and is_integer(from_unix) and is_integer(to_unix) do
+    if hierarchical_read_path?(opts) do
+      CameraIndex.entries_in_range(config, camera_name, from_unix, to_unix, opts)
+    else
+      legacy_entries_in_range(config, camera_name, from_unix, to_unix, opts)
+    end
+  end
+
+  defp legacy_entries_in_range(%Config{} = config, camera_name, from_unix, to_unix, opts) do
     view = Keyword.get_lazy(opts, :view, fn -> load(config, opts) end)
     segment_duration = Keyword.get(opts, :segment_duration, config.segment_duration)
 
@@ -140,6 +157,14 @@ defmodule SesameDvr.Storage.CatalogReader do
 
   def live_entries(%Config{} = config, camera_name, window, opts \\ [])
       when is_binary(camera_name) and is_integer(window) and window >= 0 do
+    if hierarchical_read_path?(opts) do
+      CameraIndex.live_entries(config, camera_name, window, opts)
+    else
+      legacy_live_entries(config, camera_name, window, opts)
+    end
+  end
+
+  defp legacy_live_entries(%Config{} = config, camera_name, window, opts) do
     view = Keyword.get_lazy(opts, :view, fn -> load(config, opts) end)
 
     placements =
@@ -184,6 +209,14 @@ defmodule SesameDvr.Storage.CatalogReader do
   end
 
   def latest_entry(%Config{} = config, camera_name, opts \\ []) when is_binary(camera_name) do
+    if hierarchical_read_path?(opts) do
+      CameraIndex.latest_entry(config, camera_name, opts)
+    else
+      legacy_latest_entry(config, camera_name, opts)
+    end
+  end
+
+  defp legacy_latest_entry(%Config{} = config, camera_name, opts) do
     view = Keyword.get_lazy(opts, :view, fn -> load(config, opts) end)
 
     view.catalog.cameras
@@ -198,6 +231,14 @@ defmodule SesameDvr.Storage.CatalogReader do
 
   def latest_summary_entry(%Config{} = config, camera_name, opts \\ [])
       when is_binary(camera_name) do
+    if hierarchical_read_path?(opts) do
+      CameraIndex.latest_summary_entry(config, camera_name, opts)
+    else
+      legacy_latest_summary_entry(config, camera_name, opts)
+    end
+  end
+
+  defp legacy_latest_summary_entry(%Config{} = config, camera_name, opts) do
     view = Keyword.get_lazy(opts, :view, fn -> load(config, opts) end)
 
     view.catalog.cameras
@@ -206,6 +247,12 @@ defmodule SesameDvr.Storage.CatalogReader do
     |> List.flatten()
     |> Enum.max_by(&placement_latest_ms/1, fn -> nil end)
     |> placement_summary_entry()
+  end
+
+  defp hierarchical_read_path?(opts) do
+    not Keyword.has_key?(opts, :view) and
+      Keyword.get(opts, :hierarchical_indexes, true) != false and
+      Application.get_env(:sesame_dvr, :hierarchical_storage_indexes, true) != false
   end
 
   defp online_volume_ids(%{volumes: volumes}) when is_list(volumes) do
@@ -259,20 +306,36 @@ defmodule SesameDvr.Storage.CatalogReader do
   end
 
   defp load_volume_catalog(%Volume{} = volume, opts) do
-    case GlobalCatalog.load(volume) do
-      {:ok, catalog} ->
-        [catalog]
+    if legacy_global_catalog_read_fallback?(opts) do
+      case GlobalCatalog.load(volume) do
+        {:ok, catalog} ->
+          [catalog]
 
-      :error ->
-        if Keyword.get(opts, :ensure_catalogs, false) do
-          case GlobalCatalog.rebuild(volume, opts) do
-            {:ok, catalog} -> [catalog]
-            _other -> []
+        :error ->
+          if Keyword.get(opts, :ensure_catalogs, false) do
+            case GlobalCatalog.rebuild(volume, opts) do
+              {:ok, catalog} -> [catalog]
+              _other -> []
+            end
+          else
+            []
           end
-        else
-          []
-        end
+      end
+    else
+      []
     end
+  end
+
+  defp legacy_global_catalog_read_fallback?(opts) do
+    Keyword.get(opts, :legacy_global_catalog_read_fallback, false) == true or
+      Application.get_env(:sesame_dvr, :legacy_global_catalog_read_fallback, false) == true or
+      System.get_env("SESAME_DVR_LEGACY_GLOBAL_CATALOG_READ_FALLBACK") in [
+        "1",
+        "true",
+        "TRUE",
+        "yes",
+        "YES"
+      ]
   end
 
   defp summary_ranges(%{summary: %{ranges: ranges}}) when is_list(ranges), do: ranges

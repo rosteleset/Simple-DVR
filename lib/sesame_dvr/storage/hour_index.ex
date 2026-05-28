@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.HourIndex do
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.DVR.RangeBuilder
   alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.Storage.IndexNaming
 
   @version 1
   @filename ".hour_index.term"
@@ -24,20 +25,7 @@ defmodule SesameDvr.Storage.HourIndex do
 
   def paths(hour_path) when is_binary(hour_path), do: index_paths(hour_path)
 
-  def writer_id_for_volume(%{id: id, root: root}) when is_binary(root) do
-    id = writer_id_component(id || "volume")
-
-    root_hash =
-      root
-      |> Path.expand()
-      |> then(&:crypto.hash(:sha256, &1))
-      |> Base.encode16(case: :lower)
-      |> binary_part(0, 12)
-
-    "#{id}-#{root_hash}"
-  end
-
-  def writer_id_for_volume(%{id: id}), do: writer_id_component(id || "volume")
+  def writer_id_for_volume(volume), do: IndexNaming.writer_id_for_volume(volume)
 
   def load(hour_path, opts \\ []) when is_binary(hour_path) do
     hour_path
@@ -76,24 +64,8 @@ defmodule SesameDvr.Storage.HourIndex do
   defp filename_for_writer_id(nil), do: @filename
   defp filename_for_writer_id(""), do: @filename
 
-  defp filename_for_writer_id(writer_id) do
-    case writer_id_component(writer_id) do
-      "" -> @filename
-      component -> @filename_prefix <> component <> @filename_suffix
-    end
-  end
-
-  defp writer_id_component(value) do
-    value
-    |> to_string()
-    |> String.trim()
-    |> String.replace(~r/[^A-Za-z0-9_.-]+/, "-")
-    |> String.trim("-")
-    |> case do
-      "" -> "volume"
-      component -> String.slice(component, 0, 96)
-    end
-  end
+  defp filename_for_writer_id(writer_id),
+    do: IndexNaming.filename(@filename, @filename_prefix, @filename_suffix, writer_id)
 
   defp index_paths(hour_path) do
     hour_path

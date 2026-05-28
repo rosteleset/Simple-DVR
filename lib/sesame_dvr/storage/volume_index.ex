@@ -1,0 +1,475 @@
+defmodule SesameDvr.Storage.VolumeIndex do
+  @moduledoc false
+
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.CameraIndex
+  alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.IndexNaming
+
+  @version 1
+  @dir ".sesame-dvr"
+  @filename "volume_index.term"
+  @filename_prefix "volume_index."
+  @filename_suffix ".term"
+  @catalog_rebuild_concurrency_env "SESAME_DVR_CATALOG_REBUILD_CONCURRENCY"
+
+  def filename(opts \\ []), do: filename_for_writer_id(Keyword.get(opts, :writer_id))
+
+  def path(%Volume{root: root} = volume, opts \\ []) when is_binary(root) do
+    writer_id = writer_id(volume, opts)
+    Path.join([root, @dir, filename(writer_id: writer_id)])
+  end
+
+  def load(%Volume{} = volume, opts \\ []) do
+    volume
+    |> index_paths()
+    |> Enum.flat_map(fn index_path ->
+      case load_index_path(index_path, volume.id) do
+        {:ok, index} -> [{index_path, index}]
+        :error -> []
+      end
+    end)
+    |> case do
+      [] -> :error
+      [{_path, index}] -> {:ok, index}
+      loaded_indexes -> {:ok, merge_loaded_indexes(volume, loaded_indexes, opts)}
+    end
+  end
+
+  def concurrency_limits(cameras_total \\ nil) do
+    max = max_camera_concurrency(cameras_total)
+
+    %{
+      min: 1,
+      max: max,
+      default: default_camera_concurrency() |> min(max) |> max(1)
+    }
+  end
+
+  def save(%Volume{} = volume, index, opts \\ []) when is_map(index) do
+    writer_id = writer_id(volume, opts)
+
+    index =
+      index
+      |> Map.put(:version, @version)
+      |> Map.put(:volume_id, volume.id)
+      |> Map.put(:writer_id, writer_id)
+      |> Map.put_new(:updated_at_unix, System.system_time(:second))
+
+    index_path = path(volume, writer_id: writer_id)
+    tmp_path = index_path <> ".tmp"
+    payload = encode(index, Keyword.get(opts, :compression_level, 6))
+
+    with :ok <- File.mkdir_p(Path.dirname(index_path)),
+         :ok <- File.write(tmp_path, payload),
+         :ok <- File.rename(tmp_path, index_path) do
+      {:ok, index}
+    else
+      {:error, _reason} = error ->
+        _ = File.rm(tmp_path)
+        error
+    end
+  end
+
+  def build(%Volume{} = volume, opts \\ []) do
+    segments_root = ArchiveStorage.segments_root(volume)
+    writer_id = writer_id(volume, opts)
+    progress = Keyword.get(opts, :progress)
+    camera_filter = MapSet.new(catalog_camera_names(opts))
+
+    camera_names =
+      segments_root
+      |> safe_ls()
+      |> Enum.filter(fn camera_name ->
+        MapSet.size(camera_filter) == 0 or MapSet.member?(camera_filter, camera_name)
+      end)
+      |> Enum.filter(&File.dir?(Path.join(segments_root, &1)))
+
+    cameras_total = length(camera_names)
+    limits = concurrency_limits(cameras_total)
+    concurrency = camera_concurrency(opts, cameras_total)
+
+    emit_progress(progress, %{
+      phase: "scan_started",
+      volumeId: volume.id,
+      camerasDone: 0,
+      camerasTotal: cameras_total,
+      catalogConcurrency: concurrency,
+      catalogConcurrencyTarget: concurrency,
+      catalogConcurrencyMin: limits.min,
+      catalogConcurrencyMax: limits.max,
+      catalogConcurrencyActive: 0,
+      percent: 0,
+      hours: 0,
+      segments: 0
+    })
+
+    cameras = build_camera_indexes(volume, camera_names, writer_id, concurrency, opts)
+
+    %{
+      version: @version,
+      volume_id: volume.id,
+      writer_id: writer_id,
+      updated_at_unix: System.system_time(:second),
+      cameras: cameras
+    }
+  end
+
+  def rebuild(%Volume{} = volume, opts \\ []) do
+    camera_names = catalog_camera_names(opts)
+
+    index = build(volume, Keyword.put(opts, :save_camera_indexes, true))
+    index = index_for_rebuild_save(index, volume, camera_names, opts)
+
+    save(volume, index, opts)
+  end
+
+  def upsert_cameras(%Volume{} = volume, camera_indexes, opts \\ [])
+      when is_map(camera_indexes) do
+    if map_size(camera_indexes) == 0 do
+      {:ok, %{}}
+    else
+      index =
+        case load(volume, opts) do
+          {:ok, index} -> index
+          :error -> empty_index(volume, writer_id(volume, opts))
+        end
+
+      cameras =
+        Enum.reduce(camera_indexes, Map.get(index, :cameras, %{}), fn {camera_name, camera_index},
+                                                                      acc ->
+          Map.put(acc, camera_name, camera_summary(camera_index))
+        end)
+
+      index
+      |> Map.put(:updated_at_unix, System.system_time(:second))
+      |> Map.put(:cameras, cameras)
+      |> save(volume, opts)
+    end
+  end
+
+  def delete_camera(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
+    case load(volume, opts) do
+      {:ok, index} ->
+        index
+        |> Map.put(:updated_at_unix, System.system_time(:second))
+        |> Map.put(:cameras, Map.delete(index.cameras, camera_name))
+        |> save(volume, opts)
+        |> case do
+          {:ok, _index} -> :ok
+          {:error, _reason} = error -> error
+        end
+
+      :error ->
+        :ok
+    end
+  end
+
+  defp camera_summary(%{camera: camera_name} = index) do
+    %{
+      camera: camera_name,
+      from_unix_ms: Map.get(index, :from_unix_ms),
+      to_unix_ms: Map.get(index, :to_unix_ms),
+      latest_segment_unix_ms: Map.get(index, :latest_segment_unix_ms),
+      hour_count: Map.get(index, :hour_count, 0),
+      segment_count: Map.get(index, :segment_count, 0),
+      updated_at_unix: Map.get(index, :updated_at_unix),
+      generation: Map.get(index, :generation),
+      fingerprint: Map.get(index, :fingerprint)
+    }
+    |> drop_nil_values()
+  end
+
+  defp build_camera_index(volume, camera_name, opts) do
+    if Keyword.get(opts, :save_camera_indexes, false) do
+      CameraIndex.rebuild(volume, camera_name, opts)
+    else
+      {:ok, CameraIndex.build(volume, camera_name, opts)}
+    end
+  end
+
+  defp build_camera_indexes(_volume, [], _writer_id, _concurrency, _opts), do: %{}
+
+  defp build_camera_indexes(volume, camera_names, writer_id, concurrency, opts)
+       when concurrency <= 1 do
+    progress = Keyword.get(opts, :progress)
+    total = length(camera_names)
+
+    camera_names
+    |> Enum.with_index()
+    |> Enum.reduce(%{}, fn {camera_name, index}, acc ->
+      emit_progress(progress, %{
+        phase: "camera_started",
+        volumeId: volume.id,
+        currentCamera: camera_name,
+        camerasDone: index,
+        camerasTotal: total,
+        percent: progress_percent(index, total),
+        catalogConcurrency: 1,
+        catalogConcurrencyActive: 1
+      })
+
+      acc =
+        case build_camera_index(volume, camera_name, Keyword.put(opts, :writer_id, writer_id)) do
+          {:ok, camera_index} -> Map.put(acc, camera_name, camera_summary(camera_index))
+          _other -> acc
+        end
+
+      emit_progress(progress, %{
+        phase: "camera_done",
+        volumeId: volume.id,
+        currentCamera: camera_name,
+        camerasDone: index + 1,
+        camerasTotal: total,
+        percent: progress_percent(index + 1, total),
+        catalogConcurrency: 1,
+        catalogConcurrencyActive: 0
+      })
+
+      acc
+    end)
+  end
+
+  defp build_camera_indexes(volume, camera_names, writer_id, concurrency, opts) do
+    progress = Keyword.get(opts, :progress)
+    total = length(camera_names)
+
+    camera_names
+    |> Task.async_stream(
+      fn camera_name ->
+        result = build_camera_index(volume, camera_name, Keyword.put(opts, :writer_id, writer_id))
+        {camera_name, result}
+      end,
+      max_concurrency: concurrency,
+      timeout: :infinity,
+      ordered: false
+    )
+    |> Enum.reduce({%{}, 0}, fn
+      {:ok, {camera_name, {:ok, camera_index}}}, {acc, done} ->
+        done = done + 1
+
+        emit_progress(progress, %{
+          phase: "camera_done",
+          volumeId: volume.id,
+          currentCamera: camera_name,
+          camerasDone: done,
+          camerasTotal: total,
+          percent: progress_percent(done, total),
+          catalogConcurrency: concurrency,
+          catalogConcurrencyActive: max(min(concurrency, total - done), 0)
+        })
+
+        {Map.put(acc, camera_name, camera_summary(camera_index)), done}
+
+      _other, {acc, done} ->
+        {acc, done + 1}
+    end)
+    |> elem(0)
+  end
+
+  defp empty_index(%Volume{id: volume_id}, writer_id) do
+    %{
+      version: @version,
+      volume_id: volume_id,
+      writer_id: writer_id,
+      updated_at_unix: System.system_time(:second),
+      cameras: %{}
+    }
+  end
+
+  defp index_for_rebuild_save(index, _volume, [], _opts), do: index
+
+  defp index_for_rebuild_save(index, %Volume{} = volume, camera_names, opts) do
+    existing =
+      case load(volume, opts) do
+        {:ok, existing_index} -> existing_index
+        :error -> empty_index(volume, writer_id(volume, opts))
+      end
+
+    cameras =
+      existing.cameras
+      |> Map.drop(camera_names)
+      |> Map.merge(index.cameras)
+
+    index
+    |> Map.put(:updated_at_unix, System.system_time(:second))
+    |> Map.put(:cameras, cameras)
+  end
+
+  defp merge_loaded_indexes(volume, loaded_indexes, _opts) do
+    indexes =
+      loaded_indexes
+      |> Enum.map(fn {_path, index} -> index end)
+      |> Enum.filter(fn
+        %{cameras: cameras} when is_map(cameras) ->
+          true
+
+        _other ->
+          false
+      end)
+
+    cameras =
+      Enum.reduce(indexes, %{}, fn %{cameras: cameras}, acc ->
+        Map.merge(acc, cameras, fn _camera, left, right ->
+          if Map.get(right, :updated_at_unix, 0) >= Map.get(left, :updated_at_unix, 0),
+            do: right,
+            else: left
+        end)
+      end)
+
+    writer_ids =
+      indexes
+      |> Enum.map(&Map.get(&1, :writer_id))
+      |> Enum.filter(&is_binary/1)
+      |> Enum.uniq()
+
+    empty_index(volume, Enum.join(writer_ids, "+"))
+    |> Map.put(:cameras, cameras)
+  end
+
+  defp index_paths(%Volume{root: root}) do
+    root
+    |> Path.join(@dir)
+    |> Path.join("volume_index*.term")
+    |> Path.wildcard(match_dot: true)
+    |> Enum.filter(&volume_index_term_path?/1)
+    |> Enum.sort_by(&index_path_sort_key/1)
+  end
+
+  defp volume_index_term_path?(path) do
+    name = Path.basename(path)
+
+    name == @filename or
+      (String.starts_with?(name, @filename_prefix) and String.ends_with?(name, @filename_suffix))
+  end
+
+  defp index_path_sort_key(path) do
+    case Path.basename(path) do
+      @filename -> {0, @filename}
+      name -> {1, name}
+    end
+  end
+
+  defp load_index_path(index_path, volume_id) do
+    with {:ok, body} <- File.read(index_path),
+         {:ok, index} <- decode(body),
+         :ok <- validate(index, volume_id) do
+      {:ok, index}
+    else
+      _other -> :error
+    end
+  end
+
+  defp validate(%{cameras: cameras}, _volume_id) when is_map(cameras), do: :ok
+
+  defp validate(_index, _volume_id), do: :error
+
+  defp writer_id(%Volume{} = volume, opts) do
+    Keyword.get_lazy(opts, :writer_id, fn -> HourIndex.writer_id_for_volume(volume) end)
+  end
+
+  defp filename_for_writer_id(writer_id),
+    do: IndexNaming.filename(@filename, @filename_prefix, @filename_suffix, writer_id)
+
+  defp encode(index, compression_level)
+       when is_integer(compression_level) and compression_level > 0,
+       do: :erlang.term_to_binary(index, compressed: min(compression_level, 9))
+
+  defp encode(index, _compression_level), do: :erlang.term_to_binary(index)
+
+  defp decode(body) do
+    case :erlang.binary_to_term(body) do
+      %{version: @version} = index -> {:ok, index}
+      _other -> :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp safe_ls(path) do
+    case File.ls(path) do
+      {:ok, entries} -> Enum.sort(entries)
+      {:error, _reason} -> []
+    end
+  end
+
+  defp emit_progress(progress, update) when is_function(progress, 1) do
+    progress.(update)
+  rescue
+    _error -> :ok
+  catch
+    _kind, _reason -> :ok
+  end
+
+  defp emit_progress(_progress, _update), do: :ok
+
+  defp progress_percent(done, total) when total > 0 do
+    done
+    |> Kernel.*(100)
+    |> div(total)
+    |> min(100)
+  end
+
+  defp progress_percent(_done, _total), do: 100
+
+  defp camera_concurrency(_opts, cameras_total) when cameras_total <= 1, do: 1
+
+  defp camera_concurrency(opts, cameras_total) do
+    (Keyword.get(opts, :catalog_camera_concurrency) ||
+       System.get_env(@catalog_rebuild_concurrency_env) ||
+       default_camera_concurrency())
+    |> normalize_concurrency(default_camera_concurrency())
+    |> min(max_camera_concurrency(cameras_total))
+    |> max(1)
+  end
+
+  defp max_camera_concurrency(cameras_total)
+       when is_integer(cameras_total) and cameras_total > 0 do
+    System.schedulers_online()
+    |> max(1)
+    |> min(cameras_total)
+    |> max(1)
+  end
+
+  defp max_camera_concurrency(_cameras_total), do: max(System.schedulers_online(), 1)
+
+  defp default_camera_concurrency do
+    schedulers = System.schedulers_online()
+
+    if schedulers <= 2 do
+      1
+    else
+      schedulers
+      |> ceil_div(4)
+      |> max(2)
+      |> min(32)
+    end
+  end
+
+  defp ceil_div(value, divisor), do: div(value + divisor - 1, divisor)
+
+  defp normalize_concurrency(value, _fallback) when is_integer(value), do: value
+
+  defp normalize_concurrency(value, fallback) when is_binary(value) do
+    case Integer.parse(value) do
+      {parsed, ""} -> parsed
+      _other -> fallback
+    end
+  end
+
+  defp normalize_concurrency(_value, fallback), do: fallback
+
+  defp catalog_camera_names(opts) do
+    opts
+    |> Keyword.take([:camera, :camera_name, :cameras, :camera_names])
+    |> Keyword.values()
+    |> List.flatten()
+    |> Enum.filter(&is_binary/1)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
+  end
+
+  defp drop_nil_values(map), do: Map.reject(map, fn {_key, value} -> is_nil(value) end)
+end

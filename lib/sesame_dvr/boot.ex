@@ -10,8 +10,7 @@ defmodule SesameDvr.Boot do
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
   alias SesameDvr.Storage.ArchiveStorage
-  alias SesameDvr.Storage.CatalogAudit
-  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.LegacyGlobalCatalogMigration
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -73,30 +72,40 @@ defmodule SesameDvr.Boot do
   end
 
   defp start_storage_catalog_audit(%Config{} = config) do
-    if storage_catalog_missing?(config) do
-      case CatalogAudit.start_async(config) do
-        {:ok, _pid} ->
-          :ok
-
-        :ok ->
-          :ok
-
-        {:error, reason} ->
-          EventLogStore.append(:warning, "Storage catalog audit was not started", %{
-            source: "storage",
-            event: "storage_catalog_audit_start_failed",
-            reason: inspect(reason)
-          })
-      end
-    else
-      :ok
-    end
-  end
-
-  defp storage_catalog_missing?(%Config{} = config) do
     config
     |> Config.storage_volumes()
     |> Enum.filter(& &1.enabled)
-    |> Enum.any?(fn volume -> not File.regular?(GlobalCatalog.path(volume)) end)
+    |> Enum.filter(&LegacyGlobalCatalogMigration.legacy_present?/1)
+    |> Enum.each(&migrate_legacy_storage_catalog/1)
+
+    :ok
+  end
+
+  defp migrate_legacy_storage_catalog(volume) do
+    case LegacyGlobalCatalogMigration.migrate_volume(volume, compression_level: 0) do
+      {:ok, _report} ->
+        :ok
+
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        EventLogStore.append(:warning, "Storage catalog migration failed", %{
+          source: "storage",
+          event: "storage_catalog_migration_failed",
+          volumeId: volume.id,
+          root: volume.root,
+          reason: inspect(reason)
+        })
+    end
+  rescue
+    error ->
+      EventLogStore.append(:warning, "Storage catalog migration failed", %{
+        source: "storage",
+        event: "storage_catalog_migration_failed",
+        volumeId: volume.id,
+        root: volume.root,
+        reason: Exception.message(error)
+      })
   end
 end

@@ -6,7 +6,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
   alias SesameDvr.Config
   alias SesameDvr.EventLogStore
   alias SesameDvr.Storage.CatalogAudit
-  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.VolumeIndex
 
   @max_jobs 100
   @progress_log_interval_ms 5_000
@@ -525,7 +525,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
   defp public_job(job), do: Map.drop(job, [:lastProgressLogMs])
 
   defp initial_progress(action, volume_id) do
-    limits = GlobalCatalog.concurrency_limits()
+    limits = VolumeIndex.concurrency_limits()
 
     %{
       phase: "queued",
@@ -572,11 +572,11 @@ defmodule SesameDvr.Storage.CatalogJobStore do
   end
 
   defp effective_catalog_concurrency(_progress) do
-    GlobalCatalog.concurrency_limits().default
+    VolumeIndex.concurrency_limits().default
   end
 
   defp catalog_concurrency_limits(progress) when is_map(progress) do
-    defaults = GlobalCatalog.concurrency_limits()
+    defaults = VolumeIndex.concurrency_limits()
     min_value = parse_concurrency(Map.get(progress, :catalogConcurrencyMin)) || defaults.min
     max_value = parse_concurrency(Map.get(progress, :catalogConcurrencyMax)) || defaults.max
 
@@ -587,7 +587,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     }
   end
 
-  defp catalog_concurrency_limits(_progress), do: GlobalCatalog.concurrency_limits()
+  defp catalog_concurrency_limits(_progress), do: VolumeIndex.concurrency_limits()
 
   defp parse_concurrency(value) when is_integer(value), do: value
 

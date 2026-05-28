@@ -1,0 +1,817 @@
+defmodule SesameDvr.Storage.CameraIndex do
+  @moduledoc false
+
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.HourIndexCache
+  alias SesameDvr.Storage.IndexNaming
+  alias SesameDvr.Storage.VolumeIndex
+
+  @version 1
+  @filename ".camera_index.term"
+  @filename_prefix ".camera_index."
+  @filename_suffix ".term"
+
+  def filename(opts \\ []), do: filename_for_writer_id(Keyword.get(opts, :writer_id))
+
+  def path(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
+    volume
+    |> ArchiveStorage.camera_path(camera_name)
+    |> Path.join(filename(opts))
+  end
+
+  def paths(%Volume{} = volume, camera_name) when is_binary(camera_name) do
+    volume
+    |> ArchiveStorage.camera_path(camera_name)
+    |> index_paths()
+  end
+
+  def load(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
+    volume
+    |> ArchiveStorage.camera_path(camera_name)
+    |> index_paths()
+    |> Enum.flat_map(fn index_path ->
+      case load_index_path(index_path, volume.id, camera_name) do
+        {:ok, index} -> [{index_path, index}]
+        :error -> []
+      end
+    end)
+    |> case do
+      [] -> :error
+      [{_path, index}] -> {:ok, index}
+      loaded_indexes -> {:ok, merge_loaded_indexes(volume, camera_name, loaded_indexes, opts)}
+    end
+  end
+
+  def save(%Volume{} = volume, camera_name, index, opts \\ [])
+      when is_binary(camera_name) and is_map(index) do
+    writer_id = writer_id(volume, opts)
+
+    index =
+      index
+      |> Map.put(:version, @version)
+      |> Map.put(:volume_id, volume.id)
+      |> Map.put(:writer_id, writer_id)
+      |> Map.put(:camera, camera_name)
+      |> Map.put_new(:updated_at_unix, System.system_time(:second))
+
+    index_path = path(volume, camera_name, writer_id: writer_id)
+    tmp_path = index_path <> ".tmp"
+    payload = encode(index, Keyword.get(opts, :compression_level, 6))
+
+    with :ok <- File.mkdir_p(Path.dirname(index_path)),
+         :ok <- File.write(tmp_path, payload),
+         :ok <- File.rename(tmp_path, index_path),
+         :ok <- maybe_clear_reader_cache(opts) do
+      {:ok, index}
+    else
+      {:error, _reason} = error ->
+        _ = File.rm(tmp_path)
+        error
+    end
+  end
+
+  def build(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
+    camera_path = ArchiveStorage.camera_path(volume, camera_name)
+    writer_id = writer_id(volume, opts)
+
+    {hours, totals} =
+      camera_path
+      |> StorageLayout.list_hour_dirs()
+      |> Enum.reduce({%{}, %{hours: 0, segments: 0}}, fn %{hour_key: hour_key, path: hour_path},
+                                                         {hours, totals} ->
+        hour_opts =
+          opts
+          |> Keyword.put_new(:hour_index_writer_id, writer_id)
+
+        case load_or_ensure_hour_index(camera_name, hour_key, hour_path, hour_opts) do
+          {:ok, hour_index} ->
+            placement = hour_placement(volume, hour_key, hour_path, hour_index, writer_id)
+            segment_count = get_in(placement, [:summary, :count]) || 0
+
+            {
+              Map.update(hours, hour_key, [placement], &[placement | &1]),
+              %{hours: totals.hours + 1, segments: totals.segments + segment_count}
+            }
+
+          _other ->
+            {hours, totals}
+        end
+      end)
+
+    hours = Map.new(hours, fn {hour_key, placements} -> {hour_key, Enum.reverse(placements)} end)
+
+    %{
+      version: @version,
+      volume_id: volume.id,
+      writer_id: writer_id,
+      camera: camera_name,
+      updated_at_unix: System.system_time(:second),
+      hour_count: totals.hours,
+      segment_count: totals.segments,
+      from_unix_ms: hours_from_unix_ms(hours),
+      to_unix_ms: hours_to_unix_ms(hours),
+      latest_segment_unix_ms: hours_latest_segment_unix_ms(hours),
+      hours: hours
+    }
+  end
+
+  def rebuild(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
+    index = build(volume, camera_name, opts)
+    save(volume, camera_name, index, opts)
+  end
+
+  def upsert_hours(%Volume{} = volume, updates, opts \\ []) when is_list(updates) do
+    updates = normalize_hour_updates(updates)
+
+    if updates == [] do
+      {:ok, %{}}
+    else
+      updates
+      |> Enum.group_by(& &1.camera)
+      |> Enum.reduce_while({:ok, %{}}, fn {camera_name, camera_updates}, {:ok, acc} ->
+        case upsert_camera_hours(volume, camera_name, camera_updates, opts) do
+          {:ok, index} -> {:cont, {:ok, Map.put(acc, camera_name, index)}}
+          {:error, _reason} = error -> {:halt, error}
+          :error -> {:halt, {:error, :camera_index_failed}}
+        end
+      end)
+    end
+  end
+
+  def delete_hours(%Volume{} = volume, camera_name, hour_keys, opts \\ [])
+      when is_binary(camera_name) and is_list(hour_keys) do
+    hour_key_set = hour_keys |> Enum.filter(&is_binary/1) |> MapSet.new()
+
+    if MapSet.size(hour_key_set) == 0 do
+      :ok
+    else
+      case load(volume, camera_name, opts) do
+        {:ok, index} ->
+          hours = Map.drop(index.hours, MapSet.to_list(hour_key_set))
+
+          if map_size(hours) == 0 do
+            delete_camera(volume, camera_name, opts)
+          else
+            index
+            |> put_camera_totals(hours)
+            |> then(fn index -> save(volume, camera_name, index, opts) end)
+            |> case do
+              {:ok, _index} -> :ok
+              {:error, _reason} = error -> error
+            end
+          end
+
+        :error ->
+          :ok
+      end
+    end
+  end
+
+  def delete_camera(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
+    volume
+    |> paths(camera_name)
+    |> Enum.each(&File.rm/1)
+
+    maybe_clear_reader_cache(opts)
+  end
+
+  def ranges(%Config{} = config, camera_name, opts \\ []) when is_binary(camera_name) do
+    indexes_for_config(config, camera_name, opts)
+    |> Enum.flat_map(fn {_volume, index} -> index_ranges(index) end)
+    |> merge_ranges(config.segment_duration)
+  end
+
+  def entries_in_range(%Config{} = config, camera_name, from_unix, to_unix, opts \\ [])
+      when is_binary(camera_name) and is_integer(from_unix) and is_integer(to_unix) do
+    segment_duration = Keyword.get(opts, :segment_duration, config.segment_duration)
+
+    indexes_for_config(config, camera_name, opts)
+    |> Enum.flat_map(fn {volume, index} ->
+      index.hours
+      |> Enum.flat_map(fn {_hour_key, placements} ->
+        placements
+        |> List.wrap()
+        |> Enum.filter(&placement_intersects?(&1, from_unix, to_unix))
+        |> Enum.flat_map(fn placement ->
+          placement_entries_in_range(
+            volume,
+            camera_name,
+            placement,
+            from_unix,
+            to_unix,
+            segment_duration,
+            opts
+          )
+        end)
+      end)
+    end)
+    |> Enum.filter(&entry_intersects?(&1, from_unix, to_unix, segment_duration))
+    |> dedupe_entries()
+    |> Enum.sort_by(&{Map.get(&1, :unix_ms, &1.unix * 1_000), &1.relative, &1.volume_id})
+  end
+
+  def live_entries(%Config{} = config, camera_name, window, opts \\ [])
+      when is_binary(camera_name) and is_integer(window) and window >= 0 do
+    placements =
+      indexes_for_config(config, camera_name, opts)
+      |> Enum.flat_map(fn {volume, index} ->
+        index.hours
+        |> Map.values()
+        |> List.flatten()
+        |> Enum.map(&{volume, &1})
+      end)
+
+    total_count =
+      placements
+      |> Enum.map(fn {_volume, placement} -> placement_count(placement) end)
+      |> Enum.sum()
+
+    entries =
+      if window == 0 do
+        []
+      else
+        placements
+        |> Enum.sort_by(fn {_volume, placement} -> placement_latest_ms(placement) end, :desc)
+        |> Enum.reduce_while({[], 0}, fn {volume, placement}, {acc, count} ->
+          remaining = max(window - count, 0)
+          entries = placement_recent_entries(volume, camera_name, placement, remaining, opts)
+          count = count + length(entries)
+          acc = entries ++ acc
+
+          if count >= window, do: {:halt, {acc, count}}, else: {:cont, {acc, count}}
+        end)
+        |> elem(0)
+        |> dedupe_entries()
+        |> Enum.sort_by(&{Map.get(&1, :unix_ms, &1.unix * 1_000), &1.relative, &1.volume_id})
+        |> take_recent(window)
+      end
+
+    %{entries: entries, total_count: total_count}
+  end
+
+  def latest_entry(%Config{} = config, camera_name, opts \\ []) when is_binary(camera_name) do
+    indexes_for_config(config, camera_name, opts)
+    |> Enum.flat_map(fn {volume, index} ->
+      index.hours
+      |> Map.values()
+      |> List.flatten()
+      |> Enum.map(&{volume, &1})
+    end)
+    |> Enum.sort_by(fn {_volume, placement} -> placement_latest_ms(placement) end, :desc)
+    |> Enum.find_value(fn {volume, placement} ->
+      placement_latest_entry(volume, camera_name, placement, opts)
+    end)
+  end
+
+  def latest_summary_entry(%Config{} = config, camera_name, opts \\ [])
+      when is_binary(camera_name) do
+    indexes_for_config(config, camera_name, opts)
+    |> Enum.map(fn {volume, index} ->
+      %{
+        unix_ms: Map.get(index, :latest_segment_unix_ms),
+        volume_id: volume.id
+      }
+    end)
+    |> Enum.filter(fn entry -> is_integer(Map.get(entry, :unix_ms)) end)
+    |> Enum.max_by(& &1.unix_ms, fn -> nil end)
+    |> case do
+      %{unix_ms: unix_ms} = entry ->
+        entry
+        |> Map.put(:unix, div(unix_ms, 1_000))
+        |> drop_nil_values()
+
+      nil ->
+        nil
+    end
+  end
+
+  def camera_summary(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
+    case load(volume, camera_name, opts) do
+      {:ok, index} -> {:ok, summary(index)}
+      :error -> :error
+    end
+  end
+
+  defp upsert_camera_hours(volume, camera_name, updates, opts) do
+    index =
+      case load(volume, camera_name, opts) do
+        {:ok, index} -> index
+        :error -> empty_index(volume, camera_name, writer_id(volume, opts))
+      end
+
+    hours =
+      Enum.reduce(updates, Map.get(index, :hours, %{}), fn update, hours ->
+        placement =
+          hour_placement(
+            volume,
+            update.hour_key,
+            update.hour_path,
+            update.hour_index,
+            writer_id(volume, opts)
+          )
+
+        Map.put(hours, update.hour_key, [placement])
+      end)
+
+    index
+    |> put_camera_totals(hours)
+    |> save(volume, camera_name, opts)
+  end
+
+  defp put_camera_totals(index, hours) do
+    totals = hour_totals(hours)
+
+    index
+    |> Map.put(:updated_at_unix, System.system_time(:second))
+    |> Map.put(:hour_count, totals.hours)
+    |> Map.put(:segment_count, totals.segments)
+    |> Map.put(:from_unix_ms, hours_from_unix_ms(hours))
+    |> Map.put(:to_unix_ms, hours_to_unix_ms(hours))
+    |> Map.put(:latest_segment_unix_ms, hours_latest_segment_unix_ms(hours))
+    |> Map.put(:hours, hours)
+  end
+
+  defp empty_index(%Volume{id: volume_id}, camera_name, writer_id) do
+    %{
+      version: @version,
+      volume_id: volume_id,
+      writer_id: writer_id,
+      camera: camera_name,
+      updated_at_unix: System.system_time(:second),
+      hour_count: 0,
+      segment_count: 0,
+      hours: %{}
+    }
+  end
+
+  defp summary(index) do
+    %{
+      camera: index.camera,
+      from_unix_ms: Map.get(index, :from_unix_ms),
+      to_unix_ms: Map.get(index, :to_unix_ms),
+      latest_segment_unix_ms: Map.get(index, :latest_segment_unix_ms),
+      hour_count: Map.get(index, :hour_count, 0),
+      segment_count: Map.get(index, :segment_count, 0),
+      updated_at_unix: Map.get(index, :updated_at_unix),
+      generation: Map.get(index, :generation),
+      fingerprint: Map.get(index, :fingerprint)
+    }
+    |> drop_nil_values()
+  end
+
+  defp indexes_for_config(%Config{} = config, camera_name, opts) do
+    config
+    |> storage_volumes(camera_name, opts)
+    |> Enum.flat_map(fn volume ->
+      case load_or_build_readonly(volume, camera_name, opts) do
+        {:ok, index} -> [{volume, index}]
+        :error -> []
+      end
+    end)
+  end
+
+  defp load_or_build_readonly(volume, camera_name, opts) do
+    case load(volume, camera_name, opts) do
+      {:ok, index} ->
+        {:ok, index}
+
+      :error ->
+        index =
+          build(
+            volume,
+            camera_name,
+            opts
+            |> Keyword.put(:write, false)
+            |> Keyword.put(:read_only_indexes, true)
+          )
+
+        if map_size(index.hours) == 0, do: :error, else: {:ok, index}
+    end
+  end
+
+  defp storage_volumes(%Config{} = config, camera_name, opts) do
+    online_ids = online_volume_ids(Keyword.get(opts, :status_snapshot))
+
+    config
+    |> Config.storage_volumes()
+    |> Enum.filter(fn volume ->
+      volume.enabled != false and (is_nil(online_ids) or MapSet.member?(online_ids, volume.id))
+    end)
+    |> Enum.filter(&volume_may_have_camera?(&1, camera_name, opts))
+  end
+
+  defp volume_may_have_camera?(volume, camera_name, opts) do
+    if Keyword.get(opts, :use_volume_index, true) == false do
+      true
+    else
+      case VolumeIndex.load(volume, opts) do
+        {:ok, %{cameras: cameras}} when is_map(cameras) ->
+          Map.has_key?(cameras, camera_name) or
+            File.dir?(ArchiveStorage.camera_path(volume, camera_name))
+
+        :error ->
+          true
+      end
+    end
+  end
+
+  defp online_volume_ids(%{volumes: volumes}) when is_list(volumes) do
+    volumes
+    |> Enum.filter(&Map.get(&1, :online))
+    |> MapSet.new(& &1.id)
+  end
+
+  defp online_volume_ids(_status_snapshot), do: nil
+
+  defp placement_entries_in_range(
+         volume,
+         camera_name,
+         placement,
+         from_unix,
+         to_unix,
+         segment_duration,
+         opts
+       ) do
+    with {:ok, index} <- load_placement_hour_index(volume, camera_name, placement, opts) do
+      index
+      |> index_segments()
+      |> Enum.filter(&segment_intersects?(&1, from_unix, to_unix, segment_duration))
+      |> Enum.map(&segment_entry(index, volume, &1))
+    else
+      _other -> []
+    end
+  end
+
+  defp placement_recent_entries(_volume, _camera_name, _placement, 0, _opts), do: []
+
+  defp placement_recent_entries(volume, camera_name, placement, limit, opts)
+       when is_integer(limit) and limit > 0 do
+    with {:ok, index} <- load_placement_hour_index(volume, camera_name, placement, opts) do
+      index
+      |> index_segments()
+      |> Enum.take(-limit)
+      |> Enum.map(&segment_entry(index, volume, &1))
+    else
+      _other -> []
+    end
+  end
+
+  defp placement_latest_entry(volume, camera_name, placement, opts) do
+    with {:ok, index} <- load_placement_hour_index(volume, camera_name, placement, opts),
+         segment when is_map(segment) <- index_segments(index) |> List.last() do
+      segment_entry(index, volume, segment)
+    else
+      _other -> nil
+    end
+  end
+
+  defp load_placement_hour_index(%Volume{} = volume, camera_name, placement, opts) do
+    with hour_path when is_binary(hour_path) <- Map.get(placement, :hour_path) do
+      full_path = Path.join(volume.root, hour_path)
+      generation = Map.get(placement, :generation)
+      opts = Keyword.put_new(opts, :hour_index_writer_id, HourIndex.writer_id_for_volume(volume))
+
+      if Keyword.get(opts, :ensure_indexes, false) do
+        hour_key = Map.get(placement, :hour_key) || hour_path_to_key(hour_path, camera_name)
+        HourIndex.ensure(camera_name, hour_key, full_path, opts)
+      else
+        HourIndexCache.get_or_load(
+          volume.id,
+          hour_path,
+          generation,
+          fn -> HourIndex.load(full_path, opts) end,
+          opts
+        )
+      end
+    else
+      _other -> :error
+    end
+  end
+
+  defp hour_path_to_key(hour_path, camera_name) do
+    hour_path
+    |> String.split("/", trim: true)
+    |> case do
+      ["segments", ^camera_name | parts] -> Path.join(parts)
+      parts -> Path.join(parts)
+    end
+  end
+
+  defp index_segments(%{segments: segments}) when is_list(segments), do: segments
+  defp index_segments(_index), do: []
+
+  defp segment_entry(index, %Volume{} = volume, segment) do
+    relative = Path.join(index.hour_key, segment.filename)
+
+    %{
+      relative: relative,
+      unix: segment.unix,
+      unix_ms: Map.get(segment, :unix_ms, segment.unix * 1_000),
+      hour_key: index.hour_key,
+      duration: Map.get(segment, :duration),
+      duration_exact: Map.get(segment, :duration_exact),
+      init_byterange: Map.get(segment, :init_byterange),
+      segment_byterange: Map.get(segment, :segment_byterange),
+      init_signature: Map.get(segment, :init_signature),
+      base_decode_time: Map.get(segment, :base_decode_time),
+      layout: Map.get(segment, :layout) || index.layout,
+      size: Map.get(segment, :size),
+      volume_id: volume.id,
+      full_path: ArchiveStorage.segment_path(volume, index.camera, relative)
+    }
+    |> drop_nil_values()
+  end
+
+  defp normalize_hour_updates(updates) do
+    updates
+    |> List.flatten()
+    |> Enum.flat_map(fn
+      %{camera: camera, hour_key: hour_key, hour_path: hour_path, hour_index: hour_index}
+      when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
+             is_map(hour_index) ->
+        [%{camera: camera, hour_key: hour_key, hour_path: hour_path, hour_index: hour_index}]
+
+      _other ->
+        []
+    end)
+  end
+
+  defp load_or_ensure_hour_index(camera_name, hour_key, hour_path, opts) do
+    if Keyword.get(opts, :write, true) == false or Keyword.get(opts, :read_only_indexes, false) do
+      case HourIndex.load(hour_path, opts) do
+        {:ok, _index} = ok -> ok
+        :error -> {:ok, HourIndex.build(camera_name, hour_key, hour_path, opts)}
+      end
+    else
+      HourIndex.ensure(camera_name, hour_key, hour_path, opts)
+    end
+  end
+
+  defp hour_placement(%Volume{root: root} = volume, hour_key, hour_path, index, writer_id) do
+    %{
+      hour_key: hour_key,
+      hour_path: Path.relative_to(hour_path, root),
+      index_file: HourIndex.filename(hour_index_writer_id: writer_id),
+      from_unix_ms: get_in(index, [:summary, :from_unix_ms]),
+      to_unix_ms: get_in(index, [:summary, :to_unix_ms]),
+      segment_count: get_in(index, [:summary, :count]) || 0,
+      ranges: get_in(index, [:summary, :ranges]) || [],
+      latest_segment_unix_ms: get_in(index, [:summary, :to_unix_ms]),
+      generation: Map.get(index, :generation),
+      status: :online,
+      retention_pending: false,
+      fingerprint: Map.get(index, :folder_fingerprint),
+      summary: Map.get(index, :summary)
+    }
+    |> drop_nil_values()
+  end
+
+  defp index_ranges(%{hours: hours}) when is_map(hours) do
+    hours
+    |> Map.values()
+    |> List.flatten()
+    |> Enum.flat_map(&summary_ranges/1)
+  end
+
+  defp index_ranges(_index), do: []
+
+  defp summary_ranges(%{summary: %{ranges: ranges}}) when is_list(ranges), do: ranges
+  defp summary_ranges(%{ranges: ranges}) when is_list(ranges), do: ranges
+  defp summary_ranges(_placement), do: []
+
+  defp merge_ranges([], _segment_duration), do: []
+
+  defp merge_ranges(ranges, segment_duration) do
+    ranges
+    |> Enum.sort_by(& &1.from)
+    |> Enum.reduce([], &merge_range(&2, &1, segment_duration))
+    |> Enum.reverse()
+  end
+
+  defp merge_range([], range, _segment_duration), do: [range]
+
+  defp merge_range([current | rest], range, segment_duration) do
+    current_end = current.from + current.duration
+    range_end = range.from + range.duration
+    allowed_gap = max(segment_duration * 0.5, 1)
+
+    if range.from <= current_end + allowed_gap do
+      [%{from: current.from, duration: max(current_end, range_end) - current.from} | rest]
+    else
+      [range, current | rest]
+    end
+  end
+
+  defp placement_intersects?(placement, from_unix, to_unix) do
+    placement
+    |> summary_ranges()
+    |> Enum.any?(&range_intersects?(&1, from_unix, to_unix))
+  end
+
+  defp range_intersects?(%{from: range_from, duration: duration}, from_unix, to_unix)
+       when is_number(range_from) and is_number(duration) do
+    range_to = range_from + duration
+    range_from < to_unix and range_to > from_unix
+  end
+
+  defp range_intersects?(_range, _from_unix, _to_unix), do: false
+
+  defp segment_intersects?(%{unix: segment_from} = segment, from_unix, to_unix, segment_duration)
+       when is_number(segment_from) do
+    segment_to = segment_from + (Map.get(segment, :duration) || segment_duration)
+    segment_from < to_unix and segment_to > from_unix
+  end
+
+  defp segment_intersects?(_segment, _from_unix, _to_unix, _segment_duration), do: false
+
+  defp entry_intersects?(entry, from_unix, to_unix, segment_duration) do
+    entry_from = entry.unix
+    entry_to = entry_from + Map.get(entry, :duration, segment_duration)
+    entry_from < to_unix and entry_to > from_unix
+  end
+
+  defp dedupe_entries(entries) do
+    entries
+    |> Enum.group_by(&entry_identity/1)
+    |> Enum.map(fn {_identity, group} ->
+      Enum.min_by(group, &{Map.get(&1, :volume_id, ""), Map.get(&1, :full_path, "")})
+    end)
+  end
+
+  defp entry_identity(entry) do
+    {Map.get(entry, :unix_ms, entry.unix * 1_000), Path.basename(entry.relative)}
+  end
+
+  defp placement_latest_ms(%{latest_segment_unix_ms: unix_ms}) when is_integer(unix_ms),
+    do: unix_ms
+
+  defp placement_latest_ms(%{summary: %{to_unix_ms: unix_ms}}) when is_integer(unix_ms),
+    do: unix_ms
+
+  defp placement_latest_ms(%{summary: %{ranges: ranges}}) when is_list(ranges) do
+    ranges
+    |> Enum.map(fn
+      %{from: from, duration: duration} when is_number(from) and is_number(duration) ->
+        round((from + duration) * 1_000)
+
+      _range ->
+        0
+    end)
+    |> Enum.max(fn -> 0 end)
+  end
+
+  defp placement_latest_ms(_placement), do: 0
+
+  defp placement_count(%{segment_count: count}) when is_integer(count), do: count
+  defp placement_count(%{summary: %{count: count}}) when is_integer(count), do: count
+  defp placement_count(_placement), do: 0
+
+  defp take_recent(_entries, 0), do: []
+
+  defp take_recent(entries, window) do
+    entries
+    |> Enum.reverse()
+    |> Enum.take(window)
+    |> Enum.reverse()
+  end
+
+  defp hour_totals(hours) do
+    hours
+    |> Map.values()
+    |> List.flatten()
+    |> Enum.reduce(%{hours: 0, segments: 0}, fn placement, acc ->
+      %{hours: acc.hours + 1, segments: acc.segments + placement_count(placement)}
+    end)
+  end
+
+  defp hours_from_unix_ms(hours) do
+    hours
+    |> Map.values()
+    |> List.flatten()
+    |> Enum.map(&(Map.get(&1, :from_unix_ms) || get_in(&1, [:summary, :from_unix_ms])))
+    |> Enum.filter(&is_integer/1)
+    |> Enum.min(fn -> nil end)
+  end
+
+  defp hours_to_unix_ms(hours) do
+    hours
+    |> Map.values()
+    |> List.flatten()
+    |> Enum.map(&(Map.get(&1, :to_unix_ms) || get_in(&1, [:summary, :to_unix_ms])))
+    |> Enum.filter(&is_integer/1)
+    |> Enum.max(fn -> nil end)
+  end
+
+  defp hours_latest_segment_unix_ms(hours) do
+    hours
+    |> Map.values()
+    |> List.flatten()
+    |> Enum.map(&placement_latest_ms/1)
+    |> Enum.filter(&(&1 > 0))
+    |> Enum.max(fn -> nil end)
+  end
+
+  defp merge_loaded_indexes(volume, camera_name, loaded_indexes, _opts) do
+    indexes =
+      loaded_indexes
+      |> Enum.map(fn {_path, index} -> index end)
+      |> Enum.filter(fn
+        %{camera: ^camera_name, hours: hours} when is_map(hours) -> true
+        _other -> false
+      end)
+
+    hours =
+      Enum.reduce(indexes, %{}, fn %{hours: hours}, acc ->
+        Map.merge(acc, hours, fn _hour_key, left, right ->
+          List.wrap(left) ++ List.wrap(right)
+        end)
+      end)
+
+    writer_ids =
+      indexes
+      |> Enum.map(&Map.get(&1, :writer_id))
+      |> Enum.filter(&is_binary/1)
+      |> Enum.uniq()
+
+    empty_index(volume, camera_name, Enum.join(writer_ids, "+"))
+    |> put_camera_totals(hours)
+  end
+
+  defp index_paths(camera_path) do
+    camera_path
+    |> Path.join(".camera_index*.term")
+    |> Path.wildcard(match_dot: true)
+    |> Enum.filter(&camera_index_term_path?/1)
+    |> Enum.sort_by(&index_path_sort_key/1)
+  end
+
+  defp camera_index_term_path?(path) do
+    name = Path.basename(path)
+
+    name == @filename or
+      (String.starts_with?(name, @filename_prefix) and String.ends_with?(name, @filename_suffix))
+  end
+
+  defp index_path_sort_key(path) do
+    case Path.basename(path) do
+      @filename -> {0, @filename}
+      name -> {1, name}
+    end
+  end
+
+  defp load_index_path(index_path, volume_id, camera_name) do
+    with {:ok, body} <- File.read(index_path),
+         {:ok, index} <- decode(body),
+         :ok <- validate(index, volume_id, camera_name) do
+      {:ok, index}
+    else
+      _other -> :error
+    end
+  end
+
+  defp validate(%{camera: camera_name, hours: hours}, _volume_id, camera_name)
+       when is_map(hours),
+       do: :ok
+
+  defp validate(_index, _volume_id, _camera_name), do: :error
+
+  defp writer_id(%Volume{} = volume, opts) do
+    Keyword.get_lazy(opts, :writer_id, fn -> HourIndex.writer_id_for_volume(volume) end)
+  end
+
+  defp filename_for_writer_id(writer_id),
+    do: IndexNaming.filename(@filename, @filename_prefix, @filename_suffix, writer_id)
+
+  defp encode(index, compression_level)
+       when is_integer(compression_level) and compression_level > 0,
+       do: :erlang.term_to_binary(index, compressed: min(compression_level, 9))
+
+  defp encode(index, _compression_level), do: :erlang.term_to_binary(index)
+
+  defp decode(body) do
+    case :erlang.binary_to_term(body) do
+      %{version: @version} = index -> {:ok, index}
+      _other -> :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp maybe_clear_reader_cache(opts) do
+    if Keyword.get(opts, :clear_reader_cache, true) do
+      SesameDvr.Storage.CatalogReader.clear_cache()
+    end
+
+    :ok
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp drop_nil_values(map), do: Map.reject(map, fn {_key, value} -> is_nil(value) end)
+end

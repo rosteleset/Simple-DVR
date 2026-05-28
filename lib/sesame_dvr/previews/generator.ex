@@ -12,6 +12,7 @@ defmodule SesameDvr.Previews.Generator do
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Profiling
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.PreviewCameraIndex
 
   @jpeg_preview_widths %{
     "240p" => 240,
@@ -141,9 +142,50 @@ defmodule SesameDvr.Previews.Generator do
             :ok
           end
 
+        maybe_index_preview(config, camera_name, entry, :jpg, jpg_path, jpg_result)
+        maybe_index_preview(config, camera_name, entry, :mp4, mp4_path, mp4_result)
+
         combined_result([mp4_result, jpg_result])
       end
     end
+  end
+
+  defp maybe_index_preview(config, camera_name, entry, format, preview_path, :ok)
+       when is_binary(preview_path) and format in [:mp4, :jpg] do
+    if File.regular?(preview_path) do
+      PreviewCameraIndex.upsert_preview(config, camera_name, entry, format, preview_path,
+        settings_hash: preview_settings_hash(config, format)
+      )
+    end
+
+    :ok
+  rescue
+    error ->
+      Logger.debug(
+        "preview #{format} index update failed for #{camera_name}: #{Exception.message(error)}"
+      )
+
+      :ok
+  catch
+    kind, reason ->
+      Logger.debug(
+        "preview #{format} index update failed for #{camera_name}: #{inspect({kind, reason})}"
+      )
+
+      :ok
+  end
+
+  defp maybe_index_preview(_config, _camera_name, _entry, _format, _preview_path, _result),
+    do: :ok
+
+  defp preview_settings_hash(%Config{} = config, :mp4) do
+    :erlang.phash2({:mp4, config.preview_duration})
+    |> Integer.to_string(36)
+  end
+
+  defp preview_settings_hash(%Config{} = config, :jpg) do
+    :erlang.phash2({:jpg, config.preview_jpeg_scale, jpeg_preview_width(config)})
+    |> Integer.to_string(36)
   end
 
   defp ensure_preview_dirs(paths) do

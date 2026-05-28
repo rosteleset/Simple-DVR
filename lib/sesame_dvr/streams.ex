@@ -24,8 +24,9 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogJobStore
   alias SesameDvr.Storage.CatalogReader
-  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndexCache
+  alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Streams.BulkJobStore
   alias SesameDvr.Web.ManagementToken
@@ -373,9 +374,12 @@ defmodule SesameDvr.Streams do
     config
     |> Config.storage_volumes()
     |> Enum.map(fn volume ->
-      case GlobalCatalog.delete_camera(volume, camera_name) do
-        :ok -> nil
+      with :ok <- CameraIndex.delete_camera(volume, camera_name),
+           :ok <- VolumeIndex.delete_camera(volume, camera_name) do
+        nil
+      else
         {:error, reason} -> %{volumeId: volume.id, reason: inspect(reason)}
+        :error -> %{volumeId: volume.id, reason: "archive_index_delete_failed"}
       end
     end)
     |> Enum.reject(&is_nil/1)
@@ -949,17 +953,9 @@ defmodule SesameDvr.Streams do
   defp catalog_latest_archive_entries(%Config{storage: %Config.Storage{}} = config, cameras) do
     opts = catalog_reader_opts()
 
-    case CatalogReader.load(config, opts) do
-      %{catalog: _catalog} = view ->
-        opts = Keyword.put(opts, :view, view)
-
-        Map.new(cameras, fn %Camera{name: name} ->
-          {name, CatalogReader.latest_summary_entry(config, name, opts)}
-        end)
-
-      _other ->
-        %{}
-    end
+    Map.new(cameras, fn %Camera{name: name} ->
+      {name, CatalogReader.latest_summary_entry(config, name, opts)}
+    end)
   rescue
     _error -> %{}
   catch

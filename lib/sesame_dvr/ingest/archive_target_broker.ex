@@ -15,7 +15,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Native.FFmpegIngest
-  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.ArchiveIndexWriter
+  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Storage.VolumeStatus
@@ -362,9 +363,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   end
 
   defp prune_live_buffer_volume(%Volume{} = volume, camera_name, keep_target, limit) do
-    case GlobalCatalog.load(volume) do
-      {:ok, %{cameras: cameras}} ->
-        camera_hours = Map.get(cameras, camera_name, %{})
+    case CameraIndex.load(volume, camera_name) do
+      {:ok, %{hours: camera_hours}} ->
         result = prune_live_buffer_hours(volume, camera_name, camera_hours, keep_target, limit)
 
         with :ok <- apply_live_buffer_prune_catalog_changes(volume, camera_name, result) do
@@ -644,7 +644,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     deletes_by_camera =
       if deleted_hour_keys == [], do: %{}, else: %{camera_name => deleted_hour_keys}
 
-    GlobalCatalog.apply_retention_changes(volume, deletes_by_camera, hour_updates,
+    ArchiveIndexWriter.apply_retention_changes(volume, deletes_by_camera, hour_updates,
       clear_reader_cache: true,
       compression_level: 0
     )

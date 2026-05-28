@@ -6,7 +6,8 @@ defmodule SesameDvr.Storage.CatalogAudit do
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.EventLogStore
-  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.LegacyGlobalCatalogMigration
+  alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeStatus
 
   def start_async(%Config{} = config, opts \\ []) do
@@ -99,17 +100,25 @@ defmodule SesameDvr.Storage.CatalogAudit do
 
   defp audit_volume_report(%Volume{} = volume, %{online: true} = status, opts) do
     result =
-      if Keyword.get(opts, :write, true) do
-        emit_progress(opts, %{phase: "rebuild_started", volumeId: volume.id})
-        GlobalCatalog.rebuild(volume, opts)
-      else
-        emit_progress(opts, %{phase: "audit_started", volumeId: volume.id})
-        {:ok, GlobalCatalog.build(volume, opts)}
+      cond do
+        Keyword.get(opts, :write, true) and
+          Keyword.get(opts, :prefer_legacy_migration, false) and
+            LegacyGlobalCatalogMigration.legacy_present?(volume) ->
+          emit_progress(opts, %{phase: "legacy_migration_started", volumeId: volume.id})
+          LegacyGlobalCatalogMigration.migrate_volume(volume, opts)
+
+        Keyword.get(opts, :write, true) ->
+          emit_progress(opts, %{phase: "rebuild_started", volumeId: volume.id})
+          VolumeIndex.rebuild(volume, opts)
+
+        true ->
+          emit_progress(opts, %{phase: "audit_started", volumeId: volume.id})
+          {:ok, VolumeIndex.build(volume, Keyword.put(opts, :write, false))}
       end
 
     case result do
-      {:ok, catalog} ->
-        {cameras, hours, segments, retention_pending} = catalog_counts(catalog)
+      {:ok, index_or_report} ->
+        {cameras, hours, segments, retention_pending} = catalog_counts(index_or_report)
 
         %{
           id: volume.id,
@@ -117,7 +126,8 @@ defmodule SesameDvr.Storage.CatalogAudit do
           status: "audited",
           online: true,
           writable: status.writable,
-          catalogPath: GlobalCatalog.path(volume),
+          catalogPath: VolumeIndex.path(volume),
+          legacyCatalogPath: LegacyGlobalCatalogMigration.legacy_path(volume),
           cameras: cameras,
           hours: hours,
           segments: segments,
@@ -131,7 +141,8 @@ defmodule SesameDvr.Storage.CatalogAudit do
           status: "error",
           online: true,
           writable: status.writable,
-          catalogPath: GlobalCatalog.path(volume),
+          catalogPath: VolumeIndex.path(volume),
+          legacyCatalogPath: LegacyGlobalCatalogMigration.legacy_path(volume),
           reason: inspect(reason),
           cameras: 0,
           hours: 0,
@@ -148,7 +159,8 @@ defmodule SesameDvr.Storage.CatalogAudit do
       status: "skipped",
       online: false,
       writable: false,
-      catalogPath: GlobalCatalog.path(volume),
+      catalogPath: VolumeIndex.path(volume),
+      legacyCatalogPath: LegacyGlobalCatalogMigration.legacy_path(volume),
       reason: skip_reason(status),
       cameras: 0,
       hours: 0,
@@ -192,16 +204,40 @@ defmodule SesameDvr.Storage.CatalogAudit do
 
     cameras
     |> Map.values()
-    |> Enum.flat_map(&Map.values/1)
-    |> List.flatten()
-    |> Enum.reduce({0, 0, 0}, fn placement, {hours, segments, retention_pending} ->
-      count = get_in(placement, [:summary, :count]) || 0
-      pending = if Map.get(placement, :retention_pending), do: 1, else: 0
-      {hours + 1, segments + count, retention_pending + pending}
+    |> Enum.reduce({0, 0, 0}, fn summary_or_hours, {hours, segments, retention_pending} ->
+      case summary_or_hours do
+        %{hour_count: hour_count, segment_count: segment_count}
+        when is_integer(hour_count) and is_integer(segment_count) ->
+          {hours + hour_count, segments + segment_count, retention_pending}
+
+        hours_map when is_map(hours_map) ->
+          hours_map
+          |> Map.values()
+          |> List.flatten()
+          |> Enum.reduce({hours, segments, retention_pending}, fn placement,
+                                                                  {hours, segments,
+                                                                   retention_pending} ->
+            count = get_in(placement, [:summary, :count]) || Map.get(placement, :segment_count, 0)
+            pending = if Map.get(placement, :retention_pending), do: 1, else: 0
+            {hours + 1, segments + count, retention_pending + pending}
+          end)
+
+        _other ->
+          {hours, segments, retention_pending}
+      end
     end)
     |> then(fn {hours, segments, retention_pending} ->
       {camera_count, hours, segments, retention_pending}
     end)
+  end
+
+  defp catalog_counts(%{
+         cameras: cameras,
+         hours: hours,
+         segments: segments,
+         retention_pending: retention_pending
+       }) do
+    {cameras, hours, segments, retention_pending}
   end
 
   defp catalog_counts(_catalog), do: {0, 0, 0, 0}

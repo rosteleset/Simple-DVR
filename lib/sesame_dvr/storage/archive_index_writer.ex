@@ -1,0 +1,156 @@
+defmodule SesameDvr.Storage.ArchiveIndexWriter do
+  @moduledoc false
+
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Storage.CameraIndex
+  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.VolumeIndex
+
+  def upsert_hours(%Volume{} = volume, updates, opts \\ []) when is_list(updates) do
+    updates = normalize_hour_updates(updates)
+
+    with {:ok, camera_indexes} <- CameraIndex.upsert_hours(volume, updates, opts),
+         {:ok, _volume_index} <- VolumeIndex.upsert_cameras(volume, camera_indexes, opts),
+         :ok <- maybe_upsert_legacy_global_catalog(volume, updates, opts) do
+      :ok
+    else
+      {:error, _reason} = error -> error
+      :error -> {:error, :archive_index_failed}
+    end
+  end
+
+  def apply_retention_changes(%Volume{} = volume, deletes_by_camera, hour_updates, opts \\ [])
+      when is_map(deletes_by_camera) and is_list(hour_updates) do
+    deletes_by_camera = normalize_delete_hours_by_camera(deletes_by_camera)
+    hour_updates = normalize_hour_updates(hour_updates)
+
+    affected_cameras =
+      deletes_by_camera
+      |> Map.keys()
+      |> Kernel.++(Enum.map(hour_updates, & &1.camera))
+      |> Enum.uniq()
+
+    with :ok <- apply_camera_deletes(volume, deletes_by_camera, opts),
+         {:ok, upserted_camera_indexes} <- CameraIndex.upsert_hours(volume, hour_updates, opts),
+         :ok <- sync_volume_index(volume, affected_cameras, upserted_camera_indexes, opts),
+         :ok <-
+           maybe_apply_legacy_retention_changes(volume, deletes_by_camera, hour_updates, opts) do
+      :ok
+    else
+      {:error, _reason} = error -> error
+      :error -> {:error, :archive_index_failed}
+    end
+  end
+
+  defp apply_camera_deletes(volume, deletes_by_camera, opts) do
+    Enum.reduce_while(deletes_by_camera, :ok, fn {camera_name, hour_keys}, :ok ->
+      case CameraIndex.delete_hours(volume, camera_name, MapSet.to_list(hour_keys), opts) do
+        :ok -> {:cont, :ok}
+        {:error, _reason} = error -> {:halt, error}
+        :error -> {:halt, {:error, :archive_index_failed}}
+      end
+    end)
+  end
+
+  defp sync_volume_index(volume, affected_cameras, upserted_camera_indexes, opts) do
+    affected_cameras
+    |> Enum.reduce_while(:ok, fn camera_name, :ok ->
+      case Map.fetch(upserted_camera_indexes, camera_name) do
+        {:ok, camera_index} ->
+          case VolumeIndex.upsert_cameras(volume, %{camera_name => camera_index}, opts) do
+            {:ok, _volume_index} -> {:cont, :ok}
+            {:error, _reason} = error -> {:halt, error}
+            :error -> {:halt, {:error, :archive_index_failed}}
+          end
+
+        :error ->
+          case CameraIndex.load(volume, camera_name, opts) do
+            {:ok, camera_index} ->
+              case VolumeIndex.upsert_cameras(volume, %{camera_name => camera_index}, opts) do
+                {:ok, _volume_index} -> {:cont, :ok}
+                {:error, _reason} = error -> {:halt, error}
+                :error -> {:halt, {:error, :archive_index_failed}}
+              end
+
+            :error ->
+              case VolumeIndex.delete_camera(volume, camera_name, opts) do
+                :ok -> {:cont, :ok}
+                {:error, _reason} = error -> {:halt, error}
+                :error -> {:halt, {:error, :archive_index_failed}}
+              end
+          end
+      end
+    end)
+  end
+
+  defp normalize_hour_updates(updates) do
+    updates
+    |> List.flatten()
+    |> Enum.flat_map(fn
+      %{camera: camera, hour_key: hour_key, hour_path: hour_path, hour_index: hour_index}
+      when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
+             is_map(hour_index) ->
+        [%{camera: camera, hour_key: hour_key, hour_path: hour_path, hour_index: hour_index}]
+
+      _other ->
+        []
+    end)
+  end
+
+  defp normalize_delete_hours_by_camera(deletes_by_camera) do
+    Enum.reduce(deletes_by_camera, %{}, fn
+      {camera_name, hour_keys}, acc when is_binary(camera_name) ->
+        hour_key_set =
+          hour_keys
+          |> normalize_delete_hour_keys()
+          |> Enum.filter(&is_binary/1)
+          |> MapSet.new()
+
+        if MapSet.size(hour_key_set) == 0 do
+          acc
+        else
+          Map.put(acc, camera_name, hour_key_set)
+        end
+
+      _other, acc ->
+        acc
+    end)
+  end
+
+  defp normalize_delete_hour_keys(%MapSet{} = hour_keys), do: MapSet.to_list(hour_keys)
+  defp normalize_delete_hour_keys(hour_keys) when is_list(hour_keys), do: hour_keys
+  defp normalize_delete_hour_keys(hour_key) when is_binary(hour_key), do: [hour_key]
+  defp normalize_delete_hour_keys(_other), do: []
+
+  defp maybe_upsert_legacy_global_catalog(volume, updates, opts) do
+    if legacy_global_catalog_updates_enabled?(opts) do
+      case GlobalCatalog.upsert_hours(volume, updates, opts) do
+        {:ok, _catalog} -> :ok
+        {:error, _reason} = error -> error
+        :error -> {:error, :archive_index_failed}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp maybe_apply_legacy_retention_changes(volume, deletes_by_camera, hour_updates, opts) do
+    if legacy_global_catalog_updates_enabled?(opts) do
+      GlobalCatalog.apply_retention_changes(volume, deletes_by_camera, hour_updates, opts)
+    else
+      :ok
+    end
+  end
+
+  defp legacy_global_catalog_updates_enabled?(opts) do
+    Keyword.get(opts, :legacy_global_catalog_updates, false) == true or
+      Application.get_env(:sesame_dvr, :legacy_global_catalog_hot_updates, false) == true or
+      System.get_env("SESAME_DVR_LEGACY_GLOBAL_CATALOG_HOT_UPDATES") in [
+        "1",
+        "true",
+        "TRUE",
+        "yes",
+        "YES"
+      ]
+  end
+end

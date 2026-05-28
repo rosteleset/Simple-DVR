@@ -10,6 +10,7 @@ defmodule SesameDvr.Web.PreviewController do
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.PreviewCameraIndex
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
 
@@ -99,6 +100,8 @@ defmodule SesameDvr.Web.PreviewController do
 
   defp latest_preview_path(%Config{storage: %Config.Storage{}} = config, camera_name, format) do
     with {:error, _reason} <- latest_preview_path_from_hot_index(config, camera_name, format),
+         {:error, _reason} <-
+           PreviewCameraIndex.latest_preview_path(config, camera_name, format),
          {:error, _reason} <-
            latest_source_shard_preview_path_from_hour_indexes(config, camera_name, format),
          {:error, _reason} <-
@@ -269,6 +272,10 @@ defmodule SesameDvr.Web.PreviewController do
          format
        ) do
     with {:error, :preview_not_found} <-
+           PreviewCameraIndex.nearest_preview_path(config, camera_name, unix, format,
+             window_seconds: @preview_fallback_window_minutes * 60
+           ),
+         {:error, :preview_not_found} <-
            source_shard_preview_path_from_hour_indexes(config, camera_name, unix, format),
          {:error, :preview_not_found} <-
            source_shard_preview_path_from_filesystem(config, camera_name, unix, format) do
@@ -420,6 +427,10 @@ defmodule SesameDvr.Web.PreviewController do
          format
        ) do
     with {:error, :preview_not_found} <-
+           PreviewCameraIndex.nearest_preview_path(config, camera_name, unix, format,
+             window_seconds: @preview_fallback_window_minutes * 60
+           ),
+         {:error, :preview_not_found} <-
            source_shard_preview_path_from_hour_indexes(config, camera_name, unix, format),
          {:error, :preview_not_found} <-
            source_shard_preview_path_from_filesystem(config, camera_name, unix, format),

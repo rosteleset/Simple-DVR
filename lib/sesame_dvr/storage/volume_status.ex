@@ -5,7 +5,7 @@ defmodule SesameDvr.Storage.VolumeStatus do
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Storage.ActiveWrites
-  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.VolumeIndex
 
   def snapshot(%Config{} = config, opts \\ []) do
     storage = Config.storage(config)
@@ -422,7 +422,7 @@ defmodule SesameDvr.Storage.VolumeStatus do
   defp catalog_counts(_volume, false), do: {0, 0}
 
   defp catalog_counts(%Volume{} = volume, true) do
-    case GlobalCatalog.load(volume) do
+    case VolumeIndex.load(volume) do
       {:ok, %{cameras: cameras}} -> count_catalog(cameras)
       :error -> {0, 0}
     end
@@ -431,11 +431,21 @@ defmodule SesameDvr.Storage.VolumeStatus do
   defp count_catalog(cameras) when is_map(cameras) do
     cameras
     |> Map.values()
-    |> Enum.flat_map(&Map.values/1)
-    |> List.flatten()
-    |> Enum.reduce({0, 0}, fn placement, {shards, pending} ->
-      pending = if Map.get(placement, :retention_pending), do: pending + 1, else: pending
-      {shards + 1, pending}
+    |> Enum.reduce({0, 0}, fn
+      %{hour_count: hour_count}, {shards, pending} when is_integer(hour_count) ->
+        {shards + hour_count, pending}
+
+      hours, {shards, pending} when is_map(hours) ->
+        hours
+        |> Map.values()
+        |> List.flatten()
+        |> Enum.reduce({shards, pending}, fn placement, {shards, pending} ->
+          pending = if Map.get(placement, :retention_pending), do: pending + 1, else: pending
+          {shards + 1, pending}
+        end)
+
+      _other, acc ->
+        acc
     end)
   end
 
