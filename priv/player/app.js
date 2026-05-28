@@ -13,7 +13,8 @@
   const ARCHIVE_MEDIA_ERROR_MAX_RECOVERIES = 8;
   const ARCHIVE_NETWORK_ERROR_MAX_RECOVERIES = 12;
   const ARCHIVE_RECOVERY_DELAY_MS = 500;
-  const ARCHIVE_RECOVERY_STEP_SECONDS = 0.5;
+  const ARCHIVE_RECOVERY_STEP_SECONDS = 5;
+  const ARCHIVE_WARNING_REPORT_THROTTLE_MS = 60000;
   const ARCHIVE_HLS_MAX_BUFFER_SECONDS = 300;
   const ARCHIVE_HLS_BACK_BUFFER_SECONDS = 30;
   const MEDIA_ERROR_RECOVERY_DELAY_MS = 250;
@@ -108,6 +109,7 @@
     motionArchiveMapTimer: null,
     motionArchiveMapRefreshing: false,
     motionArchiveContinuing: false,
+    archiveWarningReports: new Map(),
     liveFollow: false,
     timelineDrag: null,
     timelinePointers: new Map(),
@@ -2751,7 +2753,7 @@
 
     if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
       if (!context.live) {
-        recoverArchiveNetworkError(context);
+        recoverArchiveNetworkError(context, data);
         return;
       }
       setStatus("network recovery", "");
@@ -2761,7 +2763,7 @@
 
     if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
       if (!context.live) {
-        recoverArchiveMediaError(context);
+        recoverArchiveMediaError(context, data);
         return;
       }
       setStatus("media recovery", "");
@@ -2770,7 +2772,7 @@
     }
 
     if (!context.live) {
-      recoverArchivePlayback(context, "fatal");
+      recoverArchivePlayback(context, "fatal", data);
       return;
     }
 
@@ -2882,7 +2884,7 @@
     }, 250);
   }
 
-  function recoverArchiveNetworkError(context) {
+  function recoverArchiveNetworkError(context, data = null) {
     if (state.hlsContext !== context || !state.hls) return;
 
     const networkErrorRecoveries = context.networkErrorRecoveries + 1;
@@ -2897,39 +2899,17 @@
       return;
     }
 
-    recoverArchivePlayback(context, "network");
+    recoverArchivePlayback(context, "network", data);
   }
 
-  function recoverArchiveMediaError(context) {
+  function recoverArchiveMediaError(context, data = null) {
     if (state.hlsContext !== context) return;
     if (context.mediaErrorRecovering) return;
 
     const mediaErrorRecoveries = context.mediaErrorRecoveries + 1;
-    if (!state.hls) {
-      Object.assign(context, { mediaErrorRecoveries });
-      recoverArchivePlayback(context, "media");
-      return;
-    }
-
-    if (mediaErrorRecoveries <= 2) {
-      Object.assign(context, {
-        mediaErrorRecoveries,
-        mediaErrorRecovering: true,
-        lastProgressAt: Date.now(),
-        stalled: true
-      });
-      setStatus("media recovery", "");
-      try {
-        state.hls.recoverMediaError();
-      } catch (_error) {
-        recoverArchivePlayback(context, "media");
-      }
-      return;
-    }
-
     if (mediaErrorRecoveries <= ARCHIVE_MEDIA_ERROR_MAX_RECOVERIES) {
       Object.assign(context, { mediaErrorRecoveries });
-      recoverArchivePlayback(context, "media");
+      recoverArchivePlayback(context, "media", data);
       return;
     }
 
@@ -2942,7 +2922,7 @@
     recoverArchivePlayback(context, "stall");
   }
 
-  function recoverArchivePlayback(context, _reason) {
+  function recoverArchivePlayback(context, reason, data = null) {
     if (state.hlsContext !== context || context.archiveRecovering) return;
 
     const archiveRecoveries = context.archiveRecoveries + 1;
@@ -2964,6 +2944,7 @@
       stalled: true
     });
     setStatus("reconnecting", "");
+    reportArchivePlaybackWarning(context, reason, target, archiveRecoveries, data);
 
     const delay = Math.min(ARCHIVE_RECOVERY_DELAY_MS * archiveRecoveries, 3000);
     window.setTimeout(() => {
@@ -2983,6 +2964,73 @@
     if (!Number.isFinite(current)) return null;
 
     return archiveContinuationTarget(current) || availableArchiveTime(current);
+  }
+
+  function reportArchivePlaybackWarning(context, reason, targetUnix, attempt, data = null) {
+    if (!context || context.live) return;
+
+    const archiveUnix = currentPlaybackUnix();
+    if (!archiveWarningReportAllowed(reason)) return;
+
+    const params = new URLSearchParams({
+      reason: warningText(reason || "recovery"),
+      mode: warningText(state.archivePlaybackMode || "all")
+    });
+    appendWarningNumber(params, "attempt", attempt);
+    appendWarningNumber(params, "archiveUnix", archiveUnix);
+    appendWarningNumber(params, "targetUnix", targetUnix);
+    appendWarningNumber(params, "mediaTime", els.video.currentTime);
+    appendWarningNumber(params, "readyState", els.video.readyState);
+    appendWarningNumber(params, "networkState", els.video.networkState);
+
+    if (els.video.error && Number.isFinite(Number(els.video.error.code))) {
+      params.set("videoError", String(els.video.error.code));
+    }
+
+    if (data && typeof data === "object") {
+      params.set("hlsType", warningText(data.type || ""));
+      params.set("hlsDetails", warningText(data.details || data.reason || ""));
+      appendWarningNumber(params, "hlsFrag", data.frag?.sn);
+      appendWarningNumber(params, "hlsFragStart", data.frag?.start);
+      appendWarningNumber(params, "hlsFragDuration", data.frag?.duration);
+    }
+
+    const path = `/${encodeURIComponent(state.cameraName)}/playback_warning.json?${params.toString()}`;
+    fetch(withPlaybackToken(path), { method: "POST", keepalive: true }).catch(() => {});
+  }
+
+  function archiveWarningReportAllowed(reason) {
+    const key = [
+      warningText(reason || "recovery"),
+      warningText(state.archivePlaybackMode || "all")
+    ].join(":");
+    const now = Date.now();
+    const last = state.archiveWarningReports.get(key) || 0;
+    if (now - last < ARCHIVE_WARNING_REPORT_THROTTLE_MS) return false;
+
+    state.archiveWarningReports.set(key, now);
+    if (state.archiveWarningReports.size > 100) {
+      for (const [storedKey, storedAt] of state.archiveWarningReports) {
+        if (now - storedAt > ARCHIVE_WARNING_REPORT_THROTTLE_MS) {
+          state.archiveWarningReports.delete(storedKey);
+        }
+      }
+    }
+
+    return true;
+  }
+
+  function appendWarningNumber(params, key, value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return;
+    params.set(key, String(Math.round(number * 1000) / 1000));
+  }
+
+  function warningText(value) {
+    return String(value || "")
+      .trim()
+      .replace(/\s+/g, "-")
+      .slice(0, 120);
   }
 
   function archiveContinuationTarget(unix) {
@@ -3011,7 +3059,7 @@
       return;
     }
 
-    recoverArchiveMediaError(context);
+    recoverArchiveMediaError(context, { type: "video", details: "video-error", fatal: true });
   }
 
   function recoverLiveMediaError(context) {

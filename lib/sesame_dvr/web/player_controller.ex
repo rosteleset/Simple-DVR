@@ -3,10 +3,13 @@ defmodule SesameDvr.Web.PlayerController do
 
   import Plug.Conn
 
+  require Logger
+
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
+  alias SesameDvr.Web.PlaybackWarningThrottle
 
   @assets %{
     "app.js" => "application/javascript",
@@ -55,6 +58,23 @@ defmodule SesameDvr.Web.PlayerController do
 
       :error ->
         ControllerHelpers.send_json(conn, 404, %{error: "Camera not found"})
+    end
+  end
+
+  def playback_warning(conn, camera_name) do
+    conn = fetch_query_params(conn)
+
+    case ControllerHelpers.fetch_camera(camera_name) do
+      {:ok, _config, camera} ->
+        with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "player", true) do
+          log_playback_warning(conn, camera)
+          send_resp(conn, 204, "")
+        else
+          {:error, conn, status, body} -> send_resp(conn, status, body)
+        end
+
+      :error ->
+        send_resp(conn, 404, "Camera not found")
     end
   end
 
@@ -122,6 +142,56 @@ defmodule SesameDvr.Web.PlayerController do
   end
 
   defp maybe_put_display_name(payload, _camera), do: payload
+
+  defp log_playback_warning(conn, camera) do
+    params = conn.query_params || %{}
+
+    case PlaybackWarningThrottle.allow?(camera.name, params) do
+      {:log, suppressed} ->
+        write_playback_warning(camera, params, suppressed)
+
+      :skip ->
+        :ok
+    end
+  end
+
+  defp write_playback_warning(camera, params, suppressed) do
+    Logger.warning(
+      "archive playback recovery warning " <>
+        "camera=#{log_value(camera.name)} " <>
+        "reason=#{log_value(params["reason"])} " <>
+        "mode=#{log_value(params["mode"])} " <>
+        "attempt=#{log_value(params["attempt"])} " <>
+        "archive_unix=#{log_value(params["archiveUnix"])} " <>
+        "target_unix=#{log_value(params["targetUnix"])} " <>
+        "media_time=#{log_value(params["mediaTime"])} " <>
+        "ready_state=#{log_value(params["readyState"])} " <>
+        "network_state=#{log_value(params["networkState"])} " <>
+        "video_error=#{log_value(params["videoError"])} " <>
+        "hls_type=#{log_value(params["hlsType"])} " <>
+        "hls_details=#{log_value(params["hlsDetails"])} " <>
+        "hls_frag=#{log_value(params["hlsFrag"])} " <>
+        "hls_frag_start=#{log_value(params["hlsFragStart"])} " <>
+        "hls_frag_duration=#{log_value(params["hlsFragDuration"])} " <>
+        "suppressed=#{log_value(suppressed)}"
+    )
+  end
+
+  defp log_value(value) when is_binary(value) do
+    sanitized =
+      value
+      |> String.trim()
+      |> String.replace(~r/[\s\r\n]+/, "_")
+      |> String.slice(0, 120)
+
+    case sanitized do
+      "" -> "-"
+      sanitized -> sanitized
+    end
+  end
+
+  defp log_value(value) when is_integer(value) or is_float(value), do: to_string(value)
+  defp log_value(_value), do: "-"
 
   defp webrtc_video_codec(%{status: "ok", videoCodec: codec}), do: normalize_video_codec(codec)
 

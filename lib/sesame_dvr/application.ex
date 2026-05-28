@@ -55,6 +55,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.Streams.BulkJobStore, []},
       {SesameDvr.Web.HLSSessionStore, []},
       {SesameDvr.Web.WebRTCSessionStore, []},
+      {SesameDvr.Web.PlaybackWarningThrottle, []},
       {SesameDvr.ReconciliationProfiler, []},
       {SesameDvr.Archive.Orphans, []},
       {SesameDvr.Storage.VolumeManager, []},

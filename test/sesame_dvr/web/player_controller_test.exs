@@ -81,6 +81,8 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert js_conn.resp_body =~ "restorePlaybackStatus"
     assert js_conn.resp_body =~ "handleVideoError"
     assert js_conn.resp_body =~ "recoverLiveMediaError"
+    assert js_conn.resp_body =~ "reportArchivePlaybackWarning"
+    assert js_conn.resp_body =~ "/playback_warning.json"
     assert js_conn.resp_body =~ "applySelectedPlaybackRate"
     assert js_conn.resp_body =~ "M13 3 6 13h5l-1 8 8-11h-5l1-7z"
     refute js_conn.resp_body =~ "нет событий движения"
@@ -181,6 +183,17 @@ defmodule SesameDvr.Web.PlayerControllerTest do
 
     assert %{"stream" => "cam1", "displayName" => "Камера у входа"} =
              Jason.decode!(conn.resp_body)
+  end
+
+  test "accepts playback warning reports for archive recovery diagnostics" do
+    conn =
+      conn(
+        :post,
+        "/cam1/playback_warning.json?reason=stall&archiveUnix=1779951600&targetUnix=1779951605"
+      )
+      |> Router.call([])
+
+    assert conn.status == 204
   end
 
   test "playback info exposes disabled archive for live-only streams" do
@@ -456,6 +469,11 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     allowed_events_conn =
       conn(:get, "/cam1/motion_events.json?token=secret-token") |> Router.call([])
 
+    denied_warning_conn = conn(:post, "/cam1/playback_warning.json") |> Router.call([])
+
+    allowed_warning_conn =
+      conn(:post, "/cam1/playback_warning.json?token=secret-token") |> Router.call([])
+
     assert denied_conn.status == 403
     assert allowed_conn.status == 200
     assert denied_playback_info_conn.status == 403
@@ -464,6 +482,8 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert allowed_ranges_conn.status == 200
     assert denied_events_conn.status == 403
     assert allowed_events_conn.status == 200
+    assert denied_warning_conn.status == 403
+    assert allowed_warning_conn.status == 204
   end
 
   test "returns 404 for missing camera embed player" do

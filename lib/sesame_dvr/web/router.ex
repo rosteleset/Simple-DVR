@@ -41,7 +41,7 @@ defmodule SesameDvr.Web.Router do
                   "video.fmp4.m3u8"
                 ])
   @immutable_cache_control "public, max-age=31536000, immutable"
-  @cors_allowed_methods "GET, HEAD, OPTIONS"
+  @cors_allowed_methods "GET, HEAD, POST, OPTIONS"
   @cors_allowed_headers "accept, content-type, origin, range"
   @cors_exposed_headers "accept-ranges, cache-control, content-length, content-range, content-type"
 
@@ -564,6 +564,10 @@ defmodule SesameDvr.Web.Router do
     PlayerController.playback_info(conn, camera)
   end
 
+  post "/:camera/playback_warning.json" do
+    PlayerController.playback_warning(conn, camera)
+  end
+
   post "/:camera/whep/" do
     WhepController.play(conn, camera)
   end
@@ -760,6 +764,7 @@ defmodule SesameDvr.Web.Router do
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "preview.mp4"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "preview.jpg"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "playback_info.json"]}), do: true
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "playback_warning.json"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "recording_status.json"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "timeline_ranges.json"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "motion_events.json"]}), do: true
@@ -792,6 +797,7 @@ defmodule SesameDvr.Web.Router do
 
   defp hot_media_request?(%Plug.Conn{path_info: [_camera, "dvr.m3u8"]}), do: true
   defp hot_media_request?(%Plug.Conn{path_info: [_camera, "motion_dvr.m3u8"]}), do: true
+  defp hot_media_request?(%Plug.Conn{path_info: [_camera, "playback_warning.json"]}), do: true
   defp hot_media_request?(%Plug.Conn{path_info: [_camera, "preview.jpg"]}), do: true
 
   defp hot_media_request?(%Plug.Conn{path_info: [_camera, resource]}) do
