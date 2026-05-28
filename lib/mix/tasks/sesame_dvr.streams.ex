@@ -295,18 +295,15 @@ defmodule Mix.Tasks.SesameDvr.Streams do
   defp put_retention_if_present(body, nil), do: body
 
   defp put_retention_if_present(body, value) do
-    retention_days =
-      case RetentionDuration.parse(value) do
-        {:ok, parsed} when is_number(parsed) and parsed >= 0 ->
-          parsed
+    retention_days = String.trim(to_string(value))
 
-        _other ->
-          Mix.raise(
-            "retentionDays must be a non-negative duration, for example 1, 3d, 6h, or 180m"
-          )
-      end
+    case RetentionDuration.parse(retention_days) do
+      {:ok, parsed} when is_number(parsed) and parsed >= 0 ->
+        Map.put(body, "retentionDays", retention_days)
 
-    Map.put(body, "retentionDays", retention_days)
+      _other ->
+        Mix.raise("retentionDays must be a non-negative duration, for example 1, 3d, 6h, or 180m")
+    end
   end
 
   defp put_audio_codec_if_present(body, nil), do: body

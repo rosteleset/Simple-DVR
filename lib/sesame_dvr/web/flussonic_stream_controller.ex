@@ -1,6 +1,7 @@
 defmodule SesameDvr.Web.FlussonicStreamController do
   @moduledoc false
 
+  alias SesameDvr.Config.RetentionDuration
   alias SesameDvr.Config.Store
   alias SesameDvr.Streams
   alias SesameDvr.Web.ControllerHelpers
@@ -373,9 +374,13 @@ defmodule SesameDvr.Web.FlussonicStreamController do
 
   defp on_play_config(_stream), do: nil
 
-  defp retention_expiration(days) when is_integer(days) and days >= 0, do: days * 86_400
-  defp retention_expiration(days) when is_float(days) and days >= 0, do: round(days * 86_400)
-  defp retention_expiration(_days), do: nil
+  defp retention_expiration(retention_days) do
+    case RetentionDuration.to_days(retention_days) do
+      days when is_integer(days) and days >= 0 -> days * 86_400
+      days when is_float(days) and days >= 0 -> round(days * 86_400)
+      _days -> nil
+    end
+  end
 
   defp read_json_object(conn) do
     with {:ok, body, conn} <- read_body(conn, ""),

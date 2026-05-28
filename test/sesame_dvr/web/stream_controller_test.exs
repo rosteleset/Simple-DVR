@@ -710,6 +710,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "displayName" => "Горячий поток",
              "enabled" => false,
              "archiveEnabled" => false,
+             "retentionDays" => "6h",
              "supervisorRunning" => false,
              "ingestProducer" => "ffmpeg_nif",
              "effectiveIngestProducer" => "ffmpeg_nif",
@@ -721,7 +722,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert {:ok, added} = Store.fetch_camera(name)
     assert added.display_name == "Горячий поток"
     assert added.archive_enabled == false
-    assert added.retention_days == 0.25
+    assert added.retention_days == "6h"
     assert added.ingest_producer == "ffmpeg_nif"
     assert added.auth_mode == "static"
     assert added.auth_token == "stream-secret"
@@ -752,6 +753,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "displayName" => "Обновлённый поток",
              "source" => updated_source,
              "archiveEnabled" => true,
+             "retentionDays" => "180m",
              "ingestProducer" => nil,
              "effectiveIngestProducer" => "ffmpeg_nif",
              "authMode" => "authBackend",
@@ -767,7 +769,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert updated.display_name == "Обновлённый поток"
     assert String.ends_with?(updated.source, "missing-updated-input.mp4")
     assert updated.archive_enabled == true
-    assert updated.retention_days == 0.125
+    assert updated.retention_days == "180m"
     assert updated.ingest_producer == nil
     assert updated.auth_mode == "authBackend"
     assert updated.auth_token == nil
@@ -978,14 +980,14 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert update_conn.status == 200
 
     assert %{
-             "retentionDays" => 0.125,
+             "retentionDays" => "180m",
              "authMode" => "static",
              "authToken" => "stream-secret",
              "supervisorRunning" => false
            } = Jason.decode!(update_conn.resp_body)
 
     assert {:ok, updated} = Store.fetch_camera(camera.name)
-    assert updated.retention_days == 0.125
+    assert updated.retention_days == "180m"
     assert updated.auth_mode == "static"
     assert updated.auth_token == "stream-secret"
 

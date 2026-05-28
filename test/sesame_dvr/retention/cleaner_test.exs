@@ -28,7 +28,12 @@ defmodule SesameDvr.Retention.CleanerTest do
   end
 
   test "removes expired segments inside a partially retained hour", %{dvr_root: dvr_root} do
-    camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream", retention_days: 0.125}
+    camera = %Camera{
+      name: "cam1",
+      source: "rtsp://example.invalid/stream",
+      retention_days: "180m"
+    }
+
     now = ~N[2026-04-27 12:30:00]
     now_ms = unix_ms!(now)
 

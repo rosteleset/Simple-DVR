@@ -595,12 +595,12 @@ defmodule SesameDvr.Config.LoaderTest do
     assert Enum.at(config.cameras, 0).source == "rtsp://camera-source"
     assert Enum.at(config.cameras, 0).enabled == true
     assert Enum.at(config.cameras, 0).archive_enabled == true
-    assert Enum.at(config.cameras, 0).retention_days == 3
+    assert Enum.at(config.cameras, 0).retention_days == "3d"
     assert Enum.at(config.cameras, 0).disable_audio == true
     assert Enum.at(config.cameras, 0).audio_codec == "aac"
     assert Enum.at(config.cameras, 1).enabled == false
     assert Enum.at(config.cameras, 1).archive_enabled == false
-    assert Enum.at(config.cameras, 1).retention_days == 0.25
+    assert Enum.at(config.cameras, 1).retention_days == "6h"
     assert Enum.at(config.cameras, 1).auth_mode == "static"
     assert Enum.at(config.cameras, 1).auth_token == "secret-token"
     refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 1)), :audio_args)
@@ -614,7 +614,7 @@ defmodule SesameDvr.Config.LoaderTest do
              :removed_archive_mirror_enabled
            )
 
-    assert Enum.at(config.cameras, 2).retention_days == 0.125
+    assert Enum.at(config.cameras, 2).retention_days == "180m"
     refute Map.has_key?(Map.from_struct(Enum.at(config.cameras, 2)), :rtmp_push_url)
 
     File.rm(path)

@@ -3,6 +3,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.RetentionDuration
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.StorageLayout
@@ -292,6 +293,9 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp effective_retention_days(configured_days, license_limit_days) do
+    configured_days = RetentionDuration.to_days(configured_days)
+    license_limit_days = RetentionDuration.to_days(license_limit_days)
+
     cond do
       valid_retention_days?(configured_days) and valid_retention_days?(license_limit_days) ->
         min(configured_days, license_limit_days)

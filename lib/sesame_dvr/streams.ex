@@ -9,6 +9,7 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Loader
+  alias SesameDvr.Config.RetentionDuration
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Writer
   alias SesameDvr.EdgeAgents
@@ -1577,8 +1578,20 @@ defmodule SesameDvr.Streams do
     if Config.valid_stream_name?(name), do: :ok, else: {:error, :invalid_camera_name}
   end
 
-  defp validate_retention_days_limit(retention_days)
-       when is_number(retention_days) and retention_days >= 0 do
+  defp validate_retention_days_limit(retention_days) do
+    case RetentionDuration.parse(retention_days) do
+      {:ok, days} when is_number(days) and days >= 0 ->
+        validate_retention_days_limit_days(days)
+
+      {:ok, _days} ->
+        :ok
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp validate_retention_days_limit_days(retention_days) do
     case LicenseGuard.retention_days_limit() do
       limit when is_number(limit) and retention_days > limit ->
         {:error, {:retention_days_exceeds_license_limit, retention_days, limit}}
@@ -1587,8 +1600,6 @@ defmodule SesameDvr.Streams do
         :ok
     end
   end
-
-  defp validate_retention_days_limit(_retention_days), do: :ok
 
   defp validate_static_image(body) when byte_size(body) == 0, do: {:error, :empty_static_image}
 

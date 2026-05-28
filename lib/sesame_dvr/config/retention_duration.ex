@@ -22,6 +22,34 @@ defmodule SesameDvr.Config.RetentionDuration do
 
   def parse(_value), do: {:ok, nil}
 
+  def normalize_value(nil), do: {:ok, nil}
+
+  def normalize_value(value) when is_integer(value) or is_float(value) do
+    {:ok, normalize_number(value)}
+  end
+
+  def normalize_value(value) when is_binary(value) do
+    value = String.trim(value)
+
+    if value == "" do
+      {:ok, nil}
+    else
+      case parse_string(value) do
+        {:ok, _days} -> {:ok, value}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  def normalize_value(_value), do: {:ok, nil}
+
+  def to_days(value) do
+    case parse(value) do
+      {:ok, days} -> days
+      {:error, _reason} -> nil
+    end
+  end
+
   defp parse_string(value) do
     case Regex.run(@duration_pattern, value) do
       [_, number, unit] ->

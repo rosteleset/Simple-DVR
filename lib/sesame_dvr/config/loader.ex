@@ -759,7 +759,7 @@ defmodule SesameDvr.Config.Loader do
   defp retention_days_value(raw) do
     raw
     |> Map.get("retentionDays")
-    |> RetentionDuration.parse()
+    |> RetentionDuration.normalize_value()
   end
 
   defp onvif_events_retention_days_value(raw) do

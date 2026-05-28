@@ -11592,7 +11592,7 @@
       username: decodeUrlPart(url.username),
       password: decodeUrlPart(url.password),
       enabled: true,
-      eventsRetentionDays: positiveNumberOrNull(stream.retentionDays),
+      eventsRetentionDays: retentionDurationDaysOrNull(stream.retentionDays),
       eventsPullIntervalMs: null,
       sourceStreams: stream.name ? [stream.name] : []
     };
@@ -11623,6 +11623,19 @@
   function positiveNumberOrNull(value) {
     const number = Number(value);
     return Number.isFinite(number) && number > 0 ? number : null;
+  }
+
+  function retentionDurationDaysOrNull(value) {
+    const text = String(value ?? "").trim();
+    if (!text) return null;
+    const match = text.match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*([dDhHmM]?)$/);
+    if (!match) return positiveNumberOrNull(value);
+    const number = Number(match[1]);
+    if (!Number.isFinite(number) || number <= 0) return null;
+    const unit = match[2].toLowerCase();
+    if (unit === "h") return number / 24;
+    if (unit === "m") return number / (24 * 60);
+    return number;
   }
 
   function handleOnvifCollectorsChange(event) {

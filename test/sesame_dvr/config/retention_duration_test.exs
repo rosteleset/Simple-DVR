@@ -12,7 +12,16 @@ defmodule SesameDvr.Config.RetentionDurationTest do
     assert RetentionDuration.parse("") == {:ok, nil}
   end
 
+  test "normalizes config values without losing human-readable units" do
+    assert RetentionDuration.normalize_value(1) == {:ok, 1}
+    assert RetentionDuration.normalize_value(" 3d ") == {:ok, "3d"}
+    assert RetentionDuration.normalize_value("6h") == {:ok, "6h"}
+    assert RetentionDuration.normalize_value("180m") == {:ok, "180m"}
+    assert RetentionDuration.normalize_value("") == {:ok, nil}
+  end
+
   test "rejects invalid retention strings" do
     assert RetentionDuration.parse("abc") == {:error, {:invalid_retention_days, "abc"}}
+    assert RetentionDuration.normalize_value("abc") == {:error, {:invalid_retention_days, "abc"}}
   end
 end
