@@ -5,12 +5,11 @@ defmodule SesameDvr.Previews.Scheduler do
 
   require Logger
 
+  alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.EventLogStore
   alias SesameDvr.Previews.Generator
-  alias SesameDvr.Storage.CatalogReader
-  alias SesameDvr.Storage.VolumeManager
 
   @default_max_candidates_per_scan 50
   @preview_task_timeout_ms 30_000
@@ -201,48 +200,14 @@ defmodule SesameDvr.Previews.Scheduler do
          now_ms,
          min_interval_ms
        ) do
-    opts = catalog_reader_opts()
-
-    case CatalogReader.load(config, opts) do
-      %{catalog: _catalog} = view ->
-        opts = Keyword.put(opts, :view, view)
-
-        preview_candidates_from_latest(
-          cameras,
-          latest_seen,
-          last_attempted_at_ms,
-          now_ms,
-          min_interval_ms,
-          &catalog_latest_preview_entry(config, &1, opts)
-        )
-
-      _other ->
-        preview_candidates_from_segment_index(
-          cameras,
-          latest_seen,
-          last_attempted_at_ms,
-          now_ms,
-          min_interval_ms
-        )
-    end
-  rescue
-    _error ->
-      preview_candidates_from_segment_index(
-        config.cameras,
-        latest_seen,
-        last_attempted_at_ms,
-        now_ms,
-        min_interval_ms
-      )
-  catch
-    :exit, _reason ->
-      preview_candidates_from_segment_index(
-        config.cameras,
-        latest_seen,
-        last_attempted_at_ms,
-        now_ms,
-        min_interval_ms
-      )
+    config
+    |> runtime_preview_cameras(cameras)
+    |> preview_candidates_from_hot_segment_index(
+      latest_seen,
+      last_attempted_at_ms,
+      now_ms,
+      min_interval_ms
+    )
   end
 
   defp preview_candidates(
@@ -275,6 +240,23 @@ defmodule SesameDvr.Previews.Scheduler do
       now_ms,
       min_interval_ms,
       &segment_index_latest_preview_entry/1
+    )
+  end
+
+  defp preview_candidates_from_hot_segment_index(
+         cameras,
+         latest_seen,
+         last_attempted_at_ms,
+         now_ms,
+         min_interval_ms
+       ) do
+    preview_candidates_from_latest(
+      cameras,
+      latest_seen,
+      last_attempted_at_ms,
+      now_ms,
+      min_interval_ms,
+      &segment_index_hot_preview_entry/1
     )
   end
 
@@ -349,10 +331,32 @@ defmodule SesameDvr.Previews.Scheduler do
     :exit, _reason -> nil
   end
 
-  defp catalog_reader_opts do
-    [status_snapshot: VolumeManager.snapshot(include_catalog_counts: false)]
+  defp segment_index_hot_preview_entry(camera_name) do
+    case SegmentIndex.hot_latest_entry(camera_name, 100) do
+      %{relative: _relative, unix: _unix, full_path: _full_path} = entry ->
+        case Generator.preview_key(entry) do
+          nil -> nil
+          latest_key -> {latest_key, entry}
+        end
+
+      _other ->
+        nil
+    end
   catch
-    :exit, _reason -> []
+    :exit, _reason -> nil
+  end
+
+  defp runtime_preview_cameras(_config, cameras) do
+    statuses = RuntimeState.runtime_statuses(cameras)
+
+    Enum.filter(cameras, fn camera ->
+      case Map.get(statuses, camera.name) do
+        %{runtime_desired: true} -> true
+        _other -> false
+      end
+    end)
+  catch
+    :exit, _reason -> cameras
   end
 
   defp max_candidates_per_scan do
