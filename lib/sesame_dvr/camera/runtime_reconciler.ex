@@ -43,11 +43,11 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   def handle_info(:reconcile, state) do
     config = Store.get()
     license = LicenseGuard.require_valid()
-    latest_archive_unix_by_name = latest_archive_unix_by_name(config)
+    latest_archive_unix_lookup = latest_archive_unix_lookup(config)
 
     cycle =
       Enum.reduce(config.cameras, new_cycle(state), fn camera, acc ->
-        reconcile_camera(camera, config, acc, license, latest_archive_unix_by_name)
+        reconcile_camera(camera, config, acc, license, latest_archive_unix_lookup)
       end)
 
     schedule_reconcile(@interval_ms)
@@ -69,7 +69,7 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
     {:noreply, state, :hibernate}
   end
 
-  defp reconcile_camera(%Camera{} = camera, config, cycle, license, latest_archive_unix_by_name) do
+  defp reconcile_camera(%Camera{} = camera, config, cycle, license, latest_archive_unix_lookup) do
     desired? = RuntimeState.runtime_enabled?(camera.name, camera.enabled)
     supervisor_running? = Manager.supervisor_running?(camera.name)
 
@@ -124,11 +124,7 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
           cycle
 
         desired? ->
-          latest_unix =
-            Map.get_lazy(latest_archive_unix_by_name, camera.name, fn ->
-              latest_archive_unix(camera.name)
-            end)
-
+          latest_unix = latest_archive_unix(camera.name, latest_archive_unix_lookup)
           maybe_restart_stale_archive(camera, config, cycle, latest_unix)
 
         true ->
@@ -267,7 +263,7 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
 
   defp hevc?(_summary), do: false
 
-  defp latest_archive_unix_by_name(
+  defp latest_archive_unix_lookup(
          %{storage: %SesameDvr.Config.Storage{}, cameras: cameras} = config
        ) do
     opts = catalog_reader_opts()
@@ -276,20 +272,21 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
       %{catalog: _catalog} = view ->
         opts = Keyword.put(opts, :view, view)
 
-        Map.new(cameras, fn %Camera{name: name} ->
-          {name, catalog_latest_archive_unix(config, name, opts)}
-        end)
+        {:catalog,
+         Map.new(cameras, fn %Camera{name: name} ->
+           {name, catalog_latest_archive_unix(config, name, opts)}
+         end)}
 
       _other ->
-        %{}
+        {:catalog, %{}}
     end
   rescue
-    _error -> %{}
+    _error -> {:catalog, %{}}
   catch
-    :exit, _reason -> %{}
+    :exit, _reason -> {:catalog, %{}}
   end
 
-  defp latest_archive_unix_by_name(_config), do: %{}
+  defp latest_archive_unix_lookup(_config), do: :segment_index
 
   defp catalog_latest_archive_unix(config, camera_name, opts) do
     case CatalogReader.latest_summary_entry(config, camera_name, opts) do
@@ -329,6 +326,12 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
     end
   catch
     :exit, _reason -> nil
+  end
+
+  defp latest_archive_unix(camera_name, :segment_index), do: latest_archive_unix(camera_name)
+
+  defp latest_archive_unix(camera_name, {:catalog, latest_archive_unix_by_name}) do
+    Map.get(latest_archive_unix_by_name, camera_name)
   end
 
   defp new_cycle(state) do
