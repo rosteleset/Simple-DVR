@@ -105,6 +105,15 @@ defmodule SesameDvr.Retention.Scheduler do
     {:noreply, next_state}
   end
 
+  @impl true
+  def handle_info({[:alias | _ref], :dropped}, state) do
+    {:noreply, state}
+  end
+
+  def handle_info(_message, state) do
+    {:noreply, state}
+  end
+
   defp load_latest_config do
     case Loader.load() do
       {:ok, config} ->

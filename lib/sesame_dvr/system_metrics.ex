@@ -15,6 +15,7 @@ defmodule SesameDvr.SystemMetrics do
   @snapshot_cache_key {__MODULE__, :snapshot_cache}
   @disk_snapshot_cache_key {__MODULE__, :disk_snapshot_cache}
   @usage_cache_key {__MODULE__, :usage_cache}
+  @cache_table __MODULE__.Cache
   @snapshot_cache_ttl_ms 5_000
   @disk_snapshot_cache_ttl_ms 10_000
   @beam_top_limit 20
@@ -56,20 +57,16 @@ defmodule SesameDvr.SystemMetrics do
       {opts.include_process_samples, opts.include_os_processes, opts.include_beam_processes,
        opts.include_beam_state_size, opts.include_archive_orphans, opts.disk_cache_ttl_ms}
 
-    cache = :persistent_term.get(@snapshot_cache_key, %{})
+    cache_key = {@snapshot_cache_key, key}
 
-    case Map.get(cache, key) do
+    case cache_get(cache_key) do
       %{cached_at_ms: cached_at_ms, snapshot: snapshot}
       when now_ms - cached_at_ms <= opts.cache_ttl_ms ->
         snapshot
 
       _other ->
         snapshot = build_snapshot(opts)
-
-        :persistent_term.put(
-          @snapshot_cache_key,
-          Map.put(cache, key, %{cached_at_ms: now_ms, snapshot: snapshot})
-        )
+        cache_put(cache_key, %{cached_at_ms: now_ms, snapshot: snapshot})
 
         snapshot
     end
@@ -389,8 +386,8 @@ defmodule SesameDvr.SystemMetrics do
 
   defp cpu_and_process_usage(cpu, processes) do
     current = usage_sample(cpu, processes)
-    previous = :persistent_term.get(@usage_cache_key, nil)
-    :persistent_term.put(@usage_cache_key, current)
+    previous = cache_get(@usage_cache_key)
+    cache_put(@usage_cache_key, current)
 
     {annotate_cpu_usage(cpu, previous),
      annotate_process_usage(processes, previous, current, logical_core_count(cpu))}
@@ -1427,21 +1424,62 @@ defmodule SesameDvr.SystemMetrics do
   defp cached_disk_snapshot(sources, cache_ttl_ms) do
     now_ms = System.monotonic_time(:millisecond)
     key = Enum.map(sources, &disk_source_cache_key/1)
-    cache = :persistent_term.get(@disk_snapshot_cache_key, %{})
+    cache_key = {@disk_snapshot_cache_key, key}
 
-    case Map.get(cache, key) do
+    case cache_get(cache_key) do
       %{cached_at_ms: cached_at_ms, disks: disks} when now_ms - cached_at_ms <= cache_ttl_ms ->
         disks
 
       _other ->
         disks = disk_snapshot_uncached(sources)
-
-        :persistent_term.put(
-          @disk_snapshot_cache_key,
-          Map.put(cache, key, %{cached_at_ms: now_ms, disks: disks})
-        )
+        cache_put(cache_key, %{cached_at_ms: now_ms, disks: disks})
 
         disks
+    end
+  end
+
+  defp cache_get(key, default \\ nil) do
+    case cache_table() do
+      :undefined ->
+        default
+
+      table ->
+        case :ets.lookup(table, key) do
+          [{^key, value}] -> value
+          [] -> default
+        end
+    end
+  end
+
+  defp cache_put(key, value) do
+    case ensure_cache_table() do
+      :undefined -> :ok
+      table -> :ets.insert(table, {key, value})
+    end
+
+    value
+  end
+
+  defp cache_table do
+    :ets.whereis(@cache_table)
+  end
+
+  defp ensure_cache_table do
+    case cache_table() do
+      :undefined ->
+        try do
+          :ets.new(@cache_table, [
+            :named_table,
+            :public,
+            read_concurrency: true,
+            write_concurrency: true
+          ])
+        rescue
+          ArgumentError -> cache_table()
+        end
+
+      table ->
+        table
     end
   end
 
