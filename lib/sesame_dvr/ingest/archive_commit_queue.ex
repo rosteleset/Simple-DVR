@@ -10,20 +10,36 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
   alias SesameDvr.Ingest.ArchiveTargetBroker
 
   @default_config_cache_ttl_ms 1_000
+  @default_shard_count 16
+  @shard_count_env :archive_commit_queue_shards
 
   def start_link(opts \\ []) do
-    GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+    name = Keyword.get(opts, :name, __MODULE__)
+    GenServer.start_link(__MODULE__, opts, name: name)
   end
 
   def pid do
     Process.whereis(__MODULE__)
   end
 
+  def pid(camera_name) when is_binary(camera_name) do
+    camera_name
+    |> shard_index(shard_count())
+    |> shard_name()
+    |> Process.whereis()
+    |> case do
+      pid when is_pid(pid) -> pid
+      nil -> pid()
+    end
+  end
+
+  def pid(_camera_name), do: pid()
+
   def enqueue(
-        {:sesame_dvr_archive_segment_committed, _camera_name, _volume_id, _segment_path,
-         _relative, _hour_key, _unix_ms, _duration} = event
+        {:sesame_dvr_archive_segment_committed, camera_name, _volume_id, _segment_path, _relative,
+         _hour_key, _unix_ms, _duration} = event
       ) do
-    case pid() do
+    case pid(camera_name) do
       nil ->
         commit_once(event)
 
@@ -36,16 +52,29 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
   def enqueue(_event), do: :ok
 
   def stats(timeout \\ 5_000) do
-    case pid() do
-      nil -> %{running: false, pending: 0}
-      _pid -> GenServer.call(__MODULE__, :stats, timeout)
+    case running_shards() do
+      [] ->
+        %{running: false, pending: 0}
+
+      shards ->
+        shards
+        |> Enum.map(fn {index, shard_pid} ->
+          safe_call(
+            shard_pid,
+            :stats,
+            shard_call_timeout(timeout, length(shards)),
+            shard_stats_fallback(index, shard_pid)
+          )
+        end)
+        |> aggregate_stats()
     end
-  catch
-    :exit, _reason -> %{running: false, pending: 0, error: :timeout}
   end
 
   @impl true
   def init(opts) do
+    shard_index = option_int(opts, :shard_index, 0, 0)
+    Process.flag(:trap_exit, shard_index == 0)
+
     {:ok, initial_state(opts)}
   end
 
@@ -61,6 +90,8 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
 
     {:reply,
      %{
+       shardIndex: state.shard_index,
+       shardCount: state.shard_count,
        running: true,
        pending: pending,
        processed: state.processed,
@@ -79,13 +110,17 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
     {:noreply, process_commit(event, state)}
   end
 
+  def handle_info({:EXIT, pid, reason}, state) when is_pid(pid) do
+    {:noreply, maybe_restart_auxiliary_shard(state, pid, reason)}
+  end
+
   def handle_info(message, state) do
     Logger.debug("Archive commit queue ignored unexpected message: #{inspect(message)}")
     {:noreply, state}
   end
 
   defp commit_once(event) do
-    _state = process_commit(event, initial_state([]))
+    _state = process_commit(event, initial_state(start_auxiliary_shards: false))
     :ok
   end
 
@@ -120,7 +155,13 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
   end
 
   defp initial_state(opts) do
+    shard_index = option_int(opts, :shard_index, 0, 0)
+    shard_count = option_int(opts, :shard_count, shard_count(), 1)
+
     %{
+      shard_index: shard_index,
+      shard_count: shard_count,
+      auxiliary_shards: maybe_start_auxiliary_shards(opts, shard_index, shard_count),
       config_cache: nil,
       config_cache_ttl_ms:
         opts
@@ -129,6 +170,170 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
       processed: 0,
       failures: 0
     }
+  end
+
+  defp running_shards do
+    0..(shard_count() - 1)
+    |> Enum.map(fn index -> {index, Process.whereis(shard_name(index))} end)
+    |> Enum.filter(fn {_index, pid} -> is_pid(pid) end)
+  end
+
+  defp shard_call_timeout(timeout, shard_total) when is_integer(timeout) and timeout > 0 do
+    max(50, div(timeout, max(shard_total, 1)))
+  end
+
+  defp shard_call_timeout(timeout, _shard_total), do: timeout
+
+  defp aggregate_stats(shard_stats) do
+    stats = Enum.map(shard_stats, &normalize_shard_stats/1)
+
+    aggregate = %{
+      pending: sum_stats(stats, :pending),
+      running: Enum.any?(stats, &Map.get(&1, :running, false)),
+      processed: sum_stats(stats, :processed),
+      failures: sum_stats(stats, :failures),
+      shardCount: length(stats),
+      shards: stats
+    }
+
+    case Enum.find(stats, &Map.has_key?(&1, :error)) do
+      nil -> aggregate
+      error_stats -> Map.put(aggregate, :error, Map.get(error_stats, :error))
+    end
+  end
+
+  defp normalize_shard_stats(%{} = stats), do: stats
+  defp normalize_shard_stats(_other), do: %{pending: 0, running: false, error: :bad_stats}
+
+  defp sum_stats(stats, key) do
+    Enum.reduce(stats, 0, fn stat, acc ->
+      acc + int_stat(stat, key)
+    end)
+  end
+
+  defp int_stat(stat, key) when is_map(stat) do
+    case Map.get(stat, key, 0) do
+      value when is_integer(value) -> value
+      _other -> 0
+    end
+  end
+
+  defp int_stat(_stat, _key), do: 0
+
+  defp safe_call(pid, message, timeout, fallback) when is_pid(pid) do
+    GenServer.call(pid, message, timeout)
+  catch
+    :exit, _reason -> fallback
+  end
+
+  defp safe_call(_pid, _message, _timeout, fallback), do: fallback
+
+  defp shard_stats_fallback(index, pid) do
+    %{
+      shardIndex: index,
+      pending: 0,
+      running: is_pid(pid) and Process.alive?(pid),
+      error: :timeout,
+      mailboxPending: process_info_value(pid, :message_queue_len, 0),
+      memory: process_info_value(pid, :memory, 0)
+    }
+  end
+
+  defp process_info_value(pid, key, default) when is_pid(pid) do
+    case Process.info(pid, key) do
+      {^key, value} -> value
+      _other -> default
+    end
+  end
+
+  defp process_info_value(_pid, _key, default), do: default
+
+  defp maybe_start_auxiliary_shards(opts, 0, shard_count) when shard_count > 1 do
+    if Keyword.get(opts, :start_auxiliary_shards, true) do
+      1..(shard_count - 1)
+      |> Enum.reduce(%{}, fn index, acc ->
+        case start_auxiliary_shard(index, shard_count, opts) do
+          {:ok, pid} ->
+            Map.put(acc, index, pid)
+
+          {:error, reason} ->
+            Logger.warning(
+              "Archive commit queue failed to start shard=#{index} reason=#{inspect(reason)}"
+            )
+
+            acc
+        end
+      end)
+    else
+      %{}
+    end
+  end
+
+  defp maybe_start_auxiliary_shards(_opts, _shard_index, _shard_count), do: %{}
+
+  defp start_auxiliary_shard(index, shard_count, opts) do
+    shard_opts =
+      opts
+      |> Keyword.put(:name, shard_name(index))
+      |> Keyword.put(:shard_index, index)
+      |> Keyword.put(:shard_count, shard_count)
+      |> Keyword.put(:start_auxiliary_shards, false)
+
+    case GenServer.start_link(__MODULE__, shard_opts, name: shard_name(index)) do
+      {:ok, pid} -> {:ok, pid}
+      {:error, {:already_started, pid}} -> {:ok, pid}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp maybe_restart_auxiliary_shard(%{auxiliary_shards: shards} = state, pid, reason) do
+    case Enum.find(shards, fn {_index, shard_pid} -> shard_pid == pid end) do
+      {index, _pid} ->
+        if reason not in [:normal, :shutdown] do
+          Logger.warning(
+            "Archive commit queue shard exited shard=#{index} reason=#{inspect(reason)}, restarting"
+          )
+        end
+
+        case start_auxiliary_shard(index, state.shard_count, []) do
+          {:ok, new_pid} ->
+            put_in(state.auxiliary_shards[index], new_pid)
+
+          {:error, start_reason} ->
+            Logger.warning(
+              "Archive commit queue failed to restart shard=#{index} reason=#{inspect(start_reason)}"
+            )
+
+            update_in(state.auxiliary_shards, &Map.delete(&1, index))
+        end
+
+      nil ->
+        state
+    end
+  end
+
+  defp shard_count do
+    :sesame_dvr
+    |> Application.get_env(@shard_count_env, @default_shard_count)
+    |> normalize_int(@default_shard_count, 1)
+  end
+
+  defp shard_index(camera_name, shard_count) when is_binary(camera_name) and shard_count > 1 do
+    :erlang.phash2(camera_name, shard_count)
+  end
+
+  defp shard_index(_camera_name, _shard_count), do: 0
+
+  defp shard_name(0), do: __MODULE__
+
+  defp shard_name(index) when is_integer(index) and index > 0 do
+    Module.concat(__MODULE__, "Shard#{index}")
+  end
+
+  defp option_int(opts, key, default, min) do
+    opts
+    |> Keyword.get(key, default)
+    |> normalize_int(default, min)
   end
 
   defp config_context(%{config_cache: %{cached_at_ms: cached_at_ms} = cache} = state)
