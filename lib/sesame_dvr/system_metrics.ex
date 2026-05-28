@@ -46,6 +46,7 @@ defmodule SesameDvr.SystemMetrics do
       include_beam_processes: Keyword.get(opts, :include_beam_processes, true),
       include_beam_state_size: Keyword.get(opts, :include_beam_state_size, false),
       include_archive_orphans: Keyword.get(opts, :include_archive_orphans, true),
+      include_disks: Keyword.get(opts, :include_disks, true),
       disk_cache_ttl_ms: Keyword.get(opts, :disk_cache_ttl_ms, @disk_snapshot_cache_ttl_ms)
     }
   end
@@ -1406,6 +1407,14 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp disk_snapshot(opts) do
+    if opts.include_disks == false do
+      []
+    else
+      do_disk_snapshot(opts)
+    end
+  end
+
+  defp do_disk_snapshot(opts) do
     sources =
       store_config()
       |> disk_sources()

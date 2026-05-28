@@ -15,7 +15,7 @@ defmodule SesameDvr.Retention.Scheduler do
   @urgent_catchup_delay_ms 1_000
   @max_consecutive_catchups 3
   @catchup_deleted_bytes_threshold 10 * 1024 * 1024 * 1024
-  @default_max_cameras_per_tick 10
+  @default_max_cameras_per_tick 1
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)

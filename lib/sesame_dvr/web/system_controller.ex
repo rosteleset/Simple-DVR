@@ -517,7 +517,10 @@ defmodule SesameDvr.Web.SystemController do
           truthy?(params["topStateSize"]),
       include_archive_orphans:
         debug? or truthy?(params["orphans"]) or truthy?(params["archiveOrphans"]) or
-          truthy?(params["include_archive_orphans"]) or truthy?(params["includeArchiveOrphans"])
+          truthy?(params["include_archive_orphans"]) or truthy?(params["includeArchiveOrphans"]),
+      include_disks:
+        debug? or truthy?(params["disks"]) or truthy?(params["includeDisks"]) or
+          truthy?(params["include_disks"])
     ]
   end
 
