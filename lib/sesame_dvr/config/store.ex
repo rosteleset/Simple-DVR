@@ -13,6 +13,7 @@ defmodule SesameDvr.Config.Store do
   @fast_reads Application.compile_env(:sesame_dvr, :config_store_fast_reads, true)
   @public_config_key {__MODULE__, :public_config}
   @indexed_config_key {__MODULE__, :indexed_config}
+  @write_call_timeout_ms 60_000
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -111,81 +112,85 @@ defmodule SesameDvr.Config.Store do
   end
 
   def add_camera(%Config.Camera{} = camera) do
-    GenServer.call(__MODULE__, {:add_camera, camera})
+    write_call({:add_camera, camera})
   end
 
   def update_camera(%Config.Camera{} = camera) do
-    GenServer.call(__MODULE__, {:update_camera, camera})
+    write_call({:update_camera, camera})
   end
 
   def delete_camera(name) when is_binary(name) do
-    GenServer.call(__MODULE__, {:delete_camera, name})
+    write_call({:delete_camera, name})
   end
 
   def add_onvif_device(%Config.OnvifDevice{} = device) do
-    GenServer.call(__MODULE__, {:add_onvif_device, device})
+    write_call({:add_onvif_device, device})
   end
 
   def update_onvif_device(%Config.OnvifDevice{} = device) do
-    GenServer.call(__MODULE__, {:update_onvif_device, device})
+    write_call({:update_onvif_device, device})
   end
 
   def update_onvif_devices(devices) when is_list(devices) do
-    GenServer.call(__MODULE__, {:update_onvif_devices, devices})
+    write_call({:update_onvif_devices, devices})
   end
 
   def delete_onvif_device(id) when is_binary(id) do
-    GenServer.call(__MODULE__, {:delete_onvif_device, id})
+    write_call({:delete_onvif_device, id})
   end
 
   def add_agent(%Config.Agent{} = agent) do
-    GenServer.call(__MODULE__, {:add_agent, agent})
+    write_call({:add_agent, agent})
   end
 
   def update_agent(%Config.Agent{} = agent) do
-    GenServer.call(__MODULE__, {:update_agent, agent})
+    write_call({:update_agent, agent})
   end
 
   def delete_agent(id) when is_binary(id) do
-    GenServer.call(__MODULE__, {:delete_agent, id})
+    write_call({:delete_agent, id})
   end
 
   def update_agent_cameras(agent_id, cameras) when is_binary(agent_id) and is_list(cameras) do
-    GenServer.call(__MODULE__, {:update_agent_cameras, agent_id, cameras})
+    write_call({:update_agent_cameras, agent_id, cameras})
   end
 
   def merge_onvif_devices(devices) when is_list(devices) do
-    GenServer.call(__MODULE__, {:merge_onvif_devices, devices})
+    write_call({:merge_onvif_devices, devices})
   end
 
   def set_camera_enabled(name, enabled) when is_binary(name) and is_boolean(enabled) do
-    GenServer.call(__MODULE__, {:set_camera_enabled, name, enabled})
+    write_call({:set_camera_enabled, name, enabled})
   end
 
   def set_cameras_enabled(names, enabled) when is_list(names) and is_boolean(enabled) do
-    GenServer.call(__MODULE__, {:set_cameras_enabled, names, enabled}, 30_000)
+    write_call({:set_cameras_enabled, names, enabled})
   end
 
   def set_auth_backend_url(url) when is_binary(url) or is_nil(url) do
-    GenServer.call(__MODULE__, {:set_auth_backend_url, normalize_optional_string(url)})
+    write_call({:set_auth_backend_url, normalize_optional_string(url)})
   end
 
   def set_storage_volume_enabled(volume_id, enabled)
       when is_binary(volume_id) and is_boolean(enabled) do
-    GenServer.call(__MODULE__, {:set_storage_volume_enabled, volume_id, enabled})
+    write_call({:set_storage_volume_enabled, volume_id, enabled})
   end
 
   def disable_storage_volume(volume_id) when is_binary(volume_id) do
-    GenServer.call(__MODULE__, {:disable_storage_volume, volume_id})
+    write_call({:disable_storage_volume, volume_id})
   end
 
   def set_storage_volume_writable(volume_id, writable)
       when is_binary(volume_id) and is_boolean(writable) do
-    GenServer.call(__MODULE__, {:set_storage_volume_writable, volume_id, writable})
+    write_call({:set_storage_volume_writable, volume_id, writable})
   end
 
   def update_global_config(updates) when is_map(updates) do
-    GenServer.call(__MODULE__, {:update_global_config, updates})
+    write_call({:update_global_config, updates})
+  end
+
+  defp write_call(message) do
+    GenServer.call(__MODULE__, message, @write_call_timeout_ms)
   end
 
   @impl true
