@@ -107,7 +107,7 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
            duration
          ) do
       :ok ->
-        DiskFlowMetrics.record_archive_commit(camera_name)
+        DiskFlowMetrics.record_archive_segment(camera_name, segment_path, unix_ms)
         Map.update!(state, :processed, &(&1 + 1))
 
       {:error, reason} ->
