@@ -43,6 +43,13 @@ defmodule SesameDvr.Camera.FFmpegLogStore do
     GenServer.cast(__MODULE__, {:clear, camera_name})
   end
 
+  def recent_warnings(camera_names, window_seconds)
+      when is_list(camera_names) and is_integer(window_seconds) do
+    GenServer.call(__MODULE__, {:recent_warnings, camera_names, window_seconds}, 1_000)
+  catch
+    :exit, _reason -> %{}
+  end
+
   @impl true
   def init(state) do
     Process.flag(:fullsweep_after, 10)
@@ -74,6 +81,29 @@ defmodule SesameDvr.Camera.FFmpegLogStore do
       |> Enum.reverse()
 
     {:reply, logs, state}
+  end
+
+  @impl true
+  def handle_call({:recent_warnings, camera_names, window_seconds}, _from, state) do
+    cutoff_unix = System.system_time(:second) - max(window_seconds, 1)
+
+    summaries =
+      camera_names
+      |> Enum.uniq()
+      |> Enum.reduce(%{}, fn camera_name, acc ->
+        entries =
+          state.streams
+          |> Map.get(camera_name, [])
+          |> stream_entries()
+          |> Enum.filter(&recent_warning_entry?(&1, cutoff_unix))
+
+        case warning_summary(entries) do
+          nil -> acc
+          summary -> Map.put(acc, camera_name, summary)
+        end
+      end)
+
+    {:reply, summaries, state}
   end
 
   defp append_entries(state, camera_name, entries) do
@@ -153,6 +183,50 @@ defmodule SesameDvr.Camera.FFmpegLogStore do
   defp normalize_level(level) when is_atom(level), do: Atom.to_string(level)
   defp normalize_level(level) when is_binary(level), do: level
   defp normalize_level(_level), do: "info"
+
+  defp recent_warning_entry?(entry, cutoff_unix) when is_map(entry) do
+    warning_level?(Map.get(entry, :level) || Map.get(entry, "level")) and
+      entry_unix(entry) >= cutoff_unix
+  end
+
+  defp recent_warning_entry?(_entry, _cutoff_unix), do: false
+
+  defp warning_level?(level) when is_binary(level) do
+    level |> String.downcase() |> then(&(&1 in ["warn", "warning", "error"]))
+  end
+
+  defp warning_level?(level) when is_atom(level), do: warning_level?(Atom.to_string(level))
+  defp warning_level?(_level), do: false
+
+  defp warning_summary([]), do: nil
+
+  defp warning_summary(entries) do
+    latest = Enum.max_by(entries, &entry_unix/1, fn -> nil end)
+
+    %{
+      active: true,
+      count: length(entries),
+      source: "ffmpeg",
+      sources: ["ffmpeg"],
+      lastAt: Map.get(latest, :timestamp) || Map.get(latest, "timestamp"),
+      lastAtUnix: entry_unix(latest),
+      lastLevel: Map.get(latest, :level) || Map.get(latest, "level"),
+      lastMessage: Map.get(latest, :message) || Map.get(latest, "message")
+    }
+  end
+
+  defp entry_unix(nil), do: 0
+
+  defp entry_unix(entry) when is_map(entry) do
+    case DateTime.from_iso8601(
+           to_string(Map.get(entry, :timestamp) || Map.get(entry, "timestamp") || "")
+         ) do
+      {:ok, datetime, _offset} -> DateTime.to_unix(datetime)
+      _other -> 0
+    end
+  end
+
+  defp entry_unix(_entry), do: 0
 
   defp normalize_limit(limit) when is_binary(limit) do
     case Integer.parse(limit) do

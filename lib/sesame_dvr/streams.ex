@@ -28,9 +28,11 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Streams.BulkJobStore
   alias SesameDvr.Web.ManagementToken
+  alias SesameDvr.Web.PlaybackWarningThrottle
 
   @min_archive_stale_seconds 300
   @hevc_archive_stale_seconds 900
+  @stream_warning_window_seconds 300
   @default_bulk_runtime_concurrency 20
   @list_latest_entry_concurrency 100
   @list_latest_entry_timeout_ms 50
@@ -68,6 +70,7 @@ defmodule SesameDvr.Streams do
     runtime_statuses = RuntimeState.runtime_statuses(config.cameras)
     onvif_statuses = onvif_statuses(config)
     latest_entries = latest_archive_entries(config, config.cameras)
+    warning_statuses = stream_warning_statuses(config.cameras)
 
     Enum.map(
       config.cameras,
@@ -77,7 +80,8 @@ defmodule SesameDvr.Streams do
         ffprobe_summaries,
         runtime_statuses,
         onvif_statuses,
-        latest_entries
+        latest_entries,
+        warning_statuses
       )
     )
   end
@@ -94,7 +98,8 @@ defmodule SesameDvr.Streams do
            %{name => FFprobeStore.summary_current(camera)},
            RuntimeState.runtime_statuses([camera]),
            onvif_statuses(config),
-           latest_archive_entries(config, [camera])
+           latest_archive_entries(config, [camera]),
+           stream_warning_statuses([camera])
          )}
 
       :error ->
@@ -483,7 +488,9 @@ defmodule SesameDvr.Streams do
       Store.get(),
       %{camera.name => FFprobeStore.summary_current(camera)},
       RuntimeState.runtime_statuses([camera]),
-      onvif_statuses(Store.get())
+      onvif_statuses(Store.get()),
+      nil,
+      stream_warning_statuses([camera])
     )
   end
 
@@ -493,7 +500,8 @@ defmodule SesameDvr.Streams do
          ffprobe_summaries,
          runtime_statuses,
          onvif_statuses,
-         latest_entries \\ nil
+         latest_entries \\ nil,
+         warning_statuses \\ nil
        ) do
     runtime = Map.get(runtime_statuses, camera.name) || RuntimeState.runtime_status(camera)
     ffprobe_summary = Map.get(ffprobe_summaries, camera.name)
@@ -527,9 +535,62 @@ defmodule SesameDvr.Streams do
       onvifEventSource: onvif_event_source(camera, onvif_status, push),
       authMode: camera.auth_mode,
       authToken: camera.auth_token,
+      warningStatus: warning_status(camera.name, warning_statuses),
       archiveStatus: archive_status(camera, runtime, config, ffprobe_summary, latest_entries),
       ffprobeSummary: ffprobe_summary
     }
+  end
+
+  defp stream_warning_statuses(cameras) when is_list(cameras) do
+    names = Enum.map(cameras, & &1.name)
+
+    names
+    |> FFmpegLogStore.recent_warnings(@stream_warning_window_seconds)
+    |> merge_warning_statuses(PlaybackWarningThrottle.stream_warning_summaries(names))
+  end
+
+  defp merge_warning_statuses(left, right) do
+    Map.merge(left || %{}, right || %{}, fn _camera_name, left_status, right_status ->
+      merge_warning_status(left_status, right_status)
+    end)
+  end
+
+  defp merge_warning_status(left, right) do
+    sources =
+      ((Map.get(left, :sources) || []) ++ (Map.get(right, :sources) || []))
+      |> Enum.uniq()
+
+    latest =
+      Enum.max_by([left, right], &(Map.get(&1, :lastAtUnix) || 0), fn -> left end)
+
+    left
+    |> Map.merge(right)
+    |> Map.merge(%{
+      active: true,
+      count: (Map.get(left, :count) || 0) + (Map.get(right, :count) || 0),
+      windowSeconds: @stream_warning_window_seconds,
+      sources: sources,
+      source: Enum.join(sources, ","),
+      lastAtUnix: Map.get(latest, :lastAtUnix),
+      lastAt: Map.get(latest, :lastAt),
+      lastLevel: Map.get(latest, :lastLevel),
+      lastMessage: Map.get(latest, :lastMessage),
+      lastReason: Map.get(latest, :lastReason),
+      lastMode: Map.get(latest, :lastMode)
+    })
+  end
+
+  defp warning_status(camera_name, warning_statuses) when is_map(warning_statuses) do
+    case Map.get(warning_statuses, camera_name) do
+      nil -> inactive_warning_status()
+      status -> Map.put_new(status, :windowSeconds, @stream_warning_window_seconds)
+    end
+  end
+
+  defp warning_status(_camera_name, _warning_statuses), do: inactive_warning_status()
+
+  defp inactive_warning_status do
+    %{active: false, count: 0, windowSeconds: @stream_warning_window_seconds, sources: []}
   end
 
   defp effective_ingest_producer(_config, %Camera{source_type: "push"}), do: "push"

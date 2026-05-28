@@ -62,11 +62,13 @@ defmodule SesameDvr.Web.StreamControllerTest do
     Application.delete_env(:sesame_dvr, :management_token)
     Application.delete_env(:sesame_dvr, :management_allow_remote)
     :sys.replace_state(Store, fn _old_state -> config end)
+    FFmpegLogStore.clear(camera.name)
     FFprobeStore.clear(camera.name)
     :ok = Manager.ensure_started(camera)
 
     on_exit(fn ->
       Manager.stop(camera.name)
+      FFmpegLogStore.clear(camera.name)
       FFprobeStore.clear(camera.name)
 
       for camera <- Store.cameras() do
@@ -104,6 +106,14 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert stream["ingestProducer"] == nil
     assert stream["effectiveIngestProducer"] == "ffmpeg_nif"
     assert stream["ingestStats"] == %{}
+
+    assert stream["warningStatus"] == %{
+             "active" => false,
+             "count" => 0,
+             "sources" => [],
+             "windowSeconds" => 300
+           }
+
     refute Map.has_key?(stream, legacy_key("MirrorEnabled"))
     refute Map.has_key?(stream, legacy_key("MirrorActive"))
     refute Map.has_key?(stream, legacy_key("MirrorStats"))
@@ -276,6 +286,22 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     assert name == camera.name
     assert message == "sample ffmpeg error"
+  end
+
+  test "marks streams with recent warning status", %{camera: camera} do
+    FFmpegLogStore.append(camera.name, :warning, "sample decoder warning", %{source: "ffmpeg"})
+
+    conn = conn(:get, "/api/streams") |> Router.call([])
+
+    assert conn.status == 200
+    assert %{"streams" => [%{"warningStatus" => warning_status}]} = Jason.decode!(conn.resp_body)
+
+    assert warning_status["active"] == true
+    assert warning_status["count"] == 1
+    assert warning_status["windowSeconds"] == 300
+    assert warning_status["sources"] == ["ffmpeg"]
+    assert warning_status["lastLevel"] == "warning"
+    assert warning_status["lastMessage"] == "sample decoder warning"
   end
 
   test "reports source media failures when runtime is alive but no archive is indexed", %{

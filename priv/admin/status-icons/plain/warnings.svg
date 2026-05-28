@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none" role="img" aria-label="Warnings">
+  <title>Warnings</title>
+  <g color="#B45F06" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M32 14 52 50H12L32 14Z" fill="none" stroke="currentColor" stroke-width="4"/>
+    <path d="M32 27v11" stroke="currentColor" stroke-width="4"/>
+    <circle cx="32" cy="45" r="2.5" fill="currentColor"/>
+  </g>
+</svg>

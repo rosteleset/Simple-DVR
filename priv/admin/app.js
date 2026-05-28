@@ -4160,6 +4160,14 @@
         title: tr("ingestMissingTitle", "Потоки, где runtime нужен, но ingest producer не жив")
       },
       {
+        label: tr("streamWarnings", "Warnings"),
+        value: stats.warnings,
+        status: "warnings",
+        filter: "warnings",
+        icon: "warnings",
+        title: tr("streamWarningsTitle", "Потоки, где за последние 5 минут были ошибки или предупреждения")
+      },
+      {
         label: tr("ffmpegNif", "FFmpeg NIF"),
         value: stats.ffmpegNif,
         status: "producer",
@@ -4208,6 +4216,7 @@
       archiveNotWriting: archiveRuntimeStreams.filter((stream) => !archiveWriting(stream)).length,
       ffmpegRunning: runtimeCapable.filter((stream) => stream.runtimeDesired && stream.running).length,
       ffmpegFailed: runtimeCapable.filter((stream) => stream.runtimeDesired && !stream.running).length,
+      warnings: runtimeCapable.filter(streamHasWarnings).length,
       ffmpegNif: runtimeCapable.filter((stream) => effectiveIngestProducer(stream) === "ffmpeg_nif").length,
       restarting: runtimeCapable.filter((stream) => stream.restarting).length
     };
@@ -4244,6 +4253,13 @@
         stream.archiveStatus ? stream.archiveStatus.lagSeconds || "" : "",
         stream.archiveStatus ? stream.archiveStatus.reason || "" : "",
         stream.archiveStatus ? stream.archiveStatus.message || "" : "",
+        stream.warningStatus ? (stream.warningStatus.active ? 1 : 0) : "",
+        stream.warningStatus ? stream.warningStatus.count || "" : "",
+        stream.warningStatus ? stream.warningStatus.lastAtUnix || "" : "",
+        stream.warningStatus ? (stream.warningStatus.sources || []).join(",") : "",
+        stream.warningStatus ? stream.warningStatus.lastReason || "" : "",
+        stream.warningStatus ? stream.warningStatus.lastLevel || "" : "",
+        stream.warningStatus ? stream.warningStatus.lastMessage || "" : "",
         stream.ffprobeSummary ? stream.ffprobeSummary.status || "" : "",
         stream.ffprobeSummary ? stream.ffprobeSummary.videoCodec || "" : "",
         stream.ffprobeSummary ? stream.ffprobeSummary.audioCodec || "" : "",
@@ -4379,6 +4395,8 @@
     const runningWithUptime = stream.running && numberValue(stream.ffmpegUptimeSeconds) > 0;
     const archiveProblem = streamArchiveProblem(stream);
     if (!runningWithUptime) specs.push(producerTagSpec(stream));
+    const warningTag = streamWarningTagSpec(stream);
+    if (warningTag) specs.push(warningTag);
     const archiveProblemTag = archiveProblemTagSpec(stream);
     if (archiveProblemTag) specs.push(archiveProblemTag);
     if (runningWithUptime) {
@@ -4429,6 +4447,41 @@
     }
     specs.push(webrtcTagSpec(stream));
     return specs;
+  }
+
+  function streamWarningTagSpec(stream) {
+    if (!streamHasWarnings(stream)) return null;
+    return {
+      label: "Warnings",
+      status: "warn",
+      filter: "warnings",
+      title: streamWarningTitle(stream.warningStatus)
+    };
+  }
+
+  function streamHasWarnings(stream) {
+    return Boolean(stream && stream.warningStatus && stream.warningStatus.active);
+  }
+
+  function streamWarningTitle(status) {
+    if (!status || !status.active) return "";
+    const windowSeconds = Number(status.windowSeconds) || 300;
+    const parts = [
+      tr("streamWarningsRecentTitle", "За последние {minutes} минут были ошибки или предупреждения", {
+        minutes: Math.max(1, Math.round(windowSeconds / 60))
+      })
+    ];
+    if (Number(status.count) > 0) {
+      parts.push(tr("streamWarningsCount", "событий: {count}", { count: Number(status.count) }));
+    }
+    if (Array.isArray(status.sources) && status.sources.length) {
+      parts.push(`source: ${status.sources.join(", ")}`);
+    }
+    if (status.lastReason) parts.push(`reason: ${status.lastReason}`);
+    if (status.lastLevel) parts.push(`level: ${status.lastLevel}`);
+    if (status.lastAtUnix) parts.push(formatDateTime(Number(status.lastAtUnix)));
+    if (status.lastMessage) parts.push(String(status.lastMessage).slice(0, 160));
+    return parts.join(" · ");
   }
 
   function pushIngestTagSpecs(stream) {
@@ -5015,7 +5068,7 @@
   function matchesSummaryFilter(stream, filter) {
     if (
       isMultiBitrateStream(stream) &&
-      ["runtime-on", "runtime-off", "archive-writing", "archive-not-writing", "ffmpeg-running", "ffmpeg-failed", "producer-ffmpeg-nif", "restarting"].includes(filter)
+      ["runtime-on", "runtime-off", "archive-writing", "archive-not-writing", "ffmpeg-running", "ffmpeg-failed", "producer-ffmpeg-nif", "restarting", "warnings"].includes(filter)
     ) {
       return false;
     }
@@ -5036,6 +5089,8 @@
         return Boolean(stream.runtimeDesired && stream.running);
       case "ffmpeg-failed":
         return Boolean(stream.runtimeDesired && !stream.running);
+      case "warnings":
+        return streamHasWarnings(stream);
       case "producer-ffmpeg-nif":
         return effectiveIngestProducer(stream) === "ffmpeg_nif";
       case "restarting":

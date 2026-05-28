@@ -656,7 +656,8 @@ button.stream-stat:hover,
   border-color: rgba(102, 112, 121, 0.38);
 }
 
-.stream-stat.is-restarting {
+.stream-stat.is-restarting,
+.stream-stat.is-warnings {
   border-color: rgba(180, 95, 6, 0.38);
 }
 
