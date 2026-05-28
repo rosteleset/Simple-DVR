@@ -470,6 +470,7 @@ defmodule SesameDvr.Config.LoaderTest do
       Jason.encode!(%{
         "dvrRoot" => "/var/custom",
         "previewEnabled" => false,
+        "previewMp4CacheEnabled" => false,
         "previewJpegEnabled" => true,
         "previewJpegScale" => "720p",
         "previewMinIntervalMs" => 45_000,
@@ -554,6 +555,7 @@ defmodule SesameDvr.Config.LoaderTest do
     assert Config.segments_root(config) == "/var/custom/segments"
     assert Config.previews_root(config) == "/var/custom/previews"
     assert config.preview_enabled == false
+    assert config.preview_mp4_cache_enabled == false
     assert config.preview_jpeg_enabled == true
     assert config.preview_jpeg_scale == "720p"
     assert config.preview_min_interval_ms == 45_000

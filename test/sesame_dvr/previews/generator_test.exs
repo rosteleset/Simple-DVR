@@ -165,6 +165,62 @@ defmodule SesameDvr.Previews.GeneratorTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "skips mp4 preview export when mp4 cache is disabled" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "volume-a")}
+    camera = %Camera{name: "cam-no-mp4-preview", source: "rtsp://example.invalid/stream"}
+    unix_ms = 1_778_342_400_000
+
+    _segment_path =
+      write_archive_fmp4_segment(volume.root, camera.name, "2026/05/09/12", unix_ms)
+
+    config = %Config{
+      dvr_root: Path.join(root, "legacy"),
+      segment_duration: 4,
+      preview_mp4_cache_enabled: false,
+      preview_jpeg_enabled: false,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    old_config = :sys.get_state(Store)
+    old_export_fun = Application.fetch_env(:sesame_dvr, :preview_mp4_export_fun)
+    test_pid = self()
+
+    Application.put_env(:sesame_dvr, :preview_mp4_export_fun, fn input_url,
+                                                                 output_path,
+                                                                 duration_seconds ->
+      send(test_pid, {:unexpected_preview_export, input_url, output_path, duration_seconds})
+      File.write!(output_path, "unexpected")
+      :ok
+    end)
+
+    on_exit(fn ->
+      restore_app_env(:preview_mp4_export_fun, old_export_fun)
+      :sys.replace_state(Store, fn _state -> old_config end)
+      File.rm_rf(root)
+    end)
+
+    :sys.replace_state(Store, fn _state -> config end)
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: online_status(volume))
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_latest_entry(camera.name)
+
+    entry = SegmentIndex.latest_entry(camera.name)
+    preview_path = Generator.preview_path(config, camera.name, entry, :mp4)
+
+    assert :ok = Generator.generate(camera.name)
+    refute_receive {:unexpected_preview_export, _input_url, _output_path, _duration_seconds}
+    refute File.exists?(preview_path)
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "maps jpeg preview scale to target width" do
     assert Generator.jpeg_preview_width("240p") == 240
     assert Generator.jpeg_preview_width("480p") == 480

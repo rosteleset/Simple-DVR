@@ -84,10 +84,10 @@ stream.
 | `GET` | `/:camera/recording_status.json` | `token` | Flussonic-compatible archive ranges. `from` и `duration` всегда integer seconds. |
 | `GET` | `/:camera/timeline_ranges.json` | `from`, `to`, `bucket`, `token` | Archive ranges для UI timeline с optional bucket aggregation. |
 | `GET` | `/:camera/motion_events.json` | `from`, `to`, `bucket`/`bucketSeconds`, `token` | Агрегированные ONVIF motion intervals по потоку. |
-| `GET` | `/:camera/preview.mp4` | `token` | Самый свежий MP4 preview. |
+| `GET` | `/:camera/preview.mp4` | `token` | Самый свежий MP4 preview или ближайший архивный сегмент при `previewMp4CacheEnabled=false`. |
 | `GET` | `/:camera/preview.jpg` | `token` | Самый свежий JPEG preview. |
 | `GET` | `/:camera/:timestamp-preview.jpg` | `token` | JPEG preview, ближайший к Unix timestamp. |
-| `GET` | `/:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4` | `token` | Date-based MP4 preview. |
+| `GET` | `/:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4` | `token` | Date-based MP4 preview или ближайший архивный сегмент при `previewMp4CacheEnabled=false`. |
 | `GET` | `/:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.jpg` | `token` | Date-based JPEG preview. |
 | `GET` | `/:camera/:resource` | `token` | Generic route для live aliases, preview aliases и других single-resource playback paths. |
 | `GET` | `/:camera/:year/:month/:day/:hour/:minute/:resource` | `token` | Generic route для date-based preview resources. |

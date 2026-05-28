@@ -89,6 +89,10 @@ defmodule SesameDvr.Web.PreviewController do
     end)
   end
 
+  defp latest_preview_path(%Config{preview_mp4_cache_enabled: false}, camera_name, :mp4) do
+    latest_segment_path(camera_name)
+  end
+
   defp latest_preview_path(%Config{} = config, camera_name, format) do
     with {:error, _reason} <- latest_preview_path_from_index(config, camera_name, format),
          {:error, _reason} <-
@@ -220,6 +224,16 @@ defmodule SesameDvr.Web.PreviewController do
     end
   end
 
+  defp date_based_preview_path(
+         %Config{preview_mp4_cache_enabled: false},
+         camera_name,
+         unix,
+         _preview_parts,
+         :mp4
+       ) do
+    nearest_segment_path(camera_name, unix)
+  end
+
   defp date_based_preview_path(%Config{} = config, camera_name, unix, preview_parts, format) do
     with {:error, :preview_not_found} <-
            timestamp_preview_path_from_index(config, camera_name, unix, format) do
@@ -231,6 +245,45 @@ defmodule SesameDvr.Web.PreviewController do
       end
     end
   end
+
+  defp latest_segment_path(camera_name) do
+    case SegmentIndex.latest_entry(camera_name) do
+      entry when is_map(entry) -> segment_path_from_entry(entry)
+      _other -> {:error, :preview_not_found}
+    end
+  catch
+    :exit, _reason -> {:error, :preview_not_found}
+  end
+
+  defp nearest_segment_path(camera_name, unix) do
+    window = @preview_fallback_window_minutes * 60
+
+    camera_name
+    |> SegmentIndex.entries_in_range(max(unix - window, 0), unix + window + 1)
+    |> Enum.sort_by(fn entry ->
+      {abs((entry_unix(entry) || 0) - unix), -entry_sort_key(entry)}
+    end)
+    |> Enum.reduce_while({:error, :preview_not_found}, fn entry, _acc ->
+      case segment_path_from_entry(entry) do
+        {:ok, _segment_path} = ok -> {:halt, ok}
+        {:error, _reason} -> {:cont, {:error, :preview_not_found}}
+      end
+    end)
+  rescue
+    _error -> {:error, :preview_not_found}
+  catch
+    :exit, _reason -> {:error, :preview_not_found}
+  end
+
+  defp segment_path_from_entry(%{full_path: path}) when is_binary(path) do
+    if File.exists?(path), do: {:ok, path}, else: {:error, :preview_not_found}
+  end
+
+  defp segment_path_from_entry(%{path: path}) when is_binary(path) do
+    if File.exists?(path), do: {:ok, path}, else: {:error, :preview_not_found}
+  end
+
+  defp segment_path_from_entry(_entry), do: {:error, :preview_not_found}
 
   defp resolve_preview_path(dvr_root, camera_name, preview_parts, format) do
     preview_dir =

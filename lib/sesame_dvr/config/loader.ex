@@ -62,6 +62,7 @@ defmodule SesameDvr.Config.Loader do
          admin_ui_password_hash: optional_string(raw, "adminUiPasswordHash"),
          management_token_hash: optional_string(raw, "managementTokenHash"),
          preview_enabled: boolean_value(raw, "previewEnabled", true),
+         preview_mp4_cache_enabled: boolean_value(raw, "previewMp4CacheEnabled", true),
          preview_duration: float_value(raw, "previewDuration", 0.2),
          preview_jpeg_enabled: boolean_value(raw, "previewJpegEnabled", false),
          preview_jpeg_scale: preview_jpeg_scale_value(raw, "previewJpegScale", "320p"),

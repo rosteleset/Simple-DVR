@@ -13,6 +13,7 @@ defmodule SesameDvr.Config.WriterTest do
     config = %Config{
       management_token_hash: "pbkdf2_sha256$1$c2FsdA$dmFsdWU",
       preview_enabled: false,
+      preview_mp4_cache_enabled: false,
       preview_jpeg_enabled: true,
       preview_jpeg_scale: "480p",
       preview_min_interval_ms: 45_000,
@@ -58,6 +59,7 @@ defmodule SesameDvr.Config.WriterTest do
     assert encoded["managementTokenHash"] == "pbkdf2_sha256$1$c2FsdA$dmFsdWU"
     refute Map.has_key?(encoded, "rtmpPushEnabled")
     assert encoded["previewEnabled"] == false
+    assert encoded["previewMp4CacheEnabled"] == false
     assert encoded["previewJpegEnabled"] == true
     assert encoded["previewJpegScale"] == "480p"
     assert encoded["previewMinIntervalMs"] == 45_000
@@ -94,6 +96,7 @@ defmodule SesameDvr.Config.WriterTest do
     assert global["adminUiPasswordChangeRequired"] == true
     assert global["managementTokenConfigured"] == true
     assert global["managementTokenSource"] == "config"
+    assert global["previewMp4CacheEnabled"] == false
     assert global["previewJpegScale"] == "480p"
     assert global["webrtcUdpPortRange"] == "40000-40100"
     refute Map.has_key?(encoded, legacy_key("MirrorEnabled"))

@@ -21,8 +21,9 @@
 - Поддерживает статические JPEG-источники: загруженный JPEG сохраняется в `/var/dvr/static-sources`, а `ffmpeg_nif` формирует из него статический H.264/fMP4 поток для архива/HLS и WHEP.
 - Индексирует DVR-сегменты через hour indexes и per-volume catalogs для быстрых рестартов и дешёвых archive status checks.
 - Отдает live и archive плейлисты по HTTP.
-- Генерирует минутные preview-ролики в `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`
-  и, если включено, соответствующие JPEG preview.
+- По умолчанию генерирует MP4 preview-ролики в `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`
+  и, если включено, соответствующие JPEG preview. MP4 preview-cache можно
+  отключить, тогда preview endpoints будут отдавать ближайший архивный сегмент.
 - Сохраняет JSONL-файлы ONVIF motion events в `/var/dvr/onvif-events`.
 - Выполняет retention cleanup внутри Elixir supervision tree.
 - Учитывает лицензионные лимиты камер, retention и активных playback client users.
@@ -104,7 +105,7 @@ mix run --no-halt
 - `DELETE /:camera/whep/:session_id` native WebRTC/WHEP session cleanup
 - `GET /:camera/recording_status.json`
 - `GET /:camera/motion_events.json?from=<unix>&to=<unix>` ONVIF motion events для timeline
-- `GET /:camera/preview.mp4` самый свежий MP4 preview
+- `GET /:camera/preview.mp4` самый свежий MP4 preview или ближайший архивный сегмент, если MP4 preview-cache отключён
 - `GET /:camera/preview.jpg` самый свежий JPEG preview при включенном `previewJpegEnabled`
 - `GET /:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4`
 - `GET /:camera/:timestamp-preview.jpg` JPEG preview, ближайший к Unix timestamp
@@ -182,6 +183,7 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 - `dvrRoot`: базовая директория DVR (по умолчанию `/var/dvr`); для default SingleVolume сегменты пишутся в `dvrRoot/segments`, preview-ролики в `dvrRoot/previews`, загруженные статические JPEG-источники в `dvrRoot/static-sources`, JSONL-файлы ONVIF events в `dvrRoot/onvif-events`
 - `storage`: опциональный блок SingleVolume/MultiVolume хранилища; без него автоматически используется volume `default` с root=`dvrRoot`. В MultiVolume режиме archive URLs используют `/dvr/v/<volume_id>/...`, а writer выбирает volume по policy `single`, `round_robin`, `weighted_round_robin` или `least_used`. Подробно: [docs/dvr-storage-configuration.ru.md](./docs/dvr-storage-configuration.ru.md).
 - `previewEnabled`: включает периодическую генерацию preview-роликов; на больших инсталляциях можно отключить
+- `previewMp4CacheEnabled`: если true, хранит отдельные MP4 preview-файлы с длительностью `previewDuration`; если false, MP4 preview-файлы не пишутся, а MP4 preview endpoints отдают ближайший архивный сегмент
 - `previewJpegEnabled`: дополнительно сохраняет JPEG preview рядом с MP4 preview и отдает их через `/:camera/preview.jpg` и `/:camera/:timestamp-preview.jpg`
 - `previewJpegScale`: ширина JPEG preview, одно из `240p`, `320p`, `480p`, `720p`, `1080p` или `original`; по умолчанию `320p`
 - `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: период сканирования, параллелизм и минимальный интервал повторной попытки генерации preview для одной камеры

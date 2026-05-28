@@ -99,7 +99,7 @@ Production `ffmpeg_nif` больше не пишет через staging HLS/fMP4
 `archive_fmp4_direct`. H.264 и HEVC video packets дополнительно могут
 передаваться в native WebRTC/WHEP broadcaster без транскодирования.
 
-Preview-файлы отделены от archive segments:
+По умолчанию MP4 preview-файлы отделены от archive segments:
 
 ```text
 dvrRoot/previews/<camera>/YYYY-MM-DD/HH/YYYYMMDD_HHMM_preview.mp4
@@ -110,6 +110,9 @@ JPEG preview генерируются только при включенном `
 отдаются как `/:camera/preview.jpg` для последнего изображения и
 `/:camera/:timestamp-preview.jpg` для Unix timestamp; timestamp-запросы
 возвращают ближайший доступный JPEG preview, если точной минуты нет.
+Если `previewMp4CacheEnabled=false`, MP4 preview-файлы не пишутся, а
+`/:camera/preview.mp4` и date-based MP4 preview URLs отдают ближайший
+self-initializing архивный segment.
 
 ## Путь записи
 
@@ -233,7 +236,9 @@ restarts с jitter и cooldown, чтобы restart storm был размазан
 minute key, применяет per-camera throttle через `previewMinIntervalMs` и
 запускает generation с bounded concurrency. `Previews.Generator` использует
 native preview/export helpers из `ffmpeg_nif`; CLI `ffmpeg` fallback удалён.
-Генерацию preview можно отключить глобально через `previewEnabled`.
+Генерацию preview можно отключить глобально через `previewEnabled`; только
+генерацию отдельных MP4 preview-файлов можно отключить через
+`previewMp4CacheEnabled`.
 
 `Retention.Cleaner` удаляет expired archive hour directories и preview files в
 пределах per-camera budgets, прекращает сканирование текущего hour, когда

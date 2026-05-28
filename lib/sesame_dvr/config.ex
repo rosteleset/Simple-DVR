@@ -20,6 +20,7 @@ defmodule SesameDvr.Config do
             admin_ui_password_hash: nil,
             management_token_hash: nil,
             preview_enabled: true,
+            preview_mp4_cache_enabled: true,
             preview_duration: 0.2,
             preview_jpeg_enabled: false,
             preview_jpeg_scale: "320p",

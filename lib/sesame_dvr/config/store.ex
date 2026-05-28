@@ -721,6 +721,7 @@ defmodule SesameDvr.Config.Store do
 
   @boolean_global_keys MapSet.new([
                          "previewEnabled",
+                         "previewMp4CacheEnabled",
                          "previewJpegEnabled",
                          "archiveStaleRestartEnabled"
                        ])

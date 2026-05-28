@@ -21,8 +21,9 @@ Repository: `https://gitap.ru/SesameWare/SesameDVR.git`
 - Supports static JPEG sources: an uploaded JPEG is stored under `/var/dvr/static-sources` and `ffmpeg_nif` turns it into a static H.264/fMP4 stream for archive/HLS and WHEP.
 - Indexes DVR segments through hour indexes and per-volume catalogs for fast restarts and cheap archive status checks.
 - Serves live and archive playlists over HTTP.
-- Generates minute preview clips in `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`
-  and, when enabled, matching JPEG previews.
+- Generates minute MP4 preview clips in `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`
+  by default and, when enabled, matching JPEG previews. MP4 preview caching can
+  be disabled so preview endpoints serve the nearest archive segment instead.
 - Stores ONVIF motion-event JSONL files under `/var/dvr/onvif-events`.
 - Runs retention cleanup inside the Elixir supervision tree.
 - Enforces license limits for cameras, retention, and active playback client users.
@@ -71,7 +72,7 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `DELETE /:camera/whep/:session_id` native WebRTC/WHEP session cleanup
 - `GET /:camera/recording_status.json`
 - `GET /:camera/motion_events.json?from=<unix>&to=<unix>` ONVIF motion events for the timeline
-- `GET /:camera/preview.mp4` latest MP4 preview
+- `GET /:camera/preview.mp4` latest MP4 preview or nearest archive segment when MP4 preview caching is disabled
 - `GET /:camera/preview.jpg` latest JPEG preview when `previewJpegEnabled` is enabled
 - `GET /:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4`
 - `GET /:camera/:timestamp-preview.jpg` JPEG preview nearest to the Unix timestamp
@@ -155,6 +156,7 @@ Key parameters:
 - `dvrRoot`: base DVR directory (defaults to `/var/dvr`); for the default SingleVolume, segments are written to `dvrRoot/segments`, preview clips to `dvrRoot/previews`, uploaded static JPEG stream sources to `dvrRoot/static-sources`, and ONVIF event JSONL files to `dvrRoot/onvif-events`
 - `storage`: optional SingleVolume/MultiVolume storage block; without it Sesame DVR uses volume `default` with root=`dvrRoot`. In MultiVolume mode archive URLs use `/dvr/v/<volume_id>/...`, and the writer selects a volume with policy `single`, `round_robin`, `weighted_round_robin`, or `least_used`.
 - `previewEnabled`: enables periodic preview clip generation; can be disabled for large installations
+- `previewMp4CacheEnabled`: when true, stores separate MP4 preview files using `previewDuration`; when false, no MP4 preview files are written and MP4 preview endpoints serve the nearest archive segment instead
 - `previewJpegEnabled`: additionally stores JPEG previews next to MP4 previews and serves them through `/:camera/preview.jpg` and `/:camera/:timestamp-preview.jpg`
 - `previewJpegScale`: JPEG preview width, one of `240p`, `320p`, `480p`, `720p`, `1080p`, or `original`; defaults to `320p`
 - `previewCheckInterval`, `previewMaxConcurrency`, `previewMinIntervalMs`: scan interval, concurrency, and minimum retry interval for preview generation per camera

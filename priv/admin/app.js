@@ -49,6 +49,7 @@
     ffmpegRestartDelayMs: "integer",
     cameraStopTimeoutMs: "integer",
     previewEnabled: "boolean",
+    previewMp4CacheEnabled: "boolean",
     previewDuration: "number",
     previewJpegEnabled: "boolean",
     previewJpegScale: "string",
@@ -2601,17 +2602,22 @@
 
   function syncPreviewJpegToggle() {
     const previewEnabled = document.querySelector('[data-global-config-field="previewEnabled"]');
-    const previewJpegEnabled = document.querySelector('[data-global-config-field="previewJpegEnabled"]');
-    if (!previewEnabled || !previewJpegEnabled) return;
+    const dependentFields = [
+      document.querySelector('[data-global-config-field="previewMp4CacheEnabled"]'),
+      document.querySelector('[data-global-config-field="previewJpegEnabled"]')
+    ].filter(Boolean);
+    if (!previewEnabled || dependentFields.length === 0) return;
 
     const disabled = !previewEnabled.checked;
-    previewJpegEnabled.disabled = disabled;
+    dependentFields.forEach((field) => {
+      field.disabled = disabled;
 
-    const label = previewJpegEnabled.closest("label");
-    if (label) {
-      label.classList.toggle("is-disabled", disabled);
-      label.setAttribute("aria-disabled", String(disabled));
-    }
+      const label = field.closest("label");
+      if (label) {
+        label.classList.toggle("is-disabled", disabled);
+        label.setAttribute("aria-disabled", String(disabled));
+      }
+    });
   }
 
   function normalizeMultiBitrateStream(stream) {

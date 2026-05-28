@@ -98,7 +98,7 @@ path: it receives a target from `ArchiveTargetBroker` and passes
 `archive_fmp4_direct` to the native writer. H.264 and HEVC video packets can
 also be forwarded to the native WebRTC/WHEP broadcaster without transcoding.
 
-Preview files are separate from archive segments:
+By default, MP4 preview files are separate from archive segments:
 
 ```text
 dvrRoot/previews/<camera>/YYYY-MM-DD/HH/YYYYMMDD_HHMM_preview.mp4
@@ -109,6 +109,9 @@ JPEG previews are generated only when `previewJpegEnabled` is enabled. They are
 served as `/:camera/preview.jpg` for the latest image and
 `/:camera/:timestamp-preview.jpg` for a Unix timestamp; timestamp requests fall
 back to the nearest available JPEG preview when the exact minute is missing.
+When `previewMp4CacheEnabled=false`, MP4 preview files are not written and
+`/:camera/preview.mp4` plus date-based MP4 preview URLs serve the nearest
+self-initializing archive segment instead.
 
 ## Recording Flow
 
@@ -222,7 +225,8 @@ with jitter and cooldown, so restart storms are spread out over time.
 applies per-camera throttling via `previewMinIntervalMs`, and runs generation
 with bounded concurrency. `Previews.Generator` uses native preview/export
 helpers from `ffmpeg_nif`; the CLI `ffmpeg` fallback has been removed. Preview
-generation can be disabled globally with `previewEnabled`.
+generation can be disabled globally with `previewEnabled`; only separate MP4
+preview file generation can be disabled with `previewMp4CacheEnabled`.
 
 `Retention.Cleaner` deletes expired archive hour directories and preview files
 within per-camera budgets, stops scanning a current hour once filenames show

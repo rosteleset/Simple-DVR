@@ -1,6 +1,7 @@
 {
   "dvrRoot": "/var/dvr",
   "previewEnabled": true,
+  "previewMp4CacheEnabled": true,
   "previewCheckInterval": 15000,
   "previewMaxConcurrency": 1,
   "previewJpegScale": "320p",

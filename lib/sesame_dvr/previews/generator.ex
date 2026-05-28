@@ -90,41 +90,59 @@ defmodule SesameDvr.Previews.Generator do
   def jpeg_preview_width(_preview_jpeg_scale), do: 320
 
   defp generate_self_initializing_previews(config, camera_name, segment_path, entry) do
-    preview_path = preview_path(config, camera_name, entry, :mp4)
+    mp4_path = preview_path(config, camera_name, entry, :mp4)
+    jpg_path = if config.preview_jpeg_enabled, do: preview_path(config, camera_name, entry, :jpg)
 
-    if is_nil(preview_path) do
+    output_paths =
+      [
+        if(config.preview_mp4_cache_enabled, do: mp4_path),
+        jpg_path
+      ]
+      |> Enum.filter(&is_binary/1)
+
+    if output_paths == [] do
       :ok
     else
-      with :ok <- File.mkdir_p(Path.dirname(preview_path)) do
+      with :ok <- ensure_preview_dirs(output_paths) do
         jpg_result =
-          if config.preview_jpeg_enabled do
-            case preview_path(config, camera_name, entry, :jpg) do
-              nil ->
-                :ok
-
-              path ->
-                maybe_run_self_initializing_preview_jpeg_ffmpeg(
-                  config,
-                  camera_name,
-                  segment_path,
-                  path
-                )
-            end
+          if is_binary(jpg_path) do
+            maybe_run_self_initializing_preview_jpeg_ffmpeg(
+              config,
+              camera_name,
+              segment_path,
+              jpg_path
+            )
           else
             :ok
           end
 
         mp4_result =
-          maybe_run_self_initializing_preview_ffmpeg(
-            camera_name,
-            config.preview_duration,
-            segment_path,
-            preview_path
-          )
+          if config.preview_mp4_cache_enabled and is_binary(mp4_path) do
+            maybe_run_self_initializing_preview_ffmpeg(
+              camera_name,
+              config.preview_duration,
+              segment_path,
+              mp4_path
+            )
+          else
+            :ok
+          end
 
         combined_result([mp4_result, jpg_result])
       end
     end
+  end
+
+  defp ensure_preview_dirs(paths) do
+    paths
+    |> Enum.map(&Path.dirname/1)
+    |> Enum.uniq()
+    |> Enum.reduce_while(:ok, fn dir, :ok ->
+      case File.mkdir_p(dir) do
+        :ok -> {:cont, :ok}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
   end
 
   defp combined_result(results) do

@@ -470,7 +470,7 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert conn.status == 200
     assert get_resp_header(conn, "access-control-allow-origin") == ["*"]
-    assert get_resp_header(conn, "access-control-allow-methods") == ["GET, HEAD, OPTIONS"]
+    assert get_resp_header(conn, "access-control-allow-methods") == ["GET, HEAD, POST, OPTIONS"]
 
     assert get_resp_header(conn, "access-control-expose-headers") == [
              "accept-ranges, cache-control, content-length, content-range, content-type"
@@ -1249,6 +1249,31 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert conn.status == 200
     assert conn.resp_body == "preview"
+  end
+
+  test "serves latest mp4 preview from latest segment when mp4 preview cache is disabled", %{
+    camera_name: camera_name,
+    segments_root: segments_root
+  } do
+    :sys.replace_state(Store, fn config -> %{config | preview_mp4_cache_enabled: false} end)
+
+    conn = conn(:get, "/#{camera_name}/preview.mp4") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body == File.read!(Path.join([segments_root, camera_name, @second_relative]))
+  end
+
+  test "serves date-based mp4 preview from nearest segment when mp4 preview cache is disabled",
+       %{
+         camera_name: camera_name,
+         segments_root: segments_root
+       } do
+    :sys.replace_state(Store, fn config -> %{config | preview_mp4_cache_enabled: false} end)
+
+    conn = conn(:get, "/#{camera_name}/2024/02/28/10/00/04-preview.mp4") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body == File.read!(Path.join([segments_root, camera_name, @second_relative]))
   end
 
   test "serves latest jpeg preview", %{camera_name: camera_name} do

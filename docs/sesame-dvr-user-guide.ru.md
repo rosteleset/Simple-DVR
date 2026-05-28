@@ -372,7 +372,9 @@ HLS и WebRTC также учитывают лицензионный лимит 
 
 Sesame DVR может генерировать короткие preview MP4, а также JPG frames, если это
 включено в настройках. Preview является cache: его можно потерять и
-пересоздать из сегментов.
+пересоздать из сегментов. Если `previewMp4CacheEnabled=false`, отдельные MP4
+preview-файлы не создаются: MP4 preview endpoints используют ближайший архивный
+сегмент, а `previewDuration` относится только к режиму отдельного MP4 cache.
 
 ## ONVIF и события движения
 
@@ -636,7 +638,8 @@ segments переходят на другой writable volume. Сводка arch
 - `ONVIF events poll interval default, sec`;
 - `Cleanup interval minutes`;
 - `Archive stale restart after seconds`;
-- `Generate MP4 previews`;
+- `Enable preview generation`;
+- `Generate separate MP4 preview files`;
 - `Also generate JPG frames`;
 - `Archive stale restart`.
 

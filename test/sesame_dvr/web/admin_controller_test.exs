@@ -42,6 +42,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert conn.resp_body =~ ~s(data-i18n="interfaceLanguage")
     assert conn.resp_body =~ ~s(data-global-config-field="interfaceLanguage")
     assert conn.resp_body =~ ~s(data-global-config-field="ingestProducer")
+    assert conn.resp_body =~ ~s(data-global-config-field="previewMp4CacheEnabled")
     assert conn.resp_body =~ ~s(data-global-config-field="previewJpegEnabled")
     assert conn.resp_body =~ ~s(data-global-config-field="previewJpegScale")
     assert conn.resp_body =~ ~s(data-global-config-field="previewMaxConcurrency")

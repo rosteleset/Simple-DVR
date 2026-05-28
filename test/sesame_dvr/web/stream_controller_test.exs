@@ -1130,6 +1130,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "dvrRoot" => dvr_root,
              "ingestProducer" => "ffmpeg_nif",
              "onvifEventPullIntervalMs" => 10_000,
+             "previewMp4CacheEnabled" => true,
              "previewJpegEnabled" => false,
              "previewJpegScale" => "320p",
              "previewMaxConcurrency" => 1,
@@ -1147,6 +1148,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
           "authBackendUrl" => "https://auth.example.test/play",
           "ingestProducer" => "ffmpeg_nif",
           "onvifEventPullIntervalMs" => 7_000,
+          "previewMp4CacheEnabled" => false,
           "previewJpegEnabled" => true,
           "previewJpegScale" => "480p",
           "previewMaxConcurrency" => 4,
@@ -1164,6 +1166,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "authBackendUrl" => "https://auth.example.test/play",
              "ingestProducer" => "ffmpeg_nif",
              "onvifEventPullIntervalMs" => 7_000,
+             "previewMp4CacheEnabled" => false,
              "previewJpegEnabled" => true,
              "previewJpegScale" => "480p",
              "previewMaxConcurrency" => 4,
@@ -1175,6 +1178,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert Store.get().auth_backend_url == "https://auth.example.test/play"
     assert Store.get().ingest_producer == "ffmpeg_nif"
     assert Store.get().onvif_event_pull_interval_ms == 7_000
+    assert Store.get().preview_mp4_cache_enabled == false
     assert Store.get().preview_jpeg_enabled == true
     assert Store.get().preview_jpeg_scale == "480p"
     assert Store.get().preview_max_concurrency == 4
@@ -1186,6 +1190,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert persisted["authBackendUrl"] == "https://auth.example.test/play"
     assert persisted["ingestProducer"] == "ffmpeg_nif"
     assert persisted["onvifEventPullIntervalMs"] == 7_000
+    assert persisted["previewMp4CacheEnabled"] == false
     assert persisted["previewJpegEnabled"] == true
     assert persisted["previewJpegScale"] == "480p"
     assert persisted["previewMaxConcurrency"] == 4

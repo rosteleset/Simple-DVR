@@ -37,6 +37,7 @@ defmodule SesameDvr.Config.Writer do
       "cameraStopTimeoutMs" => config.camera_stop_timeout_ms,
       "interfaceLanguage" => config.interface_language,
       "previewEnabled" => config.preview_enabled,
+      "previewMp4CacheEnabled" => config.preview_mp4_cache_enabled,
       "previewDuration" => config.preview_duration,
       "previewJpegEnabled" => config.preview_jpeg_enabled,
       "previewJpegScale" => config.preview_jpeg_scale,
