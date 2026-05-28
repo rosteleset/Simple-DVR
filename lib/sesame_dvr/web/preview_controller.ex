@@ -8,10 +8,12 @@ defmodule SesameDvr.Web.PreviewController do
   alias SesameDvr.Previews.Generator
   alias SesameDvr.Profiling
   alias SesameDvr.DVR.Timestamps
+  alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
 
   @preview_filename_regex ~r/^(\d{8}_\d{4})_preview\.(mp4|jpg)$/
+  @source_shard_preview_filename_regex ~r/^(\d+)_preview\.(mp4|jpg)$/
   @timestamp_jpeg_resource_regex ~r/^(\d+)-preview\.jpg$/
   @preview_fallback_window_minutes 10
 
@@ -94,7 +96,9 @@ defmodule SesameDvr.Web.PreviewController do
   end
 
   defp latest_preview_path(%Config{storage: %Config.Storage{}} = config, camera_name, format) do
-    with {:error, _reason} <- latest_preview_path_from_hot_index(config, camera_name, format) do
+    with {:error, _reason} <- latest_preview_path_from_hot_index(config, camera_name, format),
+         {:error, _reason} <-
+           latest_source_shard_preview_path_from_filesystem(config, camera_name, format) do
       latest_preview_path_from_filesystem(Config.previews_root(config), camera_name, format)
     end
   end
@@ -253,6 +257,24 @@ defmodule SesameDvr.Web.PreviewController do
     nearest_segment_path(camera_name, unix)
   end
 
+  defp date_based_preview_path(
+         %Config{storage: %Config.Storage{}} = config,
+         camera_name,
+         unix,
+         preview_parts,
+         format
+       ) do
+    with {:error, :preview_not_found} <-
+           source_shard_preview_path_from_filesystem(config, camera_name, unix, format) do
+      Config.previews_root(config)
+      |> resolve_preview_path(camera_name, preview_parts, format)
+      |> case do
+        {:ok, _preview_path} = ok -> ok
+        :error -> {:error, :preview_not_found}
+      end
+    end
+  end
+
   defp date_based_preview_path(%Config{} = config, camera_name, unix, preview_parts, format) do
     with {:error, :preview_not_found} <-
            timestamp_preview_path_from_index(config, camera_name, unix, format) do
@@ -382,6 +404,31 @@ defmodule SesameDvr.Web.PreviewController do
 
   defp timestamp_preview_path(config, camera_name, unix, format)
        when is_integer(unix) and format in [:mp4, :jpg] do
+    do_timestamp_preview_path(config, camera_name, unix, format)
+  end
+
+  defp do_timestamp_preview_path(
+         %Config{storage: %Config.Storage{}} = config,
+         camera_name,
+         unix,
+         format
+       ) do
+    with {:error, :preview_not_found} <-
+           source_shard_preview_path_from_filesystem(config, camera_name, unix, format),
+         {:ok, preview_parts} <- preview_parts_from_unix_safe(unix) do
+      dvr_root = Config.previews_root(config)
+
+      preview_dir =
+        Path.join([dvr_root, camera_name, preview_parts.day_dir, preview_parts.hour_dir])
+
+      case exact_preview_path(preview_dir, preview_parts.minute_key, format) do
+        {:ok, _preview_path} = ok -> ok
+        :error -> nearest_preview_path_from_filesystem(dvr_root, camera_name, unix, format)
+      end
+    end
+  end
+
+  defp do_timestamp_preview_path(config, camera_name, unix, format) do
     with {:error, :preview_not_found} <-
            timestamp_preview_path_from_index(config, camera_name, unix, format),
          {:ok, preview_parts} <- preview_parts_from_unix_safe(unix) do
@@ -395,6 +442,65 @@ defmodule SesameDvr.Web.PreviewController do
         :error -> nearest_preview_path_from_filesystem(dvr_root, camera_name, unix, format)
       end
     end
+  end
+
+  defp source_shard_preview_path_from_filesystem(
+         %Config{storage: %Config.Storage{}} = config,
+         camera_name,
+         unix,
+         format
+       )
+       when is_binary(camera_name) and is_integer(unix) and format in [:mp4, :jpg] do
+    window = @preview_fallback_window_minutes * 60
+    requested_unix_ms = unix * 1_000
+
+    config
+    |> Config.storage_volumes()
+    |> enabled_storage_volumes()
+    |> Enum.flat_map(fn volume ->
+      source_shard_preview_candidates_for_time(volume, camera_name, unix, window, format)
+    end)
+    |> Enum.filter(fn {unix_ms, _path} ->
+      abs(unix_ms - requested_unix_ms) <= window * 1_000
+    end)
+    |> Enum.min_by(
+      fn {unix_ms, _path} -> {abs(unix_ms - requested_unix_ms), -unix_ms} end,
+      fn -> nil end
+    )
+    |> case do
+      {_unix_ms, path} -> {:ok, path}
+      nil -> {:error, :preview_not_found}
+    end
+  end
+
+  defp source_shard_preview_path_from_filesystem(_config, _camera_name, _unix, _format) do
+    {:error, :preview_not_found}
+  end
+
+  defp latest_source_shard_preview_path_from_filesystem(
+         %Config{storage: %Config.Storage{}} = config,
+         camera_name,
+         format
+       )
+       when is_binary(camera_name) and format in [:mp4, :jpg] do
+    config
+    |> Config.storage_volumes()
+    |> enabled_storage_volumes()
+    |> Enum.flat_map(fn volume ->
+      case latest_source_shard_preview_candidate(volume, camera_name, format) do
+        nil -> []
+        candidate -> [candidate]
+      end
+    end)
+    |> Enum.max_by(fn {unix_ms, _path} -> unix_ms end, fn -> nil end)
+    |> case do
+      {_unix_ms, path} -> {:ok, path}
+      nil -> {:error, :preview_not_found}
+    end
+  end
+
+  defp latest_source_shard_preview_path_from_filesystem(_config, _camera_name, _format) do
+    {:error, :preview_not_found}
   end
 
   defp preview_path_from_entry(%Config{} = config, camera_name, entry, format) do
@@ -559,6 +665,135 @@ defmodule SesameDvr.Web.PreviewController do
     else
       _other -> {:error, :bad_preview_key}
     end
+  end
+
+  defp enabled_storage_volumes(volumes) when is_list(volumes) do
+    Enum.filter(volumes, &(&1.enabled != false and is_binary(&1.root)))
+  end
+
+  defp enabled_storage_volumes(_volumes), do: []
+
+  defp source_shard_preview_candidates_for_time(volume, camera_name, unix, window, format) do
+    unix
+    |> source_shard_hour_keys(window)
+    |> Enum.flat_map(fn hour_key ->
+      volume
+      |> ArchiveStorage.hour_path(camera_name, hour_key)
+      |> ArchiveStorage.preview_dir_for_hour()
+      |> source_shard_preview_candidates_in_dir(format)
+    end)
+  end
+
+  defp source_shard_hour_keys(unix, window) do
+    from_unix = max(unix - window, 0)
+    to_unix = max(unix + window, from_unix)
+    from_hour = div(from_unix, 3_600) * 3_600
+    to_hour = div(to_unix, 3_600) * 3_600
+
+    from_hour
+    |> Stream.iterate(&(&1 + 3_600))
+    |> Enum.take_while(&(&1 <= to_hour))
+    |> Enum.map(&source_shard_hour_key/1)
+  end
+
+  defp source_shard_hour_key(unix) do
+    {:ok, datetime} = DateTime.from_unix(unix)
+
+    [
+      pad_int(datetime.year, 4),
+      pad_int(datetime.month, 2),
+      pad_int(datetime.day, 2),
+      pad_int(datetime.hour, 2)
+    ]
+    |> Path.join()
+  end
+
+  defp latest_source_shard_preview_candidate(volume, camera_name, format) do
+    volume
+    |> ArchiveStorage.camera_path(camera_name)
+    |> latest_source_shard_preview_candidate_in_camera_path(format)
+  end
+
+  defp latest_source_shard_preview_candidate_in_camera_path(camera_path, format) do
+    camera_path
+    |> descending_ls()
+    |> Enum.reduce_while(nil, fn year_dir, _acc ->
+      case latest_source_shard_preview_candidate_in_year(Path.join(camera_path, year_dir), format) do
+        nil -> {:cont, nil}
+        candidate -> {:halt, candidate}
+      end
+    end)
+  end
+
+  defp latest_source_shard_preview_candidate_in_year(year_path, format) do
+    year_path
+    |> descending_ls()
+    |> Enum.reduce_while(nil, fn month_dir, _acc ->
+      case latest_source_shard_preview_candidate_in_month(Path.join(year_path, month_dir), format) do
+        nil -> {:cont, nil}
+        candidate -> {:halt, candidate}
+      end
+    end)
+  end
+
+  defp latest_source_shard_preview_candidate_in_month(month_path, format) do
+    month_path
+    |> descending_ls()
+    |> Enum.reduce_while(nil, fn day_dir, _acc ->
+      case latest_source_shard_preview_candidate_in_day(Path.join(month_path, day_dir), format) do
+        nil -> {:cont, nil}
+        candidate -> {:halt, candidate}
+      end
+    end)
+  end
+
+  defp latest_source_shard_preview_candidate_in_day(day_path, format) do
+    day_path
+    |> descending_ls()
+    |> Enum.reduce_while(nil, fn hour_dir, _acc ->
+      hour_path = Path.join(day_path, hour_dir)
+      preview_dir = ArchiveStorage.preview_dir_for_hour(hour_path)
+
+      case latest_source_shard_preview_candidate_in_dir(preview_dir, format) do
+        nil -> {:cont, nil}
+        candidate -> {:halt, candidate}
+      end
+    end)
+  end
+
+  defp latest_source_shard_preview_candidate_in_dir(preview_dir, format) do
+    preview_dir
+    |> source_shard_preview_candidates_in_dir(format)
+    |> Enum.max_by(fn {unix_ms, _path} -> unix_ms end, fn -> nil end)
+  end
+
+  defp source_shard_preview_candidates_in_dir(preview_dir, format) do
+    extension = Atom.to_string(format)
+
+    case File.ls(preview_dir) do
+      {:ok, entries} ->
+        Enum.flat_map(entries, fn entry ->
+          case Regex.run(@source_shard_preview_filename_regex, entry, capture: :all_but_first) do
+            [unix_ms, ^extension] ->
+              case Integer.parse(unix_ms) do
+                {unix_ms, ""} -> [{unix_ms, Path.join(preview_dir, entry)}]
+                _other -> []
+              end
+
+            _other ->
+              []
+          end
+        end)
+
+      {:error, _reason} ->
+        []
+    end
+  end
+
+  defp pad_int(value, size) when is_integer(value) do
+    value
+    |> Integer.to_string()
+    |> String.pad_leading(size, "0")
   end
 
   defp content_type(:mp4), do: "video/mp4"
