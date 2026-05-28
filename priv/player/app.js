@@ -793,8 +793,8 @@
   }
 
   async function loadTimelineRanges(key = rangeViewKey() || "initial", options = {}) {
+    if (!key || state.rangesLoadingKey === key) return;
     if (!options.force && state.rangesLoadedKey === key) return;
-    if (!key || (!options.force && state.rangesLoadingKey === key)) return;
     const view = parseRangeViewKey(key);
     if (!view) return;
 
