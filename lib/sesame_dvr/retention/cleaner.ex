@@ -19,6 +19,8 @@ defmodule SesameDvr.Retention.Cleaner do
   @preview_file_regex ~r/^(\d{8})_(\d{4})_preview\.(?:mp4|jpg)$/
   @default_max_expired_dirs_per_camera 24
   @default_max_expired_files_per_camera 2_000
+  @retention_catalog_cache_table :sesame_dvr_retention_catalog_cache
+  @default_retention_catalog_cache_ttl_ms 300_000
 
   def cleanup(dvr_root, cameras) when is_binary(dvr_root) and is_list(cameras) do
     cleanup(dvr_root, cameras, System.system_time(:millisecond))
@@ -385,9 +387,73 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp retention_catalogs_by_volume(volumes) when is_list(volumes) do
+    now_ms = System.monotonic_time(:millisecond)
+    ttl_ms = retention_catalog_cache_ttl_ms()
+
     Map.new(volumes, fn volume ->
-      {retention_catalog_change_key(volume), GlobalCatalog.load(volume)}
+      {retention_catalog_change_key(volume), cached_retention_catalog(volume, now_ms, ttl_ms)}
     end)
+  end
+
+  defp cached_retention_catalog(volume, _now_ms, ttl_ms) when ttl_ms <= 0 do
+    GlobalCatalog.load(volume)
+  end
+
+  defp cached_retention_catalog(volume, now_ms, ttl_ms) do
+    key = retention_catalog_change_key(volume)
+    table = ensure_retention_catalog_cache_table()
+
+    case :ets.lookup(table, key) do
+      [{^key, {:ok, _catalog} = result, cached_at_ms}] when now_ms - cached_at_ms <= ttl_ms ->
+        result
+
+      _other ->
+        result = GlobalCatalog.load(volume)
+
+        if match?({:ok, _catalog}, result) do
+          :ets.insert(table, {key, result, now_ms})
+        end
+
+        result
+    end
+  end
+
+  defp clear_retention_catalog_cache(volume) do
+    case :ets.whereis(@retention_catalog_cache_table) do
+      :undefined -> :ok
+      table -> :ets.delete(table, retention_catalog_change_key(volume))
+    end
+  end
+
+  defp ensure_retention_catalog_cache_table do
+    case :ets.whereis(@retention_catalog_cache_table) do
+      :undefined ->
+        try do
+          :ets.new(@retention_catalog_cache_table, [
+            :named_table,
+            :public,
+            :set,
+            read_concurrency: true,
+            write_concurrency: true
+          ])
+        rescue
+          ArgumentError -> @retention_catalog_cache_table
+        end
+
+      table ->
+        table
+    end
+  end
+
+  defp retention_catalog_cache_ttl_ms do
+    case Application.get_env(
+           :sesame_dvr,
+           :retention_catalog_cache_ttl_ms,
+           @default_retention_catalog_cache_ttl_ms
+         ) do
+      value when is_integer(value) and value >= 0 -> value
+      _other -> @default_retention_catalog_cache_ttl_ms
+    end
   end
 
   defp retention_storage_hour_dirs(
@@ -1052,6 +1118,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
       case catalog_result do
         :ok ->
+          clear_retention_catalog_cache(change.volume)
           report
 
         {:error, reason} ->
