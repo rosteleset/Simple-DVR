@@ -3,9 +3,11 @@ defmodule SesameDvr.Web.StatusController do
 
   alias SesameDvr.Config
   alias SesameDvr.DVR.SegmentIndex
+  alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.Onvif
   alias SesameDvr.Profiling
-  alias SesameDvr.Storage.CatalogReader
+  alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
@@ -40,22 +42,20 @@ defmodule SesameDvr.Web.StatusController do
   end
 
   defp archive_status(%Config{storage: %Config.Storage{}} = config, camera_name, _camera) do
-    view =
-      CatalogReader.load(config,
-        status_snapshot: VolumeManager.snapshot(include_catalog_counts: false)
-      )
+    status_snapshot = VolumeManager.snapshot(include_catalog_counts: false)
+    unavailable_volumes = storage_unavailable_volumes(config, status_snapshot)
 
     %{
       stream: camera_name,
       archiveEnabled: true,
-      ranges: archive_ranges_for_response(config, camera_name, view),
-      gapReasons: CatalogReader.gap_reasons(config, camera_name, view: view),
-      unavailableVolumes: view.unavailableVolumes
+      ranges: storage_archive_ranges_for_response(config, camera_name, status_snapshot),
+      gapReasons: storage_gap_reasons(unavailable_volumes, camera_name),
+      unavailableVolumes: unavailable_volumes
     }
   rescue
-    _error -> legacy_archive_status(camera_name)
+    _error -> storage_archive_status_fallback(camera_name)
   catch
-    :exit, _reason -> legacy_archive_status(camera_name)
+    :exit, _reason -> storage_archive_status_fallback(camera_name)
   end
 
   defp archive_status(_config, camera_name, _camera), do: legacy_archive_status(camera_name)
@@ -64,6 +64,16 @@ defmodule SesameDvr.Web.StatusController do
     %{
       stream: camera_name,
       archiveEnabled: false,
+      ranges: [],
+      gapReasons: [],
+      unavailableVolumes: []
+    }
+  end
+
+  defp storage_archive_status_fallback(camera_name) do
+    %{
+      stream: camera_name,
+      archiveEnabled: true,
       ranges: [],
       gapReasons: [],
       unavailableVolumes: []
@@ -92,10 +102,10 @@ defmodule SesameDvr.Web.StatusController do
 
   def normalize_ranges_for_response(ranges), do: ranges
 
-  defp archive_ranges_for_response(%Config{} = config, camera_name, view) do
+  defp storage_archive_ranges_for_response(%Config{} = config, camera_name, status_snapshot) do
     config
-    |> CatalogReader.ranges(camera_name, view: view)
-    |> freshest_ranges(runtime_archive_ranges(camera_name))
+    |> storage_archive_ranges(camera_name, status_snapshot)
+    |> merge_ranges([])
     |> normalize_ranges_for_response()
   end
 
@@ -108,20 +118,6 @@ defmodule SesameDvr.Web.StatusController do
     _error -> nil
   catch
     :exit, _reason -> nil
-  end
-
-  defp freshest_ranges(catalog_ranges, runtime_ranges) when not is_list(runtime_ranges),
-    do: catalog_ranges
-
-  defp freshest_ranges(catalog_ranges, []), do: catalog_ranges
-  defp freshest_ranges([], runtime_ranges), do: runtime_ranges
-
-  defp freshest_ranges(catalog_ranges, runtime_ranges) do
-    if ranges_end(runtime_ranges) > ranges_end(catalog_ranges) do
-      merge_ranges(catalog_ranges, runtime_ranges)
-    else
-      catalog_ranges
-    end
   end
 
   defp merge_ranges(left_ranges, right_ranges) do
@@ -154,24 +150,113 @@ defmodule SesameDvr.Web.StatusController do
 
   defp range_bounds(_range), do: []
 
-  defp ranges_end(ranges) when is_list(ranges) do
-    ranges
-    |> Enum.map(&range_end/1)
-    |> Enum.reject(&is_nil/1)
-    |> Enum.max(fn -> -1 end)
+  defp storage_archive_ranges(%Config{} = config, camera_name, status_snapshot) do
+    online_ids = storage_online_volume_ids(status_snapshot)
+    segment_duration = config.segment_duration
+
+    config
+    |> Config.storage_volumes()
+    |> Enum.filter(&storage_volume_available?(&1, online_ids))
+    |> Enum.flat_map(&storage_volume_archive_ranges(&1, camera_name, segment_duration))
   end
 
-  defp range_end(%{from: from, duration: duration})
-       when is_number(from) and is_number(duration) do
-    from + duration
+  defp storage_volume_archive_ranges(volume, camera_name, segment_duration) do
+    volume
+    |> ArchiveStorage.camera_path(camera_name)
+    |> StorageLayout.list_hour_dirs()
+    |> Enum.flat_map(fn %{hour_key: hour_key, path: hour_path} ->
+      opts = [hour_index_writer_id: HourIndex.writer_id_for_volume(volume)]
+
+      case HourIndex.load(hour_path, opts) do
+        {:ok, index} -> hour_index_ranges(index, hour_key, segment_duration)
+        :error -> []
+      end
+    end)
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
   end
 
-  defp range_end(%{"from" => from, "duration" => duration})
-       when is_number(from) and is_number(duration) do
-    from + duration
+  defp hour_index_ranges(%{summary: %{ranges: ranges}}, _hour_key, _segment_duration)
+       when is_list(ranges),
+       do: ranges
+
+  defp hour_index_ranges(%{segments: segments}, _hour_key, segment_duration)
+       when is_list(segments) do
+    Enum.flat_map(segments, &segment_range(&1, segment_duration))
   end
 
-  defp range_end(_range), do: nil
+  defp hour_index_ranges(_index, _hour_key, _segment_duration), do: []
+
+  defp segment_range(%{unix: from} = segment, segment_duration) when is_number(from) do
+    duration = Map.get(segment, :duration) || segment_duration
+
+    if is_number(duration) and duration > 0 do
+      [%{from: from, duration: duration}]
+    else
+      []
+    end
+  end
+
+  defp segment_range(_segment, _segment_duration), do: []
+
+  defp storage_unavailable_volumes(%Config{} = config, status_snapshot) do
+    online_ids = storage_online_volume_ids(status_snapshot)
+    statuses_by_id = storage_statuses_by_id(status_snapshot)
+
+    config
+    |> Config.storage_volumes()
+    |> Enum.reject(&MapSet.member?(online_ids, &1.id))
+    |> Enum.map(fn volume ->
+      status = Map.get(statuses_by_id, volume.id, %{})
+
+      %{
+        id: volume.id,
+        root: volume.root,
+        state: Map.get(status, :state, "offline"),
+        reason: Map.get(status, :lastError) || Map.get(status, :state, "offline")
+      }
+      |> drop_nil_values()
+    end)
+  end
+
+  defp storage_gap_reasons(unavailable_volumes, camera_name) do
+    Enum.map(unavailable_volumes, fn volume ->
+      reason =
+        if Map.get(volume, :state) == "disabled", do: "volume_disabled", else: "volume_offline"
+
+      %{
+        reason: reason,
+        camera: camera_name,
+        volumeId: Map.get(volume, :id),
+        root: Map.get(volume, :root),
+        state: Map.get(volume, :state),
+        detail: Map.get(volume, :reason)
+      }
+      |> drop_nil_values()
+    end)
+  end
+
+  defp storage_volume_available?(volume, online_ids) do
+    volume.enabled != false and MapSet.member?(online_ids, volume.id)
+  end
+
+  defp storage_online_volume_ids(%{volumes: volumes}) when is_list(volumes) do
+    volumes
+    |> Enum.filter(&Map.get(&1, :online))
+    |> MapSet.new(& &1.id)
+  end
+
+  defp storage_online_volume_ids(_status_snapshot), do: MapSet.new()
+
+  defp storage_statuses_by_id(%{volumes: volumes}) when is_list(volumes) do
+    Map.new(volumes, &{&1.id, &1})
+  end
+
+  defp storage_statuses_by_id(_status_snapshot), do: %{}
+
+  defp drop_nil_values(map), do: Map.reject(map, fn {_key, value} -> is_nil(value) end)
 
   defp normalize_range(%{from: from, duration: duration} = range) do
     %{range | from: integer_from(from), duration: integer_duration(duration)}
