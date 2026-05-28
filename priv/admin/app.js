@@ -44,6 +44,7 @@
   const STREAM_NAME_PATTERN = "^[A-Za-z0-9][A-Za-z0-9._-]*$";
   const STREAM_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
   const STREAM_NAME_MAX_LENGTH = 128;
+  const PREVIEW_GENERATION_FIELDS = new Set(["previewMp4CacheEnabled", "previewJpegEnabled"]);
   const GLOBAL_CONFIG_FIELD_TYPES = {
     dvrRoot: "string",
     ffmpegRestartDelayMs: "integer",
@@ -2316,21 +2317,22 @@
   }
 
   function renderServerConfig() {
+    const previewGenerationEnabled = state.serverConfig?.previewEnabled !== false;
+
     els.globalConfigFields.forEach((field) => {
       const key = field.dataset.globalConfigField;
       const type = GLOBAL_CONFIG_FIELD_TYPES[key] || "string";
       const value = state.serverConfig ? state.serverConfig[key] : null;
 
       if (type === "boolean") {
-        field.checked = value === true;
+        const checked = value === true;
+        field.checked = PREVIEW_GENERATION_FIELDS.has(key) ? checked && previewGenerationEnabled : checked;
       } else if (type === "seconds-to-ms") {
         field.value = value == null ? "" : String(Number(value) / 1000);
       } else {
         field.value = value == null ? "" : String(value);
       }
     });
-
-    syncPreviewJpegToggle();
 
     if (els.managementTokenStatus) {
       els.managementTokenStatus.textContent = managementTokenStatusText(state.serverConfig || {});
@@ -2598,26 +2600,6 @@
     if (value == null || String(value).trim() === "") return null;
     const parsed = Number(value);
     return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
-  }
-
-  function syncPreviewJpegToggle() {
-    const previewEnabled = document.querySelector('[data-global-config-field="previewEnabled"]');
-    const dependentFields = [
-      document.querySelector('[data-global-config-field="previewMp4CacheEnabled"]'),
-      document.querySelector('[data-global-config-field="previewJpegEnabled"]')
-    ].filter(Boolean);
-    if (!previewEnabled || dependentFields.length === 0) return;
-
-    const disabled = !previewEnabled.checked;
-    dependentFields.forEach((field) => {
-      field.disabled = disabled;
-
-      const label = field.closest("label");
-      if (label) {
-        label.classList.toggle("is-disabled", disabled);
-        label.setAttribute("aria-disabled", String(disabled));
-      }
-    });
   }
 
   function normalizeMultiBitrateStream(stream) {
@@ -3882,6 +3864,8 @@
       const type = GLOBAL_CONFIG_FIELD_TYPES[key] || "string";
       payload[key] = globalConfigFieldValue(field, key, type);
     });
+    payload.previewEnabled =
+      payload.previewMp4CacheEnabled === true || payload.previewJpegEnabled === true;
     return payload;
   }
 
@@ -12253,10 +12237,6 @@
       await guarded(() => loadStreams(true));
     });
     els.globalConfigForm.addEventListener("submit", (event) => guarded(() => saveServerConfig(event)));
-    const previewEnabledInput = document.querySelector('[data-global-config-field="previewEnabled"]');
-    if (previewEnabledInput) {
-      previewEnabledInput.addEventListener("change", syncPreviewJpegToggle);
-    }
     if (els.refreshOrphanArchives) {
       els.refreshOrphanArchives.addEventListener("click", () => guarded(refreshOrphanArchives));
     }

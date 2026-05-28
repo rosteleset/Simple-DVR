@@ -638,7 +638,6 @@ segments переходят на другой writable volume. Сводка arch
 - `ONVIF events poll interval default, sec`;
 - `Cleanup interval minutes`;
 - `Archive stale restart after seconds`;
-- `Enable preview generation`;
 - `Generate separate MP4 preview files`;
 - `Also generate JPG frames`;
 - `Archive stale restart`.
