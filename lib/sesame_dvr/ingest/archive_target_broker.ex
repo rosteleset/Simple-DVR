@@ -19,12 +19,11 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeManager
-  alias SesameDvr.Storage.VolumeStatus
   alias SesameDvr.Storage.VolumeWriteState
 
   @default_config_cache_ttl_ms 1_000
   @default_shard_count 32
-  @default_volume_snapshot_ttl_ms 1_000
+  @default_volume_snapshot_ttl_ms 5_000
   @default_cursor_persist_interval_ms 5_000
   @static_image_live_buffer_min_segments 30
   @target_request_drain_limit 256
@@ -863,7 +862,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
       true ->
         snapshot =
-          VolumeStatus.snapshot(config,
+          VolumeManager.snapshot(
             include_catalog_counts: false,
             active_writes: false
           )
