@@ -7,6 +7,9 @@
   const UPDATE_STATUS_REFRESH_MS = 5000;
   const UPDATE_RECONNECT_REFRESH_MS = 2500;
   const UPDATE_SUCCESS_RELOAD_DELAY_MS = 1800;
+  const UPDATE_RELOAD_READY_CHECK_MS = 1000;
+  const UPDATE_RELOAD_READY_REQUIRED_SUCCESSES = 3;
+  const UPDATE_RELOAD_READY_TIMEOUT_MS = 120000;
   const STATUS_ICON_BASE = "/admin/status-icons";
   const STATUS_ICON_NAMES = new Set([
     "add",
@@ -124,6 +127,8 @@
     updateReconnectError: null,
     updateReconnectCount: 0,
     updateReloadScheduled: false,
+    updateReloadReadyChecks: 0,
+    updateReloadError: null,
     updateLastLogTail: null,
     updateLogAutoScroll: true,
     ffmpegLogs: null,
@@ -1075,11 +1080,74 @@
   function scheduleUpdateSuccessReload() {
     if (state.updateReloadScheduled) return;
     state.updateReloadScheduled = true;
+    state.updateReloadReadyChecks = 0;
+    state.updateReloadError = null;
     window.clearTimeout(state.updateRefreshTimer);
     state.updateRefreshTimer = null;
+    renderUpdateStatus();
     window.setTimeout(() => {
-      window.location.reload();
+      waitForUpdateReloadReady().catch((error) => {
+        state.updateReloadScheduled = false;
+        state.updateReloadError = error;
+        renderUpdateStatus();
+        toast(error.message || String(error));
+      });
     }, UPDATE_SUCCESS_RELOAD_DELAY_MS);
+  }
+
+  async function waitForUpdateReloadReady() {
+    const expiresAt = Date.now() + UPDATE_RELOAD_READY_TIMEOUT_MS;
+    let readyChecks = 0;
+
+    while (Date.now() <= expiresAt) {
+      try {
+        await assertUpdateReloadReady();
+        readyChecks += 1;
+        state.updateReloadReadyChecks = readyChecks;
+        state.updateReloadError = null;
+        renderUpdateStatus();
+
+        if (readyChecks >= UPDATE_RELOAD_READY_REQUIRED_SUCCESSES) {
+          window.location.reload();
+          return;
+        }
+      } catch (error) {
+        readyChecks = 0;
+        state.updateReloadReadyChecks = 0;
+        state.updateReloadError = error;
+        renderUpdateStatus();
+      }
+
+      await sleep(UPDATE_RELOAD_READY_CHECK_MS);
+    }
+
+    throw new Error(tr("updateReloadReadinessTimeout", "Сервис не стал готов к безопасной перезагрузке страницы"));
+  }
+
+  async function assertUpdateReloadReady() {
+    const response = await fetch(updateReloadReadinessPath(), {
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: { accept: "text/html" }
+    });
+
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+    const body = await response.text();
+    if (!body || !body.includes("<html")) {
+      throw new Error(tr("updateReloadReadinessInvalid", "Страница админки ещё не готова"));
+    }
+  }
+
+  function updateReloadReadinessPath() {
+    const url = new URL(window.location.href);
+    url.hash = "";
+    url.searchParams.set("_update_ready", String(Date.now()));
+    return `${url.pathname}${url.search}`;
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
   }
 
   function showUpdateProgressPanel(options = {}) {
@@ -1151,7 +1219,7 @@
         [tr("checkedAt", "Проверено"), formatIsoDateTime(status.checkedAt)],
         ["Launcher", systemUpdateLauncherLabel(launcher)],
         [tr("connection", "Соединение"), systemUpdateReconnectLabel()],
-        [tr("error", "Ошибка"), systemUpdateErrorLabel(status.error || launcher.startError)]
+        [tr("error", "Ошибка"), systemUpdateErrorLabel(state.updateReloadError || status.error || launcher.startError)]
       ].filter(([, value]) => value != null && value !== "" && value !== "-");
 
       if (summaryRows.length === 0) {
@@ -1242,7 +1310,9 @@
   }
 
   function systemUpdatePollingActive(status = state.updateStatus) {
-    return state.updateAwaitingCompletion === true || systemUpdateRunning(status);
+    return state.updateAwaitingCompletion === true ||
+      state.updateReloadScheduled === true ||
+      systemUpdateRunning(status);
   }
 
   function systemUpdateTerminal(statusName) {
@@ -1267,6 +1337,7 @@
 
   function systemUpdateStatusName(status) {
     const launcher = status && status.launcher ? status.launcher : {};
+    if (state.updateReloadScheduled) return "reconnecting";
     if (state.updateReconnectError && systemUpdatePollingActive(status)) return "reconnecting";
     if (systemUpdateRunning(status)) {
       return launcher.status && launcher.status !== "running" ? launcher.status : "running";
@@ -1400,6 +1471,12 @@
   }
 
   function systemUpdateReconnectLabel() {
+    if (state.updateReloadScheduled) {
+      const checks = state.updateReloadReadyChecks > 0
+        ? ` ${state.updateReloadReadyChecks}/${UPDATE_RELOAD_READY_REQUIRED_SUCCESSES}`
+        : "";
+      return `${tr("waitingForReloadReadiness", "ожидание готовности страницы")}${checks}`;
+    }
     if (!state.updateReconnectError) return "";
     const count = state.updateReconnectCount > 1 ? ` #${state.updateReconnectCount}` : "";
     return `${tr("waitingForServiceRestart", "ожидание рестарта сервиса")}${count}`;
@@ -1422,6 +1499,7 @@
 
   function apiUnavailableError(error) {
     if (!error) return false;
+    if (error.status === 502 || error.status === 504) return true;
     if (error.status) return false;
     const message = String(error.message || error || "").toLowerCase();
     return error instanceof TypeError ||
