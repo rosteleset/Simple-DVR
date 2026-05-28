@@ -39,12 +39,33 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   def live_entries(camera_name, window)
       when is_binary(camera_name) and is_integer(window) and window >= 0 do
-    GenServer.call(Names.segment_index(camera_name), {:live_entries, window})
+    case catalog_live_entries_snapshot(camera_name, window) do
+      {:ok, %{entries: entries, total_count: total_count}} ->
+        case GenServer.call(
+               Names.segment_index(camera_name),
+               {:catalog_live_entries_snapshot, entries, total_count, window}
+             ) do
+          %{entries: _entries, total_count: _total_count} = reply ->
+            reply
+
+          _other ->
+            GenServer.call(Names.segment_index(camera_name), {:live_entries, window})
+        end
+
+      :error ->
+        GenServer.call(Names.segment_index(camera_name), {:live_entries, window})
+    end
   end
 
   def live_playlist(camera_name, window)
       when is_binary(camera_name) and is_integer(window) and window >= 0 do
-    GenServer.call(Names.segment_index(camera_name), {:live_playlist, window})
+    case catalog_live_playlist_snapshot(camera_name, window) do
+      {:ok, playlist} ->
+        {:ok, playlist}
+
+      :error ->
+        GenServer.call(Names.segment_index(camera_name), {:live_playlist, window})
+    end
   end
 
   def entries_in_range(camera_name, from_unix, to_unix)
@@ -309,12 +330,40 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   @impl true
+  def handle_call({:catalog_live_entries_snapshot, entries, total_count, window}, _from, state) do
+    reply =
+      Profiling.span(
+        "dvr.segment_index.catalog_live_entries_snapshot",
+        %{camera: state.camera.name, total_count: state.total_count, window: window},
+        fn ->
+          catalog_live_entries_snapshot_reply(state, entries, total_count, window)
+        end
+      )
+
+    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
+  end
+
+  @impl true
   def handle_call({:live_playlist, window}, _from, state) do
     {reply, state} =
       Profiling.span(
         "dvr.segment_index.live_playlist",
         %{camera: state.camera.name, total_count: state.total_count, window: window},
         fn -> live_playlist_reply_with_state(state, window) end
+      )
+
+    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
+  end
+
+  @impl true
+  def handle_call({:catalog_live_playlist_snapshot, entries, total_count, window}, _from, state) do
+    {reply, state} =
+      Profiling.span(
+        "dvr.segment_index.catalog_live_playlist_snapshot",
+        %{camera: state.camera.name, total_count: state.total_count, window: window},
+        fn ->
+          catalog_live_playlist_snapshot_reply_with_state(state, entries, total_count, window)
+        end
       )
 
     {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
@@ -862,6 +911,13 @@ defmodule SesameDvr.DVR.SegmentIndex do
     %{entries: entries, total_count: state.total_count}
   end
 
+  defp catalog_live_entries_snapshot_reply(state, entries, total_count, window)
+       when is_list(entries) and is_integer(total_count) do
+    overlay_live_entries(%{entries: entries, total_count: total_count}, state, window)
+  end
+
+  defp catalog_live_entries_snapshot_reply(_state, _entries, _total_count, _window), do: :error
+
   defp live_playlist_reply_with_state(%{native_resource: resource} = state, window)
        when not is_nil(resource) do
     case catalog_live_playlist(state, window) do
@@ -891,6 +947,21 @@ defmodule SesameDvr.DVR.SegmentIndex do
       :error -> {:error, state}
     end
   end
+
+  defp catalog_live_playlist_snapshot_reply_with_state(state, entries, total_count, window)
+       when is_list(entries) and is_integer(total_count) do
+    case overlay_live_entries(%{entries: entries, total_count: total_count}, state, window) do
+      %{entries: entries, total_count: total_count} ->
+        {media_sequence, state} = assign_live_media_sequence(state, entries, total_count)
+        {{:ok, entries, media_sequence, state.segment_duration}, state}
+
+      _other ->
+        {:error, state}
+    end
+  end
+
+  defp catalog_live_playlist_snapshot_reply_with_state(state, _entries, _total_count, _window),
+    do: {:error, state}
 
   defp entries_in_range_reply(%{native_resource: resource} = state, from_unix, to_unix)
        when not is_nil(resource) do
@@ -1150,6 +1221,67 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp catalog_reader_opts, do: []
+
+  defp catalog_live_entries_snapshot(camera_name, window) do
+    with {:ok, config} <- explicit_storage_config(),
+         opts <- catalog_reader_opts(),
+         view <- CatalogReader.load(config, opts),
+         opts <- Keyword.put(opts, :view, view),
+         %{entries: entries, total_count: total_count} <-
+           CatalogReader.live_entries(config, camera_name, window, opts) do
+      {:ok, %{config: config, entries: entries, total_count: total_count}}
+    else
+      _other -> :error
+    end
+  rescue
+    _error -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp catalog_live_playlist_snapshot(camera_name, window) do
+    with {:ok, %{config: config, entries: entries, total_count: total_count}} <-
+           catalog_live_entries_snapshot(camera_name, window),
+         {:ok, entries, media_sequence, segment_duration} <-
+           GenServer.call(
+             Names.segment_index(camera_name),
+             {:catalog_live_playlist_snapshot, entries, total_count, window}
+           ),
+         playlist_entries <- PlaylistEntries.build(config, camera_name, entries),
+         {:ok, playlist} <-
+           PlaylistBuilder.build_entries_checked(
+             playlist_entries,
+             :live,
+             segment_duration,
+             media_sequence
+           ) do
+      {:ok, playlist}
+    else
+      _other -> :error
+    end
+  rescue
+    _error -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp overlay_live_entries(
+         %{entries: entries, total_count: total_count},
+         state,
+         window
+       ) do
+    hot_entries =
+      state.entries_array
+      |> take_last_entries(state.total_count, window)
+      |> hydrate_entries(state)
+
+    hot_missing_count = count_missing_entries(hot_entries, entries)
+
+    %{
+      entries: merge_reply_entries(entries, hot_entries) |> take_recent_entries(window),
+      total_count: total_count + hot_missing_count
+    }
+  end
 
   defp overlay_live_entries(
          %{entries: entries, total_count: total_count},

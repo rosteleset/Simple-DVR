@@ -11,10 +11,11 @@ defmodule SesameDvr.Retention.Scheduler do
   alias SesameDvr.EventLogStore
   alias SesameDvr.Retention.Cleaner
 
-  @catchup_delay_ms 1_000
+  @default_catchup_delay_ms 10_000
+  @urgent_catchup_delay_ms 1_000
   @max_consecutive_catchups 3
   @catchup_deleted_bytes_threshold 10 * 1024 * 1024 * 1024
-  @default_max_cameras_per_tick 200
+  @default_max_cameras_per_tick 50
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -321,11 +322,12 @@ defmodule SesameDvr.Retention.Scheduler do
     normal_delay_ms = max(interval_ms - total_ms, 1_000)
     catchup_count = Map.get(state, :catchup_count, 0)
     reasons = catchup_reasons(archive_report, total_ms, interval_ms)
+    catchup_delay_ms = catchup_delay_ms(reasons)
 
     cond do
       cursor_incomplete?(archive_report) ->
         {
-          @catchup_delay_ms,
+          catchup_delay_ms,
           state
           |> Map.put(:catchup_count, 0)
           |> Map.put(:retention_cursor, Map.get(archive_report, :next_camera_cursor, 0)),
@@ -333,7 +335,7 @@ defmodule SesameDvr.Retention.Scheduler do
         }
 
       reasons != [] and catchup_count < @max_consecutive_catchups ->
-        {@catchup_delay_ms,
+        {catchup_delay_ms,
          state
          |> Map.put(:catchup_count, catchup_count + 1)
          |> Map.put(:retention_cursor, 0), format_reasons(reasons)}
@@ -381,6 +383,30 @@ defmodule SesameDvr.Retention.Scheduler do
   defp cleanup_opts(state) do
     [camera_cursor: Map.get(state, :retention_cursor, 0), max_cameras: max_cameras_per_tick()]
   end
+
+  defp catchup_delay_ms(reasons) do
+    delay_ms =
+      case Application.get_env(
+             :sesame_dvr,
+             :retention_catchup_delay_ms,
+             @default_catchup_delay_ms
+           ) do
+        value when is_integer(value) and value > 0 -> value
+        _other -> @default_catchup_delay_ms
+      end
+
+    if urgent_catchup?(reasons) do
+      min(delay_ms, @urgent_catchup_delay_ms)
+    else
+      delay_ms
+    end
+  end
+
+  defp urgent_catchup?(reasons) when is_list(reasons) do
+    Enum.any?(reasons, &(&1 in [:edquot, :volume_full, :volume_high_usage]))
+  end
+
+  defp urgent_catchup?(_reasons), do: false
 
   defp max_cameras_per_tick do
     case Application.get_env(
