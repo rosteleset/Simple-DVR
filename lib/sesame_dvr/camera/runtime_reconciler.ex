@@ -9,11 +9,10 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
+  alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
-  alias SesameDvr.Storage.CatalogReader
-  alias SesameDvr.Storage.VolumeManager
 
   @initial_delay_ms 10_000
   @interval_ms 10_000
@@ -263,44 +262,9 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
 
   defp hevc?(_summary), do: false
 
-  defp latest_archive_unix_lookup(
-         %{storage: %SesameDvr.Config.Storage{}, cameras: cameras} = config
-       ) do
-    opts = catalog_reader_opts()
-
-    case CatalogReader.load(config, opts) do
-      %{catalog: _catalog} = view ->
-        opts = Keyword.put(opts, :view, view)
-
-        {:catalog,
-         Map.new(cameras, fn %Camera{name: name} ->
-           {name, catalog_latest_archive_unix(config, name, opts)}
-         end)}
-
-      _other ->
-        {:catalog, %{}}
-    end
-  rescue
-    _error -> {:catalog, %{}}
-  catch
-    :exit, _reason -> {:catalog, %{}}
-  end
+  defp latest_archive_unix_lookup(%{storage: %SesameDvr.Config.Storage{}}), do: :runtime_hot
 
   defp latest_archive_unix_lookup(_config), do: :segment_index
-
-  defp catalog_latest_archive_unix(config, camera_name, opts) do
-    case CatalogReader.latest_summary_entry(config, camera_name, opts) do
-      %{unix_ms: unix_ms} when is_integer(unix_ms) -> div(unix_ms, 1_000)
-      %{unix: unix} when is_integer(unix) -> unix
-      _entry -> nil
-    end
-  end
-
-  defp catalog_reader_opts do
-    [status_snapshot: VolumeManager.snapshot(include_catalog_counts: false)]
-  catch
-    :exit, _reason -> []
-  end
 
   defp archive_stale_restart_jitter(camera_name, %{jitter: jitter} = cycle) do
     case Map.fetch(jitter, camera_name) do
@@ -330,8 +294,20 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
 
   defp latest_archive_unix(camera_name, :segment_index), do: latest_archive_unix(camera_name)
 
-  defp latest_archive_unix(camera_name, {:catalog, latest_archive_unix_by_name}) do
-    Map.get(latest_archive_unix_by_name, camera_name)
+  defp latest_archive_unix(camera_name, :runtime_hot) do
+    case DiskFlowMetrics.archive_commit_unix_ms(camera_name) do
+      unix_ms when is_integer(unix_ms) -> div(unix_ms, 1_000)
+      _other -> latest_hot_archive_unix(camera_name)
+    end
+  end
+
+  defp latest_hot_archive_unix(camera_name) do
+    case SegmentIndex.hot_latest_entry(camera_name, 100) do
+      %{unix: unix} when is_integer(unix) -> unix
+      _entry -> nil
+    end
+  catch
+    :exit, _reason -> nil
   end
 
   defp new_cycle(state) do
