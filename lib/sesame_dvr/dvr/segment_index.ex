@@ -8,6 +8,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   @catalog_hot_overlay_min_entries 64
   @catalog_hot_overlay_live_window_multiplier 2
   @catalog_hot_overlay_trim_multiplier 2
+  @live_snapshot_call_timeout_ms 1_000
   # Let OTP hibernate only after real idle time. The per-segment append path is
   # hot for every running stream, so forcing :hibernate after each segment makes
   # 900 SegmentIndex processes wake/sleep constantly.
@@ -39,38 +40,64 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   def live_entries(camera_name, window)
       when is_binary(camera_name) and is_integer(window) and window >= 0 do
+    if explicit_storage_mode?() do
+      catalog_live_entries_snapshot_reply(camera_name, window)
+    else
+      GenServer.call(Names.segment_index(camera_name), {:live_entries, window})
+    end
+  end
+
+  defp catalog_live_entries_snapshot_reply(camera_name, window) do
     case catalog_live_entries_snapshot(camera_name, window) do
       {:ok, %{entries: entries, total_count: total_count}} ->
-        case GenServer.call(
-               Names.segment_index(camera_name),
+        case call_segment_index(
+               camera_name,
                {:catalog_live_entries_snapshot, entries, total_count, window}
              ) do
-          %{entries: _entries, total_count: _total_count} = reply ->
-            reply
-
-          _other ->
-            GenServer.call(Names.segment_index(camera_name), {:live_entries, window})
+          %{entries: _entries, total_count: _total_count} = reply -> reply
+          _other -> %{entries: entries, total_count: total_count}
         end
 
       :error ->
-        GenServer.call(Names.segment_index(camera_name), {:live_entries, window})
+        case hot_live_entries_snapshot(camera_name, window) do
+          {:ok, reply} -> reply
+          :error -> %{entries: [], total_count: 0}
+        end
+    end
+  end
+
+  defp hot_live_entries_snapshot(camera_name, window) do
+    case call_segment_index(camera_name, {:hot_live_entries_snapshot, window}) do
+      %{entries: _entries, total_count: _total_count} = reply -> {:ok, reply}
+      _other -> :error
+    end
+  end
+
+  defp call_segment_index(camera_name, message) do
+    GenServer.call(Names.segment_index(camera_name), message, @live_snapshot_call_timeout_ms)
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp explicit_storage_mode? do
+    case explicit_storage_config() do
+      {:ok, _config} -> true
+      :error -> false
     end
   end
 
   def live_playlist(camera_name, window)
       when is_binary(camera_name) and is_integer(window) and window >= 0 do
-    case hot_live_playlist_snapshot(camera_name, window) do
-      {:ok, playlist} ->
-        {:ok, playlist}
+    if explicit_storage_mode?() do
+      case hot_live_playlist_snapshot(camera_name, window) do
+        {:ok, playlist} ->
+          {:ok, playlist}
 
-      :error ->
-        case catalog_live_playlist_snapshot(camera_name, window) do
-          {:ok, playlist} ->
-            {:ok, playlist}
-
-          :error ->
-            GenServer.call(Names.segment_index(camera_name), {:live_playlist, window})
-        end
+        :error ->
+          catalog_live_playlist_snapshot(camera_name, window)
+      end
+    else
+      GenServer.call(Names.segment_index(camera_name), {:live_playlist, window})
     end
   end
 
@@ -343,6 +370,23 @@ defmodule SesameDvr.DVR.SegmentIndex do
         %{camera: state.camera.name, total_count: state.total_count, window: window},
         fn ->
           catalog_live_entries_snapshot_reply(state, entries, total_count, window)
+        end
+      )
+
+    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
+  end
+
+  @impl true
+  def handle_call({:hot_live_entries_snapshot, window}, _from, state) do
+    reply =
+      Profiling.span(
+        "dvr.segment_index.hot_live_entries_snapshot",
+        %{camera: state.camera.name, total_count: state.total_count, window: window},
+        fn ->
+          case live_entries_reply_elixir(state, window) do
+            %{entries: entries} = reply when entries != [] -> reply
+            _other -> :error
+          end
         end
       )
 
@@ -1277,19 +1321,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp hot_live_playlist_snapshot(camera_name, window) do
     with {:ok, config} <- explicit_storage_config(),
          {:ok, entries, media_sequence, segment_duration} <-
-           GenServer.call(
-             Names.segment_index(camera_name),
-             {:hot_live_playlist_snapshot, window}
-           ),
-         playlist_entries <- PlaylistEntries.build(config, camera_name, entries),
-         {:ok, playlist} <-
-           PlaylistBuilder.build_entries_checked(
-             playlist_entries,
-             :live,
-             segment_duration,
-             media_sequence
-           ) do
-      {:ok, playlist}
+           call_segment_index(camera_name, {:hot_live_playlist_snapshot, window}) do
+      build_live_playlist(config, camera_name, entries, media_sequence, segment_duration)
     else
       _other -> :error
     end
@@ -1301,12 +1334,31 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp catalog_live_playlist_snapshot(camera_name, window) do
     with {:ok, %{config: config, entries: entries, total_count: total_count}} <-
-           catalog_live_entries_snapshot(camera_name, window),
-         {:ok, entries, media_sequence, segment_duration} <-
-           GenServer.call(
-             Names.segment_index(camera_name),
-             {:catalog_live_playlist_snapshot, entries, total_count, window}
-           ),
+           catalog_live_entries_snapshot(camera_name, window) do
+      {entries, media_sequence, segment_duration} =
+        case call_segment_index(
+               camera_name,
+               {:catalog_live_playlist_snapshot, entries, total_count, window}
+             ) do
+          {:ok, overlay_entries, sequence, duration} ->
+            {overlay_entries, sequence, duration}
+
+          _other ->
+            {entries, max(total_count - length(entries), 0), config.segment_duration}
+        end
+
+      build_live_playlist(config, camera_name, entries, media_sequence, segment_duration)
+    else
+      _other -> :error
+    end
+  rescue
+    _error -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp build_live_playlist(config, camera_name, entries, media_sequence, segment_duration) do
+    with true <- is_list(entries),
          playlist_entries <- PlaylistEntries.build(config, camera_name, entries),
          {:ok, playlist} <-
            PlaylistBuilder.build_entries_checked(
@@ -1319,10 +1371,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
     else
       _other -> :error
     end
-  rescue
-    _error -> :error
-  catch
-    :exit, _reason -> :error
   end
 
   defp overlay_live_entries(
