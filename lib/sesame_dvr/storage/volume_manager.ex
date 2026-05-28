@@ -201,7 +201,7 @@ defmodule SesameDvr.Storage.VolumeManager do
   @impl true
   def handle_cast({:merge_cursors, cursors}, state) when is_map(cursors) do
     config = Store.get()
-    {snapshot, state} = config_snapshot(config, include_catalog_counts: false)
+    {snapshot, state} = config_snapshot(config, [include_catalog_counts: false], state)
     state = maybe_load_cursors(config, state)
     merged = Map.merge(state.cursors, cursors)
 
