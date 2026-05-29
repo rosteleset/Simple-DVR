@@ -36,7 +36,13 @@ defmodule SesameDvr.StreamBitrateHistory do
     GenServer.call(__MODULE__, :record_now, @call_timeout_ms)
   end
 
-  def sample_from_counters(current_counters, previous_counters, previous_unix_ms, now_ms)
+  def sample_from_counters(
+        current_counters,
+        previous_counters,
+        previous_unix_ms,
+        now_ms,
+        opts \\ []
+      )
       when is_integer(now_ms) do
     previous_unix_ms = normalize_previous_unix_ms(previous_unix_ms, now_ms)
     interval_ms = max(now_ms - previous_unix_ms, 1)
@@ -71,13 +77,16 @@ defmodule SesameDvr.StreamBitrateHistory do
     total_delta_bytes = Enum.reduce(streams, 0, &(&1.deltaBytes + &2))
     total_delta_segments = Enum.reduce(streams, 0, &(&1.deltaSegments + &2))
     total_bytes_per_second = rate_per_second(total_delta_bytes, interval_ms)
+    stream_count = length(streams)
+    streams = limit_streams(streams, Keyword.get(opts, :stream_limit))
 
     %{
       collectedAt: iso8601_ms(now_ms),
       unixMs: now_ms,
       intervalMs: interval_ms,
-      streamCount: length(streams),
+      streamCount: stream_count,
       trackedStreamCount: map_size(current),
+      returnedStreamCount: length(streams),
       totalBitsPerSecond: total_bytes_per_second * 8,
       totalBytesPerSecond: total_bytes_per_second,
       totalDeltaBytes: total_delta_bytes,
@@ -100,6 +109,19 @@ defmodule SesameDvr.StreamBitrateHistory do
       |> Keyword.get(:retention_ms, SesameDvr.stream_bitrate_history_retention_ms())
       |> normalize_positive_integer(SesameDvr.stream_bitrate_history_retention_ms())
 
+    detail_retention_ms =
+      opts
+      |> Keyword.get(
+        :detail_retention_ms,
+        SesameDvr.stream_bitrate_history_detail_retention_ms()
+      )
+      |> normalize_non_negative_integer(SesameDvr.stream_bitrate_history_detail_retention_ms())
+
+    stream_limit =
+      opts
+      |> Keyword.get(:stream_limit, SesameDvr.stream_bitrate_history_stream_limit())
+      |> normalize_non_negative_integer(SesameDvr.stream_bitrate_history_stream_limit())
+
     now_ms = System.system_time(:millisecond)
 
     state =
@@ -107,7 +129,9 @@ defmodule SesameDvr.StreamBitrateHistory do
         path: path,
         interval_ms: interval_ms,
         retention_ms: retention_ms,
-        samples: load_samples(path, retention_ms),
+        detail_retention_ms: detail_retention_ms,
+        stream_limit: stream_limit,
+        samples: load_samples(path, retention_ms, detail_retention_ms, stream_limit),
         previous_counters: DiskFlowMetrics.archive_stream_counters(),
         previous_unix_ms: now_ms,
         last_rewrite_ms: System.monotonic_time(:millisecond),
@@ -155,10 +179,17 @@ defmodule SesameDvr.StreamBitrateHistory do
         current_counters,
         state.previous_counters,
         state.previous_unix_ms,
-        now_ms
+        now_ms,
+        stream_limit: state.stream_limit
       )
 
-    samples = trim_samples([sample | state.samples], state.retention_ms)
+    samples =
+      trim_samples(
+        [sample | state.samples],
+        state.retention_ms,
+        state.detail_retention_ms,
+        state.stream_limit
+      )
 
     state =
       state
@@ -226,6 +257,7 @@ defmodule SesameDvr.StreamBitrateHistory do
       i: sample.intervalMs,
       sc: sample.streamCount,
       tc: sample.trackedStreamCount,
+      rsc: Map.get(sample, :returnedStreamCount, length(sample.streams || [])),
       bitps: sample.totalBitsPerSecond,
       bps: sample.totalBytesPerSecond,
       db: sample.totalDeltaBytes,
@@ -339,13 +371,15 @@ defmodule SesameDvr.StreamBitrateHistory do
   defp latest_sample_key([]), do: nil
   defp latest_sample_key(samples), do: samples |> List.first() |> map_value(:unixMs)
 
-  defp load_samples(path, retention_ms) do
-    cutoff_ms = System.system_time(:millisecond) - retention_ms
+  defp load_samples(path, retention_ms, detail_retention_ms, stream_limit) do
+    now_ms = System.system_time(:millisecond)
+    cutoff_ms = now_ms - retention_ms
 
     path
     |> File.stream!([], :line)
     |> Stream.flat_map(&decode_sample/1)
     |> Enum.filter(&(map_value(&1, :unixMs) >= cutoff_ms))
+    |> Enum.map(&trim_sample_streams(&1, now_ms, detail_retention_ms, stream_limit))
   rescue
     _error -> []
   end
@@ -364,6 +398,7 @@ defmodule SesameDvr.StreamBitrateHistory do
       intervalMs: integer_value(map["i"]),
       streamCount: integer_value(map["sc"]),
       trackedStreamCount: integer_value(map["tc"]),
+      returnedStreamCount: integer_value(map["rsc"] || length(map["s"] || [])),
       totalBitsPerSecond: integer_value(map["bitps"]),
       totalBytesPerSecond: integer_value(map["bps"]),
       totalDeltaBytes: integer_value(map["db"]),
@@ -379,6 +414,11 @@ defmodule SesameDvr.StreamBitrateHistory do
       intervalMs: integer_value(map["intervalMs"] || map[:intervalMs]),
       streamCount: integer_value(map["streamCount"] || map[:streamCount]),
       trackedStreamCount: integer_value(map["trackedStreamCount"] || map[:trackedStreamCount]),
+      returnedStreamCount:
+        integer_value(
+          map["returnedStreamCount"] || map[:returnedStreamCount] ||
+            length(map["streams"] || map[:streams] || [])
+        ),
       totalBitsPerSecond: integer_value(map["totalBitsPerSecond"] || map[:totalBitsPerSecond]),
       totalBytesPerSecond: integer_value(map["totalBytesPerSecond"] || map[:totalBytesPerSecond]),
       totalDeltaBytes: integer_value(map["totalDeltaBytes"] || map[:totalDeltaBytes]),
@@ -443,10 +483,42 @@ defmodule SesameDvr.StreamBitrateHistory do
     }
   end
 
-  defp trim_samples(samples, retention_ms) do
-    cutoff_ms = System.system_time(:millisecond) - retention_ms
-    Enum.filter(samples, &(map_value(&1, :unixMs) >= cutoff_ms))
+  defp trim_samples(samples, retention_ms, detail_retention_ms, stream_limit) do
+    now_ms = System.system_time(:millisecond)
+    cutoff_ms = now_ms - retention_ms
+
+    samples
+    |> Enum.filter(&(map_value(&1, :unixMs) >= cutoff_ms))
+    |> Enum.map(&trim_sample_streams(&1, now_ms, detail_retention_ms, stream_limit))
   end
+
+  defp trim_sample_streams(sample, now_ms, detail_retention_ms, stream_limit) do
+    unix_ms = map_value(sample, :unixMs) || now_ms
+    detail_cutoff_ms = now_ms - detail_retention_ms
+
+    cond do
+      detail_retention_ms == 0 or unix_ms < detail_cutoff_ms ->
+        sample
+        |> Map.put(:streams, [])
+        |> Map.put(:returnedStreamCount, 0)
+
+      true ->
+        streams = sample |> Map.get(:streams, []) |> limit_streams(stream_limit)
+
+        sample
+        |> Map.put(:streams, streams)
+        |> Map.put(:returnedStreamCount, length(streams))
+    end
+  end
+
+  defp limit_streams(streams, nil) when is_list(streams), do: streams
+
+  defp limit_streams(streams, limit) when is_list(streams) and is_integer(limit) and limit >= 0 do
+    Enum.take(streams, limit)
+  end
+
+  defp limit_streams(streams, _limit) when is_list(streams), do: streams
+  defp limit_streams(_streams, _limit), do: []
 
   defp normalize_range(nil), do: normalize_range(@default_range)
 
@@ -517,6 +589,11 @@ defmodule SesameDvr.StreamBitrateHistory do
     do: value
 
   defp normalize_positive_integer(_value, fallback), do: fallback
+
+  defp normalize_non_negative_integer(value, _fallback) when is_integer(value) and value >= 0,
+    do: value
+
+  defp normalize_non_negative_integer(_value, fallback), do: max(integer_value(fallback), 0)
 
   defp map_value(map, key) when is_map(map),
     do: Map.get(map, key) || Map.get(map, Atom.to_string(key))

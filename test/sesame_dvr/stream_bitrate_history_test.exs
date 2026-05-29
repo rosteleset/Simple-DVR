@@ -47,4 +47,26 @@ defmodule SesameDvr.StreamBitrateHistoryTest do
     assert sample.totalBitsPerSecond == 0
     assert sample.streams == []
   end
+
+  test "limits returned stream details without changing aggregate counters" do
+    previous = [
+      %{name: "cam1", bytes: 1_000, segments: 1},
+      %{name: "cam2", bytes: 1_000, segments: 1},
+      %{name: "cam3", bytes: 1_000, segments: 1}
+    ]
+
+    current = [
+      %{name: "cam1", bytes: 3_000, segments: 2},
+      %{name: "cam2", bytes: 5_000, segments: 2},
+      %{name: "cam3", bytes: 7_000, segments: 2}
+    ]
+
+    sample =
+      StreamBitrateHistory.sample_from_counters(current, previous, 1_000, 2_000, stream_limit: 2)
+
+    assert sample.streamCount == 3
+    assert sample.returnedStreamCount == 2
+    assert sample.totalDeltaBytes == 12_000
+    assert Enum.map(sample.streams, & &1.name) == ["cam3", "cam2"]
+  end
 end

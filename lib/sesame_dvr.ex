@@ -21,6 +21,8 @@ defmodule SesameDvr do
   @default_system_metrics_history_retention_ms 7 * 24 * 60 * 60 * 1_000
   @default_stream_bitrate_history_interval_ms 60_000
   @default_stream_bitrate_history_retention_ms 7 * 24 * 60 * 60 * 1_000
+  @default_stream_bitrate_history_detail_retention_ms 6 * 60 * 60 * 1_000
+  @default_stream_bitrate_history_stream_limit 200
   @default_onvif_event_retention_days 7
   @default_onvif_event_pull_interval_ms 10_000
 
@@ -130,6 +132,24 @@ defmodule SesameDvr do
         :sesame_dvr,
         :stream_bitrate_history_retention_ms,
         @default_stream_bitrate_history_retention_ms
+      )
+  end
+
+  def stream_bitrate_history_detail_retention_ms do
+    env_int("SESAME_DVR_STREAM_BITRATE_HISTORY_DETAIL_RETENTION_MS") ||
+      Application.get_env(
+        :sesame_dvr,
+        :stream_bitrate_history_detail_retention_ms,
+        @default_stream_bitrate_history_detail_retention_ms
+      )
+  end
+
+  def stream_bitrate_history_stream_limit do
+    env_int("SESAME_DVR_STREAM_BITRATE_HISTORY_STREAM_LIMIT") ||
+      Application.get_env(
+        :sesame_dvr,
+        :stream_bitrate_history_stream_limit,
+        @default_stream_bitrate_history_stream_limit
       )
   end
 
