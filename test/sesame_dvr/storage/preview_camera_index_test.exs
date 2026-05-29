@@ -88,6 +88,52 @@ defmodule SesameDvr.Storage.PreviewCameraIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "preview index cache tables outlive caller processes" do
+    PreviewIndexCache.clear()
+
+    task =
+      Task.async(fn ->
+        assert ["index.term"] =
+                 PreviewIndexCache.get_or_list_paths(:test_paths, "/tmp/preview-cache-test", fn ->
+                   ["index.term"]
+                 end)
+
+        :ok
+      end)
+
+    assert :ok = Task.await(task)
+
+    assert PreviewIndexCache.size() == 1
+  end
+
+  test "preview index cache clear is safe during concurrent reads" do
+    PreviewIndexCache.clear()
+
+    tasks =
+      for worker <- 1..8 do
+        Task.async(fn ->
+          for iteration <- 1..40 do
+            if rem(iteration, 5) == 0, do: PreviewIndexCache.clear()
+
+            assert [_path] =
+                     PreviewIndexCache.get_or_list_paths(
+                       :test_paths,
+                       "/tmp/preview-cache-test-#{worker}",
+                       fn -> ["#{worker}-#{iteration}.term"] end
+                     )
+
+            assert {:ok, %{worker: ^worker}} =
+                     PreviewIndexCache.get_or_load(
+                       "/tmp/preview-cache-test-#{worker}.term",
+                       fn -> {:ok, %{worker: worker, iteration: iteration}} end
+                     )
+          end
+        end)
+      end
+
+    Enum.each(tasks, &Task.await(&1, 5_000))
+  end
+
   test "preview index cache is invalidated after preview upsert" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}

@@ -1,10 +1,31 @@
 defmodule SesameDvr.Storage.PreviewIndexCache do
   @moduledoc false
 
+  use GenServer
+
   @table :sesame_dvr_storage_preview_index_cache
   @path_table :sesame_dvr_storage_preview_index_path_cache
   @default_max_size 2048
   @default_ttl_ms 60_000
+
+  def start_link(opts) do
+    case GenServer.start_link(__MODULE__, opts, name: __MODULE__) do
+      {:error, {:already_started, pid}} -> {:ok, pid}
+      other -> other
+    end
+  end
+
+  @impl true
+  def init(_opts) do
+    ensure_tables_created()
+    {:ok, %{}}
+  end
+
+  @impl true
+  def handle_call(:ensure_tables, _from, state) do
+    ensure_tables_created()
+    {:reply, :ok, state}
+  end
 
   def get_or_load(index_path, loader, opts \\ [])
       when is_binary(index_path) and is_function(loader, 0) do
@@ -32,14 +53,14 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
   def invalidate(index_path) when is_binary(index_path) do
     case :ets.whereis(@table) do
       :undefined -> :ok
-      table -> :ets.delete(table, index_path)
+      _table -> ets_delete(@table, index_path)
     end
   end
 
   def invalidate_dir(dir_path) when is_binary(dir_path) do
     case :ets.whereis(@path_table) do
       :undefined -> :ok
-      table -> :ets.match_delete(table, {{:_, dir_path}, :_, :_})
+      _table -> ets_match_delete(@path_table, {{:_, dir_path}, :_, :_})
     end
   end
 
@@ -52,16 +73,16 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
     now_ms = System.monotonic_time(:millisecond)
     ttl_ms = ttl_ms(opts)
 
-    case :ets.lookup(table, index_path) do
+    case ets_lookup(table, index_path) do
       [{^index_path, result, inserted_at_ms}] when now_ms - inserted_at_ms <= ttl_ms ->
         result
 
       _miss_or_expired ->
-        :ets.delete(table, index_path)
+        ets_delete(table, index_path)
 
         case loader.() do
           {:ok, _index} = result ->
-            :ets.insert(table, {index_path, result, now_ms})
+            ets_insert(table, {index_path, result, now_ms})
             prune_expired(table, now_ms, ttl_ms)
             prune_to_max_size(table, max_size(opts))
             result
@@ -78,14 +99,14 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
     now_ms = System.monotonic_time(:millisecond)
     ttl_ms = ttl_ms(opts)
 
-    case :ets.lookup(table, key) do
+    case ets_lookup(table, key) do
       [{^key, paths, inserted_at_ms}] when now_ms - inserted_at_ms <= ttl_ms ->
         paths
 
       _miss_or_expired ->
-        :ets.delete(table, key)
+        ets_delete(table, key)
         paths = loader.()
-        :ets.insert(table, {key, paths, now_ms})
+        ets_insert(table, {key, paths, now_ms})
         prune_expired(table, now_ms, ttl_ms)
         prune_to_max_size(table, max_size(opts))
         paths
@@ -119,20 +140,48 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
   defp normalize_ttl_ms(_value), do: @default_ttl_ms
 
   defp clear_table(table_name) do
-    case :ets.whereis(table_name) do
-      :undefined -> :ok
-      table -> :ets.delete_all_objects(table)
-    end
+    table_name
+    |> ensure_table()
+    |> ets_delete_all_objects()
   end
 
   defp table_size(table_name) do
     case :ets.whereis(table_name) do
       :undefined -> 0
-      table -> :ets.info(table, :size)
+      _table -> ets_info(table_name, :size)
     end
   end
 
   defp ensure_table(table_name) do
+    if :ets.whereis(table_name) == :undefined do
+      ensure_owner_tables()
+    end
+
+    table_name
+  end
+
+  defp ensure_owner_tables do
+    case Process.whereis(__MODULE__) do
+      nil ->
+        case GenServer.start(__MODULE__, [], name: __MODULE__) do
+          {:ok, _pid} -> :ok
+          {:error, {:already_started, _pid}} -> :ok
+        end
+
+      pid when pid == self() ->
+        ensure_tables_created()
+
+      _pid ->
+        GenServer.call(__MODULE__, :ensure_tables)
+    end
+  end
+
+  defp ensure_tables_created do
+    create_table(@table)
+    create_table(@path_table)
+  end
+
+  defp create_table(table_name) do
     case :ets.whereis(table_name) do
       :undefined ->
         try do
@@ -143,12 +192,14 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
             read_concurrency: true,
             write_concurrency: true
           ])
+
+          :ok
         rescue
-          ArgumentError -> table_name
+          ArgumentError -> :ok
         end
 
-      table ->
-        table
+      _table ->
+        :ok
     end
   end
 
@@ -157,7 +208,7 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
     |> cached_keys_with_inserted_at()
     |> Enum.each(fn
       {key, inserted_at_ms} when now_ms - inserted_at_ms > ttl_ms ->
-        :ets.delete(table, key)
+        ets_delete(table, key)
 
       _entry ->
         :ok
@@ -165,14 +216,14 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
   end
 
   defp prune_to_max_size(table, max_size) when is_integer(max_size) and max_size > 0 do
-    current_size = :ets.info(table, :size)
+    current_size = ets_info(table, :size)
 
     if current_size > max_size do
       table
       |> cached_keys_with_inserted_at()
       |> Enum.sort_by(fn {_key, inserted_at_ms} -> inserted_at_ms end)
       |> Enum.take(current_size - max_size)
-      |> Enum.each(fn {key, _inserted_at_ms} -> :ets.delete(table, key) end)
+      |> Enum.each(fn {key, _inserted_at_ms} -> ets_delete(table, key) end)
     end
 
     :ok
@@ -181,8 +232,31 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
   defp prune_to_max_size(_table, _max_size), do: :ok
 
   defp cached_keys_with_inserted_at(table) do
-    :ets.select(table, [
+    ets_select(table, [
       {{:"$1", :_, :"$2"}, [], [{{:"$1", :"$2"}}]}
     ])
+  end
+
+  defp ets_lookup(table, key), do: retry_missing_table(table, &:ets.lookup(&1, key))
+
+  defp ets_delete(table, key), do: retry_missing_table(table, &:ets.delete(&1, key))
+
+  defp ets_insert(table, entry), do: retry_missing_table(table, &:ets.insert(&1, entry))
+
+  defp ets_delete_all_objects(table), do: retry_missing_table(table, &:ets.delete_all_objects/1)
+
+  defp ets_match_delete(table, pattern),
+    do: retry_missing_table(table, &:ets.match_delete(&1, pattern))
+
+  defp ets_info(table, key), do: retry_missing_table(table, &:ets.info(&1, key))
+
+  defp ets_select(table, spec), do: retry_missing_table(table, &:ets.select(&1, spec))
+
+  defp retry_missing_table(table, fun) do
+    fun.(table)
+  rescue
+    ArgumentError ->
+      ensure_owner_tables()
+      fun.(table)
   end
 end

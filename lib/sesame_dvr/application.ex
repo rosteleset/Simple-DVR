@@ -60,6 +60,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.ReconciliationProfiler, []},
       {SesameDvr.Archive.Orphans, []},
       {SesameDvr.Storage.VolumeManager, []},
+      {SesameDvr.Storage.PreviewIndexCache, []},
       {SesameDvr.Storage.CatalogJobStore, []},
       {SesameDvr.Ingest.ArchiveCommitQueue, []},
       {SesameDvr.Ingest.ArchiveCacheDropQueue, []},
