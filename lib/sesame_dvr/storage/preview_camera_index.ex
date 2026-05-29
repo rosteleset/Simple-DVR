@@ -139,15 +139,10 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
     |> Enum.flat_map(fn volume ->
       case load_or_build_readonly(volume, camera_name, opts) do
         {:ok, index} ->
-          index.hours
-          |> Map.values()
-          |> List.flatten()
-          |> Enum.flat_map(fn hour_summary ->
-            case latest_hour_candidate(volume, camera_name, hour_summary, format, opts) do
-              nil -> []
-              candidate -> [candidate]
-            end
-          end)
+          case latest_index_candidate(volume, camera_name, index, format, opts) do
+            nil -> []
+            candidate -> [candidate]
+          end
 
         :error ->
           []
@@ -190,6 +185,78 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
     |> case do
       {_unix_ms, path} -> {:ok, path}
       nil -> {:error, :preview_not_found}
+    end
+  end
+
+  defp latest_index_candidate(volume, camera_name, index, format, opts) do
+    index
+    |> latest_summary_candidates(format)
+    |> Enum.reduce_while(nil, fn {unix_ms, path, hour_summary}, _acc ->
+      full_path = preview_full_path(volume, path)
+
+      cond do
+        File.exists?(full_path) ->
+          {:halt, {unix_ms, full_path}}
+
+        is_map(hour_summary) ->
+          case latest_hour_candidate(volume, camera_name, hour_summary, format, opts) do
+            nil -> {:cont, nil}
+            candidate -> {:halt, candidate}
+          end
+
+        true ->
+          {:cont, nil}
+      end
+    end)
+  end
+
+  defp latest_summary_candidates(%{latest_by_format: latest_by_format} = index, format)
+       when is_map(latest_by_format) do
+    direct =
+      latest_by_format
+      |> format_map_get(format)
+      |> preview_summary_candidate(nil)
+
+    hour_candidates =
+      index
+      |> Map.get(:hours, %{})
+      |> Map.values()
+      |> List.flatten()
+      |> Enum.flat_map(fn hour_summary ->
+        hour_summary
+        |> Map.get(:latest_by_format, %{})
+        |> format_map_get(format)
+        |> preview_summary_candidate(hour_summary)
+        |> List.wrap()
+      end)
+
+    (hour_candidates ++ List.wrap(direct))
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq_by(fn {unix_ms, path, _hour_summary} -> {unix_ms, path} end)
+    |> Enum.sort_by(fn {unix_ms, _path, _hour_summary} -> unix_ms end, :desc)
+  end
+
+  defp latest_summary_candidates(index, format) do
+    latest_summary_candidates(Map.put(index, :latest_by_format, %{}), format)
+  end
+
+  defp preview_summary_candidate(%{unix_ms: unix_ms, path: path}, hour_summary)
+       when is_integer(unix_ms) and is_binary(path) do
+    {unix_ms, path, hour_summary}
+  end
+
+  defp preview_summary_candidate(_preview, _hour_summary), do: nil
+
+  defp format_map_get(map, format) when is_map(map) do
+    Map.get(map, format) || Map.get(map, Atom.to_string(format))
+  end
+
+  defp format_map_get(_map, _format), do: nil
+
+  defp preview_full_path(%Volume{root: root}, path) when is_binary(path) do
+    case Path.type(path) do
+      :absolute -> path
+      _relative -> Path.join(root, path)
     end
   end
 
