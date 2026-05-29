@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.EventLogStore
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
@@ -213,7 +214,7 @@ defmodule SesameDvr.Storage.CameraIndex do
       end)
     end)
     |> Enum.filter(&entry_intersects?(&1, from_unix, to_unix, segment_duration))
-    |> dedupe_entries()
+    |> dedupe_entries(camera_name, opts)
     |> Enum.sort_by(&{Map.get(&1, :unix_ms, &1.unix * 1_000), &1.relative, &1.volume_id})
   end
 
@@ -248,7 +249,7 @@ defmodule SesameDvr.Storage.CameraIndex do
           if count >= window, do: {:halt, {acc, count}}, else: {:cont, {acc, count}}
         end)
         |> elem(0)
-        |> dedupe_entries()
+        |> dedupe_entries(camera_name, opts)
         |> Enum.sort_by(&{Map.get(&1, :unix_ms, &1.unix * 1_000), &1.relative, &1.volume_id})
         |> take_recent(window)
       end
@@ -641,16 +642,102 @@ defmodule SesameDvr.Storage.CameraIndex do
     entry_from < to_unix and entry_to > from_unix
   end
 
-  defp dedupe_entries(entries) do
+  defp dedupe_entries(entries, camera_name, opts) do
     entries
     |> Enum.group_by(&entry_identity/1)
     |> Enum.map(fn {_identity, group} ->
-      Enum.min_by(group, &{Map.get(&1, :volume_id, ""), Map.get(&1, :full_path, "")})
+      dedupe_group(group, camera_name, opts)
     end)
   end
 
   defp entry_identity(entry) do
     {Map.get(entry, :unix_ms, entry.unix * 1_000), Path.basename(entry.relative)}
+  end
+
+  defp dedupe_group([entry], _camera_name, _opts), do: entry
+
+  defp dedupe_group(entries, camera_name, opts) do
+    sorted = Enum.sort_by(entries, &{Map.get(&1, :volume_id, ""), Map.get(&1, :full_path, "")})
+    sizes = sorted |> Enum.map(&Map.get(&1, :size)) |> Enum.uniq()
+    selected = List.first(sorted)
+
+    cond do
+      length(sizes) > 1 ->
+        conflict_entry(selected, sorted, camera_name, opts)
+
+      true ->
+        checked = checksum_duplicate_entries(sorted)
+        checksums = checked |> Enum.map(&Map.get(&1, :checksum)) |> Enum.uniq()
+
+        if length(checksums) > 1 do
+          conflict_entry(selected, checked, camera_name, opts)
+        else
+          selected
+        end
+    end
+  end
+
+  defp conflict_entry(selected, alternatives, camera_name, opts) do
+    maybe_log_conflict(camera_name, alternatives, opts)
+
+    selected
+    |> Map.put(:conflict, true)
+    |> Map.put(:conflict_alternatives, Enum.map(alternatives, &conflict_alternative/1))
+  end
+
+  defp checksum_duplicate_entries(entries) do
+    Enum.map(entries, fn entry ->
+      case entry |> Map.get(:full_path) |> file_sha256() do
+        {:ok, checksum} ->
+          Map.put(entry, :checksum, checksum)
+
+        {:error, reason} ->
+          entry
+          |> Map.put(:checksum, "unavailable")
+          |> Map.put(:checksum_error, reason)
+      end
+    end)
+  end
+
+  defp file_sha256(path) when is_binary(path) do
+    case File.open(path, [:read, :binary], &sha256_stream/1) do
+      {:ok, checksum} -> {:ok, checksum}
+      {:error, reason} -> {:error, Atom.to_string(reason)}
+    end
+  end
+
+  defp file_sha256(_path), do: {:error, "missing_path"}
+
+  defp sha256_stream(io) do
+    io
+    |> sha256_stream(:crypto.hash_init(:sha256))
+    |> :crypto.hash_final()
+    |> Base.encode16(case: :lower)
+  end
+
+  defp sha256_stream(io, context) do
+    case IO.binread(io, 1_048_576) do
+      data when is_binary(data) -> sha256_stream(io, :crypto.hash_update(context, data))
+      :eof -> context
+    end
+  end
+
+  defp maybe_log_conflict(camera_name, entries, opts) do
+    if Keyword.get(opts, :log_conflicts, true) do
+      EventLogStore.append(:warning, "Storage catalog segment conflict: #{camera_name}", %{
+        source: "storage",
+        event: "storage_catalog_segment_conflict",
+        camera: camera_name,
+        unixMs: entries |> List.first() |> Map.get(:unix_ms),
+        alternatives: Enum.map(entries, &conflict_alternative/1)
+      })
+    end
+  end
+
+  defp conflict_alternative(entry) do
+    entry
+    |> Map.take([:volume_id, :relative, :full_path, :size, :checksum, :checksum_error])
+    |> drop_nil_values()
   end
 
   defp placement_latest_ms(%{latest_segment_unix_ms: unix_ms}) when is_integer(unix_ms),

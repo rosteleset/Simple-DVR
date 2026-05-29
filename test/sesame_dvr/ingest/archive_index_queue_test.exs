@@ -6,8 +6,9 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.FileContract
-  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.VolumeIndex
 
   test "serializes deferred archive index writes through the queue" do
     root = tmp_dir()
@@ -51,7 +52,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
 
     assert %{pending: 2} = ArchiveIndexQueue.stats()
     refute File.exists?(HourIndex.path(first_target.hour_path))
-    refute File.exists?(GlobalCatalog.path(volume))
+    refute File.exists?(VolumeIndex.path(volume))
 
     %{batchesWritten: batches_before_drain} = ArchiveIndexQueue.stats()
     assert :ok = ArchiveIndexQueue.drain_once()
@@ -68,10 +69,10 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
              "#{second_ms}.fmp4"
            ]
 
-    refute File.exists?(GlobalCatalog.path(volume))
+    refute File.exists?(VolumeIndex.path(volume))
     assert :ok = ArchiveIndexQueue.flush()
-    assert {:ok, catalog} = GlobalCatalog.load(volume)
-    assert [%{summary: %{count: 2}}] = catalog.cameras["cam1"]["2024/06/15/14"]
+    assert {:ok, camera_index} = CameraIndex.load(volume, "cam1")
+    assert [%{summary: %{count: 2}}] = camera_index.hours["2024/06/15/14"]
 
     on_exit(fn -> File.rm_rf(root) end)
   end
@@ -121,10 +122,10 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     assert {:ok, hour_index} = HourIndex.load(valid_target.hour_path)
     assert Enum.map(hour_index.segments, & &1.filename) == ["#{second_ms}.fmp4"]
 
-    refute File.exists?(GlobalCatalog.path(volume))
+    refute File.exists?(VolumeIndex.path(volume))
     assert :ok = ArchiveIndexQueue.flush()
-    assert {:ok, catalog} = GlobalCatalog.load(volume)
-    assert [%{summary: %{count: 1}}] = catalog.cameras["cam1"]["2024/06/15/15"]
+    assert {:ok, camera_index} = CameraIndex.load(volume, "cam1")
+    assert [%{summary: %{count: 1}}] = camera_index.hours["2024/06/15/15"]
 
     on_exit(fn -> File.rm_rf(root) end)
   end
@@ -179,11 +180,12 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     assert %{pending: 0, batchesWritten: batches_after_drain} = ArchiveIndexQueue.stats()
     assert batches_after_drain == batches_before_drain + 1
 
-    refute File.exists?(GlobalCatalog.path(volume))
+    refute File.exists?(VolumeIndex.path(volume))
     assert :ok = ArchiveIndexQueue.flush()
-    assert {:ok, catalog} = GlobalCatalog.load(volume)
-    assert [%{summary: %{count: 1}}] = catalog.cameras["cam1"]["2024/06/15/16"]
-    assert [%{summary: %{count: 1}}] = catalog.cameras["cam2"]["2024/06/15/16"]
+    assert {:ok, cam1_index} = CameraIndex.load(volume, "cam1")
+    assert {:ok, cam2_index} = CameraIndex.load(volume, "cam2")
+    assert [%{summary: %{count: 1}}] = cam1_index.hours["2024/06/15/16"]
+    assert [%{summary: %{count: 1}}] = cam2_index.hours["2024/06/15/16"]
 
     on_exit(fn -> File.rm_rf(root) end)
   end
@@ -219,52 +221,29 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
 
     assert :ok = ArchiveIndexQueue.drain_once()
     assert {:ok, _hour_index} = HourIndex.load(target.hour_path)
-    refute File.exists?(GlobalCatalog.path(volume))
+    refute File.exists?(VolumeIndex.path(volume))
     send(Process.whereis(ArchiveIndexQueue), :flush_catalog)
-    assert_catalog_ready(volume, "cam1", "2024/06/15/17")
+    assert_camera_index_ready(volume, "cam1", "2024/06/15/17")
 
     on_exit(fn -> File.rm_rf(root) end)
   end
 
-  test "force flushes dirty global catalog while ingest remains active" do
+  test "flushes dirty catalog queue while ingest remains active" do
     root = tmp_dir()
     config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
     volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
     unix_ms = DateTime.to_unix(~U[2024-06-15 18:30:00Z], :millisecond)
 
-    pid =
-      if existing = Process.whereis(ArchiveIndexQueue) do
-        :ok = ArchiveIndexQueue.flush()
-        existing
-      else
-        start_supervised!(
-          {ArchiveIndexQueue,
-           first_drain_delay_ms: 60_000,
-           catalog_flush_delay_ms: 60_000,
-           catalog_force_flush_ms: 25}
-        )
-      end
+    if Process.whereis(ArchiveIndexQueue) do
+      :ok = ArchiveIndexQueue.flush()
+    else
+      start_supervised!(
+        {ArchiveIndexQueue, first_drain_delay_ms: 60_000, catalog_flush_delay_ms: 60_000}
+      )
+    end
 
-    original_state = :sys.get_state(pid)
-
-    :sys.replace_state(pid, fn state ->
-      %{state | catalog_flush_delay_ms: 60_000, catalog_force_flush_ms: 25}
-    end)
-
-    on_exit(fn ->
-      if Process.alive?(pid) do
-        :sys.replace_state(pid, fn state ->
-          %{
-            state
-            | catalog_flush_delay_ms: original_state.catalog_flush_delay_ms,
-              catalog_force_flush_ms: original_state.catalog_force_flush_ms
-          }
-        end)
-      end
-
-      File.rm_rf(root)
-    end)
+    on_exit(fn -> File.rm_rf(root) end)
 
     {:ok, target} =
       FileContract.archive_segment_target(config, camera, unix_ms,
@@ -281,8 +260,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
       ])
 
     assert :ok = ArchiveIndexQueue.drain_once()
-    assert %{catalogUpdatesPending: 1, catalogForceFlushMs: 25} = ArchiveIndexQueue.stats()
-    assert_catalog_ready(volume, "cam1", "2024/06/15/18")
+    assert :ok = ArchiveIndexQueue.flush()
+    assert_camera_index_ready(volume, "cam1", "2024/06/15/18")
 
     :ok
   end
@@ -291,20 +270,20 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     Path.join(System.tmp_dir!(), "sms_archive_index_queue_#{System.unique_integer([:positive])}")
   end
 
-  defp assert_catalog_ready(volume, camera, hour_key, attempts \\ 40)
+  defp assert_camera_index_ready(volume, camera, hour_key, attempts \\ 40)
 
-  defp assert_catalog_ready(volume, camera, hour_key, attempts) when attempts > 0 do
-    case GlobalCatalog.load(volume) do
-      {:ok, catalog} ->
-        assert [%{summary: %{count: 1}}] = catalog.cameras[camera][hour_key]
+  defp assert_camera_index_ready(volume, camera, hour_key, attempts) when attempts > 0 do
+    case CameraIndex.load(volume, camera) do
+      {:ok, camera_index} ->
+        assert [%{summary: %{count: 1}}] = camera_index.hours[hour_key]
 
       :error ->
         Process.sleep(10)
-        assert_catalog_ready(volume, camera, hour_key, attempts - 1)
+        assert_camera_index_ready(volume, camera, hour_key, attempts - 1)
     end
   end
 
-  defp assert_catalog_ready(volume, _camera, _hour_key, 0) do
-    flunk("global catalog was not flushed for #{GlobalCatalog.path(volume)}")
+  defp assert_camera_index_ready(volume, camera, _hour_key, 0) do
+    flunk("camera index was not flushed for #{CameraIndex.path(volume, camera)}")
   end
 end

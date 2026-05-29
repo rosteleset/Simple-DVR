@@ -10,9 +10,10 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Retention.Cleaner
+  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CatalogReader
-  alias SesameDvr.Storage.GlobalCatalog
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.VolumeIndex
 
   setup do
     DiskFlowMetrics.reset!()
@@ -162,7 +163,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     expired_preview = write_adjacent_preview(expired, "jpg")
     retained_preview = write_adjacent_preview(retained, "jpg")
 
-    assert %{cameras: %{"cam-mv" => _hours}} = GlobalCatalog.build(volume)
+    assert {:ok, %{cameras: %{"cam-mv" => _summary}}} = VolumeIndex.rebuild(volume)
 
     report = Cleaner.cleanup_with_report(config, now_ms)
 
@@ -190,7 +191,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert {:ok, %{segments: [%{filename: filename}]}} = HourIndex.load(hour_path)
     assert filename == Path.basename(retained)
 
-    assert {:ok, %{cameras: %{"cam-mv" => hours}}} = GlobalCatalog.load(volume)
+    assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
     assert [%{summary: %{count: 1}}] = Map.fetch!(hours, "2026/04/27/09")
 
     assert [
@@ -222,7 +223,7 @@ defmodule SesameDvr.Retention.CleanerTest do
         ~U[2026-04-27 09:29:00Z]
       )
 
-    assert {:ok, _catalog} = GlobalCatalog.rebuild(volume)
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
 
     report = Cleaner.cleanup_with_report(storage_config(disabled_volume, [camera]), now_ms)
 
@@ -236,13 +237,13 @@ defmodule SesameDvr.Retention.CleanerTest do
              deleted_segments: 0
            } = report
 
-    assert {:ok, %{cameras: %{"cam-offline" => hours}}} = GlobalCatalog.load(volume)
+    assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
     assert [%{retention_pending: true}] = Map.fetch!(hours, "2026/04/27/09")
 
     Cleaner.cleanup(storage_config(volume, [camera]), now_ms)
 
     refute File.exists?(expired)
-    assert {:ok, %{cameras: %{"cam-offline" => hours}}} = GlobalCatalog.load(volume)
+    assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
 
     assert [
              %{
@@ -276,7 +277,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     current_retained =
       write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 12:20:00Z])
 
-    assert {:ok, _catalog} = GlobalCatalog.rebuild(volume)
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
 
     Cleaner.cleanup(config, now_ms)
 
@@ -285,8 +286,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(current_expired)
     assert File.exists?(current_retained)
 
-    assert {:ok, %{cameras: %{"cam-active-hour-retention" => hours}}} =
-             GlobalCatalog.load(volume)
+    assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
 
     refute Map.has_key?(hours, "2026/04/27/10")
     assert Map.has_key?(hours, "2026/04/27/12")
@@ -314,7 +314,7 @@ defmodule SesameDvr.Retention.CleanerTest do
          write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])}
       end)
 
-    assert {:ok, _catalog} = GlobalCatalog.rebuild(volume)
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
 
     report =
       Cleaner.cleanup_with_report(config, now_ms,
@@ -373,7 +373,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     expired =
       write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
 
-    assert {:ok, _catalog} = GlobalCatalog.rebuild(volume)
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
 
     report = Cleaner.cleanup_with_report(config, now_ms)
 
@@ -407,7 +407,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     retained =
       write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 12:20:00Z])
 
-    assert {:ok, _catalog} = GlobalCatalog.rebuild(volume)
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
 
     expired_after_index =
       write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 12:01:00Z])
@@ -449,7 +449,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     active =
       write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:29:00Z])
 
-    assert {:ok, _catalog} = GlobalCatalog.rebuild(volume)
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
 
     Cleaner.cleanup(config, now_ms,
       active_writes: [
@@ -463,7 +463,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     )
 
     assert File.exists?(active)
-    assert {:ok, %{cameras: %{"cam-active-write" => hours}}} = GlobalCatalog.load(volume)
+    assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
     assert Map.has_key?(hours, "2026/04/27/09")
 
     Cleaner.cleanup(config, now_ms, active_writes: [])

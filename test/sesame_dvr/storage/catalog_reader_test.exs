@@ -8,6 +8,7 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
   alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.VolumeIndex
 
   test "reads online ranges and entries across volume catalogs" do
     root = tmp_dir()
@@ -23,15 +24,15 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
 
     assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
 
-    view = CatalogReader.load(config, status_snapshot: status_snapshot)
-
     assert [
              %{from: 1_778_342_400, duration: 8},
              %{from: 1_778_346_000, duration: 4}
-           ] = CatalogReader.ranges(config, "cam1", view: view)
+           ] = CatalogReader.ranges(config, "cam1", status_snapshot: status_snapshot)
 
     entries =
-      CatalogReader.entries_in_range(config, "cam1", 1_778_342_399, 1_778_342_410, view: view)
+      CatalogReader.entries_in_range(config, "cam1", 1_778_342_399, 1_778_342_410,
+        status_snapshot: status_snapshot
+      )
 
     assert Enum.map(entries, & &1.volume_id) == ["dvr-a", "dvr-b"]
 
@@ -64,10 +65,10 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
            ]
 
     assert %{volume_id: "dvr-b", relative: "2026/05/09/13/1778346000000.fmp4"} =
-             CatalogReader.latest_entry(config, "cam1", view: view)
+             CatalogReader.latest_entry(config, "cam1", status_snapshot: status_snapshot)
 
     assert %{volume_id: "dvr-b", unix: 1_778_346_000, unix_ms: 1_778_346_000_000} =
-             CatalogReader.latest_summary_entry(config, "cam1", view: view)
+             CatalogReader.latest_summary_entry(config, "cam1", status_snapshot: status_snapshot)
 
     assert %{
              total_count: 3,
@@ -75,7 +76,7 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
                %{relative: "2026/05/09/12/1778342404000.fmp4"},
                %{relative: "2026/05/09/13/1778346000000.fmp4"}
              ]
-           } = CatalogReader.live_entries(config, "cam1", 2, view: view)
+           } = CatalogReader.live_entries(config, "cam1", 2, status_snapshot: status_snapshot)
 
     on_exit(fn -> File.rm_rf(root) end)
   end
@@ -93,10 +94,8 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     assert %{status: "ok"} =
              CatalogAudit.audit(config, status_snapshot: online_status([volume_a, volume_b]))
 
-    view =
-      CatalogReader.load(config,
-        status_snapshot: %{volumes: [%{id: "dvr-a", online: true}, %{id: "dvr-b", online: false}]}
-      )
+    offline_snapshot = %{volumes: [%{id: "dvr-a", online: true}, %{id: "dvr-b", online: false}]}
+    view = CatalogReader.load(config, status_snapshot: offline_snapshot)
 
     assert [%{id: "dvr-b", state: "offline"}] = view.unavailableVolumes
 
@@ -111,17 +110,19 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
            ] = CatalogReader.gap_reasons(config, "cam1", view: view)
 
     assert [%{from: 1_778_342_400, duration: 4}] =
-             CatalogReader.ranges(config, "cam1", view: view)
+             CatalogReader.ranges(config, "cam1", status_snapshot: offline_snapshot)
 
     entries =
-      CatalogReader.entries_in_range(config, "cam1", 1_778_342_000, 1_778_350_000, view: view)
+      CatalogReader.entries_in_range(config, "cam1", 1_778_342_000, 1_778_350_000,
+        status_snapshot: offline_snapshot
+      )
 
     assert Enum.map(entries, & &1.volume_id) == ["dvr-a"]
 
     on_exit(fn -> File.rm_rf(root) end)
   end
 
-  test "recovers a missing volume catalog when requested" do
+  test "recovers a missing volume index when audited" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
 
@@ -130,16 +131,12 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     config = config([volume])
     status_snapshot = online_status([volume])
 
-    view =
-      CatalogReader.load(config,
-        status_snapshot: status_snapshot,
-        ensure_catalogs: true
-      )
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
 
     assert [%{from: 1_778_342_400, duration: 4}] =
-             CatalogReader.ranges(config, "cam1", view: view)
+             CatalogReader.ranges(config, "cam1", status_snapshot: status_snapshot)
 
-    assert File.regular?(Path.join(volume.root, ".sesame-dvr/global_segment_catalog.term"))
+    assert File.regular?(VolumeIndex.path(volume))
 
     on_exit(fn -> File.rm_rf(root) end)
   end
