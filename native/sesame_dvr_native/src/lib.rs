@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::os::fd::AsRawFd;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
@@ -4674,10 +4674,6 @@ fn patch_direct_archive_tfdt_inner(
     result
 }
 
-fn patch_direct_archive_mfhd_sequence(path: &str, sequence_number: u32) -> Result<u32, String> {
-    patch_direct_archive_mfhd_sequence_inner(path, sequence_number, false)
-}
-
 fn patch_direct_archive_mfhd_sequence_with_advice(
     path: &str,
     sequence_number: u32,
@@ -4707,14 +4703,14 @@ fn patch_direct_archive_mfhd_sequence_inner(
     result
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn advise_file_dontneed(file: &fs::File) {
     unsafe {
         let _ = libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn advise_file_dontneed(_file: &fs::File) {}
 
 fn patch_mp4_mfhd_sequence_range(
@@ -7365,7 +7361,7 @@ mod tests {
         fs::write(&path, bytes).unwrap();
 
         let patched_fragments =
-            patch_direct_archive_mfhd_sequence(path.to_str().unwrap(), 42).unwrap();
+            patch_direct_archive_mfhd_sequence_with_advice(path.to_str().unwrap(), 42).unwrap();
         let patched = fs::read(&path).unwrap();
         let _ = fs::remove_file(&path);
         let values = patched
