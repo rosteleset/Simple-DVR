@@ -12,6 +12,7 @@ defmodule SesameDvr.Retention.Scheduler do
   alias SesameDvr.Retention.Cleaner
 
   @default_catchup_delay_ms 30_000
+  @cursor_catchup_delay_ms 0
   @urgent_catchup_delay_ms 1_000
   @max_consecutive_catchups 3
   @catchup_deleted_bytes_threshold 10 * 1024 * 1024 * 1024
@@ -327,7 +328,7 @@ defmodule SesameDvr.Retention.Scheduler do
     cond do
       cursor_incomplete?(archive_report) ->
         {
-          catchup_delay_ms,
+          cursor_catchup_delay_ms(reasons),
           state
           |> Map.put(:catchup_count, 0)
           |> Map.put(:retention_cursor, Map.get(archive_report, :next_camera_cursor, 0)),
@@ -402,6 +403,14 @@ defmodule SesameDvr.Retention.Scheduler do
     end
   end
 
+  defp cursor_catchup_delay_ms(reasons) do
+    if urgent_catchup?(reasons) do
+      @urgent_catchup_delay_ms
+    else
+      @cursor_catchup_delay_ms
+    end
+  end
+
   defp urgent_catchup?(reasons) when is_list(reasons) do
     Enum.any?(reasons, &(&1 in [:edquot, :volume_full, :volume_high_usage]))
   end
@@ -433,7 +442,7 @@ defmodule SesameDvr.Retention.Scheduler do
     |> schedule_tick_ms()
   end
 
-  defp schedule_tick_ms(delay_ms) when is_integer(delay_ms) and delay_ms > 0 do
+  defp schedule_tick_ms(delay_ms) when is_integer(delay_ms) and delay_ms >= 0 do
     Process.send_after(self(), :tick, delay_ms)
   end
 end
