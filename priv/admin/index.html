@@ -1198,6 +1198,8 @@
                     <button id="check-onvif-capabilities" type="button">Проверить возможности</button>
                     <button id="subscribe-selected-onvif-events" type="button">Запустить события</button>
                     <button id="stop-selected-onvif-collectors" type="button">Остановить события</button>
+                    <button id="delete-selected-onvif-devices" type="button" class="danger">Удалить выбранные</button>
+                    <button id="recreate-selected-onvif-devices" type="button">Пересоздать выбранные</button>
                     <button id="stop-all-onvif-collectors" type="button" class="danger">Остановить все события</button>
                     <button id="refresh-onvif-collectors" type="button">Обновить события</button>
                   </div>
@@ -1666,6 +1668,26 @@
               <label>
                 WebRTC UDP port range
                 <input data-global-config-field="webrtcUdpPortRange" type="text" placeholder="40000-40100" pattern="[0-9]+-[0-9]+" />
+              </label>
+              <label>
+                <span data-i18n="metricsAuthMode">Metrics auth</span>
+                <select data-global-config-field="metricsAuthMode">
+                  <option value="none" data-i18n="metricsAuthNone">нет</option>
+                  <option value="bearer" data-i18n="metricsAuthBearer">Bearer token</option>
+                  <option value="basic" data-i18n="metricsAuthBasic">Basic auth</option>
+                </select>
+              </label>
+              <label>
+                <span data-i18n="metricsBearerToken">Metrics bearer token</span>
+                <input data-global-config-field="metricsBearerToken" type="password" autocomplete="new-password" placeholder="оставьте пустым, чтобы сохранить текущий" data-i18n-placeholder="leaveEmptyToKeepCurrent" />
+              </label>
+              <label>
+                <span data-i18n="metricsBasicUsername">Metrics basic username</span>
+                <input data-global-config-field="metricsBasicUsername" type="text" autocomplete="off" placeholder="prometheus" />
+              </label>
+              <label>
+                <span data-i18n="metricsBasicPassword">Metrics basic password</span>
+                <input data-global-config-field="metricsBasicPassword" type="password" autocomplete="new-password" placeholder="оставьте пустым, чтобы сохранить текущий" data-i18n-placeholder="leaveEmptyToKeepCurrent" />
               </label>
               <label>
                 Segment duration

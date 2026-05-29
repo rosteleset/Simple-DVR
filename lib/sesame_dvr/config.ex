@@ -10,6 +10,7 @@ defmodule SesameDvr.Config do
 
   @supported_interface_languages ~w(ru en de fr es it pt bg pl zh ja ko ar hy)
   @preview_jpeg_scales ~w(240p 320p 480p 720p 1080p original)
+  @metrics_auth_modes ~w(none bearer basic)
   @stream_name_pattern ~r/^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u
   @stream_name_max_length 128
 
@@ -19,6 +20,10 @@ defmodule SesameDvr.Config do
             interface_language: "ru",
             admin_ui_password_hash: nil,
             management_token_hash: nil,
+            metrics_auth_mode: "none",
+            metrics_bearer_token_hash: nil,
+            metrics_basic_username: nil,
+            metrics_basic_password_hash: nil,
             preview_enabled: true,
             preview_mp4_cache_enabled: true,
             preview_duration: 0.2,
@@ -46,6 +51,7 @@ defmodule SesameDvr.Config do
 
   def supported_interface_languages, do: @supported_interface_languages
   def preview_jpeg_scales, do: @preview_jpeg_scales
+  def metrics_auth_modes, do: @metrics_auth_modes
   def stream_name_pattern, do: "^[\\p{L}\\p{N}][\\p{L}\\p{N}._-]*$"
   def stream_name_max_length, do: @stream_name_max_length
 

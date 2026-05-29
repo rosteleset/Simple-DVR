@@ -15,6 +15,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.ManagementToken
   alias SesameDvr.Web.Router
 
@@ -1129,6 +1130,10 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "authBackendUrl" => nil,
              "dvrRoot" => dvr_root,
              "ingestProducer" => "ffmpeg_nif",
+             "metricsAuthMode" => "none",
+             "metricsBearerTokenConfigured" => false,
+             "metricsBasicPasswordConfigured" => false,
+             "metricsBasicUsername" => nil,
              "onvifEventPullIntervalMs" => 10_000,
              "previewMp4CacheEnabled" => true,
              "previewJpegEnabled" => false,
@@ -1147,6 +1152,10 @@ defmodule SesameDvr.Web.StreamControllerTest do
         Jason.encode!(%{
           "authBackendUrl" => "https://auth.example.test/play",
           "ingestProducer" => "ffmpeg_nif",
+          "metricsAuthMode" => "basic",
+          "metricsBasicUsername" => "prometheus",
+          "metricsBearerToken" => "bearer-secret",
+          "metricsBasicPassword" => "basic-secret",
           "onvifEventPullIntervalMs" => 7_000,
           "previewMp4CacheEnabled" => false,
           "previewJpegEnabled" => true,
@@ -1165,6 +1174,10 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert %{
              "authBackendUrl" => "https://auth.example.test/play",
              "ingestProducer" => "ffmpeg_nif",
+             "metricsAuthMode" => "basic",
+             "metricsBasicUsername" => "prometheus",
+             "metricsBearerTokenConfigured" => true,
+             "metricsBasicPasswordConfigured" => true,
              "onvifEventPullIntervalMs" => 7_000,
              "previewMp4CacheEnabled" => false,
              "previewJpegEnabled" => true,
@@ -1189,6 +1202,14 @@ defmodule SesameDvr.Web.StreamControllerTest do
     persisted = config_path |> File.read!() |> Jason.decode!()
     assert persisted["authBackendUrl"] == "https://auth.example.test/play"
     assert persisted["ingestProducer"] == "ffmpeg_nif"
+    assert persisted["metricsAuthMode"] == "basic"
+    assert persisted["metricsBasicUsername"] == "prometheus"
+    assert is_binary(persisted["metricsBearerTokenHash"])
+    assert is_binary(persisted["metricsBasicPasswordHash"])
+    refute Map.has_key?(persisted, "metricsBearerToken")
+    refute Map.has_key?(persisted, "metricsBasicPassword")
+    assert ManagementToken.verify_token("bearer-secret", persisted["metricsBearerTokenHash"])
+    assert AdminPassword.verify_password("basic-secret", persisted["metricsBasicPasswordHash"])
     assert persisted["onvifEventPullIntervalMs"] == 7_000
     assert persisted["previewMp4CacheEnabled"] == false
     assert persisted["previewJpegEnabled"] == true

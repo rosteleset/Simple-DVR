@@ -196,6 +196,8 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 - `archiveStaleRestartEnabled`: watchdog stale-архива; если ingest producer жив, но новые сегменты не появляются, поток перезапускается
 - `archiveStaleRestartAfterSeconds`: задержка stale-архива перед перезапуском ingest producer, по умолчанию 300 секунд
 - `authBackendUrl`: опциональный глобальный URL auth backend, совместимый с Flussonic play auth request
+- `metricsAuthMode`: режим авторизации `/metrics` для Prometheus/OpenMetrics: `none`, `bearer` или `basic`
+- `metricsBearerToken`, `metricsBasicUsername`, `metricsBasicPassword`: write-only credentials для `/metrics`; в `config.json` сохраняются только hashes
 - `webrtcUdpPortRange`: опциональный диапазон UDP-портов для native WebRTC ICE sockets, например `40000-40100`; пустое или отсутствующее значение оставляет системный ephemeral range
 - `cameras[]`: список камер (`name`, `source`, `sourceType`, `enabled`, `retentionDays`, `disableAudio`, `ingestProducer`, `authMode`, `authToken`)
 - `name`: стабильный id камеры для API paths, archive paths и stream names; `/`, `.` и `..` запрещены, вместо path separators используйте `_` или `-`
@@ -349,6 +351,10 @@ curl http://127.0.0.1:3000/api/streams/bulk/bulk-1
 curl http://127.0.0.1:3000/api/storage/volumes
 curl -X POST http://127.0.0.1:3000/api/storage/volumes/default/audit
 curl -X POST http://127.0.0.1:3000/api/storage/volumes/default/rebuild-catalog
+
+# Prometheus/OpenMetrics endpoint. В зависимости от metricsAuthMode используйте
+# no auth, Authorization: Bearer <metrics-token> или Basic auth.
+curl http://127.0.0.1:3000/metrics
 
 curl -X POST http://127.0.0.1:3000/api/onvif/devices/scan
 curl -X POST http://127.0.0.1:3000/api/onvif/devices/scan-stream \

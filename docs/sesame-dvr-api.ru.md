@@ -217,6 +217,55 @@ timestamps под последовательное воспроизведени�
 | `GET` | `/api/system/reconciliation_profile` | `duration_ms`, `limit` | Profiling reconciliation work. |
 | `GET` | `/api/system/segment_index_profile` | `iterations`, `range_seconds`, `camera_limit`, `no_playlists` | SegmentIndex diagnostics. |
 
+## Prometheus / OpenMetrics API
+
+| Метод | Путь | Auth | Назначение |
+| --- | --- | --- | --- |
+| `GET` | `/metrics` | `metricsAuthMode` | OpenMetrics snapshot для Prometheus. |
+
+`/metrics` не использует management auth и не зависит от playback token
+отдельных потоков. Endpoint защищается отдельными глобальными настройками:
+
+- `metricsAuthMode`: `none`, `bearer` или `basic`; default `none`;
+- `metricsBearerToken`: write-only token для `Authorization: Bearer ...`;
+- `metricsBasicUsername`: обязательный username для Basic auth;
+- `metricsBasicPassword`: write-only password для Basic auth.
+
+В `config.json` raw secrets не сохраняются: сервер пишет
+`metricsBearerTokenHash` и `metricsBasicPasswordHash`. `GET /api/config`
+возвращает только признаки `metricsBearerTokenConfigured` и
+`metricsBasicPasswordConfigured`.
+
+Примеры:
+
+```bash
+curl http://127.0.0.1:3000/metrics
+curl -H "Authorization: Bearer $METRICS_TOKEN" https://dvr.example.com/metrics
+curl -u prometheus:secret https://dvr.example.com/metrics
+```
+
+Ответ имеет content type
+`application/openmetrics-text; version=1.0.0; charset=utf-8`, содержит строки
+`# TYPE`/`# HELP` и завершается `# EOF`. Основные Flussonic-compatible метрики
+по каждому потоку:
+
+| Метрика | Тип | Labels | Значение |
+| --- | --- | --- | --- |
+| `ts_delay` | gauge | `server_id`, `name` | Задержка последнего индексированного archive segment, секунды. |
+| `stream_bitrate` | gauge | `server_id`, `name` | Bitrate из runtime/ffprobe metadata, bit/s. |
+| `stream_bytes_in` | counter | `server_id`, `name` | Накопленные входящие bytes текущего ingest-процесса. |
+| `stream_input_retries` | counter | `server_id`, `name` | Количество restart attempts ingest с момента старта сервиса. |
+| `stream_online_clients` | gauge | `server_id`, `name` | Текущие HLS + WebRTC playback clients, видимые Sesame DVR. |
+| `play_bytes` | counter | `server_id`, `name` | Reserved compatibility metric; сейчас Sesame DVR не считает playback bytes и отдаёт `0`. |
+
+Дополнительно отдаются Sesame DVR-specific метрики:
+`sesame_dvr_stream_enabled`, `sesame_dvr_stream_running`,
+`sesame_dvr_stream_archive_writing`,
+`sesame_dvr_stream_input_packets_total`,
+`sesame_dvr_stream_video_packets_total`,
+`sesame_dvr_stream_audio_packets_total` и
+`sesame_dvr_stream_skipped_packets_total`.
+
 ## Config API
 
 | Метод | Путь | Body | Назначение |
@@ -226,8 +275,10 @@ timestamps под последовательное воспроизведени�
 | `PATCH` | `/api/config` | JSON object | Обновляет глобальные настройки. |
 
 Глобальные настройки включают `dvrRoot`, `storage`, preview options,
-`authBackendUrl`, `interfaceLanguage`, ONVIF defaults, cleanup intervals,
-license/update settings и другие поля, которые поддерживает `Config.Store`.
+`authBackendUrl`, `metricsAuthMode`, `metricsBearerToken`,
+`metricsBasicUsername`, `metricsBasicPassword`, `interfaceLanguage`, ONVIF
+defaults, cleanup intervals, license/update settings и другие поля, которые
+поддерживает `Config.Store`.
 
 ### Multi-bitrate Stream Config
 

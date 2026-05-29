@@ -18,6 +18,7 @@ defmodule SesameDvr.Web.Router do
   alias SesameDvr.Web.I18nController
   alias SesameDvr.Web.LiveController
   alias SesameDvr.Web.LogController
+  alias SesameDvr.Web.MetricsController
   alias SesameDvr.Web.OnvifController
   alias SesameDvr.Web.PlaybackClientLimit
   alias SesameDvr.Web.PreviewController
@@ -84,6 +85,10 @@ defmodule SesameDvr.Web.Router do
 
   get "/api/i18n" do
     I18nController.show(conn)
+  end
+
+  get "/metrics" do
+    MetricsController.show(conn)
   end
 
   get "/api/system/status" do

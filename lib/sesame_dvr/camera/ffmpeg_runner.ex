@@ -9,6 +9,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
+  alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.EventLogStore
   alias SesameDvr.Ingest.FFmpegNifProducer
   alias SesameDvr.Ingest.Producer
@@ -314,6 +315,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
 
     restart_failures = restart_failures(state) + 1
+    DiskFlowMetrics.record_input_retry(state.camera.name)
     backoff_delay_ms = restart_backoff_ms(state, restart_failures)
     jitter_ms = restart_jitter_ms(state, restart_failures, backoff_delay_ms)
     scheduled_delay_ms = backoff_delay_ms + jitter_ms

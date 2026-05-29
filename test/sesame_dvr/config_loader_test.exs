@@ -95,6 +95,29 @@ defmodule SesameDvr.Config.LoaderTest do
     File.rm(path)
   end
 
+  test "loads metrics auth config and hashes plain metrics secrets" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "metricsAuthMode" => "basic",
+               "metricsBasicUsername" => "prometheus",
+               "metricsBasicPassword" => "basic-secret",
+               "metricsBearerToken" => "bearer-secret"
+             })
+
+    assert config.metrics_auth_mode == "basic"
+    assert config.metrics_basic_username == "prometheus"
+
+    assert SesameDvr.Web.AdminPassword.verify_password(
+             "basic-secret",
+             config.metrics_basic_password_hash
+           )
+
+    assert SesameDvr.Web.ManagementToken.verify_token(
+             "bearer-secret",
+             config.metrics_bearer_token_hash
+           )
+  end
+
   test "rejects camera names with slash" do
     path = Path.join(System.tmp_dir!(), "sms_loader_#{System.unique_integer([:positive])}.json")
 

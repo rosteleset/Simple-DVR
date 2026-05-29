@@ -12,6 +12,10 @@ defmodule SesameDvr.Config.WriterTest do
   test "serializes supported ingest settings without experimental membrane fields" do
     config = %Config{
       management_token_hash: "pbkdf2_sha256$1$c2FsdA$dmFsdWU",
+      metrics_auth_mode: "basic",
+      metrics_bearer_token_hash: "pbkdf2_sha256$1$c2FsdA$YmVhcmVy",
+      metrics_basic_username: "prometheus",
+      metrics_basic_password_hash: "pbkdf2_sha256$1$c2FsdA$YmFzaWM",
       preview_enabled: false,
       preview_mp4_cache_enabled: false,
       preview_jpeg_enabled: true,
@@ -57,6 +61,10 @@ defmodule SesameDvr.Config.WriterTest do
 
     assert encoded["ingestProducer"] == "ffmpeg_nif"
     assert encoded["managementTokenHash"] == "pbkdf2_sha256$1$c2FsdA$dmFsdWU"
+    assert encoded["metricsAuthMode"] == "basic"
+    assert encoded["metricsBearerTokenHash"] == "pbkdf2_sha256$1$c2FsdA$YmVhcmVy"
+    assert encoded["metricsBasicUsername"] == "prometheus"
+    assert encoded["metricsBasicPasswordHash"] == "pbkdf2_sha256$1$c2FsdA$YmFzaWM"
     refute Map.has_key?(encoded, "rtmpPushEnabled")
     assert encoded["previewEnabled"] == false
     assert encoded["previewMp4CacheEnabled"] == false
@@ -92,10 +100,16 @@ defmodule SesameDvr.Config.WriterTest do
 
     refute Map.has_key?(global, "onvifDevices")
     refute Map.has_key?(global, "managementTokenHash")
+    refute Map.has_key?(global, "metricsBearerTokenHash")
+    refute Map.has_key?(global, "metricsBasicPasswordHash")
     assert global["adminUiPasswordConfigured"] == true
     assert global["adminUiPasswordChangeRequired"] == true
     assert global["managementTokenConfigured"] == true
     assert global["managementTokenSource"] == "config"
+    assert global["metricsAuthMode"] == "basic"
+    assert global["metricsBasicUsername"] == "prometheus"
+    assert global["metricsBearerTokenConfigured"] == true
+    assert global["metricsBasicPasswordConfigured"] == true
     assert global["previewMp4CacheEnabled"] == false
     assert global["previewJpegScale"] == "480p"
     assert global["webrtcUdpPortRange"] == "40000-40100"

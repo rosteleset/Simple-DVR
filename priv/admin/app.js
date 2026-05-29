@@ -67,6 +67,10 @@
     archiveStaleRestartAfterSeconds: "integer",
     authBackendUrl: "optional-string",
     webrtcUdpPortRange: "optional-string",
+    metricsAuthMode: "string",
+    metricsBearerToken: "optional-password",
+    metricsBasicUsername: "optional-string",
+    metricsBasicPassword: "optional-password",
     interfaceLanguage: "string"
   };
   const HLS_BUFFER_CONFIG = {
@@ -504,6 +508,8 @@
     onvifAgentCollectors: document.getElementById("onvif-agent-collectors"),
     stopSelectedOnvifCollectors: document.getElementById("stop-selected-onvif-collectors"),
     stopAllOnvifCollectors: document.getElementById("stop-all-onvif-collectors"),
+    deleteSelectedOnvifDevices: document.getElementById("delete-selected-onvif-devices"),
+    recreateSelectedOnvifDevices: document.getElementById("recreate-selected-onvif-devices"),
     onvifDevices: document.getElementById("onvif-devices"),
     onvifFilter: document.getElementById("onvif-filter"),
     onvifListStatus: document.getElementById("onvif-list-status"),
@@ -2327,6 +2333,8 @@
       if (type === "boolean") {
         const checked = value === true;
         field.checked = PREVIEW_GENERATION_FIELDS.has(key) ? checked && previewGenerationEnabled : checked;
+      } else if (type === "optional-password") {
+        field.value = "";
       } else if (type === "seconds-to-ms") {
         field.value = value == null ? "" : String(Number(value) / 1000);
       } else {
@@ -3862,7 +3870,8 @@
     els.globalConfigFields.forEach((field) => {
       const key = field.dataset.globalConfigField;
       const type = GLOBAL_CONFIG_FIELD_TYPES[key] || "string";
-      payload[key] = globalConfigFieldValue(field, key, type);
+      const value = globalConfigFieldValue(field, key, type);
+      if (value !== undefined) payload[key] = value;
     });
     payload.previewEnabled =
       payload.previewMp4CacheEnabled === true || payload.previewJpegEnabled === true;
@@ -3873,6 +3882,7 @@
     if (type === "boolean") return field.checked;
 
     const value = field.value.trim();
+    if (type === "optional-password") return value || undefined;
     if (type === "optional-string") return value || null;
     if (type === "string") {
       if (!value) throw new Error(`${key}: empty value`);
@@ -6734,6 +6744,7 @@
           apiItem(tr("apiOnvifEvents", "ONVIF события"), "GET", "/api/onvif/devices/<id>/events"),
           apiItem(tr("apiOnvifCollectors", "ONVIF сборщики событий"), "GET", "/api/onvif/events/subscriptions"),
           apiItem(tr("apiOnvifCollectorsBulk", "ONVIF bulk сборщиков"), "POST", "/api/onvif/events/subscriptions/bulk"),
+          apiItem(tr("apiOnvifDevicesBulk", "ONVIF bulk устройств"), "POST", "/api/onvif/devices/bulk"),
           apiItem(tr("apiOnvifSubscribe", "ONVIF подписка на события"), "POST", "/api/onvif/devices/<id>/events/subscribe"),
           apiItem(tr("apiOnvifUnsubscribe", "ONVIF остановка событий"), "POST", "/api/onvif/devices/<id>/events/unsubscribe"),
           apiItem(tr("apiAddStream", "Добавить поток"), "POST", "/api/streams"),
@@ -10828,6 +10839,12 @@
     if (els.stopSelectedOnvifCollectors) {
       els.stopSelectedOnvifCollectors.disabled = selectedCount === 0 || busy || state.onvifEventCollectorsBusy;
     }
+    if (els.deleteSelectedOnvifDevices) {
+      els.deleteSelectedOnvifDevices.disabled = selectedCount === 0 || busy || state.onvifEventCollectorsBusy;
+    }
+    if (els.recreateSelectedOnvifDevices) {
+      els.recreateSelectedOnvifDevices.disabled = selectedCount === 0 || busy || state.onvifEventCollectorsBusy;
+    }
     if (els.refreshOnvifCollectors) {
       els.refreshOnvifCollectors.disabled = state.onvifEventCollectorsLoading || state.onvifEventCollectorsBusy;
     }
@@ -11141,6 +11158,52 @@
     if (ids.length === 0) throw new Error(tr("noEventCollectors", "Сборщиков событий нет"));
     if (!window.confirm(tr("confirmStopAllCollectors", "Остановить все сборщики событий ({count})?", { count: ids.length }))) return;
     await bulkOnvifEventCollectors("stop", ids);
+  }
+
+  async function deleteSelectedOnvifDevices() {
+    const ids = Array.from(state.onvifSelection);
+    if (ids.length === 0) throw new Error(tr("onvifDevicesNotSelected", "ONVIF устройства не выбраны"));
+    if (!window.confirm(tr("confirmDeleteSelectedOnvifDevices", "Удалить выбранные ONVIF устройства ({count})?", { count: ids.length }))) return;
+    await bulkDeleteOnvifDevices(ids);
+  }
+
+  async function recreateSelectedOnvifDevices() {
+    const ids = Array.from(state.onvifSelection);
+    if (ids.length === 0) throw new Error(tr("onvifDevicesNotSelected", "ONVIF устройства не выбраны"));
+    if (!window.confirm(tr("confirmRecreateSelectedOnvifDevices", "Удалить выбранные ONVIF устройства ({count}) и заново выполнить скан RTSP?", { count: ids.length }))) return;
+    await bulkDeleteOnvifDevices(ids, { quiet: true });
+    await scanOnvifDevices();
+  }
+
+  async function bulkDeleteOnvifDevices(ids, options = {}) {
+    const selectedIds = Array.from(new Set(ids.filter(Boolean)));
+    if (selectedIds.length === 0) throw new Error(tr("onvifDevicesNotSelected", "ONVIF устройства не выбраны"));
+
+    state.onvifEventCollectorsBusy = true;
+    renderOnvifEventCollectors();
+    renderOnvifSelection();
+    try {
+      const result = await jsonApi("/api/onvif/devices/bulk", "POST", {
+        action: "delete",
+        ids: selectedIds
+      });
+      const ok = Number(result.ok) || 0;
+      const failed = Number(result.failed) || 0;
+      for (const id of selectedIds) state.onvifSelection.delete(id);
+      if (!options.quiet) {
+        toast(tr("onvifBulkDeleteResult", "Удаление ONVIF устройств: ok {ok}, ошибок {failed}", { ok, failed }));
+      }
+      if (state.onvifEditingId && selectedIds.includes(state.onvifEditingId)) {
+        resetOnvifForm();
+        showOnvifList();
+      }
+      await loadOnvifDevices();
+      await loadOnvifEventCollectors();
+    } finally {
+      state.onvifEventCollectorsBusy = false;
+      renderOnvifEventCollectors();
+      renderOnvifSelection();
+    }
   }
 
   async function bulkOnvifEventCollectors(action, ids) {
@@ -12498,6 +12561,8 @@
     if (els.onvifAgentCollectorsPageSize) els.onvifAgentCollectorsPageSize.addEventListener("change", () => setOnvifAgentCollectorsPageSize(els.onvifAgentCollectorsPageSize.value));
     if (els.stopSelectedOnvifCollectors) els.stopSelectedOnvifCollectors.addEventListener("click", () => guarded(stopSelectedOnvifCollectors));
     if (els.stopAllOnvifCollectors) els.stopAllOnvifCollectors.addEventListener("click", () => guarded(stopAllOnvifCollectors));
+    if (els.deleteSelectedOnvifDevices) els.deleteSelectedOnvifDevices.addEventListener("click", () => guarded(deleteSelectedOnvifDevices));
+    if (els.recreateSelectedOnvifDevices) els.recreateSelectedOnvifDevices.addEventListener("click", () => guarded(recreateSelectedOnvifDevices));
     if (els.onvifCollectors) {
       els.onvifCollectors.addEventListener("change", handleOnvifCollectorsChange);
       els.onvifCollectors.addEventListener("click", handleOnvifCollectorsClick);

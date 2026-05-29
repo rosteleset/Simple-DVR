@@ -61,6 +61,12 @@ defmodule SesameDvr.Config.Loader do
          interface_language: interface_language_value(raw, "interfaceLanguage", "ru"),
          admin_ui_password_hash: optional_string(raw, "adminUiPasswordHash"),
          management_token_hash: optional_string(raw, "managementTokenHash"),
+         metrics_auth_mode: metrics_auth_mode_value(raw, "metricsAuthMode", "none"),
+         metrics_bearer_token_hash:
+           secret_hash_value(raw, "metricsBearerTokenHash", "metricsBearerToken", :token),
+         metrics_basic_username: optional_string(raw, "metricsBasicUsername"),
+         metrics_basic_password_hash:
+           secret_hash_value(raw, "metricsBasicPasswordHash", "metricsBasicPassword", :password),
          preview_enabled: boolean_value(raw, "previewEnabled", true),
          preview_mp4_cache_enabled: boolean_value(raw, "previewMp4CacheEnabled", true),
          preview_duration: float_value(raw, "previewDuration", 0.2),
@@ -91,6 +97,28 @@ defmodule SesameDvr.Config.Loader do
   end
 
   defp build_config(_raw), do: {:error, :invalid_config_format}
+
+  defp metrics_auth_mode_value(raw, key, default) do
+    case string_value(raw, key, default) do
+      value when value in ["none", "bearer", "basic"] -> value
+      _other -> default
+    end
+  end
+
+  defp secret_hash_value(raw, hash_key, plain_key, kind) do
+    optional_string(raw, hash_key) ||
+      maybe_hash_plain_secret(optional_string(raw, plain_key), kind)
+  end
+
+  defp maybe_hash_plain_secret(secret, :token) when is_binary(secret) and secret != "" do
+    SesameDvr.Web.ManagementToken.hash_token(secret)
+  end
+
+  defp maybe_hash_plain_secret(secret, :password) when is_binary(secret) and secret != "" do
+    SesameDvr.Web.AdminPassword.hash_password(secret)
+  end
+
+  defp maybe_hash_plain_secret(_secret, _kind), do: nil
 
   defp build_cameras(cameras) when is_list(cameras) do
     cameras

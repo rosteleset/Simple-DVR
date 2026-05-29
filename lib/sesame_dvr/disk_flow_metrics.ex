@@ -31,6 +31,19 @@ defmodule SesameDvr.DiskFlowMetrics do
 
   def record_archive_commit(_camera_name), do: :ok
 
+  def record_input_retry(camera_name) when is_binary(camera_name) do
+    :ets.update_counter(
+      ensure_table(),
+      input_retry_key(camera_name),
+      {2, 1},
+      {input_retry_key(camera_name), 0}
+    )
+
+    :ok
+  end
+
+  def record_input_retry(_camera_name), do: :ok
+
   def record_file_written(path) when is_binary(path) do
     case file_size(path) do
       size when is_integer(size) and size > 0 -> record_written_bytes(size)
@@ -75,6 +88,19 @@ defmodule SesameDvr.DiskFlowMetrics do
         segments: Map.get(stats, :segments, 0),
         lastSegmentUnixMs: Map.get(stats, :lastSegmentUnixMs)
       }
+    end)
+    |> Enum.sort_by(& &1.name)
+  end
+
+  def input_retry_counters do
+    ensure_table()
+    |> :ets.tab2list()
+    |> Enum.flat_map(fn
+      {{:input_retries, name}, value} when is_binary(name) and is_integer(value) ->
+        [%{name: name, retries: value}]
+
+      _entry ->
+        []
     end)
     |> Enum.sort_by(& &1.name)
   end
@@ -159,6 +185,7 @@ defmodule SesameDvr.DiskFlowMetrics do
   end
 
   defp archive_commit_key(camera_name), do: {:archive_commit_unix_ms, camera_name}
+  defp input_retry_key(camera_name), do: {:input_retries, camera_name}
   defp archive_stream_bytes_key(camera_name), do: {:archive_stream_bytes, camera_name}
   defp archive_stream_segments_key(camera_name), do: {:archive_stream_segments, camera_name}
 

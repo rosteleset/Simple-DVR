@@ -478,6 +478,60 @@ legacy поле `maxClientConnections`.
 - не идёт ли rebuild/audit catalog;
 - не перегружен ли диск.
 
+### Prometheus И Grafana
+
+Sesame DVR отдаёт OpenMetrics snapshot для Prometheus по endpoint:
+
+```text
+GET /metrics
+```
+
+Endpoint предназначен для регулярного scrape со стороны Prometheus и содержит
+пер-поточные метрики с labels `server_id` и `name`: `ts_delay`,
+`stream_bitrate`, `stream_bytes_in`, `stream_input_retries`,
+`stream_online_clients`, а также дополнительные `sesame_dvr_stream_*`
+состояния и ingest counters. Метрика `play_bytes` оставлена для совместимости с
+Flussonic-like dashboards; сейчас Sesame DVR не считает playback bytes и отдаёт
+для неё `0`.
+
+Авторизация `/metrics` задаётся отдельно от admin UI и playback tokens в
+`Настройки -> Global config`:
+
+- `Metrics auth mode`: `none`, `bearer` или `basic`;
+- `Metrics bearer token`: write-only token для `Authorization: Bearer ...`;
+- `Metrics basic username`;
+- `Metrics basic password`: write-only пароль Basic auth.
+
+Raw secrets не сохраняются в `config.json`: после сохранения остаются только
+hash-поля. Если поле token/password в UI оставить пустым, текущий сохранённый
+секрет не меняется.
+
+Пример Prometheus scrape config с Bearer token:
+
+```yaml
+scrape_configs:
+  - job_name: sesame-dvr
+    scheme: https
+    metrics_path: /metrics
+    bearer_token: <metrics-token>
+    static_configs:
+      - targets: ["dvr.example.com"]
+```
+
+Пример с Basic auth:
+
+```yaml
+scrape_configs:
+  - job_name: sesame-dvr
+    scheme: https
+    metrics_path: /metrics
+    basic_auth:
+      username: prometheus
+      password: <metrics-password>
+    static_configs:
+      - targets: ["dvr.example.com"]
+```
+
 ### Журналы
 
 В разделе `Журналы` доступен общий event log. В карточке потока есть отдельная
@@ -640,6 +694,9 @@ segments переходят на другой writable volume. Сводка arch
 - `Archive stale restart after seconds`;
 - `Generate separate MP4 preview files`;
 - `Also generate JPG frames`;
+- `Metrics auth mode`, `Metrics bearer token`, `Metrics basic username`,
+  `Metrics basic password` - отдельная авторизация Prometheus endpoint
+  `/metrics`;
 - `Archive stale restart`.
 
 Меняйте эти параметры аккуратно: они влияют на все камеры и runtime-нагрузку.
@@ -1055,6 +1112,7 @@ POST /api/agents/<id>/commands
 GET /streamer/api/v3/streams
 GET /streamer/api/v3/streams/<name>
 PUT /streamer/api/v3/streams/<name>
+GET /metrics
 GET /api/storage/volumes
 GET /api/storage/catalog-jobs/<job_id>
 POST /api/storage/volumes/<volume_id>/audit

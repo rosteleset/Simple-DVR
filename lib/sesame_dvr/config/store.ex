@@ -139,6 +139,10 @@ defmodule SesameDvr.Config.Store do
     write_call({:delete_onvif_device, id})
   end
 
+  def delete_onvif_devices(ids) when is_list(ids) do
+    write_call({:delete_onvif_devices, ids})
+  end
+
   def add_agent(%Config.Agent{} = agent) do
     write_call({:add_agent, agent})
   end
@@ -444,6 +448,27 @@ defmodule SesameDvr.Config.Store do
   end
 
   @impl true
+  def handle_call({:delete_onvif_devices, ids}, _from, state) do
+    state = ensure_index(state)
+    ids = ids |> Enum.filter(&is_binary/1) |> Enum.uniq()
+    id_set = MapSet.new(ids)
+
+    deleted_devices =
+      state.onvif_devices
+      |> Enum.filter(&MapSet.member?(id_set, &1.id))
+
+    if deleted_devices == [] do
+      {:reply, {:ok, []}, state}
+    else
+      updated_devices = Enum.reject(state.onvif_devices, &MapSet.member?(id_set, &1.id))
+
+      state
+      |> Map.put(:onvif_devices, updated_devices)
+      |> persist_and_reply({:ok, deleted_devices}, state)
+    end
+  end
+
+  @impl true
   def handle_call({:add_agent, agent}, _from, state) do
     state = ensure_index(state)
 
@@ -681,6 +706,12 @@ defmodule SesameDvr.Config.Store do
         {password, normalized_updates} = Map.pop(normalized_updates, "adminUiPassword")
         {management_token, normalized_updates} = Map.pop(normalized_updates, "managementToken")
 
+        {metrics_bearer_token, normalized_updates} =
+          Map.pop(normalized_updates, "metricsBearerToken")
+
+        {metrics_basic_password, normalized_updates} =
+          Map.pop(normalized_updates, "metricsBasicPassword")
+
         next_raw =
           config
           |> Writer.to_map()
@@ -688,6 +719,8 @@ defmodule SesameDvr.Config.Store do
           |> Map.merge(normalized_updates)
           |> maybe_put_admin_password_hash(password)
           |> maybe_put_management_token_hash(management_token)
+          |> maybe_put_metrics_bearer_token_hash(metrics_bearer_token)
+          |> maybe_put_metrics_basic_password_hash(metrics_basic_password)
 
         case Loader.from_map(next_raw) do
           {:ok, next_config} -> persist_and_reply(next_config, {:ok, next_config}, state)
@@ -700,9 +733,14 @@ defmodule SesameDvr.Config.Store do
   end
 
   @string_global_keys MapSet.new(["dvrRoot"])
-  @optional_string_global_keys MapSet.new(["authBackendUrl"])
+  @optional_string_global_keys MapSet.new(["authBackendUrl", "metricsBasicUsername"])
   @optional_range_string_global_keys MapSet.new(["webrtcUdpPortRange"])
-  @password_global_keys MapSet.new(["adminUiPassword", "managementToken"])
+  @password_global_keys MapSet.new([
+                          "adminUiPassword",
+                          "managementToken",
+                          "metricsBearerToken",
+                          "metricsBasicPassword"
+                        ])
 
   @integer_global_keys MapSet.new([
                          "ffmpegRestartDelayMs",
@@ -729,6 +767,7 @@ defmodule SesameDvr.Config.Store do
   @enum_global_values %{
     "ingestProducer" => ["ffmpeg_nif"],
     "interfaceLanguage" => Config.supported_interface_languages(),
+    "metricsAuthMode" => Config.metrics_auth_modes(),
     "previewJpegScale" => Config.preview_jpeg_scales()
   }
 
@@ -932,6 +971,18 @@ defmodule SesameDvr.Config.Store do
 
   defp maybe_put_management_token_hash(raw, token) when is_binary(token) do
     Map.put(raw, "managementTokenHash", ManagementToken.hash_token(token))
+  end
+
+  defp maybe_put_metrics_bearer_token_hash(raw, nil), do: raw
+
+  defp maybe_put_metrics_bearer_token_hash(raw, token) when is_binary(token) do
+    Map.put(raw, "metricsBearerTokenHash", ManagementToken.hash_token(token))
+  end
+
+  defp maybe_put_metrics_basic_password_hash(raw, nil), do: raw
+
+  defp maybe_put_metrics_basic_password_hash(raw, password) when is_binary(password) do
+    Map.put(raw, "metricsBasicPasswordHash", AdminPassword.hash_password(password))
   end
 
   defp maybe_drop_default_storage_for_validation(raw, %Config{} = config) do

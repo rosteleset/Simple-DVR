@@ -47,4 +47,15 @@ defmodule SesameDvr.DiskFlowMetricsTest do
              %{name: "cam2", bytes: 3, segments: 1, lastSegmentUnixMs: 1_500}
            ] = DiskFlowMetrics.archive_stream_counters()
   end
+
+  test "records per-stream input retry counters" do
+    DiskFlowMetrics.record_input_retry("cam1")
+    DiskFlowMetrics.record_input_retry("cam1")
+    DiskFlowMetrics.record_input_retry("cam2")
+
+    assert [
+             %{name: "cam1", retries: 2},
+             %{name: "cam2", retries: 1}
+           ] = DiskFlowMetrics.input_retry_counters()
+  end
 end

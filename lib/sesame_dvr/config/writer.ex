@@ -61,6 +61,10 @@ defmodule SesameDvr.Config.Writer do
     }
     |> put_optional("adminUiPasswordHash", config.admin_ui_password_hash)
     |> put_optional("managementTokenHash", config.management_token_hash)
+    |> put_optional("metricsAuthMode", config.metrics_auth_mode)
+    |> put_optional("metricsBearerTokenHash", config.metrics_bearer_token_hash)
+    |> put_optional("metricsBasicUsername", config.metrics_basic_username)
+    |> put_optional("metricsBasicPasswordHash", config.metrics_basic_password_hash)
     |> put_optional("authBackendUrl", config.auth_backend_url)
     |> put_optional(
       "webrtcUdpPortRange",
@@ -75,6 +79,8 @@ defmodule SesameDvr.Config.Writer do
     |> maybe_delete_default_storage(config)
     |> Map.delete("adminUiPasswordHash")
     |> Map.delete("managementTokenHash")
+    |> Map.delete("metricsBearerTokenHash")
+    |> Map.delete("metricsBasicPasswordHash")
     |> Map.delete("cameras")
     |> Map.delete("multiBitrateStreams")
     |> Map.delete("onvifDevices")
@@ -89,6 +95,12 @@ defmodule SesameDvr.Config.Writer do
     |> Map.put("adminUiPasswordChangeRequired", not admin_password_configured?(config))
     |> Map.put("managementTokenConfigured", management_token_configured?(config))
     |> Map.put("managementTokenSource", management_token_source(config))
+    |> Map.put("metricsBasicUsername", config.metrics_basic_username)
+    |> Map.put("metricsBearerTokenConfigured", configured_hash?(config.metrics_bearer_token_hash))
+    |> Map.put(
+      "metricsBasicPasswordConfigured",
+      configured_hash?(config.metrics_basic_password_hash)
+    )
     |> Map.put("supportedInterfaceLanguages", Config.supported_interface_languages())
   end
 
@@ -262,6 +274,9 @@ defmodule SesameDvr.Config.Writer do
       _other -> false
     end
   end
+
+  defp configured_hash?(hash) when is_binary(hash) and hash != "", do: true
+  defp configured_hash?(_hash), do: false
 
   defp admin_password_configured?(%Config{admin_ui_password_hash: hash})
        when is_binary(hash) and hash != "" do
