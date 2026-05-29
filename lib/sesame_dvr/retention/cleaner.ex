@@ -14,6 +14,7 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.Storage.ArchiveIndexWriter
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.PreviewCameraIndex
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeStatus
 
@@ -382,12 +383,52 @@ defmodule SesameDvr.Retention.Cleaner do
         new_cleanup_result()
       end
 
+    result = refresh_storage_preview_indexes(volume, camera_name, result)
+
     if result.deleted? do
       notify_archive_retention_deleted(camera_name, retention_days, result)
     end
 
     result
   end
+
+  defp refresh_storage_preview_indexes(_volume, _camera_name, %{deleted?: false} = result) do
+    result
+  end
+
+  defp refresh_storage_preview_indexes(volume, camera_name, result) do
+    changed_hour_keys =
+      result.changed_hour_keys
+      |> MapSet.difference(result.deleted_hour_keys)
+      |> MapSet.to_list()
+      |> Enum.sort()
+
+    deleted_hour_keys =
+      result.deleted_hour_keys
+      |> MapSet.to_list()
+      |> Enum.sort()
+
+    result =
+      Enum.reduce(changed_hour_keys, result, fn hour_key, result ->
+        volume
+        |> PreviewCameraIndex.refresh_hour(camera_name, hour_key, compression_level: 0)
+        |> put_preview_index_update_result(result)
+      end)
+
+    volume
+    |> PreviewCameraIndex.delete_hours(camera_name, deleted_hour_keys, compression_level: 0)
+    |> put_preview_index_update_result(result)
+  end
+
+  defp put_preview_index_update_result(:ok, result), do: result
+
+  defp put_preview_index_update_result({:error, reason}, result) do
+    result
+    |> increment_result(:index_write_errors, 1)
+    |> increment_result(:edquot_errors, if(edquot_reason?(reason), do: 1, else: 0))
+  end
+
+  defp put_preview_index_update_result(_other, result), do: result
 
   defp retention_catalogs_by_volume(volumes, opts) when is_list(volumes) do
     if retention_catalog_lookup_enabled?(opts) do

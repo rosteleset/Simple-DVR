@@ -106,6 +106,73 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
     save(volume, camera_name, index, opts)
   end
 
+  def refresh_hour(%Volume{} = volume, camera_name, hour_key, opts \\ [])
+      when is_binary(camera_name) and is_binary(hour_key) do
+    preview_dir =
+      volume
+      |> ArchiveStorage.hour_path(camera_name, hour_key)
+      |> ArchiveStorage.preview_dir_for_hour()
+
+    if File.dir?(preview_dir) do
+      case PreviewHourIndex.rebuild(
+             volume,
+             camera_name,
+             hour_key,
+             preview_dir,
+             preview_index_opts(volume, opts)
+           ) do
+        {:ok, %{counts: counts} = hour_index} when is_map(counts) ->
+          if preview_counts_total(counts) > 0 do
+            upsert_hour(volume, camera_name, hour_key, preview_dir, hour_index, opts)
+          else
+            delete_hours(volume, camera_name, [hour_key], opts)
+          end
+
+        {:ok, _hour_index} ->
+          delete_hours(volume, camera_name, [hour_key], opts)
+
+        {:error, _reason} = error ->
+          error
+      end
+    else
+      delete_hours(volume, camera_name, [hour_key], opts)
+    end
+  end
+
+  def delete_hours(%Volume{} = volume, camera_name, hour_keys, opts \\ [])
+      when is_binary(camera_name) and is_list(hour_keys) do
+    hour_keys =
+      hour_keys
+      |> Enum.filter(&is_binary/1)
+      |> Enum.uniq()
+
+    if hour_keys == [] do
+      :ok
+    else
+      writer_id = writer_id(volume, opts)
+
+      case load(volume, camera_name, opts) do
+        {:ok, index} ->
+          hours =
+            index
+            |> Map.get(:hours, %{})
+            |> Map.drop(hour_keys)
+
+          index
+          |> Map.put(:writer_id, writer_id)
+          |> put_camera_totals(hours)
+          |> then(&save(volume, camera_name, &1, opts))
+          |> case do
+            {:ok, _index} -> :ok
+            {:error, _reason} = error -> error
+          end
+
+        :error ->
+          :ok
+      end
+    end
+  end
+
   def upsert_preview(%Config{} = config, camera_name, entry, format, preview_path, opts \\ [])
       when is_binary(camera_name) and is_map(entry) and format in [:mp4, :jpg] and
              is_binary(preview_path) do
