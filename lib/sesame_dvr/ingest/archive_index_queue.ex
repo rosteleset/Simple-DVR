@@ -14,6 +14,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   @max_segments_per_batch 128
   @catalog_flush_delay_ms 10_000
   @catalog_force_flush_ms 60_000
+  @stats_catalog_timeout_ms 1_000
   @default_shard_count 64
   @max_segments_per_batch_env "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH"
   @catalog_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS"
@@ -56,16 +57,18 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     end
   end
 
-  def stats(timeout \\ 5_000) do
+  def stats(timeout \\ 5_000, opts \\ []) do
     case running_shards() do
       [] ->
         %{pending: 0, running: false}
 
       shards ->
+        catalog_timeout = Keyword.get(opts, :catalog_timeout, stats_catalog_timeout(timeout))
+
         shards
         |> call_shards(:stats, timeout, &shard_stats_fallback/2)
         |> aggregate_stats()
-        |> merge_catalog_queue_stats(ArchiveCatalogQueue.stats(timeout))
+        |> merge_catalog_queue_stats(ArchiveCatalogQueue.stats(catalog_timeout))
     end
   end
 
@@ -691,6 +694,12 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   end
 
   defp merge_catalog_queue_stats(stats, _catalog_stats), do: stats
+
+  defp stats_catalog_timeout(timeout) do
+    timeout
+    |> normalize_int(5_000, 1)
+    |> min(@stats_catalog_timeout_ms)
+  end
 
   defp normalize_shard_stats(%{} = stats), do: stats
   defp normalize_shard_stats(_other), do: %{pending: 0, running: false, error: :bad_stats}

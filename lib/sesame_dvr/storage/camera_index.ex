@@ -30,9 +30,10 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   def load(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
-    volume
-    |> ArchiveStorage.camera_path(camera_name)
-    |> index_paths()
+    camera_path = ArchiveStorage.camera_path(volume, camera_name)
+
+    camera_path
+    |> index_paths(volume, camera_name, opts)
     |> Enum.flat_map(fn index_path ->
       case load_index_path(index_path, volume.id, camera_name) do
         {:ok, index} -> [{index_path, index}]
@@ -89,7 +90,9 @@ defmodule SesameDvr.Storage.CameraIndex do
 
         case load_or_ensure_hour_index(camera_name, hour_key, hour_path, hour_opts) do
           {:ok, hour_index} ->
-            placement = hour_placement(volume, hour_key, hour_path, hour_index, writer_id)
+            placement =
+              hour_placement(volume, hour_key, hour_path, hour_index, writer_id, writer_id)
+
             segment_count = get_in(placement, [:summary, :count]) || 0
 
             {
@@ -303,6 +306,9 @@ defmodule SesameDvr.Storage.CameraIndex do
         :error -> empty_index(volume, camera_name, writer_id(volume, opts))
       end
 
+    index_writer_id = writer_id(volume, opts)
+    hour_writer_id = hour_index_writer_id(volume, opts)
+
     hours =
       Enum.reduce(updates, Map.get(index, :hours, %{}), fn update, hours ->
         placement =
@@ -311,7 +317,8 @@ defmodule SesameDvr.Storage.CameraIndex do
             update.hour_key,
             update.hour_path,
             update.hour_index,
-            writer_id(volume, opts)
+            index_writer_id,
+            hour_writer_id
           )
 
         Map.put(hours, update.hour_key, [placement])
@@ -551,11 +558,11 @@ defmodule SesameDvr.Storage.CameraIndex do
     end
   end
 
-  defp hour_placement(%Volume{root: root}, hour_key, hour_path, index, writer_id) do
+  defp hour_placement(%Volume{root: root}, hour_key, hour_path, index, _writer_id, hour_writer_id) do
     %{
       hour_key: hour_key,
       hour_path: Path.relative_to(hour_path, root),
-      index_file: HourIndex.filename(hour_index_writer_id: writer_id),
+      index_file: HourIndex.filename(hour_index_writer_id: hour_writer_id),
       from_unix_ms: get_in(index, [:summary, :from_unix_ms]),
       to_unix_ms: get_in(index, [:summary, :to_unix_ms]),
       segment_count: get_in(index, [:summary, :count]) || 0,
@@ -741,6 +748,14 @@ defmodule SesameDvr.Storage.CameraIndex do
     |> put_camera_totals(hours)
   end
 
+  defp index_paths(camera_path, volume, camera_name, opts) do
+    if Keyword.get(opts, :load_writer_only, false) do
+      [path(volume, camera_name, writer_id: writer_id(volume, opts))]
+    else
+      index_paths(camera_path)
+    end
+  end
+
   defp index_paths(camera_path) do
     camera_path
     |> Path.join(".camera_index*.term")
@@ -781,6 +796,10 @@ defmodule SesameDvr.Storage.CameraIndex do
 
   defp writer_id(%Volume{} = volume, opts) do
     Keyword.get_lazy(opts, :writer_id, fn -> HourIndex.writer_id_for_volume(volume) end)
+  end
+
+  defp hour_index_writer_id(%Volume{} = volume, opts) do
+    Keyword.get_lazy(opts, :hour_index_writer_id, fn -> HourIndex.writer_id_for_volume(volume) end)
   end
 
   defp filename_for_writer_id(writer_id),

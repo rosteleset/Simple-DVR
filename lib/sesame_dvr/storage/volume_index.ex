@@ -24,7 +24,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
 
   def load(%Volume{} = volume, opts \\ []) do
     volume
-    |> index_paths()
+    |> index_paths(opts)
     |> Enum.flat_map(fn index_path ->
       case load_index_path(index_path, volume.id) do
         {:ok, index} -> [{index_path, index}]
@@ -342,6 +342,14 @@ defmodule SesameDvr.Storage.VolumeIndex do
 
     empty_index(volume, Enum.join(writer_ids, "+"))
     |> Map.put(:cameras, cameras)
+  end
+
+  defp index_paths(%Volume{} = volume, opts) do
+    if Keyword.get(opts, :load_writer_only, false) do
+      [path(volume, writer_id: writer_id(volume, opts))]
+    else
+      index_paths(volume)
+    end
   end
 
   defp index_paths(%Volume{root: root}) do
