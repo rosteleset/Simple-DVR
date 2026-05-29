@@ -7,6 +7,7 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
 
   alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
+  alias SesameDvr.Ingest.ArchiveCacheDropQueue
   alias SesameDvr.Ingest.ArchiveTargetBroker
 
   @default_config_cache_ttl_ms 1_000
@@ -136,6 +137,7 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
          ) do
       :ok ->
         DiskFlowMetrics.record_archive_segment(camera_name, segment_path, unix_ms)
+        ArchiveCacheDropQueue.enqueue(segment_path)
         Map.update!(state, :processed, &(&1 + 1))
 
       {:error, reason} ->

@@ -61,6 +61,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.Storage.VolumeManager, []},
       {SesameDvr.Storage.CatalogJobStore, []},
       {SesameDvr.Ingest.ArchiveCommitQueue, []},
+      {SesameDvr.Ingest.ArchiveCacheDropQueue, []},
       {SesameDvr.Ingest.ArchiveTargetBroker, []},
       {SesameDvr.Ingest.ArchiveCatalogQueue, []},
       {SesameDvr.Ingest.ArchiveIndexQueue, []},
