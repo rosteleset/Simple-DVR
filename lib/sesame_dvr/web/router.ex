@@ -371,6 +371,10 @@ defmodule SesameDvr.Web.Router do
     OnvifController.bulk_event_collectors(conn)
   end
 
+  post "/api/onvif/devices/bulk" do
+    OnvifController.bulk_devices(conn)
+  end
+
   post "/api/onvif/devices" do
     OnvifController.create(conn)
   end

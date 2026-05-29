@@ -705,6 +705,34 @@ defmodule SesameDvr.Web.OnvifControllerTest do
     assert %{"error" => "empty_selection"} = Jason.decode!(empty_conn.resp_body)
   end
 
+  test "bulk devices endpoint deletes selected ONVIF devices in one request" do
+    conn =
+      conn(
+        :post,
+        "/api/onvif/devices/bulk",
+        Jason.encode!(%{"action" => "delete", "ids" => ["dev1", "dev2", "missing"]})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "action" => "delete",
+             "selected" => 3,
+             "ok" => 2,
+             "failed" => 1,
+             "results" => results
+           } = Jason.decode!(conn.resp_body)
+
+    assert Enum.any?(results, &match?(%{"id" => "dev1", "ok" => true}, &1))
+    assert Enum.any?(results, &match?(%{"id" => "dev2", "ok" => true}, &1))
+    assert Enum.any?(results, &match?(%{"id" => "missing", "ok" => false}, &1))
+    assert Store.fetch_onvif_device("dev1") == :error
+    assert Store.fetch_onvif_device("dev2") == :error
+    assert {:ok, %OnvifDevice{}} = Store.fetch_onvif_device("dev3")
+  end
+
   defp put_json_content_type(conn) do
     put_req_header(conn, "content-type", "application/json")
   end

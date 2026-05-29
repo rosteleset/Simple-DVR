@@ -69,6 +69,19 @@ defmodule SesameDvr.Web.OnvifController do
     end
   end
 
+  def bulk_devices(conn) do
+    with {:ok, body, conn} <- read_json_object(conn),
+         action when is_binary(action) <- Map.get(body, "action"),
+         ids when is_list(ids) <- Map.get(body, "ids"),
+         {:ok, result} <- Onvif.bulk_devices(action, ids) do
+      ControllerHelpers.send_json(conn, 200, result)
+    else
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+      _other -> send_error(conn, :invalid_bulk_request)
+    end
+  end
+
   def create(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
          {:ok, device} <- Onvif.add_device(body) do

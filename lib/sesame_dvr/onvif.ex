@@ -21,6 +21,7 @@ defmodule SesameDvr.Onvif do
   @max_page_size 200
   @max_capability_batch_size 200
   @max_event_subscription_batch_size 200
+  @max_device_delete_batch_size 200
   @max_motion_timeline_bucket_seconds 1_800
   @event_state_filters ~w(on off running error stopped)
   @capability_tags [
@@ -151,44 +152,60 @@ defmodule SesameDvr.Onvif do
         {:error, :invalid_bulk_action}
 
       true ->
-        results =
-          Enum.map(ids, fn id ->
-            case bulk_event_collector_action(action, id) do
-              {:ok, result} ->
-                Map.put(result, :ok, true)
-
-              {:error, reason} ->
-                %{
-                  id: id,
-                  ok: false,
-                  error: error_name(reason),
-                  reason: inspect(reason)
-                }
-            end
-          end)
-
-        EventLogStore.append(:info, "ONVIF event collectors bulk #{action} completed", %{
-          source: "onvif",
-          event: "onvif_event_collectors_bulk",
-          action: action,
-          selected: length(ids),
-          ok: Enum.count(results, & &1.ok),
-          failed: Enum.count(results, &(not &1.ok))
-        })
-
-        {:ok,
-         %{
-           action: action,
-           selected: length(ids),
-           ok: Enum.count(results, & &1.ok),
-           failed: Enum.count(results, &(not &1.ok)),
-           results: results,
-           collectors: event_collectors_payload()
-         }}
+        bulk_event_collectors_checked(action, ids)
     end
   end
 
   def bulk_event_collectors(_action, _ids), do: {:error, :invalid_ids}
+
+  def bulk_devices("delete", ids) when is_list(ids), do: delete_devices(ids)
+  def bulk_devices(_action, ids) when is_list(ids), do: {:error, :invalid_bulk_action}
+  def bulk_devices(_action, _ids), do: {:error, :invalid_ids}
+
+  def delete_devices(ids) when is_list(ids) do
+    ids = normalize_ids(ids, @max_device_delete_batch_size)
+
+    if ids == [] do
+      {:error, :empty_selection}
+    else
+      devices_by_id = Store.onvif_devices() |> Map.new(&{&1.id, &1})
+      devices = ids |> Enum.map(&Map.get(devices_by_id, &1)) |> Enum.reject(&is_nil/1)
+      deleted_ids = MapSet.new(Enum.map(devices, & &1.id))
+
+      Enum.each(devices, &stop_event_subscription_for_delete(&1.id))
+
+      with {:ok, deleted} <- Store.delete_onvif_devices(Enum.map(devices, & &1.id)) do
+        results =
+          Enum.map(ids, fn id ->
+            if MapSet.member?(deleted_ids, id) do
+              %{id: id, ok: true, deleted: true}
+            else
+              %{id: id, ok: false, error: "not_found", reason: inspect(:not_found)}
+            end
+          end)
+
+        EventLogStore.append(:warning, "ONVIF devices bulk delete completed", %{
+          source: "onvif",
+          event: "onvif_devices_bulk_delete",
+          selected: length(ids),
+          deleted: length(deleted),
+          missing: Enum.count(results, &(not &1.ok))
+        })
+
+        {:ok,
+         %{
+           action: "delete",
+           selected: length(ids),
+           ok: Enum.count(results, & &1.ok),
+           failed: Enum.count(results, &(not &1.ok)),
+           results: results,
+           devices: Enum.map(deleted, &device_json/1)
+         }}
+      end
+    end
+  end
+
+  def delete_devices(_ids), do: {:error, :invalid_ids}
 
   def subscribe_events(id) when is_binary(id) do
     cond do
@@ -1009,8 +1026,154 @@ defmodule SesameDvr.Onvif do
     }
   end
 
+  defp bulk_event_collectors_checked(action, ids) do
+    if RuntimeProxy.enabled?() or not local_event_runtime?() do
+      bulk_event_collectors_sequential(action, ids)
+    else
+      bulk_event_collectors_local(action, ids)
+    end
+  end
+
+  defp bulk_event_collectors_sequential(action, ids) do
+    results =
+      Enum.map(ids, fn id ->
+        case bulk_event_collector_action(action, id) do
+          {:ok, result} ->
+            Map.put(result, :ok, true)
+
+          {:error, reason} ->
+            event_collector_error_result(id, reason)
+        end
+      end)
+
+    bulk_event_collectors_response(action, ids, results)
+  end
+
+  defp bulk_event_collectors_local("start", ids) do
+    devices_by_id = Store.onvif_devices() |> Map.new(&{&1.id, &1})
+
+    {results, started_devices} =
+      Enum.map_reduce(ids, [], fn id, started ->
+        case Map.get(devices_by_id, id) do
+          nil ->
+            {event_collector_error_result(id, :not_found), started}
+
+          %OnvifDevice{} = device ->
+            case validate_events_subscription_device(device) do
+              :ok ->
+                case EventSubscriber.start(device) do
+                  {:ok, status} ->
+                    started_device = %{device | events_enabled: true}
+
+                    {event_collector_start_result(started_device, status),
+                     [started_device | started]}
+
+                  {:error, reason} ->
+                    {event_collector_error_result(id, reason), started}
+                end
+
+              {:error, reason} ->
+                {event_collector_error_result(id, reason), started}
+            end
+        end
+      end)
+
+    started_devices = Enum.reverse(started_devices)
+
+    case Store.update_onvif_devices(started_devices) do
+      {:ok, _saved} ->
+        bulk_event_collectors_response("start", ids, results)
+
+      {:error, reason} ->
+        Enum.each(started_devices, &EventSubscriber.stop(&1.id))
+        {:error, {:persist_failed, reason}}
+    end
+  end
+
+  defp bulk_event_collectors_local("stop", ids) do
+    devices_by_id = Store.onvif_devices() |> Map.new(&{&1.id, &1})
+
+    {results, stopped_devices} =
+      Enum.map_reduce(ids, [], fn id, stopped ->
+        case Map.get(devices_by_id, id) do
+          nil ->
+            {event_collector_error_result(id, :not_found), stopped}
+
+          %OnvifDevice{} = device ->
+            case EventSubscriber.stop(id) do
+              :ok ->
+                stopped_device = %{device | events_enabled: false}
+
+                {event_collector_stop_result(stopped_device), [stopped_device | stopped]}
+
+              {:error, reason} ->
+                {event_collector_error_result(id, reason), stopped}
+            end
+        end
+      end)
+
+    stopped_devices = Enum.reverse(stopped_devices)
+
+    case Store.update_onvif_devices(stopped_devices) do
+      {:ok, _saved} -> bulk_event_collectors_response("stop", ids, results)
+      {:error, reason} -> {:error, {:persist_failed, reason}}
+    end
+  end
+
   defp bulk_event_collector_action("start", id), do: subscribe_events(id)
   defp bulk_event_collector_action("stop", id), do: unsubscribe_events(id)
+
+  defp event_collector_start_result(%OnvifDevice{} = device, status) do
+    %{
+      deviceId: device.id,
+      eventsEnabled: true,
+      supported: true,
+      eventsXaddr: Events.event_xaddr(device),
+      retentionDays: event_retention_days(device),
+      pullIntervalMs: event_pull_interval_ms(device),
+      subscription: status,
+      ok: true
+    }
+  end
+
+  defp event_collector_stop_result(%OnvifDevice{} = device) do
+    %{
+      deviceId: device.id,
+      eventsEnabled: false,
+      subscription: EventSubscriber.status(device.id),
+      ok: true
+    }
+  end
+
+  defp event_collector_error_result(id, reason) do
+    %{
+      id: id,
+      ok: false,
+      error: error_name(reason),
+      reason: inspect(reason)
+    }
+  end
+
+  defp bulk_event_collectors_response(action, ids, results) do
+    EventLogStore.append(:info, "ONVIF event collectors bulk #{action} completed", %{
+      source: "onvif",
+      event: "onvif_event_collectors_bulk",
+      action: action,
+      selected: length(ids),
+      ok: Enum.count(results, & &1.ok),
+      failed: Enum.count(results, &(not &1.ok))
+    })
+
+    {:ok,
+     %{
+       action: action,
+       selected: length(ids),
+       ok: Enum.count(results, & &1.ok),
+       failed: Enum.count(results, &(not &1.ok)),
+       results: results,
+       collectors: event_collectors_payload()
+     }}
+  end
 
   defp subscribe_events_via_runtime(id) do
     with {:ok, device} <- fetch_device(id),
