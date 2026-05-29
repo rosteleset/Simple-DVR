@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.IndexNaming
+  alias SesameDvr.Storage.PreviewIndexCache
 
   @version 1
   @filename ".preview_index.term"
@@ -29,7 +30,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
     preview_dir
     |> paths()
     |> Enum.flat_map(fn index_path ->
-      case load_index_path(index_path) do
+      case load_index_path(index_path, opts) do
         {:ok, index} -> [{index_path, index}]
         :error -> []
       end
@@ -57,6 +58,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
     with :ok <- File.mkdir_p(preview_dir),
          :ok <- File.write(tmp_path, payload),
          :ok <- File.rename(tmp_path, index_path) do
+      PreviewIndexCache.invalidate(index_path)
       {:ok, index}
     else
       {:error, _reason} = error ->
@@ -265,9 +267,20 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
     end
   end
 
-  defp load_index_path(index_path) do
-    with {:ok, body} <- File.read(index_path),
-         {:ok, index} <- decode(body),
+  defp load_index_path(index_path, opts) do
+    with {:ok, index} <-
+           PreviewIndexCache.get_or_load(
+             index_path,
+             fn ->
+               with {:ok, body} <- File.read(index_path),
+                    {:ok, index} <- decode(body) do
+                 {:ok, index}
+               else
+                 _other -> :error
+               end
+             end,
+             opts
+           ),
          :ok <- validate(index) do
       {:ok, index}
     else

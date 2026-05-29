@@ -1,12 +1,18 @@
 defmodule SesameDvr.Storage.PreviewCameraIndexTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Storage.PreviewCameraIndex
   alias SesameDvr.Storage.PreviewHourIndex
+  alias SesameDvr.Storage.PreviewIndexCache
   alias SesameDvr.Storage.VolumeIndex
+
+  setup do
+    PreviewIndexCache.clear()
+    on_exit(fn -> PreviewIndexCache.clear() end)
+  end
 
   test "volume catalog rebuild writes preview camera and hour indexes" do
     root = tmp_dir()
@@ -57,6 +63,84 @@ defmodule SesameDvr.Storage.PreviewCameraIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "preview lookup caches decoded camera and hour preview indexes" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_400_000
+    write_segment(volume.root, camera, hour_key, unix_ms)
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+
+    config = %Config{
+      storage: %Storage{mode: "multi_volume", volumes: [volume]}
+    }
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+    PreviewIndexCache.clear()
+    assert PreviewIndexCache.size() == 0
+
+    assert PreviewCameraIndex.nearest_preview_path(config, camera, div(unix_ms, 1_000), :jpg) ==
+             {:ok, preview_path}
+
+    assert PreviewIndexCache.size() >= 2
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "preview index cache is invalidated after preview upsert" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    hour_key = "2026/05/09/12"
+    first_unix_ms = 1_778_342_400_000
+    second_unix_ms = first_unix_ms + 10_000
+
+    first_preview_path =
+      write_adjacent_preview(volume.root, camera, hour_key, first_unix_ms, "jpg")
+
+    second_preview_path =
+      write_adjacent_preview(volume.root, camera, hour_key, second_unix_ms, "jpg")
+
+    write_segment(volume.root, camera, hour_key, first_unix_ms)
+    second_segment_path = write_segment(volume.root, camera, hour_key, second_unix_ms)
+
+    config = %Config{
+      storage: %Storage{mode: "multi_volume", volumes: [volume]}
+    }
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+    PreviewIndexCache.clear()
+
+    assert PreviewCameraIndex.nearest_preview_path(
+             config,
+             camera,
+             div(first_unix_ms, 1_000),
+             :jpg
+           ) ==
+             {:ok, first_preview_path}
+
+    entry = %{
+      volume_id: volume.id,
+      hour_key: hour_key,
+      unix_ms: second_unix_ms,
+      full_path: second_segment_path
+    }
+
+    assert :ok =
+             PreviewCameraIndex.upsert_preview(config, camera, entry, :jpg, second_preview_path)
+
+    assert PreviewCameraIndex.nearest_preview_path(
+             config,
+             camera,
+             div(second_unix_ms, 1_000),
+             :jpg
+           ) ==
+             {:ok, second_preview_path}
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   defp write_adjacent_preview(root, camera, hour_key, unix_ms, extension) do
     preview_dir =
       Path.join([root, "segments", camera | String.split(hour_key, "/") ++ [".previews"]])
@@ -70,7 +154,9 @@ defmodule SesameDvr.Storage.PreviewCameraIndexTest do
   defp write_segment(root, camera, hour_key, unix_ms) do
     hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
     File.mkdir_p!(hour_path)
-    File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), "segment")
+    path = Path.join(hour_path, "#{unix_ms}.fmp4")
+    File.write!(path, "segment")
+    path
   end
 
   defp tmp_dir do
