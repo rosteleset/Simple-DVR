@@ -209,7 +209,12 @@ defmodule SesameDvr.DVR.SegmentIndex do
       :writer_committed,
       :unix,
       :unix_ms,
-      :hour_key
+      :hour_key,
+      :init_byterange,
+      :segment_byterange,
+      :init_signature,
+      :base_decode_time,
+      :fragment_count
     ])
     |> normalize_segment_metadata()
   end
@@ -278,7 +283,15 @@ defmodule SesameDvr.DVR.SegmentIndex do
     normalized
     |> maybe_put_integer_metadata(:unix, Map.get(raw_metadata, :unix))
     |> maybe_put_integer_metadata(:unix_ms, Map.get(raw_metadata, :unix_ms))
+    |> maybe_put_integer_metadata(:base_decode_time, Map.get(raw_metadata, :base_decode_time))
+    |> maybe_put_positive_integer_metadata(
+      :fragment_count,
+      Map.get(raw_metadata, :fragment_count)
+    )
     |> maybe_put_binary_metadata(:hour_key, Map.get(raw_metadata, :hour_key))
+    |> maybe_put_binary_metadata(:init_signature, Map.get(raw_metadata, :init_signature))
+    |> maybe_put_byterange_metadata(:init_byterange, Map.get(raw_metadata, :init_byterange))
+    |> maybe_put_byterange_metadata(:segment_byterange, Map.get(raw_metadata, :segment_byterange))
   end
 
   defp maybe_put_integer_metadata(metadata, key, value) when is_integer(value),
@@ -286,10 +299,23 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp maybe_put_integer_metadata(metadata, _key, _value), do: metadata
 
+  defp maybe_put_positive_integer_metadata(metadata, key, value)
+       when is_integer(value) and value > 0,
+       do: Map.put(metadata, key, value)
+
+  defp maybe_put_positive_integer_metadata(metadata, _key, _value), do: metadata
+
   defp maybe_put_binary_metadata(metadata, key, value) when is_binary(value),
     do: Map.put(metadata, key, value)
 
   defp maybe_put_binary_metadata(metadata, _key, _value), do: metadata
+
+  defp maybe_put_byterange_metadata(metadata, key, %{offset: offset, length: length})
+       when is_integer(offset) and offset >= 0 and is_integer(length) and length > 0 do
+    Map.put(metadata, key, %{offset: offset, length: length})
+  end
+
+  defp maybe_put_byterange_metadata(metadata, _key, _value), do: metadata
 
   defp runtime_active?(%Camera{} = camera) do
     RuntimeState.runtime_enabled?(camera.name, camera.enabled)
@@ -3008,12 +3034,14 @@ defmodule SesameDvr.DVR.SegmentIndex do
       %{duration: duration} = metadata ->
         entry
         |> apply_storage_metadata(metadata)
+        |> apply_mp4_metadata(metadata)
         |> Map.put(:duration, duration)
         |> maybe_mark_exact_metadata(metadata)
 
       metadata ->
         entry
         |> apply_storage_metadata(metadata)
+        |> apply_mp4_metadata(metadata)
         |> maybe_put_mp4_duration(state, full_path)
     end
   end
@@ -3086,6 +3114,15 @@ defmodule SesameDvr.DVR.SegmentIndex do
     |> maybe_put_entry_layout(Map.get(metadata, :layout))
   end
 
+  defp apply_mp4_metadata(entry, metadata) do
+    entry
+    |> maybe_put_entry_integer(:base_decode_time, Map.get(metadata, :base_decode_time))
+    |> maybe_put_entry_integer(:fragment_count, Map.get(metadata, :fragment_count))
+    |> maybe_put_entry_string(:init_signature, Map.get(metadata, :init_signature))
+    |> maybe_put_entry_byterange(:init_byterange, Map.get(metadata, :init_byterange))
+    |> maybe_put_entry_byterange(:segment_byterange, Map.get(metadata, :segment_byterange))
+  end
+
   defp maybe_put_entry_string(entry, key, value) when is_binary(value),
     do: Map.put(entry, key, value)
 
@@ -3095,6 +3132,13 @@ defmodule SesameDvr.DVR.SegmentIndex do
     do: Map.put(entry, key, value)
 
   defp maybe_put_entry_integer(entry, _key, _value), do: entry
+
+  defp maybe_put_entry_byterange(entry, key, %{offset: offset, length: length})
+       when is_integer(offset) and offset >= 0 and is_integer(length) and length > 0 do
+    Map.put(entry, key, %{offset: offset, length: length})
+  end
+
+  defp maybe_put_entry_byterange(entry, _key, _value), do: entry
 
   defp maybe_put_entry_layout(entry, value) when is_atom(value) and not is_nil(value),
     do: Map.put(entry, :layout, value)

@@ -137,6 +137,23 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     {:noreply, state}
   end
 
+  def handle_info(
+        {:sesame_dvr_archive_segment_committed, camera_name, volume_id, segment_path, relative,
+         hour_key, unix_ms, duration, metadata},
+        state
+      )
+      when is_binary(camera_name) and is_binary(volume_id) and is_binary(segment_path) and
+             is_binary(relative) and is_binary(hour_key) and is_integer(unix_ms) do
+    state = drain_archive_target_requests(state)
+
+    ArchiveCommitQueue.enqueue(
+      {:sesame_dvr_archive_segment_committed, camera_name, volume_id, segment_path, relative,
+       hour_key, unix_ms, duration, metadata}
+    )
+
+    {:noreply, state}
+  end
+
   def handle_info(:persist_volume_cursors, state) do
     state =
       state
@@ -257,6 +274,31 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
         unix_ms,
         duration
       ) do
+    register_committed_segment(
+      context,
+      camera_name,
+      volume_id,
+      segment_path,
+      relative,
+      hour_key,
+      unix_ms,
+      duration,
+      %{}
+    )
+  end
+
+  @doc false
+  def register_committed_segment(
+        %{config: config} = context,
+        camera_name,
+        volume_id,
+        segment_path,
+        relative,
+        hour_key,
+        unix_ms,
+        duration,
+        metadata
+      ) do
     with {:ok, %Camera{} = camera} <- fetch_camera(context, camera_name),
          {:ok, %Volume{} = volume} <- fetch_volume(context, volume_id),
          target <- %{
@@ -270,19 +312,33 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
            hour_path: Path.dirname(segment_path),
            segment_path: segment_path
          },
-         segment_metadata <- segment_metadata(duration),
+         segment_metadata <- segment_metadata(duration, metadata),
          :ok <-
            register_archive_segment_for_camera(config, camera, target, segment_metadata) do
-      notify_segment_index(context, camera_name, segment_path, %{
-        relative: relative,
-        volume_id: volume_id,
-        layout: :archive_fmp4,
-        writer_committed: true,
-        unix: div(unix_ms, 1_000),
-        hour_key: hour_key,
-        duration: Map.get(segment_metadata, :duration),
-        duration_exact: Map.get(segment_metadata, :duration_exact, false)
-      })
+      notify_segment_index(
+        context,
+        camera_name,
+        segment_path,
+        segment_metadata
+        |> Map.take([
+          :base_decode_time,
+          :duration,
+          :duration_exact,
+          :fragment_count,
+          :init_byterange,
+          :init_signature,
+          :segment_byterange
+        ])
+        |> Map.merge(%{
+          relative: relative,
+          volume_id: volume_id,
+          layout: :archive_fmp4,
+          writer_committed: true,
+          unix: div(unix_ms, 1_000),
+          unix_ms: unix_ms,
+          hour_key: hour_key
+        })
+      )
 
       maybe_prune_live_buffer_archive(context, camera, target)
       :ok
@@ -297,22 +353,61 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     kind, reason -> {:error, {kind, reason}}
   end
 
-  defp segment_metadata(duration) when is_number(duration) and duration > 0 do
+  defp segment_metadata(duration, metadata \\ %{})
+
+  defp segment_metadata(duration, metadata) when is_number(duration) and duration > 0 do
     %{
       duration: duration,
       duration_exact: true,
       source_timing: %{source: "native_archive_fmp4_direct"},
       debug: %{writer: "archive_fmp4_direct"}
     }
+    |> Map.merge(normalize_mp4_metadata(metadata))
   end
 
-  defp segment_metadata(_duration) do
+  defp segment_metadata(_duration, metadata) do
     %{
       duration_exact: false,
       source_timing: %{source: "native_archive_fmp4_direct"},
       debug: %{writer: "archive_fmp4_direct"}
     }
+    |> Map.merge(normalize_mp4_metadata(metadata))
   end
+
+  defp normalize_mp4_metadata(metadata) when is_map(metadata) do
+    %{}
+    |> maybe_put_byterange_metadata(:init_byterange, Map.get(metadata, :init_byterange))
+    |> maybe_put_byterange_metadata(:segment_byterange, Map.get(metadata, :segment_byterange))
+    |> maybe_put_binary_metadata(:init_signature, Map.get(metadata, :init_signature))
+    |> maybe_put_positive_integer_metadata(
+      :base_decode_time,
+      Map.get(metadata, :base_decode_time)
+    )
+    |> maybe_put_positive_integer_metadata(:fragment_count, Map.get(metadata, :fragment_count))
+  end
+
+  defp normalize_mp4_metadata(_metadata), do: %{}
+
+  defp maybe_put_byterange_metadata(metadata, key, %{offset: offset, length: length})
+       when is_integer(offset) and offset >= 0 and is_integer(length) and length > 0 do
+    Map.put(metadata, key, %{offset: offset, length: length})
+  end
+
+  defp maybe_put_byterange_metadata(metadata, _key, _value), do: metadata
+
+  defp maybe_put_binary_metadata(metadata, key, value)
+       when is_binary(value) and byte_size(value) > 0 do
+    Map.put(metadata, key, value)
+  end
+
+  defp maybe_put_binary_metadata(metadata, _key, _value), do: metadata
+
+  defp maybe_put_positive_integer_metadata(metadata, key, value)
+       when is_integer(value) and value >= 0 do
+    Map.put(metadata, key, value)
+  end
+
+  defp maybe_put_positive_integer_metadata(metadata, _key, _value), do: metadata
 
   defp register_archive_segment_for_camera(config, camera, target, segment_metadata) do
     opts = [segment_duration: config.segment_duration, segment_metadata: segment_metadata]

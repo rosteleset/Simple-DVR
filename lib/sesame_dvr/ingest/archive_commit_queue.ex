@@ -50,6 +50,20 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
     end
   end
 
+  def enqueue(
+        {:sesame_dvr_archive_segment_committed, camera_name, _volume_id, _segment_path, _relative,
+         _hour_key, _unix_ms, _duration, _metadata} = event
+      ) do
+    case pid(camera_name) do
+      nil ->
+        commit_once(event)
+
+      pid ->
+        send(pid, event)
+        :ok
+    end
+  end
+
   def enqueue(_event), do: :ok
 
   def stats(timeout \\ 5_000) do
@@ -104,6 +118,16 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
     {:noreply, process_commit(event, state)}
   end
 
+  def handle_info(
+        {:sesame_dvr_archive_segment_committed, camera_name, volume_id, segment_path, relative,
+         hour_key, unix_ms, _duration, _metadata} = event,
+        state
+      )
+      when is_binary(camera_name) and is_binary(volume_id) and is_binary(segment_path) and
+             is_binary(relative) and is_binary(hour_key) and is_integer(unix_ms) do
+    {:noreply, process_commit(event, state)}
+  end
+
   def handle_info({:EXIT, pid, reason}, state) when is_pid(pid) do
     {:noreply, maybe_restart_auxiliary_shard(state, pid, reason)}
   end
@@ -123,6 +147,18 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
           hour_key, unix_ms, duration},
          state
        ) do
+    process_commit(
+      {:sesame_dvr_archive_segment_committed, camera_name, volume_id, segment_path, relative,
+       hour_key, unix_ms, duration, %{}},
+      state
+    )
+  end
+
+  defp process_commit(
+         {:sesame_dvr_archive_segment_committed, camera_name, volume_id, segment_path, relative,
+          hour_key, unix_ms, duration, metadata},
+         state
+       ) do
     {context, state} = config_context(state)
 
     case ArchiveTargetBroker.register_committed_segment(
@@ -133,7 +169,8 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
            relative,
            hour_key,
            unix_ms,
-           duration
+           duration,
+           metadata
          ) do
       :ok ->
         DiskFlowMetrics.record_archive_segment(camera_name, segment_path, unix_ms)

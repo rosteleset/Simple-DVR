@@ -8,6 +8,7 @@ use ffmpeg_next as ffmpeg;
 use once_cell::sync::Lazy;
 use rustler::types::tuple;
 use rustler::{Atom, Encoder, Env, Error, LocalPid, NifResult, OwnedEnv, ResourceArc, Term};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::fs;
@@ -135,6 +136,13 @@ mod atoms {
         running,
         stopped,
         failed,
+        base_decode_time,
+        fragment_count,
+        init_byterange,
+        init_signature,
+        length,
+        offset,
+        segment_byterange,
         sesame_dvr_archive_target_request,
         sesame_dvr_archive_segment_committed
     }
@@ -181,6 +189,15 @@ struct DirectArchiveSegment {
     opened_at: Instant,
     started_unix_ms: u64,
     duration_seconds: f64,
+}
+
+#[derive(Clone, Debug)]
+struct DirectArchiveMp4Info {
+    file_len: u64,
+    moov_end: Option<u64>,
+    init_signature: Option<String>,
+    base_decode_time: Option<u64>,
+    fragment_count: u32,
 }
 
 struct Mp4BoxHeader {
@@ -1372,6 +1389,7 @@ fn notify_archive_segment_committed(
     target: &ArchiveTarget,
     unix_ms: u64,
     duration: f64,
+    mp4_info: Option<&DirectArchiveMp4Info>,
 ) {
     let Some(pid) = config.commit_event_pid.or(config.target_request_pid) else {
         return;
@@ -1383,8 +1401,12 @@ fn notify_archive_segment_committed(
     let segment_path = target.segment_path.clone();
     let relative = target.relative.clone();
     let hour_key = target.hour_key.clone();
+    let mp4_info = mp4_info.cloned();
 
     let _ = env.send_and_clear(&pid, |env| {
+        let metadata = direct_archive_metadata_term(env, mp4_info.as_ref())
+            .unwrap_or_else(|_| Term::map_new(env));
+
         tuple::make_tuple(
             env,
             &[
@@ -1396,9 +1418,50 @@ fn notify_archive_segment_committed(
                 hour_key.encode(env),
                 unix_ms.encode(env),
                 duration.encode(env),
+                metadata,
             ],
         )
     });
+}
+
+fn direct_archive_metadata_term<'a>(
+    env: Env<'a>,
+    mp4_info: Option<&DirectArchiveMp4Info>,
+) -> NifResult<Term<'a>> {
+    let Some(info) = mp4_info else {
+        return Ok(Term::map_new(env));
+    };
+
+    let mut term = Term::map_new(env);
+
+    if let Some(moov_end) = info.moov_end.filter(|moov_end| *moov_end < info.file_len) {
+        term = term
+            .map_put(atoms::init_byterange(), byterange_term(env, 0, moov_end)?)?
+            .map_put(
+                atoms::segment_byterange(),
+                byterange_term(env, moov_end, info.file_len.saturating_sub(moov_end))?,
+            )?;
+    }
+
+    if let Some(signature) = &info.init_signature {
+        term = term.map_put(atoms::init_signature(), signature.clone())?;
+    }
+
+    if let Some(base_decode_time) = info.base_decode_time {
+        term = term.map_put(atoms::base_decode_time(), base_decode_time)?;
+    }
+
+    if info.fragment_count > 0 {
+        term = term.map_put(atoms::fragment_count(), info.fragment_count)?;
+    }
+
+    Ok(term)
+}
+
+fn byterange_term<'a>(env: Env<'a>, offset: u64, length: u64) -> NifResult<Term<'a>> {
+    Term::map_new(env)
+        .map_put(atoms::offset(), offset)?
+        .map_put(atoms::length(), length)
 }
 
 fn metadata_term<'a>(env: Env<'a>, metadata: Option<&IngestMetadata>) -> NifResult<Term<'a>> {
@@ -2586,6 +2649,7 @@ fn write_static_image_segment(
         &target,
         started_unix_ms,
         segment_duration.as_secs_f64().max(0.001),
+        None,
     );
 
     Ok(fragment_count)
@@ -4486,7 +4550,10 @@ fn close_direct_archive_segment(
         .write_trailer()
         .map_err(|e| format!("direct_write_trailer_failed:{e}"))?;
 
-    patch_direct_archive_tfdt_with_advice(&segment.target.tmp_path, &segment.stream_start_ticks)?;
+    let mp4_info = patch_direct_archive_tfdt_with_advice(
+        &segment.target.tmp_path,
+        &segment.stream_start_ticks,
+    )?;
 
     if should_discard_direct_archive_segment(shared) {
         discard_direct_archive_segment(segment);
@@ -4502,7 +4569,13 @@ fn close_direct_archive_segment(
         segment.opened_at.elapsed().as_secs_f64()
     }
     .max(0.001);
-    notify_archive_segment_committed(config, &segment.target, segment.started_unix_ms, duration);
+    notify_archive_segment_committed(
+        config,
+        &segment.target,
+        segment.started_unix_ms,
+        duration,
+        Some(&mp4_info),
+    );
     Ok(())
 }
 
@@ -4559,14 +4632,17 @@ fn direct_archive_packet_elapsed_seconds(
     }
 }
 
-fn patch_direct_archive_tfdt(path: &str, stream_start_ticks: &[Option<i64>]) -> Result<(), String> {
+fn patch_direct_archive_tfdt(
+    path: &str,
+    stream_start_ticks: &[Option<i64>],
+) -> Result<DirectArchiveMp4Info, String> {
     patch_direct_archive_tfdt_inner(path, stream_start_ticks, false)
 }
 
 fn patch_direct_archive_tfdt_with_advice(
     path: &str,
     stream_start_ticks: &[Option<i64>],
-) -> Result<(), String> {
+) -> Result<DirectArchiveMp4Info, String> {
     patch_direct_archive_tfdt_inner(path, stream_start_ticks, true)
 }
 
@@ -4574,7 +4650,7 @@ fn patch_direct_archive_tfdt_inner(
     path: &str,
     stream_start_ticks: &[Option<i64>],
     advise_dontneed: bool,
-) -> Result<(), String> {
+) -> Result<DirectArchiveMp4Info, String> {
     let mut file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -4585,7 +4661,13 @@ fn patch_direct_archive_tfdt_inner(
         .map_err(|e| format!("direct_tfdt_metadata_failed:{e}"))?
         .len();
 
-    let result = patch_mp4_tfdt_range(&mut file, 0, file_len, stream_start_ticks);
+    let mut result = patch_mp4_tfdt_range(&mut file, 0, file_len, stream_start_ticks);
+    if let Ok(info) = &mut result {
+        if let Some(moov_end) = info.moov_end {
+            info.init_signature = sha256_hex_range(&mut file, 0, moov_end).ok();
+        }
+    }
+
     if result.is_ok() && advise_dontneed {
         advise_file_dontneed(&file);
     }
@@ -4716,21 +4798,35 @@ fn patch_mp4_tfdt_range(
     start: u64,
     end: u64,
     stream_start_ticks: &[Option<i64>],
-) -> Result<(), String> {
+) -> Result<DirectArchiveMp4Info, String> {
     let mut offset = start;
+    let mut info = DirectArchiveMp4Info {
+        file_len: end.saturating_sub(start),
+        moov_end: None,
+        init_signature: None,
+        base_decode_time: None,
+        fragment_count: 0,
+    };
 
     while offset.saturating_add(8) <= end {
         let Some(header) = read_mp4_box_header(file, offset, end)? else {
             break;
         };
 
-        if &header.kind == b"moof" {
-            patch_moof_tfdt(
+        if &header.kind == b"moov" {
+            info.moov_end = Some(header.end);
+        } else if &header.kind == b"moof" {
+            info.fragment_count = info.fragment_count.saturating_add(1);
+            let base_decode_time = patch_moof_tfdt(
                 file,
                 offset.saturating_add(header.header_size),
                 header.end,
                 stream_start_ticks,
             )?;
+
+            if info.base_decode_time.is_none() {
+                info.base_decode_time = base_decode_time;
+            }
         }
 
         if header.end <= offset {
@@ -4740,7 +4836,7 @@ fn patch_mp4_tfdt_range(
         offset = header.end;
     }
 
-    Ok(())
+    Ok(info)
 }
 
 fn patch_moof_tfdt(
@@ -4748,9 +4844,10 @@ fn patch_moof_tfdt(
     start: u64,
     end: u64,
     stream_start_ticks: &[Option<i64>],
-) -> Result<(), String> {
+) -> Result<Option<u64>, String> {
     let mut offset = start;
     let mut traf_index = 0usize;
+    let mut first_base_decode_time = None;
 
     while offset.saturating_add(8) <= end {
         let Some(header) = read_mp4_box_header(file, offset, end)? else {
@@ -4758,13 +4855,18 @@ fn patch_moof_tfdt(
         };
 
         if &header.kind == b"traf" {
-            patch_traf_tfdt(
+            let base_decode_time = patch_traf_tfdt(
                 file,
                 offset.saturating_add(header.header_size),
                 header.end,
                 traf_index,
                 stream_start_ticks,
             )?;
+
+            if first_base_decode_time.is_none() {
+                first_base_decode_time = base_decode_time;
+            }
+
             traf_index = traf_index.saturating_add(1);
         }
 
@@ -4775,7 +4877,7 @@ fn patch_moof_tfdt(
         offset = header.end;
     }
 
-    Ok(())
+    Ok(first_base_decode_time)
 }
 
 fn patch_traf_tfdt(
@@ -4784,7 +4886,7 @@ fn patch_traf_tfdt(
     end: u64,
     traf_index: usize,
     stream_start_ticks: &[Option<i64>],
-) -> Result<(), String> {
+) -> Result<Option<u64>, String> {
     let mut offset = start;
     let mut track_id = None;
     let mut tfdt = None;
@@ -4823,7 +4925,7 @@ fn patch_traf_tfdt(
     }
 
     let Some((version, value_offset, fragment_offset_ticks)) = tfdt else {
-        return Ok(());
+        return Ok(None);
     };
 
     let stream_index = track_id
@@ -4833,16 +4935,13 @@ fn patch_traf_tfdt(
         .unwrap_or(traf_index);
 
     let Some(Some(ticks)) = stream_start_ticks.get(stream_index) else {
-        return Ok(());
+        return Ok(Some(fragment_offset_ticks));
     };
 
     let base_ticks = (*ticks).max(0) as u64;
-    write_tfdt_base_decode_time(
-        file,
-        value_offset,
-        version,
-        base_ticks.saturating_add(fragment_offset_ticks),
-    )
+    let written_ticks = base_ticks.saturating_add(fragment_offset_ticks);
+    write_tfdt_base_decode_time(file, value_offset, version, written_ticks)?;
+    Ok(Some(written_ticks))
 }
 
 fn read_tfdt_base_decode_time(
@@ -4925,6 +5024,23 @@ fn read_exact_at(file: &mut fs::File, offset: u64, buffer: &mut [u8]) -> Result<
         .map_err(|e| format!("direct_tfdt_seek_failed:{e}"))?;
     file.read_exact(buffer)
         .map_err(|e| format!("direct_tfdt_read_failed:{e}"))
+}
+
+fn sha256_hex_range(file: &mut fs::File, offset: u64, length: u64) -> Result<String, String> {
+    let length = usize::try_from(length).map_err(|_| "direct_mp4_init_too_large".to_string())?;
+    let mut data = vec![0_u8; length];
+    read_exact_at(file, offset, &mut data)?;
+    Ok(sha256_hex(&data))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(bytes);
+    digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()
 }
 
 #[allow(clippy::too_many_arguments)]

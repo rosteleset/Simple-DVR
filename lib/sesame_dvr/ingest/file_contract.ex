@@ -277,21 +277,34 @@ defmodule SesameDvr.Ingest.FileContract do
          segment_path: segment_path
        })
        when is_binary(segment_path) do
-    case MP4SegmentInfo.for_file(segment_path) do
-      {:ok, info} ->
-        metadata
-        |> Map.put(:init_byterange, info.init)
-        |> Map.put(:segment_byterange, info.media)
-        |> maybe_put_mp4_info(:init_signature, Map.get(info, :init_signature))
-        |> maybe_put_mp4_info(:base_decode_time, Map.get(info, :base_decode_time))
-        |> maybe_put_mp4_duration(info)
+    if self_initializing_mp4_info_present?(metadata) do
+      metadata
+    else
+      case MP4SegmentInfo.for_file(segment_path) do
+        {:ok, info} ->
+          metadata
+          |> Map.put(:init_byterange, info.init)
+          |> Map.put(:segment_byterange, info.media)
+          |> maybe_put_mp4_info(:init_signature, Map.get(info, :init_signature))
+          |> maybe_put_mp4_info(:base_decode_time, Map.get(info, :base_decode_time))
+          |> maybe_put_mp4_duration(info)
 
-      {:error, _reason} ->
-        metadata
+        {:error, _reason} ->
+          metadata
+      end
     end
   end
 
   defp maybe_put_self_initializing_mp4_info(metadata, _target), do: metadata
+
+  defp self_initializing_mp4_info_present?(%{
+         init_byterange: init_byterange,
+         segment_byterange: segment_byterange
+       })
+       when is_map(init_byterange) and is_map(segment_byterange),
+       do: true
+
+  defp self_initializing_mp4_info_present?(_metadata), do: false
 
   defp maybe_put_mp4_info(metadata, _key, nil), do: metadata
 
