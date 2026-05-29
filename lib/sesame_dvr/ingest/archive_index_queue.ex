@@ -11,8 +11,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   @first_drain_delay_ms 10_000
   @drain_delay_ms 0
   @retry_delay_ms 5_000
-  @max_segments_per_batch 128
-  @catalog_flush_delay_ms 10_000
+  @max_segments_per_batch 512
+  @catalog_flush_delay_ms 30_000
   @catalog_force_flush_ms 60_000
   @stats_catalog_timeout_ms 1_000
   @default_shard_count 64

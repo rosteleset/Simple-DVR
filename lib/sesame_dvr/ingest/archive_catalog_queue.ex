@@ -9,7 +9,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Storage.HourIndex
 
-  @catalog_flush_delay_ms 10_000
+  @catalog_flush_delay_ms 30_000
   @catalog_force_flush_ms 60_000
   @retry_delay_ms 5_000
   @catalog_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS"
