@@ -193,6 +193,7 @@ struct SharedState {
     input_watchdog_reset_unix_ms: AtomicU64,
     input_open_timeout_ms: u64,
     input_stall_timeout_ms: u64,
+    archive_parent_dir: Mutex<Option<String>>,
     status: Mutex<IngestStatus>,
     metadata: Mutex<Option<IngestMetadata>>,
     stats: IngestStats,
@@ -939,6 +940,7 @@ fn nif_start<'a>(
         input_watchdog_reset_unix_ms: AtomicU64::new(unix_epoch_ms()),
         input_open_timeout_ms: input_open_timeout_ms_for_source(&config.source),
         input_stall_timeout_ms: input_stall_timeout_ms_for_source(&config.source),
+        archive_parent_dir: Mutex::new(None),
         status: Mutex::new(IngestStatus::Running),
         metadata: Mutex::new(None),
         stats: IngestStats::new(
@@ -1330,6 +1332,31 @@ fn request_archive_target(
             Err("archive_target_request_timeout".to_string())
         }
     }
+}
+
+fn ensure_archive_target_parent(shared: &SharedState, path: &str) -> Result<(), String> {
+    let Some(parent) = std::path::Path::new(path).parent() else {
+        return Ok(());
+    };
+
+    let parent_key = parent.to_string_lossy().into_owned();
+
+    if shared
+        .archive_parent_dir
+        .lock()
+        .map(|cached| cached.as_deref() == Some(parent_key.as_str()))
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
+
+    fs::create_dir_all(parent).map_err(|e| format!("archive_target_mkdir_failed:{e}"))?;
+
+    if let Ok(mut cached) = shared.archive_parent_dir.lock() {
+        *cached = Some(parent_key);
+    }
+
+    Ok(())
 }
 
 fn remove_archive_target_request(request_id: u64) {
@@ -2521,10 +2548,7 @@ fn write_static_image_segment(
 ) -> Result<u32, String> {
     let started_unix_ms = unix_epoch_ms();
     let target = request_archive_target(config, started_unix_ms, Duration::from_secs(10))?;
-
-    if let Some(parent) = std::path::Path::new(&target.tmp_path).parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("archive_target_mkdir_failed:{e}"))?;
-    }
+    ensure_archive_target_parent(shared, &target.tmp_path)?;
 
     let write_result = write_static_image_segment_file(
         &target.tmp_path,
@@ -4111,6 +4135,7 @@ fn write_direct_archive_packet_with_time_base(
 
         *segment = Some(open_direct_archive_segment(
             config,
+            shared,
             output_templates,
             hevc_repair_packet,
         )?);
@@ -4151,6 +4176,7 @@ fn write_direct_archive_packet_with_time_base(
 
         *segment = Some(open_direct_archive_segment(
             config,
+            shared,
             output_templates,
             hevc_repair_packet,
         )?);
@@ -4387,15 +4413,13 @@ fn should_rotate_direct_archive_segment(
 
 fn open_direct_archive_segment(
     config: &IngestConfig,
+    shared: &SharedState,
     output_templates: &[OutputStreamTemplate],
     hevc_repair_packet: Option<(usize, &[u8])>,
 ) -> Result<DirectArchiveSegment, String> {
     let started_unix_ms = unix_epoch_ms();
     let target = request_archive_target(config, started_unix_ms, Duration::from_secs(10))?;
-
-    if let Some(parent) = std::path::Path::new(&target.tmp_path).parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("archive_target_mkdir_failed:{e}"))?;
-    }
+    ensure_archive_target_parent(shared, &target.tmp_path)?;
 
     let mut octx = format::output_as(&target.tmp_path, "mp4")
         .map_err(|e| format!("direct_output_open_failed:{e}"))?;
