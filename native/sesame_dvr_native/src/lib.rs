@@ -12,6 +12,8 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
@@ -2569,7 +2571,7 @@ fn write_static_image_segment(
 
     patch_direct_archive_tfdt(&target.tmp_path, &[Some(base_decode_time_output_ticks)])?;
     let fragment_count =
-        patch_direct_archive_mfhd_sequence(&target.tmp_path, fragment_sequence_number)?;
+        patch_direct_archive_mfhd_sequence_with_advice(&target.tmp_path, fragment_sequence_number)?;
 
     if shared.stop.load(Ordering::Relaxed) {
         let _ = fs::remove_file(&target.tmp_path);
@@ -4484,7 +4486,7 @@ fn close_direct_archive_segment(
         .write_trailer()
         .map_err(|e| format!("direct_write_trailer_failed:{e}"))?;
 
-    patch_direct_archive_tfdt(&segment.target.tmp_path, &segment.stream_start_ticks)?;
+    patch_direct_archive_tfdt_with_advice(&segment.target.tmp_path, &segment.stream_start_ticks)?;
 
     if should_discard_direct_archive_segment(shared) {
         discard_direct_archive_segment(segment);
@@ -4558,6 +4560,21 @@ fn direct_archive_packet_elapsed_seconds(
 }
 
 fn patch_direct_archive_tfdt(path: &str, stream_start_ticks: &[Option<i64>]) -> Result<(), String> {
+    patch_direct_archive_tfdt_inner(path, stream_start_ticks, false)
+}
+
+fn patch_direct_archive_tfdt_with_advice(
+    path: &str,
+    stream_start_ticks: &[Option<i64>],
+) -> Result<(), String> {
+    patch_direct_archive_tfdt_inner(path, stream_start_ticks, true)
+}
+
+fn patch_direct_archive_tfdt_inner(
+    path: &str,
+    stream_start_ticks: &[Option<i64>],
+    advise_dontneed: bool,
+) -> Result<(), String> {
     let mut file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -4568,10 +4585,29 @@ fn patch_direct_archive_tfdt(path: &str, stream_start_ticks: &[Option<i64>]) -> 
         .map_err(|e| format!("direct_tfdt_metadata_failed:{e}"))?
         .len();
 
-    patch_mp4_tfdt_range(&mut file, 0, file_len, stream_start_ticks)
+    let result = patch_mp4_tfdt_range(&mut file, 0, file_len, stream_start_ticks);
+    if result.is_ok() && advise_dontneed {
+        advise_file_dontneed(&file);
+    }
+    result
 }
 
 fn patch_direct_archive_mfhd_sequence(path: &str, sequence_number: u32) -> Result<u32, String> {
+    patch_direct_archive_mfhd_sequence_inner(path, sequence_number, false)
+}
+
+fn patch_direct_archive_mfhd_sequence_with_advice(
+    path: &str,
+    sequence_number: u32,
+) -> Result<u32, String> {
+    patch_direct_archive_mfhd_sequence_inner(path, sequence_number, true)
+}
+
+fn patch_direct_archive_mfhd_sequence_inner(
+    path: &str,
+    sequence_number: u32,
+    advise_dontneed: bool,
+) -> Result<u32, String> {
     let mut file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -4582,8 +4618,22 @@ fn patch_direct_archive_mfhd_sequence(path: &str, sequence_number: u32) -> Resul
         .map_err(|e| format!("direct_mfhd_metadata_failed:{e}"))?
         .len();
 
-    patch_mp4_mfhd_sequence_range(&mut file, 0, file_len, sequence_number)
+    let result = patch_mp4_mfhd_sequence_range(&mut file, 0, file_len, sequence_number);
+    if result.is_ok() && advise_dontneed {
+        advise_file_dontneed(&file);
+    }
+    result
 }
+
+#[cfg(unix)]
+fn advise_file_dontneed(file: &fs::File) {
+    unsafe {
+        let _ = libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
+    }
+}
+
+#[cfg(not(unix))]
+fn advise_file_dontneed(_file: &fs::File) {}
 
 fn patch_mp4_mfhd_sequence_range(
     file: &mut fs::File,
