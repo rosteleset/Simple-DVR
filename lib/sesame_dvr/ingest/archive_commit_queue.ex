@@ -58,14 +58,7 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
 
       shards ->
         shards
-        |> Enum.map(fn {index, shard_pid} ->
-          safe_call(
-            shard_pid,
-            :stats,
-            shard_call_timeout(timeout, length(shards)),
-            shard_stats_fallback(index, shard_pid)
-          )
-        end)
+        |> call_shards(:stats, timeout, &shard_stats_fallback/2)
         |> aggregate_stats()
     end
   end
@@ -178,11 +171,24 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
     |> Enum.filter(fn {_index, pid} -> is_pid(pid) end)
   end
 
-  defp shard_call_timeout(timeout, shard_total) when is_integer(timeout) and timeout > 0 do
-    max(50, div(timeout, max(shard_total, 1)))
-  end
+  defp call_shards(shards, message, timeout, fallback_fun) do
+    task_timeout = normalize_int(timeout, 5_000, 1) + 100
 
-  defp shard_call_timeout(timeout, _shard_total), do: timeout
+    shards
+    |> Task.async_stream(
+      fn {index, shard_pid} ->
+        safe_call(shard_pid, message, timeout, fallback_fun.(index, shard_pid))
+      end,
+      max_concurrency: max(length(shards), 1),
+      timeout: task_timeout,
+      on_timeout: :kill_task,
+      ordered: false
+    )
+    |> Enum.map(fn
+      {:ok, result} -> result
+      {:exit, _reason} -> {:error, :timeout}
+    end)
+  end
 
   defp aggregate_stats(shard_stats) do
     stats = Enum.map(shard_stats, &normalize_shard_stats/1)

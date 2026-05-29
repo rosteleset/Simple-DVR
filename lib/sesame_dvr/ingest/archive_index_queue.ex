@@ -14,7 +14,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   @max_segments_per_batch 128
   @catalog_flush_delay_ms 10_000
   @catalog_force_flush_ms 60_000
-  @default_shard_count 16
+  @default_shard_count 64
   @max_segments_per_batch_env "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH"
   @catalog_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS"
   @catalog_force_flush_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
@@ -63,14 +63,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
       shards ->
         shards
-        |> Enum.map(fn {index, shard_pid} ->
-          safe_call(
-            shard_pid,
-            :stats,
-            shard_call_timeout(timeout, length(shards)),
-            shard_stats_fallback(index, shard_pid)
-          )
-        end)
+        |> call_shards(:stats, timeout, &shard_stats_fallback/2)
         |> aggregate_stats()
         |> merge_catalog_queue_stats(ArchiveCatalogQueue.stats(timeout))
     end
@@ -633,14 +626,29 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
         :ok
 
       shards ->
-        per_shard_timeout = shard_call_timeout(timeout, length(shards))
-
         shards
-        |> Enum.map(fn {_index, shard_pid} ->
-          safe_call(shard_pid, message, per_shard_timeout)
-        end)
+        |> call_shards(message, timeout, fn _index, _pid -> {:error, :timeout} end)
         |> Enum.find(:ok, &match?({:error, _reason}, &1))
     end
+  end
+
+  defp call_shards(shards, message, timeout, fallback_fun) do
+    task_timeout = normalize_int(timeout, 5_000, 1) + 100
+
+    shards
+    |> Task.async_stream(
+      fn {index, shard_pid} ->
+        safe_call(shard_pid, message, timeout, fallback_fun.(index, shard_pid))
+      end,
+      max_concurrency: max(length(shards), 1),
+      timeout: task_timeout,
+      on_timeout: :kill_task,
+      ordered: false
+    )
+    |> Enum.map(fn
+      {:ok, result} -> result
+      {:exit, _reason} -> {:error, :timeout}
+    end)
   end
 
   defp running_shards do
@@ -648,12 +656,6 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     |> Enum.map(fn index -> {index, Process.whereis(shard_name(index))} end)
     |> Enum.filter(fn {_index, pid} -> is_pid(pid) end)
   end
-
-  defp shard_call_timeout(timeout, shard_total) when is_integer(timeout) and timeout > 0 do
-    max(50, div(timeout, max(shard_total, 1)))
-  end
-
-  defp shard_call_timeout(timeout, _shard_total), do: timeout
 
   defp aggregate_stats(shard_stats) do
     stats = Enum.map(shard_stats, &normalize_shard_stats/1)

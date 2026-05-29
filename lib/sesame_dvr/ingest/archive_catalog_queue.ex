@@ -83,7 +83,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
         shards
         |> call_shards(
           :stats,
-          shard_stats_timeout(timeout, length(shards)),
+          timeout,
           &shard_stats_fallback/2
         )
         |> aggregate_stats()
@@ -357,12 +357,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       {:exit, _reason} -> {:error, :timeout}
     end)
   end
-
-  defp shard_stats_timeout(timeout, shard_total) when is_integer(timeout) and timeout > 0 do
-    max(100, div(timeout, max(shard_total, 1)))
-  end
-
-  defp shard_stats_timeout(timeout, _shard_total), do: timeout
 
   defp aggregate_stats(shard_stats) do
     stats = Enum.map(shard_stats, &normalize_shard_stats/1)
