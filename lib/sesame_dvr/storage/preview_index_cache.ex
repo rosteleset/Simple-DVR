@@ -2,6 +2,7 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
   @moduledoc false
 
   @table :sesame_dvr_storage_preview_index_cache
+  @path_table :sesame_dvr_storage_preview_index_path_cache
   @default_max_size 2048
   @default_ttl_ms 60_000
 
@@ -14,62 +15,80 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
     end
   end
 
-  def clear do
-    case :ets.whereis(@table) do
-      :undefined -> :ok
-      table -> :ets.delete_all_objects(table)
+  def get_or_list_paths(cache_key, dir_path, loader, opts \\ [])
+      when is_atom(cache_key) and is_binary(dir_path) and is_function(loader, 0) do
+    if cache_enabled?(opts) do
+      get_or_list_paths_cached(cache_key, dir_path, loader, opts)
+    else
+      loader.()
     end
+  end
+
+  def clear do
+    clear_table(@table)
+    clear_table(@path_table)
   end
 
   def invalidate(index_path) when is_binary(index_path) do
     case :ets.whereis(@table) do
       :undefined -> :ok
-      table -> drop_old_fingerprints(table, index_path)
+      table -> :ets.delete(table, index_path)
+    end
+  end
+
+  def invalidate_dir(dir_path) when is_binary(dir_path) do
+    case :ets.whereis(@path_table) do
+      :undefined -> :ok
+      table -> :ets.match_delete(table, {{:_, dir_path}, :_, :_})
     end
   end
 
   def size do
-    case :ets.whereis(@table) do
-      :undefined -> 0
-      table -> :ets.info(table, :size)
-    end
+    table_size(@table) + table_size(@path_table)
   end
 
   defp get_or_load_cached(index_path, loader, opts) do
-    with {:ok, fingerprint} <- index_fingerprint(index_path) do
-      table = ensure_table()
-      key = {index_path, fingerprint}
-      now_ms = System.monotonic_time(:millisecond)
-      ttl_ms = ttl_ms(opts)
+    table = ensure_table(@table)
+    now_ms = System.monotonic_time(:millisecond)
+    ttl_ms = ttl_ms(opts)
 
-      case :ets.lookup(table, key) do
-        [{^key, result, inserted_at_ms}] when now_ms - inserted_at_ms <= ttl_ms ->
-          result
+    case :ets.lookup(table, index_path) do
+      [{^index_path, result, inserted_at_ms}] when now_ms - inserted_at_ms <= ttl_ms ->
+        result
 
-        _miss_or_expired ->
-          :ets.delete(table, key)
+      _miss_or_expired ->
+        :ets.delete(table, index_path)
 
-          case loader.() do
-            {:ok, _index} = result ->
-              drop_old_fingerprints(table, index_path)
-              :ets.insert(table, {key, result, now_ms})
-              prune_expired(table, now_ms, ttl_ms)
-              prune_to_max_size(table, max_size(opts))
-              result
+        case loader.() do
+          {:ok, _index} = result ->
+            :ets.insert(table, {index_path, result, now_ms})
+            prune_expired(table, now_ms, ttl_ms)
+            prune_to_max_size(table, max_size(opts))
+            result
 
-            other ->
-              other
-          end
-      end
-    else
-      _other -> loader.()
+          other ->
+            other
+        end
     end
   end
 
-  defp index_fingerprint(index_path) do
-    case File.stat(index_path) do
-      {:ok, stat} -> {:ok, {stat.size, stat.mtime}}
-      {:error, _reason} = error -> error
+  defp get_or_list_paths_cached(cache_key, dir_path, loader, opts) do
+    table = ensure_table(@path_table)
+    key = {cache_key, dir_path}
+    now_ms = System.monotonic_time(:millisecond)
+    ttl_ms = ttl_ms(opts)
+
+    case :ets.lookup(table, key) do
+      [{^key, paths, inserted_at_ms}] when now_ms - inserted_at_ms <= ttl_ms ->
+        paths
+
+      _miss_or_expired ->
+        :ets.delete(table, key)
+        paths = loader.()
+        :ets.insert(table, {key, paths, now_ms})
+        prune_expired(table, now_ms, ttl_ms)
+        prune_to_max_size(table, max_size(opts))
+        paths
     end
   end
 
@@ -99,11 +118,25 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
   defp normalize_ttl_ms(value) when is_integer(value), do: max(value, 0)
   defp normalize_ttl_ms(_value), do: @default_ttl_ms
 
-  defp ensure_table do
-    case :ets.whereis(@table) do
+  defp clear_table(table_name) do
+    case :ets.whereis(table_name) do
+      :undefined -> :ok
+      table -> :ets.delete_all_objects(table)
+    end
+  end
+
+  defp table_size(table_name) do
+    case :ets.whereis(table_name) do
+      :undefined -> 0
+      table -> :ets.info(table, :size)
+    end
+  end
+
+  defp ensure_table(table_name) do
+    case :ets.whereis(table_name) do
       :undefined ->
         try do
-          :ets.new(@table, [
+          :ets.new(table_name, [
             :named_table,
             :public,
             :set,
@@ -111,16 +144,12 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
             write_concurrency: true
           ])
         rescue
-          ArgumentError -> @table
+          ArgumentError -> table_name
         end
 
       table ->
         table
     end
-  end
-
-  defp drop_old_fingerprints(table, index_path) do
-    :ets.match_delete(table, {{index_path, :_}, :_, :_})
   end
 
   defp prune_expired(table, now_ms, ttl_ms) do

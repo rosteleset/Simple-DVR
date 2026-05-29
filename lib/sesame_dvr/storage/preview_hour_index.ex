@@ -19,11 +19,13 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
   end
 
   def paths(preview_dir) when is_binary(preview_dir) do
-    preview_dir
-    |> Path.join(".preview_index*.term")
-    |> Path.wildcard(match_dot: true)
-    |> Enum.filter(&preview_index_term_path?/1)
-    |> Enum.sort_by(&index_path_sort_key/1)
+    PreviewIndexCache.get_or_list_paths(:preview_hour_index_paths, preview_dir, fn ->
+      preview_dir
+      |> Path.join(".preview_index*.term")
+      |> Path.wildcard(match_dot: true)
+      |> Enum.filter(&preview_index_term_path?/1)
+      |> Enum.sort_by(&index_path_sort_key/1)
+    end)
   end
 
   def load(preview_dir, opts \\ []) when is_binary(preview_dir) do
@@ -59,6 +61,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
          :ok <- File.write(tmp_path, payload),
          :ok <- File.rename(tmp_path, index_path) do
       PreviewIndexCache.invalidate(index_path)
+      PreviewIndexCache.invalidate_dir(Path.dirname(index_path))
       {:ok, index}
     else
       {:error, _reason} = error ->

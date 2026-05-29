@@ -66,6 +66,7 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
          :ok <- File.write(tmp_path, payload),
          :ok <- File.rename(tmp_path, index_path) do
       PreviewIndexCache.invalidate(index_path)
+      PreviewIndexCache.invalidate_dir(Path.dirname(index_path))
       {:ok, index}
     else
       {:error, _reason} = error ->
@@ -589,11 +590,13 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
   end
 
   defp index_paths(camera_path) do
-    camera_path
-    |> Path.join(".preview_camera_index*.term")
-    |> Path.wildcard(match_dot: true)
-    |> Enum.filter(&preview_camera_index_term_path?/1)
-    |> Enum.sort_by(&index_path_sort_key/1)
+    PreviewIndexCache.get_or_list_paths(:preview_camera_index_paths, camera_path, fn ->
+      camera_path
+      |> Path.join(".preview_camera_index*.term")
+      |> Path.wildcard(match_dot: true)
+      |> Enum.filter(&preview_camera_index_term_path?/1)
+      |> Enum.sort_by(&index_path_sort_key/1)
+    end)
   end
 
   defp preview_camera_index_term_path?(path) do
