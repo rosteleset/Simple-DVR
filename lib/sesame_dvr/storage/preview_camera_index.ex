@@ -220,16 +220,24 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
         {:ok, index}
 
       :error ->
-        index =
-          build(
-            volume,
-            camera_name,
-            opts
-            |> Keyword.put(:write, false)
-            |> Keyword.put(:read_only_indexes, true)
-          )
+        maybe_build_readonly(volume, camera_name, opts)
+    end
+  end
 
-        if map_size(index.hours) == 0, do: :error, else: {:ok, index}
+  defp maybe_build_readonly(volume, camera_name, opts) do
+    if Keyword.get(opts, :allow_read_path_rebuild, false) do
+      index =
+        build(
+          volume,
+          camera_name,
+          opts
+          |> Keyword.put(:write, false)
+          |> Keyword.put(:read_only_indexes, true)
+        )
+
+      if map_size(index.hours) == 0, do: :error, else: {:ok, index}
+    else
+      :error
     end
   end
 

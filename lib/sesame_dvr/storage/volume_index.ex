@@ -6,6 +6,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.IndexNaming
+  alias SesameDvr.Storage.PreviewCameraIndex
 
   @version 1
   @dir ".sesame-dvr"
@@ -187,9 +188,20 @@ defmodule SesameDvr.Storage.VolumeIndex do
 
   defp build_camera_index(volume, camera_name, opts) do
     if Keyword.get(opts, :save_camera_indexes, false) do
-      CameraIndex.rebuild(volume, camera_name, opts)
+      with {:ok, camera_index} <- CameraIndex.rebuild(volume, camera_name, opts) do
+        _ = maybe_rebuild_preview_index(volume, camera_name, opts)
+        {:ok, camera_index}
+      end
     else
       {:ok, CameraIndex.build(volume, camera_name, opts)}
+    end
+  end
+
+  defp maybe_rebuild_preview_index(volume, camera_name, opts) do
+    if Keyword.get(opts, :rebuild_preview_indexes, true) do
+      PreviewCameraIndex.rebuild(volume, camera_name, opts)
+    else
+      :ok
     end
   end
 
