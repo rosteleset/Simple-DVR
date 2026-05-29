@@ -72,7 +72,7 @@ defmodule SesameDvr.Streams do
     runtime_statuses = RuntimeState.runtime_statuses(config.cameras)
     active_writes = active_archive_writes_by_camera(config, runtime_statuses)
     onvif_statuses = onvif_statuses(config)
-    latest_entries = latest_archive_entries(config, config.cameras, hot: false)
+    latest_entries = latest_archive_entries(config, config.cameras, catalog: false, hot: true)
     warning_statuses = stream_warning_statuses(config.cameras)
 
     Enum.map(
@@ -977,7 +977,12 @@ defmodule SesameDvr.Streams do
   defp problem_message(_problem), do: nil
 
   defp latest_archive_entries(%Config{} = config, cameras, opts \\ []) do
-    catalog_entries = catalog_latest_archive_entries(config, cameras)
+    catalog_entries =
+      if Keyword.get(opts, :catalog, true) do
+        catalog_latest_archive_entries(config, cameras)
+      else
+        %{}
+      end
 
     catalog_entries
     |> merge_latest_archive_entries(metrics_latest_archive_entries(cameras))

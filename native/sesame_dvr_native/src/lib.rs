@@ -2660,6 +2660,7 @@ fn write_static_image_segment_file(
     let h264_parameter_sets = h264_encoder_parameter_sets(&encoder);
     let mut output_options = Dictionary::new();
     output_options.set("movflags", DIRECT_ARCHIVE_MP4_MOVFLAGS);
+    output_options.set("flush_packets", "0");
     octx.write_header_with(output_options)
         .map_err(|e| format!("direct_write_header_failed:{e}"))?;
     let output_time_base = octx
@@ -4445,6 +4446,7 @@ fn open_direct_archive_segment(
 
     let mut output_options = Dictionary::new();
     output_options.set("movflags", DIRECT_ARCHIVE_MP4_MOVFLAGS);
+    output_options.set("flush_packets", "0");
     octx.write_header_with(output_options)
         .map_err(|e| format!("direct_write_header_failed:{e}"))?;
 
