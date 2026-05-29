@@ -7,6 +7,7 @@ defmodule SesameDvr.Web.PlaybackAuth do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
   alias SesameDvr.Web.ManagementAuth
+  alias SesameDvr.Web.PlaybackAuthCache
 
   def authorize(%Plug.Conn{} = conn, %Camera{auth_mode: "none"}, _proto, _dvr), do: {:ok, conn}
 
@@ -30,7 +31,9 @@ defmodule SesameDvr.Web.PlaybackAuth do
     else
       case Store.get().auth_backend_url do
         url when is_binary(url) ->
-          call_auth_backend(url, auth_backend_params(conn, camera, proto, dvr))
+          params = auth_backend_params(conn, camera, proto, dvr)
+
+          authorize_with_backend_cache(url, params)
           |> case do
             :ok -> {:ok, conn}
             {:error, _reason} -> {:error, conn, 403, "Forbidden"}
@@ -100,6 +103,38 @@ defmodule SesameDvr.Web.PlaybackAuth do
       end
     end
   end
+
+  defp authorize_with_backend_cache(url, params) do
+    ttl_ms = auth_backend_cache_ttl_ms()
+    key = auth_backend_cache_key(url, params)
+
+    PlaybackAuthCache.get_or_authorize(key, ttl_ms, fn ->
+      call_auth_backend(url, params)
+    end)
+  end
+
+  defp auth_backend_cache_key(url, params) do
+    {url,
+     params
+     |> Map.take(["name", "proto", "ip", "token", "dvr", "user_agent", "referer", "host"])
+     |> Enum.sort()}
+  end
+
+  defp auth_backend_cache_ttl_ms do
+    Application.get_env(:sesame_dvr, :playback_auth_backend_cache_ttl_ms, 5_000)
+    |> normalize_cache_ttl_ms()
+  end
+
+  defp normalize_cache_ttl_ms(value) when is_integer(value), do: value |> max(0) |> min(60_000)
+
+  defp normalize_cache_ttl_ms(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {int, ""} -> normalize_cache_ttl_ms(int)
+      _other -> 5_000
+    end
+  end
+
+  defp normalize_cache_ttl_ms(_value), do: 5_000
 
   defp append_query(path_or_url, query) do
     separator = if String.contains?(path_or_url, "?"), do: "&", else: "?"
