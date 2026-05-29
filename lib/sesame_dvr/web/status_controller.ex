@@ -102,7 +102,7 @@ defmodule SesameDvr.Web.StatusController do
 
   defp storage_archive_ranges_for_response(%Config{} = config, camera_name, status_snapshot) do
     storage_ranges = storage_archive_ranges(config, camera_name, status_snapshot)
-    hot_ranges = runtime_archive_ranges(camera_name) || []
+    hot_ranges = hot_archive_ranges(camera_name) || []
 
     storage_ranges
     |> merge_ranges(hot_ranges)
@@ -110,7 +110,18 @@ defmodule SesameDvr.Web.StatusController do
   end
 
   defp runtime_archive_ranges(camera_name) do
-    case SegmentIndex.runtime_ranges(camera_name) do
+    case SegmentIndex.ranges(camera_name) do
+      ranges when is_list(ranges) -> ranges
+      _other -> nil
+    end
+  rescue
+    _error -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp hot_archive_ranges(camera_name) do
+    case SegmentIndex.hot_ranges(camera_name) do
       ranges when is_list(ranges) -> ranges
       _other -> nil
     end

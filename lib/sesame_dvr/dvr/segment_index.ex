@@ -146,8 +146,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  def runtime_ranges(camera_name, timeout_ms \\ 500) when is_binary(camera_name) do
-    GenServer.call(Names.segment_index(camera_name), :ranges, timeout_ms)
+  def hot_ranges(camera_name, timeout_ms \\ 500) when is_binary(camera_name) do
+    GenServer.call(Names.segment_index(camera_name), :hot_ranges, timeout_ms)
   catch
     :exit, _reason -> nil
   end
@@ -530,6 +530,13 @@ defmodule SesameDvr.DVR.SegmentIndex do
   @impl true
   def handle_call(:ranges, _from, state) do
     {:reply, ranges_reply(state), maybe_schedule_heap_shrink(state), :hibernate}
+  end
+
+  @impl true
+  def handle_call(:hot_ranges, _from, state) do
+    ranges = if state.catalog_storage_mode, do: state.ranges, else: []
+
+    {:reply, ranges, maybe_schedule_heap_shrink(state), :hibernate}
   end
 
   @impl true
