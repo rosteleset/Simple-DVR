@@ -146,6 +146,12 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
+  def runtime_ranges(camera_name, timeout_ms \\ 500) when is_binary(camera_name) do
+    GenServer.call(Names.segment_index(camera_name), :ranges, timeout_ms)
+  catch
+    :exit, _reason -> nil
+  end
+
   def pid(camera_name) when is_binary(camera_name) do
     case lookup_segment_index(camera_name) do
       [{pid, _value}] -> {:ok, pid}

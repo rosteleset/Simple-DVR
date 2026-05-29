@@ -1084,6 +1084,58 @@ defmodule SesameDvr.Web.RouterTest do
     assert archive_end > archive_start
   end
 
+  test "storage timeline ranges use camera index without loading per-hour indexes", %{
+    camera_name: camera_name,
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+    hour_key = "2026/05/09/12"
+    unix_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    unix = div(unix_ms, 1_000)
+    hour_path = Path.join([volume.root, "segments", camera_name | String.split(hour_key, "/")])
+
+    File.mkdir_p!(hour_path)
+    File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), "segment")
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | storage: %Storage{
+            mode: "multi_volume",
+            volumes: [volume],
+            write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+          }
+      }
+    end)
+
+    config = Store.get()
+
+    assert %{status: "ok"} =
+             CatalogAudit.audit(config,
+               status_snapshot: %{volumes: [%{id: volume.id, online: true, writable: true}]}
+             )
+
+    assert SesameDvr.Storage.HourIndex.paths(hour_path) != []
+    Enum.each(SesameDvr.Storage.HourIndex.paths(hour_path), &File.rm!/1)
+    assert SesameDvr.Storage.HourIndex.paths(hour_path) == []
+    CatalogReader.clear_cache()
+
+    conn =
+      conn(:get, "/#{camera_name}/timeline_ranges.json?from=#{unix}&to=#{unix + 60}")
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "stream" => ^camera_name,
+             "ranges" => [%{"from" => ^unix, "duration" => 4}],
+             "archiveStart" => ^unix,
+             "archiveEnd" => archive_end
+           } = Jason.decode!(conn.resp_body)
+
+    assert archive_end == unix + 4
+  end
+
   test "recording status and timeline do not expose live-buffer ranges when archive is disabled",
        %{
          camera_name: camera_name

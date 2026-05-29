@@ -3,11 +3,9 @@ defmodule SesameDvr.Web.StatusController do
 
   alias SesameDvr.Config
   alias SesameDvr.DVR.SegmentIndex
-  alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.Onvif
   alias SesameDvr.Profiling
-  alias SesameDvr.Storage.ArchiveStorage
-  alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
@@ -103,14 +101,16 @@ defmodule SesameDvr.Web.StatusController do
   def normalize_ranges_for_response(ranges), do: ranges
 
   defp storage_archive_ranges_for_response(%Config{} = config, camera_name, status_snapshot) do
-    config
-    |> storage_archive_ranges(camera_name, status_snapshot)
-    |> merge_ranges([])
+    storage_ranges = storage_archive_ranges(config, camera_name, status_snapshot)
+    hot_ranges = runtime_archive_ranges(camera_name) || []
+
+    storage_ranges
+    |> merge_ranges(hot_ranges)
     |> normalize_ranges_for_response()
   end
 
   defp runtime_archive_ranges(camera_name) do
-    case SegmentIndex.ranges(camera_name) do
+    case SegmentIndex.runtime_ranges(camera_name) do
       ranges when is_list(ranges) -> ranges
       _other -> nil
     end
@@ -151,55 +151,15 @@ defmodule SesameDvr.Web.StatusController do
   defp range_bounds(_range), do: []
 
   defp storage_archive_ranges(%Config{} = config, camera_name, status_snapshot) do
-    online_ids = storage_online_volume_ids(status_snapshot)
-    segment_duration = config.segment_duration
-
-    config
-    |> Config.storage_volumes()
-    |> Enum.filter(&storage_volume_available?(&1, online_ids))
-    |> Enum.flat_map(&storage_volume_archive_ranges(&1, camera_name, segment_duration))
-  end
-
-  defp storage_volume_archive_ranges(volume, camera_name, segment_duration) do
-    volume
-    |> ArchiveStorage.camera_path(camera_name)
-    |> StorageLayout.list_hour_dirs()
-    |> Enum.flat_map(fn %{hour_key: hour_key, path: hour_path} ->
-      opts = [hour_index_writer_id: HourIndex.writer_id_for_volume(volume)]
-
-      case HourIndex.load(hour_path, opts) do
-        {:ok, index} -> hour_index_ranges(index, hour_key, segment_duration)
-        :error -> []
-      end
-    end)
+    CatalogReader.ranges(config, camera_name,
+      status_snapshot: status_snapshot,
+      use_volume_index: false
+    )
   rescue
     _error -> []
   catch
     :exit, _reason -> []
   end
-
-  defp hour_index_ranges(%{summary: %{ranges: ranges}}, _hour_key, _segment_duration)
-       when is_list(ranges),
-       do: ranges
-
-  defp hour_index_ranges(%{segments: segments}, _hour_key, segment_duration)
-       when is_list(segments) do
-    Enum.flat_map(segments, &segment_range(&1, segment_duration))
-  end
-
-  defp hour_index_ranges(_index, _hour_key, _segment_duration), do: []
-
-  defp segment_range(%{unix: from} = segment, segment_duration) when is_number(from) do
-    duration = Map.get(segment, :duration) || segment_duration
-
-    if is_number(duration) and duration > 0 do
-      [%{from: from, duration: duration}]
-    else
-      []
-    end
-  end
-
-  defp segment_range(_segment, _segment_duration), do: []
 
   defp storage_unavailable_volumes(%Config{} = config, status_snapshot) do
     online_ids = storage_online_volume_ids(status_snapshot)
@@ -236,10 +196,6 @@ defmodule SesameDvr.Web.StatusController do
       }
       |> drop_nil_values()
     end)
-  end
-
-  defp storage_volume_available?(volume, online_ids) do
-    volume.enabled != false and MapSet.member?(online_ids, volume.id)
   end
 
   defp storage_online_volume_ids(%{volumes: volumes}) when is_list(volumes) do
