@@ -3,8 +3,8 @@ defmodule SesameDvr.Ingest.ArchiveCacheDropQueue do
 
   use GenServer
 
-  @default_delay_ms 30_000
-  @default_batch_size 200
+  @default_delay_ms 10_000
+  @default_batch_size 1_000
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
