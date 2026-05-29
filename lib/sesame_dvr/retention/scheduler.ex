@@ -53,7 +53,7 @@ defmodule SesameDvr.Retention.Scheduler do
     started_at = System.monotonic_time()
     start_gap_ms = monotonic_gap_ms(Map.get(state, :last_started_mono), started_at)
     finish_gap_ms = monotonic_gap_ms(Map.get(state, :last_finished_mono), started_at)
-    {latest_config, config_ms} = timed(&load_latest_config/0)
+    {{latest_config, config_source}, config_ms} = timed(fn -> tick_config(state) end)
     now_ms = System.system_time(:millisecond)
     cleanup_opts = cleanup_opts(state)
 
@@ -84,6 +84,7 @@ defmodule SesameDvr.Retention.Scheduler do
     timings = %{
       total_ms: total_ms,
       config_ms: config_ms,
+      config_source: config_source,
       archive_ms: archive_ms,
       previews_ms: previews_ms,
       start_gap_ms: start_gap_ms,
@@ -136,6 +137,14 @@ defmodule SesameDvr.Retention.Scheduler do
     end
   end
 
+  defp tick_config(%{retention_cursor: cursor}) when is_integer(cursor) and cursor > 0 do
+    {Store.get(), :store}
+  end
+
+  defp tick_config(_state) do
+    {load_latest_config(), :reload}
+  end
+
   defp timed(fun) when is_function(fun, 0) do
     started_at = System.monotonic_time()
     result = fun.()
@@ -166,6 +175,7 @@ defmodule SesameDvr.Retention.Scheduler do
         "retention cleanup completed",
         field(:total_ms, timings.total_ms),
         field(:config_ms, timings.config_ms),
+        field(:config_source, timings.config_source),
         field(:archive_ms, timings.archive_ms),
         field(:previews_ms, timings.previews_ms),
         field(:start_gap_ms, timings.start_gap_ms),
@@ -187,6 +197,7 @@ defmodule SesameDvr.Retention.Scheduler do
       cleanupIntervalMinutes: config.cleanup_interval_minutes,
       totalMs: timings.total_ms,
       configMs: timings.config_ms,
+      configSource: Atom.to_string(timings.config_source),
       archiveMs: timings.archive_ms,
       previewsMs: timings.previews_ms,
       startGapMs: timings.start_gap_ms,

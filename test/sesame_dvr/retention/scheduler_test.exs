@@ -1,0 +1,76 @@
+defmodule SesameDvr.Retention.SchedulerTest do
+  use ExUnit.Case, async: false
+
+  alias SesameDvr.Config.Loader
+  alias SesameDvr.Config.Store
+  alias SesameDvr.Retention.Scheduler
+
+  setup do
+    old_config = Store.get()
+    old_config_path = System.get_env("SESAME_DVR_CONFIG_PATH")
+    old_max_cameras = Application.get_env(:sesame_dvr, :retention_max_cameras_per_tick)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      restore_env("SESAME_DVR_CONFIG_PATH", old_config_path)
+      restore_app_env(:retention_max_cameras_per_tick, old_max_cameras)
+    end)
+
+    :ok
+  end
+
+  test "uses stored config during cursor catch-up ticks" do
+    root = Path.join(System.tmp_dir!(), "sesame-retention-scheduler-#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    config_path = Path.join(root, "config.json")
+    File.mkdir_p!(root)
+
+    config_json = %{
+      "dvrRoot" => Path.join(root, "dvr"),
+      "segmentDuration" => 4,
+      "liveWindow" => 6,
+      "cleanupIntervalMinutes" => 5,
+      "cameras" => [
+        %{"name" => "cam-a", "source" => "rtsp://example.invalid/a"},
+        %{"name" => "cam-b", "source" => "rtsp://example.invalid/b"}
+      ]
+    }
+
+    File.write!(config_path, Jason.encode!(config_json))
+    System.put_env("SESAME_DVR_CONFIG_PATH", config_path)
+
+    {:ok, config} = Loader.load(config_path)
+    :sys.replace_state(Store, fn _state -> config end)
+
+    Application.put_env(:sesame_dvr, :retention_max_cameras_per_tick, 10)
+    pid = start_supervised!(Scheduler)
+
+    send(pid, :tick)
+    first_metrics = Scheduler.metrics(5_000)
+
+    assert first_metrics.configSource == "reload"
+    assert first_metrics.archive.cameraCursor == 0
+    assert first_metrics.archive.cursorComplete == 1
+
+    Application.put_env(:sesame_dvr, :retention_max_cameras_per_tick, 1)
+    :sys.replace_state(pid, fn state -> %{state | retention_cursor: 1} end)
+
+    send(pid, :tick)
+    second_metrics = Scheduler.metrics(5_000)
+
+    assert second_metrics.configSource == "store"
+    assert second_metrics.archive.cameraCursor == 1
+    assert second_metrics.archive.cursorComplete == 1
+  end
+
+  defp unique_id do
+    System.unique_integer([:positive, :monotonic])
+  end
+
+  defp restore_env(name, nil), do: System.delete_env(name)
+  defp restore_env(name, value), do: System.put_env(name, value)
+
+  defp restore_app_env(key, nil), do: Application.delete_env(:sesame_dvr, key)
+  defp restore_app_env(key, value), do: Application.put_env(:sesame_dvr, key, value)
+end
