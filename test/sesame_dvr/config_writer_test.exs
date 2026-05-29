@@ -164,7 +164,7 @@ defmodule SesameDvr.Config.WriterTest do
           ],
           write_policy: %WritePolicy{
             type: "weighted_round_robin",
-            scope: "camera",
+            scope: "camera_segment",
             volume_id: "archive-a",
             fallback: "readonly"
           }
@@ -188,7 +188,7 @@ defmodule SesameDvr.Config.WriterTest do
              ],
              "writePolicy" => %{
                "type" => "weighted_round_robin",
-               "scope" => "camera",
+               "scope" => "camera_segment",
                "volumeId" => "archive-a",
                "fallback" => "readonly"
              }

@@ -75,6 +75,31 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
              VolumeManager.pick_volume(config, snapshot, "cam2", cursors)
   end
 
+  test "camera segment scope rotates volumes independently per camera" do
+    config =
+      config(
+        [
+          %Volume{id: "a", root: "/mnt/a"},
+          %Volume{id: "b", root: "/mnt/b"}
+        ],
+        %WritePolicy{type: "round_robin", scope: "camera_segment"}
+      )
+
+    snapshot = snapshot([status("a", true), status("b", true)])
+
+    assert {{:ok, %Volume{id: "a"}, _status}, cursors} =
+             VolumeManager.pick_volume(config, snapshot, "cam1")
+
+    assert {{:ok, %Volume{id: "b"}, _status}, cursors} =
+             VolumeManager.pick_volume(config, snapshot, "cam1", cursors)
+
+    assert {{:ok, %Volume{id: "a"}, _status}, cursors} =
+             VolumeManager.pick_volume(config, snapshot, "cam1", cursors)
+
+    assert {{:ok, %Volume{id: "a"}, _status}, _cursors} =
+             VolumeManager.pick_volume(config, snapshot, "cam2", cursors)
+  end
+
   test "returns error when no writable volume is available" do
     config =
       config(

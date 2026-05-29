@@ -799,6 +799,23 @@ defmodule SesameDvr.Config.LoaderTest do
     assert config.storage.write_policy.fallback == "readonly"
   end
 
+  test "loads per-camera segment storage policy scope" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "storage" => %{
+                 "volumes" => [%{"id" => "archive-a", "root" => "/mnt/archive-a"}],
+                 "writePolicy" => %{
+                   "type" => "round-robin",
+                   "scope" => "camera-segment",
+                   "volumeId" => "archive-a"
+                 }
+               }
+             })
+
+    assert config.storage.write_policy.type == "round_robin"
+    assert config.storage.write_policy.scope == "camera_segment"
+  end
+
   test "rejects invalid storage config" do
     assert {:error, {:invalid_storage_volume, 0, :invalid_root}} =
              Loader.from_map(%{

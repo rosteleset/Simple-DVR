@@ -703,7 +703,8 @@ defmodule SesameDvr.Storage.VolumeManager do
   defp normalized_weight(weight) when is_integer(weight) and weight > 0, do: weight
   defp normalized_weight(_weight), do: 1
 
-  defp cursor_key(%WritePolicy{scope: "camera"}, camera_name) when is_binary(camera_name) do
+  defp cursor_key(%WritePolicy{scope: scope}, camera_name)
+       when scope in ["camera", "camera_segment"] and is_binary(camera_name) do
     {:camera, camera_name}
   end
 

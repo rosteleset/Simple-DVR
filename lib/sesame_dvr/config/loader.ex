@@ -1091,7 +1091,7 @@ defmodule SesameDvr.Config.Loader do
     |> optional_string(key)
     |> normalize_token(default)
     |> case do
-      value when value in ["global", "camera"] -> value
+      value when value in ["global", "camera", "camera_segment"] -> value
       _other -> default
     end
   end

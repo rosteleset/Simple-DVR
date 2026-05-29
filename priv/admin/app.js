@@ -2569,7 +2569,9 @@
     const type = ["single", "round_robin", "weighted_round_robin", "least_used"].includes(policy && policy.type)
       ? policy.type
       : "single";
-    const scope = policy && policy.scope === "global" ? "global" : "camera";
+    const scope = ["camera", "camera_segment", "global"].includes(policy && policy.scope)
+      ? policy.scope
+      : "camera";
     const requestedVolumeId = policy && policy.volumeId ? String(policy.volumeId) : firstId;
     const volumeId = volumeIds.includes(requestedVolumeId) ? requestedVolumeId : firstId;
     const fallback = policy && policy.fallback === "least_used" ? "least_used" : null;
@@ -3665,8 +3667,10 @@
         return tr("storagePolicyLeastUsed", "наименее заполненный");
       case "global":
         return tr("storagePolicyGlobal", "глобально");
+      case "camera_segment":
+        return tr("storagePolicyCameraSegment", "сегменты камеры");
       case "camera":
-        return tr("storagePolicyCamera", "по камерам");
+        return tr("storagePolicyCamera", "камеры по дискам");
       default:
         return value;
     }
