@@ -2751,8 +2751,7 @@ fn drain_static_image_encoder_packets(
                 packet.rescale_ts(STATIC_IMAGE_TIME_BASE, output_time_base);
                 packet.set_position(-1);
                 packet.set_stream(0);
-                packet
-                    .write_interleaved(octx)
+                write_packet_to_output(&packet, octx, false)
                     .map_err(|e| format!("static_h264_packet_write_failed:{e}"))?;
                 count_packet_stats(shared, media::Type::Video, bytes);
                 packet_count += 1;
@@ -4220,10 +4219,12 @@ fn write_direct_archive_packet_with_time_base(
     add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
 
     let write_start = Instant::now();
+    let interleaved_output = segment.pending_packets.len() > 1;
     write_packet_with_next_duration(
         packet,
         &mut segment.pending_packets[mapped],
         &mut segment.octx,
+        interleaved_output,
     )
     .map(|result| {
         add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
@@ -4995,15 +4996,21 @@ fn write_mapped_ingest_packet(
     add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
 
     let write_start = Instant::now();
-    write_packet_with_next_duration(packet, &mut pending_packets[mapped], octx)
-        .map(|result| {
-            add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
-            result
-        })
-        .map_err(|reason| {
-            add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
-            reason
-        })
+    let interleaved_output = pending_packets.len() > 1;
+    write_packet_with_next_duration(
+        packet,
+        &mut pending_packets[mapped],
+        octx,
+        interleaved_output,
+    )
+    .map(|result| {
+        add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
+        result
+    })
+    .map_err(|reason| {
+        add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
+        reason
+    })
 }
 
 fn count_packet_stats(shared: &SharedState, medium: media::Type, bytes_in: usize) {
@@ -5227,7 +5234,13 @@ fn export_mp4(
             }
         }
 
-        write_packet_with_next_duration(packet, &mut pending_packets[mapped as usize], &mut octx)?;
+        let interleaved_output = pending_packets.len() > 1;
+        write_packet_with_next_duration(
+            packet,
+            &mut pending_packets[mapped as usize],
+            &mut octx,
+            interleaved_output,
+        )?;
     }
 
     flush_pending_packets(&mut pending_packets, &mut octx)?;
@@ -5582,6 +5595,7 @@ fn write_packet_with_next_duration(
     packet: ffmpeg::Packet,
     pending_packet: &mut Option<ffmpeg::Packet>,
     octx: &mut format::context::Output,
+    interleaved: bool,
 ) -> Result<(), String> {
     let current_dts = packet.dts();
 
@@ -5592,9 +5606,7 @@ fn write_packet_with_next_duration(
             previous_packet.duration(),
         );
         previous_packet.set_duration(duration);
-        previous_packet
-            .write_interleaved(octx)
-            .map_err(|e| format!("write_packet_failed:{e}"))?;
+        write_packet_to_output(&previous_packet, octx, interleaved)?;
     }
 
     Ok(())
@@ -5604,15 +5616,32 @@ fn flush_pending_packets(
     pending_packets: &mut [Option<ffmpeg::Packet>],
     octx: &mut format::context::Output,
 ) -> Result<(), String> {
+    let interleaved_output = pending_packets.len() > 1;
+
     for pending_packet in pending_packets {
         if let Some(packet) = pending_packet.take() {
-            packet
-                .write_interleaved(octx)
-                .map_err(|e| format!("write_packet_failed:{e}"))?;
+            write_packet_to_output(&packet, octx, interleaved_output)?;
         }
     }
 
     Ok(())
+}
+
+fn write_packet_to_output(
+    packet: &ffmpeg::Packet,
+    octx: &mut format::context::Output,
+    interleaved: bool,
+) -> Result<(), String> {
+    if interleaved {
+        packet
+            .write_interleaved(octx)
+            .map_err(|e| format!("write_packet_failed:{e}"))
+    } else {
+        packet
+            .write(octx)
+            .map(|_| ())
+            .map_err(|e| format!("write_packet_failed:{e}"))
+    }
 }
 
 fn finish_output(
