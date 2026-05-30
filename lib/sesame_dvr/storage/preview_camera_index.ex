@@ -258,6 +258,34 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
     end
   end
 
+  def fallback_preview_path(%Config{} = config, camera_name, unix, format, opts \\ [])
+      when is_binary(camera_name) and is_integer(unix) and format in [:mp4, :jpg] do
+    requested_unix_ms = unix * 1_000
+
+    config
+    |> storage_volumes(opts)
+    |> Enum.flat_map(fn volume ->
+      case load_or_build_readonly(volume, camera_name, opts) do
+        {:ok, index} ->
+          index.hours
+          |> Enum.flat_map(fn {_hour_key, hour_summaries} ->
+            hour_summaries
+            |> List.wrap()
+            |> Enum.filter(&hour_has_format?(&1, format))
+            |> Enum.flat_map(&hour_candidates(volume, camera_name, &1, format, opts))
+          end)
+
+        :error ->
+          []
+      end
+    end)
+    |> fallback_candidate(requested_unix_ms)
+    |> case do
+      {_unix_ms, path} -> {:ok, path}
+      nil -> {:error, :preview_not_found}
+    end
+  end
+
   defp latest_index_candidate(volume, camera_name, index, format, opts) do
     index
     |> latest_summary_candidates(format)
@@ -443,6 +471,19 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
 
     count > 0 and is_integer(from_ms) and is_integer(to_ms) and
       from_ms <= requested_unix_ms + window_ms and to_ms >= requested_unix_ms - window_ms
+  end
+
+  defp hour_has_format?(hour_summary, format) do
+    hour_summary
+    |> Map.get(:counts, %{})
+    |> Map.get(format, 0)
+    |> Kernel.>(0)
+  end
+
+  defp fallback_candidate(candidates, requested_unix_ms) do
+    candidates
+    |> Enum.filter(fn {unix_ms, _path} -> unix_ms <= requested_unix_ms end)
+    |> Enum.max_by(fn {unix_ms, _path} -> unix_ms end, fn -> nil end)
   end
 
   defp hour_summary(%Volume{root: root}, preview_dir, hour_index, writer_id) do

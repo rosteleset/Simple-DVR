@@ -278,7 +278,13 @@ defmodule SesameDvr.Web.PreviewController do
          {:error, :preview_not_found} <-
            source_shard_preview_path_from_hour_indexes(config, camera_name, unix, format),
          {:error, :preview_not_found} <-
-           source_shard_preview_path_from_filesystem(config, camera_name, unix, format) do
+           source_shard_preview_path_from_filesystem(config, camera_name, unix, format),
+         {:error, :preview_not_found} <-
+           PreviewCameraIndex.fallback_preview_path(config, camera_name, unix, format),
+         {:error, :preview_not_found} <-
+           generate_source_shard_preview_from_hour_indexes(config, camera_name, unix, format),
+         {:error, :preview_not_found} <-
+           generate_preview_from_segment_index(config, camera_name, unix, format) do
       Config.previews_root(config)
       |> resolve_preview_path(camera_name, preview_parts, format)
       |> case do
@@ -290,7 +296,16 @@ defmodule SesameDvr.Web.PreviewController do
 
   defp date_based_preview_path(%Config{} = config, camera_name, unix, preview_parts, format) do
     with {:error, :preview_not_found} <-
-           timestamp_preview_path_from_index(config, camera_name, unix, format) do
+           timestamp_preview_path_from_index(config, camera_name, unix, format),
+         {:error, :preview_not_found} <-
+           fallback_preview_path_from_filesystem(
+             Config.previews_root(config),
+             camera_name,
+             unix,
+             format
+           ),
+         {:error, :preview_not_found} <-
+           generate_preview_from_segment_index(config, camera_name, unix, format) do
       Config.previews_root(config)
       |> resolve_preview_path(camera_name, preview_parts, format)
       |> case do
@@ -434,6 +449,12 @@ defmodule SesameDvr.Web.PreviewController do
            source_shard_preview_path_from_hour_indexes(config, camera_name, unix, format),
          {:error, :preview_not_found} <-
            source_shard_preview_path_from_filesystem(config, camera_name, unix, format),
+         {:error, :preview_not_found} <-
+           PreviewCameraIndex.fallback_preview_path(config, camera_name, unix, format),
+         {:error, :preview_not_found} <-
+           generate_source_shard_preview_from_hour_indexes(config, camera_name, unix, format),
+         {:error, :preview_not_found} <-
+           generate_preview_from_segment_index(config, camera_name, unix, format),
          {:ok, preview_parts} <- preview_parts_from_unix_safe(unix) do
       dvr_root = Config.previews_root(config)
 
@@ -450,6 +471,15 @@ defmodule SesameDvr.Web.PreviewController do
   defp do_timestamp_preview_path(config, camera_name, unix, format) do
     with {:error, :preview_not_found} <-
            timestamp_preview_path_from_index(config, camera_name, unix, format),
+         {:error, :preview_not_found} <-
+           fallback_preview_path_from_filesystem(
+             Config.previews_root(config),
+             camera_name,
+             unix,
+             format
+           ),
+         {:error, :preview_not_found} <-
+           generate_preview_from_segment_index(config, camera_name, unix, format),
          {:ok, preview_parts} <- preview_parts_from_unix_safe(unix) do
       dvr_root = Config.previews_root(config)
 
@@ -634,12 +664,16 @@ defmodule SesameDvr.Web.PreviewController do
   end
 
   defp nearest_preview_path_from_filesystem(dvr_root, camera_name, unix, format) do
+    fallback_preview_path_from_filesystem(dvr_root, camera_name, unix, format)
+  end
+
+  defp fallback_preview_path_from_filesystem(dvr_root, camera_name, unix, format) do
     camera_path = Path.join(dvr_root, camera_name)
 
     if File.dir?(camera_path) do
       camera_path
       |> preview_candidates_with_unix(format)
-      |> Enum.min_by(fn {candidate_unix, _path} -> abs(candidate_unix - unix) end, fn -> nil end)
+      |> older_preview_candidate(unix)
       |> case do
         nil -> {:error, :preview_not_found}
         {_candidate_unix, preview_path} -> {:ok, preview_path}
@@ -647,6 +681,12 @@ defmodule SesameDvr.Web.PreviewController do
     else
       {:error, :preview_not_found}
     end
+  end
+
+  defp older_preview_candidate(candidates, requested_unix) do
+    candidates
+    |> Enum.filter(fn {candidate_unix, _path} -> candidate_unix <= requested_unix end)
+    |> Enum.max_by(fn {candidate_unix, _path} -> candidate_unix end, fn -> nil end)
   end
 
   defp nearest_preview_path(preview_dir, requested_minute_key, format) do
@@ -792,7 +832,7 @@ defmodule SesameDvr.Web.PreviewController do
     with filename when is_binary(filename) <- Map.get(segment, :filename),
          unix_ms when is_integer(unix_ms) <- segment_unix_ms(segment),
          entry =
-           source_shard_entry_from_segment(volume, index, filename, unix_ms, segment),
+           source_shard_entry_from_segment(volume, camera_name, index, filename, unix_ms, segment),
          path when is_binary(path) <-
            ArchiveStorage.preview_path_for_entry(volume, camera_name, entry, format),
          true <- File.exists?(path) do
@@ -802,15 +842,130 @@ defmodule SesameDvr.Web.PreviewController do
     end
   end
 
-  defp source_shard_entry_from_segment(volume, index, filename, unix_ms, segment) do
+  defp source_shard_indexed_segment_candidates_for_time(
+         volume,
+         camera_name,
+         unix,
+         window
+       ) do
+    unix
+    |> source_shard_hour_keys(window)
+    |> Enum.flat_map(fn hour_key ->
+      source_shard_indexed_segment_candidates_for_hour(volume, camera_name, hour_key)
+    end)
+  end
+
+  defp source_shard_indexed_segment_candidates_for_hour(volume, camera_name, hour_key) do
+    with {:ok, index} <- source_shard_hour_index(volume, camera_name, hour_key) do
+      index
+      |> Map.get(:segments, [])
+      |> Enum.flat_map(fn segment ->
+        source_shard_indexed_segment_candidate(volume, camera_name, index, segment)
+      end)
+    else
+      _other -> []
+    end
+  end
+
+  defp source_shard_indexed_segment_candidate(volume, camera_name, index, segment) do
+    with filename when is_binary(filename) <- Map.get(segment, :filename),
+         unix_ms when is_integer(unix_ms) <- segment_unix_ms(segment),
+         entry =
+           source_shard_entry_from_segment(volume, camera_name, index, filename, unix_ms, segment),
+         true <- File.exists?(entry.full_path) do
+      [{unix_ms, entry}]
+    else
+      _other -> []
+    end
+  end
+
+  defp source_shard_entry_from_segment(volume, camera_name, index, filename, unix_ms, segment) do
+    relative = Path.join(index.hour_key, filename)
+
     %{
       volume_id: volume.id,
       hour_key: index.hour_key,
-      relative: Path.join(index.hour_key, filename),
+      relative: relative,
+      full_path: ArchiveStorage.segment_path(volume, camera_name, relative),
       unix: div(unix_ms, 1_000),
       unix_ms: unix_ms,
       layout: Map.get(segment, :layout) || Map.get(index, :layout)
     }
+  end
+
+  defp generate_source_shard_preview_from_hour_indexes(
+         %Config{storage: %Config.Storage{}} = config,
+         camera_name,
+         unix,
+         format
+       )
+       when is_binary(camera_name) and is_integer(unix) and format in [:mp4, :jpg] do
+    window = @preview_fallback_window_minutes * 60
+    requested_unix_ms = unix * 1_000
+
+    config
+    |> Config.storage_volumes()
+    |> enabled_storage_volumes()
+    |> Enum.flat_map(fn volume ->
+      source_shard_indexed_segment_candidates_for_time(volume, camera_name, unix, window)
+    end)
+    |> Enum.filter(fn {unix_ms, _entry} ->
+      abs(unix_ms - requested_unix_ms) <= window * 1_000
+    end)
+    |> Enum.sort_by(fn {unix_ms, _entry} -> {abs(unix_ms - requested_unix_ms), -unix_ms} end)
+    |> Enum.reduce_while({:error, :preview_not_found}, fn {_unix_ms, entry}, _acc ->
+      case generate_preview_for_entry(config, camera_name, entry, format) do
+        {:ok, _preview_path} = ok -> {:halt, ok}
+        {:error, _reason} -> {:cont, {:error, :preview_not_found}}
+      end
+    end)
+  end
+
+  defp generate_source_shard_preview_from_hour_indexes(_config, _camera_name, _unix, _format) do
+    {:error, :preview_not_found}
+  end
+
+  defp generate_preview_from_segment_index(%Config{} = config, camera_name, unix, format)
+       when is_binary(camera_name) and is_integer(unix) and format in [:mp4, :jpg] do
+    window = @preview_fallback_window_minutes * 60
+
+    camera_name
+    |> SegmentIndex.entries_in_range(max(unix - window, 0), unix + window + 1)
+    |> Enum.filter(&generatable_preview_entry?/1)
+    |> Enum.sort_by(fn entry ->
+      {abs((entry_unix(entry) || 0) - unix), -entry_sort_key(entry)}
+    end)
+    |> Enum.reduce_while({:error, :preview_not_found}, fn entry, _acc ->
+      case generate_preview_for_entry(config, camera_name, entry, format) do
+        {:ok, _preview_path} = ok -> {:halt, ok}
+        {:error, _reason} -> {:cont, {:error, :preview_not_found}}
+      end
+    end)
+  rescue
+    _error -> {:error, :preview_not_found}
+  catch
+    :exit, _reason -> {:error, :preview_not_found}
+  end
+
+  defp generatable_preview_entry?(%{relative: relative, full_path: full_path})
+       when is_binary(relative) and is_binary(full_path),
+       do: true
+
+  defp generatable_preview_entry?(_entry), do: false
+
+  defp generate_preview_for_entry(config, camera_name, entry, format) do
+    case preview_path_from_entry(config, camera_name, entry, format) do
+      {:ok, _preview_path} = ok ->
+        ok
+
+      {:error, _reason} ->
+        _ = Generator.generate(camera_name, entry)
+
+        case preview_path_from_entry(config, camera_name, entry, format) do
+          {:ok, _preview_path} = ok -> ok
+          {:error, _reason} -> {:error, :preview_not_found}
+        end
+    end
   end
 
   defp segment_unix_ms(%{unix_ms: unix_ms}) when is_integer(unix_ms), do: unix_ms

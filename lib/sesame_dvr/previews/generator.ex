@@ -313,12 +313,12 @@ defmodule SesameDvr.Previews.Generator do
          preview_path,
          preview_jpeg_width
        ) do
-    if FFmpegIngest.available?() do
+    if preview_jpeg_export_available?() do
       Profiling.span(
         "previews.generator.ffmpeg_nif_jpeg",
         %{segment_path: segment_path, preview_path: preview_path},
         fn ->
-          case FFmpegIngest.export_jpeg(input_url, preview_path, preview_jpeg_width || 0) do
+          case preview_jpeg_export(input_url, preview_path, preview_jpeg_width || 0) do
             :ok ->
               DiskFlowMetrics.record_file_written(preview_path)
               :ok
@@ -338,6 +338,21 @@ defmodule SesameDvr.Previews.Generator do
 
       _ = File.rm(preview_path)
       :error
+    end
+  end
+
+  defp preview_jpeg_export_available? do
+    match?(
+      fun when is_function(fun, 3),
+      Application.get_env(:sesame_dvr, :preview_jpeg_export_fun)
+    ) or
+      FFmpegIngest.available?()
+  end
+
+  defp preview_jpeg_export(input_url, preview_path, preview_jpeg_width) do
+    case Application.get_env(:sesame_dvr, :preview_jpeg_export_fun) do
+      fun when is_function(fun, 3) -> fun.(input_url, preview_path, preview_jpeg_width)
+      _other -> FFmpegIngest.export_jpeg(input_url, preview_path, preview_jpeg_width)
     end
   end
 end

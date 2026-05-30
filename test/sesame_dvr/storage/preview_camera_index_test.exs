@@ -63,6 +63,55 @@ defmodule SesameDvr.Storage.PreviewCameraIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "fallback preview lookup returns the newest older preview without a time window" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    hour_key = "2026/05/09/12"
+    first_unix_ms = 1_778_342_400_000
+    older_unix_ms = first_unix_ms + 20_000
+    future_unix_ms = first_unix_ms + 7_200_000
+
+    first_path = write_adjacent_preview(volume.root, camera, hour_key, first_unix_ms, "jpg")
+    older_path = write_adjacent_preview(volume.root, camera, hour_key, older_unix_ms, "jpg")
+
+    _future_path =
+      write_adjacent_preview(volume.root, camera, "2026/05/09/14", future_unix_ms, "jpg")
+
+    write_segment(volume.root, camera, hour_key, first_unix_ms)
+    write_segment(volume.root, camera, hour_key, older_unix_ms)
+    write_segment(volume.root, camera, "2026/05/09/14", future_unix_ms)
+
+    config = %Config{
+      storage: %Storage{mode: "multi_volume", volumes: [volume]}
+    }
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    assert PreviewCameraIndex.fallback_preview_path(
+             config,
+             camera,
+             div(first_unix_ms, 1_000) + 3_600,
+             :jpg
+           ) == {:ok, older_path}
+
+    assert PreviewCameraIndex.fallback_preview_path(
+             config,
+             camera,
+             div(first_unix_ms, 1_000) - 60,
+             :jpg
+           ) == {:error, :preview_not_found}
+
+    assert PreviewCameraIndex.fallback_preview_path(
+             config,
+             camera,
+             div(first_unix_ms, 1_000),
+             :jpg
+           ) == {:ok, first_path}
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "preview lookup caches decoded camera and hour preview indexes" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}

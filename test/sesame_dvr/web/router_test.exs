@@ -1104,7 +1104,9 @@ defmodule SesameDvr.Web.RouterTest do
             mode: "multi_volume",
             volumes: [volume],
             write_policy: %WritePolicy{type: "single", volume_id: volume.id}
-          }
+          },
+          preview_jpeg_enabled: true,
+          preview_mp4_cache_enabled: true
       }
     end)
 
@@ -1341,16 +1343,25 @@ defmodule SesameDvr.Web.RouterTest do
     camera_name: camera_name,
     dvr_root: dvr_root
   } do
+    generate_camera_name = "#{camera_name}_generate"
     volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
     hour_key = "2026/05/09/12"
     unix_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond) + 123
     preview_unix_ms = div(unix_ms, 1_000) * 1_000
     missing_preview_unix_ms = unix_ms + 4_000
+    generated_mp4_unix_ms = DateTime.to_unix(~U[2026-05-09 12:30:00Z], :millisecond) + 456
+    generated_jpeg_unix_ms = DateTime.to_unix(~U[2026-05-09 12:45:00Z], :millisecond) + 789
 
     hour_path = Path.join([volume.root, "segments", camera_name | String.split(hour_key, "/")])
+
+    generate_hour_path =
+      Path.join([volume.root, "segments", generate_camera_name | String.split(hour_key, "/")])
+
     preview_dir = Path.join(hour_path, ".previews")
+    generate_preview_dir = Path.join(generate_hour_path, ".previews")
 
     File.mkdir_p!(preview_dir)
+    File.mkdir_p!(generate_hour_path)
     File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), "segment")
 
     File.write!(
@@ -1358,13 +1369,52 @@ defmodule SesameDvr.Web.RouterTest do
       "segment-without-preview"
     )
 
+    File.write!(
+      Path.join(generate_hour_path, "#{generated_mp4_unix_ms}.fmp4"),
+      "segment-generate-mp4"
+    )
+
+    File.write!(
+      Path.join(generate_hour_path, "#{generated_jpeg_unix_ms}.fmp4"),
+      "segment-generate-jpeg"
+    )
+
     File.write!(Path.join(preview_dir, "#{preview_unix_ms}_preview.jpg"), "adjacent-jpeg")
     File.write!(Path.join(preview_dir, "#{preview_unix_ms}_preview.mp4"), "adjacent-mp4")
+
+    old_mp4_export_fun = Application.fetch_env(:sesame_dvr, :preview_mp4_export_fun)
+    old_jpeg_export_fun = Application.fetch_env(:sesame_dvr, :preview_jpeg_export_fun)
+    test_pid = self()
+
+    Application.put_env(:sesame_dvr, :preview_mp4_export_fun, fn input_url,
+                                                                 output_path,
+                                                                 duration_seconds ->
+      send(test_pid, {:preview_mp4_export, input_url, output_path, duration_seconds})
+      File.write!(output_path, "generated-mp4")
+      :ok
+    end)
+
+    Application.put_env(:sesame_dvr, :preview_jpeg_export_fun, fn input_url, output_path, width ->
+      send(test_pid, {:preview_jpeg_export, input_url, output_path, width})
+      File.write!(output_path, "generated-jpeg")
+      :ok
+    end)
+
+    on_exit(fn ->
+      restore_app_env(:preview_mp4_export_fun, old_mp4_export_fun)
+      restore_app_env(:preview_jpeg_export_fun, old_jpeg_export_fun)
+    end)
 
     :sys.replace_state(Store, fn config ->
       %{
         config
-        | storage: %Storage{
+        | cameras: [
+            %Camera{name: generate_camera_name, source: "rtsp://example.invalid/generate"}
+            | config.cameras
+          ],
+          preview_jpeg_enabled: true,
+          preview_mp4_cache_enabled: true,
+          storage: %Storage{
             mode: "multi_volume",
             volumes: [volume],
             write_policy: %WritePolicy{type: "single", volume_id: volume.id}
@@ -1410,6 +1460,32 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert date_fallback_conn.status == 200
     assert date_fallback_conn.resp_body == "adjacent-mp4"
+
+    generated_jpeg_conn =
+      conn(:get, "/#{generate_camera_name}/#{div(generated_jpeg_unix_ms, 1_000)}-preview.jpg")
+      |> Router.call([])
+
+    assert generated_jpeg_conn.status == 200
+    assert generated_jpeg_conn.resp_body == "generated-jpeg"
+
+    generated_jpeg_path = Path.join(generate_preview_dir, "#{generated_jpeg_unix_ms}_preview.jpg")
+    generated_jpeg_segment = Path.join(generate_hour_path, "#{generated_jpeg_unix_ms}.fmp4")
+    assert File.exists?(generated_jpeg_path)
+
+    assert_receive {:preview_jpeg_export, ^generated_jpeg_segment, ^generated_jpeg_path, _width}
+
+    generated_mp4_conn =
+      conn(:get, "/#{generate_camera_name}/2026/05/09/12/30/00-preview.mp4")
+      |> Router.call([])
+
+    assert generated_mp4_conn.status == 200
+    assert generated_mp4_conn.resp_body == "generated-mp4"
+
+    generated_mp4_path = Path.join(generate_preview_dir, "#{generated_mp4_unix_ms}_preview.mp4")
+    generated_mp4_segment = Path.join(generate_hour_path, "#{generated_mp4_unix_ms}.fmp4")
+    assert File.exists?(generated_mp4_path)
+
+    assert_receive {:preview_mp4_export, ^generated_mp4_segment, ^generated_mp4_path, _duration}
   end
 
   test "serves latest source-shard preview from recent indexed entry when newest entry is not ready",
