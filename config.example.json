@@ -23,6 +23,10 @@
       "source": "rtsp://login:password@camera-host/stream",
       "enabled": true,
       "retentionDays": 1,
+      "timelapseEnabled": false,
+      "timelapseFramesPerHour": 60,
+      "timelapseRetentionDays": "7d",
+      "timelapsePlaybackFps": 25,
       "authMode": "none"
     },
     {

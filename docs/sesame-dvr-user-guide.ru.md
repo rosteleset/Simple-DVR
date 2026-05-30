@@ -295,6 +295,7 @@ SesameDVR, но не является локальным store-and-forward бу�
 - отображение временной шкалы архива;
 - отображение ONVIF events на шкале;
 - воспроизведение архива только по участкам движения;
+- воспроизведение архива в режиме timelapse, если он включён для потока;
 - управление масштабом timeline;
 - переход к выбранному времени;
 - выгрузку MP4-фрагмента.
@@ -320,6 +321,16 @@ motion=true участкам. Плеер строит специальный HLS
 перезагрузки video source. Индикатор текущего воспроизведения остаётся на
 реальной шкале времени архива: когда HLS перескакивает дыру без события,
 индикатор тоже перескакивает на следующий архивный участок.
+
+Если в настройках потока включена `Писать timelapse`, рядом с обычным архивом
+появляется режим `Timelapse`. Он использует отдельный endpoint
+`/<camera>/timelapse.m3u8`: без параметров сервер отдаёт весь сохранённый
+timelapse, а с `start=...&end=...` ограничивает playlist окном архива. В
+playlist попадают только заранее сохранённые выбранные кадры, а плеер показывает
+позицию на настоящем времени архива. Частота сохранения задаётся настройкой
+`Кадров в час`, глубина хранения задаётся в формате `d`/`h`/`m`, а скорость
+итогового HLS - через
+`FPS воспроизведения`.
 
 Если у потока выключено `Писать архив`, embed-плеер работает как live-only:
 не показывает режим `Archive`, не рисует archive timeline и не предлагает MP4
@@ -1041,6 +1052,8 @@ GET /<camera>/dvr.m3u8?start=<unix>&end=<unix>
 GET /<camera>/dvr.m3u8?start=<unix>&end=<unix>&sliding=1
 GET /<camera>/motion_dvr.m3u8?start=<unix>&end=<unix>
 GET /<camera>/motion_dvr_map.json?start=<unix>&end=<unix>
+GET /<camera>/timelapse.m3u8
+GET /<camera>/timelapse.m3u8?start=<unix>&end=<unix>
 GET /<camera>/recording_status.json
 GET /<camera>/timeline_ranges.json
 GET /<camera>/motion_events.json
@@ -1075,6 +1088,13 @@ motion=true интервалам, а `/<camera>/motion_dvr_map.json` отдаё�
 embed-плееру для режима просмотра по событиям: видео идёт непрерывно по
 сегментам с движением, а UI timeline остаётся привязан к настоящему времени
 архива.
+
+`/<camera>/timelapse.m3u8` отдаёт HLS VOD из всех сохранённых отдельных
+timelapse-файлов, если для потока включена запись timelapse. Если передать
+`start=...&end=...`, playlist ограничивается этим реальным окном архива.
+Файлы хранятся под `timelapse/<camera>/YYYY/MM/DD/HH/` на том же storage volume,
+что и архивные сегменты, и чистятся по отдельной настройке глубины хранения
+timelapse.
 
 Для административного API `GET /api/onvif/devices/:id/events` параметры `page`/`pageSize` и `before`/`after` загружают список кусками. `timelineFrom`/`timelineTo` задают отдельный кусок `timelineEvents`, `timelineCarry=true` добавляет последнее событие перед началом окна для восстановления состояния, а `events=false` отключает выдачу страницы списка и используется для лёгких timeline-only запросов.
 

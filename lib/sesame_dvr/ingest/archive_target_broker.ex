@@ -19,6 +19,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Storage.ArchiveIndexWriter
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Storage.VolumeWriteState
 
@@ -265,7 +266,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   @doc false
   def register_committed_segment(
-        %{config: config} = context,
+        context,
         camera_name,
         volume_id,
         segment_path,
@@ -313,32 +314,31 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
            segment_path: segment_path
          },
          segment_metadata <- segment_metadata(duration, metadata),
+         segment_index_metadata <-
+           segment_metadata
+           |> Map.take([
+             :base_decode_time,
+             :duration,
+             :duration_exact,
+             :fragment_count,
+             :init_byterange,
+             :init_signature,
+             :segment_byterange
+           ])
+           |> Map.merge(%{
+             relative: relative,
+             volume_id: volume_id,
+             layout: :archive_fmp4,
+             writer_committed: true,
+             unix: div(unix_ms, 1_000),
+             unix_ms: unix_ms,
+             hour_key: hour_key,
+             full_path: segment_path
+           }),
          :ok <-
            register_archive_segment_for_camera(config, camera, target, segment_metadata) do
-      notify_segment_index(
-        context,
-        camera_name,
-        segment_path,
-        segment_metadata
-        |> Map.take([
-          :base_decode_time,
-          :duration,
-          :duration_exact,
-          :fragment_count,
-          :init_byterange,
-          :init_signature,
-          :segment_byterange
-        ])
-        |> Map.merge(%{
-          relative: relative,
-          volume_id: volume_id,
-          layout: :archive_fmp4,
-          writer_committed: true,
-          unix: div(unix_ms, 1_000),
-          unix_ms: unix_ms,
-          hour_key: hour_key
-        })
-      )
+      notify_segment_index(context, camera_name, segment_path, segment_index_metadata)
+      maybe_generate_timelapse(config, camera, segment_index_metadata)
 
       maybe_prune_live_buffer_archive(context, camera, target)
       :ok
@@ -352,8 +352,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   catch
     kind, reason -> {:error, {kind, reason}}
   end
-
-  defp segment_metadata(duration, metadata \\ %{})
 
   defp segment_metadata(duration, metadata) when is_number(duration) and duration > 0 do
     %{
@@ -408,6 +406,29 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   end
 
   defp maybe_put_positive_integer_metadata(metadata, _key, _value), do: metadata
+
+  defp maybe_generate_timelapse(config, camera, segment_index_metadata) do
+    if TimelapseGenerator.enabled?(camera) do
+      case Task.Supervisor.start_child(SesameDvr.PreviewTaskSupervisor, fn ->
+             Process.flag(:priority, :low)
+             _ = TimelapseGenerator.generate(config, camera, segment_index_metadata)
+             :ok
+           end) do
+        {:ok, _pid} ->
+          :ok
+
+        {:error, reason} ->
+          Logger.debug("failed to start timelapse task for #{camera.name}: #{inspect(reason)}")
+          :ok
+      end
+    else
+      :ok
+    end
+  catch
+    :exit, reason ->
+      Logger.debug("failed to schedule timelapse task for #{camera.name}: #{inspect(reason)}")
+      :ok
+  end
 
   defp register_archive_segment_for_camera(config, camera, target, segment_metadata) do
     opts = [segment_duration: config.segment_duration, segment_metadata: segment_metadata]

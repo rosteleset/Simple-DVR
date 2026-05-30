@@ -49,6 +49,10 @@ defmodule SesameDvr.Streams do
     enabled: "enabled",
     archive_enabled: "archiveEnabled",
     retention_days: "retentionDays",
+    timelapse_enabled: "timelapseEnabled",
+    timelapse_frames_per_hour: "timelapseFramesPerHour",
+    timelapse_retention_days: "timelapseRetentionDays",
+    timelapse_playback_fps: "timelapsePlaybackFps",
     disable_audio: "disableAudio",
     audio_codec: "audioCodec",
     ingest_producer: "ingestProducer",
@@ -214,6 +218,7 @@ defmodule SesameDvr.Streams do
     with {:ok, camera} <- build_camera(raw_camera),
          :ok <- validate_camera_name(camera.name),
          :ok <- validate_retention_days_limit(camera.retention_days),
+         :ok <- validate_retention_days_limit(camera.timelapse_retention_days),
          :ok <- validate_source_license(camera),
          {:ok, camera} <- Store.add_camera(camera),
          :ok <- ensure_added_runtime(camera, opts) do
@@ -235,6 +240,7 @@ defmodule SesameDvr.Streams do
          {:ok, camera} <- build_camera(merged),
          :ok <- validate_camera_name(camera.name),
          :ok <- validate_retention_days_limit(camera.retention_days),
+         :ok <- validate_retention_days_limit(camera.timelapse_retention_days),
          :ok <- validate_source_license(camera),
          restart_ingest = ingest_restart_required?(existing, camera),
          {:ok, camera} <- Store.update_camera(camera),
@@ -343,7 +349,13 @@ defmodule SesameDvr.Streams do
       {Config.previews_root(config), Config.preview_camera_path(config, camera_name)}
     ]
 
-    (segment_paths ++ ingest_paths ++ preview_paths)
+    timelapse_paths =
+      Enum.map(volumes, fn volume ->
+        {ArchiveStorage.timelapse_root(volume),
+         ArchiveStorage.timelapse_camera_path(volume, camera_name)}
+      end)
+
+    (segment_paths ++ ingest_paths ++ preview_paths ++ timelapse_paths)
     |> Enum.map(fn {root, path} -> {Path.expand(root), Path.expand(path)} end)
     |> Enum.uniq_by(fn {_root, path} -> path end)
   end
@@ -553,6 +565,10 @@ defmodule SesameDvr.Streams do
       warningStatus: warning_status(camera.name, warning_statuses),
       archiveStatus:
         archive_status(camera, runtime, config, ffprobe_summary, latest_entries, active_writes),
+      timelapseEnabled: camera.timelapse_enabled,
+      timelapseFramesPerHour: camera.timelapse_frames_per_hour,
+      timelapseRetentionDays: camera.timelapse_retention_days,
+      timelapsePlaybackFps: camera.timelapse_playback_fps,
       ffprobeSummary: ffprobe_summary
     }
   end

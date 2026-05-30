@@ -78,6 +78,7 @@ stream.
 | `GET` | `/:camera/dvr.m3u8` | `start`, `end`, `token`, `sliding`, `window`, `rate`, `clientStartedMs`, `maxEnd` | Archive HLS по ISO/Unix времени. |
 | `GET` | `/:camera/motion_dvr.m3u8` | `start`, `end`, `token`, `sliding`, `window`, `rate`, `clientStartedMs`, `maxEnd` | Archive HLS только по ONVIF motion intervals. |
 | `GET` | `/:camera/motion_dvr_map.json` | `start`, `end`, `token`, `sliding`, `window`, `rate`, `clientStartedMs`, `maxEnd` | Mapping media time -> archive time для motion-only playlist. |
+| `GET` | `/:camera/timelapse.m3u8` | `token`, опционально `start`, `end` | Timelapse archive HLS из сохранённых кадров, если `timelapseEnabled=true`. Без `start/end` отдаёт весь сохранённый timelapse. |
 | `GET` | `/:camera/index-:from-:duration.m3u8` | `token` | Archive HLS по Unix seconds. |
 | `GET` | `/:camera/index-:from-:duration.fmp4.m3u8` | `token` | Archive fMP4 HLS по Unix seconds. |
 | `GET` | `/:camera/archive-:from-:duration.mp4` | `token` | MP4 export archive interval. |
@@ -195,6 +196,28 @@ timestamps под последовательное воспроизведени�
 предназначен как стабильный public integration API. Внешним интеграциям,
 которым нужна только разметка движения, обычно достаточно
 `motion_events.json`.
+
+### Timelapse Archive HLS
+
+Если для потока включено `timelapseEnabled`, сервер сохраняет отдельные
+self-initializing fMP4-фрагменты timelapse и отдаёт их как обычный HLS VOD:
+
+```text
+GET /<camera>/timelapse.m3u8
+GET /<camera>/timelapse.m3u8?start=<ISO>&end=<ISO>
+```
+
+Без `start` и `end` endpoint отдаёт весь сохранённый timelapse для потока.
+Если передать `start` и `end`, они задают реальное окно архива. Внутри playlist
+попадают только сохранённые timelapse-кадры, а длительность каждого HLS segment
+задаётся настройкой `timelapsePlaybackFps`. Embed-плеер пересчитывает media time
+обратно в archive time по `timelapseFramesPerHour`, чтобы seek и индикатор
+оставались на реальной временной шкале.
+
+Timelapse-файлы лежат отдельно от основного архива под `timelapse/<camera>/...`
+на соответствующем storage volume и чистятся по `timelapseRetentionDays`.
+Сохранение кадров идёт из уже committed archive segments; фактическая частота
+не может быть выше частоты доступных archive segments/keyframes.
 
 ## System API
 
@@ -406,6 +429,10 @@ Stream body использует поля камеры из `config.json`:
   "enabled": true,
   "archiveEnabled": true,
   "retentionDays": "6h",
+  "timelapseEnabled": true,
+  "timelapseFramesPerHour": 60,
+  "timelapseRetentionDays": "3d",
+  "timelapsePlaybackFps": 25,
   "disableAudio": false,
   "ingestProducer": "ffmpeg_nif",
   "authMode": "none",
@@ -417,6 +444,10 @@ Stream body использует поля камеры из `config.json`:
 `m`, например `"3d"`, `"6h"`, `"180m"`. Строковое значение сохраняется и
 возвращается API без нормализации; числовое значение считается днями для
 обратной совместимости.
+
+`timelapseRetentionDays` использует тот же формат `d`/`h`/`m` и хранится как
+строка, если клиент передал строку. `timelapseFramesPerHour` и
+`timelapsePlaybackFps` должны быть положительными целыми числами.
 
 `sourceType` принимает:
 

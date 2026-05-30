@@ -1,0 +1,245 @@
+defmodule SesameDvr.Timelapse.GeneratorTest do
+  use ExUnit.Case, async: false
+
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
+  alias SesameDvr.DVR.MP4SegmentInfo
+  alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Timelapse.Generator
+
+  setup do
+    MP4SegmentInfo.clear_cache()
+    old_export_fun = Application.fetch_env(:sesame_dvr, :timelapse_fmp4_export_fun)
+    root = tmp_dir()
+
+    on_exit(fn ->
+      restore_app_env(:timelapse_fmp4_export_fun, old_export_fun)
+      File.rm_rf(root)
+      MP4SegmentInfo.clear_cache()
+    end)
+
+    {:ok, root: root}
+  end
+
+  test "generates one fMP4 timelapse frame per configured slot", %{root: root} do
+    {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 25)
+    unix_ms = 1_777_896_062_123
+    source_path = write_archive_segment(volume, camera.name, "2026/05/04/12", unix_ms)
+    test_pid = self()
+
+    Application.put_env(:sesame_dvr, :timelapse_fmp4_export_fun, fn input_path,
+                                                                    output_path,
+                                                                    duration ->
+      send(test_pid, {:timelapse_export, input_path, output_path, duration})
+      File.cp!(input_path, output_path)
+      :ok
+    end)
+
+    assert {:ok, timelapse_path} =
+             Generator.generate(config, camera, archive_entry(volume, source_path, unix_ms))
+
+    assert_receive {:timelapse_export, ^source_path, export_path, duration}
+    assert export_path != timelapse_path
+    assert_in_delta duration, 0.04, 0.001
+    assert File.exists?(timelapse_path)
+    assert timelapse_path =~ "/timelapse/#{camera.name}/2026/05/04/12/"
+    assert Path.basename(timelapse_path) =~ ~r/^1777896060000_1777896062123_timelapse\.mp4$/
+
+    assert {:ok, :exists} =
+             Generator.generate(config, camera, archive_entry(volume, source_path, unix_ms))
+
+    refute_receive {:timelapse_export, _, _, _}, 50
+  end
+
+  test "does not generate duplicate frames for one timelapse slot", %{root: root} do
+    {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 25)
+    first_unix_ms = 1_777_896_002_000
+    second_unix_ms = 1_777_896_010_000
+    first_source_path = write_archive_segment(volume, camera.name, "2026/05/04/12", first_unix_ms)
+
+    second_source_path =
+      write_archive_segment(volume, camera.name, "2026/05/04/12", second_unix_ms)
+
+    test_pid = self()
+
+    Application.put_env(:sesame_dvr, :timelapse_fmp4_export_fun, fn input_path,
+                                                                    output_path,
+                                                                    _duration ->
+      send(test_pid, {:timelapse_export, input_path})
+      File.cp!(input_path, output_path)
+      :ok
+    end)
+
+    assert {:ok, _timelapse_path} =
+             Generator.generate(
+               config,
+               camera,
+               archive_entry(volume, first_source_path, first_unix_ms)
+             )
+
+    assert {:ok, :exists} =
+             Generator.generate(
+               config,
+               camera,
+               archive_entry(volume, second_source_path, second_unix_ms)
+             )
+
+    assert_receive {:timelapse_export, ^first_source_path}
+    refute_receive {:timelapse_export, ^second_source_path}, 50
+
+    timelapse_files =
+      volume
+      |> ArchiveStorage.timelapse_hour_path(camera.name, "2026/05/04/12")
+      |> File.ls!()
+      |> Enum.filter(&String.ends_with?(&1, "_timelapse.mp4"))
+
+    assert length(timelapse_files) == 1
+  end
+
+  test "builds timelapse HLS playlist from generated frame files", %{root: root} do
+    {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 25)
+    unix_ms = 1_777_896_062_123
+    source_path = write_archive_segment(volume, camera.name, "2026/05/04/12", unix_ms)
+
+    Application.put_env(:sesame_dvr, :timelapse_fmp4_export_fun, fn input_path,
+                                                                    output_path,
+                                                                    _duration ->
+      File.cp!(input_path, output_path)
+      :ok
+    end)
+
+    assert {:ok, _path} =
+             Generator.generate(config, camera, archive_entry(volume, source_path, unix_ms))
+
+    assert {:ok, playlist} = Generator.playlist(config, camera, 1_777_896_000, 1_777_896_120)
+    assert playlist =~ "#EXTM3U"
+    assert playlist =~ "#EXT-X-PLAYLIST-TYPE:VOD"
+    assert playlist =~ "#EXTINF:"
+    assert playlist =~ "#EXT-X-MAP:"
+    assert playlist =~ "/dvr/t/#{volume.id}/#{camera.name}/2026/05/04/12/"
+  end
+
+  test "builds full timelapse HLS playlist without a time range", %{root: root} do
+    {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 25)
+    first_slot_ms = 1_777_892_400_000
+    second_slot_ms = 1_777_896_000_000
+
+    first_path =
+      write_timelapse_frame(volume, camera.name, "2026/05/04/11", first_slot_ms, first_slot_ms)
+
+    second_path =
+      write_timelapse_frame(
+        volume,
+        camera.name,
+        "2026/05/04/12",
+        second_slot_ms,
+        second_slot_ms
+      )
+
+    assert {:ok, playlist} = Generator.playlist(config, camera)
+    assert playlist =~ "#EXTM3U"
+    assert playlist =~ "#EXT-X-PLAYLIST-TYPE:VOD"
+    assert playlist =~ Path.basename(first_path)
+    assert playlist =~ Path.basename(second_path)
+  end
+
+  test "cleans timelapse files by configured retention", %{root: root} do
+    {config, camera, volume} = timelapse_config(root, retention_days: "1h")
+    old_slot_ms = 1_777_892_400_000
+    fresh_slot_ms = 1_777_896_000_000
+
+    old_path =
+      write_timelapse_frame(volume, camera.name, "2026/05/04/11", old_slot_ms, old_slot_ms)
+
+    fresh_path =
+      write_timelapse_frame(volume, camera.name, "2026/05/04/12", fresh_slot_ms, fresh_slot_ms)
+
+    report = Generator.cleanup_with_report(config, fresh_slot_ms + 10_000)
+
+    refute File.exists?(old_path)
+    assert File.exists?(fresh_path)
+    assert report.deleted_files == 1
+    assert report.mode == :timelapse
+  end
+
+  test "caps effective frames per hour by archive segment cadence", %{root: root} do
+    {config, camera, _volume} = timelapse_config(root, frames_per_hour: 3_600)
+
+    assert Generator.frames_per_hour(camera) == 3_600
+    assert Generator.frames_per_hour(config, camera) == 900
+  end
+
+  defp timelapse_config(root, opts) do
+    camera = %Camera{
+      name: "cam-timelapse",
+      source: "rtsp://example.invalid/stream",
+      timelapse_enabled: true,
+      timelapse_frames_per_hour: Keyword.get(opts, :frames_per_hour, 60),
+      timelapse_retention_days: Keyword.get(opts, :retention_days, "1d"),
+      timelapse_playback_fps: Keyword.get(opts, :playback_fps, 25)
+    }
+
+    config = %Config{
+      dvr_root: root,
+      segment_duration: 4,
+      storage: Config.default_storage(root),
+      cameras: [camera]
+    }
+
+    {config, camera, hd(Config.storage_volumes(config))}
+  end
+
+  defp archive_entry(volume, full_path, unix_ms) do
+    %{
+      layout: :archive_fmp4,
+      relative: "2026/05/04/12/#{unix_ms}.fmp4",
+      hour_key: "2026/05/04/12",
+      volume_id: volume.id,
+      unix: div(unix_ms, 1_000),
+      unix_ms: unix_ms,
+      full_path: full_path
+    }
+  end
+
+  defp write_archive_segment(volume, camera_name, hour_key, unix_ms) do
+    path =
+      volume |> ArchiveStorage.hour_path(camera_name, hour_key) |> Path.join("#{unix_ms}.fmp4")
+
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, valid_fmp4())
+    path
+  end
+
+  defp write_timelapse_frame(volume, camera_name, hour_key, slot_ms, source_ms) do
+    path =
+      volume
+      |> ArchiveStorage.timelapse_hour_path(camera_name, hour_key)
+      |> Path.join("#{slot_ms}_#{source_ms}_timelapse.mp4")
+
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, valid_fmp4())
+    path
+  end
+
+  defp valid_fmp4 do
+    [
+      box("ftyp", "isom"),
+      box("moov", "metadata"),
+      box("styp", "msdh"),
+      box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, 123::64>>))),
+      box("mdat", "media")
+    ]
+  end
+
+  defp box(type, payload) do
+    size = 8 + IO.iodata_length(payload)
+    <<size::32, type::binary-size(4)>> <> IO.iodata_to_binary(payload)
+  end
+
+  defp tmp_dir do
+    Path.join(System.tmp_dir!(), "sms_timelapse_generator_#{System.unique_integer([:positive])}")
+  end
+
+  defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
+  defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)
+end

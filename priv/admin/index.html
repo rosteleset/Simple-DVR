@@ -337,13 +337,31 @@
                   </label>
                 </div>
 
-                <div class="checks">
-                  <label><input id="stream-enabled" type="checkbox" /> Enabled</label>
-                  <label><input id="stream-disable-audio" type="checkbox" /> Disable audio</label>
-                  <label><input id="stream-archive-enabled" type="checkbox" /> <span data-i18n="archiveEnabled">Писать архив</span></label>
-                </div>
+	                <div class="checks">
+	                  <label><input id="stream-enabled" type="checkbox" /> Enabled</label>
+	                  <label><input id="stream-disable-audio" type="checkbox" /> Disable audio</label>
+	                  <label><input id="stream-archive-enabled" type="checkbox" /> <span data-i18n="archiveEnabled">Писать архив</span></label>
+	                  <label><input id="stream-timelapse-enabled" type="checkbox" /> <span data-i18n="timelapseEnabled">Писать timelapse</span></label>
+	                </div>
 
-                <section class="stream-push-panel" id="stream-push-panel" hidden>
+	                <section class="stream-timelapse-panel" id="stream-timelapse-panel" hidden>
+	                  <div class="form-grid compact-grid">
+	                    <label>
+	                      <span data-i18n="timelapseFramesPerHour">Кадров в час</span>
+	                      <input id="stream-timelapse-frames-per-hour" type="number" min="1" max="3600" step="1" placeholder="60" />
+	                    </label>
+	                    <label>
+	                      <span data-i18n="timelapseRetention">Хранение timelapse</span>
+	                      <input id="stream-timelapse-retention" placeholder="7d / 24h / 180m" />
+	                    </label>
+	                    <label>
+	                      <span data-i18n="timelapsePlaybackFps">FPS воспроизведения</span>
+	                      <input id="stream-timelapse-playback-fps" type="number" min="1" max="120" step="1" placeholder="25" />
+	                    </label>
+	                  </div>
+	                </section>
+
+	                <section class="stream-push-panel" id="stream-push-panel" hidden>
                   <div class="stream-push-header">
                     <div>
                       <h4 data-i18n="pushIngest">Push ingest</h4>

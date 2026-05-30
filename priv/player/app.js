@@ -176,6 +176,7 @@
     speedSelect: document.getElementById("speed-select"),
     selectionToggle: document.getElementById("selection-toggle"),
     motionPlaybackToggle: document.getElementById("motion-playback-toggle"),
+    timelapsePlaybackToggle: document.getElementById("timelapse-playback-toggle"),
     muteToggle: document.getElementById("mute-toggle"),
     muteOverlayToggle: document.getElementById("mute-overlay-toggle"),
     downloadButton: document.getElementById("download-button"),
@@ -560,6 +561,7 @@
     els.speedSelect.addEventListener("change", handlePlaybackRateChange);
     els.selectionToggle.addEventListener("click", () => guarded(toggleExportSelectionMode));
     els.motionPlaybackToggle.addEventListener("click", () => guarded(toggleArchivePlaybackMode));
+    els.timelapsePlaybackToggle?.addEventListener("click", () => guarded(toggleTimelapsePlaybackMode));
     els.mobileControlsToggle?.addEventListener("click", toggleMobileControls);
     els.stage?.addEventListener("pointermove", handleStagePointerActivity, { passive: true });
     els.stage?.addEventListener("pointerdown", handleStagePointerActivity, { passive: true });
@@ -742,12 +744,14 @@
         applyPlaybackArchiveAvailability();
         state.webrtcRuntimeUnavailable = false;
         renderPlaybackModeMenu();
+        updateArchivePlaybackToggle();
         return state.playbackInfo;
       })
       .catch((error) => {
         state.playbackInfoLoaded = true;
         state.playbackInfo = null;
         renderPlaybackModeMenu();
+        updateArchivePlaybackToggle();
         throw error;
       })
       .finally(() => {
@@ -773,6 +777,38 @@
     const archive = info.archive;
     if (archive && typeof archive === "object" && archive.enabled === false) return false;
     return true;
+  }
+
+  function timelapseAvailable() {
+    return state.playbackInfo?.timelapse?.enabled === true;
+  }
+
+  function timelapseFramesPerHour() {
+    const value = Number(state.playbackInfo?.timelapse?.framesPerHour);
+    return Number.isFinite(value) && value > 0 ? value : 60;
+  }
+
+  function timelapsePlaybackFps() {
+    const value = Number(state.playbackInfo?.timelapse?.playbackFps);
+    return Number.isFinite(value) && value > 0 ? value : 25;
+  }
+
+  function timelapseWallSecondsPerMediaSecond() {
+    return (3600 / timelapseFramesPerHour()) * timelapsePlaybackFps();
+  }
+
+  function timelapsePlaybackActive() {
+    return state.archivePlaybackMode === "timelapse" && state.mode === "archive";
+  }
+
+  function timelapseMediaTimeForArchive(unix) {
+    if (!Number.isFinite(unix) || !Number.isFinite(state.archiveStart)) return 0;
+    return Math.max(0, (unix - state.archiveStart) / timelapseWallSecondsPerMediaSecond());
+  }
+
+  function timelapseArchiveTimeFromMediaTime(mediaTime) {
+    if (!Number.isFinite(mediaTime) || !Number.isFinite(state.archiveStart)) return null;
+    return state.archiveStart + mediaTime * timelapseWallSecondsPerMediaSecond();
   }
 
   async function loadRanges() {
@@ -1900,6 +1936,7 @@
     if (!els.playbackModeMenu) return;
     const options = [];
     if (state.dvrEnabled) options.push({ mode: "archive", label: "Archive" });
+    if (state.dvrEnabled && timelapseAvailable()) options.push({ mode: "timelapse", label: "Timelapse" });
     options.push({ mode: "live-hls", label: "Live HLS" });
     if (webRtcLiveAvailable()) options.push({ mode: "live-webrtc", label: "Live WebRTC" });
 
@@ -1919,6 +1956,7 @@
   }
 
   function currentPlaybackMode() {
+    if (state.mode === "archive" && state.archivePlaybackMode === "timelapse") return "timelapse";
     if (state.mode === "archive") return "archive";
     if (state.mode === "live" && state.livePlaybackMode === "webrtc") return "live-webrtc";
     return "live-hls";
@@ -1928,10 +1966,23 @@
     closePlaybackModeMenu();
     if (mode === "archive") {
       if (!state.dvrEnabled) return;
-      if (state.mode === "archive") return;
       if (state.ranges.length === 0) await loadRanges();
       const target = archiveMenuTarget();
       if (!target) throw new Error("Нет записи на выбранное время");
+      if (state.mode === "archive" && state.archivePlaybackMode === "all") return;
+      state.archivePlaybackMode = "all";
+      resetMotionArchiveMap();
+      resetMotionPlaybackWindows();
+      return playArchiveAt(target, { plainArchive: true, skipMotionAlign: true });
+    }
+    if (mode === "timelapse") {
+      if (!state.dvrEnabled || !timelapseAvailable()) return;
+      if (state.ranges.length === 0) await loadRanges();
+      const target = archiveMenuTarget();
+      if (!target) throw new Error("Нет записи на выбранное время");
+      state.archivePlaybackMode = "timelapse";
+      resetMotionArchiveMap();
+      resetMotionPlaybackWindows();
       return playArchiveAt(target);
     }
     if (mode === "live-webrtc") return playLive("webrtc");
@@ -2010,6 +2061,9 @@
     if (state.archivePlaybackMode === "motion" && !options.plainArchive) {
       return playMotionArchiveAt(unix, options);
     }
+    if (state.archivePlaybackMode === "timelapse" && !options.plainArchive) {
+      return playTimelapseArchiveAt(unix, options);
+    }
 
     previewArchiveSeek(availableArchiveTime(unix));
 
@@ -2058,6 +2112,53 @@
     await playHls(withPlaybackToken(path), "Archive", {
       live: false,
       archiveSliding,
+      archiveRecoveries: options.archiveRecoveries,
+      mediaErrorRecoveries: options.mediaErrorRecoveries,
+      networkErrorRecoveries: options.networkErrorRecoveries,
+      stallRecoveries: options.stallRecoveries
+    });
+  }
+
+  async function playTimelapseArchiveAt(unix, options = {}) {
+    if (!state.dvrEnabled) throw new Error("DVR disabled");
+    if (!timelapseAvailable()) throw new Error("Timelapse disabled");
+
+    previewArchiveSeek(availableArchiveTime(unix));
+
+    await ensureArchiveRangesForUnix(unix);
+
+    const start = availableArchiveTime(unix);
+    if (!start) throw new Error("Нет записи на выбранное время");
+
+    const range = findRange(start);
+    const rangeEnd = range.from + range.duration;
+    const end = Math.min(rangeEnd, start + state.requestedDuration);
+    if (end <= start) throw new Error("Нет записи на выбранное время");
+
+    previewArchiveSeek(start);
+
+    state.mode = "archive";
+    state.archiveStart = start;
+    state.archiveEnd = end;
+    state.archiveSliding = false;
+    state.livePlaybackMode = "hls";
+    state.archivePlaybackMode = "timelapse";
+    resetMotionArchiveMap();
+    resetMotionPlaybackWindows();
+    state.liveFollow = false;
+    state.playheadUnix = start;
+    els.liveButton.classList.remove("is-live");
+    updateArchivePlaybackToggle();
+    updateJumpInput();
+    ensurePlayheadVisible(start);
+
+    const params = new URLSearchParams({
+      start: new Date(start * 1000).toISOString(),
+      end: new Date(end * 1000).toISOString()
+    });
+    const path = `/${encodeURIComponent(state.cameraName)}/timelapse.m3u8?${params.toString()}`;
+    await playHls(withPlaybackToken(path), "Timelapse", {
+      live: false,
       archiveRecoveries: options.archiveRecoveries,
       mediaErrorRecoveries: options.mediaErrorRecoveries,
       networkErrorRecoveries: options.networkErrorRecoveries,
@@ -3211,7 +3312,7 @@
       return seekMotionArchivePlayback(target);
     }
     if (state.mode === "archive" && target >= state.archiveStart && target < state.archiveEnd) {
-      setVideoMediaTime(target - state.archiveStart);
+      setVideoMediaTime(timelapsePlaybackActive() ? timelapseMediaTimeForArchive(target) : target - state.archiveStart);
       state.playheadUnix = target;
       updateClock();
       renderMarkers();
@@ -3266,6 +3367,10 @@
       const mediaTime = currentMediaTimeForPlayback();
       if (motionArchivePlaybackActive()) {
         const mapped = motionArchiveTimeFromMediaTime(mediaTime);
+        if (Number.isFinite(mapped)) return mapped;
+      }
+      if (timelapsePlaybackActive()) {
+        const mapped = timelapseArchiveTimeFromMediaTime(mediaTime);
         if (Number.isFinite(mapped)) return mapped;
       }
       return state.archiveStart + mediaTime;
@@ -3968,20 +4073,57 @@
     }
   }
 
+  async function toggleTimelapsePlaybackMode() {
+    if (!state.dvrEnabled || !timelapseAvailable()) return;
+
+    const target = currentPlaybackUnix();
+    const active = state.archivePlaybackMode === "timelapse";
+    state.archivePlaybackMode = active ? "all" : "timelapse";
+    resetMotionArchiveMap();
+    resetMotionPlaybackWindows();
+    updateArchivePlaybackToggle();
+
+    if (state.mode === "archive" && Number.isFinite(target)) {
+      if (active) {
+        await playArchiveAt(target, { plainArchive: true, skipMotionAlign: true });
+      } else {
+        await playArchiveAt(target);
+      }
+      return;
+    }
+
+    restorePlaybackStatus();
+  }
+
   function updateArchivePlaybackToggle() {
-    if (!els.motionPlaybackToggle) return;
-    const archiveMode = state.dvrEnabled && state.mode === "archive";
+    const baseArchiveMode = state.dvrEnabled && state.mode === "archive";
+    const timelapseMode = state.archivePlaybackMode === "timelapse";
+    const archiveMode = baseArchiveMode && !timelapseMode;
     const motionMode = state.archivePlaybackMode === "motion";
-    els.motionPlaybackToggle.hidden = !archiveMode;
-    els.motionPlaybackToggle.classList.toggle("is-active", motionMode);
-    els.motionPlaybackToggle.setAttribute("aria-pressed", motionMode ? "true" : "false");
-    els.motionPlaybackToggle.setAttribute(
-      "aria-label",
-      motionMode ? "Архив: только движение" : "Архив: все"
-    );
-    els.motionPlaybackToggle.title = motionMode ? "Архив: только движение" : "Архив: все";
-    els.motionPlaybackToggle.innerHTML =
-      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3 6 13h5l-1 8 8-11h-5l1-7z" /></svg>';
+    if (els.motionPlaybackToggle) {
+      els.motionPlaybackToggle.hidden = !archiveMode;
+      els.motionPlaybackToggle.classList.toggle("is-active", motionMode);
+      els.motionPlaybackToggle.setAttribute("aria-pressed", motionMode ? "true" : "false");
+      els.motionPlaybackToggle.setAttribute(
+        "aria-label",
+        motionMode ? "Архив: только движение" : "Архив: все"
+      );
+      els.motionPlaybackToggle.title = motionMode ? "Архив: только движение" : "Архив: все";
+      els.motionPlaybackToggle.innerHTML =
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3 6 13h5l-1 8 8-11h-5l1-7z" /></svg>';
+    }
+
+    if (els.timelapsePlaybackToggle) {
+      const showTimelapse = baseArchiveMode && timelapseAvailable();
+      els.timelapsePlaybackToggle.hidden = !showTimelapse;
+      els.timelapsePlaybackToggle.classList.toggle("is-active", timelapseMode);
+      els.timelapsePlaybackToggle.setAttribute("aria-pressed", timelapseMode ? "true" : "false");
+      els.timelapsePlaybackToggle.setAttribute(
+        "aria-label",
+        timelapseMode ? "Timelapse включён" : "Timelapse"
+      );
+      els.timelapsePlaybackToggle.title = timelapseMode ? "Timelapse включён" : "Timelapse";
+    }
   }
 
   function updateFullscreenButton() {

@@ -65,6 +65,7 @@ If you use the default `/var/dvr`, run the service as the same user that should 
 - `GET /:camera/dvr.m3u8?start=<ISO>&end=<ISO>&sliding=1` growing archive HLS playlist for opt-in embed playback
 - `GET /:camera/motion_dvr.m3u8?start=<ISO>&end=<ISO>` motion-only archive HLS playlist for the embed player
 - `GET /:camera/motion_dvr_map.json?start=<ISO>&end=<ISO>` media-time to archive-time map for motion-only playback
+- `GET /:camera/timelapse.m3u8` full saved timelapse HLS playlist when per-stream timelapse recording is enabled; optional `start=<ISO>&end=<ISO>` limits it to an archive window
 - `GET /:camera/index-:timestamp-:duration.fmp4.m3u8`
 - `GET /:camera/archive-:from-:duration.mp4`
 - `GET /:camera/embed.html?dvr=true&token=<token>` user embed player
@@ -155,7 +156,7 @@ See [config.example.json](./config.example.json).
 
 Key parameters:
 
-- `dvrRoot`: base DVR directory (defaults to `/var/dvr`); for the default SingleVolume, segments are written to `dvrRoot/segments`, preview clips to `dvrRoot/previews`, uploaded static JPEG stream sources to `dvrRoot/static-sources`, and ONVIF event JSONL files to `dvrRoot/onvif-events`
+- `dvrRoot`: base DVR directory (defaults to `/var/dvr`); for the default SingleVolume, segments are written to `dvrRoot/segments`, timelapse clips to `dvrRoot/timelapse`, preview clips to `dvrRoot/previews`, uploaded static JPEG stream sources to `dvrRoot/static-sources`, and ONVIF event JSONL files to `dvrRoot/onvif-events`
 - `storage`: optional SingleVolume/MultiVolume storage block; without it Sesame DVR uses volume `default` with root=`dvrRoot`. In MultiVolume mode archive URLs use `/dvr/v/<volume_id>/...`, and the writer selects a volume with policy `single`, `round_robin`, `weighted_round_robin`, or `least_used`.
 - `previewEnabled`: enables periodic preview clip generation; can be disabled for large installations
 - `previewMp4CacheEnabled`: when true, stores separate MP4 preview files using `previewDuration`; when false, no MP4 preview files are written and MP4 preview endpoints serve the nearest archive segment instead
@@ -174,12 +175,16 @@ Key parameters:
 - `metricsAuthMode`: `/metrics` availability/auth mode for Prometheus/OpenMetrics: `disabled`, `none`, `bearer`, or `basic`; `disabled` makes `/metrics` return `404`
 - `metricsBearerToken`, `metricsBasicUsername`, `metricsBasicPassword`: write-only `/metrics` credentials; only hashes are stored in `config.json`
 - `webrtcUdpPortRange`: optional UDP port range for native WebRTC ICE sockets, for example `40000-40100`; leave empty or omit it to use the OS ephemeral range
-- `cameras[]`: camera list (`name`, `source`, `sourceType`, `enabled`, `retentionDays`, `disableAudio`, `ingestProducer`, `authMode`, `authToken`)
+- `cameras[]`: camera list (`name`, `source`, `sourceType`, `enabled`, `retentionDays`, `timelapseEnabled`, `timelapseFramesPerHour`, `timelapseRetentionDays`, `timelapsePlaybackFps`, `disableAudio`, `ingestProducer`, `authMode`, `authToken`)
 - `name`: stable camera id used in API paths, archive paths, and stream names; `/`, `.`, and `..` are rejected, use `_` or `-` instead of path separators
 - `sourceType`: input mode, one of `direct`, `udp_multicast`, `push`, or `image`. `udp_multicast` accepts UDP multicast input through native ingest; `image` stores a JPEG source on the server and generates a static video stream from it; long-term archive is disabled by default, but the stream still keeps the last `liveWindow` fMP4 segments as a live buffer.
 - `source`: input URL or path for the camera stream; for `sourceType=udp_multicast` use a UDP multicast URL such as `udp://@239.10.10.10:5000?localaddr=192.168.0.1&overrun_nonfatal=1&fifo_size=5000000`; for `sourceType=image` this is the stored JPEG path under `dvrRoot/static-sources`, optionally with a version query after upload
 - `enabled`: desired persisted state; enabled streams start at service boot, while disabled streams stay in config
 - `retentionDays`: retention in days by default; strings can use `d`, `h`, or `m`, for example `1`, `3d`, `6h`, `180m`. String values are preserved in `config.json` and shown back in the UI as entered; numeric values are treated as days for backward compatibility. If the active license has `limits.retentionDays`, stream settings above that value are rejected and cleanup caps existing or unset stream retention to the license limit.
+- `timelapseEnabled`: enables a separate timelapse archive for the stream. It stores short self-initializing fMP4 snippets sampled from committed archive segments and exposes them through `/:camera/timelapse.m3u8`; optional `start`/`end` query parameters limit the playlist to a real archive window.
+- `timelapseFramesPerHour`: target sampling cadence for timelapse, default `60`. The writer stores at most one timelapse frame per archive segment/slot, so the effective maximum is also bounded by archive segment cadence and keyframe cadence.
+- `timelapseRetentionDays`: independent timelapse retention using the same `d`/`h`/`m` format as `retentionDays`; numeric values are days for backward compatibility. If unset, timelapse cleanup is limited only by the active license cap.
+- `timelapsePlaybackFps`: FPS used by the timelapse HLS playlist, default `25`.
 - `disableAudio`: forced audio off switch. When it is `false`, Sesame DVR decides per output: HLS writes only copy-compatible audio, and WebRTC publishes only supported passthrough codecs.
 - `authMode`: playback authorization mode for stream playback endpoints: HLS playlists, player/archive metadata, previews, MP4 export, and Sesame DVR WHEP: `none`, `static`, or `authBackend`
 - `authToken`: static playback token for `authMode=static`; clients pass it as `?token=...`
@@ -232,6 +237,7 @@ The full-screen user player is available at `/:camera/embed.html`. For example:
 It uses the existing live HLS, DVR timeline, archive seek, and MP4 export endpoints. For `authMode=static`, pass the playback token as the `token` query parameter; `dvr=false` hides archive controls.
 By default archive playback uses the legacy finite VOD playlist for compatibility. Integrations can opt into a growing archive playlist with `archive_playlist=sliding`; the embed player then requests `dvr.m3u8` with `sliding=1` and the server returns an HLS `EVENT` playlist without `#EXT-X-ENDLIST`, extending the archive window while playback advances. This mode is only used through hls.js; native HLS browsers stay on the finite VOD playlist.
 The embed player also has a motion-only archive mode. It requests `motion_dvr.m3u8` plus `motion_dvr_map.json`, plays only ONVIF motion windows with padding, and keeps the UI timeline in real archive time. Media fragments are served through an internal `motion-segment` proxy that rewrites fMP4 decode timestamps into one continuous media timeline, so hls.js can skip non-motion gaps without changing the media source between events.
+If a stream has timelapse recording enabled, the embed player offers a Timelapse archive mode backed by `timelapse.m3u8`. The UI timeline remains in real archive time while the media playlist plays only the stored sampled frames at `timelapsePlaybackFps`.
 
 Open `http://127.0.0.1:3000/admin` to manage streams and monitor archive availability from a browser.
 
@@ -270,6 +276,7 @@ The panel can:
 - play archive HLS from `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
 - optionally play archive HLS through a growing `EVENT` playlist when the embed URL has `archive_playlist=sliding`
 - play archive in motion-only mode from `/:camera/motion_dvr.m3u8`, skipping non-motion gaps while mapping playback position back to real archive time
+- play archive in timelapse mode from `/:camera/timelapse.m3u8` when per-stream timelapse recording is enabled
 - build an MP4 archive link using `/:camera/archive-:from-:duration.mp4`
 - require an explicit export-selection mode on the embed timeline, so motion interval clicks do not accidentally change the MP4 export selection
 - show the selected stream's playback/archive and management API URLs with one-click copy buttons

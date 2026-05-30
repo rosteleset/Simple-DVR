@@ -100,6 +100,7 @@ mix run --no-halt
 - `GET /:camera/dvr.m3u8?start=<ISO>&end=<ISO>&sliding=1` растущий archive HLS playlist для opt-in режима embed-плеера
 - `GET /:camera/motion_dvr.m3u8?start=<ISO>&end=<ISO>` archive HLS playlist только по участкам движения для embed-плеера
 - `GET /:camera/motion_dvr_map.json?start=<ISO>&end=<ISO>` карта соответствия media time и реального archive time для воспроизведения по событиям
+- `GET /:camera/timelapse.m3u8` полный сохранённый timelapse HLS playlist, если для потока включена запись timelapse; опциональные `start=<ISO>&end=<ISO>` ограничивают playlist окном архива
 - `GET /:camera/index-:timestamp-:duration.fmp4.m3u8`
 - `GET /:camera/archive-:from-:duration.mp4`
 - `GET /:camera/embed.html?dvr=true&token=<token>` пользовательский embed-плеер
@@ -183,7 +184,7 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 
 Ключевые параметры:
 
-- `dvrRoot`: базовая директория DVR (по умолчанию `/var/dvr`); для default SingleVolume сегменты пишутся в `dvrRoot/segments`, preview-ролики в `dvrRoot/previews`, загруженные статические JPEG-источники в `dvrRoot/static-sources`, JSONL-файлы ONVIF events в `dvrRoot/onvif-events`
+- `dvrRoot`: базовая директория DVR (по умолчанию `/var/dvr`); для default SingleVolume сегменты пишутся в `dvrRoot/segments`, timelapse-файлы в `dvrRoot/timelapse`, preview-ролики в `dvrRoot/previews`, загруженные статические JPEG-источники в `dvrRoot/static-sources`, JSONL-файлы ONVIF events в `dvrRoot/onvif-events`
 - `storage`: опциональный блок SingleVolume/MultiVolume хранилища; без него автоматически используется volume `default` с root=`dvrRoot`. В MultiVolume режиме archive URLs используют `/dvr/v/<volume_id>/...`, а writer выбирает volume по policy `single`, `round_robin`, `weighted_round_robin` или `least_used`. Подробно: [docs/dvr-storage-configuration.ru.md](./docs/dvr-storage-configuration.ru.md).
 - `previewEnabled`: включает периодическую генерацию preview-роликов; на больших инсталляциях можно отключить
 - `previewMp4CacheEnabled`: если true, хранит отдельные MP4 preview-файлы с длительностью `previewDuration`; если false, MP4 preview-файлы не пишутся, а MP4 preview endpoints отдают ближайший архивный сегмент
@@ -202,12 +203,16 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 - `metricsAuthMode`: режим доступности/авторизации `/metrics` для Prometheus/OpenMetrics: `disabled`, `none`, `bearer` или `basic`; `disabled` заставляет `/metrics` отвечать `404`
 - `metricsBearerToken`, `metricsBasicUsername`, `metricsBasicPassword`: write-only credentials для `/metrics`; в `config.json` сохраняются только hashes
 - `webrtcUdpPortRange`: опциональный диапазон UDP-портов для native WebRTC ICE sockets, например `40000-40100`; пустое или отсутствующее значение оставляет системный ephemeral range
-- `cameras[]`: список камер (`name`, `source`, `sourceType`, `enabled`, `retentionDays`, `disableAudio`, `ingestProducer`, `authMode`, `authToken`)
+- `cameras[]`: список камер (`name`, `source`, `sourceType`, `enabled`, `retentionDays`, `timelapseEnabled`, `timelapseFramesPerHour`, `timelapseRetentionDays`, `timelapsePlaybackFps`, `disableAudio`, `ingestProducer`, `authMode`, `authToken`)
 - `name`: стабильный id камеры для API paths, archive paths и stream names; `/`, `.` и `..` запрещены, вместо path separators используйте `_` или `-`
-- `sourceType`: тип источника, одно из `direct`, `push` или `image`. `image` хранит JPEG на сервере и генерирует из него статический видеопоток.
-- `source`: входной URL или путь к потоку камеры; для `sourceType=image` это путь к сохранённому JPEG в `dvrRoot/static-sources`, при загрузке может добавляться version query
+- `sourceType`: тип источника, одно из `direct`, `udp_multicast`, `push` или `image`. `udp_multicast` принимает UDP multicast через native ingest; `image` хранит JPEG на сервере и генерирует из него статический видеопоток.
+- `source`: входной URL или путь к потоку камеры; для `sourceType=udp_multicast` используйте UDP multicast URL, например `udp://@239.10.10.10:5000?localaddr=192.168.0.1&overrun_nonfatal=1&fifo_size=5000000`; для `sourceType=image` это путь к сохранённому JPEG в `dvrRoot/static-sources`, при загрузке может добавляться version query
 - `enabled`: желаемое состояние в config; enabled-потоки стартуют при запуске сервиса, disabled-потоки остаются в config
 - `retentionDays`: retention в днях по умолчанию; строковые значения могут использовать `d`, `h` или `m`, например `1`, `3d`, `6h`, `180m`. Строковые значения сохраняются в `config.json` и отображаются в UI как были введены; числовые значения считаются днями для обратной совместимости. Если активная лицензия содержит `limits.retentionDays`, настройки потоков выше этого значения отклоняются, а cleanup ограничивает уже сохранённый или пустой stream retention лимитом лицензии.
+- `timelapseEnabled`: включает отдельную timelapse-запись для потока. Она сохраняет короткие self-initializing fMP4-фрагменты, выбранные из уже записанных архивных сегментов, и отдаёт их через `/:camera/timelapse.m3u8`; опциональные query-параметры `start`/`end` ограничивают playlist реальным окном архива.
+- `timelapseFramesPerHour`: целевая частота сохранения кадров timelapse в час, по умолчанию `60`. Хранится не больше одного timelapse-кадра на архивный segment/slot, поэтому фактический максимум также ограничен частотой архивных сегментов и keyframe.
+- `timelapseRetentionDays`: отдельная глубина хранения timelapse в том же формате `d`/`h`/`m`, что и `retentionDays`; числовые значения считаются днями. Если поле пустое, timelapse чистится только по лимиту активной лицензии.
+- `timelapsePlaybackFps`: FPS итогового timelapse HLS playlist, по умолчанию `25`.
 - `disableAudio`: принудительное отключение звука. Если `false`, Sesame DVR сам решает по каждому output: HLS пишет только совместимое copy-аудио, WebRTC публикует только поддержанные passthrough codecs.
 - `authMode`: режим playback-авторизации для endpoints воспроизведения потока: HLS playlists, player/archive metadata, previews, MP4 export и Sesame-DVR WHEP: `none`, `static` или `authBackend`
 - `authToken`: статический playback token для `authMode=static`; клиент передаёт его как `?token=...`
@@ -239,6 +244,7 @@ scripts/build-sesame-dvr-native.sh
 Он использует live HLS, DVR-таймлайн, переход к архивному времени и MP4-выгрузку через существующие playback endpoints. При `authMode=static` передавайте playback token в query-параметре `token`; при `dvr=false` архивные элементы управления скрываются.
 По умолчанию архив воспроизводится через старый конечный VOD playlist для совместимости. Для новых интеграций можно включить растущий архивный playlist параметром `archive_playlist=sliding` в embed URL: плеер будет запрашивать `dvr.m3u8` с `sliding=1`, а сервер отдаст HLS `EVENT` playlist без `#EXT-X-ENDLIST` и будет расширять окно архива по мере продвижения playback. Этот режим используется только через hls.js; браузеры с native HLS остаются на конечном VOD playlist.
 В embed-плеере также есть режим просмотра архива только по событиям движения. Для него плеер запрашивает `motion_dvr.m3u8` и `motion_dvr_map.json`, проигрывает только ONVIF motion-окна с запасом по краям, а UI timeline продолжает показывать реальное время архива. Media fragments отдаются через внутренний proxy `motion-segment`, который переписывает fMP4 decode timestamps в непрерывную media timeline, поэтому hls.js перескакивает промежутки без движения без смены media source между событиями.
+Если у потока включена запись timelapse, embed-плеер показывает режим `Timelapse`, который использует `timelapse.m3u8`. Шкала остаётся в реальном времени архива, а media playlist воспроизводит только сохранённые выбранные кадры с `timelapsePlaybackFps`.
 
 Откройте `http://127.0.0.1:3000/admin`, чтобы управлять потоками и смотреть доступность архива из браузера.
 
@@ -281,6 +287,7 @@ Admin UI поддерживает прямые ссылки на выбранн�
 - воспроизводить архивный HLS из `/:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
 - опционально воспроизводить архив через растущий HLS `EVENT` playlist, если embed URL открыт с `archive_playlist=sliding`
 - воспроизводить архив в режиме только движения из `/:camera/motion_dvr.m3u8`, пропуская промежутки без событий и отображая позицию на реальном timeline архива
+- воспроизводить архив в режиме timelapse из `/:camera/timelapse.m3u8`, если для потока включена запись timelapse
 - формировать MP4-ссылку на архив через `/:camera/archive-:from-:duration.mp4`
 - включать отдельный режим выделения интервала на embed timeline, чтобы клики по motion-интервалам не меняли export selection случайно
 - показывать URL playback/archive и management API для выбранного потока с кнопками копирования

@@ -549,6 +549,10 @@ defmodule SesameDvr.Config.LoaderTest do
             "name" => "cam1",
             "source" => "rtsp://camera-source",
             "retentionDays" => "3d",
+            "timelapseEnabled" => true,
+            "timelapseFramesPerHour" => 120,
+            "timelapseRetentionDays" => "6h",
+            "timelapsePlaybackFps" => 30,
             "disableAudio" => true,
             "audioCodec" => "aac"
           },
@@ -627,6 +631,10 @@ defmodule SesameDvr.Config.LoaderTest do
     assert Enum.at(config.cameras, 0).enabled == true
     assert Enum.at(config.cameras, 0).archive_enabled == true
     assert Enum.at(config.cameras, 0).retention_days == "3d"
+    assert Enum.at(config.cameras, 0).timelapse_enabled == true
+    assert Enum.at(config.cameras, 0).timelapse_frames_per_hour == 120
+    assert Enum.at(config.cameras, 0).timelapse_retention_days == "6h"
+    assert Enum.at(config.cameras, 0).timelapse_playback_fps == 30
     assert Enum.at(config.cameras, 0).disable_audio == true
     assert Enum.at(config.cameras, 0).audio_codec == "aac"
     assert Enum.at(config.cameras, 1).enabled == false

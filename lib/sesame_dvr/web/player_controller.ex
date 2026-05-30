@@ -8,6 +8,7 @@ defmodule SesameDvr.Web.PlayerController do
   alias SesameDvr.Camera.FFmpegLogStore
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Camera.RuntimeState
+  alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
   alias SesameDvr.Web.PlaybackWarningThrottle
@@ -50,9 +51,9 @@ defmodule SesameDvr.Web.PlayerController do
 
   def playback_info(conn, camera_name) do
     case ControllerHelpers.fetch_camera(camera_name) do
-      {:ok, _config, camera} ->
+      {:ok, config, camera} ->
         with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "player", false) do
-          ControllerHelpers.send_json(conn, 200, playback_info_payload(camera))
+          ControllerHelpers.send_json(conn, 200, playback_info_payload(config, camera))
         else
           {:error, conn, status, body} -> send_resp(conn, status, body)
         end
@@ -98,7 +99,7 @@ defmodule SesameDvr.Web.PlayerController do
   defp dvr_enabled?("off"), do: false
   defp dvr_enabled?(_value), do: true
 
-  defp playback_info_payload(camera) do
+  defp playback_info_payload(config, camera) do
     runtime = RuntimeState.runtime_status(camera)
     summary = FFprobeStore.summary_current(camera)
     running? = Map.get(runtime, :running) == true
@@ -122,6 +123,11 @@ defmodule SesameDvr.Web.PlayerController do
       },
       archive: %{
         enabled: camera.archive_enabled != false
+      },
+      timelapse: %{
+        enabled: camera.timelapse_enabled == true,
+        framesPerHour: TimelapseGenerator.frames_per_hour(config, camera),
+        playbackFps: camera.timelapse_playback_fps || 25
       },
       webrtc: %{
         available: webrtc_available?,

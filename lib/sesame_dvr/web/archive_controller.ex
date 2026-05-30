@@ -19,6 +19,7 @@ defmodule SesameDvr.Web.ArchiveController do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.VolumeManager
+  alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.HLSMasterPlaylist
@@ -63,6 +64,26 @@ defmodule SesameDvr.Web.ArchiveController do
       {:error, :end_required} -> send_resp(conn, 400, "start and end required")
       {:error, _reason} -> send_resp(conn, 400, "Invalid timestamp")
       _other -> send_resp(conn, 400, "Invalid timestamp")
+    end
+  end
+
+  def timelapse_playlist_from_query(conn, camera_name, params) do
+    case {Map.get(params, "start"), Map.get(params, "end")} do
+      {nil, nil} ->
+        timelapse_playlist(conn, camera_name)
+
+      {start_at, _end_at} when is_binary(start_at) ->
+        with {:ok, start_unix} <- Timestamps.parse_request_time(start_at),
+             {:ok, end_unix} <- parse_archive_end(params, start_unix) do
+          timelapse_playlist(conn, camera_name, start_unix, end_unix)
+        else
+          {:error, :end_required} -> send_resp(conn, 400, "start and end required")
+          {:error, _reason} -> send_resp(conn, 400, "Invalid timestamp")
+          _other -> send_resp(conn, 400, "Invalid timestamp")
+        end
+
+      _other ->
+        send_resp(conn, 400, "Invalid timestamp")
     end
   end
 
@@ -210,6 +231,63 @@ defmodule SesameDvr.Web.ArchiveController do
               HLSSessionStore.track(conn, camera_name, "motion-archive-playlist")
               ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: request.no_cache?)
             else
+              {:error, conn, status, body} -> send_resp(conn, status, body)
+              {:error, reason} -> send_archive_playlist_error(conn, reason)
+            end
+
+          :error ->
+            send_resp(conn, 404, "Camera not found")
+        end
+      end
+    )
+  end
+
+  defp timelapse_playlist(conn, camera_name, start_unix, end_unix) do
+    Profiling.span(
+      "web.archive_controller.timelapse_playlist",
+      %{camera: camera_name, from_unix: start_unix, to_unix: end_unix},
+      fn ->
+        case ControllerHelpers.fetch_camera(camera_name) do
+          {:ok, config, camera} ->
+            with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", true),
+                 {:ok, conn} <-
+                   ControllerHelpers.authorize_license(conn, ["hls_playlist", "archive"]),
+                 :ok <- PlaybackClientLimit.authorize_hls(conn, camera.name),
+                 {:ok, playlist} <-
+                   TimelapseGenerator.playlist(config, camera, start_unix, end_unix) do
+              HLSSessionStore.track(conn, camera_name, "timelapse-playlist")
+              ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: false)
+            else
+              {:error, :timelapse_disabled} -> send_resp(conn, 404, "Timelapse not enabled")
+              {:error, :empty_timelapse} -> send_resp(conn, 404, "Timelapse is empty")
+              {:error, conn, status, body} -> send_resp(conn, status, body)
+              {:error, reason} -> send_archive_playlist_error(conn, reason)
+            end
+
+          :error ->
+            send_resp(conn, 404, "Camera not found")
+        end
+      end
+    )
+  end
+
+  defp timelapse_playlist(conn, camera_name) do
+    Profiling.span(
+      "web.archive_controller.timelapse_playlist_all",
+      %{camera: camera_name},
+      fn ->
+        case ControllerHelpers.fetch_camera(camera_name) do
+          {:ok, config, camera} ->
+            with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", true),
+                 {:ok, conn} <-
+                   ControllerHelpers.authorize_license(conn, ["hls_playlist", "archive"]),
+                 :ok <- PlaybackClientLimit.authorize_hls(conn, camera.name),
+                 {:ok, playlist} <- TimelapseGenerator.playlist(config, camera) do
+              HLSSessionStore.track(conn, camera_name, "timelapse-playlist")
+              ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: false)
+            else
+              {:error, :timelapse_disabled} -> send_resp(conn, 404, "Timelapse not enabled")
+              {:error, :empty_timelapse} -> send_resp(conn, 404, "Timelapse is empty")
               {:error, conn, status, body} -> send_resp(conn, status, body)
               {:error, reason} -> send_archive_playlist_error(conn, reason)
             end

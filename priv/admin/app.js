@@ -571,11 +571,16 @@
     ingestProducer: document.getElementById("stream-ingest-producer"),
     authMode: document.getElementById("stream-auth-mode"),
     authToken: document.getElementById("stream-auth-token"),
-    audioCodec: document.getElementById("stream-audio-codec"),
-    enabled: document.getElementById("stream-enabled"),
-    archiveEnabled: document.getElementById("stream-archive-enabled"),
-    disableAudio: document.getElementById("stream-disable-audio"),
-    newStream: document.getElementById("new-stream"),
+	    audioCodec: document.getElementById("stream-audio-codec"),
+	    enabled: document.getElementById("stream-enabled"),
+	    archiveEnabled: document.getElementById("stream-archive-enabled"),
+	    disableAudio: document.getElementById("stream-disable-audio"),
+	    timelapseEnabled: document.getElementById("stream-timelapse-enabled"),
+	    timelapsePanel: document.getElementById("stream-timelapse-panel"),
+	    timelapseFramesPerHour: document.getElementById("stream-timelapse-frames-per-hour"),
+	    timelapseRetention: document.getElementById("stream-timelapse-retention"),
+	    timelapsePlaybackFps: document.getElementById("stream-timelapse-playback-fps"),
+	    newStream: document.getElementById("new-stream"),
     startStream: document.getElementById("start-stream"),
     stopStream: document.getElementById("stop-stream"),
     restartStream: document.getElementById("restart-stream"),
@@ -5993,18 +5998,30 @@
     if (els.ingestProducer) els.ingestProducer.value = stream ? stream.ingestProducer || "" : "";
     els.authMode.value = stream ? stream.authMode || "none" : "none";
     els.authToken.value = stream ? stream.authToken || "" : "";
-    if (els.audioCodec) els.audioCodec.value = stream ? stream.audioCodec || "" : "";
-    els.enabled.checked = stream ? Boolean(stream.enabled) : true;
-    if (els.archiveEnabled) {
-      els.archiveEnabled.checked = stream ? stream.archiveEnabled !== false : !sourceTypeIsImage();
-    }
-    els.disableAudio.checked = stream ? Boolean(stream.disableAudio) : false;
-    const push = stream && stream.push ? stream.push : null;
+	    if (els.audioCodec) els.audioCodec.value = stream ? stream.audioCodec || "" : "";
+	    els.enabled.checked = stream ? Boolean(stream.enabled) : true;
+	    if (els.archiveEnabled) {
+	      els.archiveEnabled.checked = stream ? stream.archiveEnabled !== false : !sourceTypeIsImage();
+	    }
+	    els.disableAudio.checked = stream ? Boolean(stream.disableAudio) : false;
+	    if (els.timelapseEnabled) {
+	      els.timelapseEnabled.checked = stream ? stream.timelapseEnabled === true : false;
+	    }
+	    if (els.timelapseFramesPerHour) {
+	      els.timelapseFramesPerHour.value = stream && stream.timelapseFramesPerHour ? stream.timelapseFramesPerHour : 60;
+	    }
+	    if (els.timelapseRetention) {
+	      els.timelapseRetention.value = stream && stream.timelapseRetentionDays != null ? stream.timelapseRetentionDays : "";
+	    }
+	    if (els.timelapsePlaybackFps) {
+	      els.timelapsePlaybackFps.value = stream && stream.timelapsePlaybackFps ? stream.timelapsePlaybackFps : 25;
+	    }
+	    const push = stream && stream.push ? stream.push : null;
     if (els.pushPublisherKind) els.pushPublisherKind.value = push ? push.publisherKind || "external" : "external";
     if (els.pushTransport) els.pushTransport.value = push ? push.transport || "rtmp" : "rtmp";
     if (els.pushAgent) els.pushAgent.value = push && push.agentId ? push.agentId : "";
     if (els.pushAgentCamera) els.pushAgentCamera.value = push && push.agentCameraId ? push.agentCameraId : "";
-    updateSourceTypeUi(stream);
+	    updateSourceTypeUi(stream);
     renderPushPanel(stream);
     if (push && push.publisherKind === "agent") {
       guarded(() => loadPushAgentsForForm(push.agentId, push.agentCameraId));
@@ -6038,6 +6055,10 @@
 
   function sourceTypeIsMultiBitrateHls(value = selectedSourceType()) {
     return value === "multi_bitrate_hls";
+  }
+
+  function timelapseSupportedBySourceType(value = selectedSourceType()) {
+    return !sourceTypeIsImage(value) && !sourceTypeIsMultiBitrateHls(value);
   }
 
   function pushStreamName(stream = selectedStream()) {
@@ -6098,7 +6119,23 @@
         : "";
     }
     updatePushPublisherUi(stream);
+    updateTimelapseUi(sourceType);
     renderStreamMultiBitratePanel(stream);
+  }
+
+  function updateTimelapseUi(sourceType = selectedSourceType()) {
+    const supported = timelapseSupportedBySourceType(sourceType);
+    if (els.timelapseEnabled) {
+      els.timelapseEnabled.disabled = !supported;
+      if (!supported) els.timelapseEnabled.checked = false;
+      setControlContainerHidden(els.timelapseEnabled, !supported);
+    }
+
+    const enabled = supported && els.timelapseEnabled && els.timelapseEnabled.checked;
+    if (els.timelapsePanel) els.timelapsePanel.hidden = !enabled;
+    if (els.timelapseFramesPerHour) els.timelapseFramesPerHour.disabled = !enabled;
+    if (els.timelapseRetention) els.timelapseRetention.disabled = !enabled;
+    if (els.timelapsePlaybackFps) els.timelapsePlaybackFps.disabled = !enabled;
   }
 
   function setControlContainerHidden(control, hidden) {
@@ -6401,6 +6438,15 @@
     if (includeName) payload.name = els.name.value.trim();
     const retention = els.retention.value.trim();
     payload.retentionDays = retention === "" ? null : retention;
+    const timelapseSupported = timelapseSupportedBySourceType(sourceType);
+    const timelapseEnabled = timelapseSupported && Boolean(els.timelapseEnabled && els.timelapseEnabled.checked);
+    payload.timelapseEnabled = timelapseEnabled;
+    payload.timelapseFramesPerHour = positiveInteger(els.timelapseFramesPerHour && els.timelapseFramesPerHour.value, 60);
+    payload.timelapseRetentionDays =
+      els.timelapseRetention && els.timelapseRetention.value.trim() !== ""
+        ? els.timelapseRetention.value.trim()
+        : null;
+    payload.timelapsePlaybackFps = positiveInteger(els.timelapsePlaybackFps && els.timelapsePlaybackFps.value, 25);
     return payload;
   }
 
@@ -6707,7 +6753,20 @@
             `/${name}/dvr.m3u8?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`,
             stream
           )
-        ),
+        )
+      );
+
+      if (stream.timelapseEnabled === true) {
+        mediaItems.push(
+          apiItem(
+            "Timelapse HLS",
+            "GET",
+            withPlaybackAuth(`/${name}/timelapse.m3u8`, stream)
+          )
+        );
+      }
+
+      mediaItems.push(
         apiItem("Archive start preview", "GET", withPlaybackAuth(previewAtUrl(name, range.from), stream)),
         apiItem(
           "Archive start JPG preview",
@@ -12666,11 +12725,18 @@
         if (els.archiveEnabled && (sourceTypeIsImage() || sourceTypeIsMultiBitrateHls())) els.archiveEnabled.checked = false;
         if (els.disableAudio && sourceTypeIsMultiBitrateHls()) els.disableAudio.checked = false;
         if (els.audioCodec && sourceTypeIsMultiBitrateHls()) els.audioCodec.value = "";
+        if (els.timelapseEnabled && !timelapseSupportedBySourceType()) els.timelapseEnabled.checked = false;
         updateSourceTypeUi(selectedStream());
         renderPushPanel(selectedStream());
         if (sourceTypeIsPush() && selectedPushPublisherKind() === "agent") {
           guarded(() => loadPushAgentsForForm());
         }
+      });
+    }
+    if (els.timelapseEnabled) {
+      els.timelapseEnabled.addEventListener("change", () => {
+        state.formDirty = true;
+        updateTimelapseUi();
       });
     }
     if (els.pushPublisherKind) {

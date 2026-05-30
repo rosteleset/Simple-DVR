@@ -153,6 +153,21 @@ defmodule SesameDvr.Config.Loader do
 
       true ->
         with {:ok, retention_days} <- retention_days_value(raw),
+             {:ok, timelapse_retention_days} <- timelapse_retention_days_value(raw),
+             {:ok, timelapse_frames_per_hour} <-
+               positive_int_value(
+                 raw,
+                 "timelapseFramesPerHour",
+                 60,
+                 :invalid_timelapse_frames_per_hour
+               ),
+             {:ok, timelapse_playback_fps} <-
+               positive_int_value(
+                 raw,
+                 "timelapsePlaybackFps",
+                 25,
+                 :invalid_timelapse_playback_fps
+               ),
              {:ok, auth_mode} <- auth_mode_value(raw),
              {:ok, ingest_producer} <- optional_ingest_producer(raw, "ingestProducer"),
              {:ok, audio_codec} <- optional_audio_codec(raw),
@@ -171,6 +186,13 @@ defmodule SesameDvr.Config.Loader do
              archive_enabled:
                source_type != "image" and boolean_value(raw, "archiveEnabled", true),
              retention_days: retention_days,
+             timelapse_enabled:
+               source_type != "image" and
+                 source_type != "multi_bitrate_hls" and
+                 boolean_value(raw, "timelapseEnabled", false),
+             timelapse_frames_per_hour: timelapse_frames_per_hour,
+             timelapse_retention_days: timelapse_retention_days,
+             timelapse_playback_fps: timelapse_playback_fps,
              disable_audio: Map.get(raw, "disableAudio", false) == true,
              audio_codec: audio_codec,
              ingest_producer: ingest_producer,
@@ -790,6 +812,12 @@ defmodule SesameDvr.Config.Loader do
     |> RetentionDuration.normalize_value()
   end
 
+  defp timelapse_retention_days_value(raw) do
+    raw
+    |> Map.get("timelapseRetentionDays")
+    |> RetentionDuration.normalize_value()
+  end
+
   defp onvif_events_retention_days_value(raw) do
     raw
     |> Map.get("eventsRetentionDays", Map.get(raw, "retentionDays"))
@@ -816,6 +844,13 @@ defmodule SesameDvr.Config.Loader do
       nil -> {:ok, nil}
       integer when is_integer(integer) and integer > 0 -> {:ok, integer}
       _other -> {:error, error_reason}
+    end
+  end
+
+  defp positive_int_value(raw, key, default, error_reason) do
+    case optional_positive_int(raw, key, error_reason) do
+      {:ok, nil} -> {:ok, default}
+      other -> other
     end
   end
 

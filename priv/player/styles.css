@@ -440,6 +440,7 @@ video {
 .player-app.no-dvr #speed-select,
 .player-app.no-dvr #selection-toggle,
 .player-app.no-dvr #motion-playback-toggle,
+.player-app.no-dvr #timelapse-playback-toggle,
 .player-app.no-dvr #timeline-zoom {
   display: none;
 }
@@ -861,7 +862,31 @@ video {
   fill: currentColor;
 }
 
+.timelapse-playback-toggle {
+  border-color: rgba(91, 168, 255, 0.42);
+  background: rgba(255, 255, 255, 0.94);
+  color: #155aa2;
+}
+
+.timelapse-playback-toggle:hover,
+.timelapse-playback-toggle:focus-visible {
+  border-color: rgba(91, 168, 255, 0.74);
+  background: #fff;
+  color: #0f4f95;
+}
+
+.timelapse-playback-toggle .timelapse-icon {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.4;
+}
+
 .motion-playback-toggle.is-active,
+.timelapse-playback-toggle.is-active,
 .selection-toggle.is-active {
   border-color: rgba(245, 184, 75, 0.72);
   background: rgba(245, 184, 75, 0.18);
@@ -923,16 +948,20 @@ video {
   order: 2;
 }
 
-.control-speed {
+.control-timelapse {
   order: 3;
 }
 
+.control-speed {
+  order: 4;
+}
+
 .control-select {
-  order: 5;
+  order: 6;
 }
 
 .control-download {
-  order: 6;
+  order: 7;
 }
 
 .control-clock {
@@ -940,7 +969,7 @@ video {
 }
 
 .control-jump {
-  order: 7;
+  order: 8;
 }
 
 .control-mute,
@@ -949,11 +978,11 @@ video {
 }
 
 .control-seek {
-  order: 8;
+  order: 9;
 }
 
 .control-zoom {
-  order: 4;
+  order: 5;
 }
 
 .control-live {
@@ -1072,6 +1101,11 @@ video {
 
   .icon-button {
     width: 38px;
+  }
+
+  .timelapse-playback-toggle .timelapse-icon {
+    width: 21px;
+    height: 21px;
   }
 
   .timeline-zoom button {

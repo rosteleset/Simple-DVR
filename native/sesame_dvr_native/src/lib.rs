@@ -1546,7 +1546,14 @@ fn nif_export_mp4<'a>(env: Env<'a>, input_url: String, output_path: String) -> N
         }
     };
 
-    match export_mp4(&input_url, &output_path, &timestamp_plan, None, false) {
+    match export_mp4(
+        &input_url,
+        &output_path,
+        &timestamp_plan,
+        None,
+        false,
+        false,
+    ) {
         Ok(()) => Ok(atoms::ok().encode(env)),
         Err(reason) => Ok((atoms::error(), reason).encode(env)),
     }
@@ -1586,6 +1593,49 @@ fn nif_export_mp4_preview<'a>(
         &output_path,
         &timestamp_plan,
         max_duration,
+        true,
+        false,
+    ) {
+        Ok(()) => Ok(atoms::ok().encode(env)),
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_export_fmp4_preview<'a>(
+    env: Env<'a>,
+    input_url: String,
+    output_path: String,
+    duration_seconds: f64,
+) -> NifResult<Term<'a>> {
+    if let Err(error) = license_guard::require_any(&["mp4_export", "archive"]) {
+        return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
+    }
+
+    if let Err(e) = &*FFMPEG_INIT {
+        return Ok((atoms::error(), e.clone()).encode(env));
+    }
+
+    let timestamp_plan = match license_guard::mp4_export_timestamp_plan(&input_url) {
+        Ok(Some(plan)) => plan,
+        Ok(None) => license_guard::IngestTimestampPlan::default(),
+        Err(error) => {
+            return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
+        }
+    };
+
+    let max_duration = if duration_seconds.is_finite() && duration_seconds > 0.0 {
+        Some(duration_seconds)
+    } else {
+        None
+    };
+
+    match export_mp4(
+        &input_url,
+        &output_path,
+        &timestamp_plan,
+        max_duration,
+        true,
         true,
     ) {
         Ok(()) => Ok(atoms::ok().encode(env)),
@@ -5288,6 +5338,7 @@ fn export_mp4(
     timestamp_plan: &license_guard::IngestTimestampPlan,
     max_duration_seconds: Option<f64>,
     video_only: bool,
+    fragmented: bool,
 ) -> Result<(), String> {
     let mut input_options = Dictionary::new();
     input_options.set("fflags", "+genpts");
@@ -5343,7 +5394,14 @@ fn export_mp4(
     }
 
     let mut output_options = Dictionary::new();
-    output_options.set("movflags", "faststart");
+    if fragmented {
+        output_options.set(
+            "movflags",
+            "+frag_keyframe+empty_moov+default_base_moof+skip_trailer",
+        );
+    } else {
+        output_options.set("movflags", "faststart");
+    }
     octx.set_metadata(ictx.metadata().to_owned());
     octx.write_header_with(output_options)
         .map_err(|e| format!("write_header_failed:{e}"))?;

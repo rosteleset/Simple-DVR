@@ -524,6 +524,27 @@ defmodule SesameDvr.Web.Router do
     end
   end
 
+  get "/dvr/t/:volume_id/:camera/*relative_parts" do
+    config = SesameDvr.Config.Store.get()
+    volume = ArchiveStorage.volume(config, volume_id)
+    relative = Path.join(relative_parts)
+
+    cond do
+      not match?(%{enabled: true}, volume) ->
+        send_resp(conn, 404, "Not found")
+
+      relative == "." ->
+        send_resp(conn, 404, "Not found")
+
+      ingest_request?(relative_parts) ->
+        send_resp(conn, 404, "Not found")
+
+      true ->
+        full_path = ArchiveStorage.timelapse_path(volume, camera, relative)
+        send_dvr_file(conn, full_path, [camera | relative_parts])
+    end
+  end
+
   get "/dvr/*path_parts" do
     dvr_root = SesameDvr.Config.Store.get() |> ArchiveStorage.segments_root()
     requested = Path.join(path_parts)
@@ -550,6 +571,11 @@ defmodule SesameDvr.Web.Router do
   get "/:camera/motion_dvr.m3u8" do
     conn = fetch_query_params(conn)
     ArchiveController.motion_playlist_from_query(conn, camera, conn.params)
+  end
+
+  get "/:camera/timelapse.m3u8" do
+    conn = fetch_query_params(conn)
+    ArchiveController.timelapse_playlist_from_query(conn, camera, conn.params)
   end
 
   get "/:camera/motion_dvr_map.json" do
@@ -768,6 +794,7 @@ defmodule SesameDvr.Web.Router do
 
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "dvr.m3u8"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "motion_dvr.m3u8"]}), do: true
+  defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "timelapse.m3u8"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "motion_dvr_map.json"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "embed.html"]}), do: true
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, "preview.mp4"]}), do: true
@@ -806,6 +833,7 @@ defmodule SesameDvr.Web.Router do
 
   defp hot_media_request?(%Plug.Conn{path_info: [_camera, "dvr.m3u8"]}), do: true
   defp hot_media_request?(%Plug.Conn{path_info: [_camera, "motion_dvr.m3u8"]}), do: true
+  defp hot_media_request?(%Plug.Conn{path_info: [_camera, "timelapse.m3u8"]}), do: true
   defp hot_media_request?(%Plug.Conn{path_info: [_camera, "playback_warning.json"]}), do: true
   defp hot_media_request?(%Plug.Conn{path_info: [_camera, "preview.jpg"]}), do: true
 

@@ -92,6 +92,8 @@ defmodule SesameDvr.Storage.ArchiveStorage do
     |> segments_root()
   end
 
+  def timelapse_root(%Volume{root: root}) when is_binary(root), do: Path.join(root, "timelapse")
+
   def camera_path(%Volume{} = volume, camera_name) when is_binary(camera_name) do
     Path.join(segments_root(volume), camera_name)
   end
@@ -100,6 +102,17 @@ defmodule SesameDvr.Storage.ArchiveStorage do
     config
     |> default_write_volume()
     |> camera_path(camera_name)
+  end
+
+  def timelapse_camera_path(%Volume{} = volume, camera_name) when is_binary(camera_name) do
+    Path.join(timelapse_root(volume), camera_name)
+  end
+
+  def timelapse_hour_path(%Volume{} = volume, camera_name, hour_key)
+      when is_binary(camera_name) and is_binary(hour_key) do
+    Path.join([
+      timelapse_camera_path(volume, camera_name) | String.split(hour_key, "/", trim: true)
+    ])
   end
 
   def hour_path(%Volume{} = volume, camera_name, hour_key)
@@ -147,9 +160,19 @@ defmodule SesameDvr.Storage.ArchiveStorage do
     safe_join(camera_path(volume, camera_name), relative)
   end
 
+  def timelapse_path(%Volume{} = volume, camera_name, relative)
+      when is_binary(camera_name) and is_binary(relative) do
+    safe_join(timelapse_camera_path(volume, camera_name), relative)
+  end
+
   def volume_media_url(%Volume{id: volume_id}, camera_name, relative)
       when is_binary(camera_name) and is_binary(relative) do
     "/dvr/v/#{URI.encode_www_form(volume_id)}/#{URI.encode_www_form(camera_name)}/#{relative}"
+  end
+
+  def volume_timelapse_url(%Volume{id: volume_id}, camera_name, relative)
+      when is_binary(camera_name) and is_binary(relative) do
+    "/dvr/t/#{URI.encode_www_form(volume_id)}/#{URI.encode_www_form(camera_name)}/#{relative}"
   end
 
   def safe_join(root, relative) when is_binary(root) and is_binary(relative) do

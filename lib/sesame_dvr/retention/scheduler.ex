@@ -10,6 +10,7 @@ defmodule SesameDvr.Retention.Scheduler do
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
   alias SesameDvr.Retention.Cleaner
+  alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
 
   @default_catchup_delay_ms 30_000
   @cursor_catchup_delay_ms 0
@@ -70,6 +71,9 @@ defmodule SesameDvr.Retention.Scheduler do
         )
       end)
 
+    {timelapse_report, timelapse_ms} =
+      timed(fn -> TimelapseGenerator.cleanup_with_report(latest_config, now_ms, cleanup_opts) end)
+
     finished_at = System.monotonic_time()
     total_ms = elapsed_ms(started_at, finished_at)
 
@@ -87,6 +91,7 @@ defmodule SesameDvr.Retention.Scheduler do
       config_source: config_source,
       archive_ms: archive_ms,
       previews_ms: previews_ms,
+      timelapse_ms: timelapse_ms,
       start_gap_ms: start_gap_ms,
       finish_gap_ms: finish_gap_ms,
       max_cameras_per_tick: Keyword.get(cleanup_opts, :max_cameras),
@@ -95,13 +100,19 @@ defmodule SesameDvr.Retention.Scheduler do
       catchup_reason: catchup_reason
     }
 
-    log_retention_tick(latest_config, archive_report, preview_report, timings)
+    log_retention_tick(latest_config, archive_report, preview_report, timelapse_report, timings)
 
     next_state =
       Map.put(
         next_state,
         :last_metrics,
-        retention_metrics(latest_config, archive_report, preview_report, timings)
+        retention_metrics(
+          latest_config,
+          archive_report,
+          preview_report,
+          timelapse_report,
+          timings
+        )
       )
 
     schedule_tick_ms(timings.next_delay_ms)
@@ -169,7 +180,7 @@ defmodule SesameDvr.Retention.Scheduler do
     |> System.convert_time_unit(:native, :millisecond)
   end
 
-  defp log_retention_tick(config, archive_report, preview_report, timings) do
+  defp log_retention_tick(config, archive_report, preview_report, timelapse_report, timings) do
     Logger.info(fn ->
       [
         "retention cleanup completed",
@@ -178,6 +189,7 @@ defmodule SesameDvr.Retention.Scheduler do
         field(:config_source, timings.config_source),
         field(:archive_ms, timings.archive_ms),
         field(:previews_ms, timings.previews_ms),
+        field(:timelapse_ms, timings.timelapse_ms),
         field(:start_gap_ms, timings.start_gap_ms),
         field(:finish_gap_ms, timings.finish_gap_ms),
         field(:cleanup_interval_minutes, config.cleanup_interval_minutes),
@@ -186,12 +198,13 @@ defmodule SesameDvr.Retention.Scheduler do
         field(:catchup_count, timings.catchup_count),
         field(:catchup_reason, timings.catchup_reason),
         report_fields(:archive, archive_report),
-        report_fields(:previews, preview_report)
+        report_fields(:previews, preview_report),
+        report_fields(:timelapse, timelapse_report)
       ]
     end)
   end
 
-  defp retention_metrics(config, archive_report, preview_report, timings) do
+  defp retention_metrics(config, archive_report, preview_report, timelapse_report, timings) do
     %{
       status: "ok",
       cleanupIntervalMinutes: config.cleanup_interval_minutes,
@@ -200,6 +213,7 @@ defmodule SesameDvr.Retention.Scheduler do
       configSource: Atom.to_string(timings.config_source),
       archiveMs: timings.archive_ms,
       previewsMs: timings.previews_ms,
+      timelapseMs: timings.timelapse_ms,
       startGapMs: timings.start_gap_ms,
       finishGapMs: timings.finish_gap_ms,
       maxCamerasPerTick: timings.max_cameras_per_tick,
@@ -207,7 +221,8 @@ defmodule SesameDvr.Retention.Scheduler do
       catchupCount: timings.catchup_count,
       catchupReason: timings.catchup_reason,
       archive: report_metrics(archive_report),
-      previews: report_metrics(preview_report)
+      previews: report_metrics(preview_report),
+      timelapse: report_metrics(timelapse_report)
     }
   end
 
