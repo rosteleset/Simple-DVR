@@ -137,6 +137,8 @@ Unix `from` values and integer `duration` values in seconds.
 Full HTTP API reference, including management, playback, ONVIF, SesameAgent,
 push-ingest, and Flussonic-compatible endpoints:
 [docs/sesame-dvr-api.ru.md](./docs/sesame-dvr-api.ru.md).
+Prometheus/OpenMetrics setup and API examples:
+[docs/prometheus-metrics-endpoint.ru.md](./docs/prometheus-metrics-endpoint.ru.md).
 
 Protected deployment is documented in
 [docs/INSTALL-PROTECTED.ru.md](./docs/INSTALL-PROTECTED.ru.md). Public

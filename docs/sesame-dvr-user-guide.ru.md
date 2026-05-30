@@ -532,6 +532,9 @@ scrape_configs:
       - targets: ["dvr.example.com"]
 ```
 
+Подробное руководство с API-примерами, PromQL и alert rules:
+[prometheus-metrics-endpoint.ru.md](./prometheus-metrics-endpoint.ru.md).
+
 ### Журналы
 
 В разделе `Журналы` доступен общий event log. В карточке потока есть отдельная

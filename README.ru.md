@@ -92,6 +92,8 @@ mix run --no-halt
 Ниже перечислены основные playback/runtime endpoints для быстрой навигации.
 Полный справочник всех HTTP API методов, параметров и payloads:
 [docs/sesame-dvr-api.ru.md](./docs/sesame-dvr-api.ru.md).
+Отдельное руководство по Prometheus/OpenMetrics endpoint:
+[docs/prometheus-metrics-endpoint.ru.md](./docs/prometheus-metrics-endpoint.ru.md).
 
 - `GET /:camera/live.m3u8` (алиасы: `index.m3u8`, `video.m3u8`, `*.fmp4.m3u8`)
 - `GET /:camera/dvr.m3u8?start=<ISO>&end=<ISO>`
@@ -116,6 +118,7 @@ mix run --no-halt
 - `GET /api/system/status`
 - `GET /api/system/history`
 - `GET /api/system/ingest_profile`
+- `GET /metrics` OpenMetrics endpoint для Prometheus
 - `GET /api/system/version`
 - `GET /api/config`
 - `GET /api/sessions`

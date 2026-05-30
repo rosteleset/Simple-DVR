@@ -266,6 +266,9 @@ curl -u prometheus:secret https://dvr.example.com/metrics
 `sesame_dvr_stream_audio_packets_total` и
 `sesame_dvr_stream_skipped_packets_total`.
 
+Практическая настройка Prometheus, curl-проверки, PromQL и alert examples
+описаны отдельно: [prometheus-metrics-endpoint.ru.md](./prometheus-metrics-endpoint.ru.md).
+
 ## Config API
 
 | Метод | Путь | Body | Назначение |
