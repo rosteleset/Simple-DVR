@@ -22,6 +22,8 @@ MVP должен быть stream-level failover, а не полная распр
   архиве, скачать недостающие сегменты и смерджить индексы;
 - после подтверждённого восстановления Master может разрешить Backup удалить
   уже реплицированные backup-фрагменты.
+- Portal в первых этапах не участвует в принятии failover-решений, старте,
+  остановке, repair и распределении ролей. Вся MVP-логика должна жить на DVR.
 
 Полностью бесшовный playback через несколько DVR-нод можно оставить следующим
 этапом. Для первого практического результата достаточно, чтобы запись не
@@ -36,6 +38,8 @@ MVP должен быть stream-level failover, а не полная распр
   standby или пишет короткий hot-buffer, а при отказе Master начинает писать
   полноценный backup-архив.
 - `Failover pair` - связка `{stream, master_node, backup_node}`.
+- Failover pair не версионируется: изменение Master или имени потока считается
+  ручной перенастройкой с явным предупреждением о последствиях для repair.
 - `Active node` - DVR-нода, которая сейчас должна принимать live/archive
   трафик для потока.
 - `Repair` - процесс догрузки недостающих archive intervals на Master с Backup.
@@ -62,14 +66,12 @@ failoverMode:
 
 ### `master`
 
-Поток пишет архив штатно и публикует health/archive-map endpoints для Backup и
-для будущего repair.
+Поток пишет архив штатно и отдаёт Backup health endpoint плюс существующие
+playback read endpoints для будущего repair.
 
 Минимальные настройки:
 
-- `backupNodeUrl` - base URL Backup DVR;
-- `backupStreamName` - имя связанного backup-потока;
-- `backupAuth` - токен или другой способ авторизации межсерверного API;
+- `peerUrl` - canonical URL связанного Backup-потока;
 - `repairEnabled` - включено ли восстановление пропусков;
 - `repairPollIntervalSec` - как часто искать пропуски и опрашивать Backup;
 - `repairLookbackHours` - глубина поиска пропусков для автоматического repair;
@@ -85,9 +87,7 @@ failoverMode:
 
 Минимальные настройки:
 
-- `masterHealthUrl` - URL проверки доступности Master-потока;
-- `masterArchiveMapUrl` - URL, по которому потом можно сверять интервалы;
-- `masterStreamName` - имя связанного Master-потока;
+- `peerUrl` - canonical URL связанного Master-потока;
 - `pollIntervalSec` - частота проверки Master;
 - `failureThreshold` - сколько подряд отрицательных проверок нужно для старта;
 - `recoveryThreshold` - сколько подряд положительных проверок нужно для
@@ -100,9 +100,31 @@ failoverMode:
   короткую сетевую просадку;
 - `backupRetentionMaxBytes` - максимальный суммарный размер backup-архива для
   этого потока;
-- `backupRetentionMaxHours` - максимальная глубина backup-архива;
+- максимальная глубина backup-архива берётся из уже существующего
+  `retentionDays` потока; отдельный `backupRetentionMaxHours` не нужен;
 - `hotBufferEnabled` - писать ли короткий буфер в штатном режиме;
 - `hotBufferDurationSec` - глубина hot-buffer, если он включён.
+
+`peerUrl` должен быть единственным пользовательским полем связи между Master и
+Backup. Из него DVR должен получить:
+
+- base URL peer DVR-ноды;
+- имя или id связанного peer-потока;
+- URL health endpoint;
+- URL ranges endpoints;
+- URL HLS archive playlist endpoint;
+- URL segment download/repair endpoints;
+- auth context/token.
+
+Практичный формат для MVP:
+
+```text
+https://dvr-node-2.example/api/failover/streams/guma-cam-1-backup?token=...
+```
+
+В UI и логах такой URL нужно маскировать как secret. В будущем лучше сделать
+opaque generated URL, где secret не выглядит как обычный query-параметр, но
+для конфигурации всё равно остаётся одно поле.
 
 ## Health-check и trigger
 
@@ -176,15 +198,20 @@ standby
 
 - в `standby` обычная запись выключена, если `hotBufferEnabled=false`;
 - при stable failure Backup запускает ingest тем же source URL камеры;
-- backup-сегменты пишутся в обычный archive layout, но с metadata/source marker
-  `failover_role=backup`, `master_node_id`, `failover_event_id`;
+- backup-сегменты пишутся в обычный archive layout без обязательных marker'ов в
+  каждом segment file;
+- failover metadata хранится отдельно в локальном failover event log/index на
+  Backup: event interval, state, acknowledged ranges, cleanup status;
 - при stable recovery Backup не удаляет данные сразу, а переводит их в
   `awaiting_repair_ack`;
 - если Master снова пропадает во время `stopping_after_recovery`, Backup
   остаётся активным;
 - если quota backup-архива исчерпана, Backup чистит самые старые
-  уже-acknowledged фрагменты, затем самые старые hot-buffer-фрагменты, и только
-  потом вынужденно режет failover-архив с алертом.
+  уже-acknowledged фрагменты, затем просто самые старые failover-фрагменты;
+  hot-buffer-фрагменты удаляются только в самую последнюю очередь. При
+  корректной настройке до этого не должно доходить, потому что hot-buffer
+  обычно покрывает несколько минут и должен быть существенно меньше общей
+  backup-quota на downtime window.
 
 ## Split-brain и сетевые разделения
 
@@ -215,41 +242,82 @@ standby
 
 После восстановления Master должен выполнять repair недостающих интервалов.
 
-Целевой протокол:
+Для чтения архива не нужно сразу проектировать отдельный параллельный API.
+Предпочтительный MVP read path - использовать те же endpoints, которыми уже
+пользуется embed/player:
 
 ```text
-GET  /api/failover/streams/:stream/archive-map?from=...&to=...
-GET  /api/failover/streams/:stream/segments?from=...&to=...
-GET  /api/failover/streams/:stream/segments/:segment_id
+GET /:camera/timeline_ranges.json?from=...&to=...
+GET /:camera/recording_status.json
+GET /:camera/dvr.m3u8?start=...&end=...
+GET /:camera/index-:from-:duration.fmp4.m3u8
+GET /dvr/<camera>/...
+GET /dvr/v/<volume_id>/<camera>/...
+```
+
+Смысл:
+
+- ranges можно брать из `timeline_ranges.json` или `recording_status.json`;
+- список сегментов для конкретного missing interval можно получить из HLS
+  playlist `dvr.m3u8` / `index-*.fmp4.m3u8`;
+- сами media bytes можно скачать по segment URLs из playlist, включая
+  MultiVolume `/dvr/v/...`;
+- byte-range докачка уже поддерживается обычными media endpoints через
+  `Accept-Ranges`.
+
+Новые failover-specific endpoints нужны только там, где playback API не
+закрывает задачу:
+
+```text
+GET  /api/failover/streams/:stream/health
 POST /api/failover/streams/:stream/repair-ack
 ```
 
-`archive-map` должен возвращать компактную карту:
+Опционально позже можно добавить dedicated manifest endpoint, если HLS playlist
+окажется недостаточно удобен для больших repair-окон или для строгой проверки:
 
-- ranges;
-- gaps;
-- список hour keys;
-- segment count;
-- first/last unix ms;
+```text
+GET /api/failover/streams/:stream/segments?from=...&to=...
+```
+
+Такой endpoint не должен быть новым способом отдавать медиа, а только
+машиночитаемым manifest поверх тех же segment files. Он может вернуть то, чего
+нет в обычном HLS playlist:
+
+- checksum;
+- file size;
+- точный `volume_id`;
+- writer/source metadata, если она есть в индексах;
 - generation/fingerprint индексов;
-- storage pressure/quota status на Backup.
+- acknowledged state из failover event log/index.
+
+Для потоков в режиме `failover.mode=backup` пользовательские playback limits не
+должны применяться. Такой поток существует как резервный источник записи и
+repair-read, поэтому чтение его архива не должно расходовать viewer slots,
+попадать в HLS/WebRTC session accounting как обычный пользовательский просмотр
+и зависеть от короткой browser-session auth. Auth всё равно нужен: `peerUrl`
+должен давать service-level context для тех же read endpoints, например scoped
+token с правами `archive-read`.
 
 Алгоритм repair:
 
 1. Master строит карту своих archive ranges за `repairLookbackHours`.
-2. Master запрашивает карту Backup за тот же интервал.
+2. Master запрашивает ranges Backup через `timeline_ranges.json` или
+   `recording_status.json` за тот же интервал.
 3. Master вычисляет missing ranges с небольшим overlap-window, чтобы не
    потерять boundary keyframe/pre-roll.
-4. Master скачивает segment manifest и сами сегменты с Backup.
-5. Каждый сегмент проверяется по размеру, duration, timestamp metadata и,
+4. Master запрашивает HLS playlist Backup для missing interval и получает
+   segment URLs.
+5. Master скачивает segment files по URLs из playlist.
+6. Каждый сегмент проверяется по размеру, duration, timestamp metadata и,
    желательно, checksum.
-6. Segment импортируется в archive layout Master как обычный durable segment,
+7. Segment импортируется в archive layout Master как обычный durable segment,
    но с metadata `imported_from_backup`.
-7. Hour/camera/volume индексы пересобираются или обновляются через штатный
+8. Hour/camera/volume индексы пересобираются или обновляются через штатный
    index merge.
-8. После успешного merge Master отправляет Backup `repair-ack` с диапазонами,
+9. После успешного merge Master отправляет Backup `repair-ack` с диапазонами,
    которые можно считать реплицированными.
-9. Backup удаляет acked-фрагменты только после `repairDeleteGraceSec` и только
+10. Backup удаляет acked-фрагменты только после `repairDeleteGraceSec` и только
    если они не нужны для локального hot-buffer/failover playback.
 
 Repair должен быть идемпотентным:
@@ -285,7 +353,8 @@ hotBufferDurationSec=300
 - постоянная x2 нагрузка на камеры/RTSP-серверы;
 - часть камер может разрешать только одного клиента;
 - растёт CPU/RAM/IO на Backup;
-- требуется отдельная quota и агрессивная cleanup-политика.
+- требуется отдельная небольшая quota, но hot-buffer не должен быть первым
+  кандидатом на cleanup при исчерпании общей backup-quota.
 
 Для MVP hot-buffer лучше оставить выключенным по умолчанию.
 
@@ -325,10 +394,14 @@ requiredBackupBytes =
 Где `safetyFactor` лучше держать 1.2-1.5 на overhead, variable bitrate и
 погрешность оценки.
 
-Будущий planner может быть частью Portal/supervisor:
+В MVP это ручная/внешняя конфигурация на DVR. Будущий planner может быть частью
+Portal:
 
 - собрать инвентарь DVR-нод;
 - собрать bitrate/retention по камерам;
+- задать кластер DVR-серверов;
+- настроить Master-Backup / Master-Slave связки;
+- автоматически распределить роли и параметры резервирования в кластере;
 - предложить backup placement;
 - показать, какие ноды перегружены;
 - применить конфиг через admin API DVR;
@@ -336,46 +409,25 @@ requiredBackupBytes =
 
 ## Portal / supervisor
 
-Варианты ответственности:
+Решение для MVP: Portal не участвует в failover.
 
-### Вариант A: DVR-only
+Правила:
 
-Backup сам опрашивает Master и сам решает старт/стоп.
+- Backup сам опрашивает Master и сам решает старт/стоп;
+- Master сам выполняет repair с Backup после восстановления;
+- failover должен работать даже если Portal полностью недоступен;
+- Portal не является источником lease/fencing/active-node decisions;
+- Portal не нужен для runtime failover state transitions.
 
-Плюсы:
+Future track для Portal:
 
-- меньше зависимостей;
-- failover работает даже если Portal недоступен.
-
-Минусы:
-
-- сложнее централизованно видеть active node;
-- выше риск split-brain;
-- Portal должен отдельно узнавать, где сейчас поток активен.
-
-### Вариант B: Portal как supervisor
-
-Portal/cluster supervisor опрашивает DVR-ноды, принимает решение об active node
-и отправляет команды Backup.
-
-Плюсы:
-
-- централизованная картина кластера;
-- проще resource-aware placement;
-- проще UI и аудит решений;
-- можно добавить lease/fencing.
-
-Минусы:
-
-- Portal становится критичным для автоматического failover;
-- нужна HA-модель для самого Portal/supervisor.
-
-Практичный компромисс для MVP:
-
-- Backup умеет автономный DVR-only failover;
-- Portal читает состояния и показывает active node;
-- Portal может вручную force start/stop Backup;
-- позже Portal может стать supervisor с lease/fencing.
+- задать в Portal кластер DVR-серверов;
+- видеть ресурсы DVR-нод и protected streams;
+- планировать Master-Backup / Master-Slave связки по capacity/weights;
+- автоматически распределять роли и параметры резервирования;
+- применять сгенерированную конфигурацию на DVR через admin API;
+- показывать состояние failover pair и предупреждения;
+- позже, отдельным этапом, рассмотреть Portal/supervisor с lease/fencing.
 
 ## UI
 
@@ -388,20 +440,18 @@ Portal/cluster supervisor опрашивает DVR-ноды, принимает 
   - `Master`;
   - `Backup`;
 - для `Master` показывать:
-  - Backup DVR URL;
-  - Backup stream name;
-  - auth/token;
+  - peer URL связанного Backup-потока;
   - repair enabled;
   - repair lookback;
   - bandwidth/concurrency limits;
   - cleanup after repair;
 - для `Backup` показывать:
-  - Master health URL;
-  - Master archive map URL;
+  - peer URL связанного Master-потока;
   - poll interval;
   - failure/recovery thresholds;
   - stable recovery duration;
-  - max backup storage bytes/hours;
+  - max backup storage bytes;
+  - effective backup age по существующему `retentionDays`;
   - hot-buffer toggle/duration;
   - текущий state и last failure reason.
 
@@ -467,11 +517,10 @@ MVP-варианты:
   "name": "guma-cam-1",
   "url": "rtsp://camera/stream1",
   "recording": true,
+  "retentionDays": "3d",
   "failover": {
     "mode": "master",
-    "backupNodeUrl": "https://dvr-node-2.example",
-    "backupStreamName": "guma-cam-1-backup",
-    "authTokenRef": "failover-node-2",
+    "peerUrl": "https://dvr-node-2.example/api/failover/streams/guma-cam-1-backup?token=...",
     "repair": {
       "enabled": true,
       "pollIntervalSec": 300,
@@ -492,12 +541,10 @@ MVP-варианты:
   "name": "guma-cam-1-backup",
   "url": "rtsp://camera/stream1",
   "recording": false,
+  "retentionDays": "3d",
   "failover": {
     "mode": "backup",
-    "masterNodeUrl": "https://dvr-node-1.example",
-    "masterStreamName": "guma-cam-1",
-    "masterHealthUrl": "https://dvr-node-1.example/api/failover/streams/guma-cam-1/health",
-    "masterArchiveMapUrl": "https://dvr-node-1.example/api/failover/streams/guma-cam-1/archive-map",
+    "peerUrl": "https://dvr-node-1.example/api/failover/streams/guma-cam-1?token=...",
     "pollIntervalSec": 10,
     "failureThreshold": 3,
     "recoveryThreshold": 12,
@@ -506,7 +553,6 @@ MVP-варианты:
     "failoverStartCooldownSec": 60,
     "failoverStopDelaySec": 180,
     "backupRetentionMaxBytes": 107374182400,
-    "backupRetentionMaxHours": 72,
     "hotBuffer": {
       "enabled": false,
       "durationSec": 300
@@ -519,9 +565,7 @@ MVP-варианты:
 
 ### Этап 0. Уточнить продуктовые решения
 
-- [ ] Зафиксировать, является ли Portal только наблюдателем или supervisor.
-- [ ] Зафиксировать, нужна ли автоматическая смена active DVR в Portal UI при
-      failover.
+- [x] MVP работает без участия Portal: решения принимает DVR-side logic.
 - [ ] Зафиксировать минимальный SLA обнаружения отказа: например 30-60 секунд.
 - [ ] Зафиксировать, нужен ли hot-buffer в MVP или только как future flag.
 - [ ] Зафиксировать, можно ли считать NTP обязательным для всех DVR-нод.
@@ -531,12 +575,20 @@ MVP-варианты:
 ### Этап 1. Config/data model
 
 - [ ] Добавить stream-level `failover.mode`.
+- [ ] Добавить единое поле `failover.peerUrl` для связи Master/Backup.
+- [ ] Реализовать parser/resolver `peerUrl` в node URL, stream identity,
+      endpoints и auth context.
+- [ ] Не версионировать failover pair/generation.
+- [ ] При смене Master или имени потока показывать предупреждение о риске
+      потери возможности восстановления старых backup-интервалов.
+- [ ] При такой смене явно спрашивать, нужно ли удалить существующие архивы от
+      старого Master.
 - [ ] Добавить Master-настройки backup/repair.
 - [ ] Добавить Backup-настройки trigger/hysteresis/quota/hot-buffer.
 - [ ] Добавить validation: Master не может ссылаться сам на себя.
 - [ ] Добавить validation: Backup должен иметь `recording=false` в standby, если
       hot-buffer выключен.
-- [ ] Добавить masked secret handling для межсерверных токенов.
+- [ ] Добавить masked secret handling для `peerUrl`, если он содержит token.
 - [ ] Обновить config writer/loader и админский UI.
 - [ ] Добавить документацию в user guide.
 
@@ -561,18 +613,31 @@ MVP-варианты:
 
 ### Этап 4. Backup quota и cleanup
 
-- [ ] Вести usage backup-архива по stream/failover event.
+- [ ] Добавить локальный failover event log/index на Backup.
+- [ ] Вести usage backup-архива по failover event intervals.
+- [ ] Хранить acknowledged ranges и cleanup status отдельно от media segments.
 - [ ] Реализовать `backupRetentionMaxBytes`.
-- [ ] Реализовать `backupRetentionMaxHours`.
+- [ ] Использовать существующий `retentionDays` как age-limit backup-архива.
 - [ ] Не удалять не-acked failover data без явного warning.
-- [ ] Отдельно чистить hot-buffer как expendable cache.
+- [ ] Удалять hot-buffer только последним fallback после acknowledged и самых
+      старых failover-фрагментов.
 - [ ] Показывать estimated covered downtime.
 
-### Этап 5. Archive map и repair
+### Этап 5. Playback read path и repair
 
-- [ ] Реализовать archive-map endpoint.
-- [ ] Реализовать segment manifest endpoint.
-- [ ] Реализовать secure segment download endpoint.
+- [ ] Переиспользовать `timeline_ranges.json` / `recording_status.json` для
+      карты доступных ranges на Backup.
+- [ ] Переиспользовать `dvr.m3u8` / `index-*.fmp4.m3u8` как segment manifest
+      для missing intervals.
+- [ ] Переиспользовать `/dvr/...` и `/dvr/v/...` для скачивания segment bytes.
+- [ ] Добавить service-level auth для межсерверного archive-read через
+      `peerUrl`.
+- [ ] Не применять пользовательские playback client limits к потокам с
+      `failover.mode=backup`.
+- [ ] Не учитывать чтение backup-потоков в HLS/WebRTC session accounting как
+      обычный пользовательский просмотр.
+- [ ] Опционально добавить dedicated manifest endpoint только если HLS playlist
+      недостаточен для checksum/metadata/больших окон.
 - [ ] На Master добавить gap detection against Backup.
 - [ ] Импортировать Backup segments в локальный archive layout.
 - [ ] Обновлять/пересобирать hour/camera indexes после import.
@@ -581,16 +646,25 @@ MVP-варианты:
 - [ ] Реализовать deferred cleanup на Backup после ack.
 - [ ] Добавить retry/resume для частично скачанных сегментов.
 
-### Этап 6. Portal awareness
+### Этап 6. Hot-buffer
 
-- [ ] В Portal хранить failover pair/active node state или получать его из DVR.
-- [ ] Показывать, что поток сейчас обслуживается Backup.
-- [ ] Для live/player использовать active node, если Master down.
-- [ ] Для archive playback явно показывать gaps/источник, если seamless merge
-      ещё не выполнен.
-- [ ] Добавить cluster dashboard.
+- [ ] Добавить режим короткой постоянной записи на Backup.
+- [ ] Ограничить hot-buffer отдельной quota.
+- [ ] Проверить камеры с single-client RTSP.
+- [ ] Добавить UI warning про x2 network/camera load.
+- [ ] В repair учитывать hot-buffer при закрытии интервала перед отказом.
 
-### Этап 7. Resource-aware placement planner
+### Этап 7. Future Portal cluster planner
+
+- [ ] В Portal задать кластер DVR-серверов.
+- [ ] Получать resource metrics DVR-нод.
+- [ ] Показывать protected streams и текущие failover states.
+- [ ] Планировать Master-Backup / Master-Slave связки по capacity/weights.
+- [ ] Автоматически распределять роли и параметры резервирования.
+- [ ] Применять сгенерированную конфигурацию через DVR admin API.
+- [ ] Добавить cluster dashboard и dry-run warnings.
+
+### Этап 8. Resource-aware placement planner internals
 
 - [ ] Собрать resource metrics DVR-нод.
 - [ ] Считать estimated bitrate по потокам.
@@ -599,14 +673,6 @@ MVP-варианты:
 - [ ] Проверять, что отказ одной ноды не перегружает оставшиеся.
 - [ ] Добавить dry-run план и список warnings.
 - [ ] Добавить применение плана через API.
-
-### Этап 8. Hot-buffer
-
-- [ ] Добавить режим короткой постоянной записи на Backup.
-- [ ] Ограничить hot-buffer отдельной quota.
-- [ ] Проверить камеры с single-client RTSP.
-- [ ] Добавить UI warning про x2 network/camera load.
-- [ ] В repair учитывать hot-buffer при закрытии интервала перед отказом.
 
 ### Этап 9. Тестирование и эксплуатация
 
@@ -655,19 +721,23 @@ MVP-варианты:
 1. Backup пишет failover-архив.
 2. Достигается `backupRetentionMaxBytes`.
 3. Если есть acked-фрагменты, они удаляются первыми.
-4. Если acked-фрагментов нет, система поднимает warning.
-5. Не-acked failover data удаляется только по явно описанной emergency policy.
+4. Если acked-фрагментов нет, удаляются самые старые failover-фрагменты с
+   warning о сокращении покрываемого downtime window.
+5. Hot-buffer удаляется только в последнюю очередь; при правильной sizing-модели
+   общей backup-quota этого происходить не должно.
 
 ## Открытые вопросы
 
-- Должен ли Portal быть обязательным supervisor или только UI-наблюдателем?
-- Нужно ли в MVP автоматически переключать пользователя на Backup live/player?
+- Нужен ли в будущем Portal/supervisor с lease/fencing, или Portal должен
+  остаться только cluster planner/configurator?
+- Нужно ли после MVP автоматически переключать пользователя на Backup
+  live/player через Portal?
 - Какой минимальный downtime detection target нужен в продукте: 10, 30, 60
   секунд?
 - Какие камеры реально выдерживают два одновременных RTSP consumer'а для
   hot-buffer?
-- Нужно ли делать failover pair immutable после создания, чтобы не ломать
-  repair history?
+- Нужно ли при смене Master или имени потока по умолчанию предлагать удалить
+  существующие backup-архивы старой связки или только предупреждать?
 - Где хранить node identity и межсерверные secrets?
 - Нужно ли запрещать backup placement на ноды с той же physical rack/power
   domain?
