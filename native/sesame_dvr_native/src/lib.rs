@@ -1647,6 +1647,27 @@ fn nif_export_fmp4_preview<'a>(
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
+fn nif_export_fmp4_concat<'a>(
+    env: Env<'a>,
+    input_paths: Vec<String>,
+    output_path: String,
+    frame_duration_seconds: f64,
+) -> NifResult<Term<'a>> {
+    if let Err(error) = license_guard::require_any(&["mp4_export", "archive"]) {
+        return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
+    }
+
+    if let Err(e) = &*FFMPEG_INIT {
+        return Ok((atoms::error(), e.clone()).encode(env));
+    }
+
+    match export_fmp4_concat(&input_paths, &output_path, frame_duration_seconds) {
+        Ok(()) => Ok(atoms::ok().encode(env)),
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
 fn nif_export_jpeg<'a>(
     env: Env<'a>,
     input_url: String,
@@ -5490,6 +5511,165 @@ fn export_mp4(
         .map_err(|e| format!("write_trailer_failed:{e}"))?;
 
     Ok(())
+}
+
+fn export_fmp4_concat(
+    input_paths: &[String],
+    output_path: &str,
+    frame_duration_seconds: f64,
+) -> Result<(), String> {
+    if input_paths.is_empty() {
+        return Err("empty_input_list".to_string());
+    }
+
+    let frame_duration_seconds =
+        if frame_duration_seconds.is_finite() && frame_duration_seconds > 0.0 {
+            frame_duration_seconds
+        } else {
+            return Err("invalid_frame_duration".to_string());
+        };
+
+    let mut first_ictx = open_concat_input(&input_paths[0])?;
+    let mut octx =
+        format::output_as(output_path, "mp4").map_err(|e| format!("output_open_failed:{e}"))?;
+
+    let (first_stream_index, first_time_base, first_codec_id, output_stream_index) = {
+        let first_stream = first_ictx
+            .streams()
+            .best(media::Type::Video)
+            .ok_or_else(|| "no_video_stream".to_string())?;
+        let first_stream_index = first_stream.index();
+        let first_time_base = first_stream.time_base();
+        let first_codec_id = first_stream.parameters().id();
+
+        let mut ost = octx
+            .add_stream(encoder::find(codec::Id::None))
+            .map_err(|e| format!("output_stream_create_failed:{e}"))?;
+        ost.set_parameters(first_stream.parameters());
+        set_output_codec_tag(&mut ost, first_codec_id);
+
+        (
+            first_stream_index,
+            first_time_base,
+            first_codec_id,
+            ost.index(),
+        )
+    };
+
+    let mut output_options = Dictionary::new();
+    output_options.set("movflags", DIRECT_ARCHIVE_MP4_MOVFLAGS);
+    octx.write_header_with(output_options)
+        .map_err(|e| format!("write_header_failed:{e}"))?;
+
+    let output_time_base = octx
+        .stream(output_stream_index)
+        .ok_or_else(|| "output_stream_missing".to_string())?
+        .time_base();
+    let frame_duration_ticks = duration_limit_ticks(frame_duration_seconds, output_time_base)
+        .ok_or_else(|| "invalid_frame_duration".to_string())?
+        .max(1);
+    let mut next_dts = 0_i64;
+    let mut frames_written = 0_usize;
+
+    if write_first_video_packet_for_concat(
+        &mut first_ictx,
+        &input_paths[0],
+        first_stream_index,
+        first_time_base,
+        first_codec_id,
+        &mut octx,
+        output_stream_index,
+        output_time_base,
+        frame_duration_ticks,
+        &mut next_dts,
+    )? {
+        frames_written += 1;
+    }
+
+    for input_path in input_paths.iter().skip(1) {
+        let mut ictx = open_concat_input(input_path)?;
+        let (stream_index, time_base, codec_id) = {
+            let stream = ictx
+                .streams()
+                .best(media::Type::Video)
+                .ok_or_else(|| format!("no_video_stream:{input_path}"))?;
+            (stream.index(), stream.time_base(), stream.parameters().id())
+        };
+
+        if codec_id != first_codec_id {
+            return Err(format!(
+                "video_codec_mismatch:{}:{:?}!={:?}",
+                input_path, codec_id, first_codec_id
+            ));
+        }
+
+        if write_first_video_packet_for_concat(
+            &mut ictx,
+            input_path,
+            stream_index,
+            time_base,
+            first_codec_id,
+            &mut octx,
+            output_stream_index,
+            output_time_base,
+            frame_duration_ticks,
+            &mut next_dts,
+        )? {
+            frames_written += 1;
+        }
+    }
+
+    if frames_written == 0 {
+        return Err("no_video_packets".to_string());
+    }
+
+    octx.write_trailer()
+        .map_err(|e| format!("write_trailer_failed:{e}"))?;
+
+    Ok(())
+}
+
+fn open_concat_input(input_path: &str) -> Result<format::context::Input, String> {
+    let mut input_options = Dictionary::new();
+    input_options.set("fflags", "+genpts");
+
+    format::input_with_dictionary(input_path, input_options)
+        .map_err(|e| format!("input_open_failed:{input_path}:{e}"))
+}
+
+fn write_first_video_packet_for_concat(
+    ictx: &mut format::context::Input,
+    input_path: &str,
+    input_stream_index: usize,
+    input_time_base: Rational,
+    expected_codec_id: codec::Id,
+    octx: &mut format::context::Output,
+    output_stream_index: usize,
+    output_time_base: Rational,
+    frame_duration_ticks: i64,
+    next_dts: &mut i64,
+) -> Result<bool, String> {
+    for (stream, mut packet) in ictx.packets() {
+        if stream.index() != input_stream_index {
+            continue;
+        }
+
+        if stream.parameters().id() != expected_codec_id {
+            return Err(format!("video_codec_mismatch:{input_path}"));
+        }
+
+        packet.rescale_ts(input_time_base, output_time_base);
+        packet.set_stream(output_stream_index);
+        packet.set_position(-1);
+        packet.set_pts(Some(*next_dts));
+        packet.set_dts(Some(*next_dts));
+        packet.set_duration(frame_duration_ticks);
+        write_packet_to_output(&packet, octx, false)?;
+        *next_dts = (*next_dts).saturating_add(frame_duration_ticks);
+        return Ok(true);
+    }
+
+    Err(format!("no_video_packet:{input_path}"))
 }
 
 fn duration_limit_ticks(seconds: f64, time_base: Rational) -> Option<i64> {
