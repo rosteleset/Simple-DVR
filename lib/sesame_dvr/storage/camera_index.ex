@@ -6,6 +6,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.EventLogStore
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.IndexNaming
@@ -27,7 +28,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   def paths(%Volume{} = volume, camera_name) when is_binary(camera_name) do
     volume
     |> ArchiveStorage.camera_path(camera_name)
-    |> index_paths()
+    |> index_paths([])
   end
 
   def load(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
@@ -36,7 +37,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     camera_path
     |> index_paths(volume, camera_name, opts)
     |> Enum.flat_map(fn index_path ->
-      case load_index_path(index_path, volume.id, camera_name) do
+      case load_index_path(index_path, volume.id, camera_name, opts) do
         {:ok, index} -> [{index_path, index}]
         :error -> []
       end
@@ -68,6 +69,9 @@ defmodule SesameDvr.Storage.CameraIndex do
          :ok <- File.write(tmp_path, payload),
          :ok <- File.rename(tmp_path, index_path),
          :ok <- maybe_clear_reader_cache(opts) do
+      CameraIndexCache.invalidate(index_path)
+      CameraIndexCache.invalidate_dir(Path.dirname(index_path))
+
       {:ok, index}
     else
       {:error, _reason} = error ->
@@ -178,7 +182,14 @@ defmodule SesameDvr.Storage.CameraIndex do
   def delete_camera(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
     volume
     |> paths(camera_name)
-    |> Enum.each(&File.rm/1)
+    |> Enum.each(fn index_path ->
+      File.rm(index_path)
+      CameraIndexCache.invalidate(index_path)
+    end)
+
+    volume
+    |> ArchiveStorage.camera_path(camera_name)
+    |> CameraIndexCache.invalidate_dir()
 
     maybe_clear_reader_cache(opts)
   end
@@ -873,16 +884,23 @@ defmodule SesameDvr.Storage.CameraIndex do
     if Keyword.get(opts, :load_writer_only, false) do
       [path(volume, camera_name, writer_id: writer_id(volume, opts))]
     else
-      index_paths(camera_path)
+      index_paths(camera_path, opts)
     end
   end
 
-  defp index_paths(camera_path) do
-    camera_path
-    |> Path.join(".camera_index*.term")
-    |> Path.wildcard(match_dot: true)
-    |> Enum.filter(&camera_index_term_path?/1)
-    |> Enum.sort_by(&index_path_sort_key/1)
+  defp index_paths(camera_path, opts) do
+    CameraIndexCache.get_or_list_paths(
+      :camera_index_paths,
+      camera_path,
+      fn ->
+        camera_path
+        |> Path.join(".camera_index*.term")
+        |> Path.wildcard(match_dot: true)
+        |> Enum.filter(&camera_index_term_path?/1)
+        |> Enum.sort_by(&index_path_sort_key/1)
+      end,
+      opts
+    )
   end
 
   defp camera_index_term_path?(path) do
@@ -899,9 +917,20 @@ defmodule SesameDvr.Storage.CameraIndex do
     end
   end
 
-  defp load_index_path(index_path, volume_id, camera_name) do
-    with {:ok, body} <- File.read(index_path),
-         {:ok, index} <- decode(body),
+  defp load_index_path(index_path, volume_id, camera_name, opts) do
+    with {:ok, index} <-
+           CameraIndexCache.get_or_load(
+             index_path,
+             fn ->
+               with {:ok, body} <- File.read(index_path),
+                    {:ok, index} <- decode(body) do
+                 {:ok, index}
+               else
+                 _other -> :error
+               end
+             end,
+             opts
+           ),
          :ok <- validate(index, volume_id, camera_name) do
       {:ok, index}
     else
