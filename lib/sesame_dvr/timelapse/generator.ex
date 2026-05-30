@@ -810,24 +810,21 @@ defmodule SesameDvr.Timelapse.Generator do
 
   defp contiguous_timelapse_slots?(_previous, _entry, _slot_ms), do: false
 
-  defp playlist_entries_for_chunk(config, camera, [entry]) do
-    case playlist_entry(config, camera, entry) do
-      nil -> []
-      entry -> [entry]
-    end
-  end
-
   defp playlist_entries_for_chunk(config, camera, entries) when is_list(entries) do
-    if length(entries) == timelapse_chunk_frame_count(config, camera) do
-      case playlist_chunk_entry(config, camera, entries) do
-        nil ->
-          raw_playlist_entries(config, camera, entries)
+    max_count = timelapse_chunk_frame_count(config, camera)
 
-        entry ->
-          [entry]
-      end
-    else
-      raw_playlist_entries(config, camera, entries)
+    cond do
+      max_count <= 1 ->
+        raw_playlist_entries(config, camera, entries)
+
+      length(entries) == max_count ->
+        case playlist_chunk_entry(config, camera, entries) do
+          nil -> []
+          entry -> [entry]
+        end
+
+      true ->
+        []
     end
   end
 
