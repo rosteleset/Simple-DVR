@@ -446,7 +446,15 @@ video {
 }
 
 .player-app.is-timelapse-archive #selection-toggle,
-.player-app.is-timelapse-archive #timeline-zoom {
+.player-app.is-timelapse-archive #timeline-zoom,
+.player-app.is-timelapse-archive #speed-select,
+.player-app.is-timelapse-archive #download-button,
+.player-app.is-timelapse-archive #jump-button,
+.player-app.is-timelapse-archive #jump-input,
+.player-app.is-timelapse-archive #seek-back,
+.player-app.is-timelapse-archive #seek-forward,
+.player-app.is-timelapse-archive #mute-toggle,
+.player-app.is-timelapse-archive #clock {
   display: none;
 }
 
@@ -569,6 +577,10 @@ video {
 .range-bar {
   background: var(--accent);
   box-shadow: 0 0 10px rgba(34, 181, 115, 0.22);
+}
+
+.timelapse-range-bar {
+  opacity: 0.86;
 }
 
 .gap-bar {

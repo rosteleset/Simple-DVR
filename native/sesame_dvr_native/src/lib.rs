@@ -1553,6 +1553,7 @@ fn nif_export_mp4<'a>(env: Env<'a>, input_url: String, output_path: String) -> N
         None,
         false,
         false,
+        None,
     ) {
         Ok(()) => Ok(atoms::ok().encode(env)),
         Err(reason) => Ok((atoms::error(), reason).encode(env)),
@@ -1595,6 +1596,7 @@ fn nif_export_mp4_preview<'a>(
         max_duration,
         true,
         false,
+        None,
     ) {
         Ok(()) => Ok(atoms::ok().encode(env)),
         Err(reason) => Ok((atoms::error(), reason).encode(env)),
@@ -1637,6 +1639,7 @@ fn nif_export_fmp4_preview<'a>(
         max_duration,
         true,
         true,
+        max_duration,
     ) {
         Ok(()) => Ok(atoms::ok().encode(env)),
         Err(reason) => Ok((atoms::error(), reason).encode(env)),
@@ -5339,6 +5342,7 @@ fn export_mp4(
     max_duration_seconds: Option<f64>,
     video_only: bool,
     fragmented: bool,
+    force_single_video_frame_duration_seconds: Option<f64>,
 ) -> Result<(), String> {
     let mut input_options = Dictionary::new();
     input_options.set("fflags", "+genpts");
@@ -5417,6 +5421,13 @@ fn export_mp4(
         (Some(seconds), Some(stream)) => duration_limit_ticks(seconds, stream.time_base()),
         _ => None,
     };
+    let forced_video_duration_ticks = match (
+        force_single_video_frame_duration_seconds,
+        video_output_index.and_then(|index| octx.stream(index)),
+    ) {
+        (Some(seconds), Some(stream)) => duration_limit_ticks(seconds, stream.time_base()),
+        _ => None,
+    };
 
     for (stream, mut packet) in ictx.packets() {
         let ist_index = stream.index();
@@ -5446,11 +5457,17 @@ fn export_mp4(
             false,
         );
 
-        if Some(mapped as usize) == video_output_index {
+        let video_packet = Some(mapped as usize) == video_output_index;
+
+        if video_packet {
             if let (Some(limit_ticks), Some(dts)) = (video_limit_ticks, packet.dts()) {
                 if dts >= limit_ticks {
                     break;
                 }
+            }
+
+            if let Some(duration_ticks) = forced_video_duration_ticks {
+                packet.set_duration(duration_ticks);
             }
         }
 
@@ -5461,6 +5478,10 @@ fn export_mp4(
             &mut octx,
             interleaved_output,
         )?;
+
+        if video_packet && forced_video_duration_ticks.is_some() {
+            break;
+        }
     }
 
     flush_pending_packets(&mut pending_packets, &mut octx)?;
