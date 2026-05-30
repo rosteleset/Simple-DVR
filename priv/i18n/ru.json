@@ -365,6 +365,7 @@
     "memory": "Память",
     "metricsAuthBasic": "Basic auth",
     "metricsAuthBearer": "Bearer token",
+    "metricsAuthDisabled": "отключено",
     "metricsAuthMode": "Авторизация /metrics",
     "metricsAuthNone": "нет",
     "metricsBasicPassword": "Metrics basic пароль",

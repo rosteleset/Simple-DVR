@@ -18,14 +18,19 @@ defmodule SesameDvr.Web.MetricsController do
   def show(conn) do
     config = Store.get()
 
-    if authorized?(conn, config) do
-      conn
-      |> put_resp_header("content-type", @openmetrics_content_type)
-      |> send_resp(200, render_openmetrics(config))
-    else
-      conn
-      |> put_authenticate_header(config)
-      |> send_resp(401, "Unauthorized\n")
+    cond do
+      metrics_disabled?(config) ->
+        send_resp(conn, 404, "Not Found\n")
+
+      authorized?(conn, config) ->
+        conn
+        |> put_resp_header("content-type", @openmetrics_content_type)
+        |> send_resp(200, render_openmetrics(config))
+
+      true ->
+        conn
+        |> put_authenticate_header(config)
+        |> send_resp(401, "Unauthorized\n")
     end
   end
 
@@ -122,6 +127,9 @@ defmodule SesameDvr.Web.MetricsController do
     |> Enum.join("")
     |> Kernel.<>("# EOF\n")
   end
+
+  defp metrics_disabled?(%Config{metrics_auth_mode: "disabled"}), do: true
+  defp metrics_disabled?(_config), do: false
 
   defp authorized?(_conn, %Config{metrics_auth_mode: mode}) when mode in [nil, "", "none"],
     do: true

@@ -10,7 +10,7 @@ defmodule SesameDvr.Config do
 
   @supported_interface_languages ~w(ru en de fr es it pt bg pl zh ja ko ar hy)
   @preview_jpeg_scales ~w(240p 320p 480p 720p 1080p original)
-  @metrics_auth_modes ~w(none bearer basic)
+  @metrics_auth_modes ~w(disabled none bearer basic)
   @stream_name_pattern ~r/^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u
   @stream_name_max_length 128
 

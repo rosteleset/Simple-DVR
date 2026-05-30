@@ -1222,6 +1222,17 @@ defmodule SesameDvr.Web.StreamControllerTest do
     refute Map.has_key?(persisted, legacy_key("PruneMirroredLegacyEnabled"))
     refute Map.has_key?(persisted, legacy_key("PruneMirroredLegacyMinAgeSeconds"))
     assert is_list(persisted["cameras"])
+
+    disable_metrics_conn =
+      conn(:patch, "/api/config", Jason.encode!(%{"metricsAuthMode" => "disabled"}))
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert disable_metrics_conn.status == 200
+    assert %{"metricsAuthMode" => "disabled"} = Jason.decode!(disable_metrics_conn.resp_body)
+
+    persisted = config_path |> File.read!() |> Jason.decode!()
+    assert persisted["metricsAuthMode"] == "disabled"
   end
 
   test "updates storage config through global admin config", %{config_path: config_path} do

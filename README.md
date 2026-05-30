@@ -171,7 +171,7 @@ Key parameters:
 - `archiveStaleRestartEnabled`: stale-archive watchdog; when the ingest producer is alive but new segments stop appearing, the stream is restarted
 - `archiveStaleRestartAfterSeconds`: stale-archive delay before restarting the ingest producer, defaults to 300 seconds
 - `authBackendUrl`: optional global authorization backend URL compatible with Flussonic play auth requests
-- `metricsAuthMode`: `/metrics` authorization mode for Prometheus/OpenMetrics: `none`, `bearer`, or `basic`
+- `metricsAuthMode`: `/metrics` availability/auth mode for Prometheus/OpenMetrics: `disabled`, `none`, `bearer`, or `basic`; `disabled` makes `/metrics` return `404`
 - `metricsBearerToken`, `metricsBasicUsername`, `metricsBasicPassword`: write-only `/metrics` credentials; only hashes are stored in `config.json`
 - `webrtcUdpPortRange`: optional UDP port range for native WebRTC ICE sockets, for example `40000-40100`; leave empty or omit it to use the OS ephemeral range
 - `cameras[]`: camera list (`name`, `source`, `sourceType`, `enabled`, `retentionDays`, `disableAudio`, `ingestProducer`, `authMode`, `authToken`)
@@ -381,8 +381,8 @@ curl -X PUT http://127.0.0.1:3000/streamer/api/v3/streams/sib.lenina18 \
 curl 'http://127.0.0.1:3000/streamer/api/v3/streams?select=name&stats.alive=false&stats.running=true&limit=1000&stats.bytes_in=0' \
   -H 'authorization: <management-token>'
 
-# Prometheus/OpenMetrics endpoint. Depending on metricsAuthMode, use no auth,
-# Authorization: Bearer <metrics-token>, or Basic auth.
+# Prometheus/OpenMetrics endpoint. Depending on metricsAuthMode, use disabled,
+# no auth, Authorization: Bearer <metrics-token>, or Basic auth.
 curl http://127.0.0.1:3000/metrics
 ```
 

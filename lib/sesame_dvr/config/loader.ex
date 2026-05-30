@@ -99,10 +99,9 @@ defmodule SesameDvr.Config.Loader do
   defp build_config(_raw), do: {:error, :invalid_config_format}
 
   defp metrics_auth_mode_value(raw, key, default) do
-    case string_value(raw, key, default) do
-      value when value in ["none", "bearer", "basic"] -> value
-      _other -> default
-    end
+    value = string_value(raw, key, default)
+
+    if value in Config.metrics_auth_modes(), do: value, else: default
   end
 
   defp secret_hash_value(raw, hash_key, plain_key, kind) do

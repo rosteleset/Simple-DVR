@@ -497,10 +497,13 @@ Flussonic-like dashboards; сейчас Sesame DVR не считает playback 
 Авторизация `/metrics` задаётся отдельно от admin UI и playback tokens в
 `Настройки -> Global config`:
 
-- `Metrics auth mode`: `none`, `bearer` или `basic`;
+- `Metrics auth mode`: `disabled`, `none`, `bearer` или `basic`;
 - `Metrics bearer token`: write-only token для `Authorization: Bearer ...`;
 - `Metrics basic username`;
 - `Metrics basic password`: write-only пароль Basic auth.
+
+Режим `disabled` полностью выключает выдачу метрик: `GET /metrics` отвечает
+`404`. Режим `none` оставляет endpoint открытым без авторизации.
 
 Raw secrets не сохраняются в `config.json`: после сохранения остаются только
 hash-поля. Если поле token/password в UI оставить пустым, текущий сохранённый
@@ -699,7 +702,7 @@ segments переходят на другой writable volume. Сводка arch
 - `Also generate JPG frames`;
 - `Metrics auth mode`, `Metrics bearer token`, `Metrics basic username`,
   `Metrics basic password` - отдельная авторизация Prometheus endpoint
-  `/metrics`;
+  `/metrics`; режим `disabled` выключает endpoint;
 - `Archive stale restart`.
 
 Меняйте эти параметры аккуратно: они влияют на все камеры и runtime-нагрузку.

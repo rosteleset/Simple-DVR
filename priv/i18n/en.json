@@ -365,6 +365,7 @@
     "memory": "Memory",
     "metricsAuthBasic": "Basic auth",
     "metricsAuthBearer": "Bearer token",
+    "metricsAuthDisabled": "disabled",
     "metricsAuthMode": "/metrics auth",
     "metricsAuthNone": "none",
     "metricsBasicPassword": "Metrics basic password",

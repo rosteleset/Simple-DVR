@@ -20,7 +20,8 @@ GET /metrics
 - содержит метрики по каждому потоку с labels `server_id` и `name`;
 - завершается строкой `# EOF`;
 - не использует management token и playback token потоков;
-- имеет отдельную настройку авторизации: `none`, `bearer` или `basic`.
+- имеет отдельную настройку доступности/авторизации: `disabled`, `none`,
+  `bearer` или `basic`.
 
 ## Настройки
 
@@ -28,7 +29,7 @@ GET /metrics
 
 | Поле | Значение | Назначение |
 | --- | --- | --- |
-| `metricsAuthMode` | `none`, `bearer`, `basic` | Режим авторизации `/metrics`. Default: `none`. |
+| `metricsAuthMode` | `disabled`, `none`, `bearer`, `basic` | Режим доступности/авторизации `/metrics`. Default: `none`. |
 | `metricsBearerToken` | string | Write-only token для `Authorization: Bearer ...`. |
 | `metricsBasicUsername` | string | Username для Basic auth. Обязателен при `metricsAuthMode=basic`. |
 | `metricsBasicPassword` | string | Write-only password для Basic auth. |
@@ -74,6 +75,7 @@ https://<host>/admin
    - `Metrics basic логин`;
    - `Metrics basic пароль`.
 3. Выберите режим:
+   - `отключено` для полного выключения endpoint;
    - `нет` для открытого endpoint;
    - `Bearer token` для Prometheus с bearer token;
    - `Basic auth` для Prometheus с basic auth.
@@ -105,6 +107,25 @@ curl -sS \
       metricsBasicPasswordConfigured
     }'
 ```
+
+### Отключить endpoint
+
+```bash
+curl -sS -X PATCH \
+  -H "Authorization: Bearer $MGMT_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"metricsAuthMode":"disabled"}' \
+  "$DVR_URL/api/config"
+```
+
+После этого:
+
+```bash
+curl -i "$DVR_URL/metrics"
+```
+
+Запрос должен вернуть `404`. В этом режиме Sesame DVR не отдаёт OpenMetrics
+body, даже если передать старый bearer token или Basic credentials.
 
 ### Открытый endpoint без авторизации
 
@@ -442,6 +463,7 @@ groups:
 
 ## Security Notes
 
+- Если Prometheus не используется, выставьте `metricsAuthMode=disabled`.
 - Для production не оставляйте `metricsAuthMode=none`, если `/metrics`
   доступен не только из private network.
 - Предпочтительно использовать HTTPS.
@@ -462,6 +484,11 @@ groups:
 - правильность `Authorization: Bearer ...`;
 - для Basic auth - username и password;
 - что после ротации secret Prometheus был перезапущен или перечитал config.
+
+### `404 Not Found`
+
+Если `GET /metrics` возвращает `404`, проверьте `metricsAuthMode`. При
+`metricsAuthMode=disabled` endpoint намеренно выключен и не отдаёт метрики.
 
 ### Prometheus показывает `up == 0`
 

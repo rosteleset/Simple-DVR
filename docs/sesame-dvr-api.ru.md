@@ -224,12 +224,15 @@ timestamps под последовательное воспроизведени�
 | `GET` | `/metrics` | `metricsAuthMode` | OpenMetrics snapshot для Prometheus. |
 
 `/metrics` не использует management auth и не зависит от playback token
-отдельных потоков. Endpoint защищается отдельными глобальными настройками:
+отдельных потоков. Endpoint включается и защищается отдельными глобальными настройками:
 
-- `metricsAuthMode`: `none`, `bearer` или `basic`; default `none`;
+- `metricsAuthMode`: `disabled`, `none`, `bearer` или `basic`; default `none`;
 - `metricsBearerToken`: write-only token для `Authorization: Bearer ...`;
 - `metricsBasicUsername`: обязательный username для Basic auth;
 - `metricsBasicPassword`: write-only password для Basic auth.
+
+При `metricsAuthMode=disabled` endpoint остаётся в router, но отвечает `404`
+и не отдаёт OpenMetrics body.
 
 В `config.json` raw secrets не сохраняются: сервер пишет
 `metricsBearerTokenHash` и `metricsBasicPasswordHash`. `GET /api/config`

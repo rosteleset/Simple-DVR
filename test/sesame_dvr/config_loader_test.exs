@@ -118,6 +118,12 @@ defmodule SesameDvr.Config.LoaderTest do
            )
   end
 
+  test "loads disabled metrics endpoint mode" do
+    assert {:ok, config} = Loader.from_map(%{"metricsAuthMode" => "disabled"})
+
+    assert config.metrics_auth_mode == "disabled"
+  end
+
   test "rejects camera names with slash" do
     path = Path.join(System.tmp_dir!(), "sms_loader_#{System.unique_integer([:positive])}.json")
 

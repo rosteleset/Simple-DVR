@@ -98,6 +98,15 @@ defmodule SesameDvr.Web.MetricsControllerTest do
              ~r/sesame_dvr_stream_input_packets_total\{name="#{camera.name}",server_id="[^"]+"\} 12/
   end
 
+  test "returns not found when metrics endpoint is disabled" do
+    :sys.replace_state(Store, fn config -> %{config | metrics_auth_mode: "disabled"} end)
+
+    conn = conn(:get, "/metrics") |> Router.call([])
+
+    assert conn.status == 404
+    assert conn.resp_body == "Not Found\n"
+  end
+
   test "supports bearer auth for metrics", %{camera: camera} do
     token = "metrics-token"
 
