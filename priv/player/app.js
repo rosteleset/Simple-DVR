@@ -242,13 +242,17 @@
 
   function startInitialPlayback() {
     if (state.dvrEnabled) {
-      loadRanges().finally(() => {
-        if (state.requestedStart) {
-          guarded(() => playArchiveAt(state.requestedStart));
-        } else if (state.autoplay) {
-          guarded(playLive);
-        }
-      });
+      if (state.requestedStart) {
+        guarded(() => playArchiveAt(state.requestedStart)).finally(() => {
+          loadRanges().catch(() => {});
+        });
+      } else {
+        loadRanges().finally(() => {
+          if (state.autoplay) {
+            guarded(playLive);
+          }
+        });
+      }
       state.rangeTimer = window.setInterval(() => guarded(loadRanges), RANGE_REFRESH_MS);
       state.rangeGrowthTimer = window.setInterval(optimisticGrowLatestRange, RANGE_GROWTH_MS);
       state.motionTimer = window.setInterval(() => guarded(invalidateMotionIntervals), RANGE_REFRESH_MS);
@@ -895,6 +899,11 @@
       window.clearTimeout(state.rangesLoadTimer);
       state.rangesLoadTimer = null;
     }
+  }
+
+  async function ensureArchiveRangesForUnix(unix) {
+    await ensureExactRangesForUnix(unix);
+    if (state.ranges.length === 0 || !availableArchiveTime(unix)) await loadRanges();
   }
 
   function finiteNumber(value) {
@@ -2004,8 +2013,7 @@
 
     previewArchiveSeek(availableArchiveTime(unix));
 
-    if (state.ranges.length === 0) await loadRanges();
-    await ensureExactRangesForUnix(unix);
+    await ensureArchiveRangesForUnix(unix);
 
     const start = availableArchiveTime(unix);
     if (!start) throw new Error("Нет записи на выбранное время");
@@ -2082,8 +2090,7 @@
     if (!state.dvrEnabled) throw new Error("DVR disabled");
     previewArchiveSeek(availableArchiveTime(unix));
 
-    if (state.ranges.length === 0) await loadRanges();
-    await ensureExactRangesForUnix(unix);
+    await ensureArchiveRangesForUnix(unix);
 
     const start = availableArchiveTime(unix);
     if (!start) throw new Error("Нет записи на выбранное время");
