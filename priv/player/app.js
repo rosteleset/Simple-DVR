@@ -2218,7 +2218,6 @@
     if (!els.playbackModeMenu) return;
     const options = [];
     if (state.dvrEnabled) options.push({ mode: "archive", label: "Archive" });
-    if (state.dvrEnabled) options.push({ mode: "motion-archive", label: "Events" });
     if (state.dvrEnabled && timelapseAvailable()) options.push({ mode: "timelapse", label: "Timelapse" });
     options.push({ mode: "live-hls", label: "Live HLS" });
     if (webRtcLiveAvailable()) options.push({ mode: "live-webrtc", label: "Live WebRTC" });
@@ -2239,7 +2238,6 @@
   }
 
   function currentPlaybackMode() {
-    if (state.mode === "archive" && state.archivePlaybackMode === "motion") return "motion-archive";
     if (state.mode === "archive" && state.archivePlaybackMode === "timelapse") return "timelapse";
     if (state.mode === "archive") return "archive";
     if (state.mode === "live" && state.livePlaybackMode === "webrtc") return "live-webrtc";
@@ -2258,17 +2256,6 @@
       resetMotionArchiveMap();
       resetMotionPlaybackWindows();
       return playArchiveAt(target, { plainArchive: true, skipMotionAlign: true });
-    }
-    if (mode === "motion-archive") {
-      if (!state.dvrEnabled) return;
-      if (state.ranges.length === 0) await loadRanges();
-      const target = archiveMenuTarget();
-      if (!target) throw new Error("Нет записи на выбранное время");
-      if (state.mode === "archive" && state.archivePlaybackMode === "motion") return;
-      state.archivePlaybackMode = "motion";
-      resetMotionArchiveMap();
-      resetMotionPlaybackWindows();
-      return playArchiveAt(target);
     }
     if (mode === "timelapse") {
       if (!state.dvrEnabled || !timelapseAvailable()) return;
