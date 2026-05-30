@@ -25,6 +25,11 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   @restart_backoff_max_ms 5 * 60_000
   @restart_jitter_max_ms 30_000
   @restart_success_reset_seconds 120
+  @startup_start_jitter_max_ms 15_000
+  @startup_fast_restart_window_ms 10 * 60_000
+  @startup_restart_base_delay_ms 10_000
+  @startup_restart_backoff_max_ms 60_000
+  @startup_restart_jitter_max_ms 10_000
   @compact_memory_threshold_bytes 1_000_000
   @metadata_persist_retry_ms 60_000
 
@@ -60,10 +65,12 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
     config = Store.get()
     recording_enabled = RuntimeState.runtime_enabled?(camera.name, camera.enabled)
+    runner_started_at_ms = System.monotonic_time(:millisecond)
 
-    if recording_enabled do
-      send(self(), :start_ffmpeg)
-    end
+    startup_timer =
+      if recording_enabled do
+        Process.send_after(self(), :start_ffmpeg, startup_start_jitter_ms(camera))
+      end
 
     schedule_health_check()
 
@@ -75,7 +82,8 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       port: nil,
       os_pid: nil,
       ffmpeg_started_at_unix: nil,
-      restart_timer: nil,
+      runner_started_at_ms: runner_started_at_ms,
+      restart_timer: startup_timer,
       restart_failures: 0,
       restart_delay_ms: config.ffmpeg_restart_delay_ms,
       camera_stop_timeout_ms: config.camera_stop_timeout_ms,
@@ -745,12 +753,38 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   defp restart_failures(_state), do: 0
 
   defp restart_backoff_ms(state, restart_failures) do
-    base_delay_ms = max(restart_delay_ms(state), 1)
+    base_delay_ms = restart_base_delay_ms(state)
     exponent = restart_failures |> max(1) |> Kernel.-(1) |> min(10)
     factor = Integer.pow(2, exponent)
 
-    min(base_delay_ms * factor, @restart_backoff_max_ms)
+    min(base_delay_ms * factor, restart_backoff_max_ms(state))
   end
+
+  defp restart_base_delay_ms(state) do
+    configured_delay_ms = max(restart_delay_ms(state), 1)
+
+    if startup_fast_restart?(state) do
+      min(configured_delay_ms, @startup_restart_base_delay_ms)
+    else
+      configured_delay_ms
+    end
+  end
+
+  defp restart_backoff_max_ms(state) do
+    if startup_fast_restart?(state) do
+      min(@restart_backoff_max_ms, @startup_restart_backoff_max_ms)
+    else
+      @restart_backoff_max_ms
+    end
+  end
+
+  defp startup_fast_restart?(%{runner_started_at_ms: started_at_ms})
+       when is_integer(started_at_ms) do
+    elapsed_ms = System.monotonic_time(:millisecond) - started_at_ms
+    elapsed_ms >= 0 and elapsed_ms <= @startup_fast_restart_window_ms
+  end
+
+  defp startup_fast_restart?(_state), do: false
 
   defp restart_jitter_ms(_state, _restart_failures, delay_ms) when delay_ms <= 0, do: 0
 
@@ -759,9 +793,15 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       delay_ms
       |> div(2)
       |> max(1_000)
-      |> min(@restart_jitter_max_ms)
+      |> min(restart_jitter_max_ms(state))
 
     :erlang.phash2({restart_jitter_key(state), restart_failures}, jitter_window_ms + 1)
+  end
+
+  defp restart_jitter_max_ms(state) do
+    if startup_fast_restart?(state),
+      do: @startup_restart_jitter_max_ms,
+      else: @restart_jitter_max_ms
   end
 
   defp restart_jitter_key(%{camera: %{name: name}}) when is_binary(name) and name != "",
@@ -771,6 +811,13 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     do: source
 
   defp restart_jitter_key(_state), do: :unknown
+
+  defp startup_start_jitter_ms(%Camera{} = camera) do
+    :erlang.phash2(
+      {:startup_start, restart_jitter_key(%{camera: camera})},
+      @startup_start_jitter_max_ms + 1
+    )
+  end
 
   defp maybe_reset_restart_backoff(state) do
     if restart_failures(state) > 0 and stable_uptime?(state) do

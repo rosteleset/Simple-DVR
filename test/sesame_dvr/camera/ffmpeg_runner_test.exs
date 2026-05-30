@@ -153,4 +153,58 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     assert Process.read_timer(second_state.restart_timer) <= 3_000
     Process.cancel_timer(second_state.restart_timer)
   end
+
+  test "uses faster capped restart backoff during runner startup recovery window" do
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream", enabled: true}
+
+    state = %{
+      camera: camera,
+      recording_enabled: true,
+      port: :old_port,
+      os_pid: nil,
+      producer_handle: nil,
+      ffmpeg_started_at_unix: nil,
+      runner_started_at_ms: System.monotonic_time(:millisecond),
+      restart_timer: nil,
+      restart_failures: 2,
+      restart_delay_ms: 30_000,
+      log_partial: ""
+    }
+
+    assert {:noreply, next_state} = FFmpegRunner.handle_info({:EXIT, :old_port, :normal}, state)
+    assert next_state.restart_failures == 3
+
+    delay_ms = Process.read_timer(next_state.restart_timer)
+    assert delay_ms > 30_000
+    assert delay_ms <= 50_000
+
+    Process.cancel_timer(next_state.restart_timer)
+  end
+
+  test "returns to normal restart backoff after startup recovery window" do
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream", enabled: true}
+
+    state = %{
+      camera: camera,
+      recording_enabled: true,
+      port: :old_port,
+      os_pid: nil,
+      producer_handle: nil,
+      ffmpeg_started_at_unix: nil,
+      runner_started_at_ms: System.monotonic_time(:millisecond) - 11 * 60_000,
+      restart_timer: nil,
+      restart_failures: 2,
+      restart_delay_ms: 30_000,
+      log_partial: ""
+    }
+
+    assert {:noreply, next_state} = FFmpegRunner.handle_info({:EXIT, :old_port, :normal}, state)
+    assert next_state.restart_failures == 3
+
+    delay_ms = Process.read_timer(next_state.restart_timer)
+    assert delay_ms > 100_000
+    assert delay_ms <= 150_000
+
+    Process.cancel_timer(next_state.restart_timer)
+  end
 end
