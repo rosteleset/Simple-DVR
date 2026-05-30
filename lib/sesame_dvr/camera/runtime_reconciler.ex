@@ -23,6 +23,7 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   @startup_recovery_window_ms 30 * 60_000
   @archive_stale_restart_jitter_seconds 120
   @archive_stale_restart_cooldown_ms 5 * 60_000
+  @archive_stale_live_input_grace_seconds 30 * 60
   @heap_shrink_threshold_bytes 32 * 1024 * 1024
 
   def start_link(_opts) do
@@ -161,7 +162,7 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
       archive_stale_restart_in_cooldown?(camera.name, cycle, now_ms) ->
         cycle
 
-      not stale_archive?(runtime, latest_unix, threshold) ->
+      not archive_stale_for_restart?(runtime, latest_unix, threshold) ->
         cycle
 
       cycle.stale_restarts >= cycle.max_stale_restarts ->
@@ -176,20 +177,66 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
     end
   end
 
-  defp stale_archive?(runtime, latest_unix, threshold) do
+  @doc false
+  def archive_stale_for_restart?(
+        runtime,
+        latest_unix,
+        threshold,
+        now_unix_ms \\ System.system_time(:millisecond)
+      ) do
     uptime = runtime.ffmpeg_uptime_seconds || 0
 
     cond do
       uptime < threshold ->
         false
 
+      recent_ingest_activity?(runtime, now_unix_ms, threshold) ->
+        stale_with_live_input?(uptime, latest_unix, now_unix_ms, threshold)
+
       is_integer(latest_unix) ->
-        System.system_time(:second) - latest_unix > threshold
+        archive_lag_seconds(latest_unix, now_unix_ms) > threshold
 
       true ->
         true
     end
   end
+
+  defp stale_with_live_input?(uptime, latest_unix, now_unix_ms, threshold) do
+    grace_seconds = max(threshold, @archive_stale_live_input_grace_seconds)
+
+    if is_integer(latest_unix) do
+      archive_lag_seconds(latest_unix, now_unix_ms) > grace_seconds
+    else
+      uptime > grace_seconds
+    end
+  end
+
+  defp archive_lag_seconds(latest_unix, now_unix_ms) do
+    max(div(now_unix_ms, 1_000) - latest_unix, 0)
+  end
+
+  defp recent_ingest_activity?(runtime, now_unix_ms, threshold) do
+    stats = Map.get(runtime, :ingest_stats, %{})
+    last_packet_unix_ms = stat_int(stats, :lastPacketUnixMs)
+
+    is_integer(last_packet_unix_ms) and last_packet_unix_ms > 0 and
+      now_unix_ms - last_packet_unix_ms <= max(threshold, 60) * 1_000 and
+      ingest_processed_packets?(stats)
+  end
+
+  defp ingest_processed_packets?(stats) do
+    Enum.any?([:packetsTotal, :bytesIn, :writePacketNs], &(stat_int(stats, &1) > 0))
+  end
+
+  defp stat_int(stats, key) when is_map(stats) and is_atom(key) do
+    case Map.get(stats, key) || Map.get(stats, Atom.to_string(key)) do
+      value when is_integer(value) -> value
+      value when is_float(value) -> trunc(value)
+      _other -> 0
+    end
+  end
+
+  defp stat_int(_stats, _key), do: 0
 
   defp restart_stale_archive(camera_name, runtime, threshold, jitter_seconds, latest_unix) do
     lag_seconds = latest_unix && max(System.system_time(:second) - latest_unix, 0)

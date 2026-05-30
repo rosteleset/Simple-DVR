@@ -79,6 +79,40 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
            ] = entries
   end
 
+  test "can build self-initializing fmp4 entries from persisted metadata without opening media files" do
+    {config, camera_name, _root} = config_fixture()
+
+    entries =
+      PlaylistEntries.build(
+        config,
+        camera_name,
+        [
+          %{
+            relative: "2024/06/15/14/1000.fmp4",
+            unix: 1000,
+            duration: 4.25,
+            duration_exact: true,
+            layout: :archive_fmp4,
+            init_byterange: %{offset: 0, length: 24},
+            segment_byterange: %{offset: 24, length: 92},
+            init_signature: "abcdef"
+          }
+        ],
+        hydrate_media_metadata: false
+      )
+
+    assert [
+             %{
+               segment_uri: "/dvr/cam1/2024/06/15/14/1000.mp4",
+               init_uri: "/dvr/cam1/2024/06/15/14/1000.mp4",
+               init_byterange: %{offset: 0, length: 24},
+               segment_byterange: %{offset: 24, length: 92},
+               duration: 4.25,
+               duration_exact: true
+             }
+           ] = entries
+  end
+
   test "marks gaps and timeline resets as discontinuities" do
     {config, camera_name, root} = config_fixture()
 
