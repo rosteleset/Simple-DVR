@@ -69,6 +69,8 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert js_conn.resp_body =~ "motion_events.json"
     assert js_conn.resp_body =~ "playback_info.json"
     assert js_conn.resp_body =~ "playWebRtcLive"
+    assert js_conn.resp_body =~ "motion-archive"
+    assert js_conn.resp_body =~ "Events"
     assert js_conn.resp_body =~ "Live WebRTC"
     assert js_conn.resp_body =~ "Live HLS"
     assert js_conn.resp_body =~ "withPlaybackToken"
