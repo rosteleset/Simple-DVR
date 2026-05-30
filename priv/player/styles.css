@@ -862,19 +862,6 @@ video {
   fill: currentColor;
 }
 
-.timelapse-playback-toggle {
-  border-color: rgba(91, 168, 255, 0.42);
-  background: rgba(255, 255, 255, 0.94);
-  color: #155aa2;
-}
-
-.timelapse-playback-toggle:hover,
-.timelapse-playback-toggle:focus-visible {
-  border-color: rgba(91, 168, 255, 0.74);
-  background: #fff;
-  color: #0f4f95;
-}
-
 .timelapse-playback-toggle .timelapse-icon {
   width: 24px;
   height: 24px;
