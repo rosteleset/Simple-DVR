@@ -450,6 +450,21 @@ defmodule SesameDvr.Native.FFmpegIngest do
     error -> {:error, error}
   end
 
+  def export_fmp4_concat(input_paths, output_path, frame_duration_seconds)
+      when is_list(input_paths) and is_binary(output_path) and
+             (is_integer(frame_duration_seconds) or is_float(frame_duration_seconds)) do
+    input_paths = Enum.filter(input_paths, &is_binary/1)
+    frame_duration_seconds = max(frame_duration_seconds * 1.0, 0.0)
+
+    case nif_export_fmp4_concat(input_paths, output_path, frame_duration_seconds) do
+      :ok -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    error -> {:error, error}
+  end
+
   def export_jpeg(input_url, output_path, target_width \\ 0)
 
   def export_jpeg(input_url, output_path, target_width)
@@ -899,6 +914,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_export_fmp4_preview(_input_url, _output_path, _duration_seconds),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_export_fmp4_concat(_input_paths, _output_path, _frame_duration_seconds),
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_export_jpeg(_input_url, _output_path, _target_width),

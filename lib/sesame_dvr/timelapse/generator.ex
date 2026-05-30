@@ -24,6 +24,8 @@ defmodule SesameDvr.Timelapse.Generator do
   @hour_ms 3_600_000
   @day_ms 86_400_000
   @filename_regex ~r/^(\d+)_(\d+)_timelapse\.mp4$/
+  @chunk_filename_regex ~r/^(\d+)_(\d+)_(\d+)_timelapse_chunk\.mp4$/
+  @chunk_version "v1"
 
   def enabled?(%Camera{timelapse_enabled: true, source_type: source_type})
       when source_type not in ["image", "multi_bitrate_hls"],
@@ -164,10 +166,7 @@ defmodule SesameDvr.Timelapse.Generator do
     entries =
       config
       |> timelapse_entries(camera.name, start_ms, end_ms)
-      |> dedupe_timelapse_entries()
-      |> Enum.sort_by(&{&1.slot_unix_ms, &1.volume_id, &1.relative})
-      |> Enum.map(&playlist_entry(config, camera, &1))
-      |> Enum.reject(&is_nil/1)
+      |> build_playlist_entries(config, camera)
 
     if entries == [] do
       {:error, :empty_timelapse}
@@ -321,8 +320,8 @@ defmodule SesameDvr.Timelapse.Generator do
     entries
     |> dedupe_timelapse_entries()
     |> Enum.sort_by(&{&1.slot_unix_ms, &1.volume_id, &1.relative})
-    |> Enum.map(&playlist_entry(config, camera, &1))
-    |> Enum.reject(&is_nil/1)
+    |> timelapse_entry_chunks(config, camera)
+    |> Enum.flat_map(&playlist_entries_for_chunk(config, camera, &1))
   end
 
   defp timelapse_entry_from_file(volume, hour_path, relative_prefix, filename) do
@@ -387,6 +386,170 @@ defmodule SesameDvr.Timelapse.Generator do
     end
   end
 
+  defp timelapse_entry_chunks(entries, _config, _camera) when entries == [], do: []
+
+  defp timelapse_entry_chunks(entries, %Config{} = config, %Camera{} = camera) do
+    max_count = timelapse_chunk_frame_count(config, camera)
+    slot_ms = timelapse_slot_duration_ms(config, camera)
+
+    entries
+    |> Enum.reduce([], fn entry, chunks ->
+      case chunks do
+        [] ->
+          [[entry]]
+
+        [current | rest] ->
+          previous = List.last(current)
+
+          if length(current) < max_count and contiguous_timelapse_slots?(previous, entry, slot_ms) do
+            [current ++ [entry] | rest]
+          else
+            [[entry], current | rest]
+          end
+      end
+    end)
+    |> Enum.reverse()
+  end
+
+  defp contiguous_timelapse_slots?(previous, entry, slot_ms)
+       when is_map(previous) and is_map(entry) and is_integer(slot_ms) and slot_ms > 0 do
+    entry.slot_unix_ms == previous.slot_unix_ms + slot_ms
+  end
+
+  defp contiguous_timelapse_slots?(_previous, _entry, _slot_ms), do: false
+
+  defp playlist_entries_for_chunk(config, camera, [entry]) do
+    case playlist_entry(config, camera, entry) do
+      nil -> []
+      entry -> [entry]
+    end
+  end
+
+  defp playlist_entries_for_chunk(config, camera, entries) when is_list(entries) do
+    case playlist_chunk_entry(config, camera, entries) do
+      nil ->
+        entries
+        |> Enum.map(&playlist_entry(config, camera, &1))
+        |> Enum.reject(&is_nil/1)
+
+      entry ->
+        [entry]
+    end
+  end
+
+  defp playlist_chunk_entry(config, %Camera{} = camera, entries) do
+    with {:ok, chunk} <- ensure_timelapse_chunk(config, camera, entries),
+         %Config.Storage.Volume{} = volume <- ArchiveStorage.volume(config, chunk.volume_id),
+         {:ok, info} <- MP4SegmentInfo.for_file(chunk.full_path),
+         %{init: init, media: media} <- info do
+      segment_uri = ArchiveStorage.volume_timelapse_url(volume, camera.name, chunk.relative)
+
+      %{
+        segment_uri: segment_uri,
+        init_uri: segment_uri,
+        init_byterange: init,
+        segment_byterange: media,
+        duration: chunk.frame_count * frame_duration(camera),
+        duration_exact: true,
+        discontinuity: true,
+        init_discontinuity_key:
+          "timelapse-chunk:#{chunk.start_unix_ms}:#{chunk.end_unix_ms}:#{Map.get(info, :init_signature, chunk.relative)}",
+        program_date_time: program_date_time(chunk.start_unix_ms)
+      }
+    else
+      _other -> nil
+    end
+  end
+
+  defp ensure_timelapse_chunk(_config, _camera, entries)
+       when not is_list(entries) or entries == [],
+       do: {:error, :empty_chunk}
+
+  defp ensure_timelapse_chunk(%Config{} = config, %Camera{} = camera, entries) do
+    first = hd(entries)
+    last = List.last(entries)
+
+    with %Config.Storage.Volume{} = volume <- ArchiveStorage.volume(config, first.volume_id),
+         {:ok, relative} <- timelapse_chunk_relative(first, last, length(entries)),
+         full_path when is_binary(full_path) <-
+           ArchiveStorage.timelapse_path(volume, camera.name, relative) do
+      chunk = %{
+        volume_id: volume.id,
+        relative: relative,
+        full_path: full_path,
+        frame_count: length(entries),
+        start_unix_ms: first.slot_unix_ms,
+        end_unix_ms: last.slot_unix_ms + timelapse_slot_duration_ms(config, camera)
+      }
+
+      if File.regular?(full_path) do
+        {:ok, chunk}
+      else
+        build_timelapse_chunk(camera, entries, full_path, chunk)
+      end
+    else
+      _other -> {:error, :invalid_chunk}
+    end
+  end
+
+  defp timelapse_chunk_relative(first, last, count)
+       when is_map(first) and is_map(last) and is_integer(count) and count > 0 do
+    with start_ms when is_integer(start_ms) <- Map.get(first, :slot_unix_ms),
+         end_ms when is_integer(end_ms) <- Map.get(last, :slot_unix_ms),
+         hour_key <- hour_key_from_unix_ms(start_ms) do
+      filename = "#{start_ms}_#{end_ms}_#{count}_timelapse_chunk.mp4"
+      {:ok, Path.join(["_chunks", @chunk_version, hour_key, filename])}
+    else
+      _other -> {:error, :invalid_chunk}
+    end
+  end
+
+  defp build_timelapse_chunk(%Camera{} = camera, entries, full_path, chunk) do
+    input_paths = Enum.map(entries, & &1.full_path)
+
+    if Enum.all?(input_paths, &File.regular?/1) do
+      File.mkdir_p!(Path.dirname(full_path))
+      tmp_path = "#{full_path}.#{System.unique_integer([:positive])}.tmp"
+
+      case export_timelapse_chunk(input_paths, tmp_path, frame_duration(camera)) do
+        :ok ->
+          if File.exists?(full_path) do
+            _ = File.rm(tmp_path)
+            {:ok, chunk}
+          else
+            File.rename!(tmp_path, full_path)
+            DiskFlowMetrics.record_file_written(full_path)
+            {:ok, chunk}
+          end
+
+        {:error, reason} ->
+          _ = File.rm(tmp_path)
+          Logger.debug("timelapse chunk export failed for #{camera.name}: #{inspect(reason)}")
+          {:error, reason}
+      end
+    else
+      {:error, :missing_chunk_source}
+    end
+  end
+
+  defp timelapse_chunk_frame_count(%Config{} = config, %Camera{} = camera) do
+    segment_duration =
+      case config.segment_duration do
+        duration when is_number(duration) and duration > 0 -> duration
+        _other -> default_segment_duration()
+      end
+
+    max(1, round(segment_duration * playback_fps(camera)))
+  end
+
+  defp default_segment_duration do
+    struct(Config).segment_duration
+  end
+
+  defp timelapse_slot_duration_ms(%Config{} = config, %Camera{} = camera) do
+    max(div(@hour_ms, frames_per_hour(config, camera)), 1)
+  end
+
   defp timelapse_entry_in_range?(_slot_ms, nil, nil), do: true
 
   defp timelapse_entry_in_range?(slot_ms, start_ms, end_ms)
@@ -427,11 +590,14 @@ defmodule SesameDvr.Timelapse.Generator do
     base = ArchiveStorage.timelapse_camera_path(volume, camera_name)
 
     if File.dir?(base) do
-      base
-      |> list_hour_paths()
-      |> Enum.reduce(report, fn hour_path, acc ->
-        cleanup_timelapse_hour(hour_path, cutoff_ms, acc)
-      end)
+      report =
+        base
+        |> list_hour_paths()
+        |> Enum.reduce(report, fn hour_path, acc ->
+          cleanup_timelapse_hour(hour_path, cutoff_ms, acc)
+        end)
+
+      cleanup_timelapse_chunks(base, cutoff_ms, report)
     else
       report
     end
@@ -454,6 +620,52 @@ defmodule SesameDvr.Timelapse.Generator do
       [slot_string, _source_string] ->
         with {slot_ms, ""} <- Integer.parse(slot_string),
              true <- slot_ms < cutoff_ms,
+             full_path <- Path.join(hour_path, filename),
+             {:ok, stat} <- File.stat(full_path),
+             :ok <- File.rm(full_path) do
+          report
+          |> increment(:deleted_files, 1)
+          |> increment(:deleted_bytes, Map.get(stat, :size, 0))
+        else
+          _other -> report
+        end
+
+      _other ->
+        report
+    end
+  end
+
+  defp cleanup_timelapse_chunks(base, cutoff_ms, report) do
+    chunks_base = Path.join([base, "_chunks", @chunk_version])
+
+    if File.dir?(chunks_base) do
+      chunks_base
+      |> list_hour_paths()
+      |> Enum.reduce(report, fn hour_path, acc ->
+        cleanup_timelapse_chunk_hour(hour_path, cutoff_ms, acc)
+      end)
+    else
+      report
+    end
+  end
+
+  defp cleanup_timelapse_chunk_hour(hour_path, cutoff_ms, report) do
+    report =
+      hour_path
+      |> list_files()
+      |> Enum.reduce(report, fn filename, acc ->
+        cleanup_timelapse_chunk_file(hour_path, filename, cutoff_ms, acc)
+      end)
+
+    _ = remove_empty_dirs_up(hour_path, 5)
+    report
+  end
+
+  defp cleanup_timelapse_chunk_file(hour_path, filename, cutoff_ms, report) do
+    case Regex.run(@chunk_filename_regex, filename, capture: :all_but_first) do
+      [start_string, _end_string, _count_string] ->
+        with {start_ms, ""} <- Integer.parse(start_string),
+             true <- start_ms < cutoff_ms,
              full_path <- Path.join(hour_path, filename),
              {:ok, stat} <- File.stat(full_path),
              :ok <- File.rm(full_path) do
@@ -523,6 +735,13 @@ defmodule SesameDvr.Timelapse.Generator do
     case Application.get_env(:sesame_dvr, :timelapse_fmp4_export_fun) do
       fun when is_function(fun, 3) -> fun.(input_url, output_path, duration)
       _other -> FFmpegIngest.export_fmp4_preview(input_url, output_path, duration)
+    end
+  end
+
+  defp export_timelapse_chunk(input_paths, output_path, frame_duration) do
+    case Application.get_env(:sesame_dvr, :timelapse_chunk_export_fun) do
+      fun when is_function(fun, 3) -> fun.(input_paths, output_path, frame_duration)
+      _other -> FFmpegIngest.export_fmp4_concat(input_paths, output_path, frame_duration)
     end
   end
 

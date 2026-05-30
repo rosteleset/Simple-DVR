@@ -880,31 +880,74 @@
     });
     if (!response.ok) return null;
 
-    const starts = (await response.text())
-      .split(/\r?\n/)
-      .map((line) => line.match(/^#EXT-X-PROGRAM-DATE-TIME:(.+)$/)?.[1])
-      .filter(Boolean)
-      .map((value) => Date.parse(value) / 1000)
-      .filter(Number.isFinite)
-      .sort((a, b) => a - b);
-
-    if (starts.length === 0) return null;
-    const start = starts[0];
-    const end = starts[starts.length - 1] + timelapseSlotSeconds();
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
-    return { start: Math.floor(start), end: Math.ceil(end) };
+    return timelapseBoundsFromPlaylistText(await response.text());
   }
 
   function timelapseBoundsFromHlsDetails(details) {
     const fragments = Array.isArray(details?.fragments) ? details.fragments : [];
-    const starts = fragments
-      .map(timelapseFragmentProgramDateTime)
-      .filter(Number.isFinite)
-      .sort((a, b) => a - b);
-    if (starts.length === 0) return null;
+    return timelapseBoundsFromFragments(
+      fragments
+        .map((fragment) => ({
+          start: timelapseFragmentProgramDateTime(fragment),
+          duration: Number(fragment?.duration)
+        }))
+        .filter((fragment) => Number.isFinite(fragment.start))
+    );
+  }
 
-    const start = starts[0];
-    const end = starts[starts.length - 1] + timelapseSlotSeconds();
+  function timelapseBoundsFromPlaylistText(text) {
+    const fragments = [];
+    let pendingProgramDateTime = null;
+    let pendingDuration = null;
+
+    String(text || "")
+      .split(/\r?\n/)
+      .forEach((line) => {
+        const programDateTime = line.match(/^#EXT-X-PROGRAM-DATE-TIME:(.+)$/)?.[1];
+        if (programDateTime) {
+          const parsed = Date.parse(programDateTime) / 1000;
+          pendingProgramDateTime = Number.isFinite(parsed) ? parsed : null;
+          return;
+        }
+
+        const extinf = line.match(/^#EXTINF:([0-9.]+)/)?.[1];
+        if (extinf) {
+          const duration = Number(extinf);
+          pendingDuration = Number.isFinite(duration) && duration > 0 ? duration : null;
+          return;
+        }
+
+        if (pendingProgramDateTime !== null && line && !line.startsWith("#")) {
+          fragments.push({
+            start: pendingProgramDateTime,
+            duration: pendingDuration
+          });
+          pendingProgramDateTime = null;
+          pendingDuration = null;
+        }
+      });
+
+    return timelapseBoundsFromFragments(fragments);
+  }
+
+  function timelapseBoundsFromFragments(fragments) {
+    const scale = timelapseWallSecondsPerMediaSecond();
+    const ranges = fragments
+      .map((fragment) => {
+        const start = Number(fragment.start);
+        const duration = Number(fragment.duration);
+        const wallDuration =
+          Number.isFinite(duration) && duration > 0 && Number.isFinite(scale) && scale > 0
+            ? duration * scale
+            : timelapseSlotSeconds();
+        return { start, end: start + wallDuration };
+      })
+      .filter((range) => Number.isFinite(range.start) && Number.isFinite(range.end) && range.end > range.start);
+
+    if (ranges.length === 0) return null;
+
+    const start = Math.min(...ranges.map((range) => range.start));
+    const end = Math.max(...ranges.map((range) => range.end));
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
     return {
       start: Math.floor(start),
