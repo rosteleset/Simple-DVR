@@ -811,6 +811,28 @@
     return state.archiveStart + mediaTime * timelapseWallSecondsPerMediaSecond();
   }
 
+  function timelapseTimelineArchiveTime(value) {
+    if (!timelapsePlaybackActive()) return null;
+    if (!Number.isFinite(value) || !Number.isFinite(state.archiveStart) || !Number.isFinite(state.archiveEnd)) {
+      return null;
+    }
+    return Math.min(Math.max(value, state.archiveStart), state.archiveEnd);
+  }
+
+  function timelapseMediaDuration() {
+    if (!Number.isFinite(state.archiveStart) || !Number.isFinite(state.archiveEnd) || state.archiveEnd <= state.archiveStart) {
+      return 0;
+    }
+    return (state.archiveEnd - state.archiveStart) / timelapseWallSecondsPerMediaSecond();
+  }
+
+  function setTimelapseTimelineView(start, end) {
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
+    state.viewStart = start;
+    state.viewEnd = end;
+    state.timelineWindow = "all";
+  }
+
   async function loadRanges() {
     if (!state.dvrEnabled) return;
     const key = rangeViewKey() || "initial";
@@ -1219,6 +1241,11 @@
       return;
     }
 
+    if (timelapsePlaybackActive()) {
+      renderTimelapseTimeline();
+      return;
+    }
+
     const span = state.viewEnd - state.viewStart;
     const visibleRanges = [];
 
@@ -1238,6 +1265,20 @@
     updateZoomButtons();
     ensureRangesForView();
     ensureMotionIntervalsForView();
+  }
+
+  function renderTimelapseTimeline() {
+    const span = state.viewEnd - state.viewStart;
+    const mediaStart = timelapseMediaTimeForArchive(state.viewStart);
+    const mediaEnd = timelapseMediaTimeForArchive(state.viewEnd);
+    const mediaDuration = timelapseMediaDuration();
+
+    renderTimelapseTicks(span, mediaStart, mediaEnd);
+    renderMarkers();
+
+    els.rangeLabel.textContent =
+      `Timelapse ${formatMediaClock(mediaStart)} - ${formatMediaClock(mediaEnd)} / ${formatMediaClock(mediaDuration)}`;
+    updateZoomButtons();
   }
 
   function appendBar(className, start, end, span, titleSuffix = "") {
@@ -1497,6 +1538,8 @@
         : currentPlaybackUnix();
     if (!Number.isFinite(archiveEnd)) return;
 
+    if (state.archivePlaybackMode === "timelapse") return;
+
     if (state.archivePlaybackMode === "motion") {
       if (state.motionArchiveContinuing) return;
       const nextStart = motionArchivePlaybackActive()
@@ -1595,6 +1638,54 @@
     }
   }
 
+  function renderTimelapseTicks(span, mediaStart, mediaEnd) {
+    const mediaSpan = Math.max(mediaEnd - mediaStart, 1 / timelapsePlaybackFps());
+    const width = Math.max(els.timeline.clientWidth, 1);
+    const interval = tickInterval(mediaSpan, width);
+    renderTimelapseMinorTicks(span, interval, mediaStart, mediaEnd);
+
+    const firstTick = Math.ceil(mediaStart / interval) * interval;
+    const maxTicks = Math.ceil(width / Math.max(TICK_MIN_SPACING_PX * 0.5, 1)) + 4;
+    const scale = timelapseWallSecondsPerMediaSecond();
+    let rendered = 0;
+
+    for (let media = firstTick; media <= mediaEnd && rendered < maxTicks; media += interval) {
+      const archiveUnix = state.archiveStart + media * scale;
+      const ratio = (archiveUnix - state.viewStart) / span;
+      if (ratio < -0.02 || ratio > 1.02) continue;
+      const tick = document.createElement("span");
+      tick.className = "timeline-tick";
+      tick.style.left = `${ratio * 100}%`;
+      tick.textContent = formatMediaClock(media);
+      els.ticks.appendChild(tick);
+      rendered += 1;
+    }
+  }
+
+  function renderTimelapseMinorTicks(span, interval, mediaStart, mediaEnd) {
+    const minorInterval = interval / 5;
+    if (!Number.isFinite(minorInterval) || minorInterval <= 0) return;
+
+    const firstMinor = Math.ceil(mediaStart / minorInterval) * minorInterval;
+    const maxMinorTicks = Math.ceil(els.timeline.clientWidth / 14) + 10;
+    const scale = timelapseWallSecondsPerMediaSecond();
+    let rendered = 0;
+
+    for (let media = firstMinor; media <= mediaEnd && rendered < maxMinorTicks; media += minorInterval) {
+      const majorRatio = media / interval;
+      if (Math.abs(majorRatio - Math.round(majorRatio)) < 0.001) continue;
+
+      const archiveUnix = state.archiveStart + media * scale;
+      const ratio = (archiveUnix - state.viewStart) / span;
+      if (ratio < -0.02 || ratio > 1.02) continue;
+      const tick = document.createElement("span");
+      tick.className = "timeline-minor-tick";
+      tick.style.left = `${ratio * 100}%`;
+      els.ticks.appendChild(tick);
+      rendered += 1;
+    }
+  }
+
   function renderMinorTicks(span, interval) {
     const minorInterval = interval / 5;
     if (!Number.isFinite(minorInterval) || minorInterval <= 0) return;
@@ -1627,6 +1718,10 @@
     els.liveMarker.classList.remove("is-visible");
     positionMarker(els.playhead, state.playheadUnix, false);
     updateSelectionToggle();
+    if (timelapsePlaybackActive()) {
+      hideExportSelection();
+      return;
+    }
     renderExportSelection();
   }
 
@@ -1812,6 +1907,7 @@
     marker.style.left = `${ratio * 100}%`;
     marker.classList.add("is-visible");
     if (isLive) marker.title = "live";
+    else if (timelapsePlaybackActive()) marker.title = formatMediaClock(timelapseMediaTimeForArchive(unix));
   }
 
   function updateZoomButtons() {
@@ -1821,6 +1917,7 @@
   }
 
   function setTimelineWindow(value) {
+    if (timelapsePlaybackActive()) return;
     state.timelineWindow = value === "all" ? "all" : String(Number(value));
     if (!state.allStart || !state.allEnd) return;
     state.allEnd = timelineFutureMaxEnd(liveTimelineSpan(state.playheadUnix || nowUnix()));
@@ -1837,6 +1934,7 @@
   }
 
   function zoomTimeline(direction) {
+    if (timelapsePlaybackActive()) return;
     if (!state.dvrEnabled || !state.viewStart || !state.viewEnd || !state.allStart || !state.allEnd) return;
     const span = state.viewEnd - state.viewStart;
     const nextSpan = span * (direction === "in" ? 0.5 : 2);
@@ -2092,6 +2190,7 @@
     els.liveButton.classList.remove("is-live");
     updateArchivePlaybackToggle();
     updateJumpInput();
+    updateTimelineBounds();
     ensurePlayheadVisible(start);
 
     const startIso = new Date(start * 1000).toISOString();
@@ -2150,7 +2249,8 @@
     els.liveButton.classList.remove("is-live");
     updateArchivePlaybackToggle();
     updateJumpInput();
-    ensurePlayheadVisible(start);
+    setTimelapseTimelineView(start, end);
+    renderTimeline();
 
     const params = new URLSearchParams({
       start: new Date(start * 1000).toISOString(),
@@ -3307,7 +3407,18 @@
   function seekRelative(delta) {
     const current = currentPlaybackUnix();
     if (!current) return;
-    const target = current + delta;
+    const target = timelapsePlaybackActive()
+      ? current + delta * timelapseWallSecondsPerMediaSecond()
+      : current + delta;
+    if (timelapsePlaybackActive()) {
+      const clamped = timelapseTimelineArchiveTime(target);
+      if (!Number.isFinite(clamped)) return;
+      setVideoMediaTime(timelapseMediaTimeForArchive(clamped));
+      state.playheadUnix = clamped;
+      updateClock();
+      renderMarkers();
+      return;
+    }
     if (motionArchivePlaybackActive()) {
       return seekMotionArchivePlayback(target);
     }
@@ -3573,7 +3684,7 @@
     const drag = state.timelineDrag;
     const distance = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
     const span = drag.viewEnd - drag.viewStart;
-    const canPan = span < Math.round(state.allEnd - state.allStart) - 1;
+    const canPan = !timelapsePlaybackActive() && span < Math.round(state.allEnd - state.allStart) - 1;
     if (!drag.moved && distance >= TIMELINE_DRAG_THRESHOLD_PX) {
       drag.moved = true;
       setTimelinePanning(true);
@@ -3609,7 +3720,7 @@
     releaseTimelinePointerCapture(event.pointerId);
 
     hideTimelineTooltip();
-    if (!drag.moved && drag.seekOnClick && lowerTimelineLane(event)) {
+    if (!drag.moved && drag.seekOnClick && (timelapsePlaybackActive() || lowerTimelineLane(event))) {
       seekTimelineAt(event);
     }
   }
@@ -3657,6 +3768,7 @@
   }
 
   function beginTimelinePinch() {
+    if (timelapsePlaybackActive()) return false;
     if (!state.allStart || !state.allEnd) return false;
     const points = Array.from(state.timelinePointers.values()).slice(0, 2);
     if (points.length < 2) return false;
@@ -3715,6 +3827,7 @@
 
   function handleTimelineWheel(event) {
     if (!state.dvrEnabled || !state.viewStart || !state.viewEnd || !state.allStart || !state.allEnd) return;
+    if (timelapsePlaybackActive()) return;
     event.preventDefault();
     const followLive = state.mode === "live" && state.liveFollow;
 
@@ -3759,7 +3872,10 @@
     const move = (moveEvent) => {
       if (!state.playheadDrag || state.playheadDrag.pointerId !== moveEvent.pointerId) return;
       moveEvent.preventDefault();
-      const unix = availableArchiveTime(timelineUnix(moveEvent) + state.playheadDrag.offset);
+      const rawUnix = timelineUnix(moveEvent) + state.playheadDrag.offset;
+      const unix = timelapsePlaybackActive()
+        ? timelapseTimelineArchiveTime(rawUnix)
+        : availableArchiveTime(rawUnix);
       if (!unix) return;
       state.playheadDrag.unix = unix;
       state.playheadUnix = unix;
@@ -3781,6 +3897,11 @@
       els.playhead.removeEventListener("pointerup", done);
       els.playhead.removeEventListener("pointercancel", done);
       if (doneEvent.type === "pointercancel") return;
+      if (timelapsePlaybackActive()) {
+        setVideoMediaTime(timelapseMediaTimeForArchive(unix));
+        restorePlaybackStatus();
+        return;
+      }
       playArchiveAt(unix).catch((error) => setStatus(error.message || String(error), "error"));
     };
 
@@ -3802,9 +3923,24 @@
       guarded(() => seekRelative(KEYBOARD_SEEK_SECONDS));
     } else if (event.key === "Home") {
       event.preventDefault();
+      if (timelapsePlaybackActive()) {
+        setVideoMediaTime(0);
+        state.playheadUnix = state.archiveStart;
+        updateClock();
+        renderMarkers();
+        return;
+      }
       playArchiveAt(state.allStart).catch((error) => setStatus(error.message || String(error), "error"));
     } else if (event.key === "End") {
       event.preventDefault();
+      if (timelapsePlaybackActive()) {
+        const duration = timelapseMediaDuration();
+        setVideoMediaTime(duration);
+        state.playheadUnix = state.archiveEnd;
+        updateClock();
+        renderMarkers();
+        return;
+      }
       playArchiveAt(Math.max(state.allStart, lastRangeEnd() - 5)).catch((error) =>
         setStatus(error.message || String(error), "error")
       );
@@ -3842,6 +3978,7 @@
   }
 
   function panTimeline(direction) {
+    if (timelapsePlaybackActive()) return;
     if (state.timelineWindow === "all" || !state.viewStart || !state.viewEnd) return;
     state.liveFollow = false;
     const span = state.viewEnd - state.viewStart;
@@ -3878,6 +4015,16 @@
 
   function seekTimelineAt(event) {
     const unix = timelineUnix(event);
+    if (timelapsePlaybackActive()) {
+      const target = timelapseTimelineArchiveTime(unix);
+      if (!Number.isFinite(target)) return;
+      setVideoMediaTime(timelapseMediaTimeForArchive(target));
+      state.playheadUnix = target;
+      updateClock();
+      renderMarkers();
+      restorePlaybackStatus();
+      return;
+    }
     const target = availableArchiveTime(unix);
     if (!target) return;
     playArchiveAt(target).catch((error) => setStatus(error.message || String(error), "error"));
@@ -3892,6 +4039,15 @@
   function updateTimelineTooltip(event, unix) {
     const rect = els.timeline.getBoundingClientRect();
     const x = Math.min(Math.max(event.clientX - rect.left, 0), rect.width);
+    if (timelapsePlaybackActive()) {
+      const target = timelapseTimelineArchiveTime(unix);
+      els.tooltip.style.left = `${x}px`;
+      els.tooltip.textContent = Number.isFinite(target)
+        ? formatMediaClock(timelapseMediaTimeForArchive(target))
+        : "Timelapse";
+      els.tooltip.classList.add("is-visible");
+      return;
+    }
     const available = availableArchiveTime(unix);
     els.tooltip.style.left = `${x}px`;
     els.tooltip.textContent = available ? formatDateTime(available) : "нет записи";
@@ -4033,7 +4189,7 @@
   }
 
   function setExportSelectionEnabled(enabled) {
-    state.exportSelectionEnabled = Boolean(enabled && state.dvrEnabled);
+    state.exportSelectionEnabled = Boolean(enabled && state.dvrEnabled && !timelapsePlaybackActive());
     if (state.exportSelectionEnabled) {
       ensureExportSelection({ preferVisible: true });
     } else {
@@ -4045,7 +4201,8 @@
 
   function updateSelectionToggle() {
     if (!els.selectionToggle) return;
-    const enabled = state.dvrEnabled && state.exportSelectionEnabled;
+    const enabled = state.dvrEnabled && state.exportSelectionEnabled && !timelapsePlaybackActive();
+    els.selectionToggle.disabled = timelapsePlaybackActive();
     els.selectionToggle.classList.toggle("is-active", enabled);
     els.selectionToggle.setAttribute("aria-pressed", enabled ? "true" : "false");
     els.selectionToggle.setAttribute(
@@ -4100,6 +4257,7 @@
     const timelapseMode = state.archivePlaybackMode === "timelapse";
     const archiveMode = baseArchiveMode && !timelapseMode;
     const motionMode = state.archivePlaybackMode === "motion";
+    els.app?.classList.toggle("is-timelapse-archive", baseArchiveMode && timelapseMode);
     if (els.motionPlaybackToggle) {
       els.motionPlaybackToggle.hidden = !archiveMode;
       els.motionPlaybackToggle.classList.toggle("is-active", motionMode);
@@ -4454,6 +4612,15 @@
     if (hours > 0) return `${hours}h ${String(minutes).padStart(2, "0")}m`;
     if (minutes > 0) return `${minutes}m ${String(secs).padStart(2, "0")}s`;
     return `${secs}s`;
+  }
+
+  function formatMediaClock(seconds) {
+    const total = Math.max(0, Math.floor(Number(seconds) || 0));
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    if (hours > 0) return `${hours}:${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    return `${minutes}:${String(secs).padStart(2, "0")}`;
   }
 
   function formatTick(unix, span, interval) {

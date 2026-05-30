@@ -445,6 +445,11 @@ video {
   display: none;
 }
 
+.player-app.is-timelapse-archive #selection-toggle,
+.player-app.is-timelapse-archive #timeline-zoom {
+  display: none;
+}
+
 .timeline-panel {
   display: grid;
   gap: 7px;

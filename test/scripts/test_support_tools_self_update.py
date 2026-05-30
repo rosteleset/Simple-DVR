@@ -153,14 +153,19 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
 
         self.assertIn("\\\\.(mp4|m4s)$", script)
         self.assertIn("^/dvr/v/default/", script)
+        self.assertIn("location /dvr/t/default/", script)
+        self.assertIn("alias $DVR_ROOT/timelapse/;", script)
         self.assertIn("^/dvr/([^/]+/", script)
         self.assertIn("alias $segments_dir/\\$1.fmp4;", script)
 
         default_alias = script.index("^/dvr/v/default/")
         default_static = script.index("location /dvr/v/default/", default_alias)
-        legacy_alias = script.index("^/dvr/([^/]+/", default_static)
+        timelapse_static = script.index("location /dvr/t/default/", default_static)
+        timelapse_proxy = script.index("location /dvr/t/", timelapse_static + 1)
+        legacy_alias = script.index("^/dvr/([^/]+/", timelapse_proxy)
         legacy_static = script.index("location /dvr/", legacy_alias)
         self.assertLess(default_alias, default_static)
+        self.assertLess(timelapse_static, timelapse_proxy)
         self.assertLess(legacy_alias, legacy_static)
 
 

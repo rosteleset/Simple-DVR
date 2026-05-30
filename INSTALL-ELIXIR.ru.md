@@ -529,19 +529,19 @@ runtime-операцию. Для диагностики CPU/RSS сравнива
 
 Можно сохранить прежнюю схему:
 
-- `/dvr/` отдается напрямую с диска
+- `/dvr/` отдается с `dvrRoot/segments`, а `/dvr/t/default/` - с `dvrRoot/timelapse`
 - `/` проксируется на `127.0.0.1:3000`
 - proxy locations должны передавать `X-Forwarded-For` и `X-Real-IP`, чтобы local-only защита management API отличала внешних клиентов от прямых loopback-запросов
 
-При стандартном `dvrRoot=/var/dvr` nginx alias для `/dvr/` должен смотреть на `/var/dvr/segments/`, а не на `/var/dvr/`.
+При стандартном `dvrRoot=/var/dvr` nginx alias для `/dvr/` должен смотреть на `/var/dvr/segments/`, а не на `/var/dvr/`. Если включён timelapse, `/dvr/t/default/` должен смотреть на `/var/dvr/timelapse/`; нестандартные timelapse volumes под `/dvr/t/<volume>/...` можно проксировать в Sesame DVR.
 Если player-страницы отдаются с другого origin, CORS headers нужно добавить и
 в nginx `location /dvr/`: playlists может проксировать Elixir, но init/media
 сегменты обычно отдаются nginx напрямую.
 
 nginx worker также должен иметь право пройти в публичный media root. Директории
-state/config остаются приватными, но `/var/dvr` и `/var/dvr/segments` должны
-быть executable для nginx, например через
-`sudo chmod 755 /var/dvr /var/dvr/segments`. Если этого нет, HLS playlists могут
+state/config остаются приватными, но `/var/dvr`, `/var/dvr/segments` и
+`/var/dvr/timelapse` должны быть executable для nginx, например через
+`sudo chmod 755 /var/dvr /var/dvr/segments /var/dvr/timelapse`. Если этого нет, HLS playlists могут
 отдаваться с `200`, но `/dvr/.../init-*.mp4` и `.m4s` вернут `403`; browser
 player после этого показывает `The element has no supported sources`.
 

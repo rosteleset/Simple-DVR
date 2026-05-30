@@ -210,9 +210,9 @@ GET /<camera>/timelapse.m3u8?start=<ISO>&end=<ISO>
 Без `start` и `end` endpoint отдаёт весь сохранённый timelapse для потока.
 Если передать `start` и `end`, они задают реальное окно архива. Внутри playlist
 попадают только сохранённые timelapse-кадры, а длительность каждого HLS segment
-задаётся настройкой `timelapsePlaybackFps`. Embed-плеер пересчитывает media time
-обратно в archive time по `timelapseFramesPerHour`, чтобы seek и индикатор
-оставались на реальной временной шкале.
+задаётся настройкой `timelapsePlaybackFps`. Embed-плеер в режиме `Timelapse`
+показывает простую media-шкалу без полос доступности архива и ONVIF-событий,
+а seek пересчитывается обратно в archive time по `timelapseFramesPerHour`.
 
 Timelapse-файлы лежат отдельно от основного архива под `timelapse/<camera>/...`
 на соответствующем storage volume и чистятся по `timelapseRetentionDays`.

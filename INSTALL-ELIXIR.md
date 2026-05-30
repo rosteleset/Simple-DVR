@@ -510,19 +510,19 @@ Production units should also set `ERL_CRASH_DUMP=/dev/null` by default. BEAM cra
 
 You can keep the current deployment shape:
 
-- nginx serves `/dvr/` from disk
+- nginx serves `/dvr/` from `dvrRoot/segments` and `/dvr/t/default/` from `dvrRoot/timelapse`
 - nginx proxies `/` to `127.0.0.1:3000`
 - proxy locations should pass `X-Forwarded-For` and `X-Real-IP` so local-only management protection can distinguish external clients from direct loopback requests
 
-With the default `dvrRoot=/var/dvr`, the `/dvr/` alias should point at `/var/dvr/segments/`, not at `/var/dvr/`.
+With the default `dvrRoot=/var/dvr`, the `/dvr/` alias should point at `/var/dvr/segments/`, not at `/var/dvr/`. If timelapse is enabled, `/dvr/t/default/` should point at `/var/dvr/timelapse/`; non-default timelapse volumes under `/dvr/t/<volume>/...` can be proxied to Sesame DVR.
 If player pages are served from another origin, add CORS headers to this nginx
 `/dvr/` location too; playlists can be proxied by Elixir, but fMP4 media
 segments are usually served directly by nginx.
 
 The nginx worker also needs traverse/read access to the public media root. Keep
-state/config directories private, but make sure `/var/dvr` and
-`/var/dvr/segments` are executable by nginx, for example with
-`sudo chmod 755 /var/dvr /var/dvr/segments`. If this is missing, HLS playlists
+state/config directories private, but make sure `/var/dvr`, `/var/dvr/segments`,
+and `/var/dvr/timelapse` are executable by nginx, for example with
+`sudo chmod 755 /var/dvr /var/dvr/segments /var/dvr/timelapse`. If this is missing, HLS playlists
 can still return `200`, but `/dvr/.../*.fmp4` segment requests return `403`; the
 browser player then reports `The element has no supported sources`.
 
