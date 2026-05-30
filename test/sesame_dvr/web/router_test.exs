@@ -1343,6 +1343,59 @@ defmodule SesameDvr.Web.RouterTest do
     assert first_size > 0
   end
 
+  test "failover repair ack accepts the camera playback token from peer url", %{
+    camera_name: camera_name
+  } do
+    old_management_token = Application.fetch_env(:sesame_dvr, :management_token)
+
+    on_exit(fn ->
+      restore_app_env(:management_token, old_management_token)
+    end)
+
+    Application.put_env(:sesame_dvr, :management_token, "management-token")
+
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera ->
+            %{
+              camera
+              | auth_mode: "static",
+                auth_token: "viewer-token",
+                failover: %Camera.Failover{mode: "backup"}
+            }
+
+          camera ->
+            camera
+        end)
+
+      %{config | cameras: updated_cameras}
+    end)
+
+    payload = Jason.encode!(%{ranges: [%{from: @first_unix, to: @second_unix}]})
+    path = "/api/failover/streams/#{camera_name}/repair-ack"
+
+    denied_conn =
+      conn(:post, path, payload)
+      |> put_req_header("content-type", "application/json")
+      |> Router.call([])
+
+    assert denied_conn.status == 401
+
+    allowed_conn =
+      conn(:post, path <> "?token=viewer-token", payload)
+      |> put_req_header("content-type", "application/json")
+      |> Router.call([])
+
+    assert allowed_conn.status == 202
+
+    assert %{
+             "streamName" => ^camera_name,
+             "status" => "accepted",
+             "acknowledgedRanges" => [%{"from" => @first_unix, "to" => @second_unix}]
+           } = Jason.decode!(allowed_conn.resp_body)
+  end
+
   test "returns failover local node resources" do
     conn = conn(:get, "/api/failover/nodes/local/resources") |> Router.call([])
 

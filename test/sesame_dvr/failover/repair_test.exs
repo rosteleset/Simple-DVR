@@ -239,7 +239,7 @@ defmodule SesameDvr.Failover.RepairTest do
     assert summary.failedSegments == 0
 
     assert Agent.get(playlist_requests, &Enum.reverse/1) == [
-             {@first_unix + 1, @second_unix + 4}
+             {@second_unix, @second_unix + 4}
            ]
 
     assert Agent.get(segment_manifest_requests, &Enum.reverse/1) ==
@@ -269,6 +269,34 @@ defmodule SesameDvr.Failover.RepairTest do
     assert %{
              missing_segments: [%{relative: @second_relative}],
              overlapping_segments: [%{relative: @first_relative}]
+           } = Repair.plan_segments(local_entries, remote_segments)
+  end
+
+  test "plans partially covered remote segments so they can fill local archive gaps" do
+    third_unix = @second_unix + 4
+    third_ms = third_unix * 1_000
+    third_relative = "2024/02/28/10/#{third_ms}.fmp4"
+    spanning_relative = "2024/02/28/10/#{@first_ms + 1}.fmp4"
+
+    local_entries = [
+      %{unix: @first_unix, duration: 4.0, relative: @first_relative},
+      %{unix: third_unix, duration: 4.0, relative: third_relative}
+    ]
+
+    remote_segments = [
+      %{
+        "unix" => @first_unix,
+        "duration" => 12.0,
+        "relative" => spanning_relative,
+        "mediaUrl" => "/dvr/cam1/2024/02/28/10/#{@first_ms + 1}.mp4"
+      }
+    ]
+
+    assert [%{relative: ^spanning_relative}] = Repair.plan_missing(local_entries, remote_segments)
+
+    assert %{
+             missing_segments: [%{relative: ^spanning_relative}],
+             overlapping_segments: []
            } = Repair.plan_segments(local_entries, remote_segments)
   end
 

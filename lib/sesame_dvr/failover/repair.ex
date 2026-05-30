@@ -52,13 +52,18 @@ defmodule SesameDvr.Failover.Repair do
 
   def plan_segments(local_entries, remote_segments)
       when is_list(local_entries) and is_list(remote_segments) do
-    local_ranges = Enum.flat_map(local_entries, &entry_range/1)
+    local_range_duration = local_segment_duration()
+
+    local_ranges =
+      local_entries
+      |> Enum.flat_map(&entry_range(&1, local_range_duration))
+      |> merge_ranges()
 
     remote_segments
     |> Enum.map(&normalize_segment/1)
     |> Enum.reject(&is_nil/1)
     |> Enum.reduce(%{missing_segments: [], overlapping_segments: []}, fn segment, acc ->
-      if overlaps_any?(segment, local_ranges) do
+      if covered_by_local_archive?(segment, local_ranges) do
         Map.update!(acc, :overlapping_segments, &[segment | &1])
       else
         Map.update!(acc, :missing_segments, &[segment | &1])
@@ -140,7 +145,8 @@ defmodule SesameDvr.Failover.Repair do
 
   defp fetch_segments_via_playback(%PeerUrl{} = peer, local_entries, from_unix, to_unix, opts) do
     with {:ok, remote_ranges} <- fetch_remote_ranges(peer, opts),
-         local_ranges = Enum.flat_map(local_entries, &entry_range/1),
+         local_range_duration = local_segment_duration(),
+         local_ranges = Enum.flat_map(local_entries, &entry_range(&1, local_range_duration)),
          missing_ranges =
            remote_ranges
            |> clip_ranges(from_unix, to_unix)
@@ -1008,33 +1014,31 @@ defmodule SesameDvr.Failover.Repair do
 
   defp normalize_segment(_segment), do: nil
 
-  defp overlaps_any?(segment, local_ranges) do
+  defp covered_by_local_archive?(segment, local_ranges) do
     {segment_from, segment_to} = segment_range(segment)
 
-    Enum.any?(local_ranges, fn {local_from, local_to} ->
-      ranges_overlap?(segment_from, segment_to, local_from, local_to)
-    end)
+    subtract_ranges([{segment_from, segment_to}], local_ranges) == []
   end
 
-  defp entry_range(%{} = entry) do
+  defp entry_range(%{} = entry, fallback_duration) do
     unix = int_value(entry, :unix, "unix")
     unix_ms = int_value(entry, :unix_ms, "unix_ms")
     duration = number_value(entry, :duration, "duration")
 
     cond do
       is_integer(unix) ->
-        [{unix, unix + max_duration(duration)}]
+        [{unix, unix + local_entry_duration(duration, fallback_duration)}]
 
       is_integer(unix_ms) ->
         unix = div(unix_ms, 1_000)
-        [{unix, unix + max_duration(duration)}]
+        [{unix, unix + local_entry_duration(duration, fallback_duration)}]
 
       true ->
         []
     end
   end
 
-  defp entry_range(_entry), do: []
+  defp entry_range(_entry, _fallback_duration), do: []
 
   defp segment_range(%{unix: unix, duration: duration}) do
     {unix, unix + max_duration(duration)}
@@ -1043,8 +1047,23 @@ defmodule SesameDvr.Failover.Repair do
   defp max_duration(duration) when is_number(duration) and duration > 0, do: max(duration, 1)
   defp max_duration(_duration), do: 1
 
-  defp ranges_overlap?(left_from, left_to, right_from, right_to) do
-    max(left_from, right_from) < min(left_to, right_to)
+  defp local_entry_duration(duration, _fallback_duration)
+       when is_number(duration) and duration > 0 do
+    max(duration, 1)
+  end
+
+  defp local_entry_duration(_duration, fallback_duration), do: fallback_duration
+
+  defp local_segment_duration do
+    case Store.get().segment_duration do
+      value when is_integer(value) and value > 0 -> value
+      value when is_float(value) and value > 0 -> value
+      _other -> 4
+    end
+  rescue
+    _error -> 4
+  catch
+    :exit, _reason -> 4
   end
 
   defp value(map, key, fallback_key) do

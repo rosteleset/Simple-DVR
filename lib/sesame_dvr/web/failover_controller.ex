@@ -37,8 +37,8 @@ defmodule SesameDvr.Web.FailoverController do
 
   def repair_ack(conn, camera_name) do
     with :ok <- Feature.require_enabled(),
-         :ok <- Failover.Auth.authorize(conn),
-         {:ok, _camera} <- fetch_camera(camera_name),
+         {:ok, camera} <- fetch_camera(camera_name),
+         :ok <- authorize_health(conn, camera),
          {:ok, body, conn} <- read_body(conn, ""),
          {:ok, decoded} <- Jason.decode(empty_body_to_json(body)),
          {:ok, state} <- Failover.EventStore.repair_ack(camera_name, decoded) do
