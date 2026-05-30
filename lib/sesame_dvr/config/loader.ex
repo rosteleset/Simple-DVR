@@ -841,6 +841,12 @@ defmodule SesameDvr.Config.Loader do
              24,
              :invalid_failover_repair_lookback_hours
            ),
+         {:ok, repair_max_bandwidth_bytes_per_sec} <-
+           optional_non_negative_int(
+             repair_raw(failover_raw),
+             "maxBandwidthBytesPerSec",
+             :invalid_failover_repair_max_bandwidth_bytes_per_sec
+           ),
          {:ok, repair_delete_grace_sec} <-
            positive_int_value(
              repair_raw(failover_raw),
@@ -851,7 +857,7 @@ defmodule SesameDvr.Config.Loader do
          {:ok, max_repair_concurrency} <-
            positive_int_value(
              repair_raw(failover_raw),
-             "maxConcurrency",
+             repair_concurrency_key(repair_raw(failover_raw)),
              1,
              :invalid_failover_repair_concurrency
            ),
@@ -879,9 +885,16 @@ defmodule SesameDvr.Config.Loader do
          {:ok, stable_recovery_duration_sec} <-
            positive_int_value(
              failover_raw,
-             "stableRecoveryDurationSec",
+             recovery_min_stable_key(failover_raw),
              120,
              :invalid_failover_stable_recovery_duration_sec
+           ),
+         {:ok, master_fresh_segment_max_age_sec} <-
+           positive_int_value(
+             failover_raw,
+             "masterFreshSegmentMaxAgeSec",
+             20,
+             :invalid_failover_master_fresh_segment_max_age_sec
            ),
          {:ok, failover_start_cooldown_sec} <-
            positive_int_value(
@@ -917,12 +930,16 @@ defmodule SesameDvr.Config.Loader do
           mode == "master" and boolean_value(repair_raw(failover_raw), "enabled", false),
         repair_poll_interval_sec: repair_poll_interval_sec,
         repair_lookback_hours: repair_lookback_hours,
+        repair_max_bandwidth_bytes_per_sec: repair_max_bandwidth_bytes_per_sec,
         repair_delete_grace_sec: repair_delete_grace_sec,
         max_repair_concurrency: max_repair_concurrency,
+        repair_delete_on_backup:
+          mode == "master" and boolean_value(repair_raw(failover_raw), "deleteOnBackup", false),
         poll_interval_sec: poll_interval_sec,
         failure_threshold: failure_threshold,
         recovery_threshold: recovery_threshold,
         stable_recovery_duration_sec: stable_recovery_duration_sec,
+        master_fresh_segment_max_age_sec: master_fresh_segment_max_age_sec,
         failover_start_cooldown_sec: failover_start_cooldown_sec,
         failover_stop_delay_sec: failover_stop_delay_sec,
         backup_retention_max_bytes: backup_retention_max_bytes,
@@ -979,6 +996,18 @@ defmodule SesameDvr.Config.Loader do
 
   defp repair_raw(raw), do: map_value(raw, "repair") || %{}
   defp hot_buffer_raw(raw), do: map_value(raw, "hotBuffer") || %{}
+
+  defp repair_concurrency_key(raw) do
+    if Map.has_key?(raw, "maxConcurrentDownloads"),
+      do: "maxConcurrentDownloads",
+      else: "maxConcurrency"
+  end
+
+  defp recovery_min_stable_key(raw) do
+    if Map.has_key?(raw, "recoveryMinStableSec"),
+      do: "recoveryMinStableSec",
+      else: "stableRecoveryDurationSec"
+  end
 
   defp onvif_events_retention_days_value(raw) do
     raw

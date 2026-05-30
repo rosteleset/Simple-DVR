@@ -235,8 +235,10 @@ defmodule SesameDvr.Config.LoaderTest do
                        "enabled" => true,
                        "pollIntervalSec" => 120,
                        "lookbackHours" => 48,
-                       "deleteGraceSec" => 600,
-                       "maxConcurrency" => 2
+                       "maxBandwidthBytesPerSec" => 1_048_576,
+                       "maxConcurrentDownloads" => 2,
+                       "deleteOnBackup" => true,
+                       "deleteGraceSec" => 600
                      }
                    }
                  }
@@ -252,6 +254,8 @@ defmodule SesameDvr.Config.LoaderTest do
                  repair_enabled: true,
                  repair_poll_interval_sec: 120,
                  repair_lookback_hours: 48,
+                 repair_max_bandwidth_bytes_per_sec: 1_048_576,
+                 repair_delete_on_backup: true,
                  repair_delete_grace_sec: 600,
                  max_repair_concurrency: 2
                }
@@ -273,6 +277,8 @@ defmodule SesameDvr.Config.LoaderTest do
                        "https://master.example.invalid:8443/api/failover/streams/cam1?token=secret",
                      "failureThreshold" => 2,
                      "recoveryThreshold" => 5,
+                     "recoveryMinStableSec" => 20,
+                     "masterFreshSegmentMaxAgeSec" => 15,
                      "failoverStopDelaySec" => 30
                    }
                  }
@@ -286,6 +292,8 @@ defmodule SesameDvr.Config.LoaderTest do
                  mode: "backup",
                  failure_threshold: 2,
                  recovery_threshold: 5,
+                 stable_recovery_duration_sec: 20,
+                 master_fresh_segment_max_age_sec: 15,
                  failover_stop_delay_sec: 30
                }
              }

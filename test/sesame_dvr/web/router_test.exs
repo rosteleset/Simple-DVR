@@ -126,8 +126,27 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert body["streamName"] == camera_name
     assert body["role"] == "none"
-    assert body["recordingState"] in ["stopped", "starting", "running", "restarting"]
+    assert body["recordingState"] in ["stopped", "starting", "recording", "error"]
+    assert body["liveState"] in ["online", "offline", "degraded"]
     assert is_binary(body["generation"])
+  end
+
+  test "persists failover repair ack ranges", %{camera_name: camera_name} do
+    conn =
+      conn(
+        :post,
+        "/api/failover/streams/#{camera_name}/repair-ack",
+        Jason.encode!(%{ranges: [%{from: @first_unix, to: @second_unix}]})
+      )
+      |> put_req_header("content-type", "application/json")
+      |> Router.call([])
+
+    assert conn.status == 202
+    body = Jason.decode!(conn.resp_body)
+
+    assert body["streamName"] == camera_name
+    assert body["status"] == "accepted"
+    assert [%{"from" => @first_unix, "to" => @second_unix}] = body["acknowledgedRanges"]
   end
 
   test "serves fMP4 live playlist through a codec-aware master playlist when ffprobe cache is current",

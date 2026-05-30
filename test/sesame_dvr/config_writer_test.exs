@@ -143,6 +143,8 @@ defmodule SesameDvr.Config.WriterTest do
               repair_enabled: true,
               repair_poll_interval_sec: 120,
               repair_lookback_hours: 48,
+              repair_max_bandwidth_bytes_per_sec: 1_048_576,
+              repair_delete_on_backup: true,
               repair_delete_grace_sec: 600,
               max_repair_concurrency: 2
             }
@@ -160,8 +162,10 @@ defmodule SesameDvr.Config.WriterTest do
                    "enabled" => true,
                    "pollIntervalSec" => 120,
                    "lookbackHours" => 48,
-                   "deleteGraceSec" => 600,
-                   "maxConcurrency" => 2
+                   "maxBandwidthBytesPerSec" => 1_048_576,
+                   "maxConcurrentDownloads" => 2,
+                   "deleteOnBackup" => true,
+                   "deleteGraceSec" => 600
                  }
                }
              }

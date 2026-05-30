@@ -45,8 +45,11 @@ defmodule SesameDvr.Failover.Health do
       lastSegmentUnixMs: last_segment_unix_ms,
       lastSegmentAgeSec: last_age_sec,
       currentError: current_error(live_state, runtime, writable?),
+      startedAt: Map.get(runtime, :ffmpeg_started_at_unix),
       startedAtUnix: Map.get(runtime, :ffmpeg_started_at_unix),
+      updatedAt: now_unix,
       updatedAtUnix: now_unix,
+      bootId: boot_id(),
       generation: boot_id()
     }
     |> drop_nil_values()
@@ -118,28 +121,28 @@ defmodule SesameDvr.Failover.Health do
   end
 
   defp live_state(%Camera{enabled: false}, runtime, _last_age_sec, _writable?, _config) do
-    if Map.get(runtime, :runtime_desired) == true, do: "starting", else: "disabled"
+    if Map.get(runtime, :runtime_desired) == true, do: "degraded", else: "offline"
   end
 
   defp live_state(%Camera{} = camera, runtime, last_age_sec, writable?, config) do
     cond do
       not writable? and camera.archive_enabled == true ->
-        "storage_unwritable"
+        "degraded"
 
       Map.get(runtime, :restarting) == true ->
-        "restarting"
+        "degraded"
 
       Map.get(runtime, :running) != true ->
         "offline"
 
       is_nil(last_age_sec) ->
-        "starting"
+        "degraded"
 
       last_age_sec > stale_after_seconds(config) ->
-        "stale"
+        "degraded"
 
       true ->
-        "healthy"
+        "online"
     end
   end
 
@@ -161,16 +164,19 @@ defmodule SesameDvr.Failover.Health do
 
   defp recording_state(runtime) do
     cond do
-      Map.get(runtime, :restarting) == true -> "restarting"
-      Map.get(runtime, :running) == true -> "running"
+      Map.get(runtime, :running) == true -> "recording"
       Map.get(runtime, :runtime_desired) == true -> "starting"
       true -> "stopped"
     end
   end
 
-  defp current_error("storage_unwritable", _runtime, _writable?), do: "storage_unwritable"
+  defp current_error("degraded", _runtime, false), do: "storage_unwritable"
   defp current_error("offline", _runtime, _writable?), do: "ingest_not_running"
-  defp current_error("stale", _runtime, _writable?), do: "archive_stale"
+
+  defp current_error("degraded", runtime, _writable?) do
+    if Map.get(runtime, :running) == true, do: "archive_stale", else: "ingest_not_ready"
+  end
+
   defp current_error(_live_state, _runtime, _writable?), do: nil
 
   defp failover_mode(%Camera{failover: %{mode: mode}}), do: mode

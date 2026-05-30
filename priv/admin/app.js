@@ -580,6 +580,32 @@
 	    timelapseFramesPerHour: document.getElementById("stream-timelapse-frames-per-hour"),
 	    timelapseRetention: document.getElementById("stream-timelapse-retention"),
 	    timelapsePlaybackFps: document.getElementById("stream-timelapse-playback-fps"),
+    failoverPanel: document.getElementById("stream-failover-panel"),
+    failoverState: document.getElementById("stream-failover-state"),
+    failoverMode: document.getElementById("stream-failover-mode"),
+    failoverPeerField: document.getElementById("stream-failover-peer-field"),
+    failoverPeerUrl: document.getElementById("stream-failover-peer-url"),
+    failoverMasterChecks: document.getElementById("stream-failover-master-checks"),
+    failoverMasterFields: document.getElementById("stream-failover-master-fields"),
+    failoverRepairEnabled: document.getElementById("stream-failover-repair-enabled"),
+    failoverRepairDeleteOnBackup: document.getElementById("stream-failover-repair-delete-on-backup"),
+    failoverRepairPollInterval: document.getElementById("stream-failover-repair-poll-interval"),
+    failoverRepairLookback: document.getElementById("stream-failover-repair-lookback"),
+    failoverRepairBandwidth: document.getElementById("stream-failover-repair-bandwidth"),
+    failoverRepairConcurrency: document.getElementById("stream-failover-repair-concurrency"),
+    failoverRepairDeleteGrace: document.getElementById("stream-failover-repair-delete-grace"),
+    failoverBackupChecks: document.getElementById("stream-failover-backup-checks"),
+    failoverBackupFields: document.getElementById("stream-failover-backup-fields"),
+    failoverHotBufferEnabled: document.getElementById("stream-failover-hot-buffer-enabled"),
+    failoverPollInterval: document.getElementById("stream-failover-poll-interval"),
+    failoverFailureThreshold: document.getElementById("stream-failover-failure-threshold"),
+    failoverRecoveryThreshold: document.getElementById("stream-failover-recovery-threshold"),
+    failoverRecoveryMinStable: document.getElementById("stream-failover-recovery-min-stable"),
+    failoverMasterFreshAge: document.getElementById("stream-failover-master-fresh-age"),
+    failoverStartCooldown: document.getElementById("stream-failover-start-cooldown"),
+    failoverStopDelay: document.getElementById("stream-failover-stop-delay"),
+    failoverBackupRetentionBytes: document.getElementById("stream-failover-backup-retention-bytes"),
+    failoverHotBufferDuration: document.getElementById("stream-failover-hot-buffer-duration"),
 	    newStream: document.getElementById("new-stream"),
     startStream: document.getElementById("start-stream"),
     stopStream: document.getElementById("stop-stream"),
@@ -6016,12 +6042,14 @@
 	    if (els.timelapsePlaybackFps) {
 	      els.timelapsePlaybackFps.value = stream && stream.timelapsePlaybackFps ? stream.timelapsePlaybackFps : 25;
 	    }
+    applyFailoverForm(stream);
 	    const push = stream && stream.push ? stream.push : null;
     if (els.pushPublisherKind) els.pushPublisherKind.value = push ? push.publisherKind || "external" : "external";
     if (els.pushTransport) els.pushTransport.value = push ? push.transport || "rtmp" : "rtmp";
     if (els.pushAgent) els.pushAgent.value = push && push.agentId ? push.agentId : "";
     if (els.pushAgentCamera) els.pushAgentCamera.value = push && push.agentCameraId ? push.agentCameraId : "";
 	    updateSourceTypeUi(stream);
+    updateFailoverUi(stream);
     renderPushPanel(stream);
     if (push && push.publisherKind === "agent") {
       guarded(() => loadPushAgentsForForm(push.agentId, push.agentCameraId));
@@ -6120,6 +6148,7 @@
     }
     updatePushPublisherUi(stream);
     updateTimelapseUi(sourceType);
+    updateFailoverUi(stream);
     renderStreamMultiBitratePanel(stream);
   }
 
@@ -6136,6 +6165,74 @@
     if (els.timelapseFramesPerHour) els.timelapseFramesPerHour.disabled = !enabled;
     if (els.timelapseRetention) els.timelapseRetention.disabled = !enabled;
     if (els.timelapsePlaybackFps) els.timelapsePlaybackFps.disabled = !enabled;
+  }
+
+  function failoverSupportedBySourceType(value = selectedSourceType()) {
+    return !sourceTypeIsImage(value) && !sourceTypeIsMultiBitrateHls(value);
+  }
+
+  function applyFailoverForm(stream) {
+    const failover = stream && stream.failover ? stream.failover : {};
+    const repair = failover.repair || {};
+    const hotBuffer = failover.hotBuffer || {};
+    if (els.failoverMode) els.failoverMode.value = failover.mode || "none";
+    if (els.failoverPeerUrl) els.failoverPeerUrl.value = failover.peerUrl || "";
+    if (els.failoverRepairEnabled) els.failoverRepairEnabled.checked = repair.enabled === true;
+    if (els.failoverRepairDeleteOnBackup) els.failoverRepairDeleteOnBackup.checked = repair.deleteOnBackup === true;
+    if (els.failoverRepairPollInterval) els.failoverRepairPollInterval.value = repair.pollIntervalSec || 300;
+    if (els.failoverRepairLookback) els.failoverRepairLookback.value = repair.lookbackHours || 24;
+    if (els.failoverRepairBandwidth) els.failoverRepairBandwidth.value = repair.maxBandwidthBytesPerSec ?? "";
+    if (els.failoverRepairConcurrency) els.failoverRepairConcurrency.value = repair.maxConcurrentDownloads || repair.maxConcurrency || 1;
+    if (els.failoverRepairDeleteGrace) els.failoverRepairDeleteGrace.value = repair.deleteGraceSec || 3600;
+    if (els.failoverPollInterval) els.failoverPollInterval.value = failover.pollIntervalSec || 10;
+    if (els.failoverFailureThreshold) els.failoverFailureThreshold.value = failover.failureThreshold || 3;
+    if (els.failoverRecoveryThreshold) els.failoverRecoveryThreshold.value = failover.recoveryThreshold || 12;
+    if (els.failoverRecoveryMinStable) {
+      els.failoverRecoveryMinStable.value = failover.recoveryMinStableSec || failover.stableRecoveryDurationSec || 120;
+    }
+    if (els.failoverMasterFreshAge) els.failoverMasterFreshAge.value = failover.masterFreshSegmentMaxAgeSec || 20;
+    if (els.failoverStartCooldown) els.failoverStartCooldown.value = failover.failoverStartCooldownSec || 60;
+    if (els.failoverStopDelay) els.failoverStopDelay.value = failover.failoverStopDelaySec || 180;
+    if (els.failoverBackupRetentionBytes) els.failoverBackupRetentionBytes.value = failover.backupRetentionMaxBytes ?? "";
+    if (els.failoverHotBufferEnabled) els.failoverHotBufferEnabled.checked = hotBuffer.enabled === true;
+    if (els.failoverHotBufferDuration) els.failoverHotBufferDuration.value = hotBuffer.durationSec || 300;
+    renderFailoverState(stream);
+  }
+
+  function updateFailoverUi(stream = selectedStream()) {
+    if (!els.failoverPanel || !els.failoverMode) return;
+    const supported = failoverSupportedBySourceType();
+    els.failoverPanel.hidden = !supported;
+    if (!supported) {
+      els.failoverMode.value = "none";
+      return;
+    }
+
+    const mode = els.failoverMode.value || "none";
+    const master = mode === "master";
+    const backup = mode === "backup";
+    if (els.failoverPeerField) els.failoverPeerField.hidden = mode === "none";
+    if (els.failoverPeerUrl) {
+      els.failoverPeerUrl.disabled = mode === "none";
+      els.failoverPeerUrl.required = mode !== "none";
+    }
+    if (els.failoverMasterChecks) els.failoverMasterChecks.hidden = !master;
+    if (els.failoverMasterFields) els.failoverMasterFields.hidden = !master;
+    if (els.failoverBackupChecks) els.failoverBackupChecks.hidden = !backup;
+    if (els.failoverBackupFields) els.failoverBackupFields.hidden = !backup;
+    if (els.failoverHotBufferDuration) els.failoverHotBufferDuration.disabled = !backup || !(els.failoverHotBufferEnabled && els.failoverHotBufferEnabled.checked);
+    renderFailoverState(stream);
+  }
+
+  function renderFailoverState(stream = selectedStream()) {
+    if (!els.failoverState) return;
+    const failover = stream && stream.failover ? stream.failover : {};
+    const trigger = failover.triggerState || null;
+    const stateLabel = trigger && trigger.state ? trigger.state : failover.mode || "none";
+    els.failoverState.textContent = stateLabel;
+    els.failoverState.className = `pill ${stateLabel === "recording_due_to_failover" ? "is-bad" : stateLabel === "none" ? "" : "is-good"}`;
+    if (trigger && trigger.lastError) els.failoverState.title = trigger.lastError;
+    else els.failoverState.removeAttribute("title");
   }
 
   function setControlContainerHidden(control, hidden) {
@@ -6447,6 +6544,45 @@
         ? els.timelapseRetention.value.trim()
         : null;
     payload.timelapsePlaybackFps = positiveInteger(els.timelapsePlaybackFps && els.timelapsePlaybackFps.value, 25);
+    payload.failover = failoverPayload(sourceType);
+    return payload;
+  }
+
+  function failoverPayload(sourceType) {
+    if (!failoverSupportedBySourceType(sourceType) || !els.failoverMode) return { mode: "none" };
+    const mode = els.failoverMode.value || "none";
+    const payload = { mode };
+    if (mode === "none") return payload;
+
+    payload.peerUrl = els.failoverPeerUrl ? els.failoverPeerUrl.value.trim() : "";
+
+    if (mode === "master") {
+      payload.repair = {
+        enabled: Boolean(els.failoverRepairEnabled && els.failoverRepairEnabled.checked),
+        pollIntervalSec: positiveInteger(els.failoverRepairPollInterval && els.failoverRepairPollInterval.value, 300),
+        lookbackHours: positiveInteger(els.failoverRepairLookback && els.failoverRepairLookback.value, 24),
+        maxBandwidthBytesPerSec: optionalInteger(els.failoverRepairBandwidth && els.failoverRepairBandwidth.value),
+        maxConcurrentDownloads: positiveInteger(els.failoverRepairConcurrency && els.failoverRepairConcurrency.value, 1),
+        deleteOnBackup: Boolean(els.failoverRepairDeleteOnBackup && els.failoverRepairDeleteOnBackup.checked),
+        deleteGraceSec: positiveInteger(els.failoverRepairDeleteGrace && els.failoverRepairDeleteGrace.value, 3600)
+      };
+    }
+
+    if (mode === "backup") {
+      payload.pollIntervalSec = positiveInteger(els.failoverPollInterval && els.failoverPollInterval.value, 10);
+      payload.failureThreshold = positiveInteger(els.failoverFailureThreshold && els.failoverFailureThreshold.value, 3);
+      payload.recoveryThreshold = positiveInteger(els.failoverRecoveryThreshold && els.failoverRecoveryThreshold.value, 12);
+      payload.recoveryMinStableSec = positiveInteger(els.failoverRecoveryMinStable && els.failoverRecoveryMinStable.value, 120);
+      payload.masterFreshSegmentMaxAgeSec = positiveInteger(els.failoverMasterFreshAge && els.failoverMasterFreshAge.value, 20);
+      payload.failoverStartCooldownSec = positiveInteger(els.failoverStartCooldown && els.failoverStartCooldown.value, 60);
+      payload.failoverStopDelaySec = positiveInteger(els.failoverStopDelay && els.failoverStopDelay.value, 180);
+      payload.backupRetentionMaxBytes = optionalInteger(els.failoverBackupRetentionBytes && els.failoverBackupRetentionBytes.value);
+      payload.hotBuffer = {
+        enabled: Boolean(els.failoverHotBufferEnabled && els.failoverHotBufferEnabled.checked),
+        durationSec: positiveInteger(els.failoverHotBufferDuration && els.failoverHotBufferDuration.value, 300)
+      };
+    }
+
     return payload;
   }
 
@@ -12737,6 +12873,18 @@
       els.timelapseEnabled.addEventListener("change", () => {
         state.formDirty = true;
         updateTimelapseUi();
+      });
+    }
+    if (els.failoverMode) {
+      els.failoverMode.addEventListener("change", () => {
+        state.formDirty = true;
+        updateFailoverUi(selectedStream());
+      });
+    }
+    if (els.failoverHotBufferEnabled) {
+      els.failoverHotBufferEnabled.addEventListener("change", () => {
+        state.formDirty = true;
+        updateFailoverUi(selectedStream());
       });
     }
     if (els.pushPublisherKind) {

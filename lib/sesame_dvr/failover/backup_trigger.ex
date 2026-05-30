@@ -9,6 +9,7 @@ defmodule SesameDvr.Failover.BackupTrigger do
   alias SesameDvr.Config.Camera.Failover
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Failover.EventStore
   alias SesameDvr.Failover.PeerUrl
 
   @initial_delay_ms 5_000
@@ -67,7 +68,7 @@ defmodule SesameDvr.Failover.BackupTrigger do
     now_ms = System.monotonic_time(:millisecond)
     entry = previous || standby_entry(now_ms)
 
-    result = probe_peer_health(failover.peer_url)
+    result = probe_peer_health(failover.peer_url, failover)
 
     entry =
       entry
@@ -94,7 +95,7 @@ defmodule SesameDvr.Failover.BackupTrigger do
     }
   end
 
-  defp probe_peer_health(peer_url) do
+  defp probe_peer_health(peer_url, failover) do
     with {:ok, %PeerUrl{} = peer} <- PeerUrl.parse(peer_url),
          :ok <- ensure_http_started(),
          {:ok, {{_http, status, _reason}, _headers, body}} <-
@@ -106,7 +107,7 @@ defmodule SesameDvr.Failover.BackupTrigger do
            ),
          true <- status in 200..299,
          {:ok, decoded} <- Jason.decode(body),
-         true <- healthy_peer?(decoded) do
+         true <- healthy_peer?(decoded, failover) do
       {:ok, decoded}
     else
       {:ok, {{_http, status, _reason}, _headers, body}} ->
@@ -123,9 +124,40 @@ defmodule SesameDvr.Failover.BackupTrigger do
     end
   end
 
-  defp healthy_peer?(%{"liveState" => state}) when state in ["healthy", "starting"], do: true
-  defp healthy_peer?(%{liveState: state}) when state in ["healthy", "starting"], do: true
-  defp healthy_peer?(_health), do: false
+  defp healthy_peer?(health, %Failover{} = failover) do
+    recording_state = health_value(health, "recordingState", :recordingState)
+    live_state = health_value(health, "liveState", :liveState)
+    archive_writable = health_value(health, "archiveWritable", :archiveWritable)
+    storage_writable = health_value(health, "storageWritable", :storageWritable)
+    last_segment_age_sec = health_value(health, "lastSegmentAgeSec", :lastSegmentAgeSec)
+
+    updated_at =
+      health_value(health, "updatedAt", :updatedAt) ||
+        health_value(health, "updatedAtUnix", :updatedAtUnix)
+
+    recording_state in ["recording", "running"] and
+      live_state in ["online", "healthy"] and
+      archive_writable == true and
+      storage_writable == true and
+      fresh_segment?(last_segment_age_sec, failover) and
+      recent_health_update?(updated_at, failover)
+  end
+
+  defp health_value(%{} = health, string_key, atom_key) do
+    Map.get(health, string_key) || Map.get(health, atom_key)
+  end
+
+  defp fresh_segment?(age_sec, %Failover{} = failover) when is_number(age_sec) do
+    age_sec <= failover.master_fresh_segment_max_age_sec
+  end
+
+  defp fresh_segment?(_age_sec, _failover), do: false
+
+  defp recent_health_update?(updated_at, %Failover{} = failover) when is_integer(updated_at) do
+    System.system_time(:second) - updated_at <= max(failover.poll_interval_sec * 3, 30)
+  end
+
+  defp recent_health_update?(_updated_at, _failover), do: false
 
   defp update_counters(entry, {:ok, _health}) do
     entry
@@ -141,6 +173,11 @@ defmodule SesameDvr.Failover.BackupTrigger do
 
   defp transition(entry, camera, failover, now_ms, {:error, _reason}) do
     cond do
+      entry.state == "master_recovery_observed" ->
+        entry
+        |> Map.put(:recoveryObservedAtMs, nil)
+        |> transition_state("recording_due_to_failover", camera, now_ms)
+
       active_state?(entry.state) ->
         %{entry | recoveryObservedAtMs: nil}
 
@@ -165,7 +202,9 @@ defmodule SesameDvr.Failover.BackupTrigger do
         |> transition_state("master_recovery_observed", camera, now_ms)
 
       entry.state == "master_recovery_observed" and stop_delay_elapsed?(entry, failover, now_ms) ->
-        stop_backup_recording(camera, entry, now_ms)
+        entry
+        |> transition_state("stopping_after_recovery", camera, now_ms)
+        |> then(&stop_backup_recording(camera, &1, now_ms))
 
       entry.state in ["probing_master", "standby"] ->
         transition_state(%{entry | failureCount: 0}, "standby", camera, now_ms)
@@ -176,7 +215,12 @@ defmodule SesameDvr.Failover.BackupTrigger do
   end
 
   defp active_state?(state),
-    do: state in ["recording_due_to_failover", "master_recovery_observed"]
+    do:
+      state in [
+        "recording_due_to_failover",
+        "master_recovery_observed",
+        "stopping_after_recovery"
+      ]
 
   defp start_cooldown_elapsed?(entry, failover, now_ms) do
     case entry.lastTransitionAtMs do
@@ -188,7 +232,10 @@ defmodule SesameDvr.Failover.BackupTrigger do
   defp stop_delay_elapsed?(entry, failover, now_ms) do
     case entry.recoveryObservedAtMs do
       observed_ms when is_integer(observed_ms) ->
-        now_ms - observed_ms >= failover.failover_stop_delay_sec * 1_000
+        required_stable_ms =
+          max(failover.failover_stop_delay_sec, failover.stable_recovery_duration_sec) * 1_000
+
+        now_ms - observed_ms >= required_stable_ms
 
       _other ->
         false
@@ -255,6 +302,14 @@ defmodule SesameDvr.Failover.BackupTrigger do
       camera: camera.name,
       previousState: entry.state,
       state: next_state
+    })
+
+    EventStore.record_transition(camera.name, next_state, %{
+      previousState: entry.state,
+      lastHealth: Map.get(entry, :lastHealth),
+      lastError: Map.get(entry, :lastError),
+      failureCount: Map.get(entry, :failureCount),
+      recoveryCount: Map.get(entry, :recoveryCount)
     })
 
     %{entry | state: next_state, lastTransitionAtMs: now_ms}

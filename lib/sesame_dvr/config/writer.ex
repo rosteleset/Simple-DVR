@@ -154,7 +154,8 @@ defmodule SesameDvr.Config.Writer do
     |> put_optional("pollIntervalSec", failover.poll_interval_sec)
     |> put_optional("failureThreshold", failover.failure_threshold)
     |> put_optional("recoveryThreshold", failover.recovery_threshold)
-    |> put_optional("stableRecoveryDurationSec", failover.stable_recovery_duration_sec)
+    |> put_optional("recoveryMinStableSec", failover.stable_recovery_duration_sec)
+    |> put_optional("masterFreshSegmentMaxAgeSec", failover.master_fresh_segment_max_age_sec)
     |> put_optional("failoverStartCooldownSec", failover.failover_start_cooldown_sec)
     |> put_optional("failoverStopDelaySec", failover.failover_stop_delay_sec)
     |> put_optional("backupRetentionMaxBytes", failover.backup_retention_max_bytes)
@@ -166,9 +167,13 @@ defmodule SesameDvr.Config.Writer do
       "enabled" => failover.repair_enabled,
       "pollIntervalSec" => failover.repair_poll_interval_sec,
       "lookbackHours" => failover.repair_lookback_hours,
-      "deleteGraceSec" => failover.repair_delete_grace_sec,
-      "maxConcurrency" => failover.max_repair_concurrency
+      "maxBandwidthBytesPerSec" => failover.repair_max_bandwidth_bytes_per_sec,
+      "maxConcurrentDownloads" => failover.max_repair_concurrency,
+      "deleteOnBackup" => failover.repair_delete_on_backup,
+      "deleteGraceSec" => failover.repair_delete_grace_sec
     }
+    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+    |> Map.new()
   end
 
   defp repair_to_map(_failover), do: nil

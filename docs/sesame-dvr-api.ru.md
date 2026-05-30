@@ -433,6 +433,9 @@ Stream body использует поля камеры из `config.json`:
   "timelapseFramesPerHour": 60,
   "timelapseRetentionDays": "3d",
   "timelapsePlaybackFps": 25,
+  "failover": {
+    "mode": "none"
+  },
   "disableAudio": false,
   "ingestProducer": "ffmpeg_nif",
   "authMode": "none",
@@ -448,6 +451,55 @@ Stream body использует поля камеры из `config.json`:
 `timelapseRetentionDays` использует тот же формат `d`/`h`/`m` и хранится как
 строка, если клиент передал строку. `timelapseFramesPerHour` и
 `timelapsePlaybackFps` должны быть положительными целыми числами.
+
+`failover.mode` может быть `none`, `master` или `backup`. Для `master` и
+`backup` обязательно поле `failover.peerUrl` в canonical формате:
+
+```text
+https://peer.example/api/failover/streams/<peer-stream>?token=<service-token>
+```
+
+`master`-поток продолжает писать архив штатно и может включить repair:
+
+```json
+"failover": {
+  "mode": "master",
+  "peerUrl": "https://backup.example/api/failover/streams/cam1-backup?token=...",
+  "repair": {
+    "enabled": true,
+    "pollIntervalSec": 300,
+    "lookbackHours": 24,
+    "maxBandwidthBytesPerSec": 10485760,
+    "maxConcurrentDownloads": 2,
+    "deleteOnBackup": true,
+    "deleteGraceSec": 3600
+  }
+}
+```
+
+`backup`-поток проверяет health master-потока и стартует runtime только после
+устойчивого отказа. Если `hotBuffer.enabled=false`, backup-поток должен быть
+сохранён с `enabled=false`, иначе loader отклонит конфиг:
+
+```json
+"enabled": false,
+"failover": {
+  "mode": "backup",
+  "peerUrl": "https://master.example/api/failover/streams/cam1?token=...",
+  "pollIntervalSec": 10,
+  "failureThreshold": 3,
+  "recoveryThreshold": 12,
+  "recoveryMinStableSec": 120,
+  "masterFreshSegmentMaxAgeSec": 20,
+  "failoverStartCooldownSec": 60,
+  "failoverStopDelaySec": 180,
+  "backupRetentionMaxBytes": 107374182400,
+  "hotBuffer": {
+    "enabled": false,
+    "durationSec": 300
+  }
+}
+```
 
 `sourceType` принимает:
 
@@ -494,6 +546,46 @@ Bulk `action`: `start`, `stop`, `enable`, `disable`, `delete`.
 Для `delete` можно передать `purge`, `purgeArchive` или `purge_archive`.
 Runtime bulk parallelism управляется `SESAME_DVR_STREAM_BULK_CONCURRENCY`
 и по умолчанию равен `20`.
+
+## Failover API
+
+Failover endpoints используются DVR-нодами между собой и не являются
+пользовательским playback API. Авторизация принимает management token как
+`Authorization: Bearer <token>`, `X-Management-Token` или query `token`.
+Если management token не настроен, loopback-запросы разрешены как у локального
+management API.
+
+| Метод | Путь | Body/Query | Назначение |
+| --- | --- | --- | --- |
+| `GET` | `/api/failover/streams/:stream/health` | `token` | Состояние конкретного потока для backup-trigger. |
+| `POST` | `/api/failover/streams/:stream/repair-ack` | `{"ranges":[{"from": unix, "to": unix}]}` | Master подтверждает, что диапазоны с Backup импортированы и могут считаться acknowledged. |
+
+Health response:
+
+```json
+{
+  "streamName": "cam1",
+  "nodeId": "dvr-node-1",
+  "role": "master",
+  "recordingState": "recording",
+  "liveState": "online",
+  "archiveWritable": true,
+  "storageWritable": true,
+  "lastSegmentUnixMs": 1779962400123,
+  "lastSegmentAgeSec": 4,
+  "updatedAt": 1779962404,
+  "bootId": "..."
+}
+```
+
+Backup считает Master здоровым только если endpoint вернул `2xx`,
+`recordingState=recording`, `liveState=online`, writable storage/archive и
+`lastSegmentAgeSec <= failover.masterFreshSegmentMaxAgeSec`.
+После `failureThreshold` подряд отрицательных проверок backup runtime стартует,
+после `recoveryThreshold` подряд успешных проверок и выдержки
+`max(recoveryMinStableSec, failoverStopDelaySec)` останавливается. Все
+state transitions пишутся в общий event log и локальный failover event store
+в `SESAME_DVR_STATE_DIR/failover/event-store.json`.
 
 ### Static JPEG Stream Example
 
