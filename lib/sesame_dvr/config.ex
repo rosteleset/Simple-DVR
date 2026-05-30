@@ -71,6 +71,27 @@ defmodule SesameDvr.Config do
   def udp_port_range_to_string(nil), do: nil
   def udp_port_range_to_string({min, max}), do: "#{min}-#{max}"
 
+  defmodule Camera.Failover do
+    @moduledoc false
+
+    defstruct mode: "none",
+              peer_url: nil,
+              repair_enabled: false,
+              repair_poll_interval_sec: 300,
+              repair_lookback_hours: 24,
+              repair_delete_grace_sec: 3_600,
+              max_repair_concurrency: 1,
+              poll_interval_sec: 10,
+              failure_threshold: 3,
+              recovery_threshold: 12,
+              stable_recovery_duration_sec: 120,
+              failover_start_cooldown_sec: 60,
+              failover_stop_delay_sec: 180,
+              backup_retention_max_bytes: nil,
+              hot_buffer_enabled: false,
+              hot_buffer_duration_sec: 300
+  end
+
   defmodule Camera do
     @moduledoc false
 
@@ -89,6 +110,7 @@ defmodule SesameDvr.Config do
               disable_audio: false,
               audio_codec: nil,
               ingest_producer: nil,
+              failover: %__MODULE__.Failover{},
               auth_mode: "none",
               auth_token: nil
 

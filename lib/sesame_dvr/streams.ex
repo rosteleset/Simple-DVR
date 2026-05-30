@@ -56,6 +56,7 @@ defmodule SesameDvr.Streams do
     disable_audio: "disableAudio",
     audio_codec: "audioCodec",
     ingest_producer: "ingestProducer",
+    failover: "failover",
     auth_mode: "authMode",
     auth_token: "authToken"
   }
@@ -558,6 +559,7 @@ defmodule SesameDvr.Streams do
       audioCodec: camera.audio_codec,
       ingestProducer: camera.ingest_producer,
       effectiveIngestProducer: effective_ingest_producer(config, camera),
+      failover: failover_status(camera),
       onvifStatus: onvif_status,
       onvifEventSource: onvif_event_source(camera, onvif_status, push),
       authMode: camera.auth_mode,
@@ -594,6 +596,35 @@ defmodule SesameDvr.Streams do
 
   defp effective_ingest_producer(_config, %Camera{source_type: "push"}), do: "push"
   defp effective_ingest_producer(config, camera), do: Producer.name(config, camera)
+
+  defp failover_status(%Camera{name: name, failover: %Config.Camera.Failover{} = failover}) do
+    %{
+      mode: failover.mode,
+      peerUrl: failover.peer_url,
+      peerUrlMasked: SesameDvr.Failover.PeerUrl.mask(failover.peer_url),
+      triggerState: SesameDvr.Failover.BackupTrigger.status(name),
+      repair: %{
+        enabled: failover.repair_enabled,
+        pollIntervalSec: failover.repair_poll_interval_sec,
+        lookbackHours: failover.repair_lookback_hours,
+        deleteGraceSec: failover.repair_delete_grace_sec,
+        maxConcurrency: failover.max_repair_concurrency
+      },
+      pollIntervalSec: failover.poll_interval_sec,
+      failureThreshold: failover.failure_threshold,
+      recoveryThreshold: failover.recovery_threshold,
+      stableRecoveryDurationSec: failover.stable_recovery_duration_sec,
+      failoverStartCooldownSec: failover.failover_start_cooldown_sec,
+      failoverStopDelaySec: failover.failover_stop_delay_sec,
+      backupRetentionMaxBytes: failover.backup_retention_max_bytes,
+      hotBuffer: %{
+        enabled: failover.hot_buffer_enabled,
+        durationSec: failover.hot_buffer_duration_sec
+      }
+    }
+  end
+
+  defp failover_status(_camera), do: %{mode: "none"}
 
   defp archive_enabled?(%Camera{archive_enabled: false}), do: false
   defp archive_enabled?(_camera), do: true

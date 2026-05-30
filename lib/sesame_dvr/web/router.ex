@@ -13,6 +13,7 @@ defmodule SesameDvr.Web.Router do
   alias SesameDvr.Web.ConfigController
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.DashboardController
+  alias SesameDvr.Web.FailoverController
   alias SesameDvr.Web.FlussonicStreamController
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.I18nController
@@ -417,6 +418,14 @@ defmodule SesameDvr.Web.Router do
 
   get "/api/streams" do
     StreamController.index(conn)
+  end
+
+  get "/api/failover/streams/:name/health" do
+    FailoverController.health(conn, name)
+  end
+
+  post "/api/failover/streams/:name/repair-ack" do
+    FailoverController.repair_ack(conn, name)
   end
 
   get "/api/streams/:name/logs" do

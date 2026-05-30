@@ -5,6 +5,7 @@ defmodule SesameDvr.Config.Loader do
   alias SesameDvr.Config.Agent
   alias SesameDvr.Config.AgentCamera
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Camera.Failover
   alias SesameDvr.Config.Camera.Push
   alias SesameDvr.Config.MultiBitrateStream
   alias SesameDvr.Config.MultiBitrateStream.Variant, as: MultiBitrateVariant
@@ -17,6 +18,7 @@ defmodule SesameDvr.Config.Loader do
   @source_types ~w(direct push image udp_multicast)
   @source_required_types ~w(direct image udp_multicast)
   @non_push_source_types ~w(direct image udp_multicast)
+  @failover_modes ~w(none master backup)
 
   def load(path \\ SesameDvr.config_path()) do
     with {:ok, raw} <- File.read(path),
@@ -171,6 +173,7 @@ defmodule SesameDvr.Config.Loader do
              {:ok, auth_mode} <- auth_mode_value(raw),
              {:ok, ingest_producer} <- optional_ingest_producer(raw, "ingestProducer"),
              {:ok, audio_codec} <- optional_audio_codec(raw),
+             {:ok, failover} <- failover_value(raw, name, boolean_value(raw, "enabled", true)),
              :ok <- validate_source_value(source_type, raw_source),
              {:ok, push} <- push_value(raw, source_type) do
           source = raw_source || push_source(push)
@@ -196,6 +199,7 @@ defmodule SesameDvr.Config.Loader do
              disable_audio: Map.get(raw, "disableAudio", false) == true,
              audio_codec: audio_codec,
              ingest_producer: ingest_producer,
+             failover: failover,
              auth_mode: auth_mode,
              auth_token: optional_string(raw, "authToken")
            }}
@@ -818,6 +822,164 @@ defmodule SesameDvr.Config.Loader do
     |> RetentionDuration.normalize_value()
   end
 
+  defp failover_value(raw, camera_name, camera_enabled) do
+    failover_raw = map_value(raw, "failover") || %{}
+
+    with {:ok, mode} <- failover_mode_value(failover_raw),
+         {:ok, peer_url} <- failover_peer_url_value(failover_raw, mode, camera_name),
+         {:ok, repair_poll_interval_sec} <-
+           positive_int_value(
+             repair_raw(failover_raw),
+             "pollIntervalSec",
+             300,
+             :invalid_failover_repair_poll_interval_sec
+           ),
+         {:ok, repair_lookback_hours} <-
+           positive_int_value(
+             repair_raw(failover_raw),
+             "lookbackHours",
+             24,
+             :invalid_failover_repair_lookback_hours
+           ),
+         {:ok, repair_delete_grace_sec} <-
+           positive_int_value(
+             repair_raw(failover_raw),
+             "deleteGraceSec",
+             3_600,
+             :invalid_failover_repair_delete_grace_sec
+           ),
+         {:ok, max_repair_concurrency} <-
+           positive_int_value(
+             repair_raw(failover_raw),
+             "maxConcurrency",
+             1,
+             :invalid_failover_repair_concurrency
+           ),
+         {:ok, poll_interval_sec} <-
+           positive_int_value(
+             failover_raw,
+             "pollIntervalSec",
+             10,
+             :invalid_failover_poll_interval_sec
+           ),
+         {:ok, failure_threshold} <-
+           positive_int_value(
+             failover_raw,
+             "failureThreshold",
+             3,
+             :invalid_failover_failure_threshold
+           ),
+         {:ok, recovery_threshold} <-
+           positive_int_value(
+             failover_raw,
+             "recoveryThreshold",
+             12,
+             :invalid_failover_recovery_threshold
+           ),
+         {:ok, stable_recovery_duration_sec} <-
+           positive_int_value(
+             failover_raw,
+             "stableRecoveryDurationSec",
+             120,
+             :invalid_failover_stable_recovery_duration_sec
+           ),
+         {:ok, failover_start_cooldown_sec} <-
+           positive_int_value(
+             failover_raw,
+             "failoverStartCooldownSec",
+             60,
+             :invalid_failover_start_cooldown_sec
+           ),
+         {:ok, failover_stop_delay_sec} <-
+           positive_int_value(
+             failover_raw,
+             "failoverStopDelaySec",
+             180,
+             :invalid_failover_stop_delay_sec
+           ),
+         {:ok, backup_retention_max_bytes} <-
+           optional_non_negative_int(
+             failover_raw,
+             "backupRetentionMaxBytes",
+             :invalid_failover_backup_retention_max_bytes
+           ),
+         {:ok, hot_buffer_duration_sec} <-
+           positive_int_value(
+             hot_buffer_raw(failover_raw),
+             "durationSec",
+             300,
+             :invalid_failover_hot_buffer_duration_sec
+           ) do
+      failover = %Failover{
+        mode: mode,
+        peer_url: peer_url,
+        repair_enabled:
+          mode == "master" and boolean_value(repair_raw(failover_raw), "enabled", false),
+        repair_poll_interval_sec: repair_poll_interval_sec,
+        repair_lookback_hours: repair_lookback_hours,
+        repair_delete_grace_sec: repair_delete_grace_sec,
+        max_repair_concurrency: max_repair_concurrency,
+        poll_interval_sec: poll_interval_sec,
+        failure_threshold: failure_threshold,
+        recovery_threshold: recovery_threshold,
+        stable_recovery_duration_sec: stable_recovery_duration_sec,
+        failover_start_cooldown_sec: failover_start_cooldown_sec,
+        failover_stop_delay_sec: failover_stop_delay_sec,
+        backup_retention_max_bytes: backup_retention_max_bytes,
+        hot_buffer_enabled:
+          mode == "backup" and boolean_value(hot_buffer_raw(failover_raw), "enabled", false),
+        hot_buffer_duration_sec: hot_buffer_duration_sec
+      }
+
+      validate_failover_standby(failover, camera_enabled)
+    end
+  end
+
+  defp failover_mode_value(raw) do
+    mode =
+      raw
+      |> optional_string("mode")
+      |> normalize_token("none")
+
+    if mode in @failover_modes, do: {:ok, mode}, else: {:error, :invalid_failover_mode}
+  end
+
+  defp failover_peer_url_value(_raw, "none", _camera_name), do: {:ok, nil}
+
+  defp failover_peer_url_value(raw, _mode, camera_name) do
+    with peer_url when is_binary(peer_url) <-
+           optional_string(raw, "peerUrl") ||
+             optional_string(raw, "peerURL"),
+         {:ok, peer} <- SesameDvr.Failover.PeerUrl.parse(peer_url),
+         :ok <- validate_failover_peer_stream(peer, camera_name) do
+      {:ok, peer_url}
+    else
+      nil -> {:error, :missing_failover_peer_url}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp validate_failover_peer_stream(%{stream_name: stream_name}, camera_name)
+       when is_binary(stream_name) and is_binary(camera_name) do
+    if stream_name == camera_name do
+      {:error, :failover_peer_stream_self_reference}
+    else
+      :ok
+    end
+  end
+
+  defp validate_failover_peer_stream(_peer, _camera_name),
+    do: {:error, :invalid_failover_peer_url}
+
+  defp validate_failover_standby(%Failover{mode: "backup", hot_buffer_enabled: false}, true) do
+    {:error, :failover_backup_requires_disabled_stream_when_hot_buffer_off}
+  end
+
+  defp validate_failover_standby(%Failover{} = failover, _camera_enabled), do: {:ok, failover}
+
+  defp repair_raw(raw), do: map_value(raw, "repair") || %{}
+  defp hot_buffer_raw(raw), do: map_value(raw, "hotBuffer") || %{}
+
   defp onvif_events_retention_days_value(raw) do
     raw
     |> Map.get("eventsRetentionDays", Map.get(raw, "retentionDays"))
@@ -843,6 +1005,14 @@ defmodule SesameDvr.Config.Loader do
     case integer_parse(Map.get(raw, key)) do
       nil -> {:ok, nil}
       integer when is_integer(integer) and integer > 0 -> {:ok, integer}
+      _other -> {:error, error_reason}
+    end
+  end
+
+  defp optional_non_negative_int(raw, key, error_reason) do
+    case integer_parse(Map.get(raw, key)) do
+      nil -> {:ok, nil}
+      integer when is_integer(integer) and integer >= 0 -> {:ok, integer}
       _other -> {:error, error_reason}
     end
   end

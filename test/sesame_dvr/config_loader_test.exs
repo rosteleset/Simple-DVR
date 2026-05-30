@@ -220,6 +220,112 @@ defmodule SesameDvr.Config.LoaderTest do
            } = Writer.to_map(config)
   end
 
+  test "loads failover master peer url and repair settings" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "cam1",
+                   "source" => "rtsp://example.invalid/main",
+                   "failover" => %{
+                     "mode" => "master",
+                     "peerUrl" =>
+                       "https://backup.example.invalid:8443/api/failover/streams/cam1-backup?token=secret",
+                     "repair" => %{
+                       "enabled" => true,
+                       "pollIntervalSec" => 120,
+                       "lookbackHours" => 48,
+                       "deleteGraceSec" => 600,
+                       "maxConcurrency" => 2
+                     }
+                   }
+                 }
+               ]
+             })
+
+    assert [
+             %{
+               failover: %{
+                 mode: "master",
+                 peer_url:
+                   "https://backup.example.invalid:8443/api/failover/streams/cam1-backup?token=secret",
+                 repair_enabled: true,
+                 repair_poll_interval_sec: 120,
+                 repair_lookback_hours: 48,
+                 repair_delete_grace_sec: 600,
+                 max_repair_concurrency: 2
+               }
+             }
+           ] = config.cameras
+  end
+
+  test "loads disabled backup failover stream without hot buffer" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "cam1-backup",
+                   "enabled" => false,
+                   "source" => "rtsp://example.invalid/main",
+                   "failover" => %{
+                     "mode" => "backup",
+                     "peerUrl" =>
+                       "https://master.example.invalid:8443/api/failover/streams/cam1?token=secret",
+                     "failureThreshold" => 2,
+                     "recoveryThreshold" => 5,
+                     "failoverStopDelaySec" => 30
+                   }
+                 }
+               ]
+             })
+
+    assert [
+             %{
+               enabled: false,
+               failover: %{
+                 mode: "backup",
+                 failure_threshold: 2,
+                 recovery_threshold: 5,
+                 failover_stop_delay_sec: 30
+               }
+             }
+           ] = config.cameras
+  end
+
+  test "rejects enabled backup failover stream without hot buffer" do
+    assert {:error,
+            {:invalid_camera, 0, :failover_backup_requires_disabled_stream_when_hot_buffer_off}} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "cam1-backup",
+                   "source" => "rtsp://example.invalid/main",
+                   "failover" => %{
+                     "mode" => "backup",
+                     "peerUrl" =>
+                       "https://master.example.invalid:8443/api/failover/streams/cam1?token=secret"
+                   }
+                 }
+               ]
+             })
+  end
+
+  test "rejects failover peer self reference" do
+    assert {:error, {:invalid_camera, 0, :failover_peer_stream_self_reference}} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "cam1",
+                   "source" => "rtsp://example.invalid/main",
+                   "failover" => %{
+                     "mode" => "master",
+                     "peerUrl" => "https://peer.example.invalid/api/failover/streams/cam1"
+                   }
+                 }
+               ]
+             })
+  end
+
   test "loads static JPEG image stream config" do
     assert {:ok, config} =
              Loader.from_map(%{

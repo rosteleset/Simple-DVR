@@ -118,6 +118,18 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~ "/dvr/#{camera_name}/#{@second_hls_relative}"
   end
 
+  test "serves failover health for local management requests", %{camera_name: camera_name} do
+    conn = conn(:get, "/api/failover/streams/#{camera_name}/health") |> Router.call([])
+
+    assert conn.status == 200
+    body = Jason.decode!(conn.resp_body)
+
+    assert body["streamName"] == camera_name
+    assert body["role"] == "none"
+    assert body["recordingState"] in ["stopped", "starting", "running", "restarting"]
+    assert is_binary(body["generation"])
+  end
+
   test "serves fMP4 live playlist through a codec-aware master playlist when ffprobe cache is current",
        %{
          camera: camera,
