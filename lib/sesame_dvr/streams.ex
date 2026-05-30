@@ -63,6 +63,82 @@ defmodule SesameDvr.Streams do
     auth_token: "authToken"
   }
 
+  @failover_keys %{
+    :mode => "mode",
+    :peer_url => "peerUrl",
+    :peerUrl => "peerUrl",
+    "peer_url" => "peerUrl",
+    :repair => "repair",
+    :repair_enabled => "repairEnabled",
+    :repairEnabled => "repairEnabled",
+    "repair_enabled" => "repairEnabled",
+    :poll_interval_sec => "pollIntervalSec",
+    :pollIntervalSec => "pollIntervalSec",
+    "poll_interval_sec" => "pollIntervalSec",
+    :failure_threshold => "failureThreshold",
+    :failureThreshold => "failureThreshold",
+    "failure_threshold" => "failureThreshold",
+    :recovery_threshold => "recoveryThreshold",
+    :recoveryThreshold => "recoveryThreshold",
+    "recovery_threshold" => "recoveryThreshold",
+    :recovery_min_stable_sec => "recoveryMinStableSec",
+    :recoveryMinStableSec => "recoveryMinStableSec",
+    :stable_recovery_duration_sec => "recoveryMinStableSec",
+    :stableRecoveryDurationSec => "stableRecoveryDurationSec",
+    "recovery_min_stable_sec" => "recoveryMinStableSec",
+    "stable_recovery_duration_sec" => "recoveryMinStableSec",
+    :master_fresh_segment_max_age_sec => "masterFreshSegmentMaxAgeSec",
+    :masterFreshSegmentMaxAgeSec => "masterFreshSegmentMaxAgeSec",
+    "master_fresh_segment_max_age_sec" => "masterFreshSegmentMaxAgeSec",
+    :failover_start_cooldown_sec => "failoverStartCooldownSec",
+    :failoverStartCooldownSec => "failoverStartCooldownSec",
+    "failover_start_cooldown_sec" => "failoverStartCooldownSec",
+    :failover_stop_delay_sec => "failoverStopDelaySec",
+    :failoverStopDelaySec => "failoverStopDelaySec",
+    "failover_stop_delay_sec" => "failoverStopDelaySec",
+    :backup_retention_max_bytes => "backupRetentionMaxBytes",
+    :backupRetentionMaxBytes => "backupRetentionMaxBytes",
+    "backup_retention_max_bytes" => "backupRetentionMaxBytes",
+    :hot_buffer => "hotBuffer",
+    :hotBuffer => "hotBuffer",
+    "hot_buffer" => "hotBuffer"
+  }
+
+  @failover_repair_keys %{
+    :enabled => "enabled",
+    :poll_interval_sec => "pollIntervalSec",
+    :pollIntervalSec => "pollIntervalSec",
+    "poll_interval_sec" => "pollIntervalSec",
+    :lookback_hours => "lookbackHours",
+    :lookbackHours => "lookbackHours",
+    "lookback_hours" => "lookbackHours",
+    :max_bandwidth_bytes_per_sec => "maxBandwidthBytesPerSec",
+    :maxBandwidthBytesPerSec => "maxBandwidthBytesPerSec",
+    "max_bandwidth_bytes_per_sec" => "maxBandwidthBytesPerSec",
+    :max_concurrent_downloads => "maxConcurrentDownloads",
+    :maxConcurrentDownloads => "maxConcurrentDownloads",
+    :max_repair_concurrency => "maxConcurrentDownloads",
+    :maxConcurrency => "maxConcurrency",
+    "max_concurrent_downloads" => "maxConcurrentDownloads",
+    "max_repair_concurrency" => "maxConcurrentDownloads",
+    :delete_on_backup => "deleteOnBackup",
+    :deleteOnBackup => "deleteOnBackup",
+    "delete_on_backup" => "deleteOnBackup",
+    :delete_grace_sec => "deleteGraceSec",
+    :deleteGraceSec => "deleteGraceSec",
+    "delete_grace_sec" => "deleteGraceSec"
+  }
+
+  @failover_hot_buffer_keys %{
+    :enabled => "enabled",
+    :duration_sec => "durationSec",
+    :durationSec => "durationSec",
+    "duration_sec" => "durationSec",
+    :max_bytes => "maxBytes",
+    :maxBytes => "maxBytes",
+    "max_bytes" => "maxBytes"
+  }
+
   @ingest_affecting_camera_fields [
     :source,
     :source_type,
@@ -1834,9 +1910,15 @@ defmodule SesameDvr.Streams do
         existing_map = Writer.camera_to_map(existing)
 
         existing_map
-        |> Map.merge(preserve_existing_push_fields(existing_map, Map.put(patch, "name", name)))
+        |> Map.merge(preserve_existing_nested_fields(existing_map, Map.put(patch, "name", name)))
         |> then(&{:ok, &1})
     end
+  end
+
+  defp preserve_existing_nested_fields(existing_map, patch) do
+    existing_map
+    |> preserve_existing_push_fields(patch)
+    |> preserve_existing_failover_fields(existing_map)
   end
 
   defp preserve_existing_push_fields(existing_map, %{"push" => %{} = patch_push} = patch) do
@@ -1847,6 +1929,80 @@ defmodule SesameDvr.Streams do
   end
 
   defp preserve_existing_push_fields(_existing_map, patch), do: patch
+
+  defp preserve_existing_failover_fields(
+         %{"failover" => %{} = patch_failover} = patch,
+         existing_map
+       ) do
+    existing_failover =
+      case Map.get(existing_map, "failover") do
+        %{} = failover -> failover
+        _other -> %{}
+      end
+
+    patch_failover = normalize_failover_patch_map(patch_failover)
+
+    failover =
+      existing_failover
+      |> Map.merge(patch_failover)
+      |> merge_nested_failover_map(existing_failover, patch_failover, "repair")
+      |> merge_nested_failover_map(existing_failover, patch_failover, "hotBuffer")
+
+    Map.put(patch, "failover", failover)
+  end
+
+  defp preserve_existing_failover_fields(patch, _existing_map), do: patch
+
+  defp merge_nested_failover_map(merged, existing_failover, patch_failover, key) do
+    case Map.get(patch_failover, key) do
+      %{} = patch_nested ->
+        existing_nested =
+          case Map.get(existing_failover, key) do
+            %{} = nested -> nested
+            _other -> %{}
+          end
+
+        Map.put(merged, key, Map.merge(existing_nested, patch_nested))
+
+      _other ->
+        merged
+    end
+  end
+
+  defp normalize_failover_patch_map(raw) do
+    raw
+    |> normalize_key_map(@failover_keys)
+    |> normalize_legacy_failover_repair_enabled()
+    |> normalize_nested_key_map("repair", @failover_repair_keys)
+    |> normalize_nested_key_map("hotBuffer", @failover_hot_buffer_keys)
+  end
+
+  defp normalize_legacy_failover_repair_enabled(%{"repairEnabled" => value} = failover) do
+    repair =
+      case Map.get(failover, "repair") do
+        %{} = map -> map
+        _other -> %{}
+      end
+
+    failover
+    |> Map.delete("repairEnabled")
+    |> Map.put("repair", Map.put(repair, "enabled", value))
+  end
+
+  defp normalize_legacy_failover_repair_enabled(failover), do: failover
+
+  defp normalize_nested_key_map(raw, key, key_map) do
+    case Map.get(raw, key) do
+      %{} = nested -> Map.put(raw, key, normalize_key_map(nested, key_map))
+      _other -> raw
+    end
+  end
+
+  defp normalize_key_map(raw, key_map) do
+    Enum.reduce(raw, %{}, fn {key, value}, acc ->
+      Map.put(acc, Map.get(key_map, key, key), value)
+    end)
+  end
 
   defp normalize_camera_map(raw) do
     Enum.reduce(raw, %{}, fn {key, value}, acc ->

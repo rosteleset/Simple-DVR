@@ -1079,6 +1079,124 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert updated.failover.peer_url == new_peer
   end
 
+  test "partial failover repair patch preserves master identity without confirmation", %{
+    camera: camera
+  } do
+    peer = "https://backup.example.invalid/api/failover/streams/cam-b?token=old"
+
+    :sys.replace_state(Store, fn config ->
+      failover = %Camera.Failover{
+        mode: "master",
+        peer_url: peer,
+        repair_enabled: false,
+        repair_poll_interval_sec: 17,
+        repair_lookback_hours: 2,
+        max_repair_concurrency: 3
+      }
+
+      %{config | cameras: [%{camera | failover: failover}]}
+    end)
+
+    conn =
+      conn(
+        :patch,
+        "/api/streams/#{camera.name}",
+        Jason.encode!(%{
+          "failover" => %{
+            "repair" => %{"enabled" => true}
+          }
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 200
+    response = Jason.decode!(conn.resp_body)
+    refute Map.has_key?(response, "failoverIdentityChange")
+
+    assert {:ok, updated} = Store.fetch_camera(camera.name)
+    assert updated.failover.mode == "master"
+    assert updated.failover.peer_url == peer
+    assert updated.failover.repair_enabled == true
+    assert updated.failover.repair_poll_interval_sec == 17
+    assert updated.failover.repair_lookback_hours == 2
+    assert updated.failover.max_repair_concurrency == 3
+  end
+
+  test "partial failover hot buffer patch preserves backup identity without confirmation", %{
+    camera: camera
+  } do
+    peer = "https://master.example.invalid/api/failover/streams/cam-a?token=old"
+
+    :sys.replace_state(Store, fn config ->
+      failover = %Camera.Failover{
+        mode: "backup",
+        peer_url: peer,
+        hot_buffer_enabled: false,
+        hot_buffer_duration_sec: 123,
+        hot_buffer_max_bytes: 456_000
+      }
+
+      %{config | cameras: [%{camera | enabled: false, failover: failover}]}
+    end)
+
+    conn =
+      conn(
+        :patch,
+        "/api/streams/#{camera.name}",
+        Jason.encode!(%{
+          "failover" => %{
+            "hotBuffer" => %{"enabled" => true}
+          }
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 200
+    response = Jason.decode!(conn.resp_body)
+    refute Map.has_key?(response, "failoverIdentityChange")
+
+    assert {:ok, updated} = Store.fetch_camera(camera.name)
+    assert updated.failover.mode == "backup"
+    assert updated.failover.peer_url == peer
+    assert updated.failover.hot_buffer_enabled == true
+    assert updated.failover.hot_buffer_duration_sec == 123
+    assert updated.failover.hot_buffer_max_bytes == 456_000
+  end
+
+  test "partial failover peer patch still requires confirmation", %{camera: camera} do
+    old_peer = "https://master-a.example.invalid/api/failover/streams/cam-a?token=old"
+    new_peer = "https://master-b.example.invalid/api/failover/streams/cam-b?token=new"
+
+    :sys.replace_state(Store, fn config ->
+      failover = %Camera.Failover{mode: "backup", peer_url: old_peer}
+      %{config | cameras: [%{camera | enabled: false, failover: failover}]}
+    end)
+
+    conn =
+      conn(
+        :patch,
+        "/api/streams/#{camera.name}",
+        Jason.encode!(%{
+          "failover" => %{
+            "peerUrl" => new_peer
+          }
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 409
+
+    assert %{"error" => "failover_identity_change_requires_confirmation"} =
+             Jason.decode!(conn.resp_body)
+
+    assert {:ok, unchanged} = Store.fetch_camera(camera.name)
+    assert unchanged.failover.mode == "backup"
+    assert unchanged.failover.peer_url == old_peer
+  end
+
   test "can purge old local archive while confirming failover identity change", %{camera: camera} do
     old_peer = "https://master-a.example.invalid/api/failover/streams/cam-a?token=old"
     new_peer = "https://master-b.example.invalid/api/failover/streams/cam-b?token=new"
