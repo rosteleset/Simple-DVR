@@ -296,6 +296,66 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     assert report.mode == :timelapse
   end
 
+  test "cleans retained raw timelapse frames covered by a chunk", %{root: root} do
+    {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 1)
+    start_slot_ms = 1_777_896_000_000
+
+    raw_paths =
+      for index <- 0..3 do
+        slot_ms = start_slot_ms + index * 60_000
+        write_timelapse_frame(volume, camera.name, "2026/05/04/12", slot_ms, slot_ms)
+      end
+
+    chunk_path =
+      write_timelapse_chunk(
+        volume,
+        camera.name,
+        "2026/05/04/12",
+        start_slot_ms,
+        start_slot_ms + 3 * 60_000,
+        4
+      )
+
+    report = Generator.cleanup_with_report(config, start_slot_ms + 10_000)
+
+    assert Enum.all?(raw_paths, &(not File.exists?(&1)))
+    assert File.exists?(chunk_path)
+    assert report.deleted_files == 4
+    assert report.mode == :timelapse
+  end
+
+  test "cleans retained obsolete overlapping timelapse chunks", %{root: root} do
+    {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 25)
+    start_slot_ms = 1_777_896_000_000
+
+    obsolete_path =
+      write_timelapse_chunk(
+        volume,
+        camera.name,
+        "2026/05/04/12",
+        start_slot_ms,
+        start_slot_ms + 34 * 60_000,
+        35
+      )
+
+    current_path =
+      write_timelapse_chunk(
+        volume,
+        camera.name,
+        "2026/05/04/12",
+        start_slot_ms,
+        start_slot_ms + 88 * 60_000,
+        89
+      )
+
+    report = Generator.cleanup_with_report(config, start_slot_ms + 10_000)
+
+    refute File.exists?(obsolete_path)
+    assert File.exists?(current_path)
+    assert report.deleted_files == 1
+    assert report.mode == :timelapse
+  end
+
   test "caps effective frames per hour by archive segment cadence", %{root: root} do
     {config, camera, _volume} = timelapse_config(root, frames_per_hour: 3_600)
 

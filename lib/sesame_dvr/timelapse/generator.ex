@@ -481,6 +481,27 @@ defmodule SesameDvr.Timelapse.Generator do
          start_ms,
          end_ms
        ) do
+    config
+    |> timelapse_chunk_records_from_hour_raw(
+      camera,
+      volume,
+      hour_path,
+      relative_prefix,
+      start_ms,
+      end_ms
+    )
+    |> dedupe_timelapse_chunk_records()
+  end
+
+  defp timelapse_chunk_records_from_hour_raw(
+         config,
+         camera,
+         volume,
+         hour_path,
+         relative_prefix,
+         start_ms,
+         end_ms
+       ) do
     index_records = read_timelapse_chunk_index(hour_path)
 
     indexed =
@@ -526,7 +547,28 @@ defmodule SesameDvr.Timelapse.Generator do
         )
       )
 
-    dedupe_timelapse_chunk_records(indexed ++ scanned)
+    indexed ++ scanned
+  end
+
+  defp timelapse_chunk_records_for_volume(%Config{} = config, %Camera{} = camera, volume) do
+    base = ArchiveStorage.timelapse_camera_path(volume, camera.name)
+    chunks_base = Path.join([base, "_chunks", @chunk_version])
+
+    chunks_base
+    |> list_hour_paths()
+    |> Enum.flat_map(fn hour_path ->
+      relative_prefix = Path.relative_to(hour_path, base)
+
+      timelapse_chunk_records_from_hour_raw(
+        config,
+        camera,
+        volume,
+        hour_path,
+        relative_prefix,
+        nil,
+        nil
+      )
+    end)
   end
 
   defp timelapse_chunk_record_from_index(
@@ -1046,7 +1088,7 @@ defmodule SesameDvr.Timelapse.Generator do
     end
   end
 
-  defp prune_timelapse_chunk_index(hour_path, cutoff_ms) do
+  defp prune_timelapse_chunk_index(hour_path, cutoff_ms, stale_chunk_paths) do
     index_path = Path.join(hour_path, @chunk_index_filename)
     records = read_timelapse_chunk_index(hour_path)
 
@@ -1060,6 +1102,7 @@ defmodule SesameDvr.Timelapse.Generator do
               (Map.get(record, "relative") && Path.basename(record["relative"]))
 
           is_integer(start_ms) and start_ms >= cutoff_ms and is_binary(filename) and
+            not MapSet.member?(stale_chunk_paths, Path.join(hour_path, filename)) and
             File.regular?(Path.join(hour_path, filename))
         end)
 
@@ -1341,12 +1384,34 @@ defmodule SesameDvr.Timelapse.Generator do
         config
         |> Config.storage_volumes()
         |> Enum.reduce(increment(report, :cameras, 1), fn volume, acc ->
-          cleanup_volume_camera(volume, camera.name, cutoff_ms, acc)
+          all_chunk_records = timelapse_chunk_records_for_volume(config, camera, volume)
+          kept_chunk_records = dedupe_timelapse_chunk_records(all_chunk_records)
+
+          stale_chunk_paths =
+            all_chunk_records
+            |> timelapse_chunk_path_set()
+            |> MapSet.difference(timelapse_chunk_path_set(kept_chunk_records))
+
+          cleanup_volume_camera(
+            volume,
+            camera.name,
+            cutoff_ms,
+            kept_chunk_records,
+            stale_chunk_paths,
+            acc
+          )
         end)
     end
   end
 
-  defp cleanup_volume_camera(volume, camera_name, cutoff_ms, report) do
+  defp cleanup_volume_camera(
+         volume,
+         camera_name,
+         cutoff_ms,
+         chunk_records,
+         stale_chunk_paths,
+         report
+       ) do
     base = ArchiveStorage.timelapse_camera_path(volume, camera_name)
 
     if File.dir?(base) do
@@ -1354,32 +1419,32 @@ defmodule SesameDvr.Timelapse.Generator do
         base
         |> list_hour_paths()
         |> Enum.reduce(report, fn hour_path, acc ->
-          cleanup_timelapse_hour(hour_path, cutoff_ms, acc)
+          cleanup_timelapse_hour(hour_path, cutoff_ms, chunk_records, acc)
         end)
 
-      cleanup_timelapse_chunks(base, cutoff_ms, report)
+      cleanup_timelapse_chunks(base, cutoff_ms, stale_chunk_paths, report)
     else
       report
     end
   end
 
-  defp cleanup_timelapse_hour(hour_path, cutoff_ms, report) do
+  defp cleanup_timelapse_hour(hour_path, cutoff_ms, chunk_records, report) do
     report =
       hour_path
       |> list_files()
       |> Enum.reduce(report, fn filename, acc ->
-        cleanup_timelapse_file(hour_path, filename, cutoff_ms, acc)
+        cleanup_timelapse_file(hour_path, filename, cutoff_ms, chunk_records, acc)
       end)
 
     _ = remove_empty_dirs_up(hour_path, 4)
     report
   end
 
-  defp cleanup_timelapse_file(hour_path, filename, cutoff_ms, report) do
+  defp cleanup_timelapse_file(hour_path, filename, cutoff_ms, chunk_records, report) do
     case Regex.run(@filename_regex, filename, capture: :all_but_first) do
       [slot_string, _source_string] ->
         with {slot_ms, ""} <- Integer.parse(slot_string),
-             true <- slot_ms < cutoff_ms,
+             true <- slot_ms < cutoff_ms or slot_covered_by_chunk_records?(slot_ms, chunk_records),
              full_path <- Path.join(hour_path, filename),
              {:ok, stat} <- File.stat(full_path),
              :ok <- File.rm(full_path) do
@@ -1395,39 +1460,39 @@ defmodule SesameDvr.Timelapse.Generator do
     end
   end
 
-  defp cleanup_timelapse_chunks(base, cutoff_ms, report) do
+  defp cleanup_timelapse_chunks(base, cutoff_ms, stale_chunk_paths, report) do
     chunks_base = Path.join([base, "_chunks", @chunk_version])
 
     if File.dir?(chunks_base) do
       chunks_base
       |> list_hour_paths()
       |> Enum.reduce(report, fn hour_path, acc ->
-        cleanup_timelapse_chunk_hour(hour_path, cutoff_ms, acc)
+        cleanup_timelapse_chunk_hour(hour_path, cutoff_ms, stale_chunk_paths, acc)
       end)
     else
       report
     end
   end
 
-  defp cleanup_timelapse_chunk_hour(hour_path, cutoff_ms, report) do
+  defp cleanup_timelapse_chunk_hour(hour_path, cutoff_ms, stale_chunk_paths, report) do
     report =
       hour_path
       |> list_files()
       |> Enum.reduce(report, fn filename, acc ->
-        cleanup_timelapse_chunk_file(hour_path, filename, cutoff_ms, acc)
+        cleanup_timelapse_chunk_file(hour_path, filename, cutoff_ms, stale_chunk_paths, acc)
       end)
 
-    prune_timelapse_chunk_index(hour_path, cutoff_ms)
+    prune_timelapse_chunk_index(hour_path, cutoff_ms, stale_chunk_paths)
     _ = remove_empty_dirs_up(hour_path, 5)
     report
   end
 
-  defp cleanup_timelapse_chunk_file(hour_path, filename, cutoff_ms, report) do
+  defp cleanup_timelapse_chunk_file(hour_path, filename, cutoff_ms, stale_chunk_paths, report) do
     case Regex.run(@chunk_filename_regex, filename, capture: :all_but_first) do
       [start_string, _end_string, _count_string] ->
         with {start_ms, ""} <- Integer.parse(start_string),
-             true <- start_ms < cutoff_ms,
              full_path <- Path.join(hour_path, filename),
+             true <- start_ms < cutoff_ms or MapSet.member?(stale_chunk_paths, full_path),
              {:ok, stat} <- File.stat(full_path),
              :ok <- File.rm(full_path) do
           report
@@ -1440,6 +1505,13 @@ defmodule SesameDvr.Timelapse.Generator do
       _other ->
         report
     end
+  end
+
+  defp timelapse_chunk_path_set(records) do
+    records
+    |> Enum.map(&Map.get(&1, :full_path))
+    |> Enum.filter(&is_binary/1)
+    |> MapSet.new()
   end
 
   defp effective_timelapse_retention_days(%Camera{} = camera, license_limit_days) do
