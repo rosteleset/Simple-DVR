@@ -829,8 +829,19 @@ with open(index_items, "a", encoding="utf-8") as handle:
 PY
 
   if [[ "$profile" == "ubuntu24-amd64" ]]; then
+    linux_alias_source="$STAGE_DIR/protected/${os_id}-${version_id}/${arch}/latest"
+
+    if [[ ! -d "$linux_alias_source" ]]; then
+      linux_alias_source="$(find "$STAGE_DIR/protected" -path "*/${arch}/latest" -type d -print -quit 2>/dev/null || true)"
+    fi
+
     mkdir -p "$STAGE_DIR/protected/linux-amd64/latest"
-    cp -a "$STAGE_DIR/protected/${os_id}-${version_id}/${arch}/latest/." "$STAGE_DIR/protected/linux-amd64/latest/"
+
+    if [[ -n "$linux_alias_source" && -d "$linux_alias_source" ]]; then
+      cp -a "$linux_alias_source/." "$STAGE_DIR/protected/linux-amd64/latest/"
+    else
+      echo "warning: no ${arch}/latest staged artifact found for linux-amd64 compatibility alias" >&2
+    fi
   fi
 }
 
