@@ -64,6 +64,12 @@ defmodule SesameDvr.Retention.SchedulerTest do
     assert second_metrics.archive.cursorComplete == 1
   end
 
+  test "does not throttle cursor catch-up under volume pressure" do
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_high_usage]) == 0
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 0
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :edquot]) == 0
+  end
+
   defp unique_id do
     System.unique_integer([:positive, :monotonic])
   end

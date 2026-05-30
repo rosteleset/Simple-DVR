@@ -17,7 +17,7 @@ defmodule SesameDvr.Retention.Scheduler do
   @urgent_catchup_delay_ms 1_000
   @max_consecutive_catchups 3
   @catchup_deleted_bytes_threshold 10 * 1024 * 1024 * 1024
-  @default_max_cameras_per_tick 1
+  @default_max_cameras_per_tick 10
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -429,12 +429,10 @@ defmodule SesameDvr.Retention.Scheduler do
     end
   end
 
-  defp cursor_catchup_delay_ms(reasons) do
-    if urgent_catchup?(reasons) do
-      @urgent_catchup_delay_ms
-    else
-      @cursor_catchup_delay_ms
-    end
+  defp cursor_catchup_delay_ms(_reasons), do: @cursor_catchup_delay_ms
+
+  if Code.ensure_loaded?(Mix) and function_exported?(Mix, :env, 0) and Mix.env() == :test do
+    def cursor_catchup_delay_ms_for_test(reasons), do: cursor_catchup_delay_ms(reasons)
   end
 
   defp urgent_catchup?(reasons) when is_list(reasons) do
