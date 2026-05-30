@@ -44,7 +44,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     end)
     |> case do
       [] -> :error
-      [{_path, index}] -> {:ok, normalize_loaded_index(index)}
+      [{_path, index}] -> {:ok, normalize_loaded_index(index, volume)}
       loaded_indexes -> {:ok, merge_loaded_indexes(volume, camera_name, loaded_indexes, opts)}
     end
   end
@@ -892,6 +892,7 @@ defmodule SesameDvr.Storage.CameraIndex do
         end)
       end)
       |> dedupe_hour_placements()
+      |> drop_empty_disk_placements(volume)
 
     writer_ids =
       indexes
@@ -903,12 +904,13 @@ defmodule SesameDvr.Storage.CameraIndex do
     |> put_camera_totals(hours)
   end
 
-  defp normalize_loaded_index(%{hours: hours} = index) when is_map(hours) do
+  defp normalize_loaded_index(%{hours: hours} = index, volume) when is_map(hours) do
     hours = dedupe_hour_placements(hours)
+    hours = drop_empty_disk_placements(hours, volume)
     put_camera_totals(index, hours)
   end
 
-  defp normalize_loaded_index(index), do: index
+  defp normalize_loaded_index(index, _volume), do: index
 
   defp dedupe_hour_placements(hours) when is_map(hours) do
     Map.new(hours, fn {hour_key, placements} ->
@@ -921,6 +923,49 @@ defmodule SesameDvr.Storage.CameraIndex do
 
       {hour_key, placements}
     end)
+    |> Enum.reject(fn {_hour_key, placements} -> placements == [] end)
+    |> Map.new()
+  end
+
+  defp drop_empty_disk_placements(hours, %Volume{} = volume) when is_map(hours) do
+    hours
+    |> Map.new(fn {hour_key, placements} ->
+      placements =
+        placements
+        |> List.wrap()
+        |> Enum.filter(&placement_has_backing_files?(volume, &1))
+
+      {hour_key, placements}
+    end)
+    |> Enum.reject(fn {_hour_key, placements} -> placements == [] end)
+    |> Map.new()
+  end
+
+  defp placement_has_backing_files?(%Volume{root: root}, placement) when is_map(placement) do
+    cond do
+      placement_count(placement) <= 0 ->
+        true
+
+      not is_binary(Map.get(placement, :hour_path)) ->
+        true
+
+      true ->
+        root
+        |> Path.join(placement.hour_path)
+        |> hour_has_segment_files?()
+    end
+  end
+
+  defp placement_has_backing_files?(_volume, _placement), do: false
+
+  defp hour_has_segment_files?(hour_path) do
+    File.dir?(hour_path) and
+      Enum.any?(["*.fmp4", "*.mp4", "*.m4s"], fn pattern ->
+        hour_path
+        |> Path.join(pattern)
+        |> Path.wildcard()
+        |> Enum.any?()
+      end)
   end
 
   defp placement_identity(placement, hour_key) do

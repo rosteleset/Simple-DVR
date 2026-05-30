@@ -97,7 +97,7 @@ defmodule SesameDvr.Storage.MigrationTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
-  test "smoke reports stale catalog latest entry with missing segment file" do
+  test "smoke ignores stale catalog latest entry with missing segment file" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
     latest = write_segment(volume.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
@@ -116,14 +116,15 @@ defmodule SesameDvr.Storage.MigrationTest do
     assert {:ok, report} =
              Migration.run(config, :smoke, status_snapshot: online_status(volume))
 
-    assert report.status == "error"
-    assert report.summary.missingLatestFiles == 1
+    assert report.status == "warning"
+    assert report.summary.missingLatestFiles == 0
+    assert report.summary.camerasWithoutArchive == 1
 
     assert [
              %{
                name: "cam1",
-               status: "missing_latest_file",
-               latestPath: ^latest,
+               status: "no_archive",
+               latestPath: nil,
                latestPathExists: false
              }
            ] = report.cameras
