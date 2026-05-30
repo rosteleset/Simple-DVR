@@ -1861,7 +1861,7 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert playlist_conn.status == 200
     assert playlist_conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:VOD"
-    assert playlist_conn.resp_body =~ "#EXT-X-DISCONTINUITY"
+    refute playlist_conn.resp_body =~ "#EXT-X-DISCONTINUITY"
     assert playlist_conn.resp_body =~ "#EXT-X-PROGRAM-DATE-TIME:2024-02-28T10:00:00.000Z"
     assert playlist_conn.resp_body =~ first_proxy
     assert playlist_conn.resp_body =~ second_proxy

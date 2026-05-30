@@ -504,7 +504,11 @@ defmodule SesameDvr.Web.ArchiveController do
     with {:ok, payload, playlist_entries} <-
            build_motion_archive_payload(config, camera_name, start_unix, request),
          {:ok, playlist} <-
-           build_motion_playlist(playlist_entries, request.mode, config.segment_duration) do
+           build_motion_playlist(
+             motion_hls_playlist_entries(playlist_entries),
+             request.mode,
+             config.segment_duration
+           ) do
       {:ok, Map.put(payload, :playlist, playlist)}
     end
   end
@@ -677,6 +681,11 @@ defmodule SesameDvr.Web.ArchiveController do
 
   defp dedupe_motion_playlist_entries(entries) do
     Enum.uniq_by(entries, &motion_playlist_entry_key/1)
+  end
+
+  defp motion_hls_playlist_entries(entries) do
+    # Motion playback uses a compressed media timeline; the JSON map keeps archive gaps.
+    Enum.map(entries, &Map.delete(&1, :discontinuity))
   end
 
   defp motion_playlist_entry_key(entry) do
