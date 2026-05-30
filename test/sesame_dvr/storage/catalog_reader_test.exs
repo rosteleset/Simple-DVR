@@ -230,6 +230,36 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "deletes hours from every camera index shard" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+
+    write_segment(volume.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
+    write_segment(volume.root, "cam1", "2026/05/09/13", 1_778_346_000_000)
+
+    config = config([volume])
+    status_snapshot = online_status([volume])
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
+    assert {:ok, camera_index} = CameraIndex.load(volume, "cam1")
+
+    assert {:ok, _index} =
+             CameraIndex.save(volume, "cam1", camera_index,
+               writer_id: "dvr-a-catalog-shard-7"
+             )
+
+    assert :ok = CameraIndex.delete_hours(volume, "cam1", ["2026/05/09/12"])
+
+    assert {:ok, cleaned_index} = CameraIndex.load(volume, "cam1")
+    refute Map.has_key?(cleaned_index.hours, "2026/05/09/12")
+    assert Map.has_key?(cleaned_index.hours, "2026/05/09/13")
+
+    assert [%{from: 1_778_346_000, duration: 4}] =
+             CatalogReader.ranges(config, "cam1", status_snapshot: status_snapshot)
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   defp config(volumes) do
     %Config{
       segment_duration: 4,

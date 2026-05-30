@@ -168,26 +168,64 @@ defmodule SesameDvr.Storage.CameraIndex do
     if MapSet.size(hour_key_set) == 0 do
       :ok
     else
-      case load(volume, camera_name, opts) do
-        {:ok, index} ->
-          hours = Map.drop(index.hours, MapSet.to_list(hour_key_set))
+      volume
+      |> paths(camera_name)
+      |> Enum.reduce_while(:ok, fn index_path, :ok ->
+        case delete_hours_from_index_path(volume, camera_name, index_path, hour_key_set, opts) do
+          :ok -> {:cont, :ok}
+          {:error, _reason} = error -> {:halt, error}
+        end
+      end)
+      |> case do
+        :ok -> maybe_clear_reader_cache(opts)
+        {:error, _reason} = error -> error
+      end
+    end
+  end
 
-          if map_size(hours) == 0 do
-            delete_camera(volume, camera_name, opts)
-          else
+  defp delete_hours_from_index_path(volume, camera_name, index_path, hour_key_set, opts) do
+    case load_index_path(index_path, volume.id, camera_name, opts) do
+      {:ok, %{hours: hours} = index} when is_map(hours) ->
+        remaining_hours = Map.drop(hours, MapSet.to_list(hour_key_set))
+
+        cond do
+          map_size(remaining_hours) == map_size(hours) ->
+            :ok
+
+          map_size(remaining_hours) == 0 ->
+            delete_index_path(index_path)
+
+          true ->
+            writer_opts = Keyword.put(opts, :writer_id, Map.get(index, :writer_id))
+
             index
-            |> put_camera_totals(hours)
-            |> then(fn index -> save(volume, camera_name, index, opts) end)
+            |> put_camera_totals(remaining_hours)
+            |> then(fn index -> save(volume, camera_name, index, writer_opts) end)
             |> case do
               {:ok, _index} -> :ok
               {:error, _reason} = error -> error
             end
-          end
+        end
 
-        :error ->
-          :ok
-      end
+      _error ->
+        :ok
     end
+  end
+
+  defp delete_index_path(index_path) do
+    case File.rm(index_path) do
+      :ok -> :ok
+      {:error, :enoent} -> :ok
+      {:error, _reason} = error -> error
+    end
+    |> tap(fn
+      :ok ->
+        CameraIndexCache.invalidate(index_path)
+        CameraIndexCache.invalidate_dir(Path.dirname(index_path))
+
+      _error ->
+        :ok
+    end)
   end
 
   def delete_camera(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
