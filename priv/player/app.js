@@ -17,6 +17,10 @@
   const ARCHIVE_WARNING_REPORT_THROTTLE_MS = 60000;
   const ARCHIVE_HLS_MAX_BUFFER_SECONDS = 300;
   const ARCHIVE_HLS_BACK_BUFFER_SECONDS = 30;
+  const MOTION_ARCHIVE_PREFETCH_CONCURRENCY = 4;
+  const MOTION_ARCHIVE_PREFETCH_AHEAD_SEGMENTS = 48;
+  const MOTION_ARCHIVE_PREFETCH_TRAILING_SEGMENTS = 3;
+  const MOTION_ARCHIVE_PREFETCH_MAX_BYTES = 160 * 1024 * 1024;
   const MEDIA_ERROR_RECOVERY_DELAY_MS = 250;
   const RANGE_REFRESH_MS = 10000;
   const RANGE_GROWTH_MS = 1000;
@@ -2537,10 +2541,13 @@
     const params = motionArchivePlaylistParams(start, playlistEnd, archiveSliding, rangeEnd, slidingStartedMs, motionWindow);
     params.set("media", "1");
     const path = `/${encodeURIComponent(state.cameraName)}/motion_dvr.m3u8?${params.toString()}`;
-    await playHls(withPlaybackToken(path), "Archive", {
+    const hlsUrl = withPlaybackToken(path);
+    const motionArchivePrefetcher = createMotionArchivePrefetcher(payload.segments, hlsUrl, target.mediaTime);
+    await playHls(hlsUrl, "Archive", {
       live: false,
       startPosition: target.mediaTime,
       archiveSliding,
+      motionArchivePrefetcher,
       archiveRecoveries: options.archiveRecoveries,
       mediaErrorRecoveries: options.mediaErrorRecoveries,
       networkErrorRecoveries: options.networkErrorRecoveries,
@@ -2768,6 +2775,7 @@
       : null;
     if (target) {
       setVideoMediaTime(target.mediaTime);
+      state.hlsContext?.motionArchivePrefetcher?.setCurrentMediaTime(target.mediaTime);
       state.playheadUnix = target.archiveUnix;
       updateClock();
       renderMarkers();
@@ -2953,6 +2961,399 @@
     return String(value || "").trim().toLowerCase();
   }
 
+  function createMotionArchivePrefetcher(segments, playlistUrl, startMediaTime) {
+    if (!window.fetch || !Array.isArray(segments) || segments.length === 0) return null;
+
+    const entries = motionArchivePrefetchEntries(segments, playlistUrl);
+    if (entries.length === 0) return null;
+
+    const byKey = new Map(entries.map((entry) => [entry.key, entry]));
+    const records = new Map();
+    const queue = [];
+    const queuedKeys = new Set();
+    let currentIndex = motionArchivePrefetchIndex(entries, startMediaTime);
+    let active = 0;
+    let cachedBytes = 0;
+    let destroyed = false;
+
+    function setCurrentMediaTime(mediaTime) {
+      if (destroyed) return;
+      currentIndex = motionArchivePrefetchIndex(entries, mediaTime);
+      enqueueAhead();
+      evictCachedRecords();
+      pumpQueue();
+    }
+
+    function request(context) {
+      if (destroyed) return null;
+
+      const key = motionArchivePrefetchContextKey(context);
+      const entry = key ? byKey.get(key) : null;
+      if (!entry) return null;
+
+      currentIndex = Math.max(currentIndex, entry.index);
+      entry.url = context.url || entry.url;
+      enqueueAhead();
+
+      const record = ensureRecord(entry, true);
+      record.lastUsedAt = Date.now();
+      return record.promise.then(() => {
+        record.lastUsedAt = Date.now();
+        if (!record.data) throw new Error("Empty prefetched fragment");
+        return { data: record.data, networkDetails: record.networkDetails };
+      });
+    }
+
+    function destroy() {
+      destroyed = true;
+      for (const record of records.values()) {
+        if (record.controller) record.controller.abort();
+      }
+      records.clear();
+      queue.length = 0;
+      queuedKeys.clear();
+      cachedBytes = 0;
+    }
+
+    function enqueueAhead() {
+      const from = Math.max(0, currentIndex);
+      const to = Math.min(entries.length, from + MOTION_ARCHIVE_PREFETCH_AHEAD_SEGMENTS);
+      for (let index = from; index < to; index += 1) {
+        const entry = entries[index];
+        if (records.has(entry.key) || queuedKeys.has(entry.key)) continue;
+        queuedKeys.add(entry.key);
+        queue.push(entry);
+      }
+    }
+
+    function ensureRecord(entry, priority) {
+      const existing = records.get(entry.key);
+      if (existing) return existing;
+
+      if (queuedKeys.has(entry.key)) {
+        queuedKeys.delete(entry.key);
+        const index = queue.findIndex((item) => item.key === entry.key);
+        if (index >= 0) queue.splice(index, 1);
+      }
+
+      return startFetch(entry, priority);
+    }
+
+    function pumpQueue() {
+      while (!destroyed && active < MOTION_ARCHIVE_PREFETCH_CONCURRENCY && queue.length > 0) {
+        const entry = queue.shift();
+        queuedKeys.delete(entry.key);
+        if (!records.has(entry.key)) startFetch(entry, false);
+      }
+    }
+
+    function startFetch(entry, priority) {
+      const controller = new AbortController();
+      const record = {
+        entry,
+        controller,
+        data: null,
+        bytes: 0,
+        networkDetails: null,
+        lastUsedAt: Date.now(),
+        promise: null
+      };
+      records.set(entry.key, record);
+      active += 1;
+
+      record.promise = fetchMotionArchivePrefetchEntry(entry, controller.signal)
+        .then(({ data, networkDetails }) => {
+          if (destroyed) return record;
+          record.data = data;
+          record.bytes = data.byteLength || data.length || 0;
+          record.networkDetails = networkDetails;
+          cachedBytes += record.bytes;
+          evictCachedRecords();
+          return record;
+        })
+        .catch((error) => {
+          if (records.get(entry.key) === record) records.delete(entry.key);
+          if (!destroyed) throw error;
+          return record;
+        })
+        .finally(() => {
+          active = Math.max(0, active - 1);
+          pumpQueue();
+        });
+      if (!priority) record.promise.catch(() => {});
+
+      return record;
+    }
+
+    function evictCachedRecords() {
+      const minIndex = Math.max(0, currentIndex - MOTION_ARCHIVE_PREFETCH_TRAILING_SEGMENTS);
+      for (const record of Array.from(records.values())) {
+        if (record.data && record.entry.index < minIndex) removeRecord(record);
+      }
+
+      if (cachedBytes <= MOTION_ARCHIVE_PREFETCH_MAX_BYTES) return;
+
+      const loaded = Array.from(records.values())
+        .filter((record) => record.data && record.entry.index > currentIndex + MOTION_ARCHIVE_PREFETCH_TRAILING_SEGMENTS)
+        .sort((left, right) => right.entry.index - left.entry.index || left.lastUsedAt - right.lastUsedAt);
+
+      for (const record of loaded) {
+        if (cachedBytes <= MOTION_ARCHIVE_PREFETCH_MAX_BYTES) break;
+        removeRecord(record);
+      }
+    }
+
+    function removeRecord(record) {
+      if (!records.delete(record.entry.key)) return;
+      cachedBytes = Math.max(0, cachedBytes - (record.bytes || 0));
+    }
+
+    setCurrentMediaTime(startMediaTime);
+
+    return {
+      setCurrentMediaTime,
+      request,
+      destroy
+    };
+  }
+
+  function motionArchivePrefetchEntries(segments, playlistUrl) {
+    return segments
+      .map((segment, index) => {
+        const range = motionArchiveByteRangeBounds(segment?.byterange);
+        const uri = typeof segment?.uri === "string" ? segment.uri : "";
+        const urlInfo = motionArchiveSegmentUrl(uri, playlistUrl);
+        if (!range || !urlInfo) return null;
+
+        return {
+          index,
+          key: motionArchivePrefetchKey(urlInfo.normalizedUri, range.start, range.end),
+          url: urlInfo.url,
+          rangeStart: range.start,
+          rangeEnd: range.end,
+          mediaFrom: Number(segment.mediaFrom),
+          mediaTo: Number(segment.mediaTo)
+        };
+      })
+      .filter(Boolean);
+  }
+
+  function motionArchiveSegmentUrl(uri, playlistUrl) {
+    if (!uri) return null;
+
+    try {
+      const resolved = new URL(uri, new URL(playlistUrl, window.location.href));
+      return {
+        url: withPlaybackToken(resolved.toString()),
+        normalizedUri: normalizedMediaUri(resolved.toString())
+      };
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function motionArchiveByteRangeBounds(value) {
+    if (!value) return null;
+
+    if (typeof value === "string") {
+      const match = value.trim().match(/^(\d+)(?:@(\d+))?$/);
+      if (!match || match[2] == null) return null;
+      const length = Number(match[1]);
+      const start = Number(match[2]);
+      if (!Number.isFinite(length) || !Number.isFinite(start) || length <= 0) return null;
+      return { start, end: start + length };
+    }
+
+    if (Array.isArray(value) && value.length >= 2) {
+      const start = Number(value[0]);
+      const end = Number(value[1]);
+      if (Number.isFinite(start) && Number.isFinite(end) && end > start) return { start, end };
+    }
+
+    const start = Number(value.offset ?? value.start ?? value.startOffset ?? value.byteRangeStartOffset);
+    const length = Number(value.length ?? value.len ?? value.size);
+    if (Number.isFinite(start) && Number.isFinite(length) && length > 0) {
+      return { start, end: start + length };
+    }
+
+    const rangeStart = Number(value.byteRangeStart ?? value.byteRangeStartOffset ?? value.startOffset);
+    const rangeEnd = Number(value.byteRangeEnd ?? value.byteRangeEndOffset ?? value.endOffset);
+    if (Number.isFinite(rangeStart) && Number.isFinite(rangeEnd) && rangeEnd > rangeStart) {
+      return { start: rangeStart, end: rangeEnd };
+    }
+
+    return null;
+  }
+
+  function motionArchivePrefetchIndex(entries, mediaTime) {
+    if (!Number.isFinite(mediaTime)) return 0;
+    const index = entries.findIndex((entry) => mediaTime >= entry.mediaFrom - 0.25 && mediaTime < entry.mediaTo + 0.25);
+    if (index >= 0) return index;
+    const next = entries.findIndex((entry) => entry.mediaFrom > mediaTime);
+    return next >= 0 ? next : Math.max(0, entries.length - 1);
+  }
+
+  function motionArchivePrefetchContextKey(context) {
+    const start = Number(context?.rangeStart);
+    const end = Number(context?.rangeEnd);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return "";
+    return motionArchivePrefetchKey(normalizedMediaUri(context.url || ""), start, end);
+  }
+
+  function motionArchivePrefetchKey(uri, start, end) {
+    return `${uri}|${start}-${end}`;
+  }
+
+  async function fetchMotionArchivePrefetchEntry(entry, signal) {
+    const response = await fetch(entry.url, {
+      credentials: "same-origin",
+      headers: {
+        Range: `bytes=${entry.rangeStart}-${entry.rangeEnd - 1}`
+      },
+      signal
+    });
+
+    if (response.status !== 206 && !(response.status === 200 && entry.rangeStart === 0)) {
+      const error = new Error(`HTTP ${response.status}`);
+      error.code = response.status;
+      error.networkDetails = response;
+      throw error;
+    }
+
+    if (!response.ok) {
+      const error = new Error(`HTTP ${response.status}`);
+      error.code = response.status;
+      error.networkDetails = response;
+      throw error;
+    }
+
+    const data = await response.arrayBuffer();
+    const expected = entry.rangeEnd - entry.rangeStart;
+    if (response.status === 206 && data.byteLength !== expected) {
+      const error = new Error(`Byte range size mismatch: ${data.byteLength}/${expected}`);
+      error.code = response.status;
+      error.networkDetails = response;
+      throw error;
+    }
+
+    return { data, networkDetails: response };
+  }
+
+  function createMotionArchivePrefetchLoader(prefetcher) {
+    const DefaultLoader = window.Hls?.DefaultConfig?.loader;
+    if (!prefetcher || !DefaultLoader) return null;
+
+    return class MotionArchivePrefetchLoader {
+      constructor(config) {
+        this.delegate = new DefaultLoader(config);
+        this.stats = this.delegate.stats || createHlsLoadStats();
+        this.context = null;
+        this.callbacks = null;
+        this.usingPrefetch = false;
+        this.aborted = false;
+      }
+
+      destroy() {
+        this.aborted = true;
+        if (this.delegate) this.delegate.destroy();
+        this.delegate = null;
+        this.context = null;
+        this.callbacks = null;
+      }
+
+      abort() {
+        if (this.aborted) return;
+        this.aborted = true;
+        this.stats.aborted = true;
+        if (this.usingPrefetch) {
+          this.callbacks?.onAbort?.(this.stats, this.context, null);
+        } else if (this.delegate) {
+          this.delegate.abort();
+        }
+      }
+
+      load(context, config, callbacks) {
+        this.context = context;
+        this.callbacks = callbacks;
+        this.aborted = false;
+        const request = prefetcher.request(context);
+        if (!request) {
+          this.usingPrefetch = false;
+          this.delegate.load(context, config, callbacks);
+          return;
+        }
+
+        this.usingPrefetch = true;
+        const startedAt = nowMs();
+        resetHlsLoadStats(this.stats, startedAt);
+        request
+          .then(({ data, networkDetails }) => {
+            if (this.aborted) return;
+            const endedAt = nowMs();
+            const length = data.byteLength || data.length || 0;
+            this.stats.loading.first = Math.max(startedAt, Math.min(endedAt, this.stats.loading.first || endedAt));
+            this.stats.loading.end = endedAt;
+            this.stats.loaded = length;
+            this.stats.total = length;
+            this.stats.bwEstimate = endedAt > startedAt ? length * 8000 / (endedAt - startedAt) : 0;
+            callbacks.onSuccess(
+              { url: context.url, data, code: networkDetails?.status || 206 },
+              this.stats,
+              context,
+              networkDetails || null
+            );
+          })
+          .catch((error) => {
+            if (this.aborted) return;
+            callbacks.onError(
+              { code: error?.code || 0, text: error?.message || String(error) },
+              context,
+              error?.networkDetails || null,
+              this.stats
+            );
+          });
+      }
+    };
+  }
+
+  function createHlsLoadStats() {
+    return {
+      aborted: false,
+      loaded: 0,
+      retry: 0,
+      total: 0,
+      chunkCount: 0,
+      bwEstimate: 0,
+      loading: { start: 0, first: 0, end: 0 },
+      parsing: { start: 0, end: 0 },
+      buffering: { start: 0, first: 0, end: 0 }
+    };
+  }
+
+  function resetHlsLoadStats(stats, startedAt) {
+    stats.aborted = false;
+    stats.loaded = 0;
+    stats.retry = 0;
+    stats.total = 0;
+    stats.chunkCount = 0;
+    stats.bwEstimate = 0;
+    if (!stats.loading) stats.loading = {};
+    if (!stats.parsing) stats.parsing = {};
+    if (!stats.buffering) stats.buffering = {};
+    stats.loading.start = startedAt;
+    stats.loading.first = 0;
+    stats.loading.end = 0;
+    stats.parsing.start = 0;
+    stats.parsing.end = 0;
+    stats.buffering.start = 0;
+    stats.buffering.first = 0;
+    stats.buffering.end = 0;
+  }
+
+  function nowMs() {
+    return window.performance?.now ? window.performance.now() : Date.now();
+  }
+
   async function playHls(url, label, options = {}) {
     hideInitialPreview();
     stopWebRtc();
@@ -2976,12 +3377,14 @@
       mediaErrorRecoveries: Math.max(0, Number(options.mediaErrorRecoveries) || 0),
       archiveRecovering: false,
       mediaErrorRecovering: false,
+      motionArchivePrefetcher: options.motionArchivePrefetcher || null,
       lastProgressAt: Date.now(),
       lastMediaTime: progress.mediaTime,
       lastFrameCount: progress.frameCount,
       stalled: false
     };
     state.hlsContext = context;
+    context.motionArchivePrefetcher?.setCurrentMediaTime(startPosition);
     startPlaybackWatchdog();
     setStatus("loading", "");
     try {
@@ -2999,7 +3402,7 @@
         throw new Error("HLS не поддерживается в этом браузере");
       }
 
-      state.hls = new window.Hls({
+      const hlsConfig = {
         startPosition,
         lowLatencyMode: live,
         backBufferLength: live ? 60 : ARCHIVE_HLS_BACK_BUFFER_SECONDS,
@@ -3012,7 +3415,10 @@
         manifestLoadingRetryDelay: 500,
         manifestLoadingMaxRetryTimeout: 10000,
         liveSyncDurationCount: 3
-      });
+      };
+      const prefetchLoader = createMotionArchivePrefetchLoader(context.motionArchivePrefetcher);
+      if (prefetchLoader) hlsConfig.fLoader = prefetchLoader;
+      state.hls = new window.Hls(hlsConfig);
       state.hls.on(window.Hls.Events.ERROR, (_event, data = {}) => handleHlsError(context, data));
       if (window.Hls.Events.FRAG_CHANGED) {
         state.hls.on(window.Hls.Events.FRAG_CHANGED, (_event, data = {}) =>
@@ -3083,6 +3489,7 @@
       hlsFrom,
       hlsTo: hlsFrom + duration
     };
+    context.motionArchivePrefetcher?.setCurrentMediaTime(hlsFrom);
   }
 
   function motionArchiveSegmentForFragment(frag) {
@@ -4772,6 +5179,7 @@
   function stopHls(options = {}) {
     clearPlaybackWatchdog();
     resetVideoFrameClock();
+    state.hlsContext?.motionArchivePrefetcher?.destroy();
     if (state.hls) {
       state.hls.destroy();
       state.hls = null;
