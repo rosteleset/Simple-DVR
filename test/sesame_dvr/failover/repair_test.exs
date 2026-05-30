@@ -1,0 +1,408 @@
+defmodule SesameDvr.Failover.RepairTest do
+  use ExUnit.Case, async: false
+
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Camera.Failover
+  alias SesameDvr.Config.Store
+  alias SesameDvr.DVR.SegmentIndex
+  alias SesameDvr.Failover.EventStore
+  alias SesameDvr.Failover.Repair
+
+  @first_unix DateTime.to_unix(~U[2024-02-28 10:00:00Z])
+  @second_unix @first_unix + 4
+  @first_ms @first_unix * 1_000
+  @second_ms @second_unix * 1_000
+  @first_relative "2024/02/28/10/#{@first_ms}.fmp4"
+  @second_relative "2024/02/28/10/#{@second_ms}.fmp4"
+  @first_hls_relative "2024/02/28/10/#{@first_ms}.mp4"
+  @second_hls_relative "2024/02/28/10/#{@second_ms}.mp4"
+
+  setup do
+    dvr_root = Path.join(System.tmp_dir!(), "sesame_repair_#{System.unique_integer([:positive])}")
+    camera_name = "cam1-#{System.unique_integer([:positive])}"
+
+    camera = %Camera{
+      name: camera_name,
+      source: "rtsp://example.invalid/#{camera_name}",
+      retention_days: 1,
+      failover: %Failover{
+        mode: "master",
+        peer_url:
+          "https://backup.example.invalid:8443/api/failover/streams/cam1-backup?token=viewer-token",
+        repair_enabled: true,
+        repair_lookback_hours: 1
+      }
+    }
+
+    config = %Config{
+      dvr_root: dvr_root,
+      segment_duration: 4,
+      live_window: 6,
+      cleanup_interval_minutes: 5,
+      cameras: [camera]
+    }
+
+    :sys.replace_state(Store, fn _old_state -> config end)
+
+    segments_root = Config.segments_root(config)
+    write_fmp4(segments_root, camera.name, @first_relative, 100)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_entries(camera.name, 1)
+
+    on_exit(fn ->
+      if Process.alive?(pid), do: GenServer.stop(pid)
+      File.rm_rf!(dvr_root)
+    end)
+
+    {:ok, camera: camera, config: config, segments_root: segments_root}
+  end
+
+  test "imports missing backup segments through the normal archive registration path", %{
+    camera: camera,
+    config: config,
+    segments_root: segments_root
+  } do
+    remote_segments = [
+      %{
+        "unix" => @first_unix,
+        "unixMs" => @first_ms,
+        "duration" => 4.0,
+        "relative" => @first_relative,
+        "mediaUrl" => "/dvr/cam1-backup/#{@first_hls_relative}"
+      },
+      %{
+        "unix" => @second_unix,
+        "unixMs" => @second_ms,
+        "duration" => 4.0,
+        "relative" => @second_relative,
+        "mediaUrl" => "/dvr/cam1-backup/#{@second_hls_relative}",
+        "baseDecodeTime" => 200
+      }
+    ]
+
+    download_fun = fn url ->
+      assert url ==
+               "https://backup.example.invalid:8443/dvr/cam1-backup/#{@second_hls_relative}?token=viewer-token"
+
+      {:ok, fmp4_body(200)}
+    end
+
+    assert {:ok, summary} =
+             Repair.run_once(camera,
+               config: config,
+               now_unix: @second_unix + 10,
+               fetch_segments_fun: fn _peer, _from, _to -> {:ok, remote_segments} end,
+               download_fun: download_fun
+             )
+
+    assert summary.remoteSegments == 2
+    assert summary.missingSegments == 1
+    assert summary.importedSegments == 1
+    assert summary.failedSegments == 0
+
+    imported_path = Path.join([segments_root, camera.name, @second_relative])
+    assert File.exists?(imported_path)
+
+    wait_for_entries(camera.name, 2)
+
+    entries = SegmentIndex.entries_in_range(camera.name, @first_unix, @second_unix + 8)
+    assert Enum.any?(entries, &(&1.relative == @second_relative))
+  end
+
+  test "uses playback ranges and HLS playlist as the default repair read path", %{
+    camera: camera,
+    config: config
+  } do
+    recording_status = [
+      %{
+        "stream" => "cam1-backup",
+        "ranges" => [
+          %{"from" => @first_unix, "duration" => 8}
+        ]
+      }
+    ]
+
+    playlist = """
+    #EXTM3U
+    #EXT-X-VERSION:7
+    #EXT-X-TARGETDURATION:4
+    #EXT-X-MAP:URI="/dvr/cam1-backup/#{@second_hls_relative}?init=1",BYTERANGE="800@0"
+    #EXTINF:4.000,
+    /dvr/cam1-backup/#{@second_hls_relative}
+    #EXT-X-ENDLIST
+    """
+
+    playlist_requests = start_supervised!({Agent, fn -> [] end})
+
+    fetch_playlist_fun = fn _peer, from_unix, to_unix ->
+      Agent.update(playlist_requests, &[{from_unix, to_unix} | &1])
+      {:ok, playlist}
+    end
+
+    download_fun = fn url ->
+      assert url ==
+               "https://backup.example.invalid:8443/dvr/cam1-backup/#{@second_hls_relative}?token=viewer-token"
+
+      {:ok, fmp4_body(200)}
+    end
+
+    assert {:ok, summary} =
+             Repair.run_once(camera,
+               config: config,
+               now_unix: @second_unix + 10,
+               fetch_recording_status_fun: fn _peer -> {:ok, recording_status} end,
+               fetch_playlist_fun: fetch_playlist_fun,
+               download_fun: download_fun
+             )
+
+    assert summary.remoteSegments == 1
+    assert summary.missingSegments == 1
+    assert summary.importedSegments == 1
+    assert summary.failedSegments == 0
+
+    assert Agent.get(playlist_requests, &Enum.reverse/1) == [
+             {@first_unix + 1, @second_unix + 4}
+           ]
+  end
+
+  test "plans only remote segments that do not overlap local archive entries" do
+    local_entries = [%{unix: @first_unix, duration: 4.0, relative: @first_relative}]
+
+    remote_segments = [
+      %{
+        "unix" => @first_unix,
+        "duration" => 4.0,
+        "relative" => @first_relative,
+        "mediaUrl" => "/dvr/cam1/#{@first_hls_relative}"
+      },
+      %{
+        "unix" => @second_unix,
+        "duration" => 4.0,
+        "relative" => @second_relative,
+        "mediaUrl" => "/dvr/cam1/#{@second_hls_relative}"
+      }
+    ]
+
+    assert [%{relative: @second_relative}] = Repair.plan_missing(local_entries, remote_segments)
+
+    assert %{
+             missing_segments: [%{relative: @second_relative}],
+             overlapping_segments: [%{relative: @first_relative}]
+           } = Repair.plan_segments(local_entries, remote_segments)
+  end
+
+  test "skips and reports overlapping backup segments instead of importing duplicates", %{
+    camera: camera,
+    config: config,
+    segments_root: segments_root
+  } do
+    remote_segments = [
+      %{
+        "unix" => @first_unix,
+        "unixMs" => @first_ms,
+        "duration" => 4.0,
+        "relative" => @first_relative,
+        "mediaUrl" => "/dvr/cam1-backup/#{@first_hls_relative}"
+      }
+    ]
+
+    download_fun = fn _url -> flunk("overlapping segment must not be downloaded") end
+
+    assert {:ok, summary} =
+             Repair.run_once(camera,
+               config: config,
+               now_unix: @second_unix + 10,
+               fetch_segments_fun: fn _peer, _from, _to -> {:ok, remote_segments} end,
+               download_fun: download_fun
+             )
+
+    assert summary.remoteSegments == 1
+    assert summary.missingSegments == 0
+    assert summary.overlapSegments == 1
+    assert summary.splitBrainSuspected == true
+    assert summary.importedSegments == 0
+    assert summary.skippedSegments == 1
+    assert summary.failedSegments == 0
+
+    assert [
+             %{
+               status: :skipped,
+               reason: :overlaps_local_archive,
+               relative: @first_relative
+             }
+           ] = summary.results
+
+    assert File.exists?(Path.join([segments_root, camera.name, @first_relative]))
+    wait_for_repair_event(camera.name, "completed")
+  end
+
+  test "retries transient download failures before importing a missing segment", %{
+    camera: camera,
+    config: config
+  } do
+    remote_segments = [
+      %{
+        "unix" => @second_unix,
+        "unixMs" => @second_ms,
+        "duration" => 4.0,
+        "relative" => @second_relative,
+        "mediaUrl" => "/dvr/cam1-backup/#{@second_hls_relative}"
+      }
+    ]
+
+    attempts =
+      start_supervised!(
+        {Agent,
+         fn ->
+           [
+             {:error, :timeout},
+             {:ok, fmp4_body(200)}
+           ]
+         end}
+      )
+
+    download_fun = fn _url ->
+      Agent.get_and_update(attempts, fn
+        [next | rest] -> {next, rest}
+        [] -> {{:error, :unexpected_extra_download}, []}
+      end)
+    end
+
+    assert {:ok, summary} =
+             Repair.run_once(camera,
+               config: config,
+               now_unix: @second_unix + 10,
+               fetch_segments_fun: fn _peer, _from, _to -> {:ok, remote_segments} end,
+               download_fun: download_fun,
+               repair_attempts: 2,
+               repair_retry_delay_ms: 0
+             )
+
+    assert summary.importedSegments == 1
+    assert summary.failedSegments == 0
+    assert Agent.get(attempts, & &1) == []
+  end
+
+  test "resumes a partial segment download using the existing temp file offset", %{
+    camera: camera,
+    config: config,
+    segments_root: segments_root
+  } do
+    remote_segments = [
+      %{
+        "unix" => @second_unix,
+        "unixMs" => @second_ms,
+        "duration" => 4.0,
+        "relative" => @second_relative,
+        "mediaUrl" => "/dvr/cam1-backup/#{@second_hls_relative}"
+      }
+    ]
+
+    full_body = fmp4_body(200)
+    first_size = div(byte_size(full_body), 2)
+    first_part = binary_part(full_body, 0, first_size)
+    second_part = binary_part(full_body, first_size, byte_size(full_body) - first_size)
+
+    attempts =
+      start_supervised!(
+        {Agent,
+         fn ->
+           [
+             {0, {:error, {:partial_body, first_part, :closed}}},
+             {byte_size(first_part), {:ok, second_part}}
+           ]
+         end}
+      )
+
+    download_fun = fn _url, offset ->
+      Agent.get_and_update(attempts, fn
+        [{^offset, next} | rest] -> {next, rest}
+        other -> {{:error, {:unexpected_offset, offset, other}}, other}
+      end)
+    end
+
+    assert {:ok, summary} =
+             Repair.run_once(camera,
+               config: config,
+               now_unix: @second_unix + 10,
+               fetch_segments_fun: fn _peer, _from, _to -> {:ok, remote_segments} end,
+               download_fun: download_fun,
+               repair_attempts: 2,
+               repair_retry_delay_ms: 0
+             )
+
+    assert summary.importedSegments == 1
+    assert summary.failedSegments == 0
+    assert Agent.get(attempts, & &1) == []
+
+    imported_path = Path.join([segments_root, camera.name, @second_relative])
+    assert File.read!(imported_path) == full_body
+  end
+
+  defp wait_for_repair_event(camera_name, status, attempts \\ 50)
+
+  defp wait_for_repair_event(camera_name, status, 0) do
+    state = EventStore.stream_state(camera_name)
+    flunk("repair event #{status} did not reach event store: #{inspect(state)}")
+  end
+
+  defp wait_for_repair_event(camera_name, status, attempts) do
+    state = EventStore.stream_state(camera_name)
+
+    if Enum.any?(
+         Map.get(state, "events", []),
+         &(&1["kind"] == "repair" and &1["status"] == status)
+       ) do
+      :ok
+    else
+      Process.sleep(20)
+      wait_for_repair_event(camera_name, status, attempts - 1)
+    end
+  end
+
+  defp wait_for_entries(camera_name, expected_count, attempts \\ 50)
+
+  defp wait_for_entries(_camera_name, _expected_count, 0),
+    do: flunk("segment index did not update")
+
+  defp wait_for_entries(camera_name, expected_count, attempts) do
+    if SegmentIndex.entries_in_range(camera_name, @first_unix - 1, @second_unix + 60)
+       |> length()
+       |> Kernel.>=(expected_count) do
+      :ok
+    else
+      Process.sleep(20)
+      wait_for_entries(camera_name, expected_count, attempts - 1)
+    end
+  end
+
+  defp write_fmp4(segments_root, camera_name, relative, base_decode_time) do
+    path = Path.join([segments_root, camera_name, relative])
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, fmp4_body(base_decode_time))
+    :ok
+  end
+
+  defp fmp4_body(base_decode_time) do
+    ftyp = box("ftyp", "isom")
+    moov = box("moov", "metadata")
+    styp = box("styp", "msdh")
+
+    moof =
+      box(
+        "moof",
+        box("mfhd", <<0, 0, 0, 0, 1::32>>) <>
+          box("traf", box("tfdt", <<1, 0, 0, 0, base_decode_time::64>>))
+      )
+
+    mdat = box("mdat", "media")
+    IO.iodata_to_binary([ftyp, moov, styp, moof, mdat])
+  end
+
+  defp box(type, payload) do
+    payload = IO.iodata_to_binary(payload)
+    <<byte_size(payload) + 8::32, type::binary-size(4), payload::binary>>
+  end
+end

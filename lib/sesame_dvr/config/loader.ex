@@ -922,6 +922,12 @@ defmodule SesameDvr.Config.Loader do
              "durationSec",
              300,
              :invalid_failover_hot_buffer_duration_sec
+           ),
+         {:ok, hot_buffer_max_bytes} <-
+           optional_non_negative_int(
+             hot_buffer_raw(failover_raw),
+             "maxBytes",
+             :invalid_failover_hot_buffer_max_bytes
            ) do
       failover = %Failover{
         mode: mode,
@@ -945,7 +951,8 @@ defmodule SesameDvr.Config.Loader do
         backup_retention_max_bytes: backup_retention_max_bytes,
         hot_buffer_enabled:
           mode == "backup" and boolean_value(hot_buffer_raw(failover_raw), "enabled", false),
-        hot_buffer_duration_sec: hot_buffer_duration_sec
+        hot_buffer_duration_sec: hot_buffer_duration_sec,
+        hot_buffer_max_bytes: hot_buffer_max_bytes
       }
 
       validate_failover_standby(failover, camera_enabled)

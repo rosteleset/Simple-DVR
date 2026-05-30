@@ -104,6 +104,8 @@ defmodule SesameDvr.Application do
       {SesameDvr.Boot, []},
       {SesameDvr.Camera.RuntimeReconciler, []},
       {SesameDvr.Failover.BackupTrigger, []},
+      {SesameDvr.Failover.BackupCleanupWorker, []},
+      {SesameDvr.Failover.RepairWorker, []},
       {SesameDvr.Ingest.NativeThreadWatchdog, []},
       {SesameDvr.Retention.Scheduler, []},
       {SesameDvr.Previews.Scheduler, []},

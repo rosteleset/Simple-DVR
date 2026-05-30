@@ -92,7 +92,8 @@ defmodule SesameDvr.Config do
               failover_stop_delay_sec: 180,
               backup_retention_max_bytes: nil,
               hot_buffer_enabled: false,
-              hot_buffer_duration_sec: 300
+              hot_buffer_duration_sec: 300,
+              hot_buffer_max_bytes: nil
   end
 
   defmodule Camera do

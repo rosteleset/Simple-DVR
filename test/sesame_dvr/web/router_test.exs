@@ -149,6 +149,105 @@ defmodule SesameDvr.Web.RouterTest do
     assert [%{"from" => @first_unix, "to" => @second_unix}] = body["acknowledgedRanges"]
   end
 
+  test "manual backup start and stop require management auth" do
+    ensure_failover_worker_started(SesameDvr.Failover.BackupTrigger)
+
+    old_management_token = Application.fetch_env(:sesame_dvr, :management_token)
+    old_start_fun = Application.fetch_env(:sesame_dvr, :failover_backup_runtime_start_fun)
+    old_stop_fun = Application.fetch_env(:sesame_dvr, :failover_backup_runtime_stop_fun)
+    parent = self()
+
+    on_exit(fn ->
+      restore_app_env(:management_token, old_management_token)
+      restore_app_env(:failover_backup_runtime_start_fun, old_start_fun)
+      restore_app_env(:failover_backup_runtime_stop_fun, old_stop_fun)
+    end)
+
+    Application.put_env(:sesame_dvr, :management_token, "management-token")
+
+    Application.put_env(:sesame_dvr, :failover_backup_runtime_start_fun, fn camera ->
+      send(parent, {:manual_backup_start, camera.name})
+      :ok
+    end)
+
+    Application.put_env(:sesame_dvr, :failover_backup_runtime_stop_fun, fn camera_name ->
+      send(parent, {:manual_backup_stop, camera_name})
+      :ok
+    end)
+
+    backup_name = "cam1-backup"
+    add_backup_stream(backup_name)
+
+    denied_conn =
+      conn(:post, "/api/failover/streams/#{backup_name}/backup/start?token=viewer-token")
+      |> Router.call([])
+
+    assert denied_conn.status == 401
+
+    start_conn =
+      conn(:post, "/api/failover/streams/#{backup_name}/backup/start")
+      |> put_req_header("x-management-token", "management-token")
+      |> Router.call([])
+
+    assert start_conn.status == 202
+
+    assert %{"status" => "accepted", "result" => %{"state" => "recording_due_to_failover"}} =
+             Jason.decode!(start_conn.resp_body)
+
+    assert_receive {:manual_backup_start, ^backup_name}
+
+    stop_conn =
+      conn(:post, "/api/failover/streams/#{backup_name}/backup/stop")
+      |> put_req_header("x-management-token", "management-token")
+      |> Router.call([])
+
+    assert stop_conn.status == 202
+
+    assert %{"status" => "accepted", "result" => %{"state" => "standby"}} =
+             Jason.decode!(stop_conn.resp_body)
+
+    assert_receive {:manual_backup_stop, ^backup_name}
+  end
+
+  test "manual repair and cleanup endpoints require management auth", %{camera_name: camera_name} do
+    ensure_failover_worker_started(SesameDvr.Failover.RepairWorker)
+    ensure_failover_worker_started(SesameDvr.Failover.BackupCleanupWorker)
+
+    old_management_token = Application.fetch_env(:sesame_dvr, :management_token)
+
+    on_exit(fn ->
+      restore_app_env(:management_token, old_management_token)
+    end)
+
+    Application.put_env(:sesame_dvr, :management_token, "management-token")
+
+    denied_conn =
+      conn(:post, "/api/failover/streams/#{camera_name}/repair/run?token=viewer-token")
+      |> Router.call([])
+
+    assert denied_conn.status == 401
+
+    repair_conn =
+      conn(:post, "/api/failover/streams/#{camera_name}/repair/run")
+      |> put_req_header("x-management-token", "management-token")
+      |> Router.call([])
+
+    assert repair_conn.status == 202
+
+    assert %{"status" => "accepted", "result" => %{"status" => "error"}} =
+             Jason.decode!(repair_conn.resp_body)
+
+    cleanup_conn =
+      conn(:post, "/api/failover/streams/#{camera_name}/cleanup/run")
+      |> put_req_header("x-management-token", "management-token")
+      |> Router.call([])
+
+    assert cleanup_conn.status == 202
+
+    assert %{"status" => "accepted", "result" => %{"status" => "error"}} =
+             Jason.decode!(cleanup_conn.resp_body)
+  end
+
   test "serves fMP4 live playlist through a codec-aware master playlist when ffprobe cache is current",
        %{
          camera: camera,
@@ -809,6 +908,55 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~ "feature_disabled"
   end
 
+  test "license gate blocks disabled failover feature", %{camera_name: camera_name} do
+    configure_license_guard!(["protected", "archive"])
+
+    health_conn =
+      conn(:get, "/api/failover/streams/#{camera_name}/health")
+      |> Router.call([])
+
+    assert health_conn.status == 403
+
+    assert %{"error" => "license_feature_disabled", "feature" => "dvr_failover"} =
+             Jason.decode!(health_conn.resp_body)
+
+    resources_conn =
+      conn(:get, "/api/failover/nodes/local/resources")
+      |> Router.call([])
+
+    assert resources_conn.status == 403
+
+    assert %{"error" => "license_feature_disabled", "feature" => "dvr_failover"} =
+             Jason.decode!(resources_conn.resp_body)
+  end
+
+  test "license gate blocks failover stream configuration" do
+    configure_license_guard!(["protected", "archive"])
+
+    conn =
+      conn(
+        :post,
+        "/api/streams",
+        Jason.encode!(%{
+          "name" => "cam1-backup",
+          "source" => "rtsp://example.invalid/cam1-backup",
+          "enabled" => false,
+          "failover" => %{
+            "mode" => "backup",
+            "peerUrl" =>
+              "https://master.example.invalid/api/failover/streams/cam1?token=viewer-token"
+          }
+        })
+      )
+      |> put_req_header("content-type", "application/json")
+      |> Router.call([])
+
+    assert conn.status == 403
+
+    assert %{"error" => "license_feature_disabled", "feature" => "dvr_failover"} =
+             Jason.decode!(conn.resp_body)
+  end
+
   test "maps native WHEP license rejection to a license response", %{
     camera: camera,
     camera_name: camera_name
@@ -1091,6 +1239,213 @@ defmodule SesameDvr.Web.RouterTest do
       conn(:get, "/#{camera_name}/recording_status.json?token=secret-token") |> Router.call([])
 
     assert allowed_conn.status == 200
+  end
+
+  test "failover health accepts the camera playback token from peer url", %{
+    camera_name: camera_name
+  } do
+    old_management_token = Application.fetch_env(:sesame_dvr, :management_token)
+
+    on_exit(fn ->
+      restore_app_env(:management_token, old_management_token)
+    end)
+
+    Application.put_env(:sesame_dvr, :management_token, "management-token")
+
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera ->
+            %{
+              camera
+              | auth_mode: "static",
+                auth_token: "viewer-token",
+                failover: %Camera.Failover{mode: "master"}
+            }
+
+          camera ->
+            camera
+        end)
+
+      %{config | cameras: updated_cameras}
+    end)
+
+    denied_conn = conn(:get, "/api/failover/streams/#{camera_name}/health") |> Router.call([])
+    assert denied_conn.status == 401
+
+    playback_token_conn =
+      conn(:get, "/api/failover/streams/#{camera_name}/health?token=viewer-token")
+      |> Router.call([])
+
+    assert playback_token_conn.status == 200
+  end
+
+  test "failover segment manifest accepts the camera playback token from peer url", %{
+    camera_name: camera_name
+  } do
+    old_management_token = Application.fetch_env(:sesame_dvr, :management_token)
+
+    on_exit(fn ->
+      restore_app_env(:management_token, old_management_token)
+    end)
+
+    Application.put_env(:sesame_dvr, :management_token, "management-token")
+
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera ->
+            %{
+              camera
+              | auth_mode: "static",
+                auth_token: "viewer-token",
+                failover: %Camera.Failover{mode: "master"}
+            }
+
+          camera ->
+            camera
+        end)
+
+      %{config | cameras: updated_cameras}
+    end)
+
+    path = "/api/failover/streams/#{camera_name}/segments?from=#{@first_unix}&to=#{@third_unix}"
+
+    denied_conn = conn(:get, path) |> Router.call([])
+    assert denied_conn.status == 401
+
+    allowed_conn = conn(:get, path <> "&token=viewer-token") |> Router.call([])
+    assert allowed_conn.status == 200
+
+    assert %{
+             "streamName" => ^camera_name,
+             "from" => @first_unix,
+             "to" => @third_unix,
+             "segments" => [
+               %{
+                 "unix" => @first_unix,
+                 "relative" => @first_relative,
+                 "mediaUrl" => first_media_url,
+                 "sizeBytes" => first_size
+               },
+               %{
+                 "unix" => @second_unix,
+                 "relative" => @second_relative,
+                 "mediaUrl" => second_media_url
+               }
+               | _
+             ]
+           } = Jason.decode!(allowed_conn.resp_body)
+
+    assert first_media_url == "/dvr/#{camera_name}/#{@first_hls_relative}"
+    assert second_media_url == "/dvr/#{camera_name}/#{@second_hls_relative}"
+    assert is_integer(first_size)
+    assert first_size > 0
+  end
+
+  test "returns failover local node resources" do
+    conn = conn(:get, "/api/failover/nodes/local/resources") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{"node" => %{"nodeId" => node_id, "storageWritableBytes" => writable_bytes}} =
+             Jason.decode!(conn.resp_body)
+
+    assert is_binary(node_id)
+    assert is_integer(writable_bytes)
+  end
+
+  test "returns failover placement dry-run plan and applies matching local patches" do
+    payload = %{
+      nodes: [
+        %{nodeId: "node-a", physicalHost: "host-a", storageWritableBytes: 20_000_000},
+        %{nodeId: "node-b", physicalHost: "host-b", storageWritableBytes: 20_000_000}
+      ],
+      streams: [
+        %{
+          streamName: "cam1",
+          masterNodeId: "node-a",
+          bitrateBytesPerSec: 100_000,
+          maxCoveredDowntimeSec: 60,
+          safetyFactor: 1.0
+        }
+      ]
+    }
+
+    plan_conn =
+      conn(:post, "/api/failover/placement/plan", Jason.encode!(payload))
+      |> put_req_header("content-type", "application/json")
+      |> Router.call([])
+
+    assert plan_conn.status == 200
+    plan = Jason.decode!(plan_conn.resp_body)
+    assert [%{"streamName" => "cam1", "backupNodeId" => "node-b"}] = plan["assignments"]
+
+    apply_conn =
+      conn(
+        :post,
+        "/api/failover/placement/apply",
+        Jason.encode!(%{
+          targetNodeId: "node-a",
+          dryRun: true,
+          patches: [
+            %{
+              nodeId: "node-a",
+              operation: "updateStream",
+              streamName: "cam1",
+              patch: %{failover: %{mode: "master"}}
+            },
+            %{
+              nodeId: "node-b",
+              operation: "updateStream",
+              streamName: "cam1-backup",
+              patch: %{failover: %{mode: "backup"}}
+            }
+          ]
+        })
+      )
+      |> put_req_header("content-type", "application/json")
+      |> Router.call([])
+
+    assert apply_conn.status == 202
+
+    assert %{"applied" => 1, "skipped" => 1, "failed" => 0} =
+             Jason.decode!(apply_conn.resp_body)
+  end
+
+  test "management token from peer url does not bypass archive playback auth", %{
+    camera_name: camera_name
+  } do
+    old_management_token = Application.fetch_env(:sesame_dvr, :management_token)
+
+    on_exit(fn ->
+      restore_app_env(:management_token, old_management_token)
+    end)
+
+    Application.put_env(:sesame_dvr, :management_token, "service-token")
+
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera ->
+            %{
+              camera
+              | auth_mode: "static",
+                auth_token: "viewer-token",
+                failover: %Camera.Failover{mode: "master"}
+            }
+
+          camera ->
+            camera
+        end)
+
+      %{config | cameras: updated_cameras}
+    end)
+
+    conn =
+      conn(:get, "/#{camera_name}/recording_status.json?token=service-token") |> Router.call([])
+
+    assert conn.status == 403
   end
 
   test "returns timeline ranges json for player without changing recording_status shape", %{
@@ -2364,6 +2719,29 @@ defmodule SesameDvr.Web.RouterTest do
 
   defp missing_license_path(prefix) do
     Path.join(System.tmp_dir!(), "#{prefix}_#{System.unique_integer([:positive])}.json")
+  end
+
+  defp add_backup_stream(name) do
+    backup = %Camera{
+      name: name,
+      source: "rtsp://example.invalid/#{name}",
+      enabled: false,
+      failover: %Camera.Failover{
+        mode: "backup",
+        peer_url: "https://master.example.invalid/api/failover/streams/cam1?token=viewer-token"
+      }
+    }
+
+    :sys.replace_state(Store, fn config ->
+      %{config | cameras: [backup | Enum.reject(config.cameras, &(&1.name == name))]}
+    end)
+  end
+
+  defp ensure_failover_worker_started(module) do
+    case Process.whereis(module) do
+      pid when is_pid(pid) -> pid
+      _other -> start_supervised!({module, []})
+    end
   end
 
   defp rsa_key_pair do

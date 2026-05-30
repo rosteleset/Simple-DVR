@@ -3,6 +3,7 @@ defmodule SesameDvr.Web.HLSSessionStore do
 
   use Agent
 
+  alias SesameDvr.Failover.StreamPolicy
   alias SesameDvr.Web.PlaybackClientIdentity
 
   @active_ttl_seconds 180
@@ -17,35 +18,39 @@ defmodule SesameDvr.Web.HLSSessionStore do
 
   def track(%Plug.Conn{} = conn, stream_name, request_type, path)
       when is_binary(stream_name) and is_binary(request_type) do
-    now = System.system_time(:second)
-    ip = PlaybackClientIdentity.client_ip(conn)
-    user_agent = PlaybackClientIdentity.user_agent(conn)
-    key = {ip, stream_name, user_agent}
-    path = truncate(path || request_path(conn), @max_path_bytes)
+    if StreamPolicy.count_playback?(stream_name) do
+      now = System.system_time(:second)
+      ip = PlaybackClientIdentity.client_ip(conn)
+      user_agent = PlaybackClientIdentity.user_agent(conn)
+      key = {ip, stream_name, user_agent}
+      path = truncate(path || request_path(conn), @max_path_bytes)
 
-    entry = %{
-      protocol: "hls",
-      ip: ip,
-      stream: stream_name,
-      userAgent: user_agent,
-      firstSeenUnix: now,
-      lastSeenUnix: now,
-      requests: 1,
-      requestTypes: %{request_type => 1},
-      lastRequestType: request_type,
-      lastMethod: conn.method,
-      lastPath: path
-    }
+      entry = %{
+        protocol: "hls",
+        ip: ip,
+        stream: stream_name,
+        userAgent: user_agent,
+        firstSeenUnix: now,
+        lastSeenUnix: now,
+        requests: 1,
+        requestTypes: %{request_type => 1},
+        lastRequestType: request_type,
+        lastMethod: conn.method,
+        lastPath: path
+      }
 
-    try do
-      Agent.update(__MODULE__, fn sessions ->
-        sessions
-        |> prune_sessions(now)
-        |> Map.update(key, entry, &update_entry(&1, request_type, conn.method, path, now))
-        |> limit_sessions()
-      end)
-    catch
-      :exit, _reason -> :ok
+      try do
+        Agent.update(__MODULE__, fn sessions ->
+          sessions
+          |> prune_sessions(now)
+          |> Map.update(key, entry, &update_entry(&1, request_type, conn.method, path, now))
+          |> limit_sessions()
+        end)
+      catch
+        :exit, _reason -> :ok
+      end
+    else
+      :ok
     end
   end
 

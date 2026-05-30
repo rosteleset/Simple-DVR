@@ -23,6 +23,22 @@ defmodule SesameDvr.Failover.EventStore do
     :exit, _reason -> {:error, :unavailable}
   end
 
+  def record_repair(camera_name, status, meta \\ %{})
+      when is_binary(camera_name) and is_binary(status) do
+    GenServer.cast(__MODULE__, {:record_repair, camera_name, status, normalize_meta(meta)})
+    :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  def record_cleanup(camera_name, status, meta \\ %{})
+      when is_binary(camera_name) and is_binary(status) do
+    GenServer.cast(__MODULE__, {:record_cleanup, camera_name, status, normalize_meta(meta)})
+    :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
   def stream_state(camera_name) when is_binary(camera_name) do
     GenServer.call(__MODULE__, {:stream_state, camera_name}, 5_000)
   catch
@@ -43,6 +59,36 @@ defmodule SesameDvr.Failover.EventStore do
       })
 
     next_state = append_event(state, camera_name, event)
+    persist(next_state)
+    {:noreply, next_state}
+  end
+
+  @impl true
+  def handle_cast({:record_repair, camera_name, status, meta}, state) do
+    event =
+      event("repair", camera_name, %{
+        "status" => status,
+        "meta" => meta
+      })
+
+    next_state = append_event(state, camera_name, event)
+    persist(next_state)
+    {:noreply, next_state}
+  end
+
+  @impl true
+  def handle_cast({:record_cleanup, camera_name, status, meta}, state) do
+    event =
+      event("cleanup", camera_name, %{
+        "status" => status,
+        "meta" => meta
+      })
+
+    next_state =
+      state
+      |> append_event(camera_name, event)
+      |> put_cleanup_status(camera_name, event)
+
     persist(next_state)
     {:noreply, next_state}
   end
@@ -83,9 +129,18 @@ defmodule SesameDvr.Failover.EventStore do
     end)
   end
 
+  defp put_cleanup_status(state, camera_name, event) do
+    cleanup_status =
+      event
+      |> Map.take(["timestamp", "status", "meta"])
+      |> Map.put("kind", "cleanup")
+
+    put_in(state, [camera_name, "cleanupStatus"], cleanup_status)
+  end
+
   defp stream_payload(state, camera_name) do
     state
-    |> Map.get(camera_name, %{"events" => [], "acknowledgedRanges" => []})
+    |> Map.get(camera_name, %{"events" => [], "acknowledgedRanges" => [], "cleanupStatus" => nil})
     |> Map.update("events", [], &Enum.reverse/1)
   end
 

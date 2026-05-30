@@ -15,6 +15,8 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.EdgeAgents
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Failover.Feature, as: FailoverFeature
+  alias SesameDvr.Failover.PeerUrl
   alias SesameDvr.Ingest.Producer
   alias SesameDvr.Ingest.PushEndpoint
   alias SesameDvr.Ingest.PushSessionRegistry
@@ -239,12 +241,16 @@ defmodule SesameDvr.Streams do
     with {:ok, existing} <- fetch_camera_config(name),
          {:ok, merged} <- merge_camera(existing, raw_patch, name),
          {:ok, camera} <- build_camera(merged),
+         identity_change = failover_identity_change(existing, camera),
+         :ok <- validate_failover_identity_change(identity_change, raw_patch),
          :ok <- validate_camera_name(camera.name),
          :ok <- validate_retention_days_limit(camera.retention_days),
          :ok <- validate_retention_days_limit(camera.timelapse_retention_days),
          :ok <- validate_source_license(camera),
          restart_ingest = ingest_restart_required?(existing, camera),
          {:ok, camera} <- Store.update_camera(camera),
+         {:ok, purge_result} <-
+           maybe_purge_old_failover_archive(Store.get(), existing, identity_change, raw_patch),
          :ok <- maybe_restart_ingest(camera, restart_ingest, opts) do
       EventLogStore.append(:info, "Stream modified: #{camera.name}", %{
         source: "streams",
@@ -254,7 +260,8 @@ defmodule SesameDvr.Streams do
         restartIngest: restart_ingest
       })
 
-      {:ok, stream_status(camera)}
+      {:ok,
+       maybe_put_failover_identity_change(stream_status(camera), identity_change, purge_result)}
     end
   end
 
@@ -603,6 +610,8 @@ defmodule SesameDvr.Streams do
       peerUrl: failover.peer_url,
       peerUrlMasked: SesameDvr.Failover.PeerUrl.mask(failover.peer_url),
       triggerState: SesameDvr.Failover.BackupTrigger.status(name),
+      cleanupState: SesameDvr.Failover.BackupCleanupWorker.status(name),
+      repairState: SesameDvr.Failover.RepairWorker.status(name),
       repair: %{
         enabled: failover.repair_enabled,
         pollIntervalSec: failover.repair_poll_interval_sec,
@@ -622,7 +631,8 @@ defmodule SesameDvr.Streams do
       backupRetentionMaxBytes: failover.backup_retention_max_bytes,
       hotBuffer: %{
         enabled: failover.hot_buffer_enabled,
-        durationSec: failover.hot_buffer_duration_sec
+        durationSec: failover.hot_buffer_duration_sec,
+        maxBytes: failover.hot_buffer_max_bytes
       }
     }
   end
@@ -1365,17 +1375,115 @@ defmodule SesameDvr.Streams do
 
   defp validate_external_push_camera(%Camera{}), do: {:error, :not_push_stream}
 
-  defp validate_source_license(%Camera{source_type: "push"}) do
+  defp validate_source_license(%Camera{} = camera) do
+    with :ok <- validate_failover_license(camera) do
+      validate_source_feature_license(camera)
+    end
+  end
+
+  defp validate_failover_license(%Camera{failover: %Camera.Failover{mode: mode}})
+       when mode in ["master", "backup"] do
+    FailoverFeature.require_enabled()
+  end
+
+  defp validate_failover_license(%Camera{}), do: :ok
+
+  defp validate_source_feature_license(%Camera{source_type: "push"}) do
     LicenseGuard.require_any_feature(EdgeAgents.license_features())
   end
 
-  defp validate_source_license(%Camera{}), do: :ok
+  defp validate_source_feature_license(%Camera{}), do: :ok
 
   defp maybe_restart_ingest(%Camera{enabled: true} = camera, true, opts),
     do: restart_stream_runtime(camera, opts)
 
   defp maybe_restart_ingest(%Camera{} = camera, true, opts), do: stop_stream_runtime(camera, opts)
   defp maybe_restart_ingest(%Camera{}, false, _opts), do: :ok
+
+  defp failover_identity_change(%Camera{} = existing, %Camera{} = updated) do
+    previous = failover_identity(existing)
+    next = failover_identity(updated)
+
+    cond do
+      is_nil(previous) ->
+        nil
+
+      previous == next ->
+        nil
+
+      true ->
+        %{
+          streamName: existing.name,
+          previous: previous,
+          next: next,
+          warning:
+            "Changing failover peer identity can make old backup intervals impossible to repair automatically."
+        }
+    end
+  end
+
+  defp failover_identity(%Camera{
+         failover: %Config.Camera.Failover{mode: mode, peer_url: peer_url}
+       })
+       when mode in ["master", "backup"] do
+    peer =
+      case PeerUrl.parse(peer_url) do
+        {:ok, %PeerUrl{} = parsed} ->
+          %{
+            baseUrl: parsed.base_url,
+            streamName: parsed.stream_name
+          }
+
+        _other ->
+          %{
+            peerUrlMasked: PeerUrl.mask(peer_url)
+          }
+      end
+
+    %{
+      mode: mode,
+      peer: peer
+    }
+  end
+
+  defp failover_identity(_camera), do: nil
+
+  defp validate_failover_identity_change(nil, _raw_patch), do: :ok
+
+  defp validate_failover_identity_change(change, raw_patch) do
+    if payload_flag?(raw_patch, ["confirmFailoverIdentityChange", :confirmFailoverIdentityChange]) do
+      :ok
+    else
+      {:error, {:failover_identity_change_requires_confirmation, change}}
+    end
+  end
+
+  defp maybe_purge_old_failover_archive(_config, _existing, nil, _raw_patch),
+    do: {:ok, nil}
+
+  defp maybe_purge_old_failover_archive(config, %Camera{} = existing, _change, raw_patch) do
+    if payload_flag?(raw_patch, [
+         "purgeOldFailoverArchive",
+         :purgeOldFailoverArchive,
+         "purgeOldMasterArchive",
+         :purgeOldMasterArchive
+       ]) do
+      maybe_purge_archive(config, existing.name, true)
+    else
+      {:ok, %{status: "skipped"}}
+    end
+  end
+
+  defp maybe_put_failover_identity_change(status, nil, _purge_result), do: status
+
+  defp maybe_put_failover_identity_change(status, change, purge_result) do
+    Map.put(status, :failoverIdentityChange, %{
+      confirmed: true,
+      previous: change.previous,
+      next: change.next,
+      archivePurge: purge_result || %{status: "skipped"}
+    })
+  end
 
   defp bulk_one(action, name, opts) do
     try do
@@ -1660,6 +1768,14 @@ defmodule SesameDvr.Streams do
   end
 
   defp truthy_bulk_flag(_value), do: false
+
+  defp payload_flag?(payload, keys) when is_map(payload) and is_list(keys) do
+    keys
+    |> Enum.find_value(fn key -> Map.get(payload, key) end)
+    |> truthy_bulk_flag()
+  end
+
+  defp payload_flag?(_payload, _keys), do: false
 
   defp normalize_bulk_action(action) do
     action = String.trim(action)

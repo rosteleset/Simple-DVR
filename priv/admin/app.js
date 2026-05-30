@@ -597,6 +597,7 @@
     failoverBackupChecks: document.getElementById("stream-failover-backup-checks"),
     failoverBackupFields: document.getElementById("stream-failover-backup-fields"),
     failoverHotBufferEnabled: document.getElementById("stream-failover-hot-buffer-enabled"),
+    failoverHotBufferWarning: document.getElementById("stream-failover-hot-buffer-warning"),
     failoverPollInterval: document.getElementById("stream-failover-poll-interval"),
     failoverFailureThreshold: document.getElementById("stream-failover-failure-threshold"),
     failoverRecoveryThreshold: document.getElementById("stream-failover-recovery-threshold"),
@@ -606,6 +607,7 @@
     failoverStopDelay: document.getElementById("stream-failover-stop-delay"),
     failoverBackupRetentionBytes: document.getElementById("stream-failover-backup-retention-bytes"),
     failoverHotBufferDuration: document.getElementById("stream-failover-hot-buffer-duration"),
+    failoverHotBufferMaxBytes: document.getElementById("stream-failover-hot-buffer-max-bytes"),
 	    newStream: document.getElementById("new-stream"),
     startStream: document.getElementById("start-stream"),
     stopStream: document.getElementById("stop-stream"),
@@ -6196,6 +6198,7 @@
     if (els.failoverBackupRetentionBytes) els.failoverBackupRetentionBytes.value = failover.backupRetentionMaxBytes ?? "";
     if (els.failoverHotBufferEnabled) els.failoverHotBufferEnabled.checked = hotBuffer.enabled === true;
     if (els.failoverHotBufferDuration) els.failoverHotBufferDuration.value = hotBuffer.durationSec || 300;
+    if (els.failoverHotBufferMaxBytes) els.failoverHotBufferMaxBytes.value = hotBuffer.maxBytes ?? "";
     renderFailoverState(stream);
   }
 
@@ -6220,7 +6223,15 @@
     if (els.failoverMasterFields) els.failoverMasterFields.hidden = !master;
     if (els.failoverBackupChecks) els.failoverBackupChecks.hidden = !backup;
     if (els.failoverBackupFields) els.failoverBackupFields.hidden = !backup;
-    if (els.failoverHotBufferDuration) els.failoverHotBufferDuration.disabled = !backup || !(els.failoverHotBufferEnabled && els.failoverHotBufferEnabled.checked);
+    const hotBufferEnabled = backup && els.failoverHotBufferEnabled && els.failoverHotBufferEnabled.checked;
+    if (els.failoverHotBufferDuration) els.failoverHotBufferDuration.disabled = !hotBufferEnabled;
+    if (els.failoverHotBufferMaxBytes) els.failoverHotBufferMaxBytes.disabled = !hotBufferEnabled;
+    if (els.failoverHotBufferWarning) els.failoverHotBufferWarning.hidden = !hotBufferEnabled;
+    if (els.failoverHotBufferEnabled) {
+      els.failoverHotBufferEnabled.title = hotBufferEnabled
+        ? tr("failoverHotBufferWarning", "Hot-buffer opens a second continuous camera connection and can fail on single-client RTSP cameras.")
+        : "";
+    }
     renderFailoverState(stream);
   }
 
@@ -6579,7 +6590,8 @@
       payload.backupRetentionMaxBytes = optionalInteger(els.failoverBackupRetentionBytes && els.failoverBackupRetentionBytes.value);
       payload.hotBuffer = {
         enabled: Boolean(els.failoverHotBufferEnabled && els.failoverHotBufferEnabled.checked),
-        durationSec: positiveInteger(els.failoverHotBufferDuration && els.failoverHotBufferDuration.value, 300)
+        durationSec: positiveInteger(els.failoverHotBufferDuration && els.failoverHotBufferDuration.value, 300),
+        maxBytes: optionalInteger(els.failoverHotBufferMaxBytes && els.failoverHotBufferMaxBytes.value)
       };
     }
 
@@ -6615,6 +6627,51 @@
     const isStatic = els.authMode.value === "static";
     els.authToken.disabled = !isStatic;
     els.authToken.placeholder = isStatic ? tr("tokenQueryPlaceholder", "token для query ?token=...") : "";
+  }
+
+  function failoverIdentityChangeError(error) {
+    return (
+      error &&
+      error.status === 409 &&
+      error.body &&
+      error.body.error === "failover_identity_change_requires_confirmation"
+    );
+  }
+
+  function failoverIdentityLabel(identity) {
+    if (!identity) return tr("notConfigured", "не задано");
+    const peer = identity.peer || {};
+    return [
+      identity.mode || "",
+      peer.baseUrl || peer.peerUrlMasked || "",
+      peer.streamName || ""
+    ].filter(Boolean).join(" / ");
+  }
+
+  function confirmFailoverIdentityChange(error) {
+    const change = error && error.body ? error.body.change || {} : {};
+    const message = [
+      tr(
+        "confirmFailoverIdentityChange",
+        "Изменяется failover-связь потока. Старые backup-интервалы могут стать недоступны для автоматического repair."
+      ),
+      "",
+      `${tr("previousFailoverPeer", "Было")}: ${failoverIdentityLabel(change.previous)}`,
+      `${tr("nextFailoverPeer", "Стало")}: ${failoverIdentityLabel(change.next)}`,
+      "",
+      tr("continueFailoverIdentityChange", "Продолжить сохранение?")
+    ].join("\n");
+
+    if (!window.confirm(message)) return { confirmed: false, purgeOldFailoverArchive: false };
+
+    const purgeOldFailoverArchive = window.confirm(
+      tr(
+        "confirmPurgeOldFailoverArchive",
+        "Удалить существующий локальный архив этого потока, связанный со старой failover-связью?"
+      )
+    );
+
+    return { confirmed: true, purgeOldFailoverArchive };
   }
 
   async function saveStream(event) {
@@ -6655,7 +6712,16 @@
     }
     let savedStream;
     if (editing) {
-      savedStream = await jsonApi(`/api/streams/${encodeURIComponent(name)}`, "PUT", payload);
+      try {
+        savedStream = await jsonApi(`/api/streams/${encodeURIComponent(name)}`, "PUT", payload);
+      } catch (error) {
+        if (!failoverIdentityChangeError(error)) throw error;
+        const decision = confirmFailoverIdentityChange(error);
+        if (!decision.confirmed) return;
+        payload.confirmFailoverIdentityChange = true;
+        payload.purgeOldFailoverArchive = decision.purgeOldFailoverArchive;
+        savedStream = await jsonApi(`/api/streams/${encodeURIComponent(name)}`, "PUT", payload);
+      }
       toast(tr("streamUpdated", "Поток обновлён"));
     } else {
       savedStream = await jsonApi("/api/streams", "POST", payload);

@@ -45,6 +45,40 @@ defmodule SesameDvr.Failover.PeerUrl do
 
   def dvr_playlist_url(%__MODULE__{} = peer), do: camera_url(peer, "dvr.m3u8")
 
+  def dvr_playlist_url(%__MODULE__{} = peer, from_unix, to_unix)
+      when is_integer(from_unix) and is_integer(to_unix) do
+    peer
+    |> dvr_playlist_url()
+    |> append_query([
+      {"start", iso8601(from_unix)},
+      {"end", iso8601(to_unix)}
+    ])
+  end
+
+  def segments_url(%__MODULE__{} = peer, from_unix, to_unix)
+      when is_integer(from_unix) and is_integer(to_unix) do
+    endpoint_url(peer, ["segments"], [
+      {"from", Integer.to_string(from_unix)},
+      {"to", Integer.to_string(to_unix)}
+    ])
+  end
+
+  def media_url(%__MODULE__{} = peer, path_or_url) when is_binary(path_or_url) do
+    url =
+      case URI.parse(path_or_url) do
+        %URI{scheme: scheme} when scheme in ["http", "https"] ->
+          path_or_url
+
+        %URI{path: "/" <> _rest} ->
+          peer.base_url <> path_or_url
+
+        _other ->
+          peer.base_url <> "/" <> path_or_url
+      end
+
+    append_token_once(url, peer.token)
+  end
+
   def mask(url) when is_binary(url) do
     uri = URI.parse(url)
 
@@ -118,12 +152,14 @@ defmodule SesameDvr.Failover.PeerUrl do
     |> empty_to_nil()
   end
 
-  defp endpoint_url(%__MODULE__{} = peer, suffix_parts) do
+  defp endpoint_url(%__MODULE__{} = peer, suffix_parts, extra_query \\ []) do
     path =
       ["api", "failover", "streams", URI.encode(peer.stream_name, &URI.char_unreserved?/1)] ++
         suffix_parts
 
-    append_token("#{peer.base_url}/#{Enum.join(path, "/")}", peer.token)
+    "#{peer.base_url}/#{Enum.join(path, "/")}"
+    |> append_query(extra_query)
+    |> append_token(peer.token)
   end
 
   defp camera_url(%__MODULE__{} = peer, resource) do
@@ -134,7 +170,53 @@ defmodule SesameDvr.Failover.PeerUrl do
 
   defp append_token(url, nil), do: url
   defp append_token(url, ""), do: url
-  defp append_token(url, token), do: "#{url}?token=#{URI.encode_www_form(token)}"
+
+  defp append_token(url, token) do
+    separator = if String.contains?(url, "?"), do: "&", else: "?"
+    "#{url}#{separator}token=#{URI.encode_www_form(token)}"
+  end
+
+  defp append_token_once(url, nil), do: url
+  defp append_token_once(url, ""), do: url
+
+  defp append_token_once(url, token) do
+    if token_query_present?(url) do
+      url
+    else
+      append_token(url, token)
+    end
+  end
+
+  defp token_query_present?(url) do
+    url
+    |> URI.parse()
+    |> Map.get(:query)
+    |> case do
+      query when is_binary(query) ->
+        query
+        |> URI.decode_query()
+        |> Map.keys()
+        |> Enum.any?(&(String.downcase(&1) in ["token", "auth", "access_token"]))
+
+      _other ->
+        false
+    end
+  rescue
+    _error -> false
+  end
+
+  defp append_query(url, []), do: url
+
+  defp append_query(url, query) do
+    separator = if String.contains?(url, "?"), do: "&", else: "?"
+    url <> separator <> URI.encode_query(query)
+  end
+
+  defp iso8601(unix) when is_integer(unix) do
+    unix
+    |> DateTime.from_unix!()
+    |> DateTime.to_iso8601()
+  end
 
   defp empty_to_nil(nil), do: nil
   defp empty_to_nil(""), do: nil

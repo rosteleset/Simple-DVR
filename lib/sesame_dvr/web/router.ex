@@ -424,8 +424,41 @@ defmodule SesameDvr.Web.Router do
     FailoverController.health(conn, name)
   end
 
+  get "/api/failover/streams/:name/segments" do
+    conn = fetch_query_params(conn)
+    FailoverController.segments(conn, name, conn.params)
+  end
+
+  get "/api/failover/nodes/local/resources" do
+    FailoverController.local_resources(conn)
+  end
+
+  post "/api/failover/placement/plan" do
+    FailoverController.placement_plan(conn)
+  end
+
+  post "/api/failover/placement/apply" do
+    FailoverController.placement_apply(conn)
+  end
+
   post "/api/failover/streams/:name/repair-ack" do
     FailoverController.repair_ack(conn, name)
+  end
+
+  post "/api/failover/streams/:name/backup/start" do
+    FailoverController.backup_start(conn, name)
+  end
+
+  post "/api/failover/streams/:name/backup/stop" do
+    FailoverController.backup_stop(conn, name)
+  end
+
+  post "/api/failover/streams/:name/repair/run" do
+    FailoverController.repair_run(conn, name)
+  end
+
+  post "/api/failover/streams/:name/cleanup/run" do
+    FailoverController.cleanup_run(conn, name)
   end
 
   get "/api/streams/:name/logs" do

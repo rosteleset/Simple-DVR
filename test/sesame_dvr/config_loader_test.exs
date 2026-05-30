@@ -300,6 +300,41 @@ defmodule SesameDvr.Config.LoaderTest do
            ] = config.cameras
   end
 
+  test "loads backup failover hot buffer settings" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "cam1-backup",
+                   "enabled" => true,
+                   "source" => "rtsp://example.invalid/main",
+                   "failover" => %{
+                     "mode" => "backup",
+                     "peerUrl" =>
+                       "https://master.example.invalid:8443/api/failover/streams/cam1?token=secret",
+                     "hotBuffer" => %{
+                       "enabled" => true,
+                       "durationSec" => 180,
+                       "maxBytes" => 104_857_600
+                     }
+                   }
+                 }
+               ]
+             })
+
+    assert [
+             %{
+               enabled: true,
+               failover: %{
+                 mode: "backup",
+                 hot_buffer_enabled: true,
+                 hot_buffer_duration_sec: 180,
+                 hot_buffer_max_bytes: 104_857_600
+               }
+             }
+           ] = config.cameras
+  end
+
   test "rejects enabled backup failover stream without hot buffer" do
     assert {:error,
             {:invalid_camera, 0, :failover_backup_requires_disabled_stream_when_hot_buffer_off}} =

@@ -5,7 +5,7 @@ defmodule SesameDvr.Storage.VolumeStatusTest do
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
-  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeStatus
 
   test "reports runtime state for configured volumes" do
@@ -21,17 +21,16 @@ defmodule SesameDvr.Storage.VolumeStatusTest do
 
     Enum.each([volume_a, volume_b, volume_c, volume_d], &File.mkdir_p!(&1.root))
 
-    :ok =
-      GlobalCatalog.save(volume_a, %{
-        cameras: %{
-          "cam1" => %{
-            "2026/05/09/12" => [
-              %{retention_pending: false},
-              %{retention_pending: true}
-            ]
-          }
-        }
-      })
+    assert {:ok, _index} =
+             VolumeIndex.save(volume_a, %{
+               cameras: %{
+                 "cam1" => %{
+                   hour_count: 2,
+                   segment_count: 2,
+                   retention_pending_count: 1
+                 }
+               }
+             })
 
     config = %Config{
       storage: %Storage{

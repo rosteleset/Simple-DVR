@@ -223,6 +223,52 @@ https://<domain>/admin?token=...
 segments напрямую в выбранный storage volume. Внешний `ffmpeg` producer
 доступен только в unprotected/dev-сборках и будет отклонён protected runtime.
 
+### Резервирование потоков DVR-side
+
+В секции `Failover` у потока можно включить прикладное резервирование между
+двумя SesameDVR-нодами без участия Portal:
+
+- `none` - обычный поток без резервирования;
+- `master` - основной поток, который пишет архив и после восстановления может
+  забрать недостающие интервалы с Backup;
+- `backup` - резервный поток, который следит за health Master и стартует запись
+  только после устойчивого отказа.
+
+`Peer URL` должен указывать на связанный поток другой DVR-ноды в формате:
+
+```text
+https://peer.example/api/failover/streams/<peer-stream>?token=<playback-token>
+```
+
+`token` здесь - обычный playback token peer-потока. Он используется для
+health/read-side failover запросов и чтения архива через обычные playback
+endpoints. Control-действия `backup/start`, `backup/stop`, `repair/run`,
+`cleanup/run` и `repair-ack` требуют management/failover auth.
+
+В защищённой сборке failover включается отдельной license feature
+`dvr_failover`. Если feature отключена в лицензии или lease, сервер запрещает
+сохранение `failover.mode=master|backup`, возвращает `403
+license_feature_disabled` на `/api/failover/...` и останавливает активные
+Backup/hot-buffer runtime.
+
+Для Backup можно включить `Hot-buffer`: тогда резервный runtime постоянно пишет
+короткий standby-буфер, даже пока Master здоров. Буфер ограничивается
+`Hot-buffer duration` и опционально `Hot-buffer quota`. При реальном failover
+последние секунды hot-buffer перед стартом Backup сохраняются как repair window,
+чтобы закрыть gap между фактическим отказом Master и моментом обнаружения.
+Hot-buffer создаёт второе постоянное подключение к камере; на single-client
+RTSP камерах этот режим нужно оставлять выключенным.
+
+Для ручной или внешней автоматизации распределения Backup-потоков есть
+DVR-side placement planner API. `GET /api/failover/nodes/local/resources`
+возвращает resource snapshot текущей ноды, а
+`POST /api/failover/placement/plan` принимает список нод и потоков, считает
+estimated bitrate, требуемый backup storage на заданный downtime, выбирает
+Backup-ноду по capacity/weights и возвращает dry-run warnings. Это не Portal
+cluster planner: SesameDVR только считает и, через
+`POST /api/failover/placement/apply`, может применить patches для своей
+локальной ноды.
+
 ### SRT-доставка push-потоков
 
 SRT поддерживается как транспорт доставки для потоков с `sourceType=push`.

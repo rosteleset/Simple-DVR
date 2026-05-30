@@ -172,6 +172,41 @@ defmodule SesameDvr.Config.WriterTest do
            ] = encoded["cameras"]
   end
 
+  test "serializes backup failover hot buffer settings" do
+    encoded =
+      Writer.to_map(%Config{
+        cameras: [
+          %Camera{
+            name: "cam1-backup",
+            enabled: true,
+            source: "rtsp://example.invalid/main",
+            failover: %Camera.Failover{
+              mode: "backup",
+              peer_url: "https://master.example.invalid/api/failover/streams/cam1?token=secret",
+              hot_buffer_enabled: true,
+              hot_buffer_duration_sec: 180,
+              hot_buffer_max_bytes: 104_857_600
+            }
+          }
+        ]
+      })
+
+    assert [
+             %{
+               "failover" => %{
+                 "mode" => "backup",
+                 "peerUrl" =>
+                   "https://master.example.invalid/api/failover/streams/cam1?token=secret",
+                 "hotBuffer" => %{
+                   "enabled" => true,
+                   "durationSec" => 180,
+                   "maxBytes" => 104_857_600
+                 }
+               }
+             }
+           ] = encoded["cameras"]
+  end
+
   test "serializes storage config for default and explicit storage" do
     default_encoded = Writer.to_map(%Config{dvr_root: "/var/dvr"})
 

@@ -105,7 +105,7 @@ defmodule SesameDvr.Web.ArchiveController do
     conn = fetch_query_params(conn)
 
     with {:ok, config, camera} <- fetch_motion_segment_camera(camera_name),
-         :ok <- PlaybackClientLimit.authorize_hls(conn, camera.name),
+         :ok <- PlaybackClientLimit.authorize_hls(conn, camera),
          {:ok, full_path, relative} <-
            motion_segment_path(config, camera.name, relative_parts, conn.query_params) do
       HLSSessionStore.track(conn, camera.name, "motion-archive-segment")
@@ -132,7 +132,7 @@ defmodule SesameDvr.Web.ArchiveController do
     conn = fetch_query_params(conn)
 
     with {:ok, config, camera} <- fetch_motion_segment_camera(camera_name),
-         :ok <- PlaybackClientLimit.authorize_hls(conn, camera.name),
+         :ok <- PlaybackClientLimit.authorize_hls(conn, camera),
          {:ok, full_path, relative} <-
            motion_segment_path(config, camera.name, relative_parts, conn.query_params) do
       HLSSessionStore.track(conn, camera.name, "archive-segment")
@@ -197,7 +197,7 @@ defmodule SesameDvr.Web.ArchiveController do
             with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", true),
                  {:ok, conn} <-
                    ControllerHelpers.authorize_license(conn, ["hls_playlist", "archive"]),
-                 :ok <- PlaybackClientLimit.authorize_hls(conn, camera.name) do
+                 :ok <- PlaybackClientLimit.authorize_hls(conn, camera) do
               conn
               |> fetch_query_params()
               |> send_playlist(config, camera, camera_name, start_unix, end_unix, resource)
@@ -225,7 +225,7 @@ defmodule SesameDvr.Web.ArchiveController do
             with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", true),
                  {:ok, conn} <-
                    ControllerHelpers.authorize_license(conn, ["hls_playlist", "archive"]),
-                 :ok <- PlaybackClientLimit.authorize_hls(conn, camera.name),
+                 :ok <- PlaybackClientLimit.authorize_hls(conn, camera),
                  {:ok, %{playlist: playlist}} <-
                    build_motion_archive_playlist(config, camera_name, start_unix, request) do
               HLSSessionStore.track(conn, camera_name, "motion-archive-playlist")
@@ -252,7 +252,7 @@ defmodule SesameDvr.Web.ArchiveController do
             with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", true),
                  {:ok, conn} <-
                    ControllerHelpers.authorize_license(conn, ["hls_playlist", "archive"]),
-                 :ok <- PlaybackClientLimit.authorize_hls(conn, camera.name),
+                 :ok <- PlaybackClientLimit.authorize_hls(conn, camera),
                  {:ok, playlist} <-
                    TimelapseGenerator.playlist(config, camera, start_unix, end_unix) do
               HLSSessionStore.track(conn, camera_name, "timelapse-playlist")
@@ -281,7 +281,7 @@ defmodule SesameDvr.Web.ArchiveController do
             with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", true),
                  {:ok, conn} <-
                    ControllerHelpers.authorize_license(conn, ["hls_playlist", "archive"]),
-                 :ok <- PlaybackClientLimit.authorize_hls(conn, camera.name),
+                 :ok <- PlaybackClientLimit.authorize_hls(conn, camera),
                  {:ok, playlist} <- TimelapseGenerator.playlist(config, camera) do
               HLSSessionStore.track(conn, camera_name, "timelapse-playlist")
               ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: false)

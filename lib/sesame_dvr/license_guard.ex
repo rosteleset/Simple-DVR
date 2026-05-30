@@ -206,6 +206,7 @@ defmodule SesameDvr.LicenseGuard do
     state
     |> maybe_apply_blocked_runtime(status)
     |> maybe_apply_disabled_feature_runtime(status, "onvif")
+    |> maybe_apply_disabled_feature_runtime(status, "dvr_failover")
     |> Map.put(:status, status)
     |> publish_status_cache()
   end

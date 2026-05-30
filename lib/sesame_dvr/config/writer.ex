@@ -181,8 +181,11 @@ defmodule SesameDvr.Config.Writer do
   defp hot_buffer_to_map(%Failover{mode: "backup"} = failover) do
     %{
       "enabled" => failover.hot_buffer_enabled,
-      "durationSec" => failover.hot_buffer_duration_sec
+      "durationSec" => failover.hot_buffer_duration_sec,
+      "maxBytes" => failover.hot_buffer_max_bytes
     }
+    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+    |> Map.new()
   end
 
   defp hot_buffer_to_map(_failover), do: nil

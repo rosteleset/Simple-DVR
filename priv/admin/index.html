@@ -415,6 +415,9 @@
                   <div class="checks" id="stream-failover-backup-checks" hidden>
                     <label><input id="stream-failover-hot-buffer-enabled" type="checkbox" /> <span data-i18n="failoverHotBufferEnabled">Hot-buffer</span></label>
                   </div>
+                  <p class="panel-note" id="stream-failover-hot-buffer-warning" data-i18n="failoverHotBufferWarning" hidden>
+                    Hot-buffer opens a second continuous camera connection and may fail on single-client RTSP cameras.
+                  </p>
 
                   <div class="form-grid compact-grid" id="stream-failover-backup-fields" hidden>
                     <label>
@@ -452,6 +455,10 @@
                     <label>
                       <span data-i18n="failoverHotBufferDuration">Hot-buffer duration, sec</span>
                       <input id="stream-failover-hot-buffer-duration" type="number" min="1" step="1" placeholder="300" />
+                    </label>
+                    <label>
+                      <span data-i18n="failoverHotBufferMaxBytes">Hot-buffer quota, bytes</span>
+                      <input id="stream-failover-hot-buffer-max-bytes" type="number" min="0" step="1" />
                     </label>
                   </div>
                 </section>

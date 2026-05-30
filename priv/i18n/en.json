@@ -527,6 +527,8 @@
     "failoverStopDelay": "Stop delay, sec",
     "failoverBackupRetentionBytes": "Backup quota, bytes",
     "failoverHotBufferDuration": "Hot-buffer duration, sec",
+    "failoverHotBufferMaxBytes": "Hot-buffer quota, bytes",
+    "failoverHotBufferWarning": "Hot-buffer opens a second continuous camera connection and may fail on single-client RTSP cameras.",
     "purgeSelectedStreamFilesCheckbox": "Also delete archives, previews, and indexes for selected streams",
     "purgeStreamFilesCheckbox": "Also delete archive, previews, and indexes for this stream",
     "purgeStreamFilesNote": "File deletion is irreversible and clears stream data on all configured volumes.",

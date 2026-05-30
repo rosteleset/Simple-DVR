@@ -232,6 +232,17 @@ defmodule SesameDvr.Web.StreamController do
     ControllerHelpers.send_json(conn, 422, %{error: "stream_name_cannot_be_changed"})
   end
 
+  defp send_error(conn, {:failover_identity_change_requires_confirmation, change}) do
+    ControllerHelpers.send_json(conn, 409, %{
+      error: "failover_identity_change_requires_confirmation",
+      message:
+        "Changing failover peer identity can make old backup intervals impossible to repair automatically.",
+      confirmationField: "confirmFailoverIdentityChange",
+      purgeField: "purgeOldFailoverArchive",
+      change: change
+    })
+  end
+
   defp send_error(conn, :edge_agent_offline) do
     ControllerHelpers.send_json(conn, 503, %{error: "edge_agent_offline"})
   end
