@@ -650,9 +650,118 @@ defmodule SesameDvr.Timelapse.Generator do
 
   defp dedupe_timelapse_chunk_records(records) do
     records
+    |> Enum.group_by(&Map.get(&1, :volume_id))
+    |> Enum.flat_map(fn {_volume_id, volume_records} ->
+      volume_records
+      |> Enum.sort_by(
+        &{
+          Map.get(&1, :start_unix_ms) || 0,
+          Map.get(&1, :end_unix_ms) || 0,
+          Map.get(&1, :relative) || ""
+        }
+      )
+      |> Enum.reduce([], &insert_timelapse_chunk_record/2)
+    end)
+    |> Enum.sort_by(fn record ->
+      {
+        Map.get(record, :start_unix_ms) || 0,
+        Map.get(record, :volume_id) || "",
+        Map.get(record, :relative) || ""
+      }
+    end)
+  end
+
+  defp insert_timelapse_chunk_record(record, records) do
+    {overlapping, kept} =
+      Enum.split_with(records, &timelapse_chunk_records_overlap?(&1, record))
+
+    case overlapping do
+      [] ->
+        [record | records]
+
+      overlapping ->
+        chosen =
+          Enum.reduce(overlapping, record, fn existing, best ->
+            better_timelapse_chunk_record(existing, best)
+          end)
+
+        [chosen | kept]
+    end
+  end
+
+  defp timelapse_chunk_records_overlap?(left, right) do
+    with true <- Map.get(left, :volume_id) == Map.get(right, :volume_id),
+         left_start when is_integer(left_start) <- Map.get(left, :start_unix_ms),
+         left_end when is_integer(left_end) <- Map.get(left, :end_unix_ms),
+         right_start when is_integer(right_start) <- Map.get(right, :start_unix_ms),
+         right_end when is_integer(right_end) <- Map.get(right, :end_unix_ms) do
+      left_start < right_end and right_start < left_end
+    else
+      _other -> false
+    end
+  end
+
+  defp better_timelapse_chunk_record(left, right) do
+    if timelapse_chunk_record_score(left) >= timelapse_chunk_record_score(right) do
+      left
+    else
+      right
+    end
+  end
+
+  defp timelapse_chunk_record_score(record) do
+    duration_ms =
+      with start_unix_ms when is_integer(start_unix_ms) <- Map.get(record, :start_unix_ms),
+           end_unix_ms when is_integer(end_unix_ms) <- Map.get(record, :end_unix_ms),
+           true <- end_unix_ms > start_unix_ms do
+        end_unix_ms - start_unix_ms
+      else
+        _other -> 0
+      end
+
+    duration =
+      case Map.get(record, :duration) do
+        value when is_number(value) -> value
+        _other -> 0
+      end
+
+    {
+      duration_ms,
+      Map.get(record, :frame_count) || 0,
+      duration,
+      Map.get(record, :relative) || ""
+    }
+  end
+
+  defp timelapse_chunk_index_record_overlaps?(record, chunk) do
+    with volume_id <- Map.get(record, "volumeId") || chunk.volume_id,
+         true <- volume_id == chunk.volume_id,
+         start_unix_ms when is_integer(start_unix_ms) <- integer_value(record, "startUnixMs"),
+         end_unix_ms when is_integer(end_unix_ms) <- integer_value(record, "endUnixMs") do
+      start_unix_ms < chunk.end_unix_ms and chunk.start_unix_ms < end_unix_ms
+    else
+      _other -> false
+    end
+  end
+
+  defp stale_timelapse_chunk_index_record?(record, chunk) do
+    Map.get(record, "relative") == chunk.relative or
+      timelapse_chunk_index_record_overlaps?(record, chunk)
+  end
+
+  defp timelapse_chunk_index_record_key(record) do
+    {
+      Map.get(record, "volumeId") || "",
+      integer_value(record, "startUnixMs") || 0,
+      integer_value(record, "endUnixMs") || 0,
+      Map.get(record, "relative") || ""
+    }
+  end
+
+  defp dedupe_timelapse_chunk_index_records(records) do
+    records
     |> Enum.reduce(%{}, fn record, acc ->
-      key = {record.volume_id, record.relative}
-      Map.put_new(acc, key, record)
+      Map.put(acc, timelapse_chunk_index_record_key(record), record)
     end)
     |> Map.values()
   end
@@ -874,8 +983,9 @@ defmodule SesameDvr.Timelapse.Generator do
     records =
       hour_path
       |> read_timelapse_chunk_index()
-      |> Enum.reject(&(Map.get(&1, "relative") == chunk.relative))
+      |> Enum.reject(&stale_timelapse_chunk_index_record?(&1, chunk))
       |> Kernel.++([record])
+      |> dedupe_timelapse_chunk_index_records()
       |> Enum.sort_by(&(integer_value(&1, "startUnixMs") || 0))
 
     tmp_path = "#{index_path}.#{System.unique_integer([:positive])}.tmp"

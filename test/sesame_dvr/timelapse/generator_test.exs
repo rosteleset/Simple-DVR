@@ -166,6 +166,35 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     refute_receive {:timelapse_chunk_export, _, _, _}, 50
   end
 
+  test "ignores obsolete overlapping timelapse chunks", %{root: root} do
+    {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 25)
+    start_slot_ms = 1_777_896_000_000
+
+    obsolete_path =
+      write_timelapse_chunk(
+        volume,
+        camera.name,
+        "2026/05/04/12",
+        start_slot_ms,
+        start_slot_ms + 34 * 60_000,
+        35
+      )
+
+    current_path =
+      write_timelapse_chunk(
+        volume,
+        camera.name,
+        "2026/05/04/12",
+        start_slot_ms,
+        start_slot_ms + 88 * 60_000,
+        89
+      )
+
+    assert {:ok, playlist} = Generator.playlist(config, camera)
+    refute playlist =~ Path.basename(obsolete_path)
+    assert playlist =~ Path.basename(current_path)
+  end
+
   test "packs a completed timelapse chunk during generation", %{root: root} do
     {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 1)
     start_slot_ms = 1_777_896_000_000
