@@ -125,10 +125,11 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 1)
     start_slot_ms = 1_777_896_000_000
 
-    for index <- 0..3 do
-      slot_ms = start_slot_ms + index * 60_000
-      write_timelapse_frame(volume, camera.name, "2026/05/04/12", slot_ms, slot_ms)
-    end
+    raw_paths =
+      for index <- 0..3 do
+        slot_ms = start_slot_ms + index * 60_000
+        write_timelapse_frame(volume, camera.name, "2026/05/04/12", slot_ms, slot_ms)
+      end
 
     test_pid = self()
 
@@ -149,6 +150,59 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     assert playlist =~ "_timelapse_chunk.mp4"
     assert playlist =~ "#EXTINF:4"
     refute playlist =~ "_timelapse.mp4"
+    assert Enum.all?(raw_paths, &(not File.exists?(&1)))
+
+    index_path = Path.join(Path.dirname(chunk_path), "chunks.index")
+    assert File.exists?(index_path)
+    assert [index_record] = index_path |> File.read!() |> String.split("\n", trim: true)
+
+    assert %{"relative" => relative, "frameCount" => 4, "duration" => 4.0} =
+             Jason.decode!(index_record)
+
+    assert relative =~ "_timelapse_chunk.mp4"
+
+    assert {:ok, playlist_again} = Generator.playlist(config, camera)
+    assert playlist_again =~ "_timelapse_chunk.mp4"
+    refute_receive {:timelapse_chunk_export, _, _, _}, 50
+  end
+
+  test "packs a completed timelapse chunk during generation", %{root: root} do
+    {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 1)
+    start_slot_ms = 1_777_896_000_000
+    test_pid = self()
+
+    Application.put_env(:sesame_dvr, :timelapse_fmp4_export_fun, fn input_path,
+                                                                    output_path,
+                                                                    _duration ->
+      File.cp!(input_path, output_path)
+      :ok
+    end)
+
+    Application.put_env(:sesame_dvr, :timelapse_chunk_export_fun, fn input_paths,
+                                                                     output_path,
+                                                                     frame_duration ->
+      send(test_pid, {:timelapse_chunk_export, input_paths, output_path, frame_duration})
+      File.write!(output_path, valid_fmp4())
+      :ok
+    end)
+
+    raw_paths =
+      for index <- 0..3 do
+        unix_ms = start_slot_ms + index * 60_000
+        source_path = write_archive_segment(volume, camera.name, "2026/05/04/12", unix_ms)
+
+        assert {:ok, timelapse_path} =
+                 Generator.generate(config, camera, archive_entry(volume, source_path, unix_ms))
+
+        timelapse_path
+      end
+
+    assert_receive {:timelapse_chunk_export, input_paths, chunk_path, frame_duration}
+    assert length(input_paths) == 4
+    assert_in_delta frame_duration, 1.0, 0.001
+    assert chunk_path =~ "_timelapse_chunk.mp4"
+    assert Enum.all?(raw_paths, &(not File.exists?(&1)))
+    assert File.exists?(Path.join(Path.dirname(chunk_path), "chunks.index"))
   end
 
   test "builds full timelapse HLS playlist without a time range", %{root: root} do

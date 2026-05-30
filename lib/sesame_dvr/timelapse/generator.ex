@@ -26,6 +26,8 @@ defmodule SesameDvr.Timelapse.Generator do
   @filename_regex ~r/^(\d+)_(\d+)_timelapse\.mp4$/
   @chunk_filename_regex ~r/^(\d+)_(\d+)_(\d+)_timelapse_chunk\.mp4$/
   @chunk_version "v1"
+  @chunk_index_filename "chunks.index"
+  @chunk_index_version 1
 
   def enabled?(%Camera{timelapse_enabled: true, source_type: source_type})
       when source_type not in ["image", "multi_bitrate_hls"],
@@ -125,6 +127,7 @@ defmodule SesameDvr.Timelapse.Generator do
          true <- File.regular?(source_path),
          {:ok, timelapse_path} <- timelapse_path_for_entry(config, camera, entry),
          false <- timelapse_slot_exists?(timelapse_path),
+         false <- timelapse_slot_packed?(config, camera, timelapse_path),
          false <- File.exists?(timelapse_path) do
       File.mkdir_p!(Path.dirname(timelapse_path))
       tmp_path = "#{timelapse_path}.#{System.unique_integer([:positive])}.tmp"
@@ -137,6 +140,7 @@ defmodule SesameDvr.Timelapse.Generator do
           else
             File.rename!(tmp_path, timelapse_path)
             DiskFlowMetrics.record_file_written(timelapse_path)
+            maybe_pack_completed_timelapse_chunk(config, camera, timelapse_path)
             {:ok, timelapse_path}
           end
 
@@ -158,15 +162,13 @@ defmodule SesameDvr.Timelapse.Generator do
     end_ms = end_unix * 1_000
 
     existing = timelapse_entries(config, camera.name, start_ms, end_ms)
+    existing_chunks = timelapse_chunk_records(config, camera, start_ms, end_ms)
 
     config
     |> archive_entries_in_range(camera.name, start_unix, end_unix)
-    |> ensure_timelapse_entries(config, camera, existing)
+    |> ensure_timelapse_entries(config, camera, existing, existing_chunks)
 
-    entries =
-      config
-      |> timelapse_entries(camera.name, start_ms, end_ms)
-      |> build_playlist_entries(config, camera)
+    entries = build_playlist_entries(config, camera, start_ms, end_ms)
 
     if entries == [] do
       {:error, :empty_timelapse}
@@ -176,10 +178,7 @@ defmodule SesameDvr.Timelapse.Generator do
   end
 
   defp build_full_playlist(%Config{} = config, %Camera{} = camera) do
-    entries =
-      config
-      |> timelapse_entries(camera.name)
-      |> build_playlist_entries(config, camera)
+    entries = build_playlist_entries(config, camera, nil, nil)
 
     if entries == [] do
       {:error, :empty_timelapse}
@@ -188,7 +187,13 @@ defmodule SesameDvr.Timelapse.Generator do
     end
   end
 
-  defp ensure_timelapse_entries(archive_entries, config, camera, existing_entries) do
+  defp ensure_timelapse_entries(
+         archive_entries,
+         config,
+         camera,
+         existing_entries,
+         existing_chunks
+       ) do
     existing_slots = MapSet.new(existing_entries, & &1.slot_unix_ms)
 
     archive_entries
@@ -196,7 +201,8 @@ defmodule SesameDvr.Timelapse.Generator do
     |> Enum.reduce({existing_slots, []}, fn entry, {slots, selected} ->
       with unix_ms when is_integer(unix_ms) <- entry_unix_ms(entry),
            slot <- slot_unix_ms(unix_ms, frames_per_hour(config, camera)),
-           false <- MapSet.member?(slots, slot) do
+           false <- MapSet.member?(slots, slot),
+           false <- slot_covered_by_chunk_records?(slot, existing_chunks) do
         {MapSet.put(slots, slot), [entry | selected]}
       else
         _other -> {slots, selected}
@@ -245,6 +251,7 @@ defmodule SesameDvr.Timelapse.Generator do
         duration: frame_duration(camera),
         duration_exact: true,
         discontinuity: true,
+        sort_unix_ms: entry.slot_unix_ms,
         init_discontinuity_key:
           "timelapse:#{entry.slot_unix_ms}:#{Map.get(info, :init_signature, entry.relative)}",
         program_date_time: program_date_time(entry.slot_unix_ms)
@@ -271,6 +278,14 @@ defmodule SesameDvr.Timelapse.Generator do
   end
 
   defp timelapse_entries(config, camera_name, start_ms, end_ms) do
+    if is_nil(start_ms) and is_nil(end_ms) do
+      timelapse_entries(config, camera_name)
+    else
+      timelapse_entries_in_range(config, camera_name, start_ms, end_ms)
+    end
+  end
+
+  defp timelapse_entries_in_range(config, camera_name, start_ms, end_ms) do
     config
     |> Config.storage_volumes()
     |> Enum.flat_map(fn volume ->
@@ -316,12 +331,29 @@ defmodule SesameDvr.Timelapse.Generator do
     end)
   end
 
-  defp build_playlist_entries(entries, config, camera) do
-    entries
-    |> dedupe_timelapse_entries()
-    |> Enum.sort_by(&{&1.slot_unix_ms, &1.volume_id, &1.relative})
-    |> timelapse_entry_chunks(config, camera)
-    |> Enum.flat_map(&playlist_entries_for_chunk(config, camera, &1))
+  defp build_playlist_entries(config, camera, start_ms, end_ms) do
+    chunk_records = timelapse_chunk_records(config, camera, start_ms, end_ms)
+
+    raw_entries =
+      config
+      |> timelapse_entries(camera.name, start_ms, end_ms)
+      |> reject_timelapse_entries_covered_by_chunks(chunk_records)
+
+    chunk_entries =
+      chunk_records
+      |> Enum.sort_by(&{&1.start_unix_ms, &1.volume_id, &1.relative})
+      |> Enum.map(&playlist_chunk_record_entry(config, camera, &1))
+      |> Enum.reject(&is_nil/1)
+
+    raw_entries =
+      raw_entries
+      |> dedupe_timelapse_entries()
+      |> Enum.sort_by(&{&1.slot_unix_ms, &1.volume_id, &1.relative})
+      |> timelapse_entry_chunks(config, camera)
+      |> Enum.flat_map(&playlist_entries_for_chunk(config, camera, &1))
+
+    (chunk_entries ++ raw_entries)
+    |> Enum.sort_by(&Map.get(&1, :sort_unix_ms, 0))
   end
 
   defp timelapse_entry_from_file(volume, hour_path, relative_prefix, filename) do
@@ -386,6 +418,257 @@ defmodule SesameDvr.Timelapse.Generator do
     end
   end
 
+  defp timelapse_chunk_records(%Config{} = config, %Camera{} = camera, nil, nil) do
+    config
+    |> Config.storage_volumes()
+    |> Enum.flat_map(fn volume ->
+      base = ArchiveStorage.timelapse_camera_path(volume, camera.name)
+      chunks_base = Path.join([base, "_chunks", @chunk_version])
+
+      chunks_base
+      |> list_hour_paths()
+      |> Enum.flat_map(fn hour_path ->
+        relative_prefix = Path.relative_to(hour_path, base)
+
+        timelapse_chunk_records_from_hour(
+          config,
+          camera,
+          volume,
+          hour_path,
+          relative_prefix,
+          nil,
+          nil
+        )
+      end)
+    end)
+    |> dedupe_timelapse_chunk_records()
+  end
+
+  defp timelapse_chunk_records(%Config{} = config, %Camera{} = camera, start_ms, end_ms) do
+    config
+    |> Config.storage_volumes()
+    |> Enum.flat_map(fn volume ->
+      volume
+      |> timelapse_hour_keys(start_ms, end_ms)
+      |> Enum.flat_map(fn hour_key ->
+        base = ArchiveStorage.timelapse_camera_path(volume, camera.name)
+
+        hour_path =
+          Path.join([base, "_chunks", @chunk_version | String.split(hour_key, "/", trim: true)])
+
+        relative_prefix = Path.join(["_chunks", @chunk_version, hour_key])
+
+        timelapse_chunk_records_from_hour(
+          config,
+          camera,
+          volume,
+          hour_path,
+          relative_prefix,
+          start_ms,
+          end_ms
+        )
+      end)
+    end)
+    |> dedupe_timelapse_chunk_records()
+  end
+
+  defp timelapse_chunk_records_from_hour(
+         config,
+         camera,
+         volume,
+         hour_path,
+         relative_prefix,
+         start_ms,
+         end_ms
+       ) do
+    index_records = read_timelapse_chunk_index(hour_path)
+
+    indexed =
+      index_records
+      |> Enum.flat_map(
+        &timelapse_chunk_record_from_index(
+          config,
+          camera,
+          volume,
+          hour_path,
+          relative_prefix,
+          &1,
+          start_ms,
+          end_ms
+        )
+      )
+
+    indexed_filenames =
+      index_records
+      |> Enum.flat_map(fn record ->
+        [
+          Map.get(record, "filename"),
+          Map.get(record, "relative") && Path.basename(record["relative"])
+        ]
+      end)
+      |> Enum.reject(&is_nil/1)
+      |> MapSet.new()
+
+    scanned =
+      hour_path
+      |> list_files()
+      |> Enum.reject(&MapSet.member?(indexed_filenames, &1))
+      |> Enum.flat_map(
+        &timelapse_chunk_record_from_file(
+          config,
+          camera,
+          volume,
+          hour_path,
+          relative_prefix,
+          &1,
+          start_ms,
+          end_ms
+        )
+      )
+
+    dedupe_timelapse_chunk_records(indexed ++ scanned)
+  end
+
+  defp timelapse_chunk_record_from_index(
+         config,
+         camera,
+         volume,
+         hour_path,
+         relative_prefix,
+         record,
+         start_ms,
+         end_ms
+       ) do
+    with relative when is_binary(relative) <-
+           Map.get(record, "relative") || index_record_relative(relative_prefix, record),
+         full_path <- ArchiveStorage.timelapse_path(volume, camera.name, relative),
+         true <- is_binary(full_path),
+         true <- File.regular?(full_path),
+         start_unix_ms when is_integer(start_unix_ms) <- integer_value(record, "startUnixMs"),
+         end_unix_ms when is_integer(end_unix_ms) <- integer_value(record, "endUnixMs"),
+         true <- timelapse_chunk_in_range?(start_unix_ms, end_unix_ms, start_ms, end_ms),
+         frame_count when is_integer(frame_count) and frame_count > 0 <-
+           integer_value(record, "frameCount"),
+         init <- byterange_value(record, "initByterange"),
+         media <- byterange_value(record, "segmentByterange"),
+         true <- is_map(init) and is_map(media) do
+      [
+        %{
+          volume_id: volume.id,
+          relative: relative,
+          full_path: full_path,
+          frame_count: frame_count,
+          start_unix_ms: start_unix_ms,
+          last_slot_unix_ms:
+            integer_value(record, "lastSlotUnixMs") || chunk_last_slot_from_relative(relative),
+          end_unix_ms: end_unix_ms,
+          duration: numeric_value(record, "duration"),
+          init_byterange: init,
+          segment_byterange: media,
+          init_signature: Map.get(record, "initSignature")
+        }
+      ]
+    else
+      _other ->
+        # If an indexed record is incomplete, fall back to scanning the chunk file in the hour.
+        filename =
+          Map.get(record, "filename") ||
+            (Map.get(record, "relative") && Path.basename(record["relative"]))
+
+        if is_binary(filename) do
+          timelapse_chunk_record_from_file(
+            config,
+            camera,
+            volume,
+            hour_path,
+            relative_prefix,
+            filename,
+            start_ms,
+            end_ms
+          )
+        else
+          []
+        end
+    end
+  end
+
+  defp timelapse_chunk_record_from_file(
+         config,
+         camera,
+         volume,
+         hour_path,
+         relative_prefix,
+         filename,
+         start_ms,
+         end_ms
+       ) do
+    case Regex.run(@chunk_filename_regex, filename, capture: :all_but_first) do
+      [start_string, last_slot_string, count_string] ->
+        with {start_unix_ms, ""} <- Integer.parse(start_string),
+             {last_slot_unix_ms, ""} <- Integer.parse(last_slot_string),
+             {frame_count, ""} <- Integer.parse(count_string),
+             true <- frame_count > 0,
+             end_unix_ms <- last_slot_unix_ms + timelapse_slot_duration_ms(config, camera),
+             true <- timelapse_chunk_in_range?(start_unix_ms, end_unix_ms, start_ms, end_ms),
+             full_path <- Path.join(hour_path, filename),
+             true <- File.regular?(full_path),
+             {:ok, info} <- MP4SegmentInfo.for_file(full_path),
+             %{init: init, media: media} <- info do
+          [
+            %{
+              volume_id: volume.id,
+              relative: Path.join(relative_prefix, filename),
+              full_path: full_path,
+              frame_count: frame_count,
+              start_unix_ms: start_unix_ms,
+              last_slot_unix_ms: last_slot_unix_ms,
+              end_unix_ms: end_unix_ms,
+              duration: frame_count * frame_duration(camera),
+              init_byterange: init,
+              segment_byterange: media,
+              init_signature: Map.get(info, :init_signature)
+            }
+          ]
+        else
+          _other -> []
+        end
+
+      _other ->
+        []
+    end
+  end
+
+  defp timelapse_chunk_in_range?(_start_unix_ms, _end_unix_ms, nil, nil), do: true
+
+  defp timelapse_chunk_in_range?(start_unix_ms, end_unix_ms, start_ms, end_ms)
+       when is_integer(start_unix_ms) and is_integer(end_unix_ms) and is_integer(start_ms) and
+              is_integer(end_ms) do
+    end_unix_ms > start_ms and start_unix_ms < end_ms
+  end
+
+  defp timelapse_chunk_in_range?(_start_unix_ms, _end_unix_ms, _start_ms, _end_ms), do: false
+
+  defp dedupe_timelapse_chunk_records(records) do
+    records
+    |> Enum.reduce(%{}, fn record, acc ->
+      key = {record.volume_id, record.relative}
+      Map.put_new(acc, key, record)
+    end)
+    |> Map.values()
+  end
+
+  defp reject_timelapse_entries_covered_by_chunks(entries, chunk_records) do
+    Enum.reject(entries, &slot_covered_by_chunk_records?(&1.slot_unix_ms, chunk_records))
+  end
+
+  defp slot_covered_by_chunk_records?(slot_ms, chunk_records) when is_integer(slot_ms) do
+    Enum.any?(chunk_records, fn record ->
+      slot_ms >= record.start_unix_ms and slot_ms < record.end_unix_ms
+    end)
+  end
+
+  defp slot_covered_by_chunk_records?(_slot_ms, _chunk_records), do: false
+
   defp timelapse_entry_chunks(entries, _config, _camera) when entries == [], do: []
 
   defp timelapse_entry_chunks(entries, %Config{} = config, %Camera{} = camera) do
@@ -426,15 +709,23 @@ defmodule SesameDvr.Timelapse.Generator do
   end
 
   defp playlist_entries_for_chunk(config, camera, entries) when is_list(entries) do
-    case playlist_chunk_entry(config, camera, entries) do
-      nil ->
-        entries
-        |> Enum.map(&playlist_entry(config, camera, &1))
-        |> Enum.reject(&is_nil/1)
+    if length(entries) == timelapse_chunk_frame_count(config, camera) do
+      case playlist_chunk_entry(config, camera, entries) do
+        nil ->
+          raw_playlist_entries(config, camera, entries)
 
-      entry ->
-        [entry]
+        entry ->
+          [entry]
+      end
+    else
+      raw_playlist_entries(config, camera, entries)
     end
+  end
+
+  defp raw_playlist_entries(config, camera, entries) do
+    entries
+    |> Enum.map(&playlist_entry(config, camera, &1))
+    |> Enum.reject(&is_nil/1)
   end
 
   defp playlist_chunk_entry(config, %Camera{} = camera, entries) do
@@ -452,6 +743,7 @@ defmodule SesameDvr.Timelapse.Generator do
         duration: chunk.frame_count * frame_duration(camera),
         duration_exact: true,
         discontinuity: true,
+        sort_unix_ms: chunk.start_unix_ms,
         init_discontinuity_key:
           "timelapse-chunk:#{chunk.start_unix_ms}:#{chunk.end_unix_ms}:#{Map.get(info, :init_signature, chunk.relative)}",
         program_date_time: program_date_time(chunk.start_unix_ms)
@@ -479,13 +771,15 @@ defmodule SesameDvr.Timelapse.Generator do
         full_path: full_path,
         frame_count: length(entries),
         start_unix_ms: first.slot_unix_ms,
+        last_slot_unix_ms: last.slot_unix_ms,
         end_unix_ms: last.slot_unix_ms + timelapse_slot_duration_ms(config, camera)
       }
 
       if File.regular?(full_path) do
+        ensure_timelapse_chunk_index_and_sources(config, camera, entries, chunk)
         {:ok, chunk}
       else
-        build_timelapse_chunk(camera, entries, full_path, chunk)
+        build_timelapse_chunk(config, camera, entries, full_path, chunk)
       end
     else
       _other -> {:error, :invalid_chunk}
@@ -504,7 +798,7 @@ defmodule SesameDvr.Timelapse.Generator do
     end
   end
 
-  defp build_timelapse_chunk(%Camera{} = camera, entries, full_path, chunk) do
+  defp build_timelapse_chunk(%Config{} = config, %Camera{} = camera, entries, full_path, chunk) do
     input_paths = Enum.map(entries, & &1.full_path)
 
     if Enum.all?(input_paths, &File.regular?/1) do
@@ -515,10 +809,12 @@ defmodule SesameDvr.Timelapse.Generator do
         :ok ->
           if File.exists?(full_path) do
             _ = File.rm(tmp_path)
+            ensure_timelapse_chunk_index_and_sources(config, camera, entries, chunk)
             {:ok, chunk}
           else
             File.rename!(tmp_path, full_path)
             DiskFlowMetrics.record_file_written(full_path)
+            ensure_timelapse_chunk_index_and_sources(config, camera, entries, chunk)
             {:ok, chunk}
           end
 
@@ -529,6 +825,363 @@ defmodule SesameDvr.Timelapse.Generator do
       end
     else
       {:error, :missing_chunk_source}
+    end
+  end
+
+  defp playlist_chunk_record_entry(config, %Camera{} = camera, record) do
+    with %Config.Storage.Volume{} = volume <- ArchiveStorage.volume(config, record.volume_id) do
+      segment_uri = ArchiveStorage.volume_timelapse_url(volume, camera.name, record.relative)
+
+      %{
+        segment_uri: segment_uri,
+        init_uri: segment_uri,
+        init_byterange: record.init_byterange,
+        segment_byterange: record.segment_byterange,
+        duration: record.duration || record.frame_count * frame_duration(camera),
+        duration_exact: true,
+        discontinuity: true,
+        sort_unix_ms: record.start_unix_ms,
+        init_discontinuity_key:
+          "timelapse-chunk:#{record.start_unix_ms}:#{record.end_unix_ms}:#{record.init_signature || record.relative}",
+        program_date_time: program_date_time(record.start_unix_ms)
+      }
+    else
+      _other -> nil
+    end
+  end
+
+  defp ensure_timelapse_chunk_index_and_sources(
+         %Config{} = config,
+         %Camera{} = camera,
+         entries,
+         chunk
+       ) do
+    with {:ok, info} <- MP4SegmentInfo.for_file(chunk.full_path) do
+      write_timelapse_chunk_index(config, camera, chunk, info)
+      delete_timelapse_chunk_sources(entries)
+    else
+      _other -> :ok
+    end
+  end
+
+  defp write_timelapse_chunk_index(%Config{} = config, %Camera{} = camera, chunk, info) do
+    hour_path = Path.dirname(chunk.full_path)
+    index_path = Path.join(hour_path, @chunk_index_filename)
+    File.mkdir_p!(hour_path)
+
+    record = timelapse_chunk_index_record(config, camera, chunk, info)
+
+    records =
+      hour_path
+      |> read_timelapse_chunk_index()
+      |> Enum.reject(&(Map.get(&1, "relative") == chunk.relative))
+      |> Kernel.++([record])
+      |> Enum.sort_by(&(integer_value(&1, "startUnixMs") || 0))
+
+    tmp_path = "#{index_path}.#{System.unique_integer([:positive])}.tmp"
+    content = Enum.map_join(records, "", &(Jason.encode!(&1) <> "\n"))
+
+    case File.write(tmp_path, content) do
+      :ok ->
+        File.rename(tmp_path, index_path)
+
+      {:error, reason} ->
+        _ = File.rm(tmp_path)
+        Logger.debug("timelapse chunk index write failed for #{camera.name}: #{inspect(reason)}")
+        :ok
+    end
+  rescue
+    error ->
+      Logger.debug(
+        "timelapse chunk index write failed for #{camera.name}: #{Exception.message(error)}"
+      )
+
+      :ok
+  end
+
+  defp timelapse_chunk_index_record(%Config{} = config, %Camera{} = camera, chunk, info) do
+    %{
+      "version" => @chunk_index_version,
+      "volumeId" => chunk.volume_id,
+      "relative" => chunk.relative,
+      "filename" => Path.basename(chunk.relative),
+      "startUnixMs" => chunk.start_unix_ms,
+      "lastSlotUnixMs" => chunk.last_slot_unix_ms,
+      "endUnixMs" => chunk.end_unix_ms,
+      "frameCount" => chunk.frame_count,
+      "duration" => chunk.frame_count * frame_duration(camera),
+      "frameDuration" => frame_duration(camera),
+      "framesPerHour" => frames_per_hour(config, camera),
+      "playbackFps" => playback_fps(camera),
+      "segmentDuration" => config.segment_duration,
+      "initByterange" => byterange_to_json(Map.get(info, :init)),
+      "segmentByterange" => byterange_to_json(Map.get(info, :media)),
+      "initSignature" => Map.get(info, :init_signature)
+    }
+  end
+
+  defp read_timelapse_chunk_index(hour_path) do
+    index_path = Path.join(hour_path, @chunk_index_filename)
+
+    case File.read(index_path) do
+      {:ok, content} ->
+        content
+        |> String.split("\n", trim: true)
+        |> Enum.flat_map(fn line ->
+          case Jason.decode(line) do
+            {:ok, %{} = record} -> [record]
+            _other -> []
+          end
+        end)
+
+      {:error, _reason} ->
+        []
+    end
+  end
+
+  defp prune_timelapse_chunk_index(hour_path, cutoff_ms) do
+    index_path = Path.join(hour_path, @chunk_index_filename)
+    records = read_timelapse_chunk_index(hour_path)
+
+    if records != [] do
+      kept =
+        Enum.filter(records, fn record ->
+          start_ms = integer_value(record, "startUnixMs")
+
+          filename =
+            Map.get(record, "filename") ||
+              (Map.get(record, "relative") && Path.basename(record["relative"]))
+
+          is_integer(start_ms) and start_ms >= cutoff_ms and is_binary(filename) and
+            File.regular?(Path.join(hour_path, filename))
+        end)
+
+      cond do
+        kept == records ->
+          :ok
+
+        kept == [] ->
+          _ = File.rm(index_path)
+          :ok
+
+        true ->
+          tmp_path = "#{index_path}.#{System.unique_integer([:positive])}.tmp"
+          content = Enum.map_join(kept, "", &(Jason.encode!(&1) <> "\n"))
+
+          case File.write(tmp_path, content) do
+            :ok -> File.rename(tmp_path, index_path)
+            {:error, _reason} -> _ = File.rm(tmp_path)
+          end
+      end
+    end
+  rescue
+    _error -> :ok
+  end
+
+  defp delete_timelapse_chunk_sources(entries) do
+    Enum.each(entries, fn
+      %{full_path: path} when is_binary(path) ->
+        bytes =
+          case File.stat(path) do
+            {:ok, stat} -> Map.get(stat, :size, 0)
+            {:error, _reason} -> 0
+          end
+
+        case File.rm(path) do
+          :ok ->
+            if bytes > 0, do: DiskFlowMetrics.record_deleted_bytes(bytes)
+            _ = remove_empty_dirs_up(Path.dirname(path), 4)
+            :ok
+
+          {:error, _reason} ->
+            :ok
+        end
+
+      _entry ->
+        :ok
+    end)
+  end
+
+  defp maybe_pack_completed_timelapse_chunk(
+         %Config{} = config,
+         %Camera{} = camera,
+         timelapse_path
+       )
+       when is_binary(timelapse_path) do
+    max_count = timelapse_chunk_frame_count(config, camera)
+
+    with true <- max_count > 1,
+         [slot_string, _source_string] <-
+           Regex.run(@filename_regex, Path.basename(timelapse_path), capture: :all_but_first),
+         {slot_ms, ""} <- Integer.parse(slot_string),
+         slot_duration <- timelapse_slot_duration_ms(config, camera),
+         hour_start <- div(slot_ms, @hour_ms) * @hour_ms,
+         slot_index <- div(slot_ms - hour_start, slot_duration),
+         true <- rem(slot_index + 1, max_count) == 0,
+         %Config.Storage.Volume{} = volume <-
+           timelapse_path_volume(config, camera.name, timelapse_path),
+         hour_path <- Path.dirname(timelapse_path),
+         base <- ArchiveStorage.timelapse_camera_path(volume, camera.name),
+         relative_prefix <- Path.relative_to(hour_path, base),
+         window_start <- slot_ms - (max_count - 1) * slot_duration,
+         entries <-
+           hour_path
+           |> list_files()
+           |> Enum.flat_map(
+             &timelapse_entry_from_file(
+               volume,
+               hour_path,
+               relative_prefix,
+               &1,
+               window_start,
+               slot_ms + 1
+             )
+           )
+           |> dedupe_timelapse_entries()
+           |> Enum.sort_by(& &1.slot_unix_ms),
+         true <- length(entries) == max_count,
+         [entries] <- timelapse_entry_chunks(entries, config, camera) do
+      _ = ensure_timelapse_chunk(config, camera, entries)
+      :ok
+    else
+      _other -> :ok
+    end
+  end
+
+  defp timelapse_path_volume(%Config{} = config, camera_name, path) do
+    expanded_path = Path.expand(path)
+
+    Enum.find(Config.storage_volumes(config), fn volume ->
+      root = volume |> ArchiveStorage.timelapse_camera_path(camera_name) |> Path.expand()
+      expanded_path == root or String.starts_with?(expanded_path, root <> "/")
+    end)
+  end
+
+  defp timelapse_slot_packed?(%Config{} = config, %Camera{} = camera, timelapse_path) do
+    with [slot_string, _source_string] <-
+           Regex.run(@filename_regex, Path.basename(timelapse_path), capture: :all_but_first),
+         {slot_ms, ""} <- Integer.parse(slot_string),
+         hour_key <- hour_key_from_unix_ms(slot_ms) do
+      Enum.any?(Config.storage_volumes(config), fn volume ->
+        volume
+        |> timelapse_chunk_hour_path(camera.name, hour_key)
+        |> timelapse_chunk_hour_covers_slot?(slot_ms)
+      end)
+    else
+      _other -> false
+    end
+  end
+
+  defp timelapse_chunk_hour_covers_slot?(hour_path, slot_ms) do
+    indexed? =
+      hour_path
+      |> read_timelapse_chunk_index()
+      |> Enum.any?(fn record ->
+        start_ms = integer_value(record, "startUnixMs")
+        end_ms = integer_value(record, "endUnixMs")
+        is_integer(start_ms) and is_integer(end_ms) and slot_ms >= start_ms and slot_ms < end_ms
+      end)
+
+    indexed? or
+      hour_path
+      |> list_files()
+      |> Enum.any?(fn filename ->
+        case Regex.run(@chunk_filename_regex, filename, capture: :all_but_first) do
+          [start_string, last_slot_string, _count_string] ->
+            with {start_ms, ""} <- Integer.parse(start_string),
+                 {last_slot_ms, ""} <- Integer.parse(last_slot_string) do
+              slot_ms >= start_ms and slot_ms <= last_slot_ms
+            else
+              _other -> false
+            end
+
+          _other ->
+            false
+        end
+      end)
+  end
+
+  defp timelapse_chunk_hour_path(volume, camera_name, hour_key) do
+    base = ArchiveStorage.timelapse_camera_path(volume, camera_name)
+    Path.join([base, "_chunks", @chunk_version | String.split(hour_key, "/", trim: true)])
+  end
+
+  defp index_record_relative(relative_prefix, record) do
+    cond do
+      is_binary(Map.get(record, "filename")) ->
+        Path.join(relative_prefix, Map.get(record, "filename"))
+
+      is_binary(Map.get(record, "relative")) ->
+        Map.get(record, "relative")
+
+      true ->
+        nil
+    end
+  end
+
+  defp chunk_last_slot_from_relative(relative) when is_binary(relative) do
+    case Regex.run(@chunk_filename_regex, Path.basename(relative), capture: :all_but_first) do
+      [_start_string, last_slot_string, _count_string] ->
+        case Integer.parse(last_slot_string) do
+          {value, ""} -> value
+          _other -> nil
+        end
+
+      _other ->
+        nil
+    end
+  end
+
+  defp chunk_last_slot_from_relative(_relative), do: nil
+
+  defp byterange_to_json(%{offset: offset, length: length})
+       when is_integer(offset) and is_integer(length) do
+    %{"offset" => offset, "length" => length}
+  end
+
+  defp byterange_to_json(_range), do: nil
+
+  defp byterange_value(record, key) do
+    case Map.get(record, key) do
+      %{"offset" => offset, "length" => length}
+      when is_integer(offset) and is_integer(length) ->
+        %{offset: offset, length: length}
+
+      %{offset: offset, length: length} when is_integer(offset) and is_integer(length) ->
+        %{offset: offset, length: length}
+
+      _other ->
+        nil
+    end
+  end
+
+  defp integer_value(record, key) when is_map(record) do
+    case Map.get(record, key) do
+      value when is_integer(value) -> value
+      value when is_binary(value) -> parse_integer(value)
+      _other -> nil
+    end
+  end
+
+  defp numeric_value(record, key) when is_map(record) do
+    case Map.get(record, key) do
+      value when is_integer(value) or is_float(value) -> value
+      value when is_binary(value) -> parse_float(value)
+      _other -> nil
+    end
+  end
+
+  defp parse_integer(value) do
+    case Integer.parse(value) do
+      {integer, ""} -> integer
+      _other -> nil
+    end
+  end
+
+  defp parse_float(value) do
+    case Float.parse(value) do
+      {float, ""} -> float
+      _other -> nil
     end
   end
 
@@ -657,6 +1310,7 @@ defmodule SesameDvr.Timelapse.Generator do
         cleanup_timelapse_chunk_file(hour_path, filename, cutoff_ms, acc)
       end)
 
+    prune_timelapse_chunk_index(hour_path, cutoff_ms)
     _ = remove_empty_dirs_up(hour_path, 5)
     report
   end
@@ -783,14 +1437,24 @@ defmodule SesameDvr.Timelapse.Generator do
 
   defp list_hour_paths(base) do
     for year <- list_files(base),
+        valid_date_part?(year, 4),
         month <- list_files(Path.join(base, year)),
+        valid_date_part?(month, 2),
         day <- list_files(Path.join([base, year, month])),
+        valid_date_part?(day, 2),
         hour <- list_files(Path.join([base, year, month, day])),
+        valid_date_part?(hour, 2),
         path = Path.join([base, year, month, day, hour]),
         File.dir?(path) do
       path
     end
   end
+
+  defp valid_date_part?(value, length) when is_binary(value) do
+    byte_size(value) == length and String.match?(value, ~r/^\d+$/)
+  end
+
+  defp valid_date_part?(_value, _length), do: false
 
   defp remove_empty_dirs_up(_path, 0), do: :ok
 
