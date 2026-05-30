@@ -45,6 +45,19 @@ defmodule SesameDvr.Storage.CameraIndexCache do
     end
   end
 
+  def put(index_path, result, opts \\ []) when is_binary(index_path) do
+    if cache_enabled?(opts) do
+      table = ensure_table(@table)
+      now_ms = System.monotonic_time(:millisecond)
+
+      ets_insert(table, {index_path, result, now_ms})
+      prune_expired(table, now_ms, ttl_ms(opts))
+      prune_to_max_size(table, max_size(opts))
+    end
+
+    :ok
+  end
+
   def clear do
     clear_table(@table)
     clear_table(@path_table)

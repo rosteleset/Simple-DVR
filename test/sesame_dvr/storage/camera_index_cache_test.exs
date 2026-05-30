@@ -47,6 +47,21 @@ defmodule SesameDvr.Storage.CameraIndexCacheTest do
     assert_receive {:loaded, 2}
   end
 
+  test "put updates cached camera index loads without calling loader" do
+    parent = self()
+    path = "/tmp/cam1/.camera_index.term"
+
+    CameraIndexCache.put(path, {:ok, %{version: 2}})
+
+    assert {:ok, %{version: 2}} =
+             CameraIndexCache.get_or_load(path, fn ->
+               send(parent, :loaded)
+               {:ok, %{version: 1}}
+             end)
+
+    refute_receive :loaded, 50
+  end
+
   test "reuses cached camera index path listings" do
     parent = self()
     dir = "/tmp/cam1"

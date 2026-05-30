@@ -69,7 +69,7 @@ defmodule SesameDvr.Storage.CameraIndex do
          :ok <- File.write(tmp_path, payload),
          :ok <- File.rename(tmp_path, index_path),
          :ok <- maybe_clear_reader_cache(opts) do
-      CameraIndexCache.invalidate(index_path)
+      CameraIndexCache.put(index_path, {:ok, index}, opts)
       CameraIndexCache.invalidate_dir(Path.dirname(index_path))
 
       {:ok, index}
