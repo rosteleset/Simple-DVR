@@ -1473,6 +1473,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert File.exists?(generated_jpeg_path)
 
     assert_receive {:preview_jpeg_export, ^generated_jpeg_segment, ^generated_jpeg_path, _width}
+    refute_receive {:preview_mp4_export, ^generated_jpeg_segment, _path, _duration}, 50
 
     generated_mp4_conn =
       conn(:get, "/#{generate_camera_name}/2026/05/09/12/30/00-preview.mp4")
@@ -1486,6 +1487,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert File.exists?(generated_mp4_path)
 
     assert_receive {:preview_mp4_export, ^generated_mp4_segment, ^generated_mp4_path, _duration}
+    refute_receive {:preview_jpeg_export, ^generated_mp4_segment, _path, _width}, 50
   end
 
   test "serves latest source-shard preview from recent indexed entry when newest entry is not ready",

@@ -959,7 +959,7 @@ defmodule SesameDvr.Web.PreviewController do
         ok
 
       {:error, _reason} ->
-        _ = Generator.generate(camera_name, entry)
+        _ = Generator.generate(camera_name, entry, format)
 
         case preview_path_from_entry(config, camera_name, entry, format) do
           {:ok, _preview_path} = ok -> ok

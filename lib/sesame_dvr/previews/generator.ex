@@ -36,6 +36,13 @@ defmodule SesameDvr.Previews.Generator do
     end)
   end
 
+  def generate(camera_name, %{relative: _relative, full_path: _full_path} = entry, format)
+      when is_binary(camera_name) and format in [:mp4, :jpg] do
+    Profiling.span("previews.generator.generate", %{camera: camera_name, format: format}, fn ->
+      do_generate(camera_name, entry, [format])
+    end)
+  end
+
   def preview_key(%{relative: relative, unix: unix})
       when is_binary(relative) and is_integer(unix) do
     if StorageLayout.self_initializing?(relative) do
@@ -64,11 +71,15 @@ defmodule SesameDvr.Previews.Generator do
     end
   end
 
-  defp do_generate(camera_name, %{relative: relative, full_path: full_path} = entry) do
+  defp do_generate(camera_name, %{relative: _relative, full_path: _full_path} = entry) do
+    do_generate(camera_name, entry, [:jpg, :mp4])
+  end
+
+  defp do_generate(camera_name, %{relative: relative, full_path: full_path} = entry, formats) do
     config = Store.get()
 
     if StorageLayout.self_initializing?(relative) do
-      generate_self_initializing_previews(config, camera_name, full_path, entry)
+      generate_self_initializing_previews(config, camera_name, full_path, entry, formats)
     else
       :ok
     end
@@ -101,13 +112,22 @@ defmodule SesameDvr.Previews.Generator do
 
   def jpeg_preview_width(_preview_jpeg_scale), do: 320
 
-  defp generate_self_initializing_previews(config, camera_name, segment_path, entry) do
-    mp4_path = preview_path(config, camera_name, entry, :mp4)
-    jpg_path = if config.preview_jpeg_enabled, do: preview_path(config, camera_name, entry, :jpg)
+  defp generate_self_initializing_previews(config, camera_name, segment_path, entry, formats) do
+    formats = MapSet.new(formats)
+
+    mp4_path =
+      if MapSet.member?(formats, :mp4) and config.preview_mp4_cache_enabled do
+        preview_path(config, camera_name, entry, :mp4)
+      end
+
+    jpg_path =
+      if MapSet.member?(formats, :jpg) and config.preview_jpeg_enabled do
+        preview_path(config, camera_name, entry, :jpg)
+      end
 
     output_paths =
       [
-        if(config.preview_mp4_cache_enabled, do: mp4_path),
+        mp4_path,
         jpg_path
       ]
       |> Enum.filter(&is_binary/1)
