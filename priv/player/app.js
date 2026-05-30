@@ -797,6 +797,10 @@
     return (3600 / timelapseFramesPerHour()) * timelapsePlaybackFps();
   }
 
+  function timelapseSlotSeconds() {
+    return 3600 / timelapseFramesPerHour();
+  }
+
   function timelapsePlaybackActive() {
     return state.archivePlaybackMode === "timelapse" && state.mode === "archive";
   }
@@ -831,6 +835,57 @@
     state.viewStart = start;
     state.viewEnd = end;
     state.timelineWindow = "all";
+  }
+
+  function syncTimelapseTimelineFromHlsDetails(details) {
+    if (!timelapsePlaybackActive()) return false;
+    const bounds = timelapseBoundsFromHlsDetails(details);
+    if (!bounds) return false;
+
+    state.archiveStart = bounds.start;
+    state.archiveEnd = bounds.end;
+    state.allStart = bounds.start;
+    state.allEnd = bounds.end;
+    setTimelapseTimelineView(bounds.start, bounds.end);
+
+    const mediaTime = currentMediaTimeForPlayback();
+    const mapped = timelapseArchiveTimeFromMediaTime(mediaTime);
+    if (Number.isFinite(mapped)) {
+      state.playheadUnix = Math.min(Math.max(mapped, bounds.start), bounds.end);
+    }
+
+    renderTimeline();
+    updateClock();
+    updateJumpInput();
+    return true;
+  }
+
+  function timelapseBoundsFromHlsDetails(details) {
+    const fragments = Array.isArray(details?.fragments) ? details.fragments : [];
+    const starts = fragments
+      .map(timelapseFragmentProgramDateTime)
+      .filter(Number.isFinite)
+      .sort((a, b) => a - b);
+    if (starts.length === 0) return null;
+
+    const start = starts[0];
+    const end = starts[starts.length - 1] + timelapseSlotSeconds();
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+    return {
+      start: Math.floor(start),
+      end: Math.ceil(end)
+    };
+  }
+
+  function timelapseFragmentProgramDateTime(fragment) {
+    const value = fragment?.programDateTime;
+    const numeric = Number(value);
+    if (Number.isFinite(numeric) && numeric > 0) {
+      return numeric > 10_000_000_000 ? numeric / 1000 : numeric;
+    }
+
+    const parsed = Date.parse(String(fragment?.rawProgramDateTime || value || ""));
+    return Number.isFinite(parsed) ? parsed / 1000 : null;
   }
 
   async function loadRanges() {
@@ -1223,6 +1278,17 @@
     } else {
       setFixedViewAround(state.playheadUnix || state.requestedStart || recordingEnd);
     }
+  }
+
+  function archiveTimelineBounds() {
+    const start = Number.isFinite(state.recordingStart)
+      ? state.recordingStart
+      : state.ranges[0]?.from;
+    const end = Number.isFinite(state.recordingEnd)
+      ? state.recordingEnd
+      : rangeListEnd(state.ranges);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+    return { start, end };
   }
 
   function renderTimeline() {
@@ -2226,39 +2292,54 @@
 
     await ensureArchiveRangesForUnix(unix);
 
-    const start = availableArchiveTime(unix);
-    if (!start) throw new Error("Нет записи на выбранное время");
+    const target = availableArchiveTime(unix);
+    if (!Number.isFinite(target)) throw new Error("Нет записи на выбранное время");
 
-    const range = findRange(start);
-    const rangeEnd = range.from + range.duration;
-    const end = Math.min(rangeEnd, start + state.requestedDuration);
-    if (end <= start) throw new Error("Нет записи на выбранное время");
+    const bounds = archiveTimelineBounds();
+    if (!bounds) throw new Error("Нет записи на выбранное время");
 
-    previewArchiveSeek(start);
+    const start = bounds.start;
+    const end = bounds.end;
+    const playhead = Math.min(Math.max(target, start), end);
+
+    previewArchiveSeek(playhead);
 
     state.mode = "archive";
     state.archiveStart = start;
     state.archiveEnd = end;
+    state.allStart = start;
+    state.allEnd = end;
     state.archiveSliding = false;
     state.livePlaybackMode = "hls";
     state.archivePlaybackMode = "timelapse";
     resetMotionArchiveMap();
     resetMotionPlaybackWindows();
     state.liveFollow = false;
-    state.playheadUnix = start;
+    state.playheadUnix = playhead;
     els.liveButton.classList.remove("is-live");
     updateArchivePlaybackToggle();
     updateJumpInput();
     setTimelapseTimelineView(start, end);
     renderTimeline();
 
-    const params = new URLSearchParams({
-      start: new Date(start * 1000).toISOString(),
-      end: new Date(end * 1000).toISOString()
-    });
-    const path = `/${encodeURIComponent(state.cameraName)}/timelapse.m3u8?${params.toString()}`;
+    let alignedStart = false;
+    const alignTimelapseTimeline = (details) => {
+      if (!syncTimelapseTimelineFromHlsDetails(details) || alignedStart) return;
+      if (playhead < state.archiveStart || playhead > state.archiveEnd) return;
+      const seekTarget = timelapseTimelineArchiveTime(playhead);
+      if (!Number.isFinite(seekTarget)) return;
+
+      alignedStart = true;
+      setVideoMediaTime(timelapseMediaTimeForArchive(seekTarget));
+      state.playheadUnix = seekTarget;
+      updateClock();
+      renderMarkers();
+    };
+
+    const path = `/${encodeURIComponent(state.cameraName)}/timelapse.m3u8`;
     await playHls(withPlaybackToken(path), "Timelapse", {
       live: false,
+      onLevelLoaded: alignTimelapseTimeline,
       archiveRecoveries: options.archiveRecoveries,
       mediaErrorRecoveries: options.mediaErrorRecoveries,
       networkErrorRecoveries: options.networkErrorRecoveries,
@@ -2815,6 +2896,11 @@
         state.hls.on(window.Hls.Events.FRAG_CHANGED, (_event, data = {}) =>
           noteHlsFragmentChanged(context, data.frag)
         );
+      }
+      if (typeof options.onLevelLoaded === "function" && window.Hls.Events.LEVEL_LOADED) {
+        state.hls.on(window.Hls.Events.LEVEL_LOADED, (_event, data = {}) => {
+          options.onLevelLoaded(data.details);
+        });
       }
       state.hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
         applySelectedPlaybackRate();
@@ -4233,23 +4319,27 @@
   async function toggleTimelapsePlaybackMode() {
     if (!state.dvrEnabled || !timelapseAvailable()) return;
 
-    const target = currentPlaybackUnix();
     const active = state.archivePlaybackMode === "timelapse";
+    if (state.ranges.length === 0) await loadRanges();
+    const current = currentPlaybackUnix();
+    const target = Number.isFinite(current) ? availableArchiveTime(current) : archiveMenuTarget();
+
     state.archivePlaybackMode = active ? "all" : "timelapse";
     resetMotionArchiveMap();
     resetMotionPlaybackWindows();
     updateArchivePlaybackToggle();
 
-    if (state.mode === "archive" && Number.isFinite(target)) {
-      if (active) {
-        await playArchiveAt(target, { plainArchive: true, skipMotionAlign: true });
-      } else {
-        await playArchiveAt(target);
-      }
+    if (!Number.isFinite(target)) {
+      if (active) restorePlaybackStatus();
+      else throw new Error("Нет записи на выбранное время");
       return;
     }
 
-    restorePlaybackStatus();
+    if (active) {
+      await playArchiveAt(target, { plainArchive: true, skipMotionAlign: true });
+    } else {
+      await playTimelapseArchiveAt(target);
+    }
   }
 
   function updateArchivePlaybackToggle() {
@@ -4258,6 +4348,8 @@
     const archiveMode = baseArchiveMode && !timelapseMode;
     const motionMode = state.archivePlaybackMode === "motion";
     els.app?.classList.toggle("is-timelapse-archive", baseArchiveMode && timelapseMode);
+    if (els.selectionToggle) els.selectionToggle.hidden = baseArchiveMode && timelapseMode;
+    if (els.zoom) els.zoom.hidden = baseArchiveMode && timelapseMode;
     if (els.motionPlaybackToggle) {
       els.motionPlaybackToggle.hidden = !archiveMode;
       els.motionPlaybackToggle.classList.toggle("is-active", motionMode);

@@ -868,13 +868,13 @@ video {
 }
 
 .timelapse-playback-toggle .timelapse-icon {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   fill: none;
   stroke: currentColor;
   stroke-linecap: round;
   stroke-linejoin: round;
-  stroke-width: 2.4;
+  stroke-width: 2;
 }
 
 .motion-playback-toggle.is-active,
