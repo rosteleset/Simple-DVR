@@ -119,6 +119,8 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert css_conn.resp_body =~ ".player-app:fullscreen"
     assert css_conn.resp_body =~ ".player-app.is-fullscreen-fallback"
     assert css_conn.resp_body =~ ".embed-back-button"
+    assert css_conn.resp_body =~ "[hidden]"
+    assert css_conn.resp_body =~ "display: none !important"
     refute css_conn.resp_body =~ ".player-copyright"
   end
 

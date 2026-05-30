@@ -60,6 +60,10 @@ button:disabled {
   opacity: 0.48;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 .player-app {
   --controls-panel-height: 0px;
   position: relative;
