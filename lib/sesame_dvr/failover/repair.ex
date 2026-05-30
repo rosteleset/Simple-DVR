@@ -115,11 +115,11 @@ defmodule SesameDvr.Failover.Repair do
   end
 
   defp fetch_repair_segments(%PeerUrl{} = peer, local_entries, from_unix, to_unix, opts) do
-    case Keyword.get(opts, :fetch_segments_fun) do
-      fun when is_function(fun, 3) ->
-        fetch_segments(peer, from_unix, to_unix, opts)
+    case fetch_segments(peer, from_unix, to_unix, opts) do
+      {:ok, segments} ->
+        {:ok, segments}
 
-      _other ->
+      {:error, _reason} ->
         fetch_segments_via_playback(peer, local_entries, from_unix, to_unix, opts)
     end
   end

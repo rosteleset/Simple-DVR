@@ -111,7 +111,7 @@ defmodule SesameDvr.Failover.RepairTest do
     assert Enum.any?(entries, &(&1.relative == @second_relative))
   end
 
-  test "uses playback ranges and HLS playlist as the default repair read path", %{
+  test "falls back to playback ranges and HLS playlist when segment manifest is unavailable", %{
     camera: camera,
     config: config
   } do
@@ -134,7 +134,18 @@ defmodule SesameDvr.Failover.RepairTest do
     #EXT-X-ENDLIST
     """
 
-    playlist_requests = start_supervised!({Agent, fn -> [] end})
+    playlist_requests =
+      start_supervised!(Supervisor.child_spec({Agent, fn -> [] end}, id: :playlist_requests))
+
+    segment_manifest_requests =
+      start_supervised!(
+        Supervisor.child_spec({Agent, fn -> [] end}, id: :segment_manifest_requests)
+      )
+
+    fetch_segments_fun = fn _peer, from_unix, to_unix ->
+      Agent.update(segment_manifest_requests, &[{from_unix, to_unix} | &1])
+      {:error, :manifest_unavailable}
+    end
 
     fetch_playlist_fun = fn _peer, from_unix, to_unix ->
       Agent.update(playlist_requests, &[{from_unix, to_unix} | &1])
@@ -152,9 +163,11 @@ defmodule SesameDvr.Failover.RepairTest do
              Repair.run_once(camera,
                config: config,
                now_unix: @second_unix + 10,
+               fetch_segments_fun: fetch_segments_fun,
                fetch_recording_status_fun: fn _peer -> {:ok, recording_status} end,
                fetch_playlist_fun: fetch_playlist_fun,
-               download_fun: download_fun
+               download_fun: download_fun,
+               repair_retry_delay_ms: 0
              )
 
     assert summary.remoteSegments == 1
@@ -165,6 +178,9 @@ defmodule SesameDvr.Failover.RepairTest do
     assert Agent.get(playlist_requests, &Enum.reverse/1) == [
              {@first_unix + 1, @second_unix + 4}
            ]
+
+    assert Agent.get(segment_manifest_requests, &Enum.reverse/1) ==
+             List.duplicate({@second_unix + 10 - 3_600, @second_unix + 10}, 3)
   end
 
   test "plans only remote segments that do not overlap local archive entries" do
