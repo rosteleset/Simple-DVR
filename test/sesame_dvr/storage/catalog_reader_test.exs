@@ -5,6 +5,7 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
+  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.HourIndex
@@ -197,6 +198,34 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
              )
 
     assert Enum.map(alternatives, & &1.size) == [4, 14]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "normalizes duplicate camera index placements before reading entries" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    unix_ms = 1_778_342_400_000
+
+    write_segment(volume.root, "cam1", "2026/05/09/12", unix_ms)
+
+    config = config([volume])
+    status_snapshot = online_status([volume])
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
+    assert {:ok, camera_index} = CameraIndex.load(volume, "cam1")
+    assert [placement] = camera_index.hours["2026/05/09/12"]
+
+    duplicated_index = put_in(camera_index, [:hours, "2026/05/09/12"], [placement, placement])
+    assert {:ok, _index} = CameraIndex.save(volume, "cam1", duplicated_index)
+
+    assert {:ok, normalized_index} = CameraIndex.load(volume, "cam1")
+    assert [_placement] = normalized_index.hours["2026/05/09/12"]
+
+    assert [%{relative: "2026/05/09/12/1778342400000.fmp4", volume_id: "dvr-a"}] =
+             CatalogReader.entries_in_range(config, "cam1", 1_778_342_399, 1_778_342_405,
+               status_snapshot: status_snapshot
+             )
 
     on_exit(fn -> File.rm_rf(root) end)
   end

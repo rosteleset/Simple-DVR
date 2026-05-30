@@ -43,7 +43,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     end)
     |> case do
       [] -> :error
-      [{_path, index}] -> {:ok, index}
+      [{_path, index}] -> {:ok, normalize_loaded_index(index)}
       loaded_indexes -> {:ok, merge_loaded_indexes(volume, camera_name, loaded_indexes, opts)}
     end
   end
@@ -824,6 +824,7 @@ defmodule SesameDvr.Storage.CameraIndex do
           List.wrap(left) ++ List.wrap(right)
         end)
       end)
+      |> dedupe_hour_placements()
 
     writer_ids =
       indexes
@@ -833,6 +834,39 @@ defmodule SesameDvr.Storage.CameraIndex do
 
     empty_index(volume, camera_name, Enum.join(writer_ids, "+"))
     |> put_camera_totals(hours)
+  end
+
+  defp normalize_loaded_index(%{hours: hours} = index) when is_map(hours) do
+    hours = dedupe_hour_placements(hours)
+    put_camera_totals(index, hours)
+  end
+
+  defp normalize_loaded_index(index), do: index
+
+  defp dedupe_hour_placements(hours) when is_map(hours) do
+    Map.new(hours, fn {hour_key, placements} ->
+      placements =
+        placements
+        |> List.wrap()
+        |> Enum.filter(&is_map/1)
+        |> Enum.group_by(&placement_identity(&1, hour_key))
+        |> Enum.map(fn {_identity, grouped} -> Enum.max_by(grouped, &placement_rank/1) end)
+
+      {hour_key, placements}
+    end)
+  end
+
+  defp placement_identity(placement, hour_key) do
+    Map.get(placement, :hour_path) || Map.get(placement, :hour_key) || hour_key
+  end
+
+  defp placement_rank(placement) do
+    {
+      Map.get(placement, :generation, 0),
+      Map.get(placement, :segment_count) || get_in(placement, [:summary, :count]) || 0,
+      Map.get(placement, :latest_segment_unix_ms) || get_in(placement, [:summary, :to_unix_ms]) ||
+        0
+    }
   end
 
   defp index_paths(camera_path, volume, camera_name, opts) do

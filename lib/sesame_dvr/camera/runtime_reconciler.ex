@@ -19,8 +19,10 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   @min_archive_stale_restart_seconds 300
   @hevc_archive_stale_restart_seconds 900
   @max_archive_stale_restarts_per_cycle 5
-  @archive_stale_restart_jitter_seconds 300
-  @archive_stale_restart_cooldown_ms 30 * 60_000
+  @startup_archive_stale_restarts_per_cycle 20
+  @startup_recovery_window_ms 30 * 60_000
+  @archive_stale_restart_jitter_seconds 120
+  @archive_stale_restart_cooldown_ms 5 * 60_000
   @heap_shrink_threshold_bytes 32 * 1024 * 1024
 
   def start_link(_opts) do
@@ -34,6 +36,7 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
 
     {:ok,
      state
+     |> Map.put_new(:started_at_ms, System.monotonic_time(:millisecond))
      |> Map.put_new(:archive_stale_restart_jitter, %{})
      |> Map.put_new(:archive_stale_restart_cooldown, %{})}
   end
@@ -161,7 +164,7 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
       not stale_archive?(runtime, latest_unix, threshold) ->
         cycle
 
-      cycle.stale_restarts >= @max_archive_stale_restarts_per_cycle ->
+      cycle.stale_restarts >= cycle.max_stale_restarts ->
         cycle
 
       true ->
@@ -313,9 +316,21 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   defp new_cycle(state) do
     %{
       stale_restarts: 0,
+      max_stale_restarts: stale_restart_limit(state),
       jitter: Map.get(state, :archive_stale_restart_jitter, %{}),
       cooldowns: Map.get(state, :archive_stale_restart_cooldown, %{})
     }
+  end
+
+  defp stale_restart_limit(state) do
+    started_at_ms = Map.get(state, :started_at_ms)
+    now_ms = System.monotonic_time(:millisecond)
+
+    if is_integer(started_at_ms) and now_ms - started_at_ms <= @startup_recovery_window_ms do
+      @startup_archive_stale_restarts_per_cycle
+    else
+      @max_archive_stale_restarts_per_cycle
+    end
   end
 
   defp prune_restart_jitter(jitter, config) do
