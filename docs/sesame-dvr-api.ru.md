@@ -521,7 +521,11 @@ archive layout этого потока, связанный со старой fai
 самые старые backup-сегменты, чтобы уложиться в quota. Если включён hot-buffer,
 Backup держит runtime постоянно включённым и пишет короткий standby-буфер даже
 при здоровом Master. Старые standby-сегменты hot-buffer чистятся отдельно по
-`hotBuffer.durationSec` и, если задано, по `hotBuffer.maxBytes`. При переходе в
+`hotBuffer.durationSec` и, если задано, по `hotBuffer.maxBytes`; cleanup worker
+проверяет backup-потоки примерно раз в 30 секунд, поэтому лимит является
+мягким и может отличаться на длительность poll interval плюс размер сегмента.
+Acknowledged сегменты удаляются после grace даже если они попадают в текущий
+hot-buffer tail: подтверждение Master имеет приоритет над standby-буфером. При переходе в
 failover cleanup считает последние `hotBuffer.durationSec` секунд перед
 моментом старта failover частью repair window, чтобы Master мог закрыть gap
 между реальным отказом и моментом обнаружения. Hot-buffer открывает второе
@@ -703,6 +707,15 @@ file через HTTP `Range: bytes=<offset>-`. Если сервер игнор�
 `reason=overlaps_local_archive`. Это защищает playback от дублей и
 немонотонных DTS/PTS при split-brain; локальный Master segment имеет
 приоритет, Backup заполняет только реальные gaps.
+
+Если в Master-настройке включено `failover.repair.deleteOnBackup=true`, после
+успешного прохода Master отправляет `repair-ack` на Backup для сегментов,
+которые были импортированы или уже покрыты локальным Master-архивом. В payload
+используется `failover.repair.deleteGraceSec`. Для этого `peerUrl` должен
+содержать token, который проходит failover write-auth на Backup
+(`management_token`/failover token). Иначе repair завершится, но в summary будет
+`repairAckStatus="failed"`, а Backup продолжит хранить эти диапазоны как
+unacknowledged.
 
 Практические команды для проверки отказа Master, оценки покрытого downtime и
 ручного repair описаны в `docs/dvr-cluster-failover-runbook.ru.md`.

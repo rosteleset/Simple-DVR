@@ -11,6 +11,7 @@ defmodule SesameDvr.Failover.BackupTrigger do
   alias SesameDvr.EventLogStore
   alias SesameDvr.Failover.EventStore
   alias SesameDvr.Failover.Feature
+  alias SesameDvr.Failover.Log
   alias SesameDvr.Failover.PeerUrl
 
   @initial_delay_ms 5_000
@@ -361,7 +362,7 @@ defmodule SesameDvr.Failover.BackupTrigger do
 
     case maybe_runtime_start(camera, runtime_already_started?) do
       :ok ->
-        EventLogStore.append(:warning, "Failover backup recording started: #{camera.name}", %{
+        Log.append(camera.name, :warning, "Failover backup recording started: #{camera.name}", %{
           source: "failover",
           event: "backup_recording_started",
           camera: camera.name,
@@ -377,12 +378,17 @@ defmodule SesameDvr.Failover.BackupTrigger do
       {:error, reason} ->
         RuntimeState.clear(camera.name)
 
-        EventLogStore.append(:error, "Failover backup recording start failed: #{camera.name}", %{
-          source: "failover",
-          event: "backup_recording_start_failed",
-          camera: camera.name,
-          reason: inspect(reason)
-        })
+        Log.append(
+          camera.name,
+          :error,
+          "Failover backup recording start failed: #{camera.name}",
+          %{
+            source: "failover",
+            event: "backup_recording_start_failed",
+            camera: camera.name,
+            reason: inspect(reason)
+          }
+        )
 
         %{entry | lastError: "start_failed: #{inspect(reason)}"}
     end
@@ -397,7 +403,8 @@ defmodule SesameDvr.Failover.BackupTrigger do
          entry,
          now_ms
        ) do
-    EventLogStore.append(
+    Log.append(
+      camera.name,
       :info,
       "Failover backup recording returned to hot-buffer: #{camera.name}",
       %{
@@ -418,7 +425,7 @@ defmodule SesameDvr.Failover.BackupTrigger do
     result = runtime_stop(camera.name)
     RuntimeState.clear(camera.name)
 
-    EventLogStore.append(:info, "Failover backup recording stopped: #{camera.name}", %{
+    Log.append(camera.name, :info, "Failover backup recording stopped: #{camera.name}", %{
       source: "failover",
       event: "backup_recording_stopped",
       camera: camera.name,
@@ -453,7 +460,8 @@ defmodule SesameDvr.Failover.BackupTrigger do
 
         case runtime_start(camera) do
           :ok ->
-            EventLogStore.append(
+            Log.append(
+              camera.name,
               :info,
               "Failover hot-buffer recording started: #{camera.name}",
               %{
@@ -472,7 +480,8 @@ defmodule SesameDvr.Failover.BackupTrigger do
           {:error, reason} ->
             RuntimeState.clear(camera.name)
 
-            EventLogStore.append(
+            Log.append(
+              camera.name,
               :error,
               "Failover hot-buffer recording start failed: #{camera.name}",
               %{
@@ -530,7 +539,8 @@ defmodule SesameDvr.Failover.BackupTrigger do
       stop_result = runtime_stop(camera.name)
       RuntimeState.clear(camera.name)
 
-      EventLogStore.append(
+      Log.append(
+        camera.name,
         :warning,
         "Failover backup runtime stopped by license: #{camera.name}",
         %{

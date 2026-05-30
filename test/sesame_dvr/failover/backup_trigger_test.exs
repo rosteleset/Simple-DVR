@@ -1,6 +1,7 @@
 defmodule SesameDvr.Failover.BackupTriggerTest do
   use ExUnit.Case, async: false
 
+  alias SesameDvr.Camera.FFmpegLogStore
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
@@ -29,6 +30,7 @@ defmodule SesameDvr.Failover.BackupTriggerTest do
     File.mkdir_p!(dvr_root)
     :sys.replace_state(pid, fn _state -> %{streams: %{}, timer: nil} end)
     clear_event_store()
+    FFmpegLogStore.clear(@backup_name)
 
     on_exit(fn ->
       test_stream_names = current_config_stream_names()
@@ -44,6 +46,7 @@ defmodule SesameDvr.Failover.BackupTriggerTest do
       end
 
       Enum.each([@backup_name | test_stream_names], &RuntimeState.clear/1)
+      FFmpegLogStore.clear(@backup_name)
       File.rm_rf!(dvr_root)
     end)
 
@@ -90,6 +93,8 @@ defmodule SesameDvr.Failover.BackupTriggerTest do
     fifth = trigger_tick(pid)
     assert fifth.state == "standby"
     assert_receive {:backup_stopped, @backup_name}
+    wait_for_stream_log(@backup_name, "backup_recording_started")
+    wait_for_stream_log(@backup_name, "backup_recording_stopped")
   end
 
   test "integration: stable master failure starts backup runtime", %{
@@ -427,6 +432,24 @@ defmodule SesameDvr.Failover.BackupTriggerTest do
     else
       Process.sleep(20)
       wait_for_transition_event(camera_name, state, attempts - 1)
+    end
+  end
+
+  defp wait_for_stream_log(camera_name, event, attempts \\ 50)
+
+  defp wait_for_stream_log(camera_name, event, 0) do
+    flunk(
+      "stream log #{event} did not appear for #{camera_name}: " <>
+        inspect(FFmpegLogStore.list(camera_name, 20))
+    )
+  end
+
+  defp wait_for_stream_log(camera_name, event, attempts) do
+    if Enum.any?(FFmpegLogStore.list(camera_name, 20), &(Map.get(&1, :event) == event)) do
+      :ok
+    else
+      Process.sleep(20)
+      wait_for_stream_log(camera_name, event, attempts - 1)
     end
   end
 

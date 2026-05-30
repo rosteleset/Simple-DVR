@@ -77,6 +77,49 @@ defmodule SesameDvr.Failover.BackupCleanupTest do
     refute File.exists?(second_path)
   end
 
+  test "deletes acknowledged segments even when they are inside hot-buffer tail", %{
+    camera: camera,
+    config: config,
+    segments_root: segments_root
+  } do
+    camera = %{
+      camera
+      | failover: %{
+          camera.failover
+          | hot_buffer_enabled: true,
+            hot_buffer_duration_sec: 60
+        }
+    }
+
+    first_path = write_fmp4(segments_root, camera.name, relative(@first_unix), 100)
+    second_path = write_fmp4(segments_root, camera.name, relative(@second_unix), 200)
+    third_path = write_fmp4(segments_root, camera.name, relative(@third_unix), 300)
+
+    event_state = %{
+      "events" => [
+        %{
+          "kind" => "repair_ack",
+          "timestamp" => "2024-02-28T10:00:10Z",
+          "ranges" => [%{"from" => @first_unix, "to" => @second_unix + 4}],
+          "payload" => %{"deleteGraceSec" => 5}
+        }
+      ]
+    }
+
+    assert {:ok, summary} =
+             BackupCleanup.run_once(camera,
+               config: %{config | cameras: [camera]},
+               now_unix: @third_unix + 10,
+               event_state: event_state
+             )
+
+    assert summary.deletedSegments == 2
+    assert summary.deleteReasons == %{acknowledged: 2}
+    refute File.exists?(first_path)
+    refute File.exists?(second_path)
+    assert File.exists?(third_path)
+  end
+
   test "enforces backup byte quota while preserving hot buffer tail", %{
     camera: camera,
     config: config,

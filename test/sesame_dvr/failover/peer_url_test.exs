@@ -33,6 +33,9 @@ defmodule SesameDvr.Failover.PeerUrlTest do
     assert PeerUrl.segments_url(peer, 1_709_100_000, 1_709_100_300) ==
              "https://backup.example.invalid:8443/api/failover/streams/cam1-backup/segments?from=1709100000&to=1709100300&token=secret"
 
+    assert PeerUrl.repair_ack_url(peer) ==
+             "https://backup.example.invalid:8443/api/failover/streams/cam1-backup/repair-ack?token=secret"
+
     assert PeerUrl.media_url(peer, "/dvr/cam1-backup/2024/02/28/10/1709100000000.mp4") ==
              "https://backup.example.invalid:8443/dvr/cam1-backup/2024/02/28/10/1709100000000.mp4?token=secret"
   end

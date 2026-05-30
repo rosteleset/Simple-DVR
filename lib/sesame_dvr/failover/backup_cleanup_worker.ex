@@ -3,6 +3,8 @@ defmodule SesameDvr.Failover.BackupCleanupWorker do
 
   use GenServer
 
+  @default_poll_ms 30_000
+
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Camera.Failover
   alias SesameDvr.Config.Store
@@ -10,7 +12,6 @@ defmodule SesameDvr.Failover.BackupCleanupWorker do
   alias SesameDvr.Failover.Feature
 
   @initial_delay_ms 30_000
-  @default_poll_ms 300_000
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)

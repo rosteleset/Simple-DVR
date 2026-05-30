@@ -398,6 +398,7 @@ defmodule SesameDvr.Failover.BackupCleanup do
 
     Enum.reject(entries, fn entry ->
       MapSet.member?(protected, entry.full_path) and
+        not reason?(entry, :acknowledged) and
         not reason?(entry, :hot_buffer_quota)
     end)
   end

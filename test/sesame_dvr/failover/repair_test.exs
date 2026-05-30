@@ -1,6 +1,7 @@
 defmodule SesameDvr.Failover.RepairTest do
   use ExUnit.Case, async: false
 
+  alias SesameDvr.Camera.FFmpegLogStore
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Camera.Failover
@@ -44,6 +45,7 @@ defmodule SesameDvr.Failover.RepairTest do
     }
 
     :sys.replace_state(Store, fn _old_state -> config end)
+    FFmpegLogStore.clear(camera.name)
 
     segments_root = Config.segments_root(config)
     write_fmp4(segments_root, camera.name, @first_relative, 100)
@@ -53,6 +55,7 @@ defmodule SesameDvr.Failover.RepairTest do
 
     on_exit(fn ->
       if Process.alive?(pid), do: GenServer.stop(pid)
+      FFmpegLogStore.clear(camera.name)
       File.rm_rf!(dvr_root)
     end)
 
@@ -109,6 +112,66 @@ defmodule SesameDvr.Failover.RepairTest do
 
     entries = SegmentIndex.entries_in_range(camera.name, @first_unix, @second_unix + 8)
     assert Enum.any?(entries, &(&1.relative == @second_relative))
+    wait_for_stream_log(camera.name, "failover_repair_started")
+    wait_for_stream_log(camera.name, "failover_repair_completed")
+  end
+
+  test "acknowledges repaired and already-covered backup ranges when cleanup is enabled", %{
+    camera: camera,
+    config: config
+  } do
+    camera = %{
+      camera
+      | failover: %{
+          camera.failover
+          | repair_delete_on_backup: true,
+            repair_delete_grace_sec: 10
+        }
+    }
+
+    remote_segments = [
+      %{
+        "unix" => @first_unix,
+        "unixMs" => @first_ms,
+        "duration" => 4.0,
+        "relative" => @first_relative,
+        "mediaUrl" => "/dvr/cam1-backup/#{@first_hls_relative}"
+      },
+      %{
+        "unix" => @second_unix,
+        "unixMs" => @second_ms,
+        "duration" => 4.0,
+        "relative" => @second_relative,
+        "mediaUrl" => "/dvr/cam1-backup/#{@second_hls_relative}"
+      }
+    ]
+
+    ack_requests =
+      start_supervised!(Supervisor.child_spec({Agent, fn -> [] end}, id: :repair_ack_requests))
+
+    assert {:ok, summary} =
+             Repair.run_once(camera,
+               config: %{config | cameras: [camera]},
+               now_unix: @second_unix + 10,
+               fetch_segments_fun: fn _peer, _from, _to -> {:ok, remote_segments} end,
+               download_fun: fn _url -> {:ok, fmp4_body(200)} end,
+               post_repair_ack_fun: fn peer, payload ->
+                 Agent.update(ack_requests, &[{peer, payload} | &1])
+                 :ok
+               end
+             )
+
+    assert summary.importedSegments == 1
+    assert summary.overlapSegments == 1
+    assert summary.repairAckStatus == "accepted"
+    assert summary.repairAckRanges == [%{from: @first_unix, to: @second_unix + 4}]
+
+    assert [{peer, payload}] = Agent.get(ack_requests, &Enum.reverse/1)
+    assert peer.stream_name == "cam1-backup"
+    assert payload.deleteGraceSec == 10
+    assert payload.ranges == [%{from: @first_unix, to: @second_unix + 4}]
+
+    wait_for_stream_log(camera.name, "failover_repair_ack_accepted")
   end
 
   test "falls back to playback ranges and HLS playlist when segment manifest is unavailable", %{
@@ -375,6 +438,24 @@ defmodule SesameDvr.Failover.RepairTest do
     else
       Process.sleep(20)
       wait_for_repair_event(camera_name, status, attempts - 1)
+    end
+  end
+
+  defp wait_for_stream_log(camera_name, event, attempts \\ 50)
+
+  defp wait_for_stream_log(camera_name, event, 0) do
+    flunk(
+      "stream log #{event} did not appear for #{camera_name}: " <>
+        inspect(FFmpegLogStore.list(camera_name, 20))
+    )
+  end
+
+  defp wait_for_stream_log(camera_name, event, attempts) do
+    if Enum.any?(FFmpegLogStore.list(camera_name, 20), &(Map.get(&1, :event) == event)) do
+      :ok
+    else
+      Process.sleep(20)
+      wait_for_stream_log(camera_name, event, attempts - 1)
     end
   end
 

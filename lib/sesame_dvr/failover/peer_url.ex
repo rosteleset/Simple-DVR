@@ -63,6 +63,8 @@ defmodule SesameDvr.Failover.PeerUrl do
     ])
   end
 
+  def repair_ack_url(%__MODULE__{} = peer), do: endpoint_url(peer, ["repair-ack"])
+
   def media_url(%__MODULE__{} = peer, path_or_url) when is_binary(path_or_url) do
     url =
       case URI.parse(path_or_url) do

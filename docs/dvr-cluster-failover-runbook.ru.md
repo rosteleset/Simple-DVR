@@ -209,8 +209,19 @@ curl -fsS -X POST \
   локальный Master segment имеет приоритет.
 
 После успешного repair Master сам отправляет `repair-ack`, если включён
-`failover.repair.deleteOnBackup=true`. Если нужно подтвердить диапазон вручную,
-вызовите `repair-ack` на Backup:
+`failover.repair.deleteOnBackup=true`. Для автоматического ack `peerUrl` в
+Master-конфиге должен содержать token, который проходит failover write-auth на
+Backup, например management token Backup-ноды:
+
+```json
+"peerUrl": "https://backup.example/api/failover/streams/cam1-backup?token=<BACKUP_MANAGEMENT_TOKEN>"
+```
+
+Если token не задан или не подходит, repair всё равно может скачать и
+зарегистрировать сегменты, но в summary будет `repairAckStatus="failed"`, а
+Backup будет продолжать считать эти диапазоны unacknowledged.
+
+Если нужно подтвердить диапазон вручную, вызовите `repair-ack` на Backup:
 
 ```bash
 curl -fsS -X POST \
@@ -222,6 +233,10 @@ curl -fsS -X POST \
 ```
 
 После grace period cleanup на Backup сможет удалить acknowledged segments.
+Acknowledged segments удаляются даже если они попадают в текущий hot-buffer
+tail, потому что Master уже подтвердил наличие этих данных. Обычная очистка
+hot-buffer выполняется фоновым cleanup worker примерно раз в 30 секунд, поэтому
+`hotBuffer.durationSec` - мягкий предел, а не точный wall-clock cutoff.
 Для немедленной проверки можно вручную запустить cleanup:
 
 ```bash

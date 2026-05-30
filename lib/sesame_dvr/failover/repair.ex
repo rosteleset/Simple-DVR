@@ -8,8 +8,8 @@ defmodule SesameDvr.Failover.Repair do
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.StorageLayout
-  alias SesameDvr.EventLogStore
   alias SesameDvr.Failover.EventStore
+  alias SesameDvr.Failover.Log
   alias SesameDvr.Failover.PeerUrl
   alias SesameDvr.Ingest.ArchiveTargetBroker
   alias SesameDvr.Storage.ArchiveStorage
@@ -30,8 +30,10 @@ defmodule SesameDvr.Failover.Repair do
     from_unix = max(0, now_unix - failover.repair_lookback_hours * 3_600)
     to_unix = now_unix
 
+    log_repair_started(camera.name, failover, from_unix, to_unix)
     result = repair_window(config, camera, failover, from_unix, to_unix, opts)
     record_result(camera.name, result)
+    log_repair_result(camera.name, result)
     result
   end
 
@@ -109,6 +111,18 @@ defmodule SesameDvr.Failover.Repair do
         failedSegments: count_results(all_results, :error),
         results: all_results
       }
+
+      summary =
+        maybe_ack_repaired_segments(
+          camera.name,
+          peer,
+          failover,
+          summary,
+          missing_segments,
+          import_results,
+          overlapping_segments,
+          opts
+        )
 
       {:ok, summary}
     end
@@ -496,6 +510,27 @@ defmodule SesameDvr.Failover.Repair do
     end
   end
 
+  defp http_post_json(url, payload) when is_binary(url) and is_map(payload) do
+    body = Jason.encode!(payload)
+
+    with :ok <- ensure_http_started(),
+         {:ok, {{_http, status, _reason}, _headers, response_body}} when status in 200..299 <-
+           :httpc.request(
+             :post,
+             {String.to_charlist(url), [], ~c"application/json", body},
+             [timeout: @request_timeout_ms, connect_timeout: @request_timeout_ms],
+             body_format: :binary
+           ) do
+      {:ok, response_body}
+    else
+      {:ok, {{_http, status, reason}, _headers, response_body}} ->
+        {:error, {:http_status, status, reason, response_error(response_body)}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
   defp local_entries(camera_name, from_unix, to_unix) do
     SegmentIndex.entries_in_range(camera_name, from_unix, to_unix)
   rescue
@@ -606,7 +641,8 @@ defmodule SesameDvr.Failover.Repair do
   defp maybe_log_overlap_warning(_camera_name, [], _peer_url), do: :ok
 
   defp maybe_log_overlap_warning(camera_name, overlapping_segments, peer_url) do
-    EventLogStore.append(
+    Log.append(
+      camera_name,
       :warning,
       "Failover repair skipped overlapping backup segments: #{camera_name}",
       %{
@@ -627,6 +663,149 @@ defmodule SesameDvr.Failover.Repair do
   catch
     :exit, _reason -> :ok
   end
+
+  defp maybe_ack_repaired_segments(
+         _camera_name,
+         _peer,
+         %Failover{repair_delete_on_backup: false},
+         summary,
+         _missing_segments,
+         _import_results,
+         _overlapping_segments,
+         _opts
+       ) do
+    Map.put(summary, :repairAckStatus, "disabled")
+  end
+
+  defp maybe_ack_repaired_segments(
+         camera_name,
+         %PeerUrl{} = peer,
+         %Failover{repair_delete_on_backup: true} = failover,
+         summary,
+         missing_segments,
+         import_results,
+         overlapping_segments,
+         opts
+       ) do
+    ranges =
+      missing_segments
+      |> successfully_repaired_segments(import_results)
+      |> Kernel.++(overlapping_segments)
+      |> ack_ranges_from_segments()
+
+    cond do
+      ranges == [] ->
+        Map.put(summary, :repairAckStatus, "empty")
+
+      true ->
+        payload = %{
+          ranges: ranges,
+          deleteGraceSec: max(failover.repair_delete_grace_sec || 0, 0)
+        }
+
+        case post_repair_ack(peer, payload, opts) do
+          :ok ->
+            Log.append(camera_name, :info, "Failover repair ack accepted: #{camera_name}", %{
+              source: "failover",
+              event: "failover_repair_ack_accepted",
+              camera: camera_name,
+              peerUrl: PeerUrl.mask(peer.url),
+              acknowledgedRanges: ranges,
+              deleteGraceSec: payload.deleteGraceSec
+            })
+
+            summary
+            |> Map.put(:repairAckStatus, "accepted")
+            |> Map.put(:repairAckRanges, ranges)
+
+          {:error, reason} ->
+            Log.append(camera_name, :warning, "Failover repair ack failed: #{camera_name}", %{
+              source: "failover",
+              event: "failover_repair_ack_failed",
+              camera: camera_name,
+              peerUrl: PeerUrl.mask(peer.url),
+              acknowledgedRanges: ranges,
+              deleteGraceSec: payload.deleteGraceSec,
+              reason: inspect(reason)
+            })
+
+            summary
+            |> Map.put(:repairAckStatus, "failed")
+            |> Map.put(:repairAckRanges, ranges)
+            |> Map.put(:repairAckError, inspect(reason))
+        end
+    end
+  rescue
+    error ->
+      summary
+      |> Map.put(:repairAckStatus, "failed")
+      |> Map.put(:repairAckError, inspect(error))
+  catch
+    :exit, reason ->
+      summary
+      |> Map.put(:repairAckStatus, "failed")
+      |> Map.put(:repairAckError, inspect(reason))
+  end
+
+  defp successfully_repaired_segments(missing_segments, import_results) do
+    missing_segments
+    |> Enum.zip(import_results)
+    |> Enum.flat_map(fn {segment, result} ->
+      if repaired_result?(result), do: [segment], else: []
+    end)
+  end
+
+  defp repaired_result?(%{status: :imported}), do: true
+  defp repaired_result?(%{status: :skipped, reason: :already_exists}), do: true
+  defp repaired_result?(_result), do: false
+
+  defp ack_ranges_from_segments(segments) do
+    segments
+    |> Enum.flat_map(fn segment ->
+      {from_unix, to_unix} = segment_range(segment)
+
+      if to_unix > from_unix do
+        [%{from: from_unix, to: to_unix}]
+      else
+        []
+      end
+    end)
+    |> merge_ack_ranges()
+  end
+
+  defp merge_ack_ranges(ranges) do
+    ranges
+    |> Enum.sort_by(&{&1.from, &1.to})
+    |> Enum.reduce([], fn range, acc ->
+      case acc do
+        [%{to: previous_to} = previous | rest] when range.from <= previous_to ->
+          [Map.put(previous, :to, max(previous_to, range.to)) | rest]
+
+        _other ->
+          [range | acc]
+      end
+    end)
+    |> Enum.reverse()
+  end
+
+  defp post_repair_ack(%PeerUrl{} = peer, payload, opts) when is_map(payload) do
+    case Keyword.get(opts, :post_repair_ack_fun) do
+      fun when is_function(fun, 2) ->
+        fun.(peer, payload)
+        |> normalize_repair_ack_result()
+
+      _other ->
+        peer
+        |> PeerUrl.repair_ack_url()
+        |> http_post_json(payload)
+        |> normalize_repair_ack_result()
+    end
+  end
+
+  defp normalize_repair_ack_result(:ok), do: :ok
+  defp normalize_repair_ack_result({:ok, _body}), do: :ok
+  defp normalize_repair_ack_result({:error, _reason} = error), do: error
+  defp normalize_repair_ack_result(other), do: {:error, {:bad_repair_ack_response, other}}
 
   defp default_write_volume(%Config{} = config) do
     case ArchiveStorage.default_write_volume(config) do
@@ -920,6 +1099,46 @@ defmodule SesameDvr.Failover.Repair do
   defp byterange(_offset, _length), do: nil
 
   defp count_results(results, status), do: Enum.count(results, &(Map.get(&1, :status) == status))
+
+  defp log_repair_started(camera_name, %Failover{} = failover, from_unix, to_unix) do
+    Log.append(camera_name, :info, "Failover repair started: #{camera_name}", %{
+      source: "failover",
+      event: "failover_repair_started",
+      camera: camera_name,
+      peerUrl: PeerUrl.mask(failover.peer_url),
+      from: from_unix,
+      to: to_unix
+    })
+  end
+
+  defp log_repair_result(camera_name, {:ok, summary}) do
+    Log.append(camera_name, :info, "Failover repair completed: #{camera_name}", %{
+      source: "failover",
+      event: "failover_repair_completed",
+      camera: camera_name,
+      peerUrl: Map.get(summary, :peerUrl),
+      from: Map.get(summary, :from),
+      to: Map.get(summary, :to),
+      remoteSegments: Map.get(summary, :remoteSegments),
+      missingSegments: Map.get(summary, :missingSegments),
+      overlapSegments: Map.get(summary, :overlapSegments),
+      importedSegments: Map.get(summary, :importedSegments),
+      skippedSegments: Map.get(summary, :skippedSegments),
+      failedSegments: Map.get(summary, :failedSegments),
+      repairAckStatus: Map.get(summary, :repairAckStatus),
+      repairAckError: Map.get(summary, :repairAckError),
+      splitBrainSuspected: Map.get(summary, :splitBrainSuspected)
+    })
+  end
+
+  defp log_repair_result(camera_name, {:error, reason}) do
+    Log.append(camera_name, :error, "Failover repair failed: #{camera_name}", %{
+      source: "failover",
+      event: "failover_repair_failed",
+      camera: camera_name,
+      reason: inspect(reason)
+    })
+  end
 
   defp record_result(camera_name, {:ok, summary}) do
     EventStore.record_repair(camera_name, "completed", Map.drop(summary, [:results]))
