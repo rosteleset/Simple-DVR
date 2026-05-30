@@ -35,6 +35,26 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "rebuild stores fMP4 fragment counts when mp4 metadata is requested" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/12"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    unix_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    write_fmp4(Path.join(hour_path, "#{unix_ms}.fmp4"), fragments: 3)
+
+    assert {:ok, index} =
+             HourIndex.rebuild("cam1", hour_key, hour_path,
+               segment_duration: 4,
+               include_mp4_info: true
+             )
+
+    assert [%{fragment_count: 3}] = index.segments
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "writes a volume-scoped hour index filename when writer id is provided" do
     root = tmp_dir()
     hour_key = "2026/05/09/12"
@@ -427,5 +447,25 @@ defmodule SesameDvr.Storage.HourIndexTest do
       },
       segments: segments
     }
+  end
+
+  defp write_fmp4(path, opts) do
+    fragments = Keyword.get(opts, :fragments, 1)
+    ftyp = box("ftyp", "isom")
+    moov = box("moov", "metadata")
+    styp = box("styp", "msdh")
+
+    moofs =
+      Enum.map(0..(fragments - 1), fn index ->
+        box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, index::64>>)))
+      end)
+
+    mdat = box("mdat", "media")
+    File.write!(path, [ftyp, moov, styp, moofs, mdat])
+  end
+
+  defp box(type, payload) do
+    payload = IO.iodata_to_binary(payload)
+    <<byte_size(payload) + 8::32, type::binary-size(4), payload::binary>>
   end
 end

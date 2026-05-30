@@ -151,17 +151,18 @@ defmodule SesameDvr.DVR.PlaylistEntries do
   defp put_self_initializing_init(
          %{init_byterange: init_byterange, segment_byterange: segment_byterange} =
            playlist_entry,
-         _config,
-         _camera_name,
-         _segments_root,
-         _entry,
+         config,
+         camera_name,
+         segments_root,
+         entry,
          segment_uri,
-         _opts
+         opts
        )
        when is_map(init_byterange) and is_map(segment_byterange) do
     playlist_entry
     |> Map.put(:init_uri, segment_uri)
     |> Map.put(:init_discontinuity_key, self_initializing_init_key(playlist_entry))
+    |> maybe_put_missing_fragment_count(config, camera_name, segments_root, entry, opts)
   end
 
   defp put_self_initializing_init(
@@ -285,6 +286,38 @@ defmodule SesameDvr.DVR.PlaylistEntries do
   end
 
   defp maybe_put_fragment_count(entry, _fragment_count), do: entry
+
+  defp maybe_put_missing_fragment_count(
+         %{fragment_count: fragment_count} = entry,
+         _config,
+         _camera_name,
+         _segments_root,
+         _source_entry,
+         _opts
+       )
+       when is_integer(fragment_count) and fragment_count > 0 do
+    entry
+  end
+
+  defp maybe_put_missing_fragment_count(
+         entry,
+         config,
+         camera_name,
+         segments_root,
+         source_entry,
+         opts
+       ) do
+    if hydrate_media_metadata?(opts) do
+      full_path = segment_full_path(config, camera_name, segments_root, source_entry)
+
+      case MP4SegmentInfo.for_file(full_path) do
+        {:ok, info} -> maybe_put_fragment_count(entry, info.fragment_count)
+        {:error, _reason} -> entry
+      end
+    else
+      entry
+    end
+  end
 
   defp self_initializing_init_key(%{init_signature: signature})
        when is_binary(signature) and byte_size(signature) > 0 do

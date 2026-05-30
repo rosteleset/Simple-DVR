@@ -29,13 +29,15 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
                segment_uri: "/dvr/cam1/2024/06/15/14/1000.mp4",
                init_uri: "/dvr/cam1/2024/06/15/14/1000.mp4",
                init_byterange: %{offset: 0, length: ^first_init_length},
-               segment_byterange: %{offset: ^first_init_length, length: ^first_media_length}
+               segment_byterange: %{offset: ^first_init_length, length: ^first_media_length},
+               fragment_count: 1
              },
              %{
                segment_uri: "/dvr/cam1/2024/06/15/14/1004.mp4",
                init_uri: "/dvr/cam1/2024/06/15/14/1004.mp4",
                init_byterange: %{offset: 0, length: ^second_init_length},
-               segment_byterange: %{offset: ^second_init_length, length: ^second_media_length}
+               segment_byterange: %{offset: ^second_init_length, length: ^second_media_length},
+               fragment_count: 1
              }
            ] = entries
 
@@ -77,6 +79,27 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
                duration_exact: true
              }
            ] = entries
+  end
+
+  test "hydrates missing fragment count for persisted fmp4 byte-ranges" do
+    {config, camera_name, root} = config_fixture()
+
+    segment = write_fmp4(root, camera_name, "2024/06/15/14/1000.fmp4", 100, fragments: 3)
+
+    entries =
+      PlaylistEntries.build(config, camera_name, [
+        %{
+          relative: "2024/06/15/14/1000.fmp4",
+          unix: 1000,
+          duration: 4.25,
+          duration_exact: true,
+          layout: :archive_fmp4,
+          init_byterange: %{offset: 0, length: segment.init_length},
+          segment_byterange: %{offset: segment.init_length, length: segment.media_length}
+        }
+      ])
+
+    assert [%{fragment_count: 3}] = entries
   end
 
   test "can build self-initializing fmp4 entries from persisted metadata without opening media files" do
@@ -213,21 +236,29 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
     {config, "cam1", root}
   end
 
-  defp write_fmp4(root, camera_name, relative, base_decode_time) do
+  defp write_fmp4(root, camera_name, relative, base_decode_time, opts \\ []) do
     path = Path.join([Config.segments_root(%Config{dvr_root: root}), camera_name, relative])
     File.mkdir_p!(Path.dirname(path))
 
     ftyp = box("ftyp", "isom")
     moov = box("moov", "metadata")
     styp = box("styp", "msdh")
-    moof = box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, base_decode_time::64>>)))
-    mdat = box("mdat", "media")
+    fragments = Keyword.get(opts, :fragments, 1)
 
-    File.write!(path, [ftyp, moov, styp, moof, mdat])
+    moofs =
+      Enum.map(0..(fragments - 1), fn index ->
+        box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, base_decode_time + index::64>>)))
+      end)
+
+    mdat = box("mdat", "media")
+    media = [styp, moofs, mdat]
+
+    File.write!(path, [ftyp, moov, media])
 
     %{
       init_length: byte_size(ftyp) + byte_size(moov),
-      media_length: byte_size(styp) + byte_size(moof) + byte_size(mdat)
+      media_length: IO.iodata_length(media),
+      fragment_count: fragments
     }
   end
 

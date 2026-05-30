@@ -754,6 +754,7 @@ defmodule SesameDvr.Storage.HourIndex do
           |> Map.put(:segment_byterange, info.media)
           |> maybe_put_mp4_info(:init_signature, Map.get(info, :init_signature))
           |> maybe_put_mp4_info(:base_decode_time, Map.get(info, :base_decode_time))
+          |> maybe_put_mp4_info(:fragment_count, Map.get(info, :fragment_count))
           |> maybe_put_mp4_duration(info)
 
         {:error, _reason} ->
