@@ -1144,6 +1144,23 @@ defmodule SesameDvr.Web.SystemControllerTest do
     end
   end
 
+  test "system status keeps full OS process scan opt-in" do
+    light_conn = conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
+
+    full_conn =
+      conn(:get, "/api/system/status?cache_ttl_ms=0&includeOsProcesses=true") |> Router.call([])
+
+    assert light_conn.status == 200
+    assert full_conn.status == 200
+
+    light = Jason.decode!(light_conn.resp_body)
+    full = Jason.decode!(full_conn.resp_body)
+
+    assert is_list(light["processes"]["topCpu"])
+    assert is_list(full["processes"]["topCpu"])
+    assert full["processes"]["summary"]["total"] >= light["processes"]["summary"]["total"]
+  end
+
   test "serves debug system status fields on demand" do
     conn = conn(:get, "/api/system/status?debug=1&cache_ttl_ms=0") |> Router.call([])
 
@@ -1212,6 +1229,20 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert is_binary(profile["collectedAt"])
     assert is_map(profile["summary"])
     assert is_integer(profile["summary"]["runningStreams"])
+    assert is_list(profile["streams"])
+  end
+
+  test "serves cached ingest CPU profile for dashboard polling" do
+    conn =
+      conn(:get, "/api/system/ingest_profile?limit=5&cpu=cached&cpuSampleIntervalMs=60000")
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    profile = conn.resp_body |> Jason.decode!() |> Map.fetch!("ingestProfile")
+
+    assert is_binary(profile["collectedAt"])
+    assert is_map(profile["summary"])
     assert is_list(profile["streams"])
   end
 

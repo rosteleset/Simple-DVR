@@ -165,9 +165,11 @@
   }
 
   async function loadStatus() {
+    // This view refreshes every 10s; keep the regular polling path away from
+    // full /proc scans and per-stream CPU walks on 800-1000 active ingests.
     const [snapshot, ingestResponse, storageResponse] = await Promise.all([
-      api("/api/system/status"),
-      api("/api/system/ingest_profile").catch((error) => ({ ingestProfile: { error: error.message || String(error) } })),
+      api("/api/system/status?noOsProcesses=true&cacheTtlMs=10000"),
+      api("/api/system/ingest_profile?limit=50&cpu=cached").catch((error) => ({ ingestProfile: { error: error.message || String(error) } })),
       api("/api/storage/volumes").catch((error) => ({ storage: { error: error.message || String(error) } }))
     ]);
     snapshot.ingestProfile = ingestResponse && (ingestResponse.ingestProfile || ingestResponse);

@@ -243,6 +243,8 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert favicon_conn.resp_body =~ "<svg"
     assert status_icon_conn.resp_body =~ "Всего"
     assert dashboard_js_conn.resp_body =~ "/api/system/ingest_profile"
+    assert dashboard_js_conn.resp_body =~ "cpu=cached"
+    assert dashboard_js_conn.resp_body =~ "noOsProcesses=true"
     assert dashboard_js_conn.resp_body =~ "/api/system/history"
     assert dashboard_js_conn.resp_body =~ "renderIngestProfile"
     assert dashboard_js_conn.resp_body =~ "renderHistory"

@@ -187,7 +187,7 @@ defmodule SesameDvr.Web.SystemController do
     conn = fetch_query_params(conn)
 
     ControllerHelpers.send_json(conn, 200, %{
-      ingestProfile: IngestProfiler.profile(limit: parse_int(conn.query_params["limit"]))
+      ingestProfile: IngestProfiler.profile(ingest_profile_opts(conn.query_params))
     })
   end
 
@@ -507,8 +507,7 @@ defmodule SesameDvr.Web.SystemController do
       cache_ttl_ms: parse_int(params["cache_ttl_ms"]) || parse_int(params["cacheTtlMs"]) || 5_000,
       include_process_samples:
         debug? or truthy?(params["samples"]) or truthy?(params["includeSamples"]),
-      include_os_processes:
-        not (truthy?(params["no_os_processes"]) or truthy?(params["noOsProcesses"])),
+      include_os_processes: include_os_processes?(params, debug?),
       include_beam_processes:
         debug? or truthy?(params["beam"]) or truthy?(params["includeBeam"]) or
           truthy?(params["include_beam_processes"]) or truthy?(params["includeBeamProcesses"]),
@@ -524,6 +523,68 @@ defmodule SesameDvr.Web.SystemController do
     ]
   end
 
+  defp include_os_processes?(params, debug?) do
+    cond do
+      truthy?(params["no_os_processes"]) or truthy?(params["noOsProcesses"]) ->
+        false
+
+      # The dashboard polls status frequently; on 800-1000 ingest threads a full
+      # /proc process walk is diagnostic work, so keep it behind an explicit flag.
+      debug? or truthy?(params["os_processes"]) or truthy?(params["osProcesses"]) or
+        truthy?(params["include_os_processes"]) or truthy?(params["includeOsProcesses"]) ->
+        true
+
+      true ->
+        false
+    end
+  end
+
+  defp ingest_profile_opts(params) do
+    [
+      limit: parse_int(params["limit"]),
+      include_cpu: ingest_profile_cpu_mode(params),
+      include_streams: ingest_profile_include_streams(params),
+      cpu_sample_interval_ms:
+        parse_int(params["cpu_sample_interval_ms"]) || parse_int(params["cpuSampleIntervalMs"])
+    ]
+    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+  end
+
+  defp ingest_profile_cpu_mode(params) do
+    value = params["cpu"] || params["include_cpu"] || params["includeCpu"]
+
+    cond do
+      is_nil(value) ->
+        nil
+
+      falsey?(value) ->
+        false
+
+      normalized_param(value) in ["cached", "cache"] ->
+        :cached
+
+      normalized_param(value) in ["aggregate", "summary"] ->
+        :aggregate
+
+      truthy?(value) ->
+        true
+
+      true ->
+        nil
+    end
+  end
+
+  defp ingest_profile_include_streams(params) do
+    value = params["streams"] || params["include_streams"] || params["includeStreams"]
+
+    cond do
+      is_nil(value) -> nil
+      falsey?(value) -> false
+      truthy?(value) -> true
+      true -> nil
+    end
+  end
+
   defp storage_opts(conn) do
     params = conn.query_params || %{}
 
@@ -534,10 +595,11 @@ defmodule SesameDvr.Web.SystemController do
     ]
   end
 
+  defp truthy?(true), do: true
+
   defp truthy?(value) when is_binary(value) do
     value
-    |> String.trim()
-    |> String.downcase()
+    |> normalized_param()
     |> case do
       value when value in ["1", "true", "yes", "on"] -> true
       _other -> false
@@ -545,4 +607,25 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   defp truthy?(_value), do: false
+
+  defp falsey?(false), do: true
+
+  defp falsey?(value) when is_binary(value) do
+    value
+    |> normalized_param()
+    |> case do
+      value when value in ["0", "false", "no", "off"] -> true
+      _other -> false
+    end
+  end
+
+  defp falsey?(_value), do: false
+
+  defp normalized_param(value) when is_binary(value) do
+    value
+    |> String.trim()
+    |> String.downcase()
+  end
+
+  defp normalized_param(value), do: value
 end
