@@ -1,18 +1,11 @@
 defmodule SesameDvr.Storage.CameraIndexCacheTest do
   use ExUnit.Case, async: false
 
-  alias SesameDvr.Config.Storage.Volume
-  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexCache
 
   setup do
     CameraIndexCache.clear()
-    Process.delete({CameraIndex, :writer_cache})
-
-    on_exit(fn ->
-      CameraIndexCache.clear()
-      Process.delete({CameraIndex, :writer_cache})
-    end)
+    on_exit(fn -> CameraIndexCache.clear() end)
   end
 
   test "reuses cached camera index loads" do
@@ -127,29 +120,6 @@ defmodule SesameDvr.Storage.CameraIndexCacheTest do
 
     assert_receive {:listed, ["a"]}
     assert_receive {:listed, ["b"]}
-  end
-
-  test "CameraIndex writer cache bypasses shared ETS cache" do
-    root =
-      Path.join(
-        System.tmp_dir!(),
-        "camera_index_writer_cache_#{System.unique_integer([:positive])}"
-      )
-
-    volume = %Volume{id: "volume-a", root: root}
-    opts = [writer_id: "writer-a", load_writer_only: true, cache_loaded_index: true]
-
-    assert {:ok, _index} = CameraIndex.save(volume, "cam1", %{hours: %{}}, opts)
-    assert CameraIndexCache.size() == 0
-
-    assert {:ok, %{camera: "cam1"}} = CameraIndex.load(volume, "cam1", opts)
-
-    File.rm!(CameraIndex.path(volume, "cam1", writer_id: "writer-a"))
-
-    assert {:ok, %{camera: "cam1"}} = CameraIndex.load(volume, "cam1", opts)
-    assert CameraIndexCache.size() == 0
-
-    on_exit(fn -> File.rm_rf(root) end)
   end
 
   defp bulky_hours(version) do

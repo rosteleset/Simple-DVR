@@ -16,9 +16,6 @@ defmodule SesameDvr.Storage.VolumeIndex do
   @filename_prefix "volume_index."
   @filename_suffix ".term"
   @catalog_rebuild_concurrency_env "SESAME_DVR_CATALOG_REBUILD_CONCURRENCY"
-  @writer_cache_key {__MODULE__, :writer_cache}
-  @writer_cache_ttl_ms 2 * 60 * 60 * 1_000
-  @writer_cache_max_entries 128
 
   def filename(opts \\ []), do: filename_for_writer_id(Keyword.get(opts, :writer_id))
 
@@ -69,8 +66,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
 
     with :ok <- write_tmp_index(index_path, tmp_path, payload, opts),
          :ok <- RawFileIO.rename(tmp_path, index_path) do
-      maybe_cache_writer_index(index_path, index, opts)
-      maybe_update_shared_cache(index_path, {:ok, index}, opts)
+      VolumeIndexCache.put(index_path, {:ok, index}, opts)
       VolumeIndexCache.invalidate_dir(Path.dirname(index_path))
 
       {:ok, index}
@@ -489,134 +485,19 @@ defmodule SesameDvr.Storage.VolumeIndex do
   end
 
   defp load_index_path(index_path, volume_id, opts) do
-    with {:ok, index} <- load_index_path_cached(index_path, opts),
-         :ok <- validate(index, volume_id) do
-      {:ok, index}
-    else
-      _other -> :error
-    end
-  end
-
-  defp load_index_path_cached(index_path, opts) do
-    case cached_writer_index(index_path, opts) do
-      {:ok, index} -> {:ok, index}
-      :miss -> load_index_path_after_writer_cache_miss(index_path, opts)
-    end
-  end
-
-  defp load_index_path_after_writer_cache_miss(index_path, opts) do
-    if writer_cache_enabled?(opts) do
-      case load_index_path_from_disk(index_path) do
-        {:ok, index} = result ->
-          maybe_cache_writer_index(index_path, index, opts)
-          result
-
-        other ->
-          other
-      end
-    else
-      VolumeIndexCache.get_or_load(
-        index_path,
-        fn -> load_index_path_from_disk(index_path) end,
-        opts
-      )
-    end
-  end
-
-  defp load_index_path_from_disk(index_path) do
-    with {:ok, body} <- RawFileIO.read(index_path),
-         {:ok, index} <- decode(body) do
-      {:ok, index}
-    else
-      _other -> :error
-    end
-  end
-
-  defp maybe_update_shared_cache(index_path, result, opts) do
-    if writer_cache_enabled?(opts) do
-      VolumeIndexCache.invalidate(index_path)
-    else
-      VolumeIndexCache.put(index_path, result, opts)
-    end
-  end
-
-  defp cached_writer_index(index_path, opts) do
-    if writer_cache_enabled?(opts) do
-      now_ms = System.monotonic_time(:millisecond)
-      ttl_ms = writer_cache_ttl_ms(opts)
-      cache = writer_cache()
-
-      case Map.get(cache, index_path) do
-        %{index: index, cached_at_ms: cached_at_ms}
-        when is_integer(cached_at_ms) and now_ms - cached_at_ms <= ttl_ms ->
+    VolumeIndexCache.get_or_load(
+      index_path,
+      fn ->
+        with {:ok, body} <- RawFileIO.read(index_path),
+             {:ok, index} <- decode(body),
+             :ok <- validate(index, volume_id) do
           {:ok, index}
-
-        nil ->
-          :miss
-
-        _expired ->
-          Process.put(@writer_cache_key, Map.delete(cache, index_path))
-          :miss
-      end
-    else
-      :miss
-    end
-  end
-
-  defp maybe_cache_writer_index(index_path, index, opts) do
-    if writer_cache_enabled?(opts) do
-      now_ms = System.monotonic_time(:millisecond)
-
-      cache =
-        writer_cache()
-        |> Map.put(index_path, %{index: index, cached_at_ms: now_ms})
-        |> prune_writer_cache(now_ms, writer_cache_ttl_ms(opts), writer_cache_max_entries(opts))
-
-      Process.put(@writer_cache_key, cache)
-    end
-
-    :ok
-  end
-
-  defp writer_cache_enabled?(opts) do
-    Keyword.get(opts, :cache_loaded_index, false) == true
-  end
-
-  defp writer_cache do
-    case Process.get(@writer_cache_key) do
-      cache when is_map(cache) -> cache
-      _other -> %{}
-    end
-  end
-
-  defp writer_cache_ttl_ms(opts) do
-    case Keyword.get(opts, :cache_loaded_index_ttl_ms, @writer_cache_ttl_ms) do
-      ttl_ms when is_integer(ttl_ms) and ttl_ms > 0 -> ttl_ms
-      _other -> @writer_cache_ttl_ms
-    end
-  end
-
-  defp writer_cache_max_entries(opts) do
-    case Keyword.get(opts, :cache_loaded_index_max_entries, @writer_cache_max_entries) do
-      max_entries when is_integer(max_entries) and max_entries > 0 -> max_entries
-      _other -> @writer_cache_max_entries
-    end
-  end
-
-  defp prune_writer_cache(cache, now_ms, ttl_ms, max_entries) do
-    cache =
-      Map.reject(cache, fn {_path, %{cached_at_ms: cached_at_ms}} ->
-        not is_integer(cached_at_ms) or now_ms - cached_at_ms > ttl_ms
-      end)
-
-    if map_size(cache) <= max_entries do
-      cache
-    else
-      cache
-      |> Enum.sort_by(fn {_path, %{cached_at_ms: cached_at_ms}} -> cached_at_ms end, :desc)
-      |> Enum.take(max_entries)
-      |> Map.new()
-    end
+        else
+          _other -> :error
+        end
+      end,
+      opts
+    )
   end
 
   defp validate(%{cameras: cameras}, _volume_id) when is_map(cameras), do: :ok
