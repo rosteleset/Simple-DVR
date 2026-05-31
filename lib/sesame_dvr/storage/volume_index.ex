@@ -147,12 +147,57 @@ defmodule SesameDvr.Storage.VolumeIndex do
           Map.put(acc, camera_name, camera_summary(camera_index))
         end)
 
+      deleted =
+        index
+        |> deleted_cameras()
+        |> MapSet.difference(MapSet.new(Map.keys(camera_indexes)))
+
       index =
         index
         |> Map.put(:updated_at_unix, System.system_time(:second))
         |> Map.put(:cameras, cameras)
 
+      index =
+        if MapSet.size(deleted) == 0 do
+          Map.delete(index, :deleted_cameras)
+        else
+          Map.put(index, :deleted_cameras, deleted |> MapSet.to_list() |> Enum.sort())
+        end
+
       save(volume, index, opts)
+    end
+  end
+
+  def tombstone_cameras(%Volume{} = volume, camera_names, opts \\ [])
+      when is_list(camera_names) do
+    camera_set =
+      camera_names
+      |> Enum.filter(&is_binary/1)
+      |> MapSet.new()
+
+    if MapSet.size(camera_set) == 0 do
+      :ok
+    else
+      opts = Keyword.put(opts, :load_writer_only, true)
+
+      index =
+        case load(volume, opts) do
+          {:ok, index} -> index
+          :error -> empty_index(volume, writer_id(volume, opts))
+        end
+
+      deleted = MapSet.union(deleted_cameras(index), camera_set)
+
+      index =
+        index
+        |> Map.put(:updated_at_unix, System.system_time(:second))
+        |> Map.put(:cameras, Map.drop(Map.get(index, :cameras, %{}), MapSet.to_list(deleted)))
+        |> Map.put(:deleted_cameras, deleted |> MapSet.to_list() |> Enum.sort())
+
+      case save(volume, index, opts) do
+        {:ok, _index} -> :ok
+        {:error, _reason} = error -> error
+      end
     end
   end
 
@@ -330,6 +375,8 @@ defmodule SesameDvr.Storage.VolumeIndex do
           false
       end)
 
+    deleted = deleted_cameras(indexes)
+
     cameras =
       Enum.reduce(indexes, %{}, fn %{cameras: cameras}, acc ->
         Map.merge(acc, cameras, fn _camera, left, right ->
@@ -338,6 +385,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
             else: left
         end)
       end)
+      |> Map.drop(MapSet.to_list(deleted))
 
     writer_ids =
       indexes
@@ -347,7 +395,23 @@ defmodule SesameDvr.Storage.VolumeIndex do
 
     empty_index(volume, Enum.join(writer_ids, "+"))
     |> Map.put(:cameras, cameras)
+    |> Map.put(:deleted_cameras, deleted |> MapSet.to_list() |> Enum.sort())
   end
+
+  defp deleted_cameras(indexes) when is_list(indexes) do
+    Enum.reduce(indexes, MapSet.new(), fn index, acc ->
+      MapSet.union(acc, deleted_cameras(index))
+    end)
+  end
+
+  defp deleted_cameras(%{deleted_cameras: camera_names}) when is_list(camera_names) do
+    camera_names
+    |> Enum.filter(&is_binary/1)
+    |> MapSet.new()
+  end
+
+  defp deleted_cameras(%{deleted_cameras: %MapSet{} = camera_names}), do: camera_names
+  defp deleted_cameras(_index), do: MapSet.new()
 
   defp index_paths(%Volume{} = volume, opts) do
     if Keyword.get(opts, :load_writer_only, false) do

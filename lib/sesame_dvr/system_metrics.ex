@@ -8,6 +8,8 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.EdgeAgents
   alias SesameDvr.Ingest.PushSessionRegistry
+  alias SesameDvr.Retention.DeleteQueue, as: RetentionDeleteQueue
+  alias SesameDvr.Retention.IndexMutationQueue, as: RetentionIndexMutationQueue
   alias SesameDvr.Retention.Scheduler, as: RetentionScheduler
 
   @proc_root "/proc"
@@ -97,6 +99,8 @@ defmodule SesameDvr.SystemMetrics do
 
   defp retention_snapshot do
     RetentionScheduler.metrics()
+    |> Map.put(:deleteQueue, RetentionDeleteQueue.stats(50))
+    |> Map.put(:indexMutationQueue, RetentionIndexMutationQueue.stats(50))
   rescue
     _error -> %{status: "unavailable"}
   catch

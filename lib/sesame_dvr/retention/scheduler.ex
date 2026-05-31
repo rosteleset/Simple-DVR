@@ -13,9 +13,9 @@ defmodule SesameDvr.Retention.Scheduler do
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
 
   @default_catchup_delay_ms 30_000
-  @default_cursor_catchup_delay_ms 10
+  @default_cursor_catchup_delay_ms 60_000
   @urgent_catchup_delay_ms 1_000
-  @urgent_cursor_catchup_delay_ms 1
+  @urgent_cursor_catchup_delay_ms 5_000
   @max_consecutive_catchups 3
   @catchup_deleted_bytes_threshold 10 * 1024 * 1024 * 1024
   @default_max_cameras_per_tick 10
@@ -409,7 +409,12 @@ defmodule SesameDvr.Retention.Scheduler do
   defp format_reasons(reasons), do: reasons |> Enum.map(&Atom.to_string/1) |> Enum.join(",")
 
   defp cleanup_opts(state) do
-    [camera_cursor: Map.get(state, :retention_cursor, 0), max_cameras: max_cameras_per_tick()]
+    [
+      camera_cursor: Map.get(state, :retention_cursor, 0),
+      max_cameras: max_cameras_per_tick(),
+      retention_delete_mode: :async,
+      retention_index_flush_mode: :async
+    ]
   end
 
   defp catchup_delay_ms(reasons) do

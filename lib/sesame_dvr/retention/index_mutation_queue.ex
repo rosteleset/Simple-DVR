@@ -1,0 +1,644 @@
+defmodule SesameDvr.Retention.IndexMutationQueue do
+  @moduledoc false
+
+  use GenServer
+
+  require Logger
+
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Storage.CameraIndex
+  alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.VolumeIndex
+
+  @flush_delay_ms 30_000
+  @force_flush_ms 60_000
+  @retry_delay_ms 5_000
+  @default_shard_count 64
+  @heap_shrink_threshold_bytes 32 * 1024 * 1024
+
+  def start_link(opts \\ []) do
+    GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+  end
+
+  def pid, do: Process.whereis(__MODULE__)
+
+  def enqueue(changes) when is_map(changes), do: enqueue(Map.values(changes))
+
+  def enqueue(changes) when is_list(changes) do
+    mutations = Enum.flat_map(changes, &split_change/1)
+
+    case pid() do
+      nil ->
+        {:error, :not_running}
+
+      _pid ->
+        mutations
+        |> Enum.group_by(&mutation_shard_index(&1, shard_count()))
+        |> Enum.each(fn {shard_index, shard_mutations} ->
+          cast_shard(shard_index, {:enqueue, shard_mutations})
+        end)
+
+        :ok
+    end
+  end
+
+  def flush(timeout \\ 60_000) do
+    case running_shards() do
+      [] ->
+        :ok
+
+      shards ->
+        shards
+        |> call_shards(:flush, timeout, &shard_flush_fallback/2)
+        |> Enum.find(fn
+          :ok -> false
+          {:error, _reason} -> true
+          _other -> true
+        end)
+        |> case do
+          nil -> :ok
+          {:error, _reason} = error -> error
+          other -> {:error, other}
+        end
+    end
+  end
+
+  def stats(timeout \\ 5_000) do
+    case running_shards() do
+      [] ->
+        %{running: false, pending: 0}
+
+      shards ->
+        shards
+        |> call_shards(:stats, timeout, &shard_stats_fallback/2)
+        |> aggregate_stats()
+    end
+  end
+
+  @impl true
+  def init(opts) do
+    shard_index = option_int(opts, :shard_index, 0, 0)
+    shard_count = option_int(opts, :shard_count, shard_count(), 1)
+    Process.flag(:trap_exit, shard_index == 0)
+
+    {:ok,
+     %{
+       shard_index: shard_index,
+       shard_count: shard_count,
+       auxiliary_shards: maybe_start_auxiliary_shards(opts, shard_index, shard_count),
+       mutations: %{},
+       timer_ref: nil,
+       dirty_since_ms: nil,
+       flush_delay_ms:
+         option_int(
+           opts,
+           :flush_delay_ms,
+           Application.get_env(:sesame_dvr, :retention_index_mutation_flush_ms, @flush_delay_ms),
+           0
+         ),
+       force_flush_ms:
+         option_int(
+           opts,
+           :force_flush_ms,
+           Application.get_env(
+             :sesame_dvr,
+             :retention_index_mutation_force_flush_ms,
+             @force_flush_ms
+           ),
+           0
+         ),
+       retry_delay_ms: option_int(opts, :retry_delay_ms, @retry_delay_ms, 0),
+       flushes: 0,
+       failures: 0
+     }}
+  end
+
+  @impl true
+  def terminate(_reason, state) do
+    _ = flush_mutations(state)
+    :ok
+  end
+
+  @impl true
+  def handle_cast({:enqueue, []}, state), do: {:noreply, state}
+
+  def handle_cast({:enqueue, mutations}, state) when is_list(mutations) do
+    state =
+      state
+      |> merge_mutations(mutations)
+      |> schedule_flush(state.flush_delay_ms)
+
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_call(:flush, _from, state) do
+    state = cancel_timer(state)
+
+    case flush_mutations(state) do
+      {:ok, state} ->
+        {:reply, :ok, after_flush(state)}
+
+      {{:error, _reason} = error, state} ->
+        {:reply, error,
+         schedule_retry(%{state | failures: state.failures + 1}, state.retry_delay_ms)}
+    end
+  end
+
+  def handle_call(:stats, _from, state) do
+    {:reply,
+     %{
+       running: true,
+       shardIndex: state.shard_index,
+       shardCount: state.shard_count,
+       pending: map_size(state.mutations),
+       flushes: state.flushes,
+       failures: state.failures,
+       flushDelayMs: state.flush_delay_ms,
+       forceFlushMs: state.force_flush_ms
+     }, state}
+  end
+
+  @impl true
+  def handle_info(:flush_mutations, state) do
+    state = %{state | timer_ref: nil}
+
+    case flush_mutations(state) do
+      {:ok, state} ->
+        {:noreply, after_flush(state)}
+
+      {{:error, reason}, state} ->
+        Logger.warning(
+          "retention index mutation queue failed to flush shard=#{state.shard_index} reason=#{inspect(reason)} pending=#{map_size(state.mutations)}"
+        )
+
+        {:noreply,
+         state
+         |> Map.update!(:failures, &(&1 + 1))
+         |> schedule_retry(state.retry_delay_ms)}
+    end
+  end
+
+  def handle_info({:EXIT, pid, reason}, state) when is_pid(pid) do
+    {:noreply, maybe_restart_auxiliary_shard(state, pid, reason)}
+  end
+
+  defp after_flush(state) do
+    maybe_shrink_heap()
+    state
+  end
+
+  defp split_change(%{volume: %Volume{} = volume, deletes_by_camera: deletes, upserts: upserts}) do
+    delete_mutations =
+      deletes
+      |> normalize_deletes_by_camera()
+      |> Enum.map(fn {camera, hour_keys} ->
+        %{volume: volume, camera: camera, delete_hours: hour_keys, upserts: []}
+      end)
+
+    upsert_mutations =
+      upserts
+      |> normalize_upserts()
+      |> Enum.group_by(& &1.camera)
+      |> Enum.map(fn {camera, camera_upserts} ->
+        %{volume: volume, camera: camera, delete_hours: MapSet.new(), upserts: camera_upserts}
+      end)
+
+    delete_mutations ++ upsert_mutations
+  end
+
+  defp split_change(_other), do: []
+
+  defp normalize_deletes_by_camera(deletes) when is_map(deletes) do
+    deletes
+    |> Enum.flat_map(fn
+      {camera, hour_keys} when is_binary(camera) ->
+        hour_keys =
+          hour_keys
+          |> normalize_hour_keys()
+          |> Enum.filter(&is_binary/1)
+          |> MapSet.new()
+
+        if MapSet.size(hour_keys) == 0, do: [], else: [{camera, hour_keys}]
+
+      _other ->
+        []
+    end)
+  end
+
+  defp normalize_deletes_by_camera(_deletes), do: []
+
+  defp normalize_upserts(upserts) when is_map(upserts),
+    do: upserts |> Map.values() |> normalize_upserts()
+
+  defp normalize_upserts(upserts) when is_list(upserts) do
+    Enum.flat_map(upserts, fn
+      %{camera: camera, hour_key: hour_key, hour_path: hour_path, hour_index: hour_index} = update
+      when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
+             is_map(hour_index) ->
+        [update]
+
+      _other ->
+        []
+    end)
+  end
+
+  defp normalize_upserts(_upserts), do: []
+
+  defp normalize_hour_keys(%MapSet{} = hour_keys), do: MapSet.to_list(hour_keys)
+  defp normalize_hour_keys(hour_keys) when is_list(hour_keys), do: hour_keys
+  defp normalize_hour_keys(hour_key) when is_binary(hour_key), do: [hour_key]
+  defp normalize_hour_keys(_hour_keys), do: []
+
+  defp merge_mutations(state, mutations) do
+    Map.update!(state, :mutations, fn existing ->
+      Enum.reduce(mutations, existing, fn mutation, acc ->
+        Map.update(acc, mutation_key(mutation), mutation, &merge_camera_mutation(&1, mutation))
+      end)
+    end)
+  end
+
+  defp merge_camera_mutation(left, right) do
+    %{
+      left
+      | delete_hours: MapSet.union(left.delete_hours, right.delete_hours),
+        upserts: coalesce_upserts(left.upserts ++ right.upserts)
+    }
+  end
+
+  defp coalesce_upserts(upserts) do
+    upserts
+    |> Enum.reduce(%{}, fn upsert, acc ->
+      Map.put(acc, {upsert.camera, upsert.hour_key, upsert.hour_path}, upsert)
+    end)
+    |> Map.values()
+  end
+
+  defp mutation_key(%{volume: %Volume{} = volume, camera: camera}) do
+    {volume.id, volume.root, camera}
+  end
+
+  defp flush_mutations(%{mutations: mutations} = state) when map_size(mutations) == 0 do
+    {:ok, state}
+  end
+
+  defp flush_mutations(%{mutations: mutations} = state) do
+    mutations
+    |> Map.values()
+    |> Enum.sort_by(&mutation_key/1)
+    |> Enum.reduce_while({:ok, state}, fn mutation, {:ok, state} ->
+      case apply_mutation(mutation, state) do
+        :ok -> {:cont, {:ok, state}}
+        {:error, _reason} = error -> {:halt, {error, state}}
+      end
+    end)
+    |> case do
+      {:ok, state} ->
+        {:ok, %{state | mutations: %{}, dirty_since_ms: nil, flushes: state.flushes + 1}}
+
+      {{:error, _reason} = error, state} ->
+        {error, state}
+    end
+  end
+
+  defp apply_mutation(%{volume: %Volume{} = volume, camera: camera} = mutation, state) do
+    writer_id = retention_writer_id(volume, state.shard_index)
+    base_writer_id = HourIndex.writer_id_for_volume(volume)
+
+    # Retention writes through its own shard writer. Tombstones are merged by the
+    # read path, so retention never rewrites the ingest writer's hot index file.
+    hour_opts = [
+      hour_index_writer_id: writer_id,
+      compression_level: 0,
+      fingerprint_dir_stat: false,
+      fingerprint_samples: false,
+      validate_loaded_segments: false
+    ]
+
+    camera_opts = [
+      writer_id: writer_id,
+      hour_index_writer_id: base_writer_id,
+      load_writer_only: true,
+      validate_loaded_placements: false,
+      compression_level: 0,
+      clear_reader_cache: false
+    ]
+
+    with :ok <- tombstone_deleted_segments(mutation.upserts, hour_opts),
+         :ok <- tombstone_deleted_hours(volume, camera, mutation.delete_hours, camera_opts),
+         {:ok, _camera_indexes} <- CameraIndex.upsert_hours(volume, mutation.upserts, camera_opts),
+         :ok <- sync_volume_camera(volume, camera, writer_id) do
+      :ok
+    end
+  end
+
+  defp tombstone_deleted_segments(upserts, opts) when is_list(upserts) do
+    Enum.reduce_while(upserts, :ok, fn update, :ok ->
+      deleted_filenames =
+        update
+        |> Map.get(:deleted_filenames, [])
+        |> List.wrap()
+        |> Enum.filter(&is_binary/1)
+
+      case HourIndex.tombstone_segments(
+             update.camera,
+             update.hour_key,
+             update.hour_path,
+             deleted_filenames,
+             opts
+           ) do
+        :ok -> {:cont, :ok}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp tombstone_deleted_hours(volume, camera, hour_keys, opts) do
+    CameraIndex.tombstone_hours(volume, camera, MapSet.to_list(hour_keys), opts)
+  end
+
+  defp sync_volume_camera(volume, camera, writer_id) do
+    opts = [
+      writer_id: writer_id,
+      load_writer_only: true,
+      validate_loaded_placements: false,
+      compression_level: 0
+    ]
+
+    case CameraIndex.load(volume, camera, validate_loaded_placements: false) do
+      {:ok, %{hours: hours} = camera_index} when is_map(hours) and map_size(hours) > 0 ->
+        case VolumeIndex.upsert_cameras(volume, %{camera => camera_index}, opts) do
+          {:ok, _volume_index} -> :ok
+          {:error, _reason} = error -> error
+        end
+
+      _empty_or_missing ->
+        VolumeIndex.tombstone_cameras(volume, [camera], opts)
+    end
+  end
+
+  defp retention_writer_id(volume, shard_index) do
+    "#{HourIndex.writer_id_for_volume(volume)}-retention-shard-#{shard_index}"
+  end
+
+  defp schedule_retry(state, delay_ms), do: schedule_flush(state, delay_ms, force_window?: false)
+
+  defp schedule_flush(state, delay_ms, opts \\ [])
+
+  defp schedule_flush(%{timer_ref: nil} = state, delay_ms, opts) do
+    now_ms = System.monotonic_time(:millisecond)
+    dirty_since_ms = state.dirty_since_ms || now_ms
+
+    delay_ms =
+      delay_ms
+      |> normalize_int(state.flush_delay_ms, 0)
+      |> flush_delay_with_force_window(
+        now_ms,
+        dirty_since_ms,
+        state.force_flush_ms,
+        Keyword.get(opts, :force_window?, true)
+      )
+
+    %{
+      state
+      | dirty_since_ms: dirty_since_ms,
+        timer_ref: Process.send_after(self(), :flush_mutations, delay_ms)
+    }
+  end
+
+  defp schedule_flush(state, _delay_ms, _opts), do: state
+
+  defp flush_delay_with_force_window(delay_ms, _now_ms, _dirty_since_ms, force_ms, true)
+       when not is_integer(force_ms) or force_ms <= 0,
+       do: delay_ms
+
+  defp flush_delay_with_force_window(delay_ms, _now_ms, _dirty_since_ms, _force_ms, false),
+    do: delay_ms
+
+  defp flush_delay_with_force_window(delay_ms, now_ms, dirty_since_ms, force_ms, true) do
+    force_delay_ms = max(dirty_since_ms + force_ms - now_ms, 0)
+    min(delay_ms, force_delay_ms)
+  end
+
+  defp cancel_timer(%{timer_ref: nil} = state), do: state
+
+  defp cancel_timer(%{timer_ref: timer_ref} = state) do
+    _ = Process.cancel_timer(timer_ref)
+    %{state | timer_ref: nil}
+  end
+
+  defp running_shards do
+    0..(shard_count() - 1)
+    |> Enum.map(fn index -> {index, Process.whereis(shard_name(index))} end)
+    |> Enum.filter(fn {_index, pid} -> is_pid(pid) end)
+  end
+
+  defp call_shards(shards, message, timeout, fallback_fun) do
+    task_timeout = normalize_int(timeout, 5_000, 1) + 100
+
+    shards
+    |> Task.async_stream(
+      fn {index, pid} -> safe_call(pid, message, timeout, fallback_fun.(index, pid)) end,
+      max_concurrency: max(length(shards), 1),
+      timeout: task_timeout,
+      on_timeout: :kill_task,
+      ordered: false
+    )
+    |> Enum.map(fn
+      {:ok, result} -> result
+      {:exit, _reason} -> {:error, :timeout}
+    end)
+  end
+
+  defp aggregate_stats(shard_stats) do
+    stats = Enum.map(shard_stats, &normalize_shard_stats/1)
+
+    aggregate = %{
+      pending: sum_stats(stats, :pending),
+      running: Enum.any?(stats, &Map.get(&1, :running, false)),
+      flushes: sum_stats(stats, :flushes),
+      failures: sum_stats(stats, :failures),
+      shardCount: length(stats),
+      flushDelayMs: max_stats(stats, :flushDelayMs),
+      forceFlushMs: max_stats(stats, :forceFlushMs),
+      shards: stats
+    }
+
+    case Enum.find(stats, &Map.has_key?(&1, :error)) do
+      nil -> aggregate
+      error_stats -> Map.put(aggregate, :error, Map.get(error_stats, :error))
+    end
+  end
+
+  defp normalize_shard_stats(%{} = stats), do: stats
+  defp normalize_shard_stats(:ok), do: %{pending: 0, running: true}
+  defp normalize_shard_stats(_other), do: %{pending: 0, running: false, error: :bad_stats}
+
+  defp sum_stats(stats, key) do
+    Enum.reduce(stats, 0, fn stat, acc -> acc + int_stat(stat, key) end)
+  end
+
+  defp max_stats(stats, key) do
+    stats
+    |> Enum.map(&int_stat(&1, key))
+    |> Enum.max(fn -> 0 end)
+  end
+
+  defp int_stat(stat, key) when is_map(stat) do
+    case Map.get(stat, key, 0) do
+      value when is_integer(value) -> value
+      _other -> 0
+    end
+  end
+
+  defp int_stat(_stat, _key), do: 0
+
+  defp shard_stats_fallback(index, pid) do
+    %{
+      shardIndex: index,
+      pending: 0,
+      running: is_pid(pid) and Process.alive?(pid),
+      error: :timeout,
+      mailboxPending: process_info_value(pid, :message_queue_len, 0),
+      memory: process_info_value(pid, :memory, 0)
+    }
+  end
+
+  defp shard_flush_fallback(_index, _pid), do: {:error, :timeout}
+
+  defp process_info_value(pid, key, default) when is_pid(pid) do
+    case Process.info(pid, key) do
+      {^key, value} -> value
+      _other -> default
+    end
+  end
+
+  defp process_info_value(_pid, _key, default), do: default
+
+  defp maybe_start_auxiliary_shards(opts, 0, shard_count) when shard_count > 1 do
+    if Keyword.get(opts, :start_auxiliary_shards, true) do
+      1..(shard_count - 1)
+      |> Enum.reduce(%{}, fn index, acc ->
+        case start_auxiliary_shard(index, shard_count, opts) do
+          {:ok, pid} ->
+            Map.put(acc, index, pid)
+
+          {:error, reason} ->
+            Logger.warning(
+              "retention index mutation queue failed to start shard=#{index} reason=#{inspect(reason)}"
+            )
+
+            acc
+        end
+      end)
+    else
+      %{}
+    end
+  end
+
+  defp maybe_start_auxiliary_shards(_opts, _shard_index, _shard_count), do: %{}
+
+  defp start_auxiliary_shard(index, shard_count, opts) do
+    shard_opts =
+      opts
+      |> Keyword.put(:name, shard_name(index))
+      |> Keyword.put(:shard_index, index)
+      |> Keyword.put(:shard_count, shard_count)
+      |> Keyword.put(:start_auxiliary_shards, false)
+
+    case GenServer.start_link(__MODULE__, shard_opts, name: shard_name(index)) do
+      {:ok, pid} -> {:ok, pid}
+      {:error, {:already_started, pid}} -> {:ok, pid}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp maybe_restart_auxiliary_shard(%{auxiliary_shards: shards} = state, pid, reason) do
+    case Enum.find(shards, fn {_index, shard_pid} -> shard_pid == pid end) do
+      {index, _pid} ->
+        if reason not in [:normal, :shutdown] do
+          Logger.warning(
+            "retention index mutation queue shard exited shard=#{index} reason=#{inspect(reason)}, restarting"
+          )
+        end
+
+        case start_auxiliary_shard(index, state.shard_count, []) do
+          {:ok, new_pid} ->
+            put_in(state.auxiliary_shards[index], new_pid)
+
+          {:error, start_reason} ->
+            Logger.warning(
+              "retention index mutation queue failed to restart shard=#{index} reason=#{inspect(start_reason)}"
+            )
+
+            update_in(state.auxiliary_shards, &Map.delete(&1, index))
+        end
+
+      nil ->
+        state
+    end
+  end
+
+  defp mutation_shard_index(_mutation, shard_count) when shard_count <= 1, do: 0
+
+  defp mutation_shard_index(mutation, shard_count) do
+    mutation
+    |> mutation_key()
+    |> :erlang.phash2(shard_count)
+  end
+
+  defp shard_count do
+    :sesame_dvr
+    |> Application.get_env(:retention_index_mutation_queue_shards, @default_shard_count)
+    |> normalize_int(@default_shard_count, 1)
+  end
+
+  defp shard_name(0), do: __MODULE__
+
+  defp shard_name(index) when is_integer(index) and index > 0 do
+    Module.concat(__MODULE__, "Shard#{index}")
+  end
+
+  defp cast_shard(shard_index, message) do
+    case Process.whereis(shard_name(shard_index)) || pid() do
+      pid when is_pid(pid) -> GenServer.cast(pid, message)
+      nil -> :ok
+    end
+  end
+
+  defp safe_call(pid, message, timeout, fallback) when is_pid(pid) do
+    GenServer.call(pid, message, timeout)
+  catch
+    :exit, {:timeout, _call} -> fallback
+    :exit, reason -> {:error, reason}
+  end
+
+  defp safe_call(_pid, _message, _timeout, fallback), do: fallback
+
+  defp option_int(opts, key, default, min) do
+    opts
+    |> Keyword.get(key, default)
+    |> normalize_int(default, min)
+  end
+
+  defp normalize_int(value, _default, min) when is_integer(value), do: max(value, min)
+
+  defp normalize_int(value, default, min) when is_binary(value) do
+    case Integer.parse(value) do
+      {parsed, ""} -> max(parsed, min)
+      _other -> max(default, min)
+    end
+  end
+
+  defp normalize_int(_value, default, min), do: max(default, min)
+
+  defp maybe_shrink_heap do
+    case Process.info(self(), :memory) do
+      {:memory, bytes} when is_integer(bytes) and bytes >= @heap_shrink_threshold_bytes ->
+        :erlang.garbage_collect(self())
+
+      _other ->
+        :ok
+    end
+  end
+end

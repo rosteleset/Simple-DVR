@@ -67,22 +67,22 @@ defmodule SesameDvr.Retention.SchedulerTest do
   end
 
   test "paces cursor catch-up under volume pressure" do
-    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor]) == 10
-    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_high_usage]) == 1
-    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 1
-    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :edquot]) == 1
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor]) == 60_000
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_high_usage]) == 5_000
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 5_000
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :edquot]) == 5_000
   end
 
   test "allows cursor catch-up delay override" do
     Application.put_env(:sesame_dvr, :retention_cursor_catchup_delay_ms, 2_500)
 
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor]) == 2_500
-    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 1
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 2_500
 
     Application.put_env(:sesame_dvr, :retention_cursor_catchup_delay_ms, 500)
 
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor]) == 500
-    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 1
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 500
   end
 
   defp unique_id do

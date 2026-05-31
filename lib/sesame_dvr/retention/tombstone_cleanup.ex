@@ -1,0 +1,144 @@
+defmodule SesameDvr.Retention.TombstoneCleanup do
+  @moduledoc false
+
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Retention.DeleteQueue
+  alias SesameDvr.Storage.ArchiveStorage
+
+  def enqueue_stale_deletes(%Config{} = config) do
+    config
+    |> Config.storage_volumes()
+    |> Enum.map(&enqueue_volume_stale_deletes/1)
+    |> merge_reports()
+  end
+
+  def enqueue_volume_stale_deletes(%Volume{} = volume) do
+    report = %{hourTombstoneFiles: 0, cameraTombstoneFiles: 0, queuedFiles: 0, queuedDirs: 0}
+
+    volume
+    |> enqueue_hour_tombstone_deletes(report)
+    |> then(&enqueue_camera_tombstone_deletes(volume, &1))
+  end
+
+  defp enqueue_hour_tombstone_deletes(%Volume{} = volume, report) do
+    volume
+    |> hour_tombstone_index_paths()
+    |> Enum.reduce(report, fn index_path, report ->
+      case read_tombstone_index(index_path) do
+        {:ok, %{deleted_filenames: filenames}} when is_list(filenames) ->
+          hour_path = Path.dirname(index_path)
+
+          queued =
+            filenames
+            |> Enum.filter(&safe_child_filename?/1)
+            |> Enum.count(fn filename ->
+              DeleteQueue.enqueue_file(Path.join(hour_path, filename), :unknown) == :ok
+            end)
+
+          report
+          |> Map.update!(:hourTombstoneFiles, &(&1 + 1))
+          |> Map.update!(:queuedFiles, &(&1 + queued))
+
+        _other ->
+          report
+      end
+    end)
+  end
+
+  defp enqueue_camera_tombstone_deletes(%Volume{} = volume, report) do
+    volume
+    |> camera_tombstone_index_paths()
+    |> Enum.reduce(report, fn index_path, report ->
+      case read_tombstone_index(index_path) do
+        {:ok, %{deleted_hours: hour_keys}} when is_list(hour_keys) ->
+          camera_path = Path.dirname(index_path)
+
+          queued =
+            hour_keys
+            |> Enum.filter(&valid_hour_key?/1)
+            |> Enum.count(fn hour_key ->
+              DeleteQueue.enqueue_dir(
+                Path.join([camera_path | String.split(hour_key, "/")]),
+                :unknown
+              ) ==
+                :ok
+            end)
+
+          report
+          |> Map.update!(:cameraTombstoneFiles, &(&1 + 1))
+          |> Map.update!(:queuedDirs, &(&1 + queued))
+
+        _other ->
+          report
+      end
+    end)
+  end
+
+  defp hour_tombstone_index_paths(%Volume{} = volume) do
+    volume
+    |> ArchiveStorage.segments_root()
+    |> Path.join("*/*/*/*/*/.hour_index.*retention-shard*.term")
+    |> Path.wildcard(match_dot: true)
+  end
+
+  defp camera_tombstone_index_paths(%Volume{} = volume) do
+    volume
+    |> ArchiveStorage.segments_root()
+    |> Path.join("*/.camera_index.*retention-shard*.term")
+    |> Path.wildcard(match_dot: true)
+  end
+
+  defp read_tombstone_index(path) do
+    with {:ok, body} <- File.read(path),
+         index when is_map(index) <- :erlang.binary_to_term(body),
+         true <- tombstone_index?(index) do
+      {:ok, index}
+    else
+      _other -> :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp tombstone_index?(%{deleted_filenames: filenames}) when is_list(filenames), do: true
+  defp tombstone_index?(%{deleted_hours: hour_keys}) when is_list(hour_keys), do: true
+  defp tombstone_index?(_index), do: false
+
+  defp safe_child_filename?(filename) when is_binary(filename) do
+    Path.basename(filename) == filename and filename not in [".", ".."]
+  end
+
+  defp safe_child_filename?(_filename), do: false
+
+  defp valid_hour_key?(hour_key) when is_binary(hour_key) do
+    case String.split(hour_key, "/", trim: true) do
+      [year, month, day, hour] ->
+        fixed_digits?(year, 4) and fixed_digits?(month, 2) and fixed_digits?(day, 2) and
+          fixed_digits?(hour, 2)
+
+      _other ->
+        false
+    end
+  end
+
+  defp valid_hour_key?(_hour_key), do: false
+
+  defp fixed_digits?(value, size) do
+    byte_size(value) == size and String.match?(value, ~r/^\d+$/)
+  end
+
+  defp merge_reports(reports) do
+    Enum.reduce(
+      reports,
+      %{hourTombstoneFiles: 0, cameraTombstoneFiles: 0, queuedFiles: 0, queuedDirs: 0},
+      fn
+        report, acc when is_map(report) ->
+          Map.merge(acc, report, fn _key, left, right -> left + right end)
+
+        _other, acc ->
+          acc
+      end
+    )
+  end
+end

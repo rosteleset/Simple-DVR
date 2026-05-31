@@ -70,6 +70,8 @@ defmodule SesameDvr.Application do
       {SesameDvr.Ingest.ArchiveTargetBroker, []},
       {SesameDvr.Ingest.ArchiveCatalogQueue, []},
       {SesameDvr.Ingest.ArchiveIndexQueue, []},
+      {SesameDvr.Retention.DeleteQueue, []},
+      {SesameDvr.Retention.IndexMutationQueue, []},
       {DynamicSupervisor, strategy: :one_for_one, name: SesameDvr.SegmentIndexDynamicSupervisor},
       {DynamicSupervisor, strategy: :one_for_one, name: SesameDvr.CameraDynamicSupervisor},
       {Task.Supervisor, name: SesameDvr.BulkTaskSupervisor},
@@ -109,10 +111,12 @@ defmodule SesameDvr.Application do
       {SesameDvr.Failover.BackupCleanupWorker, []},
       {SesameDvr.Failover.RepairWorker, []},
       {SesameDvr.Ingest.NativeThreadWatchdog, []},
-      {SesameDvr.Retention.Scheduler, []},
+      {SesameDvr.Retention.StartupCleanup, []},
+      retention_scheduler_child(),
       {SesameDvr.Previews.Scheduler, []},
       {Bandit, plug: {SesameDvr.Web.Router, []}, scheme: :http, port: SesameDvr.app_port()}
     ]
+    |> Enum.reject(&is_nil/1)
   end
 
   defp onvif_runtime_children do
@@ -124,6 +128,25 @@ defmodule SesameDvr.Application do
        ip: {127, 0, 0, 1},
        port: SesameDvr.onvif_runtime_port()}
     ]
+  end
+
+  defp retention_scheduler_child do
+    if retention_scheduler_enabled?() do
+      {SesameDvr.Retention.Scheduler, []}
+    else
+      nil
+    end
+  end
+
+  defp retention_scheduler_enabled? do
+    Application.get_env(:sesame_dvr, :retention_scheduler_enabled, true) != false and
+      System.get_env("SESAME_DVR_RETENTION_SCHEDULER_ENABLED") not in [
+        "0",
+        "false",
+        "FALSE",
+        "no",
+        "NO"
+      ]
   end
 
   defp configure_logger do

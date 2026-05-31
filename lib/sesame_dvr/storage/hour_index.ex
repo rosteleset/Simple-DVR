@@ -243,6 +243,8 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp normalize_loaded_index(hour_path, %{segments: segments} = index, opts)
        when is_list(segments) do
+    segments = reject_deleted_filenames(segments, deleted_filenames(index))
+
     existing_segments =
       if Keyword.get(opts, :validate_loaded_segments, true) do
         existing_segments(segments, hour_path)
@@ -268,6 +270,29 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp normalize_loaded_index(_hour_path, index, _opts), do: index
 
+  defp deleted_filenames(indexes) when is_list(indexes) do
+    Enum.reduce(indexes, MapSet.new(), fn index, acc ->
+      MapSet.union(acc, deleted_filenames(index))
+    end)
+  end
+
+  defp deleted_filenames(%{deleted_filenames: filenames}) when is_list(filenames) do
+    filenames
+    |> Enum.filter(&is_binary/1)
+    |> MapSet.new()
+  end
+
+  defp deleted_filenames(%{deleted_filenames: %MapSet{} = filenames}), do: filenames
+  defp deleted_filenames(_index), do: MapSet.new()
+
+  defp reject_deleted_filenames(segments, deleted) when is_list(segments) do
+    if MapSet.size(deleted) == 0 do
+      segments
+    else
+      Enum.reject(segments, &MapSet.member?(deleted, Map.get(&1, :filename)))
+    end
+  end
+
   defp compatible_indexes(indexes) do
     case Enum.sort_by(indexes, &index_generation/1, :desc) do
       [%{camera: camera, hour_key: hour_key} | _rest] = sorted ->
@@ -283,11 +308,15 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp merge_indexes(hour_path, indexes, opts) do
     base = Enum.max_by(indexes, &index_generation/1)
+    deleted = deleted_filenames(indexes)
 
+    # Retention shard indexes are tombstones. They must subtract from ingest
+    # shard indexes instead of contributing an empty segment list.
     segments =
       indexes
       |> Enum.flat_map(fn index -> Map.get(index, :segments, []) end)
       |> merge_index_segments()
+      |> reject_deleted_filenames(deleted)
       |> maybe_validate_existing_segments(hour_path, opts)
 
     segment_duration = Keyword.get(opts, :segment_duration, 4)
@@ -302,6 +331,7 @@ defmodule SesameDvr.Storage.HourIndex do
     |> Map.put(:folder_fingerprint, folder_fingerprint(hour_path, segments, opts))
     |> Map.put(:summary, summary(segments, ranges))
     |> Map.put(:segments, segments)
+    |> Map.put(:deleted_filenames, deleted |> MapSet.to_list() |> Enum.sort())
   end
 
   defp merge_index_segments(segments) do
@@ -488,6 +518,51 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
+  def tombstone_segments(camera, hour_key, hour_path, filenames, opts \\ [])
+      when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
+             is_list(filenames) do
+    filenames =
+      filenames
+      |> Enum.filter(&is_binary/1)
+      |> MapSet.new()
+
+    if MapSet.size(filenames) == 0 do
+      :ok
+    else
+      opts =
+        opts
+        |> Keyword.put(:load_writer_only, true)
+        |> Keyword.put(:validate_loaded_segments, false)
+        |> Keyword.put_new(:fingerprint_dir_stat, false)
+        |> Keyword.put_new(:fingerprint_samples, false)
+
+      existing_deleted =
+        case load(hour_path, opts) do
+          {:ok, index} -> deleted_filenames(index)
+          :error -> MapSet.new()
+        end
+
+      deleted = MapSet.union(existing_deleted, filenames)
+      now = System.system_time(:second)
+
+      index = %{
+        version: @version,
+        camera: camera,
+        hour_key: hour_key,
+        layout: nil,
+        generation: generation_now(),
+        created_at_unix: now,
+        updated_at_unix: now,
+        folder_fingerprint: folder_fingerprint(hour_path, [], opts, 0),
+        summary: summary([], []),
+        segments: [],
+        deleted_filenames: deleted |> MapSet.to_list() |> Enum.sort()
+      }
+
+      save(hour_path, index, opts)
+    end
+  end
+
   def upsert_segment(camera, hour_key, hour_path, segment_attrs, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
              is_map(segment_attrs) do
@@ -581,8 +656,12 @@ defmodule SesameDvr.Storage.HourIndex do
       )
       |> Map.put(:segments, segments)
 
-    with :ok <- save(hour_path, index, opts) do
+    if Keyword.get(opts, :write, true) == false do
       {:ok, index}
+    else
+      with :ok <- save(hour_path, index, opts) do
+        {:ok, index}
+      end
     end
   end
 

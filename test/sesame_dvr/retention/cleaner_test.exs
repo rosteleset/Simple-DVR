@@ -10,6 +10,9 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Retention.Cleaner
+  alias SesameDvr.Retention.DeleteQueue
+  alias SesameDvr.Retention.IndexMutationQueue
+  alias SesameDvr.Retention.TombstoneCleanup
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.CatalogReader
@@ -215,6 +218,54 @@ defmodule SesameDvr.Retention.CleanerTest do
              }
            ] =
              CatalogReader.entries_in_range(config, camera.name, 1_777_282_200, 1_777_282_300)
+  end
+
+  test "async multi-volume retention tombstones indexes before physical delete", %{
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+
+    camera = %Camera{
+      name: "cam-async-retention",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.125
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:29:00Z])
+    retained = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:31:00Z])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    report =
+      Cleaner.cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async
+      )
+
+    assert %{deleted_files: 1, deleted_segments: 1, changed_hours: 1} = report
+    assert File.exists?(expired)
+    assert File.exists?(retained)
+    assert %{deletedBytes: 0} = DiskFlowMetrics.counters()
+
+    assert :ok = IndexMutationQueue.flush()
+
+    hour_path = Path.dirname(retained)
+    assert {:ok, %{segments: [%{filename: filename}]}} = HourIndex.load(hour_path)
+    assert filename == Path.basename(retained)
+
+    assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
+    assert [%{summary: %{count: 1}}] = Map.fetch!(hours, "2026/04/27/09")
+
+    assert %{queuedFiles: 1} = TombstoneCleanup.enqueue_stale_deletes(config)
+
+    assert :ok = DeleteQueue.flush()
+    refute File.exists?(expired)
+    assert File.exists?(retained)
+    assert %{deletedBytes: 16} = DiskFlowMetrics.counters()
   end
 
   test "marks offline multi-volume placements retention pending", %{dvr_root: dvr_root} do

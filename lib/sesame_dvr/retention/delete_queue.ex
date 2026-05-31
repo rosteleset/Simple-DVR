@@ -1,0 +1,307 @@
+defmodule SesameDvr.Retention.DeleteQueue do
+  @moduledoc false
+
+  use GenServer
+
+  require Logger
+
+  alias SesameDvr.DiskFlowMetrics
+
+  @default_drain_interval_ms 60_000
+  @default_max_ops_per_drain 2_000
+
+  def start_link(opts \\ []) do
+    GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+  end
+
+  def pid, do: Process.whereis(__MODULE__)
+
+  def enqueue_file(path, bytes \\ :unknown) when is_binary(path) do
+    enqueue(%{type: :file, path: path, bytes: bytes})
+  end
+
+  def enqueue_dir(path, bytes \\ :unknown) when is_binary(path) do
+    enqueue(%{type: :dir, path: path, bytes: bytes})
+  end
+
+  def enqueue(%{path: path} = task) when is_binary(path) do
+    case pid() do
+      nil ->
+        {:error, :not_running}
+
+      pid ->
+        GenServer.cast(pid, {:enqueue, normalize_task(task)})
+        :ok
+    end
+  end
+
+  def flush(timeout \\ 60_000) do
+    case pid() do
+      nil -> :ok
+      pid -> GenServer.call(pid, :flush, timeout)
+    end
+  end
+
+  def stats(timeout \\ 5_000) do
+    case pid() do
+      nil -> %{running: false, pending: 0}
+      pid -> GenServer.call(pid, :stats, timeout)
+    end
+  catch
+    :exit, _reason -> %{running: false, pending: 0, error: :timeout}
+  end
+
+  @impl true
+  def init(opts) do
+    {:ok,
+     %{
+       tasks: %{},
+       order: :queue.new(),
+       queued_keys: MapSet.new(),
+       timer_ref: nil,
+       drain_interval_ms:
+         option_ms(
+           opts,
+           :drain_interval_ms,
+           :retention_delete_queue_drain_interval_ms,
+           @default_drain_interval_ms,
+           1
+         ),
+       max_ops_per_drain:
+         option_int(
+           opts,
+           :max_ops_per_drain,
+           :retention_delete_queue_max_ops_per_drain,
+           @default_max_ops_per_drain,
+           1
+         ),
+       deleted_files: 0,
+       deleted_dirs: 0,
+       deleted_bytes: 0,
+       failures: 0
+     }}
+  end
+
+  @impl true
+  def handle_cast({:enqueue, task}, state) do
+    {:noreply, state |> enqueue_task(task) |> schedule_drain(state.drain_interval_ms)}
+  end
+
+  @impl true
+  def handle_call(:flush, _from, state) do
+    {reply, state} =
+      state
+      |> cancel_timer()
+      |> drain_all()
+
+    {:reply, reply, state}
+  end
+
+  def handle_call(:stats, _from, state) do
+    {:reply,
+     %{
+       running: true,
+       pending: map_size(state.tasks),
+       drainIntervalMs: state.drain_interval_ms,
+       maxOpsPerDrain: state.max_ops_per_drain,
+       deletedFiles: state.deleted_files,
+       deletedDirs: state.deleted_dirs,
+       deletedBytes: state.deleted_bytes,
+       failures: state.failures
+     }, state}
+  end
+
+  @impl true
+  def handle_info(:drain, state) do
+    state = %{state | timer_ref: nil}
+    {_reply, state} = drain_once(state)
+
+    state =
+      if map_size(state.tasks) > 0 do
+        schedule_drain(state, state.drain_interval_ms)
+      else
+        state
+      end
+
+    {:noreply, state, :hibernate}
+  end
+
+  defp enqueue_task(state, %{type: type, path: path} = task) when type in [:file, :dir] do
+    key = {type, Path.expand(path)}
+    task = Map.put(task, :path, elem(key, 1))
+
+    tasks = Map.update(state.tasks, key, task, &merge_task(&1, task))
+
+    if MapSet.member?(state.queued_keys, key) do
+      %{state | tasks: tasks}
+    else
+      %{
+        state
+        | tasks: tasks,
+          queued_keys: MapSet.put(state.queued_keys, key),
+          order: :queue.in(key, state.order)
+      }
+    end
+  end
+
+  defp merge_task(existing, task) do
+    Map.merge(existing, task, fn
+      :bytes, left, right -> merge_bytes(left, right)
+      _key, _left, right -> right
+    end)
+  end
+
+  defp merge_bytes(left, right) when is_integer(left) and left > 0 do
+    if is_integer(right) and right > left, do: right, else: left
+  end
+
+  defp merge_bytes(_left, right), do: right
+
+  defp drain_all(state) do
+    case drain_once(%{state | max_ops_per_drain: max(map_size(state.tasks), 1)}) do
+      {:ok, state} ->
+        if map_size(state.tasks) == 0, do: {:ok, state}, else: drain_all(state)
+
+      {{:error, _reason} = error, state} ->
+        {error, state}
+    end
+  end
+
+  defp drain_once(state) do
+    {batch, state} = take_batch(state, state.max_ops_per_drain)
+
+    Enum.reduce(batch, {:ok, state}, fn task, {_reply, state} ->
+      case delete_task(task) do
+        {:ok, counters} ->
+          {:ok, apply_delete_counters(state, counters)}
+
+        {:error, reason} ->
+          Logger.warning(
+            "retention delete queue failed path=#{task.path} reason=#{inspect(reason)}"
+          )
+
+          state =
+            state
+            |> Map.update!(:failures, &(&1 + 1))
+            |> enqueue_task(task)
+
+          {{:error, reason}, state}
+      end
+    end)
+  end
+
+  defp take_batch(state, remaining), do: take_batch(state, remaining, [])
+
+  defp take_batch(state, remaining, acc) when remaining <= 0, do: {Enum.reverse(acc), state}
+
+  defp take_batch(%{order: order} = state, remaining, acc) do
+    case :queue.out(order) do
+      {{:value, key}, order} ->
+        state = %{state | order: order, queued_keys: MapSet.delete(state.queued_keys, key)}
+
+        case Map.pop(state.tasks, key) do
+          {nil, tasks} ->
+            take_batch(%{state | tasks: tasks}, remaining, acc)
+
+          {task, tasks} ->
+            take_batch(%{state | tasks: tasks}, remaining - 1, [task | acc])
+        end
+
+      {:empty, _order} ->
+        {Enum.reverse(acc), %{state | order: :queue.new(), queued_keys: MapSet.new()}}
+    end
+  end
+
+  defp delete_task(%{type: :file, path: path, bytes: bytes}) do
+    bytes = file_bytes(path, bytes)
+
+    case File.rm(path) do
+      :ok ->
+        DiskFlowMetrics.record_deleted_bytes(bytes)
+        {:ok, %{files: 1, dirs: 0, bytes: bytes}}
+
+      {:error, :enoent} ->
+        {:ok, %{files: 0, dirs: 0, bytes: 0}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp delete_task(%{type: :dir, path: path, bytes: bytes}) do
+    bytes = if is_integer(bytes) and bytes > 0, do: bytes, else: 0
+
+    case File.rm_rf(path) do
+      {:ok, []} ->
+        {:ok, %{files: 0, dirs: 0, bytes: 0}}
+
+      {:ok, _deleted} ->
+        DiskFlowMetrics.record_deleted_bytes(bytes)
+        {:ok, %{files: 0, dirs: 1, bytes: bytes}}
+
+      {:error, reason, _path} ->
+        {:error, reason}
+    end
+  end
+
+  defp apply_delete_counters(state, %{files: files, dirs: dirs, bytes: bytes}) do
+    %{
+      state
+      | deleted_files: state.deleted_files + files,
+        deleted_dirs: state.deleted_dirs + dirs,
+        deleted_bytes: state.deleted_bytes + bytes
+    }
+  end
+
+  defp file_bytes(_path, bytes) when is_integer(bytes) and bytes > 0, do: bytes
+
+  defp file_bytes(path, _bytes) do
+    case File.stat(path) do
+      {:ok, %{type: :regular, size: size}} when is_integer(size) and size > 0 -> size
+      {:ok, %{size: size}} when is_integer(size) and size > 0 -> size
+      _other -> 0
+    end
+  end
+
+  defp normalize_task(%{type: type, path: path} = task) when type in [:file, :dir] do
+    task
+    |> Map.put(:path, path)
+    |> Map.put_new(:bytes, :unknown)
+  end
+
+  defp schedule_drain(%{timer_ref: nil} = state, delay_ms) do
+    %{state | timer_ref: Process.send_after(self(), :drain, delay_ms)}
+  end
+
+  defp schedule_drain(state, _delay_ms), do: state
+
+  defp cancel_timer(%{timer_ref: nil} = state), do: state
+
+  defp cancel_timer(%{timer_ref: timer_ref} = state) do
+    _ = Process.cancel_timer(timer_ref)
+    %{state | timer_ref: nil}
+  end
+
+  defp option_ms(opts, key, env_key, default, min) do
+    opts
+    |> Keyword.get(key, Application.get_env(:sesame_dvr, env_key, default))
+    |> normalize_int(default, min)
+  end
+
+  defp option_int(opts, key, env_key, default, min) do
+    opts
+    |> Keyword.get(key, Application.get_env(:sesame_dvr, env_key, default))
+    |> normalize_int(default, min)
+  end
+
+  defp normalize_int(value, _default, min) when is_integer(value), do: max(value, min)
+
+  defp normalize_int(value, default, min) when is_binary(value) do
+    case Integer.parse(value) do
+      {parsed, ""} -> max(parsed, min)
+      _other -> max(default, min)
+    end
+  end
+
+  defp normalize_int(_value, default, min), do: max(default, min)
+end

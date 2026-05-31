@@ -1,0 +1,121 @@
+defmodule SesameDvr.Retention.StartupCleanup do
+  @moduledoc false
+
+  use GenServer
+
+  require Logger
+
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Store
+  alias SesameDvr.Retention.TombstoneCleanup
+
+  @default_delay_ms 120_000
+
+  def start_link(opts \\ []) do
+    GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+  end
+
+  @impl true
+  def init(opts) do
+    Process.flag(:trap_exit, true)
+
+    config = Store.get()
+    marker_path = marker_path(config, opts)
+    unclean? = File.exists?(marker_path)
+    write_marker(marker_path)
+
+    state = %{
+      marker_path: marker_path,
+      cleanup_started: false,
+      cleanup_report: nil
+    }
+
+    if unclean? and startup_cleanup_enabled?() do
+      Process.send_after(self(), :cleanup_after_unclean_restart, startup_cleanup_delay_ms(opts))
+    end
+
+    {:ok, state}
+  end
+
+  @impl true
+  def terminate(reason, %{marker_path: marker_path}) when reason in [:normal, :shutdown] do
+    _ = File.rm(marker_path)
+    :ok
+  end
+
+  def terminate({:shutdown, _detail}, %{marker_path: marker_path}) do
+    _ = File.rm(marker_path)
+    :ok
+  end
+
+  def terminate(_reason, _state), do: :ok
+
+  @impl true
+  def handle_call(:stats, _from, state) do
+    {:reply,
+     %{
+       cleanupStarted: state.cleanup_started,
+       cleanupReport: state.cleanup_report
+     }, state}
+  end
+
+  @impl true
+  def handle_info(:cleanup_after_unclean_restart, state) do
+    Logger.info("retention startup cleanup started after unclean restart")
+
+    report =
+      Store.get()
+      |> TombstoneCleanup.enqueue_stale_deletes()
+
+    Logger.info(
+      "retention startup cleanup queued stale deletes hour_tombstone_files=#{report.hourTombstoneFiles} camera_tombstone_files=#{report.cameraTombstoneFiles} queued_files=#{report.queuedFiles} queued_dirs=#{report.queuedDirs}"
+    )
+
+    {:noreply, %{state | cleanup_started: true, cleanup_report: report}}
+  end
+
+  defp marker_path(%Config{} = config, opts) do
+    Keyword.get_lazy(opts, :marker_path, fn ->
+      Path.join([config.dvr_root, ".sesame-dvr", "runtime.marker"])
+    end)
+  end
+
+  defp write_marker(path) do
+    path
+    |> Path.dirname()
+    |> File.mkdir_p()
+
+    File.write(path, Integer.to_string(System.system_time(:second)))
+  end
+
+  defp startup_cleanup_enabled? do
+    Application.get_env(:sesame_dvr, :retention_startup_cleanup_enabled, true) != false and
+      System.get_env("SESAME_DVR_RETENTION_STARTUP_CLEANUP_ENABLED") not in [
+        "0",
+        "false",
+        "FALSE",
+        "no",
+        "NO"
+      ]
+  end
+
+  defp startup_cleanup_delay_ms(opts) do
+    opts
+    |> Keyword.get(
+      :delay_ms,
+      Application.get_env(:sesame_dvr, :retention_startup_cleanup_delay_ms, @default_delay_ms)
+    )
+    |> normalize_ms(@default_delay_ms)
+  end
+
+  defp normalize_ms(value, _default) when is_integer(value) and value >= 0, do: value
+
+  defp normalize_ms(value, default) when is_binary(value) do
+    case Integer.parse(value) do
+      {parsed, ""} when parsed >= 0 -> parsed
+      _other -> default
+    end
+  end
+
+  defp normalize_ms(_value, default), do: default
+end

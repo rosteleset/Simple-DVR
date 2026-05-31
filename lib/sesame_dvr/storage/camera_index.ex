@@ -183,6 +183,43 @@ defmodule SesameDvr.Storage.CameraIndex do
     end
   end
 
+  def tombstone_hours(%Volume{} = volume, camera_name, hour_keys, opts \\ [])
+      when is_binary(camera_name) and is_list(hour_keys) do
+    hour_key_set = hour_keys |> Enum.filter(&is_binary/1) |> MapSet.new()
+
+    if MapSet.size(hour_key_set) == 0 do
+      :ok
+    else
+      opts =
+        opts
+        |> Keyword.put(:load_writer_only, true)
+        |> Keyword.put(:validate_loaded_placements, false)
+
+      index =
+        case load(volume, camera_name, opts) do
+          {:ok, index} -> index
+          :error -> empty_index(volume, camera_name, writer_id(volume, opts))
+        end
+
+      deleted = MapSet.union(deleted_hour_keys(index), hour_key_set)
+
+      hours =
+        index
+        |> Map.get(:hours, %{})
+        |> Map.drop(MapSet.to_list(deleted))
+
+      index =
+        index
+        |> Map.put(:deleted_hours, deleted |> MapSet.to_list() |> Enum.sort())
+        |> put_camera_totals(hours)
+
+      case save(volume, camera_name, index, opts) do
+        {:ok, _index} -> :ok
+        {:error, _reason} = error -> error
+      end
+    end
+  end
+
   defp delete_hours_from_index_path(volume, camera_name, index_path, hour_key_set, opts) do
     case load_index_path(index_path, volume.id, camera_name, opts) do
       {:ok, %{hours: hours} = index} when is_map(hours) ->
@@ -385,7 +422,19 @@ defmodule SesameDvr.Storage.CameraIndex do
         Map.put(hours, update.hour_key, [placement])
       end)
 
+    deleted =
+      index
+      |> deleted_hour_keys()
+      |> MapSet.difference(updates |> Enum.map(& &1.hour_key) |> MapSet.new())
+
     index = put_camera_totals(index, hours)
+
+    index =
+      if MapSet.size(deleted) == 0 do
+        Map.delete(index, :deleted_hours)
+      else
+        Map.put(index, :deleted_hours, deleted |> MapSet.to_list() |> Enum.sort())
+      end
 
     save(volume, camera_name, index, opts)
   end
@@ -885,6 +934,8 @@ defmodule SesameDvr.Storage.CameraIndex do
         _other -> false
       end)
 
+    deleted = deleted_hour_keys(indexes)
+
     hours =
       Enum.reduce(indexes, %{}, fn %{hours: hours}, acc ->
         Map.merge(acc, hours, fn _hour_key, left, right ->
@@ -893,6 +944,7 @@ defmodule SesameDvr.Storage.CameraIndex do
       end)
       |> dedupe_hour_placements()
       |> maybe_drop_empty_disk_placements(volume, opts)
+      |> Map.drop(MapSet.to_list(deleted))
 
     writer_ids =
       indexes
@@ -901,16 +953,33 @@ defmodule SesameDvr.Storage.CameraIndex do
       |> Enum.uniq()
 
     empty_index(volume, camera_name, Enum.join(writer_ids, "+"))
+    |> Map.put(:deleted_hours, deleted |> MapSet.to_list() |> Enum.sort())
     |> put_camera_totals(hours)
   end
 
   defp normalize_loaded_index(%{hours: hours} = index, volume, opts) when is_map(hours) do
     hours = dedupe_hour_placements(hours)
     hours = maybe_drop_empty_disk_placements(hours, volume, opts)
+    hours = Map.drop(hours, MapSet.to_list(deleted_hour_keys(index)))
     put_camera_totals(index, hours)
   end
 
   defp normalize_loaded_index(index, _volume, _opts), do: index
+
+  defp deleted_hour_keys(indexes) when is_list(indexes) do
+    Enum.reduce(indexes, MapSet.new(), fn index, acc ->
+      MapSet.union(acc, deleted_hour_keys(index))
+    end)
+  end
+
+  defp deleted_hour_keys(%{deleted_hours: hour_keys}) when is_list(hour_keys) do
+    hour_keys
+    |> Enum.filter(&is_binary/1)
+    |> MapSet.new()
+  end
+
+  defp deleted_hour_keys(%{deleted_hours: %MapSet{} = hour_keys}), do: hour_keys
+  defp deleted_hour_keys(_index), do: MapSet.new()
 
   defp maybe_drop_empty_disk_placements(hours, volume, opts) do
     if Keyword.get(opts, :validate_loaded_placements, true) do
