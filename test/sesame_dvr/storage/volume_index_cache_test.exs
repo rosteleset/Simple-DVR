@@ -7,7 +7,12 @@ defmodule SesameDvr.Storage.VolumeIndexCacheTest do
 
   setup do
     VolumeIndexCache.clear()
-    on_exit(fn -> VolumeIndexCache.clear() end)
+    Process.delete({VolumeIndex, :writer_cache})
+
+    on_exit(fn ->
+      VolumeIndexCache.clear()
+      Process.delete({VolumeIndex, :writer_cache})
+    end)
   end
 
   test "reuses cached volume index loads" do
@@ -111,6 +116,34 @@ defmodule SesameDvr.Storage.VolumeIndexCacheTest do
              })
 
     assert {:ok, %{cameras: %{"cam1" => %{segment_count: 2}}}} = VolumeIndex.load(volume)
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "VolumeIndex writer cache bypasses shared ETS cache" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "volume_index_writer_cache_#{System.unique_integer([:positive])}"
+      )
+
+    volume = %Volume{id: "volume-a", root: root}
+    opts = [writer_id: "writer-a", load_writer_only: true, cache_loaded_index: true]
+
+    assert {:ok, _index} =
+             VolumeIndex.save(
+               volume,
+               %{cameras: %{"cam1" => %{segment_count: 1, updated_at_unix: 1}}},
+               opts
+             )
+
+    assert VolumeIndexCache.size() == 0
+    assert {:ok, %{cameras: %{"cam1" => %{segment_count: 1}}}} = VolumeIndex.load(volume, opts)
+
+    File.rm!(VolumeIndex.path(volume, writer_id: "writer-a"))
+
+    assert {:ok, %{cameras: %{"cam1" => %{segment_count: 1}}}} = VolumeIndex.load(volume, opts)
+    assert VolumeIndexCache.size() == 0
 
     on_exit(fn -> File.rm_rf(root) end)
   end
