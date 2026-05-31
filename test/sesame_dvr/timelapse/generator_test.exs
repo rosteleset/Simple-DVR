@@ -8,6 +8,7 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
   alias SesameDvr.Timelapse.Generator
 
   setup do
+    SesameDvr.Timelapse.Cache.clear()
     MP4SegmentInfo.clear_cache()
     old_export_fun = Application.fetch_env(:sesame_dvr, :timelapse_fmp4_export_fun)
     old_chunk_export_fun = Application.fetch_env(:sesame_dvr, :timelapse_chunk_export_fun)
@@ -51,6 +52,33 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
              Generator.generate(config, camera, archive_entry(volume, source_path, unix_ms))
 
     refute_receive {:timelapse_export, _, _, _}, 50
+  end
+
+  test "keeps timelapse ETS caches owned by the supervised cache process", %{root: root} do
+    cache_pid = start_supervised!(SesameDvr.Timelapse.Cache)
+    {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 25)
+    unix_ms = 1_777_896_062_123
+    source_path = write_archive_segment(volume, camera.name, "2026/05/04/12", unix_ms)
+
+    Application.put_env(:sesame_dvr, :timelapse_fmp4_export_fun, fn input_path,
+                                                                    output_path,
+                                                                    _duration ->
+      File.cp!(input_path, output_path)
+      :ok
+    end)
+
+    assert {:ok, _timelapse_path} =
+             Task.async(fn ->
+               Generator.generate(config, camera, archive_entry(volume, source_path, unix_ms))
+             end)
+             |> Task.await()
+
+    # Live ingest runs timelapse generation in short-lived tasks. The ETS tables
+    # must be owned by a supervised process, otherwise they disappear when the
+    # first task that happened to create them exits.
+    for table_name <- SesameDvr.Timelapse.Cache.tables() do
+      assert :ets.info(table_name, :owner) == cache_pid
+    end
   end
 
   test "does not generate duplicate frames for one timelapse slot", %{root: root} do

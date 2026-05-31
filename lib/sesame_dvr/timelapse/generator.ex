@@ -16,6 +16,7 @@ defmodule SesameDvr.Timelapse.Generator do
   alias SesameDvr.Profiling
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogReader
+  alias SesameDvr.Timelapse.Cache, as: TimelapseCache
   alias SesameDvr.Timelapse.TranscodeLimiter
 
   @default_frames_per_hour 60
@@ -433,25 +434,24 @@ defmodule SesameDvr.Timelapse.Generator do
   end
 
   defp claim_timelapse_slot(slot_key) do
-    table = ensure_slot_claim_table()
     now_ms = System.monotonic_time(:millisecond)
     expires_at_ms = now_ms + @slot_claim_ttl_ms
 
     cond do
-      :ets.insert_new(table, {slot_key, expires_at_ms}) ->
+      ets_insert_new(@slot_claim_table, {slot_key, expires_at_ms}) ->
         true
 
-      expired_timelapse_slot_claim?(table, slot_key, now_ms) ->
-        :ets.delete(table, slot_key)
-        :ets.insert_new(table, {slot_key, expires_at_ms})
+      expired_timelapse_slot_claim?(slot_key, now_ms) ->
+        ets_delete(@slot_claim_table, slot_key)
+        ets_insert_new(@slot_claim_table, {slot_key, expires_at_ms})
 
       true ->
         false
     end
   end
 
-  defp expired_timelapse_slot_claim?(table, slot_key, now_ms) do
-    case :ets.lookup(table, slot_key) do
+  defp expired_timelapse_slot_claim?(slot_key, now_ms) do
+    case ets_lookup(@slot_claim_table, slot_key) do
       [{^slot_key, expires_at_ms}] when is_integer(expires_at_ms) -> expires_at_ms <= now_ms
       _other -> true
     end
@@ -461,7 +461,7 @@ defmodule SesameDvr.Timelapse.Generator do
   defp release_timelapse_slot?(_result), do: false
 
   defp release_timelapse_slot(slot_key) do
-    :ets.delete(ensure_slot_claim_table(), slot_key)
+    ets_delete(@slot_claim_table, slot_key)
     :ok
   end
 
@@ -470,17 +470,16 @@ defmodule SesameDvr.Timelapse.Generator do
     # for every archive segment it sees. The hour directory is writer-owned, so
     # one cached listing per hour avoids wildcard/stat churn while still being
     # refreshed after the cache ages out or this module records deletions.
-    table = ensure_slot_presence_table()
     now_ms = System.monotonic_time(:millisecond)
 
-    case :ets.lookup(table, hour_path) do
+    case ets_lookup(@slot_presence_table, hour_path) do
       [{^hour_path, slots, cached_at_ms}]
       when is_integer(cached_at_ms) and now_ms - cached_at_ms <= @slot_presence_cache_ttl_ms ->
         slots
 
       _miss_or_stale ->
         slots = scan_timelapse_hour_slots(hour_path)
-        :ets.insert(table, {hour_path, slots, now_ms})
+        ets_insert(@slot_presence_table, {hour_path, slots, now_ms})
         slots
     end
   end
@@ -505,17 +504,16 @@ defmodule SesameDvr.Timelapse.Generator do
 
   defp mark_timelapse_slot_present(timelapse_path) do
     with {:ok, slot_ms} <- timelapse_slot_ms(timelapse_path) do
-      table = ensure_slot_presence_table()
       hour_path = Path.dirname(timelapse_path)
       now_ms = System.monotonic_time(:millisecond)
 
       slots =
-        case :ets.lookup(table, hour_path) do
+        case ets_lookup(@slot_presence_table, hour_path) do
           [{^hour_path, existing_slots, _cached_at_ms}] -> existing_slots
           _other -> MapSet.new()
         end
 
-      :ets.insert(table, {hour_path, MapSet.put(slots, slot_ms), now_ms})
+      ets_insert(@slot_presence_table, {hour_path, MapSet.put(slots, slot_ms), now_ms})
     end
 
     :ok
@@ -523,10 +521,9 @@ defmodule SesameDvr.Timelapse.Generator do
 
   defp mark_timelapse_slot_absent(timelapse_path) do
     with {:ok, slot_ms} <- timelapse_slot_ms(timelapse_path),
-         table <- ensure_slot_presence_table(),
          hour_path <- Path.dirname(timelapse_path),
-         [{^hour_path, slots, cached_at_ms}] <- :ets.lookup(table, hour_path) do
-      :ets.insert(table, {hour_path, MapSet.delete(slots, slot_ms), cached_at_ms})
+         [{^hour_path, slots, cached_at_ms}] <- ets_lookup(@slot_presence_table, hour_path) do
+      ets_insert(@slot_presence_table, {hour_path, MapSet.delete(slots, slot_ms), cached_at_ms})
     end
 
     :ok
@@ -545,52 +542,44 @@ defmodule SesameDvr.Timelapse.Generator do
     end
   end
 
-  defp ensure_slot_claim_table do
-    ensure_named_table(@slot_claim_table)
-  end
-
-  defp ensure_slot_presence_table do
-    ensure_named_table(@slot_presence_table)
-  end
-
-  defp ensure_prepared_dir_table do
-    ensure_named_table(@prepared_dir_table)
-  end
-
   defp ensure_timelapse_dir(dir) when is_binary(dir) do
-    table = ensure_prepared_dir_table()
-
-    if :ets.member(table, dir) do
+    if ets_member(@prepared_dir_table, dir) do
       :ok
     else
       # Timelapse generation writes many files into a small set of hour
       # directories. Remember prepared dirs so live ingest does not pay mkdir_p
       # metadata cost for every generated frame/chunk.
       with :ok <- File.mkdir_p(dir) do
-        :ets.insert(table, {dir, true})
+        ets_insert(@prepared_dir_table, {dir, true})
         :ok
       end
     end
   end
 
   defp ensure_named_table(table_name) do
-    case :ets.whereis(table_name) do
-      :undefined ->
-        try do
-          :ets.new(table_name, [
-            :named_table,
-            :public,
-            :set,
-            read_concurrency: true,
-            write_concurrency: true
-          ])
-        rescue
-          ArgumentError -> :ets.whereis(table_name)
-        end
+    TimelapseCache.ensure_table(table_name)
+  end
 
-      table ->
-        table
-    end
+  defp ets_lookup(table_name, key), do: with_named_table(table_name, &:ets.lookup(&1, key))
+  defp ets_member(table_name, key), do: with_named_table(table_name, &:ets.member(&1, key))
+  defp ets_delete(table_name, key), do: with_named_table(table_name, &:ets.delete(&1, key))
+  defp ets_insert(table_name, entry), do: with_named_table(table_name, &:ets.insert(&1, entry))
+
+  defp ets_insert_new(table_name, entry),
+    do: with_named_table(table_name, &:ets.insert_new(&1, entry))
+
+  defp with_named_table(table_name, fun) do
+    table = ensure_named_table(table_name)
+
+    fun.(table)
+  rescue
+    ArgumentError ->
+      # The cache is an optimization, not a source of truth. If a release
+      # upgrade or an old short-lived owner removes the ETS table between
+      # whereis/lookup and the actual operation, recreate it and retry once so
+      # timelapse chunk generation keeps moving.
+      table = ensure_named_table(table_name)
+      fun.(table)
   end
 
   defp timelapse_entry_from_file(volume, hour_path, relative_prefix, filename, start_ms, end_ms) do

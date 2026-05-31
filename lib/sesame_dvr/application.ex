@@ -63,6 +63,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.Archive.Orphans, []},
       {SesameDvr.Storage.VolumeManager, []},
       {SesameDvr.Storage.VolumeIndexCache, []},
+      {SesameDvr.Timelapse.Cache, []},
       {SesameDvr.Storage.PreviewIndexCache, []},
       {SesameDvr.Storage.CatalogJobStore, []},
       {SesameDvr.Ingest.ArchiveCommitQueue, []},
