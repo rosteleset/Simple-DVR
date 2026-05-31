@@ -368,9 +368,15 @@ defmodule SesameDvr.Retention.Cleaner do
          opts
        ) do
     base_dir = ArchiveStorage.camera_path(volume, camera_name)
+    cutoff_ms = max(now_ms - retention_ms, 0)
 
     result =
-      if File.dir?(base_dir) do
+      if retention_catalog_cleanup_needed?(
+           retention_catalog,
+           camera_name,
+           cutoff_ms,
+           filesystem_fallback?
+         ) and File.dir?(base_dir) do
         volume
         |> retention_storage_hour_dirs(
           camera_name,
@@ -755,7 +761,7 @@ defmodule SesameDvr.Retention.Cleaner do
     known_camera_key = retention_catalog_known_camera_key(key, camera_name)
 
     case :ets.lookup(table, known_camera_key) do
-      [{^known_camera_key, true}] ->
+      [{^known_camera_key, marker}] when marker == true or is_map(marker) ->
         case CameraIndex.load(volume, camera_name, validate_loaded_placements: false) do
           {:ok, %{hours: hours}} when is_map(hours) ->
             :ets.insert(table, {retention_catalog_camera_key(key, camera_name), hours})
@@ -769,6 +775,98 @@ defmodule SesameDvr.Retention.Cleaner do
         nil
     end
   end
+
+  defp retention_catalog_cleanup_needed?(_catalog, _camera_name, _cutoff_ms, true), do: true
+
+  defp retention_catalog_cleanup_needed?({:ok, catalog}, camera_name, cutoff_ms, false) do
+    case retention_catalog_camera_summary(catalog, camera_name) do
+      {:hours, hours} -> retention_catalog_hours_need_cleanup?(hours, cutoff_ms)
+      {:summary, summary} -> retention_catalog_summary_needs_cleanup?(summary, cutoff_ms)
+      :missing -> false
+      :unknown -> true
+    end
+  end
+
+  defp retention_catalog_cleanup_needed?(_catalog, _camera_name, _cutoff_ms, _fallback?),
+    do: false
+
+  defp retention_catalog_camera_summary(%{cache_key: key}, camera_name) do
+    table = ensure_retention_catalog_cache_table()
+    camera_key = retention_catalog_camera_key(key, camera_name)
+    known_camera_key = retention_catalog_known_camera_key(key, camera_name)
+
+    case :ets.lookup(table, camera_key) do
+      [{^camera_key, hours}] when is_map(hours) ->
+        {:hours, hours}
+
+      _missing_hours ->
+        case :ets.lookup(table, known_camera_key) do
+          [{^known_camera_key, summary}] when is_map(summary) -> {:summary, summary}
+          [{^known_camera_key, true}] -> :unknown
+          _missing -> :missing
+        end
+    end
+  end
+
+  defp retention_catalog_camera_summary(%{cameras: cameras}, camera_name) when is_map(cameras) do
+    case Map.fetch(cameras, camera_name) do
+      {:ok, hours} when is_map(hours) -> {:hours, hours}
+      {:ok, _other} -> :unknown
+      :error -> :missing
+    end
+  end
+
+  defp retention_catalog_camera_summary(_catalog, _camera_name), do: :missing
+
+  defp retention_catalog_hours_need_cleanup?(hours, cutoff_ms) when is_map(hours) do
+    cutoff_hour_key = cutoff_hour_key(cutoff_ms)
+
+    Enum.any?(hours, fn {hour_key, placements} ->
+      hour_key == cutoff_hour_key or
+        catalog_hour_needs_retention?(hour_key, List.wrap(placements), cutoff_ms)
+    end)
+  end
+
+  defp retention_catalog_summary_needs_cleanup?(summary, cutoff_ms) when is_map(summary) do
+    cond do
+      positive_count?(Map.get(summary, :retention_pending_count)) ->
+        true
+
+      not positive_count?(Map.get(summary, :segment_count)) ->
+        false
+
+      is_integer(Map.get(summary, :from_unix_ms)) ->
+        Map.get(summary, :from_unix_ms) < cutoff_hour_end_ms(cutoff_ms)
+
+      true ->
+        true
+    end
+  end
+
+  defp cutoff_hour_end_ms(cutoff_ms) do
+    with hour_key when is_binary(hour_key) <- cutoff_hour_key(cutoff_ms),
+         {:ok, hour_end_ms} <- StorageLayout.hour_end_ms(hour_key) do
+      hour_end_ms
+    else
+      _other -> cutoff_ms
+    end
+  end
+
+  defp cutoff_hour_key(cutoff_ms) do
+    with {:ok, relative} <- StorageLayout.archive_fmp4_relative_for_unix_ms(cutoff_ms),
+         hour_key <- Path.dirname(relative),
+         true <- StorageLayout.valid_hour_key?(hour_key) do
+      hour_key
+    else
+      _other -> nil
+    end
+  end
+
+  defp retention_catalog_camera_summary(summary) when is_map(summary), do: summary
+  defp retention_catalog_camera_summary(_summary), do: true
+
+  defp positive_count?(value) when is_integer(value), do: value > 0
+  defp positive_count?(_value), do: false
 
   defp retention_catalog_candidate_hour_dirs(hours, volume, base_dir, cutoff_ms)
        when is_map(hours) do
@@ -1756,9 +1854,12 @@ defmodule SesameDvr.Retention.Cleaner do
         clear_retention_catalog_cache(table, key)
 
         cameras
-        |> Map.keys()
-        |> Enum.each(fn camera_name ->
-          :ets.insert(table, {retention_catalog_known_camera_key(key, camera_name), true})
+        |> Enum.each(fn {camera_name, summary} ->
+          :ets.insert(
+            table,
+            {retention_catalog_known_camera_key(key, camera_name),
+             retention_catalog_camera_summary(summary)}
+          )
         end)
 
         :ets.insert(table, {retention_catalog_meta_key(key), System.monotonic_time(:millisecond)})
