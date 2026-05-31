@@ -101,9 +101,9 @@ defmodule SesameDvr.Storage.VolumeStatus do
 
   defp volume_status(%Volume{} = volume, require_mountpoints, mounts, opts) do
     root = Path.expand(volume.root)
-    root_exists? = exists?(root, opts)
     mount = mount_for_path(root, mounts)
     exact_mountpoint? = match?(%{mountPoint: ^root}, mount)
+    root_exists? = root_exists?(root, exact_mountpoint?, opts)
     df = df(root, opts)
     disk = if match?({:ok, _disk}, df), do: elem(df, 1), else: %{}
     disk_error = if match?({:error, _reason}, df), do: elem(df, 1), else: nil
@@ -258,6 +258,9 @@ defmodule SesameDvr.Storage.VolumeStatus do
       _other -> File.exists?(path)
     end
   end
+
+  defp root_exists?(_root, true, _opts), do: true
+  defp root_exists?(root, _exact_mountpoint?, opts), do: exists?(root, opts)
 
   defp df(path, opts) do
     case Keyword.get(opts, :df) do

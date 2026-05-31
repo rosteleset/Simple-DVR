@@ -229,11 +229,10 @@ defmodule SesameDvr.Storage.VolumeManager do
   @impl true
   def handle_cast({:merge_cursors, cursors}, state) when is_map(cursors) do
     config = Store.get()
-    {snapshot, state} = config_snapshot(config, [include_catalog_counts: false], state)
     state = maybe_load_cursors(config, state)
     merged = Map.merge(state.cursors, cursors)
 
-    {:noreply, maybe_persist_cursors(config, snapshot, {:ok, nil, nil}, merged, state)}
+    {:noreply, maybe_persist_cursors(merged, state)}
   end
 
   @impl true
@@ -569,21 +568,24 @@ defmodule SesameDvr.Storage.VolumeManager do
     %{state | cursors: cursors}
   end
 
-  defp maybe_persist_cursors(config, snapshot, {:ok, _volume, _status}, cursors, state) do
+  defp maybe_persist_cursors(_config, _snapshot, {:ok, _volume, _status}, cursors, state) do
+    maybe_persist_cursors(cursors, state)
+  end
+
+  defp maybe_persist_cursors(cursors, state) do
     if cursors != state.cursors do
       state
       |> Map.merge(%{cursors: cursors, cursors_dirty?: true})
-      |> schedule_cursor_persist(config, snapshot)
+      |> schedule_cursor_persist()
     else
       state
     end
   end
 
-  defp schedule_cursor_persist(state, config, snapshot) do
+  defp schedule_cursor_persist(state) do
     case cursor_persist_interval_ms() do
       0 ->
-        persist_cursors(config, snapshot, state.cursors)
-        Map.merge(state, %{cursors_dirty?: false, cursor_persist_timer_ref: nil})
+        flush_cursor_persist(state)
 
       delay_ms ->
         case Map.get(state, :cursor_persist_timer_ref) do

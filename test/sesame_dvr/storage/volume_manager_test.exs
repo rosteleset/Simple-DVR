@@ -342,6 +342,48 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
              VolumeManager.select_volume(passed_config, "cam1", opts)
   end
 
+  test "merge_cursors does not refresh the storage snapshot on the hot path" do
+    root = tmp_dir()
+    volume = %Volume{id: "a", root: Path.join(root, "a")}
+    config = config([volume], %WritePolicy{type: "single", volume_id: "a"})
+
+    old_config = :sys.get_state(Store)
+    old_volume_manager = :sys.get_state(VolumeManager)
+    old_interval = Application.get_env(:sesame_dvr, :storage_volume_cursor_persist_interval_ms)
+
+    on_exit(fn ->
+      restore_env(:storage_volume_cursor_persist_interval_ms, old_interval)
+      :sys.replace_state(Store, fn _state -> old_config end)
+      :sys.replace_state(VolumeManager, fn _state -> old_volume_manager end)
+      File.rm_rf(root)
+    end)
+
+    Application.put_env(:sesame_dvr, :storage_volume_cursor_persist_interval_ms, 60_000)
+    :sys.replace_state(Store, fn _state -> config end)
+
+    :sys.replace_state(VolumeManager, fn _state ->
+      %{
+        snapshot: nil,
+        snapshot_cached_at_ms: nil,
+        snapshot_cache_key: nil,
+        cursors: %{},
+        cursors_loaded?: true,
+        cursors_dirty?: false,
+        cursor_persist_timer_ref: nil,
+        writer_fallbacks: %{}
+      }
+    end)
+
+    VolumeManager.merge_cursors(%{{:camera, "cam1"} => "a"})
+
+    assert eventually(fn ->
+             state = :sys.get_state(VolumeManager)
+
+             state.cursors == %{{:camera, "cam1"} => "a"} and
+               state.cursors_dirty? == true and is_nil(state.snapshot)
+           end)
+  end
+
   test "select_volume debounces cursor persistence off the writer path" do
     root = tmp_dir()
     volume_a = %Volume{id: "a", root: Path.join(root, "a")}

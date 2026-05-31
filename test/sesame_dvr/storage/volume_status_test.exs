@@ -187,6 +187,52 @@ defmodule SesameDvr.Storage.VolumeStatusTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "skips root existence checks for exact mountpoints" do
+    root = tmp_dir()
+    volume = %Volume{id: "mounted", root: root}
+
+    config = %Config{
+      storage: %Storage{
+        require_mountpoints: true,
+        volumes: [volume]
+      }
+    }
+
+    mountinfo = "1 0 8:1 / #{root} rw,relatime - ext4 /dev/sdb1 rw\n"
+
+    snapshot =
+      VolumeStatus.snapshot(config,
+        mountinfo: mountinfo,
+        exists?: fn ^root -> flunk("exact mountpoint should not call File.exists?") end,
+        df: fn ^root -> {:ok, disk(200, 300, 40)} end
+      )
+
+    assert %{online: true, exactMountpoint: true, mounted: true} = volume(snapshot, "mounted")
+  end
+
+  test "still checks ordinary directories when mountpoints are not required" do
+    root = tmp_dir()
+    volume = %Volume{id: "ordinary", root: root}
+
+    config = %Config{
+      storage: %Storage{
+        require_mountpoints: false,
+        volumes: [volume]
+      }
+    }
+
+    mountinfo = "1 0 8:1 / / rw,relatime - ext4 /dev/root rw\n"
+
+    snapshot =
+      VolumeStatus.snapshot(config,
+        mountinfo: mountinfo,
+        exists?: fn ^root -> true end,
+        df: fn ^root -> {:ok, disk(200, 300, 40)} end
+      )
+
+    assert %{online: true, exactMountpoint: false, mounted: true} = volume(snapshot, "ordinary")
+  end
+
   test "includes non-blocking production readiness diagnostics" do
     root = tmp_dir()
     root_a = Path.join(root, "a")
