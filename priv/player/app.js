@@ -94,6 +94,7 @@
     motionIntervals: [],
     motionLoadTimer: null,
     motionTimer: null,
+    motionIntervalsSignature: "",
     motionLoadedKey: null,
     motionLoadingKey: null,
     motionRequestSeq: 0,
@@ -291,6 +292,7 @@
       state.exportEnd = null;
       state.exportSelectionEnabled = false;
       state.motionIntervals = [];
+      state.motionIntervalsSignature = "";
       state.motionRequestSeq += 1;
       resetMotionPlaybackWindows();
       clearDvrTimers();
@@ -1015,6 +1017,7 @@
       state.rangesBucketSeconds = Math.max(0, Math.floor(Number(data.bucketSeconds) || 0));
       if (state.ranges.length === 0) {
         state.motionIntervals = [];
+        state.motionIntervalsSignature = "";
         state.motionLoadedKey = null;
         state.motionLoadingKey = null;
         resetMotionPlaybackWindows();
@@ -1033,6 +1036,7 @@
       state.rangesLoadedKey = null;
       state.rangesBucketSeconds = 0;
       state.motionIntervals = [];
+      state.motionIntervalsSignature = "";
       state.motionLoadedKey = null;
       state.motionLoadingKey = null;
       resetMotionPlaybackWindows();
@@ -1128,7 +1132,6 @@
     if (!state.dvrEnabled || !state.viewStart || !state.viewEnd || state.viewEnd <= state.viewStart) return;
     const key = motionViewKey();
     if (!key) {
-      state.motionIntervals = [];
       state.motionLoadedKey = null;
       state.motionLoadingKey = null;
       return;
@@ -1156,12 +1159,17 @@
       const intervals = await fetchMotionIntervals(path);
       if (requestSeq !== state.motionRequestSeq) return;
 
+      const signature = motionIntervalsSignature(intervals);
+      if (signature !== state.motionIntervalsSignature) {
+        resetMotionPlaybackWindows({ keepPlaybackPosition: true });
+      }
       state.motionIntervals = intervals;
+      state.motionIntervalsSignature = signature;
       state.motionLoadedKey = key;
       renderTimeline();
     } catch (_error) {
       if (requestSeq === state.motionRequestSeq) {
-        state.motionIntervals = [];
+        // Keep the last valid event timeline; transient refresh failures should not erase controls.
         state.motionLoadedKey = null;
       }
     } finally {
@@ -1221,8 +1229,8 @@
   }
 
   function invalidateMotionIntervals() {
+    // Playback jump windows are refreshed on demand; periodic timeline refresh should not drop them.
     state.motionLoadedKey = null;
-    resetMotionPlaybackWindows({ keepPlaybackPosition: true });
     ensureMotionIntervalsForView();
   }
 
@@ -1287,6 +1295,21 @@
           ["motion", "idle", "unavailable"].includes(interval.state)
       )
       .sort((left, right) => left.from - right.from || left.to - right.to);
+  }
+
+  function motionIntervalsSignature(intervals) {
+    if (!Array.isArray(intervals) || intervals.length === 0) return "";
+
+    return intervals
+      .map((interval) =>
+        [
+          Math.round(interval.from),
+          Math.round(interval.to),
+          interval.state,
+          interval.deviceId
+        ].join(":")
+      )
+      .join("|");
   }
 
   function normalizeRanges(ranges) {
