@@ -118,11 +118,14 @@ defmodule SesameDvr.Ingest.ArchiveCacheDropQueue do
         value
 
       :undefined ->
-        value = truthy?(System.get_env(@enabled_env))
+        value = env_enabled?(System.get_env(@enabled_env))
         :persistent_term.put(@enabled_cache_key, value)
         value
     end
   end
+
+  defp env_enabled?(nil), do: true
+  defp env_enabled?(value), do: truthy?(value)
 
   defp truthy?(value) when value in [true, 1, "1", "true", "TRUE", "yes", "YES", "on", "ON"],
     do: true
