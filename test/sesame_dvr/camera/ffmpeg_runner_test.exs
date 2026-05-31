@@ -154,7 +154,7 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     Process.cancel_timer(second_state.restart_timer)
   end
 
-  test "uses faster capped restart backoff during runner startup recovery window" do
+  test "does not reduce configured restart backoff during runner startup recovery window" do
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream", enabled: true}
 
     state = %{
@@ -175,8 +175,8 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     assert next_state.restart_failures == 3
 
     delay_ms = Process.read_timer(next_state.restart_timer)
-    assert delay_ms > 30_000
-    assert delay_ms <= 50_000
+    assert delay_ms >= 59_000
+    assert delay_ms <= 70_000
 
     Process.cancel_timer(next_state.restart_timer)
   end

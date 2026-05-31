@@ -867,7 +867,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     |> normalize_int(default, 0)
   end
 
-  defp safe_call(server, message, timeout, fallback \\ {:error, :timeout}) do
+  defp safe_call(server, message, timeout, fallback) do
     GenServer.call(server, message, timeout)
   catch
     :exit, {:timeout, _call} -> fallback

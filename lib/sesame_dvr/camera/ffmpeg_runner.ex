@@ -6,6 +6,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   require Logger
 
   alias SesameDvr.Camera.FFmpegLogStore
+  alias SesameDvr.Camera.FFmpegStartGate
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
@@ -30,6 +31,8 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   @startup_restart_base_delay_ms 10_000
   @startup_restart_backoff_max_ms 60_000
   @startup_restart_jitter_max_ms 10_000
+  @start_gate_release_check_ms 1_000
+  @start_gate_max_hold_ms 10_000
   @compact_memory_threshold_bytes 1_000_000
   @metadata_persist_retry_ms 60_000
 
@@ -84,6 +87,9 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       ffmpeg_started_at_unix: nil,
       runner_started_at_ms: runner_started_at_ms,
       restart_timer: startup_timer,
+      start_gate_ref: nil,
+      start_gate_granted_at_ms: nil,
+      start_gate_release_timer: nil,
       restart_failures: 0,
       restart_delay_ms: config.ffmpeg_restart_delay_ms,
       camera_stop_timeout_ms: config.camera_stop_timeout_ms,
@@ -107,23 +113,37 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
   @impl true
   def handle_info(:start_ffmpeg, state) do
-    state = refresh_runtime_state(state)
-    config = Store.get()
+    maybe_start_ffmpeg(state, :reserve_start_slot)
+  end
 
-    cond do
-      not state.recording_enabled ->
-        noreply(state |> Map.put(:restart_timer, nil) |> Map.put(:stopping_for_restart, false))
+  @impl true
+  def handle_info({:ffmpeg_start_gate_granted, ref}, %{start_gate_ref: ref} = state) do
+    state =
+      state
+      |> Map.put(:start_gate_granted_at_ms, System.monotonic_time(:millisecond))
+      |> Map.put(:start_gate_release_timer, nil)
 
-      Map.get(state, :stopping_for_restart) == true and producer_alive?(state) ->
-        timer = Process.send_after(self(), :start_ffmpeg, @signal_poll_ms)
-        noreply(%{state | restart_timer: timer})
+    maybe_start_ffmpeg(state, {:reserved_start_slot, ref})
+  end
 
-      producer_alive?(state) ->
-        noreply(%{state | restart_timer: nil})
+  def handle_info({:ffmpeg_start_gate_granted, ref}, state) do
+    FFmpegStartGate.release(ref)
+    {:noreply, state}
+  end
 
-      true ->
-        do_start_ffmpeg(config, Map.put(state, :stopping_for_restart, false))
+  @impl true
+  def handle_info({:ffmpeg_start_gate_release_check, ref}, %{start_gate_ref: ref} = state) do
+    state = %{state | start_gate_release_timer: nil}
+
+    if start_gate_release_ready?(state) do
+      noreply(release_start_gate(state), :hibernate)
+    else
+      noreply(schedule_start_gate_release_check(state))
     end
+  end
+
+  def handle_info({:ffmpeg_start_gate_release_check, _ref}, state) do
+    {:noreply, state}
   end
 
   @impl true
@@ -178,7 +198,59 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     {:noreply, state}
   end
 
-  defp do_start_ffmpeg(config, state) do
+  defp maybe_start_ffmpeg(state, start_slot) do
+    state = refresh_runtime_state(state)
+    config = Store.get()
+
+    cond do
+      not state.recording_enabled ->
+        noreply(
+          state
+          |> release_start_gate()
+          |> Map.put(:restart_timer, nil)
+          |> Map.put(:stopping_for_restart, false)
+        )
+
+      Map.get(state, :stopping_for_restart) == true and producer_alive?(state) ->
+        timer = Process.send_after(self(), :start_ffmpeg, @signal_poll_ms)
+
+        state
+        |> release_start_gate()
+        |> Map.put(:restart_timer, timer)
+        |> noreply()
+
+      producer_alive?(state) ->
+        state
+        |> release_start_gate()
+        |> Map.put(:restart_timer, nil)
+        |> noreply()
+
+      true ->
+        maybe_reserve_start_slot(config, Map.put(state, :stopping_for_restart, false), start_slot)
+    end
+  end
+
+  defp maybe_reserve_start_slot(_config, state, :reserve_start_slot) do
+    case Map.get(state, :start_gate_ref) do
+      ref when is_reference(ref) ->
+        noreply(state)
+
+      _other ->
+        ref = FFmpegStartGate.request(state.camera.name)
+
+        state
+        |> Map.put(:start_gate_ref, ref)
+        |> Map.put(:start_gate_granted_at_ms, nil)
+        |> Map.put(:restart_timer, nil)
+        |> noreply()
+    end
+  end
+
+  defp maybe_reserve_start_slot(config, state, {:reserved_start_slot, ref}) do
+    do_start_ffmpeg(config, state, ref)
+  end
+
+  defp do_start_ffmpeg(config, state, start_gate_ref) do
     if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
 
     producer_module = Producer.module(config, state.camera)
@@ -212,6 +284,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
             metadata_persisted: false,
             metadata_persist_attempt_ms: nil
           })
+          |> maybe_hold_start_gate(start_gate_ref)
 
         noreply(next_state, :hibernate)
 
@@ -227,6 +300,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
               camera_stop_timeout_ms: config.camera_stop_timeout_ms
             })
           )
+          |> release_start_gate()
 
         noreply(next_state, :hibernate)
 
@@ -251,6 +325,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
               camera_stop_timeout_ms: config.camera_stop_timeout_ms
             })
           )
+          |> release_start_gate()
 
         noreply(next_state, :hibernate)
     end
@@ -266,6 +341,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       log_event(state.camera.name, :warning, "ingest producer restart requested: #{reason}")
 
       if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
+      state = release_start_gate(state)
 
       next_state =
         case stop_ffmpeg(state) do
@@ -278,6 +354,9 @@ defmodule SesameDvr.Camera.FFmpegRunner do
             |> Map.put(:producer_handle, nil)
             |> Map.put(:ffmpeg_started_at_unix, nil)
             |> Map.put(:restart_timer, nil)
+            |> Map.put(:start_gate_ref, nil)
+            |> Map.put(:start_gate_granted_at_ms, nil)
+            |> Map.put(:start_gate_release_timer, nil)
             |> Map.put(:stopping_for_restart, false)
             |> Map.put(:metadata_persisted, false)
             |> Map.put(:metadata_persist_attempt_ms, nil)
@@ -299,6 +378,9 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
             state
             |> Map.put(:restart_timer, timer)
+            |> Map.put(:start_gate_ref, nil)
+            |> Map.put(:start_gate_granted_at_ms, nil)
+            |> Map.put(:start_gate_release_timer, nil)
             |> Map.put(:stopping_for_restart, true)
             |> Map.put(:metadata_persisted, false)
             |> Map.put(:metadata_persist_attempt_ms, nil)
@@ -314,12 +396,15 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
   @impl true
   def terminate(_reason, state) do
+    release_start_gate(state)
     stop_ffmpeg(state)
     RuntimeState.clear_status(state.camera.name)
     :ok
   end
 
   defp schedule_restart(state) do
+    state = release_start_gate(state)
+
     if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
 
     restart_failures = restart_failures(state) + 1
@@ -349,6 +434,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
   defp recover_missing_ffmpeg(%{recording_enabled: false} = state) do
     if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
+    state = release_start_gate(state)
 
     if producer_alive?(state) do
       log_event(state.camera.name, :info, "ingest producer health check stopped disabled runtime")
@@ -360,6 +446,9 @@ defmodule SesameDvr.Camera.FFmpegRunner do
         producer_handle: nil,
         ffmpeg_started_at_unix: nil,
         restart_timer: nil,
+        start_gate_ref: nil,
+        start_gate_granted_at_ms: nil,
+        start_gate_release_timer: nil,
         stopping_for_restart: false,
         restart_failures: 0,
         log_partial: "",
@@ -373,6 +462,9 @@ defmodule SesameDvr.Camera.FFmpegRunner do
         producer_handle: nil,
         ffmpeg_started_at_unix: nil,
         restart_timer: nil,
+        start_gate_ref: nil,
+        start_gate_granted_at_ms: nil,
+        start_gate_release_timer: nil,
         stopping_for_restart: false,
         restart_failures: 0,
         metadata_persisted: false,
@@ -439,6 +531,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       |> Map.put(:log_partial, "")
       |> Map.put(:metadata_persisted, false)
       |> Map.put(:metadata_persist_attempt_ms, nil)
+      |> release_start_gate()
 
     if state.recording_enabled do
       schedule_restart(state)
@@ -519,6 +612,100 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     }
   end
 
+  defp maybe_hold_start_gate(state, ref) when is_reference(ref) do
+    state =
+      state
+      |> Map.put(:start_gate_ref, ref)
+      |> Map.put(
+        :start_gate_granted_at_ms,
+        Map.get(state, :start_gate_granted_at_ms) || System.monotonic_time(:millisecond)
+      )
+
+    if start_gate_release_ready?(state) do
+      release_start_gate(state)
+    else
+      schedule_start_gate_release_check(state)
+    end
+  end
+
+  defp maybe_hold_start_gate(state, _ref), do: state
+
+  defp release_start_gate(state) do
+    case Map.get(state, :start_gate_release_timer) do
+      timer when is_reference(timer) -> Process.cancel_timer(timer)
+      _other -> :ok
+    end
+
+    case Map.get(state, :start_gate_ref) do
+      ref when is_reference(ref) -> FFmpegStartGate.release(ref)
+      _other -> :ok
+    end
+
+    state
+    |> Map.put(:start_gate_ref, nil)
+    |> Map.put(:start_gate_granted_at_ms, nil)
+    |> Map.put(:start_gate_release_timer, nil)
+  end
+
+  defp schedule_start_gate_release_check(state) do
+    case Map.get(state, :start_gate_ref) do
+      ref when is_reference(ref) ->
+        case Map.get(state, :start_gate_release_timer) do
+          timer when is_reference(timer) -> Process.cancel_timer(timer)
+          _other -> :ok
+        end
+
+        timer =
+          Process.send_after(
+            self(),
+            {:ffmpeg_start_gate_release_check, ref},
+            @start_gate_release_check_ms
+          )
+
+        Map.put(state, :start_gate_release_timer, timer)
+
+      _other ->
+        state
+    end
+  end
+
+  defp start_gate_release_ready?(state) do
+    not producer_alive?(state) or producer_has_input?(state) or start_gate_hold_expired?(state)
+  end
+
+  defp start_gate_hold_expired?(state) do
+    case Map.get(state, :start_gate_granted_at_ms) do
+      granted_at_ms when is_integer(granted_at_ms) ->
+        System.monotonic_time(:millisecond) - granted_at_ms >= @start_gate_max_hold_ms
+
+      _other ->
+        true
+    end
+  end
+
+  defp producer_has_input?(state) do
+    if producer_alive?(state) do
+      runtime_info = producer_runtime_info(state, persist_metadata: false)
+      stats = Map.get(runtime_info, :ingest_stats, %{})
+
+      Enum.any?([:lastPacketUnixMs, :packetsTotal, :bytesIn, :writePacketNs], fn key ->
+        stat_int(stats, key) > 0
+      end)
+    else
+      false
+    end
+  end
+
+  defp stat_int(stats, key) when is_map(stats) and is_atom(key) do
+    case Map.get(stats, key) || Map.get(stats, Atom.to_string(key)) do
+      value when is_integer(value) -> value
+      value when is_float(value) -> trunc(value)
+      _other -> 0
+    end
+  end
+
+  defp stat_int(_stats, _key), do: 0
+
   defp producer_module(%{producer_module: producer_module}) when is_atom(producer_module) do
     producer_module
   end
@@ -566,7 +753,10 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     %{
       enabled: Map.get(state, :recording_enabled, false),
       running: running,
-      restarting: not is_nil(state.restart_timer),
+      restarting:
+        not running and
+          (not is_nil(Map.get(state, :restart_timer)) or
+             not is_nil(Map.get(state, :start_gate_ref))),
       restart_failures: restart_failures(state),
       os_pid: Map.get(state, :os_pid),
       ffmpeg_started_at_unix: started_at_unix,
@@ -764,7 +954,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     configured_delay_ms = max(restart_delay_ms(state), 1)
 
     if startup_fast_restart?(state) do
-      min(configured_delay_ms, @startup_restart_base_delay_ms)
+      max(configured_delay_ms, @startup_restart_base_delay_ms)
     else
       configured_delay_ms
     end

@@ -43,6 +43,7 @@ defmodule SesameDvr.Application do
   defp dvr_children do
     [
       {SesameDvr.Camera.RuntimeState, []},
+      {SesameDvr.Camera.FFmpegStartGate, []},
       {SesameDvr.Camera.FFmpegLogStore, []},
       {SesameDvr.Camera.FFprobeStore, []},
       {SesameDvr.EdgeAgents.AuthRateLimiter, []},
