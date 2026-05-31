@@ -11,10 +11,12 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
   @catalog_flush_delay_ms 30_000
   @catalog_force_flush_ms 60_000
+  @volume_index_flush_ms 5 * 60 * 1_000
   @retry_delay_ms 5_000
   @catalog_writer_cache_ttl_ms 5 * 60 * 1_000
   @catalog_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS"
   @catalog_force_flush_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
+  @volume_index_flush_env "SESAME_DVR_ARCHIVE_INDEX_VOLUME_FLUSH_MS"
   @heap_shrink_threshold_bytes 32 * 1024 * 1024
   @default_shard_count 64
   @shard_count_env :archive_catalog_queue_shards
@@ -120,6 +122,14 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
            env_int(@catalog_force_flush_env, @catalog_force_flush_ms),
            0
          ),
+       volume_index_flush_ms:
+         option_ms(
+           opts,
+           :volume_index_flush_ms,
+           env_int(@volume_index_flush_env, @volume_index_flush_ms),
+           0
+         ),
+       last_volume_index_flush_ms: nil,
        retry_delay_ms: option_ms(opts, :retry_delay_ms, @retry_delay_ms, 0),
        flushes: 0,
        failures: 0
@@ -129,8 +139,14 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   @impl true
   def terminate(_reason, state) do
     case pending_catalog_updates(state) do
-      [] -> :ok
-      updates -> FileContract.flush_archive_catalog_updates(updates)
+      [] ->
+        :ok
+
+      updates ->
+        updates =
+          Enum.map(updates, &put_shard_writer_opts(&1, state, true))
+
+        FileContract.flush_archive_catalog_updates(updates)
     end
 
     :ok
@@ -171,6 +187,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        catalogFlushes: state.flushes,
        catalogFlushDelayMs: state.catalog_flush_delay_ms,
        catalogForceFlushMs: state.catalog_force_flush_ms,
+       volumeIndexFlushMs: state.volume_index_flush_ms,
+       lastVolumeIndexFlushMs: state.last_volume_index_flush_ms,
        failures: state.failures
      }, state}
   end
@@ -260,18 +278,29 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   end
 
   defp flush_catalog_updates(%{catalog_updates: catalog_updates} = state) do
+    now_ms = System.monotonic_time(:millisecond)
+    include_volume_index? = volume_index_flush_due?(state, now_ms)
+
     updates =
       catalog_updates
       |> Map.values()
-      |> Enum.map(&put_shard_writer_opts(&1, state))
+      |> Enum.map(&put_shard_writer_opts(&1, state, include_volume_index?))
 
     case FileContract.flush_archive_catalog_updates(updates) do
       :ok ->
+        last_volume_index_flush_ms =
+          if include_volume_index? do
+            now_ms
+          else
+            state.last_volume_index_flush_ms
+          end
+
         {:ok,
          %{
            state
            | catalog_updates: %{},
              dirty_since_ms: nil,
+             last_volume_index_flush_ms: last_volume_index_flush_ms,
              flushes: state.flushes + 1
          }}
 
@@ -287,7 +316,11 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
   defp pending_catalog_updates(_state), do: []
 
-  defp put_shard_writer_opts(%{target: %{volume: %Volume{} = volume}} = update, state) do
+  defp put_shard_writer_opts(
+         %{target: %{volume: %Volume{} = volume}} = update,
+         state,
+         include_volume_index?
+       ) do
     base_writer_id = HourIndex.writer_id_for_volume(volume)
     writer_id = "#{base_writer_id}-catalog-shard-#{state.shard_index}"
 
@@ -297,6 +330,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       |> Keyword.put(:writer_id, writer_id)
       |> Keyword.put_new(:hour_index_writer_id, base_writer_id)
       |> Keyword.put(:load_writer_only, true)
+      |> Keyword.put(:skip_volume_index, not include_volume_index?)
       # Each catalog shard is the only writer for its shard writer_id. Keep its
       # own just-saved indexes warm across normal flush intervals.
       |> Keyword.put(:camera_index_cache_ttl_ms, catalog_writer_cache_ttl_ms(state))
@@ -305,7 +339,25 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     Map.put(update, :opts, opts)
   end
 
-  defp put_shard_writer_opts(update, _state), do: update
+  defp put_shard_writer_opts(update, _state, _include_volume_index?), do: update
+
+  defp volume_index_flush_due?(state, now_ms) do
+    interval_ms = Map.get(state, :volume_index_flush_ms, @volume_index_flush_ms)
+
+    cond do
+      not is_integer(interval_ms) or interval_ms <= 0 ->
+        true
+
+      is_nil(state.last_volume_index_flush_ms) ->
+        true
+
+      now_ms - state.last_volume_index_flush_ms >= interval_ms ->
+        true
+
+      true ->
+        false
+    end
+  end
 
   defp catalog_writer_cache_ttl_ms(state) do
     [
@@ -407,6 +459,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       shardCount: length(stats),
       catalogFlushDelayMs: max_stats(stats, :catalogFlushDelayMs),
       catalogForceFlushMs: max_stats(stats, :catalogForceFlushMs),
+      volumeIndexFlushMs: max_stats(stats, :volumeIndexFlushMs),
       shards: stats
     }
 

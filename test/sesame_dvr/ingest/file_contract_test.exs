@@ -254,6 +254,48 @@ defmodule SesameDvr.Ingest.FileContractTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "can skip volume index updates for hot catalog flushes" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy")}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 14:30:00Z], :millisecond)
+
+    assert {:ok, target} =
+             FileContract.archive_segment_target(config, camera, unix_ms,
+               volume: volume,
+               tmp_suffix: "skip-volume-index"
+             )
+
+    assert {:ok, ^target} =
+             FileContract.write_archive_segment(target, "segment",
+               register_index: false,
+               segment_metadata: %{duration: 4.0, duration_exact: true}
+             )
+
+    assert {:ok, [catalog_update]} =
+             FileContract.register_archive_segments(
+               [{target, [segment_duration: 4, segment_metadata: %{duration: 4.0}]}],
+               defer_global_catalog: true
+             )
+
+    skip_volume_update =
+      Map.update(catalog_update, :opts, [skip_volume_index: true], fn opts ->
+        Keyword.put(opts, :skip_volume_index, true)
+      end)
+
+    assert :ok = FileContract.flush_archive_catalog_updates([skip_volume_update])
+    assert {:ok, camera_index} = CameraIndex.load(volume, "cam1")
+    assert [%{summary: %{count: 1}}] = camera_index.hours["2024/06/15/14"]
+    assert VolumeIndex.load(volume) == :error
+
+    assert :ok = FileContract.flush_archive_catalog_updates([catalog_update])
+    assert {:ok, volume_index} = VolumeIndex.load(volume)
+    assert %{hour_count: 1, segment_count: 1} = volume_index.cameras["cam1"]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "moves staged archive fmp4 segment when index writes are deferred" do
     root = tmp_dir()
     config = %Config{dvr_root: Path.join(root, "legacy")}

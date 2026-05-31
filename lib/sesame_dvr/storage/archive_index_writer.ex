@@ -10,7 +10,7 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
     updates = normalize_hour_updates(updates)
 
     with {:ok, camera_indexes} <- CameraIndex.upsert_hours(volume, updates, opts),
-         {:ok, _volume_index} <- VolumeIndex.upsert_cameras(volume, camera_indexes, opts),
+         :ok <- maybe_upsert_volume_index(volume, camera_indexes, opts),
          :ok <- maybe_upsert_legacy_global_catalog(volume, updates, opts) do
       :ok
     else
@@ -117,6 +117,22 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
   defp normalize_delete_hour_keys(hour_keys) when is_list(hour_keys), do: hour_keys
   defp normalize_delete_hour_keys(hour_key) when is_binary(hour_key), do: [hour_key]
   defp normalize_delete_hour_keys(_other), do: []
+
+  defp maybe_upsert_volume_index(volume, camera_indexes, opts) do
+    if Keyword.get(opts, :skip_volume_index, false) == true do
+      :ok
+    else
+      do_upsert_volume_index(volume, camera_indexes, opts)
+    end
+  end
+
+  defp do_upsert_volume_index(volume, camera_indexes, opts) do
+    case VolumeIndex.upsert_cameras(volume, camera_indexes, opts) do
+      {:ok, _volume_index} -> :ok
+      {:error, _reason} = error -> error
+      :error -> {:error, :archive_index_failed}
+    end
+  end
 
   defp maybe_upsert_legacy_global_catalog(volume, updates, opts) do
     if legacy_global_catalog_updates_enabled?(opts) do
