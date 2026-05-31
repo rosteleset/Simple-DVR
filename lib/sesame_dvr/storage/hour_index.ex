@@ -29,7 +29,7 @@ defmodule SesameDvr.Storage.HourIndex do
 
   def load(hour_path, opts \\ []) when is_binary(hour_path) do
     hour_path
-    |> index_paths()
+    |> index_paths(opts)
     |> Enum.flat_map(fn index_path ->
       case load_index_path(index_path) do
         {:ok, index} -> [{index_path, index}]
@@ -66,6 +66,14 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp filename_for_writer_id(writer_id),
     do: IndexNaming.filename(@filename, @filename_prefix, @filename_suffix, writer_id)
+
+  defp index_paths(hour_path, opts) do
+    if Keyword.get(opts, :load_writer_only, false) do
+      [path(hour_path, opts)]
+    else
+      index_paths(hour_path)
+    end
+  end
 
   defp index_paths(hour_path) do
     hour_path
@@ -119,7 +127,12 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp normalize_loaded_index(hour_path, %{segments: segments} = index, opts)
        when is_list(segments) do
-    existing_segments = existing_segments(segments, hour_path)
+    existing_segments =
+      if Keyword.get(opts, :validate_loaded_segments, true) do
+        existing_segments(segments, hour_path)
+      else
+        segments
+      end
 
     if length(existing_segments) == length(segments) do
       index
@@ -936,11 +949,7 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp folder_fingerprint(hour_path, segments, opts, file_count) when is_integer(file_count) do
-    stat =
-      case File.stat(hour_path) do
-        {:ok, stat} -> stat
-        {:error, _reason} -> nil
-      end
+    stat = maybe_stat_hour_path(hour_path, opts)
 
     %{
       mtime: stat && stat.mtime,
@@ -948,6 +957,17 @@ defmodule SesameDvr.Storage.HourIndex do
       file_count: file_count,
       samples: maybe_sampled_file_stats(hour_path, segments, opts)
     }
+  end
+
+  defp maybe_stat_hour_path(hour_path, opts) do
+    if Keyword.get(opts, :fingerprint_dir_stat, true) do
+      case File.stat(hour_path) do
+        {:ok, stat} -> stat
+        {:error, _reason} -> nil
+      end
+    else
+      nil
+    end
   end
 
   defp maybe_sampled_file_stats(hour_path, segments, opts) do
