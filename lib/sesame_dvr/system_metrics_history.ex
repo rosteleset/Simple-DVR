@@ -464,6 +464,9 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp write_file(path, content, modes) do
+    # The history directory is stable after startup. Avoid mkdir_p on every
+    # periodic sample and only repair the directory when the write proves it is
+    # missing.
     case File.write(path, content, modes) do
       :ok ->
         :ok

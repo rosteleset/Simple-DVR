@@ -373,6 +373,43 @@ defmodule SesameDvr.OnvifTest do
              EventStore.list(device_id, %{"limit" => "10"})
   end
 
+  test "stores ONVIF events without preparing the event directory on every append" do
+    dir =
+      Path.join(System.tmp_dir!(), "sms_onvif_events_dir_#{System.unique_integer([:positive])}")
+
+    old_state = :sys.get_state(EventStore)
+
+    on_exit(fn ->
+      :sys.replace_state(EventStore, fn _state -> old_state end)
+      File.rm_rf(dir)
+    end)
+
+    :sys.replace_state(EventStore, fn _old_state ->
+      %{dir: dir, event_dirs_ready: MapSet.new(), trim_next_at: %{}, recent_ids: %{}}
+    end)
+
+    assert :ok =
+             EventStore.append(
+               "dev1",
+               %{topic: "motion", eventTime: "2026-05-02T12:00:00Z", motion: true},
+               0
+             )
+
+    assert :sys.get_state(EventStore).event_dirs_ready |> MapSet.member?(dir)
+
+    assert {:ok, _removed} = File.rm_rf(dir)
+
+    assert :ok =
+             EventStore.append(
+               "dev2",
+               %{topic: "motion", eventTime: "2026-05-02T12:00:01Z", motion: false},
+               0
+             )
+
+    assert %{total: 1, events: [%{"motion" => false}]} =
+             EventStore.list("dev2", %{"limit" => "10"})
+  end
+
   test "streams ONVIF event timeline chunks without returning the list page" do
     dir =
       Path.join(

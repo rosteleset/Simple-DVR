@@ -118,6 +118,10 @@ defmodule SesameDvr.Ingest.ArchiveCacheDropQueue do
         value
 
       :undefined ->
+        # Keep this best-effort cache drop enabled unless explicitly disabled:
+        # high-volume archive writes otherwise leave segment data in Linux page
+        # cache long after the files are indexed, which can look like a memory
+        # leak under sustained 800-1000 stream ingest.
         value = env_enabled?(System.get_env(@enabled_env))
         :persistent_term.put(@enabled_cache_key, value)
         value

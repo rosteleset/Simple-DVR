@@ -23,7 +23,8 @@ defmodule SesameDvr.Onvif.EventStore do
     :exit, _reason -> :ok
   end
 
-  def append_unique(device_id, event, retention_days) when is_binary(device_id) and is_map(event) do
+  def append_unique(device_id, event, retention_days)
+      when is_binary(device_id) and is_map(event) do
     GenServer.call(__MODULE__, {:append, device_id, event, retention_days, true}, 10_000)
   catch
     :exit, _reason -> :ok
@@ -60,6 +61,7 @@ defmodule SesameDvr.Onvif.EventStore do
     {:ok,
      %{
        dir: Keyword.get(opts, :dir, SesameDvr.onvif_events_dir()),
+       event_dirs_ready: MapSet.new(),
        trim_next_at: %{},
        recent_ids: %{}
      }}
@@ -72,8 +74,7 @@ defmodule SesameDvr.Onvif.EventStore do
     event_id = event["id"]
 
     with false <- unique? and recent_event?(state, device_id, event_id),
-         :ok <- File.mkdir_p(Path.dirname(path)),
-         :ok <- File.write(path, Jason.encode!(event) <> "\n", [:append]) do
+         {:ok, state} <- append_event_line(path, Jason.encode!(event) <> "\n", state) do
       state =
         state
         |> maybe_trim_file(path, retention_days)
@@ -111,10 +112,59 @@ defmodule SesameDvr.Onvif.EventStore do
     {:reply, result, state}
   end
 
+  defp append_event_line(path, line, state) do
+    dir = Path.dirname(path)
+
+    # ONVIF motion/event streams can append frequently. Calling mkdir_p for
+    # every event is needless metadata I/O once the jsonl directory exists, so
+    # the GenServer remembers directories it has already prepared and only
+    # retries mkdir_p if the directory disappears under us.
+    with {:ok, state} <- ensure_event_dir(state, dir) do
+      write_event_line(path, line, state, dir)
+    end
+  end
+
+  defp write_event_line(path, line, state, dir) do
+    case File.write(path, line, [:append]) do
+      :ok ->
+        {:ok, remember_event_dir(state, dir)}
+
+      {:error, :enoent} ->
+        with :ok <- File.mkdir_p(dir),
+             :ok <- File.write(path, line, [:append]) do
+          {:ok, remember_event_dir(state, dir)}
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp ensure_event_dir(state, dir) do
+    if event_dir_ready?(state, dir) do
+      {:ok, state}
+    else
+      with :ok <- File.mkdir_p(dir) do
+        {:ok, remember_event_dir(state, dir)}
+      end
+    end
+  end
+
+  defp event_dir_ready?(state, dir) do
+    state
+    |> Map.get(:event_dirs_ready, MapSet.new())
+    |> MapSet.member?(dir)
+  end
+
+  defp remember_event_dir(state, dir) do
+    Map.update(state, :event_dirs_ready, MapSet.new([dir]), &MapSet.put(&1, dir))
+  end
+
   defp recent_event?(_state, _device_id, event_id) when not is_binary(event_id), do: false
 
   defp recent_event?(state, device_id, event_id) do
-    state.recent_ids
+    state
+    |> Map.get(:recent_ids, %{})
     |> Map.get(device_id, %{set: MapSet.new()})
     |> Map.fetch!(:set)
     |> MapSet.member?(event_id)
@@ -126,7 +176,8 @@ defmodule SesameDvr.Onvif.EventStore do
   defp remember_event_id(state, _device_id, _event_id, false), do: state
 
   defp remember_event_id(state, device_id, event_id, true) do
-    cache = Map.get(state.recent_ids, device_id, %{set: MapSet.new(), queue: []})
+    recent_ids = Map.get(state, :recent_ids, %{})
+    cache = Map.get(recent_ids, device_id, %{set: MapSet.new(), queue: []})
 
     cache =
       if MapSet.member?(cache.set, event_id) do
@@ -147,7 +198,7 @@ defmodule SesameDvr.Onvif.EventStore do
         %{set: set, queue: queue}
       end
 
-    put_in(state.recent_ids[device_id], cache)
+    Map.put(state, :recent_ids, Map.put(recent_ids, device_id, cache))
   end
 
   defp normalize_event(device_id, event) do

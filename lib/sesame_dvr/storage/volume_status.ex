@@ -13,6 +13,8 @@ defmodule SesameDvr.Storage.VolumeStatus do
     storage = Config.storage(config)
     mountinfo = Keyword.get_lazy(opts, :mountinfo, &read_mountinfo/0)
     mounts = parse_mountinfo(mountinfo)
+    # Status is polled by dashboards and catalog readers. Batch df once per
+    # snapshot so a 12-volume host does not fork one df process per volume.
     opts = put_default_df_results(storage.volumes, opts)
 
     volumes =

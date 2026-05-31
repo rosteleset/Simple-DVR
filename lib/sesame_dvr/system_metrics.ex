@@ -1493,6 +1493,8 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp disk_snapshot_uncached(sources) do
+    # Dashboard/history sampling can run frequently; collect disk usage with a
+    # single df invocation across all configured sources instead of one per disk.
     sources
     |> df_snapshots()
     |> case do
