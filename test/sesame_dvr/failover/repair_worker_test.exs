@@ -1,0 +1,106 @@
+defmodule SesameDvr.Failover.RepairWorkerTest do
+  use ExUnit.Case, async: false
+
+  alias SesameDvr.Camera.RuntimeState
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Camera.Failover
+  alias SesameDvr.Config.Store
+  alias SesameDvr.Failover.RepairWorker
+  alias SesameDvr.LicenseGuard
+
+  setup do
+    old_config = Store.get()
+    old_repair_fun = Application.fetch_env(:sesame_dvr, :failover_repair_run_fun)
+    old_license_guard = :sys.get_state(LicenseGuard)
+
+    camera = %Camera{
+      name: "repair-worker-cam-#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid/stream",
+      enabled: true,
+      failover: %Failover{
+        mode: "master",
+        peer_url: "https://backup.example.invalid/api/failover/streams/cam-backup?token=t",
+        repair_enabled: true,
+        repair_poll_interval_sec: 1
+      }
+    }
+
+    config = %Config{
+      dvr_root: Path.join(System.tmp_dir!(), "sesame_repair_worker"),
+      segment_duration: 4,
+      live_window: 6,
+      cleanup_interval_minutes: 5,
+      cameras: [camera]
+    }
+
+    :sys.replace_state(Store, fn _state -> config end)
+    with_license_features(["dvr_failover"])
+
+    on_exit(fn ->
+      restore_app_env(:failover_repair_run_fun, old_repair_fun)
+      :sys.replace_state(Store, fn _state -> old_config end)
+      restore_license_guard(old_license_guard)
+      RuntimeState.clear(camera.name)
+      RuntimeState.clear_status(camera.name)
+    end)
+
+    {:ok, camera: camera}
+  end
+
+  test "automatic repair pauses while master stream runtime is manually stopped", %{
+    camera: camera
+  } do
+    parent = self()
+    camera_name = camera.name
+
+    Application.put_env(:sesame_dvr, :failover_repair_run_fun, fn repaired_camera, _opts ->
+      send(parent, {:repair_run, repaired_camera.name})
+      {:ok, %{results: []}}
+    end)
+
+    RuntimeState.set(camera.name, :stopped)
+
+    assert {:noreply, state, :hibernate} =
+             RepairWorker.handle_info(:tick, %{streams: %{}, timer: nil})
+
+    refute_receive {:repair_run, ^camera_name}, 100
+    assert get_in(state, [:streams, camera_name, :status]) == "paused"
+    assert get_in(state, [:streams, camera_name, :reason]) == "runtime_stopped"
+
+    RuntimeState.set(camera.name, :started)
+
+    assert {:noreply, _state, :hibernate} = RepairWorker.handle_info(:tick, state)
+    assert_receive {:repair_run, ^camera_name}, 100
+  end
+
+  defp with_license_features(features) do
+    fake_status = %{
+      status: "valid",
+      valid: true,
+      license: %{features: features, limits: %{}},
+      lease: %{valid: false, status: "not_configured"},
+      effective: %{valid: true, reason: nil}
+    }
+
+    :persistent_term.put({LicenseGuard, :status}, fake_status)
+
+    :sys.replace_state(LicenseGuard, fn state ->
+      %{state | status: fake_status, refresh_interval_ms: 0, timer: nil}
+    end)
+  end
+
+  defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
+  defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)
+
+  defp restore_license_guard(old_state) do
+    :sys.replace_state(LicenseGuard, fn _state -> %{old_state | timer: nil} end)
+
+    case Map.get(old_state, :status) do
+      status when is_map(status) -> :persistent_term.put({LicenseGuard, :status}, status)
+      _other -> :persistent_term.erase({LicenseGuard, :status})
+    end
+  rescue
+    ArgumentError -> :ok
+  end
+end

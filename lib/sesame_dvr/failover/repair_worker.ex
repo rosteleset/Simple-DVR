@@ -3,6 +3,7 @@ defmodule SesameDvr.Failover.RepairWorker do
 
   use GenServer
 
+  alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Camera.Failover
   alias SesameDvr.Config.Store
@@ -72,9 +73,9 @@ defmodule SesameDvr.Failover.RepairWorker do
 
     {state, next_delay_ms} =
       config.cameras
-      |> Enum.filter(&repair_stream?/1)
+      |> Enum.filter(&repair_stream_configured?/1)
       |> Enum.reduce({state, nil}, fn camera, {state, delay} ->
-        {entry, state} = run_repair(config, camera, state)
+        {entry, state} = maybe_run_repair(config, camera, state)
         {state, min_delay(delay, poll_delay(entry, camera))}
       end)
 
@@ -87,16 +88,34 @@ defmodule SesameDvr.Failover.RepairWorker do
     Process.send_after(self(), :tick, max(delay_ms, 1_000))
   end
 
-  defp repair_stream?(%Camera{failover: %Failover{mode: "master", repair_enabled: true}}),
-    do: true
+  defp repair_stream_configured?(%Camera{
+         failover: %Failover{mode: "master", repair_enabled: true}
+       }),
+       do: true
 
-  defp repair_stream?(_camera), do: false
+  defp repair_stream_configured?(_camera), do: false
+
+  defp maybe_run_repair(config, %Camera{} = camera, state) do
+    if repair_runtime_desired?(camera) do
+      run_repair(config, camera, state)
+    else
+      entry = paused_entry(camera, System.system_time(:millisecond))
+      state = put_in(state, [:streams, camera.name], entry)
+      {entry, state}
+    end
+  end
+
+  defp repair_runtime_desired?(%Camera{} = camera) do
+    RuntimeState.runtime_status(camera)
+    |> Map.get(:runtime_desired)
+    |> Kernel.==(true)
+  end
 
   defp run_repair(config, %Camera{} = camera, state) do
     now_ms = System.system_time(:millisecond)
 
     result =
-      Repair.run_once(camera,
+      run_repair_operation(camera,
         config: config,
         now_unix: div(now_ms, 1_000)
       )
@@ -104,6 +123,22 @@ defmodule SesameDvr.Failover.RepairWorker do
     entry = repair_entry(camera, result, now_ms)
     state = put_in(state, [:streams, camera.name], entry)
     {entry, state}
+  end
+
+  defp run_repair_operation(%Camera{} = camera, opts) do
+    case Application.get_env(:sesame_dvr, :failover_repair_run_fun) do
+      fun when is_function(fun, 2) -> fun.(camera, opts)
+      _other -> Repair.run_once(camera, opts)
+    end
+  end
+
+  defp paused_entry(%Camera{} = camera, now_ms) do
+    %{
+      status: "paused",
+      reason: "runtime_stopped",
+      lastRunAtMs: now_ms,
+      nextPollIntervalSec: camera.failover.repair_poll_interval_sec
+    }
   end
 
   defp repair_entry(%Camera{} = camera, {:ok, summary}, now_ms) do
