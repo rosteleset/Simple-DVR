@@ -1123,6 +1123,10 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   defp load_index_path(index_path, volume_id, camera_name, opts) do
+    # Camera indexes can be hundreds of KB each on long-retention systems.
+    # Keep them in the shared ETS cache, which has a byte cap, instead of a
+    # writer process dictionary; otherwise long-lived ingest shards retain large
+    # process heaps and RSS stays high even after the hot entry changes.
     with {:ok, index} <-
            CameraIndexCache.get_or_load(
              index_path,

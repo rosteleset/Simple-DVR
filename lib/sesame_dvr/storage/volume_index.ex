@@ -485,6 +485,9 @@ defmodule SesameDvr.Storage.VolumeIndex do
   end
 
   defp load_index_path(index_path, volume_id, opts) do
+    # Keep hierarchy summaries in the shared cache. A process-dictionary cache
+    # keeps large merged volume maps on long-lived writer heaps; ETS can be
+    # capped and reclaimed independently from ArchiveIndexQueue process GC.
     VolumeIndexCache.get_or_load(
       index_path,
       fn ->

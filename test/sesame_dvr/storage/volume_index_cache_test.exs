@@ -114,4 +114,35 @@ defmodule SesameDvr.Storage.VolumeIndexCacheTest do
 
     on_exit(fn -> File.rm_rf(root) end)
   end
+
+  test "VolumeIndex cache_loaded_index keeps hierarchy index in shared ETS cache" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "volume_index_writer_cache_#{System.unique_integer([:positive])}"
+      )
+
+    volume = %Volume{id: "volume-a", root: root}
+    opts = [writer_id: "writer-a", load_writer_only: true, cache_loaded_index: true]
+
+    assert {:ok, _index} =
+             VolumeIndex.save(
+               volume,
+               %{cameras: %{"cam1" => %{segment_count: 1, updated_at_unix: 1}}},
+               opts
+             )
+
+    assert VolumeIndexCache.size() == 1
+    refute Process.get({VolumeIndex, :writer_cache})
+
+    assert {:ok, %{cameras: %{"cam1" => %{segment_count: 1}}}} = VolumeIndex.load(volume, opts)
+
+    File.rm!(VolumeIndex.path(volume, writer_id: "writer-a"))
+
+    assert {:ok, %{cameras: %{"cam1" => %{segment_count: 1}}}} = VolumeIndex.load(volume, opts)
+    assert VolumeIndexCache.size() == 1
+    refute Process.get({VolumeIndex, :writer_cache})
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
 end
