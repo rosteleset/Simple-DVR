@@ -984,17 +984,36 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp scan_nginx_pids do
-    @proc_root
-    |> File.ls!()
-    |> Enum.filter(&nginx_pid?/1)
+    case nginx_pids_from_command() do
+      [_pid | _] = pids -> pids
+      [] -> scan_nginx_pids_from_proc_stat()
+    end
   rescue
     _error -> []
   end
 
+  defp nginx_pids_from_command do
+    with pgrep when is_binary(pgrep) <- System.find_executable("pgrep"),
+         {output, 0} <- System.cmd(pgrep, ["-x", "nginx"], stderr_to_stdout: true) do
+      output
+      |> String.split(~r/\s+/, trim: true)
+      |> Enum.filter(&numeric_text?/1)
+    else
+      _other -> []
+    end
+  rescue
+    _error -> []
+  end
+
+  defp scan_nginx_pids_from_proc_stat do
+    @proc_root
+    |> File.ls!()
+    |> Enum.filter(&nginx_pid?/1)
+  end
+
   defp nginx_pid?(pid_text) do
     with true <- numeric_text?(pid_text),
-         {:ok, %{comm: comm}} <- proc_stat_sample(Path.join([@proc_root, pid_text, "stat"])),
-         true <- nginx_process?(comm, proc_cmdline(pid_text)) do
+         {:ok, %{comm: "nginx"}} <- proc_stat_sample(Path.join([@proc_root, pid_text, "stat"])) do
       true
     else
       _other -> false
@@ -1008,23 +1027,6 @@ defmodule SesameDvr.SystemMetricsHistory do
       cpu_time
     else
       _other -> nil
-    end
-  end
-
-  defp nginx_process?("nginx", _cmdline), do: true
-
-  defp nginx_process?(_comm, cmdline) when is_binary(cmdline) do
-    String.contains?(cmdline, "nginx") and String.contains?(cmdline, "worker process")
-  end
-
-  defp nginx_process?(_comm, _cmdline), do: false
-
-  defp proc_cmdline(pid_text) do
-    Path.join([@proc_root, pid_text, "cmdline"])
-    |> File.read()
-    |> case do
-      {:ok, content} -> String.replace(content, <<0>>, " ")
-      _other -> ""
     end
   end
 
