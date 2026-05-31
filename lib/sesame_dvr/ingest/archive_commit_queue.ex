@@ -174,7 +174,7 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
          ) do
       :ok ->
         DiskFlowMetrics.record_archive_segment_metadata(camera_name, metadata, unix_ms)
-        ArchiveCacheDropQueue.enqueue(segment_path)
+        maybe_enqueue_cache_drop(segment_path, metadata)
         Map.update!(state, :processed, &(&1 + 1))
 
       {:error, reason} ->
@@ -184,6 +184,29 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
 
         Map.update!(state, :failures, &(&1 + 1))
     end
+  end
+
+  @doc false
+  def cache_drop_required?(metadata) when is_map(metadata) do
+    not native_direct_archive_cache_advised?(metadata)
+  end
+
+  def cache_drop_required?(_metadata), do: true
+
+  defp maybe_enqueue_cache_drop(segment_path, metadata) do
+    if cache_drop_required?(metadata) do
+      ArchiveCacheDropQueue.enqueue(segment_path)
+    else
+      :ok
+    end
+  end
+
+  defp native_direct_archive_cache_advised?(metadata) when is_map(metadata) do
+    # Native direct archive patches the completed tmp MP4, calls
+    # POSIX_FADV_DONTNEED on that same inode, and only then renames it into
+    # place. Re-opening the final path from BEAM to advise it again doubles the
+    # file metadata work at segment rate without improving page-cache pressure.
+    is_map(Map.get(metadata, :init_byterange)) and is_map(Map.get(metadata, :segment_byterange))
   end
 
   defp initial_state(opts) do
