@@ -1237,11 +1237,9 @@ defmodule SesameDvr.Web.ArchiveController do
        when is_list(relative_parts) do
     with {:ok, relative} <- motion_segment_relative(relative_parts),
          {:ok, full_path} <-
-           resolve_motion_segment_path(config, camera_name, relative, query_params),
-         true <- File.regular?(full_path) do
+           resolve_motion_segment_path(config, camera_name, relative, query_params) do
       {:ok, full_path, relative}
     else
-      false -> {:error, :not_found}
       {:error, _reason} = error -> error
     end
   end

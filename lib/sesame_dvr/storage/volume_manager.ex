@@ -655,7 +655,10 @@ defmodule SesameDvr.Storage.VolumeManager do
   defp persist_cursors(config, snapshot, cursors) do
     volumes = write_state_volumes(config, snapshot)
 
-    case VolumeWriteState.save_all(volumes, cursors) do
+    case VolumeWriteState.save_all(volumes, cursors,
+           assume_state_dir_exists: true,
+           compression_level: 0
+         ) do
       :ok ->
         :ok
 

@@ -391,7 +391,10 @@ defmodule SesameDvr.SystemMetricsHistory do
       SystemMetrics.snapshot(
         cache_ttl_ms: 0,
         include_process_samples: false,
-        include_os_processes: true,
+        # History sampling runs periodically and must stay cheap on hosts with
+        # thousands of ffmpeg/RTSP helper processes. Full /proc process scans are
+        # still available from the live metrics endpoint when explicitly needed.
+        include_os_processes: false,
         include_beam_processes: false,
         include_beam_state_size: false,
         include_archive_orphans: false
@@ -850,7 +853,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp history_ingest_profile do
-    IngestProfiler.profile(include_streams: false)
+    IngestProfiler.profile(include_cpu: false, include_streams: false)
   rescue
     error ->
       Logger.warning("System metrics history ingest sample failed: #{Exception.message(error)}")

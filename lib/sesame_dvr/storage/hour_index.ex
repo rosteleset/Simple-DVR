@@ -196,7 +196,7 @@ defmodule SesameDvr.Storage.HourIndex do
       indexes
       |> Enum.flat_map(fn index -> Map.get(index, :segments, []) end)
       |> merge_index_segments()
-      |> existing_segments(hour_path)
+      |> maybe_validate_existing_segments(hour_path, opts)
 
     segment_duration = Keyword.get(opts, :segment_duration, 4)
     ranges = ranges_for_segments(base.hour_key, segments, segment_duration)
@@ -249,6 +249,14 @@ defmodule SesameDvr.Storage.HourIndex do
     Enum.filter(segments, fn %{filename: filename} ->
       File.regular?(Path.join(hour_path, filename))
     end)
+  end
+
+  defp maybe_validate_existing_segments(segments, hour_path, opts) do
+    if Keyword.get(opts, :validate_loaded_segments, true) do
+      existing_segments(segments, hour_path)
+    else
+      segments
+    end
   end
 
   defp index_generation(%{generation: generation}) when is_integer(generation), do: generation

@@ -8,22 +8,25 @@ defmodule SesameDvr.IngestProfiler do
 
   @proc_root "/proc"
   @usage_cache_key {__MODULE__, :usage_cache}
+  @usage_no_cpu_cache_key {__MODULE__, :usage_no_cpu_cache}
 
   def profile(opts \\ []) do
     config = Store.get()
     runtimes = RuntimeState.runtime_statuses(config.cameras)
     now_ms = System.monotonic_time(:millisecond)
-    aggregate_total = proc_cpu_total()
+    include_cpu = Keyword.get(opts, :include_cpu, true)
+    usage_cache_key = usage_cache_key(include_cpu)
+    aggregate_total = if include_cpu, do: proc_cpu_total()
     logical_cores = logical_core_count()
 
     samples =
       config.cameras
-      |> Enum.map(&stream_sample(&1, Map.get(runtimes, &1.name), config))
+      |> Enum.map(&stream_sample(&1, Map.get(runtimes, &1.name), config, include_cpu))
       |> Enum.reject(&is_nil/1)
 
-    previous = :persistent_term.get(@usage_cache_key, nil)
+    previous = :persistent_term.get(usage_cache_key, nil)
     current = current_usage_sample(now_ms, aggregate_total, samples)
-    :persistent_term.put(@usage_cache_key, current)
+    :persistent_term.put(usage_cache_key, current)
 
     interval_ms = interval_ms(current, previous)
     total_delta = total_delta(current, previous)
@@ -59,13 +62,16 @@ defmodule SesameDvr.IngestProfiler do
     end
   end
 
-  defp stream_sample(%Camera{} = camera, runtime, config) when is_map(runtime) do
+  defp usage_cache_key(false), do: @usage_no_cpu_cache_key
+  defp usage_cache_key(_include_cpu), do: @usage_cache_key
+
+  defp stream_sample(%Camera{} = camera, runtime, config, include_cpu) when is_map(runtime) do
     if runtime.running == true do
       stats = normalize_stats(Map.get(runtime, :ingest_stats, %{}))
       native_thread_id = positive_int(Map.get(runtime, :native_thread_id) || stats.nativeThreadId)
       os_pid = positive_int(Map.get(runtime, :os_pid))
       source = cpu_source(native_thread_id, os_pid)
-      cpu_time = cpu_time_jiffies(source)
+      cpu_time = if include_cpu, do: cpu_time_jiffies(source)
 
       %{
         name: camera.name,
@@ -82,7 +88,7 @@ defmodule SesameDvr.IngestProfiler do
     end
   end
 
-  defp stream_sample(_camera, _runtime, _config), do: nil
+  defp stream_sample(_camera, _runtime, _config, _include_cpu), do: nil
 
   defp annotate_sample(sample, previous, total_delta, logical_cores, elapsed_seconds) do
     previous_sample = previous_sample(previous, sample.source_id)

@@ -51,8 +51,7 @@ defmodule SesameDvr.Storage.VolumeWriteState do
     compression_level = Keyword.get(opts, :compression_level, 6)
     payload = encode(state, compression_level)
 
-    with :ok <- File.mkdir_p(Path.dirname(state_path)),
-         :ok <- File.write(tmp_path, payload),
+    with :ok <- write_tmp_state(state_path, tmp_path, payload, opts),
          :ok <- File.rename(tmp_path, state_path) do
       :ok
     else
@@ -89,6 +88,33 @@ defmodule SesameDvr.Storage.VolumeWriteState do
   end
 
   defp encode(state, _compression_level), do: :erlang.term_to_binary(state)
+
+  defp write_tmp_state(state_path, tmp_path, payload, opts) do
+    state_dir = Path.dirname(state_path)
+
+    if Keyword.get(opts, :assume_state_dir_exists, false) do
+      write_tmp_state_assuming_dir(state_dir, tmp_path, payload)
+    else
+      with :ok <- File.mkdir_p(state_dir) do
+        File.write(tmp_path, payload)
+      end
+    end
+  end
+
+  defp write_tmp_state_assuming_dir(state_dir, tmp_path, payload) do
+    case File.write(tmp_path, payload) do
+      :ok ->
+        :ok
+
+      {:error, :enoent} ->
+        with :ok <- File.mkdir_p(state_dir) do
+          File.write(tmp_path, payload)
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
 
   defp decode(body) do
     # DVR-owned local snapshots may contain atoms that are not preloaded in a

@@ -57,8 +57,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
     tmp_path = index_path <> ".tmp"
     payload = encode(index, Keyword.get(opts, :compression_level, 6))
 
-    with :ok <- File.mkdir_p(preview_dir),
-         :ok <- File.write(tmp_path, payload),
+    with :ok <- write_tmp_index(preview_dir, tmp_path, payload, opts),
          :ok <- File.rename(tmp_path, index_path) do
       PreviewIndexCache.invalidate(index_path)
       PreviewIndexCache.invalidate_dir(Path.dirname(index_path))
@@ -302,6 +301,31 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
        do: :erlang.term_to_binary(index, compressed: min(compression_level, 9))
 
   defp encode(index, _compression_level), do: :erlang.term_to_binary(index)
+
+  defp write_tmp_index(preview_dir, tmp_path, payload, opts) do
+    if Keyword.get(opts, :assume_index_dir_exists, false) do
+      write_tmp_index_assuming_dir(preview_dir, tmp_path, payload)
+    else
+      with :ok <- File.mkdir_p(preview_dir) do
+        File.write(tmp_path, payload)
+      end
+    end
+  end
+
+  defp write_tmp_index_assuming_dir(preview_dir, tmp_path, payload) do
+    case File.write(tmp_path, payload) do
+      :ok ->
+        :ok
+
+      {:error, :enoent} ->
+        with :ok <- File.mkdir_p(preview_dir) do
+          File.write(tmp_path, payload)
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
 
   defp decode(body) do
     case :erlang.binary_to_term(body) do

@@ -172,6 +172,8 @@ defmodule SesameDvr.Previews.Generator do
        when is_binary(preview_path) and format in [:mp4, :jpg] do
     if File.regular?(preview_path) do
       PreviewCameraIndex.upsert_preview(config, camera_name, entry, format, preview_path,
+        assume_index_dir_exists: true,
+        compression_level: 0,
         settings_hash: preview_settings_hash(config, format)
       )
     end

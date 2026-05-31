@@ -9,6 +9,7 @@ defmodule SesameDvr.IngestProfilerTest do
 
   setup do
     :persistent_term.erase({IngestProfiler, :usage_cache})
+    :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
     :ok
   end
 
@@ -66,6 +67,7 @@ defmodule SesameDvr.IngestProfilerTest do
       :sys.replace_state(Store, fn _state -> old_config end)
       RuntimeState.clear_status(camera.name)
       :persistent_term.erase({IngestProfiler, :usage_cache})
+      :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
     end)
 
     :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
@@ -97,5 +99,37 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.sampledCpuStreams == 0
     assert profile.summary.nativeThreadStreams == 1
     assert profile.summary.totalPacketsPerSecond == 0
+  end
+
+  test "can collect summary without per-stream proc cpu reads" do
+    camera = %Camera{
+      name: "ingest_profile_no_cpu_cam_#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid/profile-no-cpu"
+    }
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      RuntimeState.clear_status(camera.name)
+      :persistent_term.erase({IngestProfiler, :usage_cache})
+      :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
+    end)
+
+    :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
+
+    RuntimeState.put_status(camera.name, %{
+      enabled: true,
+      running: true,
+      ingest_producer: "ffmpeg_nif",
+      os_pid: String.to_integer(System.pid()),
+      ingest_stats: %{packetsTotal: 10}
+    })
+
+    profile = IngestProfiler.profile(include_cpu: false)
+
+    assert profile.summary.runningStreams == 1
+    assert profile.summary.sampledCpuStreams == 0
+    assert [%{cpuTimeJiffies: nil, sourceKind: "process"}] = profile.streams
   end
 end

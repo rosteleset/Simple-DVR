@@ -84,11 +84,9 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
   defp proxy_segment_path(config, %Camera{} = camera, relative_parts, query_params)
        when is_list(relative_parts) do
     with {:ok, relative} <- proxy_segment_relative(relative_parts),
-         {:ok, full_path} <- resolve_proxy_segment_path(config, camera, relative, query_params),
-         true <- File.regular?(full_path) do
+         {:ok, full_path} <- resolve_proxy_segment_path(config, camera, relative, query_params) do
       {:ok, full_path, relative}
     else
-      false -> {:error, :not_found}
       {:error, _reason} = error -> error
     end
   end

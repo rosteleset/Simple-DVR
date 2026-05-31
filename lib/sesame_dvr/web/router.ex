@@ -712,23 +712,18 @@ defmodule SesameDvr.Web.Router do
   defp ingest_request?(_path_parts), do: false
 
   defp send_dvr_file(conn, full_path, path_parts) when is_binary(full_path) do
-    cond do
-      not File.exists?(full_path) ->
-        send_resp(conn, 404, "Not found")
-
-      File.regular?(full_path) ->
+    case File.stat(full_path) do
+      {:ok, %{type: :regular, size: size}} ->
         case authorize_dvr_request(conn, path_parts) do
           :ok ->
             track_dvr_request(conn, path_parts)
-            {:ok, %{size: size}} = File.stat(full_path)
-
             send_dvr_media_file(conn, full_path, size)
 
           {:error, reason} ->
             ControllerHelpers.send_license_error(conn, reason)
         end
 
-      true ->
+      _other ->
         send_resp(conn, 404, "Not found")
     end
   end
