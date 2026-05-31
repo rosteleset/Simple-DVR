@@ -566,8 +566,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   @impl true
-  def handle_cast({:retention_deleted, _details}, %{catalog_storage_mode: true} = state) do
-    {:noreply, state, :hibernate}
+  def handle_cast({:retention_deleted, details}, %{catalog_storage_mode: true} = state) do
+    details = normalize_retention_delete(details)
+    {:noreply, state |> apply_retention_delete(details) |> maybe_schedule_heap_shrink()}
   end
 
   @impl true

@@ -15,7 +15,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
-  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.SystemMetrics
   alias SesameDvr.Web.Router
 
@@ -93,7 +93,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
   end
 
   test "serves system status snapshot" do
-    conn = conn(:get, "/api/system/status") |> Router.call([])
+    conn =
+      conn(:get, "/api/system/status?includeDisks=true&archiveOrphans=true") |> Router.call([])
 
     assert conn.status == 200
     assert get_resp_header(conn, "content-type") == ["application/json; charset=utf-8"]
@@ -200,7 +201,9 @@ defmodule SesameDvr.Web.SystemControllerTest do
       File.rm_rf!(root)
     end)
 
-    conn = conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
+    conn =
+      conn(:get, "/api/system/status?cache_ttl_ms=0&includeDisks=true")
+      |> Router.call([])
 
     assert conn.status == 200
 
@@ -350,7 +353,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
              }
            } = audit_job
 
-    refute File.exists?(GlobalCatalog.path(volume))
+    refute File.exists?(VolumeIndex.path(volume))
 
     audit_event =
       assert_event(fn event ->
@@ -404,8 +407,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
              }
            } = rebuild_job
 
-    assert catalog_path == GlobalCatalog.path(volume)
-    assert File.regular?(GlobalCatalog.path(volume))
+    assert catalog_path == VolumeIndex.path(volume)
+    assert File.regular?(VolumeIndex.path(volume))
 
     rebuild_event =
       assert_event(fn event ->
@@ -680,7 +683,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     write_file([root, "segments", "cam-old", "2026", "05", "05", "10", "old.fmp4"], "old")
 
-    before_scan = conn(:get, "/api/system/status") |> Router.call([])
+    before_scan = conn(:get, "/api/system/status?archiveOrphans=true") |> Router.call([])
     before_body = Jason.decode!(before_scan.resp_body)
     assert before_body["archiveOrphans"]["status"] == "pending"
     assert before_body["archiveOrphans"]["refreshing"] == false

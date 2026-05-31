@@ -433,6 +433,9 @@ Stream body использует поля камеры из `config.json`:
   "timelapseFramesPerHour": 60,
   "timelapseRetentionDays": "3d",
   "timelapsePlaybackFps": 25,
+  "failover": {
+    "mode": "none"
+  },
   "disableAudio": false,
   "ingestProducer": "ffmpeg_nif",
   "authMode": "none",
@@ -448,6 +451,86 @@ Stream body использует поля камеры из `config.json`:
 `timelapseRetentionDays` использует тот же формат `d`/`h`/`m` и хранится как
 строка, если клиент передал строку. `timelapseFramesPerHour` и
 `timelapsePlaybackFps` должны быть положительными целыми числами.
+
+`failover.mode` может быть `none`, `master` или `backup`. Для `master` и
+`backup` обязательно поле `failover.peerUrl` в canonical формате:
+
+```text
+https://peer.example/api/failover/streams/<peer-stream>?token=<playback-token>
+```
+
+`token` в `peerUrl` - это обычный playback token связанного потока. Он
+используется для health/read-side failover запросов и для чтения архива через
+обычные playback endpoints того же потока. Отдельный service/scoped token для
+archive-read в текущем MVP не требуется.
+
+Если у уже существующего failover-потока меняется failover identity
+(`mode`/peer DVR/peer stream из `peerUrl`), `PUT/PATCH /api/streams/:name`
+вернёт `409 failover_identity_change_requires_confirmation`. Для сохранения
+нужно повторить запрос с `confirmFailoverIdentityChange=true`. Если вместе с
+подтверждением передать `purgeOldFailoverArchive=true`, DVR удалит локальный
+archive layout этого потока, связанный со старой failover-связью. Без purge
+старые segment files остаются на диске.
+
+`master`-поток продолжает писать архив штатно и может включить repair:
+
+```json
+"failover": {
+  "mode": "master",
+  "peerUrl": "https://backup.example/api/failover/streams/cam1-backup?token=...",
+  "repair": {
+    "enabled": true,
+    "pollIntervalSec": 300,
+    "lookbackHours": 24,
+    "maxBandwidthBytesPerSec": 10485760,
+    "maxConcurrentDownloads": 2,
+    "deleteOnBackup": true,
+    "deleteGraceSec": 3600
+  }
+}
+```
+
+`backup`-поток проверяет health master-потока и стартует runtime только после
+устойчивого отказа. Если `hotBuffer.enabled=false`, backup-поток должен быть
+сохранён с `enabled=false`, иначе loader отклонит конфиг:
+
+```json
+"enabled": false,
+"failover": {
+  "mode": "backup",
+  "peerUrl": "https://master.example/api/failover/streams/cam1?token=...",
+  "pollIntervalSec": 10,
+  "failureThreshold": 3,
+  "recoveryThreshold": 12,
+  "recoveryMinStableSec": 120,
+  "masterFreshSegmentMaxAgeSec": 20,
+  "failoverStartCooldownSec": 60,
+  "failoverStopDelaySec": 180,
+  "backupRetentionMaxBytes": 107374182400,
+  "hotBuffer": {
+    "enabled": false,
+    "durationSec": 300,
+    "maxBytes": 104857600
+  }
+}
+```
+
+`backupRetentionMaxBytes` задаёт byte-quota для backup-архива. Cleanup-проход
+для `failover.mode=backup` сначала удаляет acknowledged ranges после
+`repair-ack` и grace, затем expired сегменты по обычному `retentionDays`, затем
+самые старые backup-сегменты, чтобы уложиться в quota. Если включён hot-buffer,
+Backup держит runtime постоянно включённым и пишет короткий standby-буфер даже
+при здоровом Master. Старые standby-сегменты hot-buffer чистятся отдельно по
+`hotBuffer.durationSec` и, если задано, по `hotBuffer.maxBytes`; cleanup worker
+проверяет backup-потоки примерно раз в 30 секунд, поэтому лимит является
+мягким и может отличаться на длительность poll interval плюс размер сегмента.
+Acknowledged сегменты удаляются после grace даже если они попадают в текущий
+hot-buffer tail: подтверждение Master имеет приоритет над standby-буфером. При переходе в
+failover cleanup считает последние `hotBuffer.durationSec` секунд перед
+моментом старта failover частью repair window, чтобы Master мог закрыть gap
+между реальным отказом и моментом обнаружения. Hot-buffer открывает второе
+постоянное подключение к камере, поэтому для single-client RTSP камер его надо
+оставлять выключенным.
 
 `sourceType` принимает:
 
@@ -494,6 +577,148 @@ Bulk `action`: `start`, `stop`, `enable`, `disable`, `delete`.
 Для `delete` можно передать `purge`, `purgeArchive` или `purge_archive`.
 Runtime bulk parallelism управляется `SESAME_DVR_STREAM_BULK_CONCURRENCY`
 и по умолчанию равен `20`.
+
+## Failover API
+
+Failover endpoints используются DVR-нодами между собой и не являются
+пользовательским playback API. `health` и `segments` принимают обычный playback
+token выбранного потока из `peerUrl`; это тот же token, который работает для
+обычных playback/archive URL этого потока. Также для служебных локальных
+вызовов поддерживается management token как
+`Authorization: Bearer <token>`, `X-Management-Token` или query `token`.
+Если management token не настроен, loopback-запросы разрешены как у локального
+management API. Control/write endpoints не используют playback token из
+`peerUrl` и требуют management/failover API token.
+
+В protected runtime вся failover-функциональность требует license feature
+`dvr_failover`. Без неё сервер возвращает `403
+{"error":"license_feature_disabled","feature":"dvr_failover"}` для
+`/api/failover/...` и не принимает конфигурации потоков с
+`failover.mode=master|backup`.
+
+| Метод | Путь | Body/Query | Назначение |
+| --- | --- | --- | --- |
+| `GET` | `/api/failover/streams/:stream/health` | `token` | Состояние конкретного потока для backup-trigger. |
+| `GET` | `/api/failover/streams/:stream/segments` | `from`, `to`, `token` | Машиночитаемый manifest archive segments для repair-read; `from`/`to` принимают Unix seconds или ISO timestamp. |
+| `POST` | `/api/failover/streams/:stream/repair-ack` | `{"ranges":[{"from": unix, "to": unix}], "deleteGraceSec": 3600}` | Master подтверждает, что диапазоны с Backup импортированы и могут считаться acknowledged. |
+| `POST` | `/api/failover/streams/:stream/backup/start` | - | Ручной запуск записи Backup-потока. Требует management/failover auth. |
+| `POST` | `/api/failover/streams/:stream/backup/stop` | - | Ручная остановка записи Backup-потока. Требует management/failover auth. |
+| `POST` | `/api/failover/streams/:stream/repair/run` | - | Ручной запуск repair-прохода для Master-потока. Требует management/failover auth. |
+| `POST` | `/api/failover/streams/:stream/cleanup/run` | - | Ручной запуск cleanup-прохода для Backup-потока. Требует management/failover auth. |
+| `GET` | `/api/failover/nodes/local/resources` | - | Resource snapshot текущей DVR-ноды для внешнего/ручного placement planning. Требует management/failover auth. |
+| `POST` | `/api/failover/placement/plan` | `nodes`, `streams` | Dry-run resource-aware placement planner. Требует management/failover auth. |
+| `POST` | `/api/failover/placement/apply` | `targetNodeId`, `patches`, optional `dryRun` | Применяет сгенерированные stream patches только для текущей DVR-ноды. Требует management/failover auth. |
+
+Health response:
+
+```json
+{
+  "streamName": "cam1",
+  "nodeId": "dvr-node-1",
+  "role": "master",
+  "recordingState": "recording",
+  "liveState": "online",
+  "archiveWritable": true,
+  "storageWritable": true,
+  "lastSegmentUnixMs": 1779962400123,
+  "lastSegmentAgeSec": 4,
+  "updatedAt": 1779962404,
+  "bootId": "..."
+}
+```
+
+Backup считает Master здоровым только если endpoint вернул `2xx`,
+`recordingState=recording`, `liveState=online`, writable storage/archive и
+`lastSegmentAgeSec <= failover.masterFreshSegmentMaxAgeSec`.
+После `failureThreshold` подряд отрицательных проверок backup runtime стартует,
+после `recoveryThreshold` подряд успешных проверок и выдержки
+`max(recoveryMinStableSec, failoverStopDelaySec)` останавливается. Если
+`hotBuffer.enabled=true`, runtime после восстановления Master не останавливается,
+а возвращается в standby hot-buffer. Все state transitions пишутся в общий
+event log и локальный failover event store в
+`SESAME_DVR_STATE_DIR/failover/event-store.json`.
+
+Placement planner не заменяет Portal cluster planner. Это DVR-side API для
+ручной или внешней автоматизации: caller передаёт список DVR-нод и защищаемых
+потоков, а сервер считает bitrate, требуемый backup storage, capacity/weight
+score, single-node-failure warnings и возвращает dry-run plan. Нода описывается
+полями `nodeId`, `baseUrl`, `physicalHost`, `weight`, `cpuLoad`, `cpuCores`,
+`memoryAvailableBytes`, `storageWritableBytes`, `archiveWriteBytesPerSec`,
+`activeIngestCount`, `standbyBackupCount`, `activeFailoverCount`,
+`estimatedBackupBytesReserved`, optional `maxIngestCount` и
+`maxArchiveWriteBytesPerSec`. Поток описывается полями `streamName`,
+`masterNodeId`, optional `backupStreamName`, `bitrateBytesPerSec` или
+`bitrateBitsPerSec`, `maxCoveredDowntimeSec`, `safetyFactor`, `source`,
+`masterPlaybackToken`, `backupPlaybackToken`.
+
+Минимальный пример dry-run:
+
+```bash
+curl -H "Content-Type: application/json" \
+  -H "X-Management-Token: $TOKEN" \
+  -d '{
+    "nodes": [
+      {"nodeId":"dvr-a","baseUrl":"https://dvr-a.example","physicalHost":"host-a","storageWritableBytes":500000000000,"cpuCores":8},
+      {"nodeId":"dvr-b","baseUrl":"https://dvr-b.example","physicalHost":"host-b","storageWritableBytes":500000000000,"cpuCores":8}
+    ],
+    "streams": [
+      {"streamName":"cam1","masterNodeId":"dvr-a","bitrateBitsPerSec":4000000,"maxCoveredDowntimeSec":3600}
+    ],
+    "safetyFactor": 1.3
+  }' \
+  https://dvr-a.example/api/failover/placement/plan
+```
+
+`plan.assignments` содержит выбранный `backupNodeId`,
+`requiredBackupBytes`, estimated bitrate и warning codes. `failureScenarios`
+показывает, перегрузит ли отказ одной Master-ноды оставшиеся Backup-ноды.
+`patches` можно передать в `/api/failover/placement/apply`; endpoint применяет
+только patches с `nodeId`, совпадающим с текущей DVR-нодой, остальные помечает
+как `skipped`. Для проверки без изменения конфига передайте `dryRun: true`.
+
+`repair-ack` сохраняет acknowledged ranges в failover event store. Backup cleanup
+читает эти ranges, ждёт `deleteGraceSec` из payload или default grace, удаляет
+соответствующие segment files и обновляет hour/camera/catalog indexes через
+штатный retention path. Если cleanup удаляет сегменты из-за quota, а не только
+из-за ack/retention, событие пишется warning-уровнем и содержит `deleteReasons`.
+Каждый cleanup-проход также сохраняет отдельный `cleanupStatus` в failover
+event store и возвращается в `cleanupState.summary` stream status. В summary
+есть `backupArchiveUsage`: суммарные bytes/segments backup-архива, covered
+range, `estimatedCoveredDowntimeSec`, acknowledged/unacknowledged usage и
+разбивка usage по failover-интервалам из event log.
+
+Repair-проход по умолчанию использует обычные playback endpoints Backup:
+`recording_status.json` для карты ranges, затем `dvr.m3u8?start=...&end=...`
+для segment URLs missing intervals, затем `/dvr/...` или `/dvr/v/...` для
+скачивания media bytes. `/api/failover/streams/:stream/segments` остаётся
+доступным machine-readable manifest endpoint для случаев, где нужны
+дополнительные metadata/checksum/volume fields, но не является отдельным media
+path. Repair делает bounded retry для чтения ranges/playlist/media bytes с
+Backup. Media download пишет во временный файл; если попытка оборвалась после
+частичного тела, следующая попытка продолжает скачивание с размера этого temp
+file через HTTP `Range: bytes=<offset>-`. Если сервер игнорирует Range и
+возвращает `200`, temp file перезаписывается полным телом. После финальной
+ошибки временный файл удаляется.
+
+Если Backup содержит сегменты, пересекающиеся с локальными Master-сегментами
+за тот же период, repair не импортирует эти Backup-сегменты. В summary такого
+прохода возвращаются `overlapSegments`, `splitBrainSuspected=true`, а в
+`results` соответствующие элементы имеют `status=skipped` и
+`reason=overlaps_local_archive`. Это защищает playback от дублей и
+немонотонных DTS/PTS при split-brain; локальный Master segment имеет
+приоритет, Backup заполняет только реальные gaps.
+
+Если в Master-настройке включено `failover.repair.deleteOnBackup=true`, после
+успешного прохода Master отправляет `repair-ack` на Backup для сегментов,
+которые были импортированы или уже покрыты локальным Master-архивом. В payload
+используется `failover.repair.deleteGraceSec`. Для этого `peerUrl` должен
+содержать token, который проходит failover write-auth на Backup
+(`management_token`/failover token). Иначе repair завершится, но в summary будет
+`repairAckStatus="failed"`, а Backup продолжит хранить эти диапазоны как
+unacknowledged.
+
+Практические команды для проверки отказа Master, оценки покрытого downtime и
+ручного repair описаны в `docs/dvr-cluster-failover-runbook.ru.md`.
 
 ### Static JPEG Stream Example
 

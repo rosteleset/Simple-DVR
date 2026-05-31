@@ -2,6 +2,7 @@ defmodule SesameDvr.LicenseBlockedRuntime do
   @moduledoc false
 
   alias SesameDvr.Camera.Manager
+  alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
   alias SesameDvr.Onvif
@@ -47,6 +48,28 @@ defmodule SesameDvr.LicenseBlockedRuntime do
     :ok
   end
 
+  def apply_disabled_feature(status, "dvr_failover") when is_map(status) do
+    with true <- runtime_available?(),
+         %{cameras: cameras} <- Store.get() do
+      backup_cameras = Enum.filter(cameras, &failover_backup_camera?/1)
+
+      EventLogStore.append(:warning, "Failover feature disabled; stopping backup runtimes", %{
+        source: "license_guard",
+        event: "license_feature_disabled_runtime",
+        feature: "dvr_failover",
+        reason: blocked_reason(status),
+        cameras: length(backup_cameras)
+      })
+
+      Enum.each(backup_cameras, fn camera ->
+        stop_camera(camera.name, blocked_reason(status))
+        RuntimeState.clear(camera.name)
+      end)
+    end
+
+    :ok
+  end
+
   def apply_disabled_feature(_status, _feature), do: :ok
 
   defp stop_camera(camera_name, reason) when is_binary(camera_name) do
@@ -82,6 +105,9 @@ defmodule SesameDvr.LicenseBlockedRuntime do
       Process.whereis(SesameDvr.Registry) != nil and
       Process.whereis(SesameDvr.OnvifEventDynamicSupervisor) != nil
   end
+
+  defp failover_backup_camera?(%{failover: %{mode: "backup"}}), do: true
+  defp failover_backup_camera?(_camera), do: false
 
   defp blocked_reason(status) do
     get_in(status, [:effective, :reason]) ||

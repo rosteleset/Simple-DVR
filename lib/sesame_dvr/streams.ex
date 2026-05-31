@@ -15,6 +15,8 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.EdgeAgents
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Failover.Feature, as: FailoverFeature
+  alias SesameDvr.Failover.PeerUrl
   alias SesameDvr.Ingest.Producer
   alias SesameDvr.Ingest.PushEndpoint
   alias SesameDvr.Ingest.PushSessionRegistry
@@ -56,8 +58,85 @@ defmodule SesameDvr.Streams do
     disable_audio: "disableAudio",
     audio_codec: "audioCodec",
     ingest_producer: "ingestProducer",
+    failover: "failover",
     auth_mode: "authMode",
     auth_token: "authToken"
+  }
+
+  @failover_keys %{
+    :mode => "mode",
+    :peer_url => "peerUrl",
+    :peerUrl => "peerUrl",
+    "peer_url" => "peerUrl",
+    :repair => "repair",
+    :repair_enabled => "repairEnabled",
+    :repairEnabled => "repairEnabled",
+    "repair_enabled" => "repairEnabled",
+    :poll_interval_sec => "pollIntervalSec",
+    :pollIntervalSec => "pollIntervalSec",
+    "poll_interval_sec" => "pollIntervalSec",
+    :failure_threshold => "failureThreshold",
+    :failureThreshold => "failureThreshold",
+    "failure_threshold" => "failureThreshold",
+    :recovery_threshold => "recoveryThreshold",
+    :recoveryThreshold => "recoveryThreshold",
+    "recovery_threshold" => "recoveryThreshold",
+    :recovery_min_stable_sec => "recoveryMinStableSec",
+    :recoveryMinStableSec => "recoveryMinStableSec",
+    :stable_recovery_duration_sec => "recoveryMinStableSec",
+    :stableRecoveryDurationSec => "stableRecoveryDurationSec",
+    "recovery_min_stable_sec" => "recoveryMinStableSec",
+    "stable_recovery_duration_sec" => "recoveryMinStableSec",
+    :master_fresh_segment_max_age_sec => "masterFreshSegmentMaxAgeSec",
+    :masterFreshSegmentMaxAgeSec => "masterFreshSegmentMaxAgeSec",
+    "master_fresh_segment_max_age_sec" => "masterFreshSegmentMaxAgeSec",
+    :failover_start_cooldown_sec => "failoverStartCooldownSec",
+    :failoverStartCooldownSec => "failoverStartCooldownSec",
+    "failover_start_cooldown_sec" => "failoverStartCooldownSec",
+    :failover_stop_delay_sec => "failoverStopDelaySec",
+    :failoverStopDelaySec => "failoverStopDelaySec",
+    "failover_stop_delay_sec" => "failoverStopDelaySec",
+    :backup_retention_max_bytes => "backupRetentionMaxBytes",
+    :backupRetentionMaxBytes => "backupRetentionMaxBytes",
+    "backup_retention_max_bytes" => "backupRetentionMaxBytes",
+    :hot_buffer => "hotBuffer",
+    :hotBuffer => "hotBuffer",
+    "hot_buffer" => "hotBuffer"
+  }
+
+  @failover_repair_keys %{
+    :enabled => "enabled",
+    :poll_interval_sec => "pollIntervalSec",
+    :pollIntervalSec => "pollIntervalSec",
+    "poll_interval_sec" => "pollIntervalSec",
+    :lookback_hours => "lookbackHours",
+    :lookbackHours => "lookbackHours",
+    "lookback_hours" => "lookbackHours",
+    :max_bandwidth_bytes_per_sec => "maxBandwidthBytesPerSec",
+    :maxBandwidthBytesPerSec => "maxBandwidthBytesPerSec",
+    "max_bandwidth_bytes_per_sec" => "maxBandwidthBytesPerSec",
+    :max_concurrent_downloads => "maxConcurrentDownloads",
+    :maxConcurrentDownloads => "maxConcurrentDownloads",
+    :max_repair_concurrency => "maxConcurrentDownloads",
+    :maxConcurrency => "maxConcurrency",
+    "max_concurrent_downloads" => "maxConcurrentDownloads",
+    "max_repair_concurrency" => "maxConcurrentDownloads",
+    :delete_on_backup => "deleteOnBackup",
+    :deleteOnBackup => "deleteOnBackup",
+    "delete_on_backup" => "deleteOnBackup",
+    :delete_grace_sec => "deleteGraceSec",
+    :deleteGraceSec => "deleteGraceSec",
+    "delete_grace_sec" => "deleteGraceSec"
+  }
+
+  @failover_hot_buffer_keys %{
+    :enabled => "enabled",
+    :duration_sec => "durationSec",
+    :durationSec => "durationSec",
+    "duration_sec" => "durationSec",
+    :max_bytes => "maxBytes",
+    :maxBytes => "maxBytes",
+    "max_bytes" => "maxBytes"
   }
 
   @ingest_affecting_camera_fields [
@@ -238,12 +317,16 @@ defmodule SesameDvr.Streams do
     with {:ok, existing} <- fetch_camera_config(name),
          {:ok, merged} <- merge_camera(existing, raw_patch, name),
          {:ok, camera} <- build_camera(merged),
+         identity_change = failover_identity_change(existing, camera),
+         :ok <- validate_failover_identity_change(identity_change, raw_patch),
          :ok <- validate_camera_name(camera.name),
          :ok <- validate_retention_days_limit(camera.retention_days),
          :ok <- validate_retention_days_limit(camera.timelapse_retention_days),
          :ok <- validate_source_license(camera),
          restart_ingest = ingest_restart_required?(existing, camera),
          {:ok, camera} <- Store.update_camera(camera),
+         {:ok, purge_result} <-
+           maybe_purge_old_failover_archive(Store.get(), existing, identity_change, raw_patch),
          :ok <- maybe_restart_ingest(camera, restart_ingest, opts) do
       EventLogStore.append(:info, "Stream modified: #{camera.name}", %{
         source: "streams",
@@ -253,7 +336,8 @@ defmodule SesameDvr.Streams do
         restartIngest: restart_ingest
       })
 
-      {:ok, stream_status(camera)}
+      {:ok,
+       maybe_put_failover_identity_change(stream_status(camera), identity_change, purge_result)}
     end
   end
 
@@ -558,6 +642,7 @@ defmodule SesameDvr.Streams do
       audioCodec: camera.audio_codec,
       ingestProducer: camera.ingest_producer,
       effectiveIngestProducer: effective_ingest_producer(config, camera),
+      failover: failover_status(camera),
       onvifStatus: onvif_status,
       onvifEventSource: onvif_event_source(camera, onvif_status, push),
       authMode: camera.auth_mode,
@@ -594,6 +679,41 @@ defmodule SesameDvr.Streams do
 
   defp effective_ingest_producer(_config, %Camera{source_type: "push"}), do: "push"
   defp effective_ingest_producer(config, camera), do: Producer.name(config, camera)
+
+  defp failover_status(%Camera{name: name, failover: %Config.Camera.Failover{} = failover}) do
+    %{
+      mode: failover.mode,
+      peerUrl: failover.peer_url,
+      peerUrlMasked: SesameDvr.Failover.PeerUrl.mask(failover.peer_url),
+      triggerState: SesameDvr.Failover.BackupTrigger.status(name),
+      cleanupState: SesameDvr.Failover.BackupCleanupWorker.status(name),
+      repairState: SesameDvr.Failover.RepairWorker.status(name),
+      repair: %{
+        enabled: failover.repair_enabled,
+        pollIntervalSec: failover.repair_poll_interval_sec,
+        lookbackHours: failover.repair_lookback_hours,
+        maxBandwidthBytesPerSec: failover.repair_max_bandwidth_bytes_per_sec,
+        maxConcurrentDownloads: failover.max_repair_concurrency,
+        deleteOnBackup: failover.repair_delete_on_backup,
+        deleteGraceSec: failover.repair_delete_grace_sec
+      },
+      pollIntervalSec: failover.poll_interval_sec,
+      failureThreshold: failover.failure_threshold,
+      recoveryThreshold: failover.recovery_threshold,
+      recoveryMinStableSec: failover.stable_recovery_duration_sec,
+      masterFreshSegmentMaxAgeSec: failover.master_fresh_segment_max_age_sec,
+      failoverStartCooldownSec: failover.failover_start_cooldown_sec,
+      failoverStopDelaySec: failover.failover_stop_delay_sec,
+      backupRetentionMaxBytes: failover.backup_retention_max_bytes,
+      hotBuffer: %{
+        enabled: failover.hot_buffer_enabled,
+        durationSec: failover.hot_buffer_duration_sec,
+        maxBytes: failover.hot_buffer_max_bytes
+      }
+    }
+  end
+
+  defp failover_status(_camera), do: %{mode: "none"}
 
   defp archive_enabled?(%Camera{archive_enabled: false}), do: false
   defp archive_enabled?(_camera), do: true
@@ -1331,17 +1451,115 @@ defmodule SesameDvr.Streams do
 
   defp validate_external_push_camera(%Camera{}), do: {:error, :not_push_stream}
 
-  defp validate_source_license(%Camera{source_type: "push"}) do
+  defp validate_source_license(%Camera{} = camera) do
+    with :ok <- validate_failover_license(camera) do
+      validate_source_feature_license(camera)
+    end
+  end
+
+  defp validate_failover_license(%Camera{failover: %Camera.Failover{mode: mode}})
+       when mode in ["master", "backup"] do
+    FailoverFeature.require_enabled()
+  end
+
+  defp validate_failover_license(%Camera{}), do: :ok
+
+  defp validate_source_feature_license(%Camera{source_type: "push"}) do
     LicenseGuard.require_any_feature(EdgeAgents.license_features())
   end
 
-  defp validate_source_license(%Camera{}), do: :ok
+  defp validate_source_feature_license(%Camera{}), do: :ok
 
   defp maybe_restart_ingest(%Camera{enabled: true} = camera, true, opts),
     do: restart_stream_runtime(camera, opts)
 
   defp maybe_restart_ingest(%Camera{} = camera, true, opts), do: stop_stream_runtime(camera, opts)
   defp maybe_restart_ingest(%Camera{}, false, _opts), do: :ok
+
+  defp failover_identity_change(%Camera{} = existing, %Camera{} = updated) do
+    previous = failover_identity(existing)
+    next = failover_identity(updated)
+
+    cond do
+      is_nil(previous) ->
+        nil
+
+      previous == next ->
+        nil
+
+      true ->
+        %{
+          streamName: existing.name,
+          previous: previous,
+          next: next,
+          warning:
+            "Changing failover peer identity can make old backup intervals impossible to repair automatically."
+        }
+    end
+  end
+
+  defp failover_identity(%Camera{
+         failover: %Config.Camera.Failover{mode: mode, peer_url: peer_url}
+       })
+       when mode in ["master", "backup"] do
+    peer =
+      case PeerUrl.parse(peer_url) do
+        {:ok, %PeerUrl{} = parsed} ->
+          %{
+            baseUrl: parsed.base_url,
+            streamName: parsed.stream_name
+          }
+
+        _other ->
+          %{
+            peerUrlMasked: PeerUrl.mask(peer_url)
+          }
+      end
+
+    %{
+      mode: mode,
+      peer: peer
+    }
+  end
+
+  defp failover_identity(_camera), do: nil
+
+  defp validate_failover_identity_change(nil, _raw_patch), do: :ok
+
+  defp validate_failover_identity_change(change, raw_patch) do
+    if payload_flag?(raw_patch, ["confirmFailoverIdentityChange", :confirmFailoverIdentityChange]) do
+      :ok
+    else
+      {:error, {:failover_identity_change_requires_confirmation, change}}
+    end
+  end
+
+  defp maybe_purge_old_failover_archive(_config, _existing, nil, _raw_patch),
+    do: {:ok, nil}
+
+  defp maybe_purge_old_failover_archive(config, %Camera{} = existing, _change, raw_patch) do
+    if payload_flag?(raw_patch, [
+         "purgeOldFailoverArchive",
+         :purgeOldFailoverArchive,
+         "purgeOldMasterArchive",
+         :purgeOldMasterArchive
+       ]) do
+      maybe_purge_archive(config, existing.name, true)
+    else
+      {:ok, %{status: "skipped"}}
+    end
+  end
+
+  defp maybe_put_failover_identity_change(status, nil, _purge_result), do: status
+
+  defp maybe_put_failover_identity_change(status, change, purge_result) do
+    Map.put(status, :failoverIdentityChange, %{
+      confirmed: true,
+      previous: change.previous,
+      next: change.next,
+      archivePurge: purge_result || %{status: "skipped"}
+    })
+  end
 
   defp bulk_one(action, name, opts) do
     try do
@@ -1627,6 +1845,14 @@ defmodule SesameDvr.Streams do
 
   defp truthy_bulk_flag(_value), do: false
 
+  defp payload_flag?(payload, keys) when is_map(payload) and is_list(keys) do
+    keys
+    |> Enum.find_value(fn key -> Map.get(payload, key) end)
+    |> truthy_bulk_flag()
+  end
+
+  defp payload_flag?(_payload, _keys), do: false
+
   defp normalize_bulk_action(action) do
     action = String.trim(action)
 
@@ -1684,9 +1910,15 @@ defmodule SesameDvr.Streams do
         existing_map = Writer.camera_to_map(existing)
 
         existing_map
-        |> Map.merge(preserve_existing_push_fields(existing_map, Map.put(patch, "name", name)))
+        |> Map.merge(preserve_existing_nested_fields(existing_map, Map.put(patch, "name", name)))
         |> then(&{:ok, &1})
     end
+  end
+
+  defp preserve_existing_nested_fields(existing_map, patch) do
+    existing_map
+    |> preserve_existing_push_fields(patch)
+    |> preserve_existing_failover_fields(existing_map)
   end
 
   defp preserve_existing_push_fields(existing_map, %{"push" => %{} = patch_push} = patch) do
@@ -1697,6 +1929,80 @@ defmodule SesameDvr.Streams do
   end
 
   defp preserve_existing_push_fields(_existing_map, patch), do: patch
+
+  defp preserve_existing_failover_fields(
+         %{"failover" => %{} = patch_failover} = patch,
+         existing_map
+       ) do
+    existing_failover =
+      case Map.get(existing_map, "failover") do
+        %{} = failover -> failover
+        _other -> %{}
+      end
+
+    patch_failover = normalize_failover_patch_map(patch_failover)
+
+    failover =
+      existing_failover
+      |> Map.merge(patch_failover)
+      |> merge_nested_failover_map(existing_failover, patch_failover, "repair")
+      |> merge_nested_failover_map(existing_failover, patch_failover, "hotBuffer")
+
+    Map.put(patch, "failover", failover)
+  end
+
+  defp preserve_existing_failover_fields(patch, _existing_map), do: patch
+
+  defp merge_nested_failover_map(merged, existing_failover, patch_failover, key) do
+    case Map.get(patch_failover, key) do
+      %{} = patch_nested ->
+        existing_nested =
+          case Map.get(existing_failover, key) do
+            %{} = nested -> nested
+            _other -> %{}
+          end
+
+        Map.put(merged, key, Map.merge(existing_nested, patch_nested))
+
+      _other ->
+        merged
+    end
+  end
+
+  defp normalize_failover_patch_map(raw) do
+    raw
+    |> normalize_key_map(@failover_keys)
+    |> normalize_legacy_failover_repair_enabled()
+    |> normalize_nested_key_map("repair", @failover_repair_keys)
+    |> normalize_nested_key_map("hotBuffer", @failover_hot_buffer_keys)
+  end
+
+  defp normalize_legacy_failover_repair_enabled(%{"repairEnabled" => value} = failover) do
+    repair =
+      case Map.get(failover, "repair") do
+        %{} = map -> map
+        _other -> %{}
+      end
+
+    failover
+    |> Map.delete("repairEnabled")
+    |> Map.put("repair", Map.put(repair, "enabled", value))
+  end
+
+  defp normalize_legacy_failover_repair_enabled(failover), do: failover
+
+  defp normalize_nested_key_map(raw, key, key_map) do
+    case Map.get(raw, key) do
+      %{} = nested -> Map.put(raw, key, normalize_key_map(nested, key_map))
+      _other -> raw
+    end
+  end
+
+  defp normalize_key_map(raw, key_map) do
+    Enum.reduce(raw, %{}, fn {key, value}, acc ->
+      Map.put(acc, Map.get(key_map, key, key), value)
+    end)
+  end
 
   defp normalize_camera_map(raw) do
     Enum.reduce(raw, %{}, fn {key, value}, acc ->

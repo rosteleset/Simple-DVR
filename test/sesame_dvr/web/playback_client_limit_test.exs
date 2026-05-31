@@ -3,12 +3,16 @@ defmodule SesameDvr.Web.PlaybackClientLimitTest do
 
   import Plug.Test
 
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Store
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.PlaybackClientLimit
   alias SesameDvr.Web.WebRTCSessionStore
 
   setup do
     old_webrtc_sessions_fun = Application.get_env(:sesame_dvr, :webrtc_sessions_fun)
+    old_config = Store.get()
 
     HLSSessionStore.clear()
     WebRTCSessionStore.clear()
@@ -17,6 +21,7 @@ defmodule SesameDvr.Web.PlaybackClientLimitTest do
       HLSSessionStore.clear()
       WebRTCSessionStore.clear()
       restore_env(:webrtc_sessions_fun, old_webrtc_sessions_fun)
+      :sys.replace_state(Store, fn _state -> old_config end)
     end)
 
     :ok
@@ -43,10 +48,44 @@ defmodule SesameDvr.Web.PlaybackClientLimitTest do
            } = PlaybackClientLimit.status()
   end
 
-  defp native_webrtc_session(id) do
+  test "backup failover streams are excluded from playback client accounting" do
+    backup_name = "cam-backup"
+
+    :sys.replace_state(Store, fn _state ->
+      %Config{
+        cameras: [
+          %Camera{
+            name: backup_name,
+            source: "rtsp://example.invalid/backup",
+            failover: %Camera.Failover{mode: "backup"}
+          }
+        ]
+      }
+    end)
+
+    conn =
+      conn(:get, "/#{backup_name}/live.m3u8")
+      |> Plug.Conn.put_req_header("x-forwarded-for", "198.51.100.21")
+      |> Plug.Conn.put_req_header("user-agent", "service-client")
+
+    HLSSessionStore.track(conn, backup_name, "live-playlist")
+    WebRTCSessionStore.track(conn, backup_name, "rtc-backup")
+
+    Application.put_env(:sesame_dvr, :webrtc_sessions_fun, fn ->
+      [native_webrtc_session("rtc-backup", backup_name)]
+    end)
+
+    assert %{
+             hls: 0,
+             total: 0,
+             webrtc: 0
+           } = PlaybackClientLimit.status()
+  end
+
+  defp native_webrtc_session(id, stream \\ "cam1") do
     %{
       id: id,
-      stream: "cam1",
+      stream: stream,
       createdUnixMs: 0,
       ageMs: 1_000,
       closed: false,

@@ -446,8 +446,8 @@ defmodule SesameDvr.Storage.VolumeStatus do
     cameras
     |> Map.values()
     |> Enum.reduce({0, 0}, fn
-      %{hour_count: hour_count}, {shards, pending} when is_integer(hour_count) ->
-        {shards + hour_count, pending}
+      %{hour_count: hour_count} = summary, {shards, pending} when is_integer(hour_count) ->
+        {shards + hour_count, pending + Map.get(summary, :retention_pending_count, 0)}
 
       hours, {shards, pending} when is_map(hours) ->
         hours

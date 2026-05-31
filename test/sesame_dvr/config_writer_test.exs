@@ -129,6 +129,84 @@ defmodule SesameDvr.Config.WriterTest do
     refute Map.has_key?(Enum.at(encoded["cameras"], 1), "membraneH265RepeatParameterSets")
   end
 
+  test "serializes camera failover settings" do
+    encoded =
+      Writer.to_map(%Config{
+        cameras: [
+          %Camera{
+            name: "cam1",
+            source: "rtsp://example.invalid/main",
+            failover: %Camera.Failover{
+              mode: "master",
+              peer_url:
+                "https://backup.example.invalid/api/failover/streams/cam1-backup?token=secret",
+              repair_enabled: true,
+              repair_poll_interval_sec: 120,
+              repair_lookback_hours: 48,
+              repair_max_bandwidth_bytes_per_sec: 1_048_576,
+              repair_delete_on_backup: true,
+              repair_delete_grace_sec: 600,
+              max_repair_concurrency: 2
+            }
+          }
+        ]
+      })
+
+    assert [
+             %{
+               "failover" => %{
+                 "mode" => "master",
+                 "peerUrl" =>
+                   "https://backup.example.invalid/api/failover/streams/cam1-backup?token=secret",
+                 "repair" => %{
+                   "enabled" => true,
+                   "pollIntervalSec" => 120,
+                   "lookbackHours" => 48,
+                   "maxBandwidthBytesPerSec" => 1_048_576,
+                   "maxConcurrentDownloads" => 2,
+                   "deleteOnBackup" => true,
+                   "deleteGraceSec" => 600
+                 }
+               }
+             }
+           ] = encoded["cameras"]
+  end
+
+  test "serializes backup failover hot buffer settings" do
+    encoded =
+      Writer.to_map(%Config{
+        cameras: [
+          %Camera{
+            name: "cam1-backup",
+            enabled: true,
+            source: "rtsp://example.invalid/main",
+            failover: %Camera.Failover{
+              mode: "backup",
+              peer_url: "https://master.example.invalid/api/failover/streams/cam1?token=secret",
+              hot_buffer_enabled: true,
+              hot_buffer_duration_sec: 180,
+              hot_buffer_max_bytes: 104_857_600
+            }
+          }
+        ]
+      })
+
+    assert [
+             %{
+               "failover" => %{
+                 "mode" => "backup",
+                 "peerUrl" =>
+                   "https://master.example.invalid/api/failover/streams/cam1?token=secret",
+                 "hotBuffer" => %{
+                   "enabled" => true,
+                   "durationSec" => 180,
+                   "maxBytes" => 104_857_600
+                 }
+               }
+             }
+           ] = encoded["cameras"]
+  end
+
   test "serializes storage config for default and explicit storage" do
     default_encoded = Writer.to_map(%Config{dvr_root: "/var/dvr"})
 

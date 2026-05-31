@@ -14,7 +14,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
   alias SesameDvr.Config.Writer
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
-  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.CameraIndex
+  alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.ManagementToken
   alias SesameDvr.Web.Router
@@ -903,8 +904,11 @@ defmodule SesameDvr.Web.StreamControllerTest do
     job = wait_storage_catalog_job(job_id)
     assert job["status"] == "completed"
 
-    assert {:ok, catalog} = GlobalCatalog.load(volume)
-    assert [%{summary: %{count: 1}}] = catalog.cameras[camera.name]["2026/05/09/12"]
+    assert {:ok, camera_index} = CameraIndex.load(volume, camera.name)
+    assert [%{summary: %{count: 1}}] = camera_index.hours["2026/05/09/12"]
+
+    assert {:ok, volume_index} = VolumeIndex.load(volume)
+    assert %{hour_count: 1, segment_count: 1} = volume_index.cameras[camera.name]
   end
 
   test "bulk delete with purge removes archive files", %{camera: camera} do
@@ -1007,6 +1011,232 @@ defmodule SesameDvr.Web.StreamControllerTest do
                "segment_index_started"
              ]
            end)
+  end
+
+  test "requires confirmation before changing failover peer identity", %{camera: camera} do
+    old_peer = "https://master-a.example.invalid/api/failover/streams/cam-a?token=old"
+    new_peer = "https://master-b.example.invalid/api/failover/streams/cam-b?token=new"
+
+    :sys.replace_state(Store, fn config ->
+      failover = %Camera.Failover{mode: "backup", peer_url: old_peer}
+      %{config | cameras: [%{camera | enabled: false, failover: failover}]}
+    end)
+
+    blocked_conn =
+      conn(
+        :patch,
+        "/api/streams/#{camera.name}",
+        Jason.encode!(%{
+          "failover" => %{
+            "mode" => "backup",
+            "peerUrl" => new_peer
+          }
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert blocked_conn.status == 409
+
+    assert %{
+             "error" => "failover_identity_change_requires_confirmation",
+             "confirmationField" => "confirmFailoverIdentityChange",
+             "purgeField" => "purgeOldFailoverArchive",
+             "change" => %{
+               "previous" => %{"peer" => %{"streamName" => "cam-a"}},
+               "next" => %{"peer" => %{"streamName" => "cam-b"}}
+             }
+           } = Jason.decode!(blocked_conn.resp_body)
+
+    assert {:ok, unchanged} = Store.fetch_camera(camera.name)
+    assert unchanged.failover.peer_url == old_peer
+
+    confirmed_conn =
+      conn(
+        :patch,
+        "/api/streams/#{camera.name}",
+        Jason.encode!(%{
+          "confirmFailoverIdentityChange" => true,
+          "failover" => %{
+            "mode" => "backup",
+            "peerUrl" => new_peer
+          }
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert confirmed_conn.status == 200
+
+    assert %{
+             "failoverIdentityChange" => %{
+               "confirmed" => true,
+               "archivePurge" => %{"status" => "skipped"}
+             }
+           } = Jason.decode!(confirmed_conn.resp_body)
+
+    assert {:ok, updated} = Store.fetch_camera(camera.name)
+    assert updated.failover.peer_url == new_peer
+  end
+
+  test "partial failover repair patch preserves master identity without confirmation", %{
+    camera: camera
+  } do
+    peer = "https://backup.example.invalid/api/failover/streams/cam-b?token=old"
+
+    :sys.replace_state(Store, fn config ->
+      failover = %Camera.Failover{
+        mode: "master",
+        peer_url: peer,
+        repair_enabled: false,
+        repair_poll_interval_sec: 17,
+        repair_lookback_hours: 2,
+        max_repair_concurrency: 3
+      }
+
+      %{config | cameras: [%{camera | failover: failover}]}
+    end)
+
+    conn =
+      conn(
+        :patch,
+        "/api/streams/#{camera.name}",
+        Jason.encode!(%{
+          "failover" => %{
+            "repair" => %{"enabled" => true}
+          }
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 200
+    response = Jason.decode!(conn.resp_body)
+    refute Map.has_key?(response, "failoverIdentityChange")
+
+    assert {:ok, updated} = Store.fetch_camera(camera.name)
+    assert updated.failover.mode == "master"
+    assert updated.failover.peer_url == peer
+    assert updated.failover.repair_enabled == true
+    assert updated.failover.repair_poll_interval_sec == 17
+    assert updated.failover.repair_lookback_hours == 2
+    assert updated.failover.max_repair_concurrency == 3
+  end
+
+  test "partial failover hot buffer patch preserves backup identity without confirmation", %{
+    camera: camera
+  } do
+    peer = "https://master.example.invalid/api/failover/streams/cam-a?token=old"
+
+    :sys.replace_state(Store, fn config ->
+      failover = %Camera.Failover{
+        mode: "backup",
+        peer_url: peer,
+        hot_buffer_enabled: false,
+        hot_buffer_duration_sec: 123,
+        hot_buffer_max_bytes: 456_000
+      }
+
+      %{config | cameras: [%{camera | enabled: false, failover: failover}]}
+    end)
+
+    conn =
+      conn(
+        :patch,
+        "/api/streams/#{camera.name}",
+        Jason.encode!(%{
+          "failover" => %{
+            "hotBuffer" => %{"enabled" => true}
+          }
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 200
+    response = Jason.decode!(conn.resp_body)
+    refute Map.has_key?(response, "failoverIdentityChange")
+
+    assert {:ok, updated} = Store.fetch_camera(camera.name)
+    assert updated.failover.mode == "backup"
+    assert updated.failover.peer_url == peer
+    assert updated.failover.hot_buffer_enabled == true
+    assert updated.failover.hot_buffer_duration_sec == 123
+    assert updated.failover.hot_buffer_max_bytes == 456_000
+  end
+
+  test "partial failover peer patch still requires confirmation", %{camera: camera} do
+    old_peer = "https://master-a.example.invalid/api/failover/streams/cam-a?token=old"
+    new_peer = "https://master-b.example.invalid/api/failover/streams/cam-b?token=new"
+
+    :sys.replace_state(Store, fn config ->
+      failover = %Camera.Failover{mode: "backup", peer_url: old_peer}
+      %{config | cameras: [%{camera | enabled: false, failover: failover}]}
+    end)
+
+    conn =
+      conn(
+        :patch,
+        "/api/streams/#{camera.name}",
+        Jason.encode!(%{
+          "failover" => %{
+            "peerUrl" => new_peer
+          }
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 409
+
+    assert %{"error" => "failover_identity_change_requires_confirmation"} =
+             Jason.decode!(conn.resp_body)
+
+    assert {:ok, unchanged} = Store.fetch_camera(camera.name)
+    assert unchanged.failover.mode == "backup"
+    assert unchanged.failover.peer_url == old_peer
+  end
+
+  test "can purge old local archive while confirming failover identity change", %{camera: camera} do
+    old_peer = "https://master-a.example.invalid/api/failover/streams/cam-a?token=old"
+    new_peer = "https://master-b.example.invalid/api/failover/streams/cam-b?token=new"
+
+    :sys.replace_state(Store, fn config ->
+      failover = %Camera.Failover{mode: "backup", peer_url: old_peer}
+      %{config | cameras: [%{camera | enabled: false, failover: failover}]}
+    end)
+
+    config = Store.get()
+    archive_dir = Config.segment_camera_path(config, camera.name)
+    archive_file = Path.join([archive_dir, "2024/02/28/10/1709114400000.fmp4"])
+    File.mkdir_p!(Path.dirname(archive_file))
+    File.write!(archive_file, "old-backup-segment")
+
+    conn =
+      conn(
+        :patch,
+        "/api/streams/#{camera.name}",
+        Jason.encode!(%{
+          "confirmFailoverIdentityChange" => true,
+          "purgeOldFailoverArchive" => true,
+          "failover" => %{
+            "mode" => "backup",
+            "peerUrl" => new_peer
+          }
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "failoverIdentityChange" => %{
+               "archivePurge" => %{"status" => "deleted"}
+             }
+           } = Jason.decode!(conn.resp_body)
+
+    refute File.exists?(archive_file)
   end
 
   test "rejects invalid stream payloads" do

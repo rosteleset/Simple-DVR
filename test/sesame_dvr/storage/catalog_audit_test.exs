@@ -6,8 +6,9 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Storage.CatalogAudit
-  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.VolumeIndex
 
   test "rebuilds hour indexes and per-volume catalogs for online configured volumes" do
     root = tmp_dir()
@@ -63,8 +64,11 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
              ])
            )
 
-    assert {:ok, catalog_a} = GlobalCatalog.load(volume_a)
-    assert get_in(catalog_a, [:cameras, "cam1", "2026/05/09/12"]) |> length() == 1
+    assert {:ok, camera_index_a} = CameraIndex.load(volume_a, "cam1")
+    assert camera_index_a.hours["2026/05/09/12"] |> length() == 1
+
+    assert {:ok, volume_index_a} = VolumeIndex.load(volume_a)
+    assert %{hour_count: 1, segment_count: 1} = volume_index_a.cameras["cam1"]
 
     assert %{status: "audited", cameras: 1} = volume_report(report, "dvr-a")
 
@@ -108,8 +112,11 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
              "1778342404000.fmp4"
            ]
 
-    assert {:ok, catalog} = GlobalCatalog.load(volume)
-    assert [%{summary: %{count: 2}}] = get_in(catalog, [:cameras, camera, hour_key])
+    assert {:ok, camera_index} = CameraIndex.load(volume, camera)
+    assert [%{summary: %{count: 2}}] = camera_index.hours[hour_key]
+
+    assert {:ok, volume_index} = VolumeIndex.load(volume)
+    assert %{hour_count: 1, segment_count: 2} = volume_index.cameras[camera]
 
     on_exit(fn -> File.rm_rf(root) end)
   end
@@ -141,8 +148,13 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
     assert report.status == "ok"
     assert report.summary.segments == 1
 
-    assert {:ok, catalog} = GlobalCatalog.load(%Volume{id: "default", root: root})
-    assert [%{summary: %{count: 1}}] = get_in(catalog, [:cameras, "cam1", "2026/05/09/12"])
+    volume = %Volume{id: "default", root: root}
+
+    assert {:ok, camera_index} = CameraIndex.load(volume, "cam1")
+    assert [%{summary: %{count: 1}}] = camera_index.hours["2026/05/09/12"]
+
+    assert {:ok, volume_index} = VolumeIndex.load(volume)
+    assert %{hour_count: 1, segment_count: 1} = volume_index.cameras["cam1"]
 
     on_exit(fn -> File.rm_rf(root) end)
   end

@@ -305,7 +305,7 @@ defmodule SesameDvr.Storage.Migration do
 
   defp catalog_segments(volume, camera_summaries) when is_map(camera_summaries) do
     Enum.flat_map(camera_summaries, fn {camera, _summary} ->
-      case CameraIndex.load(volume, camera) do
+      case load_or_build_camera_index(volume, camera) do
         {:ok, %{hours: hours}} when is_map(hours) ->
           catalog_camera_segments(volume, camera, hours)
 
@@ -317,6 +317,17 @@ defmodule SesameDvr.Storage.Migration do
 
   defp catalog_segments(_volume, _cameras), do: []
 
+  defp load_or_build_camera_index(volume, camera) do
+    case CameraIndex.load(volume, camera) do
+      {:ok, _index} = ok ->
+        ok
+
+      :error ->
+        index = CameraIndex.build(volume, camera, write: false, read_only_indexes: true)
+        if map_size(index.hours) == 0, do: :error, else: {:ok, index}
+    end
+  end
+
   defp catalog_camera_segments(volume, camera, hours) when is_map(hours) do
     Enum.flat_map(hours, fn {hour_key, placements} ->
       placements
@@ -324,7 +335,7 @@ defmodule SesameDvr.Storage.Migration do
       |> Enum.flat_map(fn placement ->
         hour_path = Path.join(volume.root, placement.hour_path)
 
-        case HourIndex.load(hour_path) do
+        case load_or_build_hour_index(camera, hour_key, hour_path) do
           {:ok, %{segments: segments}} ->
             Enum.map(segments, fn segment ->
               relative = Path.join([camera, hour_key, segment.filename])
@@ -342,11 +353,21 @@ defmodule SesameDvr.Storage.Migration do
               }
             end)
 
-          :error ->
+          _other ->
             []
         end
       end)
     end)
+  end
+
+  defp load_or_build_hour_index(camera, hour_key, hour_path) do
+    case HourIndex.load(hour_path) do
+      {:ok, _index} = ok ->
+        ok
+
+      :error ->
+        {:ok, HourIndex.build(camera, hour_key, hour_path, write: false, read_only_indexes: true)}
+    end
   end
 
   defp duplicate_groups(segments) do

@@ -115,6 +115,27 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "drops missing segments from a single stale hour index" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/12"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    unix_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    filename = "#{unix_ms}.fmp4"
+    File.write!(Path.join(hour_path, filename), "segment")
+
+    assert :ok = HourIndex.save(hour_path, HourIndex.build("cam1", hour_key, hour_path))
+    File.rm!(Path.join(hour_path, filename))
+
+    assert {:ok, loaded} = HourIndex.load(hour_path)
+    assert loaded.segments == []
+    assert loaded.summary.count == 0
+    assert loaded.summary.ranges == []
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "rebuilds stale index when hour folder content changes" do
     root = tmp_dir()
     hour_key = "2026/05/09/13"

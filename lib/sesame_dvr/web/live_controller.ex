@@ -31,7 +31,7 @@ defmodule SesameDvr.Web.LiveController do
           with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", false),
                {:ok, conn} <-
                  ControllerHelpers.authorize_license(conn, ["hls_playlist", "archive"]),
-               :ok <- PlaybackClientLimit.authorize_hls(conn, camera.name) do
+               :ok <- PlaybackClientLimit.authorize_hls(conn, camera) do
             conn
             |> fetch_query_params()
             |> send_playlist(config, camera, camera_name, resource)

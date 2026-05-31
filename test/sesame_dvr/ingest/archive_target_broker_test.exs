@@ -5,10 +5,12 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Store
+  alias SesameDvr.Ingest.ArchiveCommitQueue
   alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.ArchiveTargetBroker
-  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.VolumeIndex
 
   test "resolves an archive segment target through storage policy" do
     root = tmp_dir()
@@ -63,7 +65,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
     assert %{pending: 1} = wait_for_queue_pending(1)
     refute File.exists?(HourIndex.path(Path.dirname(target.segment_path)))
-    refute File.exists?(GlobalCatalog.path(%Volume{id: target.volume_id, root: root}))
+    refute File.exists?(VolumeIndex.path(%Volume{id: target.volume_id, root: root}))
   end
 
   test "keeps a safety live buffer for static image streams" do
@@ -112,8 +114,10 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
     assert List.last(hour_index.segments).filename == Path.basename(latest_target.segment_path)
 
-    assert {:ok, catalog} = GlobalCatalog.load(%Volume{id: latest_target.volume_id, root: root})
-    assert Map.keys(catalog.cameras[camera.name]) == [latest_target.hour_key]
+    assert {:ok, camera_index} =
+             CameraIndex.load(%Volume{id: latest_target.volume_id, root: root}, camera.name)
+
+    assert Map.keys(camera_index.hours) == [latest_target.hour_key]
   end
 
   test "keeps only live window segments when archive is disabled" do
@@ -199,7 +203,23 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     )
 
     :sys.get_state(ArchiveTargetBroker)
+    wait_for_commit_queue_idle()
     :ok
+  end
+
+  defp wait_for_commit_queue_idle(attempts \\ 20)
+
+  defp wait_for_commit_queue_idle(0), do: ArchiveCommitQueue.stats()
+
+  defp wait_for_commit_queue_idle(attempts) do
+    stats = ArchiveCommitQueue.stats()
+
+    if Map.get(stats, :pending) == 0 do
+      stats
+    else
+      Process.sleep(10)
+      wait_for_commit_queue_idle(attempts - 1)
+    end
   end
 
   defp wait_for_queue_pending(expected, attempts \\ 20)

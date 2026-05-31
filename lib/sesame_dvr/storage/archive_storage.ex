@@ -68,7 +68,15 @@ defmodule SesameDvr.Storage.ArchiveStorage do
   defp writable_roots_from_opts(%Config{} = config, opts) do
     case Keyword.get(opts, :writable_roots) do
       roots when is_list(roots) -> roots
-      _other -> writable_roots(config, opts)
+      _other -> writable_roots_for_config(config, opts)
+    end
+  end
+
+  defp writable_roots_for_config(%Config{} = config, opts) do
+    if Config.storage(config).mode == "single_volume" do
+      [segments_root(default_write_volume(config))]
+    else
+      writable_roots(config, opts)
     end
   end
 

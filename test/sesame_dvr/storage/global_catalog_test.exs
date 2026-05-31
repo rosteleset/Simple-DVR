@@ -1,5 +1,5 @@
 defmodule SesameDvr.Storage.GlobalCatalogTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Storage.GlobalCatalog

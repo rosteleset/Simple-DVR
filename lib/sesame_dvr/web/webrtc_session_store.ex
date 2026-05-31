@@ -3,6 +3,7 @@ defmodule SesameDvr.Web.WebRTCSessionStore do
 
   use Agent
 
+  alias SesameDvr.Failover.StreamPolicy
   alias SesameDvr.Web.PlaybackClientIdentity
 
   @max_path_bytes 240
@@ -13,23 +14,27 @@ defmodule SesameDvr.Web.WebRTCSessionStore do
 
   def track(%Plug.Conn{} = conn, stream_name, session_id)
       when is_binary(stream_name) and is_binary(session_id) do
-    now = System.system_time(:second)
+    if StreamPolicy.count_playback?(stream_name) do
+      now = System.system_time(:second)
 
-    entry = %{
-      protocol: "webrtc",
-      id: session_id,
-      stream: stream_name,
-      ip: PlaybackClientIdentity.client_ip(conn),
-      userAgent: PlaybackClientIdentity.user_agent(conn),
-      firstSeenUnix: now,
-      lastSeenUnix: now,
-      lastPath: truncate(request_path(conn), @max_path_bytes)
-    }
+      entry = %{
+        protocol: "webrtc",
+        id: session_id,
+        stream: stream_name,
+        ip: PlaybackClientIdentity.client_ip(conn),
+        userAgent: PlaybackClientIdentity.user_agent(conn),
+        firstSeenUnix: now,
+        lastSeenUnix: now,
+        lastPath: truncate(request_path(conn), @max_path_bytes)
+      }
 
-    try do
-      Agent.update(__MODULE__, &Map.put(&1, session_id, entry))
-    catch
-      :exit, _reason -> :ok
+      try do
+        Agent.update(__MODULE__, &Map.put(&1, session_id, entry))
+      catch
+        :exit, _reason -> :ok
+      end
+    else
+      :ok
     end
   end
 
@@ -46,6 +51,8 @@ defmodule SesameDvr.Web.WebRTCSessionStore do
   def remove(_session_id), do: :ok
 
   def list(native_sessions) when is_list(native_sessions) do
+    native_sessions = reject_backup_sessions(native_sessions)
+
     try do
       Agent.get_and_update(__MODULE__, fn sessions ->
         active_ids = native_sessions |> Enum.map(& &1.id) |> MapSet.new()
@@ -87,6 +94,7 @@ defmodule SesameDvr.Web.WebRTCSessionStore do
 
   def client_keys(native_sessions) when is_list(native_sessions) do
     native_sessions
+    |> reject_backup_sessions()
     |> list()
     |> Enum.reject(&(Map.get(&1, :closed) == true))
     |> Enum.map(&public_client_key/1)
@@ -126,6 +134,19 @@ defmodule SesameDvr.Web.WebRTCSessionStore do
 
   defp public_client_key(%{id: id} = entry) do
     PlaybackClientIdentity.key_from_entry(entry) || {:webrtc_session, id}
+  end
+
+  defp reject_backup_sessions(native_sessions) when is_list(native_sessions) do
+    Enum.reject(native_sessions, fn
+      %{stream: stream_name} when is_binary(stream_name) ->
+        not StreamPolicy.count_playback?(stream_name)
+
+      %{"stream" => stream_name} when is_binary(stream_name) ->
+        not StreamPolicy.count_playback?(stream_name)
+
+      _session ->
+        false
+    end)
   end
 
   defp request_path(conn) do

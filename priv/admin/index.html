@@ -361,6 +361,108 @@
 	                  </div>
 	                </section>
 
+                <section class="stream-failover-panel" id="stream-failover-panel">
+                  <div class="stream-push-header">
+                    <div>
+                      <h4 data-i18n="failover">Failover</h4>
+                      <p data-i18n="failoverHint">Резервирование записи между двумя SesameDVR-нодами.</p>
+                    </div>
+                    <span class="pill" id="stream-failover-state">standby</span>
+                  </div>
+                  <div class="form-grid compact-grid">
+                    <label>
+                      <span data-i18n="failoverMode">Режим резервирования</span>
+                      <select id="stream-failover-mode">
+                        <option value="none" data-i18n="failoverModeNone">Без резервирования</option>
+                        <option value="master" data-i18n="failoverModeMaster">Master</option>
+                        <option value="backup" data-i18n="failoverModeBackup">Backup</option>
+                      </select>
+                    </label>
+                    <label id="stream-failover-peer-field">
+                      <span data-i18n="failoverPeerUrl">Peer URL</span>
+                      <input id="stream-failover-peer-url" autocomplete="off" placeholder="https://dvr-node-2.example/api/failover/streams/cam-backup?token=..." />
+                    </label>
+                  </div>
+
+                  <div class="checks" id="stream-failover-master-checks" hidden>
+                    <label><input id="stream-failover-repair-enabled" type="checkbox" /> <span data-i18n="failoverRepairEnabled">Включить repair</span></label>
+                    <label><input id="stream-failover-repair-delete-on-backup" type="checkbox" /> <span data-i18n="failoverRepairDeleteOnBackup">Разрешить cleanup на Backup после ack</span></label>
+                  </div>
+
+                  <div class="form-grid compact-grid" id="stream-failover-master-fields" hidden>
+                    <label>
+                      <span data-i18n="failoverRepairPollInterval">Repair poll, sec</span>
+                      <input id="stream-failover-repair-poll-interval" type="number" min="1" step="1" placeholder="300" />
+                    </label>
+                    <label>
+                      <span data-i18n="failoverRepairLookback">Repair lookback, hours</span>
+                      <input id="stream-failover-repair-lookback" type="number" min="1" step="1" placeholder="24" />
+                    </label>
+                    <label>
+                      <span data-i18n="failoverRepairBandwidth">Repair bandwidth, bytes/sec</span>
+                      <input id="stream-failover-repair-bandwidth" type="number" min="0" step="1" placeholder="10485760" />
+                    </label>
+                    <label>
+                      <span data-i18n="failoverRepairConcurrency">Repair downloads</span>
+                      <input id="stream-failover-repair-concurrency" type="number" min="1" step="1" placeholder="1" />
+                    </label>
+                    <label>
+                      <span data-i18n="failoverRepairDeleteGrace">Delete grace, sec</span>
+                      <input id="stream-failover-repair-delete-grace" type="number" min="1" step="1" placeholder="3600" />
+                    </label>
+                  </div>
+
+                  <div class="checks" id="stream-failover-backup-checks" hidden>
+                    <label><input id="stream-failover-hot-buffer-enabled" type="checkbox" /> <span data-i18n="failoverHotBufferEnabled">Hot-buffer</span></label>
+                  </div>
+                  <p class="panel-note" id="stream-failover-hot-buffer-warning" data-i18n="failoverHotBufferWarning" hidden>
+                    Hot-buffer opens a second continuous camera connection and may fail on single-client RTSP cameras.
+                  </p>
+
+                  <div class="form-grid compact-grid" id="stream-failover-backup-fields" hidden>
+                    <label>
+                      <span data-i18n="failoverPollInterval">Health poll, sec</span>
+                      <input id="stream-failover-poll-interval" type="number" min="1" step="1" placeholder="10" />
+                    </label>
+                    <label>
+                      <span data-i18n="failoverFailureThreshold">Failure threshold</span>
+                      <input id="stream-failover-failure-threshold" type="number" min="1" step="1" placeholder="3" />
+                    </label>
+                    <label>
+                      <span data-i18n="failoverRecoveryThreshold">Recovery threshold</span>
+                      <input id="stream-failover-recovery-threshold" type="number" min="1" step="1" placeholder="12" />
+                    </label>
+                    <label>
+                      <span data-i18n="failoverRecoveryMinStable">Stable recovery, sec</span>
+                      <input id="stream-failover-recovery-min-stable" type="number" min="1" step="1" placeholder="120" />
+                    </label>
+                    <label>
+                      <span data-i18n="failoverMasterFreshAge">Master fresh segment, sec</span>
+                      <input id="stream-failover-master-fresh-age" type="number" min="1" step="1" placeholder="20" />
+                    </label>
+                    <label>
+                      <span data-i18n="failoverStartCooldown">Start cooldown, sec</span>
+                      <input id="stream-failover-start-cooldown" type="number" min="1" step="1" placeholder="60" />
+                    </label>
+                    <label>
+                      <span data-i18n="failoverStopDelay">Stop delay, sec</span>
+                      <input id="stream-failover-stop-delay" type="number" min="1" step="1" placeholder="180" />
+                    </label>
+                    <label>
+                      <span data-i18n="failoverBackupRetentionBytes">Backup quota, bytes</span>
+                      <input id="stream-failover-backup-retention-bytes" type="number" min="0" step="1" />
+                    </label>
+                    <label>
+                      <span data-i18n="failoverHotBufferDuration">Hot-buffer duration, sec</span>
+                      <input id="stream-failover-hot-buffer-duration" type="number" min="1" step="1" placeholder="300" />
+                    </label>
+                    <label>
+                      <span data-i18n="failoverHotBufferMaxBytes">Hot-buffer quota, bytes</span>
+                      <input id="stream-failover-hot-buffer-max-bytes" type="number" min="0" step="1" />
+                    </label>
+                  </div>
+                </section>
+
 	                <section class="stream-push-panel" id="stream-push-panel" hidden>
                   <div class="stream-push-header">
                     <div>

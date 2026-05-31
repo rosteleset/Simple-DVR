@@ -5,6 +5,7 @@ defmodule SesameDvr.Config.Writer do
   alias SesameDvr.Config.Agent
   alias SesameDvr.Config.AgentCamera
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Camera.Failover
   alias SesameDvr.Config.Camera.Push
   alias SesameDvr.Config.MultiBitrateStream
   alias SesameDvr.Config.MultiBitrateStream.Variant, as: MultiBitrateVariant
@@ -122,9 +123,72 @@ defmodule SesameDvr.Config.Writer do
     |> put_optional("timelapsePlaybackFps", camera.timelapse_playback_fps)
     |> put_optional("audioCodec", camera.audio_codec)
     |> put_optional("ingestProducer", camera.ingest_producer)
+    |> put_failover(camera.failover)
     |> put_optional("authMode", camera.auth_mode)
     |> put_optional("authToken", camera.auth_token)
   end
+
+  defp put_failover(map, %Failover{mode: "none"} = failover) do
+    if empty_failover?(failover) do
+      map
+    else
+      Map.put(map, "failover", failover_to_map(failover))
+    end
+  end
+
+  defp put_failover(map, %Failover{} = failover),
+    do: Map.put(map, "failover", failover_to_map(failover))
+
+  defp put_failover(map, _failover), do: map
+
+  defp empty_failover?(%Failover{} = failover) do
+    failover == %Failover{}
+  end
+
+  defp failover_to_map(%Failover{} = failover) do
+    %{
+      "mode" => failover.mode
+    }
+    |> put_optional("peerUrl", failover.peer_url)
+    |> put_optional("repair", repair_to_map(failover))
+    |> put_optional("pollIntervalSec", failover.poll_interval_sec)
+    |> put_optional("failureThreshold", failover.failure_threshold)
+    |> put_optional("recoveryThreshold", failover.recovery_threshold)
+    |> put_optional("recoveryMinStableSec", failover.stable_recovery_duration_sec)
+    |> put_optional("masterFreshSegmentMaxAgeSec", failover.master_fresh_segment_max_age_sec)
+    |> put_optional("failoverStartCooldownSec", failover.failover_start_cooldown_sec)
+    |> put_optional("failoverStopDelaySec", failover.failover_stop_delay_sec)
+    |> put_optional("backupRetentionMaxBytes", failover.backup_retention_max_bytes)
+    |> put_optional("hotBuffer", hot_buffer_to_map(failover))
+  end
+
+  defp repair_to_map(%Failover{mode: "master"} = failover) do
+    %{
+      "enabled" => failover.repair_enabled,
+      "pollIntervalSec" => failover.repair_poll_interval_sec,
+      "lookbackHours" => failover.repair_lookback_hours,
+      "maxBandwidthBytesPerSec" => failover.repair_max_bandwidth_bytes_per_sec,
+      "maxConcurrentDownloads" => failover.max_repair_concurrency,
+      "deleteOnBackup" => failover.repair_delete_on_backup,
+      "deleteGraceSec" => failover.repair_delete_grace_sec
+    }
+    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+    |> Map.new()
+  end
+
+  defp repair_to_map(_failover), do: nil
+
+  defp hot_buffer_to_map(%Failover{mode: "backup"} = failover) do
+    %{
+      "enabled" => failover.hot_buffer_enabled,
+      "durationSec" => failover.hot_buffer_duration_sec,
+      "maxBytes" => failover.hot_buffer_max_bytes
+    }
+    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+    |> Map.new()
+  end
+
+  defp hot_buffer_to_map(_failover), do: nil
 
   def multi_bitrate_stream_to_map(%MultiBitrateStream{} = stream) do
     %{

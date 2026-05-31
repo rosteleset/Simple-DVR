@@ -44,7 +44,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     end)
     |> case do
       [] -> :error
-      [{_path, index}] -> {:ok, normalize_loaded_index(index)}
+      [{_path, index}] -> {:ok, normalize_loaded_index(index, volume)}
       loaded_indexes -> {:ok, merge_loaded_indexes(volume, camera_name, loaded_indexes, opts)}
     end
   end
@@ -87,8 +87,12 @@ defmodule SesameDvr.Storage.CameraIndex do
     {hours, totals} =
       camera_path
       |> StorageLayout.list_hour_dirs()
-      |> Enum.reduce({%{}, %{hours: 0, segments: 0}}, fn %{hour_key: hour_key, path: hour_path},
-                                                         {hours, totals} ->
+      |> Enum.reduce({%{}, %{hours: 0, segments: 0, retention_pending: 0}}, fn %{
+                                                                                 hour_key:
+                                                                                   hour_key,
+                                                                                 path: hour_path
+                                                                               },
+                                                                               {hours, totals} ->
         hour_opts =
           opts
           |> Keyword.put_new(:hour_index_writer_id, writer_id)
@@ -102,7 +106,13 @@ defmodule SesameDvr.Storage.CameraIndex do
 
             {
               Map.update(hours, hour_key, [placement], &[placement | &1]),
-              %{hours: totals.hours + 1, segments: totals.segments + segment_count}
+              %{
+                hours: totals.hours + 1,
+                segments: totals.segments + segment_count,
+                retention_pending:
+                  totals.retention_pending +
+                    if(Map.get(placement, :retention_pending), do: 1, else: 0)
+              }
             }
 
           _other ->
@@ -120,6 +130,7 @@ defmodule SesameDvr.Storage.CameraIndex do
       updated_at_unix: System.system_time(:second),
       hour_count: totals.hours,
       segment_count: totals.segments,
+      retention_pending_count: totals.retention_pending,
       from_unix_ms: hours_from_unix_ms(hours),
       to_unix_ms: hours_to_unix_ms(hours),
       latest_segment_unix_ms: hours_latest_segment_unix_ms(hours),
@@ -157,26 +168,64 @@ defmodule SesameDvr.Storage.CameraIndex do
     if MapSet.size(hour_key_set) == 0 do
       :ok
     else
-      case load(volume, camera_name, opts) do
-        {:ok, index} ->
-          hours = Map.drop(index.hours, MapSet.to_list(hour_key_set))
+      volume
+      |> paths(camera_name)
+      |> Enum.reduce_while(:ok, fn index_path, :ok ->
+        case delete_hours_from_index_path(volume, camera_name, index_path, hour_key_set, opts) do
+          :ok -> {:cont, :ok}
+          {:error, _reason} = error -> {:halt, error}
+        end
+      end)
+      |> case do
+        :ok -> maybe_clear_reader_cache(opts)
+        {:error, _reason} = error -> error
+      end
+    end
+  end
 
-          if map_size(hours) == 0 do
-            delete_camera(volume, camera_name, opts)
-          else
+  defp delete_hours_from_index_path(volume, camera_name, index_path, hour_key_set, opts) do
+    case load_index_path(index_path, volume.id, camera_name, opts) do
+      {:ok, %{hours: hours} = index} when is_map(hours) ->
+        remaining_hours = Map.drop(hours, MapSet.to_list(hour_key_set))
+
+        cond do
+          map_size(remaining_hours) == map_size(hours) ->
+            :ok
+
+          map_size(remaining_hours) == 0 ->
+            delete_index_path(index_path)
+
+          true ->
+            writer_opts = Keyword.put(opts, :writer_id, Map.get(index, :writer_id))
+
             index
-            |> put_camera_totals(hours)
-            |> then(fn index -> save(volume, camera_name, index, opts) end)
+            |> put_camera_totals(remaining_hours)
+            |> then(fn index -> save(volume, camera_name, index, writer_opts) end)
             |> case do
               {:ok, _index} -> :ok
               {:error, _reason} = error -> error
             end
-          end
+        end
 
-        :error ->
-          :ok
-      end
+      _error ->
+        :ok
     end
+  end
+
+  defp delete_index_path(index_path) do
+    case File.rm(index_path) do
+      :ok -> :ok
+      {:error, :enoent} -> :ok
+      {:error, _reason} = error -> error
+    end
+    |> tap(fn
+      :ok ->
+        CameraIndexCache.invalidate(index_path)
+        CameraIndexCache.invalidate_dir(Path.dirname(index_path))
+
+      _error ->
+        :ok
+    end)
   end
 
   def delete_camera(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
@@ -363,6 +412,7 @@ defmodule SesameDvr.Storage.CameraIndex do
       updated_at_unix: System.system_time(:second),
       hour_count: 0,
       segment_count: 0,
+      retention_pending_count: 0,
       hours: %{}
     }
   end
@@ -375,6 +425,7 @@ defmodule SesameDvr.Storage.CameraIndex do
       latest_segment_unix_ms: Map.get(index, :latest_segment_unix_ms),
       hour_count: Map.get(index, :hour_count, 0),
       segment_count: Map.get(index, :segment_count, 0),
+      retention_pending_count: Map.get(index, :retention_pending_count, 0),
       updated_at_unix: Map.get(index, :updated_at_unix),
       generation: Map.get(index, :generation),
       fingerprint: Map.get(index, :fingerprint)
@@ -788,8 +839,13 @@ defmodule SesameDvr.Storage.CameraIndex do
     hours
     |> Map.values()
     |> List.flatten()
-    |> Enum.reduce(%{hours: 0, segments: 0}, fn placement, acc ->
-      %{hours: acc.hours + 1, segments: acc.segments + placement_count(placement)}
+    |> Enum.reduce(%{hours: 0, segments: 0, retention_pending: 0}, fn placement, acc ->
+      %{
+        hours: acc.hours + 1,
+        segments: acc.segments + placement_count(placement),
+        retention_pending:
+          acc.retention_pending + if(Map.get(placement, :retention_pending), do: 1, else: 0)
+      }
     end)
   end
 
@@ -836,6 +892,7 @@ defmodule SesameDvr.Storage.CameraIndex do
         end)
       end)
       |> dedupe_hour_placements()
+      |> drop_empty_disk_placements(volume)
 
     writer_ids =
       indexes
@@ -847,12 +904,13 @@ defmodule SesameDvr.Storage.CameraIndex do
     |> put_camera_totals(hours)
   end
 
-  defp normalize_loaded_index(%{hours: hours} = index) when is_map(hours) do
+  defp normalize_loaded_index(%{hours: hours} = index, volume) when is_map(hours) do
     hours = dedupe_hour_placements(hours)
+    hours = drop_empty_disk_placements(hours, volume)
     put_camera_totals(index, hours)
   end
 
-  defp normalize_loaded_index(index), do: index
+  defp normalize_loaded_index(index, _volume), do: index
 
   defp dedupe_hour_placements(hours) when is_map(hours) do
     Map.new(hours, fn {hour_key, placements} ->
@@ -865,6 +923,49 @@ defmodule SesameDvr.Storage.CameraIndex do
 
       {hour_key, placements}
     end)
+    |> Enum.reject(fn {_hour_key, placements} -> placements == [] end)
+    |> Map.new()
+  end
+
+  defp drop_empty_disk_placements(hours, %Volume{} = volume) when is_map(hours) do
+    hours
+    |> Map.new(fn {hour_key, placements} ->
+      placements =
+        placements
+        |> List.wrap()
+        |> Enum.filter(&placement_has_backing_files?(volume, &1))
+
+      {hour_key, placements}
+    end)
+    |> Enum.reject(fn {_hour_key, placements} -> placements == [] end)
+    |> Map.new()
+  end
+
+  defp placement_has_backing_files?(%Volume{root: root}, placement) when is_map(placement) do
+    cond do
+      placement_count(placement) <= 0 ->
+        true
+
+      not is_binary(Map.get(placement, :hour_path)) ->
+        true
+
+      true ->
+        root
+        |> Path.join(placement.hour_path)
+        |> hour_has_segment_files?()
+    end
+  end
+
+  defp placement_has_backing_files?(_volume, _placement), do: false
+
+  defp hour_has_segment_files?(hour_path) do
+    File.dir?(hour_path) and
+      Enum.any?(["*.fmp4", "*.mp4", "*.m4s"], fn pattern ->
+        hour_path
+        |> Path.join(pattern)
+        |> Path.wildcard()
+        |> Enum.any?()
+      end)
   end
 
   defp placement_identity(placement, hour_key) do

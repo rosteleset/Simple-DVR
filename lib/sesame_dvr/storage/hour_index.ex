@@ -38,7 +38,7 @@ defmodule SesameDvr.Storage.HourIndex do
     end)
     |> case do
       [] -> :error
-      [{_path, index}] -> {:ok, index}
+      [{_path, index}] -> {:ok, normalize_loaded_index(hour_path, index, opts)}
       loaded_indexes -> merge_loaded_indexes(hour_path, loaded_indexes, opts)
     end
   end
@@ -116,6 +116,28 @@ defmodule SesameDvr.Storage.HourIndex do
         {:ok, merge_indexes(hour_path, indexes, opts)}
     end
   end
+
+  defp normalize_loaded_index(hour_path, %{segments: segments} = index, opts)
+       when is_list(segments) do
+    existing_segments = existing_segments(segments, hour_path)
+
+    if length(existing_segments) == length(segments) do
+      index
+    else
+      segment_duration = Keyword.get(opts, :segment_duration, 4)
+      ranges = ranges_for_segments(Map.get(index, :hour_key), existing_segments, segment_duration)
+
+      index
+      |> Map.put(:version, @version)
+      |> Map.put(:layout, layout_for_segments(existing_segments))
+      |> Map.put(:generation, index_generation(index))
+      |> Map.put(:folder_fingerprint, folder_fingerprint(hour_path, existing_segments, opts))
+      |> Map.put(:summary, summary(existing_segments, ranges))
+      |> Map.put(:segments, existing_segments)
+    end
+  end
+
+  defp normalize_loaded_index(_hour_path, index, _opts), do: index
 
   defp compatible_indexes(indexes) do
     case Enum.sort_by(indexes, &index_generation/1, :desc) do

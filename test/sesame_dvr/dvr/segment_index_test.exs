@@ -461,6 +461,66 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "drops retention-deleted explicit storage hot entries", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    root = Path.dirname(dvr_root)
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "volume-a")}
+    segment_unix = 1_778_342_400
+
+    config = %Config{
+      dvr_root: root,
+      segment_duration: 4,
+      live_window: 6,
+      cleanup_interval_minutes: 5,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    :sys.replace_state(Store, fn _old_state -> config end)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    assert :sys.get_state(pid).catalog_storage_mode == true
+
+    segment_path =
+      write_archive_fmp4_segment_at_unix(
+        Path.join(volume.root, "segments"),
+        camera.name,
+        segment_unix
+      )
+
+    relative =
+      Path.relative_to(segment_path, Path.join([volume.root, "segments", camera.name]))
+
+    SegmentIndex.segment_created(camera.name, segment_path, %{
+      relative: relative,
+      volume_id: volume.id,
+      layout: :archive_fmp4,
+      duration: 4,
+      duration_exact: true
+    })
+
+    wait_for_total_count(camera.name, 1)
+    assert SegmentIndex.hot_ranges(camera.name) == [%{from: segment_unix, duration: 4}]
+
+    File.rm!(segment_path)
+
+    SegmentIndex.retention_deleted(camera.name, %{
+      hour_keys: [Path.dirname(relative)],
+      segment_paths: [segment_path]
+    })
+
+    wait_for_total_count(camera.name, 0)
+    assert SegmentIndex.hot_ranges(camera.name, 2_000) in [[], nil]
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "dedupes catalog entries and hot overlay entries by segment path", %{
     dvr_root: dvr_root,
     camera: camera
@@ -812,6 +872,8 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     dvr_root: dvr_root,
     camera: camera
   } do
+    Application.put_env(:sesame_dvr, :segment_index_full_refresh_ms, 60_000)
+
     now = NaiveDateTime.local_now() |> NaiveDateTime.truncate(:second)
     old_path = write_segment(dvr_root, camera.name, NaiveDateTime.add(now, -120, :second), 0)
     retained_path = write_segment(dvr_root, camera.name, NaiveDateTime.add(now, -10, :second), 0)

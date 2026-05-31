@@ -6,9 +6,10 @@ defmodule SesameDvr.Storage.MigrationTest do
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Storage.CatalogReader
-  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.Migration
+  alias SesameDvr.Storage.VolumeIndex
 
   test "audit is read-only and rebuild-catalog writes catalog files" do
     root = tmp_dir()
@@ -19,14 +20,14 @@ defmodule SesameDvr.Storage.MigrationTest do
     assert {:ok, audit} = Migration.run(config, :audit, status_snapshot: online_status(volume))
     assert audit.status == "ok"
     assert audit.dryRun == true
-    refute File.exists?(GlobalCatalog.path(volume))
+    refute File.exists?(VolumeIndex.path(volume))
 
     assert {:ok, rebuild} =
              Migration.run(config, :rebuild_catalog, status_snapshot: online_status(volume))
 
     assert rebuild.status == "ok"
     assert rebuild.dryRun == false
-    assert File.regular?(GlobalCatalog.path(volume))
+    assert File.regular?(VolumeIndex.path(volume))
 
     on_exit(fn -> File.rm_rf(root) end)
   end
@@ -44,7 +45,7 @@ defmodule SesameDvr.Storage.MigrationTest do
              )
 
     assert report.dryRun == true
-    refute File.exists?(GlobalCatalog.path(volume))
+    refute File.exists?(VolumeIndex.path(volume))
 
     refute File.exists?(
              HourIndex.path(
@@ -96,7 +97,7 @@ defmodule SesameDvr.Storage.MigrationTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
-  test "smoke reports stale catalog latest entry with missing segment file" do
+  test "smoke ignores stale catalog latest entry with missing segment file" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
     latest = write_segment(volume.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
@@ -115,14 +116,15 @@ defmodule SesameDvr.Storage.MigrationTest do
     assert {:ok, report} =
              Migration.run(config, :smoke, status_snapshot: online_status(volume))
 
-    assert report.status == "error"
-    assert report.summary.missingLatestFiles == 1
+    assert report.status == "warning"
+    assert report.summary.missingLatestFiles == 0
+    assert report.summary.camerasWithoutArchive == 1
 
     assert [
              %{
                name: "cam1",
-               status: "missing_latest_file",
-               latestPath: ^latest,
+               status: "no_archive",
+               latestPath: nil,
                latestPathExists: false
              }
            ] = report.cameras
@@ -325,8 +327,11 @@ defmodule SesameDvr.Storage.MigrationTest do
     assert [%{sourcePath: ^first}] = report.kept
     assert File.read!(target_second) == "right"
 
-    assert {:ok, catalog} = GlobalCatalog.load(volume_a)
-    assert [%{summary: %{count: 2}}] = get_in(catalog, [:cameras, "cam1", "2026/05/09/12"])
+    assert {:ok, camera_index} = CameraIndex.load(volume_a, "cam1")
+    assert [%{summary: %{count: 2}}] = camera_index.hours["2026/05/09/12"]
+
+    assert {:ok, volume_index} = VolumeIndex.load(volume_a)
+    assert %{hour_count: 1, segment_count: 2} = volume_index.cameras["cam1"]
 
     target_config = %Config{
       storage: %Storage{mode: "single_volume", volumes: [volume_a]}

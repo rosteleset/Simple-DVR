@@ -17,7 +17,7 @@ defmodule SesameDvr.Web.WhepController do
       {:ok, config, camera} ->
         with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "webrtc", false),
              {:ok, conn} <- ControllerHelpers.authorize_license(conn, ["webrtc", "webrtc_whep"]),
-             :ok <- PlaybackClientLimit.authorize_webrtc(conn),
+             :ok <- PlaybackClientLimit.authorize_webrtc(conn, camera),
              {:ok, body, conn} <- read_sdp(conn, ""),
              {:ok, answer} <-
                webrtc_whep_offer(config, camera, body) do

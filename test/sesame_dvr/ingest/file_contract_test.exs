@@ -7,8 +7,9 @@ defmodule SesameDvr.Ingest.FileContractTest do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Ingest.FileContract
-  alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.VolumeIndex
 
   test "keeps producer output in archive" do
     config = %Config{dvr_root: "/var/dvr"}
@@ -128,10 +129,13 @@ defmodule SesameDvr.Ingest.FileContractTest do
            ] =
              hour_index.segments
 
-    assert {:ok, catalog} = GlobalCatalog.load(volume)
+    assert {:ok, camera_index} = CameraIndex.load(volume, "cam1")
 
     assert [%{hour_path: "segments/cam1/2024/06/15/14", summary: %{count: 1}}] =
-             catalog.cameras["cam1"]["2024/06/15/14"]
+             camera_index.hours["2024/06/15/14"]
+
+    assert {:ok, volume_index} = VolumeIndex.load(volume)
+    assert %{hour_count: 1, segment_count: 1} = volume_index.cameras["cam1"]
 
     on_exit(fn -> File.rm_rf(root) end)
   end
@@ -213,7 +217,7 @@ defmodule SesameDvr.Ingest.FileContractTest do
              )
 
     refute File.exists?(HourIndex.path(first_target.hour_path))
-    refute File.exists?(GlobalCatalog.path(volume))
+    refute File.exists?(VolumeIndex.path(volume))
 
     assert :ok =
              FileContract.register_archive_segments([
@@ -228,8 +232,11 @@ defmodule SesameDvr.Ingest.FileContractTest do
              "#{second_ms}.fmp4"
            ]
 
-    assert {:ok, catalog} = GlobalCatalog.load(volume)
-    assert [%{summary: %{count: 2}}] = catalog.cameras["cam1"]["2024/06/15/14"]
+    assert {:ok, camera_index} = CameraIndex.load(volume, "cam1")
+    assert [%{summary: %{count: 2}}] = camera_index.hours["2024/06/15/14"]
+
+    assert {:ok, volume_index} = VolumeIndex.load(volume)
+    assert %{hour_count: 1, segment_count: 2} = volume_index.cameras["cam1"]
 
     on_exit(fn -> File.rm_rf(root) end)
   end
@@ -261,7 +268,7 @@ defmodule SesameDvr.Ingest.FileContractTest do
     refute File.exists?(source_path)
     refute File.exists?(target.tmp_path)
     refute File.exists?(HourIndex.path(target.hour_path))
-    refute File.exists?(GlobalCatalog.path(volume))
+    refute File.exists?(VolumeIndex.path(volume))
 
     on_exit(fn -> File.rm_rf(root) end)
   end

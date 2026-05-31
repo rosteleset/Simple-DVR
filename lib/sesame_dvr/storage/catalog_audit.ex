@@ -206,9 +206,10 @@ defmodule SesameDvr.Storage.CatalogAudit do
     |> Map.values()
     |> Enum.reduce({0, 0, 0}, fn summary_or_hours, {hours, segments, retention_pending} ->
       case summary_or_hours do
-        %{hour_count: hour_count, segment_count: segment_count}
+        %{hour_count: hour_count, segment_count: segment_count} = summary
         when is_integer(hour_count) and is_integer(segment_count) ->
-          {hours + hour_count, segments + segment_count, retention_pending}
+          {hours + hour_count, segments + segment_count,
+           retention_pending + Map.get(summary, :retention_pending_count, 0)}
 
         hours_map when is_map(hours_map) ->
           hours_map

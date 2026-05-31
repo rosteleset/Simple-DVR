@@ -1,6 +1,8 @@
 defmodule SesameDvr.Web.PlaybackClientLimit do
   @moduledoc false
 
+  alias SesameDvr.Config.Camera
+  alias SesameDvr.Failover.StreamPolicy
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Web.HLSSessionStore
@@ -10,8 +12,16 @@ defmodule SesameDvr.Web.PlaybackClientLimit do
   @limit_key "maxClientUsers"
   @legacy_limit_key "maxClientConnections"
 
-  def authorize_hls(%Plug.Conn{} = conn, _stream_name), do: authorize_client(conn)
+  def authorize_hls(%Plug.Conn{} = conn, %Camera{} = camera) do
+    authorize_playback(conn, camera)
+  end
+
+  def authorize_hls(%Plug.Conn{} = conn, stream_name), do: authorize_playback(conn, stream_name)
   def authorize_hls(_conn, _stream_name), do: :ok
+
+  def authorize_webrtc(%Plug.Conn{} = conn, %Camera{} = camera) do
+    authorize_playback(conn, camera)
+  end
 
   def authorize_webrtc(%Plug.Conn{} = conn), do: authorize_client(conn)
   def authorize_webrtc(_conn), do: :ok
@@ -40,6 +50,14 @@ defmodule SesameDvr.Web.PlaybackClientLimit do
 
       limit ->
         limit
+    end
+  end
+
+  defp authorize_playback(conn, stream_or_camera) do
+    if StreamPolicy.count_playback?(stream_or_camera) do
+      authorize_client(conn)
+    else
+      :ok
     end
   end
 
