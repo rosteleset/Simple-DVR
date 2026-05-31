@@ -29,7 +29,10 @@ defmodule SesameDvr.Timelapse.Generator do
   @chunk_index_filename "chunks.index"
   @chunk_index_version 1
   @slot_claim_table :sesame_dvr_timelapse_slot_claims
+  @slot_presence_table :sesame_dvr_timelapse_slot_presence
+  @prepared_dir_table :sesame_dvr_timelapse_prepared_dirs
   @slot_claim_ttl_ms 2 * @hour_ms
+  @slot_presence_cache_ttl_ms @hour_ms
 
   def enabled?(%Camera{timelapse_enabled: true, source_type: source_type})
       when source_type not in ["image", "multi_bitrate_hls"],
@@ -145,8 +148,8 @@ defmodule SesameDvr.Timelapse.Generator do
   defp generate_claimed_slot(config, camera, source_path, timelapse_path) do
     with false <- timelapse_slot_exists?(timelapse_path),
          false <- timelapse_slot_packed?(config, camera, timelapse_path),
-         false <- File.exists?(timelapse_path) do
-      File.mkdir_p!(Path.dirname(timelapse_path))
+         false <- File.exists?(timelapse_path),
+         :ok <- ensure_timelapse_dir(Path.dirname(timelapse_path)) do
       tmp_path = "#{timelapse_path}.#{System.unique_integer([:positive])}.tmp"
 
       case export_timelapse_fmp4(source_path, tmp_path, frame_duration(camera)) do
@@ -156,6 +159,7 @@ defmodule SesameDvr.Timelapse.Generator do
             {:ok, :exists}
           else
             File.rename!(tmp_path, timelapse_path)
+            mark_timelapse_slot_present(timelapse_path)
             DiskFlowMetrics.record_file_written(timelapse_path)
             maybe_pack_completed_timelapse_chunk(config, camera, timelapse_path)
             {:ok, timelapse_path}
@@ -392,18 +396,13 @@ defmodule SesameDvr.Timelapse.Generator do
   end
 
   defp timelapse_slot_exists?(timelapse_path) when is_binary(timelapse_path) do
-    basename = Path.basename(timelapse_path)
-
-    case Regex.run(@filename_regex, basename, capture: :all_but_first) do
-      [slot_string, _source_string] ->
-        pattern = Path.join(Path.dirname(timelapse_path), "#{slot_string}_*_timelapse.mp4")
-
-        pattern
-        |> Path.wildcard()
-        |> Enum.any?(&File.regular?/1)
-
-      _other ->
-        false
+    with {:ok, slot_ms} <- timelapse_slot_ms(timelapse_path) do
+      timelapse_path
+      |> Path.dirname()
+      |> timelapse_hour_slots()
+      |> MapSet.member?(slot_ms)
+    else
+      _other -> false
     end
   end
 
@@ -454,11 +453,119 @@ defmodule SesameDvr.Timelapse.Generator do
     :ok
   end
 
+  defp timelapse_hour_slots(hour_path) do
+    # Live timelapse generation checks whether a slot already has a raw frame
+    # for every archive segment it sees. The hour directory is writer-owned, so
+    # one cached listing per hour avoids wildcard/stat churn while still being
+    # refreshed after the cache ages out or this module records deletions.
+    table = ensure_slot_presence_table()
+    now_ms = System.monotonic_time(:millisecond)
+
+    case :ets.lookup(table, hour_path) do
+      [{^hour_path, slots, cached_at_ms}]
+      when is_integer(cached_at_ms) and now_ms - cached_at_ms <= @slot_presence_cache_ttl_ms ->
+        slots
+
+      _miss_or_stale ->
+        slots = scan_timelapse_hour_slots(hour_path)
+        :ets.insert(table, {hour_path, slots, now_ms})
+        slots
+    end
+  end
+
+  defp scan_timelapse_hour_slots(hour_path) do
+    hour_path
+    |> list_files()
+    |> Enum.flat_map(fn filename ->
+      case Regex.run(@filename_regex, filename, capture: :all_but_first) do
+        [slot_string, _source_string] ->
+          case Integer.parse(slot_string) do
+            {slot_ms, ""} -> [slot_ms]
+            _other -> []
+          end
+
+        _other ->
+          []
+      end
+    end)
+    |> MapSet.new()
+  end
+
+  defp mark_timelapse_slot_present(timelapse_path) do
+    with {:ok, slot_ms} <- timelapse_slot_ms(timelapse_path) do
+      table = ensure_slot_presence_table()
+      hour_path = Path.dirname(timelapse_path)
+      now_ms = System.monotonic_time(:millisecond)
+
+      slots =
+        case :ets.lookup(table, hour_path) do
+          [{^hour_path, existing_slots, _cached_at_ms}] -> existing_slots
+          _other -> MapSet.new()
+        end
+
+      :ets.insert(table, {hour_path, MapSet.put(slots, slot_ms), now_ms})
+    end
+
+    :ok
+  end
+
+  defp mark_timelapse_slot_absent(timelapse_path) do
+    with {:ok, slot_ms} <- timelapse_slot_ms(timelapse_path),
+         table <- ensure_slot_presence_table(),
+         hour_path <- Path.dirname(timelapse_path),
+         [{^hour_path, slots, cached_at_ms}] <- :ets.lookup(table, hour_path) do
+      :ets.insert(table, {hour_path, MapSet.delete(slots, slot_ms), cached_at_ms})
+    end
+
+    :ok
+  end
+
+  defp timelapse_slot_ms(timelapse_path) when is_binary(timelapse_path) do
+    case Regex.run(@filename_regex, Path.basename(timelapse_path), capture: :all_but_first) do
+      [slot_string, _source_string] ->
+        case Integer.parse(slot_string) do
+          {slot_ms, ""} -> {:ok, slot_ms}
+          _other -> {:error, :invalid_timelapse_slot}
+        end
+
+      _other ->
+        {:error, :invalid_timelapse_slot}
+    end
+  end
+
   defp ensure_slot_claim_table do
-    case :ets.whereis(@slot_claim_table) do
+    ensure_named_table(@slot_claim_table)
+  end
+
+  defp ensure_slot_presence_table do
+    ensure_named_table(@slot_presence_table)
+  end
+
+  defp ensure_prepared_dir_table do
+    ensure_named_table(@prepared_dir_table)
+  end
+
+  defp ensure_timelapse_dir(dir) when is_binary(dir) do
+    table = ensure_prepared_dir_table()
+
+    if :ets.member(table, dir) do
+      :ok
+    else
+      # Timelapse generation writes many files into a small set of hour
+      # directories. Remember prepared dirs so live ingest does not pay mkdir_p
+      # metadata cost for every generated frame/chunk.
+      with :ok <- File.mkdir_p(dir) do
+        :ets.insert(table, {dir, true})
+        :ok
+      end
+    end
+  end
+
+  defp ensure_named_table(table_name) do
+    case :ets.whereis(table_name) do
       :undefined ->
         try do
-          :ets.new(@slot_claim_table, [
+          :ets.new(table_name, [
             :named_table,
             :public,
             :set,
@@ -466,7 +573,7 @@ defmodule SesameDvr.Timelapse.Generator do
             write_concurrency: true
           ])
         rescue
-          ArgumentError -> :ets.whereis(@slot_claim_table)
+          ArgumentError -> :ets.whereis(table_name)
         end
 
       table ->
@@ -1033,8 +1140,8 @@ defmodule SesameDvr.Timelapse.Generator do
   defp build_timelapse_chunk(%Config{} = config, %Camera{} = camera, entries, full_path, chunk) do
     input_paths = Enum.map(entries, & &1.full_path)
 
-    if Enum.all?(input_paths, &File.regular?/1) do
-      File.mkdir_p!(Path.dirname(full_path))
+    if Enum.all?(input_paths, &File.regular?/1) and
+         ensure_timelapse_dir(Path.dirname(full_path)) == :ok do
       tmp_path = "#{full_path}.#{System.unique_integer([:positive])}.tmp"
 
       case export_timelapse_chunk(input_paths, tmp_path, frame_duration(camera)) do
@@ -1099,7 +1206,6 @@ defmodule SesameDvr.Timelapse.Generator do
   defp write_timelapse_chunk_index(%Config{} = config, %Camera{} = camera, chunk, info) do
     hour_path = Path.dirname(chunk.full_path)
     index_path = Path.join(hour_path, @chunk_index_filename)
-    File.mkdir_p!(hour_path)
 
     record = timelapse_chunk_index_record(config, camera, chunk, info)
 
@@ -1114,14 +1220,20 @@ defmodule SesameDvr.Timelapse.Generator do
     tmp_path = "#{index_path}.#{System.unique_integer([:positive])}.tmp"
     content = Enum.map_join(records, "", &(Jason.encode!(&1) <> "\n"))
 
-    case File.write(tmp_path, content) do
-      :ok ->
-        File.rename(tmp_path, index_path)
+    with :ok <- ensure_timelapse_dir(hour_path) do
+      case File.write(tmp_path, content) do
+        :ok ->
+          File.rename(tmp_path, index_path)
 
-      {:error, reason} ->
-        _ = File.rm(tmp_path)
-        Logger.debug("timelapse chunk index write failed for #{camera.name}: #{inspect(reason)}")
-        :ok
+        {:error, reason} ->
+          _ = File.rm(tmp_path)
+
+          Logger.debug(
+            "timelapse chunk index write failed for #{camera.name}: #{inspect(reason)}"
+          )
+
+          :ok
+      end
     end
   rescue
     error ->
@@ -1223,6 +1335,7 @@ defmodule SesameDvr.Timelapse.Generator do
 
         case File.rm(path) do
           :ok ->
+            mark_timelapse_slot_absent(path)
             if bytes > 0, do: DiskFlowMetrics.record_deleted_bytes(bytes)
             _ = remove_empty_dirs_up(Path.dirname(path), 4)
             :ok
@@ -1532,6 +1645,8 @@ defmodule SesameDvr.Timelapse.Generator do
              full_path <- Path.join(hour_path, filename),
              {:ok, stat} <- File.stat(full_path),
              :ok <- File.rm(full_path) do
+          mark_timelapse_slot_absent(full_path)
+
           report
           |> increment(:deleted_files, 1)
           |> increment(:deleted_bytes, Map.get(stat, :size, 0))

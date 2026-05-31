@@ -79,6 +79,8 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
                archive_entry(volume, first_source_path, first_unix_ms)
              )
 
+    clear_timelapse_slot_claim(camera.name, Generator.slot_unix_ms(first_unix_ms, 60))
+
     assert {:ok, :exists} =
              Generator.generate(
                config,
@@ -426,6 +428,13 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, valid_fmp4())
     path
+  end
+
+  defp clear_timelapse_slot_claim(camera_name, slot_ms) do
+    case :ets.whereis(:sesame_dvr_timelapse_slot_claims) do
+      :undefined -> :ok
+      table -> :ets.delete(table, {camera_name, slot_ms})
+    end
   end
 
   defp valid_fmp4 do
