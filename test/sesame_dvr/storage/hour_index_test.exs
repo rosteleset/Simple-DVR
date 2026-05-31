@@ -74,6 +74,18 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "falls back to creating the hour directory when fast index save misses it" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/12"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    index = HourIndex.build("cam1", hour_key, hour_path, segment_duration: 4)
+
+    assert :ok = HourIndex.save(hour_path, index, assume_index_dir_exists: true)
+    assert File.regular?(HourIndex.path(hour_path))
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "loads and merges multiple hour index term files" do
     root = tmp_dir()
     hour_key = "2026/05/09/12"

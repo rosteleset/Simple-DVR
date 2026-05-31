@@ -50,8 +50,7 @@ defmodule SesameDvr.Storage.HourIndex do
     tmp_path = index_path <> ".tmp"
     payload = encode(index, compression_level)
 
-    with :ok <- File.mkdir_p(hour_path),
-         :ok <- File.write(tmp_path, payload),
+    with :ok <- write_tmp_index(hour_path, tmp_path, payload, opts),
          :ok <- File.rename(tmp_path, index_path) do
       :ok
     else
@@ -66,6 +65,31 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp filename_for_writer_id(writer_id),
     do: IndexNaming.filename(@filename, @filename_prefix, @filename_suffix, writer_id)
+
+  defp write_tmp_index(hour_path, tmp_path, payload, opts) do
+    if Keyword.get(opts, :assume_index_dir_exists, false) do
+      write_tmp_index_assuming_dir(hour_path, tmp_path, payload)
+    else
+      with :ok <- File.mkdir_p(hour_path) do
+        File.write(tmp_path, payload)
+      end
+    end
+  end
+
+  defp write_tmp_index_assuming_dir(hour_path, tmp_path, payload) do
+    case File.write(tmp_path, payload) do
+      :ok ->
+        :ok
+
+      {:error, :enoent} ->
+        with :ok <- File.mkdir_p(hour_path) do
+          File.write(tmp_path, payload)
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
 
   defp index_paths(hour_path, opts) do
     if Keyword.get(opts, :load_writer_only, false) do

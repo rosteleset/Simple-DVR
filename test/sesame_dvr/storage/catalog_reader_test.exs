@@ -276,6 +276,9 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
 
     File.rm!(Path.join(hour_path(volume.root, "cam1", hour_key), "#{unix_ms}.fmp4"))
 
+    assert {:ok, hot_index} = CameraIndex.load(volume, "cam1", validate_loaded_placements: false)
+    assert Map.has_key?(hot_index.hours, hour_key)
+
     assert {:ok, cleaned_index} = CameraIndex.load(volume, "cam1")
     refute Map.has_key?(cleaned_index.hours, hour_key)
 

@@ -209,6 +209,7 @@ defmodule SesameDvr.Ingest.FileContract do
 
     index_opts =
       opts
+      |> Keyword.put_new(:assume_index_dir_exists, true)
       |> Keyword.put_new(:compression_level, 0)
       |> Keyword.put_new(:clear_reader_cache, false)
       |> Keyword.put_new(:fingerprint_dir_stat, false)
@@ -216,6 +217,7 @@ defmodule SesameDvr.Ingest.FileContract do
       |> Keyword.put_new(:hour_index_writer_id, HourIndex.writer_id_for_volume(volume))
       |> Keyword.put_new(:load_writer_only, true)
       |> Keyword.put(:segment_duration, segment_duration)
+      |> Keyword.put_new(:validate_loaded_placements, false)
       |> Keyword.put_new(:validate_loaded_segments, false)
 
     with {:ok, hour_index} <-

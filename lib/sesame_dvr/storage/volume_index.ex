@@ -62,8 +62,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
     tmp_path = index_path <> ".tmp"
     payload = encode(index, Keyword.get(opts, :compression_level, 6))
 
-    with :ok <- File.mkdir_p(Path.dirname(index_path)),
-         :ok <- File.write(tmp_path, payload),
+    with :ok <- write_tmp_index(index_path, tmp_path, payload, opts),
          :ok <- File.rename(tmp_path, index_path) do
       {:ok, index}
     else
@@ -350,6 +349,33 @@ defmodule SesameDvr.Storage.VolumeIndex do
       [path(volume, writer_id: writer_id(volume, opts))]
     else
       index_paths(volume)
+    end
+  end
+
+  defp write_tmp_index(index_path, tmp_path, payload, opts) do
+    index_dir = Path.dirname(index_path)
+
+    if Keyword.get(opts, :assume_index_dir_exists, false) do
+      write_tmp_index_assuming_dir(index_dir, tmp_path, payload)
+    else
+      with :ok <- File.mkdir_p(index_dir) do
+        File.write(tmp_path, payload)
+      end
+    end
+  end
+
+  defp write_tmp_index_assuming_dir(index_dir, tmp_path, payload) do
+    case File.write(tmp_path, payload) do
+      :ok ->
+        :ok
+
+      {:error, :enoent} ->
+        with :ok <- File.mkdir_p(index_dir) do
+          File.write(tmp_path, payload)
+        end
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

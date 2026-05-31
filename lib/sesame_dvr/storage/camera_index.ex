@@ -44,7 +44,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     end)
     |> case do
       [] -> :error
-      [{_path, index}] -> {:ok, normalize_loaded_index(index, volume)}
+      [{_path, index}] -> {:ok, normalize_loaded_index(index, volume, opts)}
       loaded_indexes -> {:ok, merge_loaded_indexes(volume, camera_name, loaded_indexes, opts)}
     end
   end
@@ -65,8 +65,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     tmp_path = index_path <> ".tmp"
     payload = encode(index, Keyword.get(opts, :compression_level, 6))
 
-    with :ok <- File.mkdir_p(Path.dirname(index_path)),
-         :ok <- File.write(tmp_path, payload),
+    with :ok <- write_tmp_index(index_path, tmp_path, payload, opts),
          :ok <- File.rename(tmp_path, index_path),
          :ok <- maybe_clear_reader_cache(opts) do
       CameraIndexCache.put(index_path, {:ok, index}, opts)
@@ -876,7 +875,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     |> Enum.max(fn -> nil end)
   end
 
-  defp merge_loaded_indexes(volume, camera_name, loaded_indexes, _opts) do
+  defp merge_loaded_indexes(volume, camera_name, loaded_indexes, opts) do
     indexes =
       loaded_indexes
       |> Enum.map(fn {_path, index} -> index end)
@@ -892,7 +891,7 @@ defmodule SesameDvr.Storage.CameraIndex do
         end)
       end)
       |> dedupe_hour_placements()
-      |> drop_empty_disk_placements(volume)
+      |> maybe_drop_empty_disk_placements(volume, opts)
 
     writer_ids =
       indexes
@@ -904,13 +903,21 @@ defmodule SesameDvr.Storage.CameraIndex do
     |> put_camera_totals(hours)
   end
 
-  defp normalize_loaded_index(%{hours: hours} = index, volume) when is_map(hours) do
+  defp normalize_loaded_index(%{hours: hours} = index, volume, opts) when is_map(hours) do
     hours = dedupe_hour_placements(hours)
-    hours = drop_empty_disk_placements(hours, volume)
+    hours = maybe_drop_empty_disk_placements(hours, volume, opts)
     put_camera_totals(index, hours)
   end
 
-  defp normalize_loaded_index(index, _volume), do: index
+  defp normalize_loaded_index(index, _volume, _opts), do: index
+
+  defp maybe_drop_empty_disk_placements(hours, volume, opts) do
+    if Keyword.get(opts, :validate_loaded_placements, true) do
+      drop_empty_disk_placements(hours, volume)
+    else
+      hours
+    end
+  end
 
   defp dedupe_hour_placements(hours) when is_map(hours) do
     Map.new(hours, fn {hour_key, placements} ->
@@ -966,6 +973,33 @@ defmodule SesameDvr.Storage.CameraIndex do
         |> Path.wildcard()
         |> Enum.any?()
       end)
+  end
+
+  defp write_tmp_index(index_path, tmp_path, payload, opts) do
+    index_dir = Path.dirname(index_path)
+
+    if Keyword.get(opts, :assume_index_dir_exists, false) do
+      write_tmp_index_assuming_dir(index_dir, tmp_path, payload)
+    else
+      with :ok <- File.mkdir_p(index_dir) do
+        File.write(tmp_path, payload)
+      end
+    end
+  end
+
+  defp write_tmp_index_assuming_dir(index_dir, tmp_path, payload) do
+    case File.write(tmp_path, payload) do
+      :ok ->
+        :ok
+
+      {:error, :enoent} ->
+        with :ok <- File.mkdir_p(index_dir) do
+          File.write(tmp_path, payload)
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
   end
 
   defp placement_identity(placement, hour_key) do
