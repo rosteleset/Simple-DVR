@@ -11,6 +11,7 @@ defmodule SesameDvr.Web.PreviewController do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.PreviewCameraIndex
+  alias SesameDvr.Storage.PreviewIndexCache
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
 
@@ -19,6 +20,8 @@ defmodule SesameDvr.Web.PreviewController do
   @timestamp_jpeg_resource_regex ~r/^(\d+)-preview\.jpg$/
   @preview_fallback_window_minutes 10
   @latest_preview_hour_scan_limit 48
+  @preview_filesystem_fallback_cache_ttl_ms 5_000
+  @preview_filesystem_fallback_cache_max_size 4096
 
   def show(conn, camera_name, year, month, day, hour, minute, resource) do
     with {:ok, config, camera} <- fetch_camera_config(camera_name),
@@ -172,24 +175,16 @@ defmodule SesameDvr.Web.PreviewController do
   defp latest_preview_path_from_filesystem(dvr_root, camera_name, format) do
     camera_path = Path.join(dvr_root, camera_name)
 
-    if File.dir?(camera_path) do
-      camera_path
-      |> descending_ls()
-      |> Enum.reduce_while({:error, :preview_not_found}, fn day_dir, _acc ->
-        day_path = Path.join(camera_path, day_dir)
+    camera_path
+    |> descending_ls()
+    |> Enum.reduce_while({:error, :preview_not_found}, fn day_dir, _acc ->
+      day_path = Path.join(camera_path, day_dir)
 
-        if File.dir?(day_path) do
-          case latest_preview_in_day(day_path, format) do
-            {:ok, _preview_path} = ok -> {:halt, ok}
-            :error -> {:cont, {:error, :preview_not_found}}
-          end
-        else
-          {:cont, {:error, :preview_not_found}}
-        end
-      end)
-    else
-      {:error, :preview_not_found}
-    end
+      case latest_preview_in_day(day_path, format) do
+        {:ok, _preview_path} = ok -> {:halt, ok}
+        :error -> {:cont, {:error, :preview_not_found}}
+      end
+    end)
   end
 
   defp latest_preview_in_day(day_path, format) do
@@ -198,13 +193,9 @@ defmodule SesameDvr.Web.PreviewController do
     |> Enum.reduce_while(:error, fn hour_dir, _acc ->
       hour_path = Path.join(day_path, hour_dir)
 
-      if File.dir?(hour_path) do
-        case latest_preview_in_dir(hour_path, format) do
-          {:ok, _preview_path} = ok -> {:halt, ok}
-          :error -> {:cont, :error}
-        end
-      else
-        {:cont, :error}
+      case latest_preview_in_dir(hour_path, format) do
+        {:ok, _preview_path} = ok -> {:halt, ok}
+        :error -> {:cont, :error}
       end
     end)
   end
@@ -217,6 +208,25 @@ defmodule SesameDvr.Web.PreviewController do
       nil -> :error
       {_minute_key, preview_path} -> {:ok, preview_path}
     end
+  end
+
+  defp cached_preview_dir_entries(path) do
+    # These directory walks are only a safety net after the preview indexes miss.
+    # Cache both hits and missing dirs briefly so a preview-miss storm from the UI
+    # does not repeatedly scan the same metadata path, while new generated previews
+    # still become visible within the next normal refresh window.
+    PreviewIndexCache.get_or_list_paths(
+      :web_preview_fallback_dir_entries,
+      path,
+      fn ->
+        case File.ls(path) do
+          {:ok, entries} -> entries
+          {:error, _reason} -> []
+        end
+      end,
+      preview_index_cache_ttl_ms: @preview_filesystem_fallback_cache_ttl_ms,
+      preview_index_cache_max_size: @preview_filesystem_fallback_cache_max_size
+    )
   end
 
   defp entry_unix(%{unix: unix}) when is_integer(unix), do: unix
@@ -670,16 +680,12 @@ defmodule SesameDvr.Web.PreviewController do
   defp fallback_preview_path_from_filesystem(dvr_root, camera_name, unix, format) do
     camera_path = Path.join(dvr_root, camera_name)
 
-    if File.dir?(camera_path) do
-      camera_path
-      |> preview_candidates_with_unix(format)
-      |> older_preview_candidate(unix)
-      |> case do
-        nil -> {:error, :preview_not_found}
-        {_candidate_unix, preview_path} -> {:ok, preview_path}
-      end
-    else
-      {:error, :preview_not_found}
+    camera_path
+    |> preview_candidates_with_unix(format)
+    |> older_preview_candidate(unix)
+    |> case do
+      nil -> {:error, :preview_not_found}
+      {_candidate_unix, preview_path} -> {:ok, preview_path}
     end
   end
 
@@ -715,18 +721,14 @@ defmodule SesameDvr.Web.PreviewController do
   defp list_preview_candidates(preview_dir, format) do
     extension = Atom.to_string(format)
 
-    case File.ls(preview_dir) do
-      {:ok, entries} ->
-        Enum.reduce(entries, [], fn entry, acc ->
-          case Regex.run(@preview_filename_regex, entry, capture: :all_but_first) do
-            [minute_key, ^extension] -> [{minute_key, Path.join(preview_dir, entry)} | acc]
-            _other -> acc
-          end
-        end)
-
-      {:error, _reason} ->
-        []
-    end
+    preview_dir
+    |> cached_preview_dir_entries()
+    |> Enum.reduce([], fn entry, acc ->
+      case Regex.run(@preview_filename_regex, entry, capture: :all_but_first) do
+        [minute_key, ^extension] -> [{minute_key, Path.join(preview_dir, entry)} | acc]
+        _other -> acc
+      end
+    end)
   end
 
   defp preview_candidates_with_unix(camera_path, format) do
@@ -734,12 +736,7 @@ defmodule SesameDvr.Web.PreviewController do
     |> descending_ls()
     |> Enum.flat_map(fn day_dir ->
       day_path = Path.join(camera_path, day_dir)
-
-      if File.dir?(day_path) do
-        preview_candidates_in_day_with_unix(day_path, format)
-      else
-        []
-      end
+      preview_candidates_in_day_with_unix(day_path, format)
     end)
   end
 
@@ -749,18 +746,14 @@ defmodule SesameDvr.Web.PreviewController do
     |> Enum.flat_map(fn hour_dir ->
       hour_path = Path.join(day_path, hour_dir)
 
-      if File.dir?(hour_path) do
-        hour_path
-        |> list_preview_candidates(format)
-        |> Enum.flat_map(fn {minute_key, preview_path} ->
-          case preview_minute_key_to_unix(minute_key) do
-            {:ok, unix} -> [{unix, preview_path}]
-            {:error, _reason} -> []
-          end
-        end)
-      else
-        []
-      end
+      hour_path
+      |> list_preview_candidates(format)
+      |> Enum.flat_map(fn {minute_key, preview_path} ->
+        case preview_minute_key_to_unix(minute_key) do
+          {:ok, unix} -> [{unix, preview_path}]
+          {:error, _reason} -> []
+        end
+      end)
     end)
   end
 
@@ -1148,9 +1141,7 @@ defmodule SesameDvr.Web.PreviewController do
     day_path
     |> descending_ls()
     |> Enum.reduce_while({[], remaining}, fn hour_dir, {acc, remaining} ->
-      hour_path = Path.join(day_path, hour_dir)
-
-      if File.dir?(hour_path) do
+      if source_shard_hour_dir_name?(hour_dir) do
         acc = acc ++ [Path.join(parts ++ [hour_dir])]
         remaining = remaining - 1
 
@@ -1165,6 +1156,9 @@ defmodule SesameDvr.Web.PreviewController do
     end)
   end
 
+  defp source_shard_hour_dir_name?(<<a, b>>) when a in ?0..?9 and b in ?0..?9, do: true
+  defp source_shard_hour_dir_name?(_name), do: false
+
   defp latest_source_shard_preview_candidate_in_dir(preview_dir, format) do
     preview_dir
     |> source_shard_preview_candidates_in_dir(format)
@@ -1174,24 +1168,20 @@ defmodule SesameDvr.Web.PreviewController do
   defp source_shard_preview_candidates_in_dir(preview_dir, format) do
     extension = Atom.to_string(format)
 
-    case File.ls(preview_dir) do
-      {:ok, entries} ->
-        Enum.flat_map(entries, fn entry ->
-          case Regex.run(@source_shard_preview_filename_regex, entry, capture: :all_but_first) do
-            [unix_ms, ^extension] ->
-              case Integer.parse(unix_ms) do
-                {unix_ms, ""} -> [{unix_ms, Path.join(preview_dir, entry)}]
-                _other -> []
-              end
-
-            _other ->
-              []
+    preview_dir
+    |> cached_preview_dir_entries()
+    |> Enum.flat_map(fn entry ->
+      case Regex.run(@source_shard_preview_filename_regex, entry, capture: :all_but_first) do
+        [unix_ms, ^extension] ->
+          case Integer.parse(unix_ms) do
+            {unix_ms, ""} -> [{unix_ms, Path.join(preview_dir, entry)}]
+            _other -> []
           end
-        end)
 
-      {:error, _reason} ->
-        []
-    end
+        _other ->
+          []
+      end
+    end)
   end
 
   defp pad_int(value, size) when is_integer(value) do
@@ -1204,10 +1194,9 @@ defmodule SesameDvr.Web.PreviewController do
   defp content_type(:jpg), do: "image/jpeg"
 
   defp descending_ls(path) do
-    case File.ls(path) do
-      {:ok, entries} -> Enum.sort(entries, :desc)
-      {:error, _reason} -> []
-    end
+    path
+    |> cached_preview_dir_entries()
+    |> Enum.sort(:desc)
   end
 
   defp requested_minute(minute_key) do
