@@ -6,6 +6,7 @@ defmodule SesameDvr.Failover.RepairWorkerTest do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Camera.Failover
   alias SesameDvr.Config.Store
+  alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.Failover.RepairWorker
   alias SesameDvr.LicenseGuard
 
@@ -43,6 +44,7 @@ defmodule SesameDvr.Failover.RepairWorkerTest do
       restore_license_guard(old_license_guard)
       RuntimeState.clear(camera.name)
       RuntimeState.clear_status(camera.name)
+      DiskFlowMetrics.reset!()
     end)
 
     {:ok, camera: camera}
@@ -72,6 +74,102 @@ defmodule SesameDvr.Failover.RepairWorkerTest do
 
     assert {:noreply, _state, :hibernate} = RepairWorker.handle_info(:tick, state)
     assert_receive {:repair_run, ^camera_name, true}, 100
+  end
+
+  test "automatic repair stays idle after master is caught up and healthy", %{
+    camera: camera
+  } do
+    parent = self()
+    camera_name = camera.name
+
+    RuntimeState.put_status(camera.name, %{
+      running: true,
+      ffmpeg_started_at_unix: 1_700_000_000
+    })
+
+    DiskFlowMetrics.record_archive_bytes(camera.name, 1, System.system_time(:millisecond))
+
+    Application.put_env(:sesame_dvr, :failover_repair_run_fun, fn repaired_camera, opts ->
+      send(parent, {:repair_run, repaired_camera.name, Keyword.get(opts, :auto)})
+
+      {:ok,
+       %{
+         remoteSegments: 0,
+         missingSegments: 0,
+         overlapSegments: 0,
+         importedSegments: 0,
+         skippedSegments: 0,
+         failedSegments: 0,
+         results: []
+       }}
+    end)
+
+    assert {:noreply, state, :hibernate} =
+             RepairWorker.handle_info(:tick, %{streams: %{}, timer: nil})
+
+    assert_receive {:repair_run, ^camera_name, true}, 100
+    assert get_in(state, [:streams, camera_name, :status]) == "caught_up"
+
+    DiskFlowMetrics.record_archive_bytes(camera.name, 1, System.system_time(:millisecond))
+
+    assert {:noreply, state, :hibernate} = RepairWorker.handle_info(:tick, state)
+
+    refute_receive {:repair_run, ^camera_name, true}, 100
+    assert get_in(state, [:streams, camera_name, :status]) == "caught_up"
+    assert get_in(state, [:streams, camera_name, :reason]) == "master_current"
+  end
+
+  test "automatic repair waits through stale master writes and runs after recovery", %{
+    camera: camera
+  } do
+    parent = self()
+    camera_name = camera.name
+
+    RuntimeState.put_status(camera.name, %{
+      running: true,
+      ffmpeg_started_at_unix: 1_700_000_000
+    })
+
+    DiskFlowMetrics.record_archive_bytes(camera.name, 1, System.system_time(:millisecond))
+
+    Application.put_env(:sesame_dvr, :failover_repair_run_fun, fn repaired_camera, opts ->
+      send(parent, {:repair_run, repaired_camera.name, Keyword.get(opts, :auto)})
+
+      {:ok,
+       %{
+         remoteSegments: 0,
+         missingSegments: 0,
+         overlapSegments: 0,
+         importedSegments: 0,
+         skippedSegments: 0,
+         failedSegments: 0,
+         results: []
+       }}
+    end)
+
+    assert {:noreply, state, :hibernate} =
+             RepairWorker.handle_info(:tick, %{streams: %{}, timer: nil})
+
+    assert_receive {:repair_run, ^camera_name, true}, 100
+
+    DiskFlowMetrics.record_archive_bytes(
+      camera.name,
+      1,
+      System.system_time(:millisecond) - 120_000
+    )
+
+    assert {:noreply, state, :hibernate} = RepairWorker.handle_info(:tick, state)
+
+    refute_receive {:repair_run, ^camera_name, true}, 100
+    assert get_in(state, [:streams, camera_name, :status]) == "waiting_master_recovery"
+    assert get_in(state, [:streams, camera_name, :reason]) == "master_not_fresh"
+
+    DiskFlowMetrics.record_archive_bytes(camera.name, 1, System.system_time(:millisecond))
+
+    assert {:noreply, state, :hibernate} = RepairWorker.handle_info(:tick, state)
+
+    assert_receive {:repair_run, ^camera_name, true}, 100
+    assert get_in(state, [:streams, camera_name, :status]) == "caught_up"
   end
 
   defp with_license_features(features) do
