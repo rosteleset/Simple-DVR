@@ -13,8 +13,9 @@ defmodule SesameDvr.Retention.Scheduler do
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
 
   @default_catchup_delay_ms 30_000
-  @default_cursor_catchup_delay_ms 1_000
+  @default_cursor_catchup_delay_ms 10
   @urgent_catchup_delay_ms 1_000
+  @urgent_cursor_catchup_delay_ms 1
   @max_consecutive_catchups 3
   @catchup_deleted_bytes_threshold 10 * 1024 * 1024 * 1024
   @default_max_cameras_per_tick 10
@@ -441,7 +442,7 @@ defmodule SesameDvr.Retention.Scheduler do
       end
 
     if urgent_catchup?(reasons) do
-      min(delay_ms, @urgent_catchup_delay_ms)
+      min(delay_ms, @urgent_cursor_catchup_delay_ms)
     else
       delay_ms
     end
