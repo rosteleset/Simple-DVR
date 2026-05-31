@@ -1,6 +1,7 @@
 defmodule SesameDvr.Failover.BackupCleanupTest do
   use ExUnit.Case, async: false
 
+  alias SesameDvr.Camera.FFmpegLogStore
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Camera.Failover
@@ -36,8 +37,12 @@ defmodule SesameDvr.Failover.BackupCleanupTest do
     }
 
     :sys.replace_state(Store, fn _old_state -> config end)
+    FFmpegLogStore.clear(camera.name)
 
-    on_exit(fn -> File.rm_rf!(dvr_root) end)
+    on_exit(fn ->
+      FFmpegLogStore.clear(camera.name)
+      File.rm_rf!(dvr_root)
+    end)
 
     {:ok, camera: camera, config: config, segments_root: Config.segments_root(config)}
   end
@@ -75,6 +80,11 @@ defmodule SesameDvr.Failover.BackupCleanupTest do
     assert summary.deleteReasons == %{acknowledged: 2}
     refute File.exists?(first_path)
     refute File.exists?(second_path)
+
+    assert Enum.any?(FFmpegLogStore.list(camera.name, 10), fn entry ->
+             Map.get(entry, :event) == "backup_cleanup_deleted" and
+               Map.get(entry, :deletedSegments) == 2
+           end)
   end
 
   test "deletes acknowledged segments even when they are inside hot-buffer tail", %{

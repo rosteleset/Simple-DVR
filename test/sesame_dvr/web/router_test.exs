@@ -4,6 +4,7 @@ defmodule SesameDvr.Web.RouterTest do
   import Plug.Conn
   import Plug.Test
 
+  alias SesameDvr.Camera.FFmpegLogStore
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
@@ -65,6 +66,7 @@ defmodule SesameDvr.Web.RouterTest do
     }
 
     :sys.replace_state(Store, fn _old_state -> config end)
+    FFmpegLogStore.clear(camera.name)
     FFprobeStore.clear(camera.name)
     put_recent_ffprobe_error(camera)
     HLSSessionStore.clear()
@@ -91,6 +93,7 @@ defmodule SesameDvr.Web.RouterTest do
 
     on_exit(fn ->
       HLSSessionStore.clear()
+      FFmpegLogStore.clear(camera.name)
       FFprobeStore.clear(camera.name)
       if Process.alive?(pid), do: GenServer.stop(pid)
       File.rm_rf!(dvr_root)
@@ -1341,6 +1344,12 @@ defmodule SesameDvr.Web.RouterTest do
     assert second_media_url == "/dvr/#{camera_name}/#{@second_hls_relative}"
     assert is_integer(first_size)
     assert first_size > 0
+
+    assert Enum.any?(FFmpegLogStore.list(camera_name, 10), fn entry ->
+             Map.get(entry, :event) == "failover_repair_started" and
+               Map.get(entry, :role) == "backup" and
+               Map.get(entry, :remoteSegments) == 2
+           end)
   end
 
   test "failover repair ack accepts the camera playback token from peer url", %{
@@ -1394,6 +1403,11 @@ defmodule SesameDvr.Web.RouterTest do
              "status" => "accepted",
              "acknowledgedRanges" => [%{"from" => @first_unix, "to" => @second_unix}]
            } = Jason.decode!(allowed_conn.resp_body)
+
+    logs = FFmpegLogStore.list(camera_name, 10)
+
+    assert Enum.any?(logs, &(Map.get(&1, :event) == "failover_repair_completed"))
+    assert Enum.any?(logs, &(Map.get(&1, :event) == "failover_repair_delete_requested"))
   end
 
   test "returns failover local node resources" do

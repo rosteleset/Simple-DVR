@@ -1,10 +1,12 @@
 defmodule SesameDvr.Web.FailoverController do
   @moduledoc false
 
+  alias SesameDvr.Camera.FFmpegLogStore
   alias SesameDvr.Failover
   alias SesameDvr.Failover.BackupCleanupWorker
   alias SesameDvr.Failover.BackupTrigger
   alias SesameDvr.Failover.Feature
+  alias SesameDvr.Failover.Log
   alias SesameDvr.Failover.PlacementPlanner
   alias SesameDvr.Failover.RepairWorker
   alias SesameDvr.Config.Store
@@ -16,6 +18,7 @@ defmodule SesameDvr.Web.FailoverController do
   alias SesameDvr.Web.PlaybackAuth
 
   @max_body_bytes 1_000_000
+  @repair_start_log_min_interval_sec 60
 
   def health(conn, camera_name) do
     with {:ok, camera} <- fetch_camera(camera_name),
@@ -42,6 +45,8 @@ defmodule SesameDvr.Web.FailoverController do
          {:ok, body, conn} <- read_body(conn, ""),
          {:ok, decoded} <- Jason.decode(empty_body_to_json(body)),
          {:ok, state} <- Failover.EventStore.repair_ack(camera_name, decoded) do
+      log_repair_ack(camera_name, decoded)
+
       ControllerHelpers.send_json(conn, 202, %{
         streamName: camera_name,
         status: "accepted",
@@ -172,6 +177,8 @@ defmodule SesameDvr.Web.FailoverController do
         |> Enum.map(&segment_entry(config, camera_name, &1))
         |> Enum.reject(&is_nil/1)
 
+      maybe_log_repair_segments_requested(camera_name, from_unix, to_unix, entries)
+
       ControllerHelpers.send_json(conn, 200, %{
         streamName: camera_name,
         from: from_unix,
@@ -229,6 +236,79 @@ defmodule SesameDvr.Web.FailoverController do
         end
     end
   end
+
+  defp maybe_log_repair_segments_requested(_camera_name, _from_unix, _to_unix, []), do: :ok
+
+  defp maybe_log_repair_segments_requested(camera_name, from_unix, to_unix, entries) do
+    if recent_stream_event?(
+         camera_name,
+         "failover_repair_started",
+         @repair_start_log_min_interval_sec
+       ) do
+      :ok
+    else
+      Log.append(camera_name, :info, "Failover repair started: #{camera_name}", %{
+        source: "failover",
+        event: "failover_repair_started",
+        camera: camera_name,
+        role: "backup",
+        from: from_unix,
+        to: to_unix,
+        remoteSegments: length(entries)
+      })
+    end
+  end
+
+  defp log_repair_ack(camera_name, payload) when is_map(payload) do
+    ranges = Map.get(payload, "ranges") || Map.get(payload, :ranges) || []
+    delete_grace_sec = Map.get(payload, "deleteGraceSec") || Map.get(payload, :deleteGraceSec)
+
+    Log.append(camera_name, :info, "Failover repair completed by master: #{camera_name}", %{
+      source: "failover",
+      event: "failover_repair_completed",
+      camera: camera_name,
+      role: "backup",
+      acknowledgedRanges: ranges,
+      deleteGraceSec: delete_grace_sec
+    })
+
+    if ranges != [] do
+      Log.append(camera_name, :info, "Failover repair delete requested: #{camera_name}", %{
+        source: "failover",
+        event: "failover_repair_delete_requested",
+        camera: camera_name,
+        role: "backup",
+        acknowledgedRanges: ranges,
+        deleteGraceSec: delete_grace_sec
+      })
+    end
+  end
+
+  defp log_repair_ack(_camera_name, _payload), do: :ok
+
+  defp recent_stream_event?(camera_name, event_name, window_sec) do
+    cutoff_unix = System.system_time(:second) - max(window_sec, 1)
+
+    camera_name
+    |> FFmpegLogStore.list(50)
+    |> Enum.any?(fn entry ->
+      (Map.get(entry, :event) || Map.get(entry, "event")) == event_name and
+        entry_unix(entry) >= cutoff_unix
+    end)
+  catch
+    :exit, _reason -> false
+  end
+
+  defp entry_unix(entry) when is_map(entry) do
+    timestamp = Map.get(entry, :timestamp) || Map.get(entry, "timestamp") || ""
+
+    case DateTime.from_iso8601(to_string(timestamp)) do
+      {:ok, datetime, _offset} -> DateTime.to_unix(datetime)
+      _other -> 0
+    end
+  end
+
+  defp entry_unix(_entry), do: 0
 
   defp manual_operation(conn, camera_name, operation) when is_function(operation, 0) do
     with :ok <- Feature.require_enabled(),

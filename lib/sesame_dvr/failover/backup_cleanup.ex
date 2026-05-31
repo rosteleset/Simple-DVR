@@ -11,6 +11,7 @@ defmodule SesameDvr.Failover.BackupCleanup do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.EventLogStore
   alias SesameDvr.Failover.EventStore
+  alias SesameDvr.Failover.Log
   alias SesameDvr.Storage.ArchiveIndexWriter
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
@@ -596,7 +597,8 @@ defmodule SesameDvr.Failover.BackupCleanup do
         :info
       end
 
-    EventLogStore.append(
+    Log.append(
+      camera_name,
       severity,
       "Failover backup cleanup deleted archive data: #{camera_name}",
       %{
