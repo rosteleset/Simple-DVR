@@ -364,6 +364,64 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "can reuse cached writer index on the hot upsert path" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/14"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    first_ms = DateTime.to_unix(~U[2026-05-09 14:10:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+    first_filename = "#{first_ms}.fmp4"
+    second_filename = "#{second_ms}.fmp4"
+    File.write!(Path.join(hour_path, first_filename), "segment-1")
+
+    hot_opts = [
+      cache_loaded_index: true,
+      compression_level: 0,
+      fingerprint_dir_stat: false,
+      fingerprint_samples: false,
+      segment_duration: 4,
+      validate_loaded_segments: false
+    ]
+
+    assert {:ok, _first_index} =
+             HourIndex.upsert_segment(
+               "cam1",
+               hour_key,
+               hour_path,
+               %{
+                 filename: first_filename,
+                 unix_ms: first_ms,
+                 duration: 4.0,
+                 source_timing: %{dts: 1000}
+               },
+               hot_opts
+             )
+
+    File.write!(HourIndex.path(hour_path), "not-a-valid-index")
+    File.write!(Path.join(hour_path, second_filename), "segment-2")
+
+    assert {:ok, second_index} =
+             HourIndex.upsert_segment(
+               "cam1",
+               hour_key,
+               hour_path,
+               %{filename: second_filename, unix_ms: second_ms, duration: 4.0},
+               hot_opts
+             )
+
+    assert [
+             %{filename: ^first_filename, source_timing: %{dts: 1000}},
+             %{filename: ^second_filename}
+           ] = second_index.segments
+
+    assert {:ok, loaded} = HourIndex.load(hour_path)
+    assert loaded.segments == second_index.segments
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "deletes indexed segments without rescanning the whole hour" do
     root = tmp_dir()
     hour_key = "2026/05/09/14"

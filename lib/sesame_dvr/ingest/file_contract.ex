@@ -211,6 +211,7 @@ defmodule SesameDvr.Ingest.FileContract do
     index_opts =
       opts
       |> Keyword.put_new(:assume_index_dir_exists, true)
+      |> Keyword.put_new(:cache_loaded_index, true)
       |> Keyword.put_new(:compression_level, 0)
       |> Keyword.put_new(:clear_reader_cache, false)
       |> Keyword.put_new(:fingerprint_dir_stat, false)

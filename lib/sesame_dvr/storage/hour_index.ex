@@ -12,6 +12,11 @@ defmodule SesameDvr.Storage.HourIndex do
   @filename_prefix ".hour_index."
   @filename_suffix ".term"
   @fingerprint_sample_limit 3
+  # ArchiveIndexQueue shards write through to disk, but keep the current writer
+  # indexes process-local to avoid rereading the same hour on every segment.
+  @writer_cache_key {__MODULE__, :writer_cache}
+  @writer_cache_ttl_ms 2 * 60 * 60 * 1_000
+  @writer_cache_max_entries 512
 
   def filename, do: @filename
 
@@ -32,7 +37,7 @@ defmodule SesameDvr.Storage.HourIndex do
     hour_path
     |> index_paths(opts)
     |> Enum.flat_map(fn index_path ->
-      case load_index_path(index_path) do
+      case load_index_path(index_path, opts) do
         {:ok, index} -> [{index_path, index}]
         :error -> []
       end
@@ -53,6 +58,7 @@ defmodule SesameDvr.Storage.HourIndex do
 
     with :ok <- write_tmp_index(hour_path, tmp_path, payload, opts),
          :ok <- RawFileIO.rename(tmp_path, index_path) do
+      maybe_cache_writer_index(index_path, index, opts)
       :ok
     else
       {:error, _reason} = error ->
@@ -122,13 +128,98 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
-  defp load_index_path(index_path) do
+  defp load_index_path(index_path, opts \\ []) do
+    case cached_writer_index(index_path, opts) do
+      {:ok, index} -> {:ok, index}
+      :miss -> load_index_path_from_disk(index_path, opts)
+    end
+  end
+
+  defp load_index_path_from_disk(index_path, opts) do
     with {:ok, body} <- RawFileIO.read(index_path),
          {:ok, index} <- decode(body),
          :ok <- validate(index) do
+      maybe_cache_writer_index(index_path, index, opts)
       {:ok, index}
     else
       _other -> :error
+    end
+  end
+
+  defp cached_writer_index(index_path, opts) do
+    if writer_cache_enabled?(opts) do
+      now = System.monotonic_time(:millisecond)
+      ttl_ms = writer_cache_ttl_ms(opts)
+      cache = writer_cache()
+
+      case Map.get(cache, index_path) do
+        %{index: index, cached_at_ms: cached_at_ms}
+        when is_integer(cached_at_ms) and now - cached_at_ms <= ttl_ms ->
+          {:ok, index}
+
+        nil ->
+          :miss
+
+        _expired ->
+          Process.put(@writer_cache_key, Map.delete(cache, index_path))
+          :miss
+      end
+    else
+      :miss
+    end
+  end
+
+  defp maybe_cache_writer_index(index_path, index, opts) do
+    if writer_cache_enabled?(opts) do
+      now = System.monotonic_time(:millisecond)
+
+      cache =
+        writer_cache()
+        |> Map.put(index_path, %{index: index, cached_at_ms: now})
+        |> prune_writer_cache(now, writer_cache_ttl_ms(opts), writer_cache_max_entries(opts))
+
+      Process.put(@writer_cache_key, cache)
+    end
+  end
+
+  defp writer_cache_enabled?(opts) do
+    Keyword.get(opts, :cache_loaded_index, false) == true
+  end
+
+  defp writer_cache do
+    case Process.get(@writer_cache_key) do
+      cache when is_map(cache) -> cache
+      _other -> %{}
+    end
+  end
+
+  defp writer_cache_ttl_ms(opts) do
+    case Keyword.get(opts, :cache_loaded_index_ttl_ms, @writer_cache_ttl_ms) do
+      ttl_ms when is_integer(ttl_ms) and ttl_ms > 0 -> ttl_ms
+      _other -> @writer_cache_ttl_ms
+    end
+  end
+
+  defp writer_cache_max_entries(opts) do
+    case Keyword.get(opts, :cache_loaded_index_max_entries, @writer_cache_max_entries) do
+      max_entries when is_integer(max_entries) and max_entries > 0 -> max_entries
+      _other -> @writer_cache_max_entries
+    end
+  end
+
+  defp prune_writer_cache(cache, now, ttl_ms, max_entries) do
+    cache =
+      Map.reject(cache, fn {_path, %{cached_at_ms: cached_at_ms}} ->
+        not is_integer(cached_at_ms) or now - cached_at_ms > ttl_ms
+      end)
+
+    if map_size(cache) <= max_entries do
+      cache
+    else
+      cache
+      |> Enum.sort_by(fn {_path, %{cached_at_ms: cached_at_ms}} -> cached_at_ms end, :desc)
+      |> Enum.take(max_entries)
+      |> Map.new()
     end
   end
 
