@@ -86,6 +86,7 @@ defmodule SesameDvr.Failover.Repair do
            local_entries(camera.name, coverage_from_unix(config, from_unix), to_unix),
          {:ok, remote_segments} <-
            fetch_repair_segments(peer, local_entries, from_unix, to_unix, opts) do
+      remote_segments = repairable_remote_segments(remote_segments, from_unix, to_unix, opts)
       plan = plan_segments(local_entries, remote_segments)
       missing_segments = plan.missing_segments
       overlapping_segments = plan.overlapping_segments
@@ -148,6 +149,28 @@ defmodule SesameDvr.Failover.Repair do
 
       {:error, _reason} ->
         fetch_segments_via_playback(peer, local_entries, from_unix, to_unix, opts)
+    end
+  end
+
+  defp repairable_remote_segments(remote_segments, _from_unix, to_unix, opts)
+       when is_list(remote_segments) do
+    if auto_repair?(opts) do
+      Enum.filter(remote_segments, &remote_segment_complete_before?(&1, to_unix))
+    else
+      remote_segments
+    end
+  end
+
+  defp remote_segment_complete_before?(segment, to_unix) do
+    case normalize_segment(segment) do
+      %{unix: unix, duration: duration} ->
+        unix + max_duration(duration) <= to_unix
+
+      %{unix: unix} ->
+        unix < to_unix
+
+      nil ->
+        false
     end
   end
 

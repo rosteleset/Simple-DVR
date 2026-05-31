@@ -254,6 +254,50 @@ defmodule SesameDvr.Failover.RepairTest do
     assert summary.missingSegments == 0
   end
 
+  test "automatic repair defers backup segments crossing the settle boundary", %{
+    camera: camera,
+    config: config
+  } do
+    remote_segments = [
+      %{
+        "unix" => @first_unix,
+        "unixMs" => @first_ms,
+        "duration" => 4.0,
+        "relative" => @first_relative,
+        "mediaUrl" => "/dvr/cam1-backup/#{@first_hls_relative}"
+      },
+      %{
+        "unix" => @second_unix,
+        "unixMs" => @second_ms,
+        "duration" => 10.0,
+        "relative" => @second_relative,
+        "mediaUrl" => "/dvr/cam1-backup/#{@second_hls_relative}"
+      }
+    ]
+
+    now_unix = @second_unix + 33
+
+    assert {:ok, summary} =
+             Repair.run_once(camera,
+               auto: true,
+               config: config,
+               now_unix: now_unix,
+               auto_repair_settle_sec: 30,
+               fetch_segments_fun: fn _peer, _from_unix, to_unix ->
+                 assert to_unix == now_unix - 30
+                 {:ok, remote_segments}
+               end,
+               download_fun: fn _url ->
+                 flunk("segment crossing the settle boundary must not be downloaded")
+               end
+             )
+
+    assert summary.to == now_unix - 30
+    assert summary.remoteSegments == 1
+    assert summary.missingSegments == 0
+    assert summary.overlapSegments == 1
+  end
+
   test "repair uses local coverage before the sliding window boundary", %{
     camera: camera,
     config: config
