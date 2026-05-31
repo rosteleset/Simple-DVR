@@ -173,7 +173,7 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
            metadata
          ) do
       :ok ->
-        DiskFlowMetrics.record_archive_segment(camera_name, segment_path, unix_ms)
+        DiskFlowMetrics.record_archive_segment_metadata(camera_name, metadata, unix_ms)
         ArchiveCacheDropQueue.enqueue(segment_path)
         Map.update!(state, :processed, &(&1 + 1))
 

@@ -19,6 +19,27 @@ defmodule SesameDvr.DiskFlowMetrics do
     record_archive_commit(camera_name)
   end
 
+  def record_archive_segment_metadata(camera_name, metadata, segment_unix_ms \\ nil)
+
+  def record_archive_segment_metadata(camera_name, metadata, segment_unix_ms)
+      when is_binary(camera_name) and is_map(metadata) do
+    case metadata_file_size(metadata) do
+      size when is_integer(size) and size > 0 ->
+        record_written_bytes(size)
+        record_archive_stream_bytes(camera_name, size, segment_unix_ms)
+
+      _other ->
+        :ok
+    end
+
+    record_archive_commit(camera_name)
+  end
+
+  def record_archive_segment_metadata(camera_name, _metadata, _segment_unix_ms)
+      when is_binary(camera_name) do
+    record_archive_commit(camera_name)
+  end
+
   def record_archive_commit(camera_name) when is_binary(camera_name) do
     true =
       :ets.insert(
@@ -220,6 +241,32 @@ defmodule SesameDvr.DiskFlowMetrics do
       _other -> nil
     end
   end
+
+  defp metadata_file_size(%{size: size}) when is_integer(size) and size > 0, do: size
+  defp metadata_file_size(%{"size" => size}) when is_integer(size) and size > 0, do: size
+
+  defp metadata_file_size(metadata) when is_map(metadata) do
+    metadata
+    |> Map.take([:init_byterange, :segment_byterange, "init_byterange", "segment_byterange"])
+    |> Map.values()
+    |> Enum.map(&byterange_end/1)
+    |> Enum.filter(&is_integer/1)
+    |> Enum.max(fn -> nil end)
+  end
+
+  defp metadata_file_size(_metadata), do: nil
+
+  defp byterange_end(%{offset: offset, length: length})
+       when is_integer(offset) and offset >= 0 and is_integer(length) and length > 0 do
+    offset + length
+  end
+
+  defp byterange_end(%{"offset" => offset, "length" => length})
+       when is_integer(offset) and offset >= 0 and is_integer(length) and length > 0 do
+    offset + length
+  end
+
+  defp byterange_end(_byterange), do: nil
 
   defp ensure_table do
     case :ets.whereis(@table) do

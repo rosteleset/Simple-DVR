@@ -226,6 +226,34 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "upserts committed fMP4 metadata size from byteranges" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/14"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    unix_ms = DateTime.to_unix(~U[2026-05-09 14:00:00Z], :millisecond)
+    filename = "#{unix_ms}.fmp4"
+
+    assert {:ok, index} =
+             HourIndex.upsert_segment(
+               "cam1",
+               hour_key,
+               hour_path,
+               %{
+                 filename: filename,
+                 unix_ms: unix_ms,
+                 init_byterange: %{offset: 0, length: 128},
+                 segment_byterange: %{offset: 128, length: 896}
+               },
+               segment_duration: 4
+             )
+
+    assert [%{filename: ^filename, size: 1_024}] = index.segments
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "appends monotonic archive fMP4 segments without rebuilding the hour ordering" do
     root = tmp_dir()
     hour_key = "2026/05/09/14"

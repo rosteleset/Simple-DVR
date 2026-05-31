@@ -48,6 +48,25 @@ defmodule SesameDvr.DiskFlowMetricsTest do
            ] = DiskFlowMetrics.archive_stream_counters()
   end
 
+  test "records archive byte counters from committed segment metadata" do
+    before_ms = System.system_time(:millisecond)
+
+    DiskFlowMetrics.record_archive_segment_metadata(
+      "cam1",
+      %{
+        init_byterange: %{offset: 0, length: 120},
+        segment_byterange: %{offset: 120, length: 880}
+      },
+      1_000
+    )
+
+    assert DiskFlowMetrics.archive_commit_unix_ms("cam1") >= before_ms
+    assert %{writtenBytes: 1_000} = DiskFlowMetrics.counters()
+
+    assert [%{name: "cam1", bytes: 1_000, segments: 1, lastSegmentUnixMs: 1_000}] =
+             DiskFlowMetrics.archive_stream_counters()
+  end
+
   test "records per-stream input retry counters" do
     DiskFlowMetrics.record_input_retry("cam1")
     DiskFlowMetrics.record_input_retry("cam1")

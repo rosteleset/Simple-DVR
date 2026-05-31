@@ -28,6 +28,8 @@ defmodule SesameDvr.Timelapse.Generator do
   @chunk_version "v1"
   @chunk_index_filename "chunks.index"
   @chunk_index_version 1
+  @slot_claim_table :sesame_dvr_timelapse_slot_claims
+  @slot_claim_ttl_ms 2 * @hour_ms
 
   def enabled?(%Camera{timelapse_enabled: true, source_type: source_type})
       when source_type not in ["image", "multi_bitrate_hls"],
@@ -126,7 +128,22 @@ defmodule SesameDvr.Timelapse.Generator do
     with {:ok, source_path} <- entry_full_path(config, camera.name, entry),
          true <- File.regular?(source_path),
          {:ok, timelapse_path} <- timelapse_path_for_entry(config, camera, entry),
-         false <- timelapse_slot_exists?(timelapse_path),
+         {:ok, slot_key} <- timelapse_slot_claim_key(camera.name, timelapse_path),
+         {:slot_claim, true} <- {:slot_claim, claim_timelapse_slot(slot_key)} do
+      result = generate_claimed_slot(config, camera, source_path, timelapse_path)
+
+      if release_timelapse_slot?(result), do: release_timelapse_slot(slot_key)
+
+      result
+    else
+      {:slot_claim, false} -> {:ok, :exists}
+      false -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp generate_claimed_slot(config, camera, source_path, timelapse_path) do
+    with false <- timelapse_slot_exists?(timelapse_path),
          false <- timelapse_slot_packed?(config, camera, timelapse_path),
          false <- File.exists?(timelapse_path) do
       File.mkdir_p!(Path.dirname(timelapse_path))
@@ -387,6 +404,73 @@ defmodule SesameDvr.Timelapse.Generator do
 
       _other ->
         false
+    end
+  end
+
+  defp timelapse_slot_claim_key(camera_name, timelapse_path)
+       when is_binary(camera_name) and is_binary(timelapse_path) do
+    case Regex.run(@filename_regex, Path.basename(timelapse_path), capture: :all_but_first) do
+      [slot_string, _source_string] ->
+        case Integer.parse(slot_string) do
+          {slot_ms, ""} -> {:ok, {camera_name, slot_ms}}
+          _other -> {:error, :invalid_timelapse_slot}
+        end
+
+      _other ->
+        {:error, :invalid_timelapse_slot}
+    end
+  end
+
+  defp claim_timelapse_slot(slot_key) do
+    table = ensure_slot_claim_table()
+    now_ms = System.monotonic_time(:millisecond)
+    expires_at_ms = now_ms + @slot_claim_ttl_ms
+
+    cond do
+      :ets.insert_new(table, {slot_key, expires_at_ms}) ->
+        true
+
+      expired_timelapse_slot_claim?(table, slot_key, now_ms) ->
+        :ets.delete(table, slot_key)
+        :ets.insert_new(table, {slot_key, expires_at_ms})
+
+      true ->
+        false
+    end
+  end
+
+  defp expired_timelapse_slot_claim?(table, slot_key, now_ms) do
+    case :ets.lookup(table, slot_key) do
+      [{^slot_key, expires_at_ms}] when is_integer(expires_at_ms) -> expires_at_ms <= now_ms
+      _other -> true
+    end
+  end
+
+  defp release_timelapse_slot?({:error, _reason}), do: true
+  defp release_timelapse_slot?(_result), do: false
+
+  defp release_timelapse_slot(slot_key) do
+    :ets.delete(ensure_slot_claim_table(), slot_key)
+    :ok
+  end
+
+  defp ensure_slot_claim_table do
+    case :ets.whereis(@slot_claim_table) do
+      :undefined ->
+        try do
+          :ets.new(@slot_claim_table, [
+            :named_table,
+            :public,
+            :set,
+            read_concurrency: true,
+            write_concurrency: true
+          ])
+        rescue
+          ArgumentError -> :ets.whereis(@slot_claim_table)
+        end
+
+      table ->
+        table
     end
   end
 

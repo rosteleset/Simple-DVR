@@ -838,7 +838,7 @@ defmodule SesameDvr.Storage.HourIndex do
 
     with filename when is_binary(filename) <- filename,
          {:ok, entry} <- entry_from_filename(hour_key, filename),
-         {:ok, stat} <- stat_segment(hour_path, filename) do
+         {:ok, size} <- segment_size(hour_path, filename, attrs) do
       {:ok,
        %{
          filename: filename,
@@ -847,7 +847,7 @@ defmodule SesameDvr.Storage.HourIndex do
          duration: Map.get(attrs, :duration),
          duration_exact: Map.get(attrs, :duration_exact) == true,
          codecs: Map.get(attrs, :codecs),
-         size: Map.get(attrs, :size, stat.size),
+         size: size,
          layout: Map.get(attrs, :layout, entry.layout),
          init_byterange: Map.get(attrs, :init_byterange),
          segment_byterange: Map.get(attrs, :segment_byterange),
@@ -879,12 +879,49 @@ defmodule SesameDvr.Storage.HourIndex do
   defp path_basename(path) when is_binary(path), do: Path.basename(path)
   defp path_basename(_path), do: nil
 
-  defp stat_segment(hour_path, filename) do
-    case File.stat(Path.join(hour_path, filename)) do
-      {:ok, stat} -> {:ok, stat}
-      {:error, reason} -> {:error, reason}
+  defp segment_size(hour_path, filename, attrs) do
+    case metadata_file_size(attrs) do
+      size when is_integer(size) and size > 0 ->
+        {:ok, size}
+
+      _other ->
+        stat_segment(hour_path, filename)
     end
   end
+
+  defp stat_segment(hour_path, filename) do
+    case File.stat(Path.join(hour_path, filename)) do
+      {:ok, %{size: size}} when is_integer(size) and size > 0 -> {:ok, size}
+      {:error, reason} -> {:error, reason}
+      _other -> {:error, :bad_segment_attrs}
+    end
+  end
+
+  defp metadata_file_size(%{size: size}) when is_integer(size) and size > 0, do: size
+  defp metadata_file_size(%{"size" => size}) when is_integer(size) and size > 0, do: size
+
+  defp metadata_file_size(attrs) when is_map(attrs) do
+    attrs
+    |> Map.take([:init_byterange, :segment_byterange, "init_byterange", "segment_byterange"])
+    |> Map.values()
+    |> Enum.map(&byterange_end/1)
+    |> Enum.filter(&is_integer/1)
+    |> Enum.max(fn -> nil end)
+  end
+
+  defp metadata_file_size(_attrs), do: nil
+
+  defp byterange_end(%{offset: offset, length: length})
+       when is_integer(offset) and offset >= 0 and is_integer(length) and length > 0 do
+    offset + length
+  end
+
+  defp byterange_end(%{"offset" => offset, "length" => length})
+       when is_integer(offset) and offset >= 0 and is_integer(length) and length > 0 do
+    offset + length
+  end
+
+  defp byterange_end(_byterange), do: nil
 
   defp folder_fingerprint(hour_path, segments) do
     folder_fingerprint(hour_path, segments, [], length(segments))
