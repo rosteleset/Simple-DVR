@@ -7,6 +7,8 @@ defmodule SesameDvr.Storage.VolumeStatus do
   alias SesameDvr.Storage.ActiveWrites
   alias SesameDvr.Storage.VolumeIndex
 
+  @df_executable_key {__MODULE__, :df_executable}
+
   def snapshot(%Config{} = config, opts \\ []) do
     storage = Config.storage(config)
     mountinfo = Keyword.get_lazy(opts, :mountinfo, &read_mountinfo/0)
@@ -265,7 +267,7 @@ defmodule SesameDvr.Storage.VolumeStatus do
   end
 
   defp default_df(path) do
-    case System.cmd("df", ["-Pk", path], stderr_to_stdout: true) do
+    case System.cmd(df_executable(), ["-Pk", path], stderr_to_stdout: true) do
       {output, 0} ->
         output
         |> String.split("\n", trim: true)
@@ -278,6 +280,18 @@ defmodule SesameDvr.Storage.VolumeStatus do
     end
   rescue
     _error -> {:error, :df_failed}
+  end
+
+  defp df_executable do
+    case :persistent_term.get(@df_executable_key, nil) do
+      executable when is_binary(executable) ->
+        executable
+
+      _other ->
+        executable = System.find_executable("df") || "df"
+        :persistent_term.put(@df_executable_key, executable)
+        executable
+    end
   end
 
   defp parse_df_line(line) when is_binary(line) do
