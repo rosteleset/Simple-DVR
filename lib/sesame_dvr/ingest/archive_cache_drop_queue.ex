@@ -5,19 +5,25 @@ defmodule SesameDvr.Ingest.ArchiveCacheDropQueue do
 
   @default_delay_ms 10_000
   @default_batch_size 1_000
+  @enabled_env "SESAME_DVR_ARCHIVE_CACHE_DROP_ENABLED"
+  @enabled_cache_key {__MODULE__, :enabled}
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   end
 
   def enqueue(path) when is_binary(path) do
-    case Process.whereis(__MODULE__) do
-      pid when is_pid(pid) ->
-        send(pid, {:archive_cache_drop, monotonic_ms() + @default_delay_ms, path})
-        :ok
+    if enabled?() do
+      case Process.whereis(__MODULE__) do
+        pid when is_pid(pid) ->
+          send(pid, {:archive_cache_drop, monotonic_ms() + @default_delay_ms, path})
+          :ok
 
-      nil ->
-        :ok
+        nil ->
+          :ok
+      end
+    else
+      :ok
     end
   end
 
@@ -98,6 +104,30 @@ defmodule SesameDvr.Ingest.ArchiveCacheDropQueue do
       _other -> :ok
     end
   end
+
+  defp enabled? do
+    case Application.fetch_env(:sesame_dvr, :archive_cache_drop_enabled) do
+      {:ok, value} -> truthy?(value)
+      :error -> cached_env_enabled?()
+    end
+  end
+
+  defp cached_env_enabled? do
+    case :persistent_term.get(@enabled_cache_key, :undefined) do
+      value when is_boolean(value) ->
+        value
+
+      :undefined ->
+        value = truthy?(System.get_env(@enabled_env))
+        :persistent_term.put(@enabled_cache_key, value)
+        value
+    end
+  end
+
+  defp truthy?(value) when value in [true, 1, "1", "true", "TRUE", "yes", "YES", "on", "ON"],
+    do: true
+
+  defp truthy?(_value), do: false
 
   defp monotonic_ms, do: System.monotonic_time(:millisecond)
 end

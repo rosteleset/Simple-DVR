@@ -1493,7 +1493,12 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp disk_snapshot_uncached(sources) do
-    Enum.flat_map(sources, &df_snapshot/1)
+    sources
+    |> df_snapshots()
+    |> case do
+      {:ok, disks} -> disks
+      :error -> Enum.flat_map(sources, &df_snapshot/1)
+    end
   end
 
   defp disk_sources(%Config{} = config) do
@@ -1577,6 +1582,45 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp df_snapshot(_source), do: []
+
+  defp df_snapshots(sources) when is_list(sources) do
+    sources =
+      Enum.filter(sources, fn
+        %{path: path} when is_binary(path) and path != "" -> true
+        _source -> false
+      end)
+
+    paths = Enum.map(sources, & &1.path)
+
+    case paths do
+      [] ->
+        {:ok, []}
+
+      paths ->
+        case System.cmd("df", ["-Pk" | paths], stderr_to_stdout: true) do
+          {output, 0} ->
+            lines = output |> String.split("\n", trim: true) |> Enum.drop(1)
+
+            if length(lines) == length(sources) do
+              disks =
+                sources
+                |> Enum.zip(lines)
+                |> Enum.flat_map(fn {source, line} -> parse_df_line(line, source) end)
+
+              {:ok, disks}
+            else
+              :error
+            end
+
+          {_output, _status} ->
+            :error
+        end
+    end
+  rescue
+    _error -> :error
+  end
+
+  defp df_snapshots(_sources), do: :error
 
   defp fallback_df_snapshot(%{volumeId: volume_id} = source)
        when is_binary(volume_id) and volume_id != "" do

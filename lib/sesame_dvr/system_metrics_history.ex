@@ -434,22 +434,48 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp append_sample(path, sample) do
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, Jason.encode!(sample) <> "\n", [:append])
+    case write_file(path, Jason.encode!(sample) <> "\n", [:append]) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("Failed to append system metrics history: #{inspect(reason)}")
+    end
   rescue
     error ->
       Logger.warning("Failed to append system metrics history: #{Exception.message(error)}")
   end
 
   defp rewrite_file(state) do
-    File.mkdir_p!(Path.dirname(state.path))
     tmp_path = "#{state.path}.tmp"
     content = state.samples |> Enum.reverse() |> Enum.map_join("", &(Jason.encode!(&1) <> "\n"))
-    File.write!(tmp_path, content)
-    File.rename!(tmp_path, state.path)
+
+    with :ok <- write_file(tmp_path, content, []),
+         :ok <- File.rename(tmp_path, state.path) do
+      :ok
+    else
+      {:error, reason} ->
+        _ = File.rm(tmp_path)
+        Logger.warning("Failed to rewrite system metrics history: #{inspect(reason)}")
+    end
   rescue
     error ->
       Logger.warning("Failed to rewrite system metrics history: #{Exception.message(error)}")
+  end
+
+  defp write_file(path, content, modes) do
+    case File.write(path, content, modes) do
+      :ok ->
+        :ok
+
+      {:error, :enoent} ->
+        with :ok <- File.mkdir_p(Path.dirname(path)) do
+          File.write(path, content, modes)
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
   end
 
   defp response(state, range, opts) do

@@ -13,6 +13,7 @@ defmodule SesameDvr.Storage.VolumeStatus do
     storage = Config.storage(config)
     mountinfo = Keyword.get_lazy(opts, :mountinfo, &read_mountinfo/0)
     mounts = parse_mountinfo(mountinfo)
+    opts = put_default_df_results(storage.volumes, opts)
 
     volumes =
       storage.volumes
@@ -264,10 +265,36 @@ defmodule SesameDvr.Storage.VolumeStatus do
 
   defp df(path, opts) do
     case Keyword.get(opts, :df) do
-      fun when is_function(fun, 1) -> fun.(path)
-      _other -> default_df(path)
+      fun when is_function(fun, 1) ->
+        fun.(path)
+
+      _other ->
+        case Keyword.get(opts, :df_results) do
+          results when is_map(results) -> Map.get(results, path, {:error, :df_failed})
+          _other -> default_df(path)
+        end
     end
   end
+
+  defp put_default_df_results(volumes, opts) when is_list(volumes) do
+    cond do
+      Keyword.has_key?(opts, :df) ->
+        opts
+
+      Keyword.has_key?(opts, :df_results) ->
+        opts
+
+      true ->
+        roots = Enum.map(volumes, &volume_root/1)
+        Keyword.put(opts, :df_results, default_df_many(roots))
+    end
+  end
+
+  defp put_default_df_results(_volumes, opts), do: opts
+
+  defp volume_root(%Volume{root: root}) when is_binary(root), do: Path.expand(root)
+  defp volume_root(root) when is_binary(root), do: Path.expand(root)
+  defp volume_root(_other), do: nil
 
   defp default_df(path) do
     case System.cmd(df_executable(), ["-Pk", path], stderr_to_stdout: true) do
@@ -283,6 +310,48 @@ defmodule SesameDvr.Storage.VolumeStatus do
     end
   rescue
     _error -> {:error, :df_failed}
+  end
+
+  defp default_df_many(paths) when is_list(paths) do
+    paths =
+      paths
+      |> Enum.filter(&is_binary/1)
+      |> Enum.map(&Path.expand/1)
+      |> Enum.uniq()
+
+    case paths do
+      [] ->
+        %{}
+
+      paths ->
+        batch_default_df(paths)
+    end
+  end
+
+  defp default_df_many(_paths), do: %{}
+
+  defp batch_default_df(paths) do
+    case System.cmd(df_executable(), ["-Pk" | paths], stderr_to_stdout: true) do
+      {output, 0} ->
+        lines = output |> String.split("\n", trim: true) |> Enum.drop(1)
+
+        if length(lines) == length(paths) do
+          paths
+          |> Enum.zip(lines)
+          |> Map.new(fn {path, line} -> {path, parse_df_line(line)} end)
+        else
+          individual_default_df(paths)
+        end
+
+      {_output, _status} ->
+        individual_default_df(paths)
+    end
+  rescue
+    _error -> individual_default_df(paths)
+  end
+
+  defp individual_default_df(paths) do
+    Map.new(paths, fn path -> {path, default_df(path)} end)
   end
 
   defp df_executable do
