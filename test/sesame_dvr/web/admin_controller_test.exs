@@ -101,6 +101,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert conn.resp_body =~ "disable-stream"
     assert conn.resp_body =~ "stream-pagination-info"
     assert conn.resp_body =~ "На странице"
+    assert conn.resp_body =~ ~s(id="stream-failover-panel" hidden)
     assert conn.resp_body =~ ~s(id="stream-sidebar-scroll-top")
     assert conn.resp_body =~ "К началу списка потоков"
     assert conn.resp_body =~ "API методы выбранного потока"
@@ -324,6 +325,8 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "handleOnvifDetailWorkspaceClick"
     assert js_conn.resp_body =~ "openSelectedStreamOnvif"
     assert js_conn.resp_body =~ "licenseFeatureEnabled(\"onvif\")"
+    assert js_conn.resp_body =~ "licenseFeatureEnabled(\"dvr_failover\")"
+    assert js_conn.resp_body =~ "function failoverLicensed()"
     assert js_conn.resp_body =~ "ONVIF is disabled by license"
     assert js_conn.resp_body =~ "openStreamFromOnvif"
     assert js_conn.resp_body =~ "/api/onvif/events/subscriptions"

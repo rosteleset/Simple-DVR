@@ -1789,6 +1789,10 @@
     return false;
   }
 
+  function licenseStatusLoaded() {
+    return state.licenseStatus !== null;
+  }
+
   function licenseFeatureError(feature) {
     return licenseFeatureEnabled(feature)
       ? ""
@@ -1868,6 +1872,7 @@
     if (els.pages && els.pages.agents) els.pages.agents.hidden = !edgeAgentAllowed;
     if (els.openStreamOnvif) els.openStreamOnvif.hidden = !onvifAllowed;
     if (els.sourceType) updateSourceTypeUi(selectedStream());
+    else updateFailoverUi(selectedStream());
 
     if (!onvifAllowed && state.activePage === "onvif") switchPage("main");
     if (!edgeAgentAllowed && state.activePage === "agents") switchPage("main");
@@ -6173,6 +6178,10 @@
     return !sourceTypeIsImage(value) && !sourceTypeIsMultiBitrateHls(value);
   }
 
+  function failoverLicensed() {
+    return licenseStatusLoaded() && licenseFeatureEnabled("dvr_failover");
+  }
+
   function applyFailoverForm(stream) {
     const failover = stream && stream.failover ? stream.failover : {};
     const repair = failover.repair || {};
@@ -6204,10 +6213,26 @@
 
   function updateFailoverUi(stream = selectedStream()) {
     if (!els.failoverPanel || !els.failoverMode) return;
-    const supported = failoverSupportedBySourceType();
+    const sourceSupported = failoverSupportedBySourceType();
+    const supported = sourceSupported && failoverLicensed();
     els.failoverPanel.hidden = !supported;
+    els.failoverMode.disabled = !supported;
     if (!supported) {
-      els.failoverMode.value = "none";
+      if (!sourceSupported || licenseStatusLoaded()) els.failoverMode.value = "none";
+      if (els.failoverPeerField) els.failoverPeerField.hidden = true;
+      if (els.failoverPeerUrl) {
+        els.failoverPeerUrl.disabled = true;
+        els.failoverPeerUrl.required = false;
+      }
+      if (els.failoverMasterChecks) els.failoverMasterChecks.hidden = true;
+      if (els.failoverMasterFields) els.failoverMasterFields.hidden = true;
+      if (els.failoverBackupChecks) els.failoverBackupChecks.hidden = true;
+      if (els.failoverBackupFields) els.failoverBackupFields.hidden = true;
+      if (els.failoverHotBufferDuration) els.failoverHotBufferDuration.disabled = true;
+      if (els.failoverHotBufferMaxBytes) els.failoverHotBufferMaxBytes.disabled = true;
+      if (els.failoverHotBufferWarning) els.failoverHotBufferWarning.hidden = true;
+      if (els.failoverHotBufferEnabled) els.failoverHotBufferEnabled.title = "";
+      renderFailoverState(stream);
       return;
     }
 
@@ -6555,12 +6580,12 @@
         ? els.timelapseRetention.value.trim()
         : null;
     payload.timelapsePlaybackFps = positiveInteger(els.timelapsePlaybackFps && els.timelapsePlaybackFps.value, 25);
-    payload.failover = failoverPayload(sourceType);
+    if (failoverLicensed()) payload.failover = failoverPayload(sourceType);
     return payload;
   }
 
   function failoverPayload(sourceType) {
-    if (!failoverSupportedBySourceType(sourceType) || !els.failoverMode) return { mode: "none" };
+    if (!failoverLicensed() || !failoverSupportedBySourceType(sourceType) || !els.failoverMode) return { mode: "none" };
     const mode = els.failoverMode.value || "none";
     const payload = { mode };
     if (mode === "none") return payload;
