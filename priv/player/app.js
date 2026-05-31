@@ -2504,7 +2504,7 @@
     if (!start) throw new Error("Нет записи на выбранное время");
 
     const range = findRange(start);
-    const rangeEnd = range.from + range.duration;
+    const rangeEnd = motionArchiveSearchEnd(range);
     const archiveSliding = archiveSlidingPlaylistEnabled();
     const playlistEnd = rangeEnd;
     if (playlistEnd <= start) throw new Error("Нет записи на выбранное время");
@@ -2553,6 +2553,12 @@
       networkErrorRecoveries: options.networkErrorRecoveries,
       stallRecoveries: options.stallRecoveries
     });
+  }
+
+  function motionArchiveSearchEnd(range) {
+    const rangeEnd = range.from + range.duration;
+    const recordingEnd = Number(state.recordingEnd);
+    return Number.isFinite(recordingEnd) && recordingEnd > rangeEnd ? recordingEnd : rangeEnd;
   }
 
   function motionArchiveMediaWindowSeconds(archiveSliding) {
