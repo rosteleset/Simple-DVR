@@ -11,6 +11,7 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Retention.Cleaner
   alias SesameDvr.Storage.CameraIndex
+  alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.PreviewCameraIndex
@@ -367,6 +368,55 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(segments["cam-cursor-3"])
   end
 
+  test "reuses retention catalog across cursor cleanup flushes", %{dvr_root: dvr_root} do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+
+    cameras =
+      for idx <- 1..2 do
+        %Camera{
+          name: "cam-catalog-cache-#{idx}",
+          source: "rtsp://example.invalid/#{idx}",
+          retention_days: 0.01
+        }
+      end
+
+    config = storage_config(volume, cameras)
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    segments =
+      Map.new(cameras, fn camera ->
+        {camera.name,
+         write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])}
+      end)
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    report =
+      Cleaner.cleanup_with_report(config, now_ms,
+        camera_cursor: 0,
+        max_cameras: 1
+      )
+
+    refute File.exists?(segments["cam-catalog-cache-1"])
+    assert File.exists?(segments["cam-catalog-cache-2"])
+
+    volume
+    |> CameraIndex.paths("cam-catalog-cache-2")
+    |> Enum.each(&File.rm/1)
+
+    CameraIndexCache.clear()
+
+    report =
+      Cleaner.cleanup_with_report(config, now_ms,
+        camera_cursor: report.next_camera_cursor,
+        max_cameras: 1
+      )
+
+    assert %{deleted_hours: 1} = report
+    refute File.exists?(segments["cam-catalog-cache-2"])
+  end
+
   test "uses hour index size estimate when deleting an expired multi-volume hour", %{
     dvr_root: dvr_root
   } do
@@ -449,6 +499,33 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     refute File.exists?(expired_after_index)
     assert File.exists?(retained)
+  end
+
+  test "multi-volume retention does not scan filesystem without catalog fallback", %{
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+
+    camera = %Camera{
+      name: "cam-no-catalog-fallback",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.01
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
+
+    Cleaner.cleanup(config, now_ms)
+
+    assert File.exists?(expired)
+
+    Cleaner.cleanup(config, now_ms, retention_filesystem_fallback_enabled: true)
+
+    refute File.exists?(expired)
   end
 
   test "keeps expired multi-volume hour while writer has an active segment there", %{
