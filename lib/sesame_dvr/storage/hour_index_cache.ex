@@ -45,8 +45,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
           {:ok, index} = result ->
             drop_old_generations(table, volume_id, hour_path)
             :ets.insert(table, {key, index, now_ms})
-            prune_expired(table, now_ms, ttl_ms)
-            prune_to_max_size(table, max_size(opts))
+            prune_if_over_size(table, now_ms, ttl_ms, max_size(opts))
             result
 
           other ->
@@ -106,6 +105,20 @@ defmodule SesameDvr.Storage.HourIndexCache do
   defp drop_old_generations(table, volume_id, hour_path) do
     :ets.match_delete(table, {{volume_id, hour_path, :_}, :_, :_})
   end
+
+  defp prune_if_over_size(table, now_ms, ttl_ms, max_size)
+       when is_integer(max_size) and max_size > 0 do
+    # Direct lookups already reject expired entries. Full-table pruning is kept
+    # for size pressure only so archive writers do not scan ETS on every insert.
+    if :ets.info(table, :size) > max_size do
+      prune_expired(table, now_ms, ttl_ms)
+      prune_to_max_size(table, max_size)
+    end
+
+    :ok
+  end
+
+  defp prune_if_over_size(_table, _now_ms, _ttl_ms, _max_size), do: :ok
 
   defp prune_expired(table, now_ms, ttl_ms) do
     table

@@ -51,8 +51,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
       now_ms = System.monotonic_time(:millisecond)
 
       ets_insert(table, {index_path, result, now_ms})
-      prune_expired(table, now_ms, ttl_ms(opts))
-      prune_to_max_size(table, max_size(opts))
+      prune_if_over_size(table, now_ms, ttl_ms(opts), max_size(opts))
     end
 
     :ok
@@ -96,8 +95,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
         case loader.() do
           {:ok, _index} = result ->
             ets_insert(table, {index_path, result, now_ms})
-            prune_expired(table, now_ms, ttl_ms)
-            prune_to_max_size(table, max_size(opts))
+            prune_if_over_size(table, now_ms, ttl_ms, max_size(opts))
             result
 
           other ->
@@ -120,8 +118,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
         ets_delete(table, key)
         paths = loader.()
         ets_insert(table, {key, paths, now_ms})
-        prune_expired(table, now_ms, ttl_ms)
-        prune_to_max_size(table, max_size(opts))
+        prune_if_over_size(table, now_ms, ttl_ms, max_size(opts))
         paths
     end
   end
@@ -215,6 +212,21 @@ defmodule SesameDvr.Storage.CameraIndexCache do
         :ok
     end
   end
+
+  defp prune_if_over_size(table, now_ms, ttl_ms, max_size)
+       when is_integer(max_size) and max_size > 0 do
+    # Expired entries are rejected on direct lookup. Avoid scanning the whole ETS
+    # table on every hot-path cache write; do full pruning only under size
+    # pressure.
+    if ets_info(table, :size) > max_size do
+      prune_expired(table, now_ms, ttl_ms)
+      prune_to_max_size(table, max_size)
+    end
+
+    :ok
+  end
+
+  defp prune_if_over_size(_table, _now_ms, _ttl_ms, _max_size), do: :ok
 
   defp prune_expired(table, now_ms, ttl_ms) do
     table
