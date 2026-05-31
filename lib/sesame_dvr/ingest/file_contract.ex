@@ -230,11 +230,19 @@ defmodule SesameDvr.Ingest.FileContract do
              segment_metadata,
              index_opts
            ) do
-      {:ok, %{target: target, hour_index: hour_index, opts: index_opts}}
+      {:ok, %{target: target, hour_index: catalog_hour_index(hour_index), opts: index_opts}}
     else
       {:error, _reason} = error -> error
       :error -> {:error, :archive_index_failed}
     end
+  end
+
+  defp catalog_hour_index(hour_index) when is_map(hour_index) do
+    # The durable hour index keeps the full segment list on disk. The hierarchy
+    # queue only needs summary/generation to update CameraIndex/VolumeIndex; if
+    # we enqueue all segments for every 4-second append, 800-1000 streams keep
+    # thousands of large current-hour maps on BEAM heaps between catalog flushes.
+    Map.take(hour_index, [:generation, :summary, :folder_fingerprint])
   end
 
   defp index_opts([registration | _registrations]) do

@@ -232,6 +232,19 @@ defmodule SesameDvr.Ingest.FileContractTest do
              "#{second_ms}.fmp4"
            ]
 
+    assert {:ok, [catalog_update]} =
+             FileContract.register_archive_segments(
+               [
+                 {first_target, [segment_duration: 4, segment_metadata: %{duration: 4.0}]},
+                 {second_target, [segment_duration: 4, segment_metadata: %{duration: 4.0}]}
+               ],
+               defer_global_catalog: true
+             )
+
+    refute Map.has_key?(catalog_update.hour_index, :segments)
+    assert %{summary: %{count: 2}, generation: generation} = catalog_update.hour_index
+    assert is_integer(generation)
+
     assert {:ok, camera_index} = CameraIndex.load(volume, "cam1")
     assert [%{summary: %{count: 2}}] = camera_index.hours["2024/06/15/14"]
 
