@@ -172,6 +172,74 @@ defmodule SesameDvr.Failover.RepairWorkerTest do
     assert get_in(state, [:streams, camera_name, :status]) == "caught_up"
   end
 
+  test "automatic repair retries after backup transport errors", %{
+    camera: camera
+  } do
+    parent = self()
+    camera_name = camera.name
+
+    RuntimeState.put_status(camera.name, %{
+      running: true,
+      ffmpeg_started_at_unix: 1_700_000_000
+    })
+
+    DiskFlowMetrics.record_archive_bytes(camera.name, 1, System.system_time(:millisecond))
+
+    Application.put_env(:sesame_dvr, :failover_repair_run_fun, fn repaired_camera, opts ->
+      send(parent, {:repair_run, repaired_camera.name, Keyword.get(opts, :auto)})
+      {:error, :backup_unavailable}
+    end)
+
+    assert {:noreply, state, :hibernate} =
+             RepairWorker.handle_info(:tick, %{streams: %{}, timer: nil})
+
+    assert_receive {:repair_run, ^camera_name, true}, 100
+    assert get_in(state, [:streams, camera_name, :status]) == "error"
+
+    assert {:noreply, _state, :hibernate} = RepairWorker.handle_info(:tick, state)
+
+    assert_receive {:repair_run, ^camera_name, true}, 100
+  end
+
+  test "automatic repair retries while imported segments still failed", %{
+    camera: camera
+  } do
+    parent = self()
+    camera_name = camera.name
+
+    RuntimeState.put_status(camera.name, %{
+      running: true,
+      ffmpeg_started_at_unix: 1_700_000_000
+    })
+
+    DiskFlowMetrics.record_archive_bytes(camera.name, 1, System.system_time(:millisecond))
+
+    Application.put_env(:sesame_dvr, :failover_repair_run_fun, fn repaired_camera, opts ->
+      send(parent, {:repair_run, repaired_camera.name, Keyword.get(opts, :auto)})
+
+      {:ok,
+       %{
+         remoteSegments: 1,
+         missingSegments: 1,
+         overlapSegments: 0,
+         importedSegments: 0,
+         skippedSegments: 0,
+         failedSegments: 1,
+         results: []
+       }}
+    end)
+
+    assert {:noreply, state, :hibernate} =
+             RepairWorker.handle_info(:tick, %{streams: %{}, timer: nil})
+
+    assert_receive {:repair_run, ^camera_name, true}, 100
+    assert get_in(state, [:streams, camera_name, :status]) == "ok"
+
+    assert {:noreply, _state, :hibernate} = RepairWorker.handle_info(:tick, state)
+
+    assert_receive {:repair_run, ^camera_name, true}, 100
+  end
+
   defp with_license_features(features) do
     fake_status = %{
       status: "valid",
