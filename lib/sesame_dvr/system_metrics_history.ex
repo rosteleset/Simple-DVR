@@ -882,7 +882,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp history_ingest_profile do
-    IngestProfiler.profile(include_cpu: false, include_streams: false)
+    IngestProfiler.profile(include_cpu: :cached, include_streams: false)
   rescue
     error ->
       Logger.warning("System metrics history ingest sample failed: #{Exception.message(error)}")

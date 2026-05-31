@@ -368,7 +368,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(segments["cam-cursor-3"])
   end
 
-  test "reuses retention catalog across cursor cleanup flushes", %{dvr_root: dvr_root} do
+  test "loads retention catalog lazily across cursor cleanup flushes", %{dvr_root: dvr_root} do
     volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
 
     cameras =
@@ -400,10 +400,6 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     refute File.exists?(segments["cam-catalog-cache-1"])
     assert File.exists?(segments["cam-catalog-cache-2"])
-
-    volume
-    |> CameraIndex.paths("cam-catalog-cache-2")
-    |> Enum.each(&File.rm/1)
 
     CameraIndexCache.clear()
 

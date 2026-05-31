@@ -10,6 +10,7 @@ defmodule SesameDvr.IngestProfilerTest do
   setup do
     :persistent_term.erase({IngestProfiler, :usage_cache})
     :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
+    :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
     :ok
   end
 
@@ -68,6 +69,7 @@ defmodule SesameDvr.IngestProfilerTest do
       RuntimeState.clear_status(camera.name)
       :persistent_term.erase({IngestProfiler, :usage_cache})
       :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
+      :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
     end)
 
     :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
@@ -114,6 +116,7 @@ defmodule SesameDvr.IngestProfilerTest do
       RuntimeState.clear_status(camera.name)
       :persistent_term.erase({IngestProfiler, :usage_cache})
       :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
+      :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
     end)
 
     :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
@@ -131,5 +134,54 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.runningStreams == 1
     assert profile.summary.sampledCpuStreams == 0
     assert [%{cpuTimeJiffies: nil, sourceKind: "process"}] = profile.streams
+  end
+
+  test "cached cpu mode reuses the last cpu summary without per-stream cpu reads" do
+    camera = %Camera{
+      name: "ingest_profile_cached_cpu_cam_#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid/profile-cached-cpu"
+    }
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      RuntimeState.clear_status(camera.name)
+      :persistent_term.erase({IngestProfiler, :usage_cache})
+      :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
+      :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
+    end)
+
+    :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
+
+    RuntimeState.put_status(camera.name, %{
+      enabled: true,
+      running: true,
+      ingest_producer: "ffmpeg_nif",
+      os_pid: String.to_integer(System.pid()),
+      ingest_stats: %{packetsTotal: 10}
+    })
+
+    :persistent_term.put({IngestProfiler, :usage_cpu_summary_cache}, %{
+      collected_at_ms: System.monotonic_time(:millisecond),
+      summary: %{
+        sampledCpuStreams: 1,
+        totalCpuPercent: 42.0,
+        nativeThreadCpuPercent: 0,
+        processCpuPercent: 42.0
+      }
+    })
+
+    profile =
+      IngestProfiler.profile(
+        include_cpu: :cached,
+        include_streams: false,
+        cpu_sample_interval_ms: 60_000
+      )
+
+    assert profile.summary.runningStreams == 1
+    assert profile.summary.sampledCpuStreams == 1
+    assert profile.summary.totalCpuPercent == 42.0
+    assert profile.summary.processCpuPercent == 42.0
   end
 end

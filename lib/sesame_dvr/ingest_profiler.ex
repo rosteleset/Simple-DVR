@@ -9,12 +9,19 @@ defmodule SesameDvr.IngestProfiler do
   @proc_root "/proc"
   @usage_cache_key {__MODULE__, :usage_cache}
   @usage_no_cpu_cache_key {__MODULE__, :usage_no_cpu_cache}
+  @usage_cpu_summary_cache_key {__MODULE__, :usage_cpu_summary_cache}
+  @default_cached_cpu_sample_interval_ms 30_000
 
   def profile(opts \\ []) do
     config = Store.get()
     runtimes = RuntimeState.runtime_statuses(config.cameras)
     now_ms = System.monotonic_time(:millisecond)
-    include_cpu = Keyword.get(opts, :include_cpu, true)
+    include_cpu_opt = Keyword.get(opts, :include_cpu, true)
+
+    cpu_sample_interval_ms =
+      Keyword.get(opts, :cpu_sample_interval_ms, @default_cached_cpu_sample_interval_ms)
+
+    include_cpu = collect_cpu?(include_cpu_opt, now_ms, cpu_sample_interval_ms)
     usage_cache_key = usage_cache_key(include_cpu)
     aggregate_total = if include_cpu, do: proc_cpu_total()
     logical_cores = logical_core_count()
@@ -40,30 +47,88 @@ defmodule SesameDvr.IngestProfiler do
       logicalCores: logical_cores
     }
 
-    if include_streams do
-      annotated_streams =
-        samples
-        |> Enum.map(&annotate_sample(&1, previous, total_delta, logical_cores, elapsed_seconds))
+    profile =
+      if include_streams do
+        annotated_streams =
+          samples
+          |> Enum.map(&annotate_sample(&1, previous, total_delta, logical_cores, elapsed_seconds))
 
-      streams =
-        annotated_streams
-        |> Enum.sort_by(&sort_key/1)
-        |> maybe_limit(limit)
+        streams =
+          annotated_streams
+          |> Enum.sort_by(&sort_key/1)
+          |> maybe_limit(limit)
 
-      profile_base
-      |> Map.put(:summary, summary_from_streams(samples, annotated_streams))
-      |> Map.put(:streams, streams)
-    else
-      Map.put(
-        profile_base,
-        :summary,
-        summary_from_samples(samples, previous, total_delta, logical_cores, elapsed_seconds)
-      )
-    end
+        profile_base
+        |> Map.put(:summary, summary_from_streams(samples, annotated_streams))
+        |> Map.put(:streams, streams)
+      else
+        Map.put(
+          profile_base,
+          :summary,
+          summary_from_samples(samples, previous, total_delta, logical_cores, elapsed_seconds)
+        )
+      end
+
+    profile
+    |> maybe_remember_cpu_summary(include_cpu, now_ms)
+    |> maybe_apply_cached_cpu_summary(include_cpu_opt, include_cpu)
   end
 
   defp usage_cache_key(false), do: @usage_no_cpu_cache_key
   defp usage_cache_key(_include_cpu), do: @usage_cache_key
+
+  defp collect_cpu?(false, _now_ms, _interval_ms), do: false
+
+  defp collect_cpu?(mode, now_ms, interval_ms) when mode in [:cached, "cached"] do
+    interval_ms = normalize_interval_ms(interval_ms)
+
+    # History sampling must not scan every ingest thread on every tick; a cached
+    # CPU sample keeps the UI graph useful while bounding /proc pressure.
+    case :persistent_term.get(@usage_cpu_summary_cache_key, nil) do
+      %{collected_at_ms: cached_at_ms}
+      when is_integer(cached_at_ms) and now_ms - cached_at_ms < interval_ms ->
+        false
+
+      _other ->
+        true
+    end
+  end
+
+  defp collect_cpu?(_mode, _now_ms, _interval_ms), do: true
+
+  defp normalize_interval_ms(value) when is_integer(value) and value > 0, do: value
+  defp normalize_interval_ms(_value), do: @default_cached_cpu_sample_interval_ms
+
+  defp maybe_remember_cpu_summary(%{summary: summary} = profile, true, now_ms)
+       when is_map(summary) do
+    :persistent_term.put(@usage_cpu_summary_cache_key, %{
+      collected_at_ms: now_ms,
+      summary:
+        Map.take(summary, [
+          :sampledCpuStreams,
+          :totalCpuPercent,
+          :nativeThreadCpuPercent,
+          :processCpuPercent
+        ])
+    })
+
+    profile
+  end
+
+  defp maybe_remember_cpu_summary(profile, _include_cpu, _now_ms), do: profile
+
+  defp maybe_apply_cached_cpu_summary(%{summary: summary} = profile, mode, false)
+       when mode in [:cached, "cached"] and is_map(summary) do
+    case :persistent_term.get(@usage_cpu_summary_cache_key, nil) do
+      %{summary: cached_summary} when is_map(cached_summary) ->
+        %{profile | summary: Map.merge(summary, cached_summary)}
+
+      _other ->
+        profile
+    end
+  end
+
+  defp maybe_apply_cached_cpu_summary(profile, _mode, _include_cpu), do: profile
 
   defp stream_sample(%Camera{} = camera, runtime, config, include_cpu) when is_map(runtime) do
     if runtime.running == true do
