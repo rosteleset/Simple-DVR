@@ -2,6 +2,7 @@ defmodule SesameDvr.Storage.VolumeWriteState do
   @moduledoc false
 
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Storage.RawFileIO
 
   @version 1
   @dir ".sesame-dvr"
@@ -12,7 +13,7 @@ defmodule SesameDvr.Storage.VolumeWriteState do
   end
 
   def load(%Volume{} = volume) do
-    with {:ok, body} <- File.read(path(volume)),
+    with {:ok, body} <- RawFileIO.read(path(volume)),
          {:ok, state} <- decode(body),
          :ok <- validate(state) do
       {:ok, state}
@@ -52,7 +53,7 @@ defmodule SesameDvr.Storage.VolumeWriteState do
     payload = encode(state, compression_level)
 
     with :ok <- write_tmp_state(state_path, tmp_path, payload, opts),
-         :ok <- File.rename(tmp_path, state_path) do
+         :ok <- RawFileIO.rename(tmp_path, state_path) do
       :ok
     else
       {:error, _reason} = error ->
@@ -96,19 +97,19 @@ defmodule SesameDvr.Storage.VolumeWriteState do
       write_tmp_state_assuming_dir(state_dir, tmp_path, payload)
     else
       with :ok <- File.mkdir_p(state_dir) do
-        File.write(tmp_path, payload)
+        RawFileIO.write(tmp_path, payload)
       end
     end
   end
 
   defp write_tmp_state_assuming_dir(state_dir, tmp_path, payload) do
-    case File.write(tmp_path, payload) do
+    case RawFileIO.write(tmp_path, payload) do
       :ok ->
         :ok
 
       {:error, :enoent} ->
         with :ok <- File.mkdir_p(state_dir) do
-          File.write(tmp_path, payload)
+          RawFileIO.write(tmp_path, payload)
         end
 
       {:error, _reason} = error ->

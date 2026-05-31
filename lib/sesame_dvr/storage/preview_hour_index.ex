@@ -5,6 +5,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.IndexNaming
   alias SesameDvr.Storage.PreviewIndexCache
+  alias SesameDvr.Storage.RawFileIO
 
   @version 1
   @filename ".preview_index.term"
@@ -58,7 +59,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
     payload = encode(index, Keyword.get(opts, :compression_level, 6))
 
     with :ok <- write_tmp_index(preview_dir, tmp_path, payload, opts),
-         :ok <- File.rename(tmp_path, index_path) do
+         :ok <- RawFileIO.rename(tmp_path, index_path) do
       PreviewIndexCache.invalidate(index_path)
       PreviewIndexCache.invalidate_dir(Path.dirname(index_path))
       {:ok, index}
@@ -157,7 +158,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
     case Regex.run(@preview_filename_regex, filename, capture: :all_but_first) do
       [unix_ms, extension] ->
         with {unix_ms, ""} <- Integer.parse(unix_ms),
-             {:ok, stat} <- File.stat(Path.join(preview_dir, filename)),
+             {:ok, stat} <- RawFileIO.stat(Path.join(preview_dir, filename)),
              {:ok, format} <- preview_format(extension) do
           [
             %{
@@ -180,7 +181,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
 
   defp preview_entry(%Volume{} = volume, preview_path, attrs) do
     stat =
-      case File.stat(preview_path) do
+      case RawFileIO.stat(preview_path) do
         {:ok, stat} -> stat
         {:error, _reason} -> nil
       end
@@ -274,7 +275,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
            PreviewIndexCache.get_or_load(
              index_path,
              fn ->
-               with {:ok, body} <- File.read(index_path),
+               with {:ok, body} <- RawFileIO.read(index_path),
                     {:ok, index} <- decode(body) do
                  {:ok, index}
                else
@@ -307,19 +308,19 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
       write_tmp_index_assuming_dir(preview_dir, tmp_path, payload)
     else
       with :ok <- File.mkdir_p(preview_dir) do
-        File.write(tmp_path, payload)
+        RawFileIO.write(tmp_path, payload)
       end
     end
   end
 
   defp write_tmp_index_assuming_dir(preview_dir, tmp_path, payload) do
-    case File.write(tmp_path, payload) do
+    case RawFileIO.write(tmp_path, payload) do
       :ok ->
         :ok
 
       {:error, :enoent} ->
         with :ok <- File.mkdir_p(preview_dir) do
-          File.write(tmp_path, payload)
+          RawFileIO.write(tmp_path, payload)
         end
 
       {:error, _reason} = error ->

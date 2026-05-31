@@ -5,6 +5,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.RawFileIO
 
   @version 1
   @dir ".sesame-dvr"
@@ -32,7 +33,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
   end
 
   defp load_uncached(%Volume{} = volume, catalog_path) do
-    with {:ok, body} <- File.read(catalog_path),
+    with {:ok, body} <- RawFileIO.read(catalog_path),
          {:ok, catalog} <- decode(body),
          :ok <- validate(catalog, volume.id) do
       {:ok, catalog}
@@ -49,8 +50,8 @@ defmodule SesameDvr.Storage.GlobalCatalog do
     payload = encode(catalog, compression_level)
 
     with :ok <- File.mkdir_p(Path.dirname(catalog_path)),
-         :ok <- File.write(tmp_path, payload),
-         :ok <- File.rename(tmp_path, catalog_path),
+         :ok <- RawFileIO.write(tmp_path, payload),
+         :ok <- RawFileIO.rename(tmp_path, catalog_path),
          :ok <- refresh_cached_catalog(catalog_path, volume.id, catalog),
          :ok <- maybe_clear_reader_view_cache(opts) do
       :ok
@@ -1054,7 +1055,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
   end
 
   defp file_fingerprint(path) do
-    case File.stat(path) do
+    case RawFileIO.stat(path) do
       {:ok, stat} -> {:ok, {stat.size, stat.mtime, stat.ctime}}
       {:error, _reason} = error -> error
     end

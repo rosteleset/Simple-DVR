@@ -7,6 +7,8 @@ defmodule SesameDvr.Storage.VolumeIndex do
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.IndexNaming
   alias SesameDvr.Storage.PreviewCameraIndex
+  alias SesameDvr.Storage.RawFileIO
+  alias SesameDvr.Storage.VolumeIndexCache
 
   @version 1
   @dir ".sesame-dvr"
@@ -26,7 +28,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
     volume
     |> index_paths(opts)
     |> Enum.flat_map(fn index_path ->
-      case load_index_path(index_path, volume.id) do
+      case load_index_path(index_path, volume.id, opts) do
         {:ok, index} -> [{index_path, index}]
         :error -> []
       end
@@ -63,7 +65,10 @@ defmodule SesameDvr.Storage.VolumeIndex do
     payload = encode(index, Keyword.get(opts, :compression_level, 6))
 
     with :ok <- write_tmp_index(index_path, tmp_path, payload, opts),
-         :ok <- File.rename(tmp_path, index_path) do
+         :ok <- RawFileIO.rename(tmp_path, index_path) do
+      VolumeIndexCache.put(index_path, {:ok, index}, opts)
+      VolumeIndexCache.invalidate_dir(Path.dirname(index_path))
+
       {:ok, index}
     else
       {:error, _reason} = error ->
@@ -348,7 +353,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
     if Keyword.get(opts, :load_writer_only, false) do
       [path(volume, writer_id: writer_id(volume, opts))]
     else
-      index_paths(volume)
+      cached_index_paths(volume, opts)
     end
   end
 
@@ -359,19 +364,19 @@ defmodule SesameDvr.Storage.VolumeIndex do
       write_tmp_index_assuming_dir(index_dir, tmp_path, payload)
     else
       with :ok <- File.mkdir_p(index_dir) do
-        File.write(tmp_path, payload)
+        RawFileIO.write(tmp_path, payload)
       end
     end
   end
 
   defp write_tmp_index_assuming_dir(index_dir, tmp_path, payload) do
-    case File.write(tmp_path, payload) do
+    case RawFileIO.write(tmp_path, payload) do
       :ok ->
         :ok
 
       {:error, :enoent} ->
         with :ok <- File.mkdir_p(index_dir) do
-          File.write(tmp_path, payload)
+          RawFileIO.write(tmp_path, payload)
         end
 
       {:error, _reason} = error ->
@@ -379,13 +384,26 @@ defmodule SesameDvr.Storage.VolumeIndex do
     end
   end
 
-  defp index_paths(%Volume{root: root}) do
+  defp cached_index_paths(%Volume{root: root}, opts) do
     root
     |> Path.join(@dir)
-    |> Path.join("volume_index*.term")
-    |> Path.wildcard(match_dot: true)
-    |> Enum.filter(&volume_index_term_path?/1)
-    |> Enum.sort_by(&index_path_sort_key/1)
+    |> then(fn index_dir ->
+      # CameraIndex read paths call VolumeIndex.load to skip volumes that cannot
+      # contain a camera. Cache this wildcard so playback/ranges requests do not
+      # rescan every volume metadata directory on cache misses.
+      VolumeIndexCache.get_or_list_paths(
+        :volume_index_paths,
+        index_dir,
+        fn ->
+          index_dir
+          |> Path.join("volume_index*.term")
+          |> Path.wildcard(match_dot: true)
+          |> Enum.filter(&volume_index_term_path?/1)
+          |> Enum.sort_by(&index_path_sort_key/1)
+        end,
+        opts
+      )
+    end)
   end
 
   defp volume_index_term_path?(path) do
@@ -402,14 +420,20 @@ defmodule SesameDvr.Storage.VolumeIndex do
     end
   end
 
-  defp load_index_path(index_path, volume_id) do
-    with {:ok, body} <- File.read(index_path),
-         {:ok, index} <- decode(body),
-         :ok <- validate(index, volume_id) do
-      {:ok, index}
-    else
-      _other -> :error
-    end
+  defp load_index_path(index_path, volume_id, opts) do
+    VolumeIndexCache.get_or_load(
+      index_path,
+      fn ->
+        with {:ok, body} <- RawFileIO.read(index_path),
+             {:ok, index} <- decode(body),
+             :ok <- validate(index, volume_id) do
+          {:ok, index}
+        else
+          _other -> :error
+        end
+      end,
+      opts
+    )
   end
 
   defp validate(%{cameras: cameras}, _volume_id) when is_map(cameras), do: :ok

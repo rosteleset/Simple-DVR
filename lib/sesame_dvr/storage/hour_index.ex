@@ -5,6 +5,7 @@ defmodule SesameDvr.Storage.HourIndex do
   alias SesameDvr.DVR.RangeBuilder
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.Storage.IndexNaming
+  alias SesameDvr.Storage.RawFileIO
 
   @version 1
   @filename ".hour_index.term"
@@ -51,7 +52,7 @@ defmodule SesameDvr.Storage.HourIndex do
     payload = encode(index, compression_level)
 
     with :ok <- write_tmp_index(hour_path, tmp_path, payload, opts),
-         :ok <- File.rename(tmp_path, index_path) do
+         :ok <- RawFileIO.rename(tmp_path, index_path) do
       :ok
     else
       {:error, _reason} = error ->
@@ -71,19 +72,19 @@ defmodule SesameDvr.Storage.HourIndex do
       write_tmp_index_assuming_dir(hour_path, tmp_path, payload)
     else
       with :ok <- File.mkdir_p(hour_path) do
-        File.write(tmp_path, payload)
+        RawFileIO.write(tmp_path, payload)
       end
     end
   end
 
   defp write_tmp_index_assuming_dir(hour_path, tmp_path, payload) do
-    case File.write(tmp_path, payload) do
+    case RawFileIO.write(tmp_path, payload) do
       :ok ->
         :ok
 
       {:error, :enoent} ->
         with :ok <- File.mkdir_p(hour_path) do
-          File.write(tmp_path, payload)
+          RawFileIO.write(tmp_path, payload)
         end
 
       {:error, _reason} = error ->
@@ -122,7 +123,7 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp load_index_path(index_path) do
-    with {:ok, body} <- File.read(index_path),
+    with {:ok, body} <- RawFileIO.read(index_path),
          {:ok, index} <- decode(body),
          :ok <- validate(index) do
       {:ok, index}
@@ -779,7 +780,7 @@ defmodule SesameDvr.Storage.HourIndex do
     target =
       source <> ".invalid-#{System.system_time(:second)}-#{System.unique_integer([:positive])}"
 
-    case File.rename(source, target) do
+    case RawFileIO.rename(source, target) do
       :ok -> {:cont, :ok}
       {:error, :enoent} -> {:cont, :ok}
       {:error, _reason} = error -> {:halt, error}
@@ -793,7 +794,7 @@ defmodule SesameDvr.Storage.HourIndex do
       full_path = Path.join(hour_path, filename)
 
       with true <- StorageLayout.segment_file?(filename),
-           {:ok, stat} <- File.stat(full_path),
+           {:ok, stat} <- RawFileIO.stat(full_path),
            {:ok, entry} <- entry_from_filename(hour_key, filename) do
         [
           %{
@@ -935,7 +936,7 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp stat_segment(hour_path, filename) do
-    case File.stat(Path.join(hour_path, filename)) do
+    case RawFileIO.stat(Path.join(hour_path, filename)) do
       {:ok, %{size: size}} when is_integer(size) and size > 0 -> {:ok, size}
       {:error, reason} -> {:error, reason}
       _other -> {:error, :bad_segment_attrs}
@@ -993,7 +994,7 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp maybe_stat_hour_path(hour_path, opts) do
     if Keyword.get(opts, :fingerprint_dir_stat, true) do
-      case File.stat(hour_path) do
+      case RawFileIO.stat(hour_path) do
         {:ok, stat} -> stat
         {:error, _reason} -> nil
       end
@@ -1016,7 +1017,7 @@ defmodule SesameDvr.Storage.HourIndex do
     |> Enum.flat_map(fn %{filename: filename} = segment ->
       full_path = Path.join(hour_path, filename)
 
-      case File.stat(full_path) do
+      case RawFileIO.stat(full_path) do
         {:ok, %File.Stat{} = stat} ->
           [
             %{

@@ -10,6 +10,7 @@ defmodule SesameDvr.Ingest.FileContract do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.ArchiveIndexWriter
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeManager
 
   def archive_root(%Config{} = config) do
@@ -72,7 +73,7 @@ defmodule SesameDvr.Ingest.FileContract do
   def commit_archive_segment(target, opts \\ []) when is_map(target) do
     with :ok <- ensure_target_directory(target),
          :ok <- ensure_target_absent(target),
-         :ok <- File.rename(target.tmp_path, target.segment_path),
+         :ok <- RawFileIO.rename(target.tmp_path, target.segment_path),
          :ok <- record_committed_archive_segment(target),
          :ok <- maybe_register_archive_segment(target, opts) do
       {:ok, target}
@@ -94,7 +95,7 @@ defmodule SesameDvr.Ingest.FileContract do
 
   def write_archive_segment(target, data, opts \\ []) when is_map(target) do
     with :ok <- ensure_target_directory(target),
-         :ok <- File.write(target.tmp_path, data),
+         :ok <- RawFileIO.write(target.tmp_path, data),
          {:ok, _target} = ok <- commit_archive_segment(target, opts) do
       ok
     else
@@ -360,7 +361,7 @@ defmodule SesameDvr.Ingest.FileContract do
   end
 
   defp ensure_target_absent(%{segment_path: segment_path}) when is_binary(segment_path) do
-    case File.stat(segment_path) do
+    case RawFileIO.stat(segment_path) do
       {:ok, _stat} -> {:error, :target_exists}
       {:error, :enoent} -> :ok
       {:error, _reason} -> :ok
@@ -377,7 +378,7 @@ defmodule SesameDvr.Ingest.FileContract do
   end
 
   defp stage_archive_source(source_path, tmp_path) do
-    case File.rename(source_path, tmp_path) do
+    case RawFileIO.rename(source_path, tmp_path) do
       :ok ->
         {:ok, :moved}
 
@@ -393,7 +394,7 @@ defmodule SesameDvr.Ingest.FileContract do
 
   defp cleanup_failed_stage(source_path, tmp_path) do
     if File.exists?(tmp_path) and not File.exists?(source_path) do
-      _ = File.rename(tmp_path, source_path)
+      _ = RawFileIO.rename(tmp_path, source_path)
     end
 
     _ = File.rm(tmp_path)

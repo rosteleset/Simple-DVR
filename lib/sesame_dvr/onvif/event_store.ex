@@ -5,6 +5,8 @@ defmodule SesameDvr.Onvif.EventStore do
 
   require Logger
 
+  alias SesameDvr.Storage.RawFileIO
+
   @default_limit 200
   @max_limit 2_000
   @max_timeline_events 10_000
@@ -125,13 +127,13 @@ defmodule SesameDvr.Onvif.EventStore do
   end
 
   defp write_event_line(path, line, state, dir) do
-    case File.write(path, line, [:append]) do
+    case RawFileIO.append(path, line) do
       :ok ->
         {:ok, remember_event_dir(state, dir)}
 
       {:error, :enoent} ->
         with :ok <- File.mkdir_p(dir),
-             :ok <- File.write(path, line, [:append]) do
+             :ok <- RawFileIO.append(path, line) do
           {:ok, remember_event_dir(state, dir)}
         end
 

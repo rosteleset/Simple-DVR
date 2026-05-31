@@ -9,6 +9,7 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
   alias SesameDvr.Storage.IndexNaming
   alias SesameDvr.Storage.PreviewHourIndex
   alias SesameDvr.Storage.PreviewIndexCache
+  alias SesameDvr.Storage.RawFileIO
 
   @version 1
   @filename ".preview_camera_index.term"
@@ -63,7 +64,7 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
     payload = encode(index, Keyword.get(opts, :compression_level, 6))
 
     with :ok <- write_tmp_index(index_path, tmp_path, payload, opts),
-         :ok <- File.rename(tmp_path, index_path) do
+         :ok <- RawFileIO.rename(tmp_path, index_path) do
       PreviewIndexCache.invalidate(index_path)
       PreviewIndexCache.invalidate_dir(Path.dirname(index_path))
       {:ok, index}
@@ -658,7 +659,7 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
            PreviewIndexCache.get_or_load(
              index_path,
              fn ->
-               with {:ok, body} <- File.read(index_path),
+               with {:ok, body} <- RawFileIO.read(index_path),
                     {:ok, index} <- decode(body) do
                  {:ok, index}
                else
@@ -708,19 +709,19 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
       write_tmp_index_assuming_dir(index_dir, tmp_path, payload)
     else
       with :ok <- File.mkdir_p(index_dir) do
-        File.write(tmp_path, payload)
+        RawFileIO.write(tmp_path, payload)
       end
     end
   end
 
   defp write_tmp_index_assuming_dir(index_dir, tmp_path, payload) do
-    case File.write(tmp_path, payload) do
+    case RawFileIO.write(tmp_path, payload) do
       :ok ->
         :ok
 
       {:error, :enoent} ->
         with :ok <- File.mkdir_p(index_dir) do
-          File.write(tmp_path, payload)
+          RawFileIO.write(tmp_path, payload)
         end
 
       {:error, _reason} = error ->
