@@ -98,6 +98,15 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   def init(opts) do
     shard_index = option_ms(opts, :shard_index, 0, 0)
     shard_count = option_ms(opts, :shard_count, shard_count(), 1)
+
+    volume_index_flush_ms =
+      option_ms(
+        opts,
+        :volume_index_flush_ms,
+        env_int(@volume_index_flush_env, @volume_index_flush_ms),
+        0
+      )
+
     Process.flag(:trap_exit, shard_index == 0)
 
     {:ok,
@@ -122,14 +131,14 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
            env_int(@catalog_force_flush_env, @catalog_force_flush_ms),
            0
          ),
-       volume_index_flush_ms:
-         option_ms(
-           opts,
-           :volume_index_flush_ms,
-           env_int(@volume_index_flush_env, @volume_index_flush_ms),
-           0
+       volume_index_flush_ms: volume_index_flush_ms,
+       last_volume_index_flush_ms:
+         initial_volume_index_flush_ms(
+           System.monotonic_time(:millisecond),
+           volume_index_flush_ms,
+           shard_index,
+           shard_count
          ),
-       last_volume_index_flush_ms: nil,
        retry_delay_ms: option_ms(opts, :retry_delay_ms, @retry_delay_ms, 0),
        flushes: 0,
        failures: 0
@@ -357,6 +366,19 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       true ->
         false
     end
+  end
+
+  defp initial_volume_index_flush_ms(_now_ms, interval_ms, _shard_index, _shard_count)
+       when not is_integer(interval_ms) or interval_ms <= 0 do
+    nil
+  end
+
+  defp initial_volume_index_flush_ms(now_ms, interval_ms, shard_index, shard_count) do
+    shard_count = max(shard_count, 1)
+    shard_index = shard_index |> max(0) |> min(shard_count - 1)
+    offset_ms = div(interval_ms * shard_index, shard_count)
+
+    now_ms - interval_ms + offset_ms
   end
 
   defp catalog_writer_cache_ttl_ms(state) do
