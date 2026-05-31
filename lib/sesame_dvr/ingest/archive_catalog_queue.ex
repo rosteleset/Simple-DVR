@@ -9,8 +9,14 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Storage.HourIndex
 
-  @catalog_flush_delay_ms 30_000
-  @catalog_force_flush_ms 60_000
+  # Hour indexes are written by ArchiveIndexQueue on the ingest path. This queue
+  # only persists the higher-level CameraIndex/VolumeIndex hierarchy, while
+  # SegmentIndex keeps a hot in-memory overlay for just-appended entries. Keep
+  # the durable hierarchy intentionally laggy; flushing it every few seconds on
+  # 800-1000 streams rewrites large camera index files and turns metadata I/O
+  # into the system bottleneck.
+  @catalog_flush_delay_ms 5 * 60 * 1_000
+  @catalog_force_flush_ms 10 * 60 * 1_000
   @volume_index_flush_ms 5 * 60 * 1_000
   @retry_delay_ms 5_000
   @catalog_writer_cache_ttl_ms 5 * 60 * 1_000
