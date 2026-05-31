@@ -6,6 +6,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
   @table :sesame_dvr_storage_camera_index_cache
   @path_table :sesame_dvr_storage_camera_index_path_cache
   @default_max_size 2048
+  @default_max_bytes 512 * 1024 * 1024
   @default_ttl_ms 10_000
 
   def start_link(opts) do
@@ -51,7 +52,15 @@ defmodule SesameDvr.Storage.CameraIndexCache do
       now_ms = System.monotonic_time(:millisecond)
 
       ets_insert(table, {index_path, result, now_ms})
-      prune_if_over_size(table, now_ms, ttl_ms(opts), max_size(opts))
+
+      prune_if_over_limits(
+        table,
+        now_ms,
+        ttl_ms(opts),
+        max_size(opts),
+        max_bytes(opts),
+        index_path
+      )
     end
 
     :ok
@@ -80,6 +89,10 @@ defmodule SesameDvr.Storage.CameraIndexCache do
     table_size(@table) + table_size(@path_table)
   end
 
+  def memory_bytes do
+    table_memory_bytes(@table) + table_memory_bytes(@path_table)
+  end
+
   defp get_or_load_cached(index_path, loader, opts) do
     table = ensure_table(@table)
     now_ms = System.monotonic_time(:millisecond)
@@ -95,7 +108,16 @@ defmodule SesameDvr.Storage.CameraIndexCache do
         case loader.() do
           {:ok, _index} = result ->
             ets_insert(table, {index_path, result, now_ms})
-            prune_if_over_size(table, now_ms, ttl_ms, max_size(opts))
+
+            prune_if_over_limits(
+              table,
+              now_ms,
+              ttl_ms,
+              max_size(opts),
+              max_bytes(opts),
+              index_path
+            )
+
             result
 
           other ->
@@ -118,7 +140,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
         ets_delete(table, key)
         paths = loader.()
         ets_insert(table, {key, paths, now_ms})
-        prune_if_over_size(table, now_ms, ttl_ms, max_size(opts))
+        prune_if_over_limits(table, now_ms, ttl_ms, max_size(opts), max_bytes(opts), key)
         paths
     end
   end
@@ -137,6 +159,21 @@ defmodule SesameDvr.Storage.CameraIndexCache do
 
   defp normalize_max_size(value) when is_integer(value), do: value
   defp normalize_max_size(_value), do: @default_max_size
+
+  defp max_bytes(opts) do
+    opts
+    |> Keyword.get_lazy(:camera_index_cache_max_bytes, fn ->
+      Application.get_env(
+        :sesame_dvr,
+        :storage_camera_index_cache_max_bytes,
+        @default_max_bytes
+      )
+    end)
+    |> normalize_max_bytes()
+  end
+
+  defp normalize_max_bytes(value) when is_integer(value), do: value
+  defp normalize_max_bytes(_value), do: @default_max_bytes
 
   defp ttl_ms(opts) do
     opts
@@ -159,6 +196,13 @@ defmodule SesameDvr.Storage.CameraIndexCache do
     case :ets.whereis(table_name) do
       :undefined -> 0
       _table -> ets_info(table_name, :size)
+    end
+  end
+
+  defp table_memory_bytes(table_name) do
+    case :ets.whereis(table_name) do
+      :undefined -> 0
+      _table -> ets_memory_bytes(table_name)
     end
   end
 
@@ -213,20 +257,28 @@ defmodule SesameDvr.Storage.CameraIndexCache do
     end
   end
 
-  defp prune_if_over_size(table, now_ms, ttl_ms, max_size)
-       when is_integer(max_size) and max_size > 0 do
+  defp prune_if_over_limits(table, now_ms, ttl_ms, max_size, max_bytes, protected_key) do
     # Expired entries are rejected on direct lookup. Avoid scanning the whole ETS
-    # table on every hot-path cache write; do full pruning only under size
-    # pressure.
-    if ets_info(table, :size) > max_size do
+    # table on every hot-path cache write; do full pruning only under entry-count
+    # or byte pressure.
+    if over_size_limit?(table, max_size) or over_byte_limit?(table, max_bytes) do
       prune_expired(table, now_ms, ttl_ms)
-      prune_to_max_size(table, max_size)
+      prune_to_max_size(table, max_size, protected_key)
+      prune_to_max_bytes(table, max_bytes, protected_key)
     end
 
     :ok
   end
 
-  defp prune_if_over_size(_table, _now_ms, _ttl_ms, _max_size), do: :ok
+  defp over_size_limit?(table, max_size) when is_integer(max_size) and max_size > 0,
+    do: ets_info(table, :size) > max_size
+
+  defp over_size_limit?(_table, _max_size), do: false
+
+  defp over_byte_limit?(table, max_bytes) when is_integer(max_bytes) and max_bytes > 0,
+    do: ets_memory_bytes(table) > max_bytes
+
+  defp over_byte_limit?(_table, _max_bytes), do: false
 
   defp prune_expired(table, now_ms, ttl_ms) do
     table
@@ -240,12 +292,14 @@ defmodule SesameDvr.Storage.CameraIndexCache do
     end)
   end
 
-  defp prune_to_max_size(table, max_size) when is_integer(max_size) and max_size > 0 do
+  defp prune_to_max_size(table, max_size, protected_key)
+       when is_integer(max_size) and max_size > 0 do
     current_size = ets_info(table, :size)
 
     if current_size > max_size do
       table
       |> cached_keys_with_inserted_at()
+      |> Enum.reject(fn {key, _inserted_at_ms} -> key == protected_key end)
       |> Enum.sort_by(fn {_key, inserted_at_ms} -> inserted_at_ms end)
       |> Enum.take(current_size - max_size)
       |> Enum.each(fn {key, _inserted_at_ms} -> ets_delete(table, key) end)
@@ -254,7 +308,41 @@ defmodule SesameDvr.Storage.CameraIndexCache do
     :ok
   end
 
-  defp prune_to_max_size(_table, _max_size), do: :ok
+  defp prune_to_max_size(_table, _max_size, _protected_key), do: :ok
+
+  defp prune_to_max_bytes(table, max_bytes, protected_key)
+       when is_integer(max_bytes) and max_bytes > 0 do
+    # Camera indexes can be hundreds of KB each on long-retention systems. Count-only
+    # limits kept the hot path fast but allowed ~1GB ETS growth on 12-volume/1000-stream
+    # hosts, so byte pressure evicts oldest entries while keeping the just-loaded
+    # key warm even when several inserts share the same millisecond timestamp.
+    if ets_memory_bytes(table) > max_bytes do
+      table
+      |> cached_keys_with_inserted_at()
+      |> Enum.reject(fn {key, _inserted_at_ms} -> key == protected_key end)
+      |> Enum.sort_by(fn {_key, inserted_at_ms} -> inserted_at_ms end)
+      |> Enum.reduce_while(ets_info(table, :size), fn
+        _entry, remaining when remaining <= 1 ->
+          {:halt, remaining}
+
+        {key, _inserted_at_ms}, remaining ->
+          if ets_memory_bytes(table) <= max_bytes do
+            {:halt, remaining}
+          else
+            ets_delete(table, key)
+            {:cont, remaining - 1}
+          end
+      end)
+    end
+
+    :ok
+  end
+
+  defp prune_to_max_bytes(_table, _max_bytes, _protected_key), do: :ok
+
+  defp ets_memory_bytes(table) do
+    (ets_info(table, :memory) || 0) * :erlang.system_info(:wordsize)
+  end
 
   defp cached_keys_with_inserted_at(table) do
     :ets.select(table, [

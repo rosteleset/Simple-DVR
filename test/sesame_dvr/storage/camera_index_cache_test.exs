@@ -62,6 +62,27 @@ defmodule SesameDvr.Storage.CameraIndexCacheTest do
     refute_receive :loaded, 50
   end
 
+  test "prunes camera index loads by memory pressure" do
+    opts = [camera_index_cache_max_size: 10, camera_index_cache_max_bytes: 1]
+
+    for version <- 1..3 do
+      path = "/tmp/cam#{version}/.camera_index.term"
+      index = %{version: version, hours: bulky_hours(version)}
+
+      CameraIndexCache.put(path, {:ok, index}, opts)
+    end
+
+    assert CameraIndexCache.size() == 1
+    assert CameraIndexCache.memory_bytes() > 0
+
+    assert {:ok, %{version: 3}} =
+             CameraIndexCache.get_or_load(
+               "/tmp/cam3/.camera_index.term",
+               fn -> flunk("newest entry should stay cached under byte pressure") end,
+               opts
+             )
+  end
+
   test "reuses cached camera index path listings" do
     parent = self()
     dir = "/tmp/cam1"
@@ -99,5 +120,12 @@ defmodule SesameDvr.Storage.CameraIndexCacheTest do
 
     assert_receive {:listed, ["a"]}
     assert_receive {:listed, ["b"]}
+  end
+
+  defp bulky_hours(version) do
+    Map.new(1..200, fn hour ->
+      {Integer.to_string(hour),
+       [%{summary: %{count: version, padding: String.duplicate("x", 200)}}]}
+    end)
   end
 end
