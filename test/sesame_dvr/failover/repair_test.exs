@@ -174,6 +174,59 @@ defmodule SesameDvr.Failover.RepairTest do
     wait_for_stream_log(camera.name, "failover_repair_ack_accepted")
   end
 
+  test "automatic repair keeps overlap-only hot buffer quiet", %{
+    camera: camera,
+    config: config
+  } do
+    parent = self()
+
+    camera = %{
+      camera
+      | failover: %{
+          camera.failover
+          | repair_delete_on_backup: true,
+            repair_delete_grace_sec: 10
+        }
+    }
+
+    remote_segments = [
+      %{
+        "unix" => @first_unix,
+        "unixMs" => @first_ms,
+        "duration" => 4.0,
+        "relative" => @first_relative,
+        "mediaUrl" => "/dvr/cam1-backup/#{@first_hls_relative}"
+      }
+    ]
+
+    assert {:ok, summary} =
+             Repair.run_once(camera,
+               auto: true,
+               config: %{config | cameras: [camera]},
+               now_unix: @second_unix + 10,
+               fetch_segments_fun: fn _peer, _from, _to -> {:ok, remote_segments} end,
+               download_fun: fn _url -> flunk("overlapping segment must not be downloaded") end,
+               post_repair_ack_fun: fn _peer, payload ->
+                 send(parent, {:repair_ack, payload})
+                 :ok
+               end
+             )
+
+    assert summary.remoteSegments == 1
+    assert summary.missingSegments == 0
+    assert summary.overlapSegments == 1
+    assert summary.splitBrainSuspected == false
+    assert summary.repairAckStatus == "skipped_overlap_only"
+
+    refute_receive {:repair_ack, _payload}, 100
+
+    logs = FFmpegLogStore.list(camera.name, 20)
+    refute Enum.any?(logs, &(Map.get(&1, :event) == "failover_repair_started"))
+    refute Enum.any?(logs, &(Map.get(&1, :event) == "failover_repair_overlap_skipped"))
+    refute Enum.any?(logs, &(Map.get(&1, :event) == "failover_repair_ack_accepted"))
+    refute Enum.any?(logs, &(Map.get(&1, :event) == "failover_repair_completed"))
+  end
+
   test "falls back to playback ranges and HLS playlist when segment manifest is unavailable", %{
     camera: camera,
     config: config

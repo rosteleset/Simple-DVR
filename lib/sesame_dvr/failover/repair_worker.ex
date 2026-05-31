@@ -47,7 +47,7 @@ defmodule SesameDvr.Failover.RepairWorker do
     with :ok <- Feature.require_enabled() do
       case Enum.find(config.cameras, &(&1.name == camera_name)) do
         %Camera{} = camera ->
-          {entry, state} = run_repair(config, camera, state)
+          {entry, state} = run_repair(config, camera, state, auto: false)
           {:reply, entry, state}
 
         _other ->
@@ -97,7 +97,7 @@ defmodule SesameDvr.Failover.RepairWorker do
 
   defp maybe_run_repair(config, %Camera{} = camera, state) do
     if repair_runtime_desired?(camera) do
-      run_repair(config, camera, state)
+      run_repair(config, camera, state, auto: true)
     else
       entry = paused_entry(camera, System.system_time(:millisecond))
       state = put_in(state, [:streams, camera.name], entry)
@@ -111,13 +111,13 @@ defmodule SesameDvr.Failover.RepairWorker do
     |> Kernel.==(true)
   end
 
-  defp run_repair(config, %Camera{} = camera, state) do
+  defp run_repair(config, %Camera{} = camera, state, opts) do
     now_ms = System.system_time(:millisecond)
 
     result =
-      run_repair_operation(camera,
-        config: config,
-        now_unix: div(now_ms, 1_000)
+      run_repair_operation(
+        camera,
+        Keyword.merge([config: config, now_unix: div(now_ms, 1_000)], opts)
       )
 
     entry = repair_entry(camera, result, now_ms)

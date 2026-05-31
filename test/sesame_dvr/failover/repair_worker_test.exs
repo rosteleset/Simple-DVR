@@ -54,8 +54,8 @@ defmodule SesameDvr.Failover.RepairWorkerTest do
     parent = self()
     camera_name = camera.name
 
-    Application.put_env(:sesame_dvr, :failover_repair_run_fun, fn repaired_camera, _opts ->
-      send(parent, {:repair_run, repaired_camera.name})
+    Application.put_env(:sesame_dvr, :failover_repair_run_fun, fn repaired_camera, opts ->
+      send(parent, {:repair_run, repaired_camera.name, Keyword.get(opts, :auto)})
       {:ok, %{results: []}}
     end)
 
@@ -64,14 +64,14 @@ defmodule SesameDvr.Failover.RepairWorkerTest do
     assert {:noreply, state, :hibernate} =
              RepairWorker.handle_info(:tick, %{streams: %{}, timer: nil})
 
-    refute_receive {:repair_run, ^camera_name}, 100
+    refute_receive {:repair_run, ^camera_name, _auto}, 100
     assert get_in(state, [:streams, camera_name, :status]) == "paused"
     assert get_in(state, [:streams, camera_name, :reason]) == "runtime_stopped"
 
     RuntimeState.set(camera.name, :started)
 
     assert {:noreply, _state, :hibernate} = RepairWorker.handle_info(:tick, state)
-    assert_receive {:repair_run, ^camera_name}, 100
+    assert_receive {:repair_run, ^camera_name, true}, 100
   end
 
   defp with_license_features(features) do

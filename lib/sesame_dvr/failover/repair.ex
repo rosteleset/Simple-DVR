@@ -30,10 +30,9 @@ defmodule SesameDvr.Failover.Repair do
     from_unix = max(0, now_unix - failover.repair_lookback_hours * 3_600)
     to_unix = now_unix
 
-    log_repair_started(camera.name, failover, from_unix, to_unix)
     result = repair_window(config, camera, failover, from_unix, to_unix, opts)
     record_result(camera.name, result)
-    log_repair_result(camera.name, result)
+    maybe_log_repair_result(camera.name, result, opts)
     result
   end
 
@@ -88,6 +87,11 @@ defmodule SesameDvr.Failover.Repair do
       plan = plan_segments(local_entries, remote_segments)
       missing_segments = plan.missing_segments
       overlapping_segments = plan.overlapping_segments
+      log_repair? = log_repair_attempt?(opts, missing_segments)
+
+      if log_repair? do
+        log_repair_started(camera.name, failover, from_unix, to_unix)
+      end
 
       import_results =
         missing_segments
@@ -100,7 +104,9 @@ defmodule SesameDvr.Failover.Repair do
         SegmentIndex.archive_changed(camera.name, :failover_repair_import)
       end
 
-      maybe_log_overlap_warning(camera.name, overlapping_segments, failover.peer_url)
+      if log_repair? do
+        maybe_log_overlap_warning(camera.name, overlapping_segments, failover.peer_url)
+      end
 
       summary = %{
         streamName: camera.name,
@@ -110,7 +116,7 @@ defmodule SesameDvr.Failover.Repair do
         remoteSegments: length(remote_segments),
         missingSegments: length(missing_segments),
         overlapSegments: length(overlapping_segments),
-        splitBrainSuspected: overlapping_segments != [],
+        splitBrainSuspected: log_repair? and overlapping_segments != [],
         importedSegments: count_results(all_results, :imported),
         skippedSegments: count_results(all_results, :skipped),
         failedSegments: count_results(all_results, :error),
@@ -693,13 +699,18 @@ defmodule SesameDvr.Failover.Repair do
          overlapping_segments,
          opts
        ) do
+    ack_overlap_segments? = ack_overlapping_segments?(opts, missing_segments)
+
     ranges =
       missing_segments
       |> successfully_repaired_segments(import_results)
-      |> Kernel.++(overlapping_segments)
+      |> Kernel.++(if ack_overlap_segments?, do: overlapping_segments, else: [])
       |> ack_ranges_from_segments()
 
     cond do
+      auto_repair?(opts) and missing_segments == [] and overlapping_segments != [] ->
+        Map.put(summary, :repairAckStatus, "skipped_overlap_only")
+
       ranges == [] ->
         Map.put(summary, :repairAckStatus, "empty")
 
@@ -764,6 +775,10 @@ defmodule SesameDvr.Failover.Repair do
   defp repaired_result?(%{status: :imported}), do: true
   defp repaired_result?(%{status: :skipped, reason: :already_exists}), do: true
   defp repaired_result?(_result), do: false
+
+  defp ack_overlapping_segments?(opts, missing_segments) do
+    not auto_repair?(opts) or missing_segments != []
+  end
 
   defp ack_ranges_from_segments(segments) do
     segments
@@ -1118,6 +1133,28 @@ defmodule SesameDvr.Failover.Repair do
   defp byterange(_offset, _length), do: nil
 
   defp count_results(results, status), do: Enum.count(results, &(Map.get(&1, :status) == status))
+
+  defp auto_repair?(opts), do: Keyword.get(opts, :auto, false) == true
+
+  defp log_repair_attempt?(opts, missing_segments) do
+    not auto_repair?(opts) or missing_segments != []
+  end
+
+  defp log_repair_result?(opts, {:ok, summary}) do
+    not auto_repair?(opts) or
+      Map.get(summary, :missingSegments, 0) > 0 or
+      Map.get(summary, :importedSegments, 0) > 0 or
+      Map.get(summary, :failedSegments, 0) > 0 or
+      Map.get(summary, :repairAckStatus) == "failed"
+  end
+
+  defp log_repair_result?(_opts, {:error, _reason}), do: true
+
+  defp maybe_log_repair_result(camera_name, result, opts) do
+    if log_repair_result?(opts, result) do
+      log_repair_result(camera_name, result)
+    end
+  end
 
   defp log_repair_started(camera_name, %Failover{} = failover, from_unix, to_unix) do
     Log.append(camera_name, :info, "Failover repair started: #{camera_name}", %{
