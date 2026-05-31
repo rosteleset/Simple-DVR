@@ -47,6 +47,7 @@ const STATIC_IMAGE_TIME_BASE: Rational = Rational(1, 1000);
 const STATIC_IMAGE_FRAME_RATE: Rational = Rational(1, 1);
 const STATIC_IMAGE_FRAME_INTERVAL_MS: i64 = 1_000;
 const STATIC_IMAGE_BIT_RATE: usize = 400_000;
+const TIMELAPSE_TRANSCODE_TIME_BASE: Rational = Rational(1, 1000);
 const VIDEO_HEADER_PROBE_MAX_PACKETS: usize = 8192;
 const VIDEO_HEADER_PROBE_MAX_WAIT: Duration = Duration::from_secs(35);
 const INGEST_NO_PACKET_OPEN_TIMEOUT_MS: u64 = 15_000;
@@ -1662,6 +1663,37 @@ fn nif_export_fmp4_concat<'a>(
     }
 
     match export_fmp4_concat(&input_paths, &output_path, frame_duration_seconds) {
+        Ok(()) => Ok(atoms::ok().encode(env)),
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_export_fmp4_timelapse_transcode<'a>(
+    env: Env<'a>,
+    input_paths: Vec<String>,
+    output_path: String,
+    frame_duration_seconds: f64,
+    max_width: u32,
+    bit_rate: usize,
+    crf: u8,
+) -> NifResult<Term<'a>> {
+    if let Err(error) = license_guard::require_any(&["mp4_export", "archive"]) {
+        return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
+    }
+
+    if let Err(e) = &*FFMPEG_INIT {
+        return Ok((atoms::error(), e.clone()).encode(env));
+    }
+
+    match export_fmp4_timelapse_transcode(
+        &input_paths,
+        &output_path,
+        frame_duration_seconds,
+        max_width,
+        bit_rate,
+        crf,
+    ) {
         Ok(()) => Ok(atoms::ok().encode(env)),
         Err(reason) => Ok((atoms::error(), reason).encode(env)),
     }
@@ -5627,6 +5659,365 @@ fn export_fmp4_concat(
         .map_err(|e| format!("write_trailer_failed:{e}"))?;
 
     Ok(())
+}
+
+fn export_fmp4_timelapse_transcode(
+    input_paths: &[String],
+    output_path: &str,
+    frame_duration_seconds: f64,
+    max_width: u32,
+    bit_rate: usize,
+    crf: u8,
+) -> Result<(), String> {
+    if input_paths.is_empty() {
+        return Err("empty_input_list".to_string());
+    }
+
+    let frame_duration_seconds =
+        if frame_duration_seconds.is_finite() && frame_duration_seconds > 0.0 {
+            frame_duration_seconds
+        } else {
+            return Err("invalid_frame_duration".to_string());
+        };
+
+    let first_decoded = decode_first_timelapse_frame(&input_paths[0])?;
+    let (output_width, output_height) =
+        timelapse_output_dimensions(first_decoded.width(), first_decoded.height(), max_width)?;
+    let first_frame = convert_timelapse_frame(&first_decoded, output_width, output_height)?;
+
+    let mut octx =
+        format::output_as(output_path, "mp4").map_err(|e| format!("output_open_failed:{e}"))?;
+
+    let (codec, use_x264_options) = if let Some(codec) = encoder::find_by_name("libx264") {
+        (codec, true)
+    } else if let Some(codec) = encoder::find(codec::Id::H264) {
+        (codec, false)
+    } else {
+        return Err("h264_encoder_not_found".to_string());
+    };
+
+    let frame_duration_ticks =
+        duration_limit_ticks(frame_duration_seconds, TIMELAPSE_TRANSCODE_TIME_BASE)
+            .ok_or_else(|| "invalid_frame_duration".to_string())?
+            .max(1);
+    let gop = input_paths.len().clamp(1, u32::MAX as usize) as u32;
+    let frame_rate = timelapse_frame_rate(frame_duration_seconds);
+    let global_header = octx.format().flags().contains(format::Flags::GLOBAL_HEADER);
+    let output_stream_index;
+    let mut encoder = {
+        let mut ost = octx
+            .add_stream(codec)
+            .map_err(|e| format!("timelapse_output_stream_create_failed:{e}"))?;
+        output_stream_index = ost.index();
+
+        let mut encoder = codec::context::Context::new_with_codec(codec)
+            .encoder()
+            .video()
+            .map_err(|e| format!("timelapse_encoder_create_failed:{e}"))?;
+
+        ost.set_time_base(TIMELAPSE_TRANSCODE_TIME_BASE);
+        encoder.set_width(output_width);
+        encoder.set_height(output_height);
+        encoder.set_format(format::Pixel::YUV420P);
+        encoder.set_time_base(TIMELAPSE_TRANSCODE_TIME_BASE);
+        encoder.set_frame_rate(Some(frame_rate));
+        encoder.set_gop(gop);
+        encoder.set_max_b_frames(0);
+
+        // Default timelapse output is CRF-driven. A fixed/source-like bitrate would keep
+        // sparse timelapse chunks close to the original stream size, which is the bloat
+        // this path is meant to remove.
+        if bit_rate > 0 {
+            encoder.set_bit_rate(bit_rate);
+        }
+
+        if global_header {
+            encoder.set_flags(codec::Flags::GLOBAL_HEADER);
+        }
+
+        ost.set_parameters(&encoder);
+        let opened = if use_x264_options {
+            let mut options = Dictionary::new();
+            let crf_value = crf.min(51).to_string();
+            let x264_params = format!("keyint={gop}:min-keyint={gop}:scenecut=0");
+            // Use one keyframe per chunk, not per source frame. The old packet-copy path
+            // made every timelapse frame independently decodable and overloaded HLS startup.
+            options.set("preset", "veryfast");
+            options.set("crf", &crf_value);
+            options.set("repeat_headers", "1");
+            options.set("x264-params", &x264_params);
+            encoder
+                .open_as_with(codec, options)
+                .map_err(|e| format!("timelapse_h264_encoder_open_failed:{e}"))?
+        } else {
+            encoder
+                .open_as(codec)
+                .map_err(|e| format!("timelapse_h264_encoder_open_failed:{e}"))?
+        };
+        ost.set_parameters(&opened);
+        set_output_codec_tag(&mut ost, codec::Id::H264);
+        opened
+    };
+
+    let mut output_options = Dictionary::new();
+    output_options.set("movflags", DIRECT_ARCHIVE_MP4_MOVFLAGS);
+    output_options.set("flush_packets", "0");
+    octx.write_header_with(output_options)
+        .map_err(|e| format!("write_header_failed:{e}"))?;
+
+    let output_time_base = octx
+        .stream(output_stream_index)
+        .map(|stream| stream.time_base())
+        .ok_or_else(|| "timelapse_output_stream_missing".to_string())?;
+
+    let mut frames_written = 0_usize;
+    encode_timelapse_frame(
+        &mut encoder,
+        &mut octx,
+        output_stream_index,
+        output_time_base,
+        &first_frame,
+        0,
+        frame_duration_ticks,
+    )?;
+    frames_written += 1;
+
+    for (index, input_path) in input_paths.iter().enumerate().skip(1) {
+        let decoded = decode_first_timelapse_frame(input_path)?;
+        let converted = convert_timelapse_frame(&decoded, output_width, output_height)?;
+        let pts = (index as i64).saturating_mul(frame_duration_ticks);
+        encode_timelapse_frame(
+            &mut encoder,
+            &mut octx,
+            output_stream_index,
+            output_time_base,
+            &converted,
+            pts,
+            frame_duration_ticks,
+        )?;
+        frames_written += 1;
+    }
+
+    encoder
+        .send_eof()
+        .map_err(|e| format!("timelapse_h264_send_eof_failed:{e}"))?;
+    drain_timelapse_encoder_packets(
+        &mut encoder,
+        &mut octx,
+        output_stream_index,
+        output_time_base,
+        frame_duration_ticks,
+    )?;
+
+    if frames_written == 0 {
+        return Err("no_decoded_frames".to_string());
+    }
+
+    octx.write_trailer()
+        .map_err(|e| format!("write_trailer_failed:{e}"))?;
+
+    Ok(())
+}
+
+fn encode_timelapse_frame(
+    encoder: &mut ffmpeg::codec::encoder::video::Encoder,
+    octx: &mut format::context::Output,
+    output_stream_index: usize,
+    output_time_base: Rational,
+    frame: &frame::Video,
+    pts: i64,
+    frame_duration_ticks: i64,
+) -> Result<(), String> {
+    let mut frame = frame.clone();
+    frame.set_pts(Some(pts));
+
+    encoder
+        .send_frame(&frame)
+        .map_err(|e| format!("timelapse_h264_send_frame_failed:{e}"))?;
+
+    drain_timelapse_encoder_packets(
+        encoder,
+        octx,
+        output_stream_index,
+        output_time_base,
+        frame_duration_ticks,
+    )
+    .map(|_| ())
+}
+
+fn drain_timelapse_encoder_packets(
+    encoder: &mut ffmpeg::codec::encoder::video::Encoder,
+    octx: &mut format::context::Output,
+    output_stream_index: usize,
+    output_time_base: Rational,
+    frame_duration_ticks: i64,
+) -> Result<usize, String> {
+    let mut packet_count = 0usize;
+
+    loop {
+        let mut packet = Packet::empty();
+
+        match encoder.receive_packet(&mut packet) {
+            Ok(()) => {
+                let pts = packet.pts().unwrap_or_else(|| {
+                    packet.dts().unwrap_or_else(|| {
+                        (packet_count as i64).saturating_mul(frame_duration_ticks)
+                    })
+                });
+                packet.set_pts(Some(pts));
+                packet.set_dts(packet.dts().or(Some(pts)));
+                packet.set_duration(frame_duration_ticks);
+                packet.rescale_ts(TIMELAPSE_TRANSCODE_TIME_BASE, output_time_base);
+                packet.set_position(-1);
+                packet.set_stream(output_stream_index);
+                write_packet_to_output(&packet, octx, false)
+                    .map_err(|e| format!("timelapse_h264_packet_write_failed:{e}"))?;
+                packet_count += 1;
+            }
+
+            Err(ffmpeg::Error::Other {
+                errno: ffmpeg::error::EAGAIN,
+            })
+            | Err(ffmpeg::Error::Eof) => return Ok(packet_count),
+
+            Err(e) => return Err(format!("timelapse_h264_packet_receive_failed:{e}")),
+        }
+    }
+}
+
+fn timelapse_frame_rate(frame_duration_seconds: f64) -> Rational {
+    let fps = if frame_duration_seconds.is_finite() && frame_duration_seconds > 0.0 {
+        (1.0 / frame_duration_seconds).round().clamp(1.0, 240.0) as i32
+    } else {
+        25
+    };
+
+    Rational(fps, 1)
+}
+
+fn decode_first_timelapse_frame(input_path: &str) -> Result<frame::Video, String> {
+    let mut ictx = open_concat_input(input_path)?;
+    let input = ictx
+        .streams()
+        .best(media::Type::Video)
+        .ok_or_else(|| format!("no_video_stream:{input_path}"))?;
+    let video_stream_index = input.index();
+
+    let mut decoder = codec::context::Context::from_parameters(input.parameters())
+        .map_err(|e| format!("decoder_context_create_failed:{input_path}:{e}"))?
+        .decoder()
+        .video()
+        .map_err(|e| format!("video_decoder_open_failed:{input_path}:{e}"))?;
+
+    for (stream, packet) in ictx.packets() {
+        if stream.index() != video_stream_index {
+            continue;
+        }
+
+        decoder
+            .send_packet(&packet)
+            .map_err(|e| format!("decode_packet_failed:{input_path}:{e}"))?;
+
+        if let Some(frame) = receive_timelapse_frame(&mut decoder)? {
+            return Ok(frame);
+        }
+    }
+
+    decoder
+        .send_eof()
+        .map_err(|e| format!("decode_eof_failed:{input_path}:{e}"))?;
+
+    if let Some(frame) = receive_timelapse_frame(&mut decoder)? {
+        return Ok(frame);
+    }
+
+    Err(format!("no_decoded_frame:{input_path}"))
+}
+
+fn receive_timelapse_frame(
+    decoder: &mut ffmpeg::decoder::Video,
+) -> Result<Option<frame::Video>, String> {
+    let mut decoded = frame::Video::empty();
+
+    match decoder.receive_frame(&mut decoded) {
+        Ok(()) => Ok(Some(decoded)),
+
+        Err(ffmpeg::Error::Other {
+            errno: ffmpeg::error::EAGAIN,
+        })
+        | Err(ffmpeg::Error::Eof) => Ok(None),
+
+        Err(e) => Err(format!("decode_frame_failed:{e}")),
+    }
+}
+
+fn convert_timelapse_frame(
+    decoded: &frame::Video,
+    target_width: u32,
+    target_height: u32,
+) -> Result<frame::Video, String> {
+    let source_format = decoded.format();
+    let source_width = decoded.width();
+    let source_height = decoded.height();
+
+    if source_format.descriptor().is_none() {
+        return Err("invalid_decoded_pixel_format".to_string());
+    }
+
+    let mut scaler = software::scaling::context::Context::get(
+        source_format,
+        source_width,
+        source_height,
+        format::Pixel::YUV420P,
+        target_width,
+        target_height,
+        software::scaling::flag::Flags::BILINEAR,
+    )
+    .map_err(|e| format!("timelapse_scaler_create_failed:{e}"))?;
+
+    let mut converted = frame::Video::empty();
+
+    scaler
+        .run(decoded, &mut converted)
+        .map_err(|e| format!("timelapse_scale_frame_failed:{e}"))?;
+
+    converted.set_pts(Some(0));
+
+    Ok(converted)
+}
+
+fn timelapse_output_dimensions(
+    input_width: u32,
+    input_height: u32,
+    max_width: u32,
+) -> Result<(u32, u32), String> {
+    if input_width == 0 || input_height == 0 {
+        return Err("invalid_video_dimensions".to_string());
+    }
+
+    let mut output_width = input_width;
+    let mut output_height = input_height;
+
+    if max_width > 0 && input_width > max_width {
+        output_width = max_width;
+        let scaled_height = (u64::from(input_height) * u64::from(output_width)
+            + u64::from(input_width / 2))
+            / u64::from(input_width);
+        output_height = scaled_height.max(2).min(u64::from(u32::MAX - 1)) as u32;
+    }
+
+    output_width = output_width.max(2);
+    output_height = output_height.max(2);
+
+    if output_width % 2 != 0 {
+        output_width -= 1;
+    }
+
+    if output_height % 2 != 0 {
+        output_height += 1;
+    }
+
+    Ok((output_width, output_height))
 }
 
 fn open_concat_input(input_path: &str) -> Result<format::context::Input, String> {

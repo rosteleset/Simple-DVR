@@ -154,7 +154,15 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     assert File.exists?(index_path)
     assert [index_record] = index_path |> File.read!() |> String.split("\n", trim: true)
 
-    assert %{"relative" => relative, "frameCount" => 4, "duration" => 4.0} =
+    assert %{
+             "relative" => relative,
+             "frameCount" => 4,
+             "duration" => 4.0,
+             "encodingMode" => "h264_transcode",
+             "encodingVersion" => 1,
+             "encodingCodec" => "h264",
+             "encodingKeyframePolicy" => "chunk_gop"
+           } =
              Jason.decode!(index_record)
 
     assert relative =~ "_timelapse_chunk.mp4"

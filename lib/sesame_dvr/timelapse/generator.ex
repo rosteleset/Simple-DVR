@@ -16,6 +16,7 @@ defmodule SesameDvr.Timelapse.Generator do
   alias SesameDvr.Profiling
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogReader
+  alias SesameDvr.Timelapse.TranscodeLimiter
 
   @default_frames_per_hour 60
   @default_playback_fps 25
@@ -28,6 +29,17 @@ defmodule SesameDvr.Timelapse.Generator do
   @chunk_version "v1"
   @chunk_index_filename "chunks.index"
   @chunk_index_version 1
+  # Timelapse raw frames are one-keyframe fMP4 files. Packet-copy chunks preserve that
+  # all-keyframe structure and make playback download far more data than needed, so new
+  # chunks are transcoded with a normal chunk-sized GOP and tagged in chunks.index.
+  @chunk_encoding_mode "h264_transcode"
+  @chunk_encoding_version 1
+  @chunk_encoding_codec "h264"
+  @chunk_encoding_keyframe_policy "chunk_gop"
+  @chunk_encoding_max_width 1280
+  @chunk_encoding_bit_rate 0
+  @chunk_encoding_crf 30
+  @legacy_chunk_encoding_mode "packet_copy"
   @slot_claim_table :sesame_dvr_timelapse_slot_claims
   @slot_presence_table :sesame_dvr_timelapse_slot_presence
   @prepared_dir_table :sesame_dvr_timelapse_prepared_dirs
@@ -798,7 +810,14 @@ defmodule SesameDvr.Timelapse.Generator do
           duration: numeric_value(record, "duration"),
           init_byterange: init,
           segment_byterange: media,
-          init_signature: Map.get(record, "initSignature")
+          init_signature: Map.get(record, "initSignature"),
+          encoding_mode: Map.get(record, "encodingMode") || @legacy_chunk_encoding_mode,
+          encoding_version: integer_value(record, "encodingVersion") || 0,
+          encoding_codec: Map.get(record, "encodingCodec"),
+          encoding_keyframe_policy: Map.get(record, "encodingKeyframePolicy"),
+          encoding_max_width: integer_value(record, "encodingMaxWidth"),
+          encoding_bit_rate: integer_value(record, "encodingBitRate"),
+          encoding_crf: integer_value(record, "encodingCrf")
         }
       ]
     else
@@ -859,7 +878,9 @@ defmodule SesameDvr.Timelapse.Generator do
               duration: frame_count * frame_duration(camera),
               init_byterange: init,
               segment_byterange: media,
-              init_signature: Map.get(info, :init_signature)
+              init_signature: Map.get(info, :init_signature),
+              encoding_mode: @legacy_chunk_encoding_mode,
+              encoding_version: 0
             }
           ]
         else
@@ -943,6 +964,14 @@ defmodule SesameDvr.Timelapse.Generator do
   end
 
   defp timelapse_chunk_record_score(record) do
+    encoding_score =
+      if Map.get(record, :encoding_mode) == @chunk_encoding_mode and
+           Map.get(record, :encoding_version) == @chunk_encoding_version do
+        1
+      else
+        0
+      end
+
     duration_ms =
       with start_unix_ms when is_integer(start_unix_ms) <- Map.get(record, :start_unix_ms),
            end_unix_ms when is_integer(end_unix_ms) <- Map.get(record, :end_unix_ms),
@@ -959,6 +988,7 @@ defmodule SesameDvr.Timelapse.Generator do
       end
 
     {
+      encoding_score,
       duration_ms,
       Map.get(record, :frame_count) || 0,
       duration,
@@ -1114,11 +1144,26 @@ defmodule SesameDvr.Timelapse.Generator do
         end_unix_ms: last.slot_unix_ms + timelapse_slot_duration_ms(config, camera)
       }
 
-      if File.regular?(full_path) do
-        ensure_timelapse_chunk_index_and_sources(config, camera, entries, chunk)
-        {:ok, chunk}
-      else
-        build_timelapse_chunk(config, camera, entries, full_path, chunk)
+      # Existing packet-copy chunks are playable but inefficient. Rebuild them only while
+      # the raw source frames still exist; after successful packing those raw files are
+      # deleted, so legacy chunks must remain usable instead of being discarded.
+      cond do
+        not File.regular?(full_path) ->
+          build_timelapse_chunk(config, camera, entries, full_path, chunk)
+
+        current_timelapse_chunk?(chunk) ->
+          ensure_timelapse_chunk_index_and_sources(config, camera, entries, chunk)
+          {:ok, chunk}
+
+        timelapse_chunk_sources_available?(entries) ->
+          build_timelapse_chunk(config, camera, entries, full_path, chunk,
+            replace_existing?: true
+          )
+
+        true ->
+          legacy_chunk = Map.put(chunk, :encoding, legacy_timelapse_chunk_encoding())
+          ensure_timelapse_chunk_index_and_sources(config, camera, entries, legacy_chunk)
+          {:ok, chunk}
       end
     else
       _other -> {:error, :invalid_chunk}
@@ -1137,7 +1182,14 @@ defmodule SesameDvr.Timelapse.Generator do
     end
   end
 
-  defp build_timelapse_chunk(%Config{} = config, %Camera{} = camera, entries, full_path, chunk) do
+  defp build_timelapse_chunk(
+         %Config{} = config,
+         %Camera{} = camera,
+         entries,
+         full_path,
+         chunk,
+         opts \\ []
+       ) do
     input_paths = Enum.map(entries, & &1.full_path)
 
     if Enum.all?(input_paths, &File.regular?/1) and
@@ -1146,15 +1198,20 @@ defmodule SesameDvr.Timelapse.Generator do
 
       case export_timelapse_chunk(input_paths, tmp_path, frame_duration(camera)) do
         :ok ->
-          if File.exists?(full_path) do
-            _ = File.rm(tmp_path)
-            ensure_timelapse_chunk_index_and_sources(config, camera, entries, chunk)
-            {:ok, chunk}
-          else
-            File.rename!(tmp_path, full_path)
-            DiskFlowMetrics.record_file_written(full_path)
-            ensure_timelapse_chunk_index_and_sources(config, camera, entries, chunk)
-            {:ok, chunk}
+          replace_existing? = Keyword.get(opts, :replace_existing?, false)
+
+          cond do
+            File.exists?(full_path) and not replace_existing? ->
+              _ = File.rm(tmp_path)
+              ensure_timelapse_chunk_index_and_sources(config, camera, entries, chunk)
+              {:ok, chunk}
+
+            true ->
+              if File.exists?(full_path), do: File.rm!(full_path)
+              File.rename!(tmp_path, full_path)
+              DiskFlowMetrics.record_file_written(full_path)
+              ensure_timelapse_chunk_index_and_sources(config, camera, entries, chunk)
+              {:ok, chunk}
           end
 
         {:error, reason} ->
@@ -1245,6 +1302,8 @@ defmodule SesameDvr.Timelapse.Generator do
   end
 
   defp timelapse_chunk_index_record(%Config{} = config, %Camera{} = camera, chunk, info) do
+    encoding = Map.get(chunk, :encoding) || current_timelapse_chunk_encoding()
+
     %{
       "version" => @chunk_index_version,
       "volumeId" => chunk.volume_id,
@@ -1261,7 +1320,57 @@ defmodule SesameDvr.Timelapse.Generator do
       "segmentDuration" => config.segment_duration,
       "initByterange" => byterange_to_json(Map.get(info, :init)),
       "segmentByterange" => byterange_to_json(Map.get(info, :media)),
-      "initSignature" => Map.get(info, :init_signature)
+      "initSignature" => Map.get(info, :init_signature),
+      "encodingMode" => encoding.mode,
+      "encodingVersion" => encoding.version,
+      "encodingCodec" => encoding.codec,
+      "encodingKeyframePolicy" => encoding.keyframe_policy,
+      "encodingMaxWidth" => encoding.max_width,
+      "encodingBitRate" => encoding.bit_rate,
+      "encodingCrf" => encoding.crf
+    }
+  end
+
+  defp current_timelapse_chunk?(chunk) do
+    chunk.full_path
+    |> Path.dirname()
+    |> read_timelapse_chunk_index()
+    |> Enum.any?(fn record ->
+      (Map.get(record, "relative") == chunk.relative or
+         Map.get(record, "filename") == Path.basename(chunk.relative)) and
+        Map.get(record, "encodingMode") == @chunk_encoding_mode and
+        integer_value(record, "encodingVersion") == @chunk_encoding_version
+    end)
+  end
+
+  defp timelapse_chunk_sources_available?(entries) do
+    Enum.all?(entries, fn
+      %{full_path: path} when is_binary(path) -> File.regular?(path)
+      _other -> false
+    end)
+  end
+
+  defp current_timelapse_chunk_encoding do
+    %{
+      mode: @chunk_encoding_mode,
+      version: @chunk_encoding_version,
+      codec: @chunk_encoding_codec,
+      keyframe_policy: @chunk_encoding_keyframe_policy,
+      max_width: @chunk_encoding_max_width,
+      bit_rate: @chunk_encoding_bit_rate,
+      crf: @chunk_encoding_crf
+    }
+  end
+
+  defp legacy_timelapse_chunk_encoding do
+    %{
+      mode: @legacy_chunk_encoding_mode,
+      version: 0,
+      codec: nil,
+      keyframe_policy: nil,
+      max_width: nil,
+      bit_rate: nil,
+      crf: nil
     }
   end
 
@@ -1772,9 +1881,31 @@ defmodule SesameDvr.Timelapse.Generator do
 
   defp export_timelapse_chunk(input_paths, output_path, frame_duration) do
     case Application.get_env(:sesame_dvr, :timelapse_chunk_export_fun) do
-      fun when is_function(fun, 3) -> fun.(input_paths, output_path, frame_duration)
-      _other -> FFmpegIngest.export_fmp4_concat(input_paths, output_path, frame_duration)
+      fun when is_function(fun, 3) ->
+        fun.(input_paths, output_path, frame_duration)
+
+      _other ->
+        # Keep timelapse transcodes serialized by default: chunk packing is background work,
+        # and multiple concurrent H.264 encoders can otherwise compete with live ingest.
+        TranscodeLimiter.run(fn ->
+          FFmpegIngest.export_fmp4_timelapse_transcode(
+            input_paths,
+            output_path,
+            frame_duration,
+            timelapse_chunk_encoding_opts()
+          )
+        end)
     end
+  end
+
+  defp timelapse_chunk_encoding_opts do
+    # CRF-only is intentional here. Copying the source bitrate would keep timelapse chunks
+    # close to the live stream size even though the output contains only sparse frames.
+    [
+      max_width: @chunk_encoding_max_width,
+      bit_rate: @chunk_encoding_bit_rate,
+      crf: @chunk_encoding_crf
+    ]
   end
 
   defp timelapse_hour_keys(_volume, start_ms, end_ms) do
