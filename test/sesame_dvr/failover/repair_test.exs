@@ -203,7 +203,7 @@ defmodule SesameDvr.Failover.RepairTest do
              Repair.run_once(camera,
                auto: true,
                config: %{config | cameras: [camera]},
-               now_unix: @second_unix + 10,
+               now_unix: @second_unix + 40,
                fetch_segments_fun: fn _peer, _from, _to -> {:ok, remote_segments} end,
                download_fun: fn _url -> flunk("overlapping segment must not be downloaded") end,
                post_repair_ack_fun: fn _peer, payload ->
@@ -225,6 +225,33 @@ defmodule SesameDvr.Failover.RepairTest do
     refute Enum.any?(logs, &(Map.get(&1, :event) == "failover_repair_overlap_skipped"))
     refute Enum.any?(logs, &(Map.get(&1, :event) == "failover_repair_ack_accepted"))
     refute Enum.any?(logs, &(Map.get(&1, :event) == "failover_repair_completed"))
+  end
+
+  test "automatic repair leaves a settle window before the live edge", %{
+    camera: camera,
+    config: config
+  } do
+    parent = self()
+    now_unix = @second_unix + 100
+
+    assert {:ok, summary} =
+             Repair.run_once(camera,
+               auto: true,
+               config: config,
+               now_unix: now_unix,
+               auto_repair_settle_sec: 30,
+               fetch_segments_fun: fn _peer, from_unix, to_unix ->
+                 send(parent, {:repair_window, from_unix, to_unix})
+                 {:ok, []}
+               end
+             )
+
+    assert_receive {:repair_window, from_unix, to_unix}, 100
+    assert to_unix == now_unix - 30
+    assert from_unix == max(0, to_unix - 3_600)
+    assert summary.to == to_unix
+    assert summary.remoteSegments == 0
+    assert summary.missingSegments == 0
   end
 
   test "falls back to playback ranges and HLS playlist when segment manifest is unavailable", %{

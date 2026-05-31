@@ -17,6 +17,7 @@ defmodule SesameDvr.Failover.Repair do
   @request_timeout_ms 15_000
   @default_repair_attempts 3
   @default_retry_delay_ms 250
+  @min_auto_repair_settle_sec 30
 
   def run_once(camera, opts \\ [])
 
@@ -27,8 +28,8 @@ defmodule SesameDvr.Failover.Repair do
     config = Keyword.get(opts, :config) || Store.get()
     now_unix = Keyword.get(opts, :now_unix) || System.system_time(:second)
     failover = camera.failover
-    from_unix = max(0, now_unix - failover.repair_lookback_hours * 3_600)
-    to_unix = now_unix
+    to_unix = repair_to_unix(config, failover, now_unix, opts)
+    from_unix = max(0, to_unix - failover.repair_lookback_hours * 3_600)
 
     result = repair_window(config, camera, failover, from_unix, to_unix, opts)
     record_result(camera.name, result)
@@ -191,6 +192,37 @@ defmodule SesameDvr.Failover.Repair do
       end
     end)
   end
+
+  defp repair_to_unix(%Config{} = config, %Failover{} = failover, now_unix, opts) do
+    if auto_repair?(opts) do
+      max(0, now_unix - auto_repair_settle_sec(config, failover, opts))
+    else
+      now_unix
+    end
+  end
+
+  defp auto_repair_settle_sec(%Config{} = config, %Failover{} = failover, opts) do
+    case Keyword.get(opts, :auto_repair_settle_sec) do
+      value when is_integer(value) and value >= 0 ->
+        value
+
+      _other ->
+        max(
+          @min_auto_repair_settle_sec,
+          max(
+            config
+            |> Map.get(:segment_duration)
+            |> seconds_value()
+            |> Kernel.*(3),
+            failover.repair_delete_grace_sec || 0
+          )
+        )
+    end
+  end
+
+  defp seconds_value(value) when is_integer(value) and value > 0, do: value
+  defp seconds_value(value) when is_float(value) and value > 0, do: ceil(value)
+  defp seconds_value(_value), do: 0
 
   defp fetch_remote_ranges(%PeerUrl{} = peer, opts) do
     with_retry(opts, fn ->
