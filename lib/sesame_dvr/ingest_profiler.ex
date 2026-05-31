@@ -10,6 +10,7 @@ defmodule SesameDvr.IngestProfiler do
   @usage_cache_key {__MODULE__, :usage_cache}
   @usage_no_cpu_cache_key {__MODULE__, :usage_no_cpu_cache}
   @usage_cpu_summary_cache_key {__MODULE__, :usage_cpu_summary_cache}
+  @usage_aggregate_cpu_cache_key {__MODULE__, :usage_aggregate_cpu_cache}
   @default_cached_cpu_sample_interval_ms 30_000
 
   def profile(opts \\ []) do
@@ -21,14 +22,17 @@ defmodule SesameDvr.IngestProfiler do
     cpu_sample_interval_ms =
       Keyword.get(opts, :cpu_sample_interval_ms, @default_cached_cpu_sample_interval_ms)
 
-    include_cpu = collect_cpu?(include_cpu_opt, now_ms, cpu_sample_interval_ms)
-    usage_cache_key = usage_cache_key(include_cpu)
-    aggregate_total = if include_cpu, do: proc_cpu_total()
+    include_streams = Keyword.get(opts, :include_streams, true)
+    cpu_mode = cpu_mode(include_cpu_opt, include_streams, now_ms, cpu_sample_interval_ms)
+    include_stream_cpu = cpu_mode == :per_stream
+    usage_cache_key = usage_cache_key(include_stream_cpu)
+    aggregate_total = if include_stream_cpu, do: proc_cpu_total()
     logical_cores = logical_core_count()
+    aggregate_cpu_summary = aggregate_cpu_summary(cpu_mode, now_ms, logical_cores)
 
     samples =
       config.cameras
-      |> Enum.map(&stream_sample(&1, Map.get(runtimes, &1.name), config, include_cpu))
+      |> Enum.map(&stream_sample(&1, Map.get(runtimes, &1.name), config, include_stream_cpu))
       |> Enum.reject(&is_nil/1)
 
     previous = :persistent_term.get(usage_cache_key, nil)
@@ -39,7 +43,6 @@ defmodule SesameDvr.IngestProfiler do
     total_delta = total_delta(current, previous)
     elapsed_seconds = elapsed_seconds(interval_ms)
     limit = Keyword.get(opts, :limit)
-    include_streams = Keyword.get(opts, :include_streams, true)
 
     profile_base = %{
       collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
@@ -70,16 +73,17 @@ defmodule SesameDvr.IngestProfiler do
       end
 
     profile
-    |> maybe_remember_cpu_summary(include_cpu, now_ms)
-    |> maybe_apply_cached_cpu_summary(include_cpu_opt, include_cpu)
+    |> maybe_apply_aggregate_cpu_summary(aggregate_cpu_summary)
+    |> maybe_remember_cpu_summary(cpu_mode, now_ms)
+    |> maybe_apply_cached_cpu_summary(cpu_mode)
   end
 
   defp usage_cache_key(false), do: @usage_no_cpu_cache_key
   defp usage_cache_key(_include_cpu), do: @usage_cache_key
 
-  defp collect_cpu?(false, _now_ms, _interval_ms), do: false
+  defp cpu_mode(false, _include_streams, _now_ms, _interval_ms), do: :none
 
-  defp collect_cpu?(mode, now_ms, interval_ms) when mode in [:cached, "cached"] do
+  defp cpu_mode(mode, _include_streams, now_ms, interval_ms) when mode in [:cached, "cached"] do
     interval_ms = normalize_interval_ms(interval_ms)
 
     # History sampling must not scan every ingest thread on every tick; a cached
@@ -87,20 +91,32 @@ defmodule SesameDvr.IngestProfiler do
     case :persistent_term.get(@usage_cpu_summary_cache_key, nil) do
       %{collected_at_ms: cached_at_ms}
       when is_integer(cached_at_ms) and now_ms - cached_at_ms < interval_ms ->
-        false
+        :cached
 
       _other ->
-        true
+        :aggregate
     end
   end
 
-  defp collect_cpu?(_mode, _now_ms, _interval_ms), do: true
+  defp cpu_mode(mode, _include_streams, _now_ms, _interval_ms)
+       when mode in [:aggregate, :summary, "aggregate", "summary"],
+       do: :aggregate
+
+  defp cpu_mode(_mode, false, _now_ms, _interval_ms), do: :aggregate
+  defp cpu_mode(_mode, _include_streams, _now_ms, _interval_ms), do: :per_stream
 
   defp normalize_interval_ms(value) when is_integer(value) and value > 0, do: value
   defp normalize_interval_ms(_value), do: @default_cached_cpu_sample_interval_ms
 
-  defp maybe_remember_cpu_summary(%{summary: summary} = profile, true, now_ms)
-       when is_map(summary) do
+  defp maybe_apply_aggregate_cpu_summary(%{summary: summary} = profile, aggregate_summary)
+       when is_map(summary) and is_map(aggregate_summary) do
+    %{profile | summary: Map.merge(summary, aggregate_summary)}
+  end
+
+  defp maybe_apply_aggregate_cpu_summary(profile, _aggregate_summary), do: profile
+
+  defp maybe_remember_cpu_summary(%{summary: summary} = profile, mode, now_ms)
+       when mode in [:per_stream, :aggregate] and is_map(summary) do
     :persistent_term.put(@usage_cpu_summary_cache_key, %{
       collected_at_ms: now_ms,
       summary:
@@ -117,8 +133,8 @@ defmodule SesameDvr.IngestProfiler do
 
   defp maybe_remember_cpu_summary(profile, _include_cpu, _now_ms), do: profile
 
-  defp maybe_apply_cached_cpu_summary(%{summary: summary} = profile, mode, false)
-       when mode in [:cached, "cached"] and is_map(summary) do
+  defp maybe_apply_cached_cpu_summary(%{summary: summary} = profile, :cached)
+       when is_map(summary) do
     case :persistent_term.get(@usage_cpu_summary_cache_key, nil) do
       %{summary: cached_summary} when is_map(cached_summary) ->
         %{profile | summary: Map.merge(summary, cached_summary)}
@@ -128,7 +144,106 @@ defmodule SesameDvr.IngestProfiler do
     end
   end
 
-  defp maybe_apply_cached_cpu_summary(profile, _mode, _include_cpu), do: profile
+  defp maybe_apply_cached_cpu_summary(profile, _mode), do: profile
+
+  defp aggregate_cpu_summary(:aggregate, now_ms, logical_cores) do
+    aggregate_total = proc_cpu_total()
+    sample = native_thread_cpu_sample()
+    previous = :persistent_term.get(@usage_aggregate_cpu_cache_key, nil)
+
+    :persistent_term.put(
+      @usage_aggregate_cpu_cache_key,
+      Map.merge(sample, %{collected_at_ms: now_ms, aggregate_total: aggregate_total})
+    )
+
+    cpu_percent =
+      native_thread_cpu_percent(
+        sample.cpu_time_jiffies,
+        Map.get(previous || %{}, :cpu_time_jiffies),
+        aggregate_total,
+        Map.get(previous || %{}, :aggregate_total),
+        logical_cores
+      )
+
+    %{
+      sampledCpuStreams: sample.thread_count,
+      totalCpuPercent: cpu_percent || 0,
+      nativeThreadCpuPercent: cpu_percent || 0,
+      processCpuPercent: 0
+    }
+  end
+
+  defp aggregate_cpu_summary(_mode, _now_ms, _logical_cores), do: nil
+
+  defp native_thread_cpu_percent(current_cpu, previous_cpu, current_total, previous_total, cores)
+       when is_integer(current_cpu) and is_integer(previous_cpu) and is_integer(current_total) and
+              is_integer(previous_total) and current_total > previous_total and is_integer(cores) and
+              cores > 0 do
+    current_cpu
+    |> Kernel.-(previous_cpu)
+    |> max(0)
+    |> Kernel./(current_total - previous_total)
+    |> Kernel.*(cores * 100)
+  end
+
+  defp native_thread_cpu_percent(
+         _current_cpu,
+         _previous_cpu,
+         _current_total,
+         _previous_total,
+         _cores
+       ),
+       do: nil
+
+  defp native_thread_cpu_sample do
+    System.pid()
+    |> beam_task_stats()
+    |> Enum.reduce(%{thread_count: 0, cpu_time_jiffies: 0}, fn
+      %{comm: "dvr:" <> _rest, cpu_time_jiffies: cpu_time}, acc when is_integer(cpu_time) ->
+        %{
+          thread_count: acc.thread_count + 1,
+          cpu_time_jiffies: acc.cpu_time_jiffies + cpu_time
+        }
+
+      _other, acc ->
+        acc
+    end)
+  end
+
+  defp beam_task_stats(pid) do
+    command = "cat /proc/#{pid}/task/*/stat"
+
+    case System.cmd("sh", ["-c", command], stderr_to_stdout: true) do
+      {output, 0} ->
+        output
+        |> String.split("\n", trim: true)
+        |> Enum.flat_map(&parse_task_stat_line/1)
+
+      _error ->
+        []
+    end
+  rescue
+    _error -> []
+  end
+
+  defp parse_task_stat_line(line) when is_binary(line) do
+    with [tid, comm, rest] <-
+           Regex.run(~r/^(\d+) \((.*)\) [A-Z] (.*)$/, line, capture: :all_but_first) do
+      fields = String.split(rest, ~r/\s+/, trim: true)
+      utime = fields |> Enum.at(10) |> parse_int()
+      stime = fields |> Enum.at(11) |> parse_int()
+
+      [
+        %{
+          tid: parse_int(tid),
+          comm: comm,
+          cpu_time_jiffies: (utime || 0) + (stime || 0)
+        }
+      ]
+    else
+      _other -> []
+    end
+  end
 
   defp stream_sample(%Camera{} = camera, runtime, config, include_cpu) when is_map(runtime) do
     if runtime.running == true do

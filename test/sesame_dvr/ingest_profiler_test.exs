@@ -11,6 +11,7 @@ defmodule SesameDvr.IngestProfilerTest do
     :persistent_term.erase({IngestProfiler, :usage_cache})
     :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
     :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
+    :persistent_term.erase({IngestProfiler, :usage_aggregate_cpu_cache})
     :ok
   end
 
@@ -70,6 +71,7 @@ defmodule SesameDvr.IngestProfilerTest do
       :persistent_term.erase({IngestProfiler, :usage_cache})
       :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
       :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
+      :persistent_term.erase({IngestProfiler, :usage_aggregate_cpu_cache})
     end)
 
     :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
@@ -117,6 +119,7 @@ defmodule SesameDvr.IngestProfilerTest do
       :persistent_term.erase({IngestProfiler, :usage_cache})
       :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
       :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
+      :persistent_term.erase({IngestProfiler, :usage_aggregate_cpu_cache})
     end)
 
     :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
@@ -150,6 +153,7 @@ defmodule SesameDvr.IngestProfilerTest do
       :persistent_term.erase({IngestProfiler, :usage_cache})
       :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
       :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
+      :persistent_term.erase({IngestProfiler, :usage_aggregate_cpu_cache})
     end)
 
     :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
