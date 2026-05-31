@@ -16,6 +16,10 @@ defmodule SesameDvr.Storage.VolumeManager do
 
   @default_snapshot_ttl_ms 1_000
   @default_cursor_persist_interval_ms 5_000
+  @default_target_snapshot_refresh_interval_ms 1_000
+  @default_target_snapshot_max_stale_ms 30_000
+  @snapshot_cache_table :sesame_dvr_volume_snapshot_cache
+  @target_snapshot_opts [include_catalog_counts: false, active_writes: false]
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -31,6 +35,23 @@ defmodule SesameDvr.Storage.VolumeManager do
     call_or_direct({:refresh, opts}, fn ->
       Store.get() |> VolumeStatus.snapshot(opts)
     end)
+  end
+
+  def cached_snapshot(
+        %Config{} = config,
+        opts \\ [],
+        max_age_ms \\ target_snapshot_max_stale_ms()
+      ) do
+    with table when table != :undefined <- :ets.whereis(@snapshot_cache_table),
+         [{_key, snapshot, cached_at_ms}] <-
+           :ets.lookup(table, snapshot_cache_key(config, opts)),
+         true <- fresh_snapshot?(cached_at_ms, System.monotonic_time(:millisecond), max_age_ms) do
+      {:ok, snapshot}
+    else
+      _other -> :error
+    end
+  catch
+    :error, :badarg -> :error
   end
 
   def writable_volumes(opts \\ []) do
@@ -153,18 +174,25 @@ defmodule SesameDvr.Storage.VolumeManager do
   @impl true
   def init(_opts) do
     Process.flag(:trap_exit, true)
+    ensure_snapshot_cache_table()
 
-    {:ok,
-     %{
-       snapshot: nil,
-       snapshot_cached_at_ms: nil,
-       snapshot_cache_key: nil,
-       cursors: %{},
-       cursors_loaded?: false,
-       cursors_dirty?: false,
-       cursor_persist_timer_ref: nil,
-       writer_fallbacks: %{}
-     }}
+    state =
+      %{
+        snapshot: nil,
+        snapshot_cached_at_ms: nil,
+        snapshot_cache_key: nil,
+        target_snapshot: nil,
+        target_snapshot_cached_at_ms: nil,
+        target_snapshot_timer_ref: nil,
+        cursors: %{},
+        cursors_loaded?: false,
+        cursors_dirty?: false,
+        cursor_persist_timer_ref: nil,
+        writer_fallbacks: %{}
+      }
+      |> schedule_target_snapshot_refresh(0)
+
+    {:ok, state}
   end
 
   @impl true
@@ -213,6 +241,16 @@ defmodule SesameDvr.Storage.VolumeManager do
     {:noreply, state |> Map.put(:cursor_persist_timer_ref, nil) |> flush_cursor_persist()}
   end
 
+  def handle_info(:refresh_target_snapshot, state) do
+    state =
+      state
+      |> Map.put(:target_snapshot_timer_ref, nil)
+      |> refresh_target_snapshot()
+      |> schedule_target_snapshot_refresh()
+
+    {:noreply, state}
+  end
+
   def handle_info({:EXIT, _pid_or_port, :normal}, state), do: {:noreply, state}
 
   def handle_info({:EXIT, _pid_or_port, :shutdown}, state), do: {:noreply, state}
@@ -238,7 +276,7 @@ defmodule SesameDvr.Storage.VolumeManager do
 
       :miss ->
         snapshot = VolumeStatus.snapshot(config, opts)
-        {snapshot, put_snapshot(state, config, opts, snapshot, now_ms)}
+        {snapshot, put_snapshot(state, config, opts, snapshot)}
     end
   end
 
@@ -257,6 +295,7 @@ defmodule SesameDvr.Storage.VolumeManager do
 
   defp put_snapshot(state, config, opts, snapshot, now_ms) do
     log_volume_transitions(volume_transitions(Map.get(state, :snapshot), snapshot))
+    put_cached_snapshot(snapshot_cache_key(config, opts), snapshot, now_ms)
 
     Map.merge(state, %{
       snapshot: snapshot,
@@ -293,6 +332,30 @@ defmodule SesameDvr.Storage.VolumeManager do
 
   defp fresh_snapshot?(_cached_at_ms, _now_ms, _ttl_ms), do: false
 
+  defp put_cached_snapshot(key, snapshot, cached_at_ms) do
+    ensure_snapshot_cache_table()
+    :ets.insert(@snapshot_cache_table, {key, snapshot, cached_at_ms})
+    :ok
+  catch
+    :error, :badarg -> :ok
+  end
+
+  defp ensure_snapshot_cache_table do
+    case :ets.whereis(@snapshot_cache_table) do
+      :undefined ->
+        :ets.new(@snapshot_cache_table, [
+          :named_table,
+          :protected,
+          read_concurrency: true
+        ])
+
+      _table ->
+        :ok
+    end
+  rescue
+    ArgumentError -> :ok
+  end
+
   defp snapshot_ttl_ms(opts) do
     opts
     |> Keyword.get_lazy(:snapshot_ttl_ms, fn ->
@@ -308,6 +371,57 @@ defmodule SesameDvr.Storage.VolumeManager do
   end
 
   defp normalize_snapshot_ttl_ms(_value), do: @default_snapshot_ttl_ms
+
+  defp schedule_target_snapshot_refresh(state, delay_ms \\ target_snapshot_refresh_interval_ms()) do
+    if Map.get(state, :target_snapshot_timer_ref) do
+      state
+    else
+      Map.put(
+        state,
+        :target_snapshot_timer_ref,
+        Process.send_after(self(), :refresh_target_snapshot, delay_ms)
+      )
+    end
+  end
+
+  defp refresh_target_snapshot(state) do
+    config = Store.get()
+    snapshot = VolumeStatus.snapshot(config, @target_snapshot_opts)
+    now_ms = System.monotonic_time(:millisecond)
+
+    log_volume_transitions(volume_transitions(Map.get(state, :target_snapshot), snapshot))
+    put_cached_snapshot(snapshot_cache_key(config, @target_snapshot_opts), snapshot, now_ms)
+
+    Map.merge(state, %{
+      target_snapshot: snapshot,
+      target_snapshot_cached_at_ms: now_ms
+    })
+  rescue
+    _error -> state
+  catch
+    :exit, _reason -> state
+  end
+
+  defp target_snapshot_refresh_interval_ms do
+    :sesame_dvr
+    |> Application.get_env(
+      :storage_target_snapshot_refresh_interval_ms,
+      @default_target_snapshot_refresh_interval_ms
+    )
+    |> normalize_positive_ms(@default_target_snapshot_refresh_interval_ms)
+  end
+
+  defp target_snapshot_max_stale_ms do
+    :sesame_dvr
+    |> Application.get_env(
+      :storage_target_snapshot_max_stale_ms,
+      @default_target_snapshot_max_stale_ms
+    )
+    |> normalize_snapshot_ttl_ms()
+  end
+
+  defp normalize_positive_ms(value, _default) when is_integer(value) and value > 0, do: value
+  defp normalize_positive_ms(_value, default), do: default
 
   defp snapshot_cache_key(%Config{} = config, opts) do
     {:erlang.phash2(Config.storage(config)), :erlang.phash2(opts)}

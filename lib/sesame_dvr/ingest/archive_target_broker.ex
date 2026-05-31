@@ -21,11 +21,14 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Storage.VolumeManager
+  alias SesameDvr.Storage.VolumeStatus
   alias SesameDvr.Storage.VolumeWriteState
 
   @default_config_cache_ttl_ms 1_000
   @default_shard_count 64
   @default_volume_snapshot_ttl_ms 5_000
+  @default_volume_snapshot_max_stale_ms 30_000
+  @volume_snapshot_opts [include_catalog_counts: false, active_writes: false]
   @default_cursor_persist_interval_ms 5_000
   @static_image_live_buffer_min_segments 30
   @target_request_drain_limit 256
@@ -1028,11 +1031,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
         {state.volume_snapshot, state}
 
       true ->
-        snapshot =
-          VolumeManager.snapshot(
-            include_catalog_counts: false,
-            active_writes: false
-          )
+        snapshot = cached_or_direct_volume_snapshot(config)
 
         {snapshot,
          %{
@@ -1041,6 +1040,17 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
              volume_snapshot_cached_at_ms: now_ms,
              volume_snapshot_cache_key: key
          }}
+    end
+  end
+
+  defp cached_or_direct_volume_snapshot(%Config{} = config) do
+    case VolumeManager.cached_snapshot(
+           config,
+           @volume_snapshot_opts,
+           volume_snapshot_max_stale_ms()
+         ) do
+      {:ok, snapshot} -> snapshot
+      :error -> VolumeStatus.snapshot(config, @volume_snapshot_opts)
     end
   end
 
@@ -1059,6 +1069,15 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     :sesame_dvr
     |> Application.get_env(:storage_volume_snapshot_ttl_ms, @default_volume_snapshot_ttl_ms)
     |> normalize_int(@default_volume_snapshot_ttl_ms, 0)
+  end
+
+  defp volume_snapshot_max_stale_ms do
+    :sesame_dvr
+    |> Application.get_env(
+      :storage_target_snapshot_max_stale_ms,
+      @default_volume_snapshot_max_stale_ms
+    )
+    |> normalize_int(@default_volume_snapshot_max_stale_ms, 0)
   end
 
   defp maybe_load_volume_cursors(%Config{}, %{volume_cursors_loaded?: true} = state), do: state

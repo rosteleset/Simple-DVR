@@ -228,6 +228,11 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     {:noreply, maybe_restart_auxiliary_shard(state, pid, reason)}
   end
 
+  def handle_info({:EXIT, port, reason}, state)
+      when is_port(port) and reason in [:normal, :shutdown] do
+    {:noreply, state}
+  end
+
   defp drain_all(state) do
     case drain_next_batch(state) do
       {:ok, state} ->

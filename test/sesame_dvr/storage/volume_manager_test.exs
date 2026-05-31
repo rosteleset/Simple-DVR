@@ -268,6 +268,36 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
     refute_receive :df_called, 20
   end
 
+  test "cached_snapshot reads the shared snapshot cache without calling the manager" do
+    root = tmp_dir()
+    volume = %Volume{id: "a", root: Path.join(root, "a")}
+    File.mkdir_p!(volume.root)
+
+    config = config([volume], %WritePolicy{type: "single", volume_id: "a"})
+
+    old_config = :sys.get_state(Store)
+    old_volume_manager = :sys.get_state(VolumeManager)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      :sys.replace_state(VolumeManager, fn _state -> old_volume_manager end)
+      File.rm_rf(root)
+    end)
+
+    :sys.replace_state(Store, fn _state -> config end)
+
+    opts = [
+      mountinfo: "",
+      active_writes: false,
+      df: fn _root ->
+        {:ok, %{availableBytes: 800, usedBytes: 200, totalBytes: 1_000, usedPercent: 20}}
+      end
+    ]
+
+    assert %{volumes: [%{id: "a"}]} = VolumeManager.refresh(opts)
+    assert {:ok, %{volumes: [%{id: "a"}]}} = VolumeManager.cached_snapshot(config, opts, 60_000)
+  end
+
   test "select_volume can use caller-provided config without fetching store config" do
     root = tmp_dir()
     passed_volume = %Volume{id: "passed", root: Path.join(root, "passed")}
