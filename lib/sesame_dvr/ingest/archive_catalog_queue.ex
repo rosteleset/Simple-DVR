@@ -12,6 +12,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   @catalog_flush_delay_ms 30_000
   @catalog_force_flush_ms 60_000
   @retry_delay_ms 5_000
+  @catalog_writer_cache_ttl_ms 5 * 60 * 1_000
   @catalog_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS"
   @catalog_force_flush_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
   @heap_shrink_threshold_bytes 32 * 1024 * 1024
@@ -296,11 +297,25 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       |> Keyword.put(:writer_id, writer_id)
       |> Keyword.put_new(:hour_index_writer_id, base_writer_id)
       |> Keyword.put(:load_writer_only, true)
+      # Each catalog shard is the only writer for its shard writer_id. Keep its
+      # own just-saved indexes warm across normal flush intervals.
+      |> Keyword.put(:camera_index_cache_ttl_ms, catalog_writer_cache_ttl_ms(state))
+      |> Keyword.put(:volume_index_cache_ttl_ms, catalog_writer_cache_ttl_ms(state))
 
     Map.put(update, :opts, opts)
   end
 
   defp put_shard_writer_opts(update, _state), do: update
+
+  defp catalog_writer_cache_ttl_ms(state) do
+    [
+      @catalog_writer_cache_ttl_ms,
+      state.catalog_flush_delay_ms * 4,
+      state.catalog_force_flush_ms * 2
+    ]
+    |> Enum.filter(&is_integer/1)
+    |> Enum.max()
+  end
 
   defp catalog_updates_pending(catalog_updates) when is_map(catalog_updates),
     do: map_size(catalog_updates)
