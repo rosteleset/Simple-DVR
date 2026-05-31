@@ -254,6 +254,40 @@ defmodule SesameDvr.Failover.RepairTest do
     assert summary.missingSegments == 0
   end
 
+  test "repair uses local coverage before the sliding window boundary", %{
+    camera: camera,
+    config: config
+  } do
+    camera = %{camera | failover: %{camera.failover | repair_lookback_hours: 1}}
+
+    remote_segments = [
+      %{
+        "unix" => @first_unix + 1,
+        "unixMs" => (@first_unix + 1) * 1_000,
+        "duration" => 2.0,
+        "relative" => "2024/02/28/10/#{(@first_unix + 1) * 1_000}.fmp4",
+        "mediaUrl" => "/dvr/cam1-backup/2024/02/28/10/#{(@first_unix + 1) * 1_000}.mp4"
+      }
+    ]
+
+    assert {:ok, summary} =
+             Repair.run_once(camera,
+               config: %{config | cameras: [camera]},
+               now_unix: @first_unix + 3_601,
+               fetch_segments_fun: fn _peer, from_unix, _to_unix ->
+                 assert from_unix == @first_unix + 1
+                 {:ok, remote_segments}
+               end,
+               download_fun: fn _url ->
+                 flunk("covered boundary segment must not be downloaded")
+               end
+             )
+
+    assert summary.remoteSegments == 1
+    assert summary.missingSegments == 0
+    assert summary.overlapSegments == 1
+  end
+
   test "falls back to playback ranges and HLS playlist when segment manifest is unavailable", %{
     camera: camera,
     config: config

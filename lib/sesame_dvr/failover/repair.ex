@@ -82,7 +82,8 @@ defmodule SesameDvr.Failover.Repair do
          opts
        ) do
     with {:ok, %PeerUrl{} = peer} <- PeerUrl.parse(failover.peer_url),
-         local_entries <- local_entries(camera.name, from_unix, to_unix),
+         local_entries <-
+           local_entries(camera.name, coverage_from_unix(config, from_unix), to_unix),
          {:ok, remote_segments} <-
            fetch_repair_segments(peer, local_entries, from_unix, to_unix, opts) do
       plan = plan_segments(local_entries, remote_segments)
@@ -191,6 +192,17 @@ defmodule SesameDvr.Failover.Repair do
           |> normalize_fetch_result()
       end
     end)
+  end
+
+  defp coverage_from_unix(%Config{} = config, from_unix) do
+    lookbehind_sec =
+      config
+      |> Map.get(:segment_duration)
+      |> seconds_value()
+      |> Kernel.*(3)
+      |> max(@min_auto_repair_settle_sec)
+
+    max(0, from_unix - lookbehind_sec)
   end
 
   defp repair_to_unix(%Config{} = config, %Failover{} = failover, now_unix, opts) do
