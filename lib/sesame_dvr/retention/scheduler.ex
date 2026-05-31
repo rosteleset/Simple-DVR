@@ -13,7 +13,7 @@ defmodule SesameDvr.Retention.Scheduler do
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
 
   @default_catchup_delay_ms 30_000
-  @cursor_catchup_delay_ms 0
+  @default_cursor_catchup_delay_ms 1_000
   @urgent_catchup_delay_ms 1_000
   @max_consecutive_catchups 3
   @catchup_deleted_bytes_threshold 10 * 1024 * 1024 * 1024
@@ -429,7 +429,23 @@ defmodule SesameDvr.Retention.Scheduler do
     end
   end
 
-  defp cursor_catchup_delay_ms(_reasons), do: @cursor_catchup_delay_ms
+  defp cursor_catchup_delay_ms(reasons) do
+    delay_ms =
+      case Application.get_env(
+             :sesame_dvr,
+             :retention_cursor_catchup_delay_ms,
+             @default_cursor_catchup_delay_ms
+           ) do
+        value when is_integer(value) and value > 0 -> value
+        _other -> @default_cursor_catchup_delay_ms
+      end
+
+    if urgent_catchup?(reasons) do
+      min(delay_ms, @urgent_catchup_delay_ms)
+    else
+      delay_ms
+    end
+  end
 
   if Code.ensure_loaded?(Mix) and function_exported?(Mix, :env, 0) and Mix.env() == :test do
     def cursor_catchup_delay_ms_for_test(reasons), do: cursor_catchup_delay_ms(reasons)

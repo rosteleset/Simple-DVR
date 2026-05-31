@@ -9,11 +9,13 @@ defmodule SesameDvr.Retention.SchedulerTest do
     old_config = Store.get()
     old_config_path = System.get_env("SESAME_DVR_CONFIG_PATH")
     old_max_cameras = Application.get_env(:sesame_dvr, :retention_max_cameras_per_tick)
+    old_cursor_delay = Application.get_env(:sesame_dvr, :retention_cursor_catchup_delay_ms)
 
     on_exit(fn ->
       :sys.replace_state(Store, fn _state -> old_config end)
       restore_env("SESAME_DVR_CONFIG_PATH", old_config_path)
       restore_app_env(:retention_max_cameras_per_tick, old_max_cameras)
+      restore_app_env(:retention_cursor_catchup_delay_ms, old_cursor_delay)
     end)
 
     :ok
@@ -64,10 +66,23 @@ defmodule SesameDvr.Retention.SchedulerTest do
     assert second_metrics.archive.cursorComplete == 1
   end
 
-  test "does not throttle cursor catch-up under volume pressure" do
-    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_high_usage]) == 0
-    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 0
-    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :edquot]) == 0
+  test "paces cursor catch-up under volume pressure" do
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor]) == 1_000
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_high_usage]) == 1_000
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 1_000
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :edquot]) == 1_000
+  end
+
+  test "allows cursor catch-up delay override" do
+    Application.put_env(:sesame_dvr, :retention_cursor_catchup_delay_ms, 2_500)
+
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor]) == 2_500
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 1_000
+
+    Application.put_env(:sesame_dvr, :retention_cursor_catchup_delay_ms, 500)
+
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor]) == 500
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 500
   end
 
   defp unique_id do
