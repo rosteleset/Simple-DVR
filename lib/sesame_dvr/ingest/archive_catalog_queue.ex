@@ -421,6 +421,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
         state.catalog_force_flush_ms,
         Keyword.get(opts, :force_window?, true)
       )
+      |> stagger_catalog_flush_delay_ms(state, now_ms, dirty_since_ms, opts)
 
     %{
       state
@@ -443,6 +444,34 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     force_delay_ms = max(dirty_since_ms + force_ms - now_ms, 0)
     min(delay_ms, force_delay_ms)
   end
+
+  defp stagger_catalog_flush_delay_ms(delay_ms, state, now_ms, dirty_since_ms, opts)
+       when is_integer(delay_ms) and delay_ms > 0 do
+    if Keyword.get(opts, :force_window?, true) do
+      # After a service restart most cameras enqueue their first hierarchy
+      # update in the same few seconds. Without this shard offset, all catalog
+      # shards wake up together several minutes later and recreate the metadata
+      # I/O spike we are trying to remove from the hot path.
+      offset_window =
+        delay_ms
+        |> min(force_window_remaining_ms(state.catalog_force_flush_ms, now_ms, dirty_since_ms))
+        |> max(0)
+
+      delay_ms + div(offset_window * max(state.shard_index, 0), max(state.shard_count, 1))
+    else
+      delay_ms
+    end
+  end
+
+  defp stagger_catalog_flush_delay_ms(delay_ms, _state, _now_ms, _dirty_since_ms, _opts),
+    do: delay_ms
+
+  defp force_window_remaining_ms(force_ms, now_ms, dirty_since_ms)
+       when is_integer(force_ms) and force_ms > 0 do
+    max(dirty_since_ms + force_ms - now_ms, 0)
+  end
+
+  defp force_window_remaining_ms(_force_ms, _now_ms, _dirty_since_ms), do: :infinity
 
   defp cancel_timer(%{timer_ref: nil} = state), do: state
 
