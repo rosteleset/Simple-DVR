@@ -10,13 +10,16 @@ defmodule SesameDvr.Retention.DeleteQueue do
   # Retention first removes entries from indexes, then this queue removes the
   # physical files. Dense nodes with sub-hour retention can enqueue thousands of
   # already-expired segments in one pass; these defaults keep normal drain work
-  # paced while switching to a one-second cadence before the backlog can fill
-  # the DVR volume.
+  # paced while switching to a shorter cadence before the backlog can fill the
+  # DVR volume. Directory deletes are capped separately below: one rm_rf(hour)
+  # task can touch hundreds of metadata entries, so counting it as one generic
+  # op makes retention compete too aggressively with ingest writes.
   @default_drain_interval_ms 15_000
-  @default_max_ops_per_drain 20_000
-  @default_max_drain_ms 5_000
+  @default_max_ops_per_drain 5_000
+  @default_max_dirs_per_drain 256
+  @default_max_drain_ms 2_000
   @default_fast_drain_pending 5_000
-  @default_fast_drain_interval_ms 1_000
+  @default_fast_drain_interval_ms 3_000
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -84,6 +87,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
            @default_max_ops_per_drain,
            1
          ),
+       max_dirs_per_drain:
+         option_int(
+           opts,
+           :max_dirs_per_drain,
+           :retention_delete_queue_max_dirs_per_drain,
+           @default_max_dirs_per_drain,
+           1
+         ),
        max_drain_ms:
          option_int(
            opts,
@@ -139,6 +150,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
        fastDrainPending: state.fast_drain_pending,
        fastDrainIntervalMs: state.fast_drain_interval_ms,
        maxOpsPerDrain: state.max_ops_per_drain,
+       maxDirsPerDrain: state.max_dirs_per_drain,
        maxDrainMs: state.max_drain_ms,
        deletedFiles: state.deleted_files,
        deletedDirs: state.deleted_dirs,
@@ -198,26 +210,39 @@ defmodule SesameDvr.Retention.DeleteQueue do
     # current backlog regardless of the periodic batch cap, but it must not
     # rewrite the steady-state limit used by background retention drains.
     max_ops_per_drain = state.max_ops_per_drain
+    max_dirs_per_drain = state.max_dirs_per_drain
 
-    case drain_once(%{state | max_ops_per_drain: max(map_size(state.tasks), 1)}) do
+    state = %{
+      state
+      | max_ops_per_drain: max(map_size(state.tasks), 1),
+        max_dirs_per_drain: max(pending_dir_count(state), 1)
+    }
+
+    case drain_once(state) do
       {:ok, state} ->
-        state = %{state | max_ops_per_drain: max_ops_per_drain}
+        state = restore_drain_limits(state, max_ops_per_drain, max_dirs_per_drain)
 
         if map_size(state.tasks) == 0, do: {:ok, state}, else: drain_all(state)
 
       {{:error, _reason} = error, state} ->
-        state = %{state | max_ops_per_drain: max_ops_per_drain}
+        state = restore_drain_limits(state, max_ops_per_drain, max_dirs_per_drain)
         {error, state}
     end
   end
 
   defp drain_once(state) do
-    drain_next(state, state.max_ops_per_drain, System.monotonic_time(:millisecond), :ok)
+    drain_next(
+      state,
+      %{ops: state.max_ops_per_drain, dirs: state.max_dirs_per_drain},
+      System.monotonic_time(:millisecond),
+      :ok
+    )
   end
 
-  defp drain_next(state, remaining, _started_ms, reply) when remaining <= 0, do: {reply, state}
+  defp drain_next(state, %{ops: remaining}, _started_ms, reply) when remaining <= 0,
+    do: {reply, state}
 
-  defp drain_next(state, remaining, started_ms, reply) do
+  defp drain_next(state, budget, started_ms, reply) do
     if drain_time_exhausted?(started_ms, state.max_drain_ms) do
       {reply, state}
     else
@@ -226,26 +251,43 @@ defmodule SesameDvr.Retention.DeleteQueue do
           {reply, state}
 
         {task, state} ->
-          case delete_task(task) do
-            {:ok, counters} ->
-              state = apply_delete_counters(state, counters)
-              drain_next(state, remaining - 1, started_ms, :ok)
+          if dir_budget_exhausted?(task, budget) do
+            {reply, put_front_task(state, task)}
+          else
+            case delete_task(task) do
+              {:ok, counters} ->
+                state = apply_delete_counters(state, counters)
+                drain_next(state, consume_budget(task, budget), started_ms, :ok)
 
-            {:error, reason} ->
-              Logger.warning(
-                "retention delete queue failed path=#{task.path} reason=#{inspect(reason)}"
-              )
+              {:error, reason} ->
+                Logger.warning(
+                  "retention delete queue failed path=#{task.path} reason=#{inspect(reason)}"
+                )
 
-              state =
-                state
-                |> Map.update!(:failures, &(&1 + 1))
-                |> enqueue_task(task)
+                state =
+                  state
+                  |> Map.update!(:failures, &(&1 + 1))
+                  |> enqueue_task(task)
 
-              {{:error, reason}, state}
+                {{:error, reason}, state}
+            end
           end
       end
     end
   end
+
+  defp restore_drain_limits(state, max_ops_per_drain, max_dirs_per_drain) do
+    %{state | max_ops_per_drain: max_ops_per_drain, max_dirs_per_drain: max_dirs_per_drain}
+  end
+
+  defp dir_budget_exhausted?(%{type: :dir}, %{dirs: remaining}) when remaining <= 0, do: true
+  defp dir_budget_exhausted?(_task, _budget), do: false
+
+  defp consume_budget(%{type: :dir}, budget) do
+    %{budget | ops: budget.ops - 1, dirs: budget.dirs - 1}
+  end
+
+  defp consume_budget(_task, budget), do: %{budget | ops: budget.ops - 1}
 
   defp pop_task(%{order: order} = state) do
     case :queue.out(order) do
@@ -263,6 +305,29 @@ defmodule SesameDvr.Retention.DeleteQueue do
       {:empty, _order} ->
         {:empty, %{state | order: :queue.new(), queued_keys: MapSet.new()}}
     end
+  end
+
+  defp put_front_task(state, %{type: type, path: path} = task) when type in [:file, :dir] do
+    key = {type, Path.expand(path)}
+    task = Map.put(task, :path, elem(key, 1))
+
+    if MapSet.member?(state.queued_keys, key) do
+      %{state | tasks: Map.update(state.tasks, key, task, &merge_task(&1, task))}
+    else
+      %{
+        state
+        | tasks: Map.put(state.tasks, key, task),
+          queued_keys: MapSet.put(state.queued_keys, key),
+          order: :queue.in_r(key, state.order)
+      }
+    end
+  end
+
+  defp pending_dir_count(state) do
+    Enum.count(state.tasks, fn
+      {{:dir, _path}, _task} -> true
+      _other -> false
+    end)
   end
 
   defp drain_time_exhausted?(_started_ms, max_drain_ms)
