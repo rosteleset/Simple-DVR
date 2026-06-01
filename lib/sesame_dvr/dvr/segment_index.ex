@@ -1384,6 +1384,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       # filesystem-checking paths for repair work.
       validate_loaded_placements: false,
       validate_loaded_segments: false,
+      direct_hour_index_lookup: true,
       log_conflicts: false
     ]
   end

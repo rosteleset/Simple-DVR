@@ -290,6 +290,41 @@ defmodule SesameDvr.Storage.CameraIndex do
       when is_binary(camera_name) and is_integer(from_unix) and is_integer(to_unix) do
     segment_duration = Keyword.get(opts, :segment_duration, config.segment_duration)
 
+    entries =
+      if Keyword.get(opts, :direct_hour_index_lookup, false) == true do
+        entries_in_range_from_hour_indexes(
+          config,
+          camera_name,
+          from_unix,
+          to_unix,
+          segment_duration,
+          opts
+        )
+      else
+        entries_in_range_from_camera_indexes(
+          config,
+          camera_name,
+          from_unix,
+          to_unix,
+          segment_duration,
+          opts
+        )
+      end
+
+    entries
+    |> Enum.filter(&entry_intersects?(&1, from_unix, to_unix, segment_duration))
+    |> dedupe_entries(camera_name, opts)
+    |> Enum.sort_by(&{Map.get(&1, :unix_ms, &1.unix * 1_000), &1.relative, &1.volume_id})
+  end
+
+  defp entries_in_range_from_camera_indexes(
+         %Config{} = config,
+         camera_name,
+         from_unix,
+         to_unix,
+         segment_duration,
+         opts
+       ) do
     indexes_for_config(config, camera_name, opts)
     |> Enum.flat_map(fn {volume, index} ->
       index.hours
@@ -310,9 +345,107 @@ defmodule SesameDvr.Storage.CameraIndex do
         end)
       end)
     end)
-    |> Enum.filter(&entry_intersects?(&1, from_unix, to_unix, segment_duration))
-    |> dedupe_entries(camera_name, opts)
-    |> Enum.sort_by(&{Map.get(&1, :unix_ms, &1.unix * 1_000), &1.relative, &1.volume_id})
+  end
+
+  defp entries_in_range_from_hour_indexes(
+         %Config{} = config,
+         camera_name,
+         from_unix,
+         to_unix,
+         segment_duration,
+         opts
+       ) do
+    # Archive playback usually asks for a narrow time window. Loading the whole
+    # camera index on every volume just to discover one or two hour placements
+    # turns long-retention cameras into multi-megabyte reads. The volume index is
+    # enough to pick candidate volumes; then we read only the hour indexes that
+    # can intersect the requested range.
+    hour_keys = hour_keys_for_range(from_unix, to_unix, segment_duration)
+
+    config
+    |> storage_volumes(camera_name, opts)
+    |> Enum.flat_map(fn volume ->
+      Enum.flat_map(hour_keys, fn hour_key ->
+        direct_hour_entries_in_range(
+          volume,
+          camera_name,
+          hour_key,
+          from_unix,
+          to_unix,
+          segment_duration,
+          opts
+        )
+      end)
+    end)
+  end
+
+  defp direct_hour_entries_in_range(
+         %Volume{} = volume,
+         camera_name,
+         hour_key,
+         from_unix,
+         to_unix,
+         segment_duration,
+         opts
+       ) do
+    hour_path = ArchiveStorage.hour_path(volume, camera_name, hour_key)
+
+    case HourIndex.load(hour_path, opts) do
+      {:ok, index} ->
+        index
+        |> index_segments()
+        |> Enum.filter(&segment_intersects?(&1, from_unix, to_unix, segment_duration))
+        |> Enum.map(&segment_entry(index, volume, &1))
+
+      :error ->
+        []
+    end
+  end
+
+  defp hour_keys_for_range(from_unix, to_unix, segment_duration) do
+    segment_duration_ms = segment_duration_ms(segment_duration)
+    start_ms = max(from_unix * 1_000 - segment_duration_ms, 0)
+    end_ms = max(to_unix * 1_000 - 1, start_ms)
+    first_hour_ms = div(start_ms, 3_600_000) * 3_600_000
+    last_hour_ms = div(end_ms, 3_600_000) * 3_600_000
+
+    first_hour_ms
+    |> Stream.iterate(&(&1 + 3_600_000))
+    |> Enum.take_while(&(&1 <= last_hour_ms))
+    |> Enum.map(&hour_key_from_unix_ms/1)
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp segment_duration_ms(segment_duration) when is_number(segment_duration) do
+    segment_duration
+    |> Kernel.*(1_000)
+    |> ceil()
+    |> max(0)
+  end
+
+  defp segment_duration_ms(_segment_duration), do: 0
+
+  defp hour_key_from_unix_ms(unix_ms) when is_integer(unix_ms) and unix_ms >= 0 do
+    case DateTime.from_unix(unix_ms, :millisecond) do
+      {:ok, datetime} ->
+        Path.join([
+          pad_datetime_part(datetime.year, 4),
+          pad_datetime_part(datetime.month, 2),
+          pad_datetime_part(datetime.day, 2),
+          pad_datetime_part(datetime.hour, 2)
+        ])
+
+      {:error, _reason} ->
+        nil
+    end
+  end
+
+  defp hour_key_from_unix_ms(_unix_ms), do: nil
+
+  defp pad_datetime_part(value, width) when is_integer(value) do
+    value
+    |> Integer.to_string()
+    |> String.pad_leading(width, "0")
   end
 
   def live_entries(%Config{} = config, camera_name, window, opts \\ [])

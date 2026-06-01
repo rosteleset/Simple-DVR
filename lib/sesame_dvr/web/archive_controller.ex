@@ -1199,6 +1199,7 @@ defmodule SesameDvr.Web.ArchiveController do
       # defaults and are responsible for repairing stale index state.
       validate_loaded_placements: false,
       validate_loaded_segments: false,
+      direct_hour_index_lookup: true,
       log_conflicts: false
     ]
   catch

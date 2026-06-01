@@ -280,6 +280,7 @@ defmodule SesameDvr.Timelapse.Generator do
       # paths, not by playlist requests.
       validate_loaded_placements: false,
       validate_loaded_segments: false,
+      direct_hour_index_lookup: true,
       log_conflicts: false
     ]
   end
