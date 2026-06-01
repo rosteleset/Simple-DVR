@@ -42,6 +42,9 @@ const RTP_TIMESTAMP_WRAP: i64 = 1_i64 << 32;
 const RTP_TIMESTAMP_WRAP_THRESHOLD: i64 = 1_i64 << 31;
 const TIMESTAMP_GAP_CLAMP_MULTIPLIER: i64 = 5;
 const SANE_DURATION_MAX_MULTIPLIER: i64 = 10_000;
+// Direct archive is read immediately as HLS. A camera-provided video duration
+// that spans many seconds freezes live playback, while audio copy packets
+// legitimately use larger codec-frame durations such as AAC 1024 samples.
 const DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER: i64 = 100;
 const DIRECT_ARCHIVE_VIDEO_MAX_SAMPLE_SECONDS: i64 = 1;
 const DIRECT_ARCHIVE_MP4_MOVFLAGS: &str =
@@ -4366,6 +4369,9 @@ fn write_direct_archive_packet_with_time_base(
         .stream(mapped)
         .ok_or_else(|| "output_stream_missing".to_string())?;
     let output_time_base = ost.time_base();
+    // Keep the stricter sample-duration guard scoped to video. Applying it to
+    // copied AAC would collapse 1024-sample frames to near-zero duration and
+    // create a different A/V timeline drift.
     let max_sample_duration =
         direct_archive_max_sample_duration_ticks(info.medium, output_time_base);
     let max_duration_multiplier = if max_sample_duration.is_some() {
@@ -5445,6 +5451,9 @@ fn direct_archive_max_sample_duration_ticks(
     medium: media::Type,
     time_base: Rational,
 ) -> Option<i64> {
+    // This is a corruption guard, not a GOP or outage model. Real missing
+    // video is represented by absent segments/ranges; encoding it as one huge
+    // sample duration makes fMP4/HLS clients wait on a frozen frame.
     if medium == media::Type::Video {
         Some(duration_seconds_to_ticks(
             DIRECT_ARCHIVE_VIDEO_MAX_SAMPLE_SECONDS,
