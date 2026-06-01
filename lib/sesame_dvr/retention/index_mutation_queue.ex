@@ -14,7 +14,11 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   @force_flush_ms 60_000
   @retry_delay_ms 5_000
   @default_shard_count 64
-  @heap_shrink_threshold_bytes 32 * 1024 * 1024
+  # Retention mutations are deliberately low-priority and bursty: a shard can
+  # coalesce a large delete/upsert batch, flush it, then sit idle for minutes.
+  # Keep the post-flush threshold low and hibernate empty shards so old batch
+  # heaps do not stay resident across all 64 retention writers.
+  @heap_shrink_threshold_bytes 4 * 1024 * 1024
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -137,7 +141,7 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
 
     case flush_mutations(state) do
       {:ok, state} ->
-        {:reply, :ok, after_flush(state)}
+        reply_after_flush(:ok, state)
 
       {{:error, _reason} = error, state} ->
         {:reply, error,
@@ -165,7 +169,7 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
 
     case flush_mutations(state) do
       {:ok, state} ->
-        {:noreply, after_flush(state)}
+        noreply_after_flush(state)
 
       {{:error, reason}, state} ->
         Logger.warning(
@@ -181,6 +185,26 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
 
   def handle_info({:EXIT, pid, reason}, state) when is_pid(pid) do
     {:noreply, maybe_restart_auxiliary_shard(state, pid, reason)}
+  end
+
+  defp reply_after_flush(reply, state) do
+    state = after_flush(state)
+
+    if map_size(state.mutations) == 0 do
+      {:reply, reply, state, :hibernate}
+    else
+      {:reply, reply, state}
+    end
+  end
+
+  defp noreply_after_flush(state) do
+    state = after_flush(state)
+
+    if map_size(state.mutations) == 0 do
+      {:noreply, state, :hibernate}
+    else
+      {:noreply, state}
+    end
   end
 
   defp after_flush(state) do
