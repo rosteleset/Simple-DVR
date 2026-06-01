@@ -14,6 +14,7 @@ defmodule SesameDvr.Retention.SchedulerTest do
     old_config_path = System.get_env("SESAME_DVR_CONFIG_PATH")
     old_max_cameras = Application.get_env(:sesame_dvr, :retention_max_cameras_per_tick)
     old_cursor_delay = Application.get_env(:sesame_dvr, :retention_cursor_catchup_delay_ms)
+    old_cursor_delay_env = System.get_env("SESAME_DVR_RETENTION_CURSOR_CATCHUP_DELAY_MS")
 
     old_pressure_delay =
       Application.get_env(:sesame_dvr, :retention_volume_pressure_cursor_catchup_delay_ms)
@@ -24,6 +25,7 @@ defmodule SesameDvr.Retention.SchedulerTest do
     on_exit(fn ->
       :sys.replace_state(Store, fn _state -> old_config end)
       restore_env("SESAME_DVR_CONFIG_PATH", old_config_path)
+      restore_env("SESAME_DVR_RETENTION_CURSOR_CATCHUP_DELAY_MS", old_cursor_delay_env)
       restore_app_env(:retention_max_cameras_per_tick, old_max_cameras)
       restore_app_env(:retention_cursor_catchup_delay_ms, old_cursor_delay)
       restore_app_env(:retention_volume_pressure_cursor_catchup_delay_ms, old_pressure_delay)
@@ -160,6 +162,14 @@ defmodule SesameDvr.Retention.SchedulerTest do
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor]) == 500
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_high_usage]) == 500
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 500
+  end
+
+  test "allows cursor catch-up delay override from runtime environment" do
+    Application.put_env(:sesame_dvr, :retention_cursor_catchup_delay_ms, 2_500)
+    System.put_env("SESAME_DVR_RETENTION_CURSOR_CATCHUP_DELAY_MS", "1500")
+
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor]) == 1_500
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 1_500
   end
 
   defp unique_id do

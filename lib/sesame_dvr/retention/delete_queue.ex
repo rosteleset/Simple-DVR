@@ -7,6 +7,11 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   alias SesameDvr.DiskFlowMetrics
 
+  # Retention first removes entries from indexes, then this queue removes the
+  # physical files. Dense nodes with sub-hour retention can enqueue thousands of
+  # already-expired segments in one pass; these defaults keep normal drain work
+  # paced while switching to a one-second cadence before the backlog can fill
+  # the DVR volume.
   @default_drain_interval_ms 15_000
   @default_max_ops_per_drain 20_000
   @default_max_drain_ms 5_000
@@ -372,14 +377,41 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp option_ms(opts, key, env_key, default, min) do
     opts
-    |> Keyword.get(key, Application.get_env(:sesame_dvr, env_key, default))
+    |> Keyword.get(key, configured_int(env_key, default))
     |> normalize_int(default, min)
   end
 
   defp option_int(opts, key, env_key, default, min) do
     opts
-    |> Keyword.get(key, Application.get_env(:sesame_dvr, env_key, default))
+    |> Keyword.get(key, configured_int(env_key, default))
     |> normalize_int(default, min)
+  end
+
+  defp configured_int(env_key, default) do
+    case env_int(env_name(env_key)) do
+      value when is_integer(value) -> value
+      nil -> Application.get_env(:sesame_dvr, env_key, default)
+    end
+  end
+
+  defp env_name(env_key) do
+    "SESAME_DVR_" <> (env_key |> Atom.to_string() |> String.upcase())
+  end
+
+  defp env_int(name) do
+    case System.get_env(name) do
+      nil ->
+        nil
+
+      "" ->
+        nil
+
+      value ->
+        case Integer.parse(String.trim(value)) do
+          {int, ""} -> int
+          _other -> nil
+        end
+    end
   end
 
   defp normalize_int(value, _default, min) when is_integer(value), do: max(value, min)

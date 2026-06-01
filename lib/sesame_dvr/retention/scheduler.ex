@@ -20,7 +20,10 @@ defmodule SesameDvr.Retention.Scheduler do
   @default_volume_pressure_cursor_catchup_delay_ms 30_000
   @max_consecutive_catchups 3
   @catchup_deleted_bytes_threshold 10 * 1024 * 1024 * 1024
-  @default_max_cameras_per_tick 10
+  # The cleaner still processes cameras sequentially, but a larger slice keeps
+  # one full cursor pass from stretching across minutes on 900-stream nodes with
+  # sub-hour retention. Physical deletes remain paced by DeleteQueue.
+  @default_max_cameras_per_tick 25
   @default_delete_backlog_pause_pending 50_000
   @default_delete_backlog_cursor_catchup_delay_ms 15_000
 
@@ -537,11 +540,7 @@ defmodule SesameDvr.Retention.Scheduler do
 
   defp catchup_delay_ms(reasons) do
     delay_ms =
-      case Application.get_env(
-             :sesame_dvr,
-             :retention_catchup_delay_ms,
-             @default_catchup_delay_ms
-           ) do
+      case configured_int(:retention_catchup_delay_ms, @default_catchup_delay_ms) do
         value when is_integer(value) and value > 0 -> value
         _other -> @default_catchup_delay_ms
       end
@@ -555,11 +554,7 @@ defmodule SesameDvr.Retention.Scheduler do
 
   defp cursor_catchup_delay_ms(reasons) do
     delay_ms =
-      case Application.get_env(
-             :sesame_dvr,
-             :retention_cursor_catchup_delay_ms,
-             @default_cursor_catchup_delay_ms
-           ) do
+      case configured_int(:retention_cursor_catchup_delay_ms, @default_cursor_catchup_delay_ms) do
         value when is_integer(value) and value > 0 -> value
         _other -> @default_cursor_catchup_delay_ms
       end
@@ -640,13 +635,36 @@ defmodule SesameDvr.Retention.Scheduler do
   defp urgent_catchup?(_reasons), do: false
 
   defp max_cameras_per_tick do
-    case Application.get_env(
-           :sesame_dvr,
-           :retention_max_cameras_per_tick,
-           @default_max_cameras_per_tick
-         ) do
+    case configured_int(:retention_max_cameras_per_tick, @default_max_cameras_per_tick) do
       value when is_integer(value) and value > 0 -> value
       _other -> @default_max_cameras_per_tick
+    end
+  end
+
+  defp configured_int(env_key, default) do
+    case env_int(env_name(env_key)) do
+      value when is_integer(value) -> value
+      nil -> Application.get_env(:sesame_dvr, env_key, default)
+    end
+  end
+
+  defp env_name(env_key) do
+    "SESAME_DVR_" <> (env_key |> Atom.to_string() |> String.upcase())
+  end
+
+  defp env_int(name) do
+    case System.get_env(name) do
+      nil ->
+        nil
+
+      "" ->
+        nil
+
+      value ->
+        case Integer.parse(String.trim(value)) do
+          {int, ""} -> int
+          _other -> nil
+        end
     end
   end
 

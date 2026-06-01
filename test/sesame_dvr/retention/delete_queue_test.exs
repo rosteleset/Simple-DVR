@@ -3,10 +3,32 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
   alias SesameDvr.Retention.DeleteQueue
 
+  setup do
+    env_keys = [
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_DRAIN_INTERVAL_MS",
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_OPS_PER_DRAIN",
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_DRAIN_MS",
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_PENDING",
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_INTERVAL_MS"
+    ]
+
+    old_env = Map.new(env_keys, &{&1, System.get_env(&1)})
+
+    on_exit(fn ->
+      Enum.each(old_env, fn
+        {key, nil} -> System.delete_env(key)
+        {key, value} -> System.put_env(key, value)
+      end)
+    end)
+
+    :ok
+  end
+
   test "defaults drain retention backlogs before they grow large" do
     pid =
       start_supervised!(
-        {DeleteQueue, name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}")}
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}")}
       )
 
     assert %{
@@ -81,6 +103,29 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              %{pending: pending, deletedFiles: deleted_files} = GenServer.call(pid, :stats, 5_000)
              pending == 1 and deleted_files == 1
            end)
+  end
+
+  test "reads background drain limits from runtime environment" do
+    System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_DRAIN_INTERVAL_MS", "750")
+    System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_OPS_PER_DRAIN", "123")
+    System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_DRAIN_MS", "0")
+    System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_PENDING", "456")
+    System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_INTERVAL_MS", "250")
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}")}
+      )
+
+    assert %{
+             drainIntervalMs: 750,
+             maxOpsPerDrain: 123,
+             maxDrainMs: 0,
+             fastDrainPending: 456,
+             fastDrainIntervalMs: 250,
+             pending: 0
+           } = GenServer.call(pid, :stats, 5_000)
   end
 
   defp wait_until(fun, attempts \\ 50)
