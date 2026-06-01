@@ -4374,13 +4374,16 @@ fn write_direct_archive_packet_with_time_base(
     );
     packet.set_position(-1);
     packet.set_stream(mapped);
-    // Preserve source timestamp gaps in archive media duration; clamping them creates timeline holes.
+    // Continuous RTSP inputs sometimes emit large RTP/DTS jumps inside an
+    // otherwise healthy live stream. Let missing packets create archive gaps,
+    // but do not encode those jumps as huge sample durations inside one HLS
+    // segment; browsers and VLC then hold the first frame for tens of seconds.
     let previous_dts = timestamp_states[mapped].last_dts;
     normalize_packet_timestamps(
         &mut packet,
         &mut timestamp_states[mapped],
         &config.timestamp_plan,
-        false,
+        true,
     );
     force_monotonic_direct_archive_timestamps(
         &mut packet,
@@ -6373,6 +6376,17 @@ fn force_monotonic_direct_archive_timestamps(
                 .map(|pts| pts.saturating_add(delta))
                 .unwrap_or(dts);
             packet.set_pts(Some(adjusted_pts));
+        } else if direct_archive_forward_gap_too_large(dts, previous_dts, duration_step) {
+            let adjusted_dts = previous_dts.saturating_add(timestamp_monotonic_step(duration_step));
+            let delta = dts.saturating_sub(adjusted_dts);
+            dts = adjusted_dts;
+            packet.set_dts(Some(dts));
+
+            let adjusted_pts = packet
+                .pts()
+                .map(|pts| pts.saturating_sub(delta).max(dts))
+                .unwrap_or(dts);
+            packet.set_pts(Some(adjusted_pts));
         }
     } else if packet.pts().is_none() {
         packet.set_pts(Some(dts));
@@ -6388,6 +6402,12 @@ fn force_monotonic_direct_archive_timestamps(
     if duration_step > 0 {
         state.last_duration = Some(duration_step);
     }
+}
+
+fn direct_archive_forward_gap_too_large(dts: i64, previous_dts: i64, duration_step: i64) -> bool {
+    duration_step > 0
+        && dts.saturating_sub(previous_dts)
+            > duration_step.saturating_mul(TIMESTAMP_GAP_CLAMP_MULTIPLIER)
 }
 
 fn timestamp_monotonic_step(duration_step: i64) -> i64 {
@@ -8571,15 +8591,35 @@ mod tests {
             ..TimestampState::default()
         };
         let mut packet = Packet::empty();
-        packet.set_dts(Some(1_300));
-        packet.set_pts(Some(1_320));
+        packet.set_dts(Some(1_160));
+        packet.set_pts(Some(1_180));
         packet.set_duration(40);
 
         force_monotonic_direct_archive_timestamps(&mut packet, &mut state, Some(1_000));
 
-        assert_eq!(packet.dts(), Some(1_300));
-        assert_eq!(packet.pts(), Some(1_320));
-        assert_eq!(state.last_dts, Some(1_300));
+        assert_eq!(packet.dts(), Some(1_160));
+        assert_eq!(packet.pts(), Some(1_180));
+        assert_eq!(state.last_dts, Some(1_160));
+        assert_eq!(state.last_duration, Some(40));
+    }
+
+    #[test]
+    fn force_monotonic_direct_archive_timestamps_clamps_large_forward_gap() {
+        let mut state = TimestampState {
+            last_dts: Some(1_000),
+            last_duration: Some(40),
+            ..TimestampState::default()
+        };
+        let mut packet = Packet::empty();
+        packet.set_dts(Some(9_000));
+        packet.set_pts(Some(9_020));
+        packet.set_duration(40);
+
+        force_monotonic_direct_archive_timestamps(&mut packet, &mut state, Some(1_000));
+
+        assert_eq!(packet.dts(), Some(1_040));
+        assert_eq!(packet.pts(), Some(1_060));
+        assert_eq!(state.last_dts, Some(1_040));
         assert_eq!(state.last_duration, Some(40));
     }
 
