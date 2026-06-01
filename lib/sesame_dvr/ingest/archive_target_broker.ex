@@ -21,7 +21,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Storage.VolumeManager
-  alias SesameDvr.Storage.VolumeStatus
   alias SesameDvr.Storage.VolumeWriteState
 
   @default_config_cache_ttl_ms 1_000
@@ -1031,27 +1030,29 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
         {state.volume_snapshot, state}
 
       true ->
-        snapshot = cached_or_direct_volume_snapshot(config)
+        {snapshot, source} = cached_or_configured_volume_snapshot(config)
 
-        {snapshot,
-         %{
-           state
-           | volume_snapshot: snapshot,
-             volume_snapshot_cached_at_ms: now_ms,
-             volume_snapshot_cache_key: key
-         }}
+        state =
+          if source == :configured do
+            %{state | volume_snapshot: nil, volume_snapshot_cached_at_ms: nil}
+          else
+            %{
+              state
+              | volume_snapshot: snapshot,
+                volume_snapshot_cached_at_ms: now_ms,
+                volume_snapshot_cache_key: key
+            }
+          end
+
+        {snapshot, state}
     end
   end
 
-  defp cached_or_direct_volume_snapshot(%Config{} = config) do
-    case VolumeManager.cached_snapshot(
-           config,
-           @volume_snapshot_opts,
-           volume_snapshot_max_stale_ms()
-         ) do
-      {:ok, snapshot} -> snapshot
-      :error -> VolumeStatus.snapshot(config, @volume_snapshot_opts)
-    end
+  defp cached_or_configured_volume_snapshot(%Config{} = config) do
+    # Native ingest waits on this broker for every archive target. On a cold
+    # cache, do not run mount/df/stat here; the VolumeManager refresher owns FS
+    # probing and publishes target snapshots through ETS.
+    VolumeManager.target_snapshot(config, @volume_snapshot_opts, volume_snapshot_max_stale_ms())
   end
 
   defp volume_snapshot_cache_key(%Config{} = config) do

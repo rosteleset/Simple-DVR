@@ -54,6 +54,26 @@ defmodule SesameDvr.Storage.VolumeManager do
     :error, :badarg -> :error
   end
 
+  def target_snapshot(
+        %Config{} = config,
+        opts \\ @target_snapshot_opts,
+        max_age_ms \\ target_snapshot_max_stale_ms()
+      ) do
+    case cached_snapshot(config, opts, max_age_ms) do
+      {:ok, snapshot} ->
+        {snapshot, :cached}
+
+      :error ->
+        case cached_snapshot(config, opts, :infinity) do
+          {:ok, snapshot} ->
+            {snapshot, :stale_cached}
+
+          :error ->
+            {configured_target_snapshot(config), :configured}
+        end
+    end
+  end
+
   def writable_volumes(opts \\ []) do
     opts = Keyword.put_new(opts, :include_catalog_counts, false)
 
@@ -117,6 +137,20 @@ defmodule SesameDvr.Storage.VolumeManager do
 
   def writable_candidates(_config, _snapshot), do: []
 
+  def configured_target_snapshot(%Config{} = config) do
+    storage = Config.storage(config)
+    volumes = Enum.map(storage.volumes, &configured_volume_status/1)
+
+    %{
+      mode: storage.mode,
+      requireMountpoints: storage.require_mountpoints,
+      writePolicy: write_policy_status(storage.write_policy),
+      summary: configured_summary(volumes),
+      productionReadiness: VolumeStatus.production_readiness(%{volumes: volumes}),
+      volumes: volumes
+    }
+  end
+
   def pick_volume(%Config{} = config, snapshot, camera_name \\ nil, cursors \\ %{}) do
     storage = Config.storage(config)
     candidates = writable_candidates(config, snapshot)
@@ -170,6 +204,73 @@ defmodule SesameDvr.Storage.VolumeManager do
   end
 
   def volume_transitions(_previous, _current), do: []
+
+  defp configured_volume_status(%Volume{} = volume) do
+    writable? = volume.enabled == true and volume.writable == true
+
+    %{
+      id: volume.id,
+      root: volume.root,
+      enabled: volume.enabled,
+      configuredWritable: volume.writable,
+      writable: writable?,
+      mounted: nil,
+      exactMountpoint: false,
+      mountpoint: nil,
+      filesystem: nil,
+      online: volume.enabled == true,
+      readOnly: false,
+      full: false,
+      state: configured_volume_state(volume, writable?),
+      freeBytes: nil,
+      usedBytes: nil,
+      totalBytes: nil,
+      usedPercent: nil,
+      minFreeBytes: volume.min_free_bytes,
+      maxUsagePercent: volume.max_usage_percent,
+      role: volume.role,
+      weight: volume.weight,
+      catalogShardCount: 0,
+      retentionPendingCount: 0,
+      activeWrites: [],
+      activeWriteCount: 0,
+      lastError: configured_volume_error(volume)
+    }
+  end
+
+  defp configured_volume_state(%Volume{enabled: false}, _writable?), do: "disabled"
+  defp configured_volume_state(%Volume{writable: false}, _writable?), do: "online"
+  defp configured_volume_state(_volume, true), do: "configured_writable"
+  defp configured_volume_state(_volume, false), do: "online"
+
+  defp configured_volume_error(%Volume{enabled: false}), do: "disabled"
+  defp configured_volume_error(%Volume{writable: false}), do: "not_configured_writable"
+  defp configured_volume_error(_volume), do: nil
+
+  defp configured_summary(volumes) do
+    %{
+      total: length(volumes),
+      enabled: Enum.count(volumes, & &1.enabled),
+      online: Enum.count(volumes, & &1.online),
+      writable: Enum.count(volumes, & &1.writable),
+      offline: Enum.count(volumes, &(&1.enabled and not &1.online)),
+      full: Enum.count(volumes, & &1.full),
+      readOnly: Enum.count(volumes, & &1.readOnly),
+      retentionPending: 0,
+      activeWrites: 0
+    }
+  end
+
+  defp write_policy_status(%WritePolicy{} = policy) do
+    %{
+      type: policy.type,
+      scope: policy.scope,
+      volumeId: policy.volume_id,
+      fallback: policy.fallback
+    }
+  end
+
+  defp write_policy_status(_policy), do: nil
 
   @impl true
   def init(_opts) do

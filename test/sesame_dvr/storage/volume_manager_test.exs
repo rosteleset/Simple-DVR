@@ -298,6 +298,49 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
     assert {:ok, %{volumes: [%{id: "a"}]}} = VolumeManager.cached_snapshot(config, opts, 60_000)
   end
 
+  test "target_snapshot falls back to config without filesystem probes when cache is cold" do
+    root = tmp_dir()
+
+    volume_a = %Volume{id: "a", root: Path.join(root, "a")}
+    volume_b = %Volume{id: "b", root: Path.join(root, "b"), enabled: false}
+    volume_c = %Volume{id: "c", root: Path.join(root, "c"), writable: false}
+
+    config =
+      config(
+        [volume_a, volume_b, volume_c],
+        %WritePolicy{type: "round_robin", scope: "camera_segment"}
+      )
+
+    parent = self()
+
+    opts = [
+      include_catalog_counts: false,
+      active_writes: false,
+      mountinfo: "",
+      exists?: fn path ->
+        send(parent, {:exists_called, path})
+        false
+      end,
+      df: fn path ->
+        send(parent, {:df_called, path})
+        {:error, :unexpected_df}
+      end
+    ]
+
+    assert {snapshot, :configured} = VolumeManager.target_snapshot(config, opts, 60_000)
+
+    refute_receive {:exists_called, _path}, 20
+    refute_receive {:df_called, _path}, 20
+
+    assert snapshot.summary.writable == 1
+    assert snapshot.summary.enabled == 2
+    assert snapshot.writePolicy.type == "round_robin"
+
+    assert [
+             {%Volume{id: "a"}, %{id: "a", writable: true, state: "configured_writable"}}
+           ] = VolumeManager.writable_candidates(config, snapshot)
+  end
+
   test "select_volume can use caller-provided config without fetching store config" do
     root = tmp_dir()
     passed_volume = %Volume{id: "passed", root: Path.join(root, "passed")}

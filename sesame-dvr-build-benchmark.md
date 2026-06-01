@@ -21,6 +21,25 @@ scripts/sesame-dvr-build-benchmark.sh
 
 Retention RPC samples пишутся в поле `retentionRpc.samples[]`.
 Они снимаются рядом с `/api/system/status` samples, без отдельного ожидания между сериями.
+По умолчанию retention RPC включен. Для чистого HTTP/media benchmark его можно отключить
+флагом `--skip-retention-rpc`.
+
+Для отдельного retention-среза без тяжелых media probes удобно запускать короткую серию
+с большим интервалом между samples, чтобы увидеть реальный прогресс удаления:
+
+```bash
+ssh root@license.sesameware.com \
+  "ssh root@sesamedvr-node1.apsny.camera 'bash -s -- \
+    --camera sukhum_svalka \
+    --status-samples 10 \
+    --status-interval 60 \
+    --api-repeats 1 \
+    --api-sleep 1 \
+    --skip-media \
+    --skip-direct \
+    --output-file /var/lib/sesame-dvr/benchmarks/retention-delete-$(date -u +%Y%m%dT%H%M%SZ).json'" \
+  < scripts/sesame-dvr-build-benchmark.sh
+```
 
 Каждый sample содержит:
 
@@ -85,6 +104,15 @@ Retention RPC samples пишутся в поле `retentionRpc.samples[]`.
 а не только по dashboard snapshot. Если нужен только внешний HTTP/API benchmark,
 запускай с `--skip-retention-rpc`.
 
+Основная проверка для проблем вроде "ничего не удаляется":
+
+- `retentionDeleteBytesDelta` должен быть сопоставим с объемом входящего архива за тот же период, если диски уже около retention-порога;
+- `retentionDeleteFilesDelta` или `retentionDeleteDirsDelta` должны расти между samples при ненулевом backlog;
+- `retentionDeletePendingMax` сам по себе не ошибка: он плох только вместе с нулевым или слишком маленьким прогрессом `deleted*`;
+- `planner.archive.deletedBytes` показывает, сколько planner поставил на удаление/учел в проходе, а `deleteQueue.deletedBytes` показывает, сколько реально физически удалено;
+- если `planner.archive.deletedBytes` растет, а `deleteQueue.deletedBytes` нет, проблема в физической очереди удаления;
+- если `planner.archive.deletedBytes` не растет, а диски полные, проблема в планировании retention, cursor/budget или правилах выбора кандидатов.
+
 Минимальный срез для сравнения двух отчетов:
 
 ```bash
@@ -98,6 +126,26 @@ jq '.summary | {
   retentionDeleteFilesDelta,
   retentionDeleteDirsDelta
 }' /var/lib/sesame-dvr/benchmarks/report.json
+```
+
+Retention-only итог с полезными дельтами:
+
+```bash
+jq '
+  .summary as $s |
+  {
+    buildId: $s.buildId,
+    commitSha: $s.commitSha,
+    samples: (.retentionRpc.samples | length),
+    plannerMsMax: $s.retentionPlannerTotalMsMax,
+    plannerArchiveMsMax: $s.retentionPlannerArchiveMsMax,
+    pendingMax: $s.retentionDeletePendingMax,
+    failuresMax: $s.retentionDeleteFailuresMax,
+    deletedGBDelta: (($s.retentionDeleteBytesDelta // 0) / 1024 / 1024 / 1024),
+    deletedFilesDelta: $s.retentionDeleteFilesDelta,
+    deletedDirsDelta: $s.retentionDeleteDirsDelta
+  }
+' /var/lib/sesame-dvr/benchmarks/report.json
 ```
 
 Поминутная динамика retention:
@@ -120,6 +168,41 @@ jq '.retentionRpc.samples[] | {
   deletedDirs: .deleteQueue.deletedDirs,
   failures: .deleteQueue.failures
 }' /var/lib/sesame-dvr/benchmarks/report.json
+```
+
+Диагностика "planner ставит, DeleteQueue не удаляет":
+
+```bash
+jq '
+  .retentionRpc.samples
+  | to_entries[]
+  | {
+      n: .key,
+      t: .value.capturedAt,
+      plannerStatus: .value.planner.status,
+      plannerReason: (.value.planner.reason // .value.planner.catchupReason),
+      plannerDeletedGB: ((.value.planner.archive.deletedBytes // 0) / 1024 / 1024 / 1024),
+      queuePending: .value.deleteQueue.pending,
+      queueActive: .value.deleteQueue.activeDeletes,
+      queueWorkers: .value.deleteQueue.maxWorkers,
+      queueVolumes: .value.deleteQueue.pendingVolumeCount,
+      queueDeletedGB: ((.value.deleteQueue.deletedBytes // 0) / 1024 / 1024 / 1024),
+      queueDeletedFiles: .value.deleteQueue.deletedFiles,
+      queueDeletedDirs: .value.deleteQueue.deletedDirs,
+      queueFailures: .value.deleteQueue.failures
+    }
+' /var/lib/sesame-dvr/benchmarks/report.json
+```
+
+Если нужно проверить только живой VM без запуска полного benchmark-скрипта:
+
+```bash
+ssh root@license.sesameware.com \
+  "ssh root@sesamedvr-node1.apsny.camera \
+    \"/opt/sesame-dvr/current/bin/sesame_dvr rpc '%{
+      planner: SesameDvr.Retention.Scheduler.metrics(5000),
+      deleteQueue: SesameDvr.Retention.DeleteQueue.stats(5000)
+    } |> Jason.encode!() |> IO.puts()'\""
 ```
 
 ## Запуск Через Node1
