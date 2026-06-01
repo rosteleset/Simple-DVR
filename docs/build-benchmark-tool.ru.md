@@ -10,6 +10,7 @@ scripts/sesame-dvr-build-benchmark.sh
 
 - `buildId`, `commitSha`, protected/runtime metadata;
 - несколько samples `/api/system/status`;
+- прямые RPC samples Retention planner, `DeleteQueue` и `IndexMutationQueue`;
 - latency основных API: `/api/system/status`, `/api/system/ingest_profile`, `/api/system/history`, `/api/streams`;
 - media endpoints для выбранной камеры: live HLS, archive HLS, motion map, motion HLS, timelapse HLS, MP4 export, WHEP dummy request;
 - direct catalog/hour-index lookup через release RPC;
@@ -63,6 +64,12 @@ jq '.summary' /var/lib/sesame-dvr/benchmarks/*.json
 - `summary.finalMemory.ingestNativeRssGB`;
 - `summary.finalRetention.deleteFailures`;
 - `summary.finalRetention.indexFailures`;
+- `summary.retentionDeletePendingMax`;
+- `summary.retentionPlannerTotalMsMax`;
+- `summary.retentionPlannerArchiveMsMax`;
+- `summary.retentionDeleteBytesDelta`;
+- `summary.retentionDeleteFilesDelta`;
+- `summary.retentionDeleteDirsDelta`;
 - `summary.maxApiSeconds`;
 - `summary.maxMediaSeconds`;
 - `summary.directLookupAvgMs`;
@@ -73,3 +80,8 @@ jq '.summary' /var/lib/sesame-dvr/benchmarks/*.json
 - `timelapse_hls` может вернуть `404 Timelapse is empty`, если в выбранном диапазоне еще нет собранного timelapse-сегмента. Это не равно crash endpoint.
 - `whep_dummy` отправляет минимальный невалидный SDP и обычно получает `400`; это проверка доступности WHEP endpoint, а не полноценная WebRTC playback-сессия.
 - MP4 export реально запускает export и скачивает файл, поэтому этот probe дороже обычных playlist-запросов.
+- Retention RPC samples снимаются рядом с `/api/system/status` samples и не ждут отдельный интервал.
+  Они нужны, чтобы видеть реальный `Scheduler.metrics`, `DeleteQueue.stats`, активные delete tasks,
+  backlog, failures и дельты удалённых файлов/директорий/байт даже если dashboard snapshot кэширован
+  или HTTP status не успел получить queue stats за короткий timeout.
+  Если нужен только внешний API benchmark, используй `--skip-retention-rpc`.

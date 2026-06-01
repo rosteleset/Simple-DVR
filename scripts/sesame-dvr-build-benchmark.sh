@@ -21,6 +21,7 @@ OUTPUT_FILE=""
 RUN_MEDIA=1
 RUN_CPU=1
 RUN_DIRECT=1
+RUN_RETENTION=1
 
 usage() {
   cat <<'USAGE'
@@ -49,6 +50,7 @@ Options:
   --skip-media               Do not call media endpoints.
   --skip-cpu                 Do not run pidstat.
   --skip-direct              Do not run internal direct catalog lookup.
+  --skip-retention-rpc       Do not collect direct Retention Scheduler/DeleteQueue RPC samples.
   -h, --help                 Show help.
 
 SSH example:
@@ -79,6 +81,7 @@ while [[ $# -gt 0 ]]; do
     --skip-media) RUN_MEDIA=0; shift ;;
     --skip-cpu) RUN_CPU=0; shift ;;
     --skip-direct) RUN_DIRECT=0; shift ;;
+    --skip-retention-rpc) RUN_RETENTION=0; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -200,6 +203,123 @@ status_sample() {
         indexFailures: .retention.indexMutationQueue.failures
       }
     }'
+}
+
+retention_rpc_sample() {
+  local sample="$1"
+  local captured raw code release_bin="/opt/sesame-dvr/current/bin/sesame_dvr"
+
+  captured=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+  raw="$TMP_DIR/retention_rpc_${sample}.raw"
+
+  if [[ ! -x "$release_bin" ]]; then
+    jq -n \
+      --arg capturedAt "$captured" \
+      --argjson sample "$sample" \
+      '{sample: $sample, capturedAt: $capturedAt, available: false, reason: "release_rpc_not_found"}'
+    return
+  fi
+
+  # This runs inside the live BEAM VM and captures the planner/delete queue
+  # state without depending on the HTTP status snapshot cache.
+  code=$(cat <<ELIXIR
+normalize = fn rec, value ->
+  cond do
+    is_map(value) ->
+      value
+      |> Enum.map(fn {key, item} ->
+        key =
+          cond do
+            is_atom(key) -> Atom.to_string(key)
+            is_binary(key) -> key
+            true -> inspect(key)
+          end
+
+        {key, rec.(rec, item)}
+      end)
+      |> Map.new()
+
+    is_list(value) ->
+      Enum.map(value, &rec.(rec, &1))
+
+    is_tuple(value) ->
+      value
+      |> Tuple.to_list()
+      |> Enum.map(&rec.(rec, &1))
+
+    value in [nil, true, false] ->
+      value
+
+    is_atom(value) ->
+      Atom.to_string(value)
+
+    true ->
+      value
+  end
+end
+
+process_info = fn name ->
+  case Process.whereis(name) do
+    pid when is_pid(pid) ->
+      pid
+      |> :erlang.process_info([
+        :status,
+        :current_function,
+        :message_queue_len,
+        :memory,
+        :total_heap_size,
+        :reductions
+      ])
+      |> Map.new()
+
+    _other ->
+      nil
+  end
+end
+
+summarize_index_queue = fn stats ->
+  shards = Map.get(stats, :shards, [])
+  pending_values = Enum.map(shards, &Map.get(&1, :pending, 0))
+  max_pending = if pending_values == [], do: 0, else: Enum.max(pending_values)
+
+  stats
+  |> Map.drop([:shards])
+  |> Map.put(:shardsWithPending, Enum.count(pending_values, &(&1 > 0)))
+  |> Map.put(:maxShardPending, max_pending)
+  |> Map.put(:shardPendingTotal, Enum.sum(pending_values))
+end
+
+index_queue = SesameDvr.Retention.IndexMutationQueue.stats(5_000)
+
+payload = %{
+  sample: $sample,
+  capturedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
+  available: true,
+  planner: SesameDvr.Retention.Scheduler.metrics(5_000),
+  deleteQueue: SesameDvr.Retention.DeleteQueue.stats(5_000),
+  indexMutationQueue: summarize_index_queue.(index_queue),
+  processes: %{
+    scheduler: process_info.(SesameDvr.Retention.Scheduler),
+    deleteQueue: process_info.(SesameDvr.Retention.DeleteQueue),
+    indexMutationQueue: process_info.(SesameDvr.Retention.IndexMutationQueue)
+  }
+}
+
+normalize.(normalize, payload)
+|> Jason.encode!()
+|> IO.puts()
+ELIXIR
+)
+
+  if "$release_bin" rpc "$code" </dev/null >"$raw" 2>&1; then
+    tail -n 1 "$raw"
+  else
+    jq -n \
+      --arg capturedAt "$captured" \
+      --argjson sample "$sample" \
+      --arg raw "$(LC_ALL=C tail -c 1000 "$raw" 2>/dev/null || true)" \
+      '{sample: $sample, capturedAt: $capturedAt, available: false, reason: "rpc_failed", raw: $raw}'
+  fi
 }
 
 collect_api_timings() {
@@ -343,14 +463,28 @@ collect_cpu() {
 api_get "/api/system/version" | jq '.version' >"$TMP_DIR/version.json"
 
 : >"$TMP_DIR/status.jsonl"
+if [[ "$RUN_RETENTION" == "1" ]]; then
+  : >"$TMP_DIR/retention_rpc.jsonl"
+fi
+
 for sample in $(seq 1 "$STATUS_SAMPLES"); do
   status_sample "$sample" >>"$TMP_DIR/status.jsonl"
+
+  if [[ "$RUN_RETENTION" == "1" ]]; then
+    retention_rpc_sample "$sample" >>"$TMP_DIR/retention_rpc.jsonl"
+  fi
 
   if [[ "$sample" != "$STATUS_SAMPLES" ]]; then
     sleep "$STATUS_INTERVAL"
   fi
 done
 jq -s . "$TMP_DIR/status.jsonl" >"$TMP_DIR/status.json"
+
+if [[ "$RUN_RETENTION" == "1" ]]; then
+  jq -s '{available: true, samples: .}' "$TMP_DIR/retention_rpc.jsonl" >"$TMP_DIR/retention_rpc.json"
+else
+  jq -n '{available: false, reason: "skipped", samples: []}' >"$TMP_DIR/retention_rpc.json"
+fi
 
 collect_api_timings "$TMP_DIR/api.jsonl"
 jq -s . "$TMP_DIR/api.jsonl" >"$TMP_DIR/api.json"
@@ -393,6 +527,7 @@ jq -n \
   --arg endUnix "$END_UNIX" \
   --slurpfile version "$TMP_DIR/version.json" \
   --slurpfile status "$TMP_DIR/status.json" \
+  --slurpfile retention "$TMP_DIR/retention_rpc.json" \
   --slurpfile api "$TMP_DIR/api.json" \
   --slurpfile media "$TMP_DIR/media.json" \
   --slurpfile direct "$TMP_DIR/direct.json" \
@@ -413,6 +548,7 @@ jq -n \
     },
     version: $version[0],
     statusSamples: $status[0],
+    retentionRpc: $retention[0],
     apiTimings: $api[0],
     mediaTimings: $media[0],
     directArchiveLookup: $direct[0],
@@ -423,6 +559,23 @@ jq -n \
       finalStreams: ($status[0][-1].streams // null),
       finalMemory: ($status[0][-1].memory // null),
       finalRetention: ($status[0][-1].retention // null),
+      finalRetentionRpc: (($retention[0].samples // [])[-1] // null),
+      retentionDeletePendingMax: ([($retention[0].samples // [])[]? | .deleteQueue.pending? // empty] | max // null),
+      retentionDeleteFailuresMax: ([($retention[0].samples // [])[]? | .deleteQueue.failures? // empty] | max // null),
+      retentionPlannerTotalMsMax: ([($retention[0].samples // [])[]? | .planner.totalMs? // empty] | max // null),
+      retentionPlannerArchiveMsMax: ([($retention[0].samples // [])[]? | .planner.archiveMs? // empty] | max // null),
+      retentionDeleteBytesDelta: (
+        [($retention[0].samples // [])[]? | .deleteQueue.deletedBytes? // empty] as $values |
+        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
+      ),
+      retentionDeleteFilesDelta: (
+        [($retention[0].samples // [])[]? | .deleteQueue.deletedFiles? // empty] as $values |
+        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
+      ),
+      retentionDeleteDirsDelta: (
+        [($retention[0].samples // [])[]? | .deleteQueue.deletedDirs? // empty] as $values |
+        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
+      ),
       maxApiSeconds: ([$api[0][]?.timeSeconds] | max // null),
       maxMediaSeconds: ([$media[0][]?.timeSeconds] | max // null),
       directLookupAvgMs: (
@@ -444,6 +597,11 @@ jq -r '
     "memPct=\($s.finalMemory.memUsedPct | tostring)",
     "nativeRSSGB=\($s.finalMemory.ingestNativeRssGB | tostring)",
     "retention=\($s.finalRetention.status) deleteFailures=\($s.finalRetention.deleteFailures) indexFailures=\($s.finalRetention.indexFailures)",
+    "retentionRpcPendingMax=\($s.retentionDeletePendingMax)",
+    "retentionRpcPlannerTotalMsMax=\($s.retentionPlannerTotalMsMax)",
+    "retentionRpcDeleteBytesDelta=\($s.retentionDeleteBytesDelta)",
+    "retentionRpcDeleteFilesDelta=\($s.retentionDeleteFilesDelta)",
+    "retentionRpcDeleteDirsDelta=\($s.retentionDeleteDirsDelta)",
     "maxApiSeconds=\($s.maxApiSeconds)",
     "maxMediaSeconds=\($s.maxMediaSeconds)",
     "directLookupAvgMs=\($s.directLookupAvgMs)",
