@@ -216,6 +216,25 @@ struct Mp4BoxHeader {
     end: u64,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Mp4TfhdInfo {
+    track_id: Option<u32>,
+    default_sample_duration: Option<(u64, u32)>,
+}
+
+#[derive(Clone, Copy)]
+struct Mp4TfdtInfo {
+    version: u8,
+    value_offset: u64,
+    value: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Mp4TrunInfo {
+    content_offset: u64,
+    end: u64,
+}
+
 struct SharedState {
     stop: AtomicBool,
     input_watchdog_abort: AtomicBool,
@@ -4705,9 +4724,11 @@ fn close_direct_archive_segment(
         .write_trailer()
         .map_err(|e| format!("direct_write_trailer_failed:{e}"))?;
 
-    let mp4_info = patch_direct_archive_tfdt_with_advice(
+    let mp4_info =
+        patch_direct_archive_tfdt(&segment.target.tmp_path, &segment.stream_start_ticks)?;
+    patch_direct_archive_video_timeline_with_advice(
         &segment.target.tmp_path,
-        &segment.stream_start_ticks,
+        &segment.max_sample_durations,
     )?;
 
     if should_discard_direct_archive_segment(shared) {
@@ -4794,13 +4815,6 @@ fn patch_direct_archive_tfdt(
     patch_direct_archive_tfdt_inner(path, stream_start_ticks, false)
 }
 
-fn patch_direct_archive_tfdt_with_advice(
-    path: &str,
-    stream_start_ticks: &[Option<i64>],
-) -> Result<DirectArchiveMp4Info, String> {
-    patch_direct_archive_tfdt_inner(path, stream_start_ticks, true)
-}
-
 fn patch_direct_archive_tfdt_inner(
     path: &str,
     stream_start_ticks: &[Option<i64>],
@@ -4827,6 +4841,391 @@ fn patch_direct_archive_tfdt_inner(
         advise_file_dontneed(&file);
     }
     result
+}
+
+fn patch_direct_archive_video_timeline_with_advice(
+    path: &str,
+    max_sample_durations: &[Option<i64>],
+) -> Result<u32, String> {
+    patch_direct_archive_video_timeline_inner(path, max_sample_durations, true)
+}
+
+fn patch_direct_archive_video_timeline_inner(
+    path: &str,
+    max_sample_durations: &[Option<i64>],
+    advise_dontneed: bool,
+) -> Result<u32, String> {
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("direct_timeline_open_failed:{e}"))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("direct_timeline_metadata_failed:{e}"))?
+        .len();
+
+    let result = patch_mp4_video_timeline_range(&mut file, 0, file_len, max_sample_durations);
+    if result.is_ok() && advise_dontneed {
+        advise_file_dontneed(&file);
+    }
+    result
+}
+
+fn patch_mp4_video_timeline_range(
+    file: &mut fs::File,
+    start: u64,
+    end: u64,
+    max_sample_durations: &[Option<i64>],
+) -> Result<u32, String> {
+    let mut offset = start;
+    let mut patched_fragments = 0_u32;
+    let mut next_tfdt_by_stream = vec![None; max_sample_durations.len()];
+
+    while offset.saturating_add(8) <= end {
+        let Some(header) = read_mp4_box_header(file, offset, end)? else {
+            break;
+        };
+
+        if &header.kind == b"moof" {
+            patched_fragments = patched_fragments.saturating_add(patch_moof_video_timeline(
+                file,
+                offset.saturating_add(header.header_size),
+                header.end,
+                max_sample_durations,
+                &mut next_tfdt_by_stream,
+            )?);
+        }
+
+        if header.end <= offset {
+            return Err("direct_timeline_invalid_box_progress".to_string());
+        }
+
+        offset = header.end;
+    }
+
+    Ok(patched_fragments)
+}
+
+fn patch_moof_video_timeline(
+    file: &mut fs::File,
+    start: u64,
+    end: u64,
+    max_sample_durations: &[Option<i64>],
+    next_tfdt_by_stream: &mut [Option<u64>],
+) -> Result<u32, String> {
+    let mut offset = start;
+    let mut traf_index = 0usize;
+    let mut patched_fragments = 0_u32;
+
+    while offset.saturating_add(8) <= end {
+        let Some(header) = read_mp4_box_header(file, offset, end)? else {
+            break;
+        };
+
+        if &header.kind == b"traf" {
+            patched_fragments = patched_fragments.saturating_add(patch_traf_video_timeline(
+                file,
+                offset.saturating_add(header.header_size),
+                header.end,
+                traf_index,
+                max_sample_durations,
+                next_tfdt_by_stream,
+            )?);
+            traf_index = traf_index.saturating_add(1);
+        }
+
+        if header.end <= offset {
+            return Err("direct_timeline_invalid_moof_progress".to_string());
+        }
+
+        offset = header.end;
+    }
+
+    Ok(patched_fragments)
+}
+
+fn patch_traf_video_timeline(
+    file: &mut fs::File,
+    start: u64,
+    end: u64,
+    traf_index: usize,
+    max_sample_durations: &[Option<i64>],
+    next_tfdt_by_stream: &mut [Option<u64>],
+) -> Result<u32, String> {
+    let mut offset = start;
+    let mut tfhd = Mp4TfhdInfo::default();
+    let mut tfdt = None;
+    let mut truns = Vec::new();
+
+    while offset.saturating_add(8) <= end {
+        let Some(header) = read_mp4_box_header(file, offset, end)? else {
+            break;
+        };
+        let content_offset = offset.saturating_add(header.header_size);
+
+        if &header.kind == b"tfhd" {
+            tfhd = read_tfhd_info(file, content_offset, header.end)?;
+        } else if &header.kind == b"tfdt" {
+            tfdt = read_tfdt_info(file, content_offset, header.end)?;
+        } else if &header.kind == b"trun" {
+            truns.push(Mp4TrunInfo {
+                content_offset,
+                end: header.end,
+            });
+        }
+
+        if header.end <= offset {
+            return Err("direct_timeline_invalid_traf_progress".to_string());
+        }
+
+        offset = header.end;
+    }
+
+    let stream_index = tfhd
+        .track_id
+        .and_then(|id| id.checked_sub(1))
+        .map(|id| id as usize)
+        .filter(|index| *index < max_sample_durations.len())
+        .unwrap_or(traf_index);
+    let Some(max_duration) = max_sample_durations.get(stream_index).copied().flatten() else {
+        return Ok(0);
+    };
+    let Some(tfdt) = tfdt else {
+        return Ok(0);
+    };
+
+    let cap = mp4_sample_duration_cap(max_duration);
+    let mut replacement_duration = None;
+    for trun in &truns {
+        if let Some(duration) = find_sane_trun_duration(
+            file,
+            *trun,
+            tfhd.default_sample_duration.map(|(_, value)| value),
+            cap,
+        )? {
+            replacement_duration = Some(duration);
+            break;
+        }
+    }
+    let replacement_duration = replacement_duration.unwrap_or(cap);
+
+    if let Some((offset, default_duration)) = tfhd.default_sample_duration {
+        if default_duration > cap || default_duration == 0 {
+            write_u32_at(file, offset, replacement_duration)?;
+        }
+    }
+
+    // movenc can still serialize a bad first video duration into tfhd/trun even
+    // after the packet path clamps timestamps. The HLS playlist duration is
+    // already based on sane segment timing, so repair the fragment-local MP4
+    // timeline here: cap oversized video sample durations and make following
+    // tfdt values advance by the patched durations instead of by the bad source
+    // jump. Audio is intentionally left untouched to avoid changing AAC cadence.
+    let fragment_start = next_tfdt_by_stream
+        .get(stream_index)
+        .copied()
+        .flatten()
+        .unwrap_or(tfdt.value);
+    if fragment_start != tfdt.value {
+        write_tfdt_base_decode_time(file, tfdt.value_offset, tfdt.version, fragment_start)?;
+    }
+
+    let mut fragment_duration = 0_u64;
+    for trun in truns {
+        fragment_duration = fragment_duration.saturating_add(patch_trun_sample_durations(
+            file,
+            trun,
+            tfhd.default_sample_duration.map(|(_, value)| value),
+            replacement_duration,
+            cap,
+        )?);
+    }
+
+    if fragment_duration > 0 {
+        if let Some(next_tfdt) = next_tfdt_by_stream.get_mut(stream_index) {
+            *next_tfdt = Some(fragment_start.saturating_add(fragment_duration));
+        }
+        Ok(1)
+    } else {
+        Ok(0)
+    }
+}
+
+fn read_tfhd_info(
+    file: &mut fs::File,
+    content_offset: u64,
+    end: u64,
+) -> Result<Mp4TfhdInfo, String> {
+    if content_offset.saturating_add(8) > end {
+        return Err("direct_timeline_invalid_tfhd_size".to_string());
+    }
+
+    let flags = read_u32_at(file, content_offset)? & 0x00ff_ffff;
+    let mut offset = content_offset.saturating_add(4);
+    let track_id = Some(read_u32_at(file, offset)?);
+    offset = offset.saturating_add(4);
+    if flags & 0x000001 != 0 {
+        offset = offset.saturating_add(8);
+    }
+    if flags & 0x000002 != 0 {
+        offset = offset.saturating_add(4);
+    }
+
+    let default_sample_duration = if flags & 0x000008 != 0 {
+        if offset.saturating_add(4) > end {
+            return Err("direct_timeline_invalid_tfhd_duration".to_string());
+        }
+        let value = read_u32_at(file, offset)?;
+        Some((offset, value))
+    } else {
+        None
+    };
+
+    Ok(Mp4TfhdInfo {
+        track_id,
+        default_sample_duration,
+    })
+}
+
+fn read_tfdt_info(
+    file: &mut fs::File,
+    content_offset: u64,
+    end: u64,
+) -> Result<Option<Mp4TfdtInfo>, String> {
+    if content_offset.saturating_add(8) > end {
+        return Ok(None);
+    }
+
+    let mut version = [0_u8; 1];
+    read_exact_at(file, content_offset, &mut version)?;
+    let value_offset = content_offset.saturating_add(4);
+    let value_size = if version[0] == 1 { 8 } else { 4 };
+
+    if value_offset.saturating_add(value_size) > end {
+        return Err("direct_timeline_invalid_tfdt_size".to_string());
+    }
+
+    Ok(Some(Mp4TfdtInfo {
+        version: version[0],
+        value_offset,
+        value: read_tfdt_base_decode_time(file, value_offset, version[0])?,
+    }))
+}
+
+fn find_sane_trun_duration(
+    file: &mut fs::File,
+    trun: Mp4TrunInfo,
+    default_sample_duration: Option<u32>,
+    cap: u32,
+) -> Result<Option<u32>, String> {
+    if default_sample_duration.is_some_and(|duration| duration > 0 && duration <= cap) {
+        return Ok(default_sample_duration);
+    }
+    scan_trun_durations(file, trun, cap, None).map(|(_, duration)| duration)
+}
+
+fn patch_trun_sample_durations(
+    file: &mut fs::File,
+    trun: Mp4TrunInfo,
+    default_sample_duration: Option<u32>,
+    replacement_duration: u32,
+    cap: u32,
+) -> Result<u64, String> {
+    let default_duration = default_sample_duration
+        .filter(|duration| *duration > 0 && *duration <= cap)
+        .unwrap_or(replacement_duration);
+    scan_trun_durations(
+        file,
+        trun,
+        cap,
+        Some((default_duration, replacement_duration)),
+    )
+    .map(|(duration_sum, _)| duration_sum)
+}
+
+fn scan_trun_durations(
+    file: &mut fs::File,
+    trun: Mp4TrunInfo,
+    cap: u32,
+    patch: Option<(u32, u32)>,
+) -> Result<(u64, Option<u32>), String> {
+    let content_offset = trun.content_offset;
+    if content_offset.saturating_add(8) > trun.end {
+        return Err("direct_timeline_invalid_trun_size".to_string());
+    }
+
+    let flags = read_u32_at(file, content_offset)? & 0x00ff_ffff;
+    let sample_count = read_u32_at(file, content_offset.saturating_add(4))?;
+    let has_duration = flags & 0x000100 != 0;
+    let has_size = flags & 0x000200 != 0;
+    let has_flags = flags & 0x000400 != 0;
+    let has_cto = flags & 0x000800 != 0;
+    let mut offset = content_offset.saturating_add(8);
+
+    if flags & 0x000001 != 0 {
+        offset = offset.saturating_add(4);
+    }
+    if flags & 0x000004 != 0 {
+        offset = offset.saturating_add(4);
+    }
+
+    let mut duration_sum = 0_u64;
+    let mut first_sane_duration = None;
+
+    for _ in 0..sample_count {
+        let duration = if has_duration {
+            if offset.saturating_add(4) > trun.end {
+                return Err("direct_timeline_invalid_trun_duration".to_string());
+            }
+            let duration_offset = offset;
+            let duration = read_u32_at(file, duration_offset)?;
+            offset = offset.saturating_add(4);
+
+            let patched_duration = if let Some((_default_duration, replacement_duration)) = patch {
+                if duration == 0 || duration > cap {
+                    write_u32_at(file, duration_offset, replacement_duration)?;
+                    replacement_duration
+                } else {
+                    duration
+                }
+            } else {
+                duration
+            };
+
+            if first_sane_duration.is_none() && patched_duration > 0 && patched_duration <= cap {
+                first_sane_duration = Some(patched_duration);
+            }
+
+            patched_duration
+        } else if let Some((default_duration, _replacement_duration)) = patch {
+            default_duration
+        } else {
+            0
+        };
+
+        duration_sum = duration_sum.saturating_add(u64::from(duration));
+
+        if has_size {
+            offset = offset.saturating_add(4);
+        }
+        if has_flags {
+            offset = offset.saturating_add(4);
+        }
+        if has_cto {
+            offset = offset.saturating_add(4);
+        }
+
+        if offset > trun.end {
+            return Err("direct_timeline_trun_out_of_bounds".to_string());
+        }
+    }
+
+    Ok((duration_sum, first_sane_duration))
+}
+
+fn mp4_sample_duration_cap(max_duration: i64) -> u32 {
+    u32::try_from(max_duration.max(1)).unwrap_or(u32::MAX)
 }
 
 fn patch_direct_archive_mfhd_sequence_with_advice(
@@ -5175,6 +5574,19 @@ fn read_exact_at(file: &mut fs::File, offset: u64, buffer: &mut [u8]) -> Result<
         .map_err(|e| format!("direct_tfdt_seek_failed:{e}"))?;
     file.read_exact(buffer)
         .map_err(|e| format!("direct_tfdt_read_failed:{e}"))
+}
+
+fn read_u32_at(file: &mut fs::File, offset: u64) -> Result<u32, String> {
+    let mut value = [0_u8; 4];
+    read_exact_at(file, offset, &mut value)?;
+    Ok(u32::from_be_bytes(value))
+}
+
+fn write_u32_at(file: &mut fs::File, offset: u64, value: u32) -> Result<(), String> {
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| format!("direct_timeline_seek_failed:{e}"))?;
+    file.write_all(&value.to_be_bytes())
+        .map_err(|e| format!("direct_timeline_write_failed:{e}"))
 }
 
 fn sha256_hex_range(file: &mut fs::File, offset: u64, length: u64) -> Result<String, String> {
@@ -8463,6 +8875,40 @@ mod tests {
         assert_eq!(values, vec![42, 43]);
     }
 
+    #[test]
+    fn patch_direct_archive_video_timeline_caps_first_fragment_duration() {
+        let mut bytes = Vec::new();
+        bytes.extend(mp4_box_for_test(b"ftyp", &[0, 0, 0, 0]));
+        bytes.extend(video_timeline_moof_for_test(
+            1,
+            1_000,
+            10_000,
+            &[10_000, 40, 40],
+        ));
+        bytes.extend(video_timeline_moof_for_test(1, 11_080, 40, &[40, 40]));
+
+        let path = std::env::temp_dir().join(format!(
+            "sesame-dvr-video-timeline-test-{}-{}.mp4",
+            std::process::id(),
+            unix_epoch_ms()
+        ));
+        fs::write(&path, bytes).unwrap();
+
+        let patched_fragments =
+            patch_direct_archive_video_timeline_inner(path.to_str().unwrap(), &[Some(90)], false)
+                .unwrap();
+        let patched = fs::read(&path).unwrap();
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(patched_fragments, 2);
+        assert_eq!(tfdt_values_for_test(&patched), vec![1_000, 1_120]);
+        assert_eq!(tfhd_default_durations_for_test(&patched), vec![40, 40]);
+        assert_eq!(
+            trun_sample_durations_for_test(&patched),
+            vec![vec![40, 40, 40], vec![40, 40]]
+        );
+    }
+
     fn tfdt_moof_for_test(track_id: u32, base_decode_time: u64) -> Vec<u8> {
         let mut tfhd = vec![0, 0, 0, 0];
         tfhd.extend(track_id.to_be_bytes());
@@ -8478,6 +8924,88 @@ mod tests {
         let mut mfhd = vec![0, 0, 0, 0];
         mfhd.extend(sequence_number.to_be_bytes());
         mp4_box_for_test(b"moof", &mp4_box_for_test(b"mfhd", &mfhd))
+    }
+
+    fn video_timeline_moof_for_test(
+        track_id: u32,
+        base_decode_time: u64,
+        default_sample_duration: u32,
+        sample_durations: &[u32],
+    ) -> Vec<u8> {
+        let mut tfhd = vec![0, 0, 0, 8];
+        tfhd.extend(track_id.to_be_bytes());
+        tfhd.extend(default_sample_duration.to_be_bytes());
+        let mut tfdt = vec![1, 0, 0, 0];
+        tfdt.extend(base_decode_time.to_be_bytes());
+        let mut trun = vec![0, 0, 1, 0];
+        trun.extend((sample_durations.len() as u32).to_be_bytes());
+        for duration in sample_durations {
+            trun.extend(duration.to_be_bytes());
+        }
+
+        let mut traf = Vec::new();
+        traf.extend(mp4_box_for_test(b"tfhd", &tfhd));
+        traf.extend(mp4_box_for_test(b"tfdt", &tfdt));
+        traf.extend(mp4_box_for_test(b"trun", &trun));
+        mp4_box_for_test(b"moof", &mp4_box_for_test(b"traf", &traf))
+    }
+
+    fn tfdt_values_for_test(bytes: &[u8]) -> Vec<u64> {
+        bytes
+            .windows(4)
+            .enumerate()
+            .filter_map(|(index, window)| {
+                if window == b"tfdt" {
+                    let value_offset = index + 8;
+                    Some(u64::from_be_bytes(
+                        bytes[value_offset..value_offset + 8].try_into().unwrap(),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    fn tfhd_default_durations_for_test(bytes: &[u8]) -> Vec<u32> {
+        bytes
+            .windows(4)
+            .enumerate()
+            .filter_map(|(index, window)| {
+                if window == b"tfhd" {
+                    let value_offset = index + 12;
+                    Some(u32::from_be_bytes(
+                        bytes[value_offset..value_offset + 4].try_into().unwrap(),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    fn trun_sample_durations_for_test(bytes: &[u8]) -> Vec<Vec<u32>> {
+        bytes
+            .windows(4)
+            .enumerate()
+            .filter_map(|(index, window)| {
+                if window != b"trun" {
+                    return None;
+                }
+
+                let sample_count =
+                    u32::from_be_bytes(bytes[index + 8..index + 12].try_into().unwrap()) as usize;
+                let mut offset = index + 12;
+                let mut durations = Vec::new();
+                for _ in 0..sample_count {
+                    durations.push(u32::from_be_bytes(
+                        bytes[offset..offset + 4].try_into().unwrap(),
+                    ));
+                    offset += 4;
+                }
+                Some(durations)
+            })
+            .collect()
     }
 
     fn mp4_box_for_test(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
