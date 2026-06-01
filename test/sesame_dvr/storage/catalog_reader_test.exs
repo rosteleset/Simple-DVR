@@ -258,7 +258,7 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
-  test "can read archive range directly from hour indexes without camera index" do
+  test "can read archive range directly from hour indexes without camera or volume index" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
     hour_key = "2026/05/09/16"
@@ -273,6 +273,7 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     assert {:ok, _index} = HourIndex.rebuild("cam1", hour_key, hour_path)
     assert {:ok, _index} = VolumeIndex.rebuild(volume, camera_names: ["cam1"])
     _ = File.rm(CameraIndex.path(volume, "cam1"))
+    _ = File.rm(VolumeIndex.path(volume))
 
     assert [
              %{relative: "2026/05/09/16/1778342400000.fmp4", volume_id: "dvr-a"}

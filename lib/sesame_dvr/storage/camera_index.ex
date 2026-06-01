@@ -363,7 +363,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     hour_keys = hour_keys_for_range(from_unix, to_unix, segment_duration)
 
     config
-    |> storage_volumes(camera_name, opts)
+    |> online_storage_volumes(opts)
     |> Enum.flat_map(fn volume ->
       Enum.flat_map(hour_keys, fn hour_key ->
         direct_hour_entries_in_range(
@@ -376,6 +376,20 @@ defmodule SesameDvr.Storage.CameraIndex do
           opts
         )
       end)
+    end)
+  end
+
+  defp online_storage_volumes(%Config{} = config, opts) do
+    online_ids = online_volume_ids(Keyword.get(opts, :status_snapshot))
+
+    # Direct hour lookup already probes a bounded set of deterministic
+    # volume/hour paths. Loading the volume index just to prove a camera may be
+    # present turns cold playback reads into multi-megabyte index reads, which
+    # is exactly the hot-path work this mode is meant to avoid.
+    config
+    |> Config.storage_volumes()
+    |> Enum.filter(fn volume ->
+      volume.enabled != false and (is_nil(online_ids) or MapSet.member?(online_ids, volume.id))
     end)
   end
 
