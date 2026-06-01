@@ -199,17 +199,19 @@ defmodule SesameDvr.Timelapse.Generator do
     start_ms = start_unix * 1_000
     end_ms = end_unix * 1_000
 
-    existing = timelapse_entries(config, camera.name, start_ms, end_ms)
-    existing_chunks = timelapse_chunk_records(config, camera, start_ms, end_ms)
+    if playlist_backfill_enabled?() do
+      existing = timelapse_entries(config, camera.name, start_ms, end_ms)
+      existing_chunks = timelapse_chunk_records(config, camera, start_ms, end_ms)
 
-    maybe_backfill_timelapse_entries(
-      config,
-      camera,
-      start_unix,
-      end_unix,
-      existing,
-      existing_chunks
-    )
+      maybe_backfill_timelapse_entries(
+        config,
+        camera,
+        start_unix,
+        end_unix,
+        existing,
+        existing_chunks
+      )
+    end
 
     entries = build_playlist_entries(config, camera, start_ms, end_ms)
 
@@ -412,19 +414,17 @@ defmodule SesameDvr.Timelapse.Generator do
   end
 
   defp build_playlist_entries(config, camera, start_ms, end_ms) do
-    full_playlist? = is_nil(start_ms) and is_nil(end_ms)
-
     chunk_records =
       timelapse_chunk_records(config, camera, start_ms, end_ms,
-        prefer_catalog: full_playlist?,
-        seed_catalog: full_playlist?,
-        scan_unindexed: not full_playlist?,
-        validate_index_files: not full_playlist?
+        prefer_catalog: true,
+        seed_catalog: true,
+        scan_unindexed: false,
+        validate_index_files: false
       )
 
     raw_entries =
-      if full_playlist? and chunk_records != [] do
-        # Full timelapse playback is a compact VOD assembled from prepared chunks.
+      if chunk_records != [] do
+        # Timelapse playback/export is a compact VOD assembled from prepared chunks.
         # The media path must not rebuild that VOD by walking raw frame folders.
         []
       else
