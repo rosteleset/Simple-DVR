@@ -705,42 +705,6 @@
                 <div class="chart-card">
                   <div class="chart-card-head">
                     <div class="chart-title">
-                      <span class="chart-icon is-beam">◇</span>
-                      <h3>BEAM RSS / native</h3>
-                    </div>
-                    <div class="chart-values">
-                      <span class="chart-value is-beam-runtime"><strong id="history-beam-runtime-current">-</strong><small>runtime</small></span>
-                      <span class="chart-value is-beam-rss"><strong id="history-beam-current">-</strong><small>RSS/native</small></span>
-                    </div>
-                  </div>
-                  <canvas id="beam-history-chart" class="history-chart" height="170"></canvas>
-                  <div class="chart-legend">
-                    <span class="legend-item is-beam-runtime">BEAM runtime</span>
-                    <span class="legend-item is-beam-rss">BEAM RSS / native</span>
-                  </div>
-                  <div class="chart-note" id="history-beam-note">-</div>
-                </div>
-
-                <div class="chart-card">
-                  <div class="chart-card-head">
-                    <div class="chart-title">
-                      <span class="chart-icon is-disk">▤</span>
-                      <h3>Диск</h3>
-                    </div>
-                    <strong id="history-disk-current">-</strong>
-                  </div>
-                  <canvas id="disk-history-chart" class="history-chart" height="170"></canvas>
-                  <div class="chart-legend" id="history-disk-legend">
-                    <span class="legend-item is-root-disk">/</span>
-                    <span class="legend-item is-dvr-disk">DVR</span>
-                  </div>
-                  <div class="chart-meter"><span id="history-disk-meter"></span></div>
-                  <div class="chart-note" id="history-disk-note">-</div>
-                </div>
-
-                <div class="chart-card">
-                  <div class="chart-card-head">
-                    <div class="chart-title">
                       <span class="chart-icon is-disk">⇅</span>
                       <h3>Поток файлов</h3>
                     </div>
@@ -790,14 +754,16 @@
                       <h3>Заполнение хранилища</h3>
                     </div>
                     <div class="chart-values">
-                      <span class="chart-value is-storage-free"><strong id="history-storage-available-current">-</strong><small>Свободно</small></span>
+                      <span class="chart-value is-storage-total"><strong id="history-storage-total-current">-</strong><small>Всего</small></span>
+                      <span class="chart-value is-storage-used"><strong id="history-storage-used-current">-</strong><small>Занято</small></span>
                       <span class="chart-value is-storage-max"><strong id="history-storage-max-used-current">-</strong><small>Макс. том</small></span>
-                      <span class="chart-value is-storage-high"><strong id="history-storage-high-volumes-current">-</strong><small>Выше порога</small></span>
                     </div>
                   </div>
                   <canvas id="storage-pressure-history-chart" class="history-chart" height="170"></canvas>
                   <div class="chart-legend">
-                    <span class="legend-item is-storage-free">Свободно</span>
+                    <span class="legend-item is-storage-total">Всего</span>
+                    <span class="legend-item is-storage-used">Занято</span>
+                    <span class="legend-item is-storage-free">Доступно</span>
                     <span class="legend-item is-storage-max">Макс. том</span>
                     <span class="legend-item is-storage-high">Выше порога</span>
                     <span class="legend-item is-storage-full">Full</span>
@@ -827,6 +793,42 @@
                     <span class="legend-item is-stream-archive-missing">Не пишут архив</span>
                   </div>
                   <div class="chart-note" id="history-stream-count-note">-</div>
+                </div>
+
+                <div class="chart-card">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
+                      <span class="chart-icon is-beam">◇</span>
+                      <h3>BEAM RSS / native</h3>
+                    </div>
+                    <div class="chart-values">
+                      <span class="chart-value is-beam-runtime"><strong id="history-beam-runtime-current">-</strong><small>runtime</small></span>
+                      <span class="chart-value is-beam-rss"><strong id="history-beam-current">-</strong><small>RSS/native</small></span>
+                    </div>
+                  </div>
+                  <canvas id="beam-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-beam-runtime">BEAM runtime</span>
+                    <span class="legend-item is-beam-rss">BEAM RSS / native</span>
+                  </div>
+                  <div class="chart-note" id="history-beam-note">-</div>
+                </div>
+
+                <div class="chart-card">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
+                      <span class="chart-icon is-disk">▤</span>
+                      <h3>Диск</h3>
+                    </div>
+                    <strong id="history-disk-current">-</strong>
+                  </div>
+                  <canvas id="disk-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend" id="history-disk-legend">
+                    <span class="legend-item is-root-disk">/</span>
+                    <span class="legend-item is-dvr-disk">DVR</span>
+                  </div>
+                  <div class="chart-meter"><span id="history-disk-meter"></span></div>
+                  <div class="chart-note" id="history-disk-note">-</div>
                 </div>
               </div>
             </section>

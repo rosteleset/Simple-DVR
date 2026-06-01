@@ -677,8 +677,12 @@ tr:last-child td {
 }
 
 .chart-value.is-delete-active strong,
-.chart-value.is-storage-free strong {
+.chart-value.is-storage-used strong {
   color: #2aa876;
+}
+
+.chart-value.is-storage-total strong {
+  color: #5b84ff;
 }
 
 .chart-value.is-delete-workers strong {
@@ -914,13 +918,21 @@ body.chart-fullscreen-open {
   color: #b96500;
 }
 
+.legend-item.is-storage-total {
+  color: #5b84ff;
+}
+
 .legend-item.is-delete-queued {
   color: #5b84ff;
 }
 
 .legend-item.is-delete-active,
-.legend-item.is-storage-free {
+.legend-item.is-storage-used {
   color: #2aa876;
+}
+
+.legend-item.is-storage-free {
+  color: #8b949e;
 }
 
 .legend-item.is-delete-workers {

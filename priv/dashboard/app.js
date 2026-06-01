@@ -52,9 +52,9 @@
     historyDeleteQueuePendingCurrent: document.getElementById("history-delete-queue-pending-current"),
     historyDeleteQueueActiveCurrent: document.getElementById("history-delete-queue-active-current"),
     historyDeleteQueueWorkersCurrent: document.getElementById("history-delete-queue-workers-current"),
-    historyStorageAvailableCurrent: document.getElementById("history-storage-available-current"),
+    historyStorageTotalCurrent: document.getElementById("history-storage-total-current"),
+    historyStorageUsedCurrent: document.getElementById("history-storage-used-current"),
     historyStorageMaxUsedCurrent: document.getElementById("history-storage-max-used-current"),
-    historyStorageHighVolumesCurrent: document.getElementById("history-storage-high-volumes-current"),
     historyStreamConfigOnCurrent: document.getElementById("history-stream-config-on-current"),
     historyStreamRuntimeOnCurrent: document.getElementById("history-stream-runtime-on-current"),
     historyStreamArchiveWritingCurrent: document.getElementById("history-stream-archive-writing-current"),
@@ -295,9 +295,9 @@
     setText(els.historyDeleteQueuePendingCurrent, formatCount(latest.deleteQueuePendingTasks));
     setText(els.historyDeleteQueueActiveCurrent, formatCount(latest.deleteQueueActiveTasks));
     setText(els.historyDeleteQueueWorkersCurrent, formatCount(latest.deleteQueueActiveWorkers));
-    setText(els.historyStorageAvailableCurrent, formatBytes(latest.storageTotalAvailableBytes));
+    setText(els.historyStorageTotalCurrent, formatBytes(latest.storageTotalBytes));
+    setText(els.historyStorageUsedCurrent, formatBytes(historyStorageUsedBytes(latest)));
     setText(els.historyStorageMaxUsedCurrent, formatPercent(latest.storageMaxVolumeUsedPercent));
-    setText(els.historyStorageHighVolumesCurrent, formatCount(latest.storageVolumesAboveHighWatermark));
     setText(els.historyStreamConfigOnCurrent, formatCount(latest.streamConfigOn));
     setText(els.historyStreamRuntimeOnCurrent, formatCount(latest.streamRuntimeOn));
     setText(els.historyStreamArchiveWritingCurrent, formatCount(latest.streamArchiveWriting));
@@ -375,7 +375,8 @@
     drawTimeChart(els.storagePressureHistoryChart, samples, {
       unit: "TB / %",
       series: [
-        { key: "storageTotalAvailableBytes", label: tr("available", "Свободно"), color: "#2aa876", scale: bytesToTb, format: formatBytes },
+        { key: "storageTotalBytes", label: tr("storageTotal", "Всего"), color: "#5b84ff", scale: bytesToTb, format: formatBytes },
+        { label: tr("storageOccupied", "Занято"), color: "#2aa876", value: historyStorageUsedBytes, scale: bytesToTb, format: formatBytes },
         { key: "storageMaxVolumeUsedPercent", label: tr("maxVolumeUsed", "Макс. том"), color: "#e06b2f", format: formatPercent },
         { key: "storageVolumesAboveHighWatermark", label: tr("volumesAboveWatermark", "Выше порога"), color: "#b96500", format: formatCount },
         { key: "storageVolumesFull", label: tr("fullVolumes", "Full"), color: "#d6534a", format: formatCount, dash: [5, 4] }
@@ -970,11 +971,20 @@
     if (!row) return "-";
 
     return [
-      `${tr("available", "Свободно")} ${formatBytes(row.storageTotalAvailableBytes)}`,
+      `${tr("available", "Доступно")} ${formatBytes(row.storageTotalAvailableBytes)}`,
+      `${tr("storageTotal", "Всего")} ${formatBytes(row.storageTotalBytes)}`,
+      `${tr("storageOccupied", "Занято")} ${formatBytes(historyStorageUsedBytes(row))}`,
       `${tr("maxVolumeUsed", "Макс. том")} ${formatPercent(row.storageMaxVolumeUsedPercent)}`,
       `${tr("volumesAboveWatermark", "Выше порога")} ${formatCount(row.storageVolumesAboveHighWatermark)} / ${formatCount(row.storagePressureVolumes)}`,
       `${tr("fullVolumes", "Full")} ${formatCount(row.storageVolumesFull)}`
     ].join(" · ");
+  }
+
+  function historyStorageUsedBytes(row) {
+    const total = numberOrNull(row && row.storageTotalBytes);
+    const available = numberOrNull(row && row.storageTotalAvailableBytes);
+    if (total == null || available == null) return null;
+    return Math.max(total - available, 0);
   }
 
   function historyStreamCountNote(row) {
