@@ -43,6 +43,7 @@ const RTP_TIMESTAMP_WRAP_THRESHOLD: i64 = 1_i64 << 31;
 const TIMESTAMP_GAP_CLAMP_MULTIPLIER: i64 = 5;
 const SANE_DURATION_MAX_MULTIPLIER: i64 = 10_000;
 const DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER: i64 = 100;
+const DIRECT_ARCHIVE_VIDEO_MAX_SAMPLE_SECONDS: i64 = 1;
 const DIRECT_ARCHIVE_MP4_MOVFLAGS: &str =
     "+frag_keyframe+empty_moov+default_base_moof+skip_trailer";
 const STATIC_IMAGE_TIME_BASE: Rational = Rational(1, 1000);
@@ -4365,15 +4366,23 @@ fn write_direct_archive_packet_with_time_base(
         .stream(mapped)
         .ok_or_else(|| "output_stream_missing".to_string())?;
     let output_time_base = ost.time_base();
+    let max_sample_duration =
+        direct_archive_max_sample_duration_ticks(info.medium, output_time_base);
+    let max_duration_multiplier = if max_sample_duration.is_some() {
+        DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER
+    } else {
+        SANE_DURATION_MAX_MULTIPLIER
+    };
 
     let timestamp_start = Instant::now();
     packet.rescale_ts(input_time_base, output_time_base);
-    normalize_packet_duration_with_max_multiplier(
+    normalize_packet_duration_with_limits(
         &mut packet,
         input_time_base,
         output_time_base,
         generated_duration,
-        DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER,
+        max_duration_multiplier,
+        max_sample_duration,
     );
     packet.set_position(-1);
     packet.set_stream(mapped);
@@ -4398,12 +4407,13 @@ fn write_direct_archive_packet_with_time_base(
 
     let write_start = Instant::now();
     let interleaved_output = segment.pending_packets.len() > 1;
-    write_packet_with_next_duration_with_max_multiplier(
+    write_packet_with_next_duration_with_limits(
         packet,
         &mut segment.pending_packets[mapped],
         &mut segment.octx,
         interleaved_output,
-        DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER,
+        max_duration_multiplier,
+        max_sample_duration,
     )
     .map(|result| {
         add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
@@ -5386,20 +5396,95 @@ fn normalize_packet_duration_with_max_multiplier(
     estimated_input_duration: i64,
     max_multiplier: i64,
 ) {
-    let estimated_output_duration = estimated_input_duration
+    normalize_packet_duration_with_limits(
+        packet,
+        input_time_base,
+        output_time_base,
+        estimated_input_duration,
+        max_multiplier,
+        None,
+    );
+}
+
+fn normalize_packet_duration_with_limits(
+    packet: &mut ffmpeg::Packet,
+    input_time_base: Rational,
+    output_time_base: Rational,
+    estimated_input_duration: i64,
+    max_multiplier: i64,
+    max_duration: Option<i64>,
+) {
+    let mut estimated_output_duration = estimated_input_duration
         .max(1)
         .rescale(input_time_base, output_time_base)
         .max(1);
+    estimated_output_duration = cap_duration(estimated_output_duration, max_duration);
 
-    let duration = sane_duration_with_max_multiplier(
+    let duration = sane_packet_duration_with_limits(
         packet.duration(),
         estimated_output_duration,
         max_multiplier,
+        max_duration,
     );
 
     if packet.duration() != duration {
         packet.set_duration(duration);
     }
+}
+
+fn cap_duration(duration: i64, max_duration: Option<i64>) -> i64 {
+    let duration = duration.max(1);
+
+    match max_duration {
+        Some(max_duration) => duration.min(max_duration.max(1)),
+        None => duration,
+    }
+}
+
+fn direct_archive_max_sample_duration_ticks(
+    medium: media::Type,
+    time_base: Rational,
+) -> Option<i64> {
+    if medium == media::Type::Video {
+        Some(duration_seconds_to_ticks(
+            DIRECT_ARCHIVE_VIDEO_MAX_SAMPLE_SECONDS,
+            time_base,
+        ))
+    } else {
+        None
+    }
+}
+
+fn duration_seconds_to_ticks(seconds: i64, time_base: Rational) -> i64 {
+    if seconds <= 0 || time_base.0 <= 0 || time_base.1 <= 0 {
+        return 1;
+    }
+
+    let numerator = i128::from(seconds) * i128::from(time_base.1);
+    let denominator = i128::from(time_base.0);
+
+    if denominator <= 0 {
+        return 1;
+    }
+
+    let rounded = (numerator + denominator / 2) / denominator;
+    rounded.clamp(1, i128::from(i64::MAX)) as i64
+}
+
+fn sane_packet_duration_with_limits(
+    duration: i64,
+    estimated_duration: i64,
+    max_multiplier: i64,
+    max_duration: Option<i64>,
+) -> i64 {
+    cap_duration(
+        sane_duration_with_max_multiplier(
+            duration,
+            cap_duration(estimated_duration, max_duration),
+            max_multiplier,
+        ),
+        max_duration,
+    )
 }
 
 fn sane_duration(duration: i64, estimated_duration: i64) -> i64 {
@@ -6477,14 +6562,33 @@ fn write_packet_with_next_duration_with_max_multiplier(
     interleaved: bool,
     max_duration_multiplier: i64,
 ) -> Result<(), String> {
+    write_packet_with_next_duration_with_limits(
+        packet,
+        pending_packet,
+        octx,
+        interleaved,
+        max_duration_multiplier,
+        None,
+    )
+}
+
+fn write_packet_with_next_duration_with_limits(
+    packet: ffmpeg::Packet,
+    pending_packet: &mut Option<ffmpeg::Packet>,
+    octx: &mut format::context::Output,
+    interleaved: bool,
+    max_duration_multiplier: i64,
+    max_duration: Option<i64>,
+) -> Result<(), String> {
     let current_dts = packet.dts();
 
     if let Some(mut previous_packet) = pending_packet.replace(packet) {
-        let duration = duration_from_next_dts_with_max_multiplier(
+        let duration = duration_from_next_dts_with_limits(
             previous_packet.dts(),
             current_dts,
             previous_packet.duration(),
             max_duration_multiplier,
+            max_duration,
         );
         previous_packet.set_duration(duration);
         write_packet_to_output(&previous_packet, octx, interleaved)?;
@@ -7742,14 +7846,25 @@ fn duration_from_next_dts_with_max_multiplier(
     fallback: i64,
     max_multiplier: i64,
 ) -> i64 {
-    let fallback = fallback.max(1);
+    duration_from_next_dts_with_limits(previous_dts, current_dts, fallback, max_multiplier, None)
+}
+
+fn duration_from_next_dts_with_limits(
+    previous_dts: Option<i64>,
+    current_dts: Option<i64>,
+    fallback: i64,
+    max_multiplier: i64,
+    max_duration: Option<i64>,
+) -> i64 {
+    let fallback = cap_duration(fallback, max_duration);
 
     match (previous_dts, current_dts) {
         (Some(previous_dts), Some(current_dts)) if current_dts > previous_dts => {
-            sane_duration_with_max_multiplier(
+            sane_packet_duration_with_limits(
                 current_dts.saturating_sub(previous_dts),
                 fallback,
                 max_multiplier,
+                max_duration,
             )
         }
         _other => fallback,
@@ -7953,6 +8068,38 @@ mod tests {
     }
 
     #[test]
+    fn direct_archive_video_duration_cap_rejects_bad_frame_rate_fallbacks() {
+        let max_duration = Some(duration_seconds_to_ticks(1, Rational(1, 90_000)));
+
+        assert_eq!(
+            sane_packet_duration_with_limits(
+                25_432_000,
+                25_432_000,
+                DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER,
+                max_duration,
+            ),
+            90_000
+        );
+    }
+
+    #[test]
+    fn direct_archive_audio_duration_uses_regular_copy_tolerance() {
+        let mut packet = Packet::empty();
+        packet.set_duration(1_024);
+
+        normalize_packet_duration_with_limits(
+            &mut packet,
+            Rational(1, 8_000),
+            Rational(1, 8_000),
+            1,
+            SANE_DURATION_MAX_MULTIPLIER,
+            None,
+        );
+
+        assert_eq!(packet.duration(), 1_024);
+    }
+
+    #[test]
     fn duration_from_next_dts_prefers_observed_delta() {
         assert_eq!(
             duration_from_next_dts(Some(10_000), Some(10_510), 3600),
@@ -7968,13 +8115,24 @@ mod tests {
     #[test]
     fn direct_archive_duration_from_next_dts_clamps_short_hls_freeze_gap() {
         assert_eq!(
-            duration_from_next_dts_with_max_multiplier(
+            duration_from_next_dts_with_limits(
                 Some(0),
                 Some(810_000),
                 4_500,
-                DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER
+                DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER,
+                Some(90_000),
             ),
             4_500
+        );
+        assert_eq!(
+            duration_from_next_dts_with_limits(
+                Some(0),
+                Some(25_432_000),
+                25_432_000,
+                DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER,
+                Some(90_000),
+            ),
+            90_000
         );
     }
 
@@ -7993,12 +8151,13 @@ mod tests {
         first.set_dts(Some(0));
         first.set_pts(Some(0));
         first.set_duration(810_000);
-        normalize_packet_duration_with_max_multiplier(
+        normalize_packet_duration_with_limits(
             &mut first,
             Rational(1, 90_000),
             Rational(1, 90_000),
             4_500,
             DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER,
+            Some(90_000),
         );
         normalize_packet_timestamps(&mut first, &mut state, &plan, true);
         force_monotonic_direct_archive_timestamps(&mut first, &mut state, None);
@@ -8007,12 +8166,13 @@ mod tests {
         second.set_dts(Some(810_000));
         second.set_pts(Some(810_000));
         second.set_duration(4_500);
-        normalize_packet_duration_with_max_multiplier(
+        normalize_packet_duration_with_limits(
             &mut second,
             Rational(1, 90_000),
             Rational(1, 90_000),
             4_500,
             DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER,
+            Some(90_000),
         );
         let previous_dts = state.last_dts;
         normalize_packet_timestamps(&mut second, &mut state, &plan, true);
