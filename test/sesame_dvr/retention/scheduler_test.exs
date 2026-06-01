@@ -22,6 +22,9 @@ defmodule SesameDvr.Retention.SchedulerTest do
     old_backlog_delay =
       Application.get_env(:sesame_dvr, :retention_delete_backlog_cursor_catchup_delay_ms)
 
+    old_backlog_pending =
+      Application.get_env(:sesame_dvr, :retention_delete_backlog_pause_pending)
+
     on_exit(fn ->
       :sys.replace_state(Store, fn _state -> old_config end)
       restore_env("SESAME_DVR_CONFIG_PATH", old_config_path)
@@ -30,6 +33,7 @@ defmodule SesameDvr.Retention.SchedulerTest do
       restore_app_env(:retention_cursor_catchup_delay_ms, old_cursor_delay)
       restore_app_env(:retention_volume_pressure_cursor_catchup_delay_ms, old_pressure_delay)
       restore_app_env(:retention_delete_backlog_cursor_catchup_delay_ms, old_backlog_delay)
+      restore_app_env(:retention_delete_backlog_pause_pending, old_backlog_pending)
     end)
 
     :ok
@@ -119,7 +123,7 @@ defmodule SesameDvr.Retention.SchedulerTest do
              :cursor,
              :volume_high_usage,
              :delete_backlog
-           ]) == 15_000
+           ]) == 120_000
 
     Application.put_env(:sesame_dvr, :retention_delete_backlog_cursor_catchup_delay_ms, 12_000)
 
@@ -143,11 +147,19 @@ defmodule SesameDvr.Retention.SchedulerTest do
   end
 
   test "keeps delete backlog pause after tick completion" do
-    assert Scheduler.catchup_schedule_delay_ms_for_test(15_000, 12_500, [
+    assert Scheduler.catchup_schedule_delay_ms_for_test(120_000, 12_500, [
              :cursor,
              :volume_high_usage,
              :delete_backlog
-           ]) == 15_000
+           ]) == 120_000
+  end
+
+  test "treats delete queue timeout as backlog pressure" do
+    Application.put_env(:sesame_dvr, :retention_delete_backlog_pause_pending, 10_000)
+
+    assert Scheduler.delete_backlog_pressure_from_stats_for_test(%{error: :timeout})
+    assert Scheduler.delete_backlog_pressure_from_stats_for_test(%{pending: 10_000})
+    refute Scheduler.delete_backlog_pressure_from_stats_for_test(%{pending: 9_999})
   end
 
   test "allows cursor catch-up delay override" do

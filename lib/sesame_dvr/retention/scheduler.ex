@@ -24,8 +24,8 @@ defmodule SesameDvr.Retention.Scheduler do
   # one full cursor pass from stretching across minutes on 900-stream nodes with
   # sub-hour retention. Physical deletes remain paced by DeleteQueue.
   @default_max_cameras_per_tick 25
-  @default_delete_backlog_pause_pending 50_000
-  @default_delete_backlog_cursor_catchup_delay_ms 15_000
+  @default_delete_backlog_pause_pending 10_000
+  @default_delete_backlog_cursor_catchup_delay_ms 120_000
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -168,6 +168,45 @@ defmodule SesameDvr.Retention.Scheduler do
     now_ms = System.system_time(:millisecond)
     cleanup_opts = cleanup_opts(state)
 
+    case delete_backlog_status(250) do
+      {:pressure, delete_queue_stats} ->
+        backlog_pause_tick(
+          latest_config,
+          config_source,
+          config_ms,
+          state,
+          started_at,
+          start_gap_ms,
+          finish_gap_ms,
+          delete_queue_stats
+        )
+
+      :ok ->
+        run_cleanup_tick(
+          latest_config,
+          config_source,
+          config_ms,
+          cleanup_opts,
+          now_ms,
+          state,
+          started_at,
+          start_gap_ms,
+          finish_gap_ms
+        )
+    end
+  end
+
+  defp run_cleanup_tick(
+         latest_config,
+         config_source,
+         config_ms,
+         cleanup_opts,
+         now_ms,
+         state,
+         started_at,
+         start_gap_ms,
+         finish_gap_ms
+       ) do
     {archive_report, archive_ms} =
       timed(fn -> Cleaner.cleanup_with_report(latest_config, now_ms, cleanup_opts) end)
 
@@ -226,6 +265,66 @@ defmodule SesameDvr.Retention.Scheduler do
       )
 
     {:ok, timings.next_delay_ms, next_state, Map.get(next_state, :last_metrics)}
+  end
+
+  defp backlog_pause_tick(
+         latest_config,
+         config_source,
+         config_ms,
+         state,
+         started_at,
+         start_gap_ms,
+         finish_gap_ms,
+         delete_queue_stats
+       ) do
+    finished_at = System.monotonic_time()
+    total_ms = elapsed_ms(started_at, finished_at)
+    next_delay_ms = delete_backlog_cursor_catchup_delay_ms()
+
+    Logger.info(fn ->
+      [
+        "retention cleanup paused",
+        field(:reason, :delete_backlog),
+        field(:total_ms, total_ms),
+        field(:config_ms, config_ms),
+        field(:config_source, config_source),
+        field(:cleanup_interval_minutes, latest_config.cleanup_interval_minutes),
+        field(:next_cleanup_delay_ms, next_delay_ms),
+        field(:delete_queue_pending, Map.get(delete_queue_stats, :pending)),
+        field(:delete_queue_error, Map.get(delete_queue_stats, :error))
+      ]
+    end)
+
+    metrics = %{
+      status: "paused",
+      reason: "delete_backlog",
+      cleanupIntervalMinutes: latest_config.cleanup_interval_minutes,
+      totalMs: total_ms,
+      configMs: config_ms,
+      configSource: Atom.to_string(config_source),
+      archiveMs: 0,
+      previewsMs: 0,
+      timelapseMs: 0,
+      startGapMs: start_gap_ms,
+      finishGapMs: finish_gap_ms,
+      maxCamerasPerTick: 0,
+      nextCleanupDelayMs: next_delay_ms,
+      catchupCount: 0,
+      catchupReason: "delete_backlog",
+      deleteBacklog: delete_queue_stats,
+      archive: %{},
+      previews: %{},
+      timelapse: %{}
+    }
+
+    next_state =
+      state
+      |> Map.put(:catchup_count, 0)
+      |> Map.put(:last_started_mono, started_at)
+      |> Map.put(:last_finished_mono, finished_at)
+      |> Map.put(:last_metrics, metrics)
+
+    {:ok, next_delay_ms, next_state, metrics}
   end
 
   defp load_latest_config do
@@ -587,17 +686,34 @@ defmodule SesameDvr.Retention.Scheduler do
 
     def catchup_schedule_delay_ms_for_test(delay_ms, total_ms, reasons),
       do: catchup_schedule_delay_ms(delay_ms, total_ms, reasons)
+
+    def delete_backlog_pressure_from_stats_for_test(stats),
+      do: delete_backlog_pressure_from_stats?(stats)
   end
 
   defp delete_backlog_pressure? do
-    pending =
-      case DeleteQueue.stats(50) do
-        %{pending: value} when is_integer(value) -> value
-        _other -> 0
-      end
-
-    pending >= delete_backlog_pause_pending()
+    case delete_backlog_status(50) do
+      {:pressure, _stats} -> true
+      :ok -> false
+    end
   end
+
+  defp delete_backlog_status(timeout) do
+    stats = DeleteQueue.stats(timeout)
+
+    if delete_backlog_pressure_from_stats?(stats) do
+      {:pressure, stats}
+    else
+      :ok
+    end
+  end
+
+  defp delete_backlog_pressure_from_stats?(%{error: _reason}), do: true
+
+  defp delete_backlog_pressure_from_stats?(%{pending: value}) when is_integer(value),
+    do: value >= delete_backlog_pause_pending()
+
+  defp delete_backlog_pressure_from_stats?(_stats), do: false
 
   defp delete_backlog_pause_pending do
     case Application.get_env(
