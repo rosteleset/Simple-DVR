@@ -28,12 +28,13 @@ defmodule SesameDvr.IngestProfiler do
     usage_cache_key = usage_cache_key(include_stream_cpu)
     aggregate_total = if include_stream_cpu, do: proc_cpu_total()
     logical_cores = logical_core_count()
-    aggregate_cpu_summary = aggregate_cpu_summary(cpu_mode, now_ms, logical_cores)
 
     samples =
       config.cameras
       |> Enum.map(&stream_sample(&1, Map.get(runtimes, &1.name), config, include_stream_cpu))
       |> Enum.reject(&is_nil/1)
+
+    aggregate_cpu_summary = aggregate_cpu_summary(cpu_mode, now_ms, logical_cores, samples)
 
     previous = :persistent_term.get(usage_cache_key, nil)
     current = current_usage_sample(now_ms, aggregate_total, samples)
@@ -146,34 +147,38 @@ defmodule SesameDvr.IngestProfiler do
 
   defp maybe_apply_cached_cpu_summary(profile, _mode), do: profile
 
-  defp aggregate_cpu_summary(:aggregate, now_ms, logical_cores) do
+  defp aggregate_cpu_summary(:aggregate, now_ms, logical_cores, samples) do
     aggregate_total = proc_cpu_total()
     sample = native_thread_cpu_sample()
     previous = :persistent_term.get(@usage_aggregate_cpu_cache_key, nil)
 
-    :persistent_term.put(
-      @usage_aggregate_cpu_cache_key,
-      Map.merge(sample, %{collected_at_ms: now_ms, aggregate_total: aggregate_total})
-    )
-
-    cpu_percent =
-      native_thread_cpu_percent(
-        sample.cpu_time_jiffies,
-        Map.get(previous || %{}, :cpu_time_jiffies),
-        aggregate_total,
-        Map.get(previous || %{}, :aggregate_total),
-        logical_cores
+    if invalid_empty_native_thread_sample?(sample, previous, samples) do
+      cached_cpu_summary()
+    else
+      :persistent_term.put(
+        @usage_aggregate_cpu_cache_key,
+        Map.merge(sample, %{collected_at_ms: now_ms, aggregate_total: aggregate_total})
       )
 
-    %{
-      sampledCpuStreams: sample.thread_count,
-      totalCpuPercent: cpu_percent || 0,
-      nativeThreadCpuPercent: cpu_percent || 0,
-      processCpuPercent: 0
-    }
+      cpu_percent =
+        native_thread_cpu_percent(
+          sample.cpu_time_jiffies,
+          Map.get(previous || %{}, :cpu_time_jiffies),
+          aggregate_total,
+          Map.get(previous || %{}, :aggregate_total),
+          logical_cores
+        )
+
+      %{
+        sampledCpuStreams: sample.thread_count,
+        totalCpuPercent: cpu_percent || 0,
+        nativeThreadCpuPercent: cpu_percent || 0,
+        processCpuPercent: 0
+      }
+    end
   end
 
-  defp aggregate_cpu_summary(_mode, _now_ms, _logical_cores), do: nil
+  defp aggregate_cpu_summary(_mode, _now_ms, _logical_cores, _samples), do: nil
 
   defp native_thread_cpu_percent(current_cpu, previous_cpu, current_total, previous_total, cores)
        when is_integer(current_cpu) and is_integer(previous_cpu) and is_integer(current_total) and
@@ -184,6 +189,7 @@ defmodule SesameDvr.IngestProfiler do
     |> max(0)
     |> Kernel./(current_total - previous_total)
     |> Kernel.*(cores * 100)
+    |> min(cores * 100)
   end
 
   defp native_thread_cpu_percent(
@@ -213,17 +219,35 @@ defmodule SesameDvr.IngestProfiler do
   defp beam_task_stats(pid) do
     command = "cat /proc/#{pid}/task/*/stat"
 
-    case System.cmd("sh", ["-c", command], stderr_to_stdout: true) do
-      {output, 0} ->
-        output
-        |> String.split("\n", trim: true)
-        |> Enum.flat_map(&parse_task_stat_line/1)
+    {output, _status} = System.cmd("sh", ["-c", command], stderr_to_stdout: true)
 
-      _error ->
-        []
-    end
+    # Threads can exit while the shell-expanded /proc task list is being read.
+    # `cat` then returns non-zero even though most stat lines are valid; keeping
+    # the parsed lines prevents history CPU attribution from recording a false
+    # zero sample followed by a capped 100% spike on the next tick.
+    output
+    |> String.split("\n", trim: true)
+    |> Enum.flat_map(&parse_task_stat_line/1)
   rescue
     _error -> []
+  end
+
+  defp invalid_empty_native_thread_sample?(
+         %{thread_count: 0},
+         %{thread_count: previous_count},
+         samples
+       )
+       when is_integer(previous_count) and previous_count > 0 do
+    Enum.any?(samples, &(&1.source_kind == "native_thread"))
+  end
+
+  defp invalid_empty_native_thread_sample?(_sample, _previous, _samples), do: false
+
+  defp cached_cpu_summary do
+    case :persistent_term.get(@usage_cpu_summary_cache_key, nil) do
+      %{summary: summary} when is_map(summary) -> summary
+      _other -> nil
+    end
   end
 
   defp parse_task_stat_line(line) when is_binary(line) do
@@ -491,6 +515,7 @@ defmodule SesameDvr.IngestProfiler do
     |> max(0)
     |> Kernel./(total_delta)
     |> Kernel.*(cores * 100)
+    |> min(cores * 100)
   end
 
   defp cpu_percent(_current_cpu, _previous, _total_delta, _cores), do: nil
