@@ -42,9 +42,11 @@ defmodule SesameDvr.Timelapse.Generator do
   @chunk_encoding_crf 30
   @legacy_chunk_encoding_mode "packet_copy"
   @slot_claim_table :sesame_dvr_timelapse_slot_claims
+  @chunk_claim_table :sesame_dvr_timelapse_chunk_claims
   @slot_presence_table :sesame_dvr_timelapse_slot_presence
   @prepared_dir_table :sesame_dvr_timelapse_prepared_dirs
   @slot_claim_ttl_ms 2 * @hour_ms
+  @chunk_claim_ttl_ms 10 * 60 * 1_000
   @slot_presence_cache_ttl_ms @hour_ms
 
   def enabled?(%Camera{timelapse_enabled: true, source_type: source_type})
@@ -198,9 +200,14 @@ defmodule SesameDvr.Timelapse.Generator do
     existing = timelapse_entries(config, camera.name, start_ms, end_ms)
     existing_chunks = timelapse_chunk_records(config, camera, start_ms, end_ms)
 
-    config
-    |> archive_entries_in_range(camera.name, start_unix, end_unix)
-    |> ensure_timelapse_entries(config, camera, existing, existing_chunks)
+    maybe_backfill_timelapse_entries(
+      config,
+      camera,
+      start_unix,
+      end_unix,
+      existing,
+      existing_chunks
+    )
 
     entries = build_playlist_entries(config, camera, start_ms, end_ms)
 
@@ -246,6 +253,23 @@ defmodule SesameDvr.Timelapse.Generator do
     |> Enum.each(fn entry ->
       _ = generate(config, camera, entry)
     end)
+  end
+
+  defp maybe_backfill_timelapse_entries(
+         config,
+         camera,
+         start_unix,
+         end_unix,
+         existing,
+         chunks
+       ) do
+    if playlist_backfill_enabled?() do
+      config
+      |> archive_entries_in_range(camera.name, start_unix, end_unix)
+      |> ensure_timelapse_entries(config, camera, existing, chunks)
+    else
+      :ok
+    end
   end
 
   defp archive_entries_in_range(config, camera_name, start_unix, end_unix) do
@@ -1167,7 +1191,10 @@ defmodule SesameDvr.Timelapse.Generator do
   end
 
   defp playlist_chunk_entry(config, %Camera{} = camera, entries) do
-    with {:ok, chunk} <- ensure_timelapse_chunk(config, camera, entries),
+    pack_mode = timelapse_playlist_chunk_pack_mode()
+
+    with {:ok, chunk} <-
+           ensure_timelapse_chunk(config, camera, entries, pack?: pack_mode == :sync),
          %Config.Storage.Volume{} = volume <- ArchiveStorage.volume(config, chunk.volume_id),
          {:ok, info} <- MP4SegmentInfo.for_file(chunk.full_path),
          %{init: init, media: media} <- info do
@@ -1187,7 +1214,12 @@ defmodule SesameDvr.Timelapse.Generator do
         program_date_time: program_date_time(chunk.start_unix_ms)
       }
     else
-      _other -> nil
+      {:error, :chunk_not_ready} ->
+        schedule_timelapse_chunk_pack(config, camera, entries)
+        nil
+
+      _other ->
+        nil
     end
   end
 
@@ -1195,9 +1227,10 @@ defmodule SesameDvr.Timelapse.Generator do
        when not is_list(entries) or entries == [],
        do: {:error, :empty_chunk}
 
-  defp ensure_timelapse_chunk(%Config{} = config, %Camera{} = camera, entries) do
+  defp ensure_timelapse_chunk(%Config{} = config, %Camera{} = camera, entries, opts \\ []) do
     first = hd(entries)
     last = List.last(entries)
+    pack? = Keyword.get(opts, :pack?, true)
 
     with %Config.Storage.Volume{} = volume <- ArchiveStorage.volume(config, first.volume_id),
          {:ok, relative} <- timelapse_chunk_relative(first, last, length(entries)),
@@ -1217,8 +1250,14 @@ defmodule SesameDvr.Timelapse.Generator do
       # the raw source frames still exist; after successful packing those raw files are
       # deleted, so legacy chunks must remain usable instead of being discarded.
       cond do
-        not File.regular?(full_path) ->
+        not File.regular?(full_path) and pack? ->
           build_timelapse_chunk(config, camera, entries, full_path, chunk)
+
+        not File.regular?(full_path) ->
+          {:error, :chunk_not_ready}
+
+        not pack? ->
+          {:ok, chunk}
 
         current_timelapse_chunk?(chunk) ->
           ensure_timelapse_chunk_index_and_sources(config, camera, entries, chunk)
@@ -1237,6 +1276,73 @@ defmodule SesameDvr.Timelapse.Generator do
     else
       _other -> {:error, :invalid_chunk}
     end
+  end
+
+  defp schedule_timelapse_chunk_pack(%Config{} = config, %Camera{} = camera, entries)
+       when is_list(entries) do
+    with {:ok, key} <- timelapse_chunk_claim_key(camera, entries),
+         true <- claim_timelapse_chunk(key) do
+      fun = fn ->
+        try do
+          _ = ensure_timelapse_chunk(config, camera, entries, pack?: true)
+        after
+          release_timelapse_chunk(key)
+        end
+      end
+
+      # Timelapse playlist is a media request path. Packing a closed partial run
+      # can take seconds, so the request only schedules background work and keeps
+      # returning already indexed chunks until the packer finishes.
+      case Process.whereis(SesameDvr.PreviewTaskSupervisor) do
+        nil -> Task.start(fun)
+        _pid -> Task.Supervisor.start_child(SesameDvr.PreviewTaskSupervisor, fun)
+      end
+
+      :ok
+    else
+      _other -> :ok
+    end
+  end
+
+  defp schedule_timelapse_chunk_pack(_config, _camera, _entries), do: :ok
+
+  defp timelapse_chunk_claim_key(%Camera{} = camera, entries) when is_list(entries) do
+    with first when is_map(first) <- List.first(entries),
+         last when is_map(last) <- List.last(entries),
+         {:ok, relative} <- timelapse_chunk_relative(first, last, length(entries)) do
+      {:ok, {camera.name, relative}}
+    else
+      _other -> {:error, :invalid_chunk_claim}
+    end
+  end
+
+  defp claim_timelapse_chunk(chunk_key) do
+    now_ms = System.monotonic_time(:millisecond)
+    expires_at_ms = now_ms + @chunk_claim_ttl_ms
+
+    cond do
+      ets_insert_new(@chunk_claim_table, {chunk_key, expires_at_ms}) ->
+        true
+
+      expired_timelapse_chunk_claim?(chunk_key, now_ms) ->
+        ets_delete(@chunk_claim_table, chunk_key)
+        ets_insert_new(@chunk_claim_table, {chunk_key, expires_at_ms})
+
+      true ->
+        false
+    end
+  end
+
+  defp expired_timelapse_chunk_claim?(chunk_key, now_ms) do
+    case ets_lookup(@chunk_claim_table, chunk_key) do
+      [{^chunk_key, expires_at_ms}] when is_integer(expires_at_ms) -> expires_at_ms <= now_ms
+      _other -> true
+    end
+  end
+
+  defp release_timelapse_chunk(chunk_key) do
+    ets_delete(@chunk_claim_table, chunk_key)
+    :ok
   end
 
   defp timelapse_chunk_relative(first, last, count)
@@ -1965,6 +2071,22 @@ defmodule SesameDvr.Timelapse.Generator do
           )
         end)
     end
+  end
+
+  defp timelapse_playlist_chunk_pack_mode do
+    case Application.get_env(:sesame_dvr, :timelapse_playlist_chunk_pack_mode, :async) do
+      :sync -> :sync
+      "sync" -> :sync
+      _other -> :async
+    end
+  end
+
+  defp playlist_backfill_enabled? do
+    # Request-time backfill transcodes archive segments into timelapse frames.
+    # Keep it opt-in for migrations/debugging: normal live ingest already
+    # creates timelapse frames, and media endpoints must stay bounded even when
+    # a user opens an old range with missing timelapse material.
+    Application.get_env(:sesame_dvr, :timelapse_playlist_backfill, false) == true
   end
 
   defp timelapse_chunk_encoding_opts do

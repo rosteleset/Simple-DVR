@@ -8,7 +8,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   alias SesameDvr.DiskFlowMetrics
 
   @default_drain_interval_ms 60_000
-  @default_max_ops_per_drain 2_000
+  @default_max_ops_per_drain 20_000
   @default_max_drain_ms 10_000
 
   def start_link(opts \\ []) do
@@ -294,12 +294,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp file_bytes(_path, bytes) when is_integer(bytes) and bytes > 0, do: bytes
 
-  defp file_bytes(path, _bytes) do
-    case File.stat(path) do
-      {:ok, %{type: :regular, size: size}} when is_integer(size) and size > 0 -> size
-      {:ok, %{size: size}} when is_integer(size) and size > 0 -> size
-      _other -> 0
-    end
+  defp file_bytes(_path, _bytes) do
+    # Retention already passes known archive segment sizes from indexes. For
+    # best-effort side files such as adjacent previews, doing stat before rm
+    # doubles metadata I/O on the same disks ingest is writing to. Prefer a
+    # slightly conservative deleted-byte metric over reintroducing that hot
+    # metadata path.
+    0
   end
 
   defp normalize_task(%{type: type, path: path} = task) when type in [:file, :dir] do

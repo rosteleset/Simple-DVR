@@ -12,11 +12,15 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     MP4SegmentInfo.clear_cache()
     old_export_fun = Application.fetch_env(:sesame_dvr, :timelapse_fmp4_export_fun)
     old_chunk_export_fun = Application.fetch_env(:sesame_dvr, :timelapse_chunk_export_fun)
+    old_chunk_pack_mode = Application.fetch_env(:sesame_dvr, :timelapse_playlist_chunk_pack_mode)
+    old_backfill = Application.fetch_env(:sesame_dvr, :timelapse_playlist_backfill)
     root = tmp_dir()
 
     on_exit(fn ->
       restore_app_env(:timelapse_fmp4_export_fun, old_export_fun)
       restore_app_env(:timelapse_chunk_export_fun, old_chunk_export_fun)
+      restore_app_env(:timelapse_playlist_chunk_pack_mode, old_chunk_pack_mode)
+      restore_app_env(:timelapse_playlist_backfill, old_backfill)
       File.rm_rf(root)
       MP4SegmentInfo.clear_cache()
     end)
@@ -168,17 +172,33 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     Application.put_env(:sesame_dvr, :timelapse_chunk_export_fun, fn input_paths,
                                                                      output_path,
                                                                      frame_duration ->
-      send(test_pid, {:timelapse_chunk_export, input_paths, output_path, frame_duration})
-      File.write!(output_path, valid_fmp4())
-      :ok
+      send(test_pid, {:timelapse_chunk_export, self(), input_paths, output_path, frame_duration})
+
+      receive do
+        :finish_async_export ->
+          File.write!(output_path, valid_fmp4())
+          :ok
+      after
+        5_000 -> {:error, :test_timeout}
+      end
     end)
 
-    assert {:ok, playlist} = Generator.playlist(config, camera)
+    assert {:error, :empty_timelapse} = Generator.playlist(config, camera)
 
-    assert_receive {:timelapse_chunk_export, input_paths, chunk_path, frame_duration}
+    assert_receive {:timelapse_chunk_export, packer_pid, input_paths, chunk_path, frame_duration}
     assert input_paths == closed_paths
     assert_in_delta frame_duration, 1.0, 0.001
     assert chunk_path =~ "_2_timelapse_chunk.mp4"
+
+    assert Enum.all?(closed_paths, &File.exists?/1)
+    assert Enum.all?(tail_paths, &File.exists?/1)
+
+    final_chunk_path = Regex.replace(~r/\.\d+\.tmp$/, chunk_path, "")
+
+    send(packer_pid, :finish_async_export)
+    assert wait_until(fn -> File.exists?(final_chunk_path) end)
+
+    assert {:ok, playlist} = Generator.playlist(config, camera)
     assert playlist =~ "#{start_slot_ms}_#{start_slot_ms + 60_000}_2_timelapse_chunk.mp4"
     refute playlist =~ "_timelapse.mp4"
     assert Enum.all?(closed_paths, &(not File.exists?(&1)))
@@ -187,6 +207,8 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
   end
 
   test "packs adjacent timelapse frames into segment-sized chunks", %{root: root} do
+    use_sync_timelapse_playlist_pack()
+
     {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 1)
     start_slot_ms = 1_777_896_000_000
 
@@ -240,6 +262,8 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
   end
 
   test "does not fall back to raw frames when timelapse chunk export fails", %{root: root} do
+    use_sync_timelapse_playlist_pack()
+
     {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 1)
     start_slot_ms = 1_777_896_000_000
 
@@ -530,6 +554,23 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "sms_timelapse_generator_#{System.unique_integer([:positive])}")
   end
+
+  defp use_sync_timelapse_playlist_pack do
+    Application.put_env(:sesame_dvr, :timelapse_playlist_chunk_pack_mode, :sync)
+  end
+
+  defp wait_until(fun, attempts \\ 20)
+
+  defp wait_until(fun, attempts) when attempts > 0 do
+    if fun.() do
+      true
+    else
+      Process.sleep(25)
+      wait_until(fun, attempts - 1)
+    end
+  end
+
+  defp wait_until(_fun, 0), do: false
 
   defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
   defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)

@@ -5,6 +5,7 @@ defmodule SesameDvr.Timelapse.Cache do
 
   @tables [
     :sesame_dvr_timelapse_slot_claims,
+    :sesame_dvr_timelapse_chunk_claims,
     :sesame_dvr_timelapse_slot_presence,
     :sesame_dvr_timelapse_prepared_dirs
   ]
