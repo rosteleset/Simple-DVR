@@ -4835,11 +4835,16 @@
     if (!state.dvrEnabled) return;
     const bounds = downloadBounds();
     if (!bounds) throw new Error("Нет диапазона для MP4");
-    const path = `/${encodeURIComponent(state.cameraName)}/archive-${bounds.start}-${bounds.duration}.mp4`;
+    const prefix = timelapsePlaybackActive() ? "timelapse" : "archive";
+    const path = `/${encodeURIComponent(state.cameraName)}/${prefix}-${bounds.start}-${bounds.duration}.mp4`;
     window.open(withPlaybackToken(path), "_blank", "noopener");
   }
 
   function downloadBounds() {
+    if (timelapsePlaybackActive()) {
+      return normalizeExportBounds(state.archiveStart, state.archiveEnd);
+    }
+
     const selectionBounds = currentExportBounds();
     if (selectionBounds) return selectionBounds;
 
@@ -4998,7 +5003,6 @@
       els.selectionToggle,
       els.zoom,
       els.speedSelect,
-      els.downloadButton,
       els.jumpInput,
       els.jumpButton,
       els.seekBack,

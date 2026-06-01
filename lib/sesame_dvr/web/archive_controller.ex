@@ -172,18 +172,31 @@ defmodule SesameDvr.Web.ArchiveController do
   end
 
   def export_mp4(conn, camera_name, resource) do
-    case Regex.run(~r/^archive-(\d+)-(\d+)\.mp4$/, resource, capture: :all_but_first) do
-      [from, duration] ->
-        case {Integer.parse(from), Integer.parse(duration)} do
-          {{from, ""}, {duration, ""}} ->
-            do_export_mp4(conn, camera_name, from, duration)
+    with {:ok, kind, from, duration} <- parse_mp4_export_resource(resource) do
+      do_export_mp4(conn, camera_name, from, duration, kind)
+    else
+      :error -> send_resp(conn, 404, "Not found")
+      {:error, :invalid_parameters} -> send_resp(conn, 400, "Invalid parameters")
+    end
+  end
 
-          _other ->
-            send_resp(conn, 400, "Invalid parameters")
-        end
+  defp parse_mp4_export_resource(resource) do
+    cond do
+      match = Regex.run(~r/^archive-(\d+)-(\d+)\.mp4$/, resource, capture: :all_but_first) ->
+        parse_mp4_export_match(:archive, match)
 
-      _other ->
-        send_resp(conn, 404, "Not found")
+      match = Regex.run(~r/^timelapse-(\d+)-(\d+)\.mp4$/, resource, capture: :all_but_first) ->
+        parse_mp4_export_match(:timelapse, match)
+
+      true ->
+        :error
+    end
+  end
+
+  defp parse_mp4_export_match(kind, [from, duration]) do
+    case {Integer.parse(from), Integer.parse(duration)} do
+      {{from, ""}, {duration, ""}} -> {:ok, kind, from, duration}
+      _other -> {:error, :invalid_parameters}
     end
   end
 
@@ -1456,13 +1469,15 @@ defmodule SesameDvr.Web.ArchiveController do
   defp maybe_put_motion_content_range(conn, content_range),
     do: put_resp_header(conn, "content-range", content_range)
 
-  defp do_export_mp4(conn, camera_name, from, duration) do
+  defp do_export_mp4(conn, camera_name, from, duration, kind) do
     case ControllerHelpers.fetch_camera(camera_name) do
       {:ok, _config, camera} ->
         with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "hls", true),
-             {:ok, conn} <- ControllerHelpers.authorize_license(conn, ["mp4_export", "archive"]) do
-          send_mp4_export(conn, camera_name, from, duration)
+             {:ok, conn} <- ControllerHelpers.authorize_license(conn, ["mp4_export", "archive"]),
+             :ok <- ensure_mp4_export_source(kind, camera) do
+          send_mp4_export(conn, camera_name, from, duration, kind)
         else
+          {:error, :timelapse_disabled} -> send_resp(conn, 404, "Timelapse not enabled")
           {:error, conn, status, body} -> send_resp(conn, status, body)
         end
 
@@ -1471,18 +1486,18 @@ defmodule SesameDvr.Web.ArchiveController do
     end
   end
 
-  defp send_mp4_export(conn, camera_name, from, duration) do
+  defp ensure_mp4_export_source(:timelapse, camera) do
+    if TimelapseGenerator.enabled?(camera), do: :ok, else: {:error, :timelapse_disabled}
+  end
+
+  defp ensure_mp4_export_source(_kind, _camera), do: :ok
+
+  defp send_mp4_export(conn, camera_name, from, duration, kind) do
     query_string = conn.query_string
 
     task =
       Task.Supervisor.async_nolink(SesameDvr.ArchiveTaskSupervisor, fn ->
-        Export.create(
-          camera_name,
-          from,
-          duration,
-          SesameDvr.archive_base_url(),
-          query_string
-        )
+        create_mp4_export(kind, camera_name, from, duration, query_string)
       end)
 
     case Task.await(task, :infinity) do
@@ -1493,7 +1508,7 @@ defmodule SesameDvr.Web.ArchiveController do
             |> put_resp_content_type("video/mp4", nil)
             |> put_resp_header(
               "content-disposition",
-              ~s(attachment; filename="#{camera_name}-#{from}-#{duration}.mp4")
+              ~s(attachment; filename="#{mp4_export_filename(kind, camera_name, from, duration)}")
             )
             |> put_resp_header("content-length", Integer.to_string(stats.size))
             |> send_file(200, tmp_file)
@@ -1513,4 +1528,30 @@ defmodule SesameDvr.Web.ArchiveController do
         send_resp(conn, 500, "Error")
     end
   end
+
+  defp create_mp4_export(:timelapse, camera_name, from, duration, query_string) do
+    Export.create_timelapse(
+      camera_name,
+      from,
+      duration,
+      SesameDvr.archive_base_url(),
+      query_string
+    )
+  end
+
+  defp create_mp4_export(_kind, camera_name, from, duration, query_string) do
+    Export.create(
+      camera_name,
+      from,
+      duration,
+      SesameDvr.archive_base_url(),
+      query_string
+    )
+  end
+
+  defp mp4_export_filename(:timelapse, camera_name, from, duration),
+    do: "#{camera_name}-timelapse-#{from}-#{duration}.mp4"
+
+  defp mp4_export_filename(_kind, camera_name, from, duration),
+    do: "#{camera_name}-#{from}-#{duration}.mp4"
 end

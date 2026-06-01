@@ -2151,6 +2151,59 @@ defmodule SesameDvr.Web.RouterTest do
     assert internal_playlist_conn.status == 200
   end
 
+  test "exports timelapse MP4 through timelapse HLS playlist", %{camera_name: camera_name} do
+    old_export_fun = Application.fetch_env(:sesame_dvr, :archive_export_nif_fun)
+    old_management_token = Application.fetch_env(:sesame_dvr, :management_token)
+
+    on_exit(fn ->
+      restore_app_env(:archive_export_nif_fun, old_export_fun)
+      restore_app_env(:management_token, old_management_token)
+    end)
+
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera -> %{camera | timelapse_enabled: true}
+          camera -> camera
+        end)
+
+      %{config | cameras: updated_cameras}
+    end)
+
+    parent = self()
+    Application.put_env(:sesame_dvr, :management_token, "management-token")
+
+    Application.put_env(:sesame_dvr, :archive_export_nif_fun, fn playlist_url, tmp_file ->
+      send(parent, {:timelapse_export_url, playlist_url})
+      File.write!(tmp_file, "timelapse-mp4")
+      :ok
+    end)
+
+    first_unix = @first_unix
+    duration = 3_600
+
+    conn =
+      conn(:get, "/#{camera_name}/timelapse-#{first_unix}-#{duration}.mp4")
+      |> put_req_header("authorization", "Bearer management-token")
+      |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body == "timelapse-mp4"
+
+    assert get_resp_header(conn, "content-disposition") == [
+             ~s(attachment; filename="#{camera_name}-timelapse-#{first_unix}-#{duration}.mp4")
+           ]
+
+    assert_receive {:timelapse_export_url, playlist_url}
+    uri = URI.parse(playlist_url)
+    params = URI.decode_query(uri.query || "")
+
+    assert uri.path == "/#{camera_name}/timelapse.m3u8"
+    assert params["start"] == "2024-02-28T10:00:00Z"
+    assert params["end"] == "2024-02-28T11:00:00Z"
+    assert is_binary(params[InternalPlaybackToken.query_param()])
+  end
+
   test "serves fMP4 archive playlist through a codec-aware master playlist when ffprobe cache is current",
        %{
          camera: camera,

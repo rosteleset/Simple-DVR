@@ -695,6 +695,9 @@ defmodule SesameDvr.Web.Router do
       String.starts_with?(resource, "archive-") ->
         ArchiveController.export_mp4(conn, camera, resource)
 
+      String.starts_with?(resource, "timelapse-") ->
+        ArchiveController.export_mp4(conn, camera, resource)
+
       true ->
         send_resp(conn, 404, "Not found")
     end
@@ -844,7 +847,7 @@ defmodule SesameDvr.Web.Router do
 
   defp playback_cors_request?(%Plug.Conn{path_info: [_camera, resource]}) do
     MapSet.member?(@live_aliases, resource) or String.starts_with?(resource, "index-") or
-      String.starts_with?(resource, "archive-") or
+      String.starts_with?(resource, "archive-") or String.starts_with?(resource, "timelapse-") or
       String.match?(resource, ~r/^\d+-preview\.jpg$/)
   end
 
