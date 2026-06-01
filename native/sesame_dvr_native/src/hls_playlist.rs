@@ -12,6 +12,7 @@ mod atoms {
         init_discontinuity_key,
         discontinuity,
         duration,
+        program_date_time,
         length,
         offset
     }
@@ -25,6 +26,7 @@ struct PlaylistEntry {
     discontinuity_key: Option<String>,
     discontinuity: bool,
     duration: Option<f64>,
+    program_date_time: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -140,6 +142,12 @@ fn append_entry_lines(playlist: &mut String, entries: &[PlaylistEntry], segment_
             (_, None) => {}
         }
 
+        if let Some(program_date_time) = &entry.program_date_time {
+            playlist.push_str("#EXT-X-PROGRAM-DATE-TIME:");
+            playlist.push_str(program_date_time);
+            playlist.push('\n');
+        }
+
         playlist.push_str("#EXTINF:");
         playlist.push_str(&format!("{:.3}", entry_duration(entry, segment_duration)));
         playlist.push_str(",\n");
@@ -234,6 +242,7 @@ fn entry_from_term(term: Term) -> Result<PlaylistEntry, String> {
         discontinuity_key,
         discontinuity: optional_bool(term.map_get(atoms::discontinuity()).ok()),
         duration: optional_number(term.map_get(atoms::duration()).ok()),
+        program_date_time: optional_string_value(term.map_get(atoms::program_date_time()).ok()),
     })
 }
 
@@ -287,6 +296,11 @@ fn optional_number(term: Option<Term>) -> Option<f64> {
     .filter(|value| *value > 0.0 && value.is_finite())
 }
 
+fn optional_string_value(term: Option<Term>) -> Option<String> {
+    term.and_then(|term| term.decode::<String>().ok())
+        .filter(|value| !value.is_empty())
+}
+
 fn optional_byterange_value(term: Option<Term>) -> Option<String> {
     let term = term?;
 
@@ -328,6 +342,7 @@ mod tests {
                     discontinuity_key: Some("map:/dvr/cam1/init-old.mp4:".to_string()),
                     discontinuity: false,
                     duration: Some(4.0),
+                    program_date_time: None,
                 },
                 PlaylistEntry {
                     segment_uri: "/dvr/cam1/b.fmp4".to_string(),
@@ -339,6 +354,7 @@ mod tests {
                     discontinuity_key: Some("map:/dvr/cam1/init.mp4:".to_string()),
                     discontinuity: false,
                     duration: Some(10.4),
+                    program_date_time: None,
                 },
             ],
             "vod",
@@ -355,6 +371,28 @@ mod tests {
     }
 
     #[test]
+    fn emits_program_date_time_before_segment_duration() {
+        let playlist = build_playlist(
+            &[PlaylistEntry {
+                segment_uri: "/dvr/cam1/1000.fmp4".to_string(),
+                init_map: None,
+                segment_byterange: None,
+                discontinuity_key: None,
+                discontinuity: false,
+                duration: Some(4.0),
+                program_date_time: Some("2026-06-01T02:23:00.000Z".to_string()),
+            }],
+            "vod",
+            4.0,
+            0,
+        );
+
+        assert!(
+            playlist.contains("#EXT-X-PROGRAM-DATE-TIME:2026-06-01T02:23:00.000Z\n#EXTINF:4.000,")
+        );
+    }
+
+    #[test]
     fn builds_live_playlist_with_byteranges() {
         let playlist = build_playlist(
             &[PlaylistEntry {
@@ -367,6 +405,7 @@ mod tests {
                 discontinuity_key: Some("entry:init_discontinuity_key".to_string()),
                 discontinuity: false,
                 duration: Some(4.0),
+                program_date_time: None,
             }],
             "live",
             4.0,
@@ -392,6 +431,7 @@ mod tests {
                 discontinuity_key: Some("map:/dvr/cam1/init.mp4:".to_string()),
                 discontinuity: false,
                 duration: Some(4.0),
+                program_date_time: None,
             }],
             "event",
             4.0,
@@ -417,6 +457,7 @@ mod tests {
                     discontinuity_key: Some("entry:self_initializing_fmp4".to_string()),
                     discontinuity: false,
                     duration: Some(4.0),
+                    program_date_time: None,
                 },
                 PlaylistEntry {
                     segment_uri: "/dvr/cam1/1004.fmp4".to_string(),
@@ -428,6 +469,7 @@ mod tests {
                     discontinuity_key: Some("entry:self_initializing_fmp4".to_string()),
                     discontinuity: true,
                     duration: Some(4.0),
+                    program_date_time: None,
                 },
             ],
             "live",
@@ -453,6 +495,7 @@ mod tests {
                     discontinuity_key: Some("entry:self_initializing_fmp4:abc".to_string()),
                     discontinuity: false,
                     duration: Some(4.0),
+                    program_date_time: None,
                 },
                 PlaylistEntry {
                     segment_uri: "/dvr/cam1/1004.fmp4".to_string(),
@@ -464,6 +507,7 @@ mod tests {
                     discontinuity_key: Some("entry:self_initializing_fmp4:abc".to_string()),
                     discontinuity: false,
                     duration: Some(4.0),
+                    program_date_time: None,
                 },
             ],
             "live",
@@ -491,6 +535,7 @@ mod tests {
                     discontinuity_key: Some("entry:self_initializing_fmp4:abc".to_string()),
                     discontinuity: false,
                     duration: Some(4.0),
+                    program_date_time: None,
                 },
                 PlaylistEntry {
                     segment_uri: "/dvr/cam1/1004.fmp4".to_string(),
@@ -502,6 +547,7 @@ mod tests {
                     discontinuity_key: Some("entry:self_initializing_fmp4:def".to_string()),
                     discontinuity: false,
                     duration: Some(4.0),
+                    program_date_time: None,
                 },
             ],
             "live",
@@ -524,6 +570,7 @@ mod tests {
                 discontinuity_key: None,
                 discontinuity: false,
                 duration: Some(2.0),
+                program_date_time: None,
             }],
             "vod",
             4.0,

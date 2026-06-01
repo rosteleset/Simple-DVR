@@ -372,6 +372,8 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     assert playlist =~ "#EXT-X-PLAYLIST-TYPE:VOD"
     assert playlist =~ Path.basename(first_path)
     assert playlist =~ Path.basename(second_path)
+    assert playlist =~ "#EXT-X-PROGRAM-DATE-TIME:2026-05-04T11:00:00.000Z"
+    assert playlist =~ "#EXT-X-PROGRAM-DATE-TIME:2026-05-04T12:00:00.000Z"
   end
 
   test "cleans timelapse files by configured retention", %{root: root} do

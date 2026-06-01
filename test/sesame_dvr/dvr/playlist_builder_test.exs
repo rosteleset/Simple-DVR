@@ -138,6 +138,25 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
     assert checked == PlaylistBuilder.build_entries(entries, :vod, 4)
   end
 
+  test "checked build preserves program date times" do
+    entries = [
+      %{
+        segment_uri: "/dvr/cam1/2026/06/01/1780280580000.fmp4",
+        init_uri: "/dvr/cam1/2026/06/01/1780280580000.fmp4",
+        init_byterange: %{length: 760, offset: 0},
+        segment_byterange: %{length: 120_000, offset: 760},
+        duration: 1.52,
+        program_date_time: "2026-06-01T02:23:00.000Z"
+      }
+    ]
+
+    assert {:ok, checked} = PlaylistBuilder.build_entries_checked(entries, :vod, 1.0)
+    assert checked == PlaylistBuilder.build_entries(entries, :vod, 1.0)
+
+    assert checked =~
+             "#EXT-X-PROGRAM-DATE-TIME:2026-06-01T02:23:00.000Z\n#EXTINF:1.520,"
+  end
+
   test "checked build matches Elixir builder for live playlist entries" do
     entries = [
       %{
