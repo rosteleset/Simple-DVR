@@ -180,6 +180,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
     queued = map_size(state.tasks)
     active_workers = map_size(state.inflight)
     active_tasks = inflight_task_count(state)
+    active_volume_count = state |> inflight_volume_keys() |> MapSet.size()
+    queued_volume_count = map_size(state.volume_queues)
 
     {:reply,
      %{
@@ -196,6 +198,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
        maxTasksPerWorker: state.max_tasks_per_worker,
        activeDeletes: active_workers,
        activeDeleteTasks: active_tasks,
+       activeVolumeCount: active_volume_count,
+       queuedVolumeCount: queued_volume_count,
+       pendingVolumeCount: pending_volume_count(state),
        queuedDeletes: queued,
        deletedFiles: state.deleted_files,
        deletedDirs: state.deleted_dirs,
@@ -839,6 +844,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
     Enum.reduce(state.inflight, 0, fn {_ref, {tasks, _monitor_ref}}, acc ->
       acc + length(List.wrap(tasks))
     end)
+  end
+
+  defp pending_volume_count(state) do
+    state.volume_queues
+    |> Map.keys()
+    |> MapSet.new()
+    |> MapSet.union(inflight_volume_keys(state))
+    |> MapSet.size()
   end
 
   defp volume_key(%{path: path}, %{volume_roots: volume_roots}) do

@@ -27,6 +27,7 @@ defmodule SesameDvr.Retention.Scheduler do
   @default_max_cameras_per_tick 25
   @default_delete_backlog_pause_pending 50_000
   @default_delete_backlog_resume_pending 10_000
+  @default_delete_backlog_hard_pause_pending 250_000
   @default_delete_backlog_cursor_catchup_delay_ms 30_000
 
   def start_link(_opts) do
@@ -292,6 +293,9 @@ defmodule SesameDvr.Retention.Scheduler do
         field(:cleanup_interval_minutes, latest_config.cleanup_interval_minutes),
         field(:next_cleanup_delay_ms, next_delay_ms),
         field(:delete_queue_pending, Map.get(delete_queue_stats, :pending)),
+        field(:delete_queue_pending_volumes, Map.get(delete_queue_stats, :pendingVolumeCount)),
+        field(:delete_queue_active_deletes, Map.get(delete_queue_stats, :activeDeletes)),
+        field(:delete_queue_max_workers, Map.get(delete_queue_stats, :maxWorkers)),
         field(:delete_queue_error, Map.get(delete_queue_stats, :error))
       ]
     end)
@@ -716,12 +720,16 @@ defmodule SesameDvr.Retention.Scheduler do
 
   defp delete_backlog_pressure_from_stats?(%{error: _reason}, _state), do: false
 
-  defp delete_backlog_pressure_from_stats?(%{pending: value}, state) when is_integer(value) do
+  defp delete_backlog_pressure_from_stats?(%{pending: value} = stats, state)
+       when is_integer(value) do
     cond do
-      value >= delete_backlog_pause_pending() ->
+      value >= delete_backlog_hard_pause_pending() ->
         true
 
-      delete_backlog_hysteresis_active?(state) ->
+      value >= delete_backlog_pause_pending() and delete_backlog_parallelism_saturated?(stats) ->
+        true
+
+      delete_backlog_hysteresis_active?(state) and delete_backlog_parallelism_saturated?(stats) ->
         value > delete_backlog_resume_pending()
 
       true ->
@@ -730,6 +738,31 @@ defmodule SesameDvr.Retention.Scheduler do
   end
 
   defp delete_backlog_pressure_from_stats?(_stats, _state), do: false
+
+  defp delete_backlog_parallelism_saturated?(stats) do
+    max_workers =
+      stats
+      |> Map.get(:maxWorkers, 1)
+      |> positive_int(1)
+
+    cond do
+      is_integer(Map.get(stats, :pendingVolumeCount)) ->
+        Map.get(stats, :pendingVolumeCount) >= max_workers
+
+      is_integer(Map.get(stats, :queuedVolumeCount)) or
+          is_integer(Map.get(stats, :activeVolumeCount)) ->
+        positive_int(Map.get(stats, :queuedVolumeCount), 0) +
+          positive_int(Map.get(stats, :activeVolumeCount), 0) >= max_workers
+
+      true ->
+        # Older DeleteQueue builds do not expose per-volume backlog. Treat them
+        # as saturated so the historical pause/resume behavior is preserved.
+        true
+    end
+  end
+
+  defp positive_int(value, _default) when is_integer(value) and value >= 0, do: value
+  defp positive_int(_value, default), do: default
 
   defp delete_backlog_hysteresis_active?(%{last_metrics: metrics}) when is_map(metrics) do
     delete_backlog_metric?(Map.get(metrics, :reason)) or
@@ -776,6 +809,18 @@ defmodule SesameDvr.Retention.Scheduler do
       end
 
     min(value, max(high - 1, 1))
+  end
+
+  defp delete_backlog_hard_pause_pending do
+    pause = delete_backlog_pause_pending()
+
+    case configured_int(
+           :retention_delete_backlog_hard_pause_pending,
+           @default_delete_backlog_hard_pause_pending
+         ) do
+      value when is_integer(value) and value > 0 -> max(value, pause)
+      _other -> max(@default_delete_backlog_hard_pause_pending, pause)
+    end
   end
 
   defp delete_backlog_cursor_catchup_delay_ms do

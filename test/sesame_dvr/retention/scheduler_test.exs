@@ -36,6 +36,12 @@ defmodule SesameDvr.Retention.SchedulerTest do
     old_backlog_resume_env =
       System.get_env("SESAME_DVR_RETENTION_DELETE_BACKLOG_RESUME_PENDING")
 
+    old_backlog_hard_pending =
+      Application.get_env(:sesame_dvr, :retention_delete_backlog_hard_pause_pending)
+
+    old_backlog_hard_pending_env =
+      System.get_env("SESAME_DVR_RETENTION_DELETE_BACKLOG_HARD_PAUSE_PENDING")
+
     on_exit(fn ->
       :sys.replace_state(Store, fn _state -> old_config end)
       restore_env("SESAME_DVR_CONFIG_PATH", old_config_path)
@@ -43,6 +49,12 @@ defmodule SesameDvr.Retention.SchedulerTest do
       restore_env("SESAME_DVR_RETENTION_STARTUP_DELAY_MS", old_startup_delay_env)
       restore_env("SESAME_DVR_RETENTION_DELETE_BACKLOG_PAUSE_PENDING", old_backlog_pending_env)
       restore_env("SESAME_DVR_RETENTION_DELETE_BACKLOG_RESUME_PENDING", old_backlog_resume_env)
+
+      restore_env(
+        "SESAME_DVR_RETENTION_DELETE_BACKLOG_HARD_PAUSE_PENDING",
+        old_backlog_hard_pending_env
+      )
+
       restore_app_env(:retention_max_cameras_per_tick, old_max_cameras)
       restore_app_env(:retention_cursor_catchup_delay_ms, old_cursor_delay)
       restore_app_env(:retention_startup_delay_ms, old_startup_delay)
@@ -50,6 +62,7 @@ defmodule SesameDvr.Retention.SchedulerTest do
       restore_app_env(:retention_delete_backlog_cursor_catchup_delay_ms, old_backlog_delay)
       restore_app_env(:retention_delete_backlog_pause_pending, old_backlog_pending)
       restore_app_env(:retention_delete_backlog_resume_pending, old_backlog_resume)
+      restore_app_env(:retention_delete_backlog_hard_pause_pending, old_backlog_hard_pending)
     end)
 
     :ok
@@ -173,6 +186,7 @@ defmodule SesameDvr.Retention.SchedulerTest do
   test "does not stop retention planning on delete queue stats timeout" do
     Application.put_env(:sesame_dvr, :retention_delete_backlog_pause_pending, 10_000)
     Application.put_env(:sesame_dvr, :retention_delete_backlog_resume_pending, 2_500)
+    Application.put_env(:sesame_dvr, :retention_delete_backlog_hard_pause_pending, 50_000)
 
     refute Scheduler.delete_backlog_pressure_from_stats_for_test(%{error: :timeout})
     assert Scheduler.delete_backlog_pressure_from_stats_for_test(%{pending: 10_000})
@@ -192,6 +206,40 @@ defmodule SesameDvr.Retention.SchedulerTest do
              %{pending: 2_500},
              %{reason: "delete_backlog"}
            )
+  end
+
+  test "does not globally pause planning while delete backlog lacks volume parallelism" do
+    Application.put_env(:sesame_dvr, :retention_delete_backlog_pause_pending, 10_000)
+    Application.put_env(:sesame_dvr, :retention_delete_backlog_resume_pending, 2_500)
+    Application.put_env(:sesame_dvr, :retention_delete_backlog_hard_pause_pending, 50_000)
+
+    refute Scheduler.delete_backlog_pressure_from_stats_for_test(%{
+             pending: 12_000,
+             maxWorkers: 12,
+             pendingVolumeCount: 2
+           })
+
+    assert Scheduler.delete_backlog_pressure_from_stats_for_test(%{
+             pending: 12_000,
+             maxWorkers: 12,
+             pendingVolumeCount: 12
+           })
+
+    refute Scheduler.delete_backlog_pressure_from_stats_for_test(
+             %{pending: 4_000, maxWorkers: 12, pendingVolumeCount: 2},
+             %{reason: "delete_backlog"}
+           )
+
+    assert Scheduler.delete_backlog_pressure_from_stats_for_test(
+             %{pending: 4_000, maxWorkers: 12, pendingVolumeCount: 12},
+             %{reason: "delete_backlog"}
+           )
+
+    assert Scheduler.delete_backlog_pressure_from_stats_for_test(%{
+             pending: 50_000,
+             maxWorkers: 12,
+             pendingVolumeCount: 1
+           })
   end
 
   test "allows cursor catch-up delay override" do
