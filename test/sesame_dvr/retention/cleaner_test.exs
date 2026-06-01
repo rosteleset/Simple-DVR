@@ -6,12 +6,14 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
+  alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Retention.Cleaner
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue
+  alias SesameDvr.Retention.StartupCleanup
   alias SesameDvr.Retention.TombstoneCleanup
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexCache
@@ -266,6 +268,79 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(expired)
     assert File.exists?(retained)
     assert %{deletedBytes: 16} = DiskFlowMetrics.counters()
+  end
+
+  test "startup cleanup after unclean restart enqueues tombstoned deletes", %{
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+
+    camera = %Camera{
+      name: "cam-startup-cleanup",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.125
+    }
+
+    config = storage_config(volume, [camera])
+    old_config = :sys.get_state(Store)
+
+    :sys.replace_state(Store, fn _state -> config end)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+    end)
+
+    marker_path = Path.join(dvr_root, "runtime.marker")
+    File.mkdir_p!(Path.dirname(marker_path))
+    File.write!(marker_path, "unclean")
+
+    segments_root = Path.join(volume.root, "segments")
+    expired = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:29:00Z])
+
+    stale_hour_dir =
+      Path.join([segments_root, camera.name, "2026", "04", "27", "08"])
+
+    File.mkdir_p!(stale_hour_dir)
+    File.write!(Path.join(stale_hour_dir, "old.fmp4"), "stale")
+
+    hour_tombstone_path =
+      Path.join(Path.dirname(expired), ".hour_index.archive-a-retention-shard-0.term")
+
+    File.write!(
+      hour_tombstone_path,
+      :erlang.term_to_binary(%{deleted_filenames: [Path.basename(expired), "../escape.fmp4"]})
+    )
+
+    camera_tombstone_path =
+      Path.join([segments_root, camera.name, ".camera_index.archive-a-retention-shard-0.term"])
+
+    File.write!(
+      camera_tombstone_path,
+      :erlang.term_to_binary(%{deleted_hours: ["2026/04/27/08", "../../bad"]})
+    )
+
+    assert :ok = DeleteQueue.flush()
+
+    name = Module.concat(StartupCleanup, "Test#{System.unique_integer([:positive])}")
+
+    pid =
+      start_supervised!({StartupCleanup, name: name, marker_path: marker_path, delay_ms: 0})
+
+    assert %{
+             cleanupStarted: true,
+             cleanupReport: %{queuedFiles: 1, queuedDirs: 1}
+           } = wait_for_startup_cleanup(pid)
+
+    # Startup recovery only enqueues best-effort physical work. The delete queue
+    # owns the actual rm/rm_rf calls so ingest startup is not blocked by stale
+    # tombstones left by an unclean stop.
+    assert File.exists?(expired)
+    assert File.dir?(stale_hour_dir)
+
+    assert :ok = DeleteQueue.flush()
+
+    refute File.exists?(expired)
+    refute File.exists?(stale_hour_dir)
   end
 
   test "marks offline multi-volume placements retention pending", %{dvr_root: dvr_root} do
@@ -774,4 +849,21 @@ defmodule SesameDvr.Retention.CleanerTest do
 
   defp cancel_guard_timer(timer) when is_reference(timer), do: Process.cancel_timer(timer)
   defp cancel_guard_timer(_timer), do: :ok
+
+  defp wait_for_startup_cleanup(pid, attempts \\ 50)
+
+  defp wait_for_startup_cleanup(_pid, 0) do
+    flunk("startup cleanup did not run")
+  end
+
+  defp wait_for_startup_cleanup(pid, attempts) do
+    case GenServer.call(pid, :stats) do
+      %{cleanupStarted: true} = stats ->
+        stats
+
+      _stats ->
+        Process.sleep(10)
+        wait_for_startup_cleanup(pid, attempts - 1)
+    end
+  end
 end

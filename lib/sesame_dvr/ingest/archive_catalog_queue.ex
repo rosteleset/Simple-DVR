@@ -28,6 +28,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   # after startup/reconnect bursts. Shrink after catalog flushes at a lower
   # threshold; flushes are already delayed and off the segment commit path.
   @heap_shrink_threshold_bytes 8 * 1024 * 1024
+  @heap_shrink_interval_ms 60_000
   @default_shard_count 64
   @shard_count_env :archive_catalog_queue_shards
 
@@ -151,7 +152,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
          ),
        retry_delay_ms: option_ms(opts, :retry_delay_ms, @retry_delay_ms, 0),
        flushes: 0,
-       failures: 0
+       failures: 0,
+       last_heap_shrink_ms: nil
      }}
   end
 
@@ -180,7 +182,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       |> merge_catalog_updates(catalog_updates)
       |> schedule_flush(state.catalog_flush_delay_ms)
 
-    {:noreply, state}
+    noreply_after_enqueue(state)
   end
 
   @impl true
@@ -237,13 +239,23 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   end
 
   defp reply_after_flush(reply, state) do
-    maybe_shrink_heap()
+    state = force_shrink_heap(state)
     {:reply, reply, state, :hibernate}
   end
 
   defp noreply_after_flush(state) do
-    maybe_shrink_heap()
+    state = force_shrink_heap(state)
     {:noreply, state, :hibernate}
+  end
+
+  defp noreply_after_enqueue(state) do
+    {state, shrink?} = maybe_shrink_heap(state)
+
+    if shrink? do
+      {:noreply, state, :hibernate}
+    else
+      {:noreply, state}
+    end
   end
 
   defp merge_catalog_updates(state, catalog_updates) when is_list(catalog_updates) do
@@ -692,13 +704,53 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
   defp normalize_int(_value, default, min), do: max(default, min)
 
-  defp maybe_shrink_heap do
+  defp force_shrink_heap(state) do
     case Process.info(self(), :memory) do
       {:memory, bytes} when is_integer(bytes) and bytes >= @heap_shrink_threshold_bytes ->
         :erlang.garbage_collect(self())
+        %{state | last_heap_shrink_ms: System.monotonic_time(:millisecond)}
 
       _other ->
-        :ok
+        state
     end
+  end
+
+  defp maybe_shrink_heap(state) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    if heap_shrink_due?(state, now_ms) do
+      case Process.info(self(), :memory) do
+        {:memory, bytes} when is_integer(bytes) and bytes >= @heap_shrink_threshold_bytes ->
+          # Catalog updates are intentionally delayed for minutes, so shards can
+          # sit with pending state and never hit the post-flush hibernate path
+          # during heavy ingest. Periodic hibernate keeps those delayed writers
+          # from retaining old batch heaps while preserving the laggy I/O policy.
+          :erlang.garbage_collect(self())
+          {%{state | last_heap_shrink_ms: now_ms}, true}
+
+        _other ->
+          {state, false}
+      end
+    else
+      {state, false}
+    end
+  end
+
+  defp heap_shrink_due?(%{last_heap_shrink_ms: nil}, _now_ms), do: true
+
+  defp heap_shrink_due?(%{last_heap_shrink_ms: last_ms}, now_ms)
+       when is_integer(last_ms) do
+    now_ms - last_ms >= heap_shrink_interval_ms()
+  end
+
+  defp heap_shrink_due?(_state, _now_ms), do: true
+
+  defp heap_shrink_interval_ms do
+    :sesame_dvr
+    |> Application.get_env(
+      :archive_catalog_queue_heap_shrink_interval_ms,
+      @heap_shrink_interval_ms
+    )
+    |> normalize_int(@heap_shrink_interval_ms, 1)
   end
 end

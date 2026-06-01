@@ -30,6 +30,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   # path avoids forced GC while long-lived shard processes release stale heap
   # pages before they accumulate across all 64 shards.
   @heap_shrink_threshold_bytes 8 * 1024 * 1024
+  @heap_shrink_interval_ms 60_000
 
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
@@ -125,7 +126,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
        batches_written: 0,
        catalog_flushes: 0,
        failures: 0,
-       dropped_missing: 0
+       dropped_missing: 0,
+       last_heap_shrink_ms: nil
      }}
   end
 
@@ -211,11 +213,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
         schedule_drain(state, state.drain_delay_ms)
       end
 
-    if queue_empty?(state.queue) do
-      noreply_after_idle(state)
-    else
-      {:noreply, state}
-    end
+    noreply_after_batch(state)
   end
 
   def handle_info(:flush_catalog, state) do
@@ -256,13 +254,27 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   end
 
   defp reply_after_idle(reply, state) do
-    maybe_shrink_heap()
+    state = force_shrink_heap(state)
     {:reply, reply, state, :hibernate}
   end
 
   defp noreply_after_idle(state) do
-    maybe_shrink_heap()
+    state = force_shrink_heap(state)
     {:noreply, state, :hibernate}
+  end
+
+  defp noreply_after_batch(%{queue: queue} = state) do
+    if queue_empty?(queue) do
+      noreply_after_idle(state)
+    else
+      {state, shrink?} = maybe_shrink_heap(state)
+
+      if shrink? do
+        {:noreply, state, :hibernate}
+      else
+        {:noreply, state}
+      end
+    end
   end
 
   defp drain_all(state) do
@@ -922,14 +934,51 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
   defp normalize_int(_value, default, min), do: max(default, min)
 
-  defp maybe_shrink_heap do
+  defp force_shrink_heap(state) do
     case Process.info(self(), :memory) do
       {:memory, bytes} when is_integer(bytes) and bytes >= @heap_shrink_threshold_bytes ->
         :erlang.garbage_collect(self())
+        %{state | last_heap_shrink_ms: System.monotonic_time(:millisecond)}
 
       _other ->
-        :ok
+        state
     end
+  end
+
+  defp maybe_shrink_heap(state) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    if heap_shrink_due?(state, now_ms) do
+      case Process.info(self(), :memory) do
+        {:memory, bytes} when is_integer(bytes) and bytes >= @heap_shrink_threshold_bytes ->
+          # Under continuous 800-1000 stream ingest, a shard may never become
+          # fully idle, so the idle-only hibernate path cannot release old batch
+          # heap. Bound this to a coarse interval: it trims resident memory
+          # without adding a forced GC to every segment-registration batch.
+          :erlang.garbage_collect(self())
+          {%{state | last_heap_shrink_ms: now_ms}, true}
+
+        _other ->
+          {state, false}
+      end
+    else
+      {state, false}
+    end
+  end
+
+  defp heap_shrink_due?(%{last_heap_shrink_ms: nil}, _now_ms), do: true
+
+  defp heap_shrink_due?(%{last_heap_shrink_ms: last_ms}, now_ms)
+       when is_integer(last_ms) do
+    now_ms - last_ms >= heap_shrink_interval_ms()
+  end
+
+  defp heap_shrink_due?(_state, _now_ms), do: true
+
+  defp heap_shrink_interval_ms do
+    :sesame_dvr
+    |> Application.get_env(:archive_index_queue_heap_shrink_interval_ms, @heap_shrink_interval_ms)
+    |> normalize_int(@heap_shrink_interval_ms, 1)
   end
 
   defp log_failure(batch, reason) do
