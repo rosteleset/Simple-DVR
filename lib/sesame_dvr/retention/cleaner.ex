@@ -1027,7 +1027,12 @@ defmodule SesameDvr.Retention.Cleaner do
     end)
   end
 
-  defp retention_catalog_placement_hour_dir(volume, base_dir, hour_key, %{hour_path: hour_path})
+  defp retention_catalog_placement_hour_dir(
+         volume,
+         base_dir,
+         hour_key,
+         %{hour_path: hour_path} = placement
+       )
        when is_binary(hour_path) do
     hour_path =
       case Path.type(hour_path) do
@@ -1035,7 +1040,11 @@ defmodule SesameDvr.Retention.Cleaner do
         _relative -> Path.join(volume.root, hour_path)
       end
 
-    retention_indexed_hour_dir(hour_key, hour_path) ++
+    retention_indexed_hour_dir(
+      hour_key,
+      hour_path,
+      retention_hour_metadata_from_placement(placement)
+    ) ++
       retention_storage_layout_hour_dir(base_dir, hour_key)
   end
 
@@ -1195,14 +1204,22 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp parse_fixed_int(_value, _size), do: :error
 
-  defp retention_indexed_hour_dir(hour_key, hour_path)
+  defp retention_indexed_hour_dir(hour_key, hour_path, metadata)
        when is_binary(hour_key) and is_binary(hour_path) do
     if StorageLayout.valid_hour_key?(hour_key) do
-      [%{hour_key: hour_key, path: hour_path, metadata: %{}}]
+      [%{hour_key: hour_key, path: hour_path, metadata: metadata}]
     else
       []
     end
   end
+
+  defp retention_hour_metadata_from_placement(placement) when is_map(placement) do
+    placement
+    |> Map.take([:index_file, :generation])
+    |> drop_nil_map_values()
+  end
+
+  defp retention_hour_metadata_from_placement(_placement), do: %{}
 
   defp uniq_retention_hour_dirs(hour_dirs) when is_list(hour_dirs) do
     hour_dirs
@@ -1224,12 +1241,14 @@ defmodule SesameDvr.Retention.Cleaner do
          volume,
          camera_name,
          base_dir,
-         %{hour_key: hour_key, path: hour_path},
+         %{hour_key: hour_key, path: hour_path} = hour_dir,
          retention_ms,
          now_ms,
          result,
          active_paths
        ) do
+    hour_metadata = Map.get(hour_dir, :metadata, %{})
+
     case StorageLayout.hour_end_ms(hour_key) do
       {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
         if active_path_under?(active_paths, hour_path) do
@@ -1242,7 +1261,8 @@ defmodule SesameDvr.Retention.Cleaner do
             retention_ms,
             now_ms,
             result,
-            active_paths
+            active_paths,
+            hour_metadata
           )
         else
           before_dirs_left = result.expired_dirs_left
@@ -1265,7 +1285,8 @@ defmodule SesameDvr.Retention.Cleaner do
           retention_ms,
           now_ms,
           result,
-          active_paths
+          active_paths,
+          hour_metadata
         )
 
       {:error, _reason} ->
@@ -1282,7 +1303,8 @@ defmodule SesameDvr.Retention.Cleaner do
          retention_ms,
          now_ms,
          result,
-         active_paths
+         active_paths,
+         hour_metadata
        ) do
     before_hour_changed? = MapSet.member?(result.changed_hour_keys, hour_key)
     before_deleted_segment_paths = result.deleted_segment_paths
@@ -1290,7 +1312,14 @@ defmodule SesameDvr.Retention.Cleaner do
 
     {hour_segments_result, result} =
       timed_cleanup_result(result, :hour_index_load_ms, :hour_index_load_count, fn ->
-        retention_hour_segments(hour_path, retention_ms, active_paths)
+        retention_hour_segments(
+          volume,
+          camera_name,
+          hour_path,
+          hour_metadata,
+          retention_ms,
+          active_paths
+        )
       end)
 
     {result, index_update_mode} =
@@ -1411,24 +1440,59 @@ defmodule SesameDvr.Retention.Cleaner do
     end)
   end
 
-  defp retention_hour_index_segments(hour_path) do
+  defp retention_hour_index_segments(volume, camera_name, hour_path, metadata) do
     # Retention cleanup is already walking known hour directories. Loading an
     # existing hour index is enough here; HourIndex.ensure/3 would rescan the
     # whole folder, and default HourIndex.load/2 validates every indexed segment
-    # with filesystem metadata calls. On 1000-stream multi-volume nodes the
-    # boundary-hour cleanup path can touch thousands of hour indexes per pass, so
-    # retention deliberately trusts the index and lets best-effort delete/orphan
-    # cleanup handle stale physical files after crashes.
+    # with filesystem metadata calls. Loading exact index files also avoids
+    # wildcard directory scans in hour folders that contain hundreds of segment
+    # files. Retention deliberately trusts the index and lets best-effort
+    # delete/orphan cleanup handle stale physical files after crashes.
     HourIndex.load(hour_path,
+      hour_index_paths: retention_hour_index_paths(volume, camera_name, hour_path, metadata),
       validate_loaded_segments: false,
       fingerprint_dir_stat: false,
       fingerprint_samples: false
     )
   end
 
-  defp retention_hour_segments(hour_path, _retention_ms, _active_paths) do
-    retention_hour_index_segments(hour_path)
+  defp retention_hour_segments(
+         volume,
+         camera_name,
+         hour_path,
+         metadata,
+         _retention_ms,
+         _active_paths
+       ) do
+    retention_hour_index_segments(volume, camera_name, hour_path, metadata)
   end
+
+  defp retention_hour_index_paths(volume, camera_name, hour_path, metadata) do
+    placement_paths =
+      metadata
+      |> Map.get(:index_file)
+      |> safe_hour_index_filename()
+      |> case do
+        nil -> []
+        filename -> [Path.join(hour_path, filename)]
+      end
+
+    writer_paths = [
+      HourIndex.path(hour_path, hour_index_writer_id: HourIndex.writer_id_for_volume(volume)),
+      HourIndex.path(hour_path),
+      HourIndex.path(hour_path,
+        hour_index_writer_id: IndexMutationQueue.retention_writer_id_for(volume, camera_name)
+      )
+    ]
+
+    Enum.uniq(placement_paths ++ writer_paths)
+  end
+
+  defp safe_hour_index_filename(filename) when is_binary(filename) do
+    if Path.basename(filename) == filename, do: filename, else: nil
+  end
+
+  defp safe_hour_index_filename(_filename), do: nil
 
   defp retention_hour_index_after_delete(
          volume,

@@ -99,11 +99,29 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp index_paths(hour_path, opts) do
-    if Keyword.get(opts, :load_writer_only, false) do
-      [path(hour_path, opts)]
-    else
-      index_paths(hour_path)
+    cond do
+      is_list(Keyword.get(opts, :hour_index_paths)) ->
+        opts
+        |> Keyword.fetch!(:hour_index_paths)
+        |> exact_index_paths(hour_path)
+
+      Keyword.get(opts, :load_writer_only, false) ->
+        [path(hour_path, opts)]
+
+      true ->
+        index_paths(hour_path)
     end
+  end
+
+  defp exact_index_paths(paths, hour_path) when is_list(paths) do
+    hour_path = Path.expand(hour_path)
+
+    paths
+    |> Enum.filter(&is_binary/1)
+    |> Enum.map(&Path.expand/1)
+    |> Enum.filter(&(Path.dirname(&1) == hour_path))
+    |> Enum.filter(&hour_index_term_path?/1)
+    |> Enum.uniq()
   end
 
   defp index_paths(hour_path) do

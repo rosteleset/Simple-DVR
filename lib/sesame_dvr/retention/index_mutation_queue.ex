@@ -79,6 +79,11 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     end
   end
 
+  def retention_writer_id_for(%Volume{} = volume, camera) when is_binary(camera) do
+    shard_index = mutation_shard_index(%{volume: volume, camera: camera}, shard_count())
+    retention_writer_id(volume, shard_index)
+  end
+
   @impl true
   def init(opts) do
     shard_index = option_int(opts, :shard_index, 0, 0)
