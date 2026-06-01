@@ -34,4 +34,50 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     refute File.exists?(file)
   end
+
+  test "shortens the background drain timer while backlog is high" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sesame_delete_queue_fast_#{System.unique_integer([:positive])}"
+      )
+
+    on_exit(fn -> File.rm_rf(root) end)
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         fast_drain_pending: 2,
+         fast_drain_interval_ms: 10,
+         max_ops_per_drain: 1}
+      )
+
+    File.mkdir_p!(root)
+    first = Path.join(root, "one.fmp4")
+    second = Path.join(root, "two.fmp4")
+    File.write!(first, "segment")
+    File.write!(second, "segment")
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: first, bytes: 7}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: second, bytes: 7}})
+
+    assert wait_until(fn ->
+             %{pending: pending, deletedFiles: deleted_files} = GenServer.call(pid, :stats, 5_000)
+             pending == 1 and deleted_files == 1
+           end)
+  end
+
+  defp wait_until(fun, attempts \\ 50)
+  defp wait_until(_fun, 0), do: false
+
+  defp wait_until(fun, attempts) do
+    if fun.() do
+      true
+    else
+      Process.sleep(20)
+      wait_until(fun, attempts - 1)
+    end
+  end
 end

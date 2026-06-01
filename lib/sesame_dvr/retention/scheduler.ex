@@ -10,15 +10,19 @@ defmodule SesameDvr.Retention.Scheduler do
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
   alias SesameDvr.Retention.Cleaner
+  alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
 
   @default_catchup_delay_ms 30_000
   @default_cursor_catchup_delay_ms 60_000
   @urgent_catchup_delay_ms 1_000
   @urgent_cursor_catchup_delay_ms 5_000
+  @default_volume_pressure_cursor_catchup_delay_ms 15_000
   @max_consecutive_catchups 3
   @catchup_deleted_bytes_threshold 10 * 1024 * 1024 * 1024
   @default_max_cameras_per_tick 10
+  @default_delete_backlog_pause_pending 50_000
+  @default_delete_backlog_cursor_catchup_delay_ms 15_000
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -349,7 +353,15 @@ defmodule SesameDvr.Retention.Scheduler do
     interval_ms = cleanup_interval_ms(config.cleanup_interval_minutes)
     normal_delay_ms = max(interval_ms - total_ms, 1_000)
     catchup_count = Map.get(state, :catchup_count, 0)
-    reasons = catchup_reasons(archive_report, total_ms, interval_ms)
+
+    reasons =
+      archive_report
+      |> catchup_reasons(total_ms, interval_ms)
+      |> maybe_reason(
+        :delete_backlog,
+        cursor_incomplete?(archive_report) and delete_backlog_pressure?()
+      )
+
     catchup_delay_ms = catchup_delay_ms(reasons)
 
     cond do
@@ -446,10 +458,22 @@ defmodule SesameDvr.Retention.Scheduler do
         _other -> @default_cursor_catchup_delay_ms
       end
 
-    if urgent_catchup?(reasons) do
-      min(delay_ms, @urgent_cursor_catchup_delay_ms)
-    else
-      delay_ms
+    cond do
+      :delete_backlog in reasons ->
+        delete_backlog_cursor_catchup_delay_ms()
+
+      urgent_catchup?(reasons) ->
+        min(delay_ms, @urgent_cursor_catchup_delay_ms)
+
+      :volume_high_usage in reasons ->
+        # High usage means "speed up before write-stop", not "scan continuously".
+        # Keep EDQUOT/full disks on the emergency cadence, but pace high-usage
+        # cursor passes so the async delete queue can drain instead of growing
+        # a large in-memory task backlog.
+        min(delay_ms, volume_pressure_cursor_catchup_delay_ms())
+
+      true ->
+        delay_ms
     end
   end
 
@@ -457,8 +481,51 @@ defmodule SesameDvr.Retention.Scheduler do
     def cursor_catchup_delay_ms_for_test(reasons), do: cursor_catchup_delay_ms(reasons)
   end
 
+  defp delete_backlog_pressure? do
+    pending =
+      case DeleteQueue.stats(50) do
+        %{pending: value} when is_integer(value) -> value
+        _other -> 0
+      end
+
+    pending >= delete_backlog_pause_pending()
+  end
+
+  defp delete_backlog_pause_pending do
+    case Application.get_env(
+           :sesame_dvr,
+           :retention_delete_backlog_pause_pending,
+           @default_delete_backlog_pause_pending
+         ) do
+      value when is_integer(value) and value > 0 -> value
+      _other -> @default_delete_backlog_pause_pending
+    end
+  end
+
+  defp delete_backlog_cursor_catchup_delay_ms do
+    case Application.get_env(
+           :sesame_dvr,
+           :retention_delete_backlog_cursor_catchup_delay_ms,
+           @default_delete_backlog_cursor_catchup_delay_ms
+         ) do
+      value when is_integer(value) and value > 0 -> value
+      _other -> @default_delete_backlog_cursor_catchup_delay_ms
+    end
+  end
+
+  defp volume_pressure_cursor_catchup_delay_ms do
+    case Application.get_env(
+           :sesame_dvr,
+           :retention_volume_pressure_cursor_catchup_delay_ms,
+           @default_volume_pressure_cursor_catchup_delay_ms
+         ) do
+      value when is_integer(value) and value > 0 -> value
+      _other -> @default_volume_pressure_cursor_catchup_delay_ms
+    end
+  end
+
   defp urgent_catchup?(reasons) when is_list(reasons) do
-    Enum.any?(reasons, &(&1 in [:edquot, :volume_full, :volume_high_usage]))
+    Enum.any?(reasons, &(&1 in [:edquot, :volume_full]))
   end
 
   defp urgent_catchup?(_reasons), do: false

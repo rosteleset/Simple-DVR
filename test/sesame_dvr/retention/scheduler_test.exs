@@ -11,11 +11,19 @@ defmodule SesameDvr.Retention.SchedulerTest do
     old_max_cameras = Application.get_env(:sesame_dvr, :retention_max_cameras_per_tick)
     old_cursor_delay = Application.get_env(:sesame_dvr, :retention_cursor_catchup_delay_ms)
 
+    old_pressure_delay =
+      Application.get_env(:sesame_dvr, :retention_volume_pressure_cursor_catchup_delay_ms)
+
+    old_backlog_delay =
+      Application.get_env(:sesame_dvr, :retention_delete_backlog_cursor_catchup_delay_ms)
+
     on_exit(fn ->
       :sys.replace_state(Store, fn _state -> old_config end)
       restore_env("SESAME_DVR_CONFIG_PATH", old_config_path)
       restore_app_env(:retention_max_cameras_per_tick, old_max_cameras)
       restore_app_env(:retention_cursor_catchup_delay_ms, old_cursor_delay)
+      restore_app_env(:retention_volume_pressure_cursor_catchup_delay_ms, old_pressure_delay)
+      restore_app_env(:retention_delete_backlog_cursor_catchup_delay_ms, old_backlog_delay)
     end)
 
     :ok
@@ -68,20 +76,38 @@ defmodule SesameDvr.Retention.SchedulerTest do
 
   test "paces cursor catch-up under volume pressure" do
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor]) == 60_000
-    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_high_usage]) == 5_000
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_high_usage]) == 15_000
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 5_000
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :edquot]) == 5_000
+  end
+
+  test "slows cursor catch-up when physical delete backlog is already high" do
+    assert Scheduler.cursor_catchup_delay_ms_for_test([
+             :cursor,
+             :volume_high_usage,
+             :delete_backlog
+           ]) == 15_000
+
+    Application.put_env(:sesame_dvr, :retention_delete_backlog_cursor_catchup_delay_ms, 12_000)
+
+    assert Scheduler.cursor_catchup_delay_ms_for_test([
+             :cursor,
+             :volume_high_usage,
+             :delete_backlog
+           ]) == 12_000
   end
 
   test "allows cursor catch-up delay override" do
     Application.put_env(:sesame_dvr, :retention_cursor_catchup_delay_ms, 2_500)
 
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor]) == 2_500
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_high_usage]) == 2_500
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 2_500
 
     Application.put_env(:sesame_dvr, :retention_cursor_catchup_delay_ms, 500)
 
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor]) == 500
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_high_usage]) == 500
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 500
   end
 

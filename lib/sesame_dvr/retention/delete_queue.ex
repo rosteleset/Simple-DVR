@@ -9,7 +9,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   @default_drain_interval_ms 60_000
   @default_max_ops_per_drain 20_000
-  @default_max_drain_ms 10_000
+  @default_max_drain_ms 2_000
+  @default_fast_drain_pending 20_000
+  @default_fast_drain_interval_ms 1_000
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -60,6 +62,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
        order: :queue.new(),
        queued_keys: MapSet.new(),
        timer_ref: nil,
+       timer_mode: nil,
        drain_interval_ms:
          option_ms(
            opts,
@@ -84,6 +87,22 @@ defmodule SesameDvr.Retention.DeleteQueue do
            @default_max_drain_ms,
            0
          ),
+       fast_drain_pending:
+         option_int(
+           opts,
+           :fast_drain_pending,
+           :retention_delete_queue_fast_drain_pending,
+           @default_fast_drain_pending,
+           1
+         ),
+       fast_drain_interval_ms:
+         option_ms(
+           opts,
+           :fast_drain_interval_ms,
+           :retention_delete_queue_fast_drain_interval_ms,
+           @default_fast_drain_interval_ms,
+           1
+         ),
        deleted_files: 0,
        deleted_dirs: 0,
        deleted_bytes: 0,
@@ -93,7 +112,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   @impl true
   def handle_cast({:enqueue, task}, state) do
-    {:noreply, state |> enqueue_task(task) |> schedule_drain(state.drain_interval_ms)}
+    {:noreply, state |> enqueue_task(task) |> schedule_drain()}
   end
 
   @impl true
@@ -112,6 +131,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
        running: true,
        pending: map_size(state.tasks),
        drainIntervalMs: state.drain_interval_ms,
+       fastDrainPending: state.fast_drain_pending,
+       fastDrainIntervalMs: state.fast_drain_interval_ms,
        maxOpsPerDrain: state.max_ops_per_drain,
        maxDrainMs: state.max_drain_ms,
        deletedFiles: state.deleted_files,
@@ -123,12 +144,12 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   @impl true
   def handle_info(:drain, state) do
-    state = %{state | timer_ref: nil}
+    state = %{state | timer_ref: nil, timer_mode: nil}
     {_reply, state} = drain_once(state)
 
     state =
       if map_size(state.tasks) > 0 do
-        schedule_drain(state, state.drain_interval_ms)
+        schedule_drain(state)
       else
         state
       end
@@ -309,17 +330,44 @@ defmodule SesameDvr.Retention.DeleteQueue do
     |> Map.put_new(:bytes, :unknown)
   end
 
-  defp schedule_drain(%{timer_ref: nil} = state, delay_ms) do
-    %{state | timer_ref: Process.send_after(self(), :drain, delay_ms)}
+  defp schedule_drain(state) do
+    {delay_ms, mode} = drain_schedule(state)
+
+    cond do
+      is_nil(state.timer_ref) ->
+        put_drain_timer(state, delay_ms, mode)
+
+      mode == :fast and state.timer_mode != :fast ->
+        state
+        |> cancel_timer()
+        |> put_drain_timer(delay_ms, mode)
+
+      true ->
+        state
+    end
   end
 
-  defp schedule_drain(state, _delay_ms), do: state
+  defp drain_schedule(state) do
+    # Once retention has already found a large physical-delete backlog, holding
+    # those task maps for a full minute just grows BEAM memory and delays free
+    # space. Use a shorter interval only while the backlog is above the high
+    # watermark; the per-drain operation/time caps still bound metadata I/O.
+    if map_size(state.tasks) >= state.fast_drain_pending do
+      {state.fast_drain_interval_ms, :fast}
+    else
+      {state.drain_interval_ms, :normal}
+    end
+  end
+
+  defp put_drain_timer(state, delay_ms, mode) do
+    %{state | timer_ref: Process.send_after(self(), :drain, delay_ms), timer_mode: mode}
+  end
 
   defp cancel_timer(%{timer_ref: nil} = state), do: state
 
   defp cancel_timer(%{timer_ref: timer_ref} = state) do
     _ = Process.cancel_timer(timer_ref)
-    %{state | timer_ref: nil}
+    %{state | timer_ref: nil, timer_mode: nil}
   end
 
   defp option_ms(opts, key, env_key, default, min) do
