@@ -1,0 +1,452 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+BASE_URL="http://127.0.0.1:3000"
+TOKEN=""
+TOKEN_ENV="/var/lib/sesame-dvr/sesame-dvr.env"
+CAMERA="sukhum_svalka"
+START_ISO=""
+END_ISO=""
+START_UNIX=""
+MP4_DURATION="4"
+API_REPEATS="3"
+API_SLEEP="5"
+STATUS_SAMPLES="3"
+STATUS_INTERVAL="30"
+CPU_INTERVAL="5"
+CPU_SAMPLES="6"
+DIRECT_REPEATS="3"
+OUTPUT_DIR="/var/lib/sesame-dvr/benchmarks"
+OUTPUT_FILE=""
+RUN_MEDIA=1
+RUN_CPU=1
+RUN_DIRECT=1
+
+usage() {
+  cat <<'USAGE'
+Usage:
+  sesame-dvr-build-benchmark.sh [options]
+
+Runs a comparable Sesame DVR build benchmark on the target node.
+
+Options:
+  --base-url URL             Local API URL, default http://127.0.0.1:3000
+  --token TOKEN              Management token. If omitted, read TOKEN_ENV.
+  --token-env PATH           Env file with SESAME_DVR_MANAGEMENT_TOKEN.
+  --camera NAME              Camera used for media probes, default sukhum_svalka.
+  --start ISO8601            Archive range start, default previous full UTC hour.
+  --end ISO8601              Archive range end, default start + 1 hour.
+  --mp4-duration SECONDS     MP4 export duration, default 4.
+  --api-repeats N            Repeated API latency rounds, default 3.
+  --api-sleep SECONDS        Pause between API rounds, default 5.
+  --status-samples N         Status samples for recovery/stability, default 3.
+  --status-interval SECONDS  Pause between status samples, default 30.
+  --cpu-interval SECONDS     pidstat interval, default 5.
+  --cpu-samples N            pidstat samples, default 6.
+  --direct-repeats N         Direct catalog lookup repeats, default 3.
+  --output-dir DIR           Directory for JSON reports, default /var/lib/sesame-dvr/benchmarks.
+  --output-file PATH         Exact JSON output path.
+  --skip-media               Do not call media endpoints.
+  --skip-cpu                 Do not run pidstat.
+  --skip-direct              Do not run internal direct catalog lookup.
+  -h, --help                 Show help.
+
+SSH example:
+  ssh root@isdn.sesameware.com \
+    "ssh root@sesamedvr-node1.apsny.camera 'bash -s -- --camera sukhum_svalka --start 2026-05-31T12:00:00Z --end 2026-05-31T13:00:00Z'" \
+    < scripts/sesame-dvr-build-benchmark.sh
+USAGE
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --base-url) BASE_URL="$2"; shift 2 ;;
+    --token) TOKEN="$2"; shift 2 ;;
+    --token-env) TOKEN_ENV="$2"; shift 2 ;;
+    --camera) CAMERA="$2"; shift 2 ;;
+    --start) START_ISO="$2"; shift 2 ;;
+    --end) END_ISO="$2"; shift 2 ;;
+    --mp4-duration) MP4_DURATION="$2"; shift 2 ;;
+    --api-repeats) API_REPEATS="$2"; shift 2 ;;
+    --api-sleep) API_SLEEP="$2"; shift 2 ;;
+    --status-samples) STATUS_SAMPLES="$2"; shift 2 ;;
+    --status-interval) STATUS_INTERVAL="$2"; shift 2 ;;
+    --cpu-interval) CPU_INTERVAL="$2"; shift 2 ;;
+    --cpu-samples) CPU_SAMPLES="$2"; shift 2 ;;
+    --direct-repeats) DIRECT_REPEATS="$2"; shift 2 ;;
+    --output-dir) OUTPUT_DIR="$2"; shift 2 ;;
+    --output-file) OUTPUT_FILE="$2"; shift 2 ;;
+    --skip-media) RUN_MEDIA=0; shift ;;
+    --skip-cpu) RUN_CPU=0; shift ;;
+    --skip-direct) RUN_DIRECT=0; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+require_cmd() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    echo "Missing required command: $1" >&2
+    exit 2
+  fi
+}
+
+require_cmd curl
+require_cmd jq
+require_cmd date
+require_cmd wc
+
+if [[ -z "$TOKEN" && -r "$TOKEN_ENV" ]]; then
+  TOKEN=$(
+    grep -E '^SESAME_DVR_MANAGEMENT_TOKEN=' "$TOKEN_ENV" | tail -n1 |
+      cut -d= -f2- | sed -E 's/^"//; s/"$//'
+  )
+fi
+
+if [[ -z "$TOKEN" ]]; then
+  echo "Management token is required; pass --token or --token-env" >&2
+  exit 2
+fi
+
+if [[ -z "$START_ISO" || -z "$END_ISO" ]]; then
+  end_default=$(( (($(date -u +%s) / 3600) - 1) * 3600 ))
+  start_default=$(( end_default - 3600 ))
+  START_ISO=${START_ISO:-$(date -u -d "@$start_default" '+%Y-%m-%dT%H:%M:%SZ')}
+  END_ISO=${END_ISO:-$(date -u -d "@$end_default" '+%Y-%m-%dT%H:%M:%SZ')}
+fi
+
+if [[ -z "$START_UNIX" ]]; then
+  START_UNIX=$(date -u -d "$START_ISO" '+%s')
+fi
+
+END_UNIX=$(date -u -d "$END_ISO" '+%s')
+CAPTURED_AT=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+TMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+mkdir -p "$OUTPUT_DIR"
+
+api_get() {
+  local path="$1"
+  curl -fsS -H "authorization: Bearer $TOKEN" "$BASE_URL$path"
+}
+
+probe_url() {
+  local name="$1"
+  local url="$2"
+  local method="${3:-GET}"
+  local body="$TMP_DIR/body_${name//[^a-zA-Z0-9]/_}"
+  local code_time code time_total bytes preview
+
+  if [[ "$method" == "POST_WHEP_DUMMY" ]]; then
+    code_time=$(
+      printf 'v=0\r\n' |
+        curl -sS -o "$body" -w '%{http_code} %{time_total}' \
+          -X POST -H "authorization: Bearer $TOKEN" \
+          -H 'content-type: application/sdp' --data-binary @- "$url" || true
+    )
+  else
+    code_time=$(
+      curl -sS -o "$body" -w '%{http_code} %{time_total}' \
+        -H "authorization: Bearer $TOKEN" "$url" || true
+    )
+  fi
+
+  read -r code time_total <<<"$code_time"
+  bytes=$(wc -c <"$body" 2>/dev/null || echo 0)
+  preview=$(LC_ALL=C head -c 180 "$body" 2>/dev/null | tr '\000-\037' ' ' || true)
+
+  jq -n \
+    --arg name "$name" \
+    --arg url "$url" \
+    --arg method "$method" \
+    --arg code "${code:-0}" \
+    --arg time "${time_total:-0}" \
+    --arg preview "$preview" \
+    --argjson bytes "$bytes" \
+    '{
+      name: $name,
+      method: $method,
+      url: $url,
+      httpCode: ($code | tonumber? // 0),
+      timeSeconds: ($time | tonumber? // null),
+      bytes: $bytes,
+      textPreview: $preview
+    }'
+}
+
+status_sample() {
+  local sample="$1"
+  local captured
+  captured=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+
+  api_get "/api/system/status" |
+    jq --arg capturedAt "$captured" --argjson sample "$sample" '{
+      sample: $sample,
+      capturedAt: $capturedAt,
+      streams: .streams,
+      memory: {
+        memUsedPct: (.memory.usedBytes * 100 / .memory.totalBytes),
+        serviceRssGB: (.memory.serviceTotalRssBytes / 1073741824),
+        ingestNativeRssGB: (.memory.ingestNativeRssBytes / 1073741824)
+      },
+      retention: {
+        status: .retention.status,
+        totalMs: .retention.totalMs,
+        archiveMs: .retention.archiveMs,
+        deletePending: .retention.deleteQueue.pending,
+        deleteFailures: .retention.deleteQueue.failures,
+        indexPending: .retention.indexMutationQueue.pending,
+        indexFailures: .retention.indexMutationQueue.failures
+      }
+    }'
+}
+
+collect_api_timings() {
+  local out="$1"
+  : >"$out"
+
+  for round in $(seq 1 "$API_REPEATS"); do
+    probe_url "api_status_round_$round" "$BASE_URL/api/system/status" >>"$out"
+    probe_url "api_ingest_profile_round_$round" "$BASE_URL/api/system/ingest_profile" >>"$out"
+    probe_url "api_history_round_$round" "$BASE_URL/api/system/history" >>"$out"
+    probe_url "api_streams_round_$round" "$BASE_URL/api/streams" >>"$out"
+
+    if [[ "$round" != "$API_REPEATS" ]]; then
+      sleep "$API_SLEEP"
+    fi
+  done
+}
+
+collect_media_timings() {
+  local out="$1"
+  : >"$out"
+
+  probe_url "live_hls" "$BASE_URL/$CAMERA/live.m3u8" >>"$out"
+  probe_url "archive_hls" "$BASE_URL/$CAMERA/dvr.m3u8?start=$START_ISO&end=$END_ISO" >>"$out"
+  probe_url "motion_map" "$BASE_URL/$CAMERA/motion_dvr_map.json?start=$START_ISO&end=$END_ISO" >>"$out"
+  probe_url "motion_hls" "$BASE_URL/$CAMERA/motion_dvr.m3u8?start=$START_ISO&end=$END_ISO" >>"$out"
+  probe_url "timelapse_hls" "$BASE_URL/$CAMERA/timelapse.m3u8?start=$START_ISO&end=$END_ISO" >>"$out"
+  probe_url "archive_mp4" "$BASE_URL/$CAMERA/archive-$START_UNIX-$MP4_DURATION.mp4" >>"$out"
+  probe_url "whep_dummy" "$BASE_URL/$CAMERA/whep/" "POST_WHEP_DUMMY" >>"$out"
+}
+
+collect_direct_lookup() {
+  local out="$1"
+  local raw="$TMP_DIR/direct_lookup.raw"
+  local release_bin="/opt/sesame-dvr/current/bin/sesame_dvr"
+  local camera_literal code
+
+  if [[ ! -x "$release_bin" ]]; then
+    jq -n '{available: false, reason: "release_rpc_not_found", runs: []}' >"$out"
+    return
+  fi
+
+  camera_literal=$(jq -Rn --arg value "$CAMERA" '$value')
+
+  # The rpc command evaluates inside the already-running BEAM VM, so caller
+  # environment variables are not visible there. Embed only JSON-escaped scalar
+  # values into the evaluated snippet.
+  code=$(cat <<ELIXIR
+      config = SesameDvr.Config.Store.get()
+      camera = $camera_literal
+      from_unix = $START_UNIX
+      to_unix = $END_UNIX
+      repeats = $DIRECT_REPEATS
+      status = SesameDvr.Storage.VolumeManager.snapshot(include_catalog_counts: false)
+      opts = [
+        status_snapshot: status,
+        validate_loaded_placements: false,
+        validate_loaded_segments: false,
+        log_conflicts: false,
+        direct_hour_index_lookup: true
+      ]
+
+      Enum.each(1..repeats, fn i ->
+        {us, entries} = :timer.tc(fn ->
+          SesameDvr.Storage.CatalogReader.entries_in_range(config, camera, from_unix, to_unix, opts)
+        end)
+
+        IO.puts("run=#{i} ms=#{Float.round(us / 1000, 1)} count=#{length(entries)}")
+      end)
+ELIXIR
+)
+
+  "$release_bin" rpc "$code" </dev/null >"$raw" 2>&1 || true
+
+  awk '
+    BEGIN { print "["; first=1 }
+    /^run=/ {
+      run=""; ms=""; count="";
+      for (i=1; i<=NF; i++) {
+        split($i, kv, "=");
+        if (kv[1] == "run") run=kv[2];
+        if (kv[1] == "ms") ms=kv[2];
+        if (kv[1] == "count") count=kv[2];
+      }
+      if (run != "") {
+        if (!first) print ",";
+        first=0;
+        printf("{\"run\":%s,\"timeMs\":%s,\"count\":%s}", run, ms, count);
+      }
+    }
+    END { print "]" }
+  ' "$raw" >"$TMP_DIR/direct_runs.json"
+
+  jq -n --rawfile raw "$raw" --slurpfile runs "$TMP_DIR/direct_runs.json" \
+    '{available: true, runs: $runs[0], raw: $raw}' >"$out"
+}
+
+collect_cpu() {
+  local out="$1"
+  local raw="$TMP_DIR/cpu.raw"
+  local pid cpu_count avg host_pct sample_count
+
+  if ! command -v pidstat >/dev/null 2>&1; then
+    jq -n '{available: false, reason: "pidstat_not_found"}' >"$out"
+    return
+  fi
+
+  pid=$(pgrep -f '/opt/sesame-dvr/current/.*beam.smp|beam.smp' | head -1 || true)
+
+  if [[ -z "$pid" ]]; then
+    jq -n '{available: false, reason: "beam_pid_not_found"}' >"$out"
+    return
+  fi
+
+  pidstat -h -p "$pid" "$CPU_INTERVAL" "$CPU_SAMPLES" >"$raw" || true
+  cpu_count=$(nproc 2>/dev/null || echo 1)
+  avg=$(awk -v pid="$pid" '$3 == pid {sum += $8; n += 1} END {if (n > 0) printf "%.3f", sum / n; else printf "0"}' "$raw")
+  sample_count=$(awk -v pid="$pid" '$3 == pid {n += 1} END {print n + 0}' "$raw")
+  host_pct=$(awk -v avg="$avg" -v cpu="$cpu_count" 'BEGIN {if (cpu > 0) printf "%.3f", avg / cpu; else printf "0"}')
+
+  jq -n \
+    --arg pid "$pid" \
+    --arg cpuCount "$cpu_count" \
+    --arg avg "$avg" \
+    --arg hostPct "$host_pct" \
+    --arg samples "$sample_count" \
+    --arg interval "$CPU_INTERVAL" \
+    --rawfile raw "$raw" \
+    '{
+      available: true,
+      pid: ($pid | tonumber),
+      cpuCount: ($cpuCount | tonumber),
+      samples: ($samples | tonumber),
+      intervalSeconds: ($interval | tonumber),
+      processCpuPercentAvg: ($avg | tonumber),
+      hostCpuPercentAvg: ($hostPct | tonumber),
+      raw: $raw
+    }' >"$out"
+}
+
+api_get "/api/system/version" | jq '.version' >"$TMP_DIR/version.json"
+
+: >"$TMP_DIR/status.jsonl"
+for sample in $(seq 1 "$STATUS_SAMPLES"); do
+  status_sample "$sample" >>"$TMP_DIR/status.jsonl"
+
+  if [[ "$sample" != "$STATUS_SAMPLES" ]]; then
+    sleep "$STATUS_INTERVAL"
+  fi
+done
+jq -s . "$TMP_DIR/status.jsonl" >"$TMP_DIR/status.json"
+
+collect_api_timings "$TMP_DIR/api.jsonl"
+jq -s . "$TMP_DIR/api.jsonl" >"$TMP_DIR/api.json"
+
+if [[ "$RUN_MEDIA" == "1" ]]; then
+  collect_media_timings "$TMP_DIR/media.jsonl"
+  jq -s . "$TMP_DIR/media.jsonl" >"$TMP_DIR/media.json"
+else
+  echo "[]" >"$TMP_DIR/media.json"
+fi
+
+if [[ "$RUN_DIRECT" == "1" ]]; then
+  collect_direct_lookup "$TMP_DIR/direct.json"
+else
+  jq -n '{available: false, reason: "skipped"}' >"$TMP_DIR/direct.json"
+fi
+
+if [[ "$RUN_CPU" == "1" ]]; then
+  collect_cpu "$TMP_DIR/cpu.json"
+else
+  jq -n '{available: false, reason: "skipped"}' >"$TMP_DIR/cpu.json"
+fi
+
+SAFE_BUILD_ID=$(jq -r '.buildId // "unknown-build"' "$TMP_DIR/version.json" | tr -c 'A-Za-z0-9._-' '_')
+HOSTNAME_VALUE=$(hostname -f 2>/dev/null || hostname 2>/dev/null || echo "unknown")
+
+if [[ -z "$OUTPUT_FILE" ]]; then
+  OUTPUT_FILE="$OUTPUT_DIR/${CAPTURED_AT//[:]/-}_${SAFE_BUILD_ID}.json"
+fi
+
+jq -n \
+  --arg schema "sesame-dvr-build-benchmark-v1" \
+  --arg capturedAt "$CAPTURED_AT" \
+  --arg baseUrl "$BASE_URL" \
+  --arg hostname "$HOSTNAME_VALUE" \
+  --arg camera "$CAMERA" \
+  --arg startIso "$START_ISO" \
+  --arg endIso "$END_ISO" \
+  --arg startUnix "$START_UNIX" \
+  --arg endUnix "$END_UNIX" \
+  --slurpfile version "$TMP_DIR/version.json" \
+  --slurpfile status "$TMP_DIR/status.json" \
+  --slurpfile api "$TMP_DIR/api.json" \
+  --slurpfile media "$TMP_DIR/media.json" \
+  --slurpfile direct "$TMP_DIR/direct.json" \
+  --slurpfile cpu "$TMP_DIR/cpu.json" \
+  '{
+    schema: $schema,
+    capturedAt: $capturedAt,
+    target: {
+      hostname: $hostname,
+      baseUrl: $baseUrl,
+      camera: $camera,
+      archiveRange: {
+        startIso: $startIso,
+        endIso: $endIso,
+        startUnix: ($startUnix | tonumber),
+        endUnix: ($endUnix | tonumber)
+      }
+    },
+    version: $version[0],
+    statusSamples: $status[0],
+    apiTimings: $api[0],
+    mediaTimings: $media[0],
+    directArchiveLookup: $direct[0],
+    cpu: $cpu[0],
+    summary: {
+      buildId: $version[0].buildId,
+      commitSha: $version[0].commitSha,
+      finalStreams: ($status[0][-1].streams // null),
+      finalMemory: ($status[0][-1].memory // null),
+      finalRetention: ($status[0][-1].retention // null),
+      maxApiSeconds: ([$api[0][]?.timeSeconds] | max // null),
+      maxMediaSeconds: ([$media[0][]?.timeSeconds] | max // null),
+      directLookupAvgMs: (
+        if ($direct[0].runs // [] | length) > 0 then
+          (($direct[0].runs | map(.timeMs) | add) / ($direct[0].runs | length))
+        else null end
+      ),
+      hostCpuPercentAvg: ($cpu[0].hostCpuPercentAvg // null)
+    }
+  }' >"$OUTPUT_FILE"
+
+echo "Benchmark report: $OUTPUT_FILE"
+jq -r '
+  .summary as $s |
+  [
+    "buildId=\($s.buildId)",
+    "commit=\($s.commitSha)",
+    "streams=\($s.finalStreams.archiveWriting)/\($s.finalStreams.total) writing",
+    "memPct=\($s.finalMemory.memUsedPct | tostring)",
+    "nativeRSSGB=\($s.finalMemory.ingestNativeRssGB | tostring)",
+    "retention=\($s.finalRetention.status) deleteFailures=\($s.finalRetention.deleteFailures) indexFailures=\($s.finalRetention.indexFailures)",
+    "maxApiSeconds=\($s.maxApiSeconds)",
+    "maxMediaSeconds=\($s.maxMediaSeconds)",
+    "directLookupAvgMs=\($s.directLookupAvgMs)",
+    "hostCpuPercentAvg=\($s.hostCpuPercentAvg)"
+  ] | .[]
+' "$OUTPUT_FILE"
