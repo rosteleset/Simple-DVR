@@ -2662,7 +2662,7 @@ fn run_static_image_archive(
     let segment_duration = static_image_segment_duration(config.segment_duration);
     let segment_duration_ms = static_image_segment_duration_ms(segment_duration);
     let mut base_decode_time_ms: i64 = 0;
-    let mut fragment_sequence_number: u32 = 1;
+    let mut fragment_sequence_number: u32 = 0;
 
     while !shared.stop.load(Ordering::Relaxed) {
         let segment_deadline = Instant::now() + segment_duration;
@@ -3220,6 +3220,7 @@ fn run_archive_fmp4_direct(
         .map(|_| TimestampState::default())
         .collect::<Vec<_>>();
     let mut segment: Option<DirectArchiveSegment> = None;
+    let mut next_fragment_sequence_number: u32 = 0;
     let mut ingest_result = Ok(());
 
     loop {
@@ -3240,6 +3241,7 @@ fn run_archive_fmp4_direct(
                         &config,
                         &shared,
                         &mut segment,
+                        &mut next_fragment_sequence_number,
                         &input_stream_infos,
                         &mut ist_time_bases,
                         &mut generated_durations,
@@ -3271,6 +3273,7 @@ fn run_archive_fmp4_direct(
                             &config,
                             &shared,
                             &mut segment,
+                            &mut next_fragment_sequence_number,
                             &input_stream_infos,
                             &mut ist_time_bases,
                             &mut generated_durations,
@@ -3322,6 +3325,7 @@ fn run_archive_fmp4_direct(
             &mut output_templates,
             &mut timestamp_states,
             &mut segment,
+            &mut next_fragment_sequence_number,
         );
 
         if let Err(reason) = packet_result {
@@ -3334,6 +3338,7 @@ fn run_archive_fmp4_direct(
                 &config,
                 &shared,
                 &mut segment,
+                &mut next_fragment_sequence_number,
                 &input_stream_infos,
                 &mut ist_time_bases,
                 &mut generated_durations,
@@ -3360,6 +3365,7 @@ fn run_archive_fmp4_direct(
             &mut output_templates,
             &mut timestamp_states,
             &mut segment,
+            &mut next_fragment_sequence_number,
         ) {
             ingest_result = Err(reason);
         }
@@ -3367,7 +3373,12 @@ fn run_archive_fmp4_direct(
 
     if let Some(segment) = segment.take() {
         let finish_start = Instant::now();
-        let result = close_direct_archive_segment(&config, &shared, segment);
+        let result = close_direct_archive_segment(
+            &config,
+            &shared,
+            segment,
+            &mut next_fragment_sequence_number,
+        );
         add_elapsed_ns(&shared.stats.finish_ns, finish_start);
 
         if ingest_result.is_ok() {
@@ -3382,6 +3393,7 @@ fn reopen_hls_direct_archive_input(
     config: &IngestConfig,
     shared: &Arc<SharedState>,
     segment: &mut Option<DirectArchiveSegment>,
+    next_fragment_sequence_number: &mut u32,
     input_stream_infos: &[InputStreamInfo],
     ist_time_bases: &mut [Rational],
     generated_durations: &mut [i64],
@@ -3390,7 +3402,8 @@ fn reopen_hls_direct_archive_input(
 
     if let Some(closing) = segment.take() {
         let finish_start = Instant::now();
-        let result = close_direct_archive_segment(config, shared, closing);
+        let result =
+            close_direct_archive_segment(config, shared, closing, next_fragment_sequence_number);
         add_elapsed_ns(&shared.stats.finish_ns, finish_start);
         result?;
     }
@@ -4102,6 +4115,7 @@ fn process_direct_archive_packet(
     output_templates: &mut [OutputStreamTemplate],
     timestamp_states: &mut [TimestampState],
     segment: &mut Option<DirectArchiveSegment>,
+    next_fragment_sequence_number: &mut u32,
 ) -> Result<(), String> {
     let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
     let info = input_stream_infos
@@ -4153,6 +4167,7 @@ fn process_direct_archive_packet(
                 output_templates,
                 timestamp_states,
                 segment,
+                next_fragment_sequence_number,
             )?;
         }
 
@@ -4191,6 +4206,7 @@ fn process_direct_archive_packet(
                 output_templates,
                 timestamp_states,
                 segment,
+                next_fragment_sequence_number,
             )?;
         }
 
@@ -4209,6 +4225,7 @@ fn process_direct_archive_packet(
         output_templates,
         timestamp_states,
         segment,
+        next_fragment_sequence_number,
     )
 }
 
@@ -4222,6 +4239,7 @@ fn flush_direct_archive_audio_transcoders(
     output_templates: &mut [OutputStreamTemplate],
     timestamp_states: &mut [TimestampState],
     segment: &mut Option<DirectArchiveSegment>,
+    next_fragment_sequence_number: &mut u32,
 ) -> Result<(), String> {
     for (ist_index, transcoder) in audio_transcoders.iter_mut().enumerate() {
         let Some(transcoder) = transcoder.as_mut() else {
@@ -4251,6 +4269,7 @@ fn flush_direct_archive_audio_transcoders(
                 output_templates,
                 timestamp_states,
                 segment,
+                next_fragment_sequence_number,
             )?;
         }
     }
@@ -4271,6 +4290,7 @@ fn write_direct_archive_packet(
     output_templates: &mut [OutputStreamTemplate],
     timestamp_states: &mut [TimestampState],
     segment: &mut Option<DirectArchiveSegment>,
+    next_fragment_sequence_number: &mut u32,
 ) -> Result<(), String> {
     write_direct_archive_packet_with_time_base(
         config,
@@ -4283,6 +4303,7 @@ fn write_direct_archive_packet(
         output_templates,
         timestamp_states,
         segment,
+        next_fragment_sequence_number,
     )
 }
 
@@ -4298,6 +4319,7 @@ fn write_direct_archive_packet_with_time_base(
     output_templates: &mut [OutputStreamTemplate],
     timestamp_states: &mut [TimestampState],
     segment: &mut Option<DirectArchiveSegment>,
+    next_fragment_sequence_number: &mut u32,
 ) -> Result<(), String> {
     if segment.is_none() && !(info.medium == media::Type::Video && packet.is_key()) {
         shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
@@ -4342,7 +4364,7 @@ fn write_direct_archive_packet_with_time_base(
     } else if should_rotate_direct_archive_segment(config, info, &packet, segment.as_ref()) {
         if let Some(closing) = segment.take() {
             let finish_start = Instant::now();
-            close_direct_archive_segment(config, shared, closing)?;
+            close_direct_archive_segment(config, shared, closing, next_fragment_sequence_number)?;
             add_elapsed_ns(&shared.stats.finish_ns, finish_start);
         }
 
@@ -4706,6 +4728,7 @@ fn close_direct_archive_segment(
     config: &IngestConfig,
     shared: &SharedState,
     mut segment: DirectArchiveSegment,
+    next_fragment_sequence_number: &mut u32,
 ) -> Result<(), String> {
     if should_discard_direct_archive_segment(shared) {
         discard_direct_archive_segment(segment);
@@ -4730,6 +4753,20 @@ fn close_direct_archive_segment(
         &segment.target.tmp_path,
         &segment.max_sample_durations,
     )?;
+    // FFmpeg starts mfhd.sequence_number from 1 for every standalone MP4 file.
+    // Our HLS playlists, however, expose those files as byte-range fragments
+    // under one EXT-X-MAP. VLC follows the fMP4 stream as one fragment timeline
+    // and reports "Fragment sequence discontinuity" when every new segment
+    // resets back to 1, so keep the sequence continuous for the ingest session.
+    let fragment_count = patch_direct_archive_mfhd_sequence_with_advice(
+        &segment.target.tmp_path,
+        *next_fragment_sequence_number,
+    )?;
+    if fragment_count > 0 {
+        *next_fragment_sequence_number = (*next_fragment_sequence_number)
+            .wrapping_add(fragment_count)
+            .max(1);
+    }
 
     if should_discard_direct_archive_segment(shared) {
         discard_direct_archive_segment(segment);
