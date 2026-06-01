@@ -953,7 +953,9 @@ defmodule SesameDvr.Web.ArchiveController do
   defp target_duration(segment_duration)
        when is_number(segment_duration) and segment_duration > 0 do
     segment_duration
-    |> Float.ceil()
+    # Empty motion playlists still need a legal target duration. Config values are
+    # often integers, while Float.ceil/1 only accepts floats on current Elixir.
+    |> Kernel.ceil()
     |> trunc()
     |> max(1)
   end

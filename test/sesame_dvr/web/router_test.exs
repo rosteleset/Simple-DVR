@@ -2386,6 +2386,23 @@ defmodule SesameDvr.Web.RouterTest do
     assert sliding_playlist_conn.resp_body =~ third_proxy
   end
 
+  test "serves empty motion archive playlist when the requested window has no events", %{
+    camera_name: camera_name
+  } do
+    conn =
+      conn(
+        :get,
+        "/#{camera_name}/motion_dvr.m3u8?start=#{event_iso(@first_unix)}&end=#{event_iso(@first_unix + 40)}"
+      )
+      |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body =~ "#EXT-X-PLAYLIST-TYPE:VOD"
+    assert conn.resp_body =~ "#EXT-X-TARGETDURATION:4"
+    assert conn.resp_body =~ "#EXT-X-ENDLIST"
+    refute conn.resp_body =~ "#EXTINF"
+  end
+
   test "serves sliding archive media playlist as event playlist", %{camera_name: camera_name} do
     conn =
       conn(
