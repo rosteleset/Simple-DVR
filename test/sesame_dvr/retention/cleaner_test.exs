@@ -560,7 +560,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert Cleaner.volume_high_usage_threshold_for_test(%{}) == 90.0
   end
 
-  test "prunes lazy retention catalog camera hour maps independently from volume cache", %{
+  test "uses volume summaries without loading lazy camera hour maps", %{
     dvr_root: dvr_root
   } do
     old_catalog_ttl = Application.get_env(:sesame_dvr, :retention_catalog_cache_ttl_ms)
@@ -619,7 +619,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(segments["cam-catalog-hour-cache-1"].expired)
     assert File.exists?(segments["cam-catalog-hour-cache-1"].retained)
 
-    assert retention_catalog_camera_cache_names(volume) == ["cam-catalog-hour-cache-1"]
+    assert retention_catalog_camera_cache_names(volume) == []
 
     Process.sleep(550)
 
@@ -632,7 +632,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(segments["cam-catalog-hour-cache-2"].expired)
     assert File.exists?(segments["cam-catalog-hour-cache-2"].retained)
 
-    assert retention_catalog_camera_cache_names(volume) == ["cam-catalog-hour-cache-2"]
+    assert retention_catalog_camera_cache_names(volume) == []
   end
 
   test "uses hour index size estimate when deleting an expired multi-volume hour", %{
@@ -785,6 +785,33 @@ defmodule SesameDvr.Retention.CleanerTest do
     Cleaner.cleanup(config, now_ms, retention_filesystem_fallback_enabled: true)
 
     refute File.exists?(expired)
+  end
+
+  test "multi-volume retention can plan expired hours from volume summary", %{
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+
+    camera = %Camera{
+      name: "cam-summary-retention",
+      source: "rtsp://example.invalid/stream",
+      retention_days: "120m"
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:00:00Z])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+    assert :ok = CameraIndex.delete_camera(volume, camera.name)
+
+    report = Cleaner.cleanup_with_report(config, now_ms)
+
+    refute File.exists?(expired)
+    assert %{deleted_dirs: 1, deleted_hours: 1, hour_dir_lookup_count: 1} = report
   end
 
   test "keeps expired multi-volume hour while writer has an active segment there", %{
