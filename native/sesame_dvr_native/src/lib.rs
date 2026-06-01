@@ -44,8 +44,10 @@ const TIMESTAMP_GAP_CLAMP_MULTIPLIER: i64 = 5;
 const SANE_DURATION_MAX_MULTIPLIER: i64 = 10_000;
 // Direct archive is read immediately as HLS. A camera-provided video duration
 // that spans many seconds freezes live playback, while audio copy packets
-// legitimately use larger codec-frame durations such as AAC 1024 samples.
-const DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER: i64 = 100;
+// legitimately use larger codec-frame durations such as AAC 1024 samples. Keep
+// video tight enough to reject "first frame covers dozens of frames" RTSP
+// timestamp glitches even when the absolute muxer timebase cap is imprecise.
+const DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER: i64 = 20;
 const DIRECT_ARCHIVE_VIDEO_MAX_SAMPLE_SECONDS: i64 = 1;
 const DIRECT_ARCHIVE_MP4_MOVFLAGS: &str =
     "+frag_keyframe+empty_moov+default_base_moof+skip_trailer";
@@ -8127,6 +8129,19 @@ mod tests {
                 max_duration,
             ),
             90_000
+        );
+    }
+
+    #[test]
+    fn direct_archive_video_duration_rejects_dozen_frame_freezes() {
+        assert_eq!(
+            sane_packet_duration_with_limits(
+                197_540,
+                4_635,
+                DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER,
+                None,
+            ),
+            4_635
         );
     }
 
