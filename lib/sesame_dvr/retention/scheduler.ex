@@ -17,7 +17,7 @@ defmodule SesameDvr.Retention.Scheduler do
   @default_cursor_catchup_delay_ms 60_000
   @urgent_catchup_delay_ms 1_000
   @urgent_cursor_catchup_delay_ms 5_000
-  @default_volume_pressure_cursor_catchup_delay_ms 15_000
+  @default_volume_pressure_cursor_catchup_delay_ms 30_000
   @max_consecutive_catchups 3
   @catchup_deleted_bytes_threshold 10 * 1024 * 1024 * 1024
   @default_max_cameras_per_tick 10

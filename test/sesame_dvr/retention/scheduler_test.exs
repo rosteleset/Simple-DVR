@@ -76,7 +76,7 @@ defmodule SesameDvr.Retention.SchedulerTest do
 
   test "paces cursor catch-up under volume pressure" do
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor]) == 60_000
-    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_high_usage]) == 15_000
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_high_usage]) == 30_000
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 5_000
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :edquot]) == 5_000
   end

@@ -27,7 +27,7 @@ defmodule SesameDvr.Retention.Cleaner do
   @retention_catalog_cache_table :sesame_dvr_retention_catalog_cache
   @default_retention_catalog_cache_ttl_ms 300_000
   @default_retention_catalog_camera_cache_ttl_ms 300_000
-  @default_volume_pressure_headroom_percent 10.0
+  @default_volume_pressure_headroom_percent 12.0
   @default_volume_pressure_min_percent 85.0
   @default_retention_catalog_lookup_enabled true
   @default_retention_filesystem_fallback_enabled false

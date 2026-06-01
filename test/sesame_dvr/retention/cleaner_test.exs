@@ -543,7 +543,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     old_headroom = Application.get_env(:sesame_dvr, :retention_volume_pressure_headroom_percent)
     old_min = Application.get_env(:sesame_dvr, :retention_volume_pressure_min_percent)
 
-    Application.put_env(:sesame_dvr, :retention_volume_pressure_headroom_percent, 10)
+    Application.put_env(:sesame_dvr, :retention_volume_pressure_headroom_percent, 12)
     Application.put_env(:sesame_dvr, :retention_volume_pressure_min_percent, 85)
 
     on_exit(fn ->
@@ -551,9 +551,9 @@ defmodule SesameDvr.Retention.CleanerTest do
       restore_app_env(:retention_volume_pressure_min_percent, old_min)
     end)
 
-    assert Cleaner.volume_high_usage_threshold_for_test(%{maxUsagePercent: 98}) == 88.0
-    assert Cleaner.volume_high_usage_for_test?(%{maxUsagePercent: 98}, 88.0)
-    refute Cleaner.volume_high_usage_for_test?(%{maxUsagePercent: 98}, 87.9)
+    assert Cleaner.volume_high_usage_threshold_for_test(%{maxUsagePercent: 98}) == 86.0
+    assert Cleaner.volume_high_usage_for_test?(%{maxUsagePercent: 98}, 86.0)
+    refute Cleaner.volume_high_usage_for_test?(%{maxUsagePercent: 98}, 85.9)
 
     assert Cleaner.volume_high_usage_threshold_for_test(%{maxUsagePercent: 90}) == 85.0
     assert Cleaner.volume_high_usage_threshold_for_test(%{maxUsagePercent: 80}) == 80.0
