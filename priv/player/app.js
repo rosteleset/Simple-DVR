@@ -21,7 +21,6 @@
   const MOTION_ARCHIVE_PREFETCH_AHEAD_SEGMENTS = 48;
   const MOTION_ARCHIVE_PREFETCH_TRAILING_SEGMENTS = 3;
   const MOTION_ARCHIVE_PREFETCH_MAX_BYTES = 160 * 1024 * 1024;
-  const TIMELAPSE_PLAYLIST_WINDOW_SECONDS = 2 * 3600;
   const MEDIA_ERROR_RECOVERY_DELAY_MS = 250;
   const RANGE_REFRESH_MS = 10000;
   const RANGE_GROWTH_MS = 1000;
@@ -116,7 +115,6 @@
     motionArchiveMapTimer: null,
     motionArchiveMapRefreshing: false,
     motionArchiveContinuing: false,
-    timelapseArchiveContinuing: false,
     archiveWarningReports: new Map(),
     liveFollow: false,
     timelineDrag: null,
@@ -931,53 +929,10 @@
     return Number.isFinite(parsed) ? parsed / 1000 : null;
   }
 
-  function timelapsePlaylistWindowForTarget(target, bounds) {
-    if (!bounds || !Number.isFinite(bounds.start) || !Number.isFinite(bounds.end) || bounds.end <= bounds.start) {
-      return null;
-    }
-
-    const span = bounds.end - bounds.start;
-    const windowSize = Math.min(span, TIMELAPSE_PLAYLIST_WINDOW_SECONDS);
-    if (windowSize <= 0) return null;
-
-    const safeTarget = Number.isFinite(target) ? Math.min(Math.max(target, bounds.start), bounds.end) : bounds.start;
-    const targetOffset = Math.min(Math.max(windowSize * 0.15, 60), windowSize / 2);
-    const maxStart = bounds.end - windowSize;
-    const start = Math.min(Math.max(safeTarget - targetOffset, bounds.start), maxStart);
-
-    return {
-      start: Math.floor(start),
-      end: Math.ceil(start + windowSize)
-    };
-  }
-
-  function timelapsePlaylistWindowFromStart(start, bounds) {
-    if (!bounds || !Number.isFinite(bounds.start) || !Number.isFinite(bounds.end) || bounds.end <= bounds.start) {
-      return null;
-    }
-
-    const span = bounds.end - bounds.start;
-    const windowSize = Math.min(span, TIMELAPSE_PLAYLIST_WINDOW_SECONDS);
-    if (windowSize <= 0) return null;
-
-    const maxStart = bounds.end - windowSize;
-    const safeStart = Number.isFinite(start) ? Math.min(Math.max(start, bounds.start), maxStart) : bounds.start;
-
-    return {
-      start: Math.floor(safeStart),
-      end: Math.ceil(safeStart + windowSize)
-    };
-  }
-
-  function timelapsePlaylistUrl(window) {
-    // A full timelapse manifest can span days and requires expensive storage scans
-    // on multi-volume DVR nodes. Startup must fetch only the current playback window;
-    // continuation and explicit seeks can request another window when needed.
-    const params = new URLSearchParams({
-      start: new Date(window.start * 1000).toISOString(),
-      end: new Date(window.end * 1000).toISOString()
-    });
-    return `/${encodeURIComponent(state.cameraName)}/timelapse.m3u8?${params.toString()}`;
+  function timelapsePlaylistUrl() {
+    // Timelapse is a compact VOD. The backend keeps chunk metadata prepared, so
+    // the player requests one full manifest and lets HLS load media segments on demand.
+    return `/${encodeURIComponent(state.cameraName)}/timelapse.m3u8`;
   }
 
   async function loadRanges() {
@@ -1728,14 +1683,7 @@
     if (!Number.isFinite(archiveEnd)) return;
 
     if (state.archivePlaybackMode === "timelapse") {
-      if (state.timelapseArchiveContinuing) return;
-
-      state.timelapseArchiveContinuing = true;
-      continueTimelapseArchive(archiveEnd)
-        .catch((error) => setStatus(error.message || String(error), "error"))
-        .finally(() => {
-          state.timelapseArchiveContinuing = false;
-        });
+      restorePlaybackStatus();
       return;
     }
 
@@ -1757,22 +1705,6 @@
     if (!Number.isFinite(nextStart)) return;
 
     playArchiveAt(nextStart).catch((error) => setStatus(error.message || String(error), "error"));
-  }
-
-  async function continueTimelapseArchive(currentEnd) {
-    const bounds = archiveTimelineBounds();
-    if (!bounds || !Number.isFinite(currentEnd) || currentEnd >= bounds.end - 1) {
-      restorePlaybackStatus();
-      return;
-    }
-
-    const nextWindow = timelapsePlaylistWindowFromStart(currentEnd, bounds);
-    if (!nextWindow || nextWindow.start <= state.archiveStart) {
-      restorePlaybackStatus();
-      return;
-    }
-
-    await playTimelapseArchiveWindow(nextWindow, nextWindow.start);
   }
 
   function enforceMotionPlayback() {
@@ -2473,15 +2405,10 @@
     const bounds = archiveTimelineBounds();
     if (!bounds) throw new Error("Нет записи на выбранное время");
 
-    const initialWindow = timelapsePlaylistWindowForTarget(target, bounds);
-    if (!initialWindow) throw new Error("Нет записи на выбранное время");
-
-    await playTimelapseArchiveWindow(initialWindow, target, options);
+    await playTimelapseArchiveWindow(bounds.start, bounds.end, target, options);
   }
 
-  async function playTimelapseArchiveWindow(initialWindow, target, options = {}) {
-    const start = initialWindow.start;
-    const end = initialWindow.end;
+  async function playTimelapseArchiveWindow(start, end, target, options = {}) {
     const playhead = Math.min(Math.max(target, start), end);
 
     previewArchiveSeek(playhead);
@@ -2522,7 +2449,7 @@
       renderMarkers();
     };
 
-    const path = timelapsePlaylistUrl(initialWindow);
+    const path = timelapsePlaylistUrl();
     const url = withPlaybackToken(path);
     let startPosition = 0;
     const seekTarget = timelapseTimelineArchiveTime(playhead);

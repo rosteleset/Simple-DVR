@@ -258,6 +258,20 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
 
     assert {:ok, playlist_again} = Generator.playlist(config, camera)
     assert playlist_again =~ "_timelapse_chunk.mp4"
+
+    catalog_path =
+      volume
+      |> ArchiveStorage.timelapse_camera_path(camera.name)
+      |> Path.join("_chunks/v1/chunks.index")
+
+    assert File.exists?(catalog_path)
+
+    assert [%{"type" => "timelapse_chunk_catalog"}, %{"relative" => ^relative}] =
+             catalog_path
+             |> File.read!()
+             |> String.split("\n", trim: true)
+             |> Enum.map(&Jason.decode!/1)
+
     refute_receive {:timelapse_chunk_export, _, _, _}, 50
   end
 
@@ -528,7 +542,54 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
 
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, valid_fmp4())
+    write_timelapse_chunk_index(volume, camera_name, hour_key, path, start_ms, end_ms, count)
     path
+  end
+
+  defp write_timelapse_chunk_index(volume, _camera_name, hour_key, path, start_ms, end_ms, count) do
+    {:ok, %{init: init, media: media} = info} = MP4SegmentInfo.for_file(path)
+    relative = Path.join(["_chunks", "v1", hour_key, Path.basename(path)])
+
+    record = %{
+      "version" => 1,
+      "volumeId" => volume.id,
+      "relative" => relative,
+      "filename" => Path.basename(path),
+      "startUnixMs" => start_ms,
+      "lastSlotUnixMs" => end_ms,
+      "endUnixMs" => end_ms + 60_000,
+      "frameCount" => count,
+      "duration" => count / 25,
+      "frameDuration" => 1 / 25,
+      "framesPerHour" => 60,
+      "playbackFps" => 25,
+      "segmentDuration" => 4,
+      "initByterange" => byterange_to_json(init),
+      "segmentByterange" => byterange_to_json(media),
+      "initSignature" => Map.get(info, :init_signature),
+      "encodingMode" => "h264_transcode",
+      "encodingVersion" => 1,
+      "encodingCodec" => "h264",
+      "encodingKeyframePolicy" => "chunk_gop",
+      "encodingMaxWidth" => 1280,
+      "encodingBitRate" => 0,
+      "encodingCrf" => 30
+    }
+
+    index_path = Path.join(Path.dirname(path), "chunks.index")
+
+    records =
+      case File.read(index_path) do
+        {:ok, body} -> body |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
+        {:error, _reason} -> []
+      end
+
+    content = Enum.map_join(records ++ [record], "", &(Jason.encode!(&1) <> "\n"))
+    File.write!(index_path, content)
+  end
+
+  defp byterange_to_json(%{offset: offset, length: length}) do
+    %{"offset" => offset, "length" => length}
   end
 
   defp clear_timelapse_slot_claim(camera_name, slot_ms) do
