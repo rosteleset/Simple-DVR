@@ -192,6 +192,7 @@ struct DirectArchiveSegment {
     target: ArchiveTarget,
     octx: format::context::Output,
     pending_packets: Vec<Option<ffmpeg::Packet>>,
+    max_sample_durations: Vec<Option<i64>>,
     stream_start_ticks: Vec<Option<i64>>,
     opened_at: Instant,
     started_unix_ms: u64,
@@ -4372,8 +4373,12 @@ fn write_direct_archive_packet_with_time_base(
     // Keep the stricter sample-duration guard scoped to video. Applying it to
     // copied AAC would collapse 1024-sample frames to near-zero duration and
     // create a different A/V timeline drift.
-    let max_sample_duration =
-        direct_archive_max_sample_duration_ticks(info.medium, output_time_base);
+    let max_sample_duration = segment
+        .max_sample_durations
+        .get(mapped)
+        .copied()
+        .flatten()
+        .or_else(|| direct_archive_max_sample_duration_ticks(info.medium, output_time_base));
     let max_duration_multiplier = if max_sample_duration.is_some() {
         DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER
     } else {
@@ -4407,6 +4412,7 @@ fn write_direct_archive_packet_with_time_base(
         &mut packet,
         &mut timestamp_states[mapped],
         previous_dts,
+        max_sample_duration,
     );
     update_direct_archive_duration(segment, mapped, &packet, output_time_base);
     add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
@@ -4646,10 +4652,28 @@ fn open_direct_archive_segment(
     octx.write_header_with(output_options)
         .map_err(|e| format!("direct_write_header_failed:{e}"))?;
 
+    // Resolve the cap from the finalized output stream as well as the input
+    // metadata. Some cameras/probes report shaky stream metadata, but movenc
+    // ultimately uses the output stream time base when it derives fMP4 sample
+    // durations from DTS deltas.
+    let mut max_sample_durations = (0..output_templates.len())
+        .map(|_| None)
+        .collect::<Vec<_>>();
+    for template in output_templates {
+        if let Some(stream) = octx.stream(template.mapped) {
+            max_sample_durations[template.mapped] = direct_archive_stream_max_sample_duration_ticks(
+                template.parameters.medium(),
+                template.codec_id,
+                stream.time_base(),
+            );
+        }
+    }
+
     Ok(DirectArchiveSegment {
         target,
         octx,
         pending_packets: (0..output_templates.len()).map(|_| None).collect(),
+        max_sample_durations,
         stream_start_ticks: (0..output_templates.len()).map(|_| None).collect(),
         opened_at: Instant::now(),
         started_unix_ms,
@@ -5451,10 +5475,18 @@ fn direct_archive_max_sample_duration_ticks(
     medium: media::Type,
     time_base: Rational,
 ) -> Option<i64> {
+    direct_archive_stream_max_sample_duration_ticks(medium, codec::Id::None, time_base)
+}
+
+fn direct_archive_stream_max_sample_duration_ticks(
+    medium: media::Type,
+    codec_id: codec::Id,
+    time_base: Rational,
+) -> Option<i64> {
     // This is a corruption guard, not a GOP or outage model. Real missing
     // video is represented by absent segments/ranges; encoding it as one huge
     // sample duration makes fMP4/HLS clients wait on a frozen frame.
-    if medium == media::Type::Video {
+    if medium == media::Type::Video || matches!(codec_id, codec::Id::H264 | codec::Id::HEVC) {
         Some(duration_seconds_to_ticks(
             DIRECT_ARCHIVE_VIDEO_MAX_SAMPLE_SECONDS,
             time_base,
@@ -6483,12 +6515,19 @@ fn force_monotonic_direct_archive_timestamps(
     packet: &mut ffmpeg::Packet,
     state: &mut TimestampState,
     previous_dts: Option<i64>,
+    max_duration: Option<i64>,
 ) {
     let Some(mut dts) = packet.dts() else {
         return;
     };
 
-    let duration_step = timestamp_duration_step(packet, state);
+    // The MP4 muxer can derive sample duration from neighboring DTS values,
+    // so a bad video duration must also limit the forward-gap clamp. Otherwise
+    // one bogus 80s packet duration makes the 80s DTS jump look acceptable.
+    let duration_step = cap_duration(timestamp_duration_step(packet, state), max_duration);
+    if packet.duration() != duration_step {
+        packet.set_duration(duration_step);
+    }
 
     if let Some(previous_dts) = previous_dts {
         if dts <= previous_dts {
@@ -8092,6 +8131,26 @@ mod tests {
     }
 
     #[test]
+    fn direct_archive_video_cap_uses_codec_when_medium_is_missing() {
+        assert_eq!(
+            direct_archive_stream_max_sample_duration_ticks(
+                media::Type::Unknown,
+                codec::Id::H264,
+                Rational(1, 90_000),
+            ),
+            Some(90_000)
+        );
+        assert_eq!(
+            direct_archive_stream_max_sample_duration_ticks(
+                media::Type::Audio,
+                codec::Id::AAC,
+                Rational(1, 8_000),
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn direct_archive_audio_duration_uses_regular_copy_tolerance() {
         let mut packet = Packet::empty();
         packet.set_duration(1_024);
@@ -8169,7 +8228,7 @@ mod tests {
             Some(90_000),
         );
         normalize_packet_timestamps(&mut first, &mut state, &plan, true);
-        force_monotonic_direct_archive_timestamps(&mut first, &mut state, None);
+        force_monotonic_direct_archive_timestamps(&mut first, &mut state, None, Some(90_000));
 
         let mut second = Packet::empty();
         second.set_dts(Some(810_000));
@@ -8185,11 +8244,37 @@ mod tests {
         );
         let previous_dts = state.last_dts;
         normalize_packet_timestamps(&mut second, &mut state, &plan, true);
-        force_monotonic_direct_archive_timestamps(&mut second, &mut state, previous_dts);
+        force_monotonic_direct_archive_timestamps(
+            &mut second,
+            &mut state,
+            previous_dts,
+            Some(90_000),
+        );
 
         assert_eq!(first.duration(), 4_500);
         assert_eq!(second.dts(), Some(4_500));
         assert_eq!(second.pts(), Some(4_500));
+    }
+
+    #[test]
+    fn direct_archive_video_cap_clamps_gap_even_when_packet_duration_is_huge() {
+        let mut state = TimestampState {
+            last_dts: Some(0),
+            last_duration: Some(4_500),
+            ..TimestampState::default()
+        };
+        let mut packet = Packet::empty();
+        packet.set_dts(Some(7_720_000));
+        packet.set_pts(Some(7_720_000));
+        packet.set_duration(7_720_000);
+
+        force_monotonic_direct_archive_timestamps(&mut packet, &mut state, Some(0), Some(90_000));
+
+        assert_eq!(packet.duration(), 90_000);
+        assert_eq!(packet.dts(), Some(90_000));
+        assert_eq!(packet.pts(), Some(90_000));
+        assert_eq!(state.last_dts, Some(90_000));
+        assert_eq!(state.last_duration, Some(90_000));
     }
 
     #[test]
@@ -8885,7 +8970,7 @@ mod tests {
         packet.set_pts(Some(154_339));
         packet.set_duration(40);
 
-        force_monotonic_direct_archive_timestamps(&mut packet, &mut state, Some(154_579));
+        force_monotonic_direct_archive_timestamps(&mut packet, &mut state, Some(154_579), None);
 
         assert_eq!(packet.dts(), Some(154_619));
         assert_eq!(packet.pts(), Some(154_619));
@@ -8905,7 +8990,7 @@ mod tests {
         packet.set_pts(Some(1_180));
         packet.set_duration(40);
 
-        force_monotonic_direct_archive_timestamps(&mut packet, &mut state, Some(1_000));
+        force_monotonic_direct_archive_timestamps(&mut packet, &mut state, Some(1_000), None);
 
         assert_eq!(packet.dts(), Some(1_160));
         assert_eq!(packet.pts(), Some(1_180));
@@ -8925,7 +9010,7 @@ mod tests {
         packet.set_pts(Some(9_020));
         packet.set_duration(40);
 
-        force_monotonic_direct_archive_timestamps(&mut packet, &mut state, Some(1_000));
+        force_monotonic_direct_archive_timestamps(&mut packet, &mut state, Some(1_000), None);
 
         assert_eq!(packet.dts(), Some(1_040));
         assert_eq!(packet.pts(), Some(1_060));
