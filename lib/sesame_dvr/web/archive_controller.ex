@@ -1190,7 +1190,17 @@ defmodule SesameDvr.Web.ArchiveController do
   end
 
   defp catalog_reader_opts do
-    [status_snapshot: VolumeManager.snapshot(include_catalog_counts: false)]
+    [
+      status_snapshot: VolumeManager.snapshot(include_catalog_counts: false),
+      # Playback requests must trust the durable index layer. Validating camera/hour
+      # placements against the filesystem here reintroduces wildcard/stat scans on
+      # every archive playlist request, exactly when ingest and retention need the
+      # metadata path to stay quiet. Rebuild/audit/orphan flows keep their stricter
+      # defaults and are responsible for repairing stale index state.
+      validate_loaded_placements: false,
+      validate_loaded_segments: false,
+      log_conflicts: false
+    ]
   catch
     :exit, _reason -> []
   end

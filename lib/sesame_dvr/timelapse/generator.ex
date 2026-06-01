@@ -251,7 +251,13 @@ defmodule SesameDvr.Timelapse.Generator do
   defp archive_entries_in_range(config, camera_name, start_unix, end_unix) do
     entries =
       try do
-        CatalogReader.entries_in_range(config, camera_name, start_unix, end_unix)
+        CatalogReader.entries_in_range(
+          config,
+          camera_name,
+          start_unix,
+          end_unix,
+          playback_catalog_reader_opts()
+        )
       rescue
         _error -> []
       catch
@@ -263,6 +269,19 @@ defmodule SesameDvr.Timelapse.Generator do
     else
       entries
     end
+  end
+
+  defp playback_catalog_reader_opts do
+    [
+      # Timelapse playlist generation runs in the same user-facing media path as
+      # archive HLS. It may inspect many archive hours to decide which completed
+      # chunks are visible, so it must not validate each indexed segment with
+      # File.regular?/1. Orphan/stale-file cleanup is handled by retention/audit
+      # paths, not by playlist requests.
+      validate_loaded_placements: false,
+      validate_loaded_segments: false,
+      log_conflicts: false
+    ]
   end
 
   defp safe_segment_index_entries(camera_name, start_unix, end_unix) do

@@ -2395,6 +2395,41 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~ "/#{camera_name}/archive-segment/#{@second_hls_relative}"
   end
 
+  test "archive playback trusts catalog indexes instead of validating segment files",
+       %{
+         camera_name: camera_name,
+         dvr_root: dvr_root,
+         segments_root: segments_root
+       } do
+    :sys.replace_state(Store, fn config ->
+      %{config | storage: Config.default_storage(dvr_root)}
+    end)
+
+    config = Store.get()
+    status_snapshot = %{volumes: [%{id: "default", online: true, writable: true}]}
+
+    assert %{status: "ok"} =
+             CatalogAudit.audit(config,
+               status_snapshot: status_snapshot,
+               include_mp4_info: true
+             )
+
+    File.rm!(Path.join([segments_root, camera_name, @first_relative]))
+    CatalogReader.clear_cache()
+    SesameDvr.Storage.CameraIndexCache.clear()
+    SesameDvr.Storage.HourIndexCache.clear()
+
+    assert :ok = stop_supervised(SegmentIndex)
+
+    conn =
+      conn(:get, "/#{camera_name}/index-#{@first_unix}-8.fmp4.m3u8?media=1")
+      |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body =~ "/#{camera_name}/archive-segment/#{@first_hls_relative}"
+    assert conn.resp_body =~ "/#{camera_name}/archive-segment/#{@second_hls_relative}"
+  end
+
   test "serves archive playlist with byte ranges for self-initializing fmp4", %{
     camera_name: camera_name,
     segments_root: segments_root

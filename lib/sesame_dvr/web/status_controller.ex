@@ -164,7 +164,14 @@ defmodule SesameDvr.Web.StatusController do
   defp storage_archive_ranges(%Config{} = config, camera_name, status_snapshot) do
     CatalogReader.ranges(config, camera_name,
       status_snapshot: status_snapshot,
-      use_volume_index: false
+      use_volume_index: false,
+      # Timeline/status polling is a UI hot path. The storage indexes already
+      # encode the archive ranges, while validating every indexed hour against
+      # files on disk would make each poll compete with ingest/retention for
+      # metadata I/O on large multi-volume servers.
+      validate_loaded_placements: false,
+      validate_loaded_segments: false,
+      log_conflicts: false
     )
   rescue
     _error -> []

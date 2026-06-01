@@ -1375,7 +1375,18 @@ defmodule SesameDvr.DVR.SegmentIndex do
     :exit, _reason -> :error
   end
 
-  defp catalog_reader_opts, do: []
+  defp catalog_reader_opts do
+    [
+      # SegmentIndex uses catalog reads to answer live/archive/status calls when
+      # explicit storage is enabled. Those calls are part of playback, so they
+      # must not revalidate indexed placements with File.dir?/wildcard/stat on
+      # every request. Reconciliation, catalog audit and orphan cleanup keep the
+      # filesystem-checking paths for repair work.
+      validate_loaded_placements: false,
+      validate_loaded_segments: false,
+      log_conflicts: false
+    ]
+  end
 
   defp catalog_entries_in_range_snapshot(camera_name, from_unix, to_unix) do
     with {:ok, config} <- explicit_storage_config(),
