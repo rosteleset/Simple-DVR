@@ -1,6 +1,8 @@
 defmodule SesameDvr.Retention.DeleteQueueTest do
   use ExUnit.Case, async: false
 
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Store
   alias SesameDvr.Retention.DeleteQueue
 
   setup do
@@ -14,9 +16,12 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
       "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_INTERVAL_MS"
     ]
 
+    old_config = Store.get()
     old_env = Map.new(env_keys, &{&1, System.get_env(&1)})
 
     on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+
       Enum.each(old_env, fn
         {key, nil} -> System.delete_env(key)
         {key, value} -> System.put_env(key, value)
@@ -40,8 +45,95 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              maxOpsPerDrain: 5_000,
              maxDirsPerDrain: 256,
              maxDrainMs: 2_000,
-             maxWorkers: 2
+             maxWorkers: 1,
+             maxWorkersSource: "storage_volumes"
            } = GenServer.call(pid, :stats, 5_000)
+  end
+
+  test "uses one background delete worker per enabled storage volume" do
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_volumes_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    put_storage_volumes(root, [
+      {"volume-a", true},
+      {"volume-b", true},
+      {"volume-c", false}
+    ])
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}")}
+      )
+
+    assert %{maxWorkers: 2, maxWorkersSource: "storage_volumes"} =
+             GenServer.call(pid, :stats, 5_000)
+  end
+
+  test "dispatches at most one delete worker per storage volume" do
+    parent = self()
+    release_ref = make_ref()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_volume_gate_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    put_storage_volumes(root, [
+      {"volume-a", true},
+      {"volume-b", true}
+    ])
+
+    volume_a = Path.join(root, "volume-a")
+    volume_b = Path.join(root, "volume-b")
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         delete_fun: fn task ->
+           send(parent, {:delete_started, task.path, self()})
+
+           receive do
+             ^release_ref -> {:ok, %{files: 1, dirs: 0, bytes: 7}}
+           after
+             5_000 -> {:error, :test_timeout}
+           end
+         end}
+      )
+
+    a_first = Path.join(volume_a, "first.fmp4")
+    a_second = Path.join(volume_a, "second.fmp4")
+    b_first = Path.join(volume_b, "first.fmp4")
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: a_first, bytes: 7}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: a_second, bytes: 7}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: b_first, bytes: 7}})
+
+    send(pid, :drain)
+
+    started =
+      1..2
+      |> Enum.map(fn _index ->
+        assert_receive {:delete_started, path, worker_pid}, 1_000
+        {path, worker_pid}
+      end)
+
+    started_paths = Enum.map(started, &elem(&1, 0))
+    assert a_first in started_paths
+    assert b_first in started_paths
+    refute a_second in started_paths
+
+    assert %{pending: 3, queuedDeletes: 1, activeDeletes: 2, maxWorkers: 2} =
+             GenServer.call(pid, :stats, 5_000)
+
+    Enum.each(started, fn {_path, worker_pid} -> send(worker_pid, release_ref) end)
+
+    assert_receive {:delete_started, ^a_second, worker_pid}, 1_000
+    send(worker_pid, release_ref)
+
+    assert wait_until(fn ->
+             %{pending: pending, deletedFiles: deleted_files} = GenServer.call(pid, :stats, 5_000)
+             pending == 0 and deleted_files == 3
+           end)
   end
 
   test "flush drains all pending tasks without changing background batch limit" do
@@ -255,6 +347,35 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              fastDrainIntervalMs: 250,
              pending: 0
            } = GenServer.call(pid, :stats, 5_000)
+  end
+
+  defp put_storage_volumes(root, volume_specs) do
+    volumes =
+      Enum.map(volume_specs, fn {id, enabled} ->
+        %Config.Storage.Volume{
+          id: id,
+          root: Path.join(root, id),
+          enabled: enabled,
+          writable: enabled,
+          role: "primary"
+        }
+      end)
+
+    storage = %Config.Storage{
+      mode: "multi_volume",
+      volumes: volumes,
+      write_policy: %Config.Storage.WritePolicy{
+        type: "weighted_round_robin",
+        scope: "global",
+        volume_id: List.first(volumes).id
+      }
+    }
+
+    :sys.replace_state(Store, fn config -> %{config | storage: storage} end)
+  end
+
+  defp unique_id do
+    System.unique_integer([:positive, :monotonic])
   end
 
   defp wait_until(fun, attempts \\ 50)

@@ -15,6 +15,7 @@ defmodule SesameDvr.Retention.Scheduler do
 
   @default_catchup_delay_ms 30_000
   @default_cursor_catchup_delay_ms 60_000
+  @default_startup_delay_ms 10_000
   @urgent_catchup_delay_ms 1_000
   @urgent_cursor_catchup_delay_ms 5_000
   @default_volume_pressure_cursor_catchup_delay_ms 30_000
@@ -24,8 +25,9 @@ defmodule SesameDvr.Retention.Scheduler do
   # one full cursor pass from stretching across minutes on 900-stream nodes with
   # sub-hour retention. Physical deletes remain paced by DeleteQueue.
   @default_max_cameras_per_tick 25
-  @default_delete_backlog_pause_pending 10_000
-  @default_delete_backlog_cursor_catchup_delay_ms 120_000
+  @default_delete_backlog_pause_pending 50_000
+  @default_delete_backlog_resume_pending 10_000
+  @default_delete_backlog_cursor_catchup_delay_ms 30_000
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -39,8 +41,7 @@ defmodule SesameDvr.Retention.Scheduler do
 
   @impl true
   def init(_state) do
-    config = Store.get()
-    schedule_tick(config.cleanup_interval_minutes, 0)
+    schedule_tick_ms(startup_delay_ms())
 
     {:ok,
      %{
@@ -168,7 +169,7 @@ defmodule SesameDvr.Retention.Scheduler do
     now_ms = System.system_time(:millisecond)
     cleanup_opts = cleanup_opts(state)
 
-    case delete_backlog_status(250) do
+    case delete_backlog_status(250, state) do
       {:pressure, delete_queue_stats} ->
         backlog_pause_tick(
           latest_config,
@@ -688,42 +689,93 @@ defmodule SesameDvr.Retention.Scheduler do
       do: catchup_schedule_delay_ms(delay_ms, total_ms, reasons)
 
     def delete_backlog_pressure_from_stats_for_test(stats),
-      do: delete_backlog_pressure_from_stats?(stats)
+      do: delete_backlog_pressure_from_stats?(stats, %{})
+
+    def delete_backlog_pressure_from_stats_for_test(stats, last_metrics),
+      do: delete_backlog_pressure_from_stats?(stats, %{last_metrics: last_metrics})
+
+    def startup_delay_ms_for_test, do: startup_delay_ms()
   end
 
   defp delete_backlog_pressure? do
-    case delete_backlog_status(50) do
+    case delete_backlog_status(50, %{}) do
       {:pressure, _stats} -> true
       :ok -> false
     end
   end
 
-  defp delete_backlog_status(timeout) do
+  defp delete_backlog_status(timeout, state) do
     stats = DeleteQueue.stats(timeout)
 
-    if delete_backlog_pressure_from_stats?(stats) do
+    if delete_backlog_pressure_from_stats?(stats, state) do
       {:pressure, stats}
     else
       :ok
     end
   end
 
-  defp delete_backlog_pressure_from_stats?(%{error: _reason}), do: true
+  defp delete_backlog_pressure_from_stats?(%{error: _reason}, _state), do: true
 
-  defp delete_backlog_pressure_from_stats?(%{pending: value}) when is_integer(value),
-    do: value >= delete_backlog_pause_pending()
+  defp delete_backlog_pressure_from_stats?(%{pending: value}, state) when is_integer(value) do
+    cond do
+      value >= delete_backlog_pause_pending() ->
+        true
 
-  defp delete_backlog_pressure_from_stats?(_stats), do: false
+      delete_backlog_hysteresis_active?(state) ->
+        value > delete_backlog_resume_pending()
+
+      true ->
+        false
+    end
+  end
+
+  defp delete_backlog_pressure_from_stats?(_stats, _state), do: false
+
+  defp delete_backlog_hysteresis_active?(%{last_metrics: metrics}) when is_map(metrics) do
+    delete_backlog_metric?(Map.get(metrics, :reason)) or
+      delete_backlog_metric?(Map.get(metrics, :catchupReason))
+  end
+
+  defp delete_backlog_hysteresis_active?(metrics) when is_map(metrics) do
+    delete_backlog_metric?(Map.get(metrics, :reason)) or
+      delete_backlog_metric?(Map.get(metrics, :catchupReason))
+  end
+
+  defp delete_backlog_hysteresis_active?(_state), do: false
+
+  defp delete_backlog_metric?("delete_backlog"), do: true
+
+  defp delete_backlog_metric?(value) when is_binary(value) do
+    value
+    |> String.split(",", trim: true)
+    |> Enum.any?(&(&1 == "delete_backlog"))
+  end
+
+  defp delete_backlog_metric?(_value), do: false
 
   defp delete_backlog_pause_pending do
-    case Application.get_env(
-           :sesame_dvr,
+    case configured_int(
            :retention_delete_backlog_pause_pending,
            @default_delete_backlog_pause_pending
          ) do
       value when is_integer(value) and value > 0 -> value
       _other -> @default_delete_backlog_pause_pending
     end
+  end
+
+  defp delete_backlog_resume_pending do
+    high = delete_backlog_pause_pending()
+
+    value =
+      case configured_int(
+             :retention_delete_backlog_resume_pending,
+             @default_delete_backlog_resume_pending
+           ) do
+        value when is_integer(value) and value > 0 -> value
+        _other -> @default_delete_backlog_resume_pending
+      end
+
+    min(value, max(high - 1, 1))
   end
 
   defp delete_backlog_cursor_catchup_delay_ms do
@@ -761,6 +813,13 @@ defmodule SesameDvr.Retention.Scheduler do
     end
   end
 
+  defp startup_delay_ms do
+    case configured_int(:retention_startup_delay_ms, @default_startup_delay_ms) do
+      value when is_integer(value) and value >= 0 -> value
+      _other -> @default_startup_delay_ms
+    end
+  end
+
   defp configured_int(env_key, default) do
     case env_int(env_name(env_key)) do
       value when is_integer(value) -> value
@@ -794,13 +853,6 @@ defmodule SesameDvr.Retention.Scheduler do
   end
 
   defp cleanup_interval_ms(_interval_minutes), do: 5 * 60 * 1_000
-
-  defp schedule_tick(interval_minutes, fallback_ms) do
-    interval_minutes
-    |> cleanup_interval_ms()
-    |> max(fallback_ms)
-    |> schedule_tick_ms()
-  end
 
   defp schedule_tick_ms(delay_ms) when is_integer(delay_ms) and delay_ms >= 0 do
     Process.send_after(self(), :tick, delay_ms)

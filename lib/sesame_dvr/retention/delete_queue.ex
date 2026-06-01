@@ -5,6 +5,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   require Logger
 
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
 
   # Retention first removes entries from indexes, then this queue removes the
@@ -18,7 +20,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   @default_max_ops_per_drain 5_000
   @default_max_dirs_per_drain 256
   @default_max_drain_ms 2_000
-  @default_max_workers 2
+  @default_max_workers 1
   @default_fast_drain_pending 5_000
   @default_fast_drain_interval_ms 3_000
 
@@ -65,6 +67,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   @impl true
   def init(opts) do
+    {max_workers, max_workers_source} = max_workers_option(opts)
+
     {:ok,
      %{
        tasks: %{},
@@ -77,6 +81,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
        worker_monitors: %{},
        flush_waiters: [],
        delete_fun: Keyword.get(opts, :delete_fun, &delete_task/1),
+       volume_roots: storage_volume_roots(),
        drain_interval_ms:
          option_ms(
            opts,
@@ -109,14 +114,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
            @default_max_drain_ms,
            0
          ),
-       max_workers:
-         option_int(
-           opts,
-           :max_workers,
-           :retention_delete_queue_max_workers,
-           @default_max_workers,
-           1
-         ),
+       max_workers: max_workers,
+       max_workers_source: max_workers_source,
        fast_drain_pending:
          option_int(
            opts,
@@ -165,6 +164,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   def handle_call(:stats, _from, state) do
+    state = refresh_storage_volume_limits(state)
     queued = map_size(state.tasks)
     active = map_size(state.inflight)
 
@@ -179,6 +179,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
        maxDirsPerDrain: state.max_dirs_per_drain,
        maxDrainMs: state.max_drain_ms,
        maxWorkers: state.max_workers,
+       maxWorkersSource: Atom.to_string(state.max_workers_source),
        activeDeletes: active,
        queuedDeletes: queued,
        deletedFiles: state.deleted_files,
@@ -192,6 +193,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   def handle_info(:drain, state) do
     state =
       state
+      |> refresh_storage_volume_limits()
       |> Map.merge(%{timer_ref: nil, timer_mode: nil, drain_budget: new_drain_budget(state)})
       |> dispatch_workers()
 
@@ -309,6 +311,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp dispatch_workers(state) do
+    state = refresh_storage_volume_limits(state)
     available = max(state.max_workers - map_size(state.inflight), 0)
     state |> dispatch_next(available) |> finish_drain_batch()
   end
@@ -321,8 +324,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
        do: state
 
   defp dispatch_next(%{drain_budget: budget} = state, available) do
-    case pop_task(state) do
+    busy_volume_keys = inflight_volume_keys(state)
+
+    case pop_dispatchable_task(state, busy_volume_keys) do
       {:empty, state} ->
+        state
+
+      {:blocked, state} ->
         state
 
       {task, state} ->
@@ -534,6 +542,29 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
+  defp pop_dispatchable_task(state, busy_volume_keys) do
+    pop_dispatchable_task(state, busy_volume_keys, :queue.len(state.order))
+  end
+
+  defp pop_dispatchable_task(state, _busy_volume_keys, remaining) when remaining <= 0,
+    do: {:blocked, state}
+
+  defp pop_dispatchable_task(state, busy_volume_keys, remaining) do
+    case pop_task(state) do
+      {:empty, state} ->
+        {:empty, state}
+
+      {task, state} ->
+        if MapSet.member?(busy_volume_keys, volume_key(task, state)) do
+          state
+          |> enqueue_task(task)
+          |> pop_dispatchable_task(busy_volume_keys, remaining - 1)
+        else
+          {task, state}
+        end
+    end
+  end
+
   defp put_front_task(state, %{type: type, path: path} = task) when type in [:file, :dir] do
     key = {type, Path.expand(path)}
     task = Map.put(task, :path, elem(key, 1))
@@ -567,6 +598,34 @@ defmodule SesameDvr.Retention.DeleteQueue do
     # background drain window so cleanup frees space steadily without occupying
     # the filesystem metadata path continuously while ingest is writing.
     System.monotonic_time(:millisecond) - started_ms >= max_drain_ms
+  end
+
+  defp inflight_volume_keys(state) do
+    state.inflight
+    |> Enum.reduce(MapSet.new(), fn {_ref, {task, _monitor_ref}}, acc ->
+      MapSet.put(acc, volume_key(task, state))
+    end)
+  end
+
+  defp volume_key(%{path: path}, %{volume_roots: volume_roots}) do
+    expanded_path = Path.expand(path)
+
+    Enum.find_value(volume_roots, {:path, Path.dirname(expanded_path)}, fn {id, root} ->
+      if path_under_root?(expanded_path, root), do: {:volume, id}, else: nil
+    end)
+  end
+
+  defp path_under_root?(path, root) do
+    path == root or String.starts_with?(path, root <> "/")
+  end
+
+  defp refresh_storage_volume_limits(%{max_workers_source: :storage_volumes} = state) do
+    {workers, volume_roots} = storage_volume_worker_defaults()
+    %{state | max_workers: workers, volume_roots: volume_roots}
+  end
+
+  defp refresh_storage_volume_limits(state) do
+    %{state | volume_roots: storage_volume_roots()}
   end
 
   defp delete_task(%{type: :file, path: path, bytes: bytes}) do
@@ -666,6 +725,57 @@ defmodule SesameDvr.Retention.DeleteQueue do
     _ = Process.cancel_timer(timer_ref)
     %{state | timer_ref: nil, timer_mode: nil}
   end
+
+  defp max_workers_option(opts) do
+    cond do
+      Keyword.has_key?(opts, :max_workers) ->
+        {normalize_int(Keyword.get(opts, :max_workers), @default_max_workers, 1), :opts}
+
+      is_integer(env_int(env_name(:retention_delete_queue_max_workers))) ->
+        {normalize_int(
+           env_int(env_name(:retention_delete_queue_max_workers)),
+           @default_max_workers,
+           1
+         ), :env}
+
+      not is_nil(Application.get_env(:sesame_dvr, :retention_delete_queue_max_workers)) ->
+        {normalize_int(
+           Application.get_env(:sesame_dvr, :retention_delete_queue_max_workers),
+           @default_max_workers,
+           1
+         ), :app_env}
+
+      true ->
+        {workers, _volume_roots} = storage_volume_worker_defaults()
+        {workers, :storage_volumes}
+    end
+  end
+
+  defp storage_volume_worker_defaults do
+    volume_roots = storage_volume_roots()
+    workers = volume_roots |> Enum.count(fn {_id, _root} -> true end) |> max(1)
+    {workers, volume_roots}
+  end
+
+  defp storage_volume_roots do
+    Store.get()
+    |> Config.storage_volumes()
+    |> Enum.filter(&valid_volume_root?/1)
+    |> Enum.map(&{&1.id, Path.expand(&1.root)})
+    |> Enum.uniq_by(fn {id, _root} -> id end)
+    |> Enum.sort_by(fn {_id, root} -> -String.length(root) end)
+  rescue
+    _exception -> []
+  catch
+    :exit, _reason -> []
+  end
+
+  defp valid_volume_root?(%{id: id, root: root, enabled: enabled})
+       when is_binary(id) and is_binary(root) do
+    enabled != false and String.trim(root) != ""
+  end
+
+  defp valid_volume_root?(_volume), do: false
 
   defp option_ms(opts, key, env_key, default, min) do
     opts

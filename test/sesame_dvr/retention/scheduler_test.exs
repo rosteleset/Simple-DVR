@@ -15,6 +15,8 @@ defmodule SesameDvr.Retention.SchedulerTest do
     old_max_cameras = Application.get_env(:sesame_dvr, :retention_max_cameras_per_tick)
     old_cursor_delay = Application.get_env(:sesame_dvr, :retention_cursor_catchup_delay_ms)
     old_cursor_delay_env = System.get_env("SESAME_DVR_RETENTION_CURSOR_CATCHUP_DELAY_MS")
+    old_startup_delay = Application.get_env(:sesame_dvr, :retention_startup_delay_ms)
+    old_startup_delay_env = System.get_env("SESAME_DVR_RETENTION_STARTUP_DELAY_MS")
 
     old_pressure_delay =
       Application.get_env(:sesame_dvr, :retention_volume_pressure_cursor_catchup_delay_ms)
@@ -25,15 +27,29 @@ defmodule SesameDvr.Retention.SchedulerTest do
     old_backlog_pending =
       Application.get_env(:sesame_dvr, :retention_delete_backlog_pause_pending)
 
+    old_backlog_pending_env =
+      System.get_env("SESAME_DVR_RETENTION_DELETE_BACKLOG_PAUSE_PENDING")
+
+    old_backlog_resume =
+      Application.get_env(:sesame_dvr, :retention_delete_backlog_resume_pending)
+
+    old_backlog_resume_env =
+      System.get_env("SESAME_DVR_RETENTION_DELETE_BACKLOG_RESUME_PENDING")
+
     on_exit(fn ->
       :sys.replace_state(Store, fn _state -> old_config end)
       restore_env("SESAME_DVR_CONFIG_PATH", old_config_path)
       restore_env("SESAME_DVR_RETENTION_CURSOR_CATCHUP_DELAY_MS", old_cursor_delay_env)
+      restore_env("SESAME_DVR_RETENTION_STARTUP_DELAY_MS", old_startup_delay_env)
+      restore_env("SESAME_DVR_RETENTION_DELETE_BACKLOG_PAUSE_PENDING", old_backlog_pending_env)
+      restore_env("SESAME_DVR_RETENTION_DELETE_BACKLOG_RESUME_PENDING", old_backlog_resume_env)
       restore_app_env(:retention_max_cameras_per_tick, old_max_cameras)
       restore_app_env(:retention_cursor_catchup_delay_ms, old_cursor_delay)
+      restore_app_env(:retention_startup_delay_ms, old_startup_delay)
       restore_app_env(:retention_volume_pressure_cursor_catchup_delay_ms, old_pressure_delay)
       restore_app_env(:retention_delete_backlog_cursor_catchup_delay_ms, old_backlog_delay)
       restore_app_env(:retention_delete_backlog_pause_pending, old_backlog_pending)
+      restore_app_env(:retention_delete_backlog_resume_pending, old_backlog_resume)
     end)
 
     :ok
@@ -123,7 +139,7 @@ defmodule SesameDvr.Retention.SchedulerTest do
              :cursor,
              :volume_high_usage,
              :delete_backlog
-           ]) == 120_000
+           ]) == 30_000
 
     Application.put_env(:sesame_dvr, :retention_delete_backlog_cursor_catchup_delay_ms, 12_000)
 
@@ -156,10 +172,26 @@ defmodule SesameDvr.Retention.SchedulerTest do
 
   test "treats delete queue timeout as backlog pressure" do
     Application.put_env(:sesame_dvr, :retention_delete_backlog_pause_pending, 10_000)
+    Application.put_env(:sesame_dvr, :retention_delete_backlog_resume_pending, 2_500)
 
     assert Scheduler.delete_backlog_pressure_from_stats_for_test(%{error: :timeout})
     assert Scheduler.delete_backlog_pressure_from_stats_for_test(%{pending: 10_000})
     refute Scheduler.delete_backlog_pressure_from_stats_for_test(%{pending: 9_999})
+
+    assert Scheduler.delete_backlog_pressure_from_stats_for_test(
+             %{pending: 9_999},
+             %{catchupReason: "delete_backlog,cursor"}
+           )
+
+    assert Scheduler.delete_backlog_pressure_from_stats_for_test(
+             %{pending: 2_501},
+             %{reason: "delete_backlog"}
+           )
+
+    refute Scheduler.delete_backlog_pressure_from_stats_for_test(
+             %{pending: 2_500},
+             %{reason: "delete_backlog"}
+           )
   end
 
   test "allows cursor catch-up delay override" do
@@ -182,6 +214,14 @@ defmodule SesameDvr.Retention.SchedulerTest do
 
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor]) == 1_500
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 1_500
+  end
+
+  test "allows first cleanup tick delay override from runtime environment" do
+    Application.put_env(:sesame_dvr, :retention_startup_delay_ms, 30_000)
+    assert Scheduler.startup_delay_ms_for_test() == 30_000
+
+    System.put_env("SESAME_DVR_RETENTION_STARTUP_DELAY_MS", "1500")
+    assert Scheduler.startup_delay_ms_for_test() == 1_500
   end
 
   defp unique_id do
