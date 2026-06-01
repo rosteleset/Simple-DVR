@@ -28,6 +28,7 @@ defmodule SesameDvr.Retention.Cleaner do
   @retention_catalog_cache_table :sesame_dvr_retention_catalog_cache
   @default_retention_catalog_cache_ttl_ms 300_000
   @default_retention_catalog_camera_cache_ttl_ms 60 * 60 * 1_000
+  @default_retention_volume_cleanup_concurrency 4
   @default_volume_pressure_headroom_percent 12.0
   @default_volume_pressure_min_percent 85.0
   @default_retention_catalog_lookup_enabled true
@@ -131,48 +132,25 @@ defmodule SesameDvr.Retention.Cleaner do
         retention_ms = trunc(retention_days * @day_ms)
 
         storage_volumes
+        |> cleanup_storage_camera_volumes(
+          camera,
+          now_ms,
+          retention_days,
+          retention_ms,
+          status_by_id,
+          active_paths_by_volume_camera,
+          retention_catalogs,
+          filesystem_fallback?,
+          opts
+        )
         |> Enum.reduce(
           {increment_report(new_retention_report(:storage), :cameras, 1),
            new_retention_catalog_changes()},
-          fn volume, {report, catalog_changes} ->
-            report = increment_report(report, :volume_placements, 1)
-
-            case Map.get(status_by_id, volume.id) do
-              %{online: true, readOnly: false} ->
-                active_paths =
-                  Map.get(
-                    active_paths_by_volume_camera,
-                    {volume.id, camera.name},
-                    MapSet.new()
-                  )
-
-                result =
-                  cleanup_storage_volume_camera(
-                    volume,
-                    camera,
-                    now_ms,
-                    retention_days,
-                    retention_ms,
-                    active_paths,
-                    Map.get(retention_catalogs, retention_catalog_change_key(volume), :error),
-                    filesystem_fallback?,
-                    opts
-                  )
-
-                {
-                  report
-                  |> increment_report(:online_placements, 1)
-                  |> merge_cleanup_result(result),
-                  catalog_changes
-                  |> merge_retention_catalog_changes(
-                    retention_catalog_changes_for_result(volume, camera.name, result)
-                  )
-                }
-
-              _status ->
-                mark_retention_pending(volume, camera.name, now_ms, retention_ms, opts)
-                {increment_report(report, :pending_placements, 1), catalog_changes}
-            end
+          fn {volume_report, volume_catalog_changes}, {report, catalog_changes} ->
+            {
+              merge_retention_reports(report, volume_report),
+              merge_retention_catalog_changes(catalog_changes, volume_catalog_changes)
+            }
           end
         )
 
@@ -183,6 +161,114 @@ defmodule SesameDvr.Retention.Cleaner do
           |> increment_report(:retention_skipped_cameras, 1),
           new_retention_catalog_changes()
         }
+    end
+  end
+
+  defp cleanup_storage_camera_volumes(
+         storage_volumes,
+         %Camera{} = camera,
+         now_ms,
+         retention_days,
+         retention_ms,
+         status_by_id,
+         active_paths_by_volume_camera,
+         retention_catalogs,
+         filesystem_fallback?,
+         opts
+       ) do
+    concurrency = retention_volume_cleanup_concurrency(length(storage_volumes))
+
+    if concurrency <= 1 do
+      Enum.map(storage_volumes, fn volume ->
+        cleanup_storage_volume_placement(
+          volume,
+          camera,
+          now_ms,
+          retention_days,
+          retention_ms,
+          status_by_id,
+          active_paths_by_volume_camera,
+          retention_catalogs,
+          filesystem_fallback?,
+          opts
+        )
+      end)
+    else
+      storage_volumes
+      |> Task.async_stream(
+        fn volume ->
+          cleanup_storage_volume_placement(
+            volume,
+            camera,
+            now_ms,
+            retention_days,
+            retention_ms,
+            status_by_id,
+            active_paths_by_volume_camera,
+            retention_catalogs,
+            filesystem_fallback?,
+            opts
+          )
+        end,
+        max_concurrency: concurrency,
+        timeout: :infinity,
+        ordered: false
+      )
+      |> Enum.map(fn
+        {:ok, result} -> result
+        {:exit, _reason} -> {new_retention_report(:storage), new_retention_catalog_changes()}
+      end)
+    end
+  end
+
+  defp cleanup_storage_volume_placement(
+         volume,
+         %Camera{} = camera,
+         now_ms,
+         retention_days,
+         retention_ms,
+         status_by_id,
+         active_paths_by_volume_camera,
+         retention_catalogs,
+         filesystem_fallback?,
+         opts
+       ) do
+    report =
+      new_retention_report(:storage)
+      |> increment_report(:volume_placements, 1)
+
+    case Map.get(status_by_id, volume.id) do
+      %{online: true, readOnly: false} ->
+        active_paths =
+          Map.get(
+            active_paths_by_volume_camera,
+            {volume.id, camera.name},
+            MapSet.new()
+          )
+
+        result =
+          cleanup_storage_volume_camera(
+            volume,
+            camera,
+            now_ms,
+            retention_days,
+            retention_ms,
+            active_paths,
+            Map.get(retention_catalogs, retention_catalog_change_key(volume), :error),
+            filesystem_fallback?,
+            opts
+          )
+
+        {
+          report
+          |> increment_report(:online_placements, 1)
+          |> merge_cleanup_result(result),
+          retention_catalog_changes_for_result(volume, camera.name, result)
+        }
+
+      _status ->
+        mark_retention_pending(volume, camera.name, now_ms, retention_ms, opts)
+        {increment_report(report, :pending_placements, 1), new_retention_catalog_changes()}
     end
   end
 
@@ -1215,6 +1301,20 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp normalize_positive_int(value, _default) when is_integer(value) and value > 0, do: value
   defp normalize_positive_int(_value, default), do: default
+
+  defp retention_volume_cleanup_concurrency(volume_count) when is_integer(volume_count) do
+    configured =
+      Application.get_env(
+        :sesame_dvr,
+        :retention_volume_cleanup_concurrency,
+        @default_retention_volume_cleanup_concurrency
+      )
+      |> normalize_positive_int(@default_retention_volume_cleanup_concurrency)
+
+    configured
+    |> min(max(volume_count, 1))
+    |> max(1)
+  end
 
   defp retention_storage_layout_hour_dir(base_dir, hour_key, opts \\ []) do
     if Keyword.get(opts, :stat, true) do
