@@ -75,6 +75,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.Retention.IndexMutationQueue, []},
       {DynamicSupervisor, strategy: :one_for_one, name: SesameDvr.SegmentIndexDynamicSupervisor},
       {DynamicSupervisor, strategy: :one_for_one, name: SesameDvr.CameraDynamicSupervisor},
+      {Task.Supervisor, name: SesameDvr.RetentionTaskSupervisor},
       {Task.Supervisor, name: SesameDvr.BulkTaskSupervisor},
       {Task.Supervisor, name: SesameDvr.ArchiveTaskSupervisor},
       {Task.Supervisor, name: SesameDvr.PreviewTaskSupervisor},

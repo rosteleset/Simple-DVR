@@ -6,6 +6,10 @@ defmodule SesameDvr.Retention.SchedulerTest do
   alias SesameDvr.Retention.Scheduler
 
   setup do
+    unless Process.whereis(SesameDvr.RetentionTaskSupervisor) do
+      start_supervised!({Task.Supervisor, name: SesameDvr.RetentionTaskSupervisor})
+    end
+
     old_config = Store.get()
     old_config_path = System.get_env("SESAME_DVR_CONFIG_PATH")
     old_max_cameras = Application.get_env(:sesame_dvr, :retention_max_cameras_per_tick)
@@ -57,7 +61,11 @@ defmodule SesameDvr.Retention.SchedulerTest do
     pid = start_supervised!(Scheduler)
 
     send(pid, :tick)
-    first_metrics = Scheduler.metrics(5_000)
+
+    first_metrics =
+      wait_for_metrics(fn metrics ->
+        metrics.status == "ok" and metrics.configSource == "reload"
+      end)
 
     assert first_metrics.configSource == "reload"
     assert first_metrics.archive.cameraCursor == 0
@@ -67,11 +75,34 @@ defmodule SesameDvr.Retention.SchedulerTest do
     :sys.replace_state(pid, fn state -> %{state | retention_cursor: 1} end)
 
     send(pid, :tick)
-    second_metrics = Scheduler.metrics(5_000)
+
+    second_metrics =
+      wait_for_metrics(fn metrics ->
+        metrics.status == "ok" and metrics.configSource == "store"
+      end)
 
     assert second_metrics.configSource == "store"
     assert second_metrics.archive.cameraCursor == 1
     assert second_metrics.archive.cursorComplete == 1
+  end
+
+  test "returns cached metrics while cleanup task is running" do
+    pid = start_supervised!(Scheduler)
+    ref = make_ref()
+    started_at = System.monotonic_time()
+
+    :sys.replace_state(pid, fn state ->
+      state
+      |> Map.put(:running_ref, ref)
+      |> Map.put(:running_started_mono, started_at)
+      |> Map.put(:last_metrics, %{status: "ok", marker: "last-complete"})
+    end)
+
+    metrics = Scheduler.metrics(50)
+
+    assert metrics.status == "running"
+    assert metrics.marker == "last-complete"
+    assert is_integer(metrics.runningMs)
   end
 
   test "paces cursor catch-up under volume pressure" do
@@ -113,6 +144,29 @@ defmodule SesameDvr.Retention.SchedulerTest do
 
   defp unique_id do
     System.unique_integer([:positive, :monotonic])
+  end
+
+  defp wait_for_metrics(predicate, timeout_ms \\ 5_000) when is_function(predicate, 1) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    wait_for_metrics(predicate, deadline, nil)
+  end
+
+  defp wait_for_metrics(predicate, deadline, last_metrics) do
+    metrics = Scheduler.metrics(500)
+
+    cond do
+      predicate.(metrics) ->
+        metrics
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        flunk(
+          "scheduler metrics did not match before timeout: #{inspect(metrics || last_metrics)}"
+        )
+
+      true ->
+        Process.sleep(20)
+        wait_for_metrics(predicate, deadline, metrics)
+    end
   end
 
   defp restore_env(name, nil), do: System.delete_env(name)

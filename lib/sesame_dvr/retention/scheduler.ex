@@ -51,11 +51,113 @@ defmodule SesameDvr.Retention.Scheduler do
 
   @impl true
   def handle_call(:metrics, _from, state) do
-    {:reply, Map.get(state, :last_metrics, %{status: "pending"}), state}
+    {:reply, current_metrics(state), state}
   end
 
   @impl true
+  def handle_info(:tick, %{running_ref: ref} = state) when is_reference(ref) do
+    {:noreply, state}
+  end
+
   def handle_info(:tick, state) do
+    case start_tick_task(state) do
+      {:ok, %Task{} = task} ->
+        # Retention cleanup can spend seconds in index/catalog/delete planning on
+        # large nodes. Keep this GenServer as a coordinator only, so dashboard
+        # metrics do not time out while cleanup is doing metadata I/O.
+        {:noreply,
+         state
+         |> Map.put(:running_ref, task.ref)
+         |> Map.put(:running_pid, task.pid)
+         |> Map.put(:running_started_mono, System.monotonic_time())}
+
+      {:error, reason} ->
+        Logger.warning("retention cleanup task start failed reason=#{inspect(reason)}")
+        schedule_tick_ms(@default_catchup_delay_ms)
+
+        {:noreply,
+         state
+         |> Map.put(:last_metrics, %{status: "error", error: inspect(reason)})
+         |> Map.delete(:running_ref)
+         |> Map.delete(:running_pid)
+         |> Map.delete(:running_started_mono)}
+    end
+  end
+
+  @impl true
+  def handle_info({ref, {:ok, next_delay_ms, next_state, metrics}}, %{running_ref: ref}) do
+    Process.demonitor(ref, [:flush])
+    schedule_tick_ms(next_delay_ms)
+
+    {:noreply,
+     next_state
+     |> Map.put(:last_metrics, metrics)
+     |> Map.delete(:running_ref)
+     |> Map.delete(:running_pid)
+     |> Map.delete(:running_started_mono)}
+  end
+
+  def handle_info({ref, {:ok, _next_delay_ms, _next_state, _metrics}}, state)
+      when is_reference(ref) do
+    {:noreply, state}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{running_ref: ref} = state) do
+    Logger.warning("retention cleanup task failed reason=#{inspect(reason)}")
+    schedule_tick_ms(@default_catchup_delay_ms)
+
+    {:noreply,
+     state
+     |> Map.put(:last_metrics, %{status: "error", error: inspect(reason)})
+     |> Map.delete(:running_ref)
+     |> Map.delete(:running_pid)
+     |> Map.delete(:running_started_mono)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, state) when is_reference(ref) do
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info({[:alias | _ref], :dropped}, state) do
+    {:noreply, state}
+  end
+
+  def handle_info(_message, state) do
+    {:noreply, state}
+  end
+
+  defp current_metrics(%{running_ref: ref} = state) when is_reference(ref) do
+    metrics =
+      state
+      |> Map.get(:last_metrics, %{status: "pending"})
+      |> Map.put(:status, "running")
+
+    case Map.get(state, :running_started_mono) do
+      started_at when is_integer(started_at) ->
+        Map.put(metrics, :runningMs, elapsed_ms(started_at))
+
+      _other ->
+        metrics
+    end
+  end
+
+  defp current_metrics(state) do
+    Map.get(state, :last_metrics, %{status: "pending"})
+  end
+
+  defp start_tick_task(state) do
+    case Process.whereis(SesameDvr.RetentionTaskSupervisor) do
+      pid when is_pid(pid) ->
+        {:ok,
+         Task.Supervisor.async_nolink(SesameDvr.RetentionTaskSupervisor, fn -> run_tick(state) end)}
+
+      nil ->
+        {:error, :retention_task_supervisor_unavailable}
+    end
+  end
+
+  defp run_tick(state) do
     started_at = System.monotonic_time()
     start_gap_ms = monotonic_gap_ms(Map.get(state, :last_started_mono), started_at)
     finish_gap_ms = monotonic_gap_ms(Map.get(state, :last_finished_mono), started_at)
@@ -120,17 +222,7 @@ defmodule SesameDvr.Retention.Scheduler do
         )
       )
 
-    schedule_tick_ms(timings.next_delay_ms)
-    {:noreply, next_state}
-  end
-
-  @impl true
-  def handle_info({[:alias | _ref], :dropped}, state) do
-    {:noreply, state}
-  end
-
-  def handle_info(_message, state) do
-    {:noreply, state}
+    {:ok, timings.next_delay_ms, next_state, Map.get(next_state, :last_metrics)}
   end
 
   defp load_latest_config do
