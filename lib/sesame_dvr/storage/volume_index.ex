@@ -228,6 +228,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
       latest_segment_unix_ms: Map.get(index, :latest_segment_unix_ms),
       hour_count: Map.get(index, :hour_count, 0),
       segment_count: Map.get(index, :segment_count, 0),
+      bytes: Map.get(index, :bytes, 0),
       retention_pending_count: Map.get(index, :retention_pending_count, 0),
       updated_at_unix: Map.get(index, :updated_at_unix),
       generation: Map.get(index, :generation),

@@ -677,6 +677,46 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute Map.has_key?(preview_hours, "2026/04/27/10")
   end
 
+  test "passes indexed hour size estimate to async delete queue", %{dvr_root: dvr_root} do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+
+    camera = %Camera{
+      name: "cam-async-index-size",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.01
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    report =
+      Cleaner.cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async
+      )
+
+    assert File.exists?(expired)
+
+    assert %{
+             deleted_dirs: 1,
+             deleted_hours: 1,
+             deleted_bytes: 16,
+             deleted_bytes_unknown_dirs: 0
+           } = report
+
+    assert %{deletedBytes: 0} = DiskFlowMetrics.counters()
+
+    assert :ok = DeleteQueue.flush()
+    refute File.exists?(expired)
+    assert %{deletedBytes: 16} = DiskFlowMetrics.counters()
+  end
+
   test "short multi-volume retention trusts hour index and avoids filesystem scan", %{
     dvr_root: dvr_root
   } do

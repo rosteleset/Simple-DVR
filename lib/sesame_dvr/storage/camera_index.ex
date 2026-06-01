@@ -87,12 +87,14 @@ defmodule SesameDvr.Storage.CameraIndex do
     {hours, totals} =
       camera_path
       |> StorageLayout.list_hour_dirs()
-      |> Enum.reduce({%{}, %{hours: 0, segments: 0, retention_pending: 0}}, fn %{
-                                                                                 hour_key:
-                                                                                   hour_key,
-                                                                                 path: hour_path
-                                                                               },
-                                                                               {hours, totals} ->
+      |> Enum.reduce({%{}, %{hours: 0, segments: 0, bytes: 0, retention_pending: 0}}, fn %{
+                                                                                           hour_key:
+                                                                                             hour_key,
+                                                                                           path:
+                                                                                             hour_path
+                                                                                         },
+                                                                                         {hours,
+                                                                                          totals} ->
         hour_opts =
           opts
           |> Keyword.put_new(:hour_index_writer_id, writer_id)
@@ -109,6 +111,7 @@ defmodule SesameDvr.Storage.CameraIndex do
               %{
                 hours: totals.hours + 1,
                 segments: totals.segments + segment_count,
+                bytes: totals.bytes + hour_index_bytes(hour_index),
                 retention_pending:
                   totals.retention_pending +
                     if(Map.get(placement, :retention_pending), do: 1, else: 0)
@@ -130,6 +133,7 @@ defmodule SesameDvr.Storage.CameraIndex do
       updated_at_unix: System.system_time(:second),
       hour_count: totals.hours,
       segment_count: totals.segments,
+      bytes: totals.bytes,
       retention_pending_count: totals.retention_pending,
       from_unix_ms: hours_from_unix_ms(hours),
       to_unix_ms: hours_to_unix_ms(hours),
@@ -593,6 +597,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     |> Map.put(:updated_at_unix, System.system_time(:second))
     |> Map.put(:hour_count, totals.hours)
     |> Map.put(:segment_count, totals.segments)
+    |> Map.put(:bytes, totals.bytes)
     |> Map.put(:from_unix_ms, hours_from_unix_ms(hours))
     |> Map.put(:to_unix_ms, hours_to_unix_ms(hours))
     |> Map.put(:latest_segment_unix_ms, hours_latest_segment_unix_ms(hours))
@@ -608,6 +613,7 @@ defmodule SesameDvr.Storage.CameraIndex do
       updated_at_unix: System.system_time(:second),
       hour_count: 0,
       segment_count: 0,
+      bytes: 0,
       retention_pending_count: 0,
       hours: %{}
     }
@@ -621,6 +627,7 @@ defmodule SesameDvr.Storage.CameraIndex do
       latest_segment_unix_ms: Map.get(index, :latest_segment_unix_ms),
       hour_count: Map.get(index, :hour_count, 0),
       segment_count: Map.get(index, :segment_count, 0),
+      bytes: Map.get(index, :bytes, 0),
       retention_pending_count: Map.get(index, :retention_pending_count, 0),
       updated_at_unix: Map.get(index, :updated_at_unix),
       generation: Map.get(index, :generation),
@@ -825,6 +832,7 @@ defmodule SesameDvr.Storage.CameraIndex do
       from_unix_ms: get_in(index, [:summary, :from_unix_ms]),
       to_unix_ms: get_in(index, [:summary, :to_unix_ms]),
       segment_count: get_in(index, [:summary, :count]) || 0,
+      bytes: hour_index_bytes(index),
       ranges: get_in(index, [:summary, :ranges]) || [],
       latest_segment_unix_ms: get_in(index, [:summary, :to_unix_ms]),
       generation: Map.get(index, :generation),
@@ -1022,6 +1030,13 @@ defmodule SesameDvr.Storage.CameraIndex do
   defp placement_count(%{summary: %{count: count}}) when is_integer(count), do: count
   defp placement_count(_placement), do: 0
 
+  defp placement_bytes(%{bytes: bytes}) when is_integer(bytes) and bytes >= 0, do: bytes
+
+  defp placement_bytes(%{summary: %{bytes: bytes}}) when is_integer(bytes) and bytes >= 0,
+    do: bytes
+
+  defp placement_bytes(_placement), do: 0
+
   defp take_recent(_entries, 0), do: []
 
   defp take_recent(entries, window) do
@@ -1035,15 +1050,30 @@ defmodule SesameDvr.Storage.CameraIndex do
     hours
     |> Map.values()
     |> List.flatten()
-    |> Enum.reduce(%{hours: 0, segments: 0, retention_pending: 0}, fn placement, acc ->
+    |> Enum.reduce(%{hours: 0, segments: 0, bytes: 0, retention_pending: 0}, fn placement, acc ->
       %{
         hours: acc.hours + 1,
         segments: acc.segments + placement_count(placement),
+        bytes: acc.bytes + placement_bytes(placement),
         retention_pending:
           acc.retention_pending + if(Map.get(placement, :retention_pending), do: 1, else: 0)
       }
     end)
   end
+
+  defp hour_index_bytes(%{summary: %{bytes: bytes}}) when is_integer(bytes) and bytes >= 0,
+    do: bytes
+
+  defp hour_index_bytes(%{segments: segments}) when is_list(segments) do
+    Enum.reduce(segments, 0, fn segment, acc ->
+      case Map.get(segment, :size) do
+        size when is_integer(size) and size > 0 -> acc + size
+        _other -> acc
+      end
+    end)
+  end
+
+  defp hour_index_bytes(_index), do: 0
 
   defp hours_from_unix_ms(hours) do
     hours

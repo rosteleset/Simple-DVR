@@ -195,6 +195,52 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            end)
   end
 
+  test "does not hide directory deletes inside file batches" do
+    parent = self()
+    release_ref = make_ref()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_dir_batch_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    volume_a = Path.join(root, "volume-a")
+    file = Path.join(volume_a, "first.fmp4")
+    dir = Path.join(volume_a, "hour")
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_tasks_per_worker: 2,
+         delete_fun: fn task ->
+           send(parent, {:delete_started, task.type, task.path, self()})
+
+           receive do
+             ^release_ref -> {:ok, %{files: 1, dirs: 0, bytes: 7}}
+           after
+             5_000 -> {:error, :test_timeout}
+           end
+         end}
+      )
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: file, bytes: 7}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: dir, bytes: :unknown}})
+
+    send(pid, :drain)
+
+    assert_receive {:delete_started, :file, ^file, worker_pid}, 1_000
+
+    assert %{
+             pending: 2,
+             queuedDeletes: 1,
+             activeDeletes: 1,
+             activeDeleteTasks: 1
+           } = GenServer.call(pid, :stats, 5_000)
+
+    send(worker_pid, release_ref)
+  end
+
   test "flush drains all pending tasks without changing background batch limit" do
     root =
       Path.join(

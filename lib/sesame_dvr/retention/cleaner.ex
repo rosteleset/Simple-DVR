@@ -778,6 +778,7 @@ defmodule SesameDvr.Retention.Cleaner do
       from_unix_ms: Map.get(summary, :from_unix_ms),
       to_unix_ms: Map.get(summary, :to_unix_ms),
       segment_count: Map.get(summary, :count, 0),
+      bytes: Map.get(summary, :bytes),
       ranges: Map.get(summary, :ranges, []),
       latest_segment_unix_ms: Map.get(summary, :to_unix_ms),
       generation: Map.get(hour_index, :generation),
@@ -857,7 +858,14 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_catalog_known_summary(summary) when is_map(summary) do
     summary
-    |> Map.take([:from_unix_ms, :segment_count, :retention_pending_count])
+    |> Map.take([
+      :from_unix_ms,
+      :to_unix_ms,
+      :hour_count,
+      :segment_count,
+      :bytes,
+      :retention_pending_count
+    ])
     |> drop_nil_map_values()
   end
 
@@ -1491,10 +1499,20 @@ defmodule SesameDvr.Retention.Cleaner do
   defp retention_hour_metadata_from_placement(placement) when is_map(placement) do
     placement
     |> Map.take([:index_file, :generation])
+    |> Map.put(:bytes, placement_bytes_estimate(placement))
     |> drop_nil_map_values()
   end
 
   defp retention_hour_metadata_from_placement(_placement), do: %{}
+
+  defp placement_bytes_estimate(%{bytes: bytes}) when is_integer(bytes) and bytes > 0,
+    do: bytes
+
+  defp placement_bytes_estimate(%{summary: %{bytes: bytes}})
+       when is_integer(bytes) and bytes > 0,
+       do: bytes
+
+  defp placement_bytes_estimate(_placement), do: nil
 
   defp uniq_retention_hour_dirs(hour_dirs) when is_list(hour_dirs) do
     hour_dirs
@@ -1541,7 +1559,14 @@ defmodule SesameDvr.Retention.Cleaner do
           )
         else
           before_dirs_left = result.expired_dirs_left
-          result = delete_expired_hour_dir(hour_key, hour_path, result)
+
+          result =
+            delete_expired_hour_dir(
+              hour_key,
+              hour_path,
+              result,
+              hour_bytes_estimate(hour_metadata)
+            )
 
           if result.delete_mode == :sync and result.expired_dirs_left < before_dirs_left do
             prune_empty_parent_dirs(hour_path, base_dir)
@@ -2864,14 +2889,19 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp delete_expired_hour_dir(hour_key, hour_path, result) do
+  defp delete_expired_hour_dir(hour_key, hour_path, result, bytes_estimate \\ :unknown) do
     before_dirs_left = result.expired_dirs_left
 
     bytes_estimate =
-      if result.delete_mode == :async do
-        :unknown
-      else
-        estimated_archive_hour_bytes(hour_path)
+      cond do
+        known_bytes_estimate?(bytes_estimate) ->
+          bytes_estimate
+
+        result.delete_mode == :async ->
+          :unknown
+
+        true ->
+          estimated_archive_hour_bytes(hour_path)
       end
 
     result = delete_expired_dir(hour_path, result, bytes_estimate)
@@ -2882,6 +2912,13 @@ defmodule SesameDvr.Retention.Cleaner do
       result
     end
   end
+
+  defp hour_bytes_estimate(%{bytes: bytes}) when is_integer(bytes) and bytes > 0, do: bytes
+  defp hour_bytes_estimate(%{byte_size: bytes}) when is_integer(bytes) and bytes > 0, do: bytes
+  defp hour_bytes_estimate(_metadata), do: :unknown
+
+  defp known_bytes_estimate?(bytes) when is_integer(bytes) and bytes > 0, do: true
+  defp known_bytes_estimate?(_bytes), do: false
 
   defp delete_expired_file(path, result), do: delete_expired_file(path, result, nil)
 

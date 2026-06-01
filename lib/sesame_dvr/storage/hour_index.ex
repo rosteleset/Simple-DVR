@@ -1245,7 +1245,7 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp summary([], _ranges) do
-    %{count: 0, from_unix_ms: nil, to_unix_ms: nil, ranges: []}
+    %{count: 0, from_unix_ms: nil, to_unix_ms: nil, ranges: [], bytes: 0}
   end
 
   defp summary(segments, ranges) do
@@ -1253,11 +1253,12 @@ defmodule SesameDvr.Storage.HourIndex do
       count: length(segments),
       from_unix_ms: segments |> List.first() |> Map.fetch!(:unix_ms),
       to_unix_ms: segments |> List.last() |> Map.fetch!(:unix_ms),
-      ranges: ranges
+      ranges: ranges,
+      bytes: segments_bytes(segments)
     }
   end
 
-  defp summary_for_upsert(index, _segments, segments_to_upsert, ranges, :append, segment_count)
+  defp summary_for_upsert(index, segments, segments_to_upsert, ranges, :append, segment_count)
        when is_integer(segment_count) and segment_count >= 0 and segments_to_upsert != [] do
     existing_summary = Map.get(index, :summary, %{})
 
@@ -1266,12 +1267,29 @@ defmodule SesameDvr.Storage.HourIndex do
       from_unix_ms:
         Map.get(existing_summary, :from_unix_ms) || first_segment_unix_ms(segments_to_upsert),
       to_unix_ms: last_segment_unix_ms(segments_to_upsert),
-      ranges: ranges
+      ranges: ranges,
+      bytes: append_summary_bytes(existing_summary, segments, segments_to_upsert)
     }
   end
 
   defp summary_for_upsert(_index, segments, _segments_to_upsert, ranges, _merge_mode, _count) do
     summary(segments, ranges)
+  end
+
+  defp append_summary_bytes(summary, segments, segments_to_upsert) do
+    case Map.get(summary, :bytes) do
+      bytes when is_integer(bytes) and bytes >= 0 -> bytes + segments_bytes(segments_to_upsert)
+      _other -> segments_bytes(segments)
+    end
+  end
+
+  defp segments_bytes(segments) when is_list(segments) do
+    Enum.reduce(segments, 0, fn segment, acc ->
+      case Map.get(segment, :size) do
+        size when is_integer(size) and size > 0 -> acc + size
+        _other -> acc
+      end
+    end)
   end
 
   defp first_segment_unix_ms([segment | _rest]), do: Map.fetch!(segment, :unix_ms)

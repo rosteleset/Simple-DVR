@@ -596,6 +596,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp pop_worker_batch(state, tasks, budget, volume_key) do
     cond do
+      batch_contains_dir?(tasks) ->
+        {Enum.reverse(tasks), state, budget}
+
       length(tasks) >= state.max_tasks_per_worker ->
         {Enum.reverse(tasks), state, budget}
 
@@ -610,10 +613,17 @@ defmodule SesameDvr.Retention.DeleteQueue do
           {:blocked, state} ->
             {Enum.reverse(tasks), state, budget}
 
+          {%{type: :dir} = task, state} ->
+            {Enum.reverse(tasks), put_front_task(state, task), budget}
+
           {task, state} ->
             pop_worker_batch(state, [task | tasks], consume_budget(task, budget), volume_key)
         end
     end
+  end
+
+  defp batch_contains_dir?(tasks) do
+    Enum.any?(tasks, &match?(%{type: :dir}, &1))
   end
 
   defp pop_same_volume_task(state, volume_key, budget) do
@@ -871,18 +881,47 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp delete_task(%{type: :dir, path: path, bytes: bytes}) do
     bytes = if is_integer(bytes) and bytes > 0, do: bytes, else: 0
 
-    case File.rm_rf(path) do
-      {:ok, []} ->
+    case rm_rf_without_listing(path) do
+      :missing ->
         {:ok, %{files: 0, dirs: 0, bytes: 0}}
 
-      {:ok, _deleted} ->
+      :ok ->
         DiskFlowMetrics.record_deleted_bytes(bytes)
         {:ok, %{files: 0, dirs: 1, bytes: bytes}}
 
-      {:error, reason, _path} ->
+      {:error, reason} ->
         {:error, reason}
     end
   end
+
+  defp rm_rf_without_listing(path) when is_binary(path) do
+    expanded = Path.expand(path)
+
+    cond do
+      unsafe_rm_rf_path?(expanded) ->
+        {:error, :unsafe_path}
+
+      not File.exists?(expanded) ->
+        :missing
+
+      rm = System.find_executable("rm") ->
+        case System.cmd(rm, ["-rf", "--", expanded], stderr_to_stdout: true) do
+          {_output, 0} -> :ok
+          {output, status} -> {:error, {:rm_rf_failed, status, String.slice(output, 0, 500)}}
+        end
+
+      true ->
+        case File.rm_rf(expanded) do
+          {:ok, []} -> :missing
+          {:ok, _deleted} -> :ok
+          {:error, reason, _path} -> {:error, reason}
+        end
+    end
+  end
+
+  defp unsafe_rm_rf_path?("/"), do: true
+  defp unsafe_rm_rf_path?(path) when path in ["", ".", ".."], do: true
+  defp unsafe_rm_rf_path?(_path), do: false
 
   defp apply_delete_counters(state, %{files: files, dirs: dirs, bytes: bytes}) do
     %{
