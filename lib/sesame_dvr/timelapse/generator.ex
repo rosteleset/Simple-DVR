@@ -399,12 +399,26 @@ defmodule SesameDvr.Timelapse.Generator do
       |> Enum.map(&playlist_chunk_record_entry(config, camera, &1))
       |> Enum.reject(&is_nil/1)
 
-    raw_entries =
+    raw_entry_chunks =
       raw_entries
       |> dedupe_timelapse_entries()
       |> Enum.sort_by(&{&1.slot_unix_ms, &1.volume_id, &1.relative})
       |> timelapse_entry_chunks(config, camera)
-      |> Enum.flat_map(&playlist_entries_for_chunk(config, camera, &1))
+
+    raw_entries =
+      raw_entry_chunks
+      |> Enum.flat_map(fn entries ->
+        playlist_entries_for_chunk(config, camera, entries,
+          closed?:
+            closed_timelapse_entry_chunk?(
+              entries,
+              raw_entry_chunks,
+              chunk_records,
+              config,
+              camera
+            )
+        )
+      end)
 
     (chunk_entries ++ raw_entries)
     |> Enum.sort_by(&Map.get(&1, :sort_unix_ms, 0))
@@ -1082,14 +1096,60 @@ defmodule SesameDvr.Timelapse.Generator do
 
   defp contiguous_timelapse_slots?(_previous, _entry, _slot_ms), do: false
 
-  defp playlist_entries_for_chunk(config, camera, entries) when is_list(entries) do
+  defp closed_timelapse_entry_chunk?(entries, all_entry_chunks, chunk_records, config, camera)
+       when is_list(entries) do
     max_count = timelapse_chunk_frame_count(config, camera)
+
+    cond do
+      length(entries) >= max_count ->
+        true
+
+      entries == [] ->
+        false
+
+      true ->
+        # Partial timelapse runs are only packed once later timelapse content exists.
+        # That later content proves this run ended because of an archive/timelapse gap,
+        # not because we are looking at the live tail that may still receive frames.
+        last = List.last(entries)
+        chunk_end_ms = last.slot_unix_ms + timelapse_slot_duration_ms(config, camera)
+
+        later_timelapse_content_exists?(all_entry_chunks, chunk_records, chunk_end_ms)
+    end
+  end
+
+  defp closed_timelapse_entry_chunk?(
+         _entries,
+         _all_entry_chunks,
+         _chunk_records,
+         _config,
+         _camera
+       ),
+       do: false
+
+  defp later_timelapse_content_exists?(entry_chunks, chunk_records, chunk_end_ms) do
+    Enum.any?(entry_chunks, fn
+      [%{slot_unix_ms: first_slot_ms} | _rest] when is_integer(first_slot_ms) ->
+        first_slot_ms >= chunk_end_ms
+
+      _other ->
+        false
+    end) or
+      Enum.any?(chunk_records, fn record ->
+        start_ms = Map.get(record, :start_unix_ms)
+        is_integer(start_ms) and start_ms >= chunk_end_ms
+      end)
+  end
+
+  defp playlist_entries_for_chunk(config, camera, entries, opts) when is_list(entries) do
+    max_count = timelapse_chunk_frame_count(config, camera)
+    closed? = Keyword.get(opts, :closed?, false)
 
     cond do
       max_count <= 1 ->
         raw_playlist_entries(config, camera, entries)
 
-      length(entries) == max_count ->
+      length(entries) == max_count or closed? ->
         case playlist_chunk_entry(config, camera, entries) do
           nil -> []
           entry -> [entry]

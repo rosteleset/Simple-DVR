@@ -147,6 +147,45 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
              Generator.playlist(config, camera, 1_777_896_000, 1_777_896_120)
   end
 
+  test "packs closed partial timelapse runs but keeps the latest tail hidden", %{root: root} do
+    {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 1)
+    start_slot_ms = 1_777_896_000_000
+
+    closed_paths =
+      for index <- 0..1 do
+        slot_ms = start_slot_ms + index * 60_000
+        write_timelapse_frame(volume, camera.name, "2026/05/04/12", slot_ms, slot_ms)
+      end
+
+    tail_paths =
+      for index <- 4..5 do
+        slot_ms = start_slot_ms + index * 60_000
+        write_timelapse_frame(volume, camera.name, "2026/05/04/12", slot_ms, slot_ms)
+      end
+
+    test_pid = self()
+
+    Application.put_env(:sesame_dvr, :timelapse_chunk_export_fun, fn input_paths,
+                                                                     output_path,
+                                                                     frame_duration ->
+      send(test_pid, {:timelapse_chunk_export, input_paths, output_path, frame_duration})
+      File.write!(output_path, valid_fmp4())
+      :ok
+    end)
+
+    assert {:ok, playlist} = Generator.playlist(config, camera)
+
+    assert_receive {:timelapse_chunk_export, input_paths, chunk_path, frame_duration}
+    assert input_paths == closed_paths
+    assert_in_delta frame_duration, 1.0, 0.001
+    assert chunk_path =~ "_2_timelapse_chunk.mp4"
+    assert playlist =~ "#{start_slot_ms}_#{start_slot_ms + 60_000}_2_timelapse_chunk.mp4"
+    refute playlist =~ "_timelapse.mp4"
+    assert Enum.all?(closed_paths, &(not File.exists?(&1)))
+    assert Enum.all?(tail_paths, &File.exists?/1)
+    refute_receive {:timelapse_chunk_export, _, _, _}, 50
+  end
+
   test "packs adjacent timelapse frames into segment-sized chunks", %{root: root} do
     {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 1)
     start_slot_ms = 1_777_896_000_000
