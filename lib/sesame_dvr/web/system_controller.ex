@@ -555,7 +555,10 @@ defmodule SesameDvr.Web.SystemController do
 
     cond do
       is_nil(value) ->
-        nil
+        # The bare HTTP endpoint is polled and benchmarked as an operational API.
+        # Full per-stream /proc CPU reads are still available with cpu=true, but
+        # doing them by default costs seconds on 1000-stream nodes.
+        :cached
 
       falsey?(value) ->
         false

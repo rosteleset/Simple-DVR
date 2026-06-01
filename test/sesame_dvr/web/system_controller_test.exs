@@ -5,6 +5,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
   import Plug.Test
 
   alias SesameDvr.Archive.Orphans
+  alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Storage
@@ -1230,6 +1231,39 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert is_map(profile["summary"])
     assert is_integer(profile["summary"]["runningStreams"])
     assert is_list(profile["streams"])
+  end
+
+  test "defaults ingest profile endpoint to cached CPU mode" do
+    camera = %Camera{
+      name: "ingest_profile_default_cached_#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid/default-cached"
+    }
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      RuntimeState.clear_status(camera.name)
+    end)
+
+    :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
+
+    RuntimeState.put_status(camera.name, %{
+      enabled: true,
+      running: true,
+      ingest_producer: "ffmpeg_nif",
+      os_pid: String.to_integer(System.pid()),
+      ingest_stats: %{packetsTotal: 10}
+    })
+
+    conn = conn(:get, "/api/system/ingest_profile?limit=5") |> Router.call([])
+
+    assert conn.status == 200
+
+    profile = conn.resp_body |> Jason.decode!() |> Map.fetch!("ingestProfile")
+
+    assert [%{"name" => name, "cpuTimeJiffies" => nil}] = profile["streams"]
+    assert name == camera.name
   end
 
   test "serves cached ingest CPU profile for dashboard polling" do
