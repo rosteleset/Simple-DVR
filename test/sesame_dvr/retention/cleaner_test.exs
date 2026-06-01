@@ -539,6 +539,81 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(segments["cam-catalog-cache-2"])
   end
 
+  test "prunes lazy retention catalog camera hour maps independently from volume cache", %{
+    dvr_root: dvr_root
+  } do
+    old_catalog_ttl = Application.get_env(:sesame_dvr, :retention_catalog_cache_ttl_ms)
+    old_camera_ttl = Application.get_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms)
+
+    Application.put_env(:sesame_dvr, :retention_catalog_cache_ttl_ms, 300_000)
+    Application.put_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms, 500)
+
+    on_exit(fn ->
+      restore_app_env(:retention_catalog_cache_ttl_ms, old_catalog_ttl)
+      restore_app_env(:retention_catalog_camera_cache_ttl_ms, old_camera_ttl)
+    end)
+
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+
+    cameras =
+      for idx <- 1..2 do
+        %Camera{
+          name: "cam-catalog-hour-cache-#{idx}",
+          source: "rtsp://example.invalid/#{idx}",
+          retention_days: "180m"
+        }
+      end
+
+    config = storage_config(volume, cameras)
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    segments =
+      Map.new(cameras, fn camera ->
+        {camera.name,
+         %{
+           expired:
+             write_archive_fmp4_segment(
+               segments_root,
+               camera.name,
+               ~U[2026-04-27 09:29:00Z]
+             ),
+           retained:
+             write_archive_fmp4_segment(
+               segments_root,
+               camera.name,
+               ~U[2026-04-27 09:31:00Z]
+             )
+         }}
+      end)
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    report =
+      Cleaner.cleanup_with_report(config, now_ms,
+        camera_cursor: 0,
+        max_cameras: 1
+      )
+
+    refute File.exists?(segments["cam-catalog-hour-cache-1"].expired)
+    assert File.exists?(segments["cam-catalog-hour-cache-1"].retained)
+
+    assert retention_catalog_camera_cache_names(volume) == ["cam-catalog-hour-cache-1"]
+
+    Process.sleep(550)
+
+    _report =
+      Cleaner.cleanup_with_report(config, now_ms,
+        camera_cursor: report.next_camera_cursor,
+        max_cameras: 1
+      )
+
+    refute File.exists?(segments["cam-catalog-hour-cache-2"].expired)
+    assert File.exists?(segments["cam-catalog-hour-cache-2"].retained)
+
+    assert retention_catalog_camera_cache_names(volume) == ["cam-catalog-hour-cache-2"]
+  end
+
   test "uses hour index size estimate when deleting an expired multi-volume hour", %{
     dvr_root: dvr_root
   } do
@@ -824,6 +899,21 @@ defmodule SesameDvr.Retention.CleanerTest do
 
   defp restore_app_env(key, nil), do: Application.delete_env(:sesame_dvr, key)
   defp restore_app_env(key, value), do: Application.put_env(:sesame_dvr, key, value)
+
+  defp retention_catalog_camera_cache_names(%Volume{} = volume) do
+    key = {volume.id, volume.root}
+
+    case :ets.whereis(:sesame_dvr_retention_catalog_cache) do
+      :undefined ->
+        []
+
+      table ->
+        table
+        |> :ets.match_object({{:camera, key, :_}, :_})
+        |> Enum.map(fn {{:camera, ^key, camera_name}, _entry} -> camera_name end)
+        |> Enum.sort()
+    end
+  end
 
   defp with_license_retention_limit(limit) do
     old_state = :sys.get_state(LicenseGuard)
