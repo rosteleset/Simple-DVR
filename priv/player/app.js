@@ -58,6 +58,7 @@
     requestedStart: null,
     requestedDuration: ARCHIVE_PLAY_WINDOW_SECONDS,
     mode: "idle",
+    playbackLoading: false,
     hls: null,
     hlsContext: null,
     livePlaybackMode: "hls",
@@ -2484,10 +2485,20 @@
     const path = `/${encodeURIComponent(state.cameraName)}/timelapse.m3u8`;
     const url = withPlaybackToken(path);
     const playlistBounds = await loadTimelapsePlaylistBounds(url).catch(() => null);
-    if (playlistBounds) applyTimelapseTimelineBounds(playlistBounds);
+    let startPosition = 0;
+    if (playlistBounds && applyTimelapseTimelineBounds(playlistBounds)) {
+      const seekTarget = timelapseTimelineArchiveTime(playhead);
+      if (Number.isFinite(seekTarget)) {
+        state.playheadUnix = seekTarget;
+        startPosition = timelapseMediaTimeForArchive(seekTarget);
+        updateClock();
+        renderMarkers();
+      }
+    }
 
     await playHls(url, "Timelapse", {
       live: false,
+      startPosition,
       onLevelLoaded: alignTimelapseTimeline,
       archiveRecoveries: options.archiveRecoveries,
       mediaErrorRecoveries: options.mediaErrorRecoveries,
@@ -3460,8 +3471,10 @@
         });
       }
       state.hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+        if (state.hlsContext !== context) return;
         applySelectedPlaybackRate();
         maybePlay().then(() => {
+          if (state.hlsContext !== context) return;
           applySelectedPlaybackRate();
           setStatus(label, options.live ? "live" : "");
         });
@@ -4039,7 +4052,13 @@
   }
 
   function togglePlayback() {
+    if (state.playbackLoading) return Promise.resolve();
+
     if (!els.video.src && !els.video.srcObject) {
+      if (state.mode === "archive" && Number.isFinite(state.playheadUnix)) {
+        return playArchiveAt(state.playheadUnix);
+      }
+
       return state.dvrEnabled && state.requestedStart ? playArchiveAt(state.requestedStart) : activateLive();
     }
     if (els.video.paused) {
@@ -4842,6 +4861,8 @@
     els.status.textContent = message;
     els.status.classList.toggle("is-live", type === "live");
     els.status.classList.toggle("is-error", type === "error");
+    state.playbackLoading = message === "loading";
+    updatePlayButton();
     renderPlaybackModeMenu();
   }
 
@@ -4864,8 +4885,11 @@
   }
 
   function updatePlayButton() {
+    const disabled = state.playbackLoading;
     const paused = els.video.paused;
-    els.centerPlay.classList.toggle("is-visible", paused);
+    els.playToggle.disabled = disabled;
+    els.centerPlay.disabled = disabled;
+    els.centerPlay.classList.toggle("is-visible", paused && !disabled);
     els.playToggle.innerHTML = paused
       ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>'
       : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6V5zm8 0h4v14h-4V5z" /></svg>';
