@@ -24,6 +24,12 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   @catalog_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS"
   @catalog_force_flush_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
   @shard_count_env :archive_index_queue_shards
+  # ArchiveIndexQueue shards can temporarily build large heaps while batching
+  # segment registration and catalog update terms during startup/reconnect
+  # bursts. Shrink only after a shard drains to idle, so the hot per-segment
+  # path avoids forced GC while long-lived shard processes release stale heap
+  # pages before they accumulate across all 64 shards.
+  @heap_shrink_threshold_bytes 8 * 1024 * 1024
 
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
@@ -150,7 +156,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   @impl true
   def handle_call(:drain_once, _from, state) do
     {reply, state} = drain_next_batch(state)
-    {:reply, reply, state}
+    reply_after_possible_idle(reply, state)
   end
 
   def handle_call(:flush, _from, state) do
@@ -160,7 +166,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
       {:ok, state} ->
         case flush_catalog_updates(state) do
           {:ok, state} ->
-            {:reply, :ok, state}
+            reply_after_idle(:ok, state)
 
           {{:error, _reason} = error, state} ->
             {:reply, error, schedule_catalog_retry(state, state.retry_delay_ms)}
@@ -205,7 +211,11 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
         schedule_drain(state, state.drain_delay_ms)
       end
 
-    {:noreply, state}
+    if queue_empty?(state.queue) do
+      noreply_after_idle(state)
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info(:flush_catalog, state) do
@@ -214,7 +224,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
     case flush_catalog_updates(state) do
       {:ok, state} ->
-        {:noreply, state}
+        noreply_after_idle(state)
 
       {{:error, reason}, state} ->
         Logger.warning(
@@ -235,6 +245,24 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   def handle_info({:EXIT, port, reason}, state)
       when is_port(port) and reason in [:normal, :shutdown] do
     {:noreply, state}
+  end
+
+  defp reply_after_possible_idle(reply, state) do
+    if queue_empty?(state.queue) do
+      reply_after_idle(reply, state)
+    else
+      {:reply, reply, state}
+    end
+  end
+
+  defp reply_after_idle(reply, state) do
+    maybe_shrink_heap()
+    {:reply, reply, state, :hibernate}
+  end
+
+  defp noreply_after_idle(state) do
+    maybe_shrink_heap()
+    {:noreply, state, :hibernate}
   end
 
   defp drain_all(state) do
@@ -893,6 +921,16 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   end
 
   defp normalize_int(_value, default, min), do: max(default, min)
+
+  defp maybe_shrink_heap do
+    case Process.info(self(), :memory) do
+      {:memory, bytes} when is_integer(bytes) and bytes >= @heap_shrink_threshold_bytes ->
+        :erlang.garbage_collect(self())
+
+      _other ->
+        :ok
+    end
+  end
 
   defp log_failure(batch, reason) do
     Logger.warning(

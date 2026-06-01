@@ -23,7 +23,11 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   @catalog_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS"
   @catalog_force_flush_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
   @volume_index_flush_env "SESAME_DVR_ARCHIVE_INDEX_VOLUME_FLUSH_MS"
-  @heap_shrink_threshold_bytes 32 * 1024 * 1024
+  # This queue is intentionally sharded. A 32 MB per-shard idle heap is fine for
+  # one process but can leave roughly gigabytes of stale batch terms resident
+  # after startup/reconnect bursts. Shrink after catalog flushes at a lower
+  # threshold; flushes are already delayed and off the segment commit path.
+  @heap_shrink_threshold_bytes 8 * 1024 * 1024
   @default_shard_count 64
   @shard_count_env :archive_catalog_queue_shards
 
