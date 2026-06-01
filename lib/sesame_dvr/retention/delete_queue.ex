@@ -7,10 +7,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   alias SesameDvr.DiskFlowMetrics
 
-  @default_drain_interval_ms 60_000
+  @default_drain_interval_ms 15_000
   @default_max_ops_per_drain 20_000
-  @default_max_drain_ms 2_000
-  @default_fast_drain_pending 20_000
+  @default_max_drain_ms 5_000
+  @default_fast_drain_pending 5_000
   @default_fast_drain_interval_ms 1_000
 
   def start_link(opts \\ []) do

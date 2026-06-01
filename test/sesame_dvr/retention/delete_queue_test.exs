@@ -3,6 +3,20 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
   alias SesameDvr.Retention.DeleteQueue
 
+  test "defaults drain retention backlogs before they grow large" do
+    pid =
+      start_supervised!(
+        {DeleteQueue, name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}")}
+      )
+
+    assert %{
+             drainIntervalMs: 15_000,
+             fastDrainPending: 5_000,
+             fastDrainIntervalMs: 1_000,
+             maxDrainMs: 5_000
+           } = GenServer.call(pid, :stats, 5_000)
+  end
+
   test "flush drains all pending tasks without changing background batch limit" do
     root =
       Path.join(
