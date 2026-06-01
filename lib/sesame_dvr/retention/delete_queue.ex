@@ -18,6 +18,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   @default_max_ops_per_drain 5_000
   @default_max_dirs_per_drain 256
   @default_max_drain_ms 2_000
+  @default_max_workers 2
   @default_fast_drain_pending 5_000
   @default_fast_drain_interval_ms 3_000
 
@@ -71,6 +72,11 @@ defmodule SesameDvr.Retention.DeleteQueue do
        queued_keys: MapSet.new(),
        timer_ref: nil,
        timer_mode: nil,
+       drain_budget: nil,
+       inflight: %{},
+       worker_monitors: %{},
+       flush_waiters: [],
+       delete_fun: Keyword.get(opts, :delete_fun, &delete_task/1),
        drain_interval_ms:
          option_ms(
            opts,
@@ -103,6 +109,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
            @default_max_drain_ms,
            0
          ),
+       max_workers:
+         option_int(
+           opts,
+           :max_workers,
+           :retention_delete_queue_max_workers,
+           @default_max_workers,
+           1
+         ),
        fast_drain_pending:
          option_int(
            opts,
@@ -132,26 +146,41 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   @impl true
-  def handle_call(:flush, _from, state) do
+  def handle_call(:flush, from, state) do
     {reply, state} =
       state
       |> cancel_timer()
       |> drain_all()
 
-    {:reply, reply, state}
+    cond do
+      reply != :ok ->
+        {:reply, reply, state}
+
+      map_size(state.inflight) == 0 ->
+        {:reply, :ok, state}
+
+      true ->
+        {:noreply, %{state | flush_waiters: [from | state.flush_waiters]}}
+    end
   end
 
   def handle_call(:stats, _from, state) do
+    queued = map_size(state.tasks)
+    active = map_size(state.inflight)
+
     {:reply,
      %{
        running: true,
-       pending: map_size(state.tasks),
+       pending: queued + active,
        drainIntervalMs: state.drain_interval_ms,
        fastDrainPending: state.fast_drain_pending,
        fastDrainIntervalMs: state.fast_drain_interval_ms,
        maxOpsPerDrain: state.max_ops_per_drain,
        maxDirsPerDrain: state.max_dirs_per_drain,
        maxDrainMs: state.max_drain_ms,
+       maxWorkers: state.max_workers,
+       activeDeletes: active,
+       queuedDeletes: queued,
        deletedFiles: state.deleted_files,
        deletedDirs: state.deleted_dirs,
        deletedBytes: state.deleted_bytes,
@@ -161,17 +190,57 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   @impl true
   def handle_info(:drain, state) do
-    state = %{state | timer_ref: nil, timer_mode: nil}
-    {_reply, state} = drain_once(state)
-
     state =
-      if map_size(state.tasks) > 0 do
-        schedule_drain(state)
-      else
-        state
-      end
+      state
+      |> Map.merge(%{timer_ref: nil, timer_mode: nil, drain_budget: new_drain_budget(state)})
+      |> dispatch_workers()
 
     {:noreply, state, :hibernate}
+  end
+
+  def handle_info({:delete_done, ref, result}, state) do
+    state =
+      case pop_inflight(state, ref) do
+        {nil, state} ->
+          state
+
+        {{task, monitor_ref}, state} ->
+          Process.demonitor(monitor_ref, [:flush])
+
+          {state, action} = apply_worker_result(state, task, result)
+
+          state
+          |> maybe_reply_flush_waiters()
+          |> after_worker_action(action)
+      end
+
+    {:noreply, state}
+  end
+
+  def handle_info({:DOWN, _monitor_ref, :process, _pid, :normal}, state), do: {:noreply, state}
+
+  def handle_info({:DOWN, monitor_ref, :process, _pid, reason}, state) do
+    {ref, worker_monitors} = Map.pop(state.worker_monitors, monitor_ref)
+    state = %{state | worker_monitors: worker_monitors}
+
+    state =
+      case pop_inflight(state, ref, demonitor?: false) do
+        {nil, state} ->
+          state
+
+        {{task, _monitor_ref}, state} ->
+          Logger.warning(
+            "retention delete queue worker crashed path=#{task.path} reason=#{inspect(reason)}"
+          )
+
+          state
+          |> Map.update!(:failures, &(&1 + 1))
+          |> enqueue_failed_task(task)
+          |> maybe_reply_flush_waiters()
+          |> after_worker_action(:retry_later)
+      end
+
+    {:noreply, state}
   end
 
   defp enqueue_task(state, %{type: type, path: path} = task) when type in [:file, :dir] do
@@ -237,6 +306,164 @@ defmodule SesameDvr.Retention.DeleteQueue do
       System.monotonic_time(:millisecond),
       :ok
     )
+  end
+
+  defp dispatch_workers(state) do
+    available = max(state.max_workers - map_size(state.inflight), 0)
+    state |> dispatch_next(available) |> finish_drain_batch()
+  end
+
+  defp dispatch_next(state, available) when available <= 0, do: state
+  defp dispatch_next(%{drain_budget: nil} = state, _available), do: state
+
+  defp dispatch_next(%{drain_budget: %{ops: remaining}} = state, _available)
+       when remaining <= 0,
+       do: state
+
+  defp dispatch_next(%{drain_budget: budget} = state, available) do
+    case pop_task(state) do
+      {:empty, state} ->
+        state
+
+      {task, state} ->
+        if dir_budget_exhausted?(task, budget) do
+          state
+          |> put_front_task(task)
+          |> exhaust_drain_budget()
+        else
+          case start_delete_worker(task, state.delete_fun) do
+            {:ok, ref, _pid, monitor_ref} ->
+              state =
+                %{
+                  state
+                  | drain_budget: consume_budget(task, state.drain_budget),
+                    inflight: Map.put(state.inflight, ref, {task, monitor_ref}),
+                    worker_monitors: Map.put(state.worker_monitors, monitor_ref, ref)
+                }
+
+              dispatch_next(state, available - 1)
+
+            {:error, reason} ->
+              Logger.warning(
+                "retention delete queue failed to start worker path=#{task.path} reason=#{inspect(reason)}"
+              )
+
+              state
+              |> Map.update!(:failures, &(&1 + 1))
+              |> enqueue_task(task)
+              |> exhaust_drain_budget()
+          end
+        end
+    end
+  end
+
+  defp new_drain_budget(state) do
+    %{ops: state.max_ops_per_drain, dirs: state.max_dirs_per_drain}
+  end
+
+  defp exhaust_drain_budget(%{drain_budget: nil} = state), do: state
+
+  defp exhaust_drain_budget(%{drain_budget: budget} = state) do
+    %{state | drain_budget: %{budget | ops: 0}}
+  end
+
+  defp finish_drain_batch(state) do
+    cond do
+      map_size(state.tasks) == 0 and map_size(state.inflight) == 0 ->
+        %{state | drain_budget: nil}
+
+      map_size(state.tasks) > 0 and map_size(state.inflight) == 0 and
+          drain_budget_exhausted?(state) ->
+        state
+        |> Map.put(:drain_budget, nil)
+        |> schedule_drain()
+
+      true ->
+        state
+    end
+  end
+
+  defp drain_budget_exhausted?(%{drain_budget: nil}), do: true
+  defp drain_budget_exhausted?(%{drain_budget: %{ops: ops}}) when ops <= 0, do: true
+  defp drain_budget_exhausted?(_state), do: false
+
+  defp start_delete_worker(task, delete_fun) do
+    parent = self()
+    ref = make_ref()
+
+    {pid, monitor_ref} =
+      spawn_monitor(fn ->
+        result =
+          try do
+            delete_fun.(task)
+          catch
+            kind, reason -> {:error, {kind, reason}}
+          end
+
+        send(parent, {:delete_done, ref, result})
+      end)
+
+    {:ok, ref, pid, monitor_ref}
+  rescue
+    exception -> {:error, exception}
+  end
+
+  defp pop_inflight(state, ref, opts \\ []) do
+    case Map.pop(state.inflight, ref) do
+      {nil, inflight} ->
+        {nil, %{state | inflight: inflight}}
+
+      {{_task, monitor_ref} = value, inflight} ->
+        worker_monitors =
+          if Keyword.get(opts, :demonitor?, true) do
+            Map.delete(state.worker_monitors, monitor_ref)
+          else
+            state.worker_monitors
+          end
+
+        {value, %{state | inflight: inflight, worker_monitors: worker_monitors}}
+    end
+  end
+
+  defp apply_worker_result(state, _task, {:ok, counters}) do
+    {apply_delete_counters(state, counters), :dispatch}
+  end
+
+  defp apply_worker_result(state, task, {:error, reason}) do
+    Logger.warning("retention delete queue failed path=#{task.path} reason=#{inspect(reason)}")
+
+    state =
+      state
+      |> Map.update!(:failures, &(&1 + 1))
+      |> enqueue_failed_task(task)
+
+    action = if map_size(state.tasks) > 1, do: :dispatch, else: :retry_later
+    {state, action}
+  end
+
+  defp enqueue_failed_task(state, task), do: enqueue_task(state, task)
+
+  defp after_worker_action(state, :dispatch), do: dispatch_workers(state)
+
+  defp after_worker_action(state, :retry_later) do
+    if map_size(state.tasks) > 0 and map_size(state.inflight) == 0 do
+      state
+      |> Map.put(:drain_budget, nil)
+      |> schedule_drain()
+    else
+      state
+    end
+  end
+
+  defp maybe_reply_flush_waiters(%{flush_waiters: []} = state), do: state
+
+  defp maybe_reply_flush_waiters(state) do
+    if map_size(state.tasks) == 0 and map_size(state.inflight) == 0 do
+      Enum.each(state.flush_waiters, &GenServer.reply(&1, :ok))
+      %{state | flush_waiters: []}
+    else
+      state
+    end
   end
 
   defp drain_next(state, %{ops: remaining}, _started_ms, reply) when remaining <= 0,
