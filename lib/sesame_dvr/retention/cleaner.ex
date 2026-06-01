@@ -26,7 +26,7 @@ defmodule SesameDvr.Retention.Cleaner do
   @default_max_expired_files_per_camera 2_000
   @retention_catalog_cache_table :sesame_dvr_retention_catalog_cache
   @default_retention_catalog_cache_ttl_ms 300_000
-  @default_retention_catalog_camera_cache_ttl_ms 300_000
+  @default_retention_catalog_camera_cache_ttl_ms 60 * 60 * 1_000
   @default_volume_pressure_headroom_percent 12.0
   @default_volume_pressure_min_percent 85.0
   @default_retention_catalog_lookup_enabled true
@@ -2087,8 +2087,19 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp clear_retention_catalog_cache(table, key) do
     :ets.delete(table, retention_catalog_meta_key(key))
-    :ets.match_delete(table, {{:camera, key, :_}, :_})
     :ets.match_delete(table, {{:known_camera, key, :_}, :_})
+
+    # Camera hour maps are the expensive part of retention planning: at high
+    # stream counts each cursor pass would otherwise reload hundreds of
+    # CameraIndex files. Keep them across the cheaper VolumeIndex summary
+    # refresh and let the per-camera TTL plus retention cache updates expire or
+    # patch stale entries.
+    prune_retention_catalog_camera_cache(
+      table,
+      key,
+      System.monotonic_time(:millisecond),
+      retention_catalog_camera_cache_ttl_ms()
+    )
   end
 
   defp placement_needs_retention?(%{summary: %{from_unix_ms: from_ms}}, cutoff_ms)

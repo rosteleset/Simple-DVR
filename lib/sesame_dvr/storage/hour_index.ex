@@ -745,8 +745,12 @@ defmodule SesameDvr.Storage.HourIndex do
       |> Map.put(:summary, summary(segments, ranges))
       |> Map.put(:segments, segments)
 
-    with :ok <- save(hour_path, index, opts) do
+    if read_only?(opts) do
       {:ok, index}
+    else
+      with :ok <- save(hour_path, index, opts) do
+        {:ok, index}
+      end
     end
   end
 
