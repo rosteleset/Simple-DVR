@@ -12,6 +12,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_DIRS_PER_DRAIN",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_DRAIN_MS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_WORKERS",
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_TASKS_PER_WORKER",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_PENDING",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_INTERVAL_MS"
     ]
@@ -46,7 +47,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              maxDirsPerDrain: 256,
              maxDrainMs: 2_000,
              maxWorkers: 1,
-             maxWorkersSource: "storage_volumes"
+             maxWorkersSource: "storage_volumes",
+             maxTasksPerWorker: 256
            } = GenServer.call(pid, :stats, 5_000)
   end
 
@@ -89,6 +91,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
         {DeleteQueue,
          name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
          drain_interval_ms: 60_000,
+         max_tasks_per_worker: 1,
          delete_fun: fn task ->
            send(parent, {:delete_started, task.path, self()})
 
@@ -133,6 +136,62 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     assert wait_until(fn ->
              %{pending: pending, deletedFiles: deleted_files} = GenServer.call(pid, :stats, 5_000)
              pending == 0 and deleted_files == 3
+           end)
+  end
+
+  test "batches same-volume deletes inside one worker" do
+    parent = self()
+    release_ref = make_ref()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_volume_batch_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    volume_a = Path.join(root, "volume-a")
+    first = Path.join(volume_a, "first.fmp4")
+    second = Path.join(volume_a, "second.fmp4")
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_tasks_per_worker: 2,
+         delete_fun: fn task ->
+           send(parent, {:delete_started, task.path, self()})
+
+           receive do
+             ^release_ref -> {:ok, %{files: 1, dirs: 0, bytes: 7}}
+           after
+             5_000 -> {:error, :test_timeout}
+           end
+         end}
+      )
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: first, bytes: 7}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: second, bytes: 7}})
+
+    send(pid, :drain)
+
+    assert_receive {:delete_started, ^first, worker_pid}, 1_000
+
+    assert %{
+             pending: 2,
+             queuedDeletes: 0,
+             activeDeletes: 1,
+             activeDeleteTasks: 2,
+             maxTasksPerWorker: 2
+           } = GenServer.call(pid, :stats, 5_000)
+
+    send(worker_pid, release_ref)
+    assert_receive {:delete_started, ^second, ^worker_pid}, 1_000
+    send(worker_pid, release_ref)
+
+    assert wait_until(fn ->
+             %{pending: pending, activeDeletes: active_deletes, deletedFiles: deleted_files} =
+               GenServer.call(pid, :stats, 5_000)
+
+             pending == 0 and active_deletes == 0 and deleted_files == 2
            end)
   end
 
@@ -328,6 +387,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_DIRS_PER_DRAIN", "12")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_DRAIN_MS", "0")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_WORKERS", "3")
+    System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_TASKS_PER_WORKER", "44")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_PENDING", "456")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_INTERVAL_MS", "250")
 
@@ -343,6 +403,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              maxDirsPerDrain: 12,
              maxDrainMs: 0,
              maxWorkers: 3,
+             maxTasksPerWorker: 44,
              fastDrainPending: 456,
              fastDrainIntervalMs: 250,
              pending: 0

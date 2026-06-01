@@ -21,6 +21,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   @default_max_dirs_per_drain 256
   @default_max_drain_ms 2_000
   @default_max_workers 1
+  @default_max_tasks_per_worker 256
   @default_fast_drain_pending 5_000
   @default_fast_drain_interval_ms 3_000
 
@@ -72,8 +73,11 @@ defmodule SesameDvr.Retention.DeleteQueue do
     {:ok,
      %{
        tasks: %{},
-       order: :queue.new(),
+       volume_queues: %{},
+       volume_order: :queue.new(),
+       queued_volume_keys: MapSet.new(),
        queued_keys: MapSet.new(),
+       task_volumes: %{},
        timer_ref: nil,
        timer_mode: nil,
        drain_budget: nil,
@@ -116,6 +120,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
          ),
        max_workers: max_workers,
        max_workers_source: max_workers_source,
+       max_tasks_per_worker:
+         option_int(
+           opts,
+           :max_tasks_per_worker,
+           :retention_delete_queue_max_tasks_per_worker,
+           @default_max_tasks_per_worker,
+           1
+         ),
        fast_drain_pending:
          option_int(
            opts,
@@ -166,12 +178,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
   def handle_call(:stats, _from, state) do
     state = refresh_storage_volume_limits(state)
     queued = map_size(state.tasks)
-    active = map_size(state.inflight)
+    active_workers = map_size(state.inflight)
+    active_tasks = inflight_task_count(state)
 
     {:reply,
      %{
        running: true,
-       pending: queued + active,
+       pending: queued + active_tasks,
        drainIntervalMs: state.drain_interval_ms,
        fastDrainPending: state.fast_drain_pending,
        fastDrainIntervalMs: state.fast_drain_interval_ms,
@@ -180,7 +193,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
        maxDrainMs: state.max_drain_ms,
        maxWorkers: state.max_workers,
        maxWorkersSource: Atom.to_string(state.max_workers_source),
-       activeDeletes: active,
+       maxTasksPerWorker: state.max_tasks_per_worker,
+       activeDeletes: active_workers,
+       activeDeleteTasks: active_tasks,
        queuedDeletes: queued,
        deletedFiles: state.deleted_files,
        deletedDirs: state.deleted_dirs,
@@ -206,10 +221,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
         {nil, state} ->
           state
 
-        {{task, monitor_ref}, state} ->
+        {{tasks, monitor_ref}, state} ->
           Process.demonitor(monitor_ref, [:flush])
 
-          {state, action} = apply_worker_result(state, task, result)
+          {state, action} = apply_worker_result(state, tasks, result)
 
           state
           |> maybe_reply_flush_waiters()
@@ -230,14 +245,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
         {nil, state} ->
           state
 
-        {{task, _monitor_ref}, state} ->
+        {{tasks, _monitor_ref}, state} ->
           Logger.warning(
-            "retention delete queue worker crashed path=#{task.path} reason=#{inspect(reason)}"
+            "retention delete queue worker crashed tasks=#{length(tasks)} reason=#{inspect(reason)}"
           )
 
           state
           |> Map.update!(:failures, &(&1 + 1))
-          |> enqueue_failed_task(task)
+          |> enqueue_failed_tasks(tasks)
           |> maybe_reply_flush_waiters()
           |> after_worker_action(:retry_later)
       end
@@ -246,7 +261,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp enqueue_task(state, %{type: type, path: path} = task) when type in [:file, :dir] do
-    key = {type, Path.expand(path)}
+    key = task_key(type, path)
     task = Map.put(task, :path, elem(key, 1))
 
     tasks = Map.update(state.tasks, key, task, &merge_task(&1, task))
@@ -254,12 +269,15 @@ defmodule SesameDvr.Retention.DeleteQueue do
     if MapSet.member?(state.queued_keys, key) do
       %{state | tasks: tasks}
     else
+      volume_key = volume_key(task, state)
+
       %{
         state
         | tasks: tasks,
           queued_keys: MapSet.put(state.queued_keys, key),
-          order: :queue.in(key, state.order)
+          task_volumes: Map.put(state.task_volumes, key, volume_key)
       }
+      |> enqueue_volume_task(volume_key, key, :back)
     end
   end
 
@@ -339,13 +357,18 @@ defmodule SesameDvr.Retention.DeleteQueue do
           |> put_front_task(task)
           |> exhaust_drain_budget()
         else
-          case start_delete_worker(task, state.delete_fun) do
+          task_volume_key = volume_key(task, state)
+          budget = consume_budget(task, state.drain_budget)
+          {tasks, state, budget} = pop_worker_batch(state, [task], budget, task_volume_key)
+          state = enqueue_volume_if_pending(state, task_volume_key)
+
+          case start_delete_worker(tasks, state.delete_fun) do
             {:ok, ref, _pid, monitor_ref} ->
               state =
                 %{
                   state
-                  | drain_budget: consume_budget(task, state.drain_budget),
-                    inflight: Map.put(state.inflight, ref, {task, monitor_ref}),
+                  | drain_budget: budget,
+                    inflight: Map.put(state.inflight, ref, {tasks, monitor_ref}),
                     worker_monitors: Map.put(state.worker_monitors, monitor_ref, ref)
                 }
 
@@ -353,12 +376,12 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
             {:error, reason} ->
               Logger.warning(
-                "retention delete queue failed to start worker path=#{task.path} reason=#{inspect(reason)}"
+                "retention delete queue failed to start worker tasks=#{length(tasks)} reason=#{inspect(reason)}"
               )
 
               state
               |> Map.update!(:failures, &(&1 + 1))
-              |> enqueue_task(task)
+              |> enqueue_failed_tasks(tasks)
               |> exhaust_drain_budget()
           end
         end
@@ -395,20 +418,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp drain_budget_exhausted?(%{drain_budget: %{ops: ops}}) when ops <= 0, do: true
   defp drain_budget_exhausted?(_state), do: false
 
-  defp start_delete_worker(task, delete_fun) do
+  defp start_delete_worker(tasks, delete_fun) when is_list(tasks) and tasks != [] do
     parent = self()
     ref = make_ref()
 
     {pid, monitor_ref} =
       spawn_monitor(fn ->
-        result =
-          try do
-            delete_fun.(task)
-          catch
-            kind, reason -> {:error, {kind, reason}}
-          end
-
-        send(parent, {:delete_done, ref, result})
+        send(parent, {:delete_done, ref, delete_tasks(tasks, delete_fun)})
       end)
 
     {:ok, ref, pid, monitor_ref}
@@ -416,12 +432,26 @@ defmodule SesameDvr.Retention.DeleteQueue do
     exception -> {:error, exception}
   end
 
+  defp delete_tasks(tasks, delete_fun) do
+    {:batch,
+     Enum.map(tasks, fn task ->
+       result =
+         try do
+           delete_fun.(task)
+         catch
+           kind, reason -> {:error, {kind, reason}}
+         end
+
+       {task, result}
+     end)}
+  end
+
   defp pop_inflight(state, ref, opts \\ []) do
     case Map.pop(state.inflight, ref) do
       {nil, inflight} ->
         {nil, %{state | inflight: inflight}}
 
-      {{_task, monitor_ref} = value, inflight} ->
+      {{_tasks, monitor_ref} = value, inflight} ->
         worker_monitors =
           if Keyword.get(opts, :demonitor?, true) do
             Map.delete(state.worker_monitors, monitor_ref)
@@ -437,6 +467,40 @@ defmodule SesameDvr.Retention.DeleteQueue do
     {apply_delete_counters(state, counters), :dispatch}
   end
 
+  defp apply_worker_result(state, _tasks, {:batch, results}) do
+    {state, failed_count} =
+      Enum.reduce(results, {state, 0}, fn
+        {_task, {:ok, counters}}, {state, failed_count} ->
+          {apply_delete_counters(state, counters), failed_count}
+
+        {task, {:error, reason}}, {state, failed_count} ->
+          Logger.warning(
+            "retention delete queue failed path=#{task.path} reason=#{inspect(reason)}"
+          )
+
+          {
+            state
+            |> Map.update!(:failures, &(&1 + 1))
+            |> enqueue_failed_task(task),
+            failed_count + 1
+          }
+      end)
+
+    action =
+      cond do
+        map_size(state.tasks) == 0 ->
+          :retry_later
+
+        failed_count > 0 and map_size(state.tasks) <= failed_count ->
+          :retry_later
+
+        true ->
+          :dispatch
+      end
+
+    {state, action}
+  end
+
   defp apply_worker_result(state, task, {:error, reason}) do
     Logger.warning("retention delete queue failed path=#{task.path} reason=#{inspect(reason)}")
 
@@ -450,6 +514,12 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp enqueue_failed_task(state, task), do: enqueue_task(state, task)
+
+  defp enqueue_failed_tasks(state, tasks) when is_list(tasks) do
+    Enum.reduce(tasks, state, &enqueue_failed_task(&2, &1))
+  end
+
+  defp task_key(type, path), do: {type, Path.expand(path)}
 
   defp after_worker_action(state, :dispatch), do: dispatch_workers(state)
 
@@ -524,61 +594,207 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp consume_budget(_task, budget), do: %{budget | ops: budget.ops - 1}
 
-  defp pop_task(%{order: order} = state) do
-    case :queue.out(order) do
-      {{:value, key}, order} ->
-        state = %{state | order: order, queued_keys: MapSet.delete(state.queued_keys, key)}
+  defp pop_worker_batch(state, tasks, budget, volume_key) do
+    cond do
+      length(tasks) >= state.max_tasks_per_worker ->
+        {Enum.reverse(tasks), state, budget}
 
-        case Map.pop(state.tasks, key) do
-          {nil, tasks} ->
-            pop_task(%{state | tasks: tasks})
+      budget.ops <= 0 ->
+        {Enum.reverse(tasks), state, budget}
 
-          {task, tasks} ->
-            {task, %{state | tasks: tasks}}
+      true ->
+        case pop_same_volume_task(state, volume_key, budget) do
+          {:empty, state} ->
+            {Enum.reverse(tasks), state, budget}
+
+          {:blocked, state} ->
+            {Enum.reverse(tasks), state, budget}
+
+          {task, state} ->
+            pop_worker_batch(state, [task | tasks], consume_budget(task, budget), volume_key)
         end
-
-      {:empty, _order} ->
-        {:empty, %{state | order: :queue.new(), queued_keys: MapSet.new()}}
     end
   end
 
-  defp pop_dispatchable_task(state, busy_volume_keys) do
-    pop_dispatchable_task(state, busy_volume_keys, :queue.len(state.order))
-  end
-
-  defp pop_dispatchable_task(state, _busy_volume_keys, remaining) when remaining <= 0,
-    do: {:blocked, state}
-
-  defp pop_dispatchable_task(state, busy_volume_keys, remaining) do
-    case pop_task(state) do
+  defp pop_same_volume_task(state, volume_key, budget) do
+    case pop_task_from_volume(state, volume_key) do
       {:empty, state} ->
         {:empty, state}
 
       {task, state} ->
-        if MapSet.member?(busy_volume_keys, volume_key(task, state)) do
-          state
-          |> enqueue_task(task)
-          |> pop_dispatchable_task(busy_volume_keys, remaining - 1)
+        if dir_budget_exhausted?(task, budget) do
+          {:blocked, put_front_task(state, task)}
         else
           {task, state}
         end
     end
   end
 
+  defp pop_task(state) do
+    case pop_volume_key(state, MapSet.new()) do
+      {:empty, state} ->
+        {:empty, state}
+
+      {:blocked, state} ->
+        {:empty, state}
+
+      {volume_key, state} ->
+        case pop_task_from_volume(state, volume_key) do
+          {:empty, state} ->
+            pop_task(state)
+
+          {task, state} ->
+            {task, enqueue_volume_if_pending(state, volume_key)}
+        end
+    end
+  end
+
+  defp pop_dispatchable_task(state, busy_volume_keys) do
+    case pop_volume_key(state, busy_volume_keys) do
+      {:empty, state} ->
+        {:empty, state}
+
+      {:blocked, state} ->
+        {:blocked, state}
+
+      {volume_key, state} ->
+        case pop_task_from_volume(state, volume_key) do
+          {:empty, state} ->
+            pop_dispatchable_task(state, busy_volume_keys)
+
+          {task, state} ->
+            {task, state}
+        end
+    end
+  end
+
+  defp pop_volume_key(state, busy_volume_keys) do
+    pop_volume_key(state, busy_volume_keys, :queue.len(state.volume_order))
+  end
+
+  defp pop_volume_key(state, _busy_volume_keys, remaining) when remaining <= 0,
+    do: {:blocked, state}
+
+  defp pop_volume_key(%{volume_order: volume_order} = state, busy_volume_keys, remaining) do
+    case :queue.out(volume_order) do
+      {:empty, _volume_order} ->
+        {:empty, %{state | volume_order: :queue.new(), queued_volume_keys: MapSet.new()}}
+
+      {{:value, volume_key}, volume_order} ->
+        state = %{
+          state
+          | volume_order: volume_order,
+            queued_volume_keys: MapSet.delete(state.queued_volume_keys, volume_key)
+        }
+
+        cond do
+          volume_queue_empty?(state, volume_key) ->
+            pop_volume_key(state, busy_volume_keys, remaining - 1)
+
+          MapSet.member?(busy_volume_keys, volume_key) ->
+            state
+            |> enqueue_volume_if_pending(volume_key)
+            |> pop_volume_key(busy_volume_keys, remaining - 1)
+
+          true ->
+            {volume_key, state}
+        end
+    end
+  end
+
+  defp pop_task_from_volume(state, volume_key) do
+    case :queue.out(Map.get(state.volume_queues, volume_key, :queue.new())) do
+      {:empty, _queue} ->
+        {:empty, %{state | volume_queues: Map.delete(state.volume_queues, volume_key)}}
+
+      {{:value, key}, queue} ->
+        state = put_volume_queue(state, volume_key, queue)
+
+        state = %{
+          state
+          | queued_keys: MapSet.delete(state.queued_keys, key),
+            task_volumes: Map.delete(state.task_volumes, key)
+        }
+
+        case Map.pop(state.tasks, key) do
+          {nil, tasks} ->
+            pop_task_from_volume(%{state | tasks: tasks}, volume_key)
+
+          {task, tasks} ->
+            {task, %{state | tasks: tasks}}
+        end
+    end
+  end
+
   defp put_front_task(state, %{type: type, path: path} = task) when type in [:file, :dir] do
-    key = {type, Path.expand(path)}
+    key = task_key(type, path)
     task = Map.put(task, :path, elem(key, 1))
 
     if MapSet.member?(state.queued_keys, key) do
       %{state | tasks: Map.update(state.tasks, key, task, &merge_task(&1, task))}
     else
+      volume_key = volume_key(task, state)
+
       %{
         state
         | tasks: Map.put(state.tasks, key, task),
           queued_keys: MapSet.put(state.queued_keys, key),
-          order: :queue.in_r(key, state.order)
+          task_volumes: Map.put(state.task_volumes, key, volume_key)
       }
+      |> enqueue_volume_task(volume_key, key, :front)
     end
+  end
+
+  defp enqueue_volume_task(state, volume_key, key, direction) do
+    queue = Map.get(state.volume_queues, volume_key, :queue.new())
+
+    queue =
+      case direction do
+        :front -> :queue.in_r(key, queue)
+        _back -> :queue.in(key, queue)
+      end
+
+    state
+    |> put_volume_queue(volume_key, queue)
+    |> enqueue_volume_if_pending(volume_key, direction)
+  end
+
+  defp enqueue_volume_if_pending(state, volume_key, direction \\ :back) do
+    cond do
+      volume_queue_empty?(state, volume_key) ->
+        state
+
+      MapSet.member?(state.queued_volume_keys, volume_key) ->
+        state
+
+      direction == :front ->
+        %{
+          state
+          | volume_order: :queue.in_r(volume_key, state.volume_order),
+            queued_volume_keys: MapSet.put(state.queued_volume_keys, volume_key)
+        }
+
+      true ->
+        %{
+          state
+          | volume_order: :queue.in(volume_key, state.volume_order),
+            queued_volume_keys: MapSet.put(state.queued_volume_keys, volume_key)
+        }
+    end
+  end
+
+  defp put_volume_queue(state, volume_key, queue) do
+    if :queue.is_empty(queue) do
+      %{state | volume_queues: Map.delete(state.volume_queues, volume_key)}
+    else
+      %{state | volume_queues: Map.put(state.volume_queues, volume_key, queue)}
+    end
+  end
+
+  defp volume_queue_empty?(state, volume_key) do
+    state.volume_queues
+    |> Map.get(volume_key, :queue.new())
+    |> :queue.is_empty()
   end
 
   defp pending_dir_count(state) do
@@ -603,7 +819,15 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp inflight_volume_keys(state) do
     state.inflight
     |> Enum.reduce(MapSet.new(), fn {_ref, {task, _monitor_ref}}, acc ->
-      MapSet.put(acc, volume_key(task, state))
+      task
+      |> List.wrap()
+      |> Enum.reduce(acc, &MapSet.put(&2, volume_key(&1, state)))
+    end)
+  end
+
+  defp inflight_task_count(state) do
+    Enum.reduce(state.inflight, 0, fn {_ref, {tasks, _monitor_ref}}, acc ->
+      acc + length(List.wrap(tasks))
     end)
   end
 

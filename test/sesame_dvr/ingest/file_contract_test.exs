@@ -352,7 +352,8 @@ defmodule SesameDvr.Ingest.FileContractTest do
   end
 
   defp tmp_dir do
-    Path.join(System.tmp_dir!(), "sms_ingest_contract_#{System.unique_integer([:positive])}")
+    suffix = "#{System.unique_integer([:positive])}_#{System.os_time(:nanosecond)}"
+    Path.join(System.tmp_dir!(), "sms_ingest_contract_#{suffix}")
   end
 
   defp self_initializing_fmp4(base_decode_time) do

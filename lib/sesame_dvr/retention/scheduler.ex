@@ -169,7 +169,7 @@ defmodule SesameDvr.Retention.Scheduler do
     now_ms = System.system_time(:millisecond)
     cleanup_opts = cleanup_opts(state)
 
-    case delete_backlog_status(250, state) do
+    case delete_backlog_status(2_000, state) do
       {:pressure, delete_queue_stats} ->
         backlog_pause_tick(
           latest_config,
@@ -698,7 +698,7 @@ defmodule SesameDvr.Retention.Scheduler do
   end
 
   defp delete_backlog_pressure? do
-    case delete_backlog_status(50, %{}) do
+    case delete_backlog_status(500, %{}) do
       {:pressure, _stats} -> true
       :ok -> false
     end
@@ -714,7 +714,7 @@ defmodule SesameDvr.Retention.Scheduler do
     end
   end
 
-  defp delete_backlog_pressure_from_stats?(%{error: _reason}, _state), do: true
+  defp delete_backlog_pressure_from_stats?(%{error: _reason}, _state), do: false
 
   defp delete_backlog_pressure_from_stats?(%{pending: value}, state) when is_integer(value) do
     cond do

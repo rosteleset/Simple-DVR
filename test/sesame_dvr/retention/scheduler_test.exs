@@ -170,11 +170,11 @@ defmodule SesameDvr.Retention.SchedulerTest do
            ]) == 120_000
   end
 
-  test "treats delete queue timeout as backlog pressure" do
+  test "does not stop retention planning on delete queue stats timeout" do
     Application.put_env(:sesame_dvr, :retention_delete_backlog_pause_pending, 10_000)
     Application.put_env(:sesame_dvr, :retention_delete_backlog_resume_pending, 2_500)
 
-    assert Scheduler.delete_backlog_pressure_from_stats_for_test(%{error: :timeout})
+    refute Scheduler.delete_backlog_pressure_from_stats_for_test(%{error: :timeout})
     assert Scheduler.delete_backlog_pressure_from_stats_for_test(%{pending: 10_000})
     refute Scheduler.delete_backlog_pressure_from_stats_for_test(%{pending: 9_999})
 
