@@ -166,6 +166,9 @@ defmodule SesameDvr.Config.LoaderTest do
   end
 
   test "loads unicode stream names from existing configs" do
+    refute Config.valid_stream_name?("Тест1")
+    assert Config.legacy_valid_stream_name?("Тест1")
+
     assert {:ok, config} =
              Loader.from_map(%{
                "cameras" => [

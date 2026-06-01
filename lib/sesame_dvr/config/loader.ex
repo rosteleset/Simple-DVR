@@ -359,7 +359,9 @@ defmodule SesameDvr.Config.Loader do
   def build_onvif_device(_raw), do: {:error, :invalid_onvif_device_format}
 
   defp invalid_camera_name?(name) do
-    not Config.valid_stream_name?(name)
+    # Config files from already installed customers may contain Unicode stream
+    # names. Keep them loadable; runtime/admin writes enforce Config.valid_stream_name?/1.
+    not Config.legacy_valid_stream_name?(name)
   end
 
   defp build_multi_bitrate_streams(streams) when is_list(streams) do
@@ -421,7 +423,7 @@ defmodule SesameDvr.Config.Loader do
       is_nil(name) ->
         {:error, :missing_name}
 
-      not Config.valid_stream_name?(name) ->
+      not Config.legacy_valid_stream_name?(name) ->
         {:error, :invalid_name}
 
       true ->

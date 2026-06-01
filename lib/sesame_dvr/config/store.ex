@@ -701,7 +701,7 @@ defmodule SesameDvr.Config.Store do
     state = ensure_index(state)
     config = public_config(state)
 
-    case normalize_global_updates(updates) do
+    case normalize_global_updates(updates, config) do
       {:ok, normalized_updates} ->
         {password, normalized_updates} = Map.pop(normalized_updates, "adminUiPassword")
         {management_token, normalized_updates} = Map.pop(normalized_updates, "managementToken")
@@ -789,7 +789,7 @@ defmodule SesameDvr.Config.Store do
                         &MapSet.union/2
                       )
 
-  defp normalize_global_updates(updates) do
+  defp normalize_global_updates(updates, %Config{} = config) do
     unknown_keys =
       updates
       |> Map.keys()
@@ -798,7 +798,7 @@ defmodule SesameDvr.Config.Store do
     if unknown_keys == [] do
       updates
       |> Enum.reduce_while({:ok, %{}}, fn {key, value}, {:ok, acc} ->
-        case normalize_global_update(key, value) do
+        case normalize_global_update(key, value, config) do
           {:ok, normalized_value} -> {:cont, {:ok, Map.put(acc, key, normalized_value)}}
           {:error, reason} -> {:halt, {:error, reason}}
         end
@@ -808,7 +808,7 @@ defmodule SesameDvr.Config.Store do
     end
   end
 
-  defp normalize_global_update("adminUiPassword", value) do
+  defp normalize_global_update("adminUiPassword", value, _config) do
     with {:ok, password} <- normalize_password(value),
          false <- AdminPassword.default_password?(password) do
       {:ok, password}
@@ -818,7 +818,7 @@ defmodule SesameDvr.Config.Store do
     end
   end
 
-  defp normalize_global_update(key, value) do
+  defp normalize_global_update(key, value, config) do
     cond do
       MapSet.member?(@string_global_keys, key) ->
         normalize_required_string(value)
@@ -845,7 +845,7 @@ defmodule SesameDvr.Config.Store do
         normalize_enum(value, Map.fetch!(@enum_global_values, key))
 
       MapSet.member?(@structured_global_keys, key) ->
-        normalize_structured_config(key, value)
+        normalize_structured_config(key, value, config)
     end
   end
 
@@ -889,12 +889,156 @@ defmodule SesameDvr.Config.Store do
 
   defp normalize_enum(_value, _allowed), do: {:error, :invalid_global_config_value}
 
-  defp normalize_structured_config("storage", value) when is_map(value), do: {:ok, value}
+  defp normalize_structured_config("storage", value, _config) when is_map(value), do: {:ok, value}
 
-  defp normalize_structured_config("multiBitrateStreams", value) when is_list(value),
-    do: {:ok, value}
+  defp normalize_structured_config("multiBitrateStreams", value, %Config{} = config)
+       when is_list(value) do
+    with :ok <- validate_current_multi_bitrate_names(value, config) do
+      {:ok, value}
+    end
+  end
 
-  defp normalize_structured_config(_key, _value), do: {:error, :invalid_global_config_value}
+  defp normalize_structured_config(_key, _value, _config),
+    do: {:error, :invalid_global_config_value}
+
+  defp validate_current_multi_bitrate_names(raw_streams, %Config{} = config) do
+    # Loader.from_map/1 accepts legacy Unicode identifiers so old configs keep
+    # booting. Config updates are writes, so this pre-check allows unchanged
+    # legacy names only and requires ASCII-safe names for newly created ids.
+    existing_stream_names = MapSet.new(Enum.map(config.multi_bitrate_streams, & &1.name))
+
+    existing_variant_names_by_stream =
+      Map.new(config.multi_bitrate_streams, fn stream ->
+        {stream.name, MapSet.new(Enum.map(stream.variants, & &1.name))}
+      end)
+
+    raw_streams
+    |> Enum.with_index()
+    |> Enum.reduce_while(:ok, fn {raw_stream, stream_index}, :ok ->
+      case validate_current_multi_bitrate_stream_name(
+             raw_stream,
+             stream_index,
+             existing_stream_names,
+             existing_variant_names_by_stream
+           ) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, {:invalid_global_config, reason}}}
+      end
+    end)
+  end
+
+  defp validate_current_multi_bitrate_stream_name(
+         %{} = raw_stream,
+         stream_index,
+         existing_stream_names,
+         existing_variant_names_by_stream
+       ) do
+    name = trimmed_optional_string(Map.get(raw_stream, "name"))
+    existing_stream? = MapSet.member?(existing_stream_names, name)
+
+    cond do
+      is_nil(name) ->
+        :ok
+
+      existing_stream? and Config.legacy_valid_stream_name?(name) ->
+        existing_variant_names = Map.get(existing_variant_names_by_stream, name, MapSet.new())
+
+        validate_current_multi_bitrate_variant_names(
+          raw_stream,
+          stream_index,
+          existing_variant_names
+        )
+
+      Config.valid_stream_name?(name) ->
+        validate_current_multi_bitrate_variant_names(raw_stream, stream_index, MapSet.new())
+
+      true ->
+        {:error, {:invalid_multi_bitrate_stream, stream_index, :invalid_name}}
+    end
+  end
+
+  defp validate_current_multi_bitrate_stream_name(
+         _raw_stream,
+         _stream_index,
+         _existing_stream_names,
+         _existing_variant_names_by_stream
+       ),
+       do: :ok
+
+  defp validate_current_multi_bitrate_variant_names(
+         %{} = raw_stream,
+         stream_index,
+         existing_variant_names
+       ) do
+    case Map.get(raw_stream, "variants") do
+      variants when is_list(variants) ->
+        variants
+        |> Enum.with_index()
+        |> Enum.reduce_while(:ok, fn {raw_variant, variant_index}, :ok ->
+          case validate_current_multi_bitrate_variant_name(
+                 raw_variant,
+                 stream_index,
+                 variant_index,
+                 existing_variant_names
+               ) do
+            :ok -> {:cont, :ok}
+            {:error, reason} -> {:halt, {:error, reason}}
+          end
+        end)
+
+      _other ->
+        :ok
+    end
+  end
+
+  defp validate_current_multi_bitrate_variant_name(
+         %{} = raw_variant,
+         stream_index,
+         variant_index,
+         existing_variant_names
+       ) do
+    stream_name =
+      trimmed_optional_string(Map.get(raw_variant, "streamName")) ||
+        trimmed_optional_string(Map.get(raw_variant, "stream"))
+
+    name =
+      trimmed_optional_string(Map.get(raw_variant, "name")) ||
+        trimmed_optional_string(Map.get(raw_variant, "label")) ||
+        stream_name
+
+    cond do
+      is_nil(name) ->
+        :ok
+
+      MapSet.member?(existing_variant_names, name) and Config.legacy_valid_stream_name?(name) ->
+        :ok
+
+      Config.valid_stream_name?(name) ->
+        :ok
+
+      true ->
+        {:error,
+         {:invalid_multi_bitrate_stream, stream_index,
+          {:invalid_variant, variant_index, :invalid_name}}}
+    end
+  end
+
+  defp validate_current_multi_bitrate_variant_name(
+         _raw_variant,
+         _stream_index,
+         _variant_index,
+         _existing_variant_names
+       ),
+       do: :ok
+
+  defp trimmed_optional_string(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp trimmed_optional_string(_value), do: nil
 
   defp valid_integer?("liveWindow", value), do: value > 0
   defp valid_integer?("previewMaxConcurrency", value), do: value >= 0

@@ -244,7 +244,7 @@ defmodule SesameDvr.Streams do
   end
 
   def store_static_image(name, body) when is_binary(name) and is_binary(body) do
-    with :ok <- validate_camera_name(name),
+    with :ok <- validate_new_camera_name(name),
          :ok <- validate_static_image(body),
          {:ok, source} <- persist_static_image(Store.get(), name, body) do
       EventLogStore.append(:info, "Static JPEG source uploaded: #{name}", %{
@@ -295,7 +295,7 @@ defmodule SesameDvr.Streams do
 
   def add(raw_camera, opts \\ []) when is_map(raw_camera) and is_list(opts) do
     with {:ok, camera} <- build_camera(raw_camera),
-         :ok <- validate_camera_name(camera.name),
+         :ok <- validate_new_camera_name(camera.name),
          :ok <- validate_retention_days_limit(camera.retention_days),
          :ok <- validate_retention_days_limit(camera.timelapse_retention_days),
          :ok <- validate_source_license(camera),
@@ -319,7 +319,7 @@ defmodule SesameDvr.Streams do
          {:ok, camera} <- build_camera(merged),
          identity_change = failover_identity_change(existing, camera),
          :ok <- validate_failover_identity_change(identity_change, raw_patch),
-         :ok <- validate_camera_name(camera.name),
+         :ok <- validate_updated_camera_name(existing.name, camera.name),
          :ok <- validate_retention_days_limit(camera.retention_days),
          :ok <- validate_retention_days_limit(camera.timelapse_retention_days),
          :ok <- validate_source_license(camera),
@@ -2017,8 +2017,21 @@ defmodule SesameDvr.Streams do
     end)
   end
 
-  defp validate_camera_name(name) do
+  defp validate_new_camera_name(name) do
     if Config.valid_stream_name?(name), do: :ok, else: {:error, :invalid_camera_name}
+  end
+
+  defp validate_updated_camera_name(existing_name, updated_name)
+       when existing_name == updated_name do
+    # Legacy configs with Unicode identifiers must remain editable, but create
+    # and rename paths must not introduce more nginx-unsafe stream names.
+    if Config.legacy_valid_stream_name?(updated_name),
+      do: :ok,
+      else: {:error, :invalid_camera_name}
+  end
+
+  defp validate_updated_camera_name(_existing_name, updated_name) do
+    validate_new_camera_name(updated_name)
   end
 
   defp validate_retention_days_limit(retention_days) do

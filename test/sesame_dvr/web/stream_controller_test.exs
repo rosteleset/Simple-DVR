@@ -1271,7 +1271,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     end
   end
 
-  test "accepts unicode stream names through API" do
+  test "rejects new unicode stream names through API" do
     name = "Тест#{System.unique_integer([:positive])}"
 
     conn =
@@ -1287,9 +1287,42 @@ defmodule SesameDvr.Web.StreamControllerTest do
       |> put_json_content_type()
       |> Router.call([])
 
-    assert conn.status == 201
-    assert %{"name" => ^name, "enabled" => false} = Jason.decode!(conn.resp_body)
-    assert {:ok, %{name: ^name}} = Store.fetch_camera(name)
+    assert conn.status == 422
+    assert %{"error" => "invalid_stream_name"} = Jason.decode!(conn.resp_body)
+    assert :error = Store.fetch_camera(name)
+  end
+
+  test "allows updating existing legacy unicode stream names", %{config_path: config_path} do
+    legacy_name = "Тест#{System.unique_integer([:positive])}"
+
+    legacy_camera = %Camera{
+      name: legacy_name,
+      source: "rtsp://example.invalid/legacy",
+      enabled: false
+    }
+
+    :sys.replace_state(Store, fn config ->
+      next = %{config | cameras: [legacy_camera]}
+      File.write!(config_path, Jason.encode!(Writer.to_map(next)))
+      next
+    end)
+
+    conn =
+      conn(
+        :put,
+        "/api/streams/#{legacy_name}",
+        Jason.encode!(%{"displayName" => "Legacy unicode"})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{"name" => ^legacy_name, "displayName" => "Legacy unicode"} =
+             Jason.decode!(conn.resp_body)
+
+    assert {:ok, %{name: ^legacy_name, display_name: "Legacy unicode"}} =
+             Store.fetch_camera(legacy_name)
   end
 
   test "rejects invalid retention duration" do
@@ -1634,6 +1667,83 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     assert reason =~ "invalid_multi_bitrate_stream"
     assert reason =~ "invalid_name"
+  end
+
+  test "rejects new unicode multibitrate names through global admin config", %{camera: camera} do
+    conn =
+      conn(
+        :patch,
+        "/api/config",
+        Jason.encode!(%{
+          "multiBitrateStreams" => [
+            %{
+              "name" => "Адаптив",
+              "variants" => [%{"name" => "main", "streamName" => camera.name}]
+            }
+          ]
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 422
+
+    assert %{"error" => "invalid_global_config", "reason" => reason} =
+             Jason.decode!(conn.resp_body)
+
+    assert reason =~ "invalid_multi_bitrate_stream"
+    assert reason =~ "invalid_name"
+  end
+
+  test "allows updating existing legacy unicode multibitrate names", %{
+    camera: camera,
+    config_path: config_path
+  } do
+    legacy_name = "Адаптив#{System.unique_integer([:positive])}"
+    legacy_variant = "Главный#{System.unique_integer([:positive])}"
+
+    legacy_stream = %Config.MultiBitrateStream{
+      name: legacy_name,
+      variants: [
+        %Config.MultiBitrateStream.Variant{
+          name: legacy_variant,
+          stream_name: camera.name
+        }
+      ]
+    }
+
+    :sys.replace_state(Store, fn config ->
+      next = %{config | multi_bitrate_streams: [legacy_stream]}
+      File.write!(config_path, Jason.encode!(Writer.to_map(next)))
+      next
+    end)
+
+    conn =
+      conn(
+        :patch,
+        "/api/config",
+        Jason.encode!(%{
+          "multiBitrateStreams" => [
+            %{
+              "name" => legacy_name,
+              "displayName" => "Legacy adaptive",
+              "variants" => [%{"name" => legacy_variant, "streamName" => camera.name}]
+            }
+          ]
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    assert [
+             %{
+               name: ^legacy_name,
+               display_name: "Legacy adaptive",
+               variants: [%{name: ^legacy_variant}]
+             }
+           ] = Store.get().multi_bitrate_streams
   end
 
   test "rejects removed CLI ingest producer" do
