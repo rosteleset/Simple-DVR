@@ -458,8 +458,10 @@ defmodule SesameDvr.Retention.Scheduler do
 
     cond do
       cursor_incomplete?(archive_report) ->
+        cursor_delay_ms = cursor_catchup_delay_ms(reasons)
+
         {
-          cursor_catchup_delay_ms(reasons),
+          catchup_schedule_delay_ms(cursor_delay_ms, total_ms, reasons),
           state
           |> Map.put(:catchup_count, 0)
           |> Map.put(:retention_cursor, Map.get(archive_report, :next_camera_cursor, 0)),
@@ -467,7 +469,7 @@ defmodule SesameDvr.Retention.Scheduler do
         }
 
       reasons != [] and catchup_count < @max_consecutive_catchups ->
-        {catchup_delay_ms,
+        {catchup_schedule_delay_ms(catchup_delay_ms, total_ms, reasons),
          state
          |> Map.put(:catchup_count, catchup_count + 1)
          |> Map.put(:retention_cursor, 0), format_reasons(reasons)}
@@ -477,6 +479,18 @@ defmodule SesameDvr.Retention.Scheduler do
          state
          |> Map.put(:catchup_count, 0)
          |> Map.put(:retention_cursor, 0), format_reasons(reasons)}
+    end
+  end
+
+  defp catchup_schedule_delay_ms(delay_ms, total_ms, reasons) do
+    if :delete_backlog in reasons do
+      delay_ms
+    else
+      # Pressure catch-up delays are intended as start-to-start pacing. Large
+      # nodes can spend many seconds planning index mutations and delete work;
+      # subtract that runtime so high-usage volumes are revisited on the
+      # configured cadence instead of drifting by one cleanup duration per tick.
+      max(delay_ms - max(total_ms, 0), 1_000)
     end
   end
 
@@ -571,6 +585,9 @@ defmodule SesameDvr.Retention.Scheduler do
 
   if Code.ensure_loaded?(Mix) and function_exported?(Mix, :env, 0) and Mix.env() == :test do
     def cursor_catchup_delay_ms_for_test(reasons), do: cursor_catchup_delay_ms(reasons)
+
+    def catchup_schedule_delay_ms_for_test(delay_ms, total_ms, reasons),
+      do: catchup_schedule_delay_ms(delay_ms, total_ms, reasons)
   end
 
   defp delete_backlog_pressure? do

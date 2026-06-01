@@ -128,6 +128,26 @@ defmodule SesameDvr.Retention.SchedulerTest do
            ]) == 12_000
   end
 
+  test "counts pressure catch-up delay from tick start" do
+    assert Scheduler.catchup_schedule_delay_ms_for_test(30_000, 12_500, [
+             :cursor,
+             :volume_high_usage
+           ]) == 17_500
+
+    assert Scheduler.catchup_schedule_delay_ms_for_test(30_000, 35_000, [
+             :cursor,
+             :volume_high_usage
+           ]) == 1_000
+  end
+
+  test "keeps delete backlog pause after tick completion" do
+    assert Scheduler.catchup_schedule_delay_ms_for_test(15_000, 12_500, [
+             :cursor,
+             :volume_high_usage,
+             :delete_backlog
+           ]) == 15_000
+  end
+
   test "allows cursor catch-up delay override" do
     Application.put_env(:sesame_dvr, :retention_cursor_catchup_delay_ms, 2_500)
 
