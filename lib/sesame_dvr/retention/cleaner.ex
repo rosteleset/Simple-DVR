@@ -379,7 +379,12 @@ defmodule SesameDvr.Retention.Cleaner do
            camera_name,
            cutoff_ms,
            filesystem_fallback?
-         ) and File.dir?(base_dir) do
+         ) do
+        # The retention catalog already tells us whether this camera can have
+        # expired archive data. Avoid a preflight File.dir?/stat for every
+        # camera/volume pair; at 1000 streams x 12 volumes that metadata check
+        # competes directly with ingest and delete I/O. Missing directories are
+        # handled by the lower index/load/list paths as empty work.
         volume
         |> retention_storage_hour_dirs(
           camera_name,
