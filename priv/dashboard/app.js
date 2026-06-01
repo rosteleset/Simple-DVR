@@ -48,6 +48,13 @@
     historyDiskCurrent: document.getElementById("history-disk-current"),
     historyDiskWriteCurrent: document.getElementById("history-disk-write-current"),
     historyDiskDeleteCurrent: document.getElementById("history-disk-delete-current"),
+    historyRetentionLogicalCurrent: document.getElementById("history-retention-logical-current"),
+    historyDeleteQueuePendingCurrent: document.getElementById("history-delete-queue-pending-current"),
+    historyDeleteQueueActiveCurrent: document.getElementById("history-delete-queue-active-current"),
+    historyDeleteQueueWorkersCurrent: document.getElementById("history-delete-queue-workers-current"),
+    historyStorageAvailableCurrent: document.getElementById("history-storage-available-current"),
+    historyStorageMaxUsedCurrent: document.getElementById("history-storage-max-used-current"),
+    historyStorageHighVolumesCurrent: document.getElementById("history-storage-high-volumes-current"),
     historyStreamConfigOnCurrent: document.getElementById("history-stream-config-on-current"),
     historyStreamRuntimeOnCurrent: document.getElementById("history-stream-runtime-on-current"),
     historyStreamArchiveWritingCurrent: document.getElementById("history-stream-archive-writing-current"),
@@ -61,6 +68,8 @@
     historyDiskLegend: document.getElementById("history-disk-legend"),
     historyDiskNote: document.getElementById("history-disk-note"),
     historyDiskFlowNote: document.getElementById("history-disk-flow-note"),
+    historyDeleteQueueNote: document.getElementById("history-delete-queue-note"),
+    historyStoragePressureNote: document.getElementById("history-storage-pressure-note"),
     historyStreamCountNote: document.getElementById("history-stream-count-note"),
     networkHistoryChart: document.getElementById("network-history-chart"),
     cpuHistoryChart: document.getElementById("cpu-history-chart"),
@@ -68,6 +77,8 @@
     beamHistoryChart: document.getElementById("beam-history-chart"),
     diskHistoryChart: document.getElementById("disk-history-chart"),
     diskFlowHistoryChart: document.getElementById("disk-flow-history-chart"),
+    retentionBacklogHistoryChart: document.getElementById("retention-backlog-history-chart"),
+    storagePressureHistoryChart: document.getElementById("storage-pressure-history-chart"),
     streamCountHistoryChart: document.getElementById("stream-count-history-chart"),
     hostSummary: document.getElementById("host-summary"),
     hardwareInfo: document.getElementById("hardware-info"),
@@ -278,8 +289,15 @@
     setText(els.historyBeamCurrent, formatBytes(historyBeamRssBytes(latest)));
     setText(els.historyBeamRuntimeCurrent, formatBytes(historyBeamRuntimeBytes(latest)));
     setText(els.historyDiskCurrent, formatPercent(maxDiskPercent));
-    setText(els.historyDiskWriteCurrent, formatRate(latest.diskWriteBytesPerSecond));
-    setText(els.historyDiskDeleteCurrent, formatRate(latest.diskDeleteBytesPerSecond));
+    setText(els.historyDiskWriteCurrent, formatRate(latest.storageArchiveWriteBytesPerSecond ?? latest.diskWriteBytesPerSecond));
+    setText(els.historyDiskDeleteCurrent, formatRate(latest.storageRetentionPhysicalDeleteBytesPerSecond ?? latest.diskDeleteBytesPerSecond));
+    setText(els.historyRetentionLogicalCurrent, formatRate(latest.storageRetentionLogicalDeleteBytesPerSecond));
+    setText(els.historyDeleteQueuePendingCurrent, formatCount(latest.deleteQueuePendingTasks));
+    setText(els.historyDeleteQueueActiveCurrent, formatCount(latest.deleteQueueActiveTasks));
+    setText(els.historyDeleteQueueWorkersCurrent, formatCount(latest.deleteQueueActiveWorkers));
+    setText(els.historyStorageAvailableCurrent, formatBytes(latest.storageTotalAvailableBytes));
+    setText(els.historyStorageMaxUsedCurrent, formatPercent(latest.storageMaxVolumeUsedPercent));
+    setText(els.historyStorageHighVolumesCurrent, formatCount(latest.storageVolumesAboveHighWatermark));
     setText(els.historyStreamConfigOnCurrent, formatCount(latest.streamConfigOn));
     setText(els.historyStreamRuntimeOnCurrent, formatCount(latest.streamRuntimeOn));
     setText(els.historyStreamArchiveWritingCurrent, formatCount(latest.streamArchiveWriting));
@@ -298,6 +316,8 @@
     renderDiskLegend(els.historyDiskLegend, diskSeries);
     renderDiskDetails(els.historyDiskNote, latestDisks, diskSeries);
     setText(els.historyDiskFlowNote, historyDiskFlowNote(latest));
+    setText(els.historyDeleteQueueNote, historyDeleteQueueNote(latest));
+    setText(els.historyStoragePressureNote, historyStoragePressureNote(latest));
     setText(els.historyStreamCountNote, historyStreamCountNote(latest));
 
     drawTimeChart(els.networkHistoryChart, samples, {
@@ -336,8 +356,29 @@
     drawTimeChart(els.diskFlowHistoryChart, samples, {
       unit: "MB/s",
       series: [
-        { key: "diskWriteBytesPerSecond", label: tr("diskAdded", "Добавлено"), color: "#5b84ff", scale: bytesToMb, format: formatRate },
-        { key: "diskDeleteBytesPerSecond", label: tr("diskDeleted", "Удалено"), color: "#e06b2f", scale: bytesToMb, format: formatRate }
+        { key: "storageArchiveWriteBytesPerSecond", label: tr("archiveWrite", "Архив запись"), color: "#5b84ff", scale: bytesToMb, format: formatRate },
+        { key: "storagePreviewTimelapseWriteBytesPerSecond", label: tr("previewTimelapseWrite", "Preview/timelapse"), color: "#8b949e", scale: bytesToMb, format: formatRate },
+        { key: "storageRetentionPhysicalDeleteBytesPerSecond", label: tr("physicalDelete", "Физически удалено"), color: "#e06b2f", scale: bytesToMb, format: formatRate },
+        { key: "storageRetentionLogicalDeleteBytesPerSecond", label: tr("logicalDeleteQueued", "Поставлено на удаление"), color: "#d6534a", scale: bytesToMb, format: formatRate, dash: [6, 4] }
+      ]
+    });
+    drawTimeChart(els.retentionBacklogHistoryChart, samples, {
+      unit: tr("tasksUnit", "заданий"),
+      series: [
+        { key: "deleteQueuePendingTasks", label: "Pending", color: "#b96500", format: formatCount },
+        { key: "deleteQueueQueuedTasks", label: "Queued", color: "#5b84ff", format: formatCount },
+        { key: "deleteQueueActiveTasks", label: "Active tasks", color: "#2aa876", format: formatCount },
+        { key: "deleteQueueActiveWorkers", label: "Workers", color: "#7c5cff", format: formatCount },
+        { key: "deleteQueueFailuresPerSecond", label: "Failures/s", color: "#d6534a", format: formatRate, dash: [5, 4] }
+      ]
+    });
+    drawTimeChart(els.storagePressureHistoryChart, samples, {
+      unit: "TB / %",
+      series: [
+        { key: "storageTotalAvailableBytes", label: tr("available", "Свободно"), color: "#2aa876", scale: bytesToTb, format: formatBytes },
+        { key: "storageMaxVolumeUsedPercent", label: tr("maxVolumeUsed", "Макс. том"), color: "#e06b2f", format: formatPercent },
+        { key: "storageVolumesAboveHighWatermark", label: tr("volumesAboveWatermark", "Выше порога"), color: "#b96500", format: formatCount },
+        { key: "storageVolumesFull", label: tr("fullVolumes", "Full"), color: "#d6534a", format: formatCount, dash: [5, 4] }
       ]
     });
     drawTimeChart(els.streamCountHistoryChart, samples, {
@@ -901,13 +942,39 @@
 
   function historyDiskFlowNote(row) {
     const parts = [
-      [tr("totalAdded", "Всего добавлено"), row && row.diskWrittenBytes],
-      [tr("totalDeleted", "Всего удалено"), row && row.diskDeletedBytes]
+      [tr("archive", "Архив"), row && row.storageArchiveWrittenBytes],
+      ["Preview", row && row.storagePreviewWrittenBytes],
+      ["Timelapse", row && row.storageTimelapseWrittenBytes],
+      [tr("physicalDelete", "Физически удалено"), row && row.storageRetentionPhysicalDeletedBytes],
+      [tr("logicalDeleteQueued", "Поставлено на удаление"), row && row.storageRetentionLogicalDeletedBytes]
     ]
       .filter(([_label, value]) => value != null)
       .map(([label, value]) => `${label} ${formatBytes(value)}`);
 
     return parts.length === 0 ? "-" : parts.join(" · ");
+  }
+
+  function historyDeleteQueueNote(row) {
+    if (!row) return "-";
+
+    return [
+      `queued ${formatCount(row.deleteQueueQueuedTasks)}`,
+      `active ${formatCount(row.deleteQueueActiveTasks)}`,
+      `workers ${formatCount(row.deleteQueueActiveWorkers)}`,
+      `retries ${formatCount(row.deleteQueueRetries)}`,
+      `failures ${formatCount(row.deleteQueueFailures)}`
+    ].join(" · ");
+  }
+
+  function historyStoragePressureNote(row) {
+    if (!row) return "-";
+
+    return [
+      `${tr("available", "Свободно")} ${formatBytes(row.storageTotalAvailableBytes)}`,
+      `${tr("maxVolumeUsed", "Макс. том")} ${formatPercent(row.storageMaxVolumeUsedPercent)}`,
+      `${tr("volumesAboveWatermark", "Выше порога")} ${formatCount(row.storageVolumesAboveHighWatermark)} / ${formatCount(row.storagePressureVolumes)}`,
+      `${tr("fullVolumes", "Full")} ${formatCount(row.storageVolumesFull)}`
+    ].join(" · ");
   }
 
   function historyStreamCountNote(row) {
@@ -2335,6 +2402,10 @@
 
   function bytesToMb(value) {
     return Number(value) / (1024 * 1024);
+  }
+
+  function bytesToTb(value) {
+    return Number(value) / (1024 * 1024 * 1024 * 1024);
   }
 
   function setText(element, value) {

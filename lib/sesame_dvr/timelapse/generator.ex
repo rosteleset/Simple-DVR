@@ -177,7 +177,7 @@ defmodule SesameDvr.Timelapse.Generator do
           else
             File.rename!(tmp_path, timelapse_path)
             mark_timelapse_slot_present(timelapse_path)
-            DiskFlowMetrics.record_file_written(timelapse_path)
+            DiskFlowMetrics.record_timelapse_file_written(timelapse_path)
             maybe_pack_completed_timelapse_chunk(config, camera, timelapse_path)
             {:ok, timelapse_path}
           end
@@ -1494,7 +1494,7 @@ defmodule SesameDvr.Timelapse.Generator do
             true ->
               if File.exists?(full_path), do: File.rm!(full_path)
               File.rename!(tmp_path, full_path)
-              DiskFlowMetrics.record_file_written(full_path)
+              DiskFlowMetrics.record_timelapse_file_written(full_path)
               ensure_timelapse_chunk_index_and_sources(config, camera, entries, chunk)
               {:ok, chunk}
           end

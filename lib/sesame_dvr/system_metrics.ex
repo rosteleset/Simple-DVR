@@ -1536,7 +1536,9 @@ defmodule SesameDvr.SystemMetrics do
         volumeId: volume.id,
         volumeRoot: volume.root,
         volumeEnabled: volume.enabled,
-        volumeWritable: volume.writable
+        volumeWritable: volume.writable,
+        volumeMaxUsagePercent: volume.max_usage_percent,
+        volumeMinFreeBytes: volume.min_free_bytes
       }
     end)
   end
@@ -1555,7 +1557,9 @@ defmodule SesameDvr.SystemMetrics do
       Map.get(source, :diskRole),
       Map.get(source, :volumeId),
       Map.get(source, :volumeEnabled),
-      Map.get(source, :volumeWritable)
+      Map.get(source, :volumeWritable),
+      Map.get(source, :volumeMaxUsagePercent),
+      Map.get(source, :volumeMinFreeBytes)
     }
   end
 
@@ -1682,7 +1686,9 @@ defmodule SesameDvr.SystemMetrics do
       :volumeId,
       :volumeRoot,
       :volumeEnabled,
-      :volumeWritable
+      :volumeWritable,
+      :volumeMaxUsagePercent,
+      :volumeMinFreeBytes
     ])
   end
 

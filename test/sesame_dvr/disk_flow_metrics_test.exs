@@ -12,8 +12,15 @@ defmodule SesameDvr.DiskFlowMetricsTest do
     DiskFlowMetrics.record_written_bytes(10)
     DiskFlowMetrics.record_deleted_bytes(4)
     DiskFlowMetrics.record_deleted_bytes(6)
+    DiskFlowMetrics.record_retention_logical_delete(7)
+    DiskFlowMetrics.record_retention_logical_delete_bytes(3)
 
-    assert %{writtenBytes: 10, deletedBytes: 10} = DiskFlowMetrics.counters()
+    assert %{
+             writtenBytes: 10,
+             deletedBytes: 10,
+             retentionLogicalDeletedBytes: 10,
+             retentionLogicalDeleteTasks: 1
+           } = DiskFlowMetrics.counters()
   end
 
   test "records archive commit freshness from segment writes" do
@@ -29,7 +36,9 @@ defmodule SesameDvr.DiskFlowMetricsTest do
 
     assert DiskFlowMetrics.archive_commit_unix_ms("cam1") >= before_ms
     assert DiskFlowMetrics.archive_writing?("cam1", 60_000)
-    assert %{writtenBytes: 7} = DiskFlowMetrics.counters()
+
+    assert %{writtenBytes: 7, archiveWrittenBytes: 7, archiveSegments: 1} =
+             DiskFlowMetrics.counters()
 
     assert [%{name: "cam1", bytes: 7, segments: 1, lastSegmentUnixMs: 1_000}] =
              DiskFlowMetrics.archive_stream_counters()
@@ -40,7 +49,8 @@ defmodule SesameDvr.DiskFlowMetricsTest do
     DiskFlowMetrics.record_archive_bytes("cam1", 5, 2_000)
     DiskFlowMetrics.record_archive_bytes("cam2", 3, 1_500)
 
-    assert %{writtenBytes: 18} = DiskFlowMetrics.counters()
+    assert %{writtenBytes: 18, archiveWrittenBytes: 18, archiveSegments: 3} =
+             DiskFlowMetrics.counters()
 
     assert [
              %{name: "cam1", bytes: 15, segments: 2, lastSegmentUnixMs: 2_000},
@@ -61,7 +71,9 @@ defmodule SesameDvr.DiskFlowMetricsTest do
     )
 
     assert DiskFlowMetrics.archive_commit_unix_ms("cam1") >= before_ms
-    assert %{writtenBytes: 1_000} = DiskFlowMetrics.counters()
+
+    assert %{writtenBytes: 1_000, archiveWrittenBytes: 1_000, archiveSegments: 1} =
+             DiskFlowMetrics.counters()
 
     assert [%{name: "cam1", bytes: 1_000, segments: 1, lastSegmentUnixMs: 1_000}] =
              DiskFlowMetrics.archive_stream_counters()
@@ -76,5 +88,32 @@ defmodule SesameDvr.DiskFlowMetricsTest do
              %{name: "cam1", retries: 2},
              %{name: "cam2", retries: 1}
            ] = DiskFlowMetrics.input_retry_counters()
+  end
+
+  test "tracks preview and timelapse write counters separately" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sesame-dvr-disk-flow-categories-#{System.unique_integer([:positive])}"
+      )
+
+    on_exit(fn -> File.rm_rf(root) end)
+
+    preview_path = Path.join(root, "preview.jpg")
+    timelapse_path = Path.join(root, "timelapse.fmp4")
+    File.mkdir_p!(root)
+    File.write!(preview_path, "preview")
+    File.write!(timelapse_path, "timelapse")
+
+    DiskFlowMetrics.record_preview_file_written(preview_path)
+    DiskFlowMetrics.record_timelapse_file_written(timelapse_path)
+
+    assert %{
+             writtenBytes: 16,
+             previewWrittenBytes: 7,
+             previewFiles: 1,
+             timelapseWrittenBytes: 9,
+             timelapseFiles: 1
+           } = DiskFlowMetrics.counters()
   end
 end

@@ -745,16 +745,64 @@
                       <h3>Поток файлов</h3>
                     </div>
                     <div class="chart-values">
-                      <span class="chart-value is-disk-write"><strong id="history-disk-write-current">-</strong><small>Добавлено</small></span>
-                      <span class="chart-value is-disk-delete"><strong id="history-disk-delete-current">-</strong><small>Удалено</small></span>
+                      <span class="chart-value is-disk-write"><strong id="history-disk-write-current">-</strong><small>Архив</small></span>
+                      <span class="chart-value is-disk-delete"><strong id="history-disk-delete-current">-</strong><small>Физ. удалено</small></span>
+                      <span class="chart-value is-retention-logical"><strong id="history-retention-logical-current">-</strong><small>В очередь</small></span>
                     </div>
                   </div>
                   <canvas id="disk-flow-history-chart" class="history-chart" height="170"></canvas>
                   <div class="chart-legend">
-                    <span class="legend-item is-disk-write">Добавлено</span>
-                    <span class="legend-item is-disk-delete">Удалено</span>
+                    <span class="legend-item is-disk-write">Архив запись</span>
+                    <span class="legend-item is-preview-write">Preview/timelapse</span>
+                    <span class="legend-item is-disk-delete">Физически удалено</span>
+                    <span class="legend-item is-retention-logical">Поставлено на удаление</span>
                   </div>
                   <div class="chart-note" id="history-disk-flow-note">-</div>
+                </div>
+
+                <div class="chart-card">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
+                      <span class="chart-icon is-retention">⌁</span>
+                      <h3>Очередь удаления</h3>
+                    </div>
+                    <div class="chart-values">
+                      <span class="chart-value is-delete-pending"><strong id="history-delete-queue-pending-current">-</strong><small>Pending</small></span>
+                      <span class="chart-value is-delete-active"><strong id="history-delete-queue-active-current">-</strong><small>Active</small></span>
+                      <span class="chart-value is-delete-workers"><strong id="history-delete-queue-workers-current">-</strong><small>Workers</small></span>
+                    </div>
+                  </div>
+                  <canvas id="retention-backlog-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-delete-pending">Pending</span>
+                    <span class="legend-item is-delete-queued">Queued</span>
+                    <span class="legend-item is-delete-active">Active tasks</span>
+                    <span class="legend-item is-delete-workers">Workers</span>
+                    <span class="legend-item is-delete-failures">Failures/s</span>
+                  </div>
+                  <div class="chart-note" id="history-delete-queue-note">-</div>
+                </div>
+
+                <div class="chart-card">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
+                      <span class="chart-icon is-storage">▤</span>
+                      <h3>Заполнение хранилища</h3>
+                    </div>
+                    <div class="chart-values">
+                      <span class="chart-value is-storage-free"><strong id="history-storage-available-current">-</strong><small>Свободно</small></span>
+                      <span class="chart-value is-storage-max"><strong id="history-storage-max-used-current">-</strong><small>Макс. том</small></span>
+                      <span class="chart-value is-storage-high"><strong id="history-storage-high-volumes-current">-</strong><small>Выше порога</small></span>
+                    </div>
+                  </div>
+                  <canvas id="storage-pressure-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-storage-free">Свободно</span>
+                    <span class="legend-item is-storage-max">Макс. том</span>
+                    <span class="legend-item is-storage-high">Выше порога</span>
+                    <span class="legend-item is-storage-full">Full</span>
+                  </div>
+                  <div class="chart-note" id="history-storage-pressure-note">-</div>
                 </div>
 
                 <div class="chart-card">

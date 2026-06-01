@@ -41,6 +41,13 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "diskDeleteBytesPerSecond",
                  "diskWrittenBytes",
                  "diskWriteBytesPerSecond",
+                 "deleteQueueActiveTasks",
+                 "deleteQueueActiveWorkers",
+                 "deleteQueueFailures",
+                 "deleteQueueFailuresPerSecond",
+                 "deleteQueuePendingTasks",
+                 "deleteQueueQueuedTasks",
+                 "deleteQueueRetries",
                  "dvrDiskPath",
                  "dvrDiskPercent",
                  "dvrDiskTotalBytes",
@@ -88,6 +95,25 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "streamConfigOn",
                  "streamRuntimeOff",
                  "streamRuntimeOn",
+                 "storageArchiveSegments",
+                 "storageArchiveWriteBytesPerSecond",
+                 "storageArchiveWrittenBytes",
+                 "storageMaxVolumeUsedPercent",
+                 "storagePreviewFiles",
+                 "storagePreviewTimelapseWriteBytesPerSecond",
+                 "storagePreviewWrittenBytes",
+                 "storagePressureVolumes",
+                 "storageRetentionLogicalDeleteBytesPerSecond",
+                 "storageRetentionLogicalDeletedBytes",
+                 "storageRetentionPhysicalDeleteBytesPerSecond",
+                 "storageRetentionPhysicalDeletedBytes",
+                 "storageTimelapseFiles",
+                 "storageTimelapseWriteBytesPerSecond",
+                 "storageTimelapseWrittenBytes",
+                 "storageTotalAvailableBytes",
+                 "storageTotalBytes",
+                 "storageVolumesAboveHighWatermark",
+                 "storageVolumesFull",
                  "hostOtherMemoryBytes",
                  "hostOtherCpuPercent",
                  "threadCount",
@@ -131,10 +157,13 @@ defmodule SesameDvr.SystemMetricsHistory do
     network = map_value(snapshot, :network)
     disks = map_list(snapshot, :disks)
     disk_flow = map_value(snapshot, :diskFlow)
+    retention = map_value(snapshot, :retention)
+    delete_queue = map_value(retention, :deleteQueue)
     streams = map_value(snapshot, :streams)
     network_totals = network_totals(network)
     root_disk = disk_for_path(disks, "/")
     dvr_disk = disks |> Enum.reject(&disk_path?(&1, "/")) |> List.first()
+    storage_pressure = storage_pressure(disks, retention)
     logical_cores = map_value(ingest_profile, :logicalCores) || map_value(cpu, :logicalCores)
     cpu_percent = cpu_percent(cpu, previous_sample)
 
@@ -306,6 +335,64 @@ defmodule SesameDvr.SystemMetricsHistory do
           unix_ms,
           map_value(previous_sample, :unixMs)
         ),
+      storageArchiveWrittenBytes: integer_value(map_value(disk_flow, :archiveWrittenBytes)),
+      storageArchiveSegments: integer_value(map_value(disk_flow, :archiveSegments)),
+      storageArchiveWriteBytesPerSecond:
+        counter_rate(
+          integer_value(map_value(disk_flow, :archiveWrittenBytes)),
+          map_value(previous_sample, :storageArchiveWrittenBytes),
+          unix_ms,
+          map_value(previous_sample, :unixMs)
+        ),
+      storagePreviewWrittenBytes: integer_value(map_value(disk_flow, :previewWrittenBytes)),
+      storagePreviewFiles: integer_value(map_value(disk_flow, :previewFiles)),
+      storagePreviewTimelapseWriteBytesPerSecond:
+        preview_timelapse_write_rate(disk_flow, previous_sample, unix_ms),
+      storageTimelapseWrittenBytes: integer_value(map_value(disk_flow, :timelapseWrittenBytes)),
+      storageTimelapseFiles: integer_value(map_value(disk_flow, :timelapseFiles)),
+      storageTimelapseWriteBytesPerSecond:
+        counter_rate(
+          integer_value(map_value(disk_flow, :timelapseWrittenBytes)),
+          map_value(previous_sample, :storageTimelapseWrittenBytes),
+          unix_ms,
+          map_value(previous_sample, :unixMs)
+        ),
+      storageRetentionLogicalDeletedBytes:
+        integer_value(map_value(disk_flow, :retentionLogicalDeletedBytes)),
+      storageRetentionLogicalDeleteBytesPerSecond:
+        counter_rate(
+          integer_value(map_value(disk_flow, :retentionLogicalDeletedBytes)),
+          map_value(previous_sample, :storageRetentionLogicalDeletedBytes),
+          unix_ms,
+          map_value(previous_sample, :unixMs)
+        ),
+      storageRetentionPhysicalDeletedBytes: integer_value(map_value(disk_flow, :deletedBytes)),
+      storageRetentionPhysicalDeleteBytesPerSecond:
+        counter_rate(
+          integer_value(map_value(disk_flow, :deletedBytes)),
+          map_value(previous_sample, :storageRetentionPhysicalDeletedBytes),
+          unix_ms,
+          map_value(previous_sample, :unixMs)
+        ),
+      deleteQueuePendingTasks: integer_value(map_value(delete_queue, :pending)),
+      deleteQueueQueuedTasks: integer_value(map_value(delete_queue, :queuedDeletes)),
+      deleteQueueActiveWorkers: integer_value(map_value(delete_queue, :activeDeletes)),
+      deleteQueueActiveTasks: integer_value(map_value(delete_queue, :activeDeleteTasks)),
+      deleteQueueFailures: integer_value(map_value(delete_queue, :failures)),
+      deleteQueueFailuresPerSecond:
+        counter_rate(
+          integer_value(map_value(delete_queue, :failures)),
+          map_value(previous_sample, :deleteQueueFailures),
+          unix_ms,
+          map_value(previous_sample, :unixMs)
+        ),
+      deleteQueueRetries: integer_value(map_value(delete_queue, :retries)),
+      storageTotalAvailableBytes: storage_pressure.total_available_bytes,
+      storageTotalBytes: storage_pressure.total_bytes,
+      storageMaxVolumeUsedPercent: storage_pressure.max_used_percent,
+      storageVolumesAboveHighWatermark: storage_pressure.volumes_above_high_watermark,
+      storageVolumesFull: storage_pressure.volumes_full,
+      storagePressureVolumes: storage_pressure.volume_count,
       serviceCpuPercent: service_cpu_percent,
       beamOtherCpuPercent: beam_other_cpu_percent,
       serviceOtherCpuPercent: service_other_cpu_percent,
@@ -596,7 +683,14 @@ defmodule SesameDvr.SystemMetricsHistory do
       :rootDiskPercent,
       :dvrDiskPercent,
       :diskWriteBytesPerSecond,
-      :diskDeleteBytesPerSecond
+      :diskDeleteBytesPerSecond,
+      :storageArchiveWriteBytesPerSecond,
+      :storagePreviewTimelapseWriteBytesPerSecond,
+      :storageRetentionLogicalDeleteBytesPerSecond,
+      :storageRetentionPhysicalDeleteBytesPerSecond,
+      :deleteQueuePendingTasks,
+      :storageMaxVolumeUsedPercent,
+      :storageVolumesAboveHighWatermark
     ]
     |> Enum.map(&(map_value(sample, &1) || 0))
     |> Enum.filter(&is_number/1)
@@ -676,6 +770,32 @@ defmodule SesameDvr.SystemMetricsHistory do
         diskDeletedBytes: nil,
         diskWriteBytesPerSecond: nil,
         diskDeleteBytesPerSecond: nil,
+        deleteQueueActiveTasks: nil,
+        deleteQueueActiveWorkers: nil,
+        deleteQueueFailures: nil,
+        deleteQueueFailuresPerSecond: nil,
+        deleteQueuePendingTasks: nil,
+        deleteQueueQueuedTasks: nil,
+        deleteQueueRetries: nil,
+        storageArchiveSegments: nil,
+        storageArchiveWrittenBytes: nil,
+        storageArchiveWriteBytesPerSecond: nil,
+        storagePreviewFiles: nil,
+        storagePreviewWrittenBytes: nil,
+        storagePreviewTimelapseWriteBytesPerSecond: nil,
+        storageRetentionLogicalDeletedBytes: nil,
+        storageRetentionLogicalDeleteBytesPerSecond: nil,
+        storageRetentionPhysicalDeletedBytes: nil,
+        storageRetentionPhysicalDeleteBytesPerSecond: nil,
+        storageTimelapseFiles: nil,
+        storageTimelapseWrittenBytes: nil,
+        storageTimelapseWriteBytesPerSecond: nil,
+        storageTotalAvailableBytes: nil,
+        storageTotalBytes: nil,
+        storageMaxVolumeUsedPercent: nil,
+        storageVolumesAboveHighWatermark: nil,
+        storageVolumesFull: nil,
+        storagePressureVolumes: nil,
         streamConfigOn: nil,
         streamConfigOff: nil,
         streamRuntimeOn: nil,
@@ -893,6 +1013,80 @@ defmodule SesameDvr.SystemMetricsHistory do
       nil
   end
 
+  defp preview_timelapse_write_rate(disk_flow, previous_sample, unix_ms) do
+    current =
+      sum_integer_values([
+        map_value(disk_flow, :previewWrittenBytes),
+        map_value(disk_flow, :timelapseWrittenBytes)
+      ])
+
+    previous =
+      sum_integer_values([
+        map_value(previous_sample, :storagePreviewWrittenBytes),
+        map_value(previous_sample, :storageTimelapseWrittenBytes)
+      ])
+
+    counter_rate(current, previous, unix_ms, map_value(previous_sample, :unixMs))
+  end
+
+  defp storage_pressure(disks, retention) do
+    storage_disks =
+      disks
+      |> Enum.filter(&storage_volume_disk?/1)
+      |> Enum.reject(&(map_value(&1, :online) == false))
+
+    computed_above_high =
+      Enum.count(storage_disks, fn disk ->
+        used_percent = disk_percent(disk)
+        threshold = storage_volume_high_usage_threshold(disk)
+        is_number(used_percent) and is_number(threshold) and used_percent >= threshold
+      end)
+
+    computed_full =
+      Enum.count(storage_disks, fn disk ->
+        storage_volume_full?(disk)
+      end)
+
+    %{
+      total_available_bytes:
+        sum_integer_values(Enum.map(storage_disks, &map_value(&1, :availableBytes))),
+      total_bytes: sum_integer_values(Enum.map(storage_disks, &map_value(&1, :totalBytes))),
+      max_used_percent:
+        storage_disks
+        |> Enum.map(&disk_percent/1)
+        |> Enum.filter(&is_number/1)
+        |> Enum.max(fn -> nil end),
+      volumes_above_high_watermark:
+        integer_value(get_in_map(retention, [:archive, :volumeHighUsage])) || computed_above_high,
+      volumes_full:
+        integer_value(get_in_map(retention, [:archive, :volumeFull])) || computed_full,
+      volume_count: length(storage_disks)
+    }
+  end
+
+  defp storage_volume_disk?(disk) do
+    map_value(disk, :diskRole) == "storage_volume" and map_value(disk, :volumeEnabled) != false
+  end
+
+  defp storage_volume_high_usage_threshold(disk) do
+    case map_value(disk, :volumeMaxUsagePercent) do
+      value when is_integer(value) -> value / 1
+      value when is_float(value) -> value
+      _other -> 90.0
+    end
+  end
+
+  defp storage_volume_full?(disk) do
+    used_percent = disk_percent(disk)
+    max_usage = map_value(disk, :volumeMaxUsagePercent)
+    available_bytes = map_value(disk, :availableBytes)
+    min_free_bytes = map_value(disk, :volumeMinFreeBytes)
+
+    (is_number(used_percent) and is_number(max_usage) and used_percent >= max_usage) or
+      (is_integer(available_bytes) and is_integer(min_free_bytes) and
+         available_bytes <= min_free_bytes)
+  end
+
   defp network_rate(direction, unix_ms, totals, previous) do
     previous_bytes =
       case direction do
@@ -932,6 +1126,13 @@ defmodule SesameDvr.SystemMetricsHistory do
       rx_bytes: Enum.sum(Enum.map(interfaces, &(map_value(&1, :rxBytes) || 0))),
       tx_bytes: Enum.sum(Enum.map(interfaces, &(map_value(&1, :txBytes) || 0)))
     }
+  end
+
+  defp sum_integer_values(values) do
+    values
+    |> Enum.map(&integer_value/1)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.sum()
   end
 
   defp beam_cpu_time_jiffies do
@@ -1086,9 +1287,12 @@ defmodule SesameDvr.SystemMetricsHistory do
       volumeRoot: map_value(disk, :volumeRoot),
       volumeEnabled: map_value(disk, :volumeEnabled),
       volumeWritable: map_value(disk, :volumeWritable),
+      volumeMaxUsagePercent: map_value(disk, :volumeMaxUsagePercent),
+      volumeMinFreeBytes: map_value(disk, :volumeMinFreeBytes),
       online: map_value(disk, :online),
       usedPercent: disk_percent(disk),
       usedBytes: map_value(disk, :usedBytes),
+      availableBytes: map_value(disk, :availableBytes),
       totalBytes: map_value(disk, :totalBytes)
     }
   end

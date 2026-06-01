@@ -14,7 +14,13 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       rxBytes: 1_000,
       txBytes: 2_000,
       diskWrittenBytes: 1_000,
-      diskDeletedBytes: 300
+      diskDeletedBytes: 300,
+      storageArchiveWrittenBytes: 1_000,
+      storagePreviewWrittenBytes: 200,
+      storageTimelapseWrittenBytes: 50,
+      storageRetentionLogicalDeletedBytes: 400,
+      storageRetentionPhysicalDeletedBytes: 300,
+      deleteQueueFailures: 1
     }
 
     snapshot = %{
@@ -63,7 +69,27 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
         %{path: "/", usedBytes: 10, totalBytes: 100},
         %{path: "/var/dvr", usedBytes: 25, totalBytes: 100}
       ],
-      diskFlow: %{writtenBytes: 3_000, deletedBytes: 900},
+      diskFlow: %{
+        writtenBytes: 3_000,
+        deletedBytes: 900,
+        archiveWrittenBytes: 2_600,
+        archiveSegments: 10,
+        previewWrittenBytes: 600,
+        previewFiles: 3,
+        timelapseWrittenBytes: 150,
+        timelapseFiles: 2,
+        retentionLogicalDeletedBytes: 1_000
+      },
+      retention: %{
+        deleteQueue: %{
+          pending: 30,
+          queuedDeletes: 20,
+          activeDeletes: 2,
+          activeDeleteTasks: 10,
+          failures: 3,
+          retries: 4
+        }
+      },
       streams: %{
         configOn: 8,
         configOff: 2,
@@ -121,6 +147,26 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.diskDeletedBytes == 900
     assert sample.diskWriteBytesPerSecond == 1_000.0
     assert sample.diskDeleteBytesPerSecond == 300.0
+    assert sample.storageArchiveWrittenBytes == 2_600
+    assert sample.storageArchiveSegments == 10
+    assert sample.storageArchiveWriteBytesPerSecond == 800.0
+    assert sample.storagePreviewWrittenBytes == 600
+    assert sample.storagePreviewFiles == 3
+    assert sample.storageTimelapseWrittenBytes == 150
+    assert sample.storageTimelapseFiles == 2
+    assert sample.storagePreviewTimelapseWriteBytesPerSecond == 250.0
+    assert sample.storageTimelapseWriteBytesPerSecond == 50.0
+    assert sample.storageRetentionLogicalDeletedBytes == 1_000
+    assert sample.storageRetentionLogicalDeleteBytesPerSecond == 300.0
+    assert sample.storageRetentionPhysicalDeletedBytes == 900
+    assert sample.storageRetentionPhysicalDeleteBytesPerSecond == 300.0
+    assert sample.deleteQueuePendingTasks == 30
+    assert sample.deleteQueueQueuedTasks == 20
+    assert sample.deleteQueueActiveWorkers == 2
+    assert sample.deleteQueueActiveTasks == 10
+    assert sample.deleteQueueFailures == 3
+    assert sample.deleteQueueFailuresPerSecond == 1.0
+    assert sample.deleteQueueRetries == 4
     assert sample.streamConfigOn == 8
     assert sample.streamConfigOff == 2
     assert sample.streamRuntimeOn == 7
@@ -287,6 +333,63 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
                usedPercent: nil
              }
            ] = sample.disks
+  end
+
+  test "builds storage pressure fields from storage volume disks" do
+    snapshot = %{
+      collectedAt: "1970-01-01T00:00:03Z",
+      cpu: %{aggregate: %{total: 200, busy: 75}},
+      memory: %{usedBytes: 250, totalBytes: 1_000},
+      network: %{interfaces: []},
+      disks: [
+        %{
+          path: "/mnt/archive-a",
+          diskRole: "storage_volume",
+          volumeId: "archive-a",
+          volumeEnabled: true,
+          online: true,
+          usedBytes: 40,
+          availableBytes: 60,
+          totalBytes: 100,
+          usedPercent: 40.0,
+          volumeMaxUsagePercent: 90
+        },
+        %{
+          path: "/mnt/archive-b",
+          diskRole: "storage_volume",
+          volumeId: "archive-b",
+          volumeEnabled: true,
+          online: true,
+          usedBytes: 95,
+          availableBytes: 5,
+          totalBytes: 100,
+          usedPercent: 95.0,
+          volumeMaxUsagePercent: 90,
+          volumeMinFreeBytes: 10
+        },
+        %{
+          path: "/mnt/archive-c",
+          diskRole: "storage_volume",
+          volumeId: "archive-c",
+          volumeEnabled: false,
+          online: true,
+          usedBytes: 99,
+          availableBytes: 1,
+          totalBytes: 100,
+          usedPercent: 99.0
+        }
+      ],
+      retention: %{archive: %{volumeHighUsage: 1, volumeFull: 1}}
+    }
+
+    sample = SystemMetricsHistory.sample_from_snapshot(snapshot)
+
+    assert sample.storageTotalAvailableBytes == 65
+    assert sample.storageTotalBytes == 200
+    assert sample.storageMaxVolumeUsedPercent == 95.0
+    assert sample.storageVolumesAboveHighWatermark == 1
+    assert sample.storageVolumesFull == 1
+    assert sample.storagePressureVolumes == 2
   end
 
   test "history json downsamples long ranges while preserving CPU spikes and latest sample" do

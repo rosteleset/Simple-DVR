@@ -147,6 +147,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
        deleted_files: 0,
        deleted_dirs: 0,
        deleted_bytes: 0,
+       enqueued_files: 0,
+       enqueued_dirs: 0,
+       enqueued_bytes: 0,
+       retries: 0,
        failures: 0
      }}
   end
@@ -202,9 +206,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
        queuedVolumeCount: queued_volume_count,
        pendingVolumeCount: pending_volume_count(state),
        queuedDeletes: queued,
+       enqueuedFiles: state.enqueued_files,
+       enqueuedDirs: state.enqueued_dirs,
+       enqueuedBytes: state.enqueued_bytes,
        deletedFiles: state.deleted_files,
        deletedDirs: state.deleted_dirs,
        deletedBytes: state.deleted_bytes,
+       retries: state.retries,
        failures: state.failures
      }, state}
   end
@@ -265,21 +273,38 @@ defmodule SesameDvr.Retention.DeleteQueue do
     {:noreply, state}
   end
 
-  defp enqueue_task(state, %{type: type, path: path} = task) when type in [:file, :dir] do
+  defp enqueue_task(state, task, opts \\ [])
+
+  defp enqueue_task(state, %{type: type, path: path} = task, opts) when type in [:file, :dir] do
     key = task_key(type, path)
     task = Map.put(task, :path, elem(key, 1))
+    count_metrics? = Keyword.get(opts, :count_metrics?, true)
 
-    tasks = Map.update(state.tasks, key, task, &merge_task(&1, task))
+    {tasks, metrics_delta} =
+      case Map.get(state.tasks, key) do
+        nil ->
+          {Map.put(state.tasks, key, task), new_task_metrics_delta(task)}
+
+        existing ->
+          merged = merge_task(existing, task)
+          {Map.put(state.tasks, key, merged), merged_task_metrics_delta(existing, merged)}
+      end
+
+    state =
+      if count_metrics? do
+        apply_enqueue_metrics(%{state | tasks: tasks}, type, metrics_delta)
+      else
+        %{state | tasks: tasks}
+      end
 
     if MapSet.member?(state.queued_keys, key) do
-      %{state | tasks: tasks}
+      state
     else
       volume_key = volume_key(task, state)
 
       %{
         state
-        | tasks: tasks,
-          queued_keys: MapSet.put(state.queued_keys, key),
+        | queued_keys: MapSet.put(state.queued_keys, key),
           task_volumes: Map.put(state.task_volumes, key, volume_key)
       }
       |> enqueue_volume_task(volume_key, key, :back)
@@ -292,6 +317,31 @@ defmodule SesameDvr.Retention.DeleteQueue do
       _key, _left, right -> right
     end)
   end
+
+  defp new_task_metrics_delta(task), do: task_bytes(task)
+
+  defp merged_task_metrics_delta(existing, merged) do
+    {:bytes_only, max(task_bytes(merged) - task_bytes(existing), 0)}
+  end
+
+  defp task_bytes(%{bytes: bytes}) when is_integer(bytes) and bytes > 0, do: bytes
+  defp task_bytes(_task), do: 0
+
+  defp apply_enqueue_metrics(state, _type, {:bytes_only, bytes}) do
+    DiskFlowMetrics.record_retention_logical_delete_bytes(bytes)
+    Map.update!(state, :enqueued_bytes, &(&1 + bytes))
+  end
+
+  defp apply_enqueue_metrics(state, type, bytes) when is_integer(bytes) do
+    DiskFlowMetrics.record_retention_logical_delete(bytes)
+
+    state
+    |> Map.update!(enqueue_count_key(type), &(&1 + 1))
+    |> Map.update!(:enqueued_bytes, &(&1 + bytes))
+  end
+
+  defp enqueue_count_key(:file), do: :enqueued_files
+  defp enqueue_count_key(:dir), do: :enqueued_dirs
 
   defp merge_bytes(left, right) when is_integer(left) and left > 0 do
     if is_integer(right) and right > left, do: right, else: left
@@ -518,7 +568,11 @@ defmodule SesameDvr.Retention.DeleteQueue do
     {state, action}
   end
 
-  defp enqueue_failed_task(state, task), do: enqueue_task(state, task)
+  defp enqueue_failed_task(state, task) do
+    state
+    |> Map.update!(:retries, &(&1 + 1))
+    |> enqueue_task(task, count_metrics?: false)
+  end
 
   defp enqueue_failed_tasks(state, tasks) when is_list(tasks) do
     Enum.reduce(tasks, state, &enqueue_failed_task(&2, &1))

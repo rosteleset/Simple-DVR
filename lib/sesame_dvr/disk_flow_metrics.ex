@@ -4,12 +4,20 @@ defmodule SesameDvr.DiskFlowMetrics do
   @table __MODULE__
   @written_key :written_bytes_total
   @deleted_key :deleted_bytes_total
+  @archive_written_key :archive_written_bytes_total
+  @archive_segments_key :archive_segments_total
+  @preview_written_key :preview_written_bytes_total
+  @preview_files_key :preview_files_total
+  @timelapse_written_key :timelapse_written_bytes_total
+  @timelapse_files_key :timelapse_files_total
+  @retention_logical_deleted_key :retention_logical_deleted_bytes_total
+  @retention_logical_delete_tasks_key :retention_logical_delete_tasks_total
 
   def record_archive_segment(camera_name, path, segment_unix_ms \\ nil)
       when is_binary(camera_name) and is_binary(path) do
     case file_size(path) do
       size when is_integer(size) and size > 0 ->
-        record_written_bytes(size)
+        record_archive_written_bytes(size)
         record_archive_stream_bytes(camera_name, size, segment_unix_ms)
 
       _other ->
@@ -25,7 +33,7 @@ defmodule SesameDvr.DiskFlowMetrics do
       when is_binary(camera_name) and is_map(metadata) do
     case metadata_file_size(metadata) do
       size when is_integer(size) and size > 0 ->
-        record_written_bytes(size)
+        record_archive_written_bytes(size)
         record_archive_stream_bytes(camera_name, size, segment_unix_ms)
 
       _other ->
@@ -72,11 +80,25 @@ defmodule SesameDvr.DiskFlowMetrics do
     end
   end
 
+  def record_preview_file_written(path) when is_binary(path) do
+    case file_size(path) do
+      size when is_integer(size) and size > 0 -> record_preview_written_bytes(size)
+      _other -> :ok
+    end
+  end
+
+  def record_timelapse_file_written(path) when is_binary(path) do
+    case file_size(path) do
+      size when is_integer(size) and size > 0 -> record_timelapse_written_bytes(size)
+      _other -> :ok
+    end
+  end
+
   def record_archive_bytes(camera_name, bytes, segment_unix_ms \\ nil)
 
   def record_archive_bytes(camera_name, bytes, segment_unix_ms)
       when is_binary(camera_name) and is_integer(bytes) and bytes > 0 do
-    record_written_bytes(bytes)
+    record_archive_written_bytes(bytes)
     record_archive_stream_bytes(camera_name, bytes, segment_unix_ms)
     record_archive_commit(camera_name)
   end
@@ -87,12 +109,29 @@ defmodule SesameDvr.DiskFlowMetrics do
 
   def record_deleted_bytes(bytes), do: increment(@deleted_key, bytes)
 
+  def record_retention_logical_delete(bytes) do
+    increment(@retention_logical_delete_tasks_key, 1)
+    record_retention_logical_delete_bytes(bytes)
+  end
+
+  def record_retention_logical_delete_bytes(bytes) do
+    increment(@retention_logical_deleted_key, bytes)
+  end
+
   def counters do
     table = ensure_table()
 
     %{
       writtenBytes: lookup_counter(table, @written_key),
-      deletedBytes: lookup_counter(table, @deleted_key)
+      deletedBytes: lookup_counter(table, @deleted_key),
+      archiveWrittenBytes: lookup_counter(table, @archive_written_key),
+      archiveSegments: lookup_counter(table, @archive_segments_key),
+      previewWrittenBytes: lookup_counter(table, @preview_written_key),
+      previewFiles: lookup_counter(table, @preview_files_key),
+      timelapseWrittenBytes: lookup_counter(table, @timelapse_written_key),
+      timelapseFiles: lookup_counter(table, @timelapse_files_key),
+      retentionLogicalDeletedBytes: lookup_counter(table, @retention_logical_deleted_key),
+      retentionLogicalDeleteTasks: lookup_counter(table, @retention_logical_delete_tasks_key)
     }
   end
 
@@ -181,6 +220,24 @@ defmodule SesameDvr.DiskFlowMetrics do
 
     maybe_record_last_segment_unix_ms(table, camera_name, segment_unix_ms)
     :ok
+  end
+
+  defp record_archive_written_bytes(bytes) do
+    record_written_bytes(bytes)
+    increment(@archive_written_key, bytes)
+    increment(@archive_segments_key, 1)
+  end
+
+  defp record_preview_written_bytes(bytes) do
+    record_written_bytes(bytes)
+    increment(@preview_written_key, bytes)
+    increment(@preview_files_key, 1)
+  end
+
+  defp record_timelapse_written_bytes(bytes) do
+    record_written_bytes(bytes)
+    increment(@timelapse_written_key, bytes)
+    increment(@timelapse_files_key, 1)
   end
 
   defp maybe_record_last_segment_unix_ms(table, camera_name, segment_unix_ms)

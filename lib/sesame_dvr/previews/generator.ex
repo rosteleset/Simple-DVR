@@ -294,7 +294,7 @@ defmodule SesameDvr.Previews.Generator do
         fn ->
           case preview_mp4_export(input_url, preview_path, preview_duration) do
             :ok ->
-              DiskFlowMetrics.record_file_written(preview_path)
+              DiskFlowMetrics.record_preview_file_written(preview_path)
               :ok
 
             {:error, reason} ->
@@ -342,7 +342,7 @@ defmodule SesameDvr.Previews.Generator do
         fn ->
           case preview_jpeg_export(input_url, preview_path, preview_jpeg_width || 0) do
             :ok ->
-              DiskFlowMetrics.record_file_written(preview_path)
+              DiskFlowMetrics.record_preview_file_written(preview_path)
               :ok
 
             {:error, reason} ->

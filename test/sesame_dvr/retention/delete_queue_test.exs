@@ -3,6 +3,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
+  alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.Retention.DeleteQueue
 
   setup do
@@ -19,9 +20,11 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     old_config = Store.get()
     old_env = Map.new(env_keys, &{&1, System.get_env(&1)})
+    DiskFlowMetrics.reset!()
 
     on_exit(fn ->
       :sys.replace_state(Store, fn _state -> old_config end)
+      DiskFlowMetrics.reset!()
 
       Enum.each(old_env, fn
         {key, nil} -> System.delete_env(key)
@@ -48,8 +51,37 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              maxDrainMs: 2_000,
              maxWorkers: 1,
              maxWorkersSource: "storage_volumes",
-             maxTasksPerWorker: 256
+             maxTasksPerWorker: 256,
+             enqueuedFiles: 0,
+             enqueuedDirs: 0,
+             enqueuedBytes: 0,
+             retries: 0
            } = GenServer.call(pid, :stats, 5_000)
+  end
+
+  test "tracks logical enqueue counters without double-counting duplicate tasks" do
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000}
+      )
+
+    path = Path.join(System.tmp_dir!(), "delete-queue-logical.fmp4")
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: path, bytes: :unknown}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: path, bytes: 12}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: path, bytes: 10}})
+
+    assert %{
+             pending: 1,
+             enqueuedFiles: 1,
+             enqueuedDirs: 0,
+             enqueuedBytes: 12
+           } = GenServer.call(pid, :stats, 5_000)
+
+    assert %{retentionLogicalDeletedBytes: 12, retentionLogicalDeleteTasks: 1} =
+             DiskFlowMetrics.counters()
   end
 
   test "uses one background delete worker per enabled storage volume" do
