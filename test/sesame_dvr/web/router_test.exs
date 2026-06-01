@@ -27,6 +27,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Onvif.EventStore
   alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.HLSSessionStore
+  alias SesameDvr.Web.InternalPlaybackToken
   alias SesameDvr.Web.Router
   alias SesameDvr.Web.StatusController
   alias SesameDvr.Storage.CatalogAudit
@@ -2034,6 +2035,14 @@ defmodule SesameDvr.Web.RouterTest do
   end
 
   test "checks static auth on preview endpoints", %{camera_name: camera_name} do
+    old_export_fun = Application.fetch_env(:sesame_dvr, :archive_export_nif_fun)
+    old_management_token = Application.fetch_env(:sesame_dvr, :management_token)
+
+    on_exit(fn ->
+      restore_app_env(:archive_export_nif_fun, old_export_fun)
+      restore_app_env(:management_token, old_management_token)
+    end)
+
     :sys.replace_state(Store, fn config ->
       updated_cameras =
         Enum.map(config.cameras, fn
@@ -2109,6 +2118,37 @@ defmodule SesameDvr.Web.RouterTest do
       |> Router.call([])
 
     assert denied_archive_mp4_conn.status == 403
+
+    parent = self()
+
+    Application.put_env(:sesame_dvr, :management_token, "management-token")
+
+    Application.put_env(:sesame_dvr, :archive_export_nif_fun, fn playlist_url, tmp_file ->
+      send(parent, {:archive_export_url, playlist_url})
+      File.write!(tmp_file, "exported-mp4")
+      :ok
+    end)
+
+    allowed_archive_mp4_conn =
+      conn(:get, "/#{camera_name}/archive-#{first_unix}-4.mp4")
+      |> put_req_header("authorization", "Bearer management-token")
+      |> Router.call([])
+
+    assert allowed_archive_mp4_conn.status == 200
+    assert allowed_archive_mp4_conn.resp_body == "exported-mp4"
+    assert_receive {:archive_export_url, playlist_url}
+
+    uri = URI.parse(playlist_url)
+    params = URI.decode_query(uri.query || "")
+    assert is_binary(params[InternalPlaybackToken.query_param()])
+    refute Map.has_key?(params, "token")
+
+    internal_playlist_conn =
+      conn(:get, uri.path <> "?" <> uri.query)
+      |> Map.put(:remote_ip, {127, 0, 0, 1})
+      |> Router.call([])
+
+    assert internal_playlist_conn.status == 200
   end
 
   test "serves fMP4 archive playlist through a codec-aware master playlist when ffprobe cache is current",

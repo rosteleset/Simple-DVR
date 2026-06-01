@@ -6,6 +6,7 @@ defmodule SesameDvr.Web.PlaybackAuth do
 
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
+  alias SesameDvr.Web.InternalPlaybackToken
   alias SesameDvr.Web.ManagementAuth
   alias SesameDvr.Web.PlaybackAuthCache
 
@@ -16,7 +17,8 @@ defmodule SesameDvr.Web.PlaybackAuth do
     expected = camera.auth_token || ""
     provided = conn.params["token"] || ""
 
-    if management_playback_bypass?(conn) or static_token_valid?(provided, expected) do
+    if management_playback_bypass?(conn) or internal_playback_bypass?(conn, camera) or
+         static_token_valid?(provided, expected) do
       {:ok, conn}
     else
       {:error, conn, 403, "Forbidden"}
@@ -26,7 +28,7 @@ defmodule SesameDvr.Web.PlaybackAuth do
   def authorize(%Plug.Conn{} = conn, %Camera{auth_mode: "authBackend"} = camera, proto, dvr) do
     conn = Plug.Conn.fetch_query_params(conn)
 
-    if management_playback_bypass?(conn) do
+    if management_playback_bypass?(conn) or internal_playback_bypass?(conn, camera) do
       {:ok, conn}
     else
       case Store.get().auth_backend_url do
@@ -82,6 +84,10 @@ defmodule SesameDvr.Web.PlaybackAuth do
 
   defp management_playback_bypass?(%Plug.Conn{} = conn) do
     ManagementAuth.admin_session_or_token_authorized?(conn)
+  end
+
+  defp internal_playback_bypass?(%Plug.Conn{} = conn, %Camera{} = camera) do
+    InternalPlaybackToken.authorized?(conn, camera.name)
   end
 
   defp call_auth_backend(url, params) do

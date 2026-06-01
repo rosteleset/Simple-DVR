@@ -4,6 +4,7 @@ defmodule SesameDvr.Archive.ExportTest do
   alias SesameDvr.Archive.Export
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
+  alias SesameDvr.Web.InternalPlaybackToken
 
   setup do
     old_store = :sys.get_state(Store)
@@ -48,7 +49,14 @@ defmodule SesameDvr.Archive.ExportTest do
              Export.create("cam1", 1_714_300_000, 12, "http://127.0.0.1:4000", "token=abc")
 
     assert_receive {:nif_export, playlist_url, ^tmp_file}
-    assert playlist_url == "http://127.0.0.1:4000/cam1/index-1714300000-12.fmp4.m3u8?token=abc"
+    uri = URI.parse(playlist_url)
+    params = URI.decode_query(uri.query)
+
+    assert "#{uri.scheme}://#{uri.host}:#{uri.port}#{uri.path}" ==
+             "http://127.0.0.1:4000/cam1/index-1714300000-12.fmp4.m3u8"
+
+    assert params["token"] == "abc"
+    assert is_binary(params[InternalPlaybackToken.query_param()])
     assert File.read!(tmp_file) == "native-mp4"
     assert Path.dirname(tmp_file) == Path.join(dvr_root, "tmp")
 
@@ -69,6 +77,23 @@ defmodule SesameDvr.Archive.ExportTest do
              Export.create("cam1", 1_714_300_000, 12, "http://127.0.0.1:4000")
 
     assert Path.wildcard(Path.join([dvr_root, "tmp", "*.mp4"])) == []
+  end
+
+  test "adds an internal playback token when original query string is empty" do
+    set_export_nif(fn playlist_url, tmp_file ->
+      send(self(), {:nif_export, playlist_url, tmp_file})
+      File.write!(tmp_file, "native-mp4")
+      :ok
+    end)
+
+    assert {:ok, tmp_file} =
+             Export.create("cam1", 1_714_300_000, 12, "http://127.0.0.1:4000")
+
+    assert_receive {:nif_export, playlist_url, ^tmp_file}
+    params = playlist_url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+    assert is_binary(params[InternalPlaybackToken.query_param()])
+
+    File.rm!(tmp_file)
   end
 
   defp set_export_nif(fun) when is_function(fun, 2) do

@@ -4,6 +4,7 @@ defmodule SesameDvr.Web.PlaybackAuthTest do
   import Plug.Test
 
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Web.InternalPlaybackToken
   alias SesameDvr.Web.PlaybackAuth
 
   test "builds Flussonic-compatible auth backend parameters with placeholders" do
@@ -41,5 +42,37 @@ defmodule SesameDvr.Web.PlaybackAuthTest do
     conn = conn(:get, "/cam1/live.m3u8")
 
     assert {:error, ^conn, 403, "Forbidden"} = PlaybackAuth.authorize(conn, camera, "hls", false)
+  end
+
+  test "accepts internal playback tokens only from local requests" do
+    camera = %Camera{
+      name: "cam1",
+      source: "rtsp://example.invalid",
+      auth_mode: "static",
+      auth_token: "viewer-token"
+    }
+
+    query = InternalPlaybackToken.append_query("", camera.name)
+
+    local_conn =
+      conn(:get, "/cam1/index-1-4.fmp4.m3u8?#{query}")
+      |> Map.put(:remote_ip, {127, 0, 0, 1})
+
+    assert {:ok, _conn} = PlaybackAuth.authorize(local_conn, camera, "hls", true)
+
+    external_conn =
+      conn(:get, "/cam1/index-1-4.fmp4.m3u8?#{query}")
+      |> Map.put(:remote_ip, {203, 0, 113, 10})
+
+    assert {:error, _conn, 403, "Forbidden"} =
+             PlaybackAuth.authorize(external_conn, camera, "hls", true)
+
+    forwarded_conn =
+      conn(:get, "/cam1/index-1-4.fmp4.m3u8?#{query}")
+      |> Map.put(:remote_ip, {127, 0, 0, 1})
+      |> Plug.Conn.put_req_header("x-forwarded-for", "203.0.113.10")
+
+    assert {:error, _conn, 403, "Forbidden"} =
+             PlaybackAuth.authorize(forwarded_conn, camera, "hls", true)
   end
 end

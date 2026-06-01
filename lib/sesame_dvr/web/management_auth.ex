@@ -25,6 +25,10 @@ defmodule SesameDvr.Web.ManagementAuth do
 
   def remote_allowed_request?(conn), do: remote_allowed?(conn)
 
+  def local_request?(conn) do
+    local_ip?(conn.remote_ip) and forwarded_ips_local?(conn)
+  end
+
   def default_password_login_allowed?(conn) do
     local_request?(conn) or explicit_token_allowed?(conn)
   end
@@ -83,10 +87,6 @@ defmodule SesameDvr.Web.ManagementAuth do
 
   defp remote_allowed?(conn) do
     SesameDvr.management_allow_remote?() or local_request?(conn)
-  end
-
-  defp local_request?(conn) do
-    local_ip?(conn.remote_ip) and forwarded_ips_local?(conn)
   end
 
   defp forwarded_ips_local?(conn) do

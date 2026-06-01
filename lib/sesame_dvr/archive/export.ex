@@ -6,6 +6,7 @@ defmodule SesameDvr.Archive.Export do
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
   alias SesameDvr.Native.FFmpegIngest
+  alias SesameDvr.Web.InternalPlaybackToken
 
   def create(camera_name, from, duration, base_url, query_string \\ nil) do
     EventLogStore.append(:info, "Archive MP4 export started: #{camera_name}", %{
@@ -16,6 +17,7 @@ defmodule SesameDvr.Archive.Export do
       duration: duration
     })
 
+    query_string = InternalPlaybackToken.append_query(query_string, camera_name)
     playlist_url = playlist_url(base_url, camera_name, from, duration, query_string)
     tmp_file = tmp_file(camera_name)
 
