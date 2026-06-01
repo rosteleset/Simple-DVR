@@ -1414,8 +1414,16 @@ defmodule SesameDvr.Retention.Cleaner do
   defp retention_hour_index_segments(hour_path) do
     # Retention cleanup is already walking known hour directories. Loading an
     # existing hour index is enough here; HourIndex.ensure/3 would rescan the
-    # whole folder to check staleness on every retention tick.
-    HourIndex.load(hour_path)
+    # whole folder, and default HourIndex.load/2 validates every indexed segment
+    # with filesystem metadata calls. On 1000-stream multi-volume nodes the
+    # boundary-hour cleanup path can touch thousands of hour indexes per pass, so
+    # retention deliberately trusts the index and lets best-effort delete/orphan
+    # cleanup handle stale physical files after crashes.
+    HourIndex.load(hour_path,
+      validate_loaded_segments: false,
+      fingerprint_dir_stat: false,
+      fingerprint_samples: false
+    )
   end
 
   defp retention_hour_segments(hour_path, _retention_ms, _active_paths) do
