@@ -283,22 +283,33 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   end
 
   defp flush_mutations(%{mutations: mutations} = state) do
-    mutations
-    |> Map.values()
-    |> Enum.sort_by(&mutation_key/1)
-    |> Enum.reduce_while({:ok, state}, fn mutation, {:ok, state} ->
-      case apply_mutation(mutation, state) do
-        :ok -> {:cont, {:ok, state}}
-        {:error, _reason} = error -> {:halt, {error, state}}
-      end
-    end)
-    |> case do
-      {:ok, state} ->
-        {:ok, %{state | mutations: %{}, dirty_since_ms: nil, flushes: state.flushes + 1}}
+    mutations = mutations |> Map.values() |> Enum.sort_by(&mutation_key/1)
 
-      {{:error, _reason} = error, state} ->
+    case apply_mutations(mutations, state) do
+      {:ok, volume_syncs} ->
+        case sync_volume_cameras(volume_syncs, state) do
+          :ok ->
+            {:ok, %{state | mutations: %{}, dirty_since_ms: nil, flushes: state.flushes + 1}}
+
+          {:error, _reason} = error ->
+            {error, state}
+        end
+
+      {:error, _reason} = error ->
         {error, state}
     end
+  end
+
+  defp apply_mutations(mutations, state) do
+    Enum.reduce_while(mutations, {:ok, %{}}, fn mutation, {:ok, volume_syncs} ->
+      case apply_mutation(mutation, state) do
+        :ok ->
+          {:cont, {:ok, put_volume_sync(volume_syncs, mutation)}}
+
+        {:error, _reason} = error ->
+          {:halt, error}
+      end
+    end)
   end
 
   defp apply_mutation(%{volume: %Volume{} = volume, camera: camera} = mutation, state) do
@@ -326,8 +337,7 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
 
     with :ok <- tombstone_deleted_segments(mutation.upserts, hour_opts),
          :ok <- tombstone_deleted_hours(volume, camera, mutation.delete_hours, camera_opts),
-         {:ok, _camera_indexes} <- CameraIndex.upsert_hours(volume, mutation.upserts, camera_opts),
-         :ok <- sync_volume_camera(volume, camera, writer_id) do
+         {:ok, _camera_indexes} <- CameraIndex.upsert_hours(volume, mutation.upserts, camera_opts) do
       :ok
     end
   end
@@ -357,7 +367,35 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     CameraIndex.tombstone_hours(volume, camera, MapSet.to_list(hour_keys), opts)
   end
 
-  defp sync_volume_camera(volume, camera, writer_id) do
+  defp put_volume_sync(syncs, %{volume: %Volume{} = volume, camera: camera})
+       when is_binary(camera) do
+    key = {volume.id, volume.root}
+
+    Map.update(
+      syncs,
+      key,
+      %{volume: volume, cameras: MapSet.new([camera])},
+      fn sync -> Map.update!(sync, :cameras, &MapSet.put(&1, camera)) end
+    )
+  end
+
+  defp put_volume_sync(syncs, _mutation), do: syncs
+
+  defp sync_volume_cameras(volume_syncs, state) when is_map(volume_syncs) do
+    volume_syncs
+    |> Map.values()
+    |> Enum.sort_by(fn %{volume: %Volume{} = volume} -> {volume.id, volume.root} end)
+    |> Enum.reduce_while(:ok, fn %{volume: volume, cameras: cameras}, :ok ->
+      case sync_volume_cameras(volume, cameras, state) do
+        :ok -> {:cont, :ok}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp sync_volume_cameras(%Volume{} = volume, cameras, state) do
+    writer_id = retention_writer_id(volume, state.shard_index)
+
     opts = [
       writer_id: writer_id,
       load_writer_only: true,
@@ -365,16 +403,51 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
       compression_level: 0
     ]
 
-    case CameraIndex.load(volume, camera, validate_loaded_placements: false) do
-      {:ok, %{hours: hours} = camera_index} when is_map(hours) and map_size(hours) > 0 ->
-        case VolumeIndex.upsert_cameras(volume, %{camera => camera_index}, opts) do
-          {:ok, _volume_index} -> :ok
-          {:error, _reason} = error -> error
-        end
+    # VolumeIndex entries are camera summaries. A retention writer therefore has
+    # to publish the merged post-tombstone camera state, not just its local
+    # tombstone file, otherwise the newest volume summary could hide valid
+    # ingest/catalog data from other writers. We still coalesce this to one or
+    # two volume writes per shard flush instead of writing after every camera.
+    {camera_indexes, deleted_cameras} = volume_camera_updates(volume, cameras)
 
-      _empty_or_missing ->
-        VolumeIndex.tombstone_cameras(volume, [camera], opts)
+    with :ok <- upsert_volume_cameras(volume, camera_indexes, opts),
+         :ok <- tombstone_volume_cameras(volume, deleted_cameras, opts) do
+      :ok
     end
+  end
+
+  defp volume_camera_updates(%Volume{} = volume, cameras) do
+    cameras
+    |> MapSet.to_list()
+    |> Enum.sort()
+    |> Enum.reduce({%{}, []}, fn camera, {camera_indexes, deleted_cameras} ->
+      case CameraIndex.load(volume, camera, validate_loaded_placements: false) do
+        {:ok, %{hours: hours} = camera_index} when is_map(hours) and map_size(hours) > 0 ->
+          {Map.put(camera_indexes, camera, camera_index), deleted_cameras}
+
+        _empty_or_missing ->
+          {camera_indexes, [camera | deleted_cameras]}
+      end
+    end)
+    |> then(fn {camera_indexes, deleted_cameras} ->
+      {camera_indexes, Enum.sort(deleted_cameras)}
+    end)
+  end
+
+  defp upsert_volume_cameras(_volume, camera_indexes, _opts) when map_size(camera_indexes) == 0,
+    do: :ok
+
+  defp upsert_volume_cameras(volume, camera_indexes, opts) do
+    case VolumeIndex.upsert_cameras(volume, camera_indexes, opts) do
+      {:ok, _volume_index} -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp tombstone_volume_cameras(_volume, [], _opts), do: :ok
+
+  defp tombstone_volume_cameras(volume, deleted_cameras, opts) do
+    VolumeIndex.tombstone_cameras(volume, deleted_cameras, opts)
   end
 
   defp retention_writer_id(volume, shard_index) do
@@ -398,6 +471,7 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
         state.force_flush_ms,
         Keyword.get(opts, :force_window?, true)
       )
+      |> stagger_flush_delay_ms(state, now_ms, dirty_since_ms, opts)
 
     %{
       state
@@ -407,6 +481,27 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   end
 
   defp schedule_flush(state, _delay_ms, _opts), do: state
+
+  defp stagger_flush_delay_ms(delay_ms, state, now_ms, dirty_since_ms, opts)
+       when is_integer(delay_ms) and delay_ms > 0 do
+    if Keyword.get(opts, :force_window?, true) do
+      # Retention scheduler ticks are intentionally batched. If many shards
+      # receive work in the same tick, waking them all after the same 30 seconds
+      # recreates a metadata I/O burst; spread shard flushes across the same
+      # delay window while still keeping the queue low priority to ingest.
+      offset_window =
+        delay_ms
+        |> min(force_window_remaining_ms(state.force_flush_ms, now_ms, dirty_since_ms))
+        |> max(0)
+
+      delay_ms + div(offset_window * max(state.shard_index, 0), max(state.shard_count, 1))
+    else
+      delay_ms
+    end
+  end
+
+  defp stagger_flush_delay_ms(delay_ms, _state, _now_ms, _dirty_since_ms, _opts),
+    do: delay_ms
 
   defp flush_delay_with_force_window(delay_ms, _now_ms, _dirty_since_ms, force_ms, true)
        when not is_integer(force_ms) or force_ms <= 0,
@@ -419,6 +514,13 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     force_delay_ms = max(dirty_since_ms + force_ms - now_ms, 0)
     min(delay_ms, force_delay_ms)
   end
+
+  defp force_window_remaining_ms(force_ms, now_ms, dirty_since_ms)
+       when is_integer(force_ms) and force_ms > 0 do
+    max(dirty_since_ms + force_ms - now_ms, 0)
+  end
+
+  defp force_window_remaining_ms(_force_ms, _now_ms, _dirty_since_ms), do: :infinity
 
   defp cancel_timer(%{timer_ref: nil} = state), do: state
 

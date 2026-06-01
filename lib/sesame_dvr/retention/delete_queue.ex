@@ -9,6 +9,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   @default_drain_interval_ms 60_000
   @default_max_ops_per_drain 2_000
+  @default_max_drain_ms 10_000
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -75,6 +76,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
            @default_max_ops_per_drain,
            1
          ),
+       max_drain_ms:
+         option_int(
+           opts,
+           :max_drain_ms,
+           :retention_delete_queue_max_drain_ms,
+           @default_max_drain_ms,
+           0
+         ),
        deleted_files: 0,
        deleted_dirs: 0,
        deleted_bytes: 0,
@@ -104,6 +113,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
        pending: map_size(state.tasks),
        drainIntervalMs: state.drain_interval_ms,
        maxOpsPerDrain: state.max_ops_per_drain,
+       maxDrainMs: state.max_drain_ms,
        deletedFiles: state.deleted_files,
        deletedDirs: state.deleted_dirs,
        deletedBytes: state.deleted_bytes,
@@ -168,48 +178,69 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp drain_once(state) do
-    {batch, state} = take_batch(state, state.max_ops_per_drain)
-
-    Enum.reduce(batch, {:ok, state}, fn task, {_reply, state} ->
-      case delete_task(task) do
-        {:ok, counters} ->
-          {:ok, apply_delete_counters(state, counters)}
-
-        {:error, reason} ->
-          Logger.warning(
-            "retention delete queue failed path=#{task.path} reason=#{inspect(reason)}"
-          )
-
-          state =
-            state
-            |> Map.update!(:failures, &(&1 + 1))
-            |> enqueue_task(task)
-
-          {{:error, reason}, state}
-      end
-    end)
+    drain_next(state, state.max_ops_per_drain, System.monotonic_time(:millisecond), :ok)
   end
 
-  defp take_batch(state, remaining), do: take_batch(state, remaining, [])
+  defp drain_next(state, remaining, _started_ms, reply) when remaining <= 0, do: {reply, state}
 
-  defp take_batch(state, remaining, acc) when remaining <= 0, do: {Enum.reverse(acc), state}
+  defp drain_next(state, remaining, started_ms, reply) do
+    if drain_time_exhausted?(started_ms, state.max_drain_ms) do
+      {reply, state}
+    else
+      case pop_task(state) do
+        {:empty, state} ->
+          {reply, state}
 
-  defp take_batch(%{order: order} = state, remaining, acc) do
+        {task, state} ->
+          case delete_task(task) do
+            {:ok, counters} ->
+              state = apply_delete_counters(state, counters)
+              drain_next(state, remaining - 1, started_ms, :ok)
+
+            {:error, reason} ->
+              Logger.warning(
+                "retention delete queue failed path=#{task.path} reason=#{inspect(reason)}"
+              )
+
+              state =
+                state
+                |> Map.update!(:failures, &(&1 + 1))
+                |> enqueue_task(task)
+
+              {{:error, reason}, state}
+          end
+      end
+    end
+  end
+
+  defp pop_task(%{order: order} = state) do
     case :queue.out(order) do
       {{:value, key}, order} ->
         state = %{state | order: order, queued_keys: MapSet.delete(state.queued_keys, key)}
 
         case Map.pop(state.tasks, key) do
           {nil, tasks} ->
-            take_batch(%{state | tasks: tasks}, remaining, acc)
+            pop_task(%{state | tasks: tasks})
 
           {task, tasks} ->
-            take_batch(%{state | tasks: tasks}, remaining - 1, [task | acc])
+            {task, %{state | tasks: tasks}}
         end
 
       {:empty, _order} ->
-        {Enum.reverse(acc), %{state | order: :queue.new(), queued_keys: MapSet.new()}}
+        {:empty, %{state | order: :queue.new(), queued_keys: MapSet.new()}}
     end
+  end
+
+  defp drain_time_exhausted?(_started_ms, max_drain_ms)
+       when not is_integer(max_drain_ms) or max_drain_ms <= 0 do
+    false
+  end
+
+  defp drain_time_exhausted?(started_ms, max_drain_ms) do
+    # Retention may enqueue thousands of physical deletes at once. Cap each
+    # background drain window so cleanup frees space steadily without occupying
+    # the filesystem metadata path continuously while ingest is writing.
+    System.monotonic_time(:millisecond) - started_ms >= max_drain_ms
   end
 
   defp delete_task(%{type: :file, path: path, bytes: bytes}) do
