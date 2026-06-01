@@ -168,11 +168,19 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp merge_bytes(_left, right), do: right
 
   defp drain_all(state) do
+    # Synchronous flush is an operator/test escape hatch: it should drain the
+    # current backlog regardless of the periodic batch cap, but it must not
+    # rewrite the steady-state limit used by background retention drains.
+    max_ops_per_drain = state.max_ops_per_drain
+
     case drain_once(%{state | max_ops_per_drain: max(map_size(state.tasks), 1)}) do
       {:ok, state} ->
+        state = %{state | max_ops_per_drain: max_ops_per_drain}
+
         if map_size(state.tasks) == 0, do: {:ok, state}, else: drain_all(state)
 
       {{:error, _reason} = error, state} ->
+        state = %{state | max_ops_per_drain: max_ops_per_drain}
         {error, state}
     end
   end
