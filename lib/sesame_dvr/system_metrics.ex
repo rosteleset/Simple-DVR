@@ -20,6 +20,7 @@ defmodule SesameDvr.SystemMetrics do
   @cache_table __MODULE__.Cache
   @snapshot_cache_ttl_ms 5_000
   @disk_snapshot_cache_ttl_ms 10_000
+  @retention_queue_snapshot_timeout_ms 500
   @beam_top_limit 20
   @beam_state_sample_limit 20
   @state_get_timeout_ms 50
@@ -99,8 +100,11 @@ defmodule SesameDvr.SystemMetrics do
 
   defp retention_snapshot do
     RetentionScheduler.metrics()
-    |> Map.put(:deleteQueue, RetentionDeleteQueue.stats(50))
-    |> Map.put(:indexMutationQueue, RetentionIndexMutationQueue.stats(50))
+    |> Map.put(:deleteQueue, RetentionDeleteQueue.stats(@retention_queue_snapshot_timeout_ms))
+    |> Map.put(
+      :indexMutationQueue,
+      RetentionIndexMutationQueue.stats(@retention_queue_snapshot_timeout_ms)
+    )
   rescue
     _error -> %{status: "unavailable"}
   catch
