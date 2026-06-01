@@ -539,6 +539,27 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(segments["cam-catalog-cache-2"])
   end
 
+  test "treats high max-usage volumes as pressure before the write-stop boundary" do
+    old_headroom = Application.get_env(:sesame_dvr, :retention_volume_pressure_headroom_percent)
+    old_min = Application.get_env(:sesame_dvr, :retention_volume_pressure_min_percent)
+
+    Application.put_env(:sesame_dvr, :retention_volume_pressure_headroom_percent, 10)
+    Application.put_env(:sesame_dvr, :retention_volume_pressure_min_percent, 85)
+
+    on_exit(fn ->
+      restore_app_env(:retention_volume_pressure_headroom_percent, old_headroom)
+      restore_app_env(:retention_volume_pressure_min_percent, old_min)
+    end)
+
+    assert Cleaner.volume_high_usage_threshold_for_test(%{maxUsagePercent: 98}) == 88.0
+    assert Cleaner.volume_high_usage_for_test?(%{maxUsagePercent: 98}, 88.0)
+    refute Cleaner.volume_high_usage_for_test?(%{maxUsagePercent: 98}, 87.9)
+
+    assert Cleaner.volume_high_usage_threshold_for_test(%{maxUsagePercent: 90}) == 85.0
+    assert Cleaner.volume_high_usage_threshold_for_test(%{maxUsagePercent: 80}) == 80.0
+    assert Cleaner.volume_high_usage_threshold_for_test(%{}) == 90.0
+  end
+
   test "prunes lazy retention catalog camera hour maps independently from volume cache", %{
     dvr_root: dvr_root
   } do

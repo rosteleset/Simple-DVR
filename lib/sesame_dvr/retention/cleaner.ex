@@ -27,6 +27,8 @@ defmodule SesameDvr.Retention.Cleaner do
   @retention_catalog_cache_table :sesame_dvr_retention_catalog_cache
   @default_retention_catalog_cache_ttl_ms 300_000
   @default_retention_catalog_camera_cache_ttl_ms 300_000
+  @default_volume_pressure_headroom_percent 10.0
+  @default_volume_pressure_min_percent 85.0
   @default_retention_catalog_lookup_enabled true
   @default_retention_filesystem_fallback_enabled false
 
@@ -2288,14 +2290,69 @@ defmodule SesameDvr.Retention.Cleaner do
   defp numeric_percent(_value), do: 0.0
 
   defp volume_high_usage?(volume, used_percent) when is_number(used_percent) do
-    threshold =
-      case Map.get(volume, :maxUsagePercent) do
-        value when is_integer(value) -> value / 1
-        value when is_float(value) -> value
-        _other -> 90.0
-      end
+    threshold = volume_high_usage_threshold(volume)
 
     used_percent >= threshold
+  end
+
+  defp volume_high_usage_threshold(volume) do
+    max_usage = volume_max_usage_percent(volume)
+
+    cond do
+      is_number(max_usage) ->
+        # `maxUsagePercent` is a write-stop boundary, not the point where
+        # retention should first speed up. Keep configurable headroom so a
+        # 1000-stream node can finish a cursor pass before disks become full.
+        floor =
+          min(
+            max_usage,
+            retention_volume_pressure_min_percent()
+          )
+
+        max(max_usage - retention_volume_pressure_headroom_percent(), floor)
+
+      true ->
+        90.0
+    end
+  end
+
+  if Code.ensure_loaded?(Mix) and function_exported?(Mix, :env, 0) and Mix.env() == :test do
+    def volume_high_usage_threshold_for_test(volume), do: volume_high_usage_threshold(volume)
+
+    def volume_high_usage_for_test?(volume, used_percent),
+      do: volume_high_usage?(volume, used_percent)
+  end
+
+  defp volume_max_usage_percent(volume) do
+    case Map.get(volume, :maxUsagePercent) do
+      value when is_integer(value) -> value / 1
+      value when is_float(value) -> value
+      _other -> nil
+    end
+  end
+
+  defp retention_volume_pressure_headroom_percent do
+    case Application.get_env(
+           :sesame_dvr,
+           :retention_volume_pressure_headroom_percent,
+           @default_volume_pressure_headroom_percent
+         ) do
+      value when is_integer(value) and value >= 0 -> value / 1
+      value when is_float(value) and value >= 0 -> value
+      _other -> @default_volume_pressure_headroom_percent
+    end
+  end
+
+  defp retention_volume_pressure_min_percent do
+    case Application.get_env(
+           :sesame_dvr,
+           :retention_volume_pressure_min_percent,
+           @default_volume_pressure_min_percent
+         ) do
+      value when is_integer(value) and value >= 0 -> value / 1
+      value when is_float(value) and value >= 0 -> value
+      _other -> @default_volume_pressure_min_percent
+    end
   end
 
   defp retention_volume_status_opts(opts) do
