@@ -51,6 +51,53 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
     assert second_entry.discontinuity == true
   end
 
+  test "can keep self-initializing fmp4 entries continuous for live HLS rewrite" do
+    {config, camera_name, root} = config_fixture()
+
+    first = write_fmp4(root, camera_name, "2024/06/15/14/1000.fmp4", 100, fragments: 2)
+    second = write_fmp4(root, camera_name, "2024/06/15/14/1004.fmp4", 200, fragments: 3)
+
+    entries =
+      PlaylistEntries.build(
+        config,
+        camera_name,
+        [
+          %{
+            relative: "2024/06/15/14/1000.fmp4",
+            unix: 1000,
+            duration: 4,
+            layout: :archive_fmp4
+          },
+          %{
+            relative: "2024/06/15/14/1004.fmp4",
+            unix: 1004,
+            duration: 5,
+            layout: :archive_fmp4
+          }
+        ],
+        self_initializing_fmp4_timeline: :continuous
+      )
+
+    assert [
+             %{
+               segment_uri: "/dvr/cam1/2024/06/15/14/1000.mp4?base_us=0&frag_seq=0",
+               segment_byterange: %{offset: first_init_length, length: first_media_length},
+               fragment_count: 2
+             },
+             %{
+               segment_uri: "/dvr/cam1/2024/06/15/14/1004.mp4?base_us=4000000&frag_seq=2",
+               segment_byterange: %{offset: second_init_length, length: second_media_length},
+               fragment_count: 3
+             }
+           ] = entries
+
+    assert first_init_length == first.init_length
+    assert first_media_length == first.media_length
+    assert second_init_length == second.init_length
+    assert second_media_length == second.media_length
+    refute Enum.any?(entries, &Map.get(&1, :discontinuity))
+  end
+
   test "uses persisted byte-range metadata for self-initializing fmp4 segments" do
     {config, camera_name, _root} = config_fixture()
 

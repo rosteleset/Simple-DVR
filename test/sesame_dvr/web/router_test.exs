@@ -17,6 +17,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.SegmentIndex
+  alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.Ingest.PushEndpoint
@@ -120,6 +121,56 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~ "#EXTM3U"
     assert conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
     assert conn.resp_body =~ "/dvr/#{camera_name}/#{@second_hls_relative}"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}?base_us=0&frag_seq=0"
+
+    assert conn.resp_body =~
+             "/dvr/#{camera_name}/#{@second_hls_relative}?base_us=4000000&frag_seq=1"
+  end
+
+  test "keeps live fMP4 rewrite timeline stable across sliding playlist updates", %{
+    camera_name: camera_name,
+    segments_root: segments_root
+  } do
+    :sys.replace_state(Store, fn config -> %{config | live_window: 2} end)
+
+    first_conn = conn(:get, "/#{camera_name}/live.m3u8") |> Router.call([])
+
+    assert first_conn.status == 200
+
+    assert first_conn.resp_body =~
+             "/dvr/#{camera_name}/#{@first_hls_relative}?base_us=0&frag_seq=0"
+
+    assert first_conn.resp_body =~
+             "/dvr/#{camera_name}/#{@second_hls_relative}?base_us=4000000&frag_seq=1"
+
+    write_fmp4(segments_root, camera_name, @third_relative, 300)
+
+    third_path = Path.join([segments_root, camera_name, @third_relative])
+
+    SegmentIndex.segment_created(camera_name, third_path, %{
+      relative: @third_relative,
+      layout: :archive_fmp4,
+      unix: @third_unix,
+      unix_ms: @third_ms,
+      hour_key: Path.dirname(@third_relative),
+      duration: 4,
+      duration_exact: true,
+      fragment_count: 1,
+      writer_committed: true
+    })
+
+    assert :ok = wait_for_latest_basename(camera_name, Path.basename(third_path))
+
+    second_conn = conn(:get, "/#{camera_name}/live.m3u8") |> Router.call([])
+
+    assert second_conn.status == 200
+    refute second_conn.resp_body =~ @first_hls_relative
+
+    assert second_conn.resp_body =~
+             "/dvr/#{camera_name}/#{@second_hls_relative}?base_us=4000000&frag_seq=1"
+
+    assert second_conn.resp_body =~
+             "/dvr/#{camera_name}/#{@third_hls_relative}?base_us=8000000&frag_seq=2"
   end
 
   test "serves failover health for local management requests", %{camera_name: camera_name} do
@@ -285,11 +336,16 @@ defmodule SesameDvr.Web.RouterTest do
     assert media_conn.resp_body =~
              ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{@first_hls_relative}",BYTERANGE=)
 
-    assert media_conn.resp_body =~
+    refute media_conn.resp_body =~
              ~s(#EXT-X-MAP:URI="/dvr/#{camera_name}/#{@second_hls_relative}",BYTERANGE=)
 
     assert media_conn.resp_body =~ "#EXT-X-BYTERANGE"
-    assert media_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
+
+    assert media_conn.resp_body =~
+             "/dvr/#{camera_name}/#{@first_hls_relative}?base_us=0&frag_seq=0"
+
+    assert media_conn.resp_body =~
+             "/dvr/#{camera_name}/#{@second_hls_relative}?base_us=4000000&frag_seq=1"
 
     alias_conn =
       conn(:get, "/#{camera_name}/live.m3u8?media=0&token=secret-token")
@@ -1168,6 +1224,33 @@ defmodule SesameDvr.Web.RouterTest do
       |> Router.call([])
 
     assert conn.status == 404
+  end
+
+  test "rewrites DVR fMP4 media byte-ranges when live HLS timeline params are present", %{
+    camera_name: camera_name,
+    segments_root: segments_root
+  } do
+    path = Path.join([segments_root, camera_name, @first_relative])
+
+    assert {:ok, %{init: %{length: init_length}, media: %{length: media_length}}} =
+             MP4SegmentInfo.for_file(path)
+
+    conn =
+      conn(
+        :get,
+        "/dvr/#{camera_name}/#{@first_hls_relative}?base_us=4000000&frag_seq=7"
+      )
+      |> put_req_header("range", "bytes=#{init_length}-#{init_length + media_length - 1}")
+      |> Router.call([])
+
+    assert conn.status == 206
+
+    assert get_resp_header(conn, "content-range") == [
+             "bytes #{init_length}-#{init_length + media_length - 1}/#{init_length + media_length}"
+           ]
+
+    assert conn.resp_body =~ "mfhd" <> <<0, 0, 0, 0, 7::32>>
+    assert conn.resp_body =~ "tfdt" <> <<1, 0, 0, 0, 360_000::64>>
   end
 
   test "returns observed HLS client sessions", %{camera_name: camera_name} do

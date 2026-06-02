@@ -379,6 +379,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         reconcile_reason: nil,
         live_sequence_by_identity: %{},
         live_sequence_next: 0,
+        live_hls_timeline_by_identity: %{},
         pending_retention_delete: empty_retention_delete(),
         total_count: 0,
         latest_entry: nil,
@@ -1097,7 +1098,11 @@ defmodule SesameDvr.DVR.SegmentIndex do
     case live_entries_reply_elixir(state, window) do
       %{entries: entries, total_count: total_count} when entries != [] ->
         {media_sequence, state} = assign_live_media_sequence(state, entries, total_count)
-        {{:ok, entries, media_sequence, state.segment_duration}, state}
+        {base_time_us, fragment_sequence, state} = assign_live_hls_timeline(state, entries)
+        state = remember_live_hls_timeline(state, entries, base_time_us, fragment_sequence)
+
+        {{:ok, entries, media_sequence, state.segment_duration, base_time_us, fragment_sequence},
+         state}
 
       _other ->
         {:error, state}
@@ -1111,7 +1116,11 @@ defmodule SesameDvr.DVR.SegmentIndex do
     case overlay_live_entries(%{entries: entries, total_count: total_count}, state, window) do
       %{entries: entries, total_count: total_count} ->
         {media_sequence, state} = assign_live_media_sequence(state, entries, total_count)
-        {{:ok, entries, media_sequence, state.segment_duration}, state}
+        {base_time_us, fragment_sequence, state} = assign_live_hls_timeline(state, entries)
+        state = remember_live_hls_timeline(state, entries, base_time_us, fragment_sequence)
+
+        {{:ok, entries, media_sequence, state.segment_duration, base_time_us, fragment_sequence},
+         state}
 
       _other ->
         {:error, state}
@@ -1299,8 +1308,18 @@ defmodule SesameDvr.DVR.SegmentIndex do
              config,
              opts
            ),
-         playlist_entries <- PlaylistEntries.build(config, state.camera.name, entries),
          {media_sequence, state} <- assign_live_media_sequence(state, entries, total_count),
+         {base_time_us, fragment_sequence, state} <- assign_live_hls_timeline(state, entries),
+         playlist_entries <-
+           live_playlist_entries(
+             config,
+             state.camera.name,
+             entries,
+             base_time_us,
+             fragment_sequence
+           ),
+         state <-
+           remember_live_hls_timeline(state, playlist_entries, base_time_us, fragment_sequence),
          {:ok, playlist} <-
            PlaylistBuilder.build_entries_checked(
              playlist_entries,
@@ -1520,9 +1539,17 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp hot_live_playlist_snapshot(camera_name, window) do
     with {:ok, config} <- explicit_storage_config(),
-         {:ok, entries, media_sequence, segment_duration} <-
+         {:ok, entries, media_sequence, segment_duration, base_time_us, fragment_sequence} <-
            call_segment_index(camera_name, {:hot_live_playlist_snapshot, window}) do
-      build_live_playlist(config, camera_name, entries, media_sequence, segment_duration)
+      build_live_playlist(
+        config,
+        camera_name,
+        entries,
+        media_sequence,
+        segment_duration,
+        base_time_us,
+        fragment_sequence
+      )
     else
       _other -> :error
     end
@@ -1535,19 +1562,34 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp catalog_live_playlist_snapshot(camera_name, window) do
     with {:ok, %{config: config, entries: entries, total_count: total_count}} <-
            catalog_live_entries_snapshot(camera_name, window) do
-      {entries, media_sequence, segment_duration} =
+      {entries, media_sequence, segment_duration, base_time_us, fragment_sequence} =
         case call_segment_index(
                camera_name,
                {:catalog_live_playlist_snapshot, entries, total_count, window}
              ) do
           {:ok, overlay_entries, sequence, duration} ->
-            {overlay_entries, sequence, duration}
+            {overlay_entries, sequence, duration,
+             live_hls_fallback_base_time_us(sequence, duration), max(sequence, 0)}
+
+          {:ok, overlay_entries, sequence, duration, base_time_us, fragment_sequence} ->
+            {overlay_entries, sequence, duration, base_time_us, fragment_sequence}
 
           _other ->
-            {entries, max(total_count - length(entries), 0), config.segment_duration}
+            sequence = max(total_count - length(entries), 0)
+
+            {entries, sequence, config.segment_duration,
+             live_hls_fallback_base_time_us(sequence, config.segment_duration), sequence}
         end
 
-      build_live_playlist(config, camera_name, entries, media_sequence, segment_duration)
+      build_live_playlist(
+        config,
+        camera_name,
+        entries,
+        media_sequence,
+        segment_duration,
+        base_time_us,
+        fragment_sequence
+      )
     else
       _other -> :error
     end
@@ -1557,9 +1599,18 @@ defmodule SesameDvr.DVR.SegmentIndex do
     :exit, _reason -> :error
   end
 
-  defp build_live_playlist(config, camera_name, entries, media_sequence, segment_duration) do
+  defp build_live_playlist(
+         config,
+         camera_name,
+         entries,
+         media_sequence,
+         segment_duration,
+         base_time_us,
+         fragment_sequence
+       ) do
     with true <- is_list(entries),
-         playlist_entries <- PlaylistEntries.build(config, camera_name, entries),
+         playlist_entries <-
+           live_playlist_entries(config, camera_name, entries, base_time_us, fragment_sequence),
          {:ok, playlist} <-
            PlaylistBuilder.build_entries_checked(
              playlist_entries,
@@ -1572,6 +1623,25 @@ defmodule SesameDvr.DVR.SegmentIndex do
       _other -> :error
     end
   end
+
+  defp live_playlist_entries(config, camera_name, entries, base_time_us, fragment_sequence) do
+    PlaylistEntries.build(config, camera_name, entries,
+      self_initializing_fmp4_timeline: :continuous,
+      self_initializing_fmp4_base_us: base_time_us,
+      self_initializing_fmp4_frag_seq: fragment_sequence
+    )
+  end
+
+  defp live_hls_fallback_base_time_us(media_sequence, segment_duration)
+       when is_integer(media_sequence) and media_sequence > 0 and is_number(segment_duration) and
+              segment_duration > 0 do
+    segment_duration
+    |> Kernel.*(media_sequence)
+    |> Kernel.*(1_000_000)
+    |> round()
+  end
+
+  defp live_hls_fallback_base_time_us(_media_sequence, _segment_duration), do: 0
 
   defp overlay_live_entries(
          %{entries: entries, total_count: total_count},
@@ -1803,7 +1873,13 @@ defmodule SesameDvr.DVR.SegmentIndex do
     media_sequence = max(total_count, 0)
     next_sequence = max(Map.get(state, :live_sequence_next, 0), media_sequence)
 
-    {media_sequence, %{state | live_sequence_by_identity: %{}, live_sequence_next: next_sequence}}
+    {media_sequence,
+     %{
+       state
+       | live_sequence_by_identity: %{},
+         live_sequence_next: next_sequence,
+         live_hls_timeline_by_identity: %{}
+     }}
   end
 
   defp assign_live_media_sequence(state, entries, total_count) do
@@ -1832,6 +1908,93 @@ defmodule SesameDvr.DVR.SegmentIndex do
     {media_sequence,
      %{state | live_sequence_by_identity: next_sequences, live_sequence_next: next_sequence}}
   end
+
+  defp assign_live_hls_timeline(state, entries) do
+    previous_timeline = Map.get(state, :live_hls_timeline_by_identity, %{})
+
+    {base_time_us, fragment_sequence} =
+      case first_known_live_hls_timeline(entries, previous_timeline) do
+        {%{base_time_us: known_base_time_us, fragment_sequence: known_fragment_sequence}, index} ->
+          prefix = Enum.take(entries, index)
+
+          {
+            max(
+              known_base_time_us - live_hls_entries_duration_us(prefix, state.segment_duration),
+              0
+            ),
+            max(known_fragment_sequence - live_hls_entries_fragment_count(prefix), 0)
+          }
+
+        nil ->
+          {0, 0}
+      end
+
+    {base_time_us, fragment_sequence, state}
+  end
+
+  defp first_known_live_hls_timeline(entries, previous_timeline) do
+    entries
+    |> Enum.with_index()
+    |> Enum.find_value(fn {entry, index} ->
+      case Map.fetch(previous_timeline, reply_entry_identity(entry)) do
+        {:ok, timeline} -> {timeline, index}
+        :error -> nil
+      end
+    end)
+  end
+
+  defp remember_live_hls_timeline(state, playlist_entries, base_time_us, fragment_sequence) do
+    {entries, _next} =
+      Enum.map_reduce(playlist_entries, {base_time_us, fragment_sequence}, fn entry,
+                                                                              {entry_base_time_us,
+                                                                               entry_fragment_sequence} ->
+        timeline = %{
+          base_time_us: entry_base_time_us,
+          fragment_sequence: entry_fragment_sequence
+        }
+
+        next = {
+          entry_base_time_us + live_hls_entry_duration_us(entry, state.segment_duration),
+          entry_fragment_sequence + live_hls_entry_fragment_count(entry)
+        }
+
+        {{reply_entry_identity(entry), timeline}, next}
+      end)
+
+    %{state | live_hls_timeline_by_identity: Map.new(entries)}
+  end
+
+  defp live_hls_entries_duration_us(entries, segment_duration) do
+    Enum.reduce(entries, 0, fn entry, acc ->
+      acc + live_hls_entry_duration_us(entry, segment_duration)
+    end)
+  end
+
+  defp live_hls_entry_duration_us(entry, segment_duration) do
+    duration =
+      case Map.get(entry, :duration) do
+        value when is_number(value) and value > 0 -> value
+        _other -> segment_duration
+      end
+
+    duration
+    |> Kernel.*(1_000_000)
+    |> round()
+    |> max(0)
+  end
+
+  defp live_hls_entries_fragment_count(entries) do
+    Enum.reduce(entries, 0, fn entry, acc ->
+      acc + live_hls_entry_fragment_count(entry)
+    end)
+  end
+
+  defp live_hls_entry_fragment_count(%{fragment_count: fragment_count})
+       when is_integer(fragment_count) and fragment_count > 0 do
+    fragment_count
+  end
+
+  defp live_hls_entry_fragment_count(_entry), do: 1
 
   defp first_known_live_sequence(entries, previous_sequences) do
     entries

@@ -14,7 +14,8 @@ defmodule SesameDvr.DVR.PlaylistEntries do
     segment_entries
     |> Enum.flat_map(&playlist_entry(config, camera_name, segments_root, &1, opts))
     |> normalize_playlist_durations(config.segment_duration)
-    |> mark_discontinuities(config.segment_duration)
+    |> mark_discontinuities(config.segment_duration, opts)
+    |> maybe_put_continuous_self_initializing_fmp4_timeline(config.segment_duration, opts)
   end
 
   def build_from_segments_root(
@@ -28,7 +29,8 @@ defmodule SesameDvr.DVR.PlaylistEntries do
     segment_entries
     |> Enum.flat_map(&playlist_entry(nil, camera_name, segments_root, &1, opts))
     |> normalize_playlist_durations(segment_duration)
-    |> mark_discontinuities(segment_duration)
+    |> mark_discontinuities(segment_duration, opts)
+    |> maybe_put_continuous_self_initializing_fmp4_timeline(segment_duration, opts)
   end
 
   defp normalize_playlist_durations(entries, segment_duration) do
@@ -335,11 +337,11 @@ defmodule SesameDvr.DVR.PlaylistEntries do
 
   defp maybe_put_exact_duration(entry, _info), do: entry
 
-  defp mark_discontinuities(entries, segment_duration) do
+  defp mark_discontinuities(entries, segment_duration, opts) do
     {marked, _previous} =
       Enum.map_reduce(entries, nil, fn entry, previous ->
         entry =
-          if discontinuity?(previous, entry, segment_duration) do
+          if discontinuity?(previous, entry, segment_duration, opts) do
             Map.put(entry, :discontinuity, true)
           else
             entry
@@ -351,14 +353,22 @@ defmodule SesameDvr.DVR.PlaylistEntries do
     marked
   end
 
-  defp discontinuity?(nil, _entry, _segment_duration), do: false
+  defp discontinuity?(nil, _entry, _segment_duration, _opts), do: false
 
-  defp discontinuity?(previous, entry, segment_duration) do
+  defp discontinuity?(previous, entry, segment_duration, opts) do
     archive_gap?(previous, entry, segment_duration) or timeline_reset?(previous, entry) or
-      self_initializing_fmp4_continuation?(previous, entry)
+      self_initializing_fmp4_continuation?(previous, entry, opts)
   end
 
-  defp self_initializing_fmp4_continuation?(previous, entry) do
+  defp self_initializing_fmp4_continuation?(previous, entry, opts) do
+    if continuous_self_initializing_fmp4_timeline?(opts) do
+      false
+    else
+      discontinuous_self_initializing_fmp4_continuation?(previous, entry)
+    end
+  end
+
+  defp discontinuous_self_initializing_fmp4_continuation?(previous, entry) do
     # Archive .fmp4 files are self-initializing and remain playable as
     # standalone files. Treating consecutive files as one continuous HLS fMP4
     # timeline makes VLC expect a single global mfhd sequence and breaks sliding
@@ -367,6 +377,115 @@ defmodule SesameDvr.DVR.PlaylistEntries do
     self_initializing_key?(Map.get(previous, :init_discontinuity_key)) and
       self_initializing_key?(Map.get(entry, :init_discontinuity_key))
   end
+
+  defp maybe_put_continuous_self_initializing_fmp4_timeline(entries, segment_duration, opts) do
+    if continuous_self_initializing_fmp4_timeline?(opts) do
+      initial_base_time_us = non_negative_integer_opt(opts, :self_initializing_fmp4_base_us, 0)
+
+      initial_fragment_sequence =
+        non_negative_integer_opt(opts, :self_initializing_fmp4_frag_seq, 0)
+
+      {entries, _state} =
+        Enum.map_reduce(entries, {initial_base_time_us, initial_fragment_sequence, :first}, fn
+          entry, {media_cursor_us, fragment_sequence, previous_key} ->
+            current_key = Map.get(entry, :init_discontinuity_key)
+
+            # Ordinary live HLS must look like one continuous fMP4 timeline for
+            # VLC. The stored archive files are still independent self-initializing
+            # MP4s, so media byte-range requests carry base_us/frag_seq and the
+            # /dvr route rewrites tfdt/mfhd just for that HLS response.
+            {entry_media_cursor_us, entry_fragment_sequence} =
+              if hls_timeline_reset?(previous_key, current_key, entry) do
+                {0, 0}
+              else
+                {media_cursor_us, fragment_sequence}
+              end
+
+            entry =
+              maybe_put_self_initializing_rewrite_query(
+                entry,
+                entry_media_cursor_us,
+                entry_fragment_sequence
+              )
+
+            duration_us =
+              entry
+              |> entry_duration(segment_duration)
+              |> duration_to_us()
+
+            fragment_count = entry_fragment_count(entry)
+
+            {entry,
+             {entry_media_cursor_us + duration_us, entry_fragment_sequence + fragment_count,
+              current_key}}
+        end)
+
+      entries
+    else
+      entries
+    end
+  end
+
+  defp non_negative_integer_opt(opts, key, default) do
+    case Keyword.get(opts, key, default) do
+      value when is_integer(value) and value >= 0 -> value
+      _other -> default
+    end
+  end
+
+  defp hls_timeline_reset?(:first, _current_key, _entry), do: false
+
+  defp hls_timeline_reset?(previous_key, current_key, entry) do
+    Map.get(entry, :discontinuity) == true or previous_key != current_key
+  end
+
+  defp maybe_put_self_initializing_rewrite_query(
+         %{segment_uri: segment_uri, segment_byterange: segment_byterange} = entry,
+         base_time_us,
+         fragment_sequence
+       )
+       when is_binary(segment_uri) and is_map(segment_byterange) and is_integer(base_time_us) and
+              is_integer(fragment_sequence) do
+    if self_initializing_key?(Map.get(entry, :init_discontinuity_key)) do
+      Map.put(
+        entry,
+        :segment_uri,
+        append_query_params(segment_uri, [
+          {"base_us", Integer.to_string(base_time_us)},
+          {"frag_seq", Integer.to_string(fragment_sequence)}
+        ])
+      )
+    else
+      entry
+    end
+  end
+
+  defp maybe_put_self_initializing_rewrite_query(entry, _base_time_us, _fragment_sequence),
+    do: entry
+
+  defp append_query_params(uri, params) when is_binary(uri) and is_list(params) do
+    separator = if String.contains?(uri, "?"), do: "&", else: "?"
+    uri <> separator <> URI.encode_query(params)
+  end
+
+  defp continuous_self_initializing_fmp4_timeline?(opts) do
+    Keyword.get(opts, :self_initializing_fmp4_timeline) == :continuous
+  end
+
+  defp duration_to_us(duration) when is_number(duration) and duration > 0 do
+    duration
+    |> Kernel.*(1_000_000)
+    |> round()
+  end
+
+  defp duration_to_us(_duration), do: 0
+
+  defp entry_fragment_count(%{fragment_count: fragment_count})
+       when is_integer(fragment_count) and fragment_count > 0 do
+    fragment_count
+  end
+
+  defp entry_fragment_count(_entry), do: 1
 
   defp self_initializing_key?(:self_initializing_fmp4), do: true
 

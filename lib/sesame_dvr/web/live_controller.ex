@@ -111,7 +111,16 @@ defmodule SesameDvr.Web.LiveController do
     live_snapshot = SegmentIndex.live_entries(camera_name, effective_live_window(config, camera))
     media_sequence = live_snapshot.total_count - length(live_snapshot.entries)
     playlist_config = effective_playlist_config(config, camera)
-    playlist_entries = PlaylistEntries.build(playlist_config, camera_name, live_snapshot.entries)
+
+    base_time_us =
+      live_hls_fallback_base_time_us(media_sequence, playlist_config.segment_duration)
+
+    playlist_entries =
+      PlaylistEntries.build(playlist_config, camera_name, live_snapshot.entries,
+        self_initializing_fmp4_timeline: :continuous,
+        self_initializing_fmp4_base_us: base_time_us,
+        self_initializing_fmp4_frag_seq: max(media_sequence, 0)
+      )
 
     case PlaylistBuilder.build_entries_checked(
            playlist_entries,
@@ -128,6 +137,17 @@ defmodule SesameDvr.Web.LiveController do
         ControllerHelpers.send_license_error(conn, reason)
     end
   end
+
+  defp live_hls_fallback_base_time_us(media_sequence, segment_duration)
+       when is_integer(media_sequence) and media_sequence > 0 and is_number(segment_duration) and
+              segment_duration > 0 do
+    segment_duration
+    |> Kernel.*(media_sequence)
+    |> Kernel.*(1_000_000)
+    |> round()
+  end
+
+  defp live_hls_fallback_base_time_us(_media_sequence, _segment_duration), do: 0
 
   defp static_image_direct_media_playlist?(conn, %Camera{} = camera, resource) do
     static_image_live_only?(camera) and HLSMasterPlaylist.master_request?(conn, resource)
