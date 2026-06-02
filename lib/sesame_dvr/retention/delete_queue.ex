@@ -457,7 +457,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       completed_key?(state, key) ->
         Map.update!(state, :skipped_completed, &(&1 + 1))
 
-      type == :file and file_covered_by_dir_delete?(state, elem(key, 1)) ->
+      type == :file and file_covered_by_dir_delete?(state, elem(key, 1), expanded?: true) ->
         Map.update!(state, :skipped_covered_files, &(&1 + 1))
 
       true ->
@@ -493,7 +493,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
             |> enqueue_volume_task(volume_key, key, :back)
           end
 
-        if type == :dir, do: drop_child_file_tasks(state, elem(key, 1)), else: state
+        if type == :dir,
+          do: drop_child_file_tasks(state, elem(key, 1), expanded?: true),
+          else: state
     end
   end
 
@@ -529,17 +531,17 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp enqueue_count_key(:file), do: :enqueued_files
   defp enqueue_count_key(:dir), do: :enqueued_dirs
 
-  defp file_covered_by_dir_delete?(state, path) when is_binary(path) do
+  defp file_covered_by_dir_delete?(state, path, opts) when is_binary(path) do
     path
-    |> file_covering_dirs()
+    |> file_covering_dirs(opts)
     |> Enum.any?(fn dir_path ->
-      dir_key = task_key(:dir, dir_path)
+      dir_key = {:dir, dir_path}
       completed_key?(state, dir_key) or Map.has_key?(state.tasks, dir_key)
     end)
   end
 
   defp put_task_indexes(state, {:file, path} = key) do
-    parent_dirs = file_covering_dirs(path)
+    parent_dirs = file_covering_dirs(path, expanded?: true)
 
     state
     |> remove_task_indexes(key)
@@ -586,8 +588,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp remove_task_indexes(state, _key), do: state
 
-  defp drop_child_file_tasks(state, dir_path) when is_binary(dir_path) do
-    dir_path = Path.expand(dir_path)
+  defp drop_child_file_tasks(state, dir_path, opts) when is_binary(dir_path) do
+    dir_path = if Keyword.get(opts, :expanded?, false), do: dir_path, else: Path.expand(dir_path)
     keys = Map.get(state.file_keys_by_parent_dir, dir_path, MapSet.new())
 
     Enum.reduce(keys, state, fn key, state ->
@@ -611,8 +613,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
     |> remove_task_indexes(key)
   end
 
-  defp file_covering_dirs(path) when is_binary(path) do
-    path = Path.expand(path)
+  defp file_covering_dirs(path, opts) when is_binary(path) do
+    path = if Keyword.get(opts, :expanded?, false), do: path, else: Path.expand(path)
     parent = Path.dirname(path)
 
     [parent | preview_parent_dirs(parent)]
@@ -1422,7 +1424,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp maybe_drop_child_file_tasks_after_dir_delete(state, %{type: :dir, path: path}, counters) do
     if Map.get(counters, :dirs, 0) > 0 or Map.get(counters, :missing_dirs, 0) > 0 do
-      drop_child_file_tasks(state, path)
+      drop_child_file_tasks(state, path, expanded?: true)
     else
       state
     end

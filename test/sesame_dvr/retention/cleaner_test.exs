@@ -566,7 +566,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert Cleaner.volume_high_usage_threshold_for_test(%{}) == 90.0
   end
 
-  test "uses volume summaries without loading lazy camera hour maps", %{
+  test "uses volume summaries to populate lazy exact camera hour maps", %{
     dvr_root: dvr_root
   } do
     old_catalog_ttl = Application.get_env(:sesame_dvr, :retention_catalog_cache_ttl_ms)
@@ -625,7 +625,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(segments["cam-catalog-hour-cache-1"].expired)
     assert File.exists?(segments["cam-catalog-hour-cache-1"].retained)
 
-    assert retention_catalog_camera_cache_names(volume) == []
+    assert retention_catalog_camera_cache_names(volume) == ["cam-catalog-hour-cache-1"]
 
     Process.sleep(550)
 
@@ -638,7 +638,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(segments["cam-catalog-hour-cache-2"].expired)
     assert File.exists?(segments["cam-catalog-hour-cache-2"].retained)
 
-    assert retention_catalog_camera_cache_names(volume) == []
+    assert retention_catalog_camera_cache_names(volume) == ["cam-catalog-hour-cache-2"]
   end
 
   test "uses hour index size estimate when deleting an expired multi-volume hour", %{
