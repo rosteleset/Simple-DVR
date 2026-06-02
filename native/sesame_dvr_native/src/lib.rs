@@ -7844,12 +7844,11 @@ fn direct_archive_reorder_ready_to_start(ready_streams_seen: &[bool]) -> bool {
 
 fn direct_archive_reorder_stream_priority(medium: media::Type) -> u8 {
     match medium {
-        // Start fragments on video when DTS is equal. The startup gate above
-        // already prevents audio from landing near EOF, while audio-first can
-        // make movenc emit an initial audio-only traf that VLC treats as a
-        // timestamp head start.
-        media::Type::Video => 0,
-        media::Type::Audio => 1,
+        // If video and audio share the same DTS, write audio first. Some HLS
+        // clients start live playback near the live edge and are sensitive to
+        // initial audio being physically delayed behind a video burst.
+        media::Type::Audio => 0,
+        media::Type::Video => 1,
         _ => 2,
     }
 }
@@ -9491,7 +9490,7 @@ mod tests {
     #[test]
     fn direct_archive_ready_packets_are_ordered_by_wall_clock_dts() {
         let time_bases = [Rational(1, 90_000), Rational(1, 8_000)];
-        let stream_priorities = [0, 1];
+        let stream_priorities = [1, 0];
         let mut ready_packets = BinaryHeap::new();
         let mut serial = 0;
         let mut ready_streams_seen = [false, false];
@@ -9531,9 +9530,9 @@ mod tests {
     }
 
     #[test]
-    fn direct_archive_ready_packets_put_video_first_for_equal_dts() {
+    fn direct_archive_ready_packets_put_audio_first_for_equal_dts() {
         let time_bases = [Rational(1, 90_000), Rational(1, 8_000)];
-        let stream_priorities = [0, 1];
+        let stream_priorities = [1, 0];
         let mut ready_packets = BinaryHeap::new();
         let mut serial = 0;
         let mut ready_streams_seen = [false, false];
@@ -9565,8 +9564,8 @@ mod tests {
         let first = ready_packets.pop().map(|Reverse(packet)| packet).unwrap();
         let second = ready_packets.pop().map(|Reverse(packet)| packet).unwrap();
 
-        assert_eq!(first.stream, 0);
-        assert_eq!(second.stream, 1);
+        assert_eq!(first.stream, 1);
+        assert_eq!(second.stream, 0);
     }
 
     #[test]
