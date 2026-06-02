@@ -261,7 +261,7 @@ defmodule SesameDvr.Retention.SchedulerTest do
            )
   end
 
-  test "does not globally pause planning while delete backlog lacks volume parallelism" do
+  test "keeps backlog hysteresis until resume threshold" do
     Application.put_env(:sesame_dvr, :retention_delete_backlog_pause_pending, 10_000)
     Application.put_env(:sesame_dvr, :retention_delete_backlog_resume_pending, 2_500)
     Application.put_env(:sesame_dvr, :retention_delete_backlog_hard_pause_pending, 50_000)
@@ -278,8 +278,13 @@ defmodule SesameDvr.Retention.SchedulerTest do
              pendingVolumeCount: 12
            })
 
-    refute Scheduler.delete_backlog_pressure_from_stats_for_test(
+    assert Scheduler.delete_backlog_pressure_from_stats_for_test(
              %{pending: 4_000, maxWorkers: 12, pendingVolumeCount: 2},
+             %{reason: "delete_backlog"}
+           )
+
+    refute Scheduler.delete_backlog_pressure_from_stats_for_test(
+             %{pending: 2_500, maxWorkers: 12, pendingVolumeCount: 2},
              %{reason: "delete_backlog"}
            )
 

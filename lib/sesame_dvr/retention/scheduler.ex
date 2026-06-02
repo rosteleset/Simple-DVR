@@ -736,11 +736,17 @@ defmodule SesameDvr.Retention.Scheduler do
       value >= delete_backlog_hard_pause_pending() ->
         true
 
+      delete_backlog_hysteresis_active?(state) ->
+        # Once retention entered backlog protection, keep the planner paused
+        # until the queue has drained to the resume threshold. After directory
+        # deletes are prioritized the remaining backlog can become concentrated
+        # on fewer volumes; resuming only because parallelism is no longer
+        # saturated makes the planner add another expensive cursor slice before
+        # the physical queue has actually caught up.
+        value > delete_backlog_resume_pending()
+
       value >= delete_backlog_pause_pending() and delete_backlog_parallelism_saturated?(stats) ->
         true
-
-      delete_backlog_hysteresis_active?(state) and delete_backlog_parallelism_saturated?(stats) ->
-        value > delete_backlog_resume_pending()
 
       true ->
         false
