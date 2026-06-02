@@ -728,9 +728,7 @@ defmodule SesameDvr.Retention.Scheduler do
     end
   end
 
-  defp delete_backlog_pressure_from_stats?(%{error: _reason}, _state), do: false
-
-  defp delete_backlog_pressure_from_stats?(%{pending: value} = stats, state)
+  defp delete_backlog_pressure_from_stats?(%{pending: value}, state)
        when is_integer(value) do
     cond do
       value >= delete_backlog_hard_pause_pending() ->
@@ -745,7 +743,7 @@ defmodule SesameDvr.Retention.Scheduler do
         # the physical queue has actually caught up.
         value > delete_backlog_resume_pending()
 
-      value >= delete_backlog_pause_pending() and delete_backlog_parallelism_saturated?(stats) ->
+      value >= delete_backlog_pause_pending() ->
         true
 
       true ->
@@ -753,32 +751,10 @@ defmodule SesameDvr.Retention.Scheduler do
     end
   end
 
+  defp delete_backlog_pressure_from_stats?(%{error: _reason}, state),
+    do: delete_backlog_hysteresis_active?(state)
+
   defp delete_backlog_pressure_from_stats?(_stats, _state), do: false
-
-  defp delete_backlog_parallelism_saturated?(stats) do
-    max_workers =
-      stats
-      |> Map.get(:maxWorkers, 1)
-      |> positive_int(1)
-
-    cond do
-      is_integer(Map.get(stats, :pendingVolumeCount)) ->
-        Map.get(stats, :pendingVolumeCount) >= max_workers
-
-      is_integer(Map.get(stats, :queuedVolumeCount)) or
-          is_integer(Map.get(stats, :activeVolumeCount)) ->
-        positive_int(Map.get(stats, :queuedVolumeCount), 0) +
-          positive_int(Map.get(stats, :activeVolumeCount), 0) >= max_workers
-
-      true ->
-        # Older DeleteQueue builds do not expose per-volume backlog. Treat them
-        # as saturated so the historical pause/resume behavior is preserved.
-        true
-    end
-  end
-
-  defp positive_int(value, _default) when is_integer(value) and value >= 0, do: value
-  defp positive_int(_value, default), do: default
 
   defp delete_backlog_hysteresis_active?(%{last_metrics: metrics}) when is_map(metrics) do
     delete_backlog_metric?(Map.get(metrics, :reason)) or
