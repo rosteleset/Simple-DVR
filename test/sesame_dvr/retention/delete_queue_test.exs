@@ -85,6 +85,39 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              DiskFlowMetrics.counters()
   end
 
+  test "enqueues many tasks with one queue message" do
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000}
+      )
+
+    first = Path.join(System.tmp_dir!(), "delete-queue-batch-first.fmp4")
+    second = Path.join(System.tmp_dir!(), "delete-queue-batch-second.fmp4")
+    hour = Path.join(System.tmp_dir!(), "delete-queue-batch-hour")
+
+    :ok =
+      GenServer.cast(pid, {
+        :enqueue_many,
+        [
+          %{type: :file, path: first, bytes: 10},
+          %{type: :file, path: second, bytes: :unknown},
+          %{type: :dir, path: hour, bytes: 100}
+        ]
+      })
+
+    assert %{
+             pending: 3,
+             enqueuedFiles: 2,
+             enqueuedDirs: 1,
+             enqueuedBytes: 110
+           } = GenServer.call(pid, :stats, 5_000)
+
+    assert %{retentionLogicalDeletedBytes: 110, retentionLogicalDeleteTasks: 3} =
+             DiskFlowMetrics.counters()
+  end
+
   test "uses one background delete worker per enabled storage volume" do
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_volumes_#{unique_id()}")
     on_exit(fn -> File.rm_rf(root) end)

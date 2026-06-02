@@ -51,6 +51,22 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
+  def enqueue_many(tasks) when is_list(tasks) do
+    tasks = Enum.filter(tasks, &valid_task?/1)
+
+    case {tasks, pid()} do
+      {[], _pid} ->
+        :ok
+
+      {_tasks, nil} ->
+        {:error, :not_running}
+
+      {tasks, pid} ->
+        GenServer.cast(pid, {:enqueue_many, tasks})
+        :ok
+    end
+  end
+
   def flush(timeout \\ 60_000) do
     case pid() do
       nil -> :ok
@@ -169,6 +185,16 @@ defmodule SesameDvr.Retention.DeleteQueue do
   @impl true
   def handle_cast({:enqueue, task}, state) do
     {:noreply, state |> enqueue_task(task) |> schedule_drain()}
+  end
+
+  @impl true
+  def handle_cast({:enqueue_many, tasks}, state) when is_list(tasks) do
+    state =
+      Enum.reduce(tasks, state, fn task, state ->
+        enqueue_task(state, normalize_task(task))
+      end)
+
+    {:noreply, schedule_drain(state)}
   end
 
   @impl true
@@ -1091,6 +1117,11 @@ defmodule SesameDvr.Retention.DeleteQueue do
     |> Map.put(:path, path)
     |> Map.put_new(:bytes, :unknown)
   end
+
+  defp valid_task?(%{type: type, path: path}) when type in [:file, :dir] and is_binary(path),
+    do: true
+
+  defp valid_task?(_task), do: false
 
   defp schedule_drain(state) do
     {delay_ms, mode} = drain_schedule(state)

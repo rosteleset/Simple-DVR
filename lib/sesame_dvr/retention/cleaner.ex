@@ -2524,6 +2524,7 @@ defmodule SesameDvr.Retention.Cleaner do
       deleted?: false,
       delete_mode: retention_delete_mode(opts),
       index_flush_mode: retention_index_flush_mode(opts),
+      delete_queue_tasks: [],
       deleted_hour_keys: MapSet.new(),
       deleted_segment_paths: MapSet.new(),
       changed_hour_keys: MapSet.new(),
@@ -2779,6 +2780,8 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp merge_cleanup_result(report, result) when is_map(result) do
+    result = flush_delete_queue_tasks(result)
+
     deleted_segments =
       if report.mode == :previews do
         0
@@ -2994,11 +2997,11 @@ defmodule SesameDvr.Retention.Cleaner do
 
     {enqueue_result, result} =
       timed_cleanup_result(result, :dir_rm_ms, :dir_rm_count, fn ->
-        DeleteQueue.enqueue_dir(path, bytes_estimate)
+        {:queue, %{type: :dir, path: path, bytes: bytes_estimate, metric: :dir}}
       end)
 
     case enqueue_result do
-      :ok ->
+      {:queue, task} ->
         result =
           %{
             result
@@ -3013,6 +3016,7 @@ defmodule SesameDvr.Retention.Cleaner do
         else
           result
         end
+        |> buffer_delete_queue_task(task)
 
       {:error, _reason} ->
         result
@@ -3031,17 +3035,24 @@ defmodule SesameDvr.Retention.Cleaner do
 
     {enqueue_result, result} =
       timed_cleanup_result(result, :file_rm_ms, :file_rm_count, fn ->
-        DeleteQueue.enqueue_file(path, if(bytes > 0, do: bytes, else: :unknown))
+        {:queue,
+         %{
+           type: :file,
+           path: path,
+           bytes: if(bytes > 0, do: bytes, else: :unknown),
+           metric: :file
+         }}
       end)
 
     case enqueue_result do
-      :ok ->
+      {:queue, task} ->
         result
         |> Map.put(:deleted?, true)
         |> Map.update!(:expired_files_left, &(&1 - 1))
         |> Map.update!(:deleted_file_count, &(&1 + 1))
         |> Map.update!(:deleted_bytes, &(&1 + bytes))
         |> Map.update!(:deleted_segment_paths, &MapSet.put(&1, path))
+        |> buffer_delete_queue_task(task)
 
       {:error, _reason} ->
         increment_result(result, :file_rm_errors, 1)
@@ -3051,14 +3062,48 @@ defmodule SesameDvr.Retention.Cleaner do
   defp enqueue_adjacent_delete_file(path, result) do
     {enqueue_result, result} =
       timed_cleanup_result(result, :adjacent_preview_rm_ms, :adjacent_preview_rm_count, fn ->
-        DeleteQueue.enqueue_file(path, :unknown)
+        {:queue, %{type: :file, path: path, bytes: :unknown, metric: :adjacent_preview}}
       end)
 
     case enqueue_result do
-      :ok -> result
+      {:queue, task} -> buffer_delete_queue_task(result, task)
       {:error, _reason} -> increment_result(result, :adjacent_preview_rm_errors, 1)
     end
   end
+
+  defp buffer_delete_queue_task(result, task) when is_map(task) do
+    Map.update!(result, :delete_queue_tasks, &[task | &1])
+  end
+
+  defp flush_delete_queue_tasks(%{delete_queue_tasks: []} = result), do: result
+
+  defp flush_delete_queue_tasks(%{delete_queue_tasks: tasks} = result) when is_list(tasks) do
+    tasks = Enum.reverse(tasks)
+
+    case DeleteQueue.enqueue_many(tasks) do
+      :ok ->
+        %{result | delete_queue_tasks: []}
+
+      {:error, _reason} ->
+        tasks
+        |> Enum.reduce(
+          %{result | delete_queue_tasks: []},
+          &mark_delete_queue_enqueue_error(&2, &1)
+        )
+    end
+  end
+
+  defp flush_delete_queue_tasks(result), do: result
+
+  defp mark_delete_queue_enqueue_error(result, %{metric: :adjacent_preview}) do
+    increment_result(result, :adjacent_preview_rm_errors, 1)
+  end
+
+  defp mark_delete_queue_enqueue_error(result, %{type: :file}) do
+    increment_result(result, :file_rm_errors, 1)
+  end
+
+  defp mark_delete_queue_enqueue_error(result, _task), do: result
 
   defp file_bytes_for_delete(_path, result, bytes_estimate)
        when is_integer(bytes_estimate) and bytes_estimate > 0 do
