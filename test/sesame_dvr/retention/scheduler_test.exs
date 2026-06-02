@@ -272,6 +272,22 @@ defmodule SesameDvr.Retention.SchedulerTest do
            ]) == 120_000
   end
 
+  test "defaults pause planner before delete queue grows large" do
+    refute Scheduler.delete_backlog_pressure_from_stats_for_test(%{pending: 4_999})
+    assert Scheduler.delete_backlog_pressure_from_stats_for_test(%{pending: 5_000})
+    assert Scheduler.delete_backlog_pressure_from_stats_for_test(%{pending: 50_000})
+
+    assert Scheduler.delete_backlog_pressure_from_stats_for_test(
+             %{pending: 501},
+             %{reason: "delete_backlog"}
+           )
+
+    refute Scheduler.delete_backlog_pressure_from_stats_for_test(
+             %{pending: 500},
+             %{reason: "delete_backlog"}
+           )
+  end
+
   test "uses stale delete queue snapshots for backlog pressure" do
     Application.put_env(:sesame_dvr, :retention_delete_backlog_pause_pending, 10_000)
     Application.put_env(:sesame_dvr, :retention_delete_backlog_resume_pending, 2_500)

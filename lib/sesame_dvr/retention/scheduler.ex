@@ -25,9 +25,13 @@ defmodule SesameDvr.Retention.Scheduler do
   # one full cursor pass from stretching across minutes on 900-stream nodes with
   # sub-hour retention. Physical deletes remain paced by DeleteQueue.
   @default_max_cameras_per_tick 25
-  @default_delete_backlog_pause_pending 50_000
-  @default_delete_backlog_resume_pending 10_000
-  @default_delete_backlog_hard_pause_pending 250_000
+  # Retention planning is metadata-heavy: it may read CameraIndex/HourIndex for
+  # many camera-volume pairs before enqueueing physical deletes. Pause planning
+  # as soon as DeleteQueue has several thousand items; otherwise the planner
+  # keeps spending CPU creating work while the physical queue is already busy.
+  @default_delete_backlog_pause_pending 5_000
+  @default_delete_backlog_resume_pending 500
+  @default_delete_backlog_hard_pause_pending 50_000
   @default_delete_backlog_cursor_catchup_delay_ms 30_000
 
   def start_link(_opts) do
