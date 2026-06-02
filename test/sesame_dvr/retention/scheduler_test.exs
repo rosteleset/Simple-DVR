@@ -85,6 +85,14 @@ defmodule SesameDvr.Retention.SchedulerTest do
     :ok
   end
 
+  test "owns retention catalog cache for cleanup tasks" do
+    pid = start_supervised!(Scheduler)
+    table = :ets.whereis(:sesame_dvr_retention_catalog_cache)
+
+    assert table != :undefined
+    assert :ets.info(table, :owner) == pid
+  end
+
   test "uses stored config during cursor catch-up ticks" do
     root = Path.join(System.tmp_dir!(), "sesame-retention-scheduler-#{unique_id()}")
     on_exit(fn -> File.rm_rf(root) end)

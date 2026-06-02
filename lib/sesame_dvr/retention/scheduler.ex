@@ -42,6 +42,11 @@ defmodule SesameDvr.Retention.Scheduler do
 
   @impl true
   def init(_state) do
+    # Cleanup runs in short-lived Task processes so dashboard metrics stay
+    # responsive during metadata I/O. The retention catalog ETS cache must be
+    # owned by this long-lived scheduler; otherwise every task destroys the
+    # cache on exit and the next tick rereads VolumeIndex/CameraIndex files.
+    Cleaner.ensure_retention_catalog_cache!()
     schedule_tick_ms(startup_delay_ms())
 
     {:ok,

@@ -58,6 +58,11 @@ defmodule SesameDvr.Retention.Cleaner do
     :ok
   end
 
+  def ensure_retention_catalog_cache! do
+    _table = ensure_retention_catalog_cache_table()
+    :ok
+  end
+
   def cleanup_with_report(%Config{} = config, now_ms) when is_integer(now_ms) do
     cleanup_with_report(config, now_ms, [])
   end
