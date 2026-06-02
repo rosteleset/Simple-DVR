@@ -16,8 +16,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   # hands hierarchy updates to ArchiveCatalogQueue, which deliberately flushes
   # CameraIndex/VolumeIndex less often than HourIndex to keep metadata I/O off
   # the segment commit path.
-  @catalog_flush_delay_ms 5 * 60 * 1_000
-  @catalog_force_flush_ms 10 * 60 * 1_000
+  @catalog_flush_delay_ms 10 * 60 * 1_000
+  @catalog_force_flush_ms 20 * 60 * 1_000
   @stats_catalog_timeout_ms 1_000
   @default_shard_count 64
   @max_segments_per_batch_env "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH"
