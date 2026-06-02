@@ -21,8 +21,14 @@ defmodule SesameDvr.Retention.SchedulerTest do
     old_pressure_delay =
       Application.get_env(:sesame_dvr, :retention_volume_pressure_cursor_catchup_delay_ms)
 
+    old_pressure_delay_env =
+      System.get_env("SESAME_DVR_RETENTION_VOLUME_PRESSURE_CURSOR_CATCHUP_DELAY_MS")
+
     old_backlog_delay =
       Application.get_env(:sesame_dvr, :retention_delete_backlog_cursor_catchup_delay_ms)
+
+    old_backlog_delay_env =
+      System.get_env("SESAME_DVR_RETENTION_DELETE_BACKLOG_CURSOR_CATCHUP_DELAY_MS")
 
     old_backlog_pending =
       Application.get_env(:sesame_dvr, :retention_delete_backlog_pause_pending)
@@ -47,6 +53,17 @@ defmodule SesameDvr.Retention.SchedulerTest do
       restore_env("SESAME_DVR_CONFIG_PATH", old_config_path)
       restore_env("SESAME_DVR_RETENTION_CURSOR_CATCHUP_DELAY_MS", old_cursor_delay_env)
       restore_env("SESAME_DVR_RETENTION_STARTUP_DELAY_MS", old_startup_delay_env)
+
+      restore_env(
+        "SESAME_DVR_RETENTION_VOLUME_PRESSURE_CURSOR_CATCHUP_DELAY_MS",
+        old_pressure_delay_env
+      )
+
+      restore_env(
+        "SESAME_DVR_RETENTION_DELETE_BACKLOG_CURSOR_CATCHUP_DELAY_MS",
+        old_backlog_delay_env
+      )
+
       restore_env("SESAME_DVR_RETENTION_DELETE_BACKLOG_PAUSE_PENDING", old_backlog_pending_env)
       restore_env("SESAME_DVR_RETENTION_DELETE_BACKLOG_RESUME_PENDING", old_backlog_resume_env)
 
@@ -214,6 +231,17 @@ defmodule SesameDvr.Retention.SchedulerTest do
              :volume_high_usage,
              :delete_backlog
            ]) == 12_000
+  end
+
+  test "allows delete backlog catch-up delay override from runtime environment" do
+    Application.put_env(:sesame_dvr, :retention_delete_backlog_cursor_catchup_delay_ms, 12_000)
+    System.put_env("SESAME_DVR_RETENTION_DELETE_BACKLOG_CURSOR_CATCHUP_DELAY_MS", "45000")
+
+    assert Scheduler.cursor_catchup_delay_ms_for_test([
+             :cursor,
+             :volume_high_usage,
+             :delete_backlog
+           ]) == 45_000
   end
 
   test "counts pressure catch-up delay from tick start" do

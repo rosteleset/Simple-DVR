@@ -816,8 +816,7 @@ defmodule SesameDvr.Retention.Scheduler do
   end
 
   defp delete_backlog_cursor_catchup_delay_ms do
-    case Application.get_env(
-           :sesame_dvr,
+    case configured_int(
            :retention_delete_backlog_cursor_catchup_delay_ms,
            @default_delete_backlog_cursor_catchup_delay_ms
          ) do
@@ -827,8 +826,7 @@ defmodule SesameDvr.Retention.Scheduler do
   end
 
   defp volume_pressure_cursor_catchup_delay_ms do
-    case Application.get_env(
-           :sesame_dvr,
+    case configured_int(
            :retention_volume_pressure_cursor_catchup_delay_ms,
            @default_volume_pressure_cursor_catchup_delay_ms
          ) do
