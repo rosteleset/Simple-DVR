@@ -116,8 +116,12 @@ defmodule SesameDvr.IngestProfiler do
 
   defp maybe_apply_aggregate_cpu_summary(profile, _aggregate_summary), do: profile
 
-  defp maybe_remember_cpu_summary(%{summary: summary} = profile, mode, now_ms)
-       when mode in [:per_stream, :aggregate] and is_map(summary) do
+  defp maybe_remember_cpu_summary(
+         %{summary: %{totalCpuPercent: total_cpu_percent} = summary} = profile,
+         mode,
+         now_ms
+       )
+       when mode in [:per_stream, :aggregate] and is_number(total_cpu_percent) do
     :persistent_term.put(@usage_cpu_summary_cache_key, %{
       collected_at_ms: now_ms,
       summary:
@@ -169,16 +173,35 @@ defmodule SesameDvr.IngestProfiler do
           logical_cores
         )
 
-      %{
-        sampledCpuStreams: sample.thread_count,
-        totalCpuPercent: cpu_percent || 0,
-        nativeThreadCpuPercent: cpu_percent || 0,
-        processCpuPercent: 0
-      }
+      aggregate_cpu_summary_from_sample(sample, cpu_percent)
     end
   end
 
   defp aggregate_cpu_summary(_mode, _now_ms, _logical_cores, _samples), do: nil
+
+  defp aggregate_cpu_summary_from_sample(sample, cpu_percent) when is_number(cpu_percent) do
+    %{
+      sampledCpuStreams: sample.thread_count,
+      totalCpuPercent: cpu_percent,
+      nativeThreadCpuPercent: cpu_percent,
+      processCpuPercent: 0
+    }
+  end
+
+  defp aggregate_cpu_summary_from_sample(sample, _cpu_percent) do
+    # Aggregate /proc CPU needs a valid previous total before it can produce a
+    # meaningful delta. Reporting an invalid delta as zero makes Dashboard draw
+    # false ingest drops and shifts the same CPU into BEAM-other. Reuse the last
+    # valid cached value; if none exists yet, leave CPU unknown until the next
+    # valid sample instead of inventing a zero.
+    cached_cpu_summary() ||
+      %{
+        sampledCpuStreams: sample.thread_count,
+        totalCpuPercent: nil,
+        nativeThreadCpuPercent: nil,
+        processCpuPercent: 0
+      }
+  end
 
   defp native_thread_cpu_percent(current_cpu, previous_cpu, current_total, previous_total, cores)
        when is_integer(current_cpu) and is_integer(previous_cpu) and is_integer(current_total) and
