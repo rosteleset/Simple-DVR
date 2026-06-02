@@ -4762,11 +4762,10 @@ fn open_direct_archive_segment(
     let mut output_options = Dictionary::new();
     output_options.set("movflags", DIRECT_ARCHIVE_MP4_MOVFLAGS);
     // Packets are DTS-reordered before direct writes below. Ask movenc to keep
-    // AAC payload near the matching video samples inside each fMP4 fragment,
-    // but do not force packet-by-packet interleave: on low-FPS inputs that can
-    // put too much audio before the first video packet and make VLC drop video
-    // frames as late.
-    output_options.set("frag_interleave", "4");
+    // AAC payload physically close to the matching video samples inside each
+    // fMP4 fragment; Apple HLS clients are fragile when early audio is muxed
+    // near the segment tail after a burst of video.
+    output_options.set("frag_interleave", "1");
     output_options.set("flush_packets", "0");
     octx.write_header_with(output_options)
         .map_err(|e| format!("direct_write_header_failed:{e}"))?;
