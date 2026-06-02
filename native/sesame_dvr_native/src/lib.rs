@@ -9,7 +9,8 @@ use once_cell::sync::Lazy;
 use rustler::types::tuple;
 use rustler::{Atom, Encoder, Env, Error, LocalPid, NifResult, OwnedEnv, ResourceArc, Term};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::cmp::{Ordering as CmpOrdering, Reverse};
+use std::collections::{BinaryHeap, HashMap};
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -49,6 +50,7 @@ const SANE_DURATION_MAX_MULTIPLIER: i64 = 10_000;
 // timestamp glitches even when the absolute muxer timebase cap is imprecise.
 const DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER: i64 = 20;
 const DIRECT_ARCHIVE_VIDEO_MAX_SAMPLE_SECONDS: i64 = 1;
+const DIRECT_ARCHIVE_REORDER_MAX_PACKETS: usize = 512;
 const DIRECT_ARCHIVE_MP4_MOVFLAGS: &str =
     "+frag_keyframe+empty_moov+default_base_moof+skip_trailer";
 const STATIC_IMAGE_TIME_BASE: Rational = Rational(1, 1000);
@@ -194,11 +196,50 @@ struct DirectArchiveSegment {
     target: ArchiveTarget,
     octx: format::context::Output,
     pending_packets: Vec<Option<ffmpeg::Packet>>,
+    // Direct archive segments are committed only after they are closed, so this
+    // bounded reorder buffer does not add client-visible latency. It keeps AAC
+    // physically close to matching video when RTSP delivers video/audio bursts;
+    // Apple HLS clients are fragile when early segment audio lands near EOF.
+    ready_packets: BinaryHeap<Reverse<ReadyMuxPacket>>,
+    ready_serial: u64,
+    output_time_bases: Vec<Rational>,
     max_sample_durations: Vec<Option<i64>>,
     stream_start_ticks: Vec<Option<i64>>,
     opened_at: Instant,
     started_unix_ms: u64,
     duration_seconds: f64,
+}
+
+struct ReadyMuxPacket {
+    sort_dts_us: i64,
+    stream: usize,
+    serial: u64,
+    packet: ffmpeg::Packet,
+}
+
+impl PartialEq for ReadyMuxPacket {
+    fn eq(&self, other: &Self) -> bool {
+        (self.sort_dts_us, self.stream, self.serial)
+            == (other.sort_dts_us, other.stream, other.serial)
+    }
+}
+
+impl Eq for ReadyMuxPacket {}
+
+impl PartialOrd for ReadyMuxPacket {
+    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ReadyMuxPacket {
+    fn cmp(&self, other: &Self) -> CmpOrdering {
+        (self.sort_dts_us, self.stream, self.serial).cmp(&(
+            other.sort_dts_us,
+            other.stream,
+            other.serial,
+        ))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -4488,12 +4529,14 @@ fn write_direct_archive_packet_with_time_base(
     add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
 
     let write_start = Instant::now();
-    let interleaved_output = segment.pending_packets.len() > 1;
-    write_packet_with_next_duration_with_limits(
+    write_direct_archive_packet_with_reorder(
         packet,
-        &mut segment.pending_packets[mapped],
+        mapped,
+        &segment.output_time_bases,
+        &mut segment.pending_packets,
+        &mut segment.ready_packets,
+        &mut segment.ready_serial,
         &mut segment.octx,
-        interleaved_output,
         max_duration_multiplier,
         max_sample_duration,
     )
@@ -4729,8 +4772,12 @@ fn open_direct_archive_segment(
     let mut max_sample_durations = (0..output_templates.len())
         .map(|_| None)
         .collect::<Vec<_>>();
+    let mut output_time_bases = (0..output_templates.len())
+        .map(|_| Rational(1, 1))
+        .collect::<Vec<_>>();
     for template in output_templates {
         if let Some(stream) = octx.stream(template.mapped) {
+            output_time_bases[template.mapped] = stream.time_base();
             max_sample_durations[template.mapped] = direct_archive_stream_max_sample_duration_ticks(
                 template.parameters.medium(),
                 template.codec_id,
@@ -4743,6 +4790,9 @@ fn open_direct_archive_segment(
         target,
         octx,
         pending_packets: (0..output_templates.len()).map(|_| None).collect(),
+        ready_packets: BinaryHeap::new(),
+        ready_serial: 0,
+        output_time_bases,
         max_sample_durations,
         stream_start_ticks: (0..output_templates.len()).map(|_| None).collect(),
         opened_at: Instant::now(),
@@ -4762,7 +4812,13 @@ fn close_direct_archive_segment(
         return Ok(());
     }
 
-    flush_pending_packets(&mut segment.pending_packets, &mut segment.octx)?;
+    flush_direct_archive_reorder(
+        &mut segment.pending_packets,
+        &mut segment.ready_packets,
+        &mut segment.ready_serial,
+        &segment.output_time_bases,
+        &mut segment.octx,
+    )?;
 
     if should_discard_direct_archive_segment(shared) {
         discard_direct_archive_segment(segment);
@@ -7622,6 +7678,170 @@ fn write_packet_with_next_duration_with_limits(
     Ok(())
 }
 
+fn write_direct_archive_packet_with_reorder(
+    packet: ffmpeg::Packet,
+    mapped: usize,
+    output_time_bases: &[Rational],
+    pending_packets: &mut [Option<ffmpeg::Packet>],
+    ready_packets: &mut BinaryHeap<Reverse<ReadyMuxPacket>>,
+    ready_serial: &mut u64,
+    octx: &mut format::context::Output,
+    max_duration_multiplier: i64,
+    max_duration: Option<i64>,
+) -> Result<(), String> {
+    let current_dts = packet.dts();
+
+    if let Some(mut previous_packet) = pending_packets[mapped].replace(packet) {
+        let duration = duration_from_next_dts_with_limits(
+            previous_packet.dts(),
+            current_dts,
+            previous_packet.duration(),
+            max_duration_multiplier,
+            max_duration,
+        );
+        previous_packet.set_duration(duration);
+        push_direct_archive_ready_packet(
+            mapped,
+            previous_packet,
+            output_time_bases,
+            ready_packets,
+            ready_serial,
+        );
+    }
+
+    drain_direct_archive_ready_packets(
+        pending_packets,
+        output_time_bases,
+        ready_packets,
+        octx,
+        false,
+    )
+}
+
+fn push_direct_archive_ready_packet(
+    mapped: usize,
+    packet: ffmpeg::Packet,
+    output_time_bases: &[Rational],
+    ready_packets: &mut BinaryHeap<Reverse<ReadyMuxPacket>>,
+    ready_serial: &mut u64,
+) {
+    let sort_dts_us = output_time_bases
+        .get(mapped)
+        .map(|time_base| packet_sort_dts_us(&packet, *time_base))
+        .unwrap_or_else(|| packet_sort_dts(&packet));
+    let ready_packet = ReadyMuxPacket {
+        sort_dts_us,
+        stream: mapped,
+        serial: *ready_serial,
+        packet,
+    };
+    *ready_serial = ready_serial.wrapping_add(1);
+    ready_packets.push(Reverse(ready_packet));
+}
+
+fn drain_direct_archive_ready_packets(
+    pending_packets: &[Option<ffmpeg::Packet>],
+    output_time_bases: &[Rational],
+    ready_packets: &mut BinaryHeap<Reverse<ReadyMuxPacket>>,
+    octx: &mut format::context::Output,
+    force: bool,
+) -> Result<(), String> {
+    let interleaved_output = pending_packets.len() > 1;
+    let watermark = if force {
+        Some(i64::MAX)
+    } else {
+        direct_archive_reorder_watermark(pending_packets, output_time_bases)
+    };
+
+    loop {
+        let should_write = if let Some(watermark) = watermark {
+            ready_packets
+                .peek()
+                .map(|Reverse(packet)| packet.sort_dts_us <= watermark)
+                .unwrap_or(false)
+        } else {
+            ready_packets.len() > DIRECT_ARCHIVE_REORDER_MAX_PACKETS
+        };
+
+        if !should_write {
+            break;
+        }
+
+        let Some(Reverse(packet)) = ready_packets.pop() else {
+            break;
+        };
+        write_packet_to_output(&packet.packet, octx, interleaved_output)?;
+    }
+
+    while ready_packets.len() > DIRECT_ARCHIVE_REORDER_MAX_PACKETS {
+        let Some(Reverse(packet)) = ready_packets.pop() else {
+            break;
+        };
+        write_packet_to_output(&packet.packet, octx, interleaved_output)?;
+    }
+
+    Ok(())
+}
+
+fn direct_archive_reorder_watermark(
+    pending_packets: &[Option<ffmpeg::Packet>],
+    output_time_bases: &[Rational],
+) -> Option<i64> {
+    let mut watermark: Option<i64> = None;
+
+    for (stream, packet) in pending_packets.iter().enumerate() {
+        let packet = packet.as_ref()?;
+        let time_base = output_time_bases
+            .get(stream)
+            .copied()
+            .unwrap_or(Rational(1, 1));
+        let dts_us = packet_sort_dts_us(packet, time_base);
+        watermark = Some(watermark.map_or(dts_us, |current| current.min(dts_us)));
+    }
+
+    watermark
+}
+
+fn flush_direct_archive_reorder(
+    pending_packets: &mut [Option<ffmpeg::Packet>],
+    ready_packets: &mut BinaryHeap<Reverse<ReadyMuxPacket>>,
+    ready_serial: &mut u64,
+    output_time_bases: &[Rational],
+    octx: &mut format::context::Output,
+) -> Result<(), String> {
+    for (mapped, pending_packet) in pending_packets.iter_mut().enumerate() {
+        if let Some(packet) = pending_packet.take() {
+            push_direct_archive_ready_packet(
+                mapped,
+                packet,
+                output_time_bases,
+                ready_packets,
+                ready_serial,
+            );
+        }
+    }
+
+    drain_direct_archive_ready_packets(
+        pending_packets,
+        output_time_bases,
+        ready_packets,
+        octx,
+        true,
+    )
+}
+
+fn packet_sort_dts(packet: &ffmpeg::Packet) -> i64 {
+    packet.dts().or_else(|| packet.pts()).unwrap_or(0)
+}
+
+fn packet_sort_dts_us(packet: &ffmpeg::Packet, time_base: Rational) -> i64 {
+    let ticks = i128::from(packet_sort_dts(packet));
+    let numerator = i128::from(time_base.0).max(1);
+    let denominator = i128::from(time_base.1).max(1);
+    let value = ticks.saturating_mul(numerator).saturating_mul(1_000_000) / denominator;
+    value.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+}
+
 fn flush_pending_packets(
     pending_packets: &mut [Option<ffmpeg::Packet>],
     octx: &mut format::context::Output,
@@ -9162,6 +9382,57 @@ mod tests {
             ),
             1_024
         );
+    }
+
+    #[test]
+    fn direct_archive_reorder_watermark_uses_common_timebase() {
+        let time_bases = [Rational(1, 90_000), Rational(1, 8_000)];
+        let mut video = Packet::empty();
+        video.set_dts(Some(9_000));
+        let mut audio = Packet::empty();
+        audio.set_dts(Some(800));
+
+        assert_eq!(
+            direct_archive_reorder_watermark(&[Some(video), None], &time_bases),
+            None
+        );
+        assert_eq!(
+            direct_archive_reorder_watermark(
+                &[
+                    {
+                        let mut packet = Packet::empty();
+                        packet.set_dts(Some(9_000));
+                        Some(packet)
+                    },
+                    Some(audio)
+                ],
+                &time_bases,
+            ),
+            Some(100_000)
+        );
+    }
+
+    #[test]
+    fn direct_archive_ready_packets_are_ordered_by_wall_clock_dts() {
+        let time_bases = [Rational(1, 90_000), Rational(1, 8_000)];
+        let mut ready_packets = BinaryHeap::new();
+        let mut serial = 0;
+
+        let mut video = Packet::empty();
+        video.set_dts(Some(9_000));
+        push_direct_archive_ready_packet(0, video, &time_bases, &mut ready_packets, &mut serial);
+
+        let mut audio = Packet::empty();
+        audio.set_dts(Some(640));
+        push_direct_archive_ready_packet(1, audio, &time_bases, &mut ready_packets, &mut serial);
+
+        let first = ready_packets.pop().map(|Reverse(packet)| packet).unwrap();
+        let second = ready_packets.pop().map(|Reverse(packet)| packet).unwrap();
+
+        assert_eq!(first.stream, 1);
+        assert_eq!(first.sort_dts_us, 80_000);
+        assert_eq!(second.stream, 0);
+        assert_eq!(second.sort_dts_us, 100_000);
     }
 
     #[test]
