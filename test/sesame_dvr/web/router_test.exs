@@ -331,7 +331,10 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~ "RESOLUTION=1920x1080"
     assert conn.resp_body =~ "FRAME-RATE=25.000"
     assert conn.resp_body =~ ~s(CODECS="hvc1.1.2.H150.90,mp4a.40.2")
-    assert conn.resp_body =~ "/#{camera_name}/index.fmp4.m3u8?media=1&token=secret-token"
+
+    assert conn.resp_body =~
+             ~r{/#{camera_name}/index\.fmp4\.m3u8\?media=1&hls_session=[A-Za-z0-9_-]+&token=secret-token}
+
     refute conn.resp_body =~ "#EXT-X-MAP"
 
     media_conn =
@@ -364,7 +367,10 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert alias_conn.status == 200
     assert alias_conn.resp_body =~ "#EXT-X-STREAM-INF:"
-    assert alias_conn.resp_body =~ "/#{camera_name}/live.m3u8?media=1&token=secret-token"
+
+    assert alias_conn.resp_body =~
+             ~r{/#{camera_name}/live\.m3u8\?media=1&hls_session=[A-Za-z0-9_-]+&token=secret-token}
+
     refute alias_conn.resp_body =~ "media=0"
   end
 

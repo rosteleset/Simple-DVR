@@ -53,6 +53,19 @@ window всё равно должен иметь window-relative rewrite при 
   в 30-секундные MP4 audio samples. Это критично для `Pop_26_1`, где iOS не
   воспроизводил звук, а VLC иногда декодировал одиночные packets.
 
+2026-06-03 live session path:
+
+- master playlist теперь добавляет в child media playlist `hls_session`;
+- `hls_session` нужен не для авторизации, а для stateful live HLS timeline внутри
+  `SegmentIndex`;
+- новая HLS-сессия стартует видимое live window с `base_us=0&frag_seq=0`, чтобы
+  VLC не видел startup `Fragment sequence discontinuity` при подключении к
+  long-running stream;
+- reload того же media playlist с тем же `hls_session` сохраняет `base_us/frag_seq`
+  для пересекающихся сегментов, поэтому sliding window остаётся непрерывным;
+- direct media playlist без `hls_session` и fallback path сохраняют прежнюю
+  media-sequence based семантику.
+
 ## Временный diagnostic path
 
 Этот этап нужен только чтобы подтвердить гипотезу на реальном сервере и проблемных
@@ -107,6 +120,9 @@ window всё равно должен иметь window-relative rewrite при 
 - HLS playlist после native rewrite:
   - обычный live HLS добавляет `base_us`/`frag_seq` для media byte ranges, чтобы
     `/dvr` мог отдать VLC window-relative `mfhd/tfdt`;
+  - master playlist выдаёт session-specific media playlist URI, чтобы первая
+    видимая live-сессия стартовала с нулевых `base_us/frag_seq`, а reload той же
+    media-сессии сохранял непрерывность;
   - оставить `#EXT-X-DISCONTINUITY` только для реального gap/timeline reset;
   - archive HLS и MP4 export используют committed native timeline без live
     window rewrite.

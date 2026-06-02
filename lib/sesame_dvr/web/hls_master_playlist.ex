@@ -17,16 +17,25 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
                         "index.fmp4.m3u8",
                         "video.fmp4.m3u8"
                       ])
+  @live_hls_session_param "hls_session"
+  @live_hls_session_pattern ~r/\A[A-Za-z0-9_-]{8,64}\z/
 
   def master_request?(%Plug.Conn{} = conn, resource) do
     playlist_resource?(resource) and conn.params["media"] != "1"
   end
 
-  def media_playlist_uri(%Plug.Conn{} = conn, camera_name, resource)
+  def media_playlist_uri(%Plug.Conn{} = conn, camera_name, resource, opts \\ [])
       when is_binary(camera_name) and is_binary(resource) do
     base = "/#{URI.encode(camera_name)}/#{URI.encode(resource)}"
 
-    base <> "?" <> media_playlist_query(conn.query_string)
+    base <> "?" <> media_playlist_query(conn.query_string, opts)
+  end
+
+  def live_hls_session_id(%Plug.Conn{} = conn) do
+    case Map.get(conn.params, @live_hls_session_param) do
+      value when is_binary(value) -> valid_live_hls_session_id(value)
+      _other -> nil
+    end
   end
 
   def build(camera, child_uri, opts \\ [])
@@ -66,22 +75,46 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
 
   defp playlist_resource?(_resource), do: false
 
-  defp media_playlist_query(""), do: "media=1"
+  defp media_playlist_query("", opts) do
+    ["media=1" | live_hls_session_query(opts)]
+    |> Enum.join("&")
+  end
 
-  defp media_playlist_query(query) do
+  defp media_playlist_query(query, opts) do
     params =
       query
       |> String.split("&", trim: true)
       |> Enum.reject(&media_query_param?/1)
 
-    Enum.join(["media=1" | params], "&")
+    Enum.join(["media=1" | live_hls_session_query(opts) ++ params], "&")
   end
 
   defp media_query_param?(param) do
     [key | _rest] = String.split(param, "=", parts: 2)
-    URI.decode_www_form(key) == "media"
+    key = URI.decode_www_form(key)
+    key in ["media", @live_hls_session_param]
   rescue
     _error -> false
+  end
+
+  defp live_hls_session_query(opts) when is_list(opts) do
+    if Keyword.get(opts, :live_hls_session, false) do
+      [@live_hls_session_param <> "=" <> new_live_hls_session_id()]
+    else
+      []
+    end
+  end
+
+  defp live_hls_session_query(_opts), do: []
+
+  defp new_live_hls_session_id do
+    12
+    |> :crypto.strong_rand_bytes()
+    |> Base.url_encode64(padding: false)
+  end
+
+  defp valid_live_hls_session_id(value) do
+    if Regex.match?(@live_hls_session_pattern, value), do: value, else: nil
   end
 
   defp stream_inf_attributes(%Camera{} = camera, info, opts) do

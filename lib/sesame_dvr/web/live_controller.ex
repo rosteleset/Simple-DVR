@@ -64,7 +64,10 @@ defmodule SesameDvr.Web.LiveController do
         send_media_playlist(conn, config, camera, camera_name)
 
       HLSMasterPlaylist.master_request?(conn, resource) ->
-        child_uri = HLSMasterPlaylist.media_playlist_uri(conn, camera_name, resource)
+        child_uri =
+          HLSMasterPlaylist.media_playlist_uri(conn, camera_name, resource,
+            live_hls_session: true
+          )
 
         case HLSMasterPlaylist.build(camera, child_uri) do
           {:ok, playlist} -> send_master_playlist(conn, camera_name, playlist)
@@ -84,7 +87,9 @@ defmodule SesameDvr.Web.LiveController do
 
   @doc false
   def send_media_playlist(conn, config, camera, camera_name) do
-    case SegmentIndex.live_playlist(camera_name, effective_live_window(config, camera)) do
+    opts = live_playlist_opts(conn)
+
+    case SegmentIndex.live_playlist(camera_name, effective_live_window(config, camera), opts) do
       {:ok, playlist} ->
         HLSSessionStore.track(conn, camera_name, "live-playlist")
         playlist = maybe_tune_static_image_live_playlist(playlist, camera)
@@ -154,6 +159,13 @@ defmodule SesameDvr.Web.LiveController do
   end
 
   defp live_hls_fallback_base_time_us(_media_sequence, _segment_duration), do: 0
+
+  defp live_playlist_opts(conn) do
+    case HLSMasterPlaylist.live_hls_session_id(conn) do
+      session_id when is_binary(session_id) -> [live_hls_session: session_id]
+      _other -> []
+    end
+  end
 
   defp static_image_direct_media_playlist?(conn, %Camera{} = camera, resource) do
     static_image_live_only?(camera) and HLSMasterPlaylist.master_request?(conn, resource)

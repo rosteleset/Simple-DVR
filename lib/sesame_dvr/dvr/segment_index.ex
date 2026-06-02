@@ -9,6 +9,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
   @catalog_hot_overlay_live_window_multiplier 2
   @catalog_hot_overlay_trim_multiplier 2
   @live_snapshot_call_timeout_ms 1_000
+  @live_hls_timeline_session_ttl_ms 180_000
+  @live_hls_timeline_max_sessions 512
+  @live_hls_session_pattern ~r/\A[A-Za-z0-9_-]{8,64}\z/
   # Let OTP hibernate only after real idle time. The per-segment append path is
   # hot for every running stream, so forcing :hibernate after each segment makes
   # 900 SegmentIndex processes wake/sleep constantly.
@@ -86,18 +89,37 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  def live_playlist(camera_name, window)
-      when is_binary(camera_name) and is_integer(window) and window >= 0 do
+  defp normalize_live_playlist_opts(opts) when is_list(opts) do
+    case valid_live_hls_session_id(Keyword.get(opts, :live_hls_session)) do
+      session_id when is_binary(session_id) -> [live_hls_session: session_id]
+      _other -> []
+    end
+  end
+
+  defp normalize_live_playlist_opts(_opts), do: []
+
+  defp valid_live_hls_session_id(value) when is_binary(value) do
+    if Regex.match?(@live_hls_session_pattern, value), do: value, else: nil
+  end
+
+  defp valid_live_hls_session_id(_value), do: nil
+
+  def live_playlist(camera_name, window, opts \\ [])
+
+  def live_playlist(camera_name, window, opts)
+      when is_binary(camera_name) and is_integer(window) and window >= 0 and is_list(opts) do
+    opts = normalize_live_playlist_opts(opts)
+
     if explicit_storage_mode?() do
-      case hot_live_playlist_snapshot(camera_name, window) do
+      case hot_live_playlist_snapshot(camera_name, window, opts) do
         {:ok, playlist} ->
           {:ok, playlist}
 
         :error ->
-          catalog_live_playlist_snapshot(camera_name, window)
+          catalog_live_playlist_snapshot(camera_name, window, opts)
       end
     else
-      GenServer.call(Names.segment_index(camera_name), {:live_playlist, window})
+      GenServer.call(Names.segment_index(camera_name), {:live_playlist, window, opts})
     end
   end
 
@@ -380,6 +402,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         live_sequence_by_identity: %{},
         live_sequence_next: 0,
         live_hls_timeline_by_identity: %{},
+        live_hls_timeline_sessions: %{},
         pending_retention_delete: empty_retention_delete(),
         total_count: 0,
         latest_entry: nil,
@@ -467,40 +490,42 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_call({:live_playlist, window}, _from, state) do
-    {reply, state} =
-      Profiling.span(
-        "dvr.segment_index.live_playlist",
-        %{camera: state.camera.name, total_count: state.total_count, window: window},
-        fn -> live_playlist_reply_with_state(state, window) end
-      )
+    live_playlist_handle_call(state, window, [])
+  end
 
-    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
+  @impl true
+  def handle_call({:live_playlist, window, opts}, _from, state) do
+    live_playlist_handle_call(state, window, normalize_live_playlist_opts(opts))
   end
 
   @impl true
   def handle_call({:hot_live_playlist_snapshot, window}, _from, state) do
-    {reply, state} =
-      Profiling.span(
-        "dvr.segment_index.hot_live_playlist_snapshot",
-        %{camera: state.camera.name, total_count: state.total_count, window: window},
-        fn -> hot_live_playlist_snapshot_reply_with_state(state, window) end
-      )
+    hot_live_playlist_snapshot_handle_call(state, window, [])
+  end
 
-    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
+  @impl true
+  def handle_call({:hot_live_playlist_snapshot, window, opts}, _from, state) do
+    hot_live_playlist_snapshot_handle_call(state, window, normalize_live_playlist_opts(opts))
   end
 
   @impl true
   def handle_call({:catalog_live_playlist_snapshot, entries, total_count, window}, _from, state) do
-    {reply, state} =
-      Profiling.span(
-        "dvr.segment_index.catalog_live_playlist_snapshot",
-        %{camera: state.camera.name, total_count: state.total_count, window: window},
-        fn ->
-          catalog_live_playlist_snapshot_reply_with_state(state, entries, total_count, window)
-        end
-      )
+    catalog_live_playlist_snapshot_handle_call(state, entries, total_count, window, [])
+  end
 
-    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
+  @impl true
+  def handle_call(
+        {:catalog_live_playlist_snapshot, entries, total_count, window, opts},
+        _from,
+        state
+      ) do
+    catalog_live_playlist_snapshot_handle_call(
+      state,
+      entries,
+      total_count,
+      window,
+      normalize_live_playlist_opts(opts)
+    )
   end
 
   @impl true
@@ -559,6 +584,62 @@ defmodule SesameDvr.DVR.SegmentIndex do
     ranges = if state.catalog_storage_mode, do: state.ranges, else: []
 
     {:reply, ranges, maybe_schedule_heap_shrink(state), :hibernate}
+  end
+
+  defp live_playlist_handle_call(state, window, opts) do
+    {reply, state} =
+      Profiling.span(
+        "dvr.segment_index.live_playlist",
+        %{
+          camera: state.camera.name,
+          total_count: state.total_count,
+          window: window,
+          live_hls_session: not is_nil(Keyword.get(opts, :live_hls_session))
+        },
+        fn -> live_playlist_reply_with_state(state, window, opts) end
+      )
+
+    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
+  end
+
+  defp hot_live_playlist_snapshot_handle_call(state, window, opts) do
+    {reply, state} =
+      Profiling.span(
+        "dvr.segment_index.hot_live_playlist_snapshot",
+        %{
+          camera: state.camera.name,
+          total_count: state.total_count,
+          window: window,
+          live_hls_session: not is_nil(Keyword.get(opts, :live_hls_session))
+        },
+        fn -> hot_live_playlist_snapshot_reply_with_state(state, window, opts) end
+      )
+
+    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
+  end
+
+  defp catalog_live_playlist_snapshot_handle_call(state, entries, total_count, window, opts) do
+    {reply, state} =
+      Profiling.span(
+        "dvr.segment_index.catalog_live_playlist_snapshot",
+        %{
+          camera: state.camera.name,
+          total_count: state.total_count,
+          window: window,
+          live_hls_session: not is_nil(Keyword.get(opts, :live_hls_session))
+        },
+        fn ->
+          catalog_live_playlist_snapshot_reply_with_state(
+            state,
+            entries,
+            total_count,
+            window,
+            opts
+          )
+        end
+      )
+
+    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
   end
 
   @impl true
@@ -1060,9 +1141,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp catalog_live_entries_snapshot_reply(_state, _entries, _total_count, _window), do: :error
 
-  defp live_playlist_reply_with_state(%{native_resource: resource} = state, window)
+  defp live_playlist_reply_with_state(%{native_resource: resource} = state, window, opts)
        when not is_nil(resource) do
-    case catalog_live_playlist(state, window) do
+    case catalog_live_playlist(state, window, opts) do
       {:ok, playlist, state} ->
         {{:ok, playlist}, state}
 
@@ -1083,8 +1164,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  defp live_playlist_reply_with_state(state, window) do
-    case catalog_live_playlist(state, window) do
+  defp live_playlist_reply_with_state(state, window, opts) do
+    case catalog_live_playlist(state, window, opts) do
       {:ok, playlist, state} -> {{:ok, playlist}, state}
       :error -> {:error, state}
     end
@@ -1092,14 +1173,15 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp hot_live_playlist_snapshot_reply_with_state(
          %{catalog_storage_mode: true, total_count: total_count} = state,
-         window
+         window,
+         opts
        )
        when total_count > 0 do
     case live_entries_reply_elixir(state, window) do
       %{entries: entries, total_count: total_count} when entries != [] ->
         {media_sequence, state} = assign_live_media_sequence(state, entries, total_count)
-        {base_time_us, fragment_sequence, state} = assign_live_hls_timeline(state, entries)
-        state = remember_live_hls_timeline(state, entries, base_time_us, fragment_sequence)
+        {base_time_us, fragment_sequence, state} = assign_live_hls_timeline(state, entries, opts)
+        state = remember_live_hls_timeline(state, entries, base_time_us, fragment_sequence, opts)
 
         {{:ok, entries, media_sequence, state.segment_duration, base_time_us, fragment_sequence},
          state}
@@ -1109,15 +1191,15 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  defp hot_live_playlist_snapshot_reply_with_state(state, _window), do: {:error, state}
+  defp hot_live_playlist_snapshot_reply_with_state(state, _window, _opts), do: {:error, state}
 
-  defp catalog_live_playlist_snapshot_reply_with_state(state, entries, total_count, window)
+  defp catalog_live_playlist_snapshot_reply_with_state(state, entries, total_count, window, opts)
        when is_list(entries) and is_integer(total_count) do
     case overlay_live_entries(%{entries: entries, total_count: total_count}, state, window) do
       %{entries: entries, total_count: total_count} ->
         {media_sequence, state} = assign_live_media_sequence(state, entries, total_count)
-        {base_time_us, fragment_sequence, state} = assign_live_hls_timeline(state, entries)
-        state = remember_live_hls_timeline(state, entries, base_time_us, fragment_sequence)
+        {base_time_us, fragment_sequence, state} = assign_live_hls_timeline(state, entries, opts)
+        state = remember_live_hls_timeline(state, entries, base_time_us, fragment_sequence, opts)
 
         {{:ok, entries, media_sequence, state.segment_duration, base_time_us, fragment_sequence},
          state}
@@ -1127,8 +1209,14 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  defp catalog_live_playlist_snapshot_reply_with_state(state, _entries, _total_count, _window),
-    do: {:error, state}
+  defp catalog_live_playlist_snapshot_reply_with_state(
+         state,
+         _entries,
+         _total_count,
+         _window,
+         _opts
+       ),
+       do: {:error, state}
 
   defp entries_in_range_reply(%{native_resource: resource} = state, from_unix, to_unix)
        when not is_nil(resource) do
@@ -1295,21 +1383,22 @@ defmodule SesameDvr.DVR.SegmentIndex do
     :exit, _reason -> :error
   end
 
-  defp catalog_live_playlist(state, window) do
+  defp catalog_live_playlist(state, window, live_opts) do
     with {:ok, config} <- explicit_storage_config(),
-         opts <- catalog_reader_opts(),
+         reader_opts <- catalog_reader_opts(),
          %{entries: entries, total_count: total_count} <-
-           CatalogReader.live_entries(config, state.camera.name, window, opts),
+           CatalogReader.live_entries(config, state.camera.name, window, reader_opts),
          %{entries: entries, total_count: total_count} <-
            overlay_live_entries(
              %{entries: entries, total_count: total_count},
              state,
              window,
              config,
-             opts
+             reader_opts
            ),
          {media_sequence, state} <- assign_live_media_sequence(state, entries, total_count),
-         {base_time_us, fragment_sequence, state} <- assign_live_hls_timeline(state, entries),
+         {base_time_us, fragment_sequence, state} <-
+           assign_live_hls_timeline(state, entries, live_opts),
          playlist_entries <-
            live_playlist_entries(
              config,
@@ -1319,7 +1408,13 @@ defmodule SesameDvr.DVR.SegmentIndex do
              fragment_sequence
            ),
          state <-
-           remember_live_hls_timeline(state, playlist_entries, base_time_us, fragment_sequence),
+           remember_live_hls_timeline(
+             state,
+             playlist_entries,
+             base_time_us,
+             fragment_sequence,
+             live_opts
+           ),
          {:ok, playlist} <-
            PlaylistBuilder.build_entries_checked(
              playlist_entries,
@@ -1537,10 +1632,10 @@ defmodule SesameDvr.DVR.SegmentIndex do
     :exit, _reason -> :error
   end
 
-  defp hot_live_playlist_snapshot(camera_name, window) do
+  defp hot_live_playlist_snapshot(camera_name, window, opts) do
     with {:ok, config} <- explicit_storage_config(),
          {:ok, entries, media_sequence, segment_duration, base_time_us, fragment_sequence} <-
-           call_segment_index(camera_name, {:hot_live_playlist_snapshot, window}) do
+           call_segment_index(camera_name, {:hot_live_playlist_snapshot, window, opts}) do
       build_live_playlist(
         config,
         camera_name,
@@ -1559,13 +1654,13 @@ defmodule SesameDvr.DVR.SegmentIndex do
     :exit, _reason -> :error
   end
 
-  defp catalog_live_playlist_snapshot(camera_name, window) do
+  defp catalog_live_playlist_snapshot(camera_name, window, opts) do
     with {:ok, %{config: config, entries: entries, total_count: total_count}} <-
            catalog_live_entries_snapshot(camera_name, window) do
       {entries, media_sequence, segment_duration, base_time_us, fragment_sequence} =
         case call_segment_index(
                camera_name,
-               {:catalog_live_playlist_snapshot, entries, total_count, window}
+               {:catalog_live_playlist_snapshot, entries, total_count, window, opts}
              ) do
           {:ok, overlay_entries, sequence, duration} ->
             {overlay_entries, sequence, duration,
@@ -1892,7 +1987,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
        state
        | live_sequence_by_identity: %{},
          live_sequence_next: next_sequence,
-         live_hls_timeline_by_identity: %{}
+         live_hls_timeline_by_identity: %{},
+         live_hls_timeline_sessions: %{}
      }}
   end
 
@@ -1923,8 +2019,10 @@ defmodule SesameDvr.DVR.SegmentIndex do
      %{state | live_sequence_by_identity: next_sequences, live_sequence_next: next_sequence}}
   end
 
-  defp assign_live_hls_timeline(state, entries) do
-    previous_timeline = Map.get(state, :live_hls_timeline_by_identity, %{})
+  defp assign_live_hls_timeline(state, entries, opts) do
+    state = prune_live_hls_timeline_sessions(state)
+    session_id = Keyword.get(opts, :live_hls_session)
+    previous_timeline = live_hls_previous_timeline(state, session_id)
 
     {base_time_us, fragment_sequence} =
       case first_known_live_hls_timeline(entries, previous_timeline) do
@@ -1946,6 +2044,17 @@ defmodule SesameDvr.DVR.SegmentIndex do
     {base_time_us, fragment_sequence, state}
   end
 
+  defp live_hls_previous_timeline(state, nil) do
+    Map.get(state, :live_hls_timeline_by_identity, %{})
+  end
+
+  defp live_hls_previous_timeline(state, session_id) when is_binary(session_id) do
+    case Map.get(Map.get(state, :live_hls_timeline_sessions, %{}), session_id) do
+      %{timeline: timeline} when is_map(timeline) -> timeline
+      _other -> %{}
+    end
+  end
+
   defp first_known_live_hls_timeline(entries, previous_timeline) do
     entries
     |> Enum.with_index()
@@ -1957,7 +2066,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end)
   end
 
-  defp remember_live_hls_timeline(state, playlist_entries, base_time_us, fragment_sequence) do
+  defp remember_live_hls_timeline(state, playlist_entries, base_time_us, fragment_sequence, opts) do
     {entries, _next} =
       Enum.map_reduce(playlist_entries, {base_time_us, fragment_sequence}, fn entry,
                                                                               {entry_base_time_us,
@@ -1975,7 +2084,54 @@ defmodule SesameDvr.DVR.SegmentIndex do
         {{reply_entry_identity(entry), timeline}, next}
       end)
 
-    %{state | live_hls_timeline_by_identity: Map.new(entries)}
+    timeline = Map.new(entries)
+
+    case Keyword.get(opts, :live_hls_session) do
+      session_id when is_binary(session_id) ->
+        state = prune_live_hls_timeline_sessions(state)
+
+        sessions =
+          state
+          |> Map.get(:live_hls_timeline_sessions, %{})
+          |> Map.put(session_id, %{
+            timeline: timeline,
+            updated_at_ms: System.monotonic_time(:millisecond)
+          })
+          |> trim_live_hls_timeline_sessions()
+
+        Map.put(state, :live_hls_timeline_sessions, sessions)
+
+      _other ->
+        %{state | live_hls_timeline_by_identity: timeline}
+    end
+  end
+
+  defp prune_live_hls_timeline_sessions(state) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    sessions =
+      state
+      |> Map.get(:live_hls_timeline_sessions, %{})
+      |> Enum.reject(fn {_session_id, session} ->
+        updated_at_ms = Map.get(session, :updated_at_ms, 0)
+        now_ms - updated_at_ms > @live_hls_timeline_session_ttl_ms
+      end)
+      |> Map.new()
+      |> trim_live_hls_timeline_sessions()
+
+    Map.put(state, :live_hls_timeline_sessions, sessions)
+  end
+
+  defp trim_live_hls_timeline_sessions(sessions)
+       when is_map(sessions) and map_size(sessions) <= @live_hls_timeline_max_sessions do
+    sessions
+  end
+
+  defp trim_live_hls_timeline_sessions(sessions) when is_map(sessions) do
+    sessions
+    |> Enum.sort_by(fn {_session_id, session} -> Map.get(session, :updated_at_ms, 0) end, :desc)
+    |> Enum.take(@live_hls_timeline_max_sessions)
+    |> Map.new()
   end
 
   defp live_hls_entries_duration_us(entries, segment_duration) do

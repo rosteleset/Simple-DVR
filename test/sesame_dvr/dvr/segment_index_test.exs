@@ -350,6 +350,89 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "rebases catalog live HLS timeline per playlist session", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    root = Path.dirname(dvr_root)
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "volume-a")}
+    first_unix = 1_778_342_400
+    second_unix = first_unix + 4
+    third_unix = second_unix + 4
+    segments_root = Path.join(volume.root, "segments")
+
+    config = %Config{
+      dvr_root: root,
+      segment_duration: 4,
+      live_window: 6,
+      cleanup_interval_minutes: 5,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "single_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    :sys.replace_state(Store, fn _old_state -> config end)
+
+    pid = start_supervised!({SegmentIndex, camera})
+
+    first_path =
+      write_archive_fmp4_segment_at_unix(segments_root, camera.name, first_unix, 123)
+
+    second_path =
+      write_archive_fmp4_segment_at_unix(segments_root, camera.name, second_unix, 4_000_123)
+
+    notify_committed_archive_fmp4(camera, volume, first_path, first_unix)
+    notify_committed_archive_fmp4(camera, volume, second_path, second_unix)
+    wait_for_total_count(camera.name, 2)
+
+    assert {:ok, first_playlist} =
+             SegmentIndex.live_playlist(camera.name, 2, live_hls_session: "session-alpha1")
+
+    first_hls_relative = live_hls_relative(volume, camera.name, first_path)
+    second_hls_relative = live_hls_relative(volume, camera.name, second_path)
+
+    assert first_playlist =~
+             "/dvr/v/#{volume.id}/#{camera.name}/#{first_hls_relative}?base_us=0&frag_seq=0"
+
+    assert first_playlist =~
+             "/dvr/v/#{volume.id}/#{camera.name}/#{second_hls_relative}?base_us=4000000&frag_seq=1"
+
+    third_path =
+      write_archive_fmp4_segment_at_unix(segments_root, camera.name, third_unix, 8_000_123)
+
+    notify_committed_archive_fmp4(camera, volume, third_path, third_unix)
+    wait_for_total_count(camera.name, 3)
+
+    assert {:ok, reload_playlist} =
+             SegmentIndex.live_playlist(camera.name, 2, live_hls_session: "session-alpha1")
+
+    third_hls_relative = live_hls_relative(volume, camera.name, third_path)
+
+    refute reload_playlist =~ first_hls_relative
+
+    assert reload_playlist =~
+             "/dvr/v/#{volume.id}/#{camera.name}/#{second_hls_relative}?base_us=4000000&frag_seq=1"
+
+    assert reload_playlist =~
+             "/dvr/v/#{volume.id}/#{camera.name}/#{third_hls_relative}?base_us=8000000&frag_seq=2"
+
+    assert {:ok, new_session_playlist} =
+             SegmentIndex.live_playlist(camera.name, 2, live_hls_session: "session-bravo1")
+
+    refute new_session_playlist =~ first_hls_relative
+
+    assert new_session_playlist =~
+             "/dvr/v/#{volume.id}/#{camera.name}/#{second_hls_relative}?base_us=0&frag_seq=0"
+
+    assert new_session_playlist =~
+             "/dvr/v/#{volume.id}/#{camera.name}/#{third_hls_relative}?base_us=4000000&frag_seq=1"
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "uses catalog storage mode for explicit default and multi-volume storage", %{
     dvr_root: dvr_root,
     camera: camera
@@ -1300,7 +1383,16 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     write_archive_fmp4_segment_at_unix_ms(dvr_root, camera_name, unix * 1_000)
   end
 
-  defp write_archive_fmp4_segment_at_unix_ms(dvr_root, camera_name, unix_ms) do
+  defp write_archive_fmp4_segment_at_unix(dvr_root, camera_name, unix, base_decode_time) do
+    write_archive_fmp4_segment_at_unix_ms(dvr_root, camera_name, unix * 1_000, base_decode_time)
+  end
+
+  defp write_archive_fmp4_segment_at_unix_ms(
+         dvr_root,
+         camera_name,
+         unix_ms,
+         base_decode_time \\ 123
+       ) do
     segment_time = DateTime.from_unix!(unix_ms, :millisecond)
 
     segment_dir =
@@ -1316,8 +1408,31 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     File.mkdir_p!(segment_dir)
 
     segment_path = Path.join(segment_dir, "#{unix_ms}.fmp4")
-    File.write!(segment_path, valid_fmp4())
+    File.write!(segment_path, valid_fmp4(base_decode_time))
     segment_path
+  end
+
+  defp live_hls_relative(%Volume{} = volume, camera_name, segment_path) do
+    segment_path
+    |> Path.relative_to(Path.join([volume.root, "segments", camera_name]))
+    |> String.replace(~r/\.fmp4\z/, ".mp4")
+  end
+
+  defp notify_committed_archive_fmp4(%Camera{} = camera, %Volume{} = volume, segment_path, unix) do
+    relative = Path.relative_to(segment_path, Path.join([volume.root, "segments", camera.name]))
+
+    SegmentIndex.segment_created(camera.name, segment_path, %{
+      relative: relative,
+      volume_id: volume.id,
+      layout: :archive_fmp4,
+      unix: unix,
+      unix_ms: unix * 1_000,
+      hour_key: Path.dirname(relative),
+      duration: 4,
+      duration_exact: true,
+      fragment_count: 1,
+      writer_committed: true
+    })
   end
 
   defp write_init_only_archive_fmp4_segment(
@@ -1357,12 +1472,12 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     |> String.pad_leading(size, "0")
   end
 
-  defp valid_fmp4 do
+  defp valid_fmp4(base_decode_time \\ 123) do
     [
       box("ftyp", "isom"),
       box("moov", "metadata"),
       box("styp", "msdh"),
-      box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, 123::64>>))),
+      box("moof", box("traf", box("tfdt", <<1, 0, 0, 0, base_decode_time::64>>))),
       box("mdat", "media")
     ]
   end
