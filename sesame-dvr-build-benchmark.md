@@ -109,6 +109,8 @@ planner и `DeleteQueue` удаляют целые папки, но учитыв
 - `pendingVolumeCount`, `queuedVolumeCount`, `activeVolumeCount`: распределение backlog по volume;
 - `maxOpsPerDrain`, `maxDirsPerDrain`, `maxDrainMs`, `drainIntervalMs`, `fastDrainPending`, `fastDrainIntervalMs`;
 - `deletedBytes`, `deletedFiles`, `deletedDirs`: накопительные счетчики реального удаления;
+- `missingFiles`, `missingDirs`: накопительные счетчики задач, где путь уже отсутствовал к моменту физического удаления;
+- `skippedCompleted`, `completedCacheSize`: сколько повторных задач было отброшено bounded cache уже завершенных delete paths;
 - `failures`: накопительный счетчик ошибок удаления.
 
 Быстрая интерпретация:
@@ -117,6 +119,8 @@ planner и `DeleteQueue` удаляют целые папки, но учитыв
 - `activeDeletes << maxWorkers` и `pendingVolumeCount < maxWorkers`: planner нашел работу не на всех volume, параллелизм не заполнен;
 - `pendingVolumeCount >= maxWorkers` и `activeDeletes = maxWorkers`: очередь насыщена и реально работает;
 - `deletedBytes/deletedFiles/deletedDirs` не растут между samples при ненулевом `pending`: физическое удаление не прогрессирует;
+- `missingFiles/missingDirs` быстро растут: очередь чистит stale backlog, где индекс/catalog уже поставил удаление, но путь был удален раньше;
+- `skippedCompleted` растет: planner или старый backlog повторно ставит exact path, который queue уже удаляла или видела missing в пределах TTL;
 - `failures` растет: нужно смотреть права, missing paths, filesystem errors или зависание `rm_rf`;
 - `planner.status = "paused"` с `reason = "delete_backlog"` допустим, только если `DeleteQueue` при этом активно сокращает backlog.
 
@@ -129,6 +133,10 @@ planner и `DeleteQueue` удаляют целые папки, но учитыв
 - `retentionDeleteBytesDelta`;
 - `retentionDeleteFilesDelta`;
 - `retentionDeleteDirsDelta`.
+- `retentionDeleteMissingFilesDelta`;
+- `retentionDeleteMissingDirsDelta`;
+- `retentionDeleteSkippedCompletedDelta`;
+- `retentionDeleteCompletedCacheSizeMax`.
 
 Эти поля нужны, чтобы сравнивать билды по реальному backlog/progress retention,
 а не только по dashboard snapshot. Если нужен только внешний HTTP/API benchmark,
@@ -174,7 +182,10 @@ jq '
     failuresMax: $s.retentionDeleteFailuresMax,
     deletedGBDelta: (($s.retentionDeleteBytesDelta // 0) / 1024 / 1024 / 1024),
     deletedFilesDelta: $s.retentionDeleteFilesDelta,
-    deletedDirsDelta: $s.retentionDeleteDirsDelta
+    deletedDirsDelta: $s.retentionDeleteDirsDelta,
+    missingFilesDelta: $s.retentionDeleteMissingFilesDelta,
+    missingDirsDelta: $s.retentionDeleteMissingDirsDelta,
+    skippedCompletedDelta: $s.retentionDeleteSkippedCompletedDelta
   }
 ' /var/lib/sesame-dvr/benchmarks/report.json
 ```
@@ -197,6 +208,10 @@ jq '.retentionRpc.samples[] | {
   deletedBytes: .deleteQueue.deletedBytes,
   deletedFiles: .deleteQueue.deletedFiles,
   deletedDirs: .deleteQueue.deletedDirs,
+  missingFiles: .deleteQueue.missingFiles,
+  missingDirs: .deleteQueue.missingDirs,
+  skippedCompleted: .deleteQueue.skippedCompleted,
+  completedCacheSize: .deleteQueue.completedCacheSize,
   failures: .deleteQueue.failures
 }' /var/lib/sesame-dvr/benchmarks/report.json
 ```
@@ -237,6 +252,21 @@ jq '
       queueDeletedDirsDelta: (
         if $p == null then null
         else (($s.deleteQueue.deletedDirs // 0) - ($p.deleteQueue.deletedDirs // 0))
+        end
+      ),
+      queueMissingFilesDelta: (
+        if $p == null then null
+        else (($s.deleteQueue.missingFiles // 0) - ($p.deleteQueue.missingFiles // 0))
+        end
+      ),
+      queueMissingDirsDelta: (
+        if $p == null then null
+        else (($s.deleteQueue.missingDirs // 0) - ($p.deleteQueue.missingDirs // 0))
+        end
+      ),
+      queueSkippedCompletedDelta: (
+        if $p == null then null
+        else (($s.deleteQueue.skippedCompleted // 0) - ($p.deleteQueue.skippedCompleted // 0))
         end
       ),
       queueFailures: $s.deleteQueue.failures

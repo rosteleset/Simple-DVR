@@ -25,6 +25,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
   @default_fast_drain_pending 5_000
   @default_fast_drain_interval_ms 3_000
   @default_volume_refresh_interval_ms 5_000
+  @default_completed_cache_ttl_ms 60 * 60 * 1_000
+  @default_completed_cache_max 200_000
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -103,6 +105,24 @@ defmodule SesameDvr.Retention.DeleteQueue do
        worker_monitors: %{},
        flush_waiters: [],
        delete_fun: Keyword.get(opts, :delete_fun, &delete_task/1),
+       completed_keys: %{},
+       completed_order: :queue.new(),
+       completed_cache_ttl_ms:
+         option_ms(
+           opts,
+           :completed_cache_ttl_ms,
+           :retention_delete_queue_completed_cache_ttl_ms,
+           @default_completed_cache_ttl_ms,
+           0
+         ),
+       completed_cache_max:
+         option_int(
+           opts,
+           :completed_cache_max,
+           :retention_delete_queue_completed_cache_max,
+           @default_completed_cache_max,
+           0
+         ),
        volume_roots: volume_roots,
        volume_roots_refreshed_ms: now_ms,
        volume_refresh_interval_ms:
@@ -174,9 +194,12 @@ defmodule SesameDvr.Retention.DeleteQueue do
        deleted_files: 0,
        deleted_dirs: 0,
        deleted_bytes: 0,
+       missing_files: 0,
+       missing_dirs: 0,
        enqueued_files: 0,
        enqueued_dirs: 0,
        enqueued_bytes: 0,
+       skipped_completed: 0,
        retries: 0,
        failures: 0
      }}
@@ -184,14 +207,18 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   @impl true
   def handle_cast({:enqueue, task}, state) do
-    {:noreply, state |> enqueue_task(task) |> schedule_drain()}
+    {:noreply, state |> prune_completed_cache() |> enqueue_task(task) |> schedule_drain()}
   end
 
   @impl true
   def handle_cast({:enqueue_many, tasks}, state) when is_list(tasks) do
     state =
-      Enum.reduce(tasks, state, fn task, state ->
-        enqueue_task(state, normalize_task(task))
+      state
+      |> prune_completed_cache()
+      |> then(fn state ->
+        Enum.reduce(tasks, state, fn task, state ->
+          enqueue_task(state, normalize_task(task))
+        end)
       end)
 
     {:noreply, schedule_drain(state)}
@@ -250,6 +277,12 @@ defmodule SesameDvr.Retention.DeleteQueue do
        deletedFiles: state.deleted_files,
        deletedDirs: state.deleted_dirs,
        deletedBytes: state.deleted_bytes,
+       missingFiles: state.missing_files,
+       missingDirs: state.missing_dirs,
+       skippedCompleted: state.skipped_completed,
+       completedCacheSize: map_size(state.completed_keys),
+       completedCacheTtlMs: state.completed_cache_ttl_ms,
+       completedCacheMax: state.completed_cache_max,
        retries: state.retries,
        failures: state.failures
      }, state}
@@ -318,34 +351,40 @@ defmodule SesameDvr.Retention.DeleteQueue do
     task = Map.put(task, :path, elem(key, 1))
     count_metrics? = Keyword.get(opts, :count_metrics?, true)
 
-    {tasks, metrics_delta} =
-      case Map.get(state.tasks, key) do
-        nil ->
-          {Map.put(state.tasks, key, task), new_task_metrics_delta(task)}
+    cond do
+      completed_key?(state, key) ->
+        Map.update!(state, :skipped_completed, &(&1 + 1))
 
-        existing ->
-          merged = merge_task(existing, task)
-          {Map.put(state.tasks, key, merged), merged_task_metrics_delta(existing, merged)}
-      end
+      true ->
+        {tasks, metrics_delta} =
+          case Map.get(state.tasks, key) do
+            nil ->
+              {Map.put(state.tasks, key, task), new_task_metrics_delta(task)}
 
-    state =
-      if count_metrics? do
-        apply_enqueue_metrics(%{state | tasks: tasks}, type, metrics_delta)
-      else
-        %{state | tasks: tasks}
-      end
+            existing ->
+              merged = merge_task(existing, task)
+              {Map.put(state.tasks, key, merged), merged_task_metrics_delta(existing, merged)}
+          end
 
-    if MapSet.member?(state.queued_keys, key) do
-      state
-    else
-      volume_key = volume_key(task, state)
+        state =
+          if count_metrics? do
+            apply_enqueue_metrics(%{state | tasks: tasks}, type, metrics_delta)
+          else
+            %{state | tasks: tasks}
+          end
 
-      %{
-        state
-        | queued_keys: MapSet.put(state.queued_keys, key),
-          task_volumes: Map.put(state.task_volumes, key, volume_key)
-      }
-      |> enqueue_volume_task(volume_key, key, :back)
+        if MapSet.member?(state.queued_keys, key) do
+          state
+        else
+          volume_key = volume_key(task, state)
+
+          %{
+            state
+            | queued_keys: MapSet.put(state.queued_keys, key),
+              task_volumes: Map.put(state.task_volumes, key, volume_key)
+          }
+          |> enqueue_volume_task(volume_key, key, :back)
+        end
     end
   end
 
@@ -556,15 +595,15 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
-  defp apply_worker_result(state, _task, {:ok, counters}) do
-    {apply_delete_counters(state, counters), :dispatch}
+  defp apply_worker_result(state, task, {:ok, counters}) do
+    {apply_successful_delete(state, task, counters), :dispatch}
   end
 
   defp apply_worker_result(state, _tasks, {:batch, results}) do
     {state, failed_count} =
       Enum.reduce(results, {state, 0}, fn
-        {_task, {:ok, counters}}, {state, failed_count} ->
-          {apply_delete_counters(state, counters), failed_count}
+        {task, {:ok, counters}}, {state, failed_count} ->
+          {apply_successful_delete(state, task, counters), failed_count}
 
         {task, {:error, reason}}, {state, failed_count} ->
           Logger.warning(
@@ -658,7 +697,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
           else
             case delete_task(task) do
               {:ok, counters} ->
-                state = apply_delete_counters(state, counters)
+                state = apply_successful_delete(state, task, counters)
                 drain_next(state, consume_budget(task, budget), started_ms, :ok)
 
               {:error, reason} ->
@@ -1037,10 +1076,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
     case File.rm(path) do
       :ok ->
         DiskFlowMetrics.record_deleted_bytes(bytes)
-        {:ok, %{files: 1, dirs: 0, bytes: bytes}}
+        {:ok, %{files: 1, dirs: 0, bytes: bytes, missing_files: 0, missing_dirs: 0}}
 
       {:error, :enoent} ->
-        {:ok, %{files: 0, dirs: 0, bytes: 0}}
+        {:ok, %{files: 0, dirs: 0, bytes: 0, missing_files: 1, missing_dirs: 0}}
 
       {:error, reason} ->
         {:error, reason}
@@ -1052,11 +1091,11 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
     case rm_rf_without_listing(path) do
       :missing ->
-        {:ok, %{files: 0, dirs: 0, bytes: 0}}
+        {:ok, %{files: 0, dirs: 0, bytes: 0, missing_files: 0, missing_dirs: 1}}
 
       :ok ->
         DiskFlowMetrics.record_deleted_bytes(bytes)
-        {:ok, %{files: 0, dirs: 1, bytes: bytes}}
+        {:ok, %{files: 0, dirs: 1, bytes: bytes, missing_files: 0, missing_dirs: 0}}
 
       {:error, reason} ->
         {:error, reason}
@@ -1092,13 +1131,102 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp unsafe_rm_rf_path?(path) when path in ["", ".", ".."], do: true
   defp unsafe_rm_rf_path?(_path), do: false
 
-  defp apply_delete_counters(state, %{files: files, dirs: dirs, bytes: bytes}) do
+  defp apply_successful_delete(state, task, counters) do
+    state
+    |> apply_delete_counters(counters)
+    |> put_completed_key(task)
+  end
+
+  defp apply_delete_counters(state, counters) do
+    files = Map.get(counters, :files, 0)
+    dirs = Map.get(counters, :dirs, 0)
+    bytes = Map.get(counters, :bytes, 0)
+    missing_files = Map.get(counters, :missing_files, 0)
+    missing_dirs = Map.get(counters, :missing_dirs, 0)
+
     %{
       state
       | deleted_files: state.deleted_files + files,
         deleted_dirs: state.deleted_dirs + dirs,
-        deleted_bytes: state.deleted_bytes + bytes
+        deleted_bytes: state.deleted_bytes + bytes,
+        missing_files: state.missing_files + missing_files,
+        missing_dirs: state.missing_dirs + missing_dirs
     }
+  end
+
+  defp put_completed_key(state, %{type: type, path: path}) when type in [:file, :dir] do
+    ttl_ms = state.completed_cache_ttl_ms
+    max_size = state.completed_cache_max
+
+    if ttl_ms <= 0 or max_size <= 0 do
+      state
+    else
+      # Retention indexes are updated before physical deletion. A stale catalog
+      # or an old queue backlog can still submit the exact same expired path
+      # again; keep a bounded tombstone cache so repeated deletes do not keep
+      # touching the filesystem for paths we already removed or observed
+      # missing. New archive writes use new hour/segment paths, so this does
+      # not mask normal ingest work.
+      now_ms = System.monotonic_time(:millisecond)
+      key = task_key(type, path)
+      expires_ms = now_ms + ttl_ms
+
+      state
+      |> prune_completed_cache(now_ms)
+      |> then(fn state ->
+        %{
+          state
+          | completed_keys: Map.put(state.completed_keys, key, expires_ms),
+            completed_order: :queue.in({expires_ms, key}, state.completed_order)
+        }
+      end)
+      |> trim_completed_cache()
+    end
+  end
+
+  defp put_completed_key(state, _task), do: state
+
+  defp completed_key?(state, key), do: Map.has_key?(state.completed_keys, key)
+
+  defp prune_completed_cache(state, now_ms \\ System.monotonic_time(:millisecond)) do
+    case :queue.out(state.completed_order) do
+      {:empty, _queue} ->
+        state
+
+      {{:value, {expires_ms, key}}, completed_order} when expires_ms <= now_ms ->
+        completed_keys =
+          case Map.get(state.completed_keys, key) do
+            ^expires_ms -> Map.delete(state.completed_keys, key)
+            _other -> state.completed_keys
+          end
+
+        %{state | completed_keys: completed_keys, completed_order: completed_order}
+        |> prune_completed_cache(now_ms)
+
+      _other ->
+        state
+    end
+  end
+
+  defp trim_completed_cache(state) do
+    if map_size(state.completed_keys) <= state.completed_cache_max do
+      state
+    else
+      case :queue.out(state.completed_order) do
+        {:empty, _queue} ->
+          state
+
+        {{:value, {expires_ms, key}}, completed_order} ->
+          completed_keys =
+            case Map.get(state.completed_keys, key) do
+              ^expires_ms -> Map.delete(state.completed_keys, key)
+              _other -> state.completed_keys
+            end
+
+          %{state | completed_keys: completed_keys, completed_order: completed_order}
+          |> trim_completed_cache()
+      end
+    end
   end
 
   defp file_bytes(_path, bytes) when is_integer(bytes) and bytes > 0, do: bytes

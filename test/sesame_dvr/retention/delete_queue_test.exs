@@ -16,7 +16,9 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_TASKS_PER_WORKER",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_PENDING",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_INTERVAL_MS",
-      "SESAME_DVR_RETENTION_DELETE_QUEUE_VOLUME_REFRESH_INTERVAL_MS"
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_VOLUME_REFRESH_INTERVAL_MS",
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_COMPLETED_CACHE_TTL_MS",
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_COMPLETED_CACHE_MAX"
     ]
 
     old_config = Store.get()
@@ -53,6 +55,12 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              maxWorkers: 1,
              maxWorkersSource: "storage_volumes",
              maxTasksPerWorker: 256,
+             completedCacheTtlMs: 3_600_000,
+             completedCacheMax: 200_000,
+             completedCacheSize: 0,
+             skippedCompleted: 0,
+             missingFiles: 0,
+             missingDirs: 0,
              enqueuedFiles: 0,
              enqueuedDirs: 0,
              enqueuedBytes: 0,
@@ -83,6 +91,51 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     assert %{retentionLogicalDeletedBytes: 12, retentionLogicalDeleteTasks: 1} =
              DiskFlowMetrics.counters()
+  end
+
+  test "skips recently completed tasks without touching filesystem again" do
+    parent = self()
+    path = Path.join(System.tmp_dir!(), "delete-queue-completed-cache.fmp4")
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         completed_cache_ttl_ms: 60_000,
+         completed_cache_max: 10,
+         delete_fun: fn task ->
+           send(parent, {:delete_attempted, task.path})
+           {:ok, %{files: 0, dirs: 0, bytes: 0, missing_files: 1, missing_dirs: 0}}
+         end}
+      )
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: path, bytes: :unknown}})
+    send(pid, :drain)
+
+    assert_receive {:delete_attempted, ^path}, 1_000
+
+    assert wait_until(fn ->
+             %{
+               pending: pending,
+               missingFiles: missing_files,
+               completedCacheSize: completed_cache_size
+             } = GenServer.call(pid, :stats, 5_000)
+
+             pending == 0 and missing_files == 1 and completed_cache_size == 1
+           end)
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: path, bytes: :unknown}})
+
+    assert wait_until(fn ->
+             %{pending: pending, skippedCompleted: skipped_completed, enqueuedFiles: enqueued} =
+               GenServer.call(pid, :stats, 5_000)
+
+             pending == 0 and skipped_completed == 1 and enqueued == 1
+           end)
+
+    send(pid, :drain)
+    refute_receive {:delete_attempted, ^path}, 100
   end
 
   test "enqueues many tasks with one queue message" do
@@ -559,6 +612,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_TASKS_PER_WORKER", "44")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_PENDING", "456")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_INTERVAL_MS", "250")
+    System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_COMPLETED_CACHE_TTL_MS", "1")
+    System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_COMPLETED_CACHE_MAX", "9")
 
     pid =
       start_supervised!(
@@ -575,6 +630,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              maxTasksPerWorker: 44,
              fastDrainPending: 456,
              fastDrainIntervalMs: 250,
+             completedCacheTtlMs: 1,
+             completedCacheMax: 9,
              pending: 0
            } = GenServer.call(pid, :stats, 5_000)
   end

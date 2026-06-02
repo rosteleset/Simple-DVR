@@ -576,6 +576,22 @@ jq -n \
         [($retention[0].samples // [])[]? | .deleteQueue.deletedDirs? // empty] as $values |
         if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
       ),
+      retentionDeleteMissingFilesDelta: (
+        [($retention[0].samples // [])[]? | .deleteQueue.missingFiles? // empty] as $values |
+        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
+      ),
+      retentionDeleteMissingDirsDelta: (
+        [($retention[0].samples // [])[]? | .deleteQueue.missingDirs? // empty] as $values |
+        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
+      ),
+      retentionDeleteSkippedCompletedDelta: (
+        [($retention[0].samples // [])[]? | .deleteQueue.skippedCompleted? // empty] as $values |
+        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
+      ),
+      retentionDeleteCompletedCacheSizeMax: (
+        [($retention[0].samples // [])[]? | .deleteQueue.completedCacheSize? // empty] as $values |
+        if ($values | length) > 0 then ($values | max) else null end
+      ),
       maxApiSeconds: ([$api[0][]?.timeSeconds] | max // null),
       maxMediaSeconds: ([$media[0][]?.timeSeconds] | max // null),
       directLookupAvgMs: (
@@ -602,6 +618,10 @@ jq -r '
     "retentionRpcDeleteBytesDelta=\($s.retentionDeleteBytesDelta)",
     "retentionRpcDeleteFilesDelta=\($s.retentionDeleteFilesDelta)",
     "retentionRpcDeleteDirsDelta=\($s.retentionDeleteDirsDelta)",
+    "retentionRpcMissingFilesDelta=\($s.retentionDeleteMissingFilesDelta)",
+    "retentionRpcMissingDirsDelta=\($s.retentionDeleteMissingDirsDelta)",
+    "retentionRpcSkippedCompletedDelta=\($s.retentionDeleteSkippedCompletedDelta)",
+    "retentionRpcCompletedCacheSizeMax=\($s.retentionDeleteCompletedCacheSizeMax)",
     "maxApiSeconds=\($s.maxApiSeconds)",
     "maxMediaSeconds=\($s.maxMediaSeconds)",
     "directLookupAvgMs=\($s.directLookupAvgMs)",

@@ -717,6 +717,64 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert %{deletedBytes: 16} = DiskFlowMetrics.counters()
   end
 
+  test "does not replan logically deleted summary hours before async index flush", %{
+    dvr_root: dvr_root
+  } do
+    old_catalog_ttl = Application.get_env(:sesame_dvr, :retention_catalog_cache_ttl_ms)
+    old_camera_ttl = Application.get_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms)
+
+    Application.put_env(:sesame_dvr, :retention_catalog_cache_ttl_ms, 300_000)
+    Application.put_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms, 300_000)
+
+    on_exit(fn ->
+      restore_app_env(:retention_catalog_cache_ttl_ms, old_catalog_ttl)
+      restore_app_env(:retention_catalog_camera_cache_ttl_ms, old_camera_ttl)
+    end)
+
+    volume = %Volume{id: "archive-async", root: Path.join(dvr_root, "volume-async")}
+
+    camera = %Camera{
+      name: "cam-async-logical-delete",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.01
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    first =
+      Cleaner.cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async
+      )
+
+    assert %{deleted_dirs: 1, deleted_hours: 1} = first
+    assert File.exists?(expired)
+
+    assert {:ok, %{hours: hours}} =
+             CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
+
+    assert Map.has_key?(hours, "2026/04/27/10")
+
+    second =
+      Cleaner.cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async
+      )
+
+    assert %{deleted_dirs: 0, deleted_hours: 0} = second
+
+    assert :ok = IndexMutationQueue.flush()
+    assert :ok = DeleteQueue.flush()
+    refute File.exists?(expired)
+  end
+
   test "short multi-volume retention trusts hour index and avoids filesystem scan", %{
     dvr_root: dvr_root
   } do
