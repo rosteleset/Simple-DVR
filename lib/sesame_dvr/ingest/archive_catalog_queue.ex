@@ -11,17 +11,16 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
   # Hour indexes are written by ArchiveIndexQueue on the ingest path. This queue
   # only persists the higher-level CameraIndex/VolumeIndex hierarchy, while
-  # SegmentIndex keeps a hot in-memory overlay for just-appended entries. Keep
-  # the durable hierarchy intentionally laggy; flushing it every few seconds on
-  # 800-1000 streams rewrites large camera index files and turns metadata I/O
-  # into the system bottleneck. A 10 minute default still keeps retention and
-  # ranges reasonably fresh for short archives, while avoiding 12 large
-  # CameraIndex rewrite waves per hour on 800-1000 streams. The update threshold
-  # is per shard; a value of 1000 means each catalog writer may coalesce 1000
-  # distinct updates before it flushes, not 1000 divided by the shard count.
-  @catalog_flush_delay_ms 10 * 60 * 1_000
-  @catalog_force_flush_ms 20 * 60 * 1_000
-  @catalog_flush_max_updates 1_000
+  # SegmentIndex keeps a hot in-memory overlay for just-appended entries. With
+  # segment-level round-robin, one current hour for one camera touches every
+  # volume, so 1000 streams on 12 volumes produce roughly 12k durable hierarchy
+  # updates per cycle. Rewriting those CameraIndex files every 10 minutes turns
+  # catalog freshness into the ingest bottleneck and invalidates retention read
+  # caches. Keep hierarchy updates time-paced and broadly staggered by default;
+  # explicit env/runtime overrides can tighten this for smaller systems.
+  @catalog_flush_delay_ms 30 * 60 * 1_000
+  @catalog_force_flush_ms 60 * 60 * 1_000
+  @catalog_flush_max_updates 0
   # VolumeIndex is a volume-level summary used to avoid broad scans. CameraIndex
   # and HourIndex are the source of truth, so compacting this summary every
   # catalog flush only shifts metadata CPU from readers to writers. Keep it

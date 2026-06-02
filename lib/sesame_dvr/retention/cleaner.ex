@@ -1294,24 +1294,32 @@ defmodule SesameDvr.Retention.Cleaner do
          |> uniq_retention_hour_dirs()}
 
       {:summary, summary} when is_map(summary) ->
-        # VolumeIndex summaries are intentionally coarse and can outlive the
-        # exact CameraIndex tombstone that retention wrote earlier. Use the
-        # summary only as a cheap prefilter, then resolve exact CameraIndex
-        # hours through the retention catalog cache before creating synthetic
-        # hour-dir deletes. Reading CameraIndex directly on every retention tick
-        # makes summary cleanup compete with ingest on 1000-stream nodes.
-        case retention_catalog_camera_hours(catalog, camera_name) do
-          hours when is_map(hours) ->
-            {:ok,
-             hours
-             |> Map.drop(MapSet.to_list(deleted_hour_keys))
-             |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms)
-             |> Kernel.++(retention_cutoff_hour_dirs(base_dir, cutoff_ms))
-             |> reject_deleted_retention_hour_dirs(deleted_hour_keys)
-             |> uniq_retention_hour_dirs()}
+        # VolumeIndex summaries are intentionally coarse, but for dense archive
+        # timelines they are good enough to synthesize expired hour-dir delete
+        # candidates without reading CameraIndex for every camera-volume pair.
+        # Missing physical dirs feed back through DeleteQueue/IndexMutationQueue
+        # as tombstones, which is cheaper than making retention planning reread
+        # hundreds of CameraIndex files every tick on 1000-stream nodes. Sparse
+        # summaries still fall back to exact CameraIndex hours to avoid spraying
+        # deletes across large gaps.
+        case retention_summary_hour_dirs(summary, base_dir, cutoff_ms, deleted_hour_keys) do
+          {:ok, hour_dirs} ->
+            {:ok, hour_dirs}
 
-          _missing_or_unavailable ->
-            retention_summary_hour_dirs(summary, base_dir, cutoff_ms, deleted_hour_keys)
+          :unknown ->
+            hours = retention_catalog_camera_hours(catalog, camera_name)
+
+            if is_map(hours) do
+              {:ok,
+               hours
+               |> Map.drop(MapSet.to_list(deleted_hour_keys))
+               |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms)
+               |> Kernel.++(retention_cutoff_hour_dirs(base_dir, cutoff_ms))
+               |> reject_deleted_retention_hour_dirs(deleted_hour_keys)
+               |> uniq_retention_hour_dirs()}
+            else
+              :unknown
+            end
         end
 
       :missing ->

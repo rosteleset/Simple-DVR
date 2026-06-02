@@ -14,10 +14,12 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   @max_segments_per_batch 512
   # Fallback values for the legacy in-process catalog buffer. The normal path
   # hands hierarchy updates to ArchiveCatalogQueue, which deliberately flushes
-  # CameraIndex/VolumeIndex less often than HourIndex to keep metadata I/O off
-  # the segment commit path.
-  @catalog_flush_delay_ms 10 * 60 * 1_000
-  @catalog_force_flush_ms 20 * 60 * 1_000
+  # CameraIndex/VolumeIndex much less often than HourIndex. Segment-level
+  # round-robin makes current-hour hierarchy updates scale as cameras * volumes;
+  # keeping this fallback aligned with ArchiveCatalogQueue avoids accidental
+  # 10-minute CameraIndex rewrite waves if the dedicated catalog queue is absent.
+  @catalog_flush_delay_ms 30 * 60 * 1_000
+  @catalog_force_flush_ms 60 * 60 * 1_000
   @stats_catalog_timeout_ms 1_000
   @default_shard_count 64
   @max_segments_per_batch_env "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH"

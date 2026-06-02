@@ -289,10 +289,10 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
       )
 
     assert %{
-             catalogFlushDelayMs: 600_000,
-             catalogForceFlushMs: 1_200_000,
-             catalogFlushMaxUpdates: 1_000,
-             catalogFlushShardMaxUpdates: 1_000,
+             catalogFlushDelayMs: 1_800_000,
+             catalogForceFlushMs: 3_600_000,
+             catalogFlushMaxUpdates: 0,
+             catalogFlushShardMaxUpdates: 0,
              volumeIndexFlushMs: 3_600_000
            } = GenServer.call(pid, :stats)
   end
