@@ -464,11 +464,30 @@ defmodule SesameDvr.Storage.VolumeIndex do
           |> Path.join("volume_index*.term")
           |> Path.wildcard(match_dot: true)
           |> Enum.filter(&volume_index_term_path?/1)
+          |> drop_superseded_shard_index_paths()
           |> Enum.sort_by(&index_path_sort_key/1)
         end,
         opts
       )
     end)
+  end
+
+  defp drop_superseded_shard_index_paths(paths) when is_list(paths) do
+    path_names = MapSet.new(Enum.map(paths, &Path.basename/1))
+
+    Enum.reject(paths, fn path ->
+      case compact_shard_volume_index_name(Path.basename(path)) do
+        nil -> false
+        compact_name -> MapSet.member?(path_names, compact_name)
+      end
+    end)
+  end
+
+  defp compact_shard_volume_index_name(name) when is_binary(name) do
+    case Regex.run(~r/^(volume_index\..+)-(catalog|retention)-shard-\d+\.term$/, name) do
+      [_full, prefix, kind] -> "#{prefix}-#{kind}.term"
+      _other -> nil
+    end
   end
 
   defp volume_index_term_path?(path) do

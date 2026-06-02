@@ -261,6 +261,14 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert after_index_stats.upsertedHours - before_index_stats.upsertedHours == 1
     assert after_index_stats.addedHours - before_index_stats.addedHours == 1
 
+    base_writer_id = HourIndex.writer_id_for_volume(volume)
+    assert File.exists?(VolumeIndex.path(volume, writer_id: "#{base_writer_id}-retention"))
+
+    assert [] =
+             volume.root
+             |> Path.join(".sesame-dvr/volume_index.*-retention-shard-*.term")
+             |> Path.wildcard(match_dot: true)
+
     hour_path = Path.dirname(retained)
     assert {:ok, %{segments: [%{filename: filename}]}} = HourIndex.load(hour_path)
     assert filename == Path.basename(retained)

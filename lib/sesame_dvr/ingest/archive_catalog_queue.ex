@@ -540,6 +540,13 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       |> Map.get(:opts, [])
       |> Keyword.put(:writer_id, writer_id)
       |> Keyword.put_new(:hour_index_writer_id, base_writer_id)
+      # CameraIndex remains sharded by camera to keep independent logical
+      # writers. VolumeIndex is only a volume-level summary; publishing one file
+      # per catalog shard made every VolumeIndex.load merge 64 catalog summary
+      # files per disk. The catalog flushes already run through a global writer
+      # lock, so a compact volume writer is serialized without losing camera
+      # index parallelism.
+      |> Keyword.put(:volume_index_writer_id, "#{base_writer_id}-catalog")
       |> Keyword.put(:load_writer_only, true)
       |> Keyword.put(:skip_volume_index, not include_volume_index?)
       # Each catalog shard is the only writer for its shard writer_id. Keep its

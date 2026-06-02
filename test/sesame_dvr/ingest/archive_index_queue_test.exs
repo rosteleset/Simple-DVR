@@ -283,7 +283,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
   test "catalog queue defaults keep production flush coalesced" do
     {:ok, pid} =
       ArchiveCatalogQueue.start_link(
-        name: Module.concat(__MODULE__, "DefaultCatalogQueue#{System.unique_integer([:positive])}"),
+        name:
+          Module.concat(__MODULE__, "DefaultCatalogQueue#{System.unique_integer([:positive])}"),
         shard_count: 1
       )
 
@@ -362,6 +363,10 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
 
     assert_camera_index_ready(volume, "cam-threshold-1", "2024/06/15/19")
     assert_camera_index_ready(volume, "cam-threshold-2", "2024/06/15/19")
+
+    base_writer_id = HourIndex.writer_id_for_volume(volume)
+    assert File.exists?(VolumeIndex.path(volume, writer_id: "#{base_writer_id}-catalog"))
+    refute File.exists?(VolumeIndex.path(volume, writer_id: "#{base_writer_id}-catalog-shard-0"))
 
     on_exit(fn -> File.rm_rf(root) end)
   end

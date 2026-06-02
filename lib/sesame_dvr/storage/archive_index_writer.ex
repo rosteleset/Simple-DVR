@@ -135,7 +135,7 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
     if Keyword.get(opts, :skip_volume_index, false) == true do
       :ok
     else
-      do_upsert_volume_index(volume, camera_indexes, opts)
+      do_upsert_volume_index(volume, camera_indexes, volume_index_opts(opts))
     end
   end
 
@@ -144,6 +144,23 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
       {:ok, _volume_index} -> :ok
       {:error, _reason} = error -> error
       :error -> {:error, :archive_index_failed}
+    end
+  end
+
+  defp volume_index_opts(opts) do
+    case Keyword.get(opts, :volume_index_writer_id) do
+      writer_id when is_binary(writer_id) and byte_size(writer_id) > 0 ->
+        opts
+        |> Keyword.put(:writer_id, writer_id)
+        # The compact VolumeIndex writer must merge the existing shard summary
+        # files on its first write; after it exists, VolumeIndex.load ignores
+        # the superseded shard files. Keeping load_writer_only=true here would
+        # publish only this shard's cameras and make retention think the rest of
+        # the volume is empty.
+        |> Keyword.put(:load_writer_only, false)
+
+      _other ->
+        opts
     end
   end
 

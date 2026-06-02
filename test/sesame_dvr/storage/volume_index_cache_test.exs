@@ -92,6 +92,38 @@ defmodule SesameDvr.Storage.VolumeIndexCacheTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "VolumeIndex.load ignores shard summaries after compact writer exists" do
+    root =
+      Path.join(System.tmp_dir!(), "volume_index_compact_#{System.unique_integer([:positive])}")
+
+    volume = %Volume{id: "volume-a", root: root}
+
+    assert {:ok, _index} =
+             VolumeIndex.save(
+               volume,
+               %{cameras: %{"stale" => %{segment_count: 1, updated_at_unix: 1}}},
+               writer_id: "volume-a-catalog-shard-7"
+             )
+
+    VolumeIndexCache.clear()
+    assert {:ok, %{cameras: %{"stale" => _}}} = VolumeIndex.load(volume)
+
+    assert {:ok, _index} =
+             VolumeIndex.save(
+               volume,
+               %{cameras: %{"fresh" => %{segment_count: 2, updated_at_unix: 2}}},
+               writer_id: "volume-a-catalog"
+             )
+
+    VolumeIndexCache.clear()
+
+    assert {:ok, %{cameras: cameras}} = VolumeIndex.load(volume)
+    assert Map.has_key?(cameras, "fresh")
+    refute Map.has_key?(cameras, "stale")
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "save refreshes cached volume index loads" do
     root =
       Path.join(System.tmp_dir!(), "volume_index_cache_#{System.unique_integer([:positive])}")

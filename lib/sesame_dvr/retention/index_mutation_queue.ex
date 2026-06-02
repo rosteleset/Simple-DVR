@@ -478,12 +478,12 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     end)
   end
 
-  defp sync_volume_cameras(%Volume{} = volume, cameras, state) do
-    writer_id = retention_writer_id(volume, state.shard_index)
+  defp sync_volume_cameras(%Volume{} = volume, cameras, _state) do
+    writer_id = retention_volume_writer_id(volume)
 
     opts = [
       writer_id: writer_id,
-      load_writer_only: true,
+      load_writer_only: false,
       validate_loaded_placements: false,
       compression_level: 0
     ]
@@ -495,10 +495,22 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     # two volume writes per shard flush instead of writing after every camera.
     {camera_indexes, deleted_cameras} = volume_camera_updates(volume, cameras)
 
-    with :ok <- upsert_volume_cameras(volume, camera_indexes, opts),
-         :ok <- tombstone_volume_cameras(volume, deleted_cameras, opts) do
-      :ok
-    end
+    # CameraIndex/HourIndex mutations remain sharded, but the VolumeIndex is a
+    # shared volume-level summary per physical volume. Write it through one
+    # compact retention writer under a per-volume lock; otherwise 64 retention
+    # shards create 64 summary files per disk and every retention/catalog read
+    # pays that merge cost.
+    :global.trans(
+      volume_index_writer_lock(volume),
+      fn ->
+        with :ok <- upsert_volume_cameras(volume, camera_indexes, opts),
+             :ok <- tombstone_volume_cameras(volume, deleted_cameras, opts) do
+          :ok
+        end
+      end,
+      [node()],
+      :infinity
+    )
   end
 
   defp volume_camera_updates(%Volume{} = volume, cameras) do
@@ -537,6 +549,14 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
 
   defp retention_writer_id(volume, shard_index) do
     "#{HourIndex.writer_id_for_volume(volume)}-retention-shard-#{shard_index}"
+  end
+
+  defp retention_volume_writer_id(volume) do
+    "#{HourIndex.writer_id_for_volume(volume)}-retention"
+  end
+
+  defp volume_index_writer_lock(%Volume{} = volume) do
+    {{__MODULE__, :volume_index_writer, volume.id, volume.root}, :retention}
   end
 
   defp schedule_retry(state, delay_ms), do: schedule_flush(state, delay_ms, force_window?: false)
