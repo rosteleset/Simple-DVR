@@ -8,6 +8,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
+  alias SesameDvr.Retention.IndexMutationQueue
 
   # Retention first removes entries from indexes, then this queue removes the
   # physical files. Dense nodes with sub-hour retention can enqueue thousands of
@@ -109,6 +110,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
         worker_monitors: %{},
         flush_waiters: [],
         delete_fun: Keyword.get(opts, :delete_fun, &delete_task/1),
+        index_feedback_fun: Keyword.get(opts, :index_feedback_fun, &IndexMutationQueue.enqueue/1),
         completed_keys: %{},
         completed_order: :queue.new(),
         completed_cache_ttl_ms:
@@ -204,6 +206,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
         enqueued_dirs: 0,
         enqueued_bytes: 0,
         skipped_completed: 0,
+        missing_dir_index_enqueues: 0,
+        missing_dir_index_errors: 0,
+        missing_dir_index_skipped: 0,
         retries: 0,
         failures: 0,
         stats_cache_key: name
@@ -294,6 +299,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
       deletedBytes: state.deleted_bytes,
       missingFiles: state.missing_files,
       missingDirs: state.missing_dirs,
+      missingDirIndexEnqueues: state.missing_dir_index_enqueues,
+      missingDirIndexErrors: state.missing_dir_index_errors,
+      missingDirIndexSkipped: state.missing_dir_index_skipped,
       skippedCompleted: state.skipped_completed,
       completedCacheSize: map_size(state.completed_keys),
       completedCacheTtlMs: state.completed_cache_ttl_ms,
@@ -1223,9 +1231,102 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp apply_successful_delete(state, task, counters) do
     state
+    |> maybe_enqueue_missing_dir_index_tombstone(task, counters)
     |> apply_delete_counters(counters)
     |> put_completed_key(task)
   end
+
+  defp maybe_enqueue_missing_dir_index_tombstone(state, %{type: :dir} = task, counters) do
+    if Map.get(counters, :missing_dirs, 0) > 0 do
+      case missing_hour_dir_index_change(task, state) do
+        {:ok, change} ->
+          case state.index_feedback_fun.([change]) do
+            :ok ->
+              Map.update!(state, :missing_dir_index_enqueues, &(&1 + 1))
+
+            {:error, reason} ->
+              Logger.warning(
+                "retention delete queue failed to enqueue missing-dir index tombstone path=#{task.path} reason=#{inspect(reason)}"
+              )
+
+              Map.update!(state, :missing_dir_index_errors, &(&1 + 1))
+
+            other ->
+              Logger.warning(
+                "retention delete queue got unexpected missing-dir index tombstone result path=#{task.path} result=#{inspect(other)}"
+              )
+
+              Map.update!(state, :missing_dir_index_errors, &(&1 + 1))
+          end
+
+        :ignore ->
+          Map.update!(state, :missing_dir_index_skipped, &(&1 + 1))
+      end
+    else
+      state
+    end
+  end
+
+  defp maybe_enqueue_missing_dir_index_tombstone(state, _task, _counters), do: state
+
+  defp missing_hour_dir_index_change(%{path: path}, %{volume_roots: volume_roots})
+       when is_binary(path) do
+    expanded = Path.expand(path)
+
+    Enum.find_value(volume_roots, :ignore, fn {volume_id, root} ->
+      expanded_root = Path.expand(root)
+      segments_root = Path.join(expanded_root, "segments")
+
+      if path_under_root?(expanded, segments_root) do
+        expanded
+        |> Path.relative_to(segments_root)
+        |> Path.split()
+        |> missing_hour_dir_index_change_for_parts(volume_id, expanded_root)
+      else
+        nil
+      end
+    end)
+  end
+
+  defp missing_hour_dir_index_change(_task, _state), do: :ignore
+
+  defp missing_hour_dir_index_change_for_parts(parts, volume_id, root) when length(parts) >= 5 do
+    {camera_parts, hour_parts} = Enum.split(parts, length(parts) - 4)
+
+    cond do
+      camera_parts == [] ->
+        :ignore
+
+      not valid_hour_key_parts?(hour_parts) ->
+        :ignore
+
+      true ->
+        camera = Enum.join(camera_parts, "/")
+        hour_key = Enum.join(hour_parts, "/")
+
+        {:ok,
+         %{
+           volume: %Config.Storage.Volume{id: volume_id, root: root},
+           deletes_by_camera: %{camera => [hour_key]},
+           upserts: %{}
+         }}
+    end
+  end
+
+  defp missing_hour_dir_index_change_for_parts(_parts, _volume_id, _root), do: :ignore
+
+  defp valid_hour_key_parts?([year, month, day, hour]) do
+    fixed_digits?(year, 4) and fixed_digits?(month, 2) and fixed_digits?(day, 2) and
+      fixed_digits?(hour, 2)
+  end
+
+  defp valid_hour_key_parts?(_parts), do: false
+
+  defp fixed_digits?(value, count) when is_binary(value) do
+    String.length(value) == count and String.match?(value, ~r/^\d+$/)
+  end
+
+  defp fixed_digits?(_value, _count), do: false
 
   defp apply_delete_counters(state, counters) do
     files = Map.get(counters, :files, 0)

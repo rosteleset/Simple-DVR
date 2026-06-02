@@ -155,6 +155,14 @@ defmodule SesameDvr.Ingest.FileContract do
   end
 
   def flush_archive_catalog_updates(catalog_updates) when is_list(catalog_updates) do
+    case flush_archive_catalog_updates_with_stats(catalog_updates) do
+      {:ok, _stats} -> :ok
+      {:error, _reason} = error -> error
+      :error -> :error
+    end
+  end
+
+  def flush_archive_catalog_updates_with_stats(catalog_updates) when is_list(catalog_updates) do
     upsert_archive_hierarchy_indexes(catalog_updates)
   end
 
@@ -174,7 +182,8 @@ defmodule SesameDvr.Ingest.FileContract do
     |> Enum.group_by(fn %{target: target} ->
       {target.volume_id, target.volume.root}
     end)
-    |> Enum.reduce_while(:ok, fn {_volume_key, updates}, :ok ->
+    |> Enum.reduce_while({:ok, empty_archive_hierarchy_stats()}, fn {_volume_key, updates},
+                                                                    {:ok, acc_stats} ->
       [%{target: %{volume: %Volume{} = volume}} | _] = updates
 
       hour_updates =
@@ -192,12 +201,24 @@ defmodule SesameDvr.Ingest.FileContract do
         |> List.first()
         |> Map.get(:opts, [])
 
-      case ArchiveIndexWriter.upsert_hours(volume, hour_updates, opts) do
-        :ok -> {:cont, :ok}
+      case ArchiveIndexWriter.upsert_hours_with_stats(volume, hour_updates, opts) do
+        {:ok, stats} -> {:cont, {:ok, merge_archive_hierarchy_stats(acc_stats, stats)}}
         {:error, _reason} = error -> {:halt, error}
         :error -> {:halt, {:error, :archive_index_failed}}
       end
     end)
+  end
+
+  defp empty_archive_hierarchy_stats do
+    %{added_hours: 0, updated_hours: 0, upserted_hours: 0}
+  end
+
+  defp merge_archive_hierarchy_stats(left, right) do
+    %{
+      added_hours: Map.get(left, :added_hours, 0) + Map.get(right, :added_hours, 0),
+      updated_hours: Map.get(left, :updated_hours, 0) + Map.get(right, :updated_hours, 0),
+      upserted_hours: Map.get(left, :upserted_hours, 0) + Map.get(right, :upserted_hours, 0)
+    }
   end
 
   defp register_archive_segment_group(

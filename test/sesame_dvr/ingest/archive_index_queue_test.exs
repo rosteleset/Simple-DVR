@@ -70,7 +70,20 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
            ]
 
     refute File.exists?(VolumeIndex.path(volume))
+    before_flush_stats = ArchiveIndexQueue.stats()
     assert :ok = ArchiveIndexQueue.flush()
+    after_flush_stats = ArchiveIndexQueue.stats()
+
+    assert after_flush_stats.catalogAddedHours -
+             Map.get(before_flush_stats, :catalogAddedHours, 0) ==
+             1
+
+    assert after_flush_stats.catalogUpdatedHours -
+             Map.get(before_flush_stats, :catalogUpdatedHours, 0) == 0
+
+    assert after_flush_stats.catalogUpsertedHours -
+             Map.get(before_flush_stats, :catalogUpsertedHours, 0) == 1
+
     assert {:ok, camera_index} = CameraIndex.load(volume, "cam1")
     assert [%{summary: %{count: 2}}] = camera_index.hours["2024/06/15/14"]
 

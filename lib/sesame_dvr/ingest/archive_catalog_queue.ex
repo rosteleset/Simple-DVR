@@ -146,6 +146,9 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        flush_inflight_started_ms: nil,
        flush_requested?: false,
        flush_waiters: [],
+       upserted_hours: 0,
+       added_hours: 0,
+       updated_hours: 0,
        catalog_flush_delay_ms:
          option_ms(
            opts,
@@ -256,6 +259,9 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        catalogForceFlushMs: state.catalog_force_flush_ms,
        volumeIndexFlushMs: state.volume_index_flush_ms,
        lastVolumeIndexFlushMs: state.last_volume_index_flush_ms,
+       upsertedHours: state.upserted_hours,
+       addedHours: state.added_hours,
+       updatedHours: state.updated_hours,
        failures: state.failures,
        memoryBytes: process_info_value(self(), :memory, 0),
        mailboxPending: process_info_value(self(), :message_queue_len, 0)
@@ -378,7 +384,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     # sit inside prim_file NIFs when the archive storage metadata path stalls.
     pid =
       spawn(fn ->
-        result = FileContract.flush_archive_catalog_updates(updates)
+        result = FileContract.flush_archive_catalog_updates_with_stats(updates)
         send(parent, {:catalog_flush_done, self(), result})
       end)
 
@@ -395,7 +401,9 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     }
   end
 
-  defp finish_catalog_flush(state, :ok) do
+  defp finish_catalog_flush(state, :ok), do: finish_catalog_flush(state, {:ok, %{}})
+
+  defp finish_catalog_flush(state, {:ok, stats}) do
     state =
       state
       |> cancel_catalog_flush_down()
@@ -411,7 +419,10 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
             state.flush_inflight_started_ms,
             state.flush_inflight_include_volume_index?
           ),
-        flushes: state.flushes + 1
+        flushes: state.flushes + 1,
+        upserted_hours: state.upserted_hours + stat_int(stats, :upserted_hours),
+        added_hours: state.added_hours + stat_int(stats, :added_hours),
+        updated_hours: state.updated_hours + stat_int(stats, :updated_hours)
       })
 
     cond do
@@ -676,6 +687,9 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       flushRequested: Enum.any?(stats, &Map.get(&1, :flushRequested, false)),
       running: Enum.any?(stats, &Map.get(&1, :running, false)),
       catalogFlushes: sum_stats(stats, :catalogFlushes),
+      upsertedHours: sum_stats(stats, :upsertedHours),
+      addedHours: sum_stats(stats, :addedHours),
+      updatedHours: sum_stats(stats, :updatedHours),
       failures: sum_stats(stats, :failures),
       shardCount: length(stats),
       catalogFlushDelayMs: max_stats(stats, :catalogFlushDelayMs),
@@ -714,6 +728,15 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   end
 
   defp int_stat(_stat, _key), do: 0
+
+  defp stat_int(stats, key) when is_map(stats) do
+    case Map.get(stats, key, 0) do
+      value when is_integer(value) -> value
+      _other -> 0
+    end
+  end
+
+  defp stat_int(_stats, _key), do: 0
 
   defp shard_stats_fallback(index, pid) do
     %{

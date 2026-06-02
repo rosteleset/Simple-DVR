@@ -138,6 +138,66 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     refute_receive {:delete_attempted, ^path}, 100
   end
 
+  test "missing hour directory enqueues index tombstone and completed-cache blocks repeats" do
+    parent = self()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_missing_hour_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    path = Path.join([root, "volume-a", "segments", "cam-a", "2026", "04", "27", "10"])
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         completed_cache_ttl_ms: 60_000,
+         completed_cache_max: 10,
+         index_feedback_fun: fn changes ->
+           send(parent, {:index_feedback, changes})
+           :ok
+         end}
+      )
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: path, bytes: :unknown}})
+    send(pid, :drain)
+
+    assert_receive {:index_feedback,
+                    [
+                      %{
+                        volume: %{id: "volume-a", root: volume_root},
+                        deletes_by_camera: %{"cam-a" => ["2026/04/27/10"]},
+                        upserts: %{}
+                      }
+                    ]},
+                   1_000
+
+    assert volume_root == Path.join(root, "volume-a")
+
+    assert wait_until(fn ->
+             %{
+               pending: pending,
+               missingDirs: missing_dirs,
+               missingDirIndexEnqueues: index_enqueues,
+               completedCacheSize: completed_cache_size
+             } = GenServer.call(pid, :stats, 5_000)
+
+             pending == 0 and missing_dirs == 1 and index_enqueues == 1 and
+               completed_cache_size == 1
+           end)
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: path, bytes: :unknown}})
+
+    assert wait_until(fn ->
+             %{pending: pending, skippedCompleted: skipped_completed} =
+               GenServer.call(pid, :stats, 5_000)
+
+             pending == 0 and skipped_completed == 1
+           end)
+
+    refute_receive {:index_feedback, _changes}, 100
+  end
+
   test "enqueues many tasks with one queue message" do
     pid =
       start_supervised!(

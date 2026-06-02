@@ -758,6 +758,9 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     |> Map.update!(:catalogUpdatesPending, &(&1 + int_stat(catalog_stats, :pending)))
     |> Map.update!(:catalogFlushes, &(&1 + int_stat(catalog_stats, :catalogFlushes)))
     |> Map.update!(:failures, &(&1 + int_stat(catalog_stats, :failures)))
+    |> Map.put(:catalogUpsertedHours, int_stat(catalog_stats, :upsertedHours))
+    |> Map.put(:catalogAddedHours, int_stat(catalog_stats, :addedHours))
+    |> Map.put(:catalogUpdatedHours, int_stat(catalog_stats, :updatedHours))
     |> Map.put(:catalogQueue, catalog_stats)
   end
 

@@ -10,7 +10,7 @@ scripts/sesame-dvr-build-benchmark.sh
 
 - version/build metadata;
 - `/api/system/status` samples;
-- прямые RPC samples Retention planner, `DeleteQueue` и `IndexMutationQueue`;
+- прямые RPC samples Retention planner, `DeleteQueue`, `ArchiveIndexQueue` и `IndexMutationQueue`;
 - latency основных API;
 - media probes для выбранной камеры;
 - direct archive lookup через release RPC;
@@ -45,6 +45,7 @@ ssh root@license.sesameware.com \
 
 - `planner`: результат `SesameDvr.Retention.Scheduler.metrics(5000)`;
 - `deleteQueue`: результат `SesameDvr.Retention.DeleteQueue.stats(5000)`;
+- `archiveIndexQueue`: результат `SesameDvr.Ingest.ArchiveIndexQueue.stats(5000)`;
 - `indexMutationQueue`: результат `SesameDvr.Retention.IndexMutationQueue.stats(5000)`;
 - `cameraIndex`: суммарный счетчик `CameraIndex` по `VolumeIndex` summaries;
 - `processes.scheduler`, `processes.deleteQueue`, `processes.indexMutationQueue`: краткий `process_info` по очередям.
@@ -111,6 +112,9 @@ planner и `DeleteQueue` удаляют целые папки, но учитыв
 - `maxOpsPerDrain`, `maxDirsPerDrain`, `maxDrainMs`, `drainIntervalMs`, `fastDrainPending`, `fastDrainIntervalMs`;
 - `deletedBytes`, `deletedFiles`, `deletedDirs`: накопительные счетчики реального удаления;
 - `missingFiles`, `missingDirs`: накопительные счетчики задач, где путь уже отсутствовал к моменту физического удаления;
+- `missingDirIndexEnqueues`: сколько missing hour-dir было отправлено в `IndexMutationQueue` как tombstone;
+- `missingDirIndexErrors`: ошибки отправки missing hour-dir tombstone;
+- `missingDirIndexSkipped`: missing dirs, которые не похожи на archive hour-dir под известным volume root;
 - `skippedCompleted`, `completedCacheSize`: сколько повторных задач было отброшено bounded cache уже завершенных delete paths;
 - `stale=true`, `error=timeout`: `DeleteQueue.stats` не успел пройти через GenServer и вернул последний сохраненный snapshot;
 - `failures`: накопительный счетчик ошибок удаления.
@@ -122,6 +126,7 @@ planner и `DeleteQueue` удаляют целые папки, но учитыв
 - `pendingVolumeCount >= maxWorkers` и `activeDeletes = maxWorkers`: очередь насыщена и реально работает;
 - `deletedBytes/deletedFiles/deletedDirs` не растут между samples при ненулевом `pending`: физическое удаление не прогрессирует;
 - `missingFiles/missingDirs` быстро растут: очередь чистит stale backlog, где индекс/catalog уже поставил удаление, но путь был удален раньше;
+- при росте `missingDirs` должен расти `missingDirIndexEnqueues`, а `missingDirIndexErrors` должен оставаться `0`;
 - `skippedCompleted` растет: planner или старый backlog повторно ставит exact path, который queue уже удаляла или видела missing в пределах TTL;
 - `failures` растет: нужно смотреть права, missing paths, filesystem errors или зависание `rm_rf`;
 - `planner.status = "paused"` с `reason = "delete_backlog"` допустим, только если `DeleteQueue` при этом активно сокращает backlog.
@@ -142,6 +147,16 @@ planner и `DeleteQueue` удаляют целые папки, но учитыв
 
 `addedHours/updatedHours` считаются по состоянию writer index, который уже загружается при записи.
 Это намеренно не делает дополнительный full merge всех `.camera_index.*` на hot path.
+
+По `retentionRpc.samples[].archiveIndexQueue` проверяем ingest-side запись новых hour-folder в
+`CameraIndex`:
+
+- `catalogAddedHours`: сколько hour-key были впервые добавлены в durable `CameraIndex`;
+- `catalogUpdatedHours`: сколько уже существующих hour-key были обновлены новым segment summary;
+- `catalogUpsertedHours`: сумма add/update, примененная catalog writer'ами.
+
+Это основной cheap-счетчик для вопроса “сколько новых папок добавляет запись”. Он считается
+в момент `CameraIndex.upsert_hours_with_stats`, без скана всех `.camera_index.*`.
 
 По `retentionRpc.samples[].cameraIndex` проверяем общий размер логического архива:
 
@@ -173,10 +188,16 @@ planner и `DeleteQueue` удаляют целые папки, но учитыв
 - `retentionDeleteCompletedCacheSizeMax`.
 - `retentionDeleteStatsStaleCount`;
 - `retentionDeleteStatsErrorCount`;
+- `retentionDeleteMissingDirIndexEnqueuesDelta`;
+- `retentionDeleteMissingDirIndexErrorsDelta`;
+- `retentionDeleteMissingDirIndexSkippedDelta`;
 - `retentionIndexAddedHoursDelta`;
 - `retentionIndexUpdatedHoursDelta`;
 - `retentionIndexDeletedHoursDelta`;
 - `retentionIndexNetHoursDelta`;
+- `archiveCatalogAddedHoursDelta`;
+- `archiveCatalogUpdatedHoursDelta`;
+- `archiveCatalogUpsertedHoursDelta`;
 - `retentionCameraIndexTotalHoursFinal`;
 - `retentionCameraIndexTotalHoursDelta`.
 
@@ -232,11 +253,17 @@ jq '
     deletedDirsDelta: $s.retentionDeleteDirsDelta,
     missingFilesDelta: $s.retentionDeleteMissingFilesDelta,
     missingDirsDelta: $s.retentionDeleteMissingDirsDelta,
+    missingDirIndexEnqueuesDelta: $s.retentionDeleteMissingDirIndexEnqueuesDelta,
+    missingDirIndexErrorsDelta: $s.retentionDeleteMissingDirIndexErrorsDelta,
+    missingDirIndexSkippedDelta: $s.retentionDeleteMissingDirIndexSkippedDelta,
     skippedCompletedDelta: $s.retentionDeleteSkippedCompletedDelta,
     indexAddedHoursDelta: $s.retentionIndexAddedHoursDelta,
     indexUpdatedHoursDelta: $s.retentionIndexUpdatedHoursDelta,
     indexDeletedHoursDelta: $s.retentionIndexDeletedHoursDelta,
     indexNetHoursDelta: $s.retentionIndexNetHoursDelta,
+    archiveCatalogAddedHoursDelta: $s.archiveCatalogAddedHoursDelta,
+    archiveCatalogUpdatedHoursDelta: $s.archiveCatalogUpdatedHoursDelta,
+    archiveCatalogUpsertedHoursDelta: $s.archiveCatalogUpsertedHoursDelta,
     cameraIndexTotalHoursFinal: $s.retentionCameraIndexTotalHoursFinal,
     cameraIndexTotalHoursDelta: $s.retentionCameraIndexTotalHoursDelta
   }
@@ -263,12 +290,18 @@ jq '.retentionRpc.samples[] | {
   deletedDirs: .deleteQueue.deletedDirs,
   missingFiles: .deleteQueue.missingFiles,
   missingDirs: .deleteQueue.missingDirs,
+  missingDirIndexEnqueues: .deleteQueue.missingDirIndexEnqueues,
+  missingDirIndexErrors: .deleteQueue.missingDirIndexErrors,
+  missingDirIndexSkipped: .deleteQueue.missingDirIndexSkipped,
   skippedCompleted: .deleteQueue.skippedCompleted,
   completedCacheSize: .deleteQueue.completedCacheSize,
   indexAddedHours: .indexMutationQueue.addedHours,
   indexUpdatedHours: .indexMutationQueue.updatedHours,
   indexDeletedHours: .indexMutationQueue.deletedHours,
   indexNetHoursDelta: .indexMutationQueue.netHoursDelta,
+  archiveCatalogAddedHours: .archiveIndexQueue.catalogAddedHours,
+  archiveCatalogUpdatedHours: .archiveIndexQueue.catalogUpdatedHours,
+  archiveCatalogUpsertedHours: .archiveIndexQueue.catalogUpsertedHours,
   cameraIndexTotalHours: .cameraIndex.totalHours,
   failures: .deleteQueue.failures
 }' /var/lib/sesame-dvr/benchmarks/report.json

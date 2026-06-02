@@ -289,7 +289,20 @@ summarize_index_queue = fn stats ->
   |> Map.put(:shardPendingTotal, Enum.sum(pending_values))
 end
 
+summarize_archive_index_queue = fn stats ->
+  catalog_queue =
+    case Map.get(stats, :catalogQueue) do
+      catalog when is_map(catalog) -> Map.drop(catalog, [:shards])
+      other -> other
+    end
+
+  stats
+  |> Map.drop([:shards])
+  |> Map.put(:catalogQueue, catalog_queue)
+end
+
 index_queue = SesameDvr.Retention.IndexMutationQueue.stats(5_000)
+archive_index_queue = SesameDvr.Ingest.ArchiveIndexQueue.stats(5_000)
 
 payload = %{
   sample: $sample,
@@ -298,6 +311,7 @@ payload = %{
   planner: SesameDvr.Retention.Scheduler.metrics(5_000),
   deleteQueue: SesameDvr.Retention.DeleteQueue.stats(5_000),
   cameraIndex: SesameDvr.Retention.Diagnostics.camera_index_totals(),
+  archiveIndexQueue: summarize_archive_index_queue.(archive_index_queue),
   indexMutationQueue: summarize_index_queue.(index_queue),
   processes: %{
     scheduler: process_info.(SesameDvr.Retention.Scheduler),
@@ -599,6 +613,18 @@ jq -n \
       retentionDeleteStatsErrorCount: (
         [($retention[0].samples // [])[]? | select(.deleteQueue.error? != null)] | length
       ),
+      retentionDeleteMissingDirIndexEnqueuesDelta: (
+        [($retention[0].samples // [])[]? | .deleteQueue.missingDirIndexEnqueues? // empty] as $values |
+        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
+      ),
+      retentionDeleteMissingDirIndexErrorsDelta: (
+        [($retention[0].samples // [])[]? | .deleteQueue.missingDirIndexErrors? // empty] as $values |
+        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
+      ),
+      retentionDeleteMissingDirIndexSkippedDelta: (
+        [($retention[0].samples // [])[]? | .deleteQueue.missingDirIndexSkipped? // empty] as $values |
+        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
+      ),
       retentionIndexAddedHoursDelta: (
         [($retention[0].samples // [])[]? | .indexMutationQueue.addedHours? // empty] as $values |
         if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
@@ -613,6 +639,18 @@ jq -n \
       ),
       retentionIndexNetHoursDelta: (
         [($retention[0].samples // [])[]? | .indexMutationQueue.netHoursDelta? // empty] as $values |
+        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
+      ),
+      archiveCatalogAddedHoursDelta: (
+        [($retention[0].samples // [])[]? | .archiveIndexQueue.catalogAddedHours? // empty] as $values |
+        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
+      ),
+      archiveCatalogUpdatedHoursDelta: (
+        [($retention[0].samples // [])[]? | .archiveIndexQueue.catalogUpdatedHours? // empty] as $values |
+        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
+      ),
+      archiveCatalogUpsertedHoursDelta: (
+        [($retention[0].samples // [])[]? | .archiveIndexQueue.catalogUpsertedHours? // empty] as $values |
         if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
       ),
       retentionCameraIndexTotalHoursFinal: (
@@ -655,10 +693,16 @@ jq -r '
     "retentionRpcCompletedCacheSizeMax=\($s.retentionDeleteCompletedCacheSizeMax)",
     "retentionRpcDeleteStatsStaleCount=\($s.retentionDeleteStatsStaleCount)",
     "retentionRpcDeleteStatsErrorCount=\($s.retentionDeleteStatsErrorCount)",
+    "retentionRpcMissingDirIndexEnqueuesDelta=\($s.retentionDeleteMissingDirIndexEnqueuesDelta)",
+    "retentionRpcMissingDirIndexErrorsDelta=\($s.retentionDeleteMissingDirIndexErrorsDelta)",
+    "retentionRpcMissingDirIndexSkippedDelta=\($s.retentionDeleteMissingDirIndexSkippedDelta)",
     "retentionIndexAddedHoursDelta=\($s.retentionIndexAddedHoursDelta)",
     "retentionIndexUpdatedHoursDelta=\($s.retentionIndexUpdatedHoursDelta)",
     "retentionIndexDeletedHoursDelta=\($s.retentionIndexDeletedHoursDelta)",
     "retentionIndexNetHoursDelta=\($s.retentionIndexNetHoursDelta)",
+    "archiveCatalogAddedHoursDelta=\($s.archiveCatalogAddedHoursDelta)",
+    "archiveCatalogUpdatedHoursDelta=\($s.archiveCatalogUpdatedHoursDelta)",
+    "archiveCatalogUpsertedHoursDelta=\($s.archiveCatalogUpsertedHoursDelta)",
     "retentionCameraIndexTotalHoursFinal=\($s.retentionCameraIndexTotalHoursFinal)",
     "retentionCameraIndexTotalHoursDelta=\($s.retentionCameraIndexTotalHoursDelta)",
     "maxApiSeconds=\($s.maxApiSeconds)",

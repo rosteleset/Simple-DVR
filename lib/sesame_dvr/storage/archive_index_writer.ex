@@ -7,12 +7,21 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
   alias SesameDvr.Storage.VolumeIndex
 
   def upsert_hours(%Volume{} = volume, updates, opts \\ []) when is_list(updates) do
+    case upsert_hours_with_stats(volume, updates, opts) do
+      {:ok, _stats} -> :ok
+      {:error, _reason} = error -> error
+      :error -> {:error, :archive_index_failed}
+    end
+  end
+
+  def upsert_hours_with_stats(%Volume{} = volume, updates, opts \\ []) when is_list(updates) do
     updates = normalize_hour_updates(updates)
 
-    with {:ok, camera_indexes} <- CameraIndex.upsert_hours(volume, updates, opts),
+    with {:ok, %{indexes: camera_indexes, stats: stats}} <-
+           CameraIndex.upsert_hours_with_stats(volume, updates, opts),
          :ok <- maybe_upsert_volume_index(volume, camera_indexes, opts),
          :ok <- maybe_upsert_legacy_global_catalog(volume, updates, opts) do
-      :ok
+      {:ok, stats}
     else
       {:error, _reason} = error -> error
       :error -> {:error, :archive_index_failed}

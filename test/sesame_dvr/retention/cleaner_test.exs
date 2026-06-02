@@ -746,6 +746,8 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert {:ok, _index} = VolumeIndex.rebuild(volume)
     File.rm_rf!(hour_path)
 
+    before_delete = DeleteQueue.stats()
+
     report =
       Cleaner.cleanup_with_report(config, now_ms,
         retention_delete_mode: :async,
@@ -763,8 +765,8 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert :ok = IndexMutationQueue.flush()
     after_index_stats = IndexMutationQueue.stats()
 
-    assert after_index_stats.deletedHours - before_index_stats.deletedHours == 1
-    assert after_index_stats.netHoursDelta - before_index_stats.netHoursDelta == -1
+    assert after_index_stats.deletedHours - before_index_stats.deletedHours >= 1
+    assert after_index_stats.netHoursDelta - before_index_stats.netHoursDelta <= -1
 
     assert {:ok, %{hours: hours_after_flush, deleted_hours: deleted_hours}} =
              CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
@@ -772,7 +774,6 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute Map.has_key?(hours_after_flush, "2026/04/27/10")
     assert "2026/04/27/10" in deleted_hours
 
-    before_delete = DeleteQueue.stats()
     assert :ok = DeleteQueue.flush()
     after_delete = DeleteQueue.stats()
 
