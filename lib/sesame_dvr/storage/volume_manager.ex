@@ -289,6 +289,8 @@ defmodule SesameDvr.Storage.VolumeManager do
         cursors_loaded?: false,
         cursors_dirty?: false,
         cursor_persist_timer_ref: nil,
+        cursor_persist_task_ref: nil,
+        cursor_persist_task_pid: nil,
         writer_fallbacks: %{}
       }
       |> schedule_target_snapshot_refresh(0)
@@ -339,6 +341,29 @@ defmodule SesameDvr.Storage.VolumeManager do
   @impl true
   def handle_info(:persist_cursors, state) do
     {:noreply, state |> Map.put(:cursor_persist_timer_ref, nil) |> flush_cursor_persist()}
+  end
+
+  def handle_info({:cursor_persist_done, pid, result}, %{cursor_persist_task_pid: pid} = state) do
+    state =
+      state
+      |> finish_cursor_persist_task()
+      |> maybe_log_cursor_persist_result(result)
+      |> maybe_schedule_dirty_cursor_persist()
+
+    {:noreply, state}
+  end
+
+  def handle_info({:cursor_persist_done, _pid, _result}, state), do: {:noreply, state}
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{cursor_persist_task_ref: ref} = state) do
+    state =
+      state
+      |> clear_cursor_persist_task()
+      |> maybe_log_cursor_persist_down(reason)
+      |> Map.put(:cursors_dirty?, true)
+      |> maybe_schedule_dirty_cursor_persist()
+
+    {:noreply, state}
   end
 
   def handle_info(:refresh_target_snapshot, state) do
@@ -706,28 +731,93 @@ defmodule SesameDvr.Storage.VolumeManager do
   defp flush_cursor_persist(state) do
     state = cancel_cursor_persist_timer(state)
 
-    if Map.get(state, :cursors_dirty?, false) do
-      with {:ok, config, snapshot} <- cursor_persist_context(state) do
-        persist_cursors(config, snapshot, Map.get(state, :cursors, %{}))
-      end
+    cond do
+      not Map.get(state, :cursors_dirty?, false) ->
+        state
 
-      Map.put(state, :cursors_dirty?, false)
-    else
-      state
+      Map.get(state, :cursor_persist_task_ref) ->
+        state
+
+      true ->
+        start_cursor_persist_task(state)
     end
   end
 
   defp cursor_persist_context(state) do
     config = Store.get()
-
-    snapshot =
-      Map.get(state, :snapshot) || VolumeStatus.snapshot(config, include_catalog_counts: false)
-
-    {:ok, config, snapshot}
+    snapshot = Map.get(state, :target_snapshot) || Map.get(state, :snapshot)
+    volumes = write_state_volumes(config, snapshot)
+    {:ok, volumes, Map.get(state, :cursors, %{})}
   rescue
     _error -> :error
   catch
     :exit, _reason -> :error
+  end
+
+  defp start_cursor_persist_task(state) do
+    case cursor_persist_context(state) do
+      {:ok, volumes, cursors} ->
+        parent = self()
+
+        # Cursor files are only a restart recovery hint for round-robin state.
+        # The GenServer keeps the authoritative in-memory cursor and must not
+        # wait on tmp-write/rename when archive disks are under metadata load.
+        pid =
+          spawn(fn ->
+            result = persist_cursors(volumes, cursors)
+            send(parent, {:cursor_persist_done, self(), result})
+          end)
+
+        Map.merge(state, %{
+          cursors_dirty?: false,
+          cursor_persist_task_pid: pid,
+          cursor_persist_task_ref: Process.monitor(pid)
+        })
+
+      :error ->
+        state
+    end
+  end
+
+  defp finish_cursor_persist_task(state) do
+    state
+    |> cancel_cursor_persist_down()
+    |> clear_cursor_persist_task()
+  end
+
+  defp clear_cursor_persist_task(state) do
+    Map.merge(state, %{cursor_persist_task_pid: nil, cursor_persist_task_ref: nil})
+  end
+
+  defp cancel_cursor_persist_down(%{cursor_persist_task_ref: nil} = state), do: state
+
+  defp cancel_cursor_persist_down(state) do
+    _ = Process.demonitor(state.cursor_persist_task_ref, [:flush])
+    state
+  end
+
+  defp maybe_schedule_dirty_cursor_persist(%{cursors_dirty?: true} = state),
+    do: schedule_cursor_persist(state)
+
+  defp maybe_schedule_dirty_cursor_persist(state), do: state
+
+  defp maybe_log_cursor_persist_result(state, :ok), do: state
+
+  defp maybe_log_cursor_persist_result(state, {:error, errors}) do
+    Logger.warning("Storage write state persist failed: #{inspect(errors)}")
+    state
+  end
+
+  defp maybe_log_cursor_persist_result(state, other) do
+    Logger.warning("Storage write state persist failed: #{inspect(other)}")
+    state
+  end
+
+  defp maybe_log_cursor_persist_down(state, :normal), do: state
+
+  defp maybe_log_cursor_persist_down(state, reason) do
+    Logger.warning("Storage write state persist worker exited: #{inspect(reason)}")
+    state
   end
 
   defp cancel_cursor_persist_timer(state) do
@@ -753,9 +843,7 @@ defmodule SesameDvr.Storage.VolumeManager do
   defp normalize_cursor_persist_interval_ms(value) when is_integer(value), do: max(value, 0)
   defp normalize_cursor_persist_interval_ms(_value), do: @default_cursor_persist_interval_ms
 
-  defp persist_cursors(config, snapshot, cursors) do
-    volumes = write_state_volumes(config, snapshot)
-
+  defp persist_cursors(volumes, cursors) when is_list(volumes) do
     case VolumeWriteState.save_all(volumes, cursors,
            assume_state_dir_exists: true,
            compression_level: 0
@@ -763,8 +851,8 @@ defmodule SesameDvr.Storage.VolumeManager do
       :ok ->
         :ok
 
-      {:error, errors} ->
-        Logger.warning("Storage write state persist failed: #{inspect(errors)}")
+      {:error, _errors} = error ->
+        error
     end
   end
 
@@ -778,7 +866,11 @@ defmodule SesameDvr.Storage.VolumeManager do
     end)
   end
 
-  defp write_state_volumes(_config, _snapshot), do: []
+  defp write_state_volumes(%Config{} = config, _snapshot) do
+    config
+    |> Config.storage_volumes()
+    |> Enum.filter(&(&1.enabled and &1.writable))
+  end
 
   defp recover_cursor_from_latest_entry(config, snapshot, policy, key, camera_name, cursors) do
     with %{volume_id: volume_id} <-

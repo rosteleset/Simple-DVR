@@ -218,7 +218,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
   def handle_info(:flush_catalog, state) do
     state = %{state | catalog_timer_ref: nil}
-    _ = ArchiveCatalogQueue.flush(30_000)
+    :ok = ArchiveCatalogQueue.request_flush()
 
     case flush_catalog_updates(state) do
       {:ok, state} ->

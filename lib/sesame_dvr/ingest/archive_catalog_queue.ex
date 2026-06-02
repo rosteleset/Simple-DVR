@@ -89,6 +89,17 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     end
   end
 
+  def request_flush do
+    case running_shards() do
+      [] ->
+        :ok
+
+      shards ->
+        Enum.each(shards, fn {_index, pid} -> GenServer.cast(pid, :request_flush) end)
+        :ok
+    end
+  end
+
   def stats(timeout \\ 5_000) do
     case running_shards() do
       [] ->
@@ -128,6 +139,13 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        catalog_updates: %{},
        timer_ref: nil,
        dirty_since_ms: nil,
+       flush_task_pid: nil,
+       flush_task_ref: nil,
+       flush_inflight_updates: %{},
+       flush_inflight_include_volume_index?: false,
+       flush_inflight_started_ms: nil,
+       flush_requested?: false,
+       flush_waiters: [],
        catalog_flush_delay_ms:
          option_ms(
            opts,
@@ -185,25 +203,52 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     noreply_after_enqueue(state)
   end
 
-  @impl true
-  def handle_call(:flush, _from, state) do
-    state = cancel_timer(state)
+  def handle_cast(:request_flush, state) do
+    state =
+      if flush_running?(state) do
+        state
+        |> cancel_timer()
+        |> Map.put(:flush_requested?, true)
+      else
+        state
+        |> cancel_timer()
+        |> maybe_start_catalog_flush()
+      end
 
-    case flush_catalog_updates(state) do
-      {:ok, state} ->
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_call(:flush, from, state) do
+    cond do
+      not flush_running?(state) and catalog_updates_pending(state.catalog_updates) == 0 ->
+        state = cancel_timer(state)
         reply_after_flush(:ok, state)
 
-      {{:error, _reason} = error, state} ->
-        {:reply, error, schedule_retry(state, state.retry_delay_ms)}
+      true ->
+        state =
+          state
+          |> cancel_timer()
+          |> add_flush_waiter(from)
+          |> maybe_start_catalog_flush()
+
+        {:noreply, state}
     end
   end
 
   def handle_call(:stats, _from, state) do
+    pending = catalog_updates_pending(state.catalog_updates)
+    active_pending = catalog_updates_pending(state.flush_inflight_updates)
+
     {:reply,
      %{
        shardIndex: state.shard_index,
        shardCount: state.shard_count,
-       pending: catalog_updates_pending(state.catalog_updates),
+       pending: pending + active_pending,
+       queuedPending: pending,
+       activeFlushPending: active_pending,
+       flushRunning: flush_running?(state),
+       flushRequested: state.flush_requested?,
        running: true,
        catalogFlushes: state.flushes,
        catalogFlushDelayMs: state.catalog_flush_delay_ms,
@@ -216,22 +261,22 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
   @impl true
   def handle_info(:flush_catalog, state) do
-    state = %{state | timer_ref: nil}
+    state =
+      state
+      |> Map.put(:timer_ref, nil)
+      |> maybe_start_catalog_flush()
 
-    case flush_catalog_updates(state) do
-      {:ok, state} ->
-        noreply_after_flush(state)
+    {:noreply, state}
+  end
 
-      {{:error, reason}, state} ->
-        Logger.warning(
-          "Archive catalog queue failed to flush global catalog reason=#{inspect(reason)} updates=#{catalog_updates_pending(state.catalog_updates)}"
-        )
+  def handle_info({:catalog_flush_done, pid, result}, %{flush_task_pid: pid} = state) do
+    {:noreply, finish_catalog_flush(state, result)}
+  end
 
-        {:noreply,
-         state
-         |> Map.update!(:failures, &(&1 + 1))
-         |> schedule_retry(state.retry_delay_ms)}
-    end
+  def handle_info({:catalog_flush_done, _pid, _result}, state), do: {:noreply, state}
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{flush_task_ref: ref} = state) do
+    {:noreply, finish_catalog_flush(state, {:error, {:worker_down, reason}})}
   end
 
   def handle_info({:EXIT, pid, reason}, state) when is_pid(pid) do
@@ -241,11 +286,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   defp reply_after_flush(reply, state) do
     state = force_shrink_heap(state)
     {:reply, reply, state, :hibernate}
-  end
-
-  defp noreply_after_flush(state) do
-    state = force_shrink_heap(state)
-    {:noreply, state, :hibernate}
   end
 
   defp noreply_after_enqueue(state) do
@@ -303,12 +343,14 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     |> :erlang.phash2(shard_count)
   end
 
-  defp flush_catalog_updates(%{catalog_updates: catalog_updates} = state)
+  defp maybe_start_catalog_flush(%{flush_task_ref: ref} = state) when not is_nil(ref), do: state
+
+  defp maybe_start_catalog_flush(%{catalog_updates: catalog_updates} = state)
        when map_size(catalog_updates) == 0 do
-    {:ok, state}
+    maybe_reply_idle_flush_waiters(state)
   end
 
-  defp flush_catalog_updates(%{catalog_updates: catalog_updates} = state) do
+  defp maybe_start_catalog_flush(%{catalog_updates: catalog_updates} = state) do
     now_ms = System.monotonic_time(:millisecond)
     include_volume_index? = volume_index_flush_due?(state, now_ms)
 
@@ -317,27 +359,117 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       |> Map.values()
       |> Enum.map(&put_shard_writer_opts(&1, state, include_volume_index?))
 
-    case FileContract.flush_archive_catalog_updates(updates) do
-      :ok ->
-        last_volume_index_flush_ms =
-          if include_volume_index? do
-            now_ms
-          else
-            state.last_volume_index_flush_ms
-          end
+    parent = self()
 
-        {:ok,
-         %{
-           state
-           | catalog_updates: %{},
-             dirty_since_ms: nil,
-             last_volume_index_flush_ms: last_volume_index_flush_ms,
-             flushes: state.flushes + 1
-         }}
+    # A shard still owns serialization for its catalog keys, but tmp-write and
+    # atomic rename happen in this one-off writer so stats/enqueue calls do not
+    # sit inside prim_file NIFs when the archive storage metadata path stalls.
+    pid =
+      spawn(fn ->
+        result = FileContract.flush_archive_catalog_updates(updates)
+        send(parent, {:catalog_flush_done, self(), result})
+      end)
 
-      {:error, _reason} = error ->
-        {error, state}
+    %{
+      state
+      | catalog_updates: %{},
+        dirty_since_ms: nil,
+        flush_requested?: false,
+        flush_task_pid: pid,
+        flush_task_ref: Process.monitor(pid),
+        flush_inflight_updates: catalog_updates,
+        flush_inflight_include_volume_index?: include_volume_index?,
+        flush_inflight_started_ms: now_ms
+    }
+  end
+
+  defp finish_catalog_flush(state, :ok) do
+    state =
+      state
+      |> cancel_catalog_flush_down()
+      |> Map.merge(%{
+        flush_task_pid: nil,
+        flush_task_ref: nil,
+        flush_inflight_updates: %{},
+        flush_inflight_include_volume_index?: false,
+        flush_inflight_started_ms: nil,
+        last_volume_index_flush_ms:
+          last_volume_index_flush_ms_after_success(
+            state.last_volume_index_flush_ms,
+            state.flush_inflight_started_ms,
+            state.flush_inflight_include_volume_index?
+          ),
+        flushes: state.flushes + 1
+      })
+
+    cond do
+      (state.flush_waiters != [] or state.flush_requested?) and
+          catalog_updates_pending(state.catalog_updates) > 0 ->
+        state
+        |> Map.put(:flush_requested?, false)
+        |> maybe_start_catalog_flush()
+
+      catalog_updates_pending(state.catalog_updates) > 0 ->
+        state
+        |> Map.put(:flush_requested?, false)
+        |> schedule_flush(state.catalog_flush_delay_ms)
+
+      true ->
+        state
+        |> Map.put(:flush_requested?, false)
+        |> maybe_reply_idle_flush_waiters()
     end
+  end
+
+  defp finish_catalog_flush(state, {:error, reason}) do
+    Logger.warning(
+      "Archive catalog queue failed to flush global catalog reason=#{inspect(reason)} updates=#{catalog_updates_pending(state.flush_inflight_updates)}"
+    )
+
+    requeued_updates = Map.merge(state.flush_inflight_updates, state.catalog_updates)
+
+    state =
+      state
+      |> cancel_catalog_flush_down()
+      |> reply_flush_waiters({:error, reason})
+      |> Map.merge(%{
+        catalog_updates: requeued_updates,
+        dirty_since_ms: state.dirty_since_ms || System.monotonic_time(:millisecond),
+        flush_task_pid: nil,
+        flush_task_ref: nil,
+        flush_inflight_updates: %{},
+        flush_inflight_include_volume_index?: false,
+        flush_inflight_started_ms: nil,
+        flush_requested?: false,
+        failures: state.failures + 1
+      })
+
+    schedule_retry(state, state.retry_delay_ms)
+  end
+
+  defp finish_catalog_flush(state, other), do: finish_catalog_flush(state, {:error, other})
+
+  defp last_volume_index_flush_ms_after_success(_previous, started_ms, true), do: started_ms
+  defp last_volume_index_flush_ms_after_success(previous, _started_ms, _include?), do: previous
+
+  defp cancel_catalog_flush_down(%{flush_task_ref: nil} = state), do: state
+
+  defp cancel_catalog_flush_down(state) do
+    _ = Process.demonitor(state.flush_task_ref, [:flush])
+    state
+  end
+
+  defp flush_running?(state), do: not is_nil(Map.get(state, :flush_task_ref))
+
+  defp add_flush_waiter(state, from), do: %{state | flush_waiters: [from | state.flush_waiters]}
+
+  defp maybe_reply_idle_flush_waiters(%{flush_waiters: []} = state), do: state
+
+  defp maybe_reply_idle_flush_waiters(state), do: reply_flush_waiters(state, :ok)
+
+  defp reply_flush_waiters(state, reply) do
+    Enum.each(state.flush_waiters, &GenServer.reply(&1, reply))
+    %{state | flush_waiters: []}
   end
 
   defp pending_catalog_updates(%{catalog_updates: catalog_updates})
@@ -526,6 +658,10 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
     aggregate = %{
       pending: sum_stats(stats, :pending),
+      queuedPending: sum_stats(stats, :queuedPending),
+      activeFlushPending: sum_stats(stats, :activeFlushPending),
+      flushRunning: Enum.any?(stats, &Map.get(&1, :flushRunning, false)),
+      flushRequested: Enum.any?(stats, &Map.get(&1, :flushRequested, false)),
       running: Enum.any?(stats, &Map.get(&1, :running, false)),
       catalogFlushes: sum_stats(stats, :catalogFlushes),
       failures: sum_stats(stats, :failures),
