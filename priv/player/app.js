@@ -115,6 +115,7 @@
     motionArchiveMapTimer: null,
     motionArchiveMapRefreshing: false,
     motionArchiveContinuing: false,
+    timelapseMediaMap: [],
     archiveWarningReports: new Map(),
     liveFollow: false,
     timelineDrag: null,
@@ -815,11 +816,15 @@
   }
 
   function timelapseMediaTimeForArchive(unix) {
+    const mapped = timelapseMediaTimeFromMap(unix);
+    if (Number.isFinite(mapped)) return mapped;
     if (!Number.isFinite(unix) || !Number.isFinite(state.archiveStart)) return 0;
     return Math.max(0, (unix - state.archiveStart) / timelapseWallSecondsPerMediaSecond());
   }
 
   function timelapseArchiveTimeFromMediaTime(mediaTime) {
+    const mapped = timelapseArchiveTimeFromMap(mediaTime);
+    if (Number.isFinite(mapped)) return mapped;
     if (!Number.isFinite(mediaTime) || !Number.isFinite(state.archiveStart)) return null;
     return state.archiveStart + mediaTime * timelapseWallSecondsPerMediaSecond();
   }
@@ -829,7 +834,9 @@
     if (!Number.isFinite(value) || !Number.isFinite(state.archiveStart) || !Number.isFinite(state.archiveEnd)) {
       return null;
     }
-    return Math.min(Math.max(value, state.archiveStart), state.archiveEnd);
+    const clamped = Math.min(Math.max(value, state.archiveStart), state.archiveEnd);
+    const snapped = timelapseArchiveTimeForTimelineValue(clamped);
+    return Number.isFinite(snapped) ? snapped : clamped;
   }
 
   function timelapseMediaDuration() {
@@ -837,6 +844,8 @@
     if (timelapsePlaybackActive() && Number.isFinite(videoDuration) && videoDuration > 0) {
       return videoDuration;
     }
+    const mappedDuration = timelapseMediaMapDuration();
+    if (Number.isFinite(mappedDuration) && mappedDuration > 0) return mappedDuration;
     if (!Number.isFinite(state.archiveStart) || !Number.isFinite(state.archiveEnd) || state.archiveEnd <= state.archiveStart) {
       return 0;
     }
@@ -852,10 +861,11 @@
 
   function syncTimelapseTimelineFromHlsDetails(details) {
     if (!timelapsePlaybackActive()) return false;
-    const bounds = timelapseBoundsFromHlsDetails(details);
-    if (!bounds) return false;
+    const timeline = timelapseTimelineFromHlsDetails(details);
+    if (!timeline) return false;
 
-    return applyTimelapseTimelineBounds(bounds);
+    state.timelapseMediaMap = timeline.segments;
+    return applyTimelapseTimelineBounds(timeline.bounds);
   }
 
   function applyTimelapseTimelineBounds(bounds) {
@@ -881,41 +891,180 @@
     return true;
   }
 
+  async function preloadTimelapseTimeline(url) {
+    if (!timelapsePlaybackActive()) return false;
+
+    try {
+      const response = await fetch(url, { credentials: "same-origin" });
+      if (!response.ok) return false;
+      const timeline = timelapseTimelineFromPlaylistText(await response.text());
+      if (!timeline) return false;
+      state.timelapseMediaMap = timeline.segments;
+      return applyTimelapseTimelineBounds(timeline.bounds);
+    } catch (_error) {
+      return false;
+    }
+  }
+
   function timelapseBoundsFromHlsDetails(details) {
+    const timeline = timelapseTimelineFromHlsDetails(details);
+    return timeline ? timeline.bounds : null;
+  }
+
+  function timelapseTimelineFromHlsDetails(details) {
     const fragments = Array.isArray(details?.fragments) ? details.fragments : [];
-    return timelapseBoundsFromFragments(
-      fragments
-        .map((fragment) => ({
-          start: timelapseFragmentProgramDateTime(fragment),
-          duration: Number(fragment?.duration)
-        }))
-        .filter((fragment) => Number.isFinite(fragment.start))
+    return timelapseTimelineFromFragments(
+      fragments.map((fragment, index) => ({
+        start: timelapseFragmentProgramDateTime(fragment),
+        duration: Number(fragment?.duration),
+        mediaStart: timelapseFragmentMediaStart(fragment, index)
+      }))
     );
   }
 
-  function timelapseBoundsFromFragments(fragments) {
+  function timelapseTimelineFromPlaylistText(text) {
+    if (typeof text !== "string" || text.length === 0) return null;
+    const fragments = [];
+    let programDateTime = null;
+    let mediaStart = 0;
+
+    text.split(/\r?\n/).forEach((line) => {
+      if (line.startsWith("#EXT-X-PROGRAM-DATE-TIME:")) {
+        const parsed = Date.parse(line.slice("#EXT-X-PROGRAM-DATE-TIME:".length));
+        programDateTime = Number.isFinite(parsed) ? parsed / 1000 : null;
+        return;
+      }
+
+      if (!line.startsWith("#EXTINF:")) return;
+      const duration = Number(line.match(/^#EXTINF:([^,]+)/)?.[1]);
+      if (!Number.isFinite(duration) || duration <= 0) return;
+      fragments.push({
+        start: programDateTime,
+        duration,
+        mediaStart
+      });
+      mediaStart += duration;
+    });
+
+    return timelapseTimelineFromFragments(fragments);
+  }
+
+  function timelapseTimelineFromFragments(fragments) {
     const scale = timelapseWallSecondsPerMediaSecond();
-    const ranges = fragments
+    let nextMediaStart = 0;
+
+    const segments = fragments
+      .filter((fragment) => Number.isFinite(fragment.start))
       .map((fragment) => {
         const start = Number(fragment.start);
         const duration = Number(fragment.duration);
+        const mediaDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
+        const mediaStart = Number.isFinite(fragment.mediaStart) ? Math.max(0, fragment.mediaStart) : nextMediaStart;
+        nextMediaStart = mediaStart + mediaDuration;
         const wallDuration =
-          Number.isFinite(duration) && duration > 0 && Number.isFinite(scale) && scale > 0
+          mediaDuration > 0 && Number.isFinite(scale) && scale > 0
             ? duration * scale
             : timelapseSlotSeconds();
-        return { start, end: start + wallDuration };
+        return {
+          mediaFrom: mediaStart,
+          mediaTo: mediaStart + Math.max(mediaDuration, 0.001),
+          archiveFrom: start,
+          archiveTo: start + wallDuration
+        };
       })
-      .filter((range) => Number.isFinite(range.start) && Number.isFinite(range.end) && range.end > range.start);
+      .filter(
+        (segment) =>
+          Number.isFinite(segment.mediaFrom) &&
+          Number.isFinite(segment.mediaTo) &&
+          segment.mediaTo > segment.mediaFrom &&
+          Number.isFinite(segment.archiveFrom) &&
+          Number.isFinite(segment.archiveTo) &&
+          segment.archiveTo > segment.archiveFrom
+      )
+      .sort((left, right) => left.mediaFrom - right.mediaFrom);
 
-    if (ranges.length === 0) return null;
+    if (segments.length === 0) return null;
 
-    const start = Math.min(...ranges.map((range) => range.start));
-    const end = Math.max(...ranges.map((range) => range.end));
+    const start = Math.min(...segments.map((segment) => segment.archiveFrom));
+    const end = Math.max(...segments.map((segment) => segment.archiveTo));
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
     return {
-      start: Math.floor(start),
-      end: Math.ceil(end)
+      bounds: {
+        start: Math.floor(start),
+        end: Math.ceil(end)
+      },
+      segments
     };
+  }
+
+  function timelapseFragmentMediaStart(fragment, _index) {
+    const candidates = [fragment?.start, fragment?.startPTS, fragment?.startDTS];
+    const value = candidates.find((candidate) => Number.isFinite(candidate) && candidate >= 0);
+    return Number.isFinite(value) ? value : null;
+  }
+
+  function timelapseMediaTimeFromMap(unix) {
+    const map = timelapseValidMediaMap();
+    if (!Number.isFinite(unix) || map.length === 0) return null;
+    const archiveUnix = timelapseArchiveTimeForTimelineValue(unix);
+    if (!Number.isFinite(archiveUnix)) return null;
+    const segment = timelapseSegmentForArchive(archiveUnix, map);
+    if (!segment) return null;
+    const archiveTime = Math.min(Math.max(archiveUnix, segment.archiveFrom), segment.archiveTo);
+    const ratio = (archiveTime - segment.archiveFrom) / (segment.archiveTo - segment.archiveFrom);
+    return segment.mediaFrom + ratio * (segment.mediaTo - segment.mediaFrom);
+  }
+
+  function timelapseArchiveTimeFromMap(mediaTime) {
+    const map = timelapseValidMediaMap();
+    if (!Number.isFinite(mediaTime) || map.length === 0) return null;
+    const segment = timelapseSegmentForMedia(mediaTime, map);
+    if (!segment) return null;
+    const clampedMedia = Math.min(Math.max(mediaTime, segment.mediaFrom), segment.mediaTo);
+    const ratio = (clampedMedia - segment.mediaFrom) / (segment.mediaTo - segment.mediaFrom);
+    return segment.archiveFrom + ratio * (segment.archiveTo - segment.archiveFrom);
+  }
+
+  function timelapseArchiveTimeForTimelineValue(unix) {
+    const map = timelapseValidMediaMap();
+    if (!Number.isFinite(unix) || map.length === 0) return null;
+    const segment = timelapseSegmentForArchive(unix, map);
+    if (segment) return Math.min(Math.max(unix, segment.archiveFrom), segment.archiveTo);
+
+    const nextIndex = map.findIndex((candidate) => unix < candidate.archiveFrom);
+    if (nextIndex <= 0) return map[0].archiveFrom;
+    if (nextIndex === -1) return map[map.length - 1].archiveTo;
+
+    const previous = map[nextIndex - 1];
+    const next = map[nextIndex];
+    return unix - previous.archiveTo <= next.archiveFrom - unix ? previous.archiveTo : next.archiveFrom;
+  }
+
+  function timelapseMediaMapDuration() {
+    const map = timelapseValidMediaMap();
+    if (map.length === 0) return null;
+    return Math.max(...map.map((segment) => segment.mediaTo));
+  }
+
+  function timelapseSegmentForArchive(unix, map = timelapseValidMediaMap()) {
+    return map.find((segment) => unix >= segment.archiveFrom && unix <= segment.archiveTo) || null;
+  }
+
+  function timelapseSegmentForMedia(mediaTime, map = timelapseValidMediaMap()) {
+    const segment = map.find((candidate) => mediaTime >= candidate.mediaFrom && mediaTime <= candidate.mediaTo);
+    if (segment) return segment;
+    if (mediaTime < map[0].mediaFrom) return map[0];
+    const nextIndex = map.findIndex((candidate) => mediaTime < candidate.mediaFrom);
+    if (nextIndex > 0) {
+      const previous = map[nextIndex - 1];
+      const next = map[nextIndex];
+      return mediaTime - previous.mediaTo <= next.mediaFrom - mediaTime ? previous : next;
+    }
+    return map[map.length - 1] || null;
+  }
+
+  function timelapseValidMediaMap() {
+    return Array.isArray(state.timelapseMediaMap) ? state.timelapseMediaMap : [];
   }
 
   function timelapseFragmentProgramDateTime(fragment) {
@@ -2425,6 +2574,7 @@
     state.archiveSliding = false;
     state.livePlaybackMode = "hls";
     state.archivePlaybackMode = "timelapse";
+    state.timelapseMediaMap = [];
     resetMotionArchiveMap();
     resetMotionPlaybackWindows();
     state.liveFollow = false;
@@ -2451,6 +2601,7 @@
 
     const path = timelapsePlaylistUrl();
     const url = withPlaybackToken(path);
+    await preloadTimelapseTimeline(url);
     let startPosition = 0;
     const seekTarget = timelapseTimelineArchiveTime(playhead);
     if (Number.isFinite(seekTarget)) {
