@@ -7746,7 +7746,11 @@ fn drain_direct_archive_ready_packets(
     octx: &mut format::context::Output,
     force: bool,
 ) -> Result<(), String> {
-    let interleaved_output = pending_packets.len() > 1;
+    // Ready packets are already ordered on a common DTS timeline here. Feeding
+    // them back into av_interleaved_write_frame lets movenc buffer a whole
+    // segment and can collapse video default-sample-duration to 1 tick on some
+    // AAC+H264 RTSP inputs, so use direct muxer writes for this path.
+    let interleaved_output = false;
     let watermark = if force {
         Some(i64::MAX)
     } else {
