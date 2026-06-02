@@ -1625,10 +1625,24 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp live_playlist_entries(config, camera_name, entries, base_time_us, fragment_sequence) do
+    # Live fMP4 has two timelines that are easy to confuse:
+    #
+    #   * the native writer timeline, committed into archive files once so archive
+    #     playback/export can read stable self-initializing segments;
+    #   * the live sliding-window timeline, which must be rebased for the current
+    #     playlist window so VLC does not join a long-running stream on a large
+    #     writer-global tfdt and classify fresh frames as late.
+    #
+    # `live_hls_timeline_by_identity` keeps base_us/frag_seq stable for entries
+    # that remain visible across playlist refreshes, while `/dvr` rewrites only
+    # these live media byte-range requests. Do not remove this just because the
+    # writer also patches mfhd/tfdt at commit time: the writer patch and this
+    # window-relative live rewrite solve different parts of the playback problem.
     PlaylistEntries.build(config, camera_name, entries,
       self_initializing_fmp4_timeline: :continuous,
       self_initializing_fmp4_base_us: base_time_us,
-      self_initializing_fmp4_frag_seq: fragment_sequence
+      self_initializing_fmp4_frag_seq: fragment_sequence,
+      self_initializing_fmp4_rewrite_query: true
     )
   end
 

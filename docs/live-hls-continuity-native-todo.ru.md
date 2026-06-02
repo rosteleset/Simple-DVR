@@ -6,9 +6,12 @@
 начинает собственную MP4 timeline (`mfhd=1`, `tfdt=0`) и клиент воспринимает
 склейку соседних сегментов как timeline discontinuity.
 
-Финальная production-цель: обычный live HLS должен оставаться быстрым nginx static
-hot path, а continuity rewrite должен выполняться один раз в native writer при
-закрытии сегмента.
+Первоначальная production-гипотеза была такой: обычный live HLS должен оставаться
+быстрым nginx static hot path, а continuity rewrite должен выполняться один раз в
+native writer при закрытии сегмента. Проверка на долго работающих потоках
+показала, что этой гипотезы недостаточно для VLC live sliding window: committed
+writer-global `tfdt` растёт вместе с uptime ingest, поэтому live playlist всё равно
+нуждается в window-relative rewrite для видимого окна.
 
 ## Статус проверки
 
@@ -26,18 +29,25 @@ hot path, а continuity rewrite должен выполняться один р�
   - один и тот же byte range с query и без query отличается;
   - `mfhd` внутри текущего live window непрерывен: `0..29`, gaps нет.
 
-Вывод: гипотеза подтверждена. Runtime/backend rewrite лечит live fMP4 continuity,
-поэтому следующий рабочий шаг — перенести тот же rewrite в native writer и убрать
-diagnostic rewrite из production hot path.
+Вывод diagnostic этапа: runtime/backend rewrite лечит live fMP4 continuity.
+Следующая проверенная поправка — перенести часть rewrite в native writer для
+качества файлов на диске. Отдельная проверка позже показала, что live sliding
+window всё равно должен иметь window-relative rewrite при выдаче playlist.
 
 2026-06-02 production path:
 
 - direct archive writer получил `DirectArchiveTimelineState`;
 - при закрытии segment native writer теперь патчит `mfhd` и `tfdt` один раз до
   atomic rename;
-- обычный live HLS больше не добавляет `base_us`/`frag_seq` query params;
-- `/dvr` backend rewrite оставлен как diagnostic/legacy path для явных requests с
-  `base_us` или `frag_seq`;
+- проверка на долго работающих `Energ2_2_4` и `Pop_26_1` показала, что
+  writer-global native timeline сама по себе не закрывает VLC live sliding case:
+  когда writer работает много минут, первый сегмент текущего live window содержит
+  большой `tfdt`, и VLC начинает считать свежие audio/video packets поздними;
+- поэтому обычный live HLS снова добавляет `base_us`/`frag_seq` query params и
+  использует `/dvr` backend rewrite как live compatibility path;
+- native writer patch остаётся нужен для archive HLS, MP4 export, preview через
+  сегменты и общего качества self-initializing файлов, но он не заменяет
+  window-relative live rewrite;
 - отдельно исправлен AAC copy path: для AAC generated duration и max sample
   duration теперь равны 1024 samples, чтобы sparse RTSP AAC packets не превращались
   в 30-секундные MP4 audio samples. Это критично для `Pop_26_1`, где iOS не
@@ -95,11 +105,17 @@ diagnostic rewrite из production hot path.
   - атомарно commit-ить уже пропатченный `.fmp4`;
   - обновить writer state на следующий segment.
 - HLS playlist после native rewrite:
-  - `base_us`/`frag_seq` query params убраны из обычного live HLS;
+  - обычный live HLS добавляет `base_us`/`frag_seq` для media byte ranges, чтобы
+    `/dvr` мог отдать VLC window-relative `mfhd/tfdt`;
   - оставить `#EXT-X-DISCONTINUITY` только для реального gap/timeline reset;
-  - сохранить fallback для старых сегментов только если он реально нужен.
-- Diagnostic nginx exception/backend rewrite больше не используется обычным live
-  HLS, но route сохранён для явной диагностики и legacy playlists.
+  - archive HLS и MP4 export используют committed native timeline без live
+    window rewrite.
+- Live HLS использует nginx exception/backend rewrite для текущего sliding window.
+  Это осознанный compatibility path: без него VLC плохо стартует на долго
+  работающих потоках даже если файлы на диске уже имеют native continuous timeline.
+  Если в будущем понадобится убрать per-viewer rewrite cost, нужен другой native
+  дизайн, который не отдаёт VLC большой writer-global `tfdt` при подключении к
+  live window.
 
 ## Тесты
 

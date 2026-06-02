@@ -119,7 +119,13 @@ defmodule SesameDvr.Web.LiveController do
       PlaylistEntries.build(playlist_config, camera_name, live_snapshot.entries,
         self_initializing_fmp4_timeline: :continuous,
         self_initializing_fmp4_base_us: base_time_us,
-        self_initializing_fmp4_frag_seq: max(media_sequence, 0)
+        self_initializing_fmp4_frag_seq: max(media_sequence, 0),
+        # This Elixir fallback does not have SegmentIndex's stable per-entry
+        # live_hls_timeline_by_identity state, but it still needs the same
+        # window-relative media rewrite as the normal live playlist path. Without
+        # it, a fallback live playlist can expose writer-global tfdt values and
+        # trigger VLC "late frame" playback stalls on long-running streams.
+        self_initializing_fmp4_rewrite_query: true
       )
 
     case PlaylistBuilder.build_entries_checked(

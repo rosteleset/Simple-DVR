@@ -121,11 +121,15 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~ "#EXTM3U"
     assert conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
     assert conn.resp_body =~ "/dvr/#{camera_name}/#{@second_hls_relative}"
-    refute conn.resp_body =~ "base_us="
-    refute conn.resp_body =~ "frag_seq="
+
+    assert conn.resp_body =~
+             "/dvr/#{camera_name}/#{@first_hls_relative}?base_us=0&frag_seq=0"
+
+    assert conn.resp_body =~
+             "/dvr/#{camera_name}/#{@second_hls_relative}?base_us=4000000&frag_seq=1"
   end
 
-  test "keeps native-continuous live fMP4 playlist stable across sliding playlist updates", %{
+  test "keeps window-relative live fMP4 rewrite stable across sliding playlist updates", %{
     camera_name: camera_name,
     segments_root: segments_root
   } do
@@ -137,8 +141,12 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert first_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
     assert first_conn.resp_body =~ "/dvr/#{camera_name}/#{@second_hls_relative}"
-    refute first_conn.resp_body =~ "base_us="
-    refute first_conn.resp_body =~ "frag_seq="
+
+    assert first_conn.resp_body =~
+             "/dvr/#{camera_name}/#{@first_hls_relative}?base_us=0&frag_seq=0"
+
+    assert first_conn.resp_body =~
+             "/dvr/#{camera_name}/#{@second_hls_relative}?base_us=4000000&frag_seq=1"
 
     write_fmp4(segments_root, camera_name, @third_relative, 300)
 
@@ -165,8 +173,12 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert second_conn.resp_body =~ "/dvr/#{camera_name}/#{@second_hls_relative}"
     assert second_conn.resp_body =~ "/dvr/#{camera_name}/#{@third_hls_relative}"
-    refute second_conn.resp_body =~ "base_us="
-    refute second_conn.resp_body =~ "frag_seq="
+
+    assert second_conn.resp_body =~
+             "/dvr/#{camera_name}/#{@second_hls_relative}?base_us=4000000&frag_seq=1"
+
+    assert second_conn.resp_body =~
+             "/dvr/#{camera_name}/#{@third_hls_relative}?base_us=8000000&frag_seq=2"
   end
 
   test "serves failover health for local management requests", %{camera_name: camera_name} do
@@ -339,8 +351,12 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert media_conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
     assert media_conn.resp_body =~ "/dvr/#{camera_name}/#{@second_hls_relative}"
-    refute media_conn.resp_body =~ "base_us="
-    refute media_conn.resp_body =~ "frag_seq="
+
+    assert media_conn.resp_body =~
+             "/dvr/#{camera_name}/#{@first_hls_relative}?base_us=0&frag_seq=0"
+
+    assert media_conn.resp_body =~
+             "/dvr/#{camera_name}/#{@second_hls_relative}?base_us=4000000&frag_seq=1"
 
     alias_conn =
       conn(:get, "/#{camera_name}/live.m3u8?media=0&token=secret-token")

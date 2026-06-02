@@ -391,10 +391,14 @@ defmodule SesameDvr.DVR.PlaylistEntries do
           entry, {media_cursor_us, fragment_sequence, previous_key} ->
             current_key = Map.get(entry, :init_discontinuity_key)
 
-            # Legacy/diagnostic mode: rewrite media byte ranges at the /dvr route.
-            # The normal direct-archive writer now commits live fMP4 files with a
-            # continuous mfhd/tfdt timeline, so regular live HLS does not pay this
-            # per-request rewrite cost.
+            # Live compatibility mode: rewrite media byte ranges at the /dvr route
+            # so the current sliding playlist has a window-relative mfhd/tfdt
+            # timeline. The direct-archive writer still commits a stable native
+            # timeline into the file, but that writer-global timeline grows for as
+            # long as ingest runs. VLC can join a long-running live stream with that
+            # large tfdt and classify fresh packets as late, so live HLS must rebase
+            # the visible window while archive playback/export use the committed
+            # file timeline.
             {entry_media_cursor_us, entry_fragment_sequence} =
               if hls_timeline_reset?(previous_key, current_key, entry) do
                 {0, 0}
