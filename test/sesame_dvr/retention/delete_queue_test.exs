@@ -227,7 +227,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            end)
   end
 
-  test "does not hide directory deletes inside file batches" do
+  test "prioritizes directory deletes ahead of file batches" do
     parent = self()
     release_ref = make_ref()
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_dir_batch_#{unique_id()}")
@@ -249,7 +249,11 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            send(parent, {:delete_started, task.type, task.path, self()})
 
            receive do
-             ^release_ref -> {:ok, %{files: 1, dirs: 0, bytes: 7}}
+             ^release_ref ->
+               case task.type do
+                 :dir -> {:ok, %{files: 0, dirs: 1, bytes: 7}}
+                 :file -> {:ok, %{files: 1, dirs: 0, bytes: 7}}
+               end
            after
              5_000 -> {:error, :test_timeout}
            end
@@ -261,7 +265,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     send(pid, :drain)
 
-    assert_receive {:delete_started, :file, ^file, worker_pid}, 1_000
+    assert_receive {:delete_started, :dir, ^dir, worker_pid}, 1_000
 
     assert %{
              pending: 2,
@@ -270,6 +274,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              activeDeleteTasks: 1
            } = GenServer.call(pid, :stats, 5_000)
 
+    send(worker_pid, release_ref)
+    assert_receive {:delete_started, :file, ^file, worker_pid}, 1_000
     send(worker_pid, release_ref)
   end
 

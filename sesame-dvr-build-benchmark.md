@@ -48,6 +48,26 @@ ssh root@license.sesameware.com \
 - `indexMutationQueue`: результат `SesameDvr.Retention.IndexMutationQueue.stats(5000)`;
 - `processes.scheduler`, `processes.deleteQueue`, `processes.indexMutationQueue`: краткий `process_info` по очередям.
 
+Важно разделять два уровня:
+
+- `planner` показывает логический проход retention: что он нашел по индексам, сколько камер/часов обработал, какую работу поставил на удаление и почему назначил следующий tick;
+- `deleteQueue` показывает физическое удаление: сколько задач лежит в очереди, сколько воркеров реально работает и сколько байт/файлов/директорий уже удалено.
+
+Поля `deleteQueue.deletedBytes/deletedFiles/deletedDirs` - накопительные счетчики, поэтому для сравнения билдов важны дельты между первым и последним sample. Поля `planner.archive.deletedBytes/deletedFiles/deletedDirs` относятся к последнему завершенному проходу planner; их нельзя суммировать как глобальный счетчик.
+
+### Обязательный Retention Срез
+
+Для проверки retention после обновления запускай серию хотя бы на 5-10 минут с media probes выключенными. Нужны не только итоговые значения, а динамика:
+
+- planner не должен надолго зависать в `running`, а `totalMs` должен быть меньше интервала между samples;
+- `processedCameras`, `nextCameraCursor` и `cursorComplete` должны показывать, что planner двигается по камерам;
+- при заполненных дисках `planner.archive.deletedBytes` должен периодически быть больше нуля;
+- `deleteQueue.activeDeletes` должен быть близок к `min(maxWorkers, pendingVolumeCount)`, когда backlog распределен по volumes;
+- `deleteQueue.deletedBytes/deletedFiles/deletedDirs` должны расти между samples при ненулевом `pending`;
+- `deleteQueue.failures` должен оставаться стабильным.
+
+Если `planner` планирует удаление, но `deleteQueue.deleted*` не растет, проблема в физической очереди удаления. Если `deleteQueue` пустой или почти пустой, но диски заполнены и `planner.archive.deleted*` не растет, проблема в planner/cursor/budget или в правилах выбора кандидатов.
+
 ### Retention Planner
 
 По `retentionRpc.samples[].planner` проверяем, планирует ли retention новую работу:
@@ -168,6 +188,49 @@ jq '.retentionRpc.samples[] | {
   deletedDirs: .deleteQueue.deletedDirs,
   failures: .deleteQueue.failures
 }' /var/lib/sesame-dvr/benchmarks/report.json
+```
+
+Поминутная динамика с дельтами физического удаления:
+
+```bash
+jq '
+  (.retentionRpc.samples // []) as $samples |
+  [range(0; $samples | length) as $i |
+    ($samples[$i]) as $s |
+    (if $i == 0 then null else $samples[$i - 1] end) as $p |
+    {
+      n: $i,
+      t: $s.capturedAt,
+      plannerStatus: $s.planner.status,
+      plannerReason: ($s.planner.reason // $s.planner.catchupReason),
+      plannerMs: $s.planner.totalMs,
+      archiveMs: $s.planner.archiveMs,
+      plannerDeletedGBThisPass: (($s.planner.archive.deletedBytes // 0) / 1024 / 1024 / 1024),
+      processedCameras: $s.planner.archive.processedCameras,
+      totalCameras: $s.planner.archive.totalCameras,
+      nextCameraCursor: $s.planner.archive.nextCameraCursor,
+      queuePending: $s.deleteQueue.pending,
+      queueActive: $s.deleteQueue.activeDeletes,
+      queueWorkers: $s.deleteQueue.maxWorkers,
+      queueVolumes: $s.deleteQueue.pendingVolumeCount,
+      queueDeletedGBDelta: (
+        if $p == null then null
+        else (($s.deleteQueue.deletedBytes // 0) - ($p.deleteQueue.deletedBytes // 0)) / 1024 / 1024 / 1024
+        end
+      ),
+      queueDeletedFilesDelta: (
+        if $p == null then null
+        else (($s.deleteQueue.deletedFiles // 0) - ($p.deleteQueue.deletedFiles // 0))
+        end
+      ),
+      queueDeletedDirsDelta: (
+        if $p == null then null
+        else (($s.deleteQueue.deletedDirs // 0) - ($p.deleteQueue.deletedDirs // 0))
+        end
+      ),
+      queueFailures: $s.deleteQueue.failures
+    }
+  ]' /var/lib/sesame-dvr/benchmarks/report.json
 ```
 
 Диагностика "planner ставит, DeleteQueue не удаляет":

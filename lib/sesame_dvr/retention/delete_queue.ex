@@ -772,12 +772,12 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp pop_task_from_volume(state, volume_key) do
-    case :queue.out(Map.get(state.volume_queues, volume_key, :queue.new())) do
-      {:empty, _queue} ->
+    case pop_volume_queue_key(Map.get(state.volume_queues, volume_key, new_volume_queue())) do
+      {:empty, _volume_queue} ->
         {:empty, %{state | volume_queues: Map.delete(state.volume_queues, volume_key)}}
 
-      {{:value, key}, queue} ->
-        state = put_volume_queue(state, volume_key, queue)
+      {{:value, key}, volume_queue} ->
+        state = put_volume_queue(state, volume_key, volume_queue)
 
         state = %{
           state
@@ -815,17 +815,45 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp enqueue_volume_task(state, volume_key, key, direction) do
-    queue = Map.get(state.volume_queues, volume_key, :queue.new())
+    volume_queue = Map.get(state.volume_queues, volume_key, new_volume_queue())
 
-    queue =
-      case direction do
-        :front -> :queue.in_r(key, queue)
-        _back -> :queue.in(key, queue)
-      end
+    # Directory tasks delete whole expired hour directories and are the
+    # pressure-relief path for dense retention backlogs. Keep a per-volume
+    # priority queue so dirs are drained ahead of per-segment files without
+    # reversing FIFO order among dirs. maxDirsPerDrain still bounds recursive
+    # rm work; file tasks left behind by a successful dir delete become cheap
+    # enoent no-ops.
+    volume_queue =
+      Map.update!(volume_queue, volume_queue_bucket(key), fn queue ->
+        case direction do
+          :front -> :queue.in_r(key, queue)
+          _back -> :queue.in(key, queue)
+        end
+      end)
 
     state
-    |> put_volume_queue(volume_key, queue)
+    |> put_volume_queue(volume_key, volume_queue)
     |> enqueue_volume_if_pending(volume_key, direction)
+  end
+
+  defp new_volume_queue do
+    %{dirs: :queue.new(), files: :queue.new()}
+  end
+
+  defp volume_queue_bucket({:dir, _path}), do: :dirs
+  defp volume_queue_bucket({:file, _path}), do: :files
+
+  defp pop_volume_queue_key(volume_queue) do
+    case :queue.out(volume_queue.dirs) do
+      {{:value, _key} = value, dirs} ->
+        {value, %{volume_queue | dirs: dirs}}
+
+      {:empty, _dirs} ->
+        case :queue.out(volume_queue.files) do
+          {{:value, _key} = value, files} -> {value, %{volume_queue | files: files}}
+          {:empty, _files} -> {:empty, volume_queue}
+        end
+    end
   end
 
   defp enqueue_volume_if_pending(state, volume_key, direction \\ :back) do
@@ -853,7 +881,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp put_volume_queue(state, volume_key, queue) do
-    if :queue.is_empty(queue) do
+    if volume_queue_empty?(queue) do
       %{state | volume_queues: Map.delete(state.volume_queues, volume_key)}
     else
       %{state | volume_queues: Map.put(state.volume_queues, volume_key, queue)}
@@ -862,8 +890,12 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp volume_queue_empty?(state, volume_key) do
     state.volume_queues
-    |> Map.get(volume_key, :queue.new())
-    |> :queue.is_empty()
+    |> Map.get(volume_key, new_volume_queue())
+    |> volume_queue_empty?()
+  end
+
+  defp volume_queue_empty?(volume_queue) do
+    :queue.is_empty(volume_queue.dirs) and :queue.is_empty(volume_queue.files)
   end
 
   defp pending_dir_count(state) do
