@@ -379,7 +379,8 @@ defmodule SesameDvr.DVR.PlaylistEntries do
   end
 
   defp maybe_put_continuous_self_initializing_fmp4_timeline(entries, segment_duration, opts) do
-    if continuous_self_initializing_fmp4_timeline?(opts) do
+    if continuous_self_initializing_fmp4_timeline?(opts) and
+         Keyword.get(opts, :self_initializing_fmp4_rewrite_query) == true do
       initial_base_time_us = non_negative_integer_opt(opts, :self_initializing_fmp4_base_us, 0)
 
       initial_fragment_sequence =
@@ -390,10 +391,10 @@ defmodule SesameDvr.DVR.PlaylistEntries do
           entry, {media_cursor_us, fragment_sequence, previous_key} ->
             current_key = Map.get(entry, :init_discontinuity_key)
 
-            # Ordinary live HLS must look like one continuous fMP4 timeline for
-            # VLC. The stored archive files are still independent self-initializing
-            # MP4s, so media byte-range requests carry base_us/frag_seq and the
-            # /dvr route rewrites tfdt/mfhd just for that HLS response.
+            # Legacy/diagnostic mode: rewrite media byte ranges at the /dvr route.
+            # The normal direct-archive writer now commits live fMP4 files with a
+            # continuous mfhd/tfdt timeline, so regular live HLS does not pay this
+            # per-request rewrite cost.
             {entry_media_cursor_us, entry_fragment_sequence} =
               if hls_timeline_reset?(previous_key, current_key, entry) do
                 {0, 0}

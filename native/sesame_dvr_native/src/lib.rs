@@ -202,6 +202,21 @@ struct DirectArchiveSegment {
 }
 
 #[derive(Clone, Debug)]
+struct DirectArchiveTimelineState {
+    next_fragment_sequence: u32,
+    next_decode_time_by_stream: Vec<Option<u64>>,
+}
+
+impl DirectArchiveTimelineState {
+    fn new(stream_count: usize) -> Self {
+        Self {
+            next_fragment_sequence: 0,
+            next_decode_time_by_stream: vec![None; stream_count],
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 struct DirectArchiveMp4Info {
     file_len: u64,
     moov_end: Option<u64>,
@@ -2343,8 +2358,13 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         let codec_id = parameters.id();
 
         ist_time_bases[ist_index] = ist.time_base();
-        generated_durations[ist_index] =
-            estimated_frame_duration(ist.time_base(), ist.avg_frame_rate(), ist.rate());
+        generated_durations[ist_index] = ingest_generated_duration(
+            medium,
+            codec_id,
+            ist.time_base(),
+            ist.avg_frame_rate(),
+            ist.rate(),
+        );
 
         let include = match medium {
             media::Type::Video if !video_selected => {
@@ -3155,8 +3175,13 @@ fn run_archive_fmp4_direct(
         let codec_id = parameters.id();
 
         ist_time_bases[ist_index] = ist.time_base();
-        generated_durations[ist_index] =
-            estimated_frame_duration(ist.time_base(), ist.avg_frame_rate(), ist.rate());
+        generated_durations[ist_index] = ingest_generated_duration(
+            medium,
+            codec_id,
+            ist.time_base(),
+            ist.avg_frame_rate(),
+            ist.rate(),
+        );
 
         let transcode_audio =
             medium == media::Type::Audio && transcode_audio_to_aac(&config) && !audio_selected;
@@ -3215,6 +3240,7 @@ fn run_archive_fmp4_direct(
     let mut timestamp_states = (0..output_templates.len())
         .map(|_| TimestampState::default())
         .collect::<Vec<_>>();
+    let mut timeline_state = DirectArchiveTimelineState::new(output_templates.len());
     let mut segment: Option<DirectArchiveSegment> = None;
     let mut ingest_result = Ok(());
 
@@ -3239,6 +3265,7 @@ fn run_archive_fmp4_direct(
                         &input_stream_infos,
                         &mut ist_time_bases,
                         &mut generated_durations,
+                        &mut timeline_state,
                     ) {
                         Ok(reopened) => {
                             ictx = reopened;
@@ -3270,6 +3297,7 @@ fn run_archive_fmp4_direct(
                             &input_stream_infos,
                             &mut ist_time_bases,
                             &mut generated_durations,
+                            &mut timeline_state,
                         ) {
                             Ok(reopened) => {
                                 ictx = reopened;
@@ -3317,6 +3345,7 @@ fn run_archive_fmp4_direct(
             &mut audio_transcoders,
             &mut output_templates,
             &mut timestamp_states,
+            &mut timeline_state,
             &mut segment,
         );
 
@@ -3333,6 +3362,7 @@ fn run_archive_fmp4_direct(
                 &input_stream_infos,
                 &mut ist_time_bases,
                 &mut generated_durations,
+                &mut timeline_state,
             ) {
                 Ok(reopened) => {
                     ictx = reopened;
@@ -3355,6 +3385,7 @@ fn run_archive_fmp4_direct(
             &mut audio_transcoders,
             &mut output_templates,
             &mut timestamp_states,
+            &mut timeline_state,
             &mut segment,
         ) {
             ingest_result = Err(reason);
@@ -3363,7 +3394,7 @@ fn run_archive_fmp4_direct(
 
     if let Some(segment) = segment.take() {
         let finish_start = Instant::now();
-        let result = close_direct_archive_segment(&config, &shared, segment);
+        let result = close_direct_archive_segment(&config, &shared, segment, &mut timeline_state);
         add_elapsed_ns(&shared.stats.finish_ns, finish_start);
 
         if ingest_result.is_ok() {
@@ -3381,12 +3412,13 @@ fn reopen_hls_direct_archive_input(
     input_stream_infos: &[InputStreamInfo],
     ist_time_bases: &mut [Rational],
     generated_durations: &mut [i64],
+    timeline_state: &mut DirectArchiveTimelineState,
 ) -> Result<format::context::Input, String> {
     reset_input_watchdog(shared);
 
     if let Some(closing) = segment.take() {
         let finish_start = Instant::now();
-        let result = close_direct_archive_segment(config, shared, closing);
+        let result = close_direct_archive_segment(config, shared, closing, timeline_state);
         add_elapsed_ns(&shared.stats.finish_ns, finish_start);
         result?;
     }
@@ -3485,7 +3517,13 @@ fn refresh_reopened_input_stream_timings(
         }
 
         if let Some(duration) = generated_durations.get_mut(ist_index) {
-            *duration = estimated_frame_duration(ist.time_base(), ist.avg_frame_rate(), ist.rate());
+            *duration = ingest_generated_duration(
+                expected.medium,
+                expected.codec_id,
+                ist.time_base(),
+                ist.avg_frame_rate(),
+                ist.rate(),
+            );
         }
     }
 
@@ -4097,6 +4135,7 @@ fn process_direct_archive_packet(
     audio_transcoders: &mut [Option<AudioAacTranscoder>],
     output_templates: &mut [OutputStreamTemplate],
     timestamp_states: &mut [TimestampState],
+    timeline_state: &mut DirectArchiveTimelineState,
     segment: &mut Option<DirectArchiveSegment>,
 ) -> Result<(), String> {
     let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
@@ -4148,6 +4187,7 @@ fn process_direct_archive_packet(
                 generated_duration,
                 output_templates,
                 timestamp_states,
+                timeline_state,
                 segment,
             )?;
         }
@@ -4186,6 +4226,7 @@ fn process_direct_archive_packet(
                 generated_durations,
                 output_templates,
                 timestamp_states,
+                timeline_state,
                 segment,
             )?;
         }
@@ -4204,6 +4245,7 @@ fn process_direct_archive_packet(
         generated_durations,
         output_templates,
         timestamp_states,
+        timeline_state,
         segment,
     )
 }
@@ -4217,6 +4259,7 @@ fn flush_direct_archive_audio_transcoders(
     audio_transcoders: &mut [Option<AudioAacTranscoder>],
     output_templates: &mut [OutputStreamTemplate],
     timestamp_states: &mut [TimestampState],
+    timeline_state: &mut DirectArchiveTimelineState,
     segment: &mut Option<DirectArchiveSegment>,
 ) -> Result<(), String> {
     for (ist_index, transcoder) in audio_transcoders.iter_mut().enumerate() {
@@ -4246,6 +4289,7 @@ fn flush_direct_archive_audio_transcoders(
                 generated_duration,
                 output_templates,
                 timestamp_states,
+                timeline_state,
                 segment,
             )?;
         }
@@ -4266,6 +4310,7 @@ fn write_direct_archive_packet(
     generated_durations: &[i64],
     output_templates: &mut [OutputStreamTemplate],
     timestamp_states: &mut [TimestampState],
+    timeline_state: &mut DirectArchiveTimelineState,
     segment: &mut Option<DirectArchiveSegment>,
 ) -> Result<(), String> {
     write_direct_archive_packet_with_time_base(
@@ -4278,6 +4323,7 @@ fn write_direct_archive_packet(
         generated_durations[ist_index],
         output_templates,
         timestamp_states,
+        timeline_state,
         segment,
     )
 }
@@ -4293,6 +4339,7 @@ fn write_direct_archive_packet_with_time_base(
     generated_duration: i64,
     output_templates: &mut [OutputStreamTemplate],
     timestamp_states: &mut [TimestampState],
+    timeline_state: &mut DirectArchiveTimelineState,
     segment: &mut Option<DirectArchiveSegment>,
 ) -> Result<(), String> {
     if segment.is_none() && !(info.medium == media::Type::Video && packet.is_key()) {
@@ -4338,7 +4385,7 @@ fn write_direct_archive_packet_with_time_base(
     } else if should_rotate_direct_archive_segment(config, info, &packet, segment.as_ref()) {
         if let Some(closing) = segment.take() {
             let finish_start = Instant::now();
-            close_direct_archive_segment(config, shared, closing)?;
+            close_direct_archive_segment(config, shared, closing, timeline_state)?;
             add_elapsed_ns(&shared.stats.finish_ns, finish_start);
         }
 
@@ -4395,7 +4442,13 @@ fn write_direct_archive_packet_with_time_base(
         .get(mapped)
         .copied()
         .flatten()
-        .or_else(|| direct_archive_max_sample_duration_ticks(info.medium, output_time_base));
+        .or_else(|| {
+            direct_archive_stream_max_sample_duration_ticks(
+                info.medium,
+                info.codec_id,
+                output_time_base,
+            )
+        });
     let max_duration_multiplier = if max_sample_duration.is_some() {
         DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER
     } else {
@@ -4702,6 +4755,7 @@ fn close_direct_archive_segment(
     config: &IngestConfig,
     shared: &SharedState,
     mut segment: DirectArchiveSegment,
+    timeline_state: &mut DirectArchiveTimelineState,
 ) -> Result<(), String> {
     if should_discard_direct_archive_segment(shared) {
         discard_direct_archive_segment(segment);
@@ -4720,19 +4774,18 @@ fn close_direct_archive_segment(
         .write_trailer()
         .map_err(|e| format!("direct_write_trailer_failed:{e}"))?;
 
-    let mp4_info =
+    let mut mp4_info =
         patch_direct_archive_tfdt(&segment.target.tmp_path, &segment.stream_start_ticks)?;
     patch_direct_archive_video_timeline_with_advice(
         &segment.target.tmp_path,
         &segment.max_sample_durations,
     )?;
-    // Each archive file is self-initializing and can be served as an
-    // independent fMP4 segment. HLS marks the next such file as a
-    // discontinuity, so VLC expects the first fragment inside every visible
-    // file to start its local mfhd sequence at 0. A global sequence fixes full
-    // ingest playback but breaks sliding live windows because the first segment
-    // a client sees may start mid-session (for example 1503 != 0).
-    patch_direct_archive_mfhd_sequence_with_advice(&segment.target.tmp_path, 0)?;
+    let continuity_info = patch_direct_archive_continuous_timeline_with_advice(
+        &segment.target.tmp_path,
+        timeline_state,
+    )?;
+    mp4_info.base_decode_time = continuity_info.base_decode_time;
+    mp4_info.fragment_count = continuity_info.fragment_count;
 
     if should_discard_direct_archive_segment(shared) {
         discard_direct_archive_segment(segment);
@@ -4844,6 +4897,291 @@ fn patch_direct_archive_tfdt_inner(
         advise_file_dontneed(&file);
     }
     result
+}
+
+fn patch_direct_archive_continuous_timeline_with_advice(
+    path: &str,
+    state: &mut DirectArchiveTimelineState,
+) -> Result<DirectArchiveMp4Info, String> {
+    patch_direct_archive_continuous_timeline_inner(path, state, true)
+}
+
+fn patch_direct_archive_continuous_timeline_inner(
+    path: &str,
+    state: &mut DirectArchiveTimelineState,
+    advise_dontneed: bool,
+) -> Result<DirectArchiveMp4Info, String> {
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("direct_continuity_open_failed:{e}"))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("direct_continuity_metadata_failed:{e}"))?
+        .len();
+
+    let mut result = patch_mp4_continuous_timeline_range(&mut file, 0, file_len, state);
+    if let Ok(info) = &mut result {
+        if let Some(moov_end) = info.moov_end {
+            info.init_signature = sha256_hex_range(&mut file, 0, moov_end).ok();
+        }
+    }
+
+    if result.is_ok() && advise_dontneed {
+        advise_file_dontneed(&file);
+    }
+    result
+}
+
+fn patch_mp4_continuous_timeline_range(
+    file: &mut fs::File,
+    start: u64,
+    end: u64,
+    state: &mut DirectArchiveTimelineState,
+) -> Result<DirectArchiveMp4Info, String> {
+    let mut offset = start;
+    let mut info = DirectArchiveMp4Info {
+        file_len: end.saturating_sub(start),
+        moov_end: None,
+        init_signature: None,
+        base_decode_time: None,
+        fragment_count: 0,
+    };
+    let mut first_file_tfdt_by_stream = vec![None; state.next_decode_time_by_stream.len()];
+    let mut next_decode_time_by_stream = state.next_decode_time_by_stream.clone();
+
+    while offset.saturating_add(8) <= end {
+        let Some(header) = read_mp4_box_header(file, offset, end)? else {
+            break;
+        };
+
+        if &header.kind == b"moov" {
+            info.moov_end = Some(header.end);
+        } else if &header.kind == b"moof" {
+            info.fragment_count = info.fragment_count.saturating_add(1);
+            if patch_moof_mfhd_sequence(
+                file,
+                offset.saturating_add(header.header_size),
+                header.end,
+                state.next_fragment_sequence,
+            )? {
+                state.next_fragment_sequence = state.next_fragment_sequence.wrapping_add(1);
+            }
+
+            let base_decode_time = patch_moof_continuous_tfdt(
+                file,
+                offset.saturating_add(header.header_size),
+                header.end,
+                state,
+                &mut first_file_tfdt_by_stream,
+                &mut next_decode_time_by_stream,
+            )?;
+
+            if info.base_decode_time.is_none() {
+                info.base_decode_time = base_decode_time;
+            }
+        }
+
+        if header.end <= offset {
+            return Err("direct_continuity_invalid_box_progress".to_string());
+        }
+
+        offset = header.end;
+    }
+
+    state.next_decode_time_by_stream = next_decode_time_by_stream;
+    Ok(info)
+}
+
+fn patch_moof_continuous_tfdt(
+    file: &mut fs::File,
+    start: u64,
+    end: u64,
+    state: &DirectArchiveTimelineState,
+    first_file_tfdt_by_stream: &mut Vec<Option<u64>>,
+    next_decode_time_by_stream: &mut Vec<Option<u64>>,
+) -> Result<Option<u64>, String> {
+    let mut offset = start;
+    let mut traf_index = 0usize;
+    let mut first_base_decode_time = None;
+
+    while offset.saturating_add(8) <= end {
+        let Some(header) = read_mp4_box_header(file, offset, end)? else {
+            break;
+        };
+
+        if &header.kind == b"traf" {
+            let base_decode_time = patch_traf_continuous_tfdt(
+                file,
+                offset.saturating_add(header.header_size),
+                header.end,
+                traf_index,
+                state,
+                first_file_tfdt_by_stream,
+                next_decode_time_by_stream,
+            )?;
+
+            if first_base_decode_time.is_none() {
+                first_base_decode_time = base_decode_time;
+            }
+
+            traf_index = traf_index.saturating_add(1);
+        }
+
+        if header.end <= offset {
+            return Err("direct_continuity_invalid_moof_progress".to_string());
+        }
+
+        offset = header.end;
+    }
+
+    Ok(first_base_decode_time)
+}
+
+fn patch_traf_continuous_tfdt(
+    file: &mut fs::File,
+    start: u64,
+    end: u64,
+    traf_index: usize,
+    state: &DirectArchiveTimelineState,
+    first_file_tfdt_by_stream: &mut Vec<Option<u64>>,
+    next_decode_time_by_stream: &mut Vec<Option<u64>>,
+) -> Result<Option<u64>, String> {
+    let mut offset = start;
+    let mut tfhd = Mp4TfhdInfo::default();
+    let mut tfdt = None;
+    let mut truns = Vec::new();
+
+    while offset.saturating_add(8) <= end {
+        let Some(header) = read_mp4_box_header(file, offset, end)? else {
+            break;
+        };
+        let content_offset = offset.saturating_add(header.header_size);
+
+        if &header.kind == b"tfhd" {
+            tfhd = read_tfhd_info(file, content_offset, header.end)?;
+        } else if &header.kind == b"tfdt" {
+            tfdt = read_tfdt_info(file, content_offset, header.end)?;
+        } else if &header.kind == b"trun" {
+            truns.push(Mp4TrunInfo {
+                content_offset,
+                end: header.end,
+            });
+        }
+
+        if header.end <= offset {
+            return Err("direct_continuity_invalid_traf_progress".to_string());
+        }
+
+        offset = header.end;
+    }
+
+    let Some(tfdt) = tfdt else {
+        return Ok(None);
+    };
+    let stream_index = tfhd
+        .track_id
+        .and_then(|id| id.checked_sub(1))
+        .map(|id| id as usize)
+        .unwrap_or(traf_index);
+    ensure_stream_slot(first_file_tfdt_by_stream, stream_index);
+    ensure_stream_slot(next_decode_time_by_stream, stream_index);
+
+    let first_file_tfdt = *first_file_tfdt_by_stream[stream_index].get_or_insert(tfdt.value);
+    let stream_base = state
+        .next_decode_time_by_stream
+        .get(stream_index)
+        .copied()
+        .flatten()
+        .unwrap_or(0);
+    let rewritten = stream_base.saturating_add(tfdt.value.saturating_sub(first_file_tfdt));
+
+    if rewritten != tfdt.value {
+        write_tfdt_base_decode_time(file, tfdt.value_offset, tfdt.version, rewritten)?;
+    }
+
+    let mut duration_sum = 0_u64;
+    for trun in truns {
+        duration_sum = duration_sum.saturating_add(trun_duration_sum(
+            file,
+            trun,
+            tfhd.default_sample_duration.map(|(_, value)| value),
+        )?);
+    }
+
+    if duration_sum > 0 {
+        let next = rewritten.saturating_add(duration_sum);
+        let slot = &mut next_decode_time_by_stream[stream_index];
+        if slot.map_or(true, |current| next > current) {
+            *slot = Some(next);
+        }
+    }
+
+    Ok(Some(rewritten))
+}
+
+fn ensure_stream_slot<T: Clone>(values: &mut Vec<Option<T>>, index: usize) {
+    if values.len() <= index {
+        values.resize(index + 1, None);
+    }
+}
+
+fn trun_duration_sum(
+    file: &mut fs::File,
+    trun: Mp4TrunInfo,
+    default_sample_duration: Option<u32>,
+) -> Result<u64, String> {
+    let content_offset = trun.content_offset;
+    if content_offset.saturating_add(8) > trun.end {
+        return Err("direct_continuity_invalid_trun_size".to_string());
+    }
+
+    let flags = read_u32_at(file, content_offset)? & 0x00ff_ffff;
+    let sample_count = read_u32_at(file, content_offset.saturating_add(4))?;
+    let has_duration = flags & 0x000100 != 0;
+    let has_size = flags & 0x000200 != 0;
+    let has_flags = flags & 0x000400 != 0;
+    let has_cto = flags & 0x000800 != 0;
+    let mut offset = content_offset.saturating_add(8);
+
+    if flags & 0x000001 != 0 {
+        offset = offset.saturating_add(4);
+    }
+    if flags & 0x000004 != 0 {
+        offset = offset.saturating_add(4);
+    }
+
+    let mut duration_sum = 0_u64;
+    for _ in 0..sample_count {
+        let duration = if has_duration {
+            if offset.saturating_add(4) > trun.end {
+                return Err("direct_continuity_invalid_trun_duration".to_string());
+            }
+            let duration = read_u32_at(file, offset)?;
+            offset = offset.saturating_add(4);
+            duration
+        } else {
+            default_sample_duration.unwrap_or(0)
+        };
+        duration_sum = duration_sum.saturating_add(u64::from(duration));
+
+        if has_size {
+            offset = offset.saturating_add(4);
+        }
+        if has_flags {
+            offset = offset.saturating_add(4);
+        }
+        if has_cto {
+            offset = offset.saturating_add(4);
+        }
+
+        if offset > trun.end {
+            return Err("direct_continuity_trun_out_of_bounds".to_string());
+        }
+    }
+
+    Ok(duration_sum)
 }
 
 fn patch_direct_archive_video_timeline_with_advice(
@@ -5821,6 +6159,20 @@ fn estimated_frame_duration(time_base: Rational, avg_frame_rate: Rational, rate:
     rounded.clamp(1, i128::from(i64::MAX)) as i64
 }
 
+fn ingest_generated_duration(
+    medium: media::Type,
+    codec_id: codec::Id,
+    time_base: Rational,
+    avg_frame_rate: Rational,
+    rate: Rational,
+) -> i64 {
+    if medium == media::Type::Audio && matches!(codec_id, codec::Id::AAC) {
+        aac_frame_duration_ticks(time_base)
+    } else {
+        estimated_frame_duration(time_base, avg_frame_rate, rate)
+    }
+}
+
 fn normalize_packet_duration(
     packet: &mut ffmpeg::Packet,
     input_time_base: Rational,
@@ -5888,13 +6240,6 @@ fn cap_duration(duration: i64, max_duration: Option<i64>) -> i64 {
     }
 }
 
-fn direct_archive_max_sample_duration_ticks(
-    medium: media::Type,
-    time_base: Rational,
-) -> Option<i64> {
-    direct_archive_stream_max_sample_duration_ticks(medium, codec::Id::None, time_base)
-}
-
 fn direct_archive_stream_max_sample_duration_ticks(
     medium: media::Type,
     codec_id: codec::Id,
@@ -5908,9 +6253,18 @@ fn direct_archive_stream_max_sample_duration_ticks(
             DIRECT_ARCHIVE_VIDEO_MAX_SAMPLE_SECONDS,
             time_base,
         ))
+    } else if medium == media::Type::Audio && matches!(codec_id, codec::Id::AAC) {
+        Some(aac_frame_duration_ticks(time_base))
     } else {
         None
     }
+}
+
+fn aac_frame_duration_ticks(_time_base: Rational) -> i64 {
+    // Direct AAC copy uses an output time base of 1/sample_rate, so one AAC-LC
+    // access unit is 1024 ticks. Keeping sparse AAC packets short prevents a
+    // single tiny copied packet from becoming a multi-second MP4 sample.
+    1_024
 }
 
 fn duration_seconds_to_ticks(seconds: i64, time_base: Rational) -> i64 {
@@ -8292,26 +8646,19 @@ fn sample_duration(
     Duration::from_secs_f64(seconds)
 }
 
+#[cfg(test)]
 fn duration_from_next_dts(
     previous_dts: Option<i64>,
     current_dts: Option<i64>,
     fallback: i64,
 ) -> i64 {
-    duration_from_next_dts_with_max_multiplier(
+    duration_from_next_dts_with_limits(
         previous_dts,
         current_dts,
         fallback,
         SANE_DURATION_MAX_MULTIPLIER,
+        None,
     )
-}
-
-fn duration_from_next_dts_with_max_multiplier(
-    previous_dts: Option<i64>,
-    current_dts: Option<i64>,
-    fallback: i64,
-    max_multiplier: i64,
-) -> i64 {
-    duration_from_next_dts_with_limits(previous_dts, current_dts, fallback, max_multiplier, None)
 }
 
 fn duration_from_next_dts_with_limits(
@@ -8576,12 +8923,12 @@ mod tests {
                 codec::Id::AAC,
                 Rational(1, 8_000),
             ),
-            None
+            Some(1_024)
         );
     }
 
     #[test]
-    fn direct_archive_audio_duration_uses_regular_copy_tolerance() {
+    fn direct_archive_aac_copy_duration_keeps_regular_frames() {
         let mut packet = Packet::empty();
         packet.set_duration(1_024);
 
@@ -8589,12 +8936,26 @@ mod tests {
             &mut packet,
             Rational(1, 8_000),
             Rational(1, 8_000),
-            1,
-            SANE_DURATION_MAX_MULTIPLIER,
-            None,
+            1_024,
+            DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER,
+            Some(1_024),
         );
 
         assert_eq!(packet.duration(), 1_024);
+    }
+
+    #[test]
+    fn direct_archive_aac_copy_duration_clamps_sparse_timestamp_gaps() {
+        assert_eq!(
+            duration_from_next_dts_with_limits(
+                Some(0),
+                Some(258_640),
+                1_024,
+                DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER,
+                Some(1_024),
+            ),
+            1_024
+        );
     }
 
     #[test]
@@ -8879,6 +9240,72 @@ mod tests {
     }
 
     #[test]
+    fn patch_direct_archive_continuous_timeline_advances_across_files() {
+        let mut state = DirectArchiveTimelineState::new(1);
+        let first_path = std::env::temp_dir().join(format!(
+            "sesame-dvr-continuity-first-{}-{}.mp4",
+            std::process::id(),
+            unix_epoch_ms()
+        ));
+        let second_path = std::env::temp_dir().join(format!(
+            "sesame-dvr-continuity-second-{}-{}.mp4",
+            std::process::id(),
+            unix_epoch_ms()
+        ));
+
+        let mut first = Vec::new();
+        first.extend(mp4_box_for_test(b"ftyp", &[0, 0, 0, 0]));
+        first.extend(continuous_timeline_moof_for_test(
+            0,
+            1,
+            10_000,
+            40,
+            &[40, 40],
+        ));
+        first.extend(continuous_timeline_moof_for_test(1, 1, 10_080, 40, &[40]));
+        fs::write(&first_path, first).unwrap();
+
+        let first_info = patch_direct_archive_continuous_timeline_inner(
+            first_path.to_str().unwrap(),
+            &mut state,
+            false,
+        )
+        .unwrap();
+        let first_patched = fs::read(&first_path).unwrap();
+        let _ = fs::remove_file(&first_path);
+
+        let mut second = Vec::new();
+        second.extend(mp4_box_for_test(b"ftyp", &[0, 0, 0, 0]));
+        second.extend(continuous_timeline_moof_for_test(
+            0,
+            1,
+            50_000,
+            40,
+            &[40, 40],
+        ));
+        fs::write(&second_path, second).unwrap();
+
+        let second_info = patch_direct_archive_continuous_timeline_inner(
+            second_path.to_str().unwrap(),
+            &mut state,
+            false,
+        )
+        .unwrap();
+        let second_patched = fs::read(&second_path).unwrap();
+        let _ = fs::remove_file(&second_path);
+
+        assert_eq!(first_info.base_decode_time, Some(0));
+        assert_eq!(first_info.fragment_count, 2);
+        assert_eq!(tfdt_values_for_test(&first_patched), vec![0, 80]);
+        assert_eq!(mfhd_values_for_test(&first_patched), vec![0, 1]);
+        assert_eq!(second_info.base_decode_time, Some(120));
+        assert_eq!(tfdt_values_for_test(&second_patched), vec![120]);
+        assert_eq!(mfhd_values_for_test(&second_patched), vec![2]);
+        assert_eq!(state.next_decode_time_by_stream, vec![Some(200)]);
+        assert_eq!(state.next_fragment_sequence, 3);
+    }
+
+    #[test]
     fn patch_direct_archive_video_timeline_caps_first_fragment_duration() {
         let mut bytes = Vec::new();
         bytes.extend(mp4_box_for_test(b"ftyp", &[0, 0, 0, 0]));
@@ -8929,6 +9356,35 @@ mod tests {
         mp4_box_for_test(b"moof", &mp4_box_for_test(b"mfhd", &mfhd))
     }
 
+    fn continuous_timeline_moof_for_test(
+        sequence_number: u32,
+        track_id: u32,
+        base_decode_time: u64,
+        default_sample_duration: u32,
+        sample_durations: &[u32],
+    ) -> Vec<u8> {
+        let mut mfhd = vec![0, 0, 0, 0];
+        mfhd.extend(sequence_number.to_be_bytes());
+        let mut tfhd = vec![0, 0, 0, 8];
+        tfhd.extend(track_id.to_be_bytes());
+        tfhd.extend(default_sample_duration.to_be_bytes());
+        let mut tfdt = vec![1, 0, 0, 0];
+        tfdt.extend(base_decode_time.to_be_bytes());
+        let mut trun = vec![0, 0, 1, 0];
+        trun.extend((sample_durations.len() as u32).to_be_bytes());
+        for duration in sample_durations {
+            trun.extend(duration.to_be_bytes());
+        }
+        let mut traf = Vec::new();
+        traf.extend(mp4_box_for_test(b"tfhd", &tfhd));
+        traf.extend(mp4_box_for_test(b"tfdt", &tfdt));
+        traf.extend(mp4_box_for_test(b"trun", &trun));
+        let mut moof = Vec::new();
+        moof.extend(mp4_box_for_test(b"mfhd", &mfhd));
+        moof.extend(mp4_box_for_test(b"traf", &traf));
+        mp4_box_for_test(b"moof", &moof)
+    }
+
     fn video_timeline_moof_for_test(
         track_id: u32,
         base_decode_time: u64,
@@ -8962,6 +9418,23 @@ mod tests {
                     let value_offset = index + 8;
                     Some(u64::from_be_bytes(
                         bytes[value_offset..value_offset + 8].try_into().unwrap(),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    fn mfhd_values_for_test(bytes: &[u8]) -> Vec<u32> {
+        bytes
+            .windows(4)
+            .enumerate()
+            .filter_map(|(index, window)| {
+                if window == b"mfhd" {
+                    let value_offset = index + 4 + 4;
+                    Some(u32::from_be_bytes(
+                        bytes[value_offset..value_offset + 4].try_into().unwrap(),
                     ))
                 } else {
                     None

@@ -75,7 +75,8 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
             layout: :archive_fmp4
           }
         ],
-        self_initializing_fmp4_timeline: :continuous
+        self_initializing_fmp4_timeline: :continuous,
+        self_initializing_fmp4_rewrite_query: true
       )
 
     assert [
@@ -96,6 +97,29 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
     assert second_init_length == second.init_length
     assert second_media_length == second.media_length
     refute Enum.any?(entries, &Map.get(&1, :discontinuity))
+  end
+
+  test "keeps native-continuous fmp4 entries without live HLS rewrite query by default" do
+    {config, camera_name, root} = config_fixture()
+
+    write_fmp4(root, camera_name, "2024/06/15/14/1000.fmp4", 100, fragments: 2)
+
+    entries =
+      PlaylistEntries.build(
+        config,
+        camera_name,
+        [
+          %{
+            relative: "2024/06/15/14/1000.fmp4",
+            unix: 1000,
+            duration: 4,
+            layout: :archive_fmp4
+          }
+        ],
+        self_initializing_fmp4_timeline: :continuous
+      )
+
+    assert [%{segment_uri: "/dvr/cam1/2024/06/15/14/1000.mp4"}] = entries
   end
 
   test "uses persisted byte-range metadata for self-initializing fmp4 segments" do

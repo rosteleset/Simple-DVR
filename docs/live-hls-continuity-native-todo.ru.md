@@ -10,6 +10,39 @@
 hot path, а continuity rewrite должен выполняться один раз в native writer при
 закрытии сегмента.
 
+## Статус проверки
+
+2026-06-02 diagnostic path проверен на `dvr.udomlya.ru`, build
+`e35129d1087e-20260602092110Z`.
+
+- `Energ2_2_4`:
+  - playlist содержит `base_us`/`frag_seq`;
+  - segment request с query проходит через backend rewrite;
+  - один и тот же byte range с query и без query отличается;
+  - `mfhd` внутри текущего live window непрерывен: `0..74`, gaps нет.
+- `Pop_26_1`:
+  - playlist содержит `base_us`/`frag_seq`;
+  - segment request с query проходит через backend rewrite;
+  - один и тот же byte range с query и без query отличается;
+  - `mfhd` внутри текущего live window непрерывен: `0..29`, gaps нет.
+
+Вывод: гипотеза подтверждена. Runtime/backend rewrite лечит live fMP4 continuity,
+поэтому следующий рабочий шаг — перенести тот же rewrite в native writer и убрать
+diagnostic rewrite из production hot path.
+
+2026-06-02 production path:
+
+- direct archive writer получил `DirectArchiveTimelineState`;
+- при закрытии segment native writer теперь патчит `mfhd` и `tfdt` один раз до
+  atomic rename;
+- обычный live HLS больше не добавляет `base_us`/`frag_seq` query params;
+- `/dvr` backend rewrite оставлен как diagnostic/legacy path для явных requests с
+  `base_us` или `frag_seq`;
+- отдельно исправлен AAC copy path: для AAC generated duration и max sample
+  duration теперь равны 1024 samples, чтобы sparse RTSP AAC packets не превращались
+  в 30-секундные MP4 audio samples. Это критично для `Pop_26_1`, где iOS не
+  воспроизводил звук, а VLC иногда декодировал одиночные packets.
+
 ## Временный diagnostic path
 
 Этот этап нужен только чтобы подтвердить гипотезу на реальном сервере и проблемных
@@ -62,11 +95,11 @@ hot path, а continuity rewrite должен выполняться один р�
   - атомарно commit-ить уже пропатченный `.fmp4`;
   - обновить writer state на следующий segment.
 - HLS playlist после native rewrite:
-  - убрать `base_us`/`frag_seq` query params из обычного live HLS;
+  - `base_us`/`frag_seq` query params убраны из обычного live HLS;
   - оставить `#EXT-X-DISCONTINUITY` только для реального gap/timeline reset;
   - сохранить fallback для старых сегментов только если он реально нужен.
-- Убрать diagnostic nginx exception/backend rewrite из production hot path после
-  native-переноса.
+- Diagnostic nginx exception/backend rewrite больше не используется обычным live
+  HLS, но route сохранён для явной диагностики и legacy playlists.
 
 ## Тесты
 
@@ -85,4 +118,3 @@ hot path, а continuity rewrite должен выполняться один р�
   - live HLS через nginx static;
   - VLC на `Energ2_2_4` и `Pop_26_1`;
   - сравнение CPU/load до и после удаления diagnostic backend rewrite.
-
