@@ -2567,7 +2567,8 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~
              ~s(#EXT-X-MAP:URI="#{first_proxy}",BYTERANGE="#{first.init_length}@0")
 
-    refute conn.resp_body =~ ~s(#EXT-X-MAP:URI="#{second_proxy}")
+    assert conn.resp_body =~
+             ~s(#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI="#{second_proxy}",BYTERANGE="#{second.init_length}@0")
 
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{first.media_length}@#{first.init_length}"
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{second.media_length}@#{second.init_length}"

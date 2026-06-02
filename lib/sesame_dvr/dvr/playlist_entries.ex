@@ -354,8 +354,27 @@ defmodule SesameDvr.DVR.PlaylistEntries do
   defp discontinuity?(nil, _entry, _segment_duration), do: false
 
   defp discontinuity?(previous, entry, segment_duration) do
-    archive_gap?(previous, entry, segment_duration) or timeline_reset?(previous, entry)
+    archive_gap?(previous, entry, segment_duration) or timeline_reset?(previous, entry) or
+      self_initializing_fmp4_continuation?(previous, entry)
   end
+
+  defp self_initializing_fmp4_continuation?(previous, entry) do
+    # Archive .fmp4 files are self-initializing and remain playable as
+    # standalone files. Treating consecutive files as one continuous HLS fMP4
+    # timeline makes VLC expect a single global mfhd sequence and breaks sliding
+    # live windows when the first visible file starts mid-ingest. Mark every
+    # following self-initializing file as a new timeline instead.
+    self_initializing_key?(Map.get(previous, :init_discontinuity_key)) and
+      self_initializing_key?(Map.get(entry, :init_discontinuity_key))
+  end
+
+  defp self_initializing_key?(:self_initializing_fmp4), do: true
+
+  defp self_initializing_key?(key) when is_binary(key) do
+    String.starts_with?(key, "self_initializing_fmp4")
+  end
+
+  defp self_initializing_key?(_key), do: false
 
   defp archive_gap?(previous, entry, segment_duration) do
     previous_end = previous.unix + entry_duration(previous, segment_duration)

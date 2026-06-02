@@ -7,7 +7,7 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.DVR.PlaylistEntries
 
-  test "builds byte-range playlist entries for self-initializing fmp4 segments" do
+  test "builds byte-range playlist entries for independent self-initializing fmp4 segments" do
     {config, camera_name, root} = config_fixture()
 
     first = write_fmp4(root, camera_name, "2024/06/15/14/1000.fmp4", 100)
@@ -46,7 +46,9 @@ defmodule SesameDvr.DVR.PlaylistEntriesTest do
              &String.starts_with?(&1.init_discontinuity_key, "self_initializing_fmp4:")
            )
 
-    refute Enum.any?(entries, &Map.get(&1, :discontinuity))
+    assert [first_entry, second_entry] = entries
+    refute Map.get(first_entry, :discontinuity)
+    assert second_entry.discontinuity == true
   end
 
   test "uses persisted byte-range metadata for self-initializing fmp4 segments" do
