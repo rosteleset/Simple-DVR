@@ -1353,7 +1353,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_catalog_placement_hour_dir(
          volume,
-         base_dir,
+         _base_dir,
          hour_key,
          %{hour_path: hour_path} = placement
        )
@@ -1364,16 +1364,23 @@ defmodule SesameDvr.Retention.Cleaner do
         _relative -> Path.join(volume.root, hour_path)
       end
 
+    # CameraIndex already gave us the durable placement path. Do not add a
+    # second StorageLayout fallback here: resolving that fallback stats the
+    # filesystem for every indexed hour, and a no-stat fallback would create a
+    # duplicate synthetic delete for a path that was not actually indexed.
+    # Missing indexed paths are handled by DeleteQueue feedback/tombstones.
     retention_indexed_hour_dir(
       hour_key,
       hour_path,
       retention_hour_metadata_from_placement(placement)
-    ) ++
-      retention_storage_layout_hour_dir(base_dir, hour_key)
+    )
   end
 
   defp retention_catalog_placement_hour_dir(_volume, base_dir, hour_key, _placement) do
-    retention_storage_layout_hour_dir(base_dir, hour_key)
+    # Legacy placements may lack hour_path. In that case synthesize the archive
+    # layout path without statting it; physical delete/missing-dir feedback is
+    # the layer that reconciles stale index entries.
+    retention_storage_layout_hour_dir(base_dir, hour_key, stat: false)
   end
 
   defp retention_cutoff_hour_dirs(base_dir, cutoff_ms) do
@@ -1500,7 +1507,7 @@ defmodule SesameDvr.Retention.Cleaner do
     |> max(1)
   end
 
-  defp retention_storage_layout_hour_dir(base_dir, hour_key, opts \\ []) do
+  defp retention_storage_layout_hour_dir(base_dir, hour_key, opts) do
     if Keyword.get(opts, :stat, true) do
       case StorageLayout.hour_dir_for_key(base_dir, hour_key) do
         {:ok, hour_dir} -> [hour_dir]

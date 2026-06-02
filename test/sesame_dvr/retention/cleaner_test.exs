@@ -723,6 +723,53 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert %{deletedBytes: 16} = DiskFlowMetrics.counters()
   end
 
+  test "retention trusts indexed hour path instead of scanning layout fallback", %{
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-index-path", root: Path.join(dvr_root, "volume-index-path")}
+
+    camera = %Camera{
+      name: "cam-index-path",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.01
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
+
+    hour_key = "2026/04/27/10"
+    canonical_hour_path = Path.dirname(expired)
+    indexed_hour_path = Path.join([volume.root, "indexed-hours", camera.name, hour_key])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+    File.mkdir_p!(Path.dirname(indexed_hour_path))
+    assert :ok = File.rename(canonical_hour_path, indexed_hour_path)
+
+    File.mkdir_p!(canonical_hour_path)
+    orphan = Path.join(canonical_hour_path, "orphan.fmp4")
+    File.write!(orphan, "orphan")
+
+    assert {:ok, %{hours: hours} = camera_index} = CameraIndex.load(volume, camera.name)
+    assert [placement] = Map.fetch!(hours, hour_key)
+
+    updated_index =
+      put_in(camera_index, [:hours, hour_key], [
+        Map.put(placement, :hour_path, indexed_hour_path)
+      ])
+
+    assert {:ok, _saved} = CameraIndex.save(volume, camera.name, updated_index)
+
+    report = Cleaner.cleanup_with_report(config, now_ms)
+
+    refute File.exists?(indexed_hour_path)
+    assert File.exists?(orphan)
+    assert %{deleted_dirs: 1, deleted_hours: 1} = report
+  end
+
   test "async retention tombstones indexed hour even when physical dir is already missing", %{
     dvr_root: dvr_root
   } do
