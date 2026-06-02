@@ -913,6 +913,7 @@ write_nginx_proxy_locations() {
 
   cat >> "$site_path" <<EOF
     error_page 502 503 504 =503 @sesame_dvr_restart_wait;
+    error_page 418 = @sesame_dvr_rewrite_proxy;
 
     location ~ ^/dvr/v/default/([^/]+/[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9]+)\\.(mp4|m4s)$ {
         alias $segments_dir/\$1.fmp4;
@@ -925,6 +926,8 @@ write_nginx_proxy_locations() {
         add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
         add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
         add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+        if (\$arg_base_us != "") { return 418; }
+        if (\$arg_frag_seq != "") { return 418; }
         if (\$request_method = OPTIONS) { return 204; }
     }
 
@@ -940,7 +943,22 @@ write_nginx_proxy_locations() {
         add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
         add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
         add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+        if (\$arg_base_us != "") { return 418; }
+        if (\$arg_frag_seq != "") { return 418; }
         if (\$request_method = OPTIONS) { return 204; }
+    }
+
+    location @sesame_dvr_rewrite_proxy {
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-Host \$host;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Connection "";
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_pass http://127.0.0.1:$PORT;
     }
 
     location /dvr/v/ {

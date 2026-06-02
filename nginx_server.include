@@ -1,6 +1,8 @@
 server {
 
     listen 8080 default_server;
+    error_page 418 = @sesame_dvr_rewrite_proxy;
+
     location ~ ^/dvr/v/default/([^/]+/[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9]+)\.m4s$ {
         alias /var/dvr/segments/$1.fmp4;
 
@@ -13,6 +15,8 @@ server {
         add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
         add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
         add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+        if ($arg_base_us != "") { return 418; }
+        if ($arg_frag_seq != "") { return 418; }
     }
     location /dvr/v/default/ {
         alias /var/dvr/segments/;
@@ -27,6 +31,13 @@ server {
         add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
         add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
         add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+        if ($arg_base_us != "") { return 418; }
+        if ($arg_frag_seq != "") { return 418; }
+    }
+    location @sesame_dvr_rewrite_proxy {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Real-IP $remote_addr;
     }
     location /dvr/v/ {
         proxy_pass http://127.0.0.1:3000;
@@ -80,6 +91,7 @@ server {
     ssl_certificate_key /etc/ssl/key.pem;
 
     client_max_body_size 100M;
+    error_page 418 = @sesame_dvr_rewrite_proxy;
 
 	location ~ ^/dvr/v/default/([^/]+/[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9][0-9]/[0-9]+)\.m4s$ {
 	    alias /var/dvr/segments/$1.fmp4;
@@ -93,6 +105,8 @@ server {
 	    add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
 	    add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
 	    add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+	    if ($arg_base_us != "") { return 418; }
+	    if ($arg_frag_seq != "") { return 418; }
 	}
 
 	location /dvr/v/default/ {
@@ -108,6 +122,14 @@ server {
 	    add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
 	    add_header Access-Control-Allow-Headers "accept, content-type, origin, range" always;
 	    add_header Access-Control-Expose-Headers "accept-ranges, cache-control, content-length, content-range, content-type" always;
+	    if ($arg_base_us != "") { return 418; }
+	    if ($arg_frag_seq != "") { return 418; }
+	}
+
+	location @sesame_dvr_rewrite_proxy {
+	    proxy_pass http://127.0.0.1:3000;
+	    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+	    proxy_set_header X-Real-IP $remote_addr;
 	}
 
 	location /dvr/v/ {
