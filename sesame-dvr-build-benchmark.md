@@ -48,12 +48,22 @@ ssh root@license.sesameware.com \
 - `indexMutationQueue`: результат `SesameDvr.Retention.IndexMutationQueue.stats(5000)`;
 - `processes.scheduler`, `processes.deleteQueue`, `processes.indexMutationQueue`: краткий `process_info` по очередям.
 
+Это именно direct RPC в живую BEAM VM. Он нужен потому, что Dashboard и
+`/api/system/status` могут быть закешированы или усреднены, а при расследовании
+retention важно видеть текущие счетчики planner/DeleteQueue в момент sample.
+
 Важно разделять два уровня:
 
 - `planner` показывает логический проход retention: что он нашел по индексам, сколько камер/часов обработал, какую работу поставил на удаление и почему назначил следующий tick;
 - `deleteQueue` показывает физическое удаление: сколько задач лежит в очереди, сколько воркеров реально работает и сколько байт/файлов/директорий уже удалено.
 
 Поля `deleteQueue.deletedBytes/deletedFiles/deletedDirs` - накопительные счетчики, поэтому для сравнения билдов важны дельты между первым и последним sample. Поля `planner.archive.deletedBytes/deletedFiles/deletedDirs` относятся к последнему завершенному проходу planner; их нельзя суммировать как глобальный счетчик.
+
+На старом архиве часть hour-dir может не иметь размера в индексах. В этом случае
+planner и `DeleteQueue` удаляют целые папки, но учитывают их как
+`bytes: :unknown`: `deletedDirs` растет, `deletedBytes` почти не меняется, а
+место на диске освобождается. Для таких билдов/архивов обязательно сверяй
+`deletedDirs` и `df`, а не только `deletedBytes`.
 
 ### Обязательный Retention Срез
 
@@ -128,6 +138,7 @@ ssh root@license.sesameware.com \
 
 - `retentionDeleteBytesDelta` должен быть сопоставим с объемом входящего архива за тот же период, если диски уже около retention-порога;
 - `retentionDeleteFilesDelta` или `retentionDeleteDirsDelta` должны расти между samples при ненулевом backlog;
+- если очищается старый архив без byte-size в hour index, `retentionDeleteBytesDelta` может быть занижен; тогда смотри `retentionDeleteDirsDelta` и изменение `df`;
 - `retentionDeletePendingMax` сам по себе не ошибка: он плох только вместе с нулевым или слишком маленьким прогрессом `deleted*`;
 - `planner.archive.deletedBytes` показывает, сколько planner поставил на удаление/учел в проходе, а `deleteQueue.deletedBytes` показывает, сколько реально физически удалено;
 - если `planner.archive.deletedBytes` растет, а `deleteQueue.deletedBytes` нет, проблема в физической очереди удаления;
@@ -267,6 +278,64 @@ ssh root@license.sesameware.com \
       deleteQueue: SesameDvr.Retention.DeleteQueue.stats(5000)
     } |> Jason.encode!() |> IO.puts()'\""
 ```
+
+Расширенный live-срез `DeleteQueue` с типами задач и разбивкой pending по volume.
+Используй его для разовой диагностики, когда нужно понять, что именно держит
+очередь. Не запускай его частым циклом: `:sys.get_state/1` копирует состояние
+GenServer-процесса.
+
+```bash
+ssh -o BatchMode=yes root@license.sesameware.com \
+  "ssh -o BatchMode=yes root@sesamedvr-node1.apsny.camera \
+    \"/opt/sesame-dvr/current/bin/sesame_dvr rpc '
+      state = :sys.get_state(SesameDvr.Retention.DeleteQueue)
+      pending = Map.values(state.tasks)
+
+      inflight =
+        state.inflight
+        |> Map.values()
+        |> Enum.flat_map(fn {tasks, _monitor} -> tasks end)
+
+      task_key = fn task -> {Map.get(task, :type), Map.get(task, :path)} end
+      task_type = fn task -> task |> Map.get(:type, :unknown) |> to_string() end
+
+      type_counts = fn tasks ->
+        Enum.frequencies_by(tasks, task_type)
+      end
+
+      pending_volume = fn task ->
+        state.task_volumes
+        |> Map.get(task_key.(task), {:path, Path.dirname(Map.get(task, :path) || inspect(:root))})
+        |> inspect()
+      end
+
+      top_pending_volumes =
+        pending
+        |> Enum.frequencies_by(pending_volume)
+        |> Enum.sort_by(fn {_volume, count} -> -count end)
+        |> Enum.take(20)
+        |> Enum.map(fn {volume, count} -> %{volume: volume, count: count} end)
+
+      %{
+        planner: SesameDvr.Retention.Scheduler.metrics(5000),
+        deleteQueue: SesameDvr.Retention.DeleteQueue.stats(5000),
+        pendingTasks: length(pending),
+        pendingTypes: type_counts.(pending),
+        inflightTasks: length(inflight),
+        inflightTypes: type_counts.(inflight),
+        topPendingVolumes: top_pending_volumes
+      }
+      |> Jason.encode!()
+      |> IO.puts()
+    '\""
+```
+
+В этом срезе:
+
+- `pendingTypes.dir/file` показывает, забита очередь целыми hour-dir или отдельными segment-файлами;
+- `inflightTypes.dir/file` показывает, какие задачи реально сейчас исполняются воркерами;
+- `topPendingVolumes` показывает перекос backlog по дискам;
+- `deleteQueue.activeDeletes = 0` при ненулевом `pendingTasks` означает, что проблема уже не в planner, а в запуске/диспетчеризации физического удаления.
 
 ## Запуск Через Node1
 
