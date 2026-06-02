@@ -14,7 +14,11 @@ defmodule SesameDvr.Retention.Scheduler do
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
 
   @default_catchup_delay_ms 30_000
-  @default_cursor_catchup_delay_ms 60_000
+  # Normal cursor catch-up is start-to-start paced. At 1000 streams one slice
+  # can spend 20+ seconds loading camera/hour indexes; a 60s cadence keeps BEAM
+  # busy too much of the time. Volume pressure still tightens this to 30s, and
+  # full/EDQUOT disks use the urgent 5s path.
+  @default_cursor_catchup_delay_ms 90_000
   @default_startup_delay_ms 10_000
   @urgent_catchup_delay_ms 1_000
   @urgent_cursor_catchup_delay_ms 5_000
