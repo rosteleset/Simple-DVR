@@ -223,7 +223,13 @@ defmodule SesameDvr.Retention.Scheduler do
       end)
 
     {timelapse_report, timelapse_ms} =
-      timed(fn -> TimelapseGenerator.cleanup_with_report(latest_config, now_ms, cleanup_opts) end)
+      timed(fn ->
+        TimelapseGenerator.cleanup_with_report(
+          latest_config,
+          now_ms,
+          timelapse_cleanup_opts(cleanup_opts)
+        )
+      end)
 
     finished_at = System.monotonic_time()
     total_ms = elapsed_ms(started_at, finished_at)
@@ -644,6 +650,10 @@ defmodule SesameDvr.Retention.Scheduler do
       retention_delete_mode: :async,
       retention_index_flush_mode: :async
     ]
+  end
+
+  defp timelapse_cleanup_opts(opts) do
+    Keyword.drop(opts, [:camera_cursor, :max_cameras])
   end
 
   defp catchup_delay_ms(reasons) do

@@ -121,6 +121,59 @@ defmodule SesameDvr.Retention.SchedulerTest do
     assert second_metrics.archive.cursorComplete == 1
   end
 
+  test "runs timelapse cleanup outside archive cursor window" do
+    root = Path.join(System.tmp_dir!(), "sesame-retention-scheduler-#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    config_path = Path.join(root, "config.json")
+    File.mkdir_p!(root)
+
+    cameras =
+      [
+        %{
+          "name" => "timelapse-cam",
+          "source" => "rtsp://example.invalid/timelapse",
+          "timelapseEnabled" => true,
+          "timelapseRetentionDays" => "1d"
+        }
+      ] ++
+        for index <- 1..30 do
+          %{"name" => "cam-#{index}", "source" => "rtsp://example.invalid/#{index}"}
+        end
+
+    config_json = %{
+      "dvrRoot" => Path.join(root, "dvr"),
+      "segmentDuration" => 4,
+      "liveWindow" => 6,
+      "cleanupIntervalMinutes" => 5,
+      "cameras" => cameras
+    }
+
+    File.write!(config_path, Jason.encode!(config_json))
+    System.put_env("SESAME_DVR_CONFIG_PATH", config_path)
+
+    {:ok, config} = Loader.load(config_path)
+    :sys.replace_state(Store, fn _state -> config end)
+
+    Application.put_env(:sesame_dvr, :retention_max_cameras_per_tick, 1)
+    pid = start_supervised!(Scheduler)
+
+    :sys.replace_state(pid, fn state -> %{state | retention_cursor: 30} end)
+    send(pid, :tick)
+
+    metrics =
+      wait_for_metrics(fn metrics ->
+        metrics.status == "ok" and metrics.configSource == "store"
+      end)
+
+    assert metrics.archive.cameraCursor == 30
+    assert metrics.archive.processedCameras == 1
+    assert metrics.timelapse.cameraCursor == 0
+    assert metrics.timelapse.totalCameras == 1
+    assert metrics.timelapse.processedCameras == 1
+    assert metrics.timelapse.cameras == 1
+  end
+
   test "returns cached metrics while cleanup task is running" do
     pid = start_supervised!(Scheduler)
     ref = make_ref()

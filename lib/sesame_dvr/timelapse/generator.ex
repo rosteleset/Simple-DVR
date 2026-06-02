@@ -125,7 +125,8 @@ defmodule SesameDvr.Timelapse.Generator do
       when is_integer(now_ms) and is_list(opts) do
     retention_days_limit = LicenseGuard.retention_days_limit()
 
-    {cameras, window} = camera_window(config.cameras, opts)
+    timelapse_cameras = Enum.filter(config.cameras, &enabled?/1)
+    {cameras, window} = camera_window(timelapse_cameras, opts)
 
     report =
       Enum.reduce(cameras, new_report(window), fn
