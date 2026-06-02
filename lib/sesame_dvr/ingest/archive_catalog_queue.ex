@@ -12,11 +12,13 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   # Hour indexes are written by ArchiveIndexQueue on the ingest path. This queue
   # only persists the higher-level CameraIndex/VolumeIndex hierarchy, while
   # SegmentIndex keeps a hot in-memory overlay for just-appended entries. Keep
-  # catalog writes coalesced, but do not let new hour folders lag for minutes:
-  # a short time window plus a distinct-update threshold limits write
-  # amplification without hiding hour changes from catalog readers too long.
-  @catalog_flush_delay_ms 30_000
-  @catalog_force_flush_ms 60_000
+  # the durable hierarchy intentionally laggy; flushing it every few seconds on
+  # 800-1000 streams rewrites large camera index files and turns metadata I/O
+  # into the system bottleneck. The update threshold is per shard; a value of
+  # 1000 means each catalog writer may coalesce 1000 distinct updates before it
+  # flushes, not 1000 divided by the shard count.
+  @catalog_flush_delay_ms 5 * 60 * 1_000
+  @catalog_force_flush_ms 10 * 60 * 1_000
   @catalog_flush_max_updates 1_000
   @volume_index_flush_ms 5 * 60 * 1_000
   @retry_delay_ms 5_000
@@ -393,9 +395,12 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     # A shard still owns serialization for its catalog keys, but tmp-write and
     # atomic rename happen in this one-off writer so stats/enqueue calls do not
     # sit inside prim_file NIFs when the archive storage metadata path stalls.
+    # The actual metadata write is serialized across shards. On large systems
+    # dozens of parallel CameraIndex rewrites create a metadata storm; catalog
+    # freshness can lag, but ingest must not lose CPU to competing index flushes.
     pid =
       spawn(fn ->
-        result = FileContract.flush_archive_catalog_updates_with_stats(updates)
+        result = flush_catalog_updates_with_global_lock(updates)
         send(parent, {:catalog_flush_done, self(), result})
       end)
 
@@ -482,6 +487,15 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   end
 
   defp finish_catalog_flush(state, other), do: finish_catalog_flush(state, {:error, other})
+
+  defp flush_catalog_updates_with_global_lock(updates) do
+    :global.trans(
+      {__MODULE__, :metadata_writer},
+      fn -> FileContract.flush_archive_catalog_updates_with_stats(updates) end,
+      [node()],
+      :infinity
+    )
+  end
 
   defp last_volume_index_flush_ms_after_success(_previous, started_ms, true), do: started_ms
   defp last_volume_index_flush_ms_after_success(previous, _started_ms, _include?), do: previous
@@ -606,18 +620,14 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   end
 
   defp catalog_flush_shard_max_updates(%{
-         catalog_flush_max_updates: max_updates,
-         shard_count: shard_count
+         catalog_flush_max_updates: max_updates
        }) do
     cond do
       not is_integer(max_updates) or max_updates <= 0 ->
         0
 
-      not is_integer(shard_count) or shard_count <= 1 ->
-        max_updates
-
       true ->
-        div(max_updates + shard_count - 1, shard_count)
+        max_updates
     end
   end
 

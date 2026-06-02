@@ -280,6 +280,21 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     :ok
   end
 
+  test "catalog queue defaults keep production flush coalesced" do
+    {:ok, pid} =
+      ArchiveCatalogQueue.start_link(
+        name: Module.concat(__MODULE__, "DefaultCatalogQueue#{System.unique_integer([:positive])}"),
+        shard_count: 1
+      )
+
+    assert %{
+             catalogFlushDelayMs: 300_000,
+             catalogForceFlushMs: 600_000,
+             catalogFlushMaxUpdates: 1_000,
+             catalogFlushShardMaxUpdates: 1_000
+           } = GenServer.call(pid, :stats)
+  end
+
   test "catalog queue flushes when distinct update threshold is reached" do
     root = tmp_dir()
     config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
