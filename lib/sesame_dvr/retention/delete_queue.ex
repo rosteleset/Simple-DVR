@@ -773,6 +773,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp delete_tasks(tasks, delete_fun) do
+    if default_delete_fun?(delete_fun) and batch_file_tasks?(tasks) do
+      delete_file_tasks_batch(tasks)
+    else
+      delete_tasks_individually(tasks, delete_fun)
+    end
+  end
+
+  defp delete_tasks_individually(tasks, delete_fun) do
     {:batch,
      Enum.map(tasks, fn task ->
        result =
@@ -784,6 +792,29 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
        {task, result}
      end)}
+  end
+
+  defp default_delete_fun?(fun) when is_function(fun, 1) do
+    info = :erlang.fun_info(fun)
+
+    Keyword.get(info, :module) == __MODULE__ and Keyword.get(info, :name) == :delete_task and
+      Keyword.get(info, :arity) == 1
+  end
+
+  defp default_delete_fun?(_fun), do: false
+
+  defp batch_file_tasks?(tasks) when is_list(tasks) do
+    Enum.all?(tasks, &match?(%{type: :file, path: path} when is_binary(path), &1))
+  end
+
+  defp delete_file_tasks_batch(tasks) do
+    case rm_files_without_listing(tasks) do
+      {:ok, counters_by_path} ->
+        {:batch, Enum.map(tasks, &{&1, {:ok, Map.fetch!(counters_by_path, &1.path)}})}
+
+      {:error, _reason} ->
+        delete_tasks_individually(tasks, &delete_task/1)
+    end
   end
 
   defp pop_inflight(state, ref, opts \\ []) do
@@ -1282,6 +1313,44 @@ defmodule SesameDvr.Retention.DeleteQueue do
     }
   end
 
+  defp rm_files_without_listing(tasks) when is_list(tasks) do
+    rm = System.find_executable("rm")
+
+    cond do
+      is_nil(rm) ->
+        {:error, :missing_rm}
+
+      Enum.any?(tasks, &unsafe_rm_rf_path?(Path.expand(&1.path))) ->
+        {:error, :unsafe_path}
+
+      true ->
+        paths = Enum.map(tasks, &Path.expand(&1.path))
+
+        case System.cmd(rm, ["-f", "--" | paths], stderr_to_stdout: true) do
+          {_output, 0} ->
+            counters =
+              tasks
+              |> Enum.map(fn task ->
+                bytes = file_bytes(task.path, Map.get(task, :bytes))
+
+                {task.path, %{files: 1, dirs: 0, bytes: bytes, missing_files: 0, missing_dirs: 0}}
+              end)
+              |> Map.new()
+
+            tasks
+            |> Enum.reduce(0, fn task, acc ->
+              acc + file_bytes(task.path, Map.get(task, :bytes))
+            end)
+            |> DiskFlowMetrics.record_deleted_bytes()
+
+            {:ok, counters}
+
+          {output, status} ->
+            {:error, {:rm_files_failed, status, String.slice(output, 0, 500)}}
+        end
+    end
+  end
+
   defp delete_task(%{type: :file, path: path, bytes: bytes}) do
     bytes = file_bytes(path, bytes)
 
@@ -1470,7 +1539,16 @@ defmodule SesameDvr.Retention.DeleteQueue do
     }
   end
 
-  defp put_completed_key(state, %{type: type, path: path}) when type in [:file, :dir] do
+  defp put_completed_key(state, %{type: :file}) do
+    # Exact file repeats are cheap with batched `rm -f`, while caching every
+    # segment path for an hour makes the DeleteQueue GenServer state grow into
+    # hundreds of thousands of keys on dense DVR nodes. Keep completed cache for
+    # directories: a completed hour-dir also suppresses child file tasks and is
+    # the important stale-index feedback path.
+    state
+  end
+
+  defp put_completed_key(state, %{type: :dir, path: path}) do
     ttl_ms = state.completed_cache_ttl_ms
     max_size = state.completed_cache_max
 
@@ -1484,7 +1562,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       # missing. New archive writes use new hour/segment paths, so this does
       # not mask normal ingest work.
       now_ms = System.monotonic_time(:millisecond)
-      key = task_key(type, path)
+      key = task_key(:dir, path)
       expires_ms = now_ms + ttl_ms
 
       state

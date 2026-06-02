@@ -94,7 +94,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              DiskFlowMetrics.counters()
   end
 
-  test "skips recently completed tasks without touching filesystem again" do
+  test "does not keep completed file tasks in the long-lived cache" do
     parent = self()
     path = Path.join(System.tmp_dir!(), "delete-queue-completed-cache.fmp4")
 
@@ -123,20 +123,26 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
                completedCacheSize: completed_cache_size
              } = GenServer.call(pid, :stats, 5_000)
 
-             pending == 0 and missing_files == 1 and completed_cache_size == 1
+             pending == 0 and missing_files == 1 and completed_cache_size == 0
            end)
 
     :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: path, bytes: :unknown}})
+    send(pid, :drain)
+
+    assert_receive {:delete_attempted, ^path}, 1_000
 
     assert wait_until(fn ->
-             %{pending: pending, skippedCompleted: skipped_completed, enqueuedFiles: enqueued} =
-               GenServer.call(pid, :stats, 5_000)
+             %{
+               pending: pending,
+               missingFiles: missing_files,
+               skippedCompleted: skipped_completed,
+               enqueuedFiles: enqueued,
+               completedCacheSize: completed_cache_size
+             } = GenServer.call(pid, :stats, 5_000)
 
-             pending == 0 and skipped_completed == 1 and enqueued == 1
+             pending == 0 and missing_files == 2 and skipped_completed == 0 and enqueued == 2 and
+               completed_cache_size == 0
            end)
-
-    send(pid, :drain)
-    refute_receive {:delete_attempted, ^path}, 100
   end
 
   test "missing hour directory enqueues index tombstone and completed-cache blocks repeats" do
@@ -506,6 +512,58 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
              pending == 0 and active_deletes == 0 and deleted_files == 2
            end)
+  end
+
+  test "default worker removes file batches without per-file missing checks" do
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_rm_batch_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    put_storage_volumes(root, [{"volume-a", true}])
+    volume_a = Path.join(root, "volume-a")
+    File.mkdir_p!(volume_a)
+
+    first = Path.join(volume_a, "first.fmp4")
+    second = Path.join(volume_a, "second.fmp4")
+    missing = Path.join(volume_a, "already-gone.fmp4")
+
+    File.write!(first, "segment")
+    File.write!(second, "segment")
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_workers: 1,
+         max_tasks_per_worker: 3}
+      )
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: first, bytes: 7}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: second, bytes: 6}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: missing, bytes: 5}})
+
+    send(pid, :drain)
+
+    assert wait_until(fn ->
+             %{
+               pending: pending,
+               deletedFiles: deleted_files,
+               missingFiles: missing_files,
+               deletedBytes: deleted_bytes
+             } = GenServer.call(pid, :stats, 5_000)
+
+             pending == 0 and deleted_files == 3 and missing_files == 0 and deleted_bytes == 18
+           end)
+
+    refute File.exists?(first)
+    refute File.exists?(second)
+
+    assert %{
+             deletedBytes: 18,
+             retentionLogicalDeletedBytes: 18,
+             retentionLogicalDeleteTasks: 3
+           } =
+             DiskFlowMetrics.counters()
   end
 
   test "prioritizes directory deletes ahead of file batches" do
