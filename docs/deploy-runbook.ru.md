@@ -410,6 +410,18 @@ Packer использует `mix local.hex`/`mix local.rebar` только ко�
 Docker cache volume пустой. На повторных сборках он должен сразу переходить к
 `mix deps.get --only prod`.
 
+Native Rust/NIF build использует отдельные Docker volumes `*-cargo-home` и
+`*-cargo-target`. Внутри `cargo-target` target-dir выбирается не по полному hash
+`native/sesame_dvr_native`, а по dependency/toolchain cache key: `Cargo.toml`,
+`Cargo.lock`, `build.rs`, Dockerfile native builder и
+`scripts/build-sesame-dvr-native.sh`. Поэтому обычные изменения `.rs` в
+`native/sesame_dvr_native/src/` должны переиспользовать уже собранные
+dependency crates (`webrtc`, `ffmpeg-next`, `rustler` и т.п.) и пересобирать
+главным образом сам `sesame_dvr_native`. Если поменялся dependency graph,
+builder image/FFmpeg profile или native build script, создается новый target
+cache slot. Не удалять `sesame-dvr-native-*-cargo-target`, если нужно ускорять
+повторные native сборки.
+
 Если native-код менялся, использовать profile/option `--build-nif`. Для
 профилей с `--reuse-nif` packer сам остановится, если source commit из artifact,
 откуда берется NIF, отличается от нового commit и в diff менялись `native/`,
