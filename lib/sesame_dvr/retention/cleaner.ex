@@ -1289,15 +1289,24 @@ defmodule SesameDvr.Retention.Cleaner do
          |> uniq_retention_hour_dirs()}
 
       {:summary, summary} when is_map(summary) ->
-        case retention_summary_candidate_hour_dirs(summary, base_dir, cutoff_ms) do
-          {:ok, hour_dirs} ->
+        # VolumeIndex summaries are intentionally coarse and can outlive the
+        # exact CameraIndex tombstone that retention wrote earlier. Use the
+        # summary only as a cheap prefilter, then read the exact camera index
+        # before creating synthetic hour-dir deletes. Otherwise a stale
+        # from_unix_ms summary keeps enqueueing old hour paths that no longer
+        # exist on disk and are already logically deleted from CameraIndex.
+        case retention_catalog_exact_camera_hours(catalog, camera_name) do
+          {:ok, hours} when is_map(hours) ->
             {:ok,
-             hour_dirs
+             hours
+             |> Map.drop(MapSet.to_list(deleted_hour_keys))
+             |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms)
+             |> Kernel.++(retention_cutoff_hour_dirs(base_dir, cutoff_ms))
              |> reject_deleted_retention_hour_dirs(deleted_hour_keys)
              |> uniq_retention_hour_dirs()}
 
-          :unknown ->
-            :unknown
+          :error ->
+            retention_summary_hour_dirs(summary, base_dir, cutoff_ms, deleted_hour_keys)
         end
 
       :missing ->
@@ -1307,6 +1316,49 @@ defmodule SesameDvr.Retention.Cleaner do
         :unknown
     end
   end
+
+  defp retention_summary_hour_dirs(summary, base_dir, cutoff_ms, deleted_hour_keys) do
+    case retention_summary_candidate_hour_dirs(summary, base_dir, cutoff_ms) do
+      {:ok, hour_dirs} ->
+        {:ok,
+         hour_dirs
+         |> reject_deleted_retention_hour_dirs(deleted_hour_keys)
+         |> uniq_retention_hour_dirs()}
+
+      :unknown ->
+        :unknown
+    end
+  end
+
+  defp retention_catalog_exact_camera_hours(
+         %{cache_key: key, volume: volume, camera_cache_ttl_ms: camera_ttl_ms},
+         camera_name
+       )
+       when is_binary(camera_name) do
+    table = ensure_retention_catalog_cache_table()
+    now_ms = System.monotonic_time(:millisecond)
+
+    case CameraIndex.load(volume, camera_name, validate_loaded_placements: false) do
+      {:ok, %{hours: hours}} when is_map(hours) ->
+        deleted_hour_keys =
+          retention_catalog_deleted_hour_keys(table, key, camera_name, now_ms, camera_ttl_ms)
+
+        {:ok, Map.drop(hours, MapSet.to_list(deleted_hour_keys))}
+
+      _other ->
+        :error
+    end
+  end
+
+  defp retention_catalog_exact_camera_hours(%{cameras: cameras}, camera_name)
+       when is_map(cameras) do
+    case Map.get(cameras, camera_name) do
+      hours when is_map(hours) -> {:ok, hours}
+      _other -> :error
+    end
+  end
+
+  defp retention_catalog_exact_camera_hours(_catalog, _camera_name), do: :error
 
   defp retention_catalog_candidate_hour_dirs(hours, volume, base_dir, cutoff_ms)
        when is_map(hours) do

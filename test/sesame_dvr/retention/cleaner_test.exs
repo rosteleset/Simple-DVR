@@ -717,6 +717,57 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert %{deletedBytes: 16} = DiskFlowMetrics.counters()
   end
 
+  test "async retention tombstones indexed hour even when physical dir is already missing", %{
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-missing-dir", root: Path.join(dvr_root, "volume-missing-dir")}
+
+    camera = %Camera{
+      name: "cam-async-missing-dir",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.01
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
+
+    hour_path = Path.dirname(expired)
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+    File.rm_rf!(hour_path)
+
+    report =
+      Cleaner.cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async
+      )
+
+    assert %{deleted_dirs: 1, deleted_hours: 1} = report
+
+    assert {:ok, %{hours: hours_before_flush}} =
+             CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
+
+    assert Map.has_key?(hours_before_flush, "2026/04/27/10")
+
+    assert :ok = IndexMutationQueue.flush()
+
+    assert {:ok, %{hours: hours_after_flush, deleted_hours: deleted_hours}} =
+             CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
+
+    refute Map.has_key?(hours_after_flush, "2026/04/27/10")
+    assert "2026/04/27/10" in deleted_hours
+
+    before_delete = DeleteQueue.stats()
+    assert :ok = DeleteQueue.flush()
+    after_delete = DeleteQueue.stats()
+
+    assert after_delete.missingDirs > before_delete.missingDirs
+  end
+
   test "does not replan logically deleted summary hours before async index flush", %{
     dvr_root: dvr_root
   } do
