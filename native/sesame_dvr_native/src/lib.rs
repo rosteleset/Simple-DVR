@@ -4949,6 +4949,8 @@ fn patch_mp4_continuous_timeline_range(
         fragment_count: 0,
     };
     let mut first_file_tfdt_by_stream = vec![None; state.next_decode_time_by_stream.len()];
+    let mut track_timescale_by_stream = vec![None; state.next_decode_time_by_stream.len()];
+    let mut file_base_by_stream = vec![None; state.next_decode_time_by_stream.len()];
     let mut next_decode_time_by_stream = state.next_decode_time_by_stream.clone();
 
     while offset.saturating_add(8) <= end {
@@ -4958,6 +4960,12 @@ fn patch_mp4_continuous_timeline_range(
 
         if &header.kind == b"moov" {
             info.moov_end = Some(header.end);
+            read_moov_track_timescales(
+                file,
+                offset.saturating_add(header.header_size),
+                header.end,
+                &mut track_timescale_by_stream,
+            )?;
         } else if &header.kind == b"moof" {
             info.fragment_count = info.fragment_count.saturating_add(1);
             if patch_moof_mfhd_sequence(
@@ -4975,6 +4983,7 @@ fn patch_mp4_continuous_timeline_range(
                 header.end,
                 state,
                 &mut first_file_tfdt_by_stream,
+                &mut file_base_by_stream,
                 &mut next_decode_time_by_stream,
             )?;
 
@@ -4990,6 +4999,11 @@ fn patch_mp4_continuous_timeline_range(
         offset = header.end;
     }
 
+    align_next_decode_times_to_common_duration(
+        &file_base_by_stream,
+        &track_timescale_by_stream,
+        &mut next_decode_time_by_stream,
+    );
     state.next_decode_time_by_stream = next_decode_time_by_stream;
     Ok(info)
 }
@@ -5000,6 +5014,7 @@ fn patch_moof_continuous_tfdt(
     end: u64,
     state: &DirectArchiveTimelineState,
     first_file_tfdt_by_stream: &mut Vec<Option<u64>>,
+    file_base_by_stream: &mut Vec<Option<u64>>,
     next_decode_time_by_stream: &mut Vec<Option<u64>>,
 ) -> Result<Option<u64>, String> {
     let mut offset = start;
@@ -5019,6 +5034,7 @@ fn patch_moof_continuous_tfdt(
                 traf_index,
                 state,
                 first_file_tfdt_by_stream,
+                file_base_by_stream,
                 next_decode_time_by_stream,
             )?;
 
@@ -5046,6 +5062,7 @@ fn patch_traf_continuous_tfdt(
     traf_index: usize,
     state: &DirectArchiveTimelineState,
     first_file_tfdt_by_stream: &mut Vec<Option<u64>>,
+    file_base_by_stream: &mut Vec<Option<u64>>,
     next_decode_time_by_stream: &mut Vec<Option<u64>>,
 ) -> Result<Option<u64>, String> {
     let mut offset = start;
@@ -5086,6 +5103,7 @@ fn patch_traf_continuous_tfdt(
         .map(|id| id as usize)
         .unwrap_or(traf_index);
     ensure_stream_slot(first_file_tfdt_by_stream, stream_index);
+    ensure_stream_slot(file_base_by_stream, stream_index);
     ensure_stream_slot(next_decode_time_by_stream, stream_index);
 
     let first_file_tfdt = *first_file_tfdt_by_stream[stream_index].get_or_insert(tfdt.value);
@@ -5100,6 +5118,7 @@ fn patch_traf_continuous_tfdt(
     if rewritten != tfdt.value {
         write_tfdt_base_decode_time(file, tfdt.value_offset, tfdt.version, rewritten)?;
     }
+    file_base_by_stream[stream_index].get_or_insert(rewritten);
 
     let mut duration_sum = 0_u64;
     for trun in truns {
@@ -5119,6 +5138,193 @@ fn patch_traf_continuous_tfdt(
     }
 
     Ok(Some(rewritten))
+}
+
+fn align_next_decode_times_to_common_duration(
+    file_base_by_stream: &[Option<u64>],
+    track_timescale_by_stream: &[Option<u32>],
+    next_decode_time_by_stream: &mut [Option<u64>],
+) {
+    let mut common_duration_seconds = 0.0_f64;
+
+    for (stream_index, base) in file_base_by_stream.iter().enumerate() {
+        let Some(base) = *base else {
+            continue;
+        };
+        let Some(Some(next)) = next_decode_time_by_stream.get(stream_index) else {
+            continue;
+        };
+        let Some(Some(timescale)) = track_timescale_by_stream.get(stream_index) else {
+            continue;
+        };
+        if *timescale == 0 || *next <= base {
+            continue;
+        }
+
+        let duration_seconds = next.saturating_sub(base) as f64 / f64::from(*timescale);
+        if duration_seconds.is_finite() && duration_seconds > common_duration_seconds {
+            common_duration_seconds = duration_seconds;
+        }
+    }
+
+    if common_duration_seconds <= 0.0 {
+        return;
+    }
+
+    for (stream_index, base) in file_base_by_stream.iter().enumerate() {
+        let Some(base) = *base else {
+            continue;
+        };
+        let Some(Some(timescale)) = track_timescale_by_stream.get(stream_index) else {
+            continue;
+        };
+        if *timescale == 0 {
+            continue;
+        }
+
+        let duration_ticks = (common_duration_seconds * f64::from(*timescale))
+            .round()
+            .clamp(0.0, u64::MAX as f64) as u64;
+        let aligned_next = base.saturating_add(duration_ticks);
+        if let Some(slot) = next_decode_time_by_stream.get_mut(stream_index) {
+            if slot.map_or(true, |current| aligned_next > current) {
+                *slot = Some(aligned_next);
+            }
+        }
+    }
+}
+
+fn read_moov_track_timescales(
+    file: &mut fs::File,
+    start: u64,
+    end: u64,
+    track_timescale_by_stream: &mut Vec<Option<u32>>,
+) -> Result<(), String> {
+    let mut offset = start;
+
+    while offset.saturating_add(8) <= end {
+        let Some(header) = read_mp4_box_header(file, offset, end)? else {
+            break;
+        };
+
+        if &header.kind == b"trak" {
+            if let Some((track_id, timescale)) = read_trak_track_timescale(
+                file,
+                offset.saturating_add(header.header_size),
+                header.end,
+            )? {
+                if let Some(stream_index) = track_id.checked_sub(1).map(|id| id as usize) {
+                    ensure_stream_slot(track_timescale_by_stream, stream_index);
+                    track_timescale_by_stream[stream_index] = Some(timescale);
+                }
+            }
+        }
+
+        if header.end <= offset {
+            return Err("direct_continuity_invalid_moov_progress".to_string());
+        }
+
+        offset = header.end;
+    }
+
+    Ok(())
+}
+
+fn read_trak_track_timescale(
+    file: &mut fs::File,
+    start: u64,
+    end: u64,
+) -> Result<Option<(u32, u32)>, String> {
+    let mut offset = start;
+    let mut track_id = None;
+    let mut timescale = None;
+
+    while offset.saturating_add(8) <= end {
+        let Some(header) = read_mp4_box_header(file, offset, end)? else {
+            break;
+        };
+        let content_offset = offset.saturating_add(header.header_size);
+
+        if &header.kind == b"tkhd" {
+            track_id = read_tkhd_track_id(file, content_offset, header.end)?;
+        } else if &header.kind == b"mdia" {
+            timescale = read_mdia_timescale(file, content_offset, header.end)?;
+        }
+
+        if header.end <= offset {
+            return Err("direct_continuity_invalid_trak_progress".to_string());
+        }
+
+        offset = header.end;
+    }
+
+    Ok(track_id.zip(timescale))
+}
+
+fn read_mdia_timescale(file: &mut fs::File, start: u64, end: u64) -> Result<Option<u32>, String> {
+    let mut offset = start;
+
+    while offset.saturating_add(8) <= end {
+        let Some(header) = read_mp4_box_header(file, offset, end)? else {
+            break;
+        };
+
+        if &header.kind == b"mdhd" {
+            return read_mdhd_timescale(
+                file,
+                offset.saturating_add(header.header_size),
+                header.end,
+            );
+        }
+
+        if header.end <= offset {
+            return Err("direct_continuity_invalid_mdia_progress".to_string());
+        }
+
+        offset = header.end;
+    }
+
+    Ok(None)
+}
+
+fn read_tkhd_track_id(file: &mut fs::File, start: u64, end: u64) -> Result<Option<u32>, String> {
+    if start.saturating_add(4) > end {
+        return Ok(None);
+    }
+
+    let mut version = [0_u8; 1];
+    read_exact_at(file, start, &mut version)?;
+    let track_id_offset = if version[0] == 1 {
+        start.saturating_add(4 + 8 + 8)
+    } else {
+        start.saturating_add(4 + 4 + 4)
+    };
+
+    if track_id_offset.saturating_add(4) > end {
+        return Ok(None);
+    }
+
+    Ok(Some(read_u32_at(file, track_id_offset)?))
+}
+
+fn read_mdhd_timescale(file: &mut fs::File, start: u64, end: u64) -> Result<Option<u32>, String> {
+    if start.saturating_add(4) > end {
+        return Ok(None);
+    }
+
+    let mut version = [0_u8; 1];
+    read_exact_at(file, start, &mut version)?;
+    let timescale_offset = if version[0] == 1 {
+        start.saturating_add(4 + 8 + 8)
+    } else {
+        start.saturating_add(4 + 4 + 4)
+    };
+
+    if timescale_offset.saturating_add(4) > end {
+        return Ok(None);
+    }
+
+    Ok(Some(read_u32_at(file, timescale_offset)?))
 }
 
 fn ensure_stream_slot<T: Clone>(values: &mut Vec<Option<T>>, index: usize) {
@@ -9306,6 +9512,84 @@ mod tests {
     }
 
     #[test]
+    fn patch_direct_archive_continuous_timeline_aligns_tracks_to_common_duration() {
+        let mut state = DirectArchiveTimelineState::new(2);
+        let first_path = std::env::temp_dir().join(format!(
+            "sesame-dvr-av-continuity-first-{}-{}.mp4",
+            std::process::id(),
+            unix_epoch_ms()
+        ));
+        let second_path = std::env::temp_dir().join(format!(
+            "sesame-dvr-av-continuity-second-{}-{}.mp4",
+            std::process::id(),
+            unix_epoch_ms()
+        ));
+
+        let mut first = Vec::new();
+        first.extend(mp4_box_for_test(b"ftyp", &[0, 0, 0, 0]));
+        first.extend(continuous_timeline_moov_for_test(&[(1, 1_000), (2, 100)]));
+        first.extend(continuous_timeline_moof_for_test(
+            0,
+            1,
+            10_000,
+            300,
+            &[300, 300, 300],
+        ));
+        first.extend(continuous_timeline_moof_for_test(
+            1,
+            2,
+            20_000,
+            50,
+            &[50, 50],
+        ));
+        fs::write(&first_path, first).unwrap();
+
+        patch_direct_archive_continuous_timeline_inner(
+            first_path.to_str().unwrap(),
+            &mut state,
+            false,
+        )
+        .unwrap();
+        let first_patched = fs::read(&first_path).unwrap();
+        let _ = fs::remove_file(&first_path);
+
+        let mut second = Vec::new();
+        second.extend(mp4_box_for_test(b"ftyp", &[0, 0, 0, 0]));
+        second.extend(continuous_timeline_moov_for_test(&[(1, 1_000), (2, 100)]));
+        second.extend(continuous_timeline_moof_for_test(
+            0,
+            1,
+            50_000,
+            300,
+            &[300, 300, 300],
+        ));
+        second.extend(continuous_timeline_moof_for_test(
+            1,
+            2,
+            70_000,
+            50,
+            &[50, 50],
+        ));
+        fs::write(&second_path, second).unwrap();
+
+        patch_direct_archive_continuous_timeline_inner(
+            second_path.to_str().unwrap(),
+            &mut state,
+            false,
+        )
+        .unwrap();
+        let second_patched = fs::read(&second_path).unwrap();
+        let _ = fs::remove_file(&second_path);
+
+        assert_eq!(tfdt_values_for_test(&first_patched), vec![0, 0]);
+        assert_eq!(tfdt_values_for_test(&second_patched), vec![1_000, 100]);
+        assert_eq!(
+            state.next_decode_time_by_stream,
+            vec![Some(2_000), Some(200)]
+        );
+    }
+
+    #[test]
     fn patch_direct_archive_video_timeline_caps_first_fragment_duration() {
         let mut bytes = Vec::new();
         bytes.extend(mp4_box_for_test(b"ftyp", &[0, 0, 0, 0]));
@@ -9354,6 +9638,31 @@ mod tests {
         let mut mfhd = vec![0, 0, 0, 0];
         mfhd.extend(sequence_number.to_be_bytes());
         mp4_box_for_test(b"moof", &mp4_box_for_test(b"mfhd", &mfhd))
+    }
+
+    fn continuous_timeline_moov_for_test(tracks: &[(u32, u32)]) -> Vec<u8> {
+        let mut moov = Vec::new();
+
+        for (track_id, timescale) in tracks {
+            let mut tkhd = vec![0, 0, 0, 0];
+            tkhd.extend(0_u32.to_be_bytes());
+            tkhd.extend(0_u32.to_be_bytes());
+            tkhd.extend(track_id.to_be_bytes());
+            tkhd.extend(0_u32.to_be_bytes());
+
+            let mut mdhd = vec![0, 0, 0, 0];
+            mdhd.extend(0_u32.to_be_bytes());
+            mdhd.extend(0_u32.to_be_bytes());
+            mdhd.extend(timescale.to_be_bytes());
+            mdhd.extend(0_u32.to_be_bytes());
+
+            let mut trak = Vec::new();
+            trak.extend(mp4_box_for_test(b"tkhd", &tkhd));
+            trak.extend(mp4_box_for_test(b"mdia", &mp4_box_for_test(b"mdhd", &mdhd)));
+            moov.extend(mp4_box_for_test(b"trak", &trak));
+        }
+
+        mp4_box_for_test(b"moov", &moov)
     }
 
     fn continuous_timeline_moof_for_test(
