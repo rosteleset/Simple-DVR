@@ -4718,6 +4718,10 @@ fn open_direct_archive_segment(
 
     let mut output_options = Dictionary::new();
     output_options.set("movflags", DIRECT_ARCHIVE_MP4_MOVFLAGS);
+    // Keep audio samples physically close to matching video samples inside each
+    // direct archive fMP4 fragment. Some Apple HLS clients are fragile when AAC
+    // for the beginning of a segment is muxed near the tail after a burst of video.
+    output_options.set("frag_interleave", "1");
     output_options.set("flush_packets", "0");
     octx.write_header_with(output_options)
         .map_err(|e| format!("direct_write_header_failed:{e}"))?;
