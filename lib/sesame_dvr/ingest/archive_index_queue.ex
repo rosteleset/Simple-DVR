@@ -127,7 +127,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
        catalog_flushes: 0,
        failures: 0,
        dropped_missing: 0,
-       last_heap_shrink_ms: nil
+       last_heap_shrink_ms: nil,
+       heap_shrink_timer_ref: nil
      }}
   end
 
@@ -197,7 +198,9 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
        catalogFlushDelayMs: state.catalog_flush_delay_ms,
        catalogForceFlushMs: state.catalog_force_flush_ms,
        failures: state.failures,
-       droppedMissing: state.dropped_missing
+       droppedMissing: state.dropped_missing,
+       memoryBytes: process_info_value(self(), :memory, 0),
+       mailboxPending: process_info_value(self(), :message_queue_len, 0)
      }, state}
   end
 
@@ -234,6 +237,22 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
          |> Map.update!(:failures, &(&1 + 1))
          |> schedule_catalog_retry(state.retry_delay_ms)}
     end
+  end
+
+  def handle_info(:shrink_heap, state) do
+    state =
+      state
+      |> Map.put(:heap_shrink_timer_ref, nil)
+      |> force_shrink_heap()
+
+    state =
+      if queue_empty?(state.queue) or not is_nil(state.timer_ref) do
+        state
+      else
+        schedule_drain(state, state.drain_delay_ms)
+      end
+
+    {:noreply, state, :hibernate}
   end
 
   def handle_info({:EXIT, pid, reason}, state) when is_pid(pid) do
@@ -935,6 +954,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   defp normalize_int(_value, default, min), do: max(default, min)
 
   defp force_shrink_heap(state) do
+    state = cancel_heap_shrink_timer(state)
+
     case Process.info(self(), :memory) do
       {:memory, bytes} when is_integer(bytes) and bytes >= @heap_shrink_threshold_bytes ->
         :erlang.garbage_collect(self())
@@ -948,23 +969,46 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   defp maybe_shrink_heap(state) do
     now_ms = System.monotonic_time(:millisecond)
 
-    if heap_shrink_due?(state, now_ms) do
-      case Process.info(self(), :memory) do
-        {:memory, bytes} when is_integer(bytes) and bytes >= @heap_shrink_threshold_bytes ->
+    case Process.info(self(), :memory) do
+      {:memory, bytes} when is_integer(bytes) and bytes >= @heap_shrink_threshold_bytes ->
+        if heap_shrink_due?(state, now_ms) do
           # Under continuous 800-1000 stream ingest, a shard may never become
           # fully idle, so the idle-only hibernate path cannot release old batch
           # heap. Bound this to a coarse interval: it trims resident memory
           # without adding a forced GC to every segment-registration batch.
           :erlang.garbage_collect(self())
-          {%{state | last_heap_shrink_ms: now_ms}, true}
+          {state |> cancel_heap_shrink_timer() |> Map.put(:last_heap_shrink_ms, now_ms), true}
+        else
+          {schedule_heap_shrink_timer(state, now_ms), false}
+        end
 
-        _other ->
-          {state, false}
-      end
-    else
-      {state, false}
+      _other ->
+        {cancel_heap_shrink_timer(state), false}
     end
   end
+
+  defp schedule_heap_shrink_timer(%{heap_shrink_timer_ref: ref} = state, _now_ms)
+       when is_reference(ref),
+       do: state
+
+  defp schedule_heap_shrink_timer(state, now_ms) do
+    interval_ms = heap_shrink_interval_ms()
+
+    delay_ms =
+      case Map.get(state, :last_heap_shrink_ms) do
+        last_ms when is_integer(last_ms) -> max(last_ms + interval_ms - now_ms, 1)
+        _other -> interval_ms
+      end
+
+    %{state | heap_shrink_timer_ref: Process.send_after(self(), :shrink_heap, delay_ms)}
+  end
+
+  defp cancel_heap_shrink_timer(%{heap_shrink_timer_ref: ref} = state) when is_reference(ref) do
+    _ = Process.cancel_timer(ref)
+    %{state | heap_shrink_timer_ref: nil}
+  end
+
+  defp cancel_heap_shrink_timer(state), do: state
 
   defp heap_shrink_due?(%{last_heap_shrink_ms: nil}, _now_ms), do: true
 
