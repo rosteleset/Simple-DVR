@@ -425,9 +425,7 @@ defmodule SesameDvr.Timelapse.Generator do
 
     raw_entries =
       if chunk_records != [] do
-        # Timelapse playback/export is a compact VOD assembled from prepared chunks.
-        # The media path must not rebuild that VOD by walking raw frame folders.
-        []
+        timelapse_raw_tail_entries(config, camera, start_ms, end_ms, chunk_records)
       else
         config
         |> timelapse_entries(camera.name, start_ms, end_ms)
@@ -463,6 +461,26 @@ defmodule SesameDvr.Timelapse.Generator do
 
     (chunk_entries ++ raw_entries)
     |> Enum.sort_by(&Map.get(&1, :sort_unix_ms, 0))
+  end
+
+  defp timelapse_raw_tail_entries(config, camera, start_ms, end_ms, chunk_records) do
+    latest_chunk_end_ms =
+      chunk_records
+      |> Enum.map(&Map.get(&1, :end_unix_ms))
+      |> Enum.filter(&is_integer/1)
+      |> Enum.max(fn -> nil end)
+
+    with tail_start_ms when is_integer(tail_start_ms) <- latest_chunk_end_ms,
+         from_ms <-
+           if(is_integer(start_ms), do: max(start_ms, tail_start_ms), else: tail_start_ms),
+         to_ms <- end_ms || System.system_time(:millisecond),
+         true <- is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms do
+      config
+      |> timelapse_entries(camera.name, from_ms, to_ms)
+      |> reject_timelapse_entries_covered_by_chunks(chunk_records)
+    else
+      _other -> []
+    end
   end
 
   defp timelapse_entry_from_file(volume, hour_path, relative_prefix, filename) do
@@ -1885,28 +1903,21 @@ defmodule SesameDvr.Timelapse.Generator do
            Regex.run(@filename_regex, Path.basename(timelapse_path), capture: :all_but_first),
          {slot_ms, ""} <- Integer.parse(slot_string),
          slot_duration <- timelapse_slot_duration_ms(config, camera),
-         hour_start <- div(slot_ms, @hour_ms) * @hour_ms,
-         slot_index <- div(slot_ms - hour_start, slot_duration),
+         slot_index <- div(slot_ms, slot_duration),
          true <- rem(slot_index + 1, max_count) == 0,
-         %Config.Storage.Volume{} = volume <-
-           timelapse_path_volume(config, camera.name, timelapse_path),
-         hour_path <- Path.dirname(timelapse_path),
-         base <- ArchiveStorage.timelapse_camera_path(volume, camera.name),
-         relative_prefix <- Path.relative_to(hour_path, base),
          window_start <- slot_ms - (max_count - 1) * slot_duration,
+         window_end <- slot_ms + slot_duration,
+         chunk_records <-
+           timelapse_chunk_records(config, camera, window_start, window_end,
+             prefer_catalog: true,
+             seed_catalog: true,
+             scan_unindexed: true,
+             validate_index_files: false
+           ),
          entries <-
-           hour_path
-           |> list_files()
-           |> Enum.flat_map(
-             &timelapse_entry_from_file(
-               volume,
-               hour_path,
-               relative_prefix,
-               &1,
-               window_start,
-               slot_ms + 1
-             )
-           )
+           config
+           |> timelapse_entries(camera.name, window_start, window_end)
+           |> reject_timelapse_entries_covered_by_chunks(chunk_records)
            |> dedupe_timelapse_entries()
            |> Enum.sort_by(& &1.slot_unix_ms),
          true <- length(entries) == max_count,
@@ -1916,15 +1927,6 @@ defmodule SesameDvr.Timelapse.Generator do
     else
       _other -> :ok
     end
-  end
-
-  defp timelapse_path_volume(%Config{} = config, camera_name, path) do
-    expanded_path = Path.expand(path)
-
-    Enum.find(Config.storage_volumes(config), fn volume ->
-      root = volume |> ArchiveStorage.timelapse_camera_path(camera_name) |> Path.expand()
-      expanded_path == root or String.starts_with?(expanded_path, root <> "/")
-    end)
   end
 
   defp timelapse_slot_packed?(%Config{} = config, %Camera{} = camera, timelapse_path) do

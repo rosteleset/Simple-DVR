@@ -275,6 +275,105 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     refute_receive {:timelapse_chunk_export, _, _, _}, 50
   end
 
+  test "packs raw tail after prepared chunks", %{root: root} do
+    use_sync_timelapse_playlist_pack()
+
+    {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 1)
+    start_slot_ms = 1_777_896_000_000
+
+    existing_chunk =
+      write_timelapse_chunk(
+        volume,
+        camera.name,
+        "2026/05/04/12",
+        start_slot_ms,
+        start_slot_ms + 3 * 60_000,
+        4
+      )
+
+    raw_paths =
+      for index <- 4..7 do
+        slot_ms = start_slot_ms + index * 60_000
+        write_timelapse_frame(volume, camera.name, "2026/05/04/12", slot_ms, slot_ms)
+      end
+
+    test_pid = self()
+
+    Application.put_env(:sesame_dvr, :timelapse_chunk_export_fun, fn input_paths,
+                                                                     output_path,
+                                                                     frame_duration ->
+      send(test_pid, {:timelapse_chunk_export, input_paths, output_path, frame_duration})
+      File.write!(output_path, valid_fmp4())
+      :ok
+    end)
+
+    assert {:ok, playlist} = Generator.playlist(config, camera)
+
+    assert_receive {:timelapse_chunk_export, input_paths, tail_chunk_path, frame_duration}
+    assert length(input_paths) == 4
+    assert_in_delta frame_duration, 1.0, 0.001
+    assert playlist =~ Path.basename(existing_chunk)
+    assert playlist =~ Path.basename(final_chunk_path(tail_chunk_path))
+    assert Enum.all?(raw_paths, &(not File.exists?(&1)))
+  end
+
+  test "packs completed timelapse chunks across volumes and hours", %{root: root} do
+    {config, camera, [volume_a, volume_b]} =
+      timelapse_multi_volume_config(root,
+        frames_per_hour: 60,
+        playback_fps: 2,
+        volumes: [
+          {"volume-a", Path.join(root, "volume-a")},
+          {"volume-b", Path.join(root, "volume-b")}
+        ]
+      )
+
+    test_pid = self()
+    start_slot_ms = 1_777_899_360_000
+
+    Application.put_env(:sesame_dvr, :timelapse_fmp4_export_fun, fn _input_path,
+                                                                    output_path,
+                                                                    _duration ->
+      File.write!(output_path, valid_fmp4())
+      :ok
+    end)
+
+    Application.put_env(:sesame_dvr, :timelapse_chunk_export_fun, fn input_paths,
+                                                                     output_path,
+                                                                     frame_duration ->
+      send(test_pid, {:timelapse_chunk_export, input_paths, output_path, frame_duration})
+      File.write!(output_path, valid_fmp4())
+      :ok
+    end)
+
+    for index <- 0..6 do
+      slot_ms = start_slot_ms + index * 60_000
+      volume = Enum.at([volume_a, volume_b], rem(index, 2))
+      hour_key = DateTime.from_unix!(slot_ms, :millisecond) |> Calendar.strftime("%Y/%m/%d/%H")
+
+      write_timelapse_frame(volume, camera.name, hour_key, slot_ms, slot_ms)
+    end
+
+    last_slot_ms = start_slot_ms + 7 * 60_000
+    source_path = write_archive_segment(volume_b, camera.name, "2026/05/04/13", last_slot_ms)
+
+    assert {:ok, _timelapse_path} =
+             Generator.generate(
+               config,
+               camera,
+               %{
+                 archive_entry(volume_b, source_path, last_slot_ms)
+                 | hour_key: "2026/05/04/13",
+                   relative: "2026/05/04/13/#{last_slot_ms}.fmp4"
+               }
+             )
+
+    assert_receive {:timelapse_chunk_export, input_paths, chunk_path, frame_duration}
+    assert length(input_paths) == 8
+    assert_in_delta frame_duration, 0.5, 0.001
+    assert chunk_path =~ "_timelapse_chunk.mp4"
+  end
+
   test "does not fall back to raw frames when timelapse chunk export fails", %{root: root} do
     use_sync_timelapse_playlist_pack()
 
@@ -500,6 +599,27 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     {config, camera, hd(Config.storage_volumes(config))}
   end
 
+  defp timelapse_multi_volume_config(root, opts) do
+    {config, camera, _volume} = timelapse_config(root, opts)
+
+    volumes =
+      opts
+      |> Keyword.fetch!(:volumes)
+      |> Enum.map(fn {id, volume_root} ->
+        %Config.Storage.Volume{id: id, root: volume_root, role: "primary"}
+      end)
+
+    config = %{
+      config
+      | storage: %Config.Storage{
+          mode: "multi_volume",
+          volumes: volumes
+        }
+    }
+
+    {config, camera, volumes}
+  end
+
   defp archive_entry(volume, full_path, unix_ms) do
     %{
       layout: :archive_fmp4,
@@ -544,6 +664,10 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     File.write!(path, valid_fmp4())
     write_timelapse_chunk_index(volume, camera_name, hour_key, path, start_ms, end_ms, count)
     path
+  end
+
+  defp final_chunk_path(path) do
+    String.replace(path, ~r/\.\d+\.tmp$/, "")
   end
 
   defp write_timelapse_chunk_index(volume, _camera_name, hour_key, path, start_ms, end_ms, count) do
