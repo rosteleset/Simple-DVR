@@ -118,17 +118,28 @@ fn append_entry_lines(playlist: &mut String, entries: &[PlaylistEntry], segment_
     let mut first = true;
 
     for entry in entries {
-        if !first && (entry.discontinuity || previous_discontinuity_key != entry.discontinuity_key)
-        {
+        let discontinuity_line = !first
+            && (entry.discontinuity || previous_discontinuity_key != entry.discontinuity_key);
+        if discontinuity_line {
             playlist.push_str("#EXT-X-DISCONTINUITY\n");
         }
 
-        let use_previous_map = is_self_initializing_key(entry.discontinuity_key.as_deref())
+        let full_file_self_initializing =
+            discontinuity_line && is_self_initializing_key(entry.discontinuity_key.as_deref());
+        let use_previous_map = !full_file_self_initializing
+            && is_self_initializing_key(entry.discontinuity_key.as_deref())
             && !entry.discontinuity
             && previous_discontinuity_key == entry.discontinuity_key
             && previous_map.is_some()
             && entry.init_map.is_some();
-        let current_map = if use_previous_map {
+        let current_map = if full_file_self_initializing {
+            // VLC resets its MP4 demuxer at EXT-X-DISCONTINUITY and may open
+            // only the media byte-range without applying EXT-X-MAP. A
+            // self-initializing segment already carries ftyp/moov, so serve the
+            // whole file after the discontinuity to keep the reset demuxer
+            // seekable.
+            None
+        } else if use_previous_map {
             previous_map.as_ref()
         } else {
             entry.init_map.as_ref()
@@ -152,16 +163,20 @@ fn append_entry_lines(playlist: &mut String, entries: &[PlaylistEntry], segment_
         playlist.push_str(&format!("{:.3}", entry_duration(entry, segment_duration)));
         playlist.push_str(",\n");
 
-        if let Some(byterange) = &entry.segment_byterange {
-            playlist.push_str("#EXT-X-BYTERANGE:");
-            playlist.push_str(byterange);
-            playlist.push('\n');
+        if !full_file_self_initializing {
+            if let Some(byterange) = &entry.segment_byterange {
+                playlist.push_str("#EXT-X-BYTERANGE:");
+                playlist.push_str(byterange);
+                playlist.push('\n');
+            }
         }
 
         playlist.push_str(&entry.segment_uri);
         playlist.push('\n');
 
-        if !use_previous_map {
+        if full_file_self_initializing {
+            previous_map = None;
+        } else if !use_previous_map {
             previous_map = entry.init_map.clone();
         }
         previous_discontinuity_key = entry.discontinuity_key.clone();
@@ -478,7 +493,9 @@ mod tests {
         );
 
         assert!(playlist.contains("#EXT-X-MEDIA-SEQUENCE:42\n#EXT-X-DISCONTINUITY-SEQUENCE:42\n"));
-        assert_eq!(playlist.matches("#EXT-X-MAP:").count(), 2);
+        assert_eq!(playlist.matches("#EXT-X-MAP:").count(), 1);
+        assert_eq!(playlist.matches("#EXT-X-BYTERANGE:").count(), 1);
+        assert!(playlist.contains("#EXT-X-DISCONTINUITY\n#EXTINF:4.000,\n/dvr/cam1/1004.fmp4"));
     }
 
     #[test]
@@ -522,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn emits_new_map_when_self_initializing_fmp4_signature_changes() {
+    fn serves_full_self_initializing_fmp4_when_signature_changes() {
         let playlist = build_playlist(
             &[
                 PlaylistEntry {
@@ -556,8 +573,10 @@ mod tests {
         );
 
         assert!(playlist.contains("#EXT-X-MAP:URI=\"/dvr/cam1/1000.fmp4\",BYTERANGE=\"1200@0\""));
-        assert!(playlist.contains("#EXT-X-MAP:URI=\"/dvr/cam1/1004.fmp4\",BYTERANGE=\"1190@0\""));
+        assert!(!playlist.contains("#EXT-X-MAP:URI=\"/dvr/cam1/1004.fmp4\",BYTERANGE=\"1190@0\""));
+        assert!(!playlist.contains("#EXT-X-BYTERANGE:7900@1190"));
         assert!(playlist.contains("#EXT-X-DISCONTINUITY"));
+        assert!(playlist.contains("#EXT-X-DISCONTINUITY\n#EXTINF:4.000,\n/dvr/cam1/1004.fmp4"));
     }
 
     #[test]

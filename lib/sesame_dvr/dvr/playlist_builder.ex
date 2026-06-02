@@ -144,6 +144,17 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
             requested_map = map_spec(entry)
             discontinuity_key = discontinuity_key(entry, requested_map)
 
+            discontinuity_line? =
+              discontinuity_line?(previous_discontinuity_key, discontinuity_key, entry)
+
+            full_file_segment? =
+              full_file_self_initializing_segment?(discontinuity_line?, discontinuity_key)
+
+            requested_map = if full_file_segment?, do: nil, else: requested_map
+
+            segment_byterange =
+              if full_file_segment?, do: nil, else: Map.get(entry, :segment_byterange)
+
             {map, next_map} =
               effective_map(
                 previous_map,
@@ -164,7 +175,7 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
               |> prepend_entry_chunks(
                 entry.segment_uri,
                 entry_duration(entry, segment_duration),
-                Map.get(entry, :segment_byterange),
+                segment_byterange,
                 Map.get(entry, :program_date_time)
               )
 
@@ -175,6 +186,17 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
       end
     )
   end
+
+  defp full_file_self_initializing_segment?(true, discontinuity_key) do
+    # VLC closes the MP4 demuxer at EXT-X-DISCONTINUITY. If the next
+    # self-initializing .fmp4 is still advertised as a media byte-range, VLC can
+    # open that range without applying EXT-X-MAP and fail on "no moov before
+    # mdat". Serving the whole file after the discontinuity gives every reset
+    # demuxer its own ftyp/moov header.
+    self_initializing_key?(discontinuity_key)
+  end
+
+  defp full_file_self_initializing_segment?(_discontinuity_line?, _discontinuity_key), do: false
 
   defp effective_map(:first, _previous_key, requested_map, _current_key, _discontinuity?),
     do: {requested_map, requested_map}
@@ -198,6 +220,12 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
   end
 
   defp self_initializing_key?(_key), do: false
+
+  defp discontinuity_line?(:first, _current_key, _entry), do: false
+
+  defp discontinuity_line?(previous_key, current_key, entry) do
+    Map.get(entry, :discontinuity) == true or previous_key != current_key
+  end
 
   defp live_discontinuity_sequence_line(:live, entries, media_sequence)
        when is_integer(media_sequence) and media_sequence > 0 do

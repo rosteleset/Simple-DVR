@@ -2540,7 +2540,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~ "/#{camera_name}/archive-segment/#{@second_hls_relative}"
   end
 
-  test "serves archive playlist with byte ranges for self-initializing fmp4", %{
+  test "serves archive playlist with VLC-safe self-initializing fmp4 discontinuities", %{
     camera_name: camera_name,
     segments_root: segments_root
   } do
@@ -2568,10 +2568,11 @@ defmodule SesameDvr.Web.RouterTest do
              ~s(#EXT-X-MAP:URI="#{first_proxy}",BYTERANGE="#{first.init_length}@0")
 
     assert conn.resp_body =~
-             ~s(#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI="#{second_proxy}",BYTERANGE="#{second.init_length}@0")
+             ~s(#EXT-X-DISCONTINUITY\n#EXTINF:4.000,\n#{second_proxy})
 
     assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{first.media_length}@#{first.init_length}"
-    assert conn.resp_body =~ "#EXT-X-BYTERANGE:#{second.media_length}@#{second.init_length}"
+    refute conn.resp_body =~ ~s(#EXT-X-MAP:URI="#{second_proxy}")
+    assert conn.resp_body |> String.split("#EXT-X-BYTERANGE:") |> length() == 2
     assert conn.resp_body =~ first_proxy
     assert conn.resp_body =~ second_proxy
 
