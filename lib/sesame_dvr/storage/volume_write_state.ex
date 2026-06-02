@@ -48,7 +48,7 @@ defmodule SesameDvr.Storage.VolumeWriteState do
       |> Map.put_new(:updated_at_unix_ms, System.system_time(:millisecond))
 
     state_path = path(volume)
-    tmp_path = state_path <> ".tmp"
+    tmp_path = RawFileIO.tmp_path(state_path)
     compression_level = Keyword.get(opts, :compression_level, 6)
     payload = encode(state, compression_level)
 

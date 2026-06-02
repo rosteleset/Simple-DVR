@@ -13,6 +13,8 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
   @default_config_cache_ttl_ms 1_000
   @default_shard_count 16
   @shard_count_env :archive_commit_queue_shards
+  @heap_shrink_threshold_bytes 8 * 1024 * 1024
+  @heap_shrink_interval_ms 60_000
 
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
@@ -103,7 +105,9 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
        running: true,
        pending: pending,
        processed: state.processed,
-       failures: state.failures
+       failures: state.failures,
+       memoryBytes: process_info_value(self(), :memory, 0),
+       mailboxPending: pending
      }, state}
   end
 
@@ -115,7 +119,7 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
       )
       when is_binary(camera_name) and is_binary(volume_id) and is_binary(segment_path) and
              is_binary(relative) and is_binary(hour_key) and is_integer(unix_ms) do
-    {:noreply, process_commit(event, state)}
+    noreply_after_commit(process_commit(event, state))
   end
 
   def handle_info(
@@ -125,7 +129,16 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
       )
       when is_binary(camera_name) and is_binary(volume_id) and is_binary(segment_path) and
              is_binary(relative) and is_binary(hour_key) and is_integer(unix_ms) do
-    {:noreply, process_commit(event, state)}
+    noreply_after_commit(process_commit(event, state))
+  end
+
+  def handle_info(:shrink_heap, state) do
+    state =
+      state
+      |> Map.put(:heap_shrink_timer_ref, nil)
+      |> force_shrink_heap()
+
+    {:noreply, state, :hibernate}
   end
 
   def handle_info({:EXIT, pid, reason}, state) when is_pid(pid) do
@@ -223,7 +236,9 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
         |> Keyword.get(:config_cache_ttl_ms, @default_config_cache_ttl_ms)
         |> normalize_int(@default_config_cache_ttl_ms, 0),
       processed: 0,
-      failures: 0
+      failures: 0,
+      last_heap_shrink_ms: nil,
+      heap_shrink_timer_ref: nil
     }
   end
 
@@ -260,6 +275,8 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
       running: Enum.any?(stats, &Map.get(&1, :running, false)),
       processed: sum_stats(stats, :processed),
       failures: sum_stats(stats, :failures),
+      memoryBytes: sum_stats(stats, :memoryBytes),
+      mailboxPending: sum_stats(stats, :mailboxPending),
       shardCount: length(stats),
       shards: stats
     }
@@ -303,7 +320,7 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
       running: is_pid(pid) and Process.alive?(pid),
       error: :timeout,
       mailboxPending: process_info_value(pid, :message_queue_len, 0),
-      memory: process_info_value(pid, :memory, 0)
+      memoryBytes: process_info_value(pid, :memory, 0)
     }
   end
 
@@ -380,6 +397,16 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
     end
   end
 
+  defp noreply_after_commit(state) do
+    {state, shrink?} = maybe_shrink_heap(state)
+
+    if shrink? do
+      {:noreply, state, :hibernate}
+    else
+      {:noreply, state}
+    end
+  end
+
   defp shard_count do
     :sesame_dvr
     |> Application.get_env(@shard_count_env, @default_shard_count)
@@ -425,6 +452,77 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
       |> Map.put(:cached_at_ms, now_ms)
 
     {cache, %{state | config_cache: cache}}
+  end
+
+  defp force_shrink_heap(state) do
+    state = cancel_heap_shrink_timer(state)
+
+    case Process.info(self(), :memory) do
+      {:memory, bytes} when is_integer(bytes) and bytes >= @heap_shrink_threshold_bytes ->
+        :erlang.garbage_collect(self())
+        %{state | last_heap_shrink_ms: System.monotonic_time(:millisecond)}
+
+      _other ->
+        state
+    end
+  end
+
+  defp maybe_shrink_heap(state) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    case Process.info(self(), :memory) do
+      {:memory, bytes} when is_integer(bytes) and bytes >= @heap_shrink_threshold_bytes ->
+        if heap_shrink_due?(state, now_ms) do
+          :erlang.garbage_collect(self())
+          {state |> cancel_heap_shrink_timer() |> Map.put(:last_heap_shrink_ms, now_ms), true}
+        else
+          {schedule_heap_shrink_timer(state, now_ms), false}
+        end
+
+      _other ->
+        {cancel_heap_shrink_timer(state), false}
+    end
+  end
+
+  defp schedule_heap_shrink_timer(%{heap_shrink_timer_ref: ref} = state, _now_ms)
+       when is_reference(ref),
+       do: state
+
+  defp schedule_heap_shrink_timer(state, now_ms) do
+    interval_ms = heap_shrink_interval_ms()
+
+    delay_ms =
+      case Map.get(state, :last_heap_shrink_ms) do
+        last_ms when is_integer(last_ms) -> max(last_ms + interval_ms - now_ms, 1)
+        _other -> interval_ms
+      end
+
+    %{state | heap_shrink_timer_ref: Process.send_after(self(), :shrink_heap, delay_ms)}
+  end
+
+  defp cancel_heap_shrink_timer(%{heap_shrink_timer_ref: ref} = state) when is_reference(ref) do
+    _ = Process.cancel_timer(ref)
+    %{state | heap_shrink_timer_ref: nil}
+  end
+
+  defp cancel_heap_shrink_timer(state), do: state
+
+  defp heap_shrink_due?(%{last_heap_shrink_ms: nil}, _now_ms), do: true
+
+  defp heap_shrink_due?(%{last_heap_shrink_ms: last_ms}, now_ms)
+       when is_integer(last_ms) do
+    now_ms - last_ms >= heap_shrink_interval_ms()
+  end
+
+  defp heap_shrink_due?(_state, _now_ms), do: true
+
+  defp heap_shrink_interval_ms do
+    :sesame_dvr
+    |> Application.get_env(
+      :archive_commit_queue_heap_shrink_interval_ms,
+      @heap_shrink_interval_ms
+    )
+    |> normalize_int(@heap_shrink_interval_ms, 1)
   end
 
   defp normalize_int(value, _default, min) when is_integer(value), do: max(value, min)

@@ -52,31 +52,35 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
   end
 
   defp sync_volume_index(volume, affected_cameras, upserted_camera_indexes, opts) do
-    affected_cameras
-    |> Enum.reduce_while(:ok, fn camera_name, :ok ->
-      case Map.fetch(upserted_camera_indexes, camera_name) do
-        {:ok, camera_index} ->
-          case VolumeIndex.upsert_cameras(volume, %{camera_name => camera_index}, opts) do
-            {:ok, _volume_index} -> {:cont, :ok}
-            {:error, _reason} = error -> {:halt, error}
-          end
+    if Keyword.get(opts, :skip_volume_index, false) == true do
+      :ok
+    else
+      affected_cameras
+      |> Enum.reduce_while(:ok, fn camera_name, :ok ->
+        case Map.fetch(upserted_camera_indexes, camera_name) do
+          {:ok, camera_index} ->
+            case VolumeIndex.upsert_cameras(volume, %{camera_name => camera_index}, opts) do
+              {:ok, _volume_index} -> {:cont, :ok}
+              {:error, _reason} = error -> {:halt, error}
+            end
 
-        :error ->
-          case CameraIndex.load(volume, camera_name, opts) do
-            {:ok, camera_index} ->
-              case VolumeIndex.upsert_cameras(volume, %{camera_name => camera_index}, opts) do
-                {:ok, _volume_index} -> {:cont, :ok}
-                {:error, _reason} = error -> {:halt, error}
-              end
+          :error ->
+            case CameraIndex.load(volume, camera_name, opts) do
+              {:ok, camera_index} ->
+                case VolumeIndex.upsert_cameras(volume, %{camera_name => camera_index}, opts) do
+                  {:ok, _volume_index} -> {:cont, :ok}
+                  {:error, _reason} = error -> {:halt, error}
+                end
 
-            :error ->
-              case VolumeIndex.delete_camera(volume, camera_name, opts) do
-                :ok -> {:cont, :ok}
-                {:error, _reason} = error -> {:halt, error}
-              end
-          end
-      end
-    end)
+              :error ->
+                case VolumeIndex.delete_camera(volume, camera_name, opts) do
+                  :ok -> {:cont, :ok}
+                  {:error, _reason} = error -> {:halt, error}
+                end
+            end
+        end
+      end)
+    end
   end
 
   defp normalize_hour_updates(updates) do

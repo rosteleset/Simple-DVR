@@ -161,6 +161,12 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
              Path.basename(third.segment_path),
              Path.basename(fourth.segment_path)
            ]
+
+    assert {:ok, camera_index} =
+             CameraIndex.load(%Volume{id: fourth.volume_id, root: root}, camera.name)
+
+    assert Map.keys(camera_index.hours) == [fourth.hour_key]
+    assert VolumeIndex.load(%Volume{id: fourth.volume_id, root: root}) == :error
   end
 
   defp tmp_dir do

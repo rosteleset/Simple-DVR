@@ -436,9 +436,16 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     opts = [segment_duration: config.segment_duration, segment_metadata: segment_metadata]
 
     if live_buffer_segment_limit(config, camera) do
-      FileContract.register_archive_segments([{target, opts}],
-        clear_reader_cache: true,
-        compression_level: 0
+      opts =
+        Keyword.merge(opts,
+          clear_reader_cache: true,
+          compression_level: 0,
+          skip_volume_index: true
+        )
+
+      FileContract.register_archive_segments(
+        [{target, opts}],
+        opts
       )
     else
       ArchiveIndexQueue.enqueue([{target, opts}])
@@ -789,7 +796,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
     ArchiveIndexWriter.apply_retention_changes(volume, deletes_by_camera, hour_updates,
       clear_reader_cache: true,
-      compression_level: 0
+      compression_level: 0,
+      skip_volume_index: true
     )
   end
 

@@ -61,7 +61,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
       |> Map.put_new(:updated_at_unix, System.system_time(:second))
 
     index_path = path(volume, writer_id: writer_id)
-    tmp_path = index_path <> ".tmp"
+    tmp_path = RawFileIO.tmp_path(index_path)
     payload = encode(index, Keyword.get(opts, :compression_level, 6))
 
     with :ok <- write_tmp_index(index_path, tmp_path, payload, opts),

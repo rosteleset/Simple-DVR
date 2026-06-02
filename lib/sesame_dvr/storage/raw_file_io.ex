@@ -3,6 +3,11 @@ defmodule SesameDvr.Storage.RawFileIO do
 
   @chunk_size 1_048_576
 
+  def tmp_path(path) when is_binary(path) do
+    suffix = :erlang.unique_integer([:monotonic, :positive])
+    "#{path}.#{System.os_time(:nanosecond)}-#{suffix}.tmp"
+  end
+
   def read(path) when is_binary(path) do
     case :file.open(path, [:read, :raw, :binary]) do
       {:ok, file} ->

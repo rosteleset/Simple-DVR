@@ -53,7 +53,7 @@ defmodule SesameDvr.Storage.HourIndex do
     index = Map.put(index, :version, @version)
     compression_level = Keyword.get(opts, :compression_level, 6)
     index_path = path(hour_path, opts)
-    tmp_path = index_path <> ".tmp"
+    tmp_path = RawFileIO.tmp_path(index_path)
     payload = encode(index, compression_level)
 
     with :ok <- write_tmp_index(hour_path, tmp_path, payload, opts),

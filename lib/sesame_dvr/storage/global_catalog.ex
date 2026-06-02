@@ -45,7 +45,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
   def save(%Volume{} = volume, catalog, opts \\ []) when is_map(catalog) do
     catalog = catalog |> Map.put(:version, @version) |> Map.put(:volume_id, volume.id)
     catalog_path = path(volume)
-    tmp_path = catalog_path <> ".tmp"
+    tmp_path = RawFileIO.tmp_path(catalog_path)
     compression_level = Keyword.get(opts, :compression_level, 6)
     payload = encode(catalog, compression_level)
 
