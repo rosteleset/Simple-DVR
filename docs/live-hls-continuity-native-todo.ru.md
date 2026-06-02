@@ -77,6 +77,37 @@ window всё равно должен иметь window-relative rewrite при 
 - `Energ2_2_4`: VLC `Fragment sequence discontinuity = 0`, критичных ошибок нет;
 - `Pop_26_1`: VLC `Fragment sequence discontinuity = 0`, критичных ошибок нет.
 
+2026-06-03 production smoke на `dvr.udomlya.ru`, build
+`5370b7a93a9f-20260602232540Z`:
+
+- причина дополнительного native fix: на `Pop_26_1` статические `.mp4` на диске
+  имели video sample duration около `1` tick в timescale `90000`, то есть
+  примерно `0.000011s`, при нормальной audio duration `0.128s`; VLC/iOS из-за
+  этого получали корректный непрерывный `mfhd/tfdt`, но плохую длительность video
+  samples;
+- reorder-buffer перед muxer не закрывал этот случай, потому что он может
+  вывести duration только из соседних DTS того же stream, а здесь входной или
+  нормализованный DTS delta уже был микроскопическим;
+- direct archive writer теперь после закрытия MP4 делает read-only pass по
+  `moof/traf/trun`: если суммарная длительность samples конкретного track явно
+  меньше реальной длительности сегмента, writer ремонтирует слишком маленькие
+  sample durations как `segment_duration / sample_count` перед atomic rename;
+- это repair применяется к файлу на диске и поэтому помогает ordinary static
+  archive/HLS/MP4 export; live sliding window всё равно использует
+  `base_us`/`frag_seq` backend rewrite, потому что VLC может начать воспроизведение
+  не с первого видимого сегмента окна;
+- проверка свежих сегментов после обновления:
+  - ordinary `/dvr/v/default/...mp4` без query отдаётся nginx static с
+    `ETag`/`Last-Modified`;
+  - live segment URI с `base_us`/`frag_seq` проходит через backend rewrite, и
+    byte range отличается от статического диапазона;
+  - у `Pop_26_1` video packet duration стал `0.033s`, audio packet duration
+    остался `0.128s`;
+  - VLC smoke для `Energ2_2_1`, `Energ2_2_4`, `Pop_26_1`: `Fragment sequence
+    discontinuity = 0`, H264 decode errors `0`, `main error = 0`, late
+    picture/buffer warnings `0`. В каждом прогоне остаётся одиночный стартовый
+    `faad decoded zero sample` warning.
+
 ## Live compatibility path
 
 Этот path появился как diagnostic, но после проверки native writer стал
