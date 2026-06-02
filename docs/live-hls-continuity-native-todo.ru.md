@@ -57,14 +57,18 @@ window всё равно должен иметь window-relative rewrite при 
 
 - master playlist теперь добавляет в child media playlist `hls_session`;
 - `hls_session` нужен не для авторизации, а для stateful live HLS timeline внутри
-  `SegmentIndex`;
-- новая HLS-сессия стартует видимое live window с `base_us=0&frag_seq=0`, чтобы
-  VLC не видел startup `Fragment sequence discontinuity` при подключении к
-  long-running stream;
+  `SegmentIndex` и `/dvr` rewrite path;
+- новая HLS-сессия стартует видимое live window с `base_us=0&frag_seq=0`;
 - reload того же media playlist с тем же `hls_session` сохраняет `base_us/frag_seq`
   для пересекающихся сегментов, поэтому sliding window остаётся непрерывным;
-- direct media playlist без `hls_session` и fallback path сохраняют прежнюю
-  media-sequence based семантику.
+- дополнительная проверка VLC показала, что этого недостаточно: VLC начинает
+  live playback не с первого видимого сегмента, а ближе к live edge, обычно с
+  третьего сегмента окна;
+- поэтому segment requests с `hls_session` теперь дополнительно rebased по первому
+  реально запрошенному media segment этой сессии: первый скачанный segment
+  получает `mfhd/tfdt = 0`, а следующие считаются относительно него;
+- direct media playlist без `hls_session` сохраняет прежнюю media-sequence based
+  семантику.
 
 ## Временный diagnostic path
 
@@ -121,8 +125,8 @@ window всё равно должен иметь window-relative rewrite при 
   - обычный live HLS добавляет `base_us`/`frag_seq` для media byte ranges, чтобы
     `/dvr` мог отдать VLC window-relative `mfhd/tfdt`;
   - master playlist выдаёт session-specific media playlist URI, чтобы первая
-    видимая live-сессия стартовала с нулевых `base_us/frag_seq`, а reload той же
-    media-сессии сохранял непрерывность;
+    media-сессия имела стабильные `base_us/frag_seq`, а `/dvr` мог rebase-ить её
+    по первому реально запрошенному segment;
   - оставить `#EXT-X-DISCONTINUITY` только для реального gap/timeline reset;
   - archive HLS и MP4 export используют committed native timeline без live
     window rewrite.

@@ -406,11 +406,14 @@ defmodule SesameDvr.DVR.PlaylistEntries do
                 {media_cursor_us, fragment_sequence}
               end
 
+            hls_session = Keyword.get(opts, :self_initializing_fmp4_hls_session)
+
             entry =
               maybe_put_self_initializing_rewrite_query(
                 entry,
                 entry_media_cursor_us,
-                entry_fragment_sequence
+                entry_fragment_sequence,
+                hls_session
               )
 
             duration_us =
@@ -447,7 +450,8 @@ defmodule SesameDvr.DVR.PlaylistEntries do
   defp maybe_put_self_initializing_rewrite_query(
          %{segment_uri: segment_uri, segment_byterange: segment_byterange} = entry,
          base_time_us,
-         fragment_sequence
+         fragment_sequence,
+         hls_session
        )
        when is_binary(segment_uri) and is_map(segment_byterange) and is_integer(base_time_us) and
               is_integer(fragment_sequence) do
@@ -455,18 +459,38 @@ defmodule SesameDvr.DVR.PlaylistEntries do
       Map.put(
         entry,
         :segment_uri,
-        append_query_params(segment_uri, [
-          {"base_us", Integer.to_string(base_time_us)},
-          {"frag_seq", Integer.to_string(fragment_sequence)}
-        ])
+        append_query_params(
+          segment_uri,
+          rewrite_query_params(base_time_us, fragment_sequence, hls_session)
+        )
       )
     else
       entry
     end
   end
 
-  defp maybe_put_self_initializing_rewrite_query(entry, _base_time_us, _fragment_sequence),
-    do: entry
+  defp maybe_put_self_initializing_rewrite_query(
+         entry,
+         _base_time_us,
+         _fragment_sequence,
+         _hls_session
+       ),
+       do: entry
+
+  defp rewrite_query_params(base_time_us, fragment_sequence, hls_session) do
+    [
+      {"base_us", Integer.to_string(base_time_us)},
+      {"frag_seq", Integer.to_string(fragment_sequence)}
+    ]
+    |> maybe_append_hls_session(hls_session)
+  end
+
+  defp maybe_append_hls_session(params, hls_session)
+       when is_binary(hls_session) and byte_size(hls_session) > 0 do
+    params ++ [{"hls_session", hls_session}]
+  end
+
+  defp maybe_append_hls_session(params, _hls_session), do: params
 
   defp append_query_params(uri, params) when is_binary(uri) and is_list(params) do
     separator = if String.contains?(uri, "?"), do: "&", else: "?"

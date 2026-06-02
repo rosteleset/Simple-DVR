@@ -1405,7 +1405,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
              state.camera.name,
              entries,
              base_time_us,
-             fragment_sequence
+             fragment_sequence,
+             live_opts
            ),
          state <-
            remember_live_hls_timeline(
@@ -1643,7 +1644,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
         media_sequence,
         segment_duration,
         base_time_us,
-        fragment_sequence
+        fragment_sequence,
+        opts
       )
     else
       _other -> :error
@@ -1683,7 +1685,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
         media_sequence,
         segment_duration,
         base_time_us,
-        fragment_sequence
+        fragment_sequence,
+        opts
       )
     else
       _other -> :error
@@ -1701,11 +1704,19 @@ defmodule SesameDvr.DVR.SegmentIndex do
          media_sequence,
          segment_duration,
          base_time_us,
-         fragment_sequence
+         fragment_sequence,
+         opts
        ) do
     with true <- is_list(entries),
          playlist_entries <-
-           live_playlist_entries(config, camera_name, entries, base_time_us, fragment_sequence),
+           live_playlist_entries(
+             config,
+             camera_name,
+             entries,
+             base_time_us,
+             fragment_sequence,
+             opts
+           ),
          {:ok, playlist} <-
            PlaylistBuilder.build_entries_checked(
              playlist_entries,
@@ -1719,7 +1730,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  defp live_playlist_entries(config, camera_name, entries, base_time_us, fragment_sequence) do
+  defp live_playlist_entries(config, camera_name, entries, base_time_us, fragment_sequence, opts) do
     # Live fMP4 has two timelines that are easy to confuse:
     #
     #   * the native writer timeline, committed into archive files once so archive
@@ -1737,6 +1748,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       self_initializing_fmp4_timeline: :continuous,
       self_initializing_fmp4_base_us: base_time_us,
       self_initializing_fmp4_frag_seq: fragment_sequence,
+      self_initializing_fmp4_hls_session: Keyword.get(opts, :live_hls_session),
       self_initializing_fmp4_rewrite_query: true
     )
   end

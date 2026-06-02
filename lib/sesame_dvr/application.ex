@@ -55,6 +55,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.StreamBitrateHistory, []},
       {SesameDvr.Streams.BulkJobStore, []},
       {SesameDvr.Web.HLSSessionStore, []},
+      {SesameDvr.Web.HLSLiveRewriteStore, []},
       {SesameDvr.Web.WebRTCSessionStore, []},
       {SesameDvr.Web.PlaybackAuthCache, []},
       {SesameDvr.Web.PlaybackWarningThrottle, []},

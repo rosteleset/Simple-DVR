@@ -125,6 +125,7 @@ defmodule SesameDvr.Web.LiveController do
         self_initializing_fmp4_timeline: :continuous,
         self_initializing_fmp4_base_us: base_time_us,
         self_initializing_fmp4_frag_seq: max(media_sequence, 0),
+        self_initializing_fmp4_hls_session: HLSMasterPlaylist.live_hls_session_id(conn),
         # This Elixir fallback does not have SegmentIndex's stable per-entry
         # live_hls_timeline_by_identity state, but it still needs the same
         # window-relative media rewrite as the normal live playlist path. Without

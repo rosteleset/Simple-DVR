@@ -15,6 +15,7 @@ defmodule SesameDvr.Web.Router do
   alias SesameDvr.Web.DashboardController
   alias SesameDvr.Web.FailoverController
   alias SesameDvr.Web.FlussonicStreamController
+  alias SesameDvr.Web.HLSLiveRewriteStore
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.I18nController
   alias SesameDvr.Web.LiveController
@@ -722,7 +723,7 @@ defmodule SesameDvr.Web.Router do
         case authorize_dvr_request(conn, path_parts) do
           :ok ->
             track_dvr_request(conn, path_parts)
-            send_dvr_media_file(conn, full_path, size)
+            send_dvr_media_file(conn, full_path, size, path_parts)
 
           {:error, reason} ->
             ControllerHelpers.send_license_error(conn, reason)
@@ -735,7 +736,7 @@ defmodule SesameDvr.Web.Router do
 
   defp send_dvr_file(conn, _full_path, _path_parts), do: send_resp(conn, 404, "Not found")
 
-  defp send_dvr_media_file(conn, full_path, size) do
+  defp send_dvr_media_file(conn, full_path, size, path_parts) do
     conn = fetch_query_params(conn)
 
     cond do
@@ -743,7 +744,7 @@ defmodule SesameDvr.Web.Router do
         send_hls_init_file(conn, full_path)
 
       dvr_hls_timeline_rewrite_request?(conn) ->
-        send_rewritten_dvr_media_file(conn, full_path, size)
+        send_rewritten_dvr_media_file(conn, full_path, size, path_parts)
 
       true ->
         conn
@@ -777,13 +778,22 @@ defmodule SesameDvr.Web.Router do
       is_binary(Map.get(conn.query_params, "frag_seq"))
   end
 
-  defp send_rewritten_dvr_media_file(conn, full_path, size) do
+  defp send_rewritten_dvr_media_file(conn, full_path, size, path_parts) do
     case ControllerHelpers.range_request(conn, size) do
       :full ->
-        send_rewritten_dvr_media_range(conn, full_path, size, 0, size, nil, 200)
+        send_rewritten_dvr_media_range(conn, full_path, size, path_parts, 0, size, nil, 200)
 
       {:ok, offset, length, content_range} ->
-        send_rewritten_dvr_media_range(conn, full_path, size, offset, length, content_range, 206)
+        send_rewritten_dvr_media_range(
+          conn,
+          full_path,
+          size,
+          path_parts,
+          offset,
+          length,
+          content_range,
+          206
+        )
 
       :invalid ->
         conn
@@ -796,6 +806,7 @@ defmodule SesameDvr.Web.Router do
          conn,
          full_path,
          _size,
+         path_parts,
          offset,
          length,
          content_range,
@@ -804,7 +815,7 @@ defmodule SesameDvr.Web.Router do
     with {:ok, data} <- File.read(full_path),
          true <- offset + length <= byte_size(data),
          chunk = binary_part(data, offset, length),
-         rewritten <- rewrite_dvr_media_chunk(conn, data, chunk) do
+         rewritten <- rewrite_dvr_media_chunk(conn, data, chunk, path_parts) do
       conn
       |> put_dvr_content_type(full_path)
       |> put_resp_header("content-encoding", "identity")
@@ -818,15 +829,14 @@ defmodule SesameDvr.Web.Router do
     end
   end
 
-  defp rewrite_dvr_media_chunk(conn, data, chunk) do
+  defp rewrite_dvr_media_chunk(conn, data, chunk, path_parts) do
     timescale = FMP4TimelineRewriter.first_track_timescale(data) || @default_video_timescale
     track_timescales = FMP4TimelineRewriter.track_timescales(data)
 
     opts =
       []
       |> maybe_put_dvr_track_timescales(track_timescales)
-      |> maybe_put_dvr_sequence_number(conn.query_params)
-      |> maybe_put_dvr_base_decode_time(timescale, conn.query_params)
+      |> maybe_put_dvr_timeline(conn.query_params, timescale, path_parts)
 
     case FMP4TimelineRewriter.rewrite_media_timeline(chunk, opts) do
       {:ok, rewritten} -> rewritten
@@ -841,6 +851,53 @@ defmodule SesameDvr.Web.Router do
 
   defp maybe_put_dvr_track_timescales(opts, _track_timescales), do: opts
 
+  defp maybe_put_dvr_timeline(opts, query_params, timescale, path_parts) do
+    with {base_time_us, ""} when base_time_us >= 0 <-
+           Integer.parse(Map.get(query_params, "base_us", "")),
+         {fragment_sequence, ""} when fragment_sequence >= 0 and fragment_sequence <= 0xFFFFFFFF <-
+           Integer.parse(Map.get(query_params, "frag_seq", "")) do
+      {base_time_us, fragment_sequence} =
+        maybe_rebase_live_hls_timeline(path_parts, query_params, base_time_us, fragment_sequence)
+
+      opts
+      |> maybe_put_dvr_sequence_number(fragment_sequence)
+      |> maybe_put_dvr_base_decode_time(timescale, base_time_us)
+    else
+      _other ->
+        opts
+        |> maybe_put_dvr_sequence_number(query_params)
+        |> maybe_put_dvr_base_decode_time(timescale, query_params)
+    end
+  end
+
+  defp maybe_rebase_live_hls_timeline(
+         [camera | _relative_parts],
+         %{"hls_session" => session_id},
+         base_time_us,
+         fragment_sequence
+       )
+       when is_binary(camera) do
+    # VLC joins live HLS near the live edge, not necessarily at the first segment
+    # listed in the sliding media playlist. Rebase by the first media segment
+    # actually requested by this generated playlist session so the MP4 demuxer
+    # sees mfhd/tfdt start at zero for its real playback start.
+    HLSLiveRewriteStore.resolve(camera, session_id, base_time_us, fragment_sequence)
+  end
+
+  defp maybe_rebase_live_hls_timeline(
+         _path_parts,
+         _query_params,
+         base_time_us,
+         fragment_sequence
+       ),
+       do: {base_time_us, fragment_sequence}
+
+  defp maybe_put_dvr_sequence_number(opts, sequence_number)
+       when is_integer(sequence_number) and sequence_number >= 0 and
+              sequence_number <= 0xFFFFFFFF do
+    Keyword.put(opts, :sequence_number, sequence_number)
+  end
+
   defp maybe_put_dvr_sequence_number(opts, %{"frag_seq" => value}) do
     case Integer.parse(value) do
       {sequence_number, ""} when sequence_number >= 0 and sequence_number <= 0xFFFFFFFF ->
@@ -852,6 +909,14 @@ defmodule SesameDvr.Web.Router do
   end
 
   defp maybe_put_dvr_sequence_number(opts, _query_params), do: opts
+
+  defp maybe_put_dvr_base_decode_time(opts, timescale, base_time_us)
+       when is_integer(timescale) and timescale > 0 and is_integer(base_time_us) and
+              base_time_us >= 0 do
+    opts
+    |> Keyword.put(:base_time_us, base_time_us)
+    |> Keyword.put(:base_decode_time, div(base_time_us * timescale, 1_000_000))
+  end
 
   defp maybe_put_dvr_base_decode_time(opts, timescale, %{"base_us" => value})
        when is_integer(timescale) and timescale > 0 do
