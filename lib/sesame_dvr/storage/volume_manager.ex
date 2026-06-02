@@ -16,7 +16,12 @@ defmodule SesameDvr.Storage.VolumeManager do
 
   @default_snapshot_ttl_ms 1_000
   @default_cursor_persist_interval_ms 5_000
-  @default_target_snapshot_refresh_interval_ms 1_000
+  # Archive target selection reads this snapshot for every segment without
+  # touching mount/df/stat on the commit path. Refresh it in the background, but
+  # avoid probing all storage volumes every second on 1000-stream nodes: disk
+  # usage changes slowly relative to segment commit cadence, and callers accept
+  # snapshots up to @default_target_snapshot_max_stale_ms.
+  @default_target_snapshot_refresh_interval_ms 5_000
   @default_target_snapshot_max_stale_ms 30_000
   @snapshot_cache_table :sesame_dvr_volume_snapshot_cache
   @target_snapshot_opts [include_catalog_counts: false, active_writes: false]
