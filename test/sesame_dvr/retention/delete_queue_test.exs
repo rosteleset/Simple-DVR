@@ -569,6 +569,31 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            end)
   end
 
+  test "public stats falls back to last cached snapshot on timeout" do
+    name = Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}")
+
+    pid =
+      start_supervised!({DeleteQueue, name: name, drain_interval_ms: 60_000, max_workers: 1})
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: "/tmp/cached-stats.fmp4"}})
+
+    assert %{pending: 1, stale: false} = DeleteQueue.stats_for(name, 5_000)
+
+    :sys.suspend(pid)
+
+    try do
+      assert %{
+               pending: 1,
+               queuedDeletes: 1,
+               stale: true,
+               running: true,
+               error: :timeout
+             } = DeleteQueue.stats_for(name, 1)
+    after
+      :sys.resume(pid)
+    end
+  end
+
   test "failed deletes are retried later instead of spinning immediately" do
     parent = self()
 

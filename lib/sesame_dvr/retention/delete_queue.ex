@@ -27,6 +27,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   @default_volume_refresh_interval_ms 5_000
   @default_completed_cache_ttl_ms 60 * 60 * 1_000
   @default_completed_cache_max 200_000
+  @stats_cache_table :sesame_dvr_retention_delete_queue_stats_cache
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -76,133 +77,141 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
-  def stats(timeout \\ 5_000) do
-    case pid() do
-      nil -> %{running: false, pending: 0}
+  def stats(timeout \\ 5_000), do: stats_for(__MODULE__, timeout)
+
+  def stats_for(name, timeout \\ 5_000) when is_atom(name) do
+    case Process.whereis(name) do
+      nil -> cached_or_unavailable_stats(name, :not_running, false)
       pid -> GenServer.call(pid, :stats, timeout)
     end
   catch
-    :exit, _reason -> %{running: false, pending: 0, error: :timeout}
+    :exit, _reason -> cached_or_unavailable_stats(name, :timeout, true)
   end
 
   @impl true
   def init(opts) do
+    name = Keyword.get(opts, :name, __MODULE__)
     {max_workers, max_workers_source, volume_roots} = max_workers_option(opts)
     now_ms = System.monotonic_time(:millisecond)
 
-    {:ok,
-     %{
-       tasks: %{},
-       volume_queues: %{},
-       volume_order: :queue.new(),
-       queued_volume_keys: MapSet.new(),
-       queued_keys: MapSet.new(),
-       task_volumes: %{},
-       timer_ref: nil,
-       timer_mode: nil,
-       drain_budget: nil,
-       inflight: %{},
-       worker_monitors: %{},
-       flush_waiters: [],
-       delete_fun: Keyword.get(opts, :delete_fun, &delete_task/1),
-       completed_keys: %{},
-       completed_order: :queue.new(),
-       completed_cache_ttl_ms:
-         option_ms(
-           opts,
-           :completed_cache_ttl_ms,
-           :retention_delete_queue_completed_cache_ttl_ms,
-           @default_completed_cache_ttl_ms,
-           0
-         ),
-       completed_cache_max:
-         option_int(
-           opts,
-           :completed_cache_max,
-           :retention_delete_queue_completed_cache_max,
-           @default_completed_cache_max,
-           0
-         ),
-       volume_roots: volume_roots,
-       volume_roots_refreshed_ms: now_ms,
-       volume_refresh_interval_ms:
-         option_ms(
-           opts,
-           :volume_refresh_interval_ms,
-           :retention_delete_queue_volume_refresh_interval_ms,
-           @default_volume_refresh_interval_ms,
-           0
-         ),
-       drain_interval_ms:
-         option_ms(
-           opts,
-           :drain_interval_ms,
-           :retention_delete_queue_drain_interval_ms,
-           @default_drain_interval_ms,
-           1
-         ),
-       max_ops_per_drain:
-         option_int(
-           opts,
-           :max_ops_per_drain,
-           :retention_delete_queue_max_ops_per_drain,
-           @default_max_ops_per_drain,
-           1
-         ),
-       max_dirs_per_drain:
-         option_int(
-           opts,
-           :max_dirs_per_drain,
-           :retention_delete_queue_max_dirs_per_drain,
-           @default_max_dirs_per_drain,
-           1
-         ),
-       max_drain_ms:
-         option_int(
-           opts,
-           :max_drain_ms,
-           :retention_delete_queue_max_drain_ms,
-           @default_max_drain_ms,
-           0
-         ),
-       max_workers: max_workers,
-       max_workers_source: max_workers_source,
-       max_tasks_per_worker:
-         option_int(
-           opts,
-           :max_tasks_per_worker,
-           :retention_delete_queue_max_tasks_per_worker,
-           @default_max_tasks_per_worker,
-           1
-         ),
-       fast_drain_pending:
-         option_int(
-           opts,
-           :fast_drain_pending,
-           :retention_delete_queue_fast_drain_pending,
-           @default_fast_drain_pending,
-           1
-         ),
-       fast_drain_interval_ms:
-         option_ms(
-           opts,
-           :fast_drain_interval_ms,
-           :retention_delete_queue_fast_drain_interval_ms,
-           @default_fast_drain_interval_ms,
-           1
-         ),
-       deleted_files: 0,
-       deleted_dirs: 0,
-       deleted_bytes: 0,
-       missing_files: 0,
-       missing_dirs: 0,
-       enqueued_files: 0,
-       enqueued_dirs: 0,
-       enqueued_bytes: 0,
-       skipped_completed: 0,
-       retries: 0,
-       failures: 0
-     }}
+    state =
+      %{
+        tasks: %{},
+        volume_queues: %{},
+        volume_order: :queue.new(),
+        queued_volume_keys: MapSet.new(),
+        queued_keys: MapSet.new(),
+        task_volumes: %{},
+        timer_ref: nil,
+        timer_mode: nil,
+        drain_budget: nil,
+        inflight: %{},
+        worker_monitors: %{},
+        flush_waiters: [],
+        delete_fun: Keyword.get(opts, :delete_fun, &delete_task/1),
+        completed_keys: %{},
+        completed_order: :queue.new(),
+        completed_cache_ttl_ms:
+          option_ms(
+            opts,
+            :completed_cache_ttl_ms,
+            :retention_delete_queue_completed_cache_ttl_ms,
+            @default_completed_cache_ttl_ms,
+            0
+          ),
+        completed_cache_max:
+          option_int(
+            opts,
+            :completed_cache_max,
+            :retention_delete_queue_completed_cache_max,
+            @default_completed_cache_max,
+            0
+          ),
+        volume_roots: volume_roots,
+        volume_roots_refreshed_ms: now_ms,
+        volume_refresh_interval_ms:
+          option_ms(
+            opts,
+            :volume_refresh_interval_ms,
+            :retention_delete_queue_volume_refresh_interval_ms,
+            @default_volume_refresh_interval_ms,
+            0
+          ),
+        drain_interval_ms:
+          option_ms(
+            opts,
+            :drain_interval_ms,
+            :retention_delete_queue_drain_interval_ms,
+            @default_drain_interval_ms,
+            1
+          ),
+        max_ops_per_drain:
+          option_int(
+            opts,
+            :max_ops_per_drain,
+            :retention_delete_queue_max_ops_per_drain,
+            @default_max_ops_per_drain,
+            1
+          ),
+        max_dirs_per_drain:
+          option_int(
+            opts,
+            :max_dirs_per_drain,
+            :retention_delete_queue_max_dirs_per_drain,
+            @default_max_dirs_per_drain,
+            1
+          ),
+        max_drain_ms:
+          option_int(
+            opts,
+            :max_drain_ms,
+            :retention_delete_queue_max_drain_ms,
+            @default_max_drain_ms,
+            0
+          ),
+        max_workers: max_workers,
+        max_workers_source: max_workers_source,
+        max_tasks_per_worker:
+          option_int(
+            opts,
+            :max_tasks_per_worker,
+            :retention_delete_queue_max_tasks_per_worker,
+            @default_max_tasks_per_worker,
+            1
+          ),
+        fast_drain_pending:
+          option_int(
+            opts,
+            :fast_drain_pending,
+            :retention_delete_queue_fast_drain_pending,
+            @default_fast_drain_pending,
+            1
+          ),
+        fast_drain_interval_ms:
+          option_ms(
+            opts,
+            :fast_drain_interval_ms,
+            :retention_delete_queue_fast_drain_interval_ms,
+            @default_fast_drain_interval_ms,
+            1
+          ),
+        deleted_files: 0,
+        deleted_dirs: 0,
+        deleted_bytes: 0,
+        missing_files: 0,
+        missing_dirs: 0,
+        enqueued_files: 0,
+        enqueued_dirs: 0,
+        enqueued_bytes: 0,
+        skipped_completed: 0,
+        retries: 0,
+        failures: 0,
+        stats_cache_key: name
+      }
+
+    put_cached_stats(state)
+
+    {:ok, state}
   end
 
   @impl true
@@ -245,47 +254,128 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   def handle_call(:stats, _from, state) do
     state = refresh_storage_volume_limits(state)
+    stats = stats_snapshot(state)
+    put_cached_stats(state, stats)
+    {:reply, stats, state}
+  end
+
+  defp stats_snapshot(state) do
     queued = map_size(state.tasks)
     active_workers = map_size(state.inflight)
     active_tasks = inflight_task_count(state)
     active_volume_count = state |> inflight_volume_keys() |> MapSet.size()
     queued_volume_count = map_size(state.volume_queues)
 
-    {:reply,
-     %{
-       running: true,
-       pending: queued + active_tasks,
-       drainIntervalMs: state.drain_interval_ms,
-       fastDrainPending: state.fast_drain_pending,
-       fastDrainIntervalMs: state.fast_drain_interval_ms,
-       maxOpsPerDrain: state.max_ops_per_drain,
-       maxDirsPerDrain: state.max_dirs_per_drain,
-       maxDrainMs: state.max_drain_ms,
-       maxWorkers: state.max_workers,
-       maxWorkersSource: Atom.to_string(state.max_workers_source),
-       maxTasksPerWorker: state.max_tasks_per_worker,
-       volumeRefreshIntervalMs: state.volume_refresh_interval_ms,
-       activeDeletes: active_workers,
-       activeDeleteTasks: active_tasks,
-       activeVolumeCount: active_volume_count,
-       queuedVolumeCount: queued_volume_count,
-       pendingVolumeCount: pending_volume_count(state),
-       queuedDeletes: queued,
-       enqueuedFiles: state.enqueued_files,
-       enqueuedDirs: state.enqueued_dirs,
-       enqueuedBytes: state.enqueued_bytes,
-       deletedFiles: state.deleted_files,
-       deletedDirs: state.deleted_dirs,
-       deletedBytes: state.deleted_bytes,
-       missingFiles: state.missing_files,
-       missingDirs: state.missing_dirs,
-       skippedCompleted: state.skipped_completed,
-       completedCacheSize: map_size(state.completed_keys),
-       completedCacheTtlMs: state.completed_cache_ttl_ms,
-       completedCacheMax: state.completed_cache_max,
-       retries: state.retries,
-       failures: state.failures
-     }, state}
+    %{
+      running: true,
+      stale: false,
+      pending: queued + active_tasks,
+      drainIntervalMs: state.drain_interval_ms,
+      fastDrainPending: state.fast_drain_pending,
+      fastDrainIntervalMs: state.fast_drain_interval_ms,
+      maxOpsPerDrain: state.max_ops_per_drain,
+      maxDirsPerDrain: state.max_dirs_per_drain,
+      maxDrainMs: state.max_drain_ms,
+      maxWorkers: state.max_workers,
+      maxWorkersSource: Atom.to_string(state.max_workers_source),
+      maxTasksPerWorker: state.max_tasks_per_worker,
+      volumeRefreshIntervalMs: state.volume_refresh_interval_ms,
+      activeDeletes: active_workers,
+      activeDeleteTasks: active_tasks,
+      activeVolumeCount: active_volume_count,
+      queuedVolumeCount: queued_volume_count,
+      pendingVolumeCount: pending_volume_count(state),
+      queuedDeletes: queued,
+      enqueuedFiles: state.enqueued_files,
+      enqueuedDirs: state.enqueued_dirs,
+      enqueuedBytes: state.enqueued_bytes,
+      deletedFiles: state.deleted_files,
+      deletedDirs: state.deleted_dirs,
+      deletedBytes: state.deleted_bytes,
+      missingFiles: state.missing_files,
+      missingDirs: state.missing_dirs,
+      skippedCompleted: state.skipped_completed,
+      completedCacheSize: map_size(state.completed_keys),
+      completedCacheTtlMs: state.completed_cache_ttl_ms,
+      completedCacheMax: state.completed_cache_max,
+      retries: state.retries,
+      failures: state.failures,
+      cachedAtUnixMs: System.system_time(:millisecond)
+    }
+  end
+
+  defp put_cached_stats(%{stats_cache_key: _cache_key} = state) do
+    put_cached_stats(state, stats_snapshot(state))
+  end
+
+  defp put_cached_stats(%{stats_cache_key: cache_key}, stats) do
+    cache_key
+    |> stats_cache_key()
+    |> put_stats_cache(stats)
+  end
+
+  defp cached_or_unavailable_stats(name, reason, running?) do
+    case get_cached_stats(stats_cache_key(name)) do
+      %{} = stats ->
+        stats
+        |> Map.put(:running, running?)
+        |> Map.put(:stale, true)
+        |> Map.put(:error, reason)
+
+      nil ->
+        %{
+          running: false,
+          stale: true,
+          pending: 0,
+          queuedDeletes: 0,
+          activeDeletes: 0,
+          activeDeleteTasks: 0,
+          error: reason,
+          cachedAtUnixMs: System.system_time(:millisecond)
+        }
+    end
+  end
+
+  defp stats_cache_key(name) when is_atom(name), do: name
+
+  defp put_stats_cache(cache_key, stats) do
+    table = ensure_stats_cache_table()
+    :ets.insert(table, {cache_key, stats})
+    :ok
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp get_cached_stats(cache_key) do
+    table = ensure_stats_cache_table()
+
+    case :ets.lookup(table, cache_key) do
+      [{^cache_key, stats}] when is_map(stats) -> stats
+      _miss -> nil
+    end
+  rescue
+    _error -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp ensure_stats_cache_table do
+    case :ets.whereis(@stats_cache_table) do
+      :undefined ->
+        :ets.new(@stats_cache_table, [
+          :named_table,
+          :public,
+          read_concurrency: true,
+          write_concurrency: true
+        ])
+
+      _table ->
+        @stats_cache_table
+    end
+  rescue
+    ArgumentError -> @stats_cache_table
   end
 
   @impl true

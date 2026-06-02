@@ -12,6 +12,7 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Retention.Cleaner
   alias SesameDvr.Retention.DeleteQueue
+  alias SesameDvr.Retention.Diagnostics
   alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Retention.StartupCleanup
   alias SesameDvr.Retention.TombstoneCleanup
@@ -253,7 +254,12 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert File.exists?(retained)
     assert %{deletedBytes: 0} = DiskFlowMetrics.counters()
 
+    before_index_stats = IndexMutationQueue.stats()
     assert :ok = IndexMutationQueue.flush()
+    after_index_stats = IndexMutationQueue.stats()
+
+    assert after_index_stats.upsertedHours - before_index_stats.upsertedHours == 1
+    assert after_index_stats.addedHours - before_index_stats.addedHours == 1
 
     hour_path = Path.dirname(retained)
     assert {:ok, %{segments: [%{filename: filename}]}} = HourIndex.load(hour_path)
@@ -753,7 +759,12 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert Map.has_key?(hours_before_flush, "2026/04/27/10")
 
+    before_index_stats = IndexMutationQueue.stats()
     assert :ok = IndexMutationQueue.flush()
+    after_index_stats = IndexMutationQueue.stats()
+
+    assert after_index_stats.deletedHours - before_index_stats.deletedHours == 1
+    assert after_index_stats.netHoursDelta - before_index_stats.netHoursDelta == -1
 
     assert {:ok, %{hours: hours_after_flush, deleted_hours: deleted_hours}} =
              CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
@@ -824,6 +835,44 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert :ok = IndexMutationQueue.flush()
     assert :ok = DeleteQueue.flush()
     refute File.exists?(expired)
+  end
+
+  test "camera index upsert stats distinguish new and updated hours", %{dvr_root: dvr_root} do
+    volume = %Volume{id: "archive-upsert-stats", root: Path.join(dvr_root, "volume-upsert")}
+    camera_name = "cam-upsert-stats"
+    segments_root = Path.join(volume.root, "segments")
+
+    first = write_archive_fmp4_segment(segments_root, camera_name, ~U[2026-04-27 10:00:00Z])
+    second = write_archive_fmp4_segment(segments_root, camera_name, ~U[2026-04-27 11:00:00Z])
+
+    first_update = hour_update(camera_name, "2026/04/27/10", Path.dirname(first))
+    second_update = hour_update(camera_name, "2026/04/27/11", Path.dirname(second))
+
+    assert {:ok, %{stats: %{added_hours: 1, updated_hours: 0, upserted_hours: 1}}} =
+             CameraIndex.upsert_hours_with_stats(volume, [first_update])
+
+    assert {:ok, %{stats: %{added_hours: 1, updated_hours: 1, upserted_hours: 2}}} =
+             CameraIndex.upsert_hours_with_stats(volume, [first_update, second_update])
+  end
+
+  test "camera index diagnostics count volume index summaries", %{dvr_root: dvr_root} do
+    volume = %Volume{id: "archive-diagnostics", root: Path.join(dvr_root, "volume-diagnostics")}
+    camera = %Camera{name: "cam-diagnostics", source: "rtsp://example.invalid/stream"}
+    segments_root = Path.join(volume.root, "segments")
+
+    write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
+    write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 11:00:00Z])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    assert %{
+             source: "volume_index_summaries",
+             status: "ok",
+             volumes: 1,
+             loadedVolumes: 1,
+             cameraCount: 1,
+             totalHours: 2
+           } = Diagnostics.camera_index_totals(storage_config(volume, [camera]))
   end
 
   test "short multi-volume retention trusts hour index and avoids filesystem scan", %{
@@ -1115,6 +1164,17 @@ defmodule SesameDvr.Retention.CleanerTest do
         volumes: [volume],
         write_policy: %WritePolicy{type: "single", volume_id: volume.id}
       }
+    }
+  end
+
+  defp hour_update(camera_name, hour_key, hour_path) do
+    assert {:ok, hour_index} = HourIndex.ensure(camera_name, hour_key, hour_path)
+
+    %{
+      camera: camera_name,
+      hour_key: hour_key,
+      hour_path: hour_path,
+      hour_index: hour_index
     }
   end
 

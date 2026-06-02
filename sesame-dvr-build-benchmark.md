@@ -46,6 +46,7 @@ ssh root@license.sesameware.com \
 - `planner`: результат `SesameDvr.Retention.Scheduler.metrics(5000)`;
 - `deleteQueue`: результат `SesameDvr.Retention.DeleteQueue.stats(5000)`;
 - `indexMutationQueue`: результат `SesameDvr.Retention.IndexMutationQueue.stats(5000)`;
+- `cameraIndex`: суммарный счетчик `CameraIndex` по `VolumeIndex` summaries;
 - `processes.scheduler`, `processes.deleteQueue`, `processes.indexMutationQueue`: краткий `process_info` по очередям.
 
 Это именно direct RPC в живую BEAM VM. Он нужен потому, что Dashboard и
@@ -111,6 +112,7 @@ planner и `DeleteQueue` удаляют целые папки, но учитыв
 - `deletedBytes`, `deletedFiles`, `deletedDirs`: накопительные счетчики реального удаления;
 - `missingFiles`, `missingDirs`: накопительные счетчики задач, где путь уже отсутствовал к моменту физического удаления;
 - `skippedCompleted`, `completedCacheSize`: сколько повторных задач было отброшено bounded cache уже завершенных delete paths;
+- `stale=true`, `error=timeout`: `DeleteQueue.stats` не успел пройти через GenServer и вернул последний сохраненный snapshot;
 - `failures`: накопительный счетчик ошибок удаления.
 
 Быстрая интерпретация:
@@ -123,6 +125,38 @@ planner и `DeleteQueue` удаляют целые папки, но учитыв
 - `skippedCompleted` растет: planner или старый backlog повторно ставит exact path, который queue уже удаляла или видела missing в пределах TTL;
 - `failures` растет: нужно смотреть права, missing paths, filesystem errors или зависание `rm_rf`;
 - `planner.status = "paused"` с `reason = "delete_backlog"` допустим, только если `DeleteQueue` при этом активно сокращает backlog.
+
+### IndexMutationQueue и CameraIndex
+
+По `retentionRpc.samples[].indexMutationQueue` проверяем, применяет ли async index writer логические изменения,
+которые planner уже поставил:
+
+- `pending`: сколько camera-level mutation сейчас ожидает flush;
+- `flushes`, `failures`: накопительные счетчики flush-проходов и ошибок;
+- `appliedMutations`: сколько camera-level mutations успешно применено;
+- `upsertedHours`: сколько hour-key было upsert-нуто через retention index writer;
+- `addedHours`: сколько hour-key были новыми для writer index при upsert;
+- `updatedHours`: сколько hour-key уже были в writer index и были обновлены;
+- `deletedHours`: сколько hour-key было tombstone/delete;
+- `netHoursDelta`: накопительно `addedHours - deletedHours`.
+
+`addedHours/updatedHours` считаются по состоянию writer index, который уже загружается при записи.
+Это намеренно не делает дополнительный full merge всех `.camera_index.*` на hot path.
+
+По `retentionRpc.samples[].cameraIndex` проверяем общий размер логического архива:
+
+- `source`: сейчас `volume_index_summaries`;
+- `status`: `ok`, `partial` или `unavailable`;
+- `loadedVolumes`, `missingVolumes`, `errorVolumes`;
+- `cameraCount`;
+- `totalHours`: сколько hour-folder суммарно числится в индексах;
+- `totalSegments`;
+- `retentionPendingHours`.
+
+`cameraIndex.totalHours` считается дешево через `VolumeIndex` summaries. Это не заменяет аварийный
+полный audit, но подходит для динамики: если planner ставит тысячи `deletedDirs`, а
+`indexMutationQueue.deletedHours` и `cameraIndex.totalHours` не двигаются, значит логическое удаление
+из индексов не успевает или не применяется.
 
 В `summary` дополнительно попадают:
 
@@ -137,6 +171,14 @@ planner и `DeleteQueue` удаляют целые папки, но учитыв
 - `retentionDeleteMissingDirsDelta`;
 - `retentionDeleteSkippedCompletedDelta`;
 - `retentionDeleteCompletedCacheSizeMax`.
+- `retentionDeleteStatsStaleCount`;
+- `retentionDeleteStatsErrorCount`;
+- `retentionIndexAddedHoursDelta`;
+- `retentionIndexUpdatedHoursDelta`;
+- `retentionIndexDeletedHoursDelta`;
+- `retentionIndexNetHoursDelta`;
+- `retentionCameraIndexTotalHoursFinal`;
+- `retentionCameraIndexTotalHoursDelta`.
 
 Эти поля нужны, чтобы сравнивать билды по реальному backlog/progress retention,
 а не только по dashboard snapshot. Если нужен только внешний HTTP/API benchmark,
@@ -163,7 +205,12 @@ jq '.summary | {
   retentionPlannerArchiveMsMax,
   retentionDeleteBytesDelta,
   retentionDeleteFilesDelta,
-  retentionDeleteDirsDelta
+  retentionDeleteDirsDelta,
+  retentionIndexAddedHoursDelta,
+  retentionIndexDeletedHoursDelta,
+  retentionIndexNetHoursDelta,
+  retentionCameraIndexTotalHoursFinal,
+  retentionCameraIndexTotalHoursDelta
 }' /var/lib/sesame-dvr/benchmarks/report.json
 ```
 
@@ -185,7 +232,13 @@ jq '
     deletedDirsDelta: $s.retentionDeleteDirsDelta,
     missingFilesDelta: $s.retentionDeleteMissingFilesDelta,
     missingDirsDelta: $s.retentionDeleteMissingDirsDelta,
-    skippedCompletedDelta: $s.retentionDeleteSkippedCompletedDelta
+    skippedCompletedDelta: $s.retentionDeleteSkippedCompletedDelta,
+    indexAddedHoursDelta: $s.retentionIndexAddedHoursDelta,
+    indexUpdatedHoursDelta: $s.retentionIndexUpdatedHoursDelta,
+    indexDeletedHoursDelta: $s.retentionIndexDeletedHoursDelta,
+    indexNetHoursDelta: $s.retentionIndexNetHoursDelta,
+    cameraIndexTotalHoursFinal: $s.retentionCameraIndexTotalHoursFinal,
+    cameraIndexTotalHoursDelta: $s.retentionCameraIndexTotalHoursDelta
   }
 ' /var/lib/sesame-dvr/benchmarks/report.json
 ```
@@ -212,6 +265,11 @@ jq '.retentionRpc.samples[] | {
   missingDirs: .deleteQueue.missingDirs,
   skippedCompleted: .deleteQueue.skippedCompleted,
   completedCacheSize: .deleteQueue.completedCacheSize,
+  indexAddedHours: .indexMutationQueue.addedHours,
+  indexUpdatedHours: .indexMutationQueue.updatedHours,
+  indexDeletedHours: .indexMutationQueue.deletedHours,
+  indexNetHoursDelta: .indexMutationQueue.netHoursDelta,
+  cameraIndexTotalHours: .cameraIndex.totalHours,
   failures: .deleteQueue.failures
 }' /var/lib/sesame-dvr/benchmarks/report.json
 ```

@@ -297,6 +297,7 @@ payload = %{
   available: true,
   planner: SesameDvr.Retention.Scheduler.metrics(5_000),
   deleteQueue: SesameDvr.Retention.DeleteQueue.stats(5_000),
+  cameraIndex: SesameDvr.Retention.Diagnostics.camera_index_totals(),
   indexMutationQueue: summarize_index_queue.(index_queue),
   processes: %{
     scheduler: process_info.(SesameDvr.Retention.Scheduler),
@@ -592,6 +593,36 @@ jq -n \
         [($retention[0].samples // [])[]? | .deleteQueue.completedCacheSize? // empty] as $values |
         if ($values | length) > 0 then ($values | max) else null end
       ),
+      retentionDeleteStatsStaleCount: (
+        [($retention[0].samples // [])[]? | select(.deleteQueue.stale == true)] | length
+      ),
+      retentionDeleteStatsErrorCount: (
+        [($retention[0].samples // [])[]? | select(.deleteQueue.error? != null)] | length
+      ),
+      retentionIndexAddedHoursDelta: (
+        [($retention[0].samples // [])[]? | .indexMutationQueue.addedHours? // empty] as $values |
+        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
+      ),
+      retentionIndexUpdatedHoursDelta: (
+        [($retention[0].samples // [])[]? | .indexMutationQueue.updatedHours? // empty] as $values |
+        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
+      ),
+      retentionIndexDeletedHoursDelta: (
+        [($retention[0].samples // [])[]? | .indexMutationQueue.deletedHours? // empty] as $values |
+        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
+      ),
+      retentionIndexNetHoursDelta: (
+        [($retention[0].samples // [])[]? | .indexMutationQueue.netHoursDelta? // empty] as $values |
+        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
+      ),
+      retentionCameraIndexTotalHoursFinal: (
+        [($retention[0].samples // [])[]? | .cameraIndex.totalHours? // empty] as $values |
+        if ($values | length) > 0 then $values[-1] else null end
+      ),
+      retentionCameraIndexTotalHoursDelta: (
+        [($retention[0].samples // [])[]? | .cameraIndex.totalHours? // empty] as $values |
+        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
+      ),
       maxApiSeconds: ([$api[0][]?.timeSeconds] | max // null),
       maxMediaSeconds: ([$media[0][]?.timeSeconds] | max // null),
       directLookupAvgMs: (
@@ -622,6 +653,14 @@ jq -r '
     "retentionRpcMissingDirsDelta=\($s.retentionDeleteMissingDirsDelta)",
     "retentionRpcSkippedCompletedDelta=\($s.retentionDeleteSkippedCompletedDelta)",
     "retentionRpcCompletedCacheSizeMax=\($s.retentionDeleteCompletedCacheSizeMax)",
+    "retentionRpcDeleteStatsStaleCount=\($s.retentionDeleteStatsStaleCount)",
+    "retentionRpcDeleteStatsErrorCount=\($s.retentionDeleteStatsErrorCount)",
+    "retentionIndexAddedHoursDelta=\($s.retentionIndexAddedHoursDelta)",
+    "retentionIndexUpdatedHoursDelta=\($s.retentionIndexUpdatedHoursDelta)",
+    "retentionIndexDeletedHoursDelta=\($s.retentionIndexDeletedHoursDelta)",
+    "retentionIndexNetHoursDelta=\($s.retentionIndexNetHoursDelta)",
+    "retentionCameraIndexTotalHoursFinal=\($s.retentionCameraIndexTotalHoursFinal)",
+    "retentionCameraIndexTotalHoursDelta=\($s.retentionCameraIndexTotalHoursDelta)",
     "maxApiSeconds=\($s.maxApiSeconds)",
     "maxMediaSeconds=\($s.maxMediaSeconds)",
     "directLookupAvgMs=\($s.directLookupAvgMs)",

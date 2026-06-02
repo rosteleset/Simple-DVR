@@ -118,7 +118,12 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
          ),
        retry_delay_ms: option_int(opts, :retry_delay_ms, @retry_delay_ms, 0),
        flushes: 0,
-       failures: 0
+       failures: 0,
+       applied_mutations: 0,
+       upserted_hours: 0,
+       added_hours: 0,
+       updated_hours: 0,
+       deleted_hours: 0
      }}
   end
 
@@ -163,6 +168,12 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
        pending: map_size(state.mutations),
        flushes: state.flushes,
        failures: state.failures,
+       appliedMutations: state.applied_mutations,
+       upsertedHours: state.upserted_hours,
+       addedHours: state.added_hours,
+       updatedHours: state.updated_hours,
+       deletedHours: state.deleted_hours,
+       netHoursDelta: state.added_hours - state.deleted_hours,
        flushDelayMs: state.flush_delay_ms,
        forceFlushMs: state.force_flush_ms
      }, state}
@@ -315,10 +326,13 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     mutations = mutations |> Map.values() |> Enum.sort_by(&mutation_key/1)
 
     case apply_mutations(mutations, state) do
-      {:ok, volume_syncs} ->
+      {:ok, volume_syncs, diagnostics} ->
         case sync_volume_cameras(volume_syncs, state) do
           :ok ->
-            {:ok, %{state | mutations: %{}, dirty_since_ms: nil, flushes: state.flushes + 1}}
+            {:ok,
+             state
+             |> apply_diagnostics(diagnostics)
+             |> Map.merge(%{mutations: %{}, dirty_since_ms: nil, flushes: state.flushes + 1})}
 
           {:error, _reason} = error ->
             {error, state}
@@ -330,10 +344,14 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   end
 
   defp apply_mutations(mutations, state) do
-    Enum.reduce_while(mutations, {:ok, %{}}, fn mutation, {:ok, volume_syncs} ->
+    Enum.reduce_while(mutations, {:ok, %{}, empty_diagnostics()}, fn mutation,
+                                                                     {:ok, volume_syncs,
+                                                                      diagnostics} ->
       case apply_mutation(mutation, state) do
-        :ok ->
-          {:cont, {:ok, put_volume_sync(volume_syncs, mutation)}}
+        {:ok, mutation_diagnostics} ->
+          {:cont,
+           {:ok, put_volume_sync(volume_syncs, mutation),
+            merge_diagnostics(diagnostics, mutation_diagnostics)}}
 
         {:error, _reason} = error ->
           {:halt, error}
@@ -366,9 +384,47 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
 
     with :ok <- tombstone_deleted_segments(mutation.upserts, hour_opts),
          :ok <- tombstone_deleted_hours(volume, camera, mutation.delete_hours, camera_opts),
-         {:ok, _camera_indexes} <- CameraIndex.upsert_hours(volume, mutation.upserts, camera_opts) do
-      :ok
+         {:ok, %{stats: upsert_stats}} <-
+           CameraIndex.upsert_hours_with_stats(volume, mutation.upserts, camera_opts) do
+      {:ok,
+       %{
+         applied_mutations: 1,
+         upserted_hours: Map.get(upsert_stats, :upserted_hours, 0),
+         added_hours: Map.get(upsert_stats, :added_hours, 0),
+         updated_hours: Map.get(upsert_stats, :updated_hours, 0),
+         deleted_hours: MapSet.size(mutation.delete_hours)
+       }}
     end
+  end
+
+  defp empty_diagnostics do
+    %{
+      applied_mutations: 0,
+      upserted_hours: 0,
+      added_hours: 0,
+      updated_hours: 0,
+      deleted_hours: 0
+    }
+  end
+
+  defp merge_diagnostics(left, right) do
+    %{
+      applied_mutations:
+        Map.get(left, :applied_mutations, 0) + Map.get(right, :applied_mutations, 0),
+      upserted_hours: Map.get(left, :upserted_hours, 0) + Map.get(right, :upserted_hours, 0),
+      added_hours: Map.get(left, :added_hours, 0) + Map.get(right, :added_hours, 0),
+      updated_hours: Map.get(left, :updated_hours, 0) + Map.get(right, :updated_hours, 0),
+      deleted_hours: Map.get(left, :deleted_hours, 0) + Map.get(right, :deleted_hours, 0)
+    }
+  end
+
+  defp apply_diagnostics(state, diagnostics) do
+    state
+    |> Map.update!(:applied_mutations, &(&1 + Map.get(diagnostics, :applied_mutations, 0)))
+    |> Map.update!(:upserted_hours, &(&1 + Map.get(diagnostics, :upserted_hours, 0)))
+    |> Map.update!(:added_hours, &(&1 + Map.get(diagnostics, :added_hours, 0)))
+    |> Map.update!(:updated_hours, &(&1 + Map.get(diagnostics, :updated_hours, 0)))
+    |> Map.update!(:deleted_hours, &(&1 + Map.get(diagnostics, :deleted_hours, 0)))
   end
 
   defp tombstone_deleted_segments(upserts, opts) when is_list(upserts) do
@@ -589,6 +645,12 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
       running: Enum.any?(stats, &Map.get(&1, :running, false)),
       flushes: sum_stats(stats, :flushes),
       failures: sum_stats(stats, :failures),
+      appliedMutations: sum_stats(stats, :appliedMutations),
+      upsertedHours: sum_stats(stats, :upsertedHours),
+      addedHours: sum_stats(stats, :addedHours),
+      updatedHours: sum_stats(stats, :updatedHours),
+      deletedHours: sum_stats(stats, :deletedHours),
+      netHoursDelta: sum_stats(stats, :netHoursDelta),
       shardCount: length(stats),
       flushDelayMs: max_stats(stats, :flushDelayMs),
       forceFlushMs: max_stats(stats, :forceFlushMs),

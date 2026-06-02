@@ -153,13 +153,39 @@ defmodule SesameDvr.Storage.CameraIndex do
     if updates == [] do
       {:ok, %{}}
     else
+      case upsert_hours_with_stats(volume, updates, opts) do
+        {:ok, %{indexes: indexes}} -> {:ok, indexes}
+        {:error, _reason} = error -> error
+        :error -> :error
+      end
+    end
+  end
+
+  def upsert_hours_with_stats(%Volume{} = volume, updates, opts \\ []) when is_list(updates) do
+    updates = normalize_hour_updates(updates)
+
+    if updates == [] do
+      {:ok, %{indexes: %{}, stats: empty_upsert_stats()}}
+    else
       updates
       |> Enum.group_by(& &1.camera)
-      |> Enum.reduce_while({:ok, %{}}, fn {camera_name, camera_updates}, {:ok, acc} ->
-        case upsert_camera_hours(volume, camera_name, camera_updates, opts) do
-          {:ok, index} -> {:cont, {:ok, Map.put(acc, camera_name, index)}}
-          {:error, _reason} = error -> {:halt, error}
-          :error -> {:halt, {:error, :camera_index_failed}}
+      |> Enum.reduce_while({:ok, %{indexes: %{}, stats: empty_upsert_stats()}}, fn {camera_name,
+                                                                                    camera_updates},
+                                                                                   {:ok, acc} ->
+        case upsert_camera_hours_with_stats(volume, camera_name, camera_updates, opts) do
+          {:ok, index, stats} ->
+            {:cont,
+             {:ok,
+              %{
+                indexes: Map.put(acc.indexes, camera_name, index),
+                stats: merge_upsert_stats(acc.stats, stats)
+              }}}
+
+          {:error, _reason} = error ->
+            {:halt, error}
+
+          :error ->
+            {:halt, {:error, :camera_index_failed}}
         end
       end)
     end
@@ -548,12 +574,23 @@ defmodule SesameDvr.Storage.CameraIndex do
     end
   end
 
-  defp upsert_camera_hours(volume, camera_name, updates, opts) do
+  defp upsert_camera_hours_with_stats(volume, camera_name, updates, opts) do
     index =
       case load(volume, camera_name, opts) do
         {:ok, index} -> index
         :error -> empty_index(volume, camera_name, writer_id(volume, opts))
       end
+
+    existing_hour_keys =
+      index
+      |> Map.get(:hours, %{})
+      |> Map.keys()
+      |> MapSet.new()
+
+    update_hour_keys =
+      updates
+      |> Enum.map(& &1.hour_key)
+      |> MapSet.new()
 
     index_writer_id = writer_id(volume, opts)
     hour_writer_id = hour_index_writer_id(volume, opts)
@@ -576,7 +613,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     deleted =
       index
       |> deleted_hour_keys()
-      |> MapSet.difference(updates |> Enum.map(& &1.hour_key) |> MapSet.new())
+      |> MapSet.difference(update_hour_keys)
 
     index = put_camera_totals(index, hours)
 
@@ -587,7 +624,27 @@ defmodule SesameDvr.Storage.CameraIndex do
         Map.put(index, :deleted_hours, deleted |> MapSet.to_list() |> Enum.sort())
       end
 
-    save(volume, camera_name, index, opts)
+    stats = %{
+      added_hours: update_hour_keys |> MapSet.difference(existing_hour_keys) |> MapSet.size(),
+      updated_hours: update_hour_keys |> MapSet.intersection(existing_hour_keys) |> MapSet.size(),
+      upserted_hours: MapSet.size(update_hour_keys)
+    }
+
+    case save(volume, camera_name, index, opts) do
+      {:ok, index} -> {:ok, index, stats}
+      {:error, _reason} = error -> error
+      :error -> :error
+    end
+  end
+
+  defp empty_upsert_stats, do: %{added_hours: 0, updated_hours: 0, upserted_hours: 0}
+
+  defp merge_upsert_stats(left, right) do
+    %{
+      added_hours: Map.get(left, :added_hours, 0) + Map.get(right, :added_hours, 0),
+      updated_hours: Map.get(left, :updated_hours, 0) + Map.get(right, :updated_hours, 0),
+      upserted_hours: Map.get(left, :upserted_hours, 0) + Map.get(right, :upserted_hours, 0)
+    }
   end
 
   defp put_camera_totals(index, hours) do
