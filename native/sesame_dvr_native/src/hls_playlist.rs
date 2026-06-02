@@ -113,6 +113,7 @@ fn build_playlist(
 }
 
 fn append_entry_lines(playlist: &mut String, entries: &[PlaylistEntry], segment_duration: f64) {
+    let force_full_file_self_initializing = full_file_self_initializing_playlist(entries);
     let mut previous_map: Option<InitMap> = None;
     let mut previous_discontinuity_key: Option<String> = None;
     let mut first = true;
@@ -124,8 +125,8 @@ fn append_entry_lines(playlist: &mut String, entries: &[PlaylistEntry], segment_
             playlist.push_str("#EXT-X-DISCONTINUITY\n");
         }
 
-        let full_file_self_initializing =
-            discontinuity_line && is_self_initializing_key(entry.discontinuity_key.as_deref());
+        let full_file_self_initializing = (force_full_file_self_initializing || discontinuity_line)
+            && is_self_initializing_key(entry.discontinuity_key.as_deref());
         let use_previous_map = !full_file_self_initializing
             && is_self_initializing_key(entry.discontinuity_key.as_deref())
             && !entry.discontinuity
@@ -133,11 +134,11 @@ fn append_entry_lines(playlist: &mut String, entries: &[PlaylistEntry], segment_
             && previous_map.is_some()
             && entry.init_map.is_some();
         let current_map = if full_file_self_initializing {
-            // VLC resets its MP4 demuxer at EXT-X-DISCONTINUITY and may open
-            // only the media byte-range without applying EXT-X-MAP. A
-            // self-initializing segment already carries ftyp/moov, so serve the
-            // whole file after the discontinuity to keep the reset demuxer
-            // seekable.
+            // EXT-X-MAP is sticky until another map appears. Once a
+            // self-initializing segment after EXT-X-DISCONTINUITY must be
+            // served whole for VLC, the whole self-initializing window must
+            // avoid EXT-X-MAP/BYTERANGE so players do not prepend an old init
+            // map and then read a second moov from the full segment.
             None
         } else if use_previous_map {
             previous_map.as_ref()
@@ -182,6 +183,25 @@ fn append_entry_lines(playlist: &mut String, entries: &[PlaylistEntry], segment_
         previous_discontinuity_key = entry.discontinuity_key.clone();
         first = false;
     }
+}
+
+fn full_file_self_initializing_playlist(entries: &[PlaylistEntry]) -> bool {
+    let mut previous_discontinuity_key: Option<String> = None;
+    let mut first = true;
+
+    for entry in entries {
+        let discontinuity_line = !first
+            && (entry.discontinuity || previous_discontinuity_key != entry.discontinuity_key);
+
+        if discontinuity_line && is_self_initializing_key(entry.discontinuity_key.as_deref()) {
+            return true;
+        }
+
+        previous_discontinuity_key = entry.discontinuity_key.clone();
+        first = false;
+    }
+
+    false
 }
 
 fn is_self_initializing_key(key: Option<&str>) -> bool {
@@ -493,8 +513,9 @@ mod tests {
         );
 
         assert!(playlist.contains("#EXT-X-MEDIA-SEQUENCE:42\n#EXT-X-DISCONTINUITY-SEQUENCE:42\n"));
-        assert_eq!(playlist.matches("#EXT-X-MAP:").count(), 1);
-        assert_eq!(playlist.matches("#EXT-X-BYTERANGE:").count(), 1);
+        assert_eq!(playlist.matches("#EXT-X-MAP:").count(), 0);
+        assert_eq!(playlist.matches("#EXT-X-BYTERANGE:").count(), 0);
+        assert!(playlist.contains("#EXTINF:4.000,\n/dvr/cam1/1000.fmp4"));
         assert!(playlist.contains("#EXT-X-DISCONTINUITY\n#EXTINF:4.000,\n/dvr/cam1/1004.fmp4"));
     }
 
@@ -572,10 +593,12 @@ mod tests {
             42,
         );
 
-        assert!(playlist.contains("#EXT-X-MAP:URI=\"/dvr/cam1/1000.fmp4\",BYTERANGE=\"1200@0\""));
+        assert!(!playlist.contains("#EXT-X-MAP:URI=\"/dvr/cam1/1000.fmp4\",BYTERANGE=\"1200@0\""));
         assert!(!playlist.contains("#EXT-X-MAP:URI=\"/dvr/cam1/1004.fmp4\",BYTERANGE=\"1190@0\""));
+        assert!(!playlist.contains("#EXT-X-BYTERANGE:8100@1200"));
         assert!(!playlist.contains("#EXT-X-BYTERANGE:7900@1190"));
         assert!(playlist.contains("#EXT-X-DISCONTINUITY"));
+        assert!(playlist.contains("#EXTINF:4.000,\n/dvr/cam1/1000.fmp4"));
         assert!(playlist.contains("#EXT-X-DISCONTINUITY\n#EXTINF:4.000,\n/dvr/cam1/1004.fmp4"));
     }
 

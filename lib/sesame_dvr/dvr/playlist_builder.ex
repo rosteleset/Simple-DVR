@@ -137,6 +137,9 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
       "dvr.playlist_builder.build_entry_lines",
       fn -> %{entries_count: length(entries)} end,
       fn ->
+        full_file_self_initializing_playlist? =
+          full_file_self_initializing_playlist?(entries)
+
         {chunks, _previous_map, _previous_discontinuity_key} =
           Enum.reduce(entries, {[], :first, :first}, fn entry,
                                                         {acc, previous_map,
@@ -148,7 +151,11 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
               discontinuity_line?(previous_discontinuity_key, discontinuity_key, entry)
 
             full_file_segment? =
-              full_file_self_initializing_segment?(discontinuity_line?, discontinuity_key)
+              full_file_self_initializing_segment?(
+                discontinuity_line?,
+                discontinuity_key,
+                full_file_self_initializing_playlist?
+              )
 
             requested_map = if full_file_segment?, do: nil, else: requested_map
 
@@ -187,7 +194,38 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
     )
   end
 
-  defp full_file_self_initializing_segment?(true, discontinuity_key) do
+  defp full_file_self_initializing_playlist?(entries) do
+    entries
+    |> Enum.reduce_while(:first, fn entry, previous_discontinuity_key ->
+      requested_map = map_spec(entry)
+      discontinuity_key = discontinuity_key(entry, requested_map)
+
+      if discontinuity_line?(previous_discontinuity_key, discontinuity_key, entry) and
+           self_initializing_key?(discontinuity_key) do
+        {:halt, true}
+      else
+        {:cont, discontinuity_key}
+      end
+    end)
+    |> case do
+      true -> true
+      _previous_discontinuity_key -> false
+    end
+  end
+
+  defp full_file_self_initializing_segment?(
+         _discontinuity_line?,
+         discontinuity_key,
+         true = _full_file_self_initializing_playlist?
+       ) do
+    # EXT-X-MAP is sticky until another map appears. Once a self-initializing
+    # segment after EXT-X-DISCONTINUITY must be served whole for VLC, the whole
+    # self-initializing window must avoid EXT-X-MAP/BYTERANGE so players do not
+    # prepend an old init map and then read a second moov from the full segment.
+    self_initializing_key?(discontinuity_key)
+  end
+
+  defp full_file_self_initializing_segment?(true, discontinuity_key, _playlist?) do
     # VLC closes the MP4 demuxer at EXT-X-DISCONTINUITY. If the next
     # self-initializing .fmp4 is still advertised as a media byte-range, VLC can
     # open that range without applying EXT-X-MAP and fail on "no moov before
@@ -196,7 +234,12 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
     self_initializing_key?(discontinuity_key)
   end
 
-  defp full_file_self_initializing_segment?(_discontinuity_line?, _discontinuity_key), do: false
+  defp full_file_self_initializing_segment?(
+         _discontinuity_line?,
+         _discontinuity_key,
+         _playlist?
+       ),
+       do: false
 
   defp effective_map(:first, _previous_key, requested_map, _current_key, _discontinuity?),
     do: {requested_map, requested_map}

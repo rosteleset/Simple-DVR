@@ -108,8 +108,8 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
     playlist = PlaylistBuilder.build_entries(entries, :live, 4, 42)
 
     assert playlist =~ "#EXT-X-MEDIA-SEQUENCE:42\n#EXT-X-DISCONTINUITY-SEQUENCE:42\n"
-    assert playlist |> String.split("#EXT-X-MAP:") |> length() == 2
-    assert playlist |> String.split("#EXT-X-BYTERANGE:") |> length() == 2
+    assert playlist |> String.split("#EXT-X-MAP:") |> length() == 1
+    assert playlist |> String.split("#EXT-X-BYTERANGE:") |> length() == 1
     assert {:ok, checked} = PlaylistBuilder.build_entries_checked(entries, :live, 4, 42)
     assert checked == playlist
   end
@@ -285,13 +285,14 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
         7
       )
 
-    assert playlist =~ ~s(1718461800000.fmp4",BYTERANGE="1200@0")
+    refute playlist =~ ~s(1718461800000.fmp4",BYTERANGE="1200@0")
     refute playlist =~ ~s(1718461804000.fmp4",BYTERANGE="1190@0")
+    refute playlist =~ "#EXT-X-BYTERANGE:8100@1200"
     refute playlist =~ "#EXT-X-BYTERANGE:7900@1190"
     assert playlist =~ "#EXT-X-DISCONTINUITY"
 
     assert playlist =~
-             ~r/1718461800000\.fmp4\n#EXT-X-DISCONTINUITY\n#EXTINF:4\.000,\n\/dvr\/cam1\/2024\/06\/15\/14\/1718461804000\.fmp4/
+             ~r/#EXTINF:4\.000,\n\/dvr\/cam1\/2024\/06\/15\/14\/1718461800000\.fmp4\n#EXT-X-DISCONTINUITY\n#EXTINF:4\.000,\n\/dvr\/cam1\/2024\/06\/15\/14\/1718461804000\.fmp4/
   end
 
   test "serves full self-initializing fmp4 file after explicit discontinuity" do
@@ -321,9 +322,11 @@ defmodule SesameDvr.DVR.PlaylistBuilderTest do
       )
 
     assert playlist =~
-             ~r/1718461800000\.fmp4\n#EXT-X-DISCONTINUITY\n#EXTINF:4\.000,\n\/dvr\/cam1\/2024\/06\/15\/14\/1718461818000\.fmp4/
+             ~r/#EXTINF:4\.000,\n\/dvr\/cam1\/2024\/06\/15\/14\/1718461800000\.fmp4\n#EXT-X-DISCONTINUITY\n#EXTINF:4\.000,\n\/dvr\/cam1\/2024\/06\/15\/14\/1718461818000\.fmp4/
 
+    refute playlist =~ ~s(1718461800000.fmp4",BYTERANGE="1200@0")
     refute playlist =~ ~s(1718461818000.fmp4",BYTERANGE="1190@0")
+    refute playlist =~ "#EXT-X-BYTERANGE:8100@1200"
     refute playlist =~ "#EXT-X-BYTERANGE:7900@1190"
   end
 
