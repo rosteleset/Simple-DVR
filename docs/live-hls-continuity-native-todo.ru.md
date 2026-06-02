@@ -70,10 +70,18 @@ window всё равно должен иметь window-relative rewrite при 
 - direct media playlist без `hls_session` сохраняет прежнюю media-sequence based
   семантику.
 
-## Временный diagnostic path
+2026-06-03 production smoke на `dvr.udomlya.ru`, build
+`73b69b3277a3-20260602220750Z`:
 
-Этот этап нужен только чтобы подтвердить гипотезу на реальном сервере и проблемных
-камерах.
+- `Energ2_2_1`: VLC `Fragment sequence discontinuity = 0`, критичных ошибок нет;
+- `Energ2_2_4`: VLC `Fragment sequence discontinuity = 0`, критичных ошибок нет;
+- `Pop_26_1`: VLC `Fragment sequence discontinuity = 0`, критичных ошибок нет.
+
+## Live compatibility path
+
+Этот path появился как diagnostic, но после проверки native writer стал
+осознанной live-совместимостью. Он нужен только для live sliding window; archive
+HLS, MP4 export и preview через сегменты используют committed native timeline.
 
 - Live playlist для self-initializing fMP4 генерирует continuous timeline:
   - без искусственного `#EXT-X-DISCONTINUITY` между соседними сегментами;
@@ -87,7 +95,7 @@ window всё равно должен иметь window-relative rewrite при 
   `frag_seq` в backend, а обычные `/dvr/v/default/...` продолжать отдавать напрямую
   с диска.
 
-Проверка diagnostic path:
+Проверка live compatibility path:
 
 - На `dvr.udomlya.ru` обновить SesameDVR до build с nginx exception.
 - Проверить, что media playlist проблемных камер содержит `base_us`/`frag_seq`:
@@ -151,6 +159,12 @@ window всё равно должен иметь window-relative rewrite при 
   - archive HLS и MP4 export читают те же пропатченные сегменты без отдельного
     runtime rewrite.
 - Production checks:
-  - live HLS через nginx static;
+  - ordinary `/dvr/v/default/...` segment requests без rewrite query отдаются
+    nginx static;
+  - live HLS segment requests с `base_us`/`frag_seq` проходят через backend
+    rewrite; это ожидаемое поведение, потому что VLC может начать playback с
+    любого видимого segment и должен увидеть `mfhd/tfdt = 0` именно на первом
+    реально скачанном segment этой media-сессии;
   - VLC на `Energ2_2_4` и `Pop_26_1`;
-  - сравнение CPU/load до и после удаления diagnostic backend rewrite.
+  - сравнение CPU/load с учётом того, что backend rewrite остаётся только для
+    live query-сегментов, а не для обычной archive/static выдачи.
