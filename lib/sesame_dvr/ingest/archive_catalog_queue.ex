@@ -12,16 +12,18 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   # Hour indexes are written by ArchiveIndexQueue on the ingest path. This queue
   # only persists the higher-level CameraIndex/VolumeIndex hierarchy, while
   # SegmentIndex keeps a hot in-memory overlay for just-appended entries. Keep
-  # the durable hierarchy intentionally laggy; flushing it every few seconds on
-  # 800-1000 streams rewrites large camera index files and turns metadata I/O
-  # into the system bottleneck.
-  @catalog_flush_delay_ms 5 * 60 * 1_000
-  @catalog_force_flush_ms 10 * 60 * 1_000
+  # catalog writes coalesced, but do not let new hour folders lag for minutes:
+  # a short time window plus a distinct-update threshold limits write
+  # amplification without hiding hour changes from catalog readers too long.
+  @catalog_flush_delay_ms 30_000
+  @catalog_force_flush_ms 60_000
+  @catalog_flush_max_updates 1_000
   @volume_index_flush_ms 5 * 60 * 1_000
   @retry_delay_ms 5_000
   @catalog_writer_cache_ttl_ms 5 * 60 * 1_000
   @catalog_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS"
   @catalog_force_flush_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
+  @catalog_flush_max_updates_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_UPDATES"
   @volume_index_flush_env "SESAME_DVR_ARCHIVE_INDEX_VOLUME_FLUSH_MS"
   # This queue is intentionally sharded. A 32 MB per-shard idle heap is fine for
   # one process but can leave roughly gigabytes of stale batch terms resident
@@ -163,6 +165,13 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
            env_int(@catalog_force_flush_env, @catalog_force_flush_ms),
            0
          ),
+       catalog_flush_max_updates:
+         option_ms(
+           opts,
+           :catalog_flush_max_updates,
+           env_int(@catalog_flush_max_updates_env, @catalog_flush_max_updates),
+           0
+         ),
        volume_index_flush_ms: volume_index_flush_ms,
        last_volume_index_flush_ms:
          initial_volume_index_flush_ms(
@@ -202,7 +211,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     state =
       state
       |> merge_catalog_updates(catalog_updates)
-      |> schedule_flush(state.catalog_flush_delay_ms)
+      |> schedule_or_start_catalog_flush()
 
     noreply_after_enqueue(state)
   end
@@ -257,6 +266,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        catalogFlushes: state.flushes,
        catalogFlushDelayMs: state.catalog_flush_delay_ms,
        catalogForceFlushMs: state.catalog_force_flush_ms,
+       catalogFlushMaxUpdates: state.catalog_flush_max_updates,
+       catalogFlushShardMaxUpdates: catalog_flush_shard_max_updates(state),
        volumeIndexFlushMs: state.volume_index_flush_ms,
        lastVolumeIndexFlushMs: state.last_volume_index_flush_ms,
        upsertedHours: state.upserted_hours,
@@ -435,7 +446,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       catalog_updates_pending(state.catalog_updates) > 0 ->
         state
         |> Map.put(:flush_requested?, false)
-        |> schedule_flush(state.catalog_flush_delay_ms)
+        |> schedule_or_start_catalog_flush()
 
       true ->
         state
@@ -573,6 +584,43 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
   defp catalog_updates_pending(_catalog_updates), do: 0
 
+  defp schedule_or_start_catalog_flush(state) do
+    if catalog_flush_threshold_reached?(state) do
+      if flush_running?(state) do
+        state
+        |> cancel_timer()
+        |> Map.put(:flush_requested?, true)
+      else
+        state
+        |> cancel_timer()
+        |> maybe_start_catalog_flush()
+      end
+    else
+      schedule_flush(state, state.catalog_flush_delay_ms)
+    end
+  end
+
+  defp catalog_flush_threshold_reached?(state) do
+    max_updates = catalog_flush_shard_max_updates(state)
+    max_updates > 0 and catalog_updates_pending(state.catalog_updates) >= max_updates
+  end
+
+  defp catalog_flush_shard_max_updates(%{
+         catalog_flush_max_updates: max_updates,
+         shard_count: shard_count
+       }) do
+    cond do
+      not is_integer(max_updates) or max_updates <= 0 ->
+        0
+
+      not is_integer(shard_count) or shard_count <= 1 ->
+        max_updates
+
+      true ->
+        div(max_updates + shard_count - 1, shard_count)
+    end
+  end
+
   defp schedule_retry(state, delay_ms) do
     schedule_flush(state, delay_ms, force_window?: false)
   end
@@ -694,6 +742,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       shardCount: length(stats),
       catalogFlushDelayMs: max_stats(stats, :catalogFlushDelayMs),
       catalogForceFlushMs: max_stats(stats, :catalogForceFlushMs),
+      catalogFlushMaxUpdates: max_stats(stats, :catalogFlushMaxUpdates),
+      catalogFlushShardMaxUpdates: max_stats(stats, :catalogFlushShardMaxUpdates),
       volumeIndexFlushMs: max_stats(stats, :volumeIndexFlushMs),
       shards: stats
     }

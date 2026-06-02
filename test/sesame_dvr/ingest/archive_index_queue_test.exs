@@ -4,6 +4,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Storage.CameraIndex
@@ -279,9 +280,93 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     :ok
   end
 
+  test "catalog queue flushes when distinct update threshold is reached" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 19:30:00Z], :millisecond)
+
+    cameras = [
+      %Camera{name: "cam-threshold-1", source: "rtsp://example.invalid/1"},
+      %Camera{name: "cam-threshold-2", source: "rtsp://example.invalid/2"}
+    ]
+
+    updates =
+      Enum.map(cameras, fn camera ->
+        {:ok, target} =
+          FileContract.archive_segment_target(config, camera, unix_ms,
+            volume: volume,
+            tmp_suffix: camera.name
+          )
+
+        {:ok, ^target} =
+          FileContract.write_archive_segment(target, "segment-#{camera.name}",
+            register_index: false
+          )
+
+        {:ok, [catalog_update]} =
+          FileContract.register_archive_segments(
+            [{target, [segment_duration: 4, segment_metadata: %{duration: 4.0}]}],
+            defer_global_catalog: true
+          )
+
+        catalog_update
+      end)
+
+    {:ok, pid} =
+      ArchiveCatalogQueue.start_link(
+        name: Module.concat(__MODULE__, "ThresholdQueue#{System.unique_integer([:positive])}"),
+        shard_count: 1,
+        catalog_flush_delay_ms: 60_000,
+        catalog_force_flush_ms: 60_000,
+        catalog_flush_max_updates: 2
+      )
+
+    [first_update, second_update] = updates
+
+    GenServer.cast(pid, {:enqueue, [first_update]})
+    Process.sleep(20)
+
+    assert %{
+             queuedPending: 1,
+             flushRunning: false,
+             catalogFlushMaxUpdates: 2,
+             catalogFlushShardMaxUpdates: 2
+           } = GenServer.call(pid, :stats)
+
+    assert CameraIndex.load(volume, "cam-threshold-1") == :error
+
+    GenServer.cast(pid, {:enqueue, [second_update]})
+
+    assert eventually(fn ->
+             case GenServer.call(pid, :stats) do
+               %{catalogFlushes: flushes} when flushes >= 1 -> true
+               _other -> false
+             end
+           end)
+
+    assert_camera_index_ready(volume, "cam-threshold-1", "2024/06/15/19")
+    assert_camera_index_ready(volume, "cam-threshold-2", "2024/06/15/19")
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "sms_archive_index_queue_#{System.unique_integer([:positive])}")
   end
+
+  defp eventually(fun, attempts \\ 50)
+
+  defp eventually(fun, attempts) when attempts > 0 do
+    if fun.() do
+      true
+    else
+      Process.sleep(20)
+      eventually(fun, attempts - 1)
+    end
+  end
+
+  defp eventually(_fun, 0), do: false
 
   defp assert_camera_index_ready(volume, camera, hour_key, attempts \\ 40)
 

@@ -102,6 +102,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
         volume_order: :queue.new(),
         queued_volume_keys: MapSet.new(),
         queued_keys: MapSet.new(),
+        file_parent_dirs: %{},
+        file_keys_by_parent_dir: %{},
         task_volumes: %{},
         timer_ref: nil,
         timer_mode: nil,
@@ -206,6 +208,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
         enqueued_dirs: 0,
         enqueued_bytes: 0,
         skipped_completed: 0,
+        skipped_covered_files: 0,
         missing_dir_index_enqueues: 0,
         missing_dir_index_errors: 0,
         missing_dir_index_skipped: 0,
@@ -303,6 +306,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       missingDirIndexErrors: state.missing_dir_index_errors,
       missingDirIndexSkipped: state.missing_dir_index_skipped,
       skippedCompleted: state.skipped_completed,
+      skippedCoveredFiles: state.skipped_covered_files,
       completedCacheSize: map_size(state.completed_keys),
       completedCacheTtlMs: state.completed_cache_ttl_ms,
       completedCacheMax: state.completed_cache_max,
@@ -453,6 +457,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
       completed_key?(state, key) ->
         Map.update!(state, :skipped_completed, &(&1 + 1))
 
+      type == :file and file_covered_by_dir_delete?(state, elem(key, 1)) ->
+        Map.update!(state, :skipped_covered_files, &(&1 + 1))
+
       true ->
         {tasks, metrics_delta} =
           case Map.get(state.tasks, key) do
@@ -470,19 +477,23 @@ defmodule SesameDvr.Retention.DeleteQueue do
           else
             %{state | tasks: tasks}
           end
+          |> put_task_indexes(key)
 
-        if MapSet.member?(state.queued_keys, key) do
-          state
-        else
-          volume_key = volume_key(task, state)
-
-          %{
+        state =
+          if MapSet.member?(state.queued_keys, key) do
             state
-            | queued_keys: MapSet.put(state.queued_keys, key),
-              task_volumes: Map.put(state.task_volumes, key, volume_key)
-          }
-          |> enqueue_volume_task(volume_key, key, :back)
-        end
+          else
+            volume_key = volume_key(task, state)
+
+            %{
+              state
+              | queued_keys: MapSet.put(state.queued_keys, key),
+                task_volumes: Map.put(state.task_volumes, key, volume_key)
+            }
+            |> enqueue_volume_task(volume_key, key, :back)
+          end
+
+        if type == :dir, do: drop_child_file_tasks(state, elem(key, 1)), else: state
     end
   end
 
@@ -517,6 +528,105 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp enqueue_count_key(:file), do: :enqueued_files
   defp enqueue_count_key(:dir), do: :enqueued_dirs
+
+  defp file_covered_by_dir_delete?(state, path) when is_binary(path) do
+    path
+    |> file_covering_dirs()
+    |> Enum.any?(fn dir_path ->
+      dir_key = task_key(:dir, dir_path)
+      completed_key?(state, dir_key) or Map.has_key?(state.tasks, dir_key)
+    end)
+  end
+
+  defp put_task_indexes(state, {:file, path} = key) do
+    parent_dirs = file_covering_dirs(path)
+
+    state
+    |> remove_task_indexes(key)
+    |> then(fn state ->
+      keys_by_parent_dir =
+        Enum.reduce(parent_dirs, state.file_keys_by_parent_dir, fn dir_path, acc ->
+          Map.update(acc, dir_path, MapSet.new([key]), &MapSet.put(&1, key))
+        end)
+
+      %{
+        state
+        | file_parent_dirs: Map.put(state.file_parent_dirs, key, parent_dirs),
+          file_keys_by_parent_dir: keys_by_parent_dir
+      }
+    end)
+  end
+
+  defp put_task_indexes(state, _key), do: state
+
+  defp remove_task_indexes(state, {:file, _path} = key) do
+    parent_dirs = Map.get(state.file_parent_dirs, key, [])
+
+    keys_by_parent_dir =
+      Enum.reduce(parent_dirs, state.file_keys_by_parent_dir, fn dir_path, acc ->
+        case Map.get(acc, dir_path) do
+          nil ->
+            acc
+
+          keys ->
+            keys = MapSet.delete(keys, key)
+
+            if MapSet.size(keys) == 0,
+              do: Map.delete(acc, dir_path),
+              else: Map.put(acc, dir_path, keys)
+        end
+      end)
+
+    %{
+      state
+      | file_parent_dirs: Map.delete(state.file_parent_dirs, key),
+        file_keys_by_parent_dir: keys_by_parent_dir
+    }
+  end
+
+  defp remove_task_indexes(state, _key), do: state
+
+  defp drop_child_file_tasks(state, dir_path) when is_binary(dir_path) do
+    dir_path = Path.expand(dir_path)
+    keys = Map.get(state.file_keys_by_parent_dir, dir_path, MapSet.new())
+
+    Enum.reduce(keys, state, fn key, state ->
+      if Map.has_key?(state.tasks, key) do
+        state
+        |> remove_queued_task_key(key)
+        |> Map.update!(:skipped_covered_files, &(&1 + 1))
+      else
+        remove_task_indexes(state, key)
+      end
+    end)
+  end
+
+  defp remove_queued_task_key(state, key) do
+    %{
+      state
+      | tasks: Map.delete(state.tasks, key),
+        queued_keys: MapSet.delete(state.queued_keys, key),
+        task_volumes: Map.delete(state.task_volumes, key)
+    }
+    |> remove_task_indexes(key)
+  end
+
+  defp file_covering_dirs(path) when is_binary(path) do
+    path = Path.expand(path)
+    parent = Path.dirname(path)
+
+    [parent | preview_parent_dirs(parent)]
+    |> Enum.reject(&(&1 in ["", ".", path]))
+    |> Enum.uniq()
+  end
+
+  defp preview_parent_dirs(parent) do
+    if Path.basename(parent) == ".previews" do
+      [Path.dirname(parent)]
+    else
+      []
+    end
+  end
 
   defp merge_bytes(left, right) when is_integer(left) and left > 0 do
     if is_integer(right) and right > left, do: right, else: left
@@ -954,11 +1064,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
       {{:value, key}, volume_queue} ->
         state = put_volume_queue(state, volume_key, volume_queue)
 
-        state = %{
-          state
-          | queued_keys: MapSet.delete(state.queued_keys, key),
-            task_volumes: Map.delete(state.task_volumes, key)
-        }
+        state =
+          %{
+            state
+            | queued_keys: MapSet.delete(state.queued_keys, key),
+              task_volumes: Map.delete(state.task_volumes, key)
+          }
+          |> remove_task_indexes(key)
 
         case Map.pop(state.tasks, key) do
           {nil, tasks} ->
@@ -976,6 +1088,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
     if MapSet.member?(state.queued_keys, key) do
       %{state | tasks: Map.update(state.tasks, key, task, &merge_task(&1, task))}
+      |> put_task_indexes(key)
     else
       volume_key = volume_key(task, state)
 
@@ -985,6 +1098,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
           queued_keys: MapSet.put(state.queued_keys, key),
           task_volumes: Map.put(state.task_volumes, key, volume_key)
       }
+      |> put_task_indexes(key)
       |> enqueue_volume_task(volume_key, key, :front)
     end
   end
@@ -1232,9 +1346,20 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp apply_successful_delete(state, task, counters) do
     state
     |> maybe_enqueue_missing_dir_index_tombstone(task, counters)
+    |> maybe_drop_child_file_tasks_after_dir_delete(task, counters)
     |> apply_delete_counters(counters)
     |> put_completed_key(task)
   end
+
+  defp maybe_drop_child_file_tasks_after_dir_delete(state, %{type: :dir, path: path}, counters) do
+    if Map.get(counters, :dirs, 0) > 0 or Map.get(counters, :missing_dirs, 0) > 0 do
+      drop_child_file_tasks(state, path)
+    else
+      state
+    end
+  end
+
+  defp maybe_drop_child_file_tasks_after_dir_delete(state, _task, _counters), do: state
 
   defp maybe_enqueue_missing_dir_index_tombstone(state, %{type: :dir} = task, counters) do
     if Map.get(counters, :missing_dirs, 0) > 0 do

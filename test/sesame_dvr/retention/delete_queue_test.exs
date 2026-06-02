@@ -59,6 +59,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              completedCacheMax: 200_000,
              completedCacheSize: 0,
              skippedCompleted: 0,
+             skippedCoveredFiles: 0,
              missingFiles: 0,
              missingDirs: 0,
              enqueuedFiles: 0,
@@ -196,6 +197,88 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            end)
 
     refute_receive {:index_feedback, _changes}, 100
+  end
+
+  test "drops queued child file tasks when parent directory delete is queued" do
+    parent = self()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_child_drop_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    hour_dir = Path.join(root, "volume-a/segments/camera/2026/06/02/10")
+    file = Path.join(hour_dir, "segment.fmp4")
+    preview = Path.join(hour_dir, ".previews/segment.jpg")
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         delete_fun: fn task ->
+           send(parent, {:delete_attempted, task.type, task.path})
+           {:ok, %{files: 0, dirs: 1, bytes: 0, missing_files: 0, missing_dirs: 0}}
+         end}
+      )
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: file, bytes: 11}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: preview, bytes: :unknown}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: hour_dir, bytes: :unknown}})
+
+    assert %{
+             pending: 1,
+             queuedDeletes: 1,
+             enqueuedFiles: 2,
+             enqueuedDirs: 1,
+             skippedCoveredFiles: 2
+           } = GenServer.call(pid, :stats, 5_000)
+
+    send(pid, :drain)
+    assert_receive {:delete_attempted, :dir, ^hour_dir}, 1_000
+    refute_receive {:delete_attempted, :file, _path}, 200
+  end
+
+  test "skips child file tasks covered by queued or completed parent directory delete" do
+    parent = self()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_child_skip_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    hour_dir = Path.join(root, "volume-a/segments/camera/2026/06/02/11")
+    first_file = Path.join(hour_dir, "first.fmp4")
+    second_file = Path.join(hour_dir, "second.fmp4")
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         delete_fun: fn task ->
+           send(parent, {:delete_attempted, task.type, task.path})
+           {:ok, %{files: 0, dirs: 1, bytes: 0, missing_files: 0, missing_dirs: 0}}
+         end}
+      )
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: hour_dir, bytes: :unknown}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: first_file, bytes: 10}})
+
+    assert %{pending: 1, skippedCoveredFiles: 1} = GenServer.call(pid, :stats, 5_000)
+
+    send(pid, :drain)
+    assert_receive {:delete_attempted, :dir, ^hour_dir}, 1_000
+
+    assert wait_until(fn ->
+             %{pending: pending, deletedDirs: deleted_dirs} = GenServer.call(pid, :stats, 5_000)
+             pending == 0 and deleted_dirs == 1
+           end)
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: second_file, bytes: 10}})
+
+    assert wait_until(fn ->
+             %{pending: pending, skippedCoveredFiles: skipped} =
+               GenServer.call(pid, :stats, 5_000)
+
+             pending == 0 and skipped == 2
+           end)
+
+    refute_receive {:delete_attempted, :file, _path}, 200
   end
 
   test "enqueues many tasks with one queue message" do
