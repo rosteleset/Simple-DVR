@@ -24,6 +24,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   @default_max_tasks_per_worker 256
   @default_fast_drain_pending 5_000
   @default_fast_drain_interval_ms 3_000
+  @default_volume_refresh_interval_ms 5_000
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -68,7 +69,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   @impl true
   def init(opts) do
-    {max_workers, max_workers_source} = max_workers_option(opts)
+    {max_workers, max_workers_source, volume_roots} = max_workers_option(opts)
+    now_ms = System.monotonic_time(:millisecond)
 
     {:ok,
      %{
@@ -85,7 +87,16 @@ defmodule SesameDvr.Retention.DeleteQueue do
        worker_monitors: %{},
        flush_waiters: [],
        delete_fun: Keyword.get(opts, :delete_fun, &delete_task/1),
-       volume_roots: storage_volume_roots(),
+       volume_roots: volume_roots,
+       volume_roots_refreshed_ms: now_ms,
+       volume_refresh_interval_ms:
+         option_ms(
+           opts,
+           :volume_refresh_interval_ms,
+           :retention_delete_queue_volume_refresh_interval_ms,
+           @default_volume_refresh_interval_ms,
+           0
+         ),
        drain_interval_ms:
          option_ms(
            opts,
@@ -200,6 +211,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
        maxWorkers: state.max_workers,
        maxWorkersSource: Atom.to_string(state.max_workers_source),
        maxTasksPerWorker: state.max_tasks_per_worker,
+       volumeRefreshIntervalMs: state.volume_refresh_interval_ms,
        activeDeletes: active_workers,
        activeDeleteTasks: active_tasks,
        activeVolumeCount: active_volume_count,
@@ -952,13 +964,45 @@ defmodule SesameDvr.Retention.DeleteQueue do
     path == root or String.starts_with?(path, root <> "/")
   end
 
-  defp refresh_storage_volume_limits(%{max_workers_source: :storage_volumes} = state) do
-    {workers, volume_roots} = storage_volume_worker_defaults()
-    %{state | max_workers: workers, volume_roots: volume_roots}
+  defp refresh_storage_volume_limits(state) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    if volume_refresh_due?(state, now_ms) do
+      refresh_storage_volume_limits_now(state, now_ms)
+    else
+      state
+    end
   end
 
-  defp refresh_storage_volume_limits(state) do
-    %{state | volume_roots: storage_volume_roots()}
+  defp volume_refresh_due?(state, now_ms) do
+    interval_ms = Map.get(state, :volume_refresh_interval_ms, @default_volume_refresh_interval_ms)
+    refreshed_ms = Map.get(state, :volume_roots_refreshed_ms, 0)
+
+    interval_ms <= 0 or now_ms - refreshed_ms >= interval_ms
+  end
+
+  defp refresh_storage_volume_limits_now(%{max_workers_source: :storage_volumes} = state, now_ms) do
+    # Delete dispatch needs a stable volume snapshot to keep one physical worker
+    # per disk, but reading config and expanding volume roots on every worker
+    # completion makes the queue's GenServer show up in BEAM reductions on
+    # 1000-stream nodes. A short TTL keeps runtime volume changes visible while
+    # avoiding that per-dispatch bookkeeping churn.
+    {workers, volume_roots} = storage_volume_worker_defaults()
+
+    %{
+      state
+      | max_workers: workers,
+        volume_roots: volume_roots,
+        volume_roots_refreshed_ms: now_ms
+    }
+  end
+
+  defp refresh_storage_volume_limits_now(state, now_ms) do
+    %{
+      state
+      | volume_roots: storage_volume_roots(),
+        volume_roots_refreshed_ms: now_ms
+    }
   end
 
   defp delete_task(%{type: :file, path: path, bytes: bytes}) do
@@ -1091,25 +1135,26 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp max_workers_option(opts) do
     cond do
       Keyword.has_key?(opts, :max_workers) ->
-        {normalize_int(Keyword.get(opts, :max_workers), @default_max_workers, 1), :opts}
+        {normalize_int(Keyword.get(opts, :max_workers), @default_max_workers, 1), :opts,
+         storage_volume_roots()}
 
       is_integer(env_int(env_name(:retention_delete_queue_max_workers))) ->
         {normalize_int(
            env_int(env_name(:retention_delete_queue_max_workers)),
            @default_max_workers,
            1
-         ), :env}
+         ), :env, storage_volume_roots()}
 
       not is_nil(Application.get_env(:sesame_dvr, :retention_delete_queue_max_workers)) ->
         {normalize_int(
            Application.get_env(:sesame_dvr, :retention_delete_queue_max_workers),
            @default_max_workers,
            1
-         ), :app_env}
+         ), :app_env, storage_volume_roots()}
 
       true ->
-        {workers, _volume_roots} = storage_volume_worker_defaults()
-        {workers, :storage_volumes}
+        {workers, volume_roots} = storage_volume_worker_defaults()
+        {workers, :storage_volumes, volume_roots}
     end
   end
 

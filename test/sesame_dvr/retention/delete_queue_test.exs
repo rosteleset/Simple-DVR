@@ -15,7 +15,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_WORKERS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_TASKS_PER_WORKER",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_PENDING",
-      "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_INTERVAL_MS"
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_INTERVAL_MS",
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_VOLUME_REFRESH_INTERVAL_MS"
     ]
 
     old_config = Store.get()
@@ -102,6 +103,57 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     assert %{maxWorkers: 2, maxWorkersSource: "storage_volumes"} =
              GenServer.call(pid, :stats, 5_000)
+  end
+
+  test "caches storage volume worker defaults between refresh intervals" do
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_cached_volumes_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    put_storage_volumes(root, [
+      {"volume-a", true},
+      {"volume-b", true}
+    ])
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         volume_refresh_interval_ms: 60_000}
+      )
+
+    assert %{maxWorkers: 2, volumeRefreshIntervalMs: 60_000} =
+             GenServer.call(pid, :stats, 5_000)
+
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    # Stats is called frequently by dashboard/benchmark paths. It should not
+    # rebuild storage volume roots every time; runtime config changes are picked
+    # up by the next refresh interval instead.
+    assert %{maxWorkers: 2} = GenServer.call(pid, :stats, 5_000)
+  end
+
+  test "refreshes storage volume worker defaults after the refresh interval" do
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_refresh_volumes_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    put_storage_volumes(root, [
+      {"volume-a", true},
+      {"volume-b", true}
+    ])
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         volume_refresh_interval_ms: 1}
+      )
+
+    assert %{maxWorkers: 2, volumeRefreshIntervalMs: 1} = GenServer.call(pid, :stats, 5_000)
+
+    put_storage_volumes(root, [{"volume-a", true}])
+    Process.sleep(5)
+
+    assert %{maxWorkers: 1} = GenServer.call(pid, :stats, 5_000)
   end
 
   test "dispatches at most one delete worker per storage volume" do
