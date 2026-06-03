@@ -1641,6 +1641,9 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert result.materialized.upserted_hours == 1
     assert result.materialized.saved_volume_indexes == 1
     assert result.materialized.upserted_cameras == 1
+    assert is_integer(result.materialized.phase_micros.archive_hours)
+    assert is_integer(result.materialized.phase_micros.volume_indexes)
+    refute Map.has_key?(result.materialized, :camera_indexes)
 
     assert File.exists?(
              HourIndex.path(hour_path,
@@ -1653,6 +1656,12 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert camera_summary.segment_count == 1
 
     assert {:ok, %{mutations: []}} = IndexWal.replay(root, from_checkpoint: true)
+
+    checkpoints = Map.values(IndexWal.checkpoints(root))
+    assert [_checkpoint] = checkpoints
+    checkpoint_materialized = checkpoints |> hd() |> get_in([:metadata, :materialized])
+    assert is_map(checkpoint_materialized.phase_micros)
+    refute Map.has_key?(checkpoint_materialized, :camera_indexes)
 
     assert [%{from: ^unix, duration: duration}] =
              CameraIndex.ranges(config, camera_name,

@@ -42,7 +42,7 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
          {:ok, plan} <- build_plan(mutations, overlay, opts),
          :ok <- validate_wall_budget(budget, :plan),
          {:ok, materialized} <- materialize_plan(plan, overlay, opts, budget),
-         materialized = put_written_bytes(materialized, budget),
+         materialized = materialized |> put_written_bytes(budget) |> public_materialized(),
          {:ok, checkpointed_shards} <- maybe_checkpoint(root, replay_stats, materialized, opts) do
       {:ok,
        %{
@@ -395,12 +395,26 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
          opts,
          budget
        ) do
-    with {:ok, materialized} <- materialize_hours(hours, overlay, opts, budget),
-         {:ok, volume_stats} <- sync_volume_indexes(hours, opts, budget),
+    with {:ok, materialized} <-
+           timed_materialize_phase(:archive_hours, fn ->
+             materialize_hours(hours, overlay, opts, budget)
+           end),
+         {:ok, volume_stats} <-
+           timed_materialize_phase(:volume_indexes, fn ->
+             sync_volume_indexes(hours, opts, budget, cached_camera_indexes(materialized))
+           end),
          {:ok, camera_summary_stats} <-
-           materialize_camera_summaries(camera_summaries, opts, budget),
-         {:ok, preview_stats} <- materialize_preview_hours(preview_hours, opts, budget),
-         {:ok, timelapse_stats} <- materialize_timelapse_hours(timelapse_hours, budget) do
+           timed_materialize_phase(:camera_summaries, fn ->
+             materialize_camera_summaries(camera_summaries, opts, budget)
+           end),
+         {:ok, preview_stats} <-
+           timed_materialize_phase(:preview_indexes, fn ->
+             materialize_preview_hours(preview_hours, opts, budget)
+           end),
+         {:ok, timelapse_stats} <-
+           timed_materialize_phase(:timelapse_indexes, fn ->
+             materialize_timelapse_hours(timelapse_hours, budget)
+           end) do
       {:ok,
        materialized
        |> merge_materialized(volume_stats)
@@ -440,26 +454,42 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
   end
 
   defp materialize_hours(hours, %Overlay{} = overlay, opts, budget) do
-    Enum.reduce_while(hours, {:ok, empty_materialized()}, fn hour, {:ok, acc} ->
+    # Keep archive materialization checkpoint-friendly on dense nodes: hour files
+    # are written per WAL key, but CameraIndex writes are batched by volume and
+    # camera, and the fresh indexes are reused for VolumeIndex sync. Re-loading
+    # every camera after every hour was the expensive part of the first WAL tail.
+    with {:ok, prepared} <- prepare_hour_materialization(hours, overlay, opts, budget),
+         {:ok, tombstone_stats} <-
+           tombstone_camera_hour_batches(prepared.tombstones, opts, budget),
+         {:ok, upsert_stats} <- upsert_camera_hour_batches(prepared.updates, opts, budget) do
+      {:ok,
+       prepared.stats
+       |> merge_materialized(tombstone_stats)
+       |> merge_materialized(upsert_stats)}
+    end
+  end
+
+  defp prepare_hour_materialization(hours, %Overlay{} = overlay, opts, budget) do
+    Enum.reduce_while(hours, {:ok, empty_hour_batch()}, fn hour, {:ok, acc} ->
       with :ok <- validate_wall_budget(budget, :hours),
-           {:ok, hour_stats} <- materialize_hour(hour, overlay, opts) do
-        {:cont, {:ok, merge_materialized(acc, hour_stats)}}
+           {:ok, hour_result} <- prepare_hour_materialization(hour, overlay, opts) do
+        {:cont, {:ok, merge_hour_batch(acc, hour_result)}}
       else
         {:error, _reason} = error -> {:halt, error}
       end
     end)
   end
 
-  defp materialize_hour(%{deleted?: true} = hour, _overlay, opts) do
-    camera_opts = camera_index_opts(opts)
-
-    with :ok <-
-           CameraIndex.tombstone_hours(hour.volume, hour.camera, [hour.hour_key], camera_opts) do
-      {:ok, %{deleted_hours: 1, upserted_hours: 0, saved_hour_indexes: 0, checkpointed: false}}
-    end
+  defp prepare_hour_materialization(%{deleted?: true} = hour, _overlay, _opts) do
+    {:ok,
+     %{
+       stats: empty_materialized(),
+       updates: %{},
+       tombstones: put_hour_tombstone(%{}, hour.volume, hour.camera, hour.hour_key)
+     }}
   end
 
-  defp materialize_hour(hour, %Overlay{} = overlay, opts) do
+  defp prepare_hour_materialization(hour, %Overlay{} = overlay, opts) do
     hour_opts = hour_index_opts(hour.volume, opts)
     base_index = load_or_empty_hour_index(hour, hour_opts)
 
@@ -476,21 +506,129 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
     }
 
     with :ok <- maybe_save_hour_index(hour, base_index, logical_index, hour_opts),
-         {:ok, %{stats: upsert_stats}} <-
-           CameraIndex.upsert_hours_with_stats(
-             hour.volume,
-             [camera_update],
-             camera_index_opts(opts)
-           ) do
+         saved_hour_indexes =
+           if(should_save_hour_index?(hour, base_index, logical_index), do: 1, else: 0) do
       {:ok,
        %{
-         deleted_hours: 0,
-         upserted_hours: Map.get(upsert_stats, :upserted_hours, 0),
-         saved_hour_indexes:
-           if(should_save_hour_index?(hour, base_index, logical_index), do: 1, else: 0),
-         checkpointed: false
+         stats: Map.put(empty_materialized(), :saved_hour_indexes, saved_hour_indexes),
+         updates: put_hour_update(%{}, hour.volume, camera_update),
+         tombstones: %{}
        }}
     end
+  end
+
+  defp tombstone_camera_hour_batches(tombstones, opts, budget) when is_map(tombstones) do
+    tombstones
+    |> hour_tombstone_batches()
+    |> Enum.reduce_while({:ok, empty_materialized()}, fn {volume, camera, hour_keys},
+                                                         {:ok, acc} ->
+      with :ok <- validate_wall_budget(budget, :camera_indexes),
+           :ok <- CameraIndex.tombstone_hours(volume, camera, hour_keys, camera_index_opts(opts)) do
+        stats = %{deleted_hours: length(hour_keys), checkpointed: false}
+        {:cont, {:ok, merge_materialized(acc, stats)}}
+      else
+        {:error, _reason} = error -> {:halt, error}
+        :error -> {:halt, {:error, :camera_index_failed}}
+      end
+    end)
+  end
+
+  defp upsert_camera_hour_batches(updates, opts, budget) when is_map(updates) do
+    updates
+    |> hour_update_batches()
+    |> Enum.reduce_while({:ok, empty_materialized()}, fn {volume, volume_updates}, {:ok, acc} ->
+      with :ok <- validate_wall_budget(budget, :camera_indexes),
+           {:ok, %{indexes: indexes, stats: upsert_stats}} <-
+             CameraIndex.upsert_hours_with_stats(
+               volume,
+               volume_updates,
+               camera_index_opts(opts)
+             ) do
+        stats = %{
+          upserted_hours: Map.get(upsert_stats, :upserted_hours, 0),
+          camera_indexes: cache_camera_indexes(volume, indexes),
+          checkpointed: false
+        }
+
+        {:cont, {:ok, merge_materialized(acc, stats)}}
+      else
+        {:error, _reason} = error -> {:halt, error}
+        :error -> {:halt, {:error, :camera_index_failed}}
+      end
+    end)
+  end
+
+  defp empty_hour_batch do
+    %{stats: empty_materialized(), updates: %{}, tombstones: %{}}
+  end
+
+  defp merge_hour_batch(left, right) do
+    %{
+      stats: merge_materialized(left.stats, right.stats),
+      updates: merge_hour_update_maps(left.updates, right.updates),
+      tombstones: merge_hour_tombstone_maps(left.tombstones, right.tombstones)
+    }
+  end
+
+  defp put_hour_update(updates, %Volume{} = volume, update) do
+    Map.update(
+      updates,
+      volume_key(volume),
+      %{volume: volume, updates: [update]},
+      fn entry -> %{entry | updates: [update | entry.updates]} end
+    )
+  end
+
+  defp put_hour_tombstone(tombstones, %Volume{} = volume, camera, hour_key) do
+    Map.update(
+      tombstones,
+      volume_key(volume),
+      %{volume: volume, cameras: %{camera => MapSet.new([hour_key])}},
+      fn entry ->
+        cameras =
+          Map.update(entry.cameras, camera, MapSet.new([hour_key]), &MapSet.put(&1, hour_key))
+
+        %{entry | cameras: cameras}
+      end
+    )
+  end
+
+  defp merge_hour_update_maps(left, right) do
+    Enum.reduce(right, left, fn {_key, %{volume: %Volume{} = volume, updates: updates}}, acc ->
+      Enum.reduce(updates, acc, fn update, acc -> put_hour_update(acc, volume, update) end)
+    end)
+  end
+
+  defp merge_hour_tombstone_maps(left, right) do
+    Enum.reduce(right, left, fn {_key, %{volume: %Volume{} = volume, cameras: cameras}}, acc ->
+      Enum.reduce(cameras, acc, fn {camera, hour_keys}, acc ->
+        Enum.reduce(hour_keys, acc, fn hour_key, acc ->
+          put_hour_tombstone(acc, volume, camera, hour_key)
+        end)
+      end)
+    end)
+  end
+
+  defp hour_update_batches(updates) do
+    updates
+    |> Map.values()
+    |> Enum.sort_by(fn %{volume: %Volume{} = volume} -> volume_sort_key(volume) end)
+    |> Enum.map(fn %{volume: %Volume{} = volume, updates: updates} ->
+      {volume, Enum.sort_by(updates, fn update -> {update.camera, update.hour_key} end)}
+    end)
+  end
+
+  defp hour_tombstone_batches(tombstones) do
+    tombstones
+    |> Map.values()
+    |> Enum.sort_by(fn %{volume: %Volume{} = volume} -> volume_sort_key(volume) end)
+    |> Enum.flat_map(fn %{volume: %Volume{} = volume, cameras: cameras} ->
+      cameras
+      |> Enum.sort_by(fn {camera, _hour_keys} -> camera end)
+      |> Enum.map(fn {camera, hour_keys} ->
+        {volume, camera, hour_keys |> MapSet.to_list() |> Enum.sort()}
+      end)
+    end)
   end
 
   defp materialize_preview_hours(preview_hours, opts, budget) when is_list(preview_hours) do
@@ -677,12 +815,12 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
     |> Keyword.put(:compression_level, Keyword.get(opts, :compression_level, 0))
   end
 
-  defp sync_volume_indexes(hours, opts, budget) do
+  defp sync_volume_indexes(hours, opts, budget, camera_index_cache) do
     hours
     |> touched_volume_cameras()
     |> Enum.reduce_while({:ok, empty_volume_materialized()}, fn {volume, cameras}, {:ok, acc} ->
       with :ok <- validate_wall_budget(budget, :volume_indexes),
-           {:ok, stats} <- sync_volume_index(volume, cameras, opts) do
+           {:ok, stats} <- sync_volume_index(volume, cameras, opts, camera_index_cache) do
         {:cont, {:ok, merge_materialized(acc, stats)}}
       else
         {:error, _reason} = error -> {:halt, error}
@@ -709,11 +847,12 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
     |> Enum.sort_by(fn {%Volume{} = volume, _cameras} -> {volume.id, volume.root} end)
   end
 
-  defp sync_volume_index(%Volume{} = volume, cameras, opts) when is_list(cameras) do
+  defp sync_volume_index(%Volume{} = volume, cameras, opts, camera_index_cache)
+       when is_list(cameras) and is_map(camera_index_cache) do
     {camera_indexes, deleted_cameras} =
       cameras
       |> Enum.reduce({%{}, []}, fn camera, {camera_indexes, deleted_cameras} ->
-        case CameraIndex.load(volume, camera, validate_loaded_placements: false) do
+        case load_camera_index_for_volume_sync(volume, camera, camera_index_cache) do
           {:ok, %{hours: hours} = camera_index} when is_map(hours) and map_size(hours) > 0 ->
             {Map.put(camera_indexes, camera, camera_index), deleted_cameras}
 
@@ -752,6 +891,31 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
   defp tombstone_volume_cameras(%Volume{} = volume, deleted_cameras, opts) do
     VolumeIndex.tombstone_cameras(volume, Enum.sort(deleted_cameras), opts)
   end
+
+  defp load_camera_index_for_volume_sync(%Volume{} = volume, camera, camera_index_cache) do
+    case Map.fetch(camera_index_cache, camera_index_cache_key(volume, camera)) do
+      {:ok, camera_index} ->
+        {:ok, camera_index}
+
+      :error ->
+        CameraIndex.load(volume, camera, validate_loaded_placements: false)
+    end
+  end
+
+  defp cached_camera_indexes(materialized) when is_map(materialized) do
+    Map.get(materialized, :camera_indexes, %{})
+  end
+
+  defp cache_camera_indexes(%Volume{} = volume, indexes) when is_map(indexes) do
+    Map.new(indexes, fn {camera, camera_index} ->
+      {camera_index_cache_key(volume, camera), camera_index}
+    end)
+  end
+
+  defp camera_index_cache_key(%Volume{} = volume, camera), do: {volume.id, volume.root, camera}
+
+  defp volume_key(%Volume{} = volume), do: {volume.id, volume.root}
+  defp volume_sort_key(%Volume{} = volume), do: {volume.id, volume.root}
 
   defp metadata_value(%Mutation{metadata: metadata}, key)
        when is_atom(key) and is_map(metadata) do
@@ -795,6 +959,32 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
     Map.put(materialized, :written_bytes, IndexWriteBudget.written_bytes(write_budget))
   end
 
+  defp public_materialized(materialized) do
+    Map.drop(materialized, [:camera_indexes])
+  end
+
+  defp timed_materialize_phase(phase, fun) when is_atom(phase) and is_function(fun, 0) do
+    started_at = System.monotonic_time(:microsecond)
+
+    case fun.() do
+      {:ok, materialized} ->
+        micros = System.monotonic_time(:microsecond) - started_at
+        {:ok, put_phase_micros(materialized, phase, micros)}
+
+      {:error, _reason} = error ->
+        error
+
+      :error ->
+        :error
+    end
+  end
+
+  defp put_phase_micros(materialized, phase, micros) do
+    Map.update(materialized, :phase_micros, %{phase => micros}, fn phases ->
+      Map.update(phases, phase, micros, &(&1 + micros))
+    end)
+  end
+
   defp validate_wall_budget(%{max_wall_ms: nil}, _phase), do: :ok
 
   defp validate_wall_budget(%{max_wall_ms: max_wall_ms, started_at_ms: started_at_ms}, phase) do
@@ -819,6 +1009,7 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       refreshed_preview_hours: 0,
       materialized_timelapse_hours: 0,
       scan_backed_timelapse_hours: 0,
+      phase_micros: %{},
       checkpointed: false
     }
   end
@@ -847,7 +1038,15 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
         Map.get(left, :scan_backed_timelapse_hours, 0) +
           Map.get(right, :scan_backed_timelapse_hours, 0),
       written_bytes: Map.get(left, :written_bytes, 0) + Map.get(right, :written_bytes, 0),
+      phase_micros:
+        merge_counter_maps(Map.get(left, :phase_micros, %{}), Map.get(right, :phase_micros, %{})),
+      camera_indexes:
+        Map.merge(Map.get(left, :camera_indexes, %{}), Map.get(right, :camera_indexes, %{})),
       checkpointed: false
     }
+  end
+
+  defp merge_counter_maps(left, right) when is_map(left) and is_map(right) do
+    Map.merge(left, right, fn _key, left_value, right_value -> left_value + right_value end)
   end
 end

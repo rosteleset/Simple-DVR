@@ -1,6 +1,6 @@
 # Реализация Index WAL/compaction
 
-Дата: 2026-06-03.
+Дата: 2026-06-04.
 
 Этот документ фиксирует состояние экспериментальной ветки
 `codex/index-wal-compaction`. Цель ветки - проверить архитектуру
@@ -62,6 +62,16 @@
   для первого включения WAL-first на большом tail: compactor должен сходиться
   несколькими проходами, а не падать `budget_exhausted` и не checkpoint'ить
   нематериализованные часы.
+- Archive compaction разделяет запись hour snapshots и обновление camera/volume
+  snapshots: `HourIndex` materializes per WAL hour key, затем `CameraIndex`
+  upserts batching'ом по volume/camera, а `VolumeIndex` sync использует свежие
+  `CameraIndex`, которые вернул batch. Это убирает повторный load каждого camera
+  index после materialize и сокращает время до checkpoint на плотных 900+
+  stream узлах. Внутренний cache не пишется в checkpoint metadata/result.
+- `materialized.phase_micros` показывает длительность фаз compactor
+  (`archive_hours`, `volume_indexes`, `camera_summaries`, `preview_indexes`,
+  `timelapse_indexes`), чтобы следующий live canary сразу показывал, какая
+  фаза держит checkpoint.
 - После успешной compaction worker может trim'ить compacted WAL tail.
 - Compactor worker накапливает `materializedTotals` в stats для live
   диагностики: archive hour/camera/volume writes, preview refreshes,
