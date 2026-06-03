@@ -23,6 +23,7 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Onvif
   alias SesameDvr.DVR.SegmentIndex
+  alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ActiveWrites
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogJobStore
@@ -373,35 +374,54 @@ defmodule SesameDvr.Streams do
   end
 
   defp maybe_purge_archive(config, camera_name, true) do
-    removals =
+    purge_results =
       config
       |> archive_purge_paths(camera_name)
-      |> Enum.map(&remove_archive_path/1)
+      |> Enum.map(&queue_archive_path/1)
 
-    failures = Enum.filter(removals, &(&1.status == "error"))
+    failures = Enum.filter(purge_results, &(&1.status == "error"))
+    tasks = Enum.flat_map(purge_results, &archive_purge_task/1)
 
-    if failures == [] do
-      catalog_failures = purge_archive_catalogs(config, camera_name)
-      CatalogReader.clear_cache()
-      HourIndexCache.clear()
+    cond do
+      failures != [] ->
+        {:error,
+         {:archive_purge_failed,
+          %{
+            status: "failed",
+            queuedPaths: length(tasks),
+            deletedPaths: 0,
+            skippedPaths: Enum.count(purge_results, &(&1.status == "skipped")),
+            failed: failures
+          }}}
 
-      {:ok,
-       %{
-         status: "deleted",
-         deletedPaths: Enum.count(removals, &(&1.status == "deleted")),
-         skippedPaths: Enum.count(removals, &(&1.status == "skipped")),
-         failed: [],
-         catalogFailures: catalog_failures
-       }}
-    else
-      {:error,
-       {:archive_purge_failed,
-        %{
-          status: "failed",
-          deletedPaths: Enum.count(removals, &(&1.status == "deleted")),
-          skippedPaths: Enum.count(removals, &(&1.status == "skipped")),
-          failed: failures
-        }}}
+      true ->
+        case DeleteQueue.enqueue_many(tasks) do
+          :ok ->
+            catalog_failures = purge_archive_catalogs(config, camera_name)
+            CatalogReader.clear_cache()
+            HourIndexCache.clear()
+
+            {:ok,
+             %{
+               status: purge_status(tasks),
+               queuedPaths: length(tasks),
+               deletedPaths: 0,
+               skippedPaths: Enum.count(purge_results, &(&1.status == "skipped")),
+               failed: [],
+               catalogFailures: catalog_failures
+             }}
+
+          {:error, reason} ->
+            {:error,
+             {:archive_purge_failed,
+              %{
+                status: "failed",
+                queuedPaths: 0,
+                deletedPaths: 0,
+                skippedPaths: Enum.count(purge_results, &(&1.status == "skipped")),
+                failed: [%{status: "error", reason: inspect(reason)}]
+              }}}
+        end
     end
   end
 
@@ -444,7 +464,7 @@ defmodule SesameDvr.Streams do
     |> Enum.uniq_by(fn {_root, path} -> path end)
   end
 
-  defp remove_archive_path({root, path}) do
+  defp queue_archive_path({root, path}) do
     cond do
       not safe_child_path?(root, path) ->
         %{path: path, status: "error", reason: "unsafe_path"}
@@ -453,20 +473,18 @@ defmodule SesameDvr.Streams do
         %{path: path, status: "skipped", reason: "missing"}
 
       true ->
-        case File.rm_rf(path) do
-          {:ok, removed} ->
-            %{path: path, status: "deleted", entries: length(removed)}
-
-          {:error, failed_path, reason} ->
-            %{
-              path: path,
-              status: "error",
-              failedPath: failed_path,
-              reason: inspect(reason)
-            }
-        end
+        %{path: path, status: "queued"}
     end
   end
+
+  defp archive_purge_task(%{status: "queued", path: path}) do
+    [%{type: :dir, path: path, bytes: :unknown}]
+  end
+
+  defp archive_purge_task(_result), do: []
+
+  defp purge_status([]), do: "skipped"
+  defp purge_status(_tasks), do: "queued"
 
   defp safe_child_path?(root, path) when is_binary(root) and is_binary(path) do
     path != root and String.starts_with?(path, root <> "/")

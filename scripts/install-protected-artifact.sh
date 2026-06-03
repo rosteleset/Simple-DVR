@@ -2613,24 +2613,22 @@ as_service_user() {
   die "runuser is required to run release eval as $SERVICE_USER"
 }
 
-fingerprint_only() {
-  local root
-  root="$(release_root)"
+run_fingerprint_eval() {
+  local root="$1"
+  local format="$2"
+  local output_file="$3"
 
-  local output_file="$WORK_DIR/fingerprint-output"
-
-  log "collecting host fingerprint"
   (
     cd "$root"
     as_service_user env \
       SESAME_DVR_LICENSE_REQUIRED=false \
       SESAME_DVR_PROTECTED_RUNTIME=true \
       SESAME_DVR_VERSION_INFO_REQUIRED=true \
-      SESAME_DVR_FINGERPRINT_FORMAT="$FINGERPRINT_FORMAT" \
+      SESAME_DVR_FINGERPRINT_FORMAT="$format" \
       SESAME_DVR_CONFIG_PATH="$CONFIG_PATH" \
       SESAME_DVR_STATE_DIR="$STATE_DIR" \
       TMPDIR="$TMP_DIR" \
-      RELEASE_TMP="$TMP_DIR/sesame-dvr-release-tmp-fingerprint-$TS" \
+      RELEASE_TMP="$TMP_DIR/sesame-dvr-release-tmp-fingerprint-$TS-$format" \
       ERL_CRASH_DUMP=/dev/null \
       ERL_AFLAGS="+sbwt none +sbwtdcpu none +sbwtdio none" \
       "$root/bin/sesame_dvr" eval "
@@ -2656,11 +2654,115 @@ fingerprint_only() {
         IO.write(output)
       "
   ) > "$output_file"
+}
 
-  cat "$output_file"
+normalize_fingerprint_output() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+input_path = Path(sys.argv[1])
+output_path = Path(sys.argv[2])
+output_format = sys.argv[3]
+
+text = input_path.read_text(encoding="utf-8", errors="replace")
+
+def fingerprint_from_doc(doc):
+    if not isinstance(doc, dict):
+        return None
+    candidates = [
+        doc.get("fingerprint"),
+        (doc.get("snapshot") or {}).get("fingerprint") if isinstance(doc.get("snapshot"), dict) else None,
+    ]
+    for value in candidates:
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+def json_candidates(value):
+    stripped = value.strip()
+    if not stripped:
+        return
+    yield stripped
+    start = stripped.find("{")
+    end = stripped.rfind("}")
+    if start >= 0 and end > start:
+        yield stripped[start : end + 1]
+
+def fingerprint_from_text(value):
+    for candidate in json_candidates(value) or []:
+        try:
+            doc = json.loads(candidate)
+        except Exception:
+            continue
+        fingerprint = fingerprint_from_doc(doc)
+        if fingerprint:
+            return doc, fingerprint
+
+    match = re.search(r'"fingerprint"\s*:\s*"([0-9a-fA-F]{64})"', value)
+    if match:
+        return None, match.group(1).lower()
+
+    match = re.search(r"(?m)^\s*([0-9a-fA-F]{64})\s*$", value)
+    if match:
+        return None, match.group(1).lower()
+
+    return None, None
+
+doc, fingerprint = fingerprint_from_text(text)
+if not fingerprint:
+    raise SystemExit(
+        f"fingerprint-only output does not contain a fingerprint; first bytes={text[:300]!r}"
+    )
+
+output_path.parent.mkdir(parents=True, exist_ok=True)
+
+if output_format == "raw":
+    output_path.write_text(fingerprint + "\n", encoding="utf-8")
+elif output_format == "json":
+    if not isinstance(doc, dict):
+        doc = {
+            "mode": "fingerprint-only",
+            "fingerprint": fingerprint,
+            "snapshot": {"fingerprint": fingerprint},
+        }
+    elif not isinstance(doc.get("fingerprint"), str) or not doc.get("fingerprint", "").strip():
+        doc = dict(doc)
+        doc["fingerprint"] = fingerprint
+
+    output_path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+else:
+    raise SystemExit(f"unsupported fingerprint format: {output_format}")
+PY
+}
+
+fingerprint_only() {
+  local root
+  root="$(release_root)"
+
+  local output_file="$WORK_DIR/fingerprint-output"
+  local normalized_file="$WORK_DIR/fingerprint-normalized-output"
+
+  log "collecting host fingerprint"
+  run_fingerprint_eval "$root" "$FINGERPRINT_FORMAT" "$output_file"
+
+  if ! normalize_fingerprint_output "$output_file" "$normalized_file" "$FINGERPRINT_FORMAT"; then
+    if [[ "$FINGERPRINT_FORMAT" == "json" ]]; then
+      local raw_output_file="$WORK_DIR/fingerprint-raw-output"
+      warn "fingerprint JSON output was invalid; retrying fingerprint collection in raw mode"
+      run_fingerprint_eval "$root" "raw" "$raw_output_file"
+      normalize_fingerprint_output "$raw_output_file" "$normalized_file" "$FINGERPRINT_FORMAT"
+    else
+      die "fingerprint-only output was invalid"
+    fi
+  fi
+
+  cat "$normalized_file"
 
   if [[ -n "$FINGERPRINT_OUTPUT" ]]; then
-    install -D -m 0644 "$output_file" "$FINGERPRINT_OUTPUT"
+    install -D -m 0644 "$normalized_file" "$FINGERPRINT_OUTPUT"
     log "wrote fingerprint output to $FINGERPRINT_OUTPUT"
   fi
 }

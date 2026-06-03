@@ -1524,16 +1524,82 @@ collect_fingerprint_for_anchor() {
     --tmp-dir "$TMP_DIR" \
     "${INSTALLER_ARGS[@]}" > "$WORK_DIR/fingerprint-output.log"
 
-  python3 - "$WORK_DIR/fingerprint-snapshot.json" "$WORK_DIR/fingerprint.txt" <<'PY'
+  if extract_fingerprint_from_output "$WORK_DIR/fingerprint-snapshot.json" "$WORK_DIR/fingerprint-output.log" "$WORK_DIR/fingerprint.txt"; then
+    return 0
+  fi
+
+  warn "fingerprint JSON output was invalid; retrying fingerprint collection in raw mode"
+  "$DOWNLOADED_INSTALLER" \
+    --artifact-dir "$ARTIFACT_DIR" \
+    --fingerprint-only \
+    --fingerprint-output "$WORK_DIR/fingerprint-raw-output.txt" \
+    --fingerprint-format raw \
+    --tmp-dir "$TMP_DIR" \
+    "${INSTALLER_ARGS[@]}" > "$WORK_DIR/fingerprint-raw-stdout.log"
+
+  extract_fingerprint_from_output "$WORK_DIR/fingerprint-raw-output.txt" "$WORK_DIR/fingerprint-raw-stdout.log" "$WORK_DIR/fingerprint.txt"
+}
+
+extract_fingerprint_from_output() {
+  python3 - "$1" "$2" "$3" <<'PY'
 import json
+import re
 import sys
 from pathlib import Path
 
-doc = json.loads(Path(sys.argv[1]).read_text())
-fingerprint = doc.get("fingerprint") or (doc.get("snapshot") or {}).get("fingerprint")
-if not isinstance(fingerprint, str) or not fingerprint.strip():
-    raise SystemExit("fingerprint-only output does not contain fingerprint")
-Path(sys.argv[2]).write_text(fingerprint.strip() + "\n")
+paths = [Path(sys.argv[1]), Path(sys.argv[2])]
+out_path = Path(sys.argv[3])
+
+def text_of(path):
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return ""
+
+def fingerprint_from_doc(doc):
+    if not isinstance(doc, dict):
+        return None
+    candidates = [
+        doc.get("fingerprint"),
+        (doc.get("snapshot") or {}).get("fingerprint") if isinstance(doc.get("snapshot"), dict) else None,
+    ]
+    for value in candidates:
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+def fingerprint_from_text(text):
+    stripped = text.strip()
+    if not stripped:
+        return None
+
+    match = re.search(r'"fingerprint"\s*:\s*"([0-9a-fA-F]{64})"', stripped)
+    if match:
+        return match.group(1).lower()
+
+    for candidate in [stripped, stripped[stripped.find("{"):stripped.rfind("}") + 1] if "{" in stripped and "}" in stripped else ""]:
+        if not candidate:
+            continue
+        try:
+            fingerprint = fingerprint_from_doc(json.loads(candidate))
+        except Exception:
+            fingerprint = None
+        if fingerprint:
+            return fingerprint
+
+    match = re.search(r"(?m)^\\s*([0-9a-fA-F]{64})\\s*$", stripped)
+    return match.group(1).lower() if match else None
+
+samples = []
+for path in paths:
+    text = text_of(path)
+    fingerprint = fingerprint_from_text(text)
+    if fingerprint:
+        out_path.write_text(fingerprint + "\n", encoding="utf-8")
+        raise SystemExit(0)
+    samples.append(f"{path}: {text[:300]!r}")
+
+raise SystemExit("fingerprint-only output does not contain a fingerprint; " + "; ".join(samples))
 PY
 }
 

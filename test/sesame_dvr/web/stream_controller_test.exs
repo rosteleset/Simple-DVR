@@ -14,6 +14,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
   alias SesameDvr.Config.Writer
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
+  alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Web.AdminPassword
@@ -869,11 +870,12 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "name" => camera_name,
              "deleted" => true,
              "archivePurged" => true,
-             "purge" => %{"status" => "deleted", "deletedPaths" => deleted_paths}
+             "purge" => %{"status" => "queued", "queuedPaths" => queued_paths}
            } = Jason.decode!(delete_conn.resp_body)
 
     assert camera_name == camera.name
-    assert deleted_paths >= 3
+    assert queued_paths >= 3
+    assert :ok = DeleteQueue.flush()
     refute File.exists?(camera_segments_dir)
     refute File.exists?(camera_previews_dir)
     refute File.exists?(camera_ingest_dir)
@@ -959,6 +961,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
            } = wait_bulk_job(job_id)
 
     assert camera_name == camera.name
+    assert :ok = DeleteQueue.flush()
     refute File.exists?(camera_segments_dir)
     refute File.exists?(camera_previews_dir)
     refute File.exists?(camera_ingest_dir)
@@ -1232,10 +1235,11 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     assert %{
              "failoverIdentityChange" => %{
-               "archivePurge" => %{"status" => "deleted"}
+               "archivePurge" => %{"status" => "queued"}
              }
            } = Jason.decode!(conn.resp_body)
 
+    assert :ok = DeleteQueue.flush()
     refute File.exists?(archive_file)
   end
 
