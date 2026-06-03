@@ -28,9 +28,9 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   @restart_success_reset_seconds 120
   @startup_start_jitter_max_ms 15_000
   @startup_fast_restart_window_ms 10 * 60_000
-  @startup_restart_base_delay_ms 10_000
-  @startup_restart_backoff_max_ms 60_000
-  @startup_restart_jitter_max_ms 10_000
+  @startup_restart_base_delay_ms 5_000
+  @startup_restart_backoff_max_ms 20_000
+  @startup_restart_jitter_max_ms 5_000
   @start_gate_release_check_ms 1_000
   @start_gate_max_hold_ms 10_000
   @compact_memory_threshold_bytes 1_000_000
@@ -954,7 +954,12 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     configured_delay_ms = max(restart_delay_ms(state), 1)
 
     if startup_fast_restart?(state) do
-      max(configured_delay_ms, @startup_restart_base_delay_ms)
+      # During a full service start many cameras can fail transiently before
+      # routes, NAT tables, or upstream RTSP services settle. The start gate
+      # still limits concurrent attempts, so cap the per-runner backoff here
+      # instead of inheriting a large steady-state reconnect delay and leaving
+      # hundreds of streams idle for minutes after deploy.
+      min(configured_delay_ms, @startup_restart_base_delay_ms)
     else
       configured_delay_ms
     end
