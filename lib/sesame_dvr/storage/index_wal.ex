@@ -17,6 +17,7 @@ defmodule SesameDvr.Storage.IndexWal do
   @default_max_append_bytes 0
   @default_max_record_bytes 0
   @default_max_overlay_heap_bytes 0
+  @default_append_group_concurrency 16
   @replay_chunk_size 1_048_576
 
   def child_spec(opts) do
@@ -339,6 +340,8 @@ defmodule SesameDvr.Storage.IndexWal do
        max_record_bytes: max_record_bytes,
        max_replay_record_bytes: max_replay_record_bytes,
        max_overlay_heap_bytes: max_overlay_heap_bytes,
+       append_group_concurrency:
+         env_int(:append_group_concurrency, @default_append_group_concurrency),
        overlay: overlay,
        replay_stats: replay_stats,
        shards: shards,
@@ -397,6 +400,7 @@ defmodule SesameDvr.Storage.IndexWal do
        lastAppendMicros: state.last_append_us,
        lastAppendAtMs: state.last_append_at_ms,
        lastAppendShards: state.last_append_shards,
+       appendGroupConcurrency: state.append_group_concurrency,
        walBacklog: wal_backlog_stats(state, checkpoints),
        replay: state.replay_stats,
        checkpoints: Checkpoint.stats(state.root, checkpoints),
@@ -524,12 +528,7 @@ defmodule SesameDvr.Storage.IndexWal do
   defp preflight_overlay_budget(_state, _mutations), do: {:ok, nil}
 
   defp finish_append_groups(state, mutations, groups, started_us, preflight_overlay) do
-    results =
-      groups
-      |> Enum.map(fn {index, shard_mutations} ->
-        pid = Map.fetch!(state.shards, index)
-        Shard.append(pid, shard_mutations)
-      end)
+    results = append_groups(state, groups)
 
     case Enum.find(results, &match?({:error, _reason}, &1)) do
       nil ->
@@ -561,6 +560,41 @@ defmodule SesameDvr.Storage.IndexWal do
       {:error, _reason} = error ->
         {error, %{state | append_errors: state.append_errors + 1}}
     end
+  end
+
+  defp append_groups(state, groups) when map_size(groups) <= 1 do
+    Enum.map(groups, fn {index, shard_mutations} ->
+      pid = Map.fetch!(state.shards, index)
+      Shard.append(pid, shard_mutations)
+    end)
+  end
+
+  defp append_groups(state, groups) do
+    concurrency =
+      state.append_group_concurrency
+      |> normalize_int(@default_append_group_concurrency)
+      |> min(map_size(groups))
+      |> max(1)
+
+    groups
+    |> Enum.sort_by(fn {index, _shard_mutations} -> index end)
+    |> Task.async_stream(
+      fn {index, shard_mutations} ->
+        pid = Map.fetch!(state.shards, index)
+        {index, Shard.append(pid, shard_mutations)}
+      end,
+      max_concurrency: concurrency,
+      ordered: false,
+      timeout: 5_100,
+      on_timeout: :kill_task
+    )
+    |> Enum.map(fn
+      {:ok, {_index, result}} ->
+        result
+
+      {:exit, reason} ->
+        {:error, {:index_wal_shard_append_exit, reason}}
+    end)
   end
 
   defp trim_compacted_shards(state, opts) do
