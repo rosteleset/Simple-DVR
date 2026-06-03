@@ -835,6 +835,90 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert after_delete.missingDirs > before_delete.missingDirs
   end
 
+  test "async retention limits unknown directory reconciliation per camera", %{
+    dvr_root: dvr_root
+  } do
+    old_unknown_dirs =
+      Application.get_env(:sesame_dvr, :retention_max_unknown_expired_dirs_per_camera)
+
+    old_dirs = Application.get_env(:sesame_dvr, :retention_max_expired_dirs_per_camera)
+
+    Application.put_env(:sesame_dvr, :retention_max_unknown_expired_dirs_per_camera, 1)
+    Application.put_env(:sesame_dvr, :retention_max_expired_dirs_per_camera, 100)
+
+    on_exit(fn ->
+      restore_app_env(:retention_max_unknown_expired_dirs_per_camera, old_unknown_dirs)
+      restore_app_env(:retention_max_expired_dirs_per_camera, old_dirs)
+    end)
+
+    volume = %Volume{id: "archive-missing-dir-budget", root: Path.join(dvr_root, "volume-budget")}
+
+    camera = %Camera{
+      name: "cam-async-missing-dir-budget",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.01
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired_paths =
+      [
+        ~U[2026-04-27 08:00:00Z],
+        ~U[2026-04-27 09:00:00Z],
+        ~U[2026-04-27 10:00:00Z]
+      ]
+      |> Enum.map(&write_archive_fmp4_segment(segments_root, camera.name, &1))
+
+    assert {:ok, volume_index} = VolumeIndex.rebuild(volume)
+
+    assert {:ok, %{hours: hours} = camera_index} =
+             CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
+
+    hours_without_sizes =
+      Map.new(hours, fn {hour_key, placements} ->
+        placements =
+          Enum.map(placements, fn placement ->
+            placement
+            |> Map.drop([:bytes, :byte_size])
+            |> update_in([:summary], fn
+              summary when is_map(summary) -> Map.delete(summary, :bytes)
+              other -> other
+            end)
+          end)
+
+        {hour_key, placements}
+      end)
+
+    assert {:ok, _saved} =
+             CameraIndex.save(volume, camera.name, %{camera_index | hours: hours_without_sizes})
+
+    volume_index_without_sizes =
+      update_in(volume_index, [:cameras, camera.name], fn summary ->
+        Map.put(summary, :bytes, 0)
+      end)
+
+    assert {:ok, _index} = VolumeIndex.save(volume, volume_index_without_sizes)
+
+    expired_paths
+    |> Enum.map(&Path.dirname/1)
+    |> Enum.uniq()
+    |> Enum.each(&File.rm_rf!/1)
+
+    report =
+      Cleaner.cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async
+      )
+
+    assert %{
+             deleted_dirs: 1,
+             deleted_hours: 1,
+             deleted_bytes_unknown_dirs: 1
+           } = report
+  end
+
   test "does not replan logically deleted summary hours before async index flush", %{
     dvr_root: dvr_root
   } do

@@ -24,6 +24,7 @@ defmodule SesameDvr.Retention.Cleaner do
   @hour_ms 60 * 60 * 1_000
   @preview_file_regex ~r/^(\d{8})_(\d{4})_preview\.(?:mp4|jpg)$/
   @default_max_expired_dirs_per_camera 24
+  @default_max_unknown_expired_dirs_per_camera 2
   @default_max_expired_files_per_camera 2_000
   @retention_catalog_cache_table :sesame_dvr_retention_catalog_cache
   @default_retention_catalog_cache_ttl_ms 300_000
@@ -2747,6 +2748,12 @@ defmodule SesameDvr.Retention.Cleaner do
           :retention_max_expired_dirs_per_camera,
           @default_max_expired_dirs_per_camera
         ),
+      unknown_expired_dirs_left:
+        Application.get_env(
+          :sesame_dvr,
+          :retention_max_unknown_expired_dirs_per_camera,
+          @default_max_unknown_expired_dirs_per_camera
+        ),
       expired_files_left:
         Application.get_env(
           :sesame_dvr,
@@ -3056,6 +3063,19 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp delete_expired_dir(path, result), do: delete_expired_dir(path, result, :unknown)
 
+  defp delete_expired_dir(
+         _path,
+         %{delete_mode: :async, unknown_expired_dirs_left: dirs_left} = result,
+         :unknown
+       )
+       when dirs_left <= 0 do
+    result
+  end
+
+  defp delete_expired_dir(path, %{delete_mode: :async} = result, :unknown) do
+    enqueue_delete_dir(path, result, :unknown)
+  end
+
   defp delete_expired_dir(_path, %{expired_dirs_left: dirs_left} = result, _bytes_estimate)
        when dirs_left <= 0 do
     result
@@ -3099,7 +3119,7 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp delete_expired_hour_dir(hour_key, hour_path, result, bytes_estimate \\ :unknown) do
-    before_dirs_left = result.expired_dirs_left
+    before_deleted_dir_count = result.deleted_dir_count
 
     bytes_estimate =
       cond do
@@ -3115,7 +3135,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
     result = delete_expired_dir(hour_path, result, bytes_estimate)
 
-    if result.expired_dirs_left < before_dirs_left do
+    if result.deleted_dir_count > before_deleted_dir_count do
       Map.update!(result, :deleted_hour_keys, &MapSet.put(&1, hour_key))
     else
       result
@@ -3213,9 +3233,9 @@ defmodule SesameDvr.Retention.Cleaner do
             result
             | deleted?: true,
               deleted_dir_count: result.deleted_dir_count + 1,
-              deleted_bytes: result.deleted_bytes + bytes,
-              expired_dirs_left: result.expired_dirs_left - 1
+              deleted_bytes: result.deleted_bytes + bytes
           }
+          |> decrement_async_dir_budget(bytes_estimate)
 
         if bytes_estimate == :unknown do
           increment_result(result, :deleted_bytes_unknown_dirs, 1)
@@ -3227,6 +3247,14 @@ defmodule SesameDvr.Retention.Cleaner do
       {:error, _reason} ->
         result
     end
+  end
+
+  defp decrement_async_dir_budget(%{unknown_expired_dirs_left: dirs_left} = result, :unknown) do
+    %{result | unknown_expired_dirs_left: max(dirs_left - 1, 0)}
+  end
+
+  defp decrement_async_dir_budget(%{expired_dirs_left: dirs_left} = result, _bytes_estimate) do
+    %{result | expired_dirs_left: max(dirs_left - 1, 0)}
   end
 
   defp enqueue_delete_file(path, result, bytes_estimate) do
