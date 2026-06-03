@@ -770,12 +770,6 @@ defmodule SesameDvr.Retention.Scheduler do
         # for the ordinary cursor cadence.
         min(acc, budget_cursor_catchup_delay_ms())
 
-      :delete_work, acc ->
-        # The cleaner can also stop because max_cameras_per_tick ended the
-        # current slice before budget_exhausted is set. Finding delete work in
-        # such a partial cursor pass is enough signal to continue promptly.
-        min(acc, budget_cursor_catchup_delay_ms())
-
       :volume_high_usage, acc ->
         # High usage means "speed up before write-stop", not "scan continuously".
         # Keep EDQUOT/full disks on the emergency cadence, but pace high-usage
