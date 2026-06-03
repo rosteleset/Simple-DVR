@@ -44,7 +44,15 @@ defmodule SesameDvr.Storage.IndexWal do
   end
 
   def append(server, mutations, opts) when is_atom(server) or is_pid(server) do
-    GenServer.call(server, {:append, List.wrap(mutations)}, Keyword.get(opts, :timeout, 30_000))
+    timeout = Keyword.get(opts, :timeout, 30_000)
+
+    with {:ok, target} <- append_target(server),
+         true <- direct_append_safe?(target) do
+      append_direct(target, mutations, timeout)
+    else
+      _fallback ->
+        GenServer.call(server, {:append, List.wrap(mutations)}, timeout)
+    end
   end
 
   def append_required(mutations, opts \\ []) do
@@ -332,31 +340,41 @@ defmodule SesameDvr.Storage.IndexWal do
         {index, pid}
       end)
 
-    {:ok,
-     %{
-       root: root,
-       shard_count: shard_count,
-       max_append_bytes: max_append_bytes,
-       max_record_bytes: max_record_bytes,
-       max_replay_record_bytes: max_replay_record_bytes,
-       max_overlay_heap_bytes: max_overlay_heap_bytes,
-       append_group_concurrency:
-         env_int(:append_group_concurrency, @default_append_group_concurrency),
-       overlay: overlay,
-       replay_stats: replay_stats,
-       shards: shards,
-       wal_file_bytes_by_shard: wal_file_bytes_by_shard(replay_stats),
-       appended_mutations: 0,
-       appended_bytes: 0,
-       append_errors: 0,
-       overlay_limit_errors: 0,
-       append_count: 0,
-       append_total_us: 0,
-       append_max_us: 0,
-       last_append_us: 0,
-       last_append_at_ms: nil,
-       last_append_shards: 0
-     }}
+    state = %{
+      root: root,
+      shard_count: shard_count,
+      max_append_bytes: max_append_bytes,
+      max_record_bytes: max_record_bytes,
+      max_replay_record_bytes: max_replay_record_bytes,
+      max_overlay_heap_bytes: max_overlay_heap_bytes,
+      append_group_concurrency:
+        env_int(:append_group_concurrency, @default_append_group_concurrency),
+      overlay: overlay,
+      replay_stats: replay_stats,
+      shards: shards,
+      wal_file_bytes_by_shard: wal_file_bytes_by_shard(replay_stats),
+      appended_mutations: 0,
+      appended_bytes: 0,
+      append_errors: 0,
+      overlay_limit_errors: 0,
+      append_count: 0,
+      append_total_us: 0,
+      append_max_us: 0,
+      last_append_us: 0,
+      last_append_at_ms: nil,
+      last_append_shards: 0
+    }
+
+    {:ok, publish_append_target(Keyword.get(opts, :name, __MODULE__), state)}
+  end
+
+  @impl true
+  def terminate(_reason, state) do
+    state
+    |> Map.get(:append_target_keys, [])
+    |> Enum.each(&:persistent_term.erase/1)
+
+    :ok
   end
 
   @impl true
@@ -372,6 +390,20 @@ defmodule SesameDvr.Storage.IndexWal do
       {:error, _reason} = error ->
         {:reply, error, %{state | append_errors: state.append_errors + 1}}
     end
+  end
+
+  def handle_call({:finish_direct_append, mutations, results, started_us}, _from, state)
+      when is_list(mutations) and is_list(results) and is_integer(started_us) do
+    {reply, state} =
+      state
+      |> finish_append_results(mutations, results, started_us, nil)
+      |> normalize_append_reply()
+
+    {:reply, reply, state}
+  end
+
+  def handle_call(:record_append_error, _from, state) do
+    {:reply, :ok, %{state | append_errors: state.append_errors + 1}}
   end
 
   def handle_call(:stats, _from, state) do
@@ -460,6 +492,72 @@ defmodule SesameDvr.Storage.IndexWal do
     {:reply, LogicalView.apply_hour_index(state.overlay, volume, index, opts), state}
   end
 
+  defp append_direct(target, mutations, timeout) do
+    case normalize_mutations(List.wrap(mutations)) do
+      {:ok, []} ->
+        {:ok, %{mutations: 0, bytes: 0, shards: 0}}
+
+      {:ok, mutations} ->
+        started_us = System.monotonic_time(:microsecond)
+        groups = Enum.group_by(mutations, &shard_index(&1, target.shard_count))
+        results = append_groups_direct(target, groups)
+
+        GenServer.call(
+          target.owner_pid,
+          {:finish_direct_append, mutations, results, started_us},
+          timeout
+        )
+
+      {:error, _reason} = error ->
+        record_direct_append_error(target, timeout)
+        error
+    end
+  end
+
+  defp append_groups_direct(target, groups) when map_size(groups) <= 1 do
+    Enum.map(groups, fn {index, shard_mutations} ->
+      pid = Map.fetch!(target.shards, index)
+      safe_shard_append(pid, shard_mutations)
+    end)
+  end
+
+  defp append_groups_direct(target, groups) do
+    concurrency =
+      target.append_group_concurrency
+      |> normalize_int(@default_append_group_concurrency)
+      |> min(map_size(groups))
+      |> max(1)
+
+    groups
+    |> Enum.sort_by(fn {index, _shard_mutations} -> index end)
+    |> Task.async_stream(
+      fn {index, shard_mutations} ->
+        pid = Map.fetch!(target.shards, index)
+        {index, safe_shard_append(pid, shard_mutations)}
+      end,
+      max_concurrency: concurrency,
+      ordered: false,
+      timeout: 5_100,
+      on_timeout: :kill_task
+    )
+    |> Enum.map(fn
+      {:ok, {_index, result}} -> result
+      {:exit, reason} -> {:error, {:index_wal_shard_append_exit, reason}}
+    end)
+  end
+
+  defp safe_shard_append(pid, shard_mutations) do
+    Shard.append(pid, shard_mutations)
+  catch
+    :exit, reason -> {:error, {:index_wal_shard_append_exit, reason}}
+  end
+
+  defp record_direct_append_error(%{owner_pid: owner_pid}, timeout) do
+    GenServer.call(owner_pid, :record_append_error, min(normalize_int(timeout, 5_000), 5_000))
+  catch
+    :exit, _reason -> :ok
+  end
+
   defp append_mutations(state, mutations) do
     started_us = System.monotonic_time(:microsecond)
     groups = Enum.group_by(mutations, &shard_index(&1, state.shard_count))
@@ -533,7 +631,10 @@ defmodule SesameDvr.Storage.IndexWal do
 
   defp finish_append_groups(state, mutations, groups, started_us, preflight_overlay) do
     results = append_groups(state, groups)
+    finish_append_results(state, mutations, results, started_us, preflight_overlay)
+  end
 
+  defp finish_append_results(state, mutations, results, started_us, preflight_overlay) do
     case Enum.find(results, &match?({:error, _reason}, &1)) do
       nil ->
         duration_us = System.monotonic_time(:microsecond) - started_us
@@ -731,6 +832,68 @@ defmodule SesameDvr.Storage.IndexWal do
       "index-wal"
     ])
   end
+
+  defp publish_append_target(name, state) do
+    target = %{
+      owner_pid: self(),
+      shard_count: state.shard_count,
+      max_append_bytes: state.max_append_bytes,
+      max_record_bytes: state.max_record_bytes,
+      max_overlay_heap_bytes: state.max_overlay_heap_bytes,
+      append_group_concurrency: state.append_group_concurrency,
+      shards: state.shards
+    }
+
+    keys =
+      [append_target_key(self())]
+      |> maybe_append_name_target_key(name)
+
+    Enum.each(keys, &:persistent_term.put(&1, target))
+
+    Map.put(state, :append_target_keys, keys)
+  end
+
+  defp maybe_append_name_target_key(keys, name) when is_atom(name),
+    do: [append_target_key(name) | keys]
+
+  defp maybe_append_name_target_key(keys, _name), do: keys
+
+  defp append_target(server) do
+    case running_pid(server) do
+      owner_pid when is_pid(owner_pid) ->
+        [append_target_key(server), append_target_key(owner_pid)]
+        |> Enum.uniq()
+        |> Enum.find_value(:error, &lookup_append_target(&1, owner_pid))
+
+      _not_running ->
+        :error
+    end
+  end
+
+  defp lookup_append_target(key, owner_pid) do
+    case :persistent_term.get(key, nil) do
+      %{owner_pid: ^owner_pid, shards: shards} = target when is_map(shards) ->
+        if append_target_alive?(target), do: {:ok, target}, else: nil
+
+      _missing_or_stale ->
+        nil
+    end
+  end
+
+  defp append_target_alive?(%{shards: shards}) do
+    Enum.all?(shards, fn {_index, pid} -> is_pid(pid) and Process.alive?(pid) end)
+  end
+
+  defp direct_append_safe?(%{
+         max_append_bytes: 0,
+         max_record_bytes: 0,
+         max_overlay_heap_bytes: 0
+       }),
+       do: true
+
+  defp direct_append_safe?(_target), do: false
+
+  defp append_target_key(server), do: {__MODULE__, :append_target, server}
 
   defp running_pid(pid) when is_pid(pid), do: if(Process.alive?(pid), do: pid)
 
