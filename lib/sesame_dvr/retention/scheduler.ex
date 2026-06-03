@@ -43,7 +43,6 @@ defmodule SesameDvr.Retention.Scheduler do
   @default_delete_unknown_dir_backlog_pause_pending 20_000
   @default_delete_unknown_dir_backlog_resume_pending 5_000
   @default_delete_backlog_cursor_catchup_delay_ms 30_000
-  @default_budget_cursor_catchup_delay_ms 30_000
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -756,30 +755,22 @@ defmodule SesameDvr.Retention.Scheduler do
       urgent_catchup?(reasons) ->
         min(delay_ms, @urgent_cursor_catchup_delay_ms)
 
-      true ->
-        cursor_pacing_delay_ms(reasons, delay_ms)
-    end
-  end
+      :delete_work in reasons ->
+        # A partial cursor pass that found delete work should continue on the
+        # normal retention catch-up cadence instead of waiting for the slower
+        # cursor cadence.
+        min(delay_ms, catchup_delay_ms(reasons))
 
-  defp cursor_pacing_delay_ms(reasons, delay_ms) do
-    Enum.reduce(reasons, delay_ms, fn
-      :budget, acc ->
-        # Budget exhaustion is a positive signal that the planner stopped with
-        # known work still available. If DeleteQueue is not under backlog
-        # pressure, schedule the next planning slice promptly instead of waiting
-        # for the ordinary cursor cadence.
-        min(acc, budget_cursor_catchup_delay_ms())
-
-      :volume_high_usage, acc ->
+      :volume_high_usage in reasons ->
         # High usage means "speed up before write-stop", not "scan continuously".
         # Keep EDQUOT/full disks on the emergency cadence, but pace high-usage
         # cursor passes so the async delete queue can drain instead of growing
         # a large in-memory task backlog.
-        min(acc, volume_pressure_cursor_catchup_delay_ms())
+        min(delay_ms, volume_pressure_cursor_catchup_delay_ms())
 
-      _reason, acc ->
-        acc
-    end)
+      true ->
+        delay_ms
+    end
   end
 
   if Code.ensure_loaded?(Mix) and function_exported?(Mix, :env, 0) and Mix.env() == :test do
@@ -826,16 +817,6 @@ defmodule SesameDvr.Retention.Scheduler do
       effective_pending >= delete_backlog_hard_pause_pending() ->
         true
 
-      stale_delete_backlog_snapshot?(stats) and not active_delete_backlog_snapshot?(stats) ->
-        # Stale stats are useful as a hard-pressure circuit breaker, and a
-        # stale snapshot with active delete workers still means DeleteQueue is
-        # busy. But an idle stale snapshot is not reliable enough to extend the
-        # normal backlog hysteresis: on a busy node DeleteQueue can drain a
-        # 10k-task burst in seconds while the cached snapshot still reports
-        # that old burst and a stats timeout. Trusting that idle stale backlog
-        # inserts a false planner pause even though the real queue is empty.
-        false
-
       delete_backlog_hysteresis_active?(state) ->
         # Once retention entered backlog protection, keep the planner paused
         # until real physical work has drained to the resume threshold. Unknown
@@ -875,7 +856,8 @@ defmodule SesameDvr.Retention.Scheduler do
     end
   end
 
-  defp delete_backlog_pressure_from_stats?(%{error: _reason}, _state), do: false
+  defp delete_backlog_pressure_from_stats?(%{error: _reason}, state),
+    do: delete_backlog_hysteresis_active?(state)
 
   defp delete_backlog_pressure_from_stats?(_stats, _state), do: false
 
@@ -900,19 +882,6 @@ defmodule SesameDvr.Retention.Scheduler do
   end
 
   defp delete_backlog_unknown_dir_pending(_stats), do: 0
-
-  defp stale_delete_backlog_snapshot?(%{stale: true}), do: true
-  defp stale_delete_backlog_snapshot?(_stats), do: false
-
-  defp active_delete_backlog_snapshot?(stats) when is_map(stats) do
-    active_deletes = Map.get(stats, :activeDeletes)
-    active_tasks = Map.get(stats, :activeDeleteTasks)
-
-    (is_integer(active_deletes) and active_deletes > 0) or
-      (is_integer(active_tasks) and active_tasks > 0)
-  end
-
-  defp active_delete_backlog_snapshot?(_stats), do: false
 
   defp idle_delete_backlog_snapshot?(%{stale: true}), do: false
 
@@ -1022,16 +991,6 @@ defmodule SesameDvr.Retention.Scheduler do
          ) do
       value when is_integer(value) and value > 0 -> value
       _other -> @default_delete_backlog_cursor_catchup_delay_ms
-    end
-  end
-
-  defp budget_cursor_catchup_delay_ms do
-    case configured_int(
-           :retention_budget_cursor_catchup_delay_ms,
-           @default_budget_cursor_catchup_delay_ms
-         ) do
-      value when is_integer(value) and value > 0 -> value
-      _other -> @default_budget_cursor_catchup_delay_ms
     end
   end
 
