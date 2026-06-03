@@ -4,6 +4,7 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.DVR.MP4SegmentInfo
+  alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Timelapse.Generator
 
@@ -510,6 +511,46 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     assert File.exists?(fresh_path)
     assert report.deleted_files == 2
     assert report.mode == :timelapse
+  end
+
+  test "bounded async cleanup enqueues expired timelapse hour dirs", %{root: root} do
+    {config, camera, volume} = timelapse_config(root, retention_days: "1h")
+    old_slot_ms = 1_777_888_800_000
+    older_slot_ms = 1_777_892_400_000
+    fresh_slot_ms = 1_777_896_000_000
+
+    old_path =
+      write_timelapse_frame(volume, camera.name, "2026/05/04/10", old_slot_ms, old_slot_ms)
+
+    older_path =
+      write_timelapse_frame(volume, camera.name, "2026/05/04/11", older_slot_ms, older_slot_ms)
+
+    fresh_path =
+      write_timelapse_frame(volume, camera.name, "2026/05/04/12", fresh_slot_ms, fresh_slot_ms)
+
+    if is_nil(DeleteQueue.pid()) do
+      start_supervised!(
+        {DeleteQueue, drain_interval_ms: 60_000, fast_drain_interval_ms: 60_000, max_workers: 1}
+      )
+    end
+
+    before_stats = DeleteQueue.stats()
+
+    report =
+      Generator.cleanup_with_report(config, fresh_slot_ms + 10_000,
+        delete_mode: :async,
+        max_hours_per_volume: 1
+      )
+
+    after_stats = DeleteQueue.stats()
+
+    assert report.deleted_dirs == 1
+    assert report.deleted_files == 0
+    assert report.mode == :timelapse
+    assert after_stats.enqueuedDirs >= before_stats.enqueuedDirs + 1
+    assert File.exists?(old_path)
+    assert File.exists?(older_path)
+    assert File.exists?(fresh_path)
   end
 
   test "cleans retained raw timelapse frames covered by a chunk", %{root: root} do
