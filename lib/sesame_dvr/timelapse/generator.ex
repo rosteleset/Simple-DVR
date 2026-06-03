@@ -425,13 +425,9 @@ defmodule SesameDvr.Timelapse.Generator do
       )
 
     raw_entries =
-      if chunk_records != [] do
-        timelapse_raw_tail_entries(config, camera, start_ms, end_ms, chunk_records)
-      else
-        config
-        |> timelapse_entries(camera.name, start_ms, end_ms)
-        |> reject_timelapse_entries_covered_by_chunks(chunk_records)
-      end
+      config
+      |> timelapse_entries(camera.name, start_ms, end_ms)
+      |> reject_timelapse_entries_covered_by_chunks(chunk_records)
 
     chunk_entries =
       chunk_records
@@ -462,26 +458,6 @@ defmodule SesameDvr.Timelapse.Generator do
 
     (chunk_entries ++ raw_entries)
     |> Enum.sort_by(&Map.get(&1, :sort_unix_ms, 0))
-  end
-
-  defp timelapse_raw_tail_entries(config, camera, start_ms, end_ms, chunk_records) do
-    latest_chunk_end_ms =
-      chunk_records
-      |> Enum.map(&Map.get(&1, :end_unix_ms))
-      |> Enum.filter(&is_integer/1)
-      |> Enum.max(fn -> nil end)
-
-    with tail_start_ms when is_integer(tail_start_ms) <- latest_chunk_end_ms,
-         from_ms <-
-           if(is_integer(start_ms), do: max(start_ms, tail_start_ms), else: tail_start_ms),
-         to_ms <- end_ms || System.system_time(:millisecond),
-         true <- is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms do
-      config
-      |> timelapse_entries(camera.name, from_ms, to_ms)
-      |> reject_timelapse_entries_covered_by_chunks(chunk_records)
-    else
-      _other -> []
-    end
   end
 
   defp timelapse_entry_from_file(volume, hour_path, relative_prefix, filename) do

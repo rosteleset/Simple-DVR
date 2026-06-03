@@ -318,6 +318,57 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     assert Enum.all?(raw_paths, &(not File.exists?(&1)))
   end
 
+  test "packs closed raw gaps before prepared chunks without exposing live tail", %{root: root} do
+    use_sync_timelapse_playlist_pack()
+
+    {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 1)
+    start_slot_ms = 1_777_896_000_000
+
+    raw_gap_paths =
+      for index <- 0..3 do
+        slot_ms = start_slot_ms + index * 60_000
+        write_timelapse_frame(volume, camera.name, "2026/05/04/12", slot_ms, slot_ms)
+      end
+
+    existing_chunk =
+      write_timelapse_chunk(
+        volume,
+        camera.name,
+        "2026/05/04/12",
+        start_slot_ms + 4 * 60_000,
+        start_slot_ms + 7 * 60_000,
+        4
+      )
+
+    live_tail_paths =
+      for index <- 8..9 do
+        slot_ms = start_slot_ms + index * 60_000
+        write_timelapse_frame(volume, camera.name, "2026/05/04/12", slot_ms, slot_ms)
+      end
+
+    test_pid = self()
+
+    Application.put_env(:sesame_dvr, :timelapse_chunk_export_fun, fn input_paths,
+                                                                     output_path,
+                                                                     frame_duration ->
+      send(test_pid, {:timelapse_chunk_export, input_paths, output_path, frame_duration})
+      File.write!(output_path, valid_fmp4())
+      :ok
+    end)
+
+    assert {:ok, playlist} = Generator.playlist(config, camera)
+
+    assert_receive {:timelapse_chunk_export, input_paths, gap_chunk_path, frame_duration}
+    assert input_paths == raw_gap_paths
+    assert_in_delta frame_duration, 1.0, 0.001
+    assert playlist =~ Path.basename(existing_chunk)
+    assert playlist =~ Path.basename(final_chunk_path(gap_chunk_path))
+    refute playlist =~ "_timelapse.mp4"
+    assert Enum.all?(raw_gap_paths, &(not File.exists?(&1)))
+    assert Enum.all?(live_tail_paths, &File.exists?/1)
+    refute_receive {:timelapse_chunk_export, _, _, _}, 50
+  end
+
   test "packs completed timelapse chunks across volumes and hours", %{root: root} do
     {config, camera, [volume_a, volume_b]} =
       timelapse_multi_volume_config(root,
