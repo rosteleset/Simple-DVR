@@ -20,6 +20,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   @default_drain_interval_ms 15_000
   @default_max_ops_per_drain 5_000
   @default_max_dirs_per_drain 256
+  @default_max_dirs_per_worker 16
   @default_max_drain_ms 2_000
   @default_max_workers 1
   @default_max_tasks_per_worker 256
@@ -165,6 +166,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
             @default_max_dirs_per_drain,
             1
           ),
+        max_dirs_per_worker:
+          option_int(
+            opts,
+            :max_dirs_per_worker,
+            :retention_delete_queue_max_dirs_per_worker,
+            @default_max_dirs_per_worker,
+            1
+          ),
         max_drain_ms:
           option_int(
             opts,
@@ -283,6 +292,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       fastDrainIntervalMs: state.fast_drain_interval_ms,
       maxOpsPerDrain: state.max_ops_per_drain,
       maxDirsPerDrain: state.max_dirs_per_drain,
+      maxDirsPerWorker: state.max_dirs_per_worker,
       maxDrainMs: state.max_drain_ms,
       maxWorkers: state.max_workers,
       maxWorkersSource: Atom.to_string(state.max_workers_source),
@@ -972,11 +982,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp consume_budget(_task, budget), do: %{budget | ops: budget.ops - 1}
 
   defp pop_worker_batch(state, tasks, budget, volume_key) do
+    batch_type = worker_batch_type(tasks)
+
     cond do
-      batch_contains_dir?(tasks) ->
+      length(tasks) >= state.max_tasks_per_worker ->
         {Enum.reverse(tasks), state, budget}
 
-      length(tasks) >= state.max_tasks_per_worker ->
+      batch_type == :dir and length(tasks) >= state.max_dirs_per_worker ->
         {Enum.reverse(tasks), state, budget}
 
       budget.ops <= 0 ->
@@ -990,7 +1002,11 @@ defmodule SesameDvr.Retention.DeleteQueue do
           {:blocked, state} ->
             {Enum.reverse(tasks), state, budget}
 
-          {%{type: :dir} = task, state} ->
+          {%{type: task_type} = task, state} when task_type != batch_type ->
+            # Missing indexed hour directories can arrive in long waves after a
+            # catalog repair. Batch dirs with dirs to reduce worker/result
+            # churn, but never mix dirs and files: directory rm_rf is the
+            # pressure-relief path and must stay ahead of segment-level files.
             {Enum.reverse(tasks), put_front_task(state, task), budget}
 
           {task, state} ->
@@ -999,9 +1015,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
-  defp batch_contains_dir?(tasks) do
-    Enum.any?(tasks, &match?(%{type: :dir}, &1))
-  end
+  defp worker_batch_type([%{type: type} | _tasks]), do: type
+  defp worker_batch_type(_tasks), do: nil
 
   defp pop_same_volume_task(state, volume_key, budget) do
     case pop_task_from_volume(state, volume_key) do
