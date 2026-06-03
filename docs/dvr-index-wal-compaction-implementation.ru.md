@@ -79,12 +79,19 @@
   блокировать hot path дольше, чем сама materialization. В `overlayRefresh`
   возвращается `skipped=true, reason=:truncated_replay`; полный refresh
   выполняется на неусечённом проходе, когда compactor догнал tail.
-- Default compaction batch для worker и one-shot compactor снижен до 25 hour
-  keys / 25 camera keys. На node1 с 1017 потоками clean-tail canary показал,
+- Default compaction batch для worker и one-shot compactor снижен до 10 hour
+  keys / 10 camera keys. На node1 с 1017 потоками clean-tail canary показал,
   что 100-key batch даже без refresh storm даёт слишком длинные проходы и CPU
-  spikes; 25-key batch держит WAL backlog в малых MB и даёт короткие
-  checkpoint'ы. Больше batch можно включать только явными
+  spikes; 25-key batch держит WAL backlog в малых MB, но всё ещё даёт
+  повторяемые CPU spikes выше live gate. Больше batch можно включать только
+  явными
   `SESAME_DVR_INDEX_WAL_COMPACTOR_MAX_HOURS/MAX_CAMERAS`.
+- Compactor worker теперь по умолчанию уважает delete backlog pressure:
+  `max_delete_queue_pending=1000`, `resume_delete_queue_pending=250`,
+  `pressure_interval_ms=30000`. Это не даёт compactor конкурировать с
+  retention delete queue после restart/catch-up. Чтобы WAL tail не рос
+  бесконечно, pressure bypass'ится, когда pending WAL backlog достигает
+  `128MB` (`SESAME_DVR_INDEX_WAL_COMPACTOR_MAX_PRESSURE_WAL_BACKLOG_BYTES`).
 - После успешной compaction worker может trim'ить compacted WAL tail.
 - Compactor worker накапливает `materializedTotals` в stats для live
   диагностики: archive hour/camera/volume writes, preview refreshes,
@@ -232,6 +239,15 @@ snapshot flush path, чтобы не потерять tombstone/update.
   по 500 ms на каждый процесс. Index WAL snapshot собирается параллельно с
   коротким timeout; если WAL GenServer занят, статус остаётся доступным как
   `processRunning=true, status="timeout"` вместо длинного API ответа.
+- Live canary 2026-06-04:
+  - `25/25 @ 60s` подтвердил быстрый status и короткие 2.5-3.5s проходы, но
+    дал CPU spikes 39-47%.
+  - `15/15 @ 30s` держал backlog ниже, но из-за более частых проходов и
+    конкуренции с delete queue дал spikes до 75-79% и API до 1.2s.
+  - `10/10 @ 60s` с delete pressure gate держал API <0.62s и CPU обычно
+    30-36% на 950+ archiveWriting, но compactor корректно не стартовал при
+    delete backlog ~3.5k; поэтому нужен WAL backlog override, а не только
+    delete-pressure skip.
 
 ## TODO: снятие текущих ограничений
 

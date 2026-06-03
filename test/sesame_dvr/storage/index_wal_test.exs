@@ -2724,6 +2724,41 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert {:ok, %{mutations: [_still_pending]}} = IndexWal.replay(root, from_checkpoint: true)
   end
 
+  test "compactor worker bypasses delete pressure when WAL backlog reaches cap" do
+    state = %{
+      pressure_check_fun: nil,
+      last_wal_backlog: %{pendingBytes: 127},
+      max_pressure_wal_backlog_bytes: 128,
+      max_delete_queue_pending: 1,
+      resume_delete_queue_pending: 0,
+      pressure_active?: false,
+      delete_queue_stats_timeout_ms: 5
+    }
+
+    assert {:pressure,
+            %{
+              source: :delete_queue,
+              reason: :max_pending,
+              pending: 2,
+              maxPending: 1,
+              resumePending: 0
+            }} =
+             CompactorWorker.pressure_status_for_test(state, %{
+               pending: 2,
+               running: true,
+               stale: false
+             })
+
+    assert :ok =
+             state
+             |> Map.put(:last_wal_backlog, %{pendingBytes: 128})
+             |> CompactorWorker.pressure_status_for_test(%{
+               pending: 2,
+               running: true,
+               stale: false
+             })
+  end
+
   test "compactor worker skips empty WAL auto ticks but keeps run_once forced", %{root: root} do
     worker_name =
       Module.concat(__MODULE__, "EmptyCompactorWorker#{System.unique_integer([:positive])}")

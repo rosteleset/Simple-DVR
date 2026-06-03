@@ -11,9 +11,11 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
   @default_interval_ms 60_000
   @default_initial_delay_ms 60_000
   @default_call_timeout_ms 60_000
-  @default_pressure_interval_ms 300_000
-  @default_max_delete_queue_pending 100_000
+  @default_pressure_interval_ms 30_000
+  @default_max_delete_queue_pending 1_000
+  @default_resume_delete_queue_pending 250
   @default_delete_queue_stats_timeout_ms 500
+  @default_max_pressure_wal_backlog_bytes 128 * 1024 * 1024
   @default_wal_stats_timeout_ms 500
   @default_refresh_overlay_timeout_ms 60_000
   @default_max_mutations 10_000
@@ -64,7 +66,7 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
       opts
       |> option_int(
         :resume_delete_queue_pending,
-        env_int(:resume_delete_queue_pending, div(max_delete_queue_pending, 2))
+        env_int(:resume_delete_queue_pending, @default_resume_delete_queue_pending)
       )
       |> min(max_delete_queue_pending)
 
@@ -79,6 +81,15 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
       max_cameras: option_int(opts, :max_cameras, env_int(:max_cameras, @default_max_cameras)),
       max_wall_ms: option_int(opts, :max_wall_ms, env_int(:max_wall_ms, 0)),
       max_written_bytes: option_int(opts, :max_written_bytes, env_int(:max_written_bytes, 0)),
+      max_pressure_wal_backlog_bytes:
+        option_int(
+          opts,
+          :max_pressure_wal_backlog_bytes,
+          env_int(
+            :max_pressure_wal_backlog_bytes,
+            @default_max_pressure_wal_backlog_bytes
+          )
+        ),
       max_overlay_heap_bytes:
         option_int(opts, :max_overlay_heap_bytes, env_int(:max_overlay_heap_bytes, 0)),
       max_replay_record_bytes:
@@ -326,6 +337,7 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
       pressureIntervalMs: state.pressure_interval_ms,
       maxDeleteQueuePending: state.max_delete_queue_pending,
       resumeDeleteQueuePending: state.resume_delete_queue_pending,
+      maxPressureWalBacklogBytes: state.max_pressure_wal_backlog_bytes,
       deleteQueueStatsTimeoutMs: state.delete_queue_stats_timeout_ms,
       lastResult: state.last_result,
       lastTrimResult: state.last_trim_result,
@@ -384,7 +396,10 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
     :exit, _reason -> :unknown
   end
 
-  defp pressure_status(%{pressure_check_fun: fun} = state) when is_function(fun, 1) do
+  defp pressure_status(state), do: pressure_status(state, &DeleteQueue.stats/1)
+
+  defp pressure_status(%{pressure_check_fun: fun} = state, _delete_queue_stats_fun)
+       when is_function(fun, 1) do
     state
     |> fun.()
     |> normalize_pressure_status()
@@ -394,13 +409,27 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
     kind, reason -> {:pressure, %{source: :custom, reason: {kind, reason}}}
   end
 
-  defp pressure_status(%{max_delete_queue_pending: max_pending})
+  # DeleteQueue pressure protects retention catch-up only while the WAL tail is
+  # bounded. Once the tail reaches this cap, compaction must run so we do not
+  # trade short CPU relief for unbounded disk growth.
+  defp pressure_status(
+         %{
+           last_wal_backlog: %{pendingBytes: pending_bytes},
+           max_pressure_wal_backlog_bytes: max_bytes
+         },
+         _delete_queue_stats_fun
+       )
+       when is_integer(pending_bytes) and is_integer(max_bytes) and max_bytes > 0 and
+              pending_bytes >= max_bytes,
+       do: :ok
+
+  defp pressure_status(%{max_delete_queue_pending: max_pending}, _delete_queue_stats_fun)
        when not is_integer(max_pending) or max_pending <= 0,
        do: :ok
 
-  defp pressure_status(state) do
+  defp pressure_status(state, delete_queue_stats_fun) do
     state.delete_queue_stats_timeout_ms
-    |> DeleteQueue.stats()
+    |> delete_queue_stats_fun.()
     |> delete_queue_pressure_status(state)
   end
 
@@ -463,6 +492,12 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
         last_wal_backlog: backlog,
         last_empty_at_ms: System.system_time(:millisecond)
     }
+  end
+
+  if Code.ensure_loaded?(Mix) and function_exported?(Mix, :env, 0) and Mix.env() == :test do
+    def pressure_status_for_test(state, delete_queue_stats) when is_map(state) do
+      pressure_status(state, fn _timeout -> delete_queue_stats end)
+    end
   end
 
   defp default_root do
