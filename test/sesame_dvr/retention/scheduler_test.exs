@@ -311,6 +311,28 @@ defmodule SesameDvr.Retention.SchedulerTest do
     assert next_state.retention_cursor == 145
   end
 
+  test "runs next cursor slice promptly when partial cursor finds delete work" do
+    config = %{cleanup_interval_minutes: 5}
+    state = %{catchup_count: 0, retention_cursor: 25}
+
+    assert {25_000, next_state, "cursor,delete_work"} =
+             Scheduler.next_schedule_for_test(
+               config,
+               %{
+                 cursor_complete: 0,
+                 next_camera_cursor: 50,
+                 budget_exhausted: 0,
+                 deleted_dirs: 12,
+                 deleted_bytes: 0
+               },
+               state,
+               5_000
+             )
+
+    assert next_state.catchup_count == 0
+    assert next_state.retention_cursor == 50
+  end
+
   test "keeps delete backlog pause after tick completion" do
     assert Scheduler.catchup_schedule_delay_ms_for_test(120_000, 12_500, [
              :cursor,
