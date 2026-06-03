@@ -18,6 +18,7 @@ defmodule SesameDvr.Storage.IndexWalTest do
   alias SesameDvr.Storage.PreviewCameraIndex
   alias SesameDvr.Storage.PreviewHourIndex
   alias SesameDvr.Storage.PreviewIndexCache
+  alias SesameDvr.Storage.TimelapseCameraIndex
   alias SesameDvr.Storage.VolumeIndex
 
   setup do
@@ -2029,13 +2030,23 @@ defmodule SesameDvr.Storage.IndexWalTest do
              {:error, :preview_not_found}
   end
 
-  test "compactor checkpoints scan-backed timelapse WAL tail", %{root: root} do
+  test "compactor materializes timelapse WAL tail into timelapse indexes", %{root: root} do
     start_supervised!({IndexWal, root: root, shard_count: 1})
 
     volume = %Volume{id: "archive-compact-timelapse", root: Path.join(root, "volume-timelapse")}
     camera_name = "cam-compact-timelapse"
     hour_key = "2026/06/03/10"
     unix_ms = DateTime.to_unix(~U[2026-06-03 10:00:00Z], :millisecond)
+    filename = "#{unix_ms}_#{unix_ms}_timelapse.mp4"
+    relative = Path.join(hour_key, filename)
+
+    timelapse_path =
+      volume
+      |> SesameDvr.Storage.ArchiveStorage.timelapse_hour_path(camera_name, hour_key)
+      |> Path.join(filename)
+
+    File.mkdir_p!(Path.dirname(timelapse_path))
+    File.write!(timelapse_path, "timelapse")
 
     assert {:ok, %{mutations: 1}} =
              IndexWal.append(%{
@@ -2043,17 +2054,61 @@ defmodule SesameDvr.Storage.IndexWalTest do
                volume_id: volume.id,
                camera_name: camera_name,
                hour_key: hour_key,
-               filename: "#{unix_ms}_#{unix_ms}_timelapse.mp4",
+               filename: filename,
                unix_ms: unix_ms,
                generation: 1,
+               segment: %{
+                 kind: :raw,
+                 filename: filename,
+                 relative: relative,
+                 slot_unix_ms: unix_ms,
+                 source_unix_ms: unix_ms,
+                 unix_ms: unix_ms,
+                 size: 9
+               },
                metadata: %{volume_root: volume.root}
              })
 
     assert {:ok, result} = IndexWal.compact_once(root, segment_duration: 4)
     assert result.checkpointed
     assert result.timelapse_hours == 1
-    assert result.materialized.scan_backed_timelapse_hours == 1
+    assert result.materialized.materialized_timelapse_hours == 1
+    assert result.materialized.scan_backed_timelapse_hours == 0
     assert {:ok, %{mutations: []}} = IndexWal.replay(root, from_checkpoint: true)
+
+    assert {:ok, camera_index} = TimelapseCameraIndex.load(volume, camera_name)
+    assert [%{kind: :raw, count: 1, from_unix_ms: ^unix_ms}] = camera_index.hours[hour_key]
+
+    assert {:ok, [entry]} =
+             TimelapseCameraIndex.indexed_entries_for_volume(volume, camera_name, nil, nil)
+
+    assert entry.filename == filename
+    assert entry.relative == relative
+
+    File.rm!(timelapse_path)
+
+    assert {:ok, %{mutations: 1}} =
+             IndexWal.append(%{
+               type: :timelapse_segment_deleted,
+               volume_id: volume.id,
+               camera_name: camera_name,
+               hour_key: hour_key,
+               filename: filename,
+               unix_ms: unix_ms,
+               generation: 2,
+               segment: %{kind: :raw, filename: filename, relative: relative, unix_ms: unix_ms},
+               metadata: %{volume_root: volume.root}
+             })
+
+    assert {:ok, delete_result} = IndexWal.compact_once(root, segment_duration: 4)
+    assert delete_result.checkpointed
+    assert delete_result.timelapse_hours == 1
+    assert delete_result.materialized.materialized_timelapse_hours == 1
+    assert delete_result.materialized.scan_backed_timelapse_hours == 0
+    assert {:ok, %{mutations: []}} = IndexWal.replay(root, from_checkpoint: true)
+
+    assert TimelapseCameraIndex.indexed_entries_for_volume(volume, camera_name, nil, nil) ==
+             :error
   end
 
   test "compactor materializes hour tombstones into camera index", %{root: root} do
@@ -2285,14 +2340,17 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert result.preview_hours == 1
     assert result.timelapse_hours == 1
     assert result.materialized.refreshed_preview_hours == 1
-    assert result.materialized.scan_backed_timelapse_hours == 1
+    assert result.materialized.materialized_timelapse_hours == 1
+    assert result.materialized.scan_backed_timelapse_hours == 0
 
     stats = CompactorWorker.stats(worker_name)
     assert stats.materializedTotals.refreshedPreviewHours == 1
-    assert stats.materializedTotals.scanBackedTimelapseHours == 1
+    assert stats.materializedTotals.materializedTimelapseHours == 1
+    assert stats.materializedTotals.scanBackedTimelapseHours == 0
     assert stats.materializedTotals.savedHourIndexes == 0
     assert stats.lastResult.materialized.refreshed_preview_hours == 1
-    assert stats.lastResult.materialized.scan_backed_timelapse_hours == 1
+    assert stats.lastResult.materialized.materialized_timelapse_hours == 1
+    assert stats.lastResult.materialized.scan_backed_timelapse_hours == 0
 
     assert {:ok, empty_result} = CompactorWorker.run_once(worker_name)
     assert empty_result.mutations == 0
@@ -2300,7 +2358,8 @@ defmodule SesameDvr.Storage.IndexWalTest do
     stats = CompactorWorker.stats(worker_name)
     assert stats.runs == 2
     assert stats.materializedTotals.refreshedPreviewHours == 1
-    assert stats.materializedTotals.scanBackedTimelapseHours == 1
+    assert stats.materializedTotals.materializedTimelapseHours == 1
+    assert stats.materializedTotals.scanBackedTimelapseHours == 0
   end
 
   test "compactor worker refreshes in-memory overlay after checkpointed trim", %{root: root} do

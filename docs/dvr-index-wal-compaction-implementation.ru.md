@@ -41,9 +41,13 @@
   `CameraIndex` и `VolumeIndex`.
 - Compactor materializes preview WAL tail через существующие
   `PreviewHourIndex`/`PreviewCameraIndex` snapshot-файлы.
-- Compactor может checkpoint'ить scan-backed timelapse WAL tail; отдельного
-  timelapse snapshot index в текущей архитектуре нет, playback читает
-  timelapse файлы/каталоги напрямую.
+- Добавлены `TimelapseHourIndex` и `TimelapseCameraIndex`: compactor
+  materializes `timelapse_segment_added`/`timelapse_segment_deleted` в
+  timelapse hour/camera snapshots, а `timelapse.m3u8` и timelapse cleanup
+  читают logical index + WAL overlay.
+- Для переходного периода partial timelapse indexes (`scan_complete=false`)
+  дополняются scan fallback, чтобы новые WAL/index entries не скрывали старые
+  ещё не материализованные timelapse файлы.
 - Compactor worker поддерживает replay budgets:
   - `max_overlay_heap_bytes`;
   - `max_replay_record_bytes`;
@@ -53,7 +57,7 @@
 - После успешной compaction worker может trim'ить compacted WAL tail.
 - Compactor worker накапливает `materializedTotals` в stats для live
   диагностики: archive hour/camera/volume writes, preview refreshes,
-  scan-backed timelapse checkpointing и written bytes.
+  materialized timelapse hours и written bytes.
 - Startup replay WAL ограничивается по heap и record size.
 - Retention WAL mirror counters доступны в `IndexMutationQueue.stats/1` и
   history samples:
@@ -168,9 +172,9 @@ snapshot flush path, чтобы не потерять tombstone/update.
   `segment_added`, `segment_deleted`, `hour_deleted`, `hour_summary_upsert`,
   `camera_summary_upsert`, `preview_added`, `preview_deleted`,
   `timelapse_segment_added`, `timelapse_segment_deleted`.
-- Timelapse WAL compaction пока не пишет отдельный индекс: tail считается
-  checkpointable после валидации metadata, потому что timelapse read path
-  остаётся scan-backed.
+- Timelapse read/cleanup path уже переведён на logical index, но transition
+  fallback на scan сохраняется для partial indexes до полного
+  `TimelapseCameraIndex.rebuild/3` по камере/volume.
 - Production default пока остаётся snapshot-first: WAL-first ingest catalog и
   retention bypass включаются только флагами.
 - Retention по умолчанию всё ещё пишет совместимые retention tombstone
@@ -182,6 +186,35 @@ snapshot flush path, чтобы не потерять tombstone/update.
 - Durable ingest WAL append включается только в WAL-first/bypass режиме или
   через явный `SESAME_DVR_INDEX_WAL_INGEST_APPEND=required`; обычный production
   path пока остаётся best-effort mirror.
+
+## TODO: снятие текущих ограничений
+
+- Оформить registry известных WAL operations: для каждой mutation должен быть
+  явный контракт `validate -> replay -> materialize -> checkpoint scope`.
+  Неизвестные operations не должны trim'иться молча: в `required` режиме append
+  должен отклоняться, а в compactor tail должен оставаться не checkpointable до
+  появления поддержанного materializer.
+- [x] Добавить полноценный timelapse index вместо scan-backed playback path:
+  materialize `timelapse_segment_added` и `timelapse_segment_deleted` в
+  timelapse hour/camera index, перевести `timelapse.m3u8` и timelapse retention
+  cleanup на logical index + WAL overlay, а scan оставить как audit/shadow
+  fallback на переходный период.
+- Перевести ingest catalog в WAL-first режим: durable WAL append должен стать
+  обязательным перед ack index update, append failure должен приводить к retry
+  или backpressure, а не к silent best-effort mirror. После проверки включать
+  `SESAME_DVR_INDEX_WAL_CATALOG_BYPASS=auto` как основной production path.
+- Перевести retention tombstones в WAL-first режим: `hour_deleted`,
+  `segment_deleted` и `hour_summary_upsert` должны писаться в WAL required mode,
+  planner/readers должны работать по logical view, а совместимые snapshot
+  tombstone-файлы должны остаться только как rollback/rebuild compatibility.
+- Сменить production default поэтапно: mirror mode -> read overlay shadow
+  compare -> required WAL append -> ingest/retention bypass auto -> WAL-first
+  default -> snapshot flush только как emergency/rebuild path.
+- Перед отключением snapshot-first fallback добавить эксплуатационные gates:
+  `walAppendFailures == 0`, compaction tail/lag не растут, restart replay
+  укладывается в budgets, logical index совпадает со scan/snapshot audit,
+  retention delete/index deltas сходятся, rollback на snapshot-first не теряет
+  индексное состояние.
 
 ## Проверочные контракты
 

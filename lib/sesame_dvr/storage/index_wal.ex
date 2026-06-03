@@ -12,6 +12,7 @@ defmodule SesameDvr.Storage.IndexWal do
   alias SesameDvr.Storage.IndexWal.Overlay
   alias SesameDvr.Storage.IndexWal.Shard
   alias SesameDvr.Storage.RawFileIO
+  alias SesameDvr.Storage.TimelapseCameraIndex
 
   @default_shard_count 64
   @default_max_append_bytes 0
@@ -125,6 +126,18 @@ defmodule SesameDvr.Storage.IndexWal do
   def apply_hour_index(volume, index, opts \\ []) do
     if read_overlay_enabled?(opts) do
       apply_index_overlay({:apply_hour_index, volume, index, opts}, index, opts)
+    else
+      index
+    end
+  end
+
+  def apply_timelapse_camera_index(volume, camera_name, index, opts \\ []) do
+    if read_overlay_enabled?(opts) do
+      apply_index_overlay(
+        {:apply_timelapse_camera_index, volume, camera_name, index, opts},
+        index,
+        opts
+      )
     else
       index
     end
@@ -497,6 +510,11 @@ defmodule SesameDvr.Storage.IndexWal do
 
   def handle_call({:apply_hour_index, volume, index, opts}, _from, state) do
     {:reply, LogicalView.apply_hour_index(state.overlay, volume, index, opts), state}
+  end
+
+  def handle_call({:apply_timelapse_camera_index, volume, camera_name, index, opts}, _from, state) do
+    {:reply, TimelapseCameraIndex.apply_overlay(index, state.overlay, volume, camera_name, opts),
+     state}
   end
 
   defp append_direct(target, mutations, timeout) do

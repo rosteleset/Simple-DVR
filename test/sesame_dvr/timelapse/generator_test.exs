@@ -6,6 +6,7 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.TimelapseCameraIndex
   alias SesameDvr.Timelapse.Generator
 
   setup do
@@ -52,6 +53,15 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     assert File.exists?(timelapse_path)
     assert timelapse_path =~ "/timelapse/#{camera.name}/2026/05/04/12/"
     assert Path.basename(timelapse_path) =~ ~r/^1777896060000_1777896062123_timelapse\.mp4$/
+
+    assert {:ok, camera_index} = TimelapseCameraIndex.load(volume, camera.name)
+    assert [%{kind: :raw, count: 1}] = camera_index.hours["2026/05/04/12"]
+
+    assert {:ok, [indexed_entry]} =
+             TimelapseCameraIndex.indexed_entries_for_volume(volume, camera.name, nil, nil)
+
+    assert indexed_entry.kind == :raw
+    assert indexed_entry.full_path == timelapse_path
 
     assert {:ok, :exists} =
              Generator.generate(config, camera, archive_entry(volume, source_path, unix_ms))
@@ -272,6 +282,22 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
              |> File.read!()
              |> String.split("\n", trim: true)
              |> Enum.map(&Jason.decode!/1)
+
+    assert {:ok, camera_index} = TimelapseCameraIndex.load(volume, camera.name)
+    assert [%{kind: :chunk, count: 1}] = camera_index.hours["2026/05/04/12"]
+
+    assert {:ok, [indexed_chunk]} =
+             TimelapseCameraIndex.indexed_entries_for_volume(volume, camera.name, nil, nil)
+
+    assert indexed_chunk.kind == :chunk
+    assert indexed_chunk.relative == relative
+
+    File.rm!(index_path)
+    File.rm!(catalog_path)
+
+    assert {:ok, playlist_from_index} = Generator.playlist(config, camera)
+    assert playlist_from_index =~ "_timelapse_chunk.mp4"
+    refute playlist_from_index =~ "_timelapse.mp4"
 
     refute_receive {:timelapse_chunk_export, _, _, _}, 50
   end
@@ -562,6 +588,43 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     assert File.exists?(fresh_path)
     assert report.deleted_files == 2
     assert report.mode == :timelapse
+  end
+
+  test "cleans indexed timelapse files by configured retention", %{root: root} do
+    {config, camera, volume} = timelapse_config(root, retention_days: "1h")
+    old_slot_ms = 1_777_892_400_000
+    fresh_slot_ms = 1_777_896_000_000
+
+    old_path =
+      write_timelapse_frame(volume, camera.name, "2026/05/04/11", old_slot_ms, old_slot_ms)
+
+    old_chunk_path =
+      write_timelapse_chunk(volume, camera.name, "2026/05/04/11", old_slot_ms, old_slot_ms, 1)
+
+    fresh_path =
+      write_timelapse_frame(volume, camera.name, "2026/05/04/12", fresh_slot_ms, fresh_slot_ms)
+
+    assert {:ok, _index} = TimelapseCameraIndex.rebuild(volume, camera.name)
+
+    assert {:ok, indexed_before} =
+             TimelapseCameraIndex.indexed_entries_for_volume(volume, camera.name, nil, nil)
+
+    assert length(indexed_before) == 3
+
+    report = Generator.cleanup_with_report(config, fresh_slot_ms + 10_000)
+
+    refute File.exists?(old_path)
+    refute File.exists?(old_chunk_path)
+    assert File.exists?(fresh_path)
+    assert report.deleted_dirs == 1
+    assert report.deleted_files == 1
+    assert report.mode == :timelapse
+
+    assert {:ok, [indexed_after]} =
+             TimelapseCameraIndex.indexed_entries_for_volume(volume, camera.name, nil, nil)
+
+    assert indexed_after.kind == :raw
+    assert indexed_after.filename == Path.basename(fresh_path)
   end
 
   test "bounded async cleanup enqueues expired timelapse hour dirs", %{root: root} do

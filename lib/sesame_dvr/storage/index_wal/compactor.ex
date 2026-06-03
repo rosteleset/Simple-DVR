@@ -12,6 +12,7 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
   alias SesameDvr.Storage.IndexWal.Mutation
   alias SesameDvr.Storage.IndexWal.Overlay
   alias SesameDvr.Storage.PreviewCameraIndex
+  alias SesameDvr.Storage.TimelapseCameraIndex
   alias SesameDvr.Storage.VolumeIndex
 
   @archive_hour_types [:segment_added, :segment_deleted, :hour_deleted, :hour_summary_upsert]
@@ -334,7 +335,8 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
          hour_path: timelapse_hour_path(volume, mutation),
          generation: mutation.generation,
          has_add?: mutation.type == :timelapse_segment_added,
-         has_delete?: mutation.type == :timelapse_segment_deleted
+         has_delete?: mutation.type == :timelapse_segment_deleted,
+         mutations: [mutation]
        }}
     else
       _missing_required_field ->
@@ -356,7 +358,8 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       left
       | generation: max(left.generation, right.generation),
         has_add?: Map.get(left, :has_add?) or Map.get(right, :has_add?),
-        has_delete?: Map.get(left, :has_delete?) or Map.get(right, :has_delete?)
+        has_delete?: Map.get(left, :has_delete?) or Map.get(right, :has_delete?),
+        mutations: Map.get(left, :mutations, []) ++ Map.get(right, :mutations, [])
     }
   end
 
@@ -510,15 +513,27 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
   end
 
   defp materialize_timelapse_hours(timelapse_hours, budget) when is_list(timelapse_hours) do
-    Enum.reduce_while(timelapse_hours, {:ok, empty_materialized()}, fn _timelapse_hour,
+    Enum.reduce_while(timelapse_hours, {:ok, empty_materialized()}, fn timelapse_hour,
                                                                        {:ok, acc} ->
-      with :ok <- validate_wall_budget(budget, :timelapse_indexes) do
-        stats = %{scan_backed_timelapse_hours: 1, checkpointed: false}
+      with :ok <- validate_wall_budget(budget, :timelapse_indexes),
+           :ok <- materialize_timelapse_hour(timelapse_hour) do
+        stats = %{materialized_timelapse_hours: 1, checkpointed: false}
         {:cont, {:ok, merge_materialized(acc, stats)}}
       else
         {:error, _reason} = error -> {:halt, error}
       end
     end)
+  end
+
+  defp materialize_timelapse_hour(timelapse_hour) do
+    TimelapseCameraIndex.materialize_mutations(
+      timelapse_hour.volume,
+      timelapse_hour.camera,
+      timelapse_hour.hour_key,
+      Map.get(timelapse_hour, :mutations, []),
+      compression_level: 0,
+      append_wal: false
+    )
   end
 
   defp maybe_checkpoint(root, replay_stats, materialized, opts) do
@@ -795,6 +810,7 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       deleted_cameras: 0,
       saved_volume_indexes: 0,
       refreshed_preview_hours: 0,
+      materialized_timelapse_hours: 0,
       scan_backed_timelapse_hours: 0,
       checkpointed: false
     }
@@ -817,6 +833,9 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       refreshed_preview_hours:
         Map.get(left, :refreshed_preview_hours, 0) +
           Map.get(right, :refreshed_preview_hours, 0),
+      materialized_timelapse_hours:
+        Map.get(left, :materialized_timelapse_hours, 0) +
+          Map.get(right, :materialized_timelapse_hours, 0),
       scan_backed_timelapse_hours:
         Map.get(left, :scan_backed_timelapse_hours, 0) +
           Map.get(right, :scan_backed_timelapse_hours, 0),

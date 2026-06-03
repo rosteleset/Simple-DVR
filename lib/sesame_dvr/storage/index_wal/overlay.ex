@@ -481,6 +481,10 @@ defmodule SesameDvr.Storage.IndexWal.Overlay do
     end)
   end
 
+  def segment_camera_hour_keys_for_volume(%__MODULE__{} = overlay, volume_id, opts \\ []) do
+    visible_segment_camera_hour_keys(overlay, volume_id, opts)
+  end
+
   defp max_segment_generation(segments) do
     segments
     |> Enum.map(&Map.get(&1, :generation))
