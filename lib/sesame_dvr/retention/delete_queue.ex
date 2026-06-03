@@ -32,6 +32,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
   @default_volume_refresh_interval_ms 5_000
   @default_completed_cache_ttl_ms 60 * 60 * 1_000
   @default_completed_cache_max 200_000
+  @default_recent_cache_ttl_ms 5 * 60 * 1_000
+  @default_recent_cache_max 300_000
   @stats_cache_table :sesame_dvr_retention_delete_queue_stats_cache
 
   def start_link(opts \\ []) do
@@ -119,6 +121,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
         index_feedback_fun: Keyword.get(opts, :index_feedback_fun, &IndexMutationQueue.enqueue/1),
         completed_keys: %{},
         completed_order: :queue.new(),
+        recent_keys: %{},
+        recent_order: :queue.new(),
         completed_cache_ttl_ms:
           option_ms(
             opts,
@@ -133,6 +137,22 @@ defmodule SesameDvr.Retention.DeleteQueue do
             :completed_cache_max,
             :retention_delete_queue_completed_cache_max,
             @default_completed_cache_max,
+            0
+          ),
+        recent_cache_ttl_ms:
+          option_ms(
+            opts,
+            :recent_cache_ttl_ms,
+            :retention_delete_queue_recent_cache_ttl_ms,
+            @default_recent_cache_ttl_ms,
+            0
+          ),
+        recent_cache_max:
+          option_int(
+            opts,
+            :recent_cache_max,
+            :retention_delete_queue_recent_cache_max,
+            @default_recent_cache_max,
             0
           ),
         volume_roots: volume_roots,
@@ -220,6 +240,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
         enqueued_dirs: 0,
         enqueued_bytes: 0,
         skipped_completed: 0,
+        skipped_recent: 0,
         skipped_covered_files: 0,
         missing_dir_index_enqueues: 0,
         missing_dir_index_errors: 0,
@@ -236,14 +257,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   @impl true
   def handle_cast({:enqueue, task}, state) do
-    {:noreply, state |> prune_completed_cache() |> enqueue_task(task) |> schedule_drain()}
+    {:noreply, state |> prune_delete_caches() |> enqueue_task(task) |> schedule_drain()}
   end
 
   @impl true
   def handle_cast({:enqueue_many, tasks}, state) when is_list(tasks) do
     state =
       state
-      |> prune_completed_cache()
+      |> prune_delete_caches()
       |> then(fn state ->
         Enum.reduce(tasks, state, fn task, state ->
           enqueue_task(state, normalize_task(task))
@@ -324,10 +345,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
       missingDirIndexErrors: state.missing_dir_index_errors,
       missingDirIndexSkipped: state.missing_dir_index_skipped,
       skippedCompleted: state.skipped_completed,
+      skippedRecent: state.skipped_recent,
       skippedCoveredFiles: state.skipped_covered_files,
       completedCacheSize: map_size(state.completed_keys),
       completedCacheTtlMs: state.completed_cache_ttl_ms,
       completedCacheMax: state.completed_cache_max,
+      recentCacheSize: map_size(state.recent_keys),
+      recentCacheTtlMs: state.recent_cache_ttl_ms,
+      recentCacheMax: state.recent_cache_max,
       retries: state.retries,
       failures: state.failures,
       cachedAtUnixMs: System.system_time(:millisecond)
@@ -470,17 +495,22 @@ defmodule SesameDvr.Retention.DeleteQueue do
     key = task_key(type, path)
     task = Map.put(task, :path, elem(key, 1))
     count_metrics? = Keyword.get(opts, :count_metrics?, true)
+    ignore_recent? = Keyword.get(opts, :ignore_recent?, false)
+    existing = Map.get(state.tasks, key)
 
     cond do
       completed_key?(state, key) ->
         Map.update!(state, :skipped_completed, &(&1 + 1))
+
+      is_nil(existing) and not ignore_recent? and recent_key?(state, key) ->
+        Map.update!(state, :skipped_recent, &(&1 + 1))
 
       type == :file and file_covered_by_dir_delete?(state, elem(key, 1), expanded?: true) ->
         Map.update!(state, :skipped_covered_files, &(&1 + 1))
 
       true ->
         {tasks, metrics_delta} =
-          case Map.get(state.tasks, key) do
+          case existing do
             nil ->
               {Map.put(state.tasks, key, task), new_task_metrics_delta(task)}
 
@@ -495,6 +525,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
           else
             %{state | tasks: tasks}
           end
+          |> maybe_put_recent_key(key, existing)
           |> put_task_indexes(key)
 
         state =
@@ -554,7 +585,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
     |> file_covering_dirs(opts)
     |> Enum.any?(fn dir_path ->
       dir_key = {:dir, dir_path}
-      completed_key?(state, dir_key) or Map.has_key?(state.tasks, dir_key)
+
+      completed_key?(state, dir_key) or recent_key?(state, dir_key) or
+        Map.has_key?(state.tasks, dir_key)
     end)
   end
 
@@ -907,7 +940,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp enqueue_failed_task(state, task) do
     state
     |> Map.update!(:retries, &(&1 + 1))
-    |> enqueue_task(task, count_metrics?: false)
+    |> enqueue_task(task, count_metrics?: false, ignore_recent?: true)
   end
 
   defp enqueue_failed_tasks(state, tasks) when is_list(tasks) do
@@ -1643,7 +1676,43 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp completed_key?(state, key), do: Map.has_key?(state.completed_keys, key)
 
-  defp prune_completed_cache(state, now_ms \\ System.monotonic_time(:millisecond)) do
+  defp maybe_put_recent_key(state, key, nil), do: put_recent_key(state, key)
+  defp maybe_put_recent_key(state, _key, _existing), do: state
+
+  defp put_recent_key(state, key) do
+    ttl_ms = state.recent_cache_ttl_ms
+    max_size = state.recent_cache_max
+
+    if ttl_ms <= 0 or max_size <= 0 do
+      state
+    else
+      now_ms = System.monotonic_time(:millisecond)
+      expires_ms = now_ms + ttl_ms
+
+      state
+      |> prune_recent_cache(now_ms)
+      |> then(fn state ->
+        %{
+          state
+          | recent_keys: Map.put(state.recent_keys, key, expires_ms),
+            recent_order: :queue.in({expires_ms, key}, state.recent_order)
+        }
+      end)
+      |> trim_recent_cache()
+    end
+  end
+
+  defp recent_key?(state, key), do: Map.has_key?(state.recent_keys, key)
+
+  defp prune_delete_caches(state) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    state
+    |> prune_completed_cache(now_ms)
+    |> prune_recent_cache(now_ms)
+  end
+
+  defp prune_completed_cache(state, now_ms) do
     case :queue.out(state.completed_order) do
       {:empty, _queue} ->
         state
@@ -1657,6 +1726,26 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
         %{state | completed_keys: completed_keys, completed_order: completed_order}
         |> prune_completed_cache(now_ms)
+
+      _other ->
+        state
+    end
+  end
+
+  defp prune_recent_cache(state, now_ms) do
+    case :queue.out(state.recent_order) do
+      {:empty, _queue} ->
+        state
+
+      {{:value, {expires_ms, key}}, recent_order} when expires_ms <= now_ms ->
+        recent_keys =
+          case Map.get(state.recent_keys, key) do
+            ^expires_ms -> Map.delete(state.recent_keys, key)
+            _other -> state.recent_keys
+          end
+
+        %{state | recent_keys: recent_keys, recent_order: recent_order}
+        |> prune_recent_cache(now_ms)
 
       _other ->
         state
@@ -1680,6 +1769,27 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
           %{state | completed_keys: completed_keys, completed_order: completed_order}
           |> trim_completed_cache()
+      end
+    end
+  end
+
+  defp trim_recent_cache(state) do
+    if map_size(state.recent_keys) <= state.recent_cache_max do
+      state
+    else
+      case :queue.out(state.recent_order) do
+        {:empty, _queue} ->
+          state
+
+        {{:value, {expires_ms, key}}, recent_order} ->
+          recent_keys =
+            case Map.get(state.recent_keys, key) do
+              ^expires_ms -> Map.delete(state.recent_keys, key)
+              _other -> state.recent_keys
+            end
+
+          %{state | recent_keys: recent_keys, recent_order: recent_order}
+          |> trim_recent_cache()
       end
     end
   end

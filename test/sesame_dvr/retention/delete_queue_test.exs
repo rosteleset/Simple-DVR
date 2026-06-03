@@ -19,7 +19,9 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
       "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_INTERVAL_MS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_VOLUME_REFRESH_INTERVAL_MS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_COMPLETED_CACHE_TTL_MS",
-      "SESAME_DVR_RETENTION_DELETE_QUEUE_COMPLETED_CACHE_MAX"
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_COMPLETED_CACHE_MAX",
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_RECENT_CACHE_TTL_MS",
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_RECENT_CACHE_MAX"
     ]
 
     old_config = Store.get()
@@ -60,7 +62,11 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              completedCacheTtlMs: 3_600_000,
              completedCacheMax: 200_000,
              completedCacheSize: 0,
+             recentCacheTtlMs: 300_000,
+             recentCacheMax: 300_000,
+             recentCacheSize: 0,
              skippedCompleted: 0,
+             skippedRecent: 0,
              skippedCoveredFiles: 0,
              missingFiles: 0,
              missingDirs: 0,
@@ -96,7 +102,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              DiskFlowMetrics.counters()
   end
 
-  test "does not keep completed file tasks in the long-lived cache" do
+  test "keeps completed file tasks only in the short recent cache" do
     parent = self()
     path = Path.join(System.tmp_dir!(), "delete-queue-completed-cache.fmp4")
 
@@ -107,6 +113,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
          drain_interval_ms: 60_000,
          completed_cache_ttl_ms: 60_000,
          completed_cache_max: 10,
+         recent_cache_ttl_ms: 60_000,
+         recent_cache_max: 10,
          delete_fun: fn task ->
            send(parent, {:delete_attempted, task.path})
            {:ok, %{files: 0, dirs: 0, bytes: 0, missing_files: 1, missing_dirs: 0}}
@@ -122,28 +130,31 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              %{
                pending: pending,
                missingFiles: missing_files,
-               completedCacheSize: completed_cache_size
+               completedCacheSize: completed_cache_size,
+               recentCacheSize: recent_cache_size
              } = GenServer.call(pid, :stats, 5_000)
 
-             pending == 0 and missing_files == 1 and completed_cache_size == 0
+             pending == 0 and missing_files == 1 and completed_cache_size == 0 and
+               recent_cache_size == 1
            end)
 
     :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: path, bytes: :unknown}})
     send(pid, :drain)
 
-    assert_receive {:delete_attempted, ^path}, 1_000
+    refute_receive {:delete_attempted, ^path}, 200
 
     assert wait_until(fn ->
              %{
                pending: pending,
                missingFiles: missing_files,
+               skippedRecent: skipped_recent,
                skippedCompleted: skipped_completed,
                enqueuedFiles: enqueued,
                completedCacheSize: completed_cache_size
              } = GenServer.call(pid, :stats, 5_000)
 
-             pending == 0 and missing_files == 2 and skipped_completed == 0 and enqueued == 2 and
-               completed_cache_size == 0
+             pending == 0 and missing_files == 1 and skipped_recent == 1 and
+               skipped_completed == 0 and enqueued == 1 and completed_cache_size == 0
            end)
   end
 
@@ -284,6 +295,55 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
                GenServer.call(pid, :stats, 5_000)
 
              pending == 0 and skipped == 2
+           end)
+
+    refute_receive {:delete_attempted, :file, _path}, 200
+  end
+
+  test "skips child file tasks while parent directory delete is inflight" do
+    parent = self()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_child_inflight_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    hour_dir = Path.join(root, "volume-a/segments/camera/2026/06/02/12")
+    file = Path.join(hour_dir, "segment.fmp4")
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         delete_fun: fn task ->
+           send(parent, {:delete_attempted, task.type, task.path, self()})
+
+           receive do
+             :finish_delete -> :ok
+           after
+             1_000 -> :ok
+           end
+
+           {:ok, %{files: 0, dirs: 1, bytes: 0, missing_files: 0, missing_dirs: 0}}
+         end}
+      )
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: hour_dir, bytes: :unknown}})
+    send(pid, :drain)
+    assert_receive {:delete_attempted, :dir, ^hour_dir, worker}, 1_000
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: file, bytes: 10}})
+
+    assert wait_until(fn ->
+             %{pending: pending, skippedCoveredFiles: skipped} =
+               GenServer.call(pid, :stats, 5_000)
+
+             pending == 1 and skipped == 1
+           end)
+
+    send(worker, :finish_delete)
+
+    assert wait_until(fn ->
+             %{pending: pending, deletedDirs: deleted_dirs} = GenServer.call(pid, :stats, 5_000)
+             pending == 0 and deleted_dirs == 1
            end)
 
     refute_receive {:delete_attempted, :file, _path}, 200
