@@ -20,6 +20,14 @@ defmodule SesameDvr.Storage.IndexWal do
   @default_max_overlay_heap_bytes 0
   @default_append_group_concurrency 16
   @replay_chunk_size 1_048_576
+  @compaction_archive_hour_types [
+    :segment_added,
+    :segment_deleted,
+    :hour_deleted,
+    :hour_summary_upsert
+  ]
+  @compaction_preview_hour_types [:preview_added, :preview_deleted]
+  @compaction_timelapse_hour_types [:timelapse_segment_added, :timelapse_segment_deleted]
 
   def child_spec(opts) do
     %{
@@ -217,8 +225,13 @@ defmodule SesameDvr.Storage.IndexWal do
     max_mutations = replay_max_mutations(opts)
     max_record_bytes = replay_max_record_bytes(opts)
     max_overlay_heap_bytes = replay_max_overlay_heap_bytes(opts)
+    compaction_key_budget = replay_compaction_key_budget(opts)
 
-    initial_acc = %{mutations: [], overlay: Overlay.new()}
+    initial_acc = %{
+      mutations: [],
+      overlay: Overlay.new(),
+      compaction_key_budget: compaction_key_budget
+    }
 
     {acc, stats, shard_stats, _remaining} =
       root
@@ -243,7 +256,8 @@ defmodule SesameDvr.Storage.IndexWal do
           {acc, merge_replay_stats(stats, file_stats), [file_stats | shard_stats],
            replay_remaining(remaining, file_stats)}
 
-        if Map.get(file_stats, :overlayLimitExceeded, false) do
+        if Map.get(file_stats, :overlayLimitExceeded, false) or
+             Map.get(file_stats, :compactionKeyBudgetExceeded, false) do
           {:halt, next_state}
         else
           {:cont, next_state}
@@ -257,6 +271,7 @@ defmodule SesameDvr.Storage.IndexWal do
       |> Map.put(:checkpointedShards, map_size(checkpoints))
       |> Map.put(:shards, Enum.reverse(shard_stats))
       |> put_overlay_replay_stats(acc.overlay, max_overlay_heap_bytes)
+      |> put_compaction_key_budget_stats(acc.compaction_key_budget)
 
     {:ok, %{mutations: Enum.reverse(acc.mutations), overlay: acc.overlay, stats: stats}}
   end
@@ -1391,15 +1406,86 @@ defmodule SesameDvr.Storage.IndexWal do
 
   defp mutations_overlay_replay_reducer(max_overlay_heap_bytes) do
     fn mutation, %{mutations: mutations, overlay: overlay} = acc ->
-      candidate_overlay = Overlay.apply(overlay, mutation)
+      case reserve_compaction_key_budget(acc, mutation) do
+        {:halt, acc, stat_updates} ->
+          {:halt, acc, stat_updates}
 
-      if overlay_heap_limit_exceeded?(candidate_overlay, max_overlay_heap_bytes) do
-        {:halt, acc, overlay_replay_limit_stats(candidate_overlay, max_overlay_heap_bytes)}
-      else
-        {:cont, %{acc | mutations: [mutation | mutations], overlay: candidate_overlay}}
+        {:cont, budgeted_acc} ->
+          candidate_overlay = Overlay.apply(overlay, mutation)
+
+          if overlay_heap_limit_exceeded?(candidate_overlay, max_overlay_heap_bytes) do
+            {:halt, acc, overlay_replay_limit_stats(candidate_overlay, max_overlay_heap_bytes)}
+          else
+            {:cont,
+             %{budgeted_acc | mutations: [mutation | mutations], overlay: candidate_overlay}}
+          end
       end
     end
   end
+
+  defp replay_compaction_key_budget(opts) do
+    case Keyword.get(opts, :compaction_key_budget) do
+      %{max_hours: max_hours, max_cameras: max_cameras}
+      when is_integer(max_hours) and max_hours > 0 and is_integer(max_cameras) and max_cameras > 0 ->
+        %{
+          max_hours: max_hours,
+          max_cameras: max_cameras,
+          hour_keys: MapSet.new(),
+          camera_keys: MapSet.new()
+        }
+
+      _disabled ->
+        nil
+    end
+  end
+
+  defp reserve_compaction_key_budget(%{compaction_key_budget: nil} = acc, _mutation),
+    do: {:cont, acc}
+
+  defp reserve_compaction_key_budget(%{compaction_key_budget: budget} = acc, mutation) do
+    case compaction_budget_key(mutation) do
+      {:hour, key} -> reserve_compaction_key(acc, budget, :hour_keys, :max_hours, key)
+      {:camera, key} -> reserve_compaction_key(acc, budget, :camera_keys, :max_cameras, key)
+      :skip -> {:cont, acc}
+    end
+  end
+
+  defp reserve_compaction_key(acc, budget, set_key, max_key, key) do
+    keys = Map.fetch!(budget, set_key)
+
+    cond do
+      MapSet.member?(keys, key) ->
+        {:cont, acc}
+
+      MapSet.size(keys) >= Map.fetch!(budget, max_key) ->
+        {:halt, acc, compaction_key_budget_limit_stats(budget, set_key, key)}
+
+      true ->
+        budget = %{budget | set_key => MapSet.put(keys, key)}
+        {:cont, %{acc | compaction_key_budget: budget}}
+    end
+  end
+
+  defp compaction_budget_key(%Mutation{type: type} = mutation)
+       when type in @compaction_archive_hour_types do
+    {:hour, {:archive, mutation.volume_id, mutation.camera_name, mutation.hour_key}}
+  end
+
+  defp compaction_budget_key(%Mutation{type: type} = mutation)
+       when type in @compaction_preview_hour_types do
+    {:hour, {:preview, mutation.volume_id, mutation.camera_name, mutation.hour_key}}
+  end
+
+  defp compaction_budget_key(%Mutation{type: type} = mutation)
+       when type in @compaction_timelapse_hour_types do
+    {:hour, {:timelapse, mutation.volume_id, mutation.camera_name, mutation.hour_key}}
+  end
+
+  defp compaction_budget_key(%Mutation{type: :camera_summary_upsert} = mutation) do
+    {:camera, {mutation.volume_id, mutation.camera_name}}
+  end
+
+  defp compaction_budget_key(_mutation), do: :skip
 
   defp overlay_heap_limit_exceeded?(%Overlay{} = overlay, max_overlay_heap_bytes)
        when is_integer(max_overlay_heap_bytes) and max_overlay_heap_bytes > 0 do
@@ -1420,6 +1506,66 @@ defmodule SesameDvr.Storage.IndexWal do
       rejectedTopHourKeys: stats.topHourKeys,
       rejectedTopCameraKeys: stats.topCameraKeys
     }
+  end
+
+  defp compaction_key_budget_limit_stats(budget, set_key, rejected_key) do
+    budget
+    |> compaction_key_budget_stats()
+    |> Map.merge(%{
+      compactionKeyBudgetExceeded: true,
+      rejectedCompactionKey: rejected_compaction_key(set_key, rejected_key)
+    })
+  end
+
+  defp put_compaction_key_budget_stats(stats, nil), do: stats
+
+  defp put_compaction_key_budget_stats(stats, budget) do
+    budget_stats = compaction_key_budget_stats(budget)
+
+    stats
+    |> Map.merge(Map.drop(budget_stats, [:compactionKeyBudgetExceeded, :rejectedCompactionKey]))
+    |> Map.update(
+      :compactionKeyBudgetExceeded,
+      budget_stats.compactionKeyBudgetExceeded,
+      &(&1 or budget_stats.compactionKeyBudgetExceeded)
+    )
+    |> Map.put_new(:rejectedCompactionKey, budget_stats.rejectedCompactionKey)
+  end
+
+  defp compaction_key_budget_stats(nil) do
+    %{
+      compactionKeyBudgetExceeded: false,
+      compactionHourKeys: 0,
+      maxCompactionHourKeys: 0,
+      compactionCameraKeys: 0,
+      maxCompactionCameraKeys: 0,
+      rejectedCompactionKey: nil
+    }
+  end
+
+  defp compaction_key_budget_stats(budget) do
+    %{
+      compactionKeyBudgetExceeded: false,
+      compactionHourKeys: MapSet.size(Map.fetch!(budget, :hour_keys)),
+      maxCompactionHourKeys: Map.fetch!(budget, :max_hours),
+      compactionCameraKeys: MapSet.size(Map.fetch!(budget, :camera_keys)),
+      maxCompactionCameraKeys: Map.fetch!(budget, :max_cameras),
+      rejectedCompactionKey: nil
+    }
+  end
+
+  defp rejected_compaction_key(:hour_keys, {namespace, volume_id, camera_name, hour_key}) do
+    %{
+      kind: :hour,
+      namespace: namespace,
+      volumeId: volume_id,
+      cameraName: camera_name,
+      hourKey: hour_key
+    }
+  end
+
+  defp rejected_compaction_key(:camera_keys, {volume_id, camera_name}) do
+    %{kind: :camera, volumeId: volume_id, cameraName: camera_name}
   end
 
   defp decode_record_from_buffer(<<size::32, _rest::binary>>, max_record_bytes)
@@ -1541,6 +1687,12 @@ defmodule SesameDvr.Storage.IndexWal do
       rejectedOverlayAppliedIds: 0,
       rejectedTopHourKeys: [],
       rejectedTopCameraKeys: [],
+      compactionKeyBudgetExceeded: false,
+      compactionHourKeys: 0,
+      maxCompactionHourKeys: 0,
+      compactionCameraKeys: 0,
+      maxCompactionCameraKeys: 0,
+      rejectedCompactionKey: nil,
       checkpointedShards: 0,
       replayMicros: 0,
       files: 0,
@@ -1599,6 +1751,22 @@ defmodule SesameDvr.Storage.IndexWal do
           do: Map.get(left, :rejectedTopCameraKeys, []),
           else: Map.get(right, :rejectedTopCameraKeys, [])
         ),
+      compactionKeyBudgetExceeded:
+        Map.get(left, :compactionKeyBudgetExceeded, false) or
+          Map.get(right, :compactionKeyBudgetExceeded, false),
+      compactionHourKeys:
+        max(Map.get(left, :compactionHourKeys, 0), Map.get(right, :compactionHourKeys, 0)),
+      maxCompactionHourKeys:
+        max(Map.get(left, :maxCompactionHourKeys, 0), Map.get(right, :maxCompactionHourKeys, 0)),
+      compactionCameraKeys:
+        max(Map.get(left, :compactionCameraKeys, 0), Map.get(right, :compactionCameraKeys, 0)),
+      maxCompactionCameraKeys:
+        max(
+          Map.get(left, :maxCompactionCameraKeys, 0),
+          Map.get(right, :maxCompactionCameraKeys, 0)
+        ),
+      rejectedCompactionKey:
+        Map.get(left, :rejectedCompactionKey) || Map.get(right, :rejectedCompactionKey),
       checkpointedShards: 0,
       replayMicros: 0,
       files: 0,

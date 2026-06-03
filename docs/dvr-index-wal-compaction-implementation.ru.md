@@ -52,8 +52,16 @@
   - `max_overlay_heap_bytes`;
   - `max_replay_record_bytes`;
   - `max_mutations`;
+  - `max_hours`;
+  - `max_cameras`;
   - `max_wall_ms`;
   - `max_written_bytes`.
+- `max_hours` и `max_cameras` применяются как budget на checkpointable WAL
+  prefix: replay останавливается до добавления следующей mutation в overlay, а
+  checkpoint двигается только по уже материализованному byte-prefix. Это важно
+  для первого включения WAL-first на большом tail: compactor должен сходиться
+  несколькими проходами, а не падать `budget_exhausted` и не checkpoint'ить
+  нематериализованные часы.
 - После успешной compaction worker может trim'ить compacted WAL tail.
 - Compactor worker накапливает `materializedTotals` в stats для live
   диагностики: archive hour/camera/volume writes, preview refreshes,
@@ -229,7 +237,12 @@ mix test test/sesame_dvr/system_metrics_history_test.exs
 На момент последней проверки проходили:
 
 ```text
-mix test test/sesame_dvr/storage/index_wal_test.exs -> 57 tests, 0 failures
-mix test test/sesame_dvr/retention --seed 780155 -> 64 tests, 0 failures
-mix test -> 906 tests, 0 failures
+mix test test/sesame_dvr/storage/index_wal_test.exs -> 59 tests, 0 failures
+mix test test/sesame_dvr/storage/index_wal_test.exs test/sesame_dvr/retention \
+  test/sesame_dvr/ingest/archive_index_queue_test.exs \
+  test/sesame_dvr/ingest/archive_commit_queue_test.exs \
+  test/sesame_dvr/ingest/file_contract_test.exs \
+  test/sesame_dvr/web/system_controller_test.exs \
+  test/sesame_dvr/timelapse/generator_test.exs -> 202 tests, 0 failures
+mix test -> 922 tests, 0 failures
 ```

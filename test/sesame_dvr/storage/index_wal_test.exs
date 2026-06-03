@@ -1821,6 +1821,73 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert Map.has_key?(hours, second_hour_key)
   end
 
+  test "compactor treats max_hours as a checkpointable WAL prefix budget", %{root: root} do
+    start_supervised!({IndexWal, root: root, shard_count: 1})
+
+    volume = %Volume{
+      id: "archive-compact-hour-budget",
+      root: Path.join(root, "volume-hour-budget")
+    }
+
+    camera_name = "cam-compact-hour-budget"
+
+    hour_keys = ["2026/06/03/10", "2026/06/03/11", "2026/06/03/12"]
+
+    mutations =
+      hour_keys
+      |> Enum.with_index()
+      |> Enum.map(fn {hour_key, index} ->
+        unix_ms = DateTime.to_unix(~U[2026-06-03 10:00:00Z], :millisecond) + index * 3_600_000
+        hour_path = Path.join([volume.root, "segments", camera_name, hour_key])
+        segment_added_mutation(volume, camera_name, hour_key, hour_path, unix_ms)
+      end)
+
+    assert {:ok, %{mutations: 3}} = IndexWal.append(mutations)
+
+    assert {:ok, first_result} =
+             IndexWal.compact_once(root,
+               segment_duration: 4,
+               max_mutations: 100,
+               max_hours: 2
+             )
+
+    assert first_result.checkpointed
+    assert first_result.hours == 2
+    assert first_result.replay.mutations == 2
+    assert first_result.replay.truncated == true
+    assert first_result.replay.compactionKeyBudgetExceeded == true
+    assert first_result.replay.compactionHourKeys == 2
+    assert first_result.replay.maxCompactionHourKeys == 2
+    assert first_result.replay.rejectedCompactionKey.hourKey == "2026/06/03/12"
+
+    assert {:ok, %{mutations: remaining}} = IndexWal.replay(root, from_checkpoint: true)
+    assert Enum.map(remaining, & &1.hour_key) == ["2026/06/03/12"]
+
+    assert {:ok, %{hours: materialized_hours}} =
+             CameraIndex.load(volume, camera_name, validate_loaded_placements: false)
+
+    assert materialized_hours |> Map.keys() |> Enum.sort() == [
+             "2026/06/03/10",
+             "2026/06/03/11"
+           ]
+
+    assert {:ok, second_result} =
+             IndexWal.compact_once(root,
+               segment_duration: 4,
+               max_mutations: 100,
+               max_hours: 2
+             )
+
+    assert second_result.checkpointed
+    assert second_result.hours == 1
+    assert {:ok, %{mutations: []}} = IndexWal.replay(root, from_checkpoint: true)
+
+    assert {:ok, %{hours: materialized_hours}} =
+             CameraIndex.load(volume, camera_name, validate_loaded_placements: false)
+
+    assert materialized_hours |> Map.keys() |> Enum.sort() == hour_keys
+  end
+
   test "compactor wall budget stops before checkpointing WAL tail", %{root: root} do
     start_supervised!({IndexWal, root: root, shard_count: 1})
 
@@ -2289,6 +2356,59 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert stats.lastTrimResult.trimmedBytes == result.trim.trimmedBytes
     assert is_integer(stats.lastDurationMs)
     assert is_integer(stats.lastFinishedAtMs)
+  end
+
+  test "compactor worker drains max_hours budgeted WAL tails over repeated runs", %{root: root} do
+    worker_name =
+      Module.concat(__MODULE__, "HourBudgetCompactorWorker#{System.unique_integer([:positive])}")
+
+    start_supervised!({IndexWal, root: root, shard_count: 1})
+
+    volume = %Volume{
+      id: "archive-worker-hour-budget",
+      root: Path.join(root, "volume-worker-hour")
+    }
+
+    camera_name = "cam-worker-hour-budget"
+
+    mutations =
+      ["2026/06/03/10", "2026/06/03/11", "2026/06/03/12"]
+      |> Enum.with_index()
+      |> Enum.map(fn {hour_key, index} ->
+        unix_ms = DateTime.to_unix(~U[2026-06-03 10:00:00Z], :millisecond) + index * 3_600_000
+        hour_path = Path.join([volume.root, "segments", camera_name, hour_key])
+        segment_added_mutation(volume, camera_name, hour_key, hour_path, unix_ms)
+      end)
+
+    assert {:ok, %{mutations: 3}} = IndexWal.append(mutations)
+
+    start_supervised!(
+      {CompactorWorker,
+       name: worker_name,
+       root: root,
+       auto: false,
+       max_mutations: 100,
+       max_hours: 1,
+       trim_wal: false}
+    )
+
+    assert {:ok, first_result} = CompactorWorker.run_once(worker_name)
+    assert first_result.hours == 1
+    assert first_result.replay.compactionKeyBudgetExceeded == true
+
+    assert {:ok, second_result} = CompactorWorker.run_once(worker_name)
+    assert second_result.hours == 1
+    assert second_result.replay.compactionKeyBudgetExceeded == true
+
+    assert {:ok, third_result} = CompactorWorker.run_once(worker_name)
+    assert third_result.hours == 1
+    assert third_result.replay.compactionKeyBudgetExceeded == false
+    assert {:ok, %{mutations: []}} = IndexWal.replay(root, from_checkpoint: true)
+
+    stats = CompactorWorker.stats(worker_name)
+    assert stats.runs == 3
+    assert stats.failures == 0
+    assert stats.materializedTotals.savedHourIndexes == 3
   end
 
   test "compactor worker exposes cumulative media materialization counters", %{root: root} do
