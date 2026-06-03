@@ -78,6 +78,46 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     assert String.ends_with?(target.tmp_path, ".tmp")
   end
 
+  test "preserves camera-segment weighted rotation" do
+    root = tmp_dir()
+    volume_a = %Volume{id: "a", root: Path.join(root, "a")}
+    volume_b = %Volume{id: "b", root: Path.join(root, "b")}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+
+    config = %Config{
+      dvr_root: root,
+      cameras: [camera],
+      segment_duration: 4,
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume_a, volume_b],
+        write_policy: %WritePolicy{type: "weighted_round_robin", scope: "camera_segment"}
+      }
+    }
+
+    old_config = Store.get()
+    base_ms = DateTime.to_unix(~U[2026-05-10 07:20:00Z], :millisecond)
+    File.mkdir_p!(volume_a.root)
+    File.mkdir_p!(volume_b.root)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      File.rm_rf(root)
+    end)
+
+    ensure_archive_target_broker!()
+    :sys.replace_state(Store, fn _state -> config end)
+    _ = SesameDvr.Storage.VolumeManager.refresh(include_catalog_counts: false)
+    clear_archive_target_broker_cache()
+
+    assert {:ok, first} = ArchiveTargetBroker.target_for("cam1", base_ms)
+    assert {:ok, second} = ArchiveTargetBroker.target_for("cam1", base_ms + 4_000)
+    assert {:ok, third} = ArchiveTargetBroker.target_for("cam1", base_ms + 8_000)
+
+    assert second.volume_id != first.volume_id
+    assert third.volume_id == first.volume_id
+  end
+
   test "defers committed segment index writes through archive index queue" do
     root = tmp_dir()
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}

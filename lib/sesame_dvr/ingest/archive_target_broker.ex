@@ -104,6 +104,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
        volume_snapshot: nil,
        volume_snapshot_cached_at_ms: nil,
        volume_snapshot_cache_key: nil,
+       volume_picker_cache: nil,
+       volume_picker_cache_key: nil,
        volume_cursors: %{},
        volume_dirty_cursors: %{},
        volume_cursors_loaded?: false,
@@ -977,11 +979,25 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       :pass ->
         state = maybe_load_volume_cursors(config, state)
 
-        {result, cursors} =
-          VolumeManager.pick_volume(config, snapshot, camera_name, state.volume_cursors)
+        {result, cursors, state} =
+          pick_write_volume(config, snapshot, camera_name, state)
 
         state = maybe_schedule_volume_cursor_persist(state, cursors)
         {result, state}
+    end
+  end
+
+  defp pick_write_volume(%Config{} = config, snapshot, camera_name, state) do
+    case volume_picker(config, snapshot, state) do
+      {%{type: :weighted_round_robin} = picker, state} ->
+        {result, cursors} = pick_weighted_round_robin_volume(picker, camera_name, state)
+        {result, cursors, state}
+
+      {:pass, state} ->
+        {result, cursors} =
+          VolumeManager.pick_volume(config, snapshot, camera_name, state.volume_cursors)
+
+        {result, cursors, state}
     end
   end
 
@@ -1048,13 +1064,102 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
               state
               | volume_snapshot: snapshot,
                 volume_snapshot_cached_at_ms: now_ms,
-                volume_snapshot_cache_key: key
+                volume_snapshot_cache_key: key,
+                volume_picker_cache: nil,
+                volume_picker_cache_key: nil
             }
           end
 
         {snapshot, state}
     end
   end
+
+  defp volume_picker(%Config{} = config, snapshot, state) do
+    key = {volume_snapshot_cache_key(config), Map.get(state, :volume_snapshot_cached_at_ms)}
+
+    case {Map.get(state, :volume_picker_cache_key), Map.get(state, :volume_picker_cache)} do
+      {^key, %{type: :weighted_round_robin} = picker} ->
+        {picker, state}
+
+      _other ->
+        case build_volume_picker(config, snapshot) do
+          {:ok, picker} ->
+            picker = Map.put(picker, :cache_key, key)
+
+            {picker,
+             %{
+               state
+               | volume_picker_cache: picker,
+                 volume_picker_cache_key: key
+             }}
+
+          :pass ->
+            {:pass, %{state | volume_picker_cache: nil, volume_picker_cache_key: nil}}
+        end
+    end
+  end
+
+  defp build_volume_picker(%Config{} = config, snapshot) do
+    policy = Config.storage(config).write_policy || %WritePolicy{}
+
+    case policy do
+      %WritePolicy{type: "weighted_round_robin"} ->
+        weighted = weighted_round_robin_entries(config, snapshot)
+
+        if weighted == [] do
+          :pass
+        else
+          # Native ingest asks this GenServer for every archive segment target.
+          # Rebuilding the same weighted candidate list on every 4-second
+          # segment wastes BEAM reductions; keep the immutable picker alongside
+          # the volume snapshot and only rebuild when that snapshot changes.
+          {:ok,
+           %{
+             type: :weighted_round_robin,
+             scope: policy.scope,
+             weighted: List.to_tuple(weighted)
+           }}
+        end
+
+      _other ->
+        :pass
+    end
+  end
+
+  defp weighted_round_robin_entries(%Config{} = config, snapshot) do
+    config
+    |> VolumeManager.writable_candidates(snapshot)
+    |> Enum.flat_map(fn {%Volume{id: id, weight: weight} = volume, status} ->
+      List.duplicate({id, volume, status}, normalized_weight(weight))
+    end)
+  end
+
+  defp pick_weighted_round_robin_volume(%{weighted: weighted, scope: scope}, camera_name, state)
+       when is_tuple(weighted) do
+    count = tuple_size(weighted)
+
+    if count == 0 do
+      {{:error, :no_writable_volume}, state.volume_cursors}
+    else
+      key = picker_cursor_key(scope, camera_name)
+
+      next_index =
+        case Map.get(state.volume_cursors, key) do
+          index when is_integer(index) -> rem(index + 1, count)
+          _other -> 0
+        end
+
+      {_id, %Volume{} = volume, status} = elem(weighted, next_index)
+      {{:ok, volume, status}, Map.put(state.volume_cursors, key, next_index)}
+    end
+  end
+
+  defp picker_cursor_key(scope, camera_name)
+       when scope in ["camera", "camera_segment"] and is_binary(camera_name) do
+    {:camera, camera_name}
+  end
+
+  defp picker_cursor_key(_scope, _camera_name), do: :global
 
   defp cached_or_configured_volume_snapshot(%Config{} = config) do
     # Native ingest waits on this broker for every archive target. On a cold
