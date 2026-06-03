@@ -157,12 +157,37 @@ defmodule SesameDvr.Storage.VolumeManager do
   end
 
   def pick_volume(%Config{} = config, snapshot, camera_name \\ nil, cursors \\ %{}) do
-    storage = Config.storage(config)
+    config
+    |> build_write_picker(snapshot)
+    |> pick_volume_from_picker(camera_name, cursors)
+  end
+
+  def build_write_picker(%Config{} = config, snapshot) do
+    policy = Config.storage(config).write_policy || %WritePolicy{}
     candidates = writable_candidates(config, snapshot)
-    policy = storage.write_policy || %WritePolicy{}
+
+    ids = Enum.map(candidates, fn {%Volume{id: id}, _status} -> id end)
+    weighted_ids = weighted_ids(candidates)
+
+    %{
+      policy: policy,
+      candidates: candidates,
+      candidates_by_id:
+        Map.new(candidates, fn {%Volume{id: id} = volume, status} -> {id, {volume, status}} end),
+      ids: List.to_tuple(ids),
+      ids_count: length(ids),
+      weighted_ids: List.to_tuple(weighted_ids),
+      weighted_ids_count: length(weighted_ids),
+      least_used: least_used_candidate(candidates),
+      fallback: fallback_candidate(candidates, policy)
+    }
+  end
+
+  def pick_volume_from_picker(%{} = picker, camera_name \\ nil, cursors \\ %{}) do
+    policy = Map.get(picker, :policy) || %WritePolicy{}
     key = cursor_key(policy, camera_name)
 
-    case choose_candidate(candidates, policy, key, cursors) do
+    case choose_candidate_from_picker(picker, policy, key, cursors) do
       {%Volume{} = volume, status, cursor_value} ->
         {{:ok, volume, status}, Map.put(cursors, key, cursor_value)}
 
@@ -908,44 +933,55 @@ defmodule SesameDvr.Storage.VolumeManager do
 
   defp cursor_value_for_volume(_config, _snapshot, _policy, volume_id), do: volume_id
 
-  defp choose_candidate([], _policy, _key, _cursors), do: nil
+  defp choose_candidate_from_picker(%{candidates: []}, _policy, _key, _cursors), do: nil
 
-  defp choose_candidate(candidates, %WritePolicy{type: "single"} = policy, _key, _cursors) do
+  defp choose_candidate_from_picker(picker, %WritePolicy{type: "single"} = policy, _key, _cursors) do
+    candidate_with_cursor(by_id(picker, policy.volume_id) || Map.get(picker, :fallback))
+  end
+
+  defp choose_candidate_from_picker(
+         picker,
+         %WritePolicy{type: "least_used"},
+         _key,
+         _cursors
+       ) do
+    candidate_with_cursor(Map.get(picker, :least_used) || Map.get(picker, :fallback))
+  end
+
+  defp choose_candidate_from_picker(
+         picker,
+         %WritePolicy{type: "round_robin"},
+         key,
+         cursors
+       ) do
     candidate_with_cursor(
-      by_id(candidates, policy.volume_id) || fallback_candidate(candidates, policy)
+      round_robin_candidate(picker, key, cursors) || Map.get(picker, :fallback)
     )
   end
 
-  defp choose_candidate(candidates, %WritePolicy{type: "least_used"} = policy, _key, _cursors) do
-    candidate_with_cursor(
-      least_used_candidate(candidates) || fallback_candidate(candidates, policy)
-    )
-  end
-
-  defp choose_candidate(candidates, %WritePolicy{type: "round_robin"} = policy, key, cursors) do
-    candidate_with_cursor(
-      round_robin_candidate(candidates, key, cursors) || fallback_candidate(candidates, policy)
-    )
-  end
-
-  defp choose_candidate(
-         candidates,
+  defp choose_candidate_from_picker(
+         picker,
          %WritePolicy{type: "weighted_round_robin"} = policy,
          key,
          cursors
        ) do
-    weighted_round_robin_candidate(candidates, key, cursors) ||
-      candidate_with_cursor(fallback_candidate(candidates, policy))
+    weighted_round_robin_candidate(picker, key, cursors) ||
+      candidate_with_cursor(Map.get(picker, :fallback) || fallback_candidate([], policy))
   end
 
-  defp choose_candidate(candidates, policy, _key, _cursors) do
-    candidate_with_cursor(fallback_candidate(candidates, policy))
+  defp choose_candidate_from_picker(picker, _policy, _key, _cursors) do
+    candidate_with_cursor(Map.get(picker, :fallback))
   end
+
+  defp fallback_candidate([], _policy), do: nil
 
   defp fallback_candidate(candidates, %WritePolicy{fallback: "least_used"}),
     do: least_used_candidate(candidates)
 
   defp fallback_candidate([{_volume, _status} = candidate | _rest], _policy), do: candidate
+
+  defp by_id(%{candidates_by_id: candidates_by_id}, volume_id) when is_binary(volume_id),
+    do: Map.get(candidates_by_id, volume_id)
 
   defp by_id(candidates, volume_id) when is_binary(volume_id) do
     Enum.find(candidates, fn {%Volume{id: id}, _status} -> id == volume_id end)
@@ -966,14 +1002,25 @@ defmodule SesameDvr.Storage.VolumeManager do
     )
   end
 
-  defp round_robin_candidate(candidates, key, cursors) do
+  defp round_robin_candidate(candidates, key, cursors) when is_list(candidates) do
     candidates
     |> Enum.map(fn {%Volume{id: id}, _status} -> id end)
     |> next_id(Map.get(cursors, key))
     |> then(&by_id(candidates, &1))
   end
 
-  defp weighted_round_robin_candidate(candidates, key, cursors) do
+  defp round_robin_candidate(%{ids: ids, ids_count: count} = picker, key, cursors) do
+    with true <- count > 0,
+         next_index <- next_cursor_index(ids, count, Map.get(cursors, key)),
+         id <- elem(ids, next_index),
+         {%Volume{}, _status} = candidate <- by_id(picker, id) do
+      candidate
+    else
+      _other -> nil
+    end
+  end
+
+  defp weighted_round_robin_candidate(candidates, key, cursors) when is_list(candidates) do
     weighted =
       candidates
       |> weighted_ids()
@@ -999,6 +1046,21 @@ defmodule SesameDvr.Storage.VolumeManager do
     end
   end
 
+  defp weighted_round_robin_candidate(
+         %{weighted_ids: weighted_ids, weighted_ids_count: count} = picker,
+         key,
+         cursors
+       ) do
+    with true <- count > 0,
+         next_index <- next_cursor_index(weighted_ids, count, Map.get(cursors, key)),
+         id <- elem(weighted_ids, next_index),
+         {%Volume{} = volume, status} <- by_id(picker, id) do
+      {volume, status, next_index}
+    else
+      _other -> nil
+    end
+  end
+
   defp candidate_with_cursor({%Volume{} = volume, status}), do: {volume, status, volume.id}
   defp candidate_with_cursor(nil), do: nil
 
@@ -1016,6 +1078,20 @@ defmodule SesameDvr.Storage.VolumeManager do
       index -> Enum.at(ids, rem(index + 1, length(ids)))
     end
   end
+
+  defp next_cursor_index(ids, count, previous_id) when is_binary(previous_id) do
+    0..(count - 1)
+    |> Enum.find(&(elem(ids, &1) == previous_id))
+    |> case do
+      nil -> 0
+      index -> rem(index + 1, count)
+    end
+  end
+
+  defp next_cursor_index(_ids, count, previous_index) when is_integer(previous_index),
+    do: rem(previous_index + 1, count)
+
+  defp next_cursor_index(_ids, _count, _previous), do: 0
 
   defp normalized_weight(weight) when is_integer(weight) and weight > 0, do: weight
   defp normalized_weight(_weight), do: 1
