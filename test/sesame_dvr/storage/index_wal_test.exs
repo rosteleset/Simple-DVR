@@ -2367,6 +2367,23 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert is_integer(stats.lastFinishedAtMs)
   end
 
+  test "compactor worker uses live-safe compaction defaults", %{root: root} do
+    worker_name =
+      Module.concat(__MODULE__, "DefaultCompactorWorker#{System.unique_integer([:positive])}")
+
+    start_supervised!({CompactorWorker, name: worker_name, root: root, auto: false})
+
+    stats = CompactorWorker.stats(worker_name)
+
+    assert stats.intervalMs == 60_000
+    assert stats.maxHours == 10
+    assert stats.maxCameras == 10
+    assert stats.maxDeleteQueuePending == 1_000
+    assert stats.resumeDeleteQueuePending == 250
+    assert stats.pressureIntervalMs == 30_000
+    assert stats.maxPressureWalBacklogBytes == 128 * 1024 * 1024
+  end
+
   test "compactor worker drains max_hours budgeted WAL tails over repeated runs", %{root: root} do
     worker_name =
       Module.concat(__MODULE__, "HourBudgetCompactorWorker#{System.unique_integer([:positive])}")
