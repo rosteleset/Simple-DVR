@@ -42,32 +42,43 @@ defmodule SesameDvr.Ingest.FileContract do
 
   def archive_segment_target(%Config{} = config, %Camera{name: camera_name}, unix_ms, opts \\ [])
       when is_binary(camera_name) and is_integer(unix_ms) and unix_ms >= 0 do
-    with {:ok, relative} <- StorageLayout.archive_fmp4_relative_for_unix_ms(unix_ms),
-         {:ok, %Volume{} = volume} <- write_volume(config, camera_name, opts),
-         segment_path when is_binary(segment_path) <-
-           ArchiveStorage.segment_path(volume, camera_name, relative) do
-      hour_key = Path.dirname(relative)
-      hour_path = Path.dirname(segment_path)
-
-      {:ok,
-       %{
-         layout: :archive_fmp4,
-         volume_id: volume.id,
-         volume: volume,
-         camera: camera_name,
-         unix_ms: unix_ms,
-         relative: relative,
-         hour_key: hour_key,
-         hour_path: hour_path,
-         segment_path: segment_path,
-         tmp_path: tmp_path(segment_path, opts),
-         preview_dir: ArchiveStorage.preview_dir_for_hour(hour_path)
-       }}
+    with {:ok, target_parts} <- StorageLayout.archive_fmp4_target_parts_for_unix_ms(unix_ms),
+         {:ok, %Volume{} = volume} <- write_volume(config, camera_name, opts) do
+      archive_segment_target_for_volume(camera_name, unix_ms, volume, target_parts, opts)
     else
       {:error, _reason} = error -> error
-      nil -> {:error, :unsafe_path}
       _other -> {:error, :archive_target_failed}
     end
+  end
+
+  defp archive_segment_target_for_volume(
+         camera_name,
+         unix_ms,
+         %Volume{} = volume,
+         %{relative: relative, hour_key: hour_key, filename: filename},
+         opts
+       ) do
+    hour_path =
+      volume
+      |> ArchiveStorage.camera_path(camera_name)
+      |> Path.join(hour_key)
+
+    segment_path = Path.join(hour_path, filename)
+
+    {:ok,
+     %{
+       layout: :archive_fmp4,
+       volume_id: volume.id,
+       volume: volume,
+       camera: camera_name,
+       unix_ms: unix_ms,
+       relative: relative,
+       hour_key: hour_key,
+       hour_path: hour_path,
+       segment_path: segment_path,
+       tmp_path: tmp_path(hour_path, filename, opts),
+       preview_dir: ArchiveStorage.preview_dir_for_hour(hour_path)
+     }}
   end
 
   def commit_archive_segment(target, opts \\ []) when is_map(target) do
@@ -398,13 +409,13 @@ defmodule SesameDvr.Ingest.FileContract do
     end
   end
 
-  defp tmp_path(segment_path, opts) do
+  defp tmp_path(hour_path, filename, opts) do
     suffix =
       Keyword.get_lazy(opts, :tmp_suffix, fn ->
         "#{System.os_time(:nanosecond)}-#{System.unique_integer([:positive])}"
       end)
 
-    Path.join(Path.dirname(segment_path), ".#{Path.basename(segment_path)}.#{suffix}.tmp")
+    Path.join(hour_path, ".#{filename}.#{suffix}.tmp")
   end
 
   defp stage_archive_source(source_path, tmp_path) do

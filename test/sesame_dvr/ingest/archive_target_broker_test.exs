@@ -3,7 +3,9 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
   alias SesameDvr.Ingest.ArchiveCommitQueue
   alias SesameDvr.Ingest.ArchiveIndexQueue
@@ -32,6 +34,48 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     assert String.ends_with?(target.segment_path, target.relative)
     assert String.ends_with?(target.tmp_path, ".tmp")
     assert target.hour_key == "2026/05/10/07"
+  end
+
+  test "resolves multi-volume camera-segment targets with the archive layout" do
+    root = tmp_dir()
+    volume_a = %Volume{id: "a", root: Path.join(root, "a")}
+    volume_b = %Volume{id: "b", root: Path.join(root, "b")}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+
+    config = %Config{
+      dvr_root: root,
+      cameras: [camera],
+      segment_duration: 4,
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume_a, volume_b],
+        write_policy: %WritePolicy{type: "weighted_round_robin", scope: "camera_segment"}
+      }
+    }
+
+    old_config = Store.get()
+    unix_ms = DateTime.to_unix(~U[2026-05-10 07:20:00Z], :millisecond)
+    File.mkdir_p!(volume_a.root)
+    File.mkdir_p!(volume_b.root)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      File.rm_rf(root)
+    end)
+
+    ensure_archive_target_broker!()
+    :sys.replace_state(Store, fn _state -> config end)
+    _ = SesameDvr.Storage.VolumeManager.refresh(include_catalog_counts: false)
+    clear_archive_target_broker_cache()
+
+    assert {:ok, target} = ArchiveTargetBroker.target_for("cam1", unix_ms)
+    assert target.volume_id == "a"
+    assert target.relative == "2026/05/10/07/#{unix_ms}.fmp4"
+    assert target.hour_key == "2026/05/10/07"
+    hour_path = Path.join([volume_a.root, "segments", "cam1", target.hour_key])
+    assert target.segment_path == Path.join(hour_path, "#{unix_ms}.fmp4")
+    assert String.starts_with?(target.tmp_path, Path.join(hour_path, ".#{unix_ms}.fmp4."))
+    assert String.ends_with?(target.tmp_path, ".tmp")
   end
 
   test "defers committed segment index writes through archive index queue" do

@@ -136,23 +136,37 @@ defmodule SesameDvr.DVR.StorageLayout do
   def archive_fmp4_relative_for_unix(_unix), do: {:error, :bad_unix}
 
   def archive_fmp4_relative_for_unix_ms(unix_ms) when is_integer(unix_ms) and unix_ms >= 0 do
+    case archive_fmp4_target_parts_for_unix_ms(unix_ms) do
+      {:ok, %{relative: relative}} -> {:ok, relative}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  def archive_fmp4_relative_for_unix_ms(_unix_ms), do: {:error, :bad_unix}
+
+  def archive_fmp4_target_parts_for_unix_ms(unix_ms)
+      when is_integer(unix_ms) and unix_ms >= 0 do
     case DateTime.from_unix(unix_ms, :millisecond) do
       {:ok, datetime} ->
+        hour_key =
+          pad(datetime.year, 4) <>
+            "/" <> pad(datetime.month) <> "/" <> pad(datetime.day) <> "/" <> pad(datetime.hour)
+
+        filename = "#{unix_ms}.fmp4"
+
         {:ok,
-         Path.join([
-           pad(datetime.year, 4),
-           pad(datetime.month),
-           pad(datetime.day),
-           pad(datetime.hour),
-           "#{unix_ms}.fmp4"
-         ])}
+         %{
+           hour_key: hour_key,
+           filename: filename,
+           relative: hour_key <> "/" <> filename
+         }}
 
       {:error, _reason} ->
         {:error, :bad_unix}
     end
   end
 
-  def archive_fmp4_relative_for_unix_ms(_unix_ms), do: {:error, :bad_unix}
+  def archive_fmp4_target_parts_for_unix_ms(_unix_ms), do: {:error, :bad_unix}
 
   def entry_sort_key(%{unix: unix, relative: relative}) when is_integer(unix) do
     {unix, relative}

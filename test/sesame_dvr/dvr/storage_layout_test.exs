@@ -33,4 +33,16 @@ defmodule SesameDvr.DVR.StorageLayoutTest do
     assert StorageLayout.archive_fmp4_relative_for_unix(unix) ==
              {:ok, "2024/06/15/14/#{unix * 1_000}.fmp4"}
   end
+
+  test "builds archive fMP4 target parts from unix milliseconds" do
+    unix_ms = DateTime.to_unix(~U[2024-06-15 14:30:00.123Z], :millisecond)
+
+    assert StorageLayout.archive_fmp4_target_parts_for_unix_ms(unix_ms) ==
+             {:ok,
+              %{
+                hour_key: "2024/06/15/14",
+                filename: "#{unix_ms}.fmp4",
+                relative: "2024/06/15/14/#{unix_ms}.fmp4"
+              }}
+  end
 end
