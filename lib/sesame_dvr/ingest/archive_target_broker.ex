@@ -979,25 +979,23 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       :pass ->
         state = maybe_load_volume_cursors(config, state)
 
-        {result, cursors, state} =
-          pick_write_volume(config, snapshot, camera_name, state)
-
-        state = maybe_schedule_volume_cursor_persist(state, cursors)
-        {result, state}
+        pick_write_volume(config, snapshot, camera_name, state)
     end
   end
 
   defp pick_write_volume(%Config{} = config, snapshot, camera_name, state) do
     case volume_picker(config, snapshot, state) do
       {%{type: :weighted_round_robin} = picker, state} ->
-        {result, cursors} = pick_weighted_round_robin_volume(picker, camera_name, state)
-        {result, cursors, state}
+        {result, cursor_key, cursor_value} =
+          pick_weighted_round_robin_volume(picker, camera_name, state)
+
+        {result, remember_volume_cursor(state, cursor_key, cursor_value)}
 
       {:pass, state} ->
         {result, cursors} =
           VolumeManager.pick_volume(config, snapshot, camera_name, state.volume_cursors)
 
-        {result, cursors, state}
+        {result, maybe_schedule_volume_cursor_persist(state, cursors)}
     end
   end
 
@@ -1139,7 +1137,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     count = tuple_size(weighted)
 
     if count == 0 do
-      {{:error, :no_writable_volume}, state.volume_cursors}
+      {{:error, :no_writable_volume}, nil, nil}
     else
       key = picker_cursor_key(scope, camera_name)
 
@@ -1150,7 +1148,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
         end
 
       {_id, %Volume{} = volume, status} = elem(weighted, next_index)
-      {{:ok, volume, status}, Map.put(state.volume_cursors, key, next_index)}
+      {{:ok, volume, status}, key, next_index}
     end
   end
 
@@ -1160,6 +1158,25 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   end
 
   defp picker_cursor_key(_scope, _camera_name), do: :global
+
+  defp remember_volume_cursor(state, nil, _value), do: state
+
+  defp remember_volume_cursor(state, key, value) do
+    if Map.get(state.volume_cursors, key) == value do
+      state
+    else
+      # The hot weighted round-robin path advances exactly one cursor per target
+      # request. Updating that key directly avoids diffing the full per-camera
+      # cursor map on every segment, while still batching durable cursor writes.
+      state
+      |> Map.merge(%{
+        volume_cursors: Map.put(state.volume_cursors, key, value),
+        volume_dirty_cursors: Map.put(state.volume_dirty_cursors, key, value),
+        volume_cursors_dirty?: true
+      })
+      |> schedule_volume_cursor_persist()
+    end
+  end
 
   defp cached_or_configured_volume_snapshot(%Config{} = config) do
     # Native ingest waits on this broker for every archive target. On a cold
