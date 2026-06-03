@@ -34,6 +34,7 @@ defmodule SesameDvr.Retention.Cleaner do
   @default_volume_pressure_min_percent 85.0
   @default_retention_catalog_lookup_enabled true
   @default_retention_filesystem_fallback_enabled false
+  @default_retention_pressure_filesystem_fallback_enabled true
 
   def cleanup(dvr_root, cameras) when is_binary(dvr_root) and is_list(cameras) do
     cleanup(dvr_root, cameras, System.system_time(:millisecond))
@@ -81,7 +82,17 @@ defmodule SesameDvr.Retention.Cleaner do
     {cameras, camera_window} = camera_window(config.cameras, opts)
     active_paths_by_volume_camera = active_write_paths_by_volume_camera(status_snapshot)
     retention_catalogs = retention_catalogs_by_volume(storage_volumes, opts)
-    filesystem_fallback? = retention_filesystem_fallback_enabled?(opts)
+
+    explicit_filesystem_fallback? = retention_filesystem_fallback_enabled?(opts)
+    pressure_filesystem_fallback? = pressure_filesystem_fallback_enabled?(status_snapshot, opts)
+    filesystem_fallback? = explicit_filesystem_fallback? or pressure_filesystem_fallback?
+
+    catalog_cleanup_mode =
+      cond do
+        explicit_filesystem_fallback? -> :filesystem
+        pressure_filesystem_fallback? -> :pressure
+        true -> false
+      end
 
     {report, catalog_changes} =
       Enum.reduce(
@@ -104,6 +115,7 @@ defmodule SesameDvr.Retention.Cleaner do
                 active_paths_by_volume_camera,
                 retention_catalogs,
                 filesystem_fallback?,
+                catalog_cleanup_mode,
                 opts
               )
 
@@ -130,6 +142,7 @@ defmodule SesameDvr.Retention.Cleaner do
          active_paths_by_volume_camera,
          retention_catalogs,
          filesystem_fallback?,
+         catalog_cleanup_mode,
          opts
        )
        when is_list(storage_volumes) do
@@ -147,6 +160,7 @@ defmodule SesameDvr.Retention.Cleaner do
           active_paths_by_volume_camera,
           retention_catalogs,
           filesystem_fallback?,
+          catalog_cleanup_mode,
           opts
         )
         |> Enum.reduce(
@@ -180,6 +194,7 @@ defmodule SesameDvr.Retention.Cleaner do
          active_paths_by_volume_camera,
          retention_catalogs,
          filesystem_fallback?,
+         catalog_cleanup_mode,
          opts
        ) do
     concurrency = retention_volume_cleanup_concurrency(length(storage_volumes))
@@ -196,6 +211,7 @@ defmodule SesameDvr.Retention.Cleaner do
           active_paths_by_volume_camera,
           retention_catalogs,
           filesystem_fallback?,
+          catalog_cleanup_mode,
           opts
         )
       end)
@@ -213,6 +229,7 @@ defmodule SesameDvr.Retention.Cleaner do
             active_paths_by_volume_camera,
             retention_catalogs,
             filesystem_fallback?,
+            catalog_cleanup_mode,
             opts
           )
         end,
@@ -237,6 +254,7 @@ defmodule SesameDvr.Retention.Cleaner do
          active_paths_by_volume_camera,
          retention_catalogs,
          filesystem_fallback?,
+         catalog_cleanup_mode,
          opts
        ) do
     report =
@@ -262,6 +280,7 @@ defmodule SesameDvr.Retention.Cleaner do
             active_paths,
             Map.get(retention_catalogs, retention_catalog_change_key(volume), :error),
             filesystem_fallback?,
+            catalog_cleanup_mode,
             opts
           )
 
@@ -461,6 +480,7 @@ defmodule SesameDvr.Retention.Cleaner do
          active_paths,
          retention_catalog,
          filesystem_fallback?,
+         catalog_cleanup_mode,
          opts
        ) do
     base_dir = ArchiveStorage.camera_path(volume, camera_name)
@@ -471,7 +491,7 @@ defmodule SesameDvr.Retention.Cleaner do
            retention_catalog,
            camera_name,
            cutoff_ms,
-           filesystem_fallback?
+           catalog_cleanup_mode
          ) do
         initial_result = new_cleanup_result(opts)
 
@@ -613,6 +633,34 @@ defmodule SesameDvr.Retention.Cleaner do
         ) == true
     end
   end
+
+  defp pressure_filesystem_fallback_enabled?(status_snapshot, opts) do
+    retention_pressure_filesystem_fallback_enabled?(opts) and
+      volume_pressure_present?(status_snapshot)
+  end
+
+  defp retention_pressure_filesystem_fallback_enabled?(opts) do
+    case Keyword.get(opts, :retention_pressure_filesystem_fallback_enabled) do
+      value when is_boolean(value) ->
+        value
+
+      _other ->
+        Application.get_env(
+          :sesame_dvr,
+          :retention_pressure_filesystem_fallback_enabled,
+          @default_retention_pressure_filesystem_fallback_enabled
+        ) == true
+    end
+  end
+
+  defp volume_pressure_present?(%{volumes: volumes}) when is_list(volumes) do
+    Enum.any?(volumes, fn volume ->
+      used_percent = numeric_percent(Map.get(volume, :usedPercent))
+      Map.get(volume, :full) == true or volume_high_usage?(volume, used_percent)
+    end)
+  end
+
+  defp volume_pressure_present?(_status_snapshot), do: false
 
   defp retention_delete_mode(opts) do
     case Keyword.get(opts, :retention_delete_mode) do
@@ -1055,6 +1103,16 @@ defmodule SesameDvr.Retention.Cleaner do
     cutoff_ms = max(now_ms - retention_ms, 0)
 
     case retention_catalog_summary_hour_dirs(catalog, volume, camera_name, base_dir, cutoff_ms) do
+      {:ok, []} when filesystem_fallback? ->
+        retention_catalog_camera_hour_dirs(
+          catalog,
+          volume,
+          camera_name,
+          base_dir,
+          cutoff_ms,
+          filesystem_fallback?
+        )
+
       {:ok, hour_dirs} ->
         hour_dirs
 
@@ -1092,15 +1150,28 @@ defmodule SesameDvr.Retention.Cleaner do
          filesystem_fallback?
        ) do
     deleted_hour_keys = retention_catalog_deleted_hour_keys(catalog, camera_name)
+    updated_hours = retention_catalog_updated_hours(catalog, camera_name)
 
     case retention_catalog_camera_hours(catalog, camera_name) do
       hours when is_map(hours) and map_size(hours) > 0 ->
-        hours
-        |> Map.drop(MapSet.to_list(deleted_hour_keys))
-        |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms)
-        |> Kernel.++(retention_unknown_cutoff_hour_dirs(hours, volume, base_dir, cutoff_ms))
-        |> reject_deleted_retention_hour_dirs(deleted_hour_keys)
-        |> uniq_retention_hour_dirs()
+        hour_dirs =
+          hours
+          |> Map.drop(MapSet.to_list(deleted_hour_keys))
+          |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms)
+          |> Kernel.++(retention_unknown_cutoff_hour_dirs(hours, volume, base_dir, cutoff_ms))
+          |> reject_deleted_retention_hour_dirs(deleted_hour_keys)
+          |> uniq_retention_hour_dirs()
+
+        if hour_dirs == [] and
+             retention_empty_hour_dirs_fallback?(
+               filesystem_fallback?,
+               deleted_hour_keys,
+               updated_hours
+             ) do
+          retention_fallback_hour_dirs(base_dir, cutoff_ms, filesystem_fallback?)
+        else
+          hour_dirs
+        end
 
       _missing_camera ->
         retention_fallback_hour_dirs(base_dir, cutoff_ms, filesystem_fallback?)
@@ -1112,6 +1183,17 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp retention_fallback_hour_dirs(_base_dir, _cutoff_ms, _filesystem_fallback?), do: []
+
+  defp retention_empty_hour_dirs_fallback?(true, deleted_hour_keys, updated_hours) do
+    MapSet.size(deleted_hour_keys) == 0 and map_size(updated_hours) == 0
+  end
+
+  defp retention_empty_hour_dirs_fallback?(
+         _filesystem_fallback?,
+         _deleted_hour_keys,
+         _updated_hours
+       ),
+       do: false
 
   # Keep the full retention catalog out of the Scheduler heap. ETS stores only
   # known-camera markers up front; hour maps are loaded lazily for the current
@@ -1201,7 +1283,24 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp retention_catalog_cleanup_needed?(_catalog, _camera_name, _cutoff_ms, true), do: true
+  defp retention_catalog_cleanup_needed?(_catalog, _camera_name, _cutoff_ms, :filesystem),
+    do: true
+
+  defp retention_catalog_cleanup_needed?({:ok, catalog}, camera_name, cutoff_ms, :pressure) do
+    if retention_catalog_has_pending_mutations?(catalog, camera_name) do
+      false
+    else
+      case retention_catalog_camera_summary(catalog, camera_name) do
+        {:hours, hours} -> retention_catalog_hours_need_cleanup?(hours, cutoff_ms)
+        {:summary, summary} -> retention_catalog_summary_needs_cleanup?(summary, cutoff_ms)
+        :missing -> true
+        :unknown -> true
+      end
+    end
+  end
+
+  defp retention_catalog_cleanup_needed?(_catalog, _camera_name, _cutoff_ms, :pressure),
+    do: true
 
   defp retention_catalog_cleanup_needed?({:ok, catalog}, camera_name, cutoff_ms, false) do
     case retention_catalog_camera_summary(catalog, camera_name) do
@@ -1214,6 +1313,11 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_catalog_cleanup_needed?(_catalog, _camera_name, _cutoff_ms, _fallback?),
     do: false
+
+  defp retention_catalog_has_pending_mutations?(catalog, camera_name) do
+    MapSet.size(retention_catalog_deleted_hour_keys(catalog, camera_name)) > 0 or
+      map_size(retention_catalog_updated_hours(catalog, camera_name)) > 0
+  end
 
   defp retention_catalog_camera_summary(
          %{cache_key: key, camera_cache_ttl_ms: camera_ttl_ms},

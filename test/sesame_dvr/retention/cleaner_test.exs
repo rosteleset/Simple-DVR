@@ -1179,13 +1179,47 @@ defmodule SesameDvr.Retention.CleanerTest do
     expired =
       write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
 
-    Cleaner.cleanup(config, now_ms)
+    Cleaner.cleanup(config, now_ms, retention_pressure_filesystem_fallback_enabled: false)
 
     assert File.exists?(expired)
 
     Cleaner.cleanup(config, now_ms, retention_filesystem_fallback_enabled: true)
 
     refute File.exists?(expired)
+  end
+
+  test "multi-volume retention scans filesystem under volume pressure", %{dvr_root: dvr_root} do
+    volume = %Volume{id: "archive-pressure", root: Path.join(dvr_root, "volume-pressure")}
+
+    camera = %Camera{
+      name: "cam-pressure-fallback",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.01
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
+
+    report =
+      Cleaner.cleanup_with_report(config, now_ms,
+        df_results: %{
+          Path.expand(volume.root) =>
+            {:ok,
+             %{
+               availableBytes: 1_000,
+               usedBytes: 99_000,
+               totalBytes: 100_000,
+               usedPercent: 99.0
+             }}
+        }
+      )
+
+    refute File.exists?(expired)
+    assert %{deleted_dirs: 1, deleted_hours: 1, volume_high_usage: 1} = report
   end
 
   test "multi-volume retention can plan expired hours from volume summary", %{
