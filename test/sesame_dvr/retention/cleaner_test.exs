@@ -977,6 +977,66 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(expired)
   end
 
+  test "planning cache suppresses repeated async hour dir deletes while indexes lag", %{
+    dvr_root: dvr_root
+  } do
+    old_catalog_ttl = Application.get_env(:sesame_dvr, :retention_catalog_cache_ttl_ms)
+    old_camera_ttl = Application.get_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms)
+    old_planned_ttl = Application.get_env(:sesame_dvr, :retention_planned_delete_cache_ttl_ms)
+
+    Application.put_env(:sesame_dvr, :retention_catalog_cache_ttl_ms, 0)
+    Application.put_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms, 0)
+    Application.put_env(:sesame_dvr, :retention_planned_delete_cache_ttl_ms, 300_000)
+
+    on_exit(fn ->
+      restore_app_env(:retention_catalog_cache_ttl_ms, old_catalog_ttl)
+      restore_app_env(:retention_catalog_camera_cache_ttl_ms, old_camera_ttl)
+      restore_app_env(:retention_planned_delete_cache_ttl_ms, old_planned_ttl)
+    end)
+
+    volume = %Volume{
+      id: "archive-async-dir-plan-cache",
+      root: Path.join(dvr_root, "volume-dir-plan")
+    }
+
+    camera = %Camera{
+      name: "cam-async-dir-plan-cache",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.01
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    first =
+      Cleaner.cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async
+      )
+
+    assert %{deleted_dirs: 1, deleted_hours: 1, planned_delete_skips: 0} = first
+    assert File.exists?(expired)
+
+    second =
+      Cleaner.cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async
+      )
+
+    assert %{deleted_dirs: 0, deleted_hours: 0, planned_delete_skips: skips} = second
+    assert skips >= 1
+
+    assert :ok = IndexMutationQueue.flush()
+    assert :ok = DeleteQueue.flush()
+    refute File.exists?(expired)
+  end
+
   test "does not replan logically deleted cutoff segments before async index flush", %{
     dvr_root: dvr_root
   } do
@@ -1033,6 +1093,76 @@ defmodule SesameDvr.Retention.CleanerTest do
       )
 
     assert %{deleted_files: 0, deleted_segments: 0, changed_hours: 0} = second
+
+    assert :ok = IndexMutationQueue.flush()
+    assert :ok = DeleteQueue.flush()
+    refute File.exists?(expired)
+    assert File.exists?(retained)
+  end
+
+  test "planning cache suppresses repeated async segment deletes while indexes lag", %{
+    dvr_root: dvr_root
+  } do
+    old_catalog_ttl = Application.get_env(:sesame_dvr, :retention_catalog_cache_ttl_ms)
+    old_camera_ttl = Application.get_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms)
+    old_planned_ttl = Application.get_env(:sesame_dvr, :retention_planned_delete_cache_ttl_ms)
+
+    Application.put_env(:sesame_dvr, :retention_catalog_cache_ttl_ms, 0)
+    Application.put_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms, 0)
+    Application.put_env(:sesame_dvr, :retention_planned_delete_cache_ttl_ms, 300_000)
+
+    on_exit(fn ->
+      restore_app_env(:retention_catalog_cache_ttl_ms, old_catalog_ttl)
+      restore_app_env(:retention_catalog_camera_cache_ttl_ms, old_camera_ttl)
+      restore_app_env(:retention_planned_delete_cache_ttl_ms, old_planned_ttl)
+    end)
+
+    volume = %Volume{id: "archive-async-plan-cache", root: Path.join(dvr_root, "volume-plan")}
+
+    camera = %Camera{
+      name: "cam-async-plan-cache",
+      source: "rtsp://example.invalid/stream",
+      retention_days: "180m"
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:29:00Z])
+
+    retained =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:31:00Z])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    first =
+      Cleaner.cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async
+      )
+
+    assert %{deleted_files: 1, deleted_segments: 1, changed_hours: 1, planned_delete_skips: 0} =
+             first
+
+    assert File.exists?(expired)
+    assert File.exists?(retained)
+
+    second =
+      Cleaner.cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async
+      )
+
+    assert %{
+             deleted_files: 0,
+             deleted_segments: 0,
+             changed_hours: 0,
+             planned_delete_skips: skips
+           } = second
+
+    assert skips >= 1
 
     assert :ok = IndexMutationQueue.flush()
     assert :ok = DeleteQueue.flush()

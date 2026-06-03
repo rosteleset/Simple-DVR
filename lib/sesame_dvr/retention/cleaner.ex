@@ -35,6 +35,9 @@ defmodule SesameDvr.Retention.Cleaner do
   @default_retention_catalog_lookup_enabled true
   @default_retention_filesystem_fallback_enabled false
   @default_retention_pressure_filesystem_fallback_enabled true
+  @retention_planned_delete_cache_table :sesame_dvr_retention_planned_delete_cache
+  @default_retention_planned_delete_cache_ttl_ms 5 * 60 * 1_000
+  @default_retention_planned_delete_cache_prune_interval_ms 60_000
 
   def cleanup(dvr_root, cameras) when is_binary(dvr_root) and is_list(cameras) do
     cleanup(dvr_root, cameras, System.system_time(:millisecond))
@@ -2418,8 +2421,14 @@ defmodule SesameDvr.Retention.Cleaner do
           else
             deleted_count_before = MapSet.size(result.deleted_segment_paths)
             result = delete_expired_file(segment_path, result, segment_size)
-            result = delete_adjacent_previews(hour_path, file_name, preview_dir_exists?, result)
-            maybe_mark_changed_hour(result, hour_key, deleted_count_before)
+
+            if result.delete_mode != :async or
+                 MapSet.size(result.deleted_segment_paths) > deleted_count_before do
+              result = delete_adjacent_previews(hour_path, file_name, preview_dir_exists?, result)
+              maybe_mark_changed_hour(result, hour_key, deleted_count_before)
+            else
+              result
+            end
           end
 
         if cleanup_budget_exhausted?(result) do
@@ -2981,6 +2990,7 @@ defmodule SesameDvr.Retention.Cleaner do
       deleted_file_count: 0,
       deleted_bytes: 0,
       deleted_bytes_unknown_dirs: 0,
+      planned_delete_skips: 0,
       index_write_errors: 0,
       edquot_errors: 0,
       expired_dirs_left:
@@ -3039,6 +3049,7 @@ defmodule SesameDvr.Retention.Cleaner do
       changed_hours: 0,
       budget_exhausted: 0,
       deleted_bytes_unknown_dirs: 0,
+      planned_delete_skips: 0,
       index_write_errors: 0,
       catalog_write_errors: 0,
       edquot_errors: 0,
@@ -3256,6 +3267,7 @@ defmodule SesameDvr.Retention.Cleaner do
       :deleted_bytes_unknown_dirs,
       Map.get(result, :deleted_bytes_unknown_dirs, 0)
     )
+    |> increment_report(:planned_delete_skips, Map.get(result, :planned_delete_skips, 0))
     |> increment_report(:index_write_errors, Map.get(result, :index_write_errors, 0))
     |> increment_report(:edquot_errors, Map.get(result, :edquot_errors, 0))
     |> increment_report(:deleted_hours, MapSet.size(result.deleted_hour_keys))
@@ -3460,33 +3472,39 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp enqueue_delete_dir(path, result, bytes_estimate) do
-    bytes = if is_integer(bytes_estimate) and bytes_estimate > 0, do: bytes_estimate, else: 0
+    case remember_planned_delete_task(:dir, path) do
+      :new ->
+        bytes = if is_integer(bytes_estimate) and bytes_estimate > 0, do: bytes_estimate, else: 0
 
-    {enqueue_result, result} =
-      timed_cleanup_result(result, :dir_rm_ms, :dir_rm_count, fn ->
-        {:queue, %{type: :dir, path: path, bytes: bytes_estimate, metric: :dir}}
-      end)
+        {enqueue_result, result} =
+          timed_cleanup_result(result, :dir_rm_ms, :dir_rm_count, fn ->
+            {:queue, %{type: :dir, path: path, bytes: bytes_estimate, metric: :dir}}
+          end)
 
-    case enqueue_result do
-      {:queue, task} ->
-        result =
-          %{
+        case enqueue_result do
+          {:queue, task} ->
+            result =
+              %{
+                result
+                | deleted?: true,
+                  deleted_dir_count: result.deleted_dir_count + 1,
+                  deleted_bytes: result.deleted_bytes + bytes
+              }
+              |> decrement_async_dir_budget(bytes_estimate)
+
+            if bytes_estimate == :unknown do
+              increment_result(result, :deleted_bytes_unknown_dirs, 1)
+            else
+              result
+            end
+            |> buffer_delete_queue_task(task)
+
+          {:error, _reason} ->
             result
-            | deleted?: true,
-              deleted_dir_count: result.deleted_dir_count + 1,
-              deleted_bytes: result.deleted_bytes + bytes
-          }
-          |> decrement_async_dir_budget(bytes_estimate)
-
-        if bytes_estimate == :unknown do
-          increment_result(result, :deleted_bytes_unknown_dirs, 1)
-        else
-          result
         end
-        |> buffer_delete_queue_task(task)
 
-      {:error, _reason} ->
-        result
+      :recent ->
+        increment_result(result, :planned_delete_skips, 1)
     end
   end
 
@@ -3499,50 +3517,62 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp enqueue_delete_file(path, result, bytes_estimate) do
-    bytes = if is_integer(bytes_estimate) and bytes_estimate > 0, do: bytes_estimate, else: 0
+    case remember_planned_delete_task(:file, path) do
+      :new ->
+        bytes = if is_integer(bytes_estimate) and bytes_estimate > 0, do: bytes_estimate, else: 0
 
-    result =
-      if bytes > 0 do
-        increment_result(result, :file_stat_skipped_count, 1)
-      else
-        result
-      end
+        result =
+          if bytes > 0 do
+            increment_result(result, :file_stat_skipped_count, 1)
+          else
+            result
+          end
 
-    {enqueue_result, result} =
-      timed_cleanup_result(result, :file_rm_ms, :file_rm_count, fn ->
-        {:queue,
-         %{
-           type: :file,
-           path: path,
-           bytes: if(bytes > 0, do: bytes, else: :unknown),
-           metric: :file
-         }}
-      end)
+        {enqueue_result, result} =
+          timed_cleanup_result(result, :file_rm_ms, :file_rm_count, fn ->
+            {:queue,
+             %{
+               type: :file,
+               path: path,
+               bytes: if(bytes > 0, do: bytes, else: :unknown),
+               metric: :file
+             }}
+          end)
 
-    case enqueue_result do
-      {:queue, task} ->
-        result
-        |> Map.put(:deleted?, true)
-        |> Map.update!(:expired_files_left, &(&1 - 1))
-        |> Map.update!(:deleted_file_count, &(&1 + 1))
-        |> Map.update!(:deleted_bytes, &(&1 + bytes))
-        |> Map.update!(:deleted_segment_paths, &MapSet.put(&1, path))
-        |> buffer_delete_queue_task(task)
+        case enqueue_result do
+          {:queue, task} ->
+            result
+            |> Map.put(:deleted?, true)
+            |> Map.update!(:expired_files_left, &(&1 - 1))
+            |> Map.update!(:deleted_file_count, &(&1 + 1))
+            |> Map.update!(:deleted_bytes, &(&1 + bytes))
+            |> Map.update!(:deleted_segment_paths, &MapSet.put(&1, path))
+            |> buffer_delete_queue_task(task)
 
-      {:error, _reason} ->
-        increment_result(result, :file_rm_errors, 1)
+          {:error, _reason} ->
+            increment_result(result, :file_rm_errors, 1)
+        end
+
+      :recent ->
+        increment_result(result, :planned_delete_skips, 1)
     end
   end
 
   defp enqueue_adjacent_delete_file(path, result) do
-    {enqueue_result, result} =
-      timed_cleanup_result(result, :adjacent_preview_rm_ms, :adjacent_preview_rm_count, fn ->
-        {:queue, %{type: :file, path: path, bytes: :unknown, metric: :adjacent_preview}}
-      end)
+    case remember_planned_delete_task(:file, path) do
+      :new ->
+        {enqueue_result, result} =
+          timed_cleanup_result(result, :adjacent_preview_rm_ms, :adjacent_preview_rm_count, fn ->
+            {:queue, %{type: :file, path: path, bytes: :unknown, metric: :adjacent_preview}}
+          end)
 
-    case enqueue_result do
-      {:queue, task} -> buffer_delete_queue_task(result, task)
-      {:error, _reason} -> increment_result(result, :adjacent_preview_rm_errors, 1)
+        case enqueue_result do
+          {:queue, task} -> buffer_delete_queue_task(result, task)
+          {:error, _reason} -> increment_result(result, :adjacent_preview_rm_errors, 1)
+        end
+
+      :recent ->
+        increment_result(result, :planned_delete_skips, 1)
     end
   end
 
@@ -3560,6 +3590,8 @@ defmodule SesameDvr.Retention.Cleaner do
         %{result | delete_queue_tasks: []}
 
       {:error, _reason} ->
+        forget_planned_delete_tasks(tasks)
+
         tasks
         |> Enum.reduce(
           %{result | delete_queue_tasks: []},
@@ -3569,6 +3601,148 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp flush_delete_queue_tasks(result), do: result
+
+  defp remember_planned_delete_task(type, path) when type in [:file, :dir] and is_binary(path) do
+    ttl_ms = retention_planned_delete_cache_ttl_ms()
+
+    if ttl_ms <= 0 do
+      :new
+    else
+      table = ensure_retention_planned_delete_cache_table()
+      now_ms = System.monotonic_time(:millisecond)
+      maybe_prune_retention_planned_delete_cache(table, now_ms)
+
+      key = retention_planned_delete_key(type, path)
+
+      cond do
+        planned_delete_key_active?(table, key, now_ms) ->
+          :recent
+
+        type == :file and planned_parent_dir_delete_active?(table, path, now_ms) ->
+          :recent
+
+        true ->
+          :ets.insert(table, {key, now_ms + ttl_ms})
+          :new
+      end
+    end
+  end
+
+  defp forget_planned_delete_tasks(tasks) when is_list(tasks) do
+    case :ets.whereis(@retention_planned_delete_cache_table) do
+      :undefined ->
+        :ok
+
+      table ->
+        Enum.each(tasks, fn
+          %{type: type, path: path} when type in [:file, :dir] and is_binary(path) ->
+            :ets.delete(table, retention_planned_delete_key(type, path))
+
+          _other ->
+            :ok
+        end)
+    end
+  end
+
+  defp planned_delete_key_active?(table, key, now_ms) do
+    case :ets.lookup(table, key) do
+      [{^key, expires_ms}] when is_integer(expires_ms) and expires_ms > now_ms -> true
+      _missing_or_expired -> false
+    end
+  end
+
+  defp planned_parent_dir_delete_active?(table, path, now_ms) when is_binary(path) do
+    path
+    |> planned_delete_covering_dirs()
+    |> Enum.any?(
+      &planned_delete_key_active?(table, retention_planned_delete_key(:dir, &1), now_ms)
+    )
+  end
+
+  defp planned_delete_covering_dirs(path) when is_binary(path) do
+    path = Path.expand(path)
+    parent = Path.dirname(path)
+
+    [parent | planned_delete_preview_parent_dirs(parent)]
+    |> Enum.reject(&(&1 in ["", ".", path]))
+    |> Enum.uniq()
+  end
+
+  defp planned_delete_preview_parent_dirs(parent) do
+    if Path.basename(parent) == ".previews" do
+      [Path.dirname(parent)]
+    else
+      []
+    end
+  end
+
+  defp retention_planned_delete_key(type, path), do: {type, Path.expand(path)}
+
+  defp ensure_retention_planned_delete_cache_table do
+    case :ets.whereis(@retention_planned_delete_cache_table) do
+      :undefined ->
+        try do
+          :ets.new(@retention_planned_delete_cache_table, [
+            :named_table,
+            :public,
+            :set,
+            read_concurrency: true,
+            write_concurrency: true
+          ])
+        rescue
+          ArgumentError -> @retention_planned_delete_cache_table
+        end
+
+      table ->
+        table
+    end
+  end
+
+  defp maybe_prune_retention_planned_delete_cache(table, now_ms) do
+    interval_ms = retention_planned_delete_cache_prune_interval_ms()
+    meta_key = {:meta, :last_prune}
+
+    case :ets.lookup(table, meta_key) do
+      [{^meta_key, last_prune_ms}]
+      when is_integer(last_prune_ms) and now_ms - last_prune_ms < interval_ms ->
+        :ok
+
+      _missing_or_due ->
+        :ets.insert(table, {meta_key, now_ms})
+
+        :ets.select_delete(table, [
+          {
+            {:"$1", :"$2"},
+            [{:andalso, {:is_integer, :"$2"}, {:<, :"$2", now_ms}}],
+            [true]
+          }
+        ])
+
+        :ok
+    end
+  end
+
+  defp retention_planned_delete_cache_ttl_ms do
+    case Application.get_env(
+           :sesame_dvr,
+           :retention_planned_delete_cache_ttl_ms,
+           @default_retention_planned_delete_cache_ttl_ms
+         ) do
+      value when is_integer(value) and value >= 0 -> value
+      _other -> @default_retention_planned_delete_cache_ttl_ms
+    end
+  end
+
+  defp retention_planned_delete_cache_prune_interval_ms do
+    case Application.get_env(
+           :sesame_dvr,
+           :retention_planned_delete_cache_prune_interval_ms,
+           @default_retention_planned_delete_cache_prune_interval_ms
+         ) do
+      value when is_integer(value) and value >= 0 -> value
+      _other -> @default_retention_planned_delete_cache_prune_interval_ms
+    end
+  end
 
   defp mark_delete_queue_enqueue_error(result, %{metric: :adjacent_preview}) do
     increment_result(result, :adjacent_preview_rm_errors, 1)

@@ -467,6 +467,7 @@ defmodule SesameDvr.Retention.Scheduler do
       changedHours: Map.get(report, :changed_hours),
       budgetExhausted: Map.get(report, :budget_exhausted),
       deletedBytesUnknownDirs: Map.get(report, :deleted_bytes_unknown_dirs),
+      plannedDeleteSkips: Map.get(report, :planned_delete_skips, 0),
       indexWriteErrors: Map.get(report, :index_write_errors),
       catalogWriteErrors: Map.get(report, :catalog_write_errors),
       edquotErrors: Map.get(report, :edquot_errors),
@@ -523,6 +524,7 @@ defmodule SesameDvr.Retention.Scheduler do
         :"#{prefix}_deleted_bytes_unknown_dirs",
         Map.get(report, :deleted_bytes_unknown_dirs)
       ),
+      field(:"#{prefix}_planned_delete_skips", Map.get(report, :planned_delete_skips, 0)),
       field(:"#{prefix}_index_write_errors", Map.get(report, :index_write_errors)),
       field(:"#{prefix}_catalog_write_errors", Map.get(report, :catalog_write_errors)),
       field(:"#{prefix}_edquot_errors", Map.get(report, :edquot_errors)),
