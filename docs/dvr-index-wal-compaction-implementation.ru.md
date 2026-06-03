@@ -72,6 +72,13 @@
   (`archive_hours`, `volume_indexes`, `camera_summaries`, `preview_indexes`,
   `timelapse_indexes`), чтобы следующий live canary сразу показывал, какая
   фаза держит checkpoint.
+- После checkpoint усечённого replay (`replay.truncated=true` или
+  `compactionKeyBudgetExceeded=true`) worker не делает синхронный
+  `IndexWal.refresh_overlay(from_checkpoint: true)`. Такой refresh перечитывает
+  весь оставшийся WAL tail внутри WAL GenServer и на плотном первом tail может
+  блокировать hot path дольше, чем сама materialization. В `overlayRefresh`
+  возвращается `skipped=true, reason=:truncated_replay`; полный refresh
+  выполняется на неусечённом проходе, когда compactor догнал tail.
 - После успешной compaction worker может trim'ить compacted WAL tail.
 - Compactor worker накапливает `materializedTotals` в stats для live
   диагностики: archive hour/camera/volume writes, preview refreshes,
@@ -204,6 +211,11 @@ snapshot flush path, чтобы не потерять tombstone/update.
 - Durable ingest WAL append включается только в WAL-first/bypass режиме или
   через явный `SESAME_DVR_INDEX_WAL_INGEST_APPEND=required`; обычный production
   path пока остаётся best-effort mirror.
+- На первом большом tail включать read overlay и catalog/retention bypass
+  следует только после того, как compactor прошёл до неусечённого refresh.
+  Иначе checkpointed prefix уже попадает в snapshot, но in-memory overlay ещё
+  содержит старый prefix до финального refresh; это допустимо для staged catch-up,
+  но не должно становиться production read режимом без отдельной проверки.
 
 ## TODO: снятие текущих ограничений
 
@@ -247,12 +259,12 @@ mix test test/sesame_dvr/system_metrics_history_test.exs
 На момент последней проверки проходили:
 
 ```text
-mix test test/sesame_dvr/storage/index_wal_test.exs -> 59 tests, 0 failures
+mix test test/sesame_dvr/storage/index_wal_test.exs -> 60 tests, 0 failures
 mix test test/sesame_dvr/storage/index_wal_test.exs test/sesame_dvr/retention \
   test/sesame_dvr/ingest/archive_index_queue_test.exs \
   test/sesame_dvr/ingest/archive_commit_queue_test.exs \
   test/sesame_dvr/ingest/file_contract_test.exs \
-  test/sesame_dvr/web/system_controller_test.exs \
-  test/sesame_dvr/timelapse/generator_test.exs -> 202 tests, 0 failures
-mix test -> 922 tests, 0 failures
+  test/sesame_dvr/web/system_controller_test.exs test/sesame_dvr/timelapse/generator_test.exs \
+  -> 203 tests, 0 failures
+mix test -> 923 tests, 0 failures
 ```

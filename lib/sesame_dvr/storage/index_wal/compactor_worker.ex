@@ -16,6 +16,9 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
   @default_delete_queue_stats_timeout_ms 500
   @default_wal_stats_timeout_ms 500
   @default_refresh_overlay_timeout_ms 60_000
+  @default_max_mutations 10_000
+  @default_max_hours 100
+  @default_max_cameras 100
   @materialized_total_fields [
     {:deleted_hours, :deletedHours},
     {:upserted_hours, :upsertedHours},
@@ -70,9 +73,10 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
       interval_ms: option_int(opts, :interval_ms, env_int(:interval_ms, @default_interval_ms)),
       initial_delay_ms:
         option_int(opts, :initial_delay_ms, env_int(:initial_delay_ms, @default_initial_delay_ms)),
-      max_mutations: option_int(opts, :max_mutations, env_int(:max_mutations, 10_000)),
-      max_hours: option_int(opts, :max_hours, env_int(:max_hours, 1_000)),
-      max_cameras: option_int(opts, :max_cameras, env_int(:max_cameras, 1_000)),
+      max_mutations:
+        option_int(opts, :max_mutations, env_int(:max_mutations, @default_max_mutations)),
+      max_hours: option_int(opts, :max_hours, env_int(:max_hours, @default_max_hours)),
+      max_cameras: option_int(opts, :max_cameras, env_int(:max_cameras, @default_max_cameras)),
       max_wall_ms: option_int(opts, :max_wall_ms, env_int(:max_wall_ms, 0)),
       max_written_bytes: option_int(opts, :max_written_bytes, env_int(:max_written_bytes, 0)),
       max_overlay_heap_bytes:
@@ -563,15 +567,47 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
          %{refresh_overlay?: true} = state
        ) do
     refresh_result =
-      safe_refresh_overlay(state.wal_name,
-        from_checkpoint: true,
-        timeout: state.refresh_overlay_timeout_ms
-      )
+      if truncated_replay?(Map.get(result, :replay)) do
+        skipped_overlay_refresh(result.replay)
+      else
+        safe_refresh_overlay(state.wal_name,
+          from_checkpoint: true,
+          timeout: state.refresh_overlay_timeout_ms
+        )
+      end
 
     {:ok, Map.put(result, :overlayRefresh, refresh_result)}
   end
 
   defp maybe_refresh_wal_overlay(result, _state), do: result
+
+  defp truncated_replay?(%{truncated: true}), do: true
+  defp truncated_replay?(%{compactionKeyBudgetExceeded: true}), do: true
+  defp truncated_replay?(_replay), do: false
+
+  defp skipped_overlay_refresh(replay) do
+    # Bounded compaction deliberately checkpoints a small WAL prefix. Refreshing the
+    # overlay from that checkpoint after every truncated pass replays the full
+    # remaining tail inside the WAL GenServer and can block hot-path calls.
+    %{
+      skipped: true,
+      reason: :truncated_replay,
+      replay:
+        Map.take(replay, [
+          :truncated,
+          :compactionKeyBudgetExceeded,
+          :tailBytes,
+          :mutations,
+          :bytes,
+          :checkpointedShards,
+          :compactionHourKeys,
+          :compactionCameraKeys,
+          :maxCompactionHourKeys,
+          :maxCompactionCameraKeys,
+          :rejectedCompactionKey
+        ])
+    }
+  end
 
   defp safe_trim_compacted(wal_name, opts) do
     case IndexWal.trim_compacted(wal_name, opts) do

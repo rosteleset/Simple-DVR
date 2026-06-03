@@ -2532,6 +2532,62 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert stats.lastRefreshResult.overlay.segments == 0
   end
 
+  test "compactor worker skips overlay refresh after truncated checkpoint prefix", %{root: root} do
+    worker_name =
+      Module.concat(
+        __MODULE__,
+        "TruncatedRefreshCompactorWorker#{System.unique_integer([:positive])}"
+      )
+
+    start_supervised!({IndexWal, root: root, shard_count: 1})
+
+    volume = %Volume{
+      id: "archive-worker-refresh-truncated",
+      root: Path.join(root, "volume-worker-refresh-truncated")
+    }
+
+    camera_name = "cam-worker-refresh-truncated"
+
+    mutations =
+      ["2026/06/03/10", "2026/06/03/11", "2026/06/03/12"]
+      |> Enum.with_index()
+      |> Enum.map(fn {hour_key, index} ->
+        unix_ms = DateTime.to_unix(~U[2026-06-03 10:00:00Z], :millisecond) + index * 3_600_000
+        hour_path = Path.join([volume.root, "segments", camera_name, hour_key])
+        segment_added_mutation(volume, camera_name, hour_key, hour_path, unix_ms)
+      end)
+
+    assert {:ok, %{mutations: 3}} = IndexWal.append(mutations)
+
+    start_supervised!(
+      {CompactorWorker,
+       name: worker_name,
+       root: root,
+       auto: false,
+       max_mutations: 100,
+       max_hours: 1,
+       trim_wal: true,
+       trim_min_bytes: 1,
+       refresh_overlay: true}
+    )
+
+    assert {:ok, result} = CompactorWorker.run_once(worker_name)
+    assert result.checkpointed
+    assert result.hours == 1
+    assert result.replay.truncated == true
+    assert result.replay.compactionKeyBudgetExceeded == true
+    assert result.overlayRefresh.skipped == true
+    assert result.overlayRefresh.reason == :truncated_replay
+    assert result.overlayRefresh.replay.truncated == true
+    assert result.overlayRefresh.replay.compactionKeyBudgetExceeded == true
+    refute Map.has_key?(result.overlayRefresh, :overlay)
+
+    stats = CompactorWorker.stats(worker_name)
+    assert stats.refreshFailures == 0
+    assert stats.lastRefreshResult.skipped == true
+    assert stats.lastRefreshResult.reason == :truncated_replay
+  end
+
   test "compactor worker passes overlay heap budget to compaction replay", %{root: root} do
     worker_name =
       Module.concat(__MODULE__, "OverlayBudgetWorker#{System.unique_integer([:positive])}")
