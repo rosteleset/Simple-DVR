@@ -1037,6 +1037,80 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(expired)
   end
 
+  test "planned delete cache is owned outside parallel volume cleanup workers", %{
+    dvr_root: dvr_root
+  } do
+    old_concurrency = Application.get_env(:sesame_dvr, :retention_volume_cleanup_concurrency)
+    old_catalog_ttl = Application.get_env(:sesame_dvr, :retention_catalog_cache_ttl_ms)
+    old_camera_ttl = Application.get_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms)
+    old_planned_ttl = Application.get_env(:sesame_dvr, :retention_planned_delete_cache_ttl_ms)
+
+    Application.put_env(:sesame_dvr, :retention_volume_cleanup_concurrency, 2)
+    Application.put_env(:sesame_dvr, :retention_catalog_cache_ttl_ms, 0)
+    Application.put_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms, 0)
+    Application.put_env(:sesame_dvr, :retention_planned_delete_cache_ttl_ms, 300_000)
+
+    on_exit(fn ->
+      restore_app_env(:retention_volume_cleanup_concurrency, old_concurrency)
+      restore_app_env(:retention_catalog_cache_ttl_ms, old_catalog_ttl)
+      restore_app_env(:retention_catalog_camera_cache_ttl_ms, old_camera_ttl)
+      restore_app_env(:retention_planned_delete_cache_ttl_ms, old_planned_ttl)
+    end)
+
+    volumes =
+      for id <- ["archive-parallel-a", "archive-parallel-b"] do
+        %Volume{id: id, root: Path.join(dvr_root, id)}
+      end
+
+    camera = %Camera{
+      name: "cam-parallel-plan-cache",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.01
+    }
+
+    config = %Config{
+      dvr_root: dvr_root,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: volumes,
+        write_policy: %WritePolicy{type: "weighted_round_robin"}
+      }
+    }
+
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+
+    expired =
+      Map.new(volumes, fn volume ->
+        segments_root = Path.join(volume.root, "segments")
+        path = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
+        assert {:ok, _index} = VolumeIndex.rebuild(volume)
+        {volume.id, path}
+      end)
+
+    first =
+      Cleaner.cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async
+      )
+
+    assert %{deleted_dirs: 2, deleted_hours: 2, planned_delete_skips: 0} = first
+    assert Enum.all?(Map.values(expired), &File.exists?/1)
+
+    second =
+      Cleaner.cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async
+      )
+
+    assert %{deleted_dirs: 0, deleted_hours: 0, planned_delete_skips: skips} = second
+    assert skips >= 2
+
+    assert :ok = IndexMutationQueue.flush()
+    assert :ok = DeleteQueue.flush()
+    refute Enum.any?(Map.values(expired), &File.exists?/1)
+  end
+
   test "does not replan logically deleted cutoff segments before async index flush", %{
     dvr_root: dvr_root
   } do

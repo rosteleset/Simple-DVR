@@ -78,6 +78,8 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp cleanup_storage_with_report(%Config{} = config, now_ms, opts) do
+    _ = ensure_retention_planned_delete_cache_table()
+
     retention_days_limit = LicenseGuard.retention_days_limit()
     status_snapshot = VolumeStatus.snapshot(config, retention_volume_status_opts(opts))
     status_by_id = Map.new(status_snapshot.volumes, &{&1.id, &1})
@@ -3692,10 +3694,12 @@ defmodule SesameDvr.Retention.Cleaner do
           ])
         rescue
           ArgumentError -> @retention_planned_delete_cache_table
+        else
+          _table -> @retention_planned_delete_cache_table
         end
 
-      table ->
-        table
+      _table ->
+        @retention_planned_delete_cache_table
     end
   end
 
