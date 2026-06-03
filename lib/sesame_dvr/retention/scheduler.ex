@@ -826,13 +826,14 @@ defmodule SesameDvr.Retention.Scheduler do
       effective_pending >= delete_backlog_hard_pause_pending() ->
         true
 
-      stale_delete_backlog_snapshot?(stats) ->
-        # Stale stats are useful as a hard-pressure circuit breaker, but they
-        # are not reliable enough to extend the normal backlog hysteresis. On a
-        # busy node DeleteQueue can drain a 10k-task burst in seconds while the
-        # cached snapshot still reports that old burst and a stats timeout. If
-        # retention trusts that ordinary stale backlog, it inserts a false
-        # 30-second planner pause even though the real queue is already empty.
+      stale_delete_backlog_snapshot?(stats) and not active_delete_backlog_snapshot?(stats) ->
+        # Stale stats are useful as a hard-pressure circuit breaker, and a
+        # stale snapshot with active delete workers still means DeleteQueue is
+        # busy. But an idle stale snapshot is not reliable enough to extend the
+        # normal backlog hysteresis: on a busy node DeleteQueue can drain a
+        # 10k-task burst in seconds while the cached snapshot still reports
+        # that old burst and a stats timeout. Trusting that idle stale backlog
+        # inserts a false planner pause even though the real queue is empty.
         false
 
       delete_backlog_hysteresis_active?(state) ->
@@ -902,6 +903,16 @@ defmodule SesameDvr.Retention.Scheduler do
 
   defp stale_delete_backlog_snapshot?(%{stale: true}), do: true
   defp stale_delete_backlog_snapshot?(_stats), do: false
+
+  defp active_delete_backlog_snapshot?(stats) when is_map(stats) do
+    active_deletes = Map.get(stats, :activeDeletes)
+    active_tasks = Map.get(stats, :activeDeleteTasks)
+
+    (is_integer(active_deletes) and active_deletes > 0) or
+      (is_integer(active_tasks) and active_tasks > 0)
+  end
+
+  defp active_delete_backlog_snapshot?(_stats), do: false
 
   defp idle_delete_backlog_snapshot?(%{stale: true}), do: false
 
