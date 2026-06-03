@@ -38,6 +38,9 @@ defmodule SesameDvr.Retention.Cleaner do
   @retention_planned_delete_cache_table :sesame_dvr_retention_planned_delete_cache
   @default_retention_planned_delete_cache_ttl_ms 5 * 60 * 1_000
   @default_retention_planned_delete_cache_prune_interval_ms 60_000
+  @default_max_deleted_bytes_per_tick 16 * 1024 * 1024 * 1024
+  @default_max_deleted_files_per_tick 20_000
+  @default_max_deleted_dirs_per_tick 384
 
   def cleanup(dvr_root, cameras) when is_binary(dvr_root) and is_list(cameras) do
     cleanup(dvr_root, cameras, System.system_time(:millisecond))
@@ -99,17 +102,17 @@ defmodule SesameDvr.Retention.Cleaner do
         true -> false
       end
 
-    {report, catalog_changes} =
-      Enum.reduce(
+    base_report =
+      new_retention_report(:storage)
+      |> put_camera_window_progress(camera_window, 0)
+      |> put_volume_pressure_report(status_snapshot)
+
+    {report, catalog_changes, processed_cameras} =
+      Enum.reduce_while(
         cameras,
-        {
-          new_retention_report(:storage)
-          |> put_camera_window(camera_window)
-          |> put_volume_pressure_report(status_snapshot),
-          new_retention_catalog_changes()
-        },
+        {base_report, new_retention_catalog_changes(), 0},
         fn
-          %Camera{} = camera, {report, catalog_changes} ->
+          %Camera{} = camera, {report, catalog_changes, processed_cameras} ->
             {camera_report, camera_catalog_changes} =
               cleanup_storage_camera_with_report(
                 storage_volumes,
@@ -124,17 +127,27 @@ defmodule SesameDvr.Retention.Cleaner do
                 opts
               )
 
-            {
-              merge_retention_reports(report, camera_report),
+            report = merge_retention_reports(report, camera_report)
+
+            catalog_changes =
               merge_retention_catalog_changes(catalog_changes, camera_catalog_changes)
-            }
+
+            processed_cameras = processed_cameras + 1
+
+            if retention_tick_budget_exhausted?(report, opts) do
+              {:halt,
+               {mark_retention_tick_budget_exhausted(report), catalog_changes, processed_cameras}}
+            else
+              {:cont, {report, catalog_changes, processed_cameras}}
+            end
 
           _other, acc ->
-            acc
+            {:cont, acc}
         end
       )
 
     report
+    |> put_camera_window_progress(camera_window, processed_cameras)
     |> merge_retention_reports(flush_retention_catalog_changes(catalog_changes, opts))
   end
 
@@ -3127,6 +3140,73 @@ defmodule SesameDvr.Retention.Cleaner do
     Map.merge(report, camera_window)
   end
 
+  defp put_camera_window_progress(report, camera_window, processed)
+       when is_map(camera_window) and is_integer(processed) do
+    total = Map.get(camera_window, :total_cameras, 0)
+    cursor = Map.get(camera_window, :camera_cursor, 0)
+    processed = max(processed, 0)
+    next_cursor = cursor + processed
+    complete? = next_cursor >= total
+
+    Map.merge(report, %{
+      total_cameras: total,
+      camera_cursor: cursor,
+      processed_cameras: processed,
+      next_camera_cursor: if(complete?, do: 0, else: next_cursor),
+      cursor_complete: if(complete?, do: 1, else: 0)
+    })
+  end
+
+  defp retention_tick_budget_exhausted?(report, opts) when is_map(report) do
+    exceeds_int_limit?(
+      Map.get(report, :deleted_bytes, 0),
+      retention_budget_limit(
+        opts,
+        :max_deleted_bytes_per_tick,
+        @default_max_deleted_bytes_per_tick
+      )
+    ) or
+      exceeds_int_limit?(
+        Map.get(report, :deleted_files, 0),
+        retention_budget_limit(
+          opts,
+          :max_deleted_files_per_tick,
+          @default_max_deleted_files_per_tick
+        )
+      ) or
+      exceeds_int_limit?(
+        Map.get(report, :deleted_dirs, 0),
+        retention_budget_limit(
+          opts,
+          :max_deleted_dirs_per_tick,
+          @default_max_deleted_dirs_per_tick
+        )
+      )
+  end
+
+  defp retention_tick_budget_exhausted?(_report, _opts), do: false
+
+  defp retention_budget_limit(opts, key, default) do
+    env_key =
+      key
+      |> Atom.to_string()
+      |> String.replace_prefix("max_", "retention_max_")
+      |> String.to_atom()
+
+    opts
+    |> Keyword.get(key, configured_int(env_key, default))
+    |> normalize_non_negative_int(default)
+  end
+
+  defp exceeds_int_limit?(_value, limit) when not is_integer(limit) or limit <= 0, do: false
+  defp exceeds_int_limit?(value, limit) when is_integer(value), do: value >= limit
+  defp exceeds_int_limit?(value, limit) when is_float(value), do: value >= limit
+  defp exceeds_int_limit?(_value, _limit), do: false
+
+  defp mark_retention_tick_budget_exhausted(report) do
+    Map.update!(report, :budget_exhausted, &max(&1, 1))
+  end
+
   defp put_volume_pressure_report(report, %{volumes: volumes}) when is_list(volumes) do
     {high_usage, full, max_used_percent} =
       Enum.reduce(volumes, {0, 0, 0.0}, fn volume, {high_usage, full, max_used_percent} ->
@@ -3946,4 +4026,38 @@ defmodule SesameDvr.Retention.Cleaner do
         prune_empty_parent_dir(Path.dirname(expanded_path), stop_dir)
     end
   end
+
+  defp configured_int(env_key, default) when is_atom(env_key) do
+    case env_int(env_name(env_key)) do
+      value when is_integer(value) -> value
+      nil -> Application.get_env(:sesame_dvr, env_key, default)
+    end
+  end
+
+  defp env_name(env_key) do
+    "SESAME_DVR_" <> (env_key |> Atom.to_string() |> String.upcase())
+  end
+
+  defp env_int(name) do
+    case System.get_env(name) do
+      nil ->
+        nil
+
+      "" ->
+        nil
+
+      value ->
+        case Integer.parse(String.trim(value)) do
+          {int, ""} -> int
+          _other -> nil
+        end
+    end
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp normalize_non_negative_int(value, _default) when is_integer(value) and value >= 0,
+    do: value
+
+  defp normalize_non_negative_int(_value, default), do: default
 end

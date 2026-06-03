@@ -508,6 +508,73 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(segments["cam-cursor-3"])
   end
 
+  test "stops cursor window when retention tick budget is exhausted", %{dvr_root: dvr_root} do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+
+    cameras =
+      for idx <- 1..3 do
+        %Camera{
+          name: "cam-budget-cursor-#{idx}",
+          source: "rtsp://example.invalid/#{idx}",
+          retention_days: 0.01
+        }
+      end
+
+    config = storage_config(volume, cameras)
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    segments =
+      Map.new(cameras, fn camera ->
+        {camera.name,
+         write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])}
+      end)
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    report =
+      Cleaner.cleanup_with_report(config, now_ms,
+        camera_cursor: 0,
+        max_cameras: 3,
+        max_deleted_dirs_per_tick: 1
+      )
+
+    assert %{
+             total_cameras: 3,
+             camera_cursor: 0,
+             processed_cameras: 1,
+             next_camera_cursor: 1,
+             cursor_complete: 0,
+             budget_exhausted: 1,
+             cameras: 1,
+             deleted_hours: 1
+           } = report
+
+    refute File.exists?(segments["cam-budget-cursor-1"])
+    assert File.exists?(segments["cam-budget-cursor-2"])
+    assert File.exists?(segments["cam-budget-cursor-3"])
+
+    report =
+      Cleaner.cleanup_with_report(config, now_ms,
+        camera_cursor: report.next_camera_cursor,
+        max_cameras: 3,
+        max_deleted_dirs_per_tick: 1
+      )
+
+    assert %{
+             camera_cursor: 1,
+             processed_cameras: 1,
+             next_camera_cursor: 2,
+             cursor_complete: 0,
+             budget_exhausted: 1,
+             cameras: 1,
+             deleted_hours: 1
+           } = report
+
+    refute File.exists?(segments["cam-budget-cursor-2"])
+    assert File.exists?(segments["cam-budget-cursor-3"])
+  end
+
   test "loads retention catalog lazily across cursor cleanup flushes", %{dvr_root: dvr_root} do
     volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
 
