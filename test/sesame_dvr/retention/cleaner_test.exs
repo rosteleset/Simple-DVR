@@ -1352,6 +1352,55 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert %{deleted_dirs: 1, deleted_hours: 1, volume_high_usage: 1} = report
   end
 
+  test "pressure filesystem fallback continues past cached deleted hours", %{dvr_root: dvr_root} do
+    old_unknown_dirs =
+      Application.get_env(:sesame_dvr, :retention_max_unknown_expired_dirs_per_camera)
+
+    old_dirs = Application.get_env(:sesame_dvr, :retention_max_expired_dirs_per_camera)
+
+    Application.put_env(:sesame_dvr, :retention_max_unknown_expired_dirs_per_camera, 1)
+    Application.put_env(:sesame_dvr, :retention_max_expired_dirs_per_camera, 1)
+
+    on_exit(fn ->
+      restore_app_env(:retention_max_unknown_expired_dirs_per_camera, old_unknown_dirs)
+      restore_app_env(:retention_max_expired_dirs_per_camera, old_dirs)
+    end)
+
+    volume = %Volume{
+      id: "archive-pressure-cache",
+      root: Path.join(dvr_root, "volume-pressure-cache")
+    }
+
+    camera = %Camera{
+      name: "cam-pressure-cache",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.01
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    first_expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
+
+    second_expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 11:00:00Z])
+
+    assert {:ok, _index} = VolumeIndex.save(volume, %{cameras: %{}})
+
+    first = Cleaner.cleanup_with_report(config, now_ms, pressure_df_results(volume))
+
+    refute File.exists?(first_expired)
+    assert File.exists?(second_expired)
+    assert %{deleted_dirs: 1, deleted_hours: 1, volume_high_usage: 1} = first
+
+    second = Cleaner.cleanup_with_report(config, now_ms, pressure_df_results(volume))
+
+    refute File.exists?(second_expired)
+    assert %{deleted_dirs: 1, deleted_hours: 1, volume_high_usage: 1} = second
+  end
+
   test "multi-volume retention can plan expired hours from volume summary", %{
     dvr_root: dvr_root
   } do
@@ -1532,6 +1581,21 @@ defmodule SesameDvr.Retention.CleanerTest do
         write_policy: %WritePolicy{type: "single", volume_id: volume.id}
       }
     }
+  end
+
+  defp pressure_df_results(%Volume{} = volume) do
+    [
+      df_results: %{
+        Path.expand(volume.root) =>
+          {:ok,
+           %{
+             availableBytes: 1_000,
+             usedBytes: 99_000,
+             totalBytes: 100_000,
+             usedPercent: 99.0
+           }}
+      }
+    ]
   end
 
   defp hour_update(camera_name, hour_key, hour_path) do

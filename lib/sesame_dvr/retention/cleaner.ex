@@ -1163,21 +1163,29 @@ defmodule SesameDvr.Retention.Cleaner do
           |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms)
           |> Kernel.++(retention_unknown_cutoff_hour_dirs(hours, volume, base_dir, cutoff_ms))
           |> reject_deleted_retention_hour_dirs(deleted_hour_keys)
+          |> reject_updated_retention_hour_dirs(updated_hours, cutoff_ms)
           |> uniq_retention_hour_dirs()
 
-        if hour_dirs == [] and
-             retention_empty_hour_dirs_fallback?(
-               filesystem_fallback?,
-               deleted_hour_keys,
-               updated_hours
-             ) do
-          retention_fallback_hour_dirs(base_dir, cutoff_ms, filesystem_fallback?)
+        if hour_dirs == [] and filesystem_fallback? do
+          retention_filtered_fallback_hour_dirs(
+            base_dir,
+            cutoff_ms,
+            filesystem_fallback?,
+            deleted_hour_keys,
+            updated_hours
+          )
         else
           hour_dirs
         end
 
       _missing_camera ->
-        retention_fallback_hour_dirs(base_dir, cutoff_ms, filesystem_fallback?)
+        retention_filtered_fallback_hour_dirs(
+          base_dir,
+          cutoff_ms,
+          filesystem_fallback?,
+          deleted_hour_keys,
+          updated_hours
+        )
     end
   end
 
@@ -1187,16 +1195,18 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_fallback_hour_dirs(_base_dir, _cutoff_ms, _filesystem_fallback?), do: []
 
-  defp retention_empty_hour_dirs_fallback?(true, deleted_hour_keys, updated_hours) do
-    MapSet.size(deleted_hour_keys) == 0 and map_size(updated_hours) == 0
+  defp retention_filtered_fallback_hour_dirs(
+         base_dir,
+         cutoff_ms,
+         filesystem_fallback?,
+         deleted_hour_keys,
+         updated_hours
+       ) do
+    base_dir
+    |> retention_fallback_hour_dirs(cutoff_ms, filesystem_fallback?)
+    |> reject_deleted_retention_hour_dirs(deleted_hour_keys)
+    |> reject_updated_retention_hour_dirs(updated_hours, cutoff_ms)
   end
-
-  defp retention_empty_hour_dirs_fallback?(
-         _filesystem_fallback?,
-         _deleted_hour_keys,
-         _updated_hours
-       ),
-       do: false
 
   # Keep the full retention catalog out of the Scheduler heap. ETS stores only
   # known-camera markers up front; hour maps are loaded lazily for the current
@@ -1290,15 +1300,11 @@ defmodule SesameDvr.Retention.Cleaner do
     do: true
 
   defp retention_catalog_cleanup_needed?({:ok, catalog}, camera_name, cutoff_ms, :pressure) do
-    if retention_catalog_has_pending_mutations?(catalog, camera_name) do
-      false
-    else
-      case retention_catalog_camera_summary(catalog, camera_name) do
-        {:hours, hours} -> retention_catalog_hours_need_cleanup?(hours, cutoff_ms)
-        {:summary, summary} -> retention_catalog_summary_needs_cleanup?(summary, cutoff_ms)
-        :missing -> true
-        :unknown -> true
-      end
+    case retention_catalog_camera_summary(catalog, camera_name) do
+      {:hours, hours} -> retention_catalog_hours_need_cleanup?(hours, cutoff_ms)
+      {:summary, summary} -> retention_catalog_summary_needs_cleanup?(summary, cutoff_ms)
+      :missing -> true
+      :unknown -> true
     end
   end
 
@@ -1316,11 +1322,6 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_catalog_cleanup_needed?(_catalog, _camera_name, _cutoff_ms, _fallback?),
     do: false
-
-  defp retention_catalog_has_pending_mutations?(catalog, camera_name) do
-    MapSet.size(retention_catalog_deleted_hour_keys(catalog, camera_name)) > 0 or
-      map_size(retention_catalog_updated_hours(catalog, camera_name)) > 0
-  end
 
   defp retention_catalog_camera_summary(
          %{cache_key: key, camera_cache_ttl_ms: camera_ttl_ms},
