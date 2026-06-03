@@ -977,6 +977,69 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(expired)
   end
 
+  test "does not replan logically deleted cutoff segments before async index flush", %{
+    dvr_root: dvr_root
+  } do
+    old_catalog_ttl = Application.get_env(:sesame_dvr, :retention_catalog_cache_ttl_ms)
+    old_camera_ttl = Application.get_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms)
+
+    Application.put_env(:sesame_dvr, :retention_catalog_cache_ttl_ms, 300_000)
+    Application.put_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms, 300_000)
+
+    on_exit(fn ->
+      restore_app_env(:retention_catalog_cache_ttl_ms, old_catalog_ttl)
+      restore_app_env(:retention_catalog_camera_cache_ttl_ms, old_camera_ttl)
+    end)
+
+    volume = %Volume{id: "archive-async-cutoff", root: Path.join(dvr_root, "volume-cutoff")}
+
+    camera = %Camera{
+      name: "cam-async-cutoff-segment",
+      source: "rtsp://example.invalid/stream",
+      retention_days: "180m"
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:29:00Z])
+
+    retained =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:31:00Z])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    first =
+      Cleaner.cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async
+      )
+
+    assert %{deleted_files: 1, deleted_segments: 1, changed_hours: 1} = first
+    assert File.exists?(expired)
+    assert File.exists?(retained)
+
+    assert {:ok, %{hours: hours_before_flush}} =
+             CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
+
+    assert [%{summary: %{count: 2}}] = Map.fetch!(hours_before_flush, "2026/04/27/09")
+
+    second =
+      Cleaner.cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async
+      )
+
+    assert %{deleted_files: 0, deleted_segments: 0, changed_hours: 0} = second
+
+    assert :ok = IndexMutationQueue.flush()
+    assert :ok = DeleteQueue.flush()
+    refute File.exists?(expired)
+    assert File.exists?(retained)
+  end
+
   test "camera index upsert stats distinguish new and updated hours", %{dvr_root: dvr_root} do
     volume = %Volume{id: "archive-upsert-stats", root: Path.join(dvr_root, "volume-upsert")}
     camera_name = "cam-upsert-stats"
