@@ -342,6 +342,62 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert message =~ "ffprobe timed out"
   end
 
+  test "treats fresh live ingest activity as archive writing while index flush lags", %{
+    camera: camera
+  } do
+    now_ms = System.system_time(:millisecond)
+
+    RuntimeState.put_status(camera.name, %{
+      enabled: true,
+      running: true,
+      restarting: false,
+      os_pid: nil,
+      ffmpeg_started_at_unix: System.system_time(:second),
+      last_args: [],
+      ingest_stats: %{bytesIn: 8192, lastPacketUnixMs: now_ms, writePacketNs: 1000},
+      runner_pid: self()
+    })
+
+    conn = conn(:get, "/api/streams/#{camera.name}") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "archiveStatus" => %{
+               "writing" => true,
+               "reason" => nil,
+               "message" => nil,
+               "latestUnix" => nil
+             }
+           } = Jason.decode!(conn.resp_body)
+  end
+
+  test "does not treat old live ingest activity as archive writing", %{camera: camera} do
+    now_ms = System.system_time(:millisecond)
+
+    RuntimeState.put_status(camera.name, %{
+      enabled: true,
+      running: true,
+      restarting: false,
+      os_pid: nil,
+      ffmpeg_started_at_unix: System.system_time(:second),
+      last_args: [],
+      ingest_stats: %{bytesIn: 8192, lastPacketUnixMs: now_ms - 31_000, writePacketNs: 1000},
+      runner_pid: self()
+    })
+
+    conn = conn(:get, "/api/streams/#{camera.name}") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "archiveStatus" => %{
+               "writing" => false,
+               "reason" => "no_valid_archive_segments"
+             }
+           } = Jason.decode!(conn.resp_body)
+  end
+
   test "reports current archive write volume from runtime args", %{camera: camera} do
     config = Store.get()
     segment_pattern = Path.join(config.dvr_root, "segments/#{camera.name}/%Y/%m/%d/%H/%s.fmp4")

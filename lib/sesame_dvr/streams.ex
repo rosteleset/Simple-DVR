@@ -37,6 +37,7 @@ defmodule SesameDvr.Streams do
 
   @min_archive_stale_seconds 300
   @hevc_archive_stale_seconds 900
+  @live_ingest_activity_window_ms 30_000
   @stream_warning_window_seconds 300
   @default_bulk_runtime_concurrency 20
   @list_latest_entry_concurrency 100
@@ -1005,8 +1006,9 @@ defmodule SesameDvr.Streams do
     stale_after_seconds = archive_stale_after_seconds(config, ffprobe_summary, latest_unix)
 
     writing =
-      runtime.running == true and is_integer(lag_seconds) and
-        lag_seconds <= stale_after_seconds
+      runtime.running == true and
+        (indexed_archive_fresh?(lag_seconds, stale_after_seconds) or
+           recent_live_ingest_activity?(runtime, now_unix))
 
     problem =
       archive_problem(
@@ -1033,6 +1035,38 @@ defmodule SesameDvr.Streams do
       latestRelative: latest_entry && Map.get(latest_entry, :relative)
     }
   end
+
+  defp indexed_archive_fresh?(lag_seconds, stale_after_seconds)
+       when is_integer(lag_seconds) and is_integer(stale_after_seconds) do
+    lag_seconds <= stale_after_seconds
+  end
+
+  defp indexed_archive_fresh?(_lag_seconds, _stale_after_seconds), do: false
+
+  defp recent_live_ingest_activity?(runtime, now_unix) when is_map(runtime) do
+    stats = Map.get(runtime, :ingest_stats) || Map.get(runtime, "ingest_stats") || %{}
+    last_packet_unix_ms = stat_int(stats, :lastPacketUnixMs)
+
+    is_integer(last_packet_unix_ms) and last_packet_unix_ms > 0 and
+      now_unix * 1_000 - last_packet_unix_ms <= @live_ingest_activity_window_ms and
+      ingest_processed_packets?(stats)
+  end
+
+  defp recent_live_ingest_activity?(_runtime, _now_unix), do: false
+
+  defp ingest_processed_packets?(stats) do
+    Enum.any?([:packetsTotal, :bytesIn, :writePacketNs], &(stat_int(stats, &1) > 0))
+  end
+
+  defp stat_int(stats, key) when is_map(stats) and is_atom(key) do
+    case Map.get(stats, key) || Map.get(stats, Atom.to_string(key)) do
+      value when is_integer(value) -> value
+      value when is_float(value) -> trunc(value)
+      _other -> 0
+    end
+  end
+
+  defp stat_int(_stats, _key), do: 0
 
   defp current_archive_write(_config, camera, _runtime, active_writes)
        when is_map(active_writes) do
