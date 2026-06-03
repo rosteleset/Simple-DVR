@@ -100,32 +100,6 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
              VolumeManager.pick_volume(config, snapshot, "cam2", cursors)
   end
 
-  test "prepared write picker keeps camera segment round-robin semantics" do
-    config =
-      config(
-        [
-          %Volume{id: "a", root: "/mnt/a", weight: 2},
-          %Volume{id: "b", root: "/mnt/b", weight: 1}
-        ],
-        %WritePolicy{type: "weighted_round_robin", scope: "camera_segment"}
-      )
-
-    snapshot = snapshot([status("a", true), status("b", true)])
-    picker = VolumeManager.build_write_picker(config, snapshot)
-
-    assert {{:ok, %Volume{id: "a"}, _status}, cursors} =
-             VolumeManager.pick_volume_from_picker(picker, "cam1")
-
-    assert {{:ok, %Volume{id: "a"}, _status}, cursors} =
-             VolumeManager.pick_volume_from_picker(picker, "cam1", cursors)
-
-    assert {{:ok, %Volume{id: "b"}, _status}, cursors} =
-             VolumeManager.pick_volume_from_picker(picker, "cam1", cursors)
-
-    assert {{:ok, %Volume{id: "a"}, _status}, _cursors} =
-             VolumeManager.pick_volume_from_picker(picker, "cam2", cursors)
-  end
-
   test "returns error when no writable volume is available" do
     config =
       config(

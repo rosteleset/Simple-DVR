@@ -104,8 +104,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
        volume_snapshot: nil,
        volume_snapshot_cached_at_ms: nil,
        volume_snapshot_cache_key: nil,
-       volume_picker: nil,
-       volume_picker_config_key: nil,
        volume_cursors: %{},
        volume_dirty_cursors: %{},
        volume_cursors_loaded?: false,
@@ -977,11 +975,10 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
         {result, state}
 
       :pass ->
-        {picker, state} = write_picker(config, snapshot, state)
         state = maybe_load_volume_cursors(config, state)
 
         {result, cursors} =
-          VolumeManager.pick_volume_from_picker(picker, camera_name, state.volume_cursors)
+          VolumeManager.pick_volume(config, snapshot, camera_name, state.volume_cursors)
 
         state = maybe_schedule_volume_cursor_persist(state, cursors)
         {result, state}
@@ -1051,28 +1048,11 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
               state
               | volume_snapshot: snapshot,
                 volume_snapshot_cached_at_ms: now_ms,
-                volume_snapshot_cache_key: key,
-                volume_picker: nil,
-                volume_picker_config_key: nil
+                volume_snapshot_cache_key: key
             }
           end
 
         {snapshot, state}
-    end
-  end
-
-  defp write_picker(%Config{} = config, snapshot, state) do
-    key = :erlang.phash2(Config.storage(config))
-
-    if is_map(state.volume_picker) and state.volume_picker_config_key == key do
-      {state.volume_picker, state}
-    else
-      # The native writer asks for an archive target at segment cadence. The
-      # writable volume set only changes with the VolumeManager snapshot/config,
-      # so keep candidates and weighted round-robin ids prepared in the broker
-      # instead of rebuilding them for every segment across 1000 streams.
-      picker = VolumeManager.build_write_picker(config, snapshot)
-      {picker, %{state | volume_picker: picker, volume_picker_config_key: key}}
     end
   end
 
