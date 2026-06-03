@@ -8,10 +8,17 @@ defmodule SesameDvr.Storage.IndexWal.Overlay do
 
   defstruct applied_ids: MapSet.new(),
             segments: %{},
+            segment_keys_by_hour: %{},
+            segment_hour_keys_by_camera: %{},
+            segment_camera_hour_keys_by_volume: %{},
             segment_tombstones: %{},
             hour_tombstones: %{},
+            hour_tombstone_keys_by_camera: %{},
             hour_summaries: %{},
+            hour_summary_keys_by_camera: %{},
+            hour_summary_keys_by_volume: %{},
             camera_summaries: %{},
+            camera_summary_keys_by_volume: %{},
             stats: %{
               applied: 0,
               skipped_duplicates: 0
@@ -67,27 +74,27 @@ defmodule SesameDvr.Storage.IndexWal.Overlay do
   def visible_segments(overlay, volume_id, camera_name, hour_key, opts \\ [])
 
   def visible_segments(%__MODULE__{} = overlay, volume_id, camera_name, hour_key, opts) do
-    hour_key = hour_key_tuple(volume_id, camera_name, hour_key)
-    hour_generation = Map.get(overlay.hour_tombstones, hour_key, -1)
+    hour_tuple = hour_key_tuple(volume_id, camera_name, hour_key)
+    hour_generation = Map.get(overlay.hour_tombstones, hour_tuple, -1)
     namespace = Keyword.get(opts, :namespace, :archive)
 
-    overlay.segments
+    overlay.segment_keys_by_hour
+    |> Map.get({namespace, volume_id, camera_name, hour_key}, MapSet.new())
     |> Enum.flat_map(fn
-      {{segment_namespace, segment_volume_id, segment_camera_name, segment_hour_key, _filename} =
-           segment_key, entry}
-      when segment_namespace == namespace and segment_volume_id == volume_id and
-             segment_camera_name == camera_name and
-             segment_hour_key == elem(hour_key, 2) ->
-        segment_generation = Map.get(overlay.segment_tombstones, segment_key, -1)
+      segment_key ->
+        case Map.get(overlay.segments, segment_key) do
+          %{generation: generation, mutation: mutation} ->
+            segment_generation = Map.get(overlay.segment_tombstones, segment_key, -1)
 
-        if entry.generation > hour_generation and entry.generation > segment_generation do
-          [entry.mutation]
-        else
-          []
+            if generation > hour_generation and generation > segment_generation do
+              [mutation]
+            else
+              []
+            end
+
+          _missing ->
+            []
         end
-
-      _other ->
-        []
     end)
     |> Enum.sort_by(fn mutation -> {mutation.unix_ms, mutation.filename} end)
   end
@@ -110,49 +117,24 @@ defmodule SesameDvr.Storage.IndexWal.Overlay do
   end
 
   def hour_summaries_for_camera(%__MODULE__{} = overlay, volume_id, camera_name) do
-    overlay.hour_summaries
+    overlay.hour_summary_keys_by_camera
+    |> Map.get({volume_id, camera_name}, MapSet.new())
     |> Enum.flat_map(fn
-      {{^volume_id, ^camera_name, hour_key}, %{generation: generation, summary: summary} = entry} ->
-        deleted_generation =
-          Map.get(overlay.hour_tombstones, {volume_id, camera_name, hour_key}, -1)
-
-        if generation > deleted_generation do
-          summary =
-            summary
-            |> Map.put(:generation, generation)
-            |> Map.put(:metadata, Map.get(entry, :metadata, %{}))
-
-          [{hour_key, summary}]
-        else
-          []
-        end
-
-      _other ->
-        []
+      hour_key ->
+        visible_hour_summary_entry(overlay, volume_id, camera_name, hour_key)
     end)
     |> Enum.sort_by(fn {hour_key, _summary} -> hour_key end)
   end
 
   def hour_summaries_for_volume(%__MODULE__{} = overlay, volume_id) do
-    overlay.hour_summaries
+    overlay.hour_summary_keys_by_volume
+    |> Map.get(volume_id, MapSet.new())
     |> Enum.flat_map(fn
-      {{^volume_id, camera_name, hour_key}, %{generation: generation, summary: summary} = entry} ->
-        deleted_generation =
-          Map.get(overlay.hour_tombstones, {volume_id, camera_name, hour_key}, -1)
-
-        if generation > deleted_generation do
-          summary =
-            summary
-            |> Map.put(:generation, generation)
-            |> Map.put(:metadata, Map.get(entry, :metadata, %{}))
-
-          [{camera_name, hour_key, summary}]
-        else
-          []
+      {camera_name, hour_key} ->
+        case visible_hour_summary_entry(overlay, volume_id, camera_name, hour_key) do
+          [{^hour_key, summary}] -> [{camera_name, hour_key, summary}]
+          [] -> []
         end
-
-      _other ->
-        []
     end)
     |> Enum.sort_by(fn {camera_name, hour_key, _summary} -> {camera_name, hour_key} end)
   end
@@ -182,12 +164,9 @@ defmodule SesameDvr.Storage.IndexWal.Overlay do
   end
 
   def deleted_hour_keys_for_camera(%__MODULE__{} = overlay, volume_id, camera_name) do
-    overlay.hour_tombstones
-    |> Map.keys()
-    |> Enum.flat_map(fn
-      {^volume_id, ^camera_name, hour_key} -> [hour_key]
-      _other -> []
-    end)
+    overlay.hour_tombstone_keys_by_camera
+    |> Map.get({volume_id, camera_name}, MapSet.new())
+    |> Enum.to_list()
     |> Enum.sort()
   end
 
@@ -214,19 +193,20 @@ defmodule SesameDvr.Storage.IndexWal.Overlay do
   end
 
   def camera_summaries_for_volume(%__MODULE__{} = overlay, volume_id) do
-    overlay.camera_summaries
+    overlay.camera_summary_keys_by_volume
+    |> Map.get(volume_id, MapSet.new())
     |> Enum.flat_map(fn
-      {{^volume_id, camera_name}, %{summary: summary}} -> [{camera_name, summary}]
-      _other -> []
+      camera_name ->
+        case camera_summary(overlay, volume_id, camera_name) do
+          summary when is_map(summary) -> [{camera_name, summary}]
+          _missing -> []
+        end
     end)
     |> Enum.sort_by(fn {camera_name, _summary} -> camera_name end)
   end
 
   defp apply_mutation(overlay, %Mutation{type: :segment_added} = mutation) do
-    put_in(overlay.segments[segment_key(mutation)], %{
-      generation: mutation.generation,
-      mutation: mutation
-    })
+    put_segment(overlay, mutation)
   end
 
   defp apply_mutation(overlay, %Mutation{type: type} = mutation)
@@ -239,30 +219,126 @@ defmodule SesameDvr.Storage.IndexWal.Overlay do
   end
 
   defp apply_mutation(overlay, %Mutation{type: :hour_deleted} = mutation) do
-    put_max_generation(overlay, [:hour_tombstones, hour_key(mutation)], mutation.generation)
+    key = hour_key(mutation)
+
+    overlay
+    |> put_max_generation([:hour_tombstones, key], mutation.generation)
+    |> index_hour_tombstone_key(key)
   end
 
   defp apply_mutation(overlay, %Mutation{type: :hour_summary_upsert} = mutation) do
-    put_in(overlay.hour_summaries[hour_key(mutation)], %{
+    key = hour_key(mutation)
+
+    overlay
+    |> put_in([Access.key(:hour_summaries), key], %{
       generation: mutation.generation,
       summary: mutation.summary,
       metadata: mutation.metadata
     })
+    |> index_hour_summary_key(key)
   end
 
   defp apply_mutation(overlay, %Mutation{type: :camera_summary_upsert} = mutation) do
-    put_in(overlay.camera_summaries[{mutation.volume_id, mutation.camera_name}], %{
+    key = {mutation.volume_id, mutation.camera_name}
+
+    overlay
+    |> put_in([Access.key(:camera_summaries), key], %{
       generation: mutation.generation,
       summary: mutation.summary
     })
+    |> index_camera_summary_key(key)
   end
 
   defp apply_mutation(overlay, %Mutation{type: type} = mutation)
        when type in [:preview_added, :timelapse_segment_added] do
-    put_in(overlay.segments[segment_key(mutation)], %{
+    put_segment(overlay, mutation)
+  end
+
+  defp visible_hour_summary_entry(overlay, volume_id, camera_name, hour_key) do
+    key = {volume_id, camera_name, hour_key}
+    summary = Map.get(overlay.hour_summaries, key)
+    deleted_generation = Map.get(overlay.hour_tombstones, key, -1)
+
+    case summary do
+      %{generation: generation, summary: value} = entry when generation > deleted_generation ->
+        value =
+          value
+          |> Map.put(:generation, generation)
+          |> Map.put(:metadata, Map.get(entry, :metadata, %{}))
+
+        [{hour_key, value}]
+
+      _hidden_or_missing ->
+        []
+    end
+  end
+
+  defp put_segment(%__MODULE__{} = overlay, %Mutation{} = mutation) do
+    key = segment_key(mutation)
+
+    overlay
+    |> put_in([Access.key(:segments), key], %{
       generation: mutation.generation,
       mutation: mutation
     })
+    |> index_segment_key(key)
+  end
+
+  defp index_segment_key(
+         %__MODULE__{} = overlay,
+         {namespace, volume_id, camera_name, hour_key, _filename} = key
+       ) do
+    %{
+      overlay
+      | segment_keys_by_hour:
+          mapset_put(
+            overlay.segment_keys_by_hour,
+            {namespace, volume_id, camera_name, hour_key},
+            key
+          ),
+        segment_hour_keys_by_camera:
+          mapset_put(
+            overlay.segment_hour_keys_by_camera,
+            {namespace, volume_id, camera_name},
+            hour_key
+          ),
+        segment_camera_hour_keys_by_volume:
+          mapset_put(
+            overlay.segment_camera_hour_keys_by_volume,
+            {namespace, volume_id},
+            {camera_name, hour_key}
+          )
+    }
+  end
+
+  defp index_hour_tombstone_key(%__MODULE__{} = overlay, {volume_id, camera_name, hour_key}) do
+    %{
+      overlay
+      | hour_tombstone_keys_by_camera:
+          mapset_put(overlay.hour_tombstone_keys_by_camera, {volume_id, camera_name}, hour_key)
+    }
+  end
+
+  defp index_hour_summary_key(%__MODULE__{} = overlay, {volume_id, camera_name, hour_key}) do
+    %{
+      overlay
+      | hour_summary_keys_by_camera:
+          mapset_put(overlay.hour_summary_keys_by_camera, {volume_id, camera_name}, hour_key),
+        hour_summary_keys_by_volume:
+          mapset_put(overlay.hour_summary_keys_by_volume, volume_id, {camera_name, hour_key})
+    }
+  end
+
+  defp index_camera_summary_key(%__MODULE__{} = overlay, {volume_id, camera_name}) do
+    %{
+      overlay
+      | camera_summary_keys_by_volume:
+          mapset_put(overlay.camera_summary_keys_by_volume, volume_id, camera_name)
+    }
+  end
+
+  defp mapset_put(map, key, value) do
+    Map.update(map, key, MapSet.new([value]), &MapSet.put(&1, value))
   end
 
   defp remember_id(overlay, id) do

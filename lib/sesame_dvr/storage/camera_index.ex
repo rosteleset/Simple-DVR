@@ -965,7 +965,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     if Keyword.get(opts, :use_volume_index, true) == false do
       true
     else
-      case load_volume_index_for_read(volume, opts) do
+      case load_volume_index_for_read(volume, camera_name, opts) do
         {:ok, %{cameras: cameras}} when is_map(cameras) ->
           Map.has_key?(cameras, camera_name) or
             File.dir?(ArchiveStorage.camera_path(volume, camera_name))
@@ -976,9 +976,9 @@ defmodule SesameDvr.Storage.CameraIndex do
     end
   end
 
-  defp load_volume_index_for_read(volume, opts) do
+  defp load_volume_index_for_read(volume, camera_name, opts) do
     if IndexWal.read_overlay_enabled?(opts) do
-      VolumeIndex.load_logical(volume, opts)
+      VolumeIndex.load_logical(volume, Keyword.put(opts, :index_wal_camera_filter, camera_name))
     else
       VolumeIndex.load(volume, opts)
     end

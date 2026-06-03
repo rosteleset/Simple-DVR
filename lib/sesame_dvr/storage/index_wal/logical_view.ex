@@ -129,9 +129,15 @@ defmodule SesameDvr.Storage.IndexWal.LogicalView do
   end
 
   defp upsert_overlay_camera_summaries(cameras, overlay, volume_id, opts) when is_map(cameras) do
-    cameras
-    |> upsert_explicit_camera_summaries(overlay, volume_id)
-    |> upsert_missing_camera_summaries_from_hours(overlay, volume_id, opts)
+    case Keyword.get(opts, :index_wal_camera_filter) do
+      camera_name when is_binary(camera_name) ->
+        upsert_overlay_camera_summary(cameras, overlay, volume_id, camera_name, opts)
+
+      _all_cameras ->
+        cameras
+        |> upsert_explicit_camera_summaries(overlay, volume_id)
+        |> upsert_missing_camera_summaries_from_hours(overlay, volume_id, opts)
+    end
   end
 
   defp upsert_overlay_camera_summaries(_cameras, overlay, volume_id, opts) do
@@ -144,6 +150,48 @@ defmodule SesameDvr.Storage.IndexWal.LogicalView do
     |> Enum.reduce(cameras, fn {camera_name, summary}, acc ->
       Map.put(acc, camera_name, normalize_camera_summary(camera_name, summary))
     end)
+  end
+
+  defp upsert_overlay_camera_summary(cameras, overlay, volume_id, camera_name, opts) do
+    cameras =
+      case Overlay.camera_summary(overlay, volume_id, camera_name) do
+        summary when is_map(summary) ->
+          Map.put(cameras, camera_name, normalize_camera_summary(camera_name, summary))
+
+        _missing ->
+          cameras
+      end
+
+    if Map.has_key?(cameras, camera_name) do
+      cameras
+    else
+      explicit = Overlay.hour_summaries_for_camera(overlay, volume_id, camera_name)
+
+      explicit_keys =
+        explicit |> Enum.map(fn {hour_key, _summary} -> hour_key end) |> MapSet.new()
+
+      derived =
+        overlay
+        |> Overlay.segment_hour_summaries_for_camera(volume_id, camera_name, opts)
+        |> Enum.reject(fn {hour_key, _summary} -> MapSet.member?(explicit_keys, hour_key) end)
+
+      case explicit ++ derived do
+        [] ->
+          cameras
+
+        hour_summaries ->
+          Map.put(
+            cameras,
+            camera_name,
+            camera_summary_from_hour_summaries(
+              camera_name,
+              Enum.map(hour_summaries, fn {hour_key, summary} ->
+                {camera_name, hour_key, summary}
+              end)
+            )
+          )
+      end
+    end
   end
 
   defp upsert_missing_camera_summaries_from_hours(cameras, overlay, volume_id, opts) do
