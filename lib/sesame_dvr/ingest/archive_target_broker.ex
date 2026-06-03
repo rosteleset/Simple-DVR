@@ -200,9 +200,9 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
-  defp archive_target(context, camera_name, unix_ms, state) do
+  defp archive_target(%{config: config} = context, camera_name, unix_ms, state) do
     with {:ok, camera} <- fetch_camera(context, camera_name) do
-      case archive_segment_target(context, camera, unix_ms, state) do
+      case archive_segment_target(config, camera, unix_ms, state) do
         {{:ok, target}, state} ->
           {{:ok, Map.take(target, [:volume_id, :tmp_path, :segment_path, :relative, :hour_key])},
            state}
@@ -243,9 +243,9 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       {:error, {kind, reason}}
   end
 
-  defp archive_segment_target(%{config: config, storage_key: storage_key}, camera, unix_ms, state) do
+  defp archive_segment_target(config, camera, unix_ms, state) do
     if runtime_volume_selection?(config) do
-      case select_write_volume(config, storage_key, camera.name, state) do
+      case select_write_volume(config, camera.name, state) do
         {{:ok, %Volume{} = volume, _status}, state} ->
           {FileContract.archive_segment_target(config, camera, unix_ms, volume: volume), state}
 
@@ -945,8 +945,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   defp build_target_context(%Config{} = config) do
     %{
       config: config,
-      cameras_by_name: Map.new(config.cameras, &{&1.name, &1}),
-      storage_key: :erlang.phash2(Config.storage(config))
+      cameras_by_name: Map.new(config.cameras, &{&1.name, &1})
     }
   end
 
@@ -970,7 +969,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end)
   end
 
-  defp select_write_volume(%Config{} = config, storage_key, camera_name, state) do
+  defp select_write_volume(%Config{} = config, camera_name, state) do
     {snapshot, state} = volume_snapshot(config, state)
 
     case sticky_camera_write_volume(config, snapshot, camera_name) do
@@ -978,7 +977,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
         {result, state}
 
       :pass ->
-        {picker, state} = write_picker(config, storage_key, snapshot, state)
+        {picker, state} = write_picker(config, snapshot, state)
         state = maybe_load_volume_cursors(config, state)
 
         {result, cursors} =
@@ -1062,8 +1061,10 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
-  defp write_picker(%Config{} = config, storage_key, snapshot, state) do
-    if is_map(state.volume_picker) and state.volume_picker_config_key == storage_key do
+  defp write_picker(%Config{} = config, snapshot, state) do
+    key = :erlang.phash2(Config.storage(config))
+
+    if is_map(state.volume_picker) and state.volume_picker_config_key == key do
       {state.volume_picker, state}
     else
       # The native writer asks for an archive target at segment cadence. The
@@ -1071,7 +1072,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       # so keep candidates and weighted round-robin ids prepared in the broker
       # instead of rebuilding them for every segment across 1000 streams.
       picker = VolumeManager.build_write_picker(config, snapshot)
-      {picker, %{state | volume_picker: picker, volume_picker_config_key: storage_key}}
+      {picker, %{state | volume_picker: picker, volume_picker_config_key: key}}
     end
   end
 
