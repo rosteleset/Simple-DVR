@@ -144,7 +144,40 @@ defmodule SesameDvr.Storage.CameraIndex do
 
   def rebuild(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
     index = build(volume, camera_name, opts)
-    save(volume, camera_name, index, opts)
+
+    with {:ok, index} <- save(volume, camera_name, index, opts),
+         {:ok, _stats} <- maybe_repair_rebuilt_writer_indexes(volume, camera_name, index, opts) do
+      {:ok, index}
+    end
+  end
+
+  def repair_writer_placement_bytes(%Volume{} = volume, camera_name, source_index, opts \\ [])
+      when is_binary(camera_name) and is_map(source_index) do
+    source_bytes = placement_byte_lookup(source_index)
+
+    if map_size(source_bytes) == 0 do
+      {:ok, empty_repair_stats()}
+    else
+      volume
+      |> paths(camera_name)
+      |> Enum.reduce_while({:ok, empty_repair_stats()}, fn index_path, {:ok, stats} ->
+        case repair_writer_index_path(volume, camera_name, index_path, source_bytes, opts) do
+          {:ok, path_stats} ->
+            {:cont, {:ok, merge_repair_stats(stats, path_stats)}}
+
+          {:error, _reason} = error ->
+            {:halt, error}
+        end
+      end)
+      |> case do
+        {:ok, stats} ->
+          _ = maybe_clear_reader_cache_after_repair(stats, opts)
+          {:ok, stats}
+
+        {:error, _reason} = error ->
+          error
+      end
+    end
   end
 
   def upsert_hours(%Volume{} = volume, updates, opts \\ []) when is_list(updates) do
@@ -638,6 +671,172 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   defp empty_upsert_stats, do: %{added_hours: 0, updated_hours: 0, upserted_hours: 0}
+
+  defp maybe_repair_rebuilt_writer_indexes(volume, camera_name, index, opts) do
+    if Keyword.get(opts, :repair_writer_placement_bytes, true) do
+      repair_writer_placement_bytes(volume, camera_name, index, opts)
+    else
+      {:ok, empty_repair_stats()}
+    end
+  end
+
+  defp empty_repair_stats do
+    %{
+      writer_indexes: 0,
+      changed_placements: 0,
+      unresolved_placements: 0,
+      saved_indexes: 0,
+      skipped_indexes: 0,
+      load_errors: 0
+    }
+  end
+
+  defp merge_repair_stats(left, right) do
+    %{
+      writer_indexes: Map.get(left, :writer_indexes, 0) + Map.get(right, :writer_indexes, 0),
+      changed_placements:
+        Map.get(left, :changed_placements, 0) + Map.get(right, :changed_placements, 0),
+      unresolved_placements:
+        Map.get(left, :unresolved_placements, 0) + Map.get(right, :unresolved_placements, 0),
+      saved_indexes: Map.get(left, :saved_indexes, 0) + Map.get(right, :saved_indexes, 0),
+      skipped_indexes: Map.get(left, :skipped_indexes, 0) + Map.get(right, :skipped_indexes, 0),
+      load_errors: Map.get(left, :load_errors, 0) + Map.get(right, :load_errors, 0)
+    }
+  end
+
+  defp maybe_clear_reader_cache_after_repair(%{saved_indexes: saved}, opts) when saved > 0,
+    do: maybe_clear_reader_cache(opts)
+
+  defp maybe_clear_reader_cache_after_repair(_stats, _opts), do: :ok
+
+  defp repair_writer_index_path(volume, camera_name, index_path, source_bytes, opts) do
+    repair_opts =
+      opts
+      |> Keyword.put(:camera_index_cache, false)
+      |> Keyword.put(:validate_loaded_placements, false)
+      |> Keyword.put(:validate_loaded_segments, false)
+
+    case load_index_path(index_path, volume.id, camera_name, repair_opts) do
+      {:ok, index} ->
+        {index, repair_stats} = repair_index_placement_bytes(index, source_bytes)
+
+        if repair_stats.changed_placements == 0 do
+          {:ok, Map.update!(repair_stats, :skipped_indexes, &(&1 + 1))}
+        else
+          writer_opts =
+            repair_opts
+            |> Keyword.put(:writer_id, writer_id_from_index_path(index_path))
+            |> Keyword.put(:clear_reader_cache, false)
+
+          case save(volume, camera_name, index, writer_opts) do
+            {:ok, _index} ->
+              CameraIndexCache.invalidate(index_path)
+              {:ok, Map.update!(repair_stats, :saved_indexes, &(&1 + 1))}
+
+            {:error, _reason} = error ->
+              error
+
+            :error ->
+              {:error, :camera_index_repair_failed}
+          end
+        end
+
+      :error ->
+        {:ok, %{empty_repair_stats() | load_errors: 1}}
+    end
+  end
+
+  defp repair_index_placement_bytes(%{hours: hours} = index, source_bytes) when is_map(hours) do
+    {hours, stats} =
+      Enum.reduce(hours, {%{}, empty_repair_stats()}, fn {hour_key, placements}, {acc, stats} ->
+        {placements, placement_stats} =
+          repair_hour_placement_bytes(hour_key, List.wrap(placements), source_bytes)
+
+        {Map.put(acc, hour_key, placements), merge_repair_stats(stats, placement_stats)}
+      end)
+
+    index = put_camera_totals(index, hours)
+
+    {index, %{stats | writer_indexes: 1}}
+  end
+
+  defp repair_index_placement_bytes(index, _source_bytes),
+    do: {index, %{empty_repair_stats() | writer_indexes: 1}}
+
+  defp repair_hour_placement_bytes(hour_key, placements, source_bytes) do
+    {placements, stats} =
+      Enum.map_reduce(placements, empty_repair_stats(), fn placement, stats ->
+        case Map.get(source_bytes, placement_identity(placement, hour_key)) do
+          bytes when is_integer(bytes) and bytes > 0 ->
+            changed? = placement_bytes_repair_needed?(placement, bytes)
+            placement = put_placement_bytes(placement, bytes)
+
+            stats =
+              if changed?,
+                do: Map.update!(stats, :changed_placements, &(&1 + 1)),
+                else: stats
+
+            {placement, stats}
+
+          _missing ->
+            stats =
+              if unknown_placement_bytes?(placement),
+                do: Map.update!(stats, :unresolved_placements, &(&1 + 1)),
+                else: stats
+
+            {placement, stats}
+        end
+      end)
+
+    {placements, stats}
+  end
+
+  defp placement_byte_lookup(%{hours: hours}) when is_map(hours) do
+    hours
+    |> Enum.flat_map(fn {hour_key, placements} ->
+      placements
+      |> List.wrap()
+      |> Enum.flat_map(fn placement ->
+        case placement_bytes(placement) do
+          bytes when is_integer(bytes) and bytes > 0 ->
+            [{placement_identity(placement, hour_key), bytes}]
+
+          _other ->
+            []
+        end
+      end)
+    end)
+    |> Map.new()
+  end
+
+  defp placement_byte_lookup(_index), do: %{}
+
+  defp placement_bytes_repair_needed?(placement, bytes) do
+    summary = Map.get(placement, :summary)
+
+    Map.get(placement, :bytes) != bytes or
+      (is_map(summary) and Map.get(summary, :bytes) != bytes)
+  end
+
+  defp unknown_placement_bytes?(placement) do
+    case Map.get(placement, :bytes) do
+      bytes when is_integer(bytes) and bytes > 0 -> false
+      0 -> placement_count(placement) > 0
+      _other -> true
+    end
+  end
+
+  defp put_placement_bytes(placement, bytes) do
+    placement = Map.put(placement, :bytes, bytes)
+
+    case Map.get(placement, :summary) do
+      summary when is_map(summary) ->
+        Map.put(placement, :summary, Map.put(summary, :bytes, bytes))
+
+      _other ->
+        placement
+    end
+  end
 
   defp merge_upsert_stats(left, right) do
     %{
@@ -1353,6 +1552,23 @@ defmodule SesameDvr.Storage.CameraIndex do
     case Path.basename(path) do
       @filename -> {0, @filename}
       name -> {1, name}
+    end
+  end
+
+  defp writer_id_from_index_path(index_path) do
+    case Path.basename(index_path) do
+      @filename ->
+        nil
+
+      name ->
+        if String.starts_with?(name, @filename_prefix) and
+             String.ends_with?(name, @filename_suffix) do
+          name
+          |> String.replace_prefix(@filename_prefix, "")
+          |> String.replace_suffix(@filename_suffix, "")
+        else
+          nil
+        end
     end
   end
 

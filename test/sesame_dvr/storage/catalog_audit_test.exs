@@ -121,6 +121,76 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "rebuild repairs missing bytes in existing writer camera indexes" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    hour_key = "2026/05/09/12"
+    payload = "segment"
+
+    write_segment(volume.root, camera, hour_key, 1_778_342_400_000, payload)
+
+    config = %Config{
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    status_snapshot = %{volumes: [%{id: volume.id, online: true, writable: true}]}
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
+
+    assert {:ok, camera_index} = CameraIndex.load(volume, camera)
+    assert [placement] = camera_index.hours[hour_key]
+    assert placement.bytes == byte_size(payload)
+
+    writer_id = "#{HourIndex.writer_id_for_volume(volume)}-catalog-shard-7"
+
+    stale_placement =
+      placement
+      |> drop_placement_bytes()
+      |> Map.put(:generation, (Map.get(placement, :generation) || 0) + 1)
+
+    stale_index =
+      camera_index
+      |> Map.put(:writer_id, writer_id)
+      |> Map.put(:deleted_hours, ["2026/05/09/11"])
+      |> put_in([:hours, hour_key], [stale_placement])
+      |> Map.put(:bytes, 0)
+
+    assert {:ok, _index} = CameraIndex.save(volume, camera, stale_index, writer_id: writer_id)
+
+    assert {:ok, dirty_index} =
+             CameraIndex.load(volume, camera, validate_loaded_placements: false)
+
+    assert unknown_camera_bytes(dirty_index) == 1
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
+
+    assert {:ok, healed_index} =
+             CameraIndex.load(volume, camera, validate_loaded_placements: false)
+
+    assert unknown_camera_bytes(healed_index) == 0
+    assert [healed_placement] = healed_index.hours[hour_key]
+    assert healed_placement.bytes == byte_size(payload)
+
+    assert {:ok, healed_shard} =
+             CameraIndex.load(volume, camera,
+               writer_id: writer_id,
+               load_writer_only: true,
+               validate_loaded_placements: false
+             )
+
+    assert healed_shard.deleted_hours == ["2026/05/09/11"]
+    assert [healed_shard_placement] = healed_shard.hours[hour_key]
+    assert healed_shard_placement.bytes == byte_size(payload)
+    assert get_in(healed_shard_placement, [:summary, :bytes]) == byte_size(payload)
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "audits raw configs through default storage" do
     report = CatalogAudit.audit(%Config{dvr_root: tmp_dir()})
 
@@ -161,10 +231,31 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
 
   defp volume_report(report, id), do: Enum.find(report.volumes, &(&1.id == id))
 
-  defp write_segment(root, camera, hour_key, unix_ms) do
+  defp write_segment(root, camera, hour_key, unix_ms, payload \\ "segment") do
     hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
     File.mkdir_p!(hour_path)
-    File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), "segment")
+    File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), payload)
+  end
+
+  defp drop_placement_bytes(placement) do
+    placement = Map.delete(placement, :bytes)
+
+    case Map.get(placement, :summary) do
+      summary when is_map(summary) -> Map.put(placement, :summary, Map.delete(summary, :bytes))
+      _other -> placement
+    end
+  end
+
+  defp unknown_camera_bytes(%{hours: hours}) do
+    hours
+    |> Map.values()
+    |> List.flatten()
+    |> Enum.count(fn placement ->
+      case Map.get(placement, :bytes) do
+        bytes when is_integer(bytes) and bytes > 0 -> false
+        _other -> true
+      end
+    end)
   end
 
   defp disk do
