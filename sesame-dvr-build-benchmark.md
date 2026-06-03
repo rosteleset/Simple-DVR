@@ -17,6 +17,38 @@ scripts/sesame-dvr-build-benchmark.sh
 - CPU сервиса через `pidstat`;
 - итоговый `summary`.
 
+## Запуск через jump host без зависания SSH
+
+Для длинных прогонов через вложенный SSH используй `--ssh-safe` и заранее заданный
+`--output-file`. В этом режиме скрипт не держит stdout/stderr на SSH-канале во
+время benchmark: полный log, summary и done-marker пишутся на сервере рядом с JSON.
+
+```bash
+OUT="/var/lib/sesame-dvr/benchmarks/final-stability-$(date -u +%Y%m%dT%H%M%SZ).json"
+
+ssh root@license.sesameware.com \
+  "ssh -T root@sesamedvr-node1.apsny.camera 'bash -s -- \
+    --camera sukhum_svalka \
+    --status-samples 10 \
+    --status-interval 60 \
+    --api-repeats 3 \
+    --api-sleep 3 \
+    --cpu-interval 10 \
+    --cpu-samples 12 \
+    --skip-media \
+    --skip-direct \
+    --output-file $OUT \
+    --ssh-safe'" \
+  < scripts/sesame-dvr-build-benchmark.sh
+
+ssh root@license.sesameware.com \
+  "ssh root@sesamedvr-node1.apsny.camera 'cat $OUT.done; echo; cat ${OUT%.json}.summary.txt'"
+```
+
+Если локальный SSH всё равно был прерван снаружи, сначала проверяй `$OUT.done`.
+`exitCode=0` в этом файле означает, что benchmark на node завершился и JSON можно
+считать валидным.
+
 ## Retention/Delete Метрики
 
 Retention RPC samples пишутся в поле `retentionRpc.samples[]`.

@@ -20,15 +20,22 @@ scripts/sesame-dvr-build-benchmark.sh
 ## Запуск на node1 через jump host
 
 ```bash
+OUT="/var/lib/sesame-dvr/benchmarks/build-benchmark-$(date -u +%Y%m%dT%H%M%SZ).json"
+
 ssh root@isdn.sesameware.com \
-  "ssh root@sesamedvr-node1.apsny.camera 'bash -s -- \
+  "ssh -T root@sesamedvr-node1.apsny.camera 'bash -s -- \
     --camera sukhum_svalka \
     --start 2026-05-31T12:00:00Z \
     --end 2026-05-31T13:00:00Z \
     --status-samples 6 \
     --status-interval 30 \
-    --api-repeats 5'" \
+    --api-repeats 5 \
+    --output-file $OUT \
+    --ssh-safe'" \
   < scripts/sesame-dvr-build-benchmark.sh
+
+ssh root@isdn.sesameware.com \
+  "ssh root@sesamedvr-node1.apsny.camera 'cat $OUT.done; echo; cat ${OUT%.json}.summary.txt'"
 ```
 
 По умолчанию отчет сохраняется на сервере в:
@@ -40,14 +47,25 @@ ssh root@isdn.sesameware.com \
 Для сравнения билдов важно использовать одинаковые `--camera`, `--start`, `--end`,
 `--api-repeats`, `--cpu-samples` и `--status-samples`.
 
+`--ssh-safe` нужен для длинных запусков через jump host. Он заранее фиксирует
+путь отчёта, переводит stdout/stderr benchmark в серверный log
+`${OUT%.json}.log`, пишет `${OUT%.json}.summary.txt` и `$OUT.done`. Это защищает
+от повторяющейся ситуации, когда JSON уже готов на node, но локальный вложенный
+SSH продолжает висеть из-за открытого transport/stdout. Если сессия была
+прервана снаружи, проверяй `$OUT.done`: `exitCode=0` означает, что отчёт валиден.
+
 ## Быстрый запуск после обновления
 
 ```bash
+OUT="/var/lib/sesame-dvr/benchmarks/quick-benchmark-$(date -u +%Y%m%dT%H%M%SZ).json"
+
 ssh root@isdn.sesameware.com \
-  "ssh root@sesamedvr-node1.apsny.camera 'bash -s -- \
+  "ssh -T root@sesamedvr-node1.apsny.camera 'bash -s -- \
     --camera sukhum_svalka \
     --start 2026-05-31T12:00:00Z \
-    --end 2026-05-31T13:00:00Z'" \
+    --end 2026-05-31T13:00:00Z \
+    --output-file $OUT \
+    --ssh-safe'" \
   < scripts/sesame-dvr-build-benchmark.sh
 ```
 

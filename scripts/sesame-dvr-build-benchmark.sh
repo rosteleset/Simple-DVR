@@ -18,6 +18,10 @@ CPU_SAMPLES="6"
 DIRECT_REPEATS="3"
 OUTPUT_DIR="/var/lib/sesame-dvr/benchmarks"
 OUTPUT_FILE=""
+LOG_FILE=""
+SUMMARY_FILE=""
+DONE_FILE=""
+SSH_SAFE=0
 RUN_MEDIA=1
 RUN_CPU=1
 RUN_DIRECT=1
@@ -47,6 +51,8 @@ Options:
   --direct-repeats N         Direct catalog lookup repeats, default 3.
   --output-dir DIR           Directory for JSON reports, default /var/lib/sesame-dvr/benchmarks.
   --output-file PATH         Exact JSON output path.
+  --log-file PATH            Redirect stdout/stderr to a server-side log file.
+  --ssh-safe                 Avoid nested-SSH stdout hangs: log on server and write .done/.summary files.
   --skip-media               Do not call media endpoints.
   --skip-cpu                 Do not run pidstat.
   --skip-direct              Do not run internal direct catalog lookup.
@@ -54,8 +60,9 @@ Options:
   -h, --help                 Show help.
 
 SSH example:
+  OUT="/var/lib/sesame-dvr/benchmarks/build-benchmark-$(date -u +%Y%m%dT%H%M%SZ).json"
   ssh root@isdn.sesameware.com \
-    "ssh root@sesamedvr-node1.apsny.camera 'bash -s -- --camera sukhum_svalka --start 2026-05-31T12:00:00Z --end 2026-05-31T13:00:00Z'" \
+    "ssh -T root@sesamedvr-node1.apsny.camera 'bash -s -- --camera sukhum_svalka --start 2026-05-31T12:00:00Z --end 2026-05-31T13:00:00Z --output-file $OUT --ssh-safe'" \
     < scripts/sesame-dvr-build-benchmark.sh
 USAGE
 }
@@ -78,6 +85,8 @@ while [[ $# -gt 0 ]]; do
     --direct-repeats) DIRECT_REPEATS="$2"; shift 2 ;;
     --output-dir) OUTPUT_DIR="$2"; shift 2 ;;
     --output-file) OUTPUT_FILE="$2"; shift 2 ;;
+    --log-file) LOG_FILE="$2"; shift 2 ;;
+    --ssh-safe) SSH_SAFE=1; shift ;;
     --skip-media) RUN_MEDIA=0; shift ;;
     --skip-cpu) RUN_CPU=0; shift ;;
     --skip-direct) RUN_DIRECT=0; shift ;;
@@ -125,7 +134,30 @@ fi
 END_UNIX=$(date -u -d "$END_ISO" '+%s')
 CAPTURED_AT=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 TMP_DIR=$(mktemp -d)
-trap 'rm -rf "$TMP_DIR"' EXIT
+
+cleanup() {
+  local rc=$?
+  local finished tmp
+
+  rm -rf "$TMP_DIR"
+
+  if [[ -n "$DONE_FILE" ]]; then
+    finished=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+    tmp="${DONE_FILE}.tmp.$$"
+
+    {
+      printf 'exitCode=%s\n' "$rc"
+      printf 'finishedAt=%s\n' "$finished"
+      printf 'outputFile=%s\n' "$OUTPUT_FILE"
+      [[ -n "$SUMMARY_FILE" ]] && printf 'summaryFile=%s\n' "$SUMMARY_FILE"
+      [[ -n "$LOG_FILE" ]] && printf 'logFile=%s\n' "$LOG_FILE"
+    } >"$tmp" && mv "$tmp" "$DONE_FILE" || true
+  fi
+
+  exit "$rc"
+}
+
+trap cleanup EXIT
 
 mkdir -p "$OUTPUT_DIR"
 
@@ -477,6 +509,35 @@ collect_cpu() {
 
 api_get "/api/system/version" | jq '.version' >"$TMP_DIR/version.json"
 
+SAFE_BUILD_ID=$(jq -r '.buildId // "unknown-build"' "$TMP_DIR/version.json" | tr -c 'A-Za-z0-9._-' '_')
+HOSTNAME_VALUE=$(hostname -f 2>/dev/null || hostname 2>/dev/null || echo "unknown")
+
+if [[ -z "$OUTPUT_FILE" ]]; then
+  OUTPUT_FILE="$OUTPUT_DIR/${CAPTURED_AT//[:]/-}_${SAFE_BUILD_ID}.json"
+fi
+
+mkdir -p "$(dirname "$OUTPUT_FILE")"
+
+SUMMARY_FILE="${OUTPUT_FILE%.json}.summary.txt"
+DONE_FILE="${OUTPUT_FILE}.done"
+
+if [[ "$SSH_SAFE" == "1" && -z "$LOG_FILE" ]]; then
+  LOG_FILE="${OUTPUT_FILE%.json}.log"
+fi
+
+if [[ -n "$LOG_FILE" ]]; then
+  mkdir -p "$(dirname "$LOG_FILE")"
+  echo "Benchmark report: $OUTPUT_FILE"
+  echo "Benchmark summary: $SUMMARY_FILE"
+  echo "Benchmark done marker: $DONE_FILE"
+  echo "Benchmark log: $LOG_FILE"
+  exec >"$LOG_FILE" 2>&1
+fi
+
+echo "Benchmark report target: $OUTPUT_FILE"
+echo "Benchmark summary target: $SUMMARY_FILE"
+echo "Benchmark done marker: $DONE_FILE"
+
 : >"$TMP_DIR/status.jsonl"
 if [[ "$RUN_RETENTION" == "1" ]]; then
   : >"$TMP_DIR/retention_rpc.jsonl"
@@ -521,13 +582,6 @@ if [[ "$RUN_CPU" == "1" ]]; then
   collect_cpu "$TMP_DIR/cpu.json"
 else
   jq -n '{available: false, reason: "skipped"}' >"$TMP_DIR/cpu.json"
-fi
-
-SAFE_BUILD_ID=$(jq -r '.buildId // "unknown-build"' "$TMP_DIR/version.json" | tr -c 'A-Za-z0-9._-' '_')
-HOSTNAME_VALUE=$(hostname -f 2>/dev/null || hostname 2>/dev/null || echo "unknown")
-
-if [[ -z "$OUTPUT_FILE" ]]; then
-  OUTPUT_FILE="$OUTPUT_DIR/${CAPTURED_AT//[:]/-}_${SAFE_BUILD_ID}.json"
 fi
 
 jq -n \
@@ -673,6 +727,7 @@ jq -n \
   }' >"$OUTPUT_FILE"
 
 echo "Benchmark report: $OUTPUT_FILE"
+echo "Benchmark summary: $SUMMARY_FILE"
 jq -r '
   .summary as $s |
   [
@@ -710,4 +765,4 @@ jq -r '
     "directLookupAvgMs=\($s.directLookupAvgMs)",
     "hostCpuPercentAvg=\($s.hostCpuPercentAvg)"
   ] | .[]
-' "$OUTPUT_FILE"
+' "$OUTPUT_FILE" | tee "$SUMMARY_FILE"
