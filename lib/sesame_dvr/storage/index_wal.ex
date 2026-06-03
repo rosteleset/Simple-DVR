@@ -377,7 +377,7 @@ defmodule SesameDvr.Storage.IndexWal do
   def handle_call(:stats, _from, state) do
     shard_stats = state.shards |> Map.values() |> Enum.map(&Shard.stats/1)
     checkpoints = Checkpoint.load(state.root)
-    overlay = overlay_stats(state.overlay)
+    overlay = overlay_stats(state.overlay, include_heap?: overlay_heap_budget_enabled?(state))
 
     {:reply,
      %{
@@ -414,7 +414,11 @@ defmodule SesameDvr.Storage.IndexWal do
     opts = Keyword.put_new(opts, :max_overlay_heap_bytes, state.max_overlay_heap_bytes)
     opts = Keyword.put_new(opts, :max_replay_record_bytes, state.max_replay_record_bytes)
     {:ok, overlay, replay_stats} = replay_overlay(state.root, opts)
-    reply = %{overlay: overlay_stats(overlay), replay: replay_stats}
+
+    reply = %{
+      overlay: overlay_stats(overlay, include_heap?: overlay_heap_budget_enabled?(state)),
+      replay: replay_stats
+    }
 
     {:reply, {:ok, reply},
      %{
@@ -828,7 +832,15 @@ defmodule SesameDvr.Storage.IndexWal do
     end
   end
 
-  defp overlay_stats(%Overlay{} = overlay), do: Overlay.stats(overlay)
+  defp overlay_stats(%Overlay{} = overlay, opts), do: Overlay.stats(overlay, opts)
+
+  defp overlay_heap_budget_enabled?(%{max_overlay_heap_bytes: max_bytes}),
+    do: overlay_heap_budget_enabled?(max_bytes)
+
+  defp overlay_heap_budget_enabled?(max_bytes) when is_integer(max_bytes) and max_bytes > 0,
+    do: true
+
+  defp overlay_heap_budget_enabled?(_max_bytes), do: false
 
   defp overlay_limit_exceeded?(%{max_overlay_heap_bytes: max_bytes} = state, %{
          heapBytes: heap_bytes
@@ -990,7 +1002,7 @@ defmodule SesameDvr.Storage.IndexWal do
             truncated: false,
             maxRecordBytes: max_record_bytes,
             maxOverlayHeapBytes: max_overlay_heap_bytes,
-            overlayHeapBytes: Overlay.heap_bytes(overlay),
+            overlayHeapBytes: maybe_overlay_heap_bytes(overlay, max_overlay_heap_bytes),
             overlayLimitExceeded: false
           }
 
@@ -1040,7 +1052,7 @@ defmodule SesameDvr.Storage.IndexWal do
             truncated: false,
             maxRecordBytes: max_record_bytes,
             maxOverlayHeapBytes: max_overlay_heap_bytes,
-            overlayHeapBytes: Overlay.heap_bytes(acc.overlay),
+            overlayHeapBytes: maybe_overlay_heap_bytes(acc.overlay, max_overlay_heap_bytes),
             overlayLimitExceeded: false
           }
 
@@ -1263,7 +1275,11 @@ defmodule SesameDvr.Storage.IndexWal do
   end
 
   defp put_overlay_replay_stats(stats, %Overlay{} = overlay, max_overlay_heap_bytes) do
-    overlay_stats = Overlay.stats(overlay, top_limit: 3)
+    overlay_stats =
+      Overlay.stats(overlay,
+        top_limit: 3,
+        include_heap?: overlay_heap_budget_enabled?(max_overlay_heap_bytes)
+      )
 
     stats
     |> Map.put(:overlayHeapBytes, overlay_stats.heapBytes)
@@ -1275,6 +1291,12 @@ defmodule SesameDvr.Storage.IndexWal do
       Map.get(stats, :overlayLimitExceeded, false) or
         overlay_heap_limit_exceeded?(overlay, max_overlay_heap_bytes)
     )
+  end
+
+  defp maybe_overlay_heap_bytes(%Overlay{} = overlay, max_overlay_heap_bytes) do
+    if overlay_heap_budget_enabled?(max_overlay_heap_bytes),
+      do: Overlay.heap_bytes(overlay),
+      else: 0
   end
 
   defp replay_remaining(nil, _file_stats), do: nil

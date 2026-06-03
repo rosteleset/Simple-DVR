@@ -119,7 +119,8 @@ defmodule SesameDvr.Storage.IndexWalTest do
              }
            } = IndexWal.stats(name)
 
-    assert heap_bytes > 0
+    # Runtime stats avoid walking the full overlay unless a heap budget is configured.
+    assert heap_bytes == 0
 
     assert {:ok, %{mutations: replayed, overlay: overlay, stats: stats}} =
              IndexWal.replay(root, into: :overlay)

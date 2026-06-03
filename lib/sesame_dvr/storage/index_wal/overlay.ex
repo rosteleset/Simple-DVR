@@ -28,9 +28,10 @@ defmodule SesameDvr.Storage.IndexWal.Overlay do
 
   def stats(%__MODULE__{} = overlay, opts \\ []) do
     top_limit = option_int(opts, :top_limit, 10)
+    include_heap? = Keyword.get(opts, :include_heap?, true)
     hour_counts = hour_key_counts(overlay)
     camera_counts = camera_key_counts(overlay, hour_counts)
-    heap_words = term_words(overlay)
+    heap_words = if include_heap?, do: term_words(overlay), else: 0
 
     %{
       appliedIds: MapSet.size(overlay.applied_ids),
