@@ -141,6 +141,7 @@ defmodule SesameDvr.Application do
 
   defp dvr_runtime_children do
     [
+      web_child(),
       {SesameDvr.Boot, []},
       {SesameDvr.Camera.RuntimeReconciler, []},
       {SesameDvr.Failover.BackupTrigger, []},
@@ -149,10 +150,13 @@ defmodule SesameDvr.Application do
       {SesameDvr.Ingest.NativeThreadWatchdog, []},
       {SesameDvr.Retention.StartupCleanup, []},
       retention_scheduler_child(),
-      {SesameDvr.Previews.Scheduler, []},
-      {Bandit, plug: {SesameDvr.Web.Router, []}, scheme: :http, port: SesameDvr.app_port()}
+      {SesameDvr.Previews.Scheduler, []}
     ]
     |> Enum.reject(&is_nil/1)
+  end
+
+  defp web_child do
+    {Bandit, plug: {SesameDvr.Web.Router, []}, scheme: :http, port: SesameDvr.app_port()}
   end
 
   defp onvif_runtime_children do
