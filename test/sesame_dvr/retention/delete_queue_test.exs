@@ -48,7 +48,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     assert %{
              drainIntervalMs: 15_000,
-             fastDrainPending: 5_000,
+             fastDrainPending: 1_000,
              fastDrainIntervalMs: 3_000,
              maxOpsPerDrain: 5_000,
              maxDirsPerDrain: 256,

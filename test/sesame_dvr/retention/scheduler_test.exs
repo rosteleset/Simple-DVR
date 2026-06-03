@@ -323,6 +323,21 @@ defmodule SesameDvr.Retention.SchedulerTest do
              %{pending: 2_500},
              %{reason: "delete_backlog"}
            )
+
+    refute Scheduler.delete_backlog_pressure_from_stats_for_test(
+             %{pending: 4_000, activeDeletes: 0, activeDeleteTasks: 0},
+             %{reason: "delete_backlog"}
+           )
+
+    assert Scheduler.delete_backlog_pressure_from_stats_for_test(
+             %{pending: 4_000, activeDeletes: 1, activeDeleteTasks: 16},
+             %{reason: "delete_backlog"}
+           )
+
+    assert Scheduler.delete_backlog_pressure_from_stats_for_test(
+             %{pending: 4_000, activeDeletes: 0, activeDeleteTasks: 0, stale: true},
+             %{reason: "delete_backlog"}
+           )
   end
 
   test "keeps backlog hysteresis until resume threshold" do

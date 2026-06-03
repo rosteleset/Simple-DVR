@@ -741,7 +741,7 @@ defmodule SesameDvr.Retention.Scheduler do
     end
   end
 
-  defp delete_backlog_pressure_from_stats?(%{pending: value}, state)
+  defp delete_backlog_pressure_from_stats?(%{pending: value} = stats, state)
        when is_integer(value) do
     cond do
       value >= delete_backlog_hard_pause_pending() ->
@@ -754,7 +754,19 @@ defmodule SesameDvr.Retention.Scheduler do
         # on fewer volumes; resuming only because parallelism is no longer
         # saturated makes the planner add another expensive cursor slice before
         # the physical queue has actually caught up.
-        value > delete_backlog_resume_pending()
+        cond do
+          idle_delete_backlog_snapshot?(stats) and value < delete_backlog_pause_pending() ->
+            # Dense nodes with old/stale indexes can build a backlog of
+            # already-missing hour directories. DeleteQueue drains those in
+            # bounded batches, so between drain timers it reports pending work
+            # but no active physical deletion. Holding the planner until the
+            # much lower resume threshold starves retention even though ingest
+            # is no longer being protected from rm -rf load.
+            false
+
+          true ->
+            value > delete_backlog_resume_pending()
+        end
 
       value >= delete_backlog_pause_pending() ->
         true
@@ -768,6 +780,17 @@ defmodule SesameDvr.Retention.Scheduler do
     do: delete_backlog_hysteresis_active?(state)
 
   defp delete_backlog_pressure_from_stats?(_stats, _state), do: false
+
+  defp idle_delete_backlog_snapshot?(%{stale: true}), do: false
+
+  defp idle_delete_backlog_snapshot?(stats) when is_map(stats) do
+    case {Map.fetch(stats, :activeDeletes), Map.fetch(stats, :activeDeleteTasks)} do
+      {{:ok, 0}, {:ok, 0}} -> true
+      _other -> false
+    end
+  end
+
+  defp idle_delete_backlog_snapshot?(_stats), do: false
 
   defp delete_backlog_hysteresis_active?(%{last_metrics: metrics}) when is_map(metrics) do
     delete_backlog_metric?(Map.get(metrics, :reason)) or

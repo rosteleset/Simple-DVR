@@ -24,7 +24,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
   @default_max_drain_ms 2_000
   @default_max_workers 1
   @default_max_tasks_per_worker 256
-  @default_fast_drain_pending 5_000
+  # A thousand queued deletes on a 1000-stream node is already a full retention
+  # backlog, not a small tail. Keep per-drain caps below to protect ingest, but
+  # wake up faster so stale/missing hour-dir cleanup does not starve the planner.
+  @default_fast_drain_pending 1_000
   @default_fast_drain_interval_ms 3_000
   @default_volume_refresh_interval_ms 5_000
   @default_completed_cache_ttl_ms 60 * 60 * 1_000
