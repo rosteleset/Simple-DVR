@@ -16,6 +16,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
+  alias SesameDvr.Storage.IndexWal.CompactorWorker
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.SystemMetrics
   alias SesameDvr.Web.Router
@@ -149,6 +150,36 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert is_map(body["edgeAgents"]["pushSessions"])
     assert is_map(body["archiveOrphans"])
     assert body["archiveOrphans"]["status"] in ["pending", "ready", "unavailable"]
+  end
+
+  test "system status JSON-encodes tuple reasons from index WAL process stats" do
+    assert Process.whereis(CompactorWorker) == nil
+
+    pressure = {:budget_exhausted, %{hours: 3590, max_hours: 1000}}
+
+    start_supervised!(
+      {CompactorWorker,
+       name: CompactorWorker,
+       auto: true,
+       initial_delay_ms: 1,
+       skip_empty: false,
+       pressure_check_fun: fn _state -> {:pressure, pressure} end}
+    )
+
+    assert wait_until(fn ->
+             CompactorWorker.stats(CompactorWorker).pressureSkips > 0
+           end)
+
+    conn = conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
+
+    assert conn.status == 200
+
+    body = Jason.decode!(conn.resp_body)
+
+    assert get_in(body, ["indexWal", "compactor", "lastPressure", "reason"]) == %{
+             "type" => "budget_exhausted",
+             "details" => %{"hours" => 3590, "max_hours" => 1000}
+           }
   end
 
   test "serves orphan archive status without full system snapshot" do

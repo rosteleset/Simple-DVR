@@ -121,6 +121,7 @@ defmodule SesameDvr.SystemMetrics do
 
       _pid ->
         stats_fun.(name, timeout)
+        |> json_safe()
         |> Map.put(:processRunning, true)
     end
   rescue
@@ -141,6 +142,29 @@ defmodule SesameDvr.SystemMetrics do
   catch
     :exit, _reason -> %{status: "unavailable"}
   end
+
+  defp json_safe(value) when is_map(value) do
+    value
+    |> Enum.map(fn {key, value} -> {key, json_safe(value)} end)
+    |> Map.new()
+  end
+
+  defp json_safe(value) when is_list(value), do: Enum.map(value, &json_safe/1)
+
+  defp json_safe(value) when is_tuple(value) do
+    case Tuple.to_list(value) do
+      [type, details] when is_atom(type) and is_map(details) ->
+        %{type: type, details: json_safe(details)}
+
+      [type | values] when is_atom(type) ->
+        %{type: type, values: Enum.map(values, &json_safe/1)}
+
+      _other ->
+        inspect(value)
+    end
+  end
+
+  defp json_safe(value), do: value
 
   defp edge_agent_snapshot do
     push = PushSessionRegistry.snapshot()
