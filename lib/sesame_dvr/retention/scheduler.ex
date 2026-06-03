@@ -743,19 +743,22 @@ defmodule SesameDvr.Retention.Scheduler do
 
   defp delete_backlog_pressure_from_stats?(%{pending: value} = stats, state)
        when is_integer(value) do
+    effective_pending = effective_delete_backlog_pending(stats)
+
     cond do
-      value >= delete_backlog_hard_pause_pending() ->
+      effective_pending >= delete_backlog_hard_pause_pending() ->
         true
 
       delete_backlog_hysteresis_active?(state) ->
         # Once retention entered backlog protection, keep the planner paused
-        # until the queue has drained to the resume threshold. After directory
-        # deletes are prioritized the remaining backlog can become concentrated
-        # on fewer volumes; resuming only because parallelism is no longer
-        # saturated makes the planner add another expensive cursor slice before
-        # the physical queue has actually caught up.
+        # until real physical work has drained to the resume threshold. Unknown
+        # directory tasks are mostly stale-index reconciliation: they perform a
+        # cheap existence check, feed a tombstone to IndexMutationQueue, and may
+        # not free bytes. Counting them as full backlog made old archives spend
+        # minutes paused while no useful delete pressure was being reduced.
         cond do
-          idle_delete_backlog_snapshot?(stats) and value < delete_backlog_pause_pending() ->
+          idle_delete_backlog_snapshot?(stats) and
+              effective_pending < delete_backlog_pause_pending() ->
             # Dense nodes with old/stale indexes can build a backlog of
             # already-missing hour directories. DeleteQueue drains those in
             # bounded batches, so between drain timers it reports pending work
@@ -765,10 +768,10 @@ defmodule SesameDvr.Retention.Scheduler do
             false
 
           true ->
-            value > delete_backlog_resume_pending()
+            effective_pending > delete_backlog_resume_pending()
         end
 
-      value >= delete_backlog_pause_pending() ->
+      effective_pending >= delete_backlog_pause_pending() ->
         true
 
       true ->
@@ -780,6 +783,19 @@ defmodule SesameDvr.Retention.Scheduler do
     do: delete_backlog_hysteresis_active?(state)
 
   defp delete_backlog_pressure_from_stats?(_stats, _state), do: false
+
+  defp effective_delete_backlog_pending(%{pending: pending} = stats)
+       when is_integer(pending) do
+    unknown_dirs =
+      case Map.get(stats, :queuedUnknownDirs) do
+        value when is_integer(value) and value > 0 -> value
+        _other -> 0
+      end
+
+    max(pending - unknown_dirs, 0)
+  end
+
+  defp effective_delete_backlog_pending(_stats), do: 0
 
   defp idle_delete_backlog_snapshot?(%{stale: true}), do: false
 

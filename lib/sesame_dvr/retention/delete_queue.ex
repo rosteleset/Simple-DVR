@@ -285,6 +285,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
     active_tasks = inflight_task_count(state)
     active_volume_count = state |> inflight_volume_keys() |> MapSet.size()
     queued_volume_count = map_size(state.volume_queues)
+    queued_task_stats = queued_task_stats(state.tasks)
 
     %{
       running: true,
@@ -307,6 +308,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
       queuedVolumeCount: queued_volume_count,
       pendingVolumeCount: pending_volume_count(state),
       queuedDeletes: queued,
+      queuedFiles: queued_task_stats.files,
+      queuedDirs: queued_task_stats.dirs,
+      queuedUnknownDirs: queued_task_stats.unknown_dirs,
+      queuedKnownBytes: queued_task_stats.known_bytes,
       enqueuedFiles: state.enqueued_files,
       enqueuedDirs: state.enqueued_dirs,
       enqueuedBytes: state.enqueued_bytes,
@@ -1157,14 +1162,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp enqueue_volume_task(state, volume_key, key, direction) do
     volume_queue = Map.get(state.volume_queues, volume_key, new_volume_queue())
 
-    # Directory tasks delete whole expired hour directories and are the
-    # pressure-relief path for dense retention backlogs. Keep a per-volume
-    # priority queue so dirs are drained ahead of per-segment files without
-    # reversing FIFO order among dirs. maxDirsPerDrain still bounds recursive
-    # rm work; file tasks left behind by a successful dir delete become cheap
-    # enoent no-ops.
+    # Directory tasks with a byte estimate are still the pressure-relief path:
+    # one rm_rf(hour) can free much more than per-segment file deletes. Unknown
+    # directory tasks are different. They often come from stale/coarse indexes
+    # after catalog repair and may only produce :missing feedback, so they must
+    # not sit ahead of known file work or retention appears to delete slowly
+    # while it is only reconciling old index entries.
     volume_queue =
-      Map.update!(volume_queue, volume_queue_bucket(key), fn queue ->
+      Map.update!(volume_queue, volume_queue_bucket(state, key), fn queue ->
         case direction do
           :front -> :queue.in_r(key, queue)
           _back -> :queue.in(key, queue)
@@ -1177,21 +1182,36 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp new_volume_queue do
-    %{dirs: :queue.new(), files: :queue.new()}
+    %{known_dirs: :queue.new(), files: :queue.new(), unknown_dirs: :queue.new()}
   end
 
-  defp volume_queue_bucket({:dir, _path}), do: :dirs
-  defp volume_queue_bucket({:file, _path}), do: :files
+  defp volume_queue_bucket(state, {:dir, _path} = key) do
+    case Map.get(state.tasks, key) do
+      %{bytes: bytes} when is_integer(bytes) and bytes > 0 -> :known_dirs
+      _other -> :unknown_dirs
+    end
+  end
+
+  defp volume_queue_bucket(_state, {:file, _path}), do: :files
 
   defp pop_volume_queue_key(volume_queue) do
-    case :queue.out(volume_queue.dirs) do
-      {{:value, _key} = value, dirs} ->
-        {value, %{volume_queue | dirs: dirs}}
+    case :queue.out(volume_queue.known_dirs) do
+      {{:value, _key} = value, known_dirs} ->
+        {value, %{volume_queue | known_dirs: known_dirs}}
 
-      {:empty, _dirs} ->
+      {:empty, _known_dirs} ->
         case :queue.out(volume_queue.files) do
-          {{:value, _key} = value, files} -> {value, %{volume_queue | files: files}}
-          {:empty, _files} -> {:empty, volume_queue}
+          {{:value, _key} = value, files} ->
+            {value, %{volume_queue | files: files}}
+
+          {:empty, _files} ->
+            case :queue.out(volume_queue.unknown_dirs) do
+              {{:value, _key} = value, unknown_dirs} ->
+                {value, %{volume_queue | unknown_dirs: unknown_dirs}}
+
+              {:empty, _unknown_dirs} ->
+                {:empty, volume_queue}
+            end
         end
     end
   end
@@ -1235,13 +1255,34 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp volume_queue_empty?(volume_queue) do
-    :queue.is_empty(volume_queue.dirs) and :queue.is_empty(volume_queue.files)
+    :queue.is_empty(volume_queue.known_dirs) and :queue.is_empty(volume_queue.files) and
+      :queue.is_empty(volume_queue.unknown_dirs)
   end
 
   defp pending_dir_count(state) do
     Enum.count(state.tasks, fn
       {{:dir, _path}, _task} -> true
       _other -> false
+    end)
+  end
+
+  defp queued_task_stats(tasks) when is_map(tasks) do
+    Enum.reduce(tasks, %{files: 0, dirs: 0, unknown_dirs: 0, known_bytes: 0}, fn
+      {{:file, _path}, task}, acc ->
+        %{acc | files: acc.files + 1, known_bytes: acc.known_bytes + task_bytes(task)}
+
+      {{:dir, _path}, task}, acc ->
+        bytes = task_bytes(task)
+
+        %{
+          acc
+          | dirs: acc.dirs + 1,
+            unknown_dirs: acc.unknown_dirs + if(bytes > 0, do: 0, else: 1),
+            known_bytes: acc.known_bytes + bytes
+        }
+
+      _other, acc ->
+        acc
     end)
   end
 

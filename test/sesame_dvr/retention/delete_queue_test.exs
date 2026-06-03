@@ -568,7 +568,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              DiskFlowMetrics.counters()
   end
 
-  test "prioritizes directory deletes ahead of file batches" do
+  test "prioritizes known directory deletes ahead of file batches" do
     parent = self()
     release_ref = make_ref()
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_dir_batch_#{unique_id()}")
@@ -602,7 +602,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
       )
 
     :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: file, bytes: 7}})
-    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: dir, bytes: :unknown}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: dir, bytes: 100}})
 
     send(pid, :drain)
 
@@ -617,6 +617,53 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     send(worker_pid, release_ref)
     assert_receive {:delete_started, :file, ^file, worker_pid}, 1_000
+    send(worker_pid, release_ref)
+  end
+
+  test "does not let unknown directory backlog starve known file deletes" do
+    parent = self()
+    release_ref = make_ref()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_unknown_dir_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    volume_a = Path.join(root, "volume-a")
+    stale_dir = Path.join(volume_a, "stale-hour")
+    file = Path.join(volume_a, "real-segment.fmp4")
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_tasks_per_worker: 2,
+         delete_fun: fn task ->
+           send(parent, {:delete_started, task.type, task.path, self()})
+
+           receive do
+             ^release_ref ->
+               case task.type do
+                 :dir -> {:ok, %{files: 0, dirs: 0, bytes: 0, missing_files: 0, missing_dirs: 1}}
+                 :file -> {:ok, %{files: 1, dirs: 0, bytes: 7}}
+               end
+           after
+             5_000 -> {:error, :test_timeout}
+           end
+         end}
+      )
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: stale_dir, bytes: :unknown}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: file, bytes: 7}})
+
+    assert %{queuedDirs: 1, queuedUnknownDirs: 1, queuedFiles: 1, queuedKnownBytes: 7} =
+             GenServer.call(pid, :stats, 5_000)
+
+    send(pid, :drain)
+
+    assert_receive {:delete_started, :file, ^file, worker_pid}, 1_000
+    send(worker_pid, release_ref)
+    assert_receive {:delete_started, :dir, ^stale_dir, worker_pid}, 1_000
     send(worker_pid, release_ref)
   end
 
@@ -656,8 +703,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
       )
 
     :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: file, bytes: 7}})
-    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: first_dir, bytes: :unknown}})
-    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: second_dir, bytes: :unknown}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: first_dir, bytes: 100}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: second_dir, bytes: 100}})
 
     send(pid, :drain)
 
