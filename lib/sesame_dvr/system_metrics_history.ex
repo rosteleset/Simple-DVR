@@ -48,6 +48,14 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "deleteQueuePendingTasks",
                  "deleteQueueQueuedTasks",
                  "deleteQueueRetries",
+                 "retentionWalMirrorHourDeletes",
+                 "retentionWalMirrorHourDeletesPerSecond",
+                 "retentionWalMirrorHourSummaries",
+                 "retentionWalMirrorHourSummariesPerSecond",
+                 "retentionWalMirrorMutations",
+                 "retentionWalMirrorMutationsPerSecond",
+                 "retentionWalMirrorSegmentDeletes",
+                 "retentionWalMirrorSegmentDeletesPerSecond",
                  "dvrDiskPath",
                  "dvrDiskPercent",
                  "dvrDiskTotalBytes",
@@ -159,6 +167,7 @@ defmodule SesameDvr.SystemMetricsHistory do
     disk_flow = map_value(snapshot, :diskFlow)
     retention = map_value(snapshot, :retention)
     delete_queue = map_value(retention, :deleteQueue)
+    index_mutation_queue = map_value(retention, :indexMutationQueue)
     streams = map_value(snapshot, :streams)
     network_totals = network_totals(network)
     root_disk = disk_for_path(disks, "/")
@@ -387,6 +396,42 @@ defmodule SesameDvr.SystemMetricsHistory do
           map_value(previous_sample, :unixMs)
         ),
       deleteQueueRetries: integer_value(map_value(delete_queue, :retries)),
+      retentionWalMirrorMutations:
+        integer_value(map_value(index_mutation_queue, :walMirrorMutations)),
+      retentionWalMirrorMutationsPerSecond:
+        counter_rate(
+          integer_value(map_value(index_mutation_queue, :walMirrorMutations)),
+          map_value(previous_sample, :retentionWalMirrorMutations),
+          unix_ms,
+          map_value(previous_sample, :unixMs)
+        ),
+      retentionWalMirrorHourDeletes:
+        integer_value(map_value(index_mutation_queue, :walMirrorHourDeletes)),
+      retentionWalMirrorHourDeletesPerSecond:
+        counter_rate(
+          integer_value(map_value(index_mutation_queue, :walMirrorHourDeletes)),
+          map_value(previous_sample, :retentionWalMirrorHourDeletes),
+          unix_ms,
+          map_value(previous_sample, :unixMs)
+        ),
+      retentionWalMirrorSegmentDeletes:
+        integer_value(map_value(index_mutation_queue, :walMirrorSegmentDeletes)),
+      retentionWalMirrorSegmentDeletesPerSecond:
+        counter_rate(
+          integer_value(map_value(index_mutation_queue, :walMirrorSegmentDeletes)),
+          map_value(previous_sample, :retentionWalMirrorSegmentDeletes),
+          unix_ms,
+          map_value(previous_sample, :unixMs)
+        ),
+      retentionWalMirrorHourSummaries:
+        integer_value(map_value(index_mutation_queue, :walMirrorHourSummaries)),
+      retentionWalMirrorHourSummariesPerSecond:
+        counter_rate(
+          integer_value(map_value(index_mutation_queue, :walMirrorHourSummaries)),
+          map_value(previous_sample, :retentionWalMirrorHourSummaries),
+          unix_ms,
+          map_value(previous_sample, :unixMs)
+        ),
       storageTotalAvailableBytes: storage_pressure.total_available_bytes,
       storageTotalBytes: storage_pressure.total_bytes,
       storageMaxVolumeUsedPercent: storage_pressure.max_used_percent,
@@ -688,6 +733,10 @@ defmodule SesameDvr.SystemMetricsHistory do
       :storagePreviewTimelapseWriteBytesPerSecond,
       :storageRetentionLogicalDeleteBytesPerSecond,
       :storageRetentionPhysicalDeleteBytesPerSecond,
+      :retentionWalMirrorMutationsPerSecond,
+      :retentionWalMirrorHourDeletesPerSecond,
+      :retentionWalMirrorSegmentDeletesPerSecond,
+      :retentionWalMirrorHourSummariesPerSecond,
       :deleteQueuePendingTasks,
       :storageMaxVolumeUsedPercent,
       :storageVolumesAboveHighWatermark
@@ -777,6 +826,14 @@ defmodule SesameDvr.SystemMetricsHistory do
         deleteQueuePendingTasks: nil,
         deleteQueueQueuedTasks: nil,
         deleteQueueRetries: nil,
+        retentionWalMirrorMutations: nil,
+        retentionWalMirrorMutationsPerSecond: nil,
+        retentionWalMirrorHourDeletes: nil,
+        retentionWalMirrorHourDeletesPerSecond: nil,
+        retentionWalMirrorSegmentDeletes: nil,
+        retentionWalMirrorSegmentDeletesPerSecond: nil,
+        retentionWalMirrorHourSummaries: nil,
+        retentionWalMirrorHourSummariesPerSecond: nil,
         storageArchiveSegments: nil,
         storageArchiveWrittenBytes: nil,
         storageArchiveWriteBytesPerSecond: nil,

@@ -139,6 +139,11 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     assert is_list(body["network"]["interfaces"])
     assert is_list(body["disks"])
+    assert is_map(body["indexWal"])
+    assert is_map(body["indexWal"]["wal"])
+    assert is_boolean(body["indexWal"]["wal"]["processRunning"])
+    assert is_map(body["indexWal"]["compactor"])
+    assert is_boolean(body["indexWal"]["compactor"]["processRunning"])
     assert is_map(body["edgeAgents"])
     assert is_integer(body["edgeAgents"]["total"])
     assert is_map(body["edgeAgents"]["pushSessions"])

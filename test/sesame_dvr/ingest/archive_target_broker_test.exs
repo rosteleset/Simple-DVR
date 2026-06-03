@@ -69,10 +69,11 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     clear_archive_target_broker_cache()
 
     assert {:ok, target} = ArchiveTargetBroker.target_for("cam1", unix_ms)
-    assert target.volume_id == "a"
+    selected_volume = Enum.find([volume_a, volume_b], &(&1.id == target.volume_id))
+    assert %Volume{} = selected_volume
     assert target.relative == "2026/05/10/07/#{unix_ms}.fmp4"
     assert target.hour_key == "2026/05/10/07"
-    hour_path = Path.join([volume_a.root, "segments", "cam1", target.hour_key])
+    hour_path = Path.join([selected_volume.root, "segments", "cam1", target.hour_key])
     assert target.segment_path == Path.join(hour_path, "#{unix_ms}.fmp4")
     assert String.starts_with?(target.tmp_path, Path.join(hour_path, ".#{unix_ms}.fmp4."))
     assert String.ends_with?(target.tmp_path, ".tmp")

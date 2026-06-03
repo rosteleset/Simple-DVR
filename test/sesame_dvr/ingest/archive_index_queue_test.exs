@@ -9,7 +9,40 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.IndexWal
   alias SesameDvr.Storage.VolumeIndex
+
+  @index_wal_catalog_env_names [
+    "SESAME_DVR_INDEX_WAL_CATALOG_BYPASS",
+    "SESAME_DVR_INDEX_WAL_INGEST_APPEND",
+    "SESAME_DVR_INDEX_WAL_ENABLED",
+    "SESAME_DVR_INDEX_WAL_COMPACTOR_ENABLED",
+    "SESAME_DVR_INDEX_WAL_READ_OVERLAY"
+  ]
+  @index_wal_catalog_app_keys [
+    :index_wal_enabled,
+    :index_wal_compactor_enabled,
+    :index_wal_read_overlay
+  ]
+
+  setup do
+    saved_env = Enum.map(@index_wal_catalog_env_names, &{&1, System.get_env(&1)})
+
+    saved_app_env =
+      Enum.map(@index_wal_catalog_app_keys, fn key ->
+        {key, Application.fetch_env(:sesame_dvr, key)}
+      end)
+
+    Enum.each(@index_wal_catalog_env_names, &System.delete_env/1)
+    Enum.each(@index_wal_catalog_app_keys, &Application.delete_env(:sesame_dvr, &1))
+
+    on_exit(fn ->
+      Enum.each(saved_env, &restore_system_env/1)
+      Enum.each(saved_app_env, &restore_app_env/1)
+    end)
+
+    :ok
+  end
 
   test "serializes deferred archive index writes through the queue" do
     root = tmp_dir()
@@ -289,10 +322,12 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
       )
 
     assert %{
-             catalogFlushDelayMs: 1_800_000,
-             catalogForceFlushMs: 3_600_000,
-             catalogFlushMaxUpdates: 0,
-             catalogFlushShardMaxUpdates: 0,
+             catalogFlushDelayMs: 600_000,
+             catalogForceFlushMs: 1_200_000,
+             catalogFlushMaxUpdates: 1_000,
+             catalogFlushShardMaxUpdates: 1_000,
+             walCompactionBypass: false,
+             walCompactionBypassSource: "default",
              volumeIndexFlushMs: 3_600_000
            } = GenServer.call(pid, :stats)
   end
@@ -372,9 +407,185 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "catalog queue can bypass snapshot flushes for WAL compaction mode" do
+    root = tmp_dir()
+    wal_root = Path.join(root, "index-wal")
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    camera = %Camera{name: "cam-wal-bypass", source: "rtsp://example.invalid"}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 20:30:00Z], :millisecond)
+
+    start_supervised!({IndexWal, root: wal_root, shard_count: 1})
+
+    {:ok, target} =
+      FileContract.archive_segment_target(config, camera, unix_ms,
+        volume: volume,
+        tmp_suffix: "wal-bypass"
+      )
+
+    {:ok, ^target} =
+      FileContract.write_archive_segment(target, "segment-wal-bypass", register_index: false)
+
+    assert {:ok, [catalog_update]} =
+             FileContract.register_archive_segments(
+               [{target, [segment_duration: 4, segment_metadata: %{duration: 4.0, size: 7}]}],
+               defer_global_catalog: true,
+               index_wal_append: :required
+             )
+
+    assert %{appendedMutations: 2, appendErrors: 0} = IndexWal.stats()
+
+    {:ok, pid} =
+      ArchiveCatalogQueue.start_link(
+        name: Module.concat(__MODULE__, "WalBypassQueue#{System.unique_integer([:positive])}"),
+        shard_count: 1,
+        wal_compaction_bypass: true
+      )
+
+    GenServer.cast(pid, {:enqueue, [catalog_update]})
+    Process.sleep(20)
+
+    assert %{queuedPending: 0, bypassedUpdates: 1, walCompactionBypass: true} =
+             GenServer.call(pid, :stats)
+
+    assert CameraIndex.load(volume, camera.name) == :error
+    assert VolumeIndex.load(volume) == :error
+
+    assert {:ok, result} = IndexWal.compact_once(wal_root, segment_duration: 4)
+    assert result.materialized.upserted_hours == 1
+    assert result.materialized.upserted_cameras == 1
+
+    camera_name = camera.name
+    assert_camera_index_ready(volume, camera_name, "2024/06/15/20")
+    assert {:ok, %{cameras: cameras}} = VolumeIndex.load(volume)
+    assert %{^camera_name => %{segment_count: 1}} = cameras
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "required WAL append fails archive registration when WAL is unavailable" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    camera = %Camera{name: "cam-wal-required-missing", source: "rtsp://example.invalid"}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 21:30:00Z], :millisecond)
+
+    on_exit(fn -> File.rm_rf(root) end)
+
+    {:ok, target} =
+      FileContract.archive_segment_target(config, camera, unix_ms,
+        volume: volume,
+        tmp_suffix: "wal-required-missing"
+      )
+
+    {:ok, ^target} =
+      FileContract.write_archive_segment(target, "segment-wal-required-missing",
+        register_index: false
+      )
+
+    assert {:error, :index_wal_not_running} =
+             FileContract.register_archive_segments(
+               [{target, [segment_duration: 4, segment_metadata: %{duration: 4.0, size: 7}]}],
+               defer_global_catalog: true,
+               index_wal_append: :required
+             )
+  end
+
+  test "catalog bypass auto makes ingest WAL append required in WAL-first mode" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    camera = %Camera{name: "cam-wal-auto-missing", source: "rtsp://example.invalid"}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 22:30:00Z], :millisecond)
+
+    System.put_env("SESAME_DVR_INDEX_WAL_CATALOG_BYPASS", "auto")
+    Application.put_env(:sesame_dvr, :index_wal_enabled, true)
+    Application.put_env(:sesame_dvr, :index_wal_compactor_enabled, true)
+    Application.put_env(:sesame_dvr, :index_wal_read_overlay, true)
+
+    on_exit(fn -> File.rm_rf(root) end)
+
+    {:ok, target} =
+      FileContract.archive_segment_target(config, camera, unix_ms,
+        volume: volume,
+        tmp_suffix: "wal-auto-missing"
+      )
+
+    {:ok, ^target} =
+      FileContract.write_archive_segment(target, "segment-wal-auto-missing",
+        register_index: false
+      )
+
+    assert {:error, :index_wal_not_running} =
+             FileContract.register_archive_segments(
+               [{target, [segment_duration: 4, segment_metadata: %{duration: 4.0, size: 7}]}],
+               defer_global_catalog: true
+             )
+  end
+
+  test "catalog queue auto bypass requires complete WAL-first flags" do
+    System.put_env("SESAME_DVR_INDEX_WAL_CATALOG_BYPASS", "auto")
+
+    {:ok, disabled_pid} =
+      ArchiveCatalogQueue.start_link(
+        name:
+          Module.concat(
+            __MODULE__,
+            "WalAutoDisabledQueue#{System.unique_integer([:positive])}"
+          ),
+        shard_count: 1
+      )
+
+    assert %{
+             walCompactionBypass: false,
+             walCompactionBypassSource: "env:auto_disabled"
+           } = GenServer.call(disabled_pid, :stats)
+
+    Application.put_env(:sesame_dvr, :index_wal_enabled, true)
+    Application.put_env(:sesame_dvr, :index_wal_compactor_enabled, true)
+    Application.put_env(:sesame_dvr, :index_wal_read_overlay, true)
+
+    {:ok, enabled_pid} =
+      ArchiveCatalogQueue.start_link(
+        name:
+          Module.concat(
+            __MODULE__,
+            "WalAutoEnabledQueue#{System.unique_integer([:positive])}"
+          ),
+        shard_count: 1
+      )
+
+    assert %{
+             walCompactionBypass: true,
+             walCompactionBypassSource: "env:auto"
+           } = GenServer.call(enabled_pid, :stats)
+
+    {:ok, override_pid} =
+      ArchiveCatalogQueue.start_link(
+        name:
+          Module.concat(
+            __MODULE__,
+            "WalAutoOverrideQueue#{System.unique_integer([:positive])}"
+          ),
+        shard_count: 1,
+        wal_compaction_bypass: false
+      )
+
+    assert %{
+             walCompactionBypass: false,
+             walCompactionBypassSource: "option"
+           } = GenServer.call(override_pid, :stats)
+  end
+
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "sms_archive_index_queue_#{System.unique_integer([:positive])}")
   end
+
+  defp restore_system_env({name, nil}), do: System.delete_env(name)
+  defp restore_system_env({name, value}), do: System.put_env(name, value)
+
+  defp restore_app_env({key, :error}), do: Application.delete_env(:sesame_dvr, key)
+  defp restore_app_env({key, {:ok, value}}), do: Application.put_env(:sesame_dvr, key, value)
 
   defp eventually(fun, attempts \\ 50)
 

@@ -11,6 +11,8 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Retention.DeleteQueue, as: RetentionDeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue, as: RetentionIndexMutationQueue
   alias SesameDvr.Retention.Scheduler, as: RetentionScheduler
+  alias SesameDvr.Storage.IndexWal
+  alias SesameDvr.Storage.IndexWal.CompactorWorker, as: IndexWalCompactorWorker
 
   @proc_root "/proc"
   @hardware_cache_key {__MODULE__, :hardware_snapshot}
@@ -21,6 +23,7 @@ defmodule SesameDvr.SystemMetrics do
   @snapshot_cache_ttl_ms 5_000
   @disk_snapshot_cache_ttl_ms 10_000
   @retention_queue_snapshot_timeout_ms 500
+  @index_wal_snapshot_timeout_ms 500
   @beam_top_limit 20
   @beam_state_sample_limit 20
   @state_get_timeout_ms 50
@@ -92,10 +95,38 @@ defmodule SesameDvr.SystemMetrics do
       network: network_snapshot(),
       disks: disk_snapshot(opts),
       diskFlow: DiskFlowMetrics.counters(),
+      indexWal: index_wal_snapshot(),
       retention: retention_snapshot(),
       edgeAgents: edge_agent_snapshot(),
       archiveOrphans: archive_orphan_snapshot(opts)
     }
+  end
+
+  defp index_wal_snapshot do
+    %{
+      wal: named_process_stats(IndexWal, &IndexWal.stats/2, @index_wal_snapshot_timeout_ms),
+      compactor:
+        named_process_stats(
+          IndexWalCompactorWorker,
+          &IndexWalCompactorWorker.stats/2,
+          @index_wal_snapshot_timeout_ms
+        )
+    }
+  end
+
+  defp named_process_stats(name, stats_fun, timeout) when is_atom(name) do
+    case Process.whereis(name) do
+      nil ->
+        %{processRunning: false, status: "not_running"}
+
+      _pid ->
+        stats_fun.(name, timeout)
+        |> Map.put(:processRunning, true)
+    end
+  rescue
+    _error -> %{processRunning: false, status: "unavailable"}
+  catch
+    :exit, _reason -> %{processRunning: false, status: "timeout"}
   end
 
   defp retention_snapshot do

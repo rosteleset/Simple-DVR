@@ -5,6 +5,7 @@ defmodule SesameDvr.Storage.HourIndex do
   alias SesameDvr.DVR.RangeBuilder
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.Storage.IndexNaming
+  alias SesameDvr.Storage.IndexWriteBudget
   alias SesameDvr.Storage.RawFileIO
 
   @version 1
@@ -56,7 +57,8 @@ defmodule SesameDvr.Storage.HourIndex do
     tmp_path = RawFileIO.tmp_path(index_path)
     payload = encode(index, compression_level)
 
-    with :ok <- write_tmp_index(hour_path, tmp_path, payload, opts),
+    with :ok <- IndexWriteBudget.charge(opts, :hour_index, byte_size(payload)),
+         :ok <- write_tmp_index(hour_path, tmp_path, payload, opts),
          :ok <- RawFileIO.rename(tmp_path, index_path) do
       maybe_cache_writer_index(index_path, index, opts)
       :ok

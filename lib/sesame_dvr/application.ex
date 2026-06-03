@@ -67,6 +67,8 @@ defmodule SesameDvr.Application do
       {SesameDvr.Timelapse.Cache, []},
       {SesameDvr.Storage.PreviewIndexCache, []},
       {SesameDvr.Storage.CatalogJobStore, []},
+      index_wal_child(),
+      index_wal_compactor_child(),
       {SesameDvr.Ingest.ArchiveCommitQueue, []},
       {SesameDvr.Ingest.ArchiveCacheDropQueue, []},
       {SesameDvr.Ingest.ArchiveTargetBroker, []},
@@ -82,6 +84,37 @@ defmodule SesameDvr.Application do
       {Task.Supervisor, name: SesameDvr.PreviewTaskSupervisor},
       {Task.Supervisor, name: SesameDvr.FFprobeTaskSupervisor}
     ]
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp index_wal_child do
+    if index_wal_enabled?() do
+      {SesameDvr.Storage.IndexWal, []}
+    else
+      nil
+    end
+  end
+
+  defp index_wal_compactor_child do
+    if index_wal_enabled?() and index_wal_compactor_enabled?() do
+      {SesameDvr.Storage.IndexWal.CompactorWorker, []}
+    else
+      nil
+    end
+  end
+
+  defp index_wal_enabled? do
+    Application.get_env(:sesame_dvr, :index_wal_enabled, false) == true or
+      env_truthy?("SESAME_DVR_INDEX_WAL_ENABLED")
+  end
+
+  defp index_wal_compactor_enabled? do
+    Application.get_env(:sesame_dvr, :index_wal_compactor_enabled, false) == true or
+      env_truthy?("SESAME_DVR_INDEX_WAL_COMPACTOR_ENABLED")
+  end
+
+  defp env_truthy?(name) do
+    System.get_env(name) in ["1", "true", "TRUE", "yes", "YES", "on", "ON"]
   end
 
   defp onvif_children do

@@ -8,12 +8,18 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.IndexWal
   alias SesameDvr.Storage.VolumeIndex
 
   @flush_delay_ms 30_000
   @force_flush_ms 60_000
   @retry_delay_ms 5_000
   @default_shard_count 64
+  @wal_retention_bypass_env "SESAME_DVR_INDEX_WAL_RETENTION_BYPASS"
+  @wal_retention_append_env "SESAME_DVR_INDEX_WAL_RETENTION_APPEND"
+  @wal_enabled_env "SESAME_DVR_INDEX_WAL_ENABLED"
+  @wal_compactor_enabled_env "SESAME_DVR_INDEX_WAL_COMPACTOR_ENABLED"
+  @wal_read_overlay_env "SESAME_DVR_INDEX_WAL_READ_OVERLAY"
   # Retention mutations are deliberately low-priority and bursty: a shard can
   # coalesce a large delete/upsert batch, flush it, then sit idle for minutes.
   # Keep the post-flush threshold low and hibernate empty shards so old batch
@@ -89,6 +95,7 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     shard_index = option_int(opts, :shard_index, 0, 0)
     shard_count = option_int(opts, :shard_count, shard_count(), 1)
     Process.flag(:trap_exit, shard_index == 0)
+    {wal_compaction_bypass?, wal_compaction_bypass_source} = wal_compaction_bypass(opts)
 
     {:ok,
      %{
@@ -98,6 +105,12 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
        mutations: %{},
        timer_ref: nil,
        dirty_since_ms: nil,
+       index_wal_name: Keyword.get(opts, :index_wal_name, IndexWal),
+       wal_compaction_bypass?: wal_compaction_bypass?,
+       wal_compaction_bypass_source: wal_compaction_bypass_source,
+       wal_append_mode: retention_wal_append_mode(opts, wal_compaction_bypass?),
+       wal_append_failures: 0,
+       bypassed_mutations: 0,
        flush_delay_ms:
          option_int(
            opts,
@@ -123,7 +136,11 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
        upserted_hours: 0,
        added_hours: 0,
        updated_hours: 0,
-       deleted_hours: 0
+       deleted_hours: 0,
+       wal_mirror_mutations: 0,
+       wal_mirror_hour_deletes: 0,
+       wal_mirror_segment_deletes: 0,
+       wal_mirror_hour_summaries: 0
      }}
   end
 
@@ -137,12 +154,40 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   def handle_cast({:enqueue, []}, state), do: {:noreply, state}
 
   def handle_cast({:enqueue, mutations}, state) when is_list(mutations) do
-    state =
-      state
-      |> merge_mutations(mutations)
-      |> schedule_flush(state.flush_delay_ms)
+    case append_retention_wal(mutations, state) do
+      {:ok, wal_diagnostics} ->
+        state = apply_wal_diagnostics(state, wal_diagnostics)
 
-    {:noreply, state}
+        if bypass_snapshot?(state) do
+          state =
+            state
+            |> Map.update!(:bypassed_mutations, &(&1 + length(mutations)))
+            |> Map.put(:dirty_since_ms, nil)
+
+          noreply_after_flush(state)
+        else
+          state =
+            state
+            |> merge_mutations(mutations)
+            |> schedule_flush(state.flush_delay_ms)
+
+          {:noreply, state}
+        end
+
+      {{:error, reason}, wal_diagnostics} ->
+        Logger.warning(
+          "retention index mutation queue WAL append failed shard=#{state.shard_index} reason=#{inspect(reason)} pending=#{length(mutations)} bypass=#{state.wal_compaction_bypass?}"
+        )
+
+        state =
+          state
+          |> apply_wal_diagnostics(wal_diagnostics)
+          |> Map.update!(:wal_append_failures, &(&1 + 1))
+          |> merge_mutations(mutations)
+          |> schedule_flush(state.flush_delay_ms)
+
+        {:noreply, state}
+    end
   end
 
   @impl true
@@ -174,6 +219,15 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
        updatedHours: state.updated_hours,
        deletedHours: state.deleted_hours,
        netHoursDelta: state.added_hours - state.deleted_hours,
+       walCompactionBypass: state.wal_compaction_bypass?,
+       walCompactionBypassSource: state.wal_compaction_bypass_source,
+       walAppendMode: state.wal_append_mode,
+       walAppendFailures: state.wal_append_failures,
+       bypassedMutations: state.bypassed_mutations,
+       walMirrorMutations: state.wal_mirror_mutations,
+       walMirrorHourDeletes: state.wal_mirror_hour_deletes,
+       walMirrorSegmentDeletes: state.wal_mirror_segment_deletes,
+       walMirrorHourSummaries: state.wal_mirror_hour_summaries,
        flushDelayMs: state.flush_delay_ms,
        forceFlushMs: state.force_flush_ms
      }, state}
@@ -229,11 +283,19 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   end
 
   defp split_change(%{volume: %Volume{} = volume, deletes_by_camera: deletes, upserts: upserts}) do
+    wal_generation = System.system_time(:millisecond)
+
     delete_mutations =
       deletes
       |> normalize_deletes_by_camera()
       |> Enum.map(fn {camera, hour_keys} ->
-        %{volume: volume, camera: camera, delete_hours: hour_keys, upserts: []}
+        %{
+          volume: volume,
+          camera: camera,
+          delete_hours: hour_keys,
+          upserts: [],
+          wal_generation: wal_generation
+        }
       end)
 
     upsert_mutations =
@@ -241,7 +303,13 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
       |> normalize_upserts()
       |> Enum.group_by(& &1.camera)
       |> Enum.map(fn {camera, camera_upserts} ->
-        %{volume: volume, camera: camera, delete_hours: MapSet.new(), upserts: camera_upserts}
+        %{
+          volume: volume,
+          camera: camera,
+          delete_hours: MapSet.new(),
+          upserts: camera_upserts,
+          wal_generation: wal_generation
+        }
       end)
 
     delete_mutations ++ upsert_mutations
@@ -302,7 +370,8 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     %{
       left
       | delete_hours: MapSet.union(left.delete_hours, right.delete_hours),
-        upserts: coalesce_upserts(left.upserts ++ right.upserts)
+        upserts: coalesce_upserts(left.upserts ++ right.upserts),
+        wal_generation: max(Map.get(left, :wal_generation, 0), Map.get(right, :wal_generation, 0))
     }
   end
 
@@ -397,6 +466,127 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     end
   end
 
+  defp append_retention_wal(mutations, state) when is_list(mutations) do
+    mutations =
+      mutations
+      |> Enum.flat_map(&retention_wal_mutations/1)
+
+    append_retention_wal_mutations(mutations, state)
+  end
+
+  defp append_retention_wal(%{} = mutation, state) do
+    mutations = retention_wal_mutations(mutation)
+    append_retention_wal_mutations(mutations, state)
+  end
+
+  defp append_retention_wal(_mutation, _state), do: {:ok, empty_wal_diagnostics()}
+
+  defp bypass_snapshot?(state) do
+    state.wal_compaction_bypass? and state.wal_append_mode == :required
+  end
+
+  defp append_retention_wal_mutations([], _state), do: {:ok, empty_wal_diagnostics()}
+
+  defp append_retention_wal_mutations(mutations, state) do
+    diagnostics = wal_diagnostics(mutations)
+    opts = [name: state.index_wal_name, timeout: 30_000]
+
+    case state.wal_append_mode do
+      :required ->
+        case IndexWal.append_required(mutations, opts) do
+          {:ok, _result} -> {:ok, diagnostics}
+          {:error, _reason} = error -> {error, empty_wal_diagnostics()}
+        end
+
+      :best_effort ->
+        IndexWal.append_best_effort(mutations, opts)
+        {:ok, diagnostics}
+
+      :disabled ->
+        {:ok, empty_wal_diagnostics()}
+    end
+  end
+
+  defp retention_wal_mutations(%{volume: %Volume{} = volume, camera: camera} = mutation) do
+    generation = Map.get(mutation, :wal_generation, System.system_time(:millisecond))
+    generation = if is_integer(generation) and generation >= 0, do: generation, else: 0
+
+    retention_hour_delete_wal_mutations(volume, camera, mutation.delete_hours, generation) ++
+      retention_segment_delete_wal_mutations(volume, mutation.upserts, generation) ++
+      retention_hour_summary_wal_mutations(volume, mutation.upserts, generation)
+  end
+
+  defp retention_wal_mutations(_mutation), do: []
+
+  defp retention_hour_delete_wal_mutations(%Volume{} = volume, camera, hour_keys, generation) do
+    hour_keys
+    |> MapSet.to_list()
+    |> Enum.filter(&is_binary/1)
+    |> Enum.map(fn hour_key ->
+      %{
+        type: :hour_deleted,
+        volume_id: volume.id,
+        camera_name: camera,
+        hour_key: hour_key,
+        generation: generation,
+        metadata: %{source: :retention, volume_root: volume.root}
+      }
+    end)
+  end
+
+  defp retention_segment_delete_wal_mutations(%Volume{} = volume, upserts, generation) do
+    upserts
+    |> List.wrap()
+    |> Enum.flat_map(fn update ->
+      update
+      |> Map.get(:deleted_filenames, [])
+      |> List.wrap()
+      |> Enum.filter(&is_binary/1)
+      |> Enum.map(fn filename ->
+        %{
+          type: :segment_deleted,
+          volume_id: volume.id,
+          camera_name: update.camera,
+          hour_key: update.hour_key,
+          filename: filename,
+          generation: generation,
+          metadata: %{
+            source: :retention,
+            hour_path: update.hour_path,
+            volume_root: volume.root
+          }
+        }
+      end)
+    end)
+  end
+
+  defp retention_hour_summary_wal_mutations(%Volume{} = volume, upserts, generation) do
+    upserts
+    |> List.wrap()
+    |> Enum.flat_map(fn
+      %{hour_index: hour_index} = update when is_map(hour_index) ->
+        [
+          %{
+            type: :hour_summary_upsert,
+            volume_id: volume.id,
+            camera_name: update.camera,
+            hour_key: update.hour_key,
+            generation: Map.get(hour_index, :generation, generation),
+            summary: Map.get(hour_index, :summary, %{}),
+            metadata: %{
+              source: :retention,
+              hour_path: update.hour_path,
+              volume_root: volume.root,
+              folder_fingerprint: Map.get(hour_index, :folder_fingerprint)
+            }
+          }
+        ]
+
+      _other ->
+        []
+    end)
+  end
+
   defp empty_diagnostics do
     %{
       applied_mutations: 0,
@@ -405,6 +595,57 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
       updated_hours: 0,
       deleted_hours: 0
     }
+  end
+
+  defp empty_wal_diagnostics do
+    %{
+      wal_mirror_mutations: 0,
+      wal_mirror_hour_deletes: 0,
+      wal_mirror_segment_deletes: 0,
+      wal_mirror_hour_summaries: 0
+    }
+  end
+
+  defp wal_diagnostics(mutations) when is_list(mutations) do
+    Enum.reduce(mutations, empty_wal_diagnostics(), fn
+      %{type: :hour_deleted}, diagnostics ->
+        diagnostics
+        |> Map.update!(:wal_mirror_mutations, &(&1 + 1))
+        |> Map.update!(:wal_mirror_hour_deletes, &(&1 + 1))
+
+      %{type: :segment_deleted}, diagnostics ->
+        diagnostics
+        |> Map.update!(:wal_mirror_mutations, &(&1 + 1))
+        |> Map.update!(:wal_mirror_segment_deletes, &(&1 + 1))
+
+      %{type: :hour_summary_upsert}, diagnostics ->
+        diagnostics
+        |> Map.update!(:wal_mirror_mutations, &(&1 + 1))
+        |> Map.update!(:wal_mirror_hour_summaries, &(&1 + 1))
+
+      _other, diagnostics ->
+        diagnostics
+    end)
+  end
+
+  defp apply_wal_diagnostics(state, diagnostics) do
+    state
+    |> Map.update!(
+      :wal_mirror_mutations,
+      &(&1 + Map.get(diagnostics, :wal_mirror_mutations, 0))
+    )
+    |> Map.update!(
+      :wal_mirror_hour_deletes,
+      &(&1 + Map.get(diagnostics, :wal_mirror_hour_deletes, 0))
+    )
+    |> Map.update!(
+      :wal_mirror_segment_deletes,
+      &(&1 + Map.get(diagnostics, :wal_mirror_segment_deletes, 0))
+    )
+    |> Map.update!(
+      :wal_mirror_hour_summaries,
+      &(&1 + Map.get(diagnostics, :wal_mirror_hour_summaries, 0))
+    )
   end
 
   defp merge_diagnostics(left, right) do
@@ -478,12 +719,12 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     end)
   end
 
-  defp sync_volume_cameras(%Volume{} = volume, cameras, _state) do
-    writer_id = retention_volume_writer_id(volume)
+  defp sync_volume_cameras(%Volume{} = volume, cameras, state) do
+    writer_id = retention_writer_id(volume, state.shard_index)
 
     opts = [
       writer_id: writer_id,
-      load_writer_only: false,
+      load_writer_only: true,
       validate_loaded_placements: false,
       compression_level: 0
     ]
@@ -495,22 +736,10 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     # two volume writes per shard flush instead of writing after every camera.
     {camera_indexes, deleted_cameras} = volume_camera_updates(volume, cameras)
 
-    # CameraIndex/HourIndex mutations remain sharded, but the VolumeIndex is a
-    # shared volume-level summary per physical volume. Write it through one
-    # compact retention writer under a per-volume lock; otherwise 64 retention
-    # shards create 64 summary files per disk and every retention/catalog read
-    # pays that merge cost.
-    :global.trans(
-      volume_index_writer_lock(volume),
-      fn ->
-        with :ok <- upsert_volume_cameras(volume, camera_indexes, opts),
-             :ok <- tombstone_volume_cameras(volume, deleted_cameras, opts) do
-          :ok
-        end
-      end,
-      [node()],
-      :infinity
-    )
+    with :ok <- upsert_volume_cameras(volume, camera_indexes, opts),
+         :ok <- tombstone_volume_cameras(volume, deleted_cameras, opts) do
+      :ok
+    end
   end
 
   defp volume_camera_updates(%Volume{} = volume, cameras) do
@@ -549,14 +778,6 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
 
   defp retention_writer_id(volume, shard_index) do
     "#{HourIndex.writer_id_for_volume(volume)}-retention-shard-#{shard_index}"
-  end
-
-  defp retention_volume_writer_id(volume) do
-    "#{HourIndex.writer_id_for_volume(volume)}-retention"
-  end
-
-  defp volume_index_writer_lock(%Volume{} = volume) do
-    {{__MODULE__, :volume_index_writer, volume.id, volume.root}, :retention}
   end
 
   defp schedule_retry(state, delay_ms), do: schedule_flush(state, delay_ms, force_window?: false)
@@ -671,6 +892,14 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
       updatedHours: sum_stats(stats, :updatedHours),
       deletedHours: sum_stats(stats, :deletedHours),
       netHoursDelta: sum_stats(stats, :netHoursDelta),
+      walCompactionBypass: Enum.any?(stats, &Map.get(&1, :walCompactionBypass, false)),
+      walCompactionBypassSource: aggregate_string_sources(stats, :walCompactionBypassSource),
+      walAppendFailures: sum_stats(stats, :walAppendFailures),
+      bypassedMutations: sum_stats(stats, :bypassedMutations),
+      walMirrorMutations: sum_stats(stats, :walMirrorMutations),
+      walMirrorHourDeletes: sum_stats(stats, :walMirrorHourDeletes),
+      walMirrorSegmentDeletes: sum_stats(stats, :walMirrorSegmentDeletes),
+      walMirrorHourSummaries: sum_stats(stats, :walMirrorHourSummaries),
       shardCount: length(stats),
       flushDelayMs: max_stats(stats, :flushDelayMs),
       forceFlushMs: max_stats(stats, :forceFlushMs),
@@ -695,6 +924,14 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     stats
     |> Enum.map(&int_stat(&1, key))
     |> Enum.max(fn -> 0 end)
+  end
+
+  defp aggregate_string_sources(stats, key) do
+    stats
+    |> Enum.map(&Map.get(&1, key))
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
+    |> Enum.join(",")
   end
 
   defp int_stat(stat, key) when is_map(stat) do
@@ -805,6 +1042,81 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     |> Application.get_env(:retention_index_mutation_queue_shards, @default_shard_count)
     |> normalize_int(@default_shard_count, 1)
   end
+
+  defp wal_compaction_bypass(opts) do
+    case Keyword.fetch(opts, :wal_compaction_bypass) do
+      {:ok, value} ->
+        wal_compaction_bypass_value(value, "option")
+
+      :error ->
+        case System.get_env(@wal_retention_bypass_env) do
+          nil -> wal_compaction_bypass_value(:default, "default")
+          value -> wal_compaction_bypass_value(value, "env")
+        end
+    end
+  end
+
+  defp wal_compaction_bypass_value(value, source) when value in [:auto, "auto", "AUTO"] do
+    enabled? = wal_first_retention_mode_ready?()
+    suffix = if enabled?, do: "auto", else: "auto_disabled"
+    {enabled?, "#{source}:#{suffix}"}
+  end
+
+  defp wal_compaction_bypass_value(value, source) do
+    {normalize_bool(value, false), source}
+  end
+
+  defp wal_first_retention_mode_ready? do
+    app_or_env_flag?(:index_wal_enabled, @wal_enabled_env) and
+      app_or_env_flag?(:index_wal_compactor_enabled, @wal_compactor_enabled_env) and
+      app_or_env_flag?(:index_wal_read_overlay, @wal_read_overlay_env)
+  end
+
+  defp retention_wal_append_mode(opts, wal_compaction_bypass?) do
+    opts
+    |> Keyword.get(:index_wal_append, System.get_env(@wal_retention_append_env))
+    |> normalize_wal_append_mode(:default)
+    |> case do
+      :default ->
+        if wal_compaction_bypass?, do: :required, else: :best_effort
+
+      mode ->
+        mode
+    end
+  end
+
+  defp normalize_wal_append_mode(value, _default)
+       when value in [true, :required, "required", "sync", "strict"],
+       do: :required
+
+  defp normalize_wal_append_mode(value, _default)
+       when value in [:best_effort, "best_effort", "best-effort", "mirror"],
+       do: :best_effort
+
+  defp normalize_wal_append_mode(value, _default)
+       when value in [false, :disabled, :off, "0", "false", "off", "disabled", "none"],
+       do: :disabled
+
+  defp normalize_wal_append_mode(value, _default)
+       when value in [nil, :default, "default", "auto"],
+       do: :default
+
+  defp normalize_wal_append_mode(_value, default), do: default
+
+  defp app_or_env_flag?(app_key, env_name) do
+    Application.get_env(:sesame_dvr, app_key, false) == true or
+      normalize_bool(System.get_env(env_name), false)
+  end
+
+  defp normalize_bool(value, _default)
+       when value in [true, 1, "1", "true", "TRUE", "yes", "YES", "on", "ON"],
+       do: true
+
+  defp normalize_bool(value, _default)
+       when value in [false, 0, "0", "false", "FALSE", "no", "NO", "off", "OFF"],
+       do: false
+
+  defp normalize_bool(_value, default), do: default
 
   defp shard_name(0), do: __MODULE__
 

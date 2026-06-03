@@ -14,11 +14,7 @@ defmodule SesameDvr.Retention.Scheduler do
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
 
   @default_catchup_delay_ms 30_000
-  # Normal cursor catch-up is start-to-start paced. At 1000 streams one slice
-  # can spend 20+ seconds loading camera/hour indexes; a 60s cadence keeps BEAM
-  # busy too much of the time. Volume pressure still tightens this to 30s, and
-  # full/EDQUOT disks use the urgent 5s path.
-  @default_cursor_catchup_delay_ms 90_000
+  @default_cursor_catchup_delay_ms 60_000
   @default_startup_delay_ms 10_000
   @urgent_catchup_delay_ms 1_000
   @urgent_cursor_catchup_delay_ms 5_000
@@ -29,19 +25,9 @@ defmodule SesameDvr.Retention.Scheduler do
   # one full cursor pass from stretching across minutes on 900-stream nodes with
   # sub-hour retention. Physical deletes remain paced by DeleteQueue.
   @default_max_cameras_per_tick 25
-  # Timelapse cleanup used to scan every raw/chunk hour for every timelapse
-  # camera on each retention tick. Keep production cleanup bounded per volume;
-  # physical deletes are still handled by DeleteQueue.
-  @default_timelapse_max_hours_per_volume 16
-  # Retention planning is metadata-heavy: it may read CameraIndex/HourIndex for
-  # many camera-volume pairs before enqueueing physical deletes. Pause planning
-  # as soon as DeleteQueue has several thousand items; otherwise the planner
-  # keeps spending CPU creating work while the physical queue is already busy.
-  @default_delete_backlog_pause_pending 5_000
-  @default_delete_backlog_resume_pending 500
-  @default_delete_backlog_hard_pause_pending 50_000
-  @default_delete_unknown_dir_backlog_pause_pending 20_000
-  @default_delete_unknown_dir_backlog_resume_pending 5_000
+  @default_delete_backlog_pause_pending 50_000
+  @default_delete_backlog_resume_pending 10_000
+  @default_delete_backlog_hard_pause_pending 250_000
   @default_delete_backlog_cursor_catchup_delay_ms 30_000
 
   def start_link(_opts) do
@@ -471,7 +457,6 @@ defmodule SesameDvr.Retention.Scheduler do
       changedHours: Map.get(report, :changed_hours),
       budgetExhausted: Map.get(report, :budget_exhausted),
       deletedBytesUnknownDirs: Map.get(report, :deleted_bytes_unknown_dirs),
-      plannedDeleteSkips: Map.get(report, :planned_delete_skips, 0),
       indexWriteErrors: Map.get(report, :index_write_errors),
       catalogWriteErrors: Map.get(report, :catalog_write_errors),
       edquotErrors: Map.get(report, :edquot_errors),
@@ -528,7 +513,6 @@ defmodule SesameDvr.Retention.Scheduler do
         :"#{prefix}_deleted_bytes_unknown_dirs",
         Map.get(report, :deleted_bytes_unknown_dirs)
       ),
-      field(:"#{prefix}_planned_delete_skips", Map.get(report, :planned_delete_skips, 0)),
       field(:"#{prefix}_index_write_errors", Map.get(report, :index_write_errors)),
       field(:"#{prefix}_catalog_write_errors", Map.get(report, :catalog_write_errors)),
       field(:"#{prefix}_edquot_errors", Map.get(report, :edquot_errors)),
@@ -606,17 +590,6 @@ defmodule SesameDvr.Retention.Scheduler do
           format_reasons(reasons)
         }
 
-      delete_work_reason?(reasons) ->
-        # A full cursor pass can legitimately delete only a few hundred MB on a
-        # dense node. That is below the large "deleted_bytes" catch-up threshold,
-        # but it still proves retention has expired work to keep draining. Do
-        # not fall back to the multi-minute normal interval until a pass finds
-        # no delete work at all.
-        {catchup_schedule_delay_ms(catchup_delay_ms(reasons), total_ms, reasons),
-         state
-         |> Map.put(:catchup_count, 0)
-         |> Map.put(:retention_cursor, 0), format_reasons(reasons)}
-
       reasons != [] and catchup_count < @max_consecutive_catchups ->
         {catchup_schedule_delay_ms(catchup_delay_ms, total_ms, reasons),
          state
@@ -647,7 +620,6 @@ defmodule SesameDvr.Retention.Scheduler do
     []
     |> maybe_reason(:cursor, cursor_incomplete?(report))
     |> maybe_reason(:budget, Map.get(report, :budget_exhausted, 0) > 0)
-    |> maybe_reason(:delete_work, delete_work_planned?(report))
     |> maybe_reason(
       :deleted_bytes,
       Map.get(report, :deleted_bytes, 0) >= @catchup_deleted_bytes_threshold
@@ -668,31 +640,6 @@ defmodule SesameDvr.Retention.Scheduler do
   defp maybe_reason(reasons, reason, true), do: [reason | reasons]
   defp maybe_reason(reasons, _reason, _condition), do: reasons
 
-  defp delete_work_planned?(report) when is_map(report) do
-    Enum.any?(
-      [
-        :deleted_bytes,
-        :deleted_bytes_unknown_dirs,
-        :deleted_files,
-        :deleted_dirs,
-        :deleted_hours,
-        :deleted_segments
-      ],
-      fn key ->
-        case Map.get(report, key, 0) do
-          value when is_integer(value) -> value > 0
-          value when is_float(value) -> value > 0
-          _other -> false
-        end
-      end
-    )
-  end
-
-  defp delete_work_planned?(_report), do: false
-
-  defp delete_work_reason?(reasons) when is_list(reasons), do: :delete_work in reasons
-  defp delete_work_reason?(_reasons), do: false
-
   defp cursor_incomplete?(report) when is_map(report),
     do: Map.get(report, :cursor_complete, 1) != 1
 
@@ -711,20 +658,7 @@ defmodule SesameDvr.Retention.Scheduler do
   end
 
   defp timelapse_cleanup_opts(opts) do
-    opts
-    |> Keyword.drop([:camera_cursor, :max_cameras])
-    |> Keyword.put(:delete_mode, :async)
-    |> Keyword.put(:max_hours_per_volume, timelapse_max_hours_per_volume())
-  end
-
-  defp timelapse_max_hours_per_volume do
-    case configured_int(
-           :retention_timelapse_max_hours_per_volume,
-           @default_timelapse_max_hours_per_volume
-         ) do
-      value when is_integer(value) and value > 0 -> value
-      _other -> @default_timelapse_max_hours_per_volume
-    end
+    Keyword.drop(opts, [:camera_cursor, :max_cameras])
   end
 
   defp catchup_delay_ms(reasons) do
@@ -755,12 +689,6 @@ defmodule SesameDvr.Retention.Scheduler do
       urgent_catchup?(reasons) ->
         min(delay_ms, @urgent_cursor_catchup_delay_ms)
 
-      :delete_work in reasons ->
-        # A partial cursor pass that found delete work should continue on the
-        # normal retention catch-up cadence instead of waiting for the slower
-        # cursor cadence.
-        min(delay_ms, catchup_delay_ms(reasons))
-
       :volume_high_usage in reasons ->
         # High usage means "speed up before write-stop", not "scan continuously".
         # Keep EDQUOT/full disks on the emergency cadence, but pace high-usage
@@ -778,9 +706,6 @@ defmodule SesameDvr.Retention.Scheduler do
 
     def catchup_schedule_delay_ms_for_test(delay_ms, total_ms, reasons),
       do: catchup_schedule_delay_ms(delay_ms, total_ms, reasons)
-
-    def next_schedule_for_test(config, archive_report, state, total_ms),
-      do: next_schedule(config, archive_report, state, total_ms)
 
     def delete_backlog_pressure_from_stats_for_test(stats),
       do: delete_backlog_pressure_from_stats?(stats, %{})
@@ -808,47 +733,22 @@ defmodule SesameDvr.Retention.Scheduler do
     end
   end
 
-  defp delete_backlog_pressure_from_stats?(%{pending: value} = stats, state)
+  defp delete_backlog_pressure_from_stats?(%{pending: value}, state)
        when is_integer(value) do
-    effective_pending = effective_delete_backlog_pending(stats)
-    unknown_dirs = delete_backlog_unknown_dir_pending(stats)
-
     cond do
-      effective_pending >= delete_backlog_hard_pause_pending() ->
+      value >= delete_backlog_hard_pause_pending() ->
         true
 
       delete_backlog_hysteresis_active?(state) ->
         # Once retention entered backlog protection, keep the planner paused
-        # until real physical work has drained to the resume threshold. Unknown
-        # directory tasks are mostly stale-index reconciliation: they perform a
-        # cheap existence check, feed a tombstone to IndexMutationQueue, and may
-        # not free bytes. Counting them as full backlog made old archives spend
-        # minutes paused while no useful delete pressure was being reduced. At
-        # the same time, a very large unknown-dir tail is still planner work: if
-        # we already entered backlog mode, hold it until that index-repair tail
-        # has drained to its own resume threshold.
-        cond do
-          unknown_dirs > delete_unknown_dir_backlog_resume_pending() ->
-            true
+        # until the queue has drained to the resume threshold. After directory
+        # deletes are prioritized the remaining backlog can become concentrated
+        # on fewer volumes; resuming only because parallelism is no longer
+        # saturated makes the planner add another expensive cursor slice before
+        # the physical queue has actually caught up.
+        value > delete_backlog_resume_pending()
 
-          idle_delete_backlog_snapshot?(stats) and
-              effective_pending < delete_backlog_pause_pending() ->
-            # Dense nodes with old/stale indexes can build a backlog of
-            # already-missing hour directories. DeleteQueue drains those in
-            # bounded batches, so between drain timers it reports pending work
-            # but no active physical deletion. Holding the planner until the
-            # much lower resume threshold starves retention even though ingest
-            # is no longer being protected from rm -rf load.
-            false
-
-          true ->
-            effective_pending > delete_backlog_resume_pending()
-        end
-
-      effective_pending >= delete_backlog_pause_pending() ->
-        true
-
-      unknown_dirs >= delete_unknown_dir_backlog_pause_pending() ->
+      value >= delete_backlog_pause_pending() ->
         true
 
       true ->
@@ -860,39 +760,6 @@ defmodule SesameDvr.Retention.Scheduler do
     do: delete_backlog_hysteresis_active?(state)
 
   defp delete_backlog_pressure_from_stats?(_stats, _state), do: false
-
-  defp effective_delete_backlog_pending(%{pending: pending} = stats)
-       when is_integer(pending) do
-    unknown_dirs =
-      case Map.get(stats, :queuedUnknownDirs) do
-        value when is_integer(value) and value > 0 -> value
-        _other -> 0
-      end
-
-    max(pending - unknown_dirs, 0)
-  end
-
-  defp effective_delete_backlog_pending(_stats), do: 0
-
-  defp delete_backlog_unknown_dir_pending(stats) when is_map(stats) do
-    case Map.get(stats, :queuedUnknownDirs) do
-      value when is_integer(value) and value > 0 -> value
-      _other -> 0
-    end
-  end
-
-  defp delete_backlog_unknown_dir_pending(_stats), do: 0
-
-  defp idle_delete_backlog_snapshot?(%{stale: true}), do: false
-
-  defp idle_delete_backlog_snapshot?(stats) when is_map(stats) do
-    case {Map.fetch(stats, :activeDeletes), Map.fetch(stats, :activeDeleteTasks)} do
-      {{:ok, 0}, {:ok, 0}} -> true
-      _other -> false
-    end
-  end
-
-  defp idle_delete_backlog_snapshot?(_stats), do: false
 
   defp delete_backlog_hysteresis_active?(%{last_metrics: metrics}) when is_map(metrics) do
     delete_backlog_metric?(Map.get(metrics, :reason)) or
@@ -951,37 +818,6 @@ defmodule SesameDvr.Retention.Scheduler do
       value when is_integer(value) and value > 0 -> max(value, pause)
       _other -> max(@default_delete_backlog_hard_pause_pending, pause)
     end
-  end
-
-  defp delete_unknown_dir_backlog_pause_pending do
-    case configured_int(
-           :retention_delete_unknown_dir_backlog_pause_pending,
-           @default_delete_unknown_dir_backlog_pause_pending
-         ) do
-      value when is_integer(value) and value > 0 ->
-        value
-
-      _other ->
-        @default_delete_unknown_dir_backlog_pause_pending
-    end
-  end
-
-  defp delete_unknown_dir_backlog_resume_pending do
-    high = delete_unknown_dir_backlog_pause_pending()
-
-    value =
-      case configured_int(
-             :retention_delete_unknown_dir_backlog_resume_pending,
-             @default_delete_unknown_dir_backlog_resume_pending
-           ) do
-        value when is_integer(value) and value > 0 ->
-          value
-
-        _other ->
-          @default_delete_unknown_dir_backlog_resume_pending
-      end
-
-    min(value, max(high - 1, 1))
   end
 
   defp delete_backlog_cursor_catchup_delay_ms do

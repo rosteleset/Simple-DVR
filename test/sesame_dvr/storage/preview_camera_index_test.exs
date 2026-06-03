@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.PreviewCameraIndexTest do
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Storage.IndexWriteBudget
   alias SesameDvr.Storage.PreviewCameraIndex
   alias SesameDvr.Storage.PreviewHourIndex
   alias SesameDvr.Storage.PreviewIndexCache
@@ -33,6 +34,40 @@ defmodule SesameDvr.Storage.PreviewCameraIndexTest do
 
     assert PreviewCameraIndex.nearest_preview_path(config, camera, div(unix_ms, 1_000), :jpg) ==
              {:ok, preview_path}
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "preview index write budget stops snapshot writes" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_400_000
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+
+    assert {:error,
+            {:budget_exhausted,
+             %{phase: :preview_hour_index, written_bytes: 0, max_written_bytes: 1}}} =
+             PreviewHourIndex.upsert_preview(
+               volume,
+               camera,
+               hour_key,
+               preview_path,
+               %{unix_ms: unix_ms, format: :jpg},
+               index_write_budget: IndexWriteBudget.new(1)
+             )
+
+    assert PreviewHourIndex.paths(Path.dirname(preview_path)) == []
+
+    assert {:error,
+            {:budget_exhausted,
+             %{phase: :preview_camera_index, written_bytes: 0, max_written_bytes: 1}}} =
+             PreviewCameraIndex.save(volume, camera, %{hours: %{}},
+               index_write_budget: IndexWriteBudget.new(1)
+             )
+
+    assert PreviewCameraIndex.paths(volume, camera) == []
 
     on_exit(fn -> File.rm_rf(root) end)
   end

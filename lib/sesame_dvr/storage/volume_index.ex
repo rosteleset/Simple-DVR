@@ -5,7 +5,9 @@ defmodule SesameDvr.Storage.VolumeIndex do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.IndexWal
   alias SesameDvr.Storage.IndexNaming
+  alias SesameDvr.Storage.IndexWriteBudget
   alias SesameDvr.Storage.PreviewCameraIndex
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeIndexCache
@@ -40,6 +42,24 @@ defmodule SesameDvr.Storage.VolumeIndex do
     end
   end
 
+  def load_logical(%Volume{} = volume, opts \\ []) do
+    opts = Keyword.put(opts, :index_wal_overlay, true)
+
+    index =
+      case load(volume, opts) do
+        {:ok, index} -> index
+        :error -> empty_index(volume, writer_id(volume, opts))
+      end
+
+    logical_index = IndexWal.apply_volume_index(volume, index, opts)
+
+    if map_size(Map.get(logical_index, :cameras, %{})) == 0 do
+      :error
+    else
+      {:ok, logical_index}
+    end
+  end
+
   def concurrency_limits(cameras_total \\ nil) do
     max = max_camera_concurrency(cameras_total)
 
@@ -64,7 +84,8 @@ defmodule SesameDvr.Storage.VolumeIndex do
     tmp_path = RawFileIO.tmp_path(index_path)
     payload = encode(index, Keyword.get(opts, :compression_level, 6))
 
-    with :ok <- write_tmp_index(index_path, tmp_path, payload, opts),
+    with :ok <- IndexWriteBudget.charge(opts, :volume_index, byte_size(payload)),
+         :ok <- write_tmp_index(index_path, tmp_path, payload, opts),
          :ok <- RawFileIO.rename(tmp_path, index_path) do
       VolumeIndexCache.put(index_path, {:ok, index}, opts)
       VolumeIndexCache.invalidate_dir(Path.dirname(index_path))
@@ -168,6 +189,49 @@ defmodule SesameDvr.Storage.VolumeIndex do
     end
   end
 
+  def upsert_camera_summaries(%Volume{} = volume, camera_summaries, opts \\ [])
+      when is_map(camera_summaries) do
+    summaries =
+      Enum.reduce(camera_summaries, %{}, fn
+        {camera_name, summary}, acc when is_binary(camera_name) and is_map(summary) ->
+          Map.put(acc, camera_name, normalize_camera_summary(camera_name, summary))
+
+        _invalid, acc ->
+          acc
+      end)
+
+    if map_size(summaries) == 0 do
+      {:ok, %{}}
+    else
+      index =
+        case load(volume, opts) do
+          {:ok, index} -> index
+          :error -> empty_index(volume, writer_id(volume, opts))
+        end
+
+      updated_cameras = Map.keys(summaries)
+
+      deleted =
+        index
+        |> deleted_cameras()
+        |> MapSet.difference(MapSet.new(updated_cameras))
+
+      index =
+        index
+        |> Map.put(:updated_at_unix, System.system_time(:second))
+        |> Map.put(:cameras, Map.merge(Map.get(index, :cameras, %{}), summaries))
+
+      index =
+        if MapSet.size(deleted) == 0 do
+          Map.delete(index, :deleted_cameras)
+        else
+          Map.put(index, :deleted_cameras, deleted |> MapSet.to_list() |> Enum.sort())
+        end
+
+      save(volume, index, opts)
+    end
+  end
+
   def tombstone_cameras(%Volume{} = volume, camera_names, opts \\ [])
       when is_list(camera_names) do
     camera_set =
@@ -235,6 +299,27 @@ defmodule SesameDvr.Storage.VolumeIndex do
       fingerprint: Map.get(index, :fingerprint)
     }
     |> drop_nil_values()
+  end
+
+  defp normalize_camera_summary(camera_name, summary) when is_map(summary) do
+    %{
+      camera: camera_name,
+      from_unix_ms: summary_value(summary, :from_unix_ms),
+      to_unix_ms: summary_value(summary, :to_unix_ms),
+      latest_segment_unix_ms: summary_value(summary, :latest_segment_unix_ms),
+      hour_count: summary_value(summary, :hour_count),
+      segment_count: summary_value(summary, :segment_count),
+      bytes: summary_value(summary, :bytes),
+      retention_pending_count: summary_value(summary, :retention_pending_count),
+      updated_at_unix: summary_value(summary, :updated_at_unix),
+      generation: summary_value(summary, :generation),
+      fingerprint: summary_value(summary, :fingerprint)
+    }
+    |> drop_nil_values()
+  end
+
+  defp summary_value(summary, key) when is_map(summary) and is_atom(key) do
+    Map.get(summary, key) || Map.get(summary, Atom.to_string(key))
   end
 
   defp build_camera_index(volume, camera_name, opts) do

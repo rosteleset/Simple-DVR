@@ -20,7 +20,11 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       storageTimelapseWrittenBytes: 50,
       storageRetentionLogicalDeletedBytes: 400,
       storageRetentionPhysicalDeletedBytes: 300,
-      deleteQueueFailures: 1
+      deleteQueueFailures: 1,
+      retentionWalMirrorMutations: 100,
+      retentionWalMirrorHourDeletes: 60,
+      retentionWalMirrorSegmentDeletes: 30,
+      retentionWalMirrorHourSummaries: 10
     }
 
     snapshot = %{
@@ -88,6 +92,12 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           activeDeleteTasks: 10,
           failures: 3,
           retries: 4
+        },
+        indexMutationQueue: %{
+          walMirrorMutations: 130,
+          walMirrorHourDeletes: 70,
+          walMirrorSegmentDeletes: 50,
+          walMirrorHourSummaries: 20
         }
       },
       streams: %{
@@ -167,6 +177,14 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.deleteQueueFailures == 3
     assert sample.deleteQueueFailuresPerSecond == 1.0
     assert sample.deleteQueueRetries == 4
+    assert sample.retentionWalMirrorMutations == 130
+    assert sample.retentionWalMirrorMutationsPerSecond == 15.0
+    assert sample.retentionWalMirrorHourDeletes == 70
+    assert sample.retentionWalMirrorHourDeletesPerSecond == 5.0
+    assert sample.retentionWalMirrorSegmentDeletes == 50
+    assert sample.retentionWalMirrorSegmentDeletesPerSecond == 10.0
+    assert sample.retentionWalMirrorHourSummaries == 20
+    assert sample.retentionWalMirrorHourSummariesPerSecond == 5.0
     assert sample.streamConfigOn == 8
     assert sample.streamConfigOff == 2
     assert sample.streamRuntimeOn == 7
@@ -413,7 +431,8 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
         %{
           collectedAt: DateTime.from_unix!(div(now_ms, 1_000)) |> DateTime.to_iso8601(),
           unixMs: now_ms - (999 - index) * 1_000,
-          cpuPercent: if(index == 555, do: 99.0, else: 1.0)
+          cpuPercent: if(index == 555, do: 99.0, else: 1.0),
+          retentionWalMirrorMutationsPerSecond: if(index == 600, do: 250.0, else: 0.0)
         }
       end)
 
@@ -433,6 +452,11 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
 
     assert Enum.any?(decoded["samples"], fn sample ->
              sample["unixMs"] == Enum.at(samples, 555).unixMs and sample["cpuPercent"] == 99.0
+           end)
+
+    assert Enum.any?(decoded["samples"], fn sample ->
+             sample["unixMs"] == Enum.at(samples, 600).unixMs and
+               sample["retentionWalMirrorMutationsPerSecond"] == 250.0
            end)
   end
 end

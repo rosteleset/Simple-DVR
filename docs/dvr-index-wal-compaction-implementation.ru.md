@@ -1,0 +1,202 @@
+# Реализация Index WAL/compaction
+
+Дата: 2026-06-03.
+
+Этот документ фиксирует состояние экспериментальной ветки
+`codex/index-wal-compaction`. Цель ветки - проверить архитектуру
+`snapshot index + WAL overlay + budgeted compaction` без смешивания с основной
+веткой `elexir-webrtc`.
+
+## Что уже сделано
+
+- Добавлен `SesameDvr.Storage.IndexWal` с sharded append-only WAL.
+- WAL mutations имеют stable idempotency identity и replay в `Overlay`.
+- Overlay поддерживает разные namespaces для archive, preview и timelapse
+  segment mutations.
+- Archive read path может читать logical view:
+  - `CameraIndex.load_logical/3`;
+  - `VolumeIndex.load_logical/2`;
+  - `CameraIndex.ranges/3` и `entries_in_range/5` через `index_wal_overlay`.
+- `CameraIndex.load_logical/3` и `VolumeIndex.load_logical/2` умеют строить
+  logical view даже без snapshot-файла, если нужные данные есть в WAL overlay.
+- Tombstone сильнее старого snapshot:
+  - `hour_deleted` скрывает старый `CameraIndex` hour;
+  - `segment_deleted` скрывает старый `HourIndex` segment.
+- WAL replay после restart восстанавливает:
+  - WAL-only hour summary;
+  - hour tombstone;
+  - segment tombstone.
+- Retention `IndexMutationQueue` зеркалит в WAL:
+  - `hour_deleted`;
+  - `segment_deleted`;
+  - `hour_summary_upsert`.
+- Retention может работать в WAL-first/bypass режиме: при успешном required WAL
+  append snapshot tombstone/upsert flush пропускается.
+- Retention planner читает `VolumeIndex.load_logical/2`, поэтому expired данные,
+  которые уже есть в WAL, но ещё не попали в snapshot после compaction, тоже
+  попадают в cleanup plan.
+- Missing hour-dir из `DeleteQueue` подтверждается index feedback и доезжает до
+  WAL как `hour_deleted`.
+- Добавлен budgeted `IndexWal.Compactor` для archive `HourIndex`,
+  `CameraIndex` и `VolumeIndex`.
+- Compactor materializes preview WAL tail через существующие
+  `PreviewHourIndex`/`PreviewCameraIndex` snapshot-файлы.
+- Compactor может checkpoint'ить scan-backed timelapse WAL tail; отдельного
+  timelapse snapshot index в текущей архитектуре нет, playback читает
+  timelapse файлы/каталоги напрямую.
+- Compactor worker поддерживает replay budgets:
+  - `max_overlay_heap_bytes`;
+  - `max_replay_record_bytes`;
+  - `max_mutations`;
+  - `max_wall_ms`;
+  - `max_written_bytes`.
+- После успешной compaction worker может trim'ить compacted WAL tail.
+- Compactor worker накапливает `materializedTotals` в stats для live
+  диагностики: archive hour/camera/volume writes, preview refreshes,
+  scan-backed timelapse checkpointing и written bytes.
+- Startup replay WAL ограничивается по heap и record size.
+- Retention WAL mirror counters доступны в `IndexMutationQueue.stats/1` и
+  history samples:
+  - `walMirrorMutations`;
+  - `walMirrorHourDeletes`;
+  - `walMirrorSegmentDeletes`;
+  - `walMirrorHourSummaries`.
+- Retention WAL-first counters доступны в `IndexMutationQueue.stats/1`:
+  - `walCompactionBypass`;
+  - `walCompactionBypassSource`;
+  - `walAppendMode`;
+  - `walAppendFailures`;
+  - `bypassedMutations`.
+
+## Флаги включения
+
+WAL supervisor выключен по умолчанию:
+
+```text
+SESAME_DVR_INDEX_WAL_ENABLED=1
+```
+
+Compactor worker тоже выключен по умолчанию:
+
+```text
+SESAME_DVR_INDEX_WAL_COMPACTOR_ENABLED=1
+```
+
+Read path overlay можно включать точечно через opts:
+
+```elixir
+index_wal_overlay: true
+```
+
+или глобально:
+
+```text
+SESAME_DVR_INDEX_WAL_READ_OVERLAY=1
+```
+
+Catalog snapshot flush можно выключать для проверки WAL/compactor режима:
+
+```text
+SESAME_DVR_INDEX_WAL_CATALOG_BYPASS=1
+```
+
+Более безопасный режим для эксперимента:
+
+```text
+SESAME_DVR_INDEX_WAL_CATALOG_BYPASS=auto
+```
+
+`auto` включает bypass только если одновременно включены:
+
+```text
+SESAME_DVR_INDEX_WAL_ENABLED=1
+SESAME_DVR_INDEX_WAL_COMPACTOR_ENABLED=1
+SESAME_DVR_INDEX_WAL_READ_OVERLAY=1
+```
+
+В `ArchiveCatalogQueue.stats/1` видны `walCompactionBypass`,
+`walCompactionBypassSource` и `bypassedUpdates`.
+
+Когда catalog bypass реально включён, ingest-регистрация сегмента требует
+успешный durable `IndexWal.append`. Без запущенного WAL регистрация вернёт
+ошибку, чтобы `ArchiveIndexQueue` мог повторить batch, а не потерять свежий
+логический index state.
+
+Для точечной проверки можно принудительно задать режим ingest WAL append:
+
+```text
+SESAME_DVR_INDEX_WAL_INGEST_APPEND=required
+SESAME_DVR_INDEX_WAL_INGEST_APPEND=best_effort
+SESAME_DVR_INDEX_WAL_INGEST_APPEND=off
+```
+
+Retention snapshot flush можно выключать отдельно от ingest catalog flush:
+
+```text
+SESAME_DVR_INDEX_WAL_RETENTION_BYPASS=1
+```
+
+Более безопасный режим:
+
+```text
+SESAME_DVR_INDEX_WAL_RETENTION_BYPASS=auto
+```
+
+`auto` включает retention bypass только если одновременно включены:
+
+```text
+SESAME_DVR_INDEX_WAL_ENABLED=1
+SESAME_DVR_INDEX_WAL_COMPACTOR_ENABLED=1
+SESAME_DVR_INDEX_WAL_READ_OVERLAY=1
+```
+
+Режим WAL append для retention:
+
+```text
+SESAME_DVR_INDEX_WAL_RETENTION_APPEND=required
+SESAME_DVR_INDEX_WAL_RETENTION_APPEND=best_effort
+SESAME_DVR_INDEX_WAL_RETENTION_APPEND=off
+```
+
+В bypass режиме snapshot flush пропускается только после успешного required WAL
+append. Если WAL недоступен или append падает, retention возвращается к
+snapshot flush path, чтобы не потерять tombstone/update.
+
+## Текущие ограничения
+
+- WAL compactor поддерживает только известные logical index mutations:
+  `segment_added`, `segment_deleted`, `hour_deleted`, `hour_summary_upsert`,
+  `camera_summary_upsert`, `preview_added`, `preview_deleted`,
+  `timelapse_segment_added`, `timelapse_segment_deleted`.
+- Timelapse WAL compaction пока не пишет отдельный индекс: tail считается
+  checkpointable после валидации metadata, потому что timelapse read path
+  остаётся scan-backed.
+- Production default пока остаётся snapshot-first: WAL-first ingest catalog и
+  retention bypass включаются только флагами.
+- Retention по умолчанию всё ещё пишет совместимые retention tombstone
+  snapshot-файлы как переходный слой. В экспериментальном режиме это можно
+  выключить через `SESAME_DVR_INDEX_WAL_RETENTION_BYPASS=auto`.
+- Старый ingest catalog flush path по умолчанию ещё не выключен. Для
+  экспериментальной проверки WAL-first режима его можно отключить через
+  `SESAME_DVR_INDEX_WAL_CATALOG_BYPASS=auto`.
+- Durable ingest WAL append включается только в WAL-first/bypass режиме или
+  через явный `SESAME_DVR_INDEX_WAL_INGEST_APPEND=required`; обычный production
+  path пока остаётся best-effort mirror.
+
+## Проверочные контракты
+
+Основные тесты:
+
+```text
+mix test test/sesame_dvr/storage/index_wal_test.exs
+mix test test/sesame_dvr/retention
+mix test test/sesame_dvr/system_metrics_history_test.exs
+```
+
+На момент последней проверки проходили:
+
+```text
+mix test test/sesame_dvr/storage/index_wal_test.exs -> 57 tests, 0 failures
+mix test test/sesame_dvr/retention --seed 780155 -> 64 tests, 0 failures
+mix test -> 906 tests, 0 failures
+```

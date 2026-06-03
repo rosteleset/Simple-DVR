@@ -29,7 +29,7 @@ defmodule SesameDvr.Storage.RawFileIO do
     end
   end
 
-  def append(path, payload) when is_binary(path) and is_binary(payload) do
+  def append(path, payload) when is_binary(path) do
     with {:ok, file} <- :file.open(path, [:append, :raw, :binary]) do
       write_and_close(file, payload)
     end

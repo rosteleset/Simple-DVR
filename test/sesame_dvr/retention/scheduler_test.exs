@@ -13,8 +13,6 @@ defmodule SesameDvr.Retention.SchedulerTest do
     old_config = Store.get()
     old_config_path = System.get_env("SESAME_DVR_CONFIG_PATH")
     old_max_cameras = Application.get_env(:sesame_dvr, :retention_max_cameras_per_tick)
-    old_catchup_delay = Application.get_env(:sesame_dvr, :retention_catchup_delay_ms)
-    old_catchup_delay_env = System.get_env("SESAME_DVR_RETENTION_CATCHUP_DELAY_MS")
     old_cursor_delay = Application.get_env(:sesame_dvr, :retention_cursor_catchup_delay_ms)
     old_cursor_delay_env = System.get_env("SESAME_DVR_RETENTION_CURSOR_CATCHUP_DELAY_MS")
     old_startup_delay = Application.get_env(:sesame_dvr, :retention_startup_delay_ms)
@@ -53,7 +51,6 @@ defmodule SesameDvr.Retention.SchedulerTest do
     on_exit(fn ->
       :sys.replace_state(Store, fn _state -> old_config end)
       restore_env("SESAME_DVR_CONFIG_PATH", old_config_path)
-      restore_env("SESAME_DVR_RETENTION_CATCHUP_DELAY_MS", old_catchup_delay_env)
       restore_env("SESAME_DVR_RETENTION_CURSOR_CATCHUP_DELAY_MS", old_cursor_delay_env)
       restore_env("SESAME_DVR_RETENTION_STARTUP_DELAY_MS", old_startup_delay_env)
 
@@ -76,7 +73,6 @@ defmodule SesameDvr.Retention.SchedulerTest do
       )
 
       restore_app_env(:retention_max_cameras_per_tick, old_max_cameras)
-      restore_app_env(:retention_catchup_delay_ms, old_catchup_delay)
       restore_app_env(:retention_cursor_catchup_delay_ms, old_cursor_delay)
       restore_app_env(:retention_startup_delay_ms, old_startup_delay)
       restore_app_env(:retention_volume_pressure_cursor_catchup_delay_ms, old_pressure_delay)
@@ -223,7 +219,7 @@ defmodule SesameDvr.Retention.SchedulerTest do
   end
 
   test "paces cursor catch-up under volume pressure" do
-    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor]) == 90_000
+    assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor]) == 60_000
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_high_usage]) == 30_000
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_full]) == 5_000
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :edquot]) == 5_000
@@ -268,109 +264,12 @@ defmodule SesameDvr.Retention.SchedulerTest do
            ]) == 1_000
   end
 
-  test "runs next cursor slice promptly when partial cursor finds delete work" do
-    config = %{cleanup_interval_minutes: 5}
-    state = %{catchup_count: 0, retention_cursor: 25}
-
-    assert {25_000, next_state, "cursor,delete_work"} =
-             Scheduler.next_schedule_for_test(
-               config,
-               %{
-                 cursor_complete: 0,
-                 next_camera_cursor: 50,
-                 budget_exhausted: 0,
-                 deleted_dirs: 12,
-                 deleted_bytes: 0
-               },
-               state,
-               5_000
-             )
-
-    assert next_state.catchup_count == 0
-    assert next_state.retention_cursor == 50
-  end
-
   test "keeps delete backlog pause after tick completion" do
     assert Scheduler.catchup_schedule_delay_ms_for_test(120_000, 12_500, [
              :cursor,
              :volume_high_usage,
              :delete_backlog
            ]) == 120_000
-  end
-
-  test "keeps steady catch-up while completed cursor pass still deletes work" do
-    Application.delete_env(:sesame_dvr, :retention_catchup_delay_ms)
-    System.delete_env("SESAME_DVR_RETENTION_CATCHUP_DELAY_MS")
-
-    config = %{cleanup_interval_minutes: 5}
-    state = %{catchup_count: 99, retention_cursor: 0}
-
-    assert {28_000, next_state, "delete_work"} =
-             Scheduler.next_schedule_for_test(
-               config,
-               %{cursor_complete: 1, deleted_files: 1, deleted_bytes: 0},
-               state,
-               2_000
-             )
-
-    assert next_state.catchup_count == 0
-    assert next_state.retention_cursor == 0
-  end
-
-  test "unknown directory delete work also keeps retention catch-up active" do
-    Application.put_env(:sesame_dvr, :retention_catchup_delay_ms, 45_000)
-    System.delete_env("SESAME_DVR_RETENTION_CATCHUP_DELAY_MS")
-
-    assert {40_000, _next_state, "delete_work"} =
-             Scheduler.next_schedule_for_test(
-               %{cleanup_interval_minutes: 5},
-               %{cursor_complete: 1, deleted_bytes_unknown_dirs: 1, deleted_bytes: 0},
-               %{catchup_count: 0, retention_cursor: 0},
-               5_000
-             )
-  end
-
-  test "defaults pause planner before delete queue grows large" do
-    refute Scheduler.delete_backlog_pressure_from_stats_for_test(%{pending: 4_999})
-    assert Scheduler.delete_backlog_pressure_from_stats_for_test(%{pending: 5_000})
-    assert Scheduler.delete_backlog_pressure_from_stats_for_test(%{pending: 50_000})
-
-    assert Scheduler.delete_backlog_pressure_from_stats_for_test(
-             %{pending: 501},
-             %{reason: "delete_backlog"}
-           )
-
-    refute Scheduler.delete_backlog_pressure_from_stats_for_test(
-             %{pending: 500},
-             %{reason: "delete_backlog"}
-           )
-  end
-
-  test "does not treat stale unknown directory cleanup as physical delete backlog" do
-    refute Scheduler.delete_backlog_pressure_from_stats_for_test(%{
-             pending: 20_000,
-             queuedUnknownDirs: 18_500
-           })
-
-    assert Scheduler.delete_backlog_pressure_from_stats_for_test(%{
-             pending: 20_000,
-             queuedUnknownDirs: 14_999
-           })
-
-    assert Scheduler.delete_backlog_pressure_from_stats_for_test(
-             %{pending: 20_000, queuedUnknownDirs: 19_600},
-             %{reason: "delete_backlog"}
-           )
-
-    refute Scheduler.delete_backlog_pressure_from_stats_for_test(
-             %{pending: 4_000, queuedUnknownDirs: 4_000},
-             %{reason: "delete_backlog"}
-           )
-
-    assert Scheduler.delete_backlog_pressure_from_stats_for_test(
-             %{pending: 20_000, queuedUnknownDirs: 17_000},
-             %{reason: "delete_backlog"}
-           )
   end
 
   test "uses stale delete queue snapshots for backlog pressure" do
@@ -406,21 +305,6 @@ defmodule SesameDvr.Retention.SchedulerTest do
 
     refute Scheduler.delete_backlog_pressure_from_stats_for_test(
              %{pending: 2_500},
-             %{reason: "delete_backlog"}
-           )
-
-    refute Scheduler.delete_backlog_pressure_from_stats_for_test(
-             %{pending: 4_000, activeDeletes: 0, activeDeleteTasks: 0},
-             %{reason: "delete_backlog"}
-           )
-
-    assert Scheduler.delete_backlog_pressure_from_stats_for_test(
-             %{pending: 4_000, activeDeletes: 1, activeDeleteTasks: 16},
-             %{reason: "delete_backlog"}
-           )
-
-    assert Scheduler.delete_backlog_pressure_from_stats_for_test(
-             %{pending: 4_000, activeDeletes: 0, activeDeleteTasks: 0, stale: true},
              %{reason: "delete_backlog"}
            )
   end

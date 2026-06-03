@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.IndexNaming
+  alias SesameDvr.Storage.IndexWriteBudget
   alias SesameDvr.Storage.PreviewIndexCache
   alias SesameDvr.Storage.RawFileIO
 
@@ -58,7 +59,8 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
     tmp_path = RawFileIO.tmp_path(index_path)
     payload = encode(index, Keyword.get(opts, :compression_level, 6))
 
-    with :ok <- write_tmp_index(preview_dir, tmp_path, payload, opts),
+    with :ok <- IndexWriteBudget.charge(opts, :preview_hour_index, byte_size(payload)),
+         :ok <- write_tmp_index(preview_dir, tmp_path, payload, opts),
          :ok <- RawFileIO.rename(tmp_path, index_path) do
       PreviewIndexCache.invalidate(index_path)
       PreviewIndexCache.invalidate_dir(Path.dirname(index_path))
@@ -150,7 +152,8 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
 
     save(preview_dir, index,
       writer_id: writer_id,
-      compression_level: Keyword.get(opts, :compression_level, 0)
+      compression_level: Keyword.get(opts, :compression_level, 0),
+      index_write_budget: Keyword.get(opts, :index_write_budget)
     )
   end
 
