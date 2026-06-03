@@ -29,6 +29,10 @@ defmodule SesameDvr.Retention.Scheduler do
   # one full cursor pass from stretching across minutes on 900-stream nodes with
   # sub-hour retention. Physical deletes remain paced by DeleteQueue.
   @default_max_cameras_per_tick 25
+  # Timelapse cleanup used to scan every raw/chunk hour for every timelapse
+  # camera on each retention tick. Keep production cleanup bounded per volume;
+  # physical deletes are still handled by DeleteQueue.
+  @default_timelapse_max_hours_per_volume 16
   # Retention planning is metadata-heavy: it may read CameraIndex/HourIndex for
   # many camera-volume pairs before enqueueing physical deletes. Pause planning
   # as soon as DeleteQueue has several thousand items; otherwise the planner
@@ -707,7 +711,20 @@ defmodule SesameDvr.Retention.Scheduler do
   end
 
   defp timelapse_cleanup_opts(opts) do
-    Keyword.drop(opts, [:camera_cursor, :max_cameras])
+    opts
+    |> Keyword.drop([:camera_cursor, :max_cameras])
+    |> Keyword.put(:delete_mode, :async)
+    |> Keyword.put(:max_hours_per_volume, timelapse_max_hours_per_volume())
+  end
+
+  defp timelapse_max_hours_per_volume do
+    case configured_int(
+           :retention_timelapse_max_hours_per_volume,
+           @default_timelapse_max_hours_per_volume
+         ) do
+      value when is_integer(value) and value > 0 -> value
+      _other -> @default_timelapse_max_hours_per_volume
+    end
   end
 
   defp catchup_delay_ms(reasons) do
