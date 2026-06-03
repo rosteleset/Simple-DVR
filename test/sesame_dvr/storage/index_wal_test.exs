@@ -117,10 +117,12 @@ defmodule SesameDvr.Storage.IndexWalTest do
                  %{volumeId: "vol-a", cameraName: "cam-1", total: 3}
                ]
              }
-           } = IndexWal.stats(name)
+           } = IndexWal.stats(name, top_limit: 10)
 
     # Runtime stats avoid walking the full overlay unless a heap budget is configured.
     assert heap_bytes == 0
+
+    assert %{overlay: %{topHourKeys: [], topCameraKeys: []}} = IndexWal.stats(name)
 
     assert {:ok, %{mutations: replayed, overlay: overlay, stats: stats}} =
              IndexWal.replay(root, into: :overlay)

@@ -67,8 +67,9 @@ defmodule SesameDvr.Storage.IndexWal do
     :exit, reason -> {:error, {:index_wal_append_exit, reason}}
   end
 
-  def stats(server \\ __MODULE__, timeout \\ 5_000) do
-    GenServer.call(server, :stats, timeout)
+  def stats(server \\ __MODULE__, timeout_or_opts \\ 5_000) do
+    {timeout, opts} = stats_timeout_and_opts(timeout_or_opts)
+    GenServer.call(server, {:stats, opts}, timeout)
   end
 
   def refresh_overlay(server \\ __MODULE__, opts \\ []) when is_atom(server) or is_pid(server) do
@@ -406,10 +407,16 @@ defmodule SesameDvr.Storage.IndexWal do
     {:reply, :ok, %{state | append_errors: state.append_errors + 1}}
   end
 
-  def handle_call(:stats, _from, state) do
+  def handle_call(:stats, from, state), do: handle_call({:stats, []}, from, state)
+
+  def handle_call({:stats, opts}, _from, state) do
     shard_stats = state.shards |> Map.values() |> Enum.map(&Shard.stats/1)
     checkpoints = Checkpoint.load(state.root)
-    overlay = overlay_stats(state.overlay, include_heap?: overlay_heap_budget_enabled?(state))
+
+    overlay_opts =
+      Keyword.put_new(opts, :include_heap?, overlay_heap_budget_enabled?(state))
+
+    overlay = overlay_stats(state.overlay, overlay_opts)
 
     {:reply,
      %{
@@ -997,6 +1004,13 @@ defmodule SesameDvr.Storage.IndexWal do
 
   defp overlay_stats(%Overlay{} = overlay, opts), do: Overlay.stats(overlay, opts)
 
+  defp stats_timeout_and_opts(timeout) when is_integer(timeout), do: {timeout, []}
+
+  defp stats_timeout_and_opts(opts) when is_list(opts) do
+    timeout = Keyword.get(opts, :timeout, 5_000)
+    {timeout, Keyword.delete(opts, :timeout)}
+  end
+
   defp overlay_heap_budget_enabled?(%{max_overlay_heap_bytes: max_bytes}),
     do: overlay_heap_budget_enabled?(max_bytes)
 
@@ -1440,7 +1454,6 @@ defmodule SesameDvr.Storage.IndexWal do
   defp put_overlay_replay_stats(stats, %Overlay{} = overlay, max_overlay_heap_bytes) do
     overlay_stats =
       Overlay.stats(overlay,
-        top_limit: 3,
         include_heap?: overlay_heap_budget_enabled?(max_overlay_heap_bytes)
       )
 

@@ -34,10 +34,11 @@ defmodule SesameDvr.Storage.IndexWal.Overlay do
     do: term_words(overlay) * :erlang.system_info(:wordsize)
 
   def stats(%__MODULE__{} = overlay, opts \\ []) do
-    top_limit = option_int(opts, :top_limit, 10)
+    top_limit = option_int(opts, :top_limit, 0)
     include_heap? = Keyword.get(opts, :include_heap?, true)
-    hour_counts = hour_key_counts(overlay)
-    camera_counts = camera_key_counts(overlay, hour_counts)
+    include_key_counts? = Keyword.get(opts, :include_key_counts?, top_limit > 0)
+    hour_counts = if include_key_counts?, do: hour_key_counts(overlay), else: nil
+    camera_counts = if include_key_counts?, do: camera_key_counts(overlay, hour_counts), else: nil
     heap_words = if include_heap?, do: term_words(overlay), else: 0
 
     %{
@@ -48,8 +49,8 @@ defmodule SesameDvr.Storage.IndexWal.Overlay do
       hourSummaries: map_size(overlay.hour_summaries),
       cameraSummaries: map_size(overlay.camera_summaries),
       totalEntries: total_entries(overlay),
-      hourKeys: map_size(hour_counts),
-      cameraKeys: map_size(camera_counts),
+      hourKeys: stats_hour_keys(overlay, hour_counts),
+      cameraKeys: stats_camera_keys(overlay, camera_counts),
       heapWords: heap_words,
       heapBytes: heap_words * :erlang.system_info(:wordsize),
       mutationStats: overlay.stats,
@@ -537,7 +538,29 @@ defmodule SesameDvr.Storage.IndexWal.Overlay do
     end)
   end
 
+  defp stats_hour_keys(_overlay, counts) when is_map(counts), do: map_size(counts)
+
+  defp stats_hour_keys(%__MODULE__{} = overlay, _counts) do
+    max(
+      map_size(overlay.segment_keys_by_hour),
+      max(map_size(overlay.hour_tombstones), map_size(overlay.hour_summaries))
+    )
+  end
+
+  defp stats_camera_keys(_overlay, counts) when is_map(counts), do: map_size(counts)
+
+  defp stats_camera_keys(%__MODULE__{} = overlay, _counts) do
+    max(
+      map_size(overlay.segment_hour_keys_by_camera),
+      max(
+        map_size(overlay.hour_tombstone_keys_by_camera),
+        map_size(overlay.hour_summary_keys_by_camera)
+      )
+    )
+  end
+
   defp top_counters(_counts, 0, _payload_fun), do: []
+  defp top_counters(nil, _limit, _payload_fun), do: []
 
   defp top_counters(counts, limit, payload_fun) do
     counts
