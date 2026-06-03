@@ -23,7 +23,7 @@ defmodule SesameDvr.SystemMetrics do
   @snapshot_cache_ttl_ms 5_000
   @disk_snapshot_cache_ttl_ms 10_000
   @retention_queue_snapshot_timeout_ms 500
-  @index_wal_snapshot_timeout_ms 500
+  @index_wal_snapshot_timeout_ms 75
   @beam_top_limit 20
   @beam_state_sample_limit 20
   @state_get_timeout_ms 50
@@ -103,15 +103,18 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp index_wal_snapshot do
-    %{
-      wal: named_process_stats(IndexWal, &IndexWal.stats/2, @index_wal_snapshot_timeout_ms),
-      compactor:
-        named_process_stats(
-          IndexWalCompactorWorker,
-          &IndexWalCompactorWorker.stats/2,
-          @index_wal_snapshot_timeout_ms
-        )
-    }
+    [
+      wal: {IndexWal, &IndexWal.stats/2},
+      compactor: {IndexWalCompactorWorker, &IndexWalCompactorWorker.stats/2}
+    ]
+    |> Enum.map(fn {key, {name, stats_fun}} ->
+      {key,
+       Task.async(fn -> named_process_stats(name, stats_fun, @index_wal_snapshot_timeout_ms) end)}
+    end)
+    |> Enum.map(fn {key, task} ->
+      {key, await_process_stats(task, @index_wal_snapshot_timeout_ms)}
+    end)
+    |> Map.new()
   end
 
   defp named_process_stats(name, stats_fun, timeout) when is_atom(name) do
@@ -120,14 +123,26 @@ defmodule SesameDvr.SystemMetrics do
         %{processRunning: false, status: "not_running"}
 
       _pid ->
-        stats_fun.(name, timeout)
-        |> json_safe()
-        |> Map.put(:processRunning, true)
+        call_named_process_stats(name, stats_fun, timeout)
     end
+  end
+
+  defp call_named_process_stats(name, stats_fun, timeout) do
+    stats_fun.(name, timeout)
+    |> json_safe()
+    |> Map.put(:processRunning, true)
   rescue
-    _error -> %{processRunning: false, status: "unavailable"}
+    _error -> %{processRunning: true, status: "unavailable"}
   catch
-    :exit, _reason -> %{processRunning: false, status: "timeout"}
+    :exit, _reason -> %{processRunning: true, status: "timeout"}
+  end
+
+  defp await_process_stats(task, timeout) do
+    case Task.yield(task, timeout + 25) || Task.shutdown(task, :brutal_kill) do
+      {:ok, stats} -> stats
+      {:exit, _reason} -> %{processRunning: false, status: "unavailable"}
+      nil -> %{processRunning: false, status: "timeout"}
+    end
   end
 
   defp retention_snapshot do

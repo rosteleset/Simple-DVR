@@ -21,6 +21,21 @@ defmodule SesameDvr.Web.SystemControllerTest do
   alias SesameDvr.SystemMetrics
   alias SesameDvr.Web.Router
 
+  defmodule BlockingStatsServer do
+    use GenServer
+
+    def start_link(opts), do: GenServer.start_link(__MODULE__, :ok, opts)
+
+    @impl true
+    def init(:ok), do: {:ok, %{}}
+
+    @impl true
+    def handle_call({:stats, _opts}, _from, state) do
+      Process.sleep(:infinity)
+      {:reply, %{}, state}
+    end
+  end
+
   setup do
     old_management_token = Application.get_env(:sesame_dvr, :management_token)
 
@@ -180,6 +195,29 @@ defmodule SesameDvr.Web.SystemControllerTest do
              "type" => "budget_exhausted",
              "details" => %{"hours" => 3590, "max_hours" => 1000}
            }
+  end
+
+  test "system snapshot does not block on busy index WAL stats" do
+    assert Process.whereis(SesameDvr.Storage.IndexWal) == nil
+
+    start_supervised!({BlockingStatsServer, name: SesameDvr.Storage.IndexWal})
+
+    started_at_ms = System.monotonic_time(:millisecond)
+
+    snapshot =
+      SystemMetrics.snapshot(
+        cache_ttl_ms: 0,
+        include_os_processes: false,
+        include_beam_processes: false,
+        include_archive_orphans: false,
+        include_disks: false
+      )
+
+    elapsed_ms = System.monotonic_time(:millisecond) - started_at_ms
+
+    assert elapsed_ms < 300
+    assert snapshot.indexWal.wal.status == "timeout"
+    assert snapshot.indexWal.wal.processRunning == true
   end
 
   test "serves orphan archive status without full system snapshot" do
