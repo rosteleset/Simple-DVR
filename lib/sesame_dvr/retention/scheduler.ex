@@ -600,6 +600,17 @@ defmodule SesameDvr.Retention.Scheduler do
           format_reasons(reasons)
         }
 
+      delete_work_reason?(reasons) ->
+        # A full cursor pass can legitimately delete only a few hundred MB on a
+        # dense node. That is below the large "deleted_bytes" catch-up threshold,
+        # but it still proves retention has expired work to keep draining. Do
+        # not fall back to the multi-minute normal interval until a pass finds
+        # no delete work at all.
+        {catchup_schedule_delay_ms(catchup_delay_ms(reasons), total_ms, reasons),
+         state
+         |> Map.put(:catchup_count, 0)
+         |> Map.put(:retention_cursor, 0), format_reasons(reasons)}
+
       reasons != [] and catchup_count < @max_consecutive_catchups ->
         {catchup_schedule_delay_ms(catchup_delay_ms, total_ms, reasons),
          state
@@ -630,6 +641,7 @@ defmodule SesameDvr.Retention.Scheduler do
     []
     |> maybe_reason(:cursor, cursor_incomplete?(report))
     |> maybe_reason(:budget, Map.get(report, :budget_exhausted, 0) > 0)
+    |> maybe_reason(:delete_work, delete_work_planned?(report))
     |> maybe_reason(
       :deleted_bytes,
       Map.get(report, :deleted_bytes, 0) >= @catchup_deleted_bytes_threshold
@@ -649,6 +661,31 @@ defmodule SesameDvr.Retention.Scheduler do
 
   defp maybe_reason(reasons, reason, true), do: [reason | reasons]
   defp maybe_reason(reasons, _reason, _condition), do: reasons
+
+  defp delete_work_planned?(report) when is_map(report) do
+    Enum.any?(
+      [
+        :deleted_bytes,
+        :deleted_bytes_unknown_dirs,
+        :deleted_files,
+        :deleted_dirs,
+        :deleted_hours,
+        :deleted_segments
+      ],
+      fn key ->
+        case Map.get(report, key, 0) do
+          value when is_integer(value) -> value > 0
+          value when is_float(value) -> value > 0
+          _other -> false
+        end
+      end
+    )
+  end
+
+  defp delete_work_planned?(_report), do: false
+
+  defp delete_work_reason?(reasons) when is_list(reasons), do: :delete_work in reasons
+  defp delete_work_reason?(_reasons), do: false
 
   defp cursor_incomplete?(report) when is_map(report),
     do: Map.get(report, :cursor_complete, 1) != 1
@@ -716,6 +753,9 @@ defmodule SesameDvr.Retention.Scheduler do
 
     def catchup_schedule_delay_ms_for_test(delay_ms, total_ms, reasons),
       do: catchup_schedule_delay_ms(delay_ms, total_ms, reasons)
+
+    def next_schedule_for_test(config, archive_report, state, total_ms),
+      do: next_schedule(config, archive_report, state, total_ms)
 
     def delete_backlog_pressure_from_stats_for_test(stats),
       do: delete_backlog_pressure_from_stats?(stats, %{})
