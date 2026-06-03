@@ -299,8 +299,13 @@ defmodule SesameDvr.Retention.SchedulerTest do
              queuedUnknownDirs: 14_999
            })
 
-    refute Scheduler.delete_backlog_pressure_from_stats_for_test(
+    assert Scheduler.delete_backlog_pressure_from_stats_for_test(
              %{pending: 20_000, queuedUnknownDirs: 19_600},
+             %{reason: "delete_backlog"}
+           )
+
+    refute Scheduler.delete_backlog_pressure_from_stats_for_test(
+             %{pending: 4_000, queuedUnknownDirs: 4_000},
              %{reason: "delete_backlog"}
            )
 

@@ -36,6 +36,8 @@ defmodule SesameDvr.Retention.Scheduler do
   @default_delete_backlog_pause_pending 5_000
   @default_delete_backlog_resume_pending 500
   @default_delete_backlog_hard_pause_pending 50_000
+  @default_delete_unknown_dir_backlog_pause_pending 20_000
+  @default_delete_unknown_dir_backlog_resume_pending 5_000
   @default_delete_backlog_cursor_catchup_delay_ms 30_000
 
   def start_link(_opts) do
@@ -744,6 +746,7 @@ defmodule SesameDvr.Retention.Scheduler do
   defp delete_backlog_pressure_from_stats?(%{pending: value} = stats, state)
        when is_integer(value) do
     effective_pending = effective_delete_backlog_pending(stats)
+    unknown_dirs = delete_backlog_unknown_dir_pending(stats)
 
     cond do
       effective_pending >= delete_backlog_hard_pause_pending() ->
@@ -755,8 +758,14 @@ defmodule SesameDvr.Retention.Scheduler do
         # directory tasks are mostly stale-index reconciliation: they perform a
         # cheap existence check, feed a tombstone to IndexMutationQueue, and may
         # not free bytes. Counting them as full backlog made old archives spend
-        # minutes paused while no useful delete pressure was being reduced.
+        # minutes paused while no useful delete pressure was being reduced. At
+        # the same time, a very large unknown-dir tail is still planner work: if
+        # we already entered backlog mode, hold it until that index-repair tail
+        # has drained to its own resume threshold.
         cond do
+          unknown_dirs > delete_unknown_dir_backlog_resume_pending() ->
+            true
+
           idle_delete_backlog_snapshot?(stats) and
               effective_pending < delete_backlog_pause_pending() ->
             # Dense nodes with old/stale indexes can build a backlog of
@@ -772,6 +781,9 @@ defmodule SesameDvr.Retention.Scheduler do
         end
 
       effective_pending >= delete_backlog_pause_pending() ->
+        true
+
+      unknown_dirs >= delete_unknown_dir_backlog_pause_pending() ->
         true
 
       true ->
@@ -796,6 +808,15 @@ defmodule SesameDvr.Retention.Scheduler do
   end
 
   defp effective_delete_backlog_pending(_stats), do: 0
+
+  defp delete_backlog_unknown_dir_pending(stats) when is_map(stats) do
+    case Map.get(stats, :queuedUnknownDirs) do
+      value when is_integer(value) and value > 0 -> value
+      _other -> 0
+    end
+  end
+
+  defp delete_backlog_unknown_dir_pending(_stats), do: 0
 
   defp idle_delete_backlog_snapshot?(%{stale: true}), do: false
 
@@ -865,6 +886,37 @@ defmodule SesameDvr.Retention.Scheduler do
       value when is_integer(value) and value > 0 -> max(value, pause)
       _other -> max(@default_delete_backlog_hard_pause_pending, pause)
     end
+  end
+
+  defp delete_unknown_dir_backlog_pause_pending do
+    case configured_int(
+           :retention_delete_unknown_dir_backlog_pause_pending,
+           @default_delete_unknown_dir_backlog_pause_pending
+         ) do
+      value when is_integer(value) and value > 0 ->
+        value
+
+      _other ->
+        @default_delete_unknown_dir_backlog_pause_pending
+    end
+  end
+
+  defp delete_unknown_dir_backlog_resume_pending do
+    high = delete_unknown_dir_backlog_pause_pending()
+
+    value =
+      case configured_int(
+             :retention_delete_unknown_dir_backlog_resume_pending,
+             @default_delete_unknown_dir_backlog_resume_pending
+           ) do
+        value when is_integer(value) and value > 0 ->
+          value
+
+        _other ->
+          @default_delete_unknown_dir_backlog_resume_pending
+      end
+
+    min(value, max(high - 1, 1))
   end
 
   defp delete_backlog_cursor_catchup_delay_ms do
