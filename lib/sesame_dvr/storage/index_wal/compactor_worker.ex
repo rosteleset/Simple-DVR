@@ -19,8 +19,8 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
   @default_wal_stats_timeout_ms 500
   @default_refresh_overlay_timeout_ms 60_000
   @default_max_mutations 10_000
-  @default_max_hours 10
-  @default_max_cameras 10
+  @default_max_hours 5
+  @default_max_cameras 5
   @materialized_total_fields [
     {:deleted_hours, :deletedHours},
     {:upserted_hours, :upsertedHours},

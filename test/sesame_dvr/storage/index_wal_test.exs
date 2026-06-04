@@ -2429,8 +2429,8 @@ defmodule SesameDvr.Storage.IndexWalTest do
     stats = CompactorWorker.stats(worker_name)
 
     assert stats.intervalMs == 60_000
-    assert stats.maxHours == 10
-    assert stats.maxCameras == 10
+    assert stats.maxHours == 5
+    assert stats.maxCameras == 5
     assert stats.maxDeleteQueuePending == 1_000
     assert stats.resumeDeleteQueuePending == 250
     assert stats.pressureIntervalMs == 30_000

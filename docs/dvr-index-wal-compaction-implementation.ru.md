@@ -79,10 +79,10 @@
   блокировать hot path дольше, чем сама materialization. В `overlayRefresh`
   возвращается `skipped=true, reason=:truncated_replay`; полный refresh
   выполняется на неусечённом проходе, когда compactor догнал tail.
-- Default compaction batch для worker и one-shot compactor снижен до 10 hour
-  keys / 10 camera keys. На node1 с 1017 потоками clean-tail canary показал,
+- Default compaction batch для worker и one-shot compactor снижен до 5 hour
+  keys / 5 camera keys. На node1 с 1017 потоками clean-tail canary показал,
   что 100-key batch даже без refresh storm даёт слишком длинные проходы и CPU
-  spikes; 25-key batch держит WAL backlog в малых MB, но всё ещё даёт
+  spikes; 25-key и 10-key batch держат WAL backlog в малых MB, но всё ещё дают
   повторяемые CPU spikes выше live gate. Больше batch можно включать только
   явными
   `SESAME_DVR_INDEX_WAL_COMPACTOR_MAX_HOURS/MAX_CAMERAS`.
@@ -127,6 +127,11 @@
   `flush/1` остаётся operator/test escape hatch и не переписывает steady-state
   pacing. Текущие значения видны в stats как `maxActiveDeleteTasks` и
   `effectiveMaxOpsPerDrain`.
+- `Retention.DeleteQueue` отдельно ограничивает recursive directory deletes:
+  `max_active_dirs` / `SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_DIRS`,
+  default `1`. Один dir task может удалить целый hour-dir, поэтому он тяжелее
+  одного file task; live stats показывает `activeDirDeletes`,
+  `maxActiveDirDeletes` и `effectiveMaxDirsPerDrain`.
 
 ## Флаги включения
 
@@ -332,6 +337,17 @@ snapshot flush path, чтобы не потерять tombstone/update.
     delete backlog на ~1000 tasks. Follow-up fix: `maxActiveDeleteTasks` теперь
     также caps effective background drain ops; live stats показывает это как
     `effectiveMaxOpsPerDrain`.
+  - Canary `7924bd0` подтвердил, что `effectiveMaxOpsPerDrain=256` применяется
+    на node1 при live env `maxOpsPerDrain=1000`, и restart baseline держал CPU
+    в основном ниже 36% при `archiveWriting > 900`. Но WAL canary всё ещё
+    провалил strict CPU gate: spikes появлялись при small `activeDeleteTasks`
+    (вероятно recursive dir deletes) и на 10/10 compactor run
+    (`129MB -> 4MB`, `lastMs=1885`). Follow-up fix: отдельный dir cap
+    `maxActiveDirDeletes=1/effectiveMaxDirsPerDrain=1` и compactor default
+    `5/5`. Runtime canary с явными `MAX_HOURS=5/MAX_CAMERAS=5` подтвердил, что
+    API/append/archiveWriting остаются в норме, но короткая 30-sample серия не
+    дошла до compactor run из-за delete pressure; полноценный post-deploy
+    canary должен проверить 5/5 compaction convergence.
 
 ## TODO: снятие текущих ограничений
 
@@ -381,11 +397,14 @@ mix test test/sesame_dvr/timelapse/generator_test.exs \
   test/sesame_dvr/web/system_controller_test.exs \
   test/sesame_dvr/ingest/archive_index_queue_test.exs \
   -> 81 tests, 0 failures
-mix test -> 932 tests, 0 failures
-mix test test/sesame_dvr/retention/delete_queue_test.exs -> 24 tests, 0 failures
+mix test -> 933 tests, 0 failures
+mix test test/sesame_dvr/retention/delete_queue_test.exs -> 25 tests, 0 failures
+mix test test/sesame_dvr/retention/delete_queue_test.exs \
+  test/sesame_dvr/storage/index_wal_test.exs \
+  -> 89 tests, 0 failures
 mix test test/sesame_dvr/retention/delete_queue_test.exs \
   test/sesame_dvr/retention/scheduler_test.exs \
   test/sesame_dvr/web/system_controller_test.exs \
   test/sesame_dvr/storage/index_wal_test.exs \
-  -> 141 tests, 0 failures
+  -> 142 tests, 0 failures
 ```

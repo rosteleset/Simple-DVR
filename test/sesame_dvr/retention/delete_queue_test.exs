@@ -18,6 +18,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_WORKERS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_TASKS_PER_WORKER",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_TASKS",
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_DIRS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_PENDING",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_INTERVAL_MS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_VOLUME_REFRESH_INTERVAL_MS",
@@ -61,6 +62,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              maxTasksPerWorker: 256,
              maxActiveDeleteTasks: 256,
              effectiveMaxOpsPerDrain: 256,
+             maxActiveDirDeletes: 1,
+             effectiveMaxDirsPerDrain: 1,
              completedCacheTtlMs: 3_600_000,
              completedCacheMax: 200_000,
              completedCacheSize: 0,
@@ -704,6 +707,78 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     refute_receive {:delete_started, _path}, 50
   end
 
+  test "caps concurrently active directory deletes" do
+    parent = self()
+    release_ref = make_ref()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_dir_cap_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    put_storage_volumes(root, [
+      {"volume-a", true},
+      {"volume-b", true}
+    ])
+
+    first = Path.join([root, "volume-a", "segments", "cam-a", "2026", "06", "04", "10"])
+    second = Path.join([root, "volume-b", "segments", "cam-b", "2026", "06", "04", "10"])
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_workers: 4,
+         max_dirs_per_drain: 4,
+         max_active_dirs: 1,
+         delete_fun: fn task ->
+           send(parent, {:delete_started, task.path, self()})
+
+           receive do
+             ^release_ref -> {:ok, %{files: 0, dirs: 1, bytes: 7}}
+           after
+             5_000 -> {:error, :test_timeout}
+           end
+         end}
+      )
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: first, bytes: 7}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: second, bytes: 7}})
+
+    send(pid, :drain)
+
+    assert_receive {:delete_started, ^first, worker_pid}, 1_000
+    refute_receive {:delete_started, ^second, _worker_pid}, 100
+
+    assert %{
+             pending: 2,
+             queuedDeletes: 1,
+             activeDeletes: 1,
+             activeDeleteTasks: 1,
+             activeDirDeletes: 1,
+             maxActiveDirDeletes: 1,
+             effectiveMaxDirsPerDrain: 1
+           } = GenServer.call(pid, :stats, 5_000)
+
+    send(worker_pid, release_ref)
+
+    assert wait_until(fn ->
+             %{pending: pending, queuedDeletes: queued_deletes, deletedDirs: deleted_dirs} =
+               GenServer.call(pid, :stats, 5_000)
+
+             pending == 1 and queued_deletes == 1 and deleted_dirs == 1
+           end)
+
+    send(pid, :drain)
+    assert_receive {:delete_started, ^second, worker_pid}, 1_000
+    send(worker_pid, release_ref)
+
+    assert wait_until(fn ->
+             %{pending: pending, activeDeletes: active_deletes, deletedDirs: deleted_dirs} =
+               GenServer.call(pid, :stats, 5_000)
+
+             pending == 0 and active_deletes == 0 and deleted_dirs == 2
+           end)
+  end
+
   test "default worker removes file batches without per-file missing checks" do
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_rm_batch_#{unique_id()}")
     on_exit(fn -> File.rm_rf(root) end)
@@ -1027,6 +1102,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_WORKERS", "3")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_TASKS_PER_WORKER", "44")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_TASKS", "88")
+    System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_DIRS", "2")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_PENDING", "456")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_INTERVAL_MS", "250")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_COMPLETED_CACHE_TTL_MS", "1")
@@ -1047,6 +1123,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              maxTasksPerWorker: 44,
              maxActiveDeleteTasks: 88,
              effectiveMaxOpsPerDrain: 88,
+             maxActiveDirDeletes: 2,
+             effectiveMaxDirsPerDrain: 2,
              fastDrainPending: 456,
              fastDrainIntervalMs: 250,
              completedCacheTtlMs: 1,

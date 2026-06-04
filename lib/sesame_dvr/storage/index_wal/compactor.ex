@@ -22,8 +22,8 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
   @camera_summary_types [:camera_summary_upsert]
   @supported_types @archive_hour_types ++ @media_hour_types ++ @camera_summary_types
   @default_max_mutations 10_000
-  @default_max_hours 10
-  @default_max_cameras 10
+  @default_max_hours 5
+  @default_max_cameras 5
 
   def compact_once(root, opts \\ []) when is_binary(root) and is_list(opts) do
     max_mutations = option_int(opts, :max_mutations, @default_max_mutations)
