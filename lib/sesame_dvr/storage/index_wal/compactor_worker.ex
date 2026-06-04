@@ -21,7 +21,10 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
   @default_max_mutations 10_000
   @default_max_hours 5
   @default_max_cameras 5
-  @default_max_shards 8
+  # Full-load live nodes can block hot WAL appends when restart falls back to
+  # broad compaction plus trim. Keep defaults conservative; use env/runtime
+  # overrides for explicit maintenance windows.
+  @default_max_shards 2
   @materialized_total_fields [
     {:deleted_hours, :deletedHours},
     {:upserted_hours, :upsertedHours},
@@ -112,7 +115,7 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
           :wal_stats_timeout_ms,
           env_int(:wal_stats_timeout_ms, @default_wal_stats_timeout_ms)
         ),
-      trim_wal?: option_bool(opts, :trim_wal, env_bool(:trim_wal, true)),
+      trim_wal?: option_bool(opts, :trim_wal, env_bool(:trim_wal, false)),
       trim_min_bytes:
         option_int(opts, :trim_min_bytes, env_int(:trim_min_bytes, 64 * 1024 * 1024)),
       trim_timeout_ms: option_int(opts, :trim_timeout_ms, env_int(:trim_timeout_ms, 60_000)),
@@ -343,11 +346,11 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
       resumeDeleteQueuePending: state.resume_delete_queue_pending,
       maxPressureWalBacklogBytes: state.max_pressure_wal_backlog_bytes,
       deleteQueueStatsTimeoutMs: state.delete_queue_stats_timeout_ms,
-      lastResult: state.last_result,
-      lastTrimResult: state.last_trim_result,
-      lastRefreshResult: state.last_refresh_result,
-      lastError: state.last_error,
-      lastWalBacklog: state.last_wal_backlog,
+      lastResult: json_safe(state.last_result),
+      lastTrimResult: json_safe(state.last_trim_result),
+      lastRefreshResult: json_safe(state.last_refresh_result),
+      lastError: json_safe(state.last_error),
+      lastWalBacklog: json_safe(state.last_wal_backlog),
       materializedTotals: state.materialized_totals,
       lastEmptyAtMs: state.last_empty_at_ms,
       lastPressure: state.last_pressure,
@@ -654,20 +657,30 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
   defp safe_trim_compacted(wal_name, opts) do
     case IndexWal.trim_compacted(wal_name, opts) do
       {:ok, result} -> result
-      {:error, reason} -> %{error: reason}
+      {:error, reason} -> safe_error(reason)
     end
   catch
-    :exit, reason -> %{error: {:exit, reason}}
+    :exit, reason -> safe_error({:exit, reason})
   end
 
   defp safe_refresh_overlay(wal_name, opts) do
     case IndexWal.refresh_overlay(wal_name, opts) do
       {:ok, result} -> result
-      {:error, reason} -> %{error: reason}
+      {:error, reason} -> safe_error(reason)
     end
   catch
-    :exit, reason -> %{error: {:exit, reason}}
+    :exit, reason -> safe_error({:exit, reason})
   end
+
+  defp safe_error(reason), do: %{error: inspect(reason)}
+
+  defp json_safe(value) when is_map(value) do
+    Map.new(value, fn {key, value} -> {key, json_safe(value)} end)
+  end
+
+  defp json_safe(value) when is_list(value), do: Enum.map(value, &json_safe/1)
+  defp json_safe(value) when is_tuple(value), do: inspect(value)
+  defp json_safe(value), do: value
 
   defp trim_failure_count(%{trim: %{error: _reason}}), do: 1
   defp trim_failure_count(_result), do: 0

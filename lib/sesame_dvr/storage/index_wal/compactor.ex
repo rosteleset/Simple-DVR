@@ -24,7 +24,9 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
   @default_max_mutations 10_000
   @default_max_hours 5
   @default_max_cameras 5
-  @default_max_shards 8
+  # Match the worker's live-safe default. Larger shard batches are useful for
+  # maintenance, but they can monopolize WAL work under active ingest pressure.
+  @default_max_shards 2
 
   def compact_once(root, opts \\ []) when is_binary(root) and is_list(opts) do
     max_mutations = option_int(opts, :max_mutations, @default_max_mutations)

@@ -754,6 +754,27 @@ snapshot flush path, чтобы не потерять tombstone/update.
   boundary, поэтому внутренние fragments на каждом keyframe не добавляют HLS
   совместимости, но воспроизводимо увеличивают `Packet::write()`/movenc close
   стоимость на 900+ потоках.
+- Сервер обновлён на `e6813056b849-20260604224050Z`, после чего env
+  `SESAME_DVR_DIRECT_ARCHIVE_FRAGMENT_MODE=segment` удалён
+  (`/var/lib/sesame-dvr/sesame-dvr.env.bak-remove-fragment-mode-20260604T224839Z`).
+  Live `/api/system/ingest_profile` без env подтвердил новый default:
+  `directMp4FragmentModes={"segment":981}`.
+- Post-restart benchmark
+  `/var/lib/sesame-dvr/benchmarks/wal-live-e681305-segment-default-seg8-manual-20260604T225448Z.json`
+  был намеренно признан не steady-state: после restart WAL compactor вернулся к
+  default `maxShards=8`, `trimWal=true`, один run занял `≈69s`, начал блокировать
+  WAL append (`Archive index queue failed ... index_wal_append_exit timeout`) и
+  дал `cpuAvg≈65.7%`, `apiMaxMs=1180`, `deletePendingMax=4598`. Это не
+  опровергает fragment default, а показывает, что WAL compactor default сам
+  небезопасен под full-write pressure.
+- Durable fix для этого restart-regression: production default compactor снижен
+  до `maxShards=2`, `trimWal=false`. Trim остаётся явным runtime/env opt-in,
+  пока cheap/pressure-aware trim не доказан отдельно. Дополнительно stats
+  compactor теперь JSON-safe: timeout/error tuples из trim/refresh/lastError
+  stringified перед попаданием в public stats. Иначе PATCH
+  `/api/system/runtime-tuning` мог применить state patch, но ответить `500`,
+  потому что `Jason` не умеет encode raw tuple вроде
+  `{:exit, {:timeout, {GenServer, :call, ...}}}`.
 
 ## Проверочные контракты
 
@@ -823,4 +844,13 @@ mix test test/sesame_dvr/ingest_profiler_test.exs \
 cargo test direct_archive_fragment_mode --lib (native/sesame_dvr_native) -> 3 passed
 cargo test direct_archive_reorder --lib (native/sesame_dvr_native) -> 2 passed
 cargo test --lib (native/sesame_dvr_native) -> 114 tests, 0 failures
+mix format --check-formatted lib/sesame_dvr/storage/index_wal/compactor_worker.ex \
+  lib/sesame_dvr/storage/index_wal/compactor.ex \
+  test/sesame_dvr/storage/index_wal_test.exs -> ok
+mix test test/sesame_dvr/storage/index_wal_test.exs -> 69 tests, 0 failures
+mix test test/sesame_dvr/runtime_tuning_test.exs \
+  test/sesame_dvr/web/system_controller_test.exs -> 47 tests, 0 failures
+mix test test/sesame_dvr/storage/index_wal_test.exs \
+  test/sesame_dvr/runtime_tuning_test.exs \
+  test/sesame_dvr/web/system_controller_test.exs -> 116 tests, 0 failures
 ```

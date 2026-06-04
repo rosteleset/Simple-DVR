@@ -2601,11 +2601,35 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert stats.intervalMs == 60_000
     assert stats.maxHours == 5
     assert stats.maxCameras == 5
-    assert stats.maxShards == 8
+    assert stats.maxShards == 2
+    assert stats.trimWal == false
     assert stats.maxDeleteQueuePending == 1_000
     assert stats.resumeDeleteQueuePending == 250
     assert stats.pressureIntervalMs == 30_000
     assert stats.maxPressureWalBacklogBytes == 128 * 1024 * 1024
+  end
+
+  test "compactor worker stats stringify timeout tuples before JSON encoding", %{root: root} do
+    worker_name =
+      Module.concat(__MODULE__, "StatsSafeCompactorWorker#{System.unique_integer([:positive])}")
+
+    start_supervised!({CompactorWorker, name: worker_name, root: root, auto: false})
+
+    :sys.replace_state(worker_name, fn state ->
+      %{
+        state
+        | last_trim_result: %{
+            error: {:exit, {:timeout, {GenServer, :call, [IndexWal, :trim_compacted, 60_000]}}}
+          },
+          last_error: {:wal_compactor_exit, {:timeout, :trim_compacted}}
+      }
+    end)
+
+    stats = CompactorWorker.stats(worker_name)
+
+    assert is_binary(stats.lastTrimResult.error)
+    assert is_binary(stats.lastError)
+    assert Jason.encode!(stats)
   end
 
   test "compactor worker drains max_hours budgeted WAL tails over repeated runs", %{root: root} do
@@ -2867,7 +2891,8 @@ defmodule SesameDvr.Storage.IndexWalTest do
     stats = CompactorWorker.stats(worker_name)
     assert stats.maxOverlayHeapBytes == limit
     assert stats.failures == 1
-    assert {:overlay_too_large, _details} = stats.lastError
+    assert is_binary(stats.lastError)
+    assert stats.lastError =~ ":overlay_too_large"
   end
 
   test "compactor worker passes replay record budget without consuming oversized records", %{
@@ -3053,7 +3078,8 @@ defmodule SesameDvr.Storage.IndexWalTest do
     stats = CompactorWorker.stats(worker_name)
     assert stats.runs == 0
     assert stats.failures == 1
-    assert {:missing_compaction_metadata, _metadata} = stats.lastError
+    assert is_binary(stats.lastError)
+    assert stats.lastError =~ ":missing_compaction_metadata"
     assert is_integer(stats.lastDurationMs)
   end
 
