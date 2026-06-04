@@ -2,7 +2,142 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
   use ExUnit.Case, async: false
 
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Storage.CameraIndex
+  alias SesameDvr.Storage.CameraIndexCache
+  alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.VolumeIndex
+
+  test "rebuild prefers existing camera indexes unless indexes are forced from files" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+
+    write_segment(volume.root, camera, "2026/05/09/12", first_ms)
+    second_path = write_segment(volume.root, camera, "2026/05/09/12", second_ms)
+
+    assert {:ok, %{segment_count: 2}} = CameraIndex.rebuild(volume, camera)
+
+    File.rm!(second_path)
+    CameraIndexCache.clear()
+    HourIndexCache.clear()
+
+    assert {:ok, index} = VolumeIndex.rebuild(volume, rebuild_preview_indexes: false)
+    assert %{segment_count: 2} = index.cameras[camera]
+
+    CameraIndexCache.clear()
+    HourIndexCache.clear()
+
+    assert {:ok, forced_index} =
+             VolumeIndex.rebuild(volume,
+               rebuild_preview_indexes: false,
+               rebuild_hour_indexes: true
+             )
+
+    assert %{segment_count: 1} = forced_index.cameras[camera]
+
+    on_exit(fn ->
+      CameraIndexCache.clear()
+      HourIndexCache.clear()
+      File.rm_rf(root)
+    end)
+  end
+
+  test "rebuild falls back to existing hour indexes when camera index is missing" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+
+    write_segment(volume.root, camera, "2026/05/09/12", first_ms)
+    second_path = write_segment(volume.root, camera, "2026/05/09/12", second_ms)
+
+    assert {:ok, %{segment_count: 2}} = CameraIndex.rebuild(volume, camera)
+
+    volume
+    |> CameraIndex.paths(camera)
+    |> Enum.each(&File.rm!/1)
+
+    File.rm!(second_path)
+    CameraIndexCache.clear()
+    HourIndexCache.clear()
+
+    assert {:ok, index} = VolumeIndex.rebuild(volume, rebuild_preview_indexes: false)
+    assert %{segment_count: 2} = index.cameras[camera]
+
+    CameraIndexCache.clear()
+    assert {:ok, %{segment_count: 2}} = CameraIndex.load(volume, camera)
+
+    on_exit(fn ->
+      CameraIndexCache.clear()
+      HourIndexCache.clear()
+      File.rm_rf(root)
+    end)
+  end
+
+  test "rebuild reports progress while camera hours are being indexed" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    second_ms = DateTime.to_unix(~U[2026-05-09 13:00:00Z], :millisecond)
+
+    previous_interval =
+      Application.get_env(:sesame_dvr, :storage_catalog_camera_progress_interval_ms)
+
+    Application.put_env(:sesame_dvr, :storage_catalog_camera_progress_interval_ms, 0)
+    {:ok, progress} = Agent.start(fn -> [] end)
+
+    write_segment(volume.root, camera, "2026/05/09/12", first_ms)
+    write_segment(volume.root, camera, "2026/05/09/13", second_ms)
+
+    progress_fun = fn update ->
+      Agent.update(progress, &[update | &1])
+    end
+
+    assert {:ok, index} =
+             VolumeIndex.rebuild(volume,
+               progress: progress_fun,
+               rebuild_preview_indexes: false
+             )
+
+    assert %{segment_count: 2} = index.cameras[camera]
+
+    updates = Agent.get(progress, & &1)
+
+    assert Enum.any?(
+             updates,
+             &(Map.get(&1, :phase) == "hour_started" and
+                 Map.get(&1, :currentHour) == "2026/05/09/12" and
+                 Map.get(&1, :cameraHoursDone) == 0 and
+                 Map.get(&1, :cameraHoursTotal) == 2 and
+                 Map.get(&1, :cameraHourSegmentsTotal) == 1)
+           )
+
+    assert Enum.any?(
+             updates,
+             &(Map.get(&1, :phase) == "hour_done" and
+                 Map.get(&1, :cameraHoursDone) == 2 and
+                 Map.get(&1, :segments) == 2)
+           )
+
+    on_exit(fn ->
+      if is_nil(previous_interval) do
+        Application.delete_env(:sesame_dvr, :storage_catalog_camera_progress_interval_ms)
+      else
+        Application.put_env(
+          :sesame_dvr,
+          :storage_catalog_camera_progress_interval_ms,
+          previous_interval
+        )
+      end
+
+      Agent.stop(progress)
+      File.rm_rf(root)
+    end)
+  end
 
   test "rebuild camera concurrency can be increased while running" do
     root = tmp_dir()
@@ -96,8 +231,9 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
   defp write_segment(root, camera, hour_key, unix_ms) do
     hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
     File.mkdir_p!(hour_path)
-    File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), "segment")
-    hour_path
+    path = Path.join(hour_path, "#{unix_ms}.fmp4")
+    File.write!(path, "segment")
+    path
   end
 
   defp tmp_dir do

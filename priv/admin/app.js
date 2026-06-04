@@ -3772,6 +3772,9 @@
       job ? [tr("storageOperationJobId", "Job"), job.id] : null,
       job && job.cameraName ? [tr("stream", "Поток"), job.cameraName] : null,
       progress.currentCamera ? [tr("storageOperationCurrentCamera", "Текущая камера"), progress.currentCamera] : null,
+      progress.cameraHoursTotal ? [tr("storageOperationCameraHours", "Часы камеры"), storageCatalogRatioValue(progress.cameraHoursDone, progress.cameraHoursTotal)] : null,
+      progress.currentHour ? [tr("storageOperationCurrentHour", "Текущий час"), progress.currentHour] : null,
+      progress.cameraHourSegmentsTotal ? [tr("storageOperationCameraHourSegments", "Сегменты часа"), storageCatalogRatioValue(progress.cameraHourSegmentsDone, progress.cameraHourSegmentsTotal)] : null,
       [tr("storageOperationProblems", "Проблемы"), storageCatalogProblemLabel(report)]
     ]
       .filter(Boolean)
@@ -3990,9 +3993,13 @@
     if (volume.cameras != null) return formatNumber(volume.cameras);
     if (progress.cameras != null) return formatNumber(progress.cameras);
     if (progress.camerasTotal) {
-      return `${formatNumber(progress.camerasDone || 0)} / ${formatNumber(progress.camerasTotal)}`;
+      return storageCatalogRatioValue(progress.camerasDone, progress.camerasTotal);
     }
     return "0";
+  }
+
+  function storageCatalogRatioValue(done, total) {
+    return `${formatNumber(done || 0)} / ${formatNumber(total || 0)}`;
   }
 
   function storageCatalogConcurrencyValue(progress) {
@@ -4044,6 +4051,10 @@
         return tr("storageProgressScanStarted", "сканирование");
       case "camera_started":
         return tr("storageProgressCameraStarted", "камера");
+      case "hour_started":
+        return tr("storageProgressHourStarted", "индексация часа");
+      case "hour_progress":
+        return tr("storageProgressHourProgress", "индексация сегментов");
       case "hour_done":
         return tr("storageProgressHourDone", "индексация часов");
       case "camera_done":

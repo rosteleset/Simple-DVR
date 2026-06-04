@@ -12,6 +12,7 @@ defmodule SesameDvr.Storage.HourIndex do
   @filename ".hour_index.term"
   @filename_prefix ".hour_index."
   @filename_suffix ".term"
+  @default_progress_interval_ms 5_000
   @fingerprint_sample_limit 3
   # ArchiveIndexQueue shards write through to disk, but keep the current writer
   # indexes process-local to avoid rereading the same hour on every segment.
@@ -982,30 +983,110 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp scan_segments(_camera, hour_key, hour_path, opts \\ []) do
-    hour_path
-    |> safe_ls()
-    |> Enum.flat_map(fn filename ->
-      full_path = Path.join(hour_path, filename)
+    filenames = safe_ls(hour_path)
+    segment_total = Enum.count(filenames, &StorageLayout.segment_file?/1)
 
-      with true <- StorageLayout.segment_file?(filename),
-           {:ok, stat} <- RawFileIO.stat(full_path),
-           {:ok, entry} <- entry_from_filename(hour_key, filename) do
-        [
-          %{
-            filename: filename,
-            unix: entry.unix,
-            unix_ms: Map.get(entry, :unix_ms, entry.unix * 1_000),
-            size: stat.size,
-            layout: entry.layout
-          }
-          |> maybe_put_scanned_mp4_info(full_path, opts)
-        ]
-      else
-        _other -> []
-      end
-    end)
+    emit_hour_progress(opts, %{
+      phase: "hour_started",
+      hourKey: hour_key,
+      hourSegmentsDone: 0,
+      hourSegmentsTotal: segment_total,
+      hourSegmentsIndexed: 0
+    })
+
+    {segments, _processed, _indexed} =
+      Enum.reduce(filenames, {[], 0, 0}, fn filename, {segments, processed, indexed} ->
+        if StorageLayout.segment_file?(filename) do
+          processed = processed + 1
+
+          case scan_segment(hour_key, hour_path, filename, opts) do
+            {:ok, segment} ->
+              indexed = indexed + 1
+
+              emit_hour_progress(opts, %{
+                phase: "hour_progress",
+                hourKey: hour_key,
+                hourSegmentsDone: processed,
+                hourSegmentsTotal: segment_total,
+                hourSegmentsIndexed: indexed
+              })
+
+              {[segment | segments], processed, indexed}
+
+            :error ->
+              emit_hour_progress(opts, %{
+                phase: "hour_progress",
+                hourKey: hour_key,
+                hourSegmentsDone: processed,
+                hourSegmentsTotal: segment_total,
+                hourSegmentsIndexed: indexed
+              })
+
+              {segments, processed, indexed}
+          end
+        else
+          {segments, processed, indexed}
+        end
+      end)
+
+    segments
     |> Enum.sort_by(&{&1.unix_ms, &1.filename})
   end
+
+  defp scan_segment(hour_key, hour_path, filename, opts) do
+    full_path = Path.join(hour_path, filename)
+
+    with {:ok, stat} <- RawFileIO.stat(full_path),
+         {:ok, entry} <- entry_from_filename(hour_key, filename) do
+      segment =
+        %{
+          filename: filename,
+          unix: entry.unix,
+          unix_ms: Map.get(entry, :unix_ms, entry.unix * 1_000),
+          size: stat.size,
+          layout: entry.layout
+        }
+        |> maybe_put_scanned_mp4_info(full_path, opts)
+
+      {:ok, segment}
+    else
+      _other -> :error
+    end
+  end
+
+  defp emit_hour_progress(opts, update) do
+    case Keyword.get(opts, :hour_index_progress) do
+      progress when is_function(progress, 1) ->
+        key = {__MODULE__, :hour_index_progress}
+        now = System.monotonic_time(:millisecond)
+        last = Process.get(key)
+        interval = progress_interval_ms()
+
+        if is_nil(last) or now - last >= interval do
+          Process.put(key, now)
+          progress.(update)
+        end
+
+      _other ->
+        :ok
+    end
+  rescue
+    _error -> :ok
+  catch
+    _kind, _reason -> :ok
+  end
+
+  defp progress_interval_ms do
+    :sesame_dvr
+    |> Application.get_env(
+      :storage_catalog_camera_progress_interval_ms,
+      @default_progress_interval_ms
+    )
+    |> normalize_progress_interval_ms()
+  end
+
+  defp normalize_progress_interval_ms(value) when is_integer(value), do: max(value, 0)
+  defp normalize_progress_interval_ms(_value), do: @default_progress_interval_ms
 
   defp maybe_put_scanned_mp4_info(%{layout: :archive_fmp4} = segment, full_path, opts) do
     if Keyword.get(opts, :include_mp4_info, false) do

@@ -151,6 +151,42 @@ defmodule SesameDvr.Storage.VolumeIndex do
     save(volume, index, opts)
   end
 
+  def recover_camera(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
+    if File.dir?(ArchiveStorage.camera_path(volume, camera_name)) do
+      opts = Keyword.put(opts, :save_camera_indexes, true)
+
+      with {:ok, camera_index, source} <- recover_camera_index(volume, camera_name, opts),
+           {:ok, volume_index} <-
+             upsert_cameras(volume, %{camera_name => camera_index}, opts) do
+        {:ok,
+         %{
+           camera: camera_name,
+           volumeId: volume.id,
+           source: source,
+           camera_index: camera_index,
+           volume_index: volume_index
+         }}
+      end
+    else
+      {:error, :camera_dir_missing}
+    end
+  end
+
+  def recover_camera_index(%Volume{} = volume, camera_name, opts \\ [])
+      when is_binary(camera_name) do
+    if load_existing_camera_index?(opts) do
+      case CameraIndex.load(volume, camera_name, opts) do
+        {:ok, camera_index} ->
+          {:ok, camera_index, "camera_index"}
+
+        :error ->
+          build_recovered_camera_index(volume, camera_name, opts, :missing)
+      end
+    else
+      build_recovered_camera_index(volume, camera_name, opts, :forced)
+    end
+  end
+
   def upsert_cameras(%Volume{} = volume, camera_indexes, opts \\ [])
       when is_map(camera_indexes) do
     if map_size(camera_indexes) == 0 do
@@ -324,13 +360,75 @@ defmodule SesameDvr.Storage.VolumeIndex do
 
   defp build_camera_index(volume, camera_name, opts) do
     if Keyword.get(opts, :save_camera_indexes, false) do
-      with {:ok, camera_index} <- CameraIndex.rebuild(volume, camera_name, opts) do
+      with {:ok, camera_index, _source} <- recover_camera_index(volume, camera_name, opts) do
         _ = maybe_rebuild_preview_index(volume, camera_name, opts)
+
         {:ok, camera_index}
       end
     else
       {:ok, CameraIndex.build(volume, camera_name, opts)}
     end
+  end
+
+  defp build_recovered_camera_index(volume, camera_name, opts, reason) do
+    opts = recovered_camera_index_opts(opts)
+
+    cond do
+      reason == :missing and not rebuild_missing_camera_index?(opts) ->
+        {:error, :camera_index_missing}
+
+      save_recovered_camera_index?(opts) ->
+        case CameraIndex.rebuild(volume, camera_name, opts) do
+          {:ok, camera_index} -> {:ok, camera_index, "rebuild"}
+          {:error, _reason} = error -> error
+          :error -> {:error, :camera_index_rebuild_failed}
+        end
+
+      true ->
+        {:ok, CameraIndex.build(volume, camera_name, opts), "rebuild"}
+    end
+  end
+
+  defp recovered_camera_index_opts(opts) do
+    if prefer_existing_hour_indexes_for_recovery?(opts) do
+      Keyword.put(opts, :prefer_existing_hour_indexes, true)
+    else
+      opts
+    end
+  end
+
+  defp load_existing_camera_index?(opts) do
+    not ignore_all_indexes?(opts) and
+      not force_camera_index_rebuild?(opts) and
+      not force_hour_index_rebuild?(opts) and
+      Keyword.get(opts, :prefer_existing_camera_indexes, true) != false
+  end
+
+  defp prefer_existing_hour_indexes_for_recovery?(opts) do
+    not ignore_all_indexes?(opts) and not force_hour_index_rebuild?(opts) and
+      Keyword.get(opts, :prefer_existing_hour_indexes, true) != false
+  end
+
+  defp save_recovered_camera_index?(opts) do
+    Keyword.get(opts, :save_camera_indexes, false) and Keyword.get(opts, :write, true) != false
+  end
+
+  defp rebuild_missing_camera_index?(opts) do
+    Keyword.get(opts, :rebuild_missing_camera_index, true) != false
+  end
+
+  defp ignore_all_indexes?(opts) do
+    Keyword.get(opts, :ignore_indexes, false) or Keyword.get(opts, :force_index_rebuild, false)
+  end
+
+  defp force_camera_index_rebuild?(opts) do
+    Keyword.get(opts, :force_camera_index_rebuild, false) or
+      Keyword.get(opts, :rebuild_camera_indexes, false)
+  end
+
+  defp force_hour_index_rebuild?(opts) do
+    Keyword.get(opts, :force_hour_index_rebuild, false) or
+      Keyword.get(opts, :rebuild_hour_indexes, false)
   end
 
   defp maybe_rebuild_preview_index(volume, camera_name, opts) do
@@ -394,6 +492,38 @@ defmodule SesameDvr.Storage.VolumeIndex do
       results
     else
       receive do
+        {:camera_index_progress, pid, camera_name, update} ->
+          if running_task_pid?(running, pid) do
+            target_concurrency =
+              current_catalog_concurrency(concurrency_provider, fallback_concurrency)
+
+            emit_camera_index_progress(
+              progress,
+              Map.get(update, :phase, "camera_progress"),
+              volume.id,
+              camera_name,
+              done,
+              total,
+              target_concurrency,
+              map_size(running),
+              update
+            )
+          end
+
+          run_parallel_camera_indexes(
+            volume,
+            pending,
+            running,
+            results,
+            done,
+            total,
+            writer_id,
+            progress,
+            opts,
+            concurrency_provider,
+            fallback_concurrency
+          )
+
         {ref, {camera_name, result}} ->
           case Map.pop(running, ref) do
             {nil, running} ->
@@ -532,17 +662,33 @@ defmodule SesameDvr.Storage.VolumeIndex do
   end
 
   defp start_camera_index_task(volume, camera_name, writer_id, opts) do
+    parent = self()
+
     Task.async(fn ->
+      progress = fn update ->
+        send(parent, {:camera_index_progress, self(), camera_name, update})
+      end
+
       result =
         build_camera_index(
           volume,
           camera_name,
           Keyword.put(opts, :writer_id, writer_id)
+          |> Keyword.put(:camera_index_progress, progress)
         )
 
       {camera_name, result}
     end)
   end
+
+  defp running_task_pid?(running, pid) when is_map(running) and is_pid(pid) do
+    Enum.any?(running, fn
+      {_ref, %Task{pid: ^pid}} -> true
+      _other -> false
+    end)
+  end
+
+  defp running_task_pid?(_running, _pid), do: false
 
   defp emit_camera_index_progress(
          progress,
@@ -554,19 +700,46 @@ defmodule SesameDvr.Storage.VolumeIndex do
          target_concurrency,
          active_concurrency
        ) do
+    emit_camera_index_progress(
+      progress,
+      phase,
+      volume_id,
+      camera_name,
+      done,
+      total,
+      target_concurrency,
+      active_concurrency,
+      %{}
+    )
+  end
+
+  defp emit_camera_index_progress(
+         progress,
+         phase,
+         volume_id,
+         camera_name,
+         done,
+         total,
+         target_concurrency,
+         active_concurrency,
+         extra
+       ) do
     emit_progress(
       progress,
-      %{
-        phase: phase,
-        volumeId: volume_id,
-        currentCamera: camera_name,
-        camerasDone: done,
-        camerasTotal: total,
-        percent: progress_percent(done, total),
-        catalogConcurrency: target_concurrency,
-        catalogConcurrencyTarget: target_concurrency,
-        catalogConcurrencyActive: active_concurrency
-      }
+      Map.merge(
+        %{
+          phase: phase,
+          volumeId: volume_id,
+          currentCamera: camera_name,
+          camerasDone: done,
+          camerasTotal: total,
+          percent: progress_percent(done, total),
+          catalogConcurrency: target_concurrency,
+          catalogConcurrencyTarget: target_concurrency,
+          catalogConcurrencyActive: active_concurrency
+        },
+        Map.delete(extra || %{}, :phase)
+      )
     )
   end
 

@@ -109,7 +109,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
 
         Keyword.get(opts, :write, true) ->
           emit_progress(opts, %{phase: "rebuild_started", volumeId: volume.id})
-          VolumeIndex.rebuild(volume, opts)
+          VolumeIndex.rebuild(volume, audit_rebuild_opts(opts))
 
         true ->
           emit_progress(opts, %{phase: "audit_started", volumeId: volume.id})
@@ -167,6 +167,12 @@ defmodule SesameDvr.Storage.CatalogAudit do
       segments: 0,
       retentionPending: 0
     }
+  end
+
+  defp audit_rebuild_opts(opts) do
+    opts
+    |> Keyword.put_new(:force_camera_index_rebuild, true)
+    |> Keyword.put_new(:prefer_existing_hour_indexes, false)
   end
 
   defp volume_report_status(%{status: "audited"}), do: "ok"

@@ -19,6 +19,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   @filename ".camera_index.term"
   @filename_prefix ".camera_index."
   @filename_suffix ".term"
+  @default_progress_interval_ms 5_000
 
   def filename(opts \\ []), do: filename_for_writer_id(Keyword.get(opts, :writer_id))
 
@@ -104,21 +105,37 @@ defmodule SesameDvr.Storage.CameraIndex do
   def build(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
     camera_path = ArchiveStorage.camera_path(volume, camera_name)
     writer_id = writer_id(volume, opts)
+    progress = Keyword.get(opts, :camera_index_progress)
+
+    hour_dirs = StorageLayout.list_hour_dirs(camera_path)
+    hours_total = length(hour_dirs)
 
     {hours, totals} =
-      camera_path
-      |> StorageLayout.list_hour_dirs()
-      |> Enum.reduce({%{}, %{hours: 0, segments: 0, bytes: 0, retention_pending: 0}}, fn %{
-                                                                                           hour_key:
-                                                                                             hour_key,
-                                                                                           path:
-                                                                                             hour_path
-                                                                                         },
+      hour_dirs
+      |> Enum.with_index()
+      |> Enum.reduce({%{}, %{hours: 0, segments: 0, bytes: 0, retention_pending: 0}}, fn {%{
+                                                                                            hour_key:
+                                                                                              hour_key,
+                                                                                            path:
+                                                                                              hour_path
+                                                                                          },
+                                                                                          hour_index},
                                                                                          {hours,
                                                                                           totals} ->
         hour_opts =
           opts
           |> Keyword.put_new(:hour_index_writer_id, writer_id)
+          |> Keyword.put(
+            :hour_index_progress,
+            hour_index_progress(
+              progress,
+              camera_name,
+              hour_key,
+              hour_index,
+              hours_total,
+              totals
+            )
+          )
 
         case load_or_ensure_hour_index(camera_name, hour_key, hour_path, hour_opts) do
           {:ok, hour_index} ->
@@ -127,16 +144,29 @@ defmodule SesameDvr.Storage.CameraIndex do
 
             segment_count = get_in(placement, [:summary, :count]) || 0
 
+            totals = %{
+              hours: totals.hours + 1,
+              segments: totals.segments + segment_count,
+              bytes: totals.bytes + hour_index_bytes(hour_index),
+              retention_pending:
+                totals.retention_pending +
+                  if(Map.get(placement, :retention_pending), do: 1, else: 0)
+            }
+
+            emit_camera_progress(progress, %{
+              phase: "hour_done",
+              cameraName: camera_name,
+              currentHour: hour_key,
+              cameraHoursDone: totals.hours,
+              cameraHoursTotal: hours_total,
+              hours: totals.hours,
+              segments: totals.segments,
+              retentionPending: totals.retention_pending
+            })
+
             {
               Map.update(hours, hour_key, [placement], &[placement | &1]),
-              %{
-                hours: totals.hours + 1,
-                segments: totals.segments + segment_count,
-                bytes: totals.bytes + hour_index_bytes(hour_index),
-                retention_pending:
-                  totals.retention_pending +
-                    if(Map.get(placement, :retention_pending), do: 1, else: 0)
-              }
+              totals
             }
 
           _other ->
@@ -1113,15 +1143,90 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   defp load_or_ensure_hour_index(camera_name, hour_key, hour_path, opts) do
-    if Keyword.get(opts, :write, true) == false or Keyword.get(opts, :read_only_indexes, false) do
-      case HourIndex.load(hour_path, opts) do
-        {:ok, _index} = ok -> ok
-        :error -> {:ok, HourIndex.build(camera_name, hour_key, hour_path, opts)}
-      end
-    else
-      HourIndex.ensure(camera_name, hour_key, hour_path, opts)
+    cond do
+      prefer_existing_hour_indexes?(opts) ->
+        case HourIndex.load(hour_path, Keyword.put(opts, :validate_loaded_segments, false)) do
+          {:ok, _index} = ok -> ok
+          :error -> ensure_rebuild_or_build_hour_index(camera_name, hour_key, hour_path, opts)
+        end
+
+      Keyword.get(opts, :write, true) == false or Keyword.get(opts, :read_only_indexes, false) ->
+        case HourIndex.load(hour_path, opts) do
+          {:ok, _index} = ok -> ok
+          :error -> {:ok, HourIndex.build(camera_name, hour_key, hour_path, opts)}
+        end
+
+      true ->
+        HourIndex.ensure(camera_name, hour_key, hour_path, opts)
     end
   end
+
+  defp ensure_rebuild_or_build_hour_index(camera_name, hour_key, hour_path, opts) do
+    if Keyword.get(opts, :write, true) == false or Keyword.get(opts, :read_only_indexes, false) do
+      {:ok, HourIndex.build(camera_name, hour_key, hour_path, opts)}
+    else
+      HourIndex.rebuild(camera_name, hour_key, hour_path, opts)
+    end
+  end
+
+  defp prefer_existing_hour_indexes?(opts) do
+    Keyword.get(opts, :prefer_existing_hour_indexes, false) and
+      not Keyword.get(opts, :rebuild_hour_indexes, false) and
+      not Keyword.get(opts, :force_hour_index_rebuild, false)
+  end
+
+  defp hour_index_progress(progress, _camera_name, _hour_key, _hour_index, _hours_total, _totals)
+       when not is_function(progress, 1),
+       do: nil
+
+  defp hour_index_progress(progress, camera_name, hour_key, hour_index, hours_total, totals) do
+    fn update ->
+      hour_segments = Map.get(update, :hourSegmentsIndexed, 0)
+
+      emit_camera_progress(progress, %{
+        phase: Map.get(update, :phase, "hour_progress"),
+        cameraName: camera_name,
+        currentHour: hour_key,
+        cameraHoursDone: hour_index,
+        cameraHoursTotal: hours_total,
+        cameraHourSegmentsDone: Map.get(update, :hourSegmentsDone),
+        cameraHourSegmentsTotal: Map.get(update, :hourSegmentsTotal),
+        hours: totals.hours,
+        segments: totals.segments + hour_segments,
+        retentionPending: totals.retention_pending
+      })
+    end
+  end
+
+  defp emit_camera_progress(progress, update) when is_function(progress, 1) do
+    key = {__MODULE__, :camera_index_progress}
+    now = System.monotonic_time(:millisecond)
+    last = Process.get(key)
+    interval = progress_interval_ms()
+
+    if is_nil(last) or now - last >= interval do
+      Process.put(key, now)
+      progress.(update)
+    end
+  rescue
+    _error -> :ok
+  catch
+    _kind, _reason -> :ok
+  end
+
+  defp emit_camera_progress(_progress, _update), do: :ok
+
+  defp progress_interval_ms do
+    :sesame_dvr
+    |> Application.get_env(
+      :storage_catalog_camera_progress_interval_ms,
+      @default_progress_interval_ms
+    )
+    |> normalize_progress_interval_ms()
+  end
+
+  defp normalize_progress_interval_ms(value) when is_integer(value), do: max(value, 0)
+  defp normalize_progress_interval_ms(_value), do: @default_progress_interval_ms
 
   defp hour_placement(%Volume{root: root}, hour_key, hour_path, index, _writer_id, hour_writer_id) do
     %{

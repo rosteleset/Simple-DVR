@@ -6,7 +6,6 @@ defmodule SesameDvr.Storage.CatalogRepairQueue do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.EventLogStore
   alias SesameDvr.Storage.ArchiveStorage
-  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.VolumeIndex
 
   @default_dedupe_ttl_ms 15 * 60 * 1_000
@@ -49,13 +48,8 @@ defmodule SesameDvr.Storage.CatalogRepairQueue do
 
   def repair(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
     if File.dir?(ArchiveStorage.camera_path(volume, camera_name)) do
-      with {:ok, camera_index, source} <- load_or_rebuild_camera_index(volume, camera_name, opts),
-           {:ok, _volume_index} <-
-             VolumeIndex.upsert_cameras(
-               volume,
-               %{camera_name => camera_index},
-               repair_index_opts(opts)
-             ) do
+      with {:ok, %{camera_index: camera_index, source: source}} <-
+             VolumeIndex.recover_camera(volume, camera_name, repair_index_opts(opts)) do
         _ = SesameDvr.Retention.Cleaner.clear_retention_catalog_cache(volume)
 
         {:ok,
@@ -174,27 +168,10 @@ defmodule SesameDvr.Storage.CatalogRepairQueue do
     Application.get_env(:sesame_dvr, :storage_catalog_repair_enabled, true) == true
   end
 
-  defp load_or_rebuild_camera_index(volume, camera_name, opts) do
-    case CameraIndex.load(volume, camera_name, opts) do
-      {:ok, camera_index} ->
-        {:ok, camera_index, "camera_index"}
-
-      :error ->
-        if rebuild_missing_camera_index?(opts) do
-          case CameraIndex.rebuild(volume, camera_name, repair_index_opts(opts)) do
-            {:ok, camera_index} -> {:ok, camera_index, "rebuild"}
-            {:error, _reason} = error -> error
-            :error -> {:error, :camera_index_rebuild_failed}
-          end
-        else
-          {:error, :camera_index_missing}
-        end
-    end
-  end
-
   defp repair_index_opts(opts) do
     opts
     |> Keyword.drop([:server, :timeout, :reason, :rebuild_missing_camera_index])
+    |> Keyword.put(:rebuild_missing_camera_index, rebuild_missing_camera_index?(opts))
     |> Keyword.put_new(:compression_level, 0)
   end
 
