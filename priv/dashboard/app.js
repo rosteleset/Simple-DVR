@@ -81,6 +81,10 @@
     retentionDiagnosticsVerdict: document.getElementById("retention-diagnostics-verdict"),
     retentionDiagnosticsSummary: document.getElementById("retention-diagnostics-summary"),
     retentionDiagnosticsGrid: document.getElementById("retention-diagnostics-grid"),
+    timelapseWorkflow: document.getElementById("timelapse-workflow"),
+    timelapseWorkflowVerdict: document.getElementById("timelapse-workflow-verdict"),
+    timelapseWorkflowSummary: document.getElementById("timelapse-workflow-summary"),
+    timelapseWorkflowGrid: document.getElementById("timelapse-workflow-grid"),
     networkHistoryChart: document.getElementById("network-history-chart"),
     cpuHistoryChart: document.getElementById("cpu-history-chart"),
     memoryHistoryChart: document.getElementById("memory-history-chart"),
@@ -285,6 +289,7 @@
     renderDisks(snapshot.disks || [], snapshot.archiveOrphans || null, snapshot.storage || state.storage || {});
     renderBeam(snapshot);
     renderRetentionDiagnostics(snapshot);
+    renderTimelapseWorkflow(snapshot);
   }
 
   function renderHistory(data) {
@@ -438,6 +443,7 @@
     syncFullscreenChart();
     renderBeamBreakdownNote();
     renderRetentionDiagnostics(state.latestStatus, latest);
+    renderTimelapseWorkflow(state.latestStatus);
   }
 
   function renderRetentionDiagnostics(snapshot, latestHistory = null) {
@@ -510,6 +516,166 @@
         ]
       )
     );
+  }
+
+  function renderTimelapseWorkflow(snapshot) {
+    if (!els.timelapseWorkflowGrid && !els.timelapseWorkflowVerdict) return;
+
+    if (!snapshot) {
+      setTimelapseWorkflowVerdict("status unavailable", "is-warn");
+      setText(
+        els.timelapseWorkflowSummary,
+        state.latestStatusError || tr("systemStatusUnavailable", "Системный status snapshot недоступен")
+      );
+      if (els.timelapseWorkflowGrid) els.timelapseWorkflowGrid.replaceChildren();
+      return;
+    }
+
+    const timelapse = snapshot.timelapse || {};
+    const generate = timelapse.generate || {};
+    const rawExport = timelapse.rawExport || {};
+    const chunkPack = timelapse.chunkPack || {};
+    const limiter = timelapse.transcodeLimiter || {};
+    const retention = snapshot.retention || {};
+    const cleanup = retention.timelapse || {};
+    const diskFlow = snapshot.diskFlow || {};
+    const verdict = timelapseWorkflowVerdict(generate, rawExport, chunkPack, limiter);
+
+    setTimelapseWorkflowVerdict(verdict.label, verdict.className);
+    setText(els.timelapseWorkflowSummary, timelapseWorkflowSummary(generate, rawExport, chunkPack, limiter));
+
+    if (!els.timelapseWorkflowGrid) return;
+    els.timelapseWorkflowGrid.replaceChildren(
+      diagnosticsSection(
+        tr("timelapseGenerate", "Generate"),
+        [
+          ["Tasks", timelapseGenerateTasksText(generate)],
+          ["Frames", timelapseGenerateText(generate)],
+          ["Raw export", timelapseTimedText(rawExport)],
+          ["Storage", timelapseStorageText(diskFlow)]
+        ]
+      ),
+      diagnosticsSection(
+        tr("timelapseChunkPack", "Chunk pack"),
+        [
+          ["Queued / active", `${formatCount(chunkPack.queued)} / ${formatCount(chunkPack.active)}`],
+          ["Results", timelapseChunkPackText(chunkPack)],
+          ["Timing", timelapseTimedText(chunkPack)],
+          ["Errors", formatCount(chunkPack.errors)]
+        ]
+      ),
+      diagnosticsSection(
+        tr("timelapseTranscodeLimiter", "Transcode limiter"),
+        [
+          ["Status", limiter.running === false ? "not running" : "running"],
+          ["Active", `${formatCount(limiter.active)} / ${formatCount(limiter.limit)}`],
+          ["Queued", formatCount(limiter.queued)],
+          ["Error", limiter.error || "-"]
+        ]
+      ),
+      diagnosticsSection(
+        tr("timelapseCleanupDelete", "Cleanup/delete"),
+        [
+          ["Last cleanup", formatMs(retention.timelapseMs)],
+          ["Camera slice", retentionCameraSliceText(cleanup)],
+          ["Deleted", timelapseCleanupDeletedText(cleanup)],
+          ["Index/catalog", timelapseCleanupIndexText(cleanup)]
+        ]
+      )
+    );
+  }
+
+  function setTimelapseWorkflowVerdict(label, className) {
+    if (!els.timelapseWorkflowVerdict) return;
+    els.timelapseWorkflowVerdict.textContent = label || "-";
+    els.timelapseWorkflowVerdict.className = className || "";
+  }
+
+  function timelapseWorkflowVerdict(generate, rawExport, chunkPack, limiter) {
+    const errors =
+      (numberOrNull(generate.taskStartErrors) || 0) +
+      (numberOrNull(generate.errors) || 0) +
+      (numberOrNull(rawExport.errors) || 0) +
+      (numberOrNull(chunkPack.errors) || 0);
+    const active = (numberOrNull(chunkPack.active) || 0) + (numberOrNull(limiter.active) || 0);
+    const queued = numberOrNull(limiter.queued) || 0;
+    const attempted =
+      (numberOrNull(generate.attempted) || 0) +
+      (numberOrNull(rawExport.attempted) || 0) +
+      (numberOrNull(chunkPack.attempted) || 0);
+
+    if (errors > 0) return { label: tr("timelapseErrors", "timelapse errors"), className: "is-warn" };
+    if (active > 0 || queued > 0) return { label: tr("timelapseWorking", "timelapse working"), className: "is-busy" };
+    if (attempted > 0) return { label: tr("timelapseObserved", "timelapse observed"), className: "is-ok" };
+    return { label: tr("timelapseIdle", "timelapse idle"), className: "is-neutral" };
+  }
+
+  function timelapseWorkflowSummary(generate, rawExport, chunkPack, limiter) {
+    return [
+      `generate ${formatCount(generate.succeeded)} ok / ${formatCount(generate.skipped)} skip / ${formatCount(generate.errors)} err`,
+      `raw avg ${formatMs(rawExport.avgMs)} max ${formatMs(rawExport.maxMs)}`,
+      `chunk ${formatCount(chunkPack.succeeded)} ok / ${formatCount(chunkPack.errors)} err`,
+      `limiter ${formatCount(limiter.active)}/${formatCount(limiter.limit)} active, queue ${formatCount(limiter.queued)}`
+    ].join(" · ");
+  }
+
+  function timelapseGenerateTasksText(generate) {
+    return [
+      `${formatCount(generate.tasksQueued)} queued`,
+      `${formatCount(generate.taskStartErrors)} start errors`
+    ].join(" · ");
+  }
+
+  function timelapseGenerateText(generate) {
+    return [
+      `${formatCount(generate.attempted)} attempted`,
+      `${formatCount(generate.succeeded)} success`,
+      `${formatCount(generate.skipped)} skip`,
+      `${formatCount(generate.errors)} errors`
+    ].join(" · ");
+  }
+
+  function timelapseChunkPackText(chunkPack) {
+    return [
+      `${formatCount(chunkPack.attempted)} attempted`,
+      `${formatCount(chunkPack.succeeded)} success`,
+      `${formatCount(chunkPack.errors)} errors`
+    ].join(" · ");
+  }
+
+  function timelapseTimedText(stats) {
+    return [
+      `${formatCount(stats.attempted)} attempts`,
+      `last ${formatMs(stats.lastMs)}`,
+      `avg ${formatMs(stats.avgMs)}`,
+      `max ${formatMs(stats.maxMs)}`,
+      `total ${formatMs(stats.totalMs)}`
+    ].join(" · ");
+  }
+
+  function timelapseStorageText(diskFlow) {
+    return [
+      formatBytes(diskFlow.timelapseWrittenBytes),
+      `${formatCount(diskFlow.timelapseFiles)} files`
+    ].join(" · ");
+  }
+
+  function timelapseCleanupDeletedText(cleanup) {
+    return [
+      formatBytes(cleanup.deletedBytes),
+      `${formatCount(cleanup.deletedFiles)} files`,
+      `${formatCount(cleanup.deletedDirs)} dirs`,
+      cleanup.deletedBytesUnknownDirs ? `${formatCount(cleanup.deletedBytesUnknownDirs)} unknown dirs` : null
+    ].filter(Boolean).join(" · ");
+  }
+
+  function timelapseCleanupIndexText(cleanup) {
+    return [
+      `hour load ${formatMs(cleanup.hourIndexLoadMs)} / ${formatCount(cleanup.hourIndexLoadCount)}`,
+      `hour update ${formatMs(cleanup.hourIndexUpdateMs)} / ${formatCount(cleanup.hourIndexUpdateCount)}`,
+      `catalog ${formatMs(cleanup.catalogFlushMs)} / ${formatCount(cleanup.catalogFlushCount)}`,
+      (numberOrNull(cleanup.fileRmErrors) || 0) > 0 ? `file errors ${formatCount(cleanup.fileRmErrors)}` : null
+    ].filter(Boolean).join(" · ");
   }
 
   function setRetentionDiagnosticsVerdict(label, className) {

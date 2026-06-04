@@ -17,6 +17,8 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Retention.Scheduler, as: RetentionScheduler
   alias SesameDvr.Storage.IndexWal
   alias SesameDvr.Storage.IndexWal.CompactorWorker, as: IndexWalCompactorWorker
+  alias SesameDvr.Timelapse.Metrics, as: TimelapseMetrics
+  alias SesameDvr.Timelapse.TranscodeLimiter
 
   @proc_root "/proc"
   @hardware_cache_key {__MODULE__, :hardware_snapshot}
@@ -29,6 +31,7 @@ defmodule SesameDvr.SystemMetrics do
   @write_queue_snapshot_timeout_ms 200
   @retention_queue_snapshot_timeout_ms 500
   @index_wal_snapshot_timeout_ms 75
+  @timelapse_snapshot_timeout_ms 75
   @live_ingest_activity_window_ms 30_000
   @beam_top_limit 20
   @beam_state_sample_limit 20
@@ -106,10 +109,16 @@ defmodule SesameDvr.SystemMetrics do
       diskFlow: DiskFlowMetrics.counters(),
       writeQueue: write_queue_snapshot(),
       indexWal: index_wal_snapshot(opts),
+      timelapse: timelapse_snapshot(),
       retention: retention_snapshot(opts),
       edgeAgents: edge_agent_snapshot(),
       archiveOrphans: archive_orphan_snapshot(opts)
     }
+  end
+
+  defp timelapse_snapshot do
+    TimelapseMetrics.snapshot()
+    |> Map.put(:transcodeLimiter, TranscodeLimiter.stats(@timelapse_snapshot_timeout_ms))
   end
 
   defp write_queue_snapshot do

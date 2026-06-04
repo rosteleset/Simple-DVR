@@ -19,6 +19,7 @@ defmodule SesameDvr.Timelapse.Generator do
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.TimelapseCameraIndex
   alias SesameDvr.Timelapse.Cache, as: TimelapseCache
+  alias SesameDvr.Timelapse.Metrics, as: TimelapseMetrics
   alias SesameDvr.Timelapse.TranscodeLimiter
 
   @default_frames_per_hour 60
@@ -88,8 +89,19 @@ defmodule SesameDvr.Timelapse.Generator do
 
   def generate(%Config{} = config, %Camera{} = camera, entry) when is_map(entry) do
     if enabled?(camera) and StorageLayout.self_initializing?(entry) do
-      generate_enabled(config, camera, entry)
+      TimelapseMetrics.record_generate_attempt()
+
+      try do
+        result = generate_enabled(config, camera, entry)
+        TimelapseMetrics.record_generate_result(result)
+        result
+      rescue
+        error ->
+          TimelapseMetrics.record_generate_error()
+          reraise error, __STACKTRACE__
+      end
     else
+      TimelapseMetrics.record_generate_skipped()
       :ok
     end
   end
@@ -172,7 +184,7 @@ defmodule SesameDvr.Timelapse.Generator do
          :ok <- ensure_timelapse_dir(Path.dirname(timelapse_path)) do
       tmp_path = "#{timelapse_path}.#{System.unique_integer([:positive])}.tmp"
 
-      case export_timelapse_fmp4(source_path, tmp_path, frame_duration(camera)) do
+      case export_timelapse_fmp4_with_metrics(source_path, tmp_path, frame_duration(camera)) do
         :ok ->
           if File.exists?(timelapse_path) do
             _ = File.rm(tmp_path)
@@ -196,6 +208,26 @@ defmodule SesameDvr.Timelapse.Generator do
       true -> {:ok, :exists}
       false -> :ok
       {:error, _reason} = error -> error
+    end
+  end
+
+  defp export_timelapse_fmp4_with_metrics(source_path, tmp_path, duration) do
+    started_ms = TimelapseMetrics.record_raw_export_start()
+
+    try do
+      result = export_timelapse_fmp4(source_path, tmp_path, duration)
+
+      case result do
+        :ok -> TimelapseMetrics.record_raw_export_success(started_ms)
+        {:error, _reason} -> TimelapseMetrics.record_raw_export_error(started_ms)
+        _other -> TimelapseMetrics.record_raw_export_error(started_ms)
+      end
+
+      result
+    rescue
+      error ->
+        TimelapseMetrics.record_raw_export_error(started_ms)
+        reraise error, __STACKTRACE__
     end
   end
 
@@ -1553,6 +1585,8 @@ defmodule SesameDvr.Timelapse.Generator do
        when is_list(entries) do
     with {:ok, key} <- timelapse_chunk_claim_key(camera, entries),
          true <- claim_timelapse_chunk(key) do
+      TimelapseMetrics.record_chunk_pack_queued()
+
       fun = fn ->
         try do
           _ = ensure_timelapse_chunk(config, camera, entries, pack?: true)
@@ -1636,6 +1670,20 @@ defmodule SesameDvr.Timelapse.Generator do
          chunk,
          opts \\ []
        ) do
+    started_ms = TimelapseMetrics.record_chunk_pack_start()
+
+    try do
+      result = do_build_timelapse_chunk(config, camera, entries, full_path, chunk, opts)
+      TimelapseMetrics.record_chunk_pack_result(started_ms, result)
+      result
+    rescue
+      error ->
+        TimelapseMetrics.record_chunk_pack_error(started_ms)
+        reraise error, __STACKTRACE__
+    end
+  end
+
+  defp do_build_timelapse_chunk(config, camera, entries, full_path, chunk, opts) do
     input_paths = Enum.map(entries, & &1.full_path)
 
     if Enum.all?(input_paths, &File.regular?/1) and

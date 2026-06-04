@@ -5,6 +5,19 @@ defmodule SesameDvr.Timelapse.TranscodeLimiter do
 
   @default_max_concurrency 1
 
+  def stats(timeout \\ 500) do
+    case Process.whereis(__MODULE__) do
+      nil ->
+        %{running: false, active: 0, queued: 0, limit: max_concurrency()}
+
+      _pid ->
+        GenServer.call(__MODULE__, :stats, timeout)
+    end
+  catch
+    :exit, reason ->
+      %{running: false, active: 0, queued: 0, limit: max_concurrency(), error: inspect(reason)}
+  end
+
   def run(fun) when is_function(fun, 0) do
     with :ok <- ensure_started(),
          :ok <- GenServer.call(__MODULE__, :acquire, :infinity) do
@@ -34,6 +47,15 @@ defmodule SesameDvr.Timelapse.TranscodeLimiter do
     else
       {:noreply, %{state | queue: :queue.in(from, state.queue)}}
     end
+  end
+
+  @impl true
+  def handle_call(:stats, _from, state) do
+    state = refresh_limit(state)
+
+    {:reply,
+     %{running: true, active: state.active, queued: :queue.len(state.queue), limit: state.limit},
+     state}
   end
 
   @impl true

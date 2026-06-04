@@ -8,9 +8,11 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.TimelapseCameraIndex
   alias SesameDvr.Timelapse.Generator
+  alias SesameDvr.Timelapse.Metrics, as: TimelapseMetrics
 
   setup do
     SesameDvr.Timelapse.Cache.clear()
+    TimelapseMetrics.reset!()
     MP4SegmentInfo.clear_cache()
     old_export_fun = Application.fetch_env(:sesame_dvr, :timelapse_fmp4_export_fun)
     old_chunk_export_fun = Application.fetch_env(:sesame_dvr, :timelapse_chunk_export_fun)
@@ -24,6 +26,7 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
       restore_app_env(:timelapse_playlist_chunk_pack_mode, old_chunk_pack_mode)
       restore_app_env(:timelapse_playlist_backfill, old_backfill)
       File.rm_rf(root)
+      TimelapseMetrics.reset!()
       MP4SegmentInfo.clear_cache()
     end)
 
@@ -67,6 +70,13 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
              Generator.generate(config, camera, archive_entry(volume, source_path, unix_ms))
 
     refute_receive {:timelapse_export, _, _, _}, 50
+
+    assert %{
+             generate: %{attempted: 2, succeeded: 1, skipped: 1, errors: 0},
+             rawExport: %{attempted: 1, succeeded: 1, errors: 0, maxMs: raw_max_ms}
+           } = TimelapseMetrics.snapshot()
+
+    assert raw_max_ms >= 0
   end
 
   test "keeps timelapse ETS caches owned by the supervised cache process", %{root: root} do
@@ -300,6 +310,18 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     refute playlist_from_index =~ "_timelapse.mp4"
 
     refute_receive {:timelapse_chunk_export, _, _, _}, 50
+
+    assert %{
+             chunkPack: %{
+               attempted: 1,
+               succeeded: 1,
+               errors: 0,
+               active: 0,
+               maxMs: chunk_max_ms
+             }
+           } = TimelapseMetrics.snapshot()
+
+    assert chunk_max_ms >= 0
   end
 
   test "packs raw tail after prepared chunks", %{root: root} do

@@ -20,6 +20,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
+  alias SesameDvr.Timelapse.Metrics, as: TimelapseMetrics
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Storage.VolumeWriteState
 
@@ -419,9 +420,11 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
              :ok
            end) do
         {:ok, _pid} ->
+          TimelapseMetrics.record_generate_task_queued()
           :ok
 
         {:error, reason} ->
+          TimelapseMetrics.record_generate_task_start_error()
           Logger.debug("failed to start timelapse task for #{camera.name}: #{inspect(reason)}")
           :ok
       end
