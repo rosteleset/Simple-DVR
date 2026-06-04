@@ -523,7 +523,11 @@ defmodule SesameDvr.Web.SystemController do
       include_index_wal_details:
         debug? or truthy?(params["walDetails"]) or truthy?(params["indexWalDetails"]) or
           truthy?(params["includeIndexWalDetails"]) or
-          truthy?(params["include_index_wal_details"])
+          truthy?(params["include_index_wal_details"]),
+      include_retention_details:
+        debug? or truthy?(params["retentionDetails"]) or
+          truthy?(params["includeRetentionDetails"]) or
+          truthy?(params["include_retention_details"])
     ]
   end
 

@@ -1266,6 +1266,24 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert is_list(debug_wal["shards"])
   end
 
+  test "system status keeps retention index mutation shard diagnostics opt-in" do
+    light_conn = conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
+    debug_conn = conn(:get, "/api/system/status?debug=1&cache_ttl_ms=0") |> Router.call([])
+
+    assert light_conn.status == 200
+    assert debug_conn.status == 200
+
+    light_queue = Jason.decode!(light_conn.resp_body)["retention"]["indexMutationQueue"]
+    debug_queue = Jason.decode!(debug_conn.resp_body)["retention"]["indexMutationQueue"]
+
+    assert is_map(light_queue)
+    refute Map.has_key?(light_queue, "shards")
+
+    if debug_queue["running"] != false do
+      assert is_list(debug_queue["shards"])
+    end
+  end
+
   test "serves debug system status fields on demand" do
     conn = conn(:get, "/api/system/status?debug=1&cache_ttl_ms=0") |> Router.call([])
 

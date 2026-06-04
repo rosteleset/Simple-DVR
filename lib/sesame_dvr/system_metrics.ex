@@ -54,6 +54,7 @@ defmodule SesameDvr.SystemMetrics do
       include_archive_orphans: Keyword.get(opts, :include_archive_orphans, true),
       include_disks: Keyword.get(opts, :include_disks, true),
       include_index_wal_details: Keyword.get(opts, :include_index_wal_details, false),
+      include_retention_details: Keyword.get(opts, :include_retention_details, false),
       disk_cache_ttl_ms: Keyword.get(opts, :disk_cache_ttl_ms, @disk_snapshot_cache_ttl_ms)
     }
   end
@@ -64,7 +65,7 @@ defmodule SesameDvr.SystemMetrics do
     key =
       {opts.include_process_samples, opts.include_os_processes, opts.include_beam_processes,
        opts.include_beam_state_size, opts.include_archive_orphans, opts.include_index_wal_details,
-       opts.disk_cache_ttl_ms}
+       opts.include_retention_details, opts.disk_cache_ttl_ms}
 
     cache_key = {@snapshot_cache_key, key}
 
@@ -98,7 +99,7 @@ defmodule SesameDvr.SystemMetrics do
       disks: disk_snapshot(opts),
       diskFlow: DiskFlowMetrics.counters(),
       indexWal: index_wal_snapshot(opts),
-      retention: retention_snapshot(),
+      retention: retention_snapshot(opts),
       edgeAgents: edge_agent_snapshot(),
       archiveOrphans: archive_orphan_snapshot(opts)
     }
@@ -153,12 +154,15 @@ defmodule SesameDvr.SystemMetrics do
     end
   end
 
-  defp retention_snapshot do
+  defp retention_snapshot(opts) do
     RetentionScheduler.metrics()
     |> Map.put(:deleteQueue, RetentionDeleteQueue.stats(@retention_queue_snapshot_timeout_ms))
     |> Map.put(
       :indexMutationQueue,
-      RetentionIndexMutationQueue.stats(@retention_queue_snapshot_timeout_ms)
+      RetentionIndexMutationQueue.stats(
+        timeout: @retention_queue_snapshot_timeout_ms,
+        include_shards: opts.include_retention_details
+      )
     )
   rescue
     _error -> %{status: "unavailable"}

@@ -73,7 +73,12 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     end
   end
 
-  def stats(timeout \\ 5_000) do
+  def stats(timeout_or_opts \\ 5_000)
+
+  def stats(opts) when is_list(opts) do
+    timeout = Keyword.get(opts, :timeout, 5_000)
+    include_shards? = Keyword.get(opts, :include_shards, true)
+
     case running_shards() do
       [] ->
         %{running: false, pending: 0}
@@ -81,9 +86,11 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
       shards ->
         shards
         |> call_shards(:stats, timeout, &shard_stats_fallback/2)
-        |> aggregate_stats()
+        |> aggregate_stats(include_shards?)
     end
   end
+
+  def stats(timeout), do: stats(timeout: timeout)
 
   def retention_writer_id_for(%Volume{} = volume, camera) when is_binary(camera) do
     shard_index = mutation_shard_index(%{volume: volume, camera: camera}, shard_count())
@@ -878,39 +885,43 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     end)
   end
 
-  defp aggregate_stats(shard_stats) do
+  defp aggregate_stats(shard_stats, include_shards?) do
     stats = Enum.map(shard_stats, &normalize_shard_stats/1)
 
-    aggregate = %{
-      pending: sum_stats(stats, :pending),
-      running: Enum.any?(stats, &Map.get(&1, :running, false)),
-      flushes: sum_stats(stats, :flushes),
-      failures: sum_stats(stats, :failures),
-      appliedMutations: sum_stats(stats, :appliedMutations),
-      upsertedHours: sum_stats(stats, :upsertedHours),
-      addedHours: sum_stats(stats, :addedHours),
-      updatedHours: sum_stats(stats, :updatedHours),
-      deletedHours: sum_stats(stats, :deletedHours),
-      netHoursDelta: sum_stats(stats, :netHoursDelta),
-      walCompactionBypass: Enum.any?(stats, &Map.get(&1, :walCompactionBypass, false)),
-      walCompactionBypassSource: aggregate_string_sources(stats, :walCompactionBypassSource),
-      walAppendFailures: sum_stats(stats, :walAppendFailures),
-      bypassedMutations: sum_stats(stats, :bypassedMutations),
-      walMirrorMutations: sum_stats(stats, :walMirrorMutations),
-      walMirrorHourDeletes: sum_stats(stats, :walMirrorHourDeletes),
-      walMirrorSegmentDeletes: sum_stats(stats, :walMirrorSegmentDeletes),
-      walMirrorHourSummaries: sum_stats(stats, :walMirrorHourSummaries),
-      shardCount: length(stats),
-      flushDelayMs: max_stats(stats, :flushDelayMs),
-      forceFlushMs: max_stats(stats, :forceFlushMs),
-      shards: stats
-    }
+    aggregate =
+      %{
+        pending: sum_stats(stats, :pending),
+        running: Enum.any?(stats, &Map.get(&1, :running, false)),
+        flushes: sum_stats(stats, :flushes),
+        failures: sum_stats(stats, :failures),
+        appliedMutations: sum_stats(stats, :appliedMutations),
+        upsertedHours: sum_stats(stats, :upsertedHours),
+        addedHours: sum_stats(stats, :addedHours),
+        updatedHours: sum_stats(stats, :updatedHours),
+        deletedHours: sum_stats(stats, :deletedHours),
+        netHoursDelta: sum_stats(stats, :netHoursDelta),
+        walCompactionBypass: Enum.any?(stats, &Map.get(&1, :walCompactionBypass, false)),
+        walCompactionBypassSource: aggregate_string_sources(stats, :walCompactionBypassSource),
+        walAppendFailures: sum_stats(stats, :walAppendFailures),
+        bypassedMutations: sum_stats(stats, :bypassedMutations),
+        walMirrorMutations: sum_stats(stats, :walMirrorMutations),
+        walMirrorHourDeletes: sum_stats(stats, :walMirrorHourDeletes),
+        walMirrorSegmentDeletes: sum_stats(stats, :walMirrorSegmentDeletes),
+        walMirrorHourSummaries: sum_stats(stats, :walMirrorHourSummaries),
+        shardCount: length(stats),
+        flushDelayMs: max_stats(stats, :flushDelayMs),
+        forceFlushMs: max_stats(stats, :forceFlushMs)
+      }
+      |> maybe_put_shard_stats(stats, include_shards?)
 
     case Enum.find(stats, &Map.has_key?(&1, :error)) do
       nil -> aggregate
       error_stats -> Map.put(aggregate, :error, Map.get(error_stats, :error))
     end
   end
+
+  defp maybe_put_shard_stats(aggregate, stats, true), do: Map.put(aggregate, :shards, stats)
+  defp maybe_put_shard_stats(aggregate, _stats, false), do: aggregate
 
   defp normalize_shard_stats(%{} = stats), do: stats
   defp normalize_shard_stats(:ok), do: %{pending: 0, running: true}

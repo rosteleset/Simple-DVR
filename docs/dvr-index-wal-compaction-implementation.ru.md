@@ -257,6 +257,8 @@ snapshot flush path, чтобы не потерять tombstone/update.
   доступным как `processRunning=true, status="timeout"`. Обычный status теперь
   запрашивает compact WAL stats без `shards`; полный per-shard payload остаётся
   opt-in через `debug=1`, `walDetails=1` или `includeIndexWalDetails=1`.
+  Retention `indexMutationQueue.shards` тоже hidden-by-default и включается
+  через `debug=1`, `retentionDetails=1` или `includeRetentionDetails=1`.
 - Live canary 2026-06-04:
   - `25/25 @ 60s` подтвердил быстрый status и короткие 2.5-3.5s проходы, но
     дал CPU spikes 39-47%.
@@ -285,6 +287,17 @@ snapshot flush path, чтобы не потерять tombstone/update.
     backlog tick тянули полный WAL stats payload с per-shard details. Follow-up
     fix: compact WAL stats по умолчанию в system status и backlog tick, full
     `shards` только по debug/explicit flag.
+  - Canary `82f8556` подтвердил compact status fix: обычный status отдаёт
+    `hasShards=false`, API держался около 0.22-0.43s вместо 1.25-2.02s,
+    первая compaction сбросила backlog примерно `100MB -> 3MB` за 1.14s,
+    `archiveWriting` держался около 947-961. WAL-specific gate по API/append
+    улучшен, но общий CPU gate всё ещё провален: canary samples давали
+    55-79% CPU. Контрольный no-WAL baseline сразу после cleanup на том же
+    build тоже давал 64-67% CPU при `archiveWriting` 957-961 и delete queue
+    jump до ~15k pending / `activeDeleteTasks=1000`; значит этот CPU fail нельзя
+    честно списывать на WAL status path. Следующий замер должен отделять WAL
+    canary от retention/delete catch-up baseline или отдельно чинить delete
+    queue pressure/backpressure.
 
 ## TODO: снятие текущих ограничений
 
