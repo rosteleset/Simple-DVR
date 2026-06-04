@@ -653,6 +653,29 @@ snapshot flush path, чтобы не потерять tombstone/update.
   вывести отдельную карточку `Direct mux`. Это не добавляет новых обходов
   файлов, камер или `/proc`; используются только counters, уже лежащие в
   runtime ingest stats, собранных для существующей секции `Ingest CPU`.
+- Сервер обновлён на `af9721eca265-20260604202950Z`
+  (`Expose direct mux fallback ingest metrics`). Live `/api/system/ingest_profile`
+  подтвердил, что текущая нагрузка не уходит в fallback:
+  `directMuxModes={"fast":984}`, `totalDirectReorderFallbacksPerSecond=0`,
+  `directReorderFallbackMaxGapMs=0`. Все `984` running streams в profile были
+  `copyAudio=false`, значит активный hotpath - video-only/single-stream direct
+  archive mux, а не AAC interleave/reorder.
+- Benchmark:
+  `/var/lib/sesame-dvr/benchmarks/wal-live-af9721e-20260604T203915Z.json`.
+  Результат: `streams=973/1017 writing`, `memPct=25.45`,
+  `serviceRSS≈4.81 GB`, `nativeRSS≈0.59 GB`, `maxApiSeconds=0.862`,
+  `hostCpuPercentAvg=52.7`. Retention/delete за окно benchmark успевал:
+  `deleteFailures=0`, `indexFailures=0`, физически удалено `≈56.7 GB`,
+  `30046 files`, `650 dirs`, `retentionDeletePendingMax=659`. CPU gate всё
+  ещё не закрыт.
+- Следующий диагностический patch разделяет старый `directReorderNs` на buckets:
+  `directMuxSingleStreamNs`, `directMuxFastMultiStreamNs`,
+  `directMuxReorderFallbackNs`. Причина: после `667ecc2` old
+  `directReorderNs` оборачивает и single-stream fast write, и multi-stream fast
+  write, и fallback flush. Название `reorder` больше не описывает реальную
+  работу; без split buckets Dashboard заставляет искать fallback, которого на
+  live node уже нет. Новый split переиспользует тот же `Instant` вокруг mux
+  write и не добавляет второй таймер в per-packet hotpath.
 
 ## Проверочные контракты
 
@@ -697,6 +720,12 @@ mix test test/sesame_dvr/ingest_profiler_test.exs -> 10 tests, 0 failures
 cargo test --lib (native/sesame_dvr_native) -> 109 tests, 0 failures
 mix test test/sesame_dvr/ingest_profiler_test.exs \
   test/sesame_dvr/system_metrics_history_test.exs -> 17 tests, 0 failures
+mix test test/sesame_dvr/ingest_profiler_test.exs \
+  test/sesame_dvr/web/system_controller_test.exs \
+  test/sesame_dvr/system_metrics_history_test.exs -> 59 tests, 0 failures
+cargo fmt --check (native/sesame_dvr_native) -> ok
+cargo test direct_archive_reorder --lib (native/sesame_dvr_native) -> 2 passed
+cargo test --lib (native/sesame_dvr_native) -> 111 tests, 0 failures
 mix test test/sesame_dvr/ingest_profiler_test.exs \
   test/sesame_dvr/web/system_controller_test.exs \
   test/sesame_dvr/system_metrics_history_test.exs -> 59 tests, 0 failures

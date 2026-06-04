@@ -2664,7 +2664,9 @@
     return compactStageText([
       ["out", `${prefix}DirectOutputOpenMsPerSecond`],
       ["hdr", `${prefix}DirectWriteHeaderMsPerSecond`],
-      ["reorder", `${prefix}DirectReorderMsPerSecond`],
+      ["mux1", `${prefix}DirectMuxSingleStreamMsPerSecond`],
+      ["muxN", `${prefix}DirectMuxFastMultiStreamMsPerSecond`],
+      ["fallback", `${prefix}DirectMuxReorderFallbackMsPerSecond`],
       ["trailer", `${prefix}DirectWriteTrailerMsPerSecond`],
       ["patch", `${prefix}DirectMp4PatchMsPerSecond`],
       ["rename", `${prefix}DirectRenameMsPerSecond`]
@@ -2722,7 +2724,9 @@
       compactStageText([
         ["open", "directSegmentOpenMsPerSecond"],
         ["close", "directSegmentCloseMsPerSecond"],
-        ["reorder", "directReorderMsPerSecond"],
+        ["mux1", "directMuxSingleStreamMsPerSecond"],
+        ["muxN", "directMuxFastMultiStreamMsPerSecond"],
+        ["fallback", "directMuxReorderFallbackMsPerSecond"],
         ["patch", "directMp4PatchMsPerSecond"],
         ["rename", "directRenameMsPerSecond"]
       ], row),

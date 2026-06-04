@@ -163,6 +163,9 @@ defmodule SesameDvr.IngestProfilerTest do
         directWriteHeaderNs: 4_000_000,
         directSegmentCloseNs: 8_000_000,
         directReorderNs: 9_000_000,
+        directMuxSingleStreamNs: 3_000_000,
+        directMuxFastMultiStreamNs: 2_000_000,
+        directMuxReorderFallbackNs: 1_000_000,
         directMuxMode: "reorder_fallback",
         directReorderFallbacks: 1,
         directReorderFallbackMaxGapUs: 2_000,
@@ -200,6 +203,9 @@ defmodule SesameDvr.IngestProfilerTest do
         directWriteHeaderNs: 9_000_000,
         directSegmentCloseNs: 21_000_000,
         directReorderNs: 22_000_000,
+        directMuxSingleStreamNs: 9_000_000,
+        directMuxFastMultiStreamNs: 8_000_000,
+        directMuxReorderFallbackNs: 7_000_000,
         directMuxMode: "reorder_fallback",
         directReorderFallbacks: 3,
         directReorderFallbackMaxGapUs: 5_000,
@@ -229,6 +235,9 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.totalDirectWriteHeaderMsPerSecond > 0
     assert profile.summary.totalDirectSegmentCloseMsPerSecond > 0
     assert profile.summary.totalDirectReorderMsPerSecond > 0
+    assert profile.summary.totalDirectMuxSingleStreamMsPerSecond > 0
+    assert profile.summary.totalDirectMuxFastMultiStreamMsPerSecond > 0
+    assert profile.summary.totalDirectMuxReorderFallbackMsPerSecond > 0
     assert profile.summary.directMuxModes == %{"reorder_fallback" => 1}
     assert profile.summary.totalDirectReorderFallbacksPerSecond > 0
     assert profile.summary.directReorderFallbackMaxGapMs == 5.0

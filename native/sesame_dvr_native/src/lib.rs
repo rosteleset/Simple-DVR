@@ -418,6 +418,9 @@ struct IngestStats {
     direct_write_header_ns: AtomicU64,
     direct_segment_close_ns: AtomicU64,
     direct_reorder_ns: AtomicU64,
+    direct_mux_single_stream_ns: AtomicU64,
+    direct_mux_fast_multi_stream_ns: AtomicU64,
+    direct_mux_reorder_fallback_ns: AtomicU64,
     direct_mux_mode: AtomicUsize,
     direct_reorder_fallbacks: AtomicU64,
     direct_reorder_fallback_max_gap_us: AtomicU64,
@@ -497,6 +500,9 @@ impl IngestStats {
             direct_write_header_ns: AtomicU64::new(0),
             direct_segment_close_ns: AtomicU64::new(0),
             direct_reorder_ns: AtomicU64::new(0),
+            direct_mux_single_stream_ns: AtomicU64::new(0),
+            direct_mux_fast_multi_stream_ns: AtomicU64::new(0),
+            direct_mux_reorder_fallback_ns: AtomicU64::new(0),
             direct_mux_mode: AtomicUsize::new(DirectArchiveMuxMode::Fast.as_usize()),
             direct_reorder_fallbacks: AtomicU64::new(0),
             direct_reorder_fallback_max_gap_us: AtomicU64::new(0),
@@ -1525,6 +1531,20 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         .map_put(
             "directReorderNs",
             stats.direct_reorder_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxSingleStreamNs",
+            stats.direct_mux_single_stream_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxFastMultiStreamNs",
+            stats
+                .direct_mux_fast_multi_stream_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxReorderFallbackNs",
+            stats.direct_mux_reorder_fallback_ns.load(Ordering::Relaxed),
         )?
         .map_put(
             "directMuxMode",
@@ -4815,7 +4835,9 @@ fn write_direct_archive_packet_with_time_base(
     add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
 
     let write_start = Instant::now();
-    let reorder_start = Instant::now();
+    let mux_start = Instant::now();
+    let mux_pending_packet_count = segment.pending_packets.len();
+    let mux_mode_before = segment.mux_mode;
     let result = write_direct_archive_packet_with_reorder(
         packet,
         mapped,
@@ -4831,8 +4853,19 @@ fn write_direct_archive_packet_with_time_base(
         max_duration_multiplier,
         max_sample_duration,
     );
+    let mux_bucket = direct_archive_mux_bucket(
+        mux_pending_packet_count,
+        mapped,
+        mux_mode_before,
+        segment.mux_mode,
+    );
     timeline_state.mux_mode = segment.mux_mode;
-    add_elapsed_ns(&shared.stats.direct_reorder_ns, reorder_start);
+    let mux_elapsed_ns = duration_to_ns(mux_start.elapsed());
+    shared
+        .stats
+        .direct_reorder_ns
+        .fetch_add(mux_elapsed_ns, Ordering::Relaxed);
+    add_direct_archive_mux_bucket_ns(&shared.stats, mux_bucket, mux_elapsed_ns);
     add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
     result
 }
@@ -5131,7 +5164,13 @@ fn close_direct_archive_segment(
     }
 
     {
-        let _reorder_timer = elapsed_counter(&shared.stats.direct_reorder_ns);
+        let mux_start = Instant::now();
+        let mux_bucket = direct_archive_mux_bucket(
+            segment.pending_packets.len(),
+            0,
+            segment.mux_mode,
+            segment.mux_mode,
+        );
         match segment.mux_mode {
             DirectArchiveMuxMode::Fast => flush_direct_archive_fast_packets(
                 &mut segment.pending_packets,
@@ -5152,6 +5191,12 @@ fn close_direct_archive_segment(
                 &mut segment.octx,
             )?,
         }
+        let mux_elapsed_ns = duration_to_ns(mux_start.elapsed());
+        shared
+            .stats
+            .direct_reorder_ns
+            .fetch_add(mux_elapsed_ns, Ordering::Relaxed);
+        add_direct_archive_mux_bucket_ns(&shared.stats, mux_bucket, mux_elapsed_ns);
     }
 
     if should_discard_direct_archive_segment(shared) {
@@ -8320,6 +8365,38 @@ fn write_direct_archive_packet_with_reorder(
         max_duration_multiplier,
         max_duration,
     )
+}
+
+fn direct_archive_mux_bucket(
+    pending_packet_count: usize,
+    mapped: usize,
+    mux_mode_before: DirectArchiveMuxMode,
+    mux_mode_after: DirectArchiveMuxMode,
+) -> DirectArchiveMuxBucket {
+    if mux_mode_before == DirectArchiveMuxMode::ReorderFallback
+        || mux_mode_after == DirectArchiveMuxMode::ReorderFallback
+    {
+        DirectArchiveMuxBucket::ReorderFallback
+    } else if pending_packet_count == 1 && mapped == 0 {
+        DirectArchiveMuxBucket::SingleStream
+    } else {
+        DirectArchiveMuxBucket::FastMultiStream
+    }
+}
+
+enum DirectArchiveMuxBucket {
+    SingleStream,
+    FastMultiStream,
+    ReorderFallback,
+}
+
+fn add_direct_archive_mux_bucket_ns(stats: &IngestStats, bucket: DirectArchiveMuxBucket, ns: u64) {
+    let counter = match bucket {
+        DirectArchiveMuxBucket::SingleStream => &stats.direct_mux_single_stream_ns,
+        DirectArchiveMuxBucket::FastMultiStream => &stats.direct_mux_fast_multi_stream_ns,
+        DirectArchiveMuxBucket::ReorderFallback => &stats.direct_mux_reorder_fallback_ns,
+    };
+    counter.fetch_add(ns, Ordering::Relaxed);
 }
 
 #[allow(clippy::too_many_arguments)]
