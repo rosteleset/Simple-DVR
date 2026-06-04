@@ -60,6 +60,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              maxWorkersSource: "storage_volumes",
              maxTasksPerWorker: 256,
              maxActiveDeleteTasks: 256,
+             effectiveMaxOpsPerDrain: 256,
              completedCacheTtlMs: 3_600_000,
              completedCacheMax: 200_000,
              completedCacheSize: 0,
@@ -628,6 +629,18 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     assert wait_until(
              fn ->
+               %{pending: pending, queuedDeletes: queued_deletes, deletedFiles: deleted_files} =
+                 GenServer.call(pid, :stats, 5_000)
+
+               pending == 2 and queued_deletes == 2 and deleted_files == 3
+             end,
+             150
+           )
+
+    send(pid, :drain)
+
+    assert wait_until(
+             fn ->
                %{pending: pending, activeDeletes: active_deletes, deletedFiles: deleted_files} =
                  GenServer.call(pid, :stats, 5_000)
 
@@ -635,6 +648,60 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              end,
              150
            )
+  end
+
+  test "caps background drain budget to active delete task cap" do
+    parent = self()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_drain_cap_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    put_storage_volumes(root, [{"volume-a", true}])
+    volume_a = Path.join(root, "volume-a")
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_workers: 1,
+         max_ops_per_drain: 10,
+         max_tasks_per_worker: 10,
+         max_active_tasks: 3,
+         delete_fun: fn task ->
+           send(parent, {:delete_started, task.path})
+           {:ok, %{files: 1, dirs: 0, bytes: 7}}
+         end}
+      )
+
+    tasks = Enum.map(1..5, &Path.join(volume_a, "segment-#{&1}.fmp4"))
+
+    Enum.each(tasks, fn path ->
+      :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: path, bytes: 7}})
+    end)
+
+    send(pid, :drain)
+
+    for _index <- 1..3 do
+      assert_receive {:delete_started, _path}, 1_000
+    end
+
+    assert wait_until(fn ->
+             %{
+               pending: pending,
+               queuedDeletes: queued_deletes,
+               activeDeletes: active_deletes,
+               deletedFiles: deleted_files,
+               maxOpsPerDrain: max_ops_per_drain,
+               maxActiveDeleteTasks: max_active_tasks,
+               effectiveMaxOpsPerDrain: effective_max_ops
+             } = GenServer.call(pid, :stats, 5_000)
+
+             pending == 2 and queued_deletes == 2 and active_deletes == 0 and
+               deleted_files == 3 and max_ops_per_drain == 10 and max_active_tasks == 3 and
+               effective_max_ops == 3
+           end)
+
+    refute_receive {:delete_started, _path}, 50
   end
 
   test "default worker removes file batches without per-file missing checks" do
@@ -979,6 +1046,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              maxWorkers: 3,
              maxTasksPerWorker: 44,
              maxActiveDeleteTasks: 88,
+             effectiveMaxOpsPerDrain: 88,
              fastDrainPending: 456,
              fastDrainIntervalMs: 250,
              completedCacheTtlMs: 1,

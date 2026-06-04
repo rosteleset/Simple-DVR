@@ -297,6 +297,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       maxWorkersSource: Atom.to_string(state.max_workers_source),
       maxTasksPerWorker: state.max_tasks_per_worker,
       maxActiveDeleteTasks: state.max_active_tasks,
+      effectiveMaxOpsPerDrain: effective_max_ops_per_drain(state),
       volumeRefreshIntervalMs: state.volume_refresh_interval_ms,
       activeDeletes: active_workers,
       activeDeleteTasks: active_tasks,
@@ -747,7 +748,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp new_drain_budget(state) do
-    %{ops: state.max_ops_per_drain, dirs: state.max_dirs_per_drain}
+    %{ops: effective_max_ops_per_drain(state), dirs: state.max_dirs_per_drain}
   end
 
   defp exhaust_drain_budget(%{drain_budget: nil} = state), do: state
@@ -1294,6 +1295,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp consume_active_task_slots(active_slots, tasks) when is_integer(active_slots) do
     max(active_slots - length(tasks), 0)
   end
+
+  defp effective_max_ops_per_drain(%{max_active_tasks: max_active_tasks} = state)
+       when is_integer(max_active_tasks) and max_active_tasks > 0 do
+    min(state.max_ops_per_drain, max_active_tasks)
+  end
+
+  defp effective_max_ops_per_drain(state), do: state.max_ops_per_drain
 
   defp pending_volume_count(state) do
     state.volume_queues

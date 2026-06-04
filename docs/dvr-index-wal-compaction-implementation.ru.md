@@ -120,11 +120,13 @@
   - `bypassedMutations`.
 - `Retention.DeleteQueue` получил отдельный cap на одновременно активные file
   delete tasks: `max_active_tasks` /
-  `SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_TASKS`. Это не снижает общий
-  backlog budget одного drain, а ограничивает ширину async `rm -f` batches,
-  чтобы live-настройка `maxWorkers=4` не превращалась в ~1000 concurrent file
-  deletes во время retention catch-up. Текущее значение видно в stats как
-  `maxActiveDeleteTasks`.
+  `SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_TASKS`. Этот cap ограничивает
+  ширину async `rm -f` batches и effective background drain budget, чтобы
+  live-настройка `maxWorkers=4` / `maxOpsPerDrain=1000` не превращалась в
+  ~1000 file deletes за один metadata burst во время retention catch-up. Manual
+  `flush/1` остаётся operator/test escape hatch и не переписывает steady-state
+  pacing. Текущие значения видны в stats как `maxActiveDeleteTasks` и
+  `effectiveMaxOpsPerDrain`.
 
 ## Флаги включения
 
@@ -268,8 +270,9 @@ snapshot flush path, чтобы не потерять tombstone/update.
   через `debug=1`, `retentionDetails=1` или `includeRetentionDetails=1`.
 - Для плотных узлов с несколькими delete workers включён отдельный concurrency
   guard: `SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_TASKS` ограничивает
-  суммарное число active file delete tasks во всех async workers. Значение `0`
-  отключает этот guard; default равен `256`.
+  суммарное число active file delete tasks во всех async workers и одновременно
+  caps effective background `maxOpsPerDrain`. Значение `0` отключает этот guard;
+  default равен `256`.
 - Live canary 2026-06-04:
   - `25/25 @ 60s` подтвердил быстрый status и короткие 2.5-3.5s проходы, но
     дал CPU spikes 39-47%.
@@ -319,6 +322,16 @@ snapshot flush path, чтобы не потерять tombstone/update.
     `SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_OPS_PER_DRAIN=1000`; без отдельного
     active-task cap один drain мог запускать сотни file delete задач параллельно.
     Follow-up fix: `maxActiveDeleteTasks` guard в `DeleteQueue`.
+  - Canary `6da3090` подтвердил первую часть delete queue fix: после restart
+    `activeDeleteTasks` больше не превышал 256 вместо прежних ~1000, API держался
+    около 0.2-0.8s, `archiveWriting` восстановился до 955-960, WAL backlog
+    compacted примерно `128MB -> 5MB` за 1.48s, status оставался compact
+    (`walHasShards=false`). Но strict CPU gate всё ещё провален: live
+    `maxOpsPerDrain=1000` позволял нескольким 256-task waves пройти подряд в
+    одном background drain window, и CPU spikes совпадали с очередными drop'ами
+    delete backlog на ~1000 tasks. Follow-up fix: `maxActiveDeleteTasks` теперь
+    также caps effective background drain ops; live stats показывает это как
+    `effectiveMaxOpsPerDrain`.
 
 ## TODO: снятие текущих ограничений
 
@@ -368,11 +381,11 @@ mix test test/sesame_dvr/timelapse/generator_test.exs \
   test/sesame_dvr/web/system_controller_test.exs \
   test/sesame_dvr/ingest/archive_index_queue_test.exs \
   -> 81 tests, 0 failures
-mix test -> 931 tests, 0 failures
-mix test test/sesame_dvr/retention/delete_queue_test.exs -> 23 tests, 0 failures
+mix test -> 932 tests, 0 failures
+mix test test/sesame_dvr/retention/delete_queue_test.exs -> 24 tests, 0 failures
 mix test test/sesame_dvr/retention/delete_queue_test.exs \
   test/sesame_dvr/retention/scheduler_test.exs \
   test/sesame_dvr/web/system_controller_test.exs \
   test/sesame_dvr/storage/index_wal_test.exs \
-  -> 140 tests, 0 failures
+  -> 141 tests, 0 failures
 ```
