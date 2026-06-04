@@ -401,6 +401,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
     audit_conn = conn(:post, "/api/storage/volumes/#{volume.id}/audit") |> Router.call([])
     assert audit_conn.status == 202
 
+    audit_body = Jason.decode!(audit_conn.resp_body)
+
     assert %{
              "storageCatalogJob" => %{
                "id" => audit_job_id,
@@ -408,9 +410,21 @@ defmodule SesameDvr.Web.SystemControllerTest do
                "dryRun" => true,
                "status" => "running",
                "volumeId" => ^volume_id,
-               "progress" => %{"phase" => "queued"}
+               "elapsedMs" => elapsed_ms,
+               "lastProgressAgeMs" => last_progress_age_ms,
+               "progress" => %{"phase" => "queued", "updatedAt" => updated_at}
              }
-           } = Jason.decode!(audit_conn.resp_body)
+           } = audit_body
+
+    assert is_integer(elapsed_ms)
+    assert is_integer(last_progress_age_ms)
+    assert is_binary(updated_at)
+
+    jobs_conn = conn(:get, "/api/storage/catalog-jobs?volume_id=#{volume.id}") |> Router.call([])
+    assert jobs_conn.status == 200
+
+    assert %{"storageCatalogJobs" => jobs} = Jason.decode!(jobs_conn.resp_body)
+    assert Enum.any?(jobs, &(&1["id"] == audit_job_id))
 
     audit_job = wait_storage_catalog_job(audit_job_id)
 
@@ -429,6 +443,14 @@ defmodule SesameDvr.Web.SystemControllerTest do
                }
              }
            } = audit_job
+
+    cancel_completed_conn =
+      conn(:post, "/api/storage/catalog-jobs/#{audit_job_id}/cancel") |> Router.call([])
+
+    assert cancel_completed_conn.status == 409
+
+    assert %{"error" => "storage_catalog_job_not_running", "jobId" => ^audit_job_id} =
+             Jason.decode!(cancel_completed_conn.resp_body)
 
     refute File.exists?(VolumeIndex.path(volume))
 

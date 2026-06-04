@@ -10,6 +10,14 @@ defmodule SesameDvr.Storage.CatalogJobStore do
 
   @max_jobs 100
   @progress_log_interval_ms 5_000
+  @stale_progress_ms 30_000
+  @private_job_keys [
+    :lastProgressLogMs,
+    :lastProgressMonotonicMs,
+    :startedMonotonicMs,
+    :taskMonitor,
+    :taskPid
+  ]
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -32,6 +40,18 @@ defmodule SesameDvr.Storage.CatalogJobStore do
 
   def get(job_id) when is_binary(job_id) do
     GenServer.call(__MODULE__, {:get, job_id})
+  catch
+    :exit, _reason -> {:error, :not_found}
+  end
+
+  def list(filters \\ %{}) do
+    GenServer.call(__MODULE__, {:list, filters})
+  catch
+    :exit, _reason -> []
+  end
+
+  def cancel(job_id) when is_binary(job_id) do
+    GenServer.call(__MODULE__, {:cancel, job_id})
   catch
     :exit, _reason -> {:error, :not_found}
   end
@@ -70,6 +90,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     start_job(state, fn job_id ->
       action = action_name(opts)
       now = now_iso()
+      now_ms = now_ms()
 
       job = %{
         id: job_id,
@@ -80,8 +101,11 @@ defmodule SesameDvr.Storage.CatalogJobStore do
         volumeId: volume_id,
         startedAt: now,
         updatedAt: now,
-        progress: initial_progress(action, volume_id),
-        lastProgressLogMs: System.monotonic_time(:millisecond) - @progress_log_interval_ms
+        lastProgressAt: now,
+        startedMonotonicMs: now_ms,
+        lastProgressMonotonicMs: now_ms,
+        progress: initial_progress(action, volume_id, now),
+        lastProgressLogMs: now_ms - @progress_log_interval_ms
       }
 
       {job, fn -> run_volume_job(job_id, config, volume_id, opts) end}
@@ -92,6 +116,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     start_job(state, fn job_id ->
       action = action_name(opts)
       now = now_iso()
+      now_ms = now_ms()
 
       job = %{
         id: job_id,
@@ -103,10 +128,13 @@ defmodule SesameDvr.Storage.CatalogJobStore do
         cameraName: camera_name,
         startedAt: now,
         updatedAt: now,
+        lastProgressAt: now,
+        startedMonotonicMs: now_ms,
+        lastProgressMonotonicMs: now_ms,
         progress:
-          initial_progress(action, "all")
+          initial_progress(action, "all", now)
           |> Map.put(:cameraName, camera_name),
-        lastProgressLogMs: System.monotonic_time(:millisecond) - @progress_log_interval_ms
+        lastProgressLogMs: now_ms - @progress_log_interval_ms
       }
 
       opts = Keyword.put(opts, :camera_name, camera_name)
@@ -119,6 +147,35 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     case Map.fetch(state.jobs, job_id) do
       {:ok, job} -> {:reply, {:ok, public_job(job)}, state}
       :error -> {:reply, {:error, :not_found}, state}
+    end
+  end
+
+  @impl true
+  def handle_call({:list, filters}, _from, state) do
+    jobs =
+      state.order
+      |> Enum.map(&Map.get(state.jobs, &1))
+      |> Enum.reject(&is_nil/1)
+      |> Enum.filter(&job_matches_filters?(&1, filters))
+      |> Enum.map(&public_job/1)
+
+    {:reply, jobs, state}
+  end
+
+  @impl true
+  def handle_call({:cancel, job_id}, _from, state) do
+    case Map.fetch(state.jobs, job_id) do
+      {:ok, %{status: "running"} = job} ->
+        now = now_iso()
+        job = cancel_job(job, now)
+        log_cancelled(job)
+        {:reply, {:ok, public_job(job)}, put_job(state, job)}
+
+      {:ok, _job} ->
+        {:reply, {:error, :not_running}, state}
+
+      :error ->
+        {:reply, {:error, :not_found}, state}
     end
   end
 
@@ -170,12 +227,15 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     case Map.fetch(state.jobs, job_id) do
       {:ok, %{status: "running"} = job} ->
         now = now_iso()
+        now_ms = now_ms()
 
         job =
           job
           |> Map.put(:updatedAt, now)
-          |> Map.update(:progress, normalize_progress(progress), fn existing ->
-            Map.merge(existing || %{}, normalize_progress(progress))
+          |> Map.put(:lastProgressAt, now)
+          |> Map.put(:lastProgressMonotonicMs, now_ms)
+          |> Map.update(:progress, normalize_progress(progress, now), fn existing ->
+            Map.merge(existing || %{}, normalize_progress(progress, now))
           end)
 
         job = maybe_log_progress(job)
@@ -189,13 +249,30 @@ defmodule SesameDvr.Storage.CatalogJobStore do
   @impl true
   def handle_cast({:complete, job_id, result}, state) do
     case Map.fetch(state.jobs, job_id) do
-      {:ok, job} ->
+      {:ok, %{status: "running"} = job} ->
         now = now_iso()
         job = complete_job(job, result, now)
         log_completed(job)
         {:noreply, put_job(state, job)}
 
+      {:ok, _job} ->
+        {:noreply, state}
+
       :error ->
+        {:noreply, state}
+    end
+  end
+
+  @impl true
+  def handle_info({:DOWN, monitor, :process, _pid, reason}, state) do
+    case find_job_by_monitor(state, monitor) do
+      %{status: "running"} = job when reason not in [:normal, :shutdown] ->
+        now = now_iso()
+        job = complete_job(job, {:error, reason}, now)
+        log_completed(job)
+        {:noreply, put_job(state, job)}
+
+      _other ->
         {:noreply, state}
     end
   end
@@ -210,7 +287,9 @@ defmodule SesameDvr.Storage.CatalogJobStore do
         {job, task_fun} = job_fun.(job_id)
 
         case Task.Supervisor.start_child(SesameDvr.ArchiveTaskSupervisor, task_fun) do
-          {:ok, _pid} ->
+          {:ok, pid} ->
+            monitor = Process.monitor(pid)
+            job = job |> Map.put(:taskPid, pid) |> Map.put(:taskMonitor, monitor)
             log_started(job)
             state = put_job(state, job)
             {:reply, {:ok, public_job(job)}, state}
@@ -269,20 +348,44 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     status = if Map.get(report, :status) == "ok", do: "completed", else: "failed"
 
     job
+    |> clear_task()
     |> Map.put(:status, status)
     |> Map.put(:result, report)
     |> Map.put(:completedAt, now)
     |> Map.put(:updatedAt, now)
+    |> Map.put(:lastProgressAt, now)
+    |> Map.put(:lastProgressMonotonicMs, now_ms())
     |> Map.put(:progress, completed_progress(job, report))
   end
 
   defp complete_job(job, {:error, reason}, now) do
     job
+    |> clear_task()
     |> Map.put(:status, "failed")
     |> Map.put(:error, inspect(reason))
     |> Map.put(:completedAt, now)
     |> Map.put(:updatedAt, now)
+    |> Map.put(:lastProgressAt, now)
+    |> Map.put(:lastProgressMonotonicMs, now_ms())
     |> Map.update(:progress, %{phase: "failed"}, &Map.merge(&1 || %{}, %{phase: "failed"}))
+  end
+
+  defp cancel_job(job, now) do
+    if pid = Map.get(job, :taskPid) do
+      Process.exit(pid, :shutdown)
+    end
+
+    job
+    |> clear_task()
+    |> Map.put(:status, "cancelled")
+    |> Map.put(:cancelledAt, now)
+    |> Map.put(:completedAt, now)
+    |> Map.put(:updatedAt, now)
+    |> Map.put(:lastProgressAt, now)
+    |> Map.put(:lastProgressMonotonicMs, now_ms())
+    |> Map.update(:progress, %{phase: "cancelled"}, fn progress ->
+      Map.merge(progress || %{}, %{phase: "cancelled"})
+    end)
   end
 
   defp completed_progress(job, report) do
@@ -302,7 +405,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
   end
 
   defp maybe_log_progress(job) do
-    now_ms = System.monotonic_time(:millisecond)
+    now_ms = now_ms()
     last_ms = Map.get(job, :lastProgressLogMs, 0)
 
     if now_ms - last_ms >= @progress_log_interval_ms do
@@ -379,6 +482,20 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     )
   end
 
+  defp log_cancelled(job) do
+    EventLogStore.append(:warning, catalog_job_cancelled_message(job), %{
+      source: "storage",
+      event: "storage_volume_catalog_job_cancelled",
+      jobId: job.id,
+      action: job.action,
+      dryRun: job.dryRun,
+      volumeId: job.volumeId,
+      cameraName: Map.get(job, :cameraName),
+      status: job.status,
+      cancelledAt: Map.get(job, :cancelledAt)
+    })
+  end
+
   defp log_completed(%{result: report} = job) do
     volume = Map.get(report, :volume, %{})
     summary = Map.get(report, :summary, %{})
@@ -446,6 +563,14 @@ defmodule SesameDvr.Storage.CatalogJobStore do
 
   defp catalog_job_progress_message(job) do
     "Storage volume catalog job progress: #{job.volumeId}"
+  end
+
+  defp catalog_job_cancelled_message(%{type: "stream_catalog", cameraName: camera_name}) do
+    "Stream catalog job cancelled: #{camera_name}"
+  end
+
+  defp catalog_job_cancelled_message(job) do
+    "Storage volume catalog job cancelled: #{job.volumeId}"
   end
 
   defp storage_volume_catalog_event_message(
@@ -522,15 +647,117 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     %{state | jobs: jobs, order: order}
   end
 
-  defp public_job(job), do: Map.drop(job, [:lastProgressLogMs])
+  defp public_job(job) do
+    job
+    |> put_public_timing()
+    |> Map.drop(@private_job_keys)
+  end
 
-  defp initial_progress(action, volume_id) do
+  defp put_public_timing(job) do
+    current_ms = now_ms()
+    started_ms = Map.get(job, :startedMonotonicMs)
+    last_ms = Map.get(job, :lastProgressMonotonicMs) || started_ms || current_ms
+    end_ms = if Map.get(job, :status) == "running", do: current_ms, else: last_ms
+    elapsed_ms = elapsed_ms(started_ms, end_ms)
+
+    last_progress_age_ms =
+      if Map.get(job, :status) == "running", do: elapsed_ms(last_ms, current_ms), else: 0
+
+    job
+    |> Map.put(:elapsedMs, elapsed_ms)
+    |> Map.put(:lastProgressAgeMs, last_progress_age_ms)
+    |> Map.put(
+      :progressStale,
+      Map.get(job, :status) == "running" and last_progress_age_ms >= @stale_progress_ms
+    )
+    |> Map.put(:etaMs, estimate_eta_ms(job, elapsed_ms))
+  end
+
+  defp elapsed_ms(nil, _end_ms), do: nil
+  defp elapsed_ms(start_ms, end_ms), do: max(end_ms - start_ms, 0)
+
+  defp estimate_eta_ms(%{status: "running"} = job, elapsed_ms) when is_integer(elapsed_ms) do
+    percent = progress_percent(job)
+
+    if percent > 0 and percent < 100 do
+      round(elapsed_ms * (100 - percent) / percent)
+    else
+      nil
+    end
+  end
+
+  defp estimate_eta_ms(_job, _elapsed_ms), do: nil
+
+  defp progress_percent(job) do
+    case job |> Map.get(:progress, %{}) |> Map.get(:percent) do
+      value when is_number(value) ->
+        value * 1.0
+
+      value when is_binary(value) ->
+        case Float.parse(value) do
+          {number, ""} -> number
+          _other -> 0.0
+        end
+
+      _other ->
+        0.0
+    end
+  end
+
+  defp job_matches_filters?(job, filters) do
+    filter_match?(job, filters, :status, ["status"]) and
+      filter_match?(job, filters, :type, ["type"]) and
+      filter_match?(job, filters, :action, ["action"]) and
+      filter_match?(job, filters, :volumeId, ["volumeId", "volume_id"]) and
+      filter_match?(job, filters, :cameraName, ["cameraName", "camera_name"])
+  end
+
+  defp filter_match?(job, filters, field, aliases) do
+    values = filter_values(filters, aliases)
+
+    values == [] or to_string(Map.get(job, field, "")) in values
+  end
+
+  defp filter_values(filters, aliases) when is_map(filters) do
+    aliases
+    |> Enum.find_value(fn key -> Map.get(filters, key) end)
+    |> split_filter_values()
+  end
+
+  defp filter_values(filters, aliases) when is_list(filters) do
+    aliases
+    |> Enum.find_value(fn key ->
+      Keyword.get(filters, String.to_atom(key)) || Keyword.get(filters, key)
+    end)
+    |> split_filter_values()
+  end
+
+  defp filter_values(_filters, _aliases), do: []
+
+  defp split_filter_values(nil), do: []
+
+  defp split_filter_values(value) when is_list(value) do
+    value
+    |> Enum.flat_map(&split_filter_values/1)
+    |> Enum.uniq()
+  end
+
+  defp split_filter_values(value) do
+    value
+    |> to_string()
+    |> String.split(",", trim: true)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 in ["", "all", "any"]))
+  end
+
+  defp initial_progress(action, volume_id, now) do
     limits = VolumeIndex.concurrency_limits()
 
     %{
       phase: "queued",
       action: action,
       volumeId: volume_id,
+      updatedAt: now,
       percent: 0,
       camerasDone: 0,
       camerasTotal: 0,
@@ -600,10 +827,25 @@ defmodule SesameDvr.Storage.CatalogJobStore do
 
   defp parse_concurrency(_value), do: nil
 
-  defp normalize_progress(progress) do
+  defp normalize_progress(progress, now) do
     progress
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
     |> Map.new()
+    |> Map.put(:updatedAt, now)
+  end
+
+  defp clear_task(job) do
+    if monitor = Map.get(job, :taskMonitor) do
+      Process.demonitor(monitor, [:flush])
+    end
+
+    Map.drop(job, [:taskPid, :taskMonitor])
+  end
+
+  defp find_job_by_monitor(state, monitor) do
+    state.jobs
+    |> Map.values()
+    |> Enum.find(&(Map.get(&1, :taskMonitor) == monitor))
   end
 
   defp compact_event_meta(meta) do
@@ -622,5 +864,9 @@ defmodule SesameDvr.Storage.CatalogJobStore do
 
   defp now_iso do
     DateTime.utc_now() |> DateTime.to_iso8601()
+  end
+
+  defp now_ms do
+    System.monotonic_time(:millisecond)
   end
 end
