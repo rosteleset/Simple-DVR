@@ -867,6 +867,70 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            end)
   end
 
+  test "directory-only backlog refills freed directory slots before all workers finish" do
+    parent = self()
+    release_ref = make_ref()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_dir_refill_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    put_storage_volumes(root, [
+      {"volume-a", true},
+      {"volume-b", true}
+    ])
+
+    a_first = Path.join([root, "volume-a", "segments", "cam-a", "2026", "06", "04", "10"])
+    a_second = Path.join([root, "volume-a", "segments", "cam-b", "2026", "06", "04", "10"])
+    b_first = Path.join([root, "volume-b", "segments", "cam-c", "2026", "06", "04", "10"])
+    b_second = Path.join([root, "volume-b", "segments", "cam-d", "2026", "06", "04", "10"])
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         fast_drain_interval_ms: 10,
+         max_workers: 2,
+         max_active_dirs: 2,
+         max_active_dirs_per_volume: 1,
+         max_dirs_per_drain: 2,
+         delete_fun: fn task ->
+           send(parent, {:delete_started, task.path, self()})
+
+           receive do
+             ^release_ref -> {:ok, %{files: 0, dirs: 1, bytes: 7}}
+           after
+             5_000 -> {:error, :test_timeout}
+           end
+         end}
+      )
+
+    Enum.each([a_first, b_first, a_second, b_second], fn path ->
+      :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: path, bytes: 7}})
+    end)
+
+    send(pid, :drain)
+
+    assert_receive {:delete_started, ^a_first, a_first_worker}, 1_000
+    assert_receive {:delete_started, ^b_first, b_first_worker}, 1_000
+    refute_receive {:delete_started, ^a_second, _pid}, 100
+
+    send(a_first_worker, release_ref)
+    assert_receive {:delete_started, ^a_second, a_second_worker}, 1_000
+
+    send(b_first_worker, release_ref)
+    assert_receive {:delete_started, ^b_second, b_second_worker}, 1_000
+
+    send(a_second_worker, release_ref)
+    send(b_second_worker, release_ref)
+
+    assert wait_until(fn ->
+             %{pending: pending, activeDeletes: active_deletes, deletedDirs: deleted_dirs} =
+               GenServer.call(pid, :stats, 5_000)
+
+             pending == 0 and active_deletes == 0 and deleted_dirs == 4
+           end)
+  end
+
   test "directory cap does not block file deletes from other volumes" do
     parent = self()
     release_ref = make_ref()

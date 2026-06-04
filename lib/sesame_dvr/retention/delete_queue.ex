@@ -823,8 +823,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
       map_size(state.tasks) == 0 and map_size(state.inflight) == 0 ->
         %{state | drain_budget: nil}
 
-      map_size(state.tasks) > 0 and map_size(state.inflight) == 0 and
-          drain_batch_blocked?(state) ->
+      map_size(state.tasks) > 0 and drain_batch_blocked?(state) and
+          blocked_drain_should_reschedule?(state) ->
         state
         |> Map.put(:drain_budget, nil)
         |> schedule_drain()
@@ -841,6 +841,22 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp drain_batch_blocked?(state) do
     drain_budget_exhausted?(state) or
       dir_only_queue_with_exhausted_dir_budget?(state)
+  end
+
+  defp blocked_drain_should_reschedule?(state) do
+    map_size(state.inflight) == 0 or dir_only_backlog_can_use_freed_dir_slot?(state)
+  end
+
+  defp dir_only_backlog_can_use_freed_dir_slot?(state) do
+    dir_only_queue_with_exhausted_dir_budget?(state) and active_dir_slot_available?(state)
+  end
+
+  defp active_dir_slot_available?(state) do
+    case active_dir_slots(state) do
+      :unbounded -> true
+      slots when is_integer(slots) -> slots > 0
+      _other -> false
+    end
   end
 
   defp dir_only_queue_with_exhausted_dir_budget?(%{drain_budget: %{dirs: dirs}} = state)

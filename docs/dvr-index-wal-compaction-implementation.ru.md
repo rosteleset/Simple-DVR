@@ -446,6 +446,27 @@ snapshot flush path, чтобы не потерять tombstone/update.
     `maxDirsPerDrain=240`, `fastDrainPending=1`, `fastDrainIntervalMs=250`
     довёл `pending` до 0 без роста CPU. Durable fix: dir-only backlog должен
     оставаться на fast drain, не увеличивая одновременный `rm -rf` per volume.
+  - Follow-up stop-state debug на `cb9e145` показал ещё один хвостовой limiter:
+    после запуска `effectiveMaxDirsPerDrain=12` dir workers очередь ждала
+    завершения всей волны, прежде чем выдать новый dir budget. Из-за разной
+    длительности `rm -rf(hour)` активность деградировала `12 -> 5 -> 1`, хотя
+    pending dirs оставались на всех 12 volumes и per-volume slots уже
+    освободились. Durable fix: если остался dir-only backlog, dir budget
+    исчерпан и появился свободный dir slot, `DeleteQueue` планирует следующий
+    fast drain, не дожидаясь `inflight == 0`. Это сохраняет caps
+    `maxActiveDirDeletes` / `maxActiveDirDeletesPerVolume`, но держит
+    разрешённый параллелизм заполненным.
+  - В этом же live-состоянии мешал старый env scheduler backpressure:
+    `SESAME_DVR_RETENTION_DELETE_BACKLOG_PAUSE_PENDING=3000`,
+    `RESUME_PENDING=1000`, `HARD_PAUSE_PENDING=20000`,
+    `DELETE_BACKLOG_CURSOR_CATCHUP_DELAY_MS=60000`. При stop-state и
+    `pending≈2311` scheduler уже уходил в `paused/delete_backlog` на 60s, хотя
+    физическая очередь ещё активно освобождала место. Runtime maintenance
+    workaround для остановленных потоков: временно вернуть thresholds к
+    `50000/10000/250000` и короткий catch-up delay, чтобы planner не работал
+    волнами. Перед mixed write+delete canary эти значения надо явно выбрать как
+    production/backpressure профиль, а не оставлять аварийный stop-state
+    профиль молча.
 
 ## TODO: снятие текущих ограничений
 
