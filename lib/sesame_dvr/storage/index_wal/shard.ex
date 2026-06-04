@@ -196,14 +196,24 @@ defmodule SesameDvr.Storage.IndexWal.Shard do
 
     cond do
       offset <= 0 ->
-        {:ok, trim_result(state, 0, 0, 0, false)}
+        {:ok, untrimmed_result(state)}
 
       offset < min_bytes and File.exists?(state.path) ->
-        {:ok, trim_result(state, 0, 0, 0, false)}
+        {:ok, untrimmed_result(state)}
 
       true ->
         trim_checkpointed_file(state, checkpoint, offset)
     end
+  end
+
+  defp untrimmed_result(state) do
+    file_bytes =
+      case RawFileIO.stat(state.path) do
+        {:ok, %{size: size}} when is_integer(size) and size >= 0 -> size
+        _missing_or_error -> 0
+      end
+
+    trim_result(state, file_bytes, 0, file_bytes, false)
   end
 
   defp trim_checkpointed_file(state, checkpoint, offset) do

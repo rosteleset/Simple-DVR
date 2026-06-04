@@ -424,6 +424,21 @@ snapshot flush path, чтобы не потерять tombstone/update.
     Следующий hotfix переносит bounded timelapse cleanup из `568b97b` на текущую
     scheduler architecture: timelapse cleanup остаётся bounded, но больше не
     находится в hot path каждого archive catch-up tick.
+  - Stop-state WAL/compaction debug 2026-06-04 после остановки всех streams
+    (`runtimeOn=0/archiveWriting=0`) показал, что WAL/compactor можно поднять
+    runtime без restart сервиса, но старый `trim_compacted` path ломал
+    `walBacklog`: при `offset < trim_min_bytes` shard возвращал
+    `fileBytes=0/tailBytes=0`, и `IndexWal` затирал internal
+    `wal_file_bytes_by_shard`, хотя `shard-*.wal` оставались на диске. Fix:
+    skipped trim должен возвращать текущий размер файла как tail, чтобы backlog
+    stats не становились ложным empty WAL.
+  - В этом же stop-state `maxHours/maxCameras=5/5` безопасен, но слишком медленно
+    сходится для catch-up: около 2 KB checkpoint за run при 120-300ms. Runtime
+    `50/50` давал около 20 KB за 0.6-1.2s; `200/200` около 80 KB за 2.6-4.5s;
+    `500/500` около 202 KB за 5-7s, где основная цена была в
+    `materialized.phase_micros.volume_indexes`. Для live write pressure прежние
+    5/5 defaults остаются safer, а для maintenance/stop-state нужен отдельный
+    профиль compaction batch.
 
 ## TODO: снятие текущих ограничений
 

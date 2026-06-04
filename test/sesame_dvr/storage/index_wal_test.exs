@@ -619,6 +619,46 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert appended.filename == "3000.fmp4"
   end
 
+  test "trim below min_bytes preserves WAL backlog stats", %{root: root} do
+    name = Module.concat(__MODULE__, "TrimSkippedWal#{System.unique_integer([:positive])}")
+    start_supervised!({IndexWal, name: name, root: root, shard_count: 1, maintain_overlay: false})
+
+    first = mutation(:segment_added, generation: 1, filename: "1000.fmp4")
+    second = mutation(:segment_added, generation: 2, filename: "2000.fmp4")
+    first_bytes = IO.iodata_length(Shard.encode_record!(first))
+
+    assert {:ok, %{mutations: 2, bytes: total_bytes}} = IndexWal.append(name, [first, second])
+    assert :ok = IndexWal.checkpoint(name, 0, first_bytes, metadata: %{snapshot: "first"})
+
+    assert {:ok,
+            %{
+              trimmedBytes: 0,
+              tailBytes: ^total_bytes,
+              trimmedShards: 0,
+              results: [
+                %{
+                  fileBytes: ^total_bytes,
+                  trimmedBytes: 0,
+                  tailBytes: ^total_bytes,
+                  checkpointReset: false
+                }
+              ]
+            }} = IndexWal.trim_compacted(name, min_bytes: first_bytes + 1)
+
+    pending_bytes = total_bytes - first_bytes
+
+    assert %{
+             walBacklog: %{
+               fileBytes: ^total_bytes,
+               checkpointedBytes: ^first_bytes,
+               pendingBytes: ^pending_bytes
+             }
+           } = IndexWal.stats(name, include_shards: false)
+
+    assert %{0 => %{offset: ^first_bytes, metadata: %{snapshot: "first"}}} =
+             IndexWal.checkpoints(name)
+  end
+
   test "trim compacted WAL resets stale checkpoint when shard file is missing", %{root: root} do
     name = Module.concat(__MODULE__, "TrimMissingWal#{System.unique_integer([:positive])}")
     start_supervised!({IndexWal, name: name, root: root, shard_count: 1})
