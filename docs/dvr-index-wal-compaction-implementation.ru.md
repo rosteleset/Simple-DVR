@@ -498,6 +498,37 @@ snapshot flush path, чтобы не потерять tombstone/update.
     `:deleted_hours` entries, оставляя дешёвые `:known_camera` summaries.
     TTL-prune переведён с `:ets.match_object` на `:ets.select_delete`, чтобы не
     копировать большие values из ETS в process heap.
+  - Staged start 2026-06-04 после возврата production delete/runtime profile
+    показал два отдельных наблюдения, которые нельзя смешивать:
+    `runtimeOn/archiveWriting/API/retention` могут выглядеть нормально, пока
+    `storageArchiveWriteBytesPerSecond` уже провалился. При `runtimeOn=900`
+    до диагностического окна archive commit rate был около `265-305 MB/s`,
+    затем после серии тяжёлых `ingest_profile?cpu=aggregate&cpuSampleIntervalMs=1000`
+    появились status gaps/timeouts и history упал до `105 MB/s`, затем
+    `63-73 MB/s` при `archiveWriting≈839-849`. Дальнейшие 1000/1017 runtime
+    держали `archiveWriting≈923-949`, но прямые дельты
+    `diskFlow.archiveWrittenBytes` были только около `148-163 MB/s`. Откат
+    хвоста обратно к 800 runtime стабилизировал API/retention, но archive rate
+    сразу не вернулся к прежним `~280-305 MB/s`; позже он плавно разогнался до
+    `~180-222 MB/s`. Вывод для benchmark gate: `archiveWriting >= 900` сам по
+    себе не доказывает, что запись успевает; нужно дополнительно смотреть
+    `diskFlow.archiveWrittenBytes` delta/history `storageArchiveWriteBytesPerSecond`
+    и трактовать эту метрику как скорость закрытых/скоммиченных archive
+    segments, а не мгновенный `write(2)` throughput.
+  - В этом же окне dashboard начал показывать `Ingest 0%`, хотя live `ps` по
+    `dvr:*` native threads давал около `1990 core%` (`~31%` host CPU на 64
+    ядрах). Причина была не во frontend: `/api/system/history` реально писал
+    `ingestCpuPercent=0.0`, а весь service CPU попадал в `BEAM other`.
+    Aggregate sampler в `IngestProfiler` считал native CPU как дельту общей
+    суммы jiffies по текущему набору `dvr:*` threads. При churn native threads
+    эта сумма может уменьшиться: старый thread с большим accumulated CPU уже
+    исчез, новый thread появился с маленьким счётчиком. Старый код превращал
+    отрицательную дельту в `0`, кэшировал этот `0`, и dashboard рисовал ложный
+    провал. Durable fix: хранить `by_tid` в aggregate sample и считать только
+    положительные per-TID deltas для threads, присутствующих в двух соседних
+    samples; если matched threads нет, использовать cached summary/unknown, а
+    не изобретать ноль. Это сохраняет дешёвый aggregate path без per-stream
+    `/proc` walk и не маскирует реальный CPU как `BEAM other`.
 
 ## TODO: снятие текущих ограничений
 
@@ -563,4 +594,6 @@ mix test test/sesame_dvr/retention/delete_queue_test.exs \
   test/sesame_dvr/retention/scheduler_test.exs \
   test/sesame_dvr/web/system_controller_test.exs \
   -> 83 tests, 0 failures
+mix test test/sesame_dvr/ingest_profiler_test.exs -> 8 tests, 0 failures
+mix test test/sesame_dvr/system_metrics_history_test.exs -> 7 tests, 0 failures
 ```

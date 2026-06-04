@@ -337,4 +337,36 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.nativeThreadCpuPercent == 12.34
     assert profile.summary.sampledCpuStreams == 10
   end
+
+  test "aggregate native CPU sums positive per-thread deltas when the active thread set changes" do
+    previous_sample = %{
+      thread_count: 2,
+      cpu_time_jiffies: 1_100,
+      by_tid: %{101 => 100, 102 => 1_000}
+    }
+
+    current_sample = %{
+      thread_count: 2,
+      cpu_time_jiffies: 160,
+      by_tid: %{101 => 130, 103 => 30}
+    }
+
+    assert IngestProfiler.native_thread_cpu_percent_for_test(
+             current_sample,
+             previous_sample,
+             2_000,
+             1_000,
+             4
+           ) == 12.0
+
+    assert is_nil(
+             IngestProfiler.native_thread_cpu_percent_for_test(
+               %{thread_count: 1, cpu_time_jiffies: 10, by_tid: %{201 => 10}},
+               previous_sample,
+               2_000,
+               1_000,
+               4
+             )
+           )
+  end
 end

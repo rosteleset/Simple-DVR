@@ -166,8 +166,8 @@ defmodule SesameDvr.IngestProfiler do
 
       cpu_percent =
         native_thread_cpu_percent(
-          sample.cpu_time_jiffies,
-          Map.get(previous || %{}, :cpu_time_jiffies),
+          sample,
+          previous,
           aggregate_total,
           Map.get(previous || %{}, :aggregate_total),
           logical_cores
@@ -203,35 +203,92 @@ defmodule SesameDvr.IngestProfiler do
       }
   end
 
-  defp native_thread_cpu_percent(current_cpu, previous_cpu, current_total, previous_total, cores)
-       when is_integer(current_cpu) and is_integer(previous_cpu) and is_integer(current_total) and
+  defp native_thread_cpu_percent(
+         current_sample,
+         previous_sample,
+         current_total,
+         previous_total,
+         cores
+       )
+       when is_map(current_sample) and is_map(previous_sample) and is_integer(current_total) and
               is_integer(previous_total) and current_total > previous_total and is_integer(cores) and
               cores > 0 do
-    current_cpu
-    |> Kernel.-(previous_cpu)
-    |> max(0)
-    |> Kernel./(current_total - previous_total)
-    |> Kernel.*(cores * 100)
-    |> min(cores * 100)
+    case native_thread_cpu_delta(current_sample, previous_sample) do
+      delta when is_integer(delta) ->
+        delta
+        |> Kernel./(current_total - previous_total)
+        |> Kernel.*(cores * 100)
+        |> min(cores * 100)
+
+      _other ->
+        nil
+    end
   end
 
   defp native_thread_cpu_percent(
-         _current_cpu,
-         _previous_cpu,
+         _current_sample,
+         _previous_sample,
          _current_total,
          _previous_total,
          _cores
        ),
        do: nil
 
+  defp native_thread_cpu_delta(%{by_tid: current_by_tid}, %{by_tid: previous_by_tid})
+       when is_map(current_by_tid) and is_map(previous_by_tid) do
+    current_by_tid
+    |> Enum.reduce({0, 0}, fn {tid, current_cpu}, {matched, total_delta} ->
+      previous_cpu = Map.get(previous_by_tid, tid)
+
+      if is_integer(current_cpu) and is_integer(previous_cpu) and current_cpu >= previous_cpu do
+        {matched + 1, total_delta + current_cpu - previous_cpu}
+      else
+        {matched, total_delta}
+      end
+    end)
+    |> case do
+      {matched, total_delta} when matched > 0 -> total_delta
+      _other -> nil
+    end
+  end
+
+  defp native_thread_cpu_delta(
+         %{cpu_time_jiffies: current_cpu},
+         %{cpu_time_jiffies: previous_cpu}
+       )
+       when is_integer(current_cpu) and is_integer(previous_cpu) and current_cpu >= previous_cpu do
+    current_cpu - previous_cpu
+  end
+
+  defp native_thread_cpu_delta(_current_sample, _previous_sample), do: nil
+
+  @doc false
+  def native_thread_cpu_percent_for_test(
+        current_sample,
+        previous_sample,
+        current_total,
+        previous_total,
+        cores
+      ) do
+    native_thread_cpu_percent(
+      current_sample,
+      previous_sample,
+      current_total,
+      previous_total,
+      cores
+    )
+  end
+
   defp native_thread_cpu_sample do
     System.pid()
     |> beam_task_stats()
-    |> Enum.reduce(%{thread_count: 0, cpu_time_jiffies: 0}, fn
-      %{comm: "dvr:" <> _rest, cpu_time_jiffies: cpu_time}, acc when is_integer(cpu_time) ->
+    |> Enum.reduce(%{thread_count: 0, cpu_time_jiffies: 0, by_tid: %{}}, fn
+      %{comm: "dvr:" <> _rest, tid: tid, cpu_time_jiffies: cpu_time}, acc
+      when is_integer(tid) and is_integer(cpu_time) ->
         %{
           thread_count: acc.thread_count + 1,
-          cpu_time_jiffies: acc.cpu_time_jiffies + cpu_time
+          cpu_time_jiffies: acc.cpu_time_jiffies + cpu_time,
+          by_tid: Map.put(acc.by_tid, tid, cpu_time)
         }
 
       _other, acc ->
