@@ -13,6 +13,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Writer
+  alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
@@ -1386,6 +1387,51 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     assert [%{"name" => name, "cpuTimeJiffies" => nil}] = profile["streams"]
     assert name == camera.name
+  end
+
+  test "system stream counts include recent native ingest activity" do
+    camera = %Camera{
+      name: "system_metrics_recent_ingest_#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid/recent-ingest",
+      enabled: true
+    }
+
+    old_config = Store.get()
+    DiskFlowMetrics.reset!()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      RuntimeState.clear_status(camera.name)
+      DiskFlowMetrics.reset!()
+    end)
+
+    :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
+
+    RuntimeState.put_status(camera.name, %{
+      running: true,
+      ingest_producer: "ffmpeg_nif",
+      ingest_stats: %{
+        lastPacketUnixMs: System.system_time(:millisecond),
+        packetsTotal: 10,
+        bytesIn: 1024,
+        writePacketNs: 1
+      }
+    })
+
+    snapshot =
+      SystemMetrics.snapshot(
+        cache_ttl_ms: 0,
+        include_process_samples: false,
+        include_os_processes: false,
+        include_beam_processes: false,
+        include_beam_state_size: false,
+        include_archive_orphans: false,
+        include_disks: false
+      )
+
+    assert snapshot.streams.runtimeOn == 1
+    assert snapshot.streams.archiveWriting == 1
+    assert snapshot.streams.archiveNotWriting == 0
   end
 
   test "serves cached ingest CPU profile for dashboard polling" do

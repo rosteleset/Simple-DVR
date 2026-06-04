@@ -139,6 +139,22 @@
   default `1`. Один dir task может удалить целый hour-dir, поэтому он тяжелее
   одного file task; live stats показывает `activeDirDeletes`,
   `maxActiveDirDeletes` и `effectiveMaxDirsPerDrain`.
+- Для recursive directory deletes добавлен отдельный per-volume guard:
+  `max_active_dirs_per_volume` /
+  `SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_DIRS_PER_VOLUME`, default `1`.
+  Причина не в CPU самого `DeleteQueue`, а в конкуренции `rm -rf(hour)` с
+  archive writers за metadata/journal path конкретного диска. Глобальный
+  `max_active_dirs` задаёт общий ceiling, а per-volume guard не даёт нескольким
+  тяжелым dir deletes одновременно ударить в один storage volume. Если оператор
+  сознательно хочет прежнее поведение, его можно включить явным значением `>1`.
+- `SystemMetrics.streams.archiveWriting` больше не полагается только на
+  `DiskFlowMetrics.archive_commit` cache. Этот cache может быть неполным после
+  live runtime perturbation, хотя `/api/streams` уже видит свежие
+  `archiveStatus.writing=true` по indexed/latest ingest activity. Snapshot
+  теперь считает поток пишущим, если runtime running и есть свежий
+  `ingest_stats.lastPacketUnixMs` с обработанными packet/bytes/write counters.
+  Это сохраняет `/api/system/status` cheap, но убирает ложный fail benchmark
+  gate по `archiveWriting`.
 
 ## Флаги включения
 
@@ -367,6 +383,23 @@ snapshot flush path, чтобы не потерять tombstone/update.
     hot path WAL under 950+ archive writers, а не размер compactor batch.
     Follow-up fix: выключать live overlay maintenance/refresh, пока read overlay
     выключен.
+  - Live retention recovery после `94156b4`: агрессивный runtime
+    `maxWorkers=32/maxActiveDirDeletes=16/fastDrain=1s` сначала быстро снижал
+    backlog, но затем дал `/api/system/status` 3.6-10s и просадку
+    `archiveWriting` ниже 900 при низком BEAM CPU. Это подтвердило, что главный
+    лимит при write+delete - filesystem I/O/metadata contention, а не
+    retention scheduler CPU. Runtime `maxActiveDirDeletes=2` вернул API к
+    ~0.24-0.32s и `archiveWriting` к ~946-950, но физическое освобождение места
+    стало медленнее входящей записи. Поэтому следующий code fix - не просто
+    снижать глобальный dir cap, а распределять recursive deletes по volume через
+    `max_active_dirs_per_volume=1`.
+  - Во время этой же проверки `/api/system/status` показывал
+    `streams.archiveWriting≈460`, а `/api/streams` по `archiveStatus.writing`
+    показывал ≈953. Расхождение оказалось в источнике метрики: system snapshot
+    считал только `DiskFlowMetrics.archive_writing?`, а stream list учитывал
+    свежую runtime ingest activity. Исправление `SystemMetrics` нужно для
+    честного live gate; иначе benchmark мог считать 900+ stream условие
+    проваленным при реально пишущих потоках.
 
 ## TODO: снятие текущих ограничений
 
@@ -427,4 +460,9 @@ mix test test/sesame_dvr/retention/delete_queue_test.exs \
   test/sesame_dvr/web/system_controller_test.exs \
   test/sesame_dvr/storage/index_wal_test.exs \
   -> 154 tests, 0 failures
+mix test test/sesame_dvr/retention/delete_queue_test.exs -> 29 tests, 0 failures
+mix test test/sesame_dvr/retention/delete_queue_test.exs \
+  test/sesame_dvr/retention/scheduler_test.exs \
+  test/sesame_dvr/web/system_controller_test.exs \
+  -> 83 tests, 0 failures
 ```

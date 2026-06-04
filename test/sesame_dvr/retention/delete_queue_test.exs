@@ -19,6 +19,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_TASKS_PER_WORKER",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_TASKS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_DIRS",
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_DIRS_PER_VOLUME",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_PENDING",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_INTERVAL_MS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_VOLUME_REFRESH_INTERVAL_MS",
@@ -63,6 +64,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              maxActiveDeleteTasks: 256,
              effectiveMaxOpsPerDrain: 256,
              maxActiveDirDeletes: 1,
+             maxActiveDirDeletesPerVolume: 1,
              effectiveMaxDirsPerDrain: 1,
              completedCacheTtlMs: 3_600_000,
              completedCacheMax: 200_000,
@@ -904,6 +906,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
          drain_interval_ms: 60_000,
          max_workers: 4,
          max_active_dirs: 2,
+         max_active_dirs_per_volume: 2,
          max_dirs_per_drain: 4,
          delete_fun: fn task ->
            send(parent, {:delete_started, task.path, self()})
@@ -940,6 +943,83 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
                GenServer.call(pid, :stats, 5_000)
 
              pending == 0 and active_deletes == 0 and deleted_dirs == 2
+           end)
+  end
+
+  test "caps active directory deletes per volume while keeping other volumes dispatchable" do
+    parent = self()
+    release_ref = make_ref()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_dir_volume_cap_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    put_storage_volumes(root, [
+      {"volume-a", true},
+      {"volume-b", true}
+    ])
+
+    a_first = Path.join([root, "volume-a", "segments", "cam-a", "2026", "06", "04", "10"])
+    a_second = Path.join([root, "volume-a", "segments", "cam-b", "2026", "06", "04", "10"])
+    b_first = Path.join([root, "volume-b", "segments", "cam-c", "2026", "06", "04", "10"])
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_workers: 4,
+         max_active_dirs: 4,
+         max_active_dirs_per_volume: 1,
+         max_dirs_per_drain: 4,
+         delete_fun: fn task ->
+           send(parent, {:delete_started, task.path, self()})
+
+           receive do
+             ^release_ref -> {:ok, %{files: 0, dirs: 1, bytes: 7}}
+           after
+             5_000 -> {:error, :test_timeout}
+           end
+         end}
+      )
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: a_first, bytes: 7}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: a_second, bytes: 7}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: b_first, bytes: 7}})
+
+    send(pid, :drain)
+
+    assert_receive {:delete_started, ^a_first, first_worker}, 1_000
+    assert_receive {:delete_started, ^b_first, second_worker}, 1_000
+    refute_receive {:delete_started, ^a_second, _pid}, 100
+
+    assert %{
+             pending: 3,
+             queuedDeletes: 1,
+             activeDeletes: 2,
+             activeDirDeletes: 2,
+             maxActiveDirDeletes: 4,
+             maxActiveDirDeletesPerVolume: 1
+           } = GenServer.call(pid, :stats, 5_000)
+
+    send(second_worker, release_ref)
+
+    assert wait_until(fn ->
+             %{pending: pending, activeDeletes: active_deletes, deletedDirs: deleted_dirs} =
+               GenServer.call(pid, :stats, 5_000)
+
+             pending == 2 and active_deletes == 1 and deleted_dirs == 1
+           end)
+
+    refute_receive {:delete_started, ^a_second, _pid}, 100
+
+    send(first_worker, release_ref)
+    assert_receive {:delete_started, ^a_second, last_worker}, 1_000
+    send(last_worker, release_ref)
+
+    assert wait_until(fn ->
+             %{pending: pending, activeDeletes: active_deletes, deletedDirs: deleted_dirs} =
+               GenServer.call(pid, :stats, 5_000)
+
+             pending == 0 and active_deletes == 0 and deleted_dirs == 3
            end)
   end
 
@@ -1267,6 +1347,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_TASKS_PER_WORKER", "44")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_TASKS", "88")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_DIRS", "2")
+    System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_DIRS_PER_VOLUME", "3")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_PENDING", "456")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_INTERVAL_MS", "250")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_COMPLETED_CACHE_TTL_MS", "1")
@@ -1288,6 +1369,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              maxActiveDeleteTasks: 88,
              effectiveMaxOpsPerDrain: 88,
              maxActiveDirDeletes: 2,
+             maxActiveDirDeletesPerVolume: 3,
              effectiveMaxDirsPerDrain: 2,
              fastDrainPending: 456,
              fastDrainIntervalMs: 250,

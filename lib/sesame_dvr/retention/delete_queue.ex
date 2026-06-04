@@ -25,6 +25,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   @default_max_tasks_per_worker 256
   @default_max_active_tasks @default_max_tasks_per_worker
   @default_max_active_dirs 1
+  @default_max_active_dirs_per_volume 1
   @default_fast_drain_pending 5_000
   @default_fast_drain_interval_ms 3_000
   @default_volume_refresh_interval_ms 5_000
@@ -201,6 +202,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
             @default_max_active_dirs,
             0
           ),
+        max_active_dirs_per_volume:
+          option_int(
+            opts,
+            :max_active_dirs_per_volume,
+            :retention_delete_queue_max_active_dirs_per_volume,
+            @default_max_active_dirs_per_volume,
+            0
+          ),
         fast_drain_pending:
           option_int(
             opts,
@@ -309,6 +318,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       maxActiveDeleteTasks: state.max_active_tasks,
       effectiveMaxOpsPerDrain: effective_max_ops_per_drain(state),
       maxActiveDirDeletes: state.max_active_dirs,
+      maxActiveDirDeletesPerVolume: state.max_active_dirs_per_volume,
       effectiveMaxDirsPerDrain: effective_max_dirs_per_drain(state),
       volumeRefreshIntervalMs: state.volume_refresh_interval_ms,
       activeDeletes: active_workers,
@@ -699,28 +709,49 @@ defmodule SesameDvr.Retention.DeleteQueue do
     available = max(state.max_workers - map_size(state.inflight), 0)
     active_slots = active_task_slots(state)
     dir_slots = active_dir_slots(state)
-    state |> dispatch_next(available, active_slots, dir_slots) |> finish_drain_batch()
+    dir_volume_counts = inflight_dir_volume_counts(state)
+
+    state
+    |> dispatch_next(available, active_slots, dir_slots, dir_volume_counts)
+    |> finish_drain_batch()
   end
 
-  defp dispatch_next(state, available, _active_slots, _dir_slots) when available <= 0, do: state
-  defp dispatch_next(state, _available, 0, _dir_slots), do: state
+  defp dispatch_next(state, available, _active_slots, _dir_slots, _dir_volume_counts)
+       when available <= 0,
+       do: state
 
-  defp dispatch_next(%{drain_budget: nil} = state, _available, _active_slots, _dir_slots),
-    do: state
+  defp dispatch_next(state, _available, 0, _dir_slots, _dir_volume_counts), do: state
+
+  defp dispatch_next(
+         %{drain_budget: nil} = state,
+         _available,
+         _active_slots,
+         _dir_slots,
+         _dir_volume_counts
+       ),
+       do: state
 
   defp dispatch_next(
          %{drain_budget: %{ops: remaining}} = state,
          _available,
          _active_slots,
-         _dir_slots
+         _dir_slots,
+         _dir_volume_counts
        )
        when remaining <= 0,
        do: state
 
-  defp dispatch_next(%{drain_budget: budget} = state, available, active_slots, dir_slots) do
+  defp dispatch_next(
+         %{drain_budget: budget} = state,
+         available,
+         active_slots,
+         dir_slots,
+         dir_volume_counts
+       ) do
     busy_volume_keys = inflight_file_volume_keys(state)
+    dir_busy_volume_keys = dir_volume_keys_at_limit(state, dir_volume_counts)
 
-    case pop_dispatchable_task(state, busy_volume_keys, budget, dir_slots) do
+    case pop_dispatchable_task(state, busy_volume_keys, budget, dir_slots, dir_busy_volume_keys) do
       {:empty, state} ->
         state
 
@@ -744,6 +775,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
           case start_delete_worker(tasks, state.delete_fun) do
             {:ok, ref, _pid, monitor_ref} ->
+              dir_volume_counts =
+                consume_dir_volume_counts(dir_volume_counts, tasks, task_volume_key)
+
               state =
                 %{
                   state
@@ -756,7 +790,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
                 state,
                 available - 1,
                 consume_active_task_slots(active_slots, tasks),
-                consume_active_dir_slots(dir_slots, tasks)
+                consume_active_dir_slots(dir_slots, tasks),
+                dir_volume_counts
               )
 
             {:error, reason} ->
@@ -1106,21 +1141,36 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
-  defp pop_dispatchable_task(state, busy_volume_keys, budget, dir_slots) do
+  defp pop_dispatchable_task(state, busy_volume_keys, budget, dir_slots, dir_busy_volume_keys) do
     pop_dispatchable_task(
       state,
       busy_volume_keys,
       budget,
       dir_slots,
+      dir_busy_volume_keys,
       :queue.len(state.volume_order)
     )
   end
 
-  defp pop_dispatchable_task(state, _busy_volume_keys, _budget, _dir_slots, remaining)
+  defp pop_dispatchable_task(
+         state,
+         _busy_volume_keys,
+         _budget,
+         _dir_slots,
+         _dir_busy_volume_keys,
+         remaining
+       )
        when remaining <= 0,
        do: {:blocked, state}
 
-  defp pop_dispatchable_task(state, busy_volume_keys, budget, dir_slots, remaining) do
+  defp pop_dispatchable_task(
+         state,
+         busy_volume_keys,
+         budget,
+         dir_slots,
+         dir_busy_volume_keys,
+         remaining
+       ) do
     case pop_volume_key(state, busy_volume_keys) do
       {:empty, state} ->
         {:empty, state}
@@ -1129,11 +1179,23 @@ defmodule SesameDvr.Retention.DeleteQueue do
         {:blocked, state}
 
       {volume_key, state} ->
-        case pop_dispatchable_task_from_volume(state, volume_key, budget, dir_slots) do
+        case pop_dispatchable_task_from_volume(
+               state,
+               volume_key,
+               budget,
+               dir_slots,
+               dir_busy_volume_keys
+             ) do
           {:empty, state} ->
             state
             |> enqueue_volume_if_pending(volume_key)
-            |> pop_dispatchable_task(busy_volume_keys, budget, dir_slots, remaining - 1)
+            |> pop_dispatchable_task(
+              busy_volume_keys,
+              budget,
+              dir_slots,
+              dir_busy_volume_keys,
+              remaining - 1
+            )
 
           {task, state} ->
             {task, state}
@@ -1141,17 +1203,24 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
-  defp pop_dispatchable_task_from_volume(state, volume_key, budget, dir_slots) do
-    if dir_dispatch_available?(budget, dir_slots) do
+  defp pop_dispatchable_task_from_volume(
+         state,
+         volume_key,
+         budget,
+         dir_slots,
+         dir_busy_volume_keys
+       ) do
+    if dir_dispatch_available?(budget, dir_slots, volume_key, dir_busy_volume_keys) do
       pop_task_from_volume(state, volume_key)
     else
       pop_file_task_from_volume(state, volume_key)
     end
   end
 
-  defp dir_dispatch_available?(budget, dir_slots) do
+  defp dir_dispatch_available?(budget, dir_slots, volume_key, dir_busy_volume_keys) do
     not dir_budget_exhausted?(%{type: :dir}, budget) and
-      not active_dir_slots_exhausted?(%{type: :dir}, dir_slots)
+      not active_dir_slots_exhausted?(%{type: :dir}, dir_slots) and
+      not MapSet.member?(dir_busy_volume_keys, volume_key)
   end
 
   defp pop_volume_key(state, busy_volume_keys) do
@@ -1401,6 +1470,20 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end)
   end
 
+  defp inflight_dir_volume_counts(state) do
+    Enum.reduce(state.inflight, %{}, fn {_ref, {tasks, _monitor_ref}}, acc ->
+      tasks
+      |> List.wrap()
+      |> Enum.reduce(acc, fn
+        %{type: :dir} = task, acc ->
+          Map.update(acc, volume_key(task, state), 1, &(&1 + 1))
+
+        _task, acc ->
+          acc
+      end)
+    end)
+  end
+
   defp active_task_slots(%{max_active_tasks: max_active_tasks} = state)
        when is_integer(max_active_tasks) and max_active_tasks > 0 do
     max(max_active_tasks - inflight_task_count(state), 0)
@@ -1432,6 +1515,32 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp consume_active_dir_slots(dir_slots, tasks) when is_integer(dir_slots) do
     max(dir_slots - Enum.count(List.wrap(tasks), &match?(%{type: :dir}, &1)), 0)
   end
+
+  defp consume_dir_volume_counts(dir_volume_counts, tasks, volume_key) do
+    if Enum.any?(List.wrap(tasks), &match?(%{type: :dir}, &1)) do
+      Map.update(dir_volume_counts, volume_key, 1, &(&1 + 1))
+    else
+      dir_volume_counts
+    end
+  end
+
+  defp dir_volume_keys_at_limit(
+         %{max_active_dirs_per_volume: max_active_dirs_per_volume},
+         dir_volume_counts
+       )
+       when is_integer(max_active_dirs_per_volume) and max_active_dirs_per_volume > 0 do
+    # A recursive hour-directory delete can occupy the same filesystem metadata
+    # path that archive writers need for fresh segments. The global dir cap
+    # limits total pressure; this per-volume cap prevents one busy volume from
+    # consuming the whole allowance and stalling writes on that disk.
+    dir_volume_counts
+    |> Enum.flat_map(fn {volume_key, count} ->
+      if count >= max_active_dirs_per_volume, do: [volume_key], else: []
+    end)
+    |> MapSet.new()
+  end
+
+  defp dir_volume_keys_at_limit(_state, _dir_volume_counts), do: MapSet.new()
 
   defp effective_max_ops_per_drain(%{max_active_tasks: max_active_tasks} = state)
        when is_integer(max_active_tasks) and max_active_tasks > 0 do

@@ -24,6 +24,7 @@ defmodule SesameDvr.SystemMetrics do
   @disk_snapshot_cache_ttl_ms 10_000
   @retention_queue_snapshot_timeout_ms 500
   @index_wal_snapshot_timeout_ms 75
+  @live_ingest_activity_window_ms 30_000
   @beam_top_limit 20
   @beam_state_sample_limit 20
   @state_get_timeout_ms 50
@@ -797,6 +798,7 @@ defmodule SesameDvr.SystemMetrics do
     config = Store.get()
     statuses = RuntimeState.runtime_statuses(config.cameras)
     stale_ms = archive_writing_stale_ms(config)
+    now_ms = System.system_time(:millisecond)
 
     Enum.reduce(config.cameras, empty_stream_counts(), fn %Config.Camera{name: name} = camera,
                                                           acc ->
@@ -804,7 +806,11 @@ defmodule SesameDvr.SystemMetrics do
       config_enabled? = camera.enabled == true
       runtime_desired? = Map.get(status, :runtime_desired) == true
       running? = Map.get(status, :running) == true
-      archive_writing? = running? and DiskFlowMetrics.archive_writing?(name, stale_ms)
+
+      archive_writing? =
+        running? and
+          (DiskFlowMetrics.archive_writing?(name, stale_ms) or
+             recent_live_ingest_activity?(status, now_ms))
 
       acc
       |> Map.update!(:total, &(&1 + 1))
@@ -851,6 +857,31 @@ defmodule SesameDvr.SystemMetrics do
 
     max(configured_ms, segment_ms * 3)
   end
+
+  defp recent_live_ingest_activity?(runtime, now_ms) when is_map(runtime) do
+    stats = Map.get(runtime, :ingest_stats) || Map.get(runtime, "ingest_stats") || %{}
+    last_packet_unix_ms = stat_int(stats, :lastPacketUnixMs)
+
+    is_integer(last_packet_unix_ms) and last_packet_unix_ms > 0 and
+      now_ms - last_packet_unix_ms <= @live_ingest_activity_window_ms and
+      ingest_processed_packets?(stats)
+  end
+
+  defp recent_live_ingest_activity?(_runtime, _now_ms), do: false
+
+  defp ingest_processed_packets?(stats) do
+    Enum.any?([:packetsTotal, :bytesIn, :writePacketNs], &(stat_int(stats, &1) > 0))
+  end
+
+  defp stat_int(stats, key) when is_map(stats) and is_atom(key) do
+    case Map.get(stats, key) || Map.get(stats, Atom.to_string(key)) do
+      value when is_integer(value) -> value
+      value when is_float(value) -> trunc(value)
+      _other -> 0
+    end
+  end
+
+  defp stat_int(_stats, _key), do: 0
 
   defp erlang_memory_snapshot do
     :erlang.memory()
