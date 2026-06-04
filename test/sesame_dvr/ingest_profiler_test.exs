@@ -132,10 +132,26 @@ defmodule SesameDvr.IngestProfilerTest do
       native_thread_name: "dvr:test-target-wait",
       ingest_stats: %{
         packetsTotal: 10,
+        packetProcessNs: 200_000_000,
+        bitstreamFilterNs: 20_000_000,
+        audioTranscodeNs: 5_000_000,
+        webrtcBroadcastNs: 10_000_000,
         archiveTargetRequests: 10,
         archiveTargetWaitNs: 100_000_000,
         archiveTargetTimeouts: 0,
-        archiveTargetMaxWaitNs: 30_000_000
+        archiveTargetMaxWaitNs: 30_000_000,
+        archiveTargetMkdirNs: 1_000_000,
+        archiveCommitEvents: 2,
+        archiveCommitNotifyNs: 2_000_000,
+        directSegmentOpens: 1,
+        directSegmentOpenNs: 7_000_000,
+        directOutputOpenNs: 3_000_000,
+        directWriteHeaderNs: 4_000_000,
+        directSegmentCloseNs: 8_000_000,
+        directReorderNs: 9_000_000,
+        directWriteTrailerNs: 10_000_000,
+        directMp4PatchNs: 11_000_000,
+        directRenameNs: 12_000_000
       }
     })
 
@@ -150,10 +166,26 @@ defmodule SesameDvr.IngestProfilerTest do
       native_thread_name: "dvr:test-target-wait",
       ingest_stats: %{
         packetsTotal: 20,
+        packetProcessNs: 500_000_000,
+        bitstreamFilterNs: 50_000_000,
+        audioTranscodeNs: 15_000_000,
+        webrtcBroadcastNs: 40_000_000,
         archiveTargetRequests: 14,
         archiveTargetWaitNs: 180_000_000,
         archiveTargetTimeouts: 1,
-        archiveTargetMaxWaitNs: 50_000_000
+        archiveTargetMaxWaitNs: 50_000_000,
+        archiveTargetMkdirNs: 6_000_000,
+        archiveCommitEvents: 5,
+        archiveCommitNotifyNs: 8_000_000,
+        directSegmentOpens: 3,
+        directSegmentOpenNs: 17_000_000,
+        directOutputOpenNs: 8_000_000,
+        directWriteHeaderNs: 9_000_000,
+        directSegmentCloseNs: 21_000_000,
+        directReorderNs: 22_000_000,
+        directWriteTrailerNs: 23_000_000,
+        directMp4PatchNs: 24_000_000,
+        directRenameNs: 25_000_000
       }
     })
 
@@ -164,6 +196,22 @@ defmodule SesameDvr.IngestProfilerTest do
     assert_in_delta profile.summary.totalArchiveTargetAvgWaitMs, 20.0, 0.001
     assert profile.summary.totalArchiveTargetTimeoutsPerSecond > 0
     assert profile.summary.archiveTargetMaxWaitMs == 50.0
+    assert profile.summary.totalPacketProcessMsPerSecond > 0
+    assert profile.summary.totalBitstreamFilterMsPerSecond > 0
+    assert profile.summary.totalAudioTranscodeMsPerSecond > 0
+    assert profile.summary.totalWebrtcBroadcastMsPerSecond > 0
+    assert profile.summary.totalArchiveTargetMkdirMsPerSecond > 0
+    assert profile.summary.totalArchiveCommitEventsPerSecond > 0
+    assert profile.summary.totalArchiveCommitNotifyMsPerSecond > 0
+    assert profile.summary.totalDirectSegmentOpensPerSecond > 0
+    assert profile.summary.totalDirectSegmentOpenMsPerSecond > 0
+    assert profile.summary.totalDirectOutputOpenMsPerSecond > 0
+    assert profile.summary.totalDirectWriteHeaderMsPerSecond > 0
+    assert profile.summary.totalDirectSegmentCloseMsPerSecond > 0
+    assert profile.summary.totalDirectReorderMsPerSecond > 0
+    assert profile.summary.totalDirectWriteTrailerMsPerSecond > 0
+    assert profile.summary.totalDirectMp4PatchMsPerSecond > 0
+    assert profile.summary.totalDirectRenameMsPerSecond > 0
   end
 
   test "can collect summary without per-stream proc cpu reads" do

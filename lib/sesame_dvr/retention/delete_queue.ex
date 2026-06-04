@@ -296,9 +296,12 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp stats_snapshot(state) do
     queued = map_size(state.tasks)
+    queued_dirs = pending_dir_count(state)
+    queued_files = max(queued - queued_dirs, 0)
     active_workers = map_size(state.inflight)
     active_tasks = inflight_task_count(state)
     active_dirs = inflight_dir_task_count(state)
+    active_files = max(active_tasks - active_dirs, 0)
     active_volume_count = state |> inflight_volume_keys() |> MapSet.size()
     queued_volume_count = map_size(state.volume_queues)
 
@@ -306,6 +309,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
       running: true,
       stale: false,
       pending: queued + active_tasks,
+      pendingFileDeletes: queued_files + active_files,
+      pendingDirDeletes: queued_dirs + active_dirs,
       drainIntervalMs: state.drain_interval_ms,
       fastDrainPending: state.fast_drain_pending,
       fastDrainIntervalMs: state.fast_drain_interval_ms,
@@ -323,11 +328,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
       volumeRefreshIntervalMs: state.volume_refresh_interval_ms,
       activeDeletes: active_workers,
       activeDeleteTasks: active_tasks,
+      activeFileDeletes: active_files,
       activeDirDeletes: active_dirs,
       activeVolumeCount: active_volume_count,
       queuedVolumeCount: queued_volume_count,
       pendingVolumeCount: pending_volume_count(state),
       queuedDeletes: queued,
+      queuedFileDeletes: queued_files,
+      queuedDirDeletes: queued_dirs,
       enqueuedFiles: state.enqueued_files,
       enqueuedDirs: state.enqueued_dirs,
       enqueuedBytes: state.enqueued_bytes,
@@ -373,9 +381,15 @@ defmodule SesameDvr.Retention.DeleteQueue do
           running: false,
           stale: true,
           pending: 0,
+          pendingFileDeletes: 0,
+          pendingDirDeletes: 0,
           queuedDeletes: 0,
+          queuedFileDeletes: 0,
+          queuedDirDeletes: 0,
           activeDeletes: 0,
           activeDeleteTasks: 0,
+          activeFileDeletes: 0,
+          activeDirDeletes: 0,
           error: reason,
           cachedAtUnixMs: System.system_time(:millisecond)
         }

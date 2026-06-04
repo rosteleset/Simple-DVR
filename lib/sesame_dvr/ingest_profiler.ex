@@ -405,6 +405,8 @@ defmodule SesameDvr.IngestProfiler do
         ),
       inputReadMsPerSecond:
         ns_rate(stats.inputReadNs, Map.get(previous_stats, :inputReadNs), elapsed_seconds),
+      packetProcessMsPerSecond:
+        stage_rate(stats, previous_stats, :packetProcessNs, elapsed_seconds),
       timestampNormalizeMsPerSecond:
         ns_rate(
           stats.timestampNormalizeNs,
@@ -413,6 +415,12 @@ defmodule SesameDvr.IngestProfiler do
         ),
       writePacketMsPerSecond:
         ns_rate(stats.writePacketNs, Map.get(previous_stats, :writePacketNs), elapsed_seconds),
+      bitstreamFilterMsPerSecond:
+        stage_rate(stats, previous_stats, :bitstreamFilterNs, elapsed_seconds),
+      audioTranscodeMsPerSecond:
+        stage_rate(stats, previous_stats, :audioTranscodeNs, elapsed_seconds),
+      webrtcBroadcastMsPerSecond:
+        stage_rate(stats, previous_stats, :webrtcBroadcastNs, elapsed_seconds),
       archiveTargetRequestsPerSecond:
         counter_rate(
           stats.archiveTargetRequests,
@@ -440,6 +448,38 @@ defmodule SesameDvr.IngestProfiler do
           Map.get(previous_stats, :archiveTargetTimeouts),
           elapsed_seconds
         ),
+      archiveTargetMkdirMsPerSecond:
+        stage_rate(stats, previous_stats, :archiveTargetMkdirNs, elapsed_seconds),
+      archiveCommitEventsPerSecond:
+        counter_rate(
+          stats.archiveCommitEvents,
+          Map.get(previous_stats, :archiveCommitEvents),
+          elapsed_seconds
+        ),
+      archiveCommitNotifyMsPerSecond:
+        stage_rate(stats, previous_stats, :archiveCommitNotifyNs, elapsed_seconds),
+      directSegmentOpensPerSecond:
+        counter_rate(
+          stats.directSegmentOpens,
+          Map.get(previous_stats, :directSegmentOpens),
+          elapsed_seconds
+        ),
+      directSegmentOpenMsPerSecond:
+        stage_rate(stats, previous_stats, :directSegmentOpenNs, elapsed_seconds),
+      directOutputOpenMsPerSecond:
+        stage_rate(stats, previous_stats, :directOutputOpenNs, elapsed_seconds),
+      directWriteHeaderMsPerSecond:
+        stage_rate(stats, previous_stats, :directWriteHeaderNs, elapsed_seconds),
+      directSegmentCloseMsPerSecond:
+        stage_rate(stats, previous_stats, :directSegmentCloseNs, elapsed_seconds),
+      directReorderMsPerSecond:
+        stage_rate(stats, previous_stats, :directReorderNs, elapsed_seconds),
+      directWriteTrailerMsPerSecond:
+        stage_rate(stats, previous_stats, :directWriteTrailerNs, elapsed_seconds),
+      directMp4PatchMsPerSecond:
+        stage_rate(stats, previous_stats, :directMp4PatchNs, elapsed_seconds),
+      directRenameMsPerSecond:
+        stage_rate(stats, previous_stats, :directRenameNs, elapsed_seconds),
       inputOpenMs: ns_to_ms(stats.inputOpenNs),
       outputSetupMs: ns_to_ms(stats.outputSetupNs),
       writeHeaderMs: ns_to_ms(stats.writeHeaderNs),
@@ -486,6 +526,10 @@ defmodule SesameDvr.IngestProfiler do
           ns_rate(stats.inputReadNs, Map.get(previous_stats, :inputReadNs), elapsed_seconds)
         )
         |> add_total(
+          :totalPacketProcessMsPerSecond,
+          stage_rate(stats, previous_stats, :packetProcessNs, elapsed_seconds)
+        )
+        |> add_total(
           :totalTimestampNormalizeMsPerSecond,
           ns_rate(
             stats.timestampNormalizeNs,
@@ -496,6 +540,18 @@ defmodule SesameDvr.IngestProfiler do
         |> add_total(
           :totalWritePacketMsPerSecond,
           ns_rate(stats.writePacketNs, Map.get(previous_stats, :writePacketNs), elapsed_seconds)
+        )
+        |> add_total(
+          :totalBitstreamFilterMsPerSecond,
+          stage_rate(stats, previous_stats, :bitstreamFilterNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalAudioTranscodeMsPerSecond,
+          stage_rate(stats, previous_stats, :audioTranscodeNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalWebrtcBroadcastMsPerSecond,
+          stage_rate(stats, previous_stats, :webrtcBroadcastNs, elapsed_seconds)
         )
         |> add_total(
           :totalArchiveTargetRequestsPerSecond,
@@ -521,6 +577,62 @@ defmodule SesameDvr.IngestProfiler do
             elapsed_seconds
           )
         )
+        |> add_total(
+          :totalArchiveTargetMkdirMsPerSecond,
+          stage_rate(stats, previous_stats, :archiveTargetMkdirNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalArchiveCommitEventsPerSecond,
+          counter_rate(
+            stats.archiveCommitEvents,
+            Map.get(previous_stats, :archiveCommitEvents),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalArchiveCommitNotifyMsPerSecond,
+          stage_rate(stats, previous_stats, :archiveCommitNotifyNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectSegmentOpensPerSecond,
+          counter_rate(
+            stats.directSegmentOpens,
+            Map.get(previous_stats, :directSegmentOpens),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalDirectSegmentOpenMsPerSecond,
+          stage_rate(stats, previous_stats, :directSegmentOpenNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectOutputOpenMsPerSecond,
+          stage_rate(stats, previous_stats, :directOutputOpenNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectWriteHeaderMsPerSecond,
+          stage_rate(stats, previous_stats, :directWriteHeaderNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectSegmentCloseMsPerSecond,
+          stage_rate(stats, previous_stats, :directSegmentCloseNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectReorderMsPerSecond,
+          stage_rate(stats, previous_stats, :directReorderNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectWriteTrailerMsPerSecond,
+          stage_rate(stats, previous_stats, :directWriteTrailerNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectMp4PatchMsPerSecond,
+          stage_rate(stats, previous_stats, :directMp4PatchNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectRenameMsPerSecond,
+          stage_rate(stats, previous_stats, :directRenameNs, elapsed_seconds)
+        )
         |> add_max(:archiveTargetMaxWaitMs, ns_to_ms(stats.archiveTargetMaxWaitNs))
       end)
 
@@ -539,8 +651,12 @@ defmodule SesameDvr.IngestProfiler do
       processCpuPercent: totals.processCpuPercent,
       totalPacketsPerSecond: totals.totalPacketsPerSecond,
       totalInputReadMsPerSecond: totals.totalInputReadMsPerSecond,
+      totalPacketProcessMsPerSecond: totals.totalPacketProcessMsPerSecond,
       totalTimestampNormalizeMsPerSecond: totals.totalTimestampNormalizeMsPerSecond,
       totalWritePacketMsPerSecond: totals.totalWritePacketMsPerSecond,
+      totalBitstreamFilterMsPerSecond: totals.totalBitstreamFilterMsPerSecond,
+      totalAudioTranscodeMsPerSecond: totals.totalAudioTranscodeMsPerSecond,
+      totalWebrtcBroadcastMsPerSecond: totals.totalWebrtcBroadcastMsPerSecond,
       totalArchiveTargetRequestsPerSecond: totals.totalArchiveTargetRequestsPerSecond,
       totalArchiveTargetWaitMsPerSecond: totals.totalArchiveTargetWaitMsPerSecond,
       totalArchiveTargetAvgWaitMs:
@@ -549,6 +665,18 @@ defmodule SesameDvr.IngestProfiler do
           totals.totalArchiveTargetRequestsPerSecond
         ),
       totalArchiveTargetTimeoutsPerSecond: totals.totalArchiveTargetTimeoutsPerSecond,
+      totalArchiveTargetMkdirMsPerSecond: totals.totalArchiveTargetMkdirMsPerSecond,
+      totalArchiveCommitEventsPerSecond: totals.totalArchiveCommitEventsPerSecond,
+      totalArchiveCommitNotifyMsPerSecond: totals.totalArchiveCommitNotifyMsPerSecond,
+      totalDirectSegmentOpensPerSecond: totals.totalDirectSegmentOpensPerSecond,
+      totalDirectSegmentOpenMsPerSecond: totals.totalDirectSegmentOpenMsPerSecond,
+      totalDirectOutputOpenMsPerSecond: totals.totalDirectOutputOpenMsPerSecond,
+      totalDirectWriteHeaderMsPerSecond: totals.totalDirectWriteHeaderMsPerSecond,
+      totalDirectSegmentCloseMsPerSecond: totals.totalDirectSegmentCloseMsPerSecond,
+      totalDirectReorderMsPerSecond: totals.totalDirectReorderMsPerSecond,
+      totalDirectWriteTrailerMsPerSecond: totals.totalDirectWriteTrailerMsPerSecond,
+      totalDirectMp4PatchMsPerSecond: totals.totalDirectMp4PatchMsPerSecond,
+      totalDirectRenameMsPerSecond: totals.totalDirectRenameMsPerSecond,
       archiveTargetMaxWaitMs: totals.archiveTargetMaxWaitMs
     }
   end
@@ -560,11 +688,15 @@ defmodule SesameDvr.IngestProfiler do
       |> add_cpu_by_source_kind(Map.get(stream, :sourceKind), Map.get(stream, :cpuPercent))
       |> add_total(:totalPacketsPerSecond, Map.get(stream, :packetsPerSecond))
       |> add_total(:totalInputReadMsPerSecond, Map.get(stream, :inputReadMsPerSecond))
+      |> add_total(:totalPacketProcessMsPerSecond, Map.get(stream, :packetProcessMsPerSecond))
       |> add_total(
         :totalTimestampNormalizeMsPerSecond,
         Map.get(stream, :timestampNormalizeMsPerSecond)
       )
       |> add_total(:totalWritePacketMsPerSecond, Map.get(stream, :writePacketMsPerSecond))
+      |> add_total(:totalBitstreamFilterMsPerSecond, Map.get(stream, :bitstreamFilterMsPerSecond))
+      |> add_total(:totalAudioTranscodeMsPerSecond, Map.get(stream, :audioTranscodeMsPerSecond))
+      |> add_total(:totalWebrtcBroadcastMsPerSecond, Map.get(stream, :webrtcBroadcastMsPerSecond))
       |> add_total(
         :totalArchiveTargetRequestsPerSecond,
         Map.get(stream, :archiveTargetRequestsPerSecond)
@@ -577,6 +709,45 @@ defmodule SesameDvr.IngestProfiler do
         :totalArchiveTargetTimeoutsPerSecond,
         Map.get(stream, :archiveTargetTimeoutsPerSecond)
       )
+      |> add_total(
+        :totalArchiveTargetMkdirMsPerSecond,
+        Map.get(stream, :archiveTargetMkdirMsPerSecond)
+      )
+      |> add_total(
+        :totalArchiveCommitEventsPerSecond,
+        Map.get(stream, :archiveCommitEventsPerSecond)
+      )
+      |> add_total(
+        :totalArchiveCommitNotifyMsPerSecond,
+        Map.get(stream, :archiveCommitNotifyMsPerSecond)
+      )
+      |> add_total(
+        :totalDirectSegmentOpensPerSecond,
+        Map.get(stream, :directSegmentOpensPerSecond)
+      )
+      |> add_total(
+        :totalDirectSegmentOpenMsPerSecond,
+        Map.get(stream, :directSegmentOpenMsPerSecond)
+      )
+      |> add_total(
+        :totalDirectOutputOpenMsPerSecond,
+        Map.get(stream, :directOutputOpenMsPerSecond)
+      )
+      |> add_total(
+        :totalDirectWriteHeaderMsPerSecond,
+        Map.get(stream, :directWriteHeaderMsPerSecond)
+      )
+      |> add_total(
+        :totalDirectSegmentCloseMsPerSecond,
+        Map.get(stream, :directSegmentCloseMsPerSecond)
+      )
+      |> add_total(:totalDirectReorderMsPerSecond, Map.get(stream, :directReorderMsPerSecond))
+      |> add_total(
+        :totalDirectWriteTrailerMsPerSecond,
+        Map.get(stream, :directWriteTrailerMsPerSecond)
+      )
+      |> add_total(:totalDirectMp4PatchMsPerSecond, Map.get(stream, :directMp4PatchMsPerSecond))
+      |> add_total(:totalDirectRenameMsPerSecond, Map.get(stream, :directRenameMsPerSecond))
       |> add_max(:archiveTargetMaxWaitMs, Map.get(stream, :archiveTargetMaxWaitMs))
     end)
   end
@@ -593,11 +764,27 @@ defmodule SesameDvr.IngestProfiler do
       processCpuPercent: 0,
       totalPacketsPerSecond: 0,
       totalInputReadMsPerSecond: 0,
+      totalPacketProcessMsPerSecond: 0,
       totalTimestampNormalizeMsPerSecond: 0,
       totalWritePacketMsPerSecond: 0,
+      totalBitstreamFilterMsPerSecond: 0,
+      totalAudioTranscodeMsPerSecond: 0,
+      totalWebrtcBroadcastMsPerSecond: 0,
       totalArchiveTargetRequestsPerSecond: 0,
       totalArchiveTargetWaitMsPerSecond: 0,
       totalArchiveTargetTimeoutsPerSecond: 0,
+      totalArchiveTargetMkdirMsPerSecond: 0,
+      totalArchiveCommitEventsPerSecond: 0,
+      totalArchiveCommitNotifyMsPerSecond: 0,
+      totalDirectSegmentOpensPerSecond: 0,
+      totalDirectSegmentOpenMsPerSecond: 0,
+      totalDirectOutputOpenMsPerSecond: 0,
+      totalDirectWriteHeaderMsPerSecond: 0,
+      totalDirectSegmentCloseMsPerSecond: 0,
+      totalDirectReorderMsPerSecond: 0,
+      totalDirectWriteTrailerMsPerSecond: 0,
+      totalDirectMp4PatchMsPerSecond: 0,
+      totalDirectRenameMsPerSecond: 0,
       archiveTargetMaxWaitMs: 0
     }
   end
@@ -696,6 +883,10 @@ defmodule SesameDvr.IngestProfiler do
       rate when is_number(rate) -> rate / 1_000_000
       _other -> nil
     end
+  end
+
+  defp stage_rate(stats, previous_stats, key, elapsed_seconds) do
+    ns_rate(Map.get(stats, key), Map.get(previous_stats, key), elapsed_seconds)
   end
 
   defp avg_wait_ms(current_wait_ns, previous_wait_ns, current_requests, previous_requests)
@@ -803,12 +994,28 @@ defmodule SesameDvr.IngestProfiler do
       outputSetupNs: stat_int(stats, :outputSetupNs),
       writeHeaderNs: stat_int(stats, :writeHeaderNs),
       inputReadNs: stat_int(stats, :inputReadNs),
+      packetProcessNs: stat_int(stats, :packetProcessNs),
       timestampNormalizeNs: stat_int(stats, :timestampNormalizeNs),
       writePacketNs: stat_int(stats, :writePacketNs),
+      bitstreamFilterNs: stat_int(stats, :bitstreamFilterNs),
+      audioTranscodeNs: stat_int(stats, :audioTranscodeNs),
+      webrtcBroadcastNs: stat_int(stats, :webrtcBroadcastNs),
       archiveTargetRequests: stat_int(stats, :archiveTargetRequests),
       archiveTargetWaitNs: stat_int(stats, :archiveTargetWaitNs),
       archiveTargetTimeouts: stat_int(stats, :archiveTargetTimeouts),
       archiveTargetMaxWaitNs: stat_int(stats, :archiveTargetMaxWaitNs),
+      archiveTargetMkdirNs: stat_int(stats, :archiveTargetMkdirNs),
+      archiveCommitEvents: stat_int(stats, :archiveCommitEvents),
+      archiveCommitNotifyNs: stat_int(stats, :archiveCommitNotifyNs),
+      directSegmentOpens: stat_int(stats, :directSegmentOpens),
+      directSegmentOpenNs: stat_int(stats, :directSegmentOpenNs),
+      directOutputOpenNs: stat_int(stats, :directOutputOpenNs),
+      directWriteHeaderNs: stat_int(stats, :directWriteHeaderNs),
+      directSegmentCloseNs: stat_int(stats, :directSegmentCloseNs),
+      directReorderNs: stat_int(stats, :directReorderNs),
+      directWriteTrailerNs: stat_int(stats, :directWriteTrailerNs),
+      directMp4PatchNs: stat_int(stats, :directMp4PatchNs),
+      directRenameNs: stat_int(stats, :directRenameNs),
       finishNs: stat_int(stats, :finishNs),
       lastPacketUnixMs: positive_int(get_stat(stats, :lastPacketUnixMs))
     }

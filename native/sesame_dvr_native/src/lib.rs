@@ -365,12 +365,28 @@ struct IngestStats {
     output_setup_ns: AtomicU64,
     write_header_ns: AtomicU64,
     input_read_ns: AtomicU64,
+    packet_process_ns: AtomicU64,
     timestamp_normalize_ns: AtomicU64,
     write_packet_ns: AtomicU64,
+    bitstream_filter_ns: AtomicU64,
+    audio_transcode_ns: AtomicU64,
+    webrtc_broadcast_ns: AtomicU64,
     archive_target_requests: AtomicU64,
     archive_target_wait_ns: AtomicU64,
     archive_target_timeouts: AtomicU64,
     archive_target_max_wait_ns: AtomicU64,
+    archive_target_mkdir_ns: AtomicU64,
+    archive_commit_events: AtomicU64,
+    archive_commit_notify_ns: AtomicU64,
+    direct_segment_opens: AtomicU64,
+    direct_segment_open_ns: AtomicU64,
+    direct_output_open_ns: AtomicU64,
+    direct_write_header_ns: AtomicU64,
+    direct_segment_close_ns: AtomicU64,
+    direct_reorder_ns: AtomicU64,
+    direct_write_trailer_ns: AtomicU64,
+    direct_mp4_patch_ns: AtomicU64,
+    direct_rename_ns: AtomicU64,
     finish_ns: AtomicU64,
     started_unix_ms: AtomicU64,
     last_packet_unix_ms: AtomicU64,
@@ -425,12 +441,28 @@ impl IngestStats {
             output_setup_ns: AtomicU64::new(0),
             write_header_ns: AtomicU64::new(0),
             input_read_ns: AtomicU64::new(0),
+            packet_process_ns: AtomicU64::new(0),
             timestamp_normalize_ns: AtomicU64::new(0),
             write_packet_ns: AtomicU64::new(0),
+            bitstream_filter_ns: AtomicU64::new(0),
+            audio_transcode_ns: AtomicU64::new(0),
+            webrtc_broadcast_ns: AtomicU64::new(0),
             archive_target_requests: AtomicU64::new(0),
             archive_target_wait_ns: AtomicU64::new(0),
             archive_target_timeouts: AtomicU64::new(0),
             archive_target_max_wait_ns: AtomicU64::new(0),
+            archive_target_mkdir_ns: AtomicU64::new(0),
+            archive_commit_events: AtomicU64::new(0),
+            archive_commit_notify_ns: AtomicU64::new(0),
+            direct_segment_opens: AtomicU64::new(0),
+            direct_segment_open_ns: AtomicU64::new(0),
+            direct_output_open_ns: AtomicU64::new(0),
+            direct_write_header_ns: AtomicU64::new(0),
+            direct_segment_close_ns: AtomicU64::new(0),
+            direct_reorder_ns: AtomicU64::new(0),
+            direct_write_trailer_ns: AtomicU64::new(0),
+            direct_mp4_patch_ns: AtomicU64::new(0),
+            direct_rename_ns: AtomicU64::new(0),
             finish_ns: AtomicU64::new(0),
             started_unix_ms: AtomicU64::new(unix_epoch_ms()),
             last_packet_unix_ms: AtomicU64::new(0),
@@ -1379,12 +1411,28 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         )?
         .map_put("inputReadNs", stats.input_read_ns.load(Ordering::Relaxed))?
         .map_put(
+            "packetProcessNs",
+            stats.packet_process_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
             "timestampNormalizeNs",
             stats.timestamp_normalize_ns.load(Ordering::Relaxed),
         )?
         .map_put(
             "writePacketNs",
             stats.write_packet_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "bitstreamFilterNs",
+            stats.bitstream_filter_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "audioTranscodeNs",
+            stats.audio_transcode_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "webrtcBroadcastNs",
+            stats.webrtc_broadcast_ns.load(Ordering::Relaxed),
         )?
         .map_put(
             "archiveTargetRequests",
@@ -1401,6 +1449,54 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         .map_put(
             "archiveTargetMaxWaitNs",
             stats.archive_target_max_wait_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "archiveTargetMkdirNs",
+            stats.archive_target_mkdir_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "archiveCommitEvents",
+            stats.archive_commit_events.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "archiveCommitNotifyNs",
+            stats.archive_commit_notify_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directSegmentOpens",
+            stats.direct_segment_opens.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directSegmentOpenNs",
+            stats.direct_segment_open_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputOpenNs",
+            stats.direct_output_open_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directWriteHeaderNs",
+            stats.direct_write_header_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directSegmentCloseNs",
+            stats.direct_segment_close_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directReorderNs",
+            stats.direct_reorder_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directWriteTrailerNs",
+            stats.direct_write_trailer_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMp4PatchNs",
+            stats.direct_mp4_patch_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directRenameNs",
+            stats.direct_rename_ns.load(Ordering::Relaxed),
         )?
         .map_put("finishNs", stats.finish_ns.load(Ordering::Relaxed))?
         .map_put(
@@ -1541,7 +1637,11 @@ fn ensure_archive_target_parent(shared: &SharedState, path: &str) -> Result<(), 
         return Ok(());
     }
 
-    fs::create_dir_all(parent).map_err(|e| format!("archive_target_mkdir_failed:{e}"))?;
+    let mkdir_start = Instant::now();
+    let mkdir_result =
+        fs::create_dir_all(parent).map_err(|e| format!("archive_target_mkdir_failed:{e}"));
+    add_elapsed_ns(&shared.stats.archive_target_mkdir_ns, mkdir_start);
+    mkdir_result?;
 
     if let Ok(mut cached) = shared.archive_parent_dir.lock() {
         *cached = Some(parent_key);
@@ -2915,18 +3015,28 @@ fn write_static_image_segment(
         }
     };
 
+    let mp4_patch_start = Instant::now();
     patch_direct_archive_tfdt(&target.tmp_path, &[Some(base_decode_time_output_ticks)])?;
     let fragment_count =
         patch_direct_archive_mfhd_sequence_with_advice(&target.tmp_path, fragment_sequence_number)?;
+    add_elapsed_ns(&shared.stats.direct_mp4_patch_ns, mp4_patch_start);
 
     if shared.stop.load(Ordering::Relaxed) {
         let _ = fs::remove_file(&target.tmp_path);
         return Ok(fragment_count);
     }
 
-    fs::rename(&target.tmp_path, &target.segment_path)
-        .map_err(|e| format!("direct_segment_rename_failed:{e}"))?;
+    let rename_start = Instant::now();
+    let rename_result = fs::rename(&target.tmp_path, &target.segment_path)
+        .map_err(|e| format!("direct_segment_rename_failed:{e}"));
+    add_elapsed_ns(&shared.stats.direct_rename_ns, rename_start);
+    rename_result?;
 
+    let commit_start = Instant::now();
+    shared
+        .stats
+        .archive_commit_events
+        .fetch_add(1, Ordering::Relaxed);
     notify_archive_segment_committed(
         config,
         &target,
@@ -2934,6 +3044,7 @@ fn write_static_image_segment(
         segment_duration.as_secs_f64().max(0.001),
         None,
     );
+    add_elapsed_ns(&shared.stats.archive_commit_notify_ns, commit_start);
 
     Ok(fragment_count)
 }
@@ -2946,8 +3057,10 @@ fn write_static_image_segment_file(
     base_decode_time_ms: i64,
     shared: &SharedState,
 ) -> Result<i64, String> {
+    let output_open_start = Instant::now();
     let mut octx =
         format::output_as(tmp_path, "mp4").map_err(|e| format!("direct_output_open_failed:{e}"))?;
+    add_elapsed_ns(&shared.stats.direct_output_open_ns, output_open_start);
     let frame_plan = static_image_frame_plan(segment_duration);
     let static_image_gop = frame_plan.len().clamp(1, u32::MAX as usize) as u32;
 
@@ -3010,8 +3123,10 @@ fn write_static_image_segment_file(
     let mut output_options = Dictionary::new();
     output_options.set("movflags", DIRECT_ARCHIVE_MP4_MOVFLAGS);
     output_options.set("flush_packets", "0");
+    let write_header_start = Instant::now();
     octx.write_header_with(output_options)
         .map_err(|e| format!("direct_write_header_failed:{e}"))?;
+    add_elapsed_ns(&shared.stats.direct_write_header_ns, write_header_start);
     let output_time_base = octx
         .stream(output_stream_index)
         .map(|stream| stream.time_base())
@@ -3090,6 +3205,7 @@ fn drain_static_image_encoder_packets(
                 let packet_time_ms = packet.pts().unwrap_or(packet_time_ms);
                 maybe_broadcast_static_image_webrtc_sample(
                     camera_name,
+                    &shared.stats,
                     &packet,
                     duration_ms,
                     h264_parameter_sets,
@@ -3100,8 +3216,10 @@ fn drain_static_image_encoder_packets(
                 packet.rescale_ts(STATIC_IMAGE_TIME_BASE, output_time_base);
                 packet.set_position(-1);
                 packet.set_stream(0);
+                let write_start = Instant::now();
                 write_packet_to_output(&packet, octx, false)
                     .map_err(|e| format!("static_h264_packet_write_failed:{e}"))?;
+                add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
                 count_packet_stats(shared, media::Type::Video, bytes);
                 packet_count += 1;
             }
@@ -3118,6 +3236,7 @@ fn drain_static_image_encoder_packets(
 
 fn maybe_broadcast_static_image_webrtc_sample(
     camera_name: &str,
+    stats: &IngestStats,
     packet: &ffmpeg::Packet,
     duration_ms: i64,
     h264_parameter_sets: &[Vec<u8>],
@@ -3134,6 +3253,7 @@ fn maybe_broadcast_static_image_webrtc_sample(
         return;
     };
 
+    let _broadcast_timer = elapsed_counter(&stats.webrtc_broadcast_ns);
     let duration = Duration::from_millis(duration_ms.max(1) as u64);
     webrtc_live::broadcast_h264_sample(
         camera_name,
@@ -4271,6 +4391,7 @@ fn process_direct_archive_packet(
     timeline_state: &mut DirectArchiveTimelineState,
     segment: &mut Option<DirectArchiveSegment>,
 ) -> Result<(), String> {
+    let _process_timer = elapsed_counter(&shared.stats.packet_process_ns);
     let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
     let info = input_stream_infos
         .get(ist_index)
@@ -4279,6 +4400,7 @@ fn process_direct_archive_packet(
     if mapped < 0 {
         maybe_broadcast_webrtc_sample(
             config,
+            &shared.stats,
             info,
             &packet,
             ist_time_bases[ist_index],
@@ -4295,6 +4417,7 @@ fn process_direct_archive_packet(
     );
     maybe_broadcast_webrtc_sample(
         config,
+        &shared.stats,
         info,
         &packet,
         ist_time_bases[ist_index],
@@ -4307,7 +4430,10 @@ fn process_direct_archive_packet(
     {
         let output_time_base = transcoder.output_time_base;
         let generated_duration = transcoder.generated_duration;
-        let encoded_packets = transcoder.transcode_packet(packet, ist_time_bases[ist_index])?;
+        let encoded_packets = {
+            let _transcode_timer = elapsed_counter(&shared.stats.audio_transcode_ns);
+            transcoder.transcode_packet(packet, ist_time_bases[ist_index])?
+        };
 
         for packet in encoded_packets {
             write_direct_archive_packet_with_time_base(
@@ -4339,7 +4465,10 @@ fn process_direct_archive_packet(
         .get_mut(ist_index)
         .and_then(Option::as_mut)
     {
-        let filtered_packets = filter.filter_packet(packet)?;
+        let filtered_packets = {
+            let _filter_timer = elapsed_counter(&shared.stats.bitstream_filter_ns);
+            filter.filter_packet(packet)?
+        };
         repair_direct_archive_aac_template_from_filter(
             info,
             mapped as usize,
@@ -4409,7 +4538,10 @@ fn flush_direct_archive_audio_transcoders(
 
         let output_time_base = transcoder.output_time_base;
         let generated_duration = transcoder.generated_duration;
-        let packets = transcoder.flush()?;
+        let packets = {
+            let _transcode_timer = elapsed_counter(&shared.stats.audio_transcode_ns);
+            transcoder.flush()?
+        };
 
         for packet in packets {
             write_direct_archive_packet_with_time_base(
@@ -4621,6 +4753,7 @@ fn write_direct_archive_packet_with_time_base(
     add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
 
     let write_start = Instant::now();
+    let reorder_start = Instant::now();
     write_direct_archive_packet_with_reorder(
         packet,
         mapped,
@@ -4635,10 +4768,12 @@ fn write_direct_archive_packet_with_time_base(
         max_sample_duration,
     )
     .map(|result| {
+        add_elapsed_ns(&shared.stats.direct_reorder_ns, reorder_start);
         add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
         result
     })
     .map_err(|reason| {
+        add_elapsed_ns(&shared.stats.direct_reorder_ns, reorder_start);
         add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
         reason
     })
@@ -4827,6 +4962,11 @@ fn open_direct_archive_segment(
     output_templates: &[OutputStreamTemplate],
     hevc_repair_packet: Option<(usize, &[u8])>,
 ) -> Result<DirectArchiveSegment, String> {
+    let _open_timer = elapsed_counter(&shared.stats.direct_segment_open_ns);
+    shared
+        .stats
+        .direct_segment_opens
+        .fetch_add(1, Ordering::Relaxed);
     let started_unix_ms = unix_epoch_ms();
     let target = request_archive_target(
         config,
@@ -4836,8 +4976,10 @@ fn open_direct_archive_segment(
     )?;
     ensure_archive_target_parent(shared, &target.tmp_path)?;
 
+    let output_open_start = Instant::now();
     let mut octx = format::output_as(&target.tmp_path, "mp4")
         .map_err(|e| format!("direct_output_open_failed:{e}"))?;
+    add_elapsed_ns(&shared.stats.direct_output_open_ns, output_open_start);
 
     for template in output_templates {
         let mut ost = octx
@@ -4866,8 +5008,10 @@ fn open_direct_archive_segment(
     // collapses video sample durations to 1 tick.
     output_options.set("frag_interleave", "2");
     output_options.set("flush_packets", "0");
+    let write_header_start = Instant::now();
     octx.write_header_with(output_options)
         .map_err(|e| format!("direct_write_header_failed:{e}"))?;
+    add_elapsed_ns(&shared.stats.direct_write_header_ns, write_header_start);
 
     // Resolve the cap from the finalized output stream as well as the input
     // metadata. Some cameras/probes report shaky stream metadata, but movenc
@@ -4916,31 +5060,38 @@ fn close_direct_archive_segment(
     mut segment: DirectArchiveSegment,
     timeline_state: &mut DirectArchiveTimelineState,
 ) -> Result<(), String> {
+    let _close_timer = elapsed_counter(&shared.stats.direct_segment_close_ns);
     if should_discard_direct_archive_segment(shared) {
         discard_direct_archive_segment(segment);
         return Ok(());
     }
 
-    flush_direct_archive_reorder(
-        &mut segment.pending_packets,
-        &mut segment.ready_packets,
-        &mut segment.ready_serial,
-        &mut segment.ready_streams_seen,
-        &segment.stream_priorities,
-        &segment.output_time_bases,
-        &mut segment.octx,
-    )?;
+    {
+        let _reorder_timer = elapsed_counter(&shared.stats.direct_reorder_ns);
+        flush_direct_archive_reorder(
+            &mut segment.pending_packets,
+            &mut segment.ready_packets,
+            &mut segment.ready_serial,
+            &mut segment.ready_streams_seen,
+            &segment.stream_priorities,
+            &segment.output_time_bases,
+            &mut segment.octx,
+        )?;
+    }
 
     if should_discard_direct_archive_segment(shared) {
         discard_direct_archive_segment(segment);
         return Ok(());
     }
 
+    let trailer_start = Instant::now();
     segment
         .octx
         .write_trailer()
         .map_err(|e| format!("direct_write_trailer_failed:{e}"))?;
+    add_elapsed_ns(&shared.stats.direct_write_trailer_ns, trailer_start);
 
+    let mp4_patch_start = Instant::now();
     let mut mp4_info =
         patch_direct_archive_tfdt(&segment.target.tmp_path, &segment.stream_start_ticks)?;
     patch_direct_archive_video_timeline_with_advice(
@@ -4952,6 +5103,7 @@ fn close_direct_archive_segment(
         &segment.target.tmp_path,
         timeline_state,
     )?;
+    add_elapsed_ns(&shared.stats.direct_mp4_patch_ns, mp4_patch_start);
     mp4_info.base_decode_time = continuity_info.base_decode_time;
     mp4_info.fragment_count = continuity_info.fragment_count;
 
@@ -4960,8 +5112,11 @@ fn close_direct_archive_segment(
         return Ok(());
     }
 
-    fs::rename(&segment.target.tmp_path, &segment.target.segment_path)
-        .map_err(|e| format!("direct_segment_rename_failed:{e}"))?;
+    let rename_start = Instant::now();
+    let rename_result = fs::rename(&segment.target.tmp_path, &segment.target.segment_path)
+        .map_err(|e| format!("direct_segment_rename_failed:{e}"));
+    add_elapsed_ns(&shared.stats.direct_rename_ns, rename_start);
+    rename_result?;
 
     let duration = if segment.duration_seconds > 0.0 {
         segment.duration_seconds
@@ -4969,6 +5124,11 @@ fn close_direct_archive_segment(
         segment.opened_at.elapsed().as_secs_f64()
     }
     .max(0.001);
+    let commit_start = Instant::now();
+    shared
+        .stats
+        .archive_commit_events
+        .fetch_add(1, Ordering::Relaxed);
     notify_archive_segment_committed(
         config,
         &segment.target,
@@ -4976,6 +5136,7 @@ fn close_direct_archive_segment(
         duration,
         Some(&mp4_info),
     );
+    add_elapsed_ns(&shared.stats.archive_commit_notify_ns, commit_start);
     Ok(())
 }
 
@@ -6566,6 +6727,7 @@ fn process_ingest_packet(
     pending_packets: &mut [Option<ffmpeg::Packet>],
     octx: &mut format::context::Output,
 ) -> Result<(), String> {
+    let _process_timer = elapsed_counter(&shared.stats.packet_process_ns);
     let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
     let info = input_stream_infos
         .get(ist_index)
@@ -6574,6 +6736,7 @@ fn process_ingest_packet(
     if mapped < 0 {
         maybe_broadcast_webrtc_sample(
             config,
+            &shared.stats,
             info,
             &packet,
             ist_time_bases[ist_index],
@@ -6590,6 +6753,7 @@ fn process_ingest_packet(
     );
     maybe_broadcast_webrtc_sample(
         config,
+        &shared.stats,
         info,
         &packet,
         ist_time_bases[ist_index],
@@ -6600,7 +6764,12 @@ fn process_ingest_packet(
         .get_mut(ist_index)
         .and_then(Option::as_mut)
     {
-        for packet in filter.filter_packet(packet)? {
+        let filtered_packets = {
+            let _filter_timer = elapsed_counter(&shared.stats.bitstream_filter_ns);
+            filter.filter_packet(packet)?
+        };
+
+        for packet in filtered_packets {
             write_mapped_ingest_packet(
                 &config.timestamp_plan,
                 shared,
@@ -8271,6 +8440,7 @@ fn finish_output(
 
 fn maybe_broadcast_webrtc_sample(
     config: &IngestConfig,
+    stats: &IngestStats,
     stream_info: &InputStreamInfo,
     packet: &ffmpeg::Packet,
     input_time_base: Rational,
@@ -8287,6 +8457,8 @@ fn maybe_broadcast_webrtc_sample(
     if data.is_empty() {
         return;
     }
+
+    let _broadcast_timer = elapsed_counter(&stats.webrtc_broadcast_ns);
 
     match stream_info.medium {
         media::Type::Video => {
@@ -9637,6 +9809,24 @@ fn take_ascii_prefix(value: &str, max_len: usize) -> &str {
 
 fn add_elapsed_ns(counter: &AtomicU64, start: Instant) {
     counter.fetch_add(duration_to_ns(start.elapsed()), Ordering::Relaxed);
+}
+
+struct ElapsedCounter<'a> {
+    counter: &'a AtomicU64,
+    start: Instant,
+}
+
+impl Drop for ElapsedCounter<'_> {
+    fn drop(&mut self) {
+        add_elapsed_ns(self.counter, self.start);
+    }
+}
+
+fn elapsed_counter(counter: &AtomicU64) -> ElapsedCounter<'_> {
+    ElapsedCounter {
+        counter,
+        start: Instant::now(),
+    }
 }
 
 fn update_atomic_max(counter: &AtomicU64, value: u64) {

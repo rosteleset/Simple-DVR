@@ -295,7 +295,11 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     assert %{
              pending: 1,
+             pendingFileDeletes: 0,
+             pendingDirDeletes: 1,
              queuedDeletes: 1,
+             queuedFileDeletes: 0,
+             queuedDirDeletes: 1,
              enqueuedFiles: 2,
              enqueuedDirs: 1,
              skippedCoveredFiles: 2
@@ -508,7 +512,18 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     assert b_first in started_paths
     refute a_second in started_paths
 
-    assert %{pending: 3, queuedDeletes: 1, activeDeletes: 2, maxWorkers: 2} =
+    assert %{
+             pending: 3,
+             pendingFileDeletes: 3,
+             pendingDirDeletes: 0,
+             queuedDeletes: 1,
+             queuedFileDeletes: 1,
+             queuedDirDeletes: 0,
+             activeDeletes: 2,
+             activeFileDeletes: 2,
+             activeDirDeletes: 0,
+             maxWorkers: 2
+           } =
              GenServer.call(pid, :stats, 5_000)
 
     Enum.each(started, fn {_path, worker_pid} -> send(worker_pid, release_ref) end)
@@ -560,9 +575,15 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     assert %{
              pending: 2,
+             pendingFileDeletes: 2,
+             pendingDirDeletes: 0,
              queuedDeletes: 0,
+             queuedFileDeletes: 0,
+             queuedDirDeletes: 0,
              activeDeletes: 1,
              activeDeleteTasks: 2,
+             activeFileDeletes: 2,
+             activeDirDeletes: 0,
              maxTasksPerWorker: 2
            } = GenServer.call(pid, :stats, 5_000)
 
@@ -752,9 +773,14 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     assert %{
              pending: 2,
+             pendingFileDeletes: 0,
+             pendingDirDeletes: 2,
              queuedDeletes: 1,
+             queuedFileDeletes: 0,
+             queuedDirDeletes: 1,
              activeDeletes: 1,
              activeDeleteTasks: 1,
+             activeFileDeletes: 0,
              activeDirDeletes: 1,
              maxActiveDirDeletes: 1,
              effectiveMaxDirsPerDrain: 1
@@ -1101,8 +1127,13 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     assert %{
              pending: 3,
+             pendingFileDeletes: 0,
+             pendingDirDeletes: 3,
              queuedDeletes: 1,
+             queuedFileDeletes: 0,
+             queuedDirDeletes: 1,
              activeDeletes: 2,
+             activeFileDeletes: 0,
              activeDirDeletes: 2,
              maxActiveDirDeletes: 4,
              maxActiveDirDeletesPerVolume: 1
@@ -1225,9 +1256,15 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     assert %{
              pending: 2,
+             pendingFileDeletes: 1,
+             pendingDirDeletes: 1,
              queuedDeletes: 1,
+             queuedFileDeletes: 1,
+             queuedDirDeletes: 0,
              activeDeletes: 1,
-             activeDeleteTasks: 1
+             activeDeleteTasks: 1,
+             activeFileDeletes: 0,
+             activeDirDeletes: 1
            } = GenServer.call(pid, :stats, 5_000)
 
     send(worker_pid, release_ref)
@@ -1402,7 +1439,13 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     try do
       assert %{
                pending: 1,
+               pendingFileDeletes: 1,
+               pendingDirDeletes: 0,
                queuedDeletes: 1,
+               queuedFileDeletes: 1,
+               queuedDirDeletes: 0,
+               activeFileDeletes: 0,
+               activeDirDeletes: 0,
                stale: true,
                running: true,
                error: :timeout

@@ -191,7 +191,9 @@
     // full /proc scans and per-stream CPU walks on 800-1000 active ingests.
     const [snapshot, ingestResponse, storageResponse] = await Promise.all([
       api("/api/system/status?noOsProcesses=true&cacheTtlMs=10000"),
-      api("/api/system/ingest_profile?limit=50&cpu=cached").catch((error) => ({ ingestProfile: { error: error.message || String(error) } })),
+      api("/api/system/ingest_profile?limit=50&cpu=cached&cpuSampleIntervalMs=10000").catch((error) => ({
+        ingestProfile: { error: error.message || String(error) }
+      })),
       api("/api/storage/volumes").catch((error) => ({ storage: { error: error.message || String(error) } }))
     ]);
     snapshot.ingestProfile = ingestResponse && (ingestResponse.ingestProfile || ingestResponse);
@@ -477,8 +479,8 @@
       diagnosticsSection(
         tr("deleteQueue", "DeleteQueue"),
         [
-          ["Pending", formatCount(deleteQueue.pending)],
-          ["Queued / active", `${formatCount(deleteQueue.queuedDeletes)} / ${formatCount(deleteQueue.activeDeleteTasks)}`],
+          ["Pending", deleteQueuePendingSplitText(deleteQueue)],
+          ["Queued / active", deleteQueueQueuedActiveSplitText(deleteQueue)],
           ["Dir deletes", `${formatCount(deleteQueue.activeDirDeletes)} / ${formatCount(deleteQueue.maxActiveDirDeletes)}`],
           ["Workers", `${formatCount(deleteQueue.activeDeletes)} / ${formatCount(deleteQueue.maxWorkers)}`],
           ["Throughput counters", deleteQueueThroughputText(deleteQueue)],
@@ -684,6 +686,38 @@
       `backlog ${formatBytes(backlogBytes)}`,
       `${formatCount(queue.deletedFiles)} files`,
       `${formatCount(queue.deletedDirs)} dirs`
+    ].join(" · ");
+  }
+
+  function deleteQueuePendingSplitText(queue) {
+    const filePending = numberOrNull(queue.pendingFileDeletes);
+    const dirPending = numberOrNull(queue.pendingDirDeletes);
+
+    if (filePending == null && dirPending == null) {
+      return formatCount(queue.pending);
+    }
+
+    return [
+      `files ${formatCount(filePending || 0)}`,
+      `dirs ${formatCount(dirPending || 0)}`,
+      `total ${formatCount(queue.pending)}`
+    ].join(" · ");
+  }
+
+  function deleteQueueQueuedActiveSplitText(queue) {
+    const queuedFiles = numberOrNull(queue.queuedFileDeletes);
+    const queuedDirs = numberOrNull(queue.queuedDirDeletes);
+    const activeFiles = numberOrNull(queue.activeFileDeletes);
+    const activeDirs = numberOrNull(queue.activeDirDeletes);
+
+    if (queuedFiles == null && queuedDirs == null && activeFiles == null && activeDirs == null) {
+      return `${formatCount(queue.queuedDeletes)} / ${formatCount(queue.activeDeleteTasks)}`;
+    }
+
+    return [
+      `files ${formatCount(queuedFiles || 0)} / ${formatCount(activeFiles || 0)}`,
+      `dirs ${formatCount(queuedDirs || 0)} / ${formatCount(activeDirs || 0)}`,
+      `total ${formatCount(queue.queuedDeletes)} / ${formatCount(queue.activeDeleteTasks)}`
     ].join(" · ");
   }
 
@@ -2333,24 +2367,42 @@
     if (!els.ingestSummary || !els.ingestTable) return;
 
     const summary = profile.summary || {};
+    const directSegmentMsPerSecond = sumNumbers([
+      summary.totalDirectSegmentOpenMsPerSecond,
+      summary.totalDirectSegmentCloseMsPerSecond
+    ]);
     renderMetricGrid(els.ingestSummary, [
       { label: "Ingest CPU", value: formatPercent(summary.totalCpuPercent), detail: "sampled streams" },
       { label: "Running", value: summary.runningStreams || 0, detail: `${summary.sampledCpuStreams || 0} with CPU sample` },
       { label: "Packets", value: formatNumber(summary.totalPacketsPerSecond), detail: "packets/sec" },
-      { label: "Mux/write", value: formatMsPerSecond(summary.totalWritePacketMsPerSecond), detail: "stage wall time" }
+      {
+        label: "Packet stage",
+        value: formatMsPerSecond(summary.totalPacketProcessMsPerSecond),
+        detail: nativePacketDetail(summary, "total")
+      },
+      {
+        label: "ArchiveBroker",
+        value: formatMsPerSecond(summary.totalArchiveTargetWaitMsPerSecond),
+        detail: archiveTargetDetail(summary, "total")
+      },
+      {
+        label: "Direct segment",
+        value: formatMsPerSecond(directSegmentMsPerSecond),
+        detail: directSegmentDetail(summary, "total")
+      }
     ]);
 
     els.ingestTable.innerHTML = "";
 
     if (profile.error) {
-      emptyRow(els.ingestTable, 8, tr("ingestProfileError", "Ошибка ingest profile: {error}", { error: profile.error }));
+      emptyRow(els.ingestTable, 9, tr("ingestProfileError", "Ошибка ingest profile: {error}", { error: profile.error }));
       return;
     }
 
     const rows = Array.isArray(profile.streams) ? profile.streams.slice(0, 50) : [];
 
     if (rows.length === 0) {
-      emptyRow(els.ingestTable, 8, tr("noRunningIngestCpuSamples", "Нет running ingest streams с CPU sample"));
+      emptyRow(els.ingestTable, 9, tr("noRunningIngestCpuSamples", "Нет running ingest streams с CPU sample"));
       return;
     }
 
@@ -2363,9 +2415,87 @@
       appendCell(tr, formatMsPerSecond(row.inputReadMsPerSecond));
       appendCell(tr, formatMsPerSecond(row.timestampNormalizeMsPerSecond));
       appendCell(tr, formatMsPerSecond(row.writePacketMsPerSecond));
+      appendCell(tr, nativeStageBreakdown(row));
       appendCell(tr, row.nativeThreadId || row.osPid || "-");
       els.ingestTable.appendChild(tr);
     }
+  }
+
+  function nativePacketDetail(item, prefix) {
+    return compactStageText([
+      ["read", `${prefix}InputReadMsPerSecond`],
+      ["ts", `${prefix}TimestampNormalizeMsPerSecond`],
+      ["mux", `${prefix}WritePacketMsPerSecond`],
+      ["bsf", `${prefix}BitstreamFilterMsPerSecond`],
+      ["aac", `${prefix}AudioTranscodeMsPerSecond`],
+      ["rtc", `${prefix}WebrtcBroadcastMsPerSecond`]
+    ], item);
+  }
+
+  function archiveTargetDetail(item, prefix) {
+    const parts = compactStageParts([
+      ["wait", `${prefix}ArchiveTargetWaitMsPerSecond`],
+      ["mkdir", `${prefix}ArchiveTargetMkdirMsPerSecond`],
+      ["notify", `${prefix}ArchiveCommitNotifyMsPerSecond`]
+    ], item);
+    const requests = numberOrNull(item[`${prefix}ArchiveTargetRequestsPerSecond`]);
+    const commits = numberOrNull(item[`${prefix}ArchiveCommitEventsPerSecond`]);
+    if (requests != null) parts.push(`req ${formatNumber(requests)}/s`);
+    if (commits != null) parts.push(`commit ${formatNumber(commits)}/s`);
+    return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function directSegmentDetail(item, prefix) {
+    return compactStageText([
+      ["out", `${prefix}DirectOutputOpenMsPerSecond`],
+      ["hdr", `${prefix}DirectWriteHeaderMsPerSecond`],
+      ["reorder", `${prefix}DirectReorderMsPerSecond`],
+      ["trailer", `${prefix}DirectWriteTrailerMsPerSecond`],
+      ["patch", `${prefix}DirectMp4PatchMsPerSecond`],
+      ["rename", `${prefix}DirectRenameMsPerSecond`]
+    ], item);
+  }
+
+  function nativeStageBreakdown(row) {
+    const parts = [
+      compactStageText([
+        ["proc", "packetProcessMsPerSecond"],
+        ["bsf", "bitstreamFilterMsPerSecond"],
+        ["aac", "audioTranscodeMsPerSecond"],
+        ["rtc", "webrtcBroadcastMsPerSecond"]
+      ], row),
+      compactStageText([
+        ["broker", "archiveTargetWaitMsPerSecond"],
+        ["mkdir", "archiveTargetMkdirMsPerSecond"],
+        ["notify", "archiveCommitNotifyMsPerSecond"]
+      ], row),
+      compactStageText([
+        ["open", "directSegmentOpenMsPerSecond"],
+        ["close", "directSegmentCloseMsPerSecond"],
+        ["reorder", "directReorderMsPerSecond"],
+        ["patch", "directMp4PatchMsPerSecond"],
+        ["rename", "directRenameMsPerSecond"]
+      ], row)
+    ].filter((part) => part && part !== "-");
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function compactStageText(pairs, item) {
+    const parts = compactStageParts(pairs, item);
+    return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function compactStageParts(pairs, item) {
+    return pairs
+      .map(([label, key]) => compactStagePart(label, item[key]))
+      .filter((part) => part != null);
+  }
+
+  function compactStagePart(label, value) {
+    const number = numberOrNull(value);
+    if (number == null || Math.abs(number) < 0.05) return null;
+    return `${label} ${formatNumber(number)} ms/s`;
   }
 
   function cachedProcessCpu(pid, value) {
@@ -2722,6 +2852,11 @@
   function subtract(left, right) {
     if (left == null || right == null) return null;
     return Math.max(left - right, 0);
+  }
+
+  function sumNumbers(values) {
+    const numbers = values.map(numberOrNull).filter((value) => value != null);
+    return numbers.length === 0 ? null : numbers.reduce((total, value) => total + value, 0);
   }
 
   function elapsedSeconds(current, previous) {

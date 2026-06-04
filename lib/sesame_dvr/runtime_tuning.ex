@@ -661,9 +661,12 @@ defmodule SesameDvr.RuntimeTuning do
   end
 
   defp section_snapshot(%{id: id, fields: fields} = section, stats) do
+    fields = Enum.map(fields, &field_snapshot(id, &1, stats))
+
     section
     |> Map.take([:id, :title, :description])
-    |> Map.put(:fields, Enum.map(fields, &field_snapshot(id, &1, stats)))
+    |> Map.put(:fields, fields)
+    |> maybe_put_section_unavailable(fields)
   end
 
   defp field_snapshot(section_id, spec, stats) do
@@ -729,6 +732,26 @@ defmodule SesameDvr.RuntimeTuning do
   defp state_stats(stats, IndexWal), do: Map.get(stats, :indexWal)
   defp state_stats(stats, CompactorWorker), do: Map.get(stats, :walCompactor)
   defp state_stats(_stats, _server), do: nil
+
+  defp maybe_put_section_unavailable(section, fields) do
+    if fields != [] and Enum.all?(fields, &(&1[:source] == "unavailable")) do
+      reason =
+        fields
+        |> Enum.map(& &1[:error])
+        |> Enum.find(&is_binary/1)
+
+      section
+      |> Map.put(:status, "unavailable")
+      |> maybe_put_unavailable_reason(reason)
+    else
+      section
+    end
+  end
+
+  defp maybe_put_unavailable_reason(section, reason) when is_binary(reason),
+    do: Map.put(section, :unavailableReason, reason)
+
+  defp maybe_put_unavailable_reason(section, _reason), do: section
 
   defp normalize_changes(params) do
     values =
@@ -949,9 +972,12 @@ defmodule SesameDvr.RuntimeTuning do
   defp safe_call(fun) do
     fun.()
   catch
-    :exit, reason -> %{status: "unavailable", reason: inspect(reason)}
+    :exit, reason -> %{status: "unavailable", reason: unavailable_reason(reason)}
     kind, reason -> %{status: "unavailable", reason: inspect({kind, reason})}
   end
+
+  defp unavailable_reason({:noproc, {GenServer, :call, _call}}), do: "process_not_running"
+  defp unavailable_reason(reason), do: inspect(reason)
 
   defp env_name_for(key) do
     "SESAME_DVR_" <> (key |> to_string() |> String.upcase())

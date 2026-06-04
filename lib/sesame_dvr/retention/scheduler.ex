@@ -6,6 +6,7 @@ defmodule SesameDvr.Retention.Scheduler do
   require Logger
 
   alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Loader
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
@@ -36,6 +37,7 @@ defmodule SesameDvr.Retention.Scheduler do
   @default_delete_backlog_resume_pending 10_000
   @default_delete_backlog_hard_pause_pending 250_000
   @default_delete_backlog_cursor_catchup_delay_ms 30_000
+  @startup_random_cursor :startup_random
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
@@ -59,7 +61,7 @@ defmodule SesameDvr.Retention.Scheduler do
     {:ok,
      %{
        catchup_count: 0,
-       retention_cursor: 0,
+       retention_cursor: @startup_random_cursor,
        last_timelapse_cleanup_mono: nil,
        last_started_mono: nil,
        last_finished_mono: nil,
@@ -181,7 +183,6 @@ defmodule SesameDvr.Retention.Scheduler do
     finish_gap_ms = monotonic_gap_ms(Map.get(state, :last_finished_mono), started_at)
     {{latest_config, config_source}, config_ms} = timed(fn -> tick_config(state) end)
     now_ms = System.system_time(:millisecond)
-    cleanup_opts = cleanup_opts(state)
 
     case delete_backlog_status(2_000, state) do
       {:pressure, delete_queue_stats} ->
@@ -201,7 +202,6 @@ defmodule SesameDvr.Retention.Scheduler do
           latest_config,
           config_source,
           config_ms,
-          cleanup_opts,
           now_ms,
           state,
           started_at,
@@ -215,13 +215,14 @@ defmodule SesameDvr.Retention.Scheduler do
          latest_config,
          config_source,
          config_ms,
-         cleanup_opts,
          now_ms,
          state,
          started_at,
          start_gap_ms,
          finish_gap_ms
        ) do
+    {cleanup_opts, state} = cleanup_opts(latest_config, state)
+
     {archive_report, archive_ms} =
       timed(fn -> Cleaner.cleanup_with_report(latest_config, now_ms, cleanup_opts) end)
 
@@ -254,6 +255,8 @@ defmodule SesameDvr.Retention.Scheduler do
 
     finished_at = System.monotonic_time()
     total_ms = elapsed_ms(started_at, finished_at)
+    archive_report = maybe_apply_startup_cursor_wrap(archive_report, state)
+    preview_report = maybe_apply_startup_cursor_wrap(preview_report, state)
 
     {next_delay_ms, next_state, catchup_reason} =
       next_schedule(latest_config, archive_report, state, total_ms)
@@ -381,6 +384,10 @@ defmodule SesameDvr.Retention.Scheduler do
   end
 
   defp tick_config(%{retention_cursor: cursor}) when is_integer(cursor) and cursor > 0 do
+    {Store.get(), :store}
+  end
+
+  defp tick_config(%{retention_cursor_wrap_to: cursor}) when is_integer(cursor) and cursor > 0 do
     {Store.get(), :store}
   end
 
@@ -615,14 +622,44 @@ defmodule SesameDvr.Retention.Scheduler do
         {catchup_schedule_delay_ms(catchup_delay_ms, total_ms, reasons),
          state
          |> Map.put(:catchup_count, catchup_count + 1)
-         |> Map.put(:retention_cursor, 0), format_reasons(reasons)}
+         |> reset_retention_cursor(), format_reasons(reasons)}
 
       true ->
         {normal_delay_ms,
          state
          |> Map.put(:catchup_count, 0)
-         |> Map.put(:retention_cursor, 0), format_reasons(reasons)}
+         |> reset_retention_cursor(), format_reasons(reasons)}
     end
+  end
+
+  defp maybe_apply_startup_cursor_wrap(
+         %{camera_cursor: cursor, next_camera_cursor: next_cursor, total_cameras: total} = report,
+         %{retention_cursor_wrap_to: wrap_to}
+       )
+       when is_integer(cursor) and is_integer(next_cursor) and is_integer(total) and
+              is_integer(wrap_to) and wrap_to > 0 and total > 0 do
+    cond do
+      cursor < wrap_to and next_cursor >= wrap_to ->
+        report
+        |> Map.put(:next_camera_cursor, 0)
+        |> Map.put(:cursor_complete, 1)
+
+      cursor >= wrap_to and Map.get(report, :cursor_complete, 1) == 1 ->
+        report
+        |> Map.put(:next_camera_cursor, 0)
+        |> Map.put(:cursor_complete, 0)
+
+      true ->
+        report
+    end
+  end
+
+  defp maybe_apply_startup_cursor_wrap(report, _state), do: report
+
+  defp reset_retention_cursor(state) do
+    state
+    |> Map.put(:retention_cursor, 0)
+    |> Map.delete(:retention_cursor_wrap_to)
   end
 
   defp catchup_schedule_delay_ms(delay_ms, total_ms, reasons) do
@@ -669,14 +706,92 @@ defmodule SesameDvr.Retention.Scheduler do
   defp format_reasons([]), do: "normal"
   defp format_reasons(reasons), do: reasons |> Enum.map(&Atom.to_string/1) |> Enum.join(",")
 
-  defp cleanup_opts(state) do
+  defp cleanup_opts(config, state) do
+    max_cameras = max_cameras_per_tick()
+    {cursor, state} = cleanup_cursor(config, state, max_cameras)
+
     [
-      camera_cursor: Map.get(state, :retention_cursor, 0),
-      max_cameras: max_cameras_per_tick(),
+      camera_cursor: cursor,
+      max_cameras: max_cameras_for_cursor(cursor, max_cameras, state),
       retention_delete_mode: :async,
       retention_index_flush_mode: :async
     ]
+    |> then(&{&1, state})
   end
+
+  defp cleanup_cursor(config, %{retention_cursor: @startup_random_cursor} = state, max_cameras) do
+    cursor = random_start_cursor(retention_camera_count(config), max_cameras)
+    {cursor, put_startup_cursor(state, cursor)}
+  end
+
+  defp cleanup_cursor(
+         config,
+         %{retention_cursor: {@startup_random_cursor, cursor}} = state,
+         max_cameras
+       ) do
+    cursor =
+      cursor
+      |> normalize_start_cursor(retention_camera_count(config))
+      |> maybe_disable_random_start(retention_camera_count(config), max_cameras)
+
+    {cursor, put_startup_cursor(state, cursor)}
+  end
+
+  defp cleanup_cursor(_config, state, _max_cameras) do
+    cursor = Map.get(state, :retention_cursor, 0)
+
+    if is_integer(cursor) and cursor >= 0,
+      do: {cursor, state},
+      else: {0, reset_retention_cursor(state)}
+  end
+
+  defp put_startup_cursor(state, cursor) when is_integer(cursor) and cursor > 0 do
+    state
+    |> Map.put(:retention_cursor, cursor)
+    |> Map.put(:retention_cursor_wrap_to, cursor)
+  end
+
+  defp put_startup_cursor(state, _cursor), do: reset_retention_cursor(state)
+
+  defp random_start_cursor(total, max_cameras)
+       when is_integer(total) and is_integer(max_cameras) and total > max_cameras do
+    :erlang.phash2(
+      {System.system_time(:nanosecond), System.unique_integer([:positive]), self()},
+      total
+    )
+  end
+
+  defp random_start_cursor(_total, _max_cameras), do: 0
+
+  defp normalize_start_cursor(cursor, total)
+       when is_integer(cursor) and is_integer(total) and total > 0 do
+    cursor
+    |> max(0)
+    |> min(total - 1)
+  end
+
+  defp normalize_start_cursor(_cursor, _total), do: 0
+
+  defp maybe_disable_random_start(cursor, total, max_cameras)
+       when is_integer(total) and is_integer(max_cameras) and total > max_cameras do
+    cursor
+  end
+
+  defp maybe_disable_random_start(_cursor, _total, _max_cameras), do: 0
+
+  defp max_cameras_for_cursor(cursor, max_cameras, %{retention_cursor_wrap_to: wrap_to})
+       when is_integer(cursor) and is_integer(max_cameras) and is_integer(wrap_to) and
+              cursor >= 0 and cursor < wrap_to do
+    max(min(max_cameras, wrap_to - cursor), 1)
+  end
+
+  defp max_cameras_for_cursor(_cursor, max_cameras, _state), do: max_cameras
+
+  defp retention_camera_count(%Config{cameras: cameras}) when is_list(cameras) do
+    Enum.count(cameras, &match?(%Camera{}, &1))
+  end
+
+  defp retention_camera_count(_config), do: 0
 
   defp timelapse_cleanup_opts(opts) do
     opts

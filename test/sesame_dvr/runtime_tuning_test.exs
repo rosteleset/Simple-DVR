@@ -77,11 +77,29 @@ defmodule SesameDvr.RuntimeTuningTest do
              })
   end
 
+  test "summarizes unavailable runtime processes without raw GenServer exits" do
+    snapshot = RuntimeTuning.snapshot()
+    compactor = section(snapshot, "walCompactor")
+
+    if Process.whereis(SesameDvr.Storage.IndexWal.CompactorWorker) == nil do
+      assert compactor.status == "unavailable"
+      assert compactor.unavailableReason == "process_not_running"
+
+      assert Enum.all?(compactor.fields, fn field ->
+               field.source == "unavailable" and field.error == "process_not_running"
+             end)
+    end
+  end
+
   defp field(snapshot, section_id, key) do
-    snapshot.sections
-    |> Enum.find(&(&1.id == section_id))
+    snapshot
+    |> section(section_id)
     |> Map.fetch!(:fields)
     |> Enum.find(&(&1.key == key))
+  end
+
+  defp section(snapshot, section_id) do
+    Enum.find(snapshot.sections, &(&1.id == section_id))
   end
 
   defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)

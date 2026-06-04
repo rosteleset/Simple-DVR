@@ -2524,6 +2524,7 @@
   function runtimeTuningSection(section) {
     const wrap = document.createElement("section");
     wrap.className = "runtime-tuning-section";
+    if (section.status === "unavailable") wrap.classList.add("is-unavailable");
     wrap.dataset.runtimeTuningSection = section.id || "";
 
     const head = document.createElement("div");
@@ -2537,18 +2538,24 @@
       note.textContent = section.description;
       head.appendChild(note);
     }
+    if (section.status === "unavailable") {
+      const unavailable = document.createElement("p");
+      unavailable.className = "panel-note";
+      unavailable.textContent = runtimeTuningReason(section.unavailableReason || "unavailable");
+      head.appendChild(unavailable);
+    }
     wrap.appendChild(head);
 
     const grid = document.createElement("div");
     grid.className = "runtime-tuning-grid";
     const fields = Array.isArray(section.fields) ? section.fields : [];
-    fields.forEach((field) => grid.appendChild(runtimeTuningField(section.id, field)));
+    fields.forEach((field) => grid.appendChild(runtimeTuningField(section.id, field, section)));
     wrap.appendChild(grid);
 
     return wrap;
   }
 
-  function runtimeTuningField(sectionId, field) {
+  function runtimeTuningField(sectionId, field, section) {
     const label = document.createElement("label");
     label.className = "runtime-tuning-field";
     if (field.error || field.source === "unavailable") label.classList.add("is-unavailable");
@@ -2559,7 +2566,7 @@
     label.appendChild(runtimeTuningInput(sectionId, field));
 
     const meta = document.createElement("small");
-    meta.textContent = runtimeTuningFieldMeta(field);
+    meta.textContent = runtimeTuningFieldMeta(field, section);
     label.appendChild(meta);
 
     return label;
@@ -2603,14 +2610,23 @@
     return input;
   }
 
-  function runtimeTuningFieldMeta(field) {
+  function runtimeTuningFieldMeta(field, section) {
+    if (section && section.status === "unavailable" && field.source === "unavailable") return "";
     const parts = [];
     if (field.source) parts.push(field.source);
     if (field.effectiveValue !== undefined && field.effectiveValue !== field.value) {
       parts.push(`effective ${field.effectiveValue}`);
     }
-    if (field.error) parts.push(field.error);
+    if (field.error) parts.push(runtimeTuningReason(field.error));
     return parts.join(" · ");
+  }
+
+  function runtimeTuningReason(reason) {
+    if (reason === "process_not_running") {
+      return tr("runtimeTuningProcessNotRunning", "process not running");
+    }
+    if (reason === "unavailable") return tr("unavailable", "недоступна");
+    return reason || "";
   }
 
   function runtimeTuningPayload() {
