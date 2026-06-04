@@ -381,7 +381,10 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
   defp wal_backlog_status(%{skip_empty?: false}), do: :unknown
 
   defp wal_backlog_status(state) do
-    case IndexWal.stats(state.wal_name, state.wal_stats_timeout_ms) do
+    case IndexWal.stats(state.wal_name,
+           timeout: state.wal_stats_timeout_ms,
+           include_shards: false
+         ) do
       %{walBacklog: %{pendingBytes: 0} = backlog} ->
         {:empty, backlog}
 

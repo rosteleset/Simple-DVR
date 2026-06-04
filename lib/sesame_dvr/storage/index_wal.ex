@@ -441,7 +441,8 @@ defmodule SesameDvr.Storage.IndexWal do
   def handle_call(:stats, from, state), do: handle_call({:stats, []}, from, state)
 
   def handle_call({:stats, opts}, _from, state) do
-    shard_stats = shard_runtime_stats(state.shards, opts)
+    include_shards? = Keyword.get(opts, :include_shards, true)
+    shard_stats = if include_shards?, do: shard_runtime_stats(state.shards, opts), else: []
     checkpoints = Checkpoint.load(state.root)
 
     overlay_opts =
@@ -471,14 +472,15 @@ defmodule SesameDvr.Storage.IndexWal do
        lastAppendAtMs: state.last_append_at_ms,
        lastAppendShards: state.last_append_shards,
        appendGroupConcurrency: state.append_group_concurrency,
+       shardStatsIncluded: include_shards?,
        shardStatsTimeoutMs: stats_shard_timeout(opts),
        shardStatsTimeouts: Enum.count(shard_stats, &Map.get(&1, :timeout, false)),
        walBacklog: wal_backlog_stats(state, checkpoints),
        replay: state.replay_stats,
        checkpoints: Checkpoint.stats(state.root, checkpoints),
-       overlay: overlay,
-       shards: shard_stats
-     }, state}
+       overlay: overlay
+     }
+     |> maybe_put_shard_stats(shard_stats, include_shards?), state}
   end
 
   def handle_call({:refresh_overlay, opts}, _from, state) do
@@ -1044,6 +1046,9 @@ defmodule SesameDvr.Storage.IndexWal do
   end
 
   defp overlay_stats(%Overlay{} = overlay, opts), do: Overlay.stats(overlay, opts)
+
+  defp maybe_put_shard_stats(stats, shard_stats, true), do: Map.put(stats, :shards, shard_stats)
+  defp maybe_put_shard_stats(stats, _shard_stats, false), do: stats
 
   defp best_effort_append_timeout(opts) do
     requested = Keyword.get(opts, :timeout, @default_best_effort_append_timeout_ms)

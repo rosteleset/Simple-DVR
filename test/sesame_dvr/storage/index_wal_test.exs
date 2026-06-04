@@ -125,6 +125,12 @@ defmodule SesameDvr.Storage.IndexWalTest do
 
     assert %{overlay: %{topHourKeys: [], topCameraKeys: []}} = IndexWal.stats(name)
 
+    assert %{shardStatsIncluded: false} =
+             compact_stats = IndexWal.stats(name, include_shards: false)
+
+    refute Map.has_key?(compact_stats, :shards)
+    assert compact_stats.walBacklog.pendingBytes > 0
+
     assert {:ok, %{mutations: replayed, overlay: overlay, stats: stats}} =
              IndexWal.replay(root, into: :overlay)
 

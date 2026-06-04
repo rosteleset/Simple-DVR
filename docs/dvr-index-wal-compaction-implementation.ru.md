@@ -254,9 +254,9 @@ snapshot flush path, чтобы не потерять tombstone/update.
 - `/api/system/status` не должен синхронно ждать занятый WAL/compactor/shard
   stats по сотням миллисекунд на каждый процесс. Index WAL snapshot собирается
   параллельно с коротким timeout; если WAL GenServer занят, статус остаётся
-  доступным как `processRunning=true, status="timeout"`, а если занят отдельный
-  shard, он возвращается как `status="unavailable", timeout=true` внутри
-  `shards`.
+  доступным как `processRunning=true, status="timeout"`. Обычный status теперь
+  запрашивает compact WAL stats без `shards`; полный per-shard payload остаётся
+  opt-in через `debug=1`, `walDetails=1` или `includeIndexWalDetails=1`.
 - Live canary 2026-06-04:
   - `25/25 @ 60s` подтвердил быстрый status и короткие 2.5-3.5s проходы, но
     дал CPU spikes 39-47%.
@@ -276,6 +276,15 @@ snapshot flush path, чтобы не потерять tombstone/update.
     append не уважал короткий budget, а stats мог зависать на `Shard.stats/2`.
     Follow-up fix: hard cap `best_effort_append_timeout_ms=250`, budget-aware
     direct shard append и bounded per-shard stats.
+  - Canary `669453b` подтвердил, что old hot path с multi-second append закрыт:
+    `appendMaxUs` остался около 0.5s вместо 6.4s, `shardStatsTimeouts=0`,
+    compaction прошла за 1.77s и backlog reset сработал. Gate всё равно
+    провален: обычный `/api/system/status` держался около 1.25-2.02s, CPU
+    давал spikes 51/70/78% до первой compaction и 58/67% вокруг неё. Новая
+    причина не в direct append, а в том, что frequent status и compactor
+    backlog tick тянули полный WAL stats payload с per-shard details. Follow-up
+    fix: compact WAL stats по умолчанию в system status и backlog tick, full
+    `shards` только по debug/explicit flag.
 
 ## TODO: снятие текущих ограничений
 

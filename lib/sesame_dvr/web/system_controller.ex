@@ -519,7 +519,11 @@ defmodule SesameDvr.Web.SystemController do
           truthy?(params["include_archive_orphans"]) or truthy?(params["includeArchiveOrphans"]),
       include_disks:
         debug? or truthy?(params["disks"]) or truthy?(params["includeDisks"]) or
-          truthy?(params["include_disks"])
+          truthy?(params["include_disks"]),
+      include_index_wal_details:
+        debug? or truthy?(params["walDetails"]) or truthy?(params["indexWalDetails"]) or
+          truthy?(params["includeIndexWalDetails"]) or
+          truthy?(params["include_index_wal_details"])
     ]
   end
 

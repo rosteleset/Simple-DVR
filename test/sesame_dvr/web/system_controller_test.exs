@@ -16,6 +16,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
+  alias SesameDvr.Storage.IndexWal
   alias SesameDvr.Storage.IndexWal.CompactorWorker
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.SystemMetrics
@@ -1234,6 +1235,35 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert is_list(light["processes"]["topCpu"])
     assert is_list(full["processes"]["topCpu"])
     assert full["processes"]["summary"]["total"] >= light["processes"]["summary"]["total"]
+  end
+
+  test "system status keeps index WAL shard diagnostics opt-in" do
+    assert Process.whereis(IndexWal) == nil
+
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_system_status_index_wal_#{System.unique_integer([:positive])}"
+      )
+
+    start_supervised!({IndexWal, name: IndexWal, root: root, shard_count: 2})
+
+    light_conn = conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
+    debug_conn = conn(:get, "/api/system/status?debug=1&cache_ttl_ms=0") |> Router.call([])
+
+    assert light_conn.status == 200
+    assert debug_conn.status == 200
+
+    light_wal = Jason.decode!(light_conn.resp_body)["indexWal"]["wal"]
+    debug_wal = Jason.decode!(debug_conn.resp_body)["indexWal"]["wal"]
+
+    assert light_wal["processRunning"] == true
+    assert light_wal["shardStatsIncluded"] == false
+    refute Map.has_key?(light_wal, "shards")
+    assert is_map(light_wal["walBacklog"])
+
+    assert debug_wal["shardStatsIncluded"] == true
+    assert is_list(debug_wal["shards"])
   end
 
   test "serves debug system status fields on demand" do

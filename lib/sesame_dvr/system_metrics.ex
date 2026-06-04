@@ -53,6 +53,7 @@ defmodule SesameDvr.SystemMetrics do
       include_beam_state_size: Keyword.get(opts, :include_beam_state_size, false),
       include_archive_orphans: Keyword.get(opts, :include_archive_orphans, true),
       include_disks: Keyword.get(opts, :include_disks, true),
+      include_index_wal_details: Keyword.get(opts, :include_index_wal_details, false),
       disk_cache_ttl_ms: Keyword.get(opts, :disk_cache_ttl_ms, @disk_snapshot_cache_ttl_ms)
     }
   end
@@ -62,7 +63,8 @@ defmodule SesameDvr.SystemMetrics do
 
     key =
       {opts.include_process_samples, opts.include_os_processes, opts.include_beam_processes,
-       opts.include_beam_state_size, opts.include_archive_orphans, opts.disk_cache_ttl_ms}
+       opts.include_beam_state_size, opts.include_archive_orphans, opts.include_index_wal_details,
+       opts.disk_cache_ttl_ms}
 
     cache_key = {@snapshot_cache_key, key}
 
@@ -95,21 +97,27 @@ defmodule SesameDvr.SystemMetrics do
       network: network_snapshot(),
       disks: disk_snapshot(opts),
       diskFlow: DiskFlowMetrics.counters(),
-      indexWal: index_wal_snapshot(),
+      indexWal: index_wal_snapshot(opts),
       retention: retention_snapshot(),
       edgeAgents: edge_agent_snapshot(),
       archiveOrphans: archive_orphan_snapshot(opts)
     }
   end
 
-  defp index_wal_snapshot do
+  defp index_wal_snapshot(opts) do
     [
-      wal: {IndexWal, &IndexWal.stats/2},
-      compactor: {IndexWalCompactorWorker, &IndexWalCompactorWorker.stats/2}
+      wal:
+        {IndexWal, &IndexWal.stats/2,
+         [
+           timeout: @index_wal_snapshot_timeout_ms,
+           include_shards: opts.include_index_wal_details
+         ]},
+      compactor:
+        {IndexWalCompactorWorker, &IndexWalCompactorWorker.stats/2,
+         @index_wal_snapshot_timeout_ms}
     ]
-    |> Enum.map(fn {key, {name, stats_fun}} ->
-      {key,
-       Task.async(fn -> named_process_stats(name, stats_fun, @index_wal_snapshot_timeout_ms) end)}
+    |> Enum.map(fn {key, {name, stats_fun, call_arg}} ->
+      {key, Task.async(fn -> named_process_stats(name, stats_fun, call_arg) end)}
     end)
     |> Enum.map(fn {key, task} ->
       {key, await_process_stats(task, @index_wal_snapshot_timeout_ms)}
@@ -117,18 +125,18 @@ defmodule SesameDvr.SystemMetrics do
     |> Map.new()
   end
 
-  defp named_process_stats(name, stats_fun, timeout) when is_atom(name) do
+  defp named_process_stats(name, stats_fun, call_arg) when is_atom(name) do
     case Process.whereis(name) do
       nil ->
         %{processRunning: false, status: "not_running"}
 
       _pid ->
-        call_named_process_stats(name, stats_fun, timeout)
+        call_named_process_stats(name, stats_fun, call_arg)
     end
   end
 
-  defp call_named_process_stats(name, stats_fun, timeout) do
-    stats_fun.(name, timeout)
+  defp call_named_process_stats(name, stats_fun, call_arg) do
+    stats_fun.(name, call_arg)
     |> json_safe()
     |> Map.put(:processRunning, true)
   rescue
