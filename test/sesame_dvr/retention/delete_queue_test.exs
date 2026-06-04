@@ -17,6 +17,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_DRAIN_MS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_WORKERS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_TASKS_PER_WORKER",
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_TASKS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_PENDING",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_INTERVAL_MS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_VOLUME_REFRESH_INTERVAL_MS",
@@ -58,6 +59,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              maxWorkers: 1,
              maxWorkersSource: "storage_volumes",
              maxTasksPerWorker: 256,
+             maxActiveDeleteTasks: 256,
              completedCacheTtlMs: 3_600_000,
              completedCacheMax: 200_000,
              completedCacheSize: 0,
@@ -570,6 +572,71 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            end)
   end
 
+  test "caps concurrently active file delete tasks across workers" do
+    parent = self()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_active_cap_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    put_storage_volumes(root, [
+      {"volume-a", true},
+      {"volume-b", true}
+    ])
+
+    volume_a = Path.join(root, "volume-a")
+    volume_b = Path.join(root, "volume-b")
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_workers: 4,
+         max_tasks_per_worker: 2,
+         max_active_tasks: 3,
+         delete_fun: fn task ->
+           send(parent, {:delete_started, task.path, self()})
+           Process.sleep(500)
+           {:ok, %{files: 1, dirs: 0, bytes: 7}}
+         end}
+      )
+
+    tasks = [
+      Path.join(volume_a, "a1.fmp4"),
+      Path.join(volume_a, "a2.fmp4"),
+      Path.join(volume_b, "b1.fmp4"),
+      Path.join(volume_b, "b2.fmp4"),
+      Path.join(volume_b, "b3.fmp4")
+    ]
+
+    Enum.each(tasks, fn path ->
+      :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: path, bytes: 7}})
+    end)
+
+    send(pid, :drain)
+
+    assert_receive {:delete_started, _path, _worker_pid}, 1_000
+    assert_receive {:delete_started, _path, _worker_pid}, 1_000
+
+    assert %{
+             pending: 5,
+             queuedDeletes: 2,
+             activeDeletes: 2,
+             activeDeleteTasks: 3,
+             maxTasksPerWorker: 2,
+             maxActiveDeleteTasks: 3
+           } = GenServer.call(pid, :stats, 5_000)
+
+    assert wait_until(
+             fn ->
+               %{pending: pending, activeDeletes: active_deletes, deletedFiles: deleted_files} =
+                 GenServer.call(pid, :stats, 5_000)
+
+               pending == 0 and active_deletes == 0 and deleted_files == 5
+             end,
+             150
+           )
+  end
+
   test "default worker removes file batches without per-file missing checks" do
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_rm_batch_#{unique_id()}")
     on_exit(fn -> File.rm_rf(root) end)
@@ -892,6 +959,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_DRAIN_MS", "0")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_WORKERS", "3")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_TASKS_PER_WORKER", "44")
+    System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_TASKS", "88")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_PENDING", "456")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_INTERVAL_MS", "250")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_COMPLETED_CACHE_TTL_MS", "1")
@@ -910,6 +978,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              maxDrainMs: 0,
              maxWorkers: 3,
              maxTasksPerWorker: 44,
+             maxActiveDeleteTasks: 88,
              fastDrainPending: 456,
              fastDrainIntervalMs: 250,
              completedCacheTtlMs: 1,

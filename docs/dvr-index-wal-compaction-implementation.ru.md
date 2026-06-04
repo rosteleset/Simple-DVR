@@ -118,6 +118,13 @@
   - `walAppendMode`;
   - `walAppendFailures`;
   - `bypassedMutations`.
+- `Retention.DeleteQueue` получил отдельный cap на одновременно активные file
+  delete tasks: `max_active_tasks` /
+  `SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_TASKS`. Это не снижает общий
+  backlog budget одного drain, а ограничивает ширину async `rm -f` batches,
+  чтобы live-настройка `maxWorkers=4` не превращалась в ~1000 concurrent file
+  deletes во время retention catch-up. Текущее значение видно в stats как
+  `maxActiveDeleteTasks`.
 
 ## Флаги включения
 
@@ -259,6 +266,10 @@ snapshot flush path, чтобы не потерять tombstone/update.
   opt-in через `debug=1`, `walDetails=1` или `includeIndexWalDetails=1`.
   Retention `indexMutationQueue.shards` тоже hidden-by-default и включается
   через `debug=1`, `retentionDetails=1` или `includeRetentionDetails=1`.
+- Для плотных узлов с несколькими delete workers включён отдельный concurrency
+  guard: `SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_TASKS` ограничивает
+  суммарное число active file delete tasks во всех async workers. Значение `0`
+  отключает этот guard; default равен `256`.
 - Live canary 2026-06-04:
   - `25/25 @ 60s` подтвердил быстрый status и короткие 2.5-3.5s проходы, но
     дал CPU spikes 39-47%.
@@ -298,6 +309,16 @@ snapshot flush path, чтобы не потерять tombstone/update.
     честно списывать на WAL status path. Следующий замер должен отделять WAL
     canary от retention/delete catch-up baseline или отдельно чинить delete
     queue pressure/backpressure.
+  - Canary `95e2f3e` подтвердил compact retention status fix: обычный status
+    больше не отдаёт ни `indexWal.wal.shards`, ни
+    `retention.indexMutationQueue.shards`; API во время WAL canary держался
+    ниже 1s, `archiveWriting` был около 958-962, compaction сбросила WAL backlog
+    примерно `134MB -> 2MB` за 1.25s. CPU всё ещё давал spikes 45-53%, и они
+    совпадали с jumps delete queue (`activeDeleteTasks` до ~1000). Live env на
+    node1 задаёт `SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_WORKERS=4` и
+    `SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_OPS_PER_DRAIN=1000`; без отдельного
+    active-task cap один drain мог запускать сотни file delete задач параллельно.
+    Follow-up fix: `maxActiveDeleteTasks` guard в `DeleteQueue`.
 
 ## TODO: снятие текущих ограничений
 
@@ -347,5 +368,11 @@ mix test test/sesame_dvr/timelapse/generator_test.exs \
   test/sesame_dvr/web/system_controller_test.exs \
   test/sesame_dvr/ingest/archive_index_queue_test.exs \
   -> 81 tests, 0 failures
-mix test -> 928 tests, 0 failures
+mix test -> 931 tests, 0 failures
+mix test test/sesame_dvr/retention/delete_queue_test.exs -> 23 tests, 0 failures
+mix test test/sesame_dvr/retention/delete_queue_test.exs \
+  test/sesame_dvr/retention/scheduler_test.exs \
+  test/sesame_dvr/web/system_controller_test.exs \
+  test/sesame_dvr/storage/index_wal_test.exs \
+  -> 140 tests, 0 failures
 ```

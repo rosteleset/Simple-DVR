@@ -23,6 +23,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   @default_max_drain_ms 2_000
   @default_max_workers 1
   @default_max_tasks_per_worker 256
+  @default_max_active_tasks @default_max_tasks_per_worker
   @default_fast_drain_pending 5_000
   @default_fast_drain_interval_ms 3_000
   @default_volume_refresh_interval_ms 5_000
@@ -183,6 +184,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
             @default_max_tasks_per_worker,
             1
           ),
+        max_active_tasks:
+          option_int(
+            opts,
+            :max_active_tasks,
+            :retention_delete_queue_max_active_tasks,
+            @default_max_active_tasks,
+            0
+          ),
         fast_drain_pending:
           option_int(
             opts,
@@ -287,6 +296,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       maxWorkers: state.max_workers,
       maxWorkersSource: Atom.to_string(state.max_workers_source),
       maxTasksPerWorker: state.max_tasks_per_worker,
+      maxActiveDeleteTasks: state.max_active_tasks,
       volumeRefreshIntervalMs: state.volume_refresh_interval_ms,
       activeDeletes: active_workers,
       activeDeleteTasks: active_tasks,
@@ -673,17 +683,19 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp dispatch_workers(state) do
     state = refresh_storage_volume_limits(state)
     available = max(state.max_workers - map_size(state.inflight), 0)
-    state |> dispatch_next(available) |> finish_drain_batch()
+    active_slots = active_task_slots(state)
+    state |> dispatch_next(available, active_slots) |> finish_drain_batch()
   end
 
-  defp dispatch_next(state, available) when available <= 0, do: state
-  defp dispatch_next(%{drain_budget: nil} = state, _available), do: state
+  defp dispatch_next(state, available, _active_slots) when available <= 0, do: state
+  defp dispatch_next(state, _available, 0), do: state
+  defp dispatch_next(%{drain_budget: nil} = state, _available, _active_slots), do: state
 
-  defp dispatch_next(%{drain_budget: %{ops: remaining}} = state, _available)
+  defp dispatch_next(%{drain_budget: %{ops: remaining}} = state, _available, _active_slots)
        when remaining <= 0,
        do: state
 
-  defp dispatch_next(%{drain_budget: budget} = state, available) do
+  defp dispatch_next(%{drain_budget: budget} = state, available, active_slots) do
     busy_volume_keys = inflight_volume_keys(state)
 
     case pop_dispatchable_task(state, busy_volume_keys) do
@@ -701,7 +713,11 @@ defmodule SesameDvr.Retention.DeleteQueue do
         else
           task_volume_key = volume_key(task, state)
           budget = consume_budget(task, state.drain_budget)
-          {tasks, state, budget} = pop_worker_batch(state, [task], budget, task_volume_key)
+          batch_limit = worker_batch_limit(state, active_slots)
+
+          {tasks, state, budget} =
+            pop_worker_batch(state, [task], budget, task_volume_key, batch_limit)
+
           state = enqueue_volume_if_pending(state, task_volume_key)
 
           case start_delete_worker(tasks, state.delete_fun) do
@@ -714,7 +730,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
                     worker_monitors: Map.put(state.worker_monitors, monitor_ref, ref)
                 }
 
-              dispatch_next(state, available - 1)
+              dispatch_next(state, available - 1, consume_active_task_slots(active_slots, tasks))
 
             {:error, reason} ->
               Logger.warning(
@@ -971,12 +987,12 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp consume_budget(_task, budget), do: %{budget | ops: budget.ops - 1}
 
-  defp pop_worker_batch(state, tasks, budget, volume_key) do
+  defp pop_worker_batch(state, tasks, budget, volume_key, batch_limit) do
     cond do
       batch_contains_dir?(tasks) ->
         {Enum.reverse(tasks), state, budget}
 
-      length(tasks) >= state.max_tasks_per_worker ->
+      length(tasks) >= batch_limit ->
         {Enum.reverse(tasks), state, budget}
 
       budget.ops <= 0 ->
@@ -994,7 +1010,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
             {Enum.reverse(tasks), put_front_task(state, task), budget}
 
           {task, state} ->
-            pop_worker_batch(state, [task | tasks], consume_budget(task, budget), volume_key)
+            pop_worker_batch(
+              state,
+              [task | tasks],
+              consume_budget(task, budget),
+              volume_key,
+              batch_limit
+            )
         end
     end
   end
@@ -1252,6 +1274,25 @@ defmodule SesameDvr.Retention.DeleteQueue do
     Enum.reduce(state.inflight, 0, fn {_ref, {tasks, _monitor_ref}}, acc ->
       acc + length(List.wrap(tasks))
     end)
+  end
+
+  defp active_task_slots(%{max_active_tasks: max_active_tasks} = state)
+       when is_integer(max_active_tasks) and max_active_tasks > 0 do
+    max(max_active_tasks - inflight_task_count(state), 0)
+  end
+
+  defp active_task_slots(_state), do: :unbounded
+
+  defp worker_batch_limit(state, :unbounded), do: state.max_tasks_per_worker
+
+  defp worker_batch_limit(state, active_slots) when is_integer(active_slots) do
+    min(state.max_tasks_per_worker, max(active_slots, 1))
+  end
+
+  defp consume_active_task_slots(:unbounded, _tasks), do: :unbounded
+
+  defp consume_active_task_slots(active_slots, tasks) when is_integer(active_slots) do
+    max(active_slots - length(tasks), 0)
   end
 
   defp pending_volume_count(state) do
