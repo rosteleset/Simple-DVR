@@ -85,6 +85,7 @@
     timelapseWorkflowVerdict: document.getElementById("timelapse-workflow-verdict"),
     timelapseWorkflowSummary: document.getElementById("timelapse-workflow-summary"),
     timelapseWorkflowGrid: document.getElementById("timelapse-workflow-grid"),
+    retentionWalDebugSections: document.querySelectorAll('[data-debug-ui="retention-wal"]'),
     networkHistoryChart: document.getElementById("network-history-chart"),
     cpuHistoryChart: document.getElementById("cpu-history-chart"),
     memoryHistoryChart: document.getElementById("memory-history-chart"),
@@ -204,6 +205,7 @@
     snapshot.storage = storageResponse && storageResponse.storage;
     state.latestStatus = snapshot;
     state.latestStatusError = null;
+    applyUiFeatures(snapshot);
     state.storage = snapshot.storage || null;
     state.storageLoadedAt = state.storage ? Date.now() : 0;
     render(snapshot, state.previous);
@@ -224,9 +226,11 @@
     if (statusResponse && !statusResponse.statusError) {
       state.latestStatus = statusResponse;
       state.latestStatusError = null;
+      applyUiFeatures(statusResponse);
     } else {
       state.latestStatus = null;
       state.latestStatusError = statusResponse && statusResponse.statusError;
+      applyUiFeatures(null);
     }
     state.history = data;
     renderHistory(data);
@@ -245,6 +249,26 @@
     state.storage = response && response.storage;
     state.storageLoadedAt = Date.now();
     return response;
+  }
+
+  function systemFeatures(snapshot) {
+    return (snapshot && snapshot.ui && snapshot.ui.features) || {};
+  }
+
+  function retentionWalDebugEnabled(snapshot = state.latestStatus) {
+    return systemFeatures(snapshot).retentionWalDebug === true;
+  }
+
+  function applyUiFeatures(snapshot) {
+    const features = systemFeatures(snapshot);
+    const retentionWalVisible = features.retentionWalDebug === true;
+    window.SesameDvrSystemFeatures = Object.assign({}, window.SesameDvrSystemFeatures || {}, features, {
+      retentionWalDebug: retentionWalVisible
+    });
+
+    els.retentionWalDebugSections.forEach((section) => {
+      section.hidden = !retentionWalVisible;
+    });
   }
 
   async function loadBeamBreakdown() {
@@ -288,8 +312,10 @@
     renderNetwork(snapshot.network || {}, snapshot, previous);
     renderDisks(snapshot.disks || [], snapshot.archiveOrphans || null, snapshot.storage || state.storage || {});
     renderBeam(snapshot);
-    renderRetentionDiagnostics(snapshot);
-    renderTimelapseWorkflow(snapshot);
+    if (retentionWalDebugEnabled(snapshot)) {
+      renderRetentionDiagnostics(snapshot);
+      renderTimelapseWorkflow(snapshot);
+    }
   }
 
   function renderHistory(data) {
@@ -442,11 +468,14 @@
 
     syncFullscreenChart();
     renderBeamBreakdownNote();
-    renderRetentionDiagnostics(state.latestStatus, latest);
-    renderTimelapseWorkflow(state.latestStatus);
+    if (retentionWalDebugEnabled(state.latestStatus)) {
+      renderRetentionDiagnostics(state.latestStatus, latest);
+      renderTimelapseWorkflow(state.latestStatus);
+    }
   }
 
   function renderRetentionDiagnostics(snapshot, latestHistory = null) {
+    if (!retentionWalDebugEnabled(snapshot)) return;
     if (!els.retentionDiagnosticsGrid && !els.retentionDiagnosticsVerdict) return;
 
     if (!snapshot) {
@@ -519,6 +548,7 @@
   }
 
   function renderTimelapseWorkflow(snapshot) {
+    if (!retentionWalDebugEnabled(snapshot)) return;
     if (!els.timelapseWorkflowGrid && !els.timelapseWorkflowVerdict) return;
 
     if (!snapshot) {

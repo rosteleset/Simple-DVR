@@ -62,15 +62,18 @@ defmodule SesameDvr.Web.SystemControllerTest do
     old_rollback_systemd_status = Application.get_env(:sesame_dvr, :rollback_systemd_status)
     old_rollback_state_path = Application.get_env(:sesame_dvr, :rollback_state_path)
     old_rollback_unit = Application.get_env(:sesame_dvr, :rollback_unit)
+    old_debug_enabled = Application.get_env(:sesame_dvr, :debug_enabled)
     old_artifact_index_url_env = System.get_env("SESAME_DVR_ARTIFACT_INDEX_URL")
     old_rollback_state_path_env = System.get_env("SESAME_DVR_ROLLBACK_STATE_PATH")
     old_rollback_unit_env = System.get_env("SESAME_DVR_ROLLBACK_UNIT")
+    old_debug_enabled_env = System.get_env("SESAME_DVR_DEBUG_ENABLED")
 
     System.delete_env("SESAME_DVR_MANAGEMENT_TOKEN")
     System.delete_env("SESAME_DVR_MANAGEMENT_ALLOW_REMOTE")
     System.delete_env("SESAME_DVR_ARTIFACT_INDEX_URL")
     System.delete_env("SESAME_DVR_ROLLBACK_STATE_PATH")
     System.delete_env("SESAME_DVR_ROLLBACK_UNIT")
+    System.delete_env("SESAME_DVR_DEBUG_ENABLED")
     Application.delete_env(:sesame_dvr, :management_token)
     Application.delete_env(:sesame_dvr, :management_allow_remote)
     Application.delete_env(:sesame_dvr, :artifact_index)
@@ -86,6 +89,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
     Application.delete_env(:sesame_dvr, :rollback_systemd_status)
     Application.delete_env(:sesame_dvr, :rollback_state_path)
     Application.delete_env(:sesame_dvr, :rollback_unit)
+    Application.delete_env(:sesame_dvr, :debug_enabled)
 
     on_exit(fn ->
       restore_env("SESAME_DVR_MANAGEMENT_TOKEN", old_management_token_env)
@@ -93,6 +97,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
       restore_env("SESAME_DVR_ARTIFACT_INDEX_URL", old_artifact_index_url_env)
       restore_env("SESAME_DVR_ROLLBACK_STATE_PATH", old_rollback_state_path_env)
       restore_env("SESAME_DVR_ROLLBACK_UNIT", old_rollback_unit_env)
+      restore_env("SESAME_DVR_DEBUG_ENABLED", old_debug_enabled_env)
       restore_app_env(:management_token, old_management_token)
       restore_app_env(:management_allow_remote, old_management_allow_remote)
       restore_app_env(:artifact_index, old_artifact_index)
@@ -108,6 +113,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
       restore_app_env(:rollback_systemd_status, old_rollback_systemd_status)
       restore_app_env(:rollback_state_path, old_rollback_state_path)
       restore_app_env(:rollback_unit, old_rollback_unit)
+      restore_app_env(:debug_enabled, old_debug_enabled)
     end)
   end
 
@@ -157,11 +163,12 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     assert is_list(body["network"]["interfaces"])
     assert is_list(body["disks"])
+    assert body["ui"]["features"]["retentionWalDebug"] == false
+    assert body["writeQueue"]["status"] == "disabled"
     assert is_map(body["indexWal"])
-    assert is_map(body["indexWal"]["wal"])
-    assert is_boolean(body["indexWal"]["wal"]["processRunning"])
-    assert is_map(body["indexWal"]["compactor"])
-    assert is_boolean(body["indexWal"]["compactor"]["processRunning"])
+    assert body["indexWal"]["status"] == "disabled"
+    assert body["timelapse"]["status"] == "disabled"
+    assert body["retention"]["status"] == "disabled"
     assert is_map(body["edgeAgents"])
     assert is_integer(body["edgeAgents"]["total"])
     assert is_map(body["edgeAgents"]["pushSessions"])
@@ -169,7 +176,43 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert body["archiveOrphans"]["status"] in ["pending", "ready", "unavailable"]
   end
 
+  test "system status exposes debug UI feature and gates retention WAL snapshots" do
+    conn = conn(:get, "/api/system/features") |> Router.call([])
+
+    assert conn.status == 200
+    assert Jason.decode!(conn.resp_body)["features"]["retentionWalDebug"] == false
+
+    System.put_env("SESAME_DVR_DEBUG_ENABLED", "1")
+
+    conn = conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
+
+    assert conn.status == 200
+
+    body = Jason.decode!(conn.resp_body)
+    assert body["ui"]["features"]["retentionWalDebug"] == true
+    assert is_map(body["writeQueue"])
+    assert is_map(body["indexWal"]["wal"])
+    assert is_boolean(body["indexWal"]["wal"]["processRunning"])
+    assert is_map(body["retention"])
+  end
+
+  test "runtime tuning API is available only when debug is enabled" do
+    conn = conn(:get, "/api/system/runtime-tuning") |> Router.call([])
+
+    assert conn.status == 404
+    assert Jason.decode!(conn.resp_body)["error"] == "debug_disabled"
+
+    Application.put_env(:sesame_dvr, :debug_enabled, true)
+
+    conn = conn(:get, "/api/system/runtime-tuning") |> Router.call([])
+
+    assert conn.status == 200
+    assert is_list(Jason.decode!(conn.resp_body)["runtimeTuning"]["sections"])
+  end
+
   test "system status JSON-encodes tuple reasons from index WAL process stats" do
+    Application.put_env(:sesame_dvr, :debug_enabled, true)
+
     assert Process.whereis(CompactorWorker) == nil
 
     pressure = {:budget_exhausted, %{hours: 3590, max_hours: 1000}}
@@ -200,6 +243,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
   end
 
   test "system snapshot does not block on busy index WAL stats" do
+    Application.put_env(:sesame_dvr, :debug_enabled, true)
+
     assert Process.whereis(SesameDvr.Storage.IndexWal) == nil
 
     start_supervised!({BlockingStatsServer, name: SesameDvr.Storage.IndexWal})
@@ -1261,6 +1306,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
   end
 
   test "system status keeps index WAL shard diagnostics opt-in" do
+    Application.put_env(:sesame_dvr, :debug_enabled, true)
+
     assert Process.whereis(IndexWal) == nil
 
     root =
@@ -1290,6 +1337,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
   end
 
   test "system status keeps retention index mutation shard diagnostics opt-in" do
+    Application.put_env(:sesame_dvr, :debug_enabled, true)
+
     light_conn = conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
     debug_conn = conn(:get, "/api/system/status?debug=1&cache_ttl_ms=0") |> Router.call([])
 

@@ -33,6 +33,14 @@ defmodule SesameDvr.Web.SystemController do
     )
   end
 
+  def features(conn) do
+    ControllerHelpers.send_json(conn, 200, %{
+      features: %{
+        retentionWalDebug: SesameDvr.debug_enabled?()
+      }
+    })
+  end
+
   def version(conn) do
     ControllerHelpers.send_json(conn, 200, %{version: Version.info()})
   end
@@ -142,34 +150,50 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   def runtime_tuning(conn) do
-    ControllerHelpers.send_json(conn, 200, %{runtimeTuning: RuntimeTuning.snapshot()})
+    if SesameDvr.debug_enabled?() do
+      ControllerHelpers.send_json(conn, 200, %{runtimeTuning: RuntimeTuning.snapshot()})
+    else
+      send_debug_disabled(conn)
+    end
   end
 
   def update_runtime_tuning(conn) do
-    with {:ok, params, conn} <- read_json_body(conn),
-         {:ok, runtime_tuning} <- RuntimeTuning.update(params) do
-      ControllerHelpers.send_json(conn, 200, %{runtimeTuning: runtime_tuning})
-    else
-      {:error, :invalid_json, conn} ->
-        ControllerHelpers.send_json(conn, 400, %{error: "invalid_json"})
+    if SesameDvr.debug_enabled?() do
+      with {:ok, params, conn} <- read_json_body(conn),
+           {:ok, runtime_tuning} <- RuntimeTuning.update(params) do
+        ControllerHelpers.send_json(conn, 200, %{runtimeTuning: runtime_tuning})
+      else
+        {:error, :invalid_json, conn} ->
+          ControllerHelpers.send_json(conn, 400, %{error: "invalid_json"})
 
-      {:error, reason} ->
-        send_runtime_tuning_error(conn, reason)
+        {:error, reason} ->
+          send_runtime_tuning_error(conn, reason)
+      end
+    else
+      send_debug_disabled(conn)
     end
   end
 
   def reset_runtime_tuning(conn) do
-    {:ok, runtime_tuning} = RuntimeTuning.reset()
-    ControllerHelpers.send_json(conn, 200, %{runtimeTuning: runtime_tuning})
+    if SesameDvr.debug_enabled?() do
+      {:ok, runtime_tuning} = RuntimeTuning.reset()
+      ControllerHelpers.send_json(conn, 200, %{runtimeTuning: runtime_tuning})
+    else
+      send_debug_disabled(conn)
+    end
   end
 
   def run_wal_compactor_once(conn) do
-    case RuntimeTuning.run_wal_compactor_once() do
-      {:ok, payload} ->
-        ControllerHelpers.send_json(conn, 200, payload)
+    if SesameDvr.debug_enabled?() do
+      case RuntimeTuning.run_wal_compactor_once() do
+        {:ok, payload} ->
+          ControllerHelpers.send_json(conn, 200, payload)
 
-      {:error, reason} ->
-        send_runtime_tuning_error(conn, reason)
+        {:error, reason} ->
+          send_runtime_tuning_error(conn, reason)
+      end
+    else
+      send_debug_disabled(conn)
     end
   end
 
@@ -410,6 +434,13 @@ defmodule SesameDvr.Web.SystemController do
     ControllerHelpers.send_json(conn, 500, %{
       error: "runtime_tuning_failed",
       reason: inspect(reason)
+    })
+  end
+
+  defp send_debug_disabled(conn) do
+    ControllerHelpers.send_json(conn, 404, %{
+      error: "debug_disabled",
+      message: "Set SESAME_DVR_DEBUG_ENABLED=1 to enable debug diagnostics and runtime tuning"
     })
   end
 

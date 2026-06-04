@@ -724,7 +724,7 @@
                   <div class="chart-note" id="history-disk-flow-note">-</div>
                 </div>
 
-                <div class="chart-card">
+                <div class="chart-card" data-debug-ui="retention-wal" hidden>
                   <div class="chart-card-head">
                     <div class="chart-title">
                       <span class="chart-icon is-retention">⌁</span>
@@ -747,7 +747,7 @@
                   <div class="chart-note" id="history-delete-queue-note">-</div>
                 </div>
 
-                <div class="chart-card">
+                <div class="chart-card" data-debug-ui="retention-wal" hidden>
                   <div class="chart-card-head">
                     <div class="chart-title">
                       <span class="chart-icon is-write-queue">⇥</span>
@@ -855,7 +855,7 @@
                   <div class="chart-note" id="history-disk-note">-</div>
                 </div>
               </div>
-              <details class="retention-diagnostics" id="retention-diagnostics">
+              <details class="retention-diagnostics" id="retention-diagnostics" data-debug-ui="retention-wal" hidden>
                 <summary>
                   <span>Retention / WAL диагностика</span>
                   <strong id="retention-diagnostics-verdict">-</strong>
@@ -1830,7 +1830,7 @@
               <button class="danger" type="button" id="delete-orphan-archives" data-i18n="deleteArchivesAndPreviews">Удалить архивы и превью</button>
             </div>
           </div>
-          <details class="settings-runtime-tuning" id="runtime-tuning-details">
+          <details class="settings-runtime-tuning" id="runtime-tuning-details" data-debug-ui="retention-wal" hidden>
             <summary>Тонкие runtime-настройки</summary>
             <div class="runtime-tuning-panel">
               <div class="settings-runtime-tuning-head">

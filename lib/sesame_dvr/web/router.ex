@@ -99,6 +99,10 @@ defmodule SesameDvr.Web.Router do
     SystemController.show(conn)
   end
 
+  get "/api/system/features" do
+    SystemController.features(conn)
+  end
+
   get "/api/admin/session" do
     AdminAuthController.session(conn)
   end

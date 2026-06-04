@@ -25,6 +25,7 @@ defmodule SesameDvr do
   @default_stream_bitrate_history_stream_limit 200
   @default_onvif_event_retention_days 7
   @default_onvif_event_pull_interval_ms 10_000
+  @default_debug_enabled false
 
   def app_port do
     env_int("PORT") || Application.get_env(:sesame_dvr, :port, @default_port)
@@ -360,6 +361,20 @@ defmodule SesameDvr do
   def management_token do
     env_path("SESAME_DVR_MANAGEMENT_TOKEN") ||
       Application.get_env(:sesame_dvr, :management_token)
+  end
+
+  def debug_enabled? do
+    case env_bool("SESAME_DVR_DEBUG_ENABLED") do
+      nil ->
+        Application.get_env(
+          :sesame_dvr,
+          :debug_enabled,
+          @default_debug_enabled
+        ) == true
+
+      value ->
+        value
+    end
   end
 
   defp default_state_dir do

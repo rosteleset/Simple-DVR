@@ -54,6 +54,10 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp snapshot_opts(opts) do
+    retention_wal_debug? =
+      SesameDvr.debug_enabled?() and
+        Keyword.get(opts, :include_retention_wal_debug, true)
+
     %{
       cache_ttl_ms: Keyword.get(opts, :cache_ttl_ms, @snapshot_cache_ttl_ms),
       include_process_samples: Keyword.get(opts, :include_process_samples, false),
@@ -62,8 +66,11 @@ defmodule SesameDvr.SystemMetrics do
       include_beam_state_size: Keyword.get(opts, :include_beam_state_size, false),
       include_archive_orphans: Keyword.get(opts, :include_archive_orphans, true),
       include_disks: Keyword.get(opts, :include_disks, true),
-      include_index_wal_details: Keyword.get(opts, :include_index_wal_details, false),
-      include_retention_details: Keyword.get(opts, :include_retention_details, false),
+      include_retention_wal_debug: retention_wal_debug?,
+      include_index_wal_details:
+        retention_wal_debug? and Keyword.get(opts, :include_index_wal_details, false),
+      include_retention_details:
+        retention_wal_debug? and Keyword.get(opts, :include_retention_details, false),
       disk_cache_ttl_ms: Keyword.get(opts, :disk_cache_ttl_ms, @disk_snapshot_cache_ttl_ms)
     }
   end
@@ -74,7 +81,7 @@ defmodule SesameDvr.SystemMetrics do
     key =
       {opts.include_process_samples, opts.include_os_processes, opts.include_beam_processes,
        opts.include_beam_state_size, opts.include_archive_orphans, opts.include_index_wal_details,
-       opts.include_retention_details, opts.disk_cache_ttl_ms}
+       opts.include_retention_details, opts.include_retention_wal_debug, opts.disk_cache_ttl_ms}
 
     cache_key = {@snapshot_cache_key, key}
 
@@ -107,14 +114,28 @@ defmodule SesameDvr.SystemMetrics do
       network: network_snapshot(),
       disks: disk_snapshot(opts),
       diskFlow: DiskFlowMetrics.counters(),
-      writeQueue: write_queue_snapshot(),
-      indexWal: index_wal_snapshot(opts),
-      timelapse: timelapse_snapshot(),
-      retention: retention_snapshot(opts),
+      ui: ui_snapshot(opts),
+      writeQueue: retention_wal_debug_snapshot(opts, &write_queue_snapshot/0),
+      indexWal: retention_wal_debug_snapshot(opts, fn -> index_wal_snapshot(opts) end),
+      timelapse: retention_wal_debug_snapshot(opts, &timelapse_snapshot/0),
+      retention: retention_wal_debug_snapshot(opts, fn -> retention_snapshot(opts) end),
       edgeAgents: edge_agent_snapshot(),
       archiveOrphans: archive_orphan_snapshot(opts)
     }
   end
+
+  defp ui_snapshot(opts) do
+    %{
+      features: %{
+        retentionWalDebug: opts.include_retention_wal_debug
+      }
+    }
+  end
+
+  defp retention_wal_debug_snapshot(%{include_retention_wal_debug: true}, snapshot_fun),
+    do: snapshot_fun.()
+
+  defp retention_wal_debug_snapshot(_opts, _snapshot_fun), do: %{status: "disabled"}
 
   defp timelapse_snapshot do
     TimelapseMetrics.snapshot()

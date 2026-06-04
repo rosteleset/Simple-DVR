@@ -238,6 +238,8 @@
     storageVolumeEditId: null,
     storageVolumeCatalogReports: new Map(),
     storageVolumeJobPollTimer: null,
+    systemFeatures: null,
+    systemFeaturesLoadedAt: 0,
     runtimeTuning: null,
     runtimeTuningBusy: false,
     multiBitrateStreams: [],
@@ -968,7 +970,50 @@
     renderSelected();
   }
 
+  async function loadSystemFeatures(options = {}) {
+    const now = Date.now();
+    if (!options.force && state.systemFeatures && now - state.systemFeaturesLoadedAt < 30_000) {
+      applySystemFeatures();
+      return state.systemFeatures;
+    }
+
+    const data = await api("/api/system/features");
+    state.systemFeatures = data && data.features ? data.features : {};
+    state.systemFeaturesLoadedAt = Date.now();
+    window.SesameDvrSystemFeatures = Object.assign(
+      {},
+      window.SesameDvrSystemFeatures || {},
+      state.systemFeatures
+    );
+    applySystemFeatures();
+    return state.systemFeatures;
+  }
+
+  function systemFeatures() {
+    return Object.assign({}, window.SesameDvrSystemFeatures || {}, state.systemFeatures || {});
+  }
+
+  function runtimeDebugEnabled() {
+    return systemFeatures().retentionWalDebug === true;
+  }
+
+  function applySystemFeatures() {
+    const visible = runtimeDebugEnabled();
+    if (els.runtimeTuningDetails) els.runtimeTuningDetails.hidden = !visible;
+    if (!visible) {
+      state.runtimeTuning = null;
+      renderRuntimeTuning();
+    }
+  }
+
   async function loadRuntimeTuning() {
+    await loadSystemFeatures();
+    if (!runtimeDebugEnabled()) {
+      state.runtimeTuning = null;
+      renderRuntimeTuning();
+      return;
+    }
+
     const data = await api("/api/system/runtime-tuning");
     state.runtimeTuning = data && data.runtimeTuning ? data.runtimeTuning : null;
     renderRuntimeTuning();
@@ -976,6 +1021,10 @@
 
   async function saveRuntimeTuning(event) {
     event.preventDefault();
+    if (!runtimeDebugEnabled()) {
+      throw new Error("Debug diagnostics are disabled");
+    }
+
     const values = runtimeTuningPayload();
     if (Object.keys(values).length === 0) {
       throw new Error(tr("runtimeTuningNoChanges", "Нет изменённых runtime-настроек"));
@@ -995,6 +1044,10 @@
   }
 
   async function resetRuntimeTuning() {
+    if (!runtimeDebugEnabled()) {
+      throw new Error("Debug diagnostics are disabled");
+    }
+
     if (!window.confirm(tr("confirmResetRuntimeTuning", "Сбросить временные runtime-настройки?"))) return;
     state.runtimeTuningBusy = true;
     renderRuntimeTuningBusy();
@@ -1010,6 +1063,10 @@
   }
 
   async function runWalCompactorOnce() {
+    if (!runtimeDebugEnabled()) {
+      throw new Error("Debug diagnostics are disabled");
+    }
+
     state.runtimeTuningBusy = true;
     renderRuntimeTuningBusy();
     try {
