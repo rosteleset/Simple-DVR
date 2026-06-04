@@ -500,6 +500,108 @@ tr:last-child td {
   box-shadow: var(--shadow);
 }
 
+.retention-diagnostics {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.dashboard-chart-section .retention-diagnostics {
+  margin-top: 2px;
+}
+
+.retention-diagnostics summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 46px;
+  padding: 10px 14px;
+  cursor: pointer;
+  font-weight: 800;
+  list-style-position: inside;
+}
+
+.retention-diagnostics summary strong {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  padding: 3px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.retention-diagnostics summary strong.is-ok {
+  background: #e8f6ee;
+  color: #187444;
+}
+
+.retention-diagnostics summary strong.is-busy {
+  background: #fff4e6;
+  color: var(--warn);
+}
+
+.retention-diagnostics summary strong.is-warn {
+  background: #fdeceb;
+  color: var(--danger);
+}
+
+.retention-diagnostics-summary {
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  padding: 10px 14px 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.retention-diagnostics-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px 14px 14px;
+}
+
+.retention-diagnostics-card {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #fbfcfd;
+  padding: 10px;
+}
+
+.retention-diagnostics-card h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.retention-diagnostics-card dl {
+  display: grid;
+  grid-template-columns: minmax(92px, 0.42fr) minmax(0, 1fr);
+  gap: 6px 8px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.retention-diagnostics-card dt {
+  color: var(--muted);
+}
+
+.retention-diagnostics-card dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-weight: 650;
+}
+
 .chart-card-wide {
   min-height: 0;
 }

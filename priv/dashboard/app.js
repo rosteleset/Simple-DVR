@@ -10,6 +10,8 @@
     historyRange: "1h",
     storage: null,
     storageLoadedAt: 0,
+    latestStatus: null,
+    latestStatusError: null,
     beamBreakdown: null,
     beamBreakdownLoading: false,
     beamBreakdownLoadedAt: 0,
@@ -75,6 +77,10 @@
     historyWriteQueueNote: document.getElementById("history-write-queue-note"),
     historyStoragePressureNote: document.getElementById("history-storage-pressure-note"),
     historyStreamCountNote: document.getElementById("history-stream-count-note"),
+    retentionDiagnostics: document.getElementById("retention-diagnostics"),
+    retentionDiagnosticsVerdict: document.getElementById("retention-diagnostics-verdict"),
+    retentionDiagnosticsSummary: document.getElementById("retention-diagnostics-summary"),
+    retentionDiagnosticsGrid: document.getElementById("retention-diagnostics-grid"),
     networkHistoryChart: document.getElementById("network-history-chart"),
     cpuHistoryChart: document.getElementById("cpu-history-chart"),
     memoryHistoryChart: document.getElementById("memory-history-chart"),
@@ -190,6 +196,8 @@
     ]);
     snapshot.ingestProfile = ingestResponse && (ingestResponse.ingestProfile || ingestResponse);
     snapshot.storage = storageResponse && storageResponse.storage;
+    state.latestStatus = snapshot;
+    state.latestStatusError = null;
     state.storage = snapshot.storage || null;
     state.storageLoadedAt = state.storage ? Date.now() : 0;
     render(snapshot, state.previous);
@@ -199,11 +207,21 @@
   }
 
   async function loadHistory() {
-    const [data, storageResponse] = await Promise.all([
+    const [data, storageResponse, statusResponse] = await Promise.all([
       api(`/api/system/history?range=${encodeURIComponent(state.historyRange)}`),
-      loadStorageVolumesCached().catch((error) => ({ storage: { error: error.message || String(error) } }))
+      loadStorageVolumesCached().catch((error) => ({ storage: { error: error.message || String(error) } })),
+      api("/api/system/status?noOsProcesses=true&cacheTtlMs=10000").catch((error) => ({
+        statusError: error.message || String(error)
+      }))
     ]);
     state.storage = storageResponse && storageResponse.storage;
+    if (statusResponse && !statusResponse.statusError) {
+      state.latestStatus = statusResponse;
+      state.latestStatusError = null;
+    } else {
+      state.latestStatus = null;
+      state.latestStatusError = statusResponse && statusResponse.statusError;
+    }
     state.history = data;
     renderHistory(data);
     void loadBeamBreakdown();
@@ -264,6 +282,7 @@
     renderNetwork(snapshot.network || {}, snapshot, previous);
     renderDisks(snapshot.disks || [], snapshot.archiveOrphans || null, snapshot.storage || state.storage || {});
     renderBeam(snapshot);
+    renderRetentionDiagnostics(snapshot);
   }
 
   function renderHistory(data) {
@@ -416,6 +435,350 @@
 
     syncFullscreenChart();
     renderBeamBreakdownNote();
+    renderRetentionDiagnostics(state.latestStatus, latest);
+  }
+
+  function renderRetentionDiagnostics(snapshot, latestHistory = null) {
+    if (!els.retentionDiagnosticsGrid && !els.retentionDiagnosticsVerdict) return;
+
+    if (!snapshot) {
+      setRetentionDiagnosticsVerdict("status unavailable", "is-warn");
+      setText(
+        els.retentionDiagnosticsSummary,
+        state.latestStatusError || tr("systemStatusUnavailable", "Системный status snapshot недоступен")
+      );
+      if (els.retentionDiagnosticsGrid) els.retentionDiagnosticsGrid.replaceChildren();
+      return;
+    }
+
+    const retention = snapshot.retention || {};
+    const deleteQueue = retention.deleteQueue || {};
+    const indexQueue = retention.indexMutationQueue || {};
+    const indexWal = snapshot.indexWal || {};
+    const writeQueue = snapshot.writeQueue || {};
+    const verdict = retentionDiagnosticsVerdict(retention, deleteQueue, indexQueue);
+
+    setRetentionDiagnosticsVerdict(verdict.label, verdict.className);
+    setText(els.retentionDiagnosticsSummary, retentionDiagnosticsSummary(retention, deleteQueue, indexQueue, latestHistory));
+
+    if (!els.retentionDiagnosticsGrid) return;
+    els.retentionDiagnosticsGrid.replaceChildren(
+      diagnosticsSection(
+        tr("retentionPlannerTiming", "Planner timing"),
+        [
+          [tr("status", "Статус"), retentionStatusText(retention)],
+          [tr("lastCycle", "Последний цикл"), retentionCycleTimingText(retention)],
+          [tr("plannerParts", "Фазы"), retentionPhaseTimingText(retention)],
+          [tr("cadence", "Период"), retentionCadenceText(retention)],
+          [tr("cameraSlice", "Slice камер"), retentionCameraSliceText(retention.archive || {})],
+          [tr("plannerWork", "Работа"), retentionWorkText(retention.archive || {})]
+        ]
+      ),
+      diagnosticsSection(
+        tr("deleteQueue", "DeleteQueue"),
+        [
+          ["Pending", formatCount(deleteQueue.pending)],
+          ["Queued / active", `${formatCount(deleteQueue.queuedDeletes)} / ${formatCount(deleteQueue.activeDeleteTasks)}`],
+          ["Dir deletes", `${formatCount(deleteQueue.activeDirDeletes)} / ${formatCount(deleteQueue.maxActiveDirDeletes)}`],
+          ["Workers", `${formatCount(deleteQueue.activeDeletes)} / ${formatCount(deleteQueue.maxWorkers)}`],
+          ["Throughput counters", deleteQueueThroughputText(deleteQueue)],
+          ["Retries / failures", `${formatCount(deleteQueue.retries)} / ${formatCount(deleteQueue.failures)}`]
+        ]
+      ),
+      diagnosticsSection(
+        tr("retentionWalIndex", "Retention index / WAL"),
+        [
+          ["Index pending", formatCount(indexQueue.pending)],
+          ["Index flush", retentionIndexFlushText(indexQueue)],
+          ["Retention WAL", retentionWalModeText(indexQueue)],
+          ["IndexWal", processStatusText(indexWal.wal)],
+          ["Compactor", processStatusText(indexWal.compactor)],
+          ["Compactor last", walCompactorTimingText(indexWal.compactor)]
+        ]
+      ),
+      diagnosticsSection(
+        tr("archiveWriteCatalog", "Archive write catalog"),
+        [
+          ["Target mailbox", writeQueueTargetText(writeQueue.targetBroker)],
+          ["Commit pending", formatCount(writeQueue.commitQueue && writeQueue.commitQueue.pending)],
+          ["Index pending", writeQueueIndexText(writeQueue.indexQueue)],
+          ["Catalog pending", writeQueueCatalogText(writeQueue.catalogQueue)],
+          ["Catalog flushes", formatCount(writeQueue.catalogQueue && writeQueue.catalogQueue.catalogFlushes)],
+          ["Failures", writeQueueFailuresText(writeQueue)]
+        ]
+      )
+    );
+  }
+
+  function setRetentionDiagnosticsVerdict(label, className) {
+    if (!els.retentionDiagnosticsVerdict) return;
+    els.retentionDiagnosticsVerdict.textContent = label || "-";
+    els.retentionDiagnosticsVerdict.className = className || "";
+  }
+
+  function retentionDiagnosticsVerdict(retention, deleteQueue, indexQueue) {
+    const pending = numberOrNull(deleteQueue.pending) || 0;
+    const active = numberOrNull(deleteQueue.activeDeleteTasks) || 0;
+    const indexPending = numberOrNull(indexQueue.pending) || 0;
+    const archive = retention.archive || {};
+    const status = String(retention.status || "");
+
+    if (status === "running") {
+      return { label: `${tr("plannerRunning", "planner running")} ${formatMs(retention.runningMs)}`, className: "is-warn" };
+    }
+    if (status === "paused") {
+      return { label: retentionPausedText(retention), className: "is-warn" };
+    }
+    if (pending > 0 || active > 0) {
+      return { label: tr("physicalDeleteBacklog", "physical delete backlog"), className: "is-busy" };
+    }
+    if (indexPending > 0) {
+      return { label: tr("retentionIndexPending", "index mutations pending"), className: "is-busy" };
+    }
+    if (archive.cursorComplete === false || archive.cursorComplete === 0) {
+      return { label: tr("plannerCursorCatchup", "planner cursor catch-up"), className: "is-busy" };
+    }
+    if ((numberOrNull(archive.budgetExhausted) || 0) > 0) {
+      return { label: tr("plannerBudgetLimited", "planner budget limited"), className: "is-warn" };
+    }
+    if (retentionDeletedSomething(archive)) {
+      return { label: tr("deleteQueueCaughtUp", "delete queue caught up"), className: "is-ok" };
+    }
+    if ((numberOrNull(archive.processedCameras) || 0) > 0) {
+      return { label: tr("nothingExpiredInSlice", "nothing expired in last slice"), className: "is-ok" };
+    }
+    return { label: tr("waitingPlannerTick", "waiting planner tick"), className: "is-neutral" };
+  }
+
+  function retentionDiagnosticsSummary(retention, deleteQueue, indexQueue, latestHistory) {
+    const parts = [
+      retentionLimiterText(retention, deleteQueue, indexQueue),
+      latestHistory ? historyDeleteRatesText(latestHistory) : null,
+      retentionNextTickText(retention)
+    ].filter(Boolean);
+    return parts.length === 0 ? "-" : parts.join(" · ");
+  }
+
+  function retentionLimiterText(retention, deleteQueue, indexQueue) {
+    const pending = numberOrNull(deleteQueue.pending) || 0;
+    const active = numberOrNull(deleteQueue.activeDeleteTasks) || 0;
+    const indexPending = numberOrNull(indexQueue.pending) || 0;
+    const archive = retention.archive || {};
+
+    if (retention.status === "paused") return retentionPausedText(retention);
+    if (pending > 0 || active > 0) {
+      return tr("limitedByPhysicalDelete", "сейчас ограничивает physical delete: pending {pending}, active {active}", {
+        pending: formatCount(pending),
+        active: formatCount(active)
+      });
+    }
+    if (indexPending > 0) {
+      return tr("limitedByIndexMutationQueue", "после planner ждёт index queue: {pending}", {
+        pending: formatCount(indexPending)
+      });
+    }
+    if (archive.cursorComplete === false || archive.cursorComplete === 0) {
+      return tr("limitedByPlannerCursor", "planner ещё обходит камеры: {cursor}", {
+        cursor: retentionCameraSliceText(archive)
+      });
+    }
+    if ((numberOrNull(archive.budgetExhausted) || 0) > 0) {
+      return tr("limitedByPlannerBudget", "planner упёрся в budget: {count}", {
+        count: formatCount(archive.budgetExhausted)
+      });
+    }
+    if (retentionDeletedSomething(archive)) {
+      return tr("nothingBlockingDeletes", "очередь удаления пустая: последняя порция уже физически удалена");
+    }
+    return tr("nothingToDeleteInLastSlice", "очередь удаления пустая: в последнем slice не найдено устаревших файлов");
+  }
+
+  function retentionPausedText(retention) {
+    if (retention.reason === "delete_backlog") {
+      return tr("plannerPausedDeleteBacklog", "planner paused by delete backlog");
+    }
+    return tr("plannerPaused", "planner paused: {reason}", { reason: retention.reason || retention.status || "-" });
+  }
+
+  function historyDeleteRatesText(row) {
+    return tr("deleteRates", "write {write}/s, queued {queued}/s, physical {physical}/s", {
+      write: formatBytes(row.storageArchiveWriteBytesPerSecond ?? row.diskWriteBytesPerSecond),
+      queued: formatBytes(row.storageRetentionLogicalDeleteBytesPerSecond),
+      physical: formatBytes(row.storageRetentionPhysicalDeleteBytesPerSecond ?? row.diskDeleteBytesPerSecond)
+    });
+  }
+
+  function retentionNextTickText(retention) {
+    if (retention.nextCleanupDelayMs == null) return null;
+    return tr("nextPlannerTick", "next tick {delay}", { delay: formatMs(retention.nextCleanupDelayMs) });
+  }
+
+  function retentionStatusText(retention) {
+    const parts = [
+      retention.status || "-",
+      retention.catchupReason && retention.catchupReason !== "normal" ? `catch-up ${retention.catchupReason}` : null,
+      retention.configSource ? `config ${retention.configSource}` : null
+    ].filter(Boolean);
+    return parts.join(" · ");
+  }
+
+  function retentionCycleTimingText(retention) {
+    if (retention.status === "running") {
+      return `${tr("running", "running")} ${formatMs(retention.runningMs)}`;
+    }
+    return formatMs(retention.totalMs);
+  }
+
+  function retentionPhaseTimingText(retention) {
+    return [
+      `config ${formatMs(retention.configMs)}`,
+      `archive ${formatMs(retention.archiveMs)}`,
+      `previews ${formatMs(retention.previewsMs)}`,
+      `timelapse ${formatMs(retention.timelapseMs)}`
+    ].join(" · ");
+  }
+
+  function retentionCadenceText(retention) {
+    return [
+      `${formatCount(retention.cleanupIntervalMinutes)} min`,
+      `next ${formatMs(retention.nextCleanupDelayMs)}`,
+      `start gap ${formatMs(retention.startGapMs)}`,
+      `finish gap ${formatMs(retention.finishGapMs)}`
+    ].join(" · ");
+  }
+
+  function retentionCameraSliceText(archive) {
+    const processed = formatCount(archive.processedCameras);
+    const maxPerTick = formatCount(archive.maxCamerasPerTick);
+    const cursor = formatCount(archive.cameraCursor);
+    const next = formatCount(archive.nextCameraCursor);
+    const total = formatCount(archive.totalCameras);
+    return `${processed}/${maxPerTick} · cursor ${cursor} -> ${next} / ${total}`;
+  }
+
+  function retentionWorkText(archive) {
+    return [
+      `${formatBytes(archive.deletedBytes)} deleted`,
+      `${formatCount(archive.deletedFiles)} files`,
+      `${formatCount(archive.deletedDirs)} dirs`,
+      `${formatCount(archive.deletedHours)} hours`,
+      archive.skipReason ? `skip ${archive.skipReason}` : null,
+      (numberOrNull(archive.budgetExhausted) || 0) > 0 ? `budget ${formatCount(archive.budgetExhausted)}` : null
+    ].filter(Boolean).join(" · ");
+  }
+
+  function retentionDeletedSomething(archive) {
+    return [
+      archive.deletedBytes,
+      archive.deletedFiles,
+      archive.deletedDirs,
+      archive.deletedHours,
+      archive.deletedSegments
+    ].some((value) => (numberOrNull(value) || 0) > 0);
+  }
+
+  function deleteQueueThroughputText(queue) {
+    const backlogBytes = Math.max((numberOrNull(queue.enqueuedBytes) || 0) - (numberOrNull(queue.deletedBytes) || 0), 0);
+    return [
+      `${formatBytes(queue.deletedBytes)} / ${formatBytes(queue.enqueuedBytes)}`,
+      `backlog ${formatBytes(backlogBytes)}`,
+      `${formatCount(queue.deletedFiles)} files`,
+      `${formatCount(queue.deletedDirs)} dirs`
+    ].join(" · ");
+  }
+
+  function retentionIndexFlushText(queue) {
+    return [
+      `${formatCount(queue.flushes)} flushes`,
+      `${formatMs(queue.flushDelayMs)} delay`,
+      `${formatMs(queue.forceFlushMs)} force`,
+      `${formatCount(queue.failures)} failures`
+    ].join(" · ");
+  }
+
+  function retentionWalModeText(queue) {
+    return [
+      queue.walAppendMode ? `append ${queue.walAppendMode}` : null,
+      queue.walCompactionBypass === true ? "compaction bypass" : null,
+      (numberOrNull(queue.walAppendFailures) || 0) > 0 ? `${formatCount(queue.walAppendFailures)} append failures` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function processStatusText(process) {
+    if (!process) return "-";
+    if (process.processRunning === false) return process.status || "not_running";
+    return [process.status || "running", process.processRunning === true ? "process running" : null]
+      .filter(Boolean)
+      .join(" · ");
+  }
+
+  function walCompactorTimingText(process) {
+    if (!process) return "-";
+    return [
+      process.lastDurationMs != null ? `last ${formatMs(process.lastDurationMs)}` : null,
+      process.lastCompactedBytes != null ? formatBytes(process.lastCompactedBytes) : null,
+      process.pressureStatus ? `pressure ${process.pressureStatus}` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function writeQueueTargetText(queue) {
+    if (!queue) return "-";
+    return [
+      formatCount(queue.mailboxPending ?? queue.pending),
+      queue.avgWaitMs != null ? `avg ${formatMs(queue.avgWaitMs)}` : null,
+      queue.maxWaitMs != null ? `max ${formatMs(queue.maxWaitMs)}` : null
+    ].filter(Boolean).join(" · ");
+  }
+
+  function writeQueueIndexText(queue) {
+    if (!queue) return "-";
+    return [
+      formatCount(queue.pending),
+      queue.catalogUpdatesPending != null ? `catalog updates ${formatCount(queue.catalogUpdatesPending)}` : null,
+      queue.catalogFlushes != null ? `flushes ${formatCount(queue.catalogFlushes)}` : null
+    ].filter(Boolean).join(" · ");
+  }
+
+  function writeQueueCatalogText(queue) {
+    if (!queue) return "-";
+    return [
+      `${formatCount(queue.pending)} total`,
+      `${formatCount(queue.queuedPending)} queued`,
+      `${formatCount(queue.activeFlushPending)} active flush`,
+      queue.flushDelayMs != null ? `${formatMs(queue.flushDelayMs)} delay` : null
+    ].filter(Boolean).join(" · ");
+  }
+
+  function writeQueueFailuresText(writeQueue) {
+    return [
+      writeQueue.targetBroker && writeQueue.targetBroker.failures,
+      writeQueue.commitQueue && writeQueue.commitQueue.failures,
+      writeQueue.indexQueue && writeQueue.indexQueue.failures,
+      writeQueue.catalogQueue && writeQueue.catalogQueue.failures
+    ]
+      .map((value) => numberOrNull(value) || 0)
+      .reduce((sum, value) => sum + value, 0)
+      .toLocaleString(currentLocale());
+  }
+
+  function diagnosticsSection(title, rows) {
+    const section = document.createElement("section");
+    section.className = "retention-diagnostics-card";
+
+    const heading = document.createElement("h3");
+    heading.textContent = title;
+    section.appendChild(heading);
+
+    const list = document.createElement("dl");
+    for (const [label, value] of rows) {
+      const term = document.createElement("dt");
+      term.textContent = label;
+      const detail = document.createElement("dd");
+      detail.textContent = value == null || value === "" ? "-" : String(value);
+      list.append(term, detail);
+    }
+    section.appendChild(list);
+    return section;
   }
 
   function renderBeamBreakdownNote(message) {
