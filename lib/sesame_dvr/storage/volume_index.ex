@@ -343,81 +343,231 @@ defmodule SesameDvr.Storage.VolumeIndex do
 
   defp build_camera_indexes(_volume, [], _writer_id, _concurrency, _opts), do: %{}
 
-  defp build_camera_indexes(volume, camera_names, writer_id, concurrency, opts)
-       when concurrency <= 1 do
-    progress = Keyword.get(opts, :progress)
-    total = length(camera_names)
-
-    camera_names
-    |> Enum.with_index()
-    |> Enum.reduce(%{}, fn {camera_name, index}, acc ->
-      emit_progress(progress, %{
-        phase: "camera_started",
-        volumeId: volume.id,
-        currentCamera: camera_name,
-        camerasDone: index,
-        camerasTotal: total,
-        percent: progress_percent(index, total),
-        catalogConcurrency: 1,
-        catalogConcurrencyActive: 1
-      })
-
-      acc =
-        case build_camera_index(volume, camera_name, Keyword.put(opts, :writer_id, writer_id)) do
-          {:ok, camera_index} -> Map.put(acc, camera_name, camera_summary(camera_index))
-          _other -> acc
-        end
-
-      emit_progress(progress, %{
-        phase: "camera_done",
-        volumeId: volume.id,
-        currentCamera: camera_name,
-        camerasDone: index + 1,
-        camerasTotal: total,
-        percent: progress_percent(index + 1, total),
-        catalogConcurrency: 1,
-        catalogConcurrencyActive: 0
-      })
-
-      acc
-    end)
-  end
-
   defp build_camera_indexes(volume, camera_names, writer_id, concurrency, opts) do
     progress = Keyword.get(opts, :progress)
     total = length(camera_names)
+    concurrency_provider = catalog_concurrency_provider(opts, total, concurrency)
 
-    camera_names
-    |> Task.async_stream(
-      fn camera_name ->
-        result = build_camera_index(volume, camera_name, Keyword.put(opts, :writer_id, writer_id))
-        {camera_name, result}
-      end,
-      max_concurrency: concurrency,
-      timeout: :infinity,
-      ordered: false
+    run_parallel_camera_indexes(
+      volume,
+      camera_names,
+      %{},
+      %{},
+      0,
+      total,
+      writer_id,
+      progress,
+      opts,
+      concurrency_provider,
+      concurrency
     )
-    |> Enum.reduce({%{}, 0}, fn
-      {:ok, {camera_name, {:ok, camera_index}}}, {acc, done} ->
-        done = done + 1
+  end
 
-        emit_progress(progress, %{
-          phase: "camera_done",
-          volumeId: volume.id,
-          currentCamera: camera_name,
-          camerasDone: done,
-          camerasTotal: total,
-          percent: progress_percent(done, total),
-          catalogConcurrency: concurrency,
-          catalogConcurrencyActive: max(min(concurrency, total - done), 0)
-        })
+  defp run_parallel_camera_indexes(
+         volume,
+         pending,
+         running,
+         results,
+         done,
+         total,
+         writer_id,
+         progress,
+         opts,
+         concurrency_provider,
+         fallback_concurrency
+       ) do
+    {pending, running} =
+      start_pending_camera_indexes(
+        volume,
+        pending,
+        running,
+        done,
+        total,
+        writer_id,
+        progress,
+        opts,
+        concurrency_provider,
+        fallback_concurrency
+      )
 
-        {Map.put(acc, camera_name, camera_summary(camera_index)), done}
+    if pending == [] and map_size(running) == 0 do
+      results
+    else
+      receive do
+        {ref, {camera_name, result}} ->
+          case Map.pop(running, ref) do
+            {nil, running} ->
+              run_parallel_camera_indexes(
+                volume,
+                pending,
+                running,
+                results,
+                done,
+                total,
+                writer_id,
+                progress,
+                opts,
+                concurrency_provider,
+                fallback_concurrency
+              )
 
-      _other, {acc, done} ->
-        {acc, done + 1}
+            {%Task{} = task, running} ->
+              Process.demonitor(task.ref, [:flush])
+
+              done = done + 1
+
+              target_concurrency =
+                current_catalog_concurrency(concurrency_provider, fallback_concurrency)
+
+              results =
+                case result do
+                  {:ok, camera_index} ->
+                    Map.put(results, camera_name, camera_summary(camera_index))
+
+                  _other ->
+                    results
+                end
+
+              emit_camera_index_progress(
+                progress,
+                "camera_done",
+                volume.id,
+                camera_name,
+                done,
+                total,
+                target_concurrency,
+                map_size(running)
+              )
+
+              run_parallel_camera_indexes(
+                volume,
+                pending,
+                running,
+                results,
+                done,
+                total,
+                writer_id,
+                progress,
+                opts,
+                concurrency_provider,
+                fallback_concurrency
+              )
+          end
+
+        {:DOWN, ref, :process, _pid, reason} ->
+          case Map.pop(running, ref) do
+            {nil, running} ->
+              run_parallel_camera_indexes(
+                volume,
+                pending,
+                running,
+                results,
+                done,
+                total,
+                writer_id,
+                progress,
+                opts,
+                concurrency_provider,
+                fallback_concurrency
+              )
+
+            {%Task{}, _running} ->
+              raise "camera index rebuild failed: #{inspect(reason)}"
+          end
+      after
+        500 ->
+          run_parallel_camera_indexes(
+            volume,
+            pending,
+            running,
+            results,
+            done,
+            total,
+            writer_id,
+            progress,
+            opts,
+            concurrency_provider,
+            fallback_concurrency
+          )
+      end
+    end
+  end
+
+  defp start_pending_camera_indexes(
+         volume,
+         pending,
+         running,
+         done,
+         total,
+         writer_id,
+         progress,
+         opts,
+         concurrency_provider,
+         fallback_concurrency
+       ) do
+    target_concurrency = current_catalog_concurrency(concurrency_provider, fallback_concurrency)
+    slots = max(target_concurrency - map_size(running), 0)
+    {to_start, pending} = Enum.split(pending, slots)
+
+    running =
+      Enum.reduce(to_start, running, fn camera_name, acc ->
+        active = map_size(acc) + 1
+
+        emit_camera_index_progress(
+          progress,
+          "camera_started",
+          volume.id,
+          camera_name,
+          done,
+          total,
+          target_concurrency,
+          active
+        )
+
+        task = start_camera_index_task(volume, camera_name, writer_id, opts)
+        Map.put(acc, task.ref, task)
+      end)
+
+    {pending, running}
+  end
+
+  defp start_camera_index_task(volume, camera_name, writer_id, opts) do
+    Task.async(fn ->
+      result =
+        build_camera_index(
+          volume,
+          camera_name,
+          Keyword.put(opts, :writer_id, writer_id)
+        )
+
+      {camera_name, result}
     end)
-    |> elem(0)
+  end
+
+  defp emit_camera_index_progress(
+         progress,
+         phase,
+         volume_id,
+         camera_name,
+         done,
+         total,
+         target_concurrency,
+         active_concurrency
+       ) do
+    emit_progress(
+      progress,
+      %{
+        phase: phase,
+        volumeId: volume_id,
+        currentCamera: camera_name,
+        camerasDone: done,
+        camerasTotal: total,
+        percent: progress_percent(done, total),
+        catalogConcurrency: target_concurrency,
+        catalogConcurrencyTarget: target_concurrency,
+        catalogConcurrencyActive: active_concurrency
+      }
+    )
   end
 
   defp empty_index(%Volume{id: volume_id}, writer_id) do
@@ -659,6 +809,33 @@ defmodule SesameDvr.Storage.VolumeIndex do
   end
 
   defp progress_percent(_done, _total), do: 100
+
+  defp catalog_concurrency_provider(opts, cameras_total, fallback) do
+    max_concurrency = max_camera_concurrency(cameras_total)
+
+    case Keyword.get(opts, :catalog_camera_concurrency_provider) do
+      provider when is_function(provider, 0) ->
+        fn ->
+          provider.()
+          |> normalize_concurrency(fallback)
+          |> min(max_concurrency)
+          |> max(1)
+        end
+
+      _other ->
+        fn -> fallback end
+    end
+  end
+
+  defp current_catalog_concurrency(provider, fallback) when is_function(provider, 0) do
+    provider.()
+    |> normalize_concurrency(fallback)
+    |> max(1)
+  rescue
+    _error -> fallback
+  catch
+    _kind, _reason -> fallback
+  end
 
   defp camera_concurrency(_opts, cameras_total) when cameras_total <= 1, do: 1
 

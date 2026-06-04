@@ -104,7 +104,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
         lastProgressAt: now,
         startedMonotonicMs: now_ms,
         lastProgressMonotonicMs: now_ms,
-        progress: initial_progress(action, volume_id, now),
+        progress: initial_progress(action, volume_id, now, opts),
         lastProgressLogMs: now_ms - @progress_log_interval_ms
       }
 
@@ -750,8 +750,9 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     |> Enum.reject(&(&1 in ["", "all", "any"]))
   end
 
-  defp initial_progress(action, volume_id, now) do
+  defp initial_progress(action, volume_id, now, opts \\ []) do
     limits = VolumeIndex.concurrency_limits()
+    concurrency = initial_catalog_concurrency(opts, limits)
 
     %{
       phase: "queued",
@@ -763,14 +764,24 @@ defmodule SesameDvr.Storage.CatalogJobStore do
       camerasTotal: 0,
       cameraHoursDone: 0,
       cameraHoursTotal: 0,
-      catalogConcurrency: limits.default,
-      catalogConcurrencyTarget: limits.default,
+      catalogConcurrency: concurrency,
+      catalogConcurrencyTarget: concurrency,
       catalogConcurrencyMin: limits.min,
       catalogConcurrencyMax: limits.max,
       catalogConcurrencyActive: 0,
       hours: 0,
       segments: 0
     }
+  end
+
+  defp initial_catalog_concurrency(opts, limits) do
+    case normalize_catalog_concurrency(Keyword.get(opts, :catalog_camera_concurrency), %{
+           catalogConcurrencyMin: limits.min,
+           catalogConcurrencyMax: limits.max
+         }) do
+      {:ok, concurrency} -> concurrency
+      {:error, _reason} -> limits.default
+    end
   end
 
   defp normalize_catalog_concurrency(value, progress) do
