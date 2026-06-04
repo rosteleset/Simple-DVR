@@ -708,6 +708,52 @@ snapshot flush path, чтобы не потерять tombstone/update.
   `/api/system/ingest_profile`/Dashboard протянут `directMp4FragmentMode` и
   summary `directMp4FragmentModes`, чтобы canary было видно без чтения systemd
   env.
+- Live baseline `667ecc284063-20260604200042Z` был повторно установлен и
+  проверен после rollback: `archiveWriting≈970-975/1017`, API
+  `≈0.54-0.85 s`, delete queue без опасного backlog, но host CPU оставался
+  высоким. Old ingest profile на этой сборке показывал
+  `totalDirectReorderMsPerSecond≈132k` без split-полей fragment mode, поэтому
+  дальше проверялся canary build.
+- Сервер обновлён на `a4677385bb1a-20260604213624Z` с env
+  `SESAME_DVR_DIRECT_ARCHIVE_FRAGMENT_MODE=segment`. На fresh archive segment
+  физически проверено, что `frag_custom` пишет один fragment на HLS segment:
+  `moov=1`, `moof=1`, `mdat=1`. Live profile подтвердил canary:
+  `directMuxModes={"fast":969..985}`,
+  `directMp4FragmentModes={"segment":969..985}`,
+  `totalDirectMuxSingleStreamMsPerSecond≈37k-86k` против `≈148k` на
+  `a2181d`. Значит fragment canary реально снижает native mux wall time, но
+  сам по себе ещё не закрывал CPU gate: manual benchmark
+  `/var/lib/sesame-dvr/benchmarks/wal-live-a467738-segment-frag-manual-20260604T221709Z.json`
+  дал `cpuAvg≈50.1%`, `cpuMax≈56.3%`, `apiMaxMs=783`,
+  `deletePendingMax=0`.
+- Official `scripts/sesame-dvr-build-benchmark.sh` на live node в этом прогоне
+  завис до создания report/log и был остановлен без перезапуска DVR service;
+  для доказательной точки использован ручной server-local benchmark теми же
+  API/status/profile метриками.
+- Следующий runtime/config canary был сделан без изменения кода: глобальный
+  `segmentDuration` временно поднят с `4` до `8` секунд, backup конфига:
+  `/var/lib/sesame-dvr/config.json.bak-segment-duration-4-to-8-20260604T222544Z`.
+  После bulk stop/start всех `1017` потоков manual benchmark
+  `/var/lib/sesame-dvr/benchmarks/wal-live-a467738-segment-frag-seg8-manual-20260604T223020Z.json`
+  при `archiveWriting=973..975/1017` показал `cpuAvg≈32.9%`,
+  `cpuMax≈42.6%`, `apiAvgMs=302`, `apiMaxMs=480`,
+  `deletePendingMax=0`, `indexPendingMax=46`, `serviceBeamRss≈8.1 GB`.
+  Ingest profile в конце: `directMuxModes={"fast":982}`,
+  `directMp4FragmentModes={"segment":982}`,
+  `nativeThreadCpuPercent≈1619`, `totalPacketProcessMsPerSecond≈15.6k`,
+  `totalWritePacketMsPerSecond≈10.9k`,
+  `totalDirectMuxSingleStreamMsPerSecond≈10.9k`,
+  `directSegmentOpenMsPerSecond≈379`,
+  `directSegmentCloseMsPerSecond≈4135`. Это указывает, что оставшийся высокий
+  CPU был связан не с delete/index очередями, а с частотой segment close/movenc
+  и файловой churn-нагрузкой; удвоение segment length резко снижает её.
+- После live-проверки `frag_custom` перестал быть canary-only и стал production
+  default для direct archive MP4 writer. Явный rollback/opt-out оставлен через
+  `SESAME_DVR_DIRECT_ARCHIVE_FRAGMENT_MODE=keyframe` или `frag_keyframe`.
+  Причина default-а: direct archive сам закрывает HLS segment на video keyframe
+  boundary, поэтому внутренние fragments на каждом keyframe не добавляют HLS
+  совместимости, но воспроизводимо увеличивают `Packet::write()`/movenc close
+  стоимость на 900+ потоках.
 
 ## Проверочные контракты
 
@@ -771,4 +817,10 @@ mix format --check-formatted lib/sesame_dvr/native/ffmpeg_ingest.ex \
 mix test test/sesame_dvr/ingest_profiler_test.exs \
   test/sesame_dvr/web/system_controller_test.exs \
   test/sesame_dvr/system_metrics_history_test.exs -> 59 tests, 0 failures
+cargo fmt --check (native/sesame_dvr_native) -> ok
+mix test test/sesame_dvr/ingest_profiler_test.exs \
+  test/sesame_dvr/system_metrics_history_test.exs -> 17 tests, 0 failures
+cargo test direct_archive_fragment_mode --lib (native/sesame_dvr_native) -> 3 passed
+cargo test direct_archive_reorder --lib (native/sesame_dvr_native) -> 2 passed
+cargo test --lib (native/sesame_dvr_native) -> 114 tests, 0 failures
 ```

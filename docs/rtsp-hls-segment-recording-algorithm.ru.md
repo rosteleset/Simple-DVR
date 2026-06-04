@@ -144,12 +144,15 @@ Native writer открывает временный `.tmp` файл через F
 с `movflags`:
 
 ```text
-+frag_keyframe+empty_moov+default_base_moof+skip_trailer
++frag_custom+empty_moov+default_base_moof+skip_trailer
 ```
 
 Каждый сегмент получается self-initializing fMP4: внутри есть `ftyp`/`moov` и
-media fragments. Поэтому сегмент можно отдавать как самостоятельный MP4/fMP4
-файл, а HLS потом может ссылаться на byte ranges внутри него.
+один media fragment `moof`/`mdat` на HLS segment. Поэтому сегмент можно
+отдавать как самостоятельный MP4/fMP4 файл. Direct archive writer уже
+открывает и закрывает HLS segment по video keyframe boundary, поэтому
+дополнительное `frag_keyframe` внутри одного segment не нужно для HLS-границы и
+только увеличивает работу `movenc` при close/patch.
 
 При закрытии сегмента writer:
 

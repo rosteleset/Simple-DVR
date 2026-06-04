@@ -286,6 +286,9 @@ fn direct_archive_mp4_fragment_mode_from_value(
     value: Option<&str>,
 ) -> DirectArchiveMp4FragmentMode {
     match value.map(|value| value.trim().to_ascii_lowercase()) {
+        Some(value) if matches!(value.as_str(), "keyframe" | "frag_keyframe") => {
+            DirectArchiveMp4FragmentMode::Keyframe
+        }
         Some(value)
             if matches!(
                 value.as_str(),
@@ -294,10 +297,10 @@ fn direct_archive_mp4_fragment_mode_from_value(
         {
             DirectArchiveMp4FragmentMode::Segment
         }
-        Some(value) if matches!(value.as_str(), "keyframe" | "frag_keyframe" | "default") => {
-            DirectArchiveMp4FragmentMode::Keyframe
-        }
-        _other => DirectArchiveMp4FragmentMode::Keyframe,
+        // Direct archive files are already rotated on video keyframe boundaries.
+        // Extra keyframe fragments inside one HLS segment increase movenc close
+        // and patch churn without creating a useful HLS boundary.
+        _other => DirectArchiveMp4FragmentMode::Segment,
     }
 }
 
@@ -10356,15 +10359,23 @@ mod tests {
     }
 
     #[test]
-    fn direct_archive_fragment_mode_defaults_to_keyframe_fragments() {
+    fn direct_archive_fragment_mode_defaults_to_one_fragment_per_segment() {
         assert_eq!(
             direct_archive_mp4_fragment_mode_from_value(None),
-            DirectArchiveMp4FragmentMode::Keyframe
+            DirectArchiveMp4FragmentMode::Segment
         );
         assert_eq!(
             direct_archive_mp4_fragment_mode_from_value(Some("unknown")),
-            DirectArchiveMp4FragmentMode::Keyframe
+            DirectArchiveMp4FragmentMode::Segment
         );
+        assert_eq!(
+            direct_archive_mp4_fragment_mode_from_value(Some("default")).movflags(),
+            DIRECT_ARCHIVE_MP4_SEGMENT_MOVFLAGS
+        );
+    }
+
+    #[test]
+    fn direct_archive_fragment_mode_keeps_keyframe_fragments_as_explicit_opt_out() {
         assert_eq!(
             direct_archive_mp4_fragment_mode_from_value(Some("frag_keyframe")).movflags(),
             DIRECT_ARCHIVE_MP4_KEYFRAME_MOVFLAGS
