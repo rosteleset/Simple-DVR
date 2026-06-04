@@ -15,6 +15,7 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.ArchiveIndexWriter
   alias SesameDvr.Storage.CameraIndex
+  alias SesameDvr.Storage.CatalogRepairQueue
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.PreviewCameraIndex
   alias SesameDvr.Storage.VolumeIndex
@@ -259,7 +260,7 @@ defmodule SesameDvr.Retention.Cleaner do
             retention_days,
             retention_ms,
             active_paths,
-            Map.get(retention_catalogs, retention_catalog_change_key(volume), :error),
+            Map.get(retention_catalogs, retention_catalog_change_key(volume), :disabled),
             filesystem_fallback?,
             opts
           )
@@ -468,6 +469,7 @@ defmodule SesameDvr.Retention.Cleaner do
     result =
       if retention_catalog_cleanup_needed?(
            retention_catalog,
+           volume,
            camera_name,
            cutoff_ms,
            filesystem_fallback?
@@ -820,6 +822,23 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_catalog_cache_hour_path(_volume, hour_path), do: hour_path
 
+  def clear_retention_catalog_cache(volume) do
+    case :ets.whereis(@retention_catalog_cache_table) do
+      :undefined -> :ok
+      table -> clear_retention_catalog_cache(table, retention_catalog_change_key(volume))
+    end
+  end
+
+  defp enqueue_catalog_repair(volume, camera_name, reason) do
+    case Application.get_env(:sesame_dvr, :storage_catalog_repair_enqueue_fun) do
+      fun when is_function(fun, 3) ->
+        fun.(volume, camera_name, reason: reason)
+
+      _other ->
+        CatalogRepairQueue.enqueue(volume, camera_name, reason: reason)
+    end
+  end
+
   defp ensure_retention_catalog_cache_table do
     case :ets.whereis(@retention_catalog_cache_table) do
       :undefined ->
@@ -1048,7 +1067,12 @@ defmodule SesameDvr.Retention.Cleaner do
         |> uniq_retention_hour_dirs()
 
       _missing_camera ->
-        retention_fallback_hour_dirs(base_dir, cutoff_ms, filesystem_fallback?)
+        if filesystem_fallback? do
+          retention_fallback_hour_dirs(base_dir, cutoff_ms, filesystem_fallback?)
+        else
+          enqueue_catalog_repair(volume, camera_name, :missing_retention_catalog_camera)
+          []
+        end
     end
   end
 
@@ -1146,18 +1170,32 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp retention_catalog_cleanup_needed?(_catalog, _camera_name, _cutoff_ms, true), do: true
+  defp retention_catalog_cleanup_needed?(_catalog, _volume, _camera_name, _cutoff_ms, true),
+    do: true
 
-  defp retention_catalog_cleanup_needed?({:ok, catalog}, camera_name, cutoff_ms, false) do
+  defp retention_catalog_cleanup_needed?({:ok, catalog}, volume, camera_name, cutoff_ms, false) do
     case retention_catalog_camera_summary(catalog, camera_name) do
-      {:hours, hours} -> retention_catalog_hours_need_cleanup?(hours, cutoff_ms)
-      {:summary, summary} -> retention_catalog_summary_needs_cleanup?(summary, cutoff_ms)
-      :missing -> false
-      :unknown -> true
+      {:hours, hours} ->
+        retention_catalog_hours_need_cleanup?(hours, cutoff_ms)
+
+      {:summary, summary} ->
+        retention_catalog_summary_needs_cleanup?(summary, cutoff_ms)
+
+      :missing ->
+        enqueue_catalog_repair(volume, camera_name, :missing_retention_catalog_camera)
+        false
+
+      :unknown ->
+        true
     end
   end
 
-  defp retention_catalog_cleanup_needed?(_catalog, _camera_name, _cutoff_ms, _fallback?),
+  defp retention_catalog_cleanup_needed?(:error, volume, camera_name, _cutoff_ms, false) do
+    enqueue_catalog_repair(volume, camera_name, :missing_retention_catalog_camera)
+    false
+  end
+
+  defp retention_catalog_cleanup_needed?(_catalog, _volume, _camera_name, _cutoff_ms, _fallback?),
     do: false
 
   defp retention_catalog_camera_summary(

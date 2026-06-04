@@ -18,6 +18,7 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.Retention.TombstoneCleanup
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexCache
+  alias SesameDvr.Storage.CatalogRepairQueue
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.IndexWal
@@ -1053,6 +1054,92 @@ defmodule SesameDvr.Retention.CleanerTest do
     cleanup(config, now_ms, retention_filesystem_fallback_enabled: true)
 
     refute File.exists?(expired)
+  end
+
+  test "queues catalog repair instead of scanning filesystem when catalog misses a camera", %{
+    dvr_root: dvr_root
+  } do
+    old_enqueue_fun = Application.get_env(:sesame_dvr, :storage_catalog_repair_enqueue_fun)
+
+    test_pid = self()
+
+    Application.put_env(:sesame_dvr, :storage_catalog_repair_enqueue_fun, fn volume,
+                                                                             camera_name,
+                                                                             opts ->
+      send(test_pid, {:catalog_repair_enqueued, volume.id, camera_name, opts})
+      {:ok, :queued}
+    end)
+
+    on_exit(fn ->
+      restore_app_env(:storage_catalog_repair_enqueue_fun, old_enqueue_fun)
+    end)
+
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+
+    camera = %Camera{
+      name: "cam-missing-volume-index",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.01
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
+
+    assert {:ok, _camera_index} = CameraIndex.rebuild(volume, camera.name)
+    assert {:ok, _volume_index} = VolumeIndex.save(volume, %{cameras: %{}})
+
+    report =
+      Cleaner.cleanup_with_report(config, now_ms, retention_catalog_lookup_enabled: true)
+
+    assert File.exists?(expired)
+    assert %{deleted_files: 0, deleted_segments: 0, deleted_hours: 0} = report
+
+    assert_receive {:catalog_repair_enqueued, "archive-a", "cam-missing-volume-index",
+                    [reason: :missing_retention_catalog_camera]}
+  end
+
+  test "catalog repair restores volume index from an existing camera index", %{
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+    camera = %Camera{name: "cam-repair-index", source: "rtsp://example.invalid/stream"}
+    segments_root = Path.join(volume.root, "segments")
+
+    _segment = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
+
+    assert {:ok, _camera_index} = CameraIndex.rebuild(volume, camera.name)
+    assert {:ok, _volume_index} = VolumeIndex.save(volume, %{cameras: %{}})
+
+    assert {:ok, %{source: "camera_index", hours: 1, segments: 1}} =
+             CatalogRepairQueue.repair(volume, camera.name)
+
+    assert {:ok, %{cameras: cameras}} = VolumeIndex.load(volume)
+    assert %{hour_count: 1, segment_count: 1} = Map.fetch!(cameras, camera.name)
+  end
+
+  test "catalog repair can rebuild a missing camera index from files", %{
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+    camera = %Camera{name: "cam-repair-files", source: "rtsp://example.invalid/stream"}
+    segments_root = Path.join(volume.root, "segments")
+
+    _segment = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
+
+    assert {:ok, _volume_index} = VolumeIndex.save(volume, %{cameras: %{}})
+
+    assert {:ok, %{source: "rebuild", hours: 1, segments: 1}} =
+             CatalogRepairQueue.repair(volume, camera.name)
+
+    assert {:ok, %{hours: camera_hours}} = CameraIndex.load(volume, camera.name)
+    assert Map.has_key?(camera_hours, "2026/04/27/10")
+
+    assert {:ok, %{cameras: cameras}} = VolumeIndex.load(volume)
+    assert %{hour_count: 1, segment_count: 1} = Map.fetch!(cameras, camera.name)
   end
 
   test "multi-volume retention can plan expired hours from volume summary", %{
