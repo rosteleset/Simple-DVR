@@ -779,6 +779,128 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            end)
   end
 
+  test "directory cap does not block file deletes from other volumes" do
+    parent = self()
+    release_ref = make_ref()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_dir_skip_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    put_storage_volumes(root, [
+      {"volume-a", true},
+      {"volume-b", true},
+      {"volume-c", true}
+    ])
+
+    first_dir = Path.join([root, "volume-a", "segments", "cam-a", "2026", "06", "04", "10"])
+    blocked_dir = Path.join([root, "volume-b", "segments", "cam-b", "2026", "06", "04", "10"])
+    file = Path.join([root, "volume-c", "segments", "cam-c", "2026", "06", "04", "10", "1.fmp4"])
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_workers: 4,
+         max_active_dirs: 1,
+         max_dirs_per_drain: 4,
+         delete_fun: fn
+           %{type: :dir, path: path} = task ->
+             send(parent, {:delete_started, task.type, path, self()})
+
+             receive do
+               ^release_ref -> {:ok, %{files: 0, dirs: 1, bytes: 7}}
+             after
+               5_000 -> {:error, :test_timeout}
+             end
+
+           %{type: :file, path: path} = task ->
+             send(parent, {:delete_started, task.type, path, self()})
+             {:ok, %{files: 1, dirs: 0, bytes: 5}}
+         end}
+      )
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: first_dir, bytes: 7}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: blocked_dir, bytes: 7}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: file, bytes: 5}})
+
+    send(pid, :drain)
+
+    assert_receive {:delete_started, :dir, ^first_dir, worker_pid}, 1_000
+    refute_receive {:delete_started, :dir, ^blocked_dir, _pid}, 100
+    assert_receive {:delete_started, :file, ^file, _pid}, 1_000
+
+    assert wait_until(fn ->
+             %{deletedFiles: deleted_files, pending: pending, activeDirDeletes: active_dirs} =
+               GenServer.call(pid, :stats, 5_000)
+
+             deleted_files == 1 and pending == 2 and active_dirs == 1
+           end)
+
+    send(worker_pid, release_ref)
+
+    assert wait_until(fn ->
+             %{deletedDirs: deleted_dirs, pending: pending} = GenServer.call(pid, :stats, 5_000)
+             deleted_dirs == 1 and pending == 1
+           end)
+  end
+
+  test "allows concurrent directory deletes on the same volume up to directory cap" do
+    parent = self()
+    release_ref = make_ref()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_same_volume_dirs_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    first = Path.join([root, "volume-a", "segments", "cam-a", "2026", "06", "04", "10"])
+    second = Path.join([root, "volume-a", "segments", "cam-b", "2026", "06", "04", "10"])
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_workers: 4,
+         max_active_dirs: 2,
+         max_dirs_per_drain: 4,
+         delete_fun: fn task ->
+           send(parent, {:delete_started, task.path, self()})
+
+           receive do
+             ^release_ref -> {:ok, %{files: 0, dirs: 1, bytes: 7}}
+           after
+             5_000 -> {:error, :test_timeout}
+           end
+         end}
+      )
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: first, bytes: 7}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: second, bytes: 7}})
+
+    send(pid, :drain)
+
+    assert_receive {:delete_started, ^first, first_worker}, 1_000
+    assert_receive {:delete_started, ^second, second_worker}, 1_000
+    refute first_worker == second_worker
+
+    assert %{
+             pending: 2,
+             activeDeletes: 2,
+             activeDeleteTasks: 2,
+             activeDirDeletes: 2
+           } = GenServer.call(pid, :stats, 5_000)
+
+    send(first_worker, release_ref)
+    send(second_worker, release_ref)
+
+    assert wait_until(fn ->
+             %{pending: pending, activeDeletes: active_deletes, deletedDirs: deleted_dirs} =
+               GenServer.call(pid, :stats, 5_000)
+
+             pending == 0 and active_deletes == 0 and deleted_dirs == 2
+           end)
+  end
+
   test "default worker removes file batches without per-file missing checks" do
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_rm_batch_#{unique_id()}")
     on_exit(fn -> File.rm_rf(root) end)
