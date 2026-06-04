@@ -1,0 +1,89 @@
+defmodule SesameDvr.RuntimeTuningTest do
+  use ExUnit.Case, async: false
+
+  alias SesameDvr.Retention.DeleteQueue
+  alias SesameDvr.RuntimeTuning
+
+  setup do
+    env_keys = [
+      "SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK",
+      "SESAME_DVR_INDEX_WAL_BEST_EFFORT_APPEND_TIMEOUT_MS"
+    ]
+
+    old_env = Map.new(env_keys, &{&1, System.get_env(&1)})
+    old_app_env = Application.fetch_env(:sesame_dvr, :retention_volume_cleanup_concurrency)
+    old_delete_queue_state = :sys.get_state(DeleteQueue, 2_000)
+
+    on_exit(fn ->
+      RuntimeTuning.reset()
+      restore_app_env(:retention_volume_cleanup_concurrency, old_app_env)
+      :sys.replace_state(DeleteQueue, fn _state -> old_delete_queue_state end)
+
+      Enum.each(old_env, fn
+        {key, nil} -> System.delete_env(key)
+        {key, value} -> System.put_env(key, value)
+      end)
+    end)
+
+    :ok
+  end
+
+  test "patches delete queue state without restarting the queue" do
+    assert {:ok, snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "deleteQueue" => %{
+                   "max_workers" => 3,
+                   "max_active_dirs" => 2,
+                   "fast_drain_interval_ms" => 250
+                 }
+               }
+             })
+
+    assert %{max_workers: 3, max_active_dirs: 2, fast_drain_interval_ms: 250} =
+             :sys.get_state(DeleteQueue, 2_000)
+
+    assert "runtime_state" =
+             snapshot
+             |> field("deleteQueue", "max_workers")
+             |> Map.fetch!(:source)
+
+    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
+    refute reset_snapshot.resetAvailable
+  end
+
+  test "applies scheduler and WAL env-style overrides only inside the current runtime" do
+    assert {:ok, _snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "retentionScheduler" => %{"retention_max_cameras_per_tick" => "7"},
+                 "indexWal" => %{"best_effort_append_timeout_ms" => "33"}
+               }
+             })
+
+    assert System.get_env("SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK") == "7"
+    assert System.get_env("SESAME_DVR_INDEX_WAL_BEST_EFFORT_APPEND_TIMEOUT_MS") == "33"
+
+    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
+    refute reset_snapshot.resetAvailable
+  end
+
+  test "rejects unknown tuning fields" do
+    assert {:error, {:unknown_runtime_tuning_field, "deleteQueue", "anything"}} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "deleteQueue" => %{"anything" => 1}
+               }
+             })
+  end
+
+  defp field(snapshot, section_id, key) do
+    snapshot.sections
+    |> Enum.find(&(&1.id == section_id))
+    |> Map.fetch!(:fields)
+    |> Enum.find(&(&1.key == key))
+  end
+
+  defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
+  defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)
+end

@@ -238,6 +238,8 @@
     storageVolumeEditId: null,
     storageVolumeCatalogReports: new Map(),
     storageVolumeJobPollTimer: null,
+    runtimeTuning: null,
+    runtimeTuningBusy: false,
     multiBitrateStreams: [],
     multiBitrateSelectedName: null,
     multiBitrateEditingOriginalName: null,
@@ -277,6 +279,13 @@
     orphanArchivesMaintenance: document.getElementById("orphan-archives-maintenance"),
     refreshOrphanArchives: document.getElementById("refresh-orphan-archives"),
     deleteOrphanArchives: document.getElementById("delete-orphan-archives"),
+    runtimeTuningDetails: document.getElementById("runtime-tuning-details"),
+    runtimeTuningStatus: document.getElementById("runtime-tuning-status"),
+    runtimeTuningFields: document.getElementById("runtime-tuning-fields"),
+    runtimeTuningForm: document.getElementById("runtime-tuning-form"),
+    refreshRuntimeTuning: document.getElementById("refresh-runtime-tuning"),
+    resetRuntimeTuning: document.getElementById("reset-runtime-tuning"),
+    runWalCompactorOnce: document.getElementById("run-wal-compactor-once"),
     storageStatusBadge: document.getElementById("storage-status-badge"),
     storageVolumeSummary: document.getElementById("storage-volume-summary"),
     storageVolumeList: document.getElementById("storage-volume-list"),
@@ -700,6 +709,7 @@
       [els.refreshOnvifCapabilities, tr("refreshOnvifCapabilities", "Обновить ONVIF возможности")],
       [els.refreshOnvifEvents, tr("refreshEventLog", "Обновить журнал событий")],
       [els.refreshStorageVolumes, tr("refresh", "Обновить")],
+      [els.refreshRuntimeTuning, tr("refresh", "Обновить")],
       [els.refreshMultiBitrateStreams, tr("refresh", "Обновить")]
     ].forEach(([button, label]) => setRefreshIconButton(button, label));
 
@@ -956,6 +966,61 @@
     await loadStorageCatalogJobs({ status: "running", render: false });
     renderStorageVolumes();
     renderSelected();
+  }
+
+  async function loadRuntimeTuning() {
+    const data = await api("/api/system/runtime-tuning");
+    state.runtimeTuning = data && data.runtimeTuning ? data.runtimeTuning : null;
+    renderRuntimeTuning();
+  }
+
+  async function saveRuntimeTuning(event) {
+    event.preventDefault();
+    const values = runtimeTuningPayload();
+    if (Object.keys(values).length === 0) {
+      throw new Error(tr("runtimeTuningNoChanges", "Нет изменённых runtime-настроек"));
+    }
+
+    state.runtimeTuningBusy = true;
+    renderRuntimeTuningBusy();
+    try {
+      const data = await jsonApi("/api/system/runtime-tuning", "PATCH", { values });
+      state.runtimeTuning = data && data.runtimeTuning ? data.runtimeTuning : null;
+      renderRuntimeTuning();
+      toast(tr("runtimeTuningApplied", "Runtime-настройки применены"));
+    } finally {
+      state.runtimeTuningBusy = false;
+      renderRuntimeTuningBusy();
+    }
+  }
+
+  async function resetRuntimeTuning() {
+    if (!window.confirm(tr("confirmResetRuntimeTuning", "Сбросить временные runtime-настройки?"))) return;
+    state.runtimeTuningBusy = true;
+    renderRuntimeTuningBusy();
+    try {
+      const data = await jsonApi("/api/system/runtime-tuning/reset", "POST", {});
+      state.runtimeTuning = data && data.runtimeTuning ? data.runtimeTuning : null;
+      renderRuntimeTuning();
+      toast(tr("runtimeTuningReset", "Runtime-настройки сброшены"));
+    } finally {
+      state.runtimeTuningBusy = false;
+      renderRuntimeTuningBusy();
+    }
+  }
+
+  async function runWalCompactorOnce() {
+    state.runtimeTuningBusy = true;
+    renderRuntimeTuningBusy();
+    try {
+      const data = await jsonApi("/api/system/runtime-tuning/wal-compactor/run-once", "POST", {});
+      state.runtimeTuning = data && data.runtimeTuning ? data.runtimeTuning : state.runtimeTuning;
+      renderRuntimeTuning();
+      toast(tr("walCompactorRunOnceDone", "WAL compactor run finished"));
+    } finally {
+      state.runtimeTuningBusy = false;
+      renderRuntimeTuningBusy();
+    }
   }
 
   async function loadStorageCatalogJobs(options = {}) {
@@ -2411,6 +2476,180 @@
     }
 
     renderAdminSession();
+  }
+
+  function renderRuntimeTuning() {
+    if (!els.runtimeTuningFields) return;
+    const tuning = state.runtimeTuning || {};
+    const sections = Array.isArray(tuning.sections) ? tuning.sections : [];
+    els.runtimeTuningFields.innerHTML = "";
+
+    if (sections.length === 0) {
+      els.runtimeTuningFields.textContent = tr("runtimeTuningEmpty", "Runtime tuning недоступен");
+      renderRuntimeTuningBusy();
+      return;
+    }
+
+    sections.forEach((section) => {
+      els.runtimeTuningFields.appendChild(runtimeTuningSection(section));
+    });
+
+    renderRuntimeTuningBusy();
+  }
+
+  function renderRuntimeTuningBusy() {
+    const busy = state.runtimeTuningBusy;
+    const tuning = state.runtimeTuning || {};
+    if (els.runtimeTuningStatus) {
+      els.runtimeTuningStatus.textContent = tuning.resetAvailable
+        ? tr("runtimeTuningTemporaryActive", "есть runtime overrides")
+        : tr("runtimeTuningTemporaryInactive", "без runtime overrides");
+    }
+    [
+      els.refreshRuntimeTuning,
+      els.resetRuntimeTuning,
+      els.runWalCompactorOnce
+    ].forEach((button) => {
+      if (button) button.disabled = busy;
+    });
+    if (els.runtimeTuningForm) {
+      els.runtimeTuningForm
+        .querySelectorAll("input, select, button")
+        .forEach((element) => {
+          element.disabled = busy || element.dataset.runtimeTuningUnavailable === "true";
+        });
+    }
+  }
+
+  function runtimeTuningSection(section) {
+    const wrap = document.createElement("section");
+    wrap.className = "runtime-tuning-section";
+    wrap.dataset.runtimeTuningSection = section.id || "";
+
+    const head = document.createElement("div");
+    head.className = "runtime-tuning-section-head";
+    const title = document.createElement("h5");
+    title.textContent = section.title || section.id || "-";
+    head.appendChild(title);
+    if (section.description) {
+      const note = document.createElement("p");
+      note.className = "panel-note";
+      note.textContent = section.description;
+      head.appendChild(note);
+    }
+    wrap.appendChild(head);
+
+    const grid = document.createElement("div");
+    grid.className = "runtime-tuning-grid";
+    const fields = Array.isArray(section.fields) ? section.fields : [];
+    fields.forEach((field) => grid.appendChild(runtimeTuningField(section.id, field)));
+    wrap.appendChild(grid);
+
+    return wrap;
+  }
+
+  function runtimeTuningField(sectionId, field) {
+    const label = document.createElement("label");
+    label.className = "runtime-tuning-field";
+    if (field.error || field.source === "unavailable") label.classList.add("is-unavailable");
+
+    const title = document.createElement("span");
+    title.textContent = field.label || field.key;
+    label.appendChild(title);
+    label.appendChild(runtimeTuningInput(sectionId, field));
+
+    const meta = document.createElement("small");
+    meta.textContent = runtimeTuningFieldMeta(field);
+    label.appendChild(meta);
+
+    return label;
+  }
+
+  function runtimeTuningInput(sectionId, field) {
+    let input;
+    const type = field.type || "integer";
+
+    if (type === "boolean") {
+      input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = field.value === true;
+      input.dataset.runtimeTuningOriginal = String(input.checked);
+    } else if (type === "enum") {
+      input = document.createElement("select");
+      const values = Array.isArray(field.values) ? field.values : [];
+      values.forEach((value) => {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = value;
+        input.appendChild(option);
+      });
+      input.value = field.value == null ? "default" : String(field.value);
+      input.dataset.runtimeTuningOriginal = input.value;
+    } else {
+      input = document.createElement("input");
+      input.type = "number";
+      input.step = type === "number" ? "any" : "1";
+      if (field.min != null) input.min = String(field.min);
+      if (field.max != null) input.max = String(field.max);
+      input.value = field.value == null ? "" : String(field.value);
+      input.dataset.runtimeTuningOriginal = input.value;
+    }
+
+    input.dataset.runtimeTuningSection = sectionId || "";
+    input.dataset.runtimeTuningKey = field.key || "";
+    input.dataset.runtimeTuningType = type;
+    if (field.source === "unavailable") input.dataset.runtimeTuningUnavailable = "true";
+
+    return input;
+  }
+
+  function runtimeTuningFieldMeta(field) {
+    const parts = [];
+    if (field.source) parts.push(field.source);
+    if (field.effectiveValue !== undefined && field.effectiveValue !== field.value) {
+      parts.push(`effective ${field.effectiveValue}`);
+    }
+    if (field.error) parts.push(field.error);
+    return parts.join(" · ");
+  }
+
+  function runtimeTuningPayload() {
+    const payload = {};
+    if (!els.runtimeTuningForm) return payload;
+
+    els.runtimeTuningForm.querySelectorAll("[data-runtime-tuning-key]").forEach((input) => {
+      if (input.dataset.runtimeTuningUnavailable === "true") return;
+      const section = input.dataset.runtimeTuningSection;
+      const key = input.dataset.runtimeTuningKey;
+      const value = runtimeTuningInputValue(input);
+      const comparable = runtimeTuningComparableValue(input, value);
+      if (comparable === input.dataset.runtimeTuningOriginal) return;
+
+      if (!payload[section]) payload[section] = {};
+      payload[section][key] = value;
+    });
+
+    return payload;
+  }
+
+  function runtimeTuningInputValue(input) {
+    const type = input.dataset.runtimeTuningType || "integer";
+    if (type === "boolean") return input.checked;
+    if (type === "enum") return input.value;
+
+    const raw = input.value.trim();
+    if (!raw) throw new Error(`${input.dataset.runtimeTuningKey}: empty value`);
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) throw new Error(`${input.dataset.runtimeTuningKey}: expected number`);
+    if (type === "integer" && !Number.isInteger(parsed)) {
+      throw new Error(`${input.dataset.runtimeTuningKey}: expected integer`);
+    }
+    return parsed;
+  }
+
+  function runtimeTuningComparableValue(input, value) {
+    if (input.dataset.runtimeTuningType === "boolean") return String(value);
+    return String(value);
   }
 
   function renderStorageConfigControls() {
@@ -12715,6 +12954,18 @@
     if (els.deleteOrphanArchives) {
       els.deleteOrphanArchives.addEventListener("click", () => guarded(deleteOrphanArchives));
     }
+    if (els.runtimeTuningForm) {
+      els.runtimeTuningForm.addEventListener("submit", (event) => guarded(() => saveRuntimeTuning(event)));
+    }
+    if (els.refreshRuntimeTuning) {
+      els.refreshRuntimeTuning.addEventListener("click", () => guarded(loadRuntimeTuning));
+    }
+    if (els.resetRuntimeTuning) {
+      els.resetRuntimeTuning.addEventListener("click", () => guarded(resetRuntimeTuning));
+    }
+    if (els.runWalCompactorOnce) {
+      els.runWalCompactorOnce.addEventListener("click", () => guarded(runWalCompactorOnce));
+    }
     if (els.refreshStorageVolumes) {
       els.refreshStorageVolumes.addEventListener("click", () => guarded(loadStorageVolumes));
     }
@@ -13379,6 +13630,7 @@
         await loadStreams(true, { refreshRanges: false });
         await loadMultiBitrateStreams();
         await loadStorageVolumes();
+        await loadRuntimeTuning();
         await loadOrphanArchiveStatus();
       });
     }

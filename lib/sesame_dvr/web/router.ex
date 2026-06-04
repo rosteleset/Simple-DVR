@@ -147,6 +147,22 @@ defmodule SesameDvr.Web.Router do
     SystemController.stream_bitrate_history(conn)
   end
 
+  get "/api/system/runtime-tuning" do
+    SystemController.runtime_tuning(conn)
+  end
+
+  patch "/api/system/runtime-tuning" do
+    SystemController.update_runtime_tuning(conn)
+  end
+
+  post "/api/system/runtime-tuning/reset" do
+    SystemController.reset_runtime_tuning(conn)
+  end
+
+  post "/api/system/runtime-tuning/wal-compactor/run-once" do
+    SystemController.run_wal_compactor_once(conn)
+  end
+
   get "/api/system/orphan-archives" do
     SystemController.orphan_archives(conn)
   end

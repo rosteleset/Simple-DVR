@@ -9,6 +9,7 @@ defmodule SesameDvr.Web.SystemController do
   alias SesameDvr.IngestProfiler
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
+  alias SesameDvr.RuntimeTuning
   alias SesameDvr.Storage.CatalogJobStore
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.StreamBitrateHistory
@@ -138,6 +139,38 @@ defmodule SesameDvr.Web.SystemController do
           parse_int(conn.query_params["max_points"]) || parse_int(conn.query_params["maxPoints"])
       )
     )
+  end
+
+  def runtime_tuning(conn) do
+    ControllerHelpers.send_json(conn, 200, %{runtimeTuning: RuntimeTuning.snapshot()})
+  end
+
+  def update_runtime_tuning(conn) do
+    with {:ok, params, conn} <- read_json_body(conn),
+         {:ok, runtime_tuning} <- RuntimeTuning.update(params) do
+      ControllerHelpers.send_json(conn, 200, %{runtimeTuning: runtime_tuning})
+    else
+      {:error, :invalid_json, conn} ->
+        ControllerHelpers.send_json(conn, 400, %{error: "invalid_json"})
+
+      {:error, reason} ->
+        send_runtime_tuning_error(conn, reason)
+    end
+  end
+
+  def reset_runtime_tuning(conn) do
+    {:ok, runtime_tuning} = RuntimeTuning.reset()
+    ControllerHelpers.send_json(conn, 200, %{runtimeTuning: runtime_tuning})
+  end
+
+  def run_wal_compactor_once(conn) do
+    case RuntimeTuning.run_wal_compactor_once() do
+      {:ok, payload} ->
+        ControllerHelpers.send_json(conn, 200, payload)
+
+      {:error, reason} ->
+        send_runtime_tuning_error(conn, reason)
+    end
   end
 
   def orphan_archives(conn) do
@@ -332,6 +365,52 @@ defmodule SesameDvr.Web.SystemController do
 
   def drain_storage_volume(conn, volume_id) do
     storage_volume_drain_action(conn, volume_id)
+  end
+
+  defp send_runtime_tuning_error(conn, :invalid_runtime_tuning_payload) do
+    ControllerHelpers.send_json(conn, 400, %{error: "invalid_runtime_tuning_payload"})
+  end
+
+  defp send_runtime_tuning_error(conn, :empty_runtime_tuning_changes) do
+    ControllerHelpers.send_json(conn, 422, %{error: "empty_runtime_tuning_changes"})
+  end
+
+  defp send_runtime_tuning_error(conn, {:unknown_runtime_tuning_field, section, key}) do
+    ControllerHelpers.send_json(conn, 422, %{
+      error: "unknown_runtime_tuning_field",
+      section: section,
+      key: key
+    })
+  end
+
+  defp send_runtime_tuning_error(conn, {:invalid_runtime_tuning_value, section, key}) do
+    ControllerHelpers.send_json(conn, 422, %{
+      error: "invalid_runtime_tuning_value",
+      section: section,
+      key: key
+    })
+  end
+
+  defp send_runtime_tuning_error(conn, {:runtime_tuning_process_not_running, server}) do
+    ControllerHelpers.send_json(conn, 503, %{
+      error: "runtime_tuning_process_not_running",
+      process: inspect(server)
+    })
+  end
+
+  defp send_runtime_tuning_error(conn, :wal_compactor_not_running) do
+    ControllerHelpers.send_json(conn, 503, %{error: "wal_compactor_not_running"})
+  end
+
+  defp send_runtime_tuning_error(conn, :wal_compactor_timeout) do
+    ControllerHelpers.send_json(conn, 504, %{error: "wal_compactor_timeout"})
+  end
+
+  defp send_runtime_tuning_error(conn, reason) do
+    ControllerHelpers.send_json(conn, 500, %{
+      error: "runtime_tuning_failed",
+      reason: inspect(reason)
+    })
   end
 
   defp parse_int(value) when is_integer(value), do: value

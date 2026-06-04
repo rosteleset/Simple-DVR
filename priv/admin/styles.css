@@ -3467,6 +3467,7 @@ label {
 .settings-license,
 .settings-update,
 .settings-storage,
+.settings-runtime-tuning,
 .settings-multibitrate {
   display: grid;
   gap: 10px;
@@ -3480,6 +3481,7 @@ label {
 .settings-license-head,
 .settings-update-head,
 .settings-storage-head,
+.settings-runtime-tuning-head,
 .settings-multibitrate-head {
   display: flex;
   align-items: center;
@@ -3493,6 +3495,7 @@ label {
 .settings-license-actions,
 .settings-update-actions,
 .settings-storage-actions,
+.settings-runtime-tuning-actions,
 .settings-multibitrate-actions {
   display: flex;
   align-items: center;
@@ -3502,6 +3505,7 @@ label {
 .settings-license-actions button,
 .settings-update-actions button,
 .settings-storage-actions button,
+.settings-runtime-tuning-actions button,
 .settings-multibitrate-actions button {
   min-height: 28px;
   padding: 4px 10px;
@@ -3510,8 +3514,103 @@ label {
 }
 
 .settings-multibitrate-head h4,
+.settings-runtime-tuning-head h4,
+.settings-runtime-tuning-head p,
 .settings-multibitrate-head p {
   margin: 0;
+}
+
+.settings-runtime-tuning summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 850;
+}
+
+.settings-runtime-tuning[open] summary {
+  margin-bottom: 10px;
+}
+
+.runtime-tuning-panel {
+  display: grid;
+  gap: 12px;
+}
+
+.settings-runtime-tuning-status {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 4px 10px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.72);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.runtime-tuning-sections {
+  display: grid;
+  gap: 12px;
+}
+
+.runtime-tuning-section {
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.58);
+  padding: 12px;
+}
+
+.runtime-tuning-section-head {
+  display: grid;
+  gap: 3px;
+}
+
+.runtime-tuning-section-head h5 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.runtime-tuning-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.runtime-tuning-field {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.runtime-tuning-field input:not([type="checkbox"]),
+.runtime-tuning-field select {
+  width: 100%;
+  min-width: 0;
+}
+
+.runtime-tuning-field input[type="checkbox"] {
+  justify-self: start;
+}
+
+.runtime-tuning-field small {
+  min-height: 14px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.runtime-tuning-field.is-unavailable {
+  opacity: 0.62;
+}
+
+.runtime-tuning-form-actions {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .settings-multibitrate-head p {

@@ -1821,6 +1821,29 @@
               <button class="danger" type="button" id="delete-orphan-archives" data-i18n="deleteArchivesAndPreviews">Удалить архивы и превью</button>
             </div>
           </div>
+          <details class="settings-runtime-tuning" id="runtime-tuning-details">
+            <summary>Тонкие runtime-настройки</summary>
+            <div class="runtime-tuning-panel">
+              <div class="settings-runtime-tuning-head">
+                <div>
+                  <h4>Retention / WAL runtime tuning</h4>
+                  <p class="panel-note">Временные значения применяются к текущему процессу и не записываются в config.</p>
+                </div>
+                <div class="settings-runtime-tuning-actions">
+                  <span class="settings-runtime-tuning-status" id="runtime-tuning-status">-</span>
+                  <button type="button" id="refresh-runtime-tuning">Обновить</button>
+                  <button type="button" id="reset-runtime-tuning">Сбросить runtime</button>
+                  <button type="button" id="run-wal-compactor-once">Run compactor once</button>
+                </div>
+              </div>
+              <form id="runtime-tuning-form">
+                <div class="runtime-tuning-sections" id="runtime-tuning-fields"></div>
+                <div class="runtime-tuning-form-actions">
+                  <button type="submit">Применить runtime-настройки</button>
+                </div>
+              </form>
+            </div>
+          </details>
           <form class="global-config-form" id="global-config-form">
             <div class="section-head">
               <h4 data-i18n="globalConfig">Global config</h4>
