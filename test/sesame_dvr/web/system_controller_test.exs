@@ -528,7 +528,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
                "action" => "rebuild_catalog",
                "dryRun" => false,
                "status" => "running",
-               "volumeId" => ^volume_id
+               "volumeId" => ^volume_id,
+               "progress" => %{"catalogRebuildMode" => "indexes"}
              }
            } = Jason.decode!(rebuild_conn.resp_body)
 
@@ -538,6 +539,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
              "status" => "completed",
              "result" => %{
                "action" => "rebuild_catalog",
+               "catalogRebuildMode" => "indexes",
                "dryRun" => false,
                "status" => "ok",
                "volume" => %{
@@ -553,6 +555,34 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     assert catalog_path == VolumeIndex.path(volume)
     assert File.regular?(VolumeIndex.path(volume))
+
+    rebuild_files_conn =
+      conn(
+        :post,
+        "/api/storage/volumes/#{volume.id}/rebuild-catalog",
+        Jason.encode!(%{rebuildFromFiles: true})
+      )
+      |> put_req_header("content-type", "application/json")
+      |> Router.call([])
+
+    assert rebuild_files_conn.status == 202
+
+    assert %{
+             "storageCatalogJob" => %{
+               "id" => rebuild_files_job_id,
+               "action" => "rebuild_catalog",
+               "progress" => %{"catalogRebuildMode" => "files"}
+             }
+           } = Jason.decode!(rebuild_files_conn.resp_body)
+
+    assert %{
+             "status" => "completed",
+             "result" => %{
+               "action" => "rebuild_catalog",
+               "catalogRebuildMode" => "files",
+               "status" => "ok"
+             }
+           } = wait_storage_catalog_job(rebuild_files_job_id)
 
     rebuild_event =
       assert_event(fn event ->

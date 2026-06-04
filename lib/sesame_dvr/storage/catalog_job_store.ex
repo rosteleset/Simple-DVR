@@ -424,6 +424,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
       action: job.action,
       dryRun: job.dryRun,
       volumeId: job.volumeId,
+      catalogRebuildMode: get_in(job, [:progress, :catalogRebuildMode]),
       cameraName: Map.get(job, :cameraName),
       status: job.status
     })
@@ -443,6 +444,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
       volumeId: job.volumeId,
       status: job.status,
       phase: Map.get(progress, :phase),
+      catalogRebuildMode: Map.get(progress, :catalogRebuildMode),
       cameraName: Map.get(job, :cameraName) || Map.get(progress, :cameraName),
       percent: Map.get(progress, :percent),
       currentCamera: Map.get(progress, :currentCamera),
@@ -775,7 +777,17 @@ defmodule SesameDvr.Storage.CatalogJobStore do
       hours: 0,
       segments: 0
     }
+    |> maybe_put_catalog_rebuild_mode(action, opts)
   end
+
+  defp maybe_put_catalog_rebuild_mode(progress, "rebuild_catalog", opts) do
+    case Keyword.get(opts, :catalog_rebuild_mode) do
+      mode when mode in ["indexes", "files"] -> Map.put(progress, :catalogRebuildMode, mode)
+      _other -> progress
+    end
+  end
+
+  defp maybe_put_catalog_rebuild_mode(progress, _action, _opts), do: progress
 
   defp initial_catalog_concurrency(opts, limits) do
     case normalize_catalog_concurrency(Keyword.get(opts, :catalog_camera_concurrency), %{

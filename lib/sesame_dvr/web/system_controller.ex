@@ -364,11 +364,17 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   def rebuild_storage_volume_catalog(conn, volume_id) do
-    storage_volume_catalog_action(conn, volume_id,
-      write: true,
-      rebuild_hour_indexes: true,
-      include_mp4_info: true
-    )
+    case read_optional_json_body(conn) do
+      {:ok, params, conn} ->
+        storage_volume_catalog_action(
+          conn,
+          volume_id,
+          rebuild_storage_volume_catalog_opts(params)
+        )
+
+      {:error, _reason, conn} ->
+        ControllerHelpers.send_json(conn, 400, %{error: "invalid_json"})
+    end
   end
 
   def enable_storage_volume(conn, volume_id) do
@@ -455,6 +461,33 @@ defmodule SesameDvr.Web.SystemController do
 
   defp parse_int(_value), do: nil
 
+  defp parse_bool(value) when is_boolean(value), do: value
+
+  defp parse_bool(value) when is_binary(value) do
+    case String.downcase(String.trim(value)) do
+      value when value in ["1", "true", "yes", "on"] -> true
+      value when value in ["0", "false", "no", "off"] -> false
+      _other -> nil
+    end
+  end
+
+  defp parse_bool(_value), do: nil
+
+  defp read_optional_json_body(conn) do
+    with {:ok, body, conn} <- read_body_chunks(conn, "") do
+      case String.trim(body) do
+        "" ->
+          {:ok, %{}, conn}
+
+        body ->
+          case Jason.decode(body) do
+            {:ok, decoded} when is_map(decoded) -> {:ok, decoded, conn}
+            _other -> {:error, :invalid_json, conn}
+          end
+      end
+    end
+  end
+
   defp read_json_body(conn) do
     with {:ok, body, conn} <- read_body_chunks(conn, ""),
          {:ok, decoded} <- Jason.decode(body),
@@ -481,6 +514,32 @@ defmodule SesameDvr.Web.SystemController do
 
       {:error, reason} ->
         {:error, reason, conn}
+    end
+  end
+
+  defp rebuild_storage_volume_catalog_opts(params) do
+    rebuild_from_files =
+      parse_bool(params["rebuildFromFiles"]) ||
+        parse_bool(params["rebuild_from_files"]) ||
+        parse_bool(params["fromFiles"]) ||
+        false
+
+    if rebuild_from_files do
+      [
+        write: true,
+        catalog_rebuild_mode: "files",
+        force_camera_index_rebuild: true,
+        prefer_existing_hour_indexes: false,
+        rebuild_hour_indexes: true,
+        include_mp4_info: true
+      ]
+    else
+      [
+        write: true,
+        catalog_rebuild_mode: "indexes",
+        force_camera_index_rebuild: true,
+        prefer_existing_hour_indexes: true
+      ]
     end
   end
 

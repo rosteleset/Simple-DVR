@@ -113,10 +113,55 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
            ]
 
     assert {:ok, camera_index} = CameraIndex.load(volume, camera)
+
     assert [%{summary: %{count: 2}}] = camera_index.hours[hour_key]
 
     assert {:ok, volume_index} = VolumeIndex.load(volume)
     assert %{hour_count: 1, segment_count: 2} = volume_index.cameras[camera]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "rebuild can recover camera and volume indexes from existing hour indexes" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    hour_key = "2026/05/09/12"
+    hour_path = Path.join([volume.root, "segments", camera | String.split(hour_key, "/")])
+    unix_ms = 1_778_342_400_000
+    segment_path = Path.join(hour_path, "#{unix_ms}.fmp4")
+    write_segment(volume.root, camera, hour_key, unix_ms)
+
+    config = %Config{
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    status_snapshot = %{volumes: [%{id: volume.id, online: true, writable: true}]}
+
+    assert {:ok, %{summary: %{count: 1}}} =
+             HourIndex.rebuild(camera, hour_key, hour_path)
+
+    File.rm!(segment_path)
+
+    assert %{status: "ok", summary: %{hours: 1, segments: 1}} =
+             CatalogAudit.audit(config,
+               status_snapshot: status_snapshot,
+               catalog_rebuild_mode: "indexes",
+               force_camera_index_rebuild: true,
+               prefer_existing_hour_indexes: true
+             )
+
+    assert {:ok, camera_index} =
+             CameraIndex.load(volume, camera, validate_loaded_placements: false)
+
+    assert [%{summary: %{count: 1}}] = camera_index.hours[hour_key]
+
+    assert {:ok, volume_index} = VolumeIndex.load(volume)
+    assert %{hour_count: 1, segment_count: 1} = volume_index.cameras[camera]
 
     on_exit(fn -> File.rm_rf(root) end)
   end

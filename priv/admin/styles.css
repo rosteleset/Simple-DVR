@@ -3991,6 +3991,20 @@ label {
   flex-wrap: wrap;
 }
 
+.storage-volume-rebuild-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.storage-volume-rebuild-option input {
+  margin: 0;
+}
+
 .storage-volume-item.is-selected {
   border-color: rgba(191, 147, 64, 0.55);
   box-shadow: 0 0 0 1px rgba(191, 147, 64, 0.18) inset;

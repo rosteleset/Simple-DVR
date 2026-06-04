@@ -82,16 +82,17 @@ defmodule SesameDvr.Storage.CatalogAudit do
           retentionPending: Map.get(volume_report, :retentionPending, 0)
         })
 
-        {:ok,
-         %{
-           status: status,
-           action: if(Keyword.get(opts, :write, true), do: "rebuild_catalog", else: "audit"),
-           dryRun: not Keyword.get(opts, :write, true),
-           startedAt: DateTime.to_iso8601(started_at),
-           completedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
-           mode: storage.mode,
-           volume: volume_report
-         }}
+        report = %{
+          status: status,
+          action: if(Keyword.get(opts, :write, true), do: "rebuild_catalog", else: "audit"),
+          dryRun: not Keyword.get(opts, :write, true),
+          startedAt: DateTime.to_iso8601(started_at),
+          completedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
+          mode: storage.mode,
+          volume: volume_report
+        }
+
+        {:ok, maybe_put_catalog_rebuild_mode(report, opts)}
 
       nil ->
         {:error, :not_found}
@@ -173,6 +174,17 @@ defmodule SesameDvr.Storage.CatalogAudit do
     opts
     |> Keyword.put_new(:force_camera_index_rebuild, true)
     |> Keyword.put_new(:prefer_existing_hour_indexes, false)
+  end
+
+  defp maybe_put_catalog_rebuild_mode(report, opts) do
+    if Keyword.get(opts, :write, true) do
+      case Keyword.get(opts, :catalog_rebuild_mode) do
+        mode when mode in ["indexes", "files"] -> Map.put(report, :catalogRebuildMode, mode)
+        _other -> report
+      end
+    else
+      report
+    end
   end
 
   defp volume_report_status(%{status: "audited"}), do: "ok"

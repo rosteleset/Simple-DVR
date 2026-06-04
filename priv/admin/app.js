@@ -236,6 +236,7 @@
     storageConfigBusy: false,
     storageVolumeBusy: null,
     storageVolumeEditId: null,
+    storageRebuildFromFilesByVolume: new Map(),
     storageVolumeCatalogReports: new Map(),
     storageVolumeJobPollTimer: null,
     systemFeatures: null,
@@ -3621,9 +3622,32 @@
       button.disabled = Boolean(forceDisabled) || state.storageConfigBusy || Boolean(state.storageVolumeBusy) || storageVolumeJobRunning(volume.id);
       actions.appendChild(button);
     });
+    const rebuildFromFiles = storageVolumeRebuildFromFilesControl(volume);
+    if (rebuildFromFiles) actions.appendChild(rebuildFromFiles);
     item.appendChild(actions);
 
     return item;
+  }
+
+  function storageVolumeRebuildFromFilesControl(volume) {
+    if (!volume || !volume.id) return null;
+
+    const label = document.createElement("label");
+    label.className = "storage-volume-rebuild-option";
+    label.title = tr("storageRebuildFromFilesTitle", "Полная пересборка hour indexes по сегментам");
+
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.dataset.storageRebuildFromFiles = volume.id;
+    input.checked = state.storageRebuildFromFilesByVolume.get(volume.id) === true;
+    input.disabled =
+      state.storageConfigBusy || Boolean(state.storageVolumeBusy) || storageVolumeJobRunning(volume.id);
+
+    const text = document.createElement("span");
+    text.textContent = tr("storageRebuildFromFiles", "по файлам");
+
+    label.append(input, text);
+    return label;
   }
 
   function storageHealth(summary) {
@@ -3722,6 +3746,7 @@
     const job = operation && operation.kind === "job" ? operation : null;
     const report = job ? job.result : operation;
     const progress = job ? job.progress || {} : {};
+    const rebuildMode = storageCatalogRebuildMode(job, report);
     const volume = report && report.volume ? report.volume : { id: job ? job.volumeId : "" };
     const block = document.createElement("div");
     block.className = "storage-volume-operation";
@@ -3762,6 +3787,7 @@
         tr("storageOperationMode", "Режим"),
         (job ? job.dryRun : report.dryRun) ? tr("storageOperationDryRun", "проверка без записи") : tr("storageOperationWrite", "пересборка с записью")
       ],
+      rebuildMode ? [tr("storageOperationRebuildMode", "Источник пересборки"), storageCatalogRebuildModeLabel(rebuildMode)] : null,
       [tr("storageOperationCameras", "Камеры"), storageCatalogCameraValue(volume, progress)],
       job ? [tr("storageOperationCatalogConcurrency", "Шедуллеры"), storageCatalogConcurrencyValue(progress)] : null,
       job ? [tr("storageOperationElapsed", "Время выполнения"), formatDurationMs(job.elapsedMs)] : null,
@@ -4000,6 +4026,22 @@
     if (Number.isFinite(percent)) return Math.max(0, Math.min(100, percent));
     if (job && job.status === "completed") return 100;
     return 0;
+  }
+
+  function storageCatalogRebuildMode(job, report) {
+    const progress = job && job.progress ? job.progress : {};
+    return progress.catalogRebuildMode || (report && report.catalogRebuildMode) || "";
+  }
+
+  function storageCatalogRebuildModeLabel(mode) {
+    switch (mode) {
+      case "files":
+        return tr("storageRebuildModeFiles", "по файлам");
+      case "indexes":
+        return tr("storageRebuildModeIndexes", "по индексам");
+      default:
+        return mode || "-";
+    }
   }
 
   function storageCatalogActionTitle(report) {
@@ -4245,10 +4287,11 @@
       return;
     }
 
+    const payload = storageVolumeActionPayload(volumeId, action);
     state.storageVolumeBusy = `${volumeId}:${action}`;
     renderStorageVolumes();
     try {
-      const result = await jsonApi(`/api/storage/volumes/${encodeURIComponent(volumeId)}/${action}`, "POST", {});
+      const result = await jsonApi(`/api/storage/volumes/${encodeURIComponent(volumeId)}/${action}`, "POST", payload);
       if (result && result.storageCatalogJob) {
         rememberStorageCatalogJob(result.storageCatalogJob);
         scheduleStorageCatalogJobPoll();
@@ -4276,6 +4319,16 @@
       state.storageVolumeBusy = null;
       renderStorageVolumes();
     }
+  }
+
+  function storageVolumeActionPayload(volumeId, action) {
+    if (action === "rebuild-catalog") {
+      return {
+        rebuildFromFiles: state.storageRebuildFromFilesByVolume.get(volumeId) === true
+      };
+    }
+
+    return {};
   }
 
   function storageCatalogJobStartedToast(job) {
@@ -13196,9 +13249,19 @@
           guarded(() => cancelStorageCatalogJob(cancelButton.dataset.storageCatalogJobCancel));
           return;
         }
+        if (event.target.closest("[data-storage-rebuild-from-files]")) return;
         const button = event.target.closest("[data-storage-volume-action]");
         if (!button) return;
         guarded(() => runStorageVolumeAction(button.dataset.storageVolumeId, button.dataset.storageVolumeAction));
+      });
+      els.storageVolumeList.addEventListener("change", (event) => {
+        if (!(event.target instanceof Element)) return;
+        const rebuildFromFiles = event.target.closest("[data-storage-rebuild-from-files]");
+        if (!rebuildFromFiles) return;
+        state.storageRebuildFromFilesByVolume.set(
+          rebuildFromFiles.dataset.storageRebuildFromFiles,
+          rebuildFromFiles.checked
+        );
       });
     }
     if (els.streamCatalogOperation) {
