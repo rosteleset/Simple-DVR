@@ -52,8 +52,11 @@ const DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER: i64 = 20;
 const DIRECT_ARCHIVE_VIDEO_MAX_SAMPLE_SECONDS: i64 = 1;
 const DIRECT_ARCHIVE_REORDER_MAX_PACKETS: usize = 512;
 const DIRECT_ARCHIVE_REORDER_FALLBACK_GAP_US: i64 = 500_000;
-const DIRECT_ARCHIVE_MP4_MOVFLAGS: &str =
+const DIRECT_ARCHIVE_MP4_KEYFRAME_MOVFLAGS: &str =
     "+frag_keyframe+empty_moov+default_base_moof+skip_trailer";
+const DIRECT_ARCHIVE_MP4_SEGMENT_MOVFLAGS: &str =
+    "+frag_custom+empty_moov+default_base_moof+skip_trailer";
+const DIRECT_ARCHIVE_MP4_FRAGMENT_MODE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_FRAGMENT_MODE";
 const STATIC_IMAGE_TIME_BASE: Rational = Rational(1, 1000);
 const STATIC_IMAGE_FRAME_RATE: Rational = Rational(1, 1);
 const STATIC_IMAGE_FRAME_INTERVAL_MS: i64 = 1_000;
@@ -249,6 +252,52 @@ impl DirectArchiveMuxMode {
             1 => Self::ReorderFallback,
             _ => Self::Fast,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirectArchiveMp4FragmentMode {
+    Keyframe,
+    Segment,
+}
+
+impl DirectArchiveMp4FragmentMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Keyframe => "keyframe",
+            Self::Segment => "segment",
+        }
+    }
+
+    fn movflags(self) -> &'static str {
+        match self {
+            Self::Keyframe => DIRECT_ARCHIVE_MP4_KEYFRAME_MOVFLAGS,
+            Self::Segment => DIRECT_ARCHIVE_MP4_SEGMENT_MOVFLAGS,
+        }
+    }
+}
+
+fn direct_archive_mp4_fragment_mode() -> DirectArchiveMp4FragmentMode {
+    let value = std::env::var(DIRECT_ARCHIVE_MP4_FRAGMENT_MODE_ENV).ok();
+    direct_archive_mp4_fragment_mode_from_value(value.as_deref())
+}
+
+fn direct_archive_mp4_fragment_mode_from_value(
+    value: Option<&str>,
+) -> DirectArchiveMp4FragmentMode {
+    match value.map(|value| value.trim().to_ascii_lowercase()) {
+        Some(value)
+            if matches!(
+                value.as_str(),
+                "segment" | "single" | "single_fragment" | "frag_custom" | "custom"
+            ) =>
+        {
+            DirectArchiveMp4FragmentMode::Segment
+        }
+        Some(value) if matches!(value.as_str(), "keyframe" | "frag_keyframe" | "default") => {
+            DirectArchiveMp4FragmentMode::Keyframe
+        }
+        _other => DirectArchiveMp4FragmentMode::Keyframe,
     }
 }
 
@@ -1550,6 +1599,10 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
             "directMuxMode",
             DirectArchiveMuxMode::from_usize(stats.direct_mux_mode.load(Ordering::Relaxed))
                 .as_str(),
+        )?
+        .map_put(
+            "directMp4FragmentMode",
+            direct_archive_mp4_fragment_mode().as_str(),
         )?
         .map_put(
             "directReorderFallbacks",
@@ -3196,7 +3249,7 @@ fn write_static_image_segment_file(
 
     let h264_parameter_sets = h264_encoder_parameter_sets(&encoder);
     let mut output_options = Dictionary::new();
-    output_options.set("movflags", DIRECT_ARCHIVE_MP4_MOVFLAGS);
+    output_options.set("movflags", DIRECT_ARCHIVE_MP4_KEYFRAME_MOVFLAGS);
     output_options.set("flush_packets", "0");
     let write_header_start = Instant::now();
     octx.write_header_with(output_options)
@@ -5097,7 +5150,7 @@ fn open_direct_archive_segment(
     }
 
     let mut output_options = Dictionary::new();
-    output_options.set("movflags", DIRECT_ARCHIVE_MP4_MOVFLAGS);
+    output_options.set("movflags", direct_archive_mp4_fragment_mode().movflags());
     // Packets are DTS-reordered before direct writes below. Keep AAC payload
     // close to matching video samples for Apple HLS clients, but avoid
     // packet-by-packet fragment interleave: on some RTSP inputs movenc then
@@ -7413,7 +7466,7 @@ fn export_fmp4_concat(
     };
 
     let mut output_options = Dictionary::new();
-    output_options.set("movflags", DIRECT_ARCHIVE_MP4_MOVFLAGS);
+    output_options.set("movflags", DIRECT_ARCHIVE_MP4_KEYFRAME_MOVFLAGS);
     octx.write_header_with(output_options)
         .map_err(|e| format!("write_header_failed:{e}"))?;
 
@@ -7584,7 +7637,7 @@ fn export_fmp4_timelapse_transcode(
     };
 
     let mut output_options = Dictionary::new();
-    output_options.set("movflags", DIRECT_ARCHIVE_MP4_MOVFLAGS);
+    output_options.set("movflags", DIRECT_ARCHIVE_MP4_KEYFRAME_MOVFLAGS);
     output_options.set("flush_packets", "0");
     octx.write_header_with(output_options)
         .map_err(|e| format!("write_header_failed:{e}"))?;
@@ -10300,6 +10353,34 @@ mod tests {
         assert_eq!(sane_duration(0, 3600), 3600);
         assert_eq!(sane_duration(4_065_921_355, 3600), 3600);
         assert_eq!(sane_duration(7200, 3600), 7200);
+    }
+
+    #[test]
+    fn direct_archive_fragment_mode_defaults_to_keyframe_fragments() {
+        assert_eq!(
+            direct_archive_mp4_fragment_mode_from_value(None),
+            DirectArchiveMp4FragmentMode::Keyframe
+        );
+        assert_eq!(
+            direct_archive_mp4_fragment_mode_from_value(Some("unknown")),
+            DirectArchiveMp4FragmentMode::Keyframe
+        );
+        assert_eq!(
+            direct_archive_mp4_fragment_mode_from_value(Some("frag_keyframe")).movflags(),
+            DIRECT_ARCHIVE_MP4_KEYFRAME_MOVFLAGS
+        );
+    }
+
+    #[test]
+    fn direct_archive_fragment_mode_canary_uses_one_fragment_per_segment() {
+        assert_eq!(
+            direct_archive_mp4_fragment_mode_from_value(Some("segment")),
+            DirectArchiveMp4FragmentMode::Segment
+        );
+        assert_eq!(
+            direct_archive_mp4_fragment_mode_from_value(Some("single_fragment")).movflags(),
+            DIRECT_ARCHIVE_MP4_SEGMENT_MOVFLAGS
+        );
     }
 
     #[test]

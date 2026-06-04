@@ -481,6 +481,7 @@ defmodule SesameDvr.IngestProfiler do
       directMuxReorderFallbackMsPerSecond:
         stage_rate(stats, previous_stats, :directMuxReorderFallbackNs, elapsed_seconds),
       directMuxMode: Map.get(stats, :directMuxMode),
+      directMp4FragmentMode: Map.get(stats, :directMp4FragmentMode),
       directReorderFallbacks: Map.get(stats, :directReorderFallbacks),
       directReorderFallbacksPerSecond:
         counter_rate(
@@ -717,6 +718,7 @@ defmodule SesameDvr.IngestProfiler do
       totalDirectMuxFastMultiStreamMsPerSecond: totals.totalDirectMuxFastMultiStreamMsPerSecond,
       totalDirectMuxReorderFallbackMsPerSecond: totals.totalDirectMuxReorderFallbackMsPerSecond,
       directMuxModes: totals.directMuxModes,
+      directMp4FragmentModes: totals.directMp4FragmentModes,
       totalDirectReorderFallbacksPerSecond: totals.totalDirectReorderFallbacksPerSecond,
       directReorderFallbackMaxGapMs: totals.directReorderFallbackMaxGapMs,
       totalDirectWriteTrailerMsPerSecond: totals.totalDirectWriteTrailerMsPerSecond,
@@ -848,6 +850,7 @@ defmodule SesameDvr.IngestProfiler do
       totalDirectMuxFastMultiStreamMsPerSecond: 0,
       totalDirectMuxReorderFallbackMsPerSecond: 0,
       directMuxModes: %{},
+      directMp4FragmentModes: %{},
       totalDirectReorderFallbacksPerSecond: 0,
       directReorderFallbackMaxGapMs: 0,
       totalDirectWriteTrailerMsPerSecond: 0,
@@ -865,6 +868,7 @@ defmodule SesameDvr.IngestProfiler do
     |> maybe_increment(:processStreams, sample.source_kind == "process")
     |> maybe_increment(:unknownCpuStreams, is_nil(sample.cpu_time_jiffies))
     |> add_direct_mux_mode(sample)
+    |> add_direct_mp4_fragment_mode(sample)
   end
 
   defp add_cpu_by_source_kind(totals, "native_thread", cpu_percent),
@@ -903,6 +907,20 @@ defmodule SesameDvr.IngestProfiler do
   end
 
   defp add_direct_mux_mode(totals, _sample), do: totals
+
+  defp add_direct_mp4_fragment_mode(totals, %{stats: %{directMp4FragmentMode: mode}}) do
+    case normalize_direct_mux_mode(mode) do
+      nil ->
+        totals
+
+      mode ->
+        Map.update!(totals, :directMp4FragmentModes, fn modes ->
+          Map.update(modes, mode, 1, &(&1 + 1))
+        end)
+    end
+  end
+
+  defp add_direct_mp4_fragment_mode(totals, _sample), do: totals
 
   defp current_usage_sample(now_ms, aggregate_total, samples) do
     %{
@@ -1103,6 +1121,7 @@ defmodule SesameDvr.IngestProfiler do
       directMuxFastMultiStreamNs: stat_int(stats, :directMuxFastMultiStreamNs),
       directMuxReorderFallbackNs: stat_int(stats, :directMuxReorderFallbackNs),
       directMuxMode: stat_string(stats, :directMuxMode),
+      directMp4FragmentMode: stat_string(stats, :directMp4FragmentMode),
       directReorderFallbacks: stat_int(stats, :directReorderFallbacks),
       directReorderFallbackMaxGapUs: stat_int(stats, :directReorderFallbackMaxGapUs),
       directWriteTrailerNs: stat_int(stats, :directWriteTrailerNs),

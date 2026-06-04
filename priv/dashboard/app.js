@@ -2687,9 +2687,17 @@
 
   function directMuxSummaryDetail(summary) {
     const parts = [];
+    const fragmentModes = summary.directMp4FragmentModes || {};
+    const fragmentEntries = Object.entries(fragmentModes)
+      .map(([mode, count]) => [mode, numberOrNull(count)])
+      .filter(([, count]) => count != null && count > 0)
+      .sort(compareMuxModeEntries);
     const fallbackRate = numberOrNull(summary.totalDirectReorderFallbacksPerSecond);
     const maxGapMs = numberOrNull(summary.directReorderFallbackMaxGapMs);
 
+    if (fragmentEntries.length > 0) {
+      parts.push(fragmentEntries.map(([mode, count]) => `frag ${mode} ${formatCount(count)}`).join(" / "));
+    }
     if (fallbackRate != null) parts.push(`fallback ${formatNumber(fallbackRate)}/s`);
     if (maxGapMs && maxGapMs > 0) parts.push(`gap ${formatNumber(maxGapMs)} ms`);
 
@@ -2739,6 +2747,7 @@
   function directMuxModeText(row) {
     if (!row || !row.directMuxMode) return null;
     const parts = [`mux ${row.directMuxMode}`];
+    if (row.directMp4FragmentMode) parts.push(`fragment ${row.directMp4FragmentMode}`);
     const fallbackRate = numberOrNull(row.directReorderFallbacksPerSecond);
     const fallbacks = numberOrNull(row.directReorderFallbacks);
     if (fallbackRate && fallbackRate > 0) {

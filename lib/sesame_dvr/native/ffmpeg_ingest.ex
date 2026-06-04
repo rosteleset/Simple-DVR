@@ -1365,6 +1365,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
       directMuxFastMultiStreamNs: non_negative_int(get_stat(stats, "directMuxFastMultiStreamNs")),
       directMuxReorderFallbackNs: non_negative_int(get_stat(stats, "directMuxReorderFallbackNs")),
       directMuxMode: blank_to_nil(get_stat(stats, "directMuxMode")),
+      directMp4FragmentMode: blank_to_nil(get_stat(stats, "directMp4FragmentMode")),
       directReorderFallbacks: non_negative_int(get_stat(stats, "directReorderFallbacks")),
       directReorderFallbackMaxGapUs:
         non_negative_int(get_stat(stats, "directReorderFallbackMaxGapUs")),

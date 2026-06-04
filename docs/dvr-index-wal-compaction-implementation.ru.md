@@ -635,6 +635,15 @@ snapshot flush path, чтобы не потерять tombstone/update.
   `hostCpuPercentAvg=47.9`. Retention/delete за окно benchmark не отставал:
   `deleteFailures=0`, `indexFailures=0`, `deletePending` оставался низким,
   физически удалено `≈45.8 GB`, `12753 files`, `575 dirs`.
+- Rerun после rollback обратно на `667ecc2`:
+  `/var/lib/sesame-dvr/benchmarks/wal-live-667ecc2-rerun-20260604T210228Z.json`.
+  Результат воспроизводит тот же gate split: `streams=974/1017 writing`,
+  `memPct=26.62`, `maxApiSeconds=0.882`, `hostCpuPercentAvg=46.48`.
+  Retention/delete снова не отставал: `deleteFailures=0`, `indexFailures=0`,
+  `retentionRpcPendingMax=26`, физически удалено `≈57.1 GB`, `2521 files`,
+  `742 dirs`, `retentionIndexNetHoursDelta=-545`. Это закрепляет вывод:
+  при текущей архитектуре главный незакрытый gate - CPU native/direct archive
+  path, а не API latency, RAM или physical delete throughput.
 - Gate status после `667ecc2`: API `<1s`, RAM на коротком окне без явной
   утечки, retention/delete без backlog; CPU gate не закрыт (`47.9%` против
   цели `<=36%`). Значит оптимизация `ArchiveBroker`/WAL/delete уже не главный
@@ -676,6 +685,29 @@ snapshot flush path, чтобы не потерять tombstone/update.
   работу; без split buckets Dashboard заставляет искать fallback, которого на
   live node уже нет. Новый split переиспользует тот же `Instant` вокруг mux
   write и не добавляет второй таймер в per-packet hotpath.
+- Сервер обновлён на `a2181d1216a8-20260604205123Z` (`Split direct mux
+  ingest timing metrics`). Live `/api/system/ingest_profile` при
+  `archiveWriting≈967/1017` показал: `directMuxModes={"fast":975}`,
+  `totalDirectMuxSingleStreamMsPerSecond≈148.4k`, `muxN=0`, `fallback=0`,
+  `totalDirectReorderFallbacksPerSecond=0`. Значит текущий CPU bottleneck -
+  не reorder fallback и не multi-stream AAC interleave, а обычный video-only
+  single-stream `Packet::write()` через movenc.
+- На реальном archive segment проверены `movflags`: текущий
+  `+frag_keyframe+empty_moov+default_base_moof+skip_trailer` пишет несколько
+  внутренних `moof/mdat` fragments внутри одного HLS segment; режим
+  `+frag_custom+empty_moov+default_base_moof+skip_trailer` даёт один
+  `moof/mdat` на segment. Так как `open_direct_archive_segment` и rotation уже
+  выравнивают HLS segment boundary по video keyframe, дополнительный
+  `frag_keyframe` внутри segment не нужен для границы HLS, но заставляет movenc
+  чаще flush'ить fragments на keyframes.
+- Добавлен canary-флаг
+  `SESAME_DVR_DIRECT_ARCHIVE_FRAGMENT_MODE=segment`: он меняет movflags только
+  для live direct archive ingest path на `frag_custom`, оставляя default
+  `keyframe` и не меняя static-image/timelapse/export writers. Флаг читается на
+  `open_direct_archive_segment`, то есть не добавляет per-packet работу. В
+  `/api/system/ingest_profile`/Dashboard протянут `directMp4FragmentMode` и
+  summary `directMp4FragmentModes`, чтобы canary было видно без чтения systemd
+  env.
 
 ## Проверочные контракты
 
@@ -726,6 +758,16 @@ mix test test/sesame_dvr/ingest_profiler_test.exs \
 cargo fmt --check (native/sesame_dvr_native) -> ok
 cargo test direct_archive_reorder --lib (native/sesame_dvr_native) -> 2 passed
 cargo test --lib (native/sesame_dvr_native) -> 111 tests, 0 failures
+mix test test/sesame_dvr/ingest_profiler_test.exs \
+  test/sesame_dvr/web/system_controller_test.exs \
+  test/sesame_dvr/system_metrics_history_test.exs -> 59 tests, 0 failures
+cargo fmt --check (native/sesame_dvr_native) -> ok
+cargo test direct_archive_fragment_mode --lib (native/sesame_dvr_native) -> 2 passed
+cargo test direct_archive_reorder --lib (native/sesame_dvr_native) -> 2 passed
+cargo test --lib (native/sesame_dvr_native) -> 113 tests, 0 failures
+mix format --check-formatted lib/sesame_dvr/native/ffmpeg_ingest.ex \
+  lib/sesame_dvr/ingest_profiler.ex \
+  test/sesame_dvr/ingest_profiler_test.exs -> ok
 mix test test/sesame_dvr/ingest_profiler_test.exs \
   test/sesame_dvr/web/system_controller_test.exs \
   test/sesame_dvr/system_metrics_history_test.exs -> 59 tests, 0 failures
