@@ -1445,12 +1445,10 @@ defmodule SesameDvr.Retention.Cleaner do
     cutoff_hour_ms = unix_hour_start_ms(max(cutoff_ms, 0))
 
     max_hours =
-      Application.get_env(
-        :sesame_dvr,
+      configured_positive_int(
         :retention_summary_candidate_hours,
         @default_max_expired_dirs_per_camera + 1
       )
-      |> normalize_positive_int(@default_max_expired_dirs_per_camera + 1)
 
     first_hour_ms
     |> Stream.iterate(&(&1 + @hour_ms))
@@ -2727,14 +2725,12 @@ defmodule SesameDvr.Retention.Cleaner do
       index_write_errors: 0,
       edquot_errors: 0,
       expired_dirs_left:
-        Application.get_env(
-          :sesame_dvr,
+        configured_positive_int(
           :retention_max_expired_dirs_per_camera,
           @default_max_expired_dirs_per_camera
         ),
       expired_files_left:
-        Application.get_env(
-          :sesame_dvr,
+        configured_positive_int(
           :retention_max_expired_files_per_camera,
           @default_max_expired_files_per_camera
         ),
@@ -2941,6 +2937,37 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_volume_status_opts(opts) do
     Keyword.put(opts, :include_catalog_counts, false)
+  end
+
+  defp configured_positive_int(env_key, default) do
+    case env_positive_int(env_name(env_key)) do
+      value when is_integer(value) ->
+        value
+
+      nil ->
+        Application.get_env(:sesame_dvr, env_key, default)
+        |> normalize_positive_int(default)
+    end
+  end
+
+  defp env_name(env_key) do
+    "SESAME_DVR_" <> (env_key |> Atom.to_string() |> String.upcase())
+  end
+
+  defp env_positive_int(name) do
+    case System.get_env(name) do
+      nil ->
+        nil
+
+      "" ->
+        nil
+
+      value ->
+        case Integer.parse(String.trim(value)) do
+          {integer, ""} when integer > 0 -> integer
+          _other -> nil
+        end
+    end
   end
 
   defp increment_report(report, key, value) when is_integer(value) do

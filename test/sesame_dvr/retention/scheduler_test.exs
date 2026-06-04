@@ -18,6 +18,12 @@ defmodule SesameDvr.Retention.SchedulerTest do
     old_startup_delay = Application.get_env(:sesame_dvr, :retention_startup_delay_ms)
     old_startup_delay_env = System.get_env("SESAME_DVR_RETENTION_STARTUP_DELAY_MS")
 
+    old_timelapse_cleanup_interval =
+      Application.get_env(:sesame_dvr, :retention_timelapse_cleanup_interval_ms)
+
+    old_timelapse_cleanup_interval_env =
+      System.get_env("SESAME_DVR_RETENTION_TIMELAPSE_CLEANUP_INTERVAL_MS")
+
     old_pressure_delay =
       Application.get_env(:sesame_dvr, :retention_volume_pressure_cursor_catchup_delay_ms)
 
@@ -55,6 +61,11 @@ defmodule SesameDvr.Retention.SchedulerTest do
       restore_env("SESAME_DVR_RETENTION_STARTUP_DELAY_MS", old_startup_delay_env)
 
       restore_env(
+        "SESAME_DVR_RETENTION_TIMELAPSE_CLEANUP_INTERVAL_MS",
+        old_timelapse_cleanup_interval_env
+      )
+
+      restore_env(
         "SESAME_DVR_RETENTION_VOLUME_PRESSURE_CURSOR_CATCHUP_DELAY_MS",
         old_pressure_delay_env
       )
@@ -75,6 +86,7 @@ defmodule SesameDvr.Retention.SchedulerTest do
       restore_app_env(:retention_max_cameras_per_tick, old_max_cameras)
       restore_app_env(:retention_cursor_catchup_delay_ms, old_cursor_delay)
       restore_app_env(:retention_startup_delay_ms, old_startup_delay)
+      restore_app_env(:retention_timelapse_cleanup_interval_ms, old_timelapse_cleanup_interval)
       restore_app_env(:retention_volume_pressure_cursor_catchup_delay_ms, old_pressure_delay)
       restore_app_env(:retention_delete_backlog_cursor_catchup_delay_ms, old_backlog_delay)
       restore_app_env(:retention_delete_backlog_pause_pending, old_backlog_pending)
@@ -376,6 +388,35 @@ defmodule SesameDvr.Retention.SchedulerTest do
 
     System.put_env("SESAME_DVR_RETENTION_STARTUP_DELAY_MS", "1500")
     assert Scheduler.startup_delay_ms_for_test() == 1_500
+  end
+
+  test "paces timelapse cleanup between archive catch-up ticks" do
+    Application.put_env(:sesame_dvr, :retention_timelapse_cleanup_interval_ms, 60_000)
+
+    now = System.monotonic_time()
+    thirty_seconds = System.convert_time_unit(30_000, :millisecond, :native)
+    sixty_seconds = System.convert_time_unit(60_000, :millisecond, :native)
+
+    assert Scheduler.timelapse_cleanup_due_for_test(%{}, now)
+
+    refute Scheduler.timelapse_cleanup_due_for_test(
+             %{last_timelapse_cleanup_mono: now - thirty_seconds},
+             now
+           )
+
+    assert Scheduler.timelapse_cleanup_due_for_test(
+             %{last_timelapse_cleanup_mono: now - sixty_seconds},
+             now
+           )
+  end
+
+  test "allows timelapse cleanup interval override from runtime environment" do
+    Application.put_env(:sesame_dvr, :retention_timelapse_cleanup_interval_ms, 60_000)
+    assert Scheduler.timelapse_cleanup_interval_ms_for_test() == 60_000
+
+    System.put_env("SESAME_DVR_RETENTION_TIMELAPSE_CLEANUP_INTERVAL_MS", "0")
+    assert Scheduler.timelapse_cleanup_interval_ms_for_test() == 0
+    assert Scheduler.timelapse_cleanup_due_for_test(%{last_timelapse_cleanup_mono: 0}, 0)
   end
 
   defp unique_id do

@@ -1163,6 +1163,37 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert File.exists?(retained)
   end
 
+  test "reads expired file budget from runtime environment", %{dvr_root: dvr_root} do
+    old_app_files = Application.get_env(:sesame_dvr, :retention_max_expired_files_per_camera)
+    old_env_files = System.get_env("SESAME_DVR_RETENTION_MAX_EXPIRED_FILES_PER_CAMERA")
+
+    Application.put_env(:sesame_dvr, :retention_max_expired_files_per_camera, 100)
+    System.put_env("SESAME_DVR_RETENTION_MAX_EXPIRED_FILES_PER_CAMERA", "1")
+
+    on_exit(fn ->
+      restore_app_env(:retention_max_expired_files_per_camera, old_app_files)
+      restore_env("SESAME_DVR_RETENTION_MAX_EXPIRED_FILES_PER_CAMERA", old_env_files)
+    end)
+
+    camera = %Camera{
+      name: "cam-env-budget",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.125
+    }
+
+    now_ms = unix_ms!(~N[2026-04-27 12:30:00])
+
+    expired_a = write_segment(dvr_root, camera.name, ~N[2026-04-27 09:29:00])
+    expired_b = write_segment(dvr_root, camera.name, ~N[2026-04-27 09:29:04])
+    retained = write_segment(dvr_root, camera.name, ~N[2026-04-27 09:31:00])
+
+    Cleaner.cleanup(dvr_root, [camera], now_ms)
+
+    refute File.exists?(expired_a)
+    assert File.exists?(expired_b)
+    assert File.exists?(retained)
+  end
+
   defp write_segment(dvr_root, camera_name, naive) do
     day_dir = [
       pad(naive.year, 4),
@@ -1283,6 +1314,8 @@ defmodule SesameDvr.Retention.CleanerTest do
 
   defp restore_app_env(key, nil), do: Application.delete_env(:sesame_dvr, key)
   defp restore_app_env(key, value), do: Application.put_env(:sesame_dvr, key, value)
+  defp restore_env(name, nil), do: System.delete_env(name)
+  defp restore_env(name, value), do: System.put_env(name, value)
 
   defp retention_catalog_camera_cache_names(%Volume{} = volume) do
     key = {volume.id, volume.root}

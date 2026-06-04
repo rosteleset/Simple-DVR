@@ -29,6 +29,9 @@ defmodule SesameDvr.Retention.Scheduler do
   # timelapse camera on each retention tick. Bound production cleanup per
   # volume and let DeleteQueue perform physical deletes off the planner path.
   @default_timelapse_max_hours_per_volume 16
+  # Archive retention can enter 1s catch-up loops under pressure. Timelapse
+  # retention is much smaller and must not be re-planned on every archive tick.
+  @default_timelapse_cleanup_interval_ms 300_000
   @default_delete_backlog_pause_pending 50_000
   @default_delete_backlog_resume_pending 10_000
   @default_delete_backlog_hard_pause_pending 250_000
@@ -57,6 +60,7 @@ defmodule SesameDvr.Retention.Scheduler do
      %{
        catchup_count: 0,
        retention_cursor: 0,
+       last_timelapse_cleanup_mono: nil,
        last_started_mono: nil,
        last_finished_mono: nil,
        last_metrics: %{status: "pending"}
@@ -231,14 +235,22 @@ defmodule SesameDvr.Retention.Scheduler do
         )
       end)
 
-    {timelapse_report, timelapse_ms} =
-      timed(fn ->
-        TimelapseGenerator.cleanup_with_report(
-          latest_config,
-          now_ms,
-          timelapse_cleanup_opts(cleanup_opts)
-        )
-      end)
+    {timelapse_report, timelapse_ms, timelapse_cleanup_mono} =
+      if timelapse_cleanup_due?(state, started_at) do
+        {report, elapsed_ms} =
+          timed(fn ->
+            TimelapseGenerator.cleanup_with_report(
+              latest_config,
+              now_ms,
+              timelapse_cleanup_opts(cleanup_opts)
+            )
+          end)
+
+        {report, elapsed_ms, System.monotonic_time()}
+      else
+        {skipped_timelapse_report(latest_config, "interval"), 0,
+         Map.get(state, :last_timelapse_cleanup_mono)}
+      end
 
     finished_at = System.monotonic_time()
     total_ms = elapsed_ms(started_at, finished_at)
@@ -248,6 +260,7 @@ defmodule SesameDvr.Retention.Scheduler do
 
     next_state =
       next_state
+      |> maybe_put_last_timelapse_cleanup_mono(timelapse_cleanup_mono)
       |> Map.put(:last_started_mono, started_at)
       |> Map.put(:last_finished_mono, finished_at)
 
@@ -492,7 +505,9 @@ defmodule SesameDvr.Retention.Scheduler do
       hourIndexUpdateMs: Map.get(report, :hour_index_update_ms),
       hourIndexUpdateCount: Map.get(report, :hour_index_update_count),
       catalogFlushMs: Map.get(report, :catalog_flush_ms),
-      catalogFlushCount: Map.get(report, :catalog_flush_count)
+      catalogFlushCount: Map.get(report, :catalog_flush_count),
+      cleanupSkipped: Map.get(report, :cleanup_skipped),
+      skipReason: Map.get(report, :skip_reason)
     }
   end
 
@@ -554,7 +569,9 @@ defmodule SesameDvr.Retention.Scheduler do
       field(:"#{prefix}_hour_index_update_ms", Map.get(report, :hour_index_update_ms)),
       field(:"#{prefix}_hour_index_update_count", Map.get(report, :hour_index_update_count)),
       field(:"#{prefix}_catalog_flush_ms", Map.get(report, :catalog_flush_ms)),
-      field(:"#{prefix}_catalog_flush_count", Map.get(report, :catalog_flush_count))
+      field(:"#{prefix}_catalog_flush_count", Map.get(report, :catalog_flush_count)),
+      field(:"#{prefix}_cleanup_skipped", Map.get(report, :cleanup_skipped)),
+      field(:"#{prefix}_skip_reason", Map.get(report, :skip_reason))
     ]
   end
 
@@ -678,6 +695,65 @@ defmodule SesameDvr.Retention.Scheduler do
     end
   end
 
+  defp timelapse_cleanup_due?(state, now_mono) do
+    interval_ms = timelapse_cleanup_interval_ms()
+
+    cond do
+      interval_ms <= 0 ->
+        true
+
+      not is_integer(Map.get(state, :last_timelapse_cleanup_mono)) ->
+        true
+
+      true ->
+        elapsed_ms(Map.get(state, :last_timelapse_cleanup_mono), now_mono) >= interval_ms
+    end
+  end
+
+  defp timelapse_cleanup_interval_ms do
+    case configured_int(
+           :retention_timelapse_cleanup_interval_ms,
+           @default_timelapse_cleanup_interval_ms
+         ) do
+      value when is_integer(value) and value >= 0 -> value
+      _other -> @default_timelapse_cleanup_interval_ms
+    end
+  end
+
+  defp skipped_timelapse_report(%Config{} = config, reason) do
+    total_cameras = Enum.count(config.cameras, &TimelapseGenerator.enabled?/1)
+
+    %{
+      mode: :timelapse,
+      cameras: 0,
+      retention_skipped_cameras: total_cameras,
+      deleted_dirs: 0,
+      deleted_files: 0,
+      deleted_bytes: 0,
+      deleted_bytes_unknown_dirs: 0,
+      budget_exhausted: 0,
+      volume_high_usage: 0,
+      volume_full: 0,
+      volume_max_used_percent: 0.0,
+      total_cameras: total_cameras,
+      camera_cursor: 0,
+      processed_cameras: 0,
+      next_camera_cursor: 0,
+      cursor_complete: 1,
+      file_rm_count: 0,
+      file_rm_errors: 0,
+      dir_rm_count: 0,
+      cleanup_skipped: 1,
+      skip_reason: reason
+    }
+  end
+
+  defp maybe_put_last_timelapse_cleanup_mono(state, value) when is_integer(value) do
+    Map.put(state, :last_timelapse_cleanup_mono, value)
+  end
+
+  defp maybe_put_last_timelapse_cleanup_mono(state, _value), do: state
+
   defp catchup_delay_ms(reasons) do
     delay_ms =
       case configured_int(:retention_catchup_delay_ms, @default_catchup_delay_ms) do
@@ -731,6 +807,11 @@ defmodule SesameDvr.Retention.Scheduler do
       do: delete_backlog_pressure_from_stats?(stats, %{last_metrics: last_metrics})
 
     def startup_delay_ms_for_test, do: startup_delay_ms()
+
+    def timelapse_cleanup_due_for_test(state, now_mono),
+      do: timelapse_cleanup_due?(state, now_mono)
+
+    def timelapse_cleanup_interval_ms_for_test, do: timelapse_cleanup_interval_ms()
   end
 
   defp delete_backlog_pressure? do

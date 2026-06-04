@@ -155,6 +155,23 @@
   `ingest_stats.lastPacketUnixMs` с обработанными packet/bytes/write counters.
   Это сохраняет `/api/system/status` cheap, но убирает ложный fail benchmark
   gate по `archiveWriting`.
+- `Retention.Scheduler` больше не запускает timelapse retention cleanup на
+  каждом archive catch-up tick. Один проход всё ещё bounded через
+  `retention_timelapse_max_hours_per_volume`, но сам timelapse cleanup теперь
+  paced через `retention_timelapse_cleanup_interval_ms` /
+  `SESAME_DVR_RETENTION_TIMELAPSE_CLEANUP_INTERVAL_MS`, default `300000`.
+  Причина: на node1 при `max_cameras_per_tick=5` archive slice занимал около
+  17.6s, а timelapse slice добавлял ещё около 12.3s на каждом tick; при
+  volume/delete pressure это конкурировало с physical delete и archive writers.
+  Пропущенный tick виден в metrics как `timelapse.cleanupSkipped=1` и
+  `timelapse.skipReason=interval`.
+- Archive Cleaner budgets, влияющие на размер одной enqueue-порции, теперь
+  можно менять через runtime env без пересборки:
+  `SESAME_DVR_RETENTION_MAX_EXPIRED_FILES_PER_CAMERA`,
+  `SESAME_DVR_RETENTION_MAX_EXPIRED_DIRS_PER_CAMERA`,
+  `SESAME_DVR_RETENTION_SUMMARY_CANDIDATE_HOURS`. Env имеет приоритет над
+  `Application.get_env/3`, чтобы live tuning после update не требовал RPC-patch
+  в процессе.
 
 ## Флаги включения
 
@@ -400,6 +417,13 @@ snapshot flush path, чтобы не потерять tombstone/update.
     свежую runtime ingest activity. Исправление `SystemMetrics` нужно для
     честного live gate; иначе benchmark мог считать 900+ stream условие
     проваленным при реально пишущих потоках.
+  - После `713a569` live метрики показали, что новый per-volume dir cap работает,
+    но scheduler всё ещё делает слишком дорогие planning bursts: при runtime
+    `max_cameras_per_tick=5` один tick дал `archiveMs≈17600`,
+    `timelapseMs≈12263`, `deletedFiles≈2087`, `deletedDirs≈89`.
+    Следующий hotfix переносит bounded timelapse cleanup из `568b97b` на текущую
+    scheduler architecture: timelapse cleanup остаётся bounded, но больше не
+    находится в hot path каждого archive catch-up tick.
 
 ## TODO: снятие текущих ограничений
 
