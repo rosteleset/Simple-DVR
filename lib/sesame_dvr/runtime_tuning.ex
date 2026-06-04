@@ -2,6 +2,7 @@ defmodule SesameDvr.RuntimeTuning do
   @moduledoc false
 
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.Scheduler
   alias SesameDvr.Storage.IndexWal
@@ -377,6 +378,45 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
+  @archive_catalog_queue_fields [
+    %{
+      key: "catalog_flush_max_updates",
+      label: "Catalog flush max updates",
+      type: :integer,
+      min: 0,
+      state_key: :catalog_flush_max_updates,
+      stat_key: :catalogFlushMaxUpdates,
+      apply: {:state, ArchiveCatalogQueue}
+    },
+    %{
+      key: "catalog_flush_delay_ms",
+      label: "Catalog flush delay, ms",
+      type: :integer,
+      min: 0,
+      state_key: :catalog_flush_delay_ms,
+      stat_key: :catalogFlushDelayMs,
+      apply: {:state, ArchiveCatalogQueue}
+    },
+    %{
+      key: "catalog_force_flush_ms",
+      label: "Catalog force flush, ms",
+      type: :integer,
+      min: 0,
+      state_key: :catalog_force_flush_ms,
+      stat_key: :catalogForceFlushMs,
+      apply: {:state, ArchiveCatalogQueue}
+    },
+    %{
+      key: "volume_index_flush_ms",
+      label: "Volume index flush, ms",
+      type: :integer,
+      min: 0,
+      state_key: :volume_index_flush_ms,
+      stat_key: :volumeIndexFlushMs,
+      apply: {:state, ArchiveCatalogQueue}
+    }
+  ]
+
   @wal_compactor_fields [
     %{
       key: "interval_ms",
@@ -577,6 +617,12 @@ defmodule SesameDvr.RuntimeTuning do
       fields: @index_wal_fields
     },
     %{
+      id: "archiveCatalogQueue",
+      title: "Archive catalog queue",
+      description: "Patches flush batching and timing across all live catalog queue shards.",
+      fields: @archive_catalog_queue_fields
+    },
+    %{
       id: "walCompactor",
       title: "WAL compactor",
       description: "Patches the live compactor worker state for following compaction runs.",
@@ -593,6 +639,10 @@ defmodule SesameDvr.RuntimeTuning do
     "indexWal" => "indexWal",
     "index_wal" => "indexWal",
     "wal" => "indexWal",
+    "archiveCatalogQueue" => "archiveCatalogQueue",
+    "archive_catalog_queue" => "archiveCatalogQueue",
+    "catalogQueue" => "archiveCatalogQueue",
+    "catalog_queue" => "archiveCatalogQueue",
     "walCompactor" => "walCompactor",
     "wal_compactor" => "walCompactor",
     "compactor" => "walCompactor"
@@ -730,6 +780,7 @@ defmodule SesameDvr.RuntimeTuning do
 
   defp state_stats(stats, DeleteQueue), do: Map.get(stats, :deleteQueue)
   defp state_stats(stats, IndexWal), do: Map.get(stats, :indexWal)
+  defp state_stats(stats, ArchiveCatalogQueue), do: Map.get(stats, :archiveCatalogQueue)
   defp state_stats(stats, CompactorWorker), do: Map.get(stats, :walCompactor)
   defp state_stats(_stats, _server), do: nil
 
@@ -886,6 +937,30 @@ defmodule SesameDvr.RuntimeTuning do
     Application.put_env(@app, key, value)
   end
 
+  defp apply_state_changes(ArchiveCatalogQueue, changes) do
+    case Process.whereis(ArchiveCatalogQueue) do
+      nil ->
+        {:error, {:runtime_tuning_process_not_running, ArchiveCatalogQueue}}
+
+      pid ->
+        state = :sys.get_state(pid, 2_000)
+        keys = Enum.map(changes, & &1.spec.state_key)
+
+        Enum.each(keys, fn key ->
+          remember_original({:state, ArchiveCatalogQueue, key}, Map.get(state, key))
+        end)
+
+        updates = Map.new(changes, fn %{spec: spec, value: value} -> {spec.state_key, value} end)
+
+        case ArchiveCatalogQueue.update_runtime(updates, 2_000) do
+          :ok -> :ok
+          {:error, _reason} = error -> error
+        end
+    end
+  catch
+    :exit, reason -> {:error, {:runtime_tuning_state_patch_failed, ArchiveCatalogQueue, reason}}
+  end
+
   defp apply_state_changes(server, changes) do
     case Process.whereis(server) do
       nil ->
@@ -947,6 +1022,11 @@ defmodule SesameDvr.RuntimeTuning do
   defp restore_app_env(key, :error), do: Application.delete_env(@app, key)
   defp restore_app_env(key, {:ok, value}), do: Application.put_env(@app, key, value)
 
+  defp restore_state(ArchiveCatalogQueue, state_key, value) do
+    _ = ArchiveCatalogQueue.update_runtime(%{state_key => value}, 2_000)
+    :ok
+  end
+
   defp restore_state(server, state_key, value) do
     case Process.whereis(server) do
       nil ->
@@ -965,6 +1045,7 @@ defmodule SesameDvr.RuntimeTuning do
       retentionScheduler: safe_call(fn -> Scheduler.metrics(500) end),
       deleteQueue: safe_call(fn -> DeleteQueue.stats(500) end),
       indexWal: safe_call(fn -> IndexWal.stats(IndexWal, timeout: 500) end),
+      archiveCatalogQueue: safe_call(fn -> ArchiveCatalogQueue.stats(500) end),
       walCompactor: safe_call(fn -> CompactorWorker.stats(CompactorWorker, 500) end)
     }
   end

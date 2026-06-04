@@ -46,6 +46,12 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   @heap_shrink_interval_ms 60_000
   @default_shard_count 64
   @shard_count_env :archive_catalog_queue_shards
+  @runtime_update_keys [
+    :catalog_flush_delay_ms,
+    :catalog_force_flush_ms,
+    :catalog_flush_max_updates,
+    :volume_index_flush_ms
+  ]
 
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
@@ -128,6 +134,33 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
           &shard_stats_fallback/2
         )
         |> aggregate_stats()
+    end
+  end
+
+  def update_runtime(updates, timeout \\ 5_000) when is_map(updates) do
+    updates = Map.take(updates, @runtime_update_keys)
+
+    case running_shards() do
+      [] ->
+        {:error, :not_running}
+
+      shards ->
+        shards
+        |> call_shards(
+          {:update_runtime, updates},
+          timeout,
+          fn _index, _pid -> {:error, :timeout} end
+        )
+        |> Enum.find(fn
+          :ok -> false
+          {:error, _reason} -> true
+          _other -> true
+        end)
+        |> case do
+          nil -> :ok
+          {:error, _reason} = error -> error
+          other -> {:error, other}
+        end
     end
   end
 
@@ -314,6 +347,10 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
      }, state}
   end
 
+  def handle_call({:update_runtime, updates}, _from, state) when is_map(updates) do
+    {:reply, :ok, apply_runtime_updates(state, updates)}
+  end
+
   @impl true
   def handle_info(:flush_catalog, state) do
     state =
@@ -368,6 +405,28 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
         Map.put(acc, catalog_update_key(catalog_update), catalog_update)
       end)
     end)
+  end
+
+  defp apply_runtime_updates(state, updates) do
+    state =
+      updates
+      |> Map.take(@runtime_update_keys)
+      |> Enum.reduce(state, fn {key, value}, acc ->
+        if is_integer(value), do: Map.put(acc, key, value), else: acc
+      end)
+
+    cond do
+      flush_running?(state) ->
+        state
+
+      catalog_updates_pending(state.catalog_updates) > 0 ->
+        state
+        |> cancel_timer()
+        |> schedule_or_start_catalog_flush()
+
+      true ->
+        cancel_timer(state)
+    end
   end
 
   defp catalog_update_key(%{
