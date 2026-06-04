@@ -476,6 +476,12 @@ defmodule SesameDvr.IngestProfiler do
         stage_rate(stats, previous_stats, :directReorderNs, elapsed_seconds),
       directMuxMode: Map.get(stats, :directMuxMode),
       directReorderFallbacks: Map.get(stats, :directReorderFallbacks),
+      directReorderFallbacksPerSecond:
+        counter_rate(
+          stats.directReorderFallbacks,
+          Map.get(previous_stats, :directReorderFallbacks),
+          elapsed_seconds
+        ),
       directReorderFallbackMaxGapMs: us_to_ms(Map.get(stats, :directReorderFallbackMaxGapUs)),
       directWriteTrailerMsPerSecond:
         stage_rate(stats, previous_stats, :directWriteTrailerNs, elapsed_seconds),
@@ -625,6 +631,14 @@ defmodule SesameDvr.IngestProfiler do
           stage_rate(stats, previous_stats, :directReorderNs, elapsed_seconds)
         )
         |> add_total(
+          :totalDirectReorderFallbacksPerSecond,
+          counter_rate(
+            stats.directReorderFallbacks,
+            Map.get(previous_stats, :directReorderFallbacks),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
           :totalDirectWriteTrailerMsPerSecond,
           stage_rate(stats, previous_stats, :directWriteTrailerNs, elapsed_seconds)
         )
@@ -637,6 +651,10 @@ defmodule SesameDvr.IngestProfiler do
           stage_rate(stats, previous_stats, :directRenameNs, elapsed_seconds)
         )
         |> add_max(:archiveTargetMaxWaitMs, ns_to_ms(stats.archiveTargetMaxWaitNs))
+        |> add_max(
+          :directReorderFallbackMaxGapMs,
+          us_to_ms(stats.directReorderFallbackMaxGapUs)
+        )
       end)
 
     summary_map(totals)
@@ -677,6 +695,9 @@ defmodule SesameDvr.IngestProfiler do
       totalDirectWriteHeaderMsPerSecond: totals.totalDirectWriteHeaderMsPerSecond,
       totalDirectSegmentCloseMsPerSecond: totals.totalDirectSegmentCloseMsPerSecond,
       totalDirectReorderMsPerSecond: totals.totalDirectReorderMsPerSecond,
+      directMuxModes: totals.directMuxModes,
+      totalDirectReorderFallbacksPerSecond: totals.totalDirectReorderFallbacksPerSecond,
+      directReorderFallbackMaxGapMs: totals.directReorderFallbackMaxGapMs,
       totalDirectWriteTrailerMsPerSecond: totals.totalDirectWriteTrailerMsPerSecond,
       totalDirectMp4PatchMsPerSecond: totals.totalDirectMp4PatchMsPerSecond,
       totalDirectRenameMsPerSecond: totals.totalDirectRenameMsPerSecond,
@@ -746,12 +767,17 @@ defmodule SesameDvr.IngestProfiler do
       )
       |> add_total(:totalDirectReorderMsPerSecond, Map.get(stream, :directReorderMsPerSecond))
       |> add_total(
+        :totalDirectReorderFallbacksPerSecond,
+        Map.get(stream, :directReorderFallbacksPerSecond)
+      )
+      |> add_total(
         :totalDirectWriteTrailerMsPerSecond,
         Map.get(stream, :directWriteTrailerMsPerSecond)
       )
       |> add_total(:totalDirectMp4PatchMsPerSecond, Map.get(stream, :directMp4PatchMsPerSecond))
       |> add_total(:totalDirectRenameMsPerSecond, Map.get(stream, :directRenameMsPerSecond))
       |> add_max(:archiveTargetMaxWaitMs, Map.get(stream, :archiveTargetMaxWaitMs))
+      |> add_max(:directReorderFallbackMaxGapMs, Map.get(stream, :directReorderFallbackMaxGapMs))
     end)
   end
 
@@ -785,6 +811,9 @@ defmodule SesameDvr.IngestProfiler do
       totalDirectWriteHeaderMsPerSecond: 0,
       totalDirectSegmentCloseMsPerSecond: 0,
       totalDirectReorderMsPerSecond: 0,
+      directMuxModes: %{},
+      totalDirectReorderFallbacksPerSecond: 0,
+      directReorderFallbackMaxGapMs: 0,
       totalDirectWriteTrailerMsPerSecond: 0,
       totalDirectMp4PatchMsPerSecond: 0,
       totalDirectRenameMsPerSecond: 0,
@@ -799,6 +828,7 @@ defmodule SesameDvr.IngestProfiler do
     |> maybe_increment(:nativeThreadStreams, sample.source_kind == "native_thread")
     |> maybe_increment(:processStreams, sample.source_kind == "process")
     |> maybe_increment(:unknownCpuStreams, is_nil(sample.cpu_time_jiffies))
+    |> add_direct_mux_mode(sample)
   end
 
   defp add_cpu_by_source_kind(totals, "native_thread", cpu_percent),
@@ -823,6 +853,20 @@ defmodule SesameDvr.IngestProfiler do
     do: Map.update!(totals, key, &max(&1, value))
 
   defp add_max(totals, _key, _value), do: totals
+
+  defp add_direct_mux_mode(totals, %{stats: %{directMuxMode: mode}}) do
+    case normalize_direct_mux_mode(mode) do
+      nil ->
+        totals
+
+      mode ->
+        Map.update!(totals, :directMuxModes, fn modes ->
+          Map.update(modes, mode, 1, &(&1 + 1))
+        end)
+    end
+  end
+
+  defp add_direct_mux_mode(totals, _sample), do: totals
 
   defp current_usage_sample(now_ms, aggregate_total, samples) do
     %{
@@ -1019,6 +1063,9 @@ defmodule SesameDvr.IngestProfiler do
       directWriteHeaderNs: stat_int(stats, :directWriteHeaderNs),
       directSegmentCloseNs: stat_int(stats, :directSegmentCloseNs),
       directReorderNs: stat_int(stats, :directReorderNs),
+      directMuxMode: stat_string(stats, :directMuxMode),
+      directReorderFallbacks: stat_int(stats, :directReorderFallbacks),
+      directReorderFallbackMaxGapUs: stat_int(stats, :directReorderFallbackMaxGapUs),
       directWriteTrailerNs: stat_int(stats, :directWriteTrailerNs),
       directMp4PatchNs: stat_int(stats, :directMp4PatchNs),
       directRenameNs: stat_int(stats, :directRenameNs),
@@ -1035,6 +1082,20 @@ defmodule SesameDvr.IngestProfiler do
       _other -> 0
     end
   end
+
+  defp stat_string(stats, key), do: stats |> get_stat(key) |> normalize_direct_mux_mode()
+
+  defp normalize_direct_mux_mode(nil), do: nil
+
+  defp normalize_direct_mux_mode(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      mode -> mode
+    end
+  end
+
+  defp normalize_direct_mux_mode(value) when is_atom(value), do: Atom.to_string(value)
+  defp normalize_direct_mux_mode(_value), do: nil
 
   defp get_stat(stats, key) do
     Map.get(stats, key) || Map.get(stats, Atom.to_string(key))

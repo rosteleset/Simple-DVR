@@ -621,6 +621,39 @@ snapshot flush path, чтобы не потерять tombstone/update.
   потокам" могла выводить наверх поток с большим packet rate, но не самый
   дорогой native path.
 
+## Live-проверка 2026-06-05: `667ecc2` и direct mux diagnostics
+
+- Сервер обновлён на `667ecc284063-20260604200042Z`
+  (`elexir-webrtc`, `Use direct archive reorder only as fallback`). Update
+  smoke прошёл без failures; rollback target сохранён на
+  `99b2fa7fa353-20260604195129Z`. После рестарта повторно применён временный
+  live-профиль WAL compactor: `max_shards=2`, `trim_wal=false`.
+- Benchmark:
+  `/var/lib/sesame-dvr/benchmarks/wal-live-667ecc2-20260604T201152Z.json`.
+  Короткий результат: `streams=970/1017 writing`, `memPct=25.5`,
+  `serviceRSS≈5.25 GB`, `nativeRSS≈1.41 GB`, `maxApiSeconds=0.976`,
+  `hostCpuPercentAvg=47.9`. Retention/delete за окно benchmark не отставал:
+  `deleteFailures=0`, `indexFailures=0`, `deletePending` оставался низким,
+  физически удалено `≈45.8 GB`, `12753 files`, `575 dirs`.
+- Gate status после `667ecc2`: API `<1s`, RAM на коротком окне без явной
+  утечки, retention/delete без backlog; CPU gate не закрыт (`47.9%` против
+  цели `<=36%`). Значит оптимизация `ArchiveBroker`/WAL/delete уже не главный
+  ограничитель, следующий bottleneck всё ещё в native direct archive packet/mux
+  path и/или связанных syscalls.
+- Обнаружен диагностический gap: native stats и
+  `FFmpegIngest.decode_stats/1` уже отдавали `directMuxMode`,
+  `directReorderFallbacks`, `directReorderFallbackMaxGapUs`, но
+  `IngestProfiler.normalize_stats/1` эти поля отбрасывал. Из-за этого
+  `/api/system/ingest_profile` и Dashboard показывали `directMuxMode=null` и
+  нельзя было понять, действительно ли `667ecc2` держит поток в fast mux path
+  или быстро уходит в reorder fallback.
+- Минимальный fix: сохранить `directMuxMode` и fallback counters в
+  `IngestProfiler`, добавить `directReorderFallbacksPerSecond`,
+  `directMuxModes` summary и max fallback gap в `ingest_profile`, а в Dashboard
+  вывести отдельную карточку `Direct mux`. Это не добавляет новых обходов
+  файлов, камер или `/proc`; используются только counters, уже лежащие в
+  runtime ingest stats, собранных для существующей секции `Ingest CPU`.
+
 ## Проверочные контракты
 
 Основные тесты:
@@ -664,4 +697,7 @@ mix test test/sesame_dvr/ingest_profiler_test.exs -> 10 tests, 0 failures
 cargo test --lib (native/sesame_dvr_native) -> 109 tests, 0 failures
 mix test test/sesame_dvr/ingest_profiler_test.exs \
   test/sesame_dvr/system_metrics_history_test.exs -> 17 tests, 0 failures
+mix test test/sesame_dvr/ingest_profiler_test.exs \
+  test/sesame_dvr/web/system_controller_test.exs \
+  test/sesame_dvr/system_metrics_history_test.exs -> 59 tests, 0 failures
 ```

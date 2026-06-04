@@ -2599,6 +2599,11 @@
         label: "Direct segment",
         value: formatMsPerSecond(directSegmentMsPerSecond),
         detail: directSegmentDetail(summary, "total")
+      },
+      {
+        label: "Direct mux",
+        value: directMuxSummaryValue(summary),
+        detail: directMuxSummaryDetail(summary)
       }
     ]);
 
@@ -2666,6 +2671,41 @@
     ], item);
   }
 
+  function directMuxSummaryValue(summary) {
+    const modes = summary.directMuxModes || {};
+    const entries = Object.entries(modes)
+      .map(([mode, count]) => [mode, numberOrNull(count)])
+      .filter(([, count]) => count != null && count > 0)
+      .sort(compareMuxModeEntries);
+
+    if (entries.length === 0) return "-";
+
+    return entries.map(([mode, count]) => `${directMuxModeLabel(mode)} ${formatCount(count)}`).join(" · ");
+  }
+
+  function directMuxSummaryDetail(summary) {
+    const parts = [];
+    const fallbackRate = numberOrNull(summary.totalDirectReorderFallbacksPerSecond);
+    const maxGapMs = numberOrNull(summary.directReorderFallbackMaxGapMs);
+
+    if (fallbackRate != null) parts.push(`fallback ${formatNumber(fallbackRate)}/s`);
+    if (maxGapMs && maxGapMs > 0) parts.push(`gap ${formatNumber(maxGapMs)} ms`);
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function compareMuxModeEntries(left, right) {
+    const order = { fast: 0, reorder_fallback: 1 };
+    const leftOrder = order[left[0]] ?? 99;
+    const rightOrder = order[right[0]] ?? 99;
+    if (leftOrder !== rightOrder) return leftOrder - rightOrder;
+    return String(left[0]).localeCompare(String(right[0]));
+  }
+
+  function directMuxModeLabel(mode) {
+    return mode === "reorder_fallback" ? "fallback" : mode;
+  }
+
   function nativeStageBreakdown(row) {
     const parts = [
       compactStageText([
@@ -2695,9 +2735,15 @@
   function directMuxModeText(row) {
     if (!row || !row.directMuxMode) return null;
     const parts = [`mux ${row.directMuxMode}`];
+    const fallbackRate = numberOrNull(row.directReorderFallbacksPerSecond);
     const fallbacks = numberOrNull(row.directReorderFallbacks);
-    if (fallbacks && fallbacks > 0) {
+    if (fallbackRate && fallbackRate > 0) {
+      parts.push(`fallback ${formatNumber(fallbackRate)}/s`);
+    } else if (fallbacks && fallbacks > 0) {
       parts.push(`fallback ${formatNumber(fallbacks)}`);
+    }
+
+    if ((fallbackRate && fallbackRate > 0) || (fallbacks && fallbacks > 0)) {
       const maxGapMs = numberOrNull(row.directReorderFallbackMaxGapMs);
       if (maxGapMs != null) parts.push(`gap ${formatNumber(maxGapMs)} ms`);
     }

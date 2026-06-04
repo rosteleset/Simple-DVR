@@ -45,7 +45,10 @@ defmodule SesameDvr.IngestProfilerTest do
         skippedPackets: 1,
         inputReadNs: 1_000_000,
         timestampNormalizeNs: 2_000_000,
-        writePacketNs: 3_000_000
+        writePacketNs: 3_000_000,
+        directMuxMode: "fast",
+        directReorderFallbacks: 0,
+        directReorderFallbackMaxGapUs: 0
       },
       runner_pid: self()
     })
@@ -53,7 +56,18 @@ defmodule SesameDvr.IngestProfilerTest do
     profile = IngestProfiler.profile()
 
     assert profile.summary.runningStreams == 1
-    assert [%{name: name, packetsTotal: 10, packetsPerSecond: nil}] = profile.streams
+    assert profile.summary.directMuxModes == %{"fast" => 1}
+
+    assert [
+             %{
+               name: name,
+               packetsTotal: 10,
+               packetsPerSecond: nil,
+               directMuxMode: "fast",
+               directReorderFallbacks: 0
+             }
+           ] = profile.streams
+
     assert name == camera.name
   end
 
@@ -149,6 +163,9 @@ defmodule SesameDvr.IngestProfilerTest do
         directWriteHeaderNs: 4_000_000,
         directSegmentCloseNs: 8_000_000,
         directReorderNs: 9_000_000,
+        directMuxMode: "reorder_fallback",
+        directReorderFallbacks: 1,
+        directReorderFallbackMaxGapUs: 2_000,
         directWriteTrailerNs: 10_000_000,
         directMp4PatchNs: 11_000_000,
         directRenameNs: 12_000_000
@@ -183,6 +200,9 @@ defmodule SesameDvr.IngestProfilerTest do
         directWriteHeaderNs: 9_000_000,
         directSegmentCloseNs: 21_000_000,
         directReorderNs: 22_000_000,
+        directMuxMode: "reorder_fallback",
+        directReorderFallbacks: 3,
+        directReorderFallbackMaxGapUs: 5_000,
         directWriteTrailerNs: 23_000_000,
         directMp4PatchNs: 24_000_000,
         directRenameNs: 25_000_000
@@ -209,6 +229,9 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.totalDirectWriteHeaderMsPerSecond > 0
     assert profile.summary.totalDirectSegmentCloseMsPerSecond > 0
     assert profile.summary.totalDirectReorderMsPerSecond > 0
+    assert profile.summary.directMuxModes == %{"reorder_fallback" => 1}
+    assert profile.summary.totalDirectReorderFallbacksPerSecond > 0
+    assert profile.summary.directReorderFallbackMaxGapMs == 5.0
     assert profile.summary.totalDirectWriteTrailerMsPerSecond > 0
     assert profile.summary.totalDirectMp4PatchMsPerSecond > 0
     assert profile.summary.totalDirectRenameMsPerSecond > 0
