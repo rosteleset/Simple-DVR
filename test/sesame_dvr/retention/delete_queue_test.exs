@@ -779,6 +779,48 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            end)
   end
 
+  test "schedules another drain when only directories remain after directory budget is exhausted" do
+    parent = self()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_dir_budget_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    dirs =
+      Enum.map(1..3, fn index ->
+        Path.join([root, "volume-a", "segments", "cam-#{index}", "2026", "06", "04", "10"])
+      end)
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 20,
+         max_workers: 1,
+         max_active_dirs: 1,
+         max_dirs_per_drain: 1,
+         delete_fun: fn task ->
+           send(parent, {:delete_started, task.path})
+           {:ok, %{files: 0, dirs: 1, bytes: 7}}
+         end}
+      )
+
+    Enum.each(dirs, fn path ->
+      :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: path, bytes: 7}})
+    end)
+
+    Enum.each(dirs, fn path ->
+      assert_receive {:delete_started, ^path}, 1_000
+    end)
+
+    assert wait_until(fn ->
+             %{pending: pending, activeDeletes: active_deletes, deletedDirs: deleted_dirs} =
+               GenServer.call(pid, :stats, 5_000)
+
+             pending == 0 and active_deletes == 0 and deleted_dirs == 3
+           end)
+  end
+
   test "directory cap does not block file deletes from other volumes" do
     parent = self()
     release_ref = make_ref()

@@ -789,7 +789,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
         %{state | drain_budget: nil}
 
       map_size(state.tasks) > 0 and map_size(state.inflight) == 0 and
-          drain_budget_exhausted?(state) ->
+          drain_batch_blocked?(state) ->
         state
         |> Map.put(:drain_budget, nil)
         |> schedule_drain()
@@ -802,6 +802,24 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp drain_budget_exhausted?(%{drain_budget: nil}), do: true
   defp drain_budget_exhausted?(%{drain_budget: %{ops: ops}}) when ops <= 0, do: true
   defp drain_budget_exhausted?(_state), do: false
+
+  defp drain_batch_blocked?(state) do
+    drain_budget_exhausted?(state) or
+      dir_only_queue_with_exhausted_dir_budget?(state)
+  end
+
+  defp dir_only_queue_with_exhausted_dir_budget?(%{drain_budget: %{dirs: dirs}} = state)
+       when dirs <= 0 do
+    not pending_file_tasks?(state)
+  end
+
+  defp dir_only_queue_with_exhausted_dir_budget?(_state), do: false
+
+  defp pending_file_tasks?(state) do
+    Enum.any?(state.volume_queues, fn {_volume_key, volume_queue} ->
+      not :queue.is_empty(volume_queue.files)
+    end)
+  end
 
   defp start_delete_worker(tasks, delete_fun) when is_list(tasks) and tasks != [] do
     parent = self()
