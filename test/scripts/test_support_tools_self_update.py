@@ -102,6 +102,31 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         publish_guard = installer.index('[[ "$PUBLISH_SERVICE" == "0" ]] || return 0', detect)
         self.assertLess(auto_guard, publish_guard)
 
+    def test_updater_drains_retention_delete_queue_before_installer_restart(self):
+        script = UPDATER.read_text(encoding="utf-8")
+
+        self.assertIn('UPDATE_PRE_STOP_DRAIN="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN:-1}"', script)
+        self.assertIn('"draining",', script)
+        self.assertIn("suspend_retention_planner()", script)
+        self.assertIn(":sys.suspend(pid, 5_000)", script)
+        self.assertIn("retention_delete_queue_stats_line()", script)
+        self.assertIn("running_pid = Map.get(state, :running_pid)", script)
+        self.assertIn(
+            'if [[ "$pending" =~ ^[0-9]+$ && "$pending" -eq 0 && "$planner_running" == "0" ]]',
+            script,
+        )
+        self.assertIn("resume_retention_planner || true", script)
+
+        main = script.index("main() {")
+        request_anchor = script.index("request_anchor_if_needed", main)
+        drain = script.index("drain_retention_delete_queue_before_restart", request_anchor)
+        installer = script.index("run_installer", drain)
+        success = script.index('write_update_stage "success"', installer)
+
+        self.assertLess(request_anchor, drain)
+        self.assertLess(drain, installer)
+        self.assertLess(installer, success)
+
     def test_installer_auto_refreshes_existing_managed_nginx_publication(self):
         script = INSTALLER.read_text(encoding="utf-8")
 
