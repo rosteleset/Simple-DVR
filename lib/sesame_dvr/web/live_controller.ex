@@ -8,6 +8,7 @@ defmodule SesameDvr.Web.LiveController do
   alias SesameDvr.DVR.PlaylistEntries
   alias SesameDvr.DVR.PlaylistBuilder
   alias SesameDvr.DVR.SegmentIndex
+  alias SesameDvr.FallbackJournal
   alias SesameDvr.Profiling
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.HLSSessionStore
@@ -102,6 +103,16 @@ defmodule SesameDvr.Web.LiveController do
 
   defp maybe_send_media_playlist_from_entries(conn, config, camera, camera_name) do
     if SesameDvr.segment_index_elixir_fallback_allowed?() do
+      FallbackJournal.record(
+        :live_playlist_entries_fallback,
+        "Live playlist entries fallback",
+        %{
+          camera: camera_name,
+          component: "live_playlist"
+        },
+        key: {__MODULE__, :live_playlist_entries_fallback, camera_name}
+      )
+
       send_media_playlist_from_entries(conn, config, camera, camera_name)
     else
       ControllerHelpers.send_license_error(

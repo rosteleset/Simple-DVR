@@ -1,6 +1,7 @@
 defmodule SesameDvr.DVR.Timestamps do
   @moduledoc false
 
+  alias SesameDvr.FallbackJournal
   alias SesameDvr.Native.SegmentIndex, as: NativeSegmentIndex
 
   @unix_epoch :calendar.datetime_to_gregorian_seconds({{1970, 1, 1}, {0, 0, 0}})
@@ -30,6 +31,16 @@ defmodule SesameDvr.DVR.Timestamps do
 
   defp parse_segment_filename_fallback(filename) do
     if SesameDvr.segment_index_elixir_fallback_allowed?() do
+      FallbackJournal.record(
+        :segment_index_filename_parser_elixir_fallback,
+        "SegmentIndex native filename parser fallback",
+        %{
+          filename: filename,
+          component: "segment_index"
+        },
+        key: {__MODULE__, :segment_index_filename_parser_elixir_fallback}
+      )
+
       parse_segment_filename_elixir(filename)
     else
       {:error, :native_unavailable}

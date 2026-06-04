@@ -7,6 +7,7 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
 
   alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
+  alias SesameDvr.FallbackJournal
   alias SesameDvr.Ingest.ArchiveCacheDropQueue
   alias SesameDvr.Ingest.ArchiveTargetBroker
 
@@ -308,10 +309,29 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
   defp safe_call(pid, message, timeout, fallback) when is_pid(pid) do
     GenServer.call(pid, message, timeout)
   catch
-    :exit, _reason -> fallback
+    :exit, reason ->
+      log_shard_call_fallback(message, timeout, reason)
+      fallback
   end
 
-  defp safe_call(_pid, _message, _timeout, fallback), do: fallback
+  defp safe_call(_pid, message, timeout, fallback) do
+    log_shard_call_fallback(message, timeout, :missing_pid)
+    fallback
+  end
+
+  defp log_shard_call_fallback(message, timeout, reason) do
+    FallbackJournal.record(
+      :archive_commit_queue_call_fallback,
+      "Archive commit queue shard call fallback",
+      %{
+        reason: inspect(reason),
+        message: inspect(message),
+        timeoutMs: timeout,
+        component: "archive_commit_queue"
+      },
+      key: {__MODULE__, :shard_call_fallback, message}
+    )
+  end
 
   defp shard_stats_fallback(index, pid) do
     %{

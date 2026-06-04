@@ -6,6 +6,7 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   require Logger
 
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.FallbackJournal
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.IndexWal
@@ -1145,11 +1146,32 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   defp safe_call(pid, message, timeout, fallback) when is_pid(pid) do
     GenServer.call(pid, message, timeout)
   catch
-    :exit, {:timeout, _call} -> fallback
-    :exit, reason -> {:error, reason}
+    :exit, {:timeout, _call} ->
+      log_shard_call_fallback(message, timeout, :timeout)
+      fallback
+
+    :exit, reason ->
+      {:error, reason}
   end
 
-  defp safe_call(_pid, _message, _timeout, fallback), do: fallback
+  defp safe_call(_pid, message, timeout, fallback) do
+    log_shard_call_fallback(message, timeout, :missing_pid)
+    fallback
+  end
+
+  defp log_shard_call_fallback(message, timeout, reason) do
+    FallbackJournal.record(
+      :retention_index_queue_call_fallback,
+      "Retention index queue shard call fallback",
+      %{
+        reason: reason,
+        message: inspect(message),
+        timeoutMs: timeout,
+        component: "retention_index_queue"
+      },
+      key: {__MODULE__, :shard_call_fallback, message, reason}
+    )
+  end
 
   defp option_int(opts, key, default, min) do
     opts

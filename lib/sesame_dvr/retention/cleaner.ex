@@ -9,6 +9,7 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.EventLogStore
+  alias SesameDvr.FallbackJournal
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue
@@ -1181,8 +1182,8 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp retention_storage_hour_dirs(
-         _volume,
-         _camera_name,
+         volume,
+         camera_name,
          base_dir,
          now_ms,
          retention_ms,
@@ -1190,6 +1191,17 @@ defmodule SesameDvr.Retention.Cleaner do
          filesystem_fallback?
        ) do
     cutoff_ms = max(now_ms - retention_ms, 0)
+
+    if filesystem_fallback? do
+      log_retention_filesystem_fallback(
+        :missing_retention_catalog,
+        volume,
+        camera_name,
+        base_dir,
+        cutoff_ms
+      )
+    end
+
     retention_fallback_hour_dirs(base_dir, cutoff_ms, filesystem_fallback?)
   end
 
@@ -1214,6 +1226,14 @@ defmodule SesameDvr.Retention.Cleaner do
 
       _missing_camera ->
         if filesystem_fallback? do
+          log_retention_filesystem_fallback(
+            :missing_retention_catalog_camera,
+            volume,
+            camera_name,
+            base_dir,
+            cutoff_ms
+          )
+
           retention_fallback_hour_dirs(base_dir, cutoff_ms, filesystem_fallback?)
         else
           enqueue_catalog_repair(volume, camera_name, :missing_retention_catalog_camera)
@@ -1227,6 +1247,25 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp retention_fallback_hour_dirs(_base_dir, _cutoff_ms, _filesystem_fallback?), do: []
+
+  defp log_retention_filesystem_fallback(reason, volume, camera_name, base_dir, cutoff_ms) do
+    FallbackJournal.record(
+      :retention_filesystem_fallback,
+      "Retention filesystem fallback",
+      %{
+        reason: reason,
+        camera: camera_name,
+        volumeId: volume_id(volume),
+        baseDir: base_dir,
+        cutoffMs: cutoff_ms,
+        component: "retention"
+      },
+      key: {__MODULE__, :retention_filesystem_fallback, reason}
+    )
+  end
+
+  defp volume_id(%{id: id}), do: id
+  defp volume_id(_volume), do: nil
 
   # Keep the full retention catalog out of the Scheduler heap. ETS stores only
   # known-camera markers up front; hour maps are loaded lazily for the current

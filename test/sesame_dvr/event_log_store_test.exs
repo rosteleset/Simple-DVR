@@ -24,6 +24,37 @@ defmodule SesameDvr.EventLogStoreTest do
     assert [%{message: "sample event"}] = EventLogStore.list("bad")
   end
 
+  test "throttles repeated events by key" do
+    EventLogStore.append_throttled(
+      :warning,
+      "fallback once",
+      %{source: "test"},
+      {:fallback, :a},
+      60_000
+    )
+
+    EventLogStore.append_throttled(
+      :warning,
+      "fallback twice",
+      %{source: "test"},
+      {:fallback, :a},
+      60_000
+    )
+
+    EventLogStore.append_throttled(
+      :warning,
+      "fallback other",
+      %{source: "test"},
+      {:fallback, :b},
+      60_000
+    )
+
+    assert [
+             %{message: "fallback once", source: "test"},
+             %{message: "fallback other", source: "test"}
+           ] = EventLogStore.list(10)
+  end
+
   test "bounds stored events by byte size" do
     message = String.duplicate("x", 4_000)
 

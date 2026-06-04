@@ -1,12 +1,23 @@
 defmodule SesameDvr.DVR.RangeBuilder do
   @moduledoc false
 
+  alias SesameDvr.FallbackJournal
+
   def from_entries([], _segment_duration), do: nil
 
   def from_entries(entries, segment_duration) do
     case SesameDvr.Native.SegmentIndex.ranges_from_entries(entries, segment_duration) do
-      {:ok, ranges} -> ranges
-      :error -> ranges_from_entries_fallback(entries, segment_duration)
+      {:ok, ranges} ->
+        ranges
+
+      :error ->
+        log_segment_index_fallback(
+          :segment_index_ranges_elixir_fallback,
+          entries,
+          segment_duration
+        )
+
+        ranges_from_entries_fallback(entries, segment_duration)
     end
   end
 
@@ -70,9 +81,22 @@ defmodule SesameDvr.DVR.RangeBuilder do
         put_inferred_durations(entries, durations)
 
       :error ->
+        log_segment_index_fallback(
+          :segment_index_duration_inference_elixir_fallback,
+          entries,
+          segment_duration
+        )
+
         with_inferred_durations_fallback(entries, segment_duration)
 
       _other ->
+        log_segment_index_fallback(
+          :segment_index_duration_inference_elixir_fallback,
+          entries,
+          segment_duration,
+          :bad_native_result
+        )
+
         with_inferred_durations_fallback(entries, segment_duration)
     end
   end
@@ -167,5 +191,19 @@ defmodule SesameDvr.DVR.RangeBuilder do
   defp continuous?(current_end, next_start, next_duration, segment_duration) do
     allowed_gap = max(max(next_duration, segment_duration) * 0.5, 2)
     next_start - current_end <= allowed_gap
+  end
+
+  defp log_segment_index_fallback(event, entries, segment_duration, reason \\ :native_error) do
+    FallbackJournal.record(
+      event,
+      "SegmentIndex native fallback: #{event}",
+      %{
+        reason: reason,
+        entriesCount: length(entries),
+        segmentDuration: segment_duration,
+        component: "segment_index"
+      },
+      key: {__MODULE__, event}
+    )
   end
 end

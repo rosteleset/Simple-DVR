@@ -6,6 +6,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   require Logger
 
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.FallbackJournal
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Storage.HourIndex
 
@@ -1013,11 +1014,32 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   defp safe_call(pid, message, timeout, fallback) when is_pid(pid) do
     GenServer.call(pid, message, timeout)
   catch
-    :exit, {:timeout, _call} -> fallback
-    :exit, reason -> {:error, reason}
+    :exit, {:timeout, _call} ->
+      log_shard_call_fallback(message, timeout, :timeout)
+      fallback
+
+    :exit, reason ->
+      {:error, reason}
   end
 
-  defp safe_call(_pid, _message, _timeout, fallback), do: fallback
+  defp safe_call(_pid, message, timeout, fallback) do
+    log_shard_call_fallback(message, timeout, :missing_pid)
+    fallback
+  end
+
+  defp log_shard_call_fallback(message, timeout, reason) do
+    FallbackJournal.record(
+      :archive_catalog_queue_call_fallback,
+      "Archive catalog queue shard call fallback",
+      %{
+        reason: reason,
+        message: inspect(message),
+        timeoutMs: timeout,
+        component: "archive_catalog_queue"
+      },
+      key: {__MODULE__, :shard_call_fallback, message, reason}
+    )
+  end
 
   defp normalize_int(value, _default, min) when is_integer(value), do: max(value, min)
 

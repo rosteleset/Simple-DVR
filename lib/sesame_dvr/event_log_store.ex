@@ -7,10 +7,11 @@ defmodule SesameDvr.EventLogStore do
   @max_entries 1_000
   @max_message_bytes 4_000
   @max_total_bytes 2_000_000
+  @max_throttle_keys 1_000
   @hibernate_after_ms 5_000
 
   def start_link(_opts) do
-    GenServer.start_link(__MODULE__, %{seq: 0, entries: [], bytes: 0},
+    GenServer.start_link(__MODULE__, %{seq: 0, entries: [], bytes: 0, throttle: %{}},
       name: __MODULE__,
       hibernate_after: @hibernate_after_ms
     )
@@ -18,6 +19,22 @@ defmodule SesameDvr.EventLogStore do
 
   def append(level, message, meta \\ %{}) when is_binary(message) do
     GenServer.cast(__MODULE__, {:append, entry(level, message, meta)})
+    :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  def append_throttled(level, message, throttle_key, throttle_ms) when is_binary(message) do
+    append_throttled(level, message, %{}, throttle_key, throttle_ms)
+  end
+
+  def append_throttled(level, message, meta, throttle_key, throttle_ms) when is_binary(message) do
+    GenServer.cast(
+      __MODULE__,
+      {:append_throttled, entry(level, message, meta), throttle_key,
+       normalize_throttle_ms(throttle_ms)}
+    )
+
     :ok
   catch
     :exit, _reason -> :ok
@@ -44,21 +61,27 @@ defmodule SesameDvr.EventLogStore do
 
   @impl true
   def handle_cast({:append, entry}, state) do
-    next_seq = state.seq + 1
+    {:noreply, append_entry(state, entry)}
+  end
 
-    stamped =
-      entry
-      |> Map.put(:seq, next_seq)
-      |> Map.put(:timestamp, DateTime.utc_now() |> DateTime.to_iso8601())
+  @impl true
+  def handle_cast({:append_throttled, entry, throttle_key, throttle_ms}, state) do
+    now_ms = System.monotonic_time(:millisecond)
+    throttle = Map.get(state, :throttle, %{})
+    last_ms = Map.get(throttle, throttle_key)
 
-    {entries, bytes} = trim_entries([stamped | Map.get(state, :entries, [])])
-
-    {:noreply, %{state | seq: next_seq, entries: entries, bytes: bytes}}
+    if is_integer(last_ms) and now_ms - last_ms < throttle_ms do
+      {:noreply, state}
+    else
+      next_state = append_entry(state, entry)
+      throttle = throttle |> Map.put(throttle_key, now_ms) |> trim_throttle()
+      {:noreply, %{next_state | throttle: throttle}}
+    end
   end
 
   @impl true
   def handle_cast(:clear, state) do
-    {:noreply, %{state | entries: [], bytes: 0}, :hibernate}
+    {:noreply, %{state | entries: [], bytes: 0, throttle: %{}}, :hibernate}
   end
 
   @impl true
@@ -82,6 +105,9 @@ defmodule SesameDvr.EventLogStore do
   defp normalize_level(level) when is_binary(level), do: level
   defp normalize_level(_level), do: "info"
 
+  defp normalize_throttle_ms(value) when is_integer(value) and value > 0, do: value
+  defp normalize_throttle_ms(_value), do: 60_000
+
   defp normalize_limit(limit) when is_binary(limit) do
     case Integer.parse(limit) do
       {number, ""} -> normalize_limit(number)
@@ -101,6 +127,28 @@ defmodule SesameDvr.EventLogStore do
 
   defp truncate_message(message) do
     String.slice(message, 0, @max_message_bytes) <> "..."
+  end
+
+  defp append_entry(state, entry) do
+    next_seq = state.seq + 1
+
+    stamped =
+      entry
+      |> Map.put(:seq, next_seq)
+      |> Map.put(:timestamp, DateTime.utc_now() |> DateTime.to_iso8601())
+
+    {entries, bytes} = trim_entries([stamped | Map.get(state, :entries, [])])
+
+    %{state | seq: next_seq, entries: entries, bytes: bytes}
+  end
+
+  defp trim_throttle(throttle) when map_size(throttle) <= @max_throttle_keys, do: throttle
+
+  defp trim_throttle(throttle) do
+    throttle
+    |> Enum.sort_by(fn {_key, timestamp_ms} -> timestamp_ms end, :desc)
+    |> Enum.take(@max_throttle_keys)
+    |> Map.new()
   end
 
   defp trim_entries(entries) do

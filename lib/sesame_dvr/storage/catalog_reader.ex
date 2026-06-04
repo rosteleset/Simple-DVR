@@ -5,6 +5,7 @@ defmodule SesameDvr.Storage.CatalogReader do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.PlaylistEntries
   alias SesameDvr.EventLogStore
+  alias SesameDvr.FallbackJournal
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.GlobalCatalog
@@ -307,6 +308,18 @@ defmodule SesameDvr.Storage.CatalogReader do
 
   defp load_volume_catalog(%Volume{} = volume, opts) do
     if legacy_global_catalog_read_fallback?(opts) do
+      FallbackJournal.record(
+        :legacy_global_catalog_read_fallback,
+        "Storage catalog legacy global catalog fallback",
+        %{
+          volumeId: volume.id,
+          root: volume.root,
+          ensureCatalogs: Keyword.get(opts, :ensure_catalogs, false),
+          component: "storage_catalog"
+        },
+        key: {__MODULE__, :legacy_global_catalog_read_fallback, volume.id}
+      )
+
       case GlobalCatalog.load(volume) do
         {:ok, catalog} ->
           [catalog]

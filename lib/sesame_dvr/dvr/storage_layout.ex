@@ -1,6 +1,7 @@
 defmodule SesameDvr.DVR.StorageLayout do
   @moduledoc false
 
+  alias SesameDvr.FallbackJournal
   alias SesameDvr.Native.SegmentIndex, as: NativeSegmentIndex
 
   @hour_dir_regex ~r/^\d{2}$/
@@ -60,6 +61,16 @@ defmodule SesameDvr.DVR.StorageLayout do
 
   defp segment_entry_from_relative_fallback(relative) do
     if SesameDvr.segment_index_elixir_fallback_allowed?() do
+      FallbackJournal.record(
+        :segment_index_relative_parser_elixir_fallback,
+        "SegmentIndex native relative parser fallback",
+        %{
+          relative: relative,
+          component: "segment_index"
+        },
+        key: {__MODULE__, :segment_index_relative_parser_elixir_fallback}
+      )
+
       segment_entry_from_relative_elixir(relative)
     else
       {:error, :native_unavailable}

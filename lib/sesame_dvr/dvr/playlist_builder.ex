@@ -1,6 +1,7 @@
 defmodule SesameDvr.DVR.PlaylistBuilder do
   @moduledoc false
 
+  alias SesameDvr.FallbackJournal
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Profiling
   alias SesameDvr.Version
@@ -105,6 +106,20 @@ defmodule SesameDvr.DVR.PlaylistBuilder do
     if FFmpegIngest.license_error?(reason) or protected_runtime?() do
       {:error, reason}
     else
+      FallbackJournal.record(
+        :hls_playlist_native_elixir_fallback,
+        "HLS playlist native fallback",
+        %{
+          reason: inspect(reason),
+          entriesCount: length(entries),
+          mode: mode,
+          segmentDuration: segment_duration,
+          mediaSequence: media_sequence,
+          component: "hls_playlist"
+        },
+        key: {__MODULE__, :hls_playlist_native_elixir_fallback, mode, inspect(reason)}
+      )
+
       {:ok, build_entries_elixir(entries, mode, segment_duration, media_sequence)}
     end
   end

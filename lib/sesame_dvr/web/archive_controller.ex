@@ -14,6 +14,7 @@ defmodule SesameDvr.Web.ArchiveController do
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.Timestamps
+  alias SesameDvr.FallbackJournal
   alias SesameDvr.Onvif
   alias SesameDvr.Profiling
   alias SesameDvr.Storage.ArchiveStorage
@@ -435,6 +436,19 @@ defmodule SesameDvr.Web.ArchiveController do
          request
        ) do
     if SesameDvr.segment_index_elixir_fallback_allowed?() do
+      FallbackJournal.record(
+        :archive_playlist_entries_fallback,
+        "Archive playlist entries fallback",
+        %{
+          camera: camera_name,
+          fromUnix: start_unix,
+          toUnix: end_unix,
+          mode: request.mode,
+          component: "archive_playlist"
+        },
+        key: {__MODULE__, :archive_playlist_entries_fallback, camera_name, request.mode}
+      )
+
       send_media_playlist_from_entries(conn, config, camera_name, start_unix, end_unix, request)
     else
       ControllerHelpers.send_license_error(
