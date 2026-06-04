@@ -1418,6 +1418,7 @@
     if (status === "resolving") return tr("updateStatusResolving", "подбор artifact");
     if (status === "downloading") return tr("updateStatusDownloading", "скачивание");
     if (status === "preflight") return "preflight";
+    if (status === "draining") return tr("updateStatusDraining", "очистка очереди удаления");
     if (status === "installing") return tr("updateStatusInstalling", "установка");
     if (status === "restarting") return tr("updateStatusRestarting", "рестарт");
     if (status === "reconnecting") return tr("updateStatusReconnecting", "ожидание сервиса");
@@ -1445,6 +1446,7 @@
       status === "resolving" ||
       status === "downloading" ||
       status === "preflight" ||
+      status === "draining" ||
       status === "installing" ||
       status === "restarting" ||
       status === "reconnecting" ||

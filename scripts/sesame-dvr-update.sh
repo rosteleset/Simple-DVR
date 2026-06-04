@@ -46,9 +46,14 @@ KEEP_WORK_DIR=0
 SKIP_LICENSE_PRECHECK=0
 WAIT_SECONDS="60"
 MANAGEMENT_TOKEN="${SESAME_DVR_MANAGEMENT_TOKEN:-}"
+UPDATE_PRE_STOP_DRAIN="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN:-1}"
+UPDATE_PRE_STOP_DRAIN_REQUIRED="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_REQUIRED:-0}"
+UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS:-3600}"
+UPDATE_PRE_STOP_DRAIN_POLL_SECONDS="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_POLL_SECONDS:-2}"
 INSTALLER_ARGS=()
 PUBLISH_SERVICE_MODE="auto"
 PUBLISH_SERVICE_ARGS_APPENDED=0
+RETENTION_PLANNER_SUSPENDED=0
 
 WORK_DIR=""
 ARTIFACT_DIR=""
@@ -108,6 +113,12 @@ Options:
   --acme-email EMAIL            Email for new Let's Encrypt certificates.
   --acme-staging                Use Let's Encrypt staging ACME endpoint.
   --wait-seconds SECONDS        Default: $WAIT_SECONDS
+  --no-pre-stop-drain           Do not pause retention/delete queue before restart.
+  --pre-stop-drain-timeout SECS Max wait for DeleteQueue.pending=0 before restart.
+                                Default: $UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS
+  --pre-stop-drain-poll SECS    DeleteQueue polling interval while draining.
+                                Default: $UPDATE_PRE_STOP_DRAIN_POLL_SECONDS
+  --require-pre-stop-drain      Fail if retention planner cannot be paused.
   --keep-releases COUNT         Pass release pruning limit to installer.
                                 Default is installer-controlled, usually 5.
   --preflight-only              Verify the selected artifact without switching.
@@ -165,6 +176,7 @@ active_stages = {
     "resolving",
     "downloading",
     "preflight",
+    "draining",
     "installing",
     "restarting",
     "rollback",
@@ -541,6 +553,24 @@ while [[ $# -gt 0 ]]; do
       INSTALLER_ARGS+=("$1" "$2")
       shift 2
       ;;
+    --no-pre-stop-drain)
+      UPDATE_PRE_STOP_DRAIN=0
+      shift
+      ;;
+    --pre-stop-drain-timeout)
+      require_arg "$1" "${2:-}"
+      UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS="$2"
+      shift 2
+      ;;
+    --pre-stop-drain-poll)
+      require_arg "$1" "${2:-}"
+      UPDATE_PRE_STOP_DRAIN_POLL_SECONDS="$2"
+      shift 2
+      ;;
+    --require-pre-stop-drain)
+      UPDATE_PRE_STOP_DRAIN_REQUIRED=1
+      shift
+      ;;
     --keep-releases)
       require_arg "$1" "${2:-}"
       INSTALLER_ARGS+=("$1" "$2")
@@ -632,6 +662,9 @@ cleanup() {
   if [[ "$status" == "0" ]]; then
     STATUS="ok"
   else
+    if [[ "$RETENTION_PLANNER_SUSPENDED" == "1" ]]; then
+      resume_retention_planner || true
+    fi
     write_update_stage "failed" "Updater exited with status $status" "$status" || true
   fi
 
@@ -1031,6 +1064,258 @@ PY
       warn "current license precheck inconclusive: $detail"
       ;;
   esac
+}
+
+truthy_setting() {
+  local value="${1:-}"
+  case "${value,,}" in
+    ""|0|false|no|off|disabled) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+nonnegative_integer_or_default() {
+  local value="${1:-}"
+  local default="$2"
+  if [[ "$value" =~ ^[0-9]+$ ]]; then
+    printf '%s\n' "$value"
+  else
+    printf '%s\n' "$default"
+  fi
+}
+
+current_release_bin() {
+  local candidate
+  for candidate in "$INSTALL_DIR/current/bin/sesame_dvr" "$INSTALL_DIR/bin/sesame_dvr"; do
+    if [[ -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+run_current_release_rpc() {
+  local code="$1"
+  local release_bin raw rc
+  release_bin="$(current_release_bin)" || return 127
+  raw="$WORK_DIR/release-rpc.$RANDOM.out"
+
+  set +e
+  RELEASE_NODE="${RELEASE_NODE:-sesame_dvr}" "$release_bin" rpc "$code" </dev/null >"$raw" 2>&1
+  rc=$?
+  set -e
+
+  if [[ "$rc" -eq 0 ]]; then
+    tail -n 1 "$raw"
+  else
+    LC_ALL=C tail -c 1000 "$raw" >&2 2>/dev/null || true
+  fi
+
+  rm -f "$raw"
+  return "$rc"
+}
+
+suspend_retention_planner() {
+  local code result
+  code=$(cat <<'ELIXIR'
+case Process.whereis(SesameDvr.Retention.Scheduler) do
+  nil ->
+    IO.puts("not_running")
+
+  pid when is_pid(pid) ->
+    try do
+      :sys.suspend(pid, 5_000)
+      IO.puts("suspended")
+    catch
+      :exit, reason ->
+        IO.puts("failed\t" <> inspect(reason))
+        System.halt(2)
+    end
+end
+ELIXIR
+)
+
+  if ! result="$(run_current_release_rpc "$code")"; then
+    return 1
+  fi
+
+  case "$result" in
+    suspended)
+      RETENTION_PLANNER_SUSPENDED=1
+      log "retention planner suspended before update restart"
+      ;;
+    not_running)
+      log "retention planner is not running; pre-stop drain will still check DeleteQueue"
+      ;;
+    *)
+      warn "unexpected retention planner suspend result: $result"
+      return 1
+      ;;
+  esac
+}
+
+resume_retention_planner() {
+  [[ "$RETENTION_PLANNER_SUSPENDED" == "1" ]] || return 0
+
+  local code result
+  code=$(cat <<'ELIXIR'
+case Process.whereis(SesameDvr.Retention.Scheduler) do
+  nil ->
+    IO.puts("not_running")
+
+  pid when is_pid(pid) ->
+    try do
+      :sys.resume(pid, 5_000)
+      IO.puts("resumed")
+    catch
+      :exit, reason ->
+        IO.puts("failed\t" <> inspect(reason))
+        System.halt(2)
+    end
+end
+ELIXIR
+)
+
+  if result="$(run_current_release_rpc "$code")"; then
+    log "retention planner resume result: $result"
+  else
+    warn "retention planner resume failed"
+    return 1
+  fi
+
+  RETENTION_PLANNER_SUSPENDED=0
+}
+
+retention_delete_queue_stats_line() {
+  local code
+  code=$(cat <<'ELIXIR'
+stats = SesameDvr.Retention.DeleteQueue.stats(5_000)
+
+value = fn key ->
+  case Map.get(stats, key) do
+    value when is_integer(value) -> value
+    _other -> 0
+  end
+end
+
+status =
+  case Map.get(stats, :status) do
+    value when is_binary(value) -> value
+    value when is_atom(value) -> Atom.to_string(value)
+    _other -> "ok"
+  end
+
+planner_running =
+  case Process.whereis(SesameDvr.Retention.Scheduler) do
+    nil ->
+      0
+
+    pid when is_pid(pid) ->
+      try do
+        state = :sys.get_state(pid, 5_000)
+        running_pid = Map.get(state, :running_pid)
+        if is_pid(running_pid) and Process.alive?(running_pid), do: 1, else: 0
+      catch
+        :exit, _reason -> 1
+      end
+  end
+
+IO.puts(
+  Enum.join(
+    [
+      value.(:pending),
+      value.(:queuedDeletes),
+      value.(:activeDeletes),
+      value.(:activeDeleteTasks),
+      value.(:activeDirDeletes),
+      value.(:pendingVolumeCount),
+      planner_running,
+      status
+    ],
+    "\t"
+  )
+)
+ELIXIR
+)
+
+  run_current_release_rpc "$code"
+}
+
+drain_retention_delete_queue_before_restart() {
+  [[ "$PREFLIGHT_ONLY" != "1" ]] || return 0
+  truthy_setting "$UPDATE_PRE_STOP_DRAIN" || return 0
+
+  if ! current_release_bin >/dev/null 2>&1; then
+    warn "pre-stop retention drain skipped: current release command was not found"
+    return 0
+  fi
+
+  local timeout poll deadline now last_log stats_line
+  local pending queued active active_tasks active_dirs pending_volumes planner_running status
+  timeout="$(nonnegative_integer_or_default "$UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS" 3600)"
+  poll="$(nonnegative_integer_or_default "$UPDATE_PRE_STOP_DRAIN_POLL_SECONDS" 2)"
+  if [[ "$poll" -lt 1 ]]; then
+    poll=1
+  fi
+
+  write_update_stage "draining" "Suspending retention planner before service restart"
+
+  if ! suspend_retention_planner; then
+    if truthy_setting "$UPDATE_PRE_STOP_DRAIN_REQUIRED"; then
+      die "could not suspend retention planner before update restart"
+    fi
+
+    warn "pre-stop retention drain skipped: could not suspend retention planner"
+    return 0
+  fi
+
+  write_update_stage "draining" "Waiting for retention delete queue to drain"
+  log "waiting for retention DeleteQueue.pending=0 before update restart"
+
+  now="$(date +%s)"
+  if [[ "$timeout" -gt 0 ]]; then
+    deadline=$((now + timeout))
+  else
+    deadline=0
+  fi
+  last_log=0
+
+  while true; do
+    if ! stats_line="$(retention_delete_queue_stats_line)"; then
+      resume_retention_planner || true
+      die "could not read retention DeleteQueue stats before update restart"
+    fi
+
+    IFS=$'\t' read -r pending queued active active_tasks active_dirs pending_volumes planner_running status <<<"$stats_line"
+    pending="${pending:-0}"
+    queued="${queued:-0}"
+    active="${active:-0}"
+    active_tasks="${active_tasks:-0}"
+    active_dirs="${active_dirs:-0}"
+    pending_volumes="${pending_volumes:-0}"
+    planner_running="${planner_running:-0}"
+    status="${status:-ok}"
+
+    if [[ "$pending" =~ ^[0-9]+$ && "$pending" -eq 0 && "$planner_running" == "0" ]]; then
+      log "retention planner stopped and delete queue drained before update restart"
+      return 0
+    fi
+
+    now="$(date +%s)"
+    if [[ "$deadline" -gt 0 && "$now" -ge "$deadline" ]]; then
+      resume_retention_planner || true
+      die "retention DeleteQueue did not drain before update restart: pending=$pending queued=$queued active=$active active_tasks=$active_tasks active_dirs=$active_dirs pending_volumes=$pending_volumes planner_running=$planner_running status=$status timeout_seconds=$timeout"
+    fi
+
+    if [[ $((now - last_log)) -ge 15 ]]; then
+      log "retention delete queue draining before restart: pending=$pending queued=$queued active=$active active_tasks=$active_tasks active_dirs=$active_dirs pending_volumes=$pending_volumes planner_running=$planner_running status=$status"
+      last_log="$now"
+    fi
+
+    sleep "$poll"
+  done
 }
 
 selected_build_id() {
@@ -2196,6 +2481,7 @@ main() {
     ensure_lease_for_target
   fi
   request_anchor_if_needed
+  drain_retention_delete_queue_before_restart
   run_installer
   write_update_stage "success" "Update completed" "0"
 
