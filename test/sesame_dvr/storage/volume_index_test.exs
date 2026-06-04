@@ -116,6 +116,18 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
                  Map.get(&1, :cameraHourSegmentsTotal) == 1)
            )
 
+    assert Enum.any?(updates, fn update ->
+             schedulers = Map.get(update, :catalogSchedulerProgress, [])
+
+             Enum.any?(
+               schedulers,
+               &(Map.get(&1, :cameraName) == camera and
+                   Map.get(&1, :phase) == "hour_started" and
+                   Map.get(&1, :currentHour) == "2026/05/09/12" and
+                   Map.get(&1, :cameraHoursTotal) == 2)
+             )
+           end)
+
     assert Enum.any?(
              updates,
              &(Map.get(&1, :phase) == "hour_done" and
@@ -134,6 +146,53 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
         )
       end
 
+      Agent.stop(progress)
+      File.rm_rf(root)
+    end)
+  end
+
+  test "rebuild reports active scheduler progress separately" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    {:ok, progress} = Agent.start(fn -> [] end)
+
+    for camera <- ["cam1", "cam2"] do
+      write_segment(volume.root, camera, "2026/05/09/12", first_ms)
+    end
+
+    progress_fun = fn update ->
+      Agent.update(progress, &[update | &1])
+    end
+
+    assert {:ok, index} =
+             VolumeIndex.rebuild(volume,
+               catalog_camera_concurrency: 2,
+               progress: progress_fun,
+               rebuild_preview_indexes: false
+             )
+
+    assert Map.keys(index.cameras) |> Enum.sort() == ["cam1", "cam2"]
+
+    updates = Agent.get(progress, & &1)
+
+    assert Enum.any?(updates, fn update ->
+             schedulers = Map.get(update, :catalogSchedulerProgress, [])
+             names = schedulers |> Enum.map(&Map.get(&1, :cameraName)) |> Enum.sort()
+             scheduler_indexes = Enum.map(schedulers, &Map.get(&1, :schedulerIndex))
+
+             Map.get(update, :phase) == "camera_started" and
+               names == ["cam1", "cam2"] and
+               scheduler_indexes == [1, 2]
+           end)
+
+    assert Enum.any?(updates, fn update ->
+             Map.get(update, :phase) == "camera_done" and
+               Map.get(update, :camerasDone) == 2 and
+               Map.get(update, :catalogSchedulerProgress) == []
+           end)
+
+    on_exit(fn ->
       Agent.stop(progress)
       File.rm_rf(root)
     end)

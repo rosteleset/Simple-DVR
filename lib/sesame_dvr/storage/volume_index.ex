@@ -126,6 +126,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
       catalogConcurrencyMin: limits.min,
       catalogConcurrencyMax: limits.max,
       catalogConcurrencyActive: 0,
+      catalogSchedulerProgress: [],
       percent: 0,
       hours: 0,
       segments: 0
@@ -493,22 +494,36 @@ defmodule SesameDvr.Storage.VolumeIndex do
     else
       receive do
         {:camera_index_progress, pid, camera_name, update} ->
-          if running_task_pid?(running, pid) do
-            target_concurrency =
-              current_catalog_concurrency(concurrency_provider, fallback_concurrency)
+          running =
+            case running_task_by_pid(running, pid) do
+              {ref, runner} ->
+                runner = update_camera_index_runner_progress(runner, update)
+                running = Map.put(running, ref, runner)
 
-            emit_camera_index_progress(
-              progress,
-              Map.get(update, :phase, "camera_progress"),
-              volume.id,
-              camera_name,
-              done,
-              total,
-              target_concurrency,
-              map_size(running),
-              update
-            )
-          end
+                target_concurrency =
+                  current_catalog_concurrency(concurrency_provider, fallback_concurrency)
+
+                emit_camera_index_progress(
+                  progress,
+                  Map.get(update, :phase, "camera_progress"),
+                  volume.id,
+                  camera_name,
+                  done,
+                  total,
+                  target_concurrency,
+                  map_size(running),
+                  Map.put(
+                    update,
+                    :catalogSchedulerProgress,
+                    camera_index_scheduler_progress(running)
+                  )
+                )
+
+                running
+
+              nil ->
+                running
+            end
 
           run_parallel_camera_indexes(
             volume,
@@ -541,7 +556,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
                 fallback_concurrency
               )
 
-            {%Task{} = task, running} ->
+            {%{task: %Task{} = task}, running} ->
               Process.demonitor(task.ref, [:flush])
 
               done = done + 1
@@ -566,7 +581,10 @@ defmodule SesameDvr.Storage.VolumeIndex do
                 done,
                 total,
                 target_concurrency,
-                map_size(running)
+                map_size(running),
+                %{
+                  catalogSchedulerProgress: camera_index_scheduler_progress(running)
+                }
               )
 
               run_parallel_camera_indexes(
@@ -601,7 +619,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
                 fallback_concurrency
               )
 
-            {%Task{}, _running} ->
+            {%{task: %Task{}}, _running} ->
               raise "camera index rebuild failed: #{inspect(reason)}"
           end
       after
@@ -641,7 +659,10 @@ defmodule SesameDvr.Storage.VolumeIndex do
 
     running =
       Enum.reduce(to_start, running, fn camera_name, acc ->
-        active = map_size(acc) + 1
+        scheduler_index = next_camera_index_scheduler(acc)
+        task = start_camera_index_task(volume, camera_name, writer_id, opts)
+        runner = new_camera_index_runner(task, camera_name, scheduler_index, "camera_started")
+        acc = Map.put(acc, task.ref, runner)
 
         emit_camera_index_progress(
           progress,
@@ -651,11 +672,13 @@ defmodule SesameDvr.Storage.VolumeIndex do
           done,
           total,
           target_concurrency,
-          active
+          map_size(acc),
+          %{
+            catalogSchedulerProgress: camera_index_scheduler_progress(acc)
+          }
         )
 
-        task = start_camera_index_task(volume, camera_name, writer_id, opts)
-        Map.put(acc, task.ref, task)
+        acc
       end)
 
     {pending, running}
@@ -681,36 +704,66 @@ defmodule SesameDvr.Storage.VolumeIndex do
     end)
   end
 
-  defp running_task_pid?(running, pid) when is_map(running) and is_pid(pid) do
-    Enum.any?(running, fn
-      {_ref, %Task{pid: ^pid}} -> true
+  defp running_task_by_pid(running, pid) when is_map(running) and is_pid(pid) do
+    Enum.find(running, fn
+      {_ref, %{task: %Task{pid: ^pid}}} -> true
       _other -> false
     end)
   end
 
-  defp running_task_pid?(_running, _pid), do: false
+  defp running_task_by_pid(_running, _pid), do: nil
 
-  defp emit_camera_index_progress(
-         progress,
-         phase,
-         volume_id,
-         camera_name,
-         done,
-         total,
-         target_concurrency,
-         active_concurrency
-       ) do
-    emit_camera_index_progress(
-      progress,
-      phase,
-      volume_id,
-      camera_name,
-      done,
-      total,
-      target_concurrency,
-      active_concurrency,
-      %{}
+  defp new_camera_index_runner(%Task{} = task, camera_name, scheduler_index, phase) do
+    %{
+      task: task,
+      camera_name: camera_name,
+      scheduler_index: scheduler_index,
+      progress: camera_index_runner_progress(camera_name, scheduler_index, %{phase: phase})
+    }
+  end
+
+  defp update_camera_index_runner_progress(runner, update) do
+    progress =
+      runner.camera_name
+      |> camera_index_runner_progress(runner.scheduler_index, update)
+      |> Map.merge(%{
+        schedulerIndex: runner.scheduler_index,
+        cameraName: runner.camera_name
+      })
+
+    %{runner | progress: progress}
+  end
+
+  defp camera_index_runner_progress(camera_name, scheduler_index, update) do
+    update = Map.delete(update || %{}, :catalogSchedulerProgress)
+
+    Map.merge(
+      %{
+        schedulerIndex: scheduler_index,
+        cameraName: camera_name,
+        phase: Map.get(update, :phase, "camera_progress")
+      },
+      Map.delete(update, :phase)
     )
+  end
+
+  defp camera_index_scheduler_progress(running) do
+    running
+    |> Map.values()
+    |> Enum.map(& &1.progress)
+    |> Enum.sort_by(&Map.get(&1, :schedulerIndex, 0))
+  end
+
+  defp next_camera_index_scheduler(running) do
+    used =
+      running
+      |> Map.values()
+      |> Enum.map(& &1.scheduler_index)
+      |> MapSet.new()
+
+    1
+    |> Stream.iterate(&(&1 + 1))
+    |> Enum.find(&(not MapSet.member?(used, &1)))
   end
 
   defp emit_camera_index_progress(

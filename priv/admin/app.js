@@ -3740,9 +3740,12 @@
       block.appendChild(storageCatalogJobProgress(job));
       const concurrencyControl = storageCatalogJobConcurrencyControl(job);
       if (concurrencyControl) block.appendChild(concurrencyControl);
+      const schedulerProgress = storageCatalogSchedulerProgress(job);
+      if (schedulerProgress) block.appendChild(schedulerProgress);
       const actions = storageCatalogJobActions(job);
       if (actions) block.appendChild(actions);
     }
+    const activeSchedulerProgress = storageCatalogSchedulerProgressItems(progress);
 
     const details = document.createElement("details");
     details.className = "storage-volume-operation-details";
@@ -3771,10 +3774,10 @@
       [tr("storageOperationCompleted", "Завершено"), formatOptionalIsoDateTime((report && report.completedAt) || (job && job.completedAt))],
       job ? [tr("storageOperationJobId", "Job"), job.id] : null,
       job && job.cameraName ? [tr("stream", "Поток"), job.cameraName] : null,
-      progress.currentCamera ? [tr("storageOperationCurrentCamera", "Текущая камера"), progress.currentCamera] : null,
-      progress.cameraHoursTotal ? [tr("storageOperationCameraHours", "Часы камеры"), storageCatalogRatioValue(progress.cameraHoursDone, progress.cameraHoursTotal)] : null,
-      progress.currentHour ? [tr("storageOperationCurrentHour", "Текущий час"), progress.currentHour] : null,
-      progress.cameraHourSegmentsTotal ? [tr("storageOperationCameraHourSegments", "Сегменты часа"), storageCatalogRatioValue(progress.cameraHourSegmentsDone, progress.cameraHourSegmentsTotal)] : null,
+      !activeSchedulerProgress.length && progress.currentCamera ? [tr("storageOperationCurrentCamera", "Текущая камера"), progress.currentCamera] : null,
+      !activeSchedulerProgress.length && progress.cameraHoursTotal ? [tr("storageOperationCameraHours", "Часы камеры"), storageCatalogRatioValue(progress.cameraHoursDone, progress.cameraHoursTotal)] : null,
+      !activeSchedulerProgress.length && progress.currentHour ? [tr("storageOperationCurrentHour", "Текущий час"), progress.currentHour] : null,
+      !activeSchedulerProgress.length && progress.cameraHourSegmentsTotal ? [tr("storageOperationCameraHourSegments", "Сегменты часа"), storageCatalogRatioValue(progress.cameraHourSegmentsDone, progress.cameraHourSegmentsTotal)] : null,
       [tr("storageOperationProblems", "Проблемы"), storageCatalogProblemLabel(report)]
     ]
       .filter(Boolean)
@@ -3843,6 +3846,83 @@
 
     wrap.append(bar, label);
     return wrap;
+  }
+
+  function storageCatalogSchedulerProgress(job) {
+    const items = storageCatalogSchedulerProgressItems(job && job.progress);
+    if (!items.length) return null;
+
+    const wrap = document.createElement("div");
+    wrap.className = "storage-volume-scheduler-progress";
+
+    const head = document.createElement("div");
+    head.className = "storage-volume-scheduler-progress-head";
+    const title = document.createElement("span");
+    title.textContent = tr("storageCatalogActiveSchedulers", "Активные шедуллеры");
+    const count = document.createElement("strong");
+    count.textContent = formatNumber(items.length);
+    head.append(title, count);
+
+    const list = document.createElement("div");
+    list.className = "storage-volume-scheduler-progress-list";
+
+    items.forEach((item, index) => {
+      const row = document.createElement("div");
+      row.className = "storage-volume-scheduler-progress-item";
+
+      const line = document.createElement("div");
+      line.className = "storage-volume-scheduler-progress-title";
+      const slot = document.createElement("strong");
+      slot.textContent = tr("storageCatalogSchedulerSlot", "#{value}", {
+        value: formatNumber(item.schedulerIndex || index + 1)
+      });
+      const camera = document.createElement("span");
+      camera.textContent = item.cameraName || "-";
+      camera.title = camera.textContent;
+      line.append(slot, camera);
+
+      const meta = document.createElement("div");
+      meta.className = "storage-volume-scheduler-progress-meta";
+      meta.textContent = storageCatalogSchedulerProgressMeta(item);
+
+      row.append(line, meta);
+      list.appendChild(row);
+    });
+
+    wrap.append(head, list);
+    return wrap;
+  }
+
+  function storageCatalogSchedulerProgressItems(progress) {
+    const items = progress && Array.isArray(progress.catalogSchedulerProgress)
+      ? progress.catalogSchedulerProgress
+      : [];
+    return items
+      .filter(item => item && typeof item === "object")
+      .slice()
+      .sort((a, b) => Number(a.schedulerIndex || 0) - Number(b.schedulerIndex || 0));
+  }
+
+  function storageCatalogSchedulerProgressMeta(item) {
+    const parts = [storageProgressPhaseLabel(item.phase)];
+    if (item.currentHour) {
+      parts.push(tr("storageCatalogSchedulerCurrentHour", "час {value}", { value: item.currentHour }));
+    }
+    if (item.cameraHoursTotal) {
+      parts.push(
+        tr("storageCatalogSchedulerHours", "часы {value}", {
+          value: storageCatalogRatioValue(item.cameraHoursDone, item.cameraHoursTotal)
+        })
+      );
+    }
+    if (item.cameraHourSegmentsTotal) {
+      parts.push(
+        tr("storageCatalogSchedulerSegments", "сегменты {value}", {
+          value: storageCatalogRatioValue(item.cameraHourSegmentsDone, item.cameraHourSegmentsTotal)
+        })
+      );
+    }
+    return parts.filter(Boolean).join(" · ");
   }
 
   function storageCatalogJobActions(job) {
