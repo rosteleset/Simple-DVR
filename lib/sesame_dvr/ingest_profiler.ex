@@ -474,6 +474,9 @@ defmodule SesameDvr.IngestProfiler do
         stage_rate(stats, previous_stats, :directSegmentCloseNs, elapsed_seconds),
       directReorderMsPerSecond:
         stage_rate(stats, previous_stats, :directReorderNs, elapsed_seconds),
+      directMuxMode: Map.get(stats, :directMuxMode),
+      directReorderFallbacks: Map.get(stats, :directReorderFallbacks),
+      directReorderFallbackMaxGapMs: us_to_ms(Map.get(stats, :directReorderFallbackMaxGapUs)),
       directWriteTrailerMsPerSecond:
         stage_rate(stats, previous_stats, :directWriteTrailerNs, elapsed_seconds),
       directMp4PatchMsPerSecond:
@@ -909,6 +912,9 @@ defmodule SesameDvr.IngestProfiler do
 
   defp ns_to_ms(value) when is_integer(value), do: value / 1_000_000
   defp ns_to_ms(_value), do: nil
+
+  defp us_to_ms(value) when is_integer(value), do: value / 1_000
+  defp us_to_ms(_value), do: nil
 
   defp cpu_source(native_thread_id, _os_pid) when is_integer(native_thread_id) do
     {:native_thread, System.pid(), native_thread_id}

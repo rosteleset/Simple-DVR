@@ -2685,10 +2685,23 @@
         ["reorder", "directReorderMsPerSecond"],
         ["patch", "directMp4PatchMsPerSecond"],
         ["rename", "directRenameMsPerSecond"]
-      ], row)
+      ], row),
+      directMuxModeText(row)
     ].filter((part) => part && part !== "-");
 
     return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function directMuxModeText(row) {
+    if (!row || !row.directMuxMode) return null;
+    const parts = [`mux ${row.directMuxMode}`];
+    const fallbacks = numberOrNull(row.directReorderFallbacks);
+    if (fallbacks && fallbacks > 0) {
+      parts.push(`fallback ${formatNumber(fallbacks)}`);
+      const maxGapMs = numberOrNull(row.directReorderFallbackMaxGapMs);
+      if (maxGapMs != null) parts.push(`gap ${formatNumber(maxGapMs)} ms`);
+    }
+    return parts.join(" ");
   }
 
   function compactStageText(pairs, item) {
