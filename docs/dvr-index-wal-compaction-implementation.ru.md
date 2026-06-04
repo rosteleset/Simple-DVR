@@ -439,6 +439,13 @@ snapshot flush path, чтобы не потерять tombstone/update.
     `materialized.phase_micros.volume_indexes`. Для live write pressure прежние
     5/5 defaults остаются safer, а для maintenance/stop-state нужен отдельный
     профиль compaction batch.
+  - Stop-state delete test после deploy `f2ef0ea` показал отдельный bottleneck:
+    крупные file batches удаляются быстро при CPU около 1-5%, но когда остаётся
+    только `dir` хвост ниже `fastDrainPending`, очередь чистит его порциями по
+    `maxDirsPerDrain` и засыпает на `drainIntervalMs`. Runtime-тюнинг
+    `maxDirsPerDrain=240`, `fastDrainPending=1`, `fastDrainIntervalMs=250`
+    довёл `pending` до 0 без роста CPU. Durable fix: dir-only backlog должен
+    оставаться на fast drain, не увеличивая одновременный `rm -rf` per volume.
 
 ## TODO: снятие текущих ограничений
 

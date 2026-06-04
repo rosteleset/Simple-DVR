@@ -1971,11 +1971,24 @@ defmodule SesameDvr.Retention.DeleteQueue do
     # those task maps for a full minute just grows BEAM memory and delays free
     # space. Use a shorter interval only while the backlog is above the high
     # watermark; the per-drain operation/time caps still bound metadata I/O.
-    if map_size(state.tasks) >= state.fast_drain_pending do
-      {state.fast_drain_interval_ms, :fast}
-    else
-      {state.drain_interval_ms, :normal}
+    cond do
+      map_size(state.tasks) >= state.fast_drain_pending ->
+        {fast_drain_interval_ms(state), :fast}
+
+      dir_only_pending_tasks?(state) ->
+        {fast_drain_interval_ms(state), :fast}
+
+      true ->
+        {state.drain_interval_ms, :normal}
     end
+  end
+
+  defp fast_drain_interval_ms(state) do
+    min(state.fast_drain_interval_ms, state.drain_interval_ms)
+  end
+
+  defp dir_only_pending_tasks?(state) do
+    pending_dir_count(state) > 0 and not pending_file_tasks?(state)
   end
 
   defp put_drain_timer(state, delay_ms, mode) do
