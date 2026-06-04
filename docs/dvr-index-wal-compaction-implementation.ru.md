@@ -97,6 +97,13 @@
   передавать 30s timeout для required write path, но best-effort mirror не должен
   превращаться в multi-second hot path при занятом WAL shard. Direct append теперь
   передаёт оставшийся budget в `Shard.append/3` и в финальный owner call.
+- Live supervision не поддерживает in-memory WAL overlay, если read overlay
+  выключен: `IndexWal` стартует с `maintain_overlay=false`, а compactor worker с
+  `refresh_overlay=false`, когда `SESAME_DVR_INDEX_WAL_READ_OVERLAY=0`. Это
+  убирает `Overlay.apply/2` из append hot path во время WAL-first canary, где
+  читающий путь всё равно не использует overlay. Явные
+  `SESAME_DVR_INDEX_WAL_MAINTAIN_OVERLAY` и
+  `SESAME_DVR_INDEX_WAL_COMPACTOR_REFRESH_OVERLAY` могут переопределить fallback.
 - `IndexWal.stats/2` собирает per-shard stats параллельно с коротким
   `shard_timeout=100ms`; недоступный shard помечается в `shards` как
   `status="unavailable", timeout=true`, а status/API не ждёт внутренний
@@ -348,6 +355,18 @@ snapshot flush path, чтобы не потерять tombstone/update.
     API/append/archiveWriting остаются в норме, но короткая 30-sample серия не
     дошла до compactor run из-за delete pressure; полноценный post-deploy
     canary должен проверить 5/5 compaction convergence.
+  - Canary `6b3b750` проверил эти defaults уже из кода без явных
+    `MAX_HOURS/MAX_CAMERAS`: `maxHours=5/maxCameras=5`, 36 samples, stable
+    `archiveWriting` минимум 938 при `runtimeOn=1017`, API max 407ms,
+    `appendMax=419ms`. Compactor сделал 2 runs; первый сбросил WAL backlog
+    примерно `126MB -> 0MB` за 962ms, второй прошёл за 658ms. На compactor run
+    CPU/API spikes не повторились, но strict CPU gate всё ещё fail: max CPU
+    71.8% на sample 26 при `compactorRuns=0`, `activeDeleteTasks=0`,
+    `activeDirDeletes=0`, WAL backlog 117MB; ещё один spike 61.8% был после
+    compaction при WAL backlog 14MB. Следующая точка оптимизации — write/ingest
+    hot path WAL under 950+ archive writers, а не размер compactor batch.
+    Follow-up fix: выключать live overlay maintenance/refresh, пока read overlay
+    выключен.
 
 ## TODO: снятие текущих ограничений
 
@@ -391,20 +410,21 @@ mix test test/sesame_dvr/system_metrics_history_test.exs
 На момент последней проверки проходили:
 
 ```text
-mix test test/sesame_dvr/storage/index_wal_test.exs -> 64 tests, 0 failures
+mix test test/sesame_dvr/storage/index_wal_test.exs -> 65 tests, 0 failures
 mix test test/sesame_dvr/timelapse/generator_test.exs \
   test/sesame_dvr/retention/scheduler_test.exs \
   test/sesame_dvr/web/system_controller_test.exs \
   test/sesame_dvr/ingest/archive_index_queue_test.exs \
   -> 81 tests, 0 failures
-mix test -> 933 tests, 0 failures
+mix test -> 934 tests, 0 failures
 mix test test/sesame_dvr/retention/delete_queue_test.exs -> 25 tests, 0 failures
 mix test test/sesame_dvr/retention/delete_queue_test.exs \
   test/sesame_dvr/storage/index_wal_test.exs \
   -> 89 tests, 0 failures
 mix test test/sesame_dvr/retention/delete_queue_test.exs \
+  test/sesame_dvr/ingest/archive_index_queue_test.exs \
   test/sesame_dvr/retention/scheduler_test.exs \
   test/sesame_dvr/web/system_controller_test.exs \
   test/sesame_dvr/storage/index_wal_test.exs \
-  -> 142 tests, 0 failures
+  -> 154 tests, 0 failures
 ```

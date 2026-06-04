@@ -89,7 +89,7 @@ defmodule SesameDvr.Application do
 
   defp index_wal_child do
     if index_wal_enabled?() do
-      {SesameDvr.Storage.IndexWal, []}
+      {SesameDvr.Storage.IndexWal, [maintain_overlay: index_wal_maintain_overlay_enabled?()]}
     else
       nil
     end
@@ -97,7 +97,8 @@ defmodule SesameDvr.Application do
 
   defp index_wal_compactor_child do
     if index_wal_enabled?() and index_wal_compactor_enabled?() do
-      {SesameDvr.Storage.IndexWal.CompactorWorker, []}
+      {SesameDvr.Storage.IndexWal.CompactorWorker,
+       [refresh_overlay: index_wal_compactor_refresh_overlay_enabled?()]}
     else
       nil
     end
@@ -111,6 +112,40 @@ defmodule SesameDvr.Application do
   defp index_wal_compactor_enabled? do
     Application.get_env(:sesame_dvr, :index_wal_compactor_enabled, false) == true or
       env_truthy?("SESAME_DVR_INDEX_WAL_COMPACTOR_ENABLED")
+  end
+
+  defp index_wal_read_overlay_enabled? do
+    Application.get_env(:sesame_dvr, :index_wal_read_overlay, false) == true or
+      env_truthy?("SESAME_DVR_INDEX_WAL_READ_OVERLAY")
+  end
+
+  defp index_wal_maintain_overlay_enabled? do
+    app_or_env_bool(
+      :index_wal_maintain_overlay,
+      "SESAME_DVR_INDEX_WAL_MAINTAIN_OVERLAY",
+      index_wal_read_overlay_enabled?()
+    )
+  end
+
+  defp index_wal_compactor_refresh_overlay_enabled? do
+    app_or_env_bool(
+      :index_wal_compactor_refresh_overlay,
+      "SESAME_DVR_INDEX_WAL_COMPACTOR_REFRESH_OVERLAY",
+      index_wal_read_overlay_enabled?()
+    )
+  end
+
+  defp app_or_env_bool(app_key, env_name, default) do
+    case System.get_env(env_name) do
+      nil ->
+        case Application.fetch_env(:sesame_dvr, app_key) do
+          {:ok, value} when is_boolean(value) -> value
+          _missing_or_invalid -> default
+        end
+
+      _value ->
+        env_truthy?(env_name)
+    end
   end
 
   defp env_truthy?(name) do

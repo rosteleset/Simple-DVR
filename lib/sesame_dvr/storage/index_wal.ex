@@ -20,6 +20,7 @@ defmodule SesameDvr.Storage.IndexWal do
   @default_max_overlay_heap_bytes 0
   @default_append_group_concurrency 16
   @default_best_effort_append_timeout_ms 250
+  @default_maintain_overlay true
   @default_stats_shard_timeout_ms 100
   @default_stats_shard_concurrency 16
   @replay_chunk_size 1_048_576
@@ -351,13 +352,28 @@ defmodule SesameDvr.Storage.IndexWal do
         env_int(:max_overlay_heap_bytes, @default_max_overlay_heap_bytes)
       )
 
+    maintain_overlay? =
+      option_bool(
+        opts,
+        :maintain_overlay,
+        env_bool(:maintain_overlay, @default_maintain_overlay)
+      )
+
     {overlay, replay_stats} =
       replay_startup_overlay(
         root,
         opts
         |> Keyword.put(:max_overlay_heap_bytes, max_overlay_heap_bytes)
         |> Keyword.put(:max_replay_record_bytes, max_replay_record_bytes)
+        |> Keyword.put(:maintain_overlay, maintain_overlay?)
       )
+
+    wal_file_bytes_by_shard =
+      if maintain_overlay? do
+        wal_file_bytes_by_shard(replay_stats)
+      else
+        wal_file_bytes_by_stat(root, shard_count)
+      end
 
     shards =
       Map.new(0..(shard_count - 1), fn index ->
@@ -381,10 +397,11 @@ defmodule SesameDvr.Storage.IndexWal do
       max_overlay_heap_bytes: max_overlay_heap_bytes,
       append_group_concurrency:
         env_int(:append_group_concurrency, @default_append_group_concurrency),
+      maintain_overlay?: maintain_overlay?,
       overlay: overlay,
       replay_stats: replay_stats,
       shards: shards,
-      wal_file_bytes_by_shard: wal_file_bytes_by_shard(replay_stats),
+      wal_file_bytes_by_shard: wal_file_bytes_by_shard,
       appended_mutations: 0,
       appended_bytes: 0,
       append_errors: 0,
@@ -471,6 +488,7 @@ defmodule SesameDvr.Storage.IndexWal do
        lastAppendMicros: state.last_append_us,
        lastAppendAtMs: state.last_append_at_ms,
        lastAppendShards: state.last_append_shards,
+       maintainOverlay: state.maintain_overlay?,
        appendGroupConcurrency: state.append_group_concurrency,
        shardStatsIncluded: include_shards?,
        shardStatsTimeoutMs: stats_shard_timeout(opts),
@@ -481,6 +499,17 @@ defmodule SesameDvr.Storage.IndexWal do
        overlay: overlay
      }
      |> maybe_put_shard_stats(shard_stats, include_shards?), state}
+  end
+
+  def handle_call({:refresh_overlay, _opts}, _from, %{maintain_overlay?: false} = state) do
+    reply = %{
+      skipped: true,
+      reason: :overlay_not_maintained,
+      overlay: overlay_stats(state.overlay, include_heap?: overlay_heap_budget_enabled?(state)),
+      replay: empty_replay_stats()
+    }
+
+    {:reply, {:ok, reply}, state}
   end
 
   def handle_call({:refresh_overlay, opts}, _from, state) do
@@ -654,6 +683,8 @@ defmodule SesameDvr.Storage.IndexWal do
     map_size(groups) > 1 and (state.max_append_bytes > 0 or state.max_record_bytes > 0)
   end
 
+  defp preflight_overlay_budget(%{maintain_overlay?: false}, _mutations), do: {:ok, nil}
+
   defp preflight_overlay_budget(%{max_overlay_heap_bytes: max_bytes} = state, mutations)
        when is_integer(max_bytes) and max_bytes > 0 do
     overlay = Enum.reduce(mutations, state.overlay, &Overlay.apply(&2, &1))
@@ -699,8 +730,7 @@ defmodule SesameDvr.Storage.IndexWal do
         {:ok, reply,
          %{
            state
-           | overlay:
-               preflight_overlay || Enum.reduce(mutations, state.overlay, &Overlay.apply(&2, &1)),
+           | overlay: finish_append_overlay(state, mutations, preflight_overlay),
              appended_mutations: state.appended_mutations + length(mutations),
              appended_bytes: state.appended_bytes + bytes,
              append_count: state.append_count + 1,
@@ -787,6 +817,15 @@ defmodule SesameDvr.Storage.IndexWal do
   defp normalize_append_reply({:ok, reply, state}), do: {{:ok, reply}, state}
   defp normalize_append_reply({{:error, _reason} = error, state}), do: {error, state}
 
+  defp finish_append_overlay(%{maintain_overlay?: false} = state, _mutations, _preflight_overlay),
+    do: state.overlay
+
+  defp finish_append_overlay(_state, _mutations, %Overlay{} = preflight_overlay),
+    do: preflight_overlay
+
+  defp finish_append_overlay(state, mutations, _preflight_overlay),
+    do: Enum.reduce(mutations, state.overlay, &Overlay.apply(&2, &1))
+
   defp update_wal_file_bytes_from_append(state, results) do
     Enum.reduce(results, state.wal_file_bytes_by_shard, fn
       {:ok, %{shard: shard, bytes: bytes}}, acc when is_integer(shard) and is_integer(bytes) ->
@@ -858,10 +897,30 @@ defmodule SesameDvr.Storage.IndexWal do
     |> normalize_int(default)
   end
 
+  defp env_bool(key, default) do
+    env_name =
+      key
+      |> Atom.to_string()
+      |> String.upcase()
+      |> then(&"SESAME_DVR_INDEX_WAL_#{&1}")
+
+    case System.get_env(env_name) do
+      nil -> Application.get_env(:sesame_dvr, :"index_wal_#{key}", default)
+      value -> value
+    end
+    |> normalize_bool(default)
+  end
+
   defp option_int(opts, key, default) do
     opts
     |> Keyword.get(key, default)
     |> normalize_int(default)
+  end
+
+  defp option_bool(opts, key, default) do
+    opts
+    |> Keyword.get(key, default)
+    |> normalize_bool(default)
   end
 
   defp normalize_int(value, _default) when is_integer(value) and value >= 0, do: value
@@ -874,6 +933,14 @@ defmodule SesameDvr.Storage.IndexWal do
   end
 
   defp normalize_int(_value, default), do: default
+
+  defp normalize_bool(value, _default) when is_boolean(value), do: value
+
+  defp normalize_bool(value, _default) when is_binary(value) do
+    value in ["1", "true", "TRUE", "yes", "YES", "on", "ON"]
+  end
+
+  defp normalize_bool(_value, default), do: default
 
   defp default_root do
     Path.join([
@@ -968,6 +1035,19 @@ defmodule SesameDvr.Storage.IndexWal do
 
   defp wal_file_bytes_by_shard(_replay_stats), do: %{}
 
+  defp wal_file_bytes_by_stat(root, shard_count)
+       when is_binary(root) and is_integer(shard_count) and shard_count > 0 do
+    Map.new(0..(shard_count - 1), fn index ->
+      size =
+        case RawFileIO.stat(Shard.shard_path(root, index)) do
+          {:ok, %{size: size}} when is_integer(size) and size >= 0 -> size
+          _missing_or_error -> 0
+        end
+
+      {index, size}
+    end)
+  end
+
   defp wal_backlog_stats(state, checkpoints) when is_map(checkpoints) do
     shard_indexes =
       state.shards
@@ -1031,17 +1111,22 @@ defmodule SesameDvr.Storage.IndexWal do
   end
 
   defp replay_startup_overlay(root, opts) do
-    if Keyword.get(opts, :replay_on_start, true) do
-      replay_opts = [
-        from_checkpoint: Keyword.get(opts, :replay_from_checkpoint, true),
-        max_replay_record_bytes: Keyword.get(opts, :max_replay_record_bytes, 0),
-        max_overlay_heap_bytes: Keyword.get(opts, :max_overlay_heap_bytes, 0)
-      ]
+    cond do
+      Keyword.get(opts, :maintain_overlay, true) != true ->
+        {Overlay.new(), empty_replay_stats()}
 
-      {:ok, overlay, stats} = replay_overlay(root, replay_opts)
-      {overlay, stats}
-    else
-      {Overlay.new(), empty_replay_stats()}
+      Keyword.get(opts, :replay_on_start, true) ->
+        replay_opts = [
+          from_checkpoint: Keyword.get(opts, :replay_from_checkpoint, true),
+          max_replay_record_bytes: Keyword.get(opts, :max_replay_record_bytes, 0),
+          max_overlay_heap_bytes: Keyword.get(opts, :max_overlay_heap_bytes, 0)
+        ]
+
+        {:ok, overlay, stats} = replay_overlay(root, replay_opts)
+        {overlay, stats}
+
+      true ->
+        {Overlay.new(), empty_replay_stats()}
     end
   end
 

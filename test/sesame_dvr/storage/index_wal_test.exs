@@ -157,6 +157,54 @@ defmodule SesameDvr.Storage.IndexWalTest do
              IndexWal.stats(replay_name)
   end
 
+  test "can skip hot-path overlay maintenance while keeping WAL durable", %{root: root} do
+    name = Module.concat(__MODULE__, "NoOverlayWal#{System.unique_integer([:positive])}")
+    start_supervised!({IndexWal, name: name, root: root, shard_count: 4, maintain_overlay: false})
+
+    mutations = [
+      mutation(:segment_added, generation: 1, filename: "1000.fmp4"),
+      mutation(:hour_summary_upsert, generation: 1, summary: %{count: 1, bytes: 10})
+    ]
+
+    assert {:ok, %{mutations: 2, bytes: bytes}} = IndexWal.append(name, mutations, [])
+    assert bytes > 0
+
+    assert %{
+             maintainOverlay: false,
+             appendedMutations: 2,
+             overlay: %{totalEntries: 0, segments: 0, hourSummaries: 0},
+             walBacklog: %{fileBytes: ^bytes, pendingBytes: ^bytes}
+           } = IndexWal.stats(name)
+
+    assert {:ok, %{skipped: true, reason: :overlay_not_maintained}} =
+             IndexWal.refresh_overlay(name)
+
+    assert %{
+             maintainOverlay: false,
+             overlay: %{totalEntries: 0, segments: 0, hourSummaries: 0}
+           } = IndexWal.stats(name)
+
+    assert {:ok, %{mutations: replayed, overlay: overlay, stats: %{mutations: 2}}} =
+             IndexWal.replay(root, into: :overlay)
+
+    assert length(replayed) == 2
+    assert Overlay.visible_segments(overlay, "vol-a", "cam-1", "2026/06/03/10") != []
+
+    replay_name =
+      Module.concat(__MODULE__, "NoOverlayReplayWal#{System.unique_integer([:positive])}")
+
+    start_supervised!(
+      {IndexWal, name: replay_name, root: root, shard_count: 4, maintain_overlay: false}
+    )
+
+    assert %{
+             maintainOverlay: false,
+             replay: %{mutations: 0},
+             overlay: %{totalEntries: 0},
+             walBacklog: %{fileBytes: ^bytes, pendingBytes: ^bytes}
+           } = IndexWal.stats(replay_name)
+  end
+
   test "append refuses batches above configured byte budget before writing WAL", %{root: root} do
     name = Module.concat(__MODULE__, "AppendBudgetWal#{System.unique_integer([:positive])}")
     start_supervised!({IndexWal, name: name, root: root, shard_count: 1, max_append_bytes: 1})
