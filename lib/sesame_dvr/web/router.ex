@@ -179,8 +179,16 @@ defmodule SesameDvr.Web.Router do
     SystemController.storage_volumes(conn)
   end
 
+  get "/api/storage/catalog-jobs" do
+    SystemController.storage_catalog_jobs(conn)
+  end
+
   get "/api/storage/catalog-jobs/:job_id" do
     SystemController.storage_catalog_job(conn, job_id)
+  end
+
+  post "/api/storage/catalog-jobs/:job_id/cancel" do
+    SystemController.storage_catalog_job_cancel(conn, job_id)
   end
 
   post "/api/storage/catalog-jobs/:job_id/concurrency" do

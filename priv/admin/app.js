@@ -908,6 +908,7 @@
       await loadServerConfig();
       await loadMultiBitrateStreams();
       await loadStreams(true);
+      await loadStorageCatalogJobs({ status: "running" });
     }
     toast(tr("signedIn", "Вход выполнен"));
   }
@@ -952,7 +953,29 @@
   async function loadStorageVolumes() {
     const data = await api("/api/storage/volumes");
     state.storageStatus = data && data.storage ? data.storage : null;
+    await loadStorageCatalogJobs({ status: "running", render: false });
     renderStorageVolumes();
+    renderSelected();
+  }
+
+  async function loadStorageCatalogJobs(options = {}) {
+    const params = [];
+    if (options.status) params.push(`status=${encodeURIComponent(options.status)}`);
+    const query = params.length ? `?${params.join("&")}` : "";
+    const data = await api(`/api/storage/catalog-jobs${query}`);
+    const jobs = Array.isArray(data && data.storageCatalogJobs) ? data.storageCatalogJobs : [];
+    let hasRunning = false;
+
+    jobs.forEach((job) => {
+      rememberStorageCatalogJob(job);
+      if (job && job.status === "running") hasRunning = true;
+    });
+
+    if (options.render !== false) {
+      renderStorageVolumes();
+      renderSelected();
+    }
+    if (hasRunning) scheduleStorageCatalogJobPoll();
   }
 
   async function loadServerVersion() {
@@ -2024,6 +2047,7 @@
       await loadServerConfig();
       await loadMultiBitrateStreams();
       await loadStreams(true, { forceRender: true });
+      await loadStorageCatalogJobs({ status: "running" });
     }
     toast(tr("adminPasswordSaved", "Пароль админ-панели сохранён"));
   }
@@ -3402,6 +3426,8 @@
       block.appendChild(storageCatalogJobProgress(job));
       const concurrencyControl = storageCatalogJobConcurrencyControl(job);
       if (concurrencyControl) block.appendChild(concurrencyControl);
+      const actions = storageCatalogJobActions(job);
+      if (actions) block.appendChild(actions);
     }
 
     const details = document.createElement("details");
@@ -3421,6 +3447,9 @@
       ],
       [tr("storageOperationCameras", "Камеры"), storageCatalogCameraValue(volume, progress)],
       job ? [tr("storageOperationCatalogConcurrency", "Шедуллеры"), storageCatalogConcurrencyValue(progress)] : null,
+      job ? [tr("storageOperationElapsed", "Время выполнения"), formatDurationMs(job.elapsedMs)] : null,
+      job && job.status === "running" ? [tr("storageOperationEta", "Осталось"), job.etaMs == null ? "-" : formatDurationMs(job.etaMs)] : null,
+      job ? [tr("storageOperationLastProgress", "Последний прогресс"), storageCatalogLastProgressLabel(job)] : null,
       [tr("storageOperationHours", "Часы"), formatNumber(volume.hours || progress.hours || 0)],
       [tr("storageOperationSegments", "Сегменты"), formatNumber(volume.segments || progress.segments || 0)],
       [tr("storageOperationRetentionPending", "Ожидает очистки"), formatNumber(volume.retentionPending || 0)],
@@ -3464,12 +3493,54 @@
 
     const label = document.createElement("div");
     label.className = "storage-volume-operation-progress-label";
-    label.textContent = tr("storageOperationProgressValue", "{percent}% · {phase}", {
-      percent: formatNumber(percent),
-      phase: storageProgressPhaseLabel(progress.phase || job.status)
-    });
+    const labelParts = [
+      tr("storageOperationProgressValue", "{percent}% · {phase}", {
+        percent: formatNumber(percent),
+        phase: storageProgressPhaseLabel(progress.phase || job.status)
+      })
+    ];
+    if (job && job.status === "running") {
+      if (job.elapsedMs != null) {
+        labelParts.push(
+          tr("storageOperationElapsedShort", "идёт {value}", {
+            value: formatDurationMs(job.elapsedMs)
+          })
+        );
+      }
+      if (job.etaMs != null) {
+        labelParts.push(
+          tr("storageOperationEtaShort", "осталось {value}", {
+            value: formatDurationMs(job.etaMs)
+          })
+        );
+      }
+      if (job.progressStale) {
+        labelParts.push(
+          tr("storageOperationProgressStaleShort", "нет обновлений {value}", {
+            value: formatDurationMs(job.lastProgressAgeMs)
+          })
+        );
+      }
+    }
+    label.textContent = labelParts.join(" · ");
 
     wrap.append(bar, label);
+    return wrap;
+  }
+
+  function storageCatalogJobActions(job) {
+    if (!job || job.status !== "running" || !job.id) return null;
+
+    const wrap = document.createElement("div");
+    wrap.className = "storage-volume-operation-actions";
+
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "danger";
+    cancel.dataset.storageCatalogJobCancel = job.id;
+    cancel.textContent = tr("storageCatalogJobCancel", "Отменить job");
+    wrap.appendChild(cancel);
+
     return wrap;
   }
 
@@ -3558,6 +3629,7 @@
   function storageCatalogJobStatusLabel(status, resultStatus) {
     if (status === "running") return tr("storageJobStatusRunning", "выполняется");
     if (status === "completed") return tr("storageJobStatusCompleted", "завершено");
+    if (status === "cancelled") return tr("storageJobStatusCancelled", "отменено");
     if (status === "failed") {
       const detail = resultStatus ? ` / ${storageCatalogStatusLabel(resultStatus)}` : "";
       return `${tr("storageJobStatusFailed", "ошибка")}${detail}`;
@@ -3568,6 +3640,7 @@
   function storageCatalogJobStatusClass(status, resultStatus) {
     if (status === "running") return "is-neutral";
     if (status === "completed") return "is-good";
+    if (status === "cancelled") return "is-warn";
     if (resultStatus === "skipped") return "is-warn";
     return "is-bad";
   }
@@ -3628,6 +3701,17 @@
     return formatNumber(target);
   }
 
+  function storageCatalogLastProgressLabel(job) {
+    if (!job) return "-";
+    const lastAt = formatOptionalIsoDateTime(job.lastProgressAt || (job.progress && job.progress.updatedAt));
+    const age = job.lastProgressAgeMs == null ? "" : formatDurationMs(job.lastProgressAgeMs);
+    if (job.status === "running" && age) {
+      const suffix = job.progressStale ? tr("storageProgressStale", "нет свежих обновлений") : tr("storageProgressFresh", "обновляется");
+      return `${age} · ${suffix}`;
+    }
+    return lastAt || "-";
+  }
+
   function boundedInteger(value, fallback, min, max) {
     const parsed = Number.parseInt(value, 10);
     const number = Number.isFinite(parsed) ? parsed : fallback;
@@ -3658,6 +3742,8 @@
         return tr("storageProgressOk", "готово");
       case "skipped":
         return tr("storageProgressSkipped", "пропущено");
+      case "cancelled":
+        return tr("storageProgressCancelled", "отменено");
       case "error":
       case "failed":
         return tr("storageProgressFailed", "ошибка");
@@ -3817,7 +3903,7 @@
       if (!updatedJob) continue;
       rememberStorageCatalogJob(updatedJob);
       if (updatedJob.status === "running") hasRunning = true;
-      if (updatedJob.status === "completed" || updatedJob.status === "failed") hasCompleted = true;
+      if (["completed", "failed", "cancelled"].includes(updatedJob.status)) hasCompleted = true;
     }
 
     if (hasCompleted) {
@@ -3844,6 +3930,31 @@
       toast(
         tr("storageCatalogSchedulersUpdated", "Шедуллеры пересборки: {value}", {
           value: progress.catalogConcurrencyTarget || progress.catalogConcurrency || concurrency
+        })
+      );
+    }
+  }
+
+  async function cancelStorageCatalogJob(jobId) {
+    if (!jobId) return;
+    if (
+      !window.confirm(
+        tr("storageCatalogJobCancelConfirm", "Отменить фоновую задачу пересборки/проверки каталога {jobId}?", {
+          jobId
+        })
+      )
+    ) {
+      return;
+    }
+
+    const result = await jsonApi(`/api/storage/catalog-jobs/${encodeURIComponent(jobId)}/cancel`, "POST", {});
+    if (result && result.storageCatalogJob) {
+      rememberStorageCatalogJob(result.storageCatalogJob);
+      renderStorageVolumes();
+      renderSelected();
+      toast(
+        tr("storageCatalogJobCancelledToast", "Job {jobId} отменён", {
+          jobId
         })
       );
     }
@@ -12317,6 +12428,12 @@
     return formatDurationSeconds(seconds);
   }
 
+  function formatDurationMs(value) {
+    const ms = Number(value);
+    if (!Number.isFinite(ms) || ms < 0) return "-";
+    return formatDurationSeconds(ms / 1000);
+  }
+
   function formatDurationSeconds(value) {
     const seconds = Math.floor(numberValue(value));
     if (seconds <= 0) return "0s";
@@ -12657,9 +12774,21 @@
     if (els.storageVolumeList) {
       els.storageVolumeList.addEventListener("click", (event) => {
         if (!(event.target instanceof Element)) return;
+        const cancelButton = event.target.closest("[data-storage-catalog-job-cancel]");
+        if (cancelButton) {
+          guarded(() => cancelStorageCatalogJob(cancelButton.dataset.storageCatalogJobCancel));
+          return;
+        }
         const button = event.target.closest("[data-storage-volume-action]");
         if (!button) return;
         guarded(() => runStorageVolumeAction(button.dataset.storageVolumeId, button.dataset.storageVolumeAction));
+      });
+    }
+    if (els.streamCatalogOperation) {
+      els.streamCatalogOperation.addEventListener("click", (event) => {
+        if (!(event.target instanceof Element)) return;
+        const cancelButton = event.target.closest("[data-storage-catalog-job-cancel]");
+        if (cancelButton) guarded(() => cancelStorageCatalogJob(cancelButton.dataset.storageCatalogJobCancel));
       });
     }
     els.streamSearch.addEventListener("input", () => {
@@ -13330,6 +13459,7 @@
       await loadServerConfig();
       await loadMultiBitrateStreams();
       await loadStreams(true);
+      await loadStorageCatalogJobs({ status: "running" });
     }
   });
   state.refreshTimer = window.setInterval(() => {

@@ -4022,6 +4022,12 @@ label {
   text-align: right;
 }
 
+.storage-volume-operation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .storage-volume-operation-row {
   display: grid;
   min-width: 0;

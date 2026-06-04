@@ -228,6 +228,14 @@ defmodule SesameDvr.Web.SystemController do
     ControllerHelpers.send_json(conn, 200, %{storage: VolumeManager.snapshot(storage_opts(conn))})
   end
 
+  def storage_catalog_jobs(conn) do
+    conn = fetch_query_params(conn)
+
+    ControllerHelpers.send_json(conn, 200, %{
+      storageCatalogJobs: CatalogJobStore.list(conn.query_params)
+    })
+  end
+
   def storage_catalog_job(conn, job_id) do
     case CatalogJobStore.get(job_id) do
       {:ok, job} ->
@@ -236,6 +244,25 @@ defmodule SesameDvr.Web.SystemController do
       {:error, :not_found} ->
         ControllerHelpers.send_json(conn, 404, %{
           error: "storage_catalog_job_not_found",
+          jobId: job_id
+        })
+    end
+  end
+
+  def storage_catalog_job_cancel(conn, job_id) do
+    case CatalogJobStore.cancel(job_id) do
+      {:ok, job} ->
+        ControllerHelpers.send_json(conn, 200, %{storageCatalogJob: job})
+
+      {:error, :not_found} ->
+        ControllerHelpers.send_json(conn, 404, %{
+          error: "storage_catalog_job_not_found",
+          jobId: job_id
+        })
+
+      {:error, :not_running} ->
+        ControllerHelpers.send_json(conn, 409, %{
+          error: "storage_catalog_job_not_running",
           jobId: job_id
         })
     end
