@@ -92,6 +92,15 @@
   retention delete queue после restart/catch-up. Чтобы WAL tail не рос
   бесконечно, pressure bypass'ится, когда pending WAL backlog достигает
   `128MB` (`SESAME_DVR_INDEX_WAL_COMPACTOR_MAX_PRESSURE_WAL_BACKLOG_BYTES`).
+- `IndexWal.append_best_effort/2` имеет отдельный hard cap
+  `best_effort_append_timeout_ms=250`. Ingest/retention/timelapse callers могут
+  передавать 30s timeout для required write path, но best-effort mirror не должен
+  превращаться в multi-second hot path при занятом WAL shard. Direct append теперь
+  передаёт оставшийся budget в `Shard.append/3` и в финальный owner call.
+- `IndexWal.stats/2` собирает per-shard stats параллельно с коротким
+  `shard_timeout=100ms`; недоступный shard помечается в `shards` как
+  `status="unavailable", timeout=true`, а status/API не ждёт внутренний
+  `Shard.stats/2` по 5 секунд.
 - После успешной compaction worker может trim'ить compacted WAL tail.
 - Compactor worker накапливает `materializedTotals` в stats для live
   диагностики: archive hour/camera/volume writes, preview refreshes,
@@ -172,6 +181,13 @@ SESAME_DVR_INDEX_WAL_INGEST_APPEND=best_effort
 SESAME_DVR_INDEX_WAL_INGEST_APPEND=off
 ```
 
+Best-effort mirror timeout отдельно ограничен, даже если caller передал большой
+required-path timeout:
+
+```text
+SESAME_DVR_INDEX_WAL_BEST_EFFORT_APPEND_TIMEOUT_MS=250
+```
+
 Retention snapshot flush можно выключать отдельно от ingest catalog flush:
 
 ```text
@@ -235,10 +251,12 @@ snapshot flush path, чтобы не потерять tombstone/update.
   bypass были выключены, tail был перенесён в
   `/var/dvr/.sesame-dvr/index-wal.disabled-20260603T221025Z`, а source of truth
   оставался в snapshot indexes.
-- `/api/system/status` не должен синхронно ждать занятый WAL/compactor stats
-  по 500 ms на каждый процесс. Index WAL snapshot собирается параллельно с
-  коротким timeout; если WAL GenServer занят, статус остаётся доступным как
-  `processRunning=true, status="timeout"` вместо длинного API ответа.
+- `/api/system/status` не должен синхронно ждать занятый WAL/compactor/shard
+  stats по сотням миллисекунд на каждый процесс. Index WAL snapshot собирается
+  параллельно с коротким timeout; если WAL GenServer занят, статус остаётся
+  доступным как `processRunning=true, status="timeout"`, а если занят отдельный
+  shard, он возвращается как `status="unavailable", timeout=true` внутри
+  `shards`.
 - Live canary 2026-06-04:
   - `25/25 @ 60s` подтвердил быстрый status и короткие 2.5-3.5s проходы, но
     дал CPU spikes 39-47%.
@@ -248,6 +266,16 @@ snapshot flush path, чтобы не потерять tombstone/update.
     30-36% на 950+ archiveWriting, но compactor корректно не стартовал при
     delete backlog ~3.5k; поэтому нужен WAL backlog override, а не только
     delete-pressure skip.
+  - Canary `7963608` с live-safe defaults (`10/10 @ 60s`, pressure 30s,
+    backlog override 128MB) подтвердил, что defaults применились и compactor
+    запускается через WAL backlog cap даже при delete queue pressure. При этом
+    gate провален: `sample_43` дал `/api/system/status` 3.95s,
+    `appendAvgUs=11705`, `appendMaxUs=6462588`, после чего `archiveWriting`
+    просел ниже 900. Причина не в размере compaction batch: best-effort append
+    всё ещё наследовал 30s caller timeout из ingest/retention и direct shard
+    append не уважал короткий budget, а stats мог зависать на `Shard.stats/2`.
+    Follow-up fix: hard cap `best_effort_append_timeout_ms=250`, budget-aware
+    direct shard append и bounded per-shard stats.
 
 ## TODO: снятие текущих ограничений
 
@@ -291,12 +319,11 @@ mix test test/sesame_dvr/system_metrics_history_test.exs
 На момент последней проверки проходили:
 
 ```text
-mix test test/sesame_dvr/storage/index_wal_test.exs -> 60 tests, 0 failures
-mix test test/sesame_dvr/storage/index_wal_test.exs test/sesame_dvr/retention \
+mix test test/sesame_dvr/storage/index_wal_test.exs -> 64 tests, 0 failures
+mix test test/sesame_dvr/timelapse/generator_test.exs \
+  test/sesame_dvr/retention/scheduler_test.exs \
+  test/sesame_dvr/web/system_controller_test.exs \
   test/sesame_dvr/ingest/archive_index_queue_test.exs \
-  test/sesame_dvr/ingest/archive_commit_queue_test.exs \
-  test/sesame_dvr/ingest/file_contract_test.exs \
-  test/sesame_dvr/web/system_controller_test.exs test/sesame_dvr/timelapse/generator_test.exs \
-  -> 204 tests, 0 failures
-mix test -> 924 tests, 0 failures
+  -> 81 tests, 0 failures
+mix test -> 928 tests, 0 failures
 ```

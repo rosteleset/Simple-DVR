@@ -371,6 +371,53 @@ defmodule SesameDvr.Storage.IndexWalTest do
              IndexWal.stats(name)
   end
 
+  test "best effort append caps caller timeout for direct shard writes", %{root: root} do
+    old_env = System.get_env("SESAME_DVR_INDEX_WAL_BEST_EFFORT_APPEND_TIMEOUT_MS")
+    System.put_env("SESAME_DVR_INDEX_WAL_BEST_EFFORT_APPEND_TIMEOUT_MS", "25")
+    on_exit(fn -> restore_env("SESAME_DVR_INDEX_WAL_BEST_EFFORT_APPEND_TIMEOUT_MS", old_env) end)
+
+    name = Module.concat(__MODULE__, "BestEffortTimeoutWal#{System.unique_integer([:positive])}")
+    start_supervised!({IndexWal, name: name, root: root, shard_count: 1})
+    shard_pid = wal_shard_pid(name, 0)
+
+    :ok = :sys.suspend(shard_pid)
+
+    try do
+      started_ms = System.monotonic_time(:millisecond)
+
+      assert :ok =
+               IndexWal.append_best_effort(
+                 mutation(:segment_added, generation: 1, filename: "1000.fmp4"),
+                 name: name,
+                 timeout: 30_000
+               )
+
+      assert System.monotonic_time(:millisecond) - started_ms < 500
+    after
+      :sys.resume(shard_pid)
+    end
+  end
+
+  test "stats returns when a shard stats call is unavailable", %{root: root} do
+    name = Module.concat(__MODULE__, "StatsTimeoutWal#{System.unique_integer([:positive])}")
+    start_supervised!({IndexWal, name: name, root: root, shard_count: 1})
+    shard_pid = wal_shard_pid(name, 0)
+
+    :ok = :sys.suspend(shard_pid)
+
+    try do
+      started_ms = System.monotonic_time(:millisecond)
+      stats = IndexWal.stats(name, timeout: 1_000, shard_timeout: 25)
+
+      assert System.monotonic_time(:millisecond) - started_ms < 500
+      assert stats.shardStatsTimeoutMs == 25
+      assert stats.shardStatsTimeouts == 1
+      assert [%{shard: 0, status: "unavailable", timeout: true}] = stats.shards
+    after
+      :sys.resume(shard_pid)
+    end
+  end
+
   test "replay tolerates a partial tail record", %{root: root} do
     good = mutation(:segment_added, generation: 1)
     path = Shard.shard_path(root, 0)
@@ -2883,6 +2930,16 @@ defmodule SesameDvr.Storage.IndexWalTest do
     |> Mutation.index_key()
     |> :erlang.phash2(shard_count)
   end
+
+  defp wal_shard_pid(name, index) do
+    name
+    |> :sys.get_state()
+    |> Map.fetch!(:shards)
+    |> Map.fetch!(index)
+  end
+
+  defp restore_env(name, nil), do: System.delete_env(name)
+  defp restore_env(name, value), do: System.put_env(name, value)
 
   defp segment_added_mutation(volume, camera_name, hour_key, hour_path, unix_ms) do
     filename = "#{unix_ms}.fmp4"

@@ -19,6 +19,9 @@ defmodule SesameDvr.Storage.IndexWal do
   @default_max_record_bytes 0
   @default_max_overlay_heap_bytes 0
   @default_append_group_concurrency 16
+  @default_best_effort_append_timeout_ms 250
+  @default_stats_shard_timeout_ms 100
+  @default_stats_shard_concurrency 16
   @replay_chunk_size 1_048_576
   @compaction_archive_hour_types [
     :segment_added,
@@ -153,7 +156,7 @@ defmodule SesameDvr.Storage.IndexWal do
 
   def append_best_effort(mutations, opts \\ []) do
     server = Keyword.get(opts, :name, __MODULE__)
-    timeout = Keyword.get(opts, :timeout, 1_000)
+    timeout = best_effort_append_timeout(opts)
 
     case running_pid(server) do
       nil ->
@@ -438,7 +441,7 @@ defmodule SesameDvr.Storage.IndexWal do
   def handle_call(:stats, from, state), do: handle_call({:stats, []}, from, state)
 
   def handle_call({:stats, opts}, _from, state) do
-    shard_stats = state.shards |> Map.values() |> Enum.map(&Shard.stats/1)
+    shard_stats = shard_runtime_stats(state.shards, opts)
     checkpoints = Checkpoint.load(state.root)
 
     overlay_opts =
@@ -468,6 +471,8 @@ defmodule SesameDvr.Storage.IndexWal do
        lastAppendAtMs: state.last_append_at_ms,
        lastAppendShards: state.last_append_shards,
        appendGroupConcurrency: state.append_group_concurrency,
+       shardStatsTimeoutMs: stats_shard_timeout(opts),
+       shardStatsTimeouts: Enum.count(shard_stats, &Map.get(&1, :timeout, false)),
        walBacklog: wal_backlog_stats(state, checkpoints),
        replay: state.replay_stats,
        checkpoints: Checkpoint.stats(state.root, checkpoints),
@@ -539,13 +544,14 @@ defmodule SesameDvr.Storage.IndexWal do
 
       {:ok, mutations} ->
         started_us = System.monotonic_time(:microsecond)
+        started_ms = System.monotonic_time(:millisecond)
         groups = Enum.group_by(mutations, &shard_index(&1, target.shard_count))
-        results = append_groups_direct(target, groups)
+        results = append_groups_direct(target, groups, timeout, started_ms)
 
         GenServer.call(
           target.owner_pid,
           {:finish_direct_append, mutations, results, started_us},
-          timeout
+          remaining_timeout_ms(started_ms, timeout)
         )
 
       {:error, _reason} = error ->
@@ -554,14 +560,14 @@ defmodule SesameDvr.Storage.IndexWal do
     end
   end
 
-  defp append_groups_direct(target, groups) when map_size(groups) <= 1 do
+  defp append_groups_direct(target, groups, timeout, started_ms) when map_size(groups) <= 1 do
     Enum.map(groups, fn {index, shard_mutations} ->
       pid = Map.fetch!(target.shards, index)
-      safe_shard_append(pid, shard_mutations)
+      safe_shard_append(pid, shard_mutations, remaining_timeout_ms(started_ms, timeout))
     end)
   end
 
-  defp append_groups_direct(target, groups) do
+  defp append_groups_direct(target, groups, timeout, started_ms) do
     concurrency =
       target.append_group_concurrency
       |> normalize_int(@default_append_group_concurrency)
@@ -573,11 +579,13 @@ defmodule SesameDvr.Storage.IndexWal do
     |> Task.async_stream(
       fn {index, shard_mutations} ->
         pid = Map.fetch!(target.shards, index)
-        {index, safe_shard_append(pid, shard_mutations)}
+
+        {index,
+         safe_shard_append(pid, shard_mutations, remaining_timeout_ms(started_ms, timeout))}
       end,
       max_concurrency: concurrency,
       ordered: false,
-      timeout: 5_100,
+      timeout: task_timeout_ms(remaining_timeout_ms(started_ms, timeout)),
       on_timeout: :kill_task
     )
     |> Enum.map(fn
@@ -586,8 +594,8 @@ defmodule SesameDvr.Storage.IndexWal do
     end)
   end
 
-  defp safe_shard_append(pid, shard_mutations) do
-    Shard.append(pid, shard_mutations)
+  defp safe_shard_append(pid, shard_mutations, timeout) do
+    Shard.append(pid, shard_mutations, timeout)
   catch
     :exit, reason -> {:error, {:index_wal_shard_append_exit, reason}}
   end
@@ -1037,11 +1045,100 @@ defmodule SesameDvr.Storage.IndexWal do
 
   defp overlay_stats(%Overlay{} = overlay, opts), do: Overlay.stats(overlay, opts)
 
-  defp stats_timeout_and_opts(timeout) when is_integer(timeout), do: {timeout, []}
+  defp best_effort_append_timeout(opts) do
+    requested = Keyword.get(opts, :timeout, @default_best_effort_append_timeout_ms)
+    cap = env_int(:best_effort_append_timeout_ms, @default_best_effort_append_timeout_ms)
+
+    # Best-effort WAL mirrors must stay a cheap side path. Ingest/retention
+    # callers may carry required-write timeouts, but those must not turn a mirror
+    # append into a multi-second hot-path wait when a WAL shard is congested.
+    min(normalize_int(requested, @default_best_effort_append_timeout_ms), cap)
+  end
+
+  defp remaining_timeout_ms(_started_ms, :infinity), do: :infinity
+
+  defp remaining_timeout_ms(started_ms, timeout) do
+    timeout
+    |> normalize_int(30_000)
+    |> Kernel.-(System.monotonic_time(:millisecond) - started_ms)
+    |> max(0)
+  end
+
+  defp task_timeout_ms(:infinity), do: :infinity
+  defp task_timeout_ms(timeout), do: max(normalize_int(timeout, 0), 1)
+
+  defp shard_runtime_stats(shards, opts) do
+    timeout = stats_shard_timeout(opts)
+
+    concurrency =
+      opts
+      |> Keyword.get(:shard_concurrency, @default_stats_shard_concurrency)
+      |> normalize_int(@default_stats_shard_concurrency)
+      |> max(1)
+
+    shards
+    |> Enum.sort_by(fn {index, _pid} -> index end)
+    |> Task.async_stream(
+      fn {index, pid} -> safe_shard_stats(index, pid, timeout) end,
+      max_concurrency: concurrency,
+      ordered: true,
+      timeout: task_timeout_ms(timeout + 25),
+      on_timeout: :kill_task
+    )
+    |> Enum.map(fn
+      {:ok, stats} -> stats
+      {:exit, reason} -> unavailable_shard_stats(nil, nil, reason)
+    end)
+  end
+
+  defp safe_shard_stats(index, pid, timeout) do
+    Shard.stats(pid, timeout)
+  catch
+    :exit, reason -> unavailable_shard_stats(index, pid, reason)
+  end
+
+  defp unavailable_shard_stats(index, pid, reason) do
+    %{
+      shard: index,
+      timeout: shard_stats_timeout_reason?(reason),
+      status: "unavailable",
+      running: is_pid(pid) and Process.alive?(pid),
+      error: inspect(reason)
+    }
+  end
+
+  defp shard_stats_timeout_reason?({:timeout, _details}), do: true
+  defp shard_stats_timeout_reason?(:timeout), do: true
+  defp shard_stats_timeout_reason?(_reason), do: false
+
+  defp stats_shard_timeout(opts) do
+    opts
+    |> Keyword.get(:shard_timeout, @default_stats_shard_timeout_ms)
+    |> normalize_int(@default_stats_shard_timeout_ms)
+  end
+
+  defp stats_timeout_and_opts(timeout) when is_integer(timeout) do
+    {timeout, [shard_timeout: min(timeout, @default_stats_shard_timeout_ms)]}
+  end
 
   defp stats_timeout_and_opts(opts) when is_list(opts) do
     timeout = Keyword.get(opts, :timeout, 5_000)
-    {timeout, Keyword.delete(opts, :timeout)}
+
+    shard_timeout =
+      opts
+      |> Keyword.get(:shard_timeout, Keyword.get(opts, :shard_timeout_ms))
+      |> case do
+        nil -> min(normalize_int(timeout, 5_000), @default_stats_shard_timeout_ms)
+        value -> normalize_int(value, @default_stats_shard_timeout_ms)
+      end
+
+    opts =
+      opts
+      |> Keyword.delete(:timeout)
+      |> Keyword.delete(:shard_timeout_ms)
+      |> Keyword.put(:shard_timeout, shard_timeout)
+
+    {timeout, opts}
   end
 
   defp overlay_heap_budget_enabled?(%{max_overlay_heap_bytes: max_bytes}),
