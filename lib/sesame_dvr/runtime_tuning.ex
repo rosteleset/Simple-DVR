@@ -455,6 +455,15 @@ defmodule SesameDvr.RuntimeTuning do
       apply: {:state, CompactorWorker}
     },
     %{
+      key: "max_shards",
+      label: "Max shards",
+      type: :integer,
+      min: 0,
+      state_key: :max_shards,
+      stat_key: :maxShards,
+      apply: {:state, CompactorWorker}
+    },
+    %{
       key: "max_wall_ms",
       label: "Max wall time, ms",
       type: :integer,

@@ -24,17 +24,22 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
   @default_max_mutations 10_000
   @default_max_hours 5
   @default_max_cameras 5
+  @default_max_shards 8
 
   def compact_once(root, opts \\ []) when is_binary(root) and is_list(opts) do
     max_mutations = option_int(opts, :max_mutations, @default_max_mutations)
     max_hours = option_int(opts, :max_hours, @default_max_hours)
     max_cameras = option_int(opts, :max_cameras, @default_max_cameras)
+    max_shards = option_int(opts, :max_shards, @default_max_shards)
     budget = compaction_budget(opts)
     opts = put_write_budget(opts, budget)
     opts = Keyword.merge(opts, max_hours: max_hours, max_cameras: max_cameras)
 
     with {:ok, %{mutations: mutations, overlay: overlay, stats: replay_stats}} <-
-           IndexWal.replay(root, replay_opts(opts, max_mutations, max_hours, max_cameras)),
+           IndexWal.replay(
+             root,
+             replay_opts(opts, max_mutations, max_hours, max_cameras, max_shards)
+           ),
          :ok <- validate_replay_tail(replay_stats),
          :ok <- validate_replay_overlay_budget(replay_stats),
          :ok <- validate_budget(mutations, max_mutations),
@@ -74,7 +79,7 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
 
   defp validate_replay_overlay_budget(_replay_stats), do: :ok
 
-  defp replay_opts(opts, max_mutations, max_hours, max_cameras) do
+  defp replay_opts(opts, max_mutations, max_hours, max_cameras, max_shards) do
     # Hour/camera budgets must stop WAL replay before a mutation enters the overlay.
     # maybe_checkpoint/4 advances shard offsets for the replayed byte prefix, so trimming
     # the plan after replay would be able to checkpoint mutations that were not materialized.
@@ -82,6 +87,7 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       into: :overlay,
       from_checkpoint: true,
       max_mutations: max_mutations,
+      max_shards: max_shards,
       compaction_key_budget: %{max_hours: max_hours, max_cameras: max_cameras}
     ] ++
       Keyword.take(opts, [:max_overlay_heap_bytes, :max_record_bytes, :max_replay_record_bytes])
@@ -95,7 +101,7 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
     end
   end
 
-  defp build_plan(mutations, %Overlay{} = overlay, opts) do
+  defp build_plan(mutations, %Overlay{} = overlay, _opts) do
     with :ok <- validate_supported_mutations(mutations) do
       hour_result =
         mutations
@@ -161,31 +167,22 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
 
         preview_hours = Enum.filter(media_hours, &(&1.namespace == :preview))
         timelapse_hours = Enum.filter(media_hours, &(&1.namespace == :timelapse))
-        max_hours = option_int(opts, :max_hours, @default_max_hours)
-        max_cameras = option_int(opts, :max_cameras, @default_max_cameras)
 
         camera_summaries =
           cameras_by_key |> Map.values() |> Enum.sort_by(&{&1.volume.id, &1.camera})
 
-        cond do
-          length(hours) + length(media_hours) > max_hours ->
-            {:error,
-             {:budget_exhausted,
-              %{hours: length(hours) + length(media_hours), max_hours: max_hours}}}
-
-          length(camera_summaries) > max_cameras ->
-            {:error,
-             {:budget_exhausted, %{cameras: length(camera_summaries), max_cameras: max_cameras}}}
-
-          true ->
-            {:ok,
-             %{
-               hours: hours,
-               camera_summaries: camera_summaries,
-               preview_hours: preview_hours,
-               timelapse_hours: timelapse_hours
-             }}
-        end
+        # max_hours/max_cameras are enforced during WAL replay before a mutation
+        # enters the overlay. Re-checking them here as global run limits would
+        # make multi-shard compaction unsafe for dense nodes: a valid prefix from
+        # two shards can contain more keys than the per-shard budget, while every
+        # checkpoint still advances only over materialized byte prefixes.
+        {:ok,
+         %{
+           hours: hours,
+           camera_summaries: camera_summaries,
+           preview_hours: preview_hours,
+           timelapse_hours: timelapse_hours
+         }}
       end
     end
   end

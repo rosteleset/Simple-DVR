@@ -2043,6 +2043,83 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert materialized_hours |> Map.keys() |> Enum.sort() == hour_keys
   end
 
+  test "compactor key budget is applied per shard so later shards are not starved", %{
+    root: root
+  } do
+    shard_count = 2
+    start_supervised!({IndexWal, root: root, shard_count: shard_count})
+
+    volume = %Volume{
+      id: "archive-compact-shard-budget",
+      root: Path.join(root, "volume-shard-budget")
+    }
+
+    mutations =
+      budgeted_segment_mutations_for_shard(volume, 0, shard_count, 2) ++
+        budgeted_segment_mutations_for_shard(volume, 1, shard_count, 2)
+
+    assert Enum.map(mutations, &(Mutation.normalize!(&1) |> test_shard_index(shard_count))) ==
+             [0, 0, 1, 1]
+
+    assert {:ok, %{mutations: 4}} = IndexWal.append(mutations)
+
+    assert {:ok, result} =
+             IndexWal.compact_once(root,
+               segment_duration: 4,
+               max_mutations: 100,
+               max_hours: 1
+             )
+
+    assert result.checkpointed
+    assert result.checkpointed_shards == 2
+    assert result.hours == 2
+    assert result.replay.compactionKeyBudgetExceeded == true
+
+    checkpointed_shards =
+      result.replay.shards
+      |> Enum.filter(&(&1.completeRecordBytes > 0))
+      |> Enum.map(& &1.shard)
+      |> Enum.sort()
+
+    assert checkpointed_shards == [0, 1]
+
+    assert {:ok, %{mutations: remaining}} = IndexWal.replay(root, from_checkpoint: true)
+    assert length(remaining) == 2
+    assert Enum.map(remaining, &test_shard_index(&1, shard_count)) |> Enum.sort() == [0, 1]
+  end
+
+  test "compactor max_shards bounds multi-shard materialization per run", %{root: root} do
+    shard_count = 2
+    start_supervised!({IndexWal, root: root, shard_count: shard_count})
+
+    volume = %Volume{
+      id: "archive-compact-max-shards",
+      root: Path.join(root, "volume-max-shards")
+    }
+
+    mutations =
+      budgeted_segment_mutations_for_shard(volume, 0, shard_count, 2) ++
+        budgeted_segment_mutations_for_shard(volume, 1, shard_count, 2)
+
+    assert {:ok, %{mutations: 4}} = IndexWal.append(mutations)
+
+    assert {:ok, result} =
+             IndexWal.compact_once(root,
+               segment_duration: 4,
+               max_mutations: 100,
+               max_hours: 1,
+               max_shards: 1
+             )
+
+    assert result.checkpointed
+    assert result.checkpointed_shards == 1
+    assert result.hours == 1
+    assert result.replay.files == 1
+
+    assert {:ok, %{mutations: remaining}} = IndexWal.replay(root, from_checkpoint: true)
+    assert length(remaining) == 3
+  end
+
   test "compactor wall budget stops before checkpointing WAL tail", %{root: root} do
     start_supervised!({IndexWal, root: root, shard_count: 1})
 
@@ -2524,6 +2601,7 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert stats.intervalMs == 60_000
     assert stats.maxHours == 5
     assert stats.maxCameras == 5
+    assert stats.maxShards == 8
     assert stats.maxDeleteQueuePending == 1_000
     assert stats.resumeDeleteQueuePending == 250
     assert stats.pressureIntervalMs == 30_000
@@ -3028,6 +3106,28 @@ defmodule SesameDvr.Storage.IndexWalTest do
     mutation
     |> Mutation.index_key()
     |> :erlang.phash2(shard_count)
+  end
+
+  defp budgeted_segment_mutations_for_shard(%Volume{} = volume, shard, shard_count, count) do
+    Enum.map(1..count, fn index ->
+      budgeted_segment_mutation_for_shard(volume, shard, shard_count, index)
+    end)
+  end
+
+  defp budgeted_segment_mutation_for_shard(%Volume{} = volume, shard, shard_count, index) do
+    base_unix_ms = DateTime.to_unix(~U[2026-06-03 10:00:00Z], :millisecond)
+
+    Enum.find_value(1..10_000, fn attempt ->
+      camera_name = "cam-budget-shard-#{shard}-#{index}-#{attempt}"
+      hour_key = "2026/06/03/10"
+      hour_path = Path.join([volume.root, "segments", camera_name, hour_key])
+      unix_ms = base_unix_ms + index * 1_000 + attempt
+      mutation = segment_added_mutation(volume, camera_name, hour_key, hour_path, unix_ms)
+
+      if mutation |> Mutation.normalize!() |> test_shard_index(shard_count) == shard do
+        mutation
+      end
+    end) || flunk("failed to find mutation for shard #{shard}")
   end
 
   defp wal_shard_pid(name, index) do

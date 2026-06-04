@@ -54,6 +54,7 @@
   - `max_mutations`;
   - `max_hours`;
   - `max_cameras`;
+  - `max_shards`;
   - `max_wall_ms`;
   - `max_written_bytes`.
 - `max_hours` и `max_cameras` применяются как budget на checkpointable WAL
@@ -62,6 +63,12 @@
   для первого включения WAL-first на большом tail: compactor должен сходиться
   несколькими проходами, а не падать `budget_exhausted` и не checkpoint'ить
   нематериализованные часы.
+- В sharded WAL этот prefix-budget применяется локально к каждому shard.
+  Budget-hit внутри `shard-0000` не должен останавливать обход остальных
+  shards, иначе плотный 64-shard узел будет бесконечно compact'ить только
+  первый занятый shard. Чтобы это не превратилось в runaway materialization по
+  всем 64 shards сразу, worker имеет отдельный `max_shards` и выбирает shards с
+  самым большим pending WAL backlog.
 - Archive compaction разделяет запись hour snapshots и обновление camera/volume
   snapshots: `HourIndex` materializes per WAL hour key, затем `CameraIndex`
   upserts batching'ом по volume/camera, а `VolumeIndex` sync использует свежие
@@ -80,12 +87,12 @@
   возвращается `skipped=true, reason=:truncated_replay`; полный refresh
   выполняется на неусечённом проходе, когда compactor догнал tail.
 - Default compaction batch для worker и one-shot compactor снижен до 5 hour
-  keys / 5 camera keys. На node1 с 1017 потоками clean-tail canary показал,
-  что 100-key batch даже без refresh storm даёт слишком длинные проходы и CPU
-  spikes; 25-key и 10-key batch держат WAL backlog в малых MB, но всё ещё дают
-  повторяемые CPU spikes выше live gate. Больше batch можно включать только
-  явными
-  `SESAME_DVR_INDEX_WAL_COMPACTOR_MAX_HOURS/MAX_CAMERAS`.
+  keys / 5 camera keys и дополнительно ограничен `max_shards=8`. На node1 с
+  1017 потоками clean-tail canary показал, что 100-key batch даже без refresh
+  storm даёт слишком длинные проходы и CPU spikes; 25-key и 10-key batch держат
+  WAL backlog в малых MB, но всё ещё дают повторяемые CPU spikes выше live gate.
+  Больше batch можно включать только явными
+  `SESAME_DVR_INDEX_WAL_COMPACTOR_MAX_HOURS/MAX_CAMERAS/MAX_SHARDS`.
 - Compactor worker теперь по умолчанию уважает delete backlog pressure:
   `max_delete_queue_pending=1000`, `resume_delete_queue_pending=250`,
   `pressure_interval_ms=30000`. Это не даёт compactor конкурировать с
@@ -458,6 +465,15 @@ snapshot flush path, чтобы не потерять tombstone/update.
     `materialized.phase_micros.volume_indexes`. Для live write pressure прежние
     5/5 defaults остаются safer, а для maintenance/stop-state нужен отдельный
     профиль compaction batch.
+  - Live catalog-bypass canary на `9cb01fc` при `runtimeOn=1017` подтвердил,
+    что старый `ArchiveCatalogQueue` backlog уходит: `catalog.pending=0`,
+    `walCompactionBypass=true`, `bypassedUpdates` рос, `archiveWriting≈967-973`.
+    Но WAL backlog при defaults `5/5` рос примерно `233MB -> 245MB -> 303MB`,
+    потому что replay останавливал весь compactor run на первом shard после
+    `compactionKeyBudgetExceeded`. Runtime `50/50` только увеличил длительность
+    run до `8-11s`, но всё равно checkpoint'ил один shard и не догонял tail.
+    Fix: budget-hit теперь shard-local, compactor выбирает top pending shards,
+    а отдельный `max_shards` ограничивает общий объём materialization за run.
   - Stop-state delete test после deploy `f2ef0ea` показал отдельный bottleneck:
     крупные file batches удаляются быстро при CPU около 1-5%, но когда остаётся
     только `dir` хвост ниже `fastDrainPending`, очередь чистит его порциями по

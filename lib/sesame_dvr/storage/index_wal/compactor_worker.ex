@@ -21,6 +21,7 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
   @default_max_mutations 10_000
   @default_max_hours 5
   @default_max_cameras 5
+  @default_max_shards 8
   @materialized_total_fields [
     {:deleted_hours, :deletedHours},
     {:upserted_hours, :upsertedHours},
@@ -79,6 +80,7 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
         option_int(opts, :max_mutations, env_int(:max_mutations, @default_max_mutations)),
       max_hours: option_int(opts, :max_hours, env_int(:max_hours, @default_max_hours)),
       max_cameras: option_int(opts, :max_cameras, env_int(:max_cameras, @default_max_cameras)),
+      max_shards: option_int(opts, :max_shards, env_int(:max_shards, @default_max_shards)),
       max_wall_ms: option_int(opts, :max_wall_ms, env_int(:max_wall_ms, 0)),
       max_written_bytes: option_int(opts, :max_written_bytes, env_int(:max_written_bytes, 0)),
       max_pressure_wal_backlog_bytes:
@@ -259,6 +261,7 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
         max_mutations: state.max_mutations,
         max_hours: state.max_hours,
         max_cameras: state.max_cameras,
+        max_shards: state.max_shards,
         max_wall_ms: state.max_wall_ms,
         max_written_bytes: state.max_written_bytes,
         max_overlay_heap_bytes: state.max_overlay_heap_bytes,
@@ -314,6 +317,7 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
       maxMutations: state.max_mutations,
       maxHours: state.max_hours,
       maxCameras: state.max_cameras,
+      maxShards: state.max_shards,
       maxWallMs: state.max_wall_ms,
       maxWrittenBytes: state.max_written_bytes,
       maxOverlayHeapBytes: state.max_overlay_heap_bytes,

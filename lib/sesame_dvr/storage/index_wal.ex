@@ -230,6 +230,7 @@ defmodule SesameDvr.Storage.IndexWal do
     max_record_bytes = replay_max_record_bytes(opts)
     max_overlay_heap_bytes = replay_max_overlay_heap_bytes(opts)
     compaction_key_budget = replay_compaction_key_budget(opts)
+    shard_paths = replay_shard_paths(root, checkpoints, opts)
 
     initial_acc = %{
       mutations: [],
@@ -238,13 +239,13 @@ defmodule SesameDvr.Storage.IndexWal do
     }
 
     {acc, stats, shard_stats, _remaining} =
-      root
-      |> shard_paths()
+      shard_paths
       |> Enum.reduce_while({initial_acc, empty_replay_stats(), [], max_mutations}, fn path,
                                                                                       {acc, stats,
                                                                                        shard_stats,
                                                                                        remaining} ->
         offset = Checkpoint.offset(checkpoints, shard_index_from_path(path))
+        shard_acc = reset_compaction_key_budget(acc, compaction_key_budget)
 
         {acc, file_stats} =
           replay_file_mutations_overlay(
@@ -253,15 +254,18 @@ defmodule SesameDvr.Storage.IndexWal do
             remaining,
             max_record_bytes,
             max_overlay_heap_bytes,
-            acc
+            shard_acc
           )
 
         next_state =
           {acc, merge_replay_stats(stats, file_stats), [file_stats | shard_stats],
            replay_remaining(remaining, file_stats)}
 
-        if Map.get(file_stats, :overlayLimitExceeded, false) or
-             Map.get(file_stats, :compactionKeyBudgetExceeded, false) do
+        # Compaction key budgets are shard-local checkpoint guards, not a global
+        # run stop. A budget hit means "checkpoint this shard only up to the
+        # materialized prefix"; stopping the whole replay here starves later
+        # shards on dense 64-shard nodes where shard-0000 is constantly busy.
+        if Map.get(file_stats, :overlayLimitExceeded, false) do
           {:halt, next_state}
         else
           {:cont, next_state}
@@ -271,7 +275,7 @@ defmodule SesameDvr.Storage.IndexWal do
     stats =
       stats
       |> Map.put(:replayMicros, System.monotonic_time(:microsecond) - started_us)
-      |> Map.put(:files, length(shard_paths(root)))
+      |> Map.put(:files, length(shard_paths))
       |> Map.put(:checkpointedShards, map_size(checkpoints))
       |> Map.put(:shards, Enum.reverse(shard_stats))
       |> put_overlay_replay_stats(acc.overlay, max_overlay_heap_bytes)
@@ -1257,6 +1261,34 @@ defmodule SesameDvr.Storage.IndexWal do
     |> Enum.sort()
   end
 
+  defp replay_shard_paths(root, checkpoints, opts) do
+    paths = shard_paths(root)
+
+    case replay_max_shards(opts) do
+      max_shards when is_integer(max_shards) and max_shards > 0 ->
+        paths
+        |> Enum.sort_by(fn path ->
+          shard = shard_index_from_path(path)
+          {-replay_shard_pending_bytes(path, checkpoints, shard), shard}
+        end)
+        |> Enum.take(max_shards)
+        |> Enum.sort()
+
+      _unbounded ->
+        paths
+    end
+  end
+
+  defp replay_shard_pending_bytes(path, checkpoints, shard) do
+    with {:ok, stat} <- RawFileIO.stat(path),
+         file_bytes when is_integer(file_bytes) <- Map.get(stat, :size) do
+      checkpointed_bytes = min(Checkpoint.offset(checkpoints, shard), file_bytes)
+      max(file_bytes - checkpointed_bytes, 0)
+    else
+      _error -> 0
+    end
+  end
+
   defp replay_checkpoints(root, opts) do
     if Keyword.get(opts, :from_checkpoint, false), do: Checkpoint.load(root), else: %{}
   end
@@ -1626,6 +1658,21 @@ defmodule SesameDvr.Storage.IndexWal do
     end
   end
 
+  defp reset_compaction_key_budget(acc, nil), do: acc
+
+  defp reset_compaction_key_budget(acc, budget) when is_map(budget) do
+    %{acc | compaction_key_budget: fresh_compaction_key_budget(budget)}
+  end
+
+  defp fresh_compaction_key_budget(%{max_hours: max_hours, max_cameras: max_cameras}) do
+    %{
+      max_hours: max_hours,
+      max_cameras: max_cameras,
+      hour_keys: MapSet.new(),
+      camera_keys: MapSet.new()
+    }
+  end
+
   defp reserve_compaction_key_budget(%{compaction_key_budget: nil} = acc, _mutation),
     do: {:cont, acc}
 
@@ -1781,6 +1828,13 @@ defmodule SesameDvr.Storage.IndexWal do
   defp replay_max_mutations(opts) do
     case Keyword.get(opts, :max_mutations) do
       value when is_integer(value) and value >= 0 -> value
+      _unbounded -> nil
+    end
+  end
+
+  defp replay_max_shards(opts) do
+    case Keyword.get(opts, :max_shards) do
+      value when is_integer(value) and value > 0 -> value
       _unbounded -> nil
     end
   end
