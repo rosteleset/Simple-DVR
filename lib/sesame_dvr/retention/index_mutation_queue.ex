@@ -139,6 +139,9 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
          ),
        retry_delay_ms: option_int(opts, :retry_delay_ms, @retry_delay_ms, 0),
        flushes: 0,
+       last_flush_ms: 0,
+       max_flush_ms: 0,
+       flush_ms_total: 0,
        failures: 0,
        applied_mutations: 0,
        upserted_hours: 0,
@@ -237,7 +240,10 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
        walMirrorSegmentDeletes: state.wal_mirror_segment_deletes,
        walMirrorHourSummaries: state.wal_mirror_hour_summaries,
        flushDelayMs: state.flush_delay_ms,
-       forceFlushMs: state.force_flush_ms
+       forceFlushMs: state.force_flush_ms,
+       lastFlushMs: state.last_flush_ms,
+       maxFlushMs: state.max_flush_ms,
+       flushMsTotal: state.flush_ms_total
      }, state}
   end
 
@@ -400,6 +406,7 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   end
 
   defp flush_mutations(%{mutations: mutations} = state) do
+    started_ms = System.monotonic_time(:millisecond)
     mutations = mutations |> Map.values() |> Enum.sort_by(&mutation_key/1)
 
     case apply_mutations(mutations, state) do
@@ -408,16 +415,26 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
           :ok ->
             {:ok,
              state
+             |> record_flush_duration(started_ms)
              |> apply_diagnostics(diagnostics)
              |> Map.merge(%{mutations: %{}, dirty_since_ms: nil, flushes: state.flushes + 1})}
 
           {:error, _reason} = error ->
-            {error, state}
+            {error, record_flush_duration(state, started_ms)}
         end
 
       {:error, _reason} = error ->
-        {error, state}
+        {error, record_flush_duration(state, started_ms)}
     end
+  end
+
+  defp record_flush_duration(state, started_ms) when is_integer(started_ms) do
+    elapsed_ms = max(System.monotonic_time(:millisecond) - started_ms, 0)
+
+    state
+    |> Map.put(:last_flush_ms, elapsed_ms)
+    |> Map.update!(:max_flush_ms, &max(&1, elapsed_ms))
+    |> Map.update!(:flush_ms_total, &(&1 + elapsed_ms))
   end
 
   defp apply_mutations(mutations, state) do
@@ -911,7 +928,10 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
         walMirrorHourSummaries: sum_stats(stats, :walMirrorHourSummaries),
         shardCount: length(stats),
         flushDelayMs: max_stats(stats, :flushDelayMs),
-        forceFlushMs: max_stats(stats, :forceFlushMs)
+        forceFlushMs: max_stats(stats, :forceFlushMs),
+        lastFlushMs: max_stats(stats, :lastFlushMs),
+        maxFlushMs: max_stats(stats, :maxFlushMs),
+        flushMsTotal: sum_stats(stats, :flushMsTotal)
       }
       |> maybe_put_shard_stats(stats, include_shards?)
 

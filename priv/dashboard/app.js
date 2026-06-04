@@ -505,7 +505,7 @@
           ["Commit pending", formatCount(writeQueue.commitQueue && writeQueue.commitQueue.pending)],
           ["Index pending", writeQueueIndexText(writeQueue.indexQueue)],
           ["Catalog pending", writeQueueCatalogText(writeQueue.catalogQueue)],
-          ["Catalog flushes", formatCount(writeQueue.catalogQueue && writeQueue.catalogQueue.catalogFlushes)],
+          ["Catalog flushes", writeQueueCatalogFlushText(writeQueue.catalogQueue)],
           ["Failures", writeQueueFailuresText(writeQueue)]
         ]
       )
@@ -724,10 +724,13 @@
   function retentionIndexFlushText(queue) {
     return [
       `${formatCount(queue.flushes)} flushes`,
+      queue.lastFlushMs != null ? `last ${formatMs(queue.lastFlushMs)}` : null,
+      queue.maxFlushMs != null ? `max ${formatMs(queue.maxFlushMs)}` : null,
+      queue.flushMsTotal != null ? `total ${formatMs(queue.flushMsTotal)}` : null,
       `${formatMs(queue.flushDelayMs)} delay`,
       `${formatMs(queue.forceFlushMs)} force`,
       `${formatCount(queue.failures)} failures`
-    ].join(" · ");
+    ].filter(Boolean).join(" · ");
   }
 
   function retentionWalModeText(queue) {
@@ -779,7 +782,18 @@
       `${formatCount(queue.pending)} total`,
       `${formatCount(queue.queuedPending)} queued`,
       `${formatCount(queue.activeFlushPending)} active flush`,
+      (queue.flushRunning || (numberOrNull(queue.activeFlushMs) || 0) > 0) ? `active ${formatMs(queue.activeFlushMs)}` : null,
       queue.flushDelayMs != null ? `${formatMs(queue.flushDelayMs)} delay` : null
+    ].filter(Boolean).join(" · ");
+  }
+
+  function writeQueueCatalogFlushText(queue) {
+    if (!queue) return "-";
+    return [
+      `${formatCount(queue.catalogFlushes)} flushes`,
+      queue.lastFlushMs != null ? `last ${formatMs(queue.lastFlushMs)}` : null,
+      queue.maxFlushMs != null ? `max ${formatMs(queue.maxFlushMs)}` : null,
+      queue.flushMsTotal != null ? `total ${formatMs(queue.flushMsTotal)}` : null
     ].filter(Boolean).join(" · ");
   }
 

@@ -865,6 +865,11 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert after_stats.walMirrorHourDeletes - before_stats.walMirrorHourDeletes == 1
     assert after_stats.walMirrorSegmentDeletes - before_stats.walMirrorSegmentDeletes == 1
     assert after_stats.walMirrorHourSummaries - before_stats.walMirrorHourSummaries == 1
+    assert is_integer(after_stats.lastFlushMs)
+    assert is_integer(after_stats.maxFlushMs)
+    assert is_integer(after_stats.flushMsTotal)
+    assert after_stats.maxFlushMs >= after_stats.lastFlushMs
+    assert after_stats.flushMsTotal >= after_stats.lastFlushMs
 
     assert {:ok, overlay, %{mutations: mutation_count}} = IndexWal.replay_overlay(root)
     assert mutation_count == 3

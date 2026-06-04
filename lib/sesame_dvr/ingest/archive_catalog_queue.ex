@@ -200,6 +200,9 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
          ),
        retry_delay_ms: option_ms(opts, :retry_delay_ms, @retry_delay_ms, 0),
        flushes: 0,
+       last_flush_ms: 0,
+       max_flush_ms: 0,
+       flush_ms_total: 0,
        failures: 0,
        last_heap_shrink_ms: nil,
        heap_shrink_timer_ref: nil
@@ -276,6 +279,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   def handle_call(:stats, _from, state) do
     pending = catalog_updates_pending(state.catalog_updates)
     active_pending = catalog_updates_pending(state.flush_inflight_updates)
+    active_flush_ms = active_flush_ms(state)
 
     {:reply,
      %{
@@ -290,6 +294,10 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        catalogFlushes: state.flushes,
        catalogFlushDelayMs: state.catalog_flush_delay_ms,
        catalogForceFlushMs: state.catalog_force_flush_ms,
+       lastFlushMs: state.last_flush_ms,
+       maxFlushMs: state.max_flush_ms,
+       flushMsTotal: state.flush_ms_total,
+       activeFlushMs: active_flush_ms,
        catalogFlushMaxUpdates: state.catalog_flush_max_updates,
        catalogFlushShardMaxUpdates: catalog_flush_shard_max_updates(state),
        volumeIndexFlushMs: state.volume_index_flush_ms,
@@ -448,6 +456,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     state =
       state
       |> cancel_catalog_flush_down()
+      |> record_flush_duration()
       |> Map.merge(%{
         flush_task_pid: nil,
         flush_task_ref: nil,
@@ -496,6 +505,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       state
       |> cancel_catalog_flush_down()
       |> reply_flush_waiters({:error, reason})
+      |> record_flush_duration()
       |> Map.merge(%{
         catalog_updates: requeued_updates,
         dirty_since_ms: state.dirty_since_ms || System.monotonic_time(:millisecond),
@@ -512,6 +522,25 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   end
 
   defp finish_catalog_flush(state, other), do: finish_catalog_flush(state, {:error, other})
+
+  defp record_flush_duration(%{flush_inflight_started_ms: started_ms} = state)
+       when is_integer(started_ms) do
+    elapsed_ms = max(System.monotonic_time(:millisecond) - started_ms, 0)
+
+    state
+    |> Map.put(:last_flush_ms, elapsed_ms)
+    |> Map.update!(:max_flush_ms, &max(&1, elapsed_ms))
+    |> Map.update!(:flush_ms_total, &(&1 + elapsed_ms))
+  end
+
+  defp record_flush_duration(state), do: state
+
+  defp active_flush_ms(%{flush_inflight_started_ms: started_ms})
+       when is_integer(started_ms) do
+    max(System.monotonic_time(:millisecond) - started_ms, 0)
+  end
+
+  defp active_flush_ms(_state), do: 0
 
   defp flush_catalog_updates_with_global_lock(updates) do
     :global.trans(
@@ -784,6 +813,10 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       shardCount: length(stats),
       catalogFlushDelayMs: max_stats(stats, :catalogFlushDelayMs),
       catalogForceFlushMs: max_stats(stats, :catalogForceFlushMs),
+      lastFlushMs: max_stats(stats, :lastFlushMs),
+      maxFlushMs: max_stats(stats, :maxFlushMs),
+      flushMsTotal: sum_stats(stats, :flushMsTotal),
+      activeFlushMs: max_stats(stats, :activeFlushMs),
       catalogFlushMaxUpdates: max_stats(stats, :catalogFlushMaxUpdates),
       catalogFlushShardMaxUpdates: max_stats(stats, :catalogFlushShardMaxUpdates),
       volumeIndexFlushMs: max_stats(stats, :volumeIndexFlushMs),

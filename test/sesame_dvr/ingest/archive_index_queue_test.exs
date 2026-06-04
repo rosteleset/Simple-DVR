@@ -324,6 +324,10 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     assert %{
              catalogFlushDelayMs: 600_000,
              catalogForceFlushMs: 1_200_000,
+             lastFlushMs: 0,
+             maxFlushMs: 0,
+             flushMsTotal: 0,
+             activeFlushMs: 0,
              catalogFlushMaxUpdates: 1_000,
              catalogFlushShardMaxUpdates: 1_000,
              walCompactionBypass: false,
@@ -396,6 +400,13 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
                _other -> false
              end
            end)
+
+    stats = GenServer.call(pid, :stats)
+    assert is_integer(stats.lastFlushMs)
+    assert is_integer(stats.maxFlushMs)
+    assert is_integer(stats.flushMsTotal)
+    assert stats.maxFlushMs >= stats.lastFlushMs
+    assert stats.flushMsTotal >= stats.lastFlushMs
 
     assert_camera_index_ready(volume, "cam-threshold-1", "2024/06/15/19")
     assert_camera_index_ready(volume, "cam-threshold-2", "2024/06/15/19")
