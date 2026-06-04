@@ -52,6 +52,9 @@
     historyDeleteQueuePendingCurrent: document.getElementById("history-delete-queue-pending-current"),
     historyDeleteQueueActiveCurrent: document.getElementById("history-delete-queue-active-current"),
     historyDeleteQueueWorkersCurrent: document.getElementById("history-delete-queue-workers-current"),
+    historyWriteQueueTargetWaitCurrent: document.getElementById("history-write-queue-target-wait-current"),
+    historyWriteQueueTargetMailboxCurrent: document.getElementById("history-write-queue-target-mailbox-current"),
+    historyWriteQueueCommitPendingCurrent: document.getElementById("history-write-queue-commit-pending-current"),
     historyStorageTotalCurrent: document.getElementById("history-storage-total-current"),
     historyStorageUsedCurrent: document.getElementById("history-storage-used-current"),
     historyStorageMaxUsedCurrent: document.getElementById("history-storage-max-used-current"),
@@ -69,6 +72,7 @@
     historyDiskNote: document.getElementById("history-disk-note"),
     historyDiskFlowNote: document.getElementById("history-disk-flow-note"),
     historyDeleteQueueNote: document.getElementById("history-delete-queue-note"),
+    historyWriteQueueNote: document.getElementById("history-write-queue-note"),
     historyStoragePressureNote: document.getElementById("history-storage-pressure-note"),
     historyStreamCountNote: document.getElementById("history-stream-count-note"),
     networkHistoryChart: document.getElementById("network-history-chart"),
@@ -78,6 +82,7 @@
     diskHistoryChart: document.getElementById("disk-history-chart"),
     diskFlowHistoryChart: document.getElementById("disk-flow-history-chart"),
     retentionBacklogHistoryChart: document.getElementById("retention-backlog-history-chart"),
+    writeQueueHistoryChart: document.getElementById("write-queue-history-chart"),
     storagePressureHistoryChart: document.getElementById("storage-pressure-history-chart"),
     streamCountHistoryChart: document.getElementById("stream-count-history-chart"),
     hostSummary: document.getElementById("host-summary"),
@@ -295,6 +300,9 @@
     setText(els.historyDeleteQueuePendingCurrent, formatCount(latest.deleteQueuePendingTasks));
     setText(els.historyDeleteQueueActiveCurrent, formatCount(latest.deleteQueueActiveTasks));
     setText(els.historyDeleteQueueWorkersCurrent, formatCount(latest.deleteQueueActiveWorkers));
+    setText(els.historyWriteQueueTargetWaitCurrent, formatMs(latest.writeQueueTargetAvgWaitMs));
+    setText(els.historyWriteQueueTargetMailboxCurrent, formatCount(latest.writeQueueTargetMailboxPending));
+    setText(els.historyWriteQueueCommitPendingCurrent, formatCount(latest.writeQueueCommitPending));
     setText(els.historyStorageTotalCurrent, formatBytes(latest.storageTotalBytes));
     setText(els.historyStorageUsedCurrent, formatBytes(historyStorageUsedBytes(latest)));
     setText(els.historyStorageMaxUsedCurrent, formatPercent(latest.storageMaxVolumeUsedPercent));
@@ -317,6 +325,7 @@
     renderDiskDetails(els.historyDiskNote, latestDisks, diskSeries);
     setText(els.historyDiskFlowNote, historyDiskFlowNote(latest));
     setText(els.historyDeleteQueueNote, historyDeleteQueueNote(latest));
+    setText(els.historyWriteQueueNote, historyWriteQueueNote(latest));
     setText(els.historyStoragePressureNote, historyStoragePressureNote(latest));
     setText(els.historyStreamCountNote, historyStreamCountNote(latest));
 
@@ -370,6 +379,17 @@
         { key: "deleteQueueActiveTasks", label: "Active tasks", color: "#2aa876", format: formatCount },
         { key: "deleteQueueActiveWorkers", label: "Workers", color: "#7c5cff", format: formatCount },
         { key: "deleteQueueFailuresPerSecond", label: "Failures/s", color: "#d6534a", format: formatRate, dash: [5, 4] }
+      ]
+    });
+    drawTimeChart(els.writeQueueHistoryChart, samples, {
+      unit: "ms / tasks",
+      series: [
+        { key: "writeQueueTargetAvgWaitMs", label: "Target wait avg", color: "#b96500", format: formatMs },
+        { key: "writeQueueTargetMailboxPending", label: "Target mailbox", color: "#5b84ff", format: formatCount },
+        { key: "writeQueueCommitPending", label: "Commit pending", color: "#2aa876", format: formatCount },
+        { key: "writeQueueIndexPending", label: "Index pending", color: "#7c5cff", format: formatCount },
+        { key: "writeQueueCatalogPending", label: "Catalog pending", color: "#8b949e", format: formatCount },
+        { key: "writeQueueTargetTimeoutsPerSecond", label: "Timeouts/s", color: "#d6534a", format: formatNumber, dash: [5, 4] }
       ]
     });
     drawTimeChart(els.storagePressureHistoryChart, samples, {
@@ -964,6 +984,20 @@
       `workers ${formatCount(row.deleteQueueActiveWorkers)}`,
       `retries ${formatCount(row.deleteQueueRetries)}`,
       `failures ${formatCount(row.deleteQueueFailures)}`
+    ].join(" · ");
+  }
+
+  function historyWriteQueueNote(row) {
+    if (!row) return "-";
+
+    return [
+      `target req/s ${formatNumber(row.writeQueueTargetRequestsPerSecond)}`,
+      `target wait ${formatMs(row.writeQueueTargetAvgWaitMs)} avg / ${formatMs(row.writeQueueTargetMaxWaitMs)} max`,
+      `target mailbox ${formatCount(row.writeQueueTargetMailboxPending)} / ${formatCount(row.writeQueueTargetMaxMailboxPending)} max`,
+      `commit ${formatCount(row.writeQueueCommitPending)} pending`,
+      `index ${formatCount(row.writeQueueIndexPending)} pending`,
+      `catalog ${formatCount(row.writeQueueCatalogPending)} pending`,
+      `timeouts/s ${formatNumber(row.writeQueueTargetTimeoutsPerSecond)}`
     ].join(" · ");
   }
 
@@ -2371,6 +2405,10 @@
 
   function formatMsPerSecond(value) {
     return value == null ? "-" : `${formatNumber(value)} ms/s`;
+  }
+
+  function formatMs(value) {
+    return value == null ? "-" : `${formatNumber(value)} ms`;
   }
 
   function formatNumber(value) {

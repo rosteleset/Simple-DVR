@@ -1344,6 +1344,10 @@ defmodule SesameDvr.Native.FFmpegIngest do
       inputReadNs: non_negative_int(get_stat(stats, "inputReadNs")),
       timestampNormalizeNs: non_negative_int(get_stat(stats, "timestampNormalizeNs")),
       writePacketNs: non_negative_int(get_stat(stats, "writePacketNs")),
+      archiveTargetRequests: non_negative_int(get_stat(stats, "archiveTargetRequests")),
+      archiveTargetWaitNs: non_negative_int(get_stat(stats, "archiveTargetWaitNs")),
+      archiveTargetTimeouts: non_negative_int(get_stat(stats, "archiveTargetTimeouts")),
+      archiveTargetMaxWaitNs: non_negative_int(get_stat(stats, "archiveTargetMaxWaitNs")),
       finishNs: non_negative_int(get_stat(stats, "finishNs")),
       lastPacketUnixMs: zero_to_nil(get_stat(stats, "lastPacketUnixMs")),
       metadata: decode_metadata(get_stat(stats, "metadata"))

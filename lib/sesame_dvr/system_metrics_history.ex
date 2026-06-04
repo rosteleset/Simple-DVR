@@ -48,6 +48,24 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "deleteQueuePendingTasks",
                  "deleteQueueQueuedTasks",
                  "deleteQueueRetries",
+                 "writeQueueCatalogActiveFlushPending",
+                 "writeQueueCatalogFailures",
+                 "writeQueueCatalogPending",
+                 "writeQueueCatalogQueuedPending",
+                 "writeQueueCommitFailures",
+                 "writeQueueCommitMailboxPending",
+                 "writeQueueCommitPending",
+                 "writeQueueCommitProcessed",
+                 "writeQueueIndexCatalogUpdatesPending",
+                 "writeQueueIndexFailures",
+                 "writeQueueIndexPending",
+                 "writeQueueTargetAvgWaitMs",
+                 "writeQueueTargetMailboxPending",
+                 "writeQueueTargetMaxMailboxPending",
+                 "writeQueueTargetMaxWaitMs",
+                 "writeQueueTargetRequestsPerSecond",
+                 "writeQueueTargetTimeoutsPerSecond",
+                 "writeQueueTargetWaitMsPerSecond",
                  "retentionWalMirrorHourDeletes",
                  "retentionWalMirrorHourDeletesPerSecond",
                  "retentionWalMirrorHourSummaries",
@@ -165,6 +183,11 @@ defmodule SesameDvr.SystemMetricsHistory do
     network = map_value(snapshot, :network)
     disks = map_list(snapshot, :disks)
     disk_flow = map_value(snapshot, :diskFlow)
+    write_queue = map_value(snapshot, :writeQueue)
+    write_target_broker = map_value(write_queue, :targetBroker)
+    write_commit_queue = map_value(write_queue, :commitQueue)
+    write_index_queue = map_value(write_queue, :indexQueue)
+    write_catalog_queue = map_value(write_queue, :catalogQueue)
     retention = map_value(snapshot, :retention)
     delete_queue = map_value(retention, :deleteQueue)
     index_mutation_queue = map_value(retention, :indexMutationQueue)
@@ -396,6 +419,35 @@ defmodule SesameDvr.SystemMetricsHistory do
           map_value(previous_sample, :unixMs)
         ),
       deleteQueueRetries: integer_value(map_value(delete_queue, :retries)),
+      writeQueueTargetRequestsPerSecond:
+        number_value(get_in_map(ingest_profile, [:summary, :totalArchiveTargetRequestsPerSecond])),
+      writeQueueTargetWaitMsPerSecond:
+        number_value(get_in_map(ingest_profile, [:summary, :totalArchiveTargetWaitMsPerSecond])),
+      writeQueueTargetAvgWaitMs:
+        number_value(get_in_map(ingest_profile, [:summary, :totalArchiveTargetAvgWaitMs])),
+      writeQueueTargetMaxWaitMs:
+        number_value(get_in_map(ingest_profile, [:summary, :archiveTargetMaxWaitMs])),
+      writeQueueTargetTimeoutsPerSecond:
+        number_value(get_in_map(ingest_profile, [:summary, :totalArchiveTargetTimeoutsPerSecond])),
+      writeQueueTargetMailboxPending:
+        integer_value(map_value(write_target_broker, :mailboxPending)),
+      writeQueueTargetMaxMailboxPending:
+        integer_value(map_value(write_target_broker, :maxMailboxPending)),
+      writeQueueCommitPending: integer_value(map_value(write_commit_queue, :pending)),
+      writeQueueCommitMailboxPending:
+        integer_value(map_value(write_commit_queue, :mailboxPending)),
+      writeQueueCommitProcessed: integer_value(map_value(write_commit_queue, :processed)),
+      writeQueueCommitFailures: integer_value(map_value(write_commit_queue, :failures)),
+      writeQueueIndexPending: integer_value(map_value(write_index_queue, :pending)),
+      writeQueueIndexCatalogUpdatesPending:
+        integer_value(map_value(write_index_queue, :catalogUpdatesPending)),
+      writeQueueIndexFailures: integer_value(map_value(write_index_queue, :failures)),
+      writeQueueCatalogPending: integer_value(map_value(write_catalog_queue, :pending)),
+      writeQueueCatalogQueuedPending:
+        integer_value(map_value(write_catalog_queue, :queuedPending)),
+      writeQueueCatalogActiveFlushPending:
+        integer_value(map_value(write_catalog_queue, :activeFlushPending)),
+      writeQueueCatalogFailures: integer_value(map_value(write_catalog_queue, :failures)),
       retentionWalMirrorMutations:
         integer_value(map_value(index_mutation_queue, :walMirrorMutations)),
       retentionWalMirrorMutationsPerSecond:
@@ -738,6 +790,13 @@ defmodule SesameDvr.SystemMetricsHistory do
       :retentionWalMirrorSegmentDeletesPerSecond,
       :retentionWalMirrorHourSummariesPerSecond,
       :deleteQueuePendingTasks,
+      :writeQueueTargetMailboxPending,
+      :writeQueueTargetMaxMailboxPending,
+      :writeQueueCommitPending,
+      :writeQueueIndexPending,
+      :writeQueueCatalogPending,
+      :writeQueueTargetAvgWaitMs,
+      :writeQueueTargetMaxWaitMs,
       :storageMaxVolumeUsedPercent,
       :storageVolumesAboveHighWatermark
     ]
@@ -826,6 +885,24 @@ defmodule SesameDvr.SystemMetricsHistory do
         deleteQueuePendingTasks: nil,
         deleteQueueQueuedTasks: nil,
         deleteQueueRetries: nil,
+        writeQueueCatalogActiveFlushPending: nil,
+        writeQueueCatalogFailures: nil,
+        writeQueueCatalogPending: nil,
+        writeQueueCatalogQueuedPending: nil,
+        writeQueueCommitFailures: nil,
+        writeQueueCommitMailboxPending: nil,
+        writeQueueCommitPending: nil,
+        writeQueueCommitProcessed: nil,
+        writeQueueIndexCatalogUpdatesPending: nil,
+        writeQueueIndexFailures: nil,
+        writeQueueIndexPending: nil,
+        writeQueueTargetAvgWaitMs: nil,
+        writeQueueTargetMailboxPending: nil,
+        writeQueueTargetMaxMailboxPending: nil,
+        writeQueueTargetMaxWaitMs: nil,
+        writeQueueTargetRequestsPerSecond: nil,
+        writeQueueTargetTimeoutsPerSecond: nil,
+        writeQueueTargetWaitMsPerSecond: nil,
         retentionWalMirrorMutations: nil,
         retentionWalMirrorMutationsPerSecond: nil,
         retentionWalMirrorHourDeletes: nil,
@@ -1365,6 +1442,9 @@ defmodule SesameDvr.SystemMetricsHistory do
   defp integer_value(value) when is_integer(value), do: value
   defp integer_value(value) when is_float(value), do: round(value)
   defp integer_value(_value), do: nil
+
+  defp number_value(value) when is_number(value), do: value
+  defp number_value(_value), do: nil
 
   defp map_list(nil, _key), do: []
 

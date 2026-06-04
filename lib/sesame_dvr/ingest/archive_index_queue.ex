@@ -74,12 +74,17 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
         %{pending: 0, running: false}
 
       shards ->
-        catalog_timeout = Keyword.get(opts, :catalog_timeout, stats_catalog_timeout(timeout))
+        stats =
+          shards
+          |> call_shards(:stats, timeout, &shard_stats_fallback/2)
+          |> aggregate_stats()
 
-        shards
-        |> call_shards(:stats, timeout, &shard_stats_fallback/2)
-        |> aggregate_stats()
-        |> merge_catalog_queue_stats(ArchiveCatalogQueue.stats(catalog_timeout))
+        if Keyword.get(opts, :include_catalog_queue, true) do
+          catalog_timeout = Keyword.get(opts, :catalog_timeout, stats_catalog_timeout(timeout))
+          merge_catalog_queue_stats(stats, ArchiveCatalogQueue.stats(catalog_timeout))
+        else
+          stats
+        end
     end
   end
 

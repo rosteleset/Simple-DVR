@@ -7,6 +7,10 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.EdgeAgents
+  alias SesameDvr.Ingest.ArchiveCatalogQueue
+  alias SesameDvr.Ingest.ArchiveCommitQueue
+  alias SesameDvr.Ingest.ArchiveIndexQueue
+  alias SesameDvr.Ingest.ArchiveTargetBroker
   alias SesameDvr.Ingest.PushSessionRegistry
   alias SesameDvr.Retention.DeleteQueue, as: RetentionDeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue, as: RetentionIndexMutationQueue
@@ -22,6 +26,7 @@ defmodule SesameDvr.SystemMetrics do
   @cache_table __MODULE__.Cache
   @snapshot_cache_ttl_ms 5_000
   @disk_snapshot_cache_ttl_ms 10_000
+  @write_queue_snapshot_timeout_ms 200
   @retention_queue_snapshot_timeout_ms 500
   @index_wal_snapshot_timeout_ms 75
   @live_ingest_activity_window_ms 30_000
@@ -99,11 +104,56 @@ defmodule SesameDvr.SystemMetrics do
       network: network_snapshot(),
       disks: disk_snapshot(opts),
       diskFlow: DiskFlowMetrics.counters(),
+      writeQueue: write_queue_snapshot(),
       indexWal: index_wal_snapshot(opts),
       retention: retention_snapshot(opts),
       edgeAgents: edge_agent_snapshot(),
       archiveOrphans: archive_orphan_snapshot(opts)
     }
+  end
+
+  defp write_queue_snapshot do
+    deadline_ms =
+      System.monotonic_time(:millisecond) + @write_queue_snapshot_timeout_ms + 150
+
+    [
+      targetBroker: fn -> ArchiveTargetBroker.stats(@write_queue_snapshot_timeout_ms) end,
+      commitQueue: fn -> ArchiveCommitQueue.stats(@write_queue_snapshot_timeout_ms) end,
+      indexQueue: fn ->
+        ArchiveIndexQueue.stats(@write_queue_snapshot_timeout_ms, include_catalog_queue: false)
+      end,
+      catalogQueue: fn -> ArchiveCatalogQueue.stats(@write_queue_snapshot_timeout_ms) end
+    ]
+    |> Enum.map(fn {key, stats_fun} ->
+      {key, Task.async(fn -> write_queue_stats(stats_fun) end)}
+    end)
+    |> Enum.map(fn {key, task} ->
+      {key, await_write_queue_stats(task, deadline_ms)}
+    end)
+    |> Map.new()
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
+  defp write_queue_stats(stats_fun) do
+    stats_fun.()
+    |> json_safe()
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
+  defp await_write_queue_stats(task, deadline_ms) do
+    timeout_ms = max(deadline_ms - System.monotonic_time(:millisecond), 0)
+
+    case Task.yield(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, stats} -> stats
+      {:exit, _reason} -> %{status: "unavailable"}
+      nil -> %{status: "timeout"}
+    end
   end
 
   defp index_wal_snapshot(opts) do

@@ -105,6 +105,67 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.totalPacketsPerSecond == 0
   end
 
+  test "summarizes archive target wait metrics from native ingest stats" do
+    camera = %Camera{
+      name: "ingest_profile_target_wait_cam_#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid/profile-target-wait"
+    }
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      RuntimeState.clear_status(camera.name)
+      :persistent_term.erase({IngestProfiler, :usage_cache})
+      :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
+      :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
+      :persistent_term.erase({IngestProfiler, :usage_aggregate_cpu_cache})
+    end)
+
+    :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
+
+    RuntimeState.put_status(camera.name, %{
+      enabled: true,
+      running: true,
+      ingest_producer: "ffmpeg_nif",
+      native_thread_id: 999_999_994,
+      native_thread_name: "dvr:test-target-wait",
+      ingest_stats: %{
+        packetsTotal: 10,
+        archiveTargetRequests: 10,
+        archiveTargetWaitNs: 100_000_000,
+        archiveTargetTimeouts: 0,
+        archiveTargetMaxWaitNs: 30_000_000
+      }
+    })
+
+    _first = IngestProfiler.profile(include_cpu: false, include_streams: false)
+    Process.sleep(5)
+
+    RuntimeState.put_status(camera.name, %{
+      enabled: true,
+      running: true,
+      ingest_producer: "ffmpeg_nif",
+      native_thread_id: 999_999_994,
+      native_thread_name: "dvr:test-target-wait",
+      ingest_stats: %{
+        packetsTotal: 20,
+        archiveTargetRequests: 14,
+        archiveTargetWaitNs: 180_000_000,
+        archiveTargetTimeouts: 1,
+        archiveTargetMaxWaitNs: 50_000_000
+      }
+    })
+
+    profile = IngestProfiler.profile(include_cpu: false, include_streams: false)
+
+    assert profile.summary.totalArchiveTargetRequestsPerSecond > 0
+    assert profile.summary.totalArchiveTargetWaitMsPerSecond > 0
+    assert_in_delta profile.summary.totalArchiveTargetAvgWaitMs, 20.0, 0.001
+    assert profile.summary.totalArchiveTargetTimeoutsPerSecond > 0
+    assert profile.summary.archiveTargetMaxWaitMs == 50.0
+  end
+
   test "can collect summary without per-stream proc cpu reads" do
     camera = %Camera{
       name: "ingest_profile_no_cpu_cam_#{System.unique_integer([:positive])}",

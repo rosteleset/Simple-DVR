@@ -367,6 +367,10 @@ struct IngestStats {
     input_read_ns: AtomicU64,
     timestamp_normalize_ns: AtomicU64,
     write_packet_ns: AtomicU64,
+    archive_target_requests: AtomicU64,
+    archive_target_wait_ns: AtomicU64,
+    archive_target_timeouts: AtomicU64,
+    archive_target_max_wait_ns: AtomicU64,
     finish_ns: AtomicU64,
     started_unix_ms: AtomicU64,
     last_packet_unix_ms: AtomicU64,
@@ -423,6 +427,10 @@ impl IngestStats {
             input_read_ns: AtomicU64::new(0),
             timestamp_normalize_ns: AtomicU64::new(0),
             write_packet_ns: AtomicU64::new(0),
+            archive_target_requests: AtomicU64::new(0),
+            archive_target_wait_ns: AtomicU64::new(0),
+            archive_target_timeouts: AtomicU64::new(0),
+            archive_target_max_wait_ns: AtomicU64::new(0),
             finish_ns: AtomicU64::new(0),
             started_unix_ms: AtomicU64::new(unix_epoch_ms()),
             last_packet_unix_ms: AtomicU64::new(0),
@@ -1378,6 +1386,22 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
             "writePacketNs",
             stats.write_packet_ns.load(Ordering::Relaxed),
         )?
+        .map_put(
+            "archiveTargetRequests",
+            stats.archive_target_requests.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "archiveTargetWaitNs",
+            stats.archive_target_wait_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "archiveTargetTimeouts",
+            stats.archive_target_timeouts.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "archiveTargetMaxWaitNs",
+            stats.archive_target_max_wait_ns.load(Ordering::Relaxed),
+        )?
         .map_put("finishNs", stats.finish_ns.load(Ordering::Relaxed))?
         .map_put(
             "lastPacketUnixMs",
@@ -1423,10 +1447,17 @@ fn nif_resolve_archive_target(
 
 fn request_archive_target(
     config: &IngestConfig,
+    stats: &IngestStats,
     unix_ms: u64,
     timeout: Duration,
 ) -> Result<ArchiveTarget, String> {
+    let wait_start = Instant::now();
+    stats
+        .archive_target_requests
+        .fetch_add(1, Ordering::Relaxed);
+
     let Some(pid) = config.target_request_pid else {
+        record_archive_target_wait(stats, wait_start);
         return Err("archive_target_request_pid_not_configured".to_string());
     };
 
@@ -1434,9 +1465,13 @@ fn request_archive_target(
     let (sender, receiver) = mpsc::sync_channel(1);
 
     {
-        let mut requests = ARCHIVE_TARGET_REQUESTS
-            .lock()
-            .map_err(|_| "archive_target_request_lock_poisoned".to_string())?;
+        let mut requests = match ARCHIVE_TARGET_REQUESTS.lock() {
+            Ok(requests) => requests,
+            Err(_) => {
+                record_archive_target_wait(stats, wait_start);
+                return Err("archive_target_request_lock_poisoned".to_string());
+            }
+        };
         requests.insert(request_id, sender);
     }
 
@@ -1457,16 +1492,37 @@ fn request_archive_target(
 
     if send_result.is_err() {
         remove_archive_target_request(request_id);
+        record_archive_target_wait(stats, wait_start);
         return Err("archive_target_request_send_failed".to_string());
     }
 
     match receiver.recv_timeout(timeout) {
-        Ok(result) => result,
-        Err(_timeout) => {
+        Ok(result) => {
+            record_archive_target_wait(stats, wait_start);
+            result
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
             remove_archive_target_request(request_id);
+            stats
+                .archive_target_timeouts
+                .fetch_add(1, Ordering::Relaxed);
+            record_archive_target_wait(stats, wait_start);
             Err("archive_target_request_timeout".to_string())
         }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            remove_archive_target_request(request_id);
+            record_archive_target_wait(stats, wait_start);
+            Err("archive_target_request_disconnected".to_string())
+        }
     }
+}
+
+fn record_archive_target_wait(stats: &IngestStats, start: Instant) {
+    let elapsed_ns = duration_to_ns(start.elapsed());
+    stats
+        .archive_target_wait_ns
+        .fetch_add(elapsed_ns, Ordering::Relaxed);
+    update_atomic_max(&stats.archive_target_max_wait_ns, elapsed_ns);
 }
 
 fn ensure_archive_target_parent(shared: &SharedState, path: &str) -> Result<(), String> {
@@ -2834,7 +2890,12 @@ fn write_static_image_segment(
     fragment_sequence_number: u32,
 ) -> Result<u32, String> {
     let started_unix_ms = unix_epoch_ms();
-    let target = request_archive_target(config, started_unix_ms, Duration::from_secs(10))?;
+    let target = request_archive_target(
+        config,
+        &shared.stats,
+        started_unix_ms,
+        Duration::from_secs(10),
+    )?;
     ensure_archive_target_parent(shared, &target.tmp_path)?;
 
     let write_result = write_static_image_segment_file(
@@ -4767,7 +4828,12 @@ fn open_direct_archive_segment(
     hevc_repair_packet: Option<(usize, &[u8])>,
 ) -> Result<DirectArchiveSegment, String> {
     let started_unix_ms = unix_epoch_ms();
-    let target = request_archive_target(config, started_unix_ms, Duration::from_secs(10))?;
+    let target = request_archive_target(
+        config,
+        &shared.stats,
+        started_unix_ms,
+        Duration::from_secs(10),
+    )?;
     ensure_archive_target_parent(shared, &target.tmp_path)?;
 
     let mut octx = format::output_as(&target.tmp_path, "mp4")
@@ -9571,6 +9637,17 @@ fn take_ascii_prefix(value: &str, max_len: usize) -> &str {
 
 fn add_elapsed_ns(counter: &AtomicU64, start: Instant) {
     counter.fetch_add(duration_to_ns(start.elapsed()), Ordering::Relaxed);
+}
+
+fn update_atomic_max(counter: &AtomicU64, value: u64) {
+    let mut current = counter.load(Ordering::Relaxed);
+
+    while value > current {
+        match counter.compare_exchange_weak(current, value, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(next) => current = next,
+        }
+    }
 }
 
 fn duration_to_ns(duration: Duration) -> u64 {

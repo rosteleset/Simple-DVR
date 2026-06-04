@@ -42,7 +42,12 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           sampledCpuStreams: 8,
           nativeThreadStreams: 7,
           processStreams: 1,
-          unknownCpuStreams: 2
+          unknownCpuStreams: 2,
+          totalArchiveTargetRequestsPerSecond: 12.0,
+          totalArchiveTargetWaitMsPerSecond: 240.0,
+          totalArchiveTargetAvgWaitMs: 20.0,
+          totalArchiveTargetTimeoutsPerSecond: 0.5,
+          archiveTargetMaxWaitMs: 55.0
         }
       },
       memory: %{
@@ -83,6 +88,29 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
         timelapseWrittenBytes: 150,
         timelapseFiles: 2,
         retentionLogicalDeletedBytes: 1_000
+      },
+      writeQueue: %{
+        targetBroker: %{
+          mailboxPending: 4,
+          maxMailboxPending: 7
+        },
+        commitQueue: %{
+          pending: 5,
+          mailboxPending: 6,
+          processed: 70,
+          failures: 1
+        },
+        indexQueue: %{
+          pending: 8,
+          catalogUpdatesPending: 9,
+          failures: 2
+        },
+        catalogQueue: %{
+          pending: 10,
+          queuedPending: 11,
+          activeFlushPending: 12,
+          failures: 3
+        }
       },
       retention: %{
         deleteQueue: %{
@@ -177,6 +205,24 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.deleteQueueFailures == 3
     assert sample.deleteQueueFailuresPerSecond == 1.0
     assert sample.deleteQueueRetries == 4
+    assert sample.writeQueueTargetRequestsPerSecond == 12.0
+    assert sample.writeQueueTargetWaitMsPerSecond == 240.0
+    assert sample.writeQueueTargetAvgWaitMs == 20.0
+    assert sample.writeQueueTargetMaxWaitMs == 55.0
+    assert sample.writeQueueTargetTimeoutsPerSecond == 0.5
+    assert sample.writeQueueTargetMailboxPending == 4
+    assert sample.writeQueueTargetMaxMailboxPending == 7
+    assert sample.writeQueueCommitPending == 5
+    assert sample.writeQueueCommitMailboxPending == 6
+    assert sample.writeQueueCommitProcessed == 70
+    assert sample.writeQueueCommitFailures == 1
+    assert sample.writeQueueIndexPending == 8
+    assert sample.writeQueueIndexCatalogUpdatesPending == 9
+    assert sample.writeQueueIndexFailures == 2
+    assert sample.writeQueueCatalogPending == 10
+    assert sample.writeQueueCatalogQueuedPending == 11
+    assert sample.writeQueueCatalogActiveFlushPending == 12
+    assert sample.writeQueueCatalogFailures == 3
     assert sample.retentionWalMirrorMutations == 130
     assert sample.retentionWalMirrorMutationsPerSecond == 15.0
     assert sample.retentionWalMirrorHourDeletes == 70

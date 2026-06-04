@@ -413,6 +413,33 @@ defmodule SesameDvr.IngestProfiler do
         ),
       writePacketMsPerSecond:
         ns_rate(stats.writePacketNs, Map.get(previous_stats, :writePacketNs), elapsed_seconds),
+      archiveTargetRequestsPerSecond:
+        counter_rate(
+          stats.archiveTargetRequests,
+          Map.get(previous_stats, :archiveTargetRequests),
+          elapsed_seconds
+        ),
+      archiveTargetWaitMsPerSecond:
+        ns_rate(
+          stats.archiveTargetWaitNs,
+          Map.get(previous_stats, :archiveTargetWaitNs),
+          elapsed_seconds
+        ),
+      archiveTargetAvgWaitMs:
+        avg_wait_ms(
+          stats.archiveTargetWaitNs,
+          Map.get(previous_stats, :archiveTargetWaitNs),
+          stats.archiveTargetRequests,
+          Map.get(previous_stats, :archiveTargetRequests)
+        ),
+      archiveTargetMaxWaitMs: ns_to_ms(stats.archiveTargetMaxWaitNs),
+      archiveTargetTimeouts: stats.archiveTargetTimeouts,
+      archiveTargetTimeoutsPerSecond:
+        counter_rate(
+          stats.archiveTargetTimeouts,
+          Map.get(previous_stats, :archiveTargetTimeouts),
+          elapsed_seconds
+        ),
       inputOpenMs: ns_to_ms(stats.inputOpenNs),
       outputSetupMs: ns_to_ms(stats.outputSetupNs),
       writeHeaderMs: ns_to_ms(stats.writeHeaderNs),
@@ -470,6 +497,31 @@ defmodule SesameDvr.IngestProfiler do
           :totalWritePacketMsPerSecond,
           ns_rate(stats.writePacketNs, Map.get(previous_stats, :writePacketNs), elapsed_seconds)
         )
+        |> add_total(
+          :totalArchiveTargetRequestsPerSecond,
+          counter_rate(
+            stats.archiveTargetRequests,
+            Map.get(previous_stats, :archiveTargetRequests),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalArchiveTargetWaitMsPerSecond,
+          ns_rate(
+            stats.archiveTargetWaitNs,
+            Map.get(previous_stats, :archiveTargetWaitNs),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalArchiveTargetTimeoutsPerSecond,
+          counter_rate(
+            stats.archiveTargetTimeouts,
+            Map.get(previous_stats, :archiveTargetTimeouts),
+            elapsed_seconds
+          )
+        )
+        |> add_max(:archiveTargetMaxWaitMs, ns_to_ms(stats.archiveTargetMaxWaitNs))
       end)
 
     summary_map(totals)
@@ -488,7 +540,16 @@ defmodule SesameDvr.IngestProfiler do
       totalPacketsPerSecond: totals.totalPacketsPerSecond,
       totalInputReadMsPerSecond: totals.totalInputReadMsPerSecond,
       totalTimestampNormalizeMsPerSecond: totals.totalTimestampNormalizeMsPerSecond,
-      totalWritePacketMsPerSecond: totals.totalWritePacketMsPerSecond
+      totalWritePacketMsPerSecond: totals.totalWritePacketMsPerSecond,
+      totalArchiveTargetRequestsPerSecond: totals.totalArchiveTargetRequestsPerSecond,
+      totalArchiveTargetWaitMsPerSecond: totals.totalArchiveTargetWaitMsPerSecond,
+      totalArchiveTargetAvgWaitMs:
+        avg_from_rates(
+          totals.totalArchiveTargetWaitMsPerSecond,
+          totals.totalArchiveTargetRequestsPerSecond
+        ),
+      totalArchiveTargetTimeoutsPerSecond: totals.totalArchiveTargetTimeoutsPerSecond,
+      archiveTargetMaxWaitMs: totals.archiveTargetMaxWaitMs
     }
   end
 
@@ -504,6 +565,19 @@ defmodule SesameDvr.IngestProfiler do
         Map.get(stream, :timestampNormalizeMsPerSecond)
       )
       |> add_total(:totalWritePacketMsPerSecond, Map.get(stream, :writePacketMsPerSecond))
+      |> add_total(
+        :totalArchiveTargetRequestsPerSecond,
+        Map.get(stream, :archiveTargetRequestsPerSecond)
+      )
+      |> add_total(
+        :totalArchiveTargetWaitMsPerSecond,
+        Map.get(stream, :archiveTargetWaitMsPerSecond)
+      )
+      |> add_total(
+        :totalArchiveTargetTimeoutsPerSecond,
+        Map.get(stream, :archiveTargetTimeoutsPerSecond)
+      )
+      |> add_max(:archiveTargetMaxWaitMs, Map.get(stream, :archiveTargetMaxWaitMs))
     end)
   end
 
@@ -520,7 +594,11 @@ defmodule SesameDvr.IngestProfiler do
       totalPacketsPerSecond: 0,
       totalInputReadMsPerSecond: 0,
       totalTimestampNormalizeMsPerSecond: 0,
-      totalWritePacketMsPerSecond: 0
+      totalWritePacketMsPerSecond: 0,
+      totalArchiveTargetRequestsPerSecond: 0,
+      totalArchiveTargetWaitMsPerSecond: 0,
+      totalArchiveTargetTimeoutsPerSecond: 0,
+      archiveTargetMaxWaitMs: 0
     }
   end
 
@@ -550,6 +628,11 @@ defmodule SesameDvr.IngestProfiler do
     do: Map.update!(totals, key, &(&1 + value))
 
   defp add_total(totals, _key, _value), do: totals
+
+  defp add_max(totals, key, value) when is_number(value),
+    do: Map.update!(totals, key, &max(&1, value))
+
+  defp add_max(totals, _key, _value), do: totals
 
   defp current_usage_sample(now_ms, aggregate_total, samples) do
     %{
@@ -614,6 +697,24 @@ defmodule SesameDvr.IngestProfiler do
       _other -> nil
     end
   end
+
+  defp avg_wait_ms(current_wait_ns, previous_wait_ns, current_requests, previous_requests)
+       when is_integer(current_wait_ns) and is_integer(previous_wait_ns) and
+              current_wait_ns >= previous_wait_ns and is_integer(current_requests) and
+              is_integer(previous_requests) and current_requests > previous_requests do
+    (current_wait_ns - previous_wait_ns) / (current_requests - previous_requests) / 1_000_000
+  end
+
+  defp avg_wait_ms(_current_wait_ns, _previous_wait_ns, _current_requests, _previous_requests),
+    do: nil
+
+  defp avg_from_rates(wait_ms_per_second, requests_per_second)
+       when is_number(wait_ms_per_second) and is_number(requests_per_second) and
+              requests_per_second > 0 do
+    wait_ms_per_second / requests_per_second
+  end
+
+  defp avg_from_rates(_wait_ms_per_second, _requests_per_second), do: nil
 
   defp ns_to_ms(value) when is_integer(value), do: value / 1_000_000
   defp ns_to_ms(_value), do: nil
@@ -704,6 +805,10 @@ defmodule SesameDvr.IngestProfiler do
       inputReadNs: stat_int(stats, :inputReadNs),
       timestampNormalizeNs: stat_int(stats, :timestampNormalizeNs),
       writePacketNs: stat_int(stats, :writePacketNs),
+      archiveTargetRequests: stat_int(stats, :archiveTargetRequests),
+      archiveTargetWaitNs: stat_int(stats, :archiveTargetWaitNs),
+      archiveTargetTimeouts: stat_int(stats, :archiveTargetTimeouts),
+      archiveTargetMaxWaitNs: stat_int(stats, :archiveTargetMaxWaitNs),
       finishNs: stat_int(stats, :finishNs),
       lastPacketUnixMs: positive_int(get_stat(stats, :lastPacketUnixMs))
     }
