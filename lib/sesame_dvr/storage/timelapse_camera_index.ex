@@ -246,6 +246,60 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
     end
   end
 
+  def delete_hour_summaries(%Volume{} = volume, camera_name, summaries, opts \\ [])
+      when is_binary(camera_name) and is_list(summaries) do
+    summary_keys =
+      summaries
+      |> Enum.flat_map(fn summary ->
+        with hour_key when is_binary(hour_key) <- Map.get(summary, :hour_key),
+             kind when kind in [:raw, :chunk] <- Map.get(summary, :kind) do
+          [{hour_key, kind}]
+        else
+          _other -> []
+        end
+      end)
+      |> MapSet.new()
+
+    if MapSet.size(summary_keys) == 0 do
+      :ok
+    else
+      writer_id = writer_id(volume, opts)
+
+      case load(volume, camera_name, opts) do
+        {:ok, index} ->
+          hours =
+            index
+            |> Map.get(:hours, %{})
+            |> Enum.reduce(%{}, fn {hour_key, hour_summaries}, acc ->
+              kept =
+                hour_summaries
+                |> List.wrap()
+                |> Enum.reject(fn summary ->
+                  MapSet.member?(summary_keys, {hour_key, Map.get(summary, :kind)})
+                end)
+
+              if kept == [] do
+                acc
+              else
+                Map.put(acc, hour_key, kept)
+              end
+            end)
+
+          index
+          |> Map.put(:writer_id, writer_id)
+          |> put_camera_totals(hours)
+          |> then(&save(volume, camera_name, &1, opts))
+          |> case do
+            {:ok, _index} -> :ok
+            {:error, _reason} = error -> error
+          end
+
+        :error ->
+          :ok
+      end
+    end
+  end
+
   def indexed_entries(%Config{} = config, camera_name, start_ms, end_ms, opts \\ [])
       when is_binary(camera_name) do
     case indexed_entries_with_meta(config, camera_name, start_ms, end_ms, opts) do
@@ -358,6 +412,19 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
 
   def expired_hour_summaries_for_volume(%Volume{} = volume, camera_name, cutoff_ms, opts \\ [])
       when is_binary(camera_name) and is_integer(cutoff_ms) do
+    case expired_hour_summaries_for_volume_with_meta(volume, camera_name, cutoff_ms, opts) do
+      {:ok, %{summaries: summaries}} -> {:ok, summaries}
+      :error -> :error
+    end
+  end
+
+  def expired_hour_summaries_for_volume_with_meta(
+        %Volume{} = volume,
+        camera_name,
+        cutoff_ms,
+        opts \\ []
+      )
+      when is_binary(camera_name) and is_integer(cutoff_ms) do
     case load_logical(volume, camera_name, opts) do
       {:ok, index} ->
         summaries =
@@ -371,7 +438,7 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
           end)
           |> Enum.sort_by(&{&1.hour_key, Atom.to_string(Map.get(&1, :kind, :raw))})
 
-        if summaries == [], do: :error, else: {:ok, summaries}
+        {:ok, %{summaries: summaries, scan_complete: scan_complete?(index)}}
 
       :error ->
         :error

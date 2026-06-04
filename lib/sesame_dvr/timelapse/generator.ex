@@ -2403,13 +2403,35 @@ defmodule SesameDvr.Timelapse.Generator do
   defp cleanup_volume_camera_indexed(config, volume, camera_name, cutoff_ms, report, opts) do
     index_opts = Keyword.put(opts, :index_wal_overlay, true)
 
+    if bounded_timelapse_cleanup?(opts) do
+      cleanup_volume_camera_indexed_bounded(
+        config,
+        volume,
+        camera_name,
+        cutoff_ms,
+        report,
+        index_opts
+      )
+    else
+      cleanup_volume_camera_indexed_full(
+        config,
+        volume,
+        camera_name,
+        cutoff_ms,
+        report,
+        index_opts
+      )
+    end
+  end
+
+  defp cleanup_volume_camera_indexed_full(config, volume, camera_name, cutoff_ms, report, opts) do
     with {:ok, %{entries: indexed_entries, scan_complete: true}} <-
            TimelapseCameraIndex.indexed_entries_for_volume_with_meta(
              volume,
              camera_name,
              nil,
              nil,
-             index_opts
+             opts
            ) do
       max_hours = Keyword.get(opts, :max_hours_per_volume)
 
@@ -2418,7 +2440,7 @@ defmodule SesameDvr.Timelapse.Generator do
                volume,
                camera_name,
                cutoff_ms,
-               index_opts
+               opts
              ) do
           {:ok, summaries} ->
             summaries
@@ -2498,6 +2520,57 @@ defmodule SesameDvr.Timelapse.Generator do
         _ =
           TimelapseCameraIndex.delete_entries(config, camera_name, expired_entries,
             append_wal: true
+          )
+      end
+
+      {:ok, report}
+    else
+      _missing_index -> :error
+    end
+  end
+
+  defp cleanup_volume_camera_indexed_bounded(
+         _config,
+         volume,
+         camera_name,
+         cutoff_ms,
+         report,
+         opts
+       ) do
+    max_hours = Keyword.get(opts, :max_hours_per_volume)
+
+    with {:ok, %{summaries: expired_hour_summaries, scan_complete: true}} <-
+           TimelapseCameraIndex.expired_hour_summaries_for_volume_with_meta(
+             volume,
+             camera_name,
+             cutoff_ms,
+             opts
+           ) do
+      expired_hour_summaries =
+        expired_hour_summaries
+        |> Enum.sort_by(&{&1.hour_key, Atom.to_string(Map.get(&1, :kind, :raw))})
+        |> Enum.take(positive_integer(max_hours, length(expired_hour_summaries)))
+
+      report =
+        Enum.reduce(expired_hour_summaries, report, fn summary, acc ->
+          summary
+          |> Map.get(:hour_dir)
+          |> case do
+            hour_dir when is_binary(hour_dir) ->
+              delete_timelapse_dir(Path.join(volume.root, hour_dir), acc, opts)
+
+            _missing ->
+              acc
+          end
+        end)
+
+      if expired_hour_summaries != [] do
+        _ =
+          TimelapseCameraIndex.delete_hour_summaries(
+            volume,
+            camera_name,
+            expired_hour_summaries,
+            opts
           )
       end
 

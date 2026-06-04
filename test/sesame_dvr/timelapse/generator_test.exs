@@ -667,6 +667,53 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     assert File.exists?(fresh_path)
   end
 
+  test "bounded indexed async cleanup does not scan retained chunk-covered raw frames", %{
+    root: root
+  } do
+    {config, camera, volume} = timelapse_config(root, retention_days: "1d")
+    start_slot_ms = 1_777_896_000_000
+
+    raw_paths =
+      for index <- 0..3 do
+        slot_ms = start_slot_ms + index * 60_000
+        write_timelapse_frame(volume, camera.name, "2026/05/04/12", slot_ms, slot_ms)
+      end
+
+    chunk_path =
+      write_timelapse_chunk(
+        volume,
+        camera.name,
+        "2026/05/04/12",
+        start_slot_ms,
+        start_slot_ms + 3 * 60_000,
+        4
+      )
+
+    assert {:ok, _index} = TimelapseCameraIndex.rebuild(volume, camera.name)
+
+    if is_nil(DeleteQueue.pid()) do
+      start_supervised!(
+        {DeleteQueue, drain_interval_ms: 60_000, fast_drain_interval_ms: 60_000, max_workers: 1}
+      )
+    end
+
+    before_stats = DeleteQueue.stats()
+
+    report =
+      Generator.cleanup_with_report(config, start_slot_ms + 10_000,
+        delete_mode: :async,
+        max_hours_per_volume: 1
+      )
+
+    after_stats = DeleteQueue.stats()
+
+    assert report.deleted_dirs == 0
+    assert report.deleted_files == 0
+    assert after_stats.enqueuedFiles == before_stats.enqueuedFiles
+    assert Enum.all?(raw_paths, &File.exists?/1)
+    assert File.exists?(chunk_path)
+  end
+
   test "cleans retained raw timelapse frames covered by a chunk", %{root: root} do
     {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 1)
     start_slot_ms = 1_777_896_000_000
