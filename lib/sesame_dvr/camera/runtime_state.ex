@@ -8,6 +8,7 @@ defmodule SesameDvr.Camera.RuntimeState do
   @type override :: :started | :stopped
   @override_table __MODULE__.Overrides
   @status_table __MODULE__.Status
+  @autostart_env "SESAME_DVR_CAMERA_RUNTIME_AUTOSTART"
 
   def start_link(_opts) do
     Agent.start_link(
@@ -68,7 +69,7 @@ defmodule SesameDvr.Camera.RuntimeState do
     case get(camera_name) do
       :started -> true
       :stopped -> false
-      _other -> config_enabled
+      _other -> config_enabled and camera_runtime_autostart?()
     end
   end
 
@@ -159,7 +160,38 @@ defmodule SesameDvr.Camera.RuntimeState do
 
   defp runtime_enabled_from_override(:started, _config_enabled), do: true
   defp runtime_enabled_from_override(:stopped, _config_enabled), do: false
-  defp runtime_enabled_from_override(_override, config_enabled), do: config_enabled == true
+
+  defp runtime_enabled_from_override(_override, config_enabled),
+    do: config_enabled == true and camera_runtime_autostart?()
+
+  defp camera_runtime_autostart? do
+    case System.get_env(@autostart_env) do
+      nil ->
+        app_runtime_autostart?()
+
+      value ->
+        not falsey?(value)
+    end
+  end
+
+  defp app_runtime_autostart? do
+    case Application.get_env(:sesame_dvr, :camera_runtime_autostart, true) do
+      value when value in [false, 0, "0", "false", "FALSE", "no", "NO", "off", "OFF"] -> false
+      _other -> true
+    end
+  end
+
+  defp falsey?(value) when is_binary(value) do
+    value
+    |> String.trim()
+    |> String.downcase()
+    |> case do
+      value when value in ["0", "false", "no", "off"] -> true
+      _other -> false
+    end
+  end
+
+  defp falsey?(_value), do: false
 
   defp ffmpeg_uptime_seconds(true, started_at_unix) when is_integer(started_at_unix) do
     max(System.system_time(:second) - started_at_unix, 0)

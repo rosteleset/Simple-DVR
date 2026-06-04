@@ -172,6 +172,14 @@
   `SESAME_DVR_RETENTION_SUMMARY_CANDIDATE_HOURS`. Env имеет приоритет над
   `Application.get_env/3`, чтобы live tuning после update не требовал RPC-patch
   в процессе.
+- Для maintenance/update canary добавлен guard
+  `SESAME_DVR_CAMERA_RUNTIME_AUTOSTART=0`. Он запрещает только config-based
+  autostart камер при boot/reconciler, но не запрещает явный Runtime Start:
+  `RuntimeState` override `started` остаётся сильнее guard. Причина: bulk stop
+  хранит `runtimeOverride=stopped` в ETS и этот override теряется при service
+  restart; без отдельного guard штатный update поднимает все config-enabled
+  камеры до того, как можно продолжить stop-state retention debug или
+  ступенчатый запуск 50/100/200/400/600/800/1017 потоков.
 
 ## Флаги включения
 
@@ -210,6 +218,17 @@ SESAME_DVR_INDEX_WAL_CATALOG_BYPASS=1
 ```text
 SESAME_DVR_INDEX_WAL_CATALOG_BYPASS=auto
 ```
+
+Для обслуживания узла без автоматического запуска всех config-enabled камер
+после restart:
+
+```text
+SESAME_DVR_CAMERA_RUNTIME_AUTOSTART=0
+```
+
+Этот флаг не заменяет Runtime Stop/Start. Он нужен только как boot/reconciler
+guard: ручной `start` через API всё равно выставляет runtime override `started`
+и запускает выбранные камеры.
 
 `auto` включает bypass только если одновременно включены:
 

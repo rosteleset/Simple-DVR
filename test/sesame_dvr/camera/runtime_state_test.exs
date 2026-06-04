@@ -68,4 +68,44 @@ defmodule SesameDvr.Camera.RuntimeStateTest do
     assert status.ffmpeg_started_at_unix == nil
     assert status.ffmpeg_uptime_seconds == nil
   end
+
+  test "runtime autostart guard blocks config default but not explicit overrides" do
+    old_env = System.get_env("SESAME_DVR_CAMERA_RUNTIME_AUTOSTART")
+    old_app = Application.fetch_env(:sesame_dvr, :camera_runtime_autostart)
+    camera_name = "runtime_state_autostart_cam_#{System.unique_integer([:positive])}"
+    camera = %Camera{name: camera_name, source: "rtsp://example.invalid/stream", enabled: true}
+
+    on_exit(fn ->
+      restore_env("SESAME_DVR_CAMERA_RUNTIME_AUTOSTART", old_env)
+      restore_app_env(:camera_runtime_autostart, old_app)
+      RuntimeState.clear(camera_name)
+      RuntimeState.clear_status(camera_name)
+    end)
+
+    System.put_env("SESAME_DVR_CAMERA_RUNTIME_AUTOSTART", "0")
+    Application.put_env(:sesame_dvr, :camera_runtime_autostart, true)
+
+    refute RuntimeState.runtime_enabled?(camera_name, true)
+    status = RuntimeState.runtime_statuses([camera]) |> Map.fetch!(camera_name)
+    assert status.runtime_desired == false
+    assert status.runtime_override == nil
+
+    RuntimeState.set(camera_name, :started)
+    assert RuntimeState.runtime_enabled?(camera_name, true)
+    status = RuntimeState.runtime_statuses([camera]) |> Map.fetch!(camera_name)
+    assert status.runtime_desired == true
+    assert status.runtime_override == "started"
+
+    RuntimeState.set(camera_name, :stopped)
+    refute RuntimeState.runtime_enabled?(camera_name, true)
+    status = RuntimeState.runtime_statuses([camera]) |> Map.fetch!(camera_name)
+    assert status.runtime_desired == false
+    assert status.runtime_override == "stopped"
+  end
+
+  defp restore_env(name, nil), do: System.delete_env(name)
+  defp restore_env(name, value), do: System.put_env(name, value)
+
+  defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
+  defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)
 end
