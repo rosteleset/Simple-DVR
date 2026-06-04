@@ -650,6 +650,59 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert retention_catalog_camera_cache_names(volume) == ["cam-catalog-hour-cache-2"]
   end
 
+  test "limits retention catalog cache bytes by pruning heavy camera entries", %{
+    dvr_root: dvr_root
+  } do
+    old_catalog_ttl = Application.get_env(:sesame_dvr, :retention_catalog_cache_ttl_ms)
+    old_camera_ttl = Application.get_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms)
+    old_max_bytes = Application.get_env(:sesame_dvr, :retention_catalog_cache_max_bytes)
+    old_prune_batch = Application.get_env(:sesame_dvr, :retention_catalog_cache_prune_batch)
+    old_env_max = System.get_env("SESAME_DVR_RETENTION_CATALOG_CACHE_MAX_BYTES")
+
+    Application.put_env(:sesame_dvr, :retention_catalog_cache_ttl_ms, 300_000)
+    Application.put_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms, 300_000)
+    Application.put_env(:sesame_dvr, :retention_catalog_cache_max_bytes, 1_000_000_000)
+    Application.put_env(:sesame_dvr, :retention_catalog_cache_prune_batch, 10)
+    System.put_env("SESAME_DVR_RETENTION_CATALOG_CACHE_MAX_BYTES", "1")
+
+    on_exit(fn ->
+      restore_app_env(:retention_catalog_cache_ttl_ms, old_catalog_ttl)
+      restore_app_env(:retention_catalog_camera_cache_ttl_ms, old_camera_ttl)
+      restore_app_env(:retention_catalog_cache_max_bytes, old_max_bytes)
+      restore_app_env(:retention_catalog_cache_prune_batch, old_prune_batch)
+      restore_env("SESAME_DVR_RETENTION_CATALOG_CACHE_MAX_BYTES", old_env_max)
+    end)
+
+    volume = %Volume{id: "archive-cache-limit", root: Path.join(dvr_root, "volume-cache-limit")}
+
+    camera = %Camera{
+      name: "cam-cache-limit",
+      source: "rtsp://example.invalid/stream",
+      retention_days: "180m"
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:29:00Z])
+
+    retained =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:31:00Z])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    report = cleanup_with_report(config, now_ms)
+
+    assert %{changed_hours: 1, deleted_files: 1, deleted_hours: 0} = report
+    refute File.exists?(expired)
+    assert File.exists?(retained)
+
+    assert retention_catalog_known_camera_cache_names(volume) == [camera.name]
+    assert retention_catalog_camera_cache_names(volume) == []
+  end
+
   test "uses WAL logical volume view to plan retention before compaction", %{
     dvr_root: dvr_root
   } do
@@ -1415,6 +1468,21 @@ defmodule SesameDvr.Retention.CleanerTest do
         table
         |> :ets.match_object({{:camera, key, :_}, :_})
         |> Enum.map(fn {{:camera, ^key, camera_name}, _entry} -> camera_name end)
+        |> Enum.sort()
+    end
+  end
+
+  defp retention_catalog_known_camera_cache_names(%Volume{} = volume) do
+    key = {volume.id, volume.root}
+
+    case :ets.whereis(:sesame_dvr_retention_catalog_cache) do
+      :undefined ->
+        []
+
+      table ->
+        table
+        |> :ets.match({{:known_camera, key, :"$1"}, :_})
+        |> Enum.map(fn [camera_name] -> camera_name end)
         |> Enum.sort()
     end
   end

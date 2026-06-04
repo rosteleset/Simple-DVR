@@ -486,6 +486,18 @@ snapshot flush path, чтобы не потерять tombstone/update.
     волнами. Перед mixed write+delete canary эти значения надо явно выбрать как
     production/backpressure профиль, а не оставлять аварийный stop-state
     профиль молча.
+  - Отдельный memory риск нашёлся в `:sesame_dvr_retention_catalog_cache`:
+    при short-retention/live cleanup тяжёлые per-camera hour maps занимали
+    гигабайты ETS. Cache патчится после retention mutations
+    (`:deleted_hours` + удаление часов из `:camera` entry), но переиспользование
+    между полными cursor pass не должно быть обязательной оптимизацией для
+    инстансов с retention порядка 80 минут. Добавлен hard-limit
+    `SESAME_DVR_RETENTION_CATALOG_CACHE_MAX_BYTES` (default 2 GiB) и batch
+    `SESAME_DVR_RETENTION_CATALOG_CACHE_PRUNE_BATCH`: при превышении лимита
+    сначала удаляются expired heavy entries, затем тяжёлые `:camera` /
+    `:deleted_hours` entries, оставляя дешёвые `:known_camera` summaries.
+    TTL-prune переведён с `:ets.match_object` на `:ets.select_delete`, чтобы не
+    копировать большие values из ETS в process heap.
 
 ## TODO: снятие текущих ограничений
 
