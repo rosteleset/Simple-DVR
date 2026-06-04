@@ -4694,11 +4694,16 @@ fn write_direct_archive_packet_with_time_base(
         return Err("direct_archive_segment_not_open".to_string());
     };
 
-    let ost = segment
-        .octx
-        .stream(mapped)
-        .ok_or_else(|| "output_stream_missing".to_string())?;
-    let output_time_base = ost.time_base();
+    // `open_direct_archive_segment/4` captures finalized output time bases
+    // immediately after `write_header_with/1`. Looking the stream up through
+    // FFmpeg again for every packet is pure hot-path overhead on 900+ native
+    // ingest threads, and the value is not expected to change while the segment
+    // is open.
+    let output_time_base = segment
+        .output_time_bases
+        .get(mapped)
+        .copied()
+        .ok_or_else(|| "output_time_base_missing".to_string())?;
     // Keep the stricter sample-duration guard scoped to video. Applying it to
     // copied AAC would collapse 1024-sample frames to near-zero duration and
     // create a different A/V timeline drift.
@@ -8201,6 +8206,17 @@ fn write_direct_archive_packet_with_reorder(
     max_duration_multiplier: i64,
     max_duration: Option<i64>,
 ) -> Result<(), String> {
+    if pending_packets.len() == 1 && mapped == 0 {
+        return write_direct_archive_single_stream_packet(
+            packet,
+            pending_packets,
+            ready_streams_seen,
+            octx,
+            max_duration_multiplier,
+            max_duration,
+        );
+    }
+
     let current_dts = packet.dts();
 
     if let Some(mut previous_packet) = pending_packets[mapped].replace(packet) {
@@ -8231,6 +8247,38 @@ fn write_direct_archive_packet_with_reorder(
         octx,
         false,
     )
+}
+
+fn write_direct_archive_single_stream_packet(
+    packet: ffmpeg::Packet,
+    pending_packets: &mut [Option<ffmpeg::Packet>],
+    ready_streams_seen: &mut [bool],
+    octx: &mut format::context::Output,
+    max_duration_multiplier: i64,
+    max_duration: Option<i64>,
+) -> Result<(), String> {
+    // Most cameras on the large live nodes are video-only. They still need the
+    // one-packet delay below so the previous sample duration can be derived
+    // from the next DTS, but they do not need the multi-stream BinaryHeap
+    // watermark path used to keep copied AAC close to matching video.
+    let current_dts = packet.dts();
+
+    if let Some(mut previous_packet) = pending_packets[0].replace(packet) {
+        let duration = duration_from_next_dts_with_limits(
+            previous_packet.dts(),
+            current_dts,
+            previous_packet.duration(),
+            max_duration_multiplier,
+            max_duration,
+        );
+        previous_packet.set_duration(duration);
+        if let Some(seen) = ready_streams_seen.get_mut(0) {
+            *seen = true;
+        }
+        write_packet_to_output(&previous_packet, octx, false)?;
+    }
+
+    Ok(())
 }
 
 fn push_direct_archive_ready_packet(

@@ -575,6 +575,52 @@ snapshot flush path, чтобы не потерять tombstone/update.
   retention delete/index deltas сходятся, rollback на snapshot-first не теряет
   индексное состояние.
 
+## Live-проверка 2026-06-04: full runtime после `adbb3a7`
+
+- Сервер обновлён на `adbb3a7ee342-20260604191747Z`
+  (`elexir-webrtc`, `Add indexed catalog rebuild mode`). Update smoke прошёл
+  без failures; rollback target сохранён на предыдущий `ff2ea900118c`.
+- После рестарта runtime WAL compactor поднялся с дефолтами
+  `maxShards=8`, `trimWal=true`. Первый run успел стартовать до runtime patch и
+  занял `63227 ms` (`40 hours`, `80 mutations`, `8 files`). Повторно применён
+  временный live-профиль `max_shards=2`, `trim_wal=false`; следующий run занял
+  `2429 ms` (`10 hours`, `20 mutations`, `2 files`) без trim timeout.
+  Вывод: shard starvation исправлен, но production default `8 shards + trim`
+  всё ещё слишком тяжёлый для full-write pressure; durable fix должен либо
+  делать trim условным/дешёвым, либо снижать дефолт compactor parallelism.
+- При `runtimeOn=1017`, `archiveWriting≈970`, `DeleteQueue.pending=0`,
+  `ArchiveCatalogQueue.pending=0` CPU держался около `70%+` host CPU. Cached и
+  aggregate `/api/system/ingest_profile` показали `nativeThreadCpuPercent`
+  порядка `3900-4100 core%` на 64 ядрах. `ArchiveTargetWait` был только
+  `~0.2-0.3 s/s`, то есть гипотеза про блокировку Native на `ArchiveBroker`
+  не подтверждается как главный bottleneck.
+- Основной hotpath сейчас в native direct archive packet loop:
+  `totalPacketProcessMsPerSecond≈125-150k`,
+  `totalWritePacketMsPerSecond≈110-140k`,
+  `totalDirectReorderMsPerSecond≈112-140k`; direct archive открывает порядка
+  `190-200` сегментов/сек на весь узел. Эти значения не равны CPU напрямую
+  (часть `inputRead` - wall wait), но они показывают, где проходит массовая
+  работа на каждом packet tick.
+- Минимальный native hotpath patch:
+  1. В `write_direct_archive_packet_with_time_base` больше не вызываем
+     `segment.octx.stream(mapped)` на каждый пакет. Output time base уже
+     фиксируется после `write_header_with` в `segment.output_time_bases`, и в
+     течение открытого сегмента не меняется.
+  2. Для single-output-stream сегментов (типичный video-only RTSP) оставляем
+     one-packet delay для расчёта duration по следующему DTS, но пишем
+     предыдущий packet напрямую, без `BinaryHeap` watermark path. Multi-stream
+     audio/video path оставлен прежним, потому что он нужен для физически
+     близкого interleave AAC и video.
+  Это не меняет формат архива и не отключает timestamp/duration guards; оно
+  убирает лишнюю работу на каждом packet tick.
+- Диагностическая правка для Dashboard/API: когда `/api/system/ingest_profile`
+  работает в `cached`/`aggregate` режиме, строки потоков не имеют per-stream
+  `cpuPercent`. В этом случае сортировка теперь использует суммарную stage
+  pressure (`packetProcess`, `writePacket`, `directReorder`, segment open/close,
+  `ArchiveTargetWait`), а уже потом packet rate. Иначе таблица "Нагрузка по
+  потокам" могла выводить наверх поток с большим packet rate, но не самый
+  дорогой native path.
+
 ## Проверочные контракты
 
 Основные тесты:
@@ -612,4 +658,10 @@ mix test test/sesame_dvr/retention/delete_queue_test.exs \
   -> 83 tests, 0 failures
 mix test test/sesame_dvr/ingest_profiler_test.exs -> 8 tests, 0 failures
 mix test test/sesame_dvr/system_metrics_history_test.exs -> 7 tests, 0 failures
+cargo fmt --check (native/sesame_dvr_native) -> ok
+cargo test direct_archive_reorder --lib (native/sesame_dvr_native) -> 2 passed
+mix test test/sesame_dvr/ingest_profiler_test.exs -> 10 tests, 0 failures
+cargo test --lib (native/sesame_dvr_native) -> 109 tests, 0 failures
+mix test test/sesame_dvr/ingest_profiler_test.exs \
+  test/sesame_dvr/system_metrics_history_test.exs -> 17 tests, 0 failures
 ```

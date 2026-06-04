@@ -1050,9 +1050,27 @@ defmodule SesameDvr.IngestProfiler do
   defp sort_key(row) do
     {
       -(Map.get(row, :cpuPercent) || 0),
+      -stage_pressure(row),
       -(Map.get(row, :packetsPerSecond) || 0),
       Map.get(row, :name) || ""
     }
+  end
+
+  defp stage_pressure(row) do
+    [
+      :packetProcessMsPerSecond,
+      :writePacketMsPerSecond,
+      :directReorderMsPerSecond,
+      :directSegmentOpenMsPerSecond,
+      :directSegmentCloseMsPerSecond,
+      :archiveTargetWaitMsPerSecond
+    ]
+    |> Enum.reduce(0, fn key, total ->
+      case Map.get(row, key) do
+        value when is_number(value) -> total + value
+        _other -> total
+      end
+    end)
   end
 
   defp maybe_limit(rows, limit) when is_integer(limit) and limit > 0, do: Enum.take(rows, limit)

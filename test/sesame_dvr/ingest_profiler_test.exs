@@ -248,6 +248,73 @@ defmodule SesameDvr.IngestProfilerTest do
     assert [%{cpuTimeJiffies: nil, sourceKind: "process"}] = profile.streams
   end
 
+  test "sorts stream rows by stage pressure when per-stream CPU is unavailable" do
+    low = %Camera{
+      name: "ingest_profile_low_stage_#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid/profile-low-stage"
+    }
+
+    high = %Camera{
+      name: "ingest_profile_high_stage_#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid/profile-high-stage"
+    }
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      RuntimeState.clear_status(low.name)
+      RuntimeState.clear_status(high.name)
+      :persistent_term.erase({IngestProfiler, :usage_cache})
+      :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
+      :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
+      :persistent_term.erase({IngestProfiler, :usage_aggregate_cpu_cache})
+    end)
+
+    :sys.replace_state(Store, fn _state -> %Config{cameras: [low, high]} end)
+
+    RuntimeState.put_status(low.name, %{
+      enabled: true,
+      running: true,
+      ingest_producer: "ffmpeg_nif",
+      native_thread_id: 999_999_991,
+      ingest_stats: %{packetsTotal: 100, packetProcessNs: 10_000_000}
+    })
+
+    RuntimeState.put_status(high.name, %{
+      enabled: true,
+      running: true,
+      ingest_producer: "ffmpeg_nif",
+      native_thread_id: 999_999_992,
+      ingest_stats: %{packetsTotal: 10, packetProcessNs: 10_000_000}
+    })
+
+    _first = IngestProfiler.profile(include_cpu: false)
+    Process.sleep(5)
+
+    RuntimeState.put_status(low.name, %{
+      enabled: true,
+      running: true,
+      ingest_producer: "ffmpeg_nif",
+      native_thread_id: 999_999_991,
+      ingest_stats: %{packetsTotal: 200, packetProcessNs: 20_000_000}
+    })
+
+    RuntimeState.put_status(high.name, %{
+      enabled: true,
+      running: true,
+      ingest_producer: "ffmpeg_nif",
+      native_thread_id: 999_999_992,
+      ingest_stats: %{packetsTotal: 20, packetProcessNs: 250_000_000}
+    })
+
+    profile = IngestProfiler.profile(include_cpu: false)
+
+    assert [%{name: first_name}, %{name: second_name}] = profile.streams
+    assert first_name == high.name
+    assert second_name == low.name
+  end
+
   test "cached cpu mode reuses the last cpu summary without per-stream cpu reads" do
     camera = %Camera{
       name: "ingest_profile_cached_cpu_cam_#{System.unique_integer([:positive])}",
