@@ -23,6 +23,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   # distinct updates before it flushes, not 1000 divided by the shard count.
   @catalog_flush_delay_ms 10 * 60 * 1_000
   @catalog_force_flush_ms 20 * 60 * 1_000
+  @wal_bootstrap_catalog_flush_delay_ms 60_000
+  @wal_bootstrap_catalog_force_flush_ms 120_000
   @catalog_flush_max_updates 1_000
   # VolumeIndex is a volume-level summary used to avoid broad scans. CameraIndex
   # and HourIndex are the source of truth, so compacting this summary every
@@ -181,6 +183,33 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     Process.flag(:trap_exit, shard_index == 0)
 
     {wal_compaction_bypass?, wal_compaction_bypass_source} = wal_compaction_bypass(opts)
+    wal_bootstrap_catalog_flush? = wal_bootstrap_catalog_flush?(opts)
+
+    catalog_flush_delay_ms =
+      opts
+      |> Keyword.get(
+        :catalog_flush_delay_ms,
+        catalog_flush_default(
+          @catalog_flush_delay_env,
+          @catalog_flush_delay_ms,
+          @wal_bootstrap_catalog_flush_delay_ms,
+          wal_bootstrap_catalog_flush?
+        )
+      )
+      |> normalize_int(@catalog_flush_delay_ms, 0)
+
+    catalog_force_flush_ms =
+      opts
+      |> Keyword.get(
+        :catalog_force_flush_ms,
+        catalog_flush_default(
+          @catalog_force_flush_env,
+          @catalog_force_flush_ms,
+          @wal_bootstrap_catalog_force_flush_ms,
+          wal_bootstrap_catalog_flush?
+        )
+      )
+      |> normalize_int(@catalog_force_flush_ms, 0)
 
     {:ok,
      %{
@@ -203,20 +232,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        upserted_hours: 0,
        added_hours: 0,
        updated_hours: 0,
-       catalog_flush_delay_ms:
-         option_ms(
-           opts,
-           :catalog_flush_delay_ms,
-           env_int(@catalog_flush_delay_env, @catalog_flush_delay_ms),
-           0
-         ),
-       catalog_force_flush_ms:
-         option_ms(
-           opts,
-           :catalog_force_flush_ms,
-           env_int(@catalog_force_flush_env, @catalog_force_flush_ms),
-           0
-         ),
+       catalog_flush_delay_ms: catalog_flush_delay_ms,
+       catalog_force_flush_ms: catalog_force_flush_ms,
        catalog_flush_max_updates:
          option_ms(
            opts,
@@ -1094,11 +1111,38 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
   defp auto_bypass_value?(_value), do: false
 
-  defp wal_first_catalog_mode_ready? do
+  defp wal_bootstrap_catalog_flush?(opts) do
+    wal_compaction_auto_configured?(opts) and wal_first_catalog_mode_configured?() and
+      not IndexWal.overlay_ready?()
+  end
+
+  defp wal_compaction_auto_configured?(opts) do
+    case Keyword.fetch(opts, :wal_compaction_bypass) do
+      {:ok, value} -> auto_bypass_value?(value)
+      :error -> auto_bypass_value?(System.get_env(@wal_compaction_bypass_env))
+    end
+  end
+
+  defp wal_first_catalog_mode_configured? do
     app_or_env_flag?(:index_wal_enabled, @wal_enabled_env) and
       app_or_env_flag?(:index_wal_compactor_enabled, @wal_compactor_enabled_env) and
-      app_or_env_flag?(:index_wal_read_overlay, @wal_read_overlay_env) and
+      app_or_env_flag?(:index_wal_read_overlay, @wal_read_overlay_env)
+  end
+
+  defp wal_first_catalog_mode_ready? do
+    wal_first_catalog_mode_configured?() and
       IndexWal.overlay_ready?()
+  end
+
+  defp catalog_flush_default(env_name, regular_default, bootstrap_default, true) do
+    case System.get_env(env_name) do
+      nil -> bootstrap_default
+      value -> normalize_int(value, regular_default, 0)
+    end
+  end
+
+  defp catalog_flush_default(env_name, regular_default, _bootstrap_default, false) do
+    env_int(env_name, regular_default)
   end
 
   defp app_or_env_flag?(app_key, env_name) do

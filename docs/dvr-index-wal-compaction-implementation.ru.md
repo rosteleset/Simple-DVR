@@ -1139,3 +1139,21 @@ cargo test --lib (native/sesame_dvr_native) -> 117 tests, 0 failures
   `:auto` дал `*:auto_disabled`, действует тот же fallback. Явные
   `SESAME_DVR_INDEX_WAL_RETENTION_APPEND=best_effort|required|off` и option
   `index_wal_append` остаются force-mode и не переопределяются этим fallback.
+- Post-deploy `d64be69` подтвердил, что retention mirror больше не наращивает WAL
+  (`walMirrorMutations=0`, delete/index failures `0`, benchmark
+  `hostCpuPercentAvg=29.54`, `maxApiSeconds=0.797`, retention физически удалил
+  `437GB`). Но старый ingest WAL tail не сходится: live sample держал
+  `walBacklog.pendingBytes≈4165MB`, а `ArchiveCatalogQueue.pending≈11k`.
+  Причина: WAL checkpoint для snapshot-covered ingest mirror безопасен только
+  когда durable hierarchy (`CameraIndex`/`VolumeIndex`) уже покрывает writer
+  `HourIndex`. При default `catalogFlushDelayMs=10min` hierarchy отстаёт от
+  writer snapshot, и compactor вынужден материализовать микропрефиксы
+  `maxHours=5` по обычным `segment_added`.
+- Для WAL bootstrap режима добавлен более короткий default catalog flush window:
+  если `CATALOG_BYPASS=auto`, WAL flags включены, но overlay ещё не ready, и
+  env явно не задаёт flush timings, `ArchiveCatalogQueue` использует
+  `catalogFlushDelayMs=60s`, `catalogForceFlushMs=120s`. Обычный режим
+  остаётся прежним (`10min/20min`), explicit env/runtime overrides сохраняют
+  приоритет. Цель - быстрее делать durable hierarchy coverage для старого
+  ingest WAL tail, не переводя нормальную запись 900+ потоков на постоянные
+  частые catalog flushes.

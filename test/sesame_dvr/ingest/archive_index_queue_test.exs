@@ -17,7 +17,9 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     "SESAME_DVR_INDEX_WAL_INGEST_APPEND",
     "SESAME_DVR_INDEX_WAL_ENABLED",
     "SESAME_DVR_INDEX_WAL_COMPACTOR_ENABLED",
-    "SESAME_DVR_INDEX_WAL_READ_OVERLAY"
+    "SESAME_DVR_INDEX_WAL_READ_OVERLAY",
+    "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS",
+    "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
   ]
   @index_wal_catalog_app_keys [
     :index_wal_enabled,
@@ -661,7 +663,9 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
 
     assert %{
              walCompactionBypass: false,
-             walCompactionBypassSource: "env:auto_disabled"
+             walCompactionBypassSource: "env:auto_disabled",
+             catalogFlushDelayMs: 600_000,
+             catalogForceFlushMs: 1_200_000
            } = GenServer.call(disabled_pid, :stats)
 
     Application.put_env(:sesame_dvr, :index_wal_enabled, true)
@@ -680,8 +684,33 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
 
     assert %{
              walCompactionBypass: false,
-             walCompactionBypassSource: "env:auto_disabled"
+             walCompactionBypassSource: "env:auto_disabled",
+             catalogFlushDelayMs: 60_000,
+             catalogForceFlushMs: 120_000
            } = GenServer.call(not_ready_pid, :stats)
+
+    System.put_env("SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS", "300000")
+    System.put_env("SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS", "600000")
+
+    {:ok, env_override_pid} =
+      ArchiveCatalogQueue.start_link(
+        name:
+          Module.concat(
+            __MODULE__,
+            "WalAutoEnvOverrideQueue#{System.unique_integer([:positive])}"
+          ),
+        shard_count: 1
+      )
+
+    assert %{
+             walCompactionBypass: false,
+             walCompactionBypassSource: "env:auto_disabled",
+             catalogFlushDelayMs: 300_000,
+             catalogForceFlushMs: 600_000
+           } = GenServer.call(env_override_pid, :stats)
+
+    System.delete_env("SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS")
+    System.delete_env("SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS")
 
     root = tmp_dir()
     start_supervised!({IndexWal, root: Path.join(root, "wal"), shard_count: 1})
