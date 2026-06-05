@@ -100,6 +100,7 @@
     timelapseWorkflowSummary: document.getElementById("timelapse-workflow-summary"),
     timelapseWorkflowGrid: document.getElementById("timelapse-workflow-grid"),
     retentionWalDebugSections: document.querySelectorAll('[data-debug-ui="retention-wal"]'),
+    debugDiagnosticsSections: document.querySelectorAll('[data-debug-ui="debug-diagnostics"]'),
     networkHistoryChart: document.getElementById("network-history-chart"),
     cpuHistoryChart: document.getElementById("cpu-history-chart"),
     memoryHistoryChart: document.getElementById("memory-history-chart"),
@@ -209,18 +210,21 @@
   async function loadStatus() {
     // This view refreshes every 10s; keep the regular polling path away from
     // full /proc scans and per-stream CPU walks on 800-1000 active ingests.
-    const [snapshot, ingestResponse, storageResponse] = await Promise.all([
+    const [snapshot, storageResponse] = await Promise.all([
       api("/api/system/status?noOsProcesses=true&cacheTtlMs=10000"),
-      api("/api/system/ingest_profile?limit=50&cpu=cached&cpuSampleIntervalMs=10000").catch((error) => ({
-        ingestProfile: { error: error.message || String(error) }
-      })),
       api("/api/storage/volumes").catch((error) => ({ storage: { error: error.message || String(error) } }))
     ]);
+    applyUiFeatures(snapshot);
+    let ingestResponse = null;
+    if (debugDiagnosticsEnabled(snapshot)) {
+      ingestResponse = await api("/api/system/ingest_profile?limit=50&cpu=cached&cpuSampleIntervalMs=10000").catch((error) => ({
+        ingestProfile: { error: error.message || String(error) }
+      }));
+    }
     snapshot.ingestProfile = ingestResponse && (ingestResponse.ingestProfile || ingestResponse);
     snapshot.storage = storageResponse && storageResponse.storage;
     state.latestStatus = snapshot;
     state.latestStatusError = null;
-    applyUiFeatures(snapshot);
     state.storage = snapshot.storage || null;
     state.storageLoadedAt = state.storage ? Date.now() : 0;
     render(snapshot, state.previous);
@@ -249,7 +253,11 @@
     }
     state.history = data;
     renderHistory(data);
-    void loadBeamBreakdown();
+    if (debugDiagnosticsEnabled(state.latestStatus)) {
+      void loadBeamBreakdown();
+    } else {
+      state.beamBreakdown = null;
+    }
     els.connectionStatus.textContent = tr("online", "online");
     els.updatedAt.textContent = formatDateTime(data.collectedAt);
   }
@@ -270,15 +278,26 @@
     return (snapshot && snapshot.ui && snapshot.ui.features) || {};
   }
 
+  function debugDiagnosticsEnabled(snapshot = state.latestStatus) {
+    const features = systemFeatures(snapshot);
+    return features.debugDiagnostics === true || features.retentionWalDebug === true;
+  }
+
   function retentionWalDebugEnabled(snapshot = state.latestStatus) {
     return systemFeatures(snapshot).retentionWalDebug === true;
   }
 
   function applyUiFeatures(snapshot) {
     const features = systemFeatures(snapshot);
+    const debugVisible = features.debugDiagnostics === true || features.retentionWalDebug === true;
     const retentionWalVisible = features.retentionWalDebug === true;
     window.SesameDvrSystemFeatures = Object.assign({}, window.SesameDvrSystemFeatures || {}, features, {
+      debugDiagnostics: debugVisible,
       retentionWalDebug: retentionWalVisible
+    });
+
+    els.debugDiagnosticsSections.forEach((section) => {
+      section.hidden = !debugVisible;
     });
 
     els.retentionWalDebugSections.forEach((section) => {
@@ -287,6 +306,11 @@
   }
 
   async function loadBeamBreakdown() {
+    if (!debugDiagnosticsEnabled(state.latestStatus)) {
+      state.beamBreakdown = null;
+      return;
+    }
+
     const now = Date.now();
     if (state.beamBreakdownLoading || now - state.beamBreakdownLoadedAt < 30_000) {
       renderBeamBreakdownNote();
@@ -323,7 +347,9 @@
     renderMemory(snapshot.memory || {});
     renderProcesses(snapshot.processes || {}, snapshot.cpu || {}, previous);
     renderStorage(snapshot.storage || {});
-    renderIngestProfile(snapshot.ingestProfile || {});
+    if (debugDiagnosticsEnabled(snapshot)) {
+      renderIngestProfile(snapshot.ingestProfile || {});
+    }
     renderNetwork(snapshot.network || {}, snapshot, previous);
     renderDisks(snapshot.disks || [], snapshot.archiveOrphans || null, snapshot.storage || state.storage || {});
     renderBeam(snapshot);

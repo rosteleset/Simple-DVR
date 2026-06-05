@@ -51,8 +51,10 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp snapshot_opts(opts) do
+    debug_diagnostics? = SesameDvr.debug_enabled?()
+
     retention_wal_debug? =
-      SesameDvr.debug_enabled?() and
+      debug_diagnostics? and
         Keyword.get(opts, :include_retention_wal_debug, true)
 
     %{
@@ -63,6 +65,7 @@ defmodule SesameDvr.SystemMetrics do
       include_beam_state_size: Keyword.get(opts, :include_beam_state_size, false),
       include_archive_orphans: Keyword.get(opts, :include_archive_orphans, true),
       include_disks: Keyword.get(opts, :include_disks, true),
+      debug_diagnostics: debug_diagnostics?,
       include_retention_wal_debug: retention_wal_debug?,
       include_retention_details:
         retention_wal_debug? and Keyword.get(opts, :include_retention_details, false),
@@ -121,6 +124,7 @@ defmodule SesameDvr.SystemMetrics do
   defp ui_snapshot(opts) do
     %{
       features: %{
+        debugDiagnostics: opts.debug_diagnostics,
         retentionWalDebug: opts.include_retention_wal_debug
       }
     }

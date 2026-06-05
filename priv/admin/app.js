@@ -995,7 +995,8 @@
   }
 
   function runtimeDebugEnabled() {
-    return systemFeatures().retentionWalDebug === true;
+    const features = systemFeatures();
+    return features.debugDiagnostics === true || features.retentionWalDebug === true;
   }
 
   function applySystemFeatures() {

@@ -34,9 +34,12 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   def features(conn) do
+    debug_diagnostics? = SesameDvr.debug_enabled?()
+
     ControllerHelpers.send_json(conn, 200, %{
       features: %{
-        retentionWalDebug: SesameDvr.debug_enabled?()
+        debugDiagnostics: debug_diagnostics?,
+        retentionWalDebug: debug_diagnostics?
       }
     })
   end
@@ -214,56 +217,64 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   def beam_profile(conn) do
-    conn = fetch_query_params(conn)
+    with_debug_diagnostics(conn, fn conn ->
+      conn = fetch_query_params(conn)
 
-    ControllerHelpers.send_json(conn, 200, %{
-      beamProfile:
-        BeamProfiler.profile(
-          duration_ms: parse_int(conn.query_params["duration_ms"]),
-          limit: parse_int(conn.query_params["limit"]),
-          include_metadata: not truthy?(conn.query_params["light"])
-        )
-    })
+      ControllerHelpers.send_json(conn, 200, %{
+        beamProfile:
+          BeamProfiler.profile(
+            duration_ms: parse_int(conn.query_params["duration_ms"]),
+            limit: parse_int(conn.query_params["limit"]),
+            include_metadata: not truthy?(conn.query_params["light"])
+          )
+      })
+    end)
   end
 
   def ingest_profile(conn) do
-    conn = fetch_query_params(conn)
+    with_debug_diagnostics(conn, fn conn ->
+      conn = fetch_query_params(conn)
 
-    ControllerHelpers.send_json(conn, 200, %{
-      ingestProfile: IngestProfiler.profile(ingest_profile_opts(conn.query_params))
-    })
+      ControllerHelpers.send_json(conn, 200, %{
+        ingestProfile: IngestProfiler.profile(ingest_profile_opts(conn.query_params))
+      })
+    end)
   end
 
   def reconciliation_profile(conn) do
-    conn = fetch_query_params(conn)
+    with_debug_diagnostics(conn, fn conn ->
+      conn = fetch_query_params(conn)
 
-    ControllerHelpers.send_json(conn, 200, %{
-      reconciliationProfile:
-        ReconciliationProfiler.profile(
-          duration_ms: parse_int(conn.query_params["duration_ms"]),
-          limit: parse_int(conn.query_params["limit"])
-        )
-    })
+      ControllerHelpers.send_json(conn, 200, %{
+        reconciliationProfile:
+          ReconciliationProfiler.profile(
+            duration_ms: parse_int(conn.query_params["duration_ms"]),
+            limit: parse_int(conn.query_params["limit"])
+          )
+      })
+    end)
   end
 
   def segment_index_profile(conn) do
-    conn = fetch_query_params(conn)
+    with_debug_diagnostics(conn, fn conn ->
+      conn = fetch_query_params(conn)
 
-    ControllerHelpers.send_json(conn, 200, %{
-      segmentIndexProfile:
-        SegmentIndexDiagnostics.profile(
-          iterations: parse_int(conn.query_params["iterations"]),
-          range_seconds:
-            parse_int(conn.query_params["range_seconds"]) ||
-              parse_int(conn.query_params["rangeSeconds"]),
-          camera_limit:
-            parse_int(conn.query_params["camera_limit"]) ||
-              parse_int(conn.query_params["cameraLimit"]),
-          include_playlists:
-            not (truthy?(conn.query_params["no_playlists"]) or
-                   truthy?(conn.query_params["noPlaylists"]))
-        )
-    })
+      ControllerHelpers.send_json(conn, 200, %{
+        segmentIndexProfile:
+          SegmentIndexDiagnostics.profile(
+            iterations: parse_int(conn.query_params["iterations"]),
+            range_seconds:
+              parse_int(conn.query_params["range_seconds"]) ||
+                parse_int(conn.query_params["rangeSeconds"]),
+            camera_limit:
+              parse_int(conn.query_params["camera_limit"]) ||
+                parse_int(conn.query_params["cameraLimit"]),
+            include_playlists:
+              not (truthy?(conn.query_params["no_playlists"]) or
+                     truthy?(conn.query_params["noPlaylists"]))
+          )
+      })
+    end)
   end
 
   def storage_volumes(conn) do
@@ -419,6 +430,14 @@ defmodule SesameDvr.Web.SystemController do
       error: "runtime_tuning_failed",
       reason: inspect(reason)
     })
+  end
+
+  defp with_debug_diagnostics(conn, fun) when is_function(fun, 1) do
+    if SesameDvr.debug_enabled?() do
+      fun.(conn)
+    else
+      send_debug_disabled(conn)
+    end
   end
 
   defp send_debug_disabled(conn) do

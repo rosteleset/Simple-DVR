@@ -146,6 +146,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     assert is_list(body["network"]["interfaces"])
     assert is_list(body["disks"])
+    assert body["ui"]["features"]["debugDiagnostics"] == false
     assert body["ui"]["features"]["retentionWalDebug"] == false
     assert body["writeQueue"]["status"] == "disabled"
     refute Map.has_key?(body, "indexWal")
@@ -162,7 +163,9 @@ defmodule SesameDvr.Web.SystemControllerTest do
     conn = conn(:get, "/api/system/features") |> Router.call([])
 
     assert conn.status == 200
-    assert Jason.decode!(conn.resp_body)["features"]["retentionWalDebug"] == false
+    features = Jason.decode!(conn.resp_body)["features"]
+    assert features["debugDiagnostics"] == false
+    assert features["retentionWalDebug"] == false
 
     System.put_env("SESAME_DVR_DEBUG_ENABLED", "1")
 
@@ -171,6 +174,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert conn.status == 200
 
     body = Jason.decode!(conn.resp_body)
+    assert body["ui"]["features"]["debugDiagnostics"] == true
     assert body["ui"]["features"]["retentionWalDebug"] == true
     assert is_map(body["writeQueue"])
     refute Map.has_key?(body, "indexWal")
@@ -1305,7 +1309,23 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert with_token.status == 200
   end
 
+  test "profiler APIs are available only when debug diagnostics are enabled" do
+    for path <- [
+          "/api/system/beam_profile?duration_ms=100&limit=5",
+          "/api/system/ingest_profile?limit=5",
+          "/api/system/reconciliation_profile?limit=5",
+          "/api/system/segment_index_profile?iterations=1&no_playlists=1"
+        ] do
+      conn = conn(:get, path) |> Router.call([])
+
+      assert conn.status == 404
+      assert Jason.decode!(conn.resp_body)["error"] == "debug_disabled"
+    end
+  end
+
   test "serves BEAM reductions profile" do
+    enable_debug_diagnostics()
+
     conn = conn(:get, "/api/system/beam_profile?duration_ms=100&limit=5") |> Router.call([])
 
     assert conn.status == 200
@@ -1328,6 +1348,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
   end
 
   test "serves lightweight BEAM reductions profile" do
+    enable_debug_diagnostics()
+
     conn = conn(:get, "/api/system/beam_profile?duration_ms=100&light=true") |> Router.call([])
 
     assert conn.status == 200
@@ -1339,6 +1361,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
   end
 
   test "serves ingest CPU profile" do
+    enable_debug_diagnostics()
+
     conn = conn(:get, "/api/system/ingest_profile?limit=5") |> Router.call([])
 
     assert conn.status == 200
@@ -1352,6 +1376,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
   end
 
   test "defaults ingest profile endpoint to cached CPU mode" do
+    enable_debug_diagnostics()
+
     camera = %Camera{
       name: "ingest_profile_default_cached_#{System.unique_integer([:positive])}",
       source: "rtsp://example.invalid/default-cached"
@@ -1430,6 +1456,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
   end
 
   test "serves cached ingest CPU profile for dashboard polling" do
+    enable_debug_diagnostics()
+
     conn =
       conn(:get, "/api/system/ingest_profile?limit=5&cpu=cached&cpuSampleIntervalMs=60000")
       |> Router.call([])
@@ -1444,6 +1472,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
   end
 
   test "serves reconciliation profile" do
+    enable_debug_diagnostics()
     ReconciliationProfiler.reset()
 
     ReconciliationProfiler.span(:work_scan, %{camera: "reconcile-test"}, fn ->
@@ -1466,6 +1495,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
   end
 
   test "serves SegmentIndex live profile" do
+    enable_debug_diagnostics()
+
     conn =
       conn(:get, "/api/system/segment_index_profile?iterations=1&no_playlists=1")
       |> Router.call([])
@@ -1484,6 +1515,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
   test "BEAM reductions profile uses management auth" do
     Application.put_env(:sesame_dvr, :management_token, "secret-token")
+    enable_debug_diagnostics()
 
     without_token = conn(:get, "/api/system/beam_profile?duration_ms=100") |> Router.call([])
 
@@ -1542,6 +1574,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
   test "ingest profile uses management auth" do
     Application.put_env(:sesame_dvr, :management_token, "secret-token")
+    enable_debug_diagnostics()
 
     without_token = conn(:get, "/api/system/ingest_profile") |> Router.call([])
 
@@ -1557,6 +1590,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
   test "reconciliation profile uses management auth" do
     Application.put_env(:sesame_dvr, :management_token, "secret-token")
+    enable_debug_diagnostics()
 
     without_token = conn(:get, "/api/system/reconciliation_profile") |> Router.call([])
 
@@ -1572,6 +1606,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
   test "SegmentIndex live profile uses management auth" do
     Application.put_env(:sesame_dvr, :management_token, "secret-token")
+    enable_debug_diagnostics()
 
     without_token =
       conn(:get, "/api/system/segment_index_profile?iterations=1") |> Router.call([])
@@ -1600,6 +1635,10 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
   defp restore_app_env(key, nil), do: Application.delete_env(:sesame_dvr, key)
   defp restore_app_env(key, value), do: Application.put_env(:sesame_dvr, key, value)
+
+  defp enable_debug_diagnostics do
+    Application.put_env(:sesame_dvr, :debug_enabled, true)
+  end
 
   defp write_file(parts, content) when is_list(parts) do
     path = Path.join(parts)
