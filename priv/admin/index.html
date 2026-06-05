@@ -676,31 +676,30 @@
                   <div class="chart-note" id="history-beam-breakdown-note">-</div>
                 </div>
 
-                <div class="chart-card" data-debug-ui="retention-wal" hidden>
+                <div class="chart-card">
                   <div class="chart-card-head">
                     <div class="chart-title">
-                      <span class="chart-icon is-ingest-pipeline">▧</span>
-                      <h3>Ingest pipeline</h3>
+                      <span class="chart-icon is-ram">▦</span>
+                      <h3>RAM</h3>
                     </div>
                     <div class="chart-values">
-                      <span class="chart-value is-ingest-stage-proc"><strong id="history-ingest-pipeline-process-current">-</strong><small>proc</small></span>
-                      <span class="chart-value is-ingest-stage-write"><strong id="history-ingest-pipeline-write-current">-</strong><small>mux/write</small></span>
-                      <span class="chart-value is-ingest-stage-broker"><strong id="history-ingest-pipeline-broker-current">-</strong><small>broker</small></span>
+                      <span class="chart-value is-memory-total"><strong id="history-memory-current">-</strong><small>RAM всего</small></span>
+                      <span class="chart-value is-dvr-memory"><strong id="history-dvr-memory-current">-</strong><small>Sesame DVR</small></span>
+                      <span class="chart-value is-ingest-memory"><strong id="history-ingest-memory-current">-</strong><small>Ingest</small></span>
+                      <span class="chart-value is-onvif-memory"><strong id="history-onvif-memory-current">-</strong><small>ONVIF</small></span>
                     </div>
                   </div>
-                  <canvas id="ingest-pipeline-history-chart" class="history-chart" height="170"></canvas>
+                  <canvas id="memory-history-chart" class="history-chart" height="170"></canvas>
                   <div class="chart-legend">
-                    <span class="legend-item is-ingest-stage-read">read</span>
-                    <span class="legend-item is-ingest-stage-proc">proc</span>
-                    <span class="legend-item is-ingest-stage-ts">ts</span>
-                    <span class="legend-item is-ingest-stage-write">mux/write</span>
-                    <span class="legend-item is-ingest-stage-broker">broker</span>
-                    <span class="legend-item is-ingest-stage-direct">direct</span>
-                    <span class="legend-item is-ingest-stage-bsf">bsf</span>
-                    <span class="legend-item is-ingest-stage-aac">aac</span>
-                    <span class="legend-item is-ingest-stage-rtc">rtc</span>
+                    <span class="legend-item is-memory-total">RAM всего</span>
+                    <span class="legend-item is-dvr-memory">Sesame DVR</span>
+                    <span class="legend-item is-ingest-memory">Ingest</span>
+                    <span class="legend-item is-onvif-memory">ONVIF</span>
+                    <span class="legend-item is-nginx-memory">nginx</span>
+                    <span class="legend-item is-host-other-memory">Остальная RAM</span>
                   </div>
-                  <div class="chart-note" id="history-ingest-pipeline-note">-</div>
+                  <div class="chart-meter"><span id="history-memory-meter"></span></div>
+                  <div class="chart-note" id="history-memory-note">-</div>
                 </div>
 
                 <div class="chart-card" data-debug-ui="retention-wal" hidden>
@@ -732,30 +731,31 @@
                   <div class="chart-note" id="history-ingest-direct-note">-</div>
                 </div>
 
-                <div class="chart-card">
+                <div class="chart-card" data-debug-ui="retention-wal" hidden>
                   <div class="chart-card-head">
                     <div class="chart-title">
-                      <span class="chart-icon is-ram">▦</span>
-                      <h3>RAM</h3>
+                      <span class="chart-icon is-ingest-pipeline">▧</span>
+                      <h3>Ingest pipeline</h3>
                     </div>
                     <div class="chart-values">
-                      <span class="chart-value is-memory-total"><strong id="history-memory-current">-</strong><small>RAM всего</small></span>
-                      <span class="chart-value is-dvr-memory"><strong id="history-dvr-memory-current">-</strong><small>Sesame DVR</small></span>
-                      <span class="chart-value is-ingest-memory"><strong id="history-ingest-memory-current">-</strong><small>Ingest</small></span>
-                      <span class="chart-value is-onvif-memory"><strong id="history-onvif-memory-current">-</strong><small>ONVIF</small></span>
+                      <span class="chart-value is-ingest-stage-proc"><strong id="history-ingest-pipeline-process-current">-</strong><small>proc</small></span>
+                      <span class="chart-value is-ingest-stage-write"><strong id="history-ingest-pipeline-write-current">-</strong><small>mux/write</small></span>
+                      <span class="chart-value is-ingest-stage-broker"><strong id="history-ingest-pipeline-broker-current">-</strong><small>broker</small></span>
                     </div>
                   </div>
-                  <canvas id="memory-history-chart" class="history-chart" height="170"></canvas>
+                  <canvas id="ingest-pipeline-history-chart" class="history-chart" height="170"></canvas>
                   <div class="chart-legend">
-                    <span class="legend-item is-memory-total">RAM всего</span>
-                    <span class="legend-item is-dvr-memory">Sesame DVR</span>
-                    <span class="legend-item is-ingest-memory">Ingest</span>
-                    <span class="legend-item is-onvif-memory">ONVIF</span>
-                    <span class="legend-item is-nginx-memory">nginx</span>
-                    <span class="legend-item is-host-other-memory">Остальная RAM</span>
+                    <span class="legend-item is-ingest-stage-read">read</span>
+                    <span class="legend-item is-ingest-stage-proc">proc</span>
+                    <span class="legend-item is-ingest-stage-ts">ts</span>
+                    <span class="legend-item is-ingest-stage-write">mux/write</span>
+                    <span class="legend-item is-ingest-stage-broker">broker</span>
+                    <span class="legend-item is-ingest-stage-direct">direct</span>
+                    <span class="legend-item is-ingest-stage-bsf">bsf</span>
+                    <span class="legend-item is-ingest-stage-aac">aac</span>
+                    <span class="legend-item is-ingest-stage-rtc">rtc</span>
                   </div>
-                  <div class="chart-meter"><span id="history-memory-meter"></span></div>
-                  <div class="chart-note" id="history-memory-note">-</div>
+                  <div class="chart-note" id="history-ingest-pipeline-note">-</div>
                 </div>
 
                 <div class="chart-card">
