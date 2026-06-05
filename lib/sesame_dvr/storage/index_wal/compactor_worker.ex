@@ -33,6 +33,7 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
     {:deleted_cameras, :deletedCameras},
     {:saved_volume_indexes, :savedVolumeIndexes},
     {:snapshot_covered_hour_indexes, :snapshotCoveredHourIndexes},
+    {:snapshot_covered_camera_indexes, :snapshotCoveredCameraIndexes},
     {:snapshot_covered_hierarchy_indexes, :snapshotCoveredHierarchyIndexes},
     {:refreshed_preview_hours, :refreshedPreviewHours},
     {:materialized_timelapse_hours, :materializedTimelapseHours},

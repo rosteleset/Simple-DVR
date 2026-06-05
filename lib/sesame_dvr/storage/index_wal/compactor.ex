@@ -509,7 +509,7 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
           logical_index,
           false,
           true,
-          snapshot_covered_hierarchy?(hour, logical_index, opts)
+          snapshot_covered_hierarchy(hour, logical_index, opts)
         )
 
       :miss ->
@@ -528,7 +528,7 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
     save_hour_index? = should_save_hour_index?(hour, base_index, logical_index)
 
     with :ok <- maybe_save_hour_index(hour, logical_index, hour_opts, save_hour_index?) do
-      prepared_hour_result(hour, logical_index, save_hour_index?, false, false)
+      prepared_hour_result(hour, logical_index, save_hour_index?, false, :none)
     end
   end
 
@@ -537,8 +537,12 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
          logical_index,
          save_hour_index?,
          snapshot_covered?,
-         hierarchy_covered?
+         hierarchy_coverage
        ) do
+    camera_covered? = covered_camera?(hierarchy_coverage)
+    volume_covered? = covered_volume?(hierarchy_coverage)
+    camera_index = covered_camera_index(hierarchy_coverage)
+
     camera_update = %{
       camera: hour.camera,
       hour_key: hour.hour_key,
@@ -554,11 +558,16 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
          |> Map.put(:snapshot_covered_hour_indexes, if(snapshot_covered?, do: 1, else: 0))
          |> Map.put(
            :snapshot_covered_hierarchy_indexes,
-           if(hierarchy_covered?, do: 1, else: 0)
+           if(volume_covered?, do: 1, else: 0)
          )
-         |> Map.put(:volume_sync_hours, if(hierarchy_covered?, do: [], else: [hour])),
+         |> Map.put(:snapshot_covered_camera_indexes, if(camera_covered?, do: 1, else: 0))
+         |> Map.put(
+           :camera_indexes,
+           covered_camera_indexes(hour.volume, hour.camera, camera_index, volume_covered?)
+         )
+         |> Map.put(:volume_sync_hours, if(volume_covered?, do: [], else: [hour])),
        updates:
-         if(hierarchy_covered?, do: %{}, else: put_hour_update(%{}, hour.volume, camera_update)),
+         if(camera_covered?, do: %{}, else: put_hour_update(%{}, hour.volume, camera_update)),
        tombstones: %{}
      }}
   end
@@ -862,17 +871,45 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       summary_fingerprint(writer_index) == summary_fingerprint(logical_index)
   end
 
-  defp snapshot_covered_hierarchy?(hour, logical_index, opts) do
+  defp snapshot_covered_hierarchy(hour, logical_index, opts) do
     with {:ok, camera_index} <-
            CameraIndex.load(hour.volume, hour.camera, hierarchy_camera_index_opts(opts)),
-         true <- camera_index_covers_hour?(camera_index, hour, logical_index),
-         {:ok, volume_index} <- VolumeIndex.load(hour.volume, hierarchy_volume_index_opts(opts)),
-         true <- volume_index_covers_camera?(volume_index, hour.camera, camera_index) do
-      true
+         true <- camera_index_covers_hour?(camera_index, hour, logical_index) do
+      case VolumeIndex.load(hour.volume, hierarchy_volume_index_opts(opts)) do
+        {:ok, volume_index} ->
+          if volume_index_covers_camera?(volume_index, hour.camera, camera_index) do
+            {:volume, camera_index}
+          else
+            {:camera, camera_index}
+          end
+
+        _missing_volume_index ->
+          {:camera, camera_index}
+      end
     else
-      _miss -> false
+      _miss -> :none
     end
   end
+
+  defp covered_camera_index({coverage, camera_index}) when coverage in [:camera, :volume],
+    do: camera_index
+
+  defp covered_camera_index(_coverage), do: nil
+
+  defp covered_camera?({coverage, _camera_index}) when coverage in [:camera, :volume], do: true
+  defp covered_camera?(_coverage), do: false
+
+  defp covered_volume?({:volume, _camera_index}), do: true
+  defp covered_volume?(_coverage), do: false
+
+  defp covered_camera_indexes(_volume, _camera, _camera_index, true), do: %{}
+
+  defp covered_camera_indexes(%Volume{} = volume, camera, camera_index, false)
+       when is_binary(camera) and is_map(camera_index) do
+    cache_camera_indexes(volume, %{camera => camera_index})
+  end
+
+  defp covered_camera_indexes(_volume, _camera, _camera_index, _volume_covered?), do: %{}
 
   defp camera_index_covers_hour?(%{hours: hours}, hour, logical_index) when is_map(hours) do
     hours
@@ -1281,6 +1318,7 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       deleted_cameras: 0,
       saved_volume_indexes: 0,
       snapshot_covered_hour_indexes: 0,
+      snapshot_covered_camera_indexes: 0,
       snapshot_covered_hierarchy_indexes: 0,
       refreshed_preview_hours: 0,
       materialized_timelapse_hours: 0,
@@ -1308,6 +1346,9 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       snapshot_covered_hour_indexes:
         Map.get(left, :snapshot_covered_hour_indexes, 0) +
           Map.get(right, :snapshot_covered_hour_indexes, 0),
+      snapshot_covered_camera_indexes:
+        Map.get(left, :snapshot_covered_camera_indexes, 0) +
+          Map.get(right, :snapshot_covered_camera_indexes, 0),
       snapshot_covered_hierarchy_indexes:
         Map.get(left, :snapshot_covered_hierarchy_indexes, 0) +
           Map.get(right, :snapshot_covered_hierarchy_indexes, 0),
