@@ -21,11 +21,18 @@ OUTPUT_FILE=""
 LOG_FILE=""
 SUMMARY_FILE=""
 DONE_FILE=""
+PROGRESS_FILE=""
 SSH_SAFE=0
 RUN_MEDIA=1
 RUN_CPU=1
 RUN_DIRECT=1
 RUN_RETENTION=1
+CURL_CONNECT_TIMEOUT="5"
+CURL_MAX_TIME="30"
+RPC_TIMEOUT="30"
+DIRECT_TIMEOUT="60"
+STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+LAST_PHASE="init"
 
 usage() {
   cat <<'USAGE'
@@ -53,6 +60,10 @@ Options:
   --output-file PATH         Exact JSON output path.
   --log-file PATH            Redirect stdout/stderr to a server-side log file.
   --ssh-safe                 Avoid nested-SSH stdout hangs: log on server and write .done/.summary files.
+  --curl-connect-timeout S   curl connect timeout, default 5.
+  --curl-max-time S          curl total request timeout, default 30.
+  --rpc-timeout S            release RPC timeout, default 30.
+  --direct-timeout S         direct lookup RPC timeout, default 60.
   --skip-media               Do not call media endpoints.
   --skip-cpu                 Do not run pidstat.
   --skip-direct              Do not run internal direct catalog lookup.
@@ -87,6 +98,10 @@ while [[ $# -gt 0 ]]; do
     --output-file) OUTPUT_FILE="$2"; shift 2 ;;
     --log-file) LOG_FILE="$2"; shift 2 ;;
     --ssh-safe) SSH_SAFE=1; shift ;;
+    --curl-connect-timeout) CURL_CONNECT_TIMEOUT="$2"; shift 2 ;;
+    --curl-max-time) CURL_MAX_TIME="$2"; shift 2 ;;
+    --rpc-timeout) RPC_TIMEOUT="$2"; shift 2 ;;
+    --direct-timeout) DIRECT_TIMEOUT="$2"; shift 2 ;;
     --skip-media) RUN_MEDIA=0; shift ;;
     --skip-cpu) RUN_CPU=0; shift ;;
     --skip-direct) RUN_DIRECT=0; shift ;;
@@ -147,23 +162,93 @@ cleanup() {
 
     {
       printf 'exitCode=%s\n' "$rc"
+      printf 'startedAt=%s\n' "$STARTED_AT"
       printf 'finishedAt=%s\n' "$finished"
+      printf 'lastPhase=%s\n' "$LAST_PHASE"
       printf 'outputFile=%s\n' "$OUTPUT_FILE"
       [[ -n "$SUMMARY_FILE" ]] && printf 'summaryFile=%s\n' "$SUMMARY_FILE"
       [[ -n "$LOG_FILE" ]] && printf 'logFile=%s\n' "$LOG_FILE"
+      [[ -n "$PROGRESS_FILE" ]] && printf 'progressFile=%s\n' "$PROGRESS_FILE"
+      true
     } >"$tmp" && mv "$tmp" "$DONE_FILE" || true
   fi
 
   exit "$rc"
 }
 
-trap cleanup EXIT
+phase() {
+  local now tmp
 
-mkdir -p "$OUTPUT_DIR"
+  LAST_PHASE="$*"
+  now=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+  echo "[$now] phase: $LAST_PHASE" >&2
+
+  if [[ -n "$PROGRESS_FILE" ]]; then
+    tmp="${PROGRESS_FILE}.tmp.$$"
+
+    {
+      printf 'startedAt=%s\n' "$STARTED_AT"
+      printf 'updatedAt=%s\n' "$now"
+      printf 'phase=%s\n' "$LAST_PHASE"
+      printf 'outputFile=%s\n' "$OUTPUT_FILE"
+      [[ -n "$SUMMARY_FILE" ]] && printf 'summaryFile=%s\n' "$SUMMARY_FILE"
+      [[ -n "$DONE_FILE" ]] && printf 'doneFile=%s\n' "$DONE_FILE"
+      [[ -n "$LOG_FILE" ]] && printf 'logFile=%s\n' "$LOG_FILE"
+      true
+    } >"$tmp" && mv "$tmp" "$PROGRESS_FILE" || true
+  fi
+}
+
+run_with_timeout() {
+  local seconds="$1"
+  shift
+
+  if [[ "$seconds" =~ ^[0-9]+$ && "$seconds" -gt 0 ]] && command -v timeout >/dev/null 2>&1; then
+    timeout --kill-after=5 "$seconds" "$@"
+  else
+    "$@"
+  fi
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+if [[ -z "$OUTPUT_FILE" ]]; then
+  mkdir -p "$OUTPUT_DIR"
+  OUTPUT_FILE="$OUTPUT_DIR/${CAPTURED_AT//[:]/-}_unknown-build.json"
+fi
+
+mkdir -p "$(dirname "$OUTPUT_FILE")"
+
+SUMMARY_FILE="${OUTPUT_FILE%.json}.summary.txt"
+DONE_FILE="${OUTPUT_FILE}.done"
+PROGRESS_FILE="${OUTPUT_FILE}.progress"
+
+if [[ "$SSH_SAFE" == "1" && -z "$LOG_FILE" ]]; then
+  LOG_FILE="${OUTPUT_FILE%.json}.log"
+fi
+
+if [[ -n "$LOG_FILE" ]]; then
+  mkdir -p "$(dirname "$LOG_FILE")"
+  echo "Benchmark report: $OUTPUT_FILE"
+  echo "Benchmark summary: $SUMMARY_FILE"
+  echo "Benchmark done marker: $DONE_FILE"
+  echo "Benchmark progress: $PROGRESS_FILE"
+  echo "Benchmark log: $LOG_FILE"
+  exec >"$LOG_FILE" 2>&1
+fi
+
+phase "start"
 
 api_get() {
   local path="$1"
-  curl -fsS -H "authorization: Bearer $TOKEN" "$BASE_URL$path"
+  curl -fsS \
+    --connect-timeout "$CURL_CONNECT_TIMEOUT" \
+    --max-time "$CURL_MAX_TIME" \
+    -H "authorization: Bearer $TOKEN" \
+    "$BASE_URL$path"
 }
 
 probe_url() {
@@ -176,20 +261,31 @@ probe_url() {
   if [[ "$method" == "POST_WHEP_DUMMY" ]]; then
     code_time=$(
       printf 'v=0\r\n' |
-        curl -sS -o "$body" -w '%{http_code} %{time_total}' \
+        curl -sS \
+          --connect-timeout "$CURL_CONNECT_TIMEOUT" \
+          --max-time "$CURL_MAX_TIME" \
+          -o "$body" -w '%{http_code} %{time_total}' \
           -X POST -H "authorization: Bearer $TOKEN" \
           -H 'content-type: application/sdp' --data-binary @- "$url" || true
     )
   else
     code_time=$(
-      curl -sS -o "$body" -w '%{http_code} %{time_total}' \
+      curl -sS \
+        --connect-timeout "$CURL_CONNECT_TIMEOUT" \
+        --max-time "$CURL_MAX_TIME" \
+        -o "$body" -w '%{http_code} %{time_total}' \
         -H "authorization: Bearer $TOKEN" "$url" || true
     )
   fi
 
   read -r code time_total <<<"$code_time"
-  bytes=$(wc -c <"$body" 2>/dev/null || echo 0)
-  preview=$(LC_ALL=C head -c 180 "$body" 2>/dev/null | tr '\000-\037' ' ' || true)
+  if [[ -f "$body" ]]; then
+    bytes=$(wc -c <"$body")
+    preview=$(LC_ALL=C head -c 180 "$body" 2>/dev/null | tr '\000-\037' ' ' || true)
+  else
+    bytes=0
+    preview=""
+  fi
 
   jq -n \
     --arg name "$name" \
@@ -212,29 +308,44 @@ probe_url() {
 
 status_sample() {
   local sample="$1"
-  local captured
+  local captured raw reason
   captured=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+  raw="$TMP_DIR/status_${sample}.json"
 
-  api_get "/api/system/status" |
-    jq --arg capturedAt "$captured" --argjson sample "$sample" '{
-      sample: $sample,
-      capturedAt: $capturedAt,
-      streams: .streams,
-      memory: {
-        memUsedPct: (.memory.usedBytes * 100 / .memory.totalBytes),
-        serviceRssGB: (.memory.serviceTotalRssBytes / 1073741824),
-        ingestNativeRssGB: (.memory.ingestNativeRssBytes / 1073741824)
-      },
-      retention: {
-        status: .retention.status,
-        totalMs: .retention.totalMs,
-        archiveMs: .retention.archiveMs,
-        deletePending: .retention.deleteQueue.pending,
-        deleteFailures: .retention.deleteQueue.failures,
-        indexPending: .retention.indexMutationQueue.pending,
-        indexFailures: .retention.indexMutationQueue.failures
-      }
-    }'
+  if api_get "/api/system/status" >"$raw"; then
+    if jq -e --arg capturedAt "$captured" --argjson sample "$sample" '{
+        sample: $sample,
+        capturedAt: $capturedAt,
+        available: true,
+        streams: .streams,
+        memory: {
+          memUsedPct: (.memory.usedBytes * 100 / .memory.totalBytes),
+          serviceRssGB: (.memory.serviceTotalRssBytes / 1073741824),
+          ingestNativeRssGB: (.memory.ingestNativeRssBytes / 1073741824)
+        },
+        retention: {
+          status: .retention.status,
+          totalMs: .retention.totalMs,
+          archiveMs: .retention.archiveMs,
+          deletePending: .retention.deleteQueue.pending,
+          deleteFailures: .retention.deleteQueue.failures,
+          indexPending: .retention.indexMutationQueue.pending,
+          indexFailures: .retention.indexMutationQueue.failures
+        }
+      }' "$raw"; then
+      return
+    fi
+
+    reason="api_status_parse_failed"
+  else
+    reason="api_status_failed"
+  fi
+
+  jq -n \
+    --arg capturedAt "$captured" \
+    --argjson sample "$sample" \
+    --arg reason "$reason" \
+    '{sample: $sample, capturedAt: $capturedAt, available: false, reason: $reason}'
 }
 
 retention_rpc_sample() {
@@ -358,7 +469,7 @@ normalize.(normalize, payload)
 ELIXIR
 )
 
-  if "$release_bin" rpc "$code" </dev/null >"$raw" 2>&1; then
+  if run_with_timeout "$RPC_TIMEOUT" "$release_bin" rpc "$code" </dev/null >"$raw" 2>&1; then
     tail -n 1 "$raw"
   else
     jq -n \
@@ -402,7 +513,7 @@ collect_direct_lookup() {
   local out="$1"
   local raw="$TMP_DIR/direct_lookup.raw"
   local release_bin="/opt/sesame-dvr/current/bin/sesame_dvr"
-  local camera_literal code
+  local camera_literal code rpc_rc reason available
 
   if [[ ! -x "$release_bin" ]]; then
     jq -n '{available: false, reason: "release_rpc_not_found", runs: []}' >"$out"
@@ -439,7 +550,19 @@ collect_direct_lookup() {
 ELIXIR
 )
 
-  "$release_bin" rpc "$code" </dev/null >"$raw" 2>&1 || true
+  rpc_rc=0
+  run_with_timeout "$DIRECT_TIMEOUT" "$release_bin" rpc "$code" </dev/null >"$raw" 2>&1 || rpc_rc=$?
+
+  available=true
+  reason=""
+  if [[ "$rpc_rc" -ne 0 ]]; then
+    available=false
+    if [[ "$rpc_rc" == "124" || "$rpc_rc" == "137" ]]; then
+      reason="rpc_timeout"
+    else
+      reason="rpc_failed"
+    fi
+  fi
 
   awk '
     BEGIN { print "["; first=1 }
@@ -460,14 +583,23 @@ ELIXIR
     END { print "]" }
   ' "$raw" >"$TMP_DIR/direct_runs.json"
 
-  jq -n --rawfile raw "$raw" --slurpfile runs "$TMP_DIR/direct_runs.json" \
-    '{available: true, runs: $runs[0], raw: $raw}' >"$out"
+  jq -n \
+    --argjson available "$available" \
+    --arg reason "$reason" \
+    --rawfile raw "$raw" \
+    --slurpfile runs "$TMP_DIR/direct_runs.json" \
+    '{
+      available: $available,
+      reason: (if $available then null else $reason end),
+      runs: $runs[0],
+      raw: $raw
+    }' >"$out"
 }
 
 collect_cpu() {
   local out="$1"
   local raw="$TMP_DIR/cpu.raw"
-  local pid cpu_count avg host_pct sample_count
+  local pid cpu_count avg host_pct sample_count cpu_timeout
 
   if ! command -v pidstat >/dev/null 2>&1; then
     jq -n '{available: false, reason: "pidstat_not_found"}' >"$out"
@@ -481,7 +613,13 @@ collect_cpu() {
     return
   fi
 
-  pidstat -h -p "$pid" "$CPU_INTERVAL" "$CPU_SAMPLES" >"$raw" || true
+  if [[ "$CPU_INTERVAL" =~ ^[0-9]+$ && "$CPU_SAMPLES" =~ ^[0-9]+$ ]]; then
+    cpu_timeout=$((CPU_INTERVAL * CPU_SAMPLES + 15))
+  else
+    cpu_timeout=0
+  fi
+
+  run_with_timeout "$cpu_timeout" pidstat -h -p "$pid" "$CPU_INTERVAL" "$CPU_SAMPLES" >"$raw" || true
   cpu_count=$(nproc 2>/dev/null || echo 1)
   avg=$(awk -v pid="$pid" '$3 == pid {sum += $8; n += 1} END {if (n > 0) printf "%.3f", sum / n; else printf "0"}' "$raw")
   sample_count=$(awk -v pid="$pid" '$3 == pid {n += 1} END {print n + 0}' "$raw")
@@ -507,53 +645,41 @@ collect_cpu() {
     }' >"$out"
 }
 
-api_get "/api/system/version" | jq '.version' >"$TMP_DIR/version.json"
+phase "version"
+if api_get "/api/system/version" | jq -e '.version' >"$TMP_DIR/version.json"; then
+  :
+else
+  jq -n '{buildId: null, commitSha: null, unavailable: true, reason: "api_version_failed"}' >"$TMP_DIR/version.json"
+fi
 
-SAFE_BUILD_ID=$(jq -r '.buildId // "unknown-build"' "$TMP_DIR/version.json" | tr -c 'A-Za-z0-9._-' '_')
 HOSTNAME_VALUE=$(hostname -f 2>/dev/null || hostname 2>/dev/null || echo "unknown")
-
-if [[ -z "$OUTPUT_FILE" ]]; then
-  OUTPUT_FILE="$OUTPUT_DIR/${CAPTURED_AT//[:]/-}_${SAFE_BUILD_ID}.json"
-fi
-
-mkdir -p "$(dirname "$OUTPUT_FILE")"
-
-SUMMARY_FILE="${OUTPUT_FILE%.json}.summary.txt"
-DONE_FILE="${OUTPUT_FILE}.done"
-
-if [[ "$SSH_SAFE" == "1" && -z "$LOG_FILE" ]]; then
-  LOG_FILE="${OUTPUT_FILE%.json}.log"
-fi
-
-if [[ -n "$LOG_FILE" ]]; then
-  mkdir -p "$(dirname "$LOG_FILE")"
-  echo "Benchmark report: $OUTPUT_FILE"
-  echo "Benchmark summary: $SUMMARY_FILE"
-  echo "Benchmark done marker: $DONE_FILE"
-  echo "Benchmark log: $LOG_FILE"
-  exec >"$LOG_FILE" 2>&1
-fi
 
 echo "Benchmark report target: $OUTPUT_FILE"
 echo "Benchmark summary target: $SUMMARY_FILE"
 echo "Benchmark done marker: $DONE_FILE"
+echo "Benchmark progress target: $PROGRESS_FILE"
 
+phase "status samples"
 : >"$TMP_DIR/status.jsonl"
 if [[ "$RUN_RETENTION" == "1" ]]; then
   : >"$TMP_DIR/retention_rpc.jsonl"
 fi
 
 for sample in $(seq 1 "$STATUS_SAMPLES"); do
+  phase "status sample $sample/$STATUS_SAMPLES"
   status_sample "$sample" >>"$TMP_DIR/status.jsonl"
 
   if [[ "$RUN_RETENTION" == "1" ]]; then
+    phase "retention rpc sample $sample/$STATUS_SAMPLES"
     retention_rpc_sample "$sample" >>"$TMP_DIR/retention_rpc.jsonl"
   fi
 
   if [[ "$sample" != "$STATUS_SAMPLES" ]]; then
+    phase "sleep before status sample $((sample + 1))/$STATUS_SAMPLES"
     sleep "$STATUS_INTERVAL"
   fi
 done
+phase "status json"
 jq -s . "$TMP_DIR/status.jsonl" >"$TMP_DIR/status.json"
 
 if [[ "$RUN_RETENTION" == "1" ]]; then
@@ -562,28 +688,36 @@ else
   jq -n '{available: false, reason: "skipped", samples: []}' >"$TMP_DIR/retention_rpc.json"
 fi
 
+phase "api timings"
 collect_api_timings "$TMP_DIR/api.jsonl"
 jq -s . "$TMP_DIR/api.jsonl" >"$TMP_DIR/api.json"
 
 if [[ "$RUN_MEDIA" == "1" ]]; then
+  phase "media timings"
   collect_media_timings "$TMP_DIR/media.jsonl"
   jq -s . "$TMP_DIR/media.jsonl" >"$TMP_DIR/media.json"
 else
+  phase "media skipped"
   echo "[]" >"$TMP_DIR/media.json"
 fi
 
 if [[ "$RUN_DIRECT" == "1" ]]; then
+  phase "direct lookup"
   collect_direct_lookup "$TMP_DIR/direct.json"
 else
+  phase "direct lookup skipped"
   jq -n '{available: false, reason: "skipped"}' >"$TMP_DIR/direct.json"
 fi
 
 if [[ "$RUN_CPU" == "1" ]]; then
+  phase "cpu sampling"
   collect_cpu "$TMP_DIR/cpu.json"
 else
+  phase "cpu sampling skipped"
   jq -n '{available: false, reason: "skipped"}' >"$TMP_DIR/cpu.json"
 fi
 
+phase "write report"
 jq -n \
   --arg schema "sesame-dvr-build-benchmark-v1" \
   --arg capturedAt "$CAPTURED_AT" \
@@ -726,6 +860,7 @@ jq -n \
     }
   }' >"$OUTPUT_FILE"
 
+phase "write summary"
 echo "Benchmark report: $OUTPUT_FILE"
 echo "Benchmark summary: $SUMMARY_FILE"
 jq -r '
@@ -766,3 +901,4 @@ jq -r '
     "hostCpuPercentAvg=\($s.hostCpuPercentAvg)"
   ] | .[]
 ' "$OUTPUT_FILE" | tee "$SUMMARY_FILE"
+phase "done"
