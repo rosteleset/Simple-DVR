@@ -641,13 +641,18 @@ struct AudioAacTranscoder {
 impl AudioAacTranscoder {
     fn new(ist: &ffmpeg::format::stream::Stream<'_>, mapped: usize) -> Result<Self, String> {
         let input_time_base = ist.time_base();
-        let mut decoder_builder = codec::context::Context::from_parameters(ist.parameters())
-            .map_err(|e| format!("aac_decoder_context_failed:{e}"))?
-            .decoder();
+        let input_parameters = ist.parameters();
+        let mut decoder_builder =
+            codec::context::Context::from_parameters(input_parameters.clone())
+                .map_err(|e| format!("aac_decoder_context_failed:{e}"))?
+                .decoder();
         decoder_builder.set_packet_time_base(input_time_base);
         let mut decoder = decoder_builder
             .audio()
             .map_err(|e| format!("aac_decoder_open_failed:{e}"))?;
+        decoder
+            .set_parameters(input_parameters.clone())
+            .map_err(|e| format!("aac_decoder_set_parameters_failed:{e}"))?;
 
         let input_channel_layout = audio_decoder_channel_layout(&decoder);
         if decoder.channel_layout().is_empty() {
@@ -694,11 +699,13 @@ impl AudioAacTranscoder {
         let output_time_base = encoder.time_base();
         let output_parameters: codec::Parameters = (&encoder).into();
         let generated_duration = encoder.frame_size().max(1) as i64;
+        let input_sample_rate =
+            audio_filter_input_sample_rate(decoder.rate(), &input_parameters, sample_rate);
         let filter = build_audio_aac_filter(
             input_time_base,
             decoder.format(),
             input_channel_layout,
-            audio_filter_input_sample_rate(decoder.rate(), sample_rate),
+            input_sample_rate,
             &encoder,
         )?;
 
@@ -938,12 +945,20 @@ fn hls_aac_transcode_sample_rate() -> u32 {
     HLS_AAC_TRANSCODE_SAMPLE_RATE
 }
 
-fn audio_filter_input_sample_rate(input_sample_rate: u32, fallback_sample_rate: u32) -> u32 {
-    if input_sample_rate > 0 {
-        input_sample_rate
+fn audio_filter_input_sample_rate(
+    decoder_sample_rate: u32,
+    input_parameters: &codec::Parameters,
+    fallback_sample_rate: u32,
+) -> u32 {
+    if decoder_sample_rate > 0 {
+        decoder_sample_rate
     } else {
-        fallback_sample_rate
+        audio_parameters_sample_rate(input_parameters).unwrap_or(fallback_sample_rate)
     }
+}
+
+fn audio_parameters_sample_rate(parameters: &codec::Parameters) -> Option<u32> {
+    unsafe { positive_u32((*parameters.as_ptr()).sample_rate) }
 }
 
 fn ffmpeg_again_or_eof(error: &ffmpeg::Error) -> bool {
@@ -11533,8 +11548,29 @@ mod tests {
 
     #[test]
     fn audio_filter_uses_real_input_sample_rate_when_available() {
-        assert_eq!(audio_filter_input_sample_rate(8_000, 48_000), 8_000);
-        assert_eq!(audio_filter_input_sample_rate(0, 48_000), 48_000);
+        let mut parameters = codec::Parameters::new();
+
+        unsafe {
+            (*parameters.as_mut_ptr()).sample_rate = 8_000;
+        }
+
+        assert_eq!(
+            audio_filter_input_sample_rate(16_000, &parameters, 48_000),
+            16_000
+        );
+        assert_eq!(
+            audio_filter_input_sample_rate(0, &parameters, 48_000),
+            8_000
+        );
+
+        unsafe {
+            (*parameters.as_mut_ptr()).sample_rate = 0;
+        }
+
+        assert_eq!(
+            audio_filter_input_sample_rate(0, &parameters, 48_000),
+            48_000
+        );
     }
 
     #[test]
