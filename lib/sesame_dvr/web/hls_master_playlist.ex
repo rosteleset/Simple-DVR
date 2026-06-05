@@ -324,7 +324,9 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
     end
   end
 
-  defp audio_stream_codec_strings(%Camera{audio_codec: "aac"}, nil), do: {:ok, ["mp4a.40.2"]}
+  defp audio_stream_codec_strings(%Camera{audio_codec: "aac"}, _audio_stream),
+    do: {:ok, ["mp4a.40.2"]}
+
   defp audio_stream_codec_strings(_camera, nil), do: {:ok, []}
 
   defp audio_stream_codec_strings(_camera, audio_stream) do

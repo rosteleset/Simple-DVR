@@ -61,6 +61,16 @@ defmodule SesameDvr.Web.HLSMasterPlaylistTest do
     assert playlist =~ ~s(CODECS="avc1.640029,mp4a.40.2")
   end
 
+  test "uses configured AAC audio when cached stream metadata has PCM audio", %{camera: camera} do
+    camera = %{camera | audio_codec: "aac"}
+    put_current_metadata(camera, [%{"codec_type" => "audio", "codec_name" => "pcm_alaw"}])
+
+    assert {:ok, playlist} =
+             HLSMasterPlaylist.build(camera, "/#{camera.name}/index.m3u8?media=1")
+
+    assert playlist =~ ~s(CODECS="avc1.640029,mp4a.40.2")
+  end
+
   test "uses HEVC hvcC metadata from current init segment", %{
     camera: camera,
     segments_root: segments_root
@@ -134,20 +144,21 @@ defmodule SesameDvr.Web.HLSMasterPlaylistTest do
     assert HLSMasterPlaylist.build(camera, "/#{camera.name}/index.m3u8?media=1") == :error
   end
 
-  defp put_current_metadata(%Camera{} = camera) do
+  defp put_current_metadata(%Camera{} = camera, audio_streams \\ []) do
     FFprobeStore.complete(camera.name, camera.source, %{
       status: "ok",
-      streams: [
-        %{
-          "codec_type" => "video",
-          "codec_name" => "h264",
-          "profile" => "High",
-          "level" => 41,
-          "width" => 1920,
-          "height" => 1080,
-          "avg_frame_rate" => "25/1"
-        }
-      ],
+      streams:
+        [
+          %{
+            "codec_type" => "video",
+            "codec_name" => "h264",
+            "profile" => "High",
+            "level" => 41,
+            "width" => 1920,
+            "height" => 1080,
+            "avg_frame_rate" => "25/1"
+          }
+        ] ++ audio_streams,
       format: %{"bit_rate" => 3_500_000}
     })
   end
