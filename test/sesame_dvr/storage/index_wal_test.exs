@@ -991,6 +991,27 @@ defmodule SesameDvr.Storage.IndexWalTest do
     with_wal_first_app_flags(fn ->
       refute IndexWal.overlay_ready?()
 
+      bootstrap_default_queue =
+        Module.concat(
+          __MODULE__,
+          "RetentionBootstrapDefaultQueue#{System.unique_integer([:positive])}"
+        )
+
+      {:ok, bootstrap_default_pid} =
+        IndexMutationQueue.start_link(
+          name: bootstrap_default_queue,
+          shard_count: 1,
+          start_auxiliary_shards: false
+        )
+
+      on_exit(fn -> stop_if_alive(bootstrap_default_pid) end)
+
+      assert %{
+               walCompactionBypass: false,
+               walCompactionBypassSource: "default",
+               walAppendMode: :disabled
+             } = GenServer.call(bootstrap_default_pid, :stats)
+
       not_ready_queue =
         Module.concat(
           __MODULE__,

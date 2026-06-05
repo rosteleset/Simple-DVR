@@ -1119,6 +1119,9 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
           wal_compaction_auto_disabled?(wal_compaction_bypass_source) ->
             :disabled
 
+          wal_bootstrap_auto_disabled?() ->
+            :disabled
+
           true ->
             :best_effort
         end
@@ -1132,6 +1135,13 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     do: String.ends_with?(source, ":auto_disabled")
 
   defp wal_compaction_auto_disabled?(_source), do: false
+
+  defp wal_bootstrap_auto_disabled? do
+    app_or_env_flag?(:index_wal_enabled, @wal_enabled_env) and
+      app_or_env_flag?(:index_wal_compactor_enabled, @wal_compactor_enabled_env) and
+      app_or_env_flag?(:index_wal_read_overlay, @wal_read_overlay_env) and
+      not IndexWal.overlay_ready?()
+  end
 
   defp normalize_wal_append_mode(value, _default)
        when value in [true, :required, "required", "sync", "strict"],
