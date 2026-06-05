@@ -115,6 +115,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert conn.resp_body =~ "event-logs"
     assert conn.resp_body =~ ~s(data-event-source-filter="dvr")
     assert conn.resp_body =~ ~s(data-event-source-filter="onvif")
+    assert conn.resp_body =~ ~s(data-event-source-filter="fallback")
     assert conn.resp_body =~ "copy-events"
     assert conn.resp_body =~ "clear-events"
     assert conn.resp_body =~ "Ffprobe инфо"
@@ -292,6 +293,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "/api/logs?limit=500"
     assert js_conn.resp_body =~ "renderLogs"
     assert js_conn.resp_body =~ "renderEvents"
+    assert js_conn.resp_body =~ "eventIsFallbackEntry"
     assert js_conn.resp_body =~ "updateStreamSidebarScrollTop"
     assert js_conn.resp_body =~ "scrollStreamsSidebarTop"
     assert js_conn.resp_body =~ "eventMessageText"

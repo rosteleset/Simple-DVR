@@ -31,7 +31,7 @@
   const STREAM_PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
   const DEFAULT_STREAM_PAGE_SIZE = 50;
   const EVENT_LOG_LEVELS = ["debug", "info", "warning", "error"];
-  const EVENT_LOG_SOURCES = ["dvr", "onvif"];
+  const EVENT_LOG_SOURCES = ["dvr", "onvif", "fallback"];
   const HLS_STALL_CHECK_MS = 10000;
   const HLS_MAX_RECOVERY_ATTEMPTS = 3;
   const HLS_MAX_AUTO_RESTARTS = 3;
@@ -7903,10 +7903,20 @@
   }
 
   function eventSourceBucket(entry) {
+    if (eventIsFallbackEntry(entry)) return "fallback";
+
     const source = String((entry && entry.source) || "").toLowerCase();
     const message = String((entry && entry.message) || "").toLowerCase();
     if (source.startsWith("onvif") || message.includes("onvif")) return "onvif";
     return "dvr";
+  }
+
+  function eventIsFallbackEntry(entry) {
+    const source = String((entry && entry.source) || "").toLowerCase();
+    const event = String((entry && entry.event) || "").toLowerCase();
+    const message = String((entry && entry.message) || "").toLowerCase();
+
+    return source.includes("fallback") || event.includes("fallback") || message.includes("fallback");
   }
 
   function eventMessageText(entry, options = {}) {
