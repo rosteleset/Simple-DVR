@@ -775,6 +775,70 @@ snapshot flush path, чтобы не потерять tombstone/update.
   `/api/system/runtime-tuning` мог применить state patch, но ответить `500`,
   потому что `Jason` не умеет encode raw tuple вроде
   `{:exit, {:timeout, {GenServer, :call, ...}}}`.
+- После отдельного требования проверить `667ecc2` сервер был снова откатан на
+  `667ecc284063-20260604200042Z`. Без durable WAL defaults первый compactor run
+  снова занял `≈67s` при `maxShards=8`, `trimWal=true` и дал
+  `lastTrimResult=timeout`. Runtime patch `max_shards=2`, `trim_wal=false`
+  применился фактически, но `GET/PATCH /api/system/runtime-tuning` на этой
+  старой сборке начал отвечать `500` из-за raw tuple в snapshot; это
+  подтверждает необходимость JSON-safe stats fix из `abab63f`.
+- Benchmark `667ecc2` после runtime-safe WAL:
+  `/var/lib/sesame-dvr/benchmarks/wal-live-667ecc2-runtime-wal-safe-steady-20260604T232734Z.summary.json`.
+  При `runtimeOnMin=1017`, `writing=968..972`, `deletePendingMax=0`,
+  `walLastDurationMaxMs=2689` сборка всё равно не прошла gate:
+  `cpuAvg≈50.8%`, `cpuMax≈68.0%`, `apiMaxMs=1531`,
+  `rss≈6.4..9.7 GB`. Это закрепляет: `667ecc2` не является финальным
+  кандидатом даже если WAL вручную обезопасить.
+- Сервер возвращён на `abab63f28146-20260604230513Z`. Fresh restart без runtime
+  WAL patch подтвердил durable defaults: `maxShards=2`, `trimWal=false`;
+  env `SESAME_DVR_DIRECT_ARCHIVE_FRAGMENT_MODE` отсутствует, то есть direct
+  archive использует кодовый default `segment`.
+- Post-restart `abab63f` сначала попал в retention catch-up: planner slice
+  `5` камер находил десятки GB старых hour dirs за tick, а DeleteQueue
+  физически чистил их с высоким I/O pressure. В этот период CPU spikes
+  объяснялись не WAL и не ArchiveBroker: `deleteQueue.pending` пилообразно
+  рос/дренился, `activeDirDeletes` был до `4`, `perf` оказался недоступен
+  (`/proc/sys/kernel/perf_event_paranoid=4`), а `top` показывал высокий
+  `iowait`/kernel writeback.
+- Для изоляции ingest hotpath были сделаны только runtime diagnostics:
+  временно снижались `deleteQueue maxWorkers/maxActiveDirs`, затем
+  `retention_max_cameras_per_tick`, затем catch-up delays поднимались до
+  `600000ms`. Эти изменения не признаны финальными: после диагностики
+  `POST /api/system/runtime-tuning/reset` восстановил delete queue env
+  (`maxWorkers=8`, `maxActiveDirs=4`, `maxActiveTasks=512`), WAL остался на
+  кодовых `2/false`, process env canary
+  `SESAME_DVR_DIRECT_ARCHIVE_FRAGMENT_MODE=keyframe` удалён. Уже
+  запланированный delayed tick был сброшен ручным `send(pid, :tick)`.
+- Calm benchmark `abab63f` при retention/delete idle:
+  `/var/lib/sesame-dvr/benchmarks/wal-live-abab63f-retention-delayed-calm-20260605T000854Z.summary.json`.
+  Условия: `runtimeOnMin=1017`, `writing=959..962`,
+  `deletePendingMax=0`, `apiMaxMs=729`, `walLastDurationMaxMs=2524`,
+  `directMuxModes={"fast":937}`, `directMp4FragmentModes={"segment":937}`.
+  Gate всё равно провален по CPU: `cpuAvg≈63.1%`, `cpuMax≈81.6%`.
+  Ingest summary в конце: `totalDirectMuxSingleStreamMsPerSecond≈116k`,
+  `totalWritePacketMsPerSecond≈115.6k`, `totalPacketProcessMsPerSecond≈125.6k`,
+  `totalArchiveTargetAvgWaitMs≈1.6`, `fallback=0`. Значит текущий незакрытый
+  bottleneck после `abab63f` - не retention/delete, не WAL, не ArchiveBroker и
+  не reorder fallback, а video-only single-stream direct MP4 `Packet::write()`
+  / movenc write path под full stream load.
+- Дополнительная OS-диагностика в том же окне: `vmstat`/`mpstat` показывали
+  сотни MB/s `bo`, порядка `1M` context switches/s и CPU, доминирующий в
+  kernel/system time. Пример `mpstat 1 5`: среднее `usr≈12%`, `sys≈40%`,
+  `soft≈5%`, `iowait≈4%`, `idle≈39%`. `pidstat -t` показывал, что множество
+  `dvr:*` native ingest threads потребляют в основном `%system` по нескольку
+  процентов каждый. `strace -c` на отдельных hot threads видел в основном
+  `futex`, `poll/recvfrom` и небольшое число `write/writev`, а `perf` недоступен
+  из-за `perf_event_paranoid=4`. Практический вывод: следующий шаг должен
+  снижать syscall/context-switch pressure на per-stream native path или давать
+  более точную встроенную диагностику вокруг native loop, потому что внешним
+  perf сейчас подтвердить flamegraph нельзя.
+- Важное уточнение к более раннему успешному
+  `a467 + segmentDuration=8` benchmark: тот результат больше нельзя считать
+  финальным доказательством прохождения CPU gate. На свежем `abab63f` при том
+  же `segmentDuration=8` и `fragmentModes=segment` спокойный замер без
+  retention всё равно дал `cpuAvg≈63%`. Следующий fix должен целиться уже в
+  per-packet single-stream mux/write cost или в причину резкой разницы между
+  ранним `directMuxSingleStream≈10.9k` и текущими `≈100k+` ms/s.
 
 ## Проверочные контракты
 
