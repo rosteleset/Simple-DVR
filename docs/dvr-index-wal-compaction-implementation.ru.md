@@ -1123,3 +1123,16 @@ cargo test --lib (native/sesame_dvr_native) -> 117 tests, 0 failures
   напрямую со старым `%{max_hours, max_cameras}`, `max_delete_hours` остаётся
   равным `max_hours`, то есть backward-compat поведение сохраняется вне
   compactor worker.
+- Post-deploy benchmark `e865232` прошёл live gate (`hostCpuPercentAvg=31.36`,
+  `maxApiSeconds=0.962`, `969/1017 writing`, retention delete `204GB`, failures
+  `0`), но WAL tail всё равно рос: retention snapshot writer уже не bypass'ил
+  snapshot (`walCompactionBypass=false`), однако default retention mirror
+  продолжал писать best-effort WAL (`walMirrorMutations=75077`,
+  `walMirrorSegmentDeletes=67651`). Для bootstrap-auto это лишняя durable debt:
+  snapshot path уже является source of truth, overlay ещё не ready, а compactor
+  вынужден догонять хвост, который сам же retention продолжает наращивать.
+- Поэтому retention mirror получает тот же bootstrap rule, что ingest mirror:
+  если `SESAME_DVR_INDEX_WAL_RETENTION_BYPASS=auto` / option `:auto` дал
+  `*:auto_disabled`, default `RETENTION_APPEND` становится `:disabled`. Явные
+  `SESAME_DVR_INDEX_WAL_RETENTION_APPEND=best_effort|required|off` и option
+  `index_wal_append` остаются force-mode и не переопределяются этим fallback.

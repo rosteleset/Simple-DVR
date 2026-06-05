@@ -116,7 +116,8 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
        index_wal_name: Keyword.get(opts, :index_wal_name, IndexWal),
        wal_compaction_bypass?: wal_compaction_bypass?,
        wal_compaction_bypass_source: wal_compaction_bypass_source,
-       wal_append_mode: retention_wal_append_mode(opts, wal_compaction_bypass?),
+       wal_append_mode:
+         retention_wal_append_mode(opts, wal_compaction_bypass?, wal_compaction_bypass_source),
        wal_append_failures: 0,
        bypassed_mutations: 0,
        flush_delay_ms:
@@ -1105,18 +1106,32 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
       IndexWal.overlay_ready?()
   end
 
-  defp retention_wal_append_mode(opts, wal_compaction_bypass?) do
+  defp retention_wal_append_mode(opts, wal_compaction_bypass?, wal_compaction_bypass_source) do
     opts
     |> Keyword.get(:index_wal_append, System.get_env(@wal_retention_append_env))
     |> normalize_wal_append_mode(:default)
     |> case do
       :default ->
-        if wal_compaction_bypass?, do: :required, else: :best_effort
+        cond do
+          wal_compaction_bypass? ->
+            :required
+
+          wal_compaction_auto_disabled?(wal_compaction_bypass_source) ->
+            :disabled
+
+          true ->
+            :best_effort
+        end
 
       mode ->
         mode
     end
   end
+
+  defp wal_compaction_auto_disabled?(source) when is_binary(source),
+    do: String.ends_with?(source, ":auto_disabled")
+
+  defp wal_compaction_auto_disabled?(_source), do: false
 
   defp normalize_wal_append_mode(value, _default)
        when value in [true, :required, "required", "sync", "strict"],

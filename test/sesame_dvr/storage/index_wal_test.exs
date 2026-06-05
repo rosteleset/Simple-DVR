@@ -1010,8 +1010,31 @@ defmodule SesameDvr.Storage.IndexWalTest do
       assert %{
                walCompactionBypass: false,
                walCompactionBypassSource: "option:auto_disabled",
-               walAppendMode: :best_effort
+               walAppendMode: :disabled
              } = GenServer.call(not_ready_pid, :stats)
+
+      forced_queue =
+        Module.concat(
+          __MODULE__,
+          "RetentionAutoForcedMirrorQueue#{System.unique_integer([:positive])}"
+        )
+
+      {:ok, forced_pid} =
+        IndexMutationQueue.start_link(
+          name: forced_queue,
+          shard_count: 1,
+          start_auxiliary_shards: false,
+          wal_compaction_bypass: :auto,
+          index_wal_append: :best_effort
+        )
+
+      on_exit(fn -> stop_if_alive(forced_pid) end)
+
+      assert %{
+               walCompactionBypass: false,
+               walCompactionBypassSource: "option:auto_disabled",
+               walAppendMode: :best_effort
+             } = GenServer.call(forced_pid, :stats)
 
       start_supervised!({IndexWal, root: Path.join(root, "wal-auto-retention"), shard_count: 1})
       assert IndexWal.overlay_ready?()
