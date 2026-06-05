@@ -4,6 +4,8 @@ defmodule SesameDvr.RuntimeTuningTest do
   alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.RuntimeTuning
+  alias SesameDvr.Storage.IndexWal
+  alias SesameDvr.Storage.IndexWal.CompactorWorker
 
   setup do
     env_keys = [
@@ -135,6 +137,26 @@ defmodule SesameDvr.RuntimeTuningTest do
                field.source == "unavailable" and field.error == "process_not_running"
              end)
     end
+  end
+
+  test "runs WAL compactor once with a JSON-safe unwrapped result" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sesame_runtime_tuning_wal_#{System.unique_integer([:positive])}"
+      )
+
+    on_exit(fn -> File.rm_rf(root) end)
+
+    start_supervised!({IndexWal, root: root, shard_count: 1})
+    start_supervised!({CompactorWorker, name: CompactorWorker, root: root, auto: false})
+
+    assert {:ok, payload} = RuntimeTuning.run_wal_compactor_once()
+    assert is_map(payload.result)
+    assert payload.result.mutations == 0
+    refute is_binary(payload.result)
+    assert is_map(payload.runtimeTuning)
+    assert Jason.encode!(payload)
   end
 
   defp field(snapshot, section_id, key) do

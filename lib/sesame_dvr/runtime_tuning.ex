@@ -710,6 +710,7 @@ defmodule SesameDvr.RuntimeTuning do
 
       _pid ->
         case CompactorWorker.run_once(CompactorWorker, timeout) do
+          {:ok, result} -> {:ok, %{result: json_safe(result), runtimeTuning: snapshot()}}
           {:error, reason} -> {:error, reason}
           result -> {:ok, %{result: json_safe(result), runtimeTuning: snapshot()}}
         end

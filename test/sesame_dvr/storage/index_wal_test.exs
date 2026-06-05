@@ -1888,6 +1888,85 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert Path.basename(entry.relative) == filename
   end
 
+  test "compactor skips rewriting snapshot-covered ingest mirror hour indexes", %{root: root} do
+    start_supervised!({IndexWal, root: root, shard_count: 1})
+
+    volume = %Volume{
+      id: "archive-compact-snapshot-covered",
+      root: Path.join(root, "volume-snapshot-covered")
+    }
+
+    config = config_with_volume(root, volume)
+    camera_name = "cam-snapshot-covered"
+    hour_key = "2026/06/03/10"
+    unix_ms = DateTime.to_unix(~U[2026-06-03 10:00:00Z], :millisecond)
+    unix = div(unix_ms, 1_000)
+    filename = "#{unix_ms}.fmp4"
+    hour_path = Path.join([volume.root, "segments", camera_name, hour_key])
+    writer_id = HourIndex.writer_id_for_volume(volume)
+
+    assert {:ok, hour_index} =
+             HourIndex.upsert_segments(
+               camera_name,
+               hour_key,
+               hour_path,
+               [%{filename: filename, unix_ms: unix_ms, duration: 4.0, size: 7}],
+               segment_duration: 4,
+               hour_index_writer_id: writer_id
+             )
+
+    assert {:ok, %{mutations: 2}} =
+             IndexWal.append([
+               %{
+                 type: :segment_added,
+                 volume_id: volume.id,
+                 camera_name: camera_name,
+                 hour_key: hour_key,
+                 filename: filename,
+                 unix_ms: unix_ms,
+                 generation: hour_index.generation,
+                 segment: %{filename: filename, unix_ms: unix_ms, duration: 4.0, size: 7},
+                 metadata: %{source: :ingest, volume_root: volume.root, hour_path: hour_path}
+               },
+               %{
+                 type: :hour_summary_upsert,
+                 volume_id: volume.id,
+                 camera_name: camera_name,
+                 hour_key: hour_key,
+                 generation: hour_index.generation,
+                 summary: hour_index.summary,
+                 metadata: %{source: :ingest, volume_root: volume.root, hour_path: hour_path}
+               }
+             ])
+
+    assert {:ok, result} = IndexWal.compact_once(root, segment_duration: 4)
+    assert result.checkpointed
+    assert result.materialized.saved_hour_indexes == 0
+    assert result.materialized.snapshot_covered_hour_indexes == 1
+    assert result.materialized.upserted_hours == 1
+    assert result.materialized.saved_volume_indexes == 1
+    assert result.materialized.upserted_cameras == 1
+    assert {:ok, %{mutations: []}} = IndexWal.replay(root, from_checkpoint: true)
+
+    assert [%{from: ^unix, duration: duration}] =
+             CameraIndex.ranges(config, camera_name,
+               use_volume_index: false,
+               validate_loaded_placements: false
+             )
+
+    assert duration == 4 or duration == 4.0
+
+    assert [entry] =
+             CameraIndex.entries_in_range(config, camera_name, unix, unix + 4,
+               use_volume_index: false,
+               validate_loaded_placements: false,
+               validate_loaded_segments: false,
+               segment_duration: 4
+             )
+
+    assert Path.basename(entry.relative) == filename
+  end
+
   test "compactor ignores stale temp snapshot files from interrupted writes", %{root: root} do
     start_supervised!({IndexWal, root: root, shard_count: 1})
 

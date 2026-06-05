@@ -220,7 +220,8 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
          generation: mutation.generation,
          has_segment_add?: mutation.type == :segment_added,
          has_segment_delete?: mutation.type == :segment_deleted,
-         has_summary?: mutation.type == :hour_summary_upsert
+         has_summary?: mutation.type == :hour_summary_upsert,
+         snapshot_covered_candidate?: snapshot_covered_candidate?(mutation)
        }}
     else
       _missing_required_field ->
@@ -248,7 +249,10 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
         has_segment_add?: Map.get(left, :has_segment_add?) or Map.get(right, :has_segment_add?),
         has_segment_delete?:
           Map.get(left, :has_segment_delete?) or Map.get(right, :has_segment_delete?),
-        has_summary?: Map.get(left, :has_summary?) or Map.get(right, :has_summary?)
+        has_summary?: Map.get(left, :has_summary?) or Map.get(right, :has_summary?),
+        snapshot_covered_candidate?:
+          Map.get(left, :snapshot_covered_candidate?) and
+            Map.get(right, :snapshot_covered_candidate?)
     }
   end
 
@@ -504,12 +508,16 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       hour_index: logical_index
     }
 
-    with :ok <- maybe_save_hour_index(hour, base_index, logical_index, hour_opts),
-         saved_hour_indexes =
-           if(should_save_hour_index?(hour, base_index, logical_index), do: 1, else: 0) do
+    save_hour_index? = should_save_hour_index?(hour, base_index, logical_index, hour_opts)
+    snapshot_covered? = snapshot_covered_hour_index?(hour, logical_index, hour_opts)
+
+    with :ok <- maybe_save_hour_index(hour, logical_index, hour_opts, save_hour_index?) do
       {:ok,
        %{
-         stats: Map.put(empty_materialized(), :saved_hour_indexes, saved_hour_indexes),
+         stats:
+           empty_materialized()
+           |> Map.put(:saved_hour_indexes, if(save_hour_index?, do: 1, else: 0))
+           |> Map.put(:snapshot_covered_hour_indexes, if(snapshot_covered?, do: 1, else: 0)),
          updates: put_hour_update(%{}, hour.volume, camera_update),
          tombstones: %{}
        }}
@@ -730,18 +738,67 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
     end
   end
 
-  defp maybe_save_hour_index(hour, base_index, logical_index, opts) do
-    if should_save_hour_index?(hour, base_index, logical_index) do
-      HourIndex.save(hour.hour_path, logical_index, opts)
-    else
-      :ok
-    end
+  defp maybe_save_hour_index(hour, logical_index, opts, true) do
+    HourIndex.save(hour.hour_path, logical_index, opts)
   end
 
-  defp should_save_hour_index?(hour, base_index, logical_index) do
+  defp maybe_save_hour_index(_hour, _logical_index, _opts, false), do: :ok
+
+  defp should_save_hour_index?(hour, base_index, logical_index, opts) do
+    requires_hour_index_save?(hour, base_index, logical_index) and
+      not snapshot_covered_hour_index?(hour, logical_index, opts)
+  end
+
+  defp requires_hour_index_save?(hour, base_index, logical_index) do
     index_has_segments?(logical_index) or index_has_segments?(base_index) or
       Map.get(hour, :has_segment_delete?) == true
   end
+
+  defp snapshot_covered_hour_index?(hour, logical_index, opts) do
+    Map.get(hour, :snapshot_covered_candidate?) == true and
+      Map.get(hour, :deleted?) != true and
+      Map.get(hour, :has_segment_delete?) != true and
+      writer_snapshot_covers_logical_hour?(hour, logical_index, opts)
+  end
+
+  defp writer_snapshot_covers_logical_hour?(hour, logical_index, opts) do
+    writer_opts = Keyword.put(opts, :load_writer_only, true)
+
+    case HourIndex.load(hour.hour_path, writer_opts) do
+      {:ok, writer_index} ->
+        segment_filenames(writer_index) == segment_filenames(logical_index) and
+          summary_fingerprint(writer_index) == summary_fingerprint(logical_index)
+
+      :error ->
+        false
+    end
+  end
+
+  defp snapshot_covered_candidate?(%Mutation{type: type} = mutation)
+       when type in [:segment_added, :hour_summary_upsert] do
+    metadata_value(mutation, :source) in [:ingest, "ingest"]
+  end
+
+  defp snapshot_covered_candidate?(_mutation), do: false
+
+  defp segment_filenames(%{segments: segments}) when is_list(segments) do
+    segments
+    |> Enum.flat_map(fn segment ->
+      case Map.get(segment, :filename) || Map.get(segment, "filename") do
+        filename when is_binary(filename) -> [filename]
+        _missing -> []
+      end
+    end)
+    |> MapSet.new()
+  end
+
+  defp segment_filenames(_index), do: MapSet.new()
+
+  defp summary_fingerprint(%{summary: summary}) when is_map(summary) do
+    Map.take(summary, [:count, :bytes, :from_unix_ms, :to_unix_ms, :ranges])
+  end
+
+  defp summary_fingerprint(_index), do: %{}
 
   defp empty_hour_index(hour) do
     now = System.system_time(:second)
@@ -1016,6 +1073,7 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       upserted_cameras: 0,
       deleted_cameras: 0,
       saved_volume_indexes: 0,
+      snapshot_covered_hour_indexes: 0,
       refreshed_preview_hours: 0,
       materialized_timelapse_hours: 0,
       scan_backed_timelapse_hours: 0,
@@ -1038,6 +1096,9 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       deleted_cameras: Map.get(left, :deleted_cameras, 0) + Map.get(right, :deleted_cameras, 0),
       saved_volume_indexes:
         Map.get(left, :saved_volume_indexes, 0) + Map.get(right, :saved_volume_indexes, 0),
+      snapshot_covered_hour_indexes:
+        Map.get(left, :snapshot_covered_hour_indexes, 0) +
+          Map.get(right, :snapshot_covered_hour_indexes, 0),
       refreshed_preview_hours:
         Map.get(left, :refreshed_preview_hours, 0) +
           Map.get(right, :refreshed_preview_hours, 0),

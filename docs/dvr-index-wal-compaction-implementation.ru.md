@@ -901,6 +901,19 @@ snapshot flush path, чтобы не потерять tombstone/update.
   WAL offset не продвигается без materialization, потому что при
   `walCompactionBypass=false` WAL остаётся mirror, но append всё равно может
   опережать snapshot flush.
+- После `d4b4c5c` live canary показал, что cache снял прежний bottleneck
+  `materialized.phase_micros.volume_indexes`, но dominant phase стала
+  `archive_hours`: `50/50/maxShards=2` всё ещё занимал `≈11.1..11.4s`, при этом
+  `volume_indexes` упал до сотен миллисекунд, а `archive_hours` держался около
+  `≈11s`. Причина: при `walCompactionBypass=false` ingest snapshot path уже
+  сделал durable `HourIndex.upsert_segments(...)`, а WAL содержит mirror
+  `segment_added/hour_summary_upsert` с `metadata.source=:ingest`. Compactor
+  теперь не переписывает такой hour index повторно, если writer-specific
+  snapshot уже существует и его segments/summary покрывают logical WAL view.
+  Это безопасно только для covered snapshot: retention tombstones/deletes и
+  WAL-only additions по-прежнему требуют materialization перед checkpoint.
+  В `materialized` добавлен счётчик `snapshot_covered_hour_indexes`; он должен
+  расти на live, если новый fast-path реально снимает `archive_hours`.
 - После restart retention catch-up нашёл большой backlog устаревших dirs.
   Чтобы отделить delete pressure от ingest hotpath, временно был выставлен
   runtime-only backlog pause
