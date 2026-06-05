@@ -515,7 +515,9 @@ defmodule SesameDvr.IngestProfiler do
       |> Enum.reduce(base_summary_totals(), &count_sample(&2, &1))
       |> add_stream_totals(streams)
 
-    summary_map(totals)
+    totals
+    |> summary_map()
+    |> Map.put(:streamStats, stream_stats_from_streams(streams))
   end
 
   defp summary_from_samples(samples, previous, total_delta, logical_cores, elapsed_seconds) do
@@ -909,6 +911,58 @@ defmodule SesameDvr.IngestProfiler do
     do: Map.update!(totals, key, &max(&1, value))
 
   defp add_max(totals, _key, _value), do: totals
+
+  defp stream_stats_from_streams(streams) when is_list(streams) do
+    %{
+      cpuPercent: metric_stats(streams, :cpuPercent),
+      packetsPerSecond: metric_stats(streams, :packetsPerSecond),
+      packetProcessMsPerSecond: metric_stats(streams, :packetProcessMsPerSecond),
+      archiveTargetWaitMsPerSecond: metric_stats(streams, :archiveTargetWaitMsPerSecond),
+      directSegmentMsPerSecond:
+        metric_stats(streams, [:directSegmentOpenMsPerSecond, :directSegmentCloseMsPerSecond])
+    }
+    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+    |> Map.new()
+  end
+
+  defp stream_stats_from_streams(_streams), do: %{}
+
+  defp metric_stats(streams, metric) do
+    values =
+      streams
+      |> Enum.map(&metric_value(&1, metric))
+      |> Enum.filter(&is_number/1)
+
+    case values do
+      [] ->
+        nil
+
+      values ->
+        count = length(values)
+        total = Enum.sum(values)
+
+        %{
+          count: count,
+          avg: total / count,
+          min: Enum.min(values),
+          max: Enum.max(values)
+        }
+    end
+  end
+
+  defp metric_value(stream, keys) when is_list(keys) do
+    {total, count} =
+      Enum.reduce(keys, {0, 0}, fn key, {total, count} ->
+        case Map.get(stream, key) do
+          value when is_number(value) -> {total + value, count + 1}
+          _other -> {total, count}
+        end
+      end)
+
+    if count > 0, do: total, else: nil
+  end
+
+  defp metric_value(stream, key), do: Map.get(stream, key)
 
   defp add_direct_mux_mode(totals, %{stats: %{directMuxMode: mode}}) do
     case normalize_direct_mux_mode(mode) do

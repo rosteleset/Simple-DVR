@@ -258,6 +258,102 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.totalDirectRenameMsPerSecond > 0
   end
 
+  test "summarizes per-stream ingest metric distributions before stream limit" do
+    cameras = [
+      %Camera{
+        name: "ingest_profile_stats_a_#{System.unique_integer([:positive])}",
+        source: "rtsp://example.invalid/profile-stats-a"
+      },
+      %Camera{
+        name: "ingest_profile_stats_b_#{System.unique_integer([:positive])}",
+        source: "rtsp://example.invalid/profile-stats-b"
+      }
+    ]
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      Enum.each(cameras, &RuntimeState.clear_status(&1.name))
+      :persistent_term.erase({IngestProfiler, :usage_cache})
+      :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
+      :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
+      :persistent_term.erase({IngestProfiler, :usage_aggregate_cpu_cache})
+    end)
+
+    :sys.replace_state(Store, fn _state -> %Config{cameras: cameras} end)
+
+    put_ingest_profile_stats(Enum.at(cameras, 0), %{
+      packetsTotal: 10,
+      packetProcessNs: 10_000_000,
+      archiveTargetWaitNs: 20_000_000,
+      directSegmentOpenNs: 30_000_000,
+      directSegmentCloseNs: 40_000_000
+    })
+
+    put_ingest_profile_stats(Enum.at(cameras, 1), %{
+      packetsTotal: 20,
+      packetProcessNs: 30_000_000,
+      archiveTargetWaitNs: 50_000_000,
+      directSegmentOpenNs: 70_000_000,
+      directSegmentCloseNs: 110_000_000
+    })
+
+    _first = IngestProfiler.profile(include_cpu: false, limit: 1)
+    Process.sleep(5)
+
+    put_ingest_profile_stats(Enum.at(cameras, 0), %{
+      packetsTotal: 30,
+      packetProcessNs: 30_000_000,
+      archiveTargetWaitNs: 50_000_000,
+      directSegmentOpenNs: 50_000_000,
+      directSegmentCloseNs: 70_000_000
+    })
+
+    put_ingest_profile_stats(Enum.at(cameras, 1), %{
+      packetsTotal: 80,
+      packetProcessNs: 90_000_000,
+      archiveTargetWaitNs: 120_000_000,
+      directSegmentOpenNs: 130_000_000,
+      directSegmentCloseNs: 200_000_000
+    })
+
+    profile = IngestProfiler.profile(include_cpu: false, limit: 1)
+
+    assert length(profile.streams) == 1
+
+    assert %{
+             packetsPerSecond: %{count: 2, avg: packets_avg, min: packets_min, max: packets_max},
+             packetProcessMsPerSecond: %{
+               count: 2,
+               avg: process_avg,
+               min: process_min,
+               max: process_max
+             },
+             archiveTargetWaitMsPerSecond: %{
+               count: 2,
+               avg: broker_avg,
+               min: broker_min,
+               max: broker_max
+             },
+             directSegmentMsPerSecond: %{
+               count: 2,
+               avg: segment_avg,
+               min: segment_min,
+               max: segment_max
+             }
+           } = profile.summary.streamStats
+
+    assert packets_min < packets_avg
+    assert packets_avg < packets_max
+    assert process_min < process_avg
+    assert process_avg < process_max
+    assert broker_min < broker_avg
+    assert broker_avg < broker_max
+    assert segment_min < segment_avg
+    assert segment_avg < segment_max
+  end
+
   test "can collect summary without per-stream proc cpu reads" do
     camera = %Camera{
       name: "ingest_profile_no_cpu_cam_#{System.unique_integer([:positive])}",
@@ -588,5 +684,16 @@ defmodule SesameDvr.IngestProfilerTest do
                4
              )
            )
+  end
+
+  defp put_ingest_profile_stats(%Camera{} = camera, stats) do
+    RuntimeState.put_status(camera.name, %{
+      enabled: true,
+      running: true,
+      ingest_producer: "ffmpeg_nif",
+      native_thread_id: 999_999_900 + :erlang.phash2(camera.name, 99),
+      native_thread_name: "dvr:test-stats",
+      ingest_stats: stats
+    })
   end
 end

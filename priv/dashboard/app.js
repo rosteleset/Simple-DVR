@@ -2577,28 +2577,57 @@
     if (!els.ingestSummary || !els.ingestTable) return;
 
     const summary = profile.summary || {};
-    const directSegmentMsPerSecond = sumNumbers([
+    const directSegmentTotalMsPerSecond = sumNumbers([
       summary.totalDirectSegmentOpenMsPerSecond,
       summary.totalDirectSegmentCloseMsPerSecond
     ]);
+    const cpuStats = summaryStreamStat(summary, "cpuPercent", "totalCpuPercent", "sampledCpuStreams");
+    const packetStats = summaryStreamStat(summary, "packetsPerSecond", "totalPacketsPerSecond", "runningStreams");
+    const packetStageStats = summaryStreamStat(
+      summary,
+      "packetProcessMsPerSecond",
+      "totalPacketProcessMsPerSecond",
+      "runningStreams"
+    );
+    const archiveBrokerStats = summaryStreamStat(
+      summary,
+      "archiveTargetWaitMsPerSecond",
+      "totalArchiveTargetWaitMsPerSecond",
+      "runningStreams"
+    );
+    const directSegmentStats = summaryStreamStat(
+      summary,
+      "directSegmentMsPerSecond",
+      null,
+      "runningStreams",
+      directSegmentTotalMsPerSecond
+    );
     renderMetricGrid(els.ingestSummary, [
-      { label: "Ingest CPU", value: formatPercent(summary.totalCpuPercent), detail: "sampled streams" },
+      {
+        label: "Ingest CPU",
+        value: formatAverageStat(cpuStats, formatPercent),
+        detail: statRangeDetail(cpuStats, formatPercent, "sampled")
+      },
       { label: "Running", value: summary.runningStreams || 0, detail: `${summary.sampledCpuStreams || 0} with CPU sample` },
-      { label: "Packets", value: formatNumber(summary.totalPacketsPerSecond), detail: "packets/sec" },
+      {
+        label: "Packets",
+        value: formatAverageStat(packetStats, (value) => `${formatNumber(value)}/s`),
+        detail: statRangeDetail(packetStats, (value) => `${formatNumber(value)}/s`)
+      },
       {
         label: "Packet stage",
-        value: formatMsPerSecond(summary.totalPacketProcessMsPerSecond),
-        detail: nativePacketDetail(summary, "total")
+        value: formatAverageStat(packetStageStats, formatMsPerSecond),
+        detail: statRangeDetail(packetStageStats, formatMsPerSecond)
       },
       {
         label: "ArchiveBroker",
-        value: formatMsPerSecond(summary.totalArchiveTargetWaitMsPerSecond),
-        detail: archiveTargetDetail(summary, "total")
+        value: formatAverageStat(archiveBrokerStats, formatMsPerSecond),
+        detail: statRangeDetail(archiveBrokerStats, formatMsPerSecond)
       },
       {
         label: "Direct segment",
-        value: formatMsPerSecond(directSegmentMsPerSecond),
-        detail: directSegmentDetail(summary, "total")
+        value: formatAverageStat(directSegmentStats, formatMsPerSecond),
+        detail: statRangeDetail(directSegmentStats, formatMsPerSecond)
       },
       {
         label: "Direct mux",
@@ -2634,6 +2663,36 @@
       appendCell(tr, row.nativeThreadId || row.osPid || "-");
       els.ingestTable.appendChild(tr);
     }
+  }
+
+  function summaryStreamStat(summary, key, totalKey, countKey, explicitTotal = null) {
+    const stats = summary && summary.streamStats && summary.streamStats[key];
+    const avg = numberOrNull(stats && stats.avg);
+    if (avg != null) return stats;
+
+    const total = explicitTotal != null ? numberOrNull(explicitTotal) : numberOrNull(summary && summary[totalKey]);
+    const count = numberOrNull(summary && summary[countKey]);
+    if (total == null || count == null || count <= 0) return null;
+
+    return { avg: total / count, count };
+  }
+
+  function formatAverageStat(stats, formatter) {
+    const avg = numberOrNull(stats && stats.avg);
+    return avg == null ? "-" : `avg ${formatter(avg)}`;
+  }
+
+  function statRangeDetail(stats, formatter, countLabel = "streams") {
+    const parts = [];
+    const count = numberOrNull(stats && stats.count);
+    const min = numberOrNull(stats && stats.min);
+    const max = numberOrNull(stats && stats.max);
+
+    if (count != null && count > 0) parts.push(`${formatCount(count)} ${countLabel}`);
+    if (min != null) parts.push(`min ${formatter(min)}`);
+    if (max != null) parts.push(`max ${formatter(max)}`);
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
   }
 
   function nativePacketDetail(item, prefix) {
