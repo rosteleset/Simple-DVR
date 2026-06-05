@@ -71,6 +71,35 @@ defmodule SesameDvr.Web.HLSMasterPlaylistTest do
     assert playlist =~ ~s(CODECS="avc1.640029,mp4a.40.2")
   end
 
+  test "estimates video bandwidth when only audio bitrate is cached", %{camera: camera} do
+    FFprobeStore.complete(camera.name, camera.source, %{
+      status: "ok",
+      streams: [
+        %{
+          "codec_type" => "video",
+          "codec_name" => "h264",
+          "profile" => "High",
+          "level" => 41,
+          "width" => 1920,
+          "height" => 1080,
+          "avg_frame_rate" => "25/1"
+        },
+        %{
+          "codec_type" => "audio",
+          "codec_name" => "aac",
+          "bit_rate" => "64000"
+        }
+      ],
+      format: %{}
+    })
+
+    assert {:ok, playlist} =
+             HLSMasterPlaylist.build(camera, "/#{camera.name}/index.m3u8?media=1")
+
+    assert playlist =~ "BANDWIDTH=3692800"
+    assert playlist =~ "AVERAGE-BANDWIDTH=2769600"
+  end
+
   test "uses HEVC hvcC metadata from current init segment", %{
     camera: camera,
     segments_root: segments_root

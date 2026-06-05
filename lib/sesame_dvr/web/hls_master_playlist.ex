@@ -8,6 +8,7 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
   alias SesameDvr.DVR.SegmentIndex
 
   @fallback_bandwidth 120_000
+  @video_bits_per_pixel 0.07
   @playlist_resources MapSet.new([
                         "dvr.m3u8",
                         "live.m3u8",
@@ -343,7 +344,10 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
   defp audio_disabled?(_camera), do: false
 
   defp bandwidth(format, streams) do
-    format_bitrate(format) || stream_bitrate(streams) || @fallback_bandwidth
+    format_bitrate(format) ||
+      stream_bitrate(streams) ||
+      estimated_stream_bitrate(streams) ||
+      @fallback_bandwidth
   end
 
   defp average_bandwidth(bandwidth) when is_integer(bandwidth) and bandwidth > 0,
@@ -355,8 +359,28 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
   defp format_bitrate(_format), do: nil
 
   defp stream_bitrate(streams) when is_list(streams) do
+    video = find_stream(streams, "video")
+
+    case parse_int(Map.get(video || %{}, "bit_rate")) do
+      nil when is_map(video) ->
+        nil
+
+      _video_bitrate ->
+        streams
+        |> Enum.map(&parse_int(Map.get(&1, "bit_rate")))
+        |> Enum.reject(&is_nil/1)
+        |> case do
+          [] -> nil
+          values -> Enum.sum(values)
+        end
+    end
+  end
+
+  defp stream_bitrate(_streams), do: nil
+
+  defp estimated_stream_bitrate(streams) when is_list(streams) do
     streams
-    |> Enum.map(&parse_int(Map.get(&1, "bit_rate")))
+    |> Enum.map(&estimated_stream_bitrate/1)
     |> Enum.reject(&is_nil/1)
     |> case do
       [] -> nil
@@ -364,7 +388,20 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
     end
   end
 
-  defp stream_bitrate(_streams), do: nil
+  defp estimated_stream_bitrate(%{"codec_type" => "video"} = stream) do
+    with width when is_integer(width) and width > 0 <- parse_int(Map.get(stream, "width")),
+         height when is_integer(height) and height > 0 <- parse_int(Map.get(stream, "height")) do
+      fps = stream |> Map.get("avg_frame_rate") |> parse_ratio() || 25.0
+      max(round(width * height * fps * @video_bits_per_pixel), @fallback_bandwidth)
+    else
+      _other -> nil
+    end
+  end
+
+  defp estimated_stream_bitrate(stream) when is_map(stream),
+    do: parse_int(Map.get(stream, "bit_rate"))
+
+  defp estimated_stream_bitrate(_stream), do: nil
 
   defp resolution(stream) do
     with width when is_integer(width) and width > 0 <- parse_int(Map.get(stream, "width")),
