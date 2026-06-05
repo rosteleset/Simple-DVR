@@ -862,6 +862,43 @@ snapshot flush path, чтобы не потерять tombstone/update.
   прокидывают `rtspTransport` в per-stream ingest profile и агрегируют
   `rtspTransports` в summary; для не-RTSP sources поле остаётся пустым, чтобы
   Dashboard не показывал ложный `tcp`.
+- `ecae9461d9a8-20260605011035Z` собран, запушен в `elexir-webrtc` и установлен
+  на `sesamedvr-node1.apsny.camera`. Smoke прошёл, rollback target сохранён на
+  `667ecc284063-20260604200042Z-20260605T003939Z`. После update:
+  `runtimeOn=1017`, обычно `archiveWriting≈966..973`, WAL compactor держит
+  durable safe profile `maxShards=2`, `trimWal=false`, API probes с самого
+  сервера держались в `≈0.5..0.97s`.
+- После restart retention catch-up нашёл большой backlog устаревших dirs.
+  Чтобы отделить delete pressure от ingest hotpath, временно был выставлен
+  runtime-only backlog pause
+  `pause_pending=1`, `resume_pending=1`, `cursor_catchup_delay_ms=600000`.
+  Planner перестал добавлять новые cursor slices, а DeleteQueue физически
+  дренировал уже поставленные задачи до `pending=0`, удалив `≈453 GB`. После
+  измерений временный patch восстановлен на live env values
+  `15000/3000/5000`, process env canary удалён, scheduler разбужен ручным
+  `:tick`. После восстановления planner снова добавлял slices:
+  `pending` поднимался до `≈5981`, но затем быстро дренировался до сотен задач;
+  то есть delete queue не зависает, но retention catch-up сам создаёт CPU spikes.
+- RTSP UDP canary проверен и откатан. Механически важно: env надо держать в
+  `udp`, пока реально стартуют native ingest threads; bulk start завершается
+  раньше, чем все потоки успевают прочитать env. Проверенные уровни:
+  `≈82 UDP`, затем `≈273 UDP`, затем `≈533 UDP`; после каждого batch env
+  возвращался в `tcp`, чтобы будущие случайные restarts не уходили в UDP.
+  Пакетный поток после стабилизации оставался нормальным (`≈22..24k packets/s`),
+  но CPU gate не закрылся. При `≈533 UDP / ≈436 TCP` `mpstat 30x10` показал
+  average `usr≈16.2%`, `sys≈24.1%`, `soft≈5.8%`, `iowait≈1.8%`; status CPU
+  держался `≈44..50%`. Per-transport split тоже не подтвердил выигрыш UDP:
+  на срезе `≈534 UDP` TCP давал `process≈1.92 ms/packet`,
+  `write≈1.57 ms/packet`, а UDP `process≈2.06`, `write≈1.78`.
+  Поэтому UDP не является фикс-кандидатом для production default; все UDP
+  canary streams перезапущены обратно под TCP, итоговый `rtspTransports={"tcp":969..973}`.
+- Текущий незакрытый bottleneck после `ecae946`: при 1017 runtime streams,
+  `≈970` writing, deleteQueue `pending≈0..сотни`, WAL safe и RTSP TCP default
+  средний CPU всё ещё выше целевых `36%`. ArchiveBroker wait остаётся низким
+  (`≈0.8..1.4ms`), reorder fallback `0`, fragment mode `segment`. Следующий
+  fix должен целиться не в RTSP transport, а в native ingest packet/write path:
+  `Packet::write()`/direct MP4 mux, syscall/context-switch pressure, либо
+  снижение per-packet work без потери архивной целостности.
 
 ## Проверочные контракты
 
