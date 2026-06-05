@@ -914,6 +914,15 @@ snapshot flush path, чтобы не потерять tombstone/update.
   WAL-only additions по-прежнему требуют materialization перед checkpoint.
   В `materialized` добавлен счётчик `snapshot_covered_hour_indexes`; он должен
   расти на live, если новый fast-path реально снимает `archive_hours`.
+- Первая live-проверка fast-path на `c53f601` с runtime `50/50/maxShards=2`
+  подтвердила covered режим: `snapshot_covered_hour_indexes=100`,
+  `saved_hour_indexes=0`, checkpointed prefix `≈144KB`, `archive_hours≈5.9s`,
+  `volume_indexes≈0.88s`. Это лучше прежних `≈11s`, но всё ещё дорого из-за
+  двойного чтения hour index: общий `load_or_empty_hour_index` плюс writer-only
+  load для validation. Следующий локальный шаг убирает это: covered candidate
+  сначала грузит writer-specific snapshot один раз, применяет overlay к нему и
+  только при полном совпадении segments/summary/generation пропускает save;
+  любой miss падает в старый materialization path.
 - После restart retention catch-up нашёл большой backlog устаревших dirs.
   Чтобы отделить delete pressure от ingest hotpath, временно был выставлен
   runtime-only backlog pause

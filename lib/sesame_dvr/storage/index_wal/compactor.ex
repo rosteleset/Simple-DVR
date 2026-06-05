@@ -494,6 +494,17 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
 
   defp prepare_hour_materialization(hour, %Overlay{} = overlay, opts) do
     hour_opts = hour_index_opts(hour.volume, opts)
+
+    case snapshot_covered_logical_hour(hour, overlay, opts, hour_opts) do
+      {:ok, logical_index} ->
+        prepared_hour_result(hour, logical_index, false, true)
+
+      :miss ->
+        prepare_saved_hour_materialization(hour, overlay, opts, hour_opts)
+    end
+  end
+
+  defp prepare_saved_hour_materialization(hour, %Overlay{} = overlay, opts, hour_opts) do
     base_index = load_or_empty_hour_index(hour, hour_opts)
 
     logical_index =
@@ -501,6 +512,14 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       |> LogicalView.apply_hour_index(hour.volume, base_index, opts)
       |> Map.put(:generation, max(Map.get(base_index, :generation, 0), hour.generation))
 
+    save_hour_index? = should_save_hour_index?(hour, base_index, logical_index)
+
+    with :ok <- maybe_save_hour_index(hour, logical_index, hour_opts, save_hour_index?) do
+      prepared_hour_result(hour, logical_index, save_hour_index?, false)
+    end
+  end
+
+  defp prepared_hour_result(hour, logical_index, save_hour_index?, snapshot_covered?) do
     camera_update = %{
       camera: hour.camera,
       hour_key: hour.hour_key,
@@ -508,20 +527,15 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       hour_index: logical_index
     }
 
-    save_hour_index? = should_save_hour_index?(hour, base_index, logical_index, hour_opts)
-    snapshot_covered? = snapshot_covered_hour_index?(hour, logical_index, hour_opts)
-
-    with :ok <- maybe_save_hour_index(hour, logical_index, hour_opts, save_hour_index?) do
-      {:ok,
-       %{
-         stats:
-           empty_materialized()
-           |> Map.put(:saved_hour_indexes, if(save_hour_index?, do: 1, else: 0))
-           |> Map.put(:snapshot_covered_hour_indexes, if(snapshot_covered?, do: 1, else: 0)),
-         updates: put_hour_update(%{}, hour.volume, camera_update),
-         tombstones: %{}
-       }}
-    end
+    {:ok,
+     %{
+       stats:
+         empty_materialized()
+         |> Map.put(:saved_hour_indexes, if(save_hour_index?, do: 1, else: 0))
+         |> Map.put(:snapshot_covered_hour_indexes, if(snapshot_covered?, do: 1, else: 0)),
+       updates: put_hour_update(%{}, hour.volume, camera_update),
+       tombstones: %{}
+     }}
   end
 
   defp tombstone_camera_hour_batches(tombstones, opts, budget) when is_map(tombstones) do
@@ -744,9 +758,8 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
 
   defp maybe_save_hour_index(_hour, _logical_index, _opts, false), do: :ok
 
-  defp should_save_hour_index?(hour, base_index, logical_index, opts) do
-    requires_hour_index_save?(hour, base_index, logical_index) and
-      not snapshot_covered_hour_index?(hour, logical_index, opts)
+  defp should_save_hour_index?(hour, base_index, logical_index) do
+    requires_hour_index_save?(hour, base_index, logical_index)
   end
 
   defp requires_hour_index_save?(hour, base_index, logical_index) do
@@ -754,24 +767,35 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       Map.get(hour, :has_segment_delete?) == true
   end
 
-  defp snapshot_covered_hour_index?(hour, logical_index, opts) do
-    Map.get(hour, :snapshot_covered_candidate?) == true and
-      Map.get(hour, :deleted?) != true and
-      Map.get(hour, :has_segment_delete?) != true and
-      writer_snapshot_covers_logical_hour?(hour, logical_index, opts)
+  defp snapshot_covered_logical_hour(hour, %Overlay{} = overlay, opts, hour_opts) do
+    with true <- snapshot_covered_hour?(hour),
+         {:ok, writer_index} <-
+           HourIndex.load(hour.hour_path, Keyword.put(hour_opts, :load_writer_only, true)),
+         true <- Map.get(writer_index, :generation, 0) >= hour.generation do
+      logical_index =
+        overlay
+        |> LogicalView.apply_hour_index(hour.volume, writer_index, opts)
+        |> Map.put(:generation, Map.get(writer_index, :generation, 0))
+
+      if writer_snapshot_covers_logical_hour?(writer_index, logical_index) do
+        {:ok, logical_index}
+      else
+        :miss
+      end
+    else
+      _miss -> :miss
+    end
   end
 
-  defp writer_snapshot_covers_logical_hour?(hour, logical_index, opts) do
-    writer_opts = Keyword.put(opts, :load_writer_only, true)
+  defp snapshot_covered_hour?(hour) do
+    Map.get(hour, :snapshot_covered_candidate?) == true and
+      Map.get(hour, :deleted?) != true and
+      Map.get(hour, :has_segment_delete?) != true
+  end
 
-    case HourIndex.load(hour.hour_path, writer_opts) do
-      {:ok, writer_index} ->
-        segment_filenames(writer_index) == segment_filenames(logical_index) and
-          summary_fingerprint(writer_index) == summary_fingerprint(logical_index)
-
-      :error ->
-        false
-    end
+  defp writer_snapshot_covers_logical_hour?(writer_index, logical_index) do
+    segment_filenames(writer_index) == segment_filenames(logical_index) and
+      summary_fingerprint(writer_index) == summary_fingerprint(logical_index)
   end
 
   defp snapshot_covered_candidate?(%Mutation{type: type} = mutation)
