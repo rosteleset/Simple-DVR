@@ -1150,3 +1150,31 @@ cargo test --lib (native/sesame_dvr_native) -> 117 tests, 0 failures
   lag действительно связан с WAL checkpoint progress, но лечить его частыми
   full-load catalog flushes нельзя; нужен более точный checkpoint/coverage
   механизм или отдельный controlled maintenance режим.
+- Live watch на `f41958a339e6-20260605075031Z` с `1017` runtime-on потоками
+  подтвердил, что текущий CPU gate провален не startup overlay и не retention
+  mirror: за 18 server-local samples `archiveWriting=901..965`, API max
+  `770ms`, service RSS `6.01 -> 6.10GB`, delete queue быстро догоняла
+  (`pending=0..2258`), но CPU avg был `66.45%`. В это окно WAL tail почти не
+  двигался (`4164.5 -> 4164.4MB`), а `ArchiveCatalogQueue` оставался
+  `walCompactionBypassSource=env:auto_disabled`, то есть bootstrap-auto не
+  bypass'ил snapshot hierarchy из-за `overlayReady=false`.
+- Runtime canary без restart отложил только hierarchy snapshot flush:
+  `ArchiveCatalogQueue.update_runtime(%{catalog_flush_delay_ms: 3600000,
+  catalog_force_flush_ms: 7200000, catalog_flush_max_updates: 0})`. После
+  завершения active flush `flushRunning=false`, `pending≈11.4k`, API max
+  `940ms`, delete queue оставалась без failures и в среднем физически удаляла
+  больше, чем писалось (`write≈362MB/s`, `delete≈481MB/s`). CPU avg упал до
+  `48.04%`, но strict gate `<=36%` всё ещё не закрыт. Вывод: catalog hierarchy
+  waves являются существенной частью CPU pressure, но оставшийся постоянный
+  snapshot `HourIndex.upsert_segments` в `ArchiveIndexQueue` всё ещё держит
+  ingest/index hot path слишком дорогим.
+- Durable follow-up для этого слоя: когда `SESAME_DVR_INDEX_WAL_CATALOG_BYPASS=auto`
+  дал `*:auto_disabled` при включённых `WAL_ENABLED`, `COMPACTOR` и
+  `READ_OVERLAY`, `ArchiveCatalogQueue` теперь по умолчанию использует
+  maintenance window `1h/2h` и `catalog_flush_max_updates=0`. Это не включает
+  WAL-first reads и не теряет durable hour snapshot source: `HourIndex` остаётся
+  источником истины, а Camera/Volume hierarchy - rebuildable cache. Explicit
+  `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS`,
+  `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS` и
+  `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_UPDATES` продолжают
+  переопределять этот bootstrap default.

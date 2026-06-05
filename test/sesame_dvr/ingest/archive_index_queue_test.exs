@@ -661,7 +661,11 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
 
     assert %{
              walCompactionBypass: false,
-             walCompactionBypassSource: "env:auto_disabled"
+             walCompactionBypassSource: "env:auto_disabled",
+             catalogFlushDelayMs: 600_000,
+             catalogForceFlushMs: 1_200_000,
+             catalogFlushMaxUpdates: 1_000,
+             catalogFlushShardMaxUpdates: 1_000
            } = GenServer.call(disabled_pid, :stats)
 
     Application.put_env(:sesame_dvr, :index_wal_enabled, true)
@@ -680,7 +684,11 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
 
     assert %{
              walCompactionBypass: false,
-             walCompactionBypassSource: "env:auto_disabled"
+             walCompactionBypassSource: "env:auto_disabled",
+             catalogFlushDelayMs: 3_600_000,
+             catalogForceFlushMs: 7_200_000,
+             catalogFlushMaxUpdates: 0,
+             catalogFlushShardMaxUpdates: 0
            } = GenServer.call(not_ready_pid, :stats)
 
     root = tmp_dir()

@@ -24,6 +24,16 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   @catalog_flush_delay_ms 10 * 60 * 1_000
   @catalog_force_flush_ms 20 * 60 * 1_000
   @catalog_flush_max_updates 1_000
+  # During WAL bootstrap, CATALOG_BYPASS=auto can be intentionally configured
+  # before the live read overlay is ready. In that state HourIndex remains the
+  # source of truth, but CameraIndex/VolumeIndex hierarchy flushes are rebuildable
+  # cache work. Keeping the normal 10-minute hierarchy wave under 900+ ingest
+  # writers turns snapshot maintenance into foreground CPU pressure, so default
+  # auto-disabled bootstrap to a maintenance-sized window unless the operator
+  # explicitly set catalog flush env/options.
+  @bootstrap_catalog_flush_delay_ms 60 * 60 * 1_000
+  @bootstrap_catalog_force_flush_ms 2 * 60 * 60 * 1_000
+  @bootstrap_catalog_flush_max_updates 0
   # VolumeIndex is a volume-level summary used to avoid broad scans. CameraIndex
   # and HourIndex are the source of truth, so compacting this summary every
   # catalog flush only shifts metadata CPU from readers to writers. Keep it
@@ -182,6 +192,9 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
     {wal_compaction_bypass?, wal_compaction_bypass_source} = wal_compaction_bypass(opts)
 
+    bootstrap_deferred_catalog_flush? =
+      bootstrap_deferred_catalog_flush?(wal_compaction_bypass_source)
+
     {:ok,
      %{
        shard_index: shard_index,
@@ -207,21 +220,30 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
          option_ms(
            opts,
            :catalog_flush_delay_ms,
-           env_int(@catalog_flush_delay_env, @catalog_flush_delay_ms),
+           env_int(
+             @catalog_flush_delay_env,
+             catalog_flush_delay_default(bootstrap_deferred_catalog_flush?)
+           ),
            0
          ),
        catalog_force_flush_ms:
          option_ms(
            opts,
            :catalog_force_flush_ms,
-           env_int(@catalog_force_flush_env, @catalog_force_flush_ms),
+           env_int(
+             @catalog_force_flush_env,
+             catalog_force_flush_default(bootstrap_deferred_catalog_flush?)
+           ),
            0
          ),
        catalog_flush_max_updates:
          option_ms(
            opts,
            :catalog_flush_max_updates,
-           env_int(@catalog_flush_max_updates_env, @catalog_flush_max_updates),
+           env_int(
+             @catalog_flush_max_updates_env,
+             catalog_flush_max_updates_default(bootstrap_deferred_catalog_flush?)
+           ),
            0
          ),
        volume_index_flush_ms: volume_index_flush_ms,
@@ -1100,6 +1122,24 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       app_or_env_flag?(:index_wal_read_overlay, @wal_read_overlay_env) and
       IndexWal.overlay_ready?()
   end
+
+  defp bootstrap_deferred_catalog_flush?(source) when is_binary(source) do
+    String.ends_with?(source, ":auto_disabled") and
+      app_or_env_flag?(:index_wal_enabled, @wal_enabled_env) and
+      app_or_env_flag?(:index_wal_compactor_enabled, @wal_compactor_enabled_env) and
+      app_or_env_flag?(:index_wal_read_overlay, @wal_read_overlay_env)
+  end
+
+  defp bootstrap_deferred_catalog_flush?(_source), do: false
+
+  defp catalog_flush_delay_default(true), do: @bootstrap_catalog_flush_delay_ms
+  defp catalog_flush_delay_default(false), do: @catalog_flush_delay_ms
+
+  defp catalog_force_flush_default(true), do: @bootstrap_catalog_force_flush_ms
+  defp catalog_force_flush_default(false), do: @catalog_force_flush_ms
+
+  defp catalog_flush_max_updates_default(true), do: @bootstrap_catalog_flush_max_updates
+  defp catalog_flush_max_updates_default(false), do: @catalog_flush_max_updates
 
   defp app_or_env_flag?(app_key, env_name) do
     Application.get_env(:sesame_dvr, app_key, false) == true or env_bool(env_name, false)
