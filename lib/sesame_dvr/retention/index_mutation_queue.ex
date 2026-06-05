@@ -1101,7 +1101,8 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   defp wal_first_retention_mode_ready? do
     app_or_env_flag?(:index_wal_enabled, @wal_enabled_env) and
       app_or_env_flag?(:index_wal_compactor_enabled, @wal_compactor_enabled_env) and
-      app_or_env_flag?(:index_wal_read_overlay, @wal_read_overlay_env)
+      app_or_env_flag?(:index_wal_read_overlay, @wal_read_overlay_env) and
+      IndexWal.overlay_ready?()
   end
 
   defp retention_wal_append_mode(opts, wal_compaction_bypass?) do

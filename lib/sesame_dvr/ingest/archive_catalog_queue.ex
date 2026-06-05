@@ -9,6 +9,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   alias SesameDvr.FallbackJournal
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.IndexWal
 
   # Hour indexes are written by ArchiveIndexQueue on the ingest path. This queue
   # only persists the higher-level CameraIndex/VolumeIndex hierarchy, while
@@ -1096,7 +1097,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   defp wal_first_catalog_mode_ready? do
     app_or_env_flag?(:index_wal_enabled, @wal_enabled_env) and
       app_or_env_flag?(:index_wal_compactor_enabled, @wal_compactor_enabled_env) and
-      app_or_env_flag?(:index_wal_read_overlay, @wal_read_overlay_env)
+      app_or_env_flag?(:index_wal_read_overlay, @wal_read_overlay_env) and
+      IndexWal.overlay_ready?()
   end
 
   defp app_or_env_flag?(app_key, env_name) do

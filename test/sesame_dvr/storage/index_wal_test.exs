@@ -297,6 +297,7 @@ defmodule SesameDvr.Storage.IndexWalTest do
 
     assert %{
              maxOverlayHeapBytes: ^limit,
+             overlayReady: false,
              overlayLimitExceeded: true,
              overlay: %{totalEntries: 0},
              replay: %{
@@ -313,6 +314,15 @@ defmodule SesameDvr.Storage.IndexWalTest do
 
     assert rejected_heap_bytes > limit
     assert tail_bytes > 0
+    refute IndexWal.overlay_ready?(replay_name)
+
+    assert {:ok, %{mutations: 1}} =
+             IndexWal.append(
+               replay_name,
+               mutation(:segment_added, generation: 2, filename: "2000.fmp4")
+             )
+
+    assert %{overlayReady: false, overlay: %{totalEntries: 0}} = IndexWal.stats(replay_name)
   end
 
   test "startup replay applies configured replay record byte budget", %{root: root} do
@@ -975,6 +985,56 @@ defmodule SesameDvr.Storage.IndexWalTest do
              count: 0,
              bytes: 0
            }
+  end
+
+  test "retention index queue auto bypass requires ready WAL overlay", %{root: root} do
+    with_wal_first_app_flags(fn ->
+      refute IndexWal.overlay_ready?()
+
+      not_ready_queue =
+        Module.concat(
+          __MODULE__,
+          "RetentionAutoNotReadyQueue#{System.unique_integer([:positive])}"
+        )
+
+      {:ok, not_ready_pid} =
+        IndexMutationQueue.start_link(
+          name: not_ready_queue,
+          shard_count: 1,
+          start_auxiliary_shards: false,
+          wal_compaction_bypass: :auto
+        )
+
+      on_exit(fn -> stop_if_alive(not_ready_pid) end)
+
+      assert %{
+               walCompactionBypass: false,
+               walCompactionBypassSource: "option:auto_disabled",
+               walAppendMode: :best_effort
+             } = GenServer.call(not_ready_pid, :stats)
+
+      start_supervised!({IndexWal, root: Path.join(root, "wal-auto-retention"), shard_count: 1})
+      assert IndexWal.overlay_ready?()
+
+      ready_queue =
+        Module.concat(__MODULE__, "RetentionAutoReadyQueue#{System.unique_integer([:positive])}")
+
+      {:ok, ready_pid} =
+        IndexMutationQueue.start_link(
+          name: ready_queue,
+          shard_count: 1,
+          start_auxiliary_shards: false,
+          wal_compaction_bypass: :auto
+        )
+
+      on_exit(fn -> stop_if_alive(ready_pid) end)
+
+      assert %{
+               walCompactionBypass: true,
+               walCompactionBypassSource: "option:auto",
+               walAppendMode: :required
+             } = GenServer.call(ready_pid, :stats)
+    end)
   end
 
   test "retention index queue falls back to snapshots when required WAL is unavailable", %{
@@ -3165,6 +3225,21 @@ defmodule SesameDvr.Storage.IndexWalTest do
 
   defp restore_env(name, nil), do: System.delete_env(name)
   defp restore_env(name, value), do: System.put_env(name, value)
+
+  defp with_wal_first_app_flags(fun) when is_function(fun, 0) do
+    keys = [:index_wal_enabled, :index_wal_compactor_enabled, :index_wal_read_overlay]
+    saved = Enum.map(keys, fn key -> {key, Application.fetch_env(:sesame_dvr, key)} end)
+    Enum.each(keys, &Application.put_env(:sesame_dvr, &1, true))
+
+    try do
+      fun.()
+    after
+      Enum.each(saved, &restore_app_env/1)
+    end
+  end
+
+  defp restore_app_env({key, :error}), do: Application.delete_env(:sesame_dvr, key)
+  defp restore_app_env({key, {:ok, value}}), do: Application.put_env(:sesame_dvr, key, value)
 
   defp segment_added_mutation(volume, camera_name, hour_key, hour_path, unix_ms) do
     filename = "#{unix_ms}.fmp4"

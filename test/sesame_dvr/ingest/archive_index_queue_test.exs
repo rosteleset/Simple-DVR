@@ -502,10 +502,10 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
              )
   end
 
-  test "catalog bypass auto makes ingest WAL append required in WAL-first mode" do
+  test "catalog bypass auto keeps snapshot writes until WAL overlay is ready" do
     root = tmp_dir()
     config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
-    camera = %Camera{name: "cam-wal-auto-missing", source: "rtsp://example.invalid"}
+    camera = %Camera{name: "cam-wal-auto-not-ready", source: "rtsp://example.invalid"}
     volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
     unix_ms = DateTime.to_unix(~U[2024-06-15 22:30:00Z], :millisecond)
 
@@ -519,19 +519,77 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     {:ok, target} =
       FileContract.archive_segment_target(config, camera, unix_ms,
         volume: volume,
-        tmp_suffix: "wal-auto-missing"
+        tmp_suffix: "wal-auto-not-ready"
       )
 
     {:ok, ^target} =
-      FileContract.write_archive_segment(target, "segment-wal-auto-missing",
+      FileContract.write_archive_segment(target, "segment-wal-auto-not-ready",
         register_index: false
       )
 
-    assert {:error, :index_wal_not_running} =
+    assert {:ok, [_catalog_update]} =
              FileContract.register_archive_segments(
-               [{target, [segment_duration: 4, segment_metadata: %{duration: 4.0, size: 7}]}],
+               [
+                 {target,
+                  [
+                    segment_duration: 4,
+                    segment_metadata: %{
+                      filename: "#{unix_ms}.fmp4",
+                      unix_ms: unix_ms,
+                      duration: 4.0,
+                      size: 7
+                    }
+                  ]}
+               ],
                defer_global_catalog: true
              )
+
+    assert {:ok, _hour_index} = HourIndex.load(target.hour_path)
+  end
+
+  test "catalog bypass auto makes ingest WAL append required when overlay is ready" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    camera = %Camera{name: "cam-wal-auto-ready", source: "rtsp://example.invalid"}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 22:35:00Z], :millisecond)
+
+    System.put_env("SESAME_DVR_INDEX_WAL_CATALOG_BYPASS", "auto")
+    Application.put_env(:sesame_dvr, :index_wal_enabled, true)
+    Application.put_env(:sesame_dvr, :index_wal_compactor_enabled, true)
+    Application.put_env(:sesame_dvr, :index_wal_read_overlay, true)
+    start_supervised!({IndexWal, root: Path.join(root, "wal"), shard_count: 1})
+    assert IndexWal.overlay_ready?()
+
+    on_exit(fn -> File.rm_rf(root) end)
+
+    {:ok, target} =
+      FileContract.archive_segment_target(config, camera, unix_ms,
+        volume: volume,
+        tmp_suffix: "wal-auto-ready"
+      )
+
+    {:ok, ^target} =
+      FileContract.write_archive_segment(target, "segment-wal-auto-ready", register_index: false)
+
+    assert {:ok, [_catalog_update]} =
+             FileContract.register_archive_segments(
+               [
+                 {target,
+                  [
+                    segment_duration: 4,
+                    segment_metadata: %{
+                      filename: "#{unix_ms}.fmp4",
+                      unix_ms: unix_ms,
+                      duration: 4.0,
+                      size: 7
+                    }
+                  ]}
+               ],
+               defer_global_catalog: true
+             )
+
+    assert :error = HourIndex.load(target.hour_path)
   end
 
   test "catalog queue auto bypass requires complete WAL-first flags" do
@@ -555,6 +613,26 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     Application.put_env(:sesame_dvr, :index_wal_enabled, true)
     Application.put_env(:sesame_dvr, :index_wal_compactor_enabled, true)
     Application.put_env(:sesame_dvr, :index_wal_read_overlay, true)
+
+    {:ok, not_ready_pid} =
+      ArchiveCatalogQueue.start_link(
+        name:
+          Module.concat(
+            __MODULE__,
+            "WalAutoNotReadyQueue#{System.unique_integer([:positive])}"
+          ),
+        shard_count: 1
+      )
+
+    assert %{
+             walCompactionBypass: false,
+             walCompactionBypassSource: "env:auto_disabled"
+           } = GenServer.call(not_ready_pid, :stats)
+
+    root = tmp_dir()
+    start_supervised!({IndexWal, root: Path.join(root, "wal"), shard_count: 1})
+    assert IndexWal.overlay_ready?()
+    on_exit(fn -> File.rm_rf(root) end)
 
     {:ok, enabled_pid} =
       ArchiveCatalogQueue.start_link(

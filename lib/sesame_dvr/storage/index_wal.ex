@@ -18,6 +18,7 @@ defmodule SesameDvr.Storage.IndexWal do
   @default_max_append_bytes 0
   @default_max_record_bytes 0
   @default_max_overlay_heap_bytes 0
+  @default_startup_max_overlay_heap_bytes 256 * 1024 * 1024
   @default_append_group_concurrency 16
   @default_best_effort_append_timeout_ms 250
   @default_maintain_overlay true
@@ -89,6 +90,19 @@ defmodule SesameDvr.Storage.IndexWal do
     timeout = Keyword.get(opts, :timeout, 60_000)
     opts = Keyword.delete(opts, :timeout)
     GenServer.call(server, {:refresh_overlay, opts}, timeout)
+  end
+
+  def overlay_ready?(server \\ __MODULE__)
+
+  def overlay_ready?(server) when is_atom(server) or is_pid(server) do
+    case :persistent_term.get(overlay_status_key(server), nil) do
+      %{owner_pid: owner_pid, ready?: ready?}
+      when is_pid(owner_pid) and is_boolean(ready?) ->
+        Process.alive?(owner_pid) and ready?
+
+      _missing_or_stale ->
+        false
+    end
   end
 
   def checkpoints(root_or_server \\ __MODULE__, timeout \\ 5_000)
@@ -356,6 +370,16 @@ defmodule SesameDvr.Storage.IndexWal do
         env_int(:max_overlay_heap_bytes, @default_max_overlay_heap_bytes)
       )
 
+    startup_max_overlay_heap_bytes =
+      startup_max_overlay_heap_bytes(opts, max_overlay_heap_bytes)
+
+    refresh_max_overlay_heap_bytes =
+      option_int(
+        opts,
+        :refresh_max_overlay_heap_bytes,
+        env_int(:refresh_max_overlay_heap_bytes, startup_max_overlay_heap_bytes)
+      )
+
     maintain_overlay? =
       option_bool(
         opts,
@@ -368,12 +392,16 @@ defmodule SesameDvr.Storage.IndexWal do
         root,
         opts
         |> Keyword.put(:max_overlay_heap_bytes, max_overlay_heap_bytes)
+        |> Keyword.put(:startup_max_overlay_heap_bytes, startup_max_overlay_heap_bytes)
         |> Keyword.put(:max_replay_record_bytes, max_replay_record_bytes)
         |> Keyword.put(:maintain_overlay, maintain_overlay?)
       )
 
+    overlay_ready? = maintain_overlay? and replay_overlay_complete?(replay_stats)
+    overlay = if overlay_ready?, do: overlay, else: Overlay.new()
+
     wal_file_bytes_by_shard =
-      if maintain_overlay? do
+      if overlay_ready? do
         wal_file_bytes_by_shard(replay_stats)
       else
         wal_file_bytes_by_stat(root, shard_count)
@@ -399,9 +427,12 @@ defmodule SesameDvr.Storage.IndexWal do
       max_record_bytes: max_record_bytes,
       max_replay_record_bytes: max_replay_record_bytes,
       max_overlay_heap_bytes: max_overlay_heap_bytes,
+      startup_max_overlay_heap_bytes: startup_max_overlay_heap_bytes,
+      refresh_max_overlay_heap_bytes: refresh_max_overlay_heap_bytes,
       append_group_concurrency:
         env_int(:append_group_concurrency, @default_append_group_concurrency),
       maintain_overlay?: maintain_overlay?,
+      overlay_ready?: overlay_ready?,
       overlay: overlay,
       replay_stats: replay_stats,
       shards: shards,
@@ -418,13 +449,24 @@ defmodule SesameDvr.Storage.IndexWal do
       last_append_shards: 0
     }
 
-    {:ok, publish_append_target(Keyword.get(opts, :name, __MODULE__), state)}
+    name = Keyword.get(opts, :name, __MODULE__)
+
+    state =
+      name
+      |> publish_append_target(state)
+      |> publish_overlay_status()
+
+    {:ok, state}
   end
 
   @impl true
   def terminate(_reason, state) do
     state
     |> Map.get(:append_target_keys, [])
+    |> Enum.each(&:persistent_term.erase/1)
+
+    state
+    |> Map.get(:overlay_status_keys, [])
     |> Enum.each(&:persistent_term.erase/1)
 
     :ok
@@ -480,6 +522,8 @@ defmodule SesameDvr.Storage.IndexWal do
        maxRecordBytes: state.max_record_bytes,
        maxReplayRecordBytes: state.max_replay_record_bytes,
        maxOverlayHeapBytes: state.max_overlay_heap_bytes,
+       startupMaxOverlayHeapBytes: state.startup_max_overlay_heap_bytes,
+       refreshMaxOverlayHeapBytes: state.refresh_max_overlay_heap_bytes,
        appendedMutations: state.appended_mutations,
        appendedBytes: state.appended_bytes,
        appendErrors: state.append_errors,
@@ -493,6 +537,7 @@ defmodule SesameDvr.Storage.IndexWal do
        lastAppendAtMs: state.last_append_at_ms,
        lastAppendShards: state.last_append_shards,
        maintainOverlay: state.maintain_overlay?,
+       overlayReady: state.overlay_ready?,
        appendGroupConcurrency: state.append_group_concurrency,
        shardStatsIncluded: include_shards?,
        shardStatsTimeoutMs: stats_shard_timeout(opts),
@@ -503,6 +548,10 @@ defmodule SesameDvr.Storage.IndexWal do
        overlay: overlay
      }
      |> maybe_put_shard_stats(shard_stats, include_shards?), state}
+  end
+
+  def handle_call(:overlay_ready?, _from, state) do
+    {:reply, state.overlay_ready?, state}
   end
 
   def handle_call({:refresh_overlay, _opts}, _from, %{maintain_overlay?: false} = state) do
@@ -518,9 +567,11 @@ defmodule SesameDvr.Storage.IndexWal do
 
   def handle_call({:refresh_overlay, opts}, _from, state) do
     opts = Keyword.put_new(opts, :from_checkpoint, true)
-    opts = Keyword.put_new(opts, :max_overlay_heap_bytes, state.max_overlay_heap_bytes)
+    opts = Keyword.put_new(opts, :max_overlay_heap_bytes, state.refresh_max_overlay_heap_bytes)
     opts = Keyword.put_new(opts, :max_replay_record_bytes, state.max_replay_record_bytes)
     {:ok, overlay, replay_stats} = replay_overlay(state.root, opts)
+    overlay_ready? = replay_overlay_complete?(replay_stats)
+    overlay = if overlay_ready?, do: overlay, else: Overlay.new()
 
     reply = %{
       overlay: overlay_stats(overlay, include_heap?: overlay_heap_budget_enabled?(state)),
@@ -531,9 +582,15 @@ defmodule SesameDvr.Storage.IndexWal do
      %{
        state
        | overlay: overlay,
+         overlay_ready?: overlay_ready?,
          replay_stats: replay_stats,
-         wal_file_bytes_by_shard: wal_file_bytes_by_shard(replay_stats)
-     }}
+         wal_file_bytes_by_shard:
+           if(overlay_ready?,
+             do: wal_file_bytes_by_shard(replay_stats),
+             else: wal_file_bytes_by_stat(state.root, state.shard_count)
+           )
+     }
+     |> publish_overlay_status()}
   end
 
   def handle_call(:checkpoints, _from, state) do
@@ -554,17 +611,53 @@ defmodule SesameDvr.Storage.IndexWal do
     {:reply, Checkpoint.mark(state.root, shard, offset, metadata), state}
   end
 
+  def handle_call(
+        {:apply_camera_index, _volume, _camera_name, index, _opts},
+        _from,
+        %{
+          overlay_ready?: false
+        } = state
+      ) do
+    {:reply, index, state}
+  end
+
   def handle_call({:apply_camera_index, volume, camera_name, index, opts}, _from, state) do
     {:reply, LogicalView.apply_camera_index(state.overlay, volume, camera_name, index, opts),
      state}
+  end
+
+  def handle_call(
+        {:apply_volume_index, _volume, index, _opts},
+        _from,
+        %{
+          overlay_ready?: false
+        } = state
+      ) do
+    {:reply, index, state}
   end
 
   def handle_call({:apply_volume_index, volume, index, opts}, _from, state) do
     {:reply, LogicalView.apply_volume_index(state.overlay, volume, index, opts), state}
   end
 
+  def handle_call(
+        {:apply_hour_index, _volume, index, _opts},
+        _from,
+        %{overlay_ready?: false} = state
+      ) do
+    {:reply, index, state}
+  end
+
   def handle_call({:apply_hour_index, volume, index, opts}, _from, state) do
     {:reply, LogicalView.apply_hour_index(state.overlay, volume, index, opts), state}
+  end
+
+  def handle_call(
+        {:apply_timelapse_camera_index, _volume, _camera_name, index, _opts},
+        _from,
+        %{overlay_ready?: false} = state
+      ) do
+    {:reply, index, state}
   end
 
   def handle_call({:apply_timelapse_camera_index, volume, camera_name, index, opts}, _from, state) do
@@ -688,6 +781,7 @@ defmodule SesameDvr.Storage.IndexWal do
   end
 
   defp preflight_overlay_budget(%{maintain_overlay?: false}, _mutations), do: {:ok, nil}
+  defp preflight_overlay_budget(%{overlay_ready?: false}, _mutations), do: {:ok, nil}
 
   defp preflight_overlay_budget(%{max_overlay_heap_bytes: max_bytes} = state, mutations)
        when is_integer(max_bytes) and max_bytes > 0 do
@@ -822,6 +916,9 @@ defmodule SesameDvr.Storage.IndexWal do
   defp normalize_append_reply({{:error, _reason} = error, state}), do: {error, state}
 
   defp finish_append_overlay(%{maintain_overlay?: false} = state, _mutations, _preflight_overlay),
+    do: state.overlay
+
+  defp finish_append_overlay(%{overlay_ready?: false} = state, _mutations, _preflight_overlay),
     do: state.overlay
 
   defp finish_append_overlay(_state, _mutations, %Overlay{} = preflight_overlay),
@@ -974,6 +1071,26 @@ defmodule SesameDvr.Storage.IndexWal do
     Map.put(state, :append_target_keys, keys)
   end
 
+  defp publish_overlay_status(%{append_target_keys: keys} = state) do
+    status = %{
+      owner_pid: self(),
+      ready?: state.overlay_ready?,
+      maintain_overlay?: state.maintain_overlay?,
+      replay_truncated?: Map.get(state.replay_stats, :truncated, false),
+      overlay_limit_exceeded?: Map.get(state.replay_stats, :overlayLimitExceeded, false),
+      compaction_key_budget_exceeded?:
+        Map.get(state.replay_stats, :compactionKeyBudgetExceeded, false)
+    }
+
+    overlay_status_keys = Enum.map(keys, &overlay_status_key_from_append_target_key/1)
+    Enum.each(overlay_status_keys, &:persistent_term.put(&1, status))
+
+    Map.put(state, :overlay_status_keys, overlay_status_keys)
+  end
+
+  defp overlay_status_key_from_append_target_key({__MODULE__, :append_target, server}),
+    do: overlay_status_key(server)
+
   defp maybe_append_name_target_key(keys, name) when is_atom(name),
     do: [append_target_key(name) | keys]
 
@@ -1015,6 +1132,7 @@ defmodule SesameDvr.Storage.IndexWal do
   defp direct_append_safe?(_target), do: false
 
   defp append_target_key(server), do: {__MODULE__, :append_target, server}
+  defp overlay_status_key(server), do: {__MODULE__, :overlay_status, server}
 
   defp running_pid(pid) when is_pid(pid), do: if(Process.alive?(pid), do: pid)
 
@@ -1123,7 +1241,7 @@ defmodule SesameDvr.Storage.IndexWal do
         replay_opts = [
           from_checkpoint: Keyword.get(opts, :replay_from_checkpoint, true),
           max_replay_record_bytes: Keyword.get(opts, :max_replay_record_bytes, 0),
-          max_overlay_heap_bytes: Keyword.get(opts, :max_overlay_heap_bytes, 0)
+          max_overlay_heap_bytes: Keyword.get(opts, :startup_max_overlay_heap_bytes, 0)
         ]
 
         {:ok, overlay, stats} = replay_overlay(root, replay_opts)
@@ -1242,6 +1360,30 @@ defmodule SesameDvr.Storage.IndexWal do
     do: true
 
   defp overlay_heap_budget_enabled?(_max_bytes), do: false
+
+  defp startup_max_overlay_heap_bytes(opts, max_overlay_heap_bytes) do
+    case Keyword.fetch(opts, :startup_max_overlay_heap_bytes) do
+      {:ok, value} ->
+        normalize_int(value, @default_startup_max_overlay_heap_bytes)
+
+      :error when is_integer(max_overlay_heap_bytes) and max_overlay_heap_bytes > 0 ->
+        max_overlay_heap_bytes
+
+      :error ->
+        env_int(:startup_max_overlay_heap_bytes, @default_startup_max_overlay_heap_bytes)
+    end
+  end
+
+  defp replay_overlay_complete?(stats) when is_map(stats) do
+    Map.get(stats, :truncated, false) != true and
+      Map.get(stats, :overlayLimitExceeded, false) != true and
+      Map.get(stats, :compactionKeyBudgetExceeded, false) != true and
+      Map.get(stats, :invalidRecords, 0) == 0 and
+      Map.get(stats, :partialRecords, 0) == 0 and
+      Map.get(stats, :oversizedRecords, 0) == 0
+  end
+
+  defp replay_overlay_complete?(_stats), do: false
 
   defp overlay_limit_exceeded?(%{max_overlay_heap_bytes: max_bytes} = state, %{
          heapBytes: heap_bytes
