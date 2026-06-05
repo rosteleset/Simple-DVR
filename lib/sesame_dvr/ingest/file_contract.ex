@@ -463,15 +463,24 @@ defmodule SesameDvr.Ingest.FileContract do
   end
 
   defp archive_segment_wal_append_mode(opts) do
-    opts
-    |> Keyword.get(:index_wal_append, System.get_env(@wal_ingest_append_env))
-    |> normalize_wal_append_mode(:default)
-    |> case do
+    configured = Keyword.get(opts, :index_wal_append, System.get_env(@wal_ingest_append_env))
+
+    case normalize_wal_append_mode(configured, :default) do
       :default ->
-        if archive_segment_index_mode(opts) == :wal_only, do: :required, else: :best_effort
+        default_archive_segment_wal_append_mode(opts)
 
       mode ->
         mode
+    end
+  end
+
+  defp default_archive_segment_wal_append_mode(opts) do
+    case archive_segment_index_mode(opts) do
+      :wal_only ->
+        :required
+
+      :snapshot ->
+        if wal_catalog_bypass_auto?(opts), do: :disabled, else: :best_effort
     end
   end
 
@@ -525,6 +534,14 @@ defmodule SesameDvr.Ingest.FileContract do
       value when is_binary(value) and value in ["auto", "AUTO"] -> wal_first_catalog_mode_ready?()
       :auto -> wal_first_catalog_mode_ready?()
       value -> normalize_bool(value, false)
+    end
+  end
+
+  defp wal_catalog_bypass_auto?(opts) when is_list(opts) do
+    case Keyword.get(opts, :index_wal_catalog_bypass, System.get_env(@wal_catalog_bypass_env)) do
+      :auto -> true
+      value when is_binary(value) -> String.downcase(value) == "auto"
+      _other -> false
     end
   end
 

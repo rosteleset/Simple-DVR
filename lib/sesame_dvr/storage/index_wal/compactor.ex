@@ -404,7 +404,12 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
            end),
          {:ok, volume_stats} <-
            timed_materialize_phase(:volume_indexes, fn ->
-             sync_volume_indexes(hours, opts, budget, cached_camera_indexes(materialized))
+             sync_volume_indexes(
+               volume_sync_hours(materialized, hours),
+               opts,
+               budget,
+               cached_camera_indexes(materialized)
+             )
            end),
          {:ok, camera_summary_stats} <-
            timed_materialize_phase(:camera_summaries, fn ->
@@ -486,7 +491,7 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
   defp prepare_hour_materialization(%{deleted?: true} = hour, _overlay, _opts) do
     {:ok,
      %{
-       stats: empty_materialized(),
+       stats: Map.put(empty_materialized(), :volume_sync_hours, [hour]),
        updates: %{},
        tombstones: put_hour_tombstone(%{}, hour.volume, hour.camera, hour.hour_key)
      }}
@@ -497,7 +502,13 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
 
     case snapshot_covered_logical_hour(hour, overlay, opts, hour_opts) do
       {:ok, logical_index} ->
-        prepared_hour_result(hour, logical_index, false, true)
+        prepared_hour_result(
+          hour,
+          logical_index,
+          false,
+          true,
+          snapshot_covered_hierarchy?(hour, logical_index, opts)
+        )
 
       :miss ->
         prepare_saved_hour_materialization(hour, overlay, opts, hour_opts)
@@ -515,11 +526,17 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
     save_hour_index? = should_save_hour_index?(hour, base_index, logical_index)
 
     with :ok <- maybe_save_hour_index(hour, logical_index, hour_opts, save_hour_index?) do
-      prepared_hour_result(hour, logical_index, save_hour_index?, false)
+      prepared_hour_result(hour, logical_index, save_hour_index?, false, false)
     end
   end
 
-  defp prepared_hour_result(hour, logical_index, save_hour_index?, snapshot_covered?) do
+  defp prepared_hour_result(
+         hour,
+         logical_index,
+         save_hour_index?,
+         snapshot_covered?,
+         hierarchy_covered?
+       ) do
     camera_update = %{
       camera: hour.camera,
       hour_key: hour.hour_key,
@@ -532,8 +549,14 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
        stats:
          empty_materialized()
          |> Map.put(:saved_hour_indexes, if(save_hour_index?, do: 1, else: 0))
-         |> Map.put(:snapshot_covered_hour_indexes, if(snapshot_covered?, do: 1, else: 0)),
-       updates: put_hour_update(%{}, hour.volume, camera_update),
+         |> Map.put(:snapshot_covered_hour_indexes, if(snapshot_covered?, do: 1, else: 0))
+         |> Map.put(
+           :snapshot_covered_hierarchy_indexes,
+           if(hierarchy_covered?, do: 1, else: 0)
+         )
+         |> Map.put(:volume_sync_hours, if(hierarchy_covered?, do: [], else: [hour])),
+       updates:
+         if(hierarchy_covered?, do: %{}, else: put_hour_update(%{}, hour.volume, camera_update)),
        tombstones: %{}
      }}
   end
@@ -798,6 +821,84 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       summary_fingerprint(writer_index) == summary_fingerprint(logical_index)
   end
 
+  defp snapshot_covered_hierarchy?(hour, logical_index, opts) do
+    with {:ok, camera_index} <-
+           CameraIndex.load(hour.volume, hour.camera, hierarchy_camera_index_opts(opts)),
+         true <- camera_index_covers_hour?(camera_index, hour, logical_index),
+         {:ok, volume_index} <- VolumeIndex.load(hour.volume, hierarchy_volume_index_opts(opts)),
+         true <- volume_index_covers_camera?(volume_index, hour.camera, camera_index) do
+      true
+    else
+      _miss -> false
+    end
+  end
+
+  defp camera_index_covers_hour?(%{hours: hours}, hour, logical_index) when is_map(hours) do
+    hours
+    |> Map.get(hour.hour_key, [])
+    |> List.wrap()
+    |> Enum.any?(&placement_covers_hour?(&1, logical_index))
+  end
+
+  defp camera_index_covers_hour?(_camera_index, _hour, _logical_index), do: false
+
+  defp placement_covers_hour?(placement, logical_index) when is_map(placement) do
+    placement_generation = summary_value(placement, :generation)
+    logical_generation = Map.get(logical_index, :generation, 0)
+
+    is_integer(placement_generation) and placement_generation >= logical_generation and
+      placement_summary_fingerprint(placement) == summary_fingerprint(logical_index)
+  end
+
+  defp placement_covers_hour?(_placement, _logical_index), do: false
+
+  defp volume_index_covers_camera?(%{cameras: cameras}, camera, camera_index)
+       when is_map(cameras) do
+    case Map.get(cameras, camera) do
+      summary when is_map(summary) -> camera_summary_covers_index?(summary, camera_index)
+      _missing -> false
+    end
+  end
+
+  defp volume_index_covers_camera?(_volume_index, _camera, _camera_index), do: false
+
+  defp camera_summary_covers_index?(summary, camera_index) do
+    number_at_least?(summary, camera_index, :hour_count) and
+      number_at_least?(summary, camera_index, :segment_count) and
+      number_at_least?(summary, camera_index, :bytes) and
+      upper_bound_covers?(summary, camera_index, :to_unix_ms) and
+      upper_bound_covers?(summary, camera_index, :latest_segment_unix_ms) and
+      lower_bound_covers?(summary, camera_index, :from_unix_ms)
+  end
+
+  defp number_at_least?(summary, index, key) do
+    summary_number(summary, key, 0) >= summary_number(index, key, 0)
+  end
+
+  defp upper_bound_covers?(summary, index, key) do
+    case {summary_value(summary, key), summary_value(index, key)} do
+      {_actual, nil} -> true
+      {actual, required} when is_integer(actual) and is_integer(required) -> actual >= required
+      _other -> false
+    end
+  end
+
+  defp lower_bound_covers?(summary, index, key) do
+    case {summary_value(summary, key), summary_value(index, key)} do
+      {_actual, nil} -> true
+      {actual, required} when is_integer(actual) and is_integer(required) -> actual <= required
+      _other -> false
+    end
+  end
+
+  defp summary_number(map, key, default) do
+    case summary_value(map, key) do
+      value when is_integer(value) -> value
+      value when is_float(value) -> trunc(value)
+      _missing -> default
+    end
+  end
+
   defp snapshot_covered_candidate?(%Mutation{type: type} = mutation)
        when type in [:segment_added, :hour_summary_upsert] do
     metadata_value(mutation, :source) in [:ingest, "ingest"]
@@ -819,10 +920,32 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
   defp segment_filenames(_index), do: MapSet.new()
 
   defp summary_fingerprint(%{summary: summary}) when is_map(summary) do
-    Map.take(summary, [:count, :bytes, :from_unix_ms, :to_unix_ms, :ranges])
+    %{
+      count: summary_value(summary, :count),
+      bytes: summary_value(summary, :bytes),
+      from_unix_ms: summary_value(summary, :from_unix_ms),
+      to_unix_ms: summary_value(summary, :to_unix_ms),
+      ranges: summary_value(summary, :ranges) || []
+    }
   end
 
   defp summary_fingerprint(_index), do: %{}
+
+  defp placement_summary_fingerprint(placement) when is_map(placement) do
+    case summary_value(placement, :summary) do
+      summary when is_map(summary) ->
+        summary_fingerprint(%{summary: summary})
+
+      _missing ->
+        %{
+          count: summary_value(placement, :segment_count),
+          bytes: summary_value(placement, :bytes),
+          from_unix_ms: summary_value(placement, :from_unix_ms),
+          to_unix_ms: summary_value(placement, :to_unix_ms),
+          ranges: summary_value(placement, :ranges) || []
+        }
+    end
+  end
 
   defp empty_hour_index(hour) do
     now = System.system_time(:second)
@@ -890,6 +1013,13 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
     |> Keyword.put(:clear_reader_cache, false)
   end
 
+  defp hierarchy_camera_index_opts(opts) do
+    opts
+    |> Keyword.take([:segment_duration])
+    |> Keyword.put(:validate_loaded_placements, false)
+    |> Keyword.put(:clear_reader_cache, false)
+  end
+
   defp volume_index_opts(%Volume{} = volume, opts) do
     opts
     |> Keyword.take([:index_write_budget])
@@ -898,6 +1028,8 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
     |> Keyword.put(:validate_loaded_placements, false)
     |> Keyword.put(:compression_level, Keyword.get(opts, :compression_level, 0))
   end
+
+  defp hierarchy_volume_index_opts(_opts), do: [validate_loaded_placements: false]
 
   defp preview_index_opts(%Volume{} = volume, opts) do
     opts
@@ -997,6 +1129,10 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
     Map.get(materialized, :camera_indexes, %{})
   end
 
+  defp volume_sync_hours(materialized, fallback_hours) when is_map(materialized) do
+    Map.get(materialized, :volume_sync_hours, fallback_hours)
+  end
+
   defp cache_camera_indexes(%Volume{} = volume, indexes) when is_map(indexes) do
     Map.new(indexes, fn {camera, camera_index} ->
       {camera_index_cache_key(volume, camera), camera_index}
@@ -1012,6 +1148,12 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
        when is_atom(key) and is_map(metadata) do
     Map.get(metadata, key) || Map.get(metadata, Atom.to_string(key))
   end
+
+  defp summary_value(map, key) when is_map(map) and is_atom(key) do
+    Map.get(map, key) || Map.get(map, Atom.to_string(key))
+  end
+
+  defp summary_value(_map, _key), do: nil
 
   defp option_int(opts, key, default) do
     case Keyword.get(opts, key, default) do
@@ -1051,7 +1193,7 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
   end
 
   defp public_materialized(materialized) do
-    Map.drop(materialized, [:camera_indexes])
+    Map.drop(materialized, [:camera_indexes, :volume_sync_hours])
   end
 
   defp timed_materialize_phase(phase, fun) when is_atom(phase) and is_function(fun, 0) do
@@ -1098,10 +1240,12 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       deleted_cameras: 0,
       saved_volume_indexes: 0,
       snapshot_covered_hour_indexes: 0,
+      snapshot_covered_hierarchy_indexes: 0,
       refreshed_preview_hours: 0,
       materialized_timelapse_hours: 0,
       scan_backed_timelapse_hours: 0,
       phase_micros: %{},
+      volume_sync_hours: [],
       checkpointed: false
     }
   end
@@ -1123,6 +1267,9 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       snapshot_covered_hour_indexes:
         Map.get(left, :snapshot_covered_hour_indexes, 0) +
           Map.get(right, :snapshot_covered_hour_indexes, 0),
+      snapshot_covered_hierarchy_indexes:
+        Map.get(left, :snapshot_covered_hierarchy_indexes, 0) +
+          Map.get(right, :snapshot_covered_hierarchy_indexes, 0),
       refreshed_preview_hours:
         Map.get(left, :refreshed_preview_hours, 0) +
           Map.get(right, :refreshed_preview_hours, 0),
@@ -1137,6 +1284,8 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
         merge_counter_maps(Map.get(left, :phase_micros, %{}), Map.get(right, :phase_micros, %{})),
       camera_indexes:
         Map.merge(Map.get(left, :camera_indexes, %{}), Map.get(right, :camera_indexes, %{})),
+      volume_sync_hours:
+        Map.get(left, :volume_sync_hours, []) ++ Map.get(right, :volume_sync_hours, []),
       checkpointed: false
     }
   end

@@ -125,8 +125,11 @@
 - `SESAME_DVR_INDEX_WAL_CATALOG_BYPASS=auto` и retention bypass `auto` теперь
   требуют не только WAL/compactor/read-overlay flags, но и
   `IndexWal.overlay_ready?() == true`. Пока overlay не готов, ingest и retention
-  остаются в snapshot/best-effort режиме; явный bypass `=1` по-прежнему является
-  force mode для ручных экспериментов.
+  остаются в snapshot режиме; ingest WAL mirror в этом bootstrap-auto состоянии
+  по умолчанию выключен, потому что snapshot hour/catalog indexes уже являются
+  durable source of truth, а mirror только наращивает хвост WAL быстрее compactor.
+  Явные `SESAME_DVR_INDEX_WAL_INGEST_APPEND=required|best_effort|off` и bypass
+  `=1` по-прежнему являются force mode для ручных экспериментов.
 - `IndexWal.stats/2` собирает per-shard stats параллельно с коротким
   `shard_timeout=100ms`; недоступный shard помечается в `shards` как
   `status="unavailable", timeout=true`, а status/API не ждёт внутренний
@@ -339,8 +342,14 @@ snapshot flush path, чтобы не потерять tombstone/update.
   экспериментальной проверки WAL-first режима его можно отключить через
   `SESAME_DVR_INDEX_WAL_CATALOG_BYPASS=auto`.
 - Durable ingest WAL append включается только в WAL-first/bypass режиме или
-  через явный `SESAME_DVR_INDEX_WAL_INGEST_APPEND=required`; обычный production
-  path пока остаётся best-effort mirror.
+  через явный `SESAME_DVR_INDEX_WAL_INGEST_APPEND=required|best_effort`.
+  Обычный snapshot-first production path без `CATALOG_BYPASS=auto` пока остаётся
+  best-effort mirror, но bootstrap `CATALOG_BYPASS=auto` с неготовым overlay
+  mirror не пишет, чтобы дать compactor догнать старый хвост.
+- Для старого ingest mirror хвоста compactor пропускает файловые rewrite не
+  только hour index, но и camera/volume hierarchy, если существующие snapshot
+  `HourIndex`, merged `CameraIndex` и merged `VolumeIndex` уже покрывают WAL hour
+  по generation/summary. Deletes/tombstones под этот fast-path не попадают.
 - На первом большом tail включать read overlay и catalog/retention bypass
   следует только после того, как compactor прошёл до неусечённого refresh.
   Иначе checkpointed prefix уже попадает в snapshot, но in-memory overlay ещё

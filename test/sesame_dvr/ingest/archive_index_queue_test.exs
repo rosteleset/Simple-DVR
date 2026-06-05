@@ -504,6 +504,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
 
   test "catalog bypass auto keeps snapshot writes until WAL overlay is ready" do
     root = tmp_dir()
+    wal_root = Path.join(root, "wal")
     config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
     camera = %Camera{name: "cam-wal-auto-not-ready", source: "rtsp://example.invalid"}
     volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
@@ -513,6 +514,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     Application.put_env(:sesame_dvr, :index_wal_enabled, true)
     Application.put_env(:sesame_dvr, :index_wal_compactor_enabled, true)
     Application.put_env(:sesame_dvr, :index_wal_read_overlay, true)
+    start_not_ready_index_wal(root, wal_root)
+    refute IndexWal.overlay_ready?()
 
     on_exit(fn -> File.rm_rf(root) end)
 
@@ -545,6 +548,57 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
              )
 
     assert {:ok, _hour_index} = HourIndex.load(target.hour_path)
+    assert %{appendedMutations: 0} = IndexWal.stats()
+  end
+
+  test "explicit best effort mirror still appends while catalog bypass auto waits for overlay" do
+    root = tmp_dir()
+    wal_root = Path.join(root, "wal")
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    camera = %Camera{name: "cam-wal-auto-not-ready-explicit", source: "rtsp://example.invalid"}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 22:32:00Z], :millisecond)
+
+    System.put_env("SESAME_DVR_INDEX_WAL_CATALOG_BYPASS", "auto")
+    Application.put_env(:sesame_dvr, :index_wal_enabled, true)
+    Application.put_env(:sesame_dvr, :index_wal_compactor_enabled, true)
+    Application.put_env(:sesame_dvr, :index_wal_read_overlay, true)
+    start_not_ready_index_wal(root, wal_root)
+    refute IndexWal.overlay_ready?()
+
+    on_exit(fn -> File.rm_rf(root) end)
+
+    {:ok, target} =
+      FileContract.archive_segment_target(config, camera, unix_ms,
+        volume: volume,
+        tmp_suffix: "wal-auto-not-ready-explicit"
+      )
+
+    {:ok, ^target} =
+      FileContract.write_archive_segment(target, "segment-wal-auto-not-ready-explicit",
+        register_index: false
+      )
+
+    assert {:ok, [_catalog_update]} =
+             FileContract.register_archive_segments(
+               [
+                 {target,
+                  [
+                    segment_duration: 4,
+                    segment_metadata: %{
+                      filename: "#{unix_ms}.fmp4",
+                      unix_ms: unix_ms,
+                      duration: 4.0,
+                      size: 7
+                    }
+                  ]}
+               ],
+               defer_global_catalog: true,
+               index_wal_append: :best_effort
+             )
+
+    assert {:ok, _hour_index} = HourIndex.load(target.hour_path)
+    assert %{appendedMutations: 2} = IndexWal.stats()
   end
 
   test "catalog bypass auto makes ingest WAL append required when overlay is ready" do
@@ -668,6 +722,30 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
 
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "sms_archive_index_queue_#{System.unique_integer([:positive])}")
+  end
+
+  defp start_not_ready_index_wal(root, wal_root) do
+    warmup_name = Module.concat(__MODULE__, "WalWarmup#{System.unique_integer([:positive])}")
+    start_supervised!({IndexWal, name: warmup_name, root: wal_root, shard_count: 1})
+
+    assert {:ok, %{mutations: 1}} =
+             IndexWal.append(warmup_name, %{
+               type: :segment_added,
+               volume_id: "archive-a",
+               camera_name: "warmup",
+               hour_key: "2024/06/15/22",
+               filename: "warmup.fmp4",
+               generation: 1,
+               segment: %{filename: "warmup.fmp4", unix_ms: 1, duration: 4.0, size: 1}
+             })
+
+    assert :ok = stop_supervised(warmup_name)
+
+    start_supervised!(
+      {IndexWal, root: wal_root, shard_count: 1, startup_max_overlay_heap_bytes: 1}
+    )
+
+    on_exit(fn -> File.rm_rf(root) end)
   end
 
   defp restore_system_env({name, nil}), do: System.delete_env(name)
