@@ -15,8 +15,6 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Retention.DeleteQueue, as: RetentionDeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue, as: RetentionIndexMutationQueue
   alias SesameDvr.Retention.Scheduler, as: RetentionScheduler
-  alias SesameDvr.Storage.IndexWal
-  alias SesameDvr.Storage.IndexWal.CompactorWorker, as: IndexWalCompactorWorker
   alias SesameDvr.Timelapse.Metrics, as: TimelapseMetrics
   alias SesameDvr.Timelapse.TranscodeLimiter
 
@@ -30,7 +28,6 @@ defmodule SesameDvr.SystemMetrics do
   @disk_snapshot_cache_ttl_ms 10_000
   @write_queue_snapshot_timeout_ms 200
   @retention_queue_snapshot_timeout_ms 500
-  @index_wal_snapshot_timeout_ms 75
   @timelapse_snapshot_timeout_ms 75
   @live_ingest_activity_window_ms 30_000
   @beam_top_limit 20
@@ -67,8 +64,6 @@ defmodule SesameDvr.SystemMetrics do
       include_archive_orphans: Keyword.get(opts, :include_archive_orphans, true),
       include_disks: Keyword.get(opts, :include_disks, true),
       include_retention_wal_debug: retention_wal_debug?,
-      include_index_wal_details:
-        retention_wal_debug? and Keyword.get(opts, :include_index_wal_details, false),
       include_retention_details:
         retention_wal_debug? and Keyword.get(opts, :include_retention_details, false),
       disk_cache_ttl_ms: Keyword.get(opts, :disk_cache_ttl_ms, @disk_snapshot_cache_ttl_ms)
@@ -80,8 +75,8 @@ defmodule SesameDvr.SystemMetrics do
 
     key =
       {opts.include_process_samples, opts.include_os_processes, opts.include_beam_processes,
-       opts.include_beam_state_size, opts.include_archive_orphans, opts.include_index_wal_details,
-       opts.include_retention_details, opts.include_retention_wal_debug, opts.disk_cache_ttl_ms}
+       opts.include_beam_state_size, opts.include_archive_orphans, opts.include_retention_details,
+       opts.include_retention_wal_debug, opts.disk_cache_ttl_ms}
 
     cache_key = {@snapshot_cache_key, key}
 
@@ -116,7 +111,6 @@ defmodule SesameDvr.SystemMetrics do
       diskFlow: DiskFlowMetrics.counters(),
       ui: ui_snapshot(opts),
       writeQueue: retention_wal_debug_snapshot(opts, &write_queue_snapshot/0),
-      indexWal: retention_wal_debug_snapshot(opts, fn -> index_wal_snapshot(opts) end),
       timelapse: retention_wal_debug_snapshot(opts, &timelapse_snapshot/0),
       retention: retention_wal_debug_snapshot(opts, fn -> retention_snapshot(opts) end),
       edgeAgents: edge_agent_snapshot(),
@@ -183,55 +177,6 @@ defmodule SesameDvr.SystemMetrics do
       {:ok, stats} -> stats
       {:exit, _reason} -> %{status: "unavailable"}
       nil -> %{status: "timeout"}
-    end
-  end
-
-  defp index_wal_snapshot(opts) do
-    [
-      wal:
-        {IndexWal, &IndexWal.stats/2,
-         [
-           timeout: @index_wal_snapshot_timeout_ms,
-           include_shards: opts.include_index_wal_details
-         ]},
-      compactor:
-        {IndexWalCompactorWorker, &IndexWalCompactorWorker.stats/2,
-         @index_wal_snapshot_timeout_ms}
-    ]
-    |> Enum.map(fn {key, {name, stats_fun, call_arg}} ->
-      {key, Task.async(fn -> named_process_stats(name, stats_fun, call_arg) end)}
-    end)
-    |> Enum.map(fn {key, task} ->
-      {key, await_process_stats(task, @index_wal_snapshot_timeout_ms)}
-    end)
-    |> Map.new()
-  end
-
-  defp named_process_stats(name, stats_fun, call_arg) when is_atom(name) do
-    case Process.whereis(name) do
-      nil ->
-        %{processRunning: false, status: "not_running"}
-
-      _pid ->
-        call_named_process_stats(name, stats_fun, call_arg)
-    end
-  end
-
-  defp call_named_process_stats(name, stats_fun, call_arg) do
-    stats_fun.(name, call_arg)
-    |> json_safe()
-    |> Map.put(:processRunning, true)
-  rescue
-    _error -> %{processRunning: true, status: "unavailable"}
-  catch
-    :exit, _reason -> %{processRunning: true, status: "timeout"}
-  end
-
-  defp await_process_stats(task, timeout) do
-    case Task.yield(task, timeout + 25) || Task.shutdown(task, :brutal_kill) do
-      {:ok, stats} -> stats
-      {:exit, _reason} -> %{processRunning: false, status: "unavailable"}
-      nil -> %{processRunning: false, status: "timeout"}
     end
   end
 

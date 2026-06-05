@@ -519,7 +519,6 @@
     const retention = snapshot.retention || {};
     const deleteQueue = retention.deleteQueue || {};
     const indexQueue = retention.indexMutationQueue || {};
-    const indexWal = snapshot.indexWal || {};
     const writeQueue = snapshot.writeQueue || {};
     const verdict = retentionDiagnosticsVerdict(retention, deleteQueue, indexQueue);
 
@@ -551,14 +550,10 @@
         ]
       ),
       diagnosticsSection(
-        tr("retentionWalIndex", "Retention index / WAL"),
+        tr("retentionIndex", "Retention index"),
         [
           ["Index pending", formatCount(indexQueue.pending)],
-          ["Index flush", retentionIndexFlushText(indexQueue)],
-          ["Retention WAL", retentionWalModeText(indexQueue)],
-          ["IndexWal", processStatusText(indexWal.wal)],
-          ["Compactor", processStatusText(indexWal.compactor)],
-          ["Compactor last", walCompactorTimingText(indexWal.compactor)]
+          ["Index flush", retentionIndexFlushText(indexQueue)]
         ]
       ),
       diagnosticsSection(
@@ -955,31 +950,6 @@
       `${formatMs(queue.forceFlushMs)} force`,
       `${formatCount(queue.failures)} failures`
     ].filter(Boolean).join(" · ");
-  }
-
-  function retentionWalModeText(queue) {
-    return [
-      queue.walAppendMode ? `append ${queue.walAppendMode}` : null,
-      queue.walCompactionBypass === true ? "compaction bypass" : null,
-      (numberOrNull(queue.walAppendFailures) || 0) > 0 ? `${formatCount(queue.walAppendFailures)} append failures` : null
-    ].filter(Boolean).join(" · ") || "-";
-  }
-
-  function processStatusText(process) {
-    if (!process) return "-";
-    if (process.processRunning === false) return process.status || "not_running";
-    return [process.status || "running", process.processRunning === true ? "process running" : null]
-      .filter(Boolean)
-      .join(" · ");
-  }
-
-  function walCompactorTimingText(process) {
-    if (!process) return "-";
-    return [
-      process.lastDurationMs != null ? `last ${formatMs(process.lastDurationMs)}` : null,
-      process.lastCompactedBytes != null ? formatBytes(process.lastCompactedBytes) : null,
-      process.pressureStatus ? `pressure ${process.pressureStatus}` : null
-    ].filter(Boolean).join(" · ") || "-";
   }
 
   function writeQueueTargetText(queue) {

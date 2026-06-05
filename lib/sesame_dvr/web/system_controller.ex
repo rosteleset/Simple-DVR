@@ -183,20 +183,6 @@ defmodule SesameDvr.Web.SystemController do
     end
   end
 
-  def run_wal_compactor_once(conn) do
-    if SesameDvr.debug_enabled?() do
-      case RuntimeTuning.run_wal_compactor_once() do
-        {:ok, payload} ->
-          ControllerHelpers.send_json(conn, 200, payload)
-
-        {:error, reason} ->
-          send_runtime_tuning_error(conn, reason)
-      end
-    else
-      send_debug_disabled(conn)
-    end
-  end
-
   def orphan_archives(conn) do
     result = Store.get() |> Orphans.stats()
     ControllerHelpers.send_json(conn, 200, %{archiveOrphans: result})
@@ -426,14 +412,6 @@ defmodule SesameDvr.Web.SystemController do
       error: "runtime_tuning_process_not_running",
       process: inspect(server)
     })
-  end
-
-  defp send_runtime_tuning_error(conn, :wal_compactor_not_running) do
-    ControllerHelpers.send_json(conn, 503, %{error: "wal_compactor_not_running"})
-  end
-
-  defp send_runtime_tuning_error(conn, :wal_compactor_timeout) do
-    ControllerHelpers.send_json(conn, 504, %{error: "wal_compactor_timeout"})
   end
 
   defp send_runtime_tuning_error(conn, reason) do
@@ -716,10 +694,6 @@ defmodule SesameDvr.Web.SystemController do
       include_disks:
         debug? or truthy?(params["disks"]) or truthy?(params["includeDisks"]) or
           truthy?(params["include_disks"]),
-      include_index_wal_details:
-        debug? or truthy?(params["walDetails"]) or truthy?(params["indexWalDetails"]) or
-          truthy?(params["includeIndexWalDetails"]) or
-          truthy?(params["include_index_wal_details"]),
       include_retention_details:
         debug? or truthy?(params["retentionDetails"]) or
           truthy?(params["includeRetentionDetails"]) or

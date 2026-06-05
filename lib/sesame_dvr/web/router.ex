@@ -163,10 +163,6 @@ defmodule SesameDvr.Web.Router do
     SystemController.reset_runtime_tuning(conn)
   end
 
-  post "/api/system/runtime-tuning/wal-compactor/run-once" do
-    SystemController.run_wal_compactor_once(conn)
-  end
-
   get "/api/system/orphan-archives" do
     SystemController.orphan_archives(conn)
   end

@@ -5,8 +5,6 @@ defmodule SesameDvr.RuntimeTuning do
   alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.Scheduler
-  alias SesameDvr.Storage.IndexWal
-  alias SesameDvr.Storage.IndexWal.CompactorWorker
 
   @originals_key {__MODULE__, :originals}
   @app :sesame_dvr
@@ -290,94 +288,6 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
-  @index_wal_fields [
-    %{
-      key: "best_effort_append_timeout_ms",
-      label: "Best-effort append timeout, ms",
-      type: :integer,
-      min: 0,
-      default: 250,
-      env_name: "SESAME_DVR_INDEX_WAL_BEST_EFFORT_APPEND_TIMEOUT_MS",
-      app_key: :index_wal_best_effort_append_timeout_ms,
-      apply: :env
-    },
-    %{
-      key: "read_overlay",
-      label: "Read overlay",
-      type: :boolean,
-      default: false,
-      env_name: "SESAME_DVR_INDEX_WAL_READ_OVERLAY",
-      app_key: :index_wal_read_overlay,
-      apply: :env
-    },
-    %{
-      key: "ingest_append",
-      label: "Ingest WAL append",
-      type: :enum,
-      values: ["default", "required", "best_effort", "disabled"],
-      default: "default",
-      env_name: "SESAME_DVR_INDEX_WAL_INGEST_APPEND",
-      app_key: :index_wal_ingest_append,
-      apply: :env
-    },
-    %{
-      key: "ingest_index",
-      label: "Ingest index mode",
-      type: :enum,
-      values: ["default", "wal_only", "snapshot"],
-      default: "default",
-      env_name: "SESAME_DVR_INDEX_WAL_INGEST_INDEX",
-      app_key: :index_wal_ingest_index,
-      apply: :env
-    },
-    %{
-      key: "catalog_bypass",
-      label: "Catalog bypass",
-      type: :enum,
-      values: ["default", "auto", "true", "false"],
-      default: "default",
-      env_name: "SESAME_DVR_INDEX_WAL_CATALOG_BYPASS",
-      app_key: :index_wal_catalog_bypass,
-      apply: :env
-    },
-    %{
-      key: "max_append_bytes",
-      label: "Max append bytes",
-      type: :integer,
-      min: 0,
-      state_key: :max_append_bytes,
-      stat_key: :maxAppendBytes,
-      apply: {:state, IndexWal}
-    },
-    %{
-      key: "max_record_bytes",
-      label: "Max record bytes",
-      type: :integer,
-      min: 0,
-      state_key: :max_record_bytes,
-      stat_key: :maxRecordBytes,
-      apply: {:state, IndexWal}
-    },
-    %{
-      key: "max_overlay_heap_bytes",
-      label: "Max overlay heap bytes",
-      type: :integer,
-      min: 0,
-      state_key: :max_overlay_heap_bytes,
-      stat_key: :maxOverlayHeapBytes,
-      apply: {:state, IndexWal}
-    },
-    %{
-      key: "append_group_concurrency",
-      label: "Append group concurrency",
-      type: :integer,
-      min: 1,
-      state_key: :append_group_concurrency,
-      stat_key: :appendGroupConcurrency,
-      apply: {:state, IndexWal}
-    }
-  ]
-
   @archive_catalog_queue_fields [
     %{
       key: "catalog_flush_max_updates",
@@ -417,195 +327,6 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
-  @wal_compactor_fields [
-    %{
-      key: "interval_ms",
-      label: "Compaction interval, ms",
-      type: :integer,
-      min: 0,
-      state_key: :interval_ms,
-      stat_key: :intervalMs,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "max_mutations",
-      label: "Max mutations",
-      type: :integer,
-      min: 0,
-      state_key: :max_mutations,
-      stat_key: :maxMutations,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "max_hours",
-      label: "Max hours",
-      type: :integer,
-      min: 0,
-      state_key: :max_hours,
-      stat_key: :maxHours,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "max_cameras",
-      label: "Max cameras",
-      type: :integer,
-      min: 0,
-      state_key: :max_cameras,
-      stat_key: :maxCameras,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "max_shards",
-      label: "Max shards",
-      type: :integer,
-      min: 0,
-      state_key: :max_shards,
-      stat_key: :maxShards,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "max_wall_ms",
-      label: "Max wall time, ms",
-      type: :integer,
-      min: 0,
-      state_key: :max_wall_ms,
-      stat_key: :maxWallMs,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "max_written_bytes",
-      label: "Max written bytes",
-      type: :integer,
-      min: 0,
-      state_key: :max_written_bytes,
-      stat_key: :maxWrittenBytes,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "max_pressure_wal_backlog_bytes",
-      label: "Pressure WAL backlog bytes",
-      type: :integer,
-      min: 0,
-      state_key: :max_pressure_wal_backlog_bytes,
-      stat_key: :maxPressureWalBacklogBytes,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "max_overlay_heap_bytes",
-      label: "Max overlay heap bytes",
-      type: :integer,
-      min: 0,
-      state_key: :max_overlay_heap_bytes,
-      stat_key: :maxOverlayHeapBytes,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "max_replay_record_bytes",
-      label: "Max replay record bytes",
-      type: :integer,
-      min: 0,
-      state_key: :max_replay_record_bytes,
-      stat_key: :maxReplayRecordBytes,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "refresh_overlay",
-      label: "Refresh overlay",
-      type: :boolean,
-      state_key: :refresh_overlay?,
-      stat_key: :refreshOverlay,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "refresh_overlay_timeout_ms",
-      label: "Refresh overlay timeout, ms",
-      type: :integer,
-      min: 0,
-      state_key: :refresh_overlay_timeout_ms,
-      stat_key: :refreshOverlayTimeoutMs,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "skip_empty",
-      label: "Skip empty WAL",
-      type: :boolean,
-      state_key: :skip_empty?,
-      stat_key: :skipEmpty,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "wal_stats_timeout_ms",
-      label: "WAL stats timeout, ms",
-      type: :integer,
-      min: 0,
-      state_key: :wal_stats_timeout_ms,
-      stat_key: :walStatsTimeoutMs,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "trim_wal",
-      label: "Trim WAL",
-      type: :boolean,
-      state_key: :trim_wal?,
-      stat_key: :trimWal,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "trim_min_bytes",
-      label: "Trim min bytes",
-      type: :integer,
-      min: 0,
-      state_key: :trim_min_bytes,
-      stat_key: :trimMinBytes,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "trim_timeout_ms",
-      label: "Trim timeout, ms",
-      type: :integer,
-      min: 0,
-      state_key: :trim_timeout_ms,
-      stat_key: :trimTimeoutMs,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "pressure_interval_ms",
-      label: "Pressure interval, ms",
-      type: :integer,
-      min: 0,
-      state_key: :pressure_interval_ms,
-      stat_key: :pressureIntervalMs,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "max_delete_queue_pending",
-      label: "Pause above delete queue pending",
-      type: :integer,
-      min: 0,
-      state_key: :max_delete_queue_pending,
-      stat_key: :maxDeleteQueuePending,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "resume_delete_queue_pending",
-      label: "Resume below delete queue pending",
-      type: :integer,
-      min: 0,
-      state_key: :resume_delete_queue_pending,
-      stat_key: :resumeDeleteQueuePending,
-      apply: {:state, CompactorWorker}
-    },
-    %{
-      key: "delete_queue_stats_timeout_ms",
-      label: "Delete queue stats timeout, ms",
-      type: :integer,
-      min: 0,
-      state_key: :delete_queue_stats_timeout_ms,
-      stat_key: :deleteQueueStatsTimeoutMs,
-      apply: {:state, CompactorWorker}
-    }
-  ]
-
   @sections [
     %{
       id: "retentionScheduler",
@@ -620,22 +341,10 @@ defmodule SesameDvr.RuntimeTuning do
       fields: @delete_queue_fields
     },
     %{
-      id: "indexWal",
-      title: "WAL / Index",
-      description: "Runtime WAL append/read behavior and selected live WAL state limits.",
-      fields: @index_wal_fields
-    },
-    %{
       id: "archiveCatalogQueue",
       title: "Archive catalog queue",
       description: "Patches flush batching and timing across all live catalog queue shards.",
       fields: @archive_catalog_queue_fields
-    },
-    %{
-      id: "walCompactor",
-      title: "WAL compactor",
-      description: "Patches the live compactor worker state for following compaction runs.",
-      fields: @wal_compactor_fields
     }
   ]
 
@@ -645,16 +354,10 @@ defmodule SesameDvr.RuntimeTuning do
     "retention" => "retentionScheduler",
     "deleteQueue" => "deleteQueue",
     "delete_queue" => "deleteQueue",
-    "indexWal" => "indexWal",
-    "index_wal" => "indexWal",
-    "wal" => "indexWal",
     "archiveCatalogQueue" => "archiveCatalogQueue",
     "archive_catalog_queue" => "archiveCatalogQueue",
     "catalogQueue" => "archiveCatalogQueue",
-    "catalog_queue" => "archiveCatalogQueue",
-    "walCompactor" => "walCompactor",
-    "wal_compactor" => "walCompactor",
-    "compactor" => "walCompactor"
+    "catalog_queue" => "archiveCatalogQueue"
   }
 
   def snapshot do
@@ -701,23 +404,6 @@ defmodule SesameDvr.RuntimeTuning do
     })
 
     {:ok, snapshot()}
-  end
-
-  def run_wal_compactor_once(timeout \\ 60_000) do
-    case Process.whereis(CompactorWorker) do
-      nil ->
-        {:error, :wal_compactor_not_running}
-
-      _pid ->
-        case CompactorWorker.run_once(CompactorWorker, timeout) do
-          {:ok, result} -> {:ok, %{result: json_safe(result), runtimeTuning: snapshot()}}
-          {:error, reason} -> {:error, reason}
-          result -> {:ok, %{result: json_safe(result), runtimeTuning: snapshot()}}
-        end
-    end
-  catch
-    :exit, {:timeout, _call} -> {:error, :wal_compactor_timeout}
-    :exit, reason -> {:error, {:wal_compactor_exit, reason}}
   end
 
   defp section_snapshot(%{id: id, fields: fields} = section, stats) do
@@ -789,9 +475,7 @@ defmodule SesameDvr.RuntimeTuning do
   end
 
   defp state_stats(stats, DeleteQueue), do: Map.get(stats, :deleteQueue)
-  defp state_stats(stats, IndexWal), do: Map.get(stats, :indexWal)
   defp state_stats(stats, ArchiveCatalogQueue), do: Map.get(stats, :archiveCatalogQueue)
-  defp state_stats(stats, CompactorWorker), do: Map.get(stats, :walCompactor)
   defp state_stats(_stats, _server), do: nil
 
   defp maybe_put_section_unavailable(section, fields) do
@@ -994,7 +678,6 @@ defmodule SesameDvr.RuntimeTuning do
         :sys.replace_state(pid, fn current ->
           current
           |> apply_state_values(server, changes)
-          |> normalize_state_after_patch(server)
         end)
 
         :ok
@@ -1016,15 +699,6 @@ defmodule SesameDvr.RuntimeTuning do
   end
 
   defp maybe_mark_runtime_source(state, _server, _state_key), do: state
-
-  defp normalize_state_after_patch(state, CompactorWorker) do
-    max_pending = max(Map.get(state, :max_delete_queue_pending, 0), 0)
-    resume_pending = max(Map.get(state, :resume_delete_queue_pending, 0), 0)
-
-    %{state | resume_delete_queue_pending: min(resume_pending, max_pending)}
-  end
-
-  defp normalize_state_after_patch(state, _server), do: state
 
   defp restore_env(env_name, nil), do: System.delete_env(env_name)
   defp restore_env(env_name, value) when is_binary(value), do: System.put_env(env_name, value)
@@ -1054,9 +728,7 @@ defmodule SesameDvr.RuntimeTuning do
     %{
       retentionScheduler: safe_call(fn -> Scheduler.metrics(500) end),
       deleteQueue: safe_call(fn -> DeleteQueue.stats(500) end),
-      indexWal: safe_call(fn -> IndexWal.stats(IndexWal, timeout: 500) end),
-      archiveCatalogQueue: safe_call(fn -> ArchiveCatalogQueue.stats(500) end),
-      walCompactor: safe_call(fn -> CompactorWorker.stats(CompactorWorker, 500) end)
+      archiveCatalogQueue: safe_call(fn -> ArchiveCatalogQueue.stats(500) end)
     }
   end
 
@@ -1069,14 +741,6 @@ defmodule SesameDvr.RuntimeTuning do
 
   defp unavailable_reason({:noproc, {GenServer, :call, _call}}), do: "process_not_running"
   defp unavailable_reason(reason), do: inspect(reason)
-
-  defp json_safe(value) when is_map(value) do
-    Map.new(value, fn {key, value} -> {key, json_safe(value)} end)
-  end
-
-  defp json_safe(value) when is_list(value), do: Enum.map(value, &json_safe/1)
-  defp json_safe(value) when is_tuple(value), do: inspect(value)
-  defp json_safe(value), do: value
 
   defp env_name_for(key) do
     "SESAME_DVR_" <> (key |> to_string() |> String.upcase())

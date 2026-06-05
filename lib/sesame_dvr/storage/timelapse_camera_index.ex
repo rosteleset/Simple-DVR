@@ -7,9 +7,6 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.IndexNaming
-  alias SesameDvr.Storage.IndexWal
-  alias SesameDvr.Storage.IndexWal.Mutation
-  alias SesameDvr.Storage.IndexWal.Overlay
   alias SesameDvr.Storage.IndexWriteBudget
   alias SesameDvr.Storage.PreviewIndexCache
   alias SesameDvr.Storage.RawFileIO
@@ -53,21 +50,7 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
   end
 
   def load_logical(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
-    opts = Keyword.put(opts, :index_wal_overlay, true)
-
-    {index, snapshot_loaded?} =
-      case load(volume, camera_name, opts) do
-        {:ok, index} -> {index, true}
-        :error -> {empty_index(volume, camera_name, writer_id(volume, opts)), false}
-      end
-
-    logical_index = IndexWal.apply_timelapse_camera_index(volume, camera_name, index, opts)
-
-    if not snapshot_loaded? and map_size(Map.get(logical_index, :hours, %{})) == 0 do
-      :error
-    else
-      {:ok, logical_index}
-    end
+    load(volume, camera_name, opts)
   end
 
   def save(%Volume{} = volume, camera_name, index, opts \\ [])
@@ -170,9 +153,7 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
              timelapse_index_opts(volume, opts)
            ) do
       summary = TimelapseHourIndex.summary(volume, hour_path, hour_index, writer_id(volume, opts))
-      result = upsert_hour_summaries(volume, camera_name, hour_key, [summary], opts)
-      maybe_append_wal_added(volume, camera_name, hour_key, kind, entry, opts)
-      result
+      upsert_hour_summaries(volume, camera_name, hour_key, [summary], opts)
     else
       _other -> :ok
     end
@@ -202,7 +183,6 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
             )
 
           _ = refresh_hour(volume, camera_name, hour_key, opts)
-          Enum.each(grouped, &maybe_append_wal_deleted(volume, camera_name, hour_key, &1, opts))
         end
 
       _other ->
@@ -445,76 +425,6 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
     end
   end
 
-  def apply_overlay(index, overlay, volume, camera_name, opts \\ [])
-
-  def apply_overlay(index, %Overlay{} = overlay, %Volume{} = volume, camera_name, opts)
-      when is_map(index) and is_binary(camera_name) do
-    hours =
-      index
-      |> Map.get(:hours, %{})
-      |> reject_overlay_deleted_entries(overlay, volume.id, camera_name)
-      |> upsert_overlay_entries(overlay, volume, camera_name, opts)
-      |> reject_empty_summaries()
-
-    index
-    |> put_camera_totals(hours)
-    |> Map.put(:index_wal_overlay, true)
-  end
-
-  def apply_overlay(index, _overlay, _volume, _camera_name, _opts), do: index
-
-  def materialize_mutations(%Volume{} = volume, camera_name, hour_key, mutations, opts \\ [])
-      when is_binary(camera_name) and is_binary(hour_key) and is_list(mutations) do
-    mutations
-    |> Enum.group_by(fn mutation ->
-      mutation
-      |> mutation_entry_kind()
-      |> case do
-        :chunk -> :chunk
-        _other -> :raw
-      end
-    end)
-    |> Enum.reduce_while(:ok, fn {kind, grouped}, :ok ->
-      hour_path = hour_path_for_kind(volume, camera_name, hour_key, kind)
-      writer_opts = timelapse_index_opts(volume, opts)
-
-      index =
-        case TimelapseHourIndex.load(hour_path, writer_opts) do
-          {:ok, index} -> index
-          :error -> empty_hour_index(volume, camera_name, hour_key, hour_path, kind, writer_opts)
-        end
-
-      entries =
-        Enum.reduce(grouped, Map.get(index, :entries, []), fn mutation, acc ->
-          apply_mutation_entries(acc, volume, camera_name, hour_key, kind, mutation)
-        end)
-
-      case TimelapseHourIndex.save(
-             hour_path,
-             index
-             |> Map.put(:kind, kind)
-             |> Map.put(:hour_key, hour_key)
-             |> put_hour_entries(entries),
-             writer_opts
-           ) do
-        {:ok, hour_index} ->
-          if Map.get(hour_index, :count, 0) > 0 do
-            summary =
-              TimelapseHourIndex.summary(volume, hour_path, hour_index, writer_id(volume, opts))
-
-            _ = upsert_hour_summaries(volume, camera_name, hour_key, [summary], opts)
-          else
-            _ = refresh_hour(volume, camera_name, hour_key, opts)
-          end
-
-          {:cont, :ok}
-
-        {:error, _reason} = error ->
-          {:halt, error}
-      end
-    end)
-  end
-
   defp upsert_built_hour(acc, volume, camera_name, hour_key, hour_path, kind, writer_id, opts) do
     if File.dir?(hour_path) do
       case load_or_build_hour_index(volume, camera_name, hour_key, hour_path, kind, opts) do
@@ -671,293 +581,6 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
     if Keyword.get(opts, :validate_index_files, true), do: File.regular?(full_path), else: true
   end
 
-  defp reject_overlay_deleted_entries(hours, overlay, volume_id, camera_name) do
-    Map.new(hours, fn {hour_key, summaries} ->
-      summaries =
-        summaries
-        |> List.wrap()
-        |> Enum.map(fn summary ->
-          entries =
-            summary
-            |> Map.get(:entries, [])
-            |> Enum.reject(fn entry ->
-              Overlay.segment_deleted?(
-                overlay,
-                volume_id,
-                camera_name,
-                hour_key,
-                Map.get(entry, :filename),
-                namespace: :timelapse
-              )
-            end)
-
-          put_summary_entries(summary, entries)
-        end)
-
-      {hour_key, summaries}
-    end)
-  end
-
-  defp upsert_overlay_entries(hours, overlay, volume, camera_name, opts) do
-    overlay
-    |> Overlay.segment_camera_hour_keys_for_volume(volume.id, namespace: :timelapse)
-    |> Enum.filter(fn {overlay_camera, _hour_key} -> overlay_camera == camera_name end)
-    |> Enum.reduce(hours, fn {_overlay_camera, hour_key}, acc ->
-      mutations =
-        Overlay.visible_segments(overlay, volume.id, camera_name, hour_key, namespace: :timelapse)
-
-      Enum.reduce(mutations, acc, fn mutation, hour_acc ->
-        kind = mutation_entry_kind(mutation)
-        entry = mutation_to_entry(volume, camera_name, hour_key, kind, mutation, opts)
-        summary = summary_for_overlay_entry(volume, camera_name, hour_key, kind, entry)
-
-        Map.update(hour_acc, hour_key, [summary], fn existing ->
-          upsert_summary_entry(existing, summary)
-        end)
-      end)
-    end)
-  end
-
-  defp reject_empty_summaries(hours) do
-    hours
-    |> Enum.flat_map(fn {hour_key, summaries} ->
-      summaries =
-        summaries
-        |> List.wrap()
-        |> Enum.filter(fn summary -> Map.get(summary, :count, 0) > 0 end)
-
-      if summaries == [], do: [], else: [{hour_key, summaries}]
-    end)
-    |> Map.new()
-  end
-
-  defp summary_for_overlay_entry(%Volume{} = volume, camera_name, hour_key, kind, entry) do
-    hour_path = hour_path_for_kind(volume, camera_name, hour_key, kind)
-
-    %{
-      hour_key: hour_key,
-      kind: kind,
-      hour_dir: Path.relative_to(hour_path, volume.root),
-      count: 1,
-      bytes: Map.get(entry, :size, 0),
-      from_unix_ms: entry_start_ms(entry),
-      to_unix_ms: entry_end_ms(entry),
-      entries: [entry]
-    }
-  end
-
-  defp upsert_summary_entry(summaries, new_summary) do
-    {same, other} =
-      summaries
-      |> List.wrap()
-      |> Enum.split_with(&(Map.get(&1, :kind) == Map.get(new_summary, :kind)))
-
-    merged =
-      case same do
-        [summary | _rest] ->
-          entries =
-            summary
-            |> Map.get(:entries, [])
-            |> Kernel.++(Map.get(new_summary, :entries, []))
-            |> dedupe_entries()
-
-          put_summary_entries(summary, entries)
-
-        [] ->
-          new_summary
-      end
-
-    [merged | other]
-  end
-
-  defp put_summary_entries(summary, entries) do
-    summary
-    |> Map.put(:entries, entries)
-    |> Map.put(:count, length(entries))
-    |> Map.put(:bytes, entries_bytes(entries))
-    |> Map.put(:from_unix_ms, entries_from_unix_ms(entries))
-    |> Map.put(:to_unix_ms, entries_to_unix_ms(entries))
-  end
-
-  defp empty_hour_index(volume, camera_name, hour_key, hour_path, kind, opts) do
-    TimelapseHourIndex.build(
-      volume,
-      camera_name,
-      hour_key,
-      hour_path,
-      kind,
-      Keyword.merge(opts, write: false, scan_unindexed: false)
-    )
-    |> Map.put(:entries, [])
-    |> Map.put(:count, 0)
-  end
-
-  defp put_hour_entries(index, entries) do
-    entries = sort_entries(entries)
-
-    index
-    |> Map.put(:entries, entries)
-    |> Map.put(:count, length(entries))
-    |> Map.put(:bytes, entries_bytes(entries))
-    |> Map.put(:from_unix_ms, entries_from_unix_ms(entries))
-    |> Map.put(:to_unix_ms, entries_to_unix_ms(entries))
-  end
-
-  defp apply_mutation_entries(
-         entries,
-         volume,
-         camera_name,
-         hour_key,
-         kind,
-         %Mutation{} = mutation
-       ) do
-    case mutation.type do
-      :timelapse_segment_added ->
-        entry = mutation_to_entry(volume, camera_name, hour_key, kind, mutation, [])
-
-        entries
-        |> Enum.reject(&(entry_key(&1) == entry_key(entry)))
-        |> Kernel.++([entry])
-        |> sort_entries()
-
-      :timelapse_segment_deleted ->
-        key = entry_key(mutation_to_entry(volume, camera_name, hour_key, kind, mutation, []))
-        Enum.reject(entries, &(entry_key(&1) == key))
-
-      _other ->
-        entries
-    end
-  end
-
-  defp mutation_to_entry(
-         %Volume{} = volume,
-         camera_name,
-         hour_key,
-         kind,
-         %Mutation{} = mutation,
-         _opts
-       ) do
-    segment = Map.get(mutation, :segment) || %{}
-    filename = mutation.filename
-
-    relative =
-      Map.get(segment, :relative) || Map.get(segment, "relative") ||
-        relative_for_kind(hour_key, kind, filename)
-
-    full_path = ArchiveStorage.timelapse_path(volume, camera_name, relative)
-
-    segment
-    |> normalize_segment_entry()
-    |> Map.put(:kind, kind)
-    |> Map.put(:filename, filename)
-    |> Map.put(:relative, relative)
-    |> Map.put_new(:unix_ms, mutation.unix_ms)
-    |> Map.put_new(:unix, if(is_integer(mutation.unix_ms), do: div(mutation.unix_ms, 1_000)))
-    |> Map.put_new(:generation, mutation.generation)
-    |> Map.put_new(:status, :ready)
-    |> maybe_stat_entry(full_path)
-    |> drop_nil_values()
-  end
-
-  defp maybe_stat_entry(entry, full_path) when is_binary(full_path) do
-    case RawFileIO.stat(full_path) do
-      {:ok, stat} ->
-        entry
-        |> Map.put_new(:size, stat.size)
-        |> Map.put_new(:mtime, stat.mtime)
-
-      {:error, _reason} ->
-        entry
-    end
-  end
-
-  defp mutation_entry_kind(%Mutation{segment: segment, filename: filename}) do
-    kind =
-      cond do
-        is_map(segment) -> Map.get(segment, :kind) || Map.get(segment, "kind")
-        true -> nil
-      end
-
-    case kind do
-      :chunk ->
-        :chunk
-
-      "chunk" ->
-        :chunk
-
-      _other ->
-        if String.contains?(to_string(filename), "_timelapse_chunk."), do: :chunk, else: :raw
-    end
-  end
-
-  defp normalize_segment_entry(segment) when is_map(segment) do
-    Enum.reduce(segment, %{}, fn {key, value}, acc ->
-      key =
-        cond do
-          is_atom(key) -> key
-          is_binary(key) -> Macro.underscore(key) |> String.to_atom()
-          true -> key
-        end
-
-      Map.put(acc, key, normalize_segment_value(value))
-    end)
-  end
-
-  defp normalize_segment_entry(_segment), do: %{}
-
-  defp normalize_segment_value(%{"offset" => offset, "length" => length})
-       when is_integer(offset) and is_integer(length),
-       do: %{offset: offset, length: length}
-
-  defp normalize_segment_value(value), do: value
-
-  defp maybe_append_wal_added(volume, camera_name, hour_key, kind, entry, opts) do
-    if Keyword.get(opts, :append_wal, true) do
-      mutation =
-        wal_mutation(:timelapse_segment_added, volume, camera_name, hour_key, kind, entry, opts)
-
-      IndexWal.append_best_effort([mutation], opts)
-    end
-  end
-
-  defp maybe_append_wal_deleted(volume, camera_name, hour_key, entry, opts) do
-    if Keyword.get(opts, :append_wal, true) do
-      kind = Map.get(entry, :kind) || :raw
-
-      mutation =
-        wal_mutation(:timelapse_segment_deleted, volume, camera_name, hour_key, kind, entry, opts)
-
-      IndexWal.append_best_effort([mutation], opts)
-    end
-  end
-
-  defp wal_mutation(type, volume, camera_name, hour_key, kind, entry, opts) do
-    filename =
-      Map.get(entry, :filename) || (Map.get(entry, :relative) && Path.basename(entry.relative))
-
-    generation = Keyword.get(opts, :generation, System.system_time(:millisecond))
-
-    %{
-      type: type,
-      volume_id: volume.id,
-      camera_name: camera_name,
-      hour_key: hour_key,
-      filename: filename,
-      generation: generation,
-      unix_ms: entry_start_ms(entry),
-      segment:
-        entry
-        |> Map.drop([:full_path])
-        |> Map.put(:kind, kind),
-      metadata: %{source: :timelapse, volume_root: volume.root}
-    }
-  end
-
-  defp relative_for_kind(hour_key, :chunk, filename),
-    do: Path.join(["_chunks", @chunk_version, hour_key, filename])
-
-  defp relative_for_kind(hour_key, _raw, filename), do: Path.join(hour_key, filename)
-
   defp hour_path_for_kind(volume, camera_name, hour_key, :chunk),
     do: timelapse_chunk_hour_path(volume, camera_name, hour_key)
 
@@ -1043,42 +666,6 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
       Map.get(entry, :start_unix_ms) || Map.get(entry, :slot_unix_ms) || Map.get(entry, :unix_ms)
 
   defp entry_end_ms(entry), do: Map.get(entry, :end_unix_ms) || entry_start_ms(entry)
-
-  defp entry_key(entry), do: TimelapseHourIndex.entry_key(entry)
-
-  defp dedupe_entries(entries) do
-    entries
-    |> Enum.reduce(%{}, fn entry, acc -> Map.put(acc, entry_key(entry), entry) end)
-    |> Map.values()
-    |> sort_entries()
-  end
-
-  defp sort_entries(entries) do
-    Enum.sort_by(entries, fn entry ->
-      {entry_start_ms(entry) || 0, Atom.to_string(Map.get(entry, :kind, :raw)),
-       Map.get(entry, :relative) || ""}
-    end)
-  end
-
-  defp entries_bytes(entries) do
-    Enum.reduce(entries, 0, fn entry, acc ->
-      case Map.get(entry, :size) do
-        size when is_integer(size) and size > 0 -> acc + size
-        _missing -> acc
-      end
-    end)
-  end
-
-  defp entries_from_unix_ms(entries) do
-    entries
-    |> Enum.map(&entry_start_ms/1)
-    |> Enum.filter(&is_integer/1)
-    |> Enum.min(fn -> nil end)
-  end
-
-  defp entries_to_unix_ms(entries) do
-    entries |> Enum.map(&entry_end_ms/1) |> Enum.filter(&is_integer/1) |> Enum.max(fn -> nil end)
-  end
 
   defp put_camera_totals(index, hours) do
     totals = hour_totals(hours)
@@ -1275,6 +862,4 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
   rescue
     ArgumentError -> :error
   end
-
-  defp drop_nil_values(map), do: Map.reject(map, fn {_key, value} -> is_nil(value) end)
 end

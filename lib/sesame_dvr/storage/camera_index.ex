@@ -10,7 +10,6 @@ defmodule SesameDvr.Storage.CameraIndex do
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.IndexNaming
-  alias SesameDvr.Storage.IndexWal
   alias SesameDvr.Storage.IndexWriteBudget
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeIndex
@@ -54,21 +53,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   def load_logical(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
-    opts = Keyword.put(opts, :index_wal_overlay, true)
-
-    {index, snapshot_loaded?} =
-      case load(volume, camera_name, opts) do
-        {:ok, index} -> {index, true}
-        :error -> {empty_index(volume, camera_name, writer_id(volume, opts)), false}
-      end
-
-    logical_index = IndexWal.apply_camera_index(volume, camera_name, index, opts)
-
-    if not snapshot_loaded? and map_size(Map.get(logical_index, :hours, %{})) == 0 do
-      :error
-    else
-      {:ok, logical_index}
-    end
+    load(volume, camera_name, opts)
   end
 
   def save(%Volume{} = volume, camera_name, index, opts \\ [])
@@ -531,8 +516,6 @@ defmodule SesameDvr.Storage.CameraIndex do
 
     case HourIndex.load(hour_path, opts) do
       {:ok, index} ->
-        index = IndexWal.apply_hour_index(volume, index, opts)
-
         index
         |> index_segments()
         |> Enum.filter(&segment_intersects?(&1, from_unix, to_unix, segment_duration))
@@ -970,7 +953,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   defp load_or_build_readonly(volume, camera_name, opts) do
     case load(volume, camera_name, opts) do
       {:ok, index} ->
-        {:ok, IndexWal.apply_camera_index(volume, camera_name, index, opts)}
+        {:ok, index}
 
       :error ->
         index =
@@ -981,7 +964,6 @@ defmodule SesameDvr.Storage.CameraIndex do
             |> Keyword.put(:write, false)
             |> Keyword.put(:read_only_indexes, true)
           )
-          |> then(&IndexWal.apply_camera_index(volume, camera_name, &1, opts))
 
         if map_size(index.hours) == 0 do
           :error
@@ -1017,12 +999,8 @@ defmodule SesameDvr.Storage.CameraIndex do
     end
   end
 
-  defp load_volume_index_for_read(volume, camera_name, opts) do
-    if IndexWal.read_overlay_enabled?(opts) do
-      VolumeIndex.load_logical(volume, Keyword.put(opts, :index_wal_camera_filter, camera_name))
-    else
-      VolumeIndex.load(volume, opts)
-    end
+  defp load_volume_index_for_read(volume, _camera_name, opts) do
+    VolumeIndex.load(volume, opts)
   end
 
   defp online_volume_ids(%{volumes: volumes}) when is_list(volumes) do
@@ -1085,7 +1063,7 @@ defmodule SesameDvr.Storage.CameraIndex do
         hour_key = Map.get(placement, :hour_key) || hour_path_to_key(hour_path, camera_name)
 
         case HourIndex.ensure(camera_name, hour_key, full_path, opts) do
-          {:ok, index} -> {:ok, IndexWal.apply_hour_index(volume, index, opts)}
+          {:ok, index} -> {:ok, index}
           :error -> :error
         end
       else
@@ -1096,7 +1074,7 @@ defmodule SesameDvr.Storage.CameraIndex do
                fn -> HourIndex.load(full_path, opts) end,
                opts
              ) do
-          {:ok, index} -> {:ok, IndexWal.apply_hour_index(volume, index, opts)}
+          {:ok, index} -> {:ok, index}
           :error -> :error
         end
       end

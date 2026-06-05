@@ -21,7 +21,6 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.Storage.CatalogRepairQueue
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.HourIndex
-  alias SesameDvr.Storage.IndexWal
   alias SesameDvr.Storage.PreviewCameraIndex
   alias SesameDvr.Storage.PreviewHourIndex
   alias SesameDvr.Storage.VolumeIndex
@@ -701,67 +700,6 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert retention_catalog_known_camera_cache_names(volume) == [camera.name]
     assert retention_catalog_camera_cache_names(volume) == []
-  end
-
-  test "uses WAL logical volume view to plan retention before compaction", %{
-    dvr_root: dvr_root
-  } do
-    start_supervised!({IndexWal, root: Path.join(dvr_root, "wal"), shard_count: 1})
-
-    volume = %Volume{id: "archive-wal-retention", root: Path.join(dvr_root, "volume-wal")}
-
-    camera = %Camera{
-      name: "cam-wal-retention",
-      source: "rtsp://example.invalid/stream",
-      retention_days: 0.01
-    }
-
-    camera_name = camera.name
-    config = storage_config(volume, [camera])
-    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
-    segments_root = Path.join(volume.root, "segments")
-    segment_time = ~U[2026-04-27 10:00:00Z]
-    segment_unix_ms = DateTime.to_unix(segment_time, :millisecond)
-
-    expired = write_archive_fmp4_segment(segments_root, camera_name, segment_time)
-    hour_path = Path.dirname(expired)
-    hour_key = "2026/04/27/10"
-    filename = Path.basename(expired)
-
-    assert VolumeIndex.load(volume) == :error
-
-    assert {:ok, %{mutations: 1}} =
-             IndexWal.append(%{
-               type: :segment_added,
-               volume_id: volume.id,
-               camera_name: camera_name,
-               hour_key: hour_key,
-               filename: filename,
-               unix_ms: segment_unix_ms,
-               generation: segment_unix_ms,
-               segment: %{
-                 filename: filename,
-                 unix_ms: segment_unix_ms,
-                 unix: div(segment_unix_ms, 1_000),
-                 duration: 4.0,
-                 size: 16
-               },
-               metadata: %{volume_root: volume.root, hour_path: hour_path}
-             })
-
-    assert {:ok, %{cameras: %{^camera_name => _summary}, index_wal_overlay: true}} =
-             VolumeIndex.load_logical(volume)
-
-    report = cleanup_with_report(config, now_ms)
-
-    assert %{
-             deleted_dirs: 1,
-             deleted_hours: 1,
-             deleted_bytes: 16,
-             deleted_bytes_unknown_dirs: 0
-           } = report
-
-    refute File.exists?(expired)
   end
 
   test "uses hour index size estimate when deleting an expired multi-volume hour", %{

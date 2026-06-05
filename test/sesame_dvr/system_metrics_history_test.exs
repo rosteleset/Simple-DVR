@@ -20,11 +20,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       storageTimelapseWrittenBytes: 50,
       storageRetentionLogicalDeletedBytes: 400,
       storageRetentionPhysicalDeletedBytes: 300,
-      deleteQueueFailures: 1,
-      retentionWalMirrorMutations: 100,
-      retentionWalMirrorHourDeletes: 60,
-      retentionWalMirrorSegmentDeletes: 30,
-      retentionWalMirrorHourSummaries: 10
+      deleteQueueFailures: 1
     }
 
     snapshot = %{
@@ -141,12 +137,6 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           activeDeleteTasks: 10,
           failures: 3,
           retries: 4
-        },
-        indexMutationQueue: %{
-          walMirrorMutations: 130,
-          walMirrorHourDeletes: 70,
-          walMirrorSegmentDeletes: 50,
-          walMirrorHourSummaries: 20
         }
       },
       streams: %{
@@ -266,14 +256,6 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.writeQueueCatalogQueuedPending == 11
     assert sample.writeQueueCatalogActiveFlushPending == 12
     assert sample.writeQueueCatalogFailures == 3
-    assert sample.retentionWalMirrorMutations == 130
-    assert sample.retentionWalMirrorMutationsPerSecond == 15.0
-    assert sample.retentionWalMirrorHourDeletes == 70
-    assert sample.retentionWalMirrorHourDeletesPerSecond == 5.0
-    assert sample.retentionWalMirrorSegmentDeletes == 50
-    assert sample.retentionWalMirrorSegmentDeletesPerSecond == 10.0
-    assert sample.retentionWalMirrorHourSummaries == 20
-    assert sample.retentionWalMirrorHourSummariesPerSecond == 5.0
     assert sample.streamConfigOn == 8
     assert sample.streamConfigOff == 2
     assert sample.streamRuntimeOn == 7

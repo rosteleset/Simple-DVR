@@ -8,7 +8,6 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   alias SesameDvr.FallbackJournal
   alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Ingest.FileContract
-  alias SesameDvr.Storage.IndexWal
 
   @first_drain_delay_ms 10_000
   @drain_delay_ms 0
@@ -21,21 +20,12 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   @catalog_flush_delay_ms 10 * 60 * 1_000
   @catalog_force_flush_ms 20 * 60 * 1_000
   @hour_flush_delay_ms 0
-  # In WAL bootstrap-auto, HourIndex is still the durable source of truth, but
-  # rewriting it for every 4-second segment across 900+ writers turns snapshot
-  # maintenance into foreground CPU. Coalesce a short per-camera/hour window
-  # there; legacy installs keep immediate hour snapshots by default.
-  @bootstrap_hour_flush_delay_ms 30_000
   @stats_catalog_timeout_ms 1_000
   @default_shard_count 64
   @max_segments_per_batch_env "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH"
   @catalog_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS"
   @catalog_force_flush_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
   @hour_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS"
-  @wal_catalog_bypass_env "SESAME_DVR_INDEX_WAL_CATALOG_BYPASS"
-  @wal_enabled_env "SESAME_DVR_INDEX_WAL_ENABLED"
-  @wal_compactor_enabled_env "SESAME_DVR_INDEX_WAL_COMPACTOR_ENABLED"
-  @wal_read_overlay_env "SESAME_DVR_INDEX_WAL_READ_OVERLAY"
   @shard_count_env :archive_index_queue_shards
   # ArchiveIndexQueue shards can temporarily build large heaps while batching
   # segment registration and catalog update terms during startup/reconnect
@@ -105,7 +95,6 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   def init(opts) do
     shard_index = option_int(opts, :shard_index, 0, 0)
     shard_count = option_int(opts, :shard_count, shard_count(), 1)
-    bootstrap_deferred_hour_flush? = bootstrap_deferred_hour_flush?(opts)
     Process.flag(:trap_exit, shard_index == 0)
 
     {:ok,
@@ -145,7 +134,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
            :hour_flush_delay_ms,
            env_int(
              @hour_flush_delay_env,
-             hour_flush_delay_default(bootstrap_deferred_hour_flush?)
+             @hour_flush_delay_ms
            ),
            0
          ),
@@ -1114,32 +1103,6 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     |> normalize_int(default, 0)
   end
 
-  defp bootstrap_deferred_hour_flush?(opts) do
-    value = Keyword.get(opts, :index_wal_catalog_bypass, System.get_env(@wal_catalog_bypass_env))
-
-    auto_bypass_value?(value) and
-      app_or_env_flag?(:index_wal_enabled, @wal_enabled_env) and
-      app_or_env_flag?(:index_wal_compactor_enabled, @wal_compactor_enabled_env) and
-      app_or_env_flag?(:index_wal_read_overlay, @wal_read_overlay_env) and
-      not IndexWal.overlay_ready?()
-  end
-
-  defp hour_flush_delay_default(true), do: @bootstrap_hour_flush_delay_ms
-  defp hour_flush_delay_default(false), do: @hour_flush_delay_ms
-
-  defp auto_bypass_value?(value) when is_atom(value), do: value == :auto
-
-  defp auto_bypass_value?(value) when is_binary(value) do
-    String.downcase(value) == "auto"
-  end
-
-  defp auto_bypass_value?(_value), do: false
-
-  defp app_or_env_flag?(app_key, env_name) do
-    Application.get_env(:sesame_dvr, app_key, false) == true or
-      normalize_bool(System.get_env(env_name), false)
-  end
-
   defp safe_call(server, message, timeout, fallback) do
     GenServer.call(server, message, timeout)
   catch
@@ -1175,16 +1138,6 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   end
 
   defp normalize_int(_value, default, min), do: max(default, min)
-
-  defp normalize_bool(value, _default)
-       when value in [true, 1, "1", "true", "TRUE", "yes", "YES", "on", "ON"],
-       do: true
-
-  defp normalize_bool(value, _default)
-       when value in [false, 0, "0", "false", "FALSE", "no", "NO", "off", "OFF"],
-       do: false
-
-  defp normalize_bool(_value, default), do: default
 
   defp force_shrink_heap(state) do
     state = cancel_heap_shrink_timer(state)

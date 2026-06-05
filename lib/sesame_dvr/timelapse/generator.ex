@@ -2113,7 +2113,7 @@ defmodule SesameDvr.Timelapse.Generator do
       |> Enum.reject(&is_nil/1)
 
     if entries != [] do
-      TimelapseCameraIndex.delete_entries(config, camera.name, entries, append_wal: true)
+      TimelapseCameraIndex.delete_entries(config, camera.name, entries)
     else
       :ok
     end
@@ -2457,8 +2457,6 @@ defmodule SesameDvr.Timelapse.Generator do
   end
 
   defp cleanup_volume_camera_indexed(config, volume, camera_name, cutoff_ms, report, opts) do
-    index_opts = Keyword.put(opts, :index_wal_overlay, true)
-
     if bounded_timelapse_cleanup?(opts) do
       cleanup_volume_camera_indexed_bounded(
         config,
@@ -2466,7 +2464,7 @@ defmodule SesameDvr.Timelapse.Generator do
         camera_name,
         cutoff_ms,
         report,
-        index_opts
+        opts
       )
     else
       cleanup_volume_camera_indexed_full(
@@ -2475,7 +2473,7 @@ defmodule SesameDvr.Timelapse.Generator do
         camera_name,
         cutoff_ms,
         report,
-        index_opts
+        opts
       )
     end
   end
@@ -2532,10 +2530,7 @@ defmodule SesameDvr.Timelapse.Generator do
 
       if deleted_summary_keys != MapSet.new() do
         if deleted_dir_entries != [] do
-          _ =
-            TimelapseCameraIndex.delete_entries(config, camera_name, deleted_dir_entries,
-              append_wal: true
-            )
+          _ = TimelapseCameraIndex.delete_entries(config, camera_name, deleted_dir_entries)
         end
       end
 
@@ -2573,10 +2568,7 @@ defmodule SesameDvr.Timelapse.Generator do
         end)
 
       if expired_entries != [] do
-        _ =
-          TimelapseCameraIndex.delete_entries(config, camera_name, expired_entries,
-            append_wal: true
-          )
+        _ = TimelapseCameraIndex.delete_entries(config, camera_name, expired_entries)
       end
 
       {:ok, report}

@@ -1,13 +1,76 @@
-# Реализация Index WAL/compaction
+# Реализация durable index queue journal
 
 Дата: 2026-06-04.
 
-Этот документ фиксирует состояние экспериментальной ветки
-`codex/index-wal-compaction`. Цель ветки - проверить архитектуру
-`snapshot index + WAL overlay + budgeted compaction` без смешивания с основной
-веткой `elexir-webrtc`.
+Обновление 2026-06-05: направление изменено. Отдельная глобальная архитектура
+`IndexWal + in-memory overlay + отдельный compactor` признана нецелевой для
+production multivolume. Вместо этого нужно доработать стабильную legacy-схему
+`ArchiveIndexQueue` / `ArchiveCatalogQueue` / retention index queue:
 
-## Что уже сделано
+- на каждый storage volume писать append-only durable mutations рядом с этим
+  volume;
+- существующие queues продолжают batch/coalesce и materialize текущие
+  `HourIndex` / `CameraIndex` / `VolumeIndex`;
+- после успешной materialization queue двигает volume-local checkpoint;
+- compacted prefix durable queue подчищается через trim/rotate;
+- после restart queue replay'ит только незачекпоинченный хвост и продолжает
+  обычную materialization;
+- прежний global `IndexWal`, read overlay, WAL-first bypass и отдельный
+  compactor должны быть удалены из active code path.
+
+Новая цель - не заменить legacy indexes новой индексной базой, а добавить
+durable crash-recovery журнал к уже работающим legacy очередям без общего WAL
+диска, без multi-GB overlay и без параллельного source of truth.
+
+## Новый TODO: volume-local durable queue
+
+### Целевая схема
+
+```text
+segment/retention event
+  -> append durable mutation в journal конкретного volume
+  -> enqueue в существующую legacy queue
+  -> batch/coalesce как сейчас
+  -> materialize HourIndex/CameraIndex/VolumeIndex
+  -> checkpoint journal offset
+  -> trim/rotate compacted journal prefix
+```
+
+### Что нужно сделать вместо global IndexWal
+
+- Добавить общий низкоуровневый append-only journal primitive:
+  - length-prefixed records;
+  - tolerant replay до последней валидной записи;
+  - checkpoint file per journal;
+  - trim/rotate compacted prefix;
+  - optional fsync policy.
+- Разместить journal per volume, например:
+  - `<volume>/.sesame-dvr/index-queue/hour/shard-*.log`;
+  - `<volume>/.sesame-dvr/index-queue/catalog/shard-*.log`;
+  - `<volume>/.sesame-dvr/index-queue/retention/shard-*.log`.
+- Интегрировать journal в existing queues:
+  - `ArchiveIndexQueue` journal'ит segment registrations до batch flush;
+  - `ArchiveCatalogQueue` journal'ит hierarchy updates до delayed flush;
+  - `Retention.IndexMutationQueue` journal'ит tombstone/index feedback до
+    materialization.
+- Replay после restart должен восстанавливать pending queue state из
+  незачекпоинченного хвоста.
+- Checkpoint должен двигаться только после успешной записи соответствующих
+  `HourIndex` / `CameraIndex` / `VolumeIndex`.
+- Удалить прежний global `SesameDvr.Storage.IndexWal` active path:
+  - supervision children;
+  - env/runtime tuning fields `SESAME_DVR_INDEX_WAL_*`;
+  - read overlay hooks в `CameraIndex` / `VolumeIndex` / timelapse indexes;
+  - catalog/retention WAL bypass;
+  - separate WAL compactor worker и dashboard/status секции.
+
+## Исторический postmortem прежнего IndexWal подхода
+
+Текст ниже фиксирует состояние экспериментальной ветки
+`codex/index-wal-compaction`, где проверялась архитектура
+`snapshot index + WAL overlay + budgeted compaction`. После решения от
+2026-06-05 он оставлен только как postmortem прежнего подхода и больше не
+описывает целевую архитектуру.
 
 - Добавлен `SesameDvr.Storage.IndexWal` с sharded append-only WAL.
 - WAL mutations имеют stable idempotency identity и replay в `Overlay`.

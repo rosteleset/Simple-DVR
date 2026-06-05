@@ -5,9 +5,6 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
   alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.Retention.DeleteQueue
-  alias SesameDvr.Retention.IndexMutationQueue
-  alias SesameDvr.Storage.IndexWal
-  alias SesameDvr.Storage.IndexWal.Overlay
 
   setup do
     env_keys = [
@@ -214,59 +211,6 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            end)
 
     refute_receive {:index_feedback, _changes}, 100
-  end
-
-  test "missing hour directory feedback mirrors tombstone into WAL" do
-    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_missing_hour_wal_#{unique_id()}")
-    on_exit(fn -> File.rm_rf(root) end)
-    put_storage_volumes(root, [{"volume-a", true}])
-
-    start_supervised!({IndexWal, root: root, shard_count: 4})
-    assert :ok = IndexMutationQueue.flush()
-
-    path =
-      Path.join([
-        root,
-        "volume-a",
-        "segments",
-        "cam-wal-missing-hour",
-        "2026",
-        "04",
-        "27",
-        "10"
-      ])
-
-    pid =
-      start_supervised!(
-        {DeleteQueue,
-         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
-         drain_interval_ms: 60_000,
-         completed_cache_ttl_ms: 60_000,
-         completed_cache_max: 10}
-      )
-
-    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: path, bytes: :unknown}})
-    send(pid, :drain)
-
-    assert wait_until(fn ->
-             %{
-               pending: pending,
-               missingDirs: missing_dirs,
-               missingDirIndexEnqueues: index_enqueues
-             } = GenServer.call(pid, :stats, 5_000)
-
-             pending == 0 and missing_dirs == 1 and index_enqueues == 1
-           end)
-
-    assert :ok = IndexMutationQueue.flush()
-    assert {:ok, overlay, %{mutations: 1}} = IndexWal.replay_overlay(root)
-
-    assert Overlay.hour_deleted?(
-             overlay,
-             "volume-a",
-             "cam-wal-missing-hour",
-             "2026/04/27/10"
-           )
   end
 
   test "drops queued child file tasks when parent directory delete is queued" do

@@ -5,22 +5,13 @@ defmodule SesameDvr.Ingest.FileContract do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DiskFlowMetrics
-  alias SesameDvr.DVR.RangeBuilder
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.ArchiveIndexWriter
   alias SesameDvr.Storage.HourIndex
-  alias SesameDvr.Storage.IndexWal
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeManager
-
-  @wal_catalog_bypass_env "SESAME_DVR_INDEX_WAL_CATALOG_BYPASS"
-  @wal_ingest_append_env "SESAME_DVR_INDEX_WAL_INGEST_APPEND"
-  @wal_ingest_index_env "SESAME_DVR_INDEX_WAL_INGEST_INDEX"
-  @wal_enabled_env "SESAME_DVR_INDEX_WAL_ENABLED"
-  @wal_compactor_enabled_env "SESAME_DVR_INDEX_WAL_COMPACTOR_ENABLED"
-  @wal_read_overlay_env "SESAME_DVR_INDEX_WAL_READ_OVERLAY"
 
   def archive_root(%Config{} = config) do
     ArchiveStorage.segments_root(config)
@@ -166,16 +157,9 @@ defmodule SesameDvr.Ingest.FileContract do
       end)
 
     with {:ok, catalog_updates} <- register_archive_segment_groups(grouped) do
-      cond do
-        Keyword.get(opts, :defer_global_catalog, false) ->
-          {:ok, catalog_updates}
-
-        wal_catalog_bypass_enabled?(opts) ->
-          :ok
-
-        true ->
-          flush_archive_catalog_updates(catalog_updates)
-      end
+      if Keyword.get(opts, :defer_global_catalog, false),
+        do: {:ok, catalog_updates},
+        else: flush_archive_catalog_updates(catalog_updates)
     end
   end
 
@@ -268,44 +252,18 @@ defmodule SesameDvr.Ingest.FileContract do
       |> Keyword.put_new(:validate_loaded_placements, false)
       |> Keyword.put_new(:validate_loaded_segments, false)
 
-    case archive_segment_index_mode(index_opts) do
-      :wal_only ->
-        register_archive_segment_group_wal_only(volume, target, segment_metadata, index_opts)
-
-      :snapshot ->
-        with {:ok, hour_index} <-
-               HourIndex.upsert_segments(
-                 target.camera,
-                 target.hour_key,
-                 target.hour_path,
-                 segment_metadata,
-                 index_opts
-               ),
-             :ok <-
-               mirror_archive_segment_wal(
-                 volume,
-                 target,
-                 segment_metadata,
-                 hour_index,
-                 index_opts
-               ) do
-          {:ok, %{target: target, hour_index: catalog_hour_index(hour_index), opts: index_opts}}
-        else
-          {:error, _reason} = error -> error
-          :error -> {:error, :archive_index_failed}
-        end
-    end
-  end
-
-  defp register_archive_segment_group_wal_only(volume, target, segment_metadata, opts) do
-    segment_duration = Keyword.get(opts, :segment_duration, 4)
-    generation = generation_now()
-
-    with :ok <- append_archive_segment_wal(volume, target, segment_metadata, generation, opts) do
-      hour_index =
-        wal_only_catalog_hour_index(target, segment_metadata, generation, segment_duration)
-
-      {:ok, %{target: target, hour_index: catalog_hour_index(hour_index), opts: opts}}
+    with {:ok, hour_index} <-
+           HourIndex.upsert_segments(
+             target.camera,
+             target.hour_key,
+             target.hour_path,
+             segment_metadata,
+             index_opts
+           ) do
+      {:ok, %{target: target, hour_index: catalog_hour_index(hour_index), opts: index_opts}}
+    else
+      {:error, _reason} = error -> error
+      :error -> {:error, :archive_index_failed}
     end
   end
 
@@ -315,272 +273,6 @@ defmodule SesameDvr.Ingest.FileContract do
     # we enqueue all segments for every 4-second append, 800-1000 streams keep
     # thousands of large current-hour maps on BEAM heaps between catalog flushes.
     Map.take(hour_index, [:generation, :summary, :folder_fingerprint])
-  end
-
-  defp mirror_archive_segment_wal(%Volume{} = volume, target, segment_metadata, hour_index, opts) do
-    generation = Map.get(hour_index, :generation, 0)
-
-    mutations =
-      segment_metadata
-      |> Enum.flat_map(&archive_segment_added_wal_mutation(volume, target, &1, generation))
-      |> Kernel.++([archive_hour_summary_wal_mutation(volume, target, hour_index, generation)])
-
-    append_archive_segment_wal_mutations(mutations, opts)
-  end
-
-  defp append_archive_segment_wal(%Volume{} = volume, target, segment_metadata, generation, opts) do
-    mutations =
-      Enum.flat_map(
-        segment_metadata,
-        &archive_segment_added_wal_mutation(volume, target, &1, generation)
-      )
-
-    append_archive_segment_wal_mutations(mutations, opts)
-  end
-
-  defp append_archive_segment_wal_mutations(mutations, opts) do
-    case archive_segment_wal_append_mode(opts) do
-      :required ->
-        case IndexWal.append_required(mutations, index_wal_append_opts(opts)) do
-          {:ok, _result} -> :ok
-          {:error, _reason} = error -> error
-        end
-
-      :best_effort ->
-        IndexWal.append_best_effort(mutations, index_wal_append_opts(opts))
-
-      :disabled ->
-        :ok
-    end
-  end
-
-  defp archive_segment_added_wal_mutation(%Volume{} = volume, target, metadata, generation)
-       when is_map(metadata) do
-    filename = Map.get(metadata, :filename) || metadata["filename"]
-    unix_ms = Map.get(metadata, :unix_ms) || metadata["unix_ms"] || Map.get(target, :unix_ms)
-
-    if is_binary(filename) do
-      [
-        %{
-          type: :segment_added,
-          volume_id: volume.id,
-          camera_name: target.camera,
-          hour_key: target.hour_key,
-          filename: filename,
-          generation: generation,
-          unix_ms: unix_ms,
-          segment: metadata,
-          metadata: %{
-            source: :ingest,
-            hour_path: target.hour_path,
-            volume_root: volume.root
-          }
-        }
-      ]
-    else
-      []
-    end
-  end
-
-  defp archive_segment_added_wal_mutation(_volume, _target, _metadata, _generation), do: []
-
-  defp archive_hour_summary_wal_mutation(%Volume{} = volume, target, hour_index, generation) do
-    %{
-      type: :hour_summary_upsert,
-      volume_id: volume.id,
-      camera_name: target.camera,
-      hour_key: target.hour_key,
-      generation: generation,
-      summary: Map.get(hour_index, :summary, %{}),
-      metadata: %{
-        source: :ingest,
-        hour_path: target.hour_path,
-        volume_root: volume.root,
-        folder_fingerprint: Map.get(hour_index, :folder_fingerprint)
-      }
-    }
-  end
-
-  defp wal_only_catalog_hour_index(target, segment_metadata, generation, segment_duration) do
-    segments =
-      segment_metadata
-      |> Enum.map(
-        &Map.put_new(&1, :unix, div(Map.get(&1, :unix_ms, Map.get(target, :unix_ms)), 1_000))
-      )
-      |> Enum.sort_by(fn segment ->
-        {Map.get(segment, :unix_ms, 0), Map.get(segment, :filename, "")}
-      end)
-
-    %{
-      camera: target.camera,
-      hour_key: target.hour_key,
-      generation: generation,
-      folder_fingerprint: nil,
-      summary: wal_only_summary(target.hour_key, segments, segment_duration),
-      segments: segments
-    }
-  end
-
-  defp wal_only_summary(_hour_key, [], _segment_duration) do
-    %{count: 0, from_unix_ms: nil, to_unix_ms: nil, ranges: [], bytes: 0}
-  end
-
-  defp wal_only_summary(hour_key, segments, segment_duration) do
-    entries = Enum.map(segments, &wal_only_segment_entry(hour_key, &1))
-
-    %{
-      count: length(segments),
-      from_unix_ms: segments |> List.first() |> Map.get(:unix_ms),
-      to_unix_ms: segments |> List.last() |> Map.get(:unix_ms),
-      ranges: RangeBuilder.from_entries(entries, segment_duration) || [],
-      bytes: wal_only_segments_bytes(segments)
-    }
-  end
-
-  defp wal_only_segment_entry(hour_key, segment) do
-    %{
-      relative: Path.join(hour_key, Map.fetch!(segment, :filename)),
-      unix: Map.get(segment, :unix),
-      unix_ms: Map.get(segment, :unix_ms),
-      hour_key: hour_key,
-      duration: Map.get(segment, :duration),
-      layout: Map.get(segment, :layout),
-      init_byterange: Map.get(segment, :init_byterange),
-      segment_byterange: Map.get(segment, :segment_byterange),
-      init_signature: Map.get(segment, :init_signature),
-      base_decode_time: Map.get(segment, :base_decode_time)
-    }
-    |> drop_nil_values()
-  end
-
-  defp wal_only_segments_bytes(segments) do
-    Enum.reduce(segments, 0, fn segment, acc ->
-      case Map.get(segment, :size) do
-        size when is_integer(size) and size > 0 -> acc + size
-        _missing -> acc
-      end
-    end)
-  end
-
-  defp archive_segment_wal_append_mode(opts) do
-    configured = Keyword.get(opts, :index_wal_append, System.get_env(@wal_ingest_append_env))
-
-    case normalize_wal_append_mode(configured, :default) do
-      :default ->
-        default_archive_segment_wal_append_mode(opts)
-
-      mode ->
-        mode
-    end
-  end
-
-  defp default_archive_segment_wal_append_mode(opts) do
-    case archive_segment_index_mode(opts) do
-      :wal_only ->
-        :required
-
-      :snapshot ->
-        if wal_catalog_bypass_auto?(opts), do: :disabled, else: :best_effort
-    end
-  end
-
-  defp normalize_wal_append_mode(value, _default)
-       when value in [true, :required, "required", "sync", "strict"],
-       do: :required
-
-  defp normalize_wal_append_mode(value, _default)
-       when value in [:best_effort, "best_effort", "best-effort", "mirror"],
-       do: :best_effort
-
-  defp normalize_wal_append_mode(value, _default)
-       when value in [false, :disabled, :off, "0", "false", "off", "disabled", "none"],
-       do: :disabled
-
-  defp normalize_wal_append_mode(value, _default)
-       when value in [nil, :default, "default", "auto"],
-       do: :default
-
-  defp normalize_wal_append_mode(_value, default), do: default
-
-  defp archive_segment_index_mode(opts) do
-    opts
-    |> Keyword.get(:index_wal_ingest_index, System.get_env(@wal_ingest_index_env))
-    |> normalize_wal_index_mode(:default)
-    |> case do
-      :default ->
-        if wal_catalog_bypass_enabled?(opts), do: :wal_only, else: :snapshot
-
-      mode ->
-        mode
-    end
-  end
-
-  defp normalize_wal_index_mode(value, _default)
-       when value in [:wal_only, "wal_only", "wal-only", "wal"],
-       do: :wal_only
-
-  defp normalize_wal_index_mode(value, _default)
-       when value in [:snapshot, "snapshot", "index", "legacy"],
-       do: :snapshot
-
-  defp normalize_wal_index_mode(value, _default) when value in [nil, :default, "default", "auto"],
-    do: :default
-
-  defp normalize_wal_index_mode(_value, default), do: default
-
-  defp wal_catalog_bypass_enabled?(opts) when is_list(opts) do
-    case Keyword.get(opts, :index_wal_catalog_bypass, System.get_env(@wal_catalog_bypass_env)) do
-      nil -> false
-      value when is_binary(value) and value in ["auto", "AUTO"] -> wal_first_catalog_mode_ready?()
-      :auto -> wal_first_catalog_mode_ready?()
-      value -> normalize_bool(value, false)
-    end
-  end
-
-  defp wal_catalog_bypass_auto?(opts) when is_list(opts) do
-    case Keyword.get(opts, :index_wal_catalog_bypass, System.get_env(@wal_catalog_bypass_env)) do
-      :auto -> true
-      value when is_binary(value) -> String.downcase(value) == "auto"
-      _other -> false
-    end
-  end
-
-  defp wal_first_catalog_mode_ready? do
-    app_or_env_flag?(:index_wal_enabled, @wal_enabled_env) and
-      app_or_env_flag?(:index_wal_compactor_enabled, @wal_compactor_enabled_env) and
-      app_or_env_flag?(:index_wal_read_overlay, @wal_read_overlay_env) and
-      IndexWal.overlay_ready?()
-  end
-
-  defp app_or_env_flag?(app_key, env_name) do
-    Application.get_env(:sesame_dvr, app_key, false) == true or
-      normalize_bool(System.get_env(env_name), false)
-  end
-
-  defp normalize_bool(value, _default)
-       when value in [true, 1, "1", "true", "TRUE", "yes", "YES", "on", "ON"],
-       do: true
-
-  defp normalize_bool(value, _default)
-       when value in [false, 0, "0", "false", "FALSE", "no", "NO", "off", "OFF"],
-       do: false
-
-  defp normalize_bool(_value, default), do: default
-
-  defp index_wal_append_opts(opts) do
-    [
-      name: Keyword.get(opts, :index_wal_name, IndexWal),
-      timeout: Keyword.get(opts, :index_wal_append_timeout, 30_000)
-    ]
-  end
-
-  defp generation_now do
-    System.system_time(:millisecond) * 1_000_000 +
-      System.unique_integer([:positive, :monotonic])
-  end
-
-  defp drop_nil_values(map) when is_map(map) do
-    Map.reject(map, fn {_key, value} -> is_nil(value) end)
   end
 
   defp index_opts([registration | _registrations]) do

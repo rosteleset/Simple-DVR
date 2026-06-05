@@ -5,7 +5,6 @@ defmodule SesameDvr.Storage.VolumeIndex do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
-  alias SesameDvr.Storage.IndexWal
   alias SesameDvr.Storage.IndexNaming
   alias SesameDvr.Storage.IndexWriteBudget
   alias SesameDvr.Storage.PreviewCameraIndex
@@ -43,21 +42,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
   end
 
   def load_logical(%Volume{} = volume, opts \\ []) do
-    opts = Keyword.put(opts, :index_wal_overlay, true)
-
-    index =
-      case load(volume, opts) do
-        {:ok, index} -> index
-        :error -> empty_index(volume, writer_id(volume, opts))
-      end
-
-    logical_index = IndexWal.apply_volume_index(volume, index, opts)
-
-    if map_size(Map.get(logical_index, :cameras, %{})) == 0 do
-      :error
-    else
-      {:ok, logical_index}
-    end
+    load(volume, opts)
   end
 
   def concurrency_limits(cameras_total \\ nil) do

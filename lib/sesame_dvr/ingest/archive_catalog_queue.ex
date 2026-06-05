@@ -9,7 +9,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   alias SesameDvr.FallbackJournal
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Storage.HourIndex
-  alias SesameDvr.Storage.IndexWal
 
   # Hour indexes are written by ArchiveIndexQueue on the ingest path. This queue
   # only persists the higher-level CameraIndex/VolumeIndex hierarchy, while
@@ -24,16 +23,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   @catalog_flush_delay_ms 10 * 60 * 1_000
   @catalog_force_flush_ms 20 * 60 * 1_000
   @catalog_flush_max_updates 1_000
-  # During WAL bootstrap, CATALOG_BYPASS=auto can be intentionally configured
-  # before the live read overlay is ready. In that state HourIndex remains the
-  # source of truth, but CameraIndex/VolumeIndex hierarchy flushes are rebuildable
-  # cache work. Keeping the normal 10-minute hierarchy wave under 900+ ingest
-  # writers turns snapshot maintenance into foreground CPU pressure, so default
-  # auto-disabled bootstrap to a maintenance-sized window unless the operator
-  # explicitly set catalog flush env/options.
-  @bootstrap_catalog_flush_delay_ms 60 * 60 * 1_000
-  @bootstrap_catalog_force_flush_ms 2 * 60 * 60 * 1_000
-  @bootstrap_catalog_flush_max_updates 0
   # VolumeIndex is a volume-level summary used to avoid broad scans. CameraIndex
   # and HourIndex are the source of truth, so compacting this summary every
   # catalog flush only shifts metadata CPU from readers to writers. Keep it
@@ -45,10 +34,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   @catalog_force_flush_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
   @catalog_flush_max_updates_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_UPDATES"
   @volume_index_flush_env "SESAME_DVR_ARCHIVE_INDEX_VOLUME_FLUSH_MS"
-  @wal_compaction_bypass_env "SESAME_DVR_INDEX_WAL_CATALOG_BYPASS"
-  @wal_enabled_env "SESAME_DVR_INDEX_WAL_ENABLED"
-  @wal_compactor_enabled_env "SESAME_DVR_INDEX_WAL_COMPACTOR_ENABLED"
-  @wal_read_overlay_env "SESAME_DVR_INDEX_WAL_READ_OVERLAY"
   # This queue is intentionally sharded. A 32 MB per-shard idle heap is fine for
   # one process but can leave roughly gigabytes of stale batch terms resident
   # after startup/reconnect bursts. Shrink after catalog flushes at a lower
@@ -190,11 +175,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
     Process.flag(:trap_exit, shard_index == 0)
 
-    {wal_compaction_bypass?, wal_compaction_bypass_source} = wal_compaction_bypass(opts)
-
-    bootstrap_deferred_catalog_flush? =
-      bootstrap_deferred_catalog_flush?(wal_compaction_bypass_source)
-
     {:ok,
      %{
        shard_index: shard_index,
@@ -210,9 +190,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        flush_inflight_started_ms: nil,
        flush_requested?: false,
        flush_waiters: [],
-       wal_compaction_bypass?: wal_compaction_bypass?,
-       wal_compaction_bypass_source: wal_compaction_bypass_source,
-       bypassed_updates: 0,
        upserted_hours: 0,
        added_hours: 0,
        updated_hours: 0,
@@ -220,30 +197,21 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
          option_ms(
            opts,
            :catalog_flush_delay_ms,
-           env_int(
-             @catalog_flush_delay_env,
-             catalog_flush_delay_default(bootstrap_deferred_catalog_flush?)
-           ),
+           env_int(@catalog_flush_delay_env, @catalog_flush_delay_ms),
            0
          ),
        catalog_force_flush_ms:
          option_ms(
            opts,
            :catalog_force_flush_ms,
-           env_int(
-             @catalog_force_flush_env,
-             catalog_force_flush_default(bootstrap_deferred_catalog_flush?)
-           ),
+           env_int(@catalog_force_flush_env, @catalog_force_flush_ms),
            0
          ),
        catalog_flush_max_updates:
          option_ms(
            opts,
            :catalog_flush_max_updates,
-           env_int(
-             @catalog_flush_max_updates_env,
-             catalog_flush_max_updates_default(bootstrap_deferred_catalog_flush?)
-           ),
+           env_int(@catalog_flush_max_updates_env, @catalog_flush_max_updates),
            0
          ),
        volume_index_flush_ms: volume_index_flush_ms,
@@ -283,12 +251,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
   @impl true
   def handle_cast({:enqueue, []}, state), do: {:noreply, state}
-
-  def handle_cast({:enqueue, catalog_updates}, %{wal_compaction_bypass?: true} = state)
-      when is_list(catalog_updates) do
-    state = Map.update!(state, :bypassed_updates, &(&1 + length(catalog_updates)))
-    noreply_after_enqueue(state)
-  end
 
   def handle_cast({:enqueue, catalog_updates}, state) when is_list(catalog_updates) do
     state =
@@ -358,9 +320,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        catalogFlushShardMaxUpdates: catalog_flush_shard_max_updates(state),
        volumeIndexFlushMs: state.volume_index_flush_ms,
        lastVolumeIndexFlushMs: state.last_volume_index_flush_ms,
-       walCompactionBypass: state.wal_compaction_bypass?,
-       walCompactionBypassSource: state.wal_compaction_bypass_source,
-       bypassedUpdates: state.bypassed_updates,
        upsertedHours: state.upserted_hours,
        addedHours: state.added_hours,
        updatedHours: state.updated_hours,
@@ -902,9 +861,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       catalogFlushMaxUpdates: max_stats(stats, :catalogFlushMaxUpdates),
       catalogFlushShardMaxUpdates: max_stats(stats, :catalogFlushShardMaxUpdates),
       volumeIndexFlushMs: max_stats(stats, :volumeIndexFlushMs),
-      walCompactionBypass: Enum.any?(stats, &Map.get(&1, :walCompactionBypass, false)),
-      walCompactionBypassSource: aggregate_string_sources(stats, :walCompactionBypassSource),
-      bypassedUpdates: sum_stats(stats, :bypassedUpdates),
       shards: stats
     }
 
@@ -928,18 +884,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     stats
     |> Enum.map(&int_stat(&1, key))
     |> Enum.max(fn -> 0 end)
-  end
-
-  defp aggregate_string_sources(stats, key) do
-    stats
-    |> Enum.map(&Map.get(&1, key))
-    |> Enum.reject(&is_nil/1)
-    |> Enum.uniq()
-    |> case do
-      [] -> nil
-      [source] -> source
-      sources -> Enum.join(sources, ",")
-    end
   end
 
   defp int_stat(stat, key) when is_map(stat) do
@@ -1077,74 +1021,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     |> normalize_int(default, 0)
   end
 
-  defp env_bool(name, default) do
-    name
-    |> System.get_env()
-    |> normalize_bool(default)
-  end
-
-  defp wal_compaction_bypass(opts) do
-    case Keyword.fetch(opts, :wal_compaction_bypass) do
-      {:ok, value} ->
-        wal_compaction_bypass_value(value, "option")
-
-      :error ->
-        case System.get_env(@wal_compaction_bypass_env) do
-          nil -> {false, "default"}
-          value -> wal_compaction_bypass_value(value, "env")
-        end
-    end
-  end
-
-  defp wal_compaction_bypass_value(value, source) do
-    if auto_bypass_value?(value) do
-      enabled? = wal_first_catalog_mode_ready?()
-      suffix = if enabled?, do: "auto", else: "auto_disabled"
-      {enabled?, "#{source}:#{suffix}"}
-    else
-      {normalize_bool(value, false), source}
-    end
-  end
-
-  defp auto_bypass_value?(value) when is_atom(value) do
-    value == :auto
-  end
-
-  defp auto_bypass_value?(value) when is_binary(value) do
-    String.downcase(value) == "auto"
-  end
-
-  defp auto_bypass_value?(_value), do: false
-
-  defp wal_first_catalog_mode_ready? do
-    app_or_env_flag?(:index_wal_enabled, @wal_enabled_env) and
-      app_or_env_flag?(:index_wal_compactor_enabled, @wal_compactor_enabled_env) and
-      app_or_env_flag?(:index_wal_read_overlay, @wal_read_overlay_env) and
-      IndexWal.overlay_ready?()
-  end
-
-  defp bootstrap_deferred_catalog_flush?(source) when is_binary(source) do
-    String.ends_with?(source, ":auto_disabled") and
-      app_or_env_flag?(:index_wal_enabled, @wal_enabled_env) and
-      app_or_env_flag?(:index_wal_compactor_enabled, @wal_compactor_enabled_env) and
-      app_or_env_flag?(:index_wal_read_overlay, @wal_read_overlay_env)
-  end
-
-  defp bootstrap_deferred_catalog_flush?(_source), do: false
-
-  defp catalog_flush_delay_default(true), do: @bootstrap_catalog_flush_delay_ms
-  defp catalog_flush_delay_default(false), do: @catalog_flush_delay_ms
-
-  defp catalog_force_flush_default(true), do: @bootstrap_catalog_force_flush_ms
-  defp catalog_force_flush_default(false), do: @catalog_force_flush_ms
-
-  defp catalog_flush_max_updates_default(true), do: @bootstrap_catalog_flush_max_updates
-  defp catalog_flush_max_updates_default(false), do: @catalog_flush_max_updates
-
-  defp app_or_env_flag?(app_key, env_name) do
-    Application.get_env(:sesame_dvr, app_key, false) == true or env_bool(env_name, false)
-  end
-
   defp safe_call(pid, message, timeout, fallback) when is_pid(pid) do
     GenServer.call(pid, message, timeout)
   catch
@@ -1185,16 +1061,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   end
 
   defp normalize_int(_value, default, min), do: max(default, min)
-
-  defp normalize_bool(value, _default)
-       when value in [true, 1, "1", "true", "TRUE", "yes", "YES", "on", "ON"],
-       do: true
-
-  defp normalize_bool(value, _default)
-       when value in [false, 0, "0", "false", "FALSE", "no", "NO", "off", "OFF"],
-       do: false
-
-  defp normalize_bool(_value, default), do: default
 
   defp force_shrink_heap(state) do
     state = cancel_heap_shrink_timer(state)

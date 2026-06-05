@@ -4,13 +4,10 @@ defmodule SesameDvr.RuntimeTuningTest do
   alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.RuntimeTuning
-  alias SesameDvr.Storage.IndexWal
-  alias SesameDvr.Storage.IndexWal.CompactorWorker
 
   setup do
     env_keys = [
-      "SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK",
-      "SESAME_DVR_INDEX_WAL_BEST_EFFORT_APPEND_TIMEOUT_MS"
+      "SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK"
     ]
 
     old_env = Map.new(env_keys, &{&1, System.get_env(&1)})
@@ -100,17 +97,15 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert restored.volumeIndexFlushMs == old_stats.volumeIndexFlushMs
   end
 
-  test "applies scheduler and WAL env-style overrides only inside the current runtime" do
+  test "applies scheduler env-style overrides only inside the current runtime" do
     assert {:ok, _snapshot} =
              RuntimeTuning.update(%{
                "values" => %{
-                 "retentionScheduler" => %{"retention_max_cameras_per_tick" => "7"},
-                 "indexWal" => %{"best_effort_append_timeout_ms" => "33"}
+                 "retentionScheduler" => %{"retention_max_cameras_per_tick" => "7"}
                }
              })
 
     assert System.get_env("SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK") == "7"
-    assert System.get_env("SESAME_DVR_INDEX_WAL_BEST_EFFORT_APPEND_TIMEOUT_MS") == "33"
 
     assert {:ok, reset_snapshot} = RuntimeTuning.reset()
     refute reset_snapshot.resetAvailable
@@ -123,40 +118,6 @@ defmodule SesameDvr.RuntimeTuningTest do
                  "deleteQueue" => %{"anything" => 1}
                }
              })
-  end
-
-  test "summarizes unavailable runtime processes without raw GenServer exits" do
-    snapshot = RuntimeTuning.snapshot()
-    compactor = section(snapshot, "walCompactor")
-
-    if Process.whereis(SesameDvr.Storage.IndexWal.CompactorWorker) == nil do
-      assert compactor.status == "unavailable"
-      assert compactor.unavailableReason == "process_not_running"
-
-      assert Enum.all?(compactor.fields, fn field ->
-               field.source == "unavailable" and field.error == "process_not_running"
-             end)
-    end
-  end
-
-  test "runs WAL compactor once with a JSON-safe unwrapped result" do
-    root =
-      Path.join(
-        System.tmp_dir!(),
-        "sesame_runtime_tuning_wal_#{System.unique_integer([:positive])}"
-      )
-
-    on_exit(fn -> File.rm_rf(root) end)
-
-    start_supervised!({IndexWal, root: root, shard_count: 1})
-    start_supervised!({CompactorWorker, name: CompactorWorker, root: root, auto: false})
-
-    assert {:ok, payload} = RuntimeTuning.run_wal_compactor_once()
-    assert is_map(payload.result)
-    assert payload.result.mutations == 0
-    refute is_binary(payload.result)
-    assert is_map(payload.runtimeTuning)
-    assert Jason.encode!(payload)
   end
 
   defp field(snapshot, section_id, key) do
