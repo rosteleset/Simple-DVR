@@ -20,7 +20,11 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       storageTimelapseWrittenBytes: 50,
       storageRetentionLogicalDeletedBytes: 400,
       storageRetentionPhysicalDeletedBytes: 300,
-      deleteQueueFailures: 1
+      deleteQueueFailures: 1,
+      writeQueueCatalogFlushLockWaitMsTotal: 100,
+      writeQueueCatalogFlushWriteMsTotal: 200,
+      writeQueueCatalogCameraIndexTotalMs: 50,
+      writeQueueCatalogVolumeIndexTotalMs: 20
     }
 
     snapshot = %{
@@ -126,7 +130,11 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           pending: 10,
           queuedPending: 11,
           activeFlushPending: 12,
-          failures: 3
+          failures: 3,
+          catalogFlushLockWaitMsTotal: 140,
+          catalogFlushWriteMsTotal: 320,
+          cameraIndexTotalMs: 110,
+          volumeIndexTotalMs: 80
         }
       },
       retention: %{
@@ -255,6 +263,14 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.writeQueueCatalogPending == 10
     assert sample.writeQueueCatalogQueuedPending == 11
     assert sample.writeQueueCatalogActiveFlushPending == 12
+    assert sample.writeQueueCatalogFlushLockWaitMsTotal == 140
+    assert sample.writeQueueCatalogFlushLockWaitMsPerSecond == 20.0
+    assert sample.writeQueueCatalogFlushWriteMsTotal == 320
+    assert sample.writeQueueCatalogFlushWriteMsPerSecond == 60.0
+    assert sample.writeQueueCatalogCameraIndexTotalMs == 110
+    assert sample.writeQueueCatalogCameraIndexMsPerSecond == 30.0
+    assert sample.writeQueueCatalogVolumeIndexTotalMs == 80
+    assert sample.writeQueueCatalogVolumeIndexMsPerSecond == 30.0
     assert sample.writeQueueCatalogFailures == 3
     assert sample.streamConfigOn == 8
     assert sample.streamConfigOff == 2

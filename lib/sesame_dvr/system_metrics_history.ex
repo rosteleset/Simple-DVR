@@ -49,9 +49,17 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "deleteQueueQueuedTasks",
                  "deleteQueueRetries",
                  "writeQueueCatalogActiveFlushPending",
+                 "writeQueueCatalogCameraIndexMsPerSecond",
+                 "writeQueueCatalogCameraIndexTotalMs",
                  "writeQueueCatalogFailures",
+                 "writeQueueCatalogFlushLockWaitMsPerSecond",
+                 "writeQueueCatalogFlushLockWaitMsTotal",
+                 "writeQueueCatalogFlushWriteMsPerSecond",
+                 "writeQueueCatalogFlushWriteMsTotal",
                  "writeQueueCatalogPending",
                  "writeQueueCatalogQueuedPending",
+                 "writeQueueCatalogVolumeIndexMsPerSecond",
+                 "writeQueueCatalogVolumeIndexTotalMs",
                  "writeQueueCommitFailures",
                  "writeQueueCommitMailboxPending",
                  "writeQueueCommitPending",
@@ -506,6 +514,42 @@ defmodule SesameDvr.SystemMetricsHistory do
         integer_value(map_value(write_catalog_queue, :queuedPending)),
       writeQueueCatalogActiveFlushPending:
         integer_value(map_value(write_catalog_queue, :activeFlushPending)),
+      writeQueueCatalogFlushLockWaitMsTotal:
+        integer_value(map_value(write_catalog_queue, :catalogFlushLockWaitMsTotal)),
+      writeQueueCatalogFlushLockWaitMsPerSecond:
+        counter_rate(
+          integer_value(map_value(write_catalog_queue, :catalogFlushLockWaitMsTotal)),
+          map_value(previous_sample, :writeQueueCatalogFlushLockWaitMsTotal),
+          unix_ms,
+          map_value(previous_sample, :unixMs)
+        ),
+      writeQueueCatalogFlushWriteMsTotal:
+        integer_value(map_value(write_catalog_queue, :catalogFlushWriteMsTotal)),
+      writeQueueCatalogFlushWriteMsPerSecond:
+        counter_rate(
+          integer_value(map_value(write_catalog_queue, :catalogFlushWriteMsTotal)),
+          map_value(previous_sample, :writeQueueCatalogFlushWriteMsTotal),
+          unix_ms,
+          map_value(previous_sample, :unixMs)
+        ),
+      writeQueueCatalogCameraIndexTotalMs:
+        integer_value(map_value(write_catalog_queue, :cameraIndexTotalMs)),
+      writeQueueCatalogCameraIndexMsPerSecond:
+        counter_rate(
+          integer_value(map_value(write_catalog_queue, :cameraIndexTotalMs)),
+          map_value(previous_sample, :writeQueueCatalogCameraIndexTotalMs),
+          unix_ms,
+          map_value(previous_sample, :unixMs)
+        ),
+      writeQueueCatalogVolumeIndexTotalMs:
+        integer_value(map_value(write_catalog_queue, :volumeIndexTotalMs)),
+      writeQueueCatalogVolumeIndexMsPerSecond:
+        counter_rate(
+          integer_value(map_value(write_catalog_queue, :volumeIndexTotalMs)),
+          map_value(previous_sample, :writeQueueCatalogVolumeIndexTotalMs),
+          unix_ms,
+          map_value(previous_sample, :unixMs)
+        ),
       writeQueueCatalogFailures: integer_value(map_value(write_catalog_queue, :failures)),
       storageTotalAvailableBytes: storage_pressure.total_available_bytes,
       storageTotalBytes: storage_pressure.total_bytes,
@@ -927,9 +971,17 @@ defmodule SesameDvr.SystemMetricsHistory do
         deleteQueueQueuedTasks: nil,
         deleteQueueRetries: nil,
         writeQueueCatalogActiveFlushPending: nil,
+        writeQueueCatalogCameraIndexMsPerSecond: nil,
+        writeQueueCatalogCameraIndexTotalMs: nil,
         writeQueueCatalogFailures: nil,
+        writeQueueCatalogFlushLockWaitMsPerSecond: nil,
+        writeQueueCatalogFlushLockWaitMsTotal: nil,
+        writeQueueCatalogFlushWriteMsPerSecond: nil,
+        writeQueueCatalogFlushWriteMsTotal: nil,
         writeQueueCatalogPending: nil,
         writeQueueCatalogQueuedPending: nil,
+        writeQueueCatalogVolumeIndexMsPerSecond: nil,
+        writeQueueCatalogVolumeIndexTotalMs: nil,
         writeQueueCommitFailures: nil,
         writeQueueCommitMailboxPending: nil,
         writeQueueCommitPending: nil,

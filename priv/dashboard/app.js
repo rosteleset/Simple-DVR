@@ -57,6 +57,9 @@
     historyWriteQueueTargetWaitCurrent: document.getElementById("history-write-queue-target-wait-current"),
     historyWriteQueueTargetMailboxCurrent: document.getElementById("history-write-queue-target-mailbox-current"),
     historyWriteQueueCommitPendingCurrent: document.getElementById("history-write-queue-commit-pending-current"),
+    historyCatalogFlushActiveCurrent: document.getElementById("history-catalog-flush-active-current"),
+    historyCatalogFlushCameraCurrent: document.getElementById("history-catalog-flush-camera-current"),
+    historyCatalogFlushVolumeCurrent: document.getElementById("history-catalog-flush-volume-current"),
     historyIngestPipelineChart: document.getElementById("ingest-pipeline-history-chart"),
     historyIngestDirectChart: document.getElementById("ingest-direct-history-chart"),
     historyIngestPipelineProcessCurrent: document.getElementById("history-ingest-pipeline-process-current"),
@@ -85,6 +88,7 @@
     historyDiskFlowNote: document.getElementById("history-disk-flow-note"),
     historyDeleteQueueNote: document.getElementById("history-delete-queue-note"),
     historyWriteQueueNote: document.getElementById("history-write-queue-note"),
+    historyCatalogFlushNote: document.getElementById("history-catalog-flush-note"),
     historyStoragePressureNote: document.getElementById("history-storage-pressure-note"),
     historyStreamCountNote: document.getElementById("history-stream-count-note"),
     retentionDiagnostics: document.getElementById("retention-diagnostics"),
@@ -104,6 +108,7 @@
     diskFlowHistoryChart: document.getElementById("disk-flow-history-chart"),
     retentionBacklogHistoryChart: document.getElementById("retention-backlog-history-chart"),
     writeQueueHistoryChart: document.getElementById("write-queue-history-chart"),
+    catalogFlushHistoryChart: document.getElementById("catalog-flush-history-chart"),
     storagePressureHistoryChart: document.getElementById("storage-pressure-history-chart"),
     streamCountHistoryChart: document.getElementById("stream-count-history-chart"),
     hostSummary: document.getElementById("host-summary"),
@@ -367,6 +372,9 @@
     setText(els.historyWriteQueueTargetWaitCurrent, formatMs(latest.writeQueueTargetAvgWaitMs));
     setText(els.historyWriteQueueTargetMailboxCurrent, formatCount(latest.writeQueueTargetMailboxPending));
     setText(els.historyWriteQueueCommitPendingCurrent, formatCount(latest.writeQueueCommitPending));
+    setText(els.historyCatalogFlushActiveCurrent, formatCount(latest.writeQueueCatalogActiveFlushPending));
+    setText(els.historyCatalogFlushCameraCurrent, formatMsPerSecond(latest.writeQueueCatalogCameraIndexMsPerSecond));
+    setText(els.historyCatalogFlushVolumeCurrent, formatMsPerSecond(latest.writeQueueCatalogVolumeIndexMsPerSecond));
     setText(els.historyIngestPipelineProcessCurrent, formatMsPerSecond(latest.ingestAvgPacketProcessMsPerSecond));
     setText(els.historyIngestPipelineWriteCurrent, formatMsPerSecond(latest.ingestAvgWritePacketMsPerSecond));
     setText(els.historyIngestPipelineBrokerCurrent, formatMsPerSecond(latest.ingestAvgArchiveTargetWaitMsPerSecond));
@@ -396,6 +404,7 @@
     setText(els.historyDiskFlowNote, historyDiskFlowNote(latest));
     setText(els.historyDeleteQueueNote, historyDeleteQueueNote(latest));
     setText(els.historyWriteQueueNote, historyWriteQueueNote(latest));
+    setText(els.historyCatalogFlushNote, historyCatalogFlushNote(latest));
     setText(els.historyIngestPipelineNote, historyIngestPipelineNote(latest));
     setText(els.historyIngestDirectNote, historyIngestDirectNote(latest));
     setText(els.historyStoragePressureNote, historyStoragePressureNote(latest));
@@ -463,6 +472,10 @@
         { key: "writeQueueCatalogPending", label: "Catalog pending", color: "#8b949e", format: formatCount },
         { key: "writeQueueTargetTimeoutsPerSecond", label: "Timeouts/s", color: "#d6534a", format: formatNumber, dash: [5, 4] }
       ]
+    });
+    drawTimeChart(els.catalogFlushHistoryChart, samples, {
+      unit: "ms/s / updates",
+      series: historyCatalogFlushSeries()
     });
     drawTimeChart(els.historyIngestPipelineChart, samples, {
       unit: "ms/s avg",
@@ -1298,6 +1311,16 @@
     ];
   }
 
+  function historyCatalogFlushSeries() {
+    return [
+      { key: "writeQueueCatalogFlushLockWaitMsPerSecond", label: "Lock wait", color: "#b96500", format: formatMsPerSecond },
+      { key: "writeQueueCatalogFlushWriteMsPerSecond", label: "Write total", color: "#5b84ff", format: formatMsPerSecond },
+      { key: "writeQueueCatalogCameraIndexMsPerSecond", label: "CameraIndex", color: "#2aa876", format: formatMsPerSecond },
+      { key: "writeQueueCatalogVolumeIndexMsPerSecond", label: "VolumeIndex", color: "#7c5cff", format: formatMsPerSecond },
+      { key: "writeQueueCatalogActiveFlushPending", label: "Active pending", color: "#8b949e", format: formatCount, dash: [6, 4] }
+    ];
+  }
+
   function historyIngestDirectSegmentAvg(row) {
     return sumNumbers([
       row && row.ingestAvgDirectSegmentOpenMsPerSecond,
@@ -1311,6 +1334,18 @@
 
   function historyIngestDirectNote(row) {
     return historySeriesNote(row, historyIngestDirectSeries());
+  }
+
+  function historyCatalogFlushNote(row) {
+    if (!row) return "-";
+
+    return [
+      `active ${formatCount(row.writeQueueCatalogActiveFlushPending)}`,
+      `lock ${formatMsPerSecond(row.writeQueueCatalogFlushLockWaitMsPerSecond)}`,
+      `write ${formatMsPerSecond(row.writeQueueCatalogFlushWriteMsPerSecond)}`,
+      `camera ${formatMsPerSecond(row.writeQueueCatalogCameraIndexMsPerSecond)}`,
+      `volume ${formatMsPerSecond(row.writeQueueCatalogVolumeIndexMsPerSecond)}`
+    ].join(" · ");
   }
 
   function historySeriesNote(row, series) {
