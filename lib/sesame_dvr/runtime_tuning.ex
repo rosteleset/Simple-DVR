@@ -711,7 +711,7 @@ defmodule SesameDvr.RuntimeTuning do
       _pid ->
         case CompactorWorker.run_once(CompactorWorker, timeout) do
           {:error, reason} -> {:error, reason}
-          result -> {:ok, %{result: result, runtimeTuning: snapshot()}}
+          result -> {:ok, %{result: json_safe(result), runtimeTuning: snapshot()}}
         end
     end
   catch
@@ -1068,6 +1068,14 @@ defmodule SesameDvr.RuntimeTuning do
 
   defp unavailable_reason({:noproc, {GenServer, :call, _call}}), do: "process_not_running"
   defp unavailable_reason(reason), do: inspect(reason)
+
+  defp json_safe(value) when is_map(value) do
+    Map.new(value, fn {key, value} -> {key, json_safe(value)} end)
+  end
+
+  defp json_safe(value) when is_list(value), do: Enum.map(value, &json_safe/1)
+  defp json_safe(value) when is_tuple(value), do: inspect(value)
+  defp json_safe(value), do: value
 
   defp env_name_for(key) do
     "SESAME_DVR_" <> (key |> to_string() |> String.upcase())

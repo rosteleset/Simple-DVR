@@ -522,8 +522,19 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
     |> Enum.reduce_while({:ok, empty_materialized()}, fn {volume, camera, hour_keys},
                                                          {:ok, acc} ->
       with :ok <- validate_wall_budget(budget, :camera_indexes),
-           :ok <- CameraIndex.tombstone_hours(volume, camera, hour_keys, camera_index_opts(opts)) do
-        stats = %{deleted_hours: length(hour_keys), checkpointed: false}
+           {:ok, camera_index} <-
+             CameraIndex.tombstone_hours_with_index(
+               volume,
+               camera,
+               hour_keys,
+               camera_index_opts(opts)
+             ) do
+        stats = %{
+          deleted_hours: length(hour_keys),
+          camera_indexes: cache_camera_indexes(volume, %{camera => camera_index}),
+          checkpointed: false
+        }
+
         {:cont, {:ok, merge_materialized(acc, stats)}}
       else
         {:error, _reason} = error -> {:halt, error}

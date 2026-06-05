@@ -299,10 +299,21 @@ defmodule SesameDvr.Storage.CameraIndex do
 
   def tombstone_hours(%Volume{} = volume, camera_name, hour_keys, opts \\ [])
       when is_binary(camera_name) and is_list(hour_keys) do
+    case tombstone_hours_with_index(volume, camera_name, hour_keys, opts) do
+      {:ok, _index} -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  def tombstone_hours_with_index(%Volume{} = volume, camera_name, hour_keys, opts \\ [])
+      when is_binary(camera_name) and is_list(hour_keys) do
     hour_key_set = hour_keys |> Enum.filter(&is_binary/1) |> MapSet.new()
 
     if MapSet.size(hour_key_set) == 0 do
-      :ok
+      case load(volume, camera_name, opts) do
+        {:ok, index} -> {:ok, index}
+        :error -> {:ok, empty_index(volume, camera_name, writer_id(volume, opts))}
+      end
     else
       opts =
         opts
@@ -328,7 +339,7 @@ defmodule SesameDvr.Storage.CameraIndex do
         |> put_camera_totals(hours)
 
       case save(volume, camera_name, index, opts) do
-        {:ok, _index} -> :ok
+        {:ok, index} -> {:ok, index}
         {:error, _reason} = error -> error
       end
     end

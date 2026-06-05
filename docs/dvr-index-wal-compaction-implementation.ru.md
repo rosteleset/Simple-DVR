@@ -135,6 +135,11 @@
 - Compactor worker накапливает `materializedTotals` в stats для live
   диагностики: archive hour/camera/volume writes, preview refreshes,
   materialized timelapse hours и written bytes.
+- При materialization `hour_deleted` compactor переиспользует camera index,
+  только что сохранённый через `CameraIndex.tombstone_hours_with_index/4`, для
+  последующего `VolumeIndex` sync. Это сохраняет прежний safety rule: WAL offset
+  двигается только после materialization, но `volume_indexes` phase больше не
+  перечитывает с диска те же camera indexes сразу после tombstone write.
 - Startup replay WAL ограничивается по heap и record size.
 - Retention WAL mirror counters доступны в `IndexMutationQueue.stats/1` и
   history samples:
@@ -884,6 +889,18 @@ snapshot flush path, чтобы не потерять tombstone/update.
   `runtimeOn=1017`, обычно `archiveWriting≈966..973`, WAL compactor держит
   durable safe profile `maxShards=2`, `trimWal=false`, API probes с самого
   сервера держались в `≈0.5..0.97s`.
+- После startup fail-open fix `7289f7d` live API снова поднимался быстро с
+  `overlayReady=false`, но WAL tail продолжал расти до `≈3.1GB`: default
+  `maxShards=2/maxHours=5` checkpoint'ил только килобайты-десятки килобайт за
+  run. Runtime canary `maxHours/maxCameras=50`, `maxShards=2`, `trimWal=false`
+  подтвердил, что простое увеличение key budget не является достаточным fix:
+  один run занял `≈11.7s`, materialized `100` hours и checkpoint'ил только
+  `≈123KB`. Главная цена была не replay, а повторный index I/O в materialization,
+  поэтому compactor получил cache tombstoned camera indexes между
+  `CameraIndex.tombstone_hours*` и `VolumeIndex` sync. Это не fast-checkpoint:
+  WAL offset не продвигается без materialization, потому что при
+  `walCompactionBypass=false` WAL остаётся mirror, но append всё равно может
+  опережать snapshot flush.
 - После restart retention catch-up нашёл большой backlog устаревших dirs.
   Чтобы отделить delete pressure от ingest hotpath, временно был выставлен
   runtime-only backlog pause

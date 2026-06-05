@@ -2548,7 +2548,17 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert result.materialized.deleted_hours == 1
     assert result.materialized.deleted_cameras == 1
     assert result.materialized.saved_volume_indexes == 1
+    refute Map.has_key?(result.materialized, :camera_indexes)
     assert {:ok, %{mutations: []}} = IndexWal.replay(root, from_checkpoint: true)
+
+    checkpoint_materialized =
+      root
+      |> IndexWal.checkpoints()
+      |> Map.values()
+      |> hd()
+      |> get_in([:metadata, :materialized])
+
+    refute Map.has_key?(checkpoint_materialized, :camera_indexes)
 
     assert [] =
              CameraIndex.ranges(config, camera_name,
