@@ -106,6 +106,7 @@
     hls: null,
     hlsContext: null,
     pc: null,
+    webrtcContext: null,
     playerActive: false,
     playerCleanup: [],
     refreshTimer: null,
@@ -6431,7 +6432,15 @@
     setPlayerActive(true);
     try {
       const pc = new RTCPeerConnection();
+      const context = {
+        pc,
+        stream,
+        sessionUrl: null,
+        candidateQueue: [],
+        closed: false
+      };
       state.pc = pc;
+      state.webrtcContext = context;
       const media = new MediaStream();
       els.player.srcObject = media;
       const videoTransceiver = pc.addTransceiver("video", { direction: "recvonly" });
@@ -6442,9 +6451,11 @@
         preferWebRtcAudioCodec(audioTransceiver, audioCodec);
       }
       pc.ontrack = (event) => media.addTrack(event.track);
+      pc.onicecandidate = (event) => {
+        handleWebRtcIceCandidate(context, event.candidate);
+      };
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      await waitIceComplete(pc);
       const response = await fetch(url, {
         method: "POST",
         headers: { "content-type": "application/sdp", accept: "application/sdp" },
@@ -6453,6 +6464,8 @@
       if (!response.ok) {
         throw new Error(whepError(response.status));
       }
+      context.sessionUrl = response.headers.get("location");
+      flushWebRtcIceCandidates(context);
       const answer = await response.text();
       await pc.setRemoteDescription({ type: "answer", sdp: answer });
       await els.player.play().catch(() => {});
@@ -6465,6 +6478,53 @@
   function whepUrl(stream) {
     const path = `/${encodeURIComponent(stream.name)}/whep/`;
     return withPlaybackAuth(path, stream);
+  }
+
+  function handleWebRtcIceCandidate(context, candidate) {
+    if (state.webrtcContext !== context || context.closed) return;
+    const payload = candidate ? candidate.toJSON?.() || candidate : null;
+
+    if (!context.sessionUrl) {
+      context.candidateQueue.push(payload);
+      return;
+    }
+
+    sendWebRtcIceCandidate(context, payload);
+  }
+
+  function flushWebRtcIceCandidates(context) {
+    if (state.webrtcContext !== context || context.closed || !context.sessionUrl) return;
+    const queued = context.candidateQueue.splice(0);
+    queued.forEach((candidate) => sendWebRtcIceCandidate(context, candidate));
+  }
+
+  function sendWebRtcIceCandidate(context, candidate) {
+    if (state.webrtcContext !== context || context.closed || !context.sessionUrl) return;
+    const body = webRtcIceCandidateFragment(candidate);
+    if (!body) return;
+
+    fetch(withPlaybackAuth(context.sessionUrl, context.stream), {
+      method: "PATCH",
+      headers: { "content-type": "application/trickle-ice-sdpfrag" },
+      body
+    }).catch(() => {});
+  }
+
+  function webRtcIceCandidateFragment(candidate) {
+    if (!candidate) return "a=end-of-candidates\r\n";
+
+    const candidateLine = String(candidate.candidate || "").trim();
+    if (!candidateLine) return "a=end-of-candidates\r\n";
+
+    const lines = [];
+    const usernameFragment = String(candidate.usernameFragment || "").trim();
+    const sdpMid = String(candidate.sdpMid || "").trim();
+
+    if (usernameFragment) lines.push(`a=ice-ufrag:${usernameFragment}`);
+    if (sdpMid) lines.push(`a=mid:${sdpMid}`);
+    lines.push(`a=${candidateLine.startsWith("candidate:") ? candidateLine : `candidate:${candidateLine}`}`);
+
+    return `${lines.join("\r\n")}\r\n`;
   }
 
   function selectedWebRtcAudioCodec(stream) {
@@ -6517,20 +6577,6 @@
     return `WHEP HTTP ${status}`;
   }
 
-  function waitIceComplete(pc) {
-    if (pc.iceGatheringState === "complete") return Promise.resolve();
-    return new Promise((resolve) => {
-      const timeout = window.setTimeout(done, 3000);
-      pc.addEventListener("icegatheringstatechange", () => {
-        if (pc.iceGatheringState === "complete") done();
-      });
-      function done() {
-        window.clearTimeout(timeout);
-        resolve();
-      }
-    });
-  }
-
   function stopPlayback() {
     const hlsContext = state.hlsContext;
     clearHlsStallTimer(hlsContext);
@@ -6542,6 +6588,10 @@
       state.hls.detachMedia();
       state.hls.destroy();
       state.hls = null;
+    }
+    if (state.webrtcContext) {
+      state.webrtcContext.closed = true;
+      state.webrtcContext = null;
     }
     if (state.pc) {
       stopPeerConnectionTracks(state.pc);

@@ -19,6 +19,7 @@ use webrtc::api::media_engine::{
 };
 use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::APIBuilder;
+use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
@@ -223,6 +224,45 @@ pub fn whep_offer(
             udp_port_range,
         )
         .await
+    })
+}
+
+pub fn add_ice_candidate(
+    camera_name: String,
+    session_id: String,
+    candidate: String,
+    sdp_mid: Option<String>,
+    sdp_mline_index: Option<u16>,
+    username_fragment: Option<String>,
+) -> Result<(), String> {
+    let runtime = WEBRTC_RUNTIME.as_ref().map_err(Clone::clone)?;
+    let session = {
+        let sessions = sessions_guard();
+        sessions
+            .get(&session_id)
+            .cloned()
+            .ok_or_else(|| "webrtc_session_not_found".to_string())?
+    };
+
+    if session.camera_name != camera_name {
+        return Err("webrtc_session_camera_mismatch".to_string());
+    }
+
+    if session.closed.load(Ordering::Relaxed) {
+        return Err("webrtc_session_closed".to_string());
+    }
+
+    let pc = Arc::clone(&session.pc);
+
+    runtime.block_on(async move {
+        pc.add_ice_candidate(RTCIceCandidateInit {
+            candidate,
+            sdp_mid,
+            sdp_mline_index,
+            username_fragment,
+        })
+        .await
+        .map_err(|e| format!("webrtc_add_ice_candidate_failed:{e}"))
     })
 }
 

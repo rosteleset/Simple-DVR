@@ -2962,7 +2962,9 @@
       media,
       live: true,
       label: "Live WebRTC",
-      sessionUrl: null
+      sessionUrl: null,
+      candidateQueue: [],
+      closed: false
     };
     state.webrtcContext = context;
     els.video.srcObject = media;
@@ -2982,9 +2984,12 @@
         media.addTrack(event.track);
       };
 
+      pc.onicecandidate = (event) => {
+        handleWebRtcIceCandidate(context, event.candidate);
+      };
+
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      await waitIceComplete(pc);
 
       const response = await fetch(whepUrl(), {
         method: "POST",
@@ -2994,6 +2999,7 @@
       if (!response.ok) throw new Error(whepError(response.status));
 
       context.sessionUrl = response.headers.get("location");
+      flushWebRtcIceCandidates(context);
       const answer = await response.text();
       await pc.setRemoteDescription({ type: "answer", sdp: answer });
       await maybePlay();
@@ -3007,6 +3013,53 @@
 
   function whepUrl() {
     return withPlaybackToken(`/${encodeURIComponent(state.cameraName)}/whep/`);
+  }
+
+  function handleWebRtcIceCandidate(context, candidate) {
+    if (state.webrtcContext !== context || context.closed) return;
+    const payload = candidate ? candidate.toJSON?.() || candidate : null;
+
+    if (!context.sessionUrl) {
+      context.candidateQueue.push(payload);
+      return;
+    }
+
+    sendWebRtcIceCandidate(context, payload);
+  }
+
+  function flushWebRtcIceCandidates(context) {
+    if (state.webrtcContext !== context || context.closed || !context.sessionUrl) return;
+    const queued = context.candidateQueue.splice(0);
+    queued.forEach((candidate) => sendWebRtcIceCandidate(context, candidate));
+  }
+
+  function sendWebRtcIceCandidate(context, candidate) {
+    if (state.webrtcContext !== context || context.closed || !context.sessionUrl) return;
+    const body = webRtcIceCandidateFragment(candidate);
+    if (!body) return;
+
+    fetch(withPlaybackToken(context.sessionUrl), {
+      method: "PATCH",
+      headers: { "content-type": "application/trickle-ice-sdpfrag" },
+      body
+    }).catch(() => {});
+  }
+
+  function webRtcIceCandidateFragment(candidate) {
+    if (!candidate) return "a=end-of-candidates\r\n";
+
+    const candidateLine = String(candidate.candidate || "").trim();
+    if (!candidateLine) return "a=end-of-candidates\r\n";
+
+    const lines = [];
+    const usernameFragment = String(candidate.usernameFragment || "").trim();
+    const sdpMid = String(candidate.sdpMid || "").trim();
+
+    if (usernameFragment) lines.push(`a=ice-ufrag:${usernameFragment}`);
+    if (sdpMid) lines.push(`a=mid:${sdpMid}`);
+    lines.push(`a=${candidateLine.startsWith("candidate:") ? candidateLine : `candidate:${candidateLine}`}`);
+
+    return `${lines.join("\r\n")}\r\n`;
   }
 
   function selectedWebRtcVideoCodec() {
@@ -3089,20 +3142,6 @@
     } catch (_error) {
       // Some browsers expose receive codecs that they still reject in preferences.
     }
-  }
-
-  function waitIceComplete(pc) {
-    if (pc.iceGatheringState === "complete") return Promise.resolve();
-    return new Promise((resolve) => {
-      const timeout = window.setTimeout(done, 3000);
-      pc.addEventListener("icegatheringstatechange", () => {
-        if (pc.iceGatheringState === "complete") done();
-      });
-      function done() {
-        window.clearTimeout(timeout);
-        resolve();
-      }
-    });
   }
 
   function whepError(status) {
@@ -5366,6 +5405,7 @@
     const context = state.webrtcContext;
     if (!context) return;
     state.webrtcContext = null;
+    context.closed = true;
     resetVideoFrameClock();
 
     if (context.sessionUrl) {

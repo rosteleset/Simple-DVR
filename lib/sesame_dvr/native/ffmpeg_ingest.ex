@@ -787,6 +787,35 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, reason -> {:error, reason}
   end
 
+  def webrtc_add_ice_candidate(camera_name, session_id, candidate, opts \\ [])
+      when is_binary(camera_name) and is_binary(session_id) and is_binary(candidate) and
+             is_list(opts) do
+    case nif_webrtc_add_ice_candidate(
+           camera_name,
+           session_id,
+           candidate,
+           optional_string(Keyword.get(opts, :sdp_mid)),
+           optional_mline_index(Keyword.get(opts, :sdp_mline_index)),
+           optional_string(Keyword.get(opts, :username_fragment))
+         ) do
+      {:ok, ""} -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  defp optional_string(value) when is_binary(value), do: value
+  defp optional_string(_value), do: ""
+
+  defp optional_mline_index(value) when is_integer(value) and value >= 0 and value <= 65_535,
+    do: value
+
+  defp optional_mline_index(_value), do: -1
+
   defp udp_port_range_tuple(nil), do: {0, 0}
 
   defp udp_port_range_tuple({min, max})
@@ -1055,6 +1084,16 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _audio_codec,
          _udp_port_min,
          _udp_port_max
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_webrtc_add_ice_candidate(
+         _camera_name,
+         _session_id,
+         _candidate,
+         _sdp_mid,
+         _sdp_mline_index,
+         _username_fragment
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 

@@ -681,10 +681,13 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert conn.status == 200
     assert get_resp_header(conn, "access-control-allow-origin") == ["*"]
-    assert get_resp_header(conn, "access-control-allow-methods") == ["GET, HEAD, POST, OPTIONS"]
+
+    assert get_resp_header(conn, "access-control-allow-methods") == [
+             "GET, HEAD, POST, PATCH, DELETE, OPTIONS"
+           ]
 
     assert get_resp_header(conn, "access-control-expose-headers") == [
-             "accept-ranges, cache-control, content-length, content-range, content-type"
+             "accept-ranges, cache-control, content-length, content-range, content-type, location"
            ]
 
     refute conn.resp_body =~ "#EXT-X-STREAM-INF"
@@ -711,7 +714,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert get_resp_header(preflight_conn, "access-control-allow-origin") == ["*"]
 
     assert get_resp_header(preflight_conn, "access-control-allow-headers") == [
-             "accept, content-type, origin, range"
+             "accept, authorization, content-type, origin, range, x-management-token"
            ]
 
     api_conn =
@@ -1107,6 +1110,67 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert conn.status == 201
     assert conn.resp_body == "answer"
+  end
+
+  test "WHEP accepts trickled ICE candidate SDP fragments", %{camera_name: camera_name} do
+    configure_license_guard!(["protected", "webrtc"])
+    parent = self()
+    old_add_fun = Application.fetch_env(:sesame_dvr, :webrtc_add_ice_candidate_fun)
+
+    Application.put_env(:sesame_dvr, :webrtc_add_ice_candidate_fun, fn ^camera_name,
+                                                                       "rtc-test",
+                                                                       candidate,
+                                                                       opts ->
+      send(parent, {:ice_candidate, candidate, opts})
+      :ok
+    end)
+
+    on_exit(fn -> restore_app_env(:webrtc_add_ice_candidate_fun, old_add_fun) end)
+
+    body = """
+    m=video 9 UDP/TLS/RTP/SAVPF 96
+    a=mid:0
+    a=ice-ufrag:ufrag-test
+    a=candidate:1 1 UDP 2122260223 192.0.2.10 54321 typ host
+    """
+
+    conn =
+      conn(:patch, "/#{camera_name}/whep/rtc-test", body)
+      |> put_req_header("content-type", "application/trickle-ice-sdpfrag")
+      |> Router.call([])
+
+    assert conn.status == 204
+
+    assert_receive {:ice_candidate, "candidate:1 1 UDP 2122260223 192.0.2.10 54321 typ host",
+                    opts}
+
+    assert opts[:sdp_mid] == "0"
+    assert opts[:sdp_mline_index] == 0
+    assert opts[:username_fragment] == "ufrag-test"
+  end
+
+  test "WHEP accepts trickled end-of-candidates markers", %{camera_name: camera_name} do
+    configure_license_guard!(["protected", "webrtc"])
+    parent = self()
+    old_add_fun = Application.fetch_env(:sesame_dvr, :webrtc_add_ice_candidate_fun)
+
+    Application.put_env(:sesame_dvr, :webrtc_add_ice_candidate_fun, fn ^camera_name,
+                                                                       "rtc-test",
+                                                                       candidate,
+                                                                       opts ->
+      send(parent, {:ice_candidate, candidate, opts})
+      :ok
+    end)
+
+    on_exit(fn -> restore_app_env(:webrtc_add_ice_candidate_fun, old_add_fun) end)
+
+    conn =
+      conn(:patch, "/#{camera_name}/whep/rtc-test", "a=end-of-candidates\n")
+      |> put_req_header("content-type", "application/trickle-ice-sdpfrag")
+      |> Router.call([])
+
+    assert conn.status == 204
+    assert_receive {:ice_candidate, "", []}
   end
 
   test "valid lease feature override allows archive playlist but blocks WHEP", %{

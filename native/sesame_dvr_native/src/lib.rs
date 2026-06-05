@@ -1490,6 +1490,46 @@ fn nif_webrtc_whep_offer(
     }
 }
 
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_webrtc_add_ice_candidate(
+    camera_name: String,
+    session_id: String,
+    candidate: String,
+    sdp_mid: String,
+    sdp_mline_index: i32,
+    username_fragment: String,
+) -> (Atom, String) {
+    let sdp_mid = if sdp_mid.is_empty() {
+        None
+    } else {
+        Some(sdp_mid)
+    };
+
+    let sdp_mline_index = if sdp_mline_index < 0 {
+        None
+    } else {
+        u16::try_from(sdp_mline_index).ok()
+    };
+
+    let username_fragment = if username_fragment.is_empty() {
+        None
+    } else {
+        Some(username_fragment)
+    };
+
+    match webrtc_live::add_ice_candidate(
+        camera_name,
+        session_id,
+        candidate,
+        sdp_mid,
+        sdp_mline_index,
+        username_fragment,
+    ) {
+        Ok(()) => (atoms::ok(), String::new()),
+        Err(reason) => (atoms::error(), reason),
+    }
+}
+
 #[rustler::nif]
 fn nif_webrtc_close(session_id: String) -> Atom {
     let _ = webrtc_live::close_session(&session_id);
