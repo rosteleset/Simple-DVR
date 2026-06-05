@@ -2550,6 +2550,74 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert materialized_hours |> Map.keys() |> Enum.sort() == hour_keys
   end
 
+  test "compactor gives retention hour tombstones a separate prefix budget", %{root: root} do
+    start_supervised!({IndexWal, root: root, shard_count: 1})
+
+    volume = %Volume{
+      id: "archive-compact-delete-hour-budget",
+      root: Path.join(root, "volume-delete-hour-budget")
+    }
+
+    camera_name = "cam-compact-delete-hour-budget"
+    base_unix_ms = DateTime.to_unix(~U[2026-06-03 10:00:00Z], :millisecond)
+
+    delete_mutations =
+      ["2026/06/03/07", "2026/06/03/08", "2026/06/03/09"]
+      |> Enum.map(fn hour_key ->
+        %{
+          type: :hour_deleted,
+          volume_id: volume.id,
+          camera_name: camera_name,
+          hour_key: hour_key,
+          generation: 2,
+          metadata: %{source: :retention, volume_root: volume.root}
+        }
+      end)
+
+    first_segment =
+      segment_added_mutation(
+        volume,
+        camera_name,
+        "2026/06/03/10",
+        Path.join([volume.root, "segments", camera_name, "2026/06/03/10"]),
+        base_unix_ms
+      )
+
+    second_segment =
+      segment_added_mutation(
+        volume,
+        camera_name,
+        "2026/06/03/11",
+        Path.join([volume.root, "segments", camera_name, "2026/06/03/11"]),
+        base_unix_ms + 3_600_000
+      )
+
+    assert {:ok, %{mutations: 5}} =
+             IndexWal.append(delete_mutations ++ [first_segment, second_segment])
+
+    assert {:ok, result} =
+             IndexWal.compact_once(root,
+               segment_duration: 4,
+               max_mutations: 100,
+               max_hours: 1,
+               max_delete_hours: 3
+             )
+
+    assert result.checkpointed
+    assert result.replay.mutations == 4
+    assert result.hours == 4
+    assert result.replay.compactionDeleteHourKeys == 3
+    assert result.replay.maxCompactionDeleteHourKeys == 3
+    assert result.replay.compactionHourKeys == 1
+    assert result.replay.maxCompactionHourKeys == 1
+    assert result.replay.compactionKeyBudgetExceeded == true
+    assert result.replay.rejectedCompactionKey.kind == :hour
+    assert result.replay.rejectedCompactionKey.hourKey == "2026/06/03/11"
+
+    assert {:ok, %{mutations: [remaining]}} = IndexWal.replay(root, from_checkpoint: true)
+    assert remaining.hour_key == "2026/06/03/11"
+  end
+
   test "compactor key budget is applied per shard so later shards are not starved", %{
     root: root
   } do

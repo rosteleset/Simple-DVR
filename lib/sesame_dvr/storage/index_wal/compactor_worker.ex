@@ -20,6 +20,7 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
   @default_refresh_overlay_timeout_ms 60_000
   @default_max_mutations 10_000
   @default_max_hours 5
+  @default_max_delete_hours 50
   @default_max_cameras 5
   # Full-load live nodes can block hot WAL appends when restart falls back to
   # broad compaction plus trim. Keep defaults conservative; use env/runtime
@@ -85,6 +86,12 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
       max_mutations:
         option_int(opts, :max_mutations, env_int(:max_mutations, @default_max_mutations)),
       max_hours: option_int(opts, :max_hours, env_int(:max_hours, @default_max_hours)),
+      max_delete_hours:
+        option_int(
+          opts,
+          :max_delete_hours,
+          env_int(:max_delete_hours, @default_max_delete_hours)
+        ),
       max_cameras: option_int(opts, :max_cameras, env_int(:max_cameras, @default_max_cameras)),
       max_shards: option_int(opts, :max_shards, env_int(:max_shards, @default_max_shards)),
       max_wall_ms: option_int(opts, :max_wall_ms, env_int(:max_wall_ms, 0)),
@@ -266,6 +273,7 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
       IndexWal.compact_once(state.root,
         max_mutations: state.max_mutations,
         max_hours: state.max_hours,
+        max_delete_hours: state.max_delete_hours,
         max_cameras: state.max_cameras,
         max_shards: state.max_shards,
         max_wall_ms: state.max_wall_ms,
@@ -322,6 +330,7 @@ defmodule SesameDvr.Storage.IndexWal.CompactorWorker do
       intervalMs: state.interval_ms,
       maxMutations: state.max_mutations,
       maxHours: state.max_hours,
+      maxDeleteHours: state.max_delete_hours,
       maxCameras: state.max_cameras,
       maxShards: state.max_shards,
       maxWallMs: state.max_wall_ms,

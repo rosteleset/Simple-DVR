@@ -23,6 +23,7 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
   @supported_types @archive_hour_types ++ @media_hour_types ++ @camera_summary_types
   @default_max_mutations 10_000
   @default_max_hours 5
+  @default_max_delete_hours 50
   @default_max_cameras 5
   # Match the worker's live-safe default. Larger shard batches are useful for
   # maintenance, but they can monopolize WAL work under active ingest pressure.
@@ -31,16 +32,30 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
   def compact_once(root, opts \\ []) when is_binary(root) and is_list(opts) do
     max_mutations = option_int(opts, :max_mutations, @default_max_mutations)
     max_hours = option_int(opts, :max_hours, @default_max_hours)
+    max_delete_hours = option_int(opts, :max_delete_hours, @default_max_delete_hours)
     max_cameras = option_int(opts, :max_cameras, @default_max_cameras)
     max_shards = option_int(opts, :max_shards, @default_max_shards)
     budget = compaction_budget(opts)
     opts = put_write_budget(opts, budget)
-    opts = Keyword.merge(opts, max_hours: max_hours, max_cameras: max_cameras)
+
+    opts =
+      Keyword.merge(opts,
+        max_hours: max_hours,
+        max_delete_hours: max_delete_hours,
+        max_cameras: max_cameras
+      )
 
     with {:ok, %{mutations: mutations, overlay: overlay, stats: replay_stats}} <-
            IndexWal.replay(
              root,
-             replay_opts(opts, max_mutations, max_hours, max_cameras, max_shards)
+             replay_opts(
+               opts,
+               max_mutations,
+               max_hours,
+               max_delete_hours,
+               max_cameras,
+               max_shards
+             )
            ),
          :ok <- validate_replay_tail(replay_stats),
          :ok <- validate_replay_overlay_budget(replay_stats),
@@ -81,7 +96,7 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
 
   defp validate_replay_overlay_budget(_replay_stats), do: :ok
 
-  defp replay_opts(opts, max_mutations, max_hours, max_cameras, max_shards) do
+  defp replay_opts(opts, max_mutations, max_hours, max_delete_hours, max_cameras, max_shards) do
     # Hour/camera budgets must stop WAL replay before a mutation enters the overlay.
     # maybe_checkpoint/4 advances shard offsets for the replayed byte prefix, so trimming
     # the plan after replay would be able to checkpoint mutations that were not materialized.
@@ -90,7 +105,11 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       from_checkpoint: true,
       max_mutations: max_mutations,
       max_shards: max_shards,
-      compaction_key_budget: %{max_hours: max_hours, max_cameras: max_cameras}
+      compaction_key_budget: %{
+        max_hours: max_hours,
+        max_delete_hours: max_delete_hours,
+        max_cameras: max_cameras
+      }
     ] ++
       Keyword.take(opts, [:max_overlay_heap_bytes, :max_record_bytes, :max_replay_record_bytes])
   end

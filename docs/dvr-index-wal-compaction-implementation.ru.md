@@ -1105,3 +1105,21 @@ cargo test --lib (native/sesame_dvr_native) -> 117 tests, 0 failures
   проверки покрытия hierarchy. Исправление: кешировать hierarchy coverage indexes
   в пределах одного compaction run и экспонировать counters
   `hierarchy_*_loads/cache_hits` в `materialized`.
+- Следующий live-срез на `d78c9e08d3ae-20260605055958Z` показал, что текущий top
+  prefix WAL уже не ingest mirror, а retention tail: первые records были
+  `hour_deleted`, затем плотная пачка `segment_deleted` по одному часу. Старый
+  replay budget считал `hour_deleted` обычным hour key, поэтому первые несколько
+  tombstone часов съедали весь `maxHours=5`, compactor checkpoint-ил только
+  десятки KB и даже не доходил до плотной `segment_deleted` пачки. Это нельзя
+  чинить простым увеличением `maxHours`, потому что тот же лимит защищает
+  дорогие `segment_added/segment_deleted` materialization runs под write pressure.
+- Добавлен отдельный prefix budget для archive `hour_deleted`:
+  `max_delete_hours` / `SESAME_DVR_INDEX_WAL_COMPACTOR_MAX_DELETE_HOURS`, default
+  `50`. Обычный `maxHours=5` остаётся лимитом для дорогих non-delete hour keys,
+  а retention tombstones могут пройти дальше по checkpointable prefix и открыть
+  следующую плотную delete-пачку. В `replay` stats добавлены
+  `compactionDeleteHourKeys` и `maxCompactionDeleteHourKeys`, чтобы было видно,
+  какой именно лимит остановил проход. Если `IndexWal.replay/2` вызывается
+  напрямую со старым `%{max_hours, max_cameras}`, `max_delete_hours` остаётся
+  равным `max_hours`, то есть backward-compat поведение сохраняется вне
+  compactor worker.

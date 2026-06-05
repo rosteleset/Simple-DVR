@@ -1786,12 +1786,20 @@ defmodule SesameDvr.Storage.IndexWal do
 
   defp replay_compaction_key_budget(opts) do
     case Keyword.get(opts, :compaction_key_budget) do
-      %{max_hours: max_hours, max_cameras: max_cameras}
+      %{max_hours: max_hours, max_cameras: max_cameras} = budget
       when is_integer(max_hours) and max_hours > 0 and is_integer(max_cameras) and max_cameras > 0 ->
+        max_delete_hours =
+          case Map.get(budget, :max_delete_hours, max_hours) do
+            value when is_integer(value) and value > 0 -> value
+            _invalid -> max_hours
+          end
+
         %{
           max_hours: max_hours,
+          max_delete_hours: max_delete_hours,
           max_cameras: max_cameras,
           hour_keys: MapSet.new(),
+          delete_hour_keys: MapSet.new(),
           camera_keys: MapSet.new()
         }
 
@@ -1806,11 +1814,17 @@ defmodule SesameDvr.Storage.IndexWal do
     %{acc | compaction_key_budget: fresh_compaction_key_budget(budget)}
   end
 
-  defp fresh_compaction_key_budget(%{max_hours: max_hours, max_cameras: max_cameras}) do
+  defp fresh_compaction_key_budget(%{
+         max_hours: max_hours,
+         max_delete_hours: max_delete_hours,
+         max_cameras: max_cameras
+       }) do
     %{
       max_hours: max_hours,
+      max_delete_hours: max_delete_hours,
       max_cameras: max_cameras,
       hour_keys: MapSet.new(),
+      delete_hour_keys: MapSet.new(),
       camera_keys: MapSet.new()
     }
   end
@@ -1820,9 +1834,17 @@ defmodule SesameDvr.Storage.IndexWal do
 
   defp reserve_compaction_key_budget(%{compaction_key_budget: budget} = acc, mutation) do
     case compaction_budget_key(mutation) do
-      {:hour, key} -> reserve_compaction_key(acc, budget, :hour_keys, :max_hours, key)
-      {:camera, key} -> reserve_compaction_key(acc, budget, :camera_keys, :max_cameras, key)
-      :skip -> {:cont, acc}
+      {:hour, key} ->
+        reserve_compaction_key(acc, budget, :hour_keys, :max_hours, key)
+
+      {:delete_hour, key} ->
+        reserve_compaction_key(acc, budget, :delete_hour_keys, :max_delete_hours, key)
+
+      {:camera, key} ->
+        reserve_compaction_key(acc, budget, :camera_keys, :max_cameras, key)
+
+      :skip ->
+        {:cont, acc}
     end
   end
 
@@ -1840,6 +1862,10 @@ defmodule SesameDvr.Storage.IndexWal do
         budget = %{budget | set_key => MapSet.put(keys, key)}
         {:cont, %{acc | compaction_key_budget: budget}}
     end
+  end
+
+  defp compaction_budget_key(%Mutation{type: :hour_deleted} = mutation) do
+    {:delete_hour, {:archive, mutation.volume_id, mutation.camera_name, mutation.hour_key}}
   end
 
   defp compaction_budget_key(%Mutation{type: type} = mutation)
@@ -1913,6 +1939,8 @@ defmodule SesameDvr.Storage.IndexWal do
       compactionKeyBudgetExceeded: false,
       compactionHourKeys: 0,
       maxCompactionHourKeys: 0,
+      compactionDeleteHourKeys: 0,
+      maxCompactionDeleteHourKeys: 0,
       compactionCameraKeys: 0,
       maxCompactionCameraKeys: 0,
       rejectedCompactionKey: nil
@@ -1924,6 +1952,8 @@ defmodule SesameDvr.Storage.IndexWal do
       compactionKeyBudgetExceeded: false,
       compactionHourKeys: MapSet.size(Map.fetch!(budget, :hour_keys)),
       maxCompactionHourKeys: Map.fetch!(budget, :max_hours),
+      compactionDeleteHourKeys: MapSet.size(Map.fetch!(budget, :delete_hour_keys)),
+      maxCompactionDeleteHourKeys: Map.fetch!(budget, :max_delete_hours),
       compactionCameraKeys: MapSet.size(Map.fetch!(budget, :camera_keys)),
       maxCompactionCameraKeys: Map.fetch!(budget, :max_cameras),
       rejectedCompactionKey: nil
@@ -1933,6 +1963,16 @@ defmodule SesameDvr.Storage.IndexWal do
   defp rejected_compaction_key(:hour_keys, {namespace, volume_id, camera_name, hour_key}) do
     %{
       kind: :hour,
+      namespace: namespace,
+      volumeId: volume_id,
+      cameraName: camera_name,
+      hourKey: hour_key
+    }
+  end
+
+  defp rejected_compaction_key(:delete_hour_keys, {namespace, volume_id, camera_name, hour_key}) do
+    %{
+      kind: :delete_hour,
       namespace: namespace,
       volumeId: volume_id,
       cameraName: camera_name,
@@ -2073,6 +2113,8 @@ defmodule SesameDvr.Storage.IndexWal do
       compactionKeyBudgetExceeded: false,
       compactionHourKeys: 0,
       maxCompactionHourKeys: 0,
+      compactionDeleteHourKeys: 0,
+      maxCompactionDeleteHourKeys: 0,
       compactionCameraKeys: 0,
       maxCompactionCameraKeys: 0,
       rejectedCompactionKey: nil,
@@ -2141,6 +2183,16 @@ defmodule SesameDvr.Storage.IndexWal do
         max(Map.get(left, :compactionHourKeys, 0), Map.get(right, :compactionHourKeys, 0)),
       maxCompactionHourKeys:
         max(Map.get(left, :maxCompactionHourKeys, 0), Map.get(right, :maxCompactionHourKeys, 0)),
+      compactionDeleteHourKeys:
+        max(
+          Map.get(left, :compactionDeleteHourKeys, 0),
+          Map.get(right, :compactionDeleteHourKeys, 0)
+        ),
+      maxCompactionDeleteHourKeys:
+        max(
+          Map.get(left, :maxCompactionDeleteHourKeys, 0),
+          Map.get(right, :maxCompactionDeleteHourKeys, 0)
+        ),
       compactionCameraKeys:
         max(Map.get(left, :compactionCameraKeys, 0), Map.get(right, :compactionCameraKeys, 0)),
       maxCompactionCameraKeys:
