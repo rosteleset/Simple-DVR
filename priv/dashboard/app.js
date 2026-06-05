@@ -343,12 +343,14 @@
         ? tr("updatedAtValue", "Обновлено {value}", { value: formatDateTime(latest.collectedAt) })
         : tr("historyEmpty", "Истории пока нет")
     );
+    const cpuView = historyCpuBreakdown(latest);
+
     setText(els.historyRxCurrent, formatBitsPerSecond(latest.rxBitsPerSecond));
     setText(els.historyTxCurrent, formatBitsPerSecond(latest.txBitsPerSecond));
-    setText(els.historyCpuCurrent, formatPercent(latest.cpuPercent));
-    setText(els.historyServiceCpuCurrent, formatPercent(historyServiceCpu(latest)));
-    setText(els.historyIngestCpuCurrent, formatPercent(latest.ingestCpuPercent));
-    setText(els.historyOnvifCpuCurrent, formatPercent(historyOnvifCpu(latest)));
+    setText(els.historyCpuCurrent, formatPercent(cpuView.total));
+    setText(els.historyServiceCpuCurrent, formatPercent(cpuView.service));
+    setText(els.historyIngestCpuCurrent, formatPercent(cpuView.ingest));
+    setText(els.historyOnvifCpuCurrent, formatPercent(cpuView.onvif));
     setText(els.historyMemoryCurrent, formatPercent(latest.memoryPercent));
     setText(els.historyDvrMemoryCurrent, formatBytes(historyDvrMemoryBytes(latest)));
     setText(els.historyIngestMemoryCurrent, formatBytes(historyIngestMemoryBytes(latest)));
@@ -377,12 +379,12 @@
     setText(els.historyStreamConfigOnCurrent, formatCount(latest.streamConfigOn));
     setText(els.historyStreamRuntimeOnCurrent, formatCount(latest.streamRuntimeOn));
     setText(els.historyStreamArchiveWritingCurrent, formatCount(latest.streamArchiveWriting));
-    setMeter(els.historyCpuMeter, latest.cpuPercent);
+    setMeter(els.historyCpuMeter, cpuView.total);
     setMeter(els.historyMemoryMeter, latest.memoryPercent);
     setMeter(els.historyDiskMeter, maxDiskPercent);
     setText(
       els.historyCpuNote,
-      `${tr("service", "Сервис")} ${formatPercent(historyServiceCpu(latest))} · Ingest ${formatPercent(latest.ingestCpuPercent)} · ONVIF ${formatPercent(historyOnvifCpu(latest))} · BEAM other ${formatPercent(historyBeamOtherCpu(latest))} · nginx ${formatPercent(latest.nginxCpuPercent)}`
+      `${tr("service", "Сервис")} ${formatPercent(cpuView.service)} · Ingest ${formatPercent(cpuView.ingest)} · ONVIF ${formatPercent(cpuView.onvif)} · BEAM other ${formatPercent(cpuView.beamOther)} · nginx ${formatPercent(cpuView.nginx)} · ${tr("hostOtherCpu", "Остальной CPU")} ${formatPercent(cpuView.hostOther)}`
     );
     setText(
       els.historyMemoryNote,
@@ -1119,7 +1121,7 @@
         label: "nginx",
         color: "#4f9f38",
         fillColor: "rgba(79, 159, 56, 0.42)",
-        value: (row) => numberOrNull(row && row.nginxCpuPercent),
+        value: historyNginxCpu,
         format: formatPercent
       },
       {
@@ -1137,6 +1139,18 @@
       { key: "cpuPercent", label: tr("totalCpu", "CPU всего"), color: "#1f2529", format: formatPercent, lineWidth: 2 },
       { label: tr("service", "Сервис"), color: "#5b84ff", value: historyServiceCpu, format: formatPercent, lineWidth: 2 }
     ];
+  }
+
+  function historyCpuBreakdown(row) {
+    return {
+      total: numberOrNull(row && row.cpuPercent),
+      service: historyServiceCpu(row),
+      ingest: historyIngestCpu(row),
+      onvif: historyOnvifCpu(row),
+      beamOther: historyBeamOtherCpu(row),
+      nginx: historyNginxCpu(row),
+      hostOther: historyHostOtherCpu(row)
+    };
   }
 
   function historyMemoryLayers() {
@@ -1231,13 +1245,20 @@
     return historyBeamOtherCpu(row);
   }
 
+  function historyNginxCpu(row) {
+    const nginx = numberOrNull(row && row.nginxCpuPercent);
+    const total = numberOrNull(row && row.cpuPercent);
+    if (nginx == null) return null;
+    return total == null ? clamp(nginx, 0, 100) : clamp(nginx, 0, total);
+  }
+
   function historyHostOtherCpu(row) {
     const hostOther = numberOrNull(row && row.hostOtherCpuPercent);
     if (hostOther != null) return clamp(hostOther, 0, 100);
 
     const total = numberOrNull(row && row.cpuPercent);
     const service = historyServiceCpu(row);
-    const nginx = numberOrNull(row && row.nginxCpuPercent);
+    const nginx = historyNginxCpu(row);
     if (total == null) return null;
     return clamp(total - (service || 0) - (nginx || 0), 0, 100);
   }
