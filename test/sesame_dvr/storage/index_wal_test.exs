@@ -1900,8 +1900,10 @@ defmodule SesameDvr.Storage.IndexWalTest do
     camera_name = "cam-snapshot-covered"
     hour_key = "2026/06/03/10"
     unix_ms = DateTime.to_unix(~U[2026-06-03 10:00:00Z], :millisecond)
+    second_unix_ms = unix_ms + 4_000
     unix = div(unix_ms, 1_000)
     filename = "#{unix_ms}.fmp4"
+    second_filename = "#{second_unix_ms}.fmp4"
     hour_path = Path.join([volume.root, "segments", camera_name, hour_key])
     writer_id = HourIndex.writer_id_for_volume(volume)
 
@@ -1910,34 +1912,26 @@ defmodule SesameDvr.Storage.IndexWalTest do
                camera_name,
                hour_key,
                hour_path,
-               [%{filename: filename, unix_ms: unix_ms, duration: 4.0, size: 7}],
+               [
+                 %{filename: filename, unix_ms: unix_ms, duration: 4.0, size: 7},
+                 %{filename: second_filename, unix_ms: second_unix_ms, duration: 4.0, size: 11}
+               ],
                segment_duration: 4,
                hour_index_writer_id: writer_id
              )
 
-    assert {:ok, %{mutations: 2}} =
-             IndexWal.append([
-               %{
-                 type: :segment_added,
-                 volume_id: volume.id,
-                 camera_name: camera_name,
-                 hour_key: hour_key,
-                 filename: filename,
-                 unix_ms: unix_ms,
-                 generation: hour_index.generation,
-                 segment: %{filename: filename, unix_ms: unix_ms, duration: 4.0, size: 7},
-                 metadata: %{source: :ingest, volume_root: volume.root, hour_path: hour_path}
-               },
-               %{
-                 type: :hour_summary_upsert,
-                 volume_id: volume.id,
-                 camera_name: camera_name,
-                 hour_key: hour_key,
-                 generation: hour_index.generation,
-                 summary: hour_index.summary,
-                 metadata: %{source: :ingest, volume_root: volume.root, hour_path: hour_path}
-               }
-             ])
+    assert {:ok, %{mutations: 1}} =
+             IndexWal.append(%{
+               type: :segment_added,
+               volume_id: volume.id,
+               camera_name: camera_name,
+               hour_key: hour_key,
+               filename: filename,
+               unix_ms: unix_ms,
+               generation: hour_index.generation,
+               segment: %{filename: filename, unix_ms: unix_ms, duration: 4.0, size: 7},
+               metadata: %{source: :ingest, volume_root: volume.root, hour_path: hour_path}
+             })
 
     assert {:ok, result} = IndexWal.compact_once(root, segment_duration: 4)
     assert result.checkpointed
@@ -1955,7 +1949,7 @@ defmodule SesameDvr.Storage.IndexWalTest do
                validate_loaded_placements: false
              )
 
-    assert duration == 4 or duration == 4.0
+    assert duration == 8 or duration == 8.0
 
     assert [entry] =
              CameraIndex.entries_in_range(config, camera_name, unix, unix + 4,

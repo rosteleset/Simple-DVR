@@ -221,7 +221,8 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
          has_segment_add?: mutation.type == :segment_added,
          has_segment_delete?: mutation.type == :segment_deleted,
          has_summary?: mutation.type == :hour_summary_upsert,
-         snapshot_covered_candidate?: snapshot_covered_candidate?(mutation)
+         snapshot_covered_candidate?: snapshot_covered_candidate?(mutation),
+         mutations: [mutation]
        }}
     else
       _missing_required_field ->
@@ -252,7 +253,8 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
         has_summary?: Map.get(left, :has_summary?) or Map.get(right, :has_summary?),
         snapshot_covered_candidate?:
           Map.get(left, :snapshot_covered_candidate?) and
-            Map.get(right, :snapshot_covered_candidate?)
+            Map.get(right, :snapshot_covered_candidate?),
+        mutations: Map.get(left, :mutations, []) ++ Map.get(right, :mutations, [])
     }
   end
 
@@ -795,20 +797,59 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
          {:ok, writer_index} <-
            HourIndex.load(hour.hour_path, Keyword.put(hour_opts, :load_writer_only, true)),
          true <- Map.get(writer_index, :generation, 0) >= hour.generation do
-      logical_index =
-        overlay
-        |> LogicalView.apply_hour_index(hour.volume, writer_index, opts)
-        |> Map.put(:generation, Map.get(writer_index, :generation, 0))
-
-      if writer_snapshot_covers_logical_hour?(writer_index, logical_index) do
-        {:ok, logical_index}
+      if writer_snapshot_covers_wal_hour?(writer_index, hour) do
+        {:ok, Map.put(writer_index, :generation, Map.get(writer_index, :generation, 0))}
       else
-        :miss
+        snapshot_covered_logical_hour_from_overlay(hour, overlay, opts, writer_index)
       end
     else
       _miss -> :miss
     end
   end
+
+  defp snapshot_covered_logical_hour_from_overlay(hour, %Overlay{} = overlay, opts, writer_index) do
+    logical_index =
+      overlay
+      |> LogicalView.apply_hour_index(hour.volume, writer_index, opts)
+      |> Map.put(:generation, Map.get(writer_index, :generation, 0))
+
+    if writer_snapshot_covers_logical_hour?(writer_index, logical_index) do
+      {:ok, logical_index}
+    else
+      :miss
+    end
+  end
+
+  defp writer_snapshot_covers_wal_hour?(writer_index, hour) do
+    hour
+    |> Map.get(:mutations, [])
+    |> Enum.all?(&writer_snapshot_covers_mutation?(writer_index, &1))
+  end
+
+  defp writer_snapshot_covers_mutation?(writer_index, %Mutation{type: :segment_added} = mutation) do
+    filename = mutation.filename
+    is_binary(filename) and MapSet.member?(segment_filenames(writer_index), filename)
+  end
+
+  defp writer_snapshot_covers_mutation?(
+         %{summary: writer_summary},
+         %Mutation{type: :hour_summary_upsert, summary: wal_summary}
+       )
+       when is_map(writer_summary) and is_map(wal_summary) do
+    hour_summary_covers?(writer_summary, wal_summary)
+  end
+
+  defp writer_snapshot_covers_mutation?(_writer_index, _mutation), do: false
+
+  defp hour_summary_covers?(writer_summary, wal_summary)
+       when is_map(writer_summary) and is_map(wal_summary) do
+    number_at_least?(writer_summary, wal_summary, :count) and
+      number_at_least?(writer_summary, wal_summary, :bytes) and
+      upper_bound_covers?(writer_summary, wal_summary, :to_unix_ms) and
+      lower_bound_covers?(writer_summary, wal_summary, :from_unix_ms)
+  end
+
+  defp hour_summary_covers?(_writer_summary, _wal_summary), do: false
 
   defp snapshot_covered_hour?(hour) do
     Map.get(hour, :snapshot_covered_candidate?) == true and

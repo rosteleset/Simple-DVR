@@ -349,7 +349,10 @@ snapshot flush path, чтобы не потерять tombstone/update.
 - Для старого ingest mirror хвоста compactor пропускает файловые rewrite не
   только hour index, но и camera/volume hierarchy, если существующие snapshot
   `HourIndex`, merged `CameraIndex` и merged `VolumeIndex` уже покрывают WAL hour
-  по generation/summary. Deletes/tombstones под этот fast-path не попадают.
+  по generation/summary. Для частичного WAL prefix достаточно, чтобы writer
+  snapshot уже содержал все `segment_added` filenames из prefix; парный
+  `hour_summary_upsert` в том же compaction batch не обязателен. Deletes/tombstones
+  под этот fast-path не попадают.
 - На первом большом tail включать read overlay и catalog/retention bypass
   следует только после того, как compactor прошёл до неусечённого refresh.
   Иначе checkpointed prefix уже попадает в snapshot, но in-memory overlay ещё
