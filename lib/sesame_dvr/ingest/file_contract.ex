@@ -219,16 +219,59 @@ defmodule SesameDvr.Ingest.FileContract do
   end
 
   defp empty_archive_hierarchy_stats do
-    %{added_hours: 0, updated_hours: 0, upserted_hours: 0}
+    %{
+      added_hours: 0,
+      updated_hours: 0,
+      upserted_hours: 0,
+      camera_index_flushes: 0,
+      camera_index_last_ms: 0,
+      camera_index_max_ms: 0,
+      camera_index_ms_total: 0,
+      volume_index_flushes: 0,
+      volume_index_last_ms: 0,
+      volume_index_max_ms: 0,
+      volume_index_ms_total: 0,
+      volume_index_skipped: 0
+    }
   end
 
   defp merge_archive_hierarchy_stats(left, right) do
     %{
-      added_hours: Map.get(left, :added_hours, 0) + Map.get(right, :added_hours, 0),
-      updated_hours: Map.get(left, :updated_hours, 0) + Map.get(right, :updated_hours, 0),
-      upserted_hours: Map.get(left, :upserted_hours, 0) + Map.get(right, :upserted_hours, 0)
+      added_hours: sum_stat(left, right, :added_hours),
+      updated_hours: sum_stat(left, right, :updated_hours),
+      upserted_hours: sum_stat(left, right, :upserted_hours),
+      camera_index_flushes: sum_stat(left, right, :camera_index_flushes),
+      camera_index_last_ms: last_stat(left, right, :camera_index_last_ms, :camera_index_flushes),
+      camera_index_max_ms: max_stat(left, right, :camera_index_max_ms),
+      camera_index_ms_total: sum_stat(left, right, :camera_index_ms_total),
+      volume_index_flushes: sum_stat(left, right, :volume_index_flushes),
+      volume_index_last_ms: last_stat(left, right, :volume_index_last_ms, :volume_index_flushes),
+      volume_index_max_ms: max_stat(left, right, :volume_index_max_ms),
+      volume_index_ms_total: sum_stat(left, right, :volume_index_ms_total),
+      volume_index_skipped: sum_stat(left, right, :volume_index_skipped)
     }
   end
+
+  defp sum_stat(left, right, key), do: int_stat(left, key) + int_stat(right, key)
+
+  defp max_stat(left, right, key), do: max(int_stat(left, key), int_stat(right, key))
+
+  defp last_stat(left, right, key, count_key) do
+    if int_stat(right, count_key) > 0 do
+      int_stat(right, key)
+    else
+      int_stat(left, key)
+    end
+  end
+
+  defp int_stat(stats, key) when is_map(stats) do
+    case Map.get(stats, key, 0) do
+      value when is_integer(value) -> value
+      _other -> 0
+    end
+  end
+
+  defp int_stat(_stats, _key), do: 0
 
   defp register_archive_segment_group(
          [%{target: %{volume: %Volume{} = volume} = target} | _] =

@@ -564,6 +564,9 @@
           ["Index pending", writeQueueIndexText(writeQueue.indexQueue)],
           ["Catalog pending", writeQueueCatalogText(writeQueue.catalogQueue)],
           ["Catalog flushes", writeQueueCatalogFlushText(writeQueue.catalogQueue)],
+          ["Catalog lock/write", writeQueueCatalogLockText(writeQueue.catalogQueue)],
+          ["CameraIndex", writeQueueCatalogCameraIndexText(writeQueue.catalogQueue)],
+          ["VolumeIndex", writeQueueCatalogVolumeIndexText(writeQueue.catalogQueue)],
           ["Failures", writeQueueFailuresText(writeQueue)]
         ]
       )
@@ -988,6 +991,38 @@
       queue.lastFlushMs != null ? `last ${formatMs(queue.lastFlushMs)}` : null,
       queue.maxFlushMs != null ? `max ${formatMs(queue.maxFlushMs)}` : null,
       queue.flushMsTotal != null ? `total ${formatMs(queue.flushMsTotal)}` : null
+    ].filter(Boolean).join(" · ");
+  }
+
+  function writeQueueCatalogLockText(queue) {
+    if (!queue) return "-";
+    return [
+      queue.catalogFlushLockWaitMs != null ? `lock wait ${formatMs(queue.catalogFlushLockWaitMs)}` : null,
+      queue.catalogFlushLockWaitMaxMs != null ? `max ${formatMs(queue.catalogFlushLockWaitMaxMs)}` : null,
+      queue.catalogFlushWriteMs != null ? `write ${formatMs(queue.catalogFlushWriteMs)}` : null,
+      queue.catalogFlushWriteMaxMs != null ? `write max ${formatMs(queue.catalogFlushWriteMaxMs)}` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function writeQueueCatalogCameraIndexText(queue) {
+    if (!queue) return "-";
+    return [
+      `${formatCount(queue.cameraIndexFlushes)} flushes`,
+      queue.cameraIndexLastMs != null ? `last ${formatMs(queue.cameraIndexLastMs)}` : null,
+      queue.cameraIndexMaxMs != null ? `max ${formatMs(queue.cameraIndexMaxMs)}` : null,
+      queue.cameraIndexTotalMs != null ? `total ${formatMs(queue.cameraIndexTotalMs)}` : null
+    ].filter(Boolean).join(" · ");
+  }
+
+  function writeQueueCatalogVolumeIndexText(queue) {
+    if (!queue) return "-";
+    return [
+      `${formatCount(queue.volumeIndexFlushes)} flushes`,
+      queue.volumeIndexLastMs != null ? `last ${formatMs(queue.volumeIndexLastMs)}` : null,
+      queue.volumeIndexMaxMs != null ? `max ${formatMs(queue.volumeIndexMaxMs)}` : null,
+      queue.volumeIndexTotalMs != null ? `total ${formatMs(queue.volumeIndexTotalMs)}` : null,
+      queue.volumeIndexSkipped != null ? `skipped ${formatCount(queue.volumeIndexSkipped)}` : null,
+      queue.volumeIndexNextDueMs != null ? `next ${formatMs(queue.volumeIndexNextDueMs)}` : null
     ].filter(Boolean).join(" · ");
   }
 

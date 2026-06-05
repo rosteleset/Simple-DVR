@@ -227,6 +227,21 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        last_flush_ms: 0,
        max_flush_ms: 0,
        flush_ms_total: 0,
+       last_lock_wait_ms: 0,
+       max_lock_wait_ms: 0,
+       lock_wait_ms_total: 0,
+       last_write_ms: 0,
+       max_write_ms: 0,
+       write_ms_total: 0,
+       camera_index_flushes: 0,
+       camera_index_last_ms: 0,
+       camera_index_max_ms: 0,
+       camera_index_ms_total: 0,
+       volume_index_flushes: 0,
+       volume_index_last_ms: 0,
+       volume_index_max_ms: 0,
+       volume_index_ms_total: 0,
+       volume_index_skipped: 0,
        failures: 0,
        last_heap_shrink_ms: nil,
        heap_shrink_timer_ref: nil
@@ -298,6 +313,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     pending = catalog_updates_pending(state.catalog_updates)
     active_pending = catalog_updates_pending(state.flush_inflight_updates)
     active_flush_ms = active_flush_ms(state)
+    now_ms = System.monotonic_time(:millisecond)
 
     {:reply,
      %{
@@ -315,11 +331,27 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        lastFlushMs: state.last_flush_ms,
        maxFlushMs: state.max_flush_ms,
        flushMsTotal: state.flush_ms_total,
+       catalogFlushLockWaitMs: state.last_lock_wait_ms,
+       catalogFlushLockWaitMaxMs: state.max_lock_wait_ms,
+       catalogFlushLockWaitMsTotal: state.lock_wait_ms_total,
+       catalogFlushWriteMs: state.last_write_ms,
+       catalogFlushWriteMaxMs: state.max_write_ms,
+       catalogFlushWriteMsTotal: state.write_ms_total,
+       cameraIndexFlushes: state.camera_index_flushes,
+       cameraIndexLastMs: state.camera_index_last_ms,
+       cameraIndexMaxMs: state.camera_index_max_ms,
+       cameraIndexTotalMs: state.camera_index_ms_total,
+       volumeIndexFlushes: state.volume_index_flushes,
+       volumeIndexLastMs: state.volume_index_last_ms,
+       volumeIndexMaxMs: state.volume_index_max_ms,
+       volumeIndexTotalMs: state.volume_index_ms_total,
+       volumeIndexSkipped: state.volume_index_skipped,
        activeFlushMs: active_flush_ms,
        catalogFlushMaxUpdates: state.catalog_flush_max_updates,
        catalogFlushShardMaxUpdates: catalog_flush_shard_max_updates(state),
        volumeIndexFlushMs: state.volume_index_flush_ms,
        lastVolumeIndexFlushMs: state.last_volume_index_flush_ms,
+       volumeIndexNextDueMs: volume_index_next_due_ms(state, now_ms),
        upsertedHours: state.upserted_hours,
        addedHours: state.added_hours,
        updatedHours: state.updated_hours,
@@ -498,6 +530,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       state
       |> cancel_catalog_flush_down()
       |> record_flush_duration()
+      |> record_catalog_phase_stats(stats)
       |> Map.merge(%{
         flush_task_pid: nil,
         flush_task_ref: nil,
@@ -576,6 +609,85 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
   defp record_flush_duration(state), do: state
 
+  defp record_catalog_phase_stats(state, stats) when is_map(stats) do
+    state
+    |> record_single_timing(
+      :last_lock_wait_ms,
+      :max_lock_wait_ms,
+      :lock_wait_ms_total,
+      stats,
+      :catalog_flush_lock_wait_ms
+    )
+    |> record_single_timing(
+      :last_write_ms,
+      :max_write_ms,
+      :write_ms_total,
+      stats,
+      :catalog_flush_write_ms
+    )
+    |> record_phase_stats(
+      :camera_index_flushes,
+      :camera_index_last_ms,
+      :camera_index_max_ms,
+      :camera_index_ms_total,
+      stats,
+      :camera_index_flushes,
+      :camera_index_last_ms,
+      :camera_index_max_ms,
+      :camera_index_ms_total
+    )
+    |> record_phase_stats(
+      :volume_index_flushes,
+      :volume_index_last_ms,
+      :volume_index_max_ms,
+      :volume_index_ms_total,
+      stats,
+      :volume_index_flushes,
+      :volume_index_last_ms,
+      :volume_index_max_ms,
+      :volume_index_ms_total
+    )
+    |> Map.update!(:volume_index_skipped, &(&1 + stat_int(stats, :volume_index_skipped)))
+  end
+
+  defp record_catalog_phase_stats(state, _stats), do: state
+
+  defp record_single_timing(state, last_key, max_key, total_key, stats, stat_key) do
+    elapsed_ms = stat_int(stats, stat_key)
+
+    state
+    |> Map.put(last_key, elapsed_ms)
+    |> Map.update!(max_key, &max(&1, elapsed_ms))
+    |> Map.update!(total_key, &(&1 + elapsed_ms))
+  end
+
+  defp record_phase_stats(
+         state,
+         count_key,
+         last_key,
+         max_key,
+         total_key,
+         stats,
+         stats_count_key,
+         stats_last_key,
+         stats_max_key,
+         stats_total_key
+       ) do
+    count = stat_int(stats, stats_count_key)
+
+    state =
+      Map.update!(state, count_key, &(&1 + count))
+
+    if count > 0 do
+      state
+      |> Map.put(last_key, stat_int(stats, stats_last_key))
+      |> Map.update!(max_key, &max(&1, stat_int(stats, stats_max_key)))
+      |> Map.update!(total_key, &(&1 + stat_int(stats, stats_total_key)))
+    else
+      state
+    end
+  end
+
   defp active_flush_ms(%{flush_inflight_started_ms: started_ms})
        when is_integer(started_ms) do
     max(System.monotonic_time(:millisecond) - started_ms, 0)
@@ -584,13 +696,38 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   defp active_flush_ms(_state), do: 0
 
   defp flush_catalog_updates_with_global_lock(updates) do
-    :global.trans(
-      {__MODULE__, :metadata_writer},
-      fn -> FileContract.flush_archive_catalog_updates_with_stats(updates) end,
-      [node()],
-      :infinity
-    )
+    started_ms = System.monotonic_time(:millisecond)
+    acquired_key = make_ref()
+
+    result =
+      :global.trans(
+        {__MODULE__, :metadata_writer},
+        fn ->
+          Process.put(acquired_key, System.monotonic_time(:millisecond))
+          FileContract.flush_archive_catalog_updates_with_stats(updates)
+        end,
+        [node()],
+        :infinity
+      )
+
+    finished_ms = System.monotonic_time(:millisecond)
+    acquired_ms = Process.delete(acquired_key)
+    put_catalog_flush_lock_timing(result, started_ms, acquired_ms, finished_ms)
   end
+
+  defp put_catalog_flush_lock_timing({:ok, stats}, started_ms, acquired_ms, finished_ms)
+       when is_map(stats) and is_integer(acquired_ms) do
+    lock_wait_ms = max(acquired_ms - started_ms, 0)
+    write_ms = max(finished_ms - acquired_ms, 0)
+
+    {:ok,
+     stats
+     |> Map.put(:catalog_flush_lock_wait_ms, lock_wait_ms)
+     |> Map.put(:catalog_flush_write_ms, write_ms)}
+  end
+
+  defp put_catalog_flush_lock_timing(result, _started_ms, _acquired_ms, _finished_ms),
+    do: result
 
   defp last_volume_index_flush_ms_after_success(_previous, started_ms, true), do: started_ms
   defp last_volume_index_flush_ms_after_success(previous, _started_ms, _include?), do: previous
@@ -669,6 +806,21 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
       true ->
         false
+    end
+  end
+
+  defp volume_index_next_due_ms(state, now_ms) do
+    interval_ms = Map.get(state, :volume_index_flush_ms, @volume_index_flush_ms)
+
+    cond do
+      not is_integer(interval_ms) or interval_ms <= 0 ->
+        0
+
+      is_nil(state.last_volume_index_flush_ms) ->
+        0
+
+      true ->
+        max(state.last_volume_index_flush_ms + interval_ms - now_ms, 0)
     end
   end
 
@@ -857,10 +1009,26 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       lastFlushMs: max_stats(stats, :lastFlushMs),
       maxFlushMs: max_stats(stats, :maxFlushMs),
       flushMsTotal: sum_stats(stats, :flushMsTotal),
+      catalogFlushLockWaitMs: max_stats(stats, :catalogFlushLockWaitMs),
+      catalogFlushLockWaitMaxMs: max_stats(stats, :catalogFlushLockWaitMaxMs),
+      catalogFlushLockWaitMsTotal: sum_stats(stats, :catalogFlushLockWaitMsTotal),
+      catalogFlushWriteMs: max_stats(stats, :catalogFlushWriteMs),
+      catalogFlushWriteMaxMs: max_stats(stats, :catalogFlushWriteMaxMs),
+      catalogFlushWriteMsTotal: sum_stats(stats, :catalogFlushWriteMsTotal),
+      cameraIndexFlushes: sum_stats(stats, :cameraIndexFlushes),
+      cameraIndexLastMs: max_stats(stats, :cameraIndexLastMs),
+      cameraIndexMaxMs: max_stats(stats, :cameraIndexMaxMs),
+      cameraIndexTotalMs: sum_stats(stats, :cameraIndexTotalMs),
+      volumeIndexFlushes: sum_stats(stats, :volumeIndexFlushes),
+      volumeIndexLastMs: max_stats(stats, :volumeIndexLastMs),
+      volumeIndexMaxMs: max_stats(stats, :volumeIndexMaxMs),
+      volumeIndexTotalMs: sum_stats(stats, :volumeIndexTotalMs),
+      volumeIndexSkipped: sum_stats(stats, :volumeIndexSkipped),
       activeFlushMs: max_stats(stats, :activeFlushMs),
       catalogFlushMaxUpdates: max_stats(stats, :catalogFlushMaxUpdates),
       catalogFlushShardMaxUpdates: max_stats(stats, :catalogFlushShardMaxUpdates),
       volumeIndexFlushMs: max_stats(stats, :volumeIndexFlushMs),
+      volumeIndexNextDueMs: min_stats(stats, :volumeIndexNextDueMs),
       shards: stats
     }
 
@@ -884,6 +1052,12 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     stats
     |> Enum.map(&int_stat(&1, key))
     |> Enum.max(fn -> 0 end)
+  end
+
+  defp min_stats(stats, key) do
+    stats
+    |> Enum.map(&int_stat(&1, key))
+    |> Enum.min(fn -> 0 end)
   end
 
   defp int_stat(stat, key) when is_map(stat) do

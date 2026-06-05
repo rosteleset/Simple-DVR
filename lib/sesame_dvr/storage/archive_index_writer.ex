@@ -17,14 +17,31 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
   def upsert_hours_with_stats(%Volume{} = volume, updates, opts \\ []) when is_list(updates) do
     updates = normalize_hour_updates(updates)
 
-    with {:ok, %{indexes: camera_indexes, stats: stats}} <-
-           CameraIndex.upsert_hours_with_stats(volume, updates, opts),
-         :ok <- maybe_upsert_volume_index(volume, camera_indexes, opts),
-         :ok <- maybe_upsert_legacy_global_catalog(volume, updates, opts) do
-      {:ok, stats}
+    if updates == [] do
+      {:ok, empty_hierarchy_stats()}
     else
-      {:error, _reason} = error -> error
-      :error -> {:error, :archive_index_failed}
+      case CameraIndex.upsert_hours_with_stats(volume, updates, opts) do
+        {:ok, %{indexes: camera_indexes, stats: camera_stats}} ->
+          volume_started_ms = monotonic_ms()
+
+          with {:ok, volume_stats} <- maybe_upsert_volume_index(volume, camera_indexes, opts),
+               :ok <- maybe_upsert_legacy_global_catalog(volume, updates, opts) do
+            {:ok,
+             merge_hierarchy_stats(
+               camera_stats,
+               put_volume_index_timing(volume_stats, volume_started_ms)
+             )}
+          else
+            {:error, _reason} = error -> error
+            :error -> {:error, :archive_index_failed}
+          end
+
+        {:error, _reason} = error ->
+          error
+
+        :error ->
+          {:error, :archive_index_failed}
+      end
     end
   end
 
@@ -133,7 +150,7 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
 
   defp maybe_upsert_volume_index(volume, camera_indexes, opts) do
     if Keyword.get(opts, :skip_volume_index, false) == true do
-      :ok
+      {:ok, %{volume_index_skipped: 1}}
     else
       do_upsert_volume_index(volume, camera_indexes, volume_index_opts(opts))
     end
@@ -141,11 +158,82 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
 
   defp do_upsert_volume_index(volume, camera_indexes, opts) do
     case VolumeIndex.upsert_cameras(volume, camera_indexes, opts) do
-      {:ok, _volume_index} -> :ok
+      {:ok, _volume_index} -> {:ok, %{volume_index_flushes: 1}}
       {:error, _reason} = error -> error
       :error -> {:error, :archive_index_failed}
     end
   end
+
+  defp put_volume_index_timing(%{volume_index_flushes: flushes} = stats, started_ms)
+       when is_integer(flushes) and flushes > 0 do
+    elapsed_ms = elapsed_ms(started_ms)
+
+    stats
+    |> Map.put(:volume_index_last_ms, elapsed_ms)
+    |> Map.put(:volume_index_max_ms, elapsed_ms)
+    |> Map.put(:volume_index_ms_total, elapsed_ms)
+  end
+
+  defp put_volume_index_timing(stats, _started_ms), do: stats
+
+  defp empty_hierarchy_stats do
+    %{
+      added_hours: 0,
+      updated_hours: 0,
+      upserted_hours: 0,
+      camera_index_flushes: 0,
+      camera_index_last_ms: 0,
+      camera_index_max_ms: 0,
+      camera_index_ms_total: 0,
+      volume_index_flushes: 0,
+      volume_index_last_ms: 0,
+      volume_index_max_ms: 0,
+      volume_index_ms_total: 0,
+      volume_index_skipped: 0
+    }
+  end
+
+  defp merge_hierarchy_stats(left, right) do
+    %{
+      added_hours: sum_stat(left, right, :added_hours),
+      updated_hours: sum_stat(left, right, :updated_hours),
+      upserted_hours: sum_stat(left, right, :upserted_hours),
+      camera_index_flushes: sum_stat(left, right, :camera_index_flushes),
+      camera_index_last_ms: last_stat(left, right, :camera_index_last_ms, :camera_index_flushes),
+      camera_index_max_ms: max_stat(left, right, :camera_index_max_ms),
+      camera_index_ms_total: sum_stat(left, right, :camera_index_ms_total),
+      volume_index_flushes: sum_stat(left, right, :volume_index_flushes),
+      volume_index_last_ms: last_stat(left, right, :volume_index_last_ms, :volume_index_flushes),
+      volume_index_max_ms: max_stat(left, right, :volume_index_max_ms),
+      volume_index_ms_total: sum_stat(left, right, :volume_index_ms_total),
+      volume_index_skipped: sum_stat(left, right, :volume_index_skipped)
+    }
+  end
+
+  defp sum_stat(left, right, key), do: int_stat(left, key) + int_stat(right, key)
+
+  defp max_stat(left, right, key), do: max(int_stat(left, key), int_stat(right, key))
+
+  defp last_stat(left, right, key, count_key) do
+    if int_stat(right, count_key) > 0 do
+      int_stat(right, key)
+    else
+      int_stat(left, key)
+    end
+  end
+
+  defp int_stat(stats, key) when is_map(stats) do
+    case Map.get(stats, key, 0) do
+      value when is_integer(value) -> value
+      _other -> 0
+    end
+  end
+
+  defp int_stat(_stats, _key), do: 0
+
+  defp monotonic_ms, do: System.monotonic_time(:millisecond)
+
+  defp elapsed_ms(started_ms), do: max(monotonic_ms() - started_ms, 0)
 
   defp volume_index_opts(opts) do
     case Keyword.get(opts, :volume_index_writer_id) do

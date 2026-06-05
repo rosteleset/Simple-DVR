@@ -383,11 +383,30 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
              lastFlushMs: 0,
              maxFlushMs: 0,
              flushMsTotal: 0,
+             catalogFlushLockWaitMs: 0,
+             catalogFlushLockWaitMaxMs: 0,
+             catalogFlushLockWaitMsTotal: 0,
+             catalogFlushWriteMs: 0,
+             catalogFlushWriteMaxMs: 0,
+             catalogFlushWriteMsTotal: 0,
+             cameraIndexFlushes: 0,
+             cameraIndexLastMs: 0,
+             cameraIndexMaxMs: 0,
+             cameraIndexTotalMs: 0,
+             volumeIndexFlushes: 0,
+             volumeIndexLastMs: 0,
+             volumeIndexMaxMs: 0,
+             volumeIndexTotalMs: 0,
+             volumeIndexSkipped: 0,
              activeFlushMs: 0,
              catalogFlushMaxUpdates: 1_000,
              catalogFlushShardMaxUpdates: 1_000,
-             volumeIndexFlushMs: 3_600_000
+             volumeIndexFlushMs: 3_600_000,
+             volumeIndexNextDueMs: next_due_ms
            } = GenServer.call(pid, :stats)
+
+    assert is_integer(next_due_ms)
+    assert next_due_ms >= 0
   end
 
   test "catalog queue flushes when distinct update threshold is reached" do
@@ -461,6 +480,17 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     assert is_integer(stats.flushMsTotal)
     assert stats.maxFlushMs >= stats.lastFlushMs
     assert stats.flushMsTotal >= stats.lastFlushMs
+    assert stats.catalogFlushLockWaitMsTotal >= stats.catalogFlushLockWaitMs
+    assert stats.catalogFlushWriteMsTotal >= stats.catalogFlushWriteMs
+    assert stats.cameraIndexFlushes >= 1
+    assert stats.cameraIndexTotalMs >= stats.cameraIndexLastMs
+    assert stats.cameraIndexMaxMs >= stats.cameraIndexLastMs
+    assert stats.volumeIndexFlushes >= 1
+    assert stats.volumeIndexTotalMs >= stats.volumeIndexLastMs
+    assert stats.volumeIndexMaxMs >= stats.volumeIndexLastMs
+    assert stats.volumeIndexSkipped == 0
+    assert is_integer(stats.volumeIndexNextDueMs)
+    assert stats.volumeIndexNextDueMs >= 0
 
     assert_camera_index_ready(volume, "cam-threshold-1", "2024/06/15/19")
     assert_camera_index_ready(volume, "cam-threshold-2", "2024/06/15/19")

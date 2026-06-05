@@ -655,6 +655,8 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   defp upsert_camera_hours_with_stats(volume, camera_name, updates, opts) do
+    started_ms = System.monotonic_time(:millisecond)
+
     index =
       case load(volume, camera_name, opts) do
         {:ok, index} -> index
@@ -711,13 +713,33 @@ defmodule SesameDvr.Storage.CameraIndex do
     }
 
     case save(volume, camera_name, index, opts) do
-      {:ok, index} -> {:ok, index, stats}
+      {:ok, index} -> {:ok, index, put_upsert_timing(stats, started_ms)}
       {:error, _reason} = error -> error
       :error -> :error
     end
   end
 
-  defp empty_upsert_stats, do: %{added_hours: 0, updated_hours: 0, upserted_hours: 0}
+  defp empty_upsert_stats do
+    %{
+      added_hours: 0,
+      updated_hours: 0,
+      upserted_hours: 0,
+      camera_index_flushes: 0,
+      camera_index_last_ms: 0,
+      camera_index_max_ms: 0,
+      camera_index_ms_total: 0
+    }
+  end
+
+  defp put_upsert_timing(stats, started_ms) do
+    elapsed_ms = max(System.monotonic_time(:millisecond) - started_ms, 0)
+
+    stats
+    |> Map.put(:camera_index_flushes, 1)
+    |> Map.put(:camera_index_last_ms, elapsed_ms)
+    |> Map.put(:camera_index_max_ms, elapsed_ms)
+    |> Map.put(:camera_index_ms_total, elapsed_ms)
+  end
 
   defp maybe_repair_rebuilt_writer_indexes(volume, camera_name, index, opts) do
     if Keyword.get(opts, :repair_writer_placement_bytes, true) do
@@ -887,11 +909,36 @@ defmodule SesameDvr.Storage.CameraIndex do
 
   defp merge_upsert_stats(left, right) do
     %{
-      added_hours: Map.get(left, :added_hours, 0) + Map.get(right, :added_hours, 0),
-      updated_hours: Map.get(left, :updated_hours, 0) + Map.get(right, :updated_hours, 0),
-      upserted_hours: Map.get(left, :upserted_hours, 0) + Map.get(right, :upserted_hours, 0)
+      added_hours: sum_stat(left, right, :added_hours),
+      updated_hours: sum_stat(left, right, :updated_hours),
+      upserted_hours: sum_stat(left, right, :upserted_hours),
+      camera_index_flushes: sum_stat(left, right, :camera_index_flushes),
+      camera_index_last_ms: last_stat(left, right, :camera_index_last_ms, :camera_index_flushes),
+      camera_index_max_ms: max_stat(left, right, :camera_index_max_ms),
+      camera_index_ms_total: sum_stat(left, right, :camera_index_ms_total)
     }
   end
+
+  defp sum_stat(left, right, key), do: int_stat(left, key) + int_stat(right, key)
+
+  defp max_stat(left, right, key), do: max(int_stat(left, key), int_stat(right, key))
+
+  defp last_stat(left, right, key, count_key) do
+    if int_stat(right, count_key) > 0 do
+      int_stat(right, key)
+    else
+      int_stat(left, key)
+    end
+  end
+
+  defp int_stat(stats, key) when is_map(stats) do
+    case Map.get(stats, key, 0) do
+      value when is_integer(value) -> value
+      _other -> 0
+    end
+  end
+
+  defp int_stat(_stats, _key), do: 0
 
   defp put_camera_totals(index, hours) do
     totals = hour_totals(hours)
