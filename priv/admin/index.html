@@ -676,6 +676,62 @@
                   <div class="chart-note" id="history-beam-breakdown-note">-</div>
                 </div>
 
+                <div class="chart-card" data-debug-ui="retention-wal" hidden>
+                  <div class="chart-card-head">
+                    <div class="chart-title">
+                      <span class="chart-icon is-ingest-pipeline">▧</span>
+                      <h3>Ingest pipeline</h3>
+                    </div>
+                    <div class="chart-values">
+                      <span class="chart-value is-ingest-stage-proc"><strong id="history-ingest-pipeline-process-current">-</strong><small>proc</small></span>
+                      <span class="chart-value is-ingest-stage-write"><strong id="history-ingest-pipeline-write-current">-</strong><small>mux/write</small></span>
+                      <span class="chart-value is-ingest-stage-broker"><strong id="history-ingest-pipeline-broker-current">-</strong><small>broker</small></span>
+                    </div>
+                  </div>
+                  <canvas id="ingest-pipeline-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-ingest-stage-read">read</span>
+                    <span class="legend-item is-ingest-stage-proc">proc</span>
+                    <span class="legend-item is-ingest-stage-ts">ts</span>
+                    <span class="legend-item is-ingest-stage-write">mux/write</span>
+                    <span class="legend-item is-ingest-stage-broker">broker</span>
+                    <span class="legend-item is-ingest-stage-direct">direct</span>
+                    <span class="legend-item is-ingest-stage-bsf">bsf</span>
+                    <span class="legend-item is-ingest-stage-aac">aac</span>
+                    <span class="legend-item is-ingest-stage-rtc">rtc</span>
+                  </div>
+                  <div class="chart-note" id="history-ingest-pipeline-note">-</div>
+                </div>
+
+                <div class="chart-card" data-debug-ui="retention-wal" hidden>
+                  <div class="chart-card-head">
+                    <div class="chart-title">
+                      <span class="chart-icon is-ingest-pipeline">▧</span>
+                      <h3>Direct ingest archive</h3>
+                    </div>
+                    <div class="chart-values">
+                      <span class="chart-value is-ingest-stage-write"><strong id="history-ingest-direct-mux-current">-</strong><small>mux1</small></span>
+                      <span class="chart-value is-ingest-stage-direct"><strong id="history-ingest-direct-write-current">-</strong><small>write</small></span>
+                      <span class="chart-value is-ingest-stage-broker"><strong id="history-ingest-direct-patch-current">-</strong><small>patch</small></span>
+                    </div>
+                  </div>
+                  <canvas id="ingest-direct-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-ingest-stage-read">open</span>
+                    <span class="legend-item is-ingest-stage-ts">out open</span>
+                    <span class="legend-item is-ingest-stage-proc">header</span>
+                    <span class="legend-item is-ingest-stage-bsf">reorder</span>
+                    <span class="legend-item is-ingest-stage-write">mux1</span>
+                    <span class="legend-item is-ingest-stage-broker">muxN</span>
+                    <span class="legend-item is-ingest-stage-aac">fallback</span>
+                    <span class="legend-item is-ingest-stage-direct">write</span>
+                    <span class="legend-item is-ingest-stage-rtc">trailer</span>
+                    <span class="legend-item is-ingest-stage-patch">patch</span>
+                    <span class="legend-item is-ingest-stage-rename">rename</span>
+                  </div>
+                  <div class="chart-note" id="history-ingest-direct-note">-</div>
+                </div>
+
                 <div class="chart-card">
                   <div class="chart-card-head">
                     <div class="chart-title">

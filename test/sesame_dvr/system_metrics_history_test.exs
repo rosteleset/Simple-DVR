@@ -47,7 +47,28 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           totalArchiveTargetWaitMsPerSecond: 240.0,
           totalArchiveTargetAvgWaitMs: 20.0,
           totalArchiveTargetTimeoutsPerSecond: 0.5,
-          archiveTargetMaxWaitMs: 55.0
+          archiveTargetMaxWaitMs: 55.0,
+          totalInputReadMsPerSecond: 100.0,
+          totalPacketProcessMsPerSecond: 200.0,
+          totalTimestampNormalizeMsPerSecond: 30.0,
+          totalWritePacketMsPerSecond: 400.0,
+          totalBitstreamFilterMsPerSecond: 170.0,
+          totalAudioTranscodeMsPerSecond: 180.0,
+          totalWebrtcBroadcastMsPerSecond: 190.0,
+          totalArchiveTargetMkdirMsPerSecond: 20.0,
+          totalArchiveCommitNotifyMsPerSecond: 30.0,
+          totalDirectSegmentOpenMsPerSecond: 50.0,
+          totalDirectOutputOpenMsPerSecond: 70.0,
+          totalDirectWriteHeaderMsPerSecond: 80.0,
+          totalDirectSegmentCloseMsPerSecond: 60.0,
+          totalDirectReorderMsPerSecond: 90.0,
+          totalDirectOutputWriteMsPerSecond: 100.0,
+          totalDirectMuxSingleStreamMsPerSecond: 110.0,
+          totalDirectMuxFastMultiStreamMsPerSecond: 120.0,
+          totalDirectMuxReorderFallbackMsPerSecond: 130.0,
+          totalDirectWriteTrailerMsPerSecond: 140.0,
+          totalDirectMp4PatchMsPerSecond: 150.0,
+          totalDirectRenameMsPerSecond: 160.0
         }
       },
       memory: %{
@@ -210,6 +231,28 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.writeQueueTargetAvgWaitMs == 20.0
     assert sample.writeQueueTargetMaxWaitMs == 55.0
     assert sample.writeQueueTargetTimeoutsPerSecond == 0.5
+    assert sample.ingestAvgInputReadMsPerSecond == 10.0
+    assert sample.ingestAvgPacketProcessMsPerSecond == 20.0
+    assert sample.ingestAvgTimestampNormalizeMsPerSecond == 3.0
+    assert sample.ingestAvgWritePacketMsPerSecond == 40.0
+    assert sample.ingestAvgBitstreamFilterMsPerSecond == 17.0
+    assert sample.ingestAvgAudioTranscodeMsPerSecond == 18.0
+    assert sample.ingestAvgWebrtcBroadcastMsPerSecond == 19.0
+    assert sample.ingestAvgArchiveTargetWaitMsPerSecond == 24.0
+    assert sample.ingestAvgArchiveTargetMkdirMsPerSecond == 2.0
+    assert sample.ingestAvgArchiveCommitNotifyMsPerSecond == 3.0
+    assert sample.ingestAvgDirectSegmentOpenMsPerSecond == 5.0
+    assert sample.ingestAvgDirectOutputOpenMsPerSecond == 7.0
+    assert sample.ingestAvgDirectWriteHeaderMsPerSecond == 8.0
+    assert sample.ingestAvgDirectSegmentCloseMsPerSecond == 6.0
+    assert sample.ingestAvgDirectReorderMsPerSecond == 9.0
+    assert sample.ingestAvgDirectOutputWriteMsPerSecond == 10.0
+    assert sample.ingestAvgDirectMuxSingleStreamMsPerSecond == 11.0
+    assert sample.ingestAvgDirectMuxFastMultiStreamMsPerSecond == 12.0
+    assert sample.ingestAvgDirectMuxReorderFallbackMsPerSecond == 13.0
+    assert sample.ingestAvgDirectWriteTrailerMsPerSecond == 14.0
+    assert sample.ingestAvgDirectMp4PatchMsPerSecond == 15.0
+    assert sample.ingestAvgDirectRenameMsPerSecond == 16.0
     assert sample.writeQueueTargetMailboxPending == 4
     assert sample.writeQueueTargetMaxMailboxPending == 7
     assert sample.writeQueueCommitPending == 5

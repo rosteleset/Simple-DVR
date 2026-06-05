@@ -690,6 +690,11 @@ tr:last-child td {
   color: #2aa876;
 }
 
+.chart-icon.is-ingest-pipeline {
+  background: #fff4e6;
+  color: #e06b2f;
+}
+
 .chart-values {
   min-width: 0;
   max-width: 100%;
@@ -735,6 +740,22 @@ tr:last-child td {
 
 .chart-value.is-ingest-cpu strong {
   color: #e06b2f;
+}
+
+.chart-value.is-ingest-stage-proc strong {
+  color: #252a30;
+}
+
+.chart-value.is-ingest-stage-write strong {
+  color: #e06b2f;
+}
+
+.chart-value.is-ingest-stage-broker strong {
+  color: #b96500;
+}
+
+.chart-value.is-ingest-stage-direct strong {
+  color: #7c5cff;
 }
 
 .chart-value.is-onvif-cpu strong {
@@ -1083,6 +1104,50 @@ body.chart-fullscreen-open {
   color: #d6534a;
 }
 
+.legend-item.is-ingest-stage-read {
+  color: #4f7cff;
+}
+
+.legend-item.is-ingest-stage-proc {
+  color: #252a30;
+}
+
+.legend-item.is-ingest-stage-ts {
+  color: #0f9d58;
+}
+
+.legend-item.is-ingest-stage-write {
+  color: #e06b2f;
+}
+
+.legend-item.is-ingest-stage-broker {
+  color: #b96500;
+}
+
+.legend-item.is-ingest-stage-direct {
+  color: #7c5cff;
+}
+
+.legend-item.is-ingest-stage-bsf {
+  color: #007c89;
+}
+
+.legend-item.is-ingest-stage-aac {
+  color: #d6534a;
+}
+
+.legend-item.is-ingest-stage-rtc {
+  color: #667079;
+}
+
+.legend-item.is-ingest-stage-patch {
+  color: #c1964e;
+}
+
+.legend-item.is-ingest-stage-rename {
+  color: #8b949e;
+}
+
 .chart-meter {
   min-width: 0;
   max-width: 100%;
@@ -1268,7 +1333,6 @@ button.square-icon-btn:disabled {
   .metric-grid {
     grid-template-columns: 1fr;
   }
-
   .dashboard-chart-grid,
   .chart-card {
     width: 100%;

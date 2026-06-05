@@ -57,6 +57,16 @@
     historyWriteQueueTargetWaitCurrent: document.getElementById("history-write-queue-target-wait-current"),
     historyWriteQueueTargetMailboxCurrent: document.getElementById("history-write-queue-target-mailbox-current"),
     historyWriteQueueCommitPendingCurrent: document.getElementById("history-write-queue-commit-pending-current"),
+    historyIngestPipelineChart: document.getElementById("ingest-pipeline-history-chart"),
+    historyIngestDirectChart: document.getElementById("ingest-direct-history-chart"),
+    historyIngestPipelineProcessCurrent: document.getElementById("history-ingest-pipeline-process-current"),
+    historyIngestPipelineWriteCurrent: document.getElementById("history-ingest-pipeline-write-current"),
+    historyIngestPipelineBrokerCurrent: document.getElementById("history-ingest-pipeline-broker-current"),
+    historyIngestDirectMuxCurrent: document.getElementById("history-ingest-direct-mux-current"),
+    historyIngestDirectWriteCurrent: document.getElementById("history-ingest-direct-write-current"),
+    historyIngestDirectPatchCurrent: document.getElementById("history-ingest-direct-patch-current"),
+    historyIngestPipelineNote: document.getElementById("history-ingest-pipeline-note"),
+    historyIngestDirectNote: document.getElementById("history-ingest-direct-note"),
     historyStorageTotalCurrent: document.getElementById("history-storage-total-current"),
     historyStorageUsedCurrent: document.getElementById("history-storage-used-current"),
     historyStorageMaxUsedCurrent: document.getElementById("history-storage-max-used-current"),
@@ -355,6 +365,12 @@
     setText(els.historyWriteQueueTargetWaitCurrent, formatMs(latest.writeQueueTargetAvgWaitMs));
     setText(els.historyWriteQueueTargetMailboxCurrent, formatCount(latest.writeQueueTargetMailboxPending));
     setText(els.historyWriteQueueCommitPendingCurrent, formatCount(latest.writeQueueCommitPending));
+    setText(els.historyIngestPipelineProcessCurrent, formatMsPerSecond(latest.ingestAvgPacketProcessMsPerSecond));
+    setText(els.historyIngestPipelineWriteCurrent, formatMsPerSecond(latest.ingestAvgWritePacketMsPerSecond));
+    setText(els.historyIngestPipelineBrokerCurrent, formatMsPerSecond(latest.ingestAvgArchiveTargetWaitMsPerSecond));
+    setText(els.historyIngestDirectMuxCurrent, formatMsPerSecond(latest.ingestAvgDirectMuxSingleStreamMsPerSecond));
+    setText(els.historyIngestDirectWriteCurrent, formatMsPerSecond(latest.ingestAvgDirectOutputWriteMsPerSecond));
+    setText(els.historyIngestDirectPatchCurrent, formatMsPerSecond(latest.ingestAvgDirectMp4PatchMsPerSecond));
     setText(els.historyStorageTotalCurrent, formatBytes(latest.storageTotalBytes));
     setText(els.historyStorageUsedCurrent, formatBytes(historyStorageUsedBytes(latest)));
     setText(els.historyStorageMaxUsedCurrent, formatPercent(latest.storageMaxVolumeUsedPercent));
@@ -378,6 +394,8 @@
     setText(els.historyDiskFlowNote, historyDiskFlowNote(latest));
     setText(els.historyDeleteQueueNote, historyDeleteQueueNote(latest));
     setText(els.historyWriteQueueNote, historyWriteQueueNote(latest));
+    setText(els.historyIngestPipelineNote, historyIngestPipelineNote(latest));
+    setText(els.historyIngestDirectNote, historyIngestDirectNote(latest));
     setText(els.historyStoragePressureNote, historyStoragePressureNote(latest));
     setText(els.historyStreamCountNote, historyStreamCountNote(latest));
 
@@ -443,6 +461,14 @@
         { key: "writeQueueCatalogPending", label: "Catalog pending", color: "#8b949e", format: formatCount },
         { key: "writeQueueTargetTimeoutsPerSecond", label: "Timeouts/s", color: "#d6534a", format: formatNumber, dash: [5, 4] }
       ]
+    });
+    drawTimeChart(els.historyIngestPipelineChart, samples, {
+      unit: "ms/s avg",
+      series: historyIngestPipelineSeries()
+    });
+    drawTimeChart(els.historyIngestDirectChart, samples, {
+      unit: "ms/s avg",
+      series: historyIngestDirectSeries()
     });
     drawTimeChart(els.storagePressureHistoryChart, samples, {
       unit: "TB / %",
@@ -1214,6 +1240,62 @@
     const nginx = numberOrNull(row && row.nginxCpuPercent);
     if (total == null) return null;
     return clamp(total - (service || 0) - (nginx || 0), 0, 100);
+  }
+
+  function historyIngestPipelineSeries() {
+    return [
+      { key: "ingestAvgInputReadMsPerSecond", label: "read", color: "#4f7cff", format: formatMsPerSecond },
+      { key: "ingestAvgPacketProcessMsPerSecond", label: "proc", color: "#252a30", format: formatMsPerSecond },
+      { key: "ingestAvgTimestampNormalizeMsPerSecond", label: "ts", color: "#0f9d58", format: formatMsPerSecond },
+      { key: "ingestAvgWritePacketMsPerSecond", label: "mux/write", color: "#e06b2f", format: formatMsPerSecond },
+      { key: "ingestAvgArchiveTargetWaitMsPerSecond", label: "broker", color: "#b96500", format: formatMsPerSecond },
+      { label: "direct", color: "#7c5cff", value: historyIngestDirectSegmentAvg, format: formatMsPerSecond },
+      { key: "ingestAvgBitstreamFilterMsPerSecond", label: "bsf", color: "#007c89", format: formatMsPerSecond },
+      { key: "ingestAvgAudioTranscodeMsPerSecond", label: "aac", color: "#d6534a", format: formatMsPerSecond },
+      { key: "ingestAvgWebrtcBroadcastMsPerSecond", label: "rtc", color: "#667079", format: formatMsPerSecond }
+    ];
+  }
+
+  function historyIngestDirectSeries() {
+    return [
+      { key: "ingestAvgDirectSegmentOpenMsPerSecond", label: "open", color: "#4f7cff", format: formatMsPerSecond },
+      { key: "ingestAvgDirectOutputOpenMsPerSecond", label: "out open", color: "#0f9d58", format: formatMsPerSecond },
+      { key: "ingestAvgDirectWriteHeaderMsPerSecond", label: "header", color: "#252a30", format: formatMsPerSecond },
+      { key: "ingestAvgDirectReorderMsPerSecond", label: "reorder", color: "#007c89", format: formatMsPerSecond },
+      { key: "ingestAvgDirectMuxSingleStreamMsPerSecond", label: "mux1", color: "#e06b2f", format: formatMsPerSecond },
+      { key: "ingestAvgDirectMuxFastMultiStreamMsPerSecond", label: "muxN", color: "#b96500", format: formatMsPerSecond },
+      { key: "ingestAvgDirectMuxReorderFallbackMsPerSecond", label: "fallback", color: "#d6534a", format: formatMsPerSecond },
+      { key: "ingestAvgDirectOutputWriteMsPerSecond", label: "write", color: "#7c5cff", format: formatMsPerSecond },
+      { key: "ingestAvgDirectWriteTrailerMsPerSecond", label: "trailer", color: "#667079", format: formatMsPerSecond },
+      { key: "ingestAvgDirectMp4PatchMsPerSecond", label: "patch", color: "#c1964e", format: formatMsPerSecond },
+      { key: "ingestAvgDirectRenameMsPerSecond", label: "rename", color: "#8b949e", format: formatMsPerSecond }
+    ];
+  }
+
+  function historyIngestDirectSegmentAvg(row) {
+    return sumNumbers([
+      row && row.ingestAvgDirectSegmentOpenMsPerSecond,
+      row && row.ingestAvgDirectSegmentCloseMsPerSecond
+    ]);
+  }
+
+  function historyIngestPipelineNote(row) {
+    return historySeriesNote(row, historyIngestPipelineSeries());
+  }
+
+  function historyIngestDirectNote(row) {
+    return historySeriesNote(row, historyIngestDirectSeries());
+  }
+
+  function historySeriesNote(row, series) {
+    const parts = series
+      .map((item) => {
+        const value = chartRawValue(row || {}, item);
+        return Number.isFinite(value) ? `${item.label} ${formatMsPerSecond(value)}` : null;
+      })
+      .filter(Boolean);
+
+    return parts.length === 0 ? "-" : parts.join(" · ");
   }
 
   function historyDvrMemoryBytes(row) {

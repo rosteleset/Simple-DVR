@@ -92,6 +92,28 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "ingestRunningStreams",
                  "ingestSampledCpuStreams",
                  "ingestUnknownCpuStreams",
+                 "ingestAvgArchiveCommitNotifyMsPerSecond",
+                 "ingestAvgArchiveTargetMkdirMsPerSecond",
+                 "ingestAvgArchiveTargetWaitMsPerSecond",
+                 "ingestAvgAudioTranscodeMsPerSecond",
+                 "ingestAvgBitstreamFilterMsPerSecond",
+                 "ingestAvgDirectMp4PatchMsPerSecond",
+                 "ingestAvgDirectMuxFastMultiStreamMsPerSecond",
+                 "ingestAvgDirectMuxReorderFallbackMsPerSecond",
+                 "ingestAvgDirectMuxSingleStreamMsPerSecond",
+                 "ingestAvgDirectOutputOpenMsPerSecond",
+                 "ingestAvgDirectOutputWriteMsPerSecond",
+                 "ingestAvgDirectRenameMsPerSecond",
+                 "ingestAvgDirectReorderMsPerSecond",
+                 "ingestAvgDirectSegmentCloseMsPerSecond",
+                 "ingestAvgDirectSegmentOpenMsPerSecond",
+                 "ingestAvgDirectWriteHeaderMsPerSecond",
+                 "ingestAvgDirectWriteTrailerMsPerSecond",
+                 "ingestAvgInputReadMsPerSecond",
+                 "ingestAvgPacketProcessMsPerSecond",
+                 "ingestAvgTimestampNormalizeMsPerSecond",
+                 "ingestAvgWebrtcBroadcastMsPerSecond",
+                 "ingestAvgWritePacketMsPerSecond",
                  "dvrMemoryBytes",
                  "memoryPercent",
                  "memoryTotalBytes",
@@ -333,6 +355,50 @@ defmodule SesameDvr.SystemMetricsHistory do
       ingestNativeThreadStreams: get_in_map(ingest_profile, [:summary, :nativeThreadStreams]),
       ingestProcessStreams: get_in_map(ingest_profile, [:summary, :processStreams]),
       ingestUnknownCpuStreams: get_in_map(ingest_profile, [:summary, :unknownCpuStreams]),
+      ingestAvgInputReadMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalInputReadMsPerSecond),
+      ingestAvgPacketProcessMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalPacketProcessMsPerSecond),
+      ingestAvgTimestampNormalizeMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalTimestampNormalizeMsPerSecond),
+      ingestAvgWritePacketMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalWritePacketMsPerSecond),
+      ingestAvgBitstreamFilterMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalBitstreamFilterMsPerSecond),
+      ingestAvgAudioTranscodeMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalAudioTranscodeMsPerSecond),
+      ingestAvgWebrtcBroadcastMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalWebrtcBroadcastMsPerSecond),
+      ingestAvgArchiveTargetWaitMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalArchiveTargetWaitMsPerSecond),
+      ingestAvgArchiveTargetMkdirMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalArchiveTargetMkdirMsPerSecond),
+      ingestAvgArchiveCommitNotifyMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalArchiveCommitNotifyMsPerSecond),
+      ingestAvgDirectSegmentOpenMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectSegmentOpenMsPerSecond),
+      ingestAvgDirectOutputOpenMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectOutputOpenMsPerSecond),
+      ingestAvgDirectWriteHeaderMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectWriteHeaderMsPerSecond),
+      ingestAvgDirectSegmentCloseMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectSegmentCloseMsPerSecond),
+      ingestAvgDirectReorderMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectReorderMsPerSecond),
+      ingestAvgDirectOutputWriteMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectOutputWriteMsPerSecond),
+      ingestAvgDirectMuxSingleStreamMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxSingleStreamMsPerSecond),
+      ingestAvgDirectMuxFastMultiStreamMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxFastMultiStreamMsPerSecond),
+      ingestAvgDirectMuxReorderFallbackMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxReorderFallbackMsPerSecond),
+      ingestAvgDirectWriteTrailerMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectWriteTrailerMsPerSecond),
+      ingestAvgDirectMp4PatchMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectMp4PatchMsPerSecond),
+      ingestAvgDirectRenameMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectRenameMsPerSecond),
       memoryPercent: percent(map_value(memory, :usedBytes), map_value(memory, :totalBytes)),
       memoryUsedBytes: map_value(memory, :usedBytes),
       memoryTotalBytes: map_value(memory, :totalBytes),
@@ -856,6 +922,28 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingestRunningStreams: nil,
         ingestSampledCpuStreams: nil,
         ingestUnknownCpuStreams: nil,
+        ingestAvgArchiveCommitNotifyMsPerSecond: nil,
+        ingestAvgArchiveTargetMkdirMsPerSecond: nil,
+        ingestAvgArchiveTargetWaitMsPerSecond: nil,
+        ingestAvgAudioTranscodeMsPerSecond: nil,
+        ingestAvgBitstreamFilterMsPerSecond: nil,
+        ingestAvgDirectMp4PatchMsPerSecond: nil,
+        ingestAvgDirectMuxFastMultiStreamMsPerSecond: nil,
+        ingestAvgDirectMuxReorderFallbackMsPerSecond: nil,
+        ingestAvgDirectMuxSingleStreamMsPerSecond: nil,
+        ingestAvgDirectOutputOpenMsPerSecond: nil,
+        ingestAvgDirectOutputWriteMsPerSecond: nil,
+        ingestAvgDirectRenameMsPerSecond: nil,
+        ingestAvgDirectReorderMsPerSecond: nil,
+        ingestAvgDirectSegmentCloseMsPerSecond: nil,
+        ingestAvgDirectSegmentOpenMsPerSecond: nil,
+        ingestAvgDirectWriteHeaderMsPerSecond: nil,
+        ingestAvgDirectWriteTrailerMsPerSecond: nil,
+        ingestAvgInputReadMsPerSecond: nil,
+        ingestAvgPacketProcessMsPerSecond: nil,
+        ingestAvgTimestampNormalizeMsPerSecond: nil,
+        ingestAvgWebrtcBroadcastMsPerSecond: nil,
+        ingestAvgWritePacketMsPerSecond: nil,
         dvrMemoryBytes: nil,
         beamRuntimeBytes: nil,
         beamCpuCorePercent: nil,
@@ -1086,6 +1174,15 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp service_component_without(value, _subtract), do: value
+
+  defp ingest_avg_ms_per_second(ingest_profile, total_key) do
+    total = number_value(get_in_map(ingest_profile, [:summary, total_key]))
+    running_streams = number_value(get_in_map(ingest_profile, [:summary, :runningStreams]))
+
+    if is_number(total) and is_number(running_streams) and running_streams > 0 do
+      total / running_streams
+    end
+  end
 
   defp host_other_cpu_percent(cpu_percent, components)
        when is_number(cpu_percent) and is_list(components) do
