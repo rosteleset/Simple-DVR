@@ -2145,6 +2145,101 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert File.exists?(VolumeIndex.path(volume, writer_id: writer_id))
   end
 
+  test "compactor accepts camera placement that covers WAL mutation but not latest hour", %{
+    root: root
+  } do
+    start_supervised!({IndexWal, root: root, shard_count: 1})
+
+    volume = %Volume{
+      id: "archive-compact-snapshot-camera-stale-current-hour",
+      root: Path.join(root, "volume-snapshot-camera-stale-current-hour")
+    }
+
+    camera_name = "cam-snapshot-camera-stale-current-hour"
+    hour_key = "2026/06/03/10"
+    first_unix_ms = DateTime.to_unix(~U[2026-06-03 10:00:00Z], :millisecond)
+    second_unix_ms = first_unix_ms + 4_000
+    first_filename = "#{first_unix_ms}.fmp4"
+    second_filename = "#{second_unix_ms}.fmp4"
+    hour_path = Path.join([volume.root, "segments", camera_name, hour_key])
+    writer_id = HourIndex.writer_id_for_volume(volume)
+
+    assert {:ok, first_hour_index} =
+             HourIndex.upsert_segments(
+               camera_name,
+               hour_key,
+               hour_path,
+               [%{filename: first_filename, unix_ms: first_unix_ms, duration: 4.0, size: 7}],
+               segment_duration: 4,
+               hour_index_writer_id: writer_id
+             )
+
+    assert {:ok, %{indexes: %{^camera_name => _camera_index}}} =
+             CameraIndex.upsert_hours_with_stats(
+               volume,
+               [
+                 %{
+                   camera: camera_name,
+                   hour_key: hour_key,
+                   hour_path: hour_path,
+                   hour_index: first_hour_index
+                 }
+               ],
+               segment_duration: 4,
+               writer_id: "#{writer_id}-catalog-shard-0",
+               hour_index_writer_id: writer_id,
+               validate_loaded_placements: false
+             )
+
+    assert {:ok, latest_hour_index} =
+             HourIndex.upsert_segments(
+               camera_name,
+               hour_key,
+               hour_path,
+               [
+                 %{filename: first_filename, unix_ms: first_unix_ms, duration: 4.0, size: 7},
+                 %{filename: second_filename, unix_ms: second_unix_ms, duration: 4.0, size: 11}
+               ],
+               segment_duration: 4,
+               hour_index_writer_id: writer_id
+             )
+
+    assert latest_hour_index.generation > first_hour_index.generation
+    assert get_in(latest_hour_index, [:summary, :count]) == 2
+
+    assert {:ok, %{mutations: 1}} =
+             IndexWal.append(%{
+               type: :segment_added,
+               volume_id: volume.id,
+               camera_name: camera_name,
+               hour_key: hour_key,
+               filename: first_filename,
+               unix_ms: first_unix_ms,
+               generation: first_hour_index.generation,
+               segment: %{
+                 filename: first_filename,
+                 unix_ms: first_unix_ms,
+                 duration: 4.0,
+                 size: 7
+               },
+               metadata: %{source: :ingest, volume_root: volume.root, hour_path: hour_path}
+             })
+
+    assert {:ok, result} = IndexWal.compact_once(root, segment_duration: 4)
+    assert result.checkpointed
+    assert result.materialized.saved_hour_indexes == 0
+    assert result.materialized.snapshot_covered_hour_indexes == 1
+    assert result.materialized.snapshot_covered_camera_indexes == 1
+    assert result.materialized.snapshot_covered_hierarchy_indexes == 0
+    assert result.materialized.upserted_hours == 0
+    assert result.materialized.saved_volume_indexes == 1
+    assert result.materialized.upserted_cameras == 1
+    assert {:ok, %{mutations: []}} = IndexWal.replay(root, from_checkpoint: true)
+
+    refute File.exists?(CameraIndex.path(volume, camera_name, writer_id: writer_id))
+    assert File.exists?(VolumeIndex.path(volume, writer_id: writer_id))
+  end
+
   test "compactor ignores stale temp snapshot files from interrupted writes", %{root: root} do
     start_supervised!({IndexWal, root: root, shard_count: 1})
 

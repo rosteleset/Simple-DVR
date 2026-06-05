@@ -874,7 +874,7 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
   defp snapshot_covered_hierarchy(hour, logical_index, opts) do
     with {:ok, camera_index} <-
            CameraIndex.load(hour.volume, hour.camera, hierarchy_camera_index_opts(opts)),
-         true <- camera_index_covers_hour?(camera_index, hour, logical_index) do
+         true <- camera_index_covers_snapshot_hour?(camera_index, hour, logical_index) do
       case VolumeIndex.load(hour.volume, hierarchy_volume_index_opts(opts)) do
         {:ok, volume_index} ->
           if volume_index_covers_camera?(volume_index, hour.camera, camera_index) do
@@ -890,6 +890,61 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       _miss -> :none
     end
   end
+
+  defp camera_index_covers_snapshot_hour?(camera_index, hour, logical_index) do
+    camera_index_covers_wal_hour?(camera_index, hour) or
+      camera_index_covers_hour?(camera_index, hour, logical_index)
+  end
+
+  defp camera_index_covers_wal_hour?(%{hours: hours}, hour) when is_map(hours) do
+    mutations = Map.get(hour, :mutations, [])
+
+    mutations != [] and
+      hours
+      |> Map.get(hour.hour_key, [])
+      |> List.wrap()
+      |> Enum.any?(&placement_covers_wal_hour?(&1, mutations))
+  end
+
+  defp camera_index_covers_wal_hour?(_camera_index, _hour), do: false
+
+  defp placement_covers_wal_hour?(placement, mutations) when is_map(placement) do
+    Enum.all?(mutations, &placement_covers_wal_mutation?(placement, &1))
+  end
+
+  defp placement_covers_wal_hour?(_placement, _mutations), do: false
+
+  defp placement_covers_wal_mutation?(placement, %Mutation{type: :segment_added} = mutation) do
+    placement_generation_covers?(placement, mutation) and
+      placement_time_covers?(placement, mutation)
+  end
+
+  defp placement_covers_wal_mutation?(
+         placement,
+         %Mutation{type: :hour_summary_upsert, summary: summary} = mutation
+       )
+       when is_map(summary) do
+    placement_generation_covers?(placement, mutation) and
+      hour_summary_covers?(placement_summary(placement), summary)
+  end
+
+  defp placement_covers_wal_mutation?(_placement, _mutation), do: false
+
+  defp placement_generation_covers?(placement, %Mutation{generation: generation}) do
+    placement_generation = summary_value(placement, :generation)
+    is_integer(placement_generation) and placement_generation >= generation
+  end
+
+  defp placement_time_covers?(_placement, %Mutation{unix_ms: nil}), do: true
+
+  defp placement_time_covers?(placement, %Mutation{unix_ms: unix_ms}) when is_integer(unix_ms) do
+    summary = placement_summary(placement)
+
+    lower_bound_covers?(summary, %{from_unix_ms: unix_ms}, :from_unix_ms) and
+      upper_bound_covers?(summary, %{to_unix_ms: unix_ms}, :to_unix_ms)
+  end
+
+  defp placement_time_covers?(_placement, _mutation), do: false
 
   defp covered_camera_index({coverage, camera_index}) when coverage in [:camera, :volume],
     do: camera_index
@@ -929,6 +984,24 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
   end
 
   defp placement_covers_hour?(_placement, _logical_index), do: false
+
+  defp placement_summary(placement) when is_map(placement) do
+    case summary_value(placement, :summary) do
+      summary when is_map(summary) ->
+        summary
+
+      _missing ->
+        %{
+          count: summary_value(placement, :segment_count),
+          bytes: summary_value(placement, :bytes),
+          from_unix_ms: summary_value(placement, :from_unix_ms),
+          to_unix_ms: summary_value(placement, :to_unix_ms),
+          ranges: summary_value(placement, :ranges) || []
+        }
+    end
+  end
+
+  defp placement_summary(_placement), do: %{}
 
   defp volume_index_covers_camera?(%{cameras: cameras}, camera, camera_index)
        when is_map(cameras) do
