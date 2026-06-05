@@ -706,6 +706,7 @@ impl AudioAacTranscoder {
             decoder.format(),
             input_channel_layout,
             input_sample_rate,
+            sample_rate,
             &encoder,
         )?;
 
@@ -860,6 +861,7 @@ fn build_audio_aac_filter(
     input_format: ffmpeg::format::Sample,
     input_channel_layout: ffmpeg::ChannelLayout,
     input_sample_rate: u32,
+    output_sample_rate: u32,
     encoder: &codec::encoder::audio::Encoder,
 ) -> Result<filter::Graph, String> {
     let mut graph = filter::Graph::new();
@@ -894,7 +896,7 @@ fn build_audio_aac_filter(
 
         out.set_sample_format(encoder.format());
         out.set_channel_layout(encoder.channel_layout());
-        out.set_sample_rate(encoder.rate());
+        out.set_sample_rate(output_sample_rate);
     }
 
     graph
