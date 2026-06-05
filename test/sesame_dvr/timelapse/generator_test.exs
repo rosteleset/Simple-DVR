@@ -324,6 +324,37 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     assert chunk_max_ms >= 0
   end
 
+  test "skips indexed timelapse chunks whose files were removed", %{root: root} do
+    {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 1)
+    start_slot_ms = 1_777_896_000_000
+
+    stale_chunk =
+      write_timelapse_chunk(
+        volume,
+        camera.name,
+        "2026/05/04/12",
+        start_slot_ms,
+        start_slot_ms + 60_000,
+        2
+      )
+
+    live_chunk =
+      write_timelapse_chunk(
+        volume,
+        camera.name,
+        "2026/05/04/12",
+        start_slot_ms + 2 * 60_000,
+        start_slot_ms + 3 * 60_000,
+        2
+      )
+
+    File.rm!(stale_chunk)
+
+    assert {:ok, playlist} = Generator.playlist(config, camera)
+    refute playlist =~ Path.basename(stale_chunk)
+    assert playlist =~ Path.basename(live_chunk)
+  end
+
   test "packs raw tail after prepared chunks", %{root: root} do
     use_sync_timelapse_playlist_pack()
 

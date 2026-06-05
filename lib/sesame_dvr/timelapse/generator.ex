@@ -592,6 +592,7 @@ defmodule SesameDvr.Timelapse.Generator do
         scan_unindexed: false,
         validate_index_files: false
       )
+      |> available_timelapse_chunk_records()
 
     raw_entries =
       config
@@ -627,6 +628,13 @@ defmodule SesameDvr.Timelapse.Generator do
 
     (chunk_entries ++ raw_entries)
     |> Enum.sort_by(&Map.get(&1, :sort_unix_ms, 0))
+  end
+
+  defp available_timelapse_chunk_records(records) when is_list(records) do
+    Enum.filter(records, fn
+      %{full_path: full_path} when is_binary(full_path) -> File.regular?(full_path)
+      _other -> false
+    end)
   end
 
   defp timelapse_entry_from_file(volume, hour_path, relative_prefix, filename) do
