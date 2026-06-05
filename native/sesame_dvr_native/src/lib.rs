@@ -57,6 +57,7 @@ const DIRECT_ARCHIVE_MP4_KEYFRAME_MOVFLAGS: &str =
 const DIRECT_ARCHIVE_MP4_SEGMENT_MOVFLAGS: &str =
     "+frag_custom+empty_moov+default_base_moof+skip_trailer";
 const DIRECT_ARCHIVE_MP4_FRAGMENT_MODE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_FRAGMENT_MODE";
+const HLS_AAC_TRANSCODE_SAMPLE_RATE: u32 = 48_000;
 const STATIC_IMAGE_TIME_BASE: Rational = Rational(1, 1000);
 const STATIC_IMAGE_FRAME_RATE: Rational = Rational(1, 1);
 const STATIC_IMAGE_FRAME_INTERVAL_MS: i64 = 1_000;
@@ -671,7 +672,7 @@ impl AudioAacTranscoder {
             .channel_layouts()
             .map(|layouts| layouts.best(source_channels))
             .unwrap_or_else(|| ffmpeg::ChannelLayout::default(source_channels));
-        let sample_rate = decoder.rate().max(8_000);
+        let sample_rate = hls_aac_transcode_sample_rate();
         let sample_format = audio_codec
             .formats()
             .and_then(|mut formats| formats.next())
@@ -697,7 +698,7 @@ impl AudioAacTranscoder {
             input_time_base,
             decoder.format(),
             input_channel_layout,
-            decoder.rate().max(sample_rate),
+            audio_filter_input_sample_rate(decoder.rate(), sample_rate),
             &encoder,
         )?;
 
@@ -930,6 +931,18 @@ fn default_aac_bit_rate(channels: i32) -> usize {
         128_000
     } else {
         64_000
+    }
+}
+
+fn hls_aac_transcode_sample_rate() -> u32 {
+    HLS_AAC_TRANSCODE_SAMPLE_RATE
+}
+
+fn audio_filter_input_sample_rate(input_sample_rate: u32, fallback_sample_rate: u32) -> u32 {
+    if input_sample_rate > 0 {
+        input_sample_rate
+    } else {
+        fallback_sample_rate
     }
 }
 
@@ -11511,6 +11524,17 @@ mod tests {
         assert_eq!(second.dts(), Some(1024));
         assert_eq!(second.duration(), 2048);
         assert_eq!(next_pts, 3072);
+    }
+
+    #[test]
+    fn hls_aac_transcode_uses_ios_friendly_sample_rate() {
+        assert_eq!(hls_aac_transcode_sample_rate(), 48_000);
+    }
+
+    #[test]
+    fn audio_filter_uses_real_input_sample_rate_when_available() {
+        assert_eq!(audio_filter_input_sample_rate(8_000, 48_000), 8_000);
+        assert_eq!(audio_filter_input_sample_rate(0, 48_000), 48_000);
     }
 
     #[test]
