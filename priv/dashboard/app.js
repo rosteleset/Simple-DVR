@@ -2641,6 +2641,7 @@
       ["read", `${prefix}InputReadMsPerSecond`],
       ["ts", `${prefix}TimestampNormalizeMsPerSecond`],
       ["mux", `${prefix}WritePacketMsPerSecond`],
+      ["out", `${prefix}DirectOutputWriteMsPerSecond`],
       ["bsf", `${prefix}BitstreamFilterMsPerSecond`],
       ["aac", `${prefix}AudioTranscodeMsPerSecond`],
       ["rtc", `${prefix}WebrtcBroadcastMsPerSecond`]
@@ -2667,6 +2668,7 @@
       ["mux1", `${prefix}DirectMuxSingleStreamMsPerSecond`],
       ["muxN", `${prefix}DirectMuxFastMultiStreamMsPerSecond`],
       ["fallback", `${prefix}DirectMuxReorderFallbackMsPerSecond`],
+      ["write", `${prefix}DirectOutputWriteMsPerSecond`],
       ["trailer", `${prefix}DirectWriteTrailerMsPerSecond`],
       ["patch", `${prefix}DirectMp4PatchMsPerSecond`],
       ["rename", `${prefix}DirectRenameMsPerSecond`]
@@ -2735,6 +2737,7 @@
         ["mux1", "directMuxSingleStreamMsPerSecond"],
         ["muxN", "directMuxFastMultiStreamMsPerSecond"],
         ["fallback", "directMuxReorderFallbackMsPerSecond"],
+        ["write", "directOutputWriteMsPerSecond"],
         ["patch", "directMp4PatchMsPerSecond"],
         ["rename", "directRenameMsPerSecond"]
       ], row),

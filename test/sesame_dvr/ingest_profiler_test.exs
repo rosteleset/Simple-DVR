@@ -169,6 +169,7 @@ defmodule SesameDvr.IngestProfilerTest do
         directWriteHeaderNs: 4_000_000,
         directSegmentCloseNs: 8_000_000,
         directReorderNs: 9_000_000,
+        directOutputWriteNs: 6_000_000,
         directMuxSingleStreamNs: 3_000_000,
         directMuxFastMultiStreamNs: 2_000_000,
         directMuxReorderFallbackNs: 1_000_000,
@@ -210,6 +211,7 @@ defmodule SesameDvr.IngestProfilerTest do
         directWriteHeaderNs: 9_000_000,
         directSegmentCloseNs: 21_000_000,
         directReorderNs: 22_000_000,
+        directOutputWriteNs: 16_000_000,
         directMuxSingleStreamNs: 9_000_000,
         directMuxFastMultiStreamNs: 8_000_000,
         directMuxReorderFallbackNs: 7_000_000,
@@ -243,6 +245,7 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.totalDirectWriteHeaderMsPerSecond > 0
     assert profile.summary.totalDirectSegmentCloseMsPerSecond > 0
     assert profile.summary.totalDirectReorderMsPerSecond > 0
+    assert profile.summary.totalDirectOutputWriteMsPerSecond > 0
     assert profile.summary.totalDirectMuxSingleStreamMsPerSecond > 0
     assert profile.summary.totalDirectMuxFastMultiStreamMsPerSecond > 0
     assert profile.summary.totalDirectMuxReorderFallbackMsPerSecond > 0

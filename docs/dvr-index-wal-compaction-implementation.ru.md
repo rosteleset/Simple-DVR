@@ -899,6 +899,18 @@ snapshot flush path, чтобы не потерять tombstone/update.
   fix должен целиться не в RTSP transport, а в native ingest packet/write path:
   `Packet::write()`/direct MP4 mux, syscall/context-switch pressure, либо
   снижение per-packet work без потери архивной целостности.
+- Следующая диагностическая правка добавляет `directOutputWriteNs` в native
+  direct archive stats и выводит его как `directOutputWriteMsPerSecond` /
+  `totalDirectOutputWriteMsPerSecond` в `/api/system/ingest_profile`,
+  Dashboard и history snapshot. Старый `writePacketNs` намеренно оставлен как
+  широкий счётчик: он включает timestamp normalization, duration/reorder
+  bookkeeping и вызов direct mux helper. Новый счётчик стоит только вокруг
+  фактического `Packet::write()` / `write_interleaved()` внутри direct archive
+  path, включая flush/drain при close segment. Это нужно, чтобы следующий live
+  замер разделил две причины высокого CPU: наша Rust-обвязка вокруг packet loop
+  или сама работа FFmpeg movenc/syscall write path. Счётчик не добавляет
+  сканов, IPC или дополнительных `/proc` чтений; на packet hot path это один
+  `Instant` и один relaxed atomic add вокруг уже выполняемого write.
 
 ## Проверочные контракты
 
@@ -987,5 +999,13 @@ mix format --check-formatted lib/sesame_dvr/ingest/ffmpeg_nif_producer.ex \
   test/sesame_dvr/ingest_profiler_test.exs -> ok
 cargo fmt --check (native/sesame_dvr_native) -> ok
 cargo test rtsp_input_options --lib (native/sesame_dvr_native) -> 5 passed
+cargo test --lib (native/sesame_dvr_native) -> 117 tests, 0 failures
+mix format --check-formatted lib/sesame_dvr/ingest_profiler.ex \
+  lib/sesame_dvr/system_metrics_history.ex \
+  test/sesame_dvr/ingest_profiler_test.exs -> ok
+mix test test/sesame_dvr/ingest_profiler_test.exs \
+  test/sesame_dvr/system_metrics_history_test.exs \
+  test/sesame_dvr/web/system_controller_test.exs -> 59 tests, 0 failures
+cargo fmt --check (native/sesame_dvr_native) -> ok
 cargo test --lib (native/sesame_dvr_native) -> 117 tests, 0 failures
 ```

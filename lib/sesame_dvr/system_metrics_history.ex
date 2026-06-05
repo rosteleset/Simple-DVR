@@ -429,6 +429,8 @@ defmodule SesameDvr.SystemMetricsHistory do
         number_value(get_in_map(ingest_profile, [:summary, :archiveTargetMaxWaitMs])),
       writeQueueTargetTimeoutsPerSecond:
         number_value(get_in_map(ingest_profile, [:summary, :totalArchiveTargetTimeoutsPerSecond])),
+      ingestDirectOutputWriteMsPerSecond:
+        number_value(get_in_map(ingest_profile, [:summary, :totalDirectOutputWriteMsPerSecond])),
       writeQueueTargetMailboxPending:
         integer_value(map_value(write_target_broker, :mailboxPending)),
       writeQueueTargetMaxMailboxPending:

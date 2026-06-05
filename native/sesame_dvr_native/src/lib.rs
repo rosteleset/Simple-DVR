@@ -494,6 +494,7 @@ struct IngestStats {
     direct_write_header_ns: AtomicU64,
     direct_segment_close_ns: AtomicU64,
     direct_reorder_ns: AtomicU64,
+    direct_output_write_ns: AtomicU64,
     direct_mux_single_stream_ns: AtomicU64,
     direct_mux_fast_multi_stream_ns: AtomicU64,
     direct_mux_reorder_fallback_ns: AtomicU64,
@@ -583,6 +584,7 @@ impl IngestStats {
             direct_write_header_ns: AtomicU64::new(0),
             direct_segment_close_ns: AtomicU64::new(0),
             direct_reorder_ns: AtomicU64::new(0),
+            direct_output_write_ns: AtomicU64::new(0),
             direct_mux_single_stream_ns: AtomicU64::new(0),
             direct_mux_fast_multi_stream_ns: AtomicU64::new(0),
             direct_mux_reorder_fallback_ns: AtomicU64::new(0),
@@ -1627,6 +1629,10 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         .map_put(
             "directReorderNs",
             stats.direct_reorder_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteNs",
+            stats.direct_output_write_ns.load(Ordering::Relaxed),
         )?
         .map_put(
             "directMuxSingleStreamNs",
@@ -5279,6 +5285,7 @@ fn close_direct_archive_segment(
                 &segment.stream_priorities,
                 &segment.output_time_bases,
                 &mut segment.octx,
+                &shared.stats,
             )?,
             DirectArchiveMuxMode::ReorderFallback => flush_direct_archive_reorder(
                 &mut segment.pending_packets,
@@ -5288,6 +5295,7 @@ fn close_direct_archive_segment(
                 &segment.stream_priorities,
                 &segment.output_time_bases,
                 &mut segment.octx,
+                &shared.stats,
             )?,
         }
         let mux_elapsed_ns = duration_to_ns(mux_start.elapsed());
@@ -8428,6 +8436,7 @@ fn write_direct_archive_packet_with_reorder(
             pending_packets,
             ready_streams_seen,
             octx,
+            stats,
             max_duration_multiplier,
             max_duration,
         );
@@ -8461,6 +8470,7 @@ fn write_direct_archive_packet_with_reorder(
         ready_serial,
         ready_streams_seen,
         octx,
+        stats,
         max_duration_multiplier,
         max_duration,
     )
@@ -8509,6 +8519,7 @@ fn write_direct_archive_reorder_fallback_packet(
     ready_serial: &mut u64,
     ready_streams_seen: &mut [bool],
     octx: &mut format::context::Output,
+    stats: &IngestStats,
     max_duration_multiplier: i64,
     max_duration: Option<i64>,
 ) -> Result<(), String> {
@@ -8540,6 +8551,7 @@ fn write_direct_archive_reorder_fallback_packet(
         ready_streams_seen,
         ready_packets,
         octx,
+        stats,
         false,
     )
 }
@@ -8596,6 +8608,7 @@ fn write_direct_archive_fast_multi_stream_packet(
             ready_streams_seen,
             ready_packets,
             octx,
+            stats,
             false,
         );
     }
@@ -8633,11 +8646,12 @@ fn write_direct_archive_fast_multi_stream_packet(
             ready_streams_seen,
             ready_packets,
             octx,
+            stats,
             false,
         );
     }
 
-    write_packet_to_output(&previous_packet, octx, false)
+    write_direct_packet_to_output(&previous_packet, octx, stats, false)
 }
 
 fn write_direct_archive_single_stream_packet(
@@ -8645,6 +8659,7 @@ fn write_direct_archive_single_stream_packet(
     pending_packets: &mut [Option<ffmpeg::Packet>],
     ready_streams_seen: &mut [bool],
     octx: &mut format::context::Output,
+    stats: &IngestStats,
     max_duration_multiplier: i64,
     max_duration: Option<i64>,
 ) -> Result<(), String> {
@@ -8666,7 +8681,7 @@ fn write_direct_archive_single_stream_packet(
         if let Some(seen) = ready_streams_seen.get_mut(0) {
             *seen = true;
         }
-        write_packet_to_output(&previous_packet, octx, false)?;
+        write_direct_packet_to_output(&previous_packet, octx, stats, false)?;
     }
 
     Ok(())
@@ -8706,6 +8721,7 @@ fn drain_direct_archive_ready_packets(
     ready_streams_seen: &[bool],
     ready_packets: &mut BinaryHeap<Reverse<ReadyMuxPacket>>,
     octx: &mut format::context::Output,
+    stats: &IngestStats,
     force: bool,
 ) -> Result<(), String> {
     // Ready packets are already ordered on a common DTS timeline here. Feeding
@@ -8741,14 +8757,14 @@ fn drain_direct_archive_ready_packets(
         let Some(Reverse(packet)) = ready_packets.pop() else {
             break;
         };
-        write_packet_to_output(&packet.packet, octx, interleaved_output)?;
+        write_direct_packet_to_output(&packet.packet, octx, stats, interleaved_output)?;
     }
 
     while ready_packets.len() > DIRECT_ARCHIVE_REORDER_MAX_PACKETS {
         let Some(Reverse(packet)) = ready_packets.pop() else {
             break;
         };
-        write_packet_to_output(&packet.packet, octx, interleaved_output)?;
+        write_direct_packet_to_output(&packet.packet, octx, stats, interleaved_output)?;
     }
 
     Ok(())
@@ -8833,6 +8849,7 @@ fn flush_direct_archive_fast_packets(
     stream_priorities: &[u8],
     output_time_bases: &[Rational],
     octx: &mut format::context::Output,
+    stats: &IngestStats,
 ) -> Result<(), String> {
     if !ready_packets.is_empty() {
         drain_direct_archive_ready_packets(
@@ -8841,6 +8858,7 @@ fn flush_direct_archive_fast_packets(
             ready_streams_seen,
             ready_packets,
             octx,
+            stats,
             true,
         )?;
     }
@@ -8858,7 +8876,7 @@ fn flush_direct_archive_fast_packets(
                     ready_streams_seen,
                 );
             } else {
-                write_packet_to_output(&packet, octx, false)?;
+                write_direct_packet_to_output(&packet, octx, stats, false)?;
             }
         }
     }
@@ -8870,6 +8888,7 @@ fn flush_direct_archive_fast_packets(
             ready_streams_seen,
             ready_packets,
             octx,
+            stats,
             true,
         )?;
     }
@@ -8885,6 +8904,7 @@ fn flush_direct_archive_reorder(
     stream_priorities: &[u8],
     output_time_bases: &[Rational],
     octx: &mut format::context::Output,
+    stats: &IngestStats,
 ) -> Result<(), String> {
     for (mapped, pending_packet) in pending_packets.iter_mut().enumerate() {
         if let Some(packet) = pending_packet.take() {
@@ -8906,6 +8926,7 @@ fn flush_direct_archive_reorder(
         ready_streams_seen,
         ready_packets,
         octx,
+        stats,
         true,
     )
 }
@@ -8952,6 +8973,22 @@ fn write_packet_to_output(
             .map(|_| ())
             .map_err(|e| format!("write_packet_failed:{e}"))
     }
+}
+
+fn write_direct_packet_to_output(
+    packet: &ffmpeg::Packet,
+    octx: &mut format::context::Output,
+    stats: &IngestStats,
+    interleaved: bool,
+) -> Result<(), String> {
+    // `writePacketNs` covers timestamp/reorder/mux bookkeeping around the
+    // packet. This counter isolates the actual FFmpeg muxer write, so live
+    // CPU diagnosis can tell whether the cost is our Rust hot path or
+    // av_write_frame/movenc/syscall work.
+    let write_start = Instant::now();
+    let result = write_packet_to_output(packet, octx, interleaved);
+    add_elapsed_ns(&stats.direct_output_write_ns, write_start);
+    result
 }
 
 fn finish_output(
