@@ -2190,21 +2190,90 @@
   }
 
   function drawChartTooltip(ctx, cssWidth, cssHeight, anchorX, anchorY, row, entries) {
-    const lines = [
-      { text: formatTooltipTime(row.unixMs), color: "#1f2529", strong: true },
-      ...entries.map((entry) => ({ text: `${entry.label}: ${entry.value}`, color: entry.item.color }))
-    ];
-    if (lines.length <= 1) return;
+    const titleLine = { text: formatTooltipTime(row.unixMs), color: "#1f2529", strong: true };
+    let bodyLines = entries.map((entry) => ({ text: `${entry.label}: ${entry.value}`, color: entry.item.color }));
+    if (bodyLines.length === 0) return;
 
-    ctx.font = "12px system-ui, sans-serif";
-    const paddingX = 9;
-    const paddingY = 7;
-    const lineHeight = 17;
-    const boxWidth = Math.ceil(Math.max(...lines.map((line) => ctx.measureText(line.text).width)) + paddingX * 2);
-    const boxHeight = paddingY * 2 + lines.length * lineHeight;
+    const margin = 4;
+    const maxBoxWidth = Math.max(cssWidth - margin * 2, 80);
+    const maxBoxHeight = Math.max(cssHeight - margin * 2, 48);
+    let fontSize = 12;
+    let paddingX = 9;
+    let paddingY = 7;
+    let lineHeight = 17;
+    let columnGap = 14;
+    let columnCount = 1;
+    let layout = chartTooltipLayout(ctx, titleLine, bodyLines, {
+      columnCount,
+      columnGap,
+      fontSize,
+      lineHeight,
+      paddingX,
+      paddingY
+    });
+
+    if (layout.boxHeight > maxBoxHeight && bodyLines.length > 1) {
+      fontSize = 11;
+      paddingX = 8;
+      paddingY = 6;
+      lineHeight = 14;
+      columnGap = 12;
+
+      const maxColumns = Math.min(bodyLines.length, cssWidth >= 520 ? 3 : 2);
+      for (let count = 2; count <= maxColumns; count += 1) {
+        const candidate = chartTooltipLayout(ctx, titleLine, bodyLines, {
+          columnCount: count,
+          columnGap,
+          fontSize,
+          lineHeight,
+          paddingX,
+          paddingY
+        });
+        layout = candidate;
+        if (candidate.boxHeight <= maxBoxHeight) break;
+      }
+
+      while (layout.boxWidth > maxBoxWidth && layout.columnCount > 1) {
+        layout = chartTooltipLayout(ctx, titleLine, bodyLines, {
+          columnCount: layout.columnCount - 1,
+          columnGap,
+          fontSize,
+          lineHeight,
+          paddingX,
+          paddingY
+        });
+      }
+
+      if (layout.boxHeight > maxBoxHeight) {
+        const visibleRows = Math.max(Math.floor((maxBoxHeight - paddingY * 2 - lineHeight) / lineHeight), 1);
+        const visibleBodyCount = Math.max(visibleRows * layout.columnCount - 1, 1);
+        const hiddenCount = Math.max(bodyLines.length - visibleBodyCount, 0);
+        if (hiddenCount > 0) {
+          bodyLines = [
+            ...bodyLines.slice(0, visibleBodyCount),
+            {
+              text: tr("andMoreListItem", "- и ещё {count}", { count: hiddenCount }),
+              color: "#667079"
+            }
+          ];
+        }
+
+        layout = chartTooltipLayout(ctx, titleLine, bodyLines, {
+          columnCount: layout.columnCount,
+          columnGap,
+          fontSize,
+          lineHeight,
+          paddingX,
+          paddingY
+        });
+      }
+    }
+
+    const boxWidth = Math.min(layout.boxWidth, maxBoxWidth);
+    const boxHeight = Math.min(layout.boxHeight, maxBoxHeight);
     const preferredX = anchorX + boxWidth + 14 > cssWidth ? anchorX - boxWidth - 12 : anchorX + 12;
-    const x = clamp(preferredX, 4, Math.max(cssWidth - boxWidth - 4, 4));
-    const y = clamp(anchorY - boxHeight / 2, 4, Math.max(cssHeight - boxHeight - 4, 4));
+    const x = clamp(preferredX, margin, Math.max(cssWidth - boxWidth - margin, margin));
+    const y = clamp(anchorY - boxHeight / 2, margin, Math.max(cssHeight - boxHeight - margin, margin));
 
     ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
     ctx.strokeStyle = "rgba(102, 112, 121, 0.28)";
@@ -2215,11 +2284,66 @@
 
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
-    lines.forEach((line, index) => {
-      ctx.fillStyle = line.color;
-      ctx.font = `${line.strong ? "700 " : ""}12px system-ui, sans-serif`;
-      ctx.fillText(line.text, x + paddingX, y + paddingY + index * lineHeight);
+    ctx.fillStyle = titleLine.color;
+    ctx.font = `700 ${fontSize}px system-ui, sans-serif`;
+    ctx.fillText(truncateCanvasText(ctx, titleLine.text, boxWidth - paddingX * 2), x + paddingX, y + paddingY);
+
+    let columnX = x + paddingX;
+    layout.columns.forEach((column, columnIndex) => {
+      const columnWidth = layout.columnWidths[columnIndex] || 0;
+      column.forEach((line, index) => {
+        const lineWidth = Math.max(Math.min(columnWidth, x + boxWidth - paddingX - columnX), 1);
+        ctx.fillStyle = line.color;
+        ctx.font = `${fontSize}px system-ui, sans-serif`;
+        ctx.fillText(
+          truncateCanvasText(ctx, line.text, lineWidth),
+          columnX,
+          y + paddingY + (index + 1) * lineHeight
+        );
+      });
+      columnX += columnWidth + columnGap;
     });
+  }
+
+  function chartTooltipLayout(ctx, titleLine, bodyLines, options) {
+    const columnCount = Math.max(Math.min(options.columnCount || 1, bodyLines.length || 1), 1);
+    const rowsPerColumn = Math.ceil(bodyLines.length / columnCount);
+    const columns = [];
+    const columnWidths = [];
+
+    ctx.font = `700 ${options.fontSize}px system-ui, sans-serif`;
+    const titleWidth = ctx.measureText(titleLine.text).width;
+
+    ctx.font = `${options.fontSize}px system-ui, sans-serif`;
+    for (let index = 0; index < columnCount; index += 1) {
+      const column = bodyLines.slice(index * rowsPerColumn, (index + 1) * rowsPerColumn);
+      columns.push(column);
+      columnWidths.push(Math.ceil(Math.max(0, ...column.map((line) => ctx.measureText(line.text).width))));
+    }
+
+    const bodyWidth =
+      columnWidths.reduce((sum, width) => sum + width, 0) + Math.max(columnWidths.length - 1, 0) * options.columnGap;
+    const rowCount = Math.max(1, rowsPerColumn) + 1;
+
+    return {
+      boxHeight: options.paddingY * 2 + rowCount * options.lineHeight,
+      boxWidth: Math.ceil(Math.max(titleWidth, bodyWidth) + options.paddingX * 2),
+      columnCount,
+      columns,
+      columnWidths
+    };
+  }
+
+  function truncateCanvasText(ctx, text, maxWidth) {
+    if (ctx.measureText(text).width <= maxWidth) return text;
+    if (maxWidth <= ctx.measureText("...").width) return "";
+
+    let result = text;
+    while (result.length > 0 && ctx.measureText(`${result}...`).width > maxWidth) {
+      result = result.slice(0, -1);
+    }
+
+    return result ? `${result}...` : "";
   }
 
   function roundRect(ctx, x, y, width, height, radius) {
