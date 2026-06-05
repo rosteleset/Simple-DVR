@@ -482,6 +482,7 @@ defmodule SesameDvr.IngestProfiler do
         stage_rate(stats, previous_stats, :directMuxReorderFallbackNs, elapsed_seconds),
       directMuxMode: Map.get(stats, :directMuxMode),
       directMp4FragmentMode: Map.get(stats, :directMp4FragmentMode),
+      rtspTransport: Map.get(stats, :rtspTransport),
       directReorderFallbacks: Map.get(stats, :directReorderFallbacks),
       directReorderFallbacksPerSecond:
         counter_rate(
@@ -719,6 +720,7 @@ defmodule SesameDvr.IngestProfiler do
       totalDirectMuxReorderFallbackMsPerSecond: totals.totalDirectMuxReorderFallbackMsPerSecond,
       directMuxModes: totals.directMuxModes,
       directMp4FragmentModes: totals.directMp4FragmentModes,
+      rtspTransports: totals.rtspTransports,
       totalDirectReorderFallbacksPerSecond: totals.totalDirectReorderFallbacksPerSecond,
       directReorderFallbackMaxGapMs: totals.directReorderFallbackMaxGapMs,
       totalDirectWriteTrailerMsPerSecond: totals.totalDirectWriteTrailerMsPerSecond,
@@ -851,6 +853,7 @@ defmodule SesameDvr.IngestProfiler do
       totalDirectMuxReorderFallbackMsPerSecond: 0,
       directMuxModes: %{},
       directMp4FragmentModes: %{},
+      rtspTransports: %{},
       totalDirectReorderFallbacksPerSecond: 0,
       directReorderFallbackMaxGapMs: 0,
       totalDirectWriteTrailerMsPerSecond: 0,
@@ -869,6 +872,7 @@ defmodule SesameDvr.IngestProfiler do
     |> maybe_increment(:unknownCpuStreams, is_nil(sample.cpu_time_jiffies))
     |> add_direct_mux_mode(sample)
     |> add_direct_mp4_fragment_mode(sample)
+    |> add_rtsp_transport(sample)
   end
 
   defp add_cpu_by_source_kind(totals, "native_thread", cpu_percent),
@@ -921,6 +925,15 @@ defmodule SesameDvr.IngestProfiler do
   end
 
   defp add_direct_mp4_fragment_mode(totals, _sample), do: totals
+
+  defp add_rtsp_transport(totals, %{stats: %{rtspTransport: transport}})
+       when transport in ["tcp", "udp"] do
+    Map.update!(totals, :rtspTransports, fn transports ->
+      Map.update(transports, transport, 1, &(&1 + 1))
+    end)
+  end
+
+  defp add_rtsp_transport(totals, _sample), do: totals
 
   defp current_usage_sample(now_ms, aggregate_total, samples) do
     %{
@@ -1087,6 +1100,7 @@ defmodule SesameDvr.IngestProfiler do
       nativeThreadName: get_stat(stats, :nativeThreadName),
       copyAudio: get_stat(stats, :copyAudio) == true,
       audioCodec: get_stat(stats, :audioCodec),
+      rtspTransport: get_stat(stats, :rtspTransport),
       timestampPlanKey: get_stat(stats, :timestampPlanKey),
       timestampAnchorBacked: get_stat(stats, :timestampAnchorBacked) == true,
       timestampNormalize: get_stat(stats, :timestampNormalize) == true,

@@ -1,5 +1,5 @@
 defmodule SesameDvr.Ingest.FFmpegNifProducerTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
@@ -42,5 +42,45 @@ defmodule SesameDvr.Ingest.FFmpegNifProducerTest do
     }
 
     assert FFmpegNifProducer.effective_segment_duration(config, camera, camera.source) == 1.0
+  end
+
+  test "uses TCP RTSP transport by default" do
+    with_rtsp_transport_env(nil, fn ->
+      assert FFmpegNifProducer.effective_rtsp_transport("rtsp://example.invalid/stream") ==
+               "tcp"
+    end)
+  end
+
+  test "allows UDP RTSP transport canary through env" do
+    with_rtsp_transport_env("udp", fn ->
+      assert FFmpegNifProducer.effective_rtsp_transport("rtsp://example.invalid/stream") ==
+               "udp"
+    end)
+  end
+
+  test "keeps TCP when RTSP transport env is invalid" do
+    with_rtsp_transport_env("invalid", fn ->
+      assert FFmpegNifProducer.effective_rtsp_transport("rtsp://example.invalid/stream") ==
+               "tcp"
+    end)
+  end
+
+  test "ignores RTSP transport canary for non-RTSP sources" do
+    with_rtsp_transport_env("udp", fn ->
+      assert FFmpegNifProducer.effective_rtsp_transport("https://example.invalid/live.m3u8") ==
+               "tcp"
+    end)
+  end
+
+  defp with_rtsp_transport_env(value, fun) do
+    key = "SESAME_DVR_FFMPEG_NIF_RTSP_TRANSPORT"
+    previous = System.get_env(key)
+
+    try do
+      if is_nil(value), do: System.delete_env(key), else: System.put_env(key, value)
+      fun.()
+    after
+      if is_nil(previous), do: System.delete_env(key), else: System.put_env(key, previous)
+    end
   end
 end

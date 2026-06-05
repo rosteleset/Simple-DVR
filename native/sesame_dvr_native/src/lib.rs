@@ -143,6 +143,29 @@ fn effective_audio_codec_name(copy_audio: bool, audio_codec: AudioCodecMode) -> 
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RtspTransport {
+    Tcp,
+    Udp,
+}
+
+impl RtspTransport {
+    fn from_name(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "tcp" => Some(Self::Tcp),
+            "udp" => Some(Self::Udp),
+            _other => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Tcp => "tcp",
+            Self::Udp => "udp",
+        }
+    }
+}
+
 mod atoms {
     rustler::atoms! {
         ok,
@@ -171,7 +194,7 @@ struct IngestConfig {
     segment_pattern: String,
     init_filename: String,
     segment_duration: f64,
-    rtsp_transport_tcp: bool,
+    rtsp_transport: RtspTransport,
     copy_audio: bool,
     audio_codec: AudioCodecMode,
     output_mode: IngestOutputMode,
@@ -438,6 +461,7 @@ struct IngestStats {
     native_thread_id: AtomicI64,
     copy_audio: bool,
     audio_codec: String,
+    rtsp_transport: String,
     output_mode: String,
     timestamp_plan_key: String,
     timestamp_anchor_backed: bool,
@@ -511,6 +535,8 @@ impl IngestStats {
         thread_name: String,
         copy_audio: bool,
         audio_codec: AudioCodecMode,
+        rtsp_transport: RtspTransport,
+        is_rtsp_source: bool,
         output_mode: IngestOutputMode,
         timestamp_plan: &license_guard::IngestTimestampPlan,
     ) -> Self {
@@ -520,6 +546,11 @@ impl IngestStats {
             native_thread_id: AtomicI64::new(0),
             copy_audio,
             audio_codec: effective_audio_codec_name(copy_audio, audio_codec).to_string(),
+            rtsp_transport: if is_rtsp_source {
+                rtsp_transport.as_str().to_string()
+            } else {
+                String::new()
+            },
             output_mode: output_mode.as_str().to_string(),
             timestamp_plan_key: timestamp_plan.plan_key.clone(),
             timestamp_anchor_backed: timestamp_plan.anchor_backed,
@@ -1143,7 +1174,7 @@ fn nif_start<'a>(
     segment_pattern: String,
     init_filename: String,
     segment_duration: f64,
-    rtsp_transport_tcp: bool,
+    rtsp_transport: String,
     copy_audio: bool,
     audio_codec: String,
     output_mode: String,
@@ -1169,6 +1200,16 @@ fn nif_start<'a>(
         Some(codec) => codec,
         None => {
             return Ok((atoms::error(), format!("invalid_audio_codec:{audio_codec}")).encode(env))
+        }
+    };
+    let rtsp_transport = match RtspTransport::from_name(&rtsp_transport) {
+        Some(transport) => transport,
+        None => {
+            return Ok((
+                atoms::error(),
+                format!("invalid_rtsp_transport:{rtsp_transport}"),
+            )
+                .encode(env))
         }
     };
     let copy_audio = copy_audio && !matches!(audio_codec, AudioCodecMode::Disabled);
@@ -1198,7 +1239,7 @@ fn nif_start<'a>(
         } else {
             4.0
         },
-        rtsp_transport_tcp,
+        rtsp_transport,
         copy_audio,
         audio_codec,
         output_mode,
@@ -1221,6 +1262,8 @@ fn nif_start<'a>(
             thread_name.clone(),
             config.copy_audio,
             config.audio_codec,
+            config.rtsp_transport,
+            rtsp_source(&config.source),
             config.output_mode,
             &config.timestamp_plan,
         ),
@@ -1486,6 +1529,7 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         .map_put("nativeThreadName", stats.thread_name.clone())?
         .map_put("copyAudio", stats.copy_audio)?
         .map_put("audioCodec", stats.audio_codec.clone())?
+        .map_put("rtspTransport", stats.rtsp_transport.clone())?
         .map_put("outputMode", stats.output_mode.clone())?
         .map_put("timestampPlanKey", stats.timestamp_plan_key.clone())?
         .map_put("timestampAnchorBacked", stats.timestamp_anchor_backed)?
@@ -2559,7 +2603,6 @@ fn local_tcp_listen_source(source: &str) -> bool {
 
 fn continuous_network_source(config: &IngestConfig) -> bool {
     http_source(&config.source)
-        || config.rtsp_transport_tcp
         || rtsp_source(&config.source)
         || source_has_scheme(&config.source, "srt://")
         || source_has_scheme(&config.source, "tcp://")
@@ -2638,8 +2681,8 @@ pub(crate) fn trim_native_heap() {
 fn input_options_for_config(config: &IngestConfig) -> Dictionary<'_> {
     let mut input_options = Dictionary::new();
 
-    if config.rtsp_transport_tcp {
-        input_options.set("rtsp_transport", "tcp");
+    if rtsp_source(&config.source) {
+        input_options.set("rtsp_transport", config.rtsp_transport.as_str());
         input_options.set("stimeout", RTSP_IO_TIMEOUT_US);
         input_options.set("rw_timeout", RTSP_IO_TIMEOUT_US);
     }
@@ -11655,6 +11698,37 @@ mod tests {
     }
 
     #[test]
+    fn rtsp_input_options_use_explicit_tcp_transport() {
+        let config = ingest_config("rtsp://example.test/live", true);
+
+        let options = input_options_for_config(&config);
+
+        assert_eq!(options.get("rtsp_transport"), Some("tcp"));
+        assert_eq!(options.get("stimeout"), Some(RTSP_IO_TIMEOUT_US));
+        assert_eq!(options.get("rw_timeout"), Some(RTSP_IO_TIMEOUT_US));
+    }
+
+    #[test]
+    fn rtsp_input_options_can_force_udp_transport() {
+        let config = ingest_config("rtsp://example.test/live", false);
+
+        let options = input_options_for_config(&config);
+
+        assert_eq!(options.get("rtsp_transport"), Some("udp"));
+        assert_eq!(options.get("stimeout"), Some(RTSP_IO_TIMEOUT_US));
+        assert_eq!(options.get("rw_timeout"), Some(RTSP_IO_TIMEOUT_US));
+    }
+
+    #[test]
+    fn non_rtsp_input_options_do_not_set_rtsp_transport() {
+        let config = ingest_config("https://example.test/live.m3u8", true);
+
+        let options = input_options_for_config(&config);
+
+        assert_eq!(options.get("rtsp_transport"), None);
+    }
+
+    #[test]
     fn rtsp_input_options_disable_audio_media_when_not_copying_audio() {
         let mut config = ingest_config("rtsp://example.test/live", true);
         config.copy_audio = false;
@@ -11689,8 +11763,8 @@ mod tests {
             false,
         )));
         assert!(continuous_network_source(&ingest_config(
-            "/var/dvr/live.ts",
-            true,
+            "tcp://127.0.0.1:20080?listen=1",
+            false,
         )));
         assert!(!continuous_network_source(&ingest_config(
             "/var/dvr/live.ts",
@@ -12165,7 +12239,11 @@ mod tests {
             segment_pattern: "/tmp/test-%03d.fmp4".to_string(),
             init_filename: "init.mp4".to_string(),
             segment_duration: 4.0,
-            rtsp_transport_tcp,
+            rtsp_transport: if rtsp_transport_tcp {
+                RtspTransport::Tcp
+            } else {
+                RtspTransport::Udp
+            },
             copy_audio: false,
             audio_codec: AudioCodecMode::Copy,
             output_mode: IngestOutputMode::HlsFmp4Fragments,

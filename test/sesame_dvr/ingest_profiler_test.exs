@@ -48,6 +48,7 @@ defmodule SesameDvr.IngestProfilerTest do
         writePacketNs: 3_000_000,
         directMuxMode: "fast",
         directMp4FragmentMode: "segment",
+        rtspTransport: "udp",
         directReorderFallbacks: 0,
         directReorderFallbackMaxGapUs: 0
       },
@@ -59,6 +60,7 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.runningStreams == 1
     assert profile.summary.directMuxModes == %{"fast" => 1}
     assert profile.summary.directMp4FragmentModes == %{"segment" => 1}
+    assert profile.summary.rtspTransports == %{"udp" => 1}
 
     assert [
              %{
@@ -67,6 +69,7 @@ defmodule SesameDvr.IngestProfilerTest do
                packetsPerSecond: nil,
                directMuxMode: "fast",
                directMp4FragmentMode: "segment",
+               rtspTransport: "udp",
                directReorderFallbacks: 0
              }
            ] = profile.streams

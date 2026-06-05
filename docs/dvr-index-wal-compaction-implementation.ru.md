@@ -839,6 +839,29 @@ snapshot flush path, чтобы не потерять tombstone/update.
   retention всё равно дал `cpuAvg≈63%`. Следующий fix должен целиться уже в
   per-packet single-stream mux/write cost или в причину резкой разницы между
   ранним `directMuxSingleStream≈10.9k` и текущими `≈100k+` ms/s.
+- По отдельному требованию сервер 2026-06-05 повторно обновлён на
+  `667ecc284063-20260604200042Z`. Первый update/smoke был осложнён тем, что
+  release поднял BEAM node, но приложение `:sesame_dvr` не было автоматически
+  started; ручной release RPC `Application.ensure_all_started(:sesame_dvr)`
+  восстановил API, затем повторный update прошёл штатный smoke. На этой старой
+  сборке пришлось runtime-патчем снова выставить WAL compactor в safe profile
+  `max_shards=2`, `trim_wal=false`, потому что кодовых durable defaults там ещё
+  нет.
+- Live status на `667ecc2` после safe WAL patch: `runtimeOn=1017`,
+  `archiveWriting≈967..968`, `deleteQueue.pending=0`, retention `ok`,
+  WAL `maxShards=2`, `trimWal=false`, но CPU остаётся высоким
+  (`≈55..75%` в коротких проверках). Ingest/OS профиль показывает, что текущий
+  dominant cost не ArchiveBroker wait (`≈1ms`) и не retention/delete, а native
+  ingest threads с большим system/kernel time (`mpstat` видел `sys≈57%`,
+  `soft≈5%`), поэтому `667ecc2` не является финальным кандидатом.
+- Для следующей live-проверки добавлен диагностический canary
+  `SESAME_DVR_FFMPEG_NIF_RTSP_TRANSPORT=udp|tcp`. Production default
+  намеренно остаётся `tcp`: много RTSP-камер и routed-сетей завязаны на
+  interleaved TCP. `udp` нужен только как явный runtime canary, чтобы отделить
+  kernel/network pressure RTSP/TCP от cost MP4 mux/write path. Новые stats
+  прокидывают `rtspTransport` в per-stream ingest profile и агрегируют
+  `rtspTransports` в summary; для не-RTSP sources поле остаётся пустым, чтобы
+  Dashboard не показывал ложный `tcp`.
 
 ## Проверочные контракты
 
@@ -917,4 +940,15 @@ mix test test/sesame_dvr/runtime_tuning_test.exs \
 mix test test/sesame_dvr/storage/index_wal_test.exs \
   test/sesame_dvr/runtime_tuning_test.exs \
   test/sesame_dvr/web/system_controller_test.exs -> 116 tests, 0 failures
+mix test test/sesame_dvr/ingest/ffmpeg_nif_producer_test.exs \
+  test/sesame_dvr/ingest_profiler_test.exs \
+  test/sesame_dvr/web/system_controller_test.exs -> 60 tests, 0 failures
+mix format --check-formatted lib/sesame_dvr/ingest/ffmpeg_nif_producer.ex \
+  lib/sesame_dvr/ingest_profiler.ex \
+  lib/sesame_dvr/native/ffmpeg_ingest.ex \
+  test/sesame_dvr/ingest/ffmpeg_nif_producer_test.exs \
+  test/sesame_dvr/ingest_profiler_test.exs -> ok
+cargo fmt --check (native/sesame_dvr_native) -> ok
+cargo test rtsp_input_options --lib (native/sesame_dvr_native) -> 5 passed
+cargo test --lib (native/sesame_dvr_native) -> 117 tests, 0 failures
 ```

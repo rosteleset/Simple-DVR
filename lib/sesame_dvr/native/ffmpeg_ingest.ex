@@ -283,7 +283,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
       Map.fetch!(opts, :segment_pattern),
       Map.fetch!(opts, :init_filename),
       Map.fetch!(opts, :segment_duration),
-      Map.get(opts, :rtsp_transport_tcp, false),
+      Map.get(opts, :rtsp_transport, legacy_rtsp_transport(opts)),
       Map.get(opts, :copy_audio, true),
       Map.get(opts, :audio_codec, "copy"),
       Map.get(opts, :output_mode, "archive_fmp4_direct"),
@@ -292,6 +292,10 @@ defmodule SesameDvr.Native.FFmpegIngest do
     )
   rescue
     error -> {:error, error}
+  end
+
+  defp legacy_rtsp_transport(opts) do
+    if Map.get(opts, :rtsp_transport_tcp, false), do: "tcp", else: "udp"
   end
 
   def srt_router_start(opts) when is_map(opts) do
@@ -1330,6 +1334,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
       nativeThreadName: blank_to_nil(get_stat(stats, "nativeThreadName")),
       copyAudio: get_stat(stats, "copyAudio") == true,
       audioCodec: blank_to_nil(get_stat(stats, "audioCodec")),
+      rtspTransport: blank_to_nil(get_stat(stats, "rtspTransport")),
       timestampPlanKey: blank_to_nil(get_stat(stats, "timestampPlanKey")),
       timestampAnchorBacked: get_stat(stats, "timestampAnchorBacked") == true,
       timestampNormalize: get_stat(stats, "timestampNormalize") == true,

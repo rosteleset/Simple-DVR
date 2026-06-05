@@ -16,6 +16,8 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
   @direct_archive_init_filename "self-initializing"
   @static_image_live_segment_duration 1.0
+  @rtsp_transport_env "SESAME_DVR_FFMPEG_NIF_RTSP_TRANSPORT"
+  @default_rtsp_transport "tcp"
 
   @impl true
   def name, do: "ffmpeg_nif"
@@ -205,7 +207,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       segment_pattern: Map.fetch!(output, :segment_pattern),
       init_filename: init_filename,
       segment_duration: effective_segment_duration(config, camera, source),
-      rtsp_transport_tcp: rtsp_source?(source),
+      rtsp_transport: effective_rtsp_transport(source),
       copy_audio: copy_audio?(camera),
       audio_codec: audio_codec(camera),
       output_mode: Map.fetch!(output, :output_mode),
@@ -228,6 +230,29 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   end
 
   defp static_image_live_segment_duration(_duration), do: @static_image_live_segment_duration
+
+  @doc false
+  def effective_rtsp_transport(source) do
+    if rtsp_source?(source) do
+      System.get_env(@rtsp_transport_env)
+      |> normalize_rtsp_transport()
+    else
+      @default_rtsp_transport
+    end
+  end
+
+  defp normalize_rtsp_transport(value) when is_binary(value) do
+    case value |> String.trim() |> String.downcase() do
+      "udp" -> "udp"
+      "tcp" -> "tcp"
+      _other -> @default_rtsp_transport
+    end
+  end
+
+  # Keep TCP as the production default: many RTSP cameras and routed networks
+  # rely on interleaved TCP. UDP is an explicit live canary for isolating kernel
+  # network CPU pressure, not a silent behavior change.
+  defp normalize_rtsp_transport(_value), do: @default_rtsp_transport
 
   defp ingest_source(%Camera{
          source_type: "push",
@@ -290,12 +315,15 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
           "--source",
           LogRedactor.redact_url(Map.fetch!(opts, :source)),
           "--segment-duration",
-          to_string(Map.fetch!(opts, :segment_duration)),
-          "--audio-codec",
-          Map.get(opts, :audio_codec, "copy"),
-          "--archive-target",
-          "broker"
-        ]
+          to_string(Map.fetch!(opts, :segment_duration))
+        ] ++
+          compact_rtsp_transport_args(opts) ++
+          [
+            "--audio-codec",
+            Map.get(opts, :audio_codec, "copy"),
+            "--archive-target",
+            "broker"
+          ]
 
       output_mode ->
         [
@@ -305,13 +333,24 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
           "--source",
           LogRedactor.redact_url(Map.fetch!(opts, :source)),
           "--hls-time",
-          to_string(Map.fetch!(opts, :segment_duration)),
-          "--audio-codec",
-          Map.get(opts, :audio_codec, "copy"),
-          "--hls-segment-filename",
-          Map.fetch!(opts, :segment_pattern),
-          Map.fetch!(opts, :playlist_path)
-        ]
+          to_string(Map.fetch!(opts, :segment_duration))
+        ] ++
+          compact_rtsp_transport_args(opts) ++
+          [
+            "--audio-codec",
+            Map.get(opts, :audio_codec, "copy"),
+            "--hls-segment-filename",
+            Map.fetch!(opts, :segment_pattern),
+            Map.fetch!(opts, :playlist_path)
+          ]
+    end
+  end
+
+  defp compact_rtsp_transport_args(opts) do
+    if opts |> Map.fetch!(:source) |> rtsp_source?() do
+      ["--rtsp-transport", Map.get(opts, :rtsp_transport, @default_rtsp_transport)]
+    else
+      []
     end
   end
 
