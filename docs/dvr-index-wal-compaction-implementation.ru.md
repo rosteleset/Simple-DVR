@@ -111,15 +111,17 @@
   читающий путь всё равно не использует overlay. Явные
   `SESAME_DVR_INDEX_WAL_MAINTAIN_OVERLAY` и
   `SESAME_DVR_INDEX_WAL_COMPACTOR_REFRESH_OVERLAY` могут переопределить fallback.
-- Startup/refresh in-memory overlay теперь bounded отдельно от append path:
-  `SESAME_DVR_INDEX_WAL_STARTUP_MAX_OVERLAY_HEAP_BYTES` и
-  `SESAME_DVR_INDEX_WAL_REFRESH_MAX_OVERLAY_HEAP_BYTES` по умолчанию ограничены
-  256 MiB. Если replay упирается в budget, `IndexWal` сбрасывает частичный
-  overlay, публикует `overlayReady=false`, считает `walBacklog` по фактическим
-  shard-файлам на диске и продолжает запуск приложения без синхронной сборки
-  многогигабайтного overlay до HTTP. Частичный overlay не применяется к reads и
-  не поддерживается на append, пока полный bounded refresh не завершится без
-  `truncated/overlayLimitExceeded/compactionKeyBudgetExceeded`.
+- Live startup/refresh in-memory overlay теперь bounded отдельно от append path.
+  В production supervision `SESAME_DVR_INDEX_WAL_STARTUP_MAX_OVERLAY_HEAP_BYTES`
+  по умолчанию равен `1`: startup fail-open быстро останавливает replay на
+  первой pending mutation, сбрасывает частичный overlay, публикует
+  `overlayReady=false`, считает `walBacklog` по фактическим shard-файлам на
+  диске и продолжает запуск приложения без синхронной сборки многогигабайтного
+  overlay до HTTP. `SESAME_DVR_INDEX_WAL_REFRESH_MAX_OVERLAY_HEAP_BYTES` имеет
+  отдельный default 256 MiB, чтобы последующий compactor refresh мог сделать
+  overlay ready, если хвост уже компактный. Частичный overlay не применяется к
+  reads и не поддерживается на append, пока полный bounded refresh не завершится
+  без `truncated/overlayLimitExceeded/compactionKeyBudgetExceeded`.
 - `SESAME_DVR_INDEX_WAL_CATALOG_BYPASS=auto` и retention bypass `auto` теперь
   требуют не только WAL/compactor/read-overlay flags, но и
   `IndexWal.overlay_ready?() == true`. Пока overlay не готов, ingest и retention

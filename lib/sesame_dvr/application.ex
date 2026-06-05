@@ -90,7 +90,12 @@ defmodule SesameDvr.Application do
 
   defp index_wal_child do
     if index_wal_enabled?() do
-      {SesameDvr.Storage.IndexWal, [maintain_overlay: index_wal_maintain_overlay_enabled?()]}
+      {SesameDvr.Storage.IndexWal,
+       [
+         maintain_overlay: index_wal_maintain_overlay_enabled?(),
+         startup_max_overlay_heap_bytes: index_wal_startup_max_overlay_heap_bytes(),
+         refresh_max_overlay_heap_bytes: index_wal_refresh_max_overlay_heap_bytes()
+       ]}
     else
       nil
     end
@@ -136,6 +141,22 @@ defmodule SesameDvr.Application do
     )
   end
 
+  defp index_wal_startup_max_overlay_heap_bytes do
+    app_or_env_int(
+      :index_wal_startup_max_overlay_heap_bytes,
+      "SESAME_DVR_INDEX_WAL_STARTUP_MAX_OVERLAY_HEAP_BYTES",
+      1
+    )
+  end
+
+  defp index_wal_refresh_max_overlay_heap_bytes do
+    app_or_env_int(
+      :index_wal_refresh_max_overlay_heap_bytes,
+      "SESAME_DVR_INDEX_WAL_REFRESH_MAX_OVERLAY_HEAP_BYTES",
+      256 * 1024 * 1024
+    )
+  end
+
   defp app_or_env_bool(app_key, env_name, default) do
     case System.get_env(env_name) do
       nil ->
@@ -148,6 +169,29 @@ defmodule SesameDvr.Application do
         env_truthy?(env_name)
     end
   end
+
+  defp app_or_env_int(app_key, env_name, default) do
+    case System.get_env(env_name) do
+      nil ->
+        Application.get_env(:sesame_dvr, app_key, default)
+
+      value ->
+        value
+    end
+    |> normalize_non_negative_int(default)
+  end
+
+  defp normalize_non_negative_int(value, _default) when is_integer(value) and value >= 0,
+    do: value
+
+  defp normalize_non_negative_int(value, default) when is_binary(value) do
+    case Integer.parse(value) do
+      {parsed, ""} when parsed >= 0 -> parsed
+      _invalid -> default
+    end
+  end
+
+  defp normalize_non_negative_int(_value, default), do: default
 
   defp env_truthy?(name) do
     System.get_env(name) in ["1", "true", "TRUE", "yes", "YES", "on", "ON"]
