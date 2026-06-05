@@ -17,7 +17,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     "SESAME_DVR_INDEX_WAL_INGEST_APPEND",
     "SESAME_DVR_INDEX_WAL_ENABLED",
     "SESAME_DVR_INDEX_WAL_COMPACTOR_ENABLED",
-    "SESAME_DVR_INDEX_WAL_READ_OVERLAY"
+    "SESAME_DVR_INDEX_WAL_READ_OVERLAY",
+    "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS"
   ]
   @index_wal_catalog_app_keys [
     :index_wal_enabled,
@@ -233,6 +234,80 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     assert {:ok, cam2_index} = CameraIndex.load(volume, "cam2")
     assert [%{summary: %{count: 1}}] = cam1_index.hours["2024/06/15/16"]
     assert [%{summary: %{count: 1}}] = cam2_index.hours["2024/06/15/16"]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "delays hour snapshot flush to coalesce hot ingest keys" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    camera = %Camera{name: "cam-hour-delay", source: "rtsp://example.invalid"}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    first_ms = DateTime.to_unix(~U[2024-06-15 16:45:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+
+    {:ok, pid} =
+      ArchiveIndexQueue.start_link(
+        name: Module.concat(__MODULE__, "HourDelayQueue#{System.unique_integer([:positive])}"),
+        shard_count: 1,
+        start_auxiliary_shards: false,
+        first_drain_delay_ms: 0,
+        hour_flush_delay_ms: 100,
+        catalog_flush_delay_ms: 60_000
+      )
+
+    {:ok, first_target} =
+      FileContract.archive_segment_target(config, camera, first_ms,
+        volume: volume,
+        tmp_suffix: "first"
+      )
+
+    {:ok, second_target} =
+      FileContract.archive_segment_target(config, camera, second_ms,
+        volume: volume,
+        tmp_suffix: "second"
+      )
+
+    {:ok, ^first_target} =
+      FileContract.write_archive_segment(first_target, "segment-1", register_index: false)
+
+    {:ok, ^second_target} =
+      FileContract.write_archive_segment(second_target, "segment-2", register_index: false)
+
+    GenServer.cast(pid, {
+      :enqueue,
+      [{first_target, [segment_duration: 4, segment_metadata: %{duration: 4.0}]}]
+    })
+
+    Process.sleep(40)
+
+    assert %{
+             pending: 1,
+             pendingKeys: 1,
+             dueKeys: 0,
+             hourFlushDelayMs: 100
+           } = GenServer.call(pid, :stats)
+
+    refute File.exists?(HourIndex.path(first_target.hour_path))
+
+    GenServer.cast(pid, {
+      :enqueue,
+      [{second_target, [segment_duration: 4, segment_metadata: %{duration: 4.0}]}]
+    })
+
+    assert eventually(fn ->
+             case GenServer.call(pid, :stats) do
+               %{pending: 0, batchesWritten: 1} -> true
+               _other -> false
+             end
+           end)
+
+    assert {:ok, hour_index} = HourIndex.load(first_target.hour_path)
+
+    assert Enum.map(hour_index.segments, & &1.filename) == [
+             "#{first_ms}.fmp4",
+             "#{second_ms}.fmp4"
+           ]
 
     on_exit(fn -> File.rm_rf(root) end)
   end
@@ -649,6 +724,19 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
   test "catalog queue auto bypass requires complete WAL-first flags" do
     System.put_env("SESAME_DVR_INDEX_WAL_CATALOG_BYPASS", "auto")
 
+    {:ok, disabled_index_pid} =
+      ArchiveIndexQueue.start_link(
+        name:
+          Module.concat(
+            __MODULE__,
+            "WalAutoDisabledIndexQueue#{System.unique_integer([:positive])}"
+          ),
+        shard_count: 1,
+        start_auxiliary_shards: false
+      )
+
+    assert %{hourFlushDelayMs: 0} = GenServer.call(disabled_index_pid, :stats)
+
     {:ok, disabled_pid} =
       ArchiveCatalogQueue.start_link(
         name:
@@ -671,6 +759,19 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     Application.put_env(:sesame_dvr, :index_wal_enabled, true)
     Application.put_env(:sesame_dvr, :index_wal_compactor_enabled, true)
     Application.put_env(:sesame_dvr, :index_wal_read_overlay, true)
+
+    {:ok, not_ready_index_pid} =
+      ArchiveIndexQueue.start_link(
+        name:
+          Module.concat(
+            __MODULE__,
+            "WalAutoNotReadyIndexQueue#{System.unique_integer([:positive])}"
+          ),
+        shard_count: 1,
+        start_auxiliary_shards: false
+      )
+
+    assert %{hourFlushDelayMs: 30_000} = GenServer.call(not_ready_index_pid, :stats)
 
     {:ok, not_ready_pid} =
       ArchiveCatalogQueue.start_link(
@@ -695,6 +796,19 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     start_supervised!({IndexWal, root: Path.join(root, "wal"), shard_count: 1})
     assert IndexWal.overlay_ready?()
     on_exit(fn -> File.rm_rf(root) end)
+
+    {:ok, enabled_index_pid} =
+      ArchiveIndexQueue.start_link(
+        name:
+          Module.concat(
+            __MODULE__,
+            "WalAutoEnabledIndexQueue#{System.unique_integer([:positive])}"
+          ),
+        shard_count: 1,
+        start_auxiliary_shards: false
+      )
+
+    assert %{hourFlushDelayMs: 0} = GenServer.call(enabled_index_pid, :stats)
 
     {:ok, enabled_pid} =
       ArchiveCatalogQueue.start_link(

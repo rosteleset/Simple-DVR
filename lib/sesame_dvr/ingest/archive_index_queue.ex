@@ -8,6 +8,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   alias SesameDvr.FallbackJournal
   alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Ingest.FileContract
+  alias SesameDvr.Storage.IndexWal
 
   @first_drain_delay_ms 10_000
   @drain_delay_ms 0
@@ -19,11 +20,22 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   # the segment commit path.
   @catalog_flush_delay_ms 10 * 60 * 1_000
   @catalog_force_flush_ms 20 * 60 * 1_000
+  @hour_flush_delay_ms 0
+  # In WAL bootstrap-auto, HourIndex is still the durable source of truth, but
+  # rewriting it for every 4-second segment across 900+ writers turns snapshot
+  # maintenance into foreground CPU. Coalesce a short per-camera/hour window
+  # there; legacy installs keep immediate hour snapshots by default.
+  @bootstrap_hour_flush_delay_ms 30_000
   @stats_catalog_timeout_ms 1_000
   @default_shard_count 64
   @max_segments_per_batch_env "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH"
   @catalog_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS"
   @catalog_force_flush_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
+  @hour_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS"
+  @wal_catalog_bypass_env "SESAME_DVR_INDEX_WAL_CATALOG_BYPASS"
+  @wal_enabled_env "SESAME_DVR_INDEX_WAL_ENABLED"
+  @wal_compactor_enabled_env "SESAME_DVR_INDEX_WAL_COMPACTOR_ENABLED"
+  @wal_read_overlay_env "SESAME_DVR_INDEX_WAL_READ_OVERLAY"
   @shard_count_env :archive_index_queue_shards
   # ArchiveIndexQueue shards can temporarily build large heaps while batching
   # segment registration and catalog update terms during startup/reconnect
@@ -93,6 +105,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   def init(opts) do
     shard_index = option_int(opts, :shard_index, 0, 0)
     shard_count = option_int(opts, :shard_count, shard_count(), 1)
+    bootstrap_deferred_hour_flush? = bootstrap_deferred_hour_flush?(opts)
     Process.flag(:trap_exit, shard_index == 0)
 
     {:ok,
@@ -125,6 +138,16 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
            :max_segments_per_batch,
            env_int(@max_segments_per_batch_env, @max_segments_per_batch),
            1
+         ),
+       hour_flush_delay_ms:
+         option_ms(
+           opts,
+           :hour_flush_delay_ms,
+           env_int(
+             @hour_flush_delay_env,
+             hour_flush_delay_default(bootstrap_deferred_hour_flush?)
+           ),
+           0
          ),
        catalog_updates: new_catalog_updates(),
        catalog_timer_ref: nil,
@@ -164,7 +187,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
   @impl true
   def handle_call(:drain_once, _from, state) do
-    {reply, state} = drain_next_batch(state)
+    {reply, state} = drain_next_batch(state, force?: true)
     reply_after_possible_idle(reply, state)
   end
 
@@ -203,6 +226,10 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
        catalogFlushes: state.catalog_flushes,
        catalogFlushDelayMs: state.catalog_flush_delay_ms,
        catalogForceFlushMs: state.catalog_force_flush_ms,
+       hourFlushDelayMs: state.hour_flush_delay_ms,
+       pendingKeys: queue_pending_key_count(state.queue),
+       dueKeys: queue_due_key_count(state.queue, state.hour_flush_delay_ms),
+       oldestPendingAgeMs: queue_oldest_pending_age_ms(state.queue),
        failures: state.failures,
        droppedMissing: state.dropped_missing,
        memoryBytes: process_info_value(self(), :memory, 0),
@@ -219,7 +246,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
       if queue_empty?(state.queue) do
         state
       else
-        schedule_drain(state, state.drain_delay_ms)
+        schedule_drain(state, next_drain_delay_ms(state))
       end
 
     noreply_after_batch(state)
@@ -303,7 +330,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   end
 
   defp drain_all(state) do
-    case drain_next_batch(state) do
+    case drain_next_batch(state, force?: true) do
       {:ok, state} ->
         if queue_empty?(state.queue), do: {:ok, state}, else: drain_all(state)
 
@@ -312,11 +339,15 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     end
   end
 
-  defp drain_next_batch(%{queue: queue} = state) do
+  defp drain_next_batch(%{queue: queue} = state, opts \\ []) do
     if queue_empty?(queue) do
       {:ok, %{state | timer_ref: nil}}
     else
-      {batch, queue} = take_next_batch(queue, state.max_segments_per_batch)
+      {batch, queue} =
+        take_next_batch(queue, state.max_segments_per_batch,
+          force?: Keyword.get(opts, :force?, false),
+          hour_flush_delay_ms: state.hour_flush_delay_ms
+        )
 
       state = %{state | queue: queue}
 
@@ -397,6 +428,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
       queues_by_key: %{},
       key_order: :queue.new(),
       queued_keys: MapSet.new(),
+      key_first_queued_ms: %{},
       pending: 0
     }
   end
@@ -406,6 +438,41 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   defp queue_pending(%{pending: pending}) when is_integer(pending), do: pending
   defp queue_pending(_queue), do: 0
 
+  defp queue_pending_key_count(%{queues_by_key: queues_by_key}) when is_map(queues_by_key) do
+    map_size(queues_by_key)
+  end
+
+  defp queue_pending_key_count(_queue), do: 0
+
+  defp queue_due_key_count(queue, hour_flush_delay_ms) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    queue
+    |> queue_first_queued_values()
+    |> Enum.count(&hour_flush_due?(&1, now_ms, hour_flush_delay_ms))
+  end
+
+  defp queue_oldest_pending_age_ms(queue) do
+    case queue_first_queued_values(queue) do
+      [] ->
+        0
+
+      values ->
+        now_ms = System.monotonic_time(:millisecond)
+        oldest_ms = Enum.min(values)
+        max(now_ms - oldest_ms, 0)
+    end
+  end
+
+  defp queue_first_queued_values(%{key_first_queued_ms: first_queued})
+       when is_map(first_queued) do
+    first_queued
+    |> Map.values()
+    |> Enum.filter(&is_integer/1)
+  end
+
+  defp queue_first_queued_values(_queue), do: []
+
   defp catalog_updates_pending(catalog_updates) when is_map(catalog_updates) do
     map_size(catalog_updates)
   end
@@ -414,11 +481,31 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
   defp queue_empty?(queue), do: queue_pending(queue) <= 0
 
-  defp enqueue_registrations(queue, registrations) do
-    Enum.reduce(registrations, queue, &enqueue_registration(&2, &1, :back))
+  defp next_drain_delay_ms(%{queue: queue, hour_flush_delay_ms: hour_flush_delay_ms} = state) do
+    if hour_flush_delay_ms > 0 do
+      max(queue_next_due_delay_ms(queue, hour_flush_delay_ms), state.drain_delay_ms)
+    else
+      state.drain_delay_ms
+    end
   end
 
-  defp enqueue_registration(queue, registration, side) when side in [:front, :back] do
+  defp queue_next_due_delay_ms(queue, hour_flush_delay_ms) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    queue
+    |> queue_first_queued_values()
+    |> Enum.map(fn first_queued_ms ->
+      max(first_queued_ms + hour_flush_delay_ms - now_ms, 0)
+    end)
+    |> Enum.min(fn -> 0 end)
+  end
+
+  defp enqueue_registrations(queue, registrations) do
+    now_ms = System.monotonic_time(:millisecond)
+    Enum.reduce(registrations, queue, &enqueue_registration(&2, &1, :back, now_ms))
+  end
+
+  defp enqueue_registration(queue, registration, side, now_ms) when side in [:front, :back] do
     key = registration_key(registration)
 
     queues_by_key =
@@ -434,6 +521,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
       | queues_by_key: queues_by_key,
         key_order: key_order,
         queued_keys: queued_keys,
+        key_first_queued_ms: Map.put_new(queue.key_first_queued_ms, key, now_ms),
         pending: queue.pending + 1
     }
   end
@@ -441,9 +529,11 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   defp requeue_failed_batch(queue, []), do: queue
 
   defp requeue_failed_batch(queue, batch) do
+    now_ms = System.monotonic_time(:millisecond)
+
     batch
     |> Enum.reverse()
-    |> Enum.reduce(queue, &enqueue_registration(&2, &1, :front))
+    |> Enum.reduce(queue, &enqueue_registration(&2, &1, :front, now_ms))
   end
 
   defp ensure_queued_key(%{queued_keys: queued_keys, key_order: key_order}, key, side) do
@@ -471,28 +561,76 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     :queue.in(registration, key_queue)
   end
 
-  defp take_next_batch(queue, max_segments_per_batch) do
-    take_next_batch(queue, max_segments_per_batch, [])
+  defp take_next_batch(queue, max_segments_per_batch, opts) do
+    opts =
+      opts
+      |> Keyword.put_new(:now_ms, System.monotonic_time(:millisecond))
+      |> Keyword.put_new(:force?, false)
+      |> Keyword.put_new(:hour_flush_delay_ms, 0)
+
+    scan_remaining = MapSet.size(queue.queued_keys)
+    take_next_batch(queue, max_segments_per_batch, [], scan_remaining, opts)
   end
 
-  defp take_next_batch(queue, remaining, picked) when remaining <= 0 do
+  defp take_next_batch(queue, remaining, picked, _scan_remaining, _opts) when remaining <= 0 do
     {Enum.reverse(picked), queue}
   end
 
-  defp take_next_batch(queue, remaining, picked) do
+  defp take_next_batch(queue, _remaining, picked, scan_remaining, _opts)
+       when scan_remaining <= 0 do
+    {Enum.reverse(picked), queue}
+  end
+
+  defp take_next_batch(queue, remaining, picked, scan_remaining, opts) do
     case pop_next_key(queue) do
       {:empty, queue} ->
         {Enum.reverse(picked), queue}
 
       {key, key_queue, queue} ->
-        {batch, key_queue, count} = take_from_key_queue(key_queue, remaining)
+        if key_due_for_hour_flush?(queue, key, opts) do
+          {batch, key_queue, count} = take_from_key_queue(key_queue, remaining)
 
-        queue = put_key_queue(queue, key, key_queue)
-        queue = %{queue | pending: max(queue.pending - count, 0)}
-        picked = Enum.reverse(batch, picked)
+          queue =
+            queue
+            |> put_key_queue(key, key_queue, reset_first_queued_ms: Keyword.fetch!(opts, :now_ms))
+            |> Map.update!(:pending, &max(&1 - count, 0))
 
-        take_next_batch(queue, remaining - count, picked)
+          picked = Enum.reverse(batch, picked)
+
+          take_next_batch(queue, remaining - count, picked, scan_remaining - 1, opts)
+        else
+          queue = put_key_queue(queue, key, key_queue)
+          take_next_batch(queue, remaining, picked, scan_remaining - 1, opts)
+        end
     end
+  end
+
+  defp key_due_for_hour_flush?(queue, key, opts) do
+    Keyword.get(opts, :force?, false) or
+      hour_flush_due?(
+        queue_key_first_queued_ms(queue, key),
+        Keyword.fetch!(opts, :now_ms),
+        Keyword.get(opts, :hour_flush_delay_ms, 0)
+      )
+  end
+
+  defp queue_key_first_queued_ms(%{key_first_queued_ms: first_queued}, key)
+       when is_map(first_queued) do
+    Map.get(first_queued, key)
+  end
+
+  defp queue_key_first_queued_ms(_queue, _key), do: nil
+
+  defp hour_flush_due?(_first_queued_ms, _now_ms, hour_flush_delay_ms)
+       when not is_integer(hour_flush_delay_ms) or hour_flush_delay_ms <= 0,
+       do: true
+
+  defp hour_flush_due?(first_queued_ms, _now_ms, _hour_flush_delay_ms)
+       when not is_integer(first_queued_ms),
+       do: true
+
+  defp hour_flush_due?(first_queued_ms, now_ms, hour_flush_delay_ms) do
+    now_ms - first_queued_ms >= hour_flush_delay_ms
   end
 
   defp pop_next_key(%{key_order: key_order} = queue) do
@@ -507,7 +645,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
         case Map.get(queue.queues_by_key, key, :queue.new()) do
           key_queue ->
             if :queue.is_empty(key_queue) do
-              queue = %{queue | queues_by_key: Map.delete(queue.queues_by_key, key)}
+              queue = delete_key_queue(queue, key)
               pop_next_key(queue)
             else
               {key, key_queue, queue}
@@ -515,7 +653,14 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
         end
 
       {:empty, _key_order} ->
-        {:empty, %{queue | queues_by_key: %{}, queued_keys: MapSet.new(), pending: 0}}
+        {:empty,
+         %{
+           queue
+           | queues_by_key: %{},
+             queued_keys: MapSet.new(),
+             key_first_queued_ms: %{},
+             pending: 0
+         }}
     end
   end
 
@@ -533,14 +678,35 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     |> then(fn {batch, key_queue, count} -> {Enum.reverse(batch), key_queue, count} end)
   end
 
-  defp put_key_queue(queue, key, key_queue) do
+  defp put_key_queue(queue, key, key_queue, opts \\ []) do
     if :queue.is_empty(key_queue) do
-      %{queue | queues_by_key: Map.delete(queue.queues_by_key, key)}
+      delete_key_queue(queue, key)
     else
       queues_by_key = Map.put(queue.queues_by_key, key, key_queue)
       {key_order, queued_keys} = ensure_queued_key(queue, key, :back)
-      %{queue | queues_by_key: queues_by_key, key_order: key_order, queued_keys: queued_keys}
+
+      key_first_queued_ms =
+        case Keyword.fetch(opts, :reset_first_queued_ms) do
+          {:ok, now_ms} -> Map.put(queue.key_first_queued_ms, key, now_ms)
+          :error -> queue.key_first_queued_ms
+        end
+
+      %{
+        queue
+        | queues_by_key: queues_by_key,
+          key_order: key_order,
+          queued_keys: queued_keys,
+          key_first_queued_ms: key_first_queued_ms
+      }
     end
+  end
+
+  defp delete_key_queue(queue, key) do
+    %{
+      queue
+      | queues_by_key: Map.delete(queue.queues_by_key, key),
+        key_first_queued_ms: Map.delete(queue.key_first_queued_ms, key)
+    }
   end
 
   defp registration_key({target, _opts}), do: registration_key(target)
@@ -745,6 +911,10 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
       catalogFlushes: sum_stats(stats, :catalogFlushes),
       catalogFlushDelayMs: max_stats(stats, :catalogFlushDelayMs),
       catalogForceFlushMs: max_stats(stats, :catalogForceFlushMs),
+      hourFlushDelayMs: max_stats(stats, :hourFlushDelayMs),
+      pendingKeys: sum_stats(stats, :pendingKeys),
+      dueKeys: sum_stats(stats, :dueKeys),
+      oldestPendingAgeMs: max_stats(stats, :oldestPendingAgeMs),
       failures: sum_stats(stats, :failures),
       droppedMissing: sum_stats(stats, :droppedMissing),
       shardCount: length(stats),
@@ -944,6 +1114,32 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     |> normalize_int(default, 0)
   end
 
+  defp bootstrap_deferred_hour_flush?(opts) do
+    value = Keyword.get(opts, :index_wal_catalog_bypass, System.get_env(@wal_catalog_bypass_env))
+
+    auto_bypass_value?(value) and
+      app_or_env_flag?(:index_wal_enabled, @wal_enabled_env) and
+      app_or_env_flag?(:index_wal_compactor_enabled, @wal_compactor_enabled_env) and
+      app_or_env_flag?(:index_wal_read_overlay, @wal_read_overlay_env) and
+      not IndexWal.overlay_ready?()
+  end
+
+  defp hour_flush_delay_default(true), do: @bootstrap_hour_flush_delay_ms
+  defp hour_flush_delay_default(false), do: @hour_flush_delay_ms
+
+  defp auto_bypass_value?(value) when is_atom(value), do: value == :auto
+
+  defp auto_bypass_value?(value) when is_binary(value) do
+    String.downcase(value) == "auto"
+  end
+
+  defp auto_bypass_value?(_value), do: false
+
+  defp app_or_env_flag?(app_key, env_name) do
+    Application.get_env(:sesame_dvr, app_key, false) == true or
+      normalize_bool(System.get_env(env_name), false)
+  end
+
   defp safe_call(server, message, timeout, fallback) do
     GenServer.call(server, message, timeout)
   catch
@@ -979,6 +1175,16 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   end
 
   defp normalize_int(_value, default, min), do: max(default, min)
+
+  defp normalize_bool(value, _default)
+       when value in [true, 1, "1", "true", "TRUE", "yes", "YES", "on", "ON"],
+       do: true
+
+  defp normalize_bool(value, _default)
+       when value in [false, 0, "0", "false", "FALSE", "no", "NO", "off", "OFF"],
+       do: false
+
+  defp normalize_bool(_value, default), do: default
 
   defp force_shrink_heap(state) do
     state = cancel_heap_shrink_timer(state)

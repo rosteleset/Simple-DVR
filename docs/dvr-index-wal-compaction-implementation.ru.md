@@ -1178,3 +1178,19 @@ cargo test --lib (native/sesame_dvr_native) -> 117 tests, 0 failures
   `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS` и
   `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_UPDATES` продолжают
   переопределять этот bootstrap default.
+- Следующий вывод по CPU: после снятия hierarchy flush pressure оставшийся hotpath
+  - это не native write и не retention delete сама по себе, а частый snapshot
+  `HourIndex.upsert_segments` внутри `ArchiveIndexQueue`. При 900-1000 активных
+  потоках очередь постоянно берёт по одному свежему segment registration на
+  `{volume,camera,hour}` и переписывает `.hour_index.*.term`; параллельный
+  retention/delete только усиливает competition за BEAM/FS. Чтобы убрать эту
+  работу из массового ingest/retention hotpath без переключения на unsafe
+  `wal_only`, добавлен per-key debounce hour snapshot flush:
+  `SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS`. Production default остаётся
+  `0`, но в WAL bootstrap-auto disabled состоянии (`CATALOG_BYPASS=auto`,
+  `WAL_ENABLED`, `COMPACTOR`, `READ_OVERLAY`, `overlayReady=false`) default теперь
+  `30s`. Ручные `ArchiveIndexQueue.flush/1` и `drain_once/1` принудительно
+  сбрасывают накопленное, так что shutdown/ручная диагностика не ждут debounce.
+  В stats добавлены `hourFlushDelayMs`, `pendingKeys`, `dueKeys`,
+  `oldestPendingAgeMs`. Rollback: env `SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS=0`
+  или откат одного commit.
