@@ -904,7 +904,11 @@ fn build_audio_aac_filter(
         .map_err(|e| format!("aac_filter_output_link_failed:{e}"))?
         .input("out", 0)
         .map_err(|e| format!("aac_filter_input_link_failed:{e}"))?
-        .parse("anull")
+        .parse(&aac_audio_filter_spec(
+            output_sample_rate,
+            encoder.format(),
+            encoder.channel_layout(),
+        ))
         .map_err(|e| format!("aac_filter_parse_failed:{e}"))?;
     graph
         .validate()
@@ -924,6 +928,20 @@ fn build_audio_aac_filter(
     }
 
     Ok(graph)
+}
+
+fn aac_audio_filter_spec(
+    output_sample_rate: u32,
+    output_format: ffmpeg::format::Sample,
+    output_channel_layout: ffmpeg::ChannelLayout,
+) -> String {
+    format!(
+        "aresample={},aformat=sample_fmts={}:sample_rates={}:channel_layouts=0x{:x}",
+        output_sample_rate,
+        output_format.name(),
+        output_sample_rate,
+        output_channel_layout.bits()
+    )
 }
 
 fn audio_decoder_channel_layout(decoder: &codec::decoder::Audio) -> ffmpeg::ChannelLayout {
@@ -11572,6 +11590,18 @@ mod tests {
         assert_eq!(
             audio_filter_input_sample_rate(0, &parameters, 48_000),
             48_000
+        );
+    }
+
+    #[test]
+    fn aac_filter_spec_resamples_to_ios_friendly_rate() {
+        assert_eq!(
+            aac_audio_filter_spec(
+                48_000,
+                ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar),
+                ffmpeg::ChannelLayout::MONO,
+            ),
+            "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=0x4"
         );
     }
 
