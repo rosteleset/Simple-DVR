@@ -1078,3 +1078,30 @@ mix test test/sesame_dvr/ingest_profiler_test.exs \
 cargo fmt --check (native/sesame_dvr_native) -> ok
 cargo test --lib (native/sesame_dvr_native) -> 117 tests, 0 failures
 ```
+
+### Live-наблюдение 2026-06-05: startup overlay и хвост WAL
+
+- Снимок с `b3e5916 Expose direct archive output write timing` показал опасный startup path:
+  при `SESAME_DVR_INDEX_WAL_READ_OVERLAY=1` процесс мог строить большой in-memory
+  overlay до поднятия HTTP/API. В stacktrace top process был
+  `SesameDvr.Storage.IndexWal.replay_overlay -> replay_open_file_overlay ->
+  stream_decode_records -> Overlay.apply/2`.
+- На текущем live build `ef8531c8b0c8-20260605052718Z` startup уже fail-open:
+  `startupMaxOverlayHeapBytes=1`, `overlayReady=false`, `overlayLimitExceeded=true`,
+  сам `IndexWal` занимал около 6.6 MB heap. HTTP `:3000` поднят, `:sesame_dvr`
+  находится в `Application.started_applications()`. Большой `memory.current`
+  в cgroup был в основном page cache: около 5.5 GB anon против около 13 GB file cache.
+- Оставшийся tail: `walBacklog.pendingBytes` около 4.3 GB. Авто-compactor с
+  live-safe defaults `maxShards=2`, `maxHours=5` checkpoint-ит только несколько
+  KB на shard, потому что WAL перемешан по большому числу `{volume,camera,hour}`.
+- Разовый replay-probe без materialize на 2 shard показал масштаб:
+  `maxHours=5` -> около 14 KB complete prefix, `maxHours=50` -> около 175 KB,
+  `maxHours=200` -> около 669 KB. При `maxHours/maxCameras=1000` и
+  `maxMutations=1000` replay занял около 30 ms и дал около 873 KB complete prefix,
+  но materialize занял около 28 s, почти полностью в фазе `archive_hours`.
+- Причина текущего bottleneck: для snapshot-covered ingest mirror хвоста compactor
+  в основном не пишет новые hour files (`207/222` hour были snapshot-covered в
+  live-прогоне), но повторно делает мелкие `CameraIndex.load` / `VolumeIndex.load`
+  проверки покрытия hierarchy. Исправление: кешировать hierarchy coverage indexes
+  в пределах одного compaction run и экспонировать counters
+  `hierarchy_*_loads/cache_hits` в `materialized`.

@@ -2075,6 +2075,101 @@ defmodule SesameDvr.Storage.IndexWalTest do
     assert Path.basename(entry.relative) == filename
   end
 
+  test "compactor reuses hierarchy coverage indexes within one archive materialization run", %{
+    root: root
+  } do
+    start_supervised!({IndexWal, root: root, shard_count: 1})
+
+    volume = %Volume{
+      id: "archive-compact-snapshot-hierarchy-cache",
+      root: Path.join(root, "volume-snapshot-hierarchy-cache")
+    }
+
+    camera_name = "cam-snapshot-hierarchy-cache"
+    writer_id = HourIndex.writer_id_for_volume(volume)
+
+    hours = [
+      {"2026/06/03/10", DateTime.to_unix(~U[2026-06-03 10:00:00Z], :millisecond)},
+      {"2026/06/03/11", DateTime.to_unix(~U[2026-06-03 11:00:00Z], :millisecond)}
+    ]
+
+    hour_entries =
+      Enum.map(hours, fn {hour_key, unix_ms} ->
+        filename = "#{unix_ms}.fmp4"
+        hour_path = Path.join([volume.root, "segments", camera_name, hour_key])
+
+        assert {:ok, hour_index} =
+                 HourIndex.upsert_segments(
+                   camera_name,
+                   hour_key,
+                   hour_path,
+                   [%{filename: filename, unix_ms: unix_ms, duration: 4.0, size: 7}],
+                   segment_duration: 4,
+                   hour_index_writer_id: writer_id
+                 )
+
+        %{
+          camera: camera_name,
+          hour_key: hour_key,
+          hour_path: hour_path,
+          hour_index: hour_index,
+          filename: filename,
+          unix_ms: unix_ms
+        }
+      end)
+
+    assert {:ok, %{indexes: %{^camera_name => camera_index}}} =
+             CameraIndex.upsert_hours_with_stats(
+               volume,
+               hour_entries,
+               segment_duration: 4,
+               writer_id: "#{writer_id}-catalog-shard-0",
+               hour_index_writer_id: writer_id,
+               validate_loaded_placements: false
+             )
+
+    assert {:ok, _volume_index} =
+             VolumeIndex.upsert_cameras(
+               volume,
+               %{camera_name => camera_index},
+               writer_id: "#{writer_id}-catalog",
+               load_writer_only: true,
+               validate_loaded_placements: false
+             )
+
+    mutations =
+      Enum.map(hour_entries, fn entry ->
+        %{
+          type: :segment_added,
+          volume_id: volume.id,
+          camera_name: camera_name,
+          hour_key: entry.hour_key,
+          filename: entry.filename,
+          unix_ms: entry.unix_ms,
+          generation: entry.hour_index.generation,
+          segment: %{filename: entry.filename, unix_ms: entry.unix_ms, duration: 4.0, size: 7},
+          metadata: %{source: :ingest, volume_root: volume.root, hour_path: entry.hour_path}
+        }
+      end)
+
+    assert {:ok, %{mutations: 2}} = IndexWal.append(mutations)
+
+    assert {:ok, result} = IndexWal.compact_once(root, segment_duration: 4)
+    assert result.checkpointed
+    assert result.materialized.saved_hour_indexes == 0
+    assert result.materialized.snapshot_covered_hour_indexes == 2
+    assert result.materialized.snapshot_covered_camera_indexes == 2
+    assert result.materialized.snapshot_covered_hierarchy_indexes == 2
+    assert result.materialized.upserted_hours == 0
+    assert result.materialized.saved_volume_indexes == 0
+    assert result.materialized.upserted_cameras == 0
+    assert result.materialized.hierarchy_camera_index_loads == 1
+    assert result.materialized.hierarchy_camera_index_cache_hits == 1
+    assert result.materialized.hierarchy_volume_index_loads == 1
+    assert result.materialized.hierarchy_volume_index_cache_hits == 1
+    assert {:ok, %{mutations: []}} = IndexWal.replay(root, from_checkpoint: true)
+  end
+
   test "compactor skips covered camera rewrite while syncing missing volume index", %{root: root} do
     start_supervised!({IndexWal, root: root, shard_count: 1})
 

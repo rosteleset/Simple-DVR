@@ -479,41 +479,67 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
     end
   end
 
-  defp prepare_hour_materialization(hours, %Overlay{} = overlay, opts, budget) do
-    Enum.reduce_while(hours, {:ok, empty_hour_batch()}, fn hour, {:ok, acc} ->
+  defp prepare_hour_materialization(hours, %Overlay{} = overlay, opts, budget)
+       when is_list(hours) do
+    initial_acc = %{batch: empty_hour_batch(), hierarchy_cache: empty_hierarchy_cache()}
+
+    hours
+    |> Enum.reduce_while({:ok, initial_acc}, fn hour, {:ok, acc} ->
       with :ok <- validate_wall_budget(budget, :hours),
-           {:ok, hour_result} <- prepare_hour_materialization(hour, overlay, opts) do
-        {:cont, {:ok, merge_hour_batch(acc, hour_result)}}
+           {:ok, hour_result, hierarchy_cache} <-
+             prepare_hour_materialization(hour, overlay, opts, acc.hierarchy_cache) do
+        acc = %{
+          acc
+          | batch: merge_hour_batch(acc.batch, hour_result),
+            hierarchy_cache: hierarchy_cache
+        }
+
+        {:cont, {:ok, acc}}
       else
         {:error, _reason} = error -> {:halt, error}
       end
     end)
+    |> case do
+      {:ok, %{batch: batch, hierarchy_cache: hierarchy_cache}} ->
+        {:ok, %{batch | stats: merge_materialized(batch.stats, hierarchy_cache.stats)}}
+
+      {:error, _reason} = error ->
+        error
+    end
   end
 
-  defp prepare_hour_materialization(%{deleted?: true} = hour, _overlay, _opts) do
+  defp prepare_hour_materialization(%{deleted?: true} = hour, _overlay, _opts, hierarchy_cache) do
     {:ok,
      %{
        stats: Map.put(empty_materialized(), :volume_sync_hours, [hour]),
        updates: %{},
        tombstones: put_hour_tombstone(%{}, hour.volume, hour.camera, hour.hour_key)
-     }}
+     }, hierarchy_cache}
   end
 
-  defp prepare_hour_materialization(hour, %Overlay{} = overlay, opts) do
+  defp prepare_hour_materialization(hour, %Overlay{} = overlay, opts, hierarchy_cache) do
     hour_opts = hour_index_opts(hour.volume, opts)
 
     case snapshot_covered_logical_hour(hour, overlay, opts, hour_opts) do
       {:ok, logical_index} ->
-        prepared_hour_result(
-          hour,
-          logical_index,
-          false,
-          true,
-          snapshot_covered_hierarchy(hour, logical_index, opts)
-        )
+        {hierarchy_coverage, hierarchy_cache} =
+          snapshot_covered_hierarchy(hour, logical_index, opts, hierarchy_cache)
+
+        with {:ok, result} <-
+               prepared_hour_result(
+                 hour,
+                 logical_index,
+                 false,
+                 true,
+                 hierarchy_coverage
+               ) do
+          {:ok, result, hierarchy_cache}
+        end
 
       :miss ->
-        prepare_saved_hour_materialization(hour, overlay, opts, hour_opts)
+        with {:ok, result} <- prepare_saved_hour_materialization(hour, overlay, opts, hour_opts) do
+          {:ok, result, hierarchy_cache}
+        end
     end
   end
 
@@ -871,24 +897,99 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       summary_fingerprint(writer_index) == summary_fingerprint(logical_index)
   end
 
-  defp snapshot_covered_hierarchy(hour, logical_index, opts) do
-    with {:ok, camera_index} <-
-           CameraIndex.load(hour.volume, hour.camera, hierarchy_camera_index_opts(opts)),
-         true <- camera_index_covers_snapshot_hour?(camera_index, hour, logical_index) do
-      case VolumeIndex.load(hour.volume, hierarchy_volume_index_opts(opts)) do
-        {:ok, volume_index} ->
-          if volume_index_covers_camera?(volume_index, hour.camera, camera_index) do
-            {:volume, camera_index}
-          else
-            {:camera, camera_index}
+  defp snapshot_covered_hierarchy(hour, logical_index, opts, hierarchy_cache) do
+    {camera_result, hierarchy_cache} =
+      cached_hierarchy_camera_index(hierarchy_cache, hour.volume, hour.camera, opts)
+
+    case camera_result do
+      {:ok, camera_index} ->
+        if camera_index_covers_snapshot_hour?(camera_index, hour, logical_index) do
+          {volume_result, hierarchy_cache} =
+            cached_hierarchy_volume_index(hierarchy_cache, hour.volume, opts)
+
+          coverage =
+            case volume_result do
+              {:ok, volume_index} ->
+                if volume_index_covers_camera?(volume_index, hour.camera, camera_index) do
+                  {:volume, camera_index}
+                else
+                  {:camera, camera_index}
+                end
+
+              :missing ->
+                {:camera, camera_index}
+            end
+
+          {coverage, hierarchy_cache}
+        else
+          {:none, hierarchy_cache}
+        end
+
+      :missing ->
+        {:none, hierarchy_cache}
+    end
+  end
+
+  defp empty_hierarchy_cache do
+    %{camera_indexes: %{}, volume_indexes: %{}, stats: empty_hierarchy_cache_stats()}
+  end
+
+  defp empty_hierarchy_cache_stats do
+    %{
+      hierarchy_camera_index_loads: 0,
+      hierarchy_camera_index_cache_hits: 0,
+      hierarchy_volume_index_loads: 0,
+      hierarchy_volume_index_cache_hits: 0
+    }
+  end
+
+  defp cached_hierarchy_camera_index(hierarchy_cache, %Volume{} = volume, camera, opts) do
+    key = camera_index_cache_key(volume, camera)
+
+    case Map.fetch(hierarchy_cache.camera_indexes, key) do
+      {:ok, cached} ->
+        {cached, bump_hierarchy_cache_stat(hierarchy_cache, :hierarchy_camera_index_cache_hits)}
+
+      :error ->
+        cached =
+          case CameraIndex.load(volume, camera, hierarchy_camera_index_opts(opts)) do
+            {:ok, camera_index} -> {:ok, camera_index}
+            _missing_or_error -> :missing
           end
 
-        _missing_volume_index ->
-          {:camera, camera_index}
-      end
-    else
-      _miss -> :none
+        {cached,
+         %{
+           bump_hierarchy_cache_stat(hierarchy_cache, :hierarchy_camera_index_loads)
+           | camera_indexes: Map.put(hierarchy_cache.camera_indexes, key, cached)
+         }}
     end
+  end
+
+  defp cached_hierarchy_volume_index(hierarchy_cache, %Volume{} = volume, opts) do
+    key = volume_key(volume)
+
+    case Map.fetch(hierarchy_cache.volume_indexes, key) do
+      {:ok, cached} ->
+        {cached, bump_hierarchy_cache_stat(hierarchy_cache, :hierarchy_volume_index_cache_hits)}
+
+      :error ->
+        cached =
+          case VolumeIndex.load(volume, hierarchy_volume_index_opts(opts)) do
+            {:ok, volume_index} -> {:ok, volume_index}
+            _missing_or_error -> :missing
+          end
+
+        {cached,
+         %{
+           bump_hierarchy_cache_stat(hierarchy_cache, :hierarchy_volume_index_loads)
+           | volume_indexes: Map.put(hierarchy_cache.volume_indexes, key, cached)
+         }}
+    end
+  end
+
+  defp bump_hierarchy_cache_stat(hierarchy_cache, key) when is_atom(key) do
+    stats = Map.update(hierarchy_cache.stats, key, 1, &(&1 + 1))
+    %{hierarchy_cache | stats: stats}
   end
 
   defp camera_index_covers_snapshot_hour?(camera_index, hour, logical_index) do
@@ -1393,6 +1494,10 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       snapshot_covered_hour_indexes: 0,
       snapshot_covered_camera_indexes: 0,
       snapshot_covered_hierarchy_indexes: 0,
+      hierarchy_camera_index_loads: 0,
+      hierarchy_camera_index_cache_hits: 0,
+      hierarchy_volume_index_loads: 0,
+      hierarchy_volume_index_cache_hits: 0,
       refreshed_preview_hours: 0,
       materialized_timelapse_hours: 0,
       scan_backed_timelapse_hours: 0,
@@ -1425,6 +1530,18 @@ defmodule SesameDvr.Storage.IndexWal.Compactor do
       snapshot_covered_hierarchy_indexes:
         Map.get(left, :snapshot_covered_hierarchy_indexes, 0) +
           Map.get(right, :snapshot_covered_hierarchy_indexes, 0),
+      hierarchy_camera_index_loads:
+        Map.get(left, :hierarchy_camera_index_loads, 0) +
+          Map.get(right, :hierarchy_camera_index_loads, 0),
+      hierarchy_camera_index_cache_hits:
+        Map.get(left, :hierarchy_camera_index_cache_hits, 0) +
+          Map.get(right, :hierarchy_camera_index_cache_hits, 0),
+      hierarchy_volume_index_loads:
+        Map.get(left, :hierarchy_volume_index_loads, 0) +
+          Map.get(right, :hierarchy_volume_index_loads, 0),
+      hierarchy_volume_index_cache_hits:
+        Map.get(left, :hierarchy_volume_index_cache_hits, 0) +
+          Map.get(right, :hierarchy_volume_index_cache_hits, 0),
       refreshed_preview_hours:
         Map.get(left, :refreshed_preview_hours, 0) +
           Map.get(right, :refreshed_preview_hours, 0),
