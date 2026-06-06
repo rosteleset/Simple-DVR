@@ -125,6 +125,9 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
       oldest_pending_age_ms: 0,
       last_slice_size: 0,
       last_slice_remaining: 0,
+      last_cursor_from: nil,
+      last_cursor_to: nil,
+      last_cursor_total: 0,
       last_cursor: nil
     }
 
@@ -234,6 +237,9 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
       writeTotalMs: state.write_ms_total,
       lastSliceSize: state.last_slice_size,
       lastSliceRemaining: state.last_slice_remaining,
+      lastCursorFrom: state.last_cursor_from,
+      lastCursorTo: state.last_cursor_to,
+      lastCursorTotal: state.last_cursor_total,
       lastCursor: public_cursor(state.last_cursor)
     }
   end
@@ -281,7 +287,13 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
         {:ok,
          state
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
-         |> record_slice_stats(length(targets), [], last_target_cursor(targets), now_ms)}
+         |> record_slice_stats(
+           length(targets),
+           [],
+           last_target_cursor(targets),
+           cursor_window(targets, nil, targets),
+           now_ms
+         )}
 
       {:error, _reason} = error ->
         {error, state}
@@ -292,7 +304,7 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
     targets = candidate_targets()
     now_ms = monotonic_ms()
 
-    {batch, remaining_targets} =
+    {batch, remaining_targets, cursor_window} =
       materializer_slice(targets, state.last_cursor, state.max_cameras_per_slice)
 
     started_ms = monotonic_ms()
@@ -307,6 +319,7 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
            length(batch),
            remaining_targets,
            last_target_cursor(batch),
+           cursor_window,
            now_ms
          )}
 
@@ -501,8 +514,9 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
     |> Map.update!(total_key, &(&1 + elapsed_ms))
   end
 
-  defp record_slice_stats(state, size, remaining_targets, cursor, now_ms) do
+  defp record_slice_stats(state, size, remaining_targets, cursor, cursor_window, now_ms) do
     pending = target_pending_stats(remaining_targets, now_ms)
+    {cursor_from, cursor_to, cursor_total} = cursor_window
 
     %{
       state
@@ -511,6 +525,9 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
         oldest_pending_age_ms: pending.oldest_pending_age_ms,
         last_slice_size: size,
         last_slice_remaining: pending.pending_cameras,
+        last_cursor_from: cursor_from,
+        last_cursor_to: cursor_to,
+        last_cursor_total: cursor_total,
         last_cursor: cursor
     }
   end
@@ -543,18 +560,39 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
 
   defp candidate_targets, do: HourIndexCache.volume_delta_keys()
 
-  defp materializer_slice([], _cursor, _limit), do: {[], []}
+  defp materializer_slice([], _cursor, _limit), do: {[], [], {0, 0, 0}}
 
   defp materializer_slice(keys, cursor, limit) do
-    ordered = rotate_keys(keys, cursor)
-    Enum.split(ordered, max(limit, 1))
+    {ordered, cursor_from} = rotate_keys(keys, cursor)
+    {batch, remaining} = Enum.split(ordered, max(limit, 1))
+    {batch, remaining, cursor_window(keys, cursor_from, batch)}
   end
 
-  defp rotate_keys(keys, nil), do: keys
+  defp rotate_keys(keys, nil), do: {keys, 0}
 
   defp rotate_keys(keys, cursor) do
     {before_or_at, after_cursor} = Enum.split_while(keys, &(&1 <= cursor))
-    after_cursor ++ before_or_at
+
+    cursor_from =
+      case length(before_or_at) do
+        index when index >= length(keys) -> 0
+        index -> index
+      end
+
+    {after_cursor ++ before_or_at, cursor_from}
+  end
+
+  defp cursor_window(keys, nil, batch), do: cursor_window(keys, 0, batch)
+
+  defp cursor_window(keys, cursor_from, batch) do
+    total = length(keys)
+    size = length(batch)
+
+    cond do
+      total <= 0 -> {0, 0, 0}
+      size <= 0 -> {cursor_from, cursor_from, total}
+      true -> {cursor_from, rem(cursor_from + size, total), total}
+    end
   end
 
   defp last_target_cursor([]), do: nil

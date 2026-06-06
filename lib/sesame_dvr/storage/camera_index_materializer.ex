@@ -142,6 +142,9 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       camera_index_cache_ms_total: 0,
       last_slice_size: 0,
       last_slice_remaining: 0,
+      last_cursor_from: nil,
+      last_cursor_to: nil,
+      last_cursor_total: 0,
       last_cursor: nil
     }
 
@@ -277,6 +280,9 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       cameraIndexCacheTotalMs: state.camera_index_cache_ms_total,
       lastSliceSize: state.last_slice_size,
       lastSliceRemaining: state.last_slice_remaining,
+      lastCursorFrom: state.last_cursor_from,
+      lastCursorTo: state.last_cursor_to,
+      lastCursorTotal: state.last_cursor_total,
       lastCursor: public_cursor(state.last_cursor)
     }
   end
@@ -334,7 +340,12 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
         {:ok,
          state
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
-         |> record_slice_stats(length(keys), 0, last_key_cursor(keys))}
+         |> record_slice_stats(
+           length(keys),
+           0,
+           last_key_cursor(keys),
+           cursor_window(keys, nil, keys)
+         )}
 
       {:error, _reason} = error ->
         {error, state}
@@ -343,7 +354,10 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
   defp materialize_slice(state) do
     keys = HourIndexCache.camera_delta_keys()
-    {batch, remaining} = materializer_slice(keys, state.last_cursor, state.max_cameras_per_slice)
+
+    {batch, remaining, cursor_window} =
+      materializer_slice(keys, state.last_cursor, state.max_cameras_per_slice)
+
     started_ms = monotonic_ms()
     lag_ms = pending_lag_ms()
 
@@ -352,7 +366,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
         {:ok,
          state
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
-         |> record_slice_stats(length(batch), remaining, last_key_cursor(batch))}
+         |> record_slice_stats(length(batch), remaining, last_key_cursor(batch), cursor_window)}
 
       {:error, _reason} = error ->
         {error, state}
@@ -622,8 +636,18 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     |> Map.update!(total_key, &(&1 + elapsed_ms))
   end
 
-  defp record_slice_stats(state, size, remaining, cursor) do
-    %{state | last_slice_size: size, last_slice_remaining: remaining, last_cursor: cursor}
+  defp record_slice_stats(state, size, remaining, cursor, cursor_window) do
+    {cursor_from, cursor_to, cursor_total} = cursor_window
+
+    %{
+      state
+      | last_slice_size: size,
+        last_slice_remaining: remaining,
+        last_cursor_from: cursor_from,
+        last_cursor_to: cursor_to,
+        last_cursor_total: cursor_total,
+        last_cursor: cursor
+    }
   end
 
   defp empty_apply_stats do
@@ -743,19 +767,39 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
   defp cache_compat_change(_change), do: :ok
 
-  defp materializer_slice([], _cursor, _limit), do: {[], 0}
+  defp materializer_slice([], _cursor, _limit), do: {[], 0, {0, 0, 0}}
 
   defp materializer_slice(keys, cursor, limit) do
-    ordered = rotate_keys(keys, cursor)
+    {ordered, cursor_from} = rotate_keys(keys, cursor)
     batch = Enum.take(ordered, max(limit, 1))
-    {batch, max(length(keys) - length(batch), 0)}
+    {batch, max(length(keys) - length(batch), 0), cursor_window(keys, cursor_from, batch)}
   end
 
-  defp rotate_keys(keys, nil), do: keys
+  defp rotate_keys(keys, nil), do: {keys, 0}
 
   defp rotate_keys(keys, cursor) do
     {before_or_at, after_cursor} = Enum.split_while(keys, &(&1 <= cursor))
-    after_cursor ++ before_or_at
+
+    cursor_from =
+      case length(before_or_at) do
+        index when index >= length(keys) -> 0
+        index -> index
+      end
+
+    {after_cursor ++ before_or_at, cursor_from}
+  end
+
+  defp cursor_window(keys, nil, batch), do: cursor_window(keys, 0, batch)
+
+  defp cursor_window(keys, cursor_from, batch) do
+    total = length(keys)
+    size = length(batch)
+
+    cond do
+      total <= 0 -> {0, 0, 0}
+      size <= 0 -> {cursor_from, cursor_from, total}
+      true -> {cursor_from, rem(cursor_from + size, total), total}
+    end
   end
 
   defp last_key_cursor([]), do: nil

@@ -1285,7 +1285,7 @@
         ? `slice ${formatCount(queue.lastSliceSize)} / ${formatCount(queue.maxCamerasPerSlice)}`
         : null,
       queue.lastSliceRemaining != null ? `remaining ${formatCount(queue.lastSliceRemaining)}` : null,
-      queue.lastCursor ? `cursor ${formatMaterializerCursor(queue.lastCursor)}` : null,
+      retentionMaterializerCursorText(queue),
       `${formatCount(queue.materializedCameras)} materialized`,
       `${formatCount(queue.upsertedHours)} hours`,
       `${formatCount(queue.failures)} failures`
@@ -1305,7 +1305,7 @@
         ? `slice ${formatCount(queue.lastSliceSize)} / ${formatCount(queue.maxVolumesPerSlice)}`
         : null,
       queue.lastSliceRemaining != null ? `remaining ${formatCount(queue.lastSliceRemaining)}` : null,
-      queue.lastCursor ? `cursor ${formatMaterializerCursor(queue.lastCursor)}` : null,
+      retentionMaterializerCursorText(queue),
       `${formatCount(queue.materializedVolumes)} materialized volumes`,
       `${formatCount(queue.materializedCameras)} cameras`,
       `${formatCount(queue.volumeIndexWrites)} writes`,
@@ -1338,6 +1338,20 @@
   function materializerPhaseText(label, lastMs, maxMs) {
     if (lastMs == null && maxMs == null) return null;
     return `${label} ${formatMs(lastMs)} / ${formatMs(maxMs)} max`;
+  }
+
+  function retentionMaterializerCursorText(queue) {
+    if (!queue) return null;
+
+    const from = numberOrNull(queue.lastCursorFrom);
+    const to = numberOrNull(queue.lastCursorTo);
+    const total = numberOrNull(queue.lastCursorTotal);
+
+    if (from != null && to != null && total != null && total > 0) {
+      return `cursor ${formatCount(from)} -> ${formatCount(to)} / ${formatCount(total)}`;
+    }
+
+    return queue.lastCursor ? `cursor ${formatMaterializerCursor(queue.lastCursor)}` : null;
   }
 
   function formatMaterializerCursor(cursor) {
