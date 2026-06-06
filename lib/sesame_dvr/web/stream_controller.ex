@@ -42,9 +42,15 @@ defmodule SesameDvr.Web.StreamController do
   end
 
   def rebuild_catalog(conn, name) do
-    case Streams.rebuild_catalog(name) do
-      {:ok, result} -> ControllerHelpers.send_json(conn, 202, result)
-      {:error, reason} -> send_error(conn, reason)
+    with {:ok, params, conn} <- read_optional_json_object(conn),
+         opts <- stream_catalog_rebuild_opts(params) do
+      case Streams.rebuild_catalog(name, opts) do
+        {:ok, result} -> ControllerHelpers.send_json(conn, 202, result)
+        {:error, reason} -> send_error(conn, reason)
+      end
+    else
+      {:error, _reason, conn} ->
+        ControllerHelpers.send_json(conn, 400, %{error: "invalid_json"})
     end
   end
 
@@ -158,6 +164,52 @@ defmodule SesameDvr.Web.StreamController do
       false -> {:error, :invalid_json_object, conn}
     end
   end
+
+  defp read_optional_json_object(conn) do
+    with {:ok, body, conn} <- read_body(conn, "", @max_body_bytes) do
+      case String.trim(body) do
+        "" ->
+          {:ok, %{}, conn}
+
+        _body ->
+          case Jason.decode(body) do
+            {:ok, decoded} when is_map(decoded) -> {:ok, decoded, conn}
+            _other -> {:error, :invalid_json, conn}
+          end
+      end
+    end
+  end
+
+  defp stream_catalog_rebuild_opts(params) when is_map(params) do
+    params
+    |> stream_catalog_rebuild_concurrency()
+    |> case do
+      concurrency when is_integer(concurrency) and concurrency > 0 ->
+        [catalog_camera_concurrency: concurrency]
+
+      _other ->
+        []
+    end
+  end
+
+  defp stream_catalog_rebuild_opts(_params), do: []
+
+  defp stream_catalog_rebuild_concurrency(params) do
+    parse_int(params["catalogConcurrency"]) ||
+      parse_int(params["concurrency"]) ||
+      parse_int(params["schedulers"])
+  end
+
+  defp parse_int(value) when is_integer(value), do: value
+
+  defp parse_int(value) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {parsed, ""} -> parsed
+      _other -> nil
+    end
+  end
+
+  defp parse_int(_value), do: nil
 
   defp read_body(conn, acc, max_bytes) do
     case Plug.Conn.read_body(conn, length: min(max_bytes, 1_000_000), read_length: 1_000_000) do

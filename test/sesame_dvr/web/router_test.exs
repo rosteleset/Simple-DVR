@@ -31,8 +31,11 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Web.InternalPlaybackToken
   alias SesameDvr.Web.Router
   alias SesameDvr.Web.StatusController
+  alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.CatalogReader
+  alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.HourIndexCache
 
   @license_now ~U[2026-04-28 12:00:00Z]
   @license_version %{
@@ -1854,9 +1857,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert SesameDvr.Storage.HourIndex.paths(hour_path) == []
     CatalogReader.clear_cache()
 
-    conn =
-      conn(:get, "/#{camera_name}/timeline_ranges.json?from=#{unix}&to=#{unix + 60}")
-      |> Router.call([])
+    conn = conn(:get, "/#{camera_name}/timeline_ranges.json") |> Router.call([])
 
     assert conn.status == 200
 
@@ -1868,6 +1869,80 @@ defmodule SesameDvr.Web.RouterTest do
            } = Jason.decode!(conn.resp_body)
 
     assert archive_end == unix + 4
+  end
+
+  test "storage timeline ranges with explicit window read fresh hour indexes", %{
+    camera_name: camera_name,
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+    hour_key = "2026/05/09/12"
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+    unix = div(first_ms, 1_000)
+    hour_path = Path.join([volume.root, "segments", camera_name | String.split(hour_key, "/")])
+
+    File.mkdir_p!(hour_path)
+    File.write!(Path.join(hour_path, "#{first_ms}.fmp4"), "segment")
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | storage: %Storage{
+            mode: "multi_volume",
+            volumes: [volume],
+            write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+          },
+          preview_jpeg_enabled: true,
+          preview_mp4_cache_enabled: true
+      }
+    end)
+
+    config = Store.get()
+
+    assert %{status: "ok"} =
+             CatalogAudit.audit(config,
+               status_snapshot: %{volumes: [%{id: volume.id, online: true, writable: true}]}
+             )
+
+    File.write!(Path.join(hour_path, "#{second_ms}.fmp4"), "segment")
+
+    assert {:ok, %{segments: [_first, _second]}} =
+             HourIndex.ensure(camera_name, hour_key, hour_path,
+               hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
+               segment_duration: config.segment_duration,
+               force_hour_index_rebuild: true
+             )
+
+    CatalogReader.clear_cache()
+    CameraIndexCache.clear()
+    HourIndexCache.clear()
+
+    stale_conn = conn(:get, "/#{camera_name}/timeline_ranges.json") |> Router.call([])
+
+    assert stale_conn.status == 200
+
+    assert %{
+             "ranges" => [%{"from" => ^unix, "duration" => 4}],
+             "archiveStart" => ^unix,
+             "archiveEnd" => stale_archive_end
+           } = Jason.decode!(stale_conn.resp_body)
+
+    assert stale_archive_end == unix + 4
+
+    window_conn =
+      conn(:get, "/#{camera_name}/timeline_ranges.json?from=#{unix}&to=#{unix + 20}")
+      |> Router.call([])
+
+    assert window_conn.status == 200
+
+    assert %{
+             "ranges" => [%{"from" => ^unix, "duration" => 8}],
+             "archiveStart" => ^unix,
+             "archiveEnd" => window_archive_end
+           } = Jason.decode!(window_conn.resp_body)
+
+    assert window_archive_end == unix + 8
   end
 
   test "recording status and timeline do not expose live-buffer ranges when archive is disabled",

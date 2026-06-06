@@ -1079,6 +1079,50 @@
     return Number.isFinite(parsed) ? parsed / 1000 : null;
   }
 
+  function archiveFragmentStartTime(fragment) {
+    const programDateTime = timelapseFragmentProgramDateTime(fragment);
+    if (Number.isFinite(programDateTime)) return programDateTime;
+    return archiveFragmentStartTimeFromUri(fragment);
+  }
+
+  function archiveFragmentStartTimeFromUri(fragment) {
+    const candidates = [
+      fragment?.url,
+      fragment?.relurl,
+      fragment?.uri,
+      fragment?.baseurl,
+      fragment?.initSegment?.url,
+      fragment?.initSegment?.relurl,
+      fragment?.initSegment?.uri
+    ];
+
+    for (const candidate of candidates) {
+      const unix = archiveUnixFromSegmentUri(candidate);
+      if (Number.isFinite(unix)) return unix;
+    }
+
+    return null;
+  }
+
+  function archiveUnixFromSegmentUri(value) {
+    if (typeof value !== "string" || value.length === 0) return null;
+    const uri = safeDecodeUriComponent(value);
+    const match = uri.match(/(?:^|\/)(\d{10}|\d{13})\.(?:fmp4|mp4)(?=$|[?#])/i);
+    if (!match) return null;
+
+    const timestamp = Number(match[1]);
+    if (!Number.isFinite(timestamp) || timestamp <= 0) return null;
+    return match[1].length === 13 ? timestamp / 1000 : timestamp;
+  }
+
+  function safeDecodeUriComponent(value) {
+    try {
+      return decodeURIComponent(value);
+    } catch (_error) {
+      return value;
+    }
+  }
+
   function timelapsePlaylistUrl() {
     // Timelapse is a compact VOD. The backend keeps chunk metadata prepared, so
     // the player requests one full manifest and lets HLS load media segments on demand.
@@ -1089,7 +1133,7 @@
     const fragments = Array.isArray(details?.fragments) ? details.fragments : [];
     return archiveTimelineFromFragments(
       fragments.map((fragment, index) => ({
-        start: timelapseFragmentProgramDateTime(fragment),
+        start: archiveFragmentStartTime(fragment),
         duration: Number(fragment?.duration),
         mediaStart: timelapseFragmentMediaStart(fragment, index)
       }))

@@ -229,19 +229,34 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  def rebuild_catalog(name) when is_binary(name) do
+  def rebuild_catalog(name, opts \\ []) when is_binary(name) do
     with {:ok, camera} <- Store.fetch_camera(name),
          {:ok, job} <-
            Store.get()
-           |> CatalogJobStore.start_camera_job(camera.name,
-             write: true,
-             rebuild_hour_indexes: true,
-             include_mp4_info: true
-           ) do
+           |> CatalogJobStore.start_camera_job(camera.name, stream_catalog_rebuild_opts(opts)) do
       {:ok, %{name: camera.name, storageCatalogJob: job}}
     else
       :error -> {:error, :not_found}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp stream_catalog_rebuild_opts(opts) do
+    [
+      write: true,
+      rebuild_hour_indexes: true,
+      include_mp4_info: true
+    ]
+    |> maybe_put_catalog_camera_concurrency(opts)
+  end
+
+  defp maybe_put_catalog_camera_concurrency(base_opts, opts) do
+    case Keyword.get(opts, :catalog_camera_concurrency) do
+      value when is_integer(value) and value > 0 ->
+        Keyword.put(base_opts, :catalog_camera_concurrency, value)
+
+      _other ->
+        base_opts
     end
   end
 

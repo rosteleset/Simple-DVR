@@ -3736,12 +3736,13 @@
       block.appendChild(storageCatalogJobProgress(job));
       const concurrencyControl = storageCatalogJobConcurrencyControl(job);
       if (concurrencyControl) block.appendChild(concurrencyControl);
-      const schedulerProgress = storageCatalogSchedulerProgress(job);
+      const schedulerProgress = job.status === "running" ? storageCatalogSchedulerProgress(job) : null;
       if (schedulerProgress) block.appendChild(schedulerProgress);
       const actions = storageCatalogJobActions(job);
       if (actions) block.appendChild(actions);
     }
-    const activeSchedulerProgress = storageCatalogSchedulerProgressItems(progress);
+    const activeSchedulerProgress =
+      job && job.status === "running" ? storageCatalogSchedulerProgressItems(progress) : [];
 
     const details = document.createElement("details");
     details.className = "storage-volume-operation-details";
@@ -4362,6 +4363,28 @@
         })
       );
     }
+  }
+
+  function promptStreamCatalogRebuildSchedulers(stream) {
+    const key = streamCatalogOperationKey(stream);
+    const operation = key ? state.storageVolumeCatalogReports.get(key) : null;
+    const progress = operation && operation.progress ? operation.progress : {};
+    const initial = boundedInteger(
+      progress.catalogConcurrencyTarget || progress.catalogConcurrency || 1,
+      1,
+      1,
+      Number.MAX_SAFE_INTEGER
+    );
+    const value = window.prompt(
+      tr("streamCatalogRebuildSchedulersPrompt", "Шедуллеры пересборки каталога потока"),
+      String(initial)
+    );
+    if (value === null) return null;
+    const schedulers = boundedInteger(value, initial, 1, Number.MAX_SAFE_INTEGER);
+    if (!Number.isFinite(schedulers) || schedulers < 1) {
+      throw new Error(tr("storageCatalogSchedulersInvalid", "Некорректное число шедуллеров"));
+    }
+    return schedulers;
   }
 
   async function cancelStorageCatalogJob(jobId) {
@@ -13723,7 +13746,12 @@
           return;
         }
 
-        const result = await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/rebuild-catalog`, "POST", {});
+        const schedulers = promptStreamCatalogRebuildSchedulers(stream);
+        if (schedulers === null) return;
+
+        const result = await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/rebuild-catalog`, "POST", {
+          schedulers
+        });
         if (result && result.storageCatalogJob) {
           rememberStorageCatalogJob(result.storageCatalogJob);
           scheduleStorageCatalogJobPoll();

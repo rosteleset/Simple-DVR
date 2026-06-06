@@ -942,10 +942,18 @@ defmodule SesameDvr.Web.StreamControllerTest do
     config = Store.get()
     volume = hd(Config.storage_volumes(config))
     first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    schedulers = min(3, System.schedulers_online())
 
     write_segment(volume.root, camera.name, "2026/05/09/12", first_ms)
 
-    conn = conn(:post, "/api/streams/#{camera.name}/rebuild-catalog") |> Router.call([])
+    conn =
+      conn(
+        :post,
+        "/api/streams/#{camera.name}/rebuild-catalog",
+        Jason.encode!(%{schedulers: schedulers})
+      )
+      |> put_req_header("content-type", "application/json")
+      |> Router.call([])
 
     assert conn.status == 202
 
@@ -954,13 +962,18 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "storageCatalogJob" => %{
                "id" => job_id,
                "type" => "stream_catalog",
-               "cameraName" => camera_name
+               "cameraName" => camera_name,
+               "progress" => %{
+                 "catalogConcurrencyTarget" => ^schedulers
+               }
              }
            } = Jason.decode!(conn.resp_body)
 
     assert camera_name == camera.name
     job = wait_storage_catalog_job(job_id)
     assert job["status"] == "completed"
+    assert get_in(job, ["progress", "catalogConcurrencyActive"]) == 0
+    assert get_in(job, ["progress", "catalogSchedulerProgress"]) == []
 
     assert {:ok, camera_index} = CameraIndex.load(volume, camera.name)
     assert [%{summary: %{count: 1}}] = camera_index.hours["2026/05/09/12"]

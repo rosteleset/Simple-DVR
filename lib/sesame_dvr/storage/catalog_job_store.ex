@@ -132,7 +132,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
         startedMonotonicMs: now_ms,
         lastProgressMonotonicMs: now_ms,
         progress:
-          initial_progress(action, "all", now)
+          initial_progress(action, "all", now, opts)
           |> Map.put(:cameraName, camera_name),
         lastProgressLogMs: now_ms - @progress_log_interval_ms
       }
@@ -333,7 +333,9 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     opts =
       opts
       |> Keyword.put(:progress, progress)
-      |> Keyword.put(:catalog_camera_concurrency, 1)
+      |> Keyword.put(:catalog_camera_concurrency_provider, fn ->
+        current_concurrency(job_id)
+      end)
 
     complete(job_id, {:ok, CatalogAudit.audit(config, opts)})
   rescue
@@ -367,7 +369,11 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     |> Map.put(:updatedAt, now)
     |> Map.put(:lastProgressAt, now)
     |> Map.put(:lastProgressMonotonicMs, now_ms())
-    |> Map.update(:progress, %{phase: "failed"}, &Map.merge(&1 || %{}, %{phase: "failed"}))
+    |> Map.update(
+      :progress,
+      %{phase: "failed"},
+      &terminal_progress(&1, %{phase: "failed", percent: 0})
+    )
   end
 
   defp cancel_job(job, now) do
@@ -384,7 +390,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     |> Map.put(:lastProgressAt, now)
     |> Map.put(:lastProgressMonotonicMs, now_ms())
     |> Map.update(:progress, %{phase: "cancelled"}, fn progress ->
-      Map.merge(progress || %{}, %{phase: "cancelled"})
+      terminal_progress(progress, %{phase: "cancelled", percent: 0})
     end)
   end
 
@@ -394,7 +400,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
 
     job
     |> Map.get(:progress, %{})
-    |> Map.merge(%{
+    |> terminal_progress(%{
       phase: Map.get(report, :status, "completed"),
       percent: if(Map.get(report, :status) == "ok", do: 100, else: 0),
       cameras: Map.get(volume, :cameras, Map.get(summary, :cameras, 0)),
@@ -402,6 +408,25 @@ defmodule SesameDvr.Storage.CatalogJobStore do
       segments: Map.get(volume, :segments, Map.get(summary, :segments, 0)),
       retentionPending: Map.get(volume, :retentionPending, Map.get(summary, :retentionPending, 0))
     })
+  end
+
+  defp terminal_progress(progress, attrs) do
+    progress =
+      case progress do
+        progress when is_map(progress) -> progress
+        _other -> %{}
+      end
+
+    progress
+    |> Map.merge(attrs)
+    |> Map.put(:catalogConcurrencyActive, 0)
+    |> Map.put(:catalogSchedulerProgress, [])
+    |> Map.drop([
+      :currentCamera,
+      :currentHour,
+      :cameraHourSegmentsDone,
+      :cameraHourSegmentsTotal
+    ])
   end
 
   defp maybe_log_progress(job) do
@@ -755,7 +780,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     |> Enum.reject(&(&1 in ["", "all", "any"]))
   end
 
-  defp initial_progress(action, volume_id, now, opts \\ []) do
+  defp initial_progress(action, volume_id, now, opts) do
     limits = VolumeIndex.concurrency_limits()
     concurrency = initial_catalog_concurrency(opts, limits)
 

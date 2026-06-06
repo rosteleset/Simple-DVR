@@ -291,13 +291,20 @@ defmodule SesameDvr.Web.StatusController do
         {window_from, window_to} = timeline_window(params, archive_start, archive_end)
         requested_bucket = non_negative_integer_param(params, "bucket")
 
+        response_bounds =
+          timeline_response_bounds(config, camera_name, params, bounds, window_from, window_to)
+
+        {response_start, response_end} = archive_bounds(response_bounds)
+        archive_start = min_present_archive_bound(archive_start, response_start)
+        archive_end = max_present_archive_bound(archive_end, response_end)
+
         bucket =
-          timeline_bucket_seconds(bounds, window_from, window_to, requested_bucket)
+          timeline_bucket_seconds(response_bounds, window_from, window_to, requested_bucket)
 
         %{
           stream: camera_name,
           archiveEnabled: Map.get(status, :archiveEnabled, true),
-          ranges: timeline_ranges_for_response(bounds, window_from, window_to, bucket),
+          ranges: timeline_ranges_for_response(response_bounds, window_from, window_to, bucket),
           archiveStart: archive_start,
           archiveEnd: archive_end,
           rangeCount: length(bounds),
@@ -341,12 +348,106 @@ defmodule SesameDvr.Web.StatusController do
     {first_from, last_to}
   end
 
+  defp min_present_archive_bound(nil, value), do: value
+  defp min_present_archive_bound(value, nil), do: value
+  defp min_present_archive_bound(left, right), do: min(left, right)
+
+  defp max_present_archive_bound(nil, value), do: value
+  defp max_present_archive_bound(value, nil), do: value
+  defp max_present_archive_bound(left, right), do: max(left, right)
+
+  defp timeline_response_bounds(
+         %Config{storage: %Config.Storage{}} = config,
+         camera_name,
+         params,
+         bounds,
+         window_from,
+         window_to
+       )
+       when is_integer(window_from) and is_integer(window_to) and window_to > window_from do
+    if Map.has_key?(params, "from") and Map.has_key?(params, "to") do
+      case direct_timeline_range_bounds(config, camera_name, window_from, window_to) do
+        {:ok, direct_bounds} -> direct_bounds
+        :error -> bounds
+      end
+    else
+      bounds
+    end
+  end
+
+  defp timeline_response_bounds(_config, _camera_name, _params, bounds, _window_from, _window_to),
+    do: bounds
+
+  defp direct_timeline_range_bounds(%Config{} = config, camera_name, window_from, window_to) do
+    entries =
+      CatalogReader.entries_in_range(
+        config,
+        camera_name,
+        window_from,
+        window_to,
+        timeline_catalog_reader_opts()
+      )
+
+    entries
+    |> Enum.map(&entry_range(&1, config.segment_duration))
+    |> normalized_range_bounds()
+    |> then(&{:ok, &1})
+  rescue
+    _error -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp timeline_catalog_reader_opts do
+    [
+      validate_loaded_placements: false,
+      validate_loaded_segments: false,
+      direct_hour_index_lookup: true,
+      log_conflicts: false
+    ]
+    |> maybe_put_status_snapshot(timeline_status_snapshot())
+  end
+
+  defp timeline_status_snapshot do
+    VolumeManager.snapshot(include_catalog_counts: false)
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp maybe_put_status_snapshot(opts, nil), do: opts
+
+  defp maybe_put_status_snapshot(opts, snapshot),
+    do: Keyword.put(opts, :status_snapshot, snapshot)
+
+  defp entry_range(entry, segment_duration) when is_map(entry) do
+    %{
+      from: Map.get(entry, :unix),
+      duration: entry_duration(entry, segment_duration)
+    }
+  end
+
+  defp entry_duration(entry, segment_duration) do
+    case Map.get(entry, :duration) do
+      duration when is_number(duration) and duration > 0 -> duration
+      _other -> segment_duration
+    end
+  end
+
   defp timeline_window(_params, nil, nil), do: {nil, nil}
 
   defp timeline_window(params, archive_start, archive_end) do
-    from = integer_param(params, "from") || archive_start
-    to = integer_param(params, "to") || archive_end
-    {max(archive_start, from), min(archive_end, max(from, to))}
+    from_param = integer_param(params, "from")
+    to_param = integer_param(params, "to")
+
+    case {from_param, to_param} do
+      {from, to} when is_integer(from) and is_integer(to) ->
+        {from, max(from, to)}
+
+      _other ->
+        from = from_param || archive_start
+        to = to_param || archive_end
+        {max(archive_start, from), min(archive_end, max(from, to))}
+    end
   end
 
   defp timeline_bucket_seconds(_bounds, nil, nil, _requested_bucket), do: 0
