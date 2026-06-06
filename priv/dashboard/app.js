@@ -1220,8 +1220,10 @@
       `${formatBytes(queue.deletedBytes)} / ${formatBytes(queue.enqueuedBytes)}`,
       `backlog ${formatBytes(backlogBytes)}`,
       `${formatCount(queue.deletedFiles)} files`,
-      `${formatCount(queue.deletedDirs)} dirs`
-    ].join(" · ");
+      `${formatCount(queue.deletedDirs)} dirs`,
+      queue.deletedBytesUnknownDirs != null ? `${formatCount(queue.deletedBytesUnknownDirs)} unknown-size dirs` : null,
+      queue.deletedHours != null ? `${formatCount(queue.deletedHours)} hours` : null
+    ].filter(Boolean).join(" · ");
   }
 
   function deleteQueuePendingSplitText(queue) {

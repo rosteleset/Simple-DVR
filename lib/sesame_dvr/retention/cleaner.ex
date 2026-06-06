@@ -3512,16 +3512,21 @@ defmodule SesameDvr.Retention.Cleaner do
     Map.update!(result, key, &(&1 + value))
   end
 
-  defp delete_expired_dir(path, result), do: delete_expired_dir(path, result, :unknown)
+  defp delete_expired_dir(path, result), do: delete_expired_dir(path, result, :unknown, :dir)
 
-  defp delete_expired_dir(_path, %{expired_dirs_left: dirs_left} = result, _bytes_estimate)
+  defp delete_expired_dir(
+         _path,
+         %{expired_dirs_left: dirs_left} = result,
+         _bytes_estimate,
+         _metric
+       )
        when dirs_left <= 0 do
     result
   end
 
-  defp delete_expired_dir(path, result, bytes_estimate) do
+  defp delete_expired_dir(path, result, bytes_estimate, metric) do
     if result.delete_mode == :async do
-      enqueue_delete_dir(path, result, bytes_estimate)
+      enqueue_delete_dir(path, result, bytes_estimate, metric)
     else
       delete_expired_dir_sync(path, result, bytes_estimate)
     end
@@ -3573,7 +3578,7 @@ defmodule SesameDvr.Retention.Cleaner do
           estimated_archive_hour_bytes(hour_path)
       end
 
-    result = delete_expired_dir(hour_path, result, bytes_estimate)
+    result = delete_expired_dir(hour_path, result, bytes_estimate, :hour_dir)
 
     if result.expired_dirs_left < before_dirs_left do
       Map.update!(result, :deleted_hour_keys, &MapSet.put(&1, hour_key))
@@ -3660,12 +3665,12 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp enqueue_delete_dir(path, result, bytes_estimate) do
+  defp enqueue_delete_dir(path, result, bytes_estimate, metric) do
     bytes = if is_integer(bytes_estimate) and bytes_estimate > 0, do: bytes_estimate, else: 0
 
     {enqueue_result, result} =
       timed_cleanup_result(result, :dir_rm_ms, :dir_rm_count, fn ->
-        {:queue, %{type: :dir, path: path, bytes: bytes_estimate, metric: :dir}}
+        {:queue, %{type: :dir, path: path, bytes: bytes_estimate, metric: metric}}
       end)
 
     case enqueue_result do

@@ -238,6 +238,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
           ),
         deleted_files: 0,
         deleted_dirs: 0,
+        deleted_bytes_unknown_dirs: 0,
+        deleted_hours: 0,
         deleted_bytes: 0,
         missing_files: 0,
         missing_dirs: 0,
@@ -352,6 +354,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
       enqueuedBytes: state.enqueued_bytes,
       deletedFiles: state.deleted_files,
       deletedDirs: state.deleted_dirs,
+      deletedBytesUnknownDirs: state.deleted_bytes_unknown_dirs,
+      deletedHours: state.deleted_hours,
       deletedBytes: state.deleted_bytes,
       missingFiles: state.missing_files,
       missingDirs: state.missing_dirs,
@@ -401,6 +405,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
           activeDeleteTasks: 0,
           activeFileDeletes: 0,
           activeDirDeletes: 0,
+          deletedBytesUnknownDirs: 0,
+          deletedHours: 0,
           error: reason,
           cachedAtUnixMs: System.system_time(:millisecond)
         }
@@ -1846,7 +1852,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
     state
     |> maybe_enqueue_missing_dir_index_tombstone(task, counters)
     |> maybe_drop_child_file_tasks_after_dir_delete(task, counters)
-    |> apply_delete_counters(counters)
+    |> apply_delete_counters(task, counters)
     |> put_completed_key(task)
   end
 
@@ -1954,22 +1960,42 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp fixed_digits?(_value, _count), do: false
 
-  defp apply_delete_counters(state, counters) do
+  defp apply_delete_counters(state, task, counters) do
     files = Map.get(counters, :files, 0)
     dirs = Map.get(counters, :dirs, 0)
     bytes = Map.get(counters, :bytes, 0)
     missing_files = Map.get(counters, :missing_files, 0)
     missing_dirs = Map.get(counters, :missing_dirs, 0)
+    unknown_size_dirs = if unknown_size_dir_delete?(task, dirs), do: dirs, else: 0
+    deleted_hours = if hour_dir_delete?(task, dirs, state), do: dirs, else: 0
 
     %{
       state
       | deleted_files: state.deleted_files + files,
         deleted_dirs: state.deleted_dirs + dirs,
+        deleted_bytes_unknown_dirs: state.deleted_bytes_unknown_dirs + unknown_size_dirs,
+        deleted_hours: state.deleted_hours + deleted_hours,
         deleted_bytes: state.deleted_bytes + bytes,
         missing_files: state.missing_files + missing_files,
         missing_dirs: state.missing_dirs + missing_dirs
     }
   end
+
+  defp unknown_size_dir_delete?(%{type: :dir, bytes: bytes}, dirs) when dirs > 0 do
+    not (is_integer(bytes) and bytes > 0)
+  end
+
+  defp unknown_size_dir_delete?(_task, _dirs), do: false
+
+  defp hour_dir_delete?(%{type: :dir, metric: metric}, dirs, _state)
+       when dirs > 0 and metric in [:hour_dir, "hour_dir"],
+       do: true
+
+  defp hour_dir_delete?(%{type: :dir} = task, dirs, state) when dirs > 0 do
+    match?({:ok, _change}, missing_hour_dir_index_change(task, state))
+  end
+
+  defp hour_dir_delete?(_task, _dirs, _state), do: false
 
   defp put_completed_key(state, %{type: :file}) do
     # Exact file repeats are cheap with batched `rm -f`, while caching every

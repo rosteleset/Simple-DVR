@@ -76,6 +76,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              enqueuedFiles: 0,
              enqueuedDirs: 0,
              enqueuedBytes: 0,
+             deletedBytesUnknownDirs: 0,
+             deletedHours: 0,
              retries: 0
            } = GenServer.call(pid, :stats, 5_000)
   end
@@ -103,6 +105,44 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     assert %{retentionLogicalDeletedBytes: 12, retentionLogicalDeleteTasks: 1} =
              DiskFlowMetrics.counters()
+  end
+
+  test "tracks deleted unknown-size hour directory counters" do
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_hour_dir_stats_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    hour_dir = Path.join(root, "volume-a/segments/camera/2026/06/02/10")
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         delete_fun: fn %{type: :dir} ->
+           {:ok, %{files: 0, dirs: 1, bytes: 0, missing_files: 0, missing_dirs: 0}}
+         end}
+      )
+
+    :ok =
+      GenServer.cast(
+        pid,
+        {:enqueue, %{type: :dir, path: hour_dir, bytes: :unknown, metric: :hour_dir}}
+      )
+
+    send(pid, :drain)
+
+    assert wait_until(fn ->
+             %{
+               pending: pending,
+               deletedDirs: deleted_dirs,
+               deletedBytesUnknownDirs: unknown_size_dirs,
+               deletedHours: deleted_hours
+             } = GenServer.call(pid, :stats, 5_000)
+
+             pending == 0 and deleted_dirs == 1 and unknown_size_dirs == 1 and
+               deleted_hours == 1
+           end)
   end
 
   test "does not keep completed file tasks in the long-lived cache" do
