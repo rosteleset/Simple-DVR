@@ -110,6 +110,10 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         self.assertIn("suspend_retention_planner()", script)
         self.assertIn(":sys.suspend(pid, 5_000)", script)
         self.assertIn("retention_delete_queue_stats_line()", script)
+        self.assertIn("legacy_missing_delete_queue", script)
+        self.assertIn("Code.ensure_loaded?(delete_queue)", script)
+        self.assertIn("function_exported?(delete_queue, :stats, 1)", script)
+        self.assertIn("current release does not expose DeleteQueue.stats/1", script)
         self.assertIn("running_pid = Map.get(state, :running_pid)", script)
         self.assertIn(
             'if [[ "$pending" =~ ^[0-9]+$ && "$pending" -eq 0 && "$planner_running" == "0" ]]',
@@ -122,10 +126,15 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         drain = script.index("drain_retention_delete_queue_before_restart", request_anchor)
         installer = script.index("run_installer", drain)
         success = script.index('write_update_stage "success"', installer)
+        stats_line = script.index('stats_line="$(retention_delete_queue_stats_line)"')
+        legacy = script.index('[[ "$stats_line" == "legacy_missing_delete_queue" ]]', stats_line)
+        parse = script.index("IFS=$'\\t' read -r pending", legacy)
 
         self.assertLess(request_anchor, drain)
         self.assertLess(drain, installer)
         self.assertLess(installer, success)
+        self.assertLess(stats_line, legacy)
+        self.assertLess(legacy, parse)
 
     def test_installer_auto_refreshes_existing_managed_nginx_publication(self):
         script = INSTALLER.read_text(encoding="utf-8")

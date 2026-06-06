@@ -1191,7 +1191,14 @@ ELIXIR
 retention_delete_queue_stats_line() {
   local code
   code=$(cat <<'ELIXIR'
-stats = SesameDvr.Retention.DeleteQueue.stats(5_000)
+delete_queue = SesameDvr.Retention.DeleteQueue
+
+unless Code.ensure_loaded?(delete_queue) and function_exported?(delete_queue, :stats, 1) do
+  IO.puts("legacy_missing_delete_queue")
+  System.halt(0)
+end
+
+stats = apply(delete_queue, :stats, [5_000])
 
 value = fn key ->
   case Map.get(stats, key) do
@@ -1286,6 +1293,17 @@ drain_retention_delete_queue_before_restart() {
     if ! stats_line="$(retention_delete_queue_stats_line)"; then
       resume_retention_planner || true
       die "could not read retention DeleteQueue stats before update restart"
+    fi
+
+    if [[ "$stats_line" == "legacy_missing_delete_queue" ]]; then
+      resume_retention_planner || true
+
+      if truthy_setting "$UPDATE_PRE_STOP_DRAIN_REQUIRED"; then
+        die "retention DeleteQueue stats are not available in the current release before update restart"
+      fi
+
+      warn "pre-stop retention drain skipped: current release does not expose DeleteQueue.stats/1"
+      return 0
     fi
 
     IFS=$'\t' read -r pending queued active active_tasks active_dirs pending_volumes planner_running status <<<"$stats_line"
