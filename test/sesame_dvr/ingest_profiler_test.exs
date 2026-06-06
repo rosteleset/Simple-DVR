@@ -654,6 +654,68 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.sampledCpuStreams == 10
   end
 
+  test "aggregate cpu mode reuses cached CPU summary when previous aggregate sample is too recent" do
+    camera = %Camera{
+      name: "ingest_profile_recent_aggregate_cam_#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid/profile-recent-aggregate"
+    }
+
+    old_config = Store.get()
+    now_ms = System.monotonic_time(:millisecond)
+
+    previous_aggregate = %{
+      thread_count: 10,
+      cpu_time_jiffies: 100_000,
+      by_tid: %{101 => 10_000},
+      collected_at_ms: now_ms,
+      aggregate_total: 1_000_000
+    }
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      RuntimeState.clear_status(camera.name)
+      :persistent_term.erase({IngestProfiler, :usage_cache})
+      :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
+      :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
+      :persistent_term.erase({IngestProfiler, :usage_aggregate_cpu_cache})
+    end)
+
+    :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
+
+    RuntimeState.put_status(camera.name, %{
+      enabled: true,
+      running: true,
+      ingest_producer: "ffmpeg_nif",
+      native_thread_id: 999_999_994,
+      native_thread_name: "dvr:test-recent-aggregate",
+      ingest_stats: %{packetsTotal: 10}
+    })
+
+    cached_summary = %{
+      sampledCpuStreams: 10,
+      totalCpuPercent: 23.45,
+      nativeThreadCpuPercent: 23.45,
+      processCpuPercent: 0
+    }
+
+    :persistent_term.put({IngestProfiler, :usage_cpu_summary_cache}, %{
+      collected_at_ms: now_ms - 60_000,
+      summary: cached_summary
+    })
+
+    :persistent_term.put({IngestProfiler, :usage_aggregate_cpu_cache}, previous_aggregate)
+
+    profile = IngestProfiler.profile(include_cpu: :aggregate, include_streams: false)
+
+    assert profile.summary.runningStreams == 1
+    assert profile.summary.totalCpuPercent == 23.45
+    assert profile.summary.nativeThreadCpuPercent == 23.45
+    assert profile.summary.sampledCpuStreams == 10
+
+    assert :persistent_term.get({IngestProfiler, :usage_aggregate_cpu_cache}) ==
+             previous_aggregate
+  end
+
   test "aggregate native CPU sums positive per-thread deltas when the active thread set changes" do
     previous_sample = %{
       thread_count: 2,
@@ -678,6 +740,30 @@ defmodule SesameDvr.IngestProfilerTest do
     assert is_nil(
              IngestProfiler.native_thread_cpu_percent_for_test(
                %{thread_count: 1, cpu_time_jiffies: 10, by_tid: %{201 => 10}},
+               previous_sample,
+               2_000,
+               1_000,
+               4
+             )
+           )
+  end
+
+  test "aggregate native CPU treats matched zero delta as invalid" do
+    previous_sample = %{
+      thread_count: 2,
+      cpu_time_jiffies: 1_100,
+      by_tid: %{101 => 100, 102 => 1_000}
+    }
+
+    current_sample = %{
+      thread_count: 2,
+      cpu_time_jiffies: 1_100,
+      by_tid: %{101 => 100, 102 => 1_000}
+    }
+
+    assert is_nil(
+             IngestProfiler.native_thread_cpu_percent_for_test(
+               current_sample,
                previous_sample,
                2_000,
                1_000,
