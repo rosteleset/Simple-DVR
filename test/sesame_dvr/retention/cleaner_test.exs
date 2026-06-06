@@ -614,7 +614,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert Cleaner.volume_high_usage_threshold_for_test(%{}) == 90.0
   end
 
-  test "uses volume summaries to populate lazy exact camera hour maps", %{
+  test "uses volume summaries and caches only changed hour summaries", %{
     dvr_root: dvr_root
   } do
     old_catalog_ttl = Application.get_env(:sesame_dvr, :retention_catalog_cache_ttl_ms)
@@ -673,7 +673,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(segments["cam-catalog-hour-cache-1"].expired)
     assert File.exists?(segments["cam-catalog-hour-cache-1"].retained)
 
-    assert retention_catalog_camera_cache_names(volume) == ["cam-catalog-hour-cache-1"]
+    assert retention_catalog_hour_cache_names(volume) == ["cam-catalog-hour-cache-1"]
 
     Process.sleep(550)
 
@@ -686,10 +686,10 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(segments["cam-catalog-hour-cache-2"].expired)
     assert File.exists?(segments["cam-catalog-hour-cache-2"].retained)
 
-    assert retention_catalog_camera_cache_names(volume) == ["cam-catalog-hour-cache-2"]
+    assert retention_catalog_hour_cache_names(volume) == ["cam-catalog-hour-cache-2"]
   end
 
-  test "tracks retention catalog camera cache hit rate and CameraIndex load cost", %{
+  test "tracks retention catalog changed hour cache without caching full CameraIndex", %{
     dvr_root: dvr_root
   } do
     old_catalog_ttl = Application.get_env(:sesame_dvr, :retention_catalog_cache_ttl_ms)
@@ -730,10 +730,11 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert %{changed_hours: 1, deleted_files: 1} = first
 
     first_stats = Cleaner.retention_catalog_cache_stats()
-    assert first_stats.summaryMiss >= 1
+    assert first_stats.summaryHit >= 1
     assert first_stats.hoursMiss >= 1
     assert first_stats.loadOk >= 1
-    assert first_stats.cameraEntries == 1
+    assert first_stats.cameraEntries == 0
+    assert first_stats.hourEntries == 1
     assert first_stats.memoryBytes > 0
 
     second = cleanup_with_report(config, now_ms)
@@ -742,6 +743,7 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     second_stats = Cleaner.retention_catalog_cache_stats()
     assert second_stats.summaryHit > first_stats.summaryHit
+    assert second_stats.hoursHit > first_stats.hoursHit
     assert second_stats.hits > first_stats.hits
     assert second_stats.lookups > first_stats.lookups
     assert is_number(second_stats.hitRatePercent)
@@ -749,7 +751,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert second_stats.estimatedSavedMsTotal >= 0
   end
 
-  test "limits retention catalog cache bytes by pruning heavy camera entries", %{
+  test "limits retention catalog cache bytes by pruning changed hour entries", %{
     dvr_root: dvr_root
   } do
     old_catalog_ttl = Application.get_env(:sesame_dvr, :retention_catalog_cache_ttl_ms)
@@ -799,7 +801,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert File.exists?(retained)
 
     assert retention_catalog_known_camera_cache_names(volume) == [camera.name]
-    assert retention_catalog_camera_cache_names(volume) == []
+    assert retention_catalog_hour_cache_names(volume) == []
   end
 
   test "uses hour index size estimate when deleting an expired multi-volume hour", %{
@@ -1244,9 +1246,23 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert %{hour_count: 1, segment_count: 1} = Map.fetch!(cameras, camera.name)
   end
 
-  test "multi-volume retention can plan expired hours from volume summary", %{
+  test "does not delete from stale volume summary without camera index", %{
     dvr_root: dvr_root
   } do
+    old_enqueue_fun = Application.get_env(:sesame_dvr, :storage_catalog_repair_enqueue_fun)
+    test_pid = self()
+
+    Application.put_env(:sesame_dvr, :storage_catalog_repair_enqueue_fun, fn volume,
+                                                                             camera_name,
+                                                                             opts ->
+      send(test_pid, {:catalog_repair_enqueued, volume.id, camera_name, opts})
+      :ok
+    end)
+
+    on_exit(fn ->
+      restore_app_env(:storage_catalog_repair_enqueue_fun, old_enqueue_fun)
+    end)
+
     volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
 
     camera = %Camera{
@@ -1267,8 +1283,11 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     report = cleanup_with_report(config, now_ms)
 
-    refute File.exists?(expired)
-    assert %{deleted_dirs: 1, deleted_hours: 1, hour_dir_lookup_count: 1} = report
+    assert File.exists?(expired)
+    assert %{deleted_dirs: 0, deleted_hours: 0, hour_dir_lookup_count: 1} = report
+
+    assert_receive {:catalog_repair_enqueued, "archive-a", "cam-summary-retention",
+                    [reason: :missing_retention_catalog_camera]}
   end
 
   test "keeps expired multi-volume hour while writer has an active segment there", %{
@@ -1506,7 +1525,7 @@ defmodule SesameDvr.Retention.CleanerTest do
   defp restore_env(name, nil), do: System.delete_env(name)
   defp restore_env(name, value), do: System.put_env(name, value)
 
-  defp retention_catalog_camera_cache_names(%Volume{} = volume) do
+  defp retention_catalog_hour_cache_names(%Volume{} = volume) do
     key = {volume.id, volume.root}
 
     case :ets.whereis(:sesame_dvr_retention_catalog_cache) do
@@ -1515,8 +1534,9 @@ defmodule SesameDvr.Retention.CleanerTest do
 
       table ->
         table
-        |> :ets.match_object({{:camera, key, :_}, :_})
-        |> Enum.map(fn {{:camera, ^key, camera_name}, _entry} -> camera_name end)
+        |> :ets.match_object({{:hour, key, :_, :_}, :_})
+        |> Enum.map(fn {{:hour, ^key, camera_name, _hour_key}, _entry} -> camera_name end)
+        |> Enum.uniq()
         |> Enum.sort()
     end
   end

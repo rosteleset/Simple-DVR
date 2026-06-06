@@ -24,7 +24,6 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.Storage.VolumeStatus
 
   @day_ms 24 * 60 * 60 * 1_000
-  @hour_ms 60 * 60 * 1_000
   @preview_file_regex ~r/^(\d{8})_(\d{4})_preview\.(?:mp4|jpg)$/
   @default_max_expired_dirs_per_camera 24
   @default_max_expired_files_per_camera 2_000
@@ -146,6 +145,10 @@ defmodule SesameDvr.Retention.Cleaner do
             retention_catalog_cache_select_count(table, [
               {{{:camera, :_, :_}, :_}, [], [true]}
             ]),
+          hourEntries:
+            retention_catalog_cache_select_count(table, [
+              {{{:hour, :_, :_, :_}, :_}, [], [true]}
+            ]),
           knownCameraEntries:
             retention_catalog_cache_select_count(table, [
               {{{:known_camera, :_, :_}, :_}, [], [true]}
@@ -172,6 +175,7 @@ defmodule SesameDvr.Retention.Cleaner do
       memoryBytes: 0,
       entries: 0,
       cameraEntries: 0,
+      hourEntries: 0,
       knownCameraEntries: 0,
       deletedHoursEntries: 0,
       metaEntries: 0
@@ -858,6 +862,10 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_catalog_meta_key(key), do: {:meta, key}
   defp retention_catalog_camera_key(key, camera_name), do: {:camera, key, camera_name}
+
+  defp retention_catalog_hour_key(key, camera_name, hour_key),
+    do: {:hour, key, camera_name, hour_key}
+
   defp retention_catalog_known_camera_key(key, camera_name), do: {:known_camera, key, camera_name}
 
   defp retention_catalog_deleted_hours_key(key, camera_name),
@@ -914,7 +922,6 @@ defmodule SesameDvr.Retention.Cleaner do
         |> normalize_retention_catalog_hour_keys()
         |> Enum.filter(&is_binary/1)
 
-      camera_key = retention_catalog_camera_key(key, camera_name)
       deleted_hours_key = retention_catalog_deleted_hours_key(key, camera_name)
 
       put_retention_catalog_deleted_hours(
@@ -925,28 +932,14 @@ defmodule SesameDvr.Retention.Cleaner do
         camera_ttl_ms
       )
 
-      case cached_retention_catalog_camera_hours(table, camera_key, now_ms, camera_ttl_ms) do
-        {:ok, hours} ->
-          case Map.drop(hours, hour_key_list) do
-            remaining when map_size(remaining) == 0 ->
-              :ets.delete(table, camera_key)
+      # Drop both the old full-camera cache entry, if it exists from a previous
+      # release, and the new per-hour changed summaries for logically deleted
+      # hours. The durable mutation queue remains the source of truth.
+      :ets.delete(table, retention_catalog_camera_key(key, camera_name))
 
-            remaining ->
-              put_retention_catalog_camera_hours(
-                table,
-                camera_key,
-                remaining,
-                now_ms,
-                camera_ttl_ms
-              )
-          end
-
-        :expired ->
-          :ets.delete(table, camera_key)
-
-        :missing ->
-          :ok
-      end
+      Enum.each(hour_key_list, fn hour_key ->
+        :ets.delete(table, retention_catalog_hour_key(key, camera_name, hour_key))
+      end)
     end)
   end
 
@@ -963,27 +956,18 @@ defmodule SesameDvr.Retention.Cleaner do
       %{camera: camera_name, hour_key: hour_key} = update
       when is_binary(camera_name) and is_binary(hour_key) ->
         placement = retention_catalog_cache_placement(volume, update)
-        camera_key = retention_catalog_camera_key(key, camera_name)
         known_camera_key = retention_catalog_known_camera_key(key, camera_name)
 
         put_retention_catalog_known_summary(table, known_camera_key, true)
+        :ets.delete(table, retention_catalog_camera_key(key, camera_name))
 
-        case cached_retention_catalog_camera_hours(table, camera_key, now_ms, camera_ttl_ms) do
-          {:ok, hours} ->
-            put_retention_catalog_camera_hours(
-              table,
-              camera_key,
-              Map.put(hours, hour_key, [placement]),
-              now_ms,
-              camera_ttl_ms
-            )
-
-          :expired ->
-            :ets.delete(table, camera_key)
-
-          :missing ->
-            :ok
-        end
+        put_retention_catalog_hour(
+          table,
+          retention_catalog_hour_key(key, camera_name, hour_key),
+          placement,
+          now_ms,
+          camera_ttl_ms
+        )
 
       _other ->
         :ok
@@ -1133,9 +1117,8 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_catalog_known_summary(_summary), do: true
 
-  defp put_retention_catalog_camera_hours(table, camera_key, hours, now_ms, ttl_ms)
-       when is_map(hours) do
-    :ets.insert(table, {camera_key, {:hours, now_ms, hours}})
+  defp put_retention_catalog_hour(table, hour_key, placement, now_ms, ttl_ms) do
+    :ets.insert(table, {hour_key, {:hour, now_ms, placement}})
     enforce_retention_catalog_cache_limit(table, now_ms, ttl_ms)
   end
 
@@ -1175,28 +1158,6 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp cached_retention_catalog_camera_hours(table, camera_key, now_ms, ttl_ms) do
-    case :ets.lookup(table, camera_key) do
-      [{^camera_key, entry}] -> retention_catalog_camera_hours_entry(entry, now_ms, ttl_ms)
-      _missing -> :missing
-    end
-  end
-
-  defp retention_catalog_camera_hours_entry({:hours, loaded_at_ms, hours}, now_ms, ttl_ms)
-       when is_integer(loaded_at_ms) and is_map(hours) do
-    if ttl_ms > 0 and now_ms - loaded_at_ms <= ttl_ms do
-      {:ok, hours}
-    else
-      :expired
-    end
-  end
-
-  defp retention_catalog_camera_hours_entry(hours, _now_ms, ttl_ms) when is_map(hours) do
-    if ttl_ms > 0, do: {:ok, hours}, else: :expired
-  end
-
-  defp retention_catalog_camera_hours_entry(_entry, _now_ms, _ttl_ms), do: :expired
-
   defp cached_retention_catalog_deleted_hours(table, deleted_hours_key, now_ms, ttl_ms) do
     case :ets.lookup(table, deleted_hours_key) do
       [{^deleted_hours_key, {:deleted_hours, loaded_at_ms, hour_keys}}]
@@ -1214,20 +1175,22 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp prune_retention_catalog_camera_cache(table, key, now_ms, ttl_ms) do
     # The volume-level cache is refreshed by every retention mutation so it can
-    # legitimately live for a long cursor pass. Camera hour maps are much larger:
-    # prune them on their own TTL so a 1000-camera pass does not slowly rebuild a
-    # full in-memory hour catalog that competes with ingest RSS.
+    # legitimately live for a long cursor pass. The expensive cache entries are
+    # only recently changed HourIndex summaries; legacy full-camera entries are
+    # deleted here so rolling updates do not keep the old large cache alive.
     deleted =
       if ttl_ms <= 0 do
         :ets.select_delete(table, [{{{:camera, key, :_}, :_}, [], [true]}]) +
+          :ets.select_delete(table, [{{{:hour, key, :_, :_}, :_}, [], [true]}]) +
           :ets.select_delete(table, [{{{:deleted_hours, key, :_}, :_}, [], [true]}])
       else
         cutoff_ms = now_ms - ttl_ms
 
-        :ets.select_delete(table, [
-          {{{:camera, key, :_}, {:hours, :"$1", :_}},
-           [{:is_integer, :"$1"}, {:<, :"$1", cutoff_ms}], [true]}
-        ]) +
+        :ets.select_delete(table, [{{{:camera, key, :_}, :_}, [], [true]}]) +
+          :ets.select_delete(table, [
+            {{{:hour, key, :_, :_}, {:hour, :"$1", :_}},
+             [{:is_integer, :"$1"}, {:<, :"$1", cutoff_ms}], [true]}
+          ]) +
           :ets.select_delete(table, [
             {{{:deleted_hours, key, :_}, {:deleted_hours, :"$1", :_}},
              [{:is_integer, :"$1"}, {:<, :"$1", cutoff_ms}], [true]}
@@ -1335,6 +1298,10 @@ defmodule SesameDvr.Retention.Cleaner do
          [{:is_integer, :"$3"}, {:<, :"$3", cutoff_ms}], [{{:camera, :"$1", :"$2"}}]}
       ],
       [
+        {{{:hour, :"$1", :"$2", :"$3"}, {:hour, :"$4", :_}},
+         [{:is_integer, :"$4"}, {:<, :"$4", cutoff_ms}], [{{:hour, :"$1", :"$2", :"$3"}}]}
+      ],
+      [
         {{{:deleted_hours, :"$1", :"$2"}, {:deleted_hours, :"$3", :_}},
          [{:is_integer, :"$3"}, {:<, :"$3", cutoff_ms}], [{{:deleted_hours, :"$1", :"$2"}}]}
       ]
@@ -1345,6 +1312,9 @@ defmodule SesameDvr.Retention.Cleaner do
     [
       [
         {{{:camera, :"$1", :"$2"}, :_}, [], [{{:camera, :"$1", :"$2"}}]}
+      ],
+      [
+        {{{:hour, :"$1", :"$2", :"$3"}, :_}, [], [{{:hour, :"$1", :"$2", :"$3"}}]}
       ],
       [
         {{{:deleted_hours, :"$1", :"$2"}, :_}, [], [{{:deleted_hours, :"$1", :"$2"}}]}
@@ -1419,31 +1389,66 @@ defmodule SesameDvr.Retention.Cleaner do
          filesystem_fallback?
        ) do
     deleted_hour_keys = retention_catalog_deleted_hour_keys(catalog, camera_name)
+    changed_hours = retention_catalog_camera_hours(catalog, camera_name)
 
-    case retention_catalog_camera_hours(catalog, camera_name) do
-      hours when is_map(hours) and map_size(hours) > 0 ->
+    exact_hours =
+      case load_retention_catalog_camera_hours_uncached(
+             catalog,
+             volume,
+             camera_name,
+             deleted_hour_keys
+           ) do
+        hours when is_map(hours) -> hours
+        _missing_or_unavailable -> %{}
+      end
+
+    hours =
+      exact_hours
+      |> Map.merge(if(is_map(changed_hours), do: changed_hours, else: %{}))
+      |> Map.drop(MapSet.to_list(deleted_hour_keys))
+
+    cond do
+      map_size(hours) > 0 ->
         hours
-        |> Map.drop(MapSet.to_list(deleted_hour_keys))
         |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms)
         |> Kernel.++(retention_cutoff_hour_dirs(base_dir, cutoff_ms))
         |> reject_deleted_retention_hour_dirs(deleted_hour_keys)
         |> uniq_retention_hour_dirs()
 
-      _missing_camera ->
-        if filesystem_fallback? do
-          log_retention_filesystem_fallback(
-            :missing_retention_catalog_camera,
-            volume,
-            camera_name,
-            base_dir,
-            cutoff_ms
-          )
+      exact_hours == %{} and (is_nil(changed_hours) or changed_hours == %{}) ->
+        retention_catalog_missing_camera_hour_dirs(
+          volume,
+          camera_name,
+          base_dir,
+          cutoff_ms,
+          filesystem_fallback?
+        )
 
-          retention_fallback_hour_dirs(base_dir, cutoff_ms, filesystem_fallback?)
-        else
-          enqueue_catalog_repair(volume, camera_name, :missing_retention_catalog_camera)
-          []
-        end
+      true ->
+        []
+    end
+  end
+
+  defp retention_catalog_missing_camera_hour_dirs(
+         volume,
+         camera_name,
+         base_dir,
+         cutoff_ms,
+         filesystem_fallback?
+       ) do
+    if filesystem_fallback? do
+      log_retention_filesystem_fallback(
+        :missing_retention_catalog_camera,
+        volume,
+        camera_name,
+        base_dir,
+        cutoff_ms
+      )
+
+      retention_fallback_hour_dirs(base_dir, cutoff_ms, filesystem_fallback?)
+    else
+      enqueue_catalog_repair(volume, camera_name, :missing_retention_catalog_camera)
+      []
     end
   end
 
@@ -1472,53 +1477,34 @@ defmodule SesameDvr.Retention.Cleaner do
   defp volume_id(%{id: id}), do: id
   defp volume_id(_volume), do: nil
 
-  # Keep the full retention catalog out of the Scheduler heap. ETS stores only
-  # known-camera markers up front; hour maps are loaded lazily for the current
-  # cursor window so retention cleanup does not wildcard every camera at once.
+  # Keep full CameraIndex maps out of the Scheduler heap. ETS stores known-camera
+  # summaries from VolumeIndex plus only recently changed HourIndex summaries for
+  # the archive head/tail. A cache miss must not read the whole CameraIndex here;
+  # the durable mutation/index queues remain the source of truth.
   defp retention_catalog_camera_hours(
          %{cache_key: key, volume: volume, camera_cache_ttl_ms: camera_ttl_ms},
          camera_name
        )
        when is_binary(camera_name) do
     table = ensure_retention_catalog_cache_table()
-    camera_key = retention_catalog_camera_key(key, camera_name)
     now_ms = System.monotonic_time(:millisecond)
 
-    case cached_retention_catalog_camera_hours(table, camera_key, now_ms, camera_ttl_ms) do
-      {:ok, hours} ->
-        increment_retention_catalog_cache_counter(:hours_hit)
+    hours =
+      retention_catalog_changed_camera_hours(
+        table,
+        key,
+        volume,
+        camera_name,
+        now_ms,
+        camera_ttl_ms
+      )
 
-        Map.drop(
-          hours,
-          MapSet.to_list(
-            retention_catalog_deleted_hour_keys(table, key, camera_name, now_ms, camera_ttl_ms)
-          )
-        )
-
-      :expired ->
-        increment_retention_catalog_cache_counter(:hours_expired)
-        :ets.delete(table, camera_key)
-
-        load_retention_catalog_camera_hours(
-          table,
-          key,
-          volume,
-          camera_name,
-          now_ms,
-          camera_ttl_ms
-        )
-
-      :missing ->
-        increment_retention_catalog_cache_counter(:hours_miss)
-
-        load_retention_catalog_camera_hours(
-          table,
-          key,
-          volume,
-          camera_name,
-          now_ms,
-          camera_ttl_ms
-        )
+    if map_size(hours) == 0 do
+      increment_retention_catalog_cache_counter(:hours_miss)
+      nil
+    else
+      increment_retention_catalog_cache_counter(:hours_hit, map_size(hours))
+      hours
     end
   end
 
@@ -1528,14 +1514,50 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_catalog_camera_hours(_catalog, _camera_name), do: nil
 
-  defp load_retention_catalog_camera_hours(
+  defp retention_catalog_changed_camera_hours(
          table,
          key,
-         volume,
+         _volume,
          camera_name,
          now_ms,
-         camera_ttl_ms
+         ttl_ms
        ) do
+    deleted_hour_keys =
+      retention_catalog_deleted_hour_keys(table, key, camera_name, now_ms, ttl_ms)
+
+    table
+    |> :ets.match_object({{:hour, key, camera_name, :_}, :_})
+    |> Enum.reduce(%{}, fn
+      {{:hour, ^key, ^camera_name, hour_key} = cache_key, {:hour, loaded_at_ms, placement}}, acc
+      when is_binary(hour_key) and is_integer(loaded_at_ms) and is_map(placement) ->
+        cond do
+          ttl_ms <= 0 or now_ms - loaded_at_ms > ttl_ms ->
+            :ets.delete(table, cache_key)
+            increment_retention_catalog_cache_counter(:hours_expired)
+            acc
+
+          MapSet.member?(deleted_hour_keys, hour_key) ->
+            acc
+
+          true ->
+            Map.put(acc, hour_key, [placement])
+        end
+
+      {{:hour, ^key, ^camera_name, _hour_key} = cache_key, _entry}, acc ->
+        :ets.delete(table, cache_key)
+        increment_retention_catalog_cache_counter(:hours_expired)
+        acc
+    end)
+  end
+
+  defp load_retention_catalog_camera_hours_uncached(
+         %{cache_key: key},
+         volume,
+         camera_name,
+         deleted_hour_keys
+       )
+       when is_binary(camera_name) do
+    table = ensure_retention_catalog_cache_table()
     known_camera_key = retention_catalog_known_camera_key(key, camera_name)
 
     case :ets.lookup(table, known_camera_key) do
@@ -1545,21 +1567,7 @@ defmodule SesameDvr.Retention.Cleaner do
         case CameraIndex.load_logical(volume, camera_name, validate_loaded_placements: false) do
           {:ok, %{hours: hours}} when is_map(hours) ->
             note_retention_catalog_cache_load(:ok, started_at)
-
-            deleted_hour_keys =
-              retention_catalog_deleted_hour_keys(table, key, camera_name, now_ms, camera_ttl_ms)
-
-            hours = Map.drop(hours, MapSet.to_list(deleted_hour_keys))
-
-            put_retention_catalog_camera_hours(
-              table,
-              retention_catalog_camera_key(key, camera_name),
-              hours,
-              now_ms,
-              camera_ttl_ms
-            )
-
-            hours
+            Map.drop(hours, MapSet.to_list(deleted_hour_keys))
 
           _other ->
             note_retention_catalog_cache_load(:error, started_at)
@@ -1571,6 +1579,27 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
+  defp load_retention_catalog_camera_hours_uncached(
+         %{cameras: cameras},
+         _volume,
+         camera_name,
+         deleted_hour_keys
+       )
+       when is_map(cameras) do
+    case Map.get(cameras, camera_name) do
+      hours when is_map(hours) -> Map.drop(hours, MapSet.to_list(deleted_hour_keys))
+      _other -> nil
+    end
+  end
+
+  defp load_retention_catalog_camera_hours_uncached(
+         _catalog,
+         _volume,
+         _camera_name,
+         _deleted_hour_keys
+       ),
+       do: nil
+
   defp retention_catalog_cleanup_needed?(_catalog, _volume, _camera_name, _cutoff_ms, true),
     do: true
 
@@ -1580,7 +1609,8 @@ defmodule SesameDvr.Retention.Cleaner do
         retention_catalog_hours_need_cleanup?(hours, cutoff_ms)
 
       {:summary, summary} ->
-        retention_catalog_summary_needs_cleanup?(summary, cutoff_ms)
+        retention_catalog_summary_needs_cleanup?(summary, cutoff_ms) or
+          retention_catalog_changed_hours_need_cleanup?(catalog, camera_name, cutoff_ms)
 
       :missing ->
         enqueue_catalog_repair(volume, camera_name, :missing_retention_catalog_camera)
@@ -1599,28 +1629,32 @@ defmodule SesameDvr.Retention.Cleaner do
   defp retention_catalog_cleanup_needed?(_catalog, _volume, _camera_name, _cutoff_ms, _fallback?),
     do: false
 
+  defp retention_catalog_changed_hours_need_cleanup?(catalog, camera_name, cutoff_ms) do
+    case retention_catalog_camera_hours(catalog, camera_name) do
+      hours when is_map(hours) -> retention_catalog_hours_need_cleanup?(hours, cutoff_ms)
+      _missing_or_unavailable -> false
+    end
+  end
+
   defp retention_catalog_camera_summary(
-         %{cache_key: key, camera_cache_ttl_ms: camera_ttl_ms},
+         %{cache_key: key},
          camera_name
        ) do
     table = ensure_retention_catalog_cache_table()
-    camera_key = retention_catalog_camera_key(key, camera_name)
     known_camera_key = retention_catalog_known_camera_key(key, camera_name)
-    now_ms = System.monotonic_time(:millisecond)
 
-    case cached_retention_catalog_camera_hours(table, camera_key, now_ms, camera_ttl_ms) do
-      {:ok, hours} ->
+    case retention_catalog_known_camera_summary(table, known_camera_key) do
+      {:summary, _summary} = summary ->
         increment_retention_catalog_cache_counter(:summary_hit)
-        {:hours, hours}
+        summary
 
-      :expired ->
-        increment_retention_catalog_cache_counter(:summary_expired)
-        :ets.delete(table, camera_key)
-        retention_catalog_known_camera_summary(table, known_camera_key)
+      :unknown ->
+        increment_retention_catalog_cache_counter(:summary_hit)
+        :unknown
 
       :missing ->
         increment_retention_catalog_cache_counter(:summary_miss)
-        retention_catalog_known_camera_summary(table, known_camera_key)
+        :missing
     end
   end
 
@@ -1736,41 +1770,37 @@ defmodule SesameDvr.Retention.Cleaner do
          |> uniq_retention_hour_dirs()}
 
       {:summary, summary} when is_map(summary) ->
-        # VolumeIndex summaries are intentionally coarse and can outlive the
-        # exact CameraIndex tombstone that retention wrote earlier. Use the
-        # summary only as a cheap prefilter, then resolve exact CameraIndex
-        # hours through the retention catalog cache before creating synthetic
-        # hour-dir deletes. Reading CameraIndex directly on every retention tick
-        # makes summary cleanup compete with ingest on 1000-stream nodes.
-        case retention_catalog_camera_hours(catalog, camera_name) do
-          hours when is_map(hours) ->
+        # VolumeIndex is only a coarse upper-level summary. It can decide that a
+        # lower level must be checked, but it must not synthesize delete work on
+        # its own. Exact candidates come from CameraIndex plus changed HourIndex
+        # summaries cached from recent retention mutations.
+        changed_dirs =
+          case retention_catalog_camera_hours(catalog, camera_name) do
+            hours when is_map(hours) ->
+              hours
+              |> Map.drop(MapSet.to_list(deleted_hour_keys))
+              |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms)
+
+            _missing_or_unavailable ->
+              []
+          end
+
+        cond do
+          retention_catalog_summary_needs_cleanup?(summary, cutoff_ms) ->
+            :unknown
+
+          changed_dirs != [] ->
             {:ok,
-             hours
-             |> Map.drop(MapSet.to_list(deleted_hour_keys))
-             |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms)
-             |> Kernel.++(retention_cutoff_hour_dirs(base_dir, cutoff_ms))
+             changed_dirs
              |> reject_deleted_retention_hour_dirs(deleted_hour_keys)
              |> uniq_retention_hour_dirs()}
 
-          _missing_or_unavailable ->
-            retention_summary_hour_dirs(summary, base_dir, cutoff_ms, deleted_hour_keys)
+          true ->
+            {:ok, []}
         end
 
       :missing ->
         {:ok, []}
-
-      :unknown ->
-        :unknown
-    end
-  end
-
-  defp retention_summary_hour_dirs(summary, base_dir, cutoff_ms, deleted_hour_keys) do
-    case retention_summary_candidate_hour_dirs(summary, base_dir, cutoff_ms) do
-      {:ok, hour_dirs} ->
-        {:ok,
-         hour_dirs
-         |> reject_deleted_retention_hour_dirs(deleted_hour_keys)
-         |> uniq_retention_hour_dirs()}
 
       :unknown ->
         :unknown
@@ -1823,101 +1853,6 @@ defmodule SesameDvr.Retention.Cleaner do
          hour_key <- Path.dirname(relative),
          true <- StorageLayout.valid_hour_key?(hour_key) do
       retention_storage_layout_hour_dir(base_dir, hour_key, stat: false)
-    else
-      _other -> []
-    end
-  end
-
-  defp retention_summary_candidate_hour_dirs(summary, base_dir, cutoff_ms) when is_map(summary) do
-    cond do
-      not positive_count?(Map.get(summary, :segment_count)) ->
-        {:ok, []}
-
-      not is_integer(Map.get(summary, :from_unix_ms)) ->
-        {:ok, []}
-
-      Map.get(summary, :from_unix_ms) >= cutoff_hour_end_ms(cutoff_ms) ->
-        {:ok, []}
-
-      true ->
-        from_unix_ms = Map.get(summary, :from_unix_ms)
-
-        if sparse_retention_summary?(summary, from_unix_ms, cutoff_ms) do
-          :unknown
-        else
-          hour_dirs =
-            from_unix_ms
-            |> retention_summary_candidate_hour_keys(cutoff_ms)
-            |> Enum.flat_map(&retention_storage_layout_hour_dir(base_dir, &1, stat: false))
-
-          {:ok, hour_dirs}
-        end
-    end
-  end
-
-  defp retention_summary_candidate_hour_dirs(_summary, _base_dir, _cutoff_ms), do: {:ok, []}
-
-  defp sparse_retention_summary?(summary, from_unix_ms, cutoff_ms) do
-    case Map.get(summary, :hour_count) do
-      hour_count when is_integer(hour_count) and hour_count > 0 ->
-        retention_summary_hour_range_count(from_unix_ms, cutoff_ms) > hour_count + 1
-
-      _other ->
-        false
-    end
-  end
-
-  defp retention_summary_hour_range_count(from_unix_ms, cutoff_ms)
-       when is_integer(from_unix_ms) and is_integer(cutoff_ms) do
-    first_hour_ms = unix_hour_start_ms(max(from_unix_ms, 0))
-    cutoff_hour_ms = unix_hour_start_ms(max(cutoff_ms, 0))
-
-    if first_hour_ms <= cutoff_hour_ms do
-      div(cutoff_hour_ms - first_hour_ms, @hour_ms) + 1
-    else
-      0
-    end
-  end
-
-  defp retention_summary_hour_range_count(_from_unix_ms, _cutoff_ms), do: 0
-
-  defp retention_summary_candidate_hour_keys(from_unix_ms, cutoff_ms)
-       when is_integer(from_unix_ms) and is_integer(cutoff_ms) do
-    first_hour_ms = unix_hour_start_ms(max(from_unix_ms, 0))
-    cutoff_hour_ms = unix_hour_start_ms(max(cutoff_ms, 0))
-
-    max_hours =
-      configured_positive_int(
-        :retention_summary_candidate_hours,
-        @default_max_expired_dirs_per_camera + 1
-      )
-
-    first_hour_ms
-    |> Stream.iterate(&(&1 + @hour_ms))
-    |> Stream.take_while(&(&1 <= cutoff_hour_ms))
-    |> Enum.take(max_hours)
-    |> then(fn hour_starts ->
-      if cutoff_hour_ms in hour_starts do
-        hour_starts
-      else
-        hour_starts ++ [cutoff_hour_ms]
-      end
-    end)
-    |> Enum.uniq()
-    |> Enum.flat_map(&hour_key_for_unix_ms/1)
-  end
-
-  defp retention_summary_candidate_hour_keys(_from_unix_ms, _cutoff_ms), do: []
-
-  defp unix_hour_start_ms(unix_ms) when is_integer(unix_ms) and unix_ms >= 0 do
-    div(unix_ms, @hour_ms) * @hour_ms
-  end
-
-  defp hour_key_for_unix_ms(unix_ms) when is_integer(unix_ms) and unix_ms >= 0 do
-    with {:ok, relative} <- StorageLayout.archive_fmp4_relative_for_unix_ms(unix_ms),
-         hour_key <- Path.dirname(relative),
-         true <- StorageLayout.valid_hour_key?(hour_key) do
-      [hour_key]
     else
       _other -> []
     end
@@ -3025,11 +2960,9 @@ defmodule SesameDvr.Retention.Cleaner do
     :ets.delete(table, retention_catalog_meta_key(key))
     :ets.match_delete(table, {{:known_camera, key, :_}, :_})
 
-    # Camera hour maps are the expensive part of retention planning: at high
-    # stream counts each cursor pass would otherwise reload hundreds of
-    # CameraIndex files. Keep them across the cheaper VolumeIndex summary
-    # refresh and let the per-camera TTL plus retention cache updates expire or
-    # patch stale entries.
+    # Keep only recently changed HourIndex summaries across the cheaper
+    # VolumeIndex summary refresh. Old full-camera entries are removed by the
+    # same prune path during rolling updates.
     prune_retention_catalog_camera_cache(
       table,
       key,

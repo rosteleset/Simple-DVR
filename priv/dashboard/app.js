@@ -654,8 +654,8 @@
           ["Hit rate", retentionCatalogCacheHitRateText(catalogCache)],
           ["Live rate", retentionCatalogCacheRateText(catalogCache, previousCatalogCache, snapshot, previousSnapshot)],
           ["Summary lookups", retentionCatalogCacheLookupText(catalogCache, "summary")],
-          ["Exact hour lookups", retentionCatalogCacheLookupText(catalogCache, "hours")],
-          ["CameraIndex load", retentionCatalogCacheLoadText(catalogCache)],
+          ["Changed hour cache", retentionCatalogCacheLookupText(catalogCache, "hours")],
+          ["Full CameraIndex load", retentionCatalogCacheLoadText(catalogCache)],
           ["Cache size", retentionCatalogCacheSizeText(catalogCache)],
           ["Prune", retentionCatalogCachePruneText(catalogCache)]
         ]
@@ -1277,6 +1277,7 @@
 
   function retentionCatalogCacheLoadText(cache) {
     if (!cache) return "-";
+    if (numberOrNull(cache.loadAttempts) === 0) return "not used";
     return [
       `${formatCount(cache.loadOk)} ok`,
       `${formatCount(cache.loadError)} errors`,
@@ -1292,7 +1293,8 @@
     return [
       formatBytes(cache.memoryBytes),
       `${formatCount(cache.entries)} entries`,
-      `${formatCount(cache.cameraEntries)} camera`,
+      `${formatCount(cache.hourEntries)} hour`,
+      `${formatCount(cache.cameraEntries)} legacy-camera`,
       `${formatCount(cache.knownCameraEntries)} known`,
       `${formatCount(cache.deletedHoursEntries)} deleted-hours`
     ].join(" · ");

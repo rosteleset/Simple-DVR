@@ -1305,6 +1305,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert Map.has_key?(catalog_cache, "estimatedSavedMsTotal")
     assert Map.has_key?(catalog_cache, "memoryBytes")
     assert Map.has_key?(catalog_cache, "cameraEntries")
+    assert Map.has_key?(catalog_cache, "hourEntries")
     assert Map.has_key?(catalog_cache, "prunedOverLimit")
   end
 
