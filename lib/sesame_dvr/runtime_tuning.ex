@@ -736,6 +736,31 @@ defmodule SesameDvr.RuntimeTuning do
     :exit, reason -> {:error, {:runtime_tuning_state_patch_failed, ArchiveCatalogQueue, reason}}
   end
 
+  defp apply_state_changes(server, changes)
+       when server in [CameraIndexMaterializer, VolumeIndexMaterializer] do
+    case Process.whereis(server) do
+      nil ->
+        {:error, {:runtime_tuning_process_not_running, server}}
+
+      pid ->
+        state = :sys.get_state(pid, 2_000)
+        keys = Enum.map(changes, & &1.spec.state_key)
+
+        Enum.each(keys, fn key ->
+          remember_original({:state, server, key}, Map.get(state, key))
+        end)
+
+        updates = Map.new(changes, fn %{spec: spec, value: value} -> {spec.state_key, value} end)
+
+        case server.update_runtime(updates, 2_000) do
+          :ok -> :ok
+          {:error, _reason} = error -> error
+        end
+    end
+  catch
+    :exit, reason -> {:error, {:runtime_tuning_state_patch_failed, server, reason}}
+  end
+
   defp apply_state_changes(server, changes) do
     case Process.whereis(server) do
       nil ->
@@ -789,6 +814,12 @@ defmodule SesameDvr.RuntimeTuning do
 
   defp restore_state(ArchiveCatalogQueue, state_key, value) do
     _ = ArchiveCatalogQueue.update_runtime(%{state_key => value}, 2_000)
+    :ok
+  end
+
+  defp restore_state(server, state_key, value)
+       when server in [CameraIndexMaterializer, VolumeIndexMaterializer] do
+    _ = server.update_runtime(%{state_key => value}, 2_000)
     :ok
   end
 

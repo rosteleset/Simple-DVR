@@ -18,6 +18,8 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
   @retry_delay_ms 5_000
   @slice_delay_ms 500
   @max_cameras_per_slice 24
+  @stats_table __MODULE__.Stats
+  @stats_key :latest
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -39,10 +41,19 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
     end
   end
 
-  def stats(timeout \\ 5_000) do
+  def update_runtime(updates, timeout \\ 2_000) when is_map(updates) do
+    case pid() do
+      nil -> {:error, :volume_index_materializer_not_running}
+      _pid -> GenServer.call(__MODULE__, {:update_runtime, updates}, timeout)
+    end
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def stats(_timeout \\ 5_000) do
     case pid() do
       nil -> %{running: false, pending: 0}
-      _pid -> GenServer.call(__MODULE__, :stats, timeout)
+      _pid -> cached_stats() || %{running: true, status: "initializing"}
     end
   catch
     :exit, _reason -> %{running: true, status: "timeout"}
@@ -108,7 +119,7 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
       last_cursor: nil
     }
 
-    {:ok, schedule_materialize(state, 0)}
+    {:ok, state |> write_cached_stats() |> schedule_materialize(0)}
   end
 
   @impl true
@@ -122,15 +133,30 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
 
     case flush_candidates(state) do
       {:ok, state} ->
-        {:reply, :ok, state |> schedule_next() |> maybe_hibernate()}
+        {:reply, :ok, state |> write_cached_stats() |> schedule_next() |> maybe_hibernate()}
 
       {{:error, _reason} = error, state} ->
-        {:reply, error, state |> Map.update!(:failures, &(&1 + 1)) |> schedule_retry()}
+        {:reply, error,
+         state
+         |> Map.update!(:failures, &(&1 + 1))
+         |> write_cached_stats()
+         |> schedule_retry()}
     end
   end
 
   def handle_call(:stats, _from, state) do
-    {:reply, public_stats(state), state}
+    state = write_cached_stats(state)
+    {:reply, cached_stats() || public_stats(state), state}
+  end
+
+  def handle_call({:update_runtime, updates}, _from, state) when is_map(updates) do
+    state =
+      updates
+      |> Map.take([:idle_delay_ms, :slice_delay_ms, :max_cameras_per_slice])
+      |> Enum.reduce(state, fn {key, value}, acc -> Map.put(acc, key, value) end)
+      |> write_cached_stats()
+
+    {:reply, :ok, state}
   end
 
   @impl true
@@ -142,7 +168,7 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
 
     case materialize_slice(state) do
       {:ok, state} ->
-        {:noreply, state |> schedule_next() |> maybe_hibernate()}
+        {:noreply, state |> write_cached_stats() |> schedule_next() |> maybe_hibernate()}
 
       {{:error, reason}, state} ->
         Logger.warning("volume index materializer failed reason=#{inspect(reason)}")
@@ -150,6 +176,7 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
         {:noreply,
          state
          |> Map.update!(:failures, &(&1 + 1))
+         |> write_cached_stats()
          |> schedule_retry()}
     end
   end
@@ -196,6 +223,38 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
       lastSliceRemaining: state.last_slice_remaining,
       lastCursor: public_cursor(state.last_cursor)
     }
+  end
+
+  defp cached_stats do
+    case :ets.whereis(@stats_table) do
+      :undefined ->
+        nil
+
+      table ->
+        case :ets.lookup(table, @stats_key) do
+          [{@stats_key, stats}] when is_map(stats) -> stats
+          _miss -> nil
+        end
+    end
+  end
+
+  defp write_cached_stats(state) do
+    :ets.insert(ensure_stats_table(), {@stats_key, public_stats(state)})
+    state
+  end
+
+  defp ensure_stats_table do
+    case :ets.whereis(@stats_table) do
+      :undefined ->
+        try do
+          :ets.new(@stats_table, [:named_table, :public, read_concurrency: true])
+        catch
+          :error, :badarg -> :ets.whereis(@stats_table)
+        end
+
+      table ->
+        table
+    end
   end
 
   defp flush_candidates(state) do

@@ -24,6 +24,8 @@ defmodule SesameDvr.RuntimeTuningTest do
       :sys.replace_state(DeleteQueue, fn _state -> old_delete_queue_state end)
       :sys.replace_state(CameraIndexMaterializer, fn _state -> old_camera_materializer_state end)
       :sys.replace_state(VolumeIndexMaterializer, fn _state -> old_volume_materializer_state end)
+      _ = CameraIndexMaterializer.update_runtime(%{}, 2_000)
+      _ = VolumeIndexMaterializer.update_runtime(%{}, 2_000)
 
       Enum.each(old_env, fn
         {key, nil} -> System.delete_env(key)
@@ -127,6 +129,12 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert %{idle_delay_ms: 2_222, slice_delay_ms: 33, max_cameras_per_slice: 7} =
              :sys.get_state(VolumeIndexMaterializer, 2_000)
 
+    assert %{maxCamerasPerSlice: 5, status: nil} =
+             CameraIndexMaterializer.stats(1) |> Map.put_new(:status, nil)
+
+    assert %{maxCamerasPerSlice: 7, status: nil} =
+             VolumeIndexMaterializer.stats(1) |> Map.put_new(:status, nil)
+
     assert "runtime_state" =
              snapshot
              |> field("cameraIndexMaterializer", "max_cameras_per_slice")
@@ -139,6 +147,29 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert {:ok, reset_snapshot} = RuntimeTuning.reset()
     refute reset_snapshot.resetAvailable
+  end
+
+  test "materializer stats return cached values while servers are busy" do
+    assert :ok = CameraIndexMaterializer.update_runtime(%{max_cameras_per_slice: 9}, 2_000)
+    assert :ok = VolumeIndexMaterializer.update_runtime(%{max_cameras_per_slice: 11}, 2_000)
+
+    camera_pid = Process.whereis(CameraIndexMaterializer)
+    volume_pid = Process.whereis(VolumeIndexMaterializer)
+    assert is_pid(camera_pid)
+    assert is_pid(volume_pid)
+
+    :sys.suspend(camera_pid)
+    :sys.suspend(volume_pid)
+
+    try do
+      assert %{running: true, maxCamerasPerSlice: 9} = CameraIndexMaterializer.stats(1)
+      assert %{running: true, maxCamerasPerSlice: 11} = VolumeIndexMaterializer.stats(1)
+      refute Map.get(CameraIndexMaterializer.stats(1), :status) == "timeout"
+      refute Map.get(VolumeIndexMaterializer.stats(1), :status) == "timeout"
+    after
+      :sys.resume(camera_pid)
+      :sys.resume(volume_pid)
+    end
   end
 
   test "applies scheduler env-style overrides only inside the current runtime" do
