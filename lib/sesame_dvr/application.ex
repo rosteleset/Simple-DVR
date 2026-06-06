@@ -74,6 +74,8 @@ defmodule SesameDvr.Application do
       {SesameDvr.Ingest.ArchiveCatalogQueue, []},
       {SesameDvr.Ingest.ArchiveIndexQueue, []},
       {SesameDvr.Retention.DeleteQueue, []},
+      {SesameDvr.Storage.VolumeIndexMaterializer, []},
+      {SesameDvr.Storage.CameraIndexMaterializer, []},
       {SesameDvr.Retention.IndexMutationQueue, []},
       {DynamicSupervisor, strategy: :one_for_one, name: SesameDvr.SegmentIndexDynamicSupervisor},
       {DynamicSupervisor, strategy: :one_for_one, name: SesameDvr.CameraDynamicSupervisor},

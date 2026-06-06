@@ -120,6 +120,8 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           %{lane: "catalog_camera_index", opsPerSecond: 12.0},
           %{lane: "catalog_volume_index", opsPerSecond: 13.0},
           %{lane: "retention_index", opsPerSecond: 14.0},
+          %{lane: "camera_index_materializer", opsPerSecond: 15.0},
+          %{lane: "volume_index_materializer", opsPerSecond: 16.0},
           %{lane: "delete_file", bytesPerSecond: 400.0, filesPerSecond: 20.0, dirsPerSecond: 0.0},
           %{lane: "delete_dir", bytesPerSecond: 300.0, filesPerSecond: 0.0, dirsPerSecond: 3.0}
         ]
@@ -248,6 +250,8 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.diskIoCatalogCameraOpsPerSecond == 12.0
     assert sample.diskIoCatalogVolumeOpsPerSecond == 13.0
     assert sample.diskIoRetentionOpsPerSecond == 14.0
+    assert sample.diskIoCameraIndexMaterializerOpsPerSecond == 15.0
+    assert sample.diskIoVolumeIndexMaterializerOpsPerSecond == 16.0
     assert sample.diskIoDeleteBytesPerSecond == 700.0
     assert sample.diskIoDeleteFilesPerSecond == 20.0
     assert sample.diskIoDeleteDirsPerSecond == 3.0

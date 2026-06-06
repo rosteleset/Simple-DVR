@@ -120,7 +120,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
         index_feedback_fun: Keyword.get(opts, :index_feedback_fun, &IndexMutationQueue.enqueue/1),
         index_feedback_flush_fun:
           Keyword.get(opts, :index_feedback_flush_fun, fn ->
-            IndexMutationQueue.flush(source: :delete_queue_index_feedback_flush)
+            IndexMutationQueue.flush(
+              source: :delete_queue_index_feedback_flush,
+              cascade_materializers: false
+            )
           end),
         index_feedback_pending: false,
         completed_keys: %{},

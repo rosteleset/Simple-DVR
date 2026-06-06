@@ -301,6 +301,35 @@ defmodule SesameDvr.Storage.CameraIndex do
     end
   end
 
+  def apply_hour_changes_with_stats(
+        %Volume{} = volume,
+        camera_name,
+        deleted_hour_keys,
+        updates,
+        opts \\ []
+      )
+      when is_binary(camera_name) and is_list(updates) do
+    deleted_hour_keys = hour_key_set(deleted_hour_keys)
+
+    updates =
+      updates
+      |> normalize_hour_updates()
+      |> Enum.filter(&(&1.camera == camera_name))
+
+    if MapSet.size(deleted_hour_keys) == 0 and updates == [] do
+      case load(volume, camera_name, opts) do
+        {:ok, index} ->
+          {:ok, index, Map.put(empty_upsert_stats(), :deleted_hours, 0)}
+
+        :error ->
+          {:ok, empty_index(volume, camera_name, writer_id(volume, opts)),
+           Map.put(empty_upsert_stats(), :deleted_hours, 0)}
+      end
+    else
+      apply_camera_hour_changes_with_stats(volume, camera_name, deleted_hour_keys, updates, opts)
+    end
+  end
+
   def delete_hours(%Volume{} = volume, camera_name, hour_keys, opts \\ [])
       when is_binary(camera_name) and is_list(hour_keys) do
     hour_key_set = hour_keys |> Enum.filter(&is_binary/1) |> MapSet.new()
@@ -770,6 +799,90 @@ defmodule SesameDvr.Storage.CameraIndex do
       upserted_hours: MapSet.size(update_hour_keys),
       camera_index_load_last_ms: load_ms,
       camera_index_compact_last_ms: compact_ms,
+      camera_index_build_last_ms: elapsed_ms(build_started_ms)
+    }
+
+    case save_with_stats(volume, camera_name, index, opts) do
+      {:ok, index, save_stats} ->
+        {:ok, index, stats |> Map.merge(save_stats) |> put_upsert_timing(started_ms)}
+
+      {:error, _reason} = error ->
+        error
+
+      :error ->
+        :error
+    end
+  end
+
+  defp apply_camera_hour_changes_with_stats(volume, camera_name, deleted_hour_keys, updates, opts) do
+    started_ms = System.monotonic_time(:millisecond)
+    load_started_ms = monotonic_ms()
+
+    index =
+      case load(volume, camera_name, opts) do
+        {:ok, index} -> index
+        :error -> empty_index(volume, camera_name, writer_id(volume, opts))
+      end
+
+    load_ms = elapsed_ms(load_started_ms)
+    build_started_ms = monotonic_ms()
+
+    update_hour_keys =
+      updates
+      |> Enum.map(& &1.hour_key)
+      |> MapSet.new()
+
+    existing_hour_keys =
+      index
+      |> Map.get(:hours, %{})
+      |> Map.keys()
+      |> MapSet.new()
+
+    index_writer_id = writer_id(volume, opts)
+    hour_writer_id = hour_index_writer_id(volume, opts)
+
+    hours =
+      index
+      |> Map.get(:hours, %{})
+      |> Map.drop(MapSet.to_list(deleted_hour_keys))
+
+    hours =
+      Enum.reduce(updates, hours, fn update, hours ->
+        placement =
+          hour_placement(
+            volume,
+            update.hour_key,
+            update.hour_path,
+            update.hour_index,
+            index_writer_id,
+            hour_writer_id
+          )
+
+        Map.put(hours, update.hour_key, [placement])
+      end)
+
+    deleted =
+      index
+      |> deleted_hour_keys()
+      |> MapSet.union(deleted_hour_keys)
+      |> MapSet.difference(update_hour_keys)
+
+    index = put_camera_totals(index, hours)
+
+    index =
+      if MapSet.size(deleted) == 0 do
+        Map.delete(index, :deleted_hours)
+      else
+        Map.put(index, :deleted_hours, deleted |> MapSet.to_list() |> Enum.sort())
+      end
+
+    stats = %{
+      added_hours: update_hour_keys |> MapSet.difference(existing_hour_keys) |> MapSet.size(),
+      updated_hours: update_hour_keys |> MapSet.intersection(existing_hour_keys) |> MapSet.size(),
+      upserted_hours: MapSet.size(update_hour_keys),
+      deleted_hours: MapSet.size(deleted_hour_keys),
+      camera_index_load_last_ms: load_ms,
+      camera_index_compact_last_ms: 0,
       camera_index_build_last_ms: elapsed_ms(build_started_ms)
     }
 
@@ -1731,6 +1844,21 @@ defmodule SesameDvr.Storage.CameraIndex do
 
   defp deleted_hour_keys(%{deleted_hours: %MapSet{} = hour_keys}), do: hour_keys
   defp deleted_hour_keys(_index), do: MapSet.new()
+
+  defp hour_key_set(%MapSet{} = hour_keys) do
+    hour_keys
+    |> MapSet.to_list()
+    |> hour_key_set()
+  end
+
+  defp hour_key_set(hour_keys) when is_list(hour_keys) do
+    hour_keys
+    |> Enum.filter(&is_binary/1)
+    |> MapSet.new()
+  end
+
+  defp hour_key_set(hour_key) when is_binary(hour_key), do: MapSet.new([hour_key])
+  defp hour_key_set(_hour_keys), do: MapSet.new()
 
   defp maybe_drop_empty_disk_placements(hours, volume, opts) do
     if Keyword.get(opts, :validate_loaded_placements, true) do

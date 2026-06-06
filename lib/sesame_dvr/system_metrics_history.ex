@@ -53,6 +53,7 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "diskIoArchivePressureVolumes",
                  "diskIoArchiveWriteBytesPerSecond",
                  "diskIoArchiveWriteFilesPerSecond",
+                 "diskIoCameraIndexMaterializerOpsPerSecond",
                  "diskIoCatalogCameraOpsPerSecond",
                  "diskIoCatalogVolumeOpsPerSecond",
                  "diskIoDeleteBytesPerSecond",
@@ -61,6 +62,7 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "diskIoIndexHourOpsPerSecond",
                  "diskIoQueued",
                  "diskIoRetentionOpsPerSecond",
+                 "diskIoVolumeIndexMaterializerOpsPerSecond",
                  "writeQueueCatalogActiveFlushPending",
                  "writeQueueCatalogCameraIndexMsPerSecond",
                  "writeQueueCatalogCameraIndexTotalMs",
@@ -515,6 +517,10 @@ defmodule SesameDvr.SystemMetricsHistory do
       diskIoCatalogVolumeOpsPerSecond:
         disk_io_lane_number(disk_io, "catalog_volume_index", :opsPerSecond),
       diskIoRetentionOpsPerSecond: disk_io_lane_number(disk_io, "retention_index", :opsPerSecond),
+      diskIoCameraIndexMaterializerOpsPerSecond:
+        disk_io_lane_number(disk_io, "camera_index_materializer", :opsPerSecond),
+      diskIoVolumeIndexMaterializerOpsPerSecond:
+        disk_io_lane_number(disk_io, "volume_index_materializer", :opsPerSecond),
       diskIoDeleteBytesPerSecond: disk_io_delete_rate(disk_io, :bytesPerSecond),
       diskIoDeleteFilesPerSecond: disk_io_delete_rate(disk_io, :filesPerSecond),
       diskIoDeleteDirsPerSecond: disk_io_delete_rate(disk_io, :dirsPerSecond),

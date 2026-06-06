@@ -5,6 +5,9 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
   alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.Retention.DeleteQueue
+  alias SesameDvr.Retention.IndexMutationQueue
+  alias SesameDvr.Storage.CameraIndexMaterializer
+  alias SesameDvr.Storage.VolumeIndexMaterializer
 
   setup do
     env_keys = [
@@ -211,6 +214,48 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            end)
 
     refute_receive {:index_feedback, _changes}, 100
+  end
+
+  test "flushes missing-dir index feedback without cascading materializers" do
+    assert :ok = IndexMutationQueue.flush(timeout: 5_000)
+    assert :ok = CameraIndexMaterializer.flush(timeout: 5_000)
+    assert :ok = VolumeIndexMaterializer.flush(timeout: 5_000)
+
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_feedback_flush_#{unique_id()}")
+
+    on_exit(fn ->
+      _ = IndexMutationQueue.flush(timeout: 5_000)
+      _ = CameraIndexMaterializer.flush(timeout: 5_000)
+      _ = VolumeIndexMaterializer.flush(timeout: 5_000)
+      File.rm_rf(root)
+    end)
+
+    put_storage_volumes(root, [{"volume-a", true}])
+    path = Path.join([root, "volume-a", "segments", "cam-a", "2026", "04", "27", "11"])
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         completed_cache_ttl_ms: 60_000,
+         completed_cache_max: 10}
+      )
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: path, bytes: :unknown}})
+    send(pid, :drain)
+
+    assert wait_until(fn ->
+             %{pending: pending, missingDirIndexEnqueues: index_enqueues} =
+               GenServer.call(pid, :stats, 5_000)
+
+             pending == 0 and index_enqueues == 1
+           end)
+
+    assert :ok = GenServer.call(pid, :flush, 5_000)
+    assert %{pending: 0} = IndexMutationQueue.stats(timeout: 5_000)
+    assert %{pending: pending} = CameraIndexMaterializer.stats(5_000)
+    assert pending > 0
   end
 
   test "drops queued child file tasks when parent directory delete is queued" do

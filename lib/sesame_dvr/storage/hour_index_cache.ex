@@ -14,6 +14,72 @@ defmodule SesameDvr.Storage.HourIndexCache do
     end
   end
 
+  def put_latest(volume_id, hour_path, hour_index, opts \\ [])
+
+  def put_latest(volume_id, hour_path, hour_index, opts)
+      when is_binary(volume_id) and is_binary(hour_path) and is_map(hour_index) do
+    if latest_cache_enabled?(opts) do
+      table = ensure_table()
+      now_ms = System.monotonic_time(:millisecond)
+      ttl_ms = ttl_ms(opts)
+
+      maybe_insert_latest(table, volume_id, hour_path, hour_index, now_ms)
+      prune_if_over_size(table, now_ms, ttl_ms, max_size(opts))
+    end
+
+    :ok
+  end
+
+  def put_latest(_volume_id, _hour_path, _hour_index, _opts), do: :ok
+
+  def mark_latest_deleted(volume_id, hour_path, opts \\ [])
+
+  def mark_latest_deleted(volume_id, hour_path, opts)
+      when is_binary(volume_id) and is_binary(hour_path) do
+    if latest_cache_enabled?(opts) do
+      table = ensure_table()
+      now_ms = System.monotonic_time(:millisecond)
+      ttl_ms = ttl_ms(opts)
+
+      drop_old_generations(table, volume_id, hour_path)
+      :ets.insert(table, {latest_key(volume_id, hour_path), :deleted, now_ms})
+      prune_if_over_size(table, now_ms, ttl_ms, max_size(opts))
+    end
+
+    :ok
+  end
+
+  def mark_latest_deleted(_volume_id, _hour_path, _opts), do: :ok
+
+  def latest_state(volume_id, hour_path, opts \\ [])
+
+  def latest_state(volume_id, hour_path, opts)
+      when is_binary(volume_id) and is_binary(hour_path) do
+    if latest_cache_enabled?(opts) do
+      table = ensure_table()
+      now_ms = System.monotonic_time(:millisecond)
+      key = latest_key(volume_id, hour_path)
+      ttl_ms = ttl_ms(opts)
+
+      case :ets.lookup(table, key) do
+        [{^key, {:present, hour_index}, inserted_at_ms}]
+        when now_ms - inserted_at_ms <= ttl_ms ->
+          {:present, hour_index}
+
+        [{^key, :deleted, inserted_at_ms}] when now_ms - inserted_at_ms <= ttl_ms ->
+          :deleted
+
+        _miss_or_expired ->
+          :ets.delete(table, key)
+          :miss
+      end
+    else
+      :miss
+    end
+  end
+
+  def latest_state(_volume_id, _hour_path, _opts), do: :miss
+
   def clear do
     case :ets.whereis(@table) do
       :undefined -> :ok
@@ -58,6 +124,40 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   defp cache_enabled?(_generation, opts) do
     Keyword.get(opts, :hour_index_cache, true) and max_size(opts) > 0 and ttl_ms(opts) > 0
+  end
+
+  defp latest_cache_enabled?(opts) do
+    Keyword.get(opts, :hour_index_cache, true) and max_size(opts) > 0 and ttl_ms(opts) > 0
+  end
+
+  defp latest_key(volume_id, hour_path), do: {:latest, volume_id, hour_path}
+
+  defp maybe_insert_latest(table, volume_id, hour_path, hour_index, now_ms) do
+    key = latest_key(volume_id, hour_path)
+
+    if latest_newer?(table, key, hour_index) do
+      :ok
+    else
+      :ets.insert(table, {key, {:present, hour_index}, now_ms})
+    end
+  end
+
+  defp latest_newer?(table, key, hour_index) do
+    case :ets.lookup(table, key) do
+      [{^key, {:present, existing}, _inserted_at_ms}] ->
+        newer_generation?(existing, hour_index)
+
+      _miss_or_deleted ->
+        false
+    end
+  end
+
+  defp newer_generation?(existing, incoming) when is_map(existing) and is_map(incoming) do
+    existing_generation = Map.get(existing, :generation)
+    incoming_generation = Map.get(incoming, :generation)
+
+    is_integer(existing_generation) and
+      (not is_integer(incoming_generation) or existing_generation > incoming_generation)
   end
 
   defp max_size(opts) do

@@ -333,6 +333,69 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "catalog upsert can skip retention tombstone compaction and stay logically correct" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    base_writer_id = HourIndex.writer_id_for_volume(volume)
+    catalog_writer_id = "#{base_writer_id}-catalog-shard-7"
+    retention_writer_id = "#{base_writer_id}-retention-shard-7"
+    expired_hour = "2026/05/09/12"
+    retained_hour = "2026/05/09/13"
+
+    write_segment(volume.root, camera, expired_hour, 1_778_342_400_000)
+    write_segment(volume.root, camera, retained_hour, 1_778_346_000_000)
+
+    expired_update = hour_update(volume, camera, expired_hour)
+    retained_update = hour_update(volume, camera, retained_hour)
+
+    catalog_opts = [
+      writer_id: catalog_writer_id,
+      hour_index_writer_id: base_writer_id,
+      load_writer_only: true,
+      validate_loaded_placements: false,
+      compression_level: 0
+    ]
+
+    assert {:ok, _result} =
+             CameraIndex.upsert_hours_with_stats(
+               volume,
+               [expired_update, retained_update],
+               catalog_opts
+             )
+
+    assert {:ok, _retention_index, _stats} =
+             CameraIndex.apply_hour_changes_with_stats(
+               volume,
+               camera,
+               [expired_hour],
+               [],
+               writer_id: retention_writer_id,
+               hour_index_writer_id: base_writer_id,
+               load_writer_only: true,
+               validate_loaded_placements: false,
+               compression_level: 0
+             )
+
+    assert {:ok, _result} =
+             CameraIndex.upsert_hours_with_stats(
+               volume,
+               [retained_update],
+               catalog_opts
+             )
+
+    assert {:ok, catalog_writer_index} = CameraIndex.load(volume, camera, catalog_opts)
+    assert Map.has_key?(catalog_writer_index.hours, expired_hour)
+
+    assert {:ok, logical_index} =
+             CameraIndex.load(volume, camera, validate_loaded_placements: false)
+
+    refute Map.has_key?(logical_index.hours, expired_hour)
+    assert Map.has_key?(logical_index.hours, retained_hour)
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "can read archive range directly from hour indexes without camera or volume index" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}

@@ -28,8 +28,12 @@ defmodule SesameDvr.DiskIoScheduler do
       Map.merge(@unthrottled_pressure, %{priority: 10, max_active: 64, max_per_volume: 1}),
     catalog_camera_index:
       Map.merge(@unthrottled_pressure, %{priority: 30, max_active: 8, max_per_volume: 1}),
+    camera_index_materializer:
+      Map.merge(@unthrottled_pressure, %{priority: 32, max_active: 8, max_per_volume: 1}),
     catalog_volume_index:
       Map.merge(@unthrottled_pressure, %{priority: 35, max_active: 4, max_per_volume: 1}),
+    volume_index_materializer:
+      Map.merge(@unthrottled_pressure, %{priority: 36, max_active: 4, max_per_volume: 1}),
     retention_index:
       Map.merge(@unthrottled_pressure, %{priority: 40, max_active: 8, max_per_volume: 1}),
     delete_file: %{

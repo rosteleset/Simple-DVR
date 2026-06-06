@@ -608,6 +608,8 @@
     const retention = snapshot.retention || {};
     const deleteQueue = retention.deleteQueue || {};
     const indexQueue = retention.indexMutationQueue || {};
+    const cameraMaterializer = retention.cameraIndexMaterializer || {};
+    const volumeMaterializer = retention.volumeIndexMaterializer || {};
     const catalogCache = retention.catalogCache || {};
     const previousCatalogCache =
       previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.catalogCache;
@@ -645,7 +647,13 @@
         tr("retentionIndex", "Retention index"),
         [
           ["Index pending", formatCount(indexQueue.pending)],
-          ["Index flush", retentionIndexFlushText(indexQueue)]
+          ["Index flush", retentionIndexFlushText(indexQueue)],
+          ["Camera materializer", retentionCameraMaterializerText(cameraMaterializer)],
+          ["Camera materializer flush", retentionIndexFlushText(cameraMaterializer)],
+          ["Camera materializer phases", retentionCameraMaterializerPhaseText(cameraMaterializer)],
+          ["Volume materializer", retentionVolumeMaterializerText(volumeMaterializer)],
+          ["Volume materializer flush", retentionIndexFlushText(volumeMaterializer)],
+          ["Volume materializer phases", retentionVolumeMaterializerPhaseText(volumeMaterializer)]
         ]
       ),
       diagnosticsSection(
@@ -1030,6 +1038,8 @@
     const pending = numberOrNull(deleteQueue.pending) || 0;
     const active = numberOrNull(deleteQueue.activeDeleteTasks) || 0;
     const indexPending = numberOrNull(indexQueue.pending) || 0;
+    const cameraMaterializerPending = numberOrNull(retention.cameraIndexMaterializer && retention.cameraIndexMaterializer.pending) || 0;
+    const volumeMaterializerPending = numberOrNull(retention.volumeIndexMaterializer && retention.volumeIndexMaterializer.pending) || 0;
     const archive = retention.archive || {};
     const status = String(retention.status || "");
 
@@ -1044,6 +1054,9 @@
     }
     if (indexPending > 0) {
       return { label: tr("retentionIndexPending", "index mutations pending"), className: "is-busy" };
+    }
+    if (cameraMaterializerPending > 0 || volumeMaterializerPending > 0) {
+      return { label: tr("retentionMaterializerPending", "index materialization pending"), className: "is-busy" };
     }
     if (archive.cursorComplete === false || archive.cursorComplete === 0) {
       return { label: tr("plannerCursorCatchup", "planner cursor catch-up"), className: "is-busy" };
@@ -1073,6 +1086,8 @@
     const pending = numberOrNull(deleteQueue.pending) || 0;
     const active = numberOrNull(deleteQueue.activeDeleteTasks) || 0;
     const indexPending = numberOrNull(indexQueue.pending) || 0;
+    const cameraMaterializerPending = numberOrNull(retention.cameraIndexMaterializer && retention.cameraIndexMaterializer.pending) || 0;
+    const volumeMaterializerPending = numberOrNull(retention.volumeIndexMaterializer && retention.volumeIndexMaterializer.pending) || 0;
     const archive = retention.archive || {};
 
     if (retention.status === "paused") return retentionPausedText(retention);
@@ -1086,6 +1101,16 @@
       return tr("limitedByIndexMutationQueue", "после planner ждёт index queue: {pending}", {
         pending: formatCount(indexPending)
       });
+    }
+    if (cameraMaterializerPending > 0 || volumeMaterializerPending > 0) {
+      return tr(
+        "limitedByIndexMaterializers",
+        "после planner ждёт materializers: camera {camera}, volume {volume}",
+        {
+          camera: formatCount(cameraMaterializerPending),
+          volume: formatCount(volumeMaterializerPending)
+        }
+      );
     }
     if (archive.cursorComplete === false || archive.cursorComplete === 0) {
       return tr("limitedByPlannerCursor", "planner ещё обходит камеры: {cursor}", {
@@ -1230,6 +1255,8 @@
   }
 
   function retentionIndexFlushText(queue) {
+    if (!queue) return "-";
+    if (queue.running === false) return "not running";
     return [
       `${formatCount(queue.flushes)} flushes`,
       queue.lastFlushMs != null ? `last ${formatMs(queue.lastFlushMs)}` : null,
@@ -1239,6 +1266,65 @@
       `${formatMs(queue.forceFlushMs)} force`,
       `${formatCount(queue.failures)} failures`
     ].filter(Boolean).join(" · ");
+  }
+
+  function retentionCameraMaterializerText(queue) {
+    if (!queue) return "-";
+    if (queue.running === false) return "not running";
+    return [
+      `${formatCount(queue.pending)} pending`,
+      `${formatCount(queue.pendingCameras)} cameras`,
+      queue.pendingUpserts != null ? `upserts ${formatCount(queue.pendingUpserts)}` : null,
+      queue.pendingDeletes != null ? `deletes ${formatCount(queue.pendingDeletes)}` : null,
+      queue.oldestPendingAgeMs != null ? `oldest ${formatMs(queue.oldestPendingAgeMs)}` : null,
+      queue.lastLagMs != null ? `lag ${formatMs(queue.lastLagMs)}` : null,
+      `${formatCount(queue.materializedCameras)} materialized`,
+      `${formatCount(queue.upsertedHours)} hours`,
+      `${formatCount(queue.failures)} failures`
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function retentionVolumeMaterializerText(queue) {
+    if (!queue) return "-";
+    if (queue.running === false) return "not running";
+    return [
+      `${formatCount(queue.pending)} pending`,
+      `${formatCount(queue.pendingVolumes)} volumes`,
+      `${formatCount(queue.pendingCameras)} cameras`,
+      queue.oldestPendingAgeMs != null ? `oldest ${formatMs(queue.oldestPendingAgeMs)}` : null,
+      queue.lastLagMs != null ? `lag ${formatMs(queue.lastLagMs)}` : null,
+      `${formatCount(queue.materializedVolumes)} materialized volumes`,
+      `${formatCount(queue.materializedCameras)} cameras`,
+      `${formatCount(queue.volumeIndexWrites)} writes`,
+      `${formatCount(queue.failures)} failures`
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function retentionCameraMaterializerPhaseText(queue) {
+    if (!queue) return "-";
+    if (queue.running === false) return "not running";
+    return [
+      materializerPhaseText("load", queue.cameraIndexLoadMs, queue.cameraIndexLoadMaxMs),
+      materializerPhaseText("build", queue.cameraIndexBuildMs, queue.cameraIndexBuildMaxMs),
+      materializerPhaseText("encode", queue.cameraIndexEncodeMs, queue.cameraIndexEncodeMaxMs),
+      materializerPhaseText("write", queue.cameraIndexWriteMs, queue.cameraIndexWriteMaxMs),
+      materializerPhaseText("rename", queue.cameraIndexRenameMs, queue.cameraIndexRenameMaxMs),
+      materializerPhaseText("cache", queue.cameraIndexCacheMs, queue.cameraIndexCacheMaxMs)
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function retentionVolumeMaterializerPhaseText(queue) {
+    if (!queue) return "-";
+    if (queue.running === false) return "not running";
+    return [
+      materializerPhaseText("load cameras", queue.loadCameraMs, queue.loadCameraMaxMs),
+      materializerPhaseText("write", queue.writeMs, queue.writeMaxMs)
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function materializerPhaseText(label, lastMs, maxMs) {
+    if (lastMs == null && maxMs == null) return null;
+    return `${label} ${formatMs(lastMs)} / ${formatMs(maxMs)} max`;
   }
 
   function writeQueueTargetText(queue) {
@@ -1801,6 +1887,18 @@
         format: formatOpsRate
       },
       {
+        key: "diskIoCameraIndexMaterializerOpsPerSecond",
+        label: "camera materializer",
+        color: "#1f9d7a",
+        format: formatOpsRate
+      },
+      {
+        key: "diskIoVolumeIndexMaterializerOpsPerSecond",
+        label: "volume materializer",
+        color: "#8e61d9",
+        format: formatOpsRate
+      },
+      {
         key: "diskIoDeleteFilesPerSecond",
         label: "delete files",
         color: "#e06b2f",
@@ -1853,7 +1951,9 @@
       row && row.diskIoIndexHourOpsPerSecond,
       row && row.diskIoCatalogCameraOpsPerSecond,
       row && row.diskIoCatalogVolumeOpsPerSecond,
-      row && row.diskIoRetentionOpsPerSecond
+      row && row.diskIoRetentionOpsPerSecond,
+      row && row.diskIoCameraIndexMaterializerOpsPerSecond,
+      row && row.diskIoVolumeIndexMaterializerOpsPerSecond
     ]);
   }
 

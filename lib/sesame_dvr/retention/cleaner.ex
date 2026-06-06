@@ -14,7 +14,6 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Storage.ArchiveStorage
-  alias SesameDvr.Storage.ArchiveIndexWriter
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CatalogRepairQueue
   alias SesameDvr.Storage.HourIndex
@@ -2879,11 +2878,11 @@ defmodule SesameDvr.Retention.Cleaner do
 
       {catalog_result, report} =
         timed_retention_report(report, :catalog_flush_ms, :catalog_flush_count, fn ->
-          ArchiveIndexWriter.apply_retention_changes(
-            change.volume,
-            change.deletes_by_camera,
-            sorted_upserts
-          )
+          change = %{change | upserts: sorted_upserts}
+
+          with :ok <- IndexMutationQueue.enqueue([change]) do
+            IndexMutationQueue.flush(source: :retention_index_sync_flush)
+          end
         end)
 
       case catalog_result do

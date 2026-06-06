@@ -17,7 +17,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Native.FFmpegIngest
-  alias SesameDvr.Storage.ArchiveIndexWriter
+  alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.RawFileIO
@@ -831,11 +831,13 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     deletes_by_camera =
       if deleted_hour_keys == [], do: %{}, else: %{camera_name => deleted_hour_keys}
 
-    ArchiveIndexWriter.apply_retention_changes(volume, deletes_by_camera, hour_updates,
-      clear_reader_cache: true,
-      compression_level: 0,
-      skip_volume_index: true
-    )
+    IndexMutationQueue.enqueue([
+      %{
+        volume: volume,
+        deletes_by_camera: deletes_by_camera,
+        upserts: hour_updates
+      }
+    ])
   end
 
   defp notify_live_buffer_pruned(camera_name, result) do

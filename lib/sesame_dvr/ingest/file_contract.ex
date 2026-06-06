@@ -11,6 +11,7 @@ defmodule SesameDvr.Ingest.FileContract do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.ArchiveIndexWriter
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeManager
 
@@ -316,6 +317,13 @@ defmodule SesameDvr.Ingest.FileContract do
              end,
              metrics: %{files: 1, ops: length(segment_metadata)}
            ) do
+      HourIndexCache.put_latest(
+        volume.id,
+        target.hour_path,
+        hour_index,
+        index_opts
+      )
+
       {:ok, %{target: target, hour_index: catalog_hour_index(hour_index), opts: index_opts}}
     else
       {:error, _reason} = error -> error
