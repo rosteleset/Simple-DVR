@@ -648,14 +648,15 @@
       diagnosticsSection(
         tr("archiveWriteCatalog", "Archive write catalog"),
         [
-          ["Target mailbox", writeQueueTargetText(writeQueue.targetBroker)],
-          ["Commit pending", formatCount(writeQueue.commitQueue && writeQueue.commitQueue.pending)],
-          ["Index pending", writeQueueIndexText(writeQueue.indexQueue)],
-          ["Catalog pending", writeQueueCatalogText(writeQueue.catalogQueue)],
-          ["Catalog flushes", writeQueueCatalogFlushText(writeQueue.catalogQueue)],
-          ["Catalog lock/write", writeQueueCatalogLockText(writeQueue.catalogQueue)],
-          ["CameraIndex", writeQueueCatalogCameraIndexText(writeQueue.catalogQueue)],
-          ["VolumeIndex", writeQueueCatalogVolumeIndexText(writeQueue.catalogQueue)],
+          ["Handoff", writeQueueCatalogHandoffText(writeQueue)],
+          ["Index queue", writeQueueIndexText(writeQueue.indexQueue)],
+          ["Backlog", writeQueueCatalogBacklogText(writeQueue.catalogQueue)],
+          ["Cameras", writeQueueCatalogCameraBacklogText(writeQueue.catalogQueue)],
+          ["Flush state", writeQueueCatalogFlushStateText(writeQueue.catalogQueue)],
+          ["Flush timing", writeQueueCatalogFlushText(writeQueue.catalogQueue)],
+          ["Flush write", writeQueueCatalogLockText(writeQueue.catalogQueue)],
+          ["CameraIndex cost", writeQueueCatalogCameraIndexText(writeQueue.catalogQueue)],
+          ["VolumeIndex cost", writeQueueCatalogVolumeIndexText(writeQueue.catalogQueue)],
           ["Failures", writeQueueFailuresText(writeQueue)]
         ]
       )
@@ -1220,34 +1221,62 @@
   function writeQueueIndexText(queue) {
     if (!queue) return "-";
     return [
-      formatCount(queue.pending),
+      `${formatCount(queue.pending)} pending`,
       queue.catalogUpdatesPending != null ? `catalog updates ${formatCount(queue.catalogUpdatesPending)}` : null,
       queue.catalogFlushes != null ? `flushes ${formatCount(queue.catalogFlushes)}` : null
     ].filter(Boolean).join(" · ");
   }
 
-  function writeQueueCatalogText(queue) {
+  function writeQueueCatalogHandoffText(writeQueue) {
+    if (!writeQueue) return "-";
+    return [
+      `target mailbox ${writeQueueTargetText(writeQueue.targetBroker)}`,
+      `commit ${formatCount(writeQueue.commitQueue && writeQueue.commitQueue.pending)} pending`
+    ].join(" · ");
+  }
+
+  function writeQueueCatalogBacklogText(queue) {
     if (!queue) return "-";
     return [
       `${formatCount(queue.pending)} total`,
       `${formatCount(queue.queuedPending)} queued`,
-      `${formatCount(queue.activeFlushPending)} active flush`,
+      `${formatCount(queue.activeFlushPending)} active flush`
+    ].join(" · ");
+  }
+
+  function writeQueueCatalogCameraBacklogText(queue) {
+    if (!queue) return "-";
+    return [
       queue.pendingCameras != null ? `${formatCount(queue.pendingCameras)} cameras` : null,
       queue.activeFlushCameras != null ? `${formatCount(queue.activeFlushCameras)} active cameras` : null,
       queue.catalogFlushPriorityCameras != null && queue.catalogFlushPriorityCameras > 0
         ? `priority ${formatCount(queue.catalogFlushPriorityCameras)}`
         : null,
       queue.priorityFlushRequested ? "priority requested" : null,
-      queue.catalogFlushShardMaxCameras != null ? `batch ${formatCount(queue.catalogFlushShardMaxCameras)} cameras` : null,
-      (queue.flushRunning || (numberOrNull(queue.activeFlushMs) || 0) > 0) ? `active ${formatMs(queue.activeFlushMs)}` : null,
-      queue.flushDelayMs != null ? `${formatMs(queue.flushDelayMs)} delay` : null
+      queue.catalogFlushShardMaxCameras != null ? `batch ${formatCount(queue.catalogFlushShardMaxCameras)} cameras` : null
+    ].filter(Boolean).join(" · ");
+  }
+
+  function writeQueueCatalogFlushStateText(queue) {
+    if (!queue) return "-";
+    const activeFlushMs = numberOrNull(queue.activeFlushMs) || 0;
+    const running = Boolean(queue.flushRunning) || activeFlushMs > 0;
+    const queued = numberOrNull(queue.queuedPending) || 0;
+    const stateText = running ? `running ${formatMs(activeFlushMs)}` : queued > 0 ? "idle with backlog" : "idle";
+
+    return [
+      stateText,
+      queue.flushRequested ? "flush requested" : null,
+      queue.priorityFlushRequested ? "priority requested" : null,
+      queue.catalogFlushDelayMs != null ? `delay ${formatMs(queue.catalogFlushDelayMs)}` : null,
+      queue.catalogForceFlushMs != null ? `force ${formatMs(queue.catalogForceFlushMs)}` : null
     ].filter(Boolean).join(" · ");
   }
 
   function writeQueueCatalogFlushText(queue) {
     if (!queue) return "-";
     return [
-      `${formatCount(queue.catalogFlushes)} flushes`,
+      `count ${formatCount(queue.catalogFlushes)}`,
       queue.lastFlushMs != null ? `last ${formatMs(queue.lastFlushMs)}` : null,
       queue.maxFlushMs != null ? `max ${formatMs(queue.maxFlushMs)}` : null,
       queue.flushMsTotal != null ? `total ${formatMs(queue.flushMsTotal)}` : null
@@ -1257,10 +1286,10 @@
   function writeQueueCatalogLockText(queue) {
     if (!queue) return "-";
     return [
-      queue.catalogFlushLockWaitMs != null ? `lock wait ${formatMs(queue.catalogFlushLockWaitMs)}` : null,
-      queue.catalogFlushLockWaitMaxMs != null ? `max ${formatMs(queue.catalogFlushLockWaitMaxMs)}` : null,
-      queue.catalogFlushWriteMs != null ? `write ${formatMs(queue.catalogFlushWriteMs)}` : null,
-      queue.catalogFlushWriteMaxMs != null ? `write max ${formatMs(queue.catalogFlushWriteMaxMs)}` : null
+      queue.catalogFlushWriteMs != null ? `last ${formatMs(queue.catalogFlushWriteMs)}` : null,
+      queue.catalogFlushWriteMaxMs != null ? `max ${formatMs(queue.catalogFlushWriteMaxMs)}` : null,
+      queue.catalogFlushLockWaitMs != null ? `lock ${formatMs(queue.catalogFlushLockWaitMs)}` : null,
+      queue.catalogFlushLockWaitMaxMs != null ? `lock max ${formatMs(queue.catalogFlushLockWaitMaxMs)}` : null
     ].filter(Boolean).join(" · ") || "-";
   }
 
@@ -1282,8 +1311,14 @@
       queue.volumeIndexMaxMs != null ? `max ${formatMs(queue.volumeIndexMaxMs)}` : null,
       queue.volumeIndexTotalMs != null ? `total ${formatMs(queue.volumeIndexTotalMs)}` : null,
       queue.volumeIndexSkipped != null ? `skipped ${formatCount(queue.volumeIndexSkipped)}` : null,
-      queue.volumeIndexNextDueMs != null ? `next ${formatMs(queue.volumeIndexNextDueMs)}` : null
+      queue.volumeIndexNextDueMs != null ? volumeIndexNextDueText(queue.volumeIndexNextDueMs) : null
     ].filter(Boolean).join(" · ");
+  }
+
+  function volumeIndexNextDueText(value) {
+    const dueMs = numberOrNull(value);
+    if (dueMs == null) return null;
+    return dueMs <= 0 ? "due now" : `next ${formatMs(dueMs)}`;
   }
 
   function writeQueueFailuresText(writeQueue) {
