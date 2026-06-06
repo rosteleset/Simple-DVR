@@ -86,6 +86,7 @@
     archiveStart: null,
     archiveEnd: null,
     archiveSliding: false,
+    archiveMediaMap: [],
     archivePlaylistMode: "vod",
     playheadUnix: null,
     exportStart: null,
@@ -1082,6 +1083,134 @@
     // Timelapse is a compact VOD. The backend keeps chunk metadata prepared, so
     // the player requests one full manifest and lets HLS load media segments on demand.
     return `/${encodeURIComponent(state.cameraName)}/timelapse.m3u8`;
+  }
+
+  function archiveTimelineFromHlsDetails(details) {
+    const fragments = Array.isArray(details?.fragments) ? details.fragments : [];
+    return archiveTimelineFromFragments(
+      fragments.map((fragment, index) => ({
+        start: timelapseFragmentProgramDateTime(fragment),
+        duration: Number(fragment?.duration),
+        mediaStart: timelapseFragmentMediaStart(fragment, index)
+      }))
+    );
+  }
+
+  function archiveTimelineFromFragments(fragments) {
+    let nextMediaStart = 0;
+
+    const segments = fragments
+      .map((fragment) => {
+        const duration = Number(fragment.duration);
+        const archiveStart = Number(fragment.start);
+        const mediaDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
+        const mediaStart = Number.isFinite(fragment.mediaStart) ? Math.max(0, fragment.mediaStart) : nextMediaStart;
+        nextMediaStart = mediaStart + mediaDuration;
+
+        return {
+          mediaFrom: mediaStart,
+          mediaTo: mediaStart + Math.max(mediaDuration, 0.001),
+          archiveFrom: archiveStart,
+          archiveTo: archiveStart + mediaDuration
+        };
+      })
+      .filter(
+        (segment) =>
+          Number.isFinite(segment.mediaFrom) &&
+          Number.isFinite(segment.mediaTo) &&
+          segment.mediaTo > segment.mediaFrom &&
+          Number.isFinite(segment.archiveFrom) &&
+          Number.isFinite(segment.archiveTo) &&
+          segment.archiveTo > segment.archiveFrom
+      )
+      .sort((left, right) => left.mediaFrom - right.mediaFrom);
+
+    if (segments.length === 0) return null;
+
+    const start = Math.min(...segments.map((segment) => segment.archiveFrom));
+    const end = Math.max(...segments.map((segment) => segment.archiveTo));
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+
+    return {
+      bounds: {
+        start: Math.floor(start),
+        end: Math.ceil(end)
+      },
+      segments
+    };
+  }
+
+  function syncArchiveTimelineFromHlsDetails(details) {
+    if (!normalArchivePlaybackActive()) return false;
+    const timeline = archiveTimelineFromHlsDetails(details);
+    if (!timeline) return false;
+
+    state.archiveMediaMap = timeline.segments;
+    state.archiveStart = timeline.bounds.start;
+    state.archiveEnd = timeline.bounds.end;
+    return true;
+  }
+
+  function normalArchivePlaybackActive() {
+    return state.mode === "archive" && state.archivePlaybackMode === "all";
+  }
+
+  function archiveValidMediaMap() {
+    return Array.isArray(state.archiveMediaMap) ? state.archiveMediaMap : [];
+  }
+
+  function archiveMediaTimeForArchive(unix) {
+    const map = archiveValidMediaMap();
+    if (!Number.isFinite(unix) || map.length === 0) return null;
+    const archiveUnix = archiveTimelineArchiveTime(unix);
+    if (!Number.isFinite(archiveUnix)) return null;
+    const segment = archiveSegmentForArchive(archiveUnix, map);
+    if (!segment) return null;
+    const archiveTime = Math.min(Math.max(archiveUnix, segment.archiveFrom), segment.archiveTo);
+    const ratio = (archiveTime - segment.archiveFrom) / (segment.archiveTo - segment.archiveFrom);
+    return segment.mediaFrom + ratio * (segment.mediaTo - segment.mediaFrom);
+  }
+
+  function archiveTimeFromMediaTime(mediaTime) {
+    const map = archiveValidMediaMap();
+    if (!Number.isFinite(mediaTime) || map.length === 0) return null;
+    const segment = archiveSegmentForMedia(mediaTime, map);
+    if (!segment) return null;
+    const clampedMedia = Math.min(Math.max(mediaTime, segment.mediaFrom), segment.mediaTo);
+    const ratio = (clampedMedia - segment.mediaFrom) / (segment.mediaTo - segment.mediaFrom);
+    return segment.archiveFrom + ratio * (segment.archiveTo - segment.archiveFrom);
+  }
+
+  function archiveTimelineArchiveTime(unix) {
+    const map = archiveValidMediaMap();
+    if (!Number.isFinite(unix) || map.length === 0) return null;
+    const segment = archiveSegmentForArchive(unix, map);
+    if (segment) return Math.min(Math.max(unix, segment.archiveFrom), segment.archiveTo);
+
+    const nextIndex = map.findIndex((candidate) => unix < candidate.archiveFrom);
+    if (nextIndex <= 0) return map[0].archiveFrom;
+    if (nextIndex === -1) return map[map.length - 1].archiveTo;
+
+    const previous = map[nextIndex - 1];
+    const next = map[nextIndex];
+    return unix - previous.archiveTo <= next.archiveFrom - unix ? previous.archiveTo : next.archiveFrom;
+  }
+
+  function archiveSegmentForArchive(unix, map = archiveValidMediaMap()) {
+    return map.find((segment) => unix >= segment.archiveFrom && unix <= segment.archiveTo) || null;
+  }
+
+  function archiveSegmentForMedia(mediaTime, map = archiveValidMediaMap()) {
+    const segment = map.find((candidate) => mediaTime >= candidate.mediaFrom && mediaTime <= candidate.mediaTo);
+    if (segment) return segment;
+    if (mediaTime < map[0].mediaFrom) return map[0];
+    const nextIndex = map.findIndex((candidate) => mediaTime < candidate.mediaFrom);
+    if (nextIndex > 0) {
+      const previous = map[nextIndex - 1];
+      const next = map[nextIndex];
+      return mediaTime - previous.mediaTo <= next.mediaFrom - mediaTime ? previous : next;
+    }
+    return map[map.length - 1] || null;
   }
 
   async function loadRanges() {
@@ -2431,6 +2560,7 @@
     state.archiveStart = null;
     state.archiveEnd = null;
     state.archiveSliding = false;
+    state.archiveMediaMap = [];
     resetMotionPlaybackWindows();
     resetMotionArchiveMap();
     state.liveFollow = true;
@@ -2461,6 +2591,7 @@
     state.archiveStart = null;
     state.archiveEnd = null;
     state.archiveSliding = false;
+    state.archiveMediaMap = [];
     resetMotionPlaybackWindows();
     resetMotionArchiveMap();
     state.liveFollow = true;
@@ -2493,7 +2624,7 @@
     if (!start) throw new Error("Нет записи на выбранное время");
 
     const range = findRange(start);
-    const rangeEnd = range.from + range.duration;
+    const rangeEnd = archivePlaybackSearchEnd(range);
     const archiveSliding = archiveSlidingPlaylistEnabled();
     const end = Math.min(rangeEnd, start + state.requestedDuration);
     if (end <= start) throw new Error("Нет записи на выбранное время");
@@ -2504,6 +2635,7 @@
     state.archiveStart = start;
     state.archiveEnd = archiveSliding ? rangeEnd : end;
     state.archiveSliding = archiveSliding;
+    state.archiveMediaMap = [];
     state.livePlaybackMode = "hls";
     resetMotionArchiveMap();
     if (state.archivePlaybackMode === "motion" && !options.skipMotionAlign) resetMotionPlaybackWindows();
@@ -2530,9 +2662,24 @@
       params.set("maxEnd", new Date(rangeEnd * 1000).toISOString());
     }
     const path = `/${encodeURIComponent(state.cameraName)}/dvr.m3u8?${params.toString()}`;
+    let alignedStart = false;
+    const alignArchiveTimeline = (details) => {
+      if (!syncArchiveTimelineFromHlsDetails(details) || alignedStart) return;
+      const seekTarget = archiveTimelineArchiveTime(start);
+      const mediaTime = archiveMediaTimeForArchive(seekTarget);
+      if (!Number.isFinite(mediaTime)) return;
+
+      alignedStart = true;
+      setVideoMediaTime(mediaTime);
+      state.playheadUnix = seekTarget;
+      updateClock();
+      renderMarkers();
+    };
+
     await playHls(withPlaybackToken(path), "Archive", {
       live: false,
       archiveSliding,
+      onLevelLoaded: alignArchiveTimeline,
       archiveRecoveries: options.archiveRecoveries,
       mediaErrorRecoveries: options.mediaErrorRecoveries,
       networkErrorRecoveries: options.networkErrorRecoveries,
@@ -2572,6 +2719,7 @@
     state.allStart = start;
     state.allEnd = end;
     state.archiveSliding = false;
+    state.archiveMediaMap = [];
     state.livePlaybackMode = "hls";
     state.archivePlaybackMode = "timelapse";
     state.timelapseMediaMap = [];
@@ -2630,6 +2778,7 @@
     state.archiveStart = null;
     state.archiveEnd = null;
     state.archiveSliding = false;
+    state.archiveMediaMap = [];
     state.liveFollow = false;
     state.playheadUnix = unix;
     els.liveButton.classList.remove("is-live");
@@ -2705,6 +2854,12 @@
   }
 
   function motionArchiveSearchEnd(range) {
+    const rangeEnd = range.from + range.duration;
+    const recordingEnd = Number(state.recordingEnd);
+    return Number.isFinite(recordingEnd) && recordingEnd > rangeEnd ? recordingEnd : rangeEnd;
+  }
+
+  function archivePlaybackSearchEnd(range) {
     const rangeEnd = range.from + range.duration;
     const recordingEnd = Number(state.recordingEnd);
     return Number.isFinite(recordingEnd) && recordingEnd > rangeEnd ? recordingEnd : rangeEnd;
@@ -4222,6 +4377,15 @@
     return Promise.resolve();
   }
 
+  function archivePlaybackMediaTimeForArchive(unix) {
+    if (timelapsePlaybackActive()) return timelapseMediaTimeForArchive(unix);
+    if (normalArchivePlaybackActive()) {
+      const mapped = archiveMediaTimeForArchive(unix);
+      if (Number.isFinite(mapped)) return mapped;
+    }
+    return unix - state.archiveStart;
+  }
+
   function seekRelative(delta) {
     const current = currentPlaybackUnix();
     if (!current) return;
@@ -4241,8 +4405,9 @@
       return seekMotionArchivePlayback(target);
     }
     if (state.mode === "archive" && target >= state.archiveStart && target < state.archiveEnd) {
-      setVideoMediaTime(timelapsePlaybackActive() ? timelapseMediaTimeForArchive(target) : target - state.archiveStart);
-      state.playheadUnix = target;
+      const archiveTarget = normalArchivePlaybackActive() ? archiveTimelineArchiveTime(target) || target : target;
+      setVideoMediaTime(archivePlaybackMediaTimeForArchive(archiveTarget));
+      state.playheadUnix = archiveTarget;
       updateClock();
       renderMarkers();
       return;
@@ -4304,6 +4469,10 @@
       }
       if (timelapsePlaybackActive()) {
         const mapped = timelapseArchiveTimeFromMediaTime(mediaTime);
+        if (Number.isFinite(mapped)) return mapped;
+      }
+      if (normalArchivePlaybackActive()) {
+        const mapped = archiveTimeFromMediaTime(mediaTime);
         if (Number.isFinite(mapped)) return mapped;
       }
       return state.archiveStart + mediaTime;
