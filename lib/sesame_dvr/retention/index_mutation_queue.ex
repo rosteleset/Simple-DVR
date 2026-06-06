@@ -6,6 +6,7 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   require Logger
 
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.DiskIoScheduler
   alias SesameDvr.FallbackJournal
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
@@ -394,7 +395,16 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     end)
   end
 
-  defp apply_mutation(%{volume: %Volume{} = volume, camera: camera} = mutation, state) do
+  defp apply_mutation(%{volume: %Volume{} = volume} = mutation, state) do
+    DiskIoScheduler.run(
+      :retention_index,
+      volume,
+      fn -> do_apply_mutation(mutation, state) end,
+      metrics: &mutation_metrics/1
+    )
+  end
+
+  defp do_apply_mutation(%{volume: %Volume{} = volume, camera: camera} = mutation, state) do
     writer_id = retention_writer_id(volume, state.shard_index)
     base_writer_id = HourIndex.writer_id_for_volume(volume)
 
@@ -405,12 +415,16 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
       compression_level: 0,
       fingerprint_dir_stat: false,
       fingerprint_samples: false,
+      io_lane: :retention_index,
+      io_volume: volume,
       validate_loaded_segments: false
     ]
 
     camera_opts = [
       writer_id: writer_id,
       hour_index_writer_id: base_writer_id,
+      io_lane: :retention_index,
+      io_volume: volume,
       load_writer_only: true,
       validate_loaded_placements: false,
       compression_level: 0,
@@ -452,6 +466,17 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
       deleted_hours: Map.get(left, :deleted_hours, 0) + Map.get(right, :deleted_hours, 0)
     }
   end
+
+  defp mutation_metrics({:ok, diagnostics}) when is_map(diagnostics) do
+    %{
+      files: Map.get(diagnostics, :upserted_hours, 0) + Map.get(diagnostics, :deleted_hours, 0),
+      ops:
+        Map.get(diagnostics, :applied_mutations, 0) +
+          Map.get(diagnostics, :upserted_hours, 0) + Map.get(diagnostics, :deleted_hours, 0)
+    }
+  end
+
+  defp mutation_metrics(_result), do: %{}
 
   defp apply_diagnostics(state, diagnostics) do
     state
@@ -514,10 +539,27 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   end
 
   defp sync_volume_cameras(%Volume{} = volume, cameras, state) do
+    DiskIoScheduler.run(
+      :retention_index,
+      volume,
+      fn ->
+        do_sync_volume_cameras(volume, cameras, state)
+      end,
+      metrics: sync_volume_metrics(cameras)
+    )
+  end
+
+  defp sync_volume_metrics(cameras) do
+    %{files: 1, ops: MapSet.size(cameras)}
+  end
+
+  defp do_sync_volume_cameras(%Volume{} = volume, cameras, state) do
     writer_id = retention_writer_id(volume, state.shard_index)
 
     opts = [
       writer_id: writer_id,
+      io_lane: :retention_index,
+      io_volume: volume,
       load_writer_only: true,
       validate_loaded_placements: false,
       compression_level: 0

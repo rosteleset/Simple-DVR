@@ -50,14 +50,14 @@ defmodule SesameDvr.Storage.GlobalCatalog do
     payload = encode(catalog, compression_level)
 
     with :ok <- File.mkdir_p(Path.dirname(catalog_path)),
-         :ok <- RawFileIO.write(tmp_path, payload),
-         :ok <- RawFileIO.rename(tmp_path, catalog_path),
+         :ok <- RawFileIO.write(tmp_path, payload, opts),
+         :ok <- RawFileIO.rename(tmp_path, catalog_path, opts),
          :ok <- refresh_cached_catalog(catalog_path, volume.id, catalog),
          :ok <- maybe_clear_reader_view_cache(opts) do
       :ok
     else
       {:error, _reason} = error ->
-        _ = File.rm(tmp_path)
+        _ = RawFileIO.rm(tmp_path, opts)
         error
     end
   end

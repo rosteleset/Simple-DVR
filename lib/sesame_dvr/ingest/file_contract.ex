@@ -5,6 +5,7 @@ defmodule SesameDvr.Ingest.FileContract do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DiskFlowMetrics
+  alias SesameDvr.DiskIoScheduler
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.Storage.ArchiveStorage
@@ -82,6 +83,9 @@ defmodule SesameDvr.Ingest.FileContract do
   end
 
   def commit_archive_segment(target, opts \\ []) when is_map(target) do
+    # Archive media bytes are intentionally not scheduled from BEAM: this path is
+    # used by the native ingest bridge and tests, and segment-level pressure is
+    # recorded after commit instead of adding per-packet scheduler calls.
     with :ok <- ensure_target_directory(target),
          :ok <- ensure_target_absent(target),
          :ok <- RawFileIO.rename(target.tmp_path, target.segment_path),
@@ -290,18 +294,27 @@ defmodule SesameDvr.Ingest.FileContract do
       |> Keyword.put_new(:fingerprint_dir_stat, false)
       |> Keyword.put_new(:fingerprint_samples, false)
       |> Keyword.put_new(:hour_index_writer_id, HourIndex.writer_id_for_volume(volume))
+      |> Keyword.put_new(:io_lane, :archive_index_hour)
+      |> Keyword.put_new(:io_volume, volume)
       |> Keyword.put_new(:load_writer_only, true)
       |> Keyword.put(:segment_duration, segment_duration)
       |> Keyword.put_new(:validate_loaded_placements, false)
       |> Keyword.put_new(:validate_loaded_segments, false)
 
     with {:ok, hour_index} <-
-           HourIndex.upsert_segments(
-             target.camera,
-             target.hour_key,
-             target.hour_path,
-             segment_metadata,
-             index_opts
+           DiskIoScheduler.run(
+             :archive_index_hour,
+             volume,
+             fn ->
+               HourIndex.upsert_segments(
+                 target.camera,
+                 target.hour_key,
+                 target.hour_path,
+                 segment_metadata,
+                 index_opts
+               )
+             end,
+             metrics: %{files: 1, ops: length(segment_metadata)}
            ) do
       {:ok, %{target: target, hour_index: catalog_hour_index(hour_index), opts: index_opts}}
     else

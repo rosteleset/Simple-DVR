@@ -74,7 +74,7 @@ defmodule SesameDvr.Storage.CameraIndex do
 
     with :ok <- IndexWriteBudget.charge(opts, :camera_index, byte_size(payload)),
          :ok <- write_tmp_index(index_path, tmp_path, payload, opts),
-         :ok <- RawFileIO.rename(tmp_path, index_path),
+         :ok <- RawFileIO.rename(tmp_path, index_path, opts),
          :ok <- maybe_clear_reader_cache(opts) do
       CameraIndexCache.put(index_path, {:ok, index}, opts)
       CameraIndexCache.invalidate_dir(Path.dirname(index_path))
@@ -82,7 +82,7 @@ defmodule SesameDvr.Storage.CameraIndex do
       {:ok, index}
     else
       {:error, _reason} = error ->
-        _ = File.rm(tmp_path)
+        _ = RawFileIO.rm(tmp_path, opts)
         error
     end
   end
@@ -340,7 +340,7 @@ defmodule SesameDvr.Storage.CameraIndex do
             :ok
 
           map_size(remaining_hours) == 0 ->
-            delete_index_path(index_path)
+            delete_index_path(index_path, opts)
 
           true ->
             writer_opts = Keyword.put(opts, :writer_id, Map.get(index, :writer_id))
@@ -359,8 +359,8 @@ defmodule SesameDvr.Storage.CameraIndex do
     end
   end
 
-  defp delete_index_path(index_path) do
-    case File.rm(index_path) do
+  defp delete_index_path(index_path, opts) do
+    case RawFileIO.rm(index_path, opts) do
       :ok -> :ok
       {:error, :enoent} -> :ok
       {:error, _reason} = error -> error
@@ -379,8 +379,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     volume
     |> paths(camera_name)
     |> Enum.each(fn index_path ->
-      File.rm(index_path)
-      CameraIndexCache.invalidate(index_path)
+      _ = delete_index_path(index_path, opts)
     end)
 
     volume
@@ -1666,22 +1665,22 @@ defmodule SesameDvr.Storage.CameraIndex do
     index_dir = Path.dirname(index_path)
 
     if Keyword.get(opts, :assume_index_dir_exists, false) do
-      write_tmp_index_assuming_dir(index_dir, tmp_path, payload)
+      write_tmp_index_assuming_dir(index_dir, tmp_path, payload, opts)
     else
       with :ok <- File.mkdir_p(index_dir) do
-        RawFileIO.write(tmp_path, payload)
+        RawFileIO.write(tmp_path, payload, opts)
       end
     end
   end
 
-  defp write_tmp_index_assuming_dir(index_dir, tmp_path, payload) do
-    case RawFileIO.write(tmp_path, payload) do
+  defp write_tmp_index_assuming_dir(index_dir, tmp_path, payload, opts) do
+    case RawFileIO.write(tmp_path, payload, opts) do
       :ok ->
         :ok
 
       {:error, :enoent} ->
         with :ok <- File.mkdir_p(index_dir) do
-          RawFileIO.write(tmp_path, payload)
+          RawFileIO.write(tmp_path, payload, opts)
         end
 
       {:error, _reason} = error ->

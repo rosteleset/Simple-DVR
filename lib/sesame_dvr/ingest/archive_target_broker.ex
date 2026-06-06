@@ -11,6 +11,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
+  alias SesameDvr.DiskIoScheduler
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.Ingest.ArchiveCommitQueue
   alias SesameDvr.Ingest.ArchiveIndexQueue
@@ -19,6 +20,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Storage.ArchiveIndexWriter
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Timelapse.Metrics, as: TimelapseMetrics
   alias SesameDvr.Storage.VolumeManager
@@ -342,6 +344,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
            }),
          :ok <-
            register_archive_segment_for_camera(config, camera, target, segment_metadata) do
+      DiskIoScheduler.record(:archive_write, volume, archive_write_metrics(segment_metadata))
       notify_segment_index(context, camera_name, segment_path, segment_index_metadata)
       maybe_generate_timelapse(config, camera, segment_index_metadata)
 
@@ -411,6 +414,19 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   end
 
   defp maybe_put_positive_integer_metadata(metadata, _key, _value), do: metadata
+
+  defp archive_write_metrics(metadata) when is_map(metadata) do
+    %{
+      bytes: byterange_length(Map.get(metadata, :segment_byterange)),
+      files: 1,
+      ops: 1
+    }
+  end
+
+  defp archive_write_metrics(_metadata), do: %{files: 1, ops: 1}
+
+  defp byterange_length(%{length: length}) when is_integer(length) and length > 0, do: length
+  defp byterange_length(_byterange), do: 0
 
   defp maybe_generate_timelapse(config, camera, segment_index_metadata) do
     if TimelapseGenerator.enabled?(camera) do
@@ -534,7 +550,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   defp prune_live_buffer_hours(volume, camera_name, camera_hours, keep_target, limit)
        when is_map(camera_hours) do
-    Enum.reduce(camera_hours, new_prune_result(), fn {hour_key, placements}, result ->
+    Enum.reduce(camera_hours, new_prune_result(volume), fn {hour_key, placements}, result ->
       placements = List.wrap(placements)
 
       if volume.id == keep_target.volume_id and hour_key == keep_target.hour_key do
@@ -553,11 +569,21 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end)
   end
 
-  defp new_prune_result do
+  defp new_prune_result(%Volume{id: id}) when is_binary(id) and id != "" do
     %{
       deleted_hour_keys: MapSet.new(),
       deleted_segment_paths: MapSet.new(),
-      hour_updates: []
+      hour_updates: [],
+      io_volume_key: {:volume, id}
+    }
+  end
+
+  defp new_prune_result(_volume) do
+    %{
+      deleted_hour_keys: MapSet.new(),
+      deleted_segment_paths: MapSet.new(),
+      hour_updates: [],
+      io_volume_key: nil
     }
   end
 
@@ -695,16 +721,19 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
           deleted_segment_paths =
             maybe_deleted_hour_segment_paths(hour_path, hour_key, keep_target)
 
-          case File.rm_rf(hour_path) do
-            {:ok, _removed} ->
+          case RawFileIO.rm_rf(
+                 hour_path,
+                 live_buffer_delete_io_opts(:delete_dir, hour_path, result)
+               ) do
+            :ok ->
               record_deleted_bytes(bytes)
-              prune_empty_parent_dirs(hour_path, Path.join([volume.root, "segments"]))
+              prune_empty_parent_dirs(hour_path, Path.join([volume.root, "segments"]), result)
 
               result
               |> maybe_put_deleted_hour_key(hour_key, keep_target)
               |> Map.update!(:deleted_segment_paths, &MapSet.union(&1, deleted_segment_paths))
 
-            {:error, _path, _reason} ->
+            _other ->
               result
           end
       end
@@ -735,7 +764,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     Enum.reduce(filenames, result, fn filename, result ->
       segment_path = Path.join(hour_path, filename)
       result = delete_live_buffer_file(segment_path, result)
-      delete_live_buffer_adjacent_previews(hour_path, filename)
+      delete_live_buffer_adjacent_previews(hour_path, filename, result)
       result
     end)
   end
@@ -743,7 +772,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   defp delete_live_buffer_file(path, result) do
     bytes = regular_file_bytes(path)
 
-    case File.rm(path) do
+    case RawFileIO.rm(path, live_buffer_delete_io_opts(:delete_file, path, result)) do
       :ok ->
         record_deleted_bytes(bytes)
         Map.update!(result, :deleted_segment_paths, &MapSet.put(&1, path))
@@ -756,21 +785,24 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
-  defp delete_live_buffer_adjacent_previews(hour_path, filename) do
+  defp delete_live_buffer_adjacent_previews(hour_path, filename, result) do
     basename = Path.basename(filename, Path.extname(filename))
     preview_dir = Path.join(hour_path, ".previews")
 
     Enum.each(["mp4", "jpg"], fn extension ->
-      delete_live_buffer_preview_file(Path.join(preview_dir, "#{basename}_preview.#{extension}"))
+      delete_live_buffer_preview_file(
+        Path.join(preview_dir, "#{basename}_preview.#{extension}"),
+        result
+      )
     end)
 
-    remove_empty_dir(preview_dir)
+    remove_empty_dir(preview_dir, result)
   end
 
-  defp delete_live_buffer_preview_file(path) do
+  defp delete_live_buffer_preview_file(path, result) do
     bytes = regular_file_bytes(path)
 
-    case File.rm(path) do
+    case RawFileIO.rm(path, live_buffer_delete_io_opts(:delete_file, path, result)) do
       :ok -> record_deleted_bytes(bytes)
       {:error, :enoent} -> :ok
       {:error, _reason} -> :ok
@@ -872,14 +904,30 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   defp record_deleted_bytes(_bytes), do: :ok
 
-  defp remove_empty_dir(path) do
-    case File.rmdir(path) do
+  defp live_buffer_delete_io_opts(lane, path, result) do
+    volume_key = Map.get(result, :io_volume_key) || {:path, Path.expand(path)}
+
+    # Live-buffer pruning runs from the archive target broker, close to ingest.
+    # Keep its physical unlinks on the shared delete lanes so a full buffer
+    # cannot bypass the same archive-write pressure limits as retention deletes.
+    [io_lane: lane, io_volume: volume_key]
+  end
+
+  defp remove_empty_dir(path, result) do
+    opts =
+      if is_map(result) do
+        live_buffer_delete_io_opts(:delete_dir, path, result)
+      else
+        [io_lane: :delete_dir, io_volume: {:path, Path.expand(path)}]
+      end
+
+    case RawFileIO.rmdir(path, opts) do
       :ok -> :ok
       {:error, _reason} -> :ok
     end
   end
 
-  defp prune_empty_parent_dirs(path, stop_dir) do
+  defp prune_empty_parent_dirs(path, stop_dir, result) do
     parent = Path.dirname(Path.expand(path))
     stop_dir = Path.expand(stop_dir)
 
@@ -891,8 +939,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
         :ok
 
       true ->
-        remove_empty_dir(parent)
-        prune_empty_parent_dirs(parent, stop_dir)
+        remove_empty_dir(parent, result)
+        prune_empty_parent_dirs(parent, stop_dir, result)
     end
   end
 

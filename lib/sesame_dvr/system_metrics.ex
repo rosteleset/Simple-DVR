@@ -6,6 +6,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
+  alias SesameDvr.DiskIoScheduler
   alias SesameDvr.EdgeAgents
   alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Ingest.ArchiveCommitQueue
@@ -28,6 +29,7 @@ defmodule SesameDvr.SystemMetrics do
   @disk_snapshot_cache_ttl_ms 10_000
   @write_queue_snapshot_timeout_ms 200
   @retention_queue_snapshot_timeout_ms 500
+  @disk_io_scheduler_snapshot_timeout_ms 100
   @timelapse_snapshot_timeout_ms 75
   @live_ingest_activity_window_ms 30_000
   @beam_top_limit 20
@@ -112,6 +114,7 @@ defmodule SesameDvr.SystemMetrics do
       network: network_snapshot(),
       disks: disk_snapshot(opts),
       diskFlow: DiskFlowMetrics.counters(),
+      diskIoScheduler: disk_io_scheduler_snapshot(),
       ui: ui_snapshot(opts),
       writeQueue: retention_wal_debug_snapshot(opts, &write_queue_snapshot/0),
       timelapse: retention_wal_debug_snapshot(opts, &timelapse_snapshot/0),
@@ -134,6 +137,15 @@ defmodule SesameDvr.SystemMetrics do
     do: snapshot_fun.()
 
   defp retention_wal_debug_snapshot(_opts, _snapshot_fun), do: %{status: "disabled"}
+
+  defp disk_io_scheduler_snapshot do
+    DiskIoScheduler.stats(@disk_io_scheduler_snapshot_timeout_ms)
+    |> json_safe()
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
 
   defp timelapse_snapshot do
     TimelapseMetrics.snapshot()

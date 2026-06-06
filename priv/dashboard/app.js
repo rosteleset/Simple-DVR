@@ -51,6 +51,12 @@
     historyDiskWriteCurrent: document.getElementById("history-disk-write-current"),
     historyDiskDeleteCurrent: document.getElementById("history-disk-delete-current"),
     historyRetentionLogicalCurrent: document.getElementById("history-retention-logical-current"),
+    historyDiskIoArchiveWriteCurrent: document.getElementById("history-disk-io-archive-write-current"),
+    historyDiskIoDeleteCurrent: document.getElementById("history-disk-io-delete-current"),
+    historyDiskIoIndexOpsCurrent: document.getElementById("history-disk-io-index-ops-current"),
+    historyDiskIoDeleteOpsCurrent: document.getElementById("history-disk-io-delete-ops-current"),
+    historyDiskIoActiveCurrent: document.getElementById("history-disk-io-active-current"),
+    historyDiskIoQueuedCurrent: document.getElementById("history-disk-io-queued-current"),
     historyDeleteQueuePendingCurrent: document.getElementById("history-delete-queue-pending-current"),
     historyDeleteQueueActiveCurrent: document.getElementById("history-delete-queue-active-current"),
     historyDeleteQueueWorkersCurrent: document.getElementById("history-delete-queue-workers-current"),
@@ -86,6 +92,9 @@
     historyDiskLegend: document.getElementById("history-disk-legend"),
     historyDiskNote: document.getElementById("history-disk-note"),
     historyDiskFlowNote: document.getElementById("history-disk-flow-note"),
+    historyDiskIoThroughputNote: document.getElementById("history-disk-io-throughput-note"),
+    historyDiskIoOpsNote: document.getElementById("history-disk-io-ops-note"),
+    historyDiskIoPressureNote: document.getElementById("history-disk-io-pressure-note"),
     historyDeleteQueueNote: document.getElementById("history-delete-queue-note"),
     historyWriteQueueNote: document.getElementById("history-write-queue-note"),
     historyCatalogFlushNote: document.getElementById("history-catalog-flush-note"),
@@ -107,6 +116,9 @@
     beamHistoryChart: document.getElementById("beam-history-chart"),
     diskHistoryChart: document.getElementById("disk-history-chart"),
     diskFlowHistoryChart: document.getElementById("disk-flow-history-chart"),
+    diskIoThroughputHistoryChart: document.getElementById("disk-io-throughput-history-chart"),
+    diskIoOpsHistoryChart: document.getElementById("disk-io-ops-history-chart"),
+    diskIoPressureHistoryChart: document.getElementById("disk-io-pressure-history-chart"),
     retentionBacklogHistoryChart: document.getElementById("retention-backlog-history-chart"),
     writeQueueHistoryChart: document.getElementById("write-queue-history-chart"),
     catalogFlushHistoryChart: document.getElementById("catalog-flush-history-chart"),
@@ -121,6 +133,9 @@
     processTable: document.getElementById("process-table"),
     storageSummary: document.getElementById("storage-summary"),
     storageVolumeHealth: document.getElementById("storage-volume-health"),
+    diskIoSummary: document.getElementById("disk-io-summary"),
+    diskIoLaneTable: document.getElementById("disk-io-lane-table"),
+    diskIoVolumeTable: document.getElementById("disk-io-volume-table"),
     ingestSummary: document.getElementById("ingest-summary"),
     ingestTable: document.getElementById("ingest-table"),
     networkTable: document.getElementById("network-table"),
@@ -347,6 +362,7 @@
     renderMemory(snapshot.memory || {});
     renderProcesses(snapshot.processes || {}, snapshot.cpu || {}, previous);
     renderStorage(snapshot.storage || {});
+    renderDiskIoScheduler(snapshot.diskIoScheduler || {});
     if (debugDiagnosticsEnabled(snapshot)) {
       renderIngestProfile(snapshot.ingestProfile || {});
     }
@@ -392,6 +408,12 @@
     setText(els.historyDiskWriteCurrent, formatRate(latest.storageArchiveWriteBytesPerSecond ?? latest.diskWriteBytesPerSecond));
     setText(els.historyDiskDeleteCurrent, formatRate(latest.storageRetentionPhysicalDeleteBytesPerSecond ?? latest.diskDeleteBytesPerSecond));
     setText(els.historyRetentionLogicalCurrent, formatRate(latest.storageRetentionLogicalDeleteBytesPerSecond));
+    setText(els.historyDiskIoArchiveWriteCurrent, formatRate(latest.diskIoArchiveWriteBytesPerSecond));
+    setText(els.historyDiskIoDeleteCurrent, formatRate(latest.diskIoDeleteBytesPerSecond));
+    setText(els.historyDiskIoIndexOpsCurrent, formatOpsRate(historyDiskIoIndexOpsRate(latest)));
+    setText(els.historyDiskIoDeleteOpsCurrent, formatOpsRate(historyDiskIoDeleteOpsRate(latest)));
+    setText(els.historyDiskIoActiveCurrent, formatCount(latest.diskIoActive));
+    setText(els.historyDiskIoQueuedCurrent, formatCount(latest.diskIoQueued));
     setText(els.historyDeleteQueuePendingCurrent, formatCount(latest.deleteQueuePendingTasks));
     setText(els.historyDeleteQueueActiveCurrent, formatCount(latest.deleteQueueActiveTasks));
     setText(els.historyDeleteQueueWorkersCurrent, formatCount(latest.deleteQueueActiveWorkers));
@@ -428,6 +450,9 @@
     renderDiskLegend(els.historyDiskLegend, diskSeries);
     renderDiskDetails(els.historyDiskNote, latestDisks, diskSeries);
     setText(els.historyDiskFlowNote, historyDiskFlowNote(latest));
+    setText(els.historyDiskIoThroughputNote, historyDiskIoThroughputNote(latest));
+    setText(els.historyDiskIoOpsNote, historyDiskIoOpsNote(latest));
+    setText(els.historyDiskIoPressureNote, historyDiskIoPressureNote(latest));
     setText(els.historyDeleteQueueNote, historyDeleteQueueNote(latest));
     setText(els.historyWriteQueueNote, historyWriteQueueNote(latest));
     setText(els.historyCatalogFlushNote, historyCatalogFlushNote(latest));
@@ -477,6 +502,18 @@
         { key: "storageRetentionPhysicalDeleteBytesPerSecond", label: tr("physicalDelete", "Физически удалено"), color: "#e06b2f", scale: bytesToMb, format: formatRate },
         { key: "storageRetentionLogicalDeleteBytesPerSecond", label: tr("logicalDeleteQueued", "Поставлено на удаление"), color: "#d6534a", scale: bytesToMb, format: formatRate, dash: [6, 4] }
       ]
+    });
+    drawTimeChart(els.diskIoThroughputHistoryChart, samples, {
+      unit: "MB/s",
+      series: historyDiskIoThroughputSeries()
+    });
+    drawTimeChart(els.diskIoOpsHistoryChart, samples, {
+      unit: "ops/s",
+      series: historyDiskIoOpsSeries()
+    });
+    drawTimeChart(els.diskIoPressureHistoryChart, samples, {
+      unit: "tasks",
+      series: historyDiskIoPressureSeries()
     });
     drawTimeChart(els.retentionBacklogHistoryChart, samples, {
       unit: tr("tasksUnit", "заданий"),
@@ -610,6 +647,170 @@
         ]
       )
     );
+  }
+
+  function renderDiskIoScheduler(scheduler) {
+    const lanes = Array.isArray(scheduler.lanes) ? scheduler.lanes : [];
+    const volumes = Array.isArray(scheduler.volumes) ? scheduler.volumes : [];
+    const totals = diskIoTotals(lanes);
+    const status = scheduler.running === true ? (scheduler.enabled === false ? "disabled" : "enabled") : "not running";
+    const archivePressure = scheduler.archiveWritePressure || {};
+
+    if (els.diskIoSummary) {
+      renderMetricGrid(els.diskIoSummary, [
+        {
+          label: "Status",
+          value: status,
+          detail: `max ${limitText(scheduler.maxActive)} · volume ${limitText(scheduler.maxActivePerVolume)}`
+        },
+        {
+          label: "Active",
+          value: formatCount(scheduler.active),
+          detail: `queued ${formatCount(scheduler.queued)}`
+        },
+        {
+          label: "Wait",
+          value: formatMs(totals.maxWaitMs),
+          detail: `last ${formatMs(totals.lastWaitMs)}`
+        },
+        {
+          label: "Run",
+          value: formatMs(totals.maxRunMs),
+          detail: `last ${formatMs(totals.lastRunMs)}`
+        },
+        {
+          label: "Throughput",
+          value: formatRate(totals.bytesPerSecond),
+          detail: `${formatNumber(totals.filesPerSecond)} files/s · ${formatNumber(totals.dirsPerSecond)} dirs/s`
+        },
+        {
+          label: "Archive pressure",
+          value: archivePressure.active ? "active" : "idle",
+          detail: `${formatCount(archivePressure.volumes)} volumes · throttled ${formatCount(archivePressure.throttled)} · window ${formatMs(scheduler.rateWindowMs)}`
+        },
+        {
+          label: "Completed",
+          value: formatCount(totals.completed),
+          detail: `errors ${formatCount(totals.errors)}`
+        }
+      ]);
+    }
+
+    renderDiskIoRows(
+      els.diskIoLaneTable,
+      lanes,
+      [
+        (row) => row.lane,
+        (row) =>
+          `${formatCount(row.active)} / ${formatCount(row.queued)} · throttled ${formatCount(row.archivePressureThrottled)}`,
+        (row) => diskIoLimitText(row),
+        (row) => `last ${formatMs(row.lastWaitMs)} · max ${formatMs(row.maxWaitMs)}`,
+        (row) => `last ${formatMs(row.lastRunMs)} · max ${formatMs(row.maxRunMs)}`,
+        (row) => diskIoThroughputText(row),
+        (row) => `${formatCount(row.completed)} / ${formatCount(row.errors)}`
+      ],
+      7
+    );
+
+    renderDiskIoRows(
+      els.diskIoVolumeTable,
+      diskIoTopVolumes(volumes),
+      [
+        (row) => shortVolumeKey(row.volumeKey),
+        (row) =>
+          `${formatCount(row.active)} / ${formatCount(row.queued)} · throttled ${formatCount(row.archivePressureThrottled)}`,
+        (row) => `last ${formatMs(row.lastWaitMs)} · max ${formatMs(row.maxWaitMs)}`,
+        (row) => `last ${formatMs(row.lastRunMs)} · max ${formatMs(row.maxRunMs)}`,
+        (row) => diskIoThroughputText(row),
+        (row) => `${formatCount(row.completed)} / ${formatCount(row.errors)}`
+      ],
+      6
+    );
+  }
+
+  function renderDiskIoRows(tbody, rows, columns, colspan) {
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      emptyRow(tbody, colspan, tr("noData", "Нет данных"));
+      return;
+    }
+
+    rows.forEach((row) => {
+      const tr = document.createElement("tr");
+      columns.forEach((value) => appendCell(tr, value(row)));
+      tbody.appendChild(tr);
+    });
+  }
+
+  function diskIoTotals(lanes) {
+    return lanes.reduce(
+      (acc, lane) => ({
+        completed: acc.completed + numberOrZero(lane.completed),
+        errors: acc.errors + numberOrZero(lane.errors),
+        archivePressureThrottled:
+          acc.archivePressureThrottled + numberOrZero(lane.archivePressureThrottled),
+        bytesPerSecond: acc.bytesPerSecond + numberOrZero(lane.bytesPerSecond),
+        filesPerSecond: acc.filesPerSecond + numberOrZero(lane.filesPerSecond),
+        dirsPerSecond: acc.dirsPerSecond + numberOrZero(lane.dirsPerSecond),
+        opsPerSecond: acc.opsPerSecond + numberOrZero(lane.opsPerSecond),
+        lastWaitMs: Math.max(acc.lastWaitMs, numberOrZero(lane.lastWaitMs)),
+        maxWaitMs: Math.max(acc.maxWaitMs, numberOrZero(lane.maxWaitMs)),
+        lastRunMs: Math.max(acc.lastRunMs, numberOrZero(lane.lastRunMs)),
+        maxRunMs: Math.max(acc.maxRunMs, numberOrZero(lane.maxRunMs))
+      }),
+      {
+        completed: 0,
+        errors: 0,
+        archivePressureThrottled: 0,
+        bytesPerSecond: 0,
+        filesPerSecond: 0,
+        dirsPerSecond: 0,
+        opsPerSecond: 0,
+        lastWaitMs: 0,
+        maxWaitMs: 0,
+        lastRunMs: 0,
+        maxRunMs: 0
+      }
+    );
+  }
+
+  function diskIoTopVolumes(volumes) {
+    return [...volumes]
+      .sort((left, right) => {
+        const leftPressure = numberOrZero(left.active) + numberOrZero(left.queued);
+        const rightPressure = numberOrZero(right.active) + numberOrZero(right.queued);
+        if (rightPressure !== leftPressure) return rightPressure - leftPressure;
+        const rightThroughput = numberOrZero(right.bytesPerSecond) + numberOrZero(right.filesPerSecond);
+        const leftThroughput = numberOrZero(left.bytesPerSecond) + numberOrZero(left.filesPerSecond);
+        if (rightThroughput !== leftThroughput) return rightThroughput - leftThroughput;
+        return numberOrZero(right.maxWaitMs) - numberOrZero(left.maxWaitMs);
+      })
+      .slice(0, 12);
+  }
+
+  function diskIoThroughputText(row) {
+    return `${formatRate(row.bytesPerSecond)} · ${formatNumber(row.filesPerSecond)} f/s · ${formatNumber(row.dirsPerSecond)} d/s`;
+  }
+
+  function diskIoLimitText(row) {
+    const base = `lane ${limitText(row.maxActive)} · volume ${limitText(row.maxPerVolume)}`;
+    if (row.archivePressureMaxActive === "unbounded" && row.archivePressureMaxPerVolume === "unbounded") {
+      return base;
+    }
+    return `${base} · pressure ${limitText(row.archivePressureMaxActive)}/${limitText(row.archivePressureMaxPerVolume)}`;
+  }
+
+  function limitText(value) {
+    if (value === "unbounded") return "unbounded";
+    return formatCount(value);
+  }
+
+  function shortVolumeKey(value) {
+    const text = value == null ? "-" : String(value);
+    if (text.length <= 72) return text;
+    return `...${text.slice(-69)}`;
   }
 
   function renderTimelapseWorkflow(snapshot) {
@@ -1347,6 +1548,118 @@
     ];
   }
 
+  function historyDiskIoThroughputSeries() {
+    return [
+      {
+        key: "diskIoArchiveWriteBytesPerSecond",
+        label: "archive write",
+        color: "#5b84ff",
+        scale: bytesToMb,
+        format: formatRate
+      },
+      {
+        key: "diskIoDeleteBytesPerSecond",
+        label: "delete bytes",
+        color: "#e06b2f",
+        scale: bytesToMb,
+        format: formatRate
+      }
+    ];
+  }
+
+  function historyDiskIoOpsSeries() {
+    return [
+      {
+        key: "diskIoArchiveWriteFilesPerSecond",
+        label: "archive files",
+        color: "#5b84ff",
+        format: formatOpsRate
+      },
+      {
+        key: "diskIoIndexHourOpsPerSecond",
+        label: "hour index",
+        color: "#4f7cff",
+        format: formatOpsRate
+      },
+      {
+        key: "diskIoCatalogCameraOpsPerSecond",
+        label: "camera index",
+        color: "#2aa876",
+        format: formatOpsRate
+      },
+      {
+        key: "diskIoCatalogVolumeOpsPerSecond",
+        label: "volume index",
+        color: "#7c5cff",
+        format: formatOpsRate
+      },
+      {
+        key: "diskIoRetentionOpsPerSecond",
+        label: "retention index",
+        color: "#b96500",
+        format: formatOpsRate
+      },
+      {
+        key: "diskIoDeleteFilesPerSecond",
+        label: "delete files",
+        color: "#e06b2f",
+        format: formatOpsRate
+      },
+      {
+        key: "diskIoDeleteDirsPerSecond",
+        label: "delete dirs",
+        color: "#d6534a",
+        format: formatOpsRate,
+        dash: [5, 4]
+      }
+    ];
+  }
+
+  function historyDiskIoPressureSeries() {
+    return [
+      { key: "diskIoActive", label: "active", color: "#2aa876", format: formatCount },
+      { key: "diskIoQueued", label: "queued", color: "#b96500", format: formatCount },
+      {
+        key: "diskIoArchivePressureVolumes",
+        label: "pressure volumes",
+        color: "#5b84ff",
+        format: formatCount
+      },
+      {
+        key: "diskIoArchivePressureThrottled",
+        label: "throttled",
+        color: "#d6534a",
+        format: formatCount,
+        dash: [5, 4]
+      }
+    ];
+  }
+
+  function historyDiskIoThroughputNote(row) {
+    return historySeriesNote(row, historyDiskIoThroughputSeries());
+  }
+
+  function historyDiskIoOpsNote(row) {
+    return historySeriesNote(row, historyDiskIoOpsSeries());
+  }
+
+  function historyDiskIoPressureNote(row) {
+    return historySeriesNote(row, historyDiskIoPressureSeries());
+  }
+
+  function historyDiskIoIndexOpsRate(row) {
+    return sumNumbers([
+      row && row.diskIoIndexHourOpsPerSecond,
+      row && row.diskIoCatalogCameraOpsPerSecond,
+      row && row.diskIoCatalogVolumeOpsPerSecond,
+      row && row.diskIoRetentionOpsPerSecond
+    ]);
+  }
+
+  function historyDiskIoDeleteOpsRate(row) {
+    return sumNumbers([row && row.diskIoDeleteFilesPerSecond, row && row.diskIoDeleteDirsPerSecond]);
+  }
+
   function historyIngestDirectSegmentAvg(row) {
     return sumNumbers([
       row && row.ingestAvgDirectSegmentOpenMsPerSecond,
@@ -1378,7 +1691,8 @@
     const parts = series
       .map((item) => {
         const value = chartRawValue(row || {}, item);
-        return Number.isFinite(value) ? `${item.label} ${formatMsPerSecond(value)}` : null;
+        const formatter = typeof item.format === "function" ? item.format : formatNumber;
+        return Number.isFinite(value) ? `${item.label} ${formatter(value)}` : null;
       })
       .filter(Boolean);
 
@@ -3542,6 +3856,10 @@
     return value == null ? "-" : `${formatNumber(value)} ms/s`;
   }
 
+  function formatOpsRate(value) {
+    return value == null ? "-" : `${formatNumber(value)} ops/s`;
+  }
+
   function formatMs(value) {
     return value == null ? "-" : `${formatNumber(value)} ms`;
   }
@@ -3558,6 +3876,11 @@
   function numberOrNull(value) {
     const number = Number(value);
     return Number.isFinite(number) ? number : null;
+  }
+
+  function numberOrZero(value) {
+    const number = numberOrNull(value);
+    return number == null ? 0 : number;
   }
 
   function formatDuration(seconds) {

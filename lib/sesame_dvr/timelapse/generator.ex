@@ -17,6 +17,7 @@ defmodule SesameDvr.Timelapse.Generator do
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogReader
+  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.TimelapseCameraIndex
   alias SesameDvr.Timelapse.Cache, as: TimelapseCache
   alias SesameDvr.Timelapse.Metrics, as: TimelapseMetrics
@@ -187,10 +188,10 @@ defmodule SesameDvr.Timelapse.Generator do
       case export_timelapse_fmp4_with_metrics(source_path, tmp_path, frame_duration(camera)) do
         :ok ->
           if File.exists?(timelapse_path) do
-            _ = File.rm(tmp_path)
+            _ = RawFileIO.rm(tmp_path, timelapse_io_opts(tmp_path))
             {:ok, :exists}
           else
-            File.rename!(tmp_path, timelapse_path)
+            :ok = RawFileIO.rename(tmp_path, timelapse_path, timelapse_io_opts(timelapse_path))
             mark_timelapse_slot_present(timelapse_path)
             DiskFlowMetrics.record_timelapse_file_written(timelapse_path)
             record_timelapse_raw_added(config, camera, timelapse_path)
@@ -199,7 +200,7 @@ defmodule SesameDvr.Timelapse.Generator do
           end
 
         {:error, reason} ->
-          _ = File.rm(tmp_path)
+          _ = RawFileIO.rm(tmp_path, timelapse_io_opts(tmp_path))
 
           Logger.debug("timelapse fMP4 export failed for #{camera.name}: #{inspect(reason)}")
           {:error, reason}
@@ -1704,20 +1705,22 @@ defmodule SesameDvr.Timelapse.Generator do
 
           cond do
             File.exists?(full_path) and not replace_existing? ->
-              _ = File.rm(tmp_path)
+              _ = RawFileIO.rm(tmp_path, timelapse_io_opts(tmp_path))
               ensure_timelapse_chunk_index_and_sources(config, camera, entries, chunk)
               {:ok, chunk}
 
             true ->
-              if File.exists?(full_path), do: File.rm!(full_path)
-              File.rename!(tmp_path, full_path)
+              if File.exists?(full_path),
+                do: :ok = RawFileIO.rm(full_path, timelapse_io_opts(full_path))
+
+              :ok = RawFileIO.rename(tmp_path, full_path, timelapse_io_opts(full_path))
               DiskFlowMetrics.record_timelapse_file_written(full_path)
               ensure_timelapse_chunk_index_and_sources(config, camera, entries, chunk)
               {:ok, chunk}
           end
 
         {:error, reason} ->
-          _ = File.rm(tmp_path)
+          _ = RawFileIO.rm(tmp_path, timelapse_io_opts(tmp_path))
           Logger.debug("timelapse chunk export failed for #{camera.name}: #{inspect(reason)}")
           {:error, reason}
       end
@@ -1872,12 +1875,12 @@ defmodule SesameDvr.Timelapse.Generator do
     content = Enum.map_join(records, "", &(Jason.encode!(&1) <> "\n"))
 
     with :ok <- ensure_timelapse_dir(index_dir) do
-      case File.write(tmp_path, content) do
+      case RawFileIO.write(tmp_path, content, timelapse_io_opts(tmp_path)) do
         :ok ->
-          File.rename(tmp_path, index_path)
+          RawFileIO.rename(tmp_path, index_path, timelapse_io_opts(index_path))
 
         {:error, reason} ->
-          _ = File.rm(tmp_path)
+          _ = RawFileIO.rm(tmp_path, timelapse_io_opts(tmp_path))
 
           Logger.debug("timelapse chunk index write failed: #{inspect(reason)}")
           :ok
@@ -2021,16 +2024,16 @@ defmodule SesameDvr.Timelapse.Generator do
           :ok
 
         kept == [] ->
-          _ = File.rm(index_path)
+          _ = RawFileIO.rm(index_path, timelapse_io_opts(index_path))
           :ok
 
         true ->
           tmp_path = "#{index_path}.#{System.unique_integer([:positive])}.tmp"
           content = Enum.map_join(kept, "", &(Jason.encode!(&1) <> "\n"))
 
-          case File.write(tmp_path, content) do
-            :ok -> File.rename(tmp_path, index_path)
-            {:error, _reason} -> _ = File.rm(tmp_path)
+          case RawFileIO.write(tmp_path, content, timelapse_io_opts(tmp_path)) do
+            :ok -> RawFileIO.rename(tmp_path, index_path, timelapse_io_opts(index_path))
+            {:error, _reason} -> _ = RawFileIO.rm(tmp_path, timelapse_io_opts(tmp_path))
           end
       end
     end
@@ -2060,7 +2063,7 @@ defmodule SesameDvr.Timelapse.Generator do
           :ok
 
         kept == [] ->
-          _ = File.rm(index_path)
+          _ = RawFileIO.rm(index_path, timelapse_io_opts(index_path))
           :ok
 
         true ->
@@ -2082,7 +2085,7 @@ defmodule SesameDvr.Timelapse.Generator do
             {:error, _reason} -> 0
           end
 
-        case File.rm(path) do
+        case RawFileIO.rm(path, timelapse_io_opts(path)) do
           :ok ->
             mark_timelapse_slot_absent(path)
             if bytes > 0, do: DiskFlowMetrics.record_deleted_bytes(bytes)
@@ -2774,7 +2777,7 @@ defmodule SesameDvr.Timelapse.Generator do
              true <- slot_ms < cutoff_ms or slot_covered_by_chunk_records?(slot_ms, chunk_records),
              full_path <- Path.join(hour_path, filename),
              {:ok, stat} <- File.stat(full_path),
-             :ok <- File.rm(full_path) do
+             :ok <- RawFileIO.rm(full_path, timelapse_io_opts(full_path)) do
           mark_timelapse_slot_absent(full_path)
 
           report
@@ -2864,7 +2867,7 @@ defmodule SesameDvr.Timelapse.Generator do
 
       _other ->
         with {:ok, stat} <- File.stat(path),
-             :ok <- File.rm(path) do
+             :ok <- RawFileIO.rm(path, timelapse_io_opts(path)) do
           mark_timelapse_slot_absent(path)
           bytes = Map.get(stat, :size, 0)
           if bytes > 0, do: DiskFlowMetrics.record_deleted_bytes(bytes)
@@ -2894,8 +2897,8 @@ defmodule SesameDvr.Timelapse.Generator do
         end
 
       _other ->
-        case File.rm_rf(path) do
-          {:ok, [_deleted | _rest]} ->
+        case RawFileIO.rm_rf(path, timelapse_io_opts(path)) do
+          :ok ->
             report
             |> increment(:deleted_dirs, 1)
             |> increment(:dir_rm_count, 1)
@@ -3109,10 +3112,18 @@ defmodule SesameDvr.Timelapse.Generator do
   defp remove_empty_dirs_up(_path, 0), do: :ok
 
   defp remove_empty_dirs_up(path, remaining) do
-    case File.rmdir(path) do
+    case RawFileIO.rmdir(path, timelapse_io_opts(path)) do
       :ok -> remove_empty_dirs_up(Path.dirname(path), remaining - 1)
       {:error, _reason} -> :ok
     end
+  end
+
+  defp timelapse_io_opts(path) do
+    # Timelapse export itself may write large media bytes in native code. Only
+    # the final file operations around completed tmp files and cleanup go
+    # through the low-priority timelapse lane, avoiding a BEAM queue per packet
+    # while still preventing chunk/index/delete work from bypassing IO pressure.
+    [io_lane: :timelapse, io_volume: {:path, Path.expand(path)}]
   end
 
   defp camera_window(cameras, opts) do

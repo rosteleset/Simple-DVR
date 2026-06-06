@@ -780,6 +780,70 @@
                   <div class="chart-note" id="history-disk-flow-note">-</div>
                 </div>
 
+                <div class="chart-card">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
+                      <span class="chart-icon is-disk">⇄</span>
+                      <h3>Disk IO throughput</h3>
+                    </div>
+                    <div class="chart-values">
+                      <span class="chart-value is-disk-write"><strong id="history-disk-io-archive-write-current">-</strong><small>archive</small></span>
+                      <span class="chart-value is-disk-delete"><strong id="history-disk-io-delete-current">-</strong><small>delete</small></span>
+                    </div>
+                  </div>
+                  <canvas id="disk-io-throughput-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-disk-write">archive write</span>
+                    <span class="legend-item is-disk-delete">delete bytes</span>
+                  </div>
+                  <div class="chart-note" id="history-disk-io-throughput-note">-</div>
+                </div>
+
+                <div class="chart-card">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
+                      <span class="chart-icon is-write-queue">⇢</span>
+                      <h3>Disk IO operations</h3>
+                    </div>
+                    <div class="chart-values">
+                      <span class="chart-value is-catalog-flush-camera"><strong id="history-disk-io-index-ops-current">-</strong><small>index ops/s</small></span>
+                      <span class="chart-value is-disk-delete"><strong id="history-disk-io-delete-ops-current">-</strong><small>delete ops/s</small></span>
+                    </div>
+                  </div>
+                  <canvas id="disk-io-ops-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-disk-write">archive files</span>
+                    <span class="legend-item is-catalog-flush-write">hour index</span>
+                    <span class="legend-item is-catalog-flush-camera">camera index</span>
+                    <span class="legend-item is-catalog-flush-volume">volume index</span>
+                    <span class="legend-item is-write-target-wait">retention index</span>
+                    <span class="legend-item is-disk-delete">delete files</span>
+                    <span class="legend-item is-retention-logical">delete dirs</span>
+                  </div>
+                  <div class="chart-note" id="history-disk-io-ops-note">-</div>
+                </div>
+
+                <div class="chart-card">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
+                      <span class="chart-icon is-write-queue">⇥</span>
+                      <h3>Disk IO pressure</h3>
+                    </div>
+                    <div class="chart-values">
+                      <span class="chart-value is-delete-active"><strong id="history-disk-io-active-current">-</strong><small>active</small></span>
+                      <span class="chart-value is-delete-pending"><strong id="history-disk-io-queued-current">-</strong><small>queued</small></span>
+                    </div>
+                  </div>
+                  <canvas id="disk-io-pressure-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-delete-active">active</span>
+                    <span class="legend-item is-delete-pending">queued</span>
+                    <span class="legend-item is-disk-write">pressure volumes</span>
+                    <span class="legend-item is-retention-logical">throttled</span>
+                  </div>
+                  <div class="chart-note" id="history-disk-io-pressure-note">-</div>
+                </div>
+
                 <div class="chart-card" data-debug-ui="retention-wal" hidden>
                   <div class="chart-card-head">
                     <div class="chart-title">
@@ -952,6 +1016,50 @@
               </div>
               <div class="metric-grid" id="storage-summary"></div>
               <div class="storage-health-list" id="storage-volume-health"></div>
+            </section>
+
+            <section class="section">
+              <div class="section-head">
+                <h2>Disk IO Scheduler</h2>
+              </div>
+              <div class="metric-grid" id="disk-io-summary"></div>
+              <details class="core-details" open>
+                <summary>Lanes</summary>
+                <div class="table-shell">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Lane</th>
+                        <th>Active / queued</th>
+                        <th>Limits</th>
+                        <th>Wait</th>
+                        <th>Run</th>
+                        <th>Throughput</th>
+                        <th>Done / errors</th>
+                      </tr>
+                    </thead>
+                    <tbody id="disk-io-lane-table"></tbody>
+                  </table>
+                </div>
+              </details>
+              <details class="core-details">
+                <summary>Volumes</summary>
+                <div class="table-shell">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Volume</th>
+                        <th>Active / queued</th>
+                        <th>Wait</th>
+                        <th>Run</th>
+                        <th>Throughput</th>
+                        <th>Done / errors</th>
+                      </tr>
+                    </thead>
+                    <tbody id="disk-io-volume-table"></tbody>
+                  </table>
+                </div>
+              </details>
             </section>
 
             <div class="dashboard-row">

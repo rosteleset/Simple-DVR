@@ -60,12 +60,12 @@ defmodule SesameDvr.Storage.HourIndex do
 
     with :ok <- IndexWriteBudget.charge(opts, :hour_index, byte_size(payload)),
          :ok <- write_tmp_index(hour_path, tmp_path, payload, opts),
-         :ok <- RawFileIO.rename(tmp_path, index_path) do
+         :ok <- RawFileIO.rename(tmp_path, index_path, opts) do
       maybe_cache_writer_index(index_path, index, opts)
       :ok
     else
       {:error, _reason} = error ->
-        _ = File.rm(tmp_path)
+        _ = RawFileIO.rm(tmp_path, opts)
         error
     end
   end
@@ -78,22 +78,22 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp write_tmp_index(hour_path, tmp_path, payload, opts) do
     if Keyword.get(opts, :assume_index_dir_exists, false) do
-      write_tmp_index_assuming_dir(hour_path, tmp_path, payload)
+      write_tmp_index_assuming_dir(hour_path, tmp_path, payload, opts)
     else
       with :ok <- File.mkdir_p(hour_path) do
-        RawFileIO.write(tmp_path, payload)
+        RawFileIO.write(tmp_path, payload, opts)
       end
     end
   end
 
-  defp write_tmp_index_assuming_dir(hour_path, tmp_path, payload) do
-    case RawFileIO.write(tmp_path, payload) do
+  defp write_tmp_index_assuming_dir(hour_path, tmp_path, payload, opts) do
+    case RawFileIO.write(tmp_path, payload, opts) do
       :ok ->
         :ok
 
       {:error, :enoent} ->
         with :ok <- File.mkdir_p(hour_path) do
-          RawFileIO.write(tmp_path, payload)
+          RawFileIO.write(tmp_path, payload, opts)
         end
 
       {:error, _reason} = error ->

@@ -8,7 +8,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
+  alias SesameDvr.DiskIoScheduler
   alias SesameDvr.Retention.IndexMutationQueue
+  alias SesameDvr.Storage.RawFileIO
 
   # Retention first removes entries from indexes, then this queue removes the
   # physical files. Dense nodes with sub-hour retention can enqueue thousands of
@@ -116,6 +118,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
         flush_waiters: [],
         delete_fun: Keyword.get(opts, :delete_fun, &delete_task/1),
         index_feedback_fun: Keyword.get(opts, :index_feedback_fun, &IndexMutationQueue.enqueue/1),
+        index_feedback_flush_fun:
+          Keyword.get(opts, :index_feedback_flush_fun, &IndexMutationQueue.flush/0),
+        index_feedback_pending: false,
         completed_keys: %{},
         completed_order: :queue.new(),
         completed_cache_ttl_ms:
@@ -280,7 +285,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
         {:reply, reply, state}
 
       map_size(state.inflight) == 0 ->
-        {:reply, :ok, state}
+        {reply, state} = flush_pending_index_feedback(state)
+        {:reply, reply, state}
 
       true ->
         {:noreply, %{state | flush_waiters: [from | state.flush_waiters]}}
@@ -785,6 +791,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
           {tasks, state, budget} =
             pop_worker_batch(state, [task], budget, task_volume_key, batch_limit)
 
+          tasks = Enum.map(tasks, &Map.put(&1, :io_volume_key, task_volume_key))
           state = enqueue_volume_if_pending(state, task_volume_key)
 
           case start_delete_worker(tasks, state.delete_fun) do
@@ -936,13 +943,38 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp delete_file_tasks_batch(tasks) do
+    DiskIoScheduler.run(
+      :delete_file,
+      task_io_volume_key(tasks),
+      fn ->
+        do_delete_file_tasks_batch(tasks)
+      end,
+      metrics: &delete_batch_metrics/1
+    )
+  end
+
+  defp do_delete_file_tasks_batch(tasks) do
     case rm_files_without_listing(tasks) do
       {:ok, counters_by_path} ->
         {:batch, Enum.map(tasks, &{&1, {:ok, Map.fetch!(counters_by_path, &1.path)}})}
 
       {:error, _reason} ->
-        delete_tasks_individually(tasks, &delete_task/1)
+        delete_file_tasks_individually(tasks)
     end
+  end
+
+  defp delete_file_tasks_individually(tasks) do
+    {:batch,
+     Enum.map(tasks, fn task ->
+       result =
+         try do
+           do_delete_file_task(task)
+         catch
+           kind, reason -> {:error, {kind, reason}}
+         end
+
+       {task, result}
+     end)}
   end
 
   defp pop_inflight(state, ref, opts \\ []) do
@@ -1040,11 +1072,27 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp maybe_reply_flush_waiters(state) do
     if map_size(state.tasks) == 0 and map_size(state.inflight) == 0 do
-      Enum.each(state.flush_waiters, &GenServer.reply(&1, :ok))
+      {reply, state} = flush_pending_index_feedback(state)
+      Enum.each(state.flush_waiters, &GenServer.reply(&1, reply))
       %{state | flush_waiters: []}
     else
       state
     end
+  end
+
+  defp flush_pending_index_feedback(%{index_feedback_pending: false} = state),
+    do: {:ok, state}
+
+  defp flush_pending_index_feedback(state) do
+    case state.index_feedback_flush_fun.() do
+      :ok -> {:ok, %{state | index_feedback_pending: false}}
+      {:error, _reason} = error -> {error, state}
+      other -> {{:error, other}, state}
+    end
+  rescue
+    exception -> {{:error, exception}, state}
+  catch
+    kind, reason -> {{:error, {kind, reason}}, state}
   end
 
   defp drain_next(state, %{ops: remaining}, _started_ms, reply) when remaining <= 0,
@@ -1685,10 +1733,30 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
-  defp delete_task(%{type: :file, path: path, bytes: bytes}) do
+  defp delete_task(%{type: :file} = task) do
+    DiskIoScheduler.run(
+      :delete_file,
+      task_io_volume_key(task),
+      fn ->
+        do_delete_file_task(task)
+      end,
+      metrics: &delete_task_metrics/1
+    )
+  end
+
+  defp delete_task(%{type: :dir} = task) do
+    DiskIoScheduler.run(
+      :delete_dir,
+      task_io_volume_key(task),
+      fn -> do_delete_dir_task(task) end,
+      metrics: &delete_task_metrics/1
+    )
+  end
+
+  defp do_delete_file_task(%{type: :file, path: path, bytes: bytes} = task) do
     bytes = file_bytes(path, bytes)
 
-    case File.rm(path) do
+    case RawFileIO.rm(path, delete_io_opts(:delete_file, task)) do
       :ok ->
         DiskFlowMetrics.record_deleted_bytes(bytes)
         {:ok, %{files: 1, dirs: 0, bytes: bytes, missing_files: 0, missing_dirs: 0}}
@@ -1701,10 +1769,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
-  defp delete_task(%{type: :dir, path: path, bytes: bytes}) do
+  defp do_delete_dir_task(%{type: :dir, path: path, bytes: bytes} = task) do
     bytes = if is_integer(bytes) and bytes > 0, do: bytes, else: 0
 
-    case rm_rf_without_listing(path) do
+    case RawFileIO.rm_rf(path, delete_io_opts(:delete_dir, task)) do
       :missing ->
         {:ok, %{files: 0, dirs: 0, bytes: 0, missing_files: 0, missing_dirs: 1}}
 
@@ -1717,28 +1785,51 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
-  defp rm_rf_without_listing(path) when is_binary(path) do
-    expanded = Path.expand(path)
+  defp task_io_volume_key([task | _tasks]), do: task_io_volume_key(task)
+  defp task_io_volume_key(%{io_volume_key: volume_key}), do: volume_key
+  defp task_io_volume_key(%{path: path}) when is_binary(path), do: {:path, Path.expand(path)}
+  defp task_io_volume_key(_task), do: :unknown
 
-    cond do
-      unsafe_rm_rf_path?(expanded) ->
-        {:error, :unsafe_path}
+  defp delete_io_opts(lane, task) do
+    # Physical deletes already hold a DiskIoScheduler permit in delete_task/1 or
+    # delete_file_tasks_batch/1. Passing the same lane+volume into RawFileIO
+    # keeps the final unlink/rm_rf operation on the shared low-level contract;
+    # DiskIoScheduler's reentrant guard prevents a nested self-wait when the
+    # volume limit is one.
+    [io_lane: lane, io_volume: task_io_volume_key(task)]
+  end
 
-      not File.exists?(expanded) ->
-        :missing
+  defp delete_batch_metrics({:batch, results}) when is_list(results) do
+    Enum.reduce(results, %{bytes: 0, files: 0, dirs: 0, ops: 0}, fn
+      {_task, {:ok, counters}}, acc -> merge_delete_counters(acc, counters)
+      _result, acc -> acc
+    end)
+  end
 
-      rm = System.find_executable("rm") ->
-        case System.cmd(rm, ["-rf", "--", expanded], stderr_to_stdout: true) do
-          {_output, 0} -> :ok
-          {output, status} -> {:error, {:rm_rf_failed, status, String.slice(output, 0, 500)}}
-        end
+  defp delete_batch_metrics(_result), do: %{}
 
-      true ->
-        case File.rm_rf(expanded) do
-          {:ok, []} -> :missing
-          {:ok, _deleted} -> :ok
-          {:error, reason, _path} -> {:error, reason}
-        end
+  defp delete_task_metrics({:ok, counters}) when is_map(counters) do
+    merge_delete_counters(%{bytes: 0, files: 0, dirs: 0, ops: 0}, counters)
+  end
+
+  defp delete_task_metrics(_result), do: %{}
+
+  defp merge_delete_counters(acc, counters) when is_map(counters) do
+    files = int_counter(counters, :files)
+    dirs = int_counter(counters, :dirs)
+
+    %{
+      bytes: acc.bytes + int_counter(counters, :bytes),
+      files: acc.files + files,
+      dirs: acc.dirs + dirs,
+      ops: acc.ops + files + dirs
+    }
+  end
+
+  defp int_counter(counters, key) do
+    case Map.get(counters, key, 0) do
+      value when is_integer(value) and value > 0 -> value
+      _other -> 0
     end
   end
 
@@ -1770,7 +1861,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
         {:ok, change} ->
           case state.index_feedback_fun.([change]) do
             :ok ->
-              Map.update!(state, :missing_dir_index_enqueues, &(&1 + 1))
+              state
+              |> Map.update!(:missing_dir_index_enqueues, &(&1 + 1))
+              |> Map.put(:index_feedback_pending, true)
 
             {:error, reason} ->
               Logger.warning(

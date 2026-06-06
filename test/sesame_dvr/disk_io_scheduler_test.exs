@@ -1,0 +1,348 @@
+defmodule SesameDvr.DiskIoSchedulerTest do
+  use ExUnit.Case, async: false
+
+  alias SesameDvr.DiskIoScheduler
+
+  test "runs fail-open when the scheduler is not part of the test supervision tree" do
+    assert :ok =
+             DiskIoScheduler.run(
+               :archive_index_hour,
+               {:volume, "missing"},
+               fn -> :ok end,
+               scheduler: Module.concat(__MODULE__, Missing)
+             )
+  end
+
+  test "limits active work per lane and volume without buffering work payloads" do
+    parent = self()
+    name = Module.concat(__MODULE__, "Scheduler#{System.unique_integer([:positive])}")
+
+    start_supervised!(
+      {DiskIoScheduler,
+       name: name,
+       lane_limits: %{
+         archive_index_hour: [max_active: 4, max_per_volume: 1]
+       }}
+    )
+
+    first =
+      Task.async(fn ->
+        DiskIoScheduler.run(
+          :archive_index_hour,
+          {:volume, "default"},
+          fn ->
+            send(parent, :first_started)
+
+            receive do
+              :release_first -> :first_done
+            end
+          end,
+          scheduler: name
+        )
+      end)
+
+    assert_receive :first_started, 1_000
+    assert %{active: 1, queued: 0} = DiskIoScheduler.stats_for(name)
+
+    second =
+      Task.async(fn ->
+        DiskIoScheduler.run(
+          :archive_index_hour,
+          {:volume, "default"},
+          fn ->
+            send(parent, :second_started)
+            :second_done
+          end,
+          scheduler: name
+        )
+      end)
+
+    assert_wait_until(fn ->
+      %{active: 1, queued: 1} = DiskIoScheduler.stats_for(name)
+    end)
+
+    refute_receive :second_started, 100
+    send(first.pid, :release_first)
+
+    assert Task.await(first) == :first_done
+    assert_receive :second_started, 1_000
+    assert Task.await(second) == :second_done
+
+    stats = DiskIoScheduler.stats_for(name)
+    lane = Enum.find(stats.lanes, &(&1.lane == "archive_index_hour"))
+
+    assert %{active: 0, queued: 0} = stats
+    assert lane.completed == 2
+    assert lane.started == 2
+    assert lane.maxWaitMs >= 0
+    assert lane.maxRunMs >= 0
+  end
+
+  test "higher priority lanes are granted first when an explicit shared limit frees" do
+    parent = self()
+    name = Module.concat(__MODULE__, "Scheduler#{System.unique_integer([:positive])}")
+
+    start_supervised!(
+      {DiskIoScheduler,
+       name: name,
+       max_active: 1,
+       lane_limits: %{
+         archive_index_hour: [priority: 10, max_active: 1, max_per_volume: 1],
+         retention_index: [priority: 40, max_active: 1, max_per_volume: 1]
+       }}
+    )
+
+    first =
+      Task.async(fn ->
+        DiskIoScheduler.run(
+          :archive_index_hour,
+          {:volume, "default"},
+          fn ->
+            send(parent, :first_started)
+
+            receive do
+              :release_first -> :first_done
+            end
+          end,
+          scheduler: name
+        )
+      end)
+
+    assert_receive :first_started, 1_000
+
+    low =
+      Task.async(fn ->
+        DiskIoScheduler.run(
+          :retention_index,
+          {:volume, "default"},
+          fn ->
+            send(parent, :low_started)
+            :low_done
+          end,
+          scheduler: name
+        )
+      end)
+
+    assert_wait_until(fn ->
+      %{active: 1, queued: 1} = DiskIoScheduler.stats_for(name)
+    end)
+
+    refute_receive :low_started, 100
+
+    high =
+      Task.async(fn ->
+        DiskIoScheduler.run(
+          :archive_index_hour,
+          {:volume, "default"},
+          fn ->
+            send(parent, :high_started)
+            :high_done
+          end,
+          scheduler: name
+        )
+      end)
+
+    assert_wait_until(fn ->
+      %{active: 1, queued: 2} = DiskIoScheduler.stats_for(name)
+    end)
+
+    send(first.pid, :release_first)
+    assert Task.await(first) == :first_done
+    assert_receive :high_started, 1_000
+    assert Task.await(high) == :high_done
+    assert_receive :low_started, 1_000
+    assert Task.await(low) == :low_done
+  end
+
+  test "same process can reenter the same lane and volume under one permit" do
+    parent = self()
+    name = Module.concat(__MODULE__, "Scheduler#{System.unique_integer([:positive])}")
+
+    start_supervised!(
+      {DiskIoScheduler,
+       name: name,
+       lane_limits: %{
+         catalog_camera_index: [max_active: 1, max_per_volume: 1]
+       }}
+    )
+
+    task =
+      Task.async(fn ->
+        DiskIoScheduler.run(
+          :catalog_camera_index,
+          {:volume, "catalog"},
+          fn ->
+            DiskIoScheduler.run(
+              :catalog_camera_index,
+              {:volume, "catalog"},
+              fn ->
+                send(parent, :nested_started)
+                :nested_done
+              end,
+              scheduler: name
+            )
+          end,
+          scheduler: name
+        )
+      end)
+
+    assert_receive :nested_started, 1_000
+    assert Task.await(task) == :nested_done
+
+    stats = DiskIoScheduler.stats_for(name)
+    lane = Enum.find(stats.lanes, &(&1.lane == "catalog_camera_index"))
+
+    assert %{active: 0, queued: 0} = stats
+    assert lane.started == 1
+    assert lane.completed == 1
+  end
+
+  test "records operation counters and external archive write pressure without buffering payloads" do
+    name = Module.concat(__MODULE__, "Scheduler#{System.unique_integer([:positive])}")
+
+    start_supervised!({DiskIoScheduler, name: name, rate_window_ms: 10_000})
+
+    assert {:ok, %{bytes: 4_096}} =
+             DiskIoScheduler.run(
+               :delete_file,
+               {:volume, "vol-a"},
+               fn -> {:ok, %{bytes: 4_096, files: 2, dirs: 0}} end,
+               scheduler: name,
+               metrics: fn
+                 {:ok, counters} -> counters
+                 _result -> %{}
+               end
+             )
+
+    :ok =
+      DiskIoScheduler.record(:archive_write, {:volume, "vol-a"}, %{bytes: 8_192, files: 1},
+        scheduler: name
+      )
+
+    assert_wait_until(fn ->
+      stats = DiskIoScheduler.stats_for(name)
+      delete_lane = Enum.find(stats.lanes, &(&1.lane == "delete_file"))
+      archive_lane = Enum.find(stats.lanes, &(&1.lane == "archive_write"))
+
+      assert delete_lane.bytes == 4_096
+      assert delete_lane.files == 2
+      assert delete_lane.ops == 1
+      assert delete_lane.bytesPerSecond > 0
+
+      assert archive_lane.bytes == 8_192
+      assert archive_lane.files == 1
+      assert archive_lane.bytesPerSecond > 0
+      assert stats.archiveWritePressure.active == true
+      assert stats.archiveWritePressure.volumes == 1
+    end)
+  end
+
+  test "archive write pressure throttles delete concurrency only on the pressured volume" do
+    parent = self()
+    name = Module.concat(__MODULE__, "Scheduler#{System.unique_integer([:positive])}")
+
+    start_supervised!(
+      {DiskIoScheduler,
+       name: name,
+       rate_window_ms: 10_000,
+       lane_limits: %{
+         delete_file: [
+           max_active: 8,
+           max_per_volume: 8,
+           archive_pressure_max_active: 8,
+           archive_pressure_max_per_volume: 1
+         ]
+       }}
+    )
+
+    :ok =
+      DiskIoScheduler.record(:archive_write, {:volume, "hot"}, %{bytes: 1, files: 1},
+        scheduler: name
+      )
+
+    first =
+      Task.async(fn ->
+        DiskIoScheduler.run(
+          :delete_file,
+          {:volume, "hot"},
+          fn ->
+            send(parent, :first_hot_started)
+
+            receive do
+              :release_first_hot -> :first_hot_done
+            end
+          end,
+          scheduler: name
+        )
+      end)
+
+    assert_receive :first_hot_started, 1_000
+
+    second =
+      Task.async(fn ->
+        DiskIoScheduler.run(
+          :delete_file,
+          {:volume, "hot"},
+          fn ->
+            send(parent, :second_hot_started)
+            :second_hot_done
+          end,
+          scheduler: name
+        )
+      end)
+
+    assert_wait_until(fn ->
+      stats = DiskIoScheduler.stats_for(name)
+      lane = Enum.find(stats.lanes, &(&1.lane == "delete_file"))
+
+      assert stats.archiveWritePressure.throttled == 1
+      assert lane.archivePressureThrottled == 1
+      assert lane.archivePressureMaxPerVolume == 1
+      assert %{active: 1, queued: 1} = stats
+    end)
+
+    refute_receive :second_hot_started, 100
+
+    cold =
+      Task.async(fn ->
+        DiskIoScheduler.run(
+          :delete_file,
+          {:volume, "cold"},
+          fn ->
+            send(parent, :cold_started)
+            :cold_done
+          end,
+          scheduler: name
+        )
+      end)
+
+    assert_receive :cold_started, 1_000
+    assert Task.await(cold) == :cold_done
+    refute_receive :second_hot_started, 100
+
+    send(first.pid, :release_first_hot)
+    assert Task.await(first) == :first_hot_done
+    assert_receive :second_hot_started, 1_000
+    assert Task.await(second) == :second_hot_done
+  end
+
+  defp assert_wait_until(fun, timeout_ms \\ 1_000) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    assert_wait_until(fun, deadline, nil)
+  end
+
+  defp assert_wait_until(fun, deadline, _last_error) do
+    try do
+      fun.()
+      :ok
+    rescue
+      error ->
+        if System.monotonic_time(:millisecond) >= deadline do
+          reraise error, __STACKTRACE__
+        else
+          Process.sleep(10)
+          assert_wait_until(fun, deadline, error)
+        end
+    end
+  end
+end

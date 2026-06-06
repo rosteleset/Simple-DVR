@@ -50,6 +50,7 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
 
   def save(%Volume{} = volume, camera_name, index, opts \\ [])
       when is_binary(camera_name) and is_map(index) do
+    opts = raw_io_opts(opts, volume)
     writer_id = writer_id(volume, opts)
 
     index =
@@ -66,15 +67,21 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
 
     with :ok <- IndexWriteBudget.charge(opts, :preview_camera_index, byte_size(payload)),
          :ok <- write_tmp_index(index_path, tmp_path, payload, opts),
-         :ok <- RawFileIO.rename(tmp_path, index_path) do
+         :ok <- RawFileIO.rename(tmp_path, index_path, opts) do
       PreviewIndexCache.invalidate(index_path)
       PreviewIndexCache.invalidate_dir(Path.dirname(index_path))
       {:ok, index}
     else
       {:error, _reason} = error ->
-        _ = File.rm(tmp_path)
+        _ = RawFileIO.rm(tmp_path, opts)
         error
     end
+  end
+
+  defp raw_io_opts(opts, volume) do
+    opts
+    |> Keyword.put_new(:io_lane, :preview)
+    |> Keyword.put_new(:io_volume, volume)
   end
 
   def build(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
@@ -708,22 +715,22 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
     index_dir = Path.dirname(index_path)
 
     if Keyword.get(opts, :assume_index_dir_exists, false) do
-      write_tmp_index_assuming_dir(index_dir, tmp_path, payload)
+      write_tmp_index_assuming_dir(index_dir, tmp_path, payload, opts)
     else
       with :ok <- File.mkdir_p(index_dir) do
-        RawFileIO.write(tmp_path, payload)
+        RawFileIO.write(tmp_path, payload, opts)
       end
     end
   end
 
-  defp write_tmp_index_assuming_dir(index_dir, tmp_path, payload) do
-    case RawFileIO.write(tmp_path, payload) do
+  defp write_tmp_index_assuming_dir(index_dir, tmp_path, payload, opts) do
+    case RawFileIO.write(tmp_path, payload, opts) do
       :ok ->
         :ok
 
       {:error, :enoent} ->
         with :ok <- File.mkdir_p(index_dir) do
-          RawFileIO.write(tmp_path, payload)
+          RawFileIO.write(tmp_path, payload, opts)
         end
 
       {:error, _reason} = error ->

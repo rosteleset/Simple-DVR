@@ -19,6 +19,7 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.Storage.CatalogRepairQueue
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.PreviewCameraIndex
+  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeStatus
 
@@ -477,7 +478,7 @@ defmodule SesameDvr.Retention.Cleaner do
            cutoff_ms,
            filesystem_fallback?
          ) do
-        initial_result = new_cleanup_result(opts)
+        initial_result = new_cleanup_result(opts) |> put_cleanup_io_volume(volume)
 
         # The retention catalog already tells us whether this camera can have
         # expired archive data. Avoid a preflight File.dir?/stat for every
@@ -517,7 +518,7 @@ defmodule SesameDvr.Retention.Cleaner do
           end
         end)
       else
-        new_cleanup_result(opts)
+        new_cleanup_result(opts) |> put_cleanup_io_volume(volume)
       end
 
     result = refresh_storage_preview_indexes(volume, camera_name, result)
@@ -1987,7 +1988,7 @@ defmodule SesameDvr.Retention.Cleaner do
             )
 
           if result.delete_mode == :sync and result.expired_dirs_left < before_dirs_left do
-            prune_empty_parent_dirs(hour_path, base_dir)
+            prune_empty_parent_dirs(hour_path, base_dir, result)
           end
 
           result
@@ -2118,9 +2119,9 @@ defmodule SesameDvr.Retention.Cleaner do
         )
 
       if result.delete_mode == :sync do
-        remove_empty_dir(Path.join(hour_path, ".previews"))
-        remove_empty_dir(hour_path)
-        prune_empty_parent_dirs(hour_path, base_dir)
+        remove_empty_dir(Path.join(hour_path, ".previews"), result)
+        remove_empty_dir(hour_path, result)
+        prune_empty_parent_dirs(hour_path, base_dir, result)
       end
 
       result
@@ -2877,7 +2878,7 @@ defmodule SesameDvr.Retention.Cleaner do
               end
             end)
 
-          if result.delete_mode == :sync, do: remove_empty_dir(day_path)
+          if result.delete_mode == :sync, do: remove_empty_dir(day_path, result)
           result
 
         {:error, _reason} ->
@@ -2907,7 +2908,7 @@ defmodule SesameDvr.Retention.Cleaner do
               end
             end)
 
-          if result.delete_mode == :sync, do: remove_empty_dir(hour_path)
+          if result.delete_mode == :sync, do: remove_empty_dir(hour_path, result)
           result
 
         {:error, _reason} ->
@@ -2942,6 +2943,8 @@ defmodule SesameDvr.Retention.Cleaner do
       deleted?: false,
       delete_mode: retention_delete_mode(opts),
       index_flush_mode: retention_index_flush_mode(opts),
+      disk_io_scheduler: Keyword.get(opts, :disk_io_scheduler, SesameDvr.DiskIoScheduler),
+      io_volume_key: nil,
       delete_queue_tasks: [],
       deleted_hour_keys: MapSet.new(),
       deleted_segment_paths: MapSet.new(),
@@ -3339,10 +3342,12 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp delete_expired_dir_sync(path, result, bytes_estimate) do
     {rm_result, result} =
-      timed_cleanup_result(result, :dir_rm_ms, :dir_rm_count, fn -> File.rm_rf(path) end)
+      timed_cleanup_result(result, :dir_rm_ms, :dir_rm_count, fn ->
+        RawFileIO.rm_rf(path, cleanup_io_opts(:delete_dir, path, result))
+      end)
 
     case rm_result do
-      {:ok, [_deleted | _rest]} ->
+      :ok ->
         bytes = if is_integer(bytes_estimate) and bytes_estimate > 0, do: bytes_estimate, else: 0
         DiskFlowMetrics.record_deleted_bytes(bytes)
 
@@ -3416,7 +3421,9 @@ defmodule SesameDvr.Retention.Cleaner do
     {bytes, result} = file_bytes_for_delete(path, result, bytes_estimate)
 
     {rm_result, result} =
-      timed_cleanup_result(result, :file_rm_ms, :file_rm_count, fn -> File.rm(path) end)
+      timed_cleanup_result(result, :file_rm_ms, :file_rm_count, fn ->
+        RawFileIO.rm(path, cleanup_io_opts(:delete_file, path, result))
+      end)
 
     case rm_result do
       :ok ->
@@ -3450,7 +3457,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
     {rm_result, result} =
       timed_cleanup_result(result, :adjacent_preview_rm_ms, :adjacent_preview_rm_count, fn ->
-        File.rm(path)
+        RawFileIO.rm(path, cleanup_io_opts(:delete_file, path, result))
       end)
 
     case rm_result do
@@ -3722,8 +3729,37 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp remove_empty_dir(path) do
-    case File.rmdir(path) do
+  defp cleanup_io_opts(lane, path, result) do
+    volume_key = Map.get(result, :io_volume_key) || {:path, Path.expand(path)}
+
+    # Sync retention cleanup is still a supported fallback and is exercised by
+    # tests. Keep its final unlink/rmdir work on the same DiskIoScheduler lanes
+    # as DeleteQueue so switching between sync and async delete modes does not
+    # bypass archive-write pressure limits.
+    [
+      io_lane: lane,
+      io_volume: volume_key,
+      scheduler: Map.get(result, :disk_io_scheduler, SesameDvr.DiskIoScheduler)
+    ]
+  end
+
+  defp put_cleanup_io_volume(result, %{id: id}) when is_binary(id) and id != "" do
+    %{result | io_volume_key: {:volume, id}}
+  end
+
+  defp put_cleanup_io_volume(result, _volume), do: result
+
+  defp remove_empty_dir(path), do: remove_empty_dir(path, nil)
+
+  defp remove_empty_dir(path, result) do
+    opts =
+      if is_map(result) do
+        cleanup_io_opts(:delete_dir, path, result)
+      else
+        [io_lane: :delete_dir, io_volume: {:path, Path.expand(path)}]
+      end
+
+    case RawFileIO.rmdir(path, opts) do
       :ok -> :ok
       {:error, _reason} -> :ok
     end
@@ -3747,11 +3783,11 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp prune_empty_parent_dirs(path, stop_dir) do
-    prune_empty_parent_dir(Path.dirname(path), Path.expand(stop_dir))
+  defp prune_empty_parent_dirs(path, stop_dir, result) do
+    prune_empty_parent_dir(Path.dirname(path), Path.expand(stop_dir), result)
   end
 
-  defp prune_empty_parent_dir(path, stop_dir) do
+  defp prune_empty_parent_dir(path, stop_dir, result) do
     expanded_path = Path.expand(path)
 
     cond do
@@ -3762,8 +3798,8 @@ defmodule SesameDvr.Retention.Cleaner do
         :ok
 
       true ->
-        remove_empty_dir(expanded_path)
-        prune_empty_parent_dir(Path.dirname(expanded_path), stop_dir)
+        remove_empty_dir(expanded_path, result)
+        prune_empty_parent_dir(Path.dirname(expanded_path), stop_dir, result)
     end
   end
 end

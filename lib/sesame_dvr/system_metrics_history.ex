@@ -48,6 +48,19 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "deleteQueuePendingTasks",
                  "deleteQueueQueuedTasks",
                  "deleteQueueRetries",
+                 "diskIoActive",
+                 "diskIoArchivePressureThrottled",
+                 "diskIoArchivePressureVolumes",
+                 "diskIoArchiveWriteBytesPerSecond",
+                 "diskIoArchiveWriteFilesPerSecond",
+                 "diskIoCatalogCameraOpsPerSecond",
+                 "diskIoCatalogVolumeOpsPerSecond",
+                 "diskIoDeleteBytesPerSecond",
+                 "diskIoDeleteDirsPerSecond",
+                 "diskIoDeleteFilesPerSecond",
+                 "diskIoIndexHourOpsPerSecond",
+                 "diskIoQueued",
+                 "diskIoRetentionOpsPerSecond",
                  "writeQueueCatalogActiveFlushPending",
                  "writeQueueCatalogCameraIndexMsPerSecond",
                  "writeQueueCatalogCameraIndexTotalMs",
@@ -205,6 +218,7 @@ defmodule SesameDvr.SystemMetricsHistory do
     network = map_value(snapshot, :network)
     disks = map_list(snapshot, :disks)
     disk_flow = map_value(snapshot, :diskFlow)
+    disk_io = map_value(snapshot, :diskIoScheduler)
     write_queue = map_value(snapshot, :writeQueue)
     write_target_broker = map_value(write_queue, :targetBroker)
     write_commit_queue = map_value(write_queue, :commitQueue)
@@ -484,6 +498,26 @@ defmodule SesameDvr.SystemMetricsHistory do
           map_value(previous_sample, :unixMs)
         ),
       deleteQueueRetries: integer_value(map_value(delete_queue, :retries)),
+      diskIoActive: integer_value(map_value(disk_io, :active)),
+      diskIoQueued: integer_value(map_value(disk_io, :queued)),
+      diskIoArchivePressureVolumes:
+        integer_value(get_in_map(disk_io, [:archiveWritePressure, :volumes])),
+      diskIoArchivePressureThrottled:
+        integer_value(get_in_map(disk_io, [:archiveWritePressure, :throttled])),
+      diskIoArchiveWriteBytesPerSecond:
+        disk_io_lane_number(disk_io, "archive_write", :bytesPerSecond),
+      diskIoArchiveWriteFilesPerSecond:
+        disk_io_lane_number(disk_io, "archive_write", :filesPerSecond),
+      diskIoIndexHourOpsPerSecond:
+        disk_io_lane_number(disk_io, "archive_index_hour", :opsPerSecond),
+      diskIoCatalogCameraOpsPerSecond:
+        disk_io_lane_number(disk_io, "catalog_camera_index", :opsPerSecond),
+      diskIoCatalogVolumeOpsPerSecond:
+        disk_io_lane_number(disk_io, "catalog_volume_index", :opsPerSecond),
+      diskIoRetentionOpsPerSecond: disk_io_lane_number(disk_io, "retention_index", :opsPerSecond),
+      diskIoDeleteBytesPerSecond: disk_io_delete_rate(disk_io, :bytesPerSecond),
+      diskIoDeleteFilesPerSecond: disk_io_delete_rate(disk_io, :filesPerSecond),
+      diskIoDeleteDirsPerSecond: disk_io_delete_rate(disk_io, :dirsPerSecond),
       writeQueueTargetRequestsPerSecond:
         number_value(get_in_map(ingest_profile, [:summary, :totalArchiveTargetRequestsPerSecond])),
       writeQueueTargetWaitMsPerSecond:
@@ -852,6 +886,12 @@ defmodule SesameDvr.SystemMetricsHistory do
       :storagePreviewTimelapseWriteBytesPerSecond,
       :storageRetentionLogicalDeleteBytesPerSecond,
       :storageRetentionPhysicalDeleteBytesPerSecond,
+      :diskIoArchiveWriteBytesPerSecond,
+      :diskIoDeleteBytesPerSecond,
+      :diskIoQueued,
+      :diskIoActive,
+      :diskIoArchivePressureVolumes,
+      :diskIoArchivePressureThrottled,
       :deleteQueuePendingTasks,
       :writeQueueTargetMailboxPending,
       :writeQueueTargetMaxMailboxPending,
@@ -1526,6 +1566,26 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp history_disk(_disk), do: nil
+
+  defp disk_io_lane_number(disk_io, lane_name, key) do
+    disk_io
+    |> map_list(:lanes)
+    |> Enum.find(&(map_value(&1, :lane) == lane_name))
+    |> map_value(key)
+    |> number_value()
+  end
+
+  defp disk_io_delete_rate(disk_io, key) do
+    values =
+      ["delete_file", "delete_dir"]
+      |> Enum.map(&disk_io_lane_number(disk_io, &1, key))
+      |> Enum.filter(&is_number/1)
+
+    case values do
+      [] -> nil
+      values -> Enum.sum(values)
+    end
+  end
 
   defp percent(used, total) when is_number(used) and is_number(total) and total > 0 do
     used / total * 100

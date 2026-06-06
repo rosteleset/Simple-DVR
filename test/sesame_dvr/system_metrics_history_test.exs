@@ -110,6 +110,20 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
         timelapseFiles: 2,
         retentionLogicalDeletedBytes: 1_000
       },
+      diskIoScheduler: %{
+        active: 5,
+        queued: 6,
+        archiveWritePressure: %{volumes: 2, throttled: 3},
+        lanes: [
+          %{lane: "archive_write", bytesPerSecond: 700.5, filesPerSecond: 10.0},
+          %{lane: "archive_index_hour", opsPerSecond: 11.0},
+          %{lane: "catalog_camera_index", opsPerSecond: 12.0},
+          %{lane: "catalog_volume_index", opsPerSecond: 13.0},
+          %{lane: "retention_index", opsPerSecond: 14.0},
+          %{lane: "delete_file", bytesPerSecond: 400.0, filesPerSecond: 20.0, dirsPerSecond: 0.0},
+          %{lane: "delete_dir", bytesPerSecond: 300.0, filesPerSecond: 0.0, dirsPerSecond: 3.0}
+        ]
+      },
       writeQueue: %{
         targetBroker: %{
           mailboxPending: 4,
@@ -224,6 +238,19 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.deleteQueueFailures == 3
     assert sample.deleteQueueFailuresPerSecond == 1.0
     assert sample.deleteQueueRetries == 4
+    assert sample.diskIoActive == 5
+    assert sample.diskIoQueued == 6
+    assert sample.diskIoArchivePressureVolumes == 2
+    assert sample.diskIoArchivePressureThrottled == 3
+    assert sample.diskIoArchiveWriteBytesPerSecond == 700.5
+    assert sample.diskIoArchiveWriteFilesPerSecond == 10.0
+    assert sample.diskIoIndexHourOpsPerSecond == 11.0
+    assert sample.diskIoCatalogCameraOpsPerSecond == 12.0
+    assert sample.diskIoCatalogVolumeOpsPerSecond == 13.0
+    assert sample.diskIoRetentionOpsPerSecond == 14.0
+    assert sample.diskIoDeleteBytesPerSecond == 700.0
+    assert sample.diskIoDeleteFilesPerSecond == 20.0
+    assert sample.diskIoDeleteDirsPerSecond == 3.0
     assert sample.writeQueueTargetRequestsPerSecond == 12.0
     assert sample.writeQueueTargetWaitMsPerSecond == 240.0
     assert sample.writeQueueTargetAvgWaitMs == 20.0

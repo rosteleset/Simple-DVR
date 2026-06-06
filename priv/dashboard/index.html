@@ -69,6 +69,50 @@
         <div class="storage-health-list" id="storage-volume-health"></div>
       </section>
 
+      <section class="section">
+        <div class="section-head">
+          <h2>Disk IO Scheduler</h2>
+        </div>
+        <div class="metric-grid" id="disk-io-summary"></div>
+        <details class="core-details" open>
+          <summary>Lanes</summary>
+          <div class="table-shell">
+            <table>
+              <thead>
+                <tr>
+                  <th>Lane</th>
+                  <th>Active / queued</th>
+                  <th>Limits</th>
+                  <th>Wait</th>
+                  <th>Run</th>
+                  <th>Throughput</th>
+                  <th>Done / errors</th>
+                </tr>
+              </thead>
+              <tbody id="disk-io-lane-table"></tbody>
+            </table>
+          </div>
+        </details>
+        <details class="core-details">
+          <summary>Volumes</summary>
+          <div class="table-shell">
+            <table>
+              <thead>
+                <tr>
+                  <th>Volume</th>
+                  <th>Active / queued</th>
+                  <th>Wait</th>
+                  <th>Run</th>
+                  <th>Throughput</th>
+                  <th>Done / errors</th>
+                </tr>
+              </thead>
+              <tbody id="disk-io-volume-table"></tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+
       <div class="dashboard-row">
         <section class="section">
           <div class="section-head">

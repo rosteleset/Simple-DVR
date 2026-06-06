@@ -660,6 +660,15 @@ defmodule SesameDvr.Web.OnvifControllerTest do
   end
 
   test "runtime router serves BEAM reductions profile" do
+    old_debug = System.get_env("SESAME_DVR_DEBUG_ENABLED")
+    System.put_env("SESAME_DVR_DEBUG_ENABLED", "1")
+
+    on_exit(fn ->
+      if is_nil(old_debug),
+        do: System.delete_env("SESAME_DVR_DEBUG_ENABLED"),
+        else: System.put_env("SESAME_DVR_DEBUG_ENABLED", old_debug)
+    end)
+
     conn =
       conn(:get, "/api/system/beam_profile?duration_ms=100&limit=5")
       |> OnvifRuntimeRouter.call([])

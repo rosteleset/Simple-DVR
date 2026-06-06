@@ -8,6 +8,7 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
+  alias SesameDvr.DiskIoScheduler
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Retention.Cleaner
@@ -222,6 +223,44 @@ defmodule SesameDvr.Retention.CleanerTest do
              }
            ] =
              CatalogReader.entries_in_range(config, camera.name, 1_777_282_200, 1_777_282_300)
+  end
+
+  test "sync multi-volume retention records physical file deletes through disk IO scheduler", %{
+    dvr_root: dvr_root
+  } do
+    scheduler = Module.concat(__MODULE__, "DiskIo#{System.unique_integer([:positive])}")
+    start_supervised!({DiskIoScheduler, name: scheduler})
+
+    volume = %Volume{id: "archive-sync-scheduler", root: Path.join(dvr_root, "volume-sync")}
+
+    camera = %Camera{
+      name: "cam-sync-scheduler",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.125
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+    expired = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:29:00Z])
+    retained = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:31:00Z])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    report = cleanup_with_report(config, now_ms, disk_io_scheduler: scheduler)
+
+    refute File.exists?(expired)
+    assert File.exists?(retained)
+    assert %{deleted_files: 1, deleted_segments: 1} = report
+
+    assert_wait_until(fn ->
+      stats = DiskIoScheduler.stats_for(scheduler)
+      file_lane = Enum.find(stats.lanes, &(&1.lane == "delete_file"))
+
+      assert file_lane.completed == 1
+      assert file_lane.files == 1
+      assert file_lane.ops == 1
+    end)
   end
 
   test "async multi-volume retention tombstones indexes before physical delete", %{
@@ -1464,6 +1503,26 @@ defmodule SesameDvr.Retention.CleanerTest do
       _stats ->
         Process.sleep(10)
         wait_for_startup_cleanup(pid, attempts - 1)
+    end
+  end
+
+  defp assert_wait_until(fun, timeout_ms \\ 1_000) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    assert_wait_until(fun, deadline, nil)
+  end
+
+  defp assert_wait_until(fun, deadline, _last_error) do
+    try do
+      fun.()
+      :ok
+    rescue
+      error ->
+        if System.monotonic_time(:millisecond) >= deadline do
+          reraise error, __STACKTRACE__
+        else
+          Process.sleep(10)
+          assert_wait_until(fun, deadline, error)
+        end
     end
   end
 end

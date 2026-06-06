@@ -65,13 +65,13 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
 
     with :ok <- IndexWriteBudget.charge(opts, :timelapse_hour_index, byte_size(payload)),
          :ok <- write_tmp_index(hour_path, tmp_path, payload, opts),
-         :ok <- RawFileIO.rename(tmp_path, index_path) do
+         :ok <- RawFileIO.rename(tmp_path, index_path, opts) do
       PreviewIndexCache.invalidate(index_path)
       PreviewIndexCache.invalidate_dir(Path.dirname(index_path))
       {:ok, index}
     else
       {:error, _reason} = error ->
-        _ = File.rm(tmp_path)
+        _ = RawFileIO.rm(tmp_path, opts)
         error
     end
   end
@@ -107,7 +107,7 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
 
   def rebuild(%Volume{} = volume, camera_name, hour_key, hour_path, kind, opts \\ []) do
     index = build(volume, camera_name, hour_key, hour_path, kind, opts)
-    save(hour_path, index, Keyword.put_new(opts, :writer_id, index.writer_id))
+    save(hour_path, index, opts_for_save(index.writer_id, opts, volume))
   end
 
   def upsert_entry(%Volume{} = volume, camera_name, hour_key, hour_path, kind, entry, opts \\ [])
@@ -154,7 +154,7 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
     |> Map.put(:updated_at_unix, System.system_time(:second))
     |> Map.put(:hour_dir, Path.relative_to(hour_path, volume.root))
     |> put_entries(entries)
-    |> then(&save(hour_path, &1, opts_for_save(writer_id, opts)))
+    |> then(&save(hour_path, &1, opts_for_save(writer_id, opts, volume)))
   end
 
   def delete_entries(
@@ -214,7 +214,7 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
           |> Map.put(:updated_at_unix, System.system_time(:second))
           |> put_entries(remaining)
 
-        save(hour_path, index, opts_for_save(writer_id, opts))
+        save(hour_path, index, opts_for_save(writer_id, opts, volume))
         |> case do
           {:ok, _index} -> :ok
           {:error, _reason} = error -> error
@@ -711,10 +711,12 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
   defp validate(%{entries: entries}) when is_list(entries), do: :ok
   defp validate(_index), do: :error
 
-  defp opts_for_save(writer_id, opts) do
+  defp opts_for_save(writer_id, opts, volume) do
     opts
     |> Keyword.put(:writer_id, writer_id)
     |> Keyword.put_new(:compression_level, 0)
+    |> Keyword.put_new(:io_lane, :timelapse)
+    |> Keyword.put_new(:io_volume, volume)
   end
 
   defp filename_for_writer_id(writer_id),
@@ -722,10 +724,10 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
 
   defp write_tmp_index(index_dir, tmp_path, payload, opts) do
     if Keyword.get(opts, :assume_index_dir_exists, false) do
-      RawFileIO.write(tmp_path, payload)
+      RawFileIO.write(tmp_path, payload, opts)
     else
       with :ok <- File.mkdir_p(index_dir) do
-        RawFileIO.write(tmp_path, payload)
+        RawFileIO.write(tmp_path, payload, opts)
       end
     end
   end

@@ -2,6 +2,7 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
   @moduledoc false
 
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.DiskIoScheduler
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.GlobalCatalog
   alias SesameDvr.Storage.VolumeIndex
@@ -20,12 +21,28 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
     if updates == [] do
       {:ok, empty_hierarchy_stats()}
     else
-      case CameraIndex.upsert_hours_with_stats(volume, updates, opts) do
+      case DiskIoScheduler.run(
+             :catalog_camera_index,
+             volume,
+             fn ->
+               CameraIndex.upsert_hours_with_stats(
+                 volume,
+                 updates,
+                 raw_io_opts(opts, :catalog_camera_index, volume)
+               )
+             end,
+             metrics: &camera_index_metrics/1
+           ) do
         {:ok, %{indexes: camera_indexes, stats: camera_stats}} ->
           volume_started_ms = monotonic_ms()
 
           with {:ok, volume_stats} <- maybe_upsert_volume_index(volume, camera_indexes, opts),
-               :ok <- maybe_upsert_legacy_global_catalog(volume, updates, opts) do
+               :ok <-
+                 maybe_upsert_legacy_global_catalog(
+                   volume,
+                   updates,
+                   raw_io_opts(opts, :catalog_volume_index, volume)
+                 ) do
             {:ok,
              merge_hierarchy_stats(
                camera_stats,
@@ -60,7 +77,12 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
          {:ok, upserted_camera_indexes} <- CameraIndex.upsert_hours(volume, hour_updates, opts),
          :ok <- sync_volume_index(volume, affected_cameras, upserted_camera_indexes, opts),
          :ok <-
-           maybe_apply_legacy_retention_changes(volume, deletes_by_camera, hour_updates, opts) do
+           maybe_apply_legacy_retention_changes(
+             volume,
+             deletes_by_camera,
+             hour_updates,
+             raw_io_opts(opts, :retention_index, volume)
+           ) do
       :ok
     else
       {:error, _reason} = error -> error
@@ -152,7 +174,18 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
     if Keyword.get(opts, :skip_volume_index, false) == true do
       {:ok, %{volume_index_skipped: 1}}
     else
-      do_upsert_volume_index(volume, camera_indexes, volume_index_opts(opts))
+      DiskIoScheduler.run(
+        :catalog_volume_index,
+        volume,
+        fn ->
+          do_upsert_volume_index(
+            volume,
+            camera_indexes,
+            opts |> volume_index_opts() |> raw_io_opts(:catalog_volume_index, volume)
+          )
+        end,
+        metrics: &volume_index_metrics/1
+      )
     end
   end
 
@@ -231,6 +264,24 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
 
   defp int_stat(_stats, _key), do: 0
 
+  defp camera_index_metrics({:ok, %{stats: stats}}) when is_map(stats) do
+    %{
+      files: int_stat(stats, :camera_index_flushes),
+      ops: int_stat(stats, :upserted_hours)
+    }
+  end
+
+  defp camera_index_metrics(_result), do: %{}
+
+  defp volume_index_metrics({:ok, stats}) when is_map(stats) do
+    %{
+      files: int_stat(stats, :volume_index_flushes),
+      ops: int_stat(stats, :volume_index_flushes)
+    }
+  end
+
+  defp volume_index_metrics(_result), do: %{}
+
   defp monotonic_ms, do: System.monotonic_time(:millisecond)
 
   defp elapsed_ms(started_ms), do: max(monotonic_ms() - started_ms, 0)
@@ -250,6 +301,12 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
       _other ->
         opts
     end
+  end
+
+  defp raw_io_opts(opts, lane, volume) do
+    opts
+    |> Keyword.put_new(:io_lane, lane)
+    |> Keyword.put_new(:io_volume, volume)
   end
 
   defp maybe_upsert_legacy_global_catalog(volume, updates, opts) do

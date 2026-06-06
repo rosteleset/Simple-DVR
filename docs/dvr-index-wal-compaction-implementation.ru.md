@@ -64,6 +64,170 @@ segment/retention event
   - catalog/retention WAL bypass;
   - separate WAL compactor worker и dashboard/status секции.
 
+### TODO: общий Disk IO Scheduler вместо разрозненных writers
+
+Цель - не переносить всю индексную бизнес-логику в native, а ввести единый
+диспетчер disk IO, который не даёт metadata/index/delete/timelapse операциям
+конкурировать с archive media write без контроля.
+
+- Ввести общий `DiskIoScheduler` с priority lanes:
+  - `archive_write` - высокий приоритет, existing native ingest/movenc path;
+  - `archive_index_hour` - durable hour index/journal writes;
+  - `catalog_camera_index` и `catalog_volume_index` - coalesced низкоприоритетные
+    metadata writes;
+  - `retention_index` - tombstone/delete index feedback;
+  - `delete_file` / `delete_dir` - bounded physical delete workers;
+  - `timelapse` / `preview` - низкий приоритет и отдельные лимиты.
+- Лимитировать concurrency per volume, а не только глобально:
+  - archive media write не должен ждать пачку catalog/retention metadata flush;
+  - на volume должен быть ограничен одновременный metadata writer/delete lane;
+  - dir/file deletes должны учитывать текущий archive write pressure.
+- Первый безопасный этап: оставить merge/encode индексной логики в BEAM, но
+  отдавать финальные blocking file operations (`tmp write`, `rename`, `unlink`,
+  `rmdir`, возможно `fsync/fdatasync`) в native IO queue с метриками и
+  backpressure.
+- Не делать бесконечную async-очередь для archive media bytes: native ingest
+  уже пишет media в Rust/FFmpeg, и при отставании диска там нужна backpressure,
+  а не накопление видео-байт в памяти.
+- Dashboard должен показывать IO queue по типам и volume:
+  queued/active, wait ms, write/unlink ms, bytes/files/sec, throttled/paused
+  из-за archive write pressure.
+- После появления scheduler можно постепенно объединять `ArchiveCatalogQueue` и
+  `Retention.IndexMutationQueue` на уровне coalesced logical mutations, чтобы
+  одним проходом обновлять `CameraIndex`/`VolumeIndex` и для добавлений, и для
+  tombstone/delete.
+
+### Статус реализации `io-scheduler`
+
+Обновление 2026-06-06:
+
+- Создан `SesameDvr.DiskIoScheduler` как supervised BEAM scheduler с priority
+  lanes и permit/backpressure моделью. Важно: первый этап не создаёт
+  бесконечную async queue и не буферизует archive media bytes. Caller ждёт
+  permit и выполняет blocking IO сам, поэтому при перегрузе диска давление
+  возвращается в существующие очереди, а не превращается в рост памяти.
+- Scheduler fail-open, если он не запущен. Это нужно для unit tests,
+  maintenance scripts и частичных supervision trees: `DiskIoScheduler` не
+  является durability source of truth и не должен ломать индексный write path
+  при отсутствии полного приложения.
+- Подключены первые blocking lanes:
+  - `archive_index_hour` вокруг `HourIndex.upsert_segments` в
+    `FileContract.register_archive_segment_group`;
+  - `catalog_camera_index` вокруг `ArchiveIndexWriter.upsert_hours_with_stats`
+    в catalog hierarchy flush path;
+  - `retention_index` вокруг retention tombstone/upsert mutations и volume sync;
+  - `delete_file` / `delete_dir` вокруг physical delete workers в
+    `Retention.DeleteQueue`.
+- `SystemMetrics.snapshot/1` теперь публикует `diskIoScheduler` со сводкой
+  `queued/active`, lane limits, per-lane wait/run ms и per-volume counters.
+- Dashboard получил отдельную live-секцию `Disk IO Scheduler` на основе
+  существующего `/api/system/status`: summary, lanes table и top volumes table.
+  Новых опросов и hotpath-сканов для этой секции нет.
+- Добавлены scheduler counters и rates: `bytes/files/dirs/ops` totals и
+  `*PerSecond` за configurable window (`SESAME_DVR_DISK_IO_RATE_WINDOW_MS`,
+  default 60s). Эти counters заполняются только из уже выполненных операций:
+  index flush stats, delete worker counters и committed archive segment
+  metadata. Новых `stat`/`ls` проходов ради scheduler metrics нет.
+- `ArchiveIndexWriter` теперь разделяет `catalog_camera_index` и
+  `catalog_volume_index` внутри себя: `CameraIndex.upsert_hours_with_stats`
+  и `VolumeIndex.upsert_cameras` получают разные lanes. Внешний wrapper из
+  `FileContract` убран специально, чтобы не получить nested permit той же lane
+  на том же volume при `max_per_volume=1`.
+- `archive_write` пока подключён как дешёвый segment-level signal в
+  `ArchiveTargetBroker.register_committed_segment`: один `DiskIoScheduler.record/4`
+  на committed segment, bytes берутся из уже переданного
+  `segment_byterange.length`. Это не native media write queue и не per-packet
+  backpressure hook; сигнал нужен для Dashboard и будущего pressure-aware
+  управления delete lanes без риска разогнать BEAM mailbox на packet hotpath.
+- `SystemMetricsHistory.sample_from_snapshot/2` сохраняет scheduler rates в
+  history JSON (`diskIoArchiveWriteBytesPerSecond`, `diskIoDeleteBytesPerSecond`,
+  `diskIo*OpsPerSecond`, active/queued/pressure volumes/throttled). Это даёт
+  длительную диагностику без повторного чтения scheduler state на frontend.
+- `delete_file` / `delete_dir` теперь реально учитывают `archive_write`
+  pressure: если на volume недавно были committed archive segments, scheduler
+  применяет отдельные `archive_pressure_max_active` /
+  `archive_pressure_max_per_volume` limits. Это намеренно throttle, а не
+  pause: под постоянной записью полная остановка deletes снова разгонит backlog
+  и риск заполнения дисков. Default:
+  - `delete_file`: base `max_active=256`, `max_per_volume=128`, under pressure
+    `archive_pressure_max_active=128`, `archive_pressure_max_per_volume=16`;
+  - `delete_dir`: base `max_active=4`, `max_per_volume=1`, under pressure
+    `archive_pressure_max_active=2`, `archive_pressure_max_per_volume=1`.
+  Env overrides:
+  `SESAME_DVR_DISK_IO_DELETE_FILE_ARCHIVE_PRESSURE_MAX_ACTIVE`,
+  `SESAME_DVR_DISK_IO_DELETE_FILE_ARCHIVE_PRESSURE_MAX_PER_VOLUME`,
+  `SESAME_DVR_DISK_IO_DELETE_DIR_ARCHIVE_PRESSURE_MAX_ACTIVE`,
+  `SESAME_DVR_DISK_IO_DELETE_DIR_ARCHIVE_PRESSURE_MAX_PER_VOLUME`.
+  Dashboard/status показывают `archivePressureThrottled`, чтобы отличать
+  обычную очередь от задержки именно pressure-limit'ом.
+- В `Retention.DeleteQueue` исправлен важный крайний случай: если batch
+  `rm -f` fallback'ится на individual file deletes, он больше не входит
+  повторно в `DiskIoScheduler.run(:delete_file, ...)` из уже выданного
+  `delete_file` permit. Иначе при жёстком `max_per_volume=1` fallback мог
+  сам себя заблокировать.
+- `Retention.DeleteQueue.flush/1` теперь является barrier'ом не только для
+  физических delete workers, но и для уже отправленного missing-dir index
+  feedback: после завершения workers queue вызывает `IndexMutationQueue.flush/0`
+  из того же процесса, который делал `IndexMutationQueue.enqueue/1`. Это важно,
+  потому что иначе внешний тест/operator мог вызвать `IndexMutationQueue.flush/0`
+  из другого процесса и обогнать async cast с tombstone feedback.
+- Admin Dashboard получил визуальные history charts для scheduler metrics:
+  `Disk IO throughput` (`archive_write` и delete bytes/s),
+  `Disk IO operations` (archive files/s, hour/catalog/retention ops/s,
+  delete files/dirs/s) и `Disk IO pressure` (active/queued,
+  pressure volumes/throttled). Они читают уже существующий
+  `/api/system/history`, поэтому не добавляют отдельного polling и не тянут
+  scheduler state повторно с frontend.
+- `RawFileIO.write/append/rename` получили optional `io_lane` / `io_volume`
+  hook. Без opts поведение осталось прежним и fail-open. С opts операция
+  берёт permit через `DiskIoScheduler.run/4` и пишет raw operation counters.
+  В `DiskIoScheduler` для этого добавлена reentrant защита: если тот же
+  процесс уже держит permit для того же lane+volume, вложенный RawFileIO
+  выполняется под внешним permit и не может сам себя заблокировать при
+  `max_per_volume=1`.
+- `RawFileIO.rm/rmdir/rm_rf` теперь покрывают низкоуровневые delete primitives
+  тем же optional `io_lane` / `io_volume` hook. `Retention.DeleteQueue`
+  использует их в single-file и dir delete paths, поэтому final `unlink` /
+  `rm_rf(hour)` идёт через общий RawFileIO contract и reentrant guard. Batch
+  `rm -f` для плотных file-delete пачек оставлен отдельной batch-операцией
+  внутри одного `delete_file` permit: разворачивать его в N отдельных RawFileIO
+  вызовов снова увеличило бы syscall/process overhead и ухудшило бы throughput
+  удаления под disk pressure.
+- `Retention.Cleaner` sync fallback теперь тоже использует `RawFileIO` для
+  финальных `rm`, `rm_rf` и `rmdir` операций. Это важно не только для legacy
+  tests: если operator или runtime opts временно вернут `retention_delete_mode`
+  в `:sync`, physical delete больше не обходит `delete_file/delete_dir` lanes и
+  archive-write pressure limits.
+- `ArchiveTargetBroker` live-buffer prune переведён на `RawFileIO` для
+  `rm`, `rm_rf` и `rmdir`. Этот cleanup запускается рядом с archive target
+  selection, поэтому он особенно не должен удалять файлы напрямую мимо
+  `delete_file/delete_dir` pressure limits.
+- `Timelapse.Generator` больше не делает финальные `File.write/rename/rm/rm_rf`
+  для generated tmp files, chunk index files и sync cleanup напрямую. Native
+  export по-прежнему пишет tmp media file сам, но discard/replace/rename/index
+  update/delete операции идут через low-priority `timelapse` lane. Это
+  сохраняет запрет на BEAM queue per media packet и всё равно закрывает
+  разрозненные timelapse writers/deleters.
+- Existing index save paths теперь прокидывают raw IO opts в
+  `HourIndex` / `CameraIndex` / `VolumeIndex`, retention tombstone/index
+  writes, preview indexes, timelapse indexes, volume write-state и legacy
+  global catalog. Это ещё BEAM-level primitive, не native media writer:
+  archive media bytes по-прежнему не заводятся через GenServer, чтобы не
+  создавать packet hotpath и накопление видео в памяти.
+- Error cleanup для tmp index/catalog files теперь также использует
+  `RawFileIO.rm(..., opts)`, а `CameraIndex.delete_hours` при полном удалении
+  empty camera index и `CameraIndex.delete_camera` сохраняют те же opts. Это
+  закрывает редкий, но важный consistency gap: write/rename уже шли через lane,
+  а cleanup unlink при ошибке или management-delete мог обходить тот же
+  scheduler.
+- Следующий этап:
+  - если потребуется настоящий media write backpressure на уровне scheduler,
+    добавлять его в native/Rust как bounded volume-local primitive, а не через
+    GenServer call на каждый packet;
+  - если live-профиль покажет bottleneck в close/rename/fsync archive media
+    path, переносить именно этот native path в bounded volume-local primitive,
+    а не добавлять BEAM call на каждый packet.
+
 ## Исторический postmortem прежнего IndexWal подхода
 
 Текст ниже фиксирует состояние экспериментальной ветки
