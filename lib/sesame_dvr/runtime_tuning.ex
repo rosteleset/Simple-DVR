@@ -11,7 +11,27 @@ defmodule SesameDvr.RuntimeTuning do
   @originals_key {__MODULE__, :originals}
   @app :sesame_dvr
 
+  @diagnostics_fields [
+    %{
+      key: "debug_enabled",
+      label: "Debug diagnostics enabled",
+      type: :boolean,
+      default: false,
+      env_name: "SESAME_DVR_DEBUG_ENABLED",
+      app_key: :debug_enabled,
+      apply: :env
+    }
+  ]
+
   @retention_scheduler_fields [
+    %{
+      key: "enabled",
+      label: "Scheduler enabled",
+      type: :boolean,
+      state_key: :enabled,
+      stat_key: :enabled,
+      apply: {:state, Scheduler}
+    },
     %{
       key: "retention_max_cameras_per_tick",
       label: "Retention cameras per tick",
@@ -190,6 +210,14 @@ defmodule SesameDvr.RuntimeTuning do
 
   @delete_queue_fields [
     %{
+      key: "enabled",
+      label: "Delete queue enabled",
+      type: :boolean,
+      state_key: :enabled,
+      stat_key: :enabled,
+      apply: {:state, DeleteQueue}
+    },
+    %{
       key: "max_workers",
       label: "Delete workers",
       type: :integer,
@@ -292,6 +320,14 @@ defmodule SesameDvr.RuntimeTuning do
 
   @archive_catalog_queue_fields [
     %{
+      key: "enabled",
+      label: "Catalog flush enabled",
+      type: :boolean,
+      state_key: :enabled,
+      stat_key: :enabled,
+      apply: {:state, ArchiveCatalogQueue}
+    },
+    %{
       key: "catalog_flush_max_updates",
       label: "Catalog flush max updates",
       type: :integer,
@@ -331,6 +367,14 @@ defmodule SesameDvr.RuntimeTuning do
 
   @camera_index_materializer_fields [
     %{
+      key: "enabled",
+      label: "Materializer enabled",
+      type: :boolean,
+      state_key: :enabled,
+      stat_key: :enabled,
+      apply: {:state, CameraIndexMaterializer}
+    },
+    %{
       key: "idle_delay_ms",
       label: "Idle delay, ms",
       type: :integer,
@@ -361,6 +405,14 @@ defmodule SesameDvr.RuntimeTuning do
 
   @volume_index_materializer_fields [
     %{
+      key: "enabled",
+      label: "Materializer enabled",
+      type: :boolean,
+      state_key: :enabled,
+      stat_key: :enabled,
+      apply: {:state, VolumeIndexMaterializer}
+    },
+    %{
       key: "idle_delay_ms",
       label: "Idle delay, ms",
       type: :integer,
@@ -390,6 +442,13 @@ defmodule SesameDvr.RuntimeTuning do
   ]
 
   @sections [
+    %{
+      id: "runtimeDiagnostics",
+      title: "Runtime diagnostics",
+      description:
+        "Controls debug diagnostics endpoints and dashboard profiling in the current process.",
+      fields: @diagnostics_fields
+    },
     %{
       id: "retentionScheduler",
       title: "Retention scheduler / cleaner",
@@ -424,6 +483,10 @@ defmodule SesameDvr.RuntimeTuning do
   ]
 
   @section_aliases %{
+    "runtimeDiagnostics" => "runtimeDiagnostics",
+    "runtime_diagnostics" => "runtimeDiagnostics",
+    "diagnostics" => "runtimeDiagnostics",
+    "debug" => "runtimeDiagnostics",
     "retentionScheduler" => "retentionScheduler",
     "retention_scheduler" => "retentionScheduler",
     "retention" => "retentionScheduler",
@@ -554,6 +617,7 @@ defmodule SesameDvr.RuntimeTuning do
   end
 
   defp state_stats(stats, DeleteQueue), do: Map.get(stats, :deleteQueue)
+  defp state_stats(stats, Scheduler), do: Map.get(stats, :retentionScheduler)
   defp state_stats(stats, ArchiveCatalogQueue), do: Map.get(stats, :archiveCatalogQueue)
   defp state_stats(stats, CameraIndexMaterializer), do: Map.get(stats, :cameraIndexMaterializer)
   defp state_stats(stats, VolumeIndexMaterializer), do: Map.get(stats, :volumeIndexMaterializer)
@@ -737,7 +801,7 @@ defmodule SesameDvr.RuntimeTuning do
   end
 
   defp apply_state_changes(server, changes)
-       when server in [CameraIndexMaterializer, VolumeIndexMaterializer] do
+       when server in [DeleteQueue, Scheduler, CameraIndexMaterializer, VolumeIndexMaterializer] do
     case Process.whereis(server) do
       nil ->
         {:error, {:runtime_tuning_process_not_running, server}}
@@ -749,6 +813,13 @@ defmodule SesameDvr.RuntimeTuning do
         Enum.each(keys, fn key ->
           remember_original({:state, server, key}, Map.get(state, key))
         end)
+
+        if server == DeleteQueue and :max_workers in keys do
+          remember_original(
+            {:state, server, :max_workers_source},
+            Map.get(state, :max_workers_source)
+          )
+        end
 
         updates = Map.new(changes, fn %{spec: spec, value: value} -> {spec.state_key, value} end)
 
@@ -818,7 +889,7 @@ defmodule SesameDvr.RuntimeTuning do
   end
 
   defp restore_state(server, state_key, value)
-       when server in [CameraIndexMaterializer, VolumeIndexMaterializer] do
+       when server in [DeleteQueue, Scheduler, CameraIndexMaterializer, VolumeIndexMaterializer] do
     _ = server.update_runtime(%{state_key => value}, 2_000)
     :ok
   end

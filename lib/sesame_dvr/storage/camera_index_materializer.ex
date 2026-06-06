@@ -72,6 +72,12 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   def init(opts) do
     state = %{
       timer_ref: nil,
+      enabled:
+        option_bool(
+          opts,
+          :enabled,
+          Application.get_env(:sesame_dvr, :camera_index_materializer_enabled, true)
+        ),
       idle_delay_ms:
         option_int(
           opts,
@@ -153,16 +159,22 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   def handle_call(:flush, _from, state) do
     state = cancel_timer(state)
 
-    case flush_pending(state) do
-      {:ok, state} ->
-        {:reply, :ok, state |> write_cached_stats() |> schedule_next() |> maybe_hibernate()}
+    case state.enabled do
+      false ->
+        {:reply, :ok, state |> write_cached_stats() |> maybe_hibernate()}
 
-      {{:error, _reason} = error, state} ->
-        {:reply, error,
-         state
-         |> Map.update!(:failures, &(&1 + 1))
-         |> write_cached_stats()
-         |> schedule_retry()}
+      _true ->
+        case flush_pending(state) do
+          {:ok, state} ->
+            {:reply, :ok, state |> write_cached_stats() |> schedule_next() |> maybe_hibernate()}
+
+          {{:error, _reason} = error, state} ->
+            {:reply, error,
+             state
+             |> Map.update!(:failures, &(&1 + 1))
+             |> write_cached_stats()
+             |> schedule_retry()}
+        end
     end
   end
 
@@ -174,8 +186,9 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   def handle_call({:update_runtime, updates}, _from, state) when is_map(updates) do
     state =
       updates
-      |> Map.take([:idle_delay_ms, :slice_delay_ms, :max_cameras_per_slice])
+      |> Map.take([:enabled, :idle_delay_ms, :slice_delay_ms, :max_cameras_per_slice])
       |> Enum.reduce(state, fn {key, value}, acc -> Map.put(acc, key, value) end)
+      |> apply_runtime_schedule()
       |> write_cached_stats()
 
     {:reply, :ok, state}
@@ -191,18 +204,24 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   def handle_info(:materialize, state) do
     state = %{state | timer_ref: nil}
 
-    case materialize_slice(state) do
-      {:ok, state} ->
-        {:noreply, state |> write_cached_stats() |> schedule_next() |> maybe_hibernate()}
+    case state.enabled do
+      false ->
+        {:noreply, state |> write_cached_stats() |> maybe_hibernate()}
 
-      {{:error, reason}, state} ->
-        Logger.warning("camera index materializer failed reason=#{inspect(reason)}")
+      _true ->
+        case materialize_slice(state) do
+          {:ok, state} ->
+            {:noreply, state |> write_cached_stats() |> schedule_next() |> maybe_hibernate()}
 
-        {:noreply,
-         state
-         |> Map.update!(:failures, &(&1 + 1))
-         |> write_cached_stats()
-         |> schedule_retry()}
+          {{:error, reason}, state} ->
+            Logger.warning("camera index materializer failed reason=#{inspect(reason)}")
+
+            {:noreply,
+             state
+             |> Map.update!(:failures, &(&1 + 1))
+             |> write_cached_stats()
+             |> schedule_retry()}
+        end
     end
   end
 
@@ -211,6 +230,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
     %{
       running: true,
+      enabled: state.enabled,
       pending: pending.pending_cameras,
       pendingCameras: pending.pending_cameras,
       pendingUpserts: pending.pending_upserts,
@@ -373,6 +393,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
         )
         |> case do
           {:ok, stats} ->
+            stats = maybe_enqueue_volume_delta(volume, camera, delta, stats)
             :ok = HourIndexCache.ack_camera_delta(volume_id, camera, delta.generation)
             {:ok, stats}
 
@@ -396,6 +417,32 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp delta_volume(_delta), do: nil
+
+  defp maybe_enqueue_volume_delta(%Volume{} = volume, camera, delta, stats)
+       when is_binary(camera) and is_map(stats) do
+    if volume_index_materialization_needed?(delta, stats) do
+      :ok = HourIndexCache.mark_volume_index_pending(volume.id, camera, volume.root)
+      Map.update(stats, :enqueued_volume_cameras, 1, &(&1 + 1))
+    else
+      stats
+    end
+  end
+
+  defp maybe_enqueue_volume_delta(_volume, _camera, _delta, stats), do: stats
+
+  defp volume_index_materialization_needed?(delta, stats) do
+    not delta_skip_volume_index?(delta) and
+      (Enum.any?(
+         [:upserted_hours, :added_hours, :updated_hours, :deleted_hours, :camera_index_flushes],
+         &(Map.get(stats, &1, 0) > 0)
+       ) or Map.get(stats, :camera_index_write_last_ms, 0) > 0)
+  end
+
+  defp delta_skip_volume_index?(%{entries: entries}) when is_list(entries) and entries != [] do
+    Enum.all?(entries, &Map.get(&1, :skip_volume_index?, false))
+  end
+
+  defp delta_skip_volume_index?(_delta), do: false
 
   defp do_apply_delta(%Volume{} = volume, camera, delta) do
     with {:ok, upserts, delete_hours} <-
@@ -732,6 +779,16 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
   defp schedule_retry(state), do: schedule_materialize(state, state.retry_delay_ms)
 
+  defp apply_runtime_schedule(%{enabled: false} = state), do: cancel_timer(state)
+
+  defp apply_runtime_schedule(%{enabled: true} = state) do
+    state
+    |> cancel_timer()
+    |> schedule_next()
+  end
+
+  defp schedule_materialize(%{enabled: false} = state, _delay_ms), do: cancel_timer(state)
+
   defp schedule_materialize(%{timer_ref: timer_ref} = state, _delay_ms)
        when not is_nil(timer_ref),
        do: state
@@ -760,6 +817,17 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     end
   rescue
     _error -> default
+  end
+
+  defp option_bool(opts, key, default) when is_list(opts),
+    do: opts |> Keyword.get(key, default) |> option_bool(default)
+
+  defp option_bool(value, default) do
+    case value do
+      value when is_boolean(value) -> value
+      binary when is_binary(binary) -> binary in ["1", "true", "TRUE", "yes", "YES"]
+      _other -> default
+    end
   end
 
   defp monotonic_ms, do: System.monotonic_time(:millisecond)

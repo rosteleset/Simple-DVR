@@ -137,4 +137,61 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert_receive :loaded
     assert HourIndexCache.size() == 0
   end
+
+  test "tracks volume index pending cameras independently from applied camera deltas" do
+    volume_id = "dvr-a"
+    volume_root = "/archive-a"
+    camera = "cam1"
+    hour_key = "2026/06/06/13"
+    hour_path = "segments/#{camera}/#{hour_key}"
+
+    assert :ok =
+             HourIndexCache.put_latest(
+               volume_id,
+               hour_path,
+               %{
+                 camera: camera,
+                 hour_key: hour_key,
+                 hour_path: hour_path,
+                 generation: 1,
+                 segments: []
+               },
+               io_volume: %{root: volume_root}
+             )
+
+    assert [{^volume_id, ^camera}] = HourIndexCache.camera_delta_keys()
+    assert [] = HourIndexCache.volume_delta_keys()
+
+    assert :ok = HourIndexCache.ack_camera_delta(volume_id, camera, 1)
+    assert [] = HourIndexCache.camera_delta_keys()
+    assert [] = HourIndexCache.volume_delta_keys()
+
+    assert :ok = HourIndexCache.mark_volume_index_pending(volume_id, camera, volume_root)
+
+    assert [{^volume_id, ^volume_root, ^camera, 1, queued_ms}] =
+             HourIndexCache.volume_delta_keys()
+
+    assert is_integer(queued_ms)
+
+    assert %{
+             pending_cameras: 1,
+             pending_volumes: 1,
+             oldest_pending_age_ms: oldest_pending_age_ms
+           } = HourIndexCache.volume_delta_stats()
+
+    assert is_integer(oldest_pending_age_ms)
+
+    assert :ok = HourIndexCache.mark_volume_index_pending(volume_id, camera, volume_root)
+
+    assert [{^volume_id, ^volume_root, ^camera, 2, _queued_ms}] =
+             HourIndexCache.volume_delta_keys()
+
+    assert :ok = HourIndexCache.ack_volume_index_delta(volume_id, camera, 1)
+
+    assert [{^volume_id, ^volume_root, ^camera, 2, _queued_ms}] =
+             HourIndexCache.volume_delta_keys()
+
+    assert :ok = HourIndexCache.ack_volume_index_delta(volume_id, camera, 2)
+    assert [] = HourIndexCache.volume_delta_keys()
+  end
 end

@@ -94,6 +94,15 @@ defmodule SesameDvr.Retention.DeleteQueue do
     :exit, _reason -> cached_or_unavailable_stats(name, :timeout, true)
   end
 
+  def update_runtime(updates, timeout \\ 2_000) when is_map(updates) do
+    case pid() do
+      nil -> {:error, :not_running}
+      pid -> GenServer.call(pid, {:update_runtime, updates}, timeout)
+    end
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   @impl true
   def init(opts) do
     name = Keyword.get(opts, :name, __MODULE__)
@@ -112,6 +121,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
         task_volumes: %{},
         timer_ref: nil,
         timer_mode: nil,
+        enabled:
+          option_bool(
+            opts,
+            :enabled,
+            :retention_delete_queue_enabled,
+            true
+          ),
         drain_budget: nil,
         inflight: %{},
         worker_monitors: %{},
@@ -282,21 +298,25 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   @impl true
   def handle_call(:flush, from, state) do
-    {reply, state} =
-      state
-      |> cancel_timer()
-      |> drain_all()
+    if state.enabled do
+      {reply, state} =
+        state
+        |> cancel_timer()
+        |> drain_all()
 
-    cond do
-      reply != :ok ->
-        {:reply, reply, state}
+      cond do
+        reply != :ok ->
+          {:reply, reply, state}
 
-      map_size(state.inflight) == 0 ->
-        {reply, state} = flush_pending_index_feedback(state)
-        {:reply, reply, state}
+        map_size(state.inflight) == 0 ->
+          {reply, state} = flush_pending_index_feedback(state)
+          {:reply, reply, state}
 
-      true ->
-        {:noreply, %{state | flush_waiters: [from | state.flush_waiters]}}
+        true ->
+          {:noreply, %{state | flush_waiters: [from | state.flush_waiters]}}
+      end
+    else
+      {:reply, :ok, cancel_timer(state)}
     end
   end
 
@@ -305,6 +325,31 @@ defmodule SesameDvr.Retention.DeleteQueue do
     stats = stats_snapshot(state)
     put_cached_stats(state, stats)
     {:reply, stats, state}
+  end
+
+  def handle_call({:update_runtime, updates}, _from, state) when is_map(updates) do
+    state =
+      updates
+      |> Enum.reduce(state, fn
+        {:max_workers, value}, acc when is_integer(value) ->
+          %{acc | max_workers: value, max_workers_source: :runtime}
+
+        {:max_workers_source, value}, acc when is_atom(value) ->
+          %{acc | max_workers_source: value}
+
+        {:enabled, value}, acc when is_boolean(value) ->
+          %{acc | enabled: value}
+
+        {key, value}, acc when is_atom(key) and is_integer(value) ->
+          if Map.has_key?(acc, key), do: Map.put(acc, key, value), else: acc
+
+        _other, acc ->
+          acc
+      end)
+      |> apply_runtime_enabled()
+
+    put_cached_stats(state)
+    {:reply, :ok, state}
   end
 
   defp stats_snapshot(state) do
@@ -321,6 +366,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
     %{
       running: true,
       stale: false,
+      enabled: state.enabled,
       pending: queued + active_tasks,
       pendingFileDeletes: queued_files + active_files,
       pendingDirDeletes: queued_dirs + active_dirs,
@@ -456,6 +502,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   @impl true
+  def handle_info(:drain, %{enabled: false} = state) do
+    {:noreply, %{state | timer_ref: nil, timer_mode: nil, drain_budget: nil}, :hibernate}
+  end
+
   def handle_info(:drain, state) do
     state =
       state
@@ -736,15 +786,19 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp dispatch_workers(state) do
-    state = refresh_storage_volume_limits(state)
-    available = max(state.max_workers - map_size(state.inflight), 0)
-    active_slots = active_task_slots(state)
-    dir_slots = active_dir_slots(state)
-    dir_volume_counts = inflight_dir_volume_counts(state)
+    if state.enabled do
+      state = refresh_storage_volume_limits(state)
+      available = max(state.max_workers - map_size(state.inflight), 0)
+      active_slots = active_task_slots(state)
+      dir_slots = active_dir_slots(state)
+      dir_volume_counts = inflight_dir_volume_counts(state)
 
-    state
-    |> dispatch_next(available, active_slots, dir_slots, dir_volume_counts)
-    |> finish_drain_batch()
+      state
+      |> dispatch_next(available, active_slots, dir_slots, dir_volume_counts)
+      |> finish_drain_batch()
+    else
+      %{state | drain_budget: nil}
+    end
   end
 
   defp dispatch_next(state, available, _active_slots, _dir_slots, _dir_volume_counts)
@@ -1063,6 +1117,20 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp enqueue_failed_tasks(state, tasks) when is_list(tasks) do
     Enum.reduce(tasks, state, &enqueue_failed_task(&2, &1))
+  end
+
+  defp apply_runtime_enabled(%{enabled: false} = state) do
+    state
+    |> cancel_timer()
+    |> Map.put(:drain_budget, nil)
+  end
+
+  defp apply_runtime_enabled(%{enabled: true} = state) do
+    if map_size(state.tasks) > 0 and map_size(state.inflight) == 0 do
+      schedule_drain(state)
+    else
+      state
+    end
   end
 
   defp task_key(type, path), do: {type, Path.expand(path)}
@@ -2104,19 +2172,23 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp valid_task?(_task), do: false
 
   defp schedule_drain(state) do
-    {delay_ms, mode} = drain_schedule(state)
+    if state.enabled do
+      {delay_ms, mode} = drain_schedule(state)
 
-    cond do
-      is_nil(state.timer_ref) ->
-        put_drain_timer(state, delay_ms, mode)
+      cond do
+        is_nil(state.timer_ref) ->
+          put_drain_timer(state, delay_ms, mode)
 
-      mode == :fast and state.timer_mode != :fast ->
-        state
-        |> cancel_timer()
-        |> put_drain_timer(delay_ms, mode)
+        mode == :fast and state.timer_mode != :fast ->
+          state
+          |> cancel_timer()
+          |> put_drain_timer(delay_ms, mode)
 
-      true ->
-        state
+        true ->
+          state
+      end
+    else
+      cancel_timer(state)
     end
   end
 
@@ -2220,10 +2292,23 @@ defmodule SesameDvr.Retention.DeleteQueue do
     |> normalize_int(default, min)
   end
 
+  defp option_bool(opts, key, env_key, default) do
+    opts
+    |> Keyword.get(key, configured_bool(env_key, default))
+    |> normalize_bool(default)
+  end
+
   defp configured_int(env_key, default) do
     case env_int(env_name(env_key)) do
       value when is_integer(value) -> value
       nil -> Application.get_env(:sesame_dvr, env_key, default)
+    end
+  end
+
+  defp configured_bool(env_key, default) do
+    case System.get_env(env_name(env_key)) do
+      nil -> Application.get_env(:sesame_dvr, env_key, default)
+      value -> normalize_bool(value, default)
     end
   end
 
@@ -2257,4 +2342,11 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp normalize_int(_value, default, min), do: max(default, min)
+
+  defp normalize_bool(value, _default) when is_boolean(value), do: value
+
+  defp normalize_bool(value, _default) when is_binary(value),
+    do: value in ["1", "true", "TRUE", "yes", "YES"]
+
+  defp normalize_bool(_value, default), do: default
 end

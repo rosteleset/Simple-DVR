@@ -1000,22 +1000,11 @@
   }
 
   function applySystemFeatures() {
-    const visible = runtimeDebugEnabled();
-    if (els.runtimeTuningDetails) els.runtimeTuningDetails.hidden = !visible;
-    if (!visible) {
-      state.runtimeTuning = null;
-      renderRuntimeTuning();
-    }
+    if (els.runtimeTuningDetails) els.runtimeTuningDetails.hidden = false;
   }
 
   async function loadRuntimeTuning() {
     await loadSystemFeatures();
-    if (!runtimeDebugEnabled()) {
-      state.runtimeTuning = null;
-      renderRuntimeTuning();
-      return;
-    }
-
     const data = await api("/api/system/runtime-tuning");
     state.runtimeTuning = data && data.runtimeTuning ? data.runtimeTuning : null;
     renderRuntimeTuning();
@@ -1023,10 +1012,6 @@
 
   async function saveRuntimeTuning(event) {
     event.preventDefault();
-    if (!runtimeDebugEnabled()) {
-      throw new Error("Debug diagnostics are disabled");
-    }
-
     const values = runtimeTuningPayload();
     if (Object.keys(values).length === 0) {
       throw new Error(tr("runtimeTuningNoChanges", "Нет изменённых runtime-настроек"));
@@ -1046,10 +1031,6 @@
   }
 
   async function resetRuntimeTuning() {
-    if (!runtimeDebugEnabled()) {
-      throw new Error("Debug diagnostics are disabled");
-    }
-
     if (!window.confirm(tr("confirmResetRuntimeTuning", "Сбросить временные runtime-настройки?"))) return;
     state.runtimeTuningBusy = true;
     renderRuntimeTuningBusy();

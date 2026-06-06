@@ -153,37 +153,25 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   def runtime_tuning(conn) do
-    if SesameDvr.debug_enabled?() do
-      ControllerHelpers.send_json(conn, 200, %{runtimeTuning: RuntimeTuning.snapshot()})
-    else
-      send_debug_disabled(conn)
-    end
+    ControllerHelpers.send_json(conn, 200, %{runtimeTuning: RuntimeTuning.snapshot()})
   end
 
   def update_runtime_tuning(conn) do
-    if SesameDvr.debug_enabled?() do
-      with {:ok, params, conn} <- read_json_body(conn),
-           {:ok, runtime_tuning} <- RuntimeTuning.update(params) do
-        ControllerHelpers.send_json(conn, 200, %{runtimeTuning: runtime_tuning})
-      else
-        {:error, :invalid_json, conn} ->
-          ControllerHelpers.send_json(conn, 400, %{error: "invalid_json"})
-
-        {:error, reason} ->
-          send_runtime_tuning_error(conn, reason)
-      end
+    with {:ok, params, conn} <- read_json_body(conn),
+         {:ok, runtime_tuning} <- RuntimeTuning.update(params) do
+      ControllerHelpers.send_json(conn, 200, %{runtimeTuning: runtime_tuning})
     else
-      send_debug_disabled(conn)
+      {:error, :invalid_json, conn} ->
+        ControllerHelpers.send_json(conn, 400, %{error: "invalid_json"})
+
+      {:error, reason} ->
+        send_runtime_tuning_error(conn, reason)
     end
   end
 
   def reset_runtime_tuning(conn) do
-    if SesameDvr.debug_enabled?() do
-      {:ok, runtime_tuning} = RuntimeTuning.reset()
-      ControllerHelpers.send_json(conn, 200, %{runtimeTuning: runtime_tuning})
-    else
-      send_debug_disabled(conn)
-    end
+    {:ok, runtime_tuning} = RuntimeTuning.reset()
+    ControllerHelpers.send_json(conn, 200, %{runtimeTuning: runtime_tuning})
   end
 
   def orphan_archives(conn) do
@@ -443,7 +431,7 @@ defmodule SesameDvr.Web.SystemController do
   defp send_debug_disabled(conn) do
     ControllerHelpers.send_json(conn, 404, %{
       error: "debug_disabled",
-      message: "Set SESAME_DVR_DEBUG_ENABLED=1 to enable debug diagnostics and runtime tuning"
+      message: "Enable debug diagnostics in Runtime tuning or set SESAME_DVR_DEBUG_ENABLED=1"
     })
   end
 

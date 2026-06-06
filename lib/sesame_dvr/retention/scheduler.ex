@@ -50,6 +50,12 @@ defmodule SesameDvr.Retention.Scheduler do
     :exit, _reason -> %{status: "unavailable"}
   end
 
+  def update_runtime(updates, timeout \\ 2_000) when is_map(updates) do
+    GenServer.call(__MODULE__, {:update_runtime, updates}, timeout)
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   @impl true
   def init(_state) do
     # Cleanup runs in short-lived Task processes so dashboard metrics stay
@@ -57,17 +63,19 @@ defmodule SesameDvr.Retention.Scheduler do
     # owned by this long-lived scheduler; otherwise every task destroys the
     # cache on exit and the next tick rereads VolumeIndex/CameraIndex files.
     Cleaner.ensure_retention_catalog_cache!()
-    schedule_tick_ms(startup_delay_ms())
 
-    {:ok,
-     %{
-       catchup_count: 0,
-       retention_cursor: @startup_random_cursor,
-       last_timelapse_cleanup_mono: nil,
-       last_started_mono: nil,
-       last_finished_mono: nil,
-       last_metrics: %{status: "pending"}
-     }}
+    state = %{
+      enabled: true,
+      timer_ref: nil,
+      catchup_count: 0,
+      retention_cursor: @startup_random_cursor,
+      last_timelapse_cleanup_mono: nil,
+      last_started_mono: nil,
+      last_finished_mono: nil,
+      last_metrics: %{status: "pending"}
+    }
+
+    {:ok, schedule_tick_ms(state, startup_delay_ms())}
   end
 
   @impl true
@@ -75,12 +83,30 @@ defmodule SesameDvr.Retention.Scheduler do
     {:reply, current_metrics(state), state}
   end
 
+  def handle_call({:update_runtime, updates}, _from, state) when is_map(updates) do
+    enabled = Map.get(updates, :enabled, state.enabled) == true
+
+    state =
+      state
+      |> Map.put(:enabled, enabled)
+      |> apply_enabled_change(enabled)
+      |> Map.put(:last_metrics, runtime_enabled_metrics(state, enabled))
+
+    {:reply, :ok, state}
+  end
+
   @impl true
   def handle_info(:tick, %{running_ref: ref} = state) when is_reference(ref) do
-    {:noreply, state}
+    {:noreply, %{state | timer_ref: nil}}
+  end
+
+  def handle_info(:tick, %{enabled: false} = state) do
+    {:noreply, state |> Map.put(:timer_ref, nil) |> put_disabled_metrics()}
   end
 
   def handle_info(:tick, state) do
+    state = %{state | timer_ref: nil}
+
     case start_tick_task(state) do
       {:ok, %Task{} = task} ->
         # Retention cleanup can spend seconds in index/catalog/delete planning on
@@ -94,28 +120,39 @@ defmodule SesameDvr.Retention.Scheduler do
 
       {:error, reason} ->
         Logger.warning("retention cleanup task start failed reason=#{inspect(reason)}")
-        schedule_tick_ms(@default_catchup_delay_ms)
 
-        {:noreply,
-         state
-         |> Map.put(:last_metrics, %{status: "error", error: inspect(reason)})
-         |> Map.delete(:running_ref)
-         |> Map.delete(:running_pid)
-         |> Map.delete(:running_started_mono)}
+        state =
+          state
+          |> Map.put(:last_metrics, %{status: "error", error: inspect(reason), enabled: true})
+          |> Map.delete(:running_ref)
+          |> Map.delete(:running_pid)
+          |> Map.delete(:running_started_mono)
+          |> schedule_tick_ms(@default_catchup_delay_ms)
+
+        {:noreply, state}
     end
   end
 
   @impl true
-  def handle_info({ref, {:ok, next_delay_ms, next_state, metrics}}, %{running_ref: ref}) do
+  def handle_info({ref, {:ok, next_delay_ms, next_state, metrics}}, %{running_ref: ref} = state) do
     Process.demonitor(ref, [:flush])
-    schedule_tick_ms(next_delay_ms)
 
-    {:noreply,
-     next_state
-     |> Map.put(:last_metrics, metrics)
-     |> Map.delete(:running_ref)
-     |> Map.delete(:running_pid)
-     |> Map.delete(:running_started_mono)}
+    state =
+      next_state
+      |> Map.put(:enabled, Map.get(state, :enabled, true))
+      |> Map.put(:last_metrics, Map.put(metrics, :enabled, Map.get(state, :enabled, true)))
+      |> Map.delete(:running_ref)
+      |> Map.delete(:running_pid)
+      |> Map.delete(:running_started_mono)
+
+    state =
+      if state.enabled do
+        schedule_tick_ms(state, next_delay_ms)
+      else
+        put_disabled_metrics(state)
+      end
+
+    {:noreply, state}
   end
 
   def handle_info({ref, {:ok, _next_delay_ms, _next_state, _metrics}}, state)
@@ -125,14 +162,22 @@ defmodule SesameDvr.Retention.Scheduler do
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{running_ref: ref} = state) do
     Logger.warning("retention cleanup task failed reason=#{inspect(reason)}")
-    schedule_tick_ms(@default_catchup_delay_ms)
 
-    {:noreply,
-     state
-     |> Map.put(:last_metrics, %{status: "error", error: inspect(reason)})
-     |> Map.delete(:running_ref)
-     |> Map.delete(:running_pid)
-     |> Map.delete(:running_started_mono)}
+    state =
+      state
+      |> Map.put(:last_metrics, %{status: "error", error: inspect(reason), enabled: state.enabled})
+      |> Map.delete(:running_ref)
+      |> Map.delete(:running_pid)
+      |> Map.delete(:running_started_mono)
+
+    state =
+      if state.enabled do
+        schedule_tick_ms(state, @default_catchup_delay_ms)
+      else
+        put_disabled_metrics(state)
+      end
+
+    {:noreply, state}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, state) when is_reference(ref) do
@@ -153,6 +198,7 @@ defmodule SesameDvr.Retention.Scheduler do
       state
       |> Map.get(:last_metrics, %{status: "pending"})
       |> Map.put(:status, "running")
+      |> Map.put(:enabled, Map.get(state, :enabled, true))
 
     case Map.get(state, :running_started_mono) do
       started_at when is_integer(started_at) ->
@@ -164,7 +210,45 @@ defmodule SesameDvr.Retention.Scheduler do
   end
 
   defp current_metrics(state) do
-    Map.get(state, :last_metrics, %{status: "pending"})
+    state
+    |> Map.get(:last_metrics, %{status: "pending"})
+    |> Map.put_new(:enabled, Map.get(state, :enabled, true))
+  end
+
+  defp apply_enabled_change(state, false) do
+    cancel_timer(state)
+  end
+
+  defp apply_enabled_change(%{enabled: true, running_ref: ref} = state, true)
+       when is_reference(ref),
+       do: state
+
+  defp apply_enabled_change(%{enabled: true} = state, true) do
+    if is_nil(Map.get(state, :timer_ref)) do
+      schedule_tick_ms(state, 0)
+    else
+      state
+    end
+  end
+
+  defp runtime_enabled_metrics(state, true) do
+    metrics = Map.get(state, :last_metrics, %{status: "pending"})
+
+    if Map.get(metrics, :status) == "disabled" do
+      %{status: "pending", enabled: true}
+    else
+      Map.put(metrics, :enabled, true)
+    end
+  end
+
+  defp runtime_enabled_metrics(state, false) do
+    state
+    |> Map.get(:last_metrics, %{status: "pending"})
+    |> Map.merge(%{status: "disabled", enabled: false, nextCleanupDelayMs: nil})
+  end
+
+  defp put_disabled_metrics(state) do
+    Map.put(state, :last_metrics, runtime_enabled_metrics(state, false))
   end
 
   defp start_tick_task(state) do
@@ -1155,7 +1239,17 @@ defmodule SesameDvr.Retention.Scheduler do
 
   defp cleanup_interval_ms(_interval_minutes), do: 5 * 60 * 1_000
 
-  defp schedule_tick_ms(delay_ms) when is_integer(delay_ms) and delay_ms >= 0 do
-    Process.send_after(self(), :tick, delay_ms)
+  defp schedule_tick_ms(%{enabled: false} = state, _delay_ms), do: cancel_timer(state)
+
+  defp schedule_tick_ms(state, delay_ms) when is_integer(delay_ms) and delay_ms >= 0 do
+    state = cancel_timer(state)
+    %{state | timer_ref: Process.send_after(self(), :tick, delay_ms)}
+  end
+
+  defp cancel_timer(%{timer_ref: nil} = state), do: state
+
+  defp cancel_timer(%{timer_ref: timer_ref} = state) do
+    _ = Process.cancel_timer(timer_ref)
+    %{state | timer_ref: nil}
   end
 end

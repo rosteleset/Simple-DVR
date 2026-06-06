@@ -3,17 +3,21 @@ defmodule SesameDvr.RuntimeTuningTest do
 
   alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Retention.DeleteQueue
+  alias SesameDvr.Retention.Scheduler
   alias SesameDvr.RuntimeTuning
   alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.VolumeIndexMaterializer
 
   setup do
     env_keys = [
+      "SESAME_DVR_DEBUG_ENABLED",
       "SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK"
     ]
 
     old_env = Map.new(env_keys, &{&1, System.get_env(&1)})
     old_app_env = Application.fetch_env(:sesame_dvr, :retention_volume_cleanup_concurrency)
+    ensure_retention_scheduler_started()
+    old_scheduler_state = :sys.get_state(Scheduler, 2_000)
     old_delete_queue_state = :sys.get_state(DeleteQueue, 2_000)
     old_camera_materializer_state = :sys.get_state(CameraIndexMaterializer, 2_000)
     old_volume_materializer_state = :sys.get_state(VolumeIndexMaterializer, 2_000)
@@ -21,9 +25,11 @@ defmodule SesameDvr.RuntimeTuningTest do
     on_exit(fn ->
       RuntimeTuning.reset()
       restore_app_env(:retention_volume_cleanup_concurrency, old_app_env)
+      replace_state_if_running(Scheduler, old_scheduler_state)
       :sys.replace_state(DeleteQueue, fn _state -> old_delete_queue_state end)
       :sys.replace_state(CameraIndexMaterializer, fn _state -> old_camera_materializer_state end)
       :sys.replace_state(VolumeIndexMaterializer, fn _state -> old_volume_materializer_state end)
+      _ = Scheduler.update_runtime(%{}, 2_000)
       _ = CameraIndexMaterializer.update_runtime(%{}, 2_000)
       _ = VolumeIndexMaterializer.update_runtime(%{}, 2_000)
 
@@ -34,6 +40,20 @@ defmodule SesameDvr.RuntimeTuningTest do
     end)
 
     :ok
+  end
+
+  defp ensure_retention_scheduler_started do
+    case Process.whereis(Scheduler) do
+      nil -> start_supervised!({Scheduler, []})
+      pid -> pid
+    end
+  end
+
+  defp replace_state_if_running(server, old_state) do
+    case Process.whereis(server) do
+      nil -> :ok
+      _pid -> :sys.replace_state(server, fn _state -> old_state end)
+    end
   end
 
   test "patches delete queue state without restarting the queue" do
@@ -58,6 +78,81 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert {:ok, reset_snapshot} = RuntimeTuning.reset()
     refute reset_snapshot.resetAvailable
+  end
+
+  test "toggles debug diagnostics through runtime tuning" do
+    System.put_env("SESAME_DVR_DEBUG_ENABLED", "1")
+    assert SesameDvr.debug_enabled?()
+
+    assert {:ok, snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "runtimeDiagnostics" => %{"debug_enabled" => false}
+               }
+             })
+
+    refute SesameDvr.debug_enabled?()
+
+    assert %{value: false, source: "runtime_env"} =
+             field(snapshot, "runtimeDiagnostics", "debug_enabled")
+
+    assert {:ok, snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "runtimeDiagnostics" => %{"debug_enabled" => true}
+               }
+             })
+
+    assert SesameDvr.debug_enabled?()
+
+    assert %{value: true, source: "env"} =
+             field(snapshot, "runtimeDiagnostics", "debug_enabled")
+  end
+
+  test "toggles background workers through runtime tuning" do
+    if is_nil(Process.whereis(Scheduler)) do
+      start_supervised!({Scheduler, []})
+    end
+
+    assert {:ok, snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "retentionScheduler" => %{"enabled" => false},
+                 "deleteQueue" => %{"enabled" => false},
+                 "archiveCatalogQueue" => %{"enabled" => false},
+                 "cameraIndexMaterializer" => %{"enabled" => false},
+                 "volumeIndexMaterializer" => %{"enabled" => false}
+               }
+             })
+
+    assert %{value: false, source: "runtime_state"} =
+             field(snapshot, "retentionScheduler", "enabled")
+
+    assert %{enabled: false} = Scheduler.metrics(2_000)
+    assert %{enabled: false, timer_ref: nil} = :sys.get_state(DeleteQueue, 2_000)
+    assert %{enabled: false} = ArchiveCatalogQueue.stats()
+    assert %{enabled: false, timer_ref: nil} = :sys.get_state(CameraIndexMaterializer, 2_000)
+    assert %{enabled: false, timer_ref: nil} = :sys.get_state(VolumeIndexMaterializer, 2_000)
+
+    assert {:ok, snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "retentionScheduler" => %{"enabled" => true},
+                 "deleteQueue" => %{"enabled" => true},
+                 "archiveCatalogQueue" => %{"enabled" => true},
+                 "cameraIndexMaterializer" => %{"enabled" => true},
+                 "volumeIndexMaterializer" => %{"enabled" => true}
+               }
+             })
+
+    assert %{value: true, source: "runtime_state"} =
+             field(snapshot, "retentionScheduler", "enabled")
+
+    assert %{enabled: true} = Scheduler.metrics(2_000)
+    assert %{enabled: true} = DeleteQueue.stats(2_000)
+    assert %{enabled: true} = ArchiveCatalogQueue.stats()
+    assert %{enabled: true} = CameraIndexMaterializer.stats(2_000)
+    assert %{enabled: true} = VolumeIndexMaterializer.stats(2_000)
   end
 
   test "patches archive catalog queue flush settings across shards" do

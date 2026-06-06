@@ -44,6 +44,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   @default_shard_count 64
   @shard_count_env :archive_catalog_queue_shards
   @runtime_update_keys [
+    :enabled,
     :catalog_flush_delay_ms,
     :catalog_force_flush_ms,
     :catalog_flush_max_updates,
@@ -242,6 +243,12 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        flush_inflight_partial?: false,
        flush_inflight_remaining_updates?: false,
        flush_inflight_started_ms: nil,
+       enabled:
+         option_bool(
+           opts,
+           :enabled,
+           Application.get_env(:sesame_dvr, :archive_catalog_queue_enabled, true)
+         ),
        flush_requested?: false,
        priority_flush_requested?: false,
        flush_waiters: [],
@@ -363,14 +370,19 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
   def handle_cast(:request_flush, state) do
     state =
-      if flush_running?(state) do
-        state
-        |> cancel_timer()
-        |> Map.put(:flush_requested?, true)
-      else
-        state
-        |> cancel_timer()
-        |> maybe_start_catalog_flush()
+      cond do
+        not state.enabled ->
+          cancel_timer(state)
+
+        flush_running?(state) ->
+          state
+          |> cancel_timer()
+          |> Map.put(:flush_requested?, true)
+
+        true ->
+          state
+          |> cancel_timer()
+          |> maybe_start_catalog_flush()
       end
 
     {:noreply, state}
@@ -390,6 +402,9 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   @impl true
   def handle_call(:flush, from, state) do
     cond do
+      not state.enabled ->
+        reply_after_flush(:ok, cancel_timer(state))
+
       not flush_running?(state) and catalog_updates_pending(state.catalog_updates) == 0 ->
         state = cancel_timer(state)
         reply_after_flush(:ok, state)
@@ -475,6 +490,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        volumeIndexTotalMs: state.volume_index_ms_total,
        volumeIndexSkipped: state.volume_index_skipped,
        activeFlushMs: active_flush_ms,
+       enabled: state.enabled,
        catalogFlushMaxUpdates: state.catalog_flush_max_updates,
        catalogFlushShardMaxUpdates: catalog_flush_shard_max_updates(state),
        catalogFlushMaxCameras: state.catalog_flush_max_cameras,
@@ -500,7 +516,9 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     state =
       state
       |> Map.put(:timer_ref, nil)
-      |> maybe_start_catalog_flush()
+      |> then(fn state ->
+        if state.enabled, do: maybe_start_catalog_flush(state), else: state
+      end)
 
     {:noreply, state}
   end
@@ -556,10 +574,17 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       updates
       |> Map.take(@runtime_update_keys)
       |> Enum.reduce(state, fn {key, value}, acc ->
-        if is_integer(value), do: Map.put(acc, key, value), else: acc
+        cond do
+          key == :enabled and is_boolean(value) -> Map.put(acc, key, value)
+          key != :enabled and is_integer(value) -> Map.put(acc, key, value)
+          true -> acc
+        end
       end)
 
     cond do
+      not state.enabled ->
+        cancel_timer(state)
+
       flush_running?(state) ->
         state
 
@@ -760,6 +785,9 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
   defp maybe_start_priority_catalog_flush(state, camera_names) do
     cond do
+      not state.enabled ->
+        state |> cancel_timer() |> Map.put(:priority_flush_requested?, false)
+
       not prioritized_catalog_updates_pending?(
         state.catalog_updates,
         state.catalog_flush_priority_cameras
@@ -865,6 +893,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   end
 
   defp maybe_start_catalog_flush(%{flush_task_ref: ref} = state) when not is_nil(ref), do: state
+
+  defp maybe_start_catalog_flush(%{enabled: false} = state), do: cancel_timer(state)
 
   defp maybe_start_catalog_flush(%{catalog_updates: catalog_updates} = state)
        when map_size(catalog_updates) == 0 do
@@ -1269,18 +1299,23 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   defp catalog_updates_pending(_catalog_updates), do: 0
 
   defp schedule_or_start_catalog_flush(state) do
-    if catalog_flush_threshold_reached?(state) do
-      if flush_running?(state) do
-        state
-        |> cancel_timer()
-        |> Map.put(:flush_requested?, true)
-      else
-        state
-        |> cancel_timer()
-        |> maybe_start_catalog_flush()
-      end
-    else
-      schedule_flush(state, state.catalog_flush_delay_ms)
+    cond do
+      not state.enabled ->
+        cancel_timer(state)
+
+      catalog_flush_threshold_reached?(state) ->
+        if flush_running?(state) do
+          state
+          |> cancel_timer()
+          |> Map.put(:flush_requested?, true)
+        else
+          state
+          |> cancel_timer()
+          |> maybe_start_catalog_flush()
+        end
+
+      true ->
+        schedule_flush(state, state.catalog_flush_delay_ms)
     end
   end
 
@@ -1431,6 +1466,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       priorityFlushRequested: Enum.any?(stats, &Map.get(&1, :priorityFlushRequested, false)),
       catalogFlushPriorityCameras: sum_stats(stats, :catalogFlushPriorityCameras),
       running: Enum.any?(stats, &Map.get(&1, :running, false)),
+      enabled: Enum.all?(stats, &Map.get(&1, :enabled, true)),
       catalogFlushes: sum_stats(stats, :catalogFlushes),
       upsertedHours: sum_stats(stats, :upsertedHours),
       addedHours: sum_stats(stats, :addedHours),
@@ -1499,7 +1535,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   end
 
   defp normalize_shard_stats(%{} = stats), do: stats
-  defp normalize_shard_stats(:ok), do: %{pending: 0, running: true}
+  defp normalize_shard_stats(:ok), do: %{pending: 0, running: true, enabled: true}
   defp normalize_shard_stats(_other), do: %{pending: 0, running: false, error: :bad_stats}
 
   defp sum_stats(stats, key) do
@@ -1649,6 +1685,12 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     |> normalize_int(default, min)
   end
 
+  defp option_bool(opts, key, default) do
+    opts
+    |> Keyword.get(key, default)
+    |> normalize_bool(default)
+  end
+
   defp env_int(name, default) do
     name
     |> System.get_env()
@@ -1712,6 +1754,13 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   end
 
   defp normalize_int(_value, default, min), do: max(default, min)
+
+  defp normalize_bool(value, _default) when is_boolean(value), do: value
+
+  defp normalize_bool(value, _default) when is_binary(value),
+    do: value in ["1", "true", "TRUE", "yes", "YES"]
+
+  defp normalize_bool(_value, default), do: default
 
   defp force_shrink_heap(state) do
     state = cancel_heap_shrink_timer(state)
