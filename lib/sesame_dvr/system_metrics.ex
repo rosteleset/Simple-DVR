@@ -29,7 +29,7 @@ defmodule SesameDvr.SystemMetrics do
   @disk_snapshot_cache_ttl_ms 10_000
   @write_queue_snapshot_timeout_ms 200
   @retention_queue_snapshot_timeout_ms 500
-  @disk_io_scheduler_snapshot_timeout_ms 100
+  @disk_io_scheduler_snapshot_timeout_ms 500
   @timelapse_snapshot_timeout_ms 75
   @live_ingest_activity_window_ms 30_000
   @beam_top_limit 20
