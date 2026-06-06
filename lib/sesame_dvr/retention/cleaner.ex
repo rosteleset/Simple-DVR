@@ -87,10 +87,21 @@ defmodule SesameDvr.Retention.Cleaner do
 
   def retention_catalog_cache_stats do
     values = retention_catalog_cache_counter_values()
-    hits = values.summaryHit + values.hoursHit
-    misses = values.summaryMiss + values.hoursMiss
-    expired = values.summaryExpired + values.hoursExpired
-    lookups = hits + misses + expired
+
+    camera =
+      retention_catalog_cache_lookup_stats(
+        values.summaryHit,
+        values.summaryMiss,
+        values.summaryExpired
+      )
+
+    hours =
+      retention_catalog_cache_lookup_stats(values.hoursHit, values.hoursMiss, values.hoursExpired)
+
+    hits = camera.hits + hours.hits
+    misses = camera.misses + hours.misses
+    expired = camera.expired + hours.expired
+    lookups = camera.lookups + hours.lookups
 
     load_avg_ms =
       if values.loadOk > 0 do
@@ -99,9 +110,18 @@ defmodule SesameDvr.Retention.Cleaner do
         nil
       end
 
+    hours =
+      Map.put(
+        hours,
+        :estimatedSavedMsTotal,
+        estimated_saved_ms_total(values.hoursHit, load_avg_ms)
+      )
+
     values
     |> Map.merge(retention_catalog_cache_table_stats())
     |> Map.merge(%{
+      camera: camera,
+      hours: hours,
       hits: hits,
       misses: misses,
       expired: expired,
@@ -109,8 +129,20 @@ defmodule SesameDvr.Retention.Cleaner do
       hitRatePercent: percent_or_nil(hits, lookups),
       loadAttempts: values.loadOk + values.loadError,
       loadAvgMs: load_avg_ms,
-      estimatedSavedMsTotal: estimated_saved_ms_total(values.hoursHit, load_avg_ms)
+      estimatedSavedMsTotal: hours.estimatedSavedMsTotal
     })
+  end
+
+  defp retention_catalog_cache_lookup_stats(hits, misses, expired) do
+    lookups = hits + misses + expired
+
+    %{
+      hits: hits,
+      misses: misses,
+      expired: expired,
+      lookups: lookups,
+      hitRatePercent: percent_or_nil(hits, lookups)
+    }
   end
 
   defp retention_catalog_cache_counter_values do

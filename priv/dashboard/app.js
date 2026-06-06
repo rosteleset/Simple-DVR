@@ -651,10 +651,26 @@
       diagnosticsSection(
         "Retention catalog cache",
         [
-          ["Hit rate", retentionCatalogCacheHitRateText(catalogCache)],
-          ["Live rate", retentionCatalogCacheRateText(catalogCache, previousCatalogCache, snapshot, previousSnapshot)],
-          ["Summary lookups", retentionCatalogCacheLookupText(catalogCache, "summary")],
-          ["Changed hour cache", retentionCatalogCacheLookupText(catalogCache, "hours")],
+          [
+            "Camera summary cache",
+            retentionCatalogCacheBucketText(
+              catalogCache,
+              previousCatalogCache,
+              snapshot,
+              previousSnapshot,
+              "camera"
+            )
+          ],
+          [
+            "Changed hour cache",
+            retentionCatalogCacheBucketText(
+              catalogCache,
+              previousCatalogCache,
+              snapshot,
+              previousSnapshot,
+              "hours"
+            )
+          ],
           ["Full CameraIndex load", retentionCatalogCacheLoadText(catalogCache)],
           ["Cache size", retentionCatalogCacheSizeText(catalogCache)],
           ["Prune", retentionCatalogCachePruneText(catalogCache)]
@@ -1233,46 +1249,51 @@
     ].filter(Boolean).join(" · ");
   }
 
-  function retentionCatalogCacheHitRateText(cache) {
-    if (!cache) return "-";
-    return [
-      cache.hitRatePercent != null ? formatPercent(cache.hitRatePercent) : null,
-      `${formatCount(cache.hits)} hits`,
-      `${formatCount(cache.misses)} misses`,
-      cache.expired != null ? `${formatCount(cache.expired)} expired` : null,
-      cache.lookups != null ? `${formatCount(cache.lookups)} lookups` : null
-    ].filter(Boolean).join(" · ");
+  function retentionCatalogCacheBucket(cache, bucket) {
+    if (!cache) return {};
+    if (cache[bucket]) return cache[bucket];
+    if (bucket === "camera") {
+      return {
+        hits: cache.summaryHit,
+        misses: cache.summaryMiss,
+        expired: cache.summaryExpired
+      };
+    }
+    return {
+      hits: cache.hoursHit,
+      misses: cache.hoursMiss,
+      expired: cache.hoursExpired,
+      estimatedSavedMsTotal: cache.estimatedSavedMsTotal
+    };
   }
 
-  function retentionCatalogCacheRateText(cache, previousCache, snapshot, previousSnapshot) {
+  function retentionCatalogCacheBucketText(cache, previousCache, snapshot, previousSnapshot, bucket) {
+    if (!cache) return "-";
+    const stats = retentionCatalogCacheBucket(cache, bucket);
     const seconds = elapsedSeconds(snapshot, previousSnapshot);
-    if (!cache || !previousCache || seconds == null) return "wait for next status sample";
-
-    const hitsPerMinute = perMinuteCounterDelta(cache.hits, previousCache.hits, seconds);
-    const hoursHitsPerMinute = perMinuteCounterDelta(cache.hoursHit, previousCache.hoursHit, seconds);
-    const missesPerMinute = perMinuteCounterDelta(cache.misses, previousCache.misses, seconds);
-    const expiredPerMinute = perMinuteCounterDelta(cache.expired, previousCache.expired, seconds);
+    const previousStats = retentionCatalogCacheBucket(previousCache, bucket);
+    const hitsPerMinute =
+      seconds == null ? null : perMinuteCounterDelta(stats.hits, previousStats.hits, seconds);
+    const missesPerMinute =
+      seconds == null ? null : perMinuteCounterDelta(stats.misses, previousStats.misses, seconds);
+    const expiredPerMinute =
+      seconds == null ? null : perMinuteCounterDelta(stats.expired, previousStats.expired, seconds);
     const savedMsPerMinute =
-      hoursHitsPerMinute == null || cache.loadAvgMs == null
+      bucket !== "hours" || hitsPerMinute == null || cache.loadAvgMs == null
         ? null
-        : hoursHitsPerMinute * numberOrNull(cache.loadAvgMs);
+        : hitsPerMinute * numberOrNull(cache.loadAvgMs);
 
     return [
+      stats.hitRatePercent != null ? formatPercent(stats.hitRatePercent) : null,
+      `${formatCount(stats.hits)} hits`,
+      `${formatCount(stats.misses)} misses`,
+      stats.expired != null ? `${formatCount(stats.expired)} expired` : null,
+      stats.lookups != null ? `${formatCount(stats.lookups)} lookups` : null,
       hitsPerMinute != null ? `hits ${formatPerMinute(hitsPerMinute)}` : null,
       missesPerMinute != null ? `miss ${formatPerMinute(missesPerMinute)}` : null,
       expiredPerMinute != null ? `expired ${formatPerMinute(expiredPerMinute)}` : null,
       savedMsPerMinute != null ? `saved ${formatMsPerMinute(savedMsPerMinute)}` : null
     ].filter(Boolean).join(" · ") || "-";
-  }
-
-  function retentionCatalogCacheLookupText(cache, prefix) {
-    if (!cache) return "-";
-    const capitalized = prefix === "summary" ? "summary" : "hours";
-    return [
-      `${formatCount(cache[`${capitalized}Hit`])} hits`,
-      `${formatCount(cache[`${capitalized}Miss`])} misses`,
-      `${formatCount(cache[`${capitalized}Expired`])} expired`
-    ].join(" · ");
   }
 
   function retentionCatalogCacheLoadText(cache) {

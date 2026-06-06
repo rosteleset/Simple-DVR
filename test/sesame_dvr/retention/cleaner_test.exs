@@ -732,6 +732,8 @@ defmodule SesameDvr.Retention.CleanerTest do
     first_stats = Cleaner.retention_catalog_cache_stats()
     assert first_stats.summaryHit >= 1
     assert first_stats.hoursMiss >= 1
+    assert first_stats.camera.hits >= 1
+    assert first_stats.hours.misses >= 1
     assert first_stats.loadOk >= 1
     assert first_stats.cameraEntries == 0
     assert first_stats.hourEntries == 1
@@ -744,10 +746,15 @@ defmodule SesameDvr.Retention.CleanerTest do
     second_stats = Cleaner.retention_catalog_cache_stats()
     assert second_stats.summaryHit > first_stats.summaryHit
     assert second_stats.hoursHit > first_stats.hoursHit
+    assert second_stats.camera.hits > first_stats.camera.hits
+    assert second_stats.hours.hits > first_stats.hours.hits
     assert second_stats.hits > first_stats.hits
     assert second_stats.lookups > first_stats.lookups
     assert is_number(second_stats.hitRatePercent)
+    assert is_number(second_stats.camera.hitRatePercent)
+    assert is_number(second_stats.hours.hitRatePercent)
     assert second_stats.loadAvgMs >= 0
+    assert second_stats.hours.estimatedSavedMsTotal >= 0
     assert second_stats.estimatedSavedMsTotal >= 0
   end
 
