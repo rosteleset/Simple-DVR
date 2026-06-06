@@ -97,6 +97,7 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "ingestCpuPercent",
                  "ingestNativeThreadCpuCorePercent",
                  "ingestNativeThreadCpuPercent",
+                 "ingestNativeThreadCpuTimeJiffies",
                  "ingestNativeThreadStreams",
                  "ingestProcessCpuCorePercent",
                  "ingestProcessCpuPercent",
@@ -235,6 +236,9 @@ defmodule SesameDvr.SystemMetricsHistory do
     storage_pressure = storage_pressure(disks, retention)
     logical_cores = map_value(ingest_profile, :logicalCores) || map_value(cpu, :logicalCores)
     cpu_percent = cpu_percent(cpu, previous_sample)
+    ingest_native_thread_cpu_sample = ingest_native_thread_cpu_sample(snapshot)
+    ingest_native_thread_cpu_time = map_value(ingest_native_thread_cpu_sample, :cpu_time_jiffies)
+    ingest_native_thread_count = map_value(ingest_native_thread_cpu_sample, :thread_count)
 
     beam_cpu_time =
       map_value(snapshot, :beamCpuTimeJiffies) ||
@@ -265,10 +269,15 @@ defmodule SesameDvr.SystemMetricsHistory do
     beam_cpu_percent = cpu_core_to_host_percent(beam_cpu_core_percent, logical_cores)
     onvif_cpu_percent = cpu_core_to_host_percent(onvif_cpu_core_percent, logical_cores)
     nginx_cpu_percent = cpu_core_to_host_percent(nginx_cpu_core_percent, logical_cores)
-    ingest_cpu_percent = ingest_cpu_percent(ingest_profile, cpu)
 
     ingest_native_thread_cpu_core_percent =
-      get_in_map(ingest_profile, [:summary, :nativeThreadCpuPercent])
+      process_cpu_core_percent(
+        ingest_native_thread_cpu_time,
+        map_value(previous_sample, :ingestNativeThreadCpuTimeJiffies),
+        get_in_map(cpu, [:aggregate, :total]),
+        map_value(previous_sample, :cpuTotal),
+        logical_cores
+      )
 
     ingest_process_cpu_core_percent = get_in_map(ingest_profile, [:summary, :processCpuPercent])
 
@@ -278,18 +287,24 @@ defmodule SesameDvr.SystemMetricsHistory do
     ingest_process_cpu_percent =
       cpu_core_to_host_percent(ingest_process_cpu_core_percent, logical_cores)
 
+    ingest_cpu_core_percent =
+      sum_cpu_core_percent([
+        ingest_native_thread_cpu_core_percent,
+        ingest_process_cpu_core_percent
+      ])
+
+    ingest_cpu_percent = cpu_core_to_host_percent(ingest_cpu_core_percent, logical_cores)
+
     service_beam_other_cpu_percent =
-      service_other_cpu_percent(
-        service_cpu_percent(beam_cpu_percent, ingest_process_cpu_percent, ingest_cpu_percent),
-        ingest_cpu_percent
-      )
+      service_other_cpu_percent(beam_cpu_percent, ingest_native_thread_cpu_percent)
 
     beam_other_cpu_percent =
       service_component_without(service_beam_other_cpu_percent, onvif_cpu_percent)
 
     service_cpu_percent =
       service_cpu_percent([
-        ingest_cpu_percent,
+        ingest_native_thread_cpu_percent,
+        ingest_process_cpu_percent,
         onvif_cpu_percent,
         beam_other_cpu_percent
       ])
@@ -360,13 +375,15 @@ defmodule SesameDvr.SystemMetricsHistory do
       nginxCpuCorePercent: nginx_cpu_core_percent,
       nginxCpuTimeJiffies: nginx_cpu_time,
       ingestCpuPercent: ingest_cpu_percent,
-      ingestCpuCorePercent: ingest_cpu_core_percent(ingest_profile),
+      ingestCpuCorePercent: ingest_cpu_core_percent,
       ingestNativeThreadCpuPercent: ingest_native_thread_cpu_percent,
       ingestNativeThreadCpuCorePercent: ingest_native_thread_cpu_core_percent,
+      ingestNativeThreadCpuTimeJiffies: ingest_native_thread_cpu_time,
       ingestProcessCpuPercent: ingest_process_cpu_percent,
       ingestProcessCpuCorePercent: ingest_process_cpu_core_percent,
       ingestRunningStreams: get_in_map(ingest_profile, [:summary, :runningStreams]),
-      ingestSampledCpuStreams: get_in_map(ingest_profile, [:summary, :sampledCpuStreams]),
+      ingestSampledCpuStreams:
+        ingest_native_thread_count || get_in_map(ingest_profile, [:summary, :sampledCpuStreams]),
       ingestNativeThreadStreams: get_in_map(ingest_profile, [:summary, :nativeThreadStreams]),
       ingestProcessStreams: get_in_map(ingest_profile, [:summary, :processStreams]),
       ingestUnknownCpuStreams: get_in_map(ingest_profile, [:summary, :unknownCpuStreams]),
@@ -953,6 +970,7 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingestCpuPercent: nil,
         ingestNativeThreadCpuCorePercent: nil,
         ingestNativeThreadCpuPercent: nil,
+        ingestNativeThreadCpuTimeJiffies: nil,
         ingestNativeThreadStreams: nil,
         ingestProcessCpuCorePercent: nil,
         ingestProcessCpuPercent: nil,
@@ -1094,9 +1112,6 @@ defmodule SesameDvr.SystemMetricsHistory do
     usage = get_in_map(cpu, [:aggregate, :usagePercent])
 
     cond do
-      is_number(usage) ->
-        usage
-
       is_map(previous) ->
         total = get_in_map(cpu, [:aggregate, :total])
         busy = get_in_map(cpu, [:aggregate, :busy])
@@ -1109,20 +1124,12 @@ defmodule SesameDvr.SystemMetricsHistory do
           |> clamp(0, 100)
         end
 
+      is_number(usage) ->
+        usage
+
       true ->
         nil
     end
-  end
-
-  defp ingest_cpu_core_percent(ingest_profile) do
-    get_in_map(ingest_profile, [:summary, :totalCpuPercent])
-  end
-
-  defp ingest_cpu_percent(ingest_profile, cpu) do
-    total_cpu_percent = ingest_cpu_core_percent(ingest_profile)
-    logical_cores = map_value(ingest_profile, :logicalCores) || map_value(cpu, :logicalCores)
-
-    cpu_core_to_host_percent(total_cpu_percent, logical_cores)
   end
 
   defp cpu_core_to_host_percent(total_cpu_percent, logical_cores) do
@@ -1173,23 +1180,6 @@ defmodule SesameDvr.SystemMetricsHistory do
        ),
        do: nil
 
-  defp service_cpu_percent(beam_cpu_percent, ingest_process_cpu_percent, ingest_cpu_percent) do
-    cond do
-      is_number(beam_cpu_percent) or is_number(ingest_process_cpu_percent) ->
-        [beam_cpu_percent, ingest_process_cpu_percent]
-        |> Enum.filter(&is_number/1)
-        |> Enum.sum()
-        |> Kernel.max(if(is_number(ingest_cpu_percent), do: ingest_cpu_percent, else: 0))
-        |> clamp(0, 100)
-
-      is_number(ingest_cpu_percent) ->
-        ingest_cpu_percent
-
-      true ->
-        nil
-    end
-  end
-
   defp service_cpu_percent(components) when is_list(components) do
     values = Enum.filter(components, &is_number/1)
 
@@ -1215,6 +1205,15 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp service_component_without(value, _subtract), do: value
+
+  defp sum_cpu_core_percent(values) when is_list(values) do
+    values = Enum.filter(values, &is_number/1)
+
+    case values do
+      [] -> nil
+      _values -> Enum.sum(values)
+    end
+  end
 
   defp ingest_avg_ms_per_second(ingest_profile, total_key) do
     total = number_value(get_in_map(ingest_profile, [:summary, total_key]))
@@ -1276,7 +1275,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp history_ingest_profile do
-    IngestProfiler.profile(include_cpu: :cached, include_streams: false)
+    IngestProfiler.profile(include_cpu: false, include_streams: false)
   rescue
     error ->
       Logger.warning("System metrics history ingest sample failed: #{Exception.message(error)}")
@@ -1284,6 +1283,27 @@ defmodule SesameDvr.SystemMetricsHistory do
   catch
     kind, reason ->
       Logger.warning("System metrics history ingest sample failed: #{inspect({kind, reason})}")
+      nil
+  end
+
+  defp ingest_native_thread_cpu_sample(snapshot) do
+    case map_value(snapshot, :ingestNativeThreadCpuSample) do
+      %{} = sample -> sample
+      _other -> IngestProfiler.native_thread_cpu_sample()
+    end
+  rescue
+    error ->
+      Logger.warning(
+        "System metrics history native ingest CPU sample failed: #{Exception.message(error)}"
+      )
+
+      nil
+  catch
+    kind, reason ->
+      Logger.warning(
+        "System metrics history native ingest CPU sample failed: #{inspect({kind, reason})}"
+      )
+
       nil
   end
 

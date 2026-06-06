@@ -10,6 +10,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       cpuTotal: 100,
       cpuBusy: 25,
       beamCpuTimeJiffies: 10,
+      ingestNativeThreadCpuTimeJiffies: 100,
       nginxCpuTimeJiffies: 5,
       rxBytes: 1_000,
       txBytes: 2_000,
@@ -32,6 +33,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       beamCpuTimeJiffies: 40,
       nginxCpuTimeJiffies: 10,
       cpu: %{logicalCores: 4, aggregate: %{total: 200, busy: 75}},
+      ingestNativeThreadCpuSample: %{thread_count: 8, cpu_time_jiffies: 115},
       ingestProfile: %{
         logicalCores: 4,
         summary: %{
@@ -183,6 +185,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.ingestCpuCorePercent == 80.0
     assert sample.ingestNativeThreadCpuPercent == 15.0
     assert sample.ingestNativeThreadCpuCorePercent == 60.0
+    assert sample.ingestNativeThreadCpuTimeJiffies == 115
     assert sample.ingestProcessCpuPercent == 5.0
     assert sample.ingestProcessCpuCorePercent == 20.0
     assert sample.nginxCpuPercent == 5.0
@@ -320,6 +323,51 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.rootDiskPercent == 10.0
     assert sample.dvrDiskPath == "/var/dvr"
     assert sample.dvrDiskPercent == 25.0
+  end
+
+  test "uses synchronized native ingest CPU counters instead of cached profile CPU" do
+    previous = %{
+      unixMs: 1_000,
+      cpuTotal: 1_000,
+      cpuBusy: 200,
+      beamCpuTimeJiffies: 100,
+      ingestNativeThreadCpuTimeJiffies: 40
+    }
+
+    snapshot = %{
+      collectedAt: "1970-01-01T00:01:03Z",
+      beamCpuTimeJiffies: 130,
+      cpu: %{
+        logicalCores: 4,
+        aggregate: %{total: 1_100, busy: 250, usagePercent: 5.0}
+      },
+      ingestNativeThreadCpuSample: %{thread_count: 10, cpu_time_jiffies: 55},
+      ingestProfile: %{
+        logicalCores: 4,
+        summary: %{
+          totalCpuPercent: 360.0,
+          nativeThreadCpuPercent: 340.0,
+          processCpuPercent: nil,
+          runningStreams: 10,
+          sampledCpuStreams: 10
+        }
+      },
+      memory: %{},
+      processes: %{},
+      network: %{interfaces: []},
+      disks: []
+    }
+
+    sample = SystemMetricsHistory.sample_from_snapshot(snapshot, previous)
+
+    assert sample.cpuPercent == 50.0
+    assert sample.ingestCpuCorePercent == 60.0
+    assert sample.ingestCpuPercent == 15.0
+    assert sample.ingestNativeThreadCpuCorePercent == 60.0
+    assert sample.ingestNativeThreadCpuPercent == 15.0
+    assert sample.ingestNativeThreadCpuTimeJiffies == 55
+    assert sample.serviceCpuPercent == 30.0
+    assert sample.hostOtherCpuPercent == 20.0
   end
 
   test "uses aggregated Sesame DVR BEAM CPU time when snapshot includes split services" do

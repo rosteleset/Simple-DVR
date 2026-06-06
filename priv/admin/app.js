@@ -2579,6 +2579,7 @@
   function runtimeTuningField(sectionId, field, section) {
     const label = document.createElement("label");
     label.className = "runtime-tuning-field";
+    if ((field.type || "integer") === "boolean") label.classList.add("is-boolean");
     if (field.error || field.source === "unavailable") label.classList.add("is-unavailable");
 
     const title = document.createElement("span");

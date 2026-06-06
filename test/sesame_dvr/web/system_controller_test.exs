@@ -184,11 +184,11 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert is_map(body["retention"])
   end
 
-  test "runtime tuning API is available only when debug is enabled" do
+  test "runtime tuning API remains available when debug diagnostics are disabled" do
     conn = conn(:get, "/api/system/runtime-tuning") |> Router.call([])
 
-    assert conn.status == 404
-    assert Jason.decode!(conn.resp_body)["error"] == "debug_disabled"
+    assert conn.status == 200
+    assert is_list(Jason.decode!(conn.resp_body)["runtimeTuning"]["sections"])
 
     Application.put_env(:sesame_dvr, :debug_enabled, true)
 

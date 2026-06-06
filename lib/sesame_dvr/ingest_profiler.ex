@@ -311,7 +311,8 @@ defmodule SesameDvr.IngestProfiler do
     )
   end
 
-  defp native_thread_cpu_sample do
+  @doc false
+  def native_thread_cpu_sample do
     System.pid()
     |> beam_task_stats()
     |> Enum.reduce(%{thread_count: 0, cpu_time_jiffies: 0, by_tid: %{}}, fn
