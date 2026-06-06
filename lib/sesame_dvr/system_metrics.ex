@@ -227,6 +227,7 @@ defmodule SesameDvr.SystemMetrics do
       :volumeIndexMaterializer,
       VolumeIndexMaterializer.stats(@retention_queue_snapshot_timeout_ms)
     )
+    |> json_safe()
   rescue
     _error -> %{status: "unavailable"}
   catch

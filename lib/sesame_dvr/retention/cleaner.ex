@@ -1831,7 +1831,7 @@ defmodule SesameDvr.Retention.Cleaner do
         end
 
       :missing ->
-        {:ok, []}
+        :unknown
 
       :unknown ->
         :unknown

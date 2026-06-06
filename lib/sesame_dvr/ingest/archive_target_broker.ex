@@ -850,13 +850,16 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
          hour_index,
          opts
        ) do
+    opts = Keyword.put(opts, :skip_volume_index, true)
+
     HourIndexCache.put_latest(volume_id, hour_path, hour_index, opts)
 
     update = %{
       camera: camera_name,
       hour_key: hour_key,
       hour_path: hour_path,
-      hour_index: Map.take(hour_index, [:generation, :folder_fingerprint, :summary])
+      hour_index: Map.take(hour_index, [:generation, :folder_fingerprint, :summary]),
+      skip_volume_index?: true
     }
 
     Map.update!(result, :hour_updates, &[update | &1])

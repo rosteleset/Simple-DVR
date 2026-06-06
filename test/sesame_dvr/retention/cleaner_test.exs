@@ -31,6 +31,7 @@ defmodule SesameDvr.Retention.CleanerTest do
   setup do
     DiskFlowMetrics.reset!()
     Cleaner.reset_retention_catalog_cache_metrics_for_test()
+    HourIndexCache.clear()
 
     dvr_root =
       Path.join(System.tmp_dir!(), "sms_retention_cleaner_#{System.unique_integer([:positive])}")
@@ -337,8 +338,11 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert after_index_stats.cameraMaterializerEnqueues -
              before_index_stats.cameraMaterializerEnqueues == 1
 
-    assert after_camera_materializer_stats.addedHours -
-             before_camera_materializer_stats.addedHours == 1
+    assert after_camera_materializer_stats.upsertedHours -
+             before_camera_materializer_stats.upsertedHours == 1
+
+    assert after_camera_materializer_stats.updatedHours -
+             before_camera_materializer_stats.updatedHours == 1
 
     assert {:ok, %{segments: segments}} = HourIndex.load(hour_path)
 

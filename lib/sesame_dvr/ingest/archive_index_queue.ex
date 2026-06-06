@@ -194,13 +194,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
     case drain_all(state) do
       {:ok, state} ->
-        case flush_catalog_updates(state) do
-          {:ok, state} ->
-            reply_after_idle(:ok, state)
-
-          {{:error, _reason} = error, state} ->
-            {:reply, error, schedule_catalog_retry(state, state.retry_delay_ms)}
-        end
+        {:ok, state} = flush_catalog_updates(state)
+        reply_after_idle(:ok, state)
 
       {{:error, _reason} = error, state} ->
         state =
@@ -254,20 +249,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     state = %{state | catalog_timer_ref: nil}
     :ok = ArchiveCatalogQueue.request_flush()
 
-    case flush_catalog_updates(state) do
-      {:ok, state} ->
-        noreply_after_idle(state)
-
-      {{:error, reason}, state} ->
-        Logger.warning(
-          "Archive index queue failed to flush global catalog reason=#{inspect(reason)} updates=#{catalog_updates_pending(state.catalog_updates)}"
-        )
-
-        {:noreply,
-         state
-         |> Map.update!(:failures, &(&1 + 1))
-         |> schedule_catalog_retry(state.retry_delay_ms)}
-    end
+    {:ok, state} = flush_catalog_updates(state)
+    noreply_after_idle(state)
   end
 
   def handle_info(:shrink_heap, state) do
@@ -760,19 +743,15 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   defp flush_catalog_updates(%{catalog_updates: catalog_updates} = state) do
     updates = Map.values(catalog_updates)
 
-    case FileContract.flush_archive_catalog_updates(updates) do
-      :ok ->
-        {:ok,
-         %{
-           state
-           | catalog_updates: new_catalog_updates(),
-             catalog_dirty_since_ms: nil,
-             catalog_flushes: state.catalog_flushes + 1
-         }}
+    :ok = FileContract.flush_archive_catalog_updates(updates)
 
-      {:error, _reason} = error ->
-        {error, state}
-    end
+    {:ok,
+     %{
+       state
+       | catalog_updates: new_catalog_updates(),
+         catalog_dirty_since_ms: nil,
+         catalog_flushes: state.catalog_flushes + 1
+     }}
   end
 
   defp pending_catalog_updates(%{catalog_updates: catalog_updates})

@@ -489,8 +489,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     assert stats.flushMsTotal >= stats.lastFlushMs
     assert stats.catalogFlushLockWaitMsTotal >= stats.catalogFlushLockWaitMs
     assert stats.catalogFlushWriteMsTotal >= stats.catalogFlushWriteMs
-    assert stats.materializerEnqueuedCameras == 2
-    assert stats.materializerEnqueuedHours == 2
+    assert stats.cacheUpdatedCameras == 2
+    assert stats.cacheUpdatedHours == 2
     assert stats.cameraIndexFlushes == 0
     assert stats.volumeIndexFlushes == 0
     assert stats.volumeIndexSkipped == 0
@@ -502,10 +502,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
 
     base_writer_id = HourIndex.writer_id_for_volume(volume)
 
-    assert File.exists?(
-             VolumeIndex.path(volume, writer_id: "#{base_writer_id}-retention-materializer")
-           )
-
+    assert File.exists?(VolumeIndex.path(volume, writer_id: base_writer_id))
     refute File.exists?(VolumeIndex.path(volume, writer_id: "#{base_writer_id}-catalog-shard-0"))
 
     on_exit(fn -> File.rm_rf(root) end)
@@ -636,15 +633,20 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     assert %{catalogFlushPriorityCameras: 0, priorityFlushRequested: false} =
              GenServer.call(pid, :stats)
 
-    assert CameraIndex.load(volume, "cam-priority-1") == :error
     assert_camera_index_ready(volume, "cam-priority-2", "2024/06/15/19")
-    assert CameraIndex.load(volume, "cam-priority-3") == :error
 
     on_exit(fn -> File.rm_rf(root) end)
   end
 
   defp tmp_dir do
-    Path.join(System.tmp_dir!(), "sms_archive_index_queue_#{System.unique_integer([:positive])}")
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_archive_index_queue_#{System.unique_integer([:positive])}"
+      )
+
+    File.rm_rf!(root)
+    root
   end
 
   defp restore_system_env({name, nil}), do: System.delete_env(name)

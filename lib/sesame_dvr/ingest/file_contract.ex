@@ -9,7 +9,6 @@ defmodule SesameDvr.Ingest.FileContract do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.Storage.ArchiveStorage
-  alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.RawFileIO
@@ -169,34 +168,12 @@ defmodule SesameDvr.Ingest.FileContract do
   end
 
   def flush_archive_catalog_updates(catalog_updates) when is_list(catalog_updates) do
-    case flush_archive_catalog_updates_with_stats(catalog_updates) do
-      {:ok, _stats} -> :ok
-      {:error, _reason} = error -> error
-    end
+    {:ok, _stats} = flush_archive_catalog_updates_with_stats(catalog_updates)
+    :ok
   end
 
   def flush_archive_catalog_updates_with_stats(catalog_updates) when is_list(catalog_updates) do
-    enqueue_archive_hierarchy_materialization(catalog_updates)
-  end
-
-  defp register_archive_segment_groups(grouped) when is_map(grouped) do
-    Enum.reduce_while(grouped, {:ok, []}, fn {_key, registrations}, {:ok, catalog_updates} ->
-      case register_archive_segment_group(registrations) do
-        {:ok, catalog_update} -> {:cont, {:ok, [catalog_update | catalog_updates]}}
-        {:error, _reason} = error -> {:halt, error}
-        :error -> {:halt, {:error, :archive_index_failed}}
-      end
-    end)
-  end
-
-  defp enqueue_archive_hierarchy_materialization(catalog_updates) when is_list(catalog_updates) do
-    changes = catalog_updates_to_materializer_changes(catalog_updates)
-
-    case CameraIndexMaterializer.enqueue_deferred(changes) do
-      :ok -> {:ok, archive_hierarchy_handoff_stats(changes)}
-      {:error, _reason} = error -> error
-      :error -> {:error, :archive_index_failed}
-    end
+    {:ok, archive_hierarchy_cache_stats(catalog_updates)}
   end
 
   defp empty_archive_hierarchy_stats do
@@ -213,58 +190,42 @@ defmodule SesameDvr.Ingest.FileContract do
       volume_index_max_ms: 0,
       volume_index_ms_total: 0,
       volume_index_skipped: 0,
+      cache_updated_cameras: 0,
+      cache_updated_hours: 0,
       materializer_enqueued_cameras: 0,
       materializer_enqueued_hours: 0
     }
   end
 
-  defp archive_hierarchy_handoff_stats(changes) when is_list(changes) do
-    Enum.reduce(changes, empty_archive_hierarchy_stats(), fn change, stats ->
-      upsert_count = upsert_count(change.upserts)
+  defp archive_hierarchy_cache_stats(catalog_updates) when is_list(catalog_updates) do
+    camera_count =
+      catalog_updates
+      |> Enum.map(&catalog_update_camera_key/1)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+      |> length()
 
-      %{
-        stats
-        | upserted_hours: stats.upserted_hours + upsert_count,
-          materializer_enqueued_cameras: stats.materializer_enqueued_cameras + 1,
-          materializer_enqueued_hours: stats.materializer_enqueued_hours + upsert_count,
-          volume_index_skipped:
-            stats.volume_index_skipped + if(change.skip_volume_index?, do: 1, else: 0)
-      }
-    end)
+    %{
+      empty_archive_hierarchy_stats()
+      | upserted_hours: length(catalog_updates),
+        cache_updated_cameras: camera_count,
+        cache_updated_hours: length(catalog_updates)
+    }
   end
 
-  defp upsert_count(upserts) when is_list(upserts), do: length(upserts)
-  defp upsert_count(upserts) when is_map(upserts), do: map_size(upserts)
-  defp upsert_count(_upserts), do: 0
+  defp catalog_update_camera_key(%{target: %{volume_id: volume_id, camera: camera}})
+       when is_binary(volume_id) and is_binary(camera),
+       do: {volume_id, camera}
 
-  defp catalog_updates_to_materializer_changes(catalog_updates) when is_list(catalog_updates) do
-    catalog_updates
-    |> Enum.reverse()
-    |> Enum.group_by(fn %{target: target} ->
-      {target.volume_id, target.volume.root, target.camera}
-    end)
-    |> Enum.map(fn {_camera_key, updates} ->
-      [%{target: %{volume: %Volume{} = volume, camera: camera}} | _] = updates
-      opts = updates |> List.first() |> Map.get(:opts, [])
-      base_writer_id = HourIndex.writer_id_for_volume(volume)
+  defp catalog_update_camera_key(_update), do: nil
 
-      %{
-        volume: volume,
-        camera: camera,
-        writer_id: Keyword.get(opts, :writer_id, base_writer_id),
-        hour_index_writer_id: Keyword.get(opts, :hour_index_writer_id, base_writer_id),
-        skip_volume_index?: Keyword.get(opts, :skip_volume_index, false),
-        upserts:
-          Enum.map(updates, fn %{target: target, hour_index: hour_index} ->
-            %{
-              camera: target.camera,
-              hour_key: target.hour_key,
-              hour_path: target.hour_path,
-              hour_index: hour_index
-            }
-          end),
-        delete_hours: []
-      }
+  defp register_archive_segment_groups(grouped) when is_map(grouped) do
+    Enum.reduce_while(grouped, {:ok, []}, fn {_key, registrations}, {:ok, catalog_updates} ->
+      case register_archive_segment_group(registrations) do
+        {:ok, catalog_update} -> {:cont, {:ok, [catalog_update | catalog_updates]}}
+        {:error, _reason} = error -> {:halt, error}
+        :error -> {:halt, {:error, :archive_index_failed}}
+      end
     end)
   end
 

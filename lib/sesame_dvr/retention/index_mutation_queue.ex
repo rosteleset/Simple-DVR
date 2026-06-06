@@ -10,7 +10,6 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.FallbackJournal
   alias SesameDvr.Storage.ArchiveStorage
-  alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
 
@@ -105,11 +104,9 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   def stats(timeout), do: stats(timeout: timeout)
 
   defp flush_materializers(timeout, opts) do
-    if Keyword.get(opts, :cascade_materializers, false) do
-      CameraIndexMaterializer.flush(timeout: timeout, cascade: true)
-    else
-      :ok
-    end
+    _ = timeout
+    _ = opts
+    :ok
   end
 
   def retention_writer_id_for(%Volume{} = volume, camera) when is_binary(camera) do
@@ -243,6 +240,8 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   def handle_info({:EXIT, pid, reason}, state) when is_pid(pid) do
     {:noreply, maybe_restart_auxiliary_shard(state, pid, reason)}
   end
+
+  def handle_info({:EXIT, _port, :normal}, state), do: {:noreply, state}
 
   defp reply_after_flush(reply, state) do
     state = after_flush(state)
@@ -422,7 +421,6 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
 
   defp do_apply_mutation(%{volume: %Volume{} = volume} = mutation, state) do
     writer_id = retention_writer_id(volume, state.shard_index)
-    base_writer_id = HourIndex.writer_id_for_volume(volume)
 
     # Retention writes through its own shard writer. Tombstones are merged by the
     # read path, so retention never rewrites the ingest writer's hot index file.
@@ -439,11 +437,7 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     with :ok <- tombstone_deleted_segments(mutation.upserts, hour_opts),
          :ok <- cache_latest_hour_states(volume, mutation.upserts, hour_opts),
          :ok <-
-           cache_deleted_hour_states(volume, mutation.camera, mutation.delete_hours, hour_opts),
-         :ok <-
-           CameraIndexMaterializer.enqueue(
-             materializer_change(mutation, writer_id, base_writer_id)
-           ) do
+           cache_deleted_hour_states(volume, mutation.camera, mutation.delete_hours, hour_opts) do
       {:ok,
        %{
          applied_mutations: 1,
@@ -454,34 +448,6 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
          deleted_hours: MapSet.size(mutation.delete_hours)
        }}
     end
-  end
-
-  defp materializer_change(
-         %{
-           volume: %Volume{} = volume,
-           camera: camera,
-           delete_hours: delete_hours,
-           upserts: upserts
-         },
-         writer_id,
-         base_writer_id
-       ) do
-    %{
-      volume: volume,
-      camera: camera,
-      writer_id: writer_id,
-      hour_index_writer_id: base_writer_id,
-      delete_hours: delete_hours,
-      upserts: Enum.map(upserts, &materializer_hour_ref/1)
-    }
-  end
-
-  defp materializer_hour_ref(%{camera: camera, hour_key: hour_key, hour_path: hour_path}) do
-    %{
-      camera: camera,
-      hour_key: hour_key,
-      hour_path: hour_path
-    }
   end
 
   defp empty_diagnostics do
@@ -566,8 +532,16 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
                update,
                opts
              ) do
-          {:ok, hour_index} -> HourIndexCache.put_latest(volume_id, hour_path, hour_index, opts)
-          :skip -> :ok
+          {:ok, hour_index} ->
+            HourIndexCache.put_latest(
+              volume_id,
+              hour_path,
+              hour_index,
+              cache_update_opts(opts, update)
+            )
+
+          :skip ->
+            :ok
         end
 
       _other ->
@@ -605,11 +579,57 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
           _error -> {:ok, Map.fetch!(update, :hour_index)}
         end
 
-      {{:present, _summary_only_hour_index}, _deleted_filenames} ->
-        {:ok, Map.fetch!(update, :hour_index)}
+      {{:present, _summary_only_hour_index}, deleted_filenames} ->
+        if deleted_filenames == [] do
+          {:ok, Map.fetch!(update, :hour_index)}
+        else
+          latest_hour_index_after_tombstone_from_disk(
+            hour_path,
+            opts,
+            Map.fetch!(update, :hour_index)
+          )
+        end
 
       {:miss, _deleted_filenames} ->
-        {:ok, Map.fetch!(update, :hour_index)}
+        latest_hour_index_after_tombstone_from_update(camera, hour_key, hour_path, update, opts)
+    end
+  end
+
+  defp latest_hour_index_after_tombstone_from_update(camera, hour_key, hour_path, update, opts) do
+    hour_index = Map.fetch!(update, :hour_index)
+
+    deleted_filenames =
+      update
+      |> Map.get(:deleted_filenames, [])
+      |> List.wrap()
+      |> Enum.filter(&is_binary/1)
+
+    cond do
+      deleted_filenames == [] ->
+        {:ok, hour_index}
+
+      is_list(Map.get(hour_index, :segments)) ->
+        case HourIndex.delete_segments_from_index(
+               camera,
+               hour_key,
+               hour_path,
+               hour_index,
+               deleted_filenames,
+               Keyword.put(opts, :write, false)
+             ) do
+          {:ok, hour_index} -> {:ok, hour_index}
+          _error -> {:ok, hour_index}
+        end
+
+      true ->
+        latest_hour_index_after_tombstone_from_disk(hour_path, opts, hour_index)
+    end
+  end
+
+  defp latest_hour_index_after_tombstone_from_disk(hour_path, opts, fallback) do
+    case HourIndex.load_summary(hour_path, opts) do
+      {:ok, hour_index} -> {:ok, hour_index}
+      :error -> {:ok, fallback}
     end
   end
 
@@ -620,9 +640,13 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     hour_keys
     |> MapSet.to_list()
     |> Enum.each(fn hour_key ->
-      case StorageLayout.hour_dir_for_key(camera_path, hour_key) do
-        {:ok, %{path: hour_path}} ->
-          HourIndexCache.mark_latest_deleted(volume.id, hour_path, opts)
+      case hour_path_for_deleted_key(camera_path, hour_key) do
+        {:ok, hour_path} ->
+          HourIndexCache.mark_latest_deleted(
+            volume.id,
+            hour_path,
+            Keyword.merge(opts, camera: camera, hour_key: hour_key)
+          )
 
         _error ->
           :ok
@@ -633,6 +657,28 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   end
 
   defp cache_deleted_hour_states(_volume, _camera, _hour_keys, _opts), do: :ok
+
+  defp cache_update_opts(opts, %{skip_volume_index?: true}),
+    do: Keyword.put(opts, :skip_volume_index, true)
+
+  defp cache_update_opts(opts, _update), do: opts
+
+  defp hour_path_for_deleted_key(camera_path, hour_key)
+       when is_binary(camera_path) and is_binary(hour_key) do
+    case StorageLayout.hour_dir_for_key(camera_path, hour_key) do
+      {:ok, %{path: hour_path}} ->
+        {:ok, hour_path}
+
+      :error ->
+        if StorageLayout.valid_hour_key?(hour_key) do
+          {:ok, Path.join([camera_path | String.split(hour_key, "/", trim: true)])}
+        else
+          :error
+        end
+    end
+  end
+
+  defp hour_path_for_deleted_key(_camera_path, _hour_key), do: :error
 
   defp retention_writer_id(volume, shard_index) do
     "#{HourIndex.writer_id_for_volume(volume)}-retention-shard-#{shard_index}"

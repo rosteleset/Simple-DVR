@@ -11,10 +11,11 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   alias SesameDvr.Storage.HourIndex
 
   # Hour indexes are written by ArchiveIndexQueue on the ingest path. This queue
-  # only coalesces higher-level hierarchy dirtiness and hands it to autonomous
-  # CameraIndex/VolumeIndex materializers. It must not rewrite upper indexes on
-  # every flush: HourIndex is the durable source of truth, while the hierarchy can
-  # lag and collapse many intermediate changes into one later materialization.
+  # only coalesces HourIndex writes and refreshes HourIndexCache states. The
+  # autonomous CameraIndex/VolumeIndex materializers read those states on their
+  # own schedule. This queue must not rewrite upper indexes on every flush:
+  # HourIndex is the durable source of truth, while the hierarchy can lag and
+  # collapse many intermediate changes into one later materialization.
   # The update threshold is per shard; a value of 1000 means each catalog shard
   # may coalesce 1000 distinct dirty hours before it hands off, not 1000 divided
   # by the shard count.
@@ -23,8 +24,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   @catalog_flush_max_updates 1_000
   @catalog_flush_max_cameras 25
   # VolumeIndex is a volume-level summary used to avoid broad scans. CameraIndex
-  # and HourIndex are the source of truth, so this interval now only controls how
-  # often catalog handoff asks the materializer to propagate volume dirtiness.
+  # and HourIndex are the source of truth, so this interval is retained only for
+  # runtime compatibility with older controls.
   @volume_index_flush_ms 60 * 60 * 1_000
   @retry_delay_ms 5_000
   @catalog_writer_cache_ttl_ms 5 * 60 * 1_000
@@ -247,8 +248,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        upserted_hours: 0,
        added_hours: 0,
        updated_hours: 0,
-       materializer_enqueued_cameras: 0,
-       materializer_enqueued_hours: 0,
+       cache_updated_cameras: 0,
+       cache_updated_hours: 0,
        catalog_flush_delay_ms:
          option_ms(
            opts,
@@ -439,8 +440,10 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        catalogFlushWriteMs: state.last_write_ms,
        catalogFlushWriteMaxMs: state.max_write_ms,
        catalogFlushWriteMsTotal: state.write_ms_total,
-       materializerEnqueuedCameras: state.materializer_enqueued_cameras,
-       materializerEnqueuedHours: state.materializer_enqueued_hours,
+       cacheUpdatedCameras: state.cache_updated_cameras,
+       cacheUpdatedHours: state.cache_updated_hours,
+       materializerEnqueuedCameras: state.cache_updated_cameras,
+       materializerEnqueuedHours: state.cache_updated_hours,
        cameraIndexFlushes: state.camera_index_flushes,
        cameraIndexLastMs: state.camera_index_last_ms,
        cameraIndexMaxMs: state.camera_index_max_ms,
@@ -948,10 +951,9 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
         upserted_hours: state.upserted_hours + stat_int(stats, :upserted_hours),
         added_hours: state.added_hours + stat_int(stats, :added_hours),
         updated_hours: state.updated_hours + stat_int(stats, :updated_hours),
-        materializer_enqueued_cameras:
-          state.materializer_enqueued_cameras + stat_int(stats, :materializer_enqueued_cameras),
-        materializer_enqueued_hours:
-          state.materializer_enqueued_hours + stat_int(stats, :materializer_enqueued_hours)
+        cache_updated_cameras:
+          state.cache_updated_cameras + stat_int(stats, :cache_updated_cameras),
+        cache_updated_hours: state.cache_updated_hours + stat_int(stats, :cache_updated_hours)
       })
 
     cond do
@@ -1446,8 +1448,10 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       catalogFlushWriteMs: max_stats(stats, :catalogFlushWriteMs),
       catalogFlushWriteMaxMs: max_stats(stats, :catalogFlushWriteMaxMs),
       catalogFlushWriteMsTotal: sum_stats(stats, :catalogFlushWriteMsTotal),
-      materializerEnqueuedCameras: sum_stats(stats, :materializerEnqueuedCameras),
-      materializerEnqueuedHours: sum_stats(stats, :materializerEnqueuedHours),
+      cacheUpdatedCameras: sum_stats(stats, :cacheUpdatedCameras),
+      cacheUpdatedHours: sum_stats(stats, :cacheUpdatedHours),
+      materializerEnqueuedCameras: sum_stats(stats, :cacheUpdatedCameras),
+      materializerEnqueuedHours: sum_stats(stats, :cacheUpdatedHours),
       cameraIndexFlushes: sum_stats(stats, :cameraIndexFlushes),
       cameraIndexLastMs: max_stats(stats, :cameraIndexLastMs),
       cameraIndexMaxMs: max_stats(stats, :cameraIndexMaxMs),
