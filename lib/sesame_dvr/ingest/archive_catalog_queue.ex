@@ -23,6 +23,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   @catalog_flush_delay_ms 10 * 60 * 1_000
   @catalog_force_flush_ms 20 * 60 * 1_000
   @catalog_flush_max_updates 1_000
+  @catalog_flush_max_cameras 25
   # VolumeIndex is a volume-level summary used to avoid broad scans. CameraIndex
   # and HourIndex are the source of truth, so compacting this summary every
   # catalog flush only shifts metadata CPU from readers to writers. Keep it
@@ -30,9 +31,11 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   @volume_index_flush_ms 60 * 60 * 1_000
   @retry_delay_ms 5_000
   @catalog_writer_cache_ttl_ms 5 * 60 * 1_000
+  @catalog_flush_priority_max_cameras 2_048
   @catalog_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS"
   @catalog_force_flush_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
   @catalog_flush_max_updates_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_UPDATES"
+  @catalog_flush_max_cameras_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_CAMERAS"
   @volume_index_flush_env "SESAME_DVR_ARCHIVE_INDEX_VOLUME_FLUSH_MS"
   # This queue is intentionally sharded. A 32 MB per-shard idle heap is fine for
   # one process but can leave roughly gigabytes of stale batch terms resident
@@ -46,6 +49,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     :catalog_flush_delay_ms,
     :catalog_force_flush_ms,
     :catalog_flush_max_updates,
+    :catalog_flush_max_cameras,
     :volume_index_flush_ms
   ]
 
@@ -117,6 +121,26 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     end
   end
 
+  def prioritize_cameras(cameras) when is_list(cameras) do
+    camera_names = normalize_priority_camera_names(cameras)
+
+    if camera_names == [] do
+      :ok
+    else
+      case running_shards() do
+        [] ->
+          :ok
+
+        shards ->
+          Enum.each(shards, fn {_index, pid} ->
+            GenServer.cast(pid, {:prioritize_cameras, camera_names})
+          end)
+
+          :ok
+      end
+    end
+  end
+
   def stats(timeout \\ 5_000) do
     case running_shards() do
       [] ->
@@ -181,14 +205,19 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        shard_count: shard_count,
        auxiliary_shards: maybe_start_auxiliary_shards(opts, shard_index, shard_count),
        catalog_updates: %{},
+       catalog_flush_cursor_key: nil,
+       catalog_flush_priority_cameras: [],
        timer_ref: nil,
        dirty_since_ms: nil,
        flush_task_pid: nil,
        flush_task_ref: nil,
        flush_inflight_updates: %{},
        flush_inflight_include_volume_index?: false,
+       flush_inflight_partial?: false,
+       flush_inflight_remaining_updates?: false,
        flush_inflight_started_ms: nil,
        flush_requested?: false,
+       priority_flush_requested?: false,
        flush_waiters: [],
        upserted_hours: 0,
        added_hours: 0,
@@ -212,6 +241,13 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
            opts,
            :catalog_flush_max_updates,
            env_int(@catalog_flush_max_updates_env, @catalog_flush_max_updates),
+           0
+         ),
+       catalog_flush_max_cameras:
+         option_ms(
+           opts,
+           :catalog_flush_max_cameras,
+           env_int(@catalog_flush_max_cameras_env, @catalog_flush_max_cameras),
            0
          ),
        volume_index_flush_ms: volume_index_flush_ms,
@@ -291,6 +327,17 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     {:noreply, state}
   end
 
+  def handle_cast({:prioritize_cameras, cameras}, state) do
+    camera_names = normalize_priority_camera_names(cameras)
+
+    state =
+      state
+      |> append_catalog_flush_priority_cameras(camera_names)
+      |> maybe_start_priority_catalog_flush(camera_names)
+
+    {:noreply, state}
+  end
+
   @impl true
   def handle_call(:flush, from, state) do
     cond do
@@ -312,6 +359,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   def handle_call(:stats, _from, state) do
     pending = catalog_updates_pending(state.catalog_updates)
     active_pending = catalog_updates_pending(state.flush_inflight_updates)
+    pending_cameras = catalog_updates_camera_count(state.catalog_updates)
+    active_cameras = catalog_updates_camera_count(state.flush_inflight_updates)
     active_flush_ms = active_flush_ms(state)
     now_ms = System.monotonic_time(:millisecond)
 
@@ -322,8 +371,13 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        pending: pending + active_pending,
        queuedPending: pending,
        activeFlushPending: active_pending,
+       pendingCameras: pending_cameras + active_cameras,
+       queuedPendingCameras: pending_cameras,
+       activeFlushCameras: active_cameras,
        flushRunning: flush_running?(state),
        flushRequested: state.flush_requested?,
+       priorityFlushRequested: state.priority_flush_requested?,
+       catalogFlushPriorityCameras: length(state.catalog_flush_priority_cameras),
        running: true,
        catalogFlushes: state.flushes,
        catalogFlushDelayMs: state.catalog_flush_delay_ms,
@@ -349,6 +403,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        activeFlushMs: active_flush_ms,
        catalogFlushMaxUpdates: state.catalog_flush_max_updates,
        catalogFlushShardMaxUpdates: catalog_flush_shard_max_updates(state),
+       catalogFlushMaxCameras: state.catalog_flush_max_cameras,
+       catalogFlushShardMaxCameras: catalog_flush_shard_max_cameras(state),
        volumeIndexFlushMs: state.volume_index_flush_ms,
        lastVolumeIndexFlushMs: state.last_volume_index_flush_ms,
        volumeIndexNextDueMs: volume_index_next_due_ms(state, now_ms),
@@ -472,6 +528,260 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
   defp catalog_update_camera_key(other), do: {:unknown, :erlang.phash2(other)}
 
+  defp catalog_update_camera_name(%{target: %{camera: camera}}) when is_binary(camera),
+    do: camera
+
+  defp catalog_update_camera_name(_other), do: nil
+
+  defp catalog_camera_key_name({_volume_id, _volume_root, camera}) when is_binary(camera),
+    do: camera
+
+  defp catalog_camera_key_name({_volume_id, camera}) when is_binary(camera), do: camera
+  defp catalog_camera_key_name(_camera_key), do: nil
+
+  defp split_catalog_updates_for_flush(state, catalog_updates) when is_map(catalog_updates) do
+    max_cameras = catalog_flush_shard_max_cameras(state)
+    camera_keys = catalog_updates_camera_keys(catalog_updates)
+    priority_camera_keys = priority_catalog_camera_keys(camera_keys, state)
+    priority_flush? = state.priority_flush_requested? and priority_camera_keys != []
+
+    ordered_camera_keys =
+      if priority_flush? do
+        priority_camera_keys
+      else
+        priority_camera_keys ++
+          (camera_keys
+           |> reject_catalog_camera_keys(priority_camera_keys)
+           |> rotate_catalog_camera_keys(state.catalog_flush_cursor_key))
+      end
+
+    cond do
+      map_size(catalog_updates) == 0 ->
+        {%{}, %{}, state.catalog_flush_cursor_key, false}
+
+      max_cameras <= 0 or length(ordered_camera_keys) <= max_cameras ->
+        selected_camera_keys = ordered_camera_keys
+
+        selected_camera_keys =
+          if selected_camera_keys == [] and not priority_flush?,
+            do: camera_keys,
+            else: selected_camera_keys
+
+        split_catalog_updates_for_camera_keys(
+          catalog_updates,
+          camera_keys,
+          selected_camera_keys,
+          priority_flush?,
+          state.catalog_flush_priority_cameras
+        )
+
+      true ->
+        selected_camera_keys = Enum.take(ordered_camera_keys, max_cameras)
+
+        split_catalog_updates_for_camera_keys(
+          catalog_updates,
+          camera_keys,
+          selected_camera_keys,
+          priority_flush?,
+          state.catalog_flush_priority_cameras
+        )
+    end
+  end
+
+  defp split_catalog_updates_for_camera_keys(
+         catalog_updates,
+         camera_keys,
+         selected_camera_keys,
+         priority_flush?,
+         priority_camera_names
+       ) do
+    selected_camera_key_set = MapSet.new(selected_camera_keys)
+
+    {selected_updates, remaining_updates} =
+      Enum.reduce(catalog_updates, {%{}, %{}}, fn {update_key, update}, {selected, remaining} ->
+        if MapSet.member?(selected_camera_key_set, catalog_update_camera_key(update)) do
+          {Map.put(selected, update_key, update), remaining}
+        else
+          {selected, Map.put(remaining, update_key, update)}
+        end
+      end)
+
+    continue_pending? =
+      catalog_flush_should_continue?(
+        remaining_updates,
+        priority_flush?,
+        priority_camera_names
+      )
+
+    {selected_updates, remaining_updates,
+     next_catalog_flush_cursor_key(camera_keys, selected_camera_keys), continue_pending?}
+  end
+
+  defp catalog_updates_camera_count(catalog_updates) when is_map(catalog_updates) do
+    catalog_updates
+    |> catalog_updates_camera_keys()
+    |> length()
+  end
+
+  defp catalog_updates_camera_count(_catalog_updates), do: 0
+
+  defp catalog_updates_camera_keys(catalog_updates) when is_map(catalog_updates) do
+    catalog_updates
+    |> Map.values()
+    |> Enum.map(&catalog_update_camera_key/1)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  defp priority_catalog_camera_keys(camera_keys, state) do
+    camera_keys_by_name = Enum.group_by(camera_keys, &catalog_camera_key_name/1)
+
+    state.catalog_flush_priority_cameras
+    |> Enum.flat_map(fn camera_name ->
+      camera_keys_by_name
+      |> Map.get(camera_name, [])
+      |> Enum.sort()
+    end)
+    |> Enum.uniq()
+  end
+
+  defp reject_catalog_camera_keys(camera_keys, rejected_camera_keys) do
+    rejected_camera_key_set = MapSet.new(rejected_camera_keys)
+    Enum.reject(camera_keys, &MapSet.member?(rejected_camera_key_set, &1))
+  end
+
+  defp catalog_flush_should_continue?(remaining_updates, priority_flush?, priority_camera_names) do
+    catalog_updates_pending(remaining_updates) > 0 and
+      (not priority_flush? or
+         prioritized_catalog_updates_pending?(remaining_updates, priority_camera_names))
+  end
+
+  defp prioritized_catalog_updates_pending?(catalog_updates, priority_camera_names)
+       when is_map(catalog_updates) and is_list(priority_camera_names) do
+    priority_camera_name_set = MapSet.new(priority_camera_names)
+
+    catalog_updates
+    |> Map.values()
+    |> Enum.any?(fn update ->
+      camera_name = catalog_update_camera_name(update)
+      is_binary(camera_name) and MapSet.member?(priority_camera_name_set, camera_name)
+    end)
+  end
+
+  defp prioritized_catalog_updates_pending?(_catalog_updates, _priority_camera_names), do: false
+
+  defp append_catalog_flush_priority_cameras(state, []), do: state
+
+  defp append_catalog_flush_priority_cameras(state, camera_names) do
+    priority_cameras =
+      state.catalog_flush_priority_cameras
+      |> Kernel.++(camera_names)
+      |> uniq_preserving_order()
+      |> take_last(@catalog_flush_priority_max_cameras)
+
+    %{state | catalog_flush_priority_cameras: priority_cameras}
+  end
+
+  defp maybe_start_priority_catalog_flush(state, []), do: state
+
+  defp maybe_start_priority_catalog_flush(state, camera_names) do
+    cond do
+      not prioritized_catalog_updates_pending?(
+        state.catalog_updates,
+        state.catalog_flush_priority_cameras
+      ) ->
+        drop_catalog_flush_priority_camera_names(state, camera_names)
+
+      flush_running?(state) ->
+        state
+        |> cancel_timer()
+        |> Map.put(:flush_requested?, true)
+        |> Map.put(:priority_flush_requested?, true)
+
+      true ->
+        state
+        |> cancel_timer()
+        |> Map.put(:priority_flush_requested?, true)
+        |> maybe_start_catalog_flush()
+    end
+  end
+
+  defp drop_selected_catalog_flush_priority_cameras(priority_cameras, selected_updates) do
+    selected_camera_names =
+      selected_updates
+      |> Map.values()
+      |> Enum.map(&catalog_update_camera_name/1)
+      |> Enum.filter(&is_binary/1)
+      |> MapSet.new()
+
+    Enum.reject(priority_cameras, &MapSet.member?(selected_camera_names, &1))
+  end
+
+  defp drop_catalog_flush_priority_camera_names(state, camera_names) do
+    camera_name_set = MapSet.new(camera_names)
+
+    %{
+      state
+      | catalog_flush_priority_cameras:
+          Enum.reject(
+            state.catalog_flush_priority_cameras,
+            &MapSet.member?(camera_name_set, &1)
+          )
+    }
+  end
+
+  defp normalize_priority_camera_names(cameras) when is_list(cameras) do
+    cameras
+    |> Enum.flat_map(fn
+      %{name: name} when is_binary(name) -> [name]
+      name when is_binary(name) -> [name]
+      _other -> []
+    end)
+    |> uniq_preserving_order()
+  end
+
+  defp normalize_priority_camera_names(_cameras), do: []
+
+  defp uniq_preserving_order(values) do
+    values
+    |> Enum.reduce({[], MapSet.new()}, fn value, {result, seen} ->
+      if MapSet.member?(seen, value) do
+        {result, seen}
+      else
+        {[value | result], MapSet.put(seen, value)}
+      end
+    end)
+    |> elem(0)
+    |> Enum.reverse()
+  end
+
+  defp take_last(values, max_count)
+       when is_list(values) and is_integer(max_count) and max_count > 0 do
+    count = length(values)
+
+    if count > max_count do
+      Enum.drop(values, count - max_count)
+    else
+      values
+    end
+  end
+
+  defp rotate_catalog_camera_keys(camera_keys, nil), do: camera_keys
+
+  defp rotate_catalog_camera_keys(camera_keys, cursor_key) do
+    {before_cursor, from_cursor} = Enum.split_while(camera_keys, &(&1 < cursor_key))
+    from_cursor ++ before_cursor
+  end
+
+  defp next_catalog_flush_cursor_key([], _selected_camera_keys), do: nil
+  defp next_catalog_flush_cursor_key(_camera_keys, []), do: nil
+
+  defp next_catalog_flush_cursor_key(camera_keys, selected_camera_keys) do
+    last_selected = List.last(selected_camera_keys)
+
+    Enum.find(camera_keys, &(&1 > last_selected)) || List.first(camera_keys)
+  end
+
   defp catalog_update_shard_index(_catalog_update, shard_count) when shard_count <= 1, do: 0
 
   defp catalog_update_shard_index(catalog_update, shard_count) do
@@ -491,10 +801,19 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     now_ms = System.monotonic_time(:millisecond)
     include_volume_index? = volume_index_flush_due?(state, now_ms)
 
+    {flush_updates, remaining_updates, next_cursor_key, continue_pending?} =
+      split_catalog_updates_for_flush(state, catalog_updates)
+
     updates =
-      catalog_updates
+      flush_updates
       |> Map.values()
       |> Enum.map(&put_shard_writer_opts(&1, state, include_volume_index?))
+
+    priority_cameras =
+      drop_selected_catalog_flush_priority_cameras(
+        state.catalog_flush_priority_cameras,
+        flush_updates
+      )
 
     parent = self()
 
@@ -512,13 +831,19 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
     %{
       state
-      | catalog_updates: %{},
-        dirty_since_ms: nil,
+      | catalog_updates: remaining_updates,
+        catalog_flush_cursor_key: next_cursor_key,
+        catalog_flush_priority_cameras: priority_cameras,
+        dirty_since_ms:
+          if(map_size(remaining_updates) > 0, do: state.dirty_since_ms || now_ms, else: nil),
         flush_requested?: false,
+        priority_flush_requested?: false,
         flush_task_pid: pid,
         flush_task_ref: Process.monitor(pid),
-        flush_inflight_updates: catalog_updates,
+        flush_inflight_updates: flush_updates,
         flush_inflight_include_volume_index?: include_volume_index?,
+        flush_inflight_partial?: continue_pending?,
+        flush_inflight_remaining_updates?: map_size(remaining_updates) > 0,
         flush_inflight_started_ms: now_ms
     }
   end
@@ -526,6 +851,9 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   defp finish_catalog_flush(state, :ok), do: finish_catalog_flush(state, {:ok, %{}})
 
   defp finish_catalog_flush(state, {:ok, stats}) do
+    partial? = state.flush_inflight_partial?
+    remaining_updates? = state.flush_inflight_remaining_updates?
+
     state =
       state
       |> cancel_catalog_flush_down()
@@ -536,12 +864,14 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
         flush_task_ref: nil,
         flush_inflight_updates: %{},
         flush_inflight_include_volume_index?: false,
+        flush_inflight_partial?: false,
+        flush_inflight_remaining_updates?: false,
         flush_inflight_started_ms: nil,
         last_volume_index_flush_ms:
           last_volume_index_flush_ms_after_success(
             state.last_volume_index_flush_ms,
             state.flush_inflight_started_ms,
-            state.flush_inflight_include_volume_index?
+            state.flush_inflight_include_volume_index? and not remaining_updates?
           ),
         flushes: state.flushes + 1,
         upserted_hours: state.upserted_hours + stat_int(stats, :upserted_hours),
@@ -550,7 +880,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       })
 
     cond do
-      (state.flush_waiters != [] or state.flush_requested?) and
+      (partial? or state.flush_waiters != [] or state.flush_requested?) and
           catalog_updates_pending(state.catalog_updates) > 0 ->
         state
         |> Map.put(:flush_requested?, false)
@@ -587,6 +917,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
         flush_task_ref: nil,
         flush_inflight_updates: %{},
         flush_inflight_include_volume_index?: false,
+        flush_inflight_partial?: false,
+        flush_inflight_remaining_updates?: false,
         flush_inflight_started_ms: nil,
         flush_requested?: false,
         failures: state.failures + 1
@@ -885,6 +1217,18 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     end
   end
 
+  defp catalog_flush_shard_max_cameras(%{
+         catalog_flush_max_cameras: max_cameras
+       }) do
+    cond do
+      not is_integer(max_cameras) or max_cameras <= 0 ->
+        0
+
+      true ->
+        max_cameras
+    end
+  end
+
   defp schedule_retry(state, delay_ms) do
     schedule_flush(state, delay_ms, force_window?: false)
   end
@@ -995,8 +1339,13 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       pending: sum_stats(stats, :pending),
       queuedPending: sum_stats(stats, :queuedPending),
       activeFlushPending: sum_stats(stats, :activeFlushPending),
+      pendingCameras: sum_stats(stats, :pendingCameras),
+      queuedPendingCameras: sum_stats(stats, :queuedPendingCameras),
+      activeFlushCameras: sum_stats(stats, :activeFlushCameras),
       flushRunning: Enum.any?(stats, &Map.get(&1, :flushRunning, false)),
       flushRequested: Enum.any?(stats, &Map.get(&1, :flushRequested, false)),
+      priorityFlushRequested: Enum.any?(stats, &Map.get(&1, :priorityFlushRequested, false)),
+      catalogFlushPriorityCameras: sum_stats(stats, :catalogFlushPriorityCameras),
       running: Enum.any?(stats, &Map.get(&1, :running, false)),
       catalogFlushes: sum_stats(stats, :catalogFlushes),
       upsertedHours: sum_stats(stats, :upsertedHours),
@@ -1027,6 +1376,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       activeFlushMs: max_stats(stats, :activeFlushMs),
       catalogFlushMaxUpdates: max_stats(stats, :catalogFlushMaxUpdates),
       catalogFlushShardMaxUpdates: max_stats(stats, :catalogFlushShardMaxUpdates),
+      catalogFlushMaxCameras: max_stats(stats, :catalogFlushMaxCameras),
+      catalogFlushShardMaxCameras: max_stats(stats, :catalogFlushShardMaxCameras),
       volumeIndexFlushMs: max_stats(stats, :volumeIndexFlushMs),
       volumeIndexNextDueMs: min_stats(stats, :volumeIndexNextDueMs),
       shards: stats

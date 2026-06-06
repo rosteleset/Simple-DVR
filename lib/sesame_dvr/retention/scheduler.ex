@@ -10,6 +10,7 @@ defmodule SesameDvr.Retention.Scheduler do
   alias SesameDvr.Config.Loader
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Retention.Cleaner
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
@@ -225,6 +226,8 @@ defmodule SesameDvr.Retention.Scheduler do
 
     {archive_report, archive_ms} =
       timed(fn -> Cleaner.cleanup_with_report(latest_config, now_ms, cleanup_opts) end)
+
+    prioritize_archive_catalog_flush(latest_config, cleanup_opts, archive_report)
 
     {preview_report, previews_ms} =
       timed(fn ->
@@ -793,6 +796,45 @@ defmodule SesameDvr.Retention.Scheduler do
 
   defp retention_camera_count(_config), do: 0
 
+  defp prioritize_archive_catalog_flush(config, cleanup_opts, archive_report) do
+    if Map.get(archive_report, :processed_cameras, 0) > 0 do
+      config
+      |> archive_catalog_priority_cameras(cleanup_opts)
+      |> ArchiveCatalogQueue.prioritize_cameras()
+    else
+      :ok
+    end
+  end
+
+  defp archive_catalog_priority_cameras(%Config{cameras: cameras}, cleanup_opts)
+       when is_list(cameras) and is_list(cleanup_opts) do
+    cameras = Enum.filter(cameras, &match?(%Camera{}, &1))
+    total = length(cameras)
+    cursor = cleanup_opts |> Keyword.get(:camera_cursor, 0) |> normalize_priority_cursor(total)
+
+    max_cameras =
+      cleanup_opts |> Keyword.get(:max_cameras) |> normalize_priority_max_cameras(total)
+
+    Enum.slice(cameras, cursor, max_cameras)
+  end
+
+  defp archive_catalog_priority_cameras(_config, _cleanup_opts), do: []
+
+  defp normalize_priority_cursor(cursor, total) when is_integer(cursor) and cursor >= 0 do
+    min(cursor, max(total, 0))
+  end
+
+  defp normalize_priority_cursor(_cursor, _total), do: 0
+
+  defp normalize_priority_max_cameras(nil, total), do: max(total, 1)
+
+  defp normalize_priority_max_cameras(max_cameras, _total)
+       when is_integer(max_cameras) and max_cameras > 0 do
+    max_cameras
+  end
+
+  defp normalize_priority_max_cameras(_max_cameras, total), do: max(total, 1)
+
   defp timelapse_cleanup_opts(opts) do
     opts
     |> Keyword.drop([:camera_cursor, :max_cameras])
@@ -927,6 +969,12 @@ defmodule SesameDvr.Retention.Scheduler do
       do: timelapse_cleanup_due?(state, now_mono)
 
     def timelapse_cleanup_interval_ms_for_test, do: timelapse_cleanup_interval_ms()
+
+    def archive_catalog_priority_camera_names_for_test(config, cleanup_opts) do
+      config
+      |> archive_catalog_priority_cameras(cleanup_opts)
+      |> Enum.map(& &1.name)
+    end
   end
 
   defp delete_backlog_pressure? do

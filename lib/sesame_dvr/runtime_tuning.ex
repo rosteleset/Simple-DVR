@@ -299,6 +299,15 @@ defmodule SesameDvr.RuntimeTuning do
       apply: {:state, ArchiveCatalogQueue}
     },
     %{
+      key: "catalog_flush_max_cameras",
+      label: "Catalog flush max cameras",
+      type: :integer,
+      min: 0,
+      state_key: :catalog_flush_max_cameras,
+      stat_key: :catalogFlushMaxCameras,
+      apply: {:state, ArchiveCatalogQueue}
+    },
+    %{
       key: "catalog_flush_delay_ms",
       label: "Catalog flush delay, ms",
       type: :integer,

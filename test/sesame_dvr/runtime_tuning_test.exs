@@ -61,6 +61,7 @@ defmodule SesameDvr.RuntimeTuningTest do
                "values" => %{
                  "archiveCatalogQueue" => %{
                    "catalog_flush_max_updates" => 7,
+                   "catalog_flush_max_cameras" => 3,
                    "catalog_flush_delay_ms" => 1_234,
                    "catalog_force_flush_ms" => 5_678,
                    "volume_index_flush_ms" => 9_999
@@ -71,12 +72,15 @@ defmodule SesameDvr.RuntimeTuningTest do
     stats = ArchiveCatalogQueue.stats()
     assert stats.catalogFlushMaxUpdates == 7
     assert stats.catalogFlushShardMaxUpdates == 7
+    assert stats.catalogFlushMaxCameras == 3
+    assert stats.catalogFlushShardMaxCameras == 3
     assert stats.catalogFlushDelayMs == 1_234
     assert stats.catalogForceFlushMs == 5_678
     assert stats.volumeIndexFlushMs == 9_999
 
     assert Enum.all?(stats.shards, fn shard ->
              shard.catalogFlushMaxUpdates == 7 and
+               shard.catalogFlushMaxCameras == 3 and
                shard.catalogFlushDelayMs == 1_234 and
                shard.catalogForceFlushMs == 5_678 and
                shard.volumeIndexFlushMs == 9_999
@@ -84,7 +88,7 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert "runtime_state" =
              snapshot
-             |> field("archiveCatalogQueue", "catalog_flush_max_updates")
+             |> field("archiveCatalogQueue", "catalog_flush_max_cameras")
              |> Map.fetch!(:source)
 
     assert {:ok, reset_snapshot} = RuntimeTuning.reset()
@@ -92,6 +96,7 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     restored = ArchiveCatalogQueue.stats()
     assert restored.catalogFlushMaxUpdates == old_stats.catalogFlushMaxUpdates
+    assert restored.catalogFlushMaxCameras == old_stats.catalogFlushMaxCameras
     assert restored.catalogFlushDelayMs == old_stats.catalogFlushDelayMs
     assert restored.catalogForceFlushMs == old_stats.catalogForceFlushMs
     assert restored.volumeIndexFlushMs == old_stats.volumeIndexFlushMs

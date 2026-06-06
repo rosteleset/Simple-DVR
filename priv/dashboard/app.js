@@ -1219,6 +1219,13 @@
       `${formatCount(queue.pending)} total`,
       `${formatCount(queue.queuedPending)} queued`,
       `${formatCount(queue.activeFlushPending)} active flush`,
+      queue.pendingCameras != null ? `${formatCount(queue.pendingCameras)} cameras` : null,
+      queue.activeFlushCameras != null ? `${formatCount(queue.activeFlushCameras)} active cameras` : null,
+      queue.catalogFlushPriorityCameras != null && queue.catalogFlushPriorityCameras > 0
+        ? `priority ${formatCount(queue.catalogFlushPriorityCameras)}`
+        : null,
+      queue.priorityFlushRequested ? "priority requested" : null,
+      queue.catalogFlushShardMaxCameras != null ? `batch ${formatCount(queue.catalogFlushShardMaxCameras)} cameras` : null,
       (queue.flushRunning || (numberOrNull(queue.activeFlushMs) || 0) > 0) ? `active ${formatMs(queue.activeFlushMs)}` : null,
       queue.flushDelayMs != null ? `${formatMs(queue.flushDelayMs)} delay` : null
     ].filter(Boolean).join(" · ");

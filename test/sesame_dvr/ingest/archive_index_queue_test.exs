@@ -401,6 +401,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
              activeFlushMs: 0,
              catalogFlushMaxUpdates: 1_000,
              catalogFlushShardMaxUpdates: 1_000,
+             catalogFlushMaxCameras: 25,
+             catalogFlushShardMaxCameras: 25,
              volumeIndexFlushMs: 3_600_000,
              volumeIndexNextDueMs: next_due_ms
            } = GenServer.call(pid, :stats)
@@ -458,9 +460,12 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
 
     assert %{
              queuedPending: 1,
+             queuedPendingCameras: 1,
              flushRunning: false,
              catalogFlushMaxUpdates: 2,
-             catalogFlushShardMaxUpdates: 2
+             catalogFlushShardMaxUpdates: 2,
+             catalogFlushMaxCameras: 25,
+             catalogFlushShardMaxCameras: 25
            } = GenServer.call(pid, :stats)
 
     assert CameraIndex.load(volume, "cam-threshold-1") == :error
@@ -498,6 +503,137 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     base_writer_id = HourIndex.writer_id_for_volume(volume)
     assert File.exists?(VolumeIndex.path(volume, writer_id: "#{base_writer_id}-catalog"))
     refute File.exists?(VolumeIndex.path(volume, writer_id: "#{base_writer_id}-catalog-shard-0"))
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "catalog queue limits a flush batch by dirty camera count" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 19:45:00Z], :millisecond)
+
+    updates =
+      1..3
+      |> Enum.map(fn index ->
+        camera = %Camera{name: "cam-batch-#{index}", source: "rtsp://example.invalid/#{index}"}
+
+        {:ok, target} =
+          FileContract.archive_segment_target(config, camera, unix_ms,
+            volume: volume,
+            tmp_suffix: camera.name
+          )
+
+        {:ok, ^target} =
+          FileContract.write_archive_segment(target, "segment-#{camera.name}",
+            register_index: false
+          )
+
+        {:ok, [catalog_update]} =
+          FileContract.register_archive_segments(
+            [{target, [segment_duration: 4, segment_metadata: %{duration: 4.0}]}],
+            defer_global_catalog: true
+          )
+
+        catalog_update
+      end)
+
+    {:ok, pid} =
+      ArchiveCatalogQueue.start_link(
+        name: Module.concat(__MODULE__, "CameraBatchQueue#{System.unique_integer([:positive])}"),
+        shard_count: 1,
+        catalog_flush_delay_ms: 60_000,
+        catalog_force_flush_ms: 60_000,
+        catalog_flush_max_updates: 3,
+        catalog_flush_max_cameras: 1
+      )
+
+    GenServer.cast(pid, {:enqueue, updates})
+
+    assert eventually(fn ->
+             case GenServer.call(pid, :stats) do
+               %{catalogFlushes: flushes, pending: 0} when flushes >= 3 -> true
+               _other -> false
+             end
+           end)
+
+    stats = GenServer.call(pid, :stats)
+    assert stats.catalogFlushMaxCameras == 1
+    assert stats.catalogFlushShardMaxCameras == 1
+    assert stats.pendingCameras == 0
+    assert stats.queuedPendingCameras == 0
+    assert stats.activeFlushCameras == 0
+    assert stats.cameraIndexFlushes >= 3
+
+    assert_camera_index_ready(volume, "cam-batch-1", "2024/06/15/19")
+    assert_camera_index_ready(volume, "cam-batch-2", "2024/06/15/19")
+    assert_camera_index_ready(volume, "cam-batch-3", "2024/06/15/19")
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "catalog queue priority flush only drains matching dirty cameras" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy"), segment_duration: 4}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 19:55:00Z], :millisecond)
+
+    updates =
+      1..3
+      |> Enum.map(fn index ->
+        camera = %Camera{name: "cam-priority-#{index}", source: "rtsp://example.invalid/#{index}"}
+
+        {:ok, target} =
+          FileContract.archive_segment_target(config, camera, unix_ms,
+            volume: volume,
+            tmp_suffix: camera.name
+          )
+
+        {:ok, ^target} =
+          FileContract.write_archive_segment(target, "segment-#{camera.name}",
+            register_index: false
+          )
+
+        {:ok, [catalog_update]} =
+          FileContract.register_archive_segments(
+            [{target, [segment_duration: 4, segment_metadata: %{duration: 4.0}]}],
+            defer_global_catalog: true
+          )
+
+        catalog_update
+      end)
+
+    {:ok, pid} =
+      ArchiveCatalogQueue.start_link(
+        name:
+          Module.concat(__MODULE__, "PriorityCatalogQueue#{System.unique_integer([:positive])}"),
+        shard_count: 1,
+        catalog_flush_delay_ms: 60_000,
+        catalog_force_flush_ms: 60_000,
+        catalog_flush_max_updates: 100,
+        catalog_flush_max_cameras: 10
+      )
+
+    GenServer.cast(pid, {:enqueue, updates})
+    Process.sleep(20)
+
+    assert %{queuedPending: 3, catalogFlushes: 0} = GenServer.call(pid, :stats)
+
+    GenServer.cast(pid, {:prioritize_cameras, ["cam-priority-2"]})
+
+    assert eventually(fn ->
+             case GenServer.call(pid, :stats) do
+               %{catalogFlushes: 1, pending: 2, flushRunning: false} -> true
+               _other -> false
+             end
+           end)
+
+    assert %{catalogFlushPriorityCameras: 0, priorityFlushRequested: false} =
+             GenServer.call(pid, :stats)
+
+    assert CameraIndex.load(volume, "cam-priority-1") == :error
+    assert_camera_index_ready(volume, "cam-priority-2", "2024/06/15/19")
+    assert CameraIndex.load(volume, "cam-priority-3") == :error
 
     on_exit(fn -> File.rm_rf(root) end)
   end
