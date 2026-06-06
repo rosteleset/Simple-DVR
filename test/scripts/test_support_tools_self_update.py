@@ -113,6 +113,7 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         self.assertIn("legacy_missing_delete_queue", script)
         self.assertIn("Code.ensure_loaded?(delete_queue)", script)
         self.assertIn("function_exported?(delete_queue, :stats, 1)", script)
+        self.assertNotIn("System.halt(0)", script)
         self.assertIn("current release does not expose DeleteQueue.stats/1", script)
         self.assertIn("running_pid = Map.get(state, :running_pid)", script)
         self.assertIn(

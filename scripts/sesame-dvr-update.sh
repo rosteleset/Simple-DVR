@@ -1193,57 +1193,56 @@ retention_delete_queue_stats_line() {
   code=$(cat <<'ELIXIR'
 delete_queue = SesameDvr.Retention.DeleteQueue
 
-unless Code.ensure_loaded?(delete_queue) and function_exported?(delete_queue, :stats, 1) do
-  IO.puts("legacy_missing_delete_queue")
-  System.halt(0)
-end
+if Code.ensure_loaded?(delete_queue) and function_exported?(delete_queue, :stats, 1) do
+  stats = apply(delete_queue, :stats, [5_000])
 
-stats = apply(delete_queue, :stats, [5_000])
-
-value = fn key ->
-  case Map.get(stats, key) do
-    value when is_integer(value) -> value
-    _other -> 0
-  end
-end
-
-status =
-  case Map.get(stats, :status) do
-    value when is_binary(value) -> value
-    value when is_atom(value) -> Atom.to_string(value)
-    _other -> "ok"
+  value = fn key ->
+    case Map.get(stats, key) do
+      value when is_integer(value) -> value
+      _other -> 0
+    end
   end
 
-planner_running =
-  case Process.whereis(SesameDvr.Retention.Scheduler) do
-    nil ->
-      0
+  status =
+    case Map.get(stats, :status) do
+      value when is_binary(value) -> value
+      value when is_atom(value) -> Atom.to_string(value)
+      _other -> "ok"
+    end
 
-    pid when is_pid(pid) ->
-      try do
-        state = :sys.get_state(pid, 5_000)
-        running_pid = Map.get(state, :running_pid)
-        if is_pid(running_pid) and Process.alive?(running_pid), do: 1, else: 0
-      catch
-        :exit, _reason -> 1
-      end
-  end
+  planner_running =
+    case Process.whereis(SesameDvr.Retention.Scheduler) do
+      nil ->
+        0
 
-IO.puts(
-  Enum.join(
-    [
-      value.(:pending),
-      value.(:queuedDeletes),
-      value.(:activeDeletes),
-      value.(:activeDeleteTasks),
-      value.(:activeDirDeletes),
-      value.(:pendingVolumeCount),
-      planner_running,
-      status
-    ],
-    "\t"
+      pid when is_pid(pid) ->
+        try do
+          state = :sys.get_state(pid, 5_000)
+          running_pid = Map.get(state, :running_pid)
+          if is_pid(running_pid) and Process.alive?(running_pid), do: 1, else: 0
+        catch
+          :exit, _reason -> 1
+        end
+    end
+
+  IO.puts(
+    Enum.join(
+      [
+        value.(:pending),
+        value.(:queuedDeletes),
+        value.(:activeDeletes),
+        value.(:activeDeleteTasks),
+        value.(:activeDirDeletes),
+        value.(:pendingVolumeCount),
+        planner_running,
+        status
+      ],
+      "\t"
+    )
   )
-)
+else
+  IO.puts("legacy_missing_delete_queue")
+end
 ELIXIR
 )
 
