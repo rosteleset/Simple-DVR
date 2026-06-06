@@ -2,10 +2,23 @@ defmodule SesameDvr.Camera.RuntimeReconcilerTest do
   use ExUnit.Case, async: true
 
   alias SesameDvr.Camera.RuntimeReconciler
+  alias SesameDvr.Config.Camera
 
   @now_ms 1_780_000_000_000
   @now_unix div(@now_ms, 1_000)
   @threshold 300
+
+  test "archive stale restart only applies to archive-enabled streams" do
+    assert RuntimeReconciler.archive_stale_restart_applicable?(%Camera{
+             name: "archive",
+             archive_enabled: true
+           })
+
+    refute RuntimeReconciler.archive_stale_restart_applicable?(%Camera{
+             name: "live-only",
+             archive_enabled: false
+           })
+  end
 
   test "does not restart stale archive before ffmpeg has passed the threshold" do
     runtime = runtime_status(uptime: @threshold - 1)

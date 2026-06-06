@@ -150,6 +150,9 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
       archive_stale_restart_threshold(config, camera.name, latest_unix, cycle)
 
     cond do
+      not archive_stale_restart_applicable?(camera) ->
+        cycle
+
       not config.archive_stale_restart_enabled ->
         cycle
 
@@ -176,6 +179,9 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
         |> put_archive_stale_restart_cooldown(camera.name, now_ms)
     end
   end
+
+  @doc false
+  def archive_stale_restart_applicable?(%Camera{} = camera), do: camera.archive_enabled == true
 
   @doc false
   def archive_stale_for_restart?(
