@@ -339,15 +339,33 @@ defmodule SesameDvr.Retention.CleanerTest do
              before_index_stats.cameraMaterializerEnqueues == 1
 
     assert after_camera_materializer_stats.upsertedHours -
-             before_camera_materializer_stats.upsertedHours == 1
+             before_camera_materializer_stats.upsertedHours == 0
 
     assert after_camera_materializer_stats.updatedHours -
-             before_camera_materializer_stats.updatedHours == 1
+             before_camera_materializer_stats.updatedHours == 0
 
     assert {:ok, %{segments: segments}} = HourIndex.load(hour_path)
 
     assert segments |> Enum.map(& &1.filename) |> MapSet.new() ==
              MapSet.new([Path.basename(retained), Path.basename(extra_retained)])
+
+    assert {:ok, fresh_hour_index = %{summary: %{count: 2}}} = HourIndex.load_summary(hour_path)
+
+    HourIndexCache.put_latest(volume.id, hour_path, fresh_hour_index,
+      camera: camera.name,
+      hour_key: "2026/04/27/09",
+      io_volume: volume
+    )
+
+    before_camera_materializer_stats = CameraIndexMaterializer.stats()
+    assert :ok = CameraIndexMaterializer.flush()
+    after_camera_materializer_stats = CameraIndexMaterializer.stats()
+
+    assert after_camera_materializer_stats.upsertedHours -
+             before_camera_materializer_stats.upsertedHours == 1
+
+    assert after_camera_materializer_stats.updatedHours -
+             before_camera_materializer_stats.updatedHours == 1
 
     assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
     assert [%{summary: %{count: 2}}] = Map.fetch!(hours, "2026/04/27/09")

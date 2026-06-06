@@ -99,8 +99,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       added_hours: 0,
       updated_hours: 0,
       deleted_hours: 0,
-      fallback_hour_reads: 0,
-      fallback_hour_misses: 0,
       last_flush_ms: 0,
       max_flush_ms: 0,
       flush_ms_total: 0,
@@ -204,8 +202,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       addedHours: state.added_hours,
       updatedHours: state.updated_hours,
       deletedHours: state.deleted_hours,
-      fallbackHourReads: state.fallback_hour_reads,
-      fallbackHourMisses: state.fallback_hour_misses,
+      fallbackHourReads: 0,
+      fallbackHourMisses: 0,
       lastFlushMs: state.last_flush_ms,
       maxFlushMs: state.max_flush_ms,
       flushMsTotal: state.flush_ms_total,
@@ -305,11 +303,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
         )
         |> case do
           {:ok, stats} ->
-            if Map.get(stats, :resolved?, true) do
-              :ok = HourIndexCache.ack_camera_delta(volume_id, camera, delta.generation)
-            end
-
-            {:ok, Map.delete(stats, :resolved?)}
+            :ok = HourIndexCache.ack_camera_delta(volume_id, camera, delta.generation)
+            {:ok, stats}
 
           {:error, _reason} = error ->
             error
@@ -333,16 +328,14 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   defp delta_volume(_delta), do: nil
 
   defp do_apply_delta(%Volume{} = volume, camera, delta) do
-    with {:ok, upserts, delete_hours, resolve_stats, resolved?} <-
+    with {:ok, upserts, delete_hours} <-
            current_hour_changes(volume, camera, delta.entries) do
       action_count = length(upserts) + MapSet.size(delete_hours)
 
       if action_count == 0 do
         {:ok,
          empty_apply_stats()
-         |> Map.merge(resolve_stats)
-         |> Map.put(:materialized_cameras, 1)
-         |> Map.put(:resolved?, resolved?)}
+         |> Map.put(:materialized_cameras, 1)}
       else
         case CameraIndex.apply_hour_changes_with_stats(
                volume,
@@ -354,10 +347,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
           {:ok, _camera_index, stats} ->
             {:ok,
              stats
-             |> Map.merge(resolve_stats)
              |> Map.put(:materialized_cameras, 1)
-             |> Map.put(:enqueued_volume_cameras, 0)
-             |> Map.put(:resolved?, resolved?)}
+             |> Map.put(:enqueued_volume_cameras, 0)}
 
           {:error, _reason} = error ->
             error
@@ -372,32 +363,21 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   defp current_hour_changes(%Volume{} = volume, camera, entries) when is_list(entries) do
     opts = hour_index_summary_opts(volume)
 
-    Enum.reduce_while(entries, {:ok, [], MapSet.new(), empty_resolve_stats(), true}, fn entry,
-                                                                                        {:ok,
-                                                                                         upserts,
-                                                                                         deletes,
-                                                                                         stats,
-                                                                                         resolved?} ->
+    Enum.reduce_while(entries, {:ok, [], MapSet.new()}, fn entry, {:ok, upserts, deletes} ->
       case current_hour_change(volume, camera, entry, opts) do
-        {:ok, upsert, entry_stats} ->
-          {:cont,
-           {:ok, [upsert | upserts], deletes, merge_resolve_stats(stats, entry_stats), resolved?}}
+        {:ok, upsert} ->
+          {:cont, {:ok, [upsert | upserts], deletes}}
 
-        {:deleted, hour_key, entry_stats} ->
-          {:cont,
-           {:ok, upserts, MapSet.put(deletes, hour_key), merge_resolve_stats(stats, entry_stats),
-            resolved?}}
+        {:deleted, hour_key} ->
+          {:cont, {:ok, upserts, MapSet.put(deletes, hour_key)}}
 
-        {:skip, entry_stats} ->
-          {:cont, {:ok, upserts, deletes, merge_resolve_stats(stats, entry_stats), resolved?}}
-
-        {:unresolved, entry_stats} ->
-          {:cont, {:ok, upserts, deletes, merge_resolve_stats(stats, entry_stats), false}}
+        :skip ->
+          {:cont, {:ok, upserts, deletes}}
       end
     end)
     |> case do
-      {:ok, upserts, deletes, stats, resolved?} ->
-        {:ok, Enum.reverse(upserts), deletes, stats, resolved?}
+      {:ok, upserts, deletes} ->
+        {:ok, Enum.reverse(upserts), deletes}
 
       {:error, _reason} = error ->
         error
@@ -411,7 +391,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
          _opts
        )
        when is_binary(volume_id) and is_binary(camera) and is_binary(hour_key) do
-    {:deleted, hour_key, empty_resolve_stats()}
+    {:deleted, hour_key}
   end
 
   defp current_hour_change(
@@ -424,33 +404,18 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
               is_binary(hour_path) do
     case HourIndexCache.latest_state(volume_id, hour_path, opts) do
       {:present, hour_index} ->
-        {:ok, hour_upsert(camera, hour_key, hour_path, hour_index), empty_resolve_stats()}
+        {:ok, hour_upsert(camera, hour_key, hour_path, hour_index)}
 
       :deleted ->
-        {:deleted, hour_key, empty_resolve_stats()}
+        {:deleted, hour_key}
 
       :miss ->
-        current_hour_change_from_disk(camera, hour_key, hour_path, opts)
+        :skip
     end
   end
 
   defp current_hour_change(_volume, _camera, _entry, _opts),
-    do: {:unresolved, empty_resolve_stats()}
-
-  defp current_hour_change_from_disk(camera, hour_key, hour_path, opts) do
-    Logger.warning(
-      "camera index materializer fallback reads HourIndex camera=#{camera} hour_key=#{hour_key} path=#{hour_path}"
-    )
-
-    case HourIndex.load_summary(hour_path, opts) do
-      {:ok, hour_index} ->
-        {:ok, hour_upsert(camera, hour_key, hour_path, hour_index),
-         %{fallback_hour_reads: 1, fallback_hour_misses: 0}}
-
-      :error ->
-        {:skip, %{fallback_hour_reads: 1, fallback_hour_misses: 1}}
-    end
-  end
+    do: :skip
 
   defp hour_upsert(camera, hour_key, hour_path, hour_index) do
     %{
@@ -514,8 +479,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     |> Map.update!(:added_hours, &(&1 + Map.get(stats, :added_hours, 0)))
     |> Map.update!(:updated_hours, &(&1 + Map.get(stats, :updated_hours, 0)))
     |> Map.update!(:deleted_hours, &(&1 + Map.get(stats, :deleted_hours, 0)))
-    |> Map.update!(:fallback_hour_reads, &(&1 + Map.get(stats, :fallback_hour_reads, 0)))
-    |> Map.update!(:fallback_hour_misses, &(&1 + Map.get(stats, :fallback_hour_misses, 0)))
     |> Map.put(:last_flush_ms, elapsed_ms)
     |> Map.update!(:max_flush_ms, &max(&1, elapsed_ms))
     |> Map.update!(:flush_ms_total, &(&1 + elapsed_ms))
@@ -554,8 +517,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       added_hours: 0,
       updated_hours: 0,
       deleted_hours: 0,
-      fallback_hour_reads: 0,
-      fallback_hour_misses: 0,
       camera_index_load_last_ms: 0,
       camera_index_build_last_ms: 0,
       camera_index_encode_last_ms: 0,
@@ -573,8 +534,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       added_hours: sum_stat(left, right, :added_hours),
       updated_hours: sum_stat(left, right, :updated_hours),
       deleted_hours: sum_stat(left, right, :deleted_hours),
-      fallback_hour_reads: sum_stat(left, right, :fallback_hour_reads),
-      fallback_hour_misses: sum_stat(left, right, :fallback_hour_misses),
       camera_index_load_last_ms: Map.get(right, :camera_index_load_last_ms, 0),
       camera_index_build_last_ms: Map.get(right, :camera_index_build_last_ms, 0),
       camera_index_encode_last_ms: Map.get(right, :camera_index_encode_last_ms, 0),
@@ -585,15 +544,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp sum_stat(left, right, key), do: Map.get(left, key, 0) + Map.get(right, key, 0)
-
-  defp empty_resolve_stats, do: %{fallback_hour_reads: 0, fallback_hour_misses: 0}
-
-  defp merge_resolve_stats(left, right) do
-    %{
-      fallback_hour_reads: sum_stat(left, right, :fallback_hour_reads),
-      fallback_hour_misses: sum_stat(left, right, :fallback_hour_misses)
-    }
-  end
 
   defp normalize_changes(changes) when is_list(changes),
     do: Enum.flat_map(changes, &normalize_change/1)

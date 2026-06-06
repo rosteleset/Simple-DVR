@@ -1371,7 +1371,14 @@ defmodule SesameDvr.Retention.Cleaner do
        ) do
     cutoff_ms = max(now_ms - retention_ms, 0)
 
-    case retention_catalog_summary_hour_dirs(catalog, volume, camera_name, base_dir, cutoff_ms) do
+    case retention_catalog_summary_hour_dirs(
+           catalog,
+           volume,
+           camera_name,
+           base_dir,
+           cutoff_ms,
+           filesystem_fallback?
+         ) do
       {:ok, hour_dirs} ->
         hour_dirs
 
@@ -1787,7 +1794,14 @@ defmodule SesameDvr.Retention.Cleaner do
   defp positive_count?(value) when is_integer(value), do: value > 0
   defp positive_count?(_value), do: false
 
-  defp retention_catalog_summary_hour_dirs(catalog, volume, camera_name, base_dir, cutoff_ms) do
+  defp retention_catalog_summary_hour_dirs(
+         catalog,
+         volume,
+         camera_name,
+         base_dir,
+         cutoff_ms,
+         filesystem_fallback?
+       ) do
     deleted_hour_keys = retention_catalog_deleted_hour_keys(catalog, camera_name)
 
     case retention_catalog_camera_summary(catalog, camera_name) do
@@ -1831,7 +1845,7 @@ defmodule SesameDvr.Retention.Cleaner do
         end
 
       :missing ->
-        :unknown
+        if filesystem_fallback?, do: :unknown, else: {:ok, []}
 
       :unknown ->
         :unknown

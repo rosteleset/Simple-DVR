@@ -524,113 +524,24 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     Enum.each(upserts, fn
       %{camera: camera, hour_key: hour_key, hour_path: hour_path, hour_index: hour_index} = update
       when is_binary(volume_id) and is_binary(hour_path) and is_map(hour_index) ->
-        case latest_hour_index_after_tombstone(
-               volume_id,
-               camera,
-               hour_key,
-               hour_path,
-               update,
-               opts
-             ) do
-          {:ok, hour_index} ->
-            HourIndexCache.put_latest(
-              volume_id,
-              hour_path,
-              hour_index,
-              cache_update_opts(opts, update)
-            )
+        hour_index =
+          hour_index
+          |> Map.put_new(:camera, camera)
+          |> Map.put_new(:hour_key, hour_key)
+          |> Map.put_new(:hour_path, hour_path)
 
-          :skip ->
-            :ok
-        end
+        HourIndexCache.put_latest(
+          volume_id,
+          hour_path,
+          hour_index,
+          cache_update_opts(opts, update)
+        )
 
       _other ->
         :ok
     end)
 
     :ok
-  end
-
-  defp latest_hour_index_after_tombstone(volume_id, camera, hour_key, hour_path, update, opts) do
-    deleted_filenames =
-      update
-      |> Map.get(:deleted_filenames, [])
-      |> List.wrap()
-      |> Enum.filter(&is_binary/1)
-
-    case {HourIndexCache.latest_state(volume_id, hour_path, opts), deleted_filenames} do
-      {:deleted, _deleted_filenames} ->
-        :skip
-
-      {{:present, latest_hour_index}, []} ->
-        {:ok, latest_hour_index}
-
-      {{:present, %{segments: segments} = latest_hour_index}, deleted_filenames}
-      when is_list(segments) ->
-        case HourIndex.delete_segments_from_index(
-               camera,
-               hour_key,
-               hour_path,
-               latest_hour_index,
-               deleted_filenames,
-               Keyword.put(opts, :write, false)
-             ) do
-          {:ok, hour_index} -> {:ok, hour_index}
-          _error -> {:ok, Map.fetch!(update, :hour_index)}
-        end
-
-      {{:present, _summary_only_hour_index}, deleted_filenames} ->
-        if deleted_filenames == [] do
-          {:ok, Map.fetch!(update, :hour_index)}
-        else
-          latest_hour_index_after_tombstone_from_disk(
-            hour_path,
-            opts,
-            Map.fetch!(update, :hour_index)
-          )
-        end
-
-      {:miss, _deleted_filenames} ->
-        latest_hour_index_after_tombstone_from_update(camera, hour_key, hour_path, update, opts)
-    end
-  end
-
-  defp latest_hour_index_after_tombstone_from_update(camera, hour_key, hour_path, update, opts) do
-    hour_index = Map.fetch!(update, :hour_index)
-
-    deleted_filenames =
-      update
-      |> Map.get(:deleted_filenames, [])
-      |> List.wrap()
-      |> Enum.filter(&is_binary/1)
-
-    cond do
-      deleted_filenames == [] ->
-        {:ok, hour_index}
-
-      is_list(Map.get(hour_index, :segments)) ->
-        case HourIndex.delete_segments_from_index(
-               camera,
-               hour_key,
-               hour_path,
-               hour_index,
-               deleted_filenames,
-               Keyword.put(opts, :write, false)
-             ) do
-          {:ok, hour_index} -> {:ok, hour_index}
-          _error -> {:ok, hour_index}
-        end
-
-      true ->
-        latest_hour_index_after_tombstone_from_disk(hour_path, opts, hour_index)
-    end
-  end
-
-  defp latest_hour_index_after_tombstone_from_disk(hour_path, opts, fallback) do
-    case HourIndex.load_summary(hour_path, opts) do
-      {:ok, hour_index} -> {:ok, hour_index}
-      :error -> {:ok, fallback}
-    end
   end
 
   defp cache_deleted_hour_states(%Volume{} = volume, camera, hour_keys, opts)
