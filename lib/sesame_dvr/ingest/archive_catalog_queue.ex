@@ -301,6 +301,27 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        camera_index_last_ms: 0,
        camera_index_max_ms: 0,
        camera_index_ms_total: 0,
+       camera_index_load_last_ms: 0,
+       camera_index_load_max_ms: 0,
+       camera_index_load_ms_total: 0,
+       camera_index_compact_last_ms: 0,
+       camera_index_compact_max_ms: 0,
+       camera_index_compact_ms_total: 0,
+       camera_index_build_last_ms: 0,
+       camera_index_build_max_ms: 0,
+       camera_index_build_ms_total: 0,
+       camera_index_encode_last_ms: 0,
+       camera_index_encode_max_ms: 0,
+       camera_index_encode_ms_total: 0,
+       camera_index_write_last_ms: 0,
+       camera_index_write_max_ms: 0,
+       camera_index_write_ms_total: 0,
+       camera_index_rename_last_ms: 0,
+       camera_index_rename_max_ms: 0,
+       camera_index_rename_ms_total: 0,
+       camera_index_cache_last_ms: 0,
+       camera_index_cache_max_ms: 0,
+       camera_index_cache_ms_total: 0,
        volume_index_flushes: 0,
        volume_index_last_ms: 0,
        volume_index_max_ms: 0,
@@ -423,6 +444,27 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        cameraIndexLastMs: state.camera_index_last_ms,
        cameraIndexMaxMs: state.camera_index_max_ms,
        cameraIndexTotalMs: state.camera_index_ms_total,
+       cameraIndexLoadMs: state.camera_index_load_last_ms,
+       cameraIndexLoadMaxMs: state.camera_index_load_max_ms,
+       cameraIndexLoadTotalMs: state.camera_index_load_ms_total,
+       cameraIndexCompactMs: state.camera_index_compact_last_ms,
+       cameraIndexCompactMaxMs: state.camera_index_compact_max_ms,
+       cameraIndexCompactTotalMs: state.camera_index_compact_ms_total,
+       cameraIndexBuildMs: state.camera_index_build_last_ms,
+       cameraIndexBuildMaxMs: state.camera_index_build_max_ms,
+       cameraIndexBuildTotalMs: state.camera_index_build_ms_total,
+       cameraIndexEncodeMs: state.camera_index_encode_last_ms,
+       cameraIndexEncodeMaxMs: state.camera_index_encode_max_ms,
+       cameraIndexEncodeTotalMs: state.camera_index_encode_ms_total,
+       cameraIndexWriteMs: state.camera_index_write_last_ms,
+       cameraIndexWriteMaxMs: state.camera_index_write_max_ms,
+       cameraIndexWriteTotalMs: state.camera_index_write_ms_total,
+       cameraIndexRenameMs: state.camera_index_rename_last_ms,
+       cameraIndexRenameMaxMs: state.camera_index_rename_max_ms,
+       cameraIndexRenameTotalMs: state.camera_index_rename_ms_total,
+       cameraIndexCacheMs: state.camera_index_cache_last_ms,
+       cameraIndexCacheMaxMs: state.camera_index_cache_max_ms,
+       cameraIndexCacheTotalMs: state.camera_index_cache_ms_total,
        volumeIndexFlushes: state.volume_index_flushes,
        volumeIndexLastMs: state.volume_index_last_ms,
        volumeIndexMaxMs: state.volume_index_max_ms,
@@ -996,6 +1038,13 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       :camera_index_max_ms,
       :camera_index_ms_total
     )
+    |> record_timing_phase_stats(:camera_index_load, stats)
+    |> record_timing_phase_stats(:camera_index_compact, stats)
+    |> record_timing_phase_stats(:camera_index_build, stats)
+    |> record_timing_phase_stats(:camera_index_encode, stats)
+    |> record_timing_phase_stats(:camera_index_write, stats)
+    |> record_timing_phase_stats(:camera_index_rename, stats)
+    |> record_timing_phase_stats(:camera_index_cache, stats)
     |> record_phase_stats(
       :volume_index_flushes,
       :volume_index_last_ms,
@@ -1011,6 +1060,20 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   end
 
   defp record_catalog_phase_stats(state, _stats), do: state
+
+  defp record_timing_phase_stats(state, prefix, stats) do
+    state_last_key = :"#{prefix}_last_ms"
+    state_max_key = :"#{prefix}_max_ms"
+    state_total_key = :"#{prefix}_ms_total"
+    stats_last_key = :"#{prefix}_last_ms"
+    stats_max_key = :"#{prefix}_max_ms"
+    stats_total_key = :"#{prefix}_ms_total"
+
+    state
+    |> Map.put(state_last_key, stat_int(stats, stats_last_key))
+    |> Map.update!(state_max_key, &max(&1, stat_int(stats, stats_max_key)))
+    |> Map.update!(state_total_key, &(&1 + stat_int(stats, stats_total_key)))
+  end
 
   defp record_single_timing(state, last_key, max_key, total_key, stats, stat_key) do
     elapsed_ms = stat_int(stats, stat_key)
@@ -1397,6 +1460,27 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       cameraIndexLastMs: max_stats(stats, :cameraIndexLastMs),
       cameraIndexMaxMs: max_stats(stats, :cameraIndexMaxMs),
       cameraIndexTotalMs: sum_stats(stats, :cameraIndexTotalMs),
+      cameraIndexLoadMs: max_stats(stats, :cameraIndexLoadMs),
+      cameraIndexLoadMaxMs: max_stats(stats, :cameraIndexLoadMaxMs),
+      cameraIndexLoadTotalMs: sum_stats(stats, :cameraIndexLoadTotalMs),
+      cameraIndexCompactMs: max_stats(stats, :cameraIndexCompactMs),
+      cameraIndexCompactMaxMs: max_stats(stats, :cameraIndexCompactMaxMs),
+      cameraIndexCompactTotalMs: sum_stats(stats, :cameraIndexCompactTotalMs),
+      cameraIndexBuildMs: max_stats(stats, :cameraIndexBuildMs),
+      cameraIndexBuildMaxMs: max_stats(stats, :cameraIndexBuildMaxMs),
+      cameraIndexBuildTotalMs: sum_stats(stats, :cameraIndexBuildTotalMs),
+      cameraIndexEncodeMs: max_stats(stats, :cameraIndexEncodeMs),
+      cameraIndexEncodeMaxMs: max_stats(stats, :cameraIndexEncodeMaxMs),
+      cameraIndexEncodeTotalMs: sum_stats(stats, :cameraIndexEncodeTotalMs),
+      cameraIndexWriteMs: max_stats(stats, :cameraIndexWriteMs),
+      cameraIndexWriteMaxMs: max_stats(stats, :cameraIndexWriteMaxMs),
+      cameraIndexWriteTotalMs: sum_stats(stats, :cameraIndexWriteTotalMs),
+      cameraIndexRenameMs: max_stats(stats, :cameraIndexRenameMs),
+      cameraIndexRenameMaxMs: max_stats(stats, :cameraIndexRenameMaxMs),
+      cameraIndexRenameTotalMs: sum_stats(stats, :cameraIndexRenameTotalMs),
+      cameraIndexCacheMs: max_stats(stats, :cameraIndexCacheMs),
+      cameraIndexCacheMaxMs: max_stats(stats, :cameraIndexCacheMaxMs),
+      cameraIndexCacheTotalMs: sum_stats(stats, :cameraIndexCacheTotalMs),
       volumeIndexFlushes: sum_stats(stats, :volumeIndexFlushes),
       volumeIndexLastMs: max_stats(stats, :volumeIndexLastMs),
       volumeIndexMaxMs: max_stats(stats, :volumeIndexMaxMs),

@@ -687,6 +687,7 @@
           ["Flush timing", writeQueueCatalogFlushText(writeQueue.catalogQueue)],
           ["Flush write", writeQueueCatalogLockText(writeQueue.catalogQueue)],
           ["CameraIndex cost", writeQueueCatalogCameraIndexText(writeQueue.catalogQueue)],
+          ["CameraIndex phases", writeQueueCatalogCameraIndexPhaseText(writeQueue.catalogQueue)],
           ["VolumeIndex cost", writeQueueCatalogVolumeIndexText(writeQueue.catalogQueue)],
           ["Failures", writeQueueFailuresText(writeQueue)]
         ]
@@ -1419,6 +1420,25 @@
       queue.cameraIndexMaxMs != null ? `max ${formatMs(queue.cameraIndexMaxMs)}` : null,
       queue.cameraIndexTotalMs != null ? `total ${formatMs(queue.cameraIndexTotalMs)}` : null
     ].filter(Boolean).join(" · ");
+  }
+
+  function writeQueueCatalogCameraIndexPhaseText(queue) {
+    if (!queue) return "-";
+    const phase = (label, key) => {
+      const last = queue[`cameraIndex${key}Ms`];
+      const max = queue[`cameraIndex${key}MaxMs`];
+      if (last == null && max == null) return null;
+      return `${label} ${formatMs(last)} / max ${formatMs(max)}`;
+    };
+    return [
+      phase("load", "Load"),
+      phase("compact", "Compact"),
+      phase("build", "Build"),
+      phase("encode", "Encode"),
+      phase("write", "Write"),
+      phase("rename", "Rename"),
+      phase("cache", "Cache")
+    ].filter(Boolean).join(" · ") || "-";
   }
 
   function writeQueueCatalogVolumeIndexText(queue) {

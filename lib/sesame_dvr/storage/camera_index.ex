@@ -58,6 +58,15 @@ defmodule SesameDvr.Storage.CameraIndex do
 
   def save(%Volume{} = volume, camera_name, index, opts \\ [])
       when is_binary(camera_name) and is_map(index) do
+    case save_with_stats(volume, camera_name, index, opts) do
+      {:ok, index, _stats} -> {:ok, index}
+      {:error, _reason} = error -> error
+      :error -> :error
+    end
+  end
+
+  defp save_with_stats(%Volume{} = volume, camera_name, index, opts)
+       when is_binary(camera_name) and is_map(index) do
     writer_id = writer_id(volume, opts)
 
     index =
@@ -70,22 +79,54 @@ defmodule SesameDvr.Storage.CameraIndex do
 
     index_path = path(volume, camera_name, writer_id: writer_id)
     tmp_path = RawFileIO.tmp_path(index_path)
+
+    encode_started_ms = monotonic_ms()
     payload = encode(index, Keyword.get(opts, :compression_level, 6))
+    encode_ms = elapsed_ms(encode_started_ms)
 
     with :ok <- IndexWriteBudget.charge(opts, :camera_index, byte_size(payload)),
-         :ok <- write_tmp_index(index_path, tmp_path, payload, opts),
-         :ok <- RawFileIO.rename(tmp_path, index_path, opts),
-         :ok <- maybe_clear_reader_cache(opts) do
-      CameraIndexCache.put(index_path, {:ok, index}, opts)
-      CameraIndexCache.invalidate_dir(Path.dirname(index_path))
-
-      {:ok, index}
+         {:ok, write_ms} <-
+           timed_ok(fn -> write_tmp_index(index_path, tmp_path, payload, opts) end),
+         {:ok, rename_ms} <- timed_ok(fn -> RawFileIO.rename(tmp_path, index_path, opts) end),
+         {:ok, cache_ms} <-
+           timed_ok(fn ->
+             with :ok <- maybe_clear_reader_cache(opts) do
+               CameraIndexCache.put(index_path, {:ok, index}, opts)
+               CameraIndexCache.invalidate_dir(Path.dirname(index_path))
+               :ok
+             end
+           end) do
+      {:ok, index,
+       %{
+         camera_index_encode_last_ms: encode_ms,
+         camera_index_write_last_ms: write_ms,
+         camera_index_rename_last_ms: rename_ms,
+         camera_index_cache_last_ms: cache_ms
+       }}
     else
       {:error, _reason} = error ->
         _ = RawFileIO.rm(tmp_path, opts)
         error
+
+      :error ->
+        _ = RawFileIO.rm(tmp_path, opts)
+        :error
     end
   end
+
+  defp timed_ok(fun) when is_function(fun, 0) do
+    started_ms = monotonic_ms()
+
+    case fun.() do
+      :ok -> {:ok, elapsed_ms(started_ms)}
+      {:error, _reason} = error -> error
+      :error -> :error
+    end
+  end
+
+  defp monotonic_ms, do: System.monotonic_time(:millisecond)
+
+  defp elapsed_ms(started_ms), do: max(monotonic_ms() - started_ms, 0)
 
   def build(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
     camera_path = ArchiveStorage.camera_path(volume, camera_name)
@@ -656,16 +697,22 @@ defmodule SesameDvr.Storage.CameraIndex do
   defp upsert_camera_hours_with_stats(volume, camera_name, updates, opts) do
     started_ms = System.monotonic_time(:millisecond)
 
+    load_started_ms = monotonic_ms()
+
     index =
       case load(volume, camera_name, opts) do
         {:ok, index} -> index
         :error -> empty_index(volume, camera_name, writer_id(volume, opts))
       end
 
+    load_ms = elapsed_ms(load_started_ms)
+
     update_hour_keys =
       updates
       |> Enum.map(& &1.hour_key)
       |> MapSet.new()
+
+    compact_started_ms = monotonic_ms()
 
     index =
       maybe_compact_retention_tombstones(
@@ -675,6 +722,9 @@ defmodule SesameDvr.Storage.CameraIndex do
         update_hour_keys,
         opts
       )
+
+    compact_ms = elapsed_ms(compact_started_ms)
+    build_started_ms = monotonic_ms()
 
     existing_hour_keys =
       index
@@ -717,13 +767,21 @@ defmodule SesameDvr.Storage.CameraIndex do
     stats = %{
       added_hours: update_hour_keys |> MapSet.difference(existing_hour_keys) |> MapSet.size(),
       updated_hours: update_hour_keys |> MapSet.intersection(existing_hour_keys) |> MapSet.size(),
-      upserted_hours: MapSet.size(update_hour_keys)
+      upserted_hours: MapSet.size(update_hour_keys),
+      camera_index_load_last_ms: load_ms,
+      camera_index_compact_last_ms: compact_ms,
+      camera_index_build_last_ms: elapsed_ms(build_started_ms)
     }
 
-    case save(volume, camera_name, index, opts) do
-      {:ok, index} -> {:ok, index, put_upsert_timing(stats, started_ms)}
-      {:error, _reason} = error -> error
-      :error -> :error
+    case save_with_stats(volume, camera_name, index, opts) do
+      {:ok, index, save_stats} ->
+        {:ok, index, stats |> Map.merge(save_stats) |> put_upsert_timing(started_ms)}
+
+      {:error, _reason} = error ->
+        error
+
+      :error ->
+        :error
     end
   end
 
@@ -735,7 +793,28 @@ defmodule SesameDvr.Storage.CameraIndex do
       camera_index_flushes: 0,
       camera_index_last_ms: 0,
       camera_index_max_ms: 0,
-      camera_index_ms_total: 0
+      camera_index_ms_total: 0,
+      camera_index_load_last_ms: 0,
+      camera_index_load_max_ms: 0,
+      camera_index_load_ms_total: 0,
+      camera_index_compact_last_ms: 0,
+      camera_index_compact_max_ms: 0,
+      camera_index_compact_ms_total: 0,
+      camera_index_build_last_ms: 0,
+      camera_index_build_max_ms: 0,
+      camera_index_build_ms_total: 0,
+      camera_index_encode_last_ms: 0,
+      camera_index_encode_max_ms: 0,
+      camera_index_encode_ms_total: 0,
+      camera_index_write_last_ms: 0,
+      camera_index_write_max_ms: 0,
+      camera_index_write_ms_total: 0,
+      camera_index_rename_last_ms: 0,
+      camera_index_rename_max_ms: 0,
+      camera_index_rename_ms_total: 0,
+      camera_index_cache_last_ms: 0,
+      camera_index_cache_max_ms: 0,
+      camera_index_cache_ms_total: 0
     }
   end
 
@@ -747,6 +826,24 @@ defmodule SesameDvr.Storage.CameraIndex do
     |> Map.put(:camera_index_last_ms, elapsed_ms)
     |> Map.put(:camera_index_max_ms, elapsed_ms)
     |> Map.put(:camera_index_ms_total, elapsed_ms)
+    |> put_single_timing_total(:camera_index_load)
+    |> put_single_timing_total(:camera_index_compact)
+    |> put_single_timing_total(:camera_index_build)
+    |> put_single_timing_total(:camera_index_encode)
+    |> put_single_timing_total(:camera_index_write)
+    |> put_single_timing_total(:camera_index_rename)
+    |> put_single_timing_total(:camera_index_cache)
+  end
+
+  defp put_single_timing_total(stats, prefix) do
+    last_key = :"#{prefix}_last_ms"
+    max_key = :"#{prefix}_max_ms"
+    total_key = :"#{prefix}_ms_total"
+    elapsed_ms = int_stat(stats, last_key)
+
+    stats
+    |> Map.put(max_key, elapsed_ms)
+    |> Map.put(total_key, elapsed_ms)
   end
 
   defp maybe_repair_rebuilt_writer_indexes(volume, camera_name, index, opts) do
@@ -925,6 +1022,24 @@ defmodule SesameDvr.Storage.CameraIndex do
       camera_index_max_ms: max_stat(left, right, :camera_index_max_ms),
       camera_index_ms_total: sum_stat(left, right, :camera_index_ms_total)
     }
+    |> merge_timing_stats(left, right, :camera_index_load)
+    |> merge_timing_stats(left, right, :camera_index_compact)
+    |> merge_timing_stats(left, right, :camera_index_build)
+    |> merge_timing_stats(left, right, :camera_index_encode)
+    |> merge_timing_stats(left, right, :camera_index_write)
+    |> merge_timing_stats(left, right, :camera_index_rename)
+    |> merge_timing_stats(left, right, :camera_index_cache)
+  end
+
+  defp merge_timing_stats(acc, left, right, prefix) do
+    last_key = :"#{prefix}_last_ms"
+    max_key = :"#{prefix}_max_ms"
+    total_key = :"#{prefix}_ms_total"
+
+    acc
+    |> Map.put(last_key, last_stat(left, right, last_key, :camera_index_flushes))
+    |> Map.put(max_key, max_stat(left, right, max_key))
+    |> Map.put(total_key, sum_stat(left, right, total_key))
   end
 
   defp sum_stat(left, right, key), do: int_stat(left, key) + int_stat(right, key)

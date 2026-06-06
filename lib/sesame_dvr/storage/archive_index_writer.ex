@@ -218,6 +218,27 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
       camera_index_last_ms: 0,
       camera_index_max_ms: 0,
       camera_index_ms_total: 0,
+      camera_index_load_last_ms: 0,
+      camera_index_load_max_ms: 0,
+      camera_index_load_ms_total: 0,
+      camera_index_compact_last_ms: 0,
+      camera_index_compact_max_ms: 0,
+      camera_index_compact_ms_total: 0,
+      camera_index_build_last_ms: 0,
+      camera_index_build_max_ms: 0,
+      camera_index_build_ms_total: 0,
+      camera_index_encode_last_ms: 0,
+      camera_index_encode_max_ms: 0,
+      camera_index_encode_ms_total: 0,
+      camera_index_write_last_ms: 0,
+      camera_index_write_max_ms: 0,
+      camera_index_write_ms_total: 0,
+      camera_index_rename_last_ms: 0,
+      camera_index_rename_max_ms: 0,
+      camera_index_rename_ms_total: 0,
+      camera_index_cache_last_ms: 0,
+      camera_index_cache_max_ms: 0,
+      camera_index_cache_ms_total: 0,
       volume_index_flushes: 0,
       volume_index_last_ms: 0,
       volume_index_max_ms: 0,
@@ -241,6 +262,24 @@ defmodule SesameDvr.Storage.ArchiveIndexWriter do
       volume_index_ms_total: sum_stat(left, right, :volume_index_ms_total),
       volume_index_skipped: sum_stat(left, right, :volume_index_skipped)
     }
+    |> merge_timing_stats(left, right, :camera_index_load, :camera_index_flushes)
+    |> merge_timing_stats(left, right, :camera_index_compact, :camera_index_flushes)
+    |> merge_timing_stats(left, right, :camera_index_build, :camera_index_flushes)
+    |> merge_timing_stats(left, right, :camera_index_encode, :camera_index_flushes)
+    |> merge_timing_stats(left, right, :camera_index_write, :camera_index_flushes)
+    |> merge_timing_stats(left, right, :camera_index_rename, :camera_index_flushes)
+    |> merge_timing_stats(left, right, :camera_index_cache, :camera_index_flushes)
+  end
+
+  defp merge_timing_stats(acc, left, right, prefix, count_key) do
+    last_key = :"#{prefix}_last_ms"
+    max_key = :"#{prefix}_max_ms"
+    total_key = :"#{prefix}_ms_total"
+
+    acc
+    |> Map.put(last_key, last_stat(left, right, last_key, count_key))
+    |> Map.put(max_key, max_stat(left, right, max_key))
+    |> Map.put(total_key, sum_stat(left, right, total_key))
   end
 
   defp sum_stat(left, right, key), do: int_stat(left, key) + int_stat(right, key)
