@@ -120,6 +120,9 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
       write_last_ms: 0,
       write_max_ms: 0,
       write_ms_total: 0,
+      pending_cameras: 0,
+      pending_volumes: 0,
+      oldest_pending_age_ms: 0,
       last_slice_size: 0,
       last_slice_remaining: 0,
       last_cursor: nil
@@ -197,15 +200,13 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
   end
 
   defp public_stats(state) do
-    pending = HourIndexCache.volume_delta_stats()
-
     %{
       running: true,
       enabled: state.enabled,
-      pending: pending.pending_cameras,
-      pendingVolumes: pending.pending_volumes,
-      pendingCameras: pending.pending_cameras,
-      oldestPendingAgeMs: pending.oldest_pending_age_ms,
+      pending: state.pending_cameras,
+      pendingVolumes: state.pending_volumes,
+      pendingCameras: state.pending_cameras,
+      oldestPendingAgeMs: state.oldest_pending_age_ms,
       flushDelayMs: 0,
       forceFlushMs: 0,
       idleDelayMs: state.idle_delay_ms,
@@ -271,15 +272,16 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
 
   defp flush_candidates(state) do
     targets = candidate_targets()
+    now_ms = monotonic_ms()
     started_ms = monotonic_ms()
-    lag_ms = pending_lag_ms()
+    lag_ms = pending_lag_ms(targets, now_ms)
 
     case apply_candidate_targets(targets) do
       {:ok, stats} ->
         {:ok,
          state
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
-         |> record_slice_stats(length(targets), 0, last_target_cursor(targets))}
+         |> record_slice_stats(length(targets), [], last_target_cursor(targets), now_ms)}
 
       {:error, _reason} = error ->
         {error, state}
@@ -288,19 +290,25 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
 
   defp materialize_slice(state) do
     targets = candidate_targets()
+    now_ms = monotonic_ms()
 
-    {batch, remaining} =
+    {batch, remaining_targets} =
       materializer_slice(targets, state.last_cursor, state.max_cameras_per_slice)
 
     started_ms = monotonic_ms()
-    lag_ms = pending_lag_ms()
+    lag_ms = pending_lag_ms(targets, now_ms)
 
     case apply_candidate_targets(batch) do
       {:ok, stats} ->
         {:ok,
          state
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
-         |> record_slice_stats(length(batch), remaining, last_target_cursor(batch))}
+         |> record_slice_stats(
+           length(batch),
+           remaining_targets,
+           last_target_cursor(batch),
+           now_ms
+         )}
 
       {:error, _reason} = error ->
         {error, state}
@@ -493,8 +501,18 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
     |> Map.update!(total_key, &(&1 + elapsed_ms))
   end
 
-  defp record_slice_stats(state, size, remaining, cursor) do
-    %{state | last_slice_size: size, last_slice_remaining: remaining, last_cursor: cursor}
+  defp record_slice_stats(state, size, remaining_targets, cursor, now_ms) do
+    pending = target_pending_stats(remaining_targets, now_ms)
+
+    %{
+      state
+      | pending_cameras: pending.pending_cameras,
+        pending_volumes: pending.pending_volumes,
+        oldest_pending_age_ms: pending.oldest_pending_age_ms,
+        last_slice_size: size,
+        last_slice_remaining: pending.pending_cameras,
+        last_cursor: cursor
+    }
   end
 
   defp empty_apply_stats do
@@ -525,12 +543,11 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
 
   defp candidate_targets, do: HourIndexCache.volume_delta_keys()
 
-  defp materializer_slice([], _cursor, _limit), do: {[], 0}
+  defp materializer_slice([], _cursor, _limit), do: {[], []}
 
   defp materializer_slice(keys, cursor, limit) do
     ordered = rotate_keys(keys, cursor)
-    batch = Enum.take(ordered, max(limit, 1))
-    {batch, max(length(keys) - length(batch), 0)}
+    Enum.split(ordered, max(limit, 1))
   end
 
   defp rotate_keys(keys, nil), do: keys
@@ -565,11 +582,50 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
     end)
   end
 
-  defp pending_lag_ms, do: HourIndexCache.volume_delta_stats().oldest_pending_age_ms
+  defp pending_lag_ms(targets, now_ms),
+    do: target_pending_stats(targets, now_ms).oldest_pending_age_ms
+
+  defp target_pending_stats(targets, now_ms) when is_list(targets) do
+    Enum.reduce(
+      targets,
+      %{pending_cameras: 0, pending_volumes: MapSet.new(), oldest_pending_age_ms: 0},
+      fn
+        {volume_id, _root, _camera, _generation, queued_ms}, acc ->
+          volumes =
+            if is_binary(volume_id) do
+              MapSet.put(acc.pending_volumes, volume_id)
+            else
+              acc.pending_volumes
+            end
+
+          age_ms =
+            if is_integer(queued_ms) do
+              max(now_ms - queued_ms, 0)
+            else
+              0
+            end
+
+          %{
+            pending_cameras: acc.pending_cameras + 1,
+            pending_volumes: volumes,
+            oldest_pending_age_ms: max(acc.oldest_pending_age_ms, age_ms)
+          }
+
+        _target, acc ->
+          acc
+      end
+    )
+    |> Map.update!(:pending_volumes, &MapSet.size/1)
+  end
 
   defp schedule_next(state) do
-    pending = HourIndexCache.volume_delta_stats()
-    delay_ms = if pending.pending_cameras > 0, do: state.slice_delay_ms, else: state.idle_delay_ms
+    delay_ms =
+      if state.last_slice_remaining > 0 do
+        state.slice_delay_ms
+      else
+        state.idle_delay_ms
+      end
+
     schedule_materialize(state, delay_ms)
   end
 
@@ -580,7 +636,7 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
   defp apply_runtime_schedule(%{enabled: true} = state) do
     state
     |> cancel_timer()
-    |> schedule_next()
+    |> schedule_materialize(0)
   end
 
   defp schedule_materialize(%{enabled: false} = state, _delay_ms), do: cancel_timer(state)

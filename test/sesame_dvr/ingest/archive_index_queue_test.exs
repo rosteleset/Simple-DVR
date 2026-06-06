@@ -464,13 +464,12 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
              queuedPending: 1,
              queuedPendingCameras: 1,
              flushRunning: false,
+             catalogFlushes: 0,
              catalogFlushMaxUpdates: 2,
              catalogFlushShardMaxUpdates: 2,
              catalogFlushMaxCameras: 25,
              catalogFlushShardMaxCameras: 25
            } = GenServer.call(pid, :stats)
-
-    assert CameraIndex.load(volume, "cam-threshold-1") == :error
 
     GenServer.cast(pid, {:enqueue, [second_update]})
 
