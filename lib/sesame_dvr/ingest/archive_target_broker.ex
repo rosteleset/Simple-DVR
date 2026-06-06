@@ -20,6 +20,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Timelapse.Metrics, as: TimelapseMetrics
@@ -538,13 +539,40 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       {:ok, %{hours: camera_hours}} ->
         result = prune_live_buffer_hours(volume, camera_name, camera_hours, keep_target, limit)
 
-        with :ok <- apply_live_buffer_prune_catalog_changes(volume, camera_name, result) do
-          notify_live_buffer_pruned(camera_name, result)
-          :ok
-        end
+        finish_live_buffer_prune(volume, camera_name, result)
 
-      :error ->
+      :error when volume.id == keep_target.volume_id ->
+        result = prune_live_buffer_current_target_hour(volume, camera_name, keep_target, limit)
+        finish_live_buffer_prune(volume, camera_name, result)
+
+      _other ->
         :ok
+    end
+  end
+
+  defp prune_live_buffer_current_target_hour(
+         %Volume{} = volume,
+         camera_name,
+         keep_target,
+         limit
+       ) do
+    placement = %{hour_path: Path.relative_to(keep_target.hour_path, volume.root)}
+
+    prune_live_buffer_current_hour(
+      volume,
+      camera_name,
+      keep_target.hour_key,
+      [placement],
+      keep_target,
+      limit,
+      new_prune_result(volume)
+    )
+  end
+
+  defp finish_live_buffer_prune(volume, camera_name, result) do
+    with :ok <- apply_live_buffer_prune_catalog_changes(volume, camera_name, result) do
+      notify_live_buffer_pruned(camera_name, result)
+      :ok
     end
   end
 
@@ -632,10 +660,12 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
                 {:ok, updated_index} ->
                   put_live_buffer_hour_update(
                     result,
+                    volume.id,
                     camera_name,
                     hour_key,
                     hour_path,
-                    updated_index
+                    updated_index,
+                    opts
                   )
 
                 _error ->
@@ -665,10 +695,12 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
                 {:ok, updated_index} ->
                   put_live_buffer_hour_update(
                     result,
+                    volume.id,
                     camera_name,
                     hour_key,
                     hour_path,
-                    updated_index
+                    updated_index,
+                    opts
                   )
 
                 _error ->
@@ -809,7 +841,17 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
-  defp put_live_buffer_hour_update(result, camera_name, hour_key, hour_path, hour_index) do
+  defp put_live_buffer_hour_update(
+         result,
+         volume_id,
+         camera_name,
+         hour_key,
+         hour_path,
+         hour_index,
+         opts
+       ) do
+    HourIndexCache.put_latest(volume_id, hour_path, hour_index, opts)
+
     update = %{
       camera: camera_name,
       hour_key: hour_key,

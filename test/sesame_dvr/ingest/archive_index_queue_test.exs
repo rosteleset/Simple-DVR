@@ -8,8 +8,10 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
   alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Storage.CameraIndex
+  alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeIndex
+  alias SesameDvr.Storage.VolumeIndexMaterializer
 
   @env_names [
     "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS"
@@ -90,16 +92,13 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     assert :ok = ArchiveIndexQueue.flush()
     after_flush_stats = ArchiveIndexQueue.stats()
 
-    assert after_flush_stats.catalogAddedHours -
-             Map.get(before_flush_stats, :catalogAddedHours, 0) ==
-             1
-
-    assert after_flush_stats.catalogUpdatedHours -
-             Map.get(before_flush_stats, :catalogUpdatedHours, 0) == 0
-
     assert after_flush_stats.catalogUpsertedHours -
              Map.get(before_flush_stats, :catalogUpsertedHours, 0) == 1
 
+    assert after_flush_stats.catalogQueue.materializerEnqueuedCameras -
+             Map.get(before_flush_stats.catalogQueue, :materializerEnqueuedCameras, 0) == 1
+
+    assert_camera_index_ready(volume, "cam1", "2024/06/15/14", 2)
     assert {:ok, camera_index} = CameraIndex.load(volume, "cam1")
     assert [%{summary: %{count: 2}}] = camera_index.hours["2024/06/15/14"]
 
@@ -153,6 +152,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
 
     refute File.exists?(VolumeIndex.path(volume))
     assert :ok = ArchiveIndexQueue.flush()
+    assert_camera_index_ready(volume, "cam1", "2024/06/15/15")
     assert {:ok, camera_index} = CameraIndex.load(volume, "cam1")
     assert [%{summary: %{count: 1}}] = camera_index.hours["2024/06/15/15"]
 
@@ -211,6 +211,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
 
     refute File.exists?(VolumeIndex.path(volume))
     assert :ok = ArchiveIndexQueue.flush()
+    assert_camera_index_ready(volume, "cam1", "2024/06/15/16")
+    assert_camera_index_ready(volume, "cam2", "2024/06/15/16")
     assert {:ok, cam1_index} = CameraIndex.load(volume, "cam1")
     assert {:ok, cam2_index} = CameraIndex.load(volume, "cam2")
     assert [%{summary: %{count: 1}}] = cam1_index.hours["2024/06/15/16"]
@@ -487,24 +489,10 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     assert stats.flushMsTotal >= stats.lastFlushMs
     assert stats.catalogFlushLockWaitMsTotal >= stats.catalogFlushLockWaitMs
     assert stats.catalogFlushWriteMsTotal >= stats.catalogFlushWriteMs
-    assert stats.cameraIndexFlushes >= 1
-    assert stats.cameraIndexTotalMs >= stats.cameraIndexLastMs
-    assert stats.cameraIndexMaxMs >= stats.cameraIndexLastMs
-    assert stats.cameraIndexLoadTotalMs >= stats.cameraIndexLoadMs
-    assert stats.cameraIndexLoadMaxMs >= stats.cameraIndexLoadMs
-    assert stats.cameraIndexBuildTotalMs >= stats.cameraIndexBuildMs
-    assert stats.cameraIndexBuildMaxMs >= stats.cameraIndexBuildMs
-    assert stats.cameraIndexEncodeTotalMs >= stats.cameraIndexEncodeMs
-    assert stats.cameraIndexEncodeMaxMs >= stats.cameraIndexEncodeMs
-    assert stats.cameraIndexWriteTotalMs >= stats.cameraIndexWriteMs
-    assert stats.cameraIndexWriteMaxMs >= stats.cameraIndexWriteMs
-    assert stats.cameraIndexRenameTotalMs >= stats.cameraIndexRenameMs
-    assert stats.cameraIndexRenameMaxMs >= stats.cameraIndexRenameMs
-    assert stats.cameraIndexCacheTotalMs >= stats.cameraIndexCacheMs
-    assert stats.cameraIndexCacheMaxMs >= stats.cameraIndexCacheMs
-    assert stats.volumeIndexFlushes >= 1
-    assert stats.volumeIndexTotalMs >= stats.volumeIndexLastMs
-    assert stats.volumeIndexMaxMs >= stats.volumeIndexLastMs
+    assert stats.materializerEnqueuedCameras == 2
+    assert stats.materializerEnqueuedHours == 2
+    assert stats.cameraIndexFlushes == 0
+    assert stats.volumeIndexFlushes == 0
     assert stats.volumeIndexSkipped == 0
     assert is_integer(stats.volumeIndexNextDueMs)
     assert stats.volumeIndexNextDueMs >= 0
@@ -513,7 +501,11 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     assert_camera_index_ready(volume, "cam-threshold-2", "2024/06/15/19")
 
     base_writer_id = HourIndex.writer_id_for_volume(volume)
-    assert File.exists?(VolumeIndex.path(volume, writer_id: "#{base_writer_id}-catalog"))
+
+    assert File.exists?(
+             VolumeIndex.path(volume, writer_id: "#{base_writer_id}-retention-materializer")
+           )
+
     refute File.exists?(VolumeIndex.path(volume, writer_id: "#{base_writer_id}-catalog-shard-0"))
 
     on_exit(fn -> File.rm_rf(root) end)
@@ -575,7 +567,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
     assert stats.pendingCameras == 0
     assert stats.queuedPendingCameras == 0
     assert stats.activeFlushCameras == 0
-    assert stats.cameraIndexFlushes >= 3
+    assert stats.materializerEnqueuedCameras == 3
+    assert stats.cameraIndexFlushes == 0
 
     assert_camera_index_ready(volume, "cam-batch-1", "2024/06/15/19")
     assert_camera_index_ready(volume, "cam-batch-2", "2024/06/15/19")
@@ -670,20 +663,30 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueueTest do
 
   defp eventually(_fun, 0), do: false
 
-  defp assert_camera_index_ready(volume, camera, hour_key, attempts \\ 40)
+  defp assert_camera_index_ready(volume, camera, hour_key),
+    do: assert_camera_index_ready(volume, camera, hour_key, 1, 40)
 
-  defp assert_camera_index_ready(volume, camera, hour_key, attempts) when attempts > 0 do
+  defp assert_camera_index_ready(volume, camera, hour_key, expected_count)
+       when is_integer(expected_count) do
+    assert_camera_index_ready(volume, camera, hour_key, expected_count, 40)
+  end
+
+  defp assert_camera_index_ready(volume, camera, hour_key, expected_count, attempts)
+       when attempts > 0 do
+    assert :ok = CameraIndexMaterializer.flush(timeout: 5_000, cascade: true)
+    assert :ok = VolumeIndexMaterializer.flush(timeout: 5_000)
+
     case CameraIndex.load(volume, camera) do
       {:ok, camera_index} ->
-        assert [%{summary: %{count: 1}}] = camera_index.hours[hour_key]
+        assert [%{summary: %{count: ^expected_count}}] = camera_index.hours[hour_key]
 
       :error ->
         Process.sleep(10)
-        assert_camera_index_ready(volume, camera, hour_key, attempts - 1)
+        assert_camera_index_ready(volume, camera, hour_key, expected_count, attempts - 1)
     end
   end
 
-  defp assert_camera_index_ready(volume, camera, _hour_key, 0) do
+  defp assert_camera_index_ready(volume, camera, _hour_key, _expected_count, 0) do
     flunk("camera index was not flushed for #{CameraIndex.path(volume, camera)}")
   end
 end

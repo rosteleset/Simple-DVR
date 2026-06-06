@@ -11,23 +11,20 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   alias SesameDvr.Storage.HourIndex
 
   # Hour indexes are written by ArchiveIndexQueue on the ingest path. This queue
-  # only persists the higher-level CameraIndex/VolumeIndex hierarchy, while
-  # SegmentIndex keeps a hot in-memory overlay for just-appended entries. Keep
-  # the durable hierarchy intentionally laggy; flushing it every few seconds on
-  # 800-1000 streams rewrites large camera index files and turns metadata I/O
-  # into the system bottleneck. A 10 minute default still keeps retention and
-  # ranges reasonably fresh for short archives, while avoiding 12 large
-  # CameraIndex rewrite waves per hour on 800-1000 streams. The update threshold
-  # is per shard; a value of 1000 means each catalog writer may coalesce 1000
-  # distinct updates before it flushes, not 1000 divided by the shard count.
+  # only coalesces higher-level hierarchy dirtiness and hands it to autonomous
+  # CameraIndex/VolumeIndex materializers. It must not rewrite upper indexes on
+  # every flush: HourIndex is the durable source of truth, while the hierarchy can
+  # lag and collapse many intermediate changes into one later materialization.
+  # The update threshold is per shard; a value of 1000 means each catalog shard
+  # may coalesce 1000 distinct dirty hours before it hands off, not 1000 divided
+  # by the shard count.
   @catalog_flush_delay_ms 10 * 60 * 1_000
   @catalog_force_flush_ms 20 * 60 * 1_000
   @catalog_flush_max_updates 1_000
   @catalog_flush_max_cameras 25
   # VolumeIndex is a volume-level summary used to avoid broad scans. CameraIndex
-  # and HourIndex are the source of truth, so compacting this summary every
-  # catalog flush only shifts metadata CPU from readers to writers. Keep it
-  # coarse by default and let env/runtime overrides tighten it for small systems.
+  # and HourIndex are the source of truth, so this interval now only controls how
+  # often catalog handoff asks the materializer to propagate volume dirtiness.
   @volume_index_flush_ms 60 * 60 * 1_000
   @retry_delay_ms 5_000
   @catalog_writer_cache_ttl_ms 5 * 60 * 1_000
@@ -250,6 +247,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        upserted_hours: 0,
        added_hours: 0,
        updated_hours: 0,
+       materializer_enqueued_cameras: 0,
+       materializer_enqueued_hours: 0,
        catalog_flush_delay_ms:
          option_ms(
            opts,
@@ -440,6 +439,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        catalogFlushWriteMs: state.last_write_ms,
        catalogFlushWriteMaxMs: state.max_write_ms,
        catalogFlushWriteMsTotal: state.write_ms_total,
+       materializerEnqueuedCameras: state.materializer_enqueued_cameras,
+       materializerEnqueuedHours: state.materializer_enqueued_hours,
        cameraIndexFlushes: state.camera_index_flushes,
        cameraIndexLastMs: state.camera_index_last_ms,
        cameraIndexMaxMs: state.camera_index_max_ms,
@@ -895,7 +896,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     # freshness can lag, but ingest must not lose CPU to competing index flushes.
     pid =
       spawn(fn ->
-        result = flush_catalog_updates_with_global_lock(updates)
+        result = handoff_catalog_updates(updates)
         send(parent, {:catalog_flush_done, self(), result})
       end)
 
@@ -946,7 +947,11 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
         flushes: state.flushes + 1,
         upserted_hours: state.upserted_hours + stat_int(stats, :upserted_hours),
         added_hours: state.added_hours + stat_int(stats, :added_hours),
-        updated_hours: state.updated_hours + stat_int(stats, :updated_hours)
+        updated_hours: state.updated_hours + stat_int(stats, :updated_hours),
+        materializer_enqueued_cameras:
+          state.materializer_enqueued_cameras + stat_int(stats, :materializer_enqueued_cameras),
+        materializer_enqueued_hours:
+          state.materializer_enqueued_hours + stat_int(stats, :materializer_enqueued_hours)
       })
 
     cond do
@@ -1118,38 +1123,24 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
 
   defp active_flush_ms(_state), do: 0
 
-  defp flush_catalog_updates_with_global_lock(updates) do
+  defp handoff_catalog_updates(updates) do
     started_ms = System.monotonic_time(:millisecond)
-    acquired_key = make_ref()
-
-    result =
-      :global.trans(
-        {__MODULE__, :metadata_writer},
-        fn ->
-          Process.put(acquired_key, System.monotonic_time(:millisecond))
-          FileContract.flush_archive_catalog_updates_with_stats(updates)
-        end,
-        [node()],
-        :infinity
-      )
-
+    result = FileContract.flush_archive_catalog_updates_with_stats(updates)
     finished_ms = System.monotonic_time(:millisecond)
-    acquired_ms = Process.delete(acquired_key)
-    put_catalog_flush_lock_timing(result, started_ms, acquired_ms, finished_ms)
+    put_catalog_handoff_timing(result, started_ms, finished_ms)
   end
 
-  defp put_catalog_flush_lock_timing({:ok, stats}, started_ms, acquired_ms, finished_ms)
-       when is_map(stats) and is_integer(acquired_ms) do
-    lock_wait_ms = max(acquired_ms - started_ms, 0)
-    write_ms = max(finished_ms - acquired_ms, 0)
+  defp put_catalog_handoff_timing({:ok, stats}, started_ms, finished_ms)
+       when is_map(stats) do
+    write_ms = max(finished_ms - started_ms, 0)
 
     {:ok,
      stats
-     |> Map.put(:catalog_flush_lock_wait_ms, lock_wait_ms)
+     |> Map.put(:catalog_flush_lock_wait_ms, 0)
      |> Map.put(:catalog_flush_write_ms, write_ms)}
   end
 
-  defp put_catalog_flush_lock_timing(result, _started_ms, _acquired_ms, _finished_ms),
+  defp put_catalog_handoff_timing(result, _started_ms, _finished_ms),
     do: result
 
   defp last_volume_index_flush_ms_after_success(_previous, started_ms, true), do: started_ms
@@ -1455,6 +1446,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       catalogFlushWriteMs: max_stats(stats, :catalogFlushWriteMs),
       catalogFlushWriteMaxMs: max_stats(stats, :catalogFlushWriteMaxMs),
       catalogFlushWriteMsTotal: sum_stats(stats, :catalogFlushWriteMsTotal),
+      materializerEnqueuedCameras: sum_stats(stats, :materializerEnqueuedCameras),
+      materializerEnqueuedHours: sum_stats(stats, :materializerEnqueuedHours),
       cameraIndexFlushes: sum_stats(stats, :cameraIndexFlushes),
       cameraIndexLastMs: max_stats(stats, :cameraIndexLastMs),
       cameraIndexMaxMs: max_stats(stats, :cameraIndexMaxMs),

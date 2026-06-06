@@ -11,8 +11,8 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeIndex
 
-  @flush_delay_ms 5_000
-  @force_flush_ms 30_000
+  @flush_delay_ms 10 * 60 * 1_000
+  @force_flush_ms 20 * 60 * 1_000
   @retry_delay_ms 5_000
   @slice_delay_ms 250
   @max_volumes_per_slice 2

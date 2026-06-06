@@ -1,5 +1,5 @@
 defmodule SesameDvr.Ingest.FileContractTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
@@ -8,8 +8,10 @@ defmodule SesameDvr.Ingest.FileContractTest do
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Storage.CameraIndex
+  alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeIndex
+  alias SesameDvr.Storage.VolumeIndexMaterializer
 
   test "keeps producer output in archive" do
     config = %Config{dvr_root: "/var/dvr"}
@@ -129,6 +131,8 @@ defmodule SesameDvr.Ingest.FileContractTest do
            ] =
              hour_index.segments
 
+    flush_materializers()
+
     assert {:ok, camera_index} = CameraIndex.load(volume, "cam1")
 
     assert [%{hour_path: "segments/cam1/2024/06/15/14", summary: %{count: 1}}] =
@@ -225,6 +229,8 @@ defmodule SesameDvr.Ingest.FileContractTest do
                {second_target, [segment_duration: 4, segment_metadata: %{duration: 4.0}]}
              ])
 
+    flush_materializers()
+
     assert {:ok, hour_index} = HourIndex.load(first_target.hour_path)
 
     assert Enum.map(hour_index.segments, & &1.filename) == [
@@ -285,11 +291,13 @@ defmodule SesameDvr.Ingest.FileContractTest do
       end)
 
     assert :ok = FileContract.flush_archive_catalog_updates([skip_volume_update])
+    assert :ok = CameraIndexMaterializer.flush(timeout: 5_000, cascade: true)
     assert {:ok, camera_index} = CameraIndex.load(volume, "cam1")
     assert [%{summary: %{count: 1}}] = camera_index.hours["2024/06/15/14"]
     assert VolumeIndex.load(volume) == :error
 
     assert :ok = FileContract.flush_archive_catalog_updates([catalog_update])
+    flush_materializers()
     assert {:ok, volume_index} = VolumeIndex.load(volume)
     assert %{hour_count: 1, segment_count: 1} = volume_index.cameras["cam1"]
 
@@ -354,6 +362,11 @@ defmodule SesameDvr.Ingest.FileContractTest do
   defp tmp_dir do
     suffix = "#{System.unique_integer([:positive])}_#{System.os_time(:nanosecond)}"
     Path.join(System.tmp_dir!(), "sms_ingest_contract_#{suffix}")
+  end
+
+  defp flush_materializers do
+    assert :ok = CameraIndexMaterializer.flush(timeout: 5_000, cascade: true)
+    assert :ok = VolumeIndexMaterializer.flush(timeout: 5_000)
   end
 
   defp self_initializing_fmp4(base_decode_time) do

@@ -15,8 +15,8 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   @max_segments_per_batch 512
   # Fallback values for the legacy in-process catalog buffer. The normal path
   # hands hierarchy updates to ArchiveCatalogQueue, which deliberately flushes
-  # CameraIndex/VolumeIndex less often than HourIndex to keep metadata I/O off
-  # the segment commit path.
+  # only dirty hierarchy markers to autonomous materializers to keep metadata
+  # I/O off the segment commit path.
   @catalog_flush_delay_ms 10 * 60 * 1_000
   @catalog_force_flush_ms 20 * 60 * 1_000
   @hour_flush_delay_ms 0

@@ -694,9 +694,10 @@
           ["Flush state", writeQueueCatalogFlushStateText(writeQueue.catalogQueue)],
           ["Flush timing", writeQueueCatalogFlushText(writeQueue.catalogQueue)],
           ["Flush write", writeQueueCatalogLockText(writeQueue.catalogQueue)],
-          ["CameraIndex cost", writeQueueCatalogCameraIndexText(writeQueue.catalogQueue)],
-          ["CameraIndex phases", writeQueueCatalogCameraIndexPhaseText(writeQueue.catalogQueue)],
-          ["VolumeIndex cost", writeQueueCatalogVolumeIndexText(writeQueue.catalogQueue)],
+          ["Materializer handoff", writeQueueCatalogMaterializerHandoffText(writeQueue.catalogQueue)],
+          ["Direct CameraIndex cost", writeQueueCatalogCameraIndexText(writeQueue.catalogQueue)],
+          ["Direct CameraIndex phases", writeQueueCatalogCameraIndexPhaseText(writeQueue.catalogQueue)],
+          ["Direct VolumeIndex cost", writeQueueCatalogVolumeIndexText(writeQueue.catalogQueue)],
           ["Failures", writeQueueFailuresText(writeQueue)]
         ]
       )
@@ -1507,6 +1508,14 @@
       queue.catalogFlushWriteMaxMs != null ? `max ${formatMs(queue.catalogFlushWriteMaxMs)}` : null,
       queue.catalogFlushLockWaitMs != null ? `lock ${formatMs(queue.catalogFlushLockWaitMs)}` : null,
       queue.catalogFlushLockWaitMaxMs != null ? `lock max ${formatMs(queue.catalogFlushLockWaitMaxMs)}` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function writeQueueCatalogMaterializerHandoffText(queue) {
+    if (!queue) return "-";
+    return [
+      queue.materializerEnqueuedCameras != null ? `${formatCount(queue.materializerEnqueuedCameras)} cameras` : null,
+      queue.materializerEnqueuedHours != null ? `${formatCount(queue.materializerEnqueuedHours)} hours` : null
     ].filter(Boolean).join(" · ") || "-";
   }
 

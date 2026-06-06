@@ -9,7 +9,7 @@ defmodule SesameDvr.Ingest.FileContract do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.Storage.ArchiveStorage
-  alias SesameDvr.Storage.ArchiveIndexWriter
+  alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.RawFileIO
@@ -172,12 +172,11 @@ defmodule SesameDvr.Ingest.FileContract do
     case flush_archive_catalog_updates_with_stats(catalog_updates) do
       {:ok, _stats} -> :ok
       {:error, _reason} = error -> error
-      :error -> :error
     end
   end
 
   def flush_archive_catalog_updates_with_stats(catalog_updates) when is_list(catalog_updates) do
-    upsert_archive_hierarchy_indexes(catalog_updates)
+    enqueue_archive_hierarchy_materialization(catalog_updates)
   end
 
   defp register_archive_segment_groups(grouped) when is_map(grouped) do
@@ -190,37 +189,14 @@ defmodule SesameDvr.Ingest.FileContract do
     end)
   end
 
-  defp upsert_archive_hierarchy_indexes(catalog_updates) when is_list(catalog_updates) do
-    catalog_updates
-    |> Enum.reverse()
-    |> Enum.group_by(fn %{target: target} ->
-      {target.volume_id, target.volume.root}
-    end)
-    |> Enum.reduce_while({:ok, empty_archive_hierarchy_stats()}, fn {_volume_key, updates},
-                                                                    {:ok, acc_stats} ->
-      [%{target: %{volume: %Volume{} = volume}} | _] = updates
+  defp enqueue_archive_hierarchy_materialization(catalog_updates) when is_list(catalog_updates) do
+    changes = catalog_updates_to_materializer_changes(catalog_updates)
 
-      hour_updates =
-        Enum.map(updates, fn %{target: target, hour_index: hour_index} ->
-          %{
-            camera: target.camera,
-            hour_key: target.hour_key,
-            hour_path: target.hour_path,
-            hour_index: hour_index
-          }
-        end)
-
-      opts =
-        updates
-        |> List.first()
-        |> Map.get(:opts, [])
-
-      case ArchiveIndexWriter.upsert_hours_with_stats(volume, hour_updates, opts) do
-        {:ok, stats} -> {:cont, {:ok, merge_archive_hierarchy_stats(acc_stats, stats)}}
-        {:error, _reason} = error -> {:halt, error}
-        :error -> {:halt, {:error, :archive_index_failed}}
-      end
-    end)
+    case CameraIndexMaterializer.enqueue_deferred(changes) do
+      :ok -> {:ok, archive_hierarchy_handoff_stats(changes)}
+      {:error, _reason} = error -> error
+      :error -> {:error, :archive_index_failed}
+    end
   end
 
   defp empty_archive_hierarchy_stats do
@@ -236,47 +212,61 @@ defmodule SesameDvr.Ingest.FileContract do
       volume_index_last_ms: 0,
       volume_index_max_ms: 0,
       volume_index_ms_total: 0,
-      volume_index_skipped: 0
+      volume_index_skipped: 0,
+      materializer_enqueued_cameras: 0,
+      materializer_enqueued_hours: 0
     }
   end
 
-  defp merge_archive_hierarchy_stats(left, right) do
-    %{
-      added_hours: sum_stat(left, right, :added_hours),
-      updated_hours: sum_stat(left, right, :updated_hours),
-      upserted_hours: sum_stat(left, right, :upserted_hours),
-      camera_index_flushes: sum_stat(left, right, :camera_index_flushes),
-      camera_index_last_ms: last_stat(left, right, :camera_index_last_ms, :camera_index_flushes),
-      camera_index_max_ms: max_stat(left, right, :camera_index_max_ms),
-      camera_index_ms_total: sum_stat(left, right, :camera_index_ms_total),
-      volume_index_flushes: sum_stat(left, right, :volume_index_flushes),
-      volume_index_last_ms: last_stat(left, right, :volume_index_last_ms, :volume_index_flushes),
-      volume_index_max_ms: max_stat(left, right, :volume_index_max_ms),
-      volume_index_ms_total: sum_stat(left, right, :volume_index_ms_total),
-      volume_index_skipped: sum_stat(left, right, :volume_index_skipped)
-    }
+  defp archive_hierarchy_handoff_stats(changes) when is_list(changes) do
+    Enum.reduce(changes, empty_archive_hierarchy_stats(), fn change, stats ->
+      upsert_count = upsert_count(change.upserts)
+
+      %{
+        stats
+        | upserted_hours: stats.upserted_hours + upsert_count,
+          materializer_enqueued_cameras: stats.materializer_enqueued_cameras + 1,
+          materializer_enqueued_hours: stats.materializer_enqueued_hours + upsert_count,
+          volume_index_skipped:
+            stats.volume_index_skipped + if(change.skip_volume_index?, do: 1, else: 0)
+      }
+    end)
   end
 
-  defp sum_stat(left, right, key), do: int_stat(left, key) + int_stat(right, key)
+  defp upsert_count(upserts) when is_list(upserts), do: length(upserts)
+  defp upsert_count(upserts) when is_map(upserts), do: map_size(upserts)
+  defp upsert_count(_upserts), do: 0
 
-  defp max_stat(left, right, key), do: max(int_stat(left, key), int_stat(right, key))
+  defp catalog_updates_to_materializer_changes(catalog_updates) when is_list(catalog_updates) do
+    catalog_updates
+    |> Enum.reverse()
+    |> Enum.group_by(fn %{target: target} ->
+      {target.volume_id, target.volume.root, target.camera}
+    end)
+    |> Enum.map(fn {_camera_key, updates} ->
+      [%{target: %{volume: %Volume{} = volume, camera: camera}} | _] = updates
+      opts = updates |> List.first() |> Map.get(:opts, [])
+      base_writer_id = HourIndex.writer_id_for_volume(volume)
 
-  defp last_stat(left, right, key, count_key) do
-    if int_stat(right, count_key) > 0 do
-      int_stat(right, key)
-    else
-      int_stat(left, key)
-    end
+      %{
+        volume: volume,
+        camera: camera,
+        writer_id: Keyword.get(opts, :writer_id, base_writer_id),
+        hour_index_writer_id: Keyword.get(opts, :hour_index_writer_id, base_writer_id),
+        skip_volume_index?: Keyword.get(opts, :skip_volume_index, false),
+        upserts:
+          Enum.map(updates, fn %{target: target, hour_index: hour_index} ->
+            %{
+              camera: target.camera,
+              hour_key: target.hour_key,
+              hour_path: target.hour_path,
+              hour_index: hour_index
+            }
+          end),
+        delete_hours: []
+      }
+    end)
   end
-
-  defp int_stat(stats, key) when is_map(stats) do
-    case Map.get(stats, key, 0) do
-      value when is_integer(value) -> value
-      _other -> 0
-    end
-  end
-
-  defp int_stat(_stats, _key), do: 0
 
   defp register_archive_segment_group(
          [%{target: %{volume: %Volume{} = volume} = target} | _] =

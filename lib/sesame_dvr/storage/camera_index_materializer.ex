@@ -12,8 +12,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.VolumeIndexMaterializer
 
-  @flush_delay_ms 5_000
-  @force_flush_ms 30_000
+  @flush_delay_ms 10 * 60 * 1_000
+  @force_flush_ms 20 * 60 * 1_000
   @retry_delay_ms 5_000
   @slice_delay_ms 250
   @max_cameras_per_slice 12
@@ -37,6 +37,21 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
           {:ok, _stats, volume_changes} -> VolumeIndexMaterializer.enqueue(volume_changes)
           {:error, _reason} = error -> error
         end
+    end
+  end
+
+  def enqueue_deferred(changes) do
+    changes = normalize_changes(changes)
+
+    cond do
+      changes == [] ->
+        :ok
+
+      is_pid(pid()) ->
+        GenServer.call(__MODULE__, {:enqueue, changes}, 5_000)
+
+      true ->
+        {:error, :not_running}
     end
   end
 
@@ -314,6 +329,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       existing
       | delete_hours: MapSet.union(existing.delete_hours, change.delete_hours),
         upserts: Map.merge(existing.upserts, change.upserts),
+        skip_volume_index?: existing.skip_volume_index? and change.skip_volume_index?,
         first_queued_ms: min(existing.first_queued_ms, queued_ms(change, now_ms))
     }
   end
@@ -377,7 +393,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
                                                                    {:ok, stats, volume_changes} ->
       case apply_camera_change(change) do
         {:ok, change_stats} ->
-          volume_changes = put_volume_change(volume_changes, change)
+          volume_changes = maybe_put_volume_change(volume_changes, change)
           {:cont, {:ok, merge_apply_stats(stats, change_stats), volume_changes}}
 
         {:error, _reason} = error ->
@@ -515,10 +531,19 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
   defp disk_metrics(_result), do: %{}
 
-  defp materializer_stats(_change, stats) do
+  defp materializer_stats(change, stats) do
     stats
     |> Map.put(:materialized_cameras, 1)
-    |> Map.put(:enqueued_volume_cameras, 1)
+    |> Map.put(
+      :enqueued_volume_cameras,
+      if(Map.get(change, :skip_volume_index?, false), do: 0, else: 1)
+    )
+  end
+
+  defp maybe_put_volume_change(volume_changes, %{skip_volume_index?: true}), do: volume_changes
+
+  defp maybe_put_volume_change(volume_changes, change) do
+    put_volume_change(volume_changes, change)
   end
 
   defp put_volume_change(volume_changes, %{volume: %Volume{} = volume, camera: camera}) do
@@ -629,6 +654,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
           camera: camera,
           writer_id: Map.get(change, :writer_id),
           hour_index_writer_id: Map.get(change, :hour_index_writer_id),
+          skip_volume_index?: Map.get(change, :skip_volume_index?, false),
           delete_hours: delete_hours,
           upserts: upserts
         }

@@ -11,8 +11,10 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
   alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.ArchiveTargetBroker
   alias SesameDvr.Storage.CameraIndex
+  alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeIndex
+  alias SesameDvr.Storage.VolumeIndexMaterializer
 
   test "resolves an archive segment target through storage policy" do
     root = tmp_dir()
@@ -199,6 +201,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
     assert List.last(hour_index.segments).filename == Path.basename(latest_target.segment_path)
 
+    flush_materializers()
+
     assert {:ok, camera_index} =
              CameraIndex.load(%Volume{id: latest_target.volume_id, root: root}, camera.name)
 
@@ -247,6 +251,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
              Path.basename(fourth.segment_path)
            ]
 
+    flush_materializers()
+
     assert {:ok, camera_index} =
              CameraIndex.load(%Volume{id: fourth.volume_id, root: root}, camera.name)
 
@@ -281,6 +287,11 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
   defp clear_archive_target_broker_cache do
     :sys.replace_state(ArchiveTargetBroker, &%{&1 | config_cache: nil})
+  end
+
+  defp flush_materializers do
+    assert :ok = CameraIndexMaterializer.flush(timeout: 5_000, cascade: true)
+    assert :ok = VolumeIndexMaterializer.flush(timeout: 5_000)
   end
 
   defp commit_segment(camera_name, target, unix_ms) do
