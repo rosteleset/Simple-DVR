@@ -5,11 +5,21 @@ defmodule SesameDvr.Ingest.FFmpegNifProducerTest do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Ingest.FFmpegNifProducer
 
-  test "uses short segments for live-only static JPEG streams" do
+  test "keeps configured segment duration for live-only static JPEG streams" do
     config = %Config{segment_duration: 4}
     camera = %Camera{name: "stub", source: "/var/dvr/static/stub.jpg", archive_enabled: false}
 
-    assert FFmpegNifProducer.effective_segment_duration(config, camera, camera.source) == 1.0
+    assert FFmpegNifProducer.effective_segment_duration(config, camera, camera.source) == 4
+  end
+
+  test "uses static live output mode for live-only static JPEG streams" do
+    camera = %Camera{name: "stub", source: "/var/dvr/static/stub.jpg", archive_enabled: false}
+
+    assert FFmpegNifProducer.effective_output_mode(
+             camera,
+             camera.source,
+             "archive_fmp4_direct"
+           ) == "static_image_live"
   end
 
   test "keeps configured duration for archived static JPEG streams" do
@@ -31,7 +41,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducerTest do
     assert FFmpegNifProducer.effective_segment_duration(config, camera, camera.source) == 4
   end
 
-  test "uses short segments for image source type without JPEG extension" do
+  test "keeps configured segment duration for image source type without JPEG extension" do
     config = %Config{segment_duration: 4}
 
     camera = %Camera{
@@ -41,7 +51,13 @@ defmodule SesameDvr.Ingest.FFmpegNifProducerTest do
       archive_enabled: false
     }
 
-    assert FFmpegNifProducer.effective_segment_duration(config, camera, camera.source) == 1.0
+    assert FFmpegNifProducer.effective_segment_duration(config, camera, camera.source) == 4
+
+    assert FFmpegNifProducer.effective_output_mode(
+             camera,
+             camera.source,
+             "archive_fmp4_direct"
+           ) == "static_image_live"
   end
 
   test "uses TCP RTSP transport by default" do

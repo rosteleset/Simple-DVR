@@ -8,6 +8,7 @@ defmodule SesameDvr.Web.PlayerController do
   alias SesameDvr.Camera.FFmpegLogStore
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Camera.RuntimeState
+  alias SesameDvr.Config.Camera
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
@@ -101,7 +102,7 @@ defmodule SesameDvr.Web.PlayerController do
 
   defp playback_info_payload(config, camera) do
     runtime = RuntimeState.runtime_status(camera)
-    summary = FFprobeStore.summary_current(camera)
+    summary = playback_summary(camera)
     running? = Map.get(runtime, :running) == true
     {video_codec, video_reason} = webrtc_video_codec(summary)
     audio_codec = webrtc_audio_codec(summary)
@@ -149,6 +150,18 @@ defmodule SesameDvr.Web.PlayerController do
   end
 
   defp maybe_put_display_name(payload, _camera), do: payload
+
+  defp playback_summary(%Camera{} = camera) do
+    if static_image_live_only?(camera) do
+      %{status: "ok", videoCodec: "h264", audioCodec: nil}
+    else
+      FFprobeStore.summary_current(camera)
+    end
+  end
+
+  defp static_image_live_only?(%Camera{} = camera) do
+    camera.archive_enabled == false and Camera.static_image?(camera)
+  end
 
   defp log_playback_warning(conn, camera) do
     params = conn.query_params || %{}

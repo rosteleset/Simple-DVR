@@ -306,6 +306,23 @@ pub fn broadcast_h264_sample(camera_name: &str, sample: WebrtcSample) {
     broadcast_video_sample(camera_name, WebrtcVideoCodec::H264, sample);
 }
 
+pub fn send_h264_sample_to_session(
+    camera_name: &str,
+    session_id: &str,
+    sample: WebrtcSample,
+) -> bool {
+    send_video_sample_to_session(camera_name, session_id, WebrtcVideoCodec::H264, sample)
+}
+
+pub fn session_active(camera_name: &str, session_id: &str) -> bool {
+    let mut sessions = sessions_guard();
+    prune_expired_sessions(&mut sessions);
+
+    sessions.get(session_id).is_some_and(|session| {
+        session.camera_name == camera_name && !session.closed.load(Ordering::Relaxed)
+    })
+}
+
 pub fn broadcast_h265_sample(camera_name: &str, sample: WebrtcSample) {
     broadcast_video_sample(camera_name, WebrtcVideoCodec::H265, sample);
 }
@@ -349,6 +366,39 @@ fn broadcast_video_sample(camera_name: &str, codec: WebrtcVideoCodec, sample: We
 
     for id in failed_ids {
         let _ = remove_session(&id);
+    }
+}
+
+fn send_video_sample_to_session(
+    camera_name: &str,
+    session_id: &str,
+    codec: WebrtcVideoCodec,
+    sample: WebrtcSample,
+) -> bool {
+    let session = {
+        let mut sessions = sessions_guard();
+        prune_expired_sessions(&mut sessions);
+
+        sessions
+            .get(session_id)
+            .filter(|session| {
+                session.camera_name == camera_name
+                    && session.video_codec == codec
+                    && !session.closed.load(Ordering::Relaxed)
+            })
+            .cloned()
+    };
+
+    let Some(session) = session else {
+        return false;
+    };
+
+    if session.video_sender.try_send(sample).is_ok() {
+        true
+    } else {
+        session.closed.store(true, Ordering::Relaxed);
+        let _ = remove_session(session_id);
+        false
     }
 }
 

@@ -177,6 +177,35 @@ defmodule SesameDvr.Web.PlayerControllerTest do
            } = Jason.decode!(conn.resp_body)
   end
 
+  test "playback info exposes static image WebRTC without ffprobe metadata" do
+    :sys.replace_state(Store, fn config ->
+      camera = %{
+        hd(config.cameras)
+        | source: "/var/dvr/static-sources/cam1.jpg",
+          source_type: "image",
+          archive_enabled: false
+      }
+
+      %{config | cameras: [camera]}
+    end)
+
+    RuntimeState.put_status("cam1", %{running: true, ffmpeg_started_at_unix: 1_777_658_400})
+
+    conn = conn(:get, "/cam1/playback_info.json") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "archive" => %{"enabled" => false},
+             "webrtc" => %{
+               "available" => true,
+               "videoCodec" => "h264",
+               "audioCodec" => "none",
+               "reason" => nil
+             }
+           } = Jason.decode!(conn.resp_body)
+  end
+
   test "playback info exposes display name for player title" do
     :sys.replace_state(Store, fn config ->
       %{config | cameras: [%{hd(config.cameras) | display_name: "Камера у входа"}]}

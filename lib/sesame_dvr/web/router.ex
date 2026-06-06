@@ -29,6 +29,7 @@ defmodule SesameDvr.Web.Router do
   alias SesameDvr.Web.PlayerController
   alias SesameDvr.Web.SessionController
   alias SesameDvr.Web.StatusController
+  alias SesameDvr.Web.StaticLiveController
   alias SesameDvr.Web.StreamController
   alias SesameDvr.Web.SystemController
   alias SesameDvr.Web.WhepController
@@ -612,6 +613,10 @@ defmodule SesameDvr.Web.Router do
         full_path = ArchiveStorage.timelapse_path(volume, camera, relative)
         send_dvr_file(conn, full_path, [camera | relative_parts])
     end
+  end
+
+  get "/dvr/:camera/static-live/:resource" do
+    StaticLiveController.segment(conn, camera, resource)
   end
 
   get "/dvr/*path_parts" do

@@ -6,6 +6,7 @@ use ffmpeg::{
 };
 use ffmpeg_next as ffmpeg;
 use once_cell::sync::Lazy;
+use rustler::types::binary::OwnedBinary;
 use rustler::types::tuple;
 use rustler::{Atom, Encoder, Env, Error, LocalPid, NifResult, OwnedEnv, ResourceArc, Term};
 use sha2::{Digest, Sha256};
@@ -80,6 +81,7 @@ static ACTIVE_INGEST_SESSIONS: AtomicUsize = AtomicUsize::new(0);
 static INGEST_THREAD_REGISTRY: Lazy<Mutex<HashMap<i64, Weak<SharedState>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static ARCHIVE_TARGET_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
+static STATIC_IMAGE_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static ARCHIVE_TARGET_REQUESTS: Lazy<
     Mutex<HashMap<u64, SyncSender<Result<ArchiveTarget, String>>>>,
 > = Lazy::new(|| Mutex::new(HashMap::new()));
@@ -89,6 +91,7 @@ enum IngestOutputMode {
     HlsFmp4Fragments,
     ArchiveFmp4Segments,
     ArchiveFmp4Direct,
+    StaticImageLive,
 }
 
 impl IngestOutputMode {
@@ -97,6 +100,7 @@ impl IngestOutputMode {
             "" | "hls_fmp4_fragments" => Some(Self::HlsFmp4Fragments),
             "archive_fmp4_segments" => Some(Self::ArchiveFmp4Segments),
             "archive_fmp4_direct" => Some(Self::ArchiveFmp4Direct),
+            "static_image_live" => Some(Self::StaticImageLive),
             _ => None,
         }
     }
@@ -106,6 +110,7 @@ impl IngestOutputMode {
             Self::HlsFmp4Fragments => "hls_fmp4_fragments",
             Self::ArchiveFmp4Segments => "archive_fmp4_segments",
             Self::ArchiveFmp4Direct => "archive_fmp4_direct",
+            Self::StaticImageLive => "static_image_live",
         }
     }
 }
@@ -1432,6 +1437,40 @@ fn nif_srt_router_stats<'a>(
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
+fn nif_static_image_fmp4_segment<'a>(
+    env: Env<'a>,
+    camera_name: String,
+    source: String,
+    segment_duration: f64,
+    base_decode_time_ms: i64,
+    fragment_sequence_number: u32,
+) -> NifResult<Term<'a>> {
+    if let Err(error) = license_guard::require_any(&["hls_playlist", "archive"]) {
+        return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
+    }
+
+    if let Err(e) = &*FFMPEG_INIT {
+        return Err(Error::Term(Box::new(e.clone())));
+    }
+
+    match build_static_image_fmp4_segment(
+        &camera_name,
+        &source,
+        segment_duration,
+        base_decode_time_ms,
+        fragment_sequence_number,
+    ) {
+        Ok(data) => {
+            let mut binary = OwnedBinary::new(data.len())
+                .ok_or_else(|| Error::Term(Box::new("static_image_binary_alloc_failed")))?;
+            binary.as_mut_slice().copy_from_slice(&data);
+            Ok((atoms::ok(), binary.release(env)).encode(env))
+        }
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
 fn nif_webrtc_whep_offer(
     camera_name: String,
     offer_sdp: String,
@@ -1486,6 +1525,69 @@ fn nif_webrtc_whep_offer(
         udp_port_range,
     ) {
         Ok(answer) => Ok((atoms::ok(), answer.session_id, answer.answer_sdp)),
+        Err(reason) => Ok((atoms::error(), String::new(), reason)),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_webrtc_static_image_whep_offer(
+    camera_name: String,
+    source: String,
+    offer_sdp: String,
+    udp_port_min: u16,
+    udp_port_max: u16,
+) -> NifResult<(Atom, String, String)> {
+    if let Err(error) = license_guard::require_any(&["webrtc_whep", "webrtc"]) {
+        return Ok((
+            atoms::error(),
+            String::new(),
+            license_guard::error_string(error),
+        ));
+    }
+
+    if let Err(e) = &*FFMPEG_INIT {
+        return Err(Error::Term(Box::new(e.clone())));
+    }
+
+    let udp_port_range = match webrtc_live::WebrtcUdpPortRange::new(udp_port_min, udp_port_max) {
+        Ok(range) => range,
+        Err(reason) => return Ok((atoms::error(), String::new(), reason)),
+    };
+    let sample_plan = match license_guard::webrtc_codec_sample_plan(&camera_name, "h264", None) {
+        Ok(Some(plan)) => plan,
+        Ok(None) => license_guard::WebrtcSamplePlan::default(),
+        Err(error) => {
+            return Ok((
+                atoms::error(),
+                String::new(),
+                license_guard::error_string(error),
+            ))
+        }
+    };
+
+    let samples = match static_image_webrtc_samples(&source) {
+        Ok(samples) => samples,
+        Err(reason) => return Ok((atoms::error(), String::new(), reason)),
+    };
+
+    match webrtc_live::whep_offer(
+        camera_name.clone(),
+        offer_sdp,
+        webrtc_live::WebrtcVideoCodec::H264,
+        None,
+        sample_plan,
+        udp_port_range,
+    ) {
+        Ok(answer) => {
+            if let Err(reason) =
+                spawn_static_image_webrtc_sender(camera_name, answer.session_id.clone(), samples)
+            {
+                let _ = webrtc_live::close_session(&answer.session_id);
+                Ok((atoms::error(), String::new(), reason))
+            } else {
+                Ok((atoms::ok(), answer.session_id, answer.answer_sdp))
+            }
+        }
         Err(reason) => Ok((atoms::error(), String::new(), reason)),
     }
 }
@@ -2639,6 +2741,14 @@ fn hls_playlist_source(source: &str) -> bool {
 }
 
 fn static_jpeg_source_path(source: &str) -> Option<String> {
+    static_image_source_path(source, true)
+}
+
+fn static_image_live_source_path(source: &str) -> Option<String> {
+    static_image_source_path(source, false)
+}
+
+fn static_image_source_path(source: &str, require_jpeg_suffix: bool) -> Option<String> {
     let trimmed = source.trim();
     let path = trimmed
         .strip_prefix("jpeg://")
@@ -2653,7 +2763,7 @@ fn static_jpeg_source_path(source: &str) -> Option<String> {
         .unwrap_or(without_fragment);
     let lower = without_query.to_ascii_lowercase();
 
-    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+    if !require_jpeg_suffix || lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
         Some(without_query.to_string())
     } else {
         None
@@ -2815,6 +2925,12 @@ fn open_ingest_input(
 }
 
 fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), String> {
+    if matches!(config.output_mode, IngestOutputMode::StaticImageLive) {
+        let path = static_image_live_source_path(&config.source)
+            .ok_or_else(|| "static_image_source_path_unavailable".to_string())?;
+        return run_static_image_live(config, shared, path);
+    }
+
     if matches!(config.output_mode, IngestOutputMode::ArchiveFmp4Direct) {
         if let Some(path) = static_jpeg_source_path(&config.source) {
             return run_static_image_archive(config, shared, path);
@@ -3199,6 +3315,24 @@ fn run_static_image_archive(
     Ok(())
 }
 
+fn run_static_image_live(
+    _config: IngestConfig,
+    shared: Arc<SharedState>,
+    image_path: String,
+) -> Result<(), String> {
+    let output_setup_start = Instant::now();
+    let frame = decode_static_jpeg_frame(&image_path)?;
+    store_static_image_metadata(&shared, &frame);
+    count_packet_stats(&shared, media::Type::Video, STATIC_IMAGE_BIT_RATE / 8);
+    add_elapsed_ns(&shared.stats.output_setup_ns, output_setup_start);
+
+    while !shared.stop.load(Ordering::Relaxed) {
+        thread::sleep(Duration::from_millis(250));
+    }
+
+    Ok(())
+}
+
 fn static_image_segment_duration(configured_seconds: f64) -> Duration {
     if configured_seconds.is_finite() && configured_seconds > 0.0 {
         Duration::from_secs_f64(configured_seconds.max(0.1))
@@ -3272,7 +3406,8 @@ fn write_static_image_segment(
         frame,
         segment_duration,
         base_decode_time_ms,
-        shared,
+        &shared.stats,
+        true,
     );
 
     let base_decode_time_output_ticks = match write_result {
@@ -3317,18 +3452,121 @@ fn write_static_image_segment(
     Ok(fragment_count)
 }
 
+fn build_static_image_fmp4_segment(
+    camera_name: &str,
+    source: &str,
+    segment_duration_seconds: f64,
+    base_decode_time_ms: i64,
+    fragment_sequence_number: u32,
+) -> Result<Vec<u8>, String> {
+    let image_path = static_image_live_source_path(source)
+        .ok_or_else(|| "static_image_source_path_unavailable".to_string())?;
+    let frame = decode_static_jpeg_frame(&image_path)?;
+    let segment_duration = static_image_segment_duration(segment_duration_seconds);
+    let tmp_path = static_image_temp_path(camera_name, "fmp4");
+    let timestamp_plan = license_guard::IngestTimestampPlan::default();
+    let stats = IngestStats::new(
+        camera_name.to_string(),
+        "static-image-hls".to_string(),
+        false,
+        AudioCodecMode::Disabled,
+        RtspTransport::Tcp,
+        false,
+        IngestOutputMode::StaticImageLive,
+        &timestamp_plan,
+    );
+
+    let write_result = write_static_image_segment_file(
+        &tmp_path,
+        camera_name,
+        &frame,
+        segment_duration,
+        base_decode_time_ms.max(0),
+        &stats,
+        false,
+    );
+
+    let base_decode_time_output_ticks = match write_result {
+        Ok(value) => value,
+        Err(reason) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(reason);
+        }
+    };
+
+    if let Err(reason) =
+        patch_direct_archive_tfdt(&tmp_path, &[Some(base_decode_time_output_ticks)])
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(reason);
+    }
+
+    if let Err(reason) =
+        patch_direct_archive_mfhd_sequence_with_advice(&tmp_path, fragment_sequence_number)
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(reason);
+    }
+
+    let data = match fs::read(&tmp_path) {
+        Ok(data) => data,
+        Err(error) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("static_image_segment_read_failed:{error}"));
+        }
+    };
+
+    let _ = fs::remove_file(&tmp_path);
+    Ok(data)
+}
+
+fn static_image_temp_path(camera_name: &str, suffix: &str) -> String {
+    let safe_camera = safe_temp_component(camera_name);
+    let seq = STATIC_IMAGE_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir()
+        .join(format!(
+            "sesame-static-{safe_camera}-{}-{}-{seq}.{}",
+            std::process::id(),
+            unix_epoch_ms(),
+            suffix
+        ))
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn safe_temp_component(value: &str) -> String {
+    let mut out = value
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect::<String>();
+
+    if out.is_empty() {
+        out.push_str("camera");
+    }
+
+    out
+}
+
 fn write_static_image_segment_file(
     tmp_path: &str,
     camera_name: &str,
     frame: &frame::Video,
     segment_duration: Duration,
     base_decode_time_ms: i64,
-    shared: &SharedState,
+    stats: &IngestStats,
+    broadcast_webrtc: bool,
 ) -> Result<i64, String> {
     let output_open_start = Instant::now();
     let mut octx =
         format::output_as(tmp_path, "mp4").map_err(|e| format!("direct_output_open_failed:{e}"))?;
-    add_elapsed_ns(&shared.stats.direct_output_open_ns, output_open_start);
+    add_elapsed_ns(&stats.direct_output_open_ns, output_open_start);
     let frame_plan = static_image_frame_plan(segment_duration);
     let static_image_gop = frame_plan.len().clamp(1, u32::MAX as usize) as u32;
 
@@ -3394,7 +3632,7 @@ fn write_static_image_segment_file(
     let write_header_start = Instant::now();
     octx.write_header_with(output_options)
         .map_err(|e| format!("direct_write_header_failed:{e}"))?;
-    add_elapsed_ns(&shared.stats.direct_write_header_ns, write_header_start);
+    add_elapsed_ns(&stats.direct_write_header_ns, write_header_start);
     let output_time_base = octx
         .stream(output_stream_index)
         .map(|stream| stream.time_base())
@@ -3424,7 +3662,8 @@ fn write_static_image_segment_file(
             packet_time_ms,
             camera_name,
             &h264_parameter_sets,
-            shared,
+            stats,
+            broadcast_webrtc,
         )?;
     }
 
@@ -3439,7 +3678,8 @@ fn write_static_image_segment_file(
         last_frame.0,
         camera_name,
         &h264_parameter_sets,
-        shared,
+        stats,
+        broadcast_webrtc,
     )?;
 
     if packet_count == 0 {
@@ -3460,7 +3700,8 @@ fn drain_static_image_encoder_packets(
     packet_time_ms: i64,
     camera_name: &str,
     h264_parameter_sets: &[Vec<u8>],
-    shared: &SharedState,
+    stats: &IngestStats,
+    broadcast_webrtc: bool,
 ) -> Result<usize, String> {
     let mut packet_count = 0usize;
 
@@ -3471,13 +3712,15 @@ fn drain_static_image_encoder_packets(
             Ok(()) => {
                 let bytes = packet.data().map_or(0, |data| data.len());
                 let packet_time_ms = packet.pts().unwrap_or(packet_time_ms);
-                maybe_broadcast_static_image_webrtc_sample(
-                    camera_name,
-                    &shared.stats,
-                    &packet,
-                    duration_ms,
-                    h264_parameter_sets,
-                );
+                if broadcast_webrtc {
+                    maybe_broadcast_static_image_webrtc_sample(
+                        camera_name,
+                        stats,
+                        &packet,
+                        duration_ms,
+                        h264_parameter_sets,
+                    );
+                }
                 packet.set_pts(Some(packet_time_ms));
                 packet.set_dts(Some(packet_time_ms));
                 packet.set_duration(duration_ms);
@@ -3487,8 +3730,8 @@ fn drain_static_image_encoder_packets(
                 let write_start = Instant::now();
                 write_packet_to_output(&packet, octx, false)
                     .map_err(|e| format!("static_h264_packet_write_failed:{e}"))?;
-                add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
-                count_packet_stats(shared, media::Type::Video, bytes);
+                add_elapsed_ns(&stats.write_packet_ns, write_start);
+                count_ingest_packet_stats(stats, media::Type::Video, bytes);
                 packet_count += 1;
             }
 
@@ -3530,6 +3773,187 @@ fn maybe_broadcast_static_image_webrtc_sample(
             duration,
         },
     );
+}
+
+fn static_image_webrtc_samples(source: &str) -> Result<Vec<webrtc_live::WebrtcSample>, String> {
+    let image_path = static_image_live_source_path(source)
+        .ok_or_else(|| "static_image_source_path_unavailable".to_string())?;
+    let frame = decode_static_jpeg_frame(&image_path)?;
+    encode_static_image_webrtc_samples(&frame, Duration::from_secs(1))
+}
+
+fn encode_static_image_webrtc_samples(
+    frame: &frame::Video,
+    sample_duration: Duration,
+) -> Result<Vec<webrtc_live::WebrtcSample>, String> {
+    let frame_plan = static_image_frame_plan(sample_duration);
+    let static_image_gop = frame_plan.len().clamp(1, u32::MAX as usize) as u32;
+    let (codec, use_x264_options) = if let Some(codec) = encoder::find_by_name("libx264") {
+        (codec, true)
+    } else if let Some(codec) = encoder::find(codec::Id::H264) {
+        (codec, false)
+    } else {
+        return Err("h264_encoder_not_found".to_string());
+    };
+
+    let mut encoder = codec::context::Context::new_with_codec(codec)
+        .encoder()
+        .video()
+        .map_err(|e| format!("static_webrtc_encoder_create_failed:{e}"))?;
+    encoder.set_width(frame.width());
+    encoder.set_height(frame.height());
+    encoder.set_format(format::Pixel::YUV420P);
+    encoder.set_time_base(STATIC_IMAGE_TIME_BASE);
+    encoder.set_frame_rate(Some(STATIC_IMAGE_FRAME_RATE));
+    encoder.set_gop(static_image_gop);
+    encoder.set_max_b_frames(0);
+    encoder.set_bit_rate(STATIC_IMAGE_BIT_RATE);
+
+    let mut encoder = if use_x264_options {
+        let mut options = Dictionary::new();
+        options.set("preset", "ultrafast");
+        options.set("tune", "stillimage");
+        options.set("crf", "30");
+        options.set("repeat_headers", "1");
+        encoder
+            .open_as_with(codec, options)
+            .map_err(|e| format!("static_webrtc_h264_encoder_open_failed:{e}"))?
+    } else {
+        encoder
+            .open_as(codec)
+            .map_err(|e| format!("static_webrtc_h264_encoder_open_failed:{e}"))?
+    };
+
+    let h264_parameter_sets = h264_encoder_parameter_sets(&encoder);
+    let mut samples = Vec::new();
+    let mut last_frame = (0_i64, 1_i64);
+
+    for (packet_time_ms, packet_duration_ms) in frame_plan {
+        let mut frame = frame.clone();
+        frame.set_pts(Some(packet_time_ms));
+        last_frame = (packet_time_ms, packet_duration_ms);
+
+        encoder
+            .send_frame(&frame)
+            .map_err(|e| format!("static_webrtc_h264_send_frame_failed:{e}"))?;
+        drain_static_image_webrtc_encoder_packets(
+            &mut encoder,
+            packet_duration_ms,
+            packet_time_ms,
+            &h264_parameter_sets,
+            &mut samples,
+        )?;
+    }
+
+    encoder
+        .send_eof()
+        .map_err(|e| format!("static_webrtc_h264_send_eof_failed:{e}"))?;
+    drain_static_image_webrtc_encoder_packets(
+        &mut encoder,
+        last_frame.1,
+        last_frame.0,
+        &h264_parameter_sets,
+        &mut samples,
+    )?;
+
+    if samples.is_empty() {
+        Err("static_webrtc_h264_encoder_no_packet".to_string())
+    } else {
+        Ok(samples)
+    }
+}
+
+fn drain_static_image_webrtc_encoder_packets(
+    encoder: &mut ffmpeg::codec::encoder::video::Encoder,
+    duration_ms: i64,
+    packet_time_ms: i64,
+    h264_parameter_sets: &[Vec<u8>],
+    samples: &mut Vec<webrtc_live::WebrtcSample>,
+) -> Result<(), String> {
+    loop {
+        let mut packet = Packet::empty();
+
+        match encoder.receive_packet(&mut packet) {
+            Ok(()) => {
+                let Some(data) = packet.data() else {
+                    continue;
+                };
+                let packet_time_ms = packet.pts().unwrap_or(packet_time_ms);
+                let Some(sample_data) =
+                    h264_sample_bytes(data, h264_parameter_sets, packet.is_key())
+                else {
+                    continue;
+                };
+                let _ = packet_time_ms;
+
+                samples.push(webrtc_live::WebrtcSample {
+                    data: sample_data,
+                    duration: Duration::from_millis(duration_ms.max(1) as u64),
+                });
+            }
+
+            Err(ffmpeg::Error::Other {
+                errno: ffmpeg::error::EAGAIN,
+            })
+            | Err(ffmpeg::Error::Eof) => return Ok(()),
+
+            Err(e) => return Err(format!("static_webrtc_h264_packet_receive_failed:{e}")),
+        }
+    }
+}
+
+fn spawn_static_image_webrtc_sender(
+    camera_name: String,
+    session_id: String,
+    samples: Vec<webrtc_live::WebrtcSample>,
+) -> Result<(), String> {
+    if samples.is_empty() {
+        return Err("static_webrtc_no_samples".to_string());
+    }
+
+    let thread_name = format!(
+        "static-webrtc-{}",
+        safe_temp_component(&camera_name)
+            .chars()
+            .take(28)
+            .collect::<String>()
+    );
+
+    thread::Builder::new()
+        .name(thread_name)
+        .stack_size(NIF_THREAD_STACK_SIZE)
+        .spawn(move || {
+            let interval = Duration::from_secs(1);
+
+            while webrtc_live::session_active(&camera_name, &session_id) {
+                let deadline = Instant::now() + interval;
+
+                for sample in &samples {
+                    if !webrtc_live::send_h264_sample_to_session(
+                        &camera_name,
+                        &session_id,
+                        sample.clone(),
+                    ) {
+                        return;
+                    }
+                }
+
+                while Instant::now() < deadline {
+                    if !webrtc_live::session_active(&camera_name, &session_id) {
+                        return;
+                    }
+
+                    let now = Instant::now();
+                    if now >= deadline {
+                        break;
+                    }
+
+                    thread::sleep((deadline - now).min(Duration::from_millis(100)));
+                }
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| format!("static_webrtc_thread_spawn_failed:{e}"))
 }
 
 fn decode_static_jpeg_frame(input_path: &str) -> Result<frame::Video, String> {
@@ -7171,22 +7595,22 @@ fn write_mapped_ingest_packet(
 }
 
 fn count_packet_stats(shared: &SharedState, medium: media::Type, bytes_in: usize) {
-    shared.stats.packets_total.fetch_add(1, Ordering::Relaxed);
-    shared
-        .stats
-        .bytes_in
-        .fetch_add(bytes_in as u64, Ordering::Relaxed);
-    shared
-        .stats
+    count_ingest_packet_stats(&shared.stats, medium, bytes_in);
+}
+
+fn count_ingest_packet_stats(stats: &IngestStats, medium: media::Type, bytes_in: usize) {
+    stats.packets_total.fetch_add(1, Ordering::Relaxed);
+    stats.bytes_in.fetch_add(bytes_in as u64, Ordering::Relaxed);
+    stats
         .last_packet_unix_ms
         .store(unix_epoch_ms(), Ordering::Relaxed);
 
     match medium {
         media::Type::Video => {
-            shared.stats.video_packets.fetch_add(1, Ordering::Relaxed);
+            stats.video_packets.fetch_add(1, Ordering::Relaxed);
         }
         media::Type::Audio => {
-            shared.stats.audio_packets.fetch_add(1, Ordering::Relaxed);
+            stats.audio_packets.fetch_add(1, Ordering::Relaxed);
         }
         _ => {}
     }
@@ -10401,6 +10825,9 @@ fn output_context(
                 .map_err(|e| format!("output_open_failed:{e}"))?;
 
             Ok((octx, output_options))
+        }
+        IngestOutputMode::StaticImageLive => {
+            Err("static_image_live_has_no_output_context".to_string())
         }
     }
 }

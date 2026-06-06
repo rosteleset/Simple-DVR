@@ -743,6 +743,38 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, reason -> {:error, reason}
   end
 
+  def static_image_fmp4_segment(
+        camera_name,
+        source,
+        segment_duration,
+        base_decode_time_ms,
+        fragment_sequence
+      )
+      when is_binary(camera_name) and is_binary(source) and is_number(segment_duration) and
+             is_integer(base_decode_time_ms) and is_integer(fragment_sequence) do
+    case Application.get_env(:sesame_dvr, :static_image_fmp4_segment_fun) do
+      fun when is_function(fun, 5) ->
+        fun.(camera_name, source, segment_duration, base_decode_time_ms, fragment_sequence)
+
+      _other ->
+        case nif_static_image_fmp4_segment(
+               camera_name,
+               source,
+               max(segment_duration * 1.0, 0.1),
+               max(base_decode_time_ms, 0),
+               fragment_sequence |> max(0) |> min(0xFFFF_FFFF)
+             ) do
+          {:ok, data} when is_binary(data) -> {:ok, data}
+          {:error, reason} -> {:error, reason}
+          other -> {:error, {:unexpected_result, other}}
+        end
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   def webrtc_whep_offer(camera_name, offer_sdp) do
     webrtc_whep_offer(camera_name, offer_sdp, "h264", "none", nil)
   end
@@ -768,6 +800,33 @@ defmodule SesameDvr.Native.FFmpegIngest do
            offer_sdp,
            video_codec,
            audio_codec,
+           udp_port_min,
+           udp_port_max
+         ) do
+      {:ok, session_id, answer_sdp}
+      when is_binary(session_id) and is_binary(answer_sdp) and session_id != "" ->
+        {:ok, %{session_id: session_id, answer_sdp: answer_sdp}}
+
+      {:error, _session_id, reason} ->
+        {:error, reason}
+
+      other ->
+        {:error, {:unexpected_result, other}}
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def webrtc_static_image_whep_offer(camera_name, source, offer_sdp, udp_port_range \\ nil)
+      when is_binary(camera_name) and is_binary(source) and is_binary(offer_sdp) do
+    {udp_port_min, udp_port_max} = udp_port_range_tuple(udp_port_range)
+
+    case nif_webrtc_static_image_whep_offer(
+           camera_name,
+           source,
+           offer_sdp,
            udp_port_min,
            udp_port_max
          ) do
@@ -1077,11 +1136,29 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp nif_segment_index_resource_latest(_resource), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_segment_index_resource_snapshot(_resource), do: :erlang.nif_error(:nif_not_loaded)
 
+  defp nif_static_image_fmp4_segment(
+         _camera_name,
+         _source,
+         _segment_duration,
+         _base_decode_time_ms,
+         _fragment_sequence
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
   defp nif_webrtc_whep_offer(
          _camera_name,
          _offer_sdp,
          _video_codec,
          _audio_codec,
+         _udp_port_min,
+         _udp_port_max
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_webrtc_static_image_whep_offer(
+         _camera_name,
+         _source,
+         _offer_sdp,
          _udp_port_min,
          _udp_port_max
        ),
@@ -1374,6 +1451,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
       copyAudio: get_stat(stats, "copyAudio") == true,
       audioCodec: blank_to_nil(get_stat(stats, "audioCodec")),
       rtspTransport: blank_to_nil(get_stat(stats, "rtspTransport")),
+      outputMode: blank_to_nil(get_stat(stats, "outputMode")),
       timestampPlanKey: blank_to_nil(get_stat(stats, "timestampPlanKey")),
       timestampAnchorBacked: get_stat(stats, "timestampAnchorBacked") == true,
       timestampNormalize: get_stat(stats, "timestampNormalize") == true,

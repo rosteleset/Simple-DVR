@@ -639,7 +639,7 @@ defmodule SesameDvr.Web.RouterTest do
     refute main_media_conn.resp_body =~ "/#{group.name}/hls-segment/main/#{@third_hls_relative}"
   end
 
-  test "serves live-only static image top-level playlist directly as media playlist",
+  test "serves live-only static image top-level playlist as HLS master",
        %{camera_name: camera_name} do
     :sys.replace_state(Store, fn config ->
       cameras =
@@ -664,13 +664,85 @@ defmodule SesameDvr.Web.RouterTest do
       |> Router.call([])
 
     assert conn.status == 200
+    assert conn.resp_body =~ "#EXT-X-STREAM-INF:BANDWIDTH=400000,CODECS=\"avc1.42e01f\""
+    assert conn.resp_body =~ "/#{camera_name}/index.m3u8?media=1&hls_session="
+  end
+
+  test "serves live-only static image media playlist with synthetic segment URLs",
+       %{camera_name: camera_name} do
+    :sys.replace_state(Store, fn config ->
+      cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera ->
+            %{
+              camera
+              | source: "/var/dvr/static-sources/#{camera_name}.jpg",
+                source_type: "image",
+                archive_enabled: false
+            }
+
+          camera ->
+            camera
+        end)
+
+      %{config | cameras: cameras}
+    end)
+
+    conn =
+      conn(:get, "/#{camera_name}/index.m3u8?media=1&hls_session=static123&token=secret-token")
+      |> Router.call([])
+
+    assert conn.status == 200
     refute conn.resp_body =~ "#EXT-X-STREAM-INF"
 
     assert conn.resp_body =~
-             ~r/#EXT-X-TARGETDURATION:\d+\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-START:TIME-OFFSET=-1\.000,PRECISE=YES\n#EXT-X-MEDIA-SEQUENCE:/
+             ~r/#EXT-X-TARGETDURATION:4\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-START:TIME-OFFSET=-4\.000,PRECISE=YES\n#EXT-X-MEDIA-SEQUENCE:/
 
-    assert conn.resp_body =~ "#EXT-X-MEDIA-SEQUENCE:1"
-    assert conn.resp_body =~ "/dvr/#{camera_name}/#{@first_hls_relative}"
+    assert conn.resp_body =~ "/dvr/#{camera_name}/static-live/"
+    assert conn.resp_body =~ "dur_ms=4000"
+    assert conn.resp_body =~ "base_us="
+    assert conn.resp_body =~ "frag_seq="
+    assert conn.resp_body =~ "hls_session="
+  end
+
+  test "serves synthetic fMP4 segment for live-only static image", %{
+    camera_name: camera_name
+  } do
+    source = "/var/dvr/static-sources/#{camera_name}.jpg"
+
+    :sys.replace_state(Store, fn config ->
+      cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera ->
+            %{camera | source: source, source_type: "image", archive_enabled: false}
+
+          camera ->
+            camera
+        end)
+
+      %{config | cameras: cameras}
+    end)
+
+    old_fun = Application.fetch_env(:sesame_dvr, :static_image_fmp4_segment_fun)
+
+    Application.put_env(:sesame_dvr, :static_image_fmp4_segment_fun, fn ^camera_name,
+                                                                        ^source,
+                                                                        4.0,
+                                                                        0,
+                                                                        0 ->
+      {:ok, "static-mp4"}
+    end)
+
+    on_exit(fn -> restore_app_env(:static_image_fmp4_segment_fun, old_fun) end)
+
+    conn =
+      conn(:get, "/dvr/#{camera_name}/static-live/0.fmp4?dur_ms=4000&base_us=0&frag_seq=0")
+      |> Router.call([])
+
+    assert conn.status == 200
+    assert get_resp_header(conn, "content-type") == ["video/mp4; charset=utf-8"]
+    assert get_resp_header(conn, "accept-ranges") == ["bytes"]
+    assert conn.resp_body == "static-mp4"
   end
 
   test "adds CORS headers to playback media responses", %{camera_name: camera_name} do
@@ -1102,6 +1174,44 @@ defmodule SesameDvr.Web.RouterTest do
     end)
 
     on_exit(fn -> restore_app_env(:webrtc_whep_offer_fun, old_offer_fun) end)
+
+    conn =
+      conn(:post, "/#{camera_name}/whep/", "offer")
+      |> put_req_header("content-type", "application/sdp")
+      |> Router.call([])
+
+    assert conn.status == 201
+    assert conn.resp_body == "answer"
+  end
+
+  test "WHEP uses static image offer path without ffprobe metadata", %{
+    camera: camera,
+    camera_name: camera_name
+  } do
+    configure_license_guard!(["protected", "webrtc"])
+    source = "/var/dvr/static-sources/#{camera_name}.jpg"
+
+    static_camera = %{
+      camera
+      | source: source,
+        source_type: "image",
+        archive_enabled: false
+    }
+
+    :sys.replace_state(Store, fn config ->
+      %{config | cameras: [static_camera], webrtc_udp_port_range: {40_000, 40_100}}
+    end)
+
+    old_offer_fun = Application.fetch_env(:sesame_dvr, :webrtc_static_image_whep_offer_fun)
+
+    Application.put_env(:sesame_dvr, :webrtc_static_image_whep_offer_fun, fn ^camera_name,
+                                                                             ^source,
+                                                                             "offer",
+                                                                             {40_000, 40_100} ->
+      {:ok, %{session_id: "rtc-static-test", answer_sdp: "answer"}}
+    end)
+
+    on_exit(fn -> restore_app_env(:webrtc_static_image_whep_offer_fun, old_offer_fun) end)
 
     conn =
       conn(:post, "/#{camera_name}/whep/", "offer")

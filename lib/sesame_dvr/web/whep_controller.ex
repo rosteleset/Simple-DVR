@@ -4,6 +4,7 @@ defmodule SesameDvr.Web.WhepController do
   import Plug.Conn
 
   alias SesameDvr.Camera.FFprobeStore
+  alias SesameDvr.Config.Camera
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
@@ -366,6 +367,31 @@ defmodule SesameDvr.Web.WhepController do
   end
 
   defp webrtc_whep_offer(config, camera, body) do
+    if static_image_live_only?(camera) do
+      webrtc_static_image_whep_offer(config, camera, body)
+    else
+      webrtc_indexed_whep_offer(config, camera, body)
+    end
+  end
+
+  defp webrtc_static_image_whep_offer(config, camera, body) do
+    udp_port_range = Map.get(config, :webrtc_udp_port_range)
+
+    case Application.get_env(:sesame_dvr, :webrtc_static_image_whep_offer_fun) do
+      fun when is_function(fun, 4) ->
+        fun.(camera.name, camera.source, body, udp_port_range)
+
+      _other ->
+        FFmpegIngest.webrtc_static_image_whep_offer(
+          camera.name,
+          camera.source,
+          body,
+          udp_port_range
+        )
+    end
+  end
+
+  defp webrtc_indexed_whep_offer(config, camera, body) do
     with {:ok, video_codec} <- webrtc_video_codec(camera) do
       audio_codec = webrtc_audio_codec(camera)
       udp_port_range = Map.get(config, :webrtc_udp_port_range)
@@ -387,6 +413,10 @@ defmodule SesameDvr.Web.WhepController do
           )
       end
     end
+  end
+
+  defp static_image_live_only?(%Camera{} = camera) do
+    camera.archive_enabled == false and Camera.static_image?(camera)
   end
 
   defp webrtc_video_codec(camera) do

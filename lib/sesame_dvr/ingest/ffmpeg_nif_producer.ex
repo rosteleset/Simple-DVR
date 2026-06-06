@@ -15,7 +15,6 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   alias SesameDvr.Native.FFmpegIngest
 
   @direct_archive_init_filename "self-initializing"
-  @static_image_live_segment_duration 1.0
   @rtsp_transport_env "SESAME_DVR_FFMPEG_NIF_RTSP_TRANSPORT"
   @default_rtsp_transport "tcp"
 
@@ -210,26 +209,25 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       rtsp_transport: effective_rtsp_transport(source),
       copy_audio: copy_audio?(camera),
       audio_codec: audio_codec(camera),
-      output_mode: Map.fetch!(output, :output_mode),
+      output_mode: effective_output_mode(camera, source, Map.fetch!(output, :output_mode)),
       target_request_pid: ArchiveTargetBroker.pid(camera.name),
       commit_event_pid: ArchiveCommitQueue.pid(camera.name)
     }
   end
 
   @doc false
-  def effective_segment_duration(%Config{} = config, %Camera{} = camera, source) do
+  def effective_segment_duration(%Config{} = config, %Camera{}, _source),
+    do: config.segment_duration
+
+  @doc false
+  def effective_output_mode(%Camera{} = camera, source, default_mode)
+      when is_binary(default_mode) do
     if Camera.static_image?(camera, source) and camera.archive_enabled == false do
-      static_image_live_segment_duration(config.segment_duration)
+      "static_image_live"
     else
-      config.segment_duration
+      default_mode
     end
   end
-
-  defp static_image_live_segment_duration(duration) when is_number(duration) and duration > 0 do
-    min(duration * 1.0, @static_image_live_segment_duration)
-  end
-
-  defp static_image_live_segment_duration(_duration), do: @static_image_live_segment_duration
 
   @doc false
   def effective_rtsp_transport(source) do

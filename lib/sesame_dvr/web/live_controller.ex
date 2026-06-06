@@ -18,8 +18,6 @@ defmodule SesameDvr.Web.LiveController do
   alias SesameDvr.Web.PlaybackClientLimit
 
   @static_image_live_window 6
-  @static_image_live_segment_duration 1.0
-  @static_image_live_start_offset -1.0
 
   def show(conn, camera_name) do
     show(conn, camera_name, "live.m3u8")
@@ -61,8 +59,8 @@ defmodule SesameDvr.Web.LiveController do
 
   defp send_playlist(conn, config, camera, camera_name, resource) do
     cond do
-      static_image_direct_media_playlist?(conn, camera, resource) ->
-        send_media_playlist(conn, config, camera, camera_name)
+      static_image_master_playlist?(conn, camera, resource) ->
+        send_static_image_master_playlist(conn, camera_name, resource)
 
       HLSMasterPlaylist.master_request?(conn, resource) ->
         child_uri =
@@ -80,6 +78,22 @@ defmodule SesameDvr.Web.LiveController do
     end
   end
 
+  defp send_static_image_master_playlist(conn, camera_name, resource) do
+    child_uri =
+      HLSMasterPlaylist.media_playlist_uri(conn, camera_name, resource, live_hls_session: true)
+
+    playlist =
+      IO.iodata_to_binary([
+        "#EXTM3U\n",
+        "#EXT-X-VERSION:7\n",
+        "#EXT-X-STREAM-INF:BANDWIDTH=400000,CODECS=\"avc1.42e01f\"\n",
+        child_uri,
+        "\n"
+      ])
+
+    send_master_playlist(conn, camera_name, playlist)
+  end
+
   defp send_master_playlist(conn, camera_name, playlist) do
     HLSSessionStore.track(conn, camera_name, "live-master-playlist")
 
@@ -88,12 +102,19 @@ defmodule SesameDvr.Web.LiveController do
 
   @doc false
   def send_media_playlist(conn, config, camera, camera_name) do
+    if static_image_live_only?(camera) do
+      send_static_image_media_playlist(conn, config, camera_name)
+    else
+      send_indexed_media_playlist(conn, config, camera, camera_name)
+    end
+  end
+
+  defp send_indexed_media_playlist(conn, config, camera, camera_name) do
     opts = live_playlist_opts(conn)
 
     case SegmentIndex.live_playlist(camera_name, effective_live_window(config, camera), opts) do
       {:ok, playlist} ->
         HLSSessionStore.track(conn, camera_name, "live-playlist")
-        playlist = maybe_tune_static_image_live_playlist(playlist, camera)
         ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
 
       :error ->
@@ -123,16 +144,97 @@ defmodule SesameDvr.Web.LiveController do
     end
   end
 
-  defp send_media_playlist_from_entries(conn, config, camera, camera_name) do
-    live_snapshot = SegmentIndex.live_entries(camera_name, effective_live_window(config, camera))
+  defp send_static_image_media_playlist(conn, config, camera_name) do
+    duration_ms = static_image_live_segment_duration_ms(config.segment_duration)
+    duration_seconds = duration_ms / 1_000
+    live_window = static_image_live_window(config.live_window)
+    media_sequence = System.system_time(:millisecond) |> div(duration_ms)
+    first_sequence = max(media_sequence - live_window + 1, 0)
+    hls_session = HLSMasterPlaylist.live_hls_session_id(conn)
+
+    playlist =
+      [
+        "#EXTM3U\n",
+        "#EXT-X-VERSION:7\n",
+        "#EXT-X-TARGETDURATION:",
+        Integer.to_string(ceil(duration_seconds)),
+        "\n",
+        "#EXT-X-INDEPENDENT-SEGMENTS\n",
+        "#EXT-X-START:TIME-OFFSET=-",
+        :erlang.float_to_binary(duration_seconds, decimals: 3),
+        ",PRECISE=YES\n",
+        "#EXT-X-MEDIA-SEQUENCE:",
+        Integer.to_string(first_sequence),
+        "\n",
+        static_image_segment_lines(
+          camera_name,
+          first_sequence,
+          media_sequence,
+          duration_ms,
+          duration_seconds,
+          hls_session
+        )
+      ]
+      |> IO.iodata_to_binary()
+
+    HLSSessionStore.track(conn, camera_name, "live-playlist")
+    ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
+  end
+
+  defp static_image_segment_lines(
+         camera_name,
+         first_sequence,
+         media_sequence,
+         duration_ms,
+         duration_seconds,
+         hls_session
+       ) do
+    encoded_camera = URI.encode(camera_name, &URI.char_unreserved?/1)
+
+    first_sequence..media_sequence
+    |> Enum.map(fn sequence ->
+      base_us = sequence * duration_ms * 1_000
+      fragment_sequence = rem(sequence, 0x1_0000_0000)
+
+      query =
+        [
+          {"dur_ms", duration_ms},
+          {"base_us", base_us},
+          {"frag_seq", fragment_sequence}
+        ]
+        |> maybe_put_hls_session_query(hls_session)
+        |> URI.encode_query()
+
+      [
+        "#EXTINF:",
+        :erlang.float_to_binary(duration_seconds, decimals: 3),
+        ",\n",
+        "/dvr/",
+        encoded_camera,
+        "/static-live/",
+        Integer.to_string(sequence),
+        ".fmp4?",
+        query,
+        "\n"
+      ]
+    end)
+  end
+
+  defp maybe_put_hls_session_query(query, session_id) when is_binary(session_id) do
+    [{"hls_session", session_id} | query]
+  end
+
+  defp maybe_put_hls_session_query(query, _session_id), do: query
+
+  defp send_media_playlist_from_entries(conn, config, _camera, camera_name) do
+    live_snapshot = SegmentIndex.live_entries(camera_name, config.live_window)
     media_sequence = live_snapshot.total_count - length(live_snapshot.entries)
-    playlist_config = effective_playlist_config(config, camera)
 
     base_time_us =
-      live_hls_fallback_base_time_us(media_sequence, playlist_config.segment_duration)
+      live_hls_fallback_base_time_us(media_sequence, config.segment_duration)
 
     playlist_entries =
-      PlaylistEntries.build(playlist_config, camera_name, live_snapshot.entries,
+      PlaylistEntries.build(config, camera_name, live_snapshot.entries,
         self_initializing_fmp4_timeline: :continuous,
         self_initializing_fmp4_base_us: base_time_us,
         self_initializing_fmp4_frag_seq: max(media_sequence, 0),
@@ -148,12 +250,11 @@ defmodule SesameDvr.Web.LiveController do
     case PlaylistBuilder.build_entries_checked(
            playlist_entries,
            :live,
-           playlist_config.segment_duration,
+           config.segment_duration,
            media_sequence
          ) do
       {:ok, playlist} ->
         HLSSessionStore.track(conn, camera_name, "live-playlist")
-        playlist = maybe_tune_static_image_live_playlist(playlist, camera)
         ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
 
       {:error, reason} ->
@@ -179,7 +280,7 @@ defmodule SesameDvr.Web.LiveController do
     end
   end
 
-  defp static_image_direct_media_playlist?(conn, %Camera{} = camera, resource) do
+  defp static_image_master_playlist?(conn, %Camera{} = camera, resource) do
     static_image_live_only?(camera) and HLSMasterPlaylist.master_request?(conn, resource)
   end
 
@@ -193,61 +294,13 @@ defmodule SesameDvr.Web.LiveController do
 
   defp static_image_live_window(_live_window), do: @static_image_live_window
 
-  defp maybe_tune_static_image_live_playlist(playlist, %Camera{} = camera)
-       when is_binary(playlist) do
-    if static_image_live_only?(camera) do
-      playlist
-      |> align_static_image_media_sequence()
-      |> insert_static_image_live_tags()
-    else
-      playlist
-    end
+  defp static_image_live_segment_duration_ms(duration)
+       when is_number(duration) and duration > 0 do
+    duration
+    |> Kernel.*(1_000)
+    |> round()
+    |> max(100)
   end
 
-  defp align_static_image_media_sequence(playlist) do
-    Regex.replace(~r/#EXT-X-MEDIA-SEQUENCE:(\d+)/, playlist, fn _line, sequence ->
-      "#EXT-X-MEDIA-SEQUENCE:#{String.to_integer(sequence) + 1}"
-    end)
-  end
-
-  defp insert_static_image_live_tags(playlist) do
-    tags =
-      [
-        missing_playlist_tag(playlist, "#EXT-X-INDEPENDENT-SEGMENTS", [
-          "#EXT-X-INDEPENDENT-SEGMENTS\n"
-        ]),
-        missing_playlist_tag(playlist, "#EXT-X-START:", [
-          "#EXT-X-START:TIME-OFFSET=",
-          :erlang.float_to_binary(@static_image_live_start_offset, decimals: 3),
-          ",PRECISE=YES\n"
-        ])
-      ]
-      |> Enum.reject(&is_nil/1)
-
-    if tags == [] do
-      playlist
-    else
-      Regex.replace(~r/#EXT-X-TARGETDURATION:[^\n]*\n/, playlist, fn line ->
-        IO.iodata_to_binary([line | tags])
-      end)
-    end
-  end
-
-  defp missing_playlist_tag(playlist, tag, line) do
-    if String.contains?(playlist, tag), do: nil, else: line
-  end
-
-  defp effective_playlist_config(%Config{} = config, %Camera{} = camera) do
-    if static_image_live_only?(camera) do
-      %{config | segment_duration: static_image_live_segment_duration(config.segment_duration)}
-    else
-      config
-    end
-  end
-
-  defp static_image_live_segment_duration(duration) when is_number(duration) and duration > 0 do
-    min(duration * 1.0, @static_image_live_segment_duration)
-  end
-
-  defp static_image_live_segment_duration(_duration), do: @static_image_live_segment_duration
+  defp static_image_live_segment_duration_ms(_duration), do: 4_000
 end
