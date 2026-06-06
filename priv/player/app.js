@@ -4424,9 +4424,11 @@
     let timelineChanged = false;
     if (state.mode === "archive" && state.archiveStart) {
       const playheadUnix = currentPlaybackUnix();
-      state.playheadUnix = state.archiveSliding
-        ? playheadUnix
-        : Math.min(playheadUnix, state.archiveEnd || Infinity);
+      if (Number.isFinite(playheadUnix) && playheadUnix > 0) {
+        state.playheadUnix = state.archiveSliding
+          ? playheadUnix
+          : Math.min(playheadUnix, state.archiveEnd || Infinity);
+      }
       enforceMotionPlayback();
     } else if (state.mode === "live") {
       state.playheadUnix = nowUnix();
@@ -4461,6 +4463,8 @@
   }
 
   function currentPlaybackUnix() {
+    const fallbackUnix = Number.isFinite(state.playheadUnix) && state.playheadUnix > 0 ? state.playheadUnix : null;
+
     if (state.mode === "archive" && state.archiveStart) {
       const mediaTime = currentMediaTimeForPlayback();
       if (motionArchivePlaybackActive()) {
@@ -4475,10 +4479,11 @@
         const mapped = archiveTimeFromMediaTime(mediaTime);
         if (Number.isFinite(mapped)) return mapped;
       }
-      return state.archiveStart + mediaTime;
+      const unix = state.archiveStart + mediaTime;
+      return Number.isFinite(unix) && unix > 0 ? unix : fallbackUnix;
     }
     if (state.mode === "live") return nowUnix();
-    return state.playheadUnix;
+    return fallbackUnix;
   }
 
   function syncLiveTimelineBounds(unix, forceFollow) {
