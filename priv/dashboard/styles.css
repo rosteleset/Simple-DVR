@@ -804,6 +804,7 @@ tr:last-child td {
 .chart-value.is-delete-active strong,
 .chart-value.is-write-commit-pending strong,
 .chart-value.is-catalog-flush-camera strong,
+.chart-value.is-catalog-flush-active strong,
 .chart-value.is-storage-used strong {
   color: #2aa876;
 }
@@ -819,8 +820,13 @@ tr:last-child td {
 }
 
 .chart-value.is-write-target-mailbox strong,
-.chart-value.is-catalog-flush-active strong {
+.chart-value.is-catalog-flush-write strong,
+.chart-value.is-catalog-flush-queued strong {
   color: #5b84ff;
+}
+
+.chart-value.is-catalog-flush-pending strong {
+  color: #8b949e;
 }
 
 .chart-value.is-storage-max strong {
@@ -1062,19 +1068,21 @@ body.chart-fullscreen-open {
 .legend-item.is-delete-queued,
 .legend-item.is-write-target-mailbox,
 .legend-item.is-catalog-flush-write,
-.legend-item.is-catalog-flush-active {
+.legend-item.is-catalog-flush-queued {
   color: #5b84ff;
 }
 
 .legend-item.is-delete-active,
 .legend-item.is-write-commit-pending,
 .legend-item.is-catalog-flush-camera,
+.legend-item.is-catalog-flush-active,
 .legend-item.is-storage-used {
   color: #2aa876;
 }
 
 .legend-item.is-storage-free,
-.legend-item.is-write-catalog-pending {
+.legend-item.is-write-catalog-pending,
+.legend-item.is-catalog-flush-pending {
   color: #8b949e;
 }
 
