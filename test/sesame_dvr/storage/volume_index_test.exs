@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexCache
+  alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.VolumeIndex
 
@@ -69,6 +70,49 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
 
     CameraIndexCache.clear()
     assert {:ok, %{segment_count: 2}} = CameraIndex.load(volume, camera)
+
+    on_exit(fn ->
+      CameraIndexCache.clear()
+      HourIndexCache.clear()
+      File.rm_rf(root)
+    end)
+  end
+
+  test "camera rebuild can use hour summary header without loading segment payload" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    hour_key = "2026/05/09/12"
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+    writer_id = HourIndex.writer_id_for_volume(volume)
+
+    write_segment(volume.root, camera, hour_key, first_ms)
+    write_segment(volume.root, camera, hour_key, second_ms)
+
+    assert {:ok, %{segment_count: 2}} = CameraIndex.rebuild(volume, camera)
+
+    hour_path = Path.join([volume.root, "segments", camera | String.split(hour_key, "/")])
+    index_path = HourIndex.path(hour_path, hour_index_writer_id: writer_id)
+    payload = File.read!(index_path)
+    magic = <<"SESAME_DVR_HOUR_INDEX_V2", 0>>
+    magic_bytes = byte_size(magic)
+
+    <<^magic::binary-size(magic_bytes), header_bytes::unsigned-big-integer-size(32),
+      _rest::binary>> = payload
+
+    File.write!(index_path, binary_part(payload, 0, magic_bytes + 4 + header_bytes))
+
+    assert {:ok, %{summary: %{count: 2}}} =
+             HourIndex.load_summary(hour_path,
+               hour_index_writer_id: writer_id,
+               load_writer_only: true
+             )
+
+    assert HourIndex.load(hour_path, hour_index_writer_id: writer_id, load_writer_only: true) ==
+             :error
+
+    assert {:ok, %{segment_count: 2}} = CameraIndex.rebuild(volume, camera)
 
     on_exit(fn ->
       CameraIndexCache.clear()

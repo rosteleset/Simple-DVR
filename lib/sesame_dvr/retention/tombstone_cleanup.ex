@@ -5,6 +5,7 @@ defmodule SesameDvr.Retention.TombstoneCleanup do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.HourIndex
 
   def enqueue_stale_deletes(%Config{} = config) do
     config
@@ -90,6 +91,27 @@ defmodule SesameDvr.Retention.TombstoneCleanup do
   end
 
   defp read_tombstone_index(path) do
+    if hour_index_tombstone_path?(path) do
+      read_hour_tombstone_index(path)
+    else
+      read_term_tombstone_index(path)
+    end
+  end
+
+  defp read_hour_tombstone_index(path) do
+    case HourIndex.load(Path.dirname(path),
+           hour_index_paths: [path],
+           validate_loaded_segments: false
+         ) do
+      {:ok, index} ->
+        if tombstone_index?(index), do: {:ok, index}, else: :error
+
+      _error ->
+        read_term_tombstone_index(path)
+    end
+  end
+
+  defp read_term_tombstone_index(path) do
     with {:ok, body} <- File.read(path),
          index when is_map(index) <- :erlang.binary_to_term(body),
          true <- tombstone_index?(index) do
@@ -99,6 +121,12 @@ defmodule SesameDvr.Retention.TombstoneCleanup do
     end
   rescue
     ArgumentError -> :error
+  end
+
+  defp hour_index_tombstone_path?(path) do
+    path
+    |> Path.basename()
+    |> String.starts_with?(".hour_index.")
   end
 
   defp tombstone_index?(%{deleted_filenames: filenames}) when is_list(filenames), do: true

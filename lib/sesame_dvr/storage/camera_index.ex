@@ -662,15 +662,24 @@ defmodule SesameDvr.Storage.CameraIndex do
         :error -> empty_index(volume, camera_name, writer_id(volume, opts))
       end
 
+    update_hour_keys =
+      updates
+      |> Enum.map(& &1.hour_key)
+      |> MapSet.new()
+
+    index =
+      maybe_compact_retention_tombstones(
+        index,
+        volume,
+        camera_name,
+        update_hour_keys,
+        opts
+      )
+
     existing_hour_keys =
       index
       |> Map.get(:hours, %{})
       |> Map.keys()
-      |> MapSet.new()
-
-    update_hour_keys =
-      updates
-      |> Enum.map(& &1.hour_key)
       |> MapSet.new()
 
     index_writer_id = writer_id(volume, opts)
@@ -1180,28 +1189,40 @@ defmodule SesameDvr.Storage.CameraIndex do
   defp load_or_ensure_hour_index(camera_name, hour_key, hour_path, opts) do
     cond do
       prefer_existing_hour_indexes?(opts) ->
-        case HourIndex.load(hour_path, Keyword.put(opts, :validate_loaded_segments, false)) do
+        case HourIndex.load_summary(
+               hour_path,
+               Keyword.put(opts, :validate_loaded_segments, false)
+             ) do
           {:ok, _index} = ok -> ok
           :error -> ensure_rebuild_or_build_hour_index(camera_name, hour_key, hour_path, opts)
         end
 
       Keyword.get(opts, :write, true) == false or Keyword.get(opts, :read_only_indexes, false) ->
-        case HourIndex.load(hour_path, opts) do
-          {:ok, _index} = ok -> ok
-          :error -> {:ok, HourIndex.build(camera_name, hour_key, hour_path, opts)}
+        case HourIndex.load_summary(hour_path, opts) do
+          {:ok, _index} = ok ->
+            ok
+
+          :error ->
+            {:ok, camera_name |> HourIndex.build(hour_key, hour_path, opts) |> hour_summary()}
         end
 
       true ->
-        HourIndex.ensure(camera_name, hour_key, hour_path, opts)
+        HourIndex.ensure_summary(camera_name, hour_key, hour_path, opts)
     end
   end
 
   defp ensure_rebuild_or_build_hour_index(camera_name, hour_key, hour_path, opts) do
     if Keyword.get(opts, :write, true) == false or Keyword.get(opts, :read_only_indexes, false) do
-      {:ok, HourIndex.build(camera_name, hour_key, hour_path, opts)}
+      {:ok, camera_name |> HourIndex.build(hour_key, hour_path, opts) |> hour_summary()}
     else
-      HourIndex.rebuild(camera_name, hour_key, hour_path, opts)
+      with {:ok, index} <- HourIndex.rebuild(camera_name, hour_key, hour_path, opts) do
+        {:ok, hour_summary(index)}
+      end
     end
+  end
+
+  defp hour_summary(index) when is_map(index) do
+    Map.drop(index, [:segments])
   end
 
   defp prefer_existing_hour_indexes?(opts) do
@@ -1686,6 +1707,70 @@ defmodule SesameDvr.Storage.CameraIndex do
         error
     end
   end
+
+  defp maybe_compact_retention_tombstones(index, volume, camera_name, protected_hour_keys, opts) do
+    if Keyword.get(opts, :compact_retention_tombstones, false) do
+      volume
+      |> retention_tombstone_hour_keys(camera_name, opts)
+      |> MapSet.difference(protected_hour_keys)
+      |> compact_tombstoned_hours(index)
+    else
+      index
+    end
+  end
+
+  defp retention_tombstone_hour_keys(%Volume{} = volume, camera_name, opts) do
+    volume
+    |> ArchiveStorage.camera_path(camera_name)
+    |> retention_tombstone_index_paths()
+    |> Enum.reduce(MapSet.new(), fn index_path, acc ->
+      read_retention_tombstone_hours(index_path, volume, camera_name, opts)
+      |> MapSet.union(acc)
+    end)
+  end
+
+  defp retention_tombstone_index_paths(camera_path) do
+    camera_path
+    |> Path.join(".camera_index.*-retention-shard-*.term")
+    |> Path.wildcard(match_dot: true)
+    |> Enum.filter(&camera_index_term_path?/1)
+    |> Enum.sort()
+  end
+
+  defp read_retention_tombstone_hours(index_path, volume, camera_name, opts) do
+    opts =
+      opts
+      |> Keyword.put(:camera_index_cache, false)
+      |> Keyword.put(:validate_loaded_placements, false)
+
+    case load_index_path(index_path, volume.id, camera_name, opts) do
+      {:ok, index} -> deleted_hour_keys(index)
+      :error -> MapSet.new()
+    end
+  end
+
+  defp compact_tombstoned_hours(deleted_hour_keys, index) do
+    hours =
+      index
+      |> Map.get(:hours, %{})
+      |> Map.drop(MapSet.to_list(deleted_hour_keys))
+      |> compact_hour_placements()
+
+    Map.put(index, :hours, hours)
+  end
+
+  defp compact_hour_placements(hours) when is_map(hours) do
+    Map.new(hours, fn {hour_key, placements} ->
+      {hour_key, placements |> List.wrap() |> Enum.map(&compact_hour_placement/1)}
+    end)
+  end
+
+  defp compact_hour_placements(_hours), do: %{}
+
+  defp compact_hour_placement(placement) when is_map(placement),
+    do: Map.delete(placement, :ranges)
+
+  defp compact_hour_placement(placement), do: placement
 
   defp placement_identity(placement, hour_key) do
     Map.get(placement, :hour_path) || Map.get(placement, :hour_key) || hour_key

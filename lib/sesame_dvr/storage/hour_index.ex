@@ -12,6 +12,9 @@ defmodule SesameDvr.Storage.HourIndex do
   @filename ".hour_index.term"
   @filename_prefix ".hour_index."
   @filename_suffix ".term"
+  @framed_magic <<"SESAME_DVR_HOUR_INDEX_V2", 0>>
+  @framed_magic_bytes byte_size(@framed_magic)
+  @framed_prefix_bytes @framed_magic_bytes + 4
   @default_progress_interval_ms 5_000
   @fingerprint_sample_limit 3
   # ArchiveIndexQueue shards write through to disk, but keep the current writer
@@ -48,6 +51,32 @@ defmodule SesameDvr.Storage.HourIndex do
       [] -> :error
       [{_path, index}] -> {:ok, normalize_loaded_index(hour_path, index, opts)}
       loaded_indexes -> merge_loaded_indexes(hour_path, loaded_indexes, opts)
+    end
+  end
+
+  def load_summary(hour_path, opts \\ []) when is_binary(hour_path) do
+    index_paths = index_paths(hour_path, opts)
+
+    cond do
+      index_paths == [] ->
+        :error
+
+      needs_full_index_merge_for_summary?(index_paths, opts) ->
+        load_summary_from_full_index(hour_path, opts)
+
+      true ->
+        index_paths
+        |> Enum.flat_map(fn index_path ->
+          case load_summary_index_path(index_path, opts) do
+            {:ok, index} -> [{index_path, index}]
+            :error -> []
+          end
+        end)
+        |> case do
+          [] -> load_summary_from_full_index(hour_path, opts)
+          [{_path, index}] -> {:ok, index}
+          _loaded_summaries -> load_summary_from_full_index(hour_path, opts)
+        end
     end
   end
 
@@ -160,11 +189,106 @@ defmodule SesameDvr.Storage.HourIndex do
     with {:ok, body} <- RawFileIO.read(index_path),
          {:ok, index} <- decode(body),
          :ok <- validate(index) do
+      index = hydrate_loaded_summary(index, opts)
       maybe_cache_writer_index(index_path, index, opts)
       {:ok, index}
     else
       _other -> :error
     end
+  end
+
+  defp load_summary_index_path(index_path, opts) do
+    case load_framed_summary(index_path) do
+      {:ok, index} -> {:ok, index}
+      :legacy -> load_summary_index_path_from_full_term(index_path, opts)
+      :error -> :error
+    end
+  end
+
+  defp load_summary_index_path_from_full_term(index_path, opts) do
+    with {:ok, body} <- RawFileIO.read(index_path),
+         {:ok, index} <- decode_legacy_term(body),
+         :ok <- validate(index) do
+      {:ok, index |> hydrate_loaded_summary(opts) |> summary_index()}
+    else
+      _other -> :error
+    end
+  end
+
+  defp load_framed_summary(index_path) do
+    case :file.open(index_path, [:read, :raw, :binary]) do
+      {:ok, file} ->
+        try do
+          read_framed_summary(file)
+        after
+          _ = :file.close(file)
+        end
+
+      {:error, _reason} ->
+        :error
+    end
+  end
+
+  defp read_framed_summary(file) do
+    case :file.read(file, @framed_prefix_bytes) do
+      {:ok,
+       <<magic::binary-size(@framed_magic_bytes), header_bytes::unsigned-big-integer-size(32)>>}
+      when magic == @framed_magic ->
+        read_framed_summary_header(file, header_bytes)
+
+      {:ok, _other} ->
+        :legacy
+
+      :eof ->
+        :error
+
+      {:error, _reason} ->
+        :error
+    end
+  end
+
+  defp read_framed_summary_header(_file, header_bytes)
+       when not is_integer(header_bytes) or header_bytes <= 0,
+       do: :error
+
+  defp read_framed_summary_header(file, header_bytes) do
+    case :file.read(file, header_bytes) do
+      {:ok, header_payload} when byte_size(header_payload) == header_bytes ->
+        with {:ok, index} <- decode_legacy_term(header_payload),
+             :ok <- validate_summary(index) do
+          {:ok, index}
+        else
+          _other -> :error
+        end
+
+      _other ->
+        :error
+    end
+  end
+
+  defp load_summary_from_full_index(hour_path, opts) do
+    case load(hour_path, opts) do
+      {:ok, index} -> {:ok, summary_index(index)}
+      :error -> :error
+    end
+  end
+
+  defp needs_full_index_merge_for_summary?(index_paths, opts) do
+    not Keyword.get(opts, :load_writer_only, false) and length(index_paths) > 1
+  end
+
+  defp hydrate_loaded_summary(%{summary: summary} = index, _opts) when is_map(summary), do: index
+
+  defp hydrate_loaded_summary(%{segments: segments} = index, opts) when is_list(segments),
+    do: put_computed_summary(index, opts)
+
+  defp hydrate_loaded_summary(index, _opts), do: index
+
+  defp put_computed_summary(%{segments: segments} = index, opts) when is_list(segments) do
+    segment_duration = Keyword.get(opts, :segment_duration, 4)
+    hour_key = Map.get(index, :hour_key)
+    ranges = ranges_for_segments(hour_key, segments, segment_duration)
+    Map.put(index, :summary, summary(segments, ranges))
   end
 
   defp cached_writer_index(index_path, opts) do
@@ -273,7 +397,7 @@ defmodule SesameDvr.Storage.HourIndex do
         segments
       end
 
-    if length(existing_segments) == length(segments) do
+    if length(existing_segments) == length(segments) and is_map(Map.get(index, :summary)) do
       index
     else
       segment_duration = Keyword.get(opts, :segment_duration, 4)
@@ -290,6 +414,27 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp normalize_loaded_index(_hour_path, index, _opts), do: index
+
+  defp segment_index(index) when is_map(index) do
+    Map.drop(index, [:summary])
+  end
+
+  defp summary_index(index) when is_map(index) do
+    index
+    |> Map.take([
+      :version,
+      :camera,
+      :hour_key,
+      :layout,
+      :generation,
+      :created_at_unix,
+      :updated_at_unix,
+      :folder_fingerprint,
+      :summary,
+      :deleted_filenames
+    ])
+    |> Map.put(:version, @version)
+  end
 
   defp deleted_filenames(indexes) when is_list(indexes) do
     Enum.reduce(indexes, MapSet.new(), fn index, acc ->
@@ -441,11 +586,36 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
+  def ensure_summary(camera, hour_key, hour_path, opts \\ []) do
+    case load_summary(hour_path, opts) do
+      {:ok, index} ->
+        if force_rebuild?(opts) or stale?(hour_path, index) do
+          ensure_summary_rebuild(camera, hour_key, hour_path, opts)
+        else
+          {:ok, index}
+        end
+
+      :error ->
+        opts = Keyword.put(opts, :quarantine_invalid_term, true)
+        ensure_summary_rebuild(camera, hour_key, hour_path, opts)
+    end
+  end
+
   defp ensure_rebuild(camera, hour_key, hour_path, opts) do
     if read_only?(opts) do
       {:ok, build_index(camera, hour_key, hour_path, opts)}
     else
       rebuild(camera, hour_key, hour_path, opts)
+    end
+  end
+
+  defp ensure_summary_rebuild(camera, hour_key, hour_path, opts) do
+    if read_only?(opts) do
+      {:ok, camera |> build_index(hour_key, hour_path, opts) |> summary_index()}
+    else
+      with {:ok, index} <- rebuild(camera, hour_key, hour_path, opts) do
+        {:ok, summary_index(index)}
+      end
     end
   end
 
@@ -1413,14 +1583,65 @@ defmodule SesameDvr.Storage.HourIndex do
   defp merge_layouts(layout, layout), do: layout
   defp merge_layouts(_left, _right), do: :mixed
 
-  defp encode(index, compression_level)
+  defp encode(index, compression_level) do
+    header_payload = encode_legacy_term(summary_index(index), 0)
+    segment_payload = encode_legacy_term(segment_index(index), compression_level)
+
+    <<@framed_magic::binary, byte_size(header_payload)::unsigned-big-integer-size(32),
+      header_payload::binary, segment_payload::binary>>
+  end
+
+  defp encode_legacy_term(index, compression_level)
        when is_integer(compression_level) and compression_level > 0 do
     :erlang.term_to_binary(index, compressed: min(compression_level, 9))
   end
 
-  defp encode(index, _compression_level), do: :erlang.term_to_binary(index)
+  defp encode_legacy_term(index, _compression_level), do: :erlang.term_to_binary(index)
 
   defp decode(body) do
+    case decode_framed(body) do
+      {:ok, index} -> {:ok, index}
+      :legacy -> decode_legacy_term(body)
+      :error -> :error
+    end
+  end
+
+  defp decode_framed(body) when is_binary(body) do
+    cond do
+      byte_size(body) < @framed_magic_bytes ->
+        :legacy
+
+      binary_part(body, 0, @framed_magic_bytes) != @framed_magic ->
+        :legacy
+
+      byte_size(body) < @framed_prefix_bytes ->
+        :error
+
+      true ->
+        decode_framed_payload(body)
+    end
+  end
+
+  defp decode_framed_payload(
+         <<_magic::binary-size(@framed_magic_bytes), header_bytes::unsigned-big-integer-size(32),
+           rest::binary>>
+       )
+       when byte_size(rest) >= header_bytes and header_bytes > 0 do
+    <<header_payload::binary-size(header_bytes), segment_payload::binary>> = rest
+
+    with {:ok, header_index} <- decode_legacy_term(header_payload),
+         :ok <- validate_summary(header_index),
+         {:ok, segment_index} <- decode_legacy_term(segment_payload),
+         :ok <- validate(segment_index) do
+      {:ok, merge_framed_index(header_index, segment_index)}
+    else
+      _other -> :error
+    end
+  end
+
+  defp decode_framed_payload(_body), do: :error
+
+  defp decode_legacy_term(body) do
     # DVR-owned local snapshots may contain atoms that are not preloaded in a
     # fresh helper VM. Validate the decoded shape immediately after reading.
     case :erlang.binary_to_term(body) do
@@ -1431,12 +1652,29 @@ defmodule SesameDvr.Storage.HourIndex do
     ArgumentError -> :error
   end
 
-  defp validate(%{camera: camera, hour_key: hour_key, segments: segments, summary: summary})
-       when is_binary(camera) and is_binary(hour_key) and is_list(segments) and is_map(summary) do
-    :ok
+  defp merge_framed_index(header_index, segment_index) do
+    segment_index
+    |> Map.merge(header_index)
+    |> Map.put(:segments, Map.get(segment_index, :segments, []))
+  end
+
+  defp validate(%{camera: camera, hour_key: hour_key, segments: segments} = index)
+       when is_binary(camera) and is_binary(hour_key) and is_list(segments) do
+    if Map.has_key?(index, :summary) and not is_map(Map.get(index, :summary)) do
+      :error
+    else
+      :ok
+    end
   end
 
   defp validate(_index), do: :error
+
+  defp validate_summary(%{camera: camera, hour_key: hour_key, summary: summary} = index)
+       when is_binary(camera) and is_binary(hour_key) and is_map(summary) do
+    if Map.has_key?(index, :segments), do: :error, else: :ok
+  end
+
+  defp validate_summary(_index), do: :error
 
   defp generation_now do
     System.system_time(:millisecond) * 1_000_000 +

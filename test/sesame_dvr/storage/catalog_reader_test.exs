@@ -258,6 +258,81 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "catalog upsert compacts retention tombstoned hours from writer shard" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    base_writer_id = HourIndex.writer_id_for_volume(volume)
+    catalog_writer_id = "#{base_writer_id}-catalog-shard-7"
+    retention_writer_id = "#{base_writer_id}-retention-shard-7"
+    expired_hour = "2026/05/09/12"
+    retained_hour = "2026/05/09/13"
+
+    write_segment(volume.root, camera, expired_hour, 1_778_342_400_000)
+    write_segment(volume.root, camera, retained_hour, 1_778_346_000_000)
+
+    expired_update = hour_update(volume, camera, expired_hour)
+    retained_update = hour_update(volume, camera, retained_hour)
+
+    catalog_opts = [
+      writer_id: catalog_writer_id,
+      hour_index_writer_id: base_writer_id,
+      load_writer_only: true,
+      validate_loaded_placements: false,
+      compression_level: 0
+    ]
+
+    assert {:ok, _result} =
+             CameraIndex.upsert_hours_with_stats(
+               volume,
+               [expired_update, retained_update],
+               catalog_opts
+             )
+
+    assert {:ok, stale_index} = CameraIndex.load(volume, camera, catalog_opts)
+
+    stale_index =
+      update_in(stale_index, [:hours], fn hours ->
+        Map.new(hours, fn {hour_key, placements} ->
+          placements =
+            Enum.map(List.wrap(placements), fn placement ->
+              Map.put(placement, :ranges, get_in(placement, [:summary, :ranges]) || [])
+            end)
+
+          {hour_key, placements}
+        end)
+      end)
+
+    assert {:ok, _index} = CameraIndex.save(volume, camera, stale_index, catalog_opts)
+
+    assert :ok =
+             CameraIndex.tombstone_hours(volume, camera, [expired_hour],
+               writer_id: retention_writer_id,
+               hour_index_writer_id: base_writer_id,
+               load_writer_only: true,
+               validate_loaded_placements: false,
+               compression_level: 0
+             )
+
+    assert {:ok, _result} =
+             CameraIndex.upsert_hours_with_stats(
+               volume,
+               [retained_update],
+               Keyword.put(catalog_opts, :compact_retention_tombstones, true)
+             )
+
+    assert {:ok, compacted_index} = CameraIndex.load(volume, camera, catalog_opts)
+    refute Map.has_key?(compacted_index.hours, expired_hour)
+
+    assert [%{summary: %{ranges: ranges}} = placement] =
+             Map.fetch!(compacted_index.hours, retained_hour)
+
+    assert is_list(ranges)
+    refute Map.has_key?(placement, :ranges)
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "can read archive range directly from hour indexes without camera or volume index" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
@@ -336,6 +411,23 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     path = hour_path(root, camera, hour_key)
     File.mkdir_p!(path)
     File.write!(Path.join(path, "#{unix_ms}.fmp4"), body)
+  end
+
+  defp hour_update(%Volume{} = volume, camera, hour_key) do
+    hour_path = hour_path(volume.root, camera, hour_key)
+
+    assert {:ok, hour_index} =
+             HourIndex.ensure(camera, hour_key, hour_path,
+               hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
+               compression_level: 0
+             )
+
+    %{
+      camera: camera,
+      hour_key: hour_key,
+      hour_path: hour_path,
+      hour_index: hour_index
+    }
   end
 
   defp hour_path(root, camera, hour_key) do

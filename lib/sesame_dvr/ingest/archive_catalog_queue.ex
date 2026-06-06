@@ -1113,6 +1113,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       |> Keyword.put(:volume_index_writer_id, "#{base_writer_id}-catalog")
       |> Keyword.put(:load_writer_only, true)
       |> Keyword.put(:skip_volume_index, not include_volume_index?)
+      |> Keyword.put(:compact_retention_tombstones, true)
       # Each catalog shard is the only writer for its shard writer_id. Keep its
       # own just-saved indexes warm across normal flush intervals.
       |> Keyword.put(:camera_index_cache_ttl_ms, catalog_writer_cache_ttl_ms(state))
