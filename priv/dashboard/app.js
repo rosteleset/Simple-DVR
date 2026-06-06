@@ -694,10 +694,7 @@
           ["Flush state", writeQueueCatalogFlushStateText(writeQueue.catalogQueue)],
           ["Flush timing", writeQueueCatalogFlushText(writeQueue.catalogQueue)],
           ["Flush write", writeQueueCatalogLockText(writeQueue.catalogQueue)],
-          ["Materializer handoff", writeQueueCatalogMaterializerHandoffText(writeQueue.catalogQueue)],
-          ["Direct CameraIndex cost", writeQueueCatalogCameraIndexText(writeQueue.catalogQueue)],
-          ["Direct CameraIndex phases", writeQueueCatalogCameraIndexPhaseText(writeQueue.catalogQueue)],
-          ["Direct VolumeIndex cost", writeQueueCatalogVolumeIndexText(writeQueue.catalogQueue)],
+          ["HourIndex cache", writeQueueCatalogCacheUpdatedText(writeQueue.catalogQueue)],
           ["Failures", writeQueueFailuresText(writeQueue)]
         ]
       )
@@ -1266,8 +1263,9 @@
       queue.lastFlushMs != null ? `last ${formatMs(queue.lastFlushMs)}` : null,
       queue.maxFlushMs != null ? `max ${formatMs(queue.maxFlushMs)}` : null,
       queue.flushMsTotal != null ? `total ${formatMs(queue.flushMsTotal)}` : null,
-      `${formatMs(queue.flushDelayMs)} delay`,
-      `${formatMs(queue.forceFlushMs)} force`,
+      queue.idleDelayMs != null ? `${formatMs(queue.idleDelayMs)} idle` : null,
+      queue.flushDelayMs != null && queue.idleDelayMs == null ? `${formatMs(queue.flushDelayMs)} delay` : null,
+      queue.forceFlushMs != null && queue.idleDelayMs == null ? `${formatMs(queue.forceFlushMs)} force` : null,
       queue.sliceDelayMs != null ? `${formatMs(queue.sliceDelayMs)} slice delay` : null,
       `${formatCount(queue.failures)} failures`
     ].filter(Boolean).join(" · ");
@@ -1513,59 +1511,12 @@
     ].filter(Boolean).join(" · ") || "-";
   }
 
-  function writeQueueCatalogMaterializerHandoffText(queue) {
+  function writeQueueCatalogCacheUpdatedText(queue) {
     if (!queue) return "-";
     return [
-      queue.materializerEnqueuedCameras != null ? `${formatCount(queue.materializerEnqueuedCameras)} cameras` : null,
-      queue.materializerEnqueuedHours != null ? `${formatCount(queue.materializerEnqueuedHours)} hours` : null
+      queue.cacheUpdatedCameras != null ? `${formatCount(queue.cacheUpdatedCameras)} cameras` : null,
+      queue.cacheUpdatedHours != null ? `${formatCount(queue.cacheUpdatedHours)} hours` : null
     ].filter(Boolean).join(" · ") || "-";
-  }
-
-  function writeQueueCatalogCameraIndexText(queue) {
-    if (!queue) return "-";
-    return [
-      `${formatCount(queue.cameraIndexFlushes)} flushes`,
-      queue.cameraIndexLastMs != null ? `last ${formatMs(queue.cameraIndexLastMs)}` : null,
-      queue.cameraIndexMaxMs != null ? `max ${formatMs(queue.cameraIndexMaxMs)}` : null,
-      queue.cameraIndexTotalMs != null ? `total ${formatMs(queue.cameraIndexTotalMs)}` : null
-    ].filter(Boolean).join(" · ");
-  }
-
-  function writeQueueCatalogCameraIndexPhaseText(queue) {
-    if (!queue) return "-";
-    const phase = (label, key) => {
-      const last = queue[`cameraIndex${key}Ms`];
-      const max = queue[`cameraIndex${key}MaxMs`];
-      if (last == null && max == null) return null;
-      return `${label} ${formatMs(last)} / max ${formatMs(max)}`;
-    };
-    return [
-      phase("load", "Load"),
-      phase("compact", "Compact"),
-      phase("build", "Build"),
-      phase("encode", "Encode"),
-      phase("write", "Write"),
-      phase("rename", "Rename"),
-      phase("cache", "Cache")
-    ].filter(Boolean).join(" · ") || "-";
-  }
-
-  function writeQueueCatalogVolumeIndexText(queue) {
-    if (!queue) return "-";
-    return [
-      `${formatCount(queue.volumeIndexFlushes)} flushes`,
-      queue.volumeIndexLastMs != null ? `last ${formatMs(queue.volumeIndexLastMs)}` : null,
-      queue.volumeIndexMaxMs != null ? `max ${formatMs(queue.volumeIndexMaxMs)}` : null,
-      queue.volumeIndexTotalMs != null ? `total ${formatMs(queue.volumeIndexTotalMs)}` : null,
-      queue.volumeIndexSkipped != null ? `skipped ${formatCount(queue.volumeIndexSkipped)}` : null,
-      queue.volumeIndexNextDueMs != null ? volumeIndexNextDueText(queue.volumeIndexNextDueMs) : null
-    ].filter(Boolean).join(" · ");
-  }
-
-  function volumeIndexNextDueText(value) {
-    const dueMs = numberOrNull(value);
-    if (dueMs == null) return null;
-    return dueMs <= 0 ? "due now" : `next ${formatMs(dueMs)}`;
   }
 
   function writeQueueFailuresText(writeQueue) {

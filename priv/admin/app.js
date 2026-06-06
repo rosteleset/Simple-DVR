@@ -289,7 +289,6 @@
     runtimeTuningForm: document.getElementById("runtime-tuning-form"),
     refreshRuntimeTuning: document.getElementById("refresh-runtime-tuning"),
     resetRuntimeTuning: document.getElementById("reset-runtime-tuning"),
-    runWalCompactorOnce: document.getElementById("run-wal-compactor-once"),
     storageStatusBadge: document.getElementById("storage-status-badge"),
     storageVolumeSummary: document.getElementById("storage-volume-summary"),
     storageVolumeList: document.getElementById("storage-volume-list"),
@@ -1059,24 +1058,6 @@
       state.runtimeTuning = data && data.runtimeTuning ? data.runtimeTuning : null;
       renderRuntimeTuning();
       toast(tr("runtimeTuningReset", "Runtime-настройки сброшены"));
-    } finally {
-      state.runtimeTuningBusy = false;
-      renderRuntimeTuningBusy();
-    }
-  }
-
-  async function runWalCompactorOnce() {
-    if (!runtimeDebugEnabled()) {
-      throw new Error("Debug diagnostics are disabled");
-    }
-
-    state.runtimeTuningBusy = true;
-    renderRuntimeTuningBusy();
-    try {
-      const data = await jsonApi("/api/system/runtime-tuning/wal-compactor/run-once", "POST", {});
-      state.runtimeTuning = data && data.runtimeTuning ? data.runtimeTuning : state.runtimeTuning;
-      renderRuntimeTuning();
-      toast(tr("walCompactorRunOnceDone", "WAL compactor run finished"));
     } finally {
       state.runtimeTuningBusy = false;
       renderRuntimeTuningBusy();
@@ -2567,8 +2548,7 @@
     }
     [
       els.refreshRuntimeTuning,
-      els.resetRuntimeTuning,
-      els.runWalCompactorOnce
+      els.resetRuntimeTuning
     ].forEach((button) => {
       if (button) button.disabled = busy;
     });
@@ -13240,9 +13220,6 @@
     }
     if (els.resetRuntimeTuning) {
       els.resetRuntimeTuning.addEventListener("click", () => guarded(resetRuntimeTuning));
-    }
-    if (els.runWalCompactorOnce) {
-      els.runWalCompactorOnce.addEventListener("click", () => guarded(runWalCompactorOnce));
     }
     if (els.refreshStorageVolumes) {
       els.refreshStorageVolumes.addEventListener("click", () => guarded(loadStorageVolumes));

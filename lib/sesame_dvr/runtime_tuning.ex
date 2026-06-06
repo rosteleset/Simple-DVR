@@ -5,6 +5,8 @@ defmodule SesameDvr.RuntimeTuning do
   alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.Scheduler
+  alias SesameDvr.Storage.CameraIndexMaterializer
+  alias SesameDvr.Storage.VolumeIndexMaterializer
 
   @originals_key {__MODULE__, :originals}
   @app :sesame_dvr
@@ -324,15 +326,66 @@ defmodule SesameDvr.RuntimeTuning do
       state_key: :catalog_force_flush_ms,
       stat_key: :catalogForceFlushMs,
       apply: {:state, ArchiveCatalogQueue}
-    },
+    }
+  ]
+
+  @camera_index_materializer_fields [
     %{
-      key: "volume_index_flush_ms",
-      label: "Volume index flush, ms",
+      key: "idle_delay_ms",
+      label: "Idle delay, ms",
       type: :integer,
       min: 0,
-      state_key: :volume_index_flush_ms,
-      stat_key: :volumeIndexFlushMs,
-      apply: {:state, ArchiveCatalogQueue}
+      state_key: :idle_delay_ms,
+      stat_key: :idleDelayMs,
+      apply: {:state, CameraIndexMaterializer}
+    },
+    %{
+      key: "slice_delay_ms",
+      label: "Slice delay, ms",
+      type: :integer,
+      min: 0,
+      state_key: :slice_delay_ms,
+      stat_key: :sliceDelayMs,
+      apply: {:state, CameraIndexMaterializer}
+    },
+    %{
+      key: "max_cameras_per_slice",
+      label: "Max cameras per slice",
+      type: :integer,
+      min: 1,
+      state_key: :max_cameras_per_slice,
+      stat_key: :maxCamerasPerSlice,
+      apply: {:state, CameraIndexMaterializer}
+    }
+  ]
+
+  @volume_index_materializer_fields [
+    %{
+      key: "idle_delay_ms",
+      label: "Idle delay, ms",
+      type: :integer,
+      min: 0,
+      state_key: :idle_delay_ms,
+      stat_key: :idleDelayMs,
+      apply: {:state, VolumeIndexMaterializer}
+    },
+    %{
+      key: "slice_delay_ms",
+      label: "Slice delay, ms",
+      type: :integer,
+      min: 0,
+      state_key: :slice_delay_ms,
+      stat_key: :sliceDelayMs,
+      apply: {:state, VolumeIndexMaterializer}
+    },
+    %{
+      key: "max_cameras_per_slice",
+      label: "Max cameras per slice",
+      type: :integer,
+      min: 1,
+      state_key: :max_cameras_per_slice,
+      stat_key: :maxCamerasPerSlice,
+      apply: {:state, VolumeIndexMaterializer}
     }
   ]
 
@@ -352,8 +405,21 @@ defmodule SesameDvr.RuntimeTuning do
     %{
       id: "archiveCatalogQueue",
       title: "Archive catalog queue",
-      description: "Patches flush batching and timing across all live catalog queue shards.",
+      description:
+        "Patches HourIndex cache handoff batching and timing across live catalog queue shards.",
       fields: @archive_catalog_queue_fields
+    },
+    %{
+      id: "cameraIndexMaterializer",
+      title: "CameraIndex materializer",
+      description: "Controls autonomous CameraIndex materialization from HourIndex cache deltas.",
+      fields: @camera_index_materializer_fields
+    },
+    %{
+      id: "volumeIndexMaterializer",
+      title: "VolumeIndex materializer",
+      description: "Controls autonomous VolumeIndex materialization from CameraIndex summaries.",
+      fields: @volume_index_materializer_fields
     }
   ]
 
@@ -366,7 +432,11 @@ defmodule SesameDvr.RuntimeTuning do
     "archiveCatalogQueue" => "archiveCatalogQueue",
     "archive_catalog_queue" => "archiveCatalogQueue",
     "catalogQueue" => "archiveCatalogQueue",
-    "catalog_queue" => "archiveCatalogQueue"
+    "catalog_queue" => "archiveCatalogQueue",
+    "cameraIndexMaterializer" => "cameraIndexMaterializer",
+    "camera_index_materializer" => "cameraIndexMaterializer",
+    "volumeIndexMaterializer" => "volumeIndexMaterializer",
+    "volume_index_materializer" => "volumeIndexMaterializer"
   }
 
   def snapshot do
@@ -485,6 +555,8 @@ defmodule SesameDvr.RuntimeTuning do
 
   defp state_stats(stats, DeleteQueue), do: Map.get(stats, :deleteQueue)
   defp state_stats(stats, ArchiveCatalogQueue), do: Map.get(stats, :archiveCatalogQueue)
+  defp state_stats(stats, CameraIndexMaterializer), do: Map.get(stats, :cameraIndexMaterializer)
+  defp state_stats(stats, VolumeIndexMaterializer), do: Map.get(stats, :volumeIndexMaterializer)
   defp state_stats(_stats, _server), do: nil
 
   defp maybe_put_section_unavailable(section, fields) do
@@ -738,7 +810,9 @@ defmodule SesameDvr.RuntimeTuning do
       retentionScheduler: safe_call(fn -> Scheduler.metrics(500) end),
       deleteQueue: safe_call(fn -> DeleteQueue.stats(500) end),
       archiveCatalogQueue:
-        safe_call(fn -> ArchiveCatalogQueue.stats(500, source: :runtime_tuning_snapshot) end)
+        safe_call(fn -> ArchiveCatalogQueue.stats(500, source: :runtime_tuning_snapshot) end),
+      cameraIndexMaterializer: safe_call(fn -> CameraIndexMaterializer.stats(500) end),
+      volumeIndexMaterializer: safe_call(fn -> VolumeIndexMaterializer.stats(500) end)
     }
   end
 

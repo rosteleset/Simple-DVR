@@ -4,6 +4,8 @@ defmodule SesameDvr.RuntimeTuningTest do
   alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.RuntimeTuning
+  alias SesameDvr.Storage.CameraIndexMaterializer
+  alias SesameDvr.Storage.VolumeIndexMaterializer
 
   setup do
     env_keys = [
@@ -13,11 +15,15 @@ defmodule SesameDvr.RuntimeTuningTest do
     old_env = Map.new(env_keys, &{&1, System.get_env(&1)})
     old_app_env = Application.fetch_env(:sesame_dvr, :retention_volume_cleanup_concurrency)
     old_delete_queue_state = :sys.get_state(DeleteQueue, 2_000)
+    old_camera_materializer_state = :sys.get_state(CameraIndexMaterializer, 2_000)
+    old_volume_materializer_state = :sys.get_state(VolumeIndexMaterializer, 2_000)
 
     on_exit(fn ->
       RuntimeTuning.reset()
       restore_app_env(:retention_volume_cleanup_concurrency, old_app_env)
       :sys.replace_state(DeleteQueue, fn _state -> old_delete_queue_state end)
+      :sys.replace_state(CameraIndexMaterializer, fn _state -> old_camera_materializer_state end)
+      :sys.replace_state(VolumeIndexMaterializer, fn _state -> old_volume_materializer_state end)
 
       Enum.each(old_env, fn
         {key, nil} -> System.delete_env(key)
@@ -63,8 +69,7 @@ defmodule SesameDvr.RuntimeTuningTest do
                    "catalog_flush_max_updates" => 7,
                    "catalog_flush_max_cameras" => 3,
                    "catalog_flush_delay_ms" => 1_234,
-                   "catalog_force_flush_ms" => 5_678,
-                   "volume_index_flush_ms" => 9_999
+                   "catalog_force_flush_ms" => 5_678
                  }
                }
              })
@@ -76,14 +81,12 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert stats.catalogFlushShardMaxCameras == 3
     assert stats.catalogFlushDelayMs == 1_234
     assert stats.catalogForceFlushMs == 5_678
-    assert stats.volumeIndexFlushMs == 9_999
 
     assert Enum.all?(stats.shards, fn shard ->
              shard.catalogFlushMaxUpdates == 7 and
                shard.catalogFlushMaxCameras == 3 and
                shard.catalogFlushDelayMs == 1_234 and
-               shard.catalogForceFlushMs == 5_678 and
-               shard.volumeIndexFlushMs == 9_999
+               shard.catalogForceFlushMs == 5_678
            end)
 
     assert "runtime_state" =
@@ -99,7 +102,43 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert restored.catalogFlushMaxCameras == old_stats.catalogFlushMaxCameras
     assert restored.catalogFlushDelayMs == old_stats.catalogFlushDelayMs
     assert restored.catalogForceFlushMs == old_stats.catalogForceFlushMs
-    assert restored.volumeIndexFlushMs == old_stats.volumeIndexFlushMs
+  end
+
+  test "patches autonomous materializer runtime settings" do
+    assert {:ok, snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "cameraIndexMaterializer" => %{
+                   "idle_delay_ms" => 1_111,
+                   "slice_delay_ms" => 22,
+                   "max_cameras_per_slice" => 5
+                 },
+                 "volumeIndexMaterializer" => %{
+                   "idle_delay_ms" => 2_222,
+                   "slice_delay_ms" => 33,
+                   "max_cameras_per_slice" => 7
+                 }
+               }
+             })
+
+    assert %{idle_delay_ms: 1_111, slice_delay_ms: 22, max_cameras_per_slice: 5} =
+             :sys.get_state(CameraIndexMaterializer, 2_000)
+
+    assert %{idle_delay_ms: 2_222, slice_delay_ms: 33, max_cameras_per_slice: 7} =
+             :sys.get_state(VolumeIndexMaterializer, 2_000)
+
+    assert "runtime_state" =
+             snapshot
+             |> field("cameraIndexMaterializer", "max_cameras_per_slice")
+             |> Map.fetch!(:source)
+
+    assert "runtime_state" =
+             snapshot
+             |> field("volumeIndexMaterializer", "slice_delay_ms")
+             |> Map.fetch!(:source)
+
+    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
+    refute reset_snapshot.resetAvailable
   end
 
   test "applies scheduler env-style overrides only inside the current runtime" do
