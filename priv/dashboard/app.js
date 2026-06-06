@@ -1196,6 +1196,7 @@
       `${formatBytes(archive.deletedBytes)} deleted`,
       `${formatCount(archive.deletedFiles)} files`,
       `${formatCount(archive.deletedDirs)} dirs`,
+      `${formatCount(archive.deletedBytesUnknownDirs)} unknown-size dirs`,
       `${formatCount(archive.deletedHours)} hours`,
       archive.skipReason ? `skip ${archive.skipReason}` : null,
       (numberOrNull(archive.budgetExhausted) || 0) > 0 ? `budget ${formatCount(archive.budgetExhausted)}` : null
