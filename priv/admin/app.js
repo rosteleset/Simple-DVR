@@ -243,6 +243,7 @@
     systemFeatures: null,
     systemFeaturesLoadedAt: 0,
     runtimeTuning: null,
+    runtimeTuningLoadedAt: 0,
     runtimeTuningBusy: false,
     multiBitrateStreams: [],
     multiBitrateSelectedName: null,
@@ -1003,11 +1004,15 @@
     if (els.runtimeTuningDetails) els.runtimeTuningDetails.hidden = false;
   }
 
-  async function loadRuntimeTuning() {
+  async function loadRuntimeTuning(options = {}) {
     await loadSystemFeatures();
+    if (options.ifNeeded && state.runtimeTuningLoadedAt > 0) return state.runtimeTuning;
+
     const data = await api("/api/system/runtime-tuning");
     state.runtimeTuning = data && data.runtimeTuning ? data.runtimeTuning : null;
+    state.runtimeTuningLoadedAt = Date.now();
     renderRuntimeTuning();
+    return state.runtimeTuning;
   }
 
   async function saveRuntimeTuning(event) {
@@ -1022,6 +1027,7 @@
     try {
       const data = await jsonApi("/api/system/runtime-tuning", "PATCH", { values });
       state.runtimeTuning = data && data.runtimeTuning ? data.runtimeTuning : null;
+      state.runtimeTuningLoadedAt = Date.now();
       renderRuntimeTuning();
       toast(tr("runtimeTuningApplied", "Runtime-настройки применены"));
     } finally {
@@ -1037,6 +1043,7 @@
     try {
       const data = await jsonApi("/api/system/runtime-tuning/reset", "POST", {});
       state.runtimeTuning = data && data.runtimeTuning ? data.runtimeTuning : null;
+      state.runtimeTuningLoadedAt = Date.now();
       renderRuntimeTuning();
       toast(tr("runtimeTuningReset", "Runtime-настройки сброшены"));
     } finally {
@@ -13877,7 +13884,7 @@
         await loadStreams(true, { refreshRanges: false });
         await loadMultiBitrateStreams();
         await loadStorageVolumes();
-        await loadRuntimeTuning();
+        await loadRuntimeTuning({ ifNeeded: true });
         await loadOrphanArchiveStatus();
       });
     }
