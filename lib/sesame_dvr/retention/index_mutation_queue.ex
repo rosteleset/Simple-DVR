@@ -105,7 +105,7 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   def stats(timeout), do: stats(timeout: timeout)
 
   defp flush_materializers(timeout, opts) do
-    if Keyword.get(opts, :cascade_materializers, true) do
+    if Keyword.get(opts, :cascade_materializers, false) do
       CameraIndexMaterializer.flush(timeout: timeout, cascade: true)
     else
       :ok

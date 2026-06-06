@@ -1264,6 +1264,7 @@
       queue.flushMsTotal != null ? `total ${formatMs(queue.flushMsTotal)}` : null,
       `${formatMs(queue.flushDelayMs)} delay`,
       `${formatMs(queue.forceFlushMs)} force`,
+      queue.sliceDelayMs != null ? `${formatMs(queue.sliceDelayMs)} slice delay` : null,
       `${formatCount(queue.failures)} failures`
     ].filter(Boolean).join(" · ");
   }
@@ -1278,6 +1279,11 @@
       queue.pendingDeletes != null ? `deletes ${formatCount(queue.pendingDeletes)}` : null,
       queue.oldestPendingAgeMs != null ? `oldest ${formatMs(queue.oldestPendingAgeMs)}` : null,
       queue.lastLagMs != null ? `lag ${formatMs(queue.lastLagMs)}` : null,
+      queue.lastSliceSize != null && queue.maxCamerasPerSlice != null
+        ? `slice ${formatCount(queue.lastSliceSize)} / ${formatCount(queue.maxCamerasPerSlice)}`
+        : null,
+      queue.lastSliceRemaining != null ? `remaining ${formatCount(queue.lastSliceRemaining)}` : null,
+      queue.lastCursor ? `cursor ${queue.lastCursor}` : null,
       `${formatCount(queue.materializedCameras)} materialized`,
       `${formatCount(queue.upsertedHours)} hours`,
       `${formatCount(queue.failures)} failures`
@@ -1293,6 +1299,11 @@
       `${formatCount(queue.pendingCameras)} cameras`,
       queue.oldestPendingAgeMs != null ? `oldest ${formatMs(queue.oldestPendingAgeMs)}` : null,
       queue.lastLagMs != null ? `lag ${formatMs(queue.lastLagMs)}` : null,
+      queue.lastSliceSize != null && queue.maxVolumesPerSlice != null
+        ? `slice ${formatCount(queue.lastSliceSize)} / ${formatCount(queue.maxVolumesPerSlice)}`
+        : null,
+      queue.lastSliceRemaining != null ? `remaining ${formatCount(queue.lastSliceRemaining)}` : null,
+      queue.lastCursor ? `cursor ${queue.lastCursor}` : null,
       `${formatCount(queue.materializedVolumes)} materialized volumes`,
       `${formatCount(queue.materializedCameras)} cameras`,
       `${formatCount(queue.volumeIndexWrites)} writes`,

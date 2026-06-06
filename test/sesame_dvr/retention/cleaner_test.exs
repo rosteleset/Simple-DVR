@@ -209,6 +209,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert {:ok, %{segments: [%{filename: filename}]}} = HourIndex.load(hour_path)
     assert filename == Path.basename(retained)
 
+    assert :ok = CameraIndexMaterializer.flush()
     assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
     assert [%{summary: %{count: 1}}] = Map.fetch!(hours, "2026/04/27/09")
 
@@ -270,6 +271,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     dvr_root: dvr_root
   } do
     assert :ok = IndexMutationQueue.flush()
+    assert :ok = CameraIndexMaterializer.flush()
     HourIndexCache.clear()
 
     volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
@@ -326,6 +328,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     before_index_stats = IndexMutationQueue.stats()
     before_camera_materializer_stats = CameraIndexMaterializer.stats()
     assert :ok = IndexMutationQueue.flush()
+    assert :ok = CameraIndexMaterializer.flush()
     after_index_stats = IndexMutationQueue.stats()
     after_camera_materializer_stats = CameraIndexMaterializer.stats()
 
@@ -444,6 +447,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     # tombstone file under this test's volume.
     assert :ok = DeleteQueue.flush()
     assert :ok = IndexMutationQueue.flush()
+    assert :ok = CameraIndexMaterializer.flush()
 
     volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
 
@@ -548,12 +552,14 @@ defmodule SesameDvr.Retention.CleanerTest do
              deleted_segments: 0
            } = report
 
+    assert :ok = CameraIndexMaterializer.flush()
     assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
     assert [%{retention_pending: true}] = Map.fetch!(hours, "2026/04/27/09")
 
     cleanup(storage_config(volume, [camera]), now_ms)
 
     refute File.exists?(expired)
+    assert :ok = CameraIndexMaterializer.flush()
     assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
 
     assert [
@@ -1051,6 +1057,7 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     before_index_stats = IndexMutationQueue.stats()
     assert :ok = IndexMutationQueue.flush()
+    assert :ok = CameraIndexMaterializer.flush()
     after_index_stats = IndexMutationQueue.stats()
 
     assert after_index_stats.deletedHours - before_index_stats.deletedHours >= 1
@@ -1122,6 +1129,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert %{deleted_dirs: 0, deleted_hours: 0} = second
 
     assert :ok = IndexMutationQueue.flush()
+    assert :ok = CameraIndexMaterializer.flush()
     assert :ok = DeleteQueue.flush()
     refute File.exists?(expired)
   end
@@ -1247,6 +1255,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert File.exists?(retained)
 
     assert :ok = IndexMutationQueue.flush()
+    assert :ok = CameraIndexMaterializer.flush()
 
     assert {:ok, %{hours: hours}} =
              CameraIndex.load(volume, camera.name, validate_loaded_placements: false)

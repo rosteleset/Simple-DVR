@@ -15,6 +15,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   @flush_delay_ms 5_000
   @force_flush_ms 30_000
   @retry_delay_ms 5_000
+  @slice_delay_ms 250
+  @max_cameras_per_slice 12
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -97,6 +99,28 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
            ),
            0
          ),
+       slice_delay_ms:
+         option_int(
+           opts,
+           :slice_delay_ms,
+           Application.get_env(
+             :sesame_dvr,
+             :camera_index_materializer_slice_delay_ms,
+             @slice_delay_ms
+           ),
+           0
+         ),
+       max_cameras_per_slice:
+         option_int(
+           opts,
+           :max_cameras_per_slice,
+           Application.get_env(
+             :sesame_dvr,
+             :camera_index_materializer_max_cameras_per_slice,
+             @max_cameras_per_slice
+           ),
+           1
+         ),
        retry_delay_ms: option_int(opts, :retry_delay_ms, @retry_delay_ms, 0),
        flushes: 0,
        failures: 0,
@@ -129,7 +153,10 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
        camera_index_rename_ms_total: 0,
        camera_index_cache_last_ms: 0,
        camera_index_cache_max_ms: 0,
-       camera_index_cache_ms_total: 0
+       camera_index_cache_ms_total: 0,
+       last_slice_size: 0,
+       last_slice_remaining: 0,
+       last_cursor: nil
      }}
   end
 
@@ -192,14 +219,14 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   def handle_info(:flush, state) do
     state = %{state | timer_ref: nil}
 
-    case flush_changes(state) do
-      {:ok, state, volume_changes} ->
+    case flush_slice(state) do
+      {:ok, state, volume_changes, batch} ->
         case VolumeIndexMaterializer.enqueue(volume_changes) do
           :ok ->
-            {:noreply, maybe_hibernate(state)}
+            {:noreply, state |> schedule_next_slice() |> maybe_hibernate()}
 
           {:error, reason} ->
-            {:noreply, retry_failed_enqueue(state, reason)}
+            {:noreply, state |> requeue_batch(batch) |> retry_failed_enqueue(reason)}
         end
 
       {{:error, reason}, state} ->
@@ -229,6 +256,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       oldestPendingAgeMs: oldest_pending_age_ms(state.changes, now_ms),
       flushDelayMs: state.flush_delay_ms,
       forceFlushMs: state.force_flush_ms,
+      sliceDelayMs: state.slice_delay_ms,
+      maxCamerasPerSlice: state.max_cameras_per_slice,
       flushes: state.flushes,
       failures: state.failures,
       materializedCameras: state.materialized_cameras,
@@ -260,7 +289,10 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       cameraIndexRenameTotalMs: state.camera_index_rename_ms_total,
       cameraIndexCacheMs: state.camera_index_cache_last_ms,
       cameraIndexCacheMaxMs: state.camera_index_cache_max_ms,
-      cameraIndexCacheTotalMs: state.camera_index_cache_ms_total
+      cameraIndexCacheTotalMs: state.camera_index_cache_ms_total,
+      lastSliceSize: state.last_slice_size,
+      lastSliceRemaining: state.last_slice_remaining,
+      lastCursor: state.last_cursor
     }
   end
 
@@ -301,7 +333,39 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
         {:ok,
          state
          |> Map.merge(%{changes: %{}, dirty_since_ms: nil})
-         |> record_flush_stats(stats, elapsed_ms, lag_ms), volume_changes}
+         |> record_flush_stats(stats, elapsed_ms, lag_ms)
+         |> record_slice_stats(length(changes), 0, last_camera_cursor(changes)), volume_changes}
+
+      {:error, _reason} = error ->
+        {error, state}
+    end
+  end
+
+  defp flush_slice(%{changes: changes} = state) when map_size(changes) == 0,
+    do: {:ok, state |> Map.put(:dirty_since_ms, nil) |> record_slice_stats(0, 0, nil), [], []}
+
+  defp flush_slice(%{changes: changes} = state) do
+    started_ms = monotonic_ms()
+    {batch, batch_keys} = materializer_slice(changes, state.max_cameras_per_slice)
+    lag_ms = oldest_change_age_ms(batch, started_ms)
+
+    case apply_changes(batch) do
+      {:ok, stats, volume_changes} ->
+        elapsed_ms = elapsed_ms(started_ms)
+        remaining_changes = Map.drop(changes, batch_keys)
+
+        {:ok,
+         state
+         |> Map.merge(%{
+           changes: remaining_changes,
+           dirty_since_ms: dirty_since_ms_for_changes(remaining_changes)
+         })
+         |> record_flush_stats(stats, elapsed_ms, lag_ms)
+         |> record_slice_stats(
+           length(batch),
+           map_size(remaining_changes),
+           last_camera_cursor(batch)
+         ), volume_changes, batch}
 
       {:error, _reason} = error ->
         {error, state}
@@ -501,6 +565,10 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     |> Map.update!(total_key, &(&1 + elapsed_ms))
   end
 
+  defp record_slice_stats(state, size, remaining, cursor) do
+    %{state | last_slice_size: size, last_slice_remaining: remaining, last_cursor: cursor}
+  end
+
   defp empty_apply_stats do
     %{
       materialized_cameras: 0,
@@ -639,6 +707,51 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     |> max(0)
   end
 
+  defp oldest_change_age_ms([], _now_ms), do: 0
+
+  defp oldest_change_age_ms(changes, now_ms) do
+    changes
+    |> Enum.map(&queued_ms(&1, now_ms))
+    |> Enum.min(fn -> now_ms end)
+    |> then(&(now_ms - &1))
+    |> max(0)
+  end
+
+  defp dirty_since_ms_for_changes(changes) when map_size(changes) == 0, do: nil
+
+  defp dirty_since_ms_for_changes(changes) do
+    changes
+    |> Map.values()
+    |> Enum.map(&queued_ms(&1, monotonic_ms()))
+    |> Enum.min(fn -> nil end)
+  end
+
+  defp materializer_slice(changes, limit) do
+    batch =
+      changes
+      |> Map.values()
+      |> Enum.sort_by(&camera_key/1)
+      |> Enum.take(max(limit, 1))
+
+    {batch, Enum.map(batch, &camera_key/1)}
+  end
+
+  defp requeue_batch(state, []), do: state
+
+  defp requeue_batch(%{changes: changes} = state, batch) do
+    changes =
+      Enum.reduce(batch, changes, fn change, acc ->
+        Map.put(acc, camera_key(change), change)
+      end)
+
+    %{state | changes: changes, dirty_since_ms: dirty_since_ms_for_changes(changes)}
+  end
+
+  defp schedule_next_slice(%{changes: changes} = state) when map_size(changes) == 0,
+    do: %{state | dirty_since_ms: nil}
+
+  defp schedule_next_slice(state), do: schedule_flush(state, state.slice_delay_ms)
+
   defp schedule_flush(%{timer_ref: timer_ref} = state, _delay_ms) when not is_nil(timer_ref),
     do: state
 
@@ -680,6 +793,15 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     do: {volume.id, volume.root, camera}
 
   defp volume_key(%Volume{id: id, root: root}), do: {id, root}
+
+  defp last_camera_cursor([]), do: nil
+
+  defp last_camera_cursor(changes) do
+    case List.last(changes) do
+      %{volume: %Volume{id: volume_id}, camera: camera} -> "#{volume_id}/#{camera}"
+      _other -> nil
+    end
+  end
 
   defp option_int(opts, key, default, min) when is_list(opts),
     do: opts |> Keyword.get(key, default) |> option_int(default, min)
