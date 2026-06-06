@@ -17,6 +17,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
+  alias SesameDvr.Retention.Cleaner
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.SystemMetrics
   alias SesameDvr.Web.Router
@@ -57,6 +58,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
     System.delete_env("SESAME_DVR_ROLLBACK_STATE_PATH")
     System.delete_env("SESAME_DVR_ROLLBACK_UNIT")
     System.delete_env("SESAME_DVR_DEBUG_ENABLED")
+    Cleaner.reset_retention_catalog_cache_metrics_for_test()
     Application.delete_env(:sesame_dvr, :management_token)
     Application.delete_env(:sesame_dvr, :management_allow_remote)
     Application.delete_env(:sesame_dvr, :artifact_index)
@@ -1282,6 +1284,28 @@ defmodule SesameDvr.Web.SystemControllerTest do
     if debug_queue["running"] != false do
       assert is_list(debug_queue["shards"])
     end
+  end
+
+  test "system status exposes retention catalog cache effectiveness metrics in debug mode" do
+    Application.put_env(:sesame_dvr, :debug_enabled, true)
+
+    conn = conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
+
+    assert conn.status == 200
+
+    catalog_cache = Jason.decode!(conn.resp_body)["retention"]["catalogCache"]
+
+    assert is_map(catalog_cache)
+    assert Map.has_key?(catalog_cache, "hitRatePercent")
+    assert Map.has_key?(catalog_cache, "hits")
+    assert Map.has_key?(catalog_cache, "misses")
+    assert Map.has_key?(catalog_cache, "summaryHit")
+    assert Map.has_key?(catalog_cache, "hoursHit")
+    assert Map.has_key?(catalog_cache, "loadAvgMs")
+    assert Map.has_key?(catalog_cache, "estimatedSavedMsTotal")
+    assert Map.has_key?(catalog_cache, "memoryBytes")
+    assert Map.has_key?(catalog_cache, "cameraEntries")
+    assert Map.has_key?(catalog_cache, "prunedOverLimit")
   end
 
   test "serves debug system status fields on demand" do

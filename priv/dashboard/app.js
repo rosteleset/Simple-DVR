@@ -375,7 +375,7 @@
     renderDisks(snapshot.disks || [], snapshot.archiveOrphans || null, snapshot.storage || state.storage || {});
     renderBeam(snapshot);
     if (retentionWalDebugEnabled(snapshot)) {
-      renderRetentionDiagnostics(snapshot);
+      renderRetentionDiagnostics(snapshot, null, previous);
       renderTimelapseWorkflow(snapshot);
     }
   }
@@ -591,7 +591,7 @@
     }
   }
 
-  function renderRetentionDiagnostics(snapshot, latestHistory = null) {
+  function renderRetentionDiagnostics(snapshot, latestHistory = null, previousSnapshot = null) {
     if (!retentionWalDebugEnabled(snapshot)) return;
     if (!els.retentionDiagnosticsGrid && !els.retentionDiagnosticsVerdict) return;
 
@@ -608,6 +608,9 @@
     const retention = snapshot.retention || {};
     const deleteQueue = retention.deleteQueue || {};
     const indexQueue = retention.indexMutationQueue || {};
+    const catalogCache = retention.catalogCache || {};
+    const previousCatalogCache =
+      previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.catalogCache;
     const writeQueue = snapshot.writeQueue || {};
     const verdict = retentionDiagnosticsVerdict(retention, deleteQueue, indexQueue);
 
@@ -643,6 +646,18 @@
         [
           ["Index pending", formatCount(indexQueue.pending)],
           ["Index flush", retentionIndexFlushText(indexQueue)]
+        ]
+      ),
+      diagnosticsSection(
+        "Retention catalog cache",
+        [
+          ["Hit rate", retentionCatalogCacheHitRateText(catalogCache)],
+          ["Live rate", retentionCatalogCacheRateText(catalogCache, previousCatalogCache, snapshot, previousSnapshot)],
+          ["Summary lookups", retentionCatalogCacheLookupText(catalogCache, "summary")],
+          ["Exact hour lookups", retentionCatalogCacheLookupText(catalogCache, "hours")],
+          ["CameraIndex load", retentionCatalogCacheLoadText(catalogCache)],
+          ["Cache size", retentionCatalogCacheSizeText(catalogCache)],
+          ["Prune", retentionCatalogCachePruneText(catalogCache)]
         ]
       ),
       diagnosticsSection(
@@ -1216,6 +1231,86 @@
       queue.avgWaitMs != null ? `avg ${formatMs(queue.avgWaitMs)}` : null,
       queue.maxWaitMs != null ? `max ${formatMs(queue.maxWaitMs)}` : null
     ].filter(Boolean).join(" · ");
+  }
+
+  function retentionCatalogCacheHitRateText(cache) {
+    if (!cache) return "-";
+    return [
+      cache.hitRatePercent != null ? formatPercent(cache.hitRatePercent) : null,
+      `${formatCount(cache.hits)} hits`,
+      `${formatCount(cache.misses)} misses`,
+      cache.expired != null ? `${formatCount(cache.expired)} expired` : null,
+      cache.lookups != null ? `${formatCount(cache.lookups)} lookups` : null
+    ].filter(Boolean).join(" · ");
+  }
+
+  function retentionCatalogCacheRateText(cache, previousCache, snapshot, previousSnapshot) {
+    const seconds = elapsedSeconds(snapshot, previousSnapshot);
+    if (!cache || !previousCache || seconds == null) return "wait for next status sample";
+
+    const hitsPerMinute = perMinuteCounterDelta(cache.hits, previousCache.hits, seconds);
+    const hoursHitsPerMinute = perMinuteCounterDelta(cache.hoursHit, previousCache.hoursHit, seconds);
+    const missesPerMinute = perMinuteCounterDelta(cache.misses, previousCache.misses, seconds);
+    const expiredPerMinute = perMinuteCounterDelta(cache.expired, previousCache.expired, seconds);
+    const savedMsPerMinute =
+      hoursHitsPerMinute == null || cache.loadAvgMs == null
+        ? null
+        : hoursHitsPerMinute * numberOrNull(cache.loadAvgMs);
+
+    return [
+      hitsPerMinute != null ? `hits ${formatPerMinute(hitsPerMinute)}` : null,
+      missesPerMinute != null ? `miss ${formatPerMinute(missesPerMinute)}` : null,
+      expiredPerMinute != null ? `expired ${formatPerMinute(expiredPerMinute)}` : null,
+      savedMsPerMinute != null ? `saved ${formatMsPerMinute(savedMsPerMinute)}` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function retentionCatalogCacheLookupText(cache, prefix) {
+    if (!cache) return "-";
+    const capitalized = prefix === "summary" ? "summary" : "hours";
+    return [
+      `${formatCount(cache[`${capitalized}Hit`])} hits`,
+      `${formatCount(cache[`${capitalized}Miss`])} misses`,
+      `${formatCount(cache[`${capitalized}Expired`])} expired`
+    ].join(" · ");
+  }
+
+  function retentionCatalogCacheLoadText(cache) {
+    if (!cache) return "-";
+    return [
+      `${formatCount(cache.loadOk)} ok`,
+      `${formatCount(cache.loadError)} errors`,
+      cache.loadAvgMs != null ? `avg ${formatMs(cache.loadAvgMs)}` : null,
+      cache.loadLastMs != null ? `last ${formatMs(cache.loadLastMs)}` : null,
+      cache.loadMaxMs != null ? `max ${formatMs(cache.loadMaxMs)}` : null,
+      cache.loadMsTotal != null ? `total ${formatMs(cache.loadMsTotal)}` : null
+    ].filter(Boolean).join(" · ");
+  }
+
+  function retentionCatalogCacheSizeText(cache) {
+    if (!cache) return "-";
+    return [
+      formatBytes(cache.memoryBytes),
+      `${formatCount(cache.entries)} entries`,
+      `${formatCount(cache.cameraEntries)} camera`,
+      `${formatCount(cache.knownCameraEntries)} known`,
+      `${formatCount(cache.deletedHoursEntries)} deleted-hours`
+    ].join(" · ");
+  }
+
+  function retentionCatalogCachePruneText(cache) {
+    if (!cache) return "-";
+    return [
+      `expired ${formatCount(cache.prunedExpired)}`,
+      `over-limit ${formatCount(cache.prunedOverLimit)}`
+    ].join(" · ");
+  }
+
+  function perMinuteCounterDelta(current, previous, seconds) {
+    const currentNumber = numberOrNull(current);
+    const previousNumber = numberOrNull(previous);
+    if (currentNumber == null || previousNumber == null || !seconds) return null;
+    return Math.max(currentNumber - previousNumber, 0) / seconds * 60;
   }
 
   function writeQueueIndexText(queue) {
@@ -3927,6 +4022,14 @@
 
   function formatMsPerSecond(value) {
     return value == null ? "-" : `${formatNumber(value)} ms/s`;
+  }
+
+  function formatMsPerMinute(value) {
+    return value == null ? "-" : `${formatNumber(value)} ms/min`;
+  }
+
+  function formatPerMinute(value) {
+    return value == null ? "-" : `${formatNumber(value)}/min`;
   }
 
   function formatOpsRate(value) {

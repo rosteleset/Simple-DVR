@@ -28,6 +28,7 @@ defmodule SesameDvr.Retention.CleanerTest do
 
   setup do
     DiskFlowMetrics.reset!()
+    Cleaner.reset_retention_catalog_cache_metrics_for_test()
 
     dvr_root =
       Path.join(System.tmp_dir!(), "sms_retention_cleaner_#{System.unique_integer([:positive])}")
@@ -686,6 +687,66 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert File.exists?(segments["cam-catalog-hour-cache-2"].retained)
 
     assert retention_catalog_camera_cache_names(volume) == ["cam-catalog-hour-cache-2"]
+  end
+
+  test "tracks retention catalog camera cache hit rate and CameraIndex load cost", %{
+    dvr_root: dvr_root
+  } do
+    old_catalog_ttl = Application.get_env(:sesame_dvr, :retention_catalog_cache_ttl_ms)
+    old_camera_ttl = Application.get_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms)
+
+    Application.put_env(:sesame_dvr, :retention_catalog_cache_ttl_ms, 300_000)
+    Application.put_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms, 300_000)
+
+    on_exit(fn ->
+      restore_app_env(:retention_catalog_cache_ttl_ms, old_catalog_ttl)
+      restore_app_env(:retention_catalog_camera_cache_ttl_ms, old_camera_ttl)
+    end)
+
+    volume = %Volume{id: "archive-cache-stats", root: Path.join(dvr_root, "volume-cache-stats")}
+
+    camera = %Camera{
+      name: "cam-cache-stats",
+      source: "rtsp://example.invalid/stream",
+      retention_days: "180m"
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:29:00Z])
+
+    retained =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:31:00Z])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    first = cleanup_with_report(config, now_ms)
+
+    refute File.exists?(expired)
+    assert File.exists?(retained)
+    assert %{changed_hours: 1, deleted_files: 1} = first
+
+    first_stats = Cleaner.retention_catalog_cache_stats()
+    assert first_stats.summaryMiss >= 1
+    assert first_stats.hoursMiss >= 1
+    assert first_stats.loadOk >= 1
+    assert first_stats.cameraEntries == 1
+    assert first_stats.memoryBytes > 0
+
+    second = cleanup_with_report(config, now_ms)
+
+    assert %{changed_hours: 0, deleted_files: 0} = second
+
+    second_stats = Cleaner.retention_catalog_cache_stats()
+    assert second_stats.summaryHit > first_stats.summaryHit
+    assert second_stats.hits > first_stats.hits
+    assert second_stats.lookups > first_stats.lookups
+    assert is_number(second_stats.hitRatePercent)
+    assert second_stats.loadAvgMs >= 0
+    assert second_stats.estimatedSavedMsTotal >= 0
   end
 
   test "limits retention catalog cache bytes by pruning heavy camera entries", %{
