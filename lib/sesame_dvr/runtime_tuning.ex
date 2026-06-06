@@ -737,7 +737,8 @@ defmodule SesameDvr.RuntimeTuning do
     %{
       retentionScheduler: safe_call(fn -> Scheduler.metrics(500) end),
       deleteQueue: safe_call(fn -> DeleteQueue.stats(500) end),
-      archiveCatalogQueue: safe_call(fn -> ArchiveCatalogQueue.stats(500) end)
+      archiveCatalogQueue:
+        safe_call(fn -> ArchiveCatalogQueue.stats(500, source: :runtime_tuning_snapshot) end)
     }
   end
 

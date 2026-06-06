@@ -89,14 +89,27 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     end
   end
 
-  def flush(timeout \\ 30_000) do
+  def flush(timeout_or_opts \\ 30_000)
+
+  def flush(opts) when is_list(opts) do
+    timeout = Keyword.get(opts, :timeout, 30_000)
+    flush(timeout, opts)
+  end
+
+  def flush(timeout) do
+    flush(timeout, [])
+  end
+
+  def flush(timeout, opts) when is_list(opts) do
+    source = Keyword.get(opts, :source, :archive_catalog_queue_flush)
+
     case running_shards() do
       [] ->
         :ok
 
       shards ->
         shards
-        |> call_shards(:flush, timeout, &shard_flush_fallback/2)
+        |> call_shards(:flush, timeout, &shard_flush_fallback/2, source)
         |> Enum.find(fn
           :ok -> false
           {:error, _reason} -> true
@@ -141,7 +154,20 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     end
   end
 
-  def stats(timeout \\ 5_000) do
+  def stats(timeout_or_opts \\ 5_000)
+
+  def stats(opts) when is_list(opts) do
+    timeout = Keyword.get(opts, :timeout, 5_000)
+    stats(timeout, opts)
+  end
+
+  def stats(timeout) do
+    stats(timeout, [])
+  end
+
+  def stats(timeout, opts) when is_list(opts) do
+    source = Keyword.get(opts, :source, :archive_catalog_queue_stats)
+
     case running_shards() do
       [] ->
         %{pending: 0, running: false}
@@ -151,7 +177,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
         |> call_shards(
           :stats,
           timeout,
-          &shard_stats_fallback/2
+          &shard_stats_fallback/2,
+          source
         )
         |> aggregate_stats()
     end
@@ -169,7 +196,8 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
         |> call_shards(
           {:update_runtime, updates},
           timeout,
-          fn _index, _pid -> {:error, :timeout} end
+          fn _index, _pid -> {:error, :timeout} end,
+          :archive_catalog_queue_update_runtime
         )
         |> Enum.find(fn
           :ok -> false
@@ -1314,13 +1342,13 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     |> Enum.filter(fn {_index, pid} -> is_pid(pid) end)
   end
 
-  defp call_shards(shards, message, timeout, fallback_fun) do
+  defp call_shards(shards, message, timeout, fallback_fun, source) do
     task_timeout = normalize_int(timeout, 5_000, 1) + 100
 
     shards
     |> Task.async_stream(
       fn {index, pid} ->
-        safe_call(pid, message, timeout, fallback_fun.(index, pid))
+        safe_call(index, pid, message, timeout, fallback_fun.(index, pid), source)
       end,
       max_concurrency: max(length(shards), 1),
       timeout: task_timeout,
@@ -1547,34 +1575,51 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     |> normalize_int(default, 0)
   end
 
-  defp safe_call(pid, message, timeout, fallback) when is_pid(pid) do
+  defp safe_call(index, pid, message, timeout, fallback, source) when is_pid(pid) do
     GenServer.call(pid, message, timeout)
   catch
     :exit, {:timeout, _call} ->
-      log_shard_call_fallback(message, timeout, :timeout)
+      log_shard_call_fallback(index, pid, message, timeout, :timeout, source)
       fallback
 
     :exit, reason ->
       {:error, reason}
   end
 
-  defp safe_call(_pid, message, timeout, fallback) do
-    log_shard_call_fallback(message, timeout, :missing_pid)
+  defp safe_call(index, pid, message, timeout, fallback, source) do
+    log_shard_call_fallback(index, pid, message, timeout, :missing_pid, source)
     fallback
   end
 
-  defp log_shard_call_fallback(message, timeout, reason) do
+  defp log_shard_call_fallback(index, pid, message, timeout, reason, source) do
     FallbackJournal.record(
       :archive_catalog_queue_call_fallback,
       "Archive catalog queue shard call fallback",
-      %{
-        reason: reason,
-        message: inspect(message),
-        timeoutMs: timeout,
-        component: "archive_catalog_queue"
-      },
-      key: {__MODULE__, :shard_call_fallback, message, reason}
+      shard_fallback_meta(index, pid, message, timeout, reason, source),
+      key: {__MODULE__, :shard_call_fallback, source, message, reason}
     )
+  end
+
+  defp shard_fallback_meta(index, pid, message, timeout, reason, source) do
+    snapshot = FallbackJournal.process_snapshot(pid)
+
+    %{
+      reason: reason,
+      callSource: inspect(source),
+      message: inspect(message),
+      timeoutMs: timeout,
+      component: "archive_catalog_queue",
+      shardIndex: index,
+      shardPid: Map.get(snapshot, :pid),
+      shardAlive: Map.get(snapshot, :alive),
+      shardRegisteredName: Map.get(snapshot, :registeredName),
+      shardMessageQueueLen: Map.get(snapshot, :messageQueueLen),
+      shardCurrentFunction: Map.get(snapshot, :currentFunction),
+      shardStatus: Map.get(snapshot, :status),
+      shardMemoryBytes: Map.get(snapshot, :memoryBytes),
+      shardReductions: Map.get(snapshot, :reductions),
+      shardInitialCall: Map.get(snapshot, :initialCall)
+    }
   end
 
   defp normalize_int(value, _default, min) when is_integer(value), do: max(value, min)

@@ -62,12 +62,12 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   end
 
   def drain_once(timeout \\ 5_000) do
-    call_shards(:drain_once, timeout)
+    call_shards(:drain_once, timeout, :archive_index_queue_drain_once)
   end
 
   def flush(timeout \\ 30_000) do
-    with :ok <- call_shards(:flush, timeout) do
-      ArchiveCatalogQueue.flush(timeout)
+    with :ok <- call_shards(:flush, timeout, :archive_index_queue_flush) do
+      ArchiveCatalogQueue.flush(timeout, source: :archive_index_queue_flush_catalog)
     end
   end
 
@@ -79,12 +79,21 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
       shards ->
         stats =
           shards
-          |> call_shards(:stats, timeout, &shard_stats_fallback/2)
+          |> call_shards(
+            :stats,
+            timeout,
+            &shard_stats_fallback/2,
+            Keyword.get(opts, :source, :archive_index_queue_stats)
+          )
           |> aggregate_stats()
 
         if Keyword.get(opts, :include_catalog_queue, true) do
           catalog_timeout = Keyword.get(opts, :catalog_timeout, stats_catalog_timeout(timeout))
-          merge_catalog_queue_stats(stats, ArchiveCatalogQueue.stats(catalog_timeout))
+
+          merge_catalog_queue_stats(
+            stats,
+            ArchiveCatalogQueue.stats(catalog_timeout, source: :archive_index_queue_stats_catalog)
+          )
         else
           stats
         end
@@ -852,25 +861,25 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
   defp maybe_clear_timer(state), do: state
 
-  defp call_shards(message, timeout) do
+  defp call_shards(message, timeout, source) do
     case running_shards() do
       [] ->
         :ok
 
       shards ->
         shards
-        |> call_shards(message, timeout, fn _index, _pid -> {:error, :timeout} end)
+        |> call_shards(message, timeout, fn _index, _pid -> {:error, :timeout} end, source)
         |> Enum.find(:ok, &match?({:error, _reason}, &1))
     end
   end
 
-  defp call_shards(shards, message, timeout, fallback_fun) do
+  defp call_shards(shards, message, timeout, fallback_fun, source) do
     task_timeout = normalize_int(timeout, 5_000, 1) + 100
 
     shards
     |> Task.async_stream(
       fn {index, shard_pid} ->
-        safe_call(shard_pid, message, timeout, fallback_fun.(index, shard_pid))
+        safe_call(index, shard_pid, message, timeout, fallback_fun.(index, shard_pid), source)
       end,
       max_concurrency: max(length(shards), 1),
       timeout: task_timeout,
@@ -1103,29 +1112,46 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
     |> normalize_int(default, 0)
   end
 
-  defp safe_call(server, message, timeout, fallback) do
+  defp safe_call(index, server, message, timeout, fallback, source) do
     GenServer.call(server, message, timeout)
   catch
     :exit, {:timeout, _call} ->
-      log_shard_call_fallback(message, timeout, :timeout)
+      log_shard_call_fallback(index, server, message, timeout, :timeout, source)
       fallback
 
     :exit, reason ->
       {:error, reason}
   end
 
-  defp log_shard_call_fallback(message, timeout, reason) do
+  defp log_shard_call_fallback(index, pid, message, timeout, reason, source) do
     FallbackJournal.record(
       :archive_index_queue_call_fallback,
       "Archive index queue shard call fallback",
-      %{
-        reason: reason,
-        message: inspect(message),
-        timeoutMs: timeout,
-        component: "archive_index_queue"
-      },
-      key: {__MODULE__, :shard_call_fallback, message, reason}
+      shard_fallback_meta(index, pid, message, timeout, reason, source),
+      key: {__MODULE__, :shard_call_fallback, source, message, reason}
     )
+  end
+
+  defp shard_fallback_meta(index, pid, message, timeout, reason, source) do
+    snapshot = FallbackJournal.process_snapshot(pid)
+
+    %{
+      reason: reason,
+      callSource: inspect(source),
+      message: inspect(message),
+      timeoutMs: timeout,
+      component: "archive_index_queue",
+      shardIndex: index,
+      shardPid: Map.get(snapshot, :pid),
+      shardAlive: Map.get(snapshot, :alive),
+      shardRegisteredName: Map.get(snapshot, :registeredName),
+      shardMessageQueueLen: Map.get(snapshot, :messageQueueLen),
+      shardCurrentFunction: Map.get(snapshot, :currentFunction),
+      shardStatus: Map.get(snapshot, :status),
+      shardMemoryBytes: Map.get(snapshot, :memoryBytes),
+      shardReductions: Map.get(snapshot, :reductions),
+      shardInitialCall: Map.get(snapshot, :initialCall)
+    }
   end
 
   defp normalize_int(value, _default, min) when is_integer(value), do: max(value, min)

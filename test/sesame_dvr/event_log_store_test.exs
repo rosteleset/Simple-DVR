@@ -2,6 +2,7 @@ defmodule SesameDvr.EventLogStoreTest do
   use ExUnit.Case, async: false
 
   alias SesameDvr.EventLogStore
+  alias SesameDvr.FallbackJournal
 
   setup do
     EventLogStore.clear()
@@ -53,6 +54,20 @@ defmodule SesameDvr.EventLogStoreTest do
              %{message: "fallback once", source: "test"},
              %{message: "fallback other", source: "test"}
            ] = EventLogStore.list(10)
+  end
+
+  test "fallback journal captures lightweight process snapshots" do
+    snapshot = FallbackJournal.process_snapshot(self())
+
+    assert snapshot.alive == true
+    assert snapshot.pid == inspect(self())
+    assert is_integer(snapshot.messageQueueLen)
+    assert is_integer(snapshot.memoryBytes)
+    assert is_integer(snapshot.reductions)
+    assert is_binary(snapshot.currentFunction)
+    assert is_binary(snapshot.status)
+
+    assert FallbackJournal.process_snapshot(nil) == %{alive: false}
   end
 
   test "bounds stored events by byte size" do

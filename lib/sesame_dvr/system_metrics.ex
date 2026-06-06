@@ -161,9 +161,17 @@ defmodule SesameDvr.SystemMetrics do
       targetBroker: fn -> ArchiveTargetBroker.stats(@write_queue_snapshot_timeout_ms) end,
       commitQueue: fn -> ArchiveCommitQueue.stats(@write_queue_snapshot_timeout_ms) end,
       indexQueue: fn ->
-        ArchiveIndexQueue.stats(@write_queue_snapshot_timeout_ms, include_catalog_queue: false)
+        ArchiveIndexQueue.stats(@write_queue_snapshot_timeout_ms,
+          include_catalog_queue: false,
+          source: :system_metrics_write_queue_snapshot
+        )
       end,
-      catalogQueue: fn -> ArchiveCatalogQueue.stats(@write_queue_snapshot_timeout_ms) end
+      catalogQueue: fn ->
+        ArchiveCatalogQueue.stats(
+          @write_queue_snapshot_timeout_ms,
+          source: :system_metrics_write_queue_snapshot
+        )
+      end
     ]
     |> Enum.map(fn {key, stats_fun} ->
       {key, Task.async(fn -> write_queue_stats(stats_fun) end)}
@@ -205,6 +213,7 @@ defmodule SesameDvr.SystemMetrics do
       :indexMutationQueue,
       RetentionIndexMutationQueue.stats(
         timeout: @retention_queue_snapshot_timeout_ms,
+        source: :system_metrics_retention_snapshot,
         include_shards: opts.include_retention_details
       )
     )
