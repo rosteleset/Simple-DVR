@@ -1011,7 +1011,6 @@ defmodule SesameDvr.Retention.Cleaner do
       to_unix_ms: Map.get(summary, :to_unix_ms),
       segment_count: Map.get(summary, :count, 0),
       bytes: Map.get(summary, :bytes),
-      ranges: Map.get(summary, :ranges, []),
       latest_segment_unix_ms: Map.get(summary, :to_unix_ms),
       generation: Map.get(hour_index, :generation),
       status: :online,

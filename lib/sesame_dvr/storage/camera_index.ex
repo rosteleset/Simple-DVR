@@ -1272,7 +1272,6 @@ defmodule SesameDvr.Storage.CameraIndex do
       to_unix_ms: get_in(index, [:summary, :to_unix_ms]),
       segment_count: get_in(index, [:summary, :count]) || 0,
       bytes: hour_index_bytes(index),
-      ranges: get_in(index, [:summary, :ranges]) || [],
       latest_segment_unix_ms: get_in(index, [:summary, :to_unix_ms]),
       generation: Map.get(index, :generation),
       status: :online,

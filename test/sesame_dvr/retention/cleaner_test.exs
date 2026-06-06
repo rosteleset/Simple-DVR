@@ -1015,6 +1015,13 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert {:ok, %{stats: %{added_hours: 1, updated_hours: 1, upserted_hours: 2}}} =
              CameraIndex.upsert_hours_with_stats(volume, [first_update, second_update])
+
+    assert {:ok, %{hours: hours}} =
+             CameraIndex.load(volume, camera_name, validate_loaded_placements: false)
+
+    assert [%{summary: %{ranges: ranges}} = placement] = Map.fetch!(hours, "2026/04/27/10")
+    assert is_list(ranges)
+    refute Map.has_key?(placement, :ranges)
   end
 
   test "camera index diagnostics count volume index summaries", %{dvr_root: dvr_root} do
@@ -1117,7 +1124,11 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert {:ok, %{hours: hours}} =
              CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
 
-    assert [%{summary: %{count: 1}}] = Map.fetch!(hours, "2026/04/27/09")
+    assert [%{summary: %{count: 1, ranges: ranges}} = placement] =
+             Map.fetch!(hours, "2026/04/27/09")
+
+    assert is_list(ranges)
+    refute Map.has_key?(placement, :ranges)
   end
 
   test "multi-volume retention does not scan filesystem without catalog fallback", %{
