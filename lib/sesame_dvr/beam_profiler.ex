@@ -262,6 +262,9 @@ defmodule SesameDvr.BeamProfiler do
           String.contains?(text, "FFprobe") ->
         "Probe"
 
+      String.contains?(text, "SesameDvr.DiskIoScheduler") ->
+        "Disk IO scheduler"
+
       String.contains?(text, "SesameDvr.DVR.") or
         String.contains?(text, "SegmentIndex") or
         String.contains?(text, "SesameDvr.Ingest.ArchiveCommitQueue") or

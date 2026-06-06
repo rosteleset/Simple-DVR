@@ -9,8 +9,11 @@ defmodule SesameDvr.DiskIoScheduler do
   @max_active_env "SESAME_DVR_DISK_IO_MAX_ACTIVE"
   @max_active_per_volume_env "SESAME_DVR_DISK_IO_MAX_ACTIVE_PER_VOLUME"
   @rate_window_env "SESAME_DVR_DISK_IO_RATE_WINDOW_MS"
+  @stats_table __MODULE__.Stats
   @default_acquire_timeout :infinity
   @default_rate_window_ms 60_000
+  @default_sample_trim_interval_ms 1_000
+  @default_stats_cache_interval_ms 1_000
 
   @unthrottled_pressure %{
     archive_pressure_max_active: :infinity,
@@ -75,17 +78,84 @@ defmodule SesameDvr.DiskIoScheduler do
     end
   end
 
-  def stats(timeout \\ 5_000), do: stats_for(__MODULE__, timeout)
+  def stats(_timeout \\ 5_000) do
+    case Process.whereis(__MODULE__) do
+      nil ->
+        stopped_stats()
+
+      pid when is_pid(pid) ->
+        cached_stats(__MODULE__, pid) || cache_miss_stats()
+    end
+  end
 
   def stats_for(name, timeout \\ 5_000) when is_atom(name) do
     case Process.whereis(name) do
-      nil -> %{running: false, enabled: false, queued: 0, active: 0, lanes: [], volumes: []}
+      nil -> stopped_stats()
       _pid -> GenServer.call(name, :stats, timeout)
     end
   catch
     :exit, _reason ->
-      %{running: false, enabled: false, queued: 0, active: 0, lanes: [], volumes: []}
+      stopped_stats()
   end
+
+  defp stopped_stats do
+    %{running: false, enabled: false, queued: 0, active: 0, lanes: [], volumes: []}
+  end
+
+  defp cache_miss_stats do
+    %{
+      running: true,
+      enabled: nil,
+      queued: nil,
+      active: nil,
+      lanes: [],
+      volumes: [],
+      status: "cache_miss"
+    }
+  end
+
+  defp cached_stats(name, pid) do
+    with table when table != :undefined <- :ets.whereis(@stats_table),
+         [{^name, cached_pid, stats}] <- :ets.lookup(table, name),
+         true <- cached_pid == pid and is_map(stats) do
+      stats
+    else
+      _miss -> nil
+    end
+  end
+
+  defp write_cached_stats(state, stats \\ nil)
+
+  defp write_cached_stats(%{name: name} = state, stats) do
+    table = ensure_stats_table()
+    :ets.insert(table, {name, self(), stats || stats_snapshot(state)})
+    state
+  rescue
+    _error -> state
+  catch
+    _kind, _reason -> state
+  end
+
+  defp ensure_stats_table do
+    case :ets.whereis(@stats_table) do
+      :undefined ->
+        :ets.new(@stats_table, [:named_table, :public, :set, read_concurrency: true])
+
+      table ->
+        table
+    end
+  catch
+    :error, :badarg ->
+      :ets.whereis(@stats_table)
+  end
+
+  defp schedule_stats_cache_refresh(%{stats_cache_interval_ms: interval_ms})
+       when is_integer(interval_ms) and interval_ms > 0 do
+    Process.send_after(self(), :refresh_stats_cache, interval_ms)
+    :ok
+  end
+
+  defp schedule_stats_cache_refresh(_state), do: :ok
 
   def record(lane, volume, metrics, opts \\ []) do
     scheduler = Keyword.get(opts, :scheduler, __MODULE__)
@@ -104,23 +174,39 @@ defmodule SesameDvr.DiskIoScheduler do
 
   @impl true
   def init(opts) do
-    {:ok,
-     %{
-       enabled: enabled?(opts),
-       max_active: scheduler_limit(opts, :max_active, @max_active_env),
-       max_active_per_volume:
-         scheduler_limit(opts, :max_active_per_volume, @max_active_per_volume_env),
-       rate_window_ms:
-         scheduler_int(opts, :rate_window_ms, @rate_window_env, @default_rate_window_ms),
-       lanes: lane_configs(opts),
-       waiters: [],
-       active: %{},
-       sequence: 0,
-       lane_stats: %{},
-       volume_stats: %{},
-       samples: [],
-       archive_pressure_by_volume: %{}
-     }}
+    now_ms = monotonic_ms()
+
+    state = %{
+      name: Keyword.get(opts, :name, __MODULE__),
+      enabled: enabled?(opts),
+      max_active: scheduler_limit(opts, :max_active, @max_active_env),
+      max_active_per_volume:
+        scheduler_limit(opts, :max_active_per_volume, @max_active_per_volume_env),
+      rate_window_ms:
+        scheduler_int(opts, :rate_window_ms, @rate_window_env, @default_rate_window_ms),
+      sample_trim_interval_ms:
+        opts
+        |> Keyword.get(:sample_trim_interval_ms, @default_sample_trim_interval_ms)
+        |> normalize_positive_int(@default_sample_trim_interval_ms),
+      stats_cache_interval_ms:
+        opts
+        |> Keyword.get(:stats_cache_interval_ms, @default_stats_cache_interval_ms)
+        |> normalize_positive_int(@default_stats_cache_interval_ms),
+      last_sample_trim_ms: now_ms,
+      lanes: lane_configs(opts),
+      waiters: [],
+      active: %{},
+      sequence: 0,
+      lane_stats: %{},
+      volume_stats: %{},
+      samples: [],
+      archive_pressure_by_volume: %{}
+    }
+
+    state = write_cached_stats(state)
+    schedule_stats_cache_refresh(state)
+
+    {:ok, state}
   end
 
   @impl true
@@ -129,7 +215,7 @@ defmodule SesameDvr.DiskIoScheduler do
   end
 
   def handle_call({:acquire, request}, from, state) do
-    state = trim_samples(state, monotonic_ms())
+    state = maybe_trim_samples(state, monotonic_ms())
     waiter = new_waiter(request, from, state.sequence)
 
     state = %{state | sequence: state.sequence + 1}
@@ -143,8 +229,14 @@ defmodule SesameDvr.DiskIoScheduler do
   end
 
   def handle_call(:stats, _from, state) do
-    state = trim_samples(state, monotonic_ms())
-    {:reply, stats_snapshot(state), state}
+    state =
+      state
+      |> force_trim_samples(monotonic_ms())
+
+    stats = stats_snapshot(state)
+    state = write_cached_stats(state, stats)
+
+    {:reply, stats, state}
   end
 
   @impl true
@@ -152,7 +244,7 @@ defmodule SesameDvr.DiskIoScheduler do
     state =
       state
       |> record_external(lane, volume_key, metrics)
-      |> trim_samples(monotonic_ms())
+      |> maybe_trim_samples(monotonic_ms())
 
     {:noreply, state}
   end
@@ -171,7 +263,7 @@ defmodule SesameDvr.DiskIoScheduler do
     state =
       state
       |> maybe_release_active(request_ref, run_ms, status, metrics)
-      |> trim_samples(monotonic_ms())
+      |> maybe_trim_samples(monotonic_ms())
       |> grant_waiters()
 
     {:noreply, state}
@@ -184,6 +276,17 @@ defmodule SesameDvr.DiskIoScheduler do
       |> remove_waiter_by_monitor(monitor_ref)
       |> release_active_by_monitor(monitor_ref)
       |> grant_waiters()
+
+    {:noreply, state}
+  end
+
+  def handle_info(:refresh_stats_cache, state) do
+    state =
+      state
+      |> force_trim_samples(monotonic_ms())
+      |> write_cached_stats()
+
+    schedule_stats_cache_refresh(state)
 
     {:noreply, state}
   end
@@ -883,14 +986,23 @@ defmodule SesameDvr.DiskIoScheduler do
     bytes > 0 or files > 0 or dirs > 0 or ops > 0
   end
 
-  defp trim_samples(state, now_ms) do
+  defp maybe_trim_samples(state, now_ms) do
+    if now_ms - state.last_sample_trim_ms >= state.sample_trim_interval_ms do
+      force_trim_samples(state, now_ms)
+    else
+      state
+    end
+  end
+
+  defp force_trim_samples(state, now_ms) do
     min_sample_ms = now_ms - state.rate_window_ms
 
     %{
       state
       | samples: Enum.filter(state.samples, &(&1.at_ms >= min_sample_ms)),
         archive_pressure_by_volume:
-          trim_archive_pressure(state.archive_pressure_by_volume, min_sample_ms)
+          trim_archive_pressure(state.archive_pressure_by_volume, min_sample_ms),
+        last_sample_trim_ms: now_ms
     }
   end
 
