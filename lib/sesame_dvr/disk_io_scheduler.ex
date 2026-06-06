@@ -12,6 +12,7 @@ defmodule SesameDvr.DiskIoScheduler do
   @stats_table __MODULE__.Stats
   @default_acquire_timeout :infinity
   @default_rate_window_ms 60_000
+  @default_rate_bucket_ms 1_000
   @default_sample_trim_interval_ms 1_000
   @default_stats_cache_interval_ms 1_000
 
@@ -176,14 +177,23 @@ defmodule SesameDvr.DiskIoScheduler do
   def init(opts) do
     now_ms = monotonic_ms()
 
+    rate_window_ms =
+      scheduler_int(opts, :rate_window_ms, @rate_window_env, @default_rate_window_ms)
+
+    rate_bucket_ms =
+      opts
+      |> Keyword.get(:rate_bucket_ms, min(@default_rate_bucket_ms, rate_window_ms))
+      |> normalize_positive_int(min(@default_rate_bucket_ms, rate_window_ms))
+      |> min(rate_window_ms)
+
     state = %{
       name: Keyword.get(opts, :name, __MODULE__),
       enabled: enabled?(opts),
       max_active: scheduler_limit(opts, :max_active, @max_active_env),
       max_active_per_volume:
         scheduler_limit(opts, :max_active_per_volume, @max_active_per_volume_env),
-      rate_window_ms:
-        scheduler_int(opts, :rate_window_ms, @rate_window_env, @default_rate_window_ms),
+      rate_window_ms: rate_window_ms,
+      rate_bucket_ms: rate_bucket_ms,
       sample_trim_interval_ms:
         opts
         |> Keyword.get(:sample_trim_interval_ms, @default_sample_trim_interval_ms)
@@ -199,7 +209,8 @@ defmodule SesameDvr.DiskIoScheduler do
       sequence: 0,
       lane_stats: %{},
       volume_stats: %{},
-      samples: [],
+      rate_buckets: %{},
+      rate_totals: empty_rate_totals(),
       archive_pressure_by_volume: %{}
     }
 
@@ -215,7 +226,7 @@ defmodule SesameDvr.DiskIoScheduler do
   end
 
   def handle_call({:acquire, request}, from, state) do
-    state = maybe_trim_samples(state, monotonic_ms())
+    state = maybe_trim_rate_buckets(state, monotonic_ms())
     waiter = new_waiter(request, from, state.sequence)
 
     state = %{state | sequence: state.sequence + 1}
@@ -231,7 +242,7 @@ defmodule SesameDvr.DiskIoScheduler do
   def handle_call(:stats, _from, state) do
     state =
       state
-      |> force_trim_samples(monotonic_ms())
+      |> force_trim_rate_buckets(monotonic_ms())
 
     stats = stats_snapshot(state)
     state = write_cached_stats(state, stats)
@@ -244,7 +255,7 @@ defmodule SesameDvr.DiskIoScheduler do
     state =
       state
       |> record_external(lane, volume_key, metrics)
-      |> maybe_trim_samples(monotonic_ms())
+      |> maybe_trim_rate_buckets(monotonic_ms())
 
     {:noreply, state}
   end
@@ -263,7 +274,7 @@ defmodule SesameDvr.DiskIoScheduler do
     state =
       state
       |> maybe_release_active(request_ref, run_ms, status, metrics)
-      |> maybe_trim_samples(monotonic_ms())
+      |> maybe_trim_rate_buckets(monotonic_ms())
       |> grant_waiters()
 
     {:noreply, state}
@@ -283,7 +294,7 @@ defmodule SesameDvr.DiskIoScheduler do
   def handle_info(:refresh_stats_cache, state) do
     state =
       state
-      |> force_trim_samples(monotonic_ms())
+      |> force_trim_rate_buckets(monotonic_ms())
       |> write_cached_stats()
 
     schedule_stats_cache_refresh(state)
@@ -565,7 +576,7 @@ defmodule SesameDvr.DiskIoScheduler do
       volume_key,
       &(record_run_stat(&1, run_ms, status) |> record_metric_stat(metrics))
     )
-    |> add_metric_sample(lane, volume_key, metrics, now_ms)
+    |> add_rate_sample(lane, volume_key, metrics, now_ms)
     |> maybe_record_archive_pressure(lane, volume_key, metrics, now_ms)
   end
 
@@ -575,7 +586,7 @@ defmodule SesameDvr.DiskIoScheduler do
     state
     |> update_lane_stats(lane, &(record_external_stat(&1) |> record_metric_stat(metrics)))
     |> update_volume_stats(volume_key, &(record_external_stat(&1) |> record_metric_stat(metrics)))
-    |> add_metric_sample(lane, volume_key, metrics, now_ms)
+    |> add_rate_sample(lane, volume_key, metrics, now_ms)
     |> maybe_record_archive_pressure(lane, volume_key, metrics, now_ms)
   end
 
@@ -957,19 +968,45 @@ defmodule SesameDvr.DiskIoScheduler do
     if bytes > 0 or files > 0 or dirs > 0, do: 1, else: 0
   end
 
-  defp add_metric_sample(state, lane, volume_key, metrics, now_ms) do
+  defp add_rate_sample(state, lane, volume_key, metrics, now_ms) do
     metrics = normalize_metrics(metrics)
 
     if positive_metrics?(metrics) do
+      bucket_ms = rate_bucket_ms(now_ms, state.rate_bucket_ms)
+
       %{
         state
-        | samples: [
-            %{at_ms: now_ms, lane: lane, volume_key: volume_key, metrics: metrics} | state.samples
-          ]
+        | rate_buckets:
+            Map.update(
+              state.rate_buckets,
+              bucket_ms,
+              rate_bucket(lane, volume_key, metrics),
+              &add_rate_bucket_sample(&1, lane, volume_key, metrics)
+            ),
+          rate_totals: add_rate_bucket_sample(state.rate_totals, lane, volume_key, metrics)
       }
     else
       state
     end
+  end
+
+  defp empty_rate_totals do
+    %{by_lane: %{}, by_volume: %{}}
+  end
+
+  defp rate_bucket_ms(now_ms, bucket_ms), do: div(now_ms, bucket_ms) * bucket_ms
+
+  defp rate_bucket(lane, volume_key, metrics) do
+    %{
+      by_lane: %{lane => metrics},
+      by_volume: %{volume_key => metrics}
+    }
+  end
+
+  defp add_rate_bucket_sample(bucket, lane, volume_key, metrics) do
+    bucket
+    |> update_in([:by_lane], &merge_rate(&1, lane, metrics))
+    |> update_in([:by_volume], &merge_rate(&1, volume_key, metrics))
   end
 
   defp maybe_record_archive_pressure(state, :archive_write, volume_key, metrics, now_ms) do
@@ -986,24 +1023,38 @@ defmodule SesameDvr.DiskIoScheduler do
     bytes > 0 or files > 0 or dirs > 0 or ops > 0
   end
 
-  defp maybe_trim_samples(state, now_ms) do
+  defp maybe_trim_rate_buckets(state, now_ms) do
     if now_ms - state.last_sample_trim_ms >= state.sample_trim_interval_ms do
-      force_trim_samples(state, now_ms)
+      force_trim_rate_buckets(state, now_ms)
     else
       state
     end
   end
 
-  defp force_trim_samples(state, now_ms) do
+  defp force_trim_rate_buckets(state, now_ms) do
     min_sample_ms = now_ms - state.rate_window_ms
+
+    {rate_buckets, rate_totals} = trim_rate_buckets(state, min_sample_ms)
 
     %{
       state
-      | samples: Enum.filter(state.samples, &(&1.at_ms >= min_sample_ms)),
+      | rate_buckets: rate_buckets,
+        rate_totals: rate_totals,
         archive_pressure_by_volume:
           trim_archive_pressure(state.archive_pressure_by_volume, min_sample_ms),
         last_sample_trim_ms: now_ms
     }
+  end
+
+  defp trim_rate_buckets(state, min_sample_ms) do
+    Enum.reduce(state.rate_buckets, {%{}, state.rate_totals}, fn {bucket_ms, bucket},
+                                                                 {buckets, totals} ->
+      if bucket_ms + state.rate_bucket_ms <= min_sample_ms do
+        {buckets, subtract_rate_bucket(totals, bucket)}
+      else
+        {Map.put(buckets, bucket_ms, bucket), totals}
+      end
+    end)
   end
 
   defp trim_archive_pressure(pressure_by_volume, min_sample_ms) do
@@ -1015,18 +1066,43 @@ defmodule SesameDvr.DiskIoScheduler do
   defp rate_snapshot(state) do
     seconds = max(state.rate_window_ms / 1_000, 1)
 
-    state.samples
-    |> Enum.reduce(%{by_lane: %{}, by_volume: %{}}, fn sample, acc ->
-      metrics = divide_metrics(sample.metrics, seconds)
-
-      acc
-      |> update_in([:by_lane], &merge_rate(&1, sample.lane, metrics))
-      |> update_in([:by_volume], &merge_rate(&1, sample.volume_key, metrics))
-    end)
+    %{
+      by_lane: divide_metrics_map(state.rate_totals.by_lane, seconds),
+      by_volume: divide_metrics_map(state.rate_totals.by_volume, seconds)
+    }
   end
 
   defp merge_rate(map, key, metrics) do
     Map.update(map, key, metrics, &sum_metrics(&1, metrics))
+  end
+
+  defp divide_metrics_map(map, seconds) do
+    Map.new(map, fn {key, metrics} -> {key, divide_metrics(metrics, seconds)} end)
+  end
+
+  defp subtract_rate_bucket(totals, bucket) do
+    %{
+      by_lane: subtract_metrics_map(totals.by_lane, bucket.by_lane),
+      by_volume: subtract_metrics_map(totals.by_volume, bucket.by_volume)
+    }
+  end
+
+  defp subtract_metrics_map(left, right) do
+    Enum.reduce(right, left, fn {key, metrics}, acc ->
+      case Map.fetch(acc, key) do
+        {:ok, current} ->
+          remaining = subtract_metrics(current, metrics)
+
+          if positive_metrics?(remaining) do
+            Map.put(acc, key, remaining)
+          else
+            Map.delete(acc, key)
+          end
+
+        :error ->
+          acc
+      end
+    end)
   end
 
   defp sum_metrics(left, right) do
@@ -1035,6 +1111,15 @@ defmodule SesameDvr.DiskIoScheduler do
       files: left.files + right.files,
       dirs: left.dirs + right.dirs,
       ops: left.ops + right.ops
+    }
+  end
+
+  defp subtract_metrics(left, right) do
+    %{
+      bytes: max(left.bytes - right.bytes, 0),
+      files: max(left.files - right.files, 0),
+      dirs: max(left.dirs - right.dirs, 0),
+      ops: max(left.ops - right.ops, 0)
     }
   end
 

@@ -13,6 +13,32 @@ defmodule SesameDvr.DiskIoSchedulerTest do
              )
   end
 
+  test "stats reads the cached production snapshot without calling the scheduler" do
+    pid = ensure_default_scheduler_started()
+
+    assert_wait_until(fn ->
+      stats = DiskIoScheduler.stats()
+
+      assert %{running: true, lanes: lanes, volumes: volumes} = stats
+      assert is_list(lanes)
+      assert is_list(volumes)
+      refute Map.get(stats, :status) == "cache_miss"
+    end)
+
+    :ok = :sys.suspend(pid)
+
+    try do
+      stats = DiskIoScheduler.stats(1)
+
+      assert %{running: true, lanes: lanes, volumes: volumes} = stats
+      assert is_list(lanes)
+      assert is_list(volumes)
+      refute Map.get(stats, :status) == "cache_miss"
+    after
+      :sys.resume(pid)
+    end
+  end
+
   test "limits active work per lane and volume without buffering work payloads" do
     parent = self()
     name = Module.concat(__MODULE__, "Scheduler#{System.unique_integer([:positive])}")
@@ -237,6 +263,37 @@ defmodule SesameDvr.DiskIoSchedulerTest do
     end)
   end
 
+  test "rate buckets expire from rolling totals" do
+    name = Module.concat(__MODULE__, "Scheduler#{System.unique_integer([:positive])}")
+
+    start_supervised!(
+      {DiskIoScheduler,
+       name: name, rate_window_ms: 100, rate_bucket_ms: 25, sample_trim_interval_ms: 1}
+    )
+
+    :ok =
+      DiskIoScheduler.record(:delete_file, {:volume, "vol-a"}, %{bytes: 1_000, files: 1},
+        scheduler: name
+      )
+
+    assert_wait_until(fn ->
+      stats = DiskIoScheduler.stats_for(name)
+      delete_lane = Enum.find(stats.lanes, &(&1.lane == "delete_file"))
+
+      assert delete_lane.bytes == 1_000
+      assert delete_lane.bytesPerSecond > 0
+    end)
+
+    Process.sleep(200)
+
+    stats = DiskIoScheduler.stats_for(name)
+    delete_lane = Enum.find(stats.lanes, &(&1.lane == "delete_file"))
+
+    assert delete_lane.bytes == 1_000
+    assert delete_lane.bytesPerSecond == 0
+    assert delete_lane.filesPerSecond == 0
+  end
+
   test "archive write pressure throttles delete concurrency only on the pressured volume" do
     parent = self()
     name = Module.concat(__MODULE__, "Scheduler#{System.unique_integer([:positive])}")
@@ -343,6 +400,17 @@ defmodule SesameDvr.DiskIoSchedulerTest do
           Process.sleep(10)
           assert_wait_until(fun, deadline, error)
         end
+    end
+  end
+
+  defp ensure_default_scheduler_started do
+    case Process.whereis(DiskIoScheduler) do
+      pid when is_pid(pid) ->
+        pid
+
+      nil ->
+        start_supervised!({DiskIoScheduler, name: DiskIoScheduler})
+        Process.whereis(DiskIoScheduler)
     end
   end
 end
