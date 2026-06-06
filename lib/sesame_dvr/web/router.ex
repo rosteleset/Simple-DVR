@@ -619,6 +619,10 @@ defmodule SesameDvr.Web.Router do
     StaticLiveController.segment(conn, camera, resource)
   end
 
+  get "/:camera/static-live/:resource" do
+    StaticLiveController.segment(conn, camera, resource)
+  end
+
   get "/dvr/*path_parts" do
     dvr_root = SesameDvr.Config.Store.get() |> ArchiveStorage.segments_root()
     requested = Path.join(path_parts)

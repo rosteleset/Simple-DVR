@@ -698,7 +698,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~
              ~r/#EXT-X-TARGETDURATION:4\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-START:TIME-OFFSET=-4\.000,PRECISE=YES\n#EXT-X-MEDIA-SEQUENCE:/
 
-    assert conn.resp_body =~ "/dvr/#{camera_name}/static-live/"
+    assert conn.resp_body =~ "/#{camera_name}/static-live/"
     assert conn.resp_body =~ "dur_ms=4000"
     assert conn.resp_body =~ "base_us="
     assert conn.resp_body =~ "frag_seq="
@@ -736,7 +736,7 @@ defmodule SesameDvr.Web.RouterTest do
     on_exit(fn -> restore_app_env(:static_image_fmp4_segment_fun, old_fun) end)
 
     conn =
-      conn(:get, "/dvr/#{camera_name}/static-live/0.fmp4?dur_ms=4000&base_us=0&frag_seq=0")
+      conn(:get, "/#{camera_name}/static-live/0.fmp4?dur_ms=4000&base_us=0&frag_seq=0")
       |> Router.call([])
 
     assert conn.status == 200

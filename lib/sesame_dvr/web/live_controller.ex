@@ -209,7 +209,7 @@ defmodule SesameDvr.Web.LiveController do
         "#EXTINF:",
         :erlang.float_to_binary(duration_seconds, decimals: 3),
         ",\n",
-        "/dvr/",
+        "/",
         encoded_camera,
         "/static-live/",
         Integer.to_string(sequence),
