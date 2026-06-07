@@ -47,6 +47,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
       summary: summary(volumes),
       volumes: volumes
     }
+    |> maybe_put_catalog_rebuild_mode(opts)
   end
 
   def audit_volume(%Config{} = config, volume_id, opts \\ [])
@@ -179,8 +180,11 @@ defmodule SesameDvr.Storage.CatalogAudit do
   defp maybe_put_catalog_rebuild_mode(report, opts) do
     if Keyword.get(opts, :write, true) do
       case Keyword.get(opts, :catalog_rebuild_mode) do
-        mode when mode in ["indexes", "files"] -> Map.put(report, :catalogRebuildMode, mode)
-        _other -> report
+        mode when mode in ["indexes", "files", "hour-indexes"] ->
+          Map.put(report, :catalogRebuildMode, mode)
+
+        _other ->
+          report
       end
     else
       report

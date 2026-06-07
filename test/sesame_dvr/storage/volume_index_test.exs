@@ -121,6 +121,41 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
     end)
   end
 
+  test "strict hour-index camera rebuild does not scan segment files when summary is missing" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    hour_key = "2026/05/09/12"
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+
+    segment_path = write_segment(volume.root, camera, hour_key, first_ms)
+    hour_path = Path.dirname(segment_path)
+
+    assert {:ok, %{segment_count: 1}} = CameraIndex.rebuild(volume, camera)
+
+    hour_path
+    |> HourIndex.paths()
+    |> Enum.each(&File.rm!/1)
+
+    CameraIndexCache.clear()
+    HourIndexCache.clear()
+
+    assert {:ok, %{hour_count: 0, segment_count: 0}} =
+             CameraIndex.rebuild(volume, camera,
+               prefer_existing_hour_indexes: true,
+               strict_existing_hour_indexes: true
+             )
+
+    assert File.regular?(segment_path)
+    assert HourIndex.paths(hour_path) == []
+
+    on_exit(fn ->
+      CameraIndexCache.clear()
+      HourIndexCache.clear()
+      File.rm_rf(root)
+    end)
+  end
+
   test "rebuild reports progress while camera hours are being indexed" do
     root = tmp_dir()
     volume = %Volume{id: "archive-a", root: Path.join(root, "a")}

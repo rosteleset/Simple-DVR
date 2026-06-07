@@ -627,6 +627,7 @@
     restartStream: document.getElementById("restart-stream"),
     enableStream: document.getElementById("enable-stream"),
     disableStream: document.getElementById("disable-stream"),
+    streamCatalogRebuildMode: document.getElementById("stream-catalog-rebuild-mode"),
     rebuildStreamCatalog: document.getElementById("rebuild-stream-catalog"),
     streamCatalogOperation: document.getElementById("stream-catalog-operation"),
     pushPanel: document.getElementById("stream-push-panel"),
@@ -4011,6 +4012,8 @@
         return tr("storageRebuildModeFiles", "по файлам");
       case "indexes":
         return tr("storageRebuildModeIndexes", "по индексам");
+      case "hour-indexes":
+        return tr("storageRebuildModeHourIndexes", "по HourIndex");
       default:
         return mode || "-";
     }
@@ -6016,6 +6019,9 @@
     els.disableStream.disabled = !runtimeActionable;
     if (els.rebuildStreamCatalog) {
       els.rebuildStreamCatalog.disabled = !runtimeActionable || streamCatalogJobRunning(stream);
+    }
+    if (els.streamCatalogRebuildMode) {
+      els.streamCatalogRebuildMode.disabled = !runtimeActionable || streamCatalogJobRunning(stream);
     }
     els.deleteStream.disabled = !hasSelection;
     if (els.openStreamOnvif) {
@@ -13750,6 +13756,7 @@
         if (schedulers === null) return;
 
         const result = await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/rebuild-catalog`, "POST", {
+          catalogRebuildMode: els.streamCatalogRebuildMode ? els.streamCatalogRebuildMode.value : "hour-indexes",
           schedulers
         });
         if (result && result.storageCatalogJob) {

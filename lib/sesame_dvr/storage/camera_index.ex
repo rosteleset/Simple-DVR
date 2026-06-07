@@ -1428,8 +1428,15 @@ defmodule SesameDvr.Storage.CameraIndex do
                hour_path,
                Keyword.put(opts, :validate_loaded_segments, false)
              ) do
-          {:ok, _index} = ok -> ok
-          :error -> ensure_rebuild_or_build_hour_index(camera_name, hour_key, hour_path, opts)
+          {:ok, _index} = ok ->
+            ok
+
+          :error ->
+            if Keyword.get(opts, :strict_existing_hour_indexes, false) do
+              :error
+            else
+              ensure_rebuild_or_build_hour_index(camera_name, hour_key, hour_path, opts)
+            end
         end
 
       Keyword.get(opts, :write, true) == false or Keyword.get(opts, :read_only_indexes, false) ->

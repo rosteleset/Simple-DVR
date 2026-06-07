@@ -181,14 +181,18 @@ defmodule SesameDvr.Web.StreamController do
   end
 
   defp stream_catalog_rebuild_opts(params) when is_map(params) do
-    params
-    |> stream_catalog_rebuild_concurrency()
-    |> case do
-      concurrency when is_integer(concurrency) and concurrency > 0 ->
-        [catalog_camera_concurrency: concurrency]
+    opts =
+      case stream_catalog_rebuild_concurrency(params) do
+        concurrency when is_integer(concurrency) and concurrency > 0 ->
+          [catalog_camera_concurrency: concurrency]
 
-      _other ->
-        []
+        _other ->
+          []
+      end
+
+    case stream_catalog_rebuild_mode(params) do
+      mode when is_binary(mode) -> Keyword.put(opts, :catalog_rebuild_mode, mode)
+      _other -> opts
     end
   end
 
@@ -200,6 +204,46 @@ defmodule SesameDvr.Web.StreamController do
       parse_int(params["schedulers"])
   end
 
+  defp stream_catalog_rebuild_mode(params) do
+    value =
+      params["catalogRebuildMode"] ||
+        params["catalog_rebuild_mode"] ||
+        params["rebuildMode"] ||
+        params["mode"] ||
+        stream_catalog_rebuild_mode_from_files_flag(params)
+
+    normalize_stream_catalog_rebuild_mode(value)
+  end
+
+  defp stream_catalog_rebuild_mode_from_files_flag(params) do
+    if parse_bool(params["rebuildFromFiles"]) || parse_bool(params["rebuild_from_files"]) do
+      "files"
+    else
+      nil
+    end
+  end
+
+  defp normalize_stream_catalog_rebuild_mode(value) when is_binary(value) do
+    value
+    |> String.trim()
+    |> String.downcase()
+    |> case do
+      "files" -> "files"
+      "from-files" -> "files"
+      "segments" -> "files"
+      "hour-indexes" -> "hour-indexes"
+      "hour_indexes" -> "hour-indexes"
+      "hour-index" -> "hour-indexes"
+      "hour_index" -> "hour-indexes"
+      "indexes" -> "hour-indexes"
+      "camera-index-from-hour-indexes" -> "hour-indexes"
+      "camera_index_from_hour_indexes" -> "hour-indexes"
+      _other -> nil
+    end
+  end
+
+  defp normalize_stream_catalog_rebuild_mode(_value), do: nil
+
   defp parse_int(value) when is_integer(value), do: value
 
   defp parse_int(value) when is_binary(value) do
@@ -210,6 +254,24 @@ defmodule SesameDvr.Web.StreamController do
   end
 
   defp parse_int(_value), do: nil
+
+  defp parse_bool(value) when is_boolean(value), do: value
+
+  defp parse_bool(value) when is_binary(value) do
+    case String.downcase(String.trim(value)) do
+      "1" -> true
+      "true" -> true
+      "yes" -> true
+      "on" -> true
+      "0" -> false
+      "false" -> false
+      "no" -> false
+      "off" -> false
+      _other -> nil
+    end
+  end
+
+  defp parse_bool(_value), do: nil
 
   defp read_body(conn, acc, max_bytes) do
     case Plug.Conn.read_body(conn, length: min(max_bytes, 1_000_000), read_length: 1_000_000) do

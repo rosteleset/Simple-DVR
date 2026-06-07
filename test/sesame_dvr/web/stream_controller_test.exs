@@ -16,6 +16,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.CameraIndex
+  alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.ManagementToken
@@ -975,8 +976,66 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert get_in(job, ["progress", "catalogConcurrencyActive"]) == 0
     assert get_in(job, ["progress", "catalogSchedulerProgress"]) == []
 
-    assert {:ok, camera_index} = CameraIndex.load(volume, camera.name)
+    assert {:ok, camera_index} =
+             CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
+
     assert [%{summary: %{count: 1}}] = camera_index.hours["2026/05/09/12"]
+
+    assert {:ok, volume_index} = VolumeIndex.load(volume)
+    assert %{hour_count: 1, segment_count: 1} = volume_index.cameras[camera.name]
+  end
+
+  test "rebuild stream catalog endpoint can rebuild CameraIndex only from HourIndex", %{
+    camera: camera
+  } do
+    config = Store.get()
+    volume = hd(Config.storage_volumes(config))
+    hour_key = "2026/05/09/12"
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    hour_path = write_segment(volume.root, camera.name, hour_key, first_ms)
+    segment_path = Path.join(hour_path, "#{first_ms}.fmp4")
+    schedulers = 1
+
+    assert {:ok, %{summary: %{count: 1}}} =
+             HourIndex.rebuild(camera.name, hour_key, hour_path,
+               hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
+             )
+
+    File.rm!(segment_path)
+
+    conn =
+      conn(
+        :post,
+        "/api/streams/#{camera.name}/rebuild-catalog",
+        Jason.encode!(%{catalogRebuildMode: "hour-indexes", schedulers: schedulers})
+      )
+      |> put_req_header("content-type", "application/json")
+      |> Router.call([])
+
+    assert conn.status == 202
+
+    assert %{
+             "storageCatalogJob" => %{
+               "id" => job_id,
+               "progress" => %{
+                 "catalogConcurrencyTarget" => ^schedulers,
+                 "catalogRebuildMode" => "hour-indexes"
+               }
+             }
+           } = Jason.decode!(conn.resp_body)
+
+    assert %{
+             "status" => "completed",
+             "result" => %{
+               "catalogRebuildMode" => "hour-indexes",
+               "summary" => %{"segments" => 1}
+             }
+           } = wait_storage_catalog_job(job_id)
+
+    assert {:ok, camera_index} =
+             CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
+
+    assert [%{summary: %{count: 1}}] = camera_index.hours[hour_key]
 
     assert {:ok, volume_index} = VolumeIndex.load(volume)
     assert %{hour_count: 1, segment_count: 1} = volume_index.cameras[camera.name]

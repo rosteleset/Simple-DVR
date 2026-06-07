@@ -242,12 +242,40 @@ defmodule SesameDvr.Streams do
   end
 
   defp stream_catalog_rebuild_opts(opts) do
+    opts
+    |> Keyword.get(:catalog_rebuild_mode)
+    |> stream_catalog_rebuild_mode_opts()
+    |> maybe_put_catalog_camera_concurrency(opts)
+  end
+
+  defp stream_catalog_rebuild_mode_opts("hour-indexes") do
+    [
+      write: true,
+      catalog_rebuild_mode: "hour-indexes",
+      force_camera_index_rebuild: true,
+      prefer_existing_hour_indexes: true,
+      strict_existing_hour_indexes: true,
+      rebuild_hour_indexes: false,
+      include_mp4_info: false
+    ]
+  end
+
+  defp stream_catalog_rebuild_mode_opts("files") do
+    [
+      write: true,
+      catalog_rebuild_mode: "files",
+      prefer_existing_hour_indexes: false,
+      rebuild_hour_indexes: true,
+      include_mp4_info: true
+    ]
+  end
+
+  defp stream_catalog_rebuild_mode_opts(_mode) do
     [
       write: true,
       rebuild_hour_indexes: true,
       include_mp4_info: true
     ]
-    |> maybe_put_catalog_camera_concurrency(opts)
   end
 
   defp maybe_put_catalog_camera_concurrency(base_opts, opts) do
