@@ -1295,6 +1295,9 @@
       queue.cameraIndexApplyP95Ms != null ? `p95 ${formatMs(queue.cameraIndexApplyP95Ms)}` : null,
       queue.cameraIndexApplyMaxMs != null ? `apply max ${formatMs(queue.cameraIndexApplyMaxMs)}` : null,
       queue.cameraIndexApplySamples != null ? `samples ${formatCount(queue.cameraIndexApplySamples)}` : null,
+      queue.lastWorkerCount != null && queue.lastWorkerLimit != null
+        ? `workers last ${formatCount(queue.lastWorkerCount)} / ${formatCount(queue.lastWorkerLimit)}`
+        : null,
       queue.idleDelayMs != null ? `${formatMs(queue.idleDelayMs)} idle` : null,
       queue.flushDelayMs != null && queue.idleDelayMs == null ? `${formatMs(queue.flushDelayMs)} delay` : null,
       queue.forceFlushMs != null && queue.idleDelayMs == null ? `${formatMs(queue.forceFlushMs)} force` : null,
@@ -1313,6 +1316,9 @@
       queue.pendingDeletes != null ? `deletes ${formatCount(queue.pendingDeletes)}` : null,
       queue.deltaHourSnapshots != null ? `snapshots ${formatCount(queue.deltaHourSnapshots)}` : null,
       queue.missingHourSummaries != null ? `missing summaries ${formatCount(queue.missingHourSummaries)}` : null,
+      queue.activeWorkers != null && queue.maxWorkers != null
+        ? `workers ${formatCount(queue.activeWorkers)} / ${formatCount(queue.maxWorkers)}`
+        : null,
       queue.oldestPendingAgeMs != null ? `oldest ${formatMs(queue.oldestPendingAgeMs)}` : null,
       queue.lastLagMs != null ? `lag ${formatMs(queue.lastLagMs)}` : null,
       materializerSliceAgeText(queue),

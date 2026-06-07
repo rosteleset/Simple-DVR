@@ -20,6 +20,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   @retry_delay_ms 5_000
   @slice_delay_ms 250
   @max_cameras_per_slice 100
+  @max_workers 8
   @apply_ms_sample_limit 2_048
   @stats_table __MODULE__.Stats
   @stats_key :latest
@@ -105,7 +106,17 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
           ),
           1
         ),
+      max_workers:
+        option_int(
+          opts,
+          :max_workers,
+          RuntimeEnv.app_env_int(:camera_index_materializer_max_workers, @max_workers, 1),
+          1
+        ),
       retry_delay_ms: option_int(opts, :retry_delay_ms, @retry_delay_ms, 0),
+      active_workers: 0,
+      last_worker_count: 0,
+      last_worker_limit: 0,
       flushes: 0,
       failures: 0,
       materialized_cameras: 0,
@@ -201,7 +212,13 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   def handle_call({:update_runtime, updates}, _from, state) when is_map(updates) do
     state =
       updates
-      |> Map.take([:enabled, :idle_delay_ms, :slice_delay_ms, :max_cameras_per_slice])
+      |> Map.take([
+        :enabled,
+        :idle_delay_ms,
+        :slice_delay_ms,
+        :max_cameras_per_slice,
+        :max_workers
+      ])
       |> Enum.reduce(state, fn {key, value}, acc -> Map.put(acc, key, value) end)
       |> apply_runtime_schedule()
       |> write_cached_stats()
@@ -256,6 +273,10 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       idleDelayMs: state.idle_delay_ms,
       sliceDelayMs: state.slice_delay_ms,
       maxCamerasPerSlice: state.max_cameras_per_slice,
+      maxWorkers: state.max_workers,
+      activeWorkers: state.active_workers,
+      lastWorkerCount: state.last_worker_count,
+      lastWorkerLimit: state.last_worker_limit,
       flushes: state.flushes,
       failures: state.failures,
       materializedCameras: state.materialized_cameras,
@@ -328,6 +349,26 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     state
   end
 
+  defp patch_cached_worker_activity(active_workers, max_workers) do
+    table = ensure_stats_table()
+
+    stats =
+      case :ets.lookup(table, @stats_key) do
+        [{@stats_key, stats}] when is_map(stats) -> stats
+        _miss -> %{}
+      end
+
+    :ets.insert(
+      table,
+      {@stats_key,
+       stats
+       |> Map.put(:activeWorkers, active_workers)
+       |> Map.put(:maxWorkers, max_workers)}
+    )
+
+    :ok
+  end
+
   defp ensure_stats_table do
     case :ets.whereis(@stats_table) do
       :undefined ->
@@ -359,7 +400,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     started_ms = monotonic_ms()
     lag_ms = pending_lag_ms()
 
-    case apply_delta_keys(keys) do
+    case apply_delta_keys(keys, state.max_workers) do
       {:ok, stats} ->
         {:ok,
          state
@@ -372,8 +413,17 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
            age_stats
          )}
 
-      {:error, _reason} = error ->
-        {error, state}
+      {{:error, _reason} = error, stats} ->
+        {error,
+         state
+         |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
+         |> record_slice_stats(
+           length(keys),
+           0,
+           last_key_cursor(keys),
+           cursor_window(keys, nil, keys),
+           age_stats
+         )}
     end
   end
 
@@ -387,7 +437,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     started_ms = monotonic_ms()
     lag_ms = pending_lag_ms()
 
-    case apply_delta_keys(batch) do
+    case apply_delta_keys(batch, state.max_workers) do
       {:ok, stats} ->
         {:ok,
          state
@@ -400,20 +450,64 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
            age_stats
          )}
 
-      {:error, _reason} = error ->
-        {error, state}
+      {{:error, _reason} = error, stats} ->
+        {error,
+         state
+         |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
+         |> record_slice_stats(
+           length(batch),
+           remaining,
+           last_key_cursor(batch),
+           cursor_window,
+           age_stats
+         )}
     end
   end
 
-  defp apply_delta_keys(keys) when is_list(keys) do
+  defp apply_delta_keys(keys, max_workers) when is_list(keys) do
     config = Store.get()
+    keys = interleave_keys_by_volume(keys)
+    worker_limit = max(max_workers, 1)
+    worker_count = min(length(keys), worker_limit)
 
-    Enum.reduce_while(keys, {:ok, empty_apply_stats()}, fn key, {:ok, acc} ->
-      case apply_delta_key(config, key) do
-        {:ok, stats} -> {:cont, {:ok, merge_apply_stats(acc, stats)}}
-        {:error, _reason} = error -> {:halt, error}
+    base_stats =
+      empty_apply_stats()
+      |> Map.put(:worker_count, worker_count)
+      |> Map.put(:worker_limit, worker_limit)
+
+    patch_cached_worker_activity(worker_count, worker_limit)
+
+    try do
+      keys
+      |> Task.async_stream(
+        fn key -> apply_delta_key(config, key) end,
+        max_concurrency: worker_limit,
+        ordered: false,
+        timeout: :infinity
+      )
+      |> Enum.reduce({nil, base_stats}, fn
+        {:ok, {:ok, stats}}, {error, acc} ->
+          {error, merge_apply_stats(acc, stats)}
+
+        {:ok, {:error, reason}}, {nil, acc} ->
+          {{:error, reason}, acc}
+
+        {:ok, {:error, _reason}}, {error, acc} ->
+          {error, acc}
+
+        {:exit, reason}, {nil, acc} ->
+          {{:error, {:camera_index_materializer_worker_exit, reason}}, acc}
+
+        {:exit, _reason}, {error, acc} ->
+          {error, acc}
+      end)
+      |> case do
+        {nil, stats} -> {:ok, stats}
+        {error, stats} -> {error, stats}
       end
-    end)
+    after
+      patch_cached_worker_activity(0, worker_limit)
+    end
   end
 
   defp apply_delta_key(%Config{} = config, {volume_id, camera})
@@ -659,6 +753,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     |> Map.update!(:fallback_hour_misses, &(&1 + Map.get(stats, :fallback_hour_misses, 0)))
     |> Map.update!(:delta_hour_snapshots, &(&1 + Map.get(stats, :delta_hour_snapshots, 0)))
     |> Map.update!(:missing_hour_summaries, &(&1 + Map.get(stats, :missing_hour_summaries, 0)))
+    |> Map.put(:last_worker_count, Map.get(stats, :worker_count, 0))
+    |> Map.put(:last_worker_limit, Map.get(stats, :worker_limit, state.max_workers))
     |> Map.put(:last_flush_ms, elapsed_ms)
     |> Map.update!(:max_flush_ms, &max(&1, elapsed_ms))
     |> Map.update!(:flush_ms_total, &(&1 + elapsed_ms))
@@ -740,6 +836,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       fallback_hour_misses: 0,
       delta_hour_snapshots: 0,
       missing_hour_summaries: 0,
+      worker_count: 0,
+      worker_limit: 0,
       camera_index_apply_last_ms: 0,
       camera_index_apply_ms_samples: [],
       camera_index_load_last_ms: 0,
@@ -763,6 +861,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       fallback_hour_misses: sum_stat(left, right, :fallback_hour_misses),
       delta_hour_snapshots: sum_stat(left, right, :delta_hour_snapshots),
       missing_hour_summaries: sum_stat(left, right, :missing_hour_summaries),
+      worker_count: max_stat(left, right, :worker_count),
+      worker_limit: max_stat(left, right, :worker_limit),
       camera_index_apply_last_ms: Map.get(right, :camera_index_apply_last_ms, 0),
       camera_index_apply_ms_samples:
         List.wrap(Map.get(left, :camera_index_apply_ms_samples, [])) ++
@@ -777,6 +877,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp sum_stat(left, right, key), do: Map.get(left, key, 0) + Map.get(right, key, 0)
+  defp max_stat(left, right, key), do: max(Map.get(left, key, 0), Map.get(right, key, 0))
 
   defp percentile_ms([], _percent), do: 0
 
@@ -869,8 +970,56 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   defp materializer_slice([], _limit), do: {[], 0, {0, 0, 0}}
 
   defp materializer_slice(keys, limit) do
+    keys = interleave_keys_by_volume(keys)
     batch = Enum.take(keys, max(limit, 1))
     {batch, max(length(keys) - length(batch), 0), cursor_window(keys, 0, batch)}
+  end
+
+  defp interleave_keys_by_volume(keys) when is_list(keys) do
+    {volume_order, groups} =
+      Enum.reduce(keys, {[], %{}}, fn
+        {volume_id, _camera} = key, {order, groups} when is_binary(volume_id) ->
+          order =
+            if Map.has_key?(groups, volume_id) do
+              order
+            else
+              [volume_id | order]
+            end
+
+          {order, Map.update(groups, volume_id, [key], &[key | &1])}
+
+        key, {order, groups} ->
+          order =
+            if Map.has_key?(groups, :unknown) do
+              order
+            else
+              [:unknown | order]
+            end
+
+          {order, Map.update(groups, :unknown, [key], &[key | &1])}
+      end)
+
+    groups = Map.new(groups, fn {volume_id, keys} -> {volume_id, Enum.reverse(keys)} end)
+
+    drain_interleaved_volumes(Enum.reverse(volume_order), groups, [])
+  end
+
+  defp drain_interleaved_volumes([], _groups, acc), do: Enum.reverse(acc)
+
+  defp drain_interleaved_volumes(volume_order, groups, acc) do
+    {next_order, groups, acc} =
+      Enum.reduce(volume_order, {[], groups, acc}, fn volume_id, {next_order, groups, acc} ->
+        case Map.get(groups, volume_id, []) do
+          [key | rest] ->
+            next_order = if rest == [], do: next_order, else: [volume_id | next_order]
+            {next_order, Map.put(groups, volume_id, rest), [key | acc]}
+
+          [] ->
+            {next_order, groups, acc}
+        end
+      end)
+
+    drain_interleaved_volumes(Enum.reverse(next_order), groups, acc)
   end
 
   defp cursor_window(keys, nil, batch), do: cursor_window(keys, 0, batch)

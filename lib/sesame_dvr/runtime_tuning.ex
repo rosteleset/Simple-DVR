@@ -38,6 +38,7 @@ defmodule SesameDvr.RuntimeTuning do
     "cameraIndexMaterializer.idle_delay_ms" => 5_000,
     "cameraIndexMaterializer.slice_delay_ms" => 250,
     "cameraIndexMaterializer.max_cameras_per_slice" => 100,
+    "cameraIndexMaterializer.max_workers" => 8,
     "volumeIndexMaterializer.enabled" => true,
     "volumeIndexMaterializer.idle_delay_ms" => 10_000,
     "volumeIndexMaterializer.slice_delay_ms" => 500,
@@ -434,6 +435,15 @@ defmodule SesameDvr.RuntimeTuning do
       state_key: :max_cameras_per_slice,
       stat_key: :maxCamerasPerSlice,
       apply: {:state, CameraIndexMaterializer}
+    },
+    %{
+      key: "max_workers",
+      label: "Max workers",
+      type: :integer,
+      min: 1,
+      state_key: :max_workers,
+      stat_key: :maxWorkers,
+      apply: {:state, CameraIndexMaterializer}
     }
   ]
 
@@ -647,6 +657,8 @@ defmodule SesameDvr.RuntimeTuning do
       "Пауза между slices, когда pending работа еще есть. Меньше значение быстрее догоняет backlog, но повышает metadata IO.",
     "cameraIndexMaterializer.max_cameras_per_slice" =>
       "Сколько {volume,camera} targets CameraIndex materializer обрабатывает за один slice.",
+    "cameraIndexMaterializer.max_workers" =>
+      "Сколько CameraIndex targets materializer может обрабатывать параллельно. DiskIoScheduler дополнительно ограничивает fan-out по lane и volume.",
     "volumeIndexMaterializer.enabled" =>
       "Включает VolumeIndex materializer. При выключении VolumeIndex перестает догонять CameraIndex.",
     "volumeIndexMaterializer.idle_delay_ms" =>
@@ -1351,6 +1363,9 @@ defmodule SesameDvr.RuntimeTuning do
 
   defp startup_env_name("cameraIndexMaterializer", %{key: "max_cameras_per_slice"}),
     do: "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE"
+
+  defp startup_env_name("cameraIndexMaterializer", %{key: "max_workers"}),
+    do: "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS"
 
   defp startup_env_name("volumeIndexMaterializer", %{key: "enabled"}),
     do: "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_ENABLED"
