@@ -18,6 +18,7 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CatalogRepairQueue
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.PreviewCameraIndex
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeIndex
@@ -2761,6 +2762,10 @@ defmodule SesameDvr.Retention.Cleaner do
               hour_bytes_estimate(hour_metadata)
             )
 
+          if result.expired_dirs_left < before_dirs_left do
+            HourIndexCache.drop(volume.id, hour_path)
+          end
+
           if result.delete_mode == :sync and result.expired_dirs_left < before_dirs_left do
             prune_empty_parent_dirs(hour_path, base_dir, result)
           end
@@ -2941,12 +2946,16 @@ defmodule SesameDvr.Retention.Cleaner do
     # wildcard directory scans in hour folders that contain hundreds of segment
     # files. Retention deliberately trusts the index and lets best-effort
     # delete/orphan cleanup handle stale physical files after crashes.
-    HourIndex.load(hour_path,
-      hour_index_paths: retention_hour_index_paths(volume, camera_name, hour_path, metadata),
-      validate_loaded_segments: false,
-      fingerprint_dir_stat: false,
-      fingerprint_samples: false
-    )
+    loader = fn ->
+      HourIndex.load(hour_path,
+        hour_index_paths: retention_hour_index_paths(volume, camera_name, hour_path, metadata),
+        validate_loaded_segments: false,
+        fingerprint_dir_stat: false,
+        fingerprint_samples: false
+      )
+    end
+
+    HourIndexCache.get_or_load(volume.id, hour_path, Map.get(metadata, :generation), loader)
   end
 
   defp retention_hour_segments(
@@ -3314,6 +3323,8 @@ defmodule SesameDvr.Retention.Cleaner do
       hour_index: retention_catalog_hour_index(hour_index),
       deleted_filenames: deleted_filenames |> List.wrap() |> Enum.filter(&is_binary/1)
     }
+
+    HourIndexCache.put_loaded(volume.id, hour_path, Map.get(hour_index, :generation), hour_index)
 
     key = {volume.id, camera_name, hour_key, hour_path}
     Map.update!(result, :changed_hour_indexes, &Map.put(&1, key, update))

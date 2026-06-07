@@ -19,6 +19,32 @@ defmodule SesameDvr.Storage.HourIndexCache do
     end
   end
 
+  def put_loaded(volume_id, hour_path, generation, hour_index, opts \\ [])
+
+  def put_loaded(volume_id, hour_path, generation, hour_index, opts)
+      when is_binary(volume_id) and is_binary(hour_path) and is_map(hour_index) do
+    if cache_enabled?(generation, opts) do
+      table = ensure_table()
+      now_ms = System.monotonic_time(:millisecond)
+      ttl_ms = ttl_ms(opts)
+
+      drop_old_generations(table, volume_id, hour_path)
+      :ets.insert(table, {{volume_id, hour_path, generation}, hour_index, now_ms})
+      prune_if_over_size(table, now_ms, ttl_ms, max_size(opts))
+    end
+
+    :ok
+  end
+
+  def put_loaded(_volume_id, _hour_path, _generation, _hour_index, _opts), do: :ok
+
+  def drop(volume_id, hour_path) when is_binary(volume_id) and is_binary(hour_path) do
+    drop_cached_hour_indexes(volume_id, hour_path)
+    :ok
+  end
+
+  def drop(_volume_id, _hour_path), do: :ok
+
   def put_latest(volume_id, hour_path, hour_index, opts \\ [])
 
   def put_latest(volume_id, hour_path, hour_index, opts)

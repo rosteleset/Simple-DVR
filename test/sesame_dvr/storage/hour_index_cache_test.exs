@@ -138,6 +138,37 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert HourIndexCache.size() == 0
   end
 
+  test "can update and drop a cached loaded hour index" do
+    parent = self()
+    volume_id = "dvr-a"
+    hour_path = "segments/cam1/2026/05/09/12"
+
+    loader = fn ->
+      send(parent, :loaded)
+      {:ok, %{generation: 1, segments: [%{filename: "old.fmp4"}]}}
+    end
+
+    assert :ok =
+             HourIndexCache.put_loaded(
+               volume_id,
+               hour_path,
+               2,
+               %{generation: 2, segments: [%{filename: "new.fmp4"}]}
+             )
+
+    assert {:ok, %{generation: 2, segments: [%{filename: "new.fmp4"}]}} =
+             HourIndexCache.get_or_load(volume_id, hour_path, 2, loader)
+
+    refute_receive :loaded, 50
+
+    assert :ok = HourIndexCache.drop(volume_id, hour_path)
+
+    assert {:ok, %{generation: 1, segments: [%{filename: "old.fmp4"}]}} =
+             HourIndexCache.get_or_load(volume_id, hour_path, 1, loader)
+
+    assert_receive :loaded
+  end
+
   test "reads max size from system env when app env is unset" do
     old_env = System.get_env("SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_MAX_SIZE")
     old_app_env = Application.fetch_env(:sesame_dvr, :storage_hour_index_cache_max_size)
