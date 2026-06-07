@@ -52,6 +52,7 @@ defmodule SesameDvr.Retention.Cleaner do
   @default_retention_catalog_cache_max_bytes 2 * 1024 * 1024 * 1024
   @default_retention_catalog_cache_prune_batch 512
   @retention_empty_camera_workset_reload_ms 60_000
+  @retention_delete_queue_pending_key :delete_queue_pending
   @default_retention_volume_cleanup_concurrency 4
   @default_volume_pressure_headroom_percent 12.0
   @default_volume_pressure_min_percent 85.0
@@ -779,6 +780,8 @@ defmodule SesameDvr.Retention.Cleaner do
       end
 
     result = refresh_storage_preview_indexes(volume, camera_name, result)
+    result = flush_delete_queue_tasks(result)
+    mark_retention_catalog_pending_delete_hours(volume, camera_name, result)
 
     if result.deleted? do
       notify_archive_retention_deleted(camera_name, retention_days, result)
@@ -1194,6 +1197,69 @@ defmodule SesameDvr.Retention.Cleaner do
        when is_map(hours) do
     :ets.insert(table, {camera_key, {:hours, now_ms, hours}})
     enforce_retention_catalog_cache_limit(table, now_ms, ttl_ms)
+  end
+
+  defp mark_retention_catalog_pending_delete_hours(
+         volume,
+         camera_name,
+         %{
+           delete_mode: :async,
+           delete_queue_flushed?: true,
+           pending_hour_keys: pending_hour_keys
+         }
+       )
+       when is_binary(camera_name) do
+    if MapSet.size(pending_hour_keys) > 0 do
+      table = ensure_retention_catalog_cache_table()
+      key = retention_catalog_change_key(volume)
+      camera_key = retention_catalog_camera_key(key, camera_name)
+      now_ms = System.monotonic_time(:millisecond)
+      camera_ttl_ms = retention_catalog_camera_cache_ttl_ms()
+
+      case cached_retention_catalog_camera_workset(
+             table,
+             camera_key,
+             now_ms,
+             camera_ttl_ms,
+             MapSet.new(),
+             false
+           ) do
+        {:ok, hours} when is_map(hours) ->
+          hours =
+            Map.new(hours, fn {hour_key, placements} ->
+              placements =
+                if MapSet.member?(pending_hour_keys, hour_key) do
+                  mark_retention_catalog_placements_delete_pending(placements)
+                else
+                  placements
+                end
+
+              {hour_key, placements}
+            end)
+
+          put_retention_catalog_camera_workset(table, camera_key, hours, now_ms, camera_ttl_ms)
+
+        :expired ->
+          :ets.delete(table, camera_key)
+
+        :missing ->
+          :ok
+      end
+    end
+  end
+
+  defp mark_retention_catalog_pending_delete_hours(_volume, _camera_name, _result), do: :ok
+
+  defp mark_retention_catalog_placements_delete_pending(placements) do
+    placements
+    |> List.wrap()
+    |> Enum.map(fn
+      placement when is_map(placement) ->
+        Map.put(placement, @retention_delete_queue_pending_key, true)
+
+      other ->
+        other
+    end)
   end
 
   defp update_retention_catalog_camera_workset_deletes(
@@ -2084,7 +2150,7 @@ defmodule SesameDvr.Retention.Cleaner do
   defp retention_catalog_candidate_hour_dirs(hours, volume, base_dir, cutoff_ms)
        when is_map(hours) do
     Enum.flat_map(hours, fn {hour_key, placements} ->
-      placements = List.wrap(placements)
+      placements = retention_catalog_active_placements(placements)
 
       if catalog_hour_needs_retention?(hour_key, placements, cutoff_ms) do
         Enum.flat_map(
@@ -2096,6 +2162,18 @@ defmodule SesameDvr.Retention.Cleaner do
       end
     end)
   end
+
+  defp retention_catalog_active_placements(placements) do
+    placements
+    |> List.wrap()
+    |> Enum.reject(&retention_catalog_delete_queue_pending?/1)
+  end
+
+  defp retention_catalog_delete_queue_pending?(placement) when is_map(placement) do
+    Map.get(placement, @retention_delete_queue_pending_key) == true
+  end
+
+  defp retention_catalog_delete_queue_pending?(_placement), do: false
 
   defp retention_catalog_placement_hour_dir(
          volume,
@@ -2365,6 +2443,16 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp catalog_hour_needs_retention?(hour_key, placements, cutoff_ms) do
+    placements = retention_catalog_active_placements(placements)
+
+    if placements == [] do
+      false
+    else
+      catalog_hour_needs_retention_for_active_placements?(hour_key, placements, cutoff_ms)
+    end
+  end
+
+  defp catalog_hour_needs_retention_for_active_placements?(hour_key, placements, cutoff_ms) do
     case StorageLayout.hour_end_ms(hour_key) do
       {:ok, hour_end_ms} when hour_end_ms < cutoff_ms ->
         true
@@ -3373,7 +3461,9 @@ defmodule SesameDvr.Retention.Cleaner do
       disk_io_scheduler: Keyword.get(opts, :disk_io_scheduler, SesameDvr.DiskIoScheduler),
       io_volume_key: nil,
       delete_queue_tasks: [],
+      delete_queue_flushed?: false,
       deleted_hour_keys: MapSet.new(),
+      pending_hour_keys: MapSet.new(),
       deleted_segment_paths: MapSet.new(),
       changed_hour_keys: MapSet.new(),
       changed_hour_indexes: %{},
@@ -3819,7 +3909,11 @@ defmodule SesameDvr.Retention.Cleaner do
     result = delete_expired_dir(hour_path, result, bytes_estimate, :hour_dir)
 
     if result.expired_dirs_left < before_dirs_left do
-      Map.update!(result, :deleted_hour_keys, &MapSet.put(&1, hour_key))
+      if result.delete_mode == :async do
+        Map.update!(result, :pending_hour_keys, &MapSet.put(&1, hour_key))
+      else
+        Map.update!(result, :deleted_hour_keys, &MapSet.put(&1, hour_key))
+      end
     else
       result
     end
@@ -3993,7 +4087,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
     case DeleteQueue.enqueue_many(tasks) do
       :ok ->
-        %{result | delete_queue_tasks: []}
+        %{result | delete_queue_tasks: [], delete_queue_flushed?: true}
 
       {:error, _reason} ->
         tasks

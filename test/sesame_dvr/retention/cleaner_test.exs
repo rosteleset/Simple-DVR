@@ -1013,6 +1013,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     }
 
     config = storage_config(volume, [camera])
+    put_store_config(config)
     now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
     segments_root = Path.join(volume.root, "segments")
 
@@ -1031,7 +1032,7 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert %{
              deleted_dirs: 1,
-             deleted_hours: 1,
+             deleted_hours: 0,
              deleted_bytes: 16,
              deleted_bytes_unknown_dirs: 0
            } = report
@@ -1039,8 +1040,15 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert %{deletedBytes: 0} = DiskFlowMetrics.counters()
 
     assert :ok = DeleteQueue.flush()
+    assert :ok = CameraIndexMaterializer.flush()
     refute File.exists?(expired)
     assert %{deletedBytes: 16} = DiskFlowMetrics.counters()
+
+    assert {:ok, %{hours: hours_after_flush, deleted_hours: deleted_hours}} =
+             CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
+
+    refute Map.has_key?(hours_after_flush, "2026/04/27/10")
+    assert "2026/04/27/10" in deleted_hours
   end
 
   test "async retention tombstones indexed hour even when physical dir is already missing", %{
@@ -1055,6 +1063,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     }
 
     config = storage_config(volume, [camera])
+    put_store_config(config)
     now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
     segments_root = Path.join(volume.root, "segments")
 
@@ -1074,34 +1083,27 @@ defmodule SesameDvr.Retention.CleanerTest do
         retention_index_flush_mode: :async
       )
 
-    assert %{deleted_dirs: 1, deleted_hours: 1} = report
+    assert %{deleted_dirs: 1, deleted_hours: 0} = report
 
     assert {:ok, %{hours: hours_before_flush}} =
              CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
 
     assert Map.has_key?(hours_before_flush, "2026/04/27/10")
 
-    before_index_stats = IndexMutationQueue.stats()
-    assert :ok = IndexMutationQueue.flush()
-    assert :ok = CameraIndexMaterializer.flush()
-    after_index_stats = IndexMutationQueue.stats()
+    assert :ok = DeleteQueue.flush()
+    after_delete = DeleteQueue.stats()
+    assert after_delete.missingDirs > before_delete.missingDirs
 
-    assert after_index_stats.deletedHours - before_index_stats.deletedHours >= 1
-    assert after_index_stats.netHoursDelta - before_index_stats.netHoursDelta <= -1
+    assert :ok = CameraIndexMaterializer.flush()
 
     assert {:ok, %{hours: hours_after_flush, deleted_hours: deleted_hours}} =
              CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
 
     refute Map.has_key?(hours_after_flush, "2026/04/27/10")
     assert "2026/04/27/10" in deleted_hours
-
-    assert :ok = DeleteQueue.flush()
-    after_delete = DeleteQueue.stats()
-
-    assert after_delete.missingDirs > before_delete.missingDirs
   end
 
-  test "does not replan logically deleted summary hours before async index flush", %{
+  test "does not replan pending async hour before physical delete feedback", %{
     dvr_root: dvr_root
   } do
     old_catalog_ttl = Application.get_env(:sesame_dvr, :retention_catalog_cache_ttl_ms)
@@ -1124,6 +1126,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     }
 
     config = storage_config(volume, [camera])
+    put_store_config(config)
     now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
     segments_root = Path.join(volume.root, "segments")
 
@@ -1138,7 +1141,7 @@ defmodule SesameDvr.Retention.CleanerTest do
         retention_index_flush_mode: :async
       )
 
-    assert %{deleted_dirs: 1, deleted_hours: 1} = first
+    assert %{deleted_dirs: 1, deleted_hours: 0} = first
     assert File.exists?(expired)
 
     assert {:ok, %{hours: hours}} =
@@ -1156,8 +1159,20 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert :ok = IndexMutationQueue.flush()
     assert :ok = CameraIndexMaterializer.flush()
+
+    assert {:ok, %{hours: hours}} =
+             CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
+
+    assert Map.has_key?(hours, "2026/04/27/10")
+
     assert :ok = DeleteQueue.flush()
+    assert :ok = CameraIndexMaterializer.flush()
     refute File.exists?(expired)
+
+    assert {:ok, %{hours: hours}} =
+             CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
+
+    refute Map.has_key?(hours, "2026/04/27/10")
   end
 
   test "camera index upsert stats distinguish new and updated hours", %{dvr_root: dvr_root} do
@@ -1651,6 +1666,87 @@ defmodule SesameDvr.Retention.CleanerTest do
       }
     }
   end
+
+  defp put_store_config(%Config{} = config) do
+    old_public = :persistent_term.get({Store, :public_config}, :__missing__)
+    old_indexed = :persistent_term.get({Store, :indexed_config}, :__missing__)
+    old_store_state = replace_store_config(config)
+
+    old_refresh =
+      Application.get_env(:sesame_dvr, :retention_delete_queue_volume_refresh_interval_ms)
+
+    :persistent_term.put({Store, :public_config}, config)
+    Application.put_env(:sesame_dvr, :retention_delete_queue_volume_refresh_interval_ms, 0)
+    old_delete_queue_state = replace_delete_queue_volume_roots(config)
+
+    on_exit(fn ->
+      restore_delete_queue_volume_roots(old_delete_queue_state)
+      restore_store_config(old_store_state)
+      restore_persistent_term({Store, :public_config}, old_public)
+      restore_persistent_term({Store, :indexed_config}, old_indexed)
+      restore_app_env(:retention_delete_queue_volume_refresh_interval_ms, old_refresh)
+    end)
+  end
+
+  defp replace_store_config(%Config{} = config) do
+    case Process.whereis(Store) do
+      nil ->
+        nil
+
+      pid ->
+        old = :sys.get_state(pid)
+        :sys.replace_state(pid, fn _state -> config end)
+        {pid, old}
+    end
+  end
+
+  defp restore_store_config({pid, old}) when is_pid(pid) do
+    if Process.alive?(pid) do
+      :sys.replace_state(pid, fn _state -> old end)
+    end
+  end
+
+  defp restore_store_config(_old), do: :ok
+
+  defp replace_delete_queue_volume_roots(%Config{} = config) do
+    roots =
+      config
+      |> Config.storage_volumes()
+      |> Enum.map(&{&1.id, Path.expand(&1.root)})
+
+    case Process.whereis(DeleteQueue) do
+      nil ->
+        nil
+
+      pid ->
+        old =
+          pid
+          |> :sys.get_state()
+          |> Map.take([:volume_roots, :volume_roots_refreshed_ms, :volume_refresh_interval_ms])
+
+        :sys.replace_state(pid, fn state ->
+          %{
+            state
+            | volume_roots: roots,
+              volume_roots_refreshed_ms: System.monotonic_time(:millisecond),
+              volume_refresh_interval_ms: 0
+          }
+        end)
+
+        {pid, old}
+    end
+  end
+
+  defp restore_delete_queue_volume_roots({pid, old}) when is_pid(pid) and is_map(old) do
+    if Process.alive?(pid) do
+      :sys.replace_state(pid, fn state -> Map.merge(state, old) end)
+    end
+  end
+
+  defp restore_delete_queue_volume_roots(_old), do: :ok
+
+  defp restore_persistent_term(key, :__missing__), do: :persistent_term.erase(key)
+  defp restore_persistent_term(key, value), do: :persistent_term.put(key, value)
 
   defp cleanup_with_report(%Config{} = config, now_ms, opts \\ []) do
     Cleaner.cleanup_with_report(config, now_ms, deterministic_volume_status_opts(opts))

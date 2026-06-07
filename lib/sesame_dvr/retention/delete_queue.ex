@@ -2083,7 +2083,16 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
       :ok ->
         DiskFlowMetrics.record_deleted_bytes(bytes)
-        {:ok, %{files: 0, dirs: 1, bytes: bytes, missing_files: 0, missing_dirs: 0}}
+
+        {:ok,
+         %{
+           files: 0,
+           dirs: 1,
+           bytes: bytes,
+           missing_files: 0,
+           missing_dirs: 0,
+           dir_index_tombstones: 1
+         }}
 
       {:error, reason} ->
         {:error, reason}
@@ -2395,12 +2404,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
     if ttl_ms <= 0 or max_size <= 0 do
       state
     else
-      # Retention indexes are updated before physical deletion. A stale catalog
-      # or an old queue backlog can still submit the exact same expired path
-      # again; keep a bounded tombstone cache so repeated deletes do not keep
-      # touching the filesystem for paths we already removed or observed
-      # missing. New archive writes use new hour/segment paths, so this does
-      # not mask normal ingest work.
+      # Catalog tombstones are applied from DeleteQueue feedback after physical
+      # deletion. Keep a bounded completed cache so stale catalog reads do not
+      # keep touching the filesystem for paths we already removed or observed
+      # missing while that feedback/materialization catches up.
       now_ms = System.monotonic_time(:millisecond)
       key = task_key(:dir, path)
       expires_ms = now_ms + ttl_ms
