@@ -12,6 +12,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   alias SesameDvr.Storage.IndexNaming
   alias SesameDvr.Storage.IndexWriteBudget
   alias SesameDvr.Storage.RawFileIO
+  alias SesameDvr.Storage.RecordingStatusCache
   alias SesameDvr.Storage.VolumeIndex
 
   @version 1
@@ -93,6 +94,7 @@ defmodule SesameDvr.Storage.CameraIndex do
              with :ok <- maybe_clear_reader_cache(opts) do
                CameraIndexCache.put(index_path, {:ok, index}, opts)
                CameraIndexCache.invalidate_dir(Path.dirname(index_path))
+               RecordingStatusCache.mark_dirty(camera_name)
                :ok
              end
            end) do
@@ -346,8 +348,12 @@ defmodule SesameDvr.Storage.CameraIndex do
         end
       end)
       |> case do
-        :ok -> maybe_clear_reader_cache(opts)
-        {:error, _reason} = error -> error
+        :ok ->
+          RecordingStatusCache.mark_dirty(camera_name)
+          maybe_clear_reader_cache(opts)
+
+        {:error, _reason} = error ->
+          error
       end
     end
   end
@@ -456,6 +462,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     |> ArchiveStorage.camera_path(camera_name)
     |> CameraIndexCache.invalidate_dir()
 
+    RecordingStatusCache.invalidate(camera_name)
     maybe_clear_reader_cache(opts)
   end
 

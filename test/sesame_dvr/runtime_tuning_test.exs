@@ -15,7 +15,21 @@ defmodule SesameDvr.RuntimeTuningTest do
     ]
 
     old_env = Map.new(env_keys, &{&1, System.get_env(&1)})
-    old_app_env = Application.fetch_env(:sesame_dvr, :retention_volume_cleanup_concurrency)
+
+    old_app_env =
+      Map.new(
+        [
+          :retention_volume_cleanup_concurrency,
+          :storage_camera_index_cache_ttl_ms,
+          :storage_camera_index_cache_max_size,
+          :storage_camera_index_cache_max_bytes,
+          :recording_status_cache_ttl_ms,
+          :recording_status_cache_max_entries,
+          :recording_status_cache_stale_dirty_ms
+        ],
+        &{&1, Application.fetch_env(:sesame_dvr, &1)}
+      )
+
     ensure_retention_scheduler_started()
     old_scheduler_state = :sys.get_state(Scheduler, 2_000)
     old_delete_queue_state = :sys.get_state(DeleteQueue, 2_000)
@@ -24,7 +38,11 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     on_exit(fn ->
       RuntimeTuning.reset()
-      restore_app_env(:retention_volume_cleanup_concurrency, old_app_env)
+
+      Enum.each(old_app_env, fn {key, value} ->
+        restore_app_env(key, value)
+      end)
+
       replace_state_if_running(Scheduler, old_scheduler_state)
       :sys.replace_state(DeleteQueue, fn _state -> old_delete_queue_state end)
       :sys.replace_state(CameraIndexMaterializer, fn _state -> old_camera_materializer_state end)
@@ -276,6 +294,64 @@ defmodule SesameDvr.RuntimeTuningTest do
              })
 
     assert System.get_env("SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK") == "7"
+
+    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
+    refute reset_snapshot.resetAvailable
+  end
+
+  test "patches CameraIndex cache app env settings" do
+    assert {:ok, snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "cameraIndexCache" => %{
+                   "storage_camera_index_cache_ttl_ms" => "12345",
+                   "storage_camera_index_cache_max_size" => 321,
+                   "storage_camera_index_cache_max_bytes" => 65_432_100
+                 }
+               }
+             })
+
+    assert Application.get_env(:sesame_dvr, :storage_camera_index_cache_ttl_ms) == 12_345
+    assert Application.get_env(:sesame_dvr, :storage_camera_index_cache_max_size) == 321
+    assert Application.get_env(:sesame_dvr, :storage_camera_index_cache_max_bytes) == 65_432_100
+
+    assert %{value: 12_345, source: "runtime_app_env"} =
+             field(snapshot, "cameraIndexCache", "storage_camera_index_cache_ttl_ms")
+
+    assert %{value: 321, source: "runtime_app_env"} =
+             field(snapshot, "cameraIndexCache", "storage_camera_index_cache_max_size")
+
+    assert %{value: 65_432_100, source: "runtime_app_env"} =
+             field(snapshot, "cameraIndexCache", "storage_camera_index_cache_max_bytes")
+
+    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
+    refute reset_snapshot.resetAvailable
+  end
+
+  test "patches RecordingStatus cache app env settings" do
+    assert {:ok, snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "recordingStatusCache" => %{
+                   "recording_status_cache_ttl_ms" => "23456",
+                   "recording_status_cache_max_entries" => 123,
+                   "recording_status_cache_stale_dirty_ms" => 789
+                 }
+               }
+             })
+
+    assert Application.get_env(:sesame_dvr, :recording_status_cache_ttl_ms) == 23_456
+    assert Application.get_env(:sesame_dvr, :recording_status_cache_max_entries) == 123
+    assert Application.get_env(:sesame_dvr, :recording_status_cache_stale_dirty_ms) == 789
+
+    assert %{value: 23_456, source: "runtime_app_env"} =
+             field(snapshot, "recordingStatusCache", "recording_status_cache_ttl_ms")
+
+    assert %{value: 123, source: "runtime_app_env"} =
+             field(snapshot, "recordingStatusCache", "recording_status_cache_max_entries")
+
+    assert %{value: 789, source: "runtime_app_env"} =
+             field(snapshot, "recordingStatusCache", "recording_status_cache_stale_dirty_ms")
 
     assert {:ok, reset_snapshot} = RuntimeTuning.reset()
     refute reset_snapshot.resetAvailable

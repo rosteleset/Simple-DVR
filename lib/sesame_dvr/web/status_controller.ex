@@ -6,6 +6,7 @@ defmodule SesameDvr.Web.StatusController do
   alias SesameDvr.Onvif
   alias SesameDvr.Profiling
   alias SesameDvr.Storage.CatalogReader
+  alias SesameDvr.Storage.RecordingStatusCache
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
@@ -162,13 +163,12 @@ defmodule SesameDvr.Web.StatusController do
   defp range_bounds(_range), do: []
 
   defp storage_archive_ranges(%Config{} = config, camera_name, status_snapshot) do
-    CatalogReader.ranges(config, camera_name,
+    RecordingStatusCache.ranges(config, camera_name,
       status_snapshot: status_snapshot,
-      use_volume_index: false,
+      use_volume_index: true,
       # Timeline/status polling is a UI hot path. The storage indexes already
-      # encode the archive ranges, while validating every indexed hour against
-      # files on disk would make each poll compete with ingest/retention for
-      # metadata I/O on large multi-volume servers.
+      # encode the archive ranges. VolumeIndex is used only as a conservative
+      # volume prefilter; CameraIndex still owns exact ranges.
       validate_loaded_placements: false,
       validate_loaded_segments: false,
       log_conflicts: false

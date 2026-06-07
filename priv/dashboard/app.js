@@ -610,6 +610,7 @@
     const indexQueue = retention.indexMutationQueue || {};
     const cameraMaterializer = retention.cameraIndexMaterializer || {};
     const volumeMaterializer = retention.volumeIndexMaterializer || {};
+    const recordingStatusCache = retention.recordingStatusCache || {};
     const catalogCache = retention.catalogCache || {};
     const previousCatalogCache =
       previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.catalogCache;
@@ -653,7 +654,9 @@
           ["Camera materializer phases", retentionCameraMaterializerPhaseText(cameraMaterializer)],
           ["Volume materializer", retentionVolumeMaterializerText(volumeMaterializer)],
           ["Volume materializer flush", retentionIndexFlushText(volumeMaterializer)],
-          ["Volume materializer phases", retentionVolumeMaterializerPhaseText(volumeMaterializer)]
+          ["Volume materializer phases", retentionVolumeMaterializerPhaseText(volumeMaterializer)],
+          ["Recording status cache", recordingStatusCacheText(recordingStatusCache)],
+          ["Recording status refresh", retentionIndexFlushText(recordingStatusCache)]
         ]
       ),
       diagnosticsSection(
@@ -1332,6 +1335,29 @@
     return [
       materializerPhaseText("load cameras", queue.loadCameraMs, queue.loadCameraMaxMs),
       materializerPhaseText("write", queue.writeMs, queue.writeMaxMs)
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function recordingStatusCacheText(cache) {
+    if (!cache) return "-";
+    if (cache.running === false) return "not running";
+    return [
+      `${formatCount(cache.cacheEntries)} cached`,
+      `${formatCount(cache.watchedCameras)} watched`,
+      `${formatCount(cache.pending)} pending`,
+      cache.lastLagMs != null ? `lag ${formatMs(cache.lastLagMs)}` : null,
+      cache.lastSliceSize != null && cache.maxCamerasPerSlice != null
+        ? `slice ${formatCount(cache.lastSliceSize)} / ${formatCount(cache.maxCamerasPerSlice)}`
+        : null,
+      cache.lastSliceRemaining != null ? `remaining ${formatCount(cache.lastSliceRemaining)}` : null,
+      cache.lastCursor ? `cursor ${formatMaterializerCursor(cache.lastCursor)}` : null,
+      `${formatCount(cache.hits)} hits`,
+      `${formatCount(cache.staleHits)} stale`,
+      `${formatCount(cache.misses)} misses`,
+      `${formatCount(cache.syncBuilds)} sync builds`,
+      cache.lastRangeCount != null ? `ranges ${formatCount(cache.lastRangeCount)}` : null,
+      cache.maxRangeCount != null ? `max ranges ${formatCount(cache.maxRangeCount)}` : null,
+      `${formatCount(cache.failures)} failures`
     ].filter(Boolean).join(" · ") || "-";
   }
 

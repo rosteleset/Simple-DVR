@@ -36,6 +36,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
+  alias SesameDvr.Storage.RecordingStatusCache
 
   @license_now ~U[2026-04-28 12:00:00Z]
   @license_version %{
@@ -75,6 +76,7 @@ defmodule SesameDvr.Web.RouterTest do
     FFprobeStore.clear(camera.name)
     put_recent_ffprobe_error(camera)
     HLSSessionStore.clear()
+    RecordingStatusCache.clear()
 
     segments_root = Config.segments_root(config)
     previews_root = Config.previews_root(config)
@@ -100,6 +102,7 @@ defmodule SesameDvr.Web.RouterTest do
       HLSSessionStore.clear()
       FFmpegLogStore.clear(camera.name)
       FFprobeStore.clear(camera.name)
+      RecordingStatusCache.clear()
       if Process.alive?(pid), do: GenServer.stop(pid)
       File.rm_rf!(dvr_root)
     end)
@@ -1869,6 +1872,98 @@ defmodule SesameDvr.Web.RouterTest do
            } = Jason.decode!(conn.resp_body)
 
     assert archive_end == unix + 4
+  end
+
+  test "recording status cache materializes merged camera ranges after camera index changes", %{
+    camera_name: camera_name,
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+    hour_key = "2026/05/09/12"
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+    unix = div(first_ms, 1_000)
+    hour_path = Path.join([volume.root, "segments", camera_name | String.split(hour_key, "/")])
+    status_snapshot = %{volumes: [%{id: volume.id, online: true, writable: true}]}
+
+    File.mkdir_p!(hour_path)
+    File.write!(Path.join(hour_path, "#{first_ms}.fmp4"), "segment")
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | storage: %Storage{
+            mode: "multi_volume",
+            volumes: [volume],
+            write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+          }
+      }
+    end)
+
+    config = Store.get()
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
+
+    assert [%{from: ^unix, duration: 4}] =
+             RecordingStatusCache.ranges(config, camera_name, status_snapshot: status_snapshot)
+
+    assert %{cacheEntries: 1, watchedCameras: 1} = RecordingStatusCache.stats()
+
+    File.write!(Path.join(hour_path, "#{second_ms}.fmp4"), "segment")
+
+    assert {:ok, _hour_index} =
+             HourIndex.ensure(camera_name, hour_key, hour_path,
+               hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
+               segment_duration: config.segment_duration,
+               force_hour_index_rebuild: true
+             )
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
+    assert %{pending: pending} = RecordingStatusCache.stats()
+    assert pending >= 1
+    assert :ok = RecordingStatusCache.flush()
+
+    assert [%{from: ^unix, duration: 8}] =
+             RecordingStatusCache.ranges(config, camera_name, status_snapshot: status_snapshot)
+  end
+
+  test "recording status treats stale volume index as a conservative prefilter", %{
+    camera_name: camera_name,
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+    hour_key = "2026/05/09/12"
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    unix = div(first_ms, 1_000)
+    hour_path = Path.join([volume.root, "segments", camera_name | String.split(hour_key, "/")])
+    status_snapshot = %{volumes: [%{id: volume.id, online: true, writable: true}]}
+
+    File.mkdir_p!(hour_path)
+    File.write!(Path.join(hour_path, "#{first_ms}.fmp4"), "segment")
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | storage: %Storage{
+            mode: "multi_volume",
+            volumes: [volume],
+            write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+          }
+      }
+    end)
+
+    config = Store.get()
+
+    assert {:ok, _stale_volume_index} =
+             SesameDvr.Storage.VolumeIndex.save(volume, %{cameras: %{}})
+
+    assert {:ok, %{segment_count: 1}} =
+             SesameDvr.Storage.CameraIndex.rebuild(volume, camera_name,
+               rebuild_preview_indexes: false
+             )
+
+    assert [%{from: ^unix, duration: 4}] =
+             RecordingStatusCache.ranges(config, camera_name, status_snapshot: status_snapshot)
   end
 
   test "storage timeline ranges with explicit window read fresh hour indexes", %{

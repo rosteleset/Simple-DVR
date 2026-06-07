@@ -73,6 +73,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.Ingest.ArchiveTargetBroker, []},
       {SesameDvr.Storage.VolumeIndexMaterializer, []},
       {SesameDvr.Storage.CameraIndexMaterializer, []},
+      {SesameDvr.Storage.RecordingStatusCache, []},
       {SesameDvr.Ingest.ArchiveCatalogQueue, []},
       {SesameDvr.Ingest.ArchiveIndexQueue, []},
       {SesameDvr.Retention.DeleteQueue, []},

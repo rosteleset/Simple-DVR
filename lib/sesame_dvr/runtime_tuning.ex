@@ -441,6 +441,60 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
+  @camera_index_cache_fields [
+    %{
+      key: "storage_camera_index_cache_ttl_ms",
+      label: "CameraIndex cache TTL, ms",
+      type: :integer,
+      min: 0,
+      default: 10_000,
+      apply: :app_env
+    },
+    %{
+      key: "storage_camera_index_cache_max_size",
+      label: "CameraIndex cache max entries",
+      type: :integer,
+      min: 0,
+      default: 2_048,
+      apply: :app_env
+    },
+    %{
+      key: "storage_camera_index_cache_max_bytes",
+      label: "CameraIndex cache max bytes",
+      type: :integer,
+      min: 0,
+      default: 512 * 1024 * 1024,
+      apply: :app_env
+    }
+  ]
+
+  @recording_status_cache_fields [
+    %{
+      key: "recording_status_cache_ttl_ms",
+      label: "Recording status cache TTL, ms",
+      type: :integer,
+      min: 0,
+      default: 300_000,
+      apply: :app_env
+    },
+    %{
+      key: "recording_status_cache_max_entries",
+      label: "Recording status cache max entries",
+      type: :integer,
+      min: 1,
+      default: 4_096,
+      apply: :app_env
+    },
+    %{
+      key: "recording_status_cache_stale_dirty_ms",
+      label: "Recording status stale dirty, ms",
+      type: :integer,
+      min: 0,
+      default: 60_000,
+      apply: :app_env
+    }
+  ]
+
   @sections [
     %{
       id: "runtimeDiagnostics",
@@ -479,6 +533,18 @@ defmodule SesameDvr.RuntimeTuning do
       title: "VolumeIndex materializer",
       description: "Controls autonomous VolumeIndex materialization from CameraIndex summaries.",
       fields: @volume_index_materializer_fields
+    },
+    %{
+      id: "cameraIndexCache",
+      title: "CameraIndex cache",
+      description: "Controls in-memory .camera_index term cache used by playback/status reads.",
+      fields: @camera_index_cache_fields
+    },
+    %{
+      id: "recordingStatusCache",
+      title: "Recording status cache",
+      description: "Controls in-memory merged recording_status ranges cached per watched camera.",
+      fields: @recording_status_cache_fields
     }
   ]
 
@@ -499,7 +565,11 @@ defmodule SesameDvr.RuntimeTuning do
     "cameraIndexMaterializer" => "cameraIndexMaterializer",
     "camera_index_materializer" => "cameraIndexMaterializer",
     "volumeIndexMaterializer" => "volumeIndexMaterializer",
-    "volume_index_materializer" => "volumeIndexMaterializer"
+    "volume_index_materializer" => "volumeIndexMaterializer",
+    "cameraIndexCache" => "cameraIndexCache",
+    "camera_index_cache" => "cameraIndexCache",
+    "recordingStatusCache" => "recordingStatusCache",
+    "recording_status_cache" => "recordingStatusCache"
   }
 
   def snapshot do

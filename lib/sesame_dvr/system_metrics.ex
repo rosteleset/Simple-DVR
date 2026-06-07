@@ -18,6 +18,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Retention.IndexMutationQueue, as: RetentionIndexMutationQueue
   alias SesameDvr.Retention.Scheduler, as: RetentionScheduler
   alias SesameDvr.Storage.CameraIndexMaterializer
+  alias SesameDvr.Storage.RecordingStatusCache
   alias SesameDvr.Storage.VolumeIndexMaterializer
   alias SesameDvr.Timelapse.Metrics, as: TimelapseMetrics
   alias SesameDvr.Timelapse.TranscodeLimiter
@@ -226,6 +227,10 @@ defmodule SesameDvr.SystemMetrics do
     |> Map.put(
       :volumeIndexMaterializer,
       VolumeIndexMaterializer.stats(@retention_queue_snapshot_timeout_ms)
+    )
+    |> Map.put(
+      :recordingStatusCache,
+      RecordingStatusCache.stats(@retention_queue_snapshot_timeout_ms)
     )
     |> json_safe()
   rescue
