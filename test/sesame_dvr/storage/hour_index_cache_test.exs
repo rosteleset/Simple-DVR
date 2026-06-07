@@ -51,6 +51,24 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert HourIndexCache.size() == 1
   end
 
+  test "recreates cache table if it disappears while loading a miss" do
+    parent = self()
+    table_name = :sesame_dvr_storage_hour_index_cache
+
+    loader = fn ->
+      send(parent, :loaded)
+      :ets.delete(table_name)
+      {:ok, %{generation: 1, segments: []}}
+    end
+
+    assert {:ok, %{generation: 1}} =
+             HourIndexCache.get_or_load("dvr-a", "segments/cam1/2026/05/09/12", 1, loader)
+
+    assert_receive :loaded
+    assert HourIndexCache.size() == 1
+    assert :ets.whereis(table_name) != :undefined
+  end
+
   test "expires cached hour index entries by ttl" do
     parent = self()
 

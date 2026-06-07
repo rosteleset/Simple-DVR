@@ -1,14 +1,32 @@
 defmodule SesameDvr.Storage.HourIndexCache do
   @moduledoc false
 
+  use GenServer
+
   alias SesameDvr.RuntimeEnv
 
   @table :sesame_dvr_storage_hour_index_cache
   @delta_table :sesame_dvr_storage_hour_index_cache_camera_delta
   @volume_delta_table :sesame_dvr_storage_hour_index_cache_volume_delta
+  @tables [@table, @delta_table, @volume_delta_table]
   @default_max_size 2_048
   @default_delta_max_size 65_536
   @default_ttl_ms 300_000
+
+  def start_link(opts \\ []) do
+    GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+  end
+
+  @impl true
+  def init(_opts) do
+    Enum.each(@tables, &create_table/1)
+    {:ok, %{}}
+  end
+
+  @impl true
+  def handle_call({:ensure_table, table_name}, _from, state) when table_name in @tables do
+    {:reply, create_table(table_name), state}
+  end
 
   def get_or_load(volume_id, hour_path, generation, loader, opts \\ [])
       when is_binary(volume_id) and is_binary(hour_path) and is_function(loader, 0) do
@@ -431,6 +449,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
         case loader.() do
           {:ok, index} = result ->
+            table = ensure_table()
             drop_old_generations(table, volume_id, hour_path)
             :ets.insert(table, {key, index, now_ms})
             prune_if_over_size(table, now_ms, ttl_ms, max_size(opts))
@@ -496,38 +515,29 @@ defmodule SesameDvr.Storage.HourIndexCache do
   end
 
   defp ensure_table do
-    case :ets.whereis(@table) do
-      :undefined ->
-        try do
-          :ets.new(@table, [
-            :named_table,
-            :public,
-            :set,
-            read_concurrency: true,
-            write_concurrency: true
-          ])
-        rescue
-          ArgumentError -> @table
-        end
-
-      table ->
-        table
-    end
+    ensure_named_table(@table)
   end
 
   defp ensure_delta_table do
-    case :ets.whereis(@delta_table) do
+    ensure_named_table(@delta_table)
+  end
+
+  defp ensure_volume_delta_table do
+    ensure_named_table(@volume_delta_table)
+  end
+
+  defp ensure_named_table(table_name) do
+    case :ets.whereis(table_name) do
       :undefined ->
-        try do
-          :ets.new(@delta_table, [
-            :named_table,
-            :public,
-            :set,
-            read_concurrency: true,
-            write_concurrency: true
-          ])
-        rescue
-          ArgumentError -> @delta_table
+        case Process.whereis(__MODULE__) do
+          nil ->
+            create_table(table_name)
+
+          pid when pid == self() ->
+            create_table(table_name)
+
+          _pid ->
+            GenServer.call(__MODULE__, {:ensure_table, table_name}, 5_000)
         end
 
       table ->
@@ -535,23 +545,38 @@ defmodule SesameDvr.Storage.HourIndexCache do
     end
   end
 
-  defp ensure_volume_delta_table do
-    case :ets.whereis(@volume_delta_table) do
+  defp create_table(table_name) when table_name in @tables do
+    case :ets.whereis(table_name) do
+      :undefined -> new_table(table_name)
+      table -> table
+    end
+  end
+
+  defp create_table(table_name) do
+    case :ets.whereis(table_name) do
       :undefined ->
-        try do
-          :ets.new(@volume_delta_table, [
-            :named_table,
-            :public,
-            :set,
-            read_concurrency: true,
-            write_concurrency: true
-          ])
-        rescue
-          ArgumentError -> @volume_delta_table
-        end
+        raise ArgumentError, "unknown HourIndexCache table #{inspect(table_name)}"
 
       table ->
         table
+    end
+  end
+
+  defp new_table(table_name) do
+    try do
+      :ets.new(table_name, [
+        :named_table,
+        :public,
+        :set,
+        read_concurrency: true,
+        write_concurrency: true
+      ])
+    rescue
+      ArgumentError ->
+        case :ets.whereis(table_name) do
+          :undefined -> new_table(table_name)
+          table -> table
+        end
     end
   end
 
