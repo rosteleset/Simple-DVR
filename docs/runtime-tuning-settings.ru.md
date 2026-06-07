@@ -1,0 +1,136 @@
+# Runtime tuning в настройках UI
+
+Этот документ описывает тонкие runtime-настройки, которые отображаются в админке в `Настройки -> Runtime tuning`.
+
+Источник списка полей - `SesameDvr.RuntimeTuning`. UI получает его через `GET /api/system/runtime-tuning`, применяет изменения через `PATCH /api/system/runtime-tuning`, а сброс временных изменений делает через `POST /api/system/runtime-tuning/reset`.
+
+## Общая модель
+
+Runtime tuning нужен для аккуратной настройки живого процесса без пересборки релиза. Эти изменения временные: они хранятся в текущем BEAM process/system env/app env/state и не записываются в release env-файлы или `config.json`. После рестарта они сохранятся только если соответствующее значение отдельно внесено в системный env/config релиза.
+
+В UI рядом с полем показывается `source`:
+
+- `default` - значение взято из дефолта кода.
+- `env` - значение пришло из process environment, например `SESAME_DVR_RETENTION_CATCHUP_DELAY_MS`.
+- `app_env` - значение пришло из `Application.get_env(:sesame_dvr, key)`.
+- `state` - значение прочитано из живого GenServer state.
+- `runtime_env`, `runtime_app_env`, `runtime_state` - значение было изменено через Runtime tuning после старта процесса.
+- `unavailable` - процесс, из которого читается настройка, не отвечает или не запущен.
+
+Тип `env` в Runtime tuning меняет только process env текущего BEAM. Это не редактирует systemd env-файл. Тип `app_env` меняет `Application.put_env/3` текущего процесса. Тип `state` патчит живой GenServer state.
+
+## Runtime diagnostics
+
+| Поле | Default | Применение | Назначение |
+| --- | ---: | --- | --- |
+| `debug_enabled` | `false` | `env`, `SESAME_DVR_DEBUG_ENABLED` | Включает расширенные debug diagnostics и подробные dashboard/profile секции. Использовать кратковременно: часть endpoint-ов собирает более детальные данные и может добавлять нагрузку на наблюдение. |
+
+## Retention scheduler / cleaner
+
+Эта секция управляет планировщиком retention и логическим планированием удаления. Физическое удаление файлов выполняет отдельная `DeleteQueue`.
+
+| Поле | Default | Применение | Назначение |
+| --- | ---: | --- | --- |
+| `enabled` | `true` | `state`, `SesameDvr.Retention.Scheduler` | Включает или выключает retention scheduler. При выключении новые cleanup ticks не запускаются, но уже запланированные физические удаления в `DeleteQueue` могут продолжить выполняться. |
+| `retention_max_cameras_per_tick` | `25` | `env`, `SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK` | Сколько камер cleaner обрабатывает за один retention tick. Больше - быстрее полный обход, но выше metadata IO/CPU burst. Меньше - ровнее нагрузка, но длиннее lag полного цикла. |
+| `retention_max_expired_dirs_per_camera` | `5` | `env`, `SESAME_DVR_RETENTION_MAX_EXPIRED_DIRS_PER_CAMERA` | Лимит устаревших hour/directories, которые cleaner поставит на удаление за одну камеру за один проход. Ограничивает размер dir-delete batch и всплески metadata IO. |
+| `retention_max_expired_files_per_camera` | `200` | `env`, `SESAME_DVR_RETENTION_MAX_EXPIRED_FILES_PER_CAMERA` | Лимит отдельных устаревших файлов за камеру за один проход. Работает как бюджет, когда удаление идет не целой hour-директорией. |
+| `retention_timelapse_cleanup_interval_ms` | `300000` | `env`, `SESAME_DVR_RETENTION_TIMELAPSE_CLEANUP_INTERVAL_MS` | Минимальный интервал между timelapse cleanup проходами. Timelapse retention меньше основного архива и не должен сканироваться на каждом archive catch-up tick. `0` означает запускать при каждом tick. |
+| `retention_timelapse_max_hours_per_volume` | `16` | `env`, `SESAME_DVR_RETENTION_TIMELAPSE_MAX_HOURS_PER_VOLUME` | Сколько timelapse hour-директорий на volume можно обработать за один cleanup pass. Ограничивает обход timelapse raw/chunk hours. |
+| `retention_catchup_delay_ms` | `5000` | `env`, `SESAME_DVR_RETENTION_CATCHUP_DELAY_MS` | Базовая задержка следующего catch-up tick, когда cleanup не завершил работу полностью или есть pressure reason. Urgent причины могут снижать задержку до emergency cadence. |
+| `retention_cursor_catchup_delay_ms` | `5000` | `env`, `SESAME_DVR_RETENTION_CURSOR_CATCHUP_DELAY_MS` | Задержка между cursor catch-up ticks, когда полный обход камер еще не завершен. Меньше - быстрее продвижение cursor, но чаще metadata работа. |
+| `retention_volume_pressure_cursor_catchup_delay_ms` | `30000` | `env`, `SESAME_DVR_RETENTION_VOLUME_PRESSURE_CURSOR_CATCHUP_DELAY_MS` | Верхняя задержка cursor catch-up при high volume usage. Используется для pacing: high usage ускоряет обход относительно обычного режима, но не превращает его в непрерывный скан. |
+| `retention_delete_backlog_cursor_catchup_delay_ms` | `30000` | `env`, `SESAME_DVR_RETENTION_DELETE_BACKLOG_CURSOR_CATCHUP_DELAY_MS` | Задержка cursor catch-up, когда уже есть delete backlog. Нужна, чтобы planner не наваливал новые задачи быстрее, чем физическая очередь успевает удалять. |
+| `retention_delete_backlog_pause_pending` | `200` | `env`, `SESAME_DVR_RETENTION_DELETE_BACKLOG_PAUSE_PENDING` | Порог pending задач в `DeleteQueue`, после которого scheduler считает физическое удаление отстающим и начинает throttling/pausing новых планирований. |
+| `retention_delete_backlog_resume_pending` | `50` | `env`, `SESAME_DVR_RETENTION_DELETE_BACKLOG_RESUME_PENDING` | Нижний порог hysteresis. Если scheduler уже вошел в `delete_backlog`, он продолжает паузу до падения pending к этому уровню. |
+| `retention_delete_backlog_hard_pause_pending` | `250000` | `env`, `SESAME_DVR_RETENTION_DELETE_BACKLOG_HARD_PAUSE_PENDING` | Жесткий аварийный порог pending. При достижении всегда считается backlog pressure независимо от предыдущего состояния. |
+| `retention_catalog_cache_max_bytes` | `2147483648` | `env`, `SESAME_DVR_RETENTION_CATALOG_CACHE_MAX_BYTES` | Максимальный объем ETS cache для retention catalog data. Больше - меньше повторных чтений индексов, но выше RSS. `0` фактически заставляет aggressive prune. |
+| `retention_catalog_cache_prune_batch` | `512` | `env`, `SESAME_DVR_RETENTION_CATALOG_CACHE_PRUNE_BATCH` | Сколько cache keys удалять за один prune step при истечении TTL или превышении memory budget. Больше - быстрее освобождение, но более заметный prune burst. |
+| `retention_volume_cleanup_concurrency` | `4` | `app_env` | Сколько volume cleanup веток cleaner может вести параллельно. Фактическое значение ограничивается числом volumes. Больше - быстрее сбор кандидатов, но выше одновременный metadata IO. |
+| `retention_catalog_lookup_enabled` | `true` | `app_env` | Включает catalog-based retention lookup через индексы. Обычно должно быть включено: это основной путь без широких filesystem scans. |
+| `retention_filesystem_fallback_enabled` | `false` | `app_env` | Разрешает fallback к filesystem scan, если catalog lookup не дал данных. Может помочь при поврежденных/неполных индексах, но на больших nodes опасен тяжелыми обходами. |
+| `retention_catalog_cache_ttl_ms` | `300000` | `app_env` | TTL volume/hour catalog cache entries в retention cleaner. Больше - меньше disk/index reads между ticks, но выше риск читать немного устаревшее состояние. |
+| `retention_catalog_camera_cache_ttl_ms` | `3600000` | `app_env` | TTL camera-level retention catalog cache. Увеличение снижает повторные чтения CameraIndex/HourIndex для retention, но держит больше state в памяти. |
+| `retention_volume_pressure_headroom_percent` | `12.0` | `app_env` | Запас ниже observed max volume usage при расчете pressure cutoff. Чем больше headroom, тем агрессивнее retention пытается освободить место на pressure volume. |
+| `retention_volume_pressure_min_percent` | `85.0` | `app_env` | Минимальный порог used percent, с которого volume pressure вообще считается значимым. Ниже этого уровня pressure retention не должен включаться. |
+
+## Delete queue
+
+`DeleteQueue` отвечает за физическое удаление файлов и директорий после того, как retention уже обновил/запланировал index state. Эта секция патчит живой `SesameDvr.Retention.DeleteQueue`.
+
+| Поле | Release default | Применение | Назначение |
+| --- | ---: | --- | --- |
+| `enabled` | `true` | `state` | Включает или выключает запуск новых delete drains. Выключение оставляет задачи в очереди, но не разгружает disk space. |
+| `max_workers` | `storage volume count`, fallback `1` | `state` | Максимальное число delete worker процессов. Если env/app/runtime не задан, стартовое значение берется по числу storage volumes; на single-volume это `1`, на 12-volume node может быть `12`. Runtime override переводит source в `runtime_state`. |
+| `max_active_tasks` | `256` | `state` | Глобальный лимит одновременно активных delete tasks. Ограничивает размер inflight набора, даже если workers могут взять больше. |
+| `max_active_dirs` | `1` | `state` | Глобальный лимит одновременных directory deletes. Директории тяжелее отдельных file deletes, поэтому обычно держится низким. |
+| `max_active_dirs_per_volume` | `1` | `state` | Лимит directory deletes на один volume. Защищает один диск от нескольких параллельных `rm_rf(hour)` операций. |
+| `max_tasks_per_worker` | `256` | `state` | Сколько file tasks worker может забрать за один batch. Больше - меньше overhead на worker scheduling, но дольше один worker держит batch. |
+| `max_ops_per_drain` | `5000` | `state` | Общий бюджет операций, которые drain может стартовать за один проход. Эффективный бюджет дополнительно ограничивается active task лимитами. |
+| `max_dirs_per_drain` | `256` | `state` | Бюджет directory-delete задач на один drain. Эффективное число также ограничено `max_active_dirs` и per-volume лимитом. |
+| `max_drain_ms` | `2000` | `state` | Максимальное wall-clock время, которое один drain loop может тратить на постановку задач. `0` отключает wall-time budget. |
+| `drain_interval_ms` | `15000` | `state` | Обычный интервал между drain attempts, когда очередь не в fast mode. |
+| `fast_drain_pending` | `5000` | `state` | Pending threshold для fast-drain cadence. Когда backlog выше порога, очередь использует более короткий drain interval. |
+| `fast_drain_interval_ms` | `3000` | `state` | Интервал fast drain. Фактически не может быть больше обычного `drain_interval_ms`. |
+
+## Archive catalog queue
+
+`ArchiveCatalogQueue` coalesce-ит HourIndex/catalog updates от ingest и отдает изменения в `HourIndexCache`. CameraIndex и VolumeIndex обновляются отдельными materializers и могут отставать.
+
+| Поле | Release default | Применение | Назначение |
+| --- | ---: | --- | --- |
+| `enabled` | `true` | `state` | Включает catalog queue flush. При выключении dirty HourIndex updates могут накапливаться и не попадать в cache/materializer pipeline. |
+| `catalog_flush_max_updates` | `1000` | `state` | Сколько distinct dirty hour updates shard может coalesce-ить до flush. Значение применяется per shard, не делится на число shards. |
+| `catalog_flush_max_cameras` | `25` | `state` | Сколько камер catalog flush обрабатывает за один batch. Ограничивает fan-out в HourIndexCache/materializer handoff. |
+| `catalog_flush_delay_ms` | `600000` | `state` | Idle delay до catalog flush. Позволяет собрать много мелких ingest updates в один batch. |
+| `catalog_force_flush_ms` | `1200000` | `state` | Максимальный возраст dirty updates до принудительного flush, даже если обычный delay/batch еще не сработал. |
+
+## CameraIndex materializer
+
+`CameraIndexMaterializer` автономно материализует `CameraIndex` из накопленных `HourIndexCache` deltas. Он нужен, чтобы изменение HourIndex не переписывало CameraIndex синхронно в ingest/retention hotpath.
+
+| Поле | Release default | Применение | Назначение |
+| --- | ---: | --- | --- |
+| `enabled` | `true` | `state` | Включает materializer. При выключении pending deltas остаются в cache, а CameraIndex начинает отставать от HourIndex. |
+| `idle_delay_ms` | `5000` | `state` | Пауза перед следующим проходом, когда pending работы нет или slice закончился полностью. |
+| `slice_delay_ms` | `250` | `state` | Пауза между slices, когда pending работа еще есть. Меньше - быстрее догоняет backlog, но больше постоянного metadata IO. |
+| `max_cameras_per_slice` | `100` | `state` | Сколько `{volume,camera}` targets materializer обрабатывает за один slice. Больше - быстрее materialization, но длиннее один flush и больше IO burst. |
+
+## VolumeIndex materializer
+
+`VolumeIndexMaterializer` автономно обновляет volume-level summary из CameraIndex summaries. VolumeIndex используется как быстрый coarse index и может отставать от CameraIndex.
+
+| Поле | Release default | Применение | Назначение |
+| --- | ---: | --- | --- |
+| `enabled` | `true` | `state` | Включает materializer. При выключении VolumeIndex перестает догонять CameraIndex. |
+| `idle_delay_ms` | `10000` | `state` | Пауза, когда materializer не видит pending volume work. |
+| `slice_delay_ms` | `500` | `state` | Пауза между slices при наличии backlog. |
+| `max_cameras_per_slice` | `100` | `state` | Сколько camera summaries materializer может обработать за один slice. Увеличение ускоряет lag recovery, но увеличивает burst записи VolumeIndex. |
+
+## CameraIndex cache
+
+Эта секция управляет in-memory cache для `.camera_index` term файлов и списков paths. Cache используется playback/status/read paths, чтобы не читать и не декодировать CameraIndex с диска на каждый запрос.
+
+| Поле | Default | Применение | Назначение |
+| --- | ---: | --- | --- |
+| `storage_camera_index_cache_ttl_ms` | `10000` | `app_env` | TTL cache entry. `0` отключает cache. Больше - меньше disk reads, но больше вероятность короткого stale window. |
+| `storage_camera_index_cache_max_size` | `2048` | `app_env` | Максимальное число entries в cache. `0` отключает cache. |
+| `storage_camera_index_cache_max_bytes` | `536870912` | `app_env` | Приблизительный memory budget cache. При превышении cache pruning удаляет старые entries. |
+
+## Recording status cache
+
+`RecordingStatusCache` держит in-memory merged ranges по камерам для `recording_status`/timeline reads. Он ускоряет повторные запросы к тем же камерам и позволяет не merge-ить ranges из CameraIndex на каждый viewer refresh.
+
+| Поле | Default | Применение | Назначение |
+| --- | ---: | --- | --- |
+| `recording_status_cache_ttl_ms` | `300000` | `app_env` | TTL готовых merged ranges. `0` отключает cache path. |
+| `recording_status_cache_max_entries` | `4096` | `app_env` | Максимальное число camera entries в cache. При превышении старые entries удаляются. |
+| `recording_status_cache_stale_dirty_ms` | `60000` | `app_env` | Сколько времени dirty camera может обслуживаться старым cached range, пока background refresh догоняет изменения. Меньше - свежее ranges, но больше synchronous rebuild pressure. |
+
+## Практические замечания
+
+- Для production rollout предпочтительнее фиксировать стабильные значения в env/config релиза, а Runtime tuning использовать для проверки гипотез.
+- `DeleteQueue` и materializer `state`-поля меняются сразу в живом процессе, но после restart вернутся к стартовым значениям.
+- `env`-поля начинают влиять только в местах, где код перечитывает `System.get_env/1`; обычно это следующий retention tick или следующая операция cache/read path.
+- `app_env`-поля начинают влиять там, где код перечитывает `Application.get_env/3`; уже существующие cache entries могут жить до TTL/prune.
+- Перед увеличением throughput удаления проверять Dashboard: `DeleteQueue pending/active`, `Disk IO pressure`, `File flow`, `Retention index` и свободное место по volumes.

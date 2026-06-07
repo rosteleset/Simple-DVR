@@ -285,6 +285,16 @@ defmodule SesameDvr.RuntimeTuningTest do
     end
   end
 
+  test "snapshot includes localized hint metadata for every field" do
+    snapshot = RuntimeTuning.snapshot()
+
+    for section <- snapshot.sections, field <- section.fields do
+      assert is_binary(field.hint)
+      assert field.hint != ""
+      assert field.hintI18nKey == "runtimeTuningHint.#{section.id}.#{field.key}"
+    end
+  end
+
   test "applies scheduler env-style overrides only inside the current runtime" do
     assert {:ok, _snapshot} =
              RuntimeTuning.update(%{

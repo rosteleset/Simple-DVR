@@ -426,8 +426,7 @@ segment/retention event
 - Archive Cleaner budgets, влияющие на размер одной enqueue-порции, теперь
   можно менять через runtime env без пересборки:
   `SESAME_DVR_RETENTION_MAX_EXPIRED_FILES_PER_CAMERA`,
-  `SESAME_DVR_RETENTION_MAX_EXPIRED_DIRS_PER_CAMERA`,
-  `SESAME_DVR_RETENTION_SUMMARY_CANDIDATE_HOURS`. Env имеет приоритет над
+  `SESAME_DVR_RETENTION_MAX_EXPIRED_DIRS_PER_CAMERA`. Env имеет приоритет над
   `Application.get_env/3`, чтобы live tuning после update не требовал RPC-patch
   в процессе.
 - Для maintenance/update canary добавлен guard

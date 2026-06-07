@@ -3586,6 +3586,81 @@ label {
   font-weight: 750;
 }
 
+.runtime-tuning-field-title {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+
+.runtime-tuning-field-title > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.runtime-tuning-hint {
+  position: relative;
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 17px;
+  height: 17px;
+  place-items: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 850;
+  line-height: 1;
+  cursor: help;
+  user-select: none;
+}
+
+.runtime-tuning-hint:hover,
+.runtime-tuning-hint:focus-visible {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+  box-shadow: 0 0 0 2px rgba(193, 150, 78, 0.22);
+  color: var(--ink);
+  outline: none;
+}
+
+.runtime-tuning-hint::after {
+  position: absolute;
+  z-index: 80;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  width: max-content;
+  max-width: min(320px, 78vw);
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--ink);
+  box-shadow: var(--shadow-soft);
+  color: var(--surface);
+  content: attr(aria-label);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.35;
+  opacity: 0;
+  pointer-events: none;
+  text-align: left;
+  transform: translate(-50%, 4px);
+  transition:
+    opacity 0.12s ease,
+    transform 0.12s ease,
+    visibility 0.12s ease;
+  visibility: hidden;
+  white-space: normal;
+}
+
+.runtime-tuning-hint:hover::after,
+.runtime-tuning-hint:focus-visible::after {
+  opacity: 1;
+  transform: translate(-50%, 0);
+  visibility: visible;
+}
+
 .runtime-tuning-field input:not([type="checkbox"]),
 .runtime-tuning-field select {
   width: 100%;

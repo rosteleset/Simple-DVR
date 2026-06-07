@@ -2590,9 +2590,35 @@
     if ((field.type || "integer") === "boolean") label.classList.add("is-boolean");
     if (field.error || field.source === "unavailable") label.classList.add("is-unavailable");
 
+    const titleRow = document.createElement("span");
+    titleRow.className = "runtime-tuning-field-title";
     const title = document.createElement("span");
     title.textContent = field.label || field.key;
-    label.appendChild(title);
+    titleRow.appendChild(title);
+
+    const hintText = runtimeTuningFieldHint(field);
+    if (hintText) {
+      const hint = document.createElement("span");
+      hint.className = "runtime-tuning-hint";
+      hint.textContent = "?";
+      hint.tabIndex = 0;
+      hint.setAttribute("role", "img");
+      hint.setAttribute("aria-label", hintText);
+      hint.setAttribute("title", hintText);
+      if (field.hintI18nKey) {
+        hint.dataset.i18nAriaLabel = field.hintI18nKey;
+        hint.dataset.i18nTitle = field.hintI18nKey;
+      }
+      ["mousedown", "click"].forEach((eventName) => {
+        hint.addEventListener(eventName, (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+        });
+      });
+      titleRow.appendChild(hint);
+    }
+
+    label.appendChild(titleRow);
     label.appendChild(runtimeTuningInput(sectionId, field));
 
     const meta = document.createElement("small");
@@ -2600,6 +2626,13 @@
     label.appendChild(meta);
 
     return label;
+  }
+
+  function runtimeTuningFieldHint(field) {
+    if (!field) return "";
+    const key = field.hintI18nKey || field.hintKey || "";
+    const fallback = field.hint || key;
+    return key ? tr(key, fallback) : String(fallback || "");
   }
 
   function runtimeTuningInput(sectionId, field) {
