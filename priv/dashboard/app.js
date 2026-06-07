@@ -630,7 +630,9 @@
           [tr("plannerParts", "Фазы"), retentionPhaseTimingText(retention)],
           [tr("cadence", "Период"), retentionCadenceText(retention)],
           [tr("cameraSlice", "Slice камер"), retentionCameraSliceText(retention.archive || {})],
-          [tr("plannerWork", "Работа"), retentionWorkText(retention.archive || {})]
+          [tr("plannerWork", "Работа"), retentionWorkText(retention.archive || {})],
+          ["Archive lookup", retentionArchiveLookupText(retention.archive || {})],
+          ["Archive index", retentionArchiveIndexText(retention.archive || {})]
         ]
       ),
       diagnosticsSection(
@@ -1202,6 +1204,24 @@
       archive.skipReason ? `skip ${archive.skipReason}` : null,
       (numberOrNull(archive.budgetExhausted) || 0) > 0 ? `budget ${formatCount(archive.budgetExhausted)}` : null
     ].filter(Boolean).join(" · ");
+  }
+
+  function retentionArchiveLookupText(archive) {
+    return [
+      `summary ${formatMs(archive.catalogSummaryCheckMs)} / ${formatCount(archive.catalogSummaryCheckCount)}`,
+      `candidate ${formatMs(archive.candidateHourBuildMs)} / ${formatCount(archive.candidateHourBuildCount)}`,
+      `workset ${formatMs(archive.cameraWorksetLoadMs)} / ${formatCount(archive.cameraWorksetLoadCount)}`,
+      `total ${formatMs(archive.hourDirLookupMs)} / ${formatCount(archive.hourDirLookupCount)}`,
+      `fs fallback ${formatMs(archive.filesystemFallbackMs)} / ${formatCount(archive.filesystemFallbackCount)}`
+    ].join(" · ");
+  }
+
+  function retentionArchiveIndexText(archive) {
+    return [
+      `hour load ${formatMs(archive.hourIndexLoadMs)} / ${formatCount(archive.hourIndexLoadCount)}`,
+      `hour update ${formatMs(archive.hourIndexUpdateMs)} / ${formatCount(archive.hourIndexUpdateCount)}`,
+      `catalog flush ${formatMs(archive.catalogFlushMs)} / ${formatCount(archive.catalogFlushCount)}`
+    ].join(" · ");
   }
 
   function retentionDeletedSomething(archive) {

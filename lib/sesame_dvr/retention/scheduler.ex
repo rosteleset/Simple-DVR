@@ -592,8 +592,16 @@ defmodule SesameDvr.Retention.Scheduler do
       adjacentPreviewRmErrors: Map.get(report, :adjacent_preview_rm_errors),
       dirRmMs: Map.get(report, :dir_rm_ms),
       dirRmCount: Map.get(report, :dir_rm_count),
+      catalogSummaryCheckMs: Map.get(report, :catalog_summary_check_ms, 0),
+      catalogSummaryCheckCount: Map.get(report, :catalog_summary_check_count, 0),
       hourDirLookupMs: Map.get(report, :hour_dir_lookup_ms, 0),
       hourDirLookupCount: Map.get(report, :hour_dir_lookup_count, 0),
+      cameraWorksetLoadMs: Map.get(report, :camera_workset_load_ms, 0),
+      cameraWorksetLoadCount: Map.get(report, :camera_workset_load_count, 0),
+      candidateHourBuildMs: Map.get(report, :candidate_hour_build_ms, 0),
+      candidateHourBuildCount: Map.get(report, :candidate_hour_build_count, 0),
+      filesystemFallbackMs: Map.get(report, :filesystem_fallback_ms, 0),
+      filesystemFallbackCount: Map.get(report, :filesystem_fallback_count, 0),
       hourIndexLoadMs: Map.get(report, :hour_index_load_ms),
       hourIndexLoadCount: Map.get(report, :hour_index_load_count),
       hourIndexUpdateMs: Map.get(report, :hour_index_update_ms),
@@ -656,8 +664,31 @@ defmodule SesameDvr.Retention.Scheduler do
       ),
       field(:"#{prefix}_dir_rm_ms", Map.get(report, :dir_rm_ms)),
       field(:"#{prefix}_dir_rm_count", Map.get(report, :dir_rm_count)),
+      field(
+        :"#{prefix}_catalog_summary_check_ms",
+        Map.get(report, :catalog_summary_check_ms, 0)
+      ),
+      field(
+        :"#{prefix}_catalog_summary_check_count",
+        Map.get(report, :catalog_summary_check_count, 0)
+      ),
       field(:"#{prefix}_hour_dir_lookup_ms", Map.get(report, :hour_dir_lookup_ms, 0)),
       field(:"#{prefix}_hour_dir_lookup_count", Map.get(report, :hour_dir_lookup_count, 0)),
+      field(:"#{prefix}_camera_workset_load_ms", Map.get(report, :camera_workset_load_ms, 0)),
+      field(
+        :"#{prefix}_camera_workset_load_count",
+        Map.get(report, :camera_workset_load_count, 0)
+      ),
+      field(:"#{prefix}_candidate_hour_build_ms", Map.get(report, :candidate_hour_build_ms, 0)),
+      field(
+        :"#{prefix}_candidate_hour_build_count",
+        Map.get(report, :candidate_hour_build_count, 0)
+      ),
+      field(:"#{prefix}_filesystem_fallback_ms", Map.get(report, :filesystem_fallback_ms, 0)),
+      field(
+        :"#{prefix}_filesystem_fallback_count",
+        Map.get(report, :filesystem_fallback_count, 0)
+      ),
       field(:"#{prefix}_hour_index_load_ms", Map.get(report, :hour_index_load_ms)),
       field(:"#{prefix}_hour_index_load_count", Map.get(report, :hour_index_load_count)),
       field(:"#{prefix}_hour_index_update_ms", Map.get(report, :hour_index_update_ms)),
