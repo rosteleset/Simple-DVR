@@ -596,7 +596,7 @@ body.modal-open {
   background: var(--surface-2);
   color: inherit;
   padding: 8px;
-  text-align: left;
+  text-align: start;
 }
 
 .stream-stat-icon {
