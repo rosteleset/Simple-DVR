@@ -115,6 +115,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
       now_ms = System.monotonic_time(:millisecond)
       ttl_ms = ttl_ms(opts)
       include_applied? = Keyword.get(opts, :include_applied?, false)
+      order = Keyword.get(opts, :order, :key)
 
       table
       |> delta_rows()
@@ -123,21 +124,72 @@ defmodule SesameDvr.Storage.HourIndexCache do
           :ets.delete(table, key)
           []
         else
-          pending_count = delta_pending_count(delta, include_applied?)
+          key_tuple = delta_key_tuple(key)
+          entries = pending_delta_entries(delta, include_applied?)
 
-          if pending_count > 0 do
-            [delta_key_tuple(key)]
-          else
-            []
+          cond do
+            is_nil(key_tuple) ->
+              []
+
+            entries == [] ->
+              []
+
+            true ->
+              [{camera_delta_sort_key(order, key_tuple, entries, inserted_at_ms), key_tuple}]
           end
         end
       end)
-      |> Enum.reject(&is_nil/1)
-      |> Enum.sort()
+      |> Enum.sort_by(fn {sort_key, key_tuple} -> {sort_key, key_tuple} end)
+      |> Enum.map(fn {_sort_key, key_tuple} -> key_tuple end)
     else
       []
     end
   end
+
+  def camera_delta_key_age_stats(keys, opts \\ [])
+
+  def camera_delta_key_age_stats(keys, opts) when is_list(keys) do
+    if latest_cache_enabled?(opts) do
+      table = ensure_delta_table()
+      now_ms = System.monotonic_time(:millisecond)
+      ttl_ms = ttl_ms(opts)
+      include_applied? = Keyword.get(opts, :include_applied?, false)
+
+      keys
+      |> Enum.reduce(empty_age_stats(), fn
+        {volume_id, camera}, acc when is_binary(volume_id) and is_binary(camera) ->
+          key = camera_delta_key(volume_id, camera)
+
+          case :ets.lookup(table, key) do
+            [{^key, delta, inserted_at_ms}] ->
+              if delta_expired?(now_ms, inserted_at_ms, ttl_ms) do
+                :ets.delete(table, key)
+                acc
+              else
+                entries = pending_delta_entries(delta, include_applied?)
+
+                if entries == [] do
+                  acc
+                else
+                  queued_ms = oldest_entry_queued_ms(entries, inserted_at_ms)
+                  record_age(acc, max(now_ms - queued_ms, 0))
+                end
+              end
+
+            _miss ->
+              acc
+          end
+
+        _key, acc ->
+          acc
+      end)
+      |> finalize_age_stats()
+    else
+      finalize_age_stats(empty_age_stats())
+    end
+  end
+
+  def camera_delta_key_age_stats(_keys, _opts), do: finalize_age_stats(empty_age_stats())
 
   def camera_delta(volume_id, camera, opts \\ [])
 
@@ -651,15 +703,17 @@ defmodule SesameDvr.Storage.HourIndexCache do
             }
           else
             generation = delta_generation(existing) + 1
+            entries = delta_entries(existing)
+            entry = merge_delta_entry(existing, entries, hour_key, entry, generation)
 
             %{
               existing
               | generation: generation,
                 entries:
                   Map.put(
-                    delta_entries(existing),
+                    entries,
                     hour_key,
-                    Map.put(entry, :generation, generation)
+                    entry
                   )
             }
           end
@@ -680,6 +734,28 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   defp delta_key_tuple({:camera_delta, volume_id, camera}), do: {volume_id, camera}
   defp delta_key_tuple(_key), do: nil
+
+  defp merge_delta_entry(delta, entries, hour_key, entry, generation) do
+    existing_entry = Map.get(entries, hour_key, %{})
+    applied_generation = delta_applied_generation(delta)
+
+    queued_ms =
+      if Map.get(existing_entry, :generation, 0) > applied_generation do
+        Map.get(existing_entry, :queued_ms, Map.get(entry, :queued_ms))
+      else
+        Map.get(entry, :queued_ms)
+      end
+
+    entry
+    |> Map.put(:generation, generation)
+    |> Map.put(:queued_ms, queued_ms)
+  end
+
+  defp camera_delta_sort_key(:oldest, key_tuple, entries, inserted_at_ms) do
+    {oldest_entry_queued_ms(entries, inserted_at_ms), key_tuple}
+  end
+
+  defp camera_delta_sort_key(_order, key_tuple, _entries, _inserted_at_ms), do: key_tuple
 
   defp volume_delta_key(volume_id, camera), do: {:volume_delta, volume_id, camera}
 
@@ -773,17 +849,38 @@ defmodule SesameDvr.Storage.HourIndexCache do
     |> Enum.sort_by(&{Map.get(&1, :camera), Map.get(&1, :hour_key), Map.get(&1, :hour_path)})
   end
 
-  defp delta_pending_count(delta, include_applied?) do
-    delta
-    |> pending_delta_entries(include_applied?)
-    |> length()
-  end
-
   defp delta_expired?(_now_ms, _inserted_at_ms, ttl_ms) when ttl_ms <= 0, do: true
   defp delta_expired?(now_ms, inserted_at_ms, ttl_ms), do: now_ms - inserted_at_ms > ttl_ms
 
   defp count_delta_state(entries, state) do
     Enum.count(entries, &(Map.get(&1, :state) == state))
+  end
+
+  defp empty_age_stats do
+    %{count: 0, oldest_age_ms: 0, newest_age_ms: nil, age_ms_total: 0}
+  end
+
+  defp record_age(stats, age_ms) do
+    %{
+      stats
+      | count: stats.count + 1,
+        oldest_age_ms: max(stats.oldest_age_ms, age_ms),
+        newest_age_ms: min(stats.newest_age_ms || age_ms, age_ms),
+        age_ms_total: stats.age_ms_total + age_ms
+    }
+  end
+
+  defp finalize_age_stats(%{count: 0}) do
+    %{count: 0, oldest_age_ms: 0, newest_age_ms: 0, avg_age_ms: 0}
+  end
+
+  defp finalize_age_stats(stats) do
+    %{
+      count: stats.count,
+      oldest_age_ms: stats.oldest_age_ms,
+      newest_age_ms: stats.newest_age_ms || 0,
+      avg_age_ms: div(stats.age_ms_total, max(stats.count, 1))
+    }
   end
 
   defp oldest_entry_age_ms([], _now_ms), do: 0
@@ -794,6 +891,12 @@ defmodule SesameDvr.Storage.HourIndexCache do
     |> Enum.min(fn -> now_ms end)
     |> then(&(now_ms - &1))
     |> max(0)
+  end
+
+  defp oldest_entry_queued_ms(entries, fallback_ms) do
+    entries
+    |> Enum.map(&Map.get(&1, :queued_ms, fallback_ms))
+    |> Enum.min(fn -> fallback_ms end)
   end
 
   defp table_size(table_name) do

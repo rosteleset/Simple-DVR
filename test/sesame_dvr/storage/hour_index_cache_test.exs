@@ -228,6 +228,78 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert [] = HourIndexCache.volume_delta_keys()
   end
 
+  test "orders camera delta keys by oldest pending entry when requested" do
+    volume_id = "dvr-a"
+    volume_root = "/archive-a"
+
+    assert :ok =
+             HourIndexCache.put_latest(
+               volume_id,
+               "segments/cam-b/2026/06/06/13",
+               %{
+                 camera: "cam-b",
+                 hour_key: "2026/06/06/13",
+                 hour_path: "segments/cam-b/2026/06/06/13",
+                 generation: 1,
+                 segments: []
+               },
+               io_volume: %{root: volume_root}
+             )
+
+    Process.sleep(5)
+
+    assert :ok =
+             HourIndexCache.put_latest(
+               volume_id,
+               "segments/cam-a/2026/06/06/13",
+               %{
+                 camera: "cam-a",
+                 hour_key: "2026/06/06/13",
+                 hour_path: "segments/cam-a/2026/06/06/13",
+                 generation: 1,
+                 segments: []
+               },
+               io_volume: %{root: volume_root}
+             )
+
+    assert [{^volume_id, "cam-a"}, {^volume_id, "cam-b"}] = HourIndexCache.camera_delta_keys()
+
+    assert [{^volume_id, "cam-b"}, {^volume_id, "cam-a"}] =
+             HourIndexCache.camera_delta_keys(order: :oldest)
+
+    Process.sleep(5)
+
+    assert :ok =
+             HourIndexCache.put_latest(
+               volume_id,
+               "segments/cam-b/2026/06/06/13",
+               %{
+                 camera: "cam-b",
+                 hour_key: "2026/06/06/13",
+                 hour_path: "segments/cam-b/2026/06/06/13",
+                 generation: 2,
+                 segments: []
+               },
+               io_volume: %{root: volume_root}
+             )
+
+    assert [{^volume_id, "cam-b"}, {^volume_id, "cam-a"}] =
+             HourIndexCache.camera_delta_keys(order: :oldest)
+
+    assert %{
+             count: 2,
+             oldest_age_ms: oldest_age_ms,
+             avg_age_ms: avg_age_ms,
+             newest_age_ms: newest_age_ms
+           } =
+             HourIndexCache.camera_delta_key_age_stats(
+               HourIndexCache.camera_delta_keys(order: :oldest)
+             )
+
+    assert oldest_age_ms >= avg_age_ms
+    assert avg_age_ms >= newest_age_ms
+  end
+
   defp restore_env(key, nil), do: System.delete_env(key)
   defp restore_env(key, value), do: System.put_env(key, value)
 

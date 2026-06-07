@@ -122,6 +122,9 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
       oldest_pending_age_ms: 0,
       last_slice_size: 0,
       last_slice_remaining: 0,
+      last_slice_oldest_age_ms: 0,
+      last_slice_avg_age_ms: 0,
+      last_slice_newest_age_ms: 0,
       last_cursor_from: nil,
       last_cursor_to: nil,
       last_cursor_total: 0,
@@ -234,6 +237,9 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
       writeTotalMs: state.write_ms_total,
       lastSliceSize: state.last_slice_size,
       lastSliceRemaining: state.last_slice_remaining,
+      lastSliceOldestAgeMs: state.last_slice_oldest_age_ms,
+      lastSliceAvgAgeMs: state.last_slice_avg_age_ms,
+      lastSliceNewestAgeMs: state.last_slice_newest_age_ms,
       lastCursorFrom: state.last_cursor_from,
       lastCursorTo: state.last_cursor_to,
       lastCursorTotal: state.last_cursor_total,
@@ -278,6 +284,7 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
     now_ms = monotonic_ms()
     started_ms = monotonic_ms()
     lag_ms = pending_lag_ms(targets, now_ms)
+    age_stats = target_age_stats(targets, now_ms)
 
     case apply_candidate_targets(targets) do
       {:ok, stats} ->
@@ -289,7 +296,8 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
            [],
            last_target_cursor(targets),
            cursor_window(targets, nil, targets),
-           now_ms
+           now_ms,
+           age_stats
          )}
 
       {:error, _reason} = error ->
@@ -306,6 +314,7 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
 
     started_ms = monotonic_ms()
     lag_ms = pending_lag_ms(targets, now_ms)
+    age_stats = target_age_stats(batch, now_ms)
 
     case apply_candidate_targets(batch) do
       {:ok, stats} ->
@@ -317,7 +326,8 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
            remaining_targets,
            last_target_cursor(batch),
            cursor_window,
-           now_ms
+           now_ms,
+           age_stats
          )}
 
       {:error, _reason} = error ->
@@ -511,7 +521,15 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
     |> Map.update!(total_key, &(&1 + elapsed_ms))
   end
 
-  defp record_slice_stats(state, size, remaining_targets, cursor, cursor_window, now_ms) do
+  defp record_slice_stats(
+         state,
+         size,
+         remaining_targets,
+         cursor,
+         cursor_window,
+         now_ms,
+         age_stats
+       ) do
     pending = target_pending_stats(remaining_targets, now_ms)
     {cursor_from, cursor_to, cursor_total} = cursor_window
 
@@ -522,6 +540,9 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
         oldest_pending_age_ms: pending.oldest_pending_age_ms,
         last_slice_size: size,
         last_slice_remaining: pending.pending_cameras,
+        last_slice_oldest_age_ms: Map.get(age_stats, :oldest_age_ms, 0),
+        last_slice_avg_age_ms: Map.get(age_stats, :avg_age_ms, 0),
+        last_slice_newest_age_ms: Map.get(age_stats, :newest_age_ms, 0),
         last_cursor_from: cursor_from,
         last_cursor_to: cursor_to,
         last_cursor_total: cursor_total,
@@ -619,6 +640,44 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
 
   defp pending_lag_ms(targets, now_ms),
     do: target_pending_stats(targets, now_ms).oldest_pending_age_ms
+
+  defp target_age_stats(targets, now_ms) when is_list(targets) do
+    targets
+    |> Enum.reduce(%{count: 0, oldest_age_ms: 0, newest_age_ms: nil, age_ms_total: 0}, fn
+      {_volume_id, _root, _camera, _generation, queued_ms}, acc ->
+        age_ms =
+          if is_integer(queued_ms) do
+            max(now_ms - queued_ms, 0)
+          else
+            0
+          end
+
+        %{
+          acc
+          | count: acc.count + 1,
+            oldest_age_ms: max(acc.oldest_age_ms, age_ms),
+            newest_age_ms: min(acc.newest_age_ms || age_ms, age_ms),
+            age_ms_total: acc.age_ms_total + age_ms
+        }
+
+      _target, acc ->
+        acc
+    end)
+    |> finalize_target_age_stats()
+  end
+
+  defp finalize_target_age_stats(%{count: 0}) do
+    %{count: 0, oldest_age_ms: 0, newest_age_ms: 0, avg_age_ms: 0}
+  end
+
+  defp finalize_target_age_stats(stats) do
+    %{
+      count: stats.count,
+      oldest_age_ms: stats.oldest_age_ms,
+      newest_age_ms: stats.newest_age_ms || 0,
+      avg_age_ms: div(stats.age_ms_total, max(stats.count, 1))
+    }
+  end
 
   defp target_pending_stats(targets, now_ms) when is_list(targets) do
     Enum.reduce(

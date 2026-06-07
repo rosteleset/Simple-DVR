@@ -1308,6 +1308,7 @@
       queue.pendingDeletes != null ? `deletes ${formatCount(queue.pendingDeletes)}` : null,
       queue.oldestPendingAgeMs != null ? `oldest ${formatMs(queue.oldestPendingAgeMs)}` : null,
       queue.lastLagMs != null ? `lag ${formatMs(queue.lastLagMs)}` : null,
+      materializerSliceAgeText(queue),
       queue.lastSliceSize != null && queue.maxCamerasPerSlice != null
         ? `slice ${formatCount(queue.lastSliceSize)} / ${formatCount(queue.maxCamerasPerSlice)}`
         : null,
@@ -1328,6 +1329,7 @@
       `${formatCount(queue.pendingCameras)} cameras`,
       queue.oldestPendingAgeMs != null ? `oldest ${formatMs(queue.oldestPendingAgeMs)}` : null,
       queue.lastLagMs != null ? `lag ${formatMs(queue.lastLagMs)}` : null,
+      materializerSliceAgeText(queue),
       queue.lastSliceSize != null && queue.maxVolumesPerSlice != null
         ? `slice ${formatCount(queue.lastSliceSize)} / ${formatCount(queue.maxVolumesPerSlice)}`
         : null,
@@ -1388,6 +1390,16 @@
   function materializerPhaseText(label, lastMs, maxMs) {
     if (lastMs == null && maxMs == null) return null;
     return `${label} ${formatMs(lastMs)} / ${formatMs(maxMs)} max`;
+  }
+
+  function materializerSliceAgeText(queue) {
+    if (!queue || queue.lastSliceOldestAgeMs == null) return null;
+
+    return [
+      `slice age ${formatMs(queue.lastSliceOldestAgeMs)} oldest`,
+      queue.lastSliceAvgAgeMs != null ? `${formatMs(queue.lastSliceAvgAgeMs)} avg` : null,
+      queue.lastSliceNewestAgeMs != null ? `${formatMs(queue.lastSliceNewestAgeMs)} newest` : null
+    ].filter(Boolean).join(" / ");
   }
 
   function retentionMaterializerCursorText(queue) {

@@ -142,6 +142,9 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       camera_index_cache_ms_total: 0,
       last_slice_size: 0,
       last_slice_remaining: 0,
+      last_slice_oldest_age_ms: 0,
+      last_slice_avg_age_ms: 0,
+      last_slice_newest_age_ms: 0,
       last_cursor_from: nil,
       last_cursor_to: nil,
       last_cursor_total: 0,
@@ -280,6 +283,9 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       cameraIndexCacheTotalMs: state.camera_index_cache_ms_total,
       lastSliceSize: state.last_slice_size,
       lastSliceRemaining: state.last_slice_remaining,
+      lastSliceOldestAgeMs: state.last_slice_oldest_age_ms,
+      lastSliceAvgAgeMs: state.last_slice_avg_age_ms,
+      lastSliceNewestAgeMs: state.last_slice_newest_age_ms,
       lastCursorFrom: state.last_cursor_from,
       lastCursorTo: state.last_cursor_to,
       lastCursorTotal: state.last_cursor_total,
@@ -331,7 +337,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp flush_pending(state) do
-    keys = HourIndexCache.camera_delta_keys()
+    keys = HourIndexCache.camera_delta_keys(order: :oldest)
+    age_stats = HourIndexCache.camera_delta_key_age_stats(keys)
     started_ms = monotonic_ms()
     lag_ms = pending_lag_ms()
 
@@ -344,7 +351,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
            length(keys),
            0,
            last_key_cursor(keys),
-           cursor_window(keys, nil, keys)
+           cursor_window(keys, nil, keys),
+           age_stats
          )}
 
       {:error, _reason} = error ->
@@ -353,11 +361,12 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp materialize_slice(state) do
-    keys = HourIndexCache.camera_delta_keys()
+    keys = HourIndexCache.camera_delta_keys(order: :oldest)
 
     {batch, remaining, cursor_window} =
-      materializer_slice(keys, state.last_cursor, state.max_cameras_per_slice)
+      materializer_slice(keys, state.max_cameras_per_slice)
 
+    age_stats = HourIndexCache.camera_delta_key_age_stats(batch)
     started_ms = monotonic_ms()
     lag_ms = pending_lag_ms()
 
@@ -366,7 +375,13 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
         {:ok,
          state
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
-         |> record_slice_stats(length(batch), remaining, last_key_cursor(batch), cursor_window)}
+         |> record_slice_stats(
+           length(batch),
+           remaining,
+           last_key_cursor(batch),
+           cursor_window,
+           age_stats
+         )}
 
       {:error, _reason} = error ->
         {error, state}
@@ -703,13 +718,16 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     |> Map.update!(total_key, &(&1 + elapsed_ms))
   end
 
-  defp record_slice_stats(state, size, remaining, cursor, cursor_window) do
+  defp record_slice_stats(state, size, remaining, cursor, cursor_window, age_stats) do
     {cursor_from, cursor_to, cursor_total} = cursor_window
 
     %{
       state
       | last_slice_size: size,
         last_slice_remaining: remaining,
+        last_slice_oldest_age_ms: Map.get(age_stats, :oldest_age_ms, 0),
+        last_slice_avg_age_ms: Map.get(age_stats, :avg_age_ms, 0),
+        last_slice_newest_age_ms: Map.get(age_stats, :newest_age_ms, 0),
         last_cursor_from: cursor_from,
         last_cursor_to: cursor_to,
         last_cursor_total: cursor_total,
@@ -838,26 +856,11 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
   defp cache_compat_change(_change), do: :ok
 
-  defp materializer_slice([], _cursor, _limit), do: {[], 0, {0, 0, 0}}
+  defp materializer_slice([], _limit), do: {[], 0, {0, 0, 0}}
 
-  defp materializer_slice(keys, cursor, limit) do
-    {ordered, cursor_from} = rotate_keys(keys, cursor)
-    batch = Enum.take(ordered, max(limit, 1))
-    {batch, max(length(keys) - length(batch), 0), cursor_window(keys, cursor_from, batch)}
-  end
-
-  defp rotate_keys(keys, nil), do: {keys, 0}
-
-  defp rotate_keys(keys, cursor) do
-    {before_or_at, after_cursor} = Enum.split_while(keys, &(&1 <= cursor))
-
-    cursor_from =
-      case length(before_or_at) do
-        index when index >= length(keys) -> 0
-        index -> index
-      end
-
-    {after_cursor ++ before_or_at, cursor_from}
+  defp materializer_slice(keys, limit) do
+    batch = Enum.take(keys, max(limit, 1))
+    {batch, max(length(keys) - length(batch), 0), cursor_window(keys, 0, batch)}
   end
 
   defp cursor_window(keys, nil, batch), do: cursor_window(keys, 0, batch)
