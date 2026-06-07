@@ -1221,6 +1221,10 @@
       `backlog ${formatBytes(backlogBytes)}`,
       `${formatCount(queue.deletedFiles)} files`,
       `${formatCount(queue.deletedDirs)} dirs`,
+      queue.missingDirs != null ? `${formatCount(queue.missingDirs)} missing dirs` : null,
+      queue.missingDirIndexEnqueues != null ? `${formatCount(queue.missingDirIndexEnqueues)} missing-dir index enqueued` : null,
+      queue.missingDirIndexErrors ? `${formatCount(queue.missingDirIndexErrors)} missing-dir index errors` : null,
+      queue.missingDirIndexSkipped ? `${formatCount(queue.missingDirIndexSkipped)} missing-dir index skipped` : null,
       queue.deletedBytesUnknownDirs != null ? `${formatCount(queue.deletedBytesUnknownDirs)} unknown-size dirs` : null,
       queue.deletedHours != null ? `${formatCount(queue.deletedHours)} hours` : null
     ].filter(Boolean).join(" · ");
