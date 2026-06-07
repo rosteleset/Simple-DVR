@@ -1,6 +1,7 @@
 defmodule SesameDvr.RuntimeTuningTest do
   use ExUnit.Case, async: false
 
+  alias SesameDvr.DiskIoScheduler
   alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.Scheduler
@@ -23,6 +24,8 @@ defmodule SesameDvr.RuntimeTuningTest do
       "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_SLICE_DELAY_MS",
       "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE",
       "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS",
+      "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE",
+      "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME",
       "SESAME_DVR_ARCHIVE_CATALOG_QUEUE_ENABLED"
     ]
 
@@ -52,10 +55,12 @@ defmodule SesameDvr.RuntimeTuningTest do
       )
 
     ensure_retention_scheduler_started()
+    ensure_disk_io_scheduler_started()
     old_scheduler_state = :sys.get_state(Scheduler, 2_000)
     old_delete_queue_state = :sys.get_state(DeleteQueue, 2_000)
     old_camera_materializer_state = :sys.get_state(CameraIndexMaterializer, 2_000)
     old_volume_materializer_state = :sys.get_state(VolumeIndexMaterializer, 2_000)
+    old_disk_io_scheduler_state = :sys.get_state(DiskIoScheduler, 2_000)
 
     on_exit(fn ->
       RuntimeTuning.reset()
@@ -68,9 +73,11 @@ defmodule SesameDvr.RuntimeTuningTest do
       :sys.replace_state(DeleteQueue, fn _state -> old_delete_queue_state end)
       :sys.replace_state(CameraIndexMaterializer, fn _state -> old_camera_materializer_state end)
       :sys.replace_state(VolumeIndexMaterializer, fn _state -> old_volume_materializer_state end)
+      :sys.replace_state(DiskIoScheduler, fn _state -> old_disk_io_scheduler_state end)
       _ = Scheduler.update_runtime(%{}, 2_000)
       _ = CameraIndexMaterializer.update_runtime(%{}, 2_000)
       _ = VolumeIndexMaterializer.update_runtime(%{}, 2_000)
+      _ = DiskIoScheduler.update_runtime(%{}, 2_000)
 
       Enum.each(old_env, fn
         {key, nil} -> System.delete_env(key)
@@ -84,6 +91,13 @@ defmodule SesameDvr.RuntimeTuningTest do
   defp ensure_retention_scheduler_started do
     case Process.whereis(Scheduler) do
       nil -> start_supervised!({Scheduler, []})
+      pid -> pid
+    end
+  end
+
+  defp ensure_disk_io_scheduler_started do
+    case Process.whereis(DiskIoScheduler) do
+      nil -> start_supervised!({DiskIoScheduler, []})
       pid -> pid
     end
   end
@@ -289,6 +303,36 @@ defmodule SesameDvr.RuntimeTuningTest do
     refute reset_snapshot.resetAvailable
   end
 
+  test "patches DiskIoScheduler CameraIndex materializer lane limits" do
+    assert {:ok, snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "cameraIndexMaterializer" => %{
+                   "max_workers" => 14
+                 },
+                 "diskIoCameraIndexMaterializer" => %{
+                   "max_active" => 14,
+                   "max_per_volume" => 2
+                 }
+               }
+             })
+
+    assert %{max_workers: 14} = :sys.get_state(CameraIndexMaterializer, 2_000)
+
+    lane = disk_io_lane("camera_index_materializer")
+    assert lane.maxActive == 14
+    assert lane.maxPerVolume == 2
+
+    assert %{value: 14, source: "runtime_state"} =
+             field(snapshot, "diskIoCameraIndexMaterializer", "max_active")
+
+    assert %{value: 2, source: "runtime_state"} =
+             field(snapshot, "diskIoCameraIndexMaterializer", "max_per_volume")
+
+    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
+    refute reset_snapshot.resetAvailable
+  end
+
   test "materializer stats return cached values while servers are busy" do
     assert :ok =
              CameraIndexMaterializer.update_runtime(
@@ -400,6 +444,13 @@ defmodule SesameDvr.RuntimeTuningTest do
                  },
                  "cameraIndexCache" => %{
                    "storage_camera_index_cache_ttl_ms" => 12_345
+                 },
+                 "cameraIndexMaterializer" => %{
+                   "max_workers" => 13
+                 },
+                 "diskIoCameraIndexMaterializer" => %{
+                   "max_active" => 13,
+                   "max_per_volume" => 1
                  }
                }
              })
@@ -409,6 +460,12 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert result.startupConfig.path == env_file
     assert "SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK" in result.startupConfig.writtenKeys
     assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_TTL_MS" in result.startupConfig.writtenKeys
+    assert "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS" in result.startupConfig.writtenKeys
+
+    assert "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE" in result.startupConfig.writtenKeys
+
+    assert "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME" in result.startupConfig.writtenKeys
+
     assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE" in result.startupConfig.removedKeys
 
     data = File.read!(env_file)
@@ -416,6 +473,9 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert data =~ "OTHER_SETTING='1'"
     assert data =~ "SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK='7'"
     assert data =~ "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_TTL_MS='12345'"
+    assert data =~ "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS='13'"
+    assert data =~ "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE='13'"
+    assert data =~ "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME='1'"
     refute data =~ "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE"
     refute data =~ "SESAME_DVR_RECORDING_STATUS_CACHE_MAX_ENTRIES"
   end
@@ -562,6 +622,12 @@ defmodule SesameDvr.RuntimeTuningTest do
 
   defp section(snapshot, section_id) do
     Enum.find(snapshot.sections, &(&1.id == section_id))
+  end
+
+  defp disk_io_lane(lane_name) do
+    DiskIoScheduler.stats()
+    |> Map.fetch!(:lanes)
+    |> Enum.find(&(&1.lane == lane_name))
   end
 
   defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)

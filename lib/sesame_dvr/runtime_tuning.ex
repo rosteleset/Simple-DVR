@@ -2,6 +2,7 @@ defmodule SesameDvr.RuntimeTuning do
   @moduledoc false
 
   alias SesameDvr.EventLogStore
+  alias SesameDvr.DiskIoScheduler
   alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.Scheduler
@@ -38,7 +39,9 @@ defmodule SesameDvr.RuntimeTuning do
     "cameraIndexMaterializer.idle_delay_ms" => 5_000,
     "cameraIndexMaterializer.slice_delay_ms" => 250,
     "cameraIndexMaterializer.max_cameras_per_slice" => 100,
-    "cameraIndexMaterializer.max_workers" => 8,
+    "cameraIndexMaterializer.max_workers" => 12,
+    "diskIoCameraIndexMaterializer.max_active" => 12,
+    "diskIoCameraIndexMaterializer.max_per_volume" => 1,
     "volumeIndexMaterializer.enabled" => true,
     "volumeIndexMaterializer.idle_delay_ms" => 10_000,
     "volumeIndexMaterializer.slice_delay_ms" => 500,
@@ -485,6 +488,27 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
+  @disk_io_camera_index_materializer_fields [
+    %{
+      key: "max_active",
+      label: "CameraIndex lane max active",
+      type: :integer,
+      min: 1,
+      state_key: :max_active,
+      stat_key: :maxActive,
+      apply: {:disk_io_lane, :camera_index_materializer}
+    },
+    %{
+      key: "max_per_volume",
+      label: "CameraIndex lane per volume",
+      type: :integer,
+      min: 1,
+      state_key: :max_per_volume,
+      stat_key: :maxPerVolume,
+      apply: {:disk_io_lane, :camera_index_materializer}
+    }
+  ]
+
   @camera_index_cache_fields [
     %{
       key: "storage_camera_index_cache_ttl_ms",
@@ -659,6 +683,10 @@ defmodule SesameDvr.RuntimeTuning do
       "Сколько {volume,camera} targets CameraIndex materializer обрабатывает за один slice.",
     "cameraIndexMaterializer.max_workers" =>
       "Сколько CameraIndex targets materializer может обрабатывать параллельно. DiskIoScheduler дополнительно ограничивает fan-out по lane и volume.",
+    "diskIoCameraIndexMaterializer.max_active" =>
+      "Глобальный лимит одновременных DiskIoScheduler permits для lane camera_index_materializer. Чтобы реально поднять fan-out, держите его не ниже CameraIndex materializer max workers.",
+    "diskIoCameraIndexMaterializer.max_per_volume" =>
+      "Лимит одновременных CameraIndex materializer операций на один volume. Обычно 1: разные диски параллелятся, один диск не получает несколько competing metadata writes.",
     "volumeIndexMaterializer.enabled" =>
       "Включает VolumeIndex materializer. При выключении VolumeIndex перестает догонять CameraIndex.",
     "volumeIndexMaterializer.idle_delay_ms" =>
@@ -721,6 +749,12 @@ defmodule SesameDvr.RuntimeTuning do
       fields: @camera_index_materializer_fields
     },
     %{
+      id: "diskIoCameraIndexMaterializer",
+      title: "Disk IO CameraIndex lane",
+      description: "Controls DiskIoScheduler permits for CameraIndex materializer IO fan-out.",
+      fields: @disk_io_camera_index_materializer_fields
+    },
+    %{
       id: "volumeIndexMaterializer",
       title: "VolumeIndex materializer",
       description: "Controls autonomous VolumeIndex materialization from CameraIndex summaries.",
@@ -763,6 +797,10 @@ defmodule SesameDvr.RuntimeTuning do
     "catalog_queue" => "archiveCatalogQueue",
     "cameraIndexMaterializer" => "cameraIndexMaterializer",
     "camera_index_materializer" => "cameraIndexMaterializer",
+    "diskIoCameraIndexMaterializer" => "diskIoCameraIndexMaterializer",
+    "disk_io_camera_index_materializer" => "diskIoCameraIndexMaterializer",
+    "diskIoCameraIndexLane" => "diskIoCameraIndexMaterializer",
+    "disk_io_camera_index_lane" => "diskIoCameraIndexMaterializer",
     "volumeIndexMaterializer" => "volumeIndexMaterializer",
     "volume_index_materializer" => "volumeIndexMaterializer",
     "cameraIndexCache" => "cameraIndexCache",
@@ -943,12 +981,48 @@ defmodule SesameDvr.RuntimeTuning do
     end
   end
 
+  defp field_value(
+         _section_id,
+         %{apply: {:disk_io_lane, lane}, state_key: state_key, stat_key: stat_key},
+         stats
+       ) do
+    case disk_io_lane_stats(stats, lane) do
+      lane_stats when is_map(lane_stats) and is_map_key(lane_stats, stat_key) ->
+        %{
+          value: lane_stats[stat_key],
+          source: state_source(DiskIoScheduler, {:lane, lane, state_key})
+        }
+
+      %{status: "unavailable", reason: reason} ->
+        %{value: nil, source: "unavailable", error: reason}
+
+      _other ->
+        %{value: nil, source: "unavailable"}
+    end
+  end
+
   defp state_stats(stats, DeleteQueue), do: Map.get(stats, :deleteQueue)
   defp state_stats(stats, Scheduler), do: Map.get(stats, :retentionScheduler)
   defp state_stats(stats, ArchiveCatalogQueue), do: Map.get(stats, :archiveCatalogQueue)
   defp state_stats(stats, CameraIndexMaterializer), do: Map.get(stats, :cameraIndexMaterializer)
   defp state_stats(stats, VolumeIndexMaterializer), do: Map.get(stats, :volumeIndexMaterializer)
   defp state_stats(_stats, _server), do: nil
+
+  defp disk_io_lane_stats(stats, lane) do
+    stats
+    |> Map.get(:diskIoScheduler)
+    |> case do
+      %{status: "unavailable"} = unavailable ->
+        unavailable
+
+      %{lanes: lanes} when is_list(lanes) ->
+        lane_name = Atom.to_string(lane)
+        Enum.find(lanes, &(&1[:lane] == lane_name or &1["lane"] == lane_name))
+
+      _other ->
+        nil
+    end
+  end
 
   defp maybe_put_section_unavailable(section, fields) do
     if fields != [] and Enum.all?(fields, &(&1[:source] == "unavailable")) do
@@ -1083,6 +1157,12 @@ defmodule SesameDvr.RuntimeTuning do
         Enum.each(app_env_changes, &apply_app_env_change/1)
         {:cont, :ok}
 
+      {{:disk_io_lane, lane}, lane_changes}, :ok ->
+        case apply_disk_io_lane_changes(lane, lane_changes) do
+          :ok -> {:cont, :ok}
+          {:error, _reason} = error -> {:halt, error}
+        end
+
       {{:state, server}, state_changes}, :ok ->
         case apply_state_changes(server, state_changes) do
           :ok -> {:cont, :ok}
@@ -1101,6 +1181,33 @@ defmodule SesameDvr.RuntimeTuning do
     key = String.to_atom(spec.key)
     remember_original({:app_env, key}, Application.fetch_env(@app, key))
     Application.put_env(@app, key, value)
+  end
+
+  defp apply_disk_io_lane_changes(lane, changes) do
+    case Process.whereis(DiskIoScheduler) do
+      nil ->
+        {:error, {:runtime_tuning_process_not_running, DiskIoScheduler}}
+
+      pid ->
+        state = :sys.get_state(pid, 2_000)
+        current = Map.get(state.lanes, lane, %{})
+
+        Enum.each(changes, fn %{spec: spec} ->
+          remember_original(
+            {:state, DiskIoScheduler, {:lane, lane, spec.state_key}},
+            Map.get(current, spec.state_key)
+          )
+        end)
+
+        updates = Map.new(changes, fn %{spec: spec, value: value} -> {spec.state_key, value} end)
+
+        case DiskIoScheduler.update_runtime(%{lane_limits: %{lane => updates}}, 2_000) do
+          :ok -> :ok
+          {:error, _reason} = error -> error
+        end
+    end
+  catch
+    :exit, reason -> {:error, {:runtime_tuning_state_patch_failed, DiskIoScheduler, reason}}
   end
 
   defp apply_state_changes(ArchiveCatalogQueue, changes) do
@@ -1218,6 +1325,11 @@ defmodule SesameDvr.RuntimeTuning do
   defp restore_state(server, state_key, value)
        when server in [DeleteQueue, Scheduler, CameraIndexMaterializer, VolumeIndexMaterializer] do
     _ = server.update_runtime(%{state_key => value}, 2_000)
+    :ok
+  end
+
+  defp restore_state(DiskIoScheduler, {:lane, lane, state_key}, value) do
+    _ = DiskIoScheduler.update_runtime(%{lane_limits: %{lane => %{state_key => value}}}, 2_000)
     :ok
   end
 
@@ -1367,6 +1479,12 @@ defmodule SesameDvr.RuntimeTuning do
   defp startup_env_name("cameraIndexMaterializer", %{key: "max_workers"}),
     do: "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS"
 
+  defp startup_env_name("diskIoCameraIndexMaterializer", %{key: "max_active"}),
+    do: "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE"
+
+  defp startup_env_name("diskIoCameraIndexMaterializer", %{key: "max_per_volume"}),
+    do: "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME"
+
   defp startup_env_name("volumeIndexMaterializer", %{key: "enabled"}),
     do: "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_ENABLED"
 
@@ -1476,7 +1594,8 @@ defmodule SesameDvr.RuntimeTuning do
       archiveCatalogQueue:
         safe_call(fn -> ArchiveCatalogQueue.stats(500, source: :runtime_tuning_snapshot) end),
       cameraIndexMaterializer: safe_call(fn -> CameraIndexMaterializer.stats(500) end),
-      volumeIndexMaterializer: safe_call(fn -> VolumeIndexMaterializer.stats(500) end)
+      volumeIndexMaterializer: safe_call(fn -> VolumeIndexMaterializer.stats(500) end),
+      diskIoScheduler: safe_call(fn -> DiskIoScheduler.stats(500) end)
     }
   end
 

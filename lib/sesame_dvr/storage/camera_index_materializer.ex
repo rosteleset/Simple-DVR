@@ -20,7 +20,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   @retry_delay_ms 5_000
   @slice_delay_ms 250
   @max_cameras_per_slice 100
-  @max_workers 8
+  @max_workers 12
   @apply_ms_sample_limit 2_048
   @stats_table __MODULE__.Stats
   @stats_key :latest

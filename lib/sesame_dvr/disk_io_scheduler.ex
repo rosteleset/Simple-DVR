@@ -33,7 +33,7 @@ defmodule SesameDvr.DiskIoScheduler do
     catalog_camera_index:
       Map.merge(@unthrottled_pressure, %{priority: 30, max_active: 8, max_per_volume: 1}),
     camera_index_materializer:
-      Map.merge(@unthrottled_pressure, %{priority: 32, max_active: 8, max_per_volume: 1}),
+      Map.merge(@unthrottled_pressure, %{priority: 32, max_active: 12, max_per_volume: 1}),
     catalog_volume_index:
       Map.merge(@unthrottled_pressure, %{priority: 35, max_active: 4, max_per_volume: 1}),
     volume_index_materializer:
@@ -173,6 +173,15 @@ defmodule SesameDvr.DiskIoScheduler do
     end
   end
 
+  def update_runtime(updates, timeout \\ 2_000) when is_map(updates) do
+    case Process.whereis(__MODULE__) do
+      nil -> {:error, :disk_io_scheduler_not_running}
+      _pid -> GenServer.call(__MODULE__, {:update_runtime, updates}, timeout)
+    end
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   @impl true
   def init(opts) do
     now_ms = monotonic_ms()
@@ -248,6 +257,16 @@ defmodule SesameDvr.DiskIoScheduler do
     state = write_cached_stats(state, stats)
 
     {:reply, stats, state}
+  end
+
+  def handle_call({:update_runtime, updates}, _from, state) when is_map(updates) do
+    state =
+      state
+      |> apply_runtime_updates(updates)
+      |> grant_waiters()
+      |> write_cached_stats()
+
+    {:reply, :ok, state}
   end
 
   @impl true
@@ -820,6 +839,36 @@ defmodule SesameDvr.DiskIoScheduler do
       {lane, config}
     end)
     |> Map.new()
+  end
+
+  defp apply_runtime_updates(state, %{lane_limits: lane_limits}) when is_map(lane_limits) do
+    %{state | lanes: apply_lane_limit_updates(state.lanes, lane_limits)}
+  end
+
+  defp apply_runtime_updates(state, _updates), do: state
+
+  defp apply_lane_limit_updates(lanes, lane_limits) do
+    Enum.reduce(lane_limits, lanes, fn {lane, updates}, acc ->
+      lane = normalize_lane(lane)
+
+      current =
+        Map.get(
+          acc,
+          lane,
+          Map.merge(@unthrottled_pressure, %{
+            priority: 1_000,
+            max_active: :infinity,
+            max_per_volume: :infinity
+          })
+        )
+
+      config =
+        current
+        |> Map.merge(Map.new(updates))
+        |> normalize_lane_config()
+
+      Map.put(acc, lane, config)
+    end)
   end
 
   defp scheduler_limit(opts, key, env_key) do
