@@ -33,6 +33,8 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Streams.BulkJobStore
+  alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
+  alias SesameDvr.Timelapse.ManifestStore, as: TimelapseManifestStore
   alias SesameDvr.Web.ManagementToken
 
   @min_archive_stale_seconds 300
@@ -235,6 +237,26 @@ defmodule SesameDvr.Streams do
            Store.get()
            |> CatalogJobStore.start_camera_job(camera.name, stream_catalog_rebuild_opts(opts)) do
       {:ok, %{name: camera.name, storageCatalogJob: job}}
+    else
+      :error -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def rebuild_timelapse_manifest(name, opts \\ []) when is_binary(name) do
+    config = Store.get()
+
+    with {:ok, camera} <- Store.fetch_camera(name),
+         :ok <- TimelapseGenerator.rebuild_manifest(config, camera, opts) do
+      {:ok,
+       %{
+         name: camera.name,
+         timelapseManifest: %{
+           status: "rebuilt",
+           playlistPath: TimelapseManifestStore.playlist_path(config, camera.name),
+           recordsPath: TimelapseManifestStore.records_path(config, camera.name)
+         }
+       }}
     else
       :error -> {:error, :not_found}
       {:error, reason} -> {:error, reason}

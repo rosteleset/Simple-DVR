@@ -15,6 +15,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Retention.DeleteQueue
+  alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeIndex
@@ -1039,6 +1040,89 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     assert {:ok, volume_index} = VolumeIndex.load(volume)
     assert %{hour_count: 1, segment_count: 1} = volume_index.cameras[camera.name]
+  end
+
+  test "rebuild timelapse manifest endpoint materializes existing chunks", %{camera: camera} do
+    :sys.replace_state(Store, fn config ->
+      cameras =
+        Enum.map(config.cameras, fn
+          %{name: name} = existing when name == camera.name ->
+            %{
+              existing
+              | timelapse_enabled: true,
+                timelapse_retention_days: "3650d",
+                timelapse_playback_fps: 25
+            }
+
+          existing ->
+            existing
+        end)
+
+      %{config | cameras: cameras}
+    end)
+
+    config = Store.get()
+    camera = Enum.find(config.cameras, &(&1.name == camera.name))
+    volume = hd(Config.storage_volumes(config))
+    hour_key = "2026/05/09/12"
+    start_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    last_slot_ms = start_ms + 3 * 60_000
+    end_ms = last_slot_ms + 60_000
+
+    relative =
+      Path.join([
+        "_chunks",
+        "v1",
+        hour_key,
+        "#{start_ms}_#{last_slot_ms}_4_timelapse_chunk.mp4"
+      ])
+
+    chunk_path = ArchiveStorage.timelapse_path(volume, camera.name, relative)
+    File.mkdir_p!(Path.dirname(chunk_path))
+    File.write!(chunk_path, "timelapse-chunk")
+
+    File.write!(
+      Path.join(Path.dirname(chunk_path), "chunks.index"),
+      Jason.encode!(%{
+        "relative" => relative,
+        "filename" => Path.basename(relative),
+        "volumeId" => volume.id,
+        "startUnixMs" => start_ms,
+        "lastSlotUnixMs" => last_slot_ms,
+        "endUnixMs" => end_ms,
+        "frameCount" => 4,
+        "duration" => 4.0,
+        "initByterange" => %{"offset" => 0, "length" => 16},
+        "segmentByterange" => %{"offset" => 16, "length" => 128},
+        "encodingMode" => "h264_transcode",
+        "encodingVersion" => 1
+      }) <> "\n"
+    )
+
+    conn =
+      conn(:post, "/api/streams/#{camera.name}/rebuild-timelapse-manifest")
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "name" => name,
+             "timelapseManifest" => %{
+               "status" => "rebuilt",
+               "playlistPath" => playlist_path,
+               "recordsPath" => records_path
+             }
+           } = Jason.decode!(conn.resp_body)
+
+    assert name == camera.name
+    assert File.exists?(playlist_path)
+    assert File.exists?(records_path)
+
+    playlist_conn = conn(:get, "/#{camera.name}/timelapse.m3u8") |> Router.call([])
+
+    assert playlist_conn.status == 200
+    assert playlist_conn.resp_body =~ "#EXTM3U"
+    assert playlist_conn.resp_body =~ Path.basename(relative)
   end
 
   test "bulk delete with purge removes archive files", %{camera: camera} do

@@ -505,6 +505,10 @@ defmodule SesameDvr.Web.Router do
     StreamController.rebuild_catalog(conn, name)
   end
 
+  post "/api/streams/:name/rebuild-timelapse-manifest" do
+    StreamController.rebuild_timelapse_manifest(conn, name)
+  end
+
   put "/api/streams/:name/static-image" do
     StreamController.upload_static_image(conn, name)
   end

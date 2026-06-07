@@ -37,6 +37,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.RecordingStatusCache
+  alias SesameDvr.Timelapse.ManifestStore
 
   @license_now ~U[2026-04-28 12:00:00Z]
   @license_version %{
@@ -2618,6 +2619,23 @@ defmodule SesameDvr.Web.RouterTest do
       %{config | cameras: updated_cameras}
     end)
 
+    config = :sys.get_state(Store)
+    camera = Enum.find(config.cameras, &(&1.name == camera_name))
+
+    assert :ok =
+             ManifestStore.add_chunk(config, camera, %{
+               "volumeId" => "default",
+               "relative" =>
+                 "_chunks/v1/2024/02/28/10/#{@first_ms}_#{@third_ms}_3_timelapse_chunk.mp4",
+               "startUnixMs" => @first_ms,
+               "lastSlotUnixMs" => @third_ms,
+               "endUnixMs" => @third_ms + 4_000,
+               "frameCount" => 3,
+               "duration" => 4.0,
+               "initByterange" => %{"offset" => 0, "length" => 16},
+               "segmentByterange" => %{"offset" => 16, "length" => 128}
+             })
+
     parent = self()
     Application.put_env(:sesame_dvr, :management_token, "management-token")
 
@@ -2650,6 +2668,52 @@ defmodule SesameDvr.Web.RouterTest do
     assert params["start"] == "2024-02-28T10:00:00Z"
     assert params["end"] == "2024-02-28T11:00:00Z"
     assert is_binary(params[InternalPlaybackToken.query_param()])
+
+    internal_playlist_conn =
+      conn(:get, uri.path <> "?" <> uri.query)
+      |> Map.put(:remote_ip, {127, 0, 0, 1})
+      |> Router.call([])
+
+    assert internal_playlist_conn.status == 200
+    assert internal_playlist_conn.resp_body =~ "_timelapse_chunk.mp4"
+  end
+
+  test "serves timelapse HLS playlist from materialized manifest", %{
+    camera_name: camera_name
+  } do
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera -> %{camera | timelapse_enabled: true}
+          camera -> camera
+        end)
+
+      %{config | cameras: updated_cameras}
+    end)
+
+    config = :sys.get_state(Store)
+    camera = Enum.find(config.cameras, &(&1.name == camera_name))
+
+    assert :ok =
+             ManifestStore.add_chunk(config, camera, %{
+               "volumeId" => "default",
+               "relative" =>
+                 "_chunks/v1/2024/02/28/10/#{@first_ms}_#{@third_ms}_3_timelapse_chunk.mp4",
+               "startUnixMs" => @first_ms,
+               "lastSlotUnixMs" => @third_ms,
+               "endUnixMs" => @third_ms + 4_000,
+               "frameCount" => 3,
+               "duration" => 4.0,
+               "initByterange" => %{"offset" => 0, "length" => 16},
+               "segmentByterange" => %{"offset" => 16, "length" => 128}
+             })
+
+    conn = conn(:get, "/#{camera_name}/timelapse.m3u8") |> Router.call([])
+
+    assert conn.status == 200
+    assert conn.resp_body =~ "#EXTM3U"
+    assert conn.resp_body =~ "_timelapse_chunk.mp4"
+    refute conn.resp_body =~ "_timelapse.mp4"
   end
 
   test "serves fMP4 archive playlist through a codec-aware master playlist when ffprobe cache is current",

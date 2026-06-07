@@ -54,6 +54,13 @@ defmodule SesameDvr.Web.StreamController do
     end
   end
 
+  def rebuild_timelapse_manifest(conn, name) do
+    case Streams.rebuild_timelapse_manifest(name) do
+      {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
   def upload_static_image(conn, name) do
     with {:ok, body, conn} <- read_body(conn, "", @max_static_image_bytes),
          {:ok, result} <- Streams.store_static_image(name, body) do
@@ -403,6 +410,10 @@ defmodule SesameDvr.Web.StreamController do
 
   defp send_error(conn, :invalid_json_object) do
     ControllerHelpers.send_json(conn, 400, %{error: "json_object_required"})
+  end
+
+  defp send_error(conn, :timelapse_disabled) do
+    ControllerHelpers.send_json(conn, 422, %{error: "timelapse_disabled"})
   end
 
   defp send_error(conn, :body_too_large) do

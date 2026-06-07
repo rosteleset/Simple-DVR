@@ -629,6 +629,7 @@
     disableStream: document.getElementById("disable-stream"),
     streamCatalogRebuildMode: document.getElementById("stream-catalog-rebuild-mode"),
     rebuildStreamCatalog: document.getElementById("rebuild-stream-catalog"),
+    rebuildTimelapseManifest: document.getElementById("rebuild-timelapse-manifest"),
     streamCatalogOperation: document.getElementById("stream-catalog-operation"),
     pushPanel: document.getElementById("stream-push-panel"),
     pushStatus: document.getElementById("stream-push-status"),
@@ -6056,6 +6057,11 @@
     if (els.streamCatalogRebuildMode) {
       els.streamCatalogRebuildMode.disabled = !runtimeActionable || streamCatalogJobRunning(stream);
     }
+    if (els.rebuildTimelapseManifest) {
+      const timelapseRepairVisible = hasSelection && stream.timelapseEnabled === true;
+      els.rebuildTimelapseManifest.hidden = !timelapseRepairVisible;
+      els.rebuildTimelapseManifest.disabled = !timelapseRepairVisible;
+    }
     els.deleteStream.disabled = !hasSelection;
     if (els.openStreamOnvif) {
       els.openStreamOnvif.disabled = !hasSelection || !onvifAllowed;
@@ -7702,6 +7708,15 @@
           apiItem(tr("apiStopRuntime", "Стоп runtime"), "POST", `/api/streams/${name}/stop`),
           apiItem(tr("apiRestartRuntime", "Рестарт runtime"), "POST", `/api/streams/${name}/restart`),
           apiItem(tr("apiRebuildStreamCatalog", "Пересобрать каталог потока"), "POST", `/api/streams/${name}/rebuild-catalog`),
+          ...(stream.timelapseEnabled === true
+            ? [
+                apiItem(
+                  tr("apiRebuildTimelapseManifest", "Пересобрать timelapse manifest"),
+                  "POST",
+                  `/api/streams/${name}/rebuild-timelapse-manifest`
+                )
+              ]
+            : []),
           apiItem(tr("apiEnableConfig", "Включить в config"), "POST", `/api/streams/${name}/enable`),
           apiItem(tr("apiDisableConfig", "Выключить в config"), "POST", `/api/streams/${name}/disable`),
           apiItem(tr("apiDeleteStream", "Удалить поток"), "DELETE", `/api/streams/${name}`),
@@ -13798,6 +13813,29 @@
           renderSelected();
           toast(storageCatalogJobStartedToast(result.storageCatalogJob));
         }
+      }));
+    }
+    if (els.rebuildTimelapseManifest) {
+      els.rebuildTimelapseManifest.addEventListener("click", () => guarded(async () => {
+        const stream = requireStream();
+        if (stream.timelapseEnabled !== true) return;
+        if (
+          !window.confirm(
+            tr("rebuildTimelapseManifestConfirm", "Пересобрать timelapse manifest только для потока {name}?", {
+              name: stream.name
+            })
+          )
+        ) {
+          return;
+        }
+
+        const result = await jsonApi(`/api/streams/${encodeURIComponent(stream.name)}/rebuild-timelapse-manifest`, "POST", {});
+        const manifest = result && result.timelapseManifest ? result.timelapseManifest : {};
+        toast(
+          tr("timelapseManifestRebuilt", "Timelapse manifest пересобран") +
+            (manifest.recordsPath ? ` · ${manifest.recordsPath}` : "")
+        );
+        await loadStreams(true);
       }));
     }
     els.deleteStream.addEventListener("click", () => guarded(async () => {
