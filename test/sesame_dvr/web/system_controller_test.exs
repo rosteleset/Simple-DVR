@@ -543,6 +543,34 @@ defmodule SesameDvr.Web.SystemControllerTest do
              }
            } = wait_storage_catalog_job(rebuild_files_job_id)
 
+    rebuild_hour_indexes_conn =
+      conn(
+        :post,
+        "/api/storage/volumes/#{volume.id}/rebuild-catalog",
+        Jason.encode!(%{catalogRebuildMode: "hour-indexes"})
+      )
+      |> put_req_header("content-type", "application/json")
+      |> Router.call([])
+
+    assert rebuild_hour_indexes_conn.status == 202
+
+    assert %{
+             "storageCatalogJob" => %{
+               "id" => rebuild_hour_indexes_job_id,
+               "action" => "rebuild_catalog",
+               "progress" => %{"catalogRebuildMode" => "hour-indexes"}
+             }
+           } = Jason.decode!(rebuild_hour_indexes_conn.resp_body)
+
+    assert %{
+             "status" => "completed",
+             "result" => %{
+               "action" => "rebuild_catalog",
+               "catalogRebuildMode" => "hour-indexes",
+               "status" => "ok"
+             }
+           } = wait_storage_catalog_job(rebuild_hour_indexes_job_id)
+
     rebuild_event =
       assert_event(fn event ->
         event.event == "storage_volume_catalog_rebuild_completed" and

@@ -529,29 +529,63 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   defp rebuild_storage_volume_catalog_opts(params) do
-    rebuild_from_files =
+    params
+    |> storage_volume_catalog_rebuild_mode()
+    |> storage_volume_catalog_rebuild_opts()
+  end
+
+  defp storage_volume_catalog_rebuild_mode(params) do
+    explicit_mode =
+      params["catalogRebuildMode"] ||
+        params["catalog_rebuild_mode"] ||
+        params["rebuildMode"] ||
+        params["mode"]
+
+    cond do
+      explicit_mode in ["files", "indexes", "hour-indexes"] ->
+        explicit_mode
+
       parse_bool(params["rebuildFromFiles"]) ||
         parse_bool(params["rebuild_from_files"]) ||
-        parse_bool(params["fromFiles"]) ||
-        false
+          parse_bool(params["fromFiles"]) ->
+        "files"
 
-    if rebuild_from_files do
-      [
-        write: true,
-        catalog_rebuild_mode: "files",
-        force_camera_index_rebuild: true,
-        prefer_existing_hour_indexes: false,
-        rebuild_hour_indexes: true,
-        include_mp4_info: true
-      ]
-    else
-      [
-        write: true,
-        catalog_rebuild_mode: "indexes",
-        force_camera_index_rebuild: true,
-        prefer_existing_hour_indexes: true
-      ]
+      true ->
+        "indexes"
     end
+  end
+
+  defp storage_volume_catalog_rebuild_opts("files") do
+    [
+      write: true,
+      catalog_rebuild_mode: "files",
+      force_camera_index_rebuild: true,
+      prefer_existing_hour_indexes: false,
+      rebuild_hour_indexes: true,
+      include_mp4_info: true
+    ]
+  end
+
+  defp storage_volume_catalog_rebuild_opts("hour-indexes") do
+    [
+      write: true,
+      catalog_rebuild_mode: "hour-indexes",
+      force_camera_index_rebuild: true,
+      prefer_existing_hour_indexes: true,
+      strict_existing_hour_indexes: true,
+      repair_existing_hour_index_summaries: true,
+      rebuild_hour_indexes: false,
+      include_mp4_info: false
+    ]
+  end
+
+  defp storage_volume_catalog_rebuild_opts(_mode) do
+    [
+      write: true,
+      catalog_rebuild_mode: "indexes",
+      force_camera_index_rebuild: true,
+      prefer_existing_hour_indexes: true
+    ]
   end
 
   defp storage_volume_catalog_action(conn, volume_id, opts) do

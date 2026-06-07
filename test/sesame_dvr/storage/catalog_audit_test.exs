@@ -166,6 +166,63 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "hour-index rebuild only uses existing hour indexes and skips raw segment-only hours" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    indexed_camera = "cam-indexed"
+    raw_camera = "cam-raw"
+    indexed_hour_key = "2026/05/09/12"
+    raw_hour_key = "2026/05/09/13"
+
+    indexed_hour_path =
+      Path.join([volume.root, "segments", indexed_camera | String.split(indexed_hour_key, "/")])
+
+    indexed_unix_ms = 1_778_342_400_000
+    raw_unix_ms = 1_778_346_000_000
+    indexed_segment_path = Path.join(indexed_hour_path, "#{indexed_unix_ms}.fmp4")
+
+    write_segment(volume.root, indexed_camera, indexed_hour_key, indexed_unix_ms)
+    write_segment(volume.root, raw_camera, raw_hour_key, raw_unix_ms)
+
+    config = %Config{
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    status_snapshot = %{volumes: [%{id: volume.id, online: true, writable: true}]}
+
+    assert {:ok, %{summary: %{count: 1}}} =
+             HourIndex.rebuild(indexed_camera, indexed_hour_key, indexed_hour_path)
+
+    File.rm!(indexed_segment_path)
+
+    assert %{status: "ok", summary: %{cameras: 1, hours: 1, segments: 1}} =
+             CatalogAudit.audit(config,
+               status_snapshot: status_snapshot,
+               catalog_rebuild_mode: "hour-indexes",
+               force_camera_index_rebuild: true,
+               prefer_existing_hour_indexes: true,
+               strict_existing_hour_indexes: true,
+               rebuild_hour_indexes: false,
+               include_mp4_info: false
+             )
+
+    assert {:ok, camera_index} =
+             CameraIndex.load(volume, indexed_camera, validate_loaded_placements: false)
+
+    assert [%{summary: %{count: 1}}] = camera_index.hours[indexed_hour_key]
+    assert CameraIndex.load(volume, raw_camera, validate_loaded_placements: false) == :error
+
+    assert {:ok, volume_index} = VolumeIndex.load(volume)
+    assert %{hour_count: 1, segment_count: 1} = volume_index.cameras[indexed_camera]
+    refute Map.has_key?(volume_index.cameras, raw_camera)
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "rebuild repairs missing bytes in existing writer camera indexes" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}

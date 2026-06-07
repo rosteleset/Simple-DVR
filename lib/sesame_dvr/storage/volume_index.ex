@@ -2,6 +2,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
   @moduledoc false
 
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
@@ -96,6 +97,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
         MapSet.size(camera_filter) == 0 or MapSet.member?(camera_filter, camera_name)
       end)
       |> Enum.filter(&File.dir?(Path.join(segments_root, &1)))
+      |> filter_hour_index_rebuild_cameras(volume, opts)
 
     cameras_total = length(camera_names)
     limits = concurrency_limits(cameras_total)
@@ -423,6 +425,21 @@ defmodule SesameDvr.Storage.VolumeIndex do
     else
       :ok
     end
+  end
+
+  defp filter_hour_index_rebuild_cameras(camera_names, volume, opts) do
+    if Keyword.get(opts, :catalog_rebuild_mode) == "hour-indexes" do
+      Enum.filter(camera_names, &camera_has_existing_hour_index?(volume, &1))
+    else
+      camera_names
+    end
+  end
+
+  defp camera_has_existing_hour_index?(volume, camera_name) do
+    volume
+    |> ArchiveStorage.camera_path(camera_name)
+    |> StorageLayout.list_hour_dirs()
+    |> Enum.any?(fn %{path: hour_path} -> HourIndex.paths(hour_path) != [] end)
   end
 
   defp build_camera_indexes(_volume, [], _writer_id, _concurrency, _opts), do: %{}

@@ -238,7 +238,7 @@
     storageConfigDirty: false,
     storageVolumeBusy: null,
     storageVolumeEditId: null,
-    storageRebuildFromFilesByVolume: new Map(),
+    storageCatalogRebuildModeByVolume: new Map(),
     storageVolumeCatalogReports: new Map(),
     storageVolumeJobPollTimer: null,
     systemFeatures: null,
@@ -3678,32 +3678,47 @@
       button.disabled = Boolean(forceDisabled) || state.storageConfigBusy || Boolean(state.storageVolumeBusy) || storageVolumeJobRunning(volume.id);
       actions.appendChild(button);
     });
-    const rebuildFromFiles = storageVolumeRebuildFromFilesControl(volume);
-    if (rebuildFromFiles) actions.appendChild(rebuildFromFiles);
+    const rebuildMode = storageVolumeRebuildModeControl(volume);
+    if (rebuildMode) actions.appendChild(rebuildMode);
     item.appendChild(actions);
 
     return item;
   }
 
-  function storageVolumeRebuildFromFilesControl(volume) {
+  function storageVolumeRebuildModeControl(volume) {
     if (!volume || !volume.id) return null;
 
     const label = document.createElement("label");
     label.className = "storage-volume-rebuild-option";
-    label.title = tr("storageRebuildFromFilesTitle", "Полная пересборка hour indexes по сегментам");
-
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.dataset.storageRebuildFromFiles = volume.id;
-    input.checked = state.storageRebuildFromFilesByVolume.get(volume.id) === true;
-    input.disabled =
-      state.storageConfigBusy || Boolean(state.storageVolumeBusy) || storageVolumeJobRunning(volume.id);
+    label.title = tr("storageRebuildModeTitle", "Источник данных для пересборки CameraIndex/VolumeIndex");
 
     const text = document.createElement("span");
-    text.textContent = tr("storageRebuildFromFiles", "по файлам");
+    text.textContent = tr("storageRebuildMode", "режим");
 
-    label.append(input, text);
+    const select = document.createElement("select");
+    select.dataset.storageRebuildMode = volume.id;
+    select.disabled =
+      state.storageConfigBusy || Boolean(state.storageVolumeBusy) || storageVolumeJobRunning(volume.id);
+
+    [
+      ["indexes", tr("storageRebuildModeIndexes", "по индексам")],
+      ["hour-indexes", tr("storageRebuildModeHourIndexes", "по HourIndex")],
+      ["files", tr("storageRebuildModeFiles", "по файлам")]
+    ].forEach(([value, label]) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      select.appendChild(option);
+    });
+    select.value = storageVolumeRebuildMode(volume.id);
+
+    label.append(text, select);
     return label;
+  }
+
+  function storageVolumeRebuildMode(volumeId) {
+    const mode = state.storageCatalogRebuildModeByVolume.get(volumeId);
+    return ["indexes", "hour-indexes", "files"].includes(mode) ? mode : "indexes";
   }
 
   function storageHealth(summary) {
@@ -4383,7 +4398,7 @@
   function storageVolumeActionPayload(volumeId, action) {
     if (action === "rebuild-catalog") {
       return {
-        rebuildFromFiles: state.storageRebuildFromFilesByVolume.get(volumeId) === true
+        catalogRebuildMode: storageVolumeRebuildMode(volumeId)
       };
     }
 
@@ -13409,18 +13424,18 @@
           guarded(() => cancelStorageCatalogJob(cancelButton.dataset.storageCatalogJobCancel));
           return;
         }
-        if (event.target.closest("[data-storage-rebuild-from-files]")) return;
+        if (event.target.closest("[data-storage-rebuild-mode]")) return;
         const button = event.target.closest("[data-storage-volume-action]");
         if (!button) return;
         guarded(() => runStorageVolumeAction(button.dataset.storageVolumeId, button.dataset.storageVolumeAction));
       });
       els.storageVolumeList.addEventListener("change", (event) => {
         if (!(event.target instanceof Element)) return;
-        const rebuildFromFiles = event.target.closest("[data-storage-rebuild-from-files]");
-        if (!rebuildFromFiles) return;
-        state.storageRebuildFromFilesByVolume.set(
-          rebuildFromFiles.dataset.storageRebuildFromFiles,
-          rebuildFromFiles.checked
+        const rebuildMode = event.target.closest("[data-storage-rebuild-mode]");
+        if (!rebuildMode) return;
+        state.storageCatalogRebuildModeByVolume.set(
+          rebuildMode.dataset.storageRebuildMode,
+          rebuildMode.value
         );
       });
     }
