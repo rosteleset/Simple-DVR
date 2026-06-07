@@ -52,7 +52,13 @@ defmodule SesameDvr.Storage.HourIndexCache do
       now_ms = System.monotonic_time(:millisecond)
       ttl_ms = ttl_ms(opts)
 
-      put_present_delta(volume_id, hour_path, %{}, now_ms, ttl_ms, opts)
+      hour_index =
+        case latest_state(volume_id, hour_path, opts) do
+          {:present, cached_hour_index} when is_map(cached_hour_index) -> cached_hour_index
+          _missing_or_deleted -> %{}
+        end
+
+      put_present_delta(volume_id, hour_path, hour_index, now_ms, ttl_ms, opts)
     end
 
     :ok
@@ -651,16 +657,18 @@ defmodule SesameDvr.Storage.HourIndexCache do
            Map.get(hour_index, :camera) || Keyword.get(opts, :camera),
          hour_key when is_binary(hour_key) <-
            Map.get(hour_index, :hour_key) || Keyword.get(opts, :hour_key) do
-      entry = %{
-        state: :present,
-        volume_id: volume_id,
-        volume_root: volume_root(opts),
-        skip_volume_index?: Keyword.get(opts, :skip_volume_index, false),
-        camera: camera,
-        hour_key: hour_key,
-        hour_path: hour_path,
-        queued_ms: now_ms
-      }
+      entry =
+        %{
+          state: :present,
+          volume_id: volume_id,
+          volume_root: volume_root(opts),
+          skip_volume_index?: Keyword.get(opts, :skip_volume_index, false),
+          camera: camera,
+          hour_key: hour_key,
+          hour_path: hour_path,
+          queued_ms: now_ms
+        }
+        |> maybe_put_delta_hour_index(hour_index)
 
       put_delta_entry(volume_id, camera, hour_key, entry, now_ms, ttl_ms, opts)
     else
@@ -750,6 +758,26 @@ defmodule SesameDvr.Storage.HourIndexCache do
     |> Map.put(:generation, generation)
     |> Map.put(:queued_ms, queued_ms)
   end
+
+  defp maybe_put_delta_hour_index(entry, hour_index) when is_map(hour_index) do
+    case delta_hour_index(hour_index) do
+      hour_index when is_map(hour_index) -> Map.put(entry, :hour_index, hour_index)
+      nil -> entry
+    end
+  end
+
+  defp maybe_put_delta_hour_index(entry, _hour_index), do: entry
+
+  defp delta_hour_index(hour_index) when is_map(hour_index) do
+    hour_index
+    |> Map.drop([:segments])
+    |> case do
+      %{summary: summary} = compact when is_map(summary) -> compact
+      _missing_summary -> nil
+    end
+  end
+
+  defp delta_hour_index(_hour_index), do: nil
 
   defp camera_delta_sort_key(:oldest, key_tuple, entries, inserted_at_ms) do
     {oldest_entry_queued_ms(entries, inserted_at_ms), key_tuple}

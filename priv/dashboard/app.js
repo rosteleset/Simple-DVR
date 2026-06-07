@@ -1306,6 +1306,7 @@
       `${formatCount(queue.pendingCameras)} cameras`,
       queue.pendingUpserts != null ? `upserts ${formatCount(queue.pendingUpserts)}` : null,
       queue.pendingDeletes != null ? `deletes ${formatCount(queue.pendingDeletes)}` : null,
+      queue.deltaHourSnapshots != null ? `snapshots ${formatCount(queue.deltaHourSnapshots)}` : null,
       queue.oldestPendingAgeMs != null ? `oldest ${formatMs(queue.oldestPendingAgeMs)}` : null,
       queue.lastLagMs != null ? `lag ${formatMs(queue.lastLagMs)}` : null,
       materializerSliceAgeText(queue),

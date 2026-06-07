@@ -241,6 +241,7 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
                  hour_key: "2026/06/06/13",
                  hour_path: "segments/cam-b/2026/06/06/13",
                  generation: 1,
+                 summary: %{bytes: 10},
                  segments: []
                },
                io_volume: %{root: volume_root}
@@ -267,6 +268,25 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert [{^volume_id, "cam-b"}, {^volume_id, "cam-a"}] =
              HourIndexCache.camera_delta_keys(order: :oldest)
 
+    assert %{
+             generation: 1,
+             entries: [
+               %{
+                 generation: 1,
+                 hour_index:
+                   %{
+                     generation: 1,
+                     summary: %{bytes: 10}
+                   } = first_hour_index,
+                 queued_ms: first_queued_ms
+               }
+             ]
+           } =
+             HourIndexCache.camera_delta(volume_id, "cam-b")
+
+    refute Map.has_key?(first_hour_index, :segments)
+    assert is_integer(first_queued_ms)
+
     Process.sleep(5)
 
     assert :ok =
@@ -278,13 +298,32 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
                  hour_key: "2026/06/06/13",
                  hour_path: "segments/cam-b/2026/06/06/13",
                  generation: 2,
-                 segments: []
+                 summary: %{bytes: 20},
+                 segments: [%{path: "should-not-be-stored"}]
                },
                io_volume: %{root: volume_root}
              )
 
     assert [{^volume_id, "cam-b"}, {^volume_id, "cam-a"}] =
              HourIndexCache.camera_delta_keys(order: :oldest)
+
+    assert %{
+             generation: 2,
+             entries: [
+               %{
+                 generation: 2,
+                 hour_index:
+                   %{
+                     generation: 2,
+                     summary: %{bytes: 20}
+                   } = second_hour_index,
+                 queued_ms: ^first_queued_ms
+               }
+             ]
+           } =
+             HourIndexCache.camera_delta(volume_id, "cam-b")
+
+    refute Map.has_key?(second_hour_index, :segments)
 
     assert %{
              count: 2,

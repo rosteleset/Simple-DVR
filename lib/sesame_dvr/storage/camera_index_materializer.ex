@@ -116,6 +116,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       deleted_hours: 0,
       fallback_hour_reads: 0,
       fallback_hour_misses: 0,
+      delta_hour_snapshots: 0,
       last_flush_ms: 0,
       max_flush_ms: 0,
       flush_ms_total: 0,
@@ -257,6 +258,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       deletedHours: state.deleted_hours,
       fallbackHourReads: state.fallback_hour_reads,
       fallbackHourMisses: state.fallback_hour_misses,
+      deltaHourSnapshots: state.delta_hour_snapshots,
       lastFlushMs: state.last_flush_ms,
       maxFlushMs: state.max_flush_ms,
       flushMsTotal: state.flush_ms_total,
@@ -548,6 +550,18 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp current_hour_change(
+         %Volume{id: volume_id},
+         camera,
+         %{state: :present, hour_key: hour_key, hour_path: hour_path, hour_index: hour_index},
+         _opts
+       )
+       when is_binary(volume_id) and is_binary(camera) and is_binary(hour_key) and
+              is_binary(hour_path) and is_map(hour_index) do
+    {:ok, hour_upsert(camera, hour_key, hour_path, hour_index),
+     empty_apply_stats() |> Map.put(:delta_hour_snapshots, 1)}
+  end
+
+  defp current_hour_change(
          %Volume{id: volume_id} = volume,
          camera,
          %{state: :present, hour_key: hour_key, hour_path: hour_path} = entry,
@@ -692,6 +706,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     |> Map.update!(:deleted_hours, &(&1 + Map.get(stats, :deleted_hours, 0)))
     |> Map.update!(:fallback_hour_reads, &(&1 + Map.get(stats, :fallback_hour_reads, 0)))
     |> Map.update!(:fallback_hour_misses, &(&1 + Map.get(stats, :fallback_hour_misses, 0)))
+    |> Map.update!(:delta_hour_snapshots, &(&1 + Map.get(stats, :delta_hour_snapshots, 0)))
     |> Map.put(:last_flush_ms, elapsed_ms)
     |> Map.update!(:max_flush_ms, &max(&1, elapsed_ms))
     |> Map.update!(:flush_ms_total, &(&1 + elapsed_ms))
@@ -745,6 +760,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       deleted_hours: 0,
       fallback_hour_reads: 0,
       fallback_hour_misses: 0,
+      delta_hour_snapshots: 0,
       camera_index_load_last_ms: 0,
       camera_index_build_last_ms: 0,
       camera_index_encode_last_ms: 0,
@@ -764,6 +780,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       deleted_hours: sum_stat(left, right, :deleted_hours),
       fallback_hour_reads: sum_stat(left, right, :fallback_hour_reads),
       fallback_hour_misses: sum_stat(left, right, :fallback_hour_misses),
+      delta_hour_snapshots: sum_stat(left, right, :delta_hour_snapshots),
       camera_index_load_last_ms: Map.get(right, :camera_index_load_last_ms, 0),
       camera_index_build_last_ms: Map.get(right, :camera_index_build_last_ms, 0),
       camera_index_encode_last_ms: Map.get(right, :camera_index_encode_last_ms, 0),
