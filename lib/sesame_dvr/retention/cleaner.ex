@@ -24,8 +24,8 @@ defmodule SesameDvr.Retention.Cleaner do
 
   @day_ms 24 * 60 * 60 * 1_000
   @preview_file_regex ~r/^(\d{8})_(\d{4})_preview\.(?:mp4|jpg)$/
-  @default_max_expired_dirs_per_camera 24
-  @default_max_expired_files_per_camera 2_000
+  @default_max_expired_dirs_per_camera 5
+  @default_max_expired_files_per_camera 200
   @retention_catalog_cache_table :sesame_dvr_retention_catalog_cache
   @retention_catalog_cache_stats_key {__MODULE__, :retention_catalog_cache_stats}
   @retention_catalog_cache_counters [

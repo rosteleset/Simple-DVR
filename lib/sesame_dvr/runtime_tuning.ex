@@ -45,7 +45,7 @@ defmodule SesameDvr.RuntimeTuning do
       label: "Expired dirs per camera",
       type: :integer,
       min: 1,
-      default: 24,
+      default: 5,
       apply: :env
     },
     %{
@@ -53,7 +53,7 @@ defmodule SesameDvr.RuntimeTuning do
       label: "Expired files per camera",
       type: :integer,
       min: 1,
-      default: 2_000,
+      default: 200,
       apply: :env
     },
     %{
@@ -85,7 +85,7 @@ defmodule SesameDvr.RuntimeTuning do
       label: "Catch-up delay, ms",
       type: :integer,
       min: 1,
-      default: 30_000,
+      default: 5_000,
       apply: :env
     },
     %{
@@ -93,7 +93,7 @@ defmodule SesameDvr.RuntimeTuning do
       label: "Cursor catch-up delay, ms",
       type: :integer,
       min: 1,
-      default: 60_000,
+      default: 5_000,
       apply: :env
     },
     %{
@@ -117,7 +117,7 @@ defmodule SesameDvr.RuntimeTuning do
       label: "Backlog pause pending",
       type: :integer,
       min: 1,
-      default: 50_000,
+      default: 200,
       apply: :env
     },
     %{
@@ -125,7 +125,7 @@ defmodule SesameDvr.RuntimeTuning do
       label: "Backlog resume pending",
       type: :integer,
       min: 1,
-      default: 10_000,
+      default: 50,
       apply: :env
     },
     %{

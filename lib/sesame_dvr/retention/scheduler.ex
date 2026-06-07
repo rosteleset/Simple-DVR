@@ -15,8 +15,8 @@ defmodule SesameDvr.Retention.Scheduler do
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
 
-  @default_catchup_delay_ms 30_000
-  @default_cursor_catchup_delay_ms 60_000
+  @default_catchup_delay_ms 5_000
+  @default_cursor_catchup_delay_ms 5_000
   @default_startup_delay_ms 10_000
   @urgent_catchup_delay_ms 1_000
   @urgent_cursor_catchup_delay_ms 5_000
@@ -34,8 +34,8 @@ defmodule SesameDvr.Retention.Scheduler do
   # Archive retention can enter 1s catch-up loops under pressure. Timelapse
   # retention is much smaller and must not be re-planned on every archive tick.
   @default_timelapse_cleanup_interval_ms 300_000
-  @default_delete_backlog_pause_pending 50_000
-  @default_delete_backlog_resume_pending 10_000
+  @default_delete_backlog_pause_pending 200
+  @default_delete_backlog_resume_pending 50
   @default_delete_backlog_hard_pause_pending 250_000
   @default_delete_backlog_cursor_catchup_delay_ms 30_000
   @startup_random_cursor :startup_random
