@@ -17,6 +17,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_DRAIN_MS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_WORKERS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_TASKS_PER_WORKER",
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_DIRS_PER_WORKER",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_TASKS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_DIRS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_DIRS_PER_VOLUME",
@@ -61,11 +62,12 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              maxWorkers: 1,
              maxWorkersSource: "storage_volumes",
              maxTasksPerWorker: 256,
+             maxDirsPerWorker: 16,
              maxActiveDeleteTasks: 256,
              effectiveMaxOpsPerDrain: 256,
              maxActiveDirDeletes: 1,
              maxActiveDirDeletesPerVolume: 1,
-             effectiveMaxDirsPerDrain: 1,
+             effectiveMaxDirsPerDrain: 16,
              completedCacheTtlMs: 3_600_000,
              completedCacheMax: 200_000,
              completedCacheSize: 0,
@@ -236,11 +238,12 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              %{
                pending: pending,
                missingDirs: missing_dirs,
+               deletedDirs: deleted_dirs,
                missingDirIndexEnqueues: index_enqueues,
                completedCacheSize: completed_cache_size
              } = GenServer.call(pid, :stats, 5_000)
 
-             pending == 0 and missing_dirs == 1 and index_enqueues == 1 and
+             pending == 0 and missing_dirs == 0 and deleted_dirs == 1 and index_enqueues == 1 and
                completed_cache_size == 1
            end)
 
@@ -254,6 +257,71 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            end)
 
     refute_receive {:index_feedback, _changes}, 100
+  end
+
+  test "coalesces batched hour directory index feedback by volume and camera" do
+    parent = self()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_dir_feedback_batch_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    volume_root = Path.join(root, "volume-a")
+
+    paths = [
+      Path.join([volume_root, "segments", "cam-a", "2026", "04", "27", "10"]),
+      Path.join([volume_root, "segments", "cam-a", "2026", "04", "27", "11"]),
+      Path.join([volume_root, "segments", "cam-b", "2026", "04", "27", "10"])
+    ]
+
+    File.mkdir_p!(hd(paths))
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_workers: 1,
+         max_dirs_per_drain: 16,
+         max_dirs_per_worker: 16,
+         completed_cache_ttl_ms: 60_000,
+         completed_cache_max: 10,
+         index_feedback_fun: fn changes ->
+           send(parent, {:index_feedback, changes})
+           :ok
+         end}
+      )
+
+    Enum.each(paths, fn path ->
+      :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: path, bytes: :unknown}})
+    end)
+
+    send(pid, :drain)
+
+    assert_receive {:index_feedback,
+                    [
+                      %{
+                        volume: %{id: "volume-a", root: ^volume_root},
+                        deletes_by_camera: %{
+                          "cam-a" => ["2026/04/27/10", "2026/04/27/11"],
+                          "cam-b" => ["2026/04/27/10"]
+                        },
+                        upserts: %{}
+                      }
+                    ]},
+                   1_000
+
+    refute_receive {:index_feedback, _changes}, 100
+
+    assert wait_until(fn ->
+             %{
+               pending: pending,
+               deletedDirs: deleted_dirs,
+               missingDirs: missing_dirs,
+               missingDirIndexEnqueues: index_enqueues
+             } = GenServer.call(pid, :stats, 5_000)
+
+             pending == 0 and deleted_dirs == 3 and missing_dirs == 0 and index_enqueues == 3
+           end)
   end
 
   test "flushes missing-dir index feedback without cascading materializers" do
@@ -812,20 +880,20 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              activeFileDeletes: 0,
              activeDirDeletes: 1,
              maxActiveDirDeletes: 1,
-             effectiveMaxDirsPerDrain: 1
+             effectiveMaxDirsPerDrain: 4
            } = GenServer.call(pid, :stats, 5_000)
 
     send(worker_pid, release_ref)
 
-    assert wait_until(fn ->
-             %{pending: pending, queuedDeletes: queued_deletes, deletedDirs: deleted_dirs} =
-               GenServer.call(pid, :stats, 5_000)
-
-             pending == 1 and queued_deletes == 1 and deleted_dirs == 1
-           end)
-
-    send(pid, :drain)
     assert_receive {:delete_started, ^second, worker_pid}, 1_000
+
+    assert %{
+             pending: 1,
+             queuedDeletes: 0,
+             activeDeletes: 1,
+             deletedDirs: 1
+           } = GenServer.call(pid, :stats, 5_000)
+
     send(worker_pid, release_ref)
 
     assert wait_until(fn ->
@@ -1525,6 +1593,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_DRAIN_MS", "0")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_WORKERS", "3")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_TASKS_PER_WORKER", "44")
+    System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_DIRS_PER_WORKER", "5")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_TASKS", "88")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_DIRS", "2")
     System.put_env("SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_DIRS_PER_VOLUME", "3")
@@ -1546,6 +1615,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              maxDrainMs: 0,
              maxWorkers: 3,
              maxTasksPerWorker: 44,
+             maxDirsPerWorker: 5,
              maxActiveDeleteTasks: 88,
              effectiveMaxOpsPerDrain: 88,
              maxActiveDirDeletes: 2,

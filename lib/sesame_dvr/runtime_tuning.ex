@@ -18,6 +18,7 @@ defmodule SesameDvr.RuntimeTuning do
     "max_active_dirs" => 1,
     "max_active_dirs_per_volume" => 1,
     "max_tasks_per_worker" => 256,
+    "max_dirs_per_worker" => 16,
     "max_ops_per_drain" => 5_000,
     "max_dirs_per_drain" => 256,
     "max_drain_ms" => 2_000,
@@ -284,6 +285,15 @@ defmodule SesameDvr.RuntimeTuning do
       min: 1,
       state_key: :max_tasks_per_worker,
       stat_key: :maxTasksPerWorker,
+      apply: {:state, DeleteQueue}
+    },
+    %{
+      key: "max_dirs_per_worker",
+      label: "Dirs per worker",
+      type: :integer,
+      min: 1,
+      state_key: :max_dirs_per_worker,
+      stat_key: :maxDirsPerWorker,
       apply: {:state, DeleteQueue}
     },
     %{
@@ -578,6 +588,8 @@ defmodule SesameDvr.RuntimeTuning do
       "Лимит directory deletes на один volume. Защищает один диск от нескольких параллельных rm_rf(hour).",
     "deleteQueue.max_tasks_per_worker" =>
       "Сколько file tasks worker может забрать за один batch. Больше batch снижает scheduling overhead.",
+    "deleteQueue.max_dirs_per_worker" =>
+      "Сколько directory tasks одного volume dir-worker может забрать за один rm -rf batch. При max active dirs per volume больше 1 batch отключается, чтобы сохранить параллельные workers.",
     "deleteQueue.max_ops_per_drain" =>
       "Общий бюджет операций, которые drain может стартовать за один проход.",
     "deleteQueue.max_dirs_per_drain" =>
