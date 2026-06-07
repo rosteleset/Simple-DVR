@@ -460,6 +460,60 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute Map.has_key?(hours, hour_key)
   end
 
+  test "camera index materializer falls back to HourIndex summary when latest cache is missing",
+       %{
+         dvr_root: dvr_root
+       } do
+    assert :ok = CameraIndexMaterializer.flush()
+    HourIndexCache.clear()
+
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+    camera = "cam-cache-fallback-materializer"
+    hour_key = "2026/04/27/09"
+    hour_path = Path.join([volume.root, "segments", camera | String.split(hour_key, "/")])
+
+    File.mkdir_p!(hour_path)
+
+    first_ms = DateTime.to_unix(~U[2026-04-27 09:00:00Z], :millisecond)
+
+    for offset <- [0, 4_000, 8_000] do
+      File.write!(Path.join(hour_path, "#{first_ms + offset}.fmp4"), "segment")
+    end
+
+    assert {:ok, %{summary: %{count: 3}}} =
+             HourIndex.rebuild(camera, hour_key, hour_path,
+               hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
+               segment_duration: 4
+             )
+
+    HourIndexCache.clear()
+    before_stats = CameraIndexMaterializer.stats()
+
+    assert :ok =
+             CameraIndexMaterializer.enqueue(%{
+               volume: volume,
+               camera: camera,
+               delete_hours: [],
+               upserts: [%{camera: camera, hour_key: hour_key, hour_path: hour_path}]
+             })
+
+    assert :ok = CameraIndexMaterializer.flush()
+
+    after_stats = CameraIndexMaterializer.stats()
+
+    assert after_stats.fallbackHourReads - Map.get(before_stats, :fallbackHourReads, 0) == 1
+
+    assert after_stats.upsertedHours - Map.get(before_stats, :upsertedHours, 0) == 1
+
+    assert {:ok, %{hours: hours}} =
+             CameraIndex.load(volume, camera,
+               writer_id: HourIndex.writer_id_for_volume(volume),
+               validate_loaded_placements: false
+             )
+
+    assert [%{summary: %{count: 3}}] = Map.fetch!(hours, hour_key)
+  end
+
   test "startup cleanup after unclean restart enqueues tombstoned deletes", %{
     dvr_root: dvr_root
   } do

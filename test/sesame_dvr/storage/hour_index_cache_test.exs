@@ -138,6 +138,39 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert HourIndexCache.size() == 0
   end
 
+  test "reads max size from system env when app env is unset" do
+    old_env = System.get_env("SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_MAX_SIZE")
+    old_app_env = Application.fetch_env(:sesame_dvr, :storage_hour_index_cache_max_size)
+
+    on_exit(fn ->
+      restore_env("SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_MAX_SIZE", old_env)
+      restore_app_env(:storage_hour_index_cache_max_size, old_app_env)
+    end)
+
+    Application.delete_env(:sesame_dvr, :storage_hour_index_cache_max_size)
+    System.put_env("SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_MAX_SIZE", "1")
+
+    parent = self()
+
+    loader = fn path ->
+      fn ->
+        send(parent, {:loaded, path})
+        {:ok, %{path: path, segments: []}}
+      end
+    end
+
+    assert {:ok, %{path: "12"}} =
+             HourIndexCache.get_or_load("dvr-a", "segments/cam1/2026/05/09/12", 1, loader.("12"))
+
+    assert {:ok, %{path: "13"}} =
+             HourIndexCache.get_or_load("dvr-a", "segments/cam1/2026/05/09/13", 1, loader.("13"))
+
+    assert_receive {:loaded, "12"}
+    assert_receive {:loaded, "13"}
+    refute_receive {:loaded, _path}, 50
+    assert HourIndexCache.size() == 1
+  end
+
   test "tracks volume index pending cameras independently from applied camera deltas" do
     volume_id = "dvr-a"
     volume_root = "/archive-a"
@@ -194,4 +227,10 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert :ok = HourIndexCache.ack_volume_index_delta(volume_id, camera, 2)
     assert [] = HourIndexCache.volume_delta_keys()
   end
+
+  defp restore_env(key, nil), do: System.delete_env(key)
+  defp restore_env(key, value), do: System.put_env(key, value)
+
+  defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
+  defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)
 end

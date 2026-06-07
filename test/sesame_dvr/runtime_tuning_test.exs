@@ -15,6 +15,9 @@ defmodule SesameDvr.RuntimeTuningTest do
       "SESAME_DVR_RETENTION_VOLUME_CLEANUP_CONCURRENCY",
       "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_TTL_MS",
       "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE",
+      "SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_TTL_MS",
+      "SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_MAX_SIZE",
+      "SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_DELTA_MAX_SIZE",
       "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_ENABLED",
       "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_IDLE_MS",
       "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_SLICE_DELAY_MS",
@@ -31,6 +34,9 @@ defmodule SesameDvr.RuntimeTuningTest do
           :storage_camera_index_cache_ttl_ms,
           :storage_camera_index_cache_max_size,
           :storage_camera_index_cache_max_bytes,
+          :storage_hour_index_cache_ttl_ms,
+          :storage_hour_index_cache_max_size,
+          :storage_hour_index_cache_delta_max_size,
           :recording_status_cache_ttl_ms,
           :recording_status_cache_max_entries,
           :recording_status_cache_stale_dirty_ms,
@@ -325,9 +331,11 @@ defmodule SesameDvr.RuntimeTuningTest do
   test "reads app-env runtime tuning fields from system env when app env is unset" do
     Application.delete_env(:sesame_dvr, :retention_volume_cleanup_concurrency)
     Application.delete_env(:sesame_dvr, :storage_camera_index_cache_ttl_ms)
+    Application.delete_env(:sesame_dvr, :storage_hour_index_cache_ttl_ms)
 
     System.put_env("SESAME_DVR_RETENTION_VOLUME_CLEANUP_CONCURRENCY", "9")
     System.put_env("SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_TTL_MS", "22222")
+    System.put_env("SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_TTL_MS", "555000")
 
     snapshot = RuntimeTuning.snapshot()
 
@@ -336,6 +344,9 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert %{value: 22_222, source: "env"} =
              field(snapshot, "cameraIndexCache", "storage_camera_index_cache_ttl_ms")
+
+    assert %{value: 555_000, source: "env"} =
+             field(snapshot, "hourIndexCache", "storage_hour_index_cache_ttl_ms")
 
     assert {:ok, snapshot} =
              RuntimeTuning.update(%{
@@ -452,6 +463,35 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert %{value: 65_432_100, source: "runtime_app_env"} =
              field(snapshot, "cameraIndexCache", "storage_camera_index_cache_max_bytes")
+
+    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
+    refute reset_snapshot.resetAvailable
+  end
+
+  test "patches HourIndex cache app env settings" do
+    assert {:ok, snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "hourIndexCache" => %{
+                   "storage_hour_index_cache_ttl_ms" => "345000",
+                   "storage_hour_index_cache_max_size" => 4_096,
+                   "storage_hour_index_cache_delta_max_size" => 98_765
+                 }
+               }
+             })
+
+    assert Application.get_env(:sesame_dvr, :storage_hour_index_cache_ttl_ms) == 345_000
+    assert Application.get_env(:sesame_dvr, :storage_hour_index_cache_max_size) == 4_096
+    assert Application.get_env(:sesame_dvr, :storage_hour_index_cache_delta_max_size) == 98_765
+
+    assert %{value: 345_000, source: "runtime_app_env"} =
+             field(snapshot, "hourIndexCache", "storage_hour_index_cache_ttl_ms")
+
+    assert %{value: 4_096, source: "runtime_app_env"} =
+             field(snapshot, "hourIndexCache", "storage_hour_index_cache_max_size")
+
+    assert %{value: 98_765, source: "runtime_app_env"} =
+             field(snapshot, "hourIndexCache", "storage_hour_index_cache_delta_max_size")
 
     assert {:ok, reset_snapshot} = RuntimeTuning.reset()
     refute reset_snapshot.resetAvailable

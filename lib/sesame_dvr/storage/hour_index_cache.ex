@@ -1,12 +1,14 @@
 defmodule SesameDvr.Storage.HourIndexCache do
   @moduledoc false
 
+  alias SesameDvr.RuntimeEnv
+
   @table :sesame_dvr_storage_hour_index_cache
   @delta_table :sesame_dvr_storage_hour_index_cache_camera_delta
   @volume_delta_table :sesame_dvr_storage_hour_index_cache_volume_delta
-  @default_max_size 128
-  @default_delta_max_size 8_192
-  @default_ttl_ms 60_000
+  @default_max_size 2_048
+  @default_delta_max_size 65_536
+  @default_ttl_ms 300_000
 
   def get_or_load(volume_id, hour_path, generation, loader, opts \\ [])
       when is_binary(volume_id) and is_binary(hour_path) and is_function(loader, 0) do
@@ -456,7 +458,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
   defp max_size(opts) do
     opts
     |> Keyword.get_lazy(:hour_index_cache_max_size, fn ->
-      Application.get_env(:sesame_dvr, :storage_hour_index_cache_max_size, @default_max_size)
+      RuntimeEnv.app_env_int(:storage_hour_index_cache_max_size, @default_max_size, 0)
     end)
     |> normalize_max_size()
   end
@@ -467,7 +469,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
   defp ttl_ms(opts) do
     opts
     |> Keyword.get_lazy(:hour_index_cache_ttl_ms, fn ->
-      Application.get_env(:sesame_dvr, :storage_hour_index_cache_ttl_ms, @default_ttl_ms)
+      RuntimeEnv.app_env_int(:storage_hour_index_cache_ttl_ms, @default_ttl_ms, 0)
     end)
     |> normalize_ttl_ms()
   end
@@ -478,8 +480,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
   defp delta_max_size(opts) do
     opts
     |> Keyword.get_lazy(:hour_index_cache_delta_max_size, fn ->
-      Application.get_env(
-        :sesame_dvr,
+      RuntimeEnv.app_env_int(
         :storage_hour_index_cache_delta_max_size,
         max(max_size(opts), @default_delta_max_size)
       )
