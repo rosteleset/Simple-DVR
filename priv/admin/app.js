@@ -235,6 +235,7 @@
     orphanArchivesStatus: null,
     storageStatus: null,
     storageConfigBusy: false,
+    storageConfigDirty: false,
     storageVolumeBusy: null,
     storageVolumeEditId: null,
     storageRebuildFromFilesByVolume: new Map(),
@@ -2445,16 +2446,10 @@
 
   async function saveStorageConfig(event) {
     event.preventDefault();
-    const storage = currentStorageConfig();
-    storage.mode = els.storageModeSelect ? els.storageModeSelect.value : storage.mode;
-    storage.requireMountpoints = Boolean(els.storageRequireMountpointsCheck && els.storageRequireMountpointsCheck.checked);
-    storage.writePolicy = normalizeStorageWritePolicy({
-      type: els.storagePolicyTypeSelect ? els.storagePolicyTypeSelect.value : "single",
-      scope: els.storagePolicyScopeSelect ? els.storagePolicyScopeSelect.value : "camera",
-      volumeId: els.storagePolicyVolumeSelect ? els.storagePolicyVolumeSelect.value : "",
-      fallback: els.storagePolicyFallbackSelect ? els.storagePolicyFallbackSelect.value || null : null
-    }, storage.volumes);
+    const storage = storageConfigWithControlValues(currentStorageConfig(), true);
     await persistStorageConfig(storage, tr("storageConfigSaved", "Настройки хранилища сохранены"));
+    state.storageConfigDirty = false;
+    renderStorageVolumes();
   }
 
   async function saveStorageVolume(event) {
@@ -2759,7 +2754,7 @@
   }
 
   function renderStorageConfigControls() {
-    const storage = currentStorageConfig();
+    const storage = storageConfigWithControlValues(currentStorageConfig(), state.storageConfigDirty);
     const volumes = storage.volumes;
     const writePolicy = normalizeStorageWritePolicy(storage.writePolicy, volumes);
 
@@ -2884,6 +2879,35 @@
       volumes: normalizedVolumes,
       writePolicy: normalizeStorageWritePolicy(storage.writePolicy || {}, normalizedVolumes)
     };
+  }
+
+  function storageConfigWithControlValues(storage, force) {
+    if (!force) return storage;
+    const volumes = storage.volumes;
+
+    return {
+      ...storage,
+      mode: els.storageModeSelect ? els.storageModeSelect.value : storage.mode,
+      requireMountpoints: Boolean(
+        els.storageRequireMountpointsCheck && els.storageRequireMountpointsCheck.checked
+      ),
+      writePolicy: normalizeStorageWritePolicy(
+        {
+          type: els.storagePolicyTypeSelect ? els.storagePolicyTypeSelect.value : storage.writePolicy.type,
+          scope: els.storagePolicyScopeSelect ? els.storagePolicyScopeSelect.value : storage.writePolicy.scope,
+          volumeId: els.storagePolicyVolumeSelect ? els.storagePolicyVolumeSelect.value : storage.writePolicy.volumeId,
+          fallback: els.storagePolicyFallbackSelect
+            ? els.storagePolicyFallbackSelect.value || null
+            : storage.writePolicy.fallback
+        },
+        volumes
+      )
+    };
+  }
+
+  function markStorageConfigDirty() {
+    if (state.storageConfigBusy) return;
+    state.storageConfigDirty = true;
   }
 
   function defaultStorageVolumeConfig() {
@@ -13322,6 +13346,7 @@
       els.refreshStorageVolumes.addEventListener("click", () => guarded(loadStorageVolumes));
     }
     if (els.storageConfigForm) {
+      els.storageConfigForm.addEventListener("change", markStorageConfigDirty);
       els.storageConfigForm.addEventListener("submit", (event) => guarded(() => saveStorageConfig(event)));
     }
     if (els.storageVolumeForm) {
