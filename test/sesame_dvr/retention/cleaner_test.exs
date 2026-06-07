@@ -835,7 +835,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert retention_catalog_hour_cache_names(volume) == ["cam-catalog-hour-cache-2"]
   end
 
-  test "tracks retention catalog changed hour cache without caching full CameraIndex", %{
+  test "reuses retention camera workset without reloading CameraIndex", %{
     dvr_root: dvr_root
   } do
     old_catalog_ttl = Application.get_env(:sesame_dvr, :retention_catalog_cache_ttl_ms)
@@ -881,15 +881,17 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert first_stats.camera.hits >= 1
     assert first_stats.hours.empty >= 1
     assert first_stats.loadOk >= 1
-    assert first_stats.cameraEntries == 0
+    assert first_stats.cameraEntries == 1
     assert first_stats.hourEntries == 1
     assert first_stats.memoryBytes > 0
+    assert retention_catalog_camera_workset_names(volume) == [camera.name]
 
     second = cleanup_with_report(config, now_ms)
 
     assert %{changed_hours: 0, deleted_files: 0} = second
 
     second_stats = Cleaner.retention_catalog_cache_stats()
+    assert second_stats.loadOk == first_stats.loadOk
     assert second_stats.summaryHit > first_stats.summaryHit
     assert second_stats.hoursLookupHit > first_stats.hoursLookupHit
     assert second_stats.hoursHit > first_stats.hoursHit
@@ -1711,6 +1713,21 @@ defmodule SesameDvr.Retention.CleanerTest do
         |> :ets.match_object({{:hour, key, :_, :_}, :_})
         |> Enum.map(fn {{:hour, ^key, camera_name, _hour_key}, _entry} -> camera_name end)
         |> Enum.uniq()
+        |> Enum.sort()
+    end
+  end
+
+  defp retention_catalog_camera_workset_names(%Volume{} = volume) do
+    key = {volume.id, volume.root}
+
+    case :ets.whereis(:sesame_dvr_retention_catalog_cache) do
+      :undefined ->
+        []
+
+      table ->
+        table
+        |> :ets.match({{:camera, key, :"$1"}, {:hours, :_, :_}})
+        |> Enum.map(fn [camera_name] -> camera_name end)
         |> Enum.sort()
     end
   end
