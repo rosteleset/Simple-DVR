@@ -23,40 +23,9 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   def put_latest(volume_id, hour_path, hour_index, opts)
       when is_binary(volume_id) and is_binary(hour_path) and is_map(hour_index) do
-    if latest_cache_enabled?(opts) do
-      table = ensure_table()
+    if delta_cache_enabled?(opts) do
       now_ms = System.monotonic_time(:millisecond)
       ttl_ms = ttl_ms(opts)
-
-      case maybe_insert_latest(table, volume_id, hour_path, hour_index, now_ms) do
-        :inserted ->
-          put_present_delta(volume_id, hour_path, hour_index, now_ms, ttl_ms, opts)
-
-        :skipped ->
-          :ok
-      end
-
-      prune_if_over_size(table, now_ms, ttl_ms, max_size(opts))
-    end
-
-    :ok
-  end
-
-  def put_latest(_volume_id, _hour_path, _hour_index, _opts), do: :ok
-
-  def mark_latest_present(volume_id, hour_path, opts \\ [])
-
-  def mark_latest_present(volume_id, hour_path, opts)
-      when is_binary(volume_id) and is_binary(hour_path) do
-    if latest_cache_enabled?(opts) do
-      now_ms = System.monotonic_time(:millisecond)
-      ttl_ms = ttl_ms(opts)
-
-      hour_index =
-        case latest_state(volume_id, hour_path, opts) do
-          {:present, cached_hour_index} when is_map(cached_hour_index) -> cached_hour_index
-          _missing_or_deleted -> %{}
-        end
 
       put_present_delta(volume_id, hour_path, hour_index, now_ms, ttl_ms, opts)
     end
@@ -64,21 +33,19 @@ defmodule SesameDvr.Storage.HourIndexCache do
     :ok
   end
 
-  def mark_latest_present(_volume_id, _hour_path, _opts), do: :ok
+  def put_latest(_volume_id, _hour_path, _hour_index, _opts), do: :ok
 
   def mark_latest_deleted(volume_id, hour_path, opts \\ [])
 
   def mark_latest_deleted(volume_id, hour_path, opts)
       when is_binary(volume_id) and is_binary(hour_path) do
-    if latest_cache_enabled?(opts) do
-      table = ensure_table()
+    drop_cached_hour_indexes(volume_id, hour_path)
+
+    if delta_cache_enabled?(opts) do
       now_ms = System.monotonic_time(:millisecond)
       ttl_ms = ttl_ms(opts)
 
-      drop_old_generations(table, volume_id, hour_path)
-      :ets.insert(table, {latest_key(volume_id, hour_path), :deleted, now_ms})
       put_deleted_delta(volume_id, hour_path, now_ms, ttl_ms, opts)
-      prune_if_over_size(table, now_ms, ttl_ms, max_size(opts))
     end
 
     :ok
@@ -86,37 +53,8 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   def mark_latest_deleted(_volume_id, _hour_path, _opts), do: :ok
 
-  def latest_state(volume_id, hour_path, opts \\ [])
-
-  def latest_state(volume_id, hour_path, opts)
-      when is_binary(volume_id) and is_binary(hour_path) do
-    if latest_cache_enabled?(opts) do
-      table = ensure_table()
-      now_ms = System.monotonic_time(:millisecond)
-      key = latest_key(volume_id, hour_path)
-      ttl_ms = ttl_ms(opts)
-
-      case :ets.lookup(table, key) do
-        [{^key, {:present, hour_index}, inserted_at_ms}]
-        when now_ms - inserted_at_ms <= ttl_ms ->
-          {:present, hour_index}
-
-        [{^key, :deleted, inserted_at_ms}] when now_ms - inserted_at_ms <= ttl_ms ->
-          :deleted
-
-        _miss_or_expired ->
-          :ets.delete(table, key)
-          :miss
-      end
-    else
-      :miss
-    end
-  end
-
-  def latest_state(_volume_id, _hour_path, _opts), do: :miss
-
   def camera_delta_keys(opts \\ []) do
-    if latest_cache_enabled?(opts) do
+    if delta_cache_enabled?(opts) do
       table = ensure_delta_table()
       now_ms = System.monotonic_time(:millisecond)
       ttl_ms = ttl_ms(opts)
@@ -155,7 +93,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
   def camera_delta_key_age_stats(keys, opts \\ [])
 
   def camera_delta_key_age_stats(keys, opts) when is_list(keys) do
-    if latest_cache_enabled?(opts) do
+    if delta_cache_enabled?(opts) do
       table = ensure_delta_table()
       now_ms = System.monotonic_time(:millisecond)
       ttl_ms = ttl_ms(opts)
@@ -201,7 +139,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   def camera_delta(volume_id, camera, opts)
       when is_binary(volume_id) and is_binary(camera) do
-    if latest_cache_enabled?(opts) do
+    if delta_cache_enabled?(opts) do
       table = ensure_delta_table()
       key = camera_delta_key(volume_id, camera)
       now_ms = System.monotonic_time(:millisecond)
@@ -231,18 +169,24 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   def ack_camera_delta(volume_id, camera, generation, opts)
       when is_binary(volume_id) and is_binary(camera) and is_integer(generation) do
-    if latest_cache_enabled?(opts) do
+    if delta_cache_enabled?(opts) do
       table = ensure_delta_table()
       key = camera_delta_key(volume_id, camera)
 
       case :ets.lookup(table, key) do
         [{^key, delta, inserted_at_ms}] ->
           applied_generation = max(delta_applied_generation(delta), generation)
+          entries = pending_entries_after_ack(delta_entries(delta), applied_generation)
 
-          :ets.insert(
-            table,
-            {key, %{delta | applied_generation: applied_generation}, inserted_at_ms}
-          )
+          if map_size(entries) == 0 do
+            :ets.delete(table, key)
+          else
+            :ets.insert(
+              table,
+              {key, %{delta | applied_generation: applied_generation, entries: entries},
+               inserted_at_ms}
+            )
+          end
 
         _miss ->
           :ok
@@ -258,7 +202,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   def mark_volume_index_pending(volume_id, camera, volume_root, opts)
       when is_binary(volume_id) and is_binary(camera) do
-    if latest_cache_enabled?(opts) do
+    if delta_cache_enabled?(opts) do
       table = ensure_volume_delta_table()
       key = volume_delta_key(volume_id, camera)
       now_ms = System.monotonic_time(:millisecond)
@@ -289,7 +233,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
   def mark_volume_index_pending(_volume_id, _camera, _volume_root, _opts), do: :ok
 
   def volume_delta_keys(opts \\ []) do
-    if latest_cache_enabled?(opts) do
+    if delta_cache_enabled?(opts) do
       table = ensure_volume_delta_table()
       now_ms = System.monotonic_time(:millisecond)
       ttl_ms = ttl_ms(opts)
@@ -315,7 +259,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   def ack_volume_index_delta(volume_id, camera, generation, opts)
       when is_binary(volume_id) and is_binary(camera) and is_integer(generation) do
-    if latest_cache_enabled?(opts) do
+    if delta_cache_enabled?(opts) do
       table = ensure_volume_delta_table()
       key = volume_delta_key(volume_id, camera)
 
@@ -336,7 +280,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
   def ack_volume_index_delta(_volume_id, _camera, _generation, _opts), do: :ok
 
   def volume_delta_stats(opts \\ []) do
-    if latest_cache_enabled?(opts) do
+    if delta_cache_enabled?(opts) do
       table = ensure_volume_delta_table()
       now_ms = System.monotonic_time(:millisecond)
       ttl_ms = ttl_ms(opts)
@@ -381,7 +325,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
   end
 
   def camera_delta_stats(opts \\ []) do
-    if latest_cache_enabled?(opts) do
+    if delta_cache_enabled?(opts) do
       table = ensure_delta_table()
       now_ms = System.monotonic_time(:millisecond)
       ttl_ms = ttl_ms(opts)
@@ -478,31 +422,8 @@ defmodule SesameDvr.Storage.HourIndexCache do
     Keyword.get(opts, :hour_index_cache, true) and max_size(opts) > 0 and ttl_ms(opts) > 0
   end
 
-  defp latest_cache_enabled?(opts) do
-    Keyword.get(opts, :hour_index_cache, true) and max_size(opts) > 0 and ttl_ms(opts) > 0
-  end
-
-  defp latest_key(volume_id, hour_path), do: {:latest, volume_id, hour_path}
-
-  defp maybe_insert_latest(table, volume_id, hour_path, hour_index, now_ms) do
-    key = latest_key(volume_id, hour_path)
-
-    if latest_newer?(table, key, hour_index) do
-      :skipped
-    else
-      :ets.insert(table, {key, {:present, hour_index}, now_ms})
-      :inserted
-    end
-  end
-
-  defp latest_newer?(table, key, hour_index) do
-    case :ets.lookup(table, key) do
-      [{^key, {:present, existing}, _inserted_at_ms}] ->
-        newer_generation?(existing, hour_index)
-
-      _miss_or_deleted ->
-        false
-    end
+  defp delta_cache_enabled?(opts) do
+    Keyword.get(opts, :hour_index_cache, true) and delta_max_size(opts) > 0 and ttl_ms(opts) > 0
   end
 
   defp newer_generation?(existing, incoming) when is_map(existing) and is_map(incoming) do
@@ -512,6 +433,8 @@ defmodule SesameDvr.Storage.HourIndexCache do
     is_integer(existing_generation) and
       (not is_integer(incoming_generation) or existing_generation > incoming_generation)
   end
+
+  defp newer_generation?(_existing, _incoming), do: false
 
   defp max_size(opts) do
     opts
@@ -610,6 +533,13 @@ defmodule SesameDvr.Storage.HourIndexCache do
     :ets.match_delete(table, {{volume_id, hour_path, :_}, :_, :_})
   end
 
+  defp drop_cached_hour_indexes(volume_id, hour_path) do
+    case :ets.whereis(@table) do
+      :undefined -> :ok
+      table -> drop_old_generations(table, volume_id, hour_path)
+    end
+  end
+
   defp prune_if_over_size(table, now_ms, ttl_ms, max_size)
        when is_integer(max_size) and max_size > 0 do
     # Direct lookups already reject expired entries. Full-table pruning is kept
@@ -700,6 +630,17 @@ defmodule SesameDvr.Storage.HourIndexCache do
     table = ensure_delta_table()
     key = camera_delta_key(volume_id, camera)
 
+    case delta_for_entry(table, key, hour_key, entry, now_ms, ttl_ms) do
+      {:ok, delta} ->
+        :ets.insert(table, {key, delta, now_ms})
+        prune_if_over_size(table, now_ms, ttl_ms, delta_max_size(opts))
+
+      :skip ->
+        :ok
+    end
+  end
+
+  defp delta_for_entry(table, key, hour_key, entry, now_ms, ttl_ms) do
     delta =
       case :ets.lookup(table, key) do
         [{^key, existing, inserted_at_ms}] ->
@@ -710,20 +651,24 @@ defmodule SesameDvr.Storage.HourIndexCache do
               entries: %{hour_key => Map.put(entry, :generation, 1)}
             }
           else
-            generation = delta_generation(existing) + 1
-            entries = delta_entries(existing)
-            entry = merge_delta_entry(existing, entries, hour_key, entry, generation)
+            if newer_pending_entry?(existing, hour_key, entry) do
+              :skip
+            else
+              generation = delta_generation(existing) + 1
+              entries = delta_entries(existing)
+              entry = merge_delta_entry(existing, entries, hour_key, entry, generation)
 
-            %{
-              existing
-              | generation: generation,
-                entries:
-                  Map.put(
-                    entries,
-                    hour_key,
-                    entry
-                  )
-            }
+              %{
+                existing
+                | generation: generation,
+                  entries:
+                    Map.put(
+                      entries,
+                      hour_key,
+                      entry
+                    )
+              }
+            end
           end
 
         _miss_or_expired ->
@@ -734,8 +679,19 @@ defmodule SesameDvr.Storage.HourIndexCache do
           }
       end
 
-    :ets.insert(table, {key, delta, now_ms})
-    prune_if_over_size(table, now_ms, ttl_ms, delta_max_size(opts))
+    case delta do
+      :skip -> :skip
+      delta -> {:ok, delta}
+    end
+  end
+
+  defp newer_pending_entry?(delta, hour_key, entry) do
+    existing_entry =
+      delta
+      |> delta_entries()
+      |> Map.get(hour_key)
+
+    newer_generation?(Map.get(existing_entry || %{}, :hour_index), Map.get(entry, :hour_index))
   end
 
   defp camera_delta_key(volume_id, camera), do: {:camera_delta, volume_id, camera}
@@ -859,6 +815,14 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   defp delta_entries(delta) when is_map(delta), do: Map.get(delta, :entries, %{})
   defp delta_entries(_delta), do: %{}
+
+  defp pending_entries_after_ack(entries, applied_generation) when is_map(entries) do
+    entries
+    |> Enum.reject(fn {_hour_key, entry} ->
+      Map.get(entry, :generation, 0) <= applied_generation
+    end)
+    |> Map.new()
+  end
 
   defp pending_delta_entries(delta, true) do
     delta

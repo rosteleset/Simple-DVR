@@ -379,7 +379,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert %{deletedBytes: 16} = DiskFlowMetrics.counters()
   end
 
-  test "camera index materializer uses shared latest hour cache state", %{dvr_root: dvr_root} do
+  test "camera index materializer uses cached HourIndex summaries", %{dvr_root: dvr_root} do
     assert :ok = CameraIndexMaterializer.flush()
     HourIndexCache.clear()
 
@@ -387,23 +387,19 @@ defmodule SesameDvr.Retention.CleanerTest do
     camera = "cam-cache-materializer"
     hour_key = "2026/04/27/09"
     hour_path = Path.join([volume.root, "segments", camera | String.split(hour_key, "/")])
-    writer_id = "#{HourIndex.writer_id_for_volume(volume)}-retention-test"
+    writer_id = HourIndex.writer_id_for_volume(volume)
 
     stale_summary = hour_summary(1, 100, 1_777_281_000_000)
     fresh_summary = hour_summary(2, 200, 1_777_281_004_000)
 
     File.mkdir_p!(hour_path)
-    HourIndexCache.put_latest(volume.id, hour_path, stale_summary)
 
-    assert :ok =
-             CameraIndexMaterializer.enqueue(%{
-               volume: volume,
-               camera: camera,
-               writer_id: writer_id,
-               hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
-               delete_hours: [],
-               upserts: [%{camera: camera, hour_key: hour_key, hour_path: hour_path}]
-             })
+    HourIndexCache.put_latest(
+      volume.id,
+      hour_path,
+      Map.merge(stale_summary, %{camera: camera, hour_key: hour_key, hour_path: hour_path}),
+      io_volume: volume
+    )
 
     assert :ok = CameraIndexMaterializer.flush()
 
@@ -415,17 +411,12 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert [%{summary: %{count: 1}}] = Map.fetch!(hours, hour_key)
 
-    HourIndexCache.put_latest(volume.id, hour_path, fresh_summary)
-
-    assert :ok =
-             CameraIndexMaterializer.enqueue(%{
-               volume: volume,
-               camera: camera,
-               writer_id: writer_id,
-               hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
-               delete_hours: [],
-               upserts: [%{camera: camera, hour_key: hour_key, hour_path: hour_path}]
-             })
+    HourIndexCache.put_latest(
+      volume.id,
+      hour_path,
+      Map.merge(fresh_summary, %{camera: camera, hour_key: hour_key, hour_path: hour_path}),
+      io_volume: volume
+    )
 
     assert :ok = CameraIndexMaterializer.flush()
 
@@ -437,17 +428,11 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert [%{summary: %{count: 2}}] = Map.fetch!(hours, hour_key)
 
-    HourIndexCache.mark_latest_deleted(volume.id, hour_path)
-
-    assert :ok =
-             CameraIndexMaterializer.enqueue(%{
-               volume: volume,
-               camera: camera,
-               writer_id: writer_id,
-               hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
-               delete_hours: [],
-               upserts: [%{camera: camera, hour_key: hour_key, hour_path: hour_path}]
-             })
+    HourIndexCache.mark_latest_deleted(volume.id, hour_path,
+      camera: camera,
+      hour_key: hour_key,
+      io_volume: volume
+    )
 
     assert :ok = CameraIndexMaterializer.flush()
 
@@ -460,7 +445,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute Map.has_key?(hours, hour_key)
   end
 
-  test "camera index materializer falls back to HourIndex summary when latest cache is missing",
+  test "camera index materializer ignores upserts without cached HourIndex summary",
        %{
          dvr_root: dvr_root
        } do
@@ -501,17 +486,17 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     after_stats = CameraIndexMaterializer.stats()
 
-    assert after_stats.fallbackHourReads - Map.get(before_stats, :fallbackHourReads, 0) == 1
+    assert after_stats.fallbackHourReads - Map.get(before_stats, :fallbackHourReads, 0) == 0
 
-    assert after_stats.upsertedHours - Map.get(before_stats, :upsertedHours, 0) == 1
+    assert after_stats.missingHourSummaries - Map.get(before_stats, :missingHourSummaries, 0) == 0
 
-    assert {:ok, %{hours: hours}} =
+    assert after_stats.upsertedHours - Map.get(before_stats, :upsertedHours, 0) == 0
+
+    assert :error =
              CameraIndex.load(volume, camera,
                writer_id: HourIndex.writer_id_for_volume(volume),
                validate_loaded_placements: false
              )
-
-    assert [%{summary: %{count: 3}}] = Map.fetch!(hours, hour_key)
   end
 
   test "startup cleanup after unclean restart enqueues tombstoned deletes", %{

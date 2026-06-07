@@ -10,7 +10,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DiskIoScheduler
-  alias SesameDvr.FallbackJournal
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
@@ -21,6 +20,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   @retry_delay_ms 5_000
   @slice_delay_ms 250
   @max_cameras_per_slice 100
+  @apply_ms_sample_limit 2_048
   @stats_table __MODULE__.Stats
   @stats_key :latest
 
@@ -117,6 +117,14 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       fallback_hour_reads: 0,
       fallback_hour_misses: 0,
       delta_hour_snapshots: 0,
+      missing_hour_summaries: 0,
+      camera_index_apply_last_ms: 0,
+      camera_index_apply_p50_ms: 0,
+      camera_index_apply_p95_ms: 0,
+      camera_index_apply_max_ms: 0,
+      camera_index_apply_ms_total: 0,
+      camera_index_apply_samples: [],
+      camera_index_apply_sample_count: 0,
       last_flush_ms: 0,
       max_flush_ms: 0,
       flush_ms_total: 0,
@@ -259,6 +267,13 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       fallbackHourReads: state.fallback_hour_reads,
       fallbackHourMisses: state.fallback_hour_misses,
       deltaHourSnapshots: state.delta_hour_snapshots,
+      missingHourSummaries: state.missing_hour_summaries,
+      cameraIndexApplyMs: state.camera_index_apply_last_ms,
+      cameraIndexApplyP50Ms: state.camera_index_apply_p50_ms,
+      cameraIndexApplyP95Ms: state.camera_index_apply_p95_ms,
+      cameraIndexApplyMaxMs: state.camera_index_apply_max_ms,
+      cameraIndexApplyTotalMs: state.camera_index_apply_ms_total,
+      cameraIndexApplySamples: state.camera_index_apply_sample_count,
       lastFlushMs: state.last_flush_ms,
       maxFlushMs: state.max_flush_ms,
       flushMsTotal: state.flush_ms_total,
@@ -416,6 +431,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
         {:ok, empty_apply_stats()}
 
       true ->
+        started_ms = monotonic_ms()
+
         DiskIoScheduler.run(
           :camera_index_materializer,
           volume,
@@ -424,7 +441,16 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
         )
         |> case do
           {:ok, stats} ->
-            stats = maybe_enqueue_volume_delta(volume, camera, delta, stats)
+            apply_ms = elapsed_ms(started_ms)
+
+            stats =
+              stats
+              |> Map.update(:camera_index_apply_ms_samples, [apply_ms], fn samples ->
+                [apply_ms | List.wrap(samples)]
+              end)
+              |> Map.put(:camera_index_apply_last_ms, apply_ms)
+              |> then(&maybe_enqueue_volume_delta(volume, camera, delta, &1))
+
             :ok = HourIndexCache.ack_camera_delta(volume_id, camera, delta.generation)
             {:ok, stats}
 
@@ -510,12 +536,10 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp current_hour_changes(%Volume{} = volume, camera, entries) when is_list(entries) do
-    opts = hour_index_summary_opts(volume)
-
     Enum.reduce_while(entries, {:ok, [], MapSet.new(), empty_apply_stats()}, fn entry,
                                                                                 {:ok, upserts,
                                                                                  deletes, stats} ->
-      case current_hour_change(volume, camera, entry, opts) do
+      case current_hour_change(volume, camera, entry) do
         {:ok, upsert, change_stats} ->
           {:cont, {:ok, [upsert | upserts], deletes, merge_apply_stats(stats, change_stats)}}
 
@@ -525,9 +549,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
         {:skip, change_stats} ->
           {:cont, {:ok, upserts, deletes, merge_apply_stats(stats, change_stats)}}
-
-        {:error, reason} ->
-          {:halt, {:error, reason}}
       end
     end)
     |> case do
@@ -542,8 +563,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   defp current_hour_change(
          %Volume{id: volume_id},
          camera,
-         %{state: :deleted, hour_key: hour_key},
-         _opts
+         %{state: :deleted, hour_key: hour_key}
        )
        when is_binary(volume_id) and is_binary(camera) and is_binary(hour_key) do
     {:deleted, hour_key, empty_apply_stats()}
@@ -552,8 +572,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   defp current_hour_change(
          %Volume{id: volume_id},
          camera,
-         %{state: :present, hour_key: hour_key, hour_path: hour_path, hour_index: hour_index},
-         _opts
+         %{state: :present, hour_key: hour_key, hour_path: hour_path, hour_index: hour_index}
        )
        when is_binary(volume_id) and is_binary(camera) and is_binary(hour_key) and
               is_binary(hour_path) and is_map(hour_index) do
@@ -562,85 +581,17 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp current_hour_change(
-         %Volume{id: volume_id} = volume,
+         %Volume{id: volume_id},
          camera,
-         %{state: :present, hour_key: hour_key, hour_path: hour_path} = entry,
-         opts
+         %{state: :present, hour_key: hour_key, hour_path: hour_path}
        )
        when is_binary(volume_id) and is_binary(camera) and is_binary(hour_key) and
               is_binary(hour_path) do
-    case HourIndexCache.latest_state(volume_id, hour_path, opts) do
-      {:present, hour_index} ->
-        {:ok, hour_upsert(camera, hour_key, hour_path, hour_index), empty_apply_stats()}
-
-      :deleted ->
-        {:deleted, hour_key, empty_apply_stats()}
-
-      :miss ->
-        fallback_current_hour_change(volume, camera, entry, opts)
-    end
+    {:skip, empty_apply_stats() |> Map.put(:missing_hour_summaries, 1)}
   end
 
-  defp current_hour_change(_volume, _camera, _entry, _opts),
+  defp current_hour_change(_volume, _camera, _entry),
     do: {:skip, empty_apply_stats()}
-
-  defp fallback_current_hour_change(
-         %Volume{id: volume_id} = volume,
-         camera,
-         %{hour_key: hour_key, hour_path: hour_path},
-         opts
-       ) do
-    case HourIndex.load_summary(hour_path, opts) do
-      {:ok, hour_index} ->
-        record_fallback(
-          :camera_index_materializer_hour_cache_miss_loaded,
-          "CameraIndex materializer loaded HourIndex summary after cache miss",
-          fallback_meta(volume, camera, hour_key, hour_path)
-        )
-
-        {:ok, hour_upsert(camera, hour_key, hour_path, hour_index),
-         empty_apply_stats() |> Map.put(:fallback_hour_reads, 1)}
-
-      :error ->
-        if File.dir?(hour_path) do
-          record_fallback(
-            :camera_index_materializer_hour_cache_miss_failed,
-            "CameraIndex materializer could not load HourIndex summary after cache miss",
-            fallback_meta(volume, camera, hour_key, hour_path)
-          )
-
-          {:error, {:hour_index_summary_unavailable, volume_id, camera, hour_key}}
-        else
-          record_fallback(
-            :camera_index_materializer_hour_cache_miss_deleted,
-            "CameraIndex materializer treated missing HourIndex dir as deleted after cache miss",
-            fallback_meta(volume, camera, hour_key, hour_path)
-          )
-
-          {:deleted, hour_key, empty_apply_stats() |> Map.put(:fallback_hour_misses, 1)}
-        end
-    end
-  end
-
-  defp fallback_current_hour_change(_volume, _camera, _entry, _opts),
-    do: {:skip, empty_apply_stats()}
-
-  defp fallback_meta(%Volume{} = volume, camera, hour_key, hour_path) do
-    %{
-      volume_id: volume.id,
-      volume_root: volume.root,
-      camera: camera,
-      hour_key: hour_key,
-      hour_path: hour_path
-    }
-  end
-
-  defp record_fallback(event, message, meta) do
-    FallbackJournal.record(event, message, meta,
-      key: {__MODULE__, event},
-      throttle_ms: 300_000
-    )
-  end
 
   defp hour_upsert(camera, hour_key, hour_path, hour_index) do
     %{
@@ -707,6 +658,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     |> Map.update!(:fallback_hour_reads, &(&1 + Map.get(stats, :fallback_hour_reads, 0)))
     |> Map.update!(:fallback_hour_misses, &(&1 + Map.get(stats, :fallback_hour_misses, 0)))
     |> Map.update!(:delta_hour_snapshots, &(&1 + Map.get(stats, :delta_hour_snapshots, 0)))
+    |> Map.update!(:missing_hour_summaries, &(&1 + Map.get(stats, :missing_hour_summaries, 0)))
     |> Map.put(:last_flush_ms, elapsed_ms)
     |> Map.update!(:max_flush_ms, &max(&1, elapsed_ms))
     |> Map.update!(:flush_ms_total, &(&1 + elapsed_ms))
@@ -719,6 +671,32 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     |> record_timing_stats(stats, :camera_index_write)
     |> record_timing_stats(stats, :camera_index_rename)
     |> record_timing_stats(stats, :camera_index_cache)
+    |> record_camera_index_apply_stats(stats)
+  end
+
+  defp record_camera_index_apply_stats(state, stats) do
+    new_samples = List.wrap(Map.get(stats, :camera_index_apply_ms_samples, []))
+
+    if new_samples == [] do
+      state
+    else
+      samples =
+        (new_samples ++ state.camera_index_apply_samples)
+        |> Enum.take(@apply_ms_sample_limit)
+
+      %{
+        state
+        | camera_index_apply_last_ms:
+            Map.get(stats, :camera_index_apply_last_ms, hd(new_samples)),
+          camera_index_apply_p50_ms: percentile_ms(samples, 50),
+          camera_index_apply_p95_ms: percentile_ms(samples, 95),
+          camera_index_apply_max_ms: Enum.max(samples, fn -> 0 end),
+          camera_index_apply_ms_total: state.camera_index_apply_ms_total + Enum.sum(new_samples),
+          camera_index_apply_samples: samples,
+          camera_index_apply_sample_count:
+            state.camera_index_apply_sample_count + length(new_samples)
+      }
+    end
   end
 
   defp record_timing_stats(state, stats, prefix) do
@@ -761,6 +739,9 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       fallback_hour_reads: 0,
       fallback_hour_misses: 0,
       delta_hour_snapshots: 0,
+      missing_hour_summaries: 0,
+      camera_index_apply_last_ms: 0,
+      camera_index_apply_ms_samples: [],
       camera_index_load_last_ms: 0,
       camera_index_build_last_ms: 0,
       camera_index_encode_last_ms: 0,
@@ -781,6 +762,11 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       fallback_hour_reads: sum_stat(left, right, :fallback_hour_reads),
       fallback_hour_misses: sum_stat(left, right, :fallback_hour_misses),
       delta_hour_snapshots: sum_stat(left, right, :delta_hour_snapshots),
+      missing_hour_summaries: sum_stat(left, right, :missing_hour_summaries),
+      camera_index_apply_last_ms: Map.get(right, :camera_index_apply_last_ms, 0),
+      camera_index_apply_ms_samples:
+        List.wrap(Map.get(left, :camera_index_apply_ms_samples, [])) ++
+          List.wrap(Map.get(right, :camera_index_apply_ms_samples, [])),
       camera_index_load_last_ms: Map.get(right, :camera_index_load_last_ms, 0),
       camera_index_build_last_ms: Map.get(right, :camera_index_build_last_ms, 0),
       camera_index_encode_last_ms: Map.get(right, :camera_index_encode_last_ms, 0),
@@ -791,6 +777,15 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp sum_stat(left, right, key), do: Map.get(left, key, 0) + Map.get(right, key, 0)
+
+  defp percentile_ms([], _percent), do: 0
+
+  defp percentile_ms(samples, percent) when is_integer(percent) do
+    sorted = Enum.sort(samples)
+    count = length(sorted)
+    index = max(div(count * percent + 99, 100) - 1, 0)
+    Enum.at(sorted, min(index, count - 1), 0)
+  end
 
   defp normalize_changes(changes) when is_list(changes),
     do: Enum.flat_map(changes, &normalize_change/1)
@@ -852,8 +847,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
           |> Map.put_new(:hour_path, upsert.hour_path)
 
         HourIndexCache.put_latest(volume.id, upsert.hour_path, hour_index, opts)
-      else
-        HourIndexCache.mark_latest_present(volume.id, upsert.hour_path, opts)
       end
     end)
 

@@ -325,6 +325,33 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
 
     refute Map.has_key?(second_hour_index, :segments)
 
+    assert :ok =
+             HourIndexCache.put_latest(
+               volume_id,
+               "segments/cam-b/2026/06/06/13",
+               %{
+                 camera: "cam-b",
+                 hour_key: "2026/06/06/13",
+                 hour_path: "segments/cam-b/2026/06/06/13",
+                 generation: 1,
+                 summary: %{bytes: 5},
+                 segments: []
+               },
+               io_volume: %{root: volume_root}
+             )
+
+    assert %{
+             generation: 2,
+             entries: [
+               %{
+                 generation: 2,
+                 hour_index: %{generation: 2, summary: %{bytes: 20}},
+                 queued_ms: ^first_queued_ms
+               }
+             ]
+           } =
+             HourIndexCache.camera_delta(volume_id, "cam-b")
+
     assert %{
              count: 2,
              oldest_age_ms: oldest_age_ms,
@@ -337,6 +364,92 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
 
     assert oldest_age_ms >= avg_age_ms
     assert avg_age_ms >= newest_age_ms
+  end
+
+  test "camera delta cache is independent from full HourIndex read cache size" do
+    volume_id = "dvr-a"
+    camera = "cam-no-full-cache"
+    hour_key = "2026/06/06/13"
+    hour_path = "segments/#{camera}/#{hour_key}"
+
+    assert :ok =
+             HourIndexCache.put_latest(
+               volume_id,
+               hour_path,
+               %{
+                 camera: camera,
+                 hour_key: hour_key,
+                 hour_path: hour_path,
+                 generation: 1,
+                 summary: %{bytes: 10},
+                 segments: [%{path: "not-stored"}]
+               },
+               hour_index_cache_max_size: 0,
+               hour_index_cache_delta_max_size: 10
+             )
+
+    assert [{^volume_id, ^camera}] = HourIndexCache.camera_delta_keys()
+
+    assert %{
+             entries: [
+               %{
+                 hour_index: hour_index
+               }
+             ]
+           } = HourIndexCache.camera_delta(volume_id, camera)
+
+    assert hour_index.summary == %{bytes: 10}
+    refute Map.has_key?(hour_index, :segments)
+    assert HourIndexCache.size() == 1
+  end
+
+  test "ack camera delta prunes applied entries and keeps newer coalesced updates" do
+    volume_id = "dvr-a"
+    volume_root = "/archive-a"
+    camera = "cam-a"
+    hour_13 = "2026/06/06/13"
+    hour_14 = "2026/06/06/14"
+
+    assert :ok =
+             HourIndexCache.put_latest(
+               volume_id,
+               "segments/#{camera}/#{hour_13}",
+               %{
+                 camera: camera,
+                 hour_key: hour_13,
+                 hour_path: "segments/#{camera}/#{hour_13}",
+                 generation: 1,
+                 summary: %{bytes: 10},
+                 segments: []
+               },
+               io_volume: %{root: volume_root}
+             )
+
+    assert :ok =
+             HourIndexCache.put_latest(
+               volume_id,
+               "segments/#{camera}/#{hour_14}",
+               %{
+                 camera: camera,
+                 hour_key: hour_14,
+                 hour_path: "segments/#{camera}/#{hour_14}",
+                 generation: 1,
+                 summary: %{bytes: 20},
+                 segments: []
+               },
+               io_volume: %{root: volume_root}
+             )
+
+    assert %{generation: 2, entries: entries} = HourIndexCache.camera_delta(volume_id, camera)
+    assert Enum.map(entries, & &1.hour_key) == [hour_13, hour_14]
+
+    assert :ok = HourIndexCache.ack_camera_delta(volume_id, camera, 1)
+
+    assert %{generation: 2, entries: [remaining]} = HourIndexCache.camera_delta(volume_id, camera)
+    assert remaining.hour_key == hour_14
+
+    assert :ok = HourIndexCache.ack_camera_delta(volume_id, camera, 2)
+    assert [] = HourIndexCache.camera_delta_keys()
   end
 
   defp restore_env(key, nil), do: System.delete_env(key)
