@@ -102,40 +102,53 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         publish_guard = installer.index('[[ "$PUBLISH_SERVICE" == "0" ]] || return 0', detect)
         self.assertLess(auto_guard, publish_guard)
 
-    def test_updater_drains_retention_delete_queue_before_installer_restart(self):
+    def test_updater_drains_storage_pipeline_before_installer_restart(self):
         script = UPDATER.read_text(encoding="utf-8")
 
         self.assertIn('UPDATE_PRE_STOP_DRAIN="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN:-1}"', script)
+        self.assertIn("UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY", script)
         self.assertIn('"draining",', script)
+        self.assertIn("suspend_runtime_reconciler()", script)
+        self.assertIn("stop_stream_runtimes_before_restart()", script)
         self.assertIn("suspend_retention_planner()", script)
         self.assertIn(":sys.suspend(pid, 5_000)", script)
+        self.assertIn("flush_storage_pipeline_once()", script)
+        self.assertIn("storage_pipeline_stats_line()", script)
+        self.assertIn("SesameDvr.Ingest.ArchiveCommitQueue", script)
+        self.assertIn("SesameDvr.Ingest.ArchiveIndexQueue", script)
+        self.assertIn("SesameDvr.Storage.CameraIndexMaterializer", script)
+        self.assertIn("SesameDvr.Storage.VolumeIndexMaterializer", script)
+        self.assertIn("safe_stats = fn module, fun, args ->", script)
+        self.assertIn("call_stage = fn module, fun, args ->", script)
         self.assertIn("retention_delete_queue_stats_line()", script)
         self.assertIn("legacy_missing_delete_queue", script)
         self.assertIn("Code.ensure_loaded?(delete_queue)", script)
         self.assertIn("function_exported?(delete_queue, :stats, 1)", script)
         self.assertNotIn("System.halt(0)", script)
-        self.assertIn("current release does not expose DeleteQueue.stats/1", script)
         self.assertIn("running_pid = Map.get(state, :running_pid)", script)
         self.assertIn(
-            'if [[ "$pending" =~ ^[0-9]+$ && "$pending" -eq 0 && "$planner_running" == "0" ]]',
+            'stream writes stopped and storage write/delete/index/materializer queues drained',
             script,
         )
+        self.assertIn("resume_runtime_reconciler || true", script)
         self.assertIn("resume_retention_planner || true", script)
 
         main = script.index("main() {")
         request_anchor = script.index("request_anchor_if_needed", main)
-        drain = script.index("drain_retention_delete_queue_before_restart", request_anchor)
+        drain = script.index("drain_storage_pipeline_before_restart", request_anchor)
         installer = script.index("run_installer", drain)
         success = script.index('write_update_stage "success"', installer)
-        stats_line = script.index('stats_line="$(retention_delete_queue_stats_line)"')
-        legacy = script.index('[[ "$stats_line" == "legacy_missing_delete_queue" ]]', stats_line)
-        parse = script.index("IFS=$'\\t' read -r pending", legacy)
+        stop = script.index("stop_stream_runtimes_before_restart", script.index("drain_storage_pipeline_before_restart()"))
+        flush = script.index('flush_result="$(flush_storage_pipeline_once "$flush_timeout_ms")')
+        stats_line = script.index('stats_line="$(storage_pipeline_stats_line)"', flush)
+        parse = script.index("IFS=$'\\t' read -r runtime_active", stats_line)
 
         self.assertLess(request_anchor, drain)
         self.assertLess(drain, installer)
         self.assertLess(installer, success)
-        self.assertLess(stats_line, legacy)
-        self.assertLess(legacy, parse)
+        self.assertLess(stop, flush)
+        self.assertLess(flush, stats_line)
+        self.assertLess(stats_line, parse)
 
     def test_installer_auto_refreshes_existing_managed_nginx_publication(self):
         script = INSTALLER.read_text(encoding="utf-8")

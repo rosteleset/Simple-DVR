@@ -50,10 +50,12 @@ UPDATE_PRE_STOP_DRAIN="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN:-1}"
 UPDATE_PRE_STOP_DRAIN_REQUIRED="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_REQUIRED:-0}"
 UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS:-3600}"
 UPDATE_PRE_STOP_DRAIN_POLL_SECONDS="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_POLL_SECONDS:-2}"
+UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY="${SESAME_DVR_UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY:-32}"
 INSTALLER_ARGS=()
 PUBLISH_SERVICE_MODE="auto"
 PUBLISH_SERVICE_ARGS_APPENDED=0
 RETENTION_PLANNER_SUSPENDED=0
+RUNTIME_RECONCILER_SUSPENDED=0
 
 WORK_DIR=""
 ARTIFACT_DIR=""
@@ -113,12 +115,15 @@ Options:
   --acme-email EMAIL            Email for new Let's Encrypt certificates.
   --acme-staging                Use Let's Encrypt staging ACME endpoint.
   --wait-seconds SECONDS        Default: $WAIT_SECONDS
-  --no-pre-stop-drain           Do not pause retention/delete queue before restart.
-  --pre-stop-drain-timeout SECS Max wait for DeleteQueue.pending=0 before restart.
+  --no-pre-stop-drain           Do not pause writes/retention queues before restart.
+  --pre-stop-drain-timeout SECS Max wait for write/delete/index queues before restart.
                                 Default: $UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS
-  --pre-stop-drain-poll SECS    DeleteQueue polling interval while draining.
+  --pre-stop-drain-poll SECS    Queue polling interval while draining.
                                 Default: $UPDATE_PRE_STOP_DRAIN_POLL_SECONDS
-  --require-pre-stop-drain      Fail if retention planner cannot be paused.
+  --pre-stop-runtime-stop-concurrency N
+                                Max camera runtimes stopped concurrently.
+                                Default: $UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY
+  --require-pre-stop-drain      Fail if runtime/retention planners cannot be paused.
   --keep-releases COUNT         Pass release pruning limit to installer.
                                 Default is installer-controlled, usually 5.
   --preflight-only              Verify the selected artifact without switching.
@@ -567,6 +572,11 @@ while [[ $# -gt 0 ]]; do
       UPDATE_PRE_STOP_DRAIN_POLL_SECONDS="$2"
       shift 2
       ;;
+    --pre-stop-runtime-stop-concurrency)
+      require_arg "$1" "${2:-}"
+      UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY="$2"
+      shift 2
+      ;;
     --require-pre-stop-drain)
       UPDATE_PRE_STOP_DRAIN_REQUIRED=1
       shift
@@ -662,6 +672,9 @@ cleanup() {
   if [[ "$status" == "0" ]]; then
     STATUS="ok"
   else
+    if [[ "$RUNTIME_RECONCILER_SUSPENDED" == "1" ]]; then
+      resume_runtime_reconciler || true
+    fi
     if [[ "$RETENTION_PLANNER_SUSPENDED" == "1" ]]; then
       resume_retention_planner || true
     fi
@@ -1117,6 +1130,156 @@ run_current_release_rpc() {
   return "$rc"
 }
 
+suspend_runtime_reconciler() {
+  local code result
+  code=$(cat <<'ELIXIR'
+case Process.whereis(SesameDvr.Camera.RuntimeReconciler) do
+  nil ->
+    IO.puts("not_running")
+
+  pid when is_pid(pid) ->
+    try do
+      :sys.suspend(pid, 5_000)
+      IO.puts("suspended")
+    catch
+      :exit, reason ->
+        IO.puts("failed\t" <> inspect(reason))
+        System.halt(2)
+    end
+end
+ELIXIR
+)
+
+  if ! result="$(run_current_release_rpc "$code")"; then
+    return 1
+  fi
+
+  case "$result" in
+    suspended)
+      RUNTIME_RECONCILER_SUSPENDED=1
+      log "runtime reconciler suspended before update restart"
+      ;;
+    not_running)
+      log "runtime reconciler is not running; pre-stop drain will still stop active runtimes"
+      ;;
+    *)
+      warn "unexpected runtime reconciler suspend result: $result"
+      return 1
+      ;;
+  esac
+}
+
+resume_runtime_reconciler() {
+  [[ "$RUNTIME_RECONCILER_SUSPENDED" == "1" ]] || return 0
+
+  local code result
+  code=$(cat <<'ELIXIR'
+case Process.whereis(SesameDvr.Camera.RuntimeReconciler) do
+  nil ->
+    IO.puts("not_running")
+
+  pid when is_pid(pid) ->
+    try do
+      :sys.resume(pid, 5_000)
+      IO.puts("resumed")
+    catch
+      :exit, reason ->
+        IO.puts("failed\t" <> inspect(reason))
+        System.halt(2)
+    end
+end
+ELIXIR
+)
+
+  if result="$(run_current_release_rpc "$code")"; then
+    log "runtime reconciler resume result: $result"
+  else
+    warn "runtime reconciler resume failed"
+    return 1
+  fi
+
+  RUNTIME_RECONCILER_SUSPENDED=0
+}
+
+stop_stream_runtimes_before_restart() {
+  local concurrency code result stopped failed active
+  concurrency="$(nonnegative_integer_or_default "$UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY" 32)"
+  if [[ "$concurrency" -lt 1 ]]; then
+    concurrency=1
+  fi
+
+  code=$(cat <<ELIXIR
+manager = SesameDvr.Camera.Manager
+store = SesameDvr.Config.Store
+concurrency = $concurrency
+
+cond do
+  not Code.ensure_loaded?(manager) or not Code.ensure_loaded?(store) ->
+    IO.puts("legacy_missing_runtime_stop")
+
+  not function_exported?(store, :get, 0) or
+      not function_exported?(manager, :stop_runtime, 1) or
+      not function_exported?(manager, :supervisor_running?, 1) ->
+    IO.puts("legacy_missing_runtime_stop")
+
+  true ->
+    config = store.get()
+    cameras = Map.get(config, :cameras, [])
+    cameras = if is_list(cameras), do: cameras, else: []
+
+    active =
+      Enum.filter(cameras, fn camera ->
+        name = Map.get(camera, :name)
+        is_binary(name) and manager.supervisor_running?(name)
+      end)
+
+    results =
+      active
+      |> Task.async_stream(
+        fn camera ->
+          name = Map.fetch!(camera, :name)
+          {name, manager.stop_runtime(name)}
+        end,
+        max_concurrency: max(concurrency, 1),
+        timeout: 60_000,
+        on_timeout: :kill_task,
+        ordered: false
+      )
+      |> Enum.to_list()
+
+    failed =
+      Enum.count(results, fn
+        {:ok, {_name, :ok}} -> false
+        _other -> true
+      end)
+
+    stopped = max(length(active) - failed, 0)
+    IO.puts(Enum.join(["stopped", stopped, failed, length(active)], "\t"))
+
+    if failed > 0 do
+      System.halt(2)
+    end
+end
+ELIXIR
+)
+
+  if ! result="$(run_current_release_rpc "$code")"; then
+    return 1
+  fi
+
+  if [[ "$result" == "legacy_missing_runtime_stop" ]]; then
+    warn "pre-stop runtime stop skipped: current release does not expose runtime stop APIs"
+    return 0
+  fi
+
+  IFS=$'\t' read -r _label stopped failed active <<<"$result"
+  stopped="${stopped:-0}"
+  failed="${failed:-0}"
+  active="${active:-0}"
+
+  log "stream runtimes stopped before update restart: stopped=$stopped failed=$failed active_before=$active concurrency=$concurrency"
+}
+
 suspend_retention_planner() {
   local code result
   code=$(cat <<'ELIXIR'
@@ -1249,36 +1412,240 @@ ELIXIR
   run_current_release_rpc "$code"
 }
 
-drain_retention_delete_queue_before_restart() {
+flush_storage_pipeline_once() {
+  local timeout_ms code
+  timeout_ms="$1"
+  code=$(cat <<ELIXIR
+timeout = $timeout_ms
+
+call_stage = fn module, fun, args ->
+  arity = length(args)
+
+  cond do
+    not Code.ensure_loaded?(module) ->
+      :ok
+
+    not function_exported?(module, fun, arity) ->
+      :ok
+
+    true ->
+      try do
+        case apply(module, fun, args) do
+          :ok -> :ok
+          {:ok, _value} -> :ok
+          {:error, _reason} = error -> error
+          other -> {:error, {module, fun, other}}
+        end
+      catch
+        :exit, reason -> {:error, {module, fun, reason}}
+      end
+  end
+end
+
+stages = [
+  {SesameDvr.Ingest.ArchiveIndexQueue, :flush, [timeout]},
+  {SesameDvr.Retention.DeleteQueue, :flush, [timeout]},
+  {SesameDvr.Retention.IndexMutationQueue, :flush, [[timeout: timeout, cascade_materializers: false]]},
+  {SesameDvr.Storage.CameraIndexMaterializer, :flush, [timeout]},
+  {SesameDvr.Storage.VolumeIndexMaterializer, :flush, [timeout]}
+]
+
+case Enum.find_value(stages, fn {module, fun, args} ->
+       case call_stage.(module, fun, args) do
+         :ok -> nil
+         {:error, reason} -> {module, fun, reason}
+       end
+     end) do
+  nil ->
+    IO.puts("ok")
+
+  {module, fun, reason} ->
+    IO.puts("failed\t" <> inspect(module) <> "." <> Atom.to_string(fun) <> "\t" <> inspect(reason))
+    System.halt(2)
+end
+ELIXIR
+)
+
+  run_current_release_rpc "$code"
+}
+
+storage_pipeline_stats_line() {
+  local code
+  code=$(cat <<'ELIXIR'
+safe_stats = fn module, fun, args ->
+  arity = length(args)
+
+  cond do
+    not Code.ensure_loaded?(module) ->
+      %{missing: true}
+
+    not function_exported?(module, fun, arity) ->
+      %{missing: true}
+
+    true ->
+      try do
+        case apply(module, fun, args) do
+          stats when is_map(stats) -> stats
+          other -> %{error: other}
+        end
+      catch
+        :exit, reason -> %{error: reason}
+      end
+  end
+end
+
+int = fn stats, key ->
+  case Map.get(stats, key) do
+    value when is_integer(value) -> value
+    _other -> 0
+  end
+end
+
+error? = fn stats ->
+  is_map(stats) and Map.has_key?(stats, :error)
+end
+
+runtime_active =
+  cond do
+    Code.ensure_loaded?(SesameDvr.Config.Store) and
+        Code.ensure_loaded?(SesameDvr.Camera.Manager) and
+        function_exported?(SesameDvr.Config.Store, :get, 0) and
+        function_exported?(SesameDvr.Camera.Manager, :supervisor_running?, 1) ->
+      config = SesameDvr.Config.Store.get()
+      cameras = Map.get(config, :cameras, [])
+      cameras = if is_list(cameras), do: cameras, else: []
+
+      Enum.count(cameras, fn camera ->
+        name = Map.get(camera, :name)
+        is_binary(name) and SesameDvr.Camera.Manager.supervisor_running?(name)
+      end)
+
+    true ->
+      0
+  end
+
+planner_running =
+  case Process.whereis(SesameDvr.Retention.Scheduler) do
+    nil ->
+      0
+
+    pid when is_pid(pid) ->
+      try do
+        state = :sys.get_state(pid, 5_000)
+        running_pid = Map.get(state, :running_pid)
+        if is_pid(running_pid) and Process.alive?(running_pid), do: 1, else: 0
+      catch
+        :exit, _reason -> 1
+      end
+  end
+
+target = safe_stats.(SesameDvr.Ingest.ArchiveTargetBroker, :stats, [5_000])
+commit = safe_stats.(SesameDvr.Ingest.ArchiveCommitQueue, :stats, [5_000])
+archive =
+  safe_stats.(SesameDvr.Ingest.ArchiveIndexQueue, :stats, [
+    5_000,
+    [include_catalog_queue: true, source: :update_pre_stop_drain]
+  ])
+delete_queue = safe_stats.(SesameDvr.Retention.DeleteQueue, :stats, [5_000])
+index = safe_stats.(SesameDvr.Retention.IndexMutationQueue, :stats, [
+  [timeout: 5_000, include_shards: false, source: :update_pre_stop_drain]
+])
+camera = safe_stats.(SesameDvr.Storage.CameraIndexMaterializer, :stats, [5_000])
+volume = safe_stats.(SesameDvr.Storage.VolumeIndexMaterializer, :stats, [5_000])
+catalog = Map.get(archive, :catalogQueue, %{})
+
+status =
+  if Enum.any?([target, commit, archive, delete_queue, index, camera, volume], error?) do
+    "error"
+  else
+    "ok"
+  end
+
+IO.puts(
+  Enum.join(
+    [
+      runtime_active,
+      int.(target, :mailboxPending),
+      int.(commit, :pending),
+      int.(archive, :pending),
+      int.(archive, :catalogUpdatesPending),
+      int.(catalog, :activeFlushPending),
+      int.(delete_queue, :pending),
+      int.(index, :pending),
+      int.(camera, :pending),
+      int.(camera, :activeWorkers),
+      int.(volume, :pending),
+      planner_running,
+      status
+    ],
+    "\t"
+  )
+)
+ELIXIR
+)
+
+  run_current_release_rpc "$code"
+}
+
+drain_storage_pipeline_before_restart() {
   [[ "$PREFLIGHT_ONLY" != "1" ]] || return 0
   truthy_setting "$UPDATE_PRE_STOP_DRAIN" || return 0
 
   if ! current_release_bin >/dev/null 2>&1; then
-    warn "pre-stop retention drain skipped: current release command was not found"
+    warn "pre-stop storage drain skipped: current release command was not found"
     return 0
   fi
 
-  local timeout poll deadline now last_log stats_line
-  local pending queued active active_tasks active_dirs pending_volumes planner_running status
+  local timeout poll deadline now last_log stats_line flush_timeout_ms flush_result
+  local runtime_active target_mailbox commit_pending archive_pending archive_catalog_pending
+  local archive_catalog_active delete_pending index_pending camera_pending camera_active
+  local volume_pending planner_running status
   timeout="$(nonnegative_integer_or_default "$UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS" 3600)"
   poll="$(nonnegative_integer_or_default "$UPDATE_PRE_STOP_DRAIN_POLL_SECONDS" 2)"
   if [[ "$poll" -lt 1 ]]; then
     poll=1
   fi
+  flush_timeout_ms=$((poll * 1000))
+  if [[ "$flush_timeout_ms" -lt 5000 ]]; then
+    flush_timeout_ms=5000
+  fi
+  if [[ "$flush_timeout_ms" -gt 60000 ]]; then
+    flush_timeout_ms=60000
+  fi
 
-  write_update_stage "draining" "Suspending retention planner before service restart"
+  write_update_stage "draining" "Stopping stream writes and suspending planners before service restart"
 
-  if ! suspend_retention_planner; then
+  if ! suspend_runtime_reconciler; then
     if truthy_setting "$UPDATE_PRE_STOP_DRAIN_REQUIRED"; then
-      die "could not suspend retention planner before update restart"
+      die "could not suspend runtime reconciler before update restart"
     fi
 
-    warn "pre-stop retention drain skipped: could not suspend retention planner"
+    warn "pre-stop storage drain skipped: could not suspend runtime reconciler"
     return 0
   fi
 
-  write_update_stage "draining" "Waiting for retention delete queue to drain"
-  log "waiting for retention DeleteQueue.pending=0 before update restart"
+  if ! stop_stream_runtimes_before_restart; then
+    if truthy_setting "$UPDATE_PRE_STOP_DRAIN_REQUIRED"; then
+      resume_runtime_reconciler || true
+      die "could not stop stream runtimes before update restart"
+    fi
+
+    warn "pre-stop storage drain skipped: could not stop stream runtimes"
+    return 0
+  fi
+
+  if ! suspend_retention_planner; then
+    if truthy_setting "$UPDATE_PRE_STOP_DRAIN_REQUIRED"; then
+      resume_runtime_reconciler || true
+      die "could not suspend retention planner before update restart"
+    fi
+
+    warn "pre-stop storage drain skipped: could not suspend retention planner"
+    return 0
+  fi
+
+  write_update_stage "draining" "Waiting for write/delete/index queues to drain"
+  log "waiting for storage write/delete/index/materializer queues to drain before update restart"
 
   now="$(date +%s)"
   if [[ "$timeout" -gt 0 ]]; then
@@ -1289,50 +1656,74 @@ drain_retention_delete_queue_before_restart() {
   last_log=0
 
   while true; do
-    if ! stats_line="$(retention_delete_queue_stats_line)"; then
+    if ! flush_result="$(flush_storage_pipeline_once "$flush_timeout_ms")"; then
       resume_retention_planner || true
-      die "could not read retention DeleteQueue stats before update restart"
+      resume_runtime_reconciler || true
+      die "could not flush storage pipeline before update restart"
     fi
 
-    if [[ "$stats_line" == "legacy_missing_delete_queue" ]]; then
+    if [[ "$flush_result" != "ok" ]]; then
       resume_retention_planner || true
-
-      if truthy_setting "$UPDATE_PRE_STOP_DRAIN_REQUIRED"; then
-        die "retention DeleteQueue stats are not available in the current release before update restart"
-      fi
-
-      warn "pre-stop retention drain skipped: current release does not expose DeleteQueue.stats/1"
-      return 0
+      resume_runtime_reconciler || true
+      die "storage pipeline flush failed before update restart: $flush_result"
     fi
 
-    IFS=$'\t' read -r pending queued active active_tasks active_dirs pending_volumes planner_running status <<<"$stats_line"
-    pending="${pending:-0}"
-    queued="${queued:-0}"
-    active="${active:-0}"
-    active_tasks="${active_tasks:-0}"
-    active_dirs="${active_dirs:-0}"
-    pending_volumes="${pending_volumes:-0}"
+    if ! stats_line="$(storage_pipeline_stats_line)"; then
+      resume_retention_planner || true
+      resume_runtime_reconciler || true
+      die "could not read storage pipeline stats before update restart"
+    fi
+
+    IFS=$'\t' read -r runtime_active target_mailbox commit_pending archive_pending archive_catalog_pending archive_catalog_active delete_pending index_pending camera_pending camera_active volume_pending planner_running status <<<"$stats_line"
+    runtime_active="${runtime_active:-0}"
+    target_mailbox="${target_mailbox:-0}"
+    commit_pending="${commit_pending:-0}"
+    archive_pending="${archive_pending:-0}"
+    archive_catalog_pending="${archive_catalog_pending:-0}"
+    archive_catalog_active="${archive_catalog_active:-0}"
+    delete_pending="${delete_pending:-0}"
+    index_pending="${index_pending:-0}"
+    camera_pending="${camera_pending:-0}"
+    camera_active="${camera_active:-0}"
+    volume_pending="${volume_pending:-0}"
     planner_running="${planner_running:-0}"
     status="${status:-ok}"
 
-    if [[ "$pending" =~ ^[0-9]+$ && "$pending" -eq 0 && "$planner_running" == "0" ]]; then
-      log "retention planner stopped and delete queue drained before update restart"
+    if [[ "$runtime_active" =~ ^[0-9]+$ && "$runtime_active" -eq 0 &&
+          "$target_mailbox" =~ ^[0-9]+$ && "$target_mailbox" -eq 0 &&
+          "$commit_pending" =~ ^[0-9]+$ && "$commit_pending" -eq 0 &&
+          "$archive_pending" =~ ^[0-9]+$ && "$archive_pending" -eq 0 &&
+          "$archive_catalog_pending" =~ ^[0-9]+$ && "$archive_catalog_pending" -eq 0 &&
+          "$archive_catalog_active" =~ ^[0-9]+$ && "$archive_catalog_active" -eq 0 &&
+          "$delete_pending" =~ ^[0-9]+$ && "$delete_pending" -eq 0 &&
+          "$index_pending" =~ ^[0-9]+$ && "$index_pending" -eq 0 &&
+          "$camera_pending" =~ ^[0-9]+$ && "$camera_pending" -eq 0 &&
+          "$camera_active" =~ ^[0-9]+$ && "$camera_active" -eq 0 &&
+          "$volume_pending" =~ ^[0-9]+$ && "$volume_pending" -eq 0 &&
+          "$planner_running" == "0" &&
+          "$status" == "ok" ]]; then
+      log "stream writes stopped and storage write/delete/index/materializer queues drained before update restart"
       return 0
     fi
 
     now="$(date +%s)"
     if [[ "$deadline" -gt 0 && "$now" -ge "$deadline" ]]; then
       resume_retention_planner || true
-      die "retention DeleteQueue did not drain before update restart: pending=$pending queued=$queued active=$active active_tasks=$active_tasks active_dirs=$active_dirs pending_volumes=$pending_volumes planner_running=$planner_running status=$status timeout_seconds=$timeout"
+      resume_runtime_reconciler || true
+      die "storage pipeline did not drain before update restart: runtime_active=$runtime_active target_mailbox=$target_mailbox commit_pending=$commit_pending archive_pending=$archive_pending archive_catalog_pending=$archive_catalog_pending archive_catalog_active=$archive_catalog_active delete_pending=$delete_pending index_pending=$index_pending camera_pending=$camera_pending camera_active=$camera_active volume_pending=$volume_pending planner_running=$planner_running status=$status timeout_seconds=$timeout"
     fi
 
     if [[ $((now - last_log)) -ge 15 ]]; then
-      log "retention delete queue draining before restart: pending=$pending queued=$queued active=$active active_tasks=$active_tasks active_dirs=$active_dirs pending_volumes=$pending_volumes planner_running=$planner_running status=$status"
+      log "storage pipeline draining before restart: runtime_active=$runtime_active target_mailbox=$target_mailbox commit_pending=$commit_pending archive_pending=$archive_pending archive_catalog_pending=$archive_catalog_pending archive_catalog_active=$archive_catalog_active delete_pending=$delete_pending index_pending=$index_pending camera_pending=$camera_pending camera_active=$camera_active volume_pending=$volume_pending planner_running=$planner_running status=$status"
       last_log="$now"
     fi
 
     sleep "$poll"
   done
+}
+
+drain_retention_delete_queue_before_restart() {
+  drain_storage_pipeline_before_restart
 }
 
 selected_build_id() {
@@ -2498,7 +2889,7 @@ main() {
     ensure_lease_for_target
   fi
   request_anchor_if_needed
-  drain_retention_delete_queue_before_restart
+  drain_storage_pipeline_before_restart
   run_installer
   write_update_stage "success" "Update completed" "0"
 
