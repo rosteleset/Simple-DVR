@@ -277,6 +277,7 @@ defmodule SesameDvr.Streams do
       force_camera_index_rebuild: true,
       prefer_existing_hour_indexes: true,
       strict_existing_hour_indexes: true,
+      repair_existing_hour_index_summaries: true,
       rebuild_hour_indexes: false,
       include_mp4_info: false
     ]

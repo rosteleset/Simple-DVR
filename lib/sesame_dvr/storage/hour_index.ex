@@ -80,6 +80,18 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
+  def repair_summary_from_segments(hour_path, opts \\ []) when is_binary(hour_path) do
+    with {:ok, %{segments: segments} = index} when is_list(segments) <- load(hour_path, opts) do
+      repaired = put_computed_summary(index, opts)
+
+      with :ok <- maybe_save_repaired_summary(hour_path, index, repaired, opts) do
+        {:ok, summary_index(repaired)}
+      end
+    else
+      _other -> :error
+    end
+  end
+
   def save(hour_path, index, opts \\ []) when is_binary(hour_path) and is_map(index) do
     index = Map.put(index, :version, @version)
     compression_level = Keyword.get(opts, :compression_level, 6)
@@ -289,6 +301,18 @@ defmodule SesameDvr.Storage.HourIndex do
     hour_key = Map.get(index, :hour_key)
     ranges = ranges_for_segments(hour_key, segments, segment_duration)
     Map.put(index, :summary, summary(segments, ranges))
+  end
+
+  defp maybe_save_repaired_summary(_hour_path, index, repaired, _opts)
+       when index == repaired,
+       do: :ok
+
+  defp maybe_save_repaired_summary(hour_path, _index, repaired, opts) do
+    if Keyword.get(opts, :write, true) == false or Keyword.get(opts, :read_only_indexes, false) do
+      :ok
+    else
+      save(hour_path, repaired, opts)
+    end
   end
 
   defp cached_writer_index(index_path, opts) do

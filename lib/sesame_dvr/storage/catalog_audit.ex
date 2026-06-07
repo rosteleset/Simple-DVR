@@ -174,7 +174,21 @@ defmodule SesameDvr.Storage.CatalogAudit do
   defp audit_rebuild_opts(opts) do
     opts
     |> Keyword.put_new(:force_camera_index_rebuild, true)
+    |> maybe_put_hour_index_rebuild_mode_opts()
     |> Keyword.put_new(:prefer_existing_hour_indexes, false)
+  end
+
+  defp maybe_put_hour_index_rebuild_mode_opts(opts) do
+    if Keyword.get(opts, :catalog_rebuild_mode) == "hour-indexes" do
+      opts
+      |> Keyword.put_new(:prefer_existing_hour_indexes, true)
+      |> Keyword.put_new(:strict_existing_hour_indexes, true)
+      |> Keyword.put_new(:repair_existing_hour_index_summaries, true)
+      |> Keyword.put_new(:rebuild_hour_indexes, false)
+      |> Keyword.put_new(:include_mp4_info, false)
+    else
+      opts
+    end
   end
 
   defp maybe_put_catalog_rebuild_mode(report, opts) do

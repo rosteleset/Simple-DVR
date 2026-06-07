@@ -156,6 +156,74 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
     end)
   end
 
+  test "strict hour-index camera rebuild repairs stale hour summary ranges from indexed segments" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    hour_key = "2026/05/09/12"
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+    writer_id = HourIndex.writer_id_for_volume(volume)
+
+    first_path = write_segment(volume.root, camera, hour_key, first_ms)
+    second_path = write_segment(volume.root, camera, hour_key, second_ms)
+    hour_path = Path.dirname(first_path)
+
+    assert {:ok, %{segment_count: 2}} = CameraIndex.rebuild(volume, camera)
+
+    assert {:ok, hour_index} =
+             HourIndex.load(hour_path,
+               hour_index_writer_id: writer_id,
+               load_writer_only: true
+             )
+
+    stale_summary =
+      hour_index.summary
+      |> Map.put(:ranges, [
+        %{from: div(first_ms, 1_000), duration: 4},
+        %{from: div(second_ms, 1_000) + 60, duration: 4}
+      ])
+
+    stale_hour_index = Map.put(hour_index, :summary, stale_summary)
+
+    assert :ok =
+             HourIndex.save(hour_path, stale_hour_index,
+               hour_index_writer_id: writer_id,
+               load_writer_only: true
+             )
+
+    File.rm!(first_path)
+    File.rm!(second_path)
+    CameraIndexCache.clear()
+    HourIndexCache.clear()
+
+    assert {:ok, rebuilt} =
+             CameraIndex.rebuild(volume, camera,
+               prefer_existing_hour_indexes: true,
+               strict_existing_hour_indexes: true,
+               repair_existing_hour_index_summaries: true
+             )
+
+    [placement] = rebuilt.hours[hour_key]
+    assert [%{from: from, duration: duration}] = placement.summary.ranges
+    assert from == div(first_ms, 1_000)
+    assert duration >= 8
+
+    assert {:ok, repaired_hour} =
+             HourIndex.load_summary(hour_path,
+               hour_index_writer_id: writer_id,
+               load_writer_only: true
+             )
+
+    assert repaired_hour.summary.ranges == placement.summary.ranges
+
+    on_exit(fn ->
+      CameraIndexCache.clear()
+      HourIndexCache.clear()
+      File.rm_rf(root)
+    end)
+  end
+
   test "rebuild reports progress while camera hours are being indexed" do
     root = tmp_dir()
     volume = %Volume{id: "archive-a", root: Path.join(root, "a")}

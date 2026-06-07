@@ -1424,10 +1424,16 @@ defmodule SesameDvr.Storage.CameraIndex do
   defp load_or_ensure_hour_index(camera_name, hour_key, hour_path, opts) do
     cond do
       prefer_existing_hour_indexes?(opts) ->
-        case HourIndex.load_summary(
-               hour_path,
-               Keyword.put(opts, :validate_loaded_segments, false)
-             ) do
+        hour_opts = Keyword.put(opts, :validate_loaded_segments, false)
+
+        result =
+          if Keyword.get(opts, :repair_existing_hour_index_summaries, false) do
+            HourIndex.repair_summary_from_segments(hour_path, hour_opts)
+          else
+            HourIndex.load_summary(hour_path, hour_opts)
+          end
+
+        case result do
           {:ok, _index} = ok ->
             ok
 
