@@ -2,11 +2,13 @@
 
 Этот документ описывает тонкие runtime-настройки, которые отображаются в админке в `Настройки -> Runtime tuning`.
 
-Источник списка полей - `SesameDvr.RuntimeTuning`. UI получает его через `GET /api/system/runtime-tuning`, применяет изменения через `PATCH /api/system/runtime-tuning`, а сброс временных изменений делает через `POST /api/system/runtime-tuning/reset`.
+Источник списка полей - `SesameDvr.RuntimeTuning`. UI получает его через `GET /api/system/runtime-tuning`, применяет изменения через `PATCH /api/system/runtime-tuning`, сброс временных изменений делает через `POST /api/system/runtime-tuning/reset`, а перенос текущих значимых значений в start-up env - через `POST /api/system/runtime-tuning/persist-startup`.
 
 ## Общая модель
 
-Runtime tuning нужен для аккуратной настройки живого процесса без пересборки релиза. Эти изменения временные: они хранятся в текущем BEAM process/system env/app env/state и не записываются в release env-файлы или `config.json`. После рестарта они сохранятся только если соответствующее значение отдельно внесено в системный env/config релиза.
+Runtime tuning нужен для аккуратной настройки живого процесса без пересборки релиза. Обычное применение через `PATCH` остается временным: значения хранятся в текущем BEAM process/system env/app env/state и после рестарта сохранятся только если соответствующее значение внесено в start-up env/config релиза.
+
+В UI есть отдельная кнопка `Сохранить текущие runtime-настройки в start-up конфиг`. Она записывает env-файл, который берется из `SESAME_DVR_ENV_FILE`, а если переменная не задана - из state-dir по пути `sesame-dvr.env`. Это не dump всех дефолтов: сохраняются только поля, которые сейчас отличаются от startup default или явно имеют source `runtime_*`, `env`, `app_env` либо `state`. Из этого же env-файла удаляются старые runtime tuning ключи, которые теперь вернулись к дефолтам. Неродственные строки env-файла сохраняются.
 
 В UI рядом с полем показывается `source`:
 
@@ -17,7 +19,9 @@ Runtime tuning нужен для аккуратной настройки жив�
 - `runtime_env`, `runtime_app_env`, `runtime_state` - значение было изменено через Runtime tuning после старта процесса.
 - `unavailable` - процесс, из которого читается настройка, не отвечает или не запущен.
 
-Тип `env` в Runtime tuning меняет только process env текущего BEAM. Это не редактирует systemd env-файл. Тип `app_env` меняет `Application.put_env/3` текущего процесса. Тип `state` патчит живой GenServer state.
+Тип `env` в Runtime tuning меняет только process env текущего BEAM. Тип `app_env` меняет `Application.put_env/3` текущего процесса. Тип `state` патчит живой GenServer state. Чтобы эти runtime изменения пережили restart, надо отдельно нажать сохранение в start-up config.
+
+Каждое поле, для которого можно записать start-up значение, отдается API с `startupEnvName`. Для `app_env`-полей start-up значение тоже задается через `SESAME_DVR_*`: при старте код сначала смотрит `Application.fetch_env/2`, затем соответствующий system env, затем дефолт.
 
 ## Runtime diagnostics
 
@@ -130,7 +134,8 @@ Runtime tuning нужен для аккуратной настройки жив�
 ## Практические замечания
 
 - Для production rollout предпочтительнее фиксировать стабильные значения в env/config релиза, а Runtime tuning использовать для проверки гипотез.
-- `DeleteQueue` и materializer `state`-поля меняются сразу в живом процессе, но после restart вернутся к стартовым значениям.
+- Кнопка сохранения в start-up config пишет только текущие значимые отличия и не фиксирует весь набор дефолтов, чтобы будущие изменения release defaults не блокировались старым env-файлом.
+- `DeleteQueue` и materializer `state`-поля меняются сразу в живом процессе, но после restart вернутся к стартовым значениям, если их не сохранить в start-up config.
 - `env`-поля начинают влиять только в местах, где код перечитывает `System.get_env/1`; обычно это следующий retention tick или следующая операция cache/read path.
 - `app_env`-поля начинают влиять там, где код перечитывает `Application.get_env/3`; уже существующие cache entries могут жить до TTL/prune.
 - Перед увеличением throughput удаления проверять Dashboard: `DeleteQueue pending/active`, `Disk IO pressure`, `File flow`, `Retention index` и свободное место по volumes.

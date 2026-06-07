@@ -8,6 +8,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.FallbackJournal
   alias SesameDvr.Ingest.FileContract
+  alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.HourIndex
 
   # Hour indexes are written by ArchiveIndexQueue on the ingest path. This queue
@@ -247,7 +248,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
          option_bool(
            opts,
            :enabled,
-           Application.get_env(:sesame_dvr, :archive_catalog_queue_enabled, true)
+           RuntimeEnv.app_env_bool(:archive_catalog_queue_enabled, true)
          ),
        flush_requested?: false,
        priority_flush_requested?: false,

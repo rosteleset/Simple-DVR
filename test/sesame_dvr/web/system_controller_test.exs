@@ -29,6 +29,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
       Application.get_env(:sesame_dvr, :management_allow_remote)
 
     old_management_token_env = System.get_env("SESAME_DVR_MANAGEMENT_TOKEN")
+    old_env_file = System.get_env("SESAME_DVR_ENV_FILE")
 
     old_management_allow_remote_env =
       System.get_env("SESAME_DVR_MANAGEMENT_ALLOW_REMOTE")
@@ -53,6 +54,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
     old_debug_enabled_env = System.get_env("SESAME_DVR_DEBUG_ENABLED")
 
     System.delete_env("SESAME_DVR_MANAGEMENT_TOKEN")
+    System.delete_env("SESAME_DVR_ENV_FILE")
     System.delete_env("SESAME_DVR_MANAGEMENT_ALLOW_REMOTE")
     System.delete_env("SESAME_DVR_ARTIFACT_INDEX_URL")
     System.delete_env("SESAME_DVR_ROLLBACK_STATE_PATH")
@@ -78,6 +80,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     on_exit(fn ->
       restore_env("SESAME_DVR_MANAGEMENT_TOKEN", old_management_token_env)
+      restore_env("SESAME_DVR_ENV_FILE", old_env_file)
       restore_env("SESAME_DVR_MANAGEMENT_ALLOW_REMOTE", old_management_allow_remote_env)
       restore_env("SESAME_DVR_ARTIFACT_INDEX_URL", old_artifact_index_url_env)
       restore_env("SESAME_DVR_ROLLBACK_STATE_PATH", old_rollback_state_path_env)
@@ -196,6 +199,31 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     assert conn.status == 200
     assert is_list(Jason.decode!(conn.resp_body)["runtimeTuning"]["sections"])
+  end
+
+  test "persists runtime tuning startup config through system endpoint" do
+    env_file =
+      Path.join(
+        System.tmp_dir!(),
+        "sesame-dvr-runtime-tuning-web-#{System.unique_integer([:positive])}.env"
+      )
+
+    File.write!(env_file, "OTHER_SETTING='1'\nSESAME_DVR_DEBUG_ENABLED='1'\n")
+    System.put_env("SESAME_DVR_ENV_FILE", env_file)
+
+    on_exit(fn -> File.rm(env_file) end)
+
+    conn = conn(:post, "/api/system/runtime-tuning/persist-startup", "{}") |> Router.call([])
+
+    assert conn.status == 200
+    body = Jason.decode!(conn.resp_body)
+    assert body["startupConfig"]["path"] == env_file
+    assert is_list(body["startupConfig"]["writtenKeys"])
+    assert is_list(body["startupConfig"]["removedKeys"])
+    assert is_map(body["runtimeTuning"])
+
+    data = File.read!(env_file)
+    assert data =~ "OTHER_SETTING='1'"
   end
 
   test "serves orphan archive status without full system snapshot" do
@@ -1301,6 +1329,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert Map.has_key?(catalog_cache, "misses")
     assert Map.has_key?(catalog_cache, "summaryHit")
     assert Map.has_key?(catalog_cache, "hoursHit")
+    assert Map.has_key?(catalog_cache, "hoursLookupHit")
+    assert Map.has_key?(catalog_cache, "hoursEmpty")
     assert is_map(catalog_cache["camera"])
     assert is_map(catalog_cache["hours"])
     assert Map.has_key?(catalog_cache["camera"], "hitRatePercent")
@@ -1309,6 +1339,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert Map.has_key?(catalog_cache["hours"], "hitRatePercent")
     assert Map.has_key?(catalog_cache["hours"], "hits")
     assert Map.has_key?(catalog_cache["hours"], "misses")
+    assert Map.has_key?(catalog_cache["hours"], "empty")
+    assert Map.has_key?(catalog_cache["hours"], "entriesHit")
     assert Map.has_key?(catalog_cache["hours"], "estimatedSavedMsTotal")
     assert Map.has_key?(catalog_cache, "loadAvgMs")
     assert Map.has_key?(catalog_cache, "estimatedSavedMsTotal")

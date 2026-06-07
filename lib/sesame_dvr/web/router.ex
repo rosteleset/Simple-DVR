@@ -164,6 +164,10 @@ defmodule SesameDvr.Web.Router do
     SystemController.reset_runtime_tuning(conn)
   end
 
+  post "/api/system/runtime-tuning/persist-startup" do
+    SystemController.persist_runtime_tuning_startup(conn)
+  end
+
   get "/api/system/orphan-archives" do
     SystemController.orphan_archives(conn)
   end

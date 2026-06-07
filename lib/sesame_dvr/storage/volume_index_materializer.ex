@@ -9,6 +9,7 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DiskIoScheduler
+  alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
@@ -69,34 +70,30 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
         option_bool(
           opts,
           :enabled,
-          Application.get_env(:sesame_dvr, :volume_index_materializer_enabled, true)
+          RuntimeEnv.app_env_bool(:volume_index_materializer_enabled, true)
         ),
       idle_delay_ms:
         option_int(
           opts,
           :idle_delay_ms,
-          Application.get_env(:sesame_dvr, :volume_index_materializer_idle_ms, @idle_delay_ms),
+          RuntimeEnv.app_env_int(:volume_index_materializer_idle_ms, @idle_delay_ms, 0),
           0
         ),
       slice_delay_ms:
         option_int(
           opts,
           :slice_delay_ms,
-          Application.get_env(
-            :sesame_dvr,
-            :volume_index_materializer_slice_delay_ms,
-            @slice_delay_ms
-          ),
+          RuntimeEnv.app_env_int(:volume_index_materializer_slice_delay_ms, @slice_delay_ms, 0),
           0
         ),
       max_cameras_per_slice:
         option_int(
           opts,
           :max_cameras_per_slice,
-          Application.get_env(
-            :sesame_dvr,
+          RuntimeEnv.app_env_int(
             :volume_index_materializer_max_cameras_per_slice,
-            @max_cameras_per_slice
+            @max_cameras_per_slice,
+            1
           ),
           1
         ),

@@ -13,6 +13,7 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue
+  alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CatalogRepairQueue
@@ -41,7 +42,9 @@ defmodule SesameDvr.Retention.Cleaner do
     load_ms_last: 10,
     load_ms_max: 11,
     pruned_expired: 12,
-    pruned_over_limit: 13
+    pruned_over_limit: 13,
+    hours_lookup_hit: 14,
+    hours_empty: 15
   ]
   @retention_catalog_cache_counter_count length(@retention_catalog_cache_counters)
   @default_retention_catalog_cache_ttl_ms 300_000
@@ -95,7 +98,12 @@ defmodule SesameDvr.Retention.Cleaner do
       )
 
     hours =
-      retention_catalog_cache_lookup_stats(values.hoursHit, values.hoursMiss, values.hoursExpired)
+      retention_catalog_cache_lookup_stats(
+        values.hoursLookupHit,
+        values.hoursMiss,
+        values.hoursExpired,
+        values.hoursEmpty
+      )
 
     hits = camera.hits + hours.hits
     misses = camera.misses + hours.misses
@@ -110,11 +118,10 @@ defmodule SesameDvr.Retention.Cleaner do
       end
 
     hours =
-      Map.put(
-        hours,
-        :estimatedSavedMsTotal,
-        estimated_saved_ms_total(values.hoursHit, load_avg_ms)
-      )
+      Map.merge(hours, %{
+        entriesHit: values.hoursHit,
+        estimatedSavedMsTotal: estimated_saved_ms_total(values.hoursHit, load_avg_ms)
+      })
 
     values
     |> Map.merge(retention_catalog_cache_table_stats())
@@ -132,12 +139,13 @@ defmodule SesameDvr.Retention.Cleaner do
     })
   end
 
-  defp retention_catalog_cache_lookup_stats(hits, misses, expired) do
-    lookups = hits + misses + expired
+  defp retention_catalog_cache_lookup_stats(hits, misses, expired, empty \\ 0) do
+    lookups = hits + misses + empty
 
     %{
       hits: hits,
       misses: misses,
+      empty: empty,
       expired: expired,
       lookups: lookups,
       hitRatePercent: percent_or_nil(hits, lookups)
@@ -152,6 +160,8 @@ defmodule SesameDvr.Retention.Cleaner do
       hoursHit: retention_catalog_cache_counter_value(:hours_hit),
       hoursMiss: retention_catalog_cache_counter_value(:hours_miss),
       hoursExpired: retention_catalog_cache_counter_value(:hours_expired),
+      hoursLookupHit: retention_catalog_cache_counter_value(:hours_lookup_hit),
+      hoursEmpty: retention_catalog_cache_counter_value(:hours_empty),
       loadOk: retention_catalog_cache_counter_value(:load_ok),
       loadError: retention_catalog_cache_counter_value(:load_error),
       loadMsTotal: retention_catalog_cache_counter_value(:load_ms_total),
@@ -831,11 +841,10 @@ defmodule SesameDvr.Retention.Cleaner do
         value
 
       _other ->
-        Application.get_env(
-          :sesame_dvr,
+        RuntimeEnv.app_env_bool(
           :retention_catalog_lookup_enabled,
           @default_retention_catalog_lookup_enabled
-        ) == true
+        )
     end
   end
 
@@ -845,11 +854,10 @@ defmodule SesameDvr.Retention.Cleaner do
         value
 
       _other ->
-        Application.get_env(
-          :sesame_dvr,
+        RuntimeEnv.app_env_bool(
           :retention_filesystem_fallback_enabled,
           @default_retention_filesystem_fallback_enabled
-        ) == true
+        )
     end
   end
 
@@ -1087,25 +1095,19 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp retention_catalog_cache_ttl_ms do
-    case Application.get_env(
-           :sesame_dvr,
-           :retention_catalog_cache_ttl_ms,
-           @default_retention_catalog_cache_ttl_ms
-         ) do
-      value when is_integer(value) and value >= 0 -> value
-      _other -> @default_retention_catalog_cache_ttl_ms
-    end
+    RuntimeEnv.app_env_int(
+      :retention_catalog_cache_ttl_ms,
+      @default_retention_catalog_cache_ttl_ms,
+      0
+    )
   end
 
   defp retention_catalog_camera_cache_ttl_ms do
-    case Application.get_env(
-           :sesame_dvr,
-           :retention_catalog_camera_cache_ttl_ms,
-           @default_retention_catalog_camera_cache_ttl_ms
-         ) do
-      value when is_integer(value) and value >= 0 -> value
-      _other -> @default_retention_catalog_camera_cache_ttl_ms
-    end
+    RuntimeEnv.app_env_int(
+      :retention_catalog_camera_cache_ttl_ms,
+      @default_retention_catalog_camera_cache_ttl_ms,
+      0
+    )
   end
 
   defp retention_catalog_cache_max_bytes do
@@ -1538,9 +1540,10 @@ defmodule SesameDvr.Retention.Cleaner do
       )
 
     if map_size(hours) == 0 do
-      increment_retention_catalog_cache_counter(:hours_miss)
+      increment_retention_catalog_cache_counter(:hours_empty)
       nil
     else
+      increment_retention_catalog_cache_counter(:hours_lookup_hit)
       increment_retention_catalog_cache_counter(:hours_hit, map_size(hours))
       hours
     end
@@ -1913,12 +1916,11 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_volume_cleanup_concurrency(volume_count) when is_integer(volume_count) do
     configured =
-      Application.get_env(
-        :sesame_dvr,
+      RuntimeEnv.app_env_int(
         :retention_volume_cleanup_concurrency,
-        @default_retention_volume_cleanup_concurrency
+        @default_retention_volume_cleanup_concurrency,
+        1
       )
-      |> normalize_positive_int(@default_retention_volume_cleanup_concurrency)
 
     configured
     |> min(max(volume_count, 1))
@@ -3345,27 +3347,19 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp retention_volume_pressure_headroom_percent do
-    case Application.get_env(
-           :sesame_dvr,
-           :retention_volume_pressure_headroom_percent,
-           @default_volume_pressure_headroom_percent
-         ) do
-      value when is_integer(value) and value >= 0 -> value / 1
-      value when is_float(value) and value >= 0 -> value
-      _other -> @default_volume_pressure_headroom_percent
-    end
+    RuntimeEnv.app_env_number(
+      :retention_volume_pressure_headroom_percent,
+      @default_volume_pressure_headroom_percent,
+      0
+    )
   end
 
   defp retention_volume_pressure_min_percent do
-    case Application.get_env(
-           :sesame_dvr,
-           :retention_volume_pressure_min_percent,
-           @default_volume_pressure_min_percent
-         ) do
-      value when is_integer(value) and value >= 0 -> value / 1
-      value when is_float(value) and value >= 0 -> value
-      _other -> @default_volume_pressure_min_percent
-    end
+    RuntimeEnv.app_env_number(
+      :retention_volume_pressure_min_percent,
+      @default_volume_pressure_min_percent,
+      0
+    )
   end
 
   defp retention_volume_status_opts(opts) do

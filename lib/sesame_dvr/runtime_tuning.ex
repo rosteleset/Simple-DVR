@@ -5,11 +5,43 @@ defmodule SesameDvr.RuntimeTuning do
   alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.Scheduler
+  alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.VolumeIndexMaterializer
 
   @originals_key {__MODULE__, :originals}
   @app :sesame_dvr
+
+  @delete_queue_defaults %{
+    "enabled" => true,
+    "max_active_tasks" => 256,
+    "max_active_dirs" => 1,
+    "max_active_dirs_per_volume" => 1,
+    "max_tasks_per_worker" => 256,
+    "max_ops_per_drain" => 5_000,
+    "max_dirs_per_drain" => 256,
+    "max_drain_ms" => 2_000,
+    "drain_interval_ms" => 15_000,
+    "fast_drain_pending" => 5_000,
+    "fast_drain_interval_ms" => 3_000
+  }
+
+  @state_startup_defaults %{
+    "retentionScheduler.enabled" => true,
+    "archiveCatalogQueue.enabled" => true,
+    "archiveCatalogQueue.catalog_flush_max_updates" => 1_000,
+    "archiveCatalogQueue.catalog_flush_max_cameras" => 25,
+    "archiveCatalogQueue.catalog_flush_delay_ms" => 10 * 60 * 1_000,
+    "archiveCatalogQueue.catalog_force_flush_ms" => 20 * 60 * 1_000,
+    "cameraIndexMaterializer.enabled" => true,
+    "cameraIndexMaterializer.idle_delay_ms" => 5_000,
+    "cameraIndexMaterializer.slice_delay_ms" => 250,
+    "cameraIndexMaterializer.max_cameras_per_slice" => 100,
+    "volumeIndexMaterializer.enabled" => true,
+    "volumeIndexMaterializer.idle_delay_ms" => 10_000,
+    "volumeIndexMaterializer.slice_delay_ms" => 500,
+    "volumeIndexMaterializer.max_cameras_per_slice" => 100
+  }
 
   @diagnostics_fields [
     %{
@@ -721,6 +753,37 @@ defmodule SesameDvr.RuntimeTuning do
     {:ok, snapshot()}
   end
 
+  def persist_startup(opts \\ []) do
+    snapshot = snapshot()
+    path = startup_env_file_path(opts)
+    {env_names, entries, skipped} = startup_env_plan(snapshot)
+
+    with :ok <- File.mkdir_p(Path.dirname(path)),
+         {:ok, current} <- read_optional_file(path),
+         {:ok, result} <- write_startup_env_file(path, current, env_names, entries) do
+      EventLogStore.append(:warning, "Runtime tuning startup config persisted", %{
+        source: "system",
+        event: "runtime_tuning_startup_persisted",
+        path: path,
+        written_keys: Enum.map(entries, & &1.name),
+        removed_keys: result.removedKeys,
+        skipped: skipped
+      })
+
+      {:ok,
+       %{
+         runtimeTuning: snapshot,
+         startupConfig:
+           Map.merge(result, %{
+             path: path,
+             written: length(entries),
+             writtenKeys: Enum.map(entries, & &1.name),
+             skipped: skipped
+           })
+       }}
+    end
+  end
+
   defp section_snapshot(%{id: id, fields: fields} = section, stats) do
     fields = Enum.map(fields, &field_snapshot(id, &1, stats))
 
@@ -734,8 +797,16 @@ defmodule SesameDvr.RuntimeTuning do
     spec
     |> Map.take([:key, :label, :min, :max, :values])
     |> Map.merge(field_hint(section_id, spec.key))
+    |> maybe_put_startup_env_name(section_id, spec)
     |> Map.put(:type, Atom.to_string(spec.type))
     |> Map.merge(field_value(section_id, spec, stats))
+  end
+
+  defp maybe_put_startup_env_name(field, section_id, spec) do
+    case startup_env_name(section_id, spec) do
+      nil -> field
+      env_name -> Map.put(field, :startupEnvName, env_name)
+    end
   end
 
   defp field_hint(section_id, key) do
@@ -771,12 +842,19 @@ defmodule SesameDvr.RuntimeTuning do
   defp field_value(_section_id, %{apply: :app_env} = spec, _stats) do
     app_key = String.to_atom(spec.key)
     app_value = Application.get_env(@app, app_key)
+    env_name = Map.get(spec, :env_name) || RuntimeEnv.env_name(app_key)
+    env_value = System.get_env(env_name)
 
     {value, source} =
-      if is_nil(app_value) do
-        {Map.get(spec, :default), "default"}
-      else
-        {app_value, app_env_source(app_key, app_value)}
+      cond do
+        not is_nil(app_value) ->
+          {app_value, app_env_source(app_key, app_value)}
+
+        not is_nil(env_value) ->
+          {parse_for_snapshot(spec, env_value), env_source(env_name, env_value)}
+
+        true ->
+          {Map.get(spec, :default), "default"}
       end
 
     %{value: normalize_snapshot_value(spec, value), source: source}
@@ -1088,6 +1166,238 @@ defmodule SesameDvr.RuntimeTuning do
     end
   catch
     :exit, _reason -> :ok
+  end
+
+  defp startup_env_plan(%{sections: sections, stats: stats}) when is_list(sections) do
+    Enum.reduce(sections, {[], [], []}, fn section, {env_names, entries, skipped} ->
+      section_id = section.id
+
+      section.fields
+      |> Enum.reduce({env_names, entries, skipped}, fn field, acc ->
+        startup_env_plan_field(section_id, field, stats, acc)
+      end)
+    end)
+    |> then(fn {env_names, entries, skipped} ->
+      {Enum.reverse(env_names), Enum.reverse(entries), Enum.reverse(skipped)}
+    end)
+  end
+
+  defp startup_env_plan(_snapshot), do: {[], [], []}
+
+  defp startup_env_plan_field(section_id, field, stats, {env_names, entries, skipped}) do
+    spec = field_spec(section_id, field.key)
+    env_name = if spec, do: startup_env_name(section_id, spec)
+
+    cond do
+      is_nil(spec) or is_nil(env_name) ->
+        {env_names, entries, skipped}
+
+      field.source == "unavailable" or is_nil(field.value) ->
+        {env_names, entries,
+         [
+           %{
+             section: section_id,
+             key: field.key,
+             reason: Map.get(field, :error) || "unavailable"
+           }
+           | skipped
+         ]}
+
+      true ->
+        env_names = [env_name | env_names]
+
+        if startup_field_persisted?(section_id, spec, field, stats) do
+          entry = %{
+            name: env_name,
+            value: env_value(field.value),
+            section: section_id,
+            key: field.key
+          }
+
+          {env_names, [entry | entries], skipped}
+        else
+          {env_names, entries, skipped}
+        end
+    end
+  end
+
+  defp startup_field_persisted?("deleteQueue", %{key: "max_workers"}, field, stats) do
+    source =
+      stats
+      |> Map.get(:deleteQueue, %{})
+      |> Map.get(:maxWorkersSource)
+
+    source in ["env", "app_env", "opts", "runtime"] or
+      field.source in ["runtime_state", "runtime_env", "runtime_app_env", "env", "app_env"] or
+      (not is_nil(source) and source != "storage_volumes")
+  end
+
+  defp startup_field_persisted?(section_id, spec, field, _stats) do
+    field.source in ["runtime_state", "runtime_env", "runtime_app_env", "env", "app_env"] or
+      not startup_default_value?(section_id, spec, field.value)
+  end
+
+  defp startup_default_value?(section_id, spec, value) do
+    case startup_default(section_id, spec) do
+      {:ok, default} -> values_equal?(spec, value, default)
+      :error -> false
+    end
+  end
+
+  defp startup_default(_section_id, %{default: default}), do: {:ok, default}
+
+  defp startup_default("deleteQueue", %{key: key}) do
+    Map.fetch(@delete_queue_defaults, key)
+  end
+
+  defp startup_default(section_id, %{key: key}) do
+    Map.fetch(@state_startup_defaults, "#{section_id}.#{key}")
+  end
+
+  defp values_equal?(%{type: :number}, left, right) do
+    case {parse_number(left), parse_number(right)} do
+      {{:ok, left}, {:ok, right}} -> left == right
+      _other -> left == right
+    end
+  end
+
+  defp values_equal?(_spec, left, right), do: left == right
+
+  defp startup_env_name(_section_id, %{env_name: env_name}) when is_binary(env_name), do: env_name
+
+  defp startup_env_name("retentionScheduler", %{key: "enabled"}),
+    do: "SESAME_DVR_RETENTION_SCHEDULER_ENABLED"
+
+  defp startup_env_name("deleteQueue", %{key: key}),
+    do: "SESAME_DVR_RETENTION_DELETE_QUEUE_" <> (key |> String.upcase())
+
+  defp startup_env_name("archiveCatalogQueue", %{key: "enabled"}),
+    do: "SESAME_DVR_ARCHIVE_CATALOG_QUEUE_ENABLED"
+
+  defp startup_env_name("archiveCatalogQueue", %{key: "catalog_flush_max_updates"}),
+    do: "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_UPDATES"
+
+  defp startup_env_name("archiveCatalogQueue", %{key: "catalog_flush_max_cameras"}),
+    do: "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_CAMERAS"
+
+  defp startup_env_name("archiveCatalogQueue", %{key: "catalog_flush_delay_ms"}),
+    do: "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS"
+
+  defp startup_env_name("archiveCatalogQueue", %{key: "catalog_force_flush_ms"}),
+    do: "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
+
+  defp startup_env_name("cameraIndexMaterializer", %{key: "enabled"}),
+    do: "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_ENABLED"
+
+  defp startup_env_name("cameraIndexMaterializer", %{key: "idle_delay_ms"}),
+    do: "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_IDLE_MS"
+
+  defp startup_env_name("cameraIndexMaterializer", %{key: "slice_delay_ms"}),
+    do: "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_SLICE_DELAY_MS"
+
+  defp startup_env_name("cameraIndexMaterializer", %{key: "max_cameras_per_slice"}),
+    do: "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE"
+
+  defp startup_env_name("volumeIndexMaterializer", %{key: "enabled"}),
+    do: "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_ENABLED"
+
+  defp startup_env_name("volumeIndexMaterializer", %{key: "idle_delay_ms"}),
+    do: "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_IDLE_MS"
+
+  defp startup_env_name("volumeIndexMaterializer", %{key: "slice_delay_ms"}),
+    do: "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_SLICE_DELAY_MS"
+
+  defp startup_env_name("volumeIndexMaterializer", %{key: "max_cameras_per_slice"}),
+    do: "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE"
+
+  defp startup_env_name(_section_id, %{apply: :env, key: key}), do: env_name_for(key)
+
+  defp startup_env_name(_section_id, %{apply: :app_env, key: key}),
+    do: RuntimeEnv.env_name(String.to_atom(key))
+
+  defp startup_env_name(_section_id, _spec), do: nil
+
+  defp startup_env_file_path(opts) do
+    Keyword.get(opts, :env_file) ||
+      System.get_env("SESAME_DVR_ENV_FILE") ||
+      Path.join(SesameDvr.state_dir(), "sesame-dvr.env")
+  end
+
+  defp read_optional_file(path) do
+    case File.read(path) do
+      {:ok, data} -> {:ok, data}
+      {:error, :enoent} -> {:ok, ""}
+      {:error, reason} -> {:error, {:read_startup_env_failed, path, reason}}
+    end
+  end
+
+  defp write_startup_env_file(path, current, env_names, entries) do
+    env_name_set = MapSet.new(env_names)
+    {kept_lines, removed_keys} = filter_startup_env_lines(current, env_name_set)
+    lines = trim_trailing_blank_lines(kept_lines) ++ Enum.map(entries, &startup_env_line/1)
+    data = Enum.join(lines, "\n") <> if(lines == [], do: "", else: "\n")
+    tmp_path = "#{path}.tmp.#{System.unique_integer([:positive])}"
+
+    with :ok <- File.write(tmp_path, data),
+         :ok <- File.chmod(tmp_path, 0o640),
+         :ok <- File.rename(tmp_path, path) do
+      {:ok,
+       %{
+         removed: length(removed_keys),
+         removedKeys: removed_keys
+       }}
+    else
+      {:error, reason} ->
+        _ = File.rm(tmp_path)
+        {:error, {:write_startup_env_failed, path, reason}}
+    end
+  end
+
+  defp filter_startup_env_lines(data, env_name_set) do
+    data
+    |> String.split("\n", trim: false)
+    |> Enum.reduce({[], []}, fn line, {lines, removed} ->
+      case startup_env_line_key(line) do
+        key when is_binary(key) ->
+          if MapSet.member?(env_name_set, key) do
+            {lines, [key | removed]}
+          else
+            {[line | lines], removed}
+          end
+
+        nil ->
+          {[line | lines], removed}
+      end
+    end)
+    |> then(fn {lines, removed} -> {Enum.reverse(lines), Enum.reverse(removed)} end)
+  end
+
+  defp startup_env_line_key(line) do
+    trimmed = String.trim_leading(line)
+
+    cond do
+      trimmed == "" or String.starts_with?(trimmed, "#") ->
+        nil
+
+      true ->
+        case Regex.run(~r/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/, trimmed) do
+          [_, key] -> key
+          _other -> nil
+        end
+    end
+  end
+
+  defp startup_env_line(%{name: name, value: value}), do: name <> "=" <> env_quote(value)
+
+  defp trim_trailing_blank_lines(lines) do
+    lines
+    |> Enum.reverse()
+    |> Enum.drop_while(&(&1 == ""))
+    |> Enum.reverse()
+  end
+
+  defp env_quote(value) do
+    "'" <> String.replace(to_string(value), "'", "'\\''") <> "'"
   end
 
   defp stats_snapshot do

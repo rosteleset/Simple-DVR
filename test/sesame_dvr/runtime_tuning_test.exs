@@ -11,7 +11,15 @@ defmodule SesameDvr.RuntimeTuningTest do
   setup do
     env_keys = [
       "SESAME_DVR_DEBUG_ENABLED",
-      "SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK"
+      "SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK",
+      "SESAME_DVR_RETENTION_VOLUME_CLEANUP_CONCURRENCY",
+      "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_TTL_MS",
+      "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE",
+      "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_ENABLED",
+      "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_IDLE_MS",
+      "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_SLICE_DELAY_MS",
+      "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE",
+      "SESAME_DVR_ARCHIVE_CATALOG_QUEUE_ENABLED"
     ]
 
     old_env = Map.new(env_keys, &{&1, System.get_env(&1)})
@@ -25,7 +33,12 @@ defmodule SesameDvr.RuntimeTuningTest do
           :storage_camera_index_cache_max_bytes,
           :recording_status_cache_ttl_ms,
           :recording_status_cache_max_entries,
-          :recording_status_cache_stale_dirty_ms
+          :recording_status_cache_stale_dirty_ms,
+          :camera_index_materializer_enabled,
+          :camera_index_materializer_idle_ms,
+          :camera_index_materializer_slice_delay_ms,
+          :camera_index_materializer_max_cameras_per_slice,
+          :archive_catalog_queue_enabled
         ],
         &{&1, Application.fetch_env(:sesame_dvr, &1)}
       )
@@ -309,6 +322,112 @@ defmodule SesameDvr.RuntimeTuningTest do
     refute reset_snapshot.resetAvailable
   end
 
+  test "reads app-env runtime tuning fields from system env when app env is unset" do
+    Application.delete_env(:sesame_dvr, :retention_volume_cleanup_concurrency)
+    Application.delete_env(:sesame_dvr, :storage_camera_index_cache_ttl_ms)
+
+    System.put_env("SESAME_DVR_RETENTION_VOLUME_CLEANUP_CONCURRENCY", "9")
+    System.put_env("SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_TTL_MS", "22222")
+
+    snapshot = RuntimeTuning.snapshot()
+
+    assert %{value: 9, source: "env"} =
+             field(snapshot, "retentionScheduler", "retention_volume_cleanup_concurrency")
+
+    assert %{value: 22_222, source: "env"} =
+             field(snapshot, "cameraIndexCache", "storage_camera_index_cache_ttl_ms")
+
+    assert {:ok, snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "cameraIndexCache" => %{
+                   "storage_camera_index_cache_ttl_ms" => 33_333
+                 }
+               }
+             })
+
+    assert %{value: 33_333, source: "runtime_app_env"} =
+             field(snapshot, "cameraIndexCache", "storage_camera_index_cache_ttl_ms")
+  end
+
+  test "persists current non-default runtime tuning to startup env file" do
+    env_file =
+      Path.join(
+        System.tmp_dir!(),
+        "sesame-dvr-runtime-tuning-#{System.unique_integer([:positive])}.env"
+      )
+
+    File.write!(env_file, """
+    # keep unrelated settings
+    OTHER_SETTING='1'
+    SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE='999'
+    SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK='99'
+    """)
+
+    on_exit(fn -> File.rm(env_file) end)
+
+    assert {:ok, _snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "retentionScheduler" => %{
+                   "retention_max_cameras_per_tick" => 7
+                 },
+                 "cameraIndexCache" => %{
+                   "storage_camera_index_cache_ttl_ms" => 12_345
+                 }
+               }
+             })
+
+    assert {:ok, result} = RuntimeTuning.persist_startup(env_file: env_file)
+
+    assert result.startupConfig.path == env_file
+    assert "SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK" in result.startupConfig.writtenKeys
+    assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_TTL_MS" in result.startupConfig.writtenKeys
+    assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE" in result.startupConfig.removedKeys
+
+    data = File.read!(env_file)
+
+    assert data =~ "OTHER_SETTING='1'"
+    assert data =~ "SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK='7'"
+    assert data =~ "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_TTL_MS='12345'"
+    refute data =~ "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE"
+    refute data =~ "SESAME_DVR_RECORDING_STATUS_CACHE_MAX_ENTRIES"
+  end
+
+  test "state workers can start from system env defaults" do
+    Application.delete_env(:sesame_dvr, :camera_index_materializer_enabled)
+    Application.delete_env(:sesame_dvr, :camera_index_materializer_idle_ms)
+    Application.delete_env(:sesame_dvr, :camera_index_materializer_slice_delay_ms)
+    Application.delete_env(:sesame_dvr, :camera_index_materializer_max_cameras_per_slice)
+    Application.delete_env(:sesame_dvr, :archive_catalog_queue_enabled)
+
+    System.put_env("SESAME_DVR_CAMERA_INDEX_MATERIALIZER_ENABLED", "0")
+    System.put_env("SESAME_DVR_CAMERA_INDEX_MATERIALIZER_IDLE_MS", "1234")
+    System.put_env("SESAME_DVR_CAMERA_INDEX_MATERIALIZER_SLICE_DELAY_MS", "56")
+    System.put_env("SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE", "7")
+    System.put_env("SESAME_DVR_ARCHIVE_CATALOG_QUEUE_ENABLED", "0")
+
+    camera_name = :"camera_index_materializer_env_test_#{System.unique_integer([:positive])}"
+    archive_name = :"archive_catalog_queue_env_test_#{System.unique_integer([:positive])}"
+
+    {:ok, camera_pid} = CameraIndexMaterializer.start_link(name: camera_name)
+    {:ok, archive_pid} = ArchiveCatalogQueue.start_link(name: archive_name, shard_count: 1)
+
+    on_exit(fn ->
+      stop_if_alive(camera_pid)
+      stop_if_alive(archive_pid)
+    end)
+
+    assert %{
+             enabled: false,
+             idle_delay_ms: 1_234,
+             slice_delay_ms: 56,
+             max_cameras_per_slice: 7
+           } = :sys.get_state(camera_pid, 2_000)
+
+    assert %{enabled: false} = :sys.get_state(archive_pid, 2_000)
+  end
+
   test "patches CameraIndex cache app env settings" do
     assert {:ok, snapshot} =
              RuntimeTuning.update(%{
@@ -389,4 +508,12 @@ defmodule SesameDvr.RuntimeTuningTest do
 
   defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
   defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)
+
+  defp stop_if_alive(pid) do
+    if Process.alive?(pid) do
+      GenServer.stop(pid)
+    end
+  catch
+    :exit, _reason -> :ok
+  end
 end

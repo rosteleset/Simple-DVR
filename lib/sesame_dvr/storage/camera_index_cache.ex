@@ -9,6 +9,8 @@ defmodule SesameDvr.Storage.CameraIndexCache do
   @default_max_bytes 512 * 1024 * 1024
   @default_ttl_ms 10_000
 
+  alias SesameDvr.RuntimeEnv
+
   def start_link(opts) do
     case GenServer.start_link(__MODULE__, opts, name: __MODULE__) do
       {:error, {:already_started, pid}} -> {:ok, pid}
@@ -152,7 +154,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
   defp max_size(opts) do
     opts
     |> Keyword.get_lazy(:camera_index_cache_max_size, fn ->
-      Application.get_env(:sesame_dvr, :storage_camera_index_cache_max_size, @default_max_size)
+      RuntimeEnv.app_env_int(:storage_camera_index_cache_max_size, @default_max_size, 0)
     end)
     |> normalize_max_size()
   end
@@ -163,11 +165,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
   defp max_bytes(opts) do
     opts
     |> Keyword.get_lazy(:camera_index_cache_max_bytes, fn ->
-      Application.get_env(
-        :sesame_dvr,
-        :storage_camera_index_cache_max_bytes,
-        @default_max_bytes
-      )
+      RuntimeEnv.app_env_int(:storage_camera_index_cache_max_bytes, @default_max_bytes, 0)
     end)
     |> normalize_max_bytes()
   end
@@ -178,7 +176,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
   defp ttl_ms(opts) do
     opts
     |> Keyword.get_lazy(:camera_index_cache_ttl_ms, fn ->
-      Application.get_env(:sesame_dvr, :storage_camera_index_cache_ttl_ms, @default_ttl_ms)
+      RuntimeEnv.app_env_int(:storage_camera_index_cache_ttl_ms, @default_ttl_ms, 0)
     end)
     |> normalize_ttl_ms()
   end

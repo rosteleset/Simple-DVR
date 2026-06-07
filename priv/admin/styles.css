@@ -3499,6 +3499,7 @@ label {
 .settings-multibitrate-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -5602,7 +5603,8 @@ input[type="radio"] {
   .update-banner,
   .settings-license-head,
   .settings-update-head,
-  .settings-storage-head {
+  .settings-storage-head,
+  .settings-runtime-tuning-head {
     align-items: stretch;
     flex-direction: column;
   }

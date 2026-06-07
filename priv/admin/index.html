@@ -2050,11 +2050,12 @@
               <div class="settings-runtime-tuning-head">
                 <div>
                   <h4>Runtime tuning</h4>
-                  <p class="panel-note">Временные значения применяются к текущему процессу и не записываются в config.</p>
+                  <p class="panel-note">Runtime-значения применяются к текущему процессу; сохранение в start-up config действует после перезапуска сервиса.</p>
                 </div>
                 <div class="settings-runtime-tuning-actions">
                   <span class="settings-runtime-tuning-status" id="runtime-tuning-status">-</span>
                   <button type="button" id="refresh-runtime-tuning">Обновить</button>
+                  <button type="button" id="persist-runtime-tuning-startup">Сохранить текущие runtime-настройки в start-up конфиг</button>
                   <button type="button" id="reset-runtime-tuning">Сбросить runtime</button>
                 </div>
               </div>

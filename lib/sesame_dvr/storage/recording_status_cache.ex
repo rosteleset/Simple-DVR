@@ -5,6 +5,7 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
+  alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.VolumeManager
 
@@ -127,21 +128,17 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
         option_int(
           opts,
           :idle_delay_ms,
-          Application.get_env(
-            :sesame_dvr,
-            :recording_status_cache_idle_ms,
-            @default_idle_delay_ms
-          ),
+          RuntimeEnv.app_env_int(:recording_status_cache_idle_ms, @default_idle_delay_ms, 0),
           0
         ),
       slice_delay_ms:
         option_int(
           opts,
           :slice_delay_ms,
-          Application.get_env(
-            :sesame_dvr,
+          RuntimeEnv.app_env_int(
             :recording_status_cache_slice_delay_ms,
-            @default_slice_delay_ms
+            @default_slice_delay_ms,
+            0
           ),
           0
         ),
@@ -149,10 +146,10 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
         option_int(
           opts,
           :max_cameras_per_slice,
-          Application.get_env(
-            :sesame_dvr,
+          RuntimeEnv.app_env_int(
             :recording_status_cache_max_cameras_per_slice,
-            @default_max_cameras_per_slice
+            @default_max_cameras_per_slice,
+            1
           ),
           1
         ),
@@ -457,7 +454,7 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
   defp cache_ttl_ms(opts) do
     opts
     |> Keyword.get_lazy(:recording_status_cache_ttl_ms, fn ->
-      Application.get_env(:sesame_dvr, :recording_status_cache_ttl_ms, @default_cache_ttl_ms)
+      RuntimeEnv.app_env_int(:recording_status_cache_ttl_ms, @default_cache_ttl_ms, 0)
     end)
     |> option_int(@default_cache_ttl_ms, 0)
   end
@@ -465,11 +462,7 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
   defp stale_dirty_ms(opts) do
     opts
     |> Keyword.get_lazy(:recording_status_cache_stale_dirty_ms, fn ->
-      Application.get_env(
-        :sesame_dvr,
-        :recording_status_cache_stale_dirty_ms,
-        @default_stale_dirty_ms
-      )
+      RuntimeEnv.app_env_int(:recording_status_cache_stale_dirty_ms, @default_stale_dirty_ms, 0)
     end)
     |> option_int(@default_stale_dirty_ms, 0)
   end
@@ -477,7 +470,7 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
   defp max_entries(opts) do
     opts
     |> Keyword.get_lazy(:recording_status_cache_max_entries, fn ->
-      Application.get_env(:sesame_dvr, :recording_status_cache_max_entries, @default_max_entries)
+      RuntimeEnv.app_env_int(:recording_status_cache_max_entries, @default_max_entries, 1)
     end)
     |> option_int(@default_max_entries, 1)
   end

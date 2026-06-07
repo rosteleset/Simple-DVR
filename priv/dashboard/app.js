@@ -1417,9 +1417,11 @@
       };
     }
     return {
-      hits: cache.hoursHit,
+      hits: cache.hoursLookupHit ?? cache.hoursHit,
       misses: cache.hoursMiss,
+      empty: cache.hoursEmpty,
       expired: cache.hoursExpired,
+      entriesHit: cache.hoursHit,
       estimatedSavedMsTotal: cache.estimatedSavedMsTotal
     };
   }
@@ -1435,19 +1437,30 @@
       seconds == null ? null : perMinuteCounterDelta(stats.misses, previousStats.misses, seconds);
     const expiredPerMinute =
       seconds == null ? null : perMinuteCounterDelta(stats.expired, previousStats.expired, seconds);
-    const savedMsPerMinute =
-      bucket !== "hours" || hitsPerMinute == null || cache.loadAvgMs == null
+    const emptyPerMinute =
+      seconds == null ? null : perMinuteCounterDelta(stats.empty, previousStats.empty, seconds);
+    const entriesHitPerMinute =
+      seconds == null
         ? null
-        : hitsPerMinute * numberOrNull(cache.loadAvgMs);
+        : perMinuteCounterDelta(stats.entriesHit, previousStats.entriesHit, seconds);
+    const savedMsPerMinute =
+      bucket !== "hours" || entriesHitPerMinute == null || cache.loadAvgMs == null
+        ? null
+        : entriesHitPerMinute * numberOrNull(cache.loadAvgMs);
 
     return [
       stats.hitRatePercent != null ? formatPercent(stats.hitRatePercent) : null,
       `${formatCount(stats.hits)} hits`,
       `${formatCount(stats.misses)} misses`,
+      bucket === "hours" && stats.empty != null ? `${formatCount(stats.empty)} no changes` : null,
       stats.expired != null ? `${formatCount(stats.expired)} expired` : null,
+      bucket === "hours" && stats.entriesHit != null
+        ? `${formatCount(stats.entriesHit)} hour entries`
+        : null,
       stats.lookups != null ? `${formatCount(stats.lookups)} lookups` : null,
       hitsPerMinute != null ? `hits ${formatPerMinute(hitsPerMinute)}` : null,
       missesPerMinute != null ? `miss ${formatPerMinute(missesPerMinute)}` : null,
+      emptyPerMinute != null ? `no changes ${formatPerMinute(emptyPerMinute)}` : null,
       expiredPerMinute != null ? `expired ${formatPerMinute(expiredPerMinute)}` : null,
       savedMsPerMinute != null ? `saved ${formatMsPerMinute(savedMsPerMinute)}` : null
     ].filter(Boolean).join(" · ") || "-";

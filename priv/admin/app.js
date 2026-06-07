@@ -289,6 +289,7 @@
     runtimeTuningFields: document.getElementById("runtime-tuning-fields"),
     runtimeTuningForm: document.getElementById("runtime-tuning-form"),
     refreshRuntimeTuning: document.getElementById("refresh-runtime-tuning"),
+    persistRuntimeTuningStartup: document.getElementById("persist-runtime-tuning-startup"),
     resetRuntimeTuning: document.getElementById("reset-runtime-tuning"),
     storageStatusBadge: document.getElementById("storage-status-badge"),
     storageVolumeSummary: document.getElementById("storage-volume-summary"),
@@ -1048,6 +1049,30 @@
       state.runtimeTuningLoadedAt = Date.now();
       renderRuntimeTuning();
       toast(tr("runtimeTuningReset", "Runtime-настройки сброшены"));
+    } finally {
+      state.runtimeTuningBusy = false;
+      renderRuntimeTuningBusy();
+    }
+  }
+
+  async function persistRuntimeTuningStartup() {
+    const message = tr(
+      "confirmPersistRuntimeTuningStartup",
+      "Сохранить текущие runtime-настройки в start-up конфиг? Значения применятся после перезапуска сервиса."
+    );
+    if (!window.confirm(message)) return;
+
+    state.runtimeTuningBusy = true;
+    renderRuntimeTuningBusy();
+    try {
+      const data = await jsonApi("/api/system/runtime-tuning/persist-startup", "POST", {});
+      state.runtimeTuning = data && data.runtimeTuning ? data.runtimeTuning : null;
+      state.runtimeTuningLoadedAt = Date.now();
+      renderRuntimeTuning();
+
+      const startup = data && data.startupConfig ? data.startupConfig : {};
+      const path = startup.path ? `: ${startup.path}` : "";
+      toast(tr("runtimeTuningStartupPersisted", "Runtime-настройки сохранены в start-up конфиг") + path);
     } finally {
       state.runtimeTuningBusy = false;
       renderRuntimeTuningBusy();
@@ -2538,6 +2563,7 @@
     }
     [
       els.refreshRuntimeTuning,
+      els.persistRuntimeTuningStartup,
       els.resetRuntimeTuning
     ].forEach((button) => {
       if (button) button.disabled = busy;
@@ -13286,6 +13312,11 @@
     }
     if (els.resetRuntimeTuning) {
       els.resetRuntimeTuning.addEventListener("click", () => guarded(resetRuntimeTuning));
+    }
+    if (els.persistRuntimeTuningStartup) {
+      els.persistRuntimeTuningStartup.addEventListener("click", () =>
+        guarded(persistRuntimeTuningStartup)
+      );
     }
     if (els.refreshStorageVolumes) {
       els.refreshStorageVolumes.addEventListener("click", () => guarded(loadStorageVolumes));

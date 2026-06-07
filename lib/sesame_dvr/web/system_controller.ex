@@ -174,6 +174,16 @@ defmodule SesameDvr.Web.SystemController do
     ControllerHelpers.send_json(conn, 200, %{runtimeTuning: runtime_tuning})
   end
 
+  def persist_runtime_tuning_startup(conn) do
+    case RuntimeTuning.persist_startup() do
+      {:ok, result} ->
+        ControllerHelpers.send_json(conn, 200, result)
+
+      {:error, reason} ->
+        send_runtime_tuning_error(conn, reason)
+    end
+  end
+
   def orphan_archives(conn) do
     result = Store.get() |> Orphans.stats()
     ControllerHelpers.send_json(conn, 200, %{archiveOrphans: result})
@@ -410,6 +420,22 @@ defmodule SesameDvr.Web.SystemController do
     ControllerHelpers.send_json(conn, 503, %{
       error: "runtime_tuning_process_not_running",
       process: inspect(server)
+    })
+  end
+
+  defp send_runtime_tuning_error(conn, {:read_startup_env_failed, path, reason}) do
+    ControllerHelpers.send_json(conn, 500, %{
+      error: "runtime_tuning_startup_config_read_failed",
+      path: path,
+      reason: inspect(reason)
+    })
+  end
+
+  defp send_runtime_tuning_error(conn, {:write_startup_env_failed, path, reason}) do
+    ControllerHelpers.send_json(conn, 500, %{
+      error: "runtime_tuning_startup_config_write_failed",
+      path: path,
+      reason: inspect(reason)
     })
   end
 
