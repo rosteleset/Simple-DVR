@@ -937,6 +937,8 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert first_stats.loadOk >= 1
     assert first_stats.cameraEntries == 1
     assert first_stats.hourEntries == 1
+    assert first_stats.changedHourEntries == 1
+    assert first_stats.legacyHourEntries == 0
     assert first_stats.memoryBytes > 0
     assert retention_catalog_camera_workset_names(volume) == [camera.name]
 
@@ -1859,9 +1861,17 @@ defmodule SesameDvr.Retention.CleanerTest do
         []
 
       table ->
-        table
-        |> :ets.match_object({{:hour, key, :_, :_}, :_})
-        |> Enum.map(fn {{:hour, ^key, camera_name, _hour_key}, _entry} -> camera_name end)
+        changed_names =
+          table
+          |> :ets.match({{:changed_hours, key, :"$1"}, :_})
+          |> Enum.map(fn [camera_name] -> camera_name end)
+
+        legacy_names =
+          table
+          |> :ets.match_object({{:hour, key, :_, :_}, :_})
+          |> Enum.map(fn {{:hour, ^key, camera_name, _hour_key}, _entry} -> camera_name end)
+
+        (changed_names ++ legacy_names)
         |> Enum.uniq()
         |> Enum.sort()
     end

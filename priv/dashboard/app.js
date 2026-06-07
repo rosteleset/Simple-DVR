@@ -1508,11 +1508,12 @@
     return [
       formatBytes(cache.memoryBytes),
       `${formatCount(cache.entries)} entries`,
-      `${formatCount(cache.hourEntries)} hour`,
+      `${formatCount(cache.changedHourEntries ?? cache.hourEntries)} changed-hour groups`,
+      cache.legacyHourEntries ? `${formatCount(cache.legacyHourEntries)} legacy-hour` : null,
       `${formatCount(cache.cameraEntries)} legacy-camera`,
       `${formatCount(cache.knownCameraEntries)} known`,
       `${formatCount(cache.deletedHoursEntries)} deleted-hours`
-    ].join(" · ");
+    ].filter(Boolean).join(" · ");
   }
 
   function retentionCatalogCachePruneText(cache) {
