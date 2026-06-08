@@ -203,6 +203,14 @@ defmodule SesameDvr.IngestProfilerTest do
     assert_in_delta profile.summary.totalAvgInputPacketBytes, 200_000.0, 0.001
     assert_in_delta profile.summary.totalInputReadCpuMsPerMegabyte, 10.48576, 0.001
     assert_in_delta profile.summary.totalPacketProcessCpuMsPerMegabyte, 5.24288, 0.001
+
+    assert profile.summary.videoProfileBreakdown["h264 1920x1080@25"].streams == 1
+
+    assert_in_delta(
+      profile.summary.videoProfileBreakdown["h264 1920x1080@25"].inputReadCpuMsPerMegabyte,
+      10.48576,
+      0.001
+    )
   end
 
   test "marks per-stream profile sample with no packet delta explicitly" do

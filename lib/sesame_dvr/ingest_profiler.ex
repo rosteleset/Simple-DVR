@@ -996,6 +996,7 @@ defmodule SesameDvr.IngestProfiler do
       sourceSchemes: totals.sourceSchemes,
       sourceBreakdown: finalize_breakdown(totals.sourceBreakdown),
       rtspTransportBreakdown: finalize_breakdown(totals.rtspTransportBreakdown),
+      videoProfileBreakdown: finalize_breakdown(totals.videoProfileBreakdown),
       totalDirectReorderFallbacksPerSecond: totals.totalDirectReorderFallbacksPerSecond,
       directReorderFallbackMaxGapMs: totals.directReorderFallbackMaxGapMs,
       totalDirectWriteTrailerMsPerSecond: totals.totalDirectWriteTrailerMsPerSecond,
@@ -1178,6 +1179,7 @@ defmodule SesameDvr.IngestProfiler do
       sourceSchemes: %{},
       sourceBreakdown: %{},
       rtspTransportBreakdown: %{},
+      videoProfileBreakdown: %{},
       totalDirectReorderFallbacksPerSecond: 0,
       directReorderFallbackMaxGapMs: 0,
       totalDirectWriteTrailerMsPerSecond: 0,
@@ -1353,9 +1355,12 @@ defmodule SesameDvr.IngestProfiler do
     totals
     |> add_breakdown(:sourceBreakdown, Map.get(stream, :sourceScheme), metrics)
     |> add_breakdown(:rtspTransportBreakdown, Map.get(stream, :rtspTransport), metrics)
+    |> add_breakdown(:videoProfileBreakdown, video_profile_key(stream), metrics)
   end
 
   defp add_sample_breakdowns(totals, sample, cpu_percent, stats, previous_stats, elapsed_seconds) do
+    video_metadata = primary_video_metadata(stats)
+
     metrics = %{
       cpuPercent: cpu_percent,
       packetsPerSecond:
@@ -1381,6 +1386,7 @@ defmodule SesameDvr.IngestProfiler do
     totals
     |> add_breakdown(:sourceBreakdown, sample.source_scheme, metrics)
     |> add_breakdown(:rtspTransportBreakdown, Map.get(stats, :rtspTransport), metrics)
+    |> add_breakdown(:videoProfileBreakdown, video_profile_key(video_metadata), metrics)
   end
 
   defp breakdown_metrics_from_stream(stream) do
@@ -1417,6 +1423,38 @@ defmodule SesameDvr.IngestProfiler do
   end
 
   defp add_breakdown(totals, _key, _group, _metrics), do: totals
+
+  defp video_profile_key(%{} = stream) do
+    codec = Map.get(stream, :videoCodec) || "unknown"
+    width = Map.get(stream, :videoWidth)
+    height = Map.get(stream, :videoHeight)
+    fps = Map.get(stream, :videoFps)
+
+    cond do
+      is_integer(width) and is_integer(height) and is_number(fps) ->
+        "#{codec} #{width}x#{height}@#{format_fps(fps)}"
+
+      is_integer(width) and is_integer(height) ->
+        "#{codec} #{width}x#{height}"
+
+      true ->
+        nil
+    end
+  end
+
+  defp video_profile_key(_stream), do: nil
+
+  defp format_fps(fps) when is_number(fps) do
+    rounded = Float.round(fps * 1.0, 3)
+
+    if rounded == trunc(rounded) do
+      Integer.to_string(trunc(rounded))
+    else
+      :erlang.float_to_binary(rounded, decimals: 3)
+      |> String.trim_trailing("0")
+      |> String.trim_trailing(".")
+    end
+  end
 
   defp breakdown_entry(metrics) do
     metrics
