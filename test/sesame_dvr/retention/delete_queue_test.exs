@@ -84,6 +84,111 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            } = GenServer.call(pid, :stats, 5_000)
   end
 
+  test "stats include per-volume queue diagnostics" do
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_volume_stats_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}, {"volume-b", true}])
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000}
+      )
+
+    volume_a_dir = Path.join(root, "volume-a/segments/cam-a/2026/06/08/01")
+    volume_a_file = Path.join(root, "volume-a/segments/cam-a/2026/06/08/02/segment.fmp4")
+    volume_b_file = Path.join(root, "volume-b/segments/cam-b/2026/06/08/01/segment.fmp4")
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: volume_a_dir, bytes: :unknown}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: volume_a_file, bytes: 10}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: volume_b_file, bytes: 20}})
+
+    assert %{
+             volumeQueues: volume_queues,
+             volumeQueuesLimit: 32,
+             volumeQueuesTruncated: 0
+           } = GenServer.call(pid, :stats, 5_000)
+
+    by_volume = Map.new(volume_queues, &{&1.volumeKey, &1})
+
+    assert %{
+             queued: 2,
+             queuedFiles: 1,
+             queuedDirs: 1,
+             headType: "dir",
+             inflightTasks: 0,
+             blockedReason: "dispatchable",
+             blockedReasons: ["dispatchable"]
+           } = Map.fetch!(by_volume, "volume:volume-a")
+
+    assert %{
+             queued: 1,
+             queuedFiles: 1,
+             queuedDirs: 0,
+             headType: "file",
+             inflightTasks: 0,
+             blockedReason: "dispatchable",
+             blockedReasons: ["dispatchable"]
+           } = Map.fetch!(by_volume, "volume:volume-b")
+  end
+
+  test "stats explain volume blocked by an active file worker" do
+    parent = self()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_volume_block_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_workers: 2,
+         max_tasks_per_worker: 1,
+         delete_fun: fn task ->
+           send(parent, {:delete_started, self(), task})
+
+           receive do
+             :finish_delete ->
+               {:ok, %{files: 1, dirs: 0, bytes: 0, missing_files: 0, missing_dirs: 0}}
+           after
+             5_000 ->
+               {:ok, %{files: 1, dirs: 0, bytes: 0, missing_files: 0, missing_dirs: 0}}
+           end
+         end}
+      )
+
+    volume_file = Path.join(root, "volume-a/segments/cam-a/2026/06/08/01/segment.fmp4")
+    volume_dir = Path.join(root, "volume-a/segments/cam-a/2026/06/08/02")
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: volume_file, bytes: 10}})
+    send(pid, :drain)
+
+    assert_receive {:delete_started, worker_pid, %{type: :file}}, 1_000
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: volume_dir, bytes: :unknown}})
+    send(pid, :drain)
+
+    assert %{
+             volumeQueues: [
+               %{
+                 volumeKey: "volume:volume-a",
+                 queuedDirs: 1,
+                 headType: "dir",
+                 inflightWorkers: 1,
+                 inflightTasks: 1,
+                 inflightFiles: 1,
+                 blockedReasons: blocked_reasons
+               }
+             ]
+           } = GenServer.call(pid, :stats, 5_000)
+
+    assert "file_volume_busy" in blocked_reasons
+
+    send(worker_pid, :finish_delete)
+  end
+
   test "tracks logical enqueue counters without double-counting duplicate tasks" do
     pid =
       start_supervised!(

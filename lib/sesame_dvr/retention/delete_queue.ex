@@ -35,6 +35,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   @default_completed_cache_ttl_ms 60 * 60 * 1_000
   @default_completed_cache_max 200_000
   @stats_cache_table :sesame_dvr_retention_delete_queue_stats_cache
+  @stats_volume_queue_limit 32
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -121,6 +122,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
         file_parent_dirs: %{},
         file_keys_by_parent_dir: %{},
         task_volumes: %{},
+        volume_task_counts: %{},
+        queued_file_count: 0,
+        queued_dir_count: 0,
         timer_ref: nil,
         timer_mode: nil,
         enabled:
@@ -369,15 +373,16 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp stats_snapshot(state) do
-    queued = map_size(state.tasks)
-    queued_dirs = pending_dir_count(state)
-    queued_files = max(queued - queued_dirs, 0)
+    queued_dirs = queued_dir_count(state)
+    queued_files = queued_file_count(state)
+    queued = queued_dirs + queued_files
     active_workers = map_size(state.inflight)
     active_tasks = inflight_task_count(state)
     active_dirs = inflight_dir_task_count(state)
     active_files = max(active_tasks - active_dirs, 0)
     active_volume_count = state |> inflight_volume_keys() |> MapSet.size()
     queued_volume_count = map_size(state.volume_queues)
+    volume_queues = volume_queue_stats(state)
 
     %{
       running: true,
@@ -409,6 +414,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
       activeVolumeCount: active_volume_count,
       queuedVolumeCount: queued_volume_count,
       pendingVolumeCount: pending_volume_count(state),
+      volumeQueues: volume_queues,
+      volumeQueuesLimit: @stats_volume_queue_limit,
+      volumeQueuesTruncated: max(pending_volume_count(state) - length(volume_queues), 0),
       queuedDeletes: queued,
       queuedFileDeletes: queued_files,
       queuedDirDeletes: queued_dirs,
@@ -435,6 +443,213 @@ defmodule SesameDvr.Retention.DeleteQueue do
       cachedAtUnixMs: System.system_time(:millisecond)
     }
   end
+
+  defp volume_queue_stats(state) do
+    queued_counts = queued_task_counts_by_volume(state)
+    inflight_counts = inflight_task_counts_by_volume(state)
+
+    volume_keys =
+      queued_counts
+      |> Map.keys()
+      |> MapSet.new()
+      |> MapSet.union(MapSet.new(Map.keys(inflight_counts)))
+
+    dispatch_snapshot = dispatch_block_snapshot(state)
+
+    volume_keys
+    |> Enum.map(fn volume_key ->
+      queued = Map.get(queued_counts, volume_key, empty_volume_task_counts())
+      inflight = Map.get(inflight_counts, volume_key, empty_volume_task_counts())
+      head_type = volume_head_type(queued)
+      blocked_reasons = volume_blocked_reasons(state, volume_key, head_type, dispatch_snapshot)
+
+      %{
+        volumeKey: volume_key_to_string(volume_key),
+        queued: queued.files + queued.dirs,
+        queuedFiles: queued.files,
+        queuedDirs: queued.dirs,
+        headType: head_type_to_string(head_type),
+        inflightWorkers: inflight.workers,
+        inflightTasks: inflight.files + inflight.dirs,
+        inflightFiles: inflight.files,
+        inflightDirs: inflight.dirs,
+        inflightFileWorkers: inflight.file_workers,
+        inflightDirWorkers: inflight.dir_workers,
+        blockedReason: List.first(blocked_reasons),
+        blockedReasons: blocked_reasons
+      }
+    end)
+    |> Enum.sort_by(fn row -> {-row.queued, -row.inflightTasks, row.volumeKey} end)
+    |> Enum.take(@stats_volume_queue_limit)
+  end
+
+  defp queued_task_counts_by_volume(state) do
+    Map.get(state, :volume_task_counts, %{})
+  end
+
+  defp inflight_task_counts_by_volume(state) do
+    Enum.reduce(state.inflight, %{}, fn {_ref, {tasks, _monitor_ref}}, acc ->
+      tasks = List.wrap(tasks)
+
+      tasks
+      |> Enum.group_by(&volume_key(&1, state))
+      |> Enum.reduce(acc, fn {volume_key, volume_tasks}, acc ->
+        files = Enum.count(volume_tasks, &match?(%{type: :file}, &1))
+        dirs = Enum.count(volume_tasks, &match?(%{type: :dir}, &1))
+
+        acc
+        |> update_volume_task_counts(volume_key, :files, files)
+        |> update_volume_task_counts(volume_key, :dirs, dirs)
+        |> update_volume_task_counts(volume_key, :workers, 1)
+        |> update_volume_task_counts(volume_key, :file_workers, if(files > 0, do: 1, else: 0))
+        |> update_volume_task_counts(volume_key, :dir_workers, if(dirs > 0, do: 1, else: 0))
+      end)
+    end)
+  end
+
+  defp update_volume_task_counts(acc, _volume_key, _field, 0), do: acc
+
+  defp update_volume_task_counts(acc, volume_key, field, value) do
+    Map.update(acc, volume_key, Map.update!(empty_volume_task_counts(), field, &(&1 + value)), fn
+      counts -> Map.update!(counts, field, &(&1 + value))
+    end)
+  end
+
+  defp increment_queued_task_counts(state, {:file, _path}, volume_key) do
+    state
+    |> Map.update(:queued_file_count, 1, &(&1 + 1))
+    |> update_in([:volume_task_counts], fn counts ->
+      update_volume_task_counts(counts || %{}, volume_key, :files, 1)
+    end)
+  end
+
+  defp increment_queued_task_counts(state, {:dir, _path}, volume_key) do
+    state
+    |> Map.update(:queued_dir_count, 1, &(&1 + 1))
+    |> update_in([:volume_task_counts], fn counts ->
+      update_volume_task_counts(counts || %{}, volume_key, :dirs, 1)
+    end)
+  end
+
+  defp decrement_queued_task_counts(state, key) do
+    case Map.get(state.task_volumes, key) do
+      nil ->
+        state
+
+      volume_key ->
+        state
+        |> decrement_queued_type_count(key)
+        |> update_in([:volume_task_counts], fn counts ->
+          counts
+          |> decrement_volume_task_count(volume_key, key)
+          |> drop_empty_volume_task_counts(volume_key)
+        end)
+    end
+  end
+
+  defp decrement_queued_type_count(state, {:file, _path}) do
+    Map.update(state, :queued_file_count, 0, &max(&1 - 1, 0))
+  end
+
+  defp decrement_queued_type_count(state, {:dir, _path}) do
+    Map.update(state, :queued_dir_count, 0, &max(&1 - 1, 0))
+  end
+
+  defp decrement_volume_task_count(counts, _volume_key, _key) when not is_map(counts), do: %{}
+
+  defp decrement_volume_task_count(counts, volume_key, {:file, _path}) do
+    update_volume_task_counts(counts, volume_key, :files, -1)
+  end
+
+  defp decrement_volume_task_count(counts, volume_key, {:dir, _path}) do
+    update_volume_task_counts(counts, volume_key, :dirs, -1)
+  end
+
+  defp drop_empty_volume_task_counts(counts, volume_key) do
+    case Map.get(counts, volume_key) do
+      %{files: files, dirs: dirs} when files <= 0 and dirs <= 0 -> Map.delete(counts, volume_key)
+      _counts -> counts
+    end
+  end
+
+  defp queued_file_count(state), do: Map.get(state, :queued_file_count, 0)
+  defp queued_dir_count(state), do: Map.get(state, :queued_dir_count, 0)
+
+  defp empty_volume_task_counts do
+    %{files: 0, dirs: 0, workers: 0, file_workers: 0, dir_workers: 0}
+  end
+
+  defp volume_head_type(%{dirs: dirs}) when dirs > 0, do: :dir
+  defp volume_head_type(%{files: files}) when files > 0, do: :file
+  defp volume_head_type(_counts), do: nil
+
+  defp head_type_to_string(nil), do: nil
+  defp head_type_to_string(value) when is_atom(value), do: Atom.to_string(value)
+
+  defp dispatch_block_snapshot(state) do
+    dir_volume_counts = inflight_dir_volume_counts(state)
+
+    %{
+      available_workers: max(state.max_workers - map_size(state.inflight), 0),
+      active_task_slots: active_task_slots(state),
+      dir_slots: active_dir_slots(state),
+      busy_file_volumes: inflight_file_volume_keys(state),
+      dir_busy_volumes: dir_volume_keys_at_limit(state, dir_volume_counts),
+      budget: state.drain_budget || new_drain_budget(state)
+    }
+  end
+
+  defp volume_blocked_reasons(%{enabled: false}, _volume_key, _head_type, _snapshot),
+    do: ["disabled"]
+
+  defp volume_blocked_reasons(_state, _volume_key, nil, _snapshot), do: []
+
+  defp volume_blocked_reasons(_state, volume_key, head_type, snapshot) do
+    []
+    |> maybe_add_block_reason(snapshot.available_workers <= 0, "worker_limit")
+    |> maybe_add_block_reason(
+      active_task_slots_exhausted?(snapshot.active_task_slots),
+      "active_task_limit"
+    )
+    |> maybe_add_block_reason(
+      MapSet.member?(snapshot.busy_file_volumes, volume_key),
+      "file_volume_busy"
+    )
+    |> maybe_add_dir_block_reasons(volume_key, head_type, snapshot)
+    |> dispatchable_if_unblocked()
+  end
+
+  defp maybe_add_dir_block_reasons(reasons, volume_key, :dir, snapshot) do
+    reasons
+    |> maybe_add_block_reason(
+      dir_budget_exhausted?(%{type: :dir}, snapshot.budget),
+      "dir_budget_exhausted"
+    )
+    |> maybe_add_block_reason(
+      active_dir_slots_exhausted?(%{type: :dir}, snapshot.dir_slots),
+      "dir_active_limit"
+    )
+    |> maybe_add_block_reason(
+      MapSet.member?(snapshot.dir_busy_volumes, volume_key),
+      "dir_volume_limit"
+    )
+  end
+
+  defp maybe_add_dir_block_reasons(reasons, _volume_key, _head_type, _snapshot), do: reasons
+
+  defp active_task_slots_exhausted?(0), do: true
+  defp active_task_slots_exhausted?(_slots), do: false
+
+  defp maybe_add_block_reason(reasons, true, reason), do: [reason | reasons]
+  defp maybe_add_block_reason(reasons, false, _reason), do: reasons
+
+  defp dispatchable_if_unblocked([]), do: ["dispatchable"]
+  defp dispatchable_if_unblocked(reasons), do: Enum.reverse(reasons)
+
+  defp volume_key_to_string({:volume, id}), do: "volume:#{id}"
+  defp volume_key_to_string({:path, path}), do: "path:#{path}"
+  defp volume_key_to_string(value) when is_binary(value), do: value
+  defp volume_key_to_string(value), do: inspect(value)
 
   defp put_cached_stats(%{stats_cache_key: _cache_key} = state) do
     put_cached_stats(state, stats_snapshot(state))
@@ -622,6 +837,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
               | queued_keys: MapSet.put(state.queued_keys, key),
                 task_volumes: Map.put(state.task_volumes, key, volume_key)
             }
+            |> increment_queued_task_counts(key, volume_key)
             |> enqueue_volume_task(volume_key, key, :back)
           end
 
@@ -736,13 +952,21 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp remove_queued_task_key(state, key) do
-    %{
-      state
-      | tasks: Map.delete(state.tasks, key),
-        queued_keys: MapSet.delete(state.queued_keys, key),
-        task_volumes: Map.delete(state.task_volumes, key)
-    }
+    state
+    |> decrement_queued_task_counts(key)
+    |> then(fn state ->
+      %{
+        state
+        | tasks: Map.delete(state.tasks, key),
+          queued_keys: MapSet.delete(state.queued_keys, key),
+          task_volumes: Map.delete(state.task_volumes, key)
+      }
+    end)
     |> remove_task_indexes(key)
+  end
+
+  defp pop_queued_task(state, key) do
+    {Map.get(state.tasks, key), remove_queued_task_key(state, key)}
   end
 
   defp file_covering_dirs(path, opts) when is_binary(path) do
@@ -972,9 +1196,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp dir_only_queue_with_exhausted_dir_budget?(_state), do: false
 
   defp pending_file_tasks?(state) do
-    Enum.any?(state.volume_queues, fn {_volume_key, volume_queue} ->
-      not :queue.is_empty(volume_queue.files)
-    end)
+    queued_file_count(state) > 0
   end
 
   defp start_delete_worker(tasks, delete_fun) when is_list(tasks) and tasks != [] do
@@ -1404,13 +1626,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
           true ->
             state =
-              %{
-                state
-                | tasks: Map.delete(state.tasks, key),
-                  queued_keys: MapSet.delete(state.queued_keys, key),
-                  task_volumes: Map.delete(state.task_volumes, key)
-              }
+              state
               |> put_volume_queue(volume_key, volume_queue)
+              |> remove_queued_task_key(key)
 
             {task, state}
         end
@@ -1560,20 +1778,12 @@ defmodule SesameDvr.Retention.DeleteQueue do
       {{:value, key}, volume_queue} ->
         state = put_volume_queue(state, volume_key, volume_queue)
 
-        state =
-          %{
-            state
-            | queued_keys: MapSet.delete(state.queued_keys, key),
-              task_volumes: Map.delete(state.task_volumes, key)
-          }
-          |> remove_task_indexes(key)
-
-        case Map.pop(state.tasks, key) do
-          {nil, tasks} ->
-            pop_task_from_volume(%{state | tasks: tasks}, volume_key)
+        case pop_queued_task(state, key) do
+          {nil, state} ->
+            pop_task_from_volume(state, volume_key)
 
           {task, tasks} ->
-            {task, %{state | tasks: tasks}}
+            {task, tasks}
         end
     end
   end
@@ -1589,20 +1799,12 @@ defmodule SesameDvr.Retention.DeleteQueue do
         volume_queue = %{volume_queue | files: files}
         state = put_volume_queue(state, volume_key, volume_queue)
 
-        state =
-          %{
-            state
-            | queued_keys: MapSet.delete(state.queued_keys, key),
-              task_volumes: Map.delete(state.task_volumes, key)
-          }
-          |> remove_task_indexes(key)
-
-        case Map.pop(state.tasks, key) do
-          {nil, tasks} ->
-            pop_file_task_from_volume(%{state | tasks: tasks}, volume_key)
+        case pop_queued_task(state, key) do
+          {nil, state} ->
+            pop_file_task_from_volume(state, volume_key)
 
           {task, tasks} ->
-            {task, %{state | tasks: tasks}}
+            {task, tasks}
         end
     end
   end
@@ -1623,6 +1825,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
           queued_keys: MapSet.put(state.queued_keys, key),
           task_volumes: Map.put(state.task_volumes, key, volume_key)
       }
+      |> increment_queued_task_counts(key, volume_key)
       |> put_task_indexes(key)
       |> enqueue_volume_task(volume_key, key, :front)
     end
@@ -1713,10 +1916,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp pending_dir_count(state) do
-    Enum.count(state.tasks, fn
-      {{:dir, _path}, _task} -> true
-      _other -> false
-    end)
+    queued_dir_count(state)
   end
 
   defp drain_time_exhausted?(_started_ms, max_drain_ms)
