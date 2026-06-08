@@ -363,7 +363,13 @@
   function render(snapshot, previous) {
     renderHost(snapshot.host || {});
     renderHardware(snapshot.hardware || {});
-    renderCpu(snapshot.cpu || {}, previous && previous.cpu);
+    renderCpu(
+      snapshot.cpu || {},
+      previous && previous.cpu,
+      snapshot.systemPressure || {},
+      previous && previous.systemPressure,
+      elapsedSeconds(snapshot, previous)
+    );
     renderMemory(snapshot.memory || {});
     renderProcesses(snapshot.processes || {}, snapshot.cpu || {}, previous);
     renderStorage(snapshot.storage || {});
@@ -3373,7 +3379,7 @@
     return { label, value: String(value) };
   }
 
-  function renderCpu(cpu, previousCpu) {
+  function renderCpu(cpu, previousCpu, pressure = {}, previousPressure = null, elapsed = null) {
     const aggregate = cpu.aggregate || null;
     const cores = Array.isArray(cpu.cores) ? cpu.cores : [];
     const aggregateUsage = cachedCpuUsage(
@@ -3386,12 +3392,29 @@
       ? `${formatNumber(load.oneMinute)} / ${formatNumber(load.fiveMinute)} / ${formatNumber(load.fifteenMinute)}`
       : "-";
     const processText = load && load.runningProcesses != null ? `${load.runningProcesses}/${load.totalProcesses}` : "-";
+    const softirqs = pressure.softirqs || {};
+    const previousSoftirqs = previousPressure && previousPressure.softirqs;
+    const contextSwitchRate = counterRate(pressure.contextSwitches, previousPressure && previousPressure.contextSwitches, elapsed);
+    const processesCreatedRate = counterRate(pressure.processesCreated, previousPressure && previousPressure.processesCreated, elapsed);
+    const softirqRate = counterRate(softirqs.total, previousSoftirqs && previousSoftirqs.total, elapsed);
+    const netRxSoftirqRate = counterRate(softirqs.netRx, previousSoftirqs && previousSoftirqs.netRx, elapsed);
+    const netTxSoftirqRate = counterRate(softirqs.netTx, previousSoftirqs && previousSoftirqs.netTx, elapsed);
 
     renderMetricGrid(els.cpuOverview, [
       { label: "CPU", value: formatPercent(aggregateUsage), detail: tr("usage", "загрузка") },
       { label: tr("cores", "Ядра"), value: cpu.logicalCores || cores.length || "-", detail: `${cpu.schedulersOnline || "-"} schedulers` },
       { label: "Load avg", value: loadText, detail: tr("loadAvgMinutes", "1 / 5 / 15 мин") },
-      { label: "Runnable", value: processText, detail: "processes" }
+      { label: "Runnable", value: processText, detail: "processes" },
+      {
+        label: "Context switches",
+        value: formatOpsRate(contextSwitchRate),
+        detail: `fork ${formatOpsRate(processesCreatedRate)} · run ${formatCount(pressure.procsRunning)} · block ${formatCount(pressure.procsBlocked)}`
+      },
+      {
+        label: "SoftIRQ",
+        value: formatOpsRate(softirqRate),
+        detail: `rx ${formatOpsRate(netRxSoftirqRate)} · tx ${formatOpsRate(netTxSoftirqRate)}`
+      }
     ]);
 
     els.cpuCores.innerHTML = "";
@@ -4108,6 +4131,7 @@
   function renderNetwork(network, snapshot, previous) {
     const interfaces = network.interfaces || [];
     const prevByName = new Map(((previous && previous.network && previous.network.interfaces) || []).map((item) => [item.name, item]));
+    const previousNetwork = (previous && previous.network) || {};
     const elapsed = elapsedSeconds(snapshot, previous);
     els.networkTable.innerHTML = "";
 
@@ -4124,9 +4148,69 @@
       appendCell(tr, item.name);
       appendCell(tr, `${formatBytes(item.rxBytes)} (${formatRate(rxRate)})`);
       appendCell(tr, `${formatBytes(item.txBytes)} (${formatRate(txRate)})`);
-      appendCell(tr, `RX ${item.rxErrors || 0}/${item.rxDropped || 0}, TX ${item.txErrors || 0}/${item.txDropped || 0}`);
+      appendCell(tr, networkInterfaceErrorText(item, prev, elapsed));
       els.networkTable.appendChild(tr);
     }
+
+    appendNetworkCounterRow("TCP", network.tcp || {}, previousNetwork.tcp || {}, elapsed, {
+      rx: [["in", "inSegments"]],
+      tx: [["out", "outSegments"]],
+      errors: [
+        ["retrans", "retransSegments"],
+        ["inErr", "inErrors"]
+      ]
+    });
+    appendNetworkCounterRow("TCP ext", network.tcpExt || {}, previousNetwork.tcpExt || {}, elapsed, {
+      rx: [["listenDrop", "listenDrops"], ["listenOvfl", "listenOverflows"]],
+      tx: [["synRetr", "synRetransmits"], ["timeout", "timeouts"]],
+      errors: [
+        ["backlog", "backlogDrops"],
+        ["rcvQ", "receiveQueueDrops"]
+      ]
+    });
+    appendNetworkCounterRow("softnet", network.softnet || {}, previousNetwork.softnet || {}, elapsed, {
+      rx: [["processed", "processed"]],
+      tx: [["squeeze", "timeSqueeze"]],
+      errors: [
+        ["drop", "dropped"],
+        ["flowLimit", "flowLimitCount"]
+      ]
+    });
+  }
+
+  function networkInterfaceErrorText(item, previous, elapsed) {
+    const rxErrorsRate = previous ? counterRate(item.rxErrors, previous.rxErrors, elapsed) : null;
+    const rxDroppedRate = previous ? counterRate(item.rxDropped, previous.rxDropped, elapsed) : null;
+    const txErrorsRate = previous ? counterRate(item.txErrors, previous.txErrors, elapsed) : null;
+    const txDroppedRate = previous ? counterRate(item.txDropped, previous.txDropped, elapsed) : null;
+
+    return [
+      `RX ${item.rxErrors || 0}/${item.rxDropped || 0}`,
+      `TX ${item.txErrors || 0}/${item.txDropped || 0}`,
+      `rx/s ${formatNumber(rxErrorsRate)}/${formatNumber(rxDroppedRate)}`,
+      `tx/s ${formatNumber(txErrorsRate)}/${formatNumber(txDroppedRate)}`
+    ].join(" · ");
+  }
+
+  function appendNetworkCounterRow(label, current, previous, elapsed, groups) {
+    if (!current || Object.keys(current).length === 0) return;
+
+    const tr = document.createElement("tr");
+    appendCell(tr, label);
+    appendCell(tr, networkCounterGroupText(groups.rx, current, previous, elapsed));
+    appendCell(tr, networkCounterGroupText(groups.tx, current, previous, elapsed));
+    appendCell(tr, networkCounterGroupText(groups.errors, current, previous, elapsed));
+    els.networkTable.appendChild(tr);
+  }
+
+  function networkCounterGroupText(entries, current, previous, elapsed) {
+    const parts = (entries || []).map(([label, key]) => {
+      const value = current[key];
+      const rate = previous ? counterRate(value, previous[key], elapsed) : null;
+      return `${label} ${formatCount(value)} (${formatOpsRate(rate)})`;
+    });
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
   }
 
   function renderDisks(disks, orphanArchives, storage) {
@@ -4433,6 +4517,14 @@
   function subtract(left, right) {
     if (left == null || right == null) return null;
     return Math.max(left - right, 0);
+  }
+
+  function counterRate(current, previous, elapsed) {
+    const currentNumber = numberOrNull(current);
+    const previousNumber = numberOrNull(previous);
+    const elapsedNumber = numberOrNull(elapsed);
+    if (currentNumber == null || previousNumber == null || !elapsedNumber || currentNumber < previousNumber) return null;
+    return (currentNumber - previousNumber) / elapsedNumber;
   }
 
   function sumNumbers(values) {

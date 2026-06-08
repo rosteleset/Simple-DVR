@@ -192,6 +192,60 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "storageVolumesFull",
                  "hostOtherMemoryBytes",
                  "hostOtherCpuPercent",
+                 "networkRxDropped",
+                 "networkRxDroppedPerSecond",
+                 "networkRxErrors",
+                 "networkRxErrorsPerSecond",
+                 "networkRxPackets",
+                 "networkRxPacketsPerSecond",
+                 "networkSoftnetDropped",
+                 "networkSoftnetDroppedPerSecond",
+                 "networkSoftnetFlowLimitCount",
+                 "networkSoftnetFlowLimitCountPerSecond",
+                 "networkSoftnetProcessed",
+                 "networkSoftnetProcessedPerSecond",
+                 "networkSoftnetTimeSqueeze",
+                 "networkSoftnetTimeSqueezePerSecond",
+                 "networkTcpBacklogDrops",
+                 "networkTcpBacklogDropsPerSecond",
+                 "networkTcpInErrors",
+                 "networkTcpInErrorsPerSecond",
+                 "networkTcpInSegments",
+                 "networkTcpInSegmentsPerSecond",
+                 "networkTcpListenDrops",
+                 "networkTcpListenDropsPerSecond",
+                 "networkTcpListenOverflows",
+                 "networkTcpListenOverflowsPerSecond",
+                 "networkTcpOutSegments",
+                 "networkTcpOutSegmentsPerSecond",
+                 "networkTcpReceiveQueueDrops",
+                 "networkTcpReceiveQueueDropsPerSecond",
+                 "networkTcpRetransSegments",
+                 "networkTcpRetransSegmentsPerSecond",
+                 "networkTcpSynRetransmits",
+                 "networkTcpSynRetransmitsPerSecond",
+                 "networkTcpTimeouts",
+                 "networkTcpTimeoutsPerSecond",
+                 "networkTxDropped",
+                 "networkTxDroppedPerSecond",
+                 "networkTxErrors",
+                 "networkTxErrorsPerSecond",
+                 "networkTxPackets",
+                 "networkTxPacketsPerSecond",
+                 "systemContextSwitches",
+                 "systemContextSwitchesPerSecond",
+                 "systemInterrupts",
+                 "systemInterruptsPerSecond",
+                 "systemNetRxSoftirqs",
+                 "systemNetRxSoftirqsPerSecond",
+                 "systemNetTxSoftirqs",
+                 "systemNetTxSoftirqsPerSecond",
+                 "systemProcessesCreated",
+                 "systemProcessesCreatedPerSecond",
+                 "systemProcsBlocked",
+                 "systemProcsRunning",
+                 "systemSoftirqs",
+                 "systemSoftirqsPerSecond",
                  "threadCount",
                  "txBitsPerSecond",
                  "txBytes",
@@ -227,10 +281,15 @@ defmodule SesameDvr.SystemMetricsHistory do
     ingest_profile = map_value(snapshot, :ingestProfile)
     memory = map_value(snapshot, :memory)
     processes = map_value(snapshot, :processes)
+    system_pressure = map_value(snapshot, :systemPressure)
+    softirqs = map_value(system_pressure, :softirqs)
     service_processes = map_value(processes, :sesameDvr)
     dvr_processes = get_in_map(service_processes, [:byRole, :dvr])
     onvif_processes = get_in_map(service_processes, [:byRole, :onvif])
     network = map_value(snapshot, :network)
+    network_tcp = map_value(network, :tcp)
+    network_tcp_ext = map_value(network, :tcpExt)
+    network_softnet = map_value(network, :softnet)
     disks = map_list(snapshot, :disks)
     disk_flow = map_value(snapshot, :diskFlow)
     disk_io = map_value(snapshot, :diskIoScheduler)
@@ -477,6 +536,206 @@ defmodule SesameDvr.SystemMetricsHistory do
       txBytes: network_totals.tx_bytes,
       rxBitsPerSecond: network_rate(:rx, unix_ms, network_totals, previous_sample),
       txBitsPerSecond: network_rate(:tx, unix_ms, network_totals, previous_sample),
+      networkRxPackets: network_totals.rx_packets,
+      networkTxPackets: network_totals.tx_packets,
+      networkRxDropped: network_totals.rx_dropped,
+      networkTxDropped: network_totals.tx_dropped,
+      networkRxErrors: network_totals.rx_errors,
+      networkTxErrors: network_totals.tx_errors,
+      networkRxPacketsPerSecond:
+        sample_counter_rate(
+          network_totals.rx_packets,
+          previous_sample,
+          :networkRxPackets,
+          unix_ms
+        ),
+      networkTxPacketsPerSecond:
+        sample_counter_rate(
+          network_totals.tx_packets,
+          previous_sample,
+          :networkTxPackets,
+          unix_ms
+        ),
+      networkRxDroppedPerSecond:
+        sample_counter_rate(
+          network_totals.rx_dropped,
+          previous_sample,
+          :networkRxDropped,
+          unix_ms
+        ),
+      networkTxDroppedPerSecond:
+        sample_counter_rate(
+          network_totals.tx_dropped,
+          previous_sample,
+          :networkTxDropped,
+          unix_ms
+        ),
+      networkRxErrorsPerSecond:
+        sample_counter_rate(network_totals.rx_errors, previous_sample, :networkRxErrors, unix_ms),
+      networkTxErrorsPerSecond:
+        sample_counter_rate(network_totals.tx_errors, previous_sample, :networkTxErrors, unix_ms),
+      systemContextSwitches: counter_value(system_pressure, :contextSwitches),
+      systemContextSwitchesPerSecond:
+        sample_counter_rate(
+          counter_value(system_pressure, :contextSwitches),
+          previous_sample,
+          :systemContextSwitches,
+          unix_ms
+        ),
+      systemProcessesCreated: counter_value(system_pressure, :processesCreated),
+      systemProcessesCreatedPerSecond:
+        sample_counter_rate(
+          counter_value(system_pressure, :processesCreated),
+          previous_sample,
+          :systemProcessesCreated,
+          unix_ms
+        ),
+      systemInterrupts: counter_value(system_pressure, :interrupts),
+      systemInterruptsPerSecond:
+        sample_counter_rate(
+          counter_value(system_pressure, :interrupts),
+          previous_sample,
+          :systemInterrupts,
+          unix_ms
+        ),
+      systemProcsRunning: integer_value(map_value(system_pressure, :procsRunning)),
+      systemProcsBlocked: integer_value(map_value(system_pressure, :procsBlocked)),
+      systemSoftirqs: counter_value(softirqs, :total),
+      systemSoftirqsPerSecond:
+        sample_counter_rate(
+          counter_value(softirqs, :total),
+          previous_sample,
+          :systemSoftirqs,
+          unix_ms
+        ),
+      systemNetRxSoftirqs: counter_value(softirqs, :netRx),
+      systemNetRxSoftirqsPerSecond:
+        sample_counter_rate(
+          counter_value(softirqs, :netRx),
+          previous_sample,
+          :systemNetRxSoftirqs,
+          unix_ms
+        ),
+      systemNetTxSoftirqs: counter_value(softirqs, :netTx),
+      systemNetTxSoftirqsPerSecond:
+        sample_counter_rate(
+          counter_value(softirqs, :netTx),
+          previous_sample,
+          :systemNetTxSoftirqs,
+          unix_ms
+        ),
+      networkTcpInSegments: counter_value(network_tcp, :inSegments),
+      networkTcpInSegmentsPerSecond:
+        sample_counter_rate(
+          counter_value(network_tcp, :inSegments),
+          previous_sample,
+          :networkTcpInSegments,
+          unix_ms
+        ),
+      networkTcpOutSegments: counter_value(network_tcp, :outSegments),
+      networkTcpOutSegmentsPerSecond:
+        sample_counter_rate(
+          counter_value(network_tcp, :outSegments),
+          previous_sample,
+          :networkTcpOutSegments,
+          unix_ms
+        ),
+      networkTcpRetransSegments: counter_value(network_tcp, :retransSegments),
+      networkTcpRetransSegmentsPerSecond:
+        sample_counter_rate(
+          counter_value(network_tcp, :retransSegments),
+          previous_sample,
+          :networkTcpRetransSegments,
+          unix_ms
+        ),
+      networkTcpInErrors: counter_value(network_tcp, :inErrors),
+      networkTcpInErrorsPerSecond:
+        sample_counter_rate(
+          counter_value(network_tcp, :inErrors),
+          previous_sample,
+          :networkTcpInErrors,
+          unix_ms
+        ),
+      networkTcpListenOverflows: counter_value(network_tcp_ext, :listenOverflows),
+      networkTcpListenOverflowsPerSecond:
+        sample_counter_rate(
+          counter_value(network_tcp_ext, :listenOverflows),
+          previous_sample,
+          :networkTcpListenOverflows,
+          unix_ms
+        ),
+      networkTcpListenDrops: counter_value(network_tcp_ext, :listenDrops),
+      networkTcpListenDropsPerSecond:
+        sample_counter_rate(
+          counter_value(network_tcp_ext, :listenDrops),
+          previous_sample,
+          :networkTcpListenDrops,
+          unix_ms
+        ),
+      networkTcpBacklogDrops: counter_value(network_tcp_ext, :backlogDrops),
+      networkTcpBacklogDropsPerSecond:
+        sample_counter_rate(
+          counter_value(network_tcp_ext, :backlogDrops),
+          previous_sample,
+          :networkTcpBacklogDrops,
+          unix_ms
+        ),
+      networkTcpReceiveQueueDrops: counter_value(network_tcp_ext, :receiveQueueDrops),
+      networkTcpReceiveQueueDropsPerSecond:
+        sample_counter_rate(
+          counter_value(network_tcp_ext, :receiveQueueDrops),
+          previous_sample,
+          :networkTcpReceiveQueueDrops,
+          unix_ms
+        ),
+      networkTcpSynRetransmits: counter_value(network_tcp_ext, :synRetransmits),
+      networkTcpSynRetransmitsPerSecond:
+        sample_counter_rate(
+          counter_value(network_tcp_ext, :synRetransmits),
+          previous_sample,
+          :networkTcpSynRetransmits,
+          unix_ms
+        ),
+      networkTcpTimeouts: counter_value(network_tcp_ext, :timeouts),
+      networkTcpTimeoutsPerSecond:
+        sample_counter_rate(
+          counter_value(network_tcp_ext, :timeouts),
+          previous_sample,
+          :networkTcpTimeouts,
+          unix_ms
+        ),
+      networkSoftnetProcessed: counter_value(network_softnet, :processed),
+      networkSoftnetProcessedPerSecond:
+        sample_counter_rate(
+          counter_value(network_softnet, :processed),
+          previous_sample,
+          :networkSoftnetProcessed,
+          unix_ms
+        ),
+      networkSoftnetDropped: counter_value(network_softnet, :dropped),
+      networkSoftnetDroppedPerSecond:
+        sample_counter_rate(
+          counter_value(network_softnet, :dropped),
+          previous_sample,
+          :networkSoftnetDropped,
+          unix_ms
+        ),
+      networkSoftnetTimeSqueeze: counter_value(network_softnet, :timeSqueeze),
+      networkSoftnetTimeSqueezePerSecond:
+        sample_counter_rate(
+          counter_value(network_softnet, :timeSqueeze),
+          previous_sample,
+          :networkSoftnetTimeSqueeze,
+          unix_ms
+        ),
+      networkSoftnetFlowLimitCount: counter_value(network_softnet, :flowLimitCount),
+      networkSoftnetFlowLimitCountPerSecond:
+        sample_counter_rate(
+          counter_value(network_softnet, :flowLimitCount),
+          previous_sample,
+          :networkSoftnetFlowLimitCount,
+          unix_ms
+        ),
       diskWrittenBytes: integer_value(map_value(disk_flow, :writtenBytes)),
       diskDeletedBytes: integer_value(map_value(disk_flow, :deletedBytes)),
       diskWriteBytesPerSecond:
@@ -1476,6 +1735,17 @@ defmodule SesameDvr.SystemMetricsHistory do
 
   defp counter_rate(_current, _previous, _unix_ms, _previous_unix_ms), do: nil
 
+  defp sample_counter_rate(current, previous_sample, previous_key, unix_ms) do
+    counter_rate(
+      current,
+      map_value(previous_sample, previous_key),
+      unix_ms,
+      map_value(previous_sample, :unixMs)
+    )
+  end
+
+  defp counter_value(map, key), do: integer_value(map_value(map, key))
+
   defp network_totals(network) do
     interfaces =
       network
@@ -1484,7 +1754,13 @@ defmodule SesameDvr.SystemMetricsHistory do
 
     %{
       rx_bytes: Enum.sum(Enum.map(interfaces, &(map_value(&1, :rxBytes) || 0))),
-      tx_bytes: Enum.sum(Enum.map(interfaces, &(map_value(&1, :txBytes) || 0)))
+      tx_bytes: Enum.sum(Enum.map(interfaces, &(map_value(&1, :txBytes) || 0))),
+      rx_packets: Enum.sum(Enum.map(interfaces, &(map_value(&1, :rxPackets) || 0))),
+      tx_packets: Enum.sum(Enum.map(interfaces, &(map_value(&1, :txPackets) || 0))),
+      rx_dropped: Enum.sum(Enum.map(interfaces, &(map_value(&1, :rxDropped) || 0))),
+      tx_dropped: Enum.sum(Enum.map(interfaces, &(map_value(&1, :txDropped) || 0))),
+      rx_errors: Enum.sum(Enum.map(interfaces, &(map_value(&1, :rxErrors) || 0))),
+      tx_errors: Enum.sum(Enum.map(interfaces, &(map_value(&1, :txErrors) || 0)))
     }
   end
 

@@ -36,6 +36,41 @@ defmodule SesameDvr.SystemMetrics do
   @disk_io_scheduler_snapshot_timeout_ms 500
   @timelapse_snapshot_timeout_ms 75
   @live_ingest_activity_window_ms 30_000
+  @softirq_names [
+    :hi,
+    :timer,
+    :netTx,
+    :netRx,
+    :block,
+    :irqPoll,
+    :tasklet,
+    :sched,
+    :hrtimer,
+    :rcu
+  ]
+  @tcp_snmp_fields %{
+    "ActiveOpens" => :activeOpens,
+    "PassiveOpens" => :passiveOpens,
+    "AttemptFails" => :attemptFails,
+    "EstabResets" => :estabResets,
+    "CurrEstab" => :currentEstablished,
+    "InSegs" => :inSegments,
+    "OutSegs" => :outSegments,
+    "RetransSegs" => :retransSegments,
+    "InErrs" => :inErrors,
+    "OutRsts" => :outResets
+  }
+  @tcp_ext_fields %{
+    "ListenOverflows" => :listenOverflows,
+    "ListenDrops" => :listenDrops,
+    "TCPBacklogDrop" => :backlogDrops,
+    "TCPRcvQDrop" => :receiveQueueDrops,
+    "TCPSynRetrans" => :synRetransmits,
+    "TCPTimeouts" => :timeouts,
+    "TCPFastRetrans" => :fastRetransmits,
+    "TCPLostRetransmit" => :lostRetransmits,
+    "TCPRetransFail" => :retransmitFailures
+  }
   @beam_top_limit 20
   @beam_state_sample_limit 20
   @state_get_timeout_ms 50
@@ -112,6 +147,7 @@ defmodule SesameDvr.SystemMetrics do
       host: host_snapshot(),
       hardware: hardware_snapshot(),
       cpu: cpu,
+      systemPressure: system_pressure_snapshot(),
       memory: memory_snapshot(sesame_dvr_processes, processes),
       streams: stream_counts_snapshot(),
       processes: process_snapshot(processes, opts, sesame_dvr_processes),
@@ -752,6 +788,56 @@ defmodule SesameDvr.SystemMetrics do
     end
   rescue
     MatchError -> nil
+  end
+
+  defp system_pressure_snapshot do
+    Path.join(@proc_root, "stat")
+    |> File.read()
+    |> case do
+      {:ok, content} ->
+        content
+        |> String.split("\n", trim: true)
+        |> Enum.reduce(%{}, &put_system_pressure_line/2)
+
+      {:error, _reason} ->
+        %{}
+    end
+  rescue
+    _error -> %{}
+  end
+
+  defp put_system_pressure_line(line, acc) do
+    case String.split(line, ~r/\s+/, trim: true) do
+      ["ctxt", value] ->
+        Map.put(acc, :contextSwitches, parse_int(value))
+
+      ["processes", value] ->
+        Map.put(acc, :processesCreated, parse_int(value))
+
+      ["procs_running", value] ->
+        Map.put(acc, :procsRunning, parse_int(value))
+
+      ["procs_blocked", value] ->
+        Map.put(acc, :procsBlocked, parse_int(value))
+
+      ["intr", value | _rest] ->
+        Map.put(acc, :interrupts, parse_int(value))
+
+      ["softirq", total | values] ->
+        softirqs =
+          values
+          |> Enum.map(&parse_int/1)
+          |> Enum.with_index()
+          |> Map.new(fn {value, index} ->
+            {Enum.at(@softirq_names, index, :"softirq#{index}"), value}
+          end)
+          |> Map.put(:total, parse_int(total))
+
+        Map.put(acc, :softirqs, softirqs)
+
+      _other ->
+        acc
+    end
   end
 
   defp parse_process_counts(value) do
@@ -1554,7 +1640,12 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp network_snapshot do
-    %{interfaces: proc_network_interfaces()}
+    %{
+      interfaces: proc_network_interfaces(),
+      tcp: proc_net_section("snmp", "Tcp", @tcp_snmp_fields),
+      tcpExt: proc_net_section("netstat", "TcpExt", @tcp_ext_fields),
+      softnet: proc_softnet_stat()
+    }
   end
 
   defp proc_network_interfaces do
@@ -1593,6 +1684,93 @@ defmodule SesameDvr.SystemMetrics do
       _other ->
         nil
     end
+  end
+
+  defp proc_net_section(file, section, fields) do
+    path = Path.join([@proc_root, "net", file])
+
+    with {:ok, content} <- File.read(path),
+         lines <- String.split(content, "\n", trim: true),
+         [header, values] <- matching_proc_net_lines(lines, section) do
+      keys = String.split(header, ~r/\s+/, trim: true) |> tl()
+      counters = String.split(values, ~r/\s+/, trim: true) |> tl()
+      raw = Enum.zip(keys, counters) |> Map.new(fn {key, value} -> {key, parse_int(value)} end)
+
+      fields
+      |> Enum.flat_map(fn {source_key, target_key} ->
+        case Map.get(raw, source_key) do
+          value when is_integer(value) -> [{target_key, value}]
+          _other -> []
+        end
+      end)
+      |> Map.new()
+    else
+      _other -> %{}
+    end
+  rescue
+    _error -> %{}
+  end
+
+  defp matching_proc_net_lines(lines, section) do
+    prefix = section <> ":"
+
+    lines
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.find(fn [header, values] ->
+      String.starts_with?(header, prefix) and String.starts_with?(values, prefix)
+    end)
+  end
+
+  defp proc_softnet_stat do
+    Path.join([@proc_root, "net", "softnet_stat"])
+    |> File.read()
+    |> case do
+      {:ok, content} ->
+        content
+        |> String.split("\n", trim: true)
+        |> Enum.map(&softnet_cpu_sample/1)
+        |> Enum.reject(&is_nil/1)
+        |> Enum.reduce(empty_softnet_stat(), &merge_softnet_sample/2)
+
+      {:error, _reason} ->
+        %{}
+    end
+  rescue
+    _error -> %{}
+  end
+
+  defp empty_softnet_stat do
+    %{
+      processed: 0,
+      dropped: 0,
+      timeSqueeze: 0,
+      cpuCollision: 0,
+      receivedRps: 0,
+      flowLimitCount: 0
+    }
+  end
+
+  defp softnet_cpu_sample(line) do
+    values = String.split(line, ~r/\s+/, trim: true)
+
+    %{
+      processed: softnet_counter_at(values, 0),
+      dropped: softnet_counter_at(values, 1),
+      timeSqueeze: softnet_counter_at(values, 2),
+      cpuCollision: softnet_counter_at(values, 3),
+      receivedRps: softnet_counter_at(values, 9),
+      flowLimitCount: softnet_counter_at(values, 10)
+    }
+  end
+
+  defp softnet_counter_at(values, index) do
+    values
+    |> Enum.at(index)
+    |> parse_hex_int()
+  end
+
+  defp merge_softnet_sample(sample, acc) do
+    Map.merge(acc, sample, fn _key, left, right -> (left || 0) + (right || 0) end)
   end
 
   defp disk_snapshot(opts) do
@@ -1943,6 +2121,25 @@ defmodule SesameDvr.SystemMetrics do
 
       token ->
         case Integer.parse(token) do
+          {number, _rest} -> number
+          :error -> nil
+        end
+    end
+  end
+
+  defp parse_hex_int(nil), do: nil
+
+  defp parse_hex_int(value) when is_binary(value) do
+    value
+    |> String.trim()
+    |> String.split()
+    |> List.first()
+    |> case do
+      nil ->
+        nil
+
+      token ->
+        case Integer.parse(token, 16) do
           {number, _rest} -> number
           :error -> nil
         end

@@ -14,6 +14,32 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       nginxCpuTimeJiffies: 5,
       rxBytes: 1_000,
       txBytes: 2_000,
+      networkRxPackets: 100,
+      networkTxPackets: 200,
+      networkRxDropped: 1,
+      networkTxDropped: 2,
+      networkRxErrors: 0,
+      networkTxErrors: 1,
+      systemContextSwitches: 1_000,
+      systemProcessesCreated: 10,
+      systemInterrupts: 500,
+      systemSoftirqs: 300,
+      systemNetRxSoftirqs: 100,
+      systemNetTxSoftirqs: 50,
+      networkTcpInSegments: 1_000,
+      networkTcpOutSegments: 2_000,
+      networkTcpRetransSegments: 10,
+      networkTcpInErrors: 1,
+      networkTcpListenOverflows: 2,
+      networkTcpListenDrops: 3,
+      networkTcpBacklogDrops: 4,
+      networkTcpReceiveQueueDrops: 5,
+      networkTcpSynRetransmits: 6,
+      networkTcpTimeouts: 7,
+      networkSoftnetProcessed: 100,
+      networkSoftnetDropped: 2,
+      networkSoftnetTimeSqueeze: 3,
+      networkSoftnetFlowLimitCount: 4,
       diskWrittenBytes: 1_000,
       diskDeletedBytes: 300,
       storageArchiveWrittenBytes: 1_000,
@@ -33,6 +59,18 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       beamCpuTimeJiffies: 40,
       nginxCpuTimeJiffies: 10,
       cpu: %{logicalCores: 4, aggregate: %{total: 200, busy: 75}},
+      systemPressure: %{
+        contextSwitches: 1_200,
+        processesCreated: 14,
+        interrupts: 560,
+        procsRunning: 5,
+        procsBlocked: 1,
+        softirqs: %{
+          total: 400,
+          netRx: 140,
+          netTx: 70
+        }
+      },
       ingestNativeThreadCpuSample: %{thread_count: 8, cpu_time_jiffies: 115},
       ingestProfile: %{
         logicalCores: 4,
@@ -103,9 +141,39 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       },
       processes: %{summary: %{total: 12, threads: 34}},
       network: %{
+        tcp: %{
+          inSegments: 1_300,
+          outSegments: 2_600,
+          retransSegments: 18,
+          inErrors: 5
+        },
+        tcpExt: %{
+          listenOverflows: 4,
+          listenDrops: 9,
+          backlogDrops: 8,
+          receiveQueueDrops: 7,
+          synRetransmits: 14,
+          timeouts: 11
+        },
+        softnet: %{
+          processed: 300,
+          dropped: 8,
+          timeSqueeze: 5,
+          flowLimitCount: 10
+        },
         interfaces: [
           %{name: "lo", rxBytes: 10_000, txBytes: 10_000},
-          %{name: "eth0", rxBytes: 2_000, txBytes: 3_000}
+          %{
+            name: "eth0",
+            rxBytes: 2_000,
+            rxPackets: 300,
+            rxDropped: 5,
+            rxErrors: 2,
+            txBytes: 3_000,
+            txPackets: 600,
+            txDropped: 6,
+            txErrors: 5
+          }
         ]
       },
       disks: [
@@ -230,6 +298,60 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.txBytes == 3_000
     assert sample.rxBitsPerSecond == 4_000.0
     assert sample.txBitsPerSecond == 4_000.0
+    assert sample.networkRxPackets == 300
+    assert sample.networkTxPackets == 600
+    assert sample.networkRxPacketsPerSecond == 100.0
+    assert sample.networkTxPacketsPerSecond == 200.0
+    assert sample.networkRxDropped == 5
+    assert sample.networkTxDropped == 6
+    assert sample.networkRxDroppedPerSecond == 2.0
+    assert sample.networkTxDroppedPerSecond == 2.0
+    assert sample.networkRxErrors == 2
+    assert sample.networkTxErrors == 5
+    assert sample.networkRxErrorsPerSecond == 1.0
+    assert sample.networkTxErrorsPerSecond == 2.0
+    assert sample.systemContextSwitches == 1_200
+    assert sample.systemContextSwitchesPerSecond == 100.0
+    assert sample.systemProcessesCreated == 14
+    assert sample.systemProcessesCreatedPerSecond == 2.0
+    assert sample.systemInterrupts == 560
+    assert sample.systemInterruptsPerSecond == 30.0
+    assert sample.systemProcsRunning == 5
+    assert sample.systemProcsBlocked == 1
+    assert sample.systemSoftirqs == 400
+    assert sample.systemSoftirqsPerSecond == 50.0
+    assert sample.systemNetRxSoftirqs == 140
+    assert sample.systemNetRxSoftirqsPerSecond == 20.0
+    assert sample.systemNetTxSoftirqs == 70
+    assert sample.systemNetTxSoftirqsPerSecond == 10.0
+    assert sample.networkTcpInSegments == 1_300
+    assert sample.networkTcpInSegmentsPerSecond == 150.0
+    assert sample.networkTcpOutSegments == 2_600
+    assert sample.networkTcpOutSegmentsPerSecond == 300.0
+    assert sample.networkTcpRetransSegments == 18
+    assert sample.networkTcpRetransSegmentsPerSecond == 4.0
+    assert sample.networkTcpInErrors == 5
+    assert sample.networkTcpInErrorsPerSecond == 2.0
+    assert sample.networkTcpListenOverflows == 4
+    assert sample.networkTcpListenOverflowsPerSecond == 1.0
+    assert sample.networkTcpListenDrops == 9
+    assert sample.networkTcpListenDropsPerSecond == 3.0
+    assert sample.networkTcpBacklogDrops == 8
+    assert sample.networkTcpBacklogDropsPerSecond == 2.0
+    assert sample.networkTcpReceiveQueueDrops == 7
+    assert sample.networkTcpReceiveQueueDropsPerSecond == 1.0
+    assert sample.networkTcpSynRetransmits == 14
+    assert sample.networkTcpSynRetransmitsPerSecond == 4.0
+    assert sample.networkTcpTimeouts == 11
+    assert sample.networkTcpTimeoutsPerSecond == 2.0
+    assert sample.networkSoftnetProcessed == 300
+    assert sample.networkSoftnetProcessedPerSecond == 100.0
+    assert sample.networkSoftnetDropped == 8
+    assert sample.networkSoftnetDroppedPerSecond == 3.0
+    assert sample.networkSoftnetTimeSqueeze == 5
+    assert sample.networkSoftnetTimeSqueezePerSecond == 1.0
+    assert sample.networkSoftnetFlowLimitCount == 10
+    assert sample.networkSoftnetFlowLimitCountPerSecond == 3.0
     assert sample.diskWrittenBytes == 3_000
     assert sample.diskDeletedBytes == 900
     assert sample.diskWriteBytesPerSecond == 1_000.0
