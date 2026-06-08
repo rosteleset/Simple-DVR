@@ -200,7 +200,7 @@ defmodule SesameDvr.RuntimeTuning do
       key: "retention_filesystem_fallback_enabled",
       label: "Filesystem fallback enabled",
       type: :boolean,
-      default: false,
+      default: true,
       apply: :app_env
     },
     %{

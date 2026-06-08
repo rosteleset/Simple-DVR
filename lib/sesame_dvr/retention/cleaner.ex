@@ -58,7 +58,7 @@ defmodule SesameDvr.Retention.Cleaner do
   @default_volume_pressure_headroom_percent 12.0
   @default_volume_pressure_min_percent 85.0
   @default_retention_catalog_lookup_enabled true
-  @default_retention_filesystem_fallback_enabled false
+  @default_retention_filesystem_fallback_enabled true
 
   def cleanup(dvr_root, cameras) when is_binary(dvr_root) and is_list(cameras) do
     cleanup(dvr_root, cameras, System.system_time(:millisecond))

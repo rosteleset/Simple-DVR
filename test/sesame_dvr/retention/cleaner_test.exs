@@ -1349,7 +1349,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute Map.has_key?(placement, :ranges)
   end
 
-  test "multi-volume retention does not scan filesystem without catalog fallback", %{
+  test "multi-volume retention scans filesystem by default and honors disabled override", %{
     dvr_root: dvr_root
   } do
     volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
@@ -1367,11 +1367,11 @@ defmodule SesameDvr.Retention.CleanerTest do
     expired =
       write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
 
-    cleanup(config, now_ms)
+    cleanup(config, now_ms, retention_filesystem_fallback_enabled: false)
 
     assert File.exists?(expired)
 
-    cleanup(config, now_ms, retention_filesystem_fallback_enabled: true)
+    cleanup(config, now_ms)
 
     refute File.exists?(expired)
   end
@@ -1412,8 +1412,13 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert {:ok, _camera_index} = CameraIndex.rebuild(volume, camera.name)
     assert {:ok, _volume_index} = VolumeIndex.save(volume, %{cameras: %{}})
 
+    # This test isolates the catalog-repair path. Production defaults allow filesystem
+    # fallback to recover cleanup, so keep it explicitly disabled here.
     report =
-      Cleaner.cleanup_with_report(config, now_ms, retention_catalog_lookup_enabled: true)
+      Cleaner.cleanup_with_report(config, now_ms,
+        retention_catalog_lookup_enabled: true,
+        retention_filesystem_fallback_enabled: false
+      )
 
     assert File.exists?(expired)
     assert %{deleted_files: 0, deleted_segments: 0, deleted_hours: 0} = report
@@ -1497,7 +1502,12 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert {:ok, _index} = VolumeIndex.rebuild(volume)
     assert :ok = CameraIndex.delete_camera(volume, camera.name)
 
-    report = cleanup_with_report(config, now_ms)
+    # Keep filesystem fallback off so stale summary data cannot be "fixed" by a scan
+    # while this test verifies that missing camera indexes queue catalog repair.
+    report =
+      cleanup_with_report(config, now_ms,
+        retention_filesystem_fallback_enabled: false
+      )
 
     assert File.exists?(expired)
     assert %{deleted_dirs: 0, deleted_hours: 0, hour_dir_lookup_count: 1} = report
