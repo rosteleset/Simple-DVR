@@ -4174,7 +4174,9 @@
     const uptime = numberOrNull(row.ffmpegUptimeSeconds);
     const idleMs = numberOrNull(row.inputIdleMs);
     const videoProfile = ingestVideoProfileText(row);
+    const rtspOptions = ingestRtspOptionsText(row);
     if (videoProfile) parts.push(videoProfile);
+    if (rtspOptions) parts.push(rtspOptions);
     if (inputBytes != null) parts.push(`in ${formatRate(inputBytes)}`);
     if (avgInputPacketBytes != null) parts.push(`${formatBytes(avgInputPacketBytes)}/pkt`);
     if (readCpuPerPacket != null) parts.push(`readCPU/pkt ${formatNumber(readCpuPerPacket)} ms`);
@@ -4190,6 +4192,19 @@
     if (idleMs != null) parts.push(`idle ${formatDurationMsShort(idleMs)}`);
 
     return parts.length > 0 ? parts.join(" ") : null;
+  }
+
+  function ingestRtspOptionsText(row) {
+    const options = row && row.rtspInputOptions;
+    if (!options || typeof options !== "object" || Array.isArray(options)) return null;
+
+    const baseline = new Set(["rtsp_transport", "stimeout", "rw_timeout", "allowed_media_types"]);
+    const parts = Object.entries(options)
+      .filter(([key, value]) => key && value != null && value !== "" && !baseline.has(key))
+      .sort(([left], [right]) => String(left).localeCompare(String(right)))
+      .map(([key, value]) => `${key}=${value}`);
+
+    return parts.length > 0 ? `rtsp opts ${parts.join(" ")}` : null;
   }
 
   function ingestVideoProfileText(row) {
