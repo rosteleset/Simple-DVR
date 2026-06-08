@@ -3639,6 +3639,16 @@
         detail: statRangeDetail(packetStats, (value) => `${formatNumber(value)}/s`)
       },
       {
+        label: "Source",
+        value: breakdownCountsValue(summary.sourceBreakdown || summary.sourceSchemes),
+        detail: breakdownStageDetail(summary.sourceBreakdown)
+      },
+      {
+        label: "RTSP transport",
+        value: breakdownCountsValue(summary.rtspTransportBreakdown || summary.rtspTransports),
+        detail: breakdownStageDetail(summary.rtspTransportBreakdown)
+      },
+      {
         label: "Packet stage",
         value: formatAverageStat(packetStageStats, formatMsPerSecond),
         detail: statRangeDetail(packetStageStats, formatMsPerSecond)
@@ -3820,6 +3830,7 @@
   function nativeStageBreakdown(row) {
     const parts = [
       compactStageText([
+        ["readCPU", "inputReadCpuMsPerSecond"],
         ["proc", "packetProcessMsPerSecond"],
         ["procCPU", "packetProcessCpuMsPerSecond"],
         ["bsf", "bitstreamFilterMsPerSecond"],
@@ -3846,10 +3857,59 @@
         ["rename", "directRenameMsPerSecond"]
       ], row),
       directWriteIoText(row),
-      directMuxModeText(row)
+      directMuxModeText(row),
+      ingestInputText(row)
     ].filter((part) => part && part !== "-");
 
     return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function breakdownCountsValue(breakdown) {
+    const entries = breakdownEntries(breakdown);
+    if (entries.length === 0) return "-";
+    return entries.slice(0, 3).map(([key, item]) => `${key} ${formatCount(item.streams || item)}`).join(" · ");
+  }
+
+  function breakdownStageDetail(breakdown) {
+    const entries = breakdownEntries(breakdown);
+    if (entries.length === 0) return "-";
+
+    return entries.slice(0, 2).map(([key, item]) => {
+      const parts = [`${key}`];
+      const readCpu = numberOrNull(item.inputReadCpuMsPerSecond);
+      const processCpu = numberOrNull(item.packetProcessCpuMsPerSecond);
+      const writeCpu = numberOrNull(item.directOutputWriteCpuMsPerSecond);
+      const packets = numberOrNull(item.packetsPerSecond);
+      const bytes = numberOrNull(item.directOutputWriteBytesPerSecond);
+      const ratio = numberOrNull(item.inputReadCpuRatio);
+
+      if (readCpu != null) parts.push(`readCPU ${formatMsPerSecond(readCpu)}`);
+      if (processCpu != null) parts.push(`procCPU ${formatMsPerSecond(processCpu)}`);
+      if (writeCpu != null) parts.push(`writeCPU ${formatMsPerSecond(writeCpu)}`);
+      if (packets != null) parts.push(`${formatNumber(packets)} pkt/s`);
+      if (bytes != null) parts.push(formatRate(bytes));
+      if (ratio != null) parts.push(`read cpu/wall ${formatPercent(ratio * 100)}`);
+
+      return parts.join(" ");
+    }).join(" · ");
+  }
+
+  function breakdownEntries(breakdown) {
+    if (!breakdown || typeof breakdown !== "object") return [];
+
+    return Object.entries(breakdown)
+      .map(([key, item]) => {
+        if (typeof item === "number") return [key, { streams: item }];
+        if (item && typeof item === "object") return [key, item];
+        return [key, null];
+      })
+      .filter(([, item]) => item != null)
+      .sort((left, right) => {
+        const leftStreams = numberOrNull(left[1].streams) || 0;
+        const rightStreams = numberOrNull(right[1].streams) || 0;
+        if (leftStreams !== rightStreams) return rightStreams - leftStreams;
+        return String(left[0]).localeCompare(String(right[0]));
+      });
   }
 
   function directWriteSummaryDetail(summary) {
@@ -3888,6 +3948,31 @@
       if (maxGapMs != null) parts.push(`gap ${formatNumber(maxGapMs)} ms`);
     }
     return parts.join(" ");
+  }
+
+  function ingestInputText(row) {
+    if (!row) return null;
+
+    const parts = [];
+    if (row.sourceScheme) parts.push(`src ${row.sourceScheme}`);
+    if (row.rtspTransport) parts.push(`rtsp ${row.rtspTransport}`);
+
+    const uptime = numberOrNull(row.ffmpegUptimeSeconds);
+    const idleMs = numberOrNull(row.inputIdleMs);
+    if (uptime != null) parts.push(`up ${formatDurationMsShort(uptime * 1000)}`);
+    if (idleMs != null) parts.push(`idle ${formatDurationMsShort(idleMs)}`);
+
+    return parts.length > 0 ? parts.join(" ") : null;
+  }
+
+  function formatDurationMsShort(value) {
+    const ms = numberOrNull(value);
+    if (ms == null) return "-";
+    const seconds = Math.max(0, ms / 1000);
+    if (seconds < 60) return `${formatNumber(seconds)}s`;
+    if (seconds < 3600) return `${formatNumber(seconds / 60)}m`;
+    if (seconds < 86400) return `${formatNumber(seconds / 3600)}h`;
+    return `${formatNumber(seconds / 86400)}d`;
   }
 
   function directWriteIoText(row) {

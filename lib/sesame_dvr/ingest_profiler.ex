@@ -44,6 +44,7 @@ defmodule SesameDvr.IngestProfiler do
     interval_ms = interval_ms(current, previous)
     total_delta = total_delta(current, previous)
     elapsed_seconds = elapsed_seconds(interval_ms)
+    now_unix_ms = System.system_time(:millisecond)
     limit = Keyword.get(opts, :limit)
 
     profile_base = %{
@@ -56,7 +57,16 @@ defmodule SesameDvr.IngestProfiler do
       if include_streams do
         annotated_streams =
           samples
-          |> Enum.map(&annotate_sample(&1, previous, total_delta, logical_cores, elapsed_seconds))
+          |> Enum.map(
+            &annotate_sample(
+              &1,
+              previous,
+              total_delta,
+              logical_cores,
+              elapsed_seconds,
+              now_unix_ms
+            )
+          )
 
         streams =
           annotated_streams
@@ -393,6 +403,7 @@ defmodule SesameDvr.IngestProfiler do
       %{
         name: camera.name,
         producer: Map.get(runtime, :ingest_producer) || Producer.name(config, camera),
+        source_scheme: source_scheme(camera.source),
         native_thread_id: native_thread_id,
         native_thread_name: Map.get(runtime, :native_thread_name) || stats.nativeThreadName,
         os_pid: os_pid,
@@ -407,7 +418,14 @@ defmodule SesameDvr.IngestProfiler do
 
   defp stream_sample(_camera, _runtime, _config, _include_cpu), do: nil
 
-  defp annotate_sample(sample, previous, total_delta, logical_cores, elapsed_seconds) do
+  defp annotate_sample(
+         sample,
+         previous,
+         total_delta,
+         logical_cores,
+         elapsed_seconds,
+         now_unix_ms
+       ) do
     previous_sample = previous_sample(previous, sample.source_id)
     previous_stats = if previous_sample, do: previous_sample.stats, else: %{}
     stats = sample.stats
@@ -453,6 +471,7 @@ defmodule SesameDvr.IngestProfiler do
     %{
       name: sample.name,
       producer: sample.producer,
+      sourceScheme: sample.source_scheme,
       sourceKind: sample.source_kind,
       nativeThreadId: sample.native_thread_id,
       nativeThreadName: sample.native_thread_name,
@@ -617,6 +636,7 @@ defmodule SesameDvr.IngestProfiler do
       writeHeaderMs: ns_to_ms(stats.writeHeaderNs),
       finishMs: ns_to_ms(stats.finishNs),
       lastPacketUnixMs: stats.lastPacketUnixMs,
+      inputIdleMs: input_idle_ms(stats.lastPacketUnixMs, now_unix_ms),
       copyAudio: stats.copyAudio,
       ffmpegUptimeSeconds: sample.ffmpeg_uptime_seconds
     }
@@ -836,6 +856,7 @@ defmodule SesameDvr.IngestProfiler do
           :totalDirectRenameMsPerSecond,
           stage_rate(stats, previous_stats, :directRenameNs, elapsed_seconds)
         )
+        |> add_sample_breakdowns(sample, cpu_percent, stats, previous_stats, elapsed_seconds)
         |> add_max(:archiveTargetMaxWaitMs, ns_to_ms(stats.archiveTargetMaxWaitNs))
         |> add_max(
           :directReorderFallbackMaxGapMs,
@@ -931,6 +952,9 @@ defmodule SesameDvr.IngestProfiler do
       directMuxModes: totals.directMuxModes,
       directMp4FragmentModes: totals.directMp4FragmentModes,
       rtspTransports: totals.rtspTransports,
+      sourceSchemes: totals.sourceSchemes,
+      sourceBreakdown: finalize_breakdown(totals.sourceBreakdown),
+      rtspTransportBreakdown: finalize_breakdown(totals.rtspTransportBreakdown),
       totalDirectReorderFallbacksPerSecond: totals.totalDirectReorderFallbacksPerSecond,
       directReorderFallbackMaxGapMs: totals.directReorderFallbackMaxGapMs,
       totalDirectWriteTrailerMsPerSecond: totals.totalDirectWriteTrailerMsPerSecond,
@@ -1056,6 +1080,7 @@ defmodule SesameDvr.IngestProfiler do
       )
       |> add_total(:totalDirectMp4PatchMsPerSecond, Map.get(stream, :directMp4PatchMsPerSecond))
       |> add_total(:totalDirectRenameMsPerSecond, Map.get(stream, :directRenameMsPerSecond))
+      |> add_stream_breakdowns(stream)
       |> add_max(:archiveTargetMaxWaitMs, Map.get(stream, :archiveTargetMaxWaitMs))
       |> add_max(:directReorderFallbackMaxGapMs, Map.get(stream, :directReorderFallbackMaxGapMs))
     end)
@@ -1107,6 +1132,9 @@ defmodule SesameDvr.IngestProfiler do
       directMuxModes: %{},
       directMp4FragmentModes: %{},
       rtspTransports: %{},
+      sourceSchemes: %{},
+      sourceBreakdown: %{},
+      rtspTransportBreakdown: %{},
       totalDirectReorderFallbacksPerSecond: 0,
       directReorderFallbackMaxGapMs: 0,
       totalDirectWriteTrailerMsPerSecond: 0,
@@ -1130,6 +1158,7 @@ defmodule SesameDvr.IngestProfiler do
     |> add_direct_mux_mode(sample)
     |> add_direct_mp4_fragment_mode(sample)
     |> add_rtsp_transport(sample)
+    |> add_source_scheme(sample)
   end
 
   defp add_cpu_by_source_kind(totals, "native_thread", cpu_percent),
@@ -1159,6 +1188,7 @@ defmodule SesameDvr.IngestProfiler do
     %{
       cpuPercent: metric_stats(streams, :cpuPercent),
       packetsPerSecond: metric_stats(streams, :packetsPerSecond),
+      inputReadMsPerSecond: metric_stats(streams, :inputReadMsPerSecond),
       inputReadCpuMsPerSecond: metric_stats(streams, :inputReadCpuMsPerSecond),
       packetProcessMsPerSecond: metric_stats(streams, :packetProcessMsPerSecond),
       packetProcessCpuMsPerSecond: metric_stats(streams, :packetProcessCpuMsPerSecond),
@@ -1175,7 +1205,9 @@ defmodule SesameDvr.IngestProfiler do
       directMuxFastMultiStreamCpuMsPerSecond:
         metric_stats(streams, :directMuxFastMultiStreamCpuMsPerSecond),
       directMuxReorderFallbackCpuMsPerSecond:
-        metric_stats(streams, :directMuxReorderFallbackCpuMsPerSecond)
+        metric_stats(streams, :directMuxReorderFallbackCpuMsPerSecond),
+      inputIdleMs: metric_stats(streams, :inputIdleMs),
+      ffmpegUptimeSeconds: metric_stats(streams, :ffmpegUptimeSeconds)
     }
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
     |> Map.new()
@@ -1256,6 +1288,115 @@ defmodule SesameDvr.IngestProfiler do
   end
 
   defp add_rtsp_transport(totals, _sample), do: totals
+
+  defp add_source_scheme(totals, %{source_scheme: scheme}) when is_binary(scheme) do
+    Map.update!(totals, :sourceSchemes, fn schemes ->
+      Map.update(schemes, scheme, 1, &(&1 + 1))
+    end)
+  end
+
+  defp add_source_scheme(totals, _sample), do: totals
+
+  defp add_stream_breakdowns(totals, stream) when is_map(stream) do
+    metrics = breakdown_metrics_from_stream(stream)
+
+    totals
+    |> add_breakdown(:sourceBreakdown, Map.get(stream, :sourceScheme), metrics)
+    |> add_breakdown(:rtspTransportBreakdown, Map.get(stream, :rtspTransport), metrics)
+  end
+
+  defp add_sample_breakdowns(totals, sample, cpu_percent, stats, previous_stats, elapsed_seconds) do
+    metrics = %{
+      cpuPercent: cpu_percent,
+      packetsPerSecond:
+        counter_rate(stats.packetsTotal, Map.get(previous_stats, :packetsTotal), elapsed_seconds),
+      inputReadMsPerSecond:
+        ns_rate(stats.inputReadNs, Map.get(previous_stats, :inputReadNs), elapsed_seconds),
+      inputReadCpuMsPerSecond:
+        stage_rate(stats, previous_stats, :inputReadThreadCpuNs, elapsed_seconds),
+      packetProcessCpuMsPerSecond:
+        stage_rate(stats, previous_stats, :packetProcessThreadCpuNs, elapsed_seconds),
+      directOutputWriteCpuMsPerSecond:
+        stage_rate(stats, previous_stats, :directOutputWriteThreadCpuNs, elapsed_seconds),
+      directOutputWriteBytesPerSecond:
+        counter_rate(
+          stats.directOutputWriteBytes,
+          Map.get(previous_stats, :directOutputWriteBytes),
+          elapsed_seconds
+        )
+    }
+
+    totals
+    |> add_breakdown(:sourceBreakdown, sample.source_scheme, metrics)
+    |> add_breakdown(:rtspTransportBreakdown, Map.get(stats, :rtspTransport), metrics)
+  end
+
+  defp breakdown_metrics_from_stream(stream) do
+    %{
+      cpuPercent: Map.get(stream, :cpuPercent),
+      packetsPerSecond: Map.get(stream, :packetsPerSecond),
+      inputReadMsPerSecond: Map.get(stream, :inputReadMsPerSecond),
+      inputReadCpuMsPerSecond: Map.get(stream, :inputReadCpuMsPerSecond),
+      packetProcessCpuMsPerSecond: Map.get(stream, :packetProcessCpuMsPerSecond),
+      directOutputWriteCpuMsPerSecond: Map.get(stream, :directOutputWriteCpuMsPerSecond),
+      directOutputWriteBytesPerSecond: Map.get(stream, :directOutputWriteBytesPerSecond)
+    }
+  end
+
+  defp add_breakdown(totals, key, group, metrics) when is_binary(group) and is_map(metrics) do
+    group = String.trim(group)
+
+    if group == "" do
+      totals
+    else
+      Map.update!(totals, key, fn breakdown ->
+        Map.update(breakdown, group, breakdown_entry(metrics), fn entry ->
+          merge_breakdown_entry(entry, metrics)
+        end)
+      end)
+    end
+  end
+
+  defp add_breakdown(totals, _key, _group, _metrics), do: totals
+
+  defp breakdown_entry(metrics) do
+    metrics
+    |> Map.take([
+      :cpuPercent,
+      :packetsPerSecond,
+      :inputReadMsPerSecond,
+      :inputReadCpuMsPerSecond,
+      :packetProcessCpuMsPerSecond,
+      :directOutputWriteCpuMsPerSecond,
+      :directOutputWriteBytesPerSecond
+    ])
+    |> Enum.reduce(%{streams: 1}, fn {key, value}, acc ->
+      if is_number(value), do: Map.put(acc, key, value), else: acc
+    end)
+  end
+
+  defp merge_breakdown_entry(entry, metrics) do
+    metrics
+    |> breakdown_entry()
+    |> Enum.reduce(entry, fn
+      {:streams, value}, acc ->
+        Map.update(acc, :streams, value, &(&1 + value))
+
+      {key, value}, acc ->
+        Map.update(acc, key, value, &(&1 + value))
+    end)
+  end
+
+  defp finalize_breakdown(breakdown) when is_map(breakdown) do
+    Map.new(breakdown, fn {group, entry} ->
+      input_read_cpu = Map.get(entry, :inputReadCpuMsPerSecond)
+      input_read = Map.get(entry, :inputReadMsPerSecond)
+
+      {group, Map.put(entry, :inputReadCpuRatio, ratio_from_rates(input_read_cpu, input_read))}
+    end)
+  end
+
+  defp finalize_breakdown(_breakdown), do: %{}
 
   defp current_usage_sample(now_ms, aggregate_total, samples) do
     %{
@@ -1519,6 +1660,27 @@ defmodule SesameDvr.IngestProfiler do
   end
 
   defp stat_string(stats, key), do: stats |> get_stat(key) |> normalize_direct_mux_mode()
+
+  defp source_scheme(source) when is_binary(source) do
+    source
+    |> URI.parse()
+    |> Map.get(:scheme)
+    |> case do
+      scheme when is_binary(scheme) and scheme != "" -> String.downcase(scheme)
+      _other -> "file"
+    end
+  rescue
+    _error -> "unknown"
+  end
+
+  defp source_scheme(_source), do: "unknown"
+
+  defp input_idle_ms(last_packet_unix_ms, now_unix_ms)
+       when is_integer(last_packet_unix_ms) and last_packet_unix_ms > 0 do
+    max(now_unix_ms - last_packet_unix_ms, 0)
+  end
+
+  defp input_idle_ms(_last_packet_unix_ms, _now_unix_ms), do: nil
 
   defp normalize_direct_mux_mode(nil), do: nil
 

@@ -61,10 +61,14 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.directMuxModes == %{"fast" => 1}
     assert profile.summary.directMp4FragmentModes == %{"segment" => 1}
     assert profile.summary.rtspTransports == %{"udp" => 1}
+    assert profile.summary.sourceSchemes == %{"rtsp" => 1}
+    assert profile.summary.sourceBreakdown["rtsp"].streams == 1
+    assert profile.summary.rtspTransportBreakdown["udp"].streams == 1
 
     assert [
              %{
                name: name,
+               sourceScheme: "rtsp",
                packetsTotal: 10,
                packetsPerSecond: nil,
                ratesReady: false,
