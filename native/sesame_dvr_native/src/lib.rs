@@ -58,6 +58,9 @@ const DIRECT_ARCHIVE_MP4_KEYFRAME_MOVFLAGS: &str =
 const DIRECT_ARCHIVE_MP4_SEGMENT_MOVFLAGS: &str =
     "+frag_custom+empty_moov+default_base_moof+skip_trailer";
 const DIRECT_ARCHIVE_MP4_FRAGMENT_MODE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_FRAGMENT_MODE";
+const DEBUG_ENABLED_ENV: &str = "SESAME_DVR_DEBUG_ENABLED";
+const DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV: &str =
+    "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED";
 const HLS_AAC_TRANSCODE_SAMPLE_RATE: u32 = 48_000;
 const STATIC_IMAGE_TIME_BASE: Rational = Rational(1, 1000);
 const STATIC_IMAGE_FRAME_RATE: Rational = Rational(1, 1);
@@ -82,6 +85,7 @@ static INGEST_THREAD_REGISTRY: Lazy<Mutex<HashMap<i64, Weak<SharedState>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static ARCHIVE_TARGET_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 static STATIC_IMAGE_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+static DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED: AtomicBool = AtomicBool::new(false);
 static ARCHIVE_TARGET_REQUESTS: Lazy<
     Mutex<HashMap<u64, SyncSender<Result<ArchiveTarget, String>>>>,
 > = Lazy::new(|| Mutex::new(HashMap::new()));
@@ -501,6 +505,9 @@ struct IngestStats {
     direct_segment_close_ns: AtomicU64,
     direct_reorder_ns: AtomicU64,
     direct_output_write_ns: AtomicU64,
+    direct_output_write_calls: AtomicU64,
+    direct_output_write_bytes: AtomicU64,
+    direct_output_write_thread_cpu_ns: AtomicU64,
     direct_mux_single_stream_ns: AtomicU64,
     direct_mux_fast_multi_stream_ns: AtomicU64,
     direct_mux_reorder_fallback_ns: AtomicU64,
@@ -591,6 +598,9 @@ impl IngestStats {
             direct_segment_close_ns: AtomicU64::new(0),
             direct_reorder_ns: AtomicU64::new(0),
             direct_output_write_ns: AtomicU64::new(0),
+            direct_output_write_calls: AtomicU64::new(0),
+            direct_output_write_bytes: AtomicU64::new(0),
+            direct_output_write_thread_cpu_ns: AtomicU64::new(0),
             direct_mux_single_stream_ns: AtomicU64::new(0),
             direct_mux_fast_multi_stream_ns: AtomicU64::new(0),
             direct_mux_reorder_fallback_ns: AtomicU64::new(0),
@@ -1823,6 +1833,24 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         .map_put(
             "directOutputWriteNs",
             stats.direct_output_write_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteCalls",
+            stats.direct_output_write_calls.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteBytes",
+            stats.direct_output_write_bytes.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteThreadCpuNs",
+            stats
+                .direct_output_write_thread_cpu_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteCpuProfileEnabled",
+            DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED.load(Ordering::Relaxed),
         )?
         .map_put(
             "directMuxSingleStreamNs",
@@ -9497,9 +9525,31 @@ fn write_direct_packet_to_output(
     // packet. This counter isolates the actual FFmpeg muxer write, so live
     // CPU diagnosis can tell whether the cost is our Rust hot path or
     // av_write_frame/movenc/syscall work.
+    let call_count = stats
+        .direct_output_write_calls
+        .fetch_add(1, Ordering::Relaxed)
+        .saturating_add(1);
+    if let Some(data) = packet.data() {
+        stats
+            .direct_output_write_bytes
+            .fetch_add(data.len() as u64, Ordering::Relaxed);
+    }
+
+    let cpu_start = if direct_output_write_cpu_profile_enabled(call_count) {
+        thread_cpu_time_ns()
+    } else {
+        None
+    };
     let write_start = Instant::now();
     let result = write_packet_to_output(packet, octx, interleaved);
     add_elapsed_ns(&stats.direct_output_write_ns, write_start);
+
+    if let (Some(start), Some(finish)) = (cpu_start, thread_cpu_time_ns()) {
+        stats
+            .direct_output_write_thread_cpu_ns
+            .fetch_add(finish.saturating_sub(start), Ordering::Relaxed);
+    }
+
     result
 }
 
@@ -10889,6 +10939,52 @@ fn take_ascii_prefix(value: &str, max_len: usize) -> &str {
 
 fn add_elapsed_ns(counter: &AtomicU64, start: Instant) {
     counter.fetch_add(duration_to_ns(start.elapsed()), Ordering::Relaxed);
+}
+
+fn direct_output_write_cpu_profile_enabled(call_count: u64) -> bool {
+    if call_count == 1 || call_count % 1024 == 0 {
+        DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED.store(
+            env_truthy(DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV) || env_truthy(DEBUG_ENABLED_ENV),
+            Ordering::Relaxed,
+        );
+    }
+
+    DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED.load(Ordering::Relaxed)
+}
+
+fn env_truthy(name: &str) -> bool {
+    match std::env::var(name) {
+        Ok(value) => matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on" | "enabled"
+        ),
+        Err(_) => false,
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn thread_cpu_time_ns() -> Option<u64> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+
+    if rc == 0 {
+        Some(
+            (ts.tv_sec as u64)
+                .saturating_mul(1_000_000_000)
+                .saturating_add(ts.tv_nsec as u64),
+        )
+    } else {
+        None
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn thread_cpu_time_ns() -> Option<u64> {
+    None
 }
 
 struct ElapsedCounter<'a> {

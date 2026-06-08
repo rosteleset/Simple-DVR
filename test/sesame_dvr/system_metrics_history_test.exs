@@ -65,6 +65,10 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           totalDirectSegmentCloseMsPerSecond: 60.0,
           totalDirectReorderMsPerSecond: 90.0,
           totalDirectOutputWriteMsPerSecond: 100.0,
+          totalDirectOutputWriteCallsPerSecond: 250.0,
+          totalDirectOutputWriteBytesPerSecond: 12_500_000.0,
+          totalDirectOutputWriteCpuMsPerSecond: 25.0,
+          totalDirectOutputWriteCpuRatio: 0.25,
           totalDirectMuxSingleStreamMsPerSecond: 110.0,
           totalDirectMuxFastMultiStreamMsPerSecond: 120.0,
           totalDirectMuxReorderFallbackMsPerSecond: 130.0,
@@ -279,6 +283,13 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.ingestAvgDirectSegmentCloseMsPerSecond == 6.0
     assert sample.ingestAvgDirectReorderMsPerSecond == 9.0
     assert sample.ingestAvgDirectOutputWriteMsPerSecond == 10.0
+    assert sample.ingestAvgDirectOutputWriteCallsPerSecond == 25.0
+    assert sample.ingestAvgDirectOutputWriteBytesPerSecond == 1_250_000.0
+    assert sample.ingestAvgDirectOutputWriteCpuMsPerSecond == 2.5
+    assert sample.ingestDirectOutputWriteCallsPerSecond == 250.0
+    assert sample.ingestDirectOutputWriteBytesPerSecond == 12_500_000.0
+    assert sample.ingestDirectOutputWriteCpuMsPerSecond == 25.0
+    assert sample.ingestDirectOutputWriteCpuRatio == 0.25
     assert sample.ingestAvgDirectMuxSingleStreamMsPerSecond == 11.0
     assert sample.ingestAvgDirectMuxFastMultiStreamMsPerSecond == 12.0
     assert sample.ingestAvgDirectMuxReorderFallbackMsPerSecond == 13.0

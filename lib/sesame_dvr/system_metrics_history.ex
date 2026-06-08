@@ -118,6 +118,9 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "ingestAvgDirectMuxReorderFallbackMsPerSecond",
                  "ingestAvgDirectMuxSingleStreamMsPerSecond",
                  "ingestAvgDirectOutputOpenMsPerSecond",
+                 "ingestAvgDirectOutputWriteBytesPerSecond",
+                 "ingestAvgDirectOutputWriteCallsPerSecond",
+                 "ingestAvgDirectOutputWriteCpuMsPerSecond",
                  "ingestAvgDirectOutputWriteMsPerSecond",
                  "ingestAvgDirectRenameMsPerSecond",
                  "ingestAvgDirectReorderMsPerSecond",
@@ -419,6 +422,12 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingest_avg_ms_per_second(ingest_profile, :totalDirectReorderMsPerSecond),
       ingestAvgDirectOutputWriteMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectOutputWriteMsPerSecond),
+      ingestAvgDirectOutputWriteCallsPerSecond:
+        ingest_avg_per_stream(ingest_profile, :totalDirectOutputWriteCallsPerSecond),
+      ingestAvgDirectOutputWriteBytesPerSecond:
+        ingest_avg_per_stream(ingest_profile, :totalDirectOutputWriteBytesPerSecond),
+      ingestAvgDirectOutputWriteCpuMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectOutputWriteCpuMsPerSecond),
       ingestAvgDirectMuxSingleStreamMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxSingleStreamMsPerSecond),
       ingestAvgDirectMuxFastMultiStreamMsPerSecond:
@@ -553,6 +562,20 @@ defmodule SesameDvr.SystemMetricsHistory do
         number_value(get_in_map(ingest_profile, [:summary, :totalArchiveTargetTimeoutsPerSecond])),
       ingestDirectOutputWriteMsPerSecond:
         number_value(get_in_map(ingest_profile, [:summary, :totalDirectOutputWriteMsPerSecond])),
+      ingestDirectOutputWriteCallsPerSecond:
+        number_value(
+          get_in_map(ingest_profile, [:summary, :totalDirectOutputWriteCallsPerSecond])
+        ),
+      ingestDirectOutputWriteBytesPerSecond:
+        number_value(
+          get_in_map(ingest_profile, [:summary, :totalDirectOutputWriteBytesPerSecond])
+        ),
+      ingestDirectOutputWriteCpuMsPerSecond:
+        number_value(
+          get_in_map(ingest_profile, [:summary, :totalDirectOutputWriteCpuMsPerSecond])
+        ),
+      ingestDirectOutputWriteCpuRatio:
+        number_value(get_in_map(ingest_profile, [:summary, :totalDirectOutputWriteCpuRatio])),
       writeQueueTargetMailboxPending:
         integer_value(map_value(write_target_broker, :mailboxPending)),
       writeQueueTargetMaxMailboxPending:
@@ -991,6 +1014,9 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingestAvgDirectMuxReorderFallbackMsPerSecond: nil,
         ingestAvgDirectMuxSingleStreamMsPerSecond: nil,
         ingestAvgDirectOutputOpenMsPerSecond: nil,
+        ingestAvgDirectOutputWriteBytesPerSecond: nil,
+        ingestAvgDirectOutputWriteCallsPerSecond: nil,
+        ingestAvgDirectOutputWriteCpuMsPerSecond: nil,
         ingestAvgDirectOutputWriteMsPerSecond: nil,
         ingestAvgDirectRenameMsPerSecond: nil,
         ingestAvgDirectReorderMsPerSecond: nil,
@@ -1216,6 +1242,10 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp ingest_avg_ms_per_second(ingest_profile, total_key) do
+    ingest_avg_per_stream(ingest_profile, total_key)
+  end
+
+  defp ingest_avg_per_stream(ingest_profile, total_key) do
     total = number_value(get_in_map(ingest_profile, [:summary, total_key]))
     running_streams = number_value(get_in_map(ingest_profile, [:summary, :runningStreams]))
 

@@ -67,6 +67,8 @@ defmodule SesameDvr.IngestProfilerTest do
                name: name,
                packetsTotal: 10,
                packetsPerSecond: nil,
+               ratesReady: false,
+               stageSampleState: "warming",
                directMuxMode: "fast",
                directMp4FragmentMode: "segment",
                rtspTransport: "udp",
@@ -125,6 +127,48 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.totalPacketsPerSecond == 0
   end
 
+  test "marks per-stream profile sample with no packet delta explicitly" do
+    camera = %Camera{
+      name: "ingest_profile_no_packet_delta_#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid/profile-no-packet-delta"
+    }
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      RuntimeState.clear_status(camera.name)
+    end)
+
+    :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
+
+    RuntimeState.put_status(camera.name, %{
+      enabled: true,
+      running: true,
+      ingest_producer: "ffmpeg_nif",
+      native_thread_id: 999_999_997,
+      native_thread_name: "dvr:test-no-packet-delta",
+      ingest_stats: %{packetsTotal: 10, directOutputWriteNs: 1_000_000}
+    })
+
+    _first = IngestProfiler.profile(include_cpu: false)
+    Process.sleep(5)
+
+    RuntimeState.put_status(camera.name, %{
+      enabled: true,
+      running: true,
+      ingest_producer: "ffmpeg_nif",
+      native_thread_id: 999_999_997,
+      native_thread_name: "dvr:test-no-packet-delta",
+      ingest_stats: %{packetsTotal: 10, directOutputWriteNs: 1_000_000}
+    })
+
+    profile = IngestProfiler.profile(include_cpu: false)
+
+    assert [%{ratesReady: true, packetDelta: 0, stageSampleState: "no_packet_delta"}] =
+             profile.streams
+  end
+
   test "summarizes archive target wait metrics from native ingest stats" do
     camera = %Camera{
       name: "ingest_profile_target_wait_cam_#{System.unique_integer([:positive])}",
@@ -170,6 +214,10 @@ defmodule SesameDvr.IngestProfilerTest do
         directSegmentCloseNs: 8_000_000,
         directReorderNs: 9_000_000,
         directOutputWriteNs: 6_000_000,
+        directOutputWriteCalls: 3,
+        directOutputWriteBytes: 3_000,
+        directOutputWriteThreadCpuNs: 2_000_000,
+        directOutputWriteCpuProfileEnabled: true,
         directMuxSingleStreamNs: 3_000_000,
         directMuxFastMultiStreamNs: 2_000_000,
         directMuxReorderFallbackNs: 1_000_000,
@@ -212,6 +260,10 @@ defmodule SesameDvr.IngestProfilerTest do
         directSegmentCloseNs: 21_000_000,
         directReorderNs: 22_000_000,
         directOutputWriteNs: 16_000_000,
+        directOutputWriteCalls: 8,
+        directOutputWriteBytes: 11_000,
+        directOutputWriteThreadCpuNs: 5_000_000,
+        directOutputWriteCpuProfileEnabled: true,
         directMuxSingleStreamNs: 9_000_000,
         directMuxFastMultiStreamNs: 8_000_000,
         directMuxReorderFallbackNs: 7_000_000,
@@ -246,6 +298,12 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.totalDirectSegmentCloseMsPerSecond > 0
     assert profile.summary.totalDirectReorderMsPerSecond > 0
     assert profile.summary.totalDirectOutputWriteMsPerSecond > 0
+    assert profile.summary.totalDirectOutputWriteCallsPerSecond > 0
+    assert profile.summary.totalDirectOutputWriteBytesPerSecond > 0
+    assert profile.summary.totalDirectOutputWriteAvgBytes == 1_600.0
+    assert profile.summary.totalDirectOutputWriteCpuMsPerSecond > 0
+    assert_in_delta profile.summary.totalDirectOutputWriteCpuRatio, 0.3, 0.001
+    assert profile.summary.directOutputWriteCpuProfileStreams == 1
     assert profile.summary.totalDirectMuxSingleStreamMsPerSecond > 0
     assert profile.summary.totalDirectMuxFastMultiStreamMsPerSecond > 0
     assert profile.summary.totalDirectMuxReorderFallbackMsPerSecond > 0

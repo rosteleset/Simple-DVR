@@ -1484,6 +1484,12 @@ defmodule SesameDvr.Native.FFmpegIngest do
       directSegmentCloseNs: non_negative_int(get_stat(stats, "directSegmentCloseNs")),
       directReorderNs: non_negative_int(get_stat(stats, "directReorderNs")),
       directOutputWriteNs: non_negative_int(get_stat(stats, "directOutputWriteNs")),
+      directOutputWriteCalls: non_negative_int(get_stat(stats, "directOutputWriteCalls")),
+      directOutputWriteBytes: non_negative_int(get_stat(stats, "directOutputWriteBytes")),
+      directOutputWriteThreadCpuNs:
+        non_negative_int(get_stat(stats, "directOutputWriteThreadCpuNs")),
+      directOutputWriteCpuProfileEnabled:
+        get_stat(stats, "directOutputWriteCpuProfileEnabled") == true,
       directMuxSingleStreamNs: non_negative_int(get_stat(stats, "directMuxSingleStreamNs")),
       directMuxFastMultiStreamNs: non_negative_int(get_stat(stats, "directMuxFastMultiStreamNs")),
       directMuxReorderFallbackNs: non_negative_int(get_stat(stats, "directMuxReorderFallbackNs")),
