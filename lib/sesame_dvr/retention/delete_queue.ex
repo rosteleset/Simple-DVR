@@ -61,7 +61,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
-  def enqueue_many(tasks) when is_list(tasks) do
+  def enqueue_many(tasks, timeout \\ 60_000) when is_list(tasks) do
     tasks = Enum.filter(tasks, &valid_task?/1)
 
     case {tasks, pid()} do
@@ -72,9 +72,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
         {:error, :not_running}
 
       {tasks, pid} ->
-        GenServer.cast(pid, {:enqueue_many, tasks})
-        :ok
+        GenServer.call(pid, {:enqueue_many, tasks}, timeout)
     end
+  catch
+    :exit, reason -> {:error, reason}
   end
 
   def flush(timeout \\ 60_000) do
@@ -293,19 +294,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   @impl true
   def handle_cast({:enqueue_many, tasks}, state) when is_list(tasks) do
-    state =
-      state
-      |> prune_completed_cache()
-      |> then(fn state ->
-        Enum.reduce(tasks, state, fn task, state ->
-          enqueue_task(state, normalize_task(task))
-        end)
-      end)
-
-    {:noreply, schedule_drain(state)}
+    {:noreply, enqueue_many_tasks(state, tasks)}
   end
 
   @impl true
+  def handle_call({:enqueue_many, tasks}, _from, state) when is_list(tasks) do
+    {:reply, :ok, enqueue_many_tasks(state, tasks)}
+  end
+
   def handle_call(:flush, from, state) do
     if state.enabled do
       {reply, state} =
@@ -359,6 +355,17 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
     put_cached_stats(state)
     {:reply, :ok, state}
+  end
+
+  defp enqueue_many_tasks(state, tasks) when is_list(tasks) do
+    state
+    |> prune_completed_cache()
+    |> then(fn state ->
+      Enum.reduce(tasks, state, fn task, state ->
+        enqueue_task(state, normalize_task(task))
+      end)
+    end)
+    |> schedule_drain()
   end
 
   defp stats_snapshot(state) do
