@@ -71,6 +71,21 @@ defmodule SesameDvr.SystemMetrics do
     "TCPLostRetransmit" => :lostRetransmits,
     "TCPRetransFail" => :retransmitFailures
   }
+  @network_sysctl_fields %{
+    "net/core/netdev_budget" => :netdevBudget,
+    "net/core/netdev_budget_usecs" => :netdevBudgetUsecs,
+    "net/core/netdev_max_backlog" => :netdevMaxBacklog,
+    "net/core/rps_sock_flow_entries" => :rpsSockFlowEntries,
+    "net/core/somaxconn" => :somaxconn,
+    "net/core/rmem_default" => :rmemDefault,
+    "net/core/rmem_max" => :rmemMax,
+    "net/core/wmem_default" => :wmemDefault,
+    "net/core/wmem_max" => :wmemMax,
+    "net/ipv4/tcp_rmem" => :tcpRmem,
+    "net/ipv4/tcp_wmem" => :tcpWmem,
+    "net/ipv4/tcp_mem" => :tcpMem,
+    "net/ipv4/tcp_moderate_rcvbuf" => :tcpModerateReceiveBuffer
+  }
   @beam_top_limit 20
   @beam_state_sample_limit 20
   @state_get_timeout_ms 50
@@ -1644,7 +1659,8 @@ defmodule SesameDvr.SystemMetrics do
       interfaces: proc_network_interfaces(),
       tcp: proc_net_section("snmp", "Tcp", @tcp_snmp_fields),
       tcpExt: proc_net_section("netstat", "TcpExt", @tcp_ext_fields),
-      softnet: proc_softnet_stat()
+      softnet: proc_softnet_stat(),
+      tuning: network_tuning_snapshot()
     }
   end
 
@@ -1771,6 +1787,160 @@ defmodule SesameDvr.SystemMetrics do
 
   defp merge_softnet_sample(sample, acc) do
     Map.merge(acc, sample, fn _key, left, right -> (left || 0) + (right || 0) end)
+  end
+
+  defp network_tuning_snapshot do
+    %{
+      sysctl: network_sysctl_snapshot(),
+      interfaces: network_queue_tuning_snapshot()
+    }
+  end
+
+  defp network_sysctl_snapshot do
+    @network_sysctl_fields
+    |> Enum.flat_map(fn {path, key} ->
+      case proc_sys_value(path) do
+        nil -> []
+        value -> [{key, value}]
+      end
+    end)
+    |> Map.new()
+  end
+
+  defp proc_sys_value(path) do
+    Path.join([@proc_root, "sys", path])
+    |> File.read()
+    |> case do
+      {:ok, value} ->
+        value
+        |> String.trim()
+        |> parse_sysctl_value()
+
+      {:error, _reason} ->
+        nil
+    end
+  rescue
+    _error -> nil
+  end
+
+  defp parse_sysctl_value(value) when is_binary(value) do
+    tokens = String.split(value, ~r/\s+/, trim: true)
+
+    case tokens do
+      [single] ->
+        parse_int(single) || single
+
+      values ->
+        Enum.map(values, &(parse_int(&1) || &1))
+    end
+  end
+
+  defp network_queue_tuning_snapshot do
+    Path.join([@proc_root, "..", "sys", "class", "net"])
+    |> Path.expand()
+    |> File.ls()
+    |> case do
+      {:ok, names} ->
+        names
+        |> Enum.reject(&String.starts_with?(&1, "."))
+        |> Enum.map(&network_interface_tuning/1)
+        |> Enum.reject(&is_nil/1)
+        |> Enum.sort_by(& &1.name)
+
+      {:error, _reason} ->
+        []
+    end
+  rescue
+    _error -> []
+  end
+
+  defp network_interface_tuning(name) do
+    root = Path.expand(Path.join([@proc_root, "..", "sys", "class", "net", name]))
+    queues_root = Path.join(root, "queues")
+
+    with true <- File.dir?(queues_root),
+         {:ok, queues} <- File.ls(queues_root) do
+      rx_queues = Enum.filter(queues, &String.starts_with?(&1, "rx-"))
+      tx_queues = Enum.filter(queues, &String.starts_with?(&1, "tx-"))
+      rps_samples = Enum.map(rx_queues, &rps_queue_sample(name, &1))
+      xps_samples = Enum.map(tx_queues, &xps_queue_sample(name, &1))
+
+      %{
+        name: name,
+        rxQueues: length(rx_queues),
+        txQueues: length(tx_queues),
+        rpsEnabledQueues: Enum.count(rps_samples, &queue_mask_enabled?(&1.rpsCpus)),
+        rpsFlowCountTotal: sum_queue_counts(rps_samples, :rpsFlowCount),
+        rpsCpuMasks:
+          rps_samples |> Enum.map(& &1.rpsCpus) |> Enum.reject(&is_nil/1) |> Enum.uniq(),
+        xpsEnabledQueues: Enum.count(xps_samples, &queue_mask_enabled?(&1.xpsCpus)),
+        xpsCpuMasks:
+          xps_samples |> Enum.map(& &1.xpsCpus) |> Enum.reject(&is_nil/1) |> Enum.uniq(),
+        bondSlaves: bond_slaves(root)
+      }
+    else
+      _other -> nil
+    end
+  rescue
+    _error -> nil
+  end
+
+  defp rps_queue_sample(interface, queue) do
+    queue_root =
+      Path.expand(
+        Path.join([@proc_root, "..", "sys", "class", "net", interface, "queues", queue])
+      )
+
+    %{
+      rpsCpus: sysfs_trimmed(Path.join(queue_root, "rps_cpus")),
+      rpsFlowCount: sysfs_trimmed(Path.join(queue_root, "rps_flow_cnt")) |> parse_int()
+    }
+  end
+
+  defp xps_queue_sample(interface, queue) do
+    queue_root =
+      Path.expand(
+        Path.join([@proc_root, "..", "sys", "class", "net", interface, "queues", queue])
+      )
+
+    %{
+      xpsCpus: sysfs_trimmed(Path.join(queue_root, "xps_cpus"))
+    }
+  end
+
+  defp sysfs_trimmed(path) do
+    case File.read(path) do
+      {:ok, value} -> String.trim(value)
+      {:error, _reason} -> nil
+    end
+  rescue
+    _error -> nil
+  end
+
+  defp queue_mask_enabled?(mask) when is_binary(mask) do
+    mask
+    |> String.replace(",", "")
+    |> String.trim_leading("0")
+    |> Kernel.!=(~s())
+  end
+
+  defp queue_mask_enabled?(_mask), do: false
+
+  defp sum_queue_counts(samples, key) do
+    samples
+    |> Enum.map(&Map.get(&1, key))
+    |> Enum.filter(&is_integer/1)
+    |> Enum.sum()
+  end
+
+  defp bond_slaves(root) do
+    root
+    |> Path.join("bonding/slaves")
+    |> sysfs_trimmed()
+    |> case do
+      value when is_binary(value) -> String.split(value, ~r/\s+/, trim: true)
+      _other -> []
+    end
   end
 
   defp disk_snapshot(opts) do

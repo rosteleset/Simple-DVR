@@ -4176,6 +4176,7 @@
         ["flowLimit", "flowLimitCount"]
       ]
     });
+    appendNetworkTuningRows(network.tuning || {});
   }
 
   function networkInterfaceErrorText(item, previous, elapsed) {
@@ -4211,6 +4212,92 @@
     });
 
     return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function appendNetworkTuningRows(tuning) {
+    const sysctl = tuning && tuning.sysctl;
+    const interfaces = Array.isArray(tuning && tuning.interfaces) ? tuning.interfaces : [];
+
+    if (sysctl && Object.keys(sysctl).length > 0) {
+      const tr = document.createElement("tr");
+      appendCell(tr, "Kernel tuning");
+      appendCell(tr, networkSysctlPrimaryText(sysctl));
+      appendCell(tr, networkSysctlSocketText(sysctl));
+      appendCell(tr, networkSysctlTcpText(sysctl));
+      els.networkTable.appendChild(tr);
+    }
+
+    for (const item of interfaces.filter(networkTuningInterfaceVisible)) {
+      const tr = document.createElement("tr");
+      appendCell(tr, `${item.name} tuning`);
+      appendCell(tr, networkQueueText(item));
+      appendCell(tr, networkRpsText(item));
+      appendCell(tr, networkXpsText(item));
+      els.networkTable.appendChild(tr);
+    }
+  }
+
+  function networkSysctlPrimaryText(sysctl) {
+    return [
+      `budget ${formatCount(sysctl.netdevBudget)}`,
+      `usecs ${formatCount(sysctl.netdevBudgetUsecs)}`,
+      `backlog ${formatCount(sysctl.netdevMaxBacklog)}`,
+      `RPS flows ${formatCount(sysctl.rpsSockFlowEntries)}`
+    ].join(" · ");
+  }
+
+  function networkSysctlSocketText(sysctl) {
+    return [
+      `rmem ${formatBytes(sysctl.rmemDefault)} / ${formatBytes(sysctl.rmemMax)}`,
+      `wmem ${formatBytes(sysctl.wmemDefault)} / ${formatBytes(sysctl.wmemMax)}`,
+      `somax ${formatCount(sysctl.somaxconn)}`
+    ].join(" · ");
+  }
+
+  function networkSysctlTcpText(sysctl) {
+    return [
+      `tcp_rmem ${formatSysctlList(sysctl.tcpRmem, formatBytes)}`,
+      `tcp_wmem ${formatSysctlList(sysctl.tcpWmem, formatBytes)}`,
+      `moderate ${formatCount(sysctl.tcpModerateReceiveBuffer)}`
+    ].join(" · ");
+  }
+
+  function networkTuningInterfaceVisible(item) {
+    if (!item || !item.name) return false;
+    if (["lo", "lo0"].includes(item.name)) return false;
+    return (numberOrZero(item.rxQueues) + numberOrZero(item.txQueues)) > 0;
+  }
+
+  function networkQueueText(item) {
+    const slaves = Array.isArray(item.bondSlaves) && item.bondSlaves.length > 0
+      ? ` · slaves ${item.bondSlaves.join(",")}`
+      : "";
+    return `rx ${formatCount(item.rxQueues)} · tx ${formatCount(item.txQueues)}${slaves}`;
+  }
+
+  function networkRpsText(item) {
+    return [
+      `RPS queues ${formatCount(item.rpsEnabledQueues)} / ${formatCount(item.rxQueues)}`,
+      `flow ${formatCount(item.rpsFlowCountTotal)}`,
+      `masks ${formatMaskList(item.rpsCpuMasks)}`
+    ].join(" · ");
+  }
+
+  function networkXpsText(item) {
+    return [
+      `XPS queues ${formatCount(item.xpsEnabledQueues)} / ${formatCount(item.txQueues)}`,
+      `masks ${formatMaskList(item.xpsCpuMasks)}`
+    ].join(" · ");
+  }
+
+  function formatSysctlList(value, formatter) {
+    if (!Array.isArray(value)) return formatter(value);
+    return value.map(formatter).join(" / ");
+  }
+
+  function formatMaskList(value) {
+    if (!Array.isArray(value) || value.length === 0) return "-";
+    return value.slice(0, 3).join(",") + (value.length > 3 ? ",..." : "");
   }
 
   function renderDisks(disks, orphanArchives, storage) {
