@@ -4,6 +4,7 @@ defmodule SesameDvr.Archive.OrphansTest do
   alias SesameDvr.Archive.Orphans
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Store
 
   setup do
     root =
@@ -123,6 +124,36 @@ defmodule SesameDvr.Archive.OrphansTest do
     assert File.dir?(ingest)
     refute File.exists?(old_archive)
     refute File.exists?(old_preview)
+  end
+
+  test "does not delete an orphan entry that became active again", %{
+    root: root,
+    config: config
+  } do
+    old_archive = Path.join([root, "segments", "cam-old"])
+    write_file([old_archive, "2026", "05", "05", "10", "old.fmp4"], "old")
+
+    active_again_config = %{config | cameras: [%{hd(config.cameras) | name: "cam-old"}]}
+    old_store_state = :sys.get_state(Store)
+
+    :sys.replace_state(Store, fn _state -> active_again_config end)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_store_state end)
+    end)
+
+    initial = Orphans.delete(config)
+    assert initial.deleting == true
+
+    assert wait_until(fn ->
+             Orphans.stats(config).status in ["deleted", "partial"]
+           end)
+
+    result = Orphans.stats(config)
+    assert result.status == "deleted"
+    assert result.skippedEntryCount == 1
+    assert result.deletedEntryCount == 0
+    assert File.dir?(old_archive)
   end
 
   test "counts and deletes loose stale files from active archive camera roots", %{

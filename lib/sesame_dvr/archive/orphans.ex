@@ -4,6 +4,7 @@ defmodule SesameDvr.Archive.Orphans do
   use GenServer
 
   alias SesameDvr.Config
+  alias SesameDvr.Config.Store
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.Storage.ArchiveStorage
@@ -441,6 +442,7 @@ defmodule SesameDvr.Archive.Orphans do
       deletedEntryCount: 0,
       deletedDirectoryCount: 0,
       deletedFileCount: 0,
+      skippedEntryCount: 0,
       failed: [],
       failedCount: 0,
       deleteConcurrency: nil,
@@ -492,7 +494,7 @@ defmodule SesameDvr.Archive.Orphans do
         deleteConcurrency: concurrency
       })
 
-      {deleted_entries, failed_entries} =
+      {deleted_entries, skipped_entries, failed_entries} =
         collected.entries
         |> Task.async_stream(
           &delete_entry_with_progress(table, key, &1),
@@ -500,19 +502,24 @@ defmodule SesameDvr.Archive.Orphans do
           timeout: :infinity,
           ordered: false
         )
-        |> Enum.reduce({[], []}, fn result, {deleted_acc, failed_acc} ->
+        |> Enum.reduce({[], [], []}, fn result, {deleted_acc, skipped_acc, failed_acc} ->
           case normalize_delete_result(result) do
             {:ok, entry} ->
               update_delete_entry_progress(table, key, entry, :ok)
-              {[entry | deleted_acc], failed_acc}
+              {[entry | deleted_acc], skipped_acc, failed_acc}
+
+            {:skip, entry} ->
+              update_delete_entry_progress(table, key, entry, :skip)
+              {deleted_acc, [entry | skipped_acc], failed_acc}
 
             {:error, entry} ->
               update_delete_entry_progress(table, key, entry, :error)
-              {deleted_acc, [entry | failed_acc]}
+              {deleted_acc, skipped_acc, [entry | failed_acc]}
           end
         end)
 
       deleted_entries = Enum.reverse(deleted_entries)
+      skipped_entries = Enum.reverse(skipped_entries)
       failed_entries = Enum.reverse(failed_entries)
 
       stats =
@@ -525,13 +532,17 @@ defmodule SesameDvr.Archive.Orphans do
         |> Map.put(:deletedEntryCount, length(deleted_entries))
         |> Map.put(:deletedDirectoryCount, count_entry_type(deleted_entries, :directory))
         |> Map.put(:deletedFileCount, count_entry_type(deleted_entries, :file))
+        |> Map.put(:skippedEntryCount, length(skipped_entries))
         |> Map.put(:failed, Enum.map(failed_entries, &failed_entry/1))
         |> Map.put(:failedCount, length(failed_entries))
         |> Map.put(:stale, false)
         |> Map.put(:refreshing, false)
         |> Map.put(:deleting, false)
         |> Map.put(:deleteConcurrency, concurrency)
-        |> Map.put(:deleteCompletedEntryCount, length(deleted_entries) + length(failed_entries))
+        |> Map.put(
+          :deleteCompletedEntryCount,
+          length(deleted_entries) + length(skipped_entries) + length(failed_entries)
+        )
         |> Map.put(:deleteTotalEntryCount, length(collected.entries))
         |> Map.put(:deleteActiveEntries, [])
         |> Map.put(:deleteRemainingEntryCount, 0)
@@ -561,6 +572,7 @@ defmodule SesameDvr.Archive.Orphans do
   end
 
   defp normalize_delete_result({:ok, {:ok, entry}}), do: {:ok, entry}
+  defp normalize_delete_result({:ok, {:skip, entry}}), do: {:skip, entry}
   defp normalize_delete_result({:ok, {:error, entry}}), do: {:error, entry}
   defp normalize_delete_result({:exit, reason}), do: {:error, %{error: inspect(reason), bytes: 0}}
 
@@ -568,10 +580,30 @@ defmodule SesameDvr.Archive.Orphans do
     update_delete_entry_started(table, key, entry)
 
     try do
-      delete_entry(entry)
+      delete_entry_unless_active(entry)
     after
       update_delete_entry_finished(table, key, entry)
     end
+  end
+
+  defp delete_entry_unless_active(%{reason: :orphan_camera, name: name} = entry)
+       when is_binary(name) do
+    if active_camera_now?(name) do
+      {:skip, Map.put(entry, :skip_reason, :camera_active_again)}
+    else
+      delete_entry(entry)
+    end
+  end
+
+  defp delete_entry_unless_active(entry), do: delete_entry(entry)
+
+  defp active_camera_now?(name) do
+    Store.camera_names_set()
+    |> MapSet.member?(name)
+  rescue
+    _error -> false
+  catch
+    _kind, _reason -> false
   end
 
   defp update_delete_entry_started(table, key, entry) do
@@ -616,6 +648,7 @@ defmodule SesameDvr.Archive.Orphans do
           |> Map.put(:deleteCurrentPath, Map.get(entry, :path))
           |> Map.put(:failed, Enum.take(failed, 25))
           |> Map.put(:failedCount, length(failed))
+          |> update_skipped_progress(status)
           |> put_delete_progress_estimates(now_ms)
 
         next =
@@ -665,6 +698,12 @@ defmodule SesameDvr.Archive.Orphans do
   end
 
   defp update_deleted_type(progress, _entry), do: progress
+
+  defp update_skipped_progress(progress, :skip) do
+    Map.update(progress, :skippedEntryCount, 1, &(&1 + 1))
+  end
+
+  defp update_skipped_progress(progress, _status), do: progress
 
   defp delete_concurrency(%Config{} = config, entries) do
     entry_count = length(entries)
