@@ -2106,7 +2106,33 @@
   }
 
   function historyIngestPipelineNote(row) {
-    return historySeriesNote(row, historyIngestPipelineSeries());
+    const parts = [];
+    const seriesNote = historySeriesNote(row, historyIngestPipelineSeries());
+    const readCallDetail = historyIngestReadCallDetail(row);
+
+    if (seriesNote && seriesNote !== "-") parts.push(seriesNote);
+    if (readCallDetail && readCallDetail !== "-") parts.push(readCallDetail);
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function historyIngestReadCallDetail(row) {
+    if (!row) return "-";
+
+    const parts = [];
+    const avgCalls = numberOrNull(row.ingestAvgInputReadCallsPerSecond);
+    const packetsPerCall = numberOrNull(row.ingestInputReadPacketsPerCall);
+    const emptyPerCall = numberOrNull(row.ingestInputReadEmptyPerCall);
+    const errorsPerCall = numberOrNull(row.ingestInputReadErrorsPerCall);
+    const cpuPerCall = numberOrNull(row.ingestInputReadCpuMsPerCall);
+
+    if (avgCalls != null) parts.push(`read avg ${formatNumber(avgCalls)}/s`);
+    if (packetsPerCall != null) parts.push(`${formatNumber(packetsPerCall)} pkt/call`);
+    if (emptyPerCall != null) parts.push(`${formatNumber(emptyPerCall)} empty/call`);
+    if (errorsPerCall != null) parts.push(`${formatNumber(errorsPerCall)} err/call`);
+    if (cpuPerCall != null) parts.push(`${formatNumber(cpuPerCall)} ms/call`);
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
   }
 
   function historyIngestDirectNote(row) {

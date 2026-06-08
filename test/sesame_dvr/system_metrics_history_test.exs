@@ -91,6 +91,11 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           totalInputReadMsPerSecond: 100.0,
           totalInputReadCpuMsPerSecond: 10.0,
           totalInputReadCpuRatio: 0.1,
+          totalInputReadCallsPerSecond: 500.0,
+          totalInputReadCpuMsPerCall: 0.02,
+          totalInputReadPacketsPerCall: 0.5,
+          totalInputReadEmptyPerCall: 0.1,
+          totalInputReadErrorsPerCall: 0.01,
           totalPacketProcessMsPerSecond: 200.0,
           totalPacketProcessCpuMsPerSecond: 40.0,
           totalPacketProcessCpuRatio: 0.2,
@@ -398,8 +403,14 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.writeQueueTargetTimeoutsPerSecond == 0.5
     assert sample.ingestAvgInputReadMsPerSecond == 10.0
     assert sample.ingestAvgInputReadCpuMsPerSecond == 1.0
+    assert sample.ingestAvgInputReadCallsPerSecond == 50.0
     assert sample.ingestInputReadCpuMsPerSecond == 10.0
     assert sample.ingestInputReadCpuRatio == 0.1
+    assert sample.ingestInputReadCallsPerSecond == 500.0
+    assert sample.ingestInputReadCpuMsPerCall == 0.02
+    assert sample.ingestInputReadPacketsPerCall == 0.5
+    assert sample.ingestInputReadEmptyPerCall == 0.1
+    assert sample.ingestInputReadErrorsPerCall == 0.01
     assert sample.ingestAvgPacketProcessMsPerSecond == 20.0
     assert sample.ingestAvgPacketProcessCpuMsPerSecond == 4.0
     assert sample.ingestPacketProcessCpuMsPerSecond == 40.0

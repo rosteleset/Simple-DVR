@@ -107,6 +107,11 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "ingestProcessMemoryBytes",
                  "ingestInputReadCpuMsPerSecond",
                  "ingestInputReadCpuRatio",
+                 "ingestInputReadCallsPerSecond",
+                 "ingestInputReadCpuMsPerCall",
+                 "ingestInputReadPacketsPerCall",
+                 "ingestInputReadEmptyPerCall",
+                 "ingestInputReadErrorsPerCall",
                  "ingestPacketProcessCpuMsPerSecond",
                  "ingestPacketProcessCpuRatio",
                  "ingestRunningStreams",
@@ -117,6 +122,7 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "ingestAvgArchiveTargetWaitMsPerSecond",
                  "ingestAvgAudioTranscodeMsPerSecond",
                  "ingestAvgBitstreamFilterMsPerSecond",
+                 "ingestAvgInputReadCallsPerSecond",
                  "ingestAvgInputReadCpuMsPerSecond",
                  "ingestAvgDirectMp4PatchMsPerSecond",
                  "ingestAvgDirectMuxFastMultiStreamMsPerSecond",
@@ -462,6 +468,8 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingest_avg_ms_per_second(ingest_profile, :totalInputReadMsPerSecond),
       ingestAvgInputReadCpuMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalInputReadCpuMsPerSecond),
+      ingestAvgInputReadCallsPerSecond:
+        ingest_avg_per_stream(ingest_profile, :totalInputReadCallsPerSecond),
       ingestAvgPacketProcessMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalPacketProcessMsPerSecond),
       ingestAvgPacketProcessCpuMsPerSecond:
@@ -842,6 +850,16 @@ defmodule SesameDvr.SystemMetricsHistory do
         number_value(get_in_map(ingest_profile, [:summary, :totalInputReadCpuMsPerSecond])),
       ingestInputReadCpuRatio:
         number_value(get_in_map(ingest_profile, [:summary, :totalInputReadCpuRatio])),
+      ingestInputReadCallsPerSecond:
+        number_value(get_in_map(ingest_profile, [:summary, :totalInputReadCallsPerSecond])),
+      ingestInputReadCpuMsPerCall:
+        number_value(get_in_map(ingest_profile, [:summary, :totalInputReadCpuMsPerCall])),
+      ingestInputReadPacketsPerCall:
+        number_value(get_in_map(ingest_profile, [:summary, :totalInputReadPacketsPerCall])),
+      ingestInputReadEmptyPerCall:
+        number_value(get_in_map(ingest_profile, [:summary, :totalInputReadEmptyPerCall])),
+      ingestInputReadErrorsPerCall:
+        number_value(get_in_map(ingest_profile, [:summary, :totalInputReadErrorsPerCall])),
       ingestPacketProcessCpuMsPerSecond:
         number_value(get_in_map(ingest_profile, [:summary, :totalPacketProcessCpuMsPerSecond])),
       ingestPacketProcessCpuRatio:
@@ -1289,6 +1307,11 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingestProcessMemoryBytes: nil,
         ingestInputReadCpuMsPerSecond: nil,
         ingestInputReadCpuRatio: nil,
+        ingestInputReadCallsPerSecond: nil,
+        ingestInputReadCpuMsPerCall: nil,
+        ingestInputReadPacketsPerCall: nil,
+        ingestInputReadEmptyPerCall: nil,
+        ingestInputReadErrorsPerCall: nil,
         ingestPacketProcessCpuMsPerSecond: nil,
         ingestPacketProcessCpuRatio: nil,
         ingestRunningStreams: nil,
@@ -1299,6 +1322,7 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingestAvgArchiveTargetWaitMsPerSecond: nil,
         ingestAvgAudioTranscodeMsPerSecond: nil,
         ingestAvgBitstreamFilterMsPerSecond: nil,
+        ingestAvgInputReadCallsPerSecond: nil,
         ingestAvgInputReadCpuMsPerSecond: nil,
         ingestAvgDirectMp4PatchMsPerSecond: nil,
         ingestAvgDirectMuxFastMultiStreamMsPerSecond: nil,
