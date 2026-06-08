@@ -680,6 +680,7 @@ defmodule SesameDvr.IngestProfiler do
       directMuxMode: Map.get(stats, :directMuxMode),
       directMp4FragmentMode: Map.get(stats, :directMp4FragmentMode),
       rtspTransport: Map.get(stats, :rtspTransport),
+      rtspInputOptions: Map.get(stats, :inputOptions, %{}),
       directReorderFallbacks: Map.get(stats, :directReorderFallbacks),
       directReorderFallbacksPerSecond:
         counter_rate(
@@ -1919,6 +1920,7 @@ defmodule SesameDvr.IngestProfiler do
       copyAudio: get_stat(stats, :copyAudio) == true,
       audioCodec: get_stat(stats, :audioCodec),
       rtspTransport: get_stat(stats, :rtspTransport),
+      inputOptions: normalize_string_map(get_stat(stats, :inputOptions)),
       timestampPlanKey: get_stat(stats, :timestampPlanKey),
       timestampAnchorBacked: get_stat(stats, :timestampAnchorBacked) == true,
       timestampNormalize: get_stat(stats, :timestampNormalize) == true,
@@ -2118,6 +2120,25 @@ defmodule SesameDvr.IngestProfiler do
   defp get_stat(stats, key) do
     Map.get(stats, key) || Map.get(stats, Atom.to_string(key))
   end
+
+  defp normalize_string_map(%{} = map) do
+    Enum.reduce(map, %{}, fn
+      {key, value}, acc when is_binary(value) ->
+        case normalize_string_key(key) do
+          nil -> acc
+          key -> Map.put(acc, key, value)
+        end
+
+      _entry, acc ->
+        acc
+    end)
+  end
+
+  defp normalize_string_map(_value), do: %{}
+
+  defp normalize_string_key(key) when is_binary(key) and key != "", do: key
+  defp normalize_string_key(key) when is_atom(key), do: Atom.to_string(key)
+  defp normalize_string_key(_key), do: nil
 
   defp positive_int(value) when is_integer(value) and value > 0, do: value
   defp positive_int(_value), do: nil

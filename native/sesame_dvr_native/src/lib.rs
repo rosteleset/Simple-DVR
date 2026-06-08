@@ -223,6 +223,7 @@ struct IngestConfig {
     init_filename: String,
     segment_duration: f64,
     rtsp_transport: RtspTransport,
+    input_options_snapshot: Vec<(String, String)>,
     copy_audio: bool,
     audio_codec: AudioCodecMode,
     output_mode: IngestOutputMode,
@@ -490,6 +491,7 @@ struct IngestStats {
     copy_audio: bool,
     audio_codec: String,
     rtsp_transport: String,
+    input_options: Vec<(String, String)>,
     output_mode: String,
     timestamp_plan_key: String,
     timestamp_anchor_backed: bool,
@@ -578,6 +580,7 @@ impl IngestStats {
         audio_codec: AudioCodecMode,
         rtsp_transport: RtspTransport,
         is_rtsp_source: bool,
+        input_options: Vec<(String, String)>,
         output_mode: IngestOutputMode,
         timestamp_plan: &license_guard::IngestTimestampPlan,
     ) -> Self {
@@ -592,6 +595,7 @@ impl IngestStats {
             } else {
                 String::new()
             },
+            input_options,
             output_mode: output_mode.as_str().to_string(),
             timestamp_plan_key: timestamp_plan.plan_key.clone(),
             timestamp_anchor_backed: timestamp_plan.anchor_backed,
@@ -1329,7 +1333,7 @@ fn nif_start<'a>(
 
     let thread_name = ingest_thread_name(&camera_name);
 
-    let config = IngestConfig {
+    let mut config = IngestConfig {
         camera_name: camera_name.clone(),
         source,
         playlist_path,
@@ -1341,6 +1345,7 @@ fn nif_start<'a>(
             4.0
         },
         rtsp_transport,
+        input_options_snapshot: Vec::new(),
         copy_audio,
         audio_codec,
         output_mode,
@@ -1348,6 +1353,7 @@ fn nif_start<'a>(
         commit_event_pid,
         timestamp_plan,
     };
+    config.input_options_snapshot = input_options_snapshot_for_config(&config);
 
     let shared = Arc::new(SharedState {
         stop: AtomicBool::new(false),
@@ -1365,6 +1371,7 @@ fn nif_start<'a>(
             config.audio_codec,
             config.rtsp_transport,
             rtsp_source(&config.source),
+            config.input_options_snapshot.clone(),
             config.output_mode,
             &config.timestamp_plan,
         ),
@@ -1768,6 +1775,10 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         .map_put("copyAudio", stats.copy_audio)?
         .map_put("audioCodec", stats.audio_codec.clone())?
         .map_put("rtspTransport", stats.rtsp_transport.clone())?
+        .map_put(
+            "inputOptions",
+            input_options_term(env, &stats.input_options)?,
+        )?
         .map_put("outputMode", stats.output_mode.clone())?
         .map_put("timestampPlanKey", stats.timestamp_plan_key.clone())?
         .map_put("timestampAnchorBacked", stats.timestamp_anchor_backed)?
@@ -2234,6 +2245,16 @@ fn metadata_term<'a>(env: Env<'a>, metadata: Option<&IngestMetadata>) -> NifResu
     Term::map_new(env)
         .map_put("streams", streams)?
         .map_put("format", format)
+}
+
+fn input_options_term<'a>(env: Env<'a>, options: &[(String, String)]) -> NifResult<Term<'a>> {
+    let mut term = Term::map_new(env);
+
+    for (key, value) in options {
+        term = term.map_put(key.as_str(), value.as_str())?;
+    }
+
+    Ok(term)
 }
 
 fn stream_metadata_term<'a>(env: Env<'a>, stream: &StreamMetadata) -> NifResult<Term<'a>> {
@@ -3014,14 +3035,15 @@ fn input_options_for_config(config: &IngestConfig) -> Dictionary<'_> {
     let mut input_options = Dictionary::new();
 
     if rtsp_source(&config.source) {
-        input_options.set("rtsp_transport", config.rtsp_transport.as_str());
-        input_options.set("stimeout", RTSP_IO_TIMEOUT_US);
-        input_options.set("rw_timeout", RTSP_IO_TIMEOUT_US);
-        apply_rtsp_env_input_options(&mut input_options);
-    }
+        let options = if config.input_options_snapshot.is_empty() {
+            input_options_snapshot_for_config(config)
+        } else {
+            config.input_options_snapshot.clone()
+        };
 
-    if rtsp_source(&config.source) && !config.copy_audio {
-        input_options.set("allowed_media_types", "video");
+        for (name, value) in options {
+            input_options.set(name.as_str(), value.as_str());
+        }
     }
 
     if http_source(&config.source) {
@@ -3031,11 +3053,47 @@ fn input_options_for_config(config: &IngestConfig) -> Dictionary<'_> {
     input_options
 }
 
-fn apply_rtsp_env_input_options(options: &mut Dictionary) {
-    apply_rtsp_input_options_from_lookup(options, |name| std::env::var(name).ok());
+fn input_options_snapshot_for_config(config: &IngestConfig) -> Vec<(String, String)> {
+    if rtsp_source(&config.source) {
+        let mut options = rtsp_input_option_pairs_for_config(config);
+
+        if !config.copy_audio {
+            options.push(("allowed_media_types".to_string(), "video".to_string()));
+        }
+
+        options
+    } else {
+        Vec::new()
+    }
+}
+
+fn rtsp_input_option_pairs_for_config(config: &IngestConfig) -> Vec<(String, String)> {
+    let mut options = vec![
+        (
+            "rtsp_transport".to_string(),
+            config.rtsp_transport.as_str().to_string(),
+        ),
+        ("stimeout".to_string(), RTSP_IO_TIMEOUT_US.to_string()),
+        ("rw_timeout".to_string(), RTSP_IO_TIMEOUT_US.to_string()),
+    ];
+
+    append_rtsp_input_option_pairs_from_lookup(&mut options, |name| std::env::var(name).ok());
+    options
 }
 
 fn apply_rtsp_input_options_from_lookup<F>(options: &mut Dictionary, lookup: F)
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let mut pairs = Vec::new();
+    append_rtsp_input_option_pairs_from_lookup(&mut pairs, lookup);
+
+    for (option_name, value) in pairs {
+        options.set(option_name.as_str(), value.as_str());
+    }
+}
+
+fn append_rtsp_input_option_pairs_from_lookup<F>(options: &mut Vec<(String, String)>, lookup: F)
 where
     F: Fn(&str) -> Option<String>,
 {
@@ -3045,7 +3103,7 @@ where
             continue;
         };
 
-        options.set(option_name, value.as_str());
+        options.push((option_name.to_string(), value));
     }
 }
 
@@ -3632,6 +3690,7 @@ fn build_static_image_fmp4_segment(
         AudioCodecMode::Disabled,
         RtspTransport::Tcp,
         false,
+        Vec::new(),
         IngestOutputMode::StaticImageLive,
         &timestamp_plan,
     );
@@ -12736,6 +12795,19 @@ mod tests {
     }
 
     #[test]
+    fn rtsp_input_options_snapshot_matches_effective_rtsp_options() {
+        let mut config = ingest_config("rtsp://example.test/live", true);
+        config.copy_audio = false;
+
+        let snapshot = input_options_snapshot_for_config(&config);
+
+        assert!(snapshot.contains(&("rtsp_transport".to_string(), "tcp".to_string())));
+        assert!(snapshot.contains(&("stimeout".to_string(), RTSP_IO_TIMEOUT_US.to_string())));
+        assert!(snapshot.contains(&("rw_timeout".to_string(), RTSP_IO_TIMEOUT_US.to_string())));
+        assert!(snapshot.contains(&("allowed_media_types".to_string(), "video".to_string())));
+    }
+
+    #[test]
     fn rtsp_input_options_keep_audio_media_when_copying_audio() {
         let mut config = ingest_config("rtsp://example.test/live", true);
         config.copy_audio = true;
@@ -13241,6 +13313,7 @@ mod tests {
             } else {
                 RtspTransport::Udp
             },
+            input_options_snapshot: Vec::new(),
             copy_audio: false,
             audio_codec: AudioCodecMode::Copy,
             output_mode: IngestOutputMode::HlsFmp4Fragments,

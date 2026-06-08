@@ -1451,6 +1451,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
       copyAudio: get_stat(stats, "copyAudio") == true,
       audioCodec: blank_to_nil(get_stat(stats, "audioCodec")),
       rtspTransport: blank_to_nil(get_stat(stats, "rtspTransport")),
+      inputOptions: decode_string_map(get_stat(stats, "inputOptions")),
       outputMode: blank_to_nil(get_stat(stats, "outputMode")),
       timestampPlanKey: blank_to_nil(get_stat(stats, "timestampPlanKey")),
       timestampAnchorBacked: get_stat(stats, "timestampAnchorBacked") == true,
@@ -1465,6 +1466,10 @@ defmodule SesameDvr.Native.FFmpegIngest do
       writeHeaderNs: non_negative_int(get_stat(stats, "writeHeaderNs")),
       inputReadNs: non_negative_int(get_stat(stats, "inputReadNs")),
       inputReadThreadCpuNs: non_negative_int(get_stat(stats, "inputReadThreadCpuNs")),
+      inputReadCalls: non_negative_int(get_stat(stats, "inputReadCalls")),
+      inputReadPackets: non_negative_int(get_stat(stats, "inputReadPackets")),
+      inputReadEmpty: non_negative_int(get_stat(stats, "inputReadEmpty")),
+      inputReadErrors: non_negative_int(get_stat(stats, "inputReadErrors")),
       packetProcessNs: non_negative_int(get_stat(stats, "packetProcessNs")),
       packetProcessThreadCpuNs: non_negative_int(get_stat(stats, "packetProcessThreadCpuNs")),
       timestampNormalizeNs: non_negative_int(get_stat(stats, "timestampNormalizeNs")),
@@ -1516,6 +1521,25 @@ defmodule SesameDvr.Native.FFmpegIngest do
   end
 
   defp decode_stats(_other), do: %{}
+
+  defp decode_string_map(%{} = map) do
+    Enum.reduce(map, %{}, fn
+      {key, value}, acc when is_binary(value) ->
+        case string_key(key) do
+          nil -> acc
+          key -> Map.put(acc, key, value)
+        end
+
+      _entry, acc ->
+        acc
+    end)
+  end
+
+  defp decode_string_map(_other), do: %{}
+
+  defp string_key(key) when is_binary(key) and key != "", do: key
+  defp string_key(key) when is_atom(key), do: Atom.to_string(key)
+  defp string_key(_key), do: nil
 
   defp decode_ingest_thread({native_thread_id, camera_name, native_thread_name, status})
        when is_integer(native_thread_id) and native_thread_id > 0 and is_binary(camera_name) and

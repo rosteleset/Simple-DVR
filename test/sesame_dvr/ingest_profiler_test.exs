@@ -168,6 +168,10 @@ defmodule SesameDvr.IngestProfilerTest do
       inputReadPackets: 8,
       inputReadEmpty: 1,
       inputReadErrors: 1,
+      inputOptions: %{
+        "rtsp_transport" => "tcp",
+        recv_buffer_size: "2097152"
+      },
       packetProcessThreadCpuNs: 5_000_000,
       metadata: metadata
     })
@@ -183,6 +187,10 @@ defmodule SesameDvr.IngestProfilerTest do
       inputReadPackets: 18,
       inputReadEmpty: 7,
       inputReadErrors: 5,
+      inputOptions: %{
+        "rtsp_transport" => "tcp",
+        recv_buffer_size: "2097152"
+      },
       packetProcessThreadCpuNs: 15_000_000,
       metadata: metadata
     })
@@ -197,7 +205,11 @@ defmodule SesameDvr.IngestProfilerTest do
                videoHeight: 1080,
                videoFps: 25.0,
                videoBitRate: 4_000_000,
-               inputFormatBitRate: 4_500_000
+               inputFormatBitRate: 4_500_000,
+               rtspInputOptions: %{
+                 "rtsp_transport" => "tcp",
+                 "recv_buffer_size" => "2097152"
+               }
              } = stream
            ] = profile.streams
 
