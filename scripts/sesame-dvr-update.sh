@@ -1153,7 +1153,6 @@ case Process.whereis(SesameDvr.Camera.RuntimeReconciler) do
     catch
       :exit, reason ->
         IO.puts("failed\t" <> inspect(reason))
-        System.halt(2)
     end
 end
 ELIXIR
@@ -1194,7 +1193,6 @@ case Process.whereis(SesameDvr.Camera.RuntimeReconciler) do
     catch
       :exit, reason ->
         IO.puts("failed\t" <> inspect(reason))
-        System.halt(2)
     end
 end
 ELIXIR
@@ -1264,10 +1262,6 @@ cond do
 
     stopped = max(length(active) - failed, 0)
     IO.puts(Enum.join(["stopped", stopped, failed, length(active)], "\t"))
-
-    if failed > 0 do
-      System.halt(2)
-    end
 end
 ELIXIR
 )
@@ -1287,6 +1281,10 @@ ELIXIR
   active="${active:-0}"
 
   log "stream runtimes stopped before update restart: stopped=$stopped failed=$failed active_before=$active concurrency=$concurrency"
+
+  if [[ "$failed" =~ ^[0-9]+$ && "$failed" -gt 0 ]]; then
+    return 1
+  fi
 }
 
 suspend_retention_planner() {
@@ -1303,7 +1301,6 @@ case Process.whereis(SesameDvr.Retention.Scheduler) do
     catch
       :exit, reason ->
         IO.puts("failed\t" <> inspect(reason))
-        System.halt(2)
     end
 end
 ELIXIR
@@ -1344,7 +1341,6 @@ case Process.whereis(SesameDvr.Retention.Scheduler) do
     catch
       :exit, reason ->
         IO.puts("failed\t" <> inspect(reason))
-        System.halt(2)
     end
 end
 ELIXIR
@@ -1478,7 +1474,6 @@ case Enum.find_value(stages, fn {module, fun, args} ->
 
   {module, fun, reason} ->
     IO.puts("failed\t" <> inspect(module) <> "." <> Atom.to_string(fun) <> "\t" <> inspect(reason))
-    System.halt(2)
 end
 ELIXIR
 )
