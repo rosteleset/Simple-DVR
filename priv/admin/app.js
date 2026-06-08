@@ -2343,6 +2343,12 @@
       const completed = Number(orphanArchives && orphanArchives.deleteCompletedEntryCount);
       const total = Number(orphanArchives && orphanArchives.deleteTotalEntryCount);
       const concurrency = Number(orphanArchives && orphanArchives.deleteConcurrency);
+      const remaining = Number(orphanArchives && orphanArchives.deleteRemainingEntryCount);
+      const rate = Number(orphanArchives && orphanArchives.deleteEntryRate);
+      const etaMs = Number(orphanArchives && orphanArchives.deleteEtaMs);
+      const activeEntries = Array.isArray(orphanArchives && orphanArchives.deleteActiveEntries)
+        ? orphanArchives.deleteActiveEntries
+        : [];
       const currentName = orphanArchives && orphanArchives.deleteCurrentName ? String(orphanArchives.deleteCurrentName) : "";
       const elapsed = orphanArchiveDeleteElapsedSeconds(orphanArchives);
       const parts = [
@@ -2353,11 +2359,32 @@
       if (Number.isFinite(completed) && Number.isFinite(total) && total > 0) {
         parts.push(tr("progressCount", "{done}/{total}", { done: completed, total }));
       }
-      if (Number.isFinite(concurrency) && concurrency > 0) {
-        parts.push(tr("deleteConcurrency", "потоков {count}", { count: concurrency }));
+      if (Number.isFinite(remaining) && remaining >= 0) {
+        parts.push(tr("remainingCount", "осталось {count}", { count: remaining }));
       }
-      if (currentName) {
-        parts.push(tr("currentItem", "текущий {value}", { value: currentName }));
+      if (Number.isFinite(rate) && rate > 0) {
+        parts.push(tr("deleteRate", "{value}/s", { value: formatNumber(rate) }));
+      }
+      if (Number.isFinite(etaMs) && etaMs > 0) {
+        parts.push(tr("eta", "ETA {value}", { value: formatDurationMs(etaMs) }));
+      }
+      if (Number.isFinite(concurrency) && concurrency > 0) {
+        const activeCount = activeEntries.length;
+        parts.push(
+          tr("deleteConcurrencyActive", "потоков {active}/{total}", {
+            active: activeCount,
+            total: concurrency
+          })
+        );
+      }
+      const activeNames = activeEntries
+        .map((entry) => (entry && entry.name ? String(entry.name) : ""))
+        .filter(Boolean)
+        .slice(0, 6);
+      if (activeNames.length > 0) {
+        parts.push(tr("activeItems", "активны: {value}", { value: activeNames.join(", ") }));
+      } else if (currentName) {
+        parts.push(tr("lastItem", "последний {value}", { value: currentName }));
       }
       return parts.join(" · ");
     }

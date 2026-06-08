@@ -89,6 +89,7 @@ defmodule SesameDvr.Archive.Orphans do
     :ets.delete(table, :stats)
     :ets.match_delete(table, {{:inflight, :_}, :_})
     :ets.match_delete(table, {{:delete, :_}, :_})
+    :ets.match_delete(table, {{:delete_active, :_, :_}, :_})
     :ok
   end
 
@@ -444,7 +445,11 @@ defmodule SesameDvr.Archive.Orphans do
       failedCount: 0,
       deleteConcurrency: nil,
       deleteCurrentName: nil,
-      deleteCurrentPath: nil
+      deleteCurrentPath: nil,
+      deleteActiveEntries: [],
+      deleteRemainingEntryCount: nil,
+      deleteEntryRate: nil,
+      deleteEtaMs: nil
     }
 
     case :ets.insert_new(table, {{:delete, key}, inflight}) do
@@ -490,7 +495,7 @@ defmodule SesameDvr.Archive.Orphans do
       {deleted_entries, failed_entries} =
         collected.entries
         |> Task.async_stream(
-          &delete_entry/1,
+          &delete_entry_with_progress(table, key, &1),
           max_concurrency: concurrency,
           timeout: :infinity,
           ordered: false
@@ -528,6 +533,13 @@ defmodule SesameDvr.Archive.Orphans do
         |> Map.put(:deleteConcurrency, concurrency)
         |> Map.put(:deleteCompletedEntryCount, length(deleted_entries) + length(failed_entries))
         |> Map.put(:deleteTotalEntryCount, length(collected.entries))
+        |> Map.put(:deleteActiveEntries, [])
+        |> Map.put(:deleteRemainingEntryCount, 0)
+        |> Map.put(
+          :deleteEntryRate,
+          delete_entry_rate(length(collected.entries), started_monotonic_ms)
+        )
+        |> Map.put(:deleteEtaMs, 0)
         |> Map.put(
           :deleteElapsedMs,
           max(System.monotonic_time(:millisecond) - started_monotonic_ms, 0)
@@ -544,12 +556,46 @@ defmodule SesameDvr.Archive.Orphans do
         put_cached_stats(key, failed_delete_stats(config, inflight, inspect({kind, reason})))
     after
       :ets.delete(table, {:delete, key})
+      :ets.match_delete(table, {{:delete_active, key, :_}, :_})
     end
   end
 
   defp normalize_delete_result({:ok, {:ok, entry}}), do: {:ok, entry}
   defp normalize_delete_result({:ok, {:error, entry}}), do: {:error, entry}
   defp normalize_delete_result({:exit, reason}), do: {:error, %{error: inspect(reason), bytes: 0}}
+
+  defp delete_entry_with_progress(table, key, entry) do
+    update_delete_entry_started(table, key, entry)
+
+    try do
+      delete_entry(entry)
+    after
+      update_delete_entry_finished(table, key, entry)
+    end
+  end
+
+  defp update_delete_entry_started(table, key, entry) do
+    active = active_delete_entry(entry, System.monotonic_time(:millisecond))
+    :ets.insert(table, {{:delete_active, key, Map.get(entry, :path)}, active})
+    :ok
+  end
+
+  defp update_delete_entry_finished(table, key, entry) do
+    :ets.delete(table, {:delete_active, key, Map.get(entry, :path)})
+    :ok
+  end
+
+  defp active_delete_entry(entry, started_monotonic_ms) do
+    %{
+      kind: Map.get(entry, :kind),
+      entryType: Map.get(entry, :entry_type),
+      name: Map.get(entry, :name),
+      path: Map.get(entry, :path),
+      bytes: Map.get(entry, :bytes),
+      reason: Map.get(entry, :reason),
+      startedMonotonicMs: started_monotonic_ms
+    }
+  end
 
   defp update_delete_entry_progress(table, key, entry, status) do
     now_ms = System.monotonic_time(:millisecond)
@@ -570,6 +616,7 @@ defmodule SesameDvr.Archive.Orphans do
           |> Map.put(:deleteCurrentPath, Map.get(entry, :path))
           |> Map.put(:failed, Enum.take(failed, 25))
           |> Map.put(:failedCount, length(failed))
+          |> put_delete_progress_estimates(now_ms)
 
         next =
           if status == :ok do
@@ -622,14 +669,55 @@ defmodule SesameDvr.Archive.Orphans do
   defp delete_concurrency(%Config{} = config, entries) do
     entry_count = length(entries)
     volume_count = max(length(archive_roots(config)), 1)
-    scheduler_budget = max(div(System.schedulers_online(), 2), 1)
-    volume_budget = max(volume_count * 2, 1)
+    scheduler_count = max(System.schedulers_online(), 1)
+    scheduler_budget = max(scheduler_count, 1)
+    volume_budget = max(volume_count * 8, 1)
 
-    [entry_count, scheduler_budget, volume_budget, 8]
+    [entry_count, scheduler_budget, volume_budget, 32]
     |> Enum.reject(&(&1 <= 0))
     |> Enum.min(fn -> 1 end)
     |> max(1)
   end
+
+  defp put_delete_progress_estimates(progress, now_ms) do
+    total = Map.get(progress, :deleteTotalEntryCount)
+    completed = Map.get(progress, :deleteCompletedEntryCount)
+    started_ms = Map.get(progress, :deleteStartedMonotonicMs, now_ms)
+    elapsed_ms = max(now_ms - started_ms, 0)
+
+    remaining =
+      if is_integer(total) and is_integer(completed) do
+        max(total - completed, 0)
+      else
+        nil
+      end
+
+    rate = delete_entry_rate(completed, started_ms, now_ms)
+    eta_ms = delete_eta_ms(remaining, rate)
+
+    progress
+    |> Map.put(:deleteRemainingEntryCount, remaining)
+    |> Map.put(:deleteEntryRate, rate)
+    |> Map.put(:deleteEtaMs, eta_ms)
+    |> Map.put(:deleteElapsedMs, elapsed_ms)
+  end
+
+  defp delete_entry_rate(completed, started_ms, now_ms \\ System.monotonic_time(:millisecond))
+
+  defp delete_entry_rate(completed, started_ms, now_ms)
+       when is_integer(completed) and completed > 0 and is_integer(started_ms) do
+    elapsed_seconds = max(now_ms - started_ms, 1) / 1000
+    completed / elapsed_seconds
+  end
+
+  defp delete_entry_rate(_completed, _started_ms, _now_ms), do: nil
+
+  defp delete_eta_ms(remaining, rate)
+       when is_integer(remaining) and remaining > 0 and is_number(rate) and rate > 0 do
+    round(remaining / rate * 1000)
+  end
+
+  defp delete_eta_ms(_remaining, _rate), do: nil
 
   defp start_background_scan(config, key) do
     table = ensure_table()
@@ -769,10 +857,29 @@ defmodule SesameDvr.Archive.Orphans do
         |> Map.put(:status, "deleting")
         |> Map.put(:deleting, true)
         |> Map.put(:deleteElapsedMs, max(now_ms - started_ms, 0))
+        |> put_delete_progress_estimates(now_ms)
+        |> expose_active_delete_entries(key, now_ms)
 
       _other ->
         %{deleting: false}
     end
+  end
+
+  defp expose_active_delete_entries(progress, key, now_ms) do
+    active_entries =
+      ensure_table()
+      |> :ets.match_object({{:delete_active, key, :_}, :_})
+      |> Enum.map(fn {{:delete_active, ^key, _path}, entry} -> entry end)
+      |> Enum.sort_by(&Map.get(&1, :startedMonotonicMs, now_ms))
+      |> Enum.map(fn entry ->
+        started_ms = Map.get(entry, :startedMonotonicMs, now_ms)
+
+        entry
+        |> Map.put(:elapsedMs, max(now_ms - started_ms, 0))
+        |> Map.delete(:startedMonotonicMs)
+      end)
+
+    Map.put(progress, :deleteActiveEntries, active_entries)
   end
 
   defp cached_stats do
