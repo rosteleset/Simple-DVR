@@ -78,6 +78,7 @@ const RTSP_INPUT_OPTION_ENV_MAP: &[(&str, &str)] = &[
         "SESAME_DVR_FFMPEG_NIF_RTSP_ANALYZEDURATION",
         "analyzeduration",
     ),
+    ("SESAME_DVR_FFMPEG_NIF_RTSP_FFLAGS", "fflags"),
 ];
 const HLS_AAC_TRANSCODE_SAMPLE_RATE: u32 = 48_000;
 const STATIC_IMAGE_TIME_BASE: Rational = Rational(1, 1000);
@@ -12766,6 +12767,7 @@ mod tests {
             "SESAME_DVR_FFMPEG_NIF_RTSP_TCP_NODELAY" => Some("1".to_string()),
             "SESAME_DVR_FFMPEG_NIF_RTSP_MAX_DELAY_US" => Some("500000".to_string()),
             "SESAME_DVR_FFMPEG_NIF_RTSP_REORDER_QUEUE_SIZE" => Some("".to_string()),
+            "SESAME_DVR_FFMPEG_NIF_RTSP_FFLAGS" => Some(" nobuffer ".to_string()),
             _ => None,
         });
 
@@ -12773,6 +12775,7 @@ mod tests {
         assert_eq!(options.get("recv_buffer_size"), Some("2097152"));
         assert_eq!(options.get("tcp_nodelay"), Some("1"));
         assert_eq!(options.get("max_delay"), Some("500000"));
+        assert_eq!(options.get("fflags"), Some("nobuffer"));
         assert_eq!(options.get("reorder_queue_size"), None);
     }
 
