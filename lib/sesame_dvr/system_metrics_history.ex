@@ -115,8 +115,11 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "ingestAvgBitstreamFilterMsPerSecond",
                  "ingestAvgDirectMp4PatchMsPerSecond",
                  "ingestAvgDirectMuxFastMultiStreamMsPerSecond",
+                 "ingestAvgDirectMuxFastMultiStreamCpuMsPerSecond",
                  "ingestAvgDirectMuxReorderFallbackMsPerSecond",
+                 "ingestAvgDirectMuxReorderFallbackCpuMsPerSecond",
                  "ingestAvgDirectMuxSingleStreamMsPerSecond",
+                 "ingestAvgDirectMuxSingleStreamCpuMsPerSecond",
                  "ingestAvgDirectOutputOpenMsPerSecond",
                  "ingestAvgDirectOutputWriteBytesPerSecond",
                  "ingestAvgDirectOutputWriteCallsPerSecond",
@@ -430,10 +433,16 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingest_avg_ms_per_second(ingest_profile, :totalDirectOutputWriteCpuMsPerSecond),
       ingestAvgDirectMuxSingleStreamMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxSingleStreamMsPerSecond),
+      ingestAvgDirectMuxSingleStreamCpuMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxSingleStreamCpuMsPerSecond),
       ingestAvgDirectMuxFastMultiStreamMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxFastMultiStreamMsPerSecond),
+      ingestAvgDirectMuxFastMultiStreamCpuMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxFastMultiStreamCpuMsPerSecond),
       ingestAvgDirectMuxReorderFallbackMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxReorderFallbackMsPerSecond),
+      ingestAvgDirectMuxReorderFallbackCpuMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxReorderFallbackCpuMsPerSecond),
       ingestAvgDirectWriteTrailerMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectWriteTrailerMsPerSecond),
       ingestAvgDirectMp4PatchMsPerSecond:
@@ -1011,8 +1020,11 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingestAvgBitstreamFilterMsPerSecond: nil,
         ingestAvgDirectMp4PatchMsPerSecond: nil,
         ingestAvgDirectMuxFastMultiStreamMsPerSecond: nil,
+        ingestAvgDirectMuxFastMultiStreamCpuMsPerSecond: nil,
         ingestAvgDirectMuxReorderFallbackMsPerSecond: nil,
+        ingestAvgDirectMuxReorderFallbackCpuMsPerSecond: nil,
         ingestAvgDirectMuxSingleStreamMsPerSecond: nil,
+        ingestAvgDirectMuxSingleStreamCpuMsPerSecond: nil,
         ingestAvgDirectOutputOpenMsPerSecond: nil,
         ingestAvgDirectOutputWriteBytesPerSecond: nil,
         ingestAvgDirectOutputWriteCallsPerSecond: nil,

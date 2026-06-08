@@ -420,6 +420,24 @@ defmodule SesameDvr.IngestProfiler do
     direct_output_write_cpu_ms_per_second =
       stage_rate(stats, previous_stats, :directOutputWriteThreadCpuNs, elapsed_seconds)
 
+    direct_mux_single_stream_ms_per_second =
+      stage_rate(stats, previous_stats, :directMuxSingleStreamNs, elapsed_seconds)
+
+    direct_mux_single_stream_cpu_ms_per_second =
+      stage_rate(stats, previous_stats, :directMuxSingleStreamThreadCpuNs, elapsed_seconds)
+
+    direct_mux_fast_multi_stream_ms_per_second =
+      stage_rate(stats, previous_stats, :directMuxFastMultiStreamNs, elapsed_seconds)
+
+    direct_mux_fast_multi_stream_cpu_ms_per_second =
+      stage_rate(stats, previous_stats, :directMuxFastMultiStreamThreadCpuNs, elapsed_seconds)
+
+    direct_mux_reorder_fallback_ms_per_second =
+      stage_rate(stats, previous_stats, :directMuxReorderFallbackNs, elapsed_seconds)
+
+    direct_mux_reorder_fallback_cpu_ms_per_second =
+      stage_rate(stats, previous_stats, :directMuxReorderFallbackThreadCpuNs, elapsed_seconds)
+
     %{
       name: sample.name,
       producer: sample.producer,
@@ -541,12 +559,27 @@ defmodule SesameDvr.IngestProfiler do
       directOutputWriteCpuRatio:
         ratio_from_rates(direct_output_write_cpu_ms_per_second, direct_output_write_ms_per_second),
       directOutputWriteCpuProfileEnabled: stats.directOutputWriteCpuProfileEnabled == true,
-      directMuxSingleStreamMsPerSecond:
-        stage_rate(stats, previous_stats, :directMuxSingleStreamNs, elapsed_seconds),
-      directMuxFastMultiStreamMsPerSecond:
-        stage_rate(stats, previous_stats, :directMuxFastMultiStreamNs, elapsed_seconds),
-      directMuxReorderFallbackMsPerSecond:
-        stage_rate(stats, previous_stats, :directMuxReorderFallbackNs, elapsed_seconds),
+      directMuxSingleStreamMsPerSecond: direct_mux_single_stream_ms_per_second,
+      directMuxSingleStreamCpuMsPerSecond: direct_mux_single_stream_cpu_ms_per_second,
+      directMuxSingleStreamCpuRatio:
+        ratio_from_rates(
+          direct_mux_single_stream_cpu_ms_per_second,
+          direct_mux_single_stream_ms_per_second
+        ),
+      directMuxFastMultiStreamMsPerSecond: direct_mux_fast_multi_stream_ms_per_second,
+      directMuxFastMultiStreamCpuMsPerSecond: direct_mux_fast_multi_stream_cpu_ms_per_second,
+      directMuxFastMultiStreamCpuRatio:
+        ratio_from_rates(
+          direct_mux_fast_multi_stream_cpu_ms_per_second,
+          direct_mux_fast_multi_stream_ms_per_second
+        ),
+      directMuxReorderFallbackMsPerSecond: direct_mux_reorder_fallback_ms_per_second,
+      directMuxReorderFallbackCpuMsPerSecond: direct_mux_reorder_fallback_cpu_ms_per_second,
+      directMuxReorderFallbackCpuRatio:
+        ratio_from_rates(
+          direct_mux_reorder_fallback_cpu_ms_per_second,
+          direct_mux_reorder_fallback_ms_per_second
+        ),
       directMuxMode: Map.get(stats, :directMuxMode),
       directMp4FragmentMode: Map.get(stats, :directMp4FragmentMode),
       rtspTransport: Map.get(stats, :rtspTransport),
@@ -736,12 +769,29 @@ defmodule SesameDvr.IngestProfiler do
           stage_rate(stats, previous_stats, :directMuxSingleStreamNs, elapsed_seconds)
         )
         |> add_total(
+          :totalDirectMuxSingleStreamCpuMsPerSecond,
+          stage_rate(stats, previous_stats, :directMuxSingleStreamThreadCpuNs, elapsed_seconds)
+        )
+        |> add_total(
           :totalDirectMuxFastMultiStreamMsPerSecond,
           stage_rate(stats, previous_stats, :directMuxFastMultiStreamNs, elapsed_seconds)
         )
         |> add_total(
+          :totalDirectMuxFastMultiStreamCpuMsPerSecond,
+          stage_rate(stats, previous_stats, :directMuxFastMultiStreamThreadCpuNs, elapsed_seconds)
+        )
+        |> add_total(
           :totalDirectMuxReorderFallbackMsPerSecond,
           stage_rate(stats, previous_stats, :directMuxReorderFallbackNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectMuxReorderFallbackCpuMsPerSecond,
+          stage_rate(
+            stats,
+            previous_stats,
+            :directMuxReorderFallbackThreadCpuNs,
+            elapsed_seconds
+          )
         )
         |> add_total(
           :totalDirectReorderFallbacksPerSecond,
@@ -824,8 +874,28 @@ defmodule SesameDvr.IngestProfiler do
         ),
       directOutputWriteCpuProfileStreams: totals.directOutputWriteCpuProfileStreams,
       totalDirectMuxSingleStreamMsPerSecond: totals.totalDirectMuxSingleStreamMsPerSecond,
+      totalDirectMuxSingleStreamCpuMsPerSecond: totals.totalDirectMuxSingleStreamCpuMsPerSecond,
+      totalDirectMuxSingleStreamCpuRatio:
+        ratio_from_rates(
+          totals.totalDirectMuxSingleStreamCpuMsPerSecond,
+          totals.totalDirectMuxSingleStreamMsPerSecond
+        ),
       totalDirectMuxFastMultiStreamMsPerSecond: totals.totalDirectMuxFastMultiStreamMsPerSecond,
+      totalDirectMuxFastMultiStreamCpuMsPerSecond:
+        totals.totalDirectMuxFastMultiStreamCpuMsPerSecond,
+      totalDirectMuxFastMultiStreamCpuRatio:
+        ratio_from_rates(
+          totals.totalDirectMuxFastMultiStreamCpuMsPerSecond,
+          totals.totalDirectMuxFastMultiStreamMsPerSecond
+        ),
       totalDirectMuxReorderFallbackMsPerSecond: totals.totalDirectMuxReorderFallbackMsPerSecond,
+      totalDirectMuxReorderFallbackCpuMsPerSecond:
+        totals.totalDirectMuxReorderFallbackCpuMsPerSecond,
+      totalDirectMuxReorderFallbackCpuRatio:
+        ratio_from_rates(
+          totals.totalDirectMuxReorderFallbackCpuMsPerSecond,
+          totals.totalDirectMuxReorderFallbackMsPerSecond
+        ),
       directMuxModes: totals.directMuxModes,
       directMp4FragmentModes: totals.directMp4FragmentModes,
       rtspTransports: totals.rtspTransports,
@@ -920,12 +990,24 @@ defmodule SesameDvr.IngestProfiler do
         Map.get(stream, :directMuxSingleStreamMsPerSecond)
       )
       |> add_total(
+        :totalDirectMuxSingleStreamCpuMsPerSecond,
+        Map.get(stream, :directMuxSingleStreamCpuMsPerSecond)
+      )
+      |> add_total(
         :totalDirectMuxFastMultiStreamMsPerSecond,
         Map.get(stream, :directMuxFastMultiStreamMsPerSecond)
       )
       |> add_total(
+        :totalDirectMuxFastMultiStreamCpuMsPerSecond,
+        Map.get(stream, :directMuxFastMultiStreamCpuMsPerSecond)
+      )
+      |> add_total(
         :totalDirectMuxReorderFallbackMsPerSecond,
         Map.get(stream, :directMuxReorderFallbackMsPerSecond)
+      )
+      |> add_total(
+        :totalDirectMuxReorderFallbackCpuMsPerSecond,
+        Map.get(stream, :directMuxReorderFallbackCpuMsPerSecond)
       )
       |> add_total(
         :totalDirectReorderFallbacksPerSecond,
@@ -978,8 +1060,11 @@ defmodule SesameDvr.IngestProfiler do
       totalDirectOutputWriteCpuMsPerSecond: 0,
       directOutputWriteCpuProfileStreams: 0,
       totalDirectMuxSingleStreamMsPerSecond: 0,
+      totalDirectMuxSingleStreamCpuMsPerSecond: 0,
       totalDirectMuxFastMultiStreamMsPerSecond: 0,
+      totalDirectMuxFastMultiStreamCpuMsPerSecond: 0,
       totalDirectMuxReorderFallbackMsPerSecond: 0,
+      totalDirectMuxReorderFallbackCpuMsPerSecond: 0,
       directMuxModes: %{},
       directMp4FragmentModes: %{},
       rtspTransports: %{},
@@ -1043,7 +1128,13 @@ defmodule SesameDvr.IngestProfiler do
       directOutputWriteCallsPerSecond: metric_stats(streams, :directOutputWriteCallsPerSecond),
       directOutputWriteAvgBytes: metric_stats(streams, :directOutputWriteAvgBytes),
       directOutputWriteCpuMsPerSecond: metric_stats(streams, :directOutputWriteCpuMsPerSecond),
-      directOutputWriteCpuRatio: metric_stats(streams, :directOutputWriteCpuRatio)
+      directOutputWriteCpuRatio: metric_stats(streams, :directOutputWriteCpuRatio),
+      directMuxSingleStreamCpuMsPerSecond:
+        metric_stats(streams, :directMuxSingleStreamCpuMsPerSecond),
+      directMuxFastMultiStreamCpuMsPerSecond:
+        metric_stats(streams, :directMuxFastMultiStreamCpuMsPerSecond),
+      directMuxReorderFallbackCpuMsPerSecond:
+        metric_stats(streams, :directMuxReorderFallbackCpuMsPerSecond)
     }
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
     |> Map.new()
@@ -1358,8 +1449,11 @@ defmodule SesameDvr.IngestProfiler do
       directOutputWriteCpuProfileEnabled:
         get_stat(stats, :directOutputWriteCpuProfileEnabled) == true,
       directMuxSingleStreamNs: stat_int(stats, :directMuxSingleStreamNs),
+      directMuxSingleStreamThreadCpuNs: stat_int(stats, :directMuxSingleStreamThreadCpuNs),
       directMuxFastMultiStreamNs: stat_int(stats, :directMuxFastMultiStreamNs),
+      directMuxFastMultiStreamThreadCpuNs: stat_int(stats, :directMuxFastMultiStreamThreadCpuNs),
       directMuxReorderFallbackNs: stat_int(stats, :directMuxReorderFallbackNs),
+      directMuxReorderFallbackThreadCpuNs: stat_int(stats, :directMuxReorderFallbackThreadCpuNs),
       directMuxMode: stat_string(stats, :directMuxMode),
       directMp4FragmentMode: stat_string(stats, :directMp4FragmentMode),
       directReorderFallbacks: stat_int(stats, :directReorderFallbacks),
@@ -1428,8 +1522,11 @@ defmodule SesameDvr.IngestProfiler do
       :directReorderMsPerSecond,
       :directOutputWriteMsPerSecond,
       :directMuxSingleStreamMsPerSecond,
+      :directMuxSingleStreamCpuMsPerSecond,
       :directMuxFastMultiStreamMsPerSecond,
+      :directMuxFastMultiStreamCpuMsPerSecond,
       :directMuxReorderFallbackMsPerSecond,
+      :directMuxReorderFallbackCpuMsPerSecond,
       :directSegmentOpenMsPerSecond,
       :directSegmentCloseMsPerSecond,
       :archiveTargetWaitMsPerSecond

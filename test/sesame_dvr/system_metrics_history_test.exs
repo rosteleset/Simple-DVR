@@ -70,8 +70,11 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           totalDirectOutputWriteCpuMsPerSecond: 25.0,
           totalDirectOutputWriteCpuRatio: 0.25,
           totalDirectMuxSingleStreamMsPerSecond: 110.0,
+          totalDirectMuxSingleStreamCpuMsPerSecond: 55.0,
           totalDirectMuxFastMultiStreamMsPerSecond: 120.0,
+          totalDirectMuxFastMultiStreamCpuMsPerSecond: 60.0,
           totalDirectMuxReorderFallbackMsPerSecond: 130.0,
+          totalDirectMuxReorderFallbackCpuMsPerSecond: 65.0,
           totalDirectWriteTrailerMsPerSecond: 140.0,
           totalDirectMp4PatchMsPerSecond: 150.0,
           totalDirectRenameMsPerSecond: 160.0
@@ -291,8 +294,11 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.ingestDirectOutputWriteCpuMsPerSecond == 25.0
     assert sample.ingestDirectOutputWriteCpuRatio == 0.25
     assert sample.ingestAvgDirectMuxSingleStreamMsPerSecond == 11.0
+    assert sample.ingestAvgDirectMuxSingleStreamCpuMsPerSecond == 5.5
     assert sample.ingestAvgDirectMuxFastMultiStreamMsPerSecond == 12.0
+    assert sample.ingestAvgDirectMuxFastMultiStreamCpuMsPerSecond == 6.0
     assert sample.ingestAvgDirectMuxReorderFallbackMsPerSecond == 13.0
+    assert sample.ingestAvgDirectMuxReorderFallbackCpuMsPerSecond == 6.5
     assert sample.ingestAvgDirectWriteTrailerMsPerSecond == 14.0
     assert sample.ingestAvgDirectMp4PatchMsPerSecond == 15.0
     assert sample.ingestAvgDirectRenameMsPerSecond == 16.0

@@ -509,8 +509,11 @@ struct IngestStats {
     direct_output_write_bytes: AtomicU64,
     direct_output_write_thread_cpu_ns: AtomicU64,
     direct_mux_single_stream_ns: AtomicU64,
+    direct_mux_single_stream_thread_cpu_ns: AtomicU64,
     direct_mux_fast_multi_stream_ns: AtomicU64,
+    direct_mux_fast_multi_stream_thread_cpu_ns: AtomicU64,
     direct_mux_reorder_fallback_ns: AtomicU64,
+    direct_mux_reorder_fallback_thread_cpu_ns: AtomicU64,
     direct_mux_mode: AtomicUsize,
     direct_reorder_fallbacks: AtomicU64,
     direct_reorder_fallback_max_gap_us: AtomicU64,
@@ -602,8 +605,11 @@ impl IngestStats {
             direct_output_write_bytes: AtomicU64::new(0),
             direct_output_write_thread_cpu_ns: AtomicU64::new(0),
             direct_mux_single_stream_ns: AtomicU64::new(0),
+            direct_mux_single_stream_thread_cpu_ns: AtomicU64::new(0),
             direct_mux_fast_multi_stream_ns: AtomicU64::new(0),
+            direct_mux_fast_multi_stream_thread_cpu_ns: AtomicU64::new(0),
             direct_mux_reorder_fallback_ns: AtomicU64::new(0),
+            direct_mux_reorder_fallback_thread_cpu_ns: AtomicU64::new(0),
             direct_mux_mode: AtomicUsize::new(DirectArchiveMuxMode::Fast.as_usize()),
             direct_reorder_fallbacks: AtomicU64::new(0),
             direct_reorder_fallback_max_gap_us: AtomicU64::new(0),
@@ -1857,14 +1863,32 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
             stats.direct_mux_single_stream_ns.load(Ordering::Relaxed),
         )?
         .map_put(
+            "directMuxSingleStreamThreadCpuNs",
+            stats
+                .direct_mux_single_stream_thread_cpu_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
             "directMuxFastMultiStreamNs",
             stats
                 .direct_mux_fast_multi_stream_ns
                 .load(Ordering::Relaxed),
         )?
         .map_put(
+            "directMuxFastMultiStreamThreadCpuNs",
+            stats
+                .direct_mux_fast_multi_stream_thread_cpu_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
             "directMuxReorderFallbackNs",
             stats.direct_mux_reorder_fallback_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxReorderFallbackThreadCpuNs",
+            stats
+                .direct_mux_reorder_fallback_thread_cpu_ns
+                .load(Ordering::Relaxed),
         )?
         .map_put(
             "directMuxMode",
@@ -5483,6 +5507,16 @@ fn write_direct_archive_packet_with_time_base(
     let mux_start = Instant::now();
     let mux_pending_packet_count = segment.pending_packets.len();
     let mux_mode_before = segment.mux_mode;
+    let cpu_start = if direct_output_write_cpu_profile_enabled(
+        shared
+            .stats
+            .direct_output_write_calls
+            .load(Ordering::Relaxed),
+    ) {
+        thread_cpu_time_ns()
+    } else {
+        None
+    };
     let result = write_direct_archive_packet_with_reorder(
         packet,
         mapped,
@@ -5511,6 +5545,13 @@ fn write_direct_archive_packet_with_time_base(
         .direct_reorder_ns
         .fetch_add(mux_elapsed_ns, Ordering::Relaxed);
     add_direct_archive_mux_bucket_ns(&shared.stats, mux_bucket, mux_elapsed_ns);
+    if let (Some(start), Some(finish)) = (cpu_start, thread_cpu_time_ns()) {
+        add_direct_archive_mux_bucket_cpu_ns(
+            &shared.stats,
+            mux_bucket,
+            finish.saturating_sub(start),
+        );
+    }
     add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
     result
 }
@@ -5816,6 +5857,16 @@ fn close_direct_archive_segment(
             segment.mux_mode,
             segment.mux_mode,
         );
+        let cpu_start = if direct_output_write_cpu_profile_enabled(
+            shared
+                .stats
+                .direct_output_write_calls
+                .load(Ordering::Relaxed),
+        ) {
+            thread_cpu_time_ns()
+        } else {
+            None
+        };
         match segment.mux_mode {
             DirectArchiveMuxMode::Fast => flush_direct_archive_fast_packets(
                 &mut segment.pending_packets,
@@ -5844,6 +5895,13 @@ fn close_direct_archive_segment(
             .direct_reorder_ns
             .fetch_add(mux_elapsed_ns, Ordering::Relaxed);
         add_direct_archive_mux_bucket_ns(&shared.stats, mux_bucket, mux_elapsed_ns);
+        if let (Some(start), Some(finish)) = (cpu_start, thread_cpu_time_ns()) {
+            add_direct_archive_mux_bucket_cpu_ns(
+                &shared.stats,
+                mux_bucket,
+                finish.saturating_sub(start),
+            );
+        }
     }
 
     if should_discard_direct_archive_segment(shared) {
@@ -9033,6 +9091,7 @@ fn direct_archive_mux_bucket(
     }
 }
 
+#[derive(Clone, Copy)]
 enum DirectArchiveMuxBucket {
     SingleStream,
     FastMultiStream,
@@ -9044,6 +9103,21 @@ fn add_direct_archive_mux_bucket_ns(stats: &IngestStats, bucket: DirectArchiveMu
         DirectArchiveMuxBucket::SingleStream => &stats.direct_mux_single_stream_ns,
         DirectArchiveMuxBucket::FastMultiStream => &stats.direct_mux_fast_multi_stream_ns,
         DirectArchiveMuxBucket::ReorderFallback => &stats.direct_mux_reorder_fallback_ns,
+    };
+    counter.fetch_add(ns, Ordering::Relaxed);
+}
+
+fn add_direct_archive_mux_bucket_cpu_ns(
+    stats: &IngestStats,
+    bucket: DirectArchiveMuxBucket,
+    ns: u64,
+) {
+    let counter = match bucket {
+        DirectArchiveMuxBucket::SingleStream => &stats.direct_mux_single_stream_thread_cpu_ns,
+        DirectArchiveMuxBucket::FastMultiStream => {
+            &stats.direct_mux_fast_multi_stream_thread_cpu_ns
+        }
+        DirectArchiveMuxBucket::ReorderFallback => &stats.direct_mux_reorder_fallback_thread_cpu_ns,
     };
     counter.fetch_add(ns, Ordering::Relaxed);
 }

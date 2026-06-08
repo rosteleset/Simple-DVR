@@ -1902,8 +1902,11 @@
       { key: "ingestAvgDirectWriteHeaderMsPerSecond", label: "header", color: "#252a30", format: formatMsPerSecond },
       { key: "ingestAvgDirectReorderMsPerSecond", label: "reorder", color: "#007c89", format: formatMsPerSecond },
       { key: "ingestAvgDirectMuxSingleStreamMsPerSecond", label: "mux1", color: "#e06b2f", format: formatMsPerSecond },
+      { key: "ingestAvgDirectMuxSingleStreamCpuMsPerSecond", label: "mux1 cpu", color: "#d6534a", format: formatMsPerSecond },
       { key: "ingestAvgDirectMuxFastMultiStreamMsPerSecond", label: "muxN", color: "#b96500", format: formatMsPerSecond },
+      { key: "ingestAvgDirectMuxFastMultiStreamCpuMsPerSecond", label: "muxN cpu", color: "#c1964e", format: formatMsPerSecond },
       { key: "ingestAvgDirectMuxReorderFallbackMsPerSecond", label: "fallback", color: "#d6534a", format: formatMsPerSecond },
+      { key: "ingestAvgDirectMuxReorderFallbackCpuMsPerSecond", label: "fallback cpu", color: "#8b949e", format: formatMsPerSecond },
       { key: "ingestAvgDirectOutputWriteMsPerSecond", label: "write", color: "#7c5cff", format: formatMsPerSecond },
       { key: "ingestAvgDirectOutputWriteCpuMsPerSecond", label: "write cpu", color: "#252a30", format: formatMsPerSecond },
       { key: "ingestAvgDirectWriteTrailerMsPerSecond", label: "trailer", color: "#667079", format: formatMsPerSecond },
@@ -3750,8 +3753,11 @@
       ["out", `${prefix}DirectOutputOpenMsPerSecond`],
       ["hdr", `${prefix}DirectWriteHeaderMsPerSecond`],
       ["mux1", `${prefix}DirectMuxSingleStreamMsPerSecond`],
+      ["mux1CPU", `${prefix}DirectMuxSingleStreamCpuMsPerSecond`],
       ["muxN", `${prefix}DirectMuxFastMultiStreamMsPerSecond`],
+      ["muxNCPU", `${prefix}DirectMuxFastMultiStreamCpuMsPerSecond`],
       ["fallback", `${prefix}DirectMuxReorderFallbackMsPerSecond`],
+      ["fallbackCPU", `${prefix}DirectMuxReorderFallbackCpuMsPerSecond`],
       ["write", `${prefix}DirectOutputWriteMsPerSecond`],
       ["trailer", `${prefix}DirectWriteTrailerMsPerSecond`],
       ["patch", `${prefix}DirectMp4PatchMsPerSecond`],
@@ -3780,10 +3786,16 @@
       .sort(compareMuxModeEntries);
     const fallbackRate = numberOrNull(summary.totalDirectReorderFallbacksPerSecond);
     const maxGapMs = numberOrNull(summary.directReorderFallbackMaxGapMs);
+    const muxCpuParts = compactStageParts([
+      ["mux1CPU", "totalDirectMuxSingleStreamCpuMsPerSecond"],
+      ["muxNCPU", "totalDirectMuxFastMultiStreamCpuMsPerSecond"],
+      ["fallbackCPU", "totalDirectMuxReorderFallbackCpuMsPerSecond"]
+    ], summary);
 
     if (fragmentEntries.length > 0) {
       parts.push(fragmentEntries.map(([mode, count]) => `frag ${mode} ${formatCount(count)}`).join(" / "));
     }
+    if (muxCpuParts.length > 0) parts.push(muxCpuParts.join(" · "));
     if (fallbackRate != null) parts.push(`fallback ${formatNumber(fallbackRate)}/s`);
     if (maxGapMs && maxGapMs > 0) parts.push(`gap ${formatNumber(maxGapMs)} ms`);
 
@@ -3819,8 +3831,11 @@
         ["open", "directSegmentOpenMsPerSecond"],
         ["close", "directSegmentCloseMsPerSecond"],
         ["mux1", "directMuxSingleStreamMsPerSecond"],
+        ["mux1CPU", "directMuxSingleStreamCpuMsPerSecond"],
         ["muxN", "directMuxFastMultiStreamMsPerSecond"],
+        ["muxNCPU", "directMuxFastMultiStreamCpuMsPerSecond"],
         ["fallback", "directMuxReorderFallbackMsPerSecond"],
+        ["fallbackCPU", "directMuxReorderFallbackCpuMsPerSecond"],
         ["write", "directOutputWriteMsPerSecond"],
         ["writeCPU", "directOutputWriteCpuMsPerSecond"],
         ["patch", "directMp4PatchMsPerSecond"],
