@@ -1439,13 +1439,21 @@ call_stage = fn module, fun, args ->
       catch
         :exit, reason -> {:error, {module, fun, reason}}
       end
-  end
 end
+end
+
+index_mutation_flush_args =
+  if Code.ensure_loaded?(SesameDvr.Retention.IndexMutationQueue) and
+       function_exported?(SesameDvr.Retention.IndexMutationQueue, :flush, 2) do
+    [timeout, [cascade_materializers: false, source: :update_pre_stop_drain]]
+  else
+    [timeout]
+  end
 
 stages = [
   {SesameDvr.Ingest.ArchiveIndexQueue, :flush, [timeout]},
   {SesameDvr.Retention.DeleteQueue, :flush, [timeout]},
-  {SesameDvr.Retention.IndexMutationQueue, :flush, [[timeout: timeout, cascade_materializers: false]]},
+  {SesameDvr.Retention.IndexMutationQueue, :flush, index_mutation_flush_args},
   {SesameDvr.Storage.CameraIndexMaterializer, :flush, [timeout]},
   {SesameDvr.Storage.VolumeIndexMaterializer, :flush, [timeout]}
 ]
