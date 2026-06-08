@@ -196,7 +196,10 @@ defmodule SesameDvr.IngestProfilerTest do
       native_thread_name: "dvr:test-target-wait",
       ingest_stats: %{
         packetsTotal: 10,
+        inputReadNs: 100_000_000,
+        inputReadThreadCpuNs: 10_000_000,
         packetProcessNs: 200_000_000,
+        packetProcessThreadCpuNs: 40_000_000,
         bitstreamFilterNs: 20_000_000,
         audioTranscodeNs: 5_000_000,
         webrtcBroadcastNs: 10_000_000,
@@ -245,7 +248,10 @@ defmodule SesameDvr.IngestProfilerTest do
       native_thread_name: "dvr:test-target-wait",
       ingest_stats: %{
         packetsTotal: 20,
+        inputReadNs: 250_000_000,
+        inputReadThreadCpuNs: 25_000_000,
         packetProcessNs: 500_000_000,
+        packetProcessThreadCpuNs: 120_000_000,
         bitstreamFilterNs: 50_000_000,
         audioTranscodeNs: 15_000_000,
         webrtcBroadcastNs: 40_000_000,
@@ -290,7 +296,11 @@ defmodule SesameDvr.IngestProfilerTest do
     assert_in_delta profile.summary.totalArchiveTargetAvgWaitMs, 20.0, 0.001
     assert profile.summary.totalArchiveTargetTimeoutsPerSecond > 0
     assert profile.summary.archiveTargetMaxWaitMs == 50.0
+    assert profile.summary.totalInputReadCpuMsPerSecond > 0
+    assert_in_delta profile.summary.totalInputReadCpuRatio, 0.1, 0.001
     assert profile.summary.totalPacketProcessMsPerSecond > 0
+    assert profile.summary.totalPacketProcessCpuMsPerSecond > 0
+    assert_in_delta profile.summary.totalPacketProcessCpuRatio, 0.267, 0.001
     assert profile.summary.totalBitstreamFilterMsPerSecond > 0
     assert profile.summary.totalAudioTranscodeMsPerSecond > 0
     assert profile.summary.totalWebrtcBroadcastMsPerSecond > 0

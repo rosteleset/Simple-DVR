@@ -420,6 +420,18 @@ defmodule SesameDvr.IngestProfiler do
     direct_output_write_cpu_ms_per_second =
       stage_rate(stats, previous_stats, :directOutputWriteThreadCpuNs, elapsed_seconds)
 
+    input_read_ms_per_second =
+      ns_rate(stats.inputReadNs, Map.get(previous_stats, :inputReadNs), elapsed_seconds)
+
+    input_read_cpu_ms_per_second =
+      stage_rate(stats, previous_stats, :inputReadThreadCpuNs, elapsed_seconds)
+
+    packet_process_ms_per_second =
+      stage_rate(stats, previous_stats, :packetProcessNs, elapsed_seconds)
+
+    packet_process_cpu_ms_per_second =
+      stage_rate(stats, previous_stats, :packetProcessThreadCpuNs, elapsed_seconds)
+
     direct_mux_single_stream_ms_per_second =
       stage_rate(stats, previous_stats, :directMuxSingleStreamNs, elapsed_seconds)
 
@@ -464,10 +476,13 @@ defmodule SesameDvr.IngestProfiler do
           Map.get(previous_stats, :skippedPackets),
           elapsed_seconds
         ),
-      inputReadMsPerSecond:
-        ns_rate(stats.inputReadNs, Map.get(previous_stats, :inputReadNs), elapsed_seconds),
-      packetProcessMsPerSecond:
-        stage_rate(stats, previous_stats, :packetProcessNs, elapsed_seconds),
+      inputReadMsPerSecond: input_read_ms_per_second,
+      inputReadCpuMsPerSecond: input_read_cpu_ms_per_second,
+      inputReadCpuRatio: ratio_from_rates(input_read_cpu_ms_per_second, input_read_ms_per_second),
+      packetProcessMsPerSecond: packet_process_ms_per_second,
+      packetProcessCpuMsPerSecond: packet_process_cpu_ms_per_second,
+      packetProcessCpuRatio:
+        ratio_from_rates(packet_process_cpu_ms_per_second, packet_process_ms_per_second),
       timestampNormalizeMsPerSecond:
         ns_rate(
           stats.timestampNormalizeNs,
@@ -645,8 +660,16 @@ defmodule SesameDvr.IngestProfiler do
           ns_rate(stats.inputReadNs, Map.get(previous_stats, :inputReadNs), elapsed_seconds)
         )
         |> add_total(
+          :totalInputReadCpuMsPerSecond,
+          stage_rate(stats, previous_stats, :inputReadThreadCpuNs, elapsed_seconds)
+        )
+        |> add_total(
           :totalPacketProcessMsPerSecond,
           stage_rate(stats, previous_stats, :packetProcessNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalPacketProcessCpuMsPerSecond,
+          stage_rate(stats, previous_stats, :packetProcessThreadCpuNs, elapsed_seconds)
         )
         |> add_total(
           :totalTimestampNormalizeMsPerSecond,
@@ -835,7 +858,16 @@ defmodule SesameDvr.IngestProfiler do
       processCpuPercent: totals.processCpuPercent,
       totalPacketsPerSecond: totals.totalPacketsPerSecond,
       totalInputReadMsPerSecond: totals.totalInputReadMsPerSecond,
+      totalInputReadCpuMsPerSecond: totals.totalInputReadCpuMsPerSecond,
+      totalInputReadCpuRatio:
+        ratio_from_rates(totals.totalInputReadCpuMsPerSecond, totals.totalInputReadMsPerSecond),
       totalPacketProcessMsPerSecond: totals.totalPacketProcessMsPerSecond,
+      totalPacketProcessCpuMsPerSecond: totals.totalPacketProcessCpuMsPerSecond,
+      totalPacketProcessCpuRatio:
+        ratio_from_rates(
+          totals.totalPacketProcessCpuMsPerSecond,
+          totals.totalPacketProcessMsPerSecond
+        ),
       totalTimestampNormalizeMsPerSecond: totals.totalTimestampNormalizeMsPerSecond,
       totalWritePacketMsPerSecond: totals.totalWritePacketMsPerSecond,
       totalBitstreamFilterMsPerSecond: totals.totalBitstreamFilterMsPerSecond,
@@ -915,7 +947,12 @@ defmodule SesameDvr.IngestProfiler do
       |> add_cpu_by_source_kind(Map.get(stream, :sourceKind), Map.get(stream, :cpuPercent))
       |> add_total(:totalPacketsPerSecond, Map.get(stream, :packetsPerSecond))
       |> add_total(:totalInputReadMsPerSecond, Map.get(stream, :inputReadMsPerSecond))
+      |> add_total(:totalInputReadCpuMsPerSecond, Map.get(stream, :inputReadCpuMsPerSecond))
       |> add_total(:totalPacketProcessMsPerSecond, Map.get(stream, :packetProcessMsPerSecond))
+      |> add_total(
+        :totalPacketProcessCpuMsPerSecond,
+        Map.get(stream, :packetProcessCpuMsPerSecond)
+      )
       |> add_total(
         :totalTimestampNormalizeMsPerSecond,
         Map.get(stream, :timestampNormalizeMsPerSecond)
@@ -1036,7 +1073,9 @@ defmodule SesameDvr.IngestProfiler do
       processCpuPercent: 0,
       totalPacketsPerSecond: 0,
       totalInputReadMsPerSecond: 0,
+      totalInputReadCpuMsPerSecond: 0,
       totalPacketProcessMsPerSecond: 0,
+      totalPacketProcessCpuMsPerSecond: 0,
       totalTimestampNormalizeMsPerSecond: 0,
       totalWritePacketMsPerSecond: 0,
       totalBitstreamFilterMsPerSecond: 0,
@@ -1120,7 +1159,9 @@ defmodule SesameDvr.IngestProfiler do
     %{
       cpuPercent: metric_stats(streams, :cpuPercent),
       packetsPerSecond: metric_stats(streams, :packetsPerSecond),
+      inputReadCpuMsPerSecond: metric_stats(streams, :inputReadCpuMsPerSecond),
       packetProcessMsPerSecond: metric_stats(streams, :packetProcessMsPerSecond),
+      packetProcessCpuMsPerSecond: metric_stats(streams, :packetProcessCpuMsPerSecond),
       archiveTargetWaitMsPerSecond: metric_stats(streams, :archiveTargetWaitMsPerSecond),
       directSegmentMsPerSecond:
         metric_stats(streams, [:directSegmentOpenMsPerSecond, :directSegmentCloseMsPerSecond]),
@@ -1423,7 +1464,9 @@ defmodule SesameDvr.IngestProfiler do
       outputSetupNs: stat_int(stats, :outputSetupNs),
       writeHeaderNs: stat_int(stats, :writeHeaderNs),
       inputReadNs: stat_int(stats, :inputReadNs),
+      inputReadThreadCpuNs: stat_int(stats, :inputReadThreadCpuNs),
       packetProcessNs: stat_int(stats, :packetProcessNs),
+      packetProcessThreadCpuNs: stat_int(stats, :packetProcessThreadCpuNs),
       timestampNormalizeNs: stat_int(stats, :timestampNormalizeNs),
       writePacketNs: stat_int(stats, :writePacketNs),
       bitstreamFilterNs: stat_int(stats, :bitstreamFilterNs),
@@ -1517,7 +1560,9 @@ defmodule SesameDvr.IngestProfiler do
 
   defp stage_pressure(row) do
     [
+      :inputReadCpuMsPerSecond,
       :packetProcessMsPerSecond,
+      :packetProcessCpuMsPerSecond,
       :writePacketMsPerSecond,
       :directReorderMsPerSecond,
       :directOutputWriteMsPerSecond,

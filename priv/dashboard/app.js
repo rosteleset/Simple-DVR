@@ -1884,7 +1884,9 @@
   function historyIngestPipelineSeries() {
     return [
       { key: "ingestAvgInputReadMsPerSecond", label: "read", color: "#4f7cff", format: formatMsPerSecond },
+      { key: "ingestAvgInputReadCpuMsPerSecond", label: "read cpu", color: "#0f9d58", format: formatMsPerSecond },
       { key: "ingestAvgPacketProcessMsPerSecond", label: "proc", color: "#252a30", format: formatMsPerSecond },
+      { key: "ingestAvgPacketProcessCpuMsPerSecond", label: "proc cpu", color: "#d6534a", format: formatMsPerSecond },
       { key: "ingestAvgTimestampNormalizeMsPerSecond", label: "ts", color: "#0f9d58", format: formatMsPerSecond },
       { key: "ingestAvgWritePacketMsPerSecond", label: "mux/write", color: "#e06b2f", format: formatMsPerSecond },
       { key: "ingestAvgArchiveTargetWaitMsPerSecond", label: "broker", color: "#b96500", format: formatMsPerSecond },
@@ -3725,6 +3727,7 @@
   function nativePacketDetail(item, prefix) {
     return compactStageText([
       ["read", `${prefix}InputReadMsPerSecond`],
+      ["readCPU", `${prefix}InputReadCpuMsPerSecond`],
       ["ts", `${prefix}TimestampNormalizeMsPerSecond`],
       ["mux", `${prefix}WritePacketMsPerSecond`],
       ["out", `${prefix}DirectOutputWriteMsPerSecond`],
@@ -3818,6 +3821,7 @@
     const parts = [
       compactStageText([
         ["proc", "packetProcessMsPerSecond"],
+        ["procCPU", "packetProcessCpuMsPerSecond"],
         ["bsf", "bitstreamFilterMsPerSecond"],
         ["aac", "audioTranscodeMsPerSecond"],
         ["rtc", "webrtcBroadcastMsPerSecond"]

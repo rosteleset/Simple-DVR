@@ -485,7 +485,9 @@ struct IngestStats {
     output_setup_ns: AtomicU64,
     write_header_ns: AtomicU64,
     input_read_ns: AtomicU64,
+    input_read_thread_cpu_ns: AtomicU64,
     packet_process_ns: AtomicU64,
+    packet_process_thread_cpu_ns: AtomicU64,
     timestamp_normalize_ns: AtomicU64,
     write_packet_ns: AtomicU64,
     bitstream_filter_ns: AtomicU64,
@@ -581,7 +583,9 @@ impl IngestStats {
             output_setup_ns: AtomicU64::new(0),
             write_header_ns: AtomicU64::new(0),
             input_read_ns: AtomicU64::new(0),
+            input_read_thread_cpu_ns: AtomicU64::new(0),
             packet_process_ns: AtomicU64::new(0),
+            packet_process_thread_cpu_ns: AtomicU64::new(0),
             timestamp_normalize_ns: AtomicU64::new(0),
             write_packet_ns: AtomicU64::new(0),
             bitstream_filter_ns: AtomicU64::new(0),
@@ -1761,8 +1765,16 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         )?
         .map_put("inputReadNs", stats.input_read_ns.load(Ordering::Relaxed))?
         .map_put(
+            "inputReadThreadCpuNs",
+            stats.input_read_thread_cpu_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
             "packetProcessNs",
             stats.packet_process_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "packetProcessThreadCpuNs",
+            stats.packet_process_thread_cpu_ns.load(Ordering::Relaxed),
         )?
         .map_put(
             "timestampNormalizeNs",
@@ -3149,6 +3161,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
         }
 
         let input_read_start = Instant::now();
+        let input_read_cpu_start = native_stage_cpu_start(&shared.stats);
         let next_packet = match read_input_packet(&mut ictx) {
             Ok(next_packet) => next_packet,
             Err(error) => {
@@ -3161,6 +3174,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
             }
         };
         add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+        add_native_stage_cpu_ns(&shared.stats.input_read_thread_cpu_ns, input_read_cpu_start);
 
         let Some((ist_index, packet)) = next_packet else {
             match retry_hls_playlist_eof(&config, &shared) {
@@ -3264,6 +3278,7 @@ fn probe_output_video_header_before_write(
         }
 
         let input_read_start = Instant::now();
+        let input_read_cpu_start = native_stage_cpu_start(&shared.stats);
         let next_packet = match read_input_packet(ictx) {
             Ok(next_packet) => next_packet,
             Err(error) => {
@@ -3275,6 +3290,7 @@ fn probe_output_video_header_before_write(
             }
         };
         add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+        add_native_stage_cpu_ns(&shared.stats.input_read_thread_cpu_ns, input_read_cpu_start);
 
         let Some((ist_index, packet)) = next_packet else {
             match retry_hls_playlist_eof(config, shared) {
@@ -4247,6 +4263,7 @@ fn run_archive_fmp4_direct(
         }
 
         let input_read_start = Instant::now();
+        let input_read_cpu_start = native_stage_cpu_start(&shared.stats);
         let next_packet = match read_input_packet(&mut ictx) {
             Ok(next_packet) => next_packet,
             Err(error) => {
@@ -4280,6 +4297,7 @@ fn run_archive_fmp4_direct(
             }
         };
         add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+        add_native_stage_cpu_ns(&shared.stats.input_read_thread_cpu_ns, input_read_cpu_start);
 
         let Some((ist_index, packet)) = next_packet else {
             match retry_hls_playlist_eof(&config, &shared) {
@@ -4695,6 +4713,7 @@ fn probe_output_aac_header_before_write(
         }
 
         let input_read_start = Instant::now();
+        let input_read_cpu_start = native_stage_cpu_start(&shared.stats);
         let next_packet = match read_input_packet(ictx) {
             Ok(next_packet) => next_packet,
             Err(error) => {
@@ -4706,6 +4725,7 @@ fn probe_output_aac_header_before_write(
             }
         };
         add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+        add_native_stage_cpu_ns(&shared.stats.input_read_thread_cpu_ns, input_read_cpu_start);
 
         let Some((ist_index, packet)) = next_packet else {
             match retry_hls_playlist_eof(config, shared) {
@@ -5136,6 +5156,8 @@ fn process_direct_archive_packet(
     segment: &mut Option<DirectArchiveSegment>,
 ) -> Result<(), String> {
     let _process_timer = elapsed_counter(&shared.stats.packet_process_ns);
+    let _process_cpu_timer =
+        native_stage_cpu_counter(&shared.stats.packet_process_thread_cpu_ns, &shared.stats);
     let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
     let info = input_stream_infos
         .get(ist_index)
@@ -7553,6 +7575,8 @@ fn process_ingest_packet(
     octx: &mut format::context::Output,
 ) -> Result<(), String> {
     let _process_timer = elapsed_counter(&shared.stats.packet_process_ns);
+    let _process_cpu_timer =
+        native_stage_cpu_counter(&shared.stats.packet_process_thread_cpu_ns, &shared.stats);
     let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
     let info = input_stream_infos
         .get(ist_index)
@@ -11016,7 +11040,11 @@ fn add_elapsed_ns(counter: &AtomicU64, start: Instant) {
 }
 
 fn direct_output_write_cpu_profile_enabled(call_count: u64) -> bool {
-    if call_count == 1 || call_count % 1024 == 0 {
+    native_stage_cpu_profile_enabled(call_count)
+}
+
+fn native_stage_cpu_profile_enabled(sample_count: u64) -> bool {
+    if sample_count == 1 || (sample_count > 1 && sample_count % 1024 == 0) {
         DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED.store(
             env_truthy(DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV) || env_truthy(DEBUG_ENABLED_ENV),
             Ordering::Relaxed,
@@ -11059,6 +11087,41 @@ fn thread_cpu_time_ns() -> Option<u64> {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn thread_cpu_time_ns() -> Option<u64> {
     None
+}
+
+struct CpuElapsedCounter<'a> {
+    counter: &'a AtomicU64,
+    start: Option<u64>,
+}
+
+impl Drop for CpuElapsedCounter<'_> {
+    fn drop(&mut self) {
+        add_native_stage_cpu_ns(self.counter, self.start);
+    }
+}
+
+fn native_stage_cpu_counter<'a>(
+    counter: &'a AtomicU64,
+    stats: &IngestStats,
+) -> CpuElapsedCounter<'a> {
+    CpuElapsedCounter {
+        counter,
+        start: native_stage_cpu_start(stats),
+    }
+}
+
+fn native_stage_cpu_start(stats: &IngestStats) -> Option<u64> {
+    if native_stage_cpu_profile_enabled(stats.packets_total.load(Ordering::Relaxed)) {
+        thread_cpu_time_ns()
+    } else {
+        None
+    }
+}
+
+fn add_native_stage_cpu_ns(counter: &AtomicU64, start: Option<u64>) {
+    if let (Some(start), Some(finish)) = (start, thread_cpu_time_ns()) {
+        counter.fetch_add(finish.saturating_sub(start), Ordering::Relaxed);
+    }
 }
 
 struct ElapsedCounter<'a> {

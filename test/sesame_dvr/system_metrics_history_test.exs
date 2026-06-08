@@ -51,7 +51,11 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           totalArchiveTargetTimeoutsPerSecond: 0.5,
           archiveTargetMaxWaitMs: 55.0,
           totalInputReadMsPerSecond: 100.0,
+          totalInputReadCpuMsPerSecond: 10.0,
+          totalInputReadCpuRatio: 0.1,
           totalPacketProcessMsPerSecond: 200.0,
+          totalPacketProcessCpuMsPerSecond: 40.0,
+          totalPacketProcessCpuRatio: 0.2,
           totalTimestampNormalizeMsPerSecond: 30.0,
           totalWritePacketMsPerSecond: 400.0,
           totalBitstreamFilterMsPerSecond: 170.0,
@@ -271,7 +275,13 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.writeQueueTargetMaxWaitMs == 55.0
     assert sample.writeQueueTargetTimeoutsPerSecond == 0.5
     assert sample.ingestAvgInputReadMsPerSecond == 10.0
+    assert sample.ingestAvgInputReadCpuMsPerSecond == 1.0
+    assert sample.ingestInputReadCpuMsPerSecond == 10.0
+    assert sample.ingestInputReadCpuRatio == 0.1
     assert sample.ingestAvgPacketProcessMsPerSecond == 20.0
+    assert sample.ingestAvgPacketProcessCpuMsPerSecond == 4.0
+    assert sample.ingestPacketProcessCpuMsPerSecond == 40.0
+    assert sample.ingestPacketProcessCpuRatio == 0.2
     assert sample.ingestAvgTimestampNormalizeMsPerSecond == 3.0
     assert sample.ingestAvgWritePacketMsPerSecond == 40.0
     assert sample.ingestAvgBitstreamFilterMsPerSecond == 17.0
