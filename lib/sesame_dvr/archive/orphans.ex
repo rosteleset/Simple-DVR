@@ -77,43 +77,18 @@ defmodule SesameDvr.Archive.Orphans do
 
   def delete(%Config{} = config) do
     key = cache_key(config)
-    started_at = DateTime.utc_now()
-    started_monotonic_ms = System.monotonic_time(:millisecond)
-    collected = collect(config)
+    deleting? = start_background_delete(config, key)
 
-    {deleted_entries, failed_entries} =
-      collected.entries
-      |> Enum.map(&delete_entry/1)
-      |> Enum.split_with(fn
-        {:ok, _entry} -> true
-        {:error, _entry} -> false
-      end)
-
-    deleted_entries = Enum.map(deleted_entries, fn {:ok, entry} -> entry end)
-    failed_entries = Enum.map(failed_entries, fn {:error, entry} -> entry end)
-
-    stats =
-      config
-      |> build_stats(%{collected | entries: failed_entries}, started_at, started_monotonic_ms)
-      |> Map.put(:status, if(failed_entries == [], do: "deleted", else: "partial"))
-      |> Map.put(:deletedBytes, sum_bytes(deleted_entries))
-      |> Map.put(:deletedArchiveBytes, sum_bytes(deleted_entries, :archive))
-      |> Map.put(:deletedPreviewBytes, sum_bytes(deleted_entries, :preview))
-      |> Map.put(:deletedEntryCount, length(deleted_entries))
-      |> Map.put(:deletedDirectoryCount, count_entry_type(deleted_entries, :directory))
-      |> Map.put(:deletedFileCount, count_entry_type(deleted_entries, :file))
-      |> Map.put(:failed, Enum.map(failed_entries, &failed_entry/1))
-      |> Map.put(:stale, false)
-      |> Map.put(:refreshing, false)
-
-    put_cached_stats(key, stats)
-    stats
+    config
+    |> stats(auto_refresh: false)
+    |> Map.put(:deleting, deleting? and delete_inflight?(key))
   end
 
   def clear_cache do
     table = ensure_table()
     :ets.delete(table, :stats)
     :ets.match_delete(table, {{:inflight, :_}, :_})
+    :ets.match_delete(table, {{:delete, :_}, :_})
     :ok
   end
 
@@ -163,6 +138,7 @@ defmodule SesameDvr.Archive.Orphans do
       ttlMs: @stats_ttl_ms,
       stale: false,
       refreshing: false,
+      deleting: false,
       activeCameraCount: length(config.cameras),
       totalBytes: sum_bytes(entries),
       archiveBytes: sum_bytes(archive_entries),
@@ -180,7 +156,8 @@ defmodule SesameDvr.Archive.Orphans do
       archiveRoots: collected.archive_roots,
       previewRoot: collected.preview_root,
       archiveNames: names(archive_entries),
-      previewNames: names(preview_entries)
+      previewNames: names(preview_entries),
+      failed: []
     }
   end
 
@@ -192,6 +169,7 @@ defmodule SesameDvr.Archive.Orphans do
       ttlMs: @stats_ttl_ms,
       stale: false,
       refreshing: false,
+      deleting: false,
       activeCameraCount: length(config.cameras),
       totalBytes: nil,
       archiveBytes: nil,
@@ -209,7 +187,8 @@ defmodule SesameDvr.Archive.Orphans do
       archiveRoots: archive_roots(config),
       previewRoot: Config.previews_root(config),
       archiveNames: [],
-      previewNames: []
+      previewNames: [],
+      failed: []
     }
   end
 
@@ -419,11 +398,11 @@ defmodule SesameDvr.Archive.Orphans do
 
   defp failed_entry(entry) do
     %{
-      kind: entry.kind,
-      entryType: entry.entry_type,
-      name: entry.name,
-      path: entry.path,
-      bytes: entry.bytes,
+      kind: Map.get(entry, :kind),
+      entryType: Map.get(entry, :entry_type),
+      name: Map.get(entry, :name),
+      path: Map.get(entry, :path),
+      bytes: Map.get(entry, :bytes),
       reason: Map.get(entry, :reason),
       error: Map.get(entry, :error)
     }
@@ -441,6 +420,215 @@ defmodule SesameDvr.Archive.Orphans do
 
   defp count_entry_type(entries, entry_type) do
     Enum.count(entries, &(&1.entry_type == entry_type))
+  end
+
+  defp start_background_delete(config, key) do
+    table = ensure_table()
+    started_monotonic_ms = System.monotonic_time(:millisecond)
+
+    inflight = %{
+      status: "deleting",
+      deleting: true,
+      deleteStartedAt: DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601(),
+      deleteStartedMonotonicMs: started_monotonic_ms,
+      deleteElapsedMs: 0,
+      deleteTotalEntryCount: nil,
+      deleteCompletedEntryCount: 0,
+      deletedBytes: 0,
+      deletedArchiveBytes: 0,
+      deletedPreviewBytes: 0,
+      deletedEntryCount: 0,
+      deletedDirectoryCount: 0,
+      deletedFileCount: 0,
+      failed: [],
+      failedCount: 0,
+      deleteConcurrency: nil,
+      deleteCurrentName: nil,
+      deleteCurrentPath: nil
+    }
+
+    case :ets.insert_new(table, {{:delete, key}, inflight}) do
+      true ->
+        case start_delete_task(config, key, table, inflight) do
+          {:ok, _pid} ->
+            true
+
+          {:error, _reason} ->
+            :ets.delete(table, {:delete, key})
+            false
+        end
+
+      false ->
+        true
+    end
+  end
+
+  defp start_delete_task(config, key, table, inflight) do
+    fun = fn -> run_background_delete(config, key, table, inflight) end
+
+    case Process.whereis(SesameDvr.ArchiveTaskSupervisor) do
+      nil -> Task.start(fun)
+      _pid -> Task.Supervisor.start_child(SesameDvr.ArchiveTaskSupervisor, fun)
+    end
+  end
+
+  defp run_background_delete(config, key, table, inflight) do
+    started_at = DateTime.utc_now()
+
+    started_monotonic_ms =
+      Map.get(inflight, :deleteStartedMonotonicMs, System.monotonic_time(:millisecond))
+
+    try do
+      collected = collect(config)
+      concurrency = delete_concurrency(config, collected.entries)
+
+      update_delete_progress(table, key, %{
+        deleteTotalEntryCount: length(collected.entries),
+        deleteConcurrency: concurrency
+      })
+
+      {deleted_entries, failed_entries} =
+        collected.entries
+        |> Task.async_stream(
+          &delete_entry/1,
+          max_concurrency: concurrency,
+          timeout: :infinity,
+          ordered: false
+        )
+        |> Enum.reduce({[], []}, fn result, {deleted_acc, failed_acc} ->
+          case normalize_delete_result(result) do
+            {:ok, entry} ->
+              update_delete_entry_progress(table, key, entry, :ok)
+              {[entry | deleted_acc], failed_acc}
+
+            {:error, entry} ->
+              update_delete_entry_progress(table, key, entry, :error)
+              {deleted_acc, [entry | failed_acc]}
+          end
+        end)
+
+      deleted_entries = Enum.reverse(deleted_entries)
+      failed_entries = Enum.reverse(failed_entries)
+
+      stats =
+        config
+        |> build_stats(%{collected | entries: failed_entries}, started_at, started_monotonic_ms)
+        |> Map.put(:status, if(failed_entries == [], do: "deleted", else: "partial"))
+        |> Map.put(:deletedBytes, sum_bytes(deleted_entries))
+        |> Map.put(:deletedArchiveBytes, sum_bytes(deleted_entries, :archive))
+        |> Map.put(:deletedPreviewBytes, sum_bytes(deleted_entries, :preview))
+        |> Map.put(:deletedEntryCount, length(deleted_entries))
+        |> Map.put(:deletedDirectoryCount, count_entry_type(deleted_entries, :directory))
+        |> Map.put(:deletedFileCount, count_entry_type(deleted_entries, :file))
+        |> Map.put(:failed, Enum.map(failed_entries, &failed_entry/1))
+        |> Map.put(:failedCount, length(failed_entries))
+        |> Map.put(:stale, false)
+        |> Map.put(:refreshing, false)
+        |> Map.put(:deleting, false)
+        |> Map.put(:deleteConcurrency, concurrency)
+        |> Map.put(:deleteCompletedEntryCount, length(deleted_entries) + length(failed_entries))
+        |> Map.put(:deleteTotalEntryCount, length(collected.entries))
+        |> Map.put(
+          :deleteElapsedMs,
+          max(System.monotonic_time(:millisecond) - started_monotonic_ms, 0)
+        )
+
+      put_cached_stats(key, stats)
+    rescue
+      error ->
+        Logger.warning("orphan archive delete failed: #{Exception.message(error)}")
+        put_cached_stats(key, failed_delete_stats(config, inflight, Exception.message(error)))
+    catch
+      kind, reason ->
+        Logger.warning("orphan archive delete failed: #{inspect({kind, reason})}")
+        put_cached_stats(key, failed_delete_stats(config, inflight, inspect({kind, reason})))
+    after
+      :ets.delete(table, {:delete, key})
+    end
+  end
+
+  defp normalize_delete_result({:ok, {:ok, entry}}), do: {:ok, entry}
+  defp normalize_delete_result({:ok, {:error, entry}}), do: {:error, entry}
+  defp normalize_delete_result({:exit, reason}), do: {:error, %{error: inspect(reason), bytes: 0}}
+
+  defp update_delete_entry_progress(table, key, entry, status) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    case :ets.lookup(table, {:delete, key}) do
+      [{{:delete, ^key}, progress}] ->
+        failed = Map.get(progress, :failed, [])
+        failed = if status == :error, do: [failed_entry(entry) | failed], else: failed
+
+        next =
+          progress
+          |> Map.put(
+            :deleteElapsedMs,
+            max(now_ms - Map.get(progress, :deleteStartedMonotonicMs, now_ms), 0)
+          )
+          |> Map.update(:deleteCompletedEntryCount, 1, &(&1 + 1))
+          |> Map.put(:deleteCurrentName, Map.get(entry, :name))
+          |> Map.put(:deleteCurrentPath, Map.get(entry, :path))
+          |> Map.put(:failed, Enum.take(failed, 25))
+          |> Map.put(:failedCount, length(failed))
+
+        next =
+          if status == :ok do
+            next
+            |> Map.update(:deletedBytes, entry.bytes || 0, &(&1 + (entry.bytes || 0)))
+            |> Map.update(:deletedEntryCount, 1, &(&1 + 1))
+            |> update_deleted_kind(entry)
+            |> update_deleted_type(entry)
+          else
+            next
+          end
+
+        :ets.insert(table, {{:delete, key}, next})
+
+      _other ->
+        :ok
+    end
+  end
+
+  defp update_delete_progress(table, key, fields) do
+    case :ets.lookup(table, {:delete, key}) do
+      [{{:delete, ^key}, progress}] ->
+        :ets.insert(table, {{:delete, key}, Map.merge(progress, fields)})
+
+      _other ->
+        :ok
+    end
+  end
+
+  defp update_deleted_kind(progress, %{kind: :archive, bytes: bytes}) do
+    Map.update(progress, :deletedArchiveBytes, bytes || 0, &(&1 + (bytes || 0)))
+  end
+
+  defp update_deleted_kind(progress, %{kind: :preview, bytes: bytes}) do
+    Map.update(progress, :deletedPreviewBytes, bytes || 0, &(&1 + (bytes || 0)))
+  end
+
+  defp update_deleted_kind(progress, _entry), do: progress
+
+  defp update_deleted_type(progress, %{entry_type: :directory}) do
+    Map.update(progress, :deletedDirectoryCount, 1, &(&1 + 1))
+  end
+
+  defp update_deleted_type(progress, %{entry_type: :file}) do
+    Map.update(progress, :deletedFileCount, 1, &(&1 + 1))
+  end
+
+  defp update_deleted_type(progress, _entry), do: progress
+
+  defp delete_concurrency(%Config{} = config, entries) do
+    entry_count = length(entries)
+    volume_count = max(length(archive_roots(config)), 1)
+    scheduler_budget = max(div(System.schedulers_online(), 2), 1)
+    volume_budget = max(volume_count * 2, 1)
+
+    [entry_count, scheduler_budget, volume_budget, 8]
+    |> Enum.reject(&(&1 <= 0))
+    |> Enum.min(fn -> 1 end)
+    |> max(1)
   end
 
   defp start_background_scan(config, key) do
@@ -517,10 +705,37 @@ defmodule SesameDvr.Archive.Orphans do
     |> Map.put(:error, error)
   end
 
+  defp failed_delete_stats(%Config{} = config, inflight, error) do
+    started_at =
+      inflight
+      |> Map.get(:deleteStartedAt)
+      |> case do
+        value when is_binary(value) -> value
+        _other -> DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+      end
+
+    started_monotonic_ms =
+      Map.get(inflight, :deleteStartedMonotonicMs, System.monotonic_time(:millisecond))
+
+    config
+    |> pending_stats()
+    |> Map.put(:status, "unavailable")
+    |> Map.put(:deleting, false)
+    |> Map.put(:scannedAt, started_at)
+    |> Map.put(
+      :scanDurationMs,
+      max(System.monotonic_time(:millisecond) - started_monotonic_ms, 0)
+    )
+    |> Map.put(:error, error)
+  end
+
   defp inflight?(key), do: :ets.member(ensure_table(), {:inflight, key})
+  defp delete_inflight?(key), do: :ets.member(ensure_table(), {:delete, key})
 
   defp put_inflight_metadata(stats, key) do
-    Map.merge(stats, inflight_metadata(key))
+    stats
+    |> Map.merge(inflight_metadata(key))
+    |> Map.merge(delete_metadata(key))
   end
 
   defp inflight_metadata(key) do
@@ -540,6 +755,23 @@ defmodule SesameDvr.Archive.Orphans do
 
       _other ->
         %{refreshing: false}
+    end
+  end
+
+  defp delete_metadata(key) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    case :ets.lookup(ensure_table(), {:delete, key}) do
+      [{{:delete, ^key}, progress}] ->
+        started_ms = Map.get(progress, :deleteStartedMonotonicMs, now_ms)
+
+        progress
+        |> Map.put(:status, "deleting")
+        |> Map.put(:deleting, true)
+        |> Map.put(:deleteElapsedMs, max(now_ms - started_ms, 0))
+
+      _other ->
+        %{deleting: false}
     end
   end
 

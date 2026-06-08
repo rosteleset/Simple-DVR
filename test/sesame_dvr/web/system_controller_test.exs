@@ -808,11 +808,27 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     assert %{
              "archiveOrphans" => %{
+               "status" => status,
+               "deleting" => true
+             }
+           } = Jason.decode!(conn.resp_body)
+
+    assert status in ["pending", "ready", "deleting"]
+
+    assert wait_until(fn ->
+             Orphans.stats(config).status in ["deleted", "partial"]
+           end)
+
+    status_conn = conn(:get, "/api/system/orphan-archives") |> Router.call([])
+
+    assert %{
+             "archiveOrphans" => %{
                "status" => "deleted",
+               "deleting" => false,
                "deletedDirectoryCount" => 2,
                "failed" => []
              }
-           } = Jason.decode!(conn.resp_body)
+           } = Jason.decode!(status_conn.resp_body)
 
     assert File.dir?(active)
     assert File.dir?(ingest)

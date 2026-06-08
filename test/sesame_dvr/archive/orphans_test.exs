@@ -102,9 +102,20 @@ defmodule SesameDvr.Archive.OrphansTest do
     write_file([ingest, "cam-old", "staged.fmp4"], "staged")
     write_file([old_preview, "2026-05-05", "10", "old_preview.jpg"], "jpg")
 
-    result = Orphans.delete(config)
+    initial = Orphans.delete(config)
+    assert initial.status in ["pending", "ready", "deleting"]
+    assert initial.deleting == true
+
+    assert wait_until(fn ->
+             Orphans.stats(config).status in ["deleted", "partial"]
+           end)
+
+    result = Orphans.stats(config)
 
     assert result.status == "deleted"
+    assert result.deleting == false
+    assert result.deleteConcurrency >= 1
+    assert result.deleteCompletedEntryCount == result.deleteTotalEntryCount
     assert result.deletedDirectoryCount == 2
     assert result.deletedBytes > 0
     assert result.failed == []
@@ -134,9 +145,17 @@ defmodule SesameDvr.Archive.OrphansTest do
              "cam1/index.m3u8"
            ]
 
-    result = Orphans.delete(config)
+    initial = Orphans.delete(config)
+    assert initial.deleting == true
+
+    assert wait_until(fn ->
+             Orphans.stats(config).status in ["deleted", "partial"]
+           end)
+
+    result = Orphans.stats(config)
 
     assert result.status == "deleted"
+    assert result.deleting == false
     assert result.deletedFileCount == 2
     assert result.deletedDirectoryCount == 0
     assert result.deletedEntryCount == 2
