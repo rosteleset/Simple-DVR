@@ -1461,6 +1461,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
       videoPackets: non_negative_int(get_stat(stats, "videoPackets")),
       audioPackets: non_negative_int(get_stat(stats, "audioPackets")),
       skippedPackets: non_negative_int(get_stat(stats, "skippedPackets")),
+      packetSizeBuckets: decode_int_map(get_stat(stats, "packetSizeBuckets")),
       inputOpenNs: non_negative_int(get_stat(stats, "inputOpenNs")),
       outputSetupNs: non_negative_int(get_stat(stats, "outputSetupNs")),
       writeHeaderNs: non_negative_int(get_stat(stats, "writeHeaderNs")),
@@ -1540,6 +1541,21 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp string_key(key) when is_binary(key) and key != "", do: key
   defp string_key(key) when is_atom(key), do: Atom.to_string(key)
   defp string_key(_key), do: nil
+
+  defp decode_int_map(%{} = map) do
+    Enum.reduce(map, %{}, fn
+      {key, value}, acc when is_integer(value) and value >= 0 ->
+        case string_key(key) do
+          nil -> acc
+          key -> Map.put(acc, key, value)
+        end
+
+      _entry, acc ->
+        acc
+    end)
+  end
+
+  defp decode_int_map(_other), do: %{}
 
   defp decode_ingest_thread({native_thread_id, camera_name, native_thread_name, status})
        when is_integer(native_thread_id) and native_thread_id > 0 and is_binary(camera_name) and

@@ -163,6 +163,7 @@ defmodule SesameDvr.IngestProfilerTest do
     put_ingest_profile_stats(camera, %{
       packetsTotal: 10,
       bytesIn: 1_000_000,
+      packetSizeBuckets: %{"le512" => 2, "le4k" => 3},
       inputReadThreadCpuNs: 10_000_000,
       inputReadCalls: 10,
       inputReadPackets: 8,
@@ -182,6 +183,7 @@ defmodule SesameDvr.IngestProfilerTest do
     put_ingest_profile_stats(camera, %{
       packetsTotal: 20,
       bytesIn: 3_000_000,
+      packetSizeBuckets: %{"le512" => 4, "le4k" => 9, "gt64k" => 1},
       inputReadThreadCpuNs: 30_000_000,
       inputReadCalls: 30,
       inputReadPackets: 18,
@@ -214,6 +216,9 @@ defmodule SesameDvr.IngestProfilerTest do
            ] = profile.streams
 
     assert stream.inputBytesPerSecond > 0
+    assert stream.packetSizeBucketsPerSecond["le512"] > 0
+    assert stream.packetSizeBucketsPerSecond["le4k"] > stream.packetSizeBucketsPerSecond["le512"]
+    assert stream.packetSizeBucketsPerSecond["gt64k"] > 0
     assert_in_delta stream.inputReadCpuMsPerPacket, 2.0, 0.001
     assert_in_delta stream.inputReadCpuMsPerCall, 1.0, 0.001
     assert_in_delta stream.inputReadPacketsPerCall, 0.5, 0.001
@@ -224,6 +229,7 @@ defmodule SesameDvr.IngestProfilerTest do
     assert_in_delta stream.packetProcessCpuMsPerMegabyte, 5.24288, 0.001
 
     assert profile.summary.totalInputBytesPerSecond > 0
+    assert profile.summary.totalPacketSizeBucketsPerSecond == stream.packetSizeBucketsPerSecond
     assert_in_delta profile.summary.totalAvgInputPacketBytes, 200_000.0, 0.001
     assert_in_delta profile.summary.totalInputReadCpuMsPerMegabyte, 10.48576, 0.001
     assert_in_delta profile.summary.totalInputReadCpuMsPerCall, 1.0, 0.001

@@ -484,6 +484,13 @@ defmodule SesameDvr.IngestProfiler do
     input_bytes_per_second =
       counter_rate(stats.bytesIn, Map.get(previous_stats, :bytesIn), elapsed_seconds)
 
+    packet_size_buckets_per_second =
+      counter_map_rate(
+        stats.packetSizeBuckets,
+        Map.get(previous_stats, :packetSizeBuckets),
+        elapsed_seconds
+      )
+
     direct_mux_single_stream_ms_per_second =
       stage_rate(stats, previous_stats, :directMuxSingleStreamNs, elapsed_seconds)
 
@@ -520,6 +527,7 @@ defmodule SesameDvr.IngestProfiler do
       packetsPerSecond: packets_per_second,
       inputBytesTotal: stats.bytesIn,
       inputBytesPerSecond: input_bytes_per_second,
+      packetSizeBucketsPerSecond: packet_size_buckets_per_second,
       avgInputPacketBytes:
         avg_delta(
           stats.bytesIn,
@@ -986,6 +994,7 @@ defmodule SesameDvr.IngestProfiler do
       processCpuPercent: totals.processCpuPercent,
       totalPacketsPerSecond: totals.totalPacketsPerSecond,
       totalInputBytesPerSecond: totals.totalInputBytesPerSecond,
+      totalPacketSizeBucketsPerSecond: totals.totalPacketSizeBucketsPerSecond,
       totalAvgInputPacketBytes:
         avg_from_rates(totals.totalInputBytesPerSecond, totals.totalPacketsPerSecond),
       totalInputReadMsPerSecond: totals.totalInputReadMsPerSecond,
@@ -1104,6 +1113,10 @@ defmodule SesameDvr.IngestProfiler do
       |> add_cpu_by_source_kind(Map.get(stream, :sourceKind), Map.get(stream, :cpuPercent))
       |> add_total(:totalPacketsPerSecond, Map.get(stream, :packetsPerSecond))
       |> add_total(:totalInputBytesPerSecond, Map.get(stream, :inputBytesPerSecond))
+      |> add_total_map(
+        :totalPacketSizeBucketsPerSecond,
+        Map.get(stream, :packetSizeBucketsPerSecond)
+      )
       |> add_total(:totalInputReadMsPerSecond, Map.get(stream, :inputReadMsPerSecond))
       |> add_total(:totalInputReadCpuMsPerSecond, Map.get(stream, :inputReadCpuMsPerSecond))
       |> add_total(:totalInputReadCallsPerSecond, Map.get(stream, :inputReadCallsPerSecond))
@@ -1243,6 +1256,7 @@ defmodule SesameDvr.IngestProfiler do
       processCpuPercent: 0,
       totalPacketsPerSecond: 0,
       totalInputBytesPerSecond: 0,
+      totalPacketSizeBucketsPerSecond: %{},
       totalInputReadMsPerSecond: 0,
       totalInputReadCpuMsPerSecond: 0,
       totalInputReadCallsPerSecond: 0,
@@ -1350,6 +1364,20 @@ defmodule SesameDvr.IngestProfiler do
     do: Map.update!(totals, key, &(&1 + value))
 
   defp add_total(totals, _key, _value), do: totals
+
+  defp add_total_map(totals, key, values) when is_map(values) do
+    Map.update!(totals, key, fn current ->
+      Enum.reduce(values, current || %{}, fn
+        {bucket, value}, acc when is_binary(bucket) and is_number(value) ->
+          Map.update(acc, bucket, value, &(&1 + value))
+
+        _entry, acc ->
+          acc
+      end)
+    end)
+  end
+
+  defp add_total_map(totals, _key, _values), do: totals
 
   defp add_max(totals, key, value) when is_number(value),
     do: Map.update!(totals, key, &max(&1, value))
@@ -1774,6 +1802,21 @@ defmodule SesameDvr.IngestProfiler do
 
   defp counter_rate(_current, _previous, _elapsed_seconds), do: nil
 
+  defp counter_map_rate(current, previous, elapsed_seconds)
+       when is_map(current) and is_map(previous) and is_number(elapsed_seconds) and
+              elapsed_seconds > 0 do
+    (Map.keys(current) ++ Map.keys(previous))
+    |> Enum.uniq()
+    |> Enum.reduce(%{}, fn key, acc ->
+      case counter_rate(Map.get(current, key), Map.get(previous, key), elapsed_seconds) do
+        value when is_number(value) -> Map.put(acc, key, value)
+        _other -> acc
+      end
+    end)
+  end
+
+  defp counter_map_rate(_current, _previous, _elapsed_seconds), do: %{}
+
   defp counter_delta(current, previous)
        when is_integer(current) and is_integer(previous) and current >= previous do
     current - previous
@@ -1926,6 +1969,7 @@ defmodule SesameDvr.IngestProfiler do
       timestampNormalize: get_stat(stats, :timestampNormalize) == true,
       packetsTotal: stat_int(stats, :packetsTotal),
       bytesIn: stat_int(stats, :bytesIn),
+      packetSizeBuckets: normalize_int_map(get_stat(stats, :packetSizeBuckets)),
       videoPackets: stat_int(stats, :videoPackets),
       audioPackets: stat_int(stats, :audioPackets),
       skippedPackets: stat_int(stats, :skippedPackets),
@@ -2135,6 +2179,21 @@ defmodule SesameDvr.IngestProfiler do
   end
 
   defp normalize_string_map(_value), do: %{}
+
+  defp normalize_int_map(%{} = map) do
+    Enum.reduce(map, %{}, fn
+      {key, value}, acc when is_integer(value) and value >= 0 ->
+        case normalize_string_key(key) do
+          nil -> acc
+          key -> Map.put(acc, key, value)
+        end
+
+      _entry, acc ->
+        acc
+    end)
+  end
+
+  defp normalize_int_map(_value), do: %{}
 
   defp normalize_string_key(key) when is_binary(key) and key != "", do: key
   defp normalize_string_key(key) when is_atom(key), do: Atom.to_string(key)

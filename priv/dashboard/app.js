@@ -3847,9 +3847,11 @@
     const avgPacketBytes = numberOrNull(summary && summary.totalAvgInputPacketBytes);
     const readCpuPerMb = numberOrNull(summary && summary.totalInputReadCpuMsPerMegabyte);
     const processCpuPerMb = numberOrNull(summary && summary.totalPacketProcessCpuMsPerMegabyte);
+    const packetBuckets = packetSizeBucketsText(summary && summary.totalPacketSizeBucketsPerSecond);
 
     if (totalBytes != null) parts.push(`total ${formatRate(totalBytes)}`);
     if (avgPacketBytes != null) parts.push(`${formatBytes(avgPacketBytes)}/pkt`);
+    if (packetBuckets) parts.push(packetBuckets);
     if (readCpuPerMb != null) parts.push(`readCPU ${formatNumber(readCpuPerMb)} ms/MB`);
     if (processCpuPerMb != null) parts.push(`procCPU ${formatNumber(processCpuPerMb)} ms/MB`);
 
@@ -4175,10 +4177,12 @@
     const idleMs = numberOrNull(row.inputIdleMs);
     const videoProfile = ingestVideoProfileText(row);
     const rtspOptions = ingestRtspOptionsText(row);
+    const packetBuckets = packetSizeBucketsText(row.packetSizeBucketsPerSecond);
     if (videoProfile) parts.push(videoProfile);
     if (rtspOptions) parts.push(rtspOptions);
     if (inputBytes != null) parts.push(`in ${formatRate(inputBytes)}`);
     if (avgInputPacketBytes != null) parts.push(`${formatBytes(avgInputPacketBytes)}/pkt`);
+    if (packetBuckets) parts.push(packetBuckets);
     if (readCpuPerPacket != null) parts.push(`readCPU/pkt ${formatNumber(readCpuPerPacket)} ms`);
     if (readCpuPerCall != null) parts.push(`readCPU/call ${formatNumber(readCpuPerCall)} ms`);
     if (packetsPerCall != null) parts.push(`${formatNumber(packetsPerCall)} pkt/call`);
@@ -4192,6 +4196,29 @@
     if (idleMs != null) parts.push(`idle ${formatDurationMsShort(idleMs)}`);
 
     return parts.length > 0 ? parts.join(" ") : null;
+  }
+
+  function packetSizeBucketsText(buckets) {
+    if (!buckets || typeof buckets !== "object" || Array.isArray(buckets)) return null;
+
+    const labels = {
+      le512: "<=512B",
+      le1k: "<=1KB",
+      le4k: "<=4KB",
+      le16k: "<=16KB",
+      le64k: "<=64KB",
+      gt64k: ">64KB"
+    };
+
+    const entries = Object.entries(buckets)
+      .map(([key, value]) => [key, numberOrNull(value)])
+      .filter(([, value]) => value != null && value > 0)
+      .sort((left, right) => right[1] - left[1])
+      .slice(0, 3);
+
+    if (entries.length === 0) return null;
+
+    return `pkt ${entries.map(([key, value]) => `${labels[key] || key} ${formatNumber(value)}/s`).join(" ")}`;
   }
 
   function ingestRtspOptionsText(row) {

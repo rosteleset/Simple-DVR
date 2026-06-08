@@ -80,6 +80,15 @@ const RTSP_INPUT_OPTION_ENV_MAP: &[(&str, &str)] = &[
     ),
     ("SESAME_DVR_FFMPEG_NIF_RTSP_FFLAGS", "fflags"),
 ];
+const PACKET_SIZE_BUCKETS: &[(&str, usize)] = &[
+    ("le512", 512),
+    ("le1k", 1024),
+    ("le4k", 4 * 1024),
+    ("le16k", 16 * 1024),
+    ("le64k", 64 * 1024),
+    ("gt64k", usize::MAX),
+];
+const PACKET_SIZE_BUCKET_COUNT: usize = PACKET_SIZE_BUCKETS.len();
 const HLS_AAC_TRANSCODE_SAMPLE_RATE: u32 = 48_000;
 const STATIC_IMAGE_TIME_BASE: Rational = Rational(1, 1000);
 const STATIC_IMAGE_FRAME_RATE: Rational = Rational(1, 1);
@@ -499,6 +508,7 @@ struct IngestStats {
     timestamp_normalize: bool,
     packets_total: AtomicU64,
     bytes_in: AtomicU64,
+    packet_size_buckets: [AtomicU64; PACKET_SIZE_BUCKET_COUNT],
     video_packets: AtomicU64,
     audio_packets: AtomicU64,
     skipped_packets: AtomicU64,
@@ -603,6 +613,7 @@ impl IngestStats {
             timestamp_normalize: timestamp_plan.timestamp_normalize,
             packets_total: AtomicU64::new(0),
             bytes_in: AtomicU64::new(0),
+            packet_size_buckets: std::array::from_fn(|_| AtomicU64::new(0)),
             video_packets: AtomicU64::new(0),
             audio_packets: AtomicU64::new(0),
             skipped_packets: AtomicU64::new(0),
@@ -1786,6 +1797,10 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         .map_put("timestampNormalize", stats.timestamp_normalize)?
         .map_put("packetsTotal", stats.packets_total.load(Ordering::Relaxed))?
         .map_put("bytesIn", stats.bytes_in.load(Ordering::Relaxed))?
+        .map_put(
+            "packetSizeBuckets",
+            packet_size_buckets_term(env, &stats.packet_size_buckets)?,
+        )?
         .map_put("videoPackets", stats.video_packets.load(Ordering::Relaxed))?
         .map_put("audioPackets", stats.audio_packets.load(Ordering::Relaxed))?
         .map_put(
@@ -2253,6 +2268,19 @@ fn input_options_term<'a>(env: Env<'a>, options: &[(String, String)]) -> NifResu
 
     for (key, value) in options {
         term = term.map_put(key.as_str(), value.as_str())?;
+    }
+
+    Ok(term)
+}
+
+fn packet_size_buckets_term<'a>(
+    env: Env<'a>,
+    buckets: &[AtomicU64; PACKET_SIZE_BUCKET_COUNT],
+) -> NifResult<Term<'a>> {
+    let mut term = Term::map_new(env);
+
+    for (index, (name, _limit)) in PACKET_SIZE_BUCKETS.iter().enumerate() {
+        term = term.map_put(*name, buckets[index].load(Ordering::Relaxed))?;
     }
 
     Ok(term)
@@ -7864,6 +7892,7 @@ fn count_packet_stats(shared: &SharedState, medium: media::Type, bytes_in: usize
 fn count_ingest_packet_stats(stats: &IngestStats, medium: media::Type, bytes_in: usize) {
     stats.packets_total.fetch_add(1, Ordering::Relaxed);
     stats.bytes_in.fetch_add(bytes_in as u64, Ordering::Relaxed);
+    stats.packet_size_buckets[packet_size_bucket_index(bytes_in)].fetch_add(1, Ordering::Relaxed);
     stats
         .last_packet_unix_ms
         .store(unix_epoch_ms(), Ordering::Relaxed);
@@ -7877,6 +7906,13 @@ fn count_ingest_packet_stats(stats: &IngestStats, medium: media::Type, bytes_in:
         }
         _ => {}
     }
+}
+
+fn packet_size_bucket_index(bytes_in: usize) -> usize {
+    PACKET_SIZE_BUCKETS
+        .iter()
+        .position(|(_name, limit)| bytes_in <= *limit)
+        .unwrap_or(PACKET_SIZE_BUCKET_COUNT - 1)
 }
 
 fn fill_missing_input_timestamps(
@@ -12819,6 +12855,17 @@ mod tests {
         let options = input_options_for_config(&config);
 
         assert_eq!(options.get("allowed_media_types"), None);
+    }
+
+    #[test]
+    fn packet_size_bucket_index_uses_expected_boundaries() {
+        assert_eq!(packet_size_bucket_index(0), 0);
+        assert_eq!(packet_size_bucket_index(512), 0);
+        assert_eq!(packet_size_bucket_index(513), 1);
+        assert_eq!(packet_size_bucket_index(1024), 1);
+        assert_eq!(packet_size_bucket_index(4097), 3);
+        assert_eq!(packet_size_bucket_index(65_536), 4);
+        assert_eq!(packet_size_bucket_index(65_537), 5);
     }
 
     #[test]
