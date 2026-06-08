@@ -420,6 +420,43 @@ defmodule SesameDvr.RuntimeTuningTest do
              field(snapshot, "cameraIndexCache", "storage_camera_index_cache_ttl_ms")
   end
 
+  test "uses production cache defaults when app env and system env are unset" do
+    Application.delete_env(:sesame_dvr, :storage_camera_index_cache_ttl_ms)
+    Application.delete_env(:sesame_dvr, :storage_camera_index_cache_max_size)
+    Application.delete_env(:sesame_dvr, :storage_camera_index_cache_max_bytes)
+    Application.delete_env(:sesame_dvr, :storage_hour_index_cache_ttl_ms)
+    Application.delete_env(:sesame_dvr, :storage_hour_index_cache_max_size)
+    Application.delete_env(:sesame_dvr, :storage_hour_index_cache_delta_max_size)
+
+    System.delete_env("SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_TTL_MS")
+    System.delete_env("SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE")
+    System.delete_env("SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_BYTES")
+    System.delete_env("SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_TTL_MS")
+    System.delete_env("SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_MAX_SIZE")
+    System.delete_env("SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_DELTA_MAX_SIZE")
+
+    snapshot = RuntimeTuning.snapshot()
+    default_camera_index_cache_max_bytes = 512 * 1024 * 1024
+
+    assert %{value: 3_600_000, source: "default"} =
+             field(snapshot, "cameraIndexCache", "storage_camera_index_cache_ttl_ms")
+
+    assert %{value: 25_000, source: "default"} =
+             field(snapshot, "cameraIndexCache", "storage_camera_index_cache_max_size")
+
+    assert %{value: ^default_camera_index_cache_max_bytes, source: "default"} =
+             field(snapshot, "cameraIndexCache", "storage_camera_index_cache_max_bytes")
+
+    assert %{value: 3_600_000, source: "default"} =
+             field(snapshot, "hourIndexCache", "storage_hour_index_cache_ttl_ms")
+
+    assert %{value: 4_096, source: "default"} =
+             field(snapshot, "hourIndexCache", "storage_hour_index_cache_max_size")
+
+    assert %{value: 65_536, source: "default"} =
+             field(snapshot, "hourIndexCache", "storage_hour_index_cache_delta_max_size")
+  end
+
   test "persists current non-default runtime tuning to startup env file" do
     env_file =
       Path.join(

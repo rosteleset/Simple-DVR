@@ -9,9 +9,9 @@ defmodule SesameDvr.Storage.HourIndexCache do
   @delta_table :sesame_dvr_storage_hour_index_cache_camera_delta
   @volume_delta_table :sesame_dvr_storage_hour_index_cache_volume_delta
   @tables [@table, @delta_table, @volume_delta_table]
-  @default_max_size 2_048
+  @default_max_size 4_096
   @default_delta_max_size 65_536
-  @default_ttl_ms 300_000
+  @default_ttl_ms 3_600_000
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)

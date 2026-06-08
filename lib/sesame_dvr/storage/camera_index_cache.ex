@@ -5,9 +5,9 @@ defmodule SesameDvr.Storage.CameraIndexCache do
 
   @table :sesame_dvr_storage_camera_index_cache
   @path_table :sesame_dvr_storage_camera_index_path_cache
-  @default_max_size 2048
+  @default_max_size 25_000
   @default_max_bytes 512 * 1024 * 1024
-  @default_ttl_ms 10_000
+  @default_ttl_ms 3_600_000
 
   alias SesameDvr.RuntimeEnv
 

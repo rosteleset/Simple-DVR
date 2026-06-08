@@ -515,7 +515,7 @@ defmodule SesameDvr.RuntimeTuning do
       label: "CameraIndex cache TTL, ms",
       type: :integer,
       min: 0,
-      default: 10_000,
+      default: 3_600_000,
       apply: :app_env
     },
     %{
@@ -523,7 +523,7 @@ defmodule SesameDvr.RuntimeTuning do
       label: "CameraIndex cache max entries",
       type: :integer,
       min: 0,
-      default: 2_048,
+      default: 25_000,
       apply: :app_env
     },
     %{
@@ -542,7 +542,7 @@ defmodule SesameDvr.RuntimeTuning do
       label: "HourIndex cache TTL, ms",
       type: :integer,
       min: 0,
-      default: 300_000,
+      default: 3_600_000,
       apply: :app_env
     },
     %{
@@ -550,7 +550,7 @@ defmodule SesameDvr.RuntimeTuning do
       label: "HourIndex latest cache max entries",
       type: :integer,
       min: 0,
-      default: 2_048,
+      default: 4_096,
       apply: :app_env
     },
     %{
