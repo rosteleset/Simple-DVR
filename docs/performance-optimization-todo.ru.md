@@ -1,6 +1,6 @@
 # TODO: оптимизация CPU Sesame DVR
 
-Дата актуализации: 2026-05-16.
+Дата актуализации: 2026-06-08.
 
 Этот документ оставлен как текущий список CPU follow-up после очистки
 production runtime. Исторические заметки по удаленным ingest/backend
@@ -23,6 +23,25 @@ production runtime. Исторические заметки по удаленн�
   ingest packet loop. SRS/RTMP publish и связанные runtime-модули удалены из
   поддерживаемого runtime; старые SRS/RTMP config keys должны быть удалены до
   обновления и больше не принимаются API как silent fallback.
+
+Проверено 2026-06-08 на `sesamedvr-node1.apsny.camera`:
+
+- при массовом `ffmpeg_nif` ingest на `1017` desired-on / примерно `962-964`
+  реально пишущих потоках `irqbalance` улучшил ровность CPU после стабилизации
+  нагрузки: сетевые i40e TxRx IRQ были перераспределены по отдельным CPU, а
+  10-минутный срез дал средний host CPU около `37.6%`;
+- `irqbalance` не является полным исправлением CPU gate: в том же окне
+  оставались редкие короткие пики выше `50%`, поэтому следующий анализ должен
+  оставаться вокруг FFmpeg input options, socket buffers, start/reconnect waves
+  и per-thread native read/write CPU;
+- для production-узлов с сотнями RTSP/TCP потоков `irqbalance` должен быть
+  установлен, включён и активен:
+
+```bash
+apt-get install -y irqbalance
+systemctl enable --now irqbalance
+systemctl is-active irqbalance
+```
 
 Проверено 2026-04-30 на `video-server.freedom1.ru`:
 

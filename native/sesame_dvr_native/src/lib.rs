@@ -58,7 +58,6 @@ const DIRECT_ARCHIVE_MP4_KEYFRAME_MOVFLAGS: &str =
 const DIRECT_ARCHIVE_MP4_SEGMENT_MOVFLAGS: &str =
     "+frag_custom+empty_moov+default_base_moof+skip_trailer";
 const DIRECT_ARCHIVE_MP4_FRAGMENT_MODE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_FRAGMENT_MODE";
-const DEBUG_ENABLED_ENV: &str = "SESAME_DVR_DEBUG_ENABLED";
 const DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV: &str =
     "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED";
 const RTSP_INPUT_OPTION_ENV_MAP: &[(&str, &str)] = &[
@@ -11264,7 +11263,7 @@ fn direct_output_write_cpu_profile_enabled(call_count: u64) -> bool {
 fn native_stage_cpu_profile_enabled(sample_count: u64) -> bool {
     if sample_count == 1 || (sample_count > 1 && sample_count % 1024 == 0) {
         DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED.store(
-            env_truthy(DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV) || env_truthy(DEBUG_ENABLED_ENV),
+            env_truthy(DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV),
             Ordering::Relaxed,
         );
     }

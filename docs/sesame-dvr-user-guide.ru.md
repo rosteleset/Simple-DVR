@@ -536,6 +536,17 @@ legacy поле `maxClientConnections`.
 - не идёт ли rebuild/audit catalog;
 - не перегружен ли диск.
 
+На крупных RTSP/TCP инсталляциях также проверьте системный `irqbalance`.
+Для узлов с сотнями native ingest-потоков он должен быть установлен, включён
+и активен. На `sesamedvr-node1` включённый `irqbalance` не убрал все пики
+ingest CPU, но улучшил ровность нагрузки после стабилизации, перераспределив
+сетевые IRQ между CPU:
+
+```bash
+systemctl is-active irqbalance
+systemctl is-enabled irqbalance
+```
+
 ### Prometheus И Grafana
 
 Sesame DVR отдаёт OpenMetrics snapshot для Prometheus по endpoint:

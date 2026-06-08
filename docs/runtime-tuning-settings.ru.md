@@ -27,7 +27,7 @@ Runtime tuning нужен для аккуратной настройки жив�
 
 | Поле | Default | Применение | Назначение |
 | --- | ---: | --- | --- |
-| `debug_enabled` | `false` | `env`, `SESAME_DVR_DEBUG_ENABLED` | Включает расширенные debug diagnostics и подробные dashboard/profile секции. Использовать кратковременно: часть endpoint-ов собирает более детальные данные и может добавлять нагрузку на наблюдение. |
+| `debug_enabled` | `false` | `env`, `SESAME_DVR_DEBUG_ENABLED` | Включает расширенные debug diagnostics и подробные dashboard/profile секции. Использовать кратковременно: часть endpoint-ов собирает более детальные данные и может добавлять нагрузку на наблюдение. Не включает per-packet native stage CPU profiling; для него нужна отдельная явная переменная `SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED=1`. |
 
 ## Retention scheduler / cleaner
 
