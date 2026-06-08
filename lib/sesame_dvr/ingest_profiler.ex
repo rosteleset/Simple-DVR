@@ -1428,7 +1428,7 @@ defmodule SesameDvr.IngestProfiler do
     codec = Map.get(stream, :videoCodec) || "unknown"
     width = Map.get(stream, :videoWidth)
     height = Map.get(stream, :videoHeight)
-    fps = Map.get(stream, :videoFps)
+    fps = video_profile_fps(Map.get(stream, :videoFps))
 
     cond do
       is_integer(width) and is_integer(height) and is_number(fps) ->
@@ -1443,6 +1443,9 @@ defmodule SesameDvr.IngestProfiler do
   end
 
   defp video_profile_key(_stream), do: nil
+
+  defp video_profile_fps(fps) when is_number(fps) and fps > 0 and fps <= 240, do: fps
+  defp video_profile_fps(_fps), do: nil
 
   defp format_fps(fps) when is_number(fps) do
     rounded = Float.round(fps * 1.0, 3)

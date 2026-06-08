@@ -213,6 +213,56 @@ defmodule SesameDvr.IngestProfilerTest do
     )
   end
 
+  test "video profile breakdown ignores implausible fps buckets" do
+    camera = %Camera{
+      name: "ingest_profile_implausible_fps_#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid/profile-implausible-fps"
+    }
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      RuntimeState.clear_status(camera.name)
+    end)
+
+    :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
+
+    metadata = %{
+      streams: [
+        %{
+          "codec_type" => "video",
+          "codec_name" => "h264",
+          "width" => 1920,
+          "height" => 1080,
+          "avg_frame_rate" => "90000/1"
+        }
+      ]
+    }
+
+    put_ingest_profile_stats(camera, %{
+      packetsTotal: 10,
+      bytesIn: 1_000_000,
+      inputReadThreadCpuNs: 10_000_000,
+      metadata: metadata
+    })
+
+    _first = IngestProfiler.profile(include_cpu: false)
+    Process.sleep(5)
+
+    put_ingest_profile_stats(camera, %{
+      packetsTotal: 20,
+      bytesIn: 3_000_000,
+      inputReadThreadCpuNs: 30_000_000,
+      metadata: metadata
+    })
+
+    profile = IngestProfiler.profile(include_cpu: false)
+
+    assert profile.summary.videoProfileBreakdown["h264 1920x1080"].streams == 1
+    refute Map.has_key?(profile.summary.videoProfileBreakdown, "h264 1920x1080@90000")
+  end
+
   test "marks per-stream profile sample with no packet delta explicitly" do
     camera = %Camera{
       name: "ingest_profile_no_packet_delta_#{System.unique_integer([:positive])}",
