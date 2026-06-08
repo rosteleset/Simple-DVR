@@ -61,6 +61,24 @@ const DIRECT_ARCHIVE_MP4_FRAGMENT_MODE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_FR
 const DEBUG_ENABLED_ENV: &str = "SESAME_DVR_DEBUG_ENABLED";
 const DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV: &str =
     "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED";
+const RTSP_INPUT_OPTION_ENV_MAP: &[(&str, &str)] = &[
+    ("SESAME_DVR_FFMPEG_NIF_RTSP_BUFFER_SIZE", "buffer_size"),
+    (
+        "SESAME_DVR_FFMPEG_NIF_RTSP_RECV_BUFFER_SIZE",
+        "recv_buffer_size",
+    ),
+    ("SESAME_DVR_FFMPEG_NIF_RTSP_TCP_NODELAY", "tcp_nodelay"),
+    ("SESAME_DVR_FFMPEG_NIF_RTSP_MAX_DELAY_US", "max_delay"),
+    (
+        "SESAME_DVR_FFMPEG_NIF_RTSP_REORDER_QUEUE_SIZE",
+        "reorder_queue_size",
+    ),
+    ("SESAME_DVR_FFMPEG_NIF_RTSP_PROBESIZE", "probesize"),
+    (
+        "SESAME_DVR_FFMPEG_NIF_RTSP_ANALYZEDURATION",
+        "analyzeduration",
+    ),
+];
 const HLS_AAC_TRANSCODE_SAMPLE_RATE: u32 = 48_000;
 const STATIC_IMAGE_TIME_BASE: Rational = Rational(1, 1000);
 const STATIC_IMAGE_FRAME_RATE: Rational = Rational(1, 1);
@@ -2953,6 +2971,7 @@ fn input_options_for_config(config: &IngestConfig) -> Dictionary<'_> {
         input_options.set("rtsp_transport", config.rtsp_transport.as_str());
         input_options.set("stimeout", RTSP_IO_TIMEOUT_US);
         input_options.set("rw_timeout", RTSP_IO_TIMEOUT_US);
+        apply_rtsp_env_input_options(&mut input_options);
     }
 
     if rtsp_source(&config.source) && !config.copy_audio {
@@ -2964,6 +2983,33 @@ fn input_options_for_config(config: &IngestConfig) -> Dictionary<'_> {
     }
 
     input_options
+}
+
+fn apply_rtsp_env_input_options(options: &mut Dictionary) {
+    apply_rtsp_input_options_from_lookup(options, |name| std::env::var(name).ok());
+}
+
+fn apply_rtsp_input_options_from_lookup<F>(options: &mut Dictionary, lookup: F)
+where
+    F: Fn(&str) -> Option<String>,
+{
+    for (env_name, option_name) in RTSP_INPUT_OPTION_ENV_MAP {
+        let Some(value) = lookup(env_name).and_then(|value| normalize_ffmpeg_option_value(&value))
+        else {
+            continue;
+        };
+
+        options.set(option_name, value.as_str());
+    }
+}
+
+fn normalize_ffmpeg_option_value(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 fn open_ingest_input(
@@ -12546,6 +12592,25 @@ mod tests {
         assert_eq!(options.get("rtsp_transport"), Some("udp"));
         assert_eq!(options.get("stimeout"), Some(RTSP_IO_TIMEOUT_US));
         assert_eq!(options.get("rw_timeout"), Some(RTSP_IO_TIMEOUT_US));
+    }
+
+    #[test]
+    fn rtsp_input_options_can_be_extended_from_env_values() {
+        let mut options = Dictionary::new();
+        apply_rtsp_input_options_from_lookup(&mut options, |name| match name {
+            "SESAME_DVR_FFMPEG_NIF_RTSP_BUFFER_SIZE" => Some(" 1048576 ".to_string()),
+            "SESAME_DVR_FFMPEG_NIF_RTSP_RECV_BUFFER_SIZE" => Some("2097152".to_string()),
+            "SESAME_DVR_FFMPEG_NIF_RTSP_TCP_NODELAY" => Some("1".to_string()),
+            "SESAME_DVR_FFMPEG_NIF_RTSP_MAX_DELAY_US" => Some("500000".to_string()),
+            "SESAME_DVR_FFMPEG_NIF_RTSP_REORDER_QUEUE_SIZE" => Some("".to_string()),
+            _ => None,
+        });
+
+        assert_eq!(options.get("buffer_size"), Some("1048576"));
+        assert_eq!(options.get("recv_buffer_size"), Some("2097152"));
+        assert_eq!(options.get("tcp_nodelay"), Some("1"));
+        assert_eq!(options.get("max_delay"), Some("500000"));
+        assert_eq!(options.get("reorder_queue_size"), None);
     }
 
     #[test]
