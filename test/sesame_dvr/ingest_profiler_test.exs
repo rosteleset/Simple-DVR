@@ -131,6 +131,80 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.totalPacketsPerSecond == 0
   end
 
+  test "reports input byte rates cpu per megabyte and video metadata" do
+    camera = %Camera{
+      name: "ingest_profile_input_bytes_#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid/profile-input-bytes"
+    }
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      RuntimeState.clear_status(camera.name)
+    end)
+
+    :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
+
+    metadata = %{
+      streams: [
+        %{
+          "codec_type" => "video",
+          "codec_name" => "h264",
+          "width" => 1920,
+          "height" => 1080,
+          "avg_frame_rate" => "25/1",
+          "bit_rate" => 4_000_000
+        }
+      ],
+      format: %{"bit_rate" => 4_500_000}
+    }
+
+    put_ingest_profile_stats(camera, %{
+      packetsTotal: 10,
+      bytesIn: 1_000_000,
+      inputReadThreadCpuNs: 10_000_000,
+      packetProcessThreadCpuNs: 5_000_000,
+      metadata: metadata
+    })
+
+    _first = IngestProfiler.profile(include_cpu: false)
+    Process.sleep(5)
+
+    put_ingest_profile_stats(camera, %{
+      packetsTotal: 20,
+      bytesIn: 3_000_000,
+      inputReadThreadCpuNs: 30_000_000,
+      packetProcessThreadCpuNs: 15_000_000,
+      metadata: metadata
+    })
+
+    profile = IngestProfiler.profile(include_cpu: false)
+
+    assert [
+             %{
+               avgInputPacketBytes: 200_000.0,
+               videoCodec: "h264",
+               videoWidth: 1920,
+               videoHeight: 1080,
+               videoFps: 25.0,
+               videoBitRate: 4_000_000,
+               inputFormatBitRate: 4_500_000
+             } = stream
+           ] = profile.streams
+
+    assert stream.inputBytesPerSecond > 0
+    assert_in_delta stream.inputReadCpuMsPerPacket, 2.0, 0.001
+    assert_in_delta stream.packetProcessCpuMsPerPacket, 1.0, 0.001
+    assert_in_delta stream.inputReadCpuMsPerMegabyte, 10.48576, 0.001
+    assert_in_delta stream.packetProcessCpuMsPerMegabyte, 5.24288, 0.001
+
+    assert profile.summary.totalInputBytesPerSecond > 0
+    assert_in_delta profile.summary.totalAvgInputPacketBytes, 200_000.0, 0.001
+    assert_in_delta profile.summary.totalInputReadCpuMsPerMegabyte, 10.48576, 0.001
+    assert_in_delta profile.summary.totalPacketProcessCpuMsPerMegabyte, 5.24288, 0.001
+  end
+
   test "marks per-stream profile sample with no packet delta explicitly" do
     camera = %Camera{
       name: "ingest_profile_no_packet_delta_#{System.unique_integer([:positive])}",

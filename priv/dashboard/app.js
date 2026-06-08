@@ -3601,6 +3601,7 @@
     ]);
     const cpuStats = summaryStreamStat(summary, "cpuPercent", "totalCpuPercent", "sampledCpuStreams");
     const packetStats = summaryStreamStat(summary, "packetsPerSecond", "totalPacketsPerSecond", "runningStreams");
+    const inputByteStats = summaryStreamStat(summary, "inputBytesPerSecond", "totalInputBytesPerSecond", "runningStreams");
     const packetStageStats = summaryStreamStat(
       summary,
       "packetProcessMsPerSecond",
@@ -3637,6 +3638,11 @@
         label: "Packets",
         value: formatAverageStat(packetStats, (value) => `${formatNumber(value)}/s`),
         detail: statRangeDetail(packetStats, (value) => `${formatNumber(value)}/s`)
+      },
+      {
+        label: "Input bytes",
+        value: formatAverageStat(inputByteStats, formatRate),
+        detail: inputByteSummaryDetail(summary, inputByteStats)
       },
       {
         label: "Source",
@@ -3730,6 +3736,24 @@
     if (count != null && count > 0) parts.push(`${formatCount(count)} ${countLabel}`);
     if (min != null) parts.push(`min ${formatter(min)}`);
     if (max != null) parts.push(`max ${formatter(max)}`);
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function inputByteSummaryDetail(summary, inputByteStats) {
+    const parts = [];
+    const totalBytes = numberOrNull(summary && summary.totalInputBytesPerSecond);
+    const avgPacketBytes = numberOrNull(summary && summary.totalAvgInputPacketBytes);
+    const readCpuPerMb = numberOrNull(summary && summary.totalInputReadCpuMsPerMegabyte);
+    const processCpuPerMb = numberOrNull(summary && summary.totalPacketProcessCpuMsPerMegabyte);
+
+    if (totalBytes != null) parts.push(`total ${formatRate(totalBytes)}`);
+    if (avgPacketBytes != null) parts.push(`${formatBytes(avgPacketBytes)}/pkt`);
+    if (readCpuPerMb != null) parts.push(`readCPU ${formatNumber(readCpuPerMb)} ms/MB`);
+    if (processCpuPerMb != null) parts.push(`procCPU ${formatNumber(processCpuPerMb)} ms/MB`);
+
+    const range = statRangeDetail(inputByteStats, formatRate);
+    if (range && range !== "-") parts.push(range);
 
     return parts.length > 0 ? parts.join(" · ") : "-";
   }
@@ -3880,16 +3904,20 @@
       const processCpu = numberOrNull(item.packetProcessCpuMsPerSecond);
       const writeCpu = numberOrNull(item.directOutputWriteCpuMsPerSecond);
       const packets = numberOrNull(item.packetsPerSecond);
-      const bytes = numberOrNull(item.directOutputWriteBytesPerSecond);
+      const inputBytes = numberOrNull(item.inputBytesPerSecond);
+      const avgInputPacketBytes = numberOrNull(item.avgInputPacketBytes);
       const ratio = numberOrNull(item.inputReadCpuRatio);
       const readCpuPerPacket = numberOrNull(item.inputReadCpuMsPerPacket);
+      const readCpuPerMb = numberOrNull(item.inputReadCpuMsPerMegabyte);
 
       if (readCpu != null) parts.push(`readCPU ${formatMsPerSecond(readCpu)}`);
       if (processCpu != null) parts.push(`procCPU ${formatMsPerSecond(processCpu)}`);
       if (writeCpu != null) parts.push(`writeCPU ${formatMsPerSecond(writeCpu)}`);
       if (packets != null) parts.push(`${formatNumber(packets)} pkt/s`);
       if (readCpuPerPacket != null) parts.push(`readCPU/pkt ${formatNumber(readCpuPerPacket)} ms`);
-      if (bytes != null) parts.push(formatRate(bytes));
+      if (readCpuPerMb != null) parts.push(`readCPU/MB ${formatNumber(readCpuPerMb)} ms`);
+      if (inputBytes != null) parts.push(`in ${formatRate(inputBytes)}`);
+      if (avgInputPacketBytes != null) parts.push(`${formatBytes(avgInputPacketBytes)}/pkt`);
       if (ratio != null) parts.push(`read cpu/wall ${formatPercent(ratio * 100)}`);
 
       return parts.join(" ");
@@ -3962,13 +3990,39 @@
     const readCpuPerPacket = numberOrNull(row.inputReadCpuMsPerPacket);
     const processCpuPerPacket = numberOrNull(row.packetProcessCpuMsPerPacket);
     const writeCpuPerPacket = numberOrNull(row.directOutputWriteCpuMsPerPacket);
+    const readCpuPerMb = numberOrNull(row.inputReadCpuMsPerMegabyte);
+    const processCpuPerMb = numberOrNull(row.packetProcessCpuMsPerMegabyte);
+    const inputBytes = numberOrNull(row.inputBytesPerSecond);
+    const avgInputPacketBytes = numberOrNull(row.avgInputPacketBytes);
     const uptime = numberOrNull(row.ffmpegUptimeSeconds);
     const idleMs = numberOrNull(row.inputIdleMs);
+    const videoProfile = ingestVideoProfileText(row);
+    if (videoProfile) parts.push(videoProfile);
+    if (inputBytes != null) parts.push(`in ${formatRate(inputBytes)}`);
+    if (avgInputPacketBytes != null) parts.push(`${formatBytes(avgInputPacketBytes)}/pkt`);
     if (readCpuPerPacket != null) parts.push(`readCPU/pkt ${formatNumber(readCpuPerPacket)} ms`);
     if (processCpuPerPacket != null) parts.push(`procCPU/pkt ${formatNumber(processCpuPerPacket)} ms`);
     if (writeCpuPerPacket != null) parts.push(`writeCPU/pkt ${formatNumber(writeCpuPerPacket)} ms`);
+    if (readCpuPerMb != null) parts.push(`readCPU/MB ${formatNumber(readCpuPerMb)} ms`);
+    if (processCpuPerMb != null) parts.push(`procCPU/MB ${formatNumber(processCpuPerMb)} ms`);
     if (uptime != null) parts.push(`up ${formatDurationMsShort(uptime * 1000)}`);
     if (idleMs != null) parts.push(`idle ${formatDurationMsShort(idleMs)}`);
+
+    return parts.length > 0 ? parts.join(" ") : null;
+  }
+
+  function ingestVideoProfileText(row) {
+    if (!row) return null;
+    const parts = [];
+    if (row.videoCodec) parts.push(String(row.videoCodec));
+    const width = numberOrNull(row.videoWidth);
+    const height = numberOrNull(row.videoHeight);
+    const fps = numberOrNull(row.videoFps);
+    const bitRate = numberOrNull(row.videoBitRate || row.inputFormatBitRate);
+
+    if (width != null && height != null) parts.push(`${formatCount(width)}x${formatCount(height)}`);
+    if (fps != null) parts.push(`${formatNumber(fps)}fps`);
+    if (bitRate != null) parts.push(formatRate(bitRate / 8));
 
     return parts.length > 0 ? parts.join(" ") : null;
   }

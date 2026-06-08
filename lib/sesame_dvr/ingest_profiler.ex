@@ -453,6 +453,9 @@ defmodule SesameDvr.IngestProfiler do
     packets_per_second =
       counter_rate(stats.packetsTotal, Map.get(previous_stats, :packetsTotal), elapsed_seconds)
 
+    input_bytes_per_second =
+      counter_rate(stats.bytesIn, Map.get(previous_stats, :bytesIn), elapsed_seconds)
+
     direct_mux_single_stream_ms_per_second =
       stage_rate(stats, previous_stats, :directMuxSingleStreamNs, elapsed_seconds)
 
@@ -487,6 +490,15 @@ defmodule SesameDvr.IngestProfiler do
       stageSampleState: stage_sample_state(rates_ready, packet_delta),
       packetsTotal: stats.packetsTotal,
       packetsPerSecond: packets_per_second,
+      inputBytesTotal: stats.bytesIn,
+      inputBytesPerSecond: input_bytes_per_second,
+      avgInputPacketBytes:
+        avg_delta(
+          stats.bytesIn,
+          Map.get(previous_stats, :bytesIn),
+          stats.packetsTotal,
+          Map.get(previous_stats, :packetsTotal)
+        ),
       videoPacketsPerSecond:
         counter_rate(stats.videoPackets, Map.get(previous_stats, :videoPackets), elapsed_seconds),
       audioPacketsPerSecond:
@@ -501,12 +513,16 @@ defmodule SesameDvr.IngestProfiler do
       inputReadCpuMsPerSecond: input_read_cpu_ms_per_second,
       inputReadCpuRatio: ratio_from_rates(input_read_cpu_ms_per_second, input_read_ms_per_second),
       inputReadCpuMsPerPacket: avg_from_rates(input_read_cpu_ms_per_second, packets_per_second),
+      inputReadCpuMsPerMegabyte:
+        avg_ms_per_megabyte(input_read_cpu_ms_per_second, input_bytes_per_second),
       packetProcessMsPerSecond: packet_process_ms_per_second,
       packetProcessCpuMsPerSecond: packet_process_cpu_ms_per_second,
       packetProcessCpuRatio:
         ratio_from_rates(packet_process_cpu_ms_per_second, packet_process_ms_per_second),
       packetProcessCpuMsPerPacket:
         avg_from_rates(packet_process_cpu_ms_per_second, packets_per_second),
+      packetProcessCpuMsPerMegabyte:
+        avg_ms_per_megabyte(packet_process_cpu_ms_per_second, input_bytes_per_second),
       timestampNormalizeMsPerSecond:
         ns_rate(
           stats.timestampNormalizeNs,
@@ -647,6 +663,7 @@ defmodule SesameDvr.IngestProfiler do
       copyAudio: stats.copyAudio,
       ffmpegUptimeSeconds: sample.ffmpeg_uptime_seconds
     }
+    |> Map.merge(primary_video_metadata(stats))
   end
 
   defp summary_from_streams(samples, streams) do
@@ -681,6 +698,10 @@ defmodule SesameDvr.IngestProfiler do
             Map.get(previous_stats, :packetsTotal),
             elapsed_seconds
           )
+        )
+        |> add_total(
+          :totalInputBytesPerSecond,
+          counter_rate(stats.bytesIn, Map.get(previous_stats, :bytesIn), elapsed_seconds)
         )
         |> add_total(
           :totalInputReadMsPerSecond,
@@ -885,16 +906,29 @@ defmodule SesameDvr.IngestProfiler do
       nativeThreadCpuPercent: totals.nativeThreadCpuPercent,
       processCpuPercent: totals.processCpuPercent,
       totalPacketsPerSecond: totals.totalPacketsPerSecond,
+      totalInputBytesPerSecond: totals.totalInputBytesPerSecond,
+      totalAvgInputPacketBytes:
+        avg_from_rates(totals.totalInputBytesPerSecond, totals.totalPacketsPerSecond),
       totalInputReadMsPerSecond: totals.totalInputReadMsPerSecond,
       totalInputReadCpuMsPerSecond: totals.totalInputReadCpuMsPerSecond,
       totalInputReadCpuRatio:
         ratio_from_rates(totals.totalInputReadCpuMsPerSecond, totals.totalInputReadMsPerSecond),
+      totalInputReadCpuMsPerMegabyte:
+        avg_ms_per_megabyte(
+          totals.totalInputReadCpuMsPerSecond,
+          totals.totalInputBytesPerSecond
+        ),
       totalPacketProcessMsPerSecond: totals.totalPacketProcessMsPerSecond,
       totalPacketProcessCpuMsPerSecond: totals.totalPacketProcessCpuMsPerSecond,
       totalPacketProcessCpuRatio:
         ratio_from_rates(
           totals.totalPacketProcessCpuMsPerSecond,
           totals.totalPacketProcessMsPerSecond
+        ),
+      totalPacketProcessCpuMsPerMegabyte:
+        avg_ms_per_megabyte(
+          totals.totalPacketProcessCpuMsPerSecond,
+          totals.totalInputBytesPerSecond
         ),
       totalTimestampNormalizeMsPerSecond: totals.totalTimestampNormalizeMsPerSecond,
       totalWritePacketMsPerSecond: totals.totalWritePacketMsPerSecond,
@@ -977,6 +1011,7 @@ defmodule SesameDvr.IngestProfiler do
       |> add_total(:totalCpuPercent, Map.get(stream, :cpuPercent))
       |> add_cpu_by_source_kind(Map.get(stream, :sourceKind), Map.get(stream, :cpuPercent))
       |> add_total(:totalPacketsPerSecond, Map.get(stream, :packetsPerSecond))
+      |> add_total(:totalInputBytesPerSecond, Map.get(stream, :inputBytesPerSecond))
       |> add_total(:totalInputReadMsPerSecond, Map.get(stream, :inputReadMsPerSecond))
       |> add_total(:totalInputReadCpuMsPerSecond, Map.get(stream, :inputReadCpuMsPerSecond))
       |> add_total(:totalPacketProcessMsPerSecond, Map.get(stream, :packetProcessMsPerSecond))
@@ -1104,6 +1139,7 @@ defmodule SesameDvr.IngestProfiler do
       nativeThreadCpuPercent: 0,
       processCpuPercent: 0,
       totalPacketsPerSecond: 0,
+      totalInputBytesPerSecond: 0,
       totalInputReadMsPerSecond: 0,
       totalInputReadCpuMsPerSecond: 0,
       totalPacketProcessMsPerSecond: 0,
@@ -1195,12 +1231,16 @@ defmodule SesameDvr.IngestProfiler do
     %{
       cpuPercent: metric_stats(streams, :cpuPercent),
       packetsPerSecond: metric_stats(streams, :packetsPerSecond),
+      inputBytesPerSecond: metric_stats(streams, :inputBytesPerSecond),
+      avgInputPacketBytes: metric_stats(streams, :avgInputPacketBytes),
       inputReadMsPerSecond: metric_stats(streams, :inputReadMsPerSecond),
       inputReadCpuMsPerSecond: metric_stats(streams, :inputReadCpuMsPerSecond),
       inputReadCpuMsPerPacket: metric_stats(streams, :inputReadCpuMsPerPacket),
+      inputReadCpuMsPerMegabyte: metric_stats(streams, :inputReadCpuMsPerMegabyte),
       packetProcessMsPerSecond: metric_stats(streams, :packetProcessMsPerSecond),
       packetProcessCpuMsPerSecond: metric_stats(streams, :packetProcessCpuMsPerSecond),
       packetProcessCpuMsPerPacket: metric_stats(streams, :packetProcessCpuMsPerPacket),
+      packetProcessCpuMsPerMegabyte: metric_stats(streams, :packetProcessCpuMsPerMegabyte),
       archiveTargetWaitMsPerSecond: metric_stats(streams, :archiveTargetWaitMsPerSecond),
       directSegmentMsPerSecond:
         metric_stats(streams, [:directSegmentOpenMsPerSecond, :directSegmentCloseMsPerSecond]),
@@ -1320,6 +1360,8 @@ defmodule SesameDvr.IngestProfiler do
       cpuPercent: cpu_percent,
       packetsPerSecond:
         counter_rate(stats.packetsTotal, Map.get(previous_stats, :packetsTotal), elapsed_seconds),
+      inputBytesPerSecond:
+        counter_rate(stats.bytesIn, Map.get(previous_stats, :bytesIn), elapsed_seconds),
       inputReadMsPerSecond:
         ns_rate(stats.inputReadNs, Map.get(previous_stats, :inputReadNs), elapsed_seconds),
       inputReadCpuMsPerSecond:
@@ -1345,11 +1387,15 @@ defmodule SesameDvr.IngestProfiler do
     %{
       cpuPercent: Map.get(stream, :cpuPercent),
       packetsPerSecond: Map.get(stream, :packetsPerSecond),
+      inputBytesPerSecond: Map.get(stream, :inputBytesPerSecond),
+      avgInputPacketBytes: Map.get(stream, :avgInputPacketBytes),
       inputReadMsPerSecond: Map.get(stream, :inputReadMsPerSecond),
       inputReadCpuMsPerSecond: Map.get(stream, :inputReadCpuMsPerSecond),
       inputReadCpuMsPerPacket: Map.get(stream, :inputReadCpuMsPerPacket),
+      inputReadCpuMsPerMegabyte: Map.get(stream, :inputReadCpuMsPerMegabyte),
       packetProcessCpuMsPerSecond: Map.get(stream, :packetProcessCpuMsPerSecond),
       packetProcessCpuMsPerPacket: Map.get(stream, :packetProcessCpuMsPerPacket),
+      packetProcessCpuMsPerMegabyte: Map.get(stream, :packetProcessCpuMsPerMegabyte),
       directOutputWriteCpuMsPerSecond: Map.get(stream, :directOutputWriteCpuMsPerSecond),
       directOutputWriteCpuMsPerPacket: Map.get(stream, :directOutputWriteCpuMsPerPacket),
       directOutputWriteBytesPerSecond: Map.get(stream, :directOutputWriteBytesPerSecond)
@@ -1377,6 +1423,7 @@ defmodule SesameDvr.IngestProfiler do
     |> Map.take([
       :cpuPercent,
       :packetsPerSecond,
+      :inputBytesPerSecond,
       :inputReadMsPerSecond,
       :inputReadCpuMsPerSecond,
       :packetProcessCpuMsPerSecond,
@@ -1405,14 +1452,21 @@ defmodule SesameDvr.IngestProfiler do
       input_read_cpu = Map.get(entry, :inputReadCpuMsPerSecond)
       input_read = Map.get(entry, :inputReadMsPerSecond)
       packets = Map.get(entry, :packetsPerSecond)
+      bytes = Map.get(entry, :inputBytesPerSecond)
 
       entry =
         entry
         |> Map.put(:inputReadCpuRatio, ratio_from_rates(input_read_cpu, input_read))
         |> Map.put(:inputReadCpuMsPerPacket, avg_from_rates(input_read_cpu, packets))
+        |> Map.put(:avgInputPacketBytes, avg_from_rates(bytes, packets))
+        |> Map.put(:inputReadCpuMsPerMegabyte, avg_ms_per_megabyte(input_read_cpu, bytes))
         |> Map.put(
           :packetProcessCpuMsPerPacket,
           avg_from_rates(Map.get(entry, :packetProcessCpuMsPerSecond), packets)
+        )
+        |> Map.put(
+          :packetProcessCpuMsPerMegabyte,
+          avg_ms_per_megabyte(Map.get(entry, :packetProcessCpuMsPerSecond), bytes)
         )
         |> Map.put(
           :directOutputWriteCpuMsPerPacket,
@@ -1432,7 +1486,11 @@ defmodule SesameDvr.IngestProfiler do
       by_source:
         samples
         |> Enum.map(fn sample ->
-          {sample.source_id, %{cpu_time_jiffies: sample.cpu_time_jiffies, stats: sample.stats}}
+          {sample.source_id,
+           %{
+             cpu_time_jiffies: sample.cpu_time_jiffies,
+             stats: Map.delete(sample.stats, :metadata)
+           }}
         end)
         |> Map.new()
     }
@@ -1526,6 +1584,13 @@ defmodule SesameDvr.IngestProfiler do
   end
 
   defp avg_from_rates(_wait_ms_per_second, _requests_per_second), do: nil
+
+  defp avg_ms_per_megabyte(ms_per_second, bytes_per_second)
+       when is_number(ms_per_second) and is_number(bytes_per_second) and bytes_per_second > 0 do
+    ms_per_second / (bytes_per_second / 1_048_576)
+  end
+
+  defp avg_ms_per_megabyte(_ms_per_second, _bytes_per_second), do: nil
 
   defp ratio_from_rates(part, total) when is_number(part) and is_number(total) and total > 0 do
     part / total
@@ -1625,6 +1690,7 @@ defmodule SesameDvr.IngestProfiler do
       timestampAnchorBacked: get_stat(stats, :timestampAnchorBacked) == true,
       timestampNormalize: get_stat(stats, :timestampNormalize) == true,
       packetsTotal: stat_int(stats, :packetsTotal),
+      bytesIn: stat_int(stats, :bytesIn),
       videoPackets: stat_int(stats, :videoPackets),
       audioPackets: stat_int(stats, :audioPackets),
       skippedPackets: stat_int(stats, :skippedPackets),
@@ -1673,11 +1739,102 @@ defmodule SesameDvr.IngestProfiler do
       directMp4PatchNs: stat_int(stats, :directMp4PatchNs),
       directRenameNs: stat_int(stats, :directRenameNs),
       finishNs: stat_int(stats, :finishNs),
-      lastPacketUnixMs: positive_int(get_stat(stats, :lastPacketUnixMs))
+      lastPacketUnixMs: positive_int(get_stat(stats, :lastPacketUnixMs)),
+      metadata: normalize_metadata(get_stat(stats, :metadata))
     }
   end
 
   defp normalize_stats(_stats), do: normalize_stats(%{})
+
+  defp normalize_metadata(%{} = metadata) do
+    %{
+      streams: metadata |> metadata_value([:streams, "streams"]) |> normalize_metadata_streams(),
+      format: metadata |> metadata_value([:format, "format"]) |> normalize_metadata_format()
+    }
+  end
+
+  defp normalize_metadata(_metadata), do: %{streams: [], format: %{}}
+
+  defp normalize_metadata_streams(streams) when is_list(streams) do
+    streams
+    |> Enum.map(&normalize_metadata_stream/1)
+    |> Enum.reject(&(&1 == %{}))
+  end
+
+  defp normalize_metadata_streams(_streams), do: []
+
+  defp normalize_metadata_stream(%{} = stream) do
+    %{
+      codec_type:
+        stream
+        |> metadata_value([:codec_type, "codec_type", :codecType, "codecType"])
+        |> blank_to_nil(),
+      codec_name:
+        stream
+        |> metadata_value([:codec_name, "codec_name", :codecName, "codecName"])
+        |> blank_to_nil(),
+      width: stream |> metadata_value([:width, "width"]) |> positive_int(),
+      height: stream |> metadata_value([:height, "height"]) |> positive_int(),
+      avg_frame_rate:
+        stream
+        |> metadata_value([:avg_frame_rate, "avg_frame_rate", :avgFrameRate, "avgFrameRate"])
+        |> blank_to_nil(),
+      r_frame_rate:
+        stream
+        |> metadata_value([:r_frame_rate, "r_frame_rate", :rFrameRate, "rFrameRate"])
+        |> blank_to_nil(),
+      bit_rate:
+        stream |> metadata_value([:bit_rate, "bit_rate", :bitRate, "bitRate"]) |> positive_int()
+    }
+    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+    |> Map.new()
+  end
+
+  defp normalize_metadata_stream(_stream), do: %{}
+
+  defp normalize_metadata_format(%{} = format) do
+    case format
+         |> metadata_value([:bit_rate, "bit_rate", :bitRate, "bitRate"])
+         |> positive_int() do
+      nil -> %{}
+      bit_rate -> %{bit_rate: bit_rate}
+    end
+  end
+
+  defp normalize_metadata_format(_format), do: %{}
+
+  defp primary_video_metadata(%{metadata: %{streams: streams, format: format}})
+       when is_list(streams) and is_map(format) do
+    case Enum.find(streams, &(Map.get(&1, :codec_type) == "video")) do
+      nil ->
+        %{}
+
+      stream ->
+        %{
+          videoCodec: Map.get(stream, :codec_name),
+          videoWidth: Map.get(stream, :width),
+          videoHeight: Map.get(stream, :height),
+          videoFps:
+            frame_rate(Map.get(stream, :avg_frame_rate) || Map.get(stream, :r_frame_rate)),
+          videoBitRate: Map.get(stream, :bit_rate),
+          inputFormatBitRate: Map.get(format, :bit_rate)
+        }
+        |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+        |> Map.new()
+    end
+  end
+
+  defp primary_video_metadata(_stats), do: %{}
+
+  defp metadata_value(map, keys) when is_map(map) and is_list(keys),
+    do: Enum.find_value(keys, &metadata_value(map, &1))
+
+  defp metadata_value(map, key) when is_map(map) and is_atom(key) do
+    Map.get(map, key) || Map.get(map, Atom.to_string(key))
+  end
+
+  defp metadata_value(map, key) when is_map(map) and is_binary(key), do: Map.get(map, key)
+  defp metadata_value(_map, _key), do: nil
 
   defp stat_int(stats, key) do
     case get_stat(stats, key) do
@@ -1728,6 +1885,15 @@ defmodule SesameDvr.IngestProfiler do
   defp positive_int(value) when is_integer(value) and value > 0, do: value
   defp positive_int(_value), do: nil
 
+  defp blank_to_nil(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp blank_to_nil(_value), do: nil
+
   defp parse_int(value) when is_binary(value) do
     case Integer.parse(value) do
       {int, _rest} -> int
@@ -1737,6 +1903,30 @@ defmodule SesameDvr.IngestProfiler do
 
   defp parse_int(value) when is_integer(value), do: value
   defp parse_int(_value), do: nil
+
+  defp frame_rate(value) when is_binary(value) do
+    value = String.trim(value)
+
+    case String.split(value, "/", parts: 2) do
+      [num, den] ->
+        with {num, ""} <- Float.parse(num),
+             {den, ""} <- Float.parse(den),
+             true <- den > 0 do
+          num / den
+        else
+          _other -> nil
+        end
+
+      [decimal] ->
+        case Float.parse(decimal) do
+          {rate, ""} when rate > 0 -> rate
+          _other -> nil
+        end
+    end
+  end
+
+  defp frame_rate(value) when is_number(value) and value > 0, do: value
+  defp frame_rate(_value), do: nil
 
   defp sort_key(row) do
     {
