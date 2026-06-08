@@ -3882,11 +3882,13 @@
       const packets = numberOrNull(item.packetsPerSecond);
       const bytes = numberOrNull(item.directOutputWriteBytesPerSecond);
       const ratio = numberOrNull(item.inputReadCpuRatio);
+      const readCpuPerPacket = numberOrNull(item.inputReadCpuMsPerPacket);
 
       if (readCpu != null) parts.push(`readCPU ${formatMsPerSecond(readCpu)}`);
       if (processCpu != null) parts.push(`procCPU ${formatMsPerSecond(processCpu)}`);
       if (writeCpu != null) parts.push(`writeCPU ${formatMsPerSecond(writeCpu)}`);
       if (packets != null) parts.push(`${formatNumber(packets)} pkt/s`);
+      if (readCpuPerPacket != null) parts.push(`readCPU/pkt ${formatNumber(readCpuPerPacket)} ms`);
       if (bytes != null) parts.push(formatRate(bytes));
       if (ratio != null) parts.push(`read cpu/wall ${formatPercent(ratio * 100)}`);
 
@@ -3957,8 +3959,14 @@
     if (row.sourceScheme) parts.push(`src ${row.sourceScheme}`);
     if (row.rtspTransport) parts.push(`rtsp ${row.rtspTransport}`);
 
+    const readCpuPerPacket = numberOrNull(row.inputReadCpuMsPerPacket);
+    const processCpuPerPacket = numberOrNull(row.packetProcessCpuMsPerPacket);
+    const writeCpuPerPacket = numberOrNull(row.directOutputWriteCpuMsPerPacket);
     const uptime = numberOrNull(row.ffmpegUptimeSeconds);
     const idleMs = numberOrNull(row.inputIdleMs);
+    if (readCpuPerPacket != null) parts.push(`readCPU/pkt ${formatNumber(readCpuPerPacket)} ms`);
+    if (processCpuPerPacket != null) parts.push(`procCPU/pkt ${formatNumber(processCpuPerPacket)} ms`);
+    if (writeCpuPerPacket != null) parts.push(`writeCPU/pkt ${formatNumber(writeCpuPerPacket)} ms`);
     if (uptime != null) parts.push(`up ${formatDurationMsShort(uptime * 1000)}`);
     if (idleMs != null) parts.push(`idle ${formatDurationMsShort(idleMs)}`);
 

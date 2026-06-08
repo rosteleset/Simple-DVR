@@ -450,6 +450,9 @@ defmodule SesameDvr.IngestProfiler do
     packet_process_cpu_ms_per_second =
       stage_rate(stats, previous_stats, :packetProcessThreadCpuNs, elapsed_seconds)
 
+    packets_per_second =
+      counter_rate(stats.packetsTotal, Map.get(previous_stats, :packetsTotal), elapsed_seconds)
+
     direct_mux_single_stream_ms_per_second =
       stage_rate(stats, previous_stats, :directMuxSingleStreamNs, elapsed_seconds)
 
@@ -483,8 +486,7 @@ defmodule SesameDvr.IngestProfiler do
       packetDelta: packet_delta,
       stageSampleState: stage_sample_state(rates_ready, packet_delta),
       packetsTotal: stats.packetsTotal,
-      packetsPerSecond:
-        counter_rate(stats.packetsTotal, Map.get(previous_stats, :packetsTotal), elapsed_seconds),
+      packetsPerSecond: packets_per_second,
       videoPacketsPerSecond:
         counter_rate(stats.videoPackets, Map.get(previous_stats, :videoPackets), elapsed_seconds),
       audioPacketsPerSecond:
@@ -498,10 +500,13 @@ defmodule SesameDvr.IngestProfiler do
       inputReadMsPerSecond: input_read_ms_per_second,
       inputReadCpuMsPerSecond: input_read_cpu_ms_per_second,
       inputReadCpuRatio: ratio_from_rates(input_read_cpu_ms_per_second, input_read_ms_per_second),
+      inputReadCpuMsPerPacket: avg_from_rates(input_read_cpu_ms_per_second, packets_per_second),
       packetProcessMsPerSecond: packet_process_ms_per_second,
       packetProcessCpuMsPerSecond: packet_process_cpu_ms_per_second,
       packetProcessCpuRatio:
         ratio_from_rates(packet_process_cpu_ms_per_second, packet_process_ms_per_second),
+      packetProcessCpuMsPerPacket:
+        avg_from_rates(packet_process_cpu_ms_per_second, packets_per_second),
       timestampNormalizeMsPerSecond:
         ns_rate(
           stats.timestampNormalizeNs,
@@ -592,6 +597,8 @@ defmodule SesameDvr.IngestProfiler do
       directOutputWriteCpuMsPerSecond: direct_output_write_cpu_ms_per_second,
       directOutputWriteCpuRatio:
         ratio_from_rates(direct_output_write_cpu_ms_per_second, direct_output_write_ms_per_second),
+      directOutputWriteCpuMsPerPacket:
+        avg_from_rates(direct_output_write_cpu_ms_per_second, packets_per_second),
       directOutputWriteCpuProfileEnabled: stats.directOutputWriteCpuProfileEnabled == true,
       directMuxSingleStreamMsPerSecond: direct_mux_single_stream_ms_per_second,
       directMuxSingleStreamCpuMsPerSecond: direct_mux_single_stream_cpu_ms_per_second,
@@ -1190,8 +1197,10 @@ defmodule SesameDvr.IngestProfiler do
       packetsPerSecond: metric_stats(streams, :packetsPerSecond),
       inputReadMsPerSecond: metric_stats(streams, :inputReadMsPerSecond),
       inputReadCpuMsPerSecond: metric_stats(streams, :inputReadCpuMsPerSecond),
+      inputReadCpuMsPerPacket: metric_stats(streams, :inputReadCpuMsPerPacket),
       packetProcessMsPerSecond: metric_stats(streams, :packetProcessMsPerSecond),
       packetProcessCpuMsPerSecond: metric_stats(streams, :packetProcessCpuMsPerSecond),
+      packetProcessCpuMsPerPacket: metric_stats(streams, :packetProcessCpuMsPerPacket),
       archiveTargetWaitMsPerSecond: metric_stats(streams, :archiveTargetWaitMsPerSecond),
       directSegmentMsPerSecond:
         metric_stats(streams, [:directSegmentOpenMsPerSecond, :directSegmentCloseMsPerSecond]),
@@ -1200,6 +1209,7 @@ defmodule SesameDvr.IngestProfiler do
       directOutputWriteAvgBytes: metric_stats(streams, :directOutputWriteAvgBytes),
       directOutputWriteCpuMsPerSecond: metric_stats(streams, :directOutputWriteCpuMsPerSecond),
       directOutputWriteCpuRatio: metric_stats(streams, :directOutputWriteCpuRatio),
+      directOutputWriteCpuMsPerPacket: metric_stats(streams, :directOutputWriteCpuMsPerPacket),
       directMuxSingleStreamCpuMsPerSecond:
         metric_stats(streams, :directMuxSingleStreamCpuMsPerSecond),
       directMuxFastMultiStreamCpuMsPerSecond:
@@ -1337,8 +1347,11 @@ defmodule SesameDvr.IngestProfiler do
       packetsPerSecond: Map.get(stream, :packetsPerSecond),
       inputReadMsPerSecond: Map.get(stream, :inputReadMsPerSecond),
       inputReadCpuMsPerSecond: Map.get(stream, :inputReadCpuMsPerSecond),
+      inputReadCpuMsPerPacket: Map.get(stream, :inputReadCpuMsPerPacket),
       packetProcessCpuMsPerSecond: Map.get(stream, :packetProcessCpuMsPerSecond),
+      packetProcessCpuMsPerPacket: Map.get(stream, :packetProcessCpuMsPerPacket),
       directOutputWriteCpuMsPerSecond: Map.get(stream, :directOutputWriteCpuMsPerSecond),
+      directOutputWriteCpuMsPerPacket: Map.get(stream, :directOutputWriteCpuMsPerPacket),
       directOutputWriteBytesPerSecond: Map.get(stream, :directOutputWriteBytesPerSecond)
     }
   end
@@ -1391,8 +1404,22 @@ defmodule SesameDvr.IngestProfiler do
     Map.new(breakdown, fn {group, entry} ->
       input_read_cpu = Map.get(entry, :inputReadCpuMsPerSecond)
       input_read = Map.get(entry, :inputReadMsPerSecond)
+      packets = Map.get(entry, :packetsPerSecond)
 
-      {group, Map.put(entry, :inputReadCpuRatio, ratio_from_rates(input_read_cpu, input_read))}
+      entry =
+        entry
+        |> Map.put(:inputReadCpuRatio, ratio_from_rates(input_read_cpu, input_read))
+        |> Map.put(:inputReadCpuMsPerPacket, avg_from_rates(input_read_cpu, packets))
+        |> Map.put(
+          :packetProcessCpuMsPerPacket,
+          avg_from_rates(Map.get(entry, :packetProcessCpuMsPerSecond), packets)
+        )
+        |> Map.put(
+          :directOutputWriteCpuMsPerPacket,
+          avg_from_rates(Map.get(entry, :directOutputWriteCpuMsPerSecond), packets)
+        )
+
+      {group, entry}
     end)
   end
 
