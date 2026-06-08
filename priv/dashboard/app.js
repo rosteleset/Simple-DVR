@@ -3678,6 +3678,11 @@
         detail: breakdownStageDetail(summary.rtspTransportBreakdown)
       },
       {
+        label: "Video profiles",
+        value: videoProfileSummaryValue(summary.videoProfileBreakdown),
+        detail: breakdownStageDetail(summary.videoProfileBreakdown)
+      },
+      {
         label: "Packet stage",
         value: formatAverageStat(packetStageStats, formatMsPerSecond),
         detail: statRangeDetail(packetStageStats, formatMsPerSecond)
@@ -3917,6 +3922,12 @@
     return entries.slice(0, 3).map(([key, item]) => `${key} ${formatCount(item.streams || item)}`).join(" · ");
   }
 
+  function videoProfileSummaryValue(breakdown) {
+    const entries = breakdownEntriesByPressure(breakdown);
+    if (entries.length === 0) return "-";
+    return entries.slice(0, 3).map(([key, item]) => `${key} ${formatCount(item.streams || 0)}`).join(" · ");
+  }
+
   function breakdownStageDetail(breakdown) {
     const entries = breakdownEntries(breakdown);
     if (entries.length === 0) return "-";
@@ -3963,6 +3974,20 @@
         if (leftStreams !== rightStreams) return rightStreams - leftStreams;
         return String(left[0]).localeCompare(String(right[0]));
       });
+  }
+
+  function breakdownEntriesByPressure(breakdown) {
+    return breakdownEntries(breakdown).sort((left, right) => {
+      const leftCpu = numberOrNull(left[1].inputReadCpuMsPerSecond) || 0;
+      const rightCpu = numberOrNull(right[1].inputReadCpuMsPerSecond) || 0;
+      if (leftCpu !== rightCpu) return rightCpu - leftCpu;
+
+      const leftStreams = numberOrNull(left[1].streams) || 0;
+      const rightStreams = numberOrNull(right[1].streams) || 0;
+      if (leftStreams !== rightStreams) return rightStreams - leftStreams;
+
+      return String(left[0]).localeCompare(String(right[0]));
+    });
   }
 
   function directWriteSummaryDetail(summary) {
