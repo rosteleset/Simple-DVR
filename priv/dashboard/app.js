@@ -3658,6 +3658,11 @@
       },
       { label: "Running", value: summary.runningStreams || 0, detail: `${summary.sampledCpuStreams || 0} with CPU sample` },
       {
+        label: "Lifecycle",
+        value: ingestLifecycleValue(summary),
+        detail: ingestLifecycleDetail(summary)
+      },
+      {
         label: "Packets",
         value: formatAverageStat(packetStats, (value) => `${formatNumber(value)}/s`),
         detail: statRangeDetail(packetStats, (value) => `${formatNumber(value)}/s`)
@@ -3782,6 +3787,30 @@
 
     const range = statRangeDetail(inputByteStats, formatRate);
     if (range && range !== "-") parts.push(range);
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function ingestLifecycleValue(summary) {
+    if (!summary) return "-";
+    const recent1m = numberOrNull(summary.recentFfmpegStarts1m);
+    const recent5m = numberOrNull(summary.recentFfmpegStarts5m);
+    if (recent1m == null && recent5m == null) return "-";
+    return `${formatCount(recent1m || 0)} <1m · ${formatCount(recent5m || 0)} <5m`;
+  }
+
+  function ingestLifecycleDetail(summary) {
+    if (!summary) return "-";
+    const parts = [];
+    const recent15m = numberOrNull(summary.recentFfmpegStarts15m);
+    const minUptime = numberOrNull(summary.ffmpegUptimeMinSeconds);
+    const avgUptime = numberOrNull(summary.ffmpegUptimeAvgSeconds);
+    const maxUptime = numberOrNull(summary.ffmpegUptimeMaxSeconds);
+
+    if (recent15m != null) parts.push(`${formatCount(recent15m)} <15m`);
+    if (minUptime != null) parts.push(`min ${formatDurationMsShort(minUptime * 1000)}`);
+    if (avgUptime != null) parts.push(`avg ${formatDurationMsShort(avgUptime * 1000)}`);
+    if (maxUptime != null) parts.push(`max ${formatDurationMsShort(maxUptime * 1000)}`);
 
     return parts.length > 0 ? parts.join(" · ") : "-";
   }

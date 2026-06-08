@@ -570,6 +570,59 @@ defmodule SesameDvr.IngestProfilerTest do
     assert segment_avg < segment_max
   end
 
+  test "summarizes recent native ingest starts from ffmpeg uptime" do
+    cameras = [
+      %Camera{
+        name: "ingest_profile_recent_start_a_#{System.unique_integer([:positive])}",
+        source: "rtsp://example.invalid/profile-recent-start-a"
+      },
+      %Camera{
+        name: "ingest_profile_recent_start_b_#{System.unique_integer([:positive])}",
+        source: "rtsp://example.invalid/profile-recent-start-b"
+      }
+    ]
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      Enum.each(cameras, &RuntimeState.clear_status(&1.name))
+      :persistent_term.erase({IngestProfiler, :usage_cache})
+      :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
+      :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
+      :persistent_term.erase({IngestProfiler, :usage_aggregate_cpu_cache})
+    end)
+
+    :sys.replace_state(Store, fn _state -> %Config{cameras: cameras} end)
+
+    now = System.system_time(:second)
+
+    RuntimeState.put_status(Enum.at(cameras, 0).name, %{
+      enabled: true,
+      running: true,
+      ingest_producer: "ffmpeg_nif",
+      ffmpeg_started_at_unix: now - 30,
+      ingest_stats: %{packetsTotal: 10}
+    })
+
+    RuntimeState.put_status(Enum.at(cameras, 1).name, %{
+      enabled: true,
+      running: true,
+      ingest_producer: "ffmpeg_nif",
+      ffmpeg_started_at_unix: now - 600,
+      ingest_stats: %{packetsTotal: 20}
+    })
+
+    profile = IngestProfiler.profile(include_cpu: false, limit: 1)
+
+    assert profile.summary.recentFfmpegStarts1m == 1
+    assert profile.summary.recentFfmpegStarts5m == 1
+    assert profile.summary.recentFfmpegStarts15m == 2
+    assert_in_delta profile.summary.ffmpegUptimeMinSeconds, 30, 2
+    assert_in_delta profile.summary.ffmpegUptimeAvgSeconds, 315, 2
+    assert_in_delta profile.summary.ffmpegUptimeMaxSeconds, 600, 2
+  end
+
   test "can collect summary without per-stream proc cpu reads" do
     camera = %Camera{
       name: "ingest_profile_no_cpu_cam_#{System.unique_integer([:positive])}",

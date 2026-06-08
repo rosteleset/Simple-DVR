@@ -898,6 +898,12 @@ defmodule SesameDvr.IngestProfiler do
   defp summary_map(totals) do
     %{
       runningStreams: totals.runningStreams,
+      ffmpegUptimeMinSeconds: uptime_min(totals),
+      ffmpegUptimeMaxSeconds: uptime_max(totals),
+      ffmpegUptimeAvgSeconds: uptime_avg(totals),
+      recentFfmpegStarts1m: totals.recentFfmpegStarts1m,
+      recentFfmpegStarts5m: totals.recentFfmpegStarts5m,
+      recentFfmpegStarts15m: totals.recentFfmpegStarts15m,
       sampledCpuStreams: totals.sampledCpuStreams,
       nativeThreadStreams: totals.nativeThreadStreams,
       processStreams: totals.processStreams,
@@ -1132,6 +1138,13 @@ defmodule SesameDvr.IngestProfiler do
   defp base_summary_totals do
     %{
       runningStreams: 0,
+      ffmpegUptimeCount: 0,
+      ffmpegUptimeTotalSeconds: 0,
+      ffmpegUptimeMinSeconds: nil,
+      ffmpegUptimeMaxSeconds: nil,
+      recentFfmpegStarts1m: 0,
+      recentFfmpegStarts5m: 0,
+      recentFfmpegStarts15m: 0,
       sampledCpuStreams: 0,
       nativeThreadStreams: 0,
       processStreams: 0,
@@ -1204,7 +1217,28 @@ defmodule SesameDvr.IngestProfiler do
     |> add_direct_mp4_fragment_mode(sample)
     |> add_rtsp_transport(sample)
     |> add_source_scheme(sample)
+    |> add_ffmpeg_uptime(sample.ffmpeg_uptime_seconds)
   end
+
+  defp add_ffmpeg_uptime(totals, uptime_seconds)
+       when is_number(uptime_seconds) and uptime_seconds >= 0 do
+    totals
+    |> Map.update!(:ffmpegUptimeCount, &(&1 + 1))
+    |> Map.update!(:ffmpegUptimeTotalSeconds, &(&1 + uptime_seconds))
+    |> Map.update!(:ffmpegUptimeMinSeconds, fn
+      nil -> uptime_seconds
+      current -> min(current, uptime_seconds)
+    end)
+    |> Map.update!(:ffmpegUptimeMaxSeconds, fn
+      nil -> uptime_seconds
+      current -> max(current, uptime_seconds)
+    end)
+    |> maybe_increment(:recentFfmpegStarts1m, uptime_seconds < 60)
+    |> maybe_increment(:recentFfmpegStarts5m, uptime_seconds < 300)
+    |> maybe_increment(:recentFfmpegStarts15m, uptime_seconds < 900)
+  end
+
+  defp add_ffmpeg_uptime(totals, _uptime_seconds), do: totals
 
   defp add_cpu_by_source_kind(totals, "native_thread", cpu_percent),
     do: add_total(totals, :nativeThreadCpuPercent, cpu_percent)
@@ -1228,6 +1262,18 @@ defmodule SesameDvr.IngestProfiler do
     do: Map.update!(totals, key, &max(&1, value))
 
   defp add_max(totals, _key, _value), do: totals
+
+  defp uptime_min(%{ffmpegUptimeMinSeconds: value}) when is_number(value), do: value
+  defp uptime_min(_totals), do: nil
+
+  defp uptime_max(%{ffmpegUptimeMaxSeconds: value}) when is_number(value), do: value
+  defp uptime_max(_totals), do: nil
+
+  defp uptime_avg(%{ffmpegUptimeCount: count, ffmpegUptimeTotalSeconds: total})
+       when is_integer(count) and count > 0 and is_number(total),
+       do: total / count
+
+  defp uptime_avg(_totals), do: nil
 
   defp stream_stats_from_streams(streams) when is_list(streams) do
     %{
