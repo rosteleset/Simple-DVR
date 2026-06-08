@@ -50,6 +50,7 @@ UPDATE_PRE_STOP_DRAIN="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN:-1}"
 UPDATE_PRE_STOP_DRAIN_REQUIRED="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_REQUIRED:-0}"
 UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS:-3600}"
 UPDATE_PRE_STOP_DRAIN_POLL_SECONDS="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_POLL_SECONDS:-2}"
+UPDATE_PRE_STOP_DRAIN_FLUSH_TIMEOUT_SECONDS="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_FLUSH_TIMEOUT_SECONDS:-60}"
 UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY="${SESAME_DVR_UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY:-32}"
 INSTALLER_ARGS=()
 PUBLISH_SERVICE_MODE="auto"
@@ -120,6 +121,9 @@ Options:
                                 Default: $UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS
   --pre-stop-drain-poll SECS    Queue polling interval while draining.
                                 Default: $UPDATE_PRE_STOP_DRAIN_POLL_SECONDS
+  --pre-stop-drain-flush-timeout SECS
+                                Per-flush RPC timeout while draining.
+                                Default: $UPDATE_PRE_STOP_DRAIN_FLUSH_TIMEOUT_SECONDS
   --pre-stop-runtime-stop-concurrency N
                                 Max camera runtimes stopped concurrently.
                                 Default: $UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY
@@ -570,6 +574,11 @@ while [[ $# -gt 0 ]]; do
     --pre-stop-drain-poll)
       require_arg "$1" "${2:-}"
       UPDATE_PRE_STOP_DRAIN_POLL_SECONDS="$2"
+      shift 2
+      ;;
+    --pre-stop-drain-flush-timeout)
+      require_arg "$1" "${2:-}"
+      UPDATE_PRE_STOP_DRAIN_FLUSH_TIMEOUT_SECONDS="$2"
       shift 2
       ;;
     --pre-stop-runtime-stop-concurrency)
@@ -1604,21 +1613,25 @@ drain_storage_pipeline_before_restart() {
     return 0
   fi
 
-  local timeout poll deadline now last_log stats_line flush_timeout_ms flush_result
+  local timeout poll flush_timeout deadline now last_log stats_line flush_timeout_ms flush_result
   local runtime_active target_mailbox commit_pending archive_pending archive_catalog_pending
   local archive_catalog_active delete_pending index_pending camera_pending camera_active
   local volume_pending planner_running status
   timeout="$(nonnegative_integer_or_default "$UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS" 3600)"
   poll="$(nonnegative_integer_or_default "$UPDATE_PRE_STOP_DRAIN_POLL_SECONDS" 2)"
+  flush_timeout="$(nonnegative_integer_or_default "$UPDATE_PRE_STOP_DRAIN_FLUSH_TIMEOUT_SECONDS" 60)"
   if [[ "$poll" -lt 1 ]]; then
     poll=1
   fi
-  flush_timeout_ms=$((poll * 1000))
+  if [[ "$flush_timeout" -lt 5 ]]; then
+    flush_timeout=5
+  fi
+  flush_timeout_ms=$((flush_timeout * 1000))
   if [[ "$flush_timeout_ms" -lt 5000 ]]; then
     flush_timeout_ms=5000
   fi
-  if [[ "$flush_timeout_ms" -gt 60000 ]]; then
-    flush_timeout_ms=60000
+  if [[ "$flush_timeout_ms" -gt 300000 ]]; then
+    flush_timeout_ms=300000
   fi
 
   write_update_stage "draining" "Stopping stream writes and suspending planners before service restart"
