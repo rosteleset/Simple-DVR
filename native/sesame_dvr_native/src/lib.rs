@@ -9335,6 +9335,7 @@ fn write_direct_archive_fast_multi_stream_packet(
         );
     }
 
+    sanitize_direct_archive_packet_for_movenc(&mut previous_packet);
     write_direct_packet_to_output(&previous_packet, octx, stats, false)
 }
 
@@ -9365,6 +9366,7 @@ fn write_direct_archive_single_stream_packet(
         if let Some(seen) = ready_streams_seen.get_mut(0) {
             *seen = true;
         }
+        sanitize_direct_archive_packet_for_movenc(&mut previous_packet);
         write_direct_packet_to_output(&previous_packet, octx, stats, false)?;
     }
 
@@ -9438,16 +9440,18 @@ fn drain_direct_archive_ready_packets(
             break;
         }
 
-        let Some(Reverse(packet)) = ready_packets.pop() else {
+        let Some(Reverse(mut packet)) = ready_packets.pop() else {
             break;
         };
+        sanitize_direct_archive_packet_for_movenc(&mut packet.packet);
         write_direct_packet_to_output(&packet.packet, octx, stats, interleaved_output)?;
     }
 
     while ready_packets.len() > DIRECT_ARCHIVE_REORDER_MAX_PACKETS {
-        let Some(Reverse(packet)) = ready_packets.pop() else {
+        let Some(Reverse(mut packet)) = ready_packets.pop() else {
             break;
         };
+        sanitize_direct_archive_packet_for_movenc(&mut packet.packet);
         write_direct_packet_to_output(&packet.packet, octx, stats, interleaved_output)?;
     }
 
@@ -9548,7 +9552,7 @@ fn flush_direct_archive_fast_packets(
     }
 
     for (mapped, pending_packet) in pending_packets.iter_mut().enumerate() {
-        if let Some(packet) = pending_packet.take() {
+        if let Some(mut packet) = pending_packet.take() {
             if !ready_packets.is_empty() {
                 push_direct_archive_ready_packet(
                     mapped,
@@ -9560,6 +9564,7 @@ fn flush_direct_archive_fast_packets(
                     ready_streams_seen,
                 );
             } else {
+                sanitize_direct_archive_packet_for_movenc(&mut packet);
                 write_direct_packet_to_output(&packet, octx, stats, false)?;
             }
         }
@@ -9625,6 +9630,30 @@ fn packet_sort_dts_us(packet: &ffmpeg::Packet, time_base: Rational) -> i64 {
     let denominator = i128::from(time_base.1).max(1);
     let value = ticks.saturating_mul(numerator).saturating_mul(1_000_000) / denominator;
     value.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+}
+
+fn sanitize_direct_archive_packet_for_movenc(packet: &mut ffmpeg::Packet) {
+    // This is the last barrier before libavformat/movenc. Earlier ingest
+    // normalization keeps ordinary RTSP jitter monotonic, but a rare malformed
+    // packet can still reach the muxer during segment flush/reorder. movenc has
+    // process-aborting asserts such as `next_dts >= 0`; because this runs inside
+    // the BEAM NIF process, never let a single stream hand it negative DTS or a
+    // negative duration.
+    let mut dts = packet.dts().or_else(|| packet.pts()).unwrap_or(0);
+    if dts < 0 {
+        dts = 0;
+    }
+
+    let mut pts = packet.pts().unwrap_or(dts);
+    if pts < dts {
+        pts = dts;
+    }
+
+    packet.set_dts(Some(dts));
+    packet.set_pts(Some(pts));
+    if packet.duration() < 0 {
+        packet.set_duration(0);
+    }
 }
 
 fn flush_pending_packets(
@@ -11624,6 +11653,34 @@ mod tests {
         assert_eq!(packet.pts(), Some(90_000));
         assert_eq!(state.last_dts, Some(90_000));
         assert_eq!(state.last_duration, Some(90_000));
+    }
+
+    #[test]
+    fn direct_archive_movenc_guard_removes_negative_next_dts_inputs() {
+        let mut packet = Packet::empty();
+        packet.set_dts(Some(-90));
+        packet.set_pts(Some(-45));
+        packet.set_duration(-4500);
+
+        sanitize_direct_archive_packet_for_movenc(&mut packet);
+
+        assert_eq!(packet.dts(), Some(0));
+        assert_eq!(packet.pts(), Some(0));
+        assert_eq!(packet.duration(), 0);
+    }
+
+    #[test]
+    fn direct_archive_movenc_guard_keeps_pts_not_behind_dts() {
+        let mut packet = Packet::empty();
+        packet.set_dts(Some(9000));
+        packet.set_pts(Some(4500));
+        packet.set_duration(3000);
+
+        sanitize_direct_archive_packet_for_movenc(&mut packet);
+
+        assert_eq!(packet.dts(), Some(9000));
+        assert_eq!(packet.pts(), Some(9000));
+        assert_eq!(packet.duration(), 3000);
     }
 
     #[test]
