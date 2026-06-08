@@ -1234,8 +1234,44 @@ defmodule SesameDvr.RuntimeTuning do
     :exit, reason -> {:error, {:runtime_tuning_state_patch_failed, ArchiveCatalogQueue, reason}}
   end
 
+  defp apply_state_changes(DeleteQueue, changes) do
+    case Process.whereis(DeleteQueue) do
+      nil ->
+        {:error, {:runtime_tuning_process_not_running, DeleteQueue}}
+
+      _pid ->
+        stats = DeleteQueue.stats(500)
+        keys = Enum.map(changes, & &1.spec.state_key)
+
+        Enum.each(changes, fn %{spec: spec} ->
+          case Map.fetch(stats, spec.stat_key) do
+            {:ok, value} -> remember_original({:state, DeleteQueue, spec.state_key}, value)
+            :error -> :ok
+          end
+        end)
+
+        with true <- :max_workers in keys,
+             source when is_atom(source) and not is_nil(source) <-
+               delete_queue_max_workers_source(stats) do
+          remember_original(
+            {:state, DeleteQueue, :max_workers_source},
+            source
+          )
+        end
+
+        updates = Map.new(changes, fn %{spec: spec, value: value} -> {spec.state_key, value} end)
+
+        case DeleteQueue.update_runtime(updates, 10_000) do
+          :ok -> :ok
+          {:error, _reason} = error -> error
+        end
+    end
+  catch
+    :exit, reason -> {:error, {:runtime_tuning_state_patch_failed, DeleteQueue, reason}}
+  end
+
   defp apply_state_changes(server, changes)
-       when server in [DeleteQueue, Scheduler, CameraIndexMaterializer, VolumeIndexMaterializer] do
+       when server in [Scheduler, CameraIndexMaterializer, VolumeIndexMaterializer] do
     case Process.whereis(server) do
       nil ->
         {:error, {:runtime_tuning_process_not_running, server}}
@@ -1310,6 +1346,14 @@ defmodule SesameDvr.RuntimeTuning do
   end
 
   defp maybe_mark_runtime_source(state, _server, _state_key), do: state
+
+  defp delete_queue_max_workers_source(%{maxWorkersSource: source}) when is_binary(source),
+    do: String.to_atom(source)
+
+  defp delete_queue_max_workers_source(%{"maxWorkersSource" => source}) when is_binary(source),
+    do: String.to_atom(source)
+
+  defp delete_queue_max_workers_source(_stats), do: nil
 
   defp restore_env(env_name, nil), do: System.delete_env(env_name)
   defp restore_env(env_name, value) when is_binary(value), do: System.put_env(env_name, value)
