@@ -25,7 +25,9 @@ defmodule SesameDvr.RuntimeTuning do
     "max_drain_ms" => 2_000,
     "drain_interval_ms" => 15_000,
     "fast_drain_pending" => 5_000,
-    "fast_drain_interval_ms" => 3_000
+    "fast_drain_interval_ms" => 3_000,
+    "max_queued_files" => 0,
+    "max_queued_dirs" => 0
   }
 
   @state_startup_defaults %{
@@ -361,6 +363,24 @@ defmodule SesameDvr.RuntimeTuning do
       state_key: :fast_drain_interval_ms,
       stat_key: :fastDrainIntervalMs,
       apply: {:state, DeleteQueue}
+    },
+    %{
+      key: "max_queued_files",
+      label: "Max queued files",
+      type: :integer,
+      min: 0,
+      state_key: :max_queued_files,
+      stat_key: :maxQueuedFiles,
+      apply: {:state, DeleteQueue}
+    },
+    %{
+      key: "max_queued_dirs",
+      label: "Max queued dirs",
+      type: :integer,
+      min: 0,
+      state_key: :max_queued_dirs,
+      stat_key: :maxQueuedDirs,
+      apply: {:state, DeleteQueue}
     }
   ]
 
@@ -673,6 +693,10 @@ defmodule SesameDvr.RuntimeTuning do
       "Pending threshold для fast-drain cadence. Когда backlog выше порога, используется короткий interval.",
     "deleteQueue.fast_drain_interval_ms" =>
       "Интервал fast drain при большом backlog. Фактически не должен быть больше обычного drain interval.",
+    "deleteQueue.max_queued_files" =>
+      "Жесткий лимит file tasks, которые DeleteQueue может держать в queued состоянии. 0 отключает лимит.",
+    "deleteQueue.max_queued_dirs" =>
+      "Жесткий лимит dir tasks, которые DeleteQueue может держать в queued состоянии. 0 отключает лимит.",
     "archiveCatalogQueue.enabled" =>
       "Включает catalog queue flush. При выключении dirty HourIndex updates могут накапливаться и не попадать в pipeline.",
     "archiveCatalogQueue.catalog_flush_max_updates" =>

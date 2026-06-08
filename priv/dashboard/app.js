@@ -679,6 +679,7 @@
           ["Queued / active", deleteQueueQueuedActiveSplitText(deleteQueue)],
           ["Dir deletes", `${formatCount(deleteQueue.activeDirDeletes)} / ${formatCount(deleteQueue.maxActiveDirDeletes)}`],
           ["Workers", `${formatCount(deleteQueue.activeDeletes)} / ${formatCount(deleteQueue.maxWorkers)}`],
+          ["Queue limits", deleteQueueLimitsText(deleteQueue)],
           ["Throughput counters", deleteQueueThroughputText(deleteQueue)],
           ["Retries / failures", `${formatCount(deleteQueue.retries)} / ${formatCount(deleteQueue.failures)}`]
         ]
@@ -1288,6 +1289,17 @@
       queue.deletedBytesUnknownDirs != null ? `${formatCount(queue.deletedBytesUnknownDirs)} unknown-size dirs` : null,
       queue.deletedHours != null ? `${formatCount(queue.deletedHours)} hours` : null
     ].filter(Boolean).join(" · ");
+  }
+
+  function deleteQueueLimitsText(queue) {
+    const maxFiles = numberOrNull(queue.maxQueuedFiles);
+    const maxDirs = numberOrNull(queue.maxQueuedDirs);
+    return [
+      `files ${maxFiles && maxFiles > 0 ? formatCount(maxFiles) : "unlimited"}`,
+      `dirs ${maxDirs && maxDirs > 0 ? formatCount(maxDirs) : "unlimited"}`,
+      `rejected files ${formatCount(queue.rejectedFiles)}`,
+      `rejected dirs ${formatCount(queue.rejectedDirs)}`
+    ].join(" · ");
   }
 
   function deleteQueuePendingSplitText(queue) {

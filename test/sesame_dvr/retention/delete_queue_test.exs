@@ -23,6 +23,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_ACTIVE_DIRS_PER_VOLUME",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_PENDING",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_FAST_DRAIN_INTERVAL_MS",
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_QUEUED_FILES",
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_QUEUED_DIRS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_VOLUME_REFRESH_INTERVAL_MS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_COMPLETED_CACHE_TTL_MS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_COMPLETED_CACHE_MAX"
@@ -68,6 +70,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              maxActiveDirDeletes: 1,
              maxActiveDirDeletesPerVolume: 1,
              effectiveMaxDirsPerDrain: 16,
+             maxQueuedFiles: 0,
+             maxQueuedDirs: 0,
              completedCacheTtlMs: 3_600_000,
              completedCacheMax: 200_000,
              completedCacheSize: 0,
@@ -78,6 +82,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              enqueuedFiles: 0,
              enqueuedDirs: 0,
              enqueuedBytes: 0,
+             rejectedFiles: 0,
+             rejectedDirs: 0,
              deletedBytesUnknownDirs: 0,
              deletedHours: 0,
              retries: 0
@@ -588,6 +594,34 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     assert %{retentionLogicalDeletedBytes: 110, retentionLogicalDeleteTasks: 3} =
              DiskFlowMetrics.counters()
+  end
+
+  test "hard queue limits reject excess file and dir tasks" do
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_queued_files: 1,
+         max_queued_dirs: 1}
+      )
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: "/tmp/delete-queue-limit-a.fmp4"}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: "/tmp/delete-queue-limit-b.fmp4"}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: "/tmp/delete-queue-limit-a"}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: "/tmp/delete-queue-limit-b"}})
+
+    assert %{
+             pending: 2,
+             queuedFileDeletes: 1,
+             queuedDirDeletes: 1,
+             maxQueuedFiles: 1,
+             maxQueuedDirs: 1,
+             enqueuedFiles: 1,
+             enqueuedDirs: 1,
+             rejectedFiles: 1,
+             rejectedDirs: 1
+           } = GenServer.call(pid, :stats, 5_000)
   end
 
   test "uses one background delete worker per enabled storage volume" do

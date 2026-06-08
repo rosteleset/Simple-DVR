@@ -31,6 +31,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
   @default_max_active_dirs_per_volume 1
   @default_fast_drain_pending 5_000
   @default_fast_drain_interval_ms 3_000
+  @default_max_queued_files 0
+  @default_max_queued_dirs 0
   @default_volume_refresh_interval_ms 5_000
   @default_completed_cache_ttl_ms 60 * 60 * 1_000
   @default_completed_cache_max 200_000
@@ -266,6 +268,22 @@ defmodule SesameDvr.Retention.DeleteQueue do
             @default_fast_drain_interval_ms,
             1
           ),
+        max_queued_files:
+          option_int(
+            opts,
+            :max_queued_files,
+            :retention_delete_queue_max_queued_files,
+            @default_max_queued_files,
+            0
+          ),
+        max_queued_dirs:
+          option_int(
+            opts,
+            :max_queued_dirs,
+            :retention_delete_queue_max_queued_dirs,
+            @default_max_queued_dirs,
+            0
+          ),
         deleted_files: 0,
         deleted_dirs: 0,
         deleted_bytes_unknown_dirs: 0,
@@ -276,6 +294,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
         enqueued_files: 0,
         enqueued_dirs: 0,
         enqueued_bytes: 0,
+        rejected_files: 0,
+        rejected_dirs: 0,
         skipped_completed: 0,
         skipped_covered_files: 0,
         missing_dir_index_enqueues: 0,
@@ -394,6 +414,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
       drainIntervalMs: state.drain_interval_ms,
       fastDrainPending: state.fast_drain_pending,
       fastDrainIntervalMs: state.fast_drain_interval_ms,
+      maxQueuedFiles: state.max_queued_files,
+      maxQueuedDirs: state.max_queued_dirs,
       maxOpsPerDrain: state.max_ops_per_drain,
       maxDirsPerDrain: state.max_dirs_per_drain,
       maxDrainMs: state.max_drain_ms,
@@ -423,6 +445,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
       enqueuedFiles: state.enqueued_files,
       enqueuedDirs: state.enqueued_dirs,
       enqueuedBytes: state.enqueued_bytes,
+      rejectedFiles: state.rejected_files,
+      rejectedDirs: state.rejected_dirs,
       deletedFiles: state.deleted_files,
       deletedDirs: state.deleted_dirs,
       deletedBytesUnknownDirs: state.deleted_bytes_unknown_dirs,
@@ -811,41 +835,64 @@ defmodule SesameDvr.Retention.DeleteQueue do
         {tasks, metrics_delta} =
           case Map.get(state.tasks, key) do
             nil ->
-              {Map.put(state.tasks, key, task), new_task_metrics_delta(task)}
+              if queued_type_limit_exhausted?(state, type) do
+                {:rejected, 0}
+              else
+                {Map.put(state.tasks, key, task), new_task_metrics_delta(task)}
+              end
 
             existing ->
               merged = merge_task(existing, task)
               {Map.put(state.tasks, key, merged), merged_task_metrics_delta(existing, merged)}
           end
 
-        state =
-          if count_metrics? do
-            apply_enqueue_metrics(%{state | tasks: tasks}, type, metrics_delta)
-          else
-            %{state | tasks: tasks}
-          end
-          |> put_task_indexes(key)
+        if tasks == :rejected do
+          increment_rejected_task(state, type)
+        else
+          state =
+            if count_metrics? do
+              apply_enqueue_metrics(%{state | tasks: tasks}, type, metrics_delta)
+            else
+              %{state | tasks: tasks}
+            end
+            |> put_task_indexes(key)
 
-        state =
-          if MapSet.member?(state.queued_keys, key) do
-            state
-          else
-            volume_key = volume_key(task, state)
-
-            %{
+          state =
+            if MapSet.member?(state.queued_keys, key) do
               state
-              | queued_keys: MapSet.put(state.queued_keys, key),
-                task_volumes: Map.put(state.task_volumes, key, volume_key)
-            }
-            |> increment_queued_task_counts(key, volume_key)
-            |> enqueue_volume_task(volume_key, key, :back)
-          end
+            else
+              volume_key = volume_key(task, state)
 
-        if type == :dir,
-          do: drop_child_file_tasks(state, elem(key, 1), expanded?: true),
-          else: state
+              %{
+                state
+                | queued_keys: MapSet.put(state.queued_keys, key),
+                  task_volumes: Map.put(state.task_volumes, key, volume_key)
+              }
+              |> increment_queued_task_counts(key, volume_key)
+              |> enqueue_volume_task(volume_key, key, :back)
+            end
+
+          if type == :dir,
+            do: drop_child_file_tasks(state, elem(key, 1), expanded?: true),
+            else: state
+        end
     end
   end
+
+  defp queued_type_limit_exhausted?(state, :file),
+    do: positive_limit_reached?(state.max_queued_files, queued_file_count(state))
+
+  defp queued_type_limit_exhausted?(state, :dir),
+    do: positive_limit_reached?(state.max_queued_dirs, queued_dir_count(state))
+
+  defp positive_limit_reached?(limit, count)
+       when is_integer(limit) and limit > 0 and is_integer(count),
+       do: count >= limit
+
+  defp positive_limit_reached?(_limit, _count), do: false
+
+  defp increment_rejected_task(state, :file), do: Map.update!(state, :rejected_files, &(&1 + 1))
+  defp increment_rejected_task(state, :dir), do: Map.update!(state, :rejected_dirs, &(&1 + 1))
 
   defp merge_task(existing, task) do
     Map.merge(existing, task, fn
