@@ -1376,6 +1376,128 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(expired)
   end
 
+  test "directory delete queue budget limits async dir enqueue per tick", %{
+    dvr_root: dvr_root
+  } do
+    old_limit = Application.get_env(:sesame_dvr, :retention_directory_delete_queue_limit)
+
+    old_dirs = Application.get_env(:sesame_dvr, :retention_max_expired_dirs_per_camera)
+
+    Application.put_env(:sesame_dvr, :retention_directory_delete_queue_limit, 1)
+    Application.put_env(:sesame_dvr, :retention_max_expired_dirs_per_camera, 100)
+
+    on_exit(fn ->
+      restore_app_env(:retention_directory_delete_queue_limit, old_limit)
+      restore_app_env(:retention_max_expired_dirs_per_camera, old_dirs)
+      DeleteQueue.flush()
+    end)
+
+    volume_a = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+    volume_b = %Volume{id: "archive-b", root: Path.join(dvr_root, "volume-b")}
+
+    camera = %Camera{
+      name: "cam-fallback-budget",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.01
+    }
+
+    config = %Config{
+      dvr_root: dvr_root,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume_a, volume_b],
+        write_policy: %WritePolicy{type: "round_robin"}
+      }
+    }
+
+    put_store_config(config)
+
+    for volume <- [volume_a, volume_b] do
+      segments_root = Path.join(volume.root, "segments")
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:00:00Z])
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
+    end
+
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    before_stats = DeleteQueue.stats()
+
+    report =
+      cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async
+      )
+
+    after_stats = DeleteQueue.stats()
+
+    assert report.deleted_dirs == 1
+    assert report.directory_enqueue_limited > 0
+    assert report.budget_exhausted > 0
+    assert after_stats.enqueuedDirs - before_stats.enqueuedDirs == 1
+  end
+
+  test "directory delete queue budget also limits catalog-planned dirs with fallback disabled", %{
+    dvr_root: dvr_root
+  } do
+    old_limit = Application.get_env(:sesame_dvr, :retention_directory_delete_queue_limit)
+    old_dirs = Application.get_env(:sesame_dvr, :retention_max_expired_dirs_per_camera)
+
+    Application.put_env(:sesame_dvr, :retention_directory_delete_queue_limit, 1)
+    Application.put_env(:sesame_dvr, :retention_max_expired_dirs_per_camera, 100)
+
+    on_exit(fn ->
+      restore_app_env(:retention_directory_delete_queue_limit, old_limit)
+      restore_app_env(:retention_max_expired_dirs_per_camera, old_dirs)
+      DeleteQueue.flush()
+    end)
+
+    volume_a = %Volume{id: "catalog-a", root: Path.join(dvr_root, "catalog-a")}
+    volume_b = %Volume{id: "catalog-b", root: Path.join(dvr_root, "catalog-b")}
+
+    camera = %Camera{
+      name: "cam-catalog-budget",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.01
+    }
+
+    config = %Config{
+      dvr_root: dvr_root,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume_a, volume_b],
+        write_policy: %WritePolicy{type: "round_robin"}
+      }
+    }
+
+    put_store_config(config)
+
+    for volume <- [volume_a, volume_b] do
+      segments_root = Path.join(volume.root, "segments")
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:00:00Z])
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
+      assert {:ok, _index} = VolumeIndex.rebuild(volume)
+    end
+
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    before_stats = DeleteQueue.stats()
+
+    report =
+      cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async,
+        retention_filesystem_fallback_enabled: false
+      )
+
+    after_stats = DeleteQueue.stats()
+
+    assert report.filesystem_fallback_count == 0
+    assert report.deleted_dirs == 1
+    assert report.directory_enqueue_limited > 0
+    assert report.budget_exhausted > 0
+    assert after_stats.enqueuedDirs - before_stats.enqueuedDirs == 1
+  end
+
   test "queues catalog repair instead of scanning filesystem when catalog misses a camera", %{
     dvr_root: dvr_root
   } do
@@ -1505,9 +1627,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     # Keep filesystem fallback off so stale summary data cannot be "fixed" by a scan
     # while this test verifies that missing camera indexes queue catalog repair.
     report =
-      cleanup_with_report(config, now_ms,
-        retention_filesystem_fallback_enabled: false
-      )
+      cleanup_with_report(config, now_ms, retention_filesystem_fallback_enabled: false)
 
     assert File.exists?(expired)
     assert %{deleted_dirs: 0, deleted_hours: 0, hour_dir_lookup_count: 1} = report

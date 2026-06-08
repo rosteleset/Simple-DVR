@@ -59,6 +59,7 @@ defmodule SesameDvr.Retention.Cleaner do
   @default_volume_pressure_min_percent 85.0
   @default_retention_catalog_lookup_enabled true
   @default_retention_filesystem_fallback_enabled true
+  @default_retention_directory_delete_queue_limit 2_048
 
   def cleanup(dvr_root, cameras) when is_binary(dvr_root) and is_list(cameras) do
     cleanup(dvr_root, cameras, System.system_time(:millisecond))
@@ -359,6 +360,8 @@ defmodule SesameDvr.Retention.Cleaner do
     retention_catalogs = retention_catalogs_by_volume(storage_volumes, opts)
     filesystem_fallback? = retention_filesystem_fallback_enabled?(opts)
 
+    opts = put_retention_directory_delete_queue_budget(opts, storage_volumes)
+
     {report, catalog_changes} =
       Enum.reduce(
         cameras,
@@ -412,6 +415,8 @@ defmodule SesameDvr.Retention.Cleaner do
     case effective_retention_days(camera.retention_days, retention_days_limit) do
       retention_days when is_number(retention_days) ->
         retention_ms = trunc(retention_days * @day_ms)
+
+        storage_volumes = fair_retention_storage_volumes(storage_volumes, camera.name)
 
         storage_volumes
         |> cleanup_storage_camera_volumes(
@@ -912,6 +917,68 @@ defmodule SesameDvr.Retention.Cleaner do
           @default_retention_filesystem_fallback_enabled
         )
     end
+  end
+
+  defp put_retention_directory_delete_queue_budget(opts, storage_volumes) do
+    if Keyword.has_key?(opts, :retention_directory_delete_queue_budget) do
+      opts
+    else
+      Keyword.put(
+        opts,
+        :retention_directory_delete_queue_budget,
+        new_retention_directory_delete_queue_budget(storage_volumes)
+      )
+    end
+  end
+
+  defp new_retention_directory_delete_queue_budget(storage_volumes) do
+    limit =
+      RuntimeEnv.app_env_int(
+        :retention_directory_delete_queue_limit,
+        @default_retention_directory_delete_queue_limit,
+        0
+      )
+
+    if limit > 0 do
+      volume_ids =
+        storage_volumes
+        |> List.wrap()
+        |> Enum.map(&volume_id/1)
+        |> Enum.reject(&is_nil/1)
+        |> Enum.uniq()
+
+      per_volume_limit = div(limit + max(length(volume_ids), 1) - 1, max(length(volume_ids), 1))
+
+      %{
+        global: new_atomic_budget(limit),
+        per_volume:
+          Map.new(volume_ids, fn volume_id -> {volume_id, new_atomic_budget(per_volume_limit)} end)
+      }
+    else
+      :unlimited
+    end
+  end
+
+  defp new_atomic_budget(limit) do
+    budget = :atomics.new(1, [])
+    :atomics.put(budget, 1, limit)
+    budget
+  end
+
+  defp fair_retention_storage_volumes(storage_volumes, camera_name)
+       when is_list(storage_volumes) and is_binary(camera_name) do
+    rotate_list(storage_volumes, :erlang.phash2(camera_name, length(storage_volumes)))
+  end
+
+  defp fair_retention_storage_volumes(storage_volumes, _camera_name), do: storage_volumes
+
+  defp rotate_list([], _offset), do: []
+
+  defp rotate_list(list, offset) when is_list(list) and is_integer(offset) do
+    count = length(list)
+    offset = rem(max(offset, 0), count)
+    {left, right} = Enum.split(list, offset)
+    right ++ left
   end
 
   defp retention_delete_mode(opts) do
@@ -3734,6 +3801,7 @@ defmodule SesameDvr.Retention.Cleaner do
       delete_mode: retention_delete_mode(opts),
       index_flush_mode: retention_index_flush_mode(opts),
       disk_io_scheduler: Keyword.get(opts, :disk_io_scheduler, SesameDvr.DiskIoScheduler),
+      directory_delete_queue_budget: Keyword.get(opts, :retention_directory_delete_queue_budget),
       io_volume_key: nil,
       delete_queue_tasks: [],
       delete_queue_flushed?: false,
@@ -3781,6 +3849,7 @@ defmodule SesameDvr.Retention.Cleaner do
       candidate_hour_build_count: 0,
       filesystem_fallback_ms: 0,
       filesystem_fallback_count: 0,
+      directory_enqueue_limited: 0,
       hour_index_load_ms: 0,
       hour_index_load_count: 0,
       hour_index_update_ms: 0,
@@ -3838,6 +3907,7 @@ defmodule SesameDvr.Retention.Cleaner do
       candidate_hour_build_count: 0,
       filesystem_fallback_ms: 0,
       filesystem_fallback_count: 0,
+      directory_enqueue_limited: 0,
       hour_index_load_ms: 0,
       hour_index_load_count: 0,
       hour_index_update_ms: 0,
@@ -4138,6 +4208,10 @@ defmodule SesameDvr.Retention.Cleaner do
       :filesystem_fallback_count,
       Map.get(result, :filesystem_fallback_count, 0)
     )
+    |> increment_report(
+      :directory_enqueue_limited,
+      Map.get(result, :directory_enqueue_limited, 0)
+    )
     |> increment_report(:hour_index_load_ms, Map.get(result, :hour_index_load_ms, 0))
     |> increment_report(:hour_index_load_count, Map.get(result, :hour_index_load_count, 0))
     |> increment_report(:hour_index_update_ms, Map.get(result, :hour_index_update_ms, 0))
@@ -4145,6 +4219,11 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp merge_cleanup_result(report, _result), do: report
+
+  defp cleanup_budget_exhausted?(%{directory_enqueue_limited: limited})
+       when is_integer(limited) and limited > 0 do
+    true
+  end
 
   defp cleanup_budget_exhausted?(%{expired_dirs_left: dirs, expired_files_left: files}) do
     dirs <= 0 or files <= 0
@@ -4168,9 +4247,63 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp delete_expired_dir(path, result, bytes_estimate, metric) do
     if result.delete_mode == :async do
-      enqueue_delete_dir(path, result, bytes_estimate, metric)
+      case take_retention_directory_delete_queue_budget(result) do
+        :ok ->
+          enqueue_delete_dir(path, result, bytes_estimate, metric)
+
+        :exhausted ->
+          increment_result(result, :directory_enqueue_limited, 1)
+      end
     else
       delete_expired_dir_sync(path, result, bytes_estimate)
+    end
+  end
+
+  defp take_retention_directory_delete_queue_budget(
+         %{directory_delete_queue_budget: budget} = result
+       ) do
+    case budget do
+      nil ->
+        :ok
+
+      :unlimited ->
+        :ok
+
+      %{global: global, per_volume: per_volume} ->
+        volume_budget = Map.get(per_volume, Map.get(result, :io_volume_key))
+
+        case take_atomic_budget(global) do
+          :exhausted ->
+            :exhausted
+
+          :ok ->
+            case take_atomic_budget(volume_budget) do
+              :ok ->
+                :ok
+
+              :exhausted ->
+                :atomics.add(global, 1, 1)
+                :exhausted
+            end
+        end
+
+      budget ->
+        take_atomic_budget(budget)
+    end
+  end
+
+  defp take_retention_directory_delete_queue_budget(_result), do: :ok
+
+  defp take_atomic_budget(nil), do: :ok
+
+  defp take_atomic_budget(budget) do
+    case :atomics.add_get(budget, 1, -1) do
+      remaining when remaining >= 0 ->
+        :ok
+
+      _over ->
+        :atomics.add(budget, 1, 1)
+        :exhausted
     end
   end
 
@@ -4205,7 +4338,12 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp delete_expired_hour_dir(hour_key, hour_path, result, bytes_estimate \\ :unknown) do
+  defp delete_expired_hour_dir(
+         hour_key,
+         hour_path,
+         result,
+         bytes_estimate \\ :unknown
+       ) do
     before_dirs_left = result.expired_dirs_left
 
     bytes_estimate =

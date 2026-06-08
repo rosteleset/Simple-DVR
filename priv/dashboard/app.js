@@ -1239,6 +1239,9 @@
       `${formatCount(archive.deletedBytesUnknownDirs)} unknown-size dirs`,
       `${formatCount(archive.deletedHours)} hours`,
       archive.skipReason ? `skip ${archive.skipReason}` : null,
+      (numberOrNull(archive.directoryEnqueueLimited) || 0) > 0
+        ? `dir enqueue limited ${formatCount(archive.directoryEnqueueLimited)}`
+        : null,
       (numberOrNull(archive.budgetExhausted) || 0) > 0 ? `budget ${formatCount(archive.budgetExhausted)}` : null
     ].filter(Boolean).join(" · ");
   }

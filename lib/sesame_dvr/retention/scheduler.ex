@@ -602,6 +602,7 @@ defmodule SesameDvr.Retention.Scheduler do
       candidateHourBuildCount: Map.get(report, :candidate_hour_build_count, 0),
       filesystemFallbackMs: Map.get(report, :filesystem_fallback_ms, 0),
       filesystemFallbackCount: Map.get(report, :filesystem_fallback_count, 0),
+      directoryEnqueueLimited: Map.get(report, :directory_enqueue_limited, 0),
       hourIndexLoadMs: Map.get(report, :hour_index_load_ms),
       hourIndexLoadCount: Map.get(report, :hour_index_load_count),
       hourIndexUpdateMs: Map.get(report, :hour_index_update_ms),
@@ -688,6 +689,10 @@ defmodule SesameDvr.Retention.Scheduler do
       field(
         :"#{prefix}_filesystem_fallback_count",
         Map.get(report, :filesystem_fallback_count, 0)
+      ),
+      field(
+        :"#{prefix}_directory_enqueue_limited",
+        Map.get(report, :directory_enqueue_limited, 0)
       ),
       field(:"#{prefix}_hour_index_load_ms", Map.get(report, :hour_index_load_ms)),
       field(:"#{prefix}_hour_index_load_count", Map.get(report, :hour_index_load_count)),

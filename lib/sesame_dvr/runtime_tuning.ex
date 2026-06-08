@@ -204,6 +204,14 @@ defmodule SesameDvr.RuntimeTuning do
       apply: :app_env
     },
     %{
+      key: "retention_directory_delete_queue_limit",
+      label: "Directory enqueue limit",
+      type: :integer,
+      min: 0,
+      default: 2048,
+      apply: :app_env
+    },
+    %{
       key: "retention_catalog_cache_ttl_ms",
       label: "Catalog cache TTL, ms",
       type: :integer,
@@ -629,6 +637,8 @@ defmodule SesameDvr.RuntimeTuning do
       "Включает catalog-based retention lookup через индексы. Обычно это основной путь без широких filesystem scans.",
     "retentionScheduler.retention_filesystem_fallback_enabled" =>
       "Разрешает fallback к filesystem scan, если catalog lookup не дал данных. На больших nodes может быть тяжелым.",
+    "retentionScheduler.retention_directory_delete_queue_limit" =>
+      "Глобальный лимит directory delete tasks, которые retention может поставить в DeleteQueue за один tick. Лимит распределяется по volumes; 0 отключает лимит.",
     "retentionScheduler.retention_catalog_cache_ttl_ms" =>
       "TTL volume/hour catalog cache entries в retention cleaner. Больше TTL снижает disk/index reads между ticks.",
     "retentionScheduler.retention_catalog_camera_cache_ttl_ms" =>
