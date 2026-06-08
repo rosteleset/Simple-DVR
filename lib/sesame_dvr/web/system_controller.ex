@@ -764,7 +764,12 @@ defmodule SesameDvr.Web.SystemController do
       include_retention_details:
         debug? or truthy?(params["retentionDetails"]) or
           truthy?(params["includeRetentionDetails"]) or
-          truthy?(params["include_retention_details"])
+          truthy?(params["include_retention_details"]),
+      include_write_queue_details:
+        debug? or truthy?(params["detail"]) or truthy?(params["details"]) or
+          truthy?(params["writeQueueDetails"]) or
+          truthy?(params["includeWriteQueueDetails"]) or
+          truthy?(params["include_write_queue_details"])
     ]
   end
 

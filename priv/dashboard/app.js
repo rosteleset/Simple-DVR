@@ -1,10 +1,16 @@
 (() => {
   const MANAGEMENT_TOKEN_KEY = "sesame-dvr-token";
+  const STATUS_SNAPSHOT_URL = "/api/system/status?noOsProcesses=true&cacheTtlMs=10000&writeQueueDetails=false";
 
   const state = {
     previous: null,
     history: null,
     timer: null,
+    dashboardRefresh: {
+      loading: false,
+      controller: null,
+      id: 0
+    },
     refreshMs: 10000,
     dashboardMode: "charts",
     historyRange: "1h",
@@ -211,8 +217,10 @@
     return headers;
   }
 
-  async function api(path) {
-    const response = await fetch(path, { headers: apiHeaders() });
+  async function api(path, options = {}) {
+    const fetchOptions = { headers: apiHeaders() };
+    if (options.signal) fetchOptions.signal = options.signal;
+    const response = await fetch(path, fetchOptions);
     const text = await response.text();
     let body = text;
     try {
@@ -227,17 +235,17 @@
     return body;
   }
 
-  async function loadStatus() {
+  async function loadStatus(options = {}) {
     // This view refreshes every 10s; keep the regular polling path away from
     // full /proc scans and per-stream CPU walks on 800-1000 active ingests.
     const [snapshot, storageResponse] = await Promise.all([
-      api("/api/system/status?noOsProcesses=true&cacheTtlMs=10000"),
-      api("/api/storage/volumes").catch((error) => ({ storage: { error: error.message || String(error) } }))
+      api(STATUS_SNAPSHOT_URL, options),
+      api("/api/storage/volumes", options).catch((error) => ({ storage: { error: error.message || String(error) } }))
     ]);
     applyUiFeatures(snapshot);
     let ingestResponse = null;
     if (debugDiagnosticsEnabled(snapshot)) {
-      ingestResponse = await api("/api/system/ingest_profile?limit=50&cpu=cached&cpuSampleIntervalMs=10000").catch((error) => ({
+      ingestResponse = await api("/api/system/ingest_profile?limit=50&cpu=cached&cpuSampleIntervalMs=10000", options).catch((error) => ({
         ingestProfile: { error: error.message || String(error) }
       }));
     }
@@ -253,11 +261,11 @@
     els.updatedAt.textContent = formatDateTime(snapshot.collectedAt);
   }
 
-  async function loadHistory() {
+  async function loadHistory(options = {}) {
     const [data, storageResponse, statusResponse] = await Promise.all([
-      api(`/api/system/history?range=${encodeURIComponent(state.historyRange)}`),
-      loadStorageVolumesCached().catch((error) => ({ storage: { error: error.message || String(error) } })),
-      api("/api/system/status?noOsProcesses=true&cacheTtlMs=10000").catch((error) => ({
+      api(`/api/system/history?range=${encodeURIComponent(state.historyRange)}`, options),
+      loadStorageVolumesCached(60_000, options).catch((error) => ({ storage: { error: error.message || String(error) } })),
+      api(STATUS_SNAPSHOT_URL, options).catch((error) => ({
         statusError: error.message || String(error)
       }))
     ]);
@@ -282,13 +290,13 @@
     els.updatedAt.textContent = formatDateTime(data.collectedAt);
   }
 
-  async function loadStorageVolumesCached(maxAgeMs = 60_000) {
+  async function loadStorageVolumesCached(maxAgeMs = 60_000, options = {}) {
     const now = Date.now();
     if (state.storage && now - state.storageLoadedAt < maxAgeMs) {
       return { storage: state.storage };
     }
 
-    const response = await api("/api/storage/volumes");
+    const response = await api("/api/storage/volumes", options);
     state.storage = response && response.storage;
     state.storageLoadedAt = Date.now();
     return response;
@@ -352,11 +360,34 @@
     }
   }
 
-  async function loadDashboard() {
-    if (state.dashboardMode === "current") {
-      await loadStatus();
-    } else {
-      await loadHistory();
+  async function loadDashboard(options = {}) {
+    const force = options.force === true;
+    const previousRefresh = state.dashboardRefresh;
+
+    if (previousRefresh.loading) {
+      if (!force) return;
+      if (previousRefresh.controller) previousRefresh.controller.abort();
+    }
+
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const refreshId = previousRefresh.id + 1;
+    state.dashboardRefresh = { loading: true, controller, id: refreshId };
+
+    try {
+      const requestOptions = controller ? { signal: controller.signal } : {};
+
+      if (state.dashboardMode === "current") {
+        await loadStatus(requestOptions);
+      } else {
+        await loadHistory(requestOptions);
+      }
+    } catch (error) {
+      if (error && error.name === "AbortError") return;
+      throw error;
+    } finally {
+      if (state.dashboardRefresh.id === refreshId) {
+        state.dashboardRefresh = { loading: false, controller: null, id: refreshId };
+      }
     }
   }
 
@@ -4877,13 +4908,13 @@
     Object.entries(els.dashboardPanels).forEach(([panelMode, panel]) => {
       if (panel) panel.classList.toggle("is-active", panelMode === mode);
     });
-    guarded(loadDashboard);
+    guarded(() => loadDashboard({ force: true }));
   }
 
   function setHistoryRange(range) {
     state.historyRange = range || "1h";
     els.historyRangeTabs.forEach((tab) => tab.classList.toggle("is-active", tab.dataset.historyRange === state.historyRange));
-    if (state.dashboardMode === "charts") guarded(loadHistory);
+    if (state.dashboardMode === "charts") guarded(() => loadDashboard({ force: true }));
   }
 
   function wireEvents() {
@@ -4891,7 +4922,7 @@
     setupScrollTopButton();
     setupChartFullscreenControls();
     state.refreshMs = Number(els.refreshInterval.value) || state.refreshMs;
-    els.refreshNow.addEventListener("click", () => guarded(loadDashboard));
+    els.refreshNow.addEventListener("click", () => guarded(() => loadDashboard({ force: true })));
     els.refreshInterval.addEventListener("change", () => {
       state.refreshMs = Number(els.refreshInterval.value) || 10000;
       restartTimer();
@@ -4903,9 +4934,9 @@
       tab.addEventListener("click", () => setHistoryRange(tab.dataset.historyRange));
     });
     const dashboardNav = document.querySelector('[data-page="dashboard"]');
-    if (dashboardNav) dashboardNav.addEventListener("click", () => guarded(loadDashboard));
+    if (dashboardNav) dashboardNav.addEventListener("click", () => guarded(() => loadDashboard({ force: true })));
     document.addEventListener("visibilitychange", () => {
-      if (dashboardVisible()) guarded(loadDashboard);
+      if (dashboardVisible()) guarded(() => loadDashboard({ force: true }));
     });
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape") closeChartFullscreen();

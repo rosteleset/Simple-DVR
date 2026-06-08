@@ -125,6 +125,7 @@ defmodule SesameDvr.SystemMetrics do
       include_retention_wal_debug: retention_wal_debug?,
       include_retention_details:
         retention_wal_debug? and Keyword.get(opts, :include_retention_details, false),
+      include_write_queue_details: Keyword.get(opts, :include_write_queue_details, false),
       disk_cache_ttl_ms: Keyword.get(opts, :disk_cache_ttl_ms, @disk_snapshot_cache_ttl_ms)
     }
   end
@@ -135,7 +136,7 @@ defmodule SesameDvr.SystemMetrics do
     key =
       {opts.include_process_samples, opts.include_os_processes, opts.include_beam_processes,
        opts.include_beam_state_size, opts.include_archive_orphans, opts.include_retention_details,
-       opts.include_retention_wal_debug, opts.disk_cache_ttl_ms}
+       opts.include_retention_wal_debug, opts.include_write_queue_details, opts.disk_cache_ttl_ms}
 
     cache_key = {@snapshot_cache_key, key}
 
@@ -171,7 +172,7 @@ defmodule SesameDvr.SystemMetrics do
       diskFlow: DiskFlowMetrics.counters(),
       diskIoScheduler: disk_io_scheduler_snapshot(),
       ui: ui_snapshot(opts),
-      writeQueue: retention_wal_debug_snapshot(opts, &write_queue_snapshot/0),
+      writeQueue: retention_wal_debug_snapshot(opts, fn -> write_queue_snapshot(opts) end),
       timelapse: retention_wal_debug_snapshot(opts, &timelapse_snapshot/0),
       retention: retention_wal_debug_snapshot(opts, fn -> retention_snapshot(opts) end),
       edgeAgents: edge_agent_snapshot(),
@@ -207,7 +208,7 @@ defmodule SesameDvr.SystemMetrics do
     |> Map.put(:transcodeLimiter, TranscodeLimiter.stats(@timelapse_snapshot_timeout_ms))
   end
 
-  defp write_queue_snapshot do
+  defp write_queue_snapshot(opts) do
     deadline_ms =
       System.monotonic_time(:millisecond) + @write_queue_snapshot_timeout_ms + 150
 
@@ -234,11 +235,26 @@ defmodule SesameDvr.SystemMetrics do
       {key, await_write_queue_stats(task, deadline_ms)}
     end)
     |> Map.new()
+    |> compact_write_queue_snapshot(opts.include_write_queue_details)
   rescue
     _error -> %{status: "unavailable"}
   catch
     :exit, _reason -> %{status: "unavailable"}
   end
+
+  defp compact_write_queue_snapshot(snapshot, true), do: snapshot
+
+  defp compact_write_queue_snapshot(snapshot, false) when is_map(snapshot) do
+    Enum.reduce([:targetBroker, :commitQueue, :indexQueue, :catalogQueue], snapshot, fn key,
+                                                                                        acc ->
+      if Map.has_key?(acc, key), do: Map.update!(acc, key, &drop_shard_details/1), else: acc
+    end)
+  end
+
+  defp compact_write_queue_snapshot(snapshot, _include_details?), do: snapshot
+
+  defp drop_shard_details(stats) when is_map(stats), do: Map.delete(stats, :shards)
+  defp drop_shard_details(stats), do: stats
 
   defp write_queue_stats(stats_fun) do
     stats_fun.()
