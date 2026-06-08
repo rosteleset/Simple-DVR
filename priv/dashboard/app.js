@@ -3656,6 +3656,12 @@
     const cpuStats = summaryStreamStat(summary, "cpuPercent", "totalCpuPercent", "sampledCpuStreams");
     const packetStats = summaryStreamStat(summary, "packetsPerSecond", "totalPacketsPerSecond", "runningStreams");
     const inputByteStats = summaryStreamStat(summary, "inputBytesPerSecond", "totalInputBytesPerSecond", "runningStreams");
+    const inputReadCallStats = summaryStreamStat(
+      summary,
+      "inputReadCallsPerSecond",
+      "totalInputReadCallsPerSecond",
+      "runningStreams"
+    );
     const packetStageStats = summaryStreamStat(
       summary,
       "packetProcessMsPerSecond",
@@ -3702,6 +3708,11 @@
         label: "Input bytes",
         value: formatAverageStat(inputByteStats, formatRate),
         detail: inputByteSummaryDetail(summary, inputByteStats)
+      },
+      {
+        label: "Input read",
+        value: formatAverageStat(inputReadCallStats, (value) => `${formatNumber(value)} calls/s`),
+        detail: inputReadSummaryDetail(summary, inputReadCallStats)
       },
       {
         label: "Source",
@@ -3817,6 +3828,26 @@
     if (processCpuPerMb != null) parts.push(`procCPU ${formatNumber(processCpuPerMb)} ms/MB`);
 
     const range = statRangeDetail(inputByteStats, formatRate);
+    if (range && range !== "-") parts.push(range);
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function inputReadSummaryDetail(summary, inputReadCallStats) {
+    const parts = [];
+    const packetsPerCall = numberOrNull(summary && summary.totalInputReadPacketsPerCall);
+    const emptyPerCall = numberOrNull(summary && summary.totalInputReadEmptyPerCall);
+    const errorsPerCall = numberOrNull(summary && summary.totalInputReadErrorsPerCall);
+    const cpuPerCall = numberOrNull(summary && summary.totalInputReadCpuMsPerCall);
+    const errorsPerSecond = numberOrNull(summary && summary.totalInputReadErrorsPerSecond);
+
+    if (packetsPerCall != null) parts.push(`${formatNumber(packetsPerCall)} pkt/call`);
+    if (emptyPerCall != null) parts.push(`${formatNumber(emptyPerCall)} empty/call`);
+    if (errorsPerCall != null) parts.push(`${formatNumber(errorsPerCall)} err/call`);
+    if (cpuPerCall != null) parts.push(`${formatNumber(cpuPerCall)} ms/call`);
+    if (errorsPerSecond != null && errorsPerSecond > 0) parts.push(`${formatNumber(errorsPerSecond)} err/s`);
+
+    const range = statRangeDetail(inputReadCallStats, (value) => `${formatNumber(value)} calls/s`);
     if (range && range !== "-") parts.push(range);
 
     return parts.length > 0 ? parts.join(" · ") : "-";
@@ -4003,12 +4034,20 @@
       const ratio = numberOrNull(item.inputReadCpuRatio);
       const readCpuPerPacket = numberOrNull(item.inputReadCpuMsPerPacket);
       const readCpuPerMb = numberOrNull(item.inputReadCpuMsPerMegabyte);
+      const readCpuPerCall = numberOrNull(item.inputReadCpuMsPerCall);
+      const packetsPerCall = numberOrNull(item.inputReadPacketsPerCall);
+      const emptyPerCall = numberOrNull(item.inputReadEmptyPerCall);
+      const errorsPerCall = numberOrNull(item.inputReadErrorsPerCall);
 
       if (readCpu != null) parts.push(`readCPU ${formatMsPerSecond(readCpu)}`);
       if (processCpu != null) parts.push(`procCPU ${formatMsPerSecond(processCpu)}`);
       if (writeCpu != null) parts.push(`writeCPU ${formatMsPerSecond(writeCpu)}`);
       if (packets != null) parts.push(`${formatNumber(packets)} pkt/s`);
       if (readCpuPerPacket != null) parts.push(`readCPU/pkt ${formatNumber(readCpuPerPacket)} ms`);
+      if (readCpuPerCall != null) parts.push(`readCPU/call ${formatNumber(readCpuPerCall)} ms`);
+      if (packetsPerCall != null) parts.push(`${formatNumber(packetsPerCall)} pkt/call`);
+      if (emptyPerCall != null && emptyPerCall > 0) parts.push(`${formatNumber(emptyPerCall)} empty/call`);
+      if (errorsPerCall != null && errorsPerCall > 0) parts.push(`${formatNumber(errorsPerCall)} err/call`);
       if (readCpuPerMb != null) parts.push(`readCPU/MB ${formatNumber(readCpuPerMb)} ms`);
       if (inputBytes != null) parts.push(`in ${formatRate(inputBytes)}`);
       if (avgInputPacketBytes != null) parts.push(`${formatBytes(avgInputPacketBytes)}/pkt`);
@@ -4096,6 +4135,10 @@
     if (row.rtspTransport) parts.push(`rtsp ${row.rtspTransport}`);
 
     const readCpuPerPacket = numberOrNull(row.inputReadCpuMsPerPacket);
+    const readCpuPerCall = numberOrNull(row.inputReadCpuMsPerCall);
+    const packetsPerCall = numberOrNull(row.inputReadPacketsPerCall);
+    const emptyPerCall = numberOrNull(row.inputReadEmptyPerCall);
+    const errorsPerCall = numberOrNull(row.inputReadErrorsPerCall);
     const processCpuPerPacket = numberOrNull(row.packetProcessCpuMsPerPacket);
     const writeCpuPerPacket = numberOrNull(row.directOutputWriteCpuMsPerPacket);
     const readCpuPerMb = numberOrNull(row.inputReadCpuMsPerMegabyte);
@@ -4109,6 +4152,10 @@
     if (inputBytes != null) parts.push(`in ${formatRate(inputBytes)}`);
     if (avgInputPacketBytes != null) parts.push(`${formatBytes(avgInputPacketBytes)}/pkt`);
     if (readCpuPerPacket != null) parts.push(`readCPU/pkt ${formatNumber(readCpuPerPacket)} ms`);
+    if (readCpuPerCall != null) parts.push(`readCPU/call ${formatNumber(readCpuPerCall)} ms`);
+    if (packetsPerCall != null) parts.push(`${formatNumber(packetsPerCall)} pkt/call`);
+    if (emptyPerCall != null && emptyPerCall > 0) parts.push(`${formatNumber(emptyPerCall)} empty/call`);
+    if (errorsPerCall != null && errorsPerCall > 0) parts.push(`${formatNumber(errorsPerCall)} err/call`);
     if (processCpuPerPacket != null) parts.push(`procCPU/pkt ${formatNumber(processCpuPerPacket)} ms`);
     if (writeCpuPerPacket != null) parts.push(`writeCPU/pkt ${formatNumber(writeCpuPerPacket)} ms`);
     if (readCpuPerMb != null) parts.push(`readCPU/MB ${formatNumber(readCpuPerMb)} ms`);

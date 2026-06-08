@@ -504,6 +504,10 @@ struct IngestStats {
     write_header_ns: AtomicU64,
     input_read_ns: AtomicU64,
     input_read_thread_cpu_ns: AtomicU64,
+    input_read_calls: AtomicU64,
+    input_read_packets: AtomicU64,
+    input_read_empty: AtomicU64,
+    input_read_errors: AtomicU64,
     packet_process_ns: AtomicU64,
     packet_process_thread_cpu_ns: AtomicU64,
     timestamp_normalize_ns: AtomicU64,
@@ -602,6 +606,10 @@ impl IngestStats {
             write_header_ns: AtomicU64::new(0),
             input_read_ns: AtomicU64::new(0),
             input_read_thread_cpu_ns: AtomicU64::new(0),
+            input_read_calls: AtomicU64::new(0),
+            input_read_packets: AtomicU64::new(0),
+            input_read_empty: AtomicU64::new(0),
+            input_read_errors: AtomicU64::new(0),
             packet_process_ns: AtomicU64::new(0),
             packet_process_thread_cpu_ns: AtomicU64::new(0),
             timestamp_normalize_ns: AtomicU64::new(0),
@@ -1787,6 +1795,22 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
             stats.input_read_thread_cpu_ns.load(Ordering::Relaxed),
         )?
         .map_put(
+            "inputReadCalls",
+            stats.input_read_calls.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "inputReadPackets",
+            stats.input_read_packets.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "inputReadEmpty",
+            stats.input_read_empty.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "inputReadErrors",
+            stats.input_read_errors.load(Ordering::Relaxed),
+        )?
+        .map_put(
             "packetProcessNs",
             stats.packet_process_ns.load(Ordering::Relaxed),
         )?
@@ -2783,6 +2807,28 @@ fn read_input_packet(
     }
 }
 
+fn read_input_packet_with_stats(
+    ictx: &mut format::context::Input,
+    stats: &IngestStats,
+) -> Result<Option<(usize, Packet)>, ffmpeg::Error> {
+    stats.input_read_calls.fetch_add(1, Ordering::Relaxed);
+
+    match read_input_packet(ictx) {
+        Ok(Some(packet)) => {
+            stats.input_read_packets.fetch_add(1, Ordering::Relaxed);
+            Ok(Some(packet))
+        }
+        Ok(None) => {
+            stats.input_read_empty.fetch_add(1, Ordering::Relaxed);
+            Ok(None)
+        }
+        Err(error) => {
+            stats.input_read_errors.fetch_add(1, Ordering::Relaxed);
+            Err(error)
+        }
+    }
+}
+
 fn configure_http_input_options(options: &mut Dictionary, hls_playlist: bool) {
     options.set("rw_timeout", HTTP_IO_TIMEOUT_US);
     options.set("reconnect", "1");
@@ -3208,7 +3254,7 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
 
         let input_read_start = Instant::now();
         let input_read_cpu_start = native_stage_cpu_start(&shared.stats);
-        let next_packet = match read_input_packet(&mut ictx) {
+        let next_packet = match read_input_packet_with_stats(&mut ictx, &shared.stats) {
             Ok(next_packet) => next_packet,
             Err(error) => {
                 if shared.stop.load(Ordering::Relaxed) {
@@ -3325,7 +3371,7 @@ fn probe_output_video_header_before_write(
 
         let input_read_start = Instant::now();
         let input_read_cpu_start = native_stage_cpu_start(&shared.stats);
-        let next_packet = match read_input_packet(ictx) {
+        let next_packet = match read_input_packet_with_stats(ictx, &shared.stats) {
             Ok(next_packet) => next_packet,
             Err(error) => {
                 if shared.stop.load(Ordering::Relaxed) {
@@ -4310,7 +4356,7 @@ fn run_archive_fmp4_direct(
 
         let input_read_start = Instant::now();
         let input_read_cpu_start = native_stage_cpu_start(&shared.stats);
-        let next_packet = match read_input_packet(&mut ictx) {
+        let next_packet = match read_input_packet_with_stats(&mut ictx, &shared.stats) {
             Ok(next_packet) => next_packet,
             Err(error) => {
                 if shared.stop.load(Ordering::Relaxed) {
@@ -4760,7 +4806,7 @@ fn probe_output_aac_header_before_write(
 
         let input_read_start = Instant::now();
         let input_read_cpu_start = native_stage_cpu_start(&shared.stats);
-        let next_packet = match read_input_packet(ictx) {
+        let next_packet = match read_input_packet_with_stats(ictx, &shared.stats) {
             Ok(next_packet) => next_packet,
             Err(error) => {
                 if shared.stop.load(Ordering::Relaxed) {

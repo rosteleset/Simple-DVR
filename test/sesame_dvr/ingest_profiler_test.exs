@@ -164,6 +164,10 @@ defmodule SesameDvr.IngestProfilerTest do
       packetsTotal: 10,
       bytesIn: 1_000_000,
       inputReadThreadCpuNs: 10_000_000,
+      inputReadCalls: 10,
+      inputReadPackets: 8,
+      inputReadEmpty: 1,
+      inputReadErrors: 1,
       packetProcessThreadCpuNs: 5_000_000,
       metadata: metadata
     })
@@ -175,6 +179,10 @@ defmodule SesameDvr.IngestProfilerTest do
       packetsTotal: 20,
       bytesIn: 3_000_000,
       inputReadThreadCpuNs: 30_000_000,
+      inputReadCalls: 30,
+      inputReadPackets: 18,
+      inputReadEmpty: 7,
+      inputReadErrors: 5,
       packetProcessThreadCpuNs: 15_000_000,
       metadata: metadata
     })
@@ -195,6 +203,10 @@ defmodule SesameDvr.IngestProfilerTest do
 
     assert stream.inputBytesPerSecond > 0
     assert_in_delta stream.inputReadCpuMsPerPacket, 2.0, 0.001
+    assert_in_delta stream.inputReadCpuMsPerCall, 1.0, 0.001
+    assert_in_delta stream.inputReadPacketsPerCall, 0.5, 0.001
+    assert_in_delta stream.inputReadEmptyPerCall, 0.3, 0.001
+    assert_in_delta stream.inputReadErrorsPerCall, 0.2, 0.001
     assert_in_delta stream.packetProcessCpuMsPerPacket, 1.0, 0.001
     assert_in_delta stream.inputReadCpuMsPerMegabyte, 10.48576, 0.001
     assert_in_delta stream.packetProcessCpuMsPerMegabyte, 5.24288, 0.001
@@ -202,6 +214,10 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.totalInputBytesPerSecond > 0
     assert_in_delta profile.summary.totalAvgInputPacketBytes, 200_000.0, 0.001
     assert_in_delta profile.summary.totalInputReadCpuMsPerMegabyte, 10.48576, 0.001
+    assert_in_delta profile.summary.totalInputReadCpuMsPerCall, 1.0, 0.001
+    assert_in_delta profile.summary.totalInputReadPacketsPerCall, 0.5, 0.001
+    assert_in_delta profile.summary.totalInputReadEmptyPerCall, 0.3, 0.001
+    assert_in_delta profile.summary.totalInputReadErrorsPerCall, 0.2, 0.001
     assert_in_delta profile.summary.totalPacketProcessCpuMsPerMegabyte, 5.24288, 0.001
 
     assert profile.summary.videoProfileBreakdown["h264 1920x1080@25"].streams == 1
@@ -209,6 +225,12 @@ defmodule SesameDvr.IngestProfilerTest do
     assert_in_delta(
       profile.summary.videoProfileBreakdown["h264 1920x1080@25"].inputReadCpuMsPerMegabyte,
       10.48576,
+      0.001
+    )
+
+    assert_in_delta(
+      profile.summary.videoProfileBreakdown["h264 1920x1080@25"].inputReadCpuMsPerCall,
+      1.0,
       0.001
     )
   end
