@@ -386,33 +386,38 @@ impl CustomAvioOutput {
     }
 
     fn flush(&self) {
-        if self.avio_ctx.is_null() || self.stats.is_null() {
+        if self.avio_ctx.is_null() {
             return;
         }
 
         let start = Instant::now();
         unsafe {
-            (*self.stats)
-                .direct_file_flush_calls
-                .fetch_add(1, Ordering::Relaxed);
+            if !self.stats.is_null() {
+                (*self.stats)
+                    .direct_file_flush_calls
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+
             ffi::avio_flush(self.avio_ctx);
-            add_elapsed_ns(&(*self.stats).direct_file_flush_ns, start);
+
+            if !self.stats.is_null() {
+                add_elapsed_ns(&(*self.stats).direct_file_flush_ns, start);
+            }
         }
     }
 }
 
 impl Drop for CustomAvioOutput {
     fn drop(&mut self) {
-        if self.stats.is_null() {
-            return;
-        }
-
         let close_start = Instant::now();
         self.flush();
 
         unsafe {
             if !self.avio_ctx.is_null() {
                 let mut ctx = self.avio_ctx;
+                if !(*ctx).buffer.is_null() {
+                    ffi::av_freep(&mut (*ctx).buffer as *mut _ as *mut libc::c_void);
+                }
                 ffi::avio_context_free(&mut ctx);
                 self.avio_ctx = ptr::null_mut();
             }
@@ -422,7 +427,9 @@ impl Drop for CustomAvioOutput {
                 self.opaque = ptr::null_mut();
             }
 
-            add_elapsed_ns(&(*self.stats).direct_file_close_ns, close_start);
+            if !self.stats.is_null() {
+                add_elapsed_ns(&(*self.stats).direct_file_close_ns, close_start);
+            }
         }
     }
 }
