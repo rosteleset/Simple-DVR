@@ -1398,7 +1398,11 @@
       queue.lastSliceSize != null && queue.maxVolumesPerSlice != null
         ? `slice ${formatCount(queue.lastSliceSize)} / ${formatCount(queue.maxVolumesPerSlice)}`
         : null,
+      queue.lastSliceCameras != null && queue.maxCamerasPerSlice != null
+        ? `cameras ${formatCount(queue.lastSliceCameras)} / ${formatCount(queue.maxCamerasPerSlice)}`
+        : null,
       queue.lastSliceRemaining != null ? `remaining ${formatCount(queue.lastSliceRemaining)}` : null,
+      retentionMaterializerCursorText(queue),
       `${formatCount(queue.materializedVolumes)} materialized volumes`,
       `${formatCount(queue.materializedCameras)} cameras`,
       `${formatCount(queue.volumeIndexWrites)} writes`,

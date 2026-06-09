@@ -18,6 +18,7 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
   @retry_delay_ms 5_000
   @slice_delay_ms 500
   @max_cameras_per_slice 100
+  @max_volumes_per_tick 12
   @stats_table __MODULE__.Stats
   @stats_key :latest
 
@@ -96,7 +97,19 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
           ),
           1
         ),
+      max_volumes_per_tick:
+        option_int(
+          opts,
+          :max_volumes_per_tick,
+          RuntimeEnv.app_env_int(
+            :volume_index_materializer_max_volumes_per_tick,
+            @max_volumes_per_tick,
+            1
+          ),
+          1
+        ),
       retry_delay_ms: option_int(opts, :retry_delay_ms, @retry_delay_ms, 0),
+      volume_cursor_key: nil,
       flushes: 0,
       failures: 0,
       materialized_volumes: 0,
@@ -120,10 +133,16 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
       pending_volumes: 0,
       oldest_pending_age_ms: 0,
       last_slice_size: 0,
+      last_slice_cameras: 0,
       last_slice_remaining: 0,
+      last_slice_remaining_volumes: 0,
       last_slice_oldest_age_ms: 0,
       last_slice_avg_age_ms: 0,
-      last_slice_newest_age_ms: 0
+      last_slice_newest_age_ms: 0,
+      last_cursor_from: nil,
+      last_cursor_to: nil,
+      last_cursor_total: 0,
+      last_cursor: nil
     }
 
     {:ok, state |> write_cached_stats() |> schedule_materialize(0)}
@@ -163,7 +182,13 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
   def handle_call({:update_runtime, updates}, _from, state) when is_map(updates) do
     state =
       updates
-      |> Map.take([:enabled, :idle_delay_ms, :slice_delay_ms, :max_cameras_per_slice])
+      |> Map.take([
+        :enabled,
+        :idle_delay_ms,
+        :slice_delay_ms,
+        :max_cameras_per_slice,
+        :max_volumes_per_tick
+      ])
       |> Enum.reduce(state, fn {key, value}, acc -> Map.put(acc, key, value) end)
       |> apply_runtime_schedule()
       |> write_cached_stats()
@@ -209,7 +234,8 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
       forceFlushMs: 0,
       idleDelayMs: state.idle_delay_ms,
       sliceDelayMs: state.slice_delay_ms,
-      maxVolumesPerSlice: state.max_cameras_per_slice,
+      maxVolumesPerTick: state.max_volumes_per_tick,
+      maxVolumesPerSlice: state.max_volumes_per_tick,
       maxCamerasPerSlice: state.max_cameras_per_slice,
       flushes: state.flushes,
       failures: state.failures,
@@ -231,10 +257,17 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
       writeMaxMs: state.write_max_ms,
       writeTotalMs: state.write_ms_total,
       lastSliceSize: state.last_slice_size,
+      lastSliceVolumes: state.last_slice_size,
+      lastSliceCameras: state.last_slice_cameras,
       lastSliceRemaining: state.last_slice_remaining,
+      lastSliceRemainingVolumes: state.last_slice_remaining_volumes,
       lastSliceOldestAgeMs: state.last_slice_oldest_age_ms,
       lastSliceAvgAgeMs: state.last_slice_avg_age_ms,
-      lastSliceNewestAgeMs: state.last_slice_newest_age_ms
+      lastSliceNewestAgeMs: state.last_slice_newest_age_ms,
+      lastCursorFrom: state.last_cursor_from,
+      lastCursorTo: state.last_cursor_to,
+      lastCursorTotal: state.last_cursor_total,
+      lastCursor: public_cursor(state.last_cursor)
     }
   end
 
@@ -276,6 +309,7 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
     started_ms = monotonic_ms()
     lag_ms = pending_lag_ms(targets, now_ms)
     age_stats = target_age_stats(targets, now_ms)
+    volume_keys = sorted_volume_keys(targets)
 
     case apply_candidate_targets(targets) do
       {:ok, stats} ->
@@ -283,8 +317,11 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
          state
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
          |> record_slice_stats(
+           length(volume_keys),
            length(targets),
-           [],
+           CameraIndexCache.volume_delta_stats(),
+           nil,
+           cursor_window(volume_keys, 0, volume_keys),
            now_ms,
            age_stats
          )}
@@ -295,23 +332,33 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
   end
 
   defp materialize_slice(state) do
-    targets = candidate_targets()
     now_ms = monotonic_ms()
+    volume_keys = candidate_volume_keys()
 
-    {batch, remaining_targets} = materializer_slice(targets, state.max_cameras_per_slice)
+    {selected_volume_keys, next_cursor_key, cursor_window} =
+      volume_cursor_slice(volume_keys, state.volume_cursor_key, state.max_volumes_per_tick)
+
+    {batch, _selected_volume_remaining} =
+      selected_volume_keys
+      |> candidate_targets()
+      |> materializer_slice(state.max_cameras_per_slice)
 
     started_ms = monotonic_ms()
-    lag_ms = pending_lag_ms(targets, now_ms)
+    lag_ms = CameraIndexCache.volume_delta_stats().oldest_pending_age_ms
     age_stats = target_age_stats(batch, now_ms)
 
     case apply_candidate_targets(batch) do
       {:ok, stats} ->
         {:ok,
          state
+         |> Map.put(:volume_cursor_key, next_cursor_key)
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
          |> record_slice_stats(
+           length(selected_volume_keys),
            length(batch),
-           remaining_targets,
+           CameraIndexCache.volume_delta_stats(),
+           last_key_cursor(selected_volume_keys),
+           cursor_window,
            now_ms,
            age_stats
          )}
@@ -328,7 +375,9 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
     |> Enum.group_by(&target_volume_key/1)
     |> Enum.reduce_while({:ok, empty_apply_stats()}, fn {{volume_id, root}, volume_targets},
                                                         {:ok, acc} ->
-      cameras = volume_targets |> Enum.map(&target_camera/1) |> Enum.reject(&is_nil/1) |> Enum.uniq()
+      cameras =
+        volume_targets |> Enum.map(&target_camera/1) |> Enum.reject(&is_nil/1) |> Enum.uniq()
+
       changes = volume_camera_changes(volume_targets)
 
       case apply_volume_candidates(config, volume_id, root, cameras, changes) do
@@ -505,25 +554,46 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
 
   defp record_slice_stats(
          state,
-         size,
-         remaining_targets,
+         volume_size,
+         camera_size,
+         pending_stats,
+         cursor,
+         cursor_window,
          now_ms,
          age_stats
        ) do
-    pending = target_pending_stats(remaining_targets, now_ms)
+    pending = normalize_pending_stats(pending_stats, now_ms)
+    {cursor_from, cursor_to, cursor_total} = cursor_window
 
     %{
       state
       | pending_cameras: pending.pending_cameras,
         pending_volumes: pending.pending_volumes,
         oldest_pending_age_ms: pending.oldest_pending_age_ms,
-        last_slice_size: size,
+        last_slice_size: volume_size,
+        last_slice_cameras: camera_size,
         last_slice_remaining: pending.pending_cameras,
+        last_slice_remaining_volumes: pending.pending_volumes,
         last_slice_oldest_age_ms: Map.get(age_stats, :oldest_age_ms, 0),
         last_slice_avg_age_ms: Map.get(age_stats, :avg_age_ms, 0),
-        last_slice_newest_age_ms: Map.get(age_stats, :newest_age_ms, 0)
+        last_slice_newest_age_ms: Map.get(age_stats, :newest_age_ms, 0),
+        last_cursor_from: cursor_from,
+        last_cursor_to: cursor_to,
+        last_cursor_total: cursor_total,
+        last_cursor: cursor
     }
   end
+
+  defp normalize_pending_stats(%{} = stats, _now_ms) do
+    %{
+      pending_cameras: Map.get(stats, :pending_cameras, 0),
+      pending_volumes: Map.get(stats, :pending_volumes, 0),
+      oldest_pending_age_ms: Map.get(stats, :oldest_pending_age_ms, 0)
+    }
+  end
+
+  defp normalize_pending_stats(targets, now_ms) when is_list(targets),
+    do: target_pending_stats(targets, now_ms)
 
   defp empty_apply_stats do
     %{
@@ -553,12 +623,67 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
 
   defp candidate_targets, do: CameraIndexCache.volume_delta_keys(order: :oldest)
 
-  defp materializer_slice([], _limit), do: {[], []}
+  defp candidate_targets(volume_keys),
+    do: CameraIndexCache.volume_delta_keys(order: :oldest, volumes: volume_keys)
 
-  defp materializer_slice(keys, limit) do
-    {batch, remaining} = Enum.split(keys, max(limit, 1))
-    {batch, remaining}
+  defp candidate_volume_keys, do: CameraIndexCache.volume_delta_volume_keys()
+
+  defp materializer_slice(keys, limit) when is_list(keys), do: Enum.split(keys, max(limit, 1))
+
+  defp sorted_volume_keys(targets) when is_list(targets) do
+    targets
+    |> Enum.map(&target_volume_key/1)
+    |> Enum.filter(fn {volume_id, root} -> is_binary(volume_id) and is_binary(root) end)
+    |> Enum.uniq()
+    |> Enum.sort()
   end
+
+  defp volume_cursor_slice([], _cursor_key, _limit), do: {[], nil, {0, 0, 0}}
+
+  defp volume_cursor_slice(volume_keys, cursor_key, limit) do
+    rotated = rotate_volume_keys(volume_keys, cursor_key)
+    selected = Enum.take(rotated, max(limit, 1))
+    next_cursor_key = Enum.at(rotated, length(selected))
+
+    {selected, next_cursor_key,
+     cursor_window(volume_keys, cursor_index(volume_keys, cursor_key), selected)}
+  end
+
+  defp rotate_volume_keys(volume_keys, nil), do: volume_keys
+
+  defp rotate_volume_keys(volume_keys, cursor_key) do
+    {before_cursor, from_cursor} = Enum.split_while(volume_keys, &(&1 < cursor_key))
+    from_cursor ++ before_cursor
+  end
+
+  defp cursor_index(_volume_keys, nil), do: 0
+
+  defp cursor_index(volume_keys, cursor_key) do
+    case Enum.find_index(volume_keys, &(&1 == cursor_key)) do
+      index when is_integer(index) -> index
+      _missing -> 0
+    end
+  end
+
+  defp cursor_window(volume_keys, cursor_from, selected) do
+    total = length(volume_keys)
+    size = length(selected)
+
+    cond do
+      total <= 0 -> {0, 0, 0}
+      size <= 0 -> {cursor_from, cursor_from, total}
+      true -> {cursor_from, rem(cursor_from + size, total), total}
+    end
+  end
+
+  defp last_key_cursor([]), do: nil
+  defp last_key_cursor(keys), do: List.last(keys)
+
+  defp public_cursor({volume_id, volume_root}) do
+    %{volumeId: volume_id, volumeRoot: volume_root}
+  end
+
+  defp public_cursor(_cursor), do: nil
 
   defp target_volume_key({volume_id, root, _camera, _generation, _queued_ms}),
     do: {volume_id, root}
@@ -583,11 +708,15 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
 
   defp target_camera(_target), do: nil
 
-  defp target_camera_change({_volume_id, _root, camera, _generation, _queued_ms, :delete, _summary})
+  defp target_camera_change(
+         {_volume_id, _root, camera, _generation, _queued_ms, :delete, _summary}
+       )
        when is_binary(camera),
        do: {:delete, camera}
 
-  defp target_camera_change({_volume_id, _root, camera, _generation, _queued_ms, :upsert, summary})
+  defp target_camera_change(
+         {_volume_id, _root, camera, _generation, _queued_ms, :upsert, summary}
+       )
        when is_binary(camera) and is_map(summary),
        do: {:upsert, camera, summary}
 

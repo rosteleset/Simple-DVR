@@ -263,6 +263,99 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
     end)
   end
 
+  test "volume materializer cursor advances by volume before selecting oldest cameras" do
+    root = tmp_dir()
+    volume_a = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    volume_b = %Volume{id: "archive-b", root: Path.join(root, "b")}
+    camera_a = "cam-a"
+    camera_b = "cam-b"
+
+    global_state =
+      case Process.whereis(VolumeIndexMaterializer) do
+        nil ->
+          nil
+
+        _pid ->
+          state = :sys.get_state(VolumeIndexMaterializer, 2_000)
+          :ok = VolumeIndexMaterializer.update_runtime(%{enabled: false}, 2_000)
+          state
+      end
+
+    materializer_name =
+      :"volume_index_materializer_cursor_test_#{System.unique_integer([:positive])}"
+
+    {:ok, materializer} =
+      VolumeIndexMaterializer.start_link(
+        name: materializer_name,
+        enabled: false,
+        idle_delay_ms: 60_000,
+        slice_delay_ms: 60_000,
+        max_volumes_per_tick: 1,
+        max_cameras_per_slice: 100
+      )
+
+    on_exit(fn ->
+      stop_if_alive(materializer)
+
+      if global_state do
+        :sys.replace_state(VolumeIndexMaterializer, fn _state -> global_state end)
+        _ = VolumeIndexMaterializer.update_runtime(%{}, 2_000)
+      end
+
+      CameraIndexCache.clear()
+      HourIndexCache.clear()
+      File.rm_rf(root)
+    end)
+
+    CameraIndexCache.clear()
+    HourIndexCache.clear()
+
+    assert :ok =
+             CameraIndexCache.mark_volume_index_pending(volume_a.id, camera_a, volume_a.root,
+               camera_summary: camera_summary(camera_a, 100, 1)
+             )
+
+    assert :ok =
+             CameraIndexCache.mark_volume_index_pending(volume_b.id, camera_b, volume_b.root,
+               camera_summary: camera_summary(camera_b, 200, 2)
+             )
+
+    assert :ok = GenServer.call(materializer, {:update_runtime, %{enabled: true}}, 2_000)
+
+    wait_until(fn ->
+      :sys.get_state(materializer, 2_000).flushes >= 1
+    end)
+
+    first_state = :sys.get_state(materializer, 2_000)
+    assert first_state.last_slice_size == 1
+    assert first_state.last_slice_cameras == 1
+    assert first_state.pending_volumes == 1
+    assert first_state.pending_cameras == 1
+    assert first_state.last_cursor_total == 2
+
+    first_loaded =
+      [volume_a, volume_b]
+      |> Enum.map(&VolumeIndex.load/1)
+      |> Enum.count(&match?({:ok, _index}, &1))
+
+    assert first_loaded == 1
+
+    send(materializer, :materialize)
+
+    wait_until(fn ->
+      :sys.get_state(materializer, 2_000).flushes >= 2
+    end)
+
+    assert {:ok, index_a} = VolumeIndex.load(volume_a)
+    assert {:ok, index_b} = VolumeIndex.load(volume_b)
+    assert index_a.cameras[camera_a].bytes == 100
+    assert index_b.cameras[camera_b].bytes == 200
+
+    final_state = :sys.get_state(materializer, 2_000)
+    assert final_state.pending_volumes == 0
+    assert final_state.pending_cameras == 0
+  end
+
   test "volume index applies camera summary upserts and deletes in one merge" do
     root = tmp_dir()
     volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
@@ -513,6 +606,40 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
     path = Path.join(hour_path, "#{unix_ms}.fmp4")
     File.write!(path, "segment")
     path
+  end
+
+  defp camera_summary(camera, bytes, generation) do
+    %{
+      camera: camera,
+      from_unix_ms: 1_778_342_400_000,
+      to_unix_ms: 1_778_342_404_000,
+      latest_segment_unix_ms: 1_778_342_400_000,
+      hour_count: 1,
+      segment_count: 1,
+      bytes: bytes,
+      generation: generation
+    }
+  end
+
+  defp wait_until(fun, attempts \\ 100)
+
+  defp wait_until(fun, attempts) when attempts > 0 do
+    if fun.() do
+      :ok
+    else
+      Process.sleep(20)
+      wait_until(fun, attempts - 1)
+    end
+  end
+
+  defp wait_until(_fun, 0), do: flunk("condition was not met")
+
+  defp stop_if_alive(pid) when is_pid(pid) do
+    if Process.alive?(pid) do
+      GenServer.stop(pid, :normal, 2_000)
+    end
+  catch
+    :exit, _reason -> :ok
   end
 
   defp tmp_dir do

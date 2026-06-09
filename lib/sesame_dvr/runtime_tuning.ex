@@ -47,6 +47,7 @@ defmodule SesameDvr.RuntimeTuning do
     "volumeIndexMaterializer.enabled" => true,
     "volumeIndexMaterializer.idle_delay_ms" => 10_000,
     "volumeIndexMaterializer.slice_delay_ms" => 500,
+    "volumeIndexMaterializer.max_volumes_per_tick" => 12,
     "volumeIndexMaterializer.max_cameras_per_slice" => 100
   }
 
@@ -506,6 +507,15 @@ defmodule SesameDvr.RuntimeTuning do
       apply: {:state, VolumeIndexMaterializer}
     },
     %{
+      key: "max_volumes_per_tick",
+      label: "Max volumes per tick",
+      type: :integer,
+      min: 1,
+      state_key: :max_volumes_per_tick,
+      stat_key: :maxVolumesPerTick,
+      apply: {:state, VolumeIndexMaterializer}
+    },
+    %{
       key: "max_cameras_per_slice",
       label: "Max cameras per slice",
       type: :integer,
@@ -727,8 +737,10 @@ defmodule SesameDvr.RuntimeTuning do
       "Пауза перед следующим проходом, когда materializer не видит pending volume work.",
     "volumeIndexMaterializer.slice_delay_ms" =>
       "Пауза между slices при наличии backlog. Меньше значение быстрее снижает lag, но увеличивает IO cadence.",
+    "volumeIndexMaterializer.max_volumes_per_tick" =>
+      "Сколько volumes VolumeIndex materializer обходит за один tick курсора.",
     "volumeIndexMaterializer.max_cameras_per_slice" =>
-      "Сколько camera summaries VolumeIndex materializer может обработать за один slice.",
+      "Сколько самых старых camera summaries внутри выбранных volumes VolumeIndex materializer может обработать за один slice.",
     "cameraIndexCache.storage_camera_index_cache_ttl_ms" =>
       "TTL in-memory cache entry для .camera_index term файлов. Значение 0 отключает cache.",
     "cameraIndexCache.storage_camera_index_cache_max_size" =>
@@ -1571,6 +1583,9 @@ defmodule SesameDvr.RuntimeTuning do
 
   defp startup_env_name("volumeIndexMaterializer", %{key: "slice_delay_ms"}),
     do: "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_SLICE_DELAY_MS"
+
+  defp startup_env_name("volumeIndexMaterializer", %{key: "max_volumes_per_tick"}),
+    do: "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_VOLUMES_PER_TICK"
 
   defp startup_env_name("volumeIndexMaterializer", %{key: "max_cameras_per_slice"}),
     do: "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE"

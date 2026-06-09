@@ -164,9 +164,10 @@ defmodule SesameDvr.Storage.CameraIndexCache do
       now_ms = System.monotonic_time(:millisecond)
       ttl_ms = ttl_ms(opts)
       order = Keyword.get(opts, :order, :key)
+      volume_filter = volume_delta_filter(Keyword.get(opts, :volumes, :all))
 
       table
-      |> ets_tab2list()
+      |> volume_delta_entries(volume_filter)
       |> Enum.flat_map(fn {key, delta, inserted_at_ms} ->
         if volume_delta_expired?(now_ms, inserted_at_ms, ttl_ms) do
           ets_delete(table, key)
@@ -180,6 +181,35 @@ defmodule SesameDvr.Storage.CameraIndexCache do
       end)
       |> Enum.sort_by(fn {sort_key, public} -> {sort_key, public} end)
       |> Enum.map(fn {_sort_key, public} -> public end)
+    else
+      []
+    end
+  end
+
+  def volume_delta_volume_keys(opts \\ []) do
+    if volume_delta_enabled?(opts) do
+      table = ensure_table(@volume_delta_table)
+      now_ms = System.monotonic_time(:millisecond)
+      ttl_ms = ttl_ms(opts)
+
+      table
+      |> ets_tab2list()
+      |> Enum.flat_map(fn {key, delta, inserted_at_ms} ->
+        if volume_delta_expired?(now_ms, inserted_at_ms, ttl_ms) do
+          ets_delete(table, key)
+          []
+        else
+          case public_volume_delta(delta) do
+            {volume_id, volume_root, _camera, _generation, _queued_ms, _action, _summary} ->
+              [{volume_id, volume_root}]
+
+            _missing ->
+              []
+          end
+        end
+      end)
+      |> Enum.uniq()
+      |> Enum.sort()
     else
       []
     end
@@ -527,6 +557,35 @@ defmodule SesameDvr.Storage.CameraIndexCache do
     ])
   end
 
+  defp volume_delta_filter(:all), do: :all
+  defp volume_delta_filter(nil), do: :all
+
+  defp volume_delta_filter(volume_keys) when is_list(volume_keys) do
+    volume_keys
+    |> Enum.filter(fn
+      {volume_id, volume_root} -> is_binary(volume_id) and is_binary(volume_root)
+      _other -> false
+    end)
+    |> Enum.uniq()
+  end
+
+  defp volume_delta_filter(_other), do: :all
+
+  defp volume_delta_entries(table, :all), do: ets_tab2list(table)
+  defp volume_delta_entries(_table, []), do: []
+
+  defp volume_delta_entries(table, volume_keys) when is_list(volume_keys) do
+    volume_keys
+    |> Enum.flat_map(fn {volume_id, volume_root} ->
+      table
+      |> ets_match_object({{:volume_delta, volume_id, :_}, :_, :_})
+      |> Enum.filter(fn
+        {_key, delta, _inserted_at_ms} -> Map.get(delta, :volume_root) == volume_root
+        _other -> false
+      end)
+    end)
+  end
+
   defp volume_delta_key(volume_id, camera), do: {:volume_delta, volume_id, camera}
 
   defp volume_delta_sort_key(
@@ -602,7 +661,9 @@ defmodule SesameDvr.Storage.CameraIndexCache do
     end
   end
 
-  defp normalize_volume_delta_action(action) when action in [:upsert, :delete, :unknown], do: action
+  defp normalize_volume_delta_action(action) when action in [:upsert, :delete, :unknown],
+    do: action
+
   defp normalize_volume_delta_action("upsert"), do: :upsert
   defp normalize_volume_delta_action("delete"), do: :delete
   defp normalize_volume_delta_action("unknown"), do: :unknown
@@ -623,6 +684,9 @@ defmodule SesameDvr.Storage.CameraIndexCache do
   defp ets_insert(table, entry), do: retry_missing_table(table, &:ets.insert(&1, entry))
   defp ets_delete_all_objects(table), do: retry_missing_table(table, &:ets.delete_all_objects/1)
   defp ets_tab2list(table), do: retry_missing_table(table, &:ets.tab2list/1)
+
+  defp ets_match_object(table, pattern),
+    do: retry_missing_table(table, &:ets.match_object(&1, pattern))
 
   defp ets_match_delete(table, pattern),
     do: retry_missing_table(table, &:ets.match_delete(&1, pattern))
