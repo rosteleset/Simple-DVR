@@ -352,6 +352,8 @@ impl CustomAvioOutput {
 
         let writer = Box::new(AvioFileWriter { file, stats });
         let opaque = Box::into_raw(writer);
+        let write_packet =
+            Some(unsafe { std::mem::transmute(avio_file_write_packet as AvioWritePacketCallback) });
         let avio_ctx = unsafe {
             ffi::avio_alloc_context(
                 buffer as *mut libc::c_uchar,
@@ -359,7 +361,7 @@ impl CustomAvioOutput {
                 1,
                 opaque as *mut libc::c_void,
                 None,
-                Some(avio_file_write_packet),
+                write_packet,
                 Some(avio_file_seek),
             )
         };
@@ -427,6 +429,9 @@ impl Drop for CustomAvioOutput {
 
 unsafe impl Send for CustomAvioOutput {}
 
+type AvioWritePacketCallback =
+    unsafe extern "C" fn(*mut libc::c_void, *mut u8, libc::c_int) -> libc::c_int;
+
 struct AvioFileWriter {
     file: fs::File,
     stats: *const IngestStats,
@@ -434,7 +439,7 @@ struct AvioFileWriter {
 
 unsafe extern "C" fn avio_file_write_packet(
     opaque: *mut libc::c_void,
-    buf: *const u8,
+    buf: *mut u8,
     buf_size: libc::c_int,
 ) -> libc::c_int {
     if opaque.is_null() || buf.is_null() || buf_size < 0 {
