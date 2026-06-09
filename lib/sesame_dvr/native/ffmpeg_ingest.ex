@@ -56,6 +56,31 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> %{status: "unavailable"}
   end
 
+  def configure_native_io_gateway(config) when is_map(config) do
+    case nif_native_io_gateway_configure(
+           truthy?(config_value(config, :native_io_gateway_enabled, false)),
+           int_value(config, :native_io_gateway_global_max_active_writes, 256),
+           int_value(config, :native_io_gateway_volume_max_active_writes, 32),
+           int_value(config, :native_io_gateway_global_max_queued, 0),
+           int_value(config, :native_io_gateway_volume_max_queued, 0),
+           int_value(config, :native_io_gateway_global_max_inflight_bytes, 64 * 1024 * 1024),
+           int_value(config, :native_io_gateway_volume_max_inflight_bytes, 8 * 1024 * 1024),
+           int_value(config, :native_io_gateway_archive_write_weight, 16),
+           int_value(config, :native_io_gateway_archive_commit_weight, 4),
+           int_value(config, :native_io_gateway_index_write_weight, 3),
+           int_value(config, :native_io_gateway_delete_file_weight, 2),
+           int_value(config, :native_io_gateway_delete_dir_weight, 1),
+           int_value(config, :native_io_gateway_repair_background_weight, 1)
+         ) do
+      :ok -> :ok
+      other -> {:error, other}
+    end
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
   def license_api_available? do
     case nif_license_status() do
       %{} -> true
@@ -964,6 +989,31 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> :error
   end
 
+  defp config_value(config, key, default) do
+    Map.get(config, key, Map.get(config, to_string(key), default))
+  end
+
+  defp int_value(config, key, default) do
+    case config_value(config, key, default) do
+      value when is_integer(value) ->
+        max(value, 0)
+
+      value when is_binary(value) ->
+        case Integer.parse(String.trim(value)) do
+          {parsed, ""} -> max(parsed, 0)
+          _other -> default
+        end
+
+      _other ->
+        default
+    end
+  end
+
+  defp truthy?(value) when value in [true, 1, "1", "true", "TRUE", "yes", "YES", "on", "ON"],
+    do: true
+
+  defp truthy?(_value), do: false
+
   defp nif_paths do
     case :code.priv_dir(:sesame_dvr) do
       priv when is_list(priv) ->
@@ -989,6 +1039,23 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp nif_native_io_gateway_release(_permit), do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_native_io_gateway_stats, do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_native_io_gateway_configure(
+         _enabled,
+         _global_max_active,
+         _volume_max_active,
+         _global_max_queued,
+         _volume_max_queued,
+         _global_max_inflight_bytes,
+         _volume_max_inflight_bytes,
+         _archive_write_weight,
+         _archive_commit_weight,
+         _index_write_weight,
+         _delete_file_weight,
+         _delete_dir_weight,
+         _repair_background_weight
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_license_load(_valid, _reason, _license_id, _features),
     do: :erlang.nif_error(:nif_not_loaded)

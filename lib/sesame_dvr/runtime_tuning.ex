@@ -4,6 +4,7 @@ defmodule SesameDvr.RuntimeTuning do
   alias SesameDvr.EventLogStore
   alias SesameDvr.DiskIoScheduler
   alias SesameDvr.Ingest.ArchiveCatalogQueue
+  alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.Scheduler
   alias SesameDvr.RuntimeEnv
@@ -1056,7 +1057,8 @@ defmodule SesameDvr.RuntimeTuning do
 
   def update(params) when is_map(params) do
     with {:ok, changes} <- normalize_changes(params),
-         :ok <- apply_changes(changes) do
+         :ok <- apply_changes(changes),
+         :ok <- apply_post_changes(changes) do
       log_changes("runtime_tuning_changed", changes)
       {:ok, snapshot()}
     end
@@ -1079,6 +1081,7 @@ defmodule SesameDvr.RuntimeTuning do
     end)
 
     maybe_restore_scheduler_enabled_from_config(originals)
+    apply_native_io_gateway_live_config()
     :persistent_term.erase(@originals_key)
 
     EventLogStore.append(:warning, "Runtime tuning reset", %{
@@ -1404,6 +1407,14 @@ defmodule SesameDvr.RuntimeTuning do
     end)
   end
 
+  defp apply_post_changes(changes) do
+    if Enum.any?(changes, &(&1.section == "nativeIoGateway")) do
+      apply_native_io_gateway_live_config()
+    else
+      :ok
+    end
+  end
+
   defp apply_env_change(%{spec: spec, value: value}) do
     env_name = Map.get(spec, :env_name) || env_name_for(spec.key)
     remember_original({:env, env_name}, System.get_env(env_name))
@@ -1439,6 +1450,34 @@ defmodule SesameDvr.RuntimeTuning do
   end
 
   defp maybe_apply_live_change(_spec, _value), do: :ok
+
+  defp apply_native_io_gateway_live_config do
+    # Native gateway env remains the startup/persisted source, but live tuning
+    # must also update Rust atomics directly. Relying on periodic native env
+    # reads caused Dashboard/runtime_env to diverge from actual gateway limits.
+    @native_io_gateway_fields
+    |> Map.new(fn spec ->
+      {String.to_atom(spec.key), current_env_field_value(spec)}
+    end)
+    |> FFmpegIngest.configure_native_io_gateway()
+
+    :ok
+  end
+
+  defp current_env_field_value(spec) do
+    env_name = Map.get(spec, :env_name) || env_name_for(spec.key)
+
+    value =
+      case System.get_env(env_name) do
+        nil -> Map.fetch!(spec, :default)
+        raw -> parse_for_snapshot(spec, raw)
+      end
+
+    case normalize_value(spec, value) do
+      {:ok, normalized} -> normalized
+      {:error, _reason} -> Map.fetch!(spec, :default)
+    end
+  end
 
   defp remember_live_state_original(server, state_key) do
     case {Map.has_key?(originals(), {:state, server, state_key}), Process.whereis(server)} do

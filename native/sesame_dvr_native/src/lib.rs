@@ -2479,6 +2479,43 @@ fn nif_native_io_gateway_release(resource: ResourceArc<NativeIoGatewayPermitReso
 }
 
 #[rustler::nif]
+fn nif_native_io_gateway_configure(
+    enabled: bool,
+    global_max_active: u64,
+    volume_max_active: u64,
+    global_max_queued: u64,
+    volume_max_queued: u64,
+    global_max_inflight_bytes: u64,
+    volume_max_inflight_bytes: u64,
+    archive_write_weight: u64,
+    archive_commit_weight: u64,
+    index_write_weight: u64,
+    delete_file_weight: u64,
+    delete_dir_weight: u64,
+    repair_background_weight: u64,
+) -> Atom {
+    native_io_gateway_store_config(NativeIoGatewayConfig {
+        enabled,
+        global_max_active: u64_to_usize(global_max_active),
+        volume_max_active: u64_to_usize(volume_max_active),
+        global_max_queued: u64_to_usize(global_max_queued),
+        volume_max_queued: u64_to_usize(volume_max_queued),
+        global_max_inflight_bytes: u64_to_usize(global_max_inflight_bytes),
+        volume_max_inflight_bytes: u64_to_usize(volume_max_inflight_bytes),
+    });
+    native_io_gateway_store_weights(
+        u64_to_usize(archive_write_weight),
+        u64_to_usize(archive_commit_weight),
+        u64_to_usize(index_write_weight),
+        u64_to_usize(delete_file_weight),
+        u64_to_usize(delete_dir_weight),
+        u64_to_usize(repair_background_weight),
+    );
+
+    atoms::ok()
+}
+
+#[rustler::nif]
 fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
     let config = native_io_gateway_config();
     let state = match NATIVE_IO_GATEWAY.state.lock() {
@@ -12984,98 +13021,38 @@ fn native_io_gateway_config() -> NativeIoGatewayConfig {
         .fetch_add(1, Ordering::Relaxed)
         .saturating_add(1);
 
-    if call_count == 1 || call_count % 1024 == 0 {
-        NATIVE_IO_GATEWAY_ENABLED
-            .store(env_truthy(NATIVE_IO_GATEWAY_ENABLED_ENV), Ordering::Relaxed);
-        NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE.store(
-            env_usize(
-                NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_ENV,
-                NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_DEFAULT,
-            ),
-            Ordering::Relaxed,
-        );
-        NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE.store(
-            env_usize(
-                NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_ENV,
-                NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_DEFAULT,
-            ),
-            Ordering::Relaxed,
-        );
-        NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED.store(
-            env_usize(
-                NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_ENV,
-                NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_DEFAULT,
-            ),
-            Ordering::Relaxed,
-        );
-        NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED.store(
-            env_usize(
-                NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_ENV,
-                NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_DEFAULT,
-            ),
-            Ordering::Relaxed,
-        );
-        NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES.store(
-            env_usize(
-                NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_ENV,
-                NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_DEFAULT,
-            ),
-            Ordering::Relaxed,
-        );
-        NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES.store(
-            env_usize(
-                NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_ENV,
-                NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_DEFAULT,
-            ),
-            Ordering::Relaxed,
-        );
-        NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT.store(
+    // Env is the startup/default source. Live runtime tuning applies through
+    // nif_native_io_gateway_configure/13 so Rust atomics change immediately.
+    // Do not periodically re-read env here: BEAM System.put_env is not a
+    // reliable synchronization boundary for this native hot path, and an env
+    // reload can overwrite live tuning with stale startup values.
+    if call_count == 1 {
+        native_io_gateway_store_config(native_io_gateway_env_config());
+        native_io_gateway_store_weights(
             env_usize(
                 NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT_ENV,
                 NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT_DEFAULT,
-            )
-            .max(1),
-            Ordering::Relaxed,
-        );
-        NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT.store(
+            ),
             env_usize(
                 NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT_ENV,
                 NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT_DEFAULT,
-            )
-            .max(1),
-            Ordering::Relaxed,
-        );
-        NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT.store(
+            ),
             env_usize(
                 NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT_ENV,
                 NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT_DEFAULT,
-            )
-            .max(1),
-            Ordering::Relaxed,
-        );
-        NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT.store(
+            ),
             env_usize(
                 NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT_ENV,
                 NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT_DEFAULT,
-            )
-            .max(1),
-            Ordering::Relaxed,
-        );
-        NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT.store(
+            ),
             env_usize(
                 NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT_ENV,
                 NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT_DEFAULT,
-            )
-            .max(1),
-            Ordering::Relaxed,
-        );
-        NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT.store(
+            ),
             env_usize(
                 NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_ENV,
                 NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_DEFAULT,
-            )
-            .max(1),
-            Ordering::Relaxed,
+            ),
         );
     }
 
@@ -13090,6 +13067,69 @@ fn native_io_gateway_config() -> NativeIoGatewayConfig {
         volume_max_inflight_bytes: NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES
             .load(Ordering::Relaxed),
     }
+}
+
+fn native_io_gateway_env_config() -> NativeIoGatewayConfig {
+    NativeIoGatewayConfig {
+        enabled: env_truthy(NATIVE_IO_GATEWAY_ENABLED_ENV),
+        global_max_active: env_usize(
+            NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_ENV,
+            NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_DEFAULT,
+        ),
+        volume_max_active: env_usize(
+            NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_ENV,
+            NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_DEFAULT,
+        ),
+        global_max_queued: env_usize(
+            NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_ENV,
+            NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_DEFAULT,
+        ),
+        volume_max_queued: env_usize(
+            NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_ENV,
+            NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_DEFAULT,
+        ),
+        global_max_inflight_bytes: env_usize(
+            NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_ENV,
+            NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_DEFAULT,
+        ),
+        volume_max_inflight_bytes: env_usize(
+            NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_ENV,
+            NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_DEFAULT,
+        ),
+    }
+}
+
+fn native_io_gateway_store_config(config: NativeIoGatewayConfig) {
+    NATIVE_IO_GATEWAY_ENABLED.store(config.enabled, Ordering::Relaxed);
+    NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE.store(config.global_max_active, Ordering::Relaxed);
+    NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE.store(config.volume_max_active, Ordering::Relaxed);
+    NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED.store(config.global_max_queued, Ordering::Relaxed);
+    NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED.store(config.volume_max_queued, Ordering::Relaxed);
+    NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES
+        .store(config.global_max_inflight_bytes, Ordering::Relaxed);
+    NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES
+        .store(config.volume_max_inflight_bytes, Ordering::Relaxed);
+}
+
+fn native_io_gateway_store_weights(
+    archive_write_weight: usize,
+    archive_commit_weight: usize,
+    index_write_weight: usize,
+    delete_file_weight: usize,
+    delete_dir_weight: usize,
+    repair_background_weight: usize,
+) {
+    NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT.store(archive_write_weight.max(1), Ordering::Relaxed);
+    NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT.store(archive_commit_weight.max(1), Ordering::Relaxed);
+    NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT.store(index_write_weight.max(1), Ordering::Relaxed);
+    NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT.store(delete_file_weight.max(1), Ordering::Relaxed);
+    NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT.store(delete_dir_weight.max(1), Ordering::Relaxed);
+    NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT
+        .store(repair_background_weight.max(1), Ordering::Relaxed);
+}
+
+fn u64_to_usize(value: u64) -> usize {
+    value.min(usize::MAX as u64) as usize
 }
 
 fn env_usize(name: &str, default: usize) -> usize {
