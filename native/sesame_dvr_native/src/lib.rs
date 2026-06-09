@@ -122,6 +122,8 @@ enum IngestOutputMode {
     HlsFmp4Fragments,
     ArchiveFmp4Segments,
     ArchiveFmp4Direct,
+    ArchiveFmp4Discard,
+    ArchiveFmp4TempOnly,
     StaticImageLive,
 }
 
@@ -131,6 +133,8 @@ impl IngestOutputMode {
             "" | "hls_fmp4_fragments" => Some(Self::HlsFmp4Fragments),
             "archive_fmp4_segments" => Some(Self::ArchiveFmp4Segments),
             "archive_fmp4_direct" => Some(Self::ArchiveFmp4Direct),
+            "archive_fmp4_discard" => Some(Self::ArchiveFmp4Discard),
+            "archive_fmp4_temp_only" => Some(Self::ArchiveFmp4TempOnly),
             "static_image_live" => Some(Self::StaticImageLive),
             _ => None,
         }
@@ -141,8 +145,18 @@ impl IngestOutputMode {
             Self::HlsFmp4Fragments => "hls_fmp4_fragments",
             Self::ArchiveFmp4Segments => "archive_fmp4_segments",
             Self::ArchiveFmp4Direct => "archive_fmp4_direct",
+            Self::ArchiveFmp4Discard => "archive_fmp4_discard",
+            Self::ArchiveFmp4TempOnly => "archive_fmp4_temp_only",
             Self::StaticImageLive => "static_image_live",
         }
+    }
+
+    fn direct_archive_like(self) -> bool {
+        matches!(self, Self::ArchiveFmp4Direct | Self::ArchiveFmp4TempOnly)
+    }
+
+    fn archive_temp_only(self) -> bool {
+        matches!(self, Self::ArchiveFmp4TempOnly)
     }
 }
 
@@ -1791,6 +1805,14 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
             input_options_term(env, &stats.input_options)?,
         )?
         .map_put("outputMode", stats.output_mode.clone())?
+        .map_put(
+            "archiveWritesSuppressed",
+            stats.output_mode == (IngestOutputMode::ArchiveFmp4Discard).as_str(),
+        )?
+        .map_put(
+            "archiveTempOnly",
+            stats.output_mode == (IngestOutputMode::ArchiveFmp4TempOnly).as_str(),
+        )?
         .map_put("timestampPlanKey", stats.timestamp_plan_key.clone())?
         .map_put("timestampAnchorBacked", stats.timestamp_anchor_backed)?
         .map_put("timestampNormalize", stats.timestamp_normalize)?
@@ -2077,6 +2099,7 @@ fn request_archive_target(
     let send_result = {
         let mut env = OwnedEnv::new();
         let camera_name = config.camera_name.clone();
+        let output_mode = config.output_mode.as_str().to_string();
 
         env.send_and_clear(&pid, |env| {
             (
@@ -2084,6 +2107,7 @@ fn request_archive_target(
                 request_id,
                 camera_name,
                 unix_ms,
+                output_mode,
             )
                 .encode(env)
         })
@@ -3182,8 +3206,12 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
 
     let mut ictx = open_ingest_input(&config, &shared)?;
 
-    if matches!(config.output_mode, IngestOutputMode::ArchiveFmp4Direct) {
+    if config.output_mode.direct_archive_like() {
         return run_archive_fmp4_direct(config, shared, ictx);
+    }
+
+    if matches!(config.output_mode, IngestOutputMode::ArchiveFmp4Discard) {
+        return run_archive_fmp4_discard(config, shared, ictx);
     }
 
     if transcode_audio_to_aac(&config) {
@@ -4600,6 +4628,187 @@ fn run_archive_fmp4_direct(
     ingest_result
 }
 
+fn run_archive_fmp4_discard(
+    config: IngestConfig,
+    shared: Arc<SharedState>,
+    mut ictx: format::context::Input,
+) -> Result<(), String> {
+    let output_setup_start = Instant::now();
+    let input_stream_infos = input_stream_infos(&ictx);
+    let mut stream_mapping = vec![-1; ictx.nb_streams() as usize];
+    let mut ist_time_bases = vec![Rational(0, 1); ictx.nb_streams() as usize];
+    let mut generated_durations = vec![1_i64; ictx.nb_streams() as usize];
+    let mut generated_next_dts = vec![None; ictx.nb_streams() as usize];
+    let mut ost_index = 0i32;
+    let mut video_selected = false;
+    let mut audio_selected = false;
+
+    for (ist_index, ist) in ictx.streams().enumerate() {
+        let parameters = ist.parameters();
+        let medium = parameters.medium();
+        let codec_id = parameters.id();
+
+        ist_time_bases[ist_index] = ist.time_base();
+        generated_durations[ist_index] = ingest_generated_duration(
+            medium,
+            codec_id,
+            ist.time_base(),
+            ist.avg_frame_rate(),
+            ist.rate(),
+        );
+
+        let include = match medium {
+            media::Type::Video if !video_selected => {
+                video_selected = true;
+                true
+            }
+            media::Type::Audio if config.copy_audio && !audio_selected => {
+                audio_selected = true;
+                true
+            }
+            _ => false,
+        };
+
+        if include {
+            stream_mapping[ist_index] = ost_index;
+            ost_index += 1;
+        }
+    }
+
+    if !video_selected {
+        return Err("no_video_stream".to_string());
+    }
+
+    add_elapsed_ns(&shared.stats.output_setup_ns, output_setup_start);
+
+    let mut timestamp_states = (0..ost_index.max(0) as usize)
+        .map(|_| TimestampState::default())
+        .collect::<Vec<_>>();
+    let mut ingest_result = Ok(());
+
+    loop {
+        if shared.stop.load(Ordering::Relaxed) {
+            break;
+        }
+
+        let input_read_start = Instant::now();
+        let input_read_cpu_start = native_stage_cpu_start(&shared.stats);
+        let next_packet = match read_input_packet_with_stats(&mut ictx, &shared.stats) {
+            Ok(next_packet) => next_packet,
+            Err(error) => {
+                if shared.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+
+                if hls_playlist_source(&config.source) && input_watchdog_aborted(&shared) {
+                    match reopen_hls_discard_input(
+                        &config,
+                        &shared,
+                        &mut ist_time_bases,
+                        &mut generated_durations,
+                    ) {
+                        Ok(reopened) => {
+                            ictx = reopened;
+                            continue;
+                        }
+                        Err(reason) => {
+                            ingest_result = Err(format!("hls_reopen_failed:{reason}"));
+                            break;
+                        }
+                    }
+                }
+
+                ingest_result = Err(input_read_error_reason(&shared, error));
+                break;
+            }
+        };
+        add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+        add_native_stage_cpu_ns(&shared.stats.input_read_thread_cpu_ns, input_read_cpu_start);
+
+        let Some((ist_index, packet)) = next_packet else {
+            match retry_hls_playlist_eof(&config, &shared) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(reason) => {
+                    if hls_playlist_source(&config.source) && reason == "input_watchdog_timeout" {
+                        match reopen_hls_discard_input(
+                            &config,
+                            &shared,
+                            &mut ist_time_bases,
+                            &mut generated_durations,
+                        ) {
+                            Ok(reopened) => {
+                                ictx = reopened;
+                                continue;
+                            }
+                            Err(reason) => {
+                                ingest_result = Err(format!("hls_reopen_failed:{reason}"));
+                                break;
+                            }
+                        }
+                    }
+
+                    ingest_result = Err(reason);
+                    break;
+                }
+            }
+
+            if let Some(reason) = input_eof_reason(&config, &shared) {
+                ingest_result = Err(reason);
+            }
+            break;
+        };
+
+        let Some(info) = input_stream_infos.get(ist_index) else {
+            continue;
+        };
+
+        count_packet_stats(
+            &shared,
+            info.medium,
+            packet.data().map_or(0, |data| data.len()),
+        );
+
+        if let Err(reason) = process_discard_archive_packet(
+            &config,
+            &shared,
+            info,
+            ist_index,
+            packet,
+            &ist_time_bases,
+            &generated_durations,
+            &mut generated_next_dts,
+            &stream_mapping,
+            &mut timestamp_states,
+        ) {
+            ingest_result = Err(reason);
+            break;
+        }
+    }
+
+    ingest_result
+}
+
+fn reopen_hls_discard_input(
+    config: &IngestConfig,
+    shared: &Arc<SharedState>,
+    ist_time_bases: &mut [Rational],
+    generated_durations: &mut [i64],
+) -> Result<format::context::Input, String> {
+    thread::sleep(Duration::from_millis(HLS_LIVE_EOF_RETRY_DELAY_MS));
+
+    let ictx = open_ingest_input(config, shared)?;
+    let input_stream_infos = input_stream_infos(&ictx);
+    refresh_reopened_input_stream_timings(
+        &ictx,
+        &input_stream_infos,
+        ist_time_bases,
+        generated_durations,
+    )?;
+
+    Ok(ictx)
+}
+
 fn reopen_hls_direct_archive_input(
     config: &IngestConfig,
     shared: &Arc<SharedState>,
@@ -5794,6 +6003,72 @@ fn repair_direct_archive_aac_template_from_packet(
     Ok(true)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn process_discard_archive_packet(
+    config: &IngestConfig,
+    shared: &SharedState,
+    info: &InputStreamInfo,
+    ist_index: usize,
+    mut packet: ffmpeg::Packet,
+    ist_time_bases: &[Rational],
+    generated_durations: &[i64],
+    generated_next_dts: &mut [Option<i64>],
+    stream_mapping: &[i32],
+    timestamp_states: &mut [TimestampState],
+) -> Result<(), String> {
+    let _process_timer = elapsed_counter(&shared.stats.packet_process_ns);
+    let _process_cpu_timer =
+        native_stage_cpu_counter(&shared.stats.packet_process_thread_cpu_ns, &shared.stats);
+    let mapped = stream_mapping.get(ist_index).copied().unwrap_or(-1);
+
+    if mapped < 0 {
+        maybe_broadcast_webrtc_sample(
+            config,
+            &shared.stats,
+            info,
+            &packet,
+            ist_time_bases[ist_index],
+            generated_durations[ist_index],
+        );
+        shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
+        return Ok(());
+    }
+
+    fill_missing_input_timestamps(
+        &mut packet,
+        &mut generated_next_dts[ist_index],
+        generated_durations[ist_index],
+    );
+    maybe_broadcast_webrtc_sample(
+        config,
+        &shared.stats,
+        info,
+        &packet,
+        ist_time_bases[ist_index],
+        generated_durations[ist_index],
+    );
+
+    let mapped = mapped as usize;
+    let timestamp_state = timestamp_states
+        .get_mut(mapped)
+        .ok_or_else(|| "discard_timestamp_state_missing".to_string())?;
+    let timestamp_start = Instant::now();
+    normalize_packet_duration(
+        &mut packet,
+        ist_time_bases[ist_index],
+        ist_time_bases[ist_index],
+        generated_durations[ist_index],
+    );
+    packet.set_position(-1);
+    packet.set_stream(mapped);
+    let previous_dts = timestamp_state.last_dts;
+    normalize_packet_timestamps(&mut packet, timestamp_state, &config.timestamp_plan, true);
+    force_monotonic_direct_archive_timestamps(&mut packet, timestamp_state, previous_dts, None);
+    add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
+
+    Ok(())
+}
+
 fn repair_direct_archive_aac_templates_from_stream_info(
     input_stream_infos: &[InputStreamInfo],
     stream_mapping: &[i32],
@@ -6133,6 +6408,11 @@ fn close_direct_archive_segment(
     add_elapsed_ns(&shared.stats.direct_mp4_patch_ns, mp4_patch_start);
     mp4_info.base_decode_time = continuity_info.base_decode_time;
     mp4_info.fragment_count = continuity_info.fragment_count;
+
+    if config.output_mode.archive_temp_only() {
+        drop(segment);
+        return Ok(());
+    }
 
     if should_discard_direct_archive_segment(shared) {
         discard_direct_archive_segment(segment);
@@ -11191,6 +11471,12 @@ fn output_context(
 
             Ok((octx, output_options))
         }
+        IngestOutputMode::ArchiveFmp4Discard => {
+            Err("archive_fmp4_discard_has_no_output_context".to_string())
+        }
+        IngestOutputMode::ArchiveFmp4TempOnly => {
+            Err("archive_fmp4_temp_only_uses_direct_archive_context".to_string())
+        }
         IngestOutputMode::StaticImageLive => {
             Err("static_image_live_has_no_output_context".to_string())
         }
@@ -11394,6 +11680,21 @@ fn native_thread_id() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ingest_output_modes_include_archive_canaries() {
+        assert_eq!(
+            IngestOutputMode::from_name("archive_fmp4_discard").map(IngestOutputMode::as_str),
+            Some("archive_fmp4_discard")
+        );
+        assert_eq!(
+            IngestOutputMode::from_name("archive_fmp4_temp_only").map(IngestOutputMode::as_str),
+            Some("archive_fmp4_temp_only")
+        );
+        assert!(IngestOutputMode::from_name("archive_fmp4_temp_only")
+            .unwrap()
+            .archive_temp_only());
+    }
 
     #[test]
     fn sane_duration_replaces_invalid_and_oversized_values() {

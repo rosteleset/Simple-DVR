@@ -18,6 +18,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Retention.IndexMutationQueue
+  alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
@@ -123,7 +124,21 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       when is_integer(request_id) and is_binary(camera_name) and is_integer(unix_ms) do
     state =
       state
-      |> resolve_archive_target_request(request_id, camera_name, unix_ms)
+      |> resolve_archive_target_request(request_id, camera_name, unix_ms, nil)
+      |> drain_archive_target_requests()
+
+    {:noreply, state}
+  end
+
+  def handle_info(
+        {:sesame_dvr_archive_target_request, request_id, camera_name, unix_ms, output_mode},
+        state
+      )
+      when is_integer(request_id) and is_binary(camera_name) and is_integer(unix_ms) and
+             is_binary(output_mode) do
+    state =
+      state
+      |> resolve_archive_target_request(request_id, camera_name, unix_ms, output_mode)
       |> drain_archive_target_requests()
 
     {:noreply, state}
@@ -181,9 +196,9 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     {:noreply, state}
   end
 
-  defp resolve_archive_target_request(state, request_id, camera_name, unix_ms) do
+  defp resolve_archive_target_request(state, request_id, camera_name, unix_ms, output_mode) do
     {context, state} = config_context(state)
-    {result, state} = archive_target(context, camera_name, unix_ms, state)
+    {result, state} = archive_target(context, camera_name, unix_ms, state, output_mode)
     _ = FFmpegIngest.resolve_archive_target(request_id, result)
     state
   end
@@ -197,17 +212,26 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       {:sesame_dvr_archive_target_request, request_id, camera_name, unix_ms}
       when is_integer(request_id) and is_binary(camera_name) and is_integer(unix_ms) ->
         state
-        |> resolve_archive_target_request(request_id, camera_name, unix_ms)
+        |> resolve_archive_target_request(request_id, camera_name, unix_ms, nil)
+        |> drain_archive_target_requests(remaining - 1)
+
+      {:sesame_dvr_archive_target_request, request_id, camera_name, unix_ms, output_mode}
+      when is_integer(request_id) and is_binary(camera_name) and is_integer(unix_ms) and
+             is_binary(output_mode) ->
+        state
+        |> resolve_archive_target_request(request_id, camera_name, unix_ms, output_mode)
         |> drain_archive_target_requests(remaining - 1)
     after
       0 -> state
     end
   end
 
-  defp archive_target(%{config: config} = context, camera_name, unix_ms, state) do
+  defp archive_target(%{config: config} = context, camera_name, unix_ms, state, output_mode) do
     with {:ok, camera} <- fetch_camera(context, camera_name) do
       case archive_segment_target(config, camera, unix_ms, state) do
         {{:ok, target}, state} ->
+          target = maybe_benchmark_archive_target(target, output_mode)
+
           {{:ok, Map.take(target, [:volume_id, :tmp_path, :segment_path, :relative, :hour_key])},
            state}
 
@@ -229,6 +253,26 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     kind, reason ->
       {{:error, {kind, reason}}, state}
   end
+
+  defp maybe_benchmark_archive_target(
+         %{volume: %Volume{} = volume, camera: camera, hour_key: hour_key, tmp_path: tmp_path} =
+           target,
+         "archive_fmp4_temp_only"
+       )
+       when is_binary(camera) and is_binary(hour_key) and is_binary(tmp_path) do
+    %{
+      target
+      | tmp_path:
+          ArchiveStorage.ingest_archive_benchmark_tmp_path(
+            volume,
+            camera,
+            hour_key,
+            Path.basename(tmp_path)
+          )
+    }
+  end
+
+  defp maybe_benchmark_archive_target(target, _output_mode), do: target
 
   defp archive_target(%{config: config} = context, camera_name, unix_ms) do
     with {:ok, camera} <- fetch_camera(context, camera_name),

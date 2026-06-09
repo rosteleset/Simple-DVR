@@ -3769,6 +3769,11 @@
         detail: breakdownStageDetail(summary.rtspTransportBreakdown)
       },
       {
+        label: "Archive mode",
+        value: breakdownCountsValue(summary.outputModes),
+        detail: archiveModeSummaryDetail(summary)
+      },
+      {
         label: "Video profiles",
         value: videoProfileSummaryValue(summary.videoProfileBreakdown),
         detail: breakdownStageDetail(summary.videoProfileBreakdown)
@@ -4047,6 +4052,7 @@
       ], row),
       directWriteIoText(row),
       directMuxModeText(row),
+      archiveModeText(row),
       ingestInputText(row)
     ].filter((part) => part && part !== "-");
 
@@ -4171,6 +4177,31 @@
       if (maxGapMs != null) parts.push(`gap ${formatNumber(maxGapMs)} ms`);
     }
     return parts.join(" ");
+  }
+
+  function archiveModeSummaryDetail(summary) {
+    const parts = [];
+    const suppressed = numberOrNull(summary && summary.archiveWritesSuppressedStreams);
+    const tempOnly = numberOrNull(summary && summary.archiveTempOnlyStreams);
+
+    if (suppressed != null && suppressed > 0) parts.push(`discard ${formatCount(suppressed)}`);
+    if (tempOnly != null && tempOnly > 0) parts.push(`temp only ${formatCount(tempOnly)}`);
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function archiveModeText(row) {
+    if (!row) return null;
+
+    if (row.archiveWritesSuppressed) {
+      return "archive writes suppressed";
+    }
+
+    if (row.archiveTempOnly) {
+      return "archive temp only";
+    }
+
+    return row.outputMode ? `mode ${row.outputMode}` : null;
   }
 
   function ingestInputText(row) {

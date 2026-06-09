@@ -27,6 +27,8 @@ defmodule SesameDvr.Boot do
     config = Store.get()
     writable_roots = ArchiveStorage.writable_roots(config)
 
+    cleanup_ingest_archive_benchmark_dirs(config)
+
     :ok = ArchiveStorage.ensure_base_dirs(config, writable_roots: writable_roots)
     start_storage_catalog_audit(config)
 
@@ -79,6 +81,17 @@ defmodule SesameDvr.Boot do
     |> Enum.each(&migrate_legacy_storage_catalog/1)
 
     :ok
+  end
+
+  defp cleanup_ingest_archive_benchmark_dirs(%Config{} = config) do
+    case ArchiveStorage.cleanup_ingest_archive_benchmark_dirs(config) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("Failed to cleanup ingest archive benchmark dirs: #{inspect(reason)}")
+        :ok
+    end
   end
 
   defp migrate_legacy_storage_catalog(volume) do

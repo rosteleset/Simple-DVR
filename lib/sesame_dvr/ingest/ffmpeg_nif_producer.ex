@@ -16,7 +16,12 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
   @direct_archive_init_filename "self-initializing"
   @rtsp_transport_env "SESAME_DVR_FFMPEG_NIF_RTSP_TRANSPORT"
+  @archive_output_mode_env "SESAME_DVR_INGEST_ARCHIVE_OUTPUT_MODE"
+  @disable_archive_writes_env "SESAME_DVR_DISABLE_ARCHIVE_WRITES"
   @default_rtsp_transport "tcp"
+  @archive_fmp4_direct_mode "archive_fmp4_direct"
+  @archive_fmp4_discard_mode "archive_fmp4_discard"
+  @archive_fmp4_temp_only_mode "archive_fmp4_temp_only"
 
   @impl true
   def name, do: "ffmpeg_nif"
@@ -199,6 +204,8 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   end
 
   defp ingest_opts(%Config{} = config, %Camera{} = camera, source, output, init_filename) do
+    output_mode = effective_output_mode(camera, source, Map.fetch!(output, :output_mode))
+
     %{
       camera_name: camera.name,
       source: source,
@@ -209,9 +216,9 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       rtsp_transport: effective_rtsp_transport(source),
       copy_audio: copy_audio?(camera),
       audio_codec: audio_codec(camera),
-      output_mode: effective_output_mode(camera, source, Map.fetch!(output, :output_mode)),
-      target_request_pid: ArchiveTargetBroker.pid(camera.name),
-      commit_event_pid: ArchiveCommitQueue.pid(camera.name)
+      output_mode: output_mode,
+      target_request_pid: archive_target_pid(output_mode, camera),
+      commit_event_pid: archive_commit_pid(output_mode, camera)
     }
   end
 
@@ -225,9 +232,75 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     if Camera.static_image?(camera, source) and camera.archive_enabled == false do
       "static_image_live"
     else
-      default_mode
+      archive_output_mode(default_mode)
     end
   end
+
+  defp archive_output_mode(@archive_fmp4_direct_mode = default_mode) do
+    cond do
+      env_truthy?(System.get_env(@disable_archive_writes_env)) ->
+        @archive_fmp4_discard_mode
+
+      true ->
+        @archive_output_mode_env
+        |> System.get_env()
+        |> normalize_archive_output_mode(default_mode)
+    end
+  end
+
+  defp archive_output_mode(default_mode), do: default_mode
+
+  defp normalize_archive_output_mode(value, default_mode) when is_binary(value) do
+    case value |> String.trim() |> String.downcase() do
+      "discard" -> @archive_fmp4_discard_mode
+      "disabled" -> @archive_fmp4_discard_mode
+      "disable" -> @archive_fmp4_discard_mode
+      "none" -> @archive_fmp4_discard_mode
+      "no_archive" -> @archive_fmp4_discard_mode
+      @archive_fmp4_discard_mode -> @archive_fmp4_discard_mode
+      "temp" -> @archive_fmp4_temp_only_mode
+      "tmp" -> @archive_fmp4_temp_only_mode
+      "temp_only" -> @archive_fmp4_temp_only_mode
+      "temp-only" -> @archive_fmp4_temp_only_mode
+      "tmp_only" -> @archive_fmp4_temp_only_mode
+      "tmp-only" -> @archive_fmp4_temp_only_mode
+      "write_temp" -> @archive_fmp4_temp_only_mode
+      "write-tmp" -> @archive_fmp4_temp_only_mode
+      @archive_fmp4_temp_only_mode -> @archive_fmp4_temp_only_mode
+      "direct" -> default_mode
+      "normal" -> default_mode
+      "default" -> default_mode
+      @archive_fmp4_direct_mode -> default_mode
+      _other -> default_mode
+    end
+  end
+
+  defp normalize_archive_output_mode(_value, default_mode), do: default_mode
+
+  defp env_truthy?(value) when is_binary(value) do
+    case value |> String.trim() |> String.downcase() do
+      "" -> false
+      "0" -> false
+      "false" -> false
+      "no" -> false
+      "off" -> false
+      _other -> true
+    end
+  end
+
+  defp env_truthy?(_value), do: false
+
+  defp archive_target_pid(@archive_fmp4_discard_mode, %Camera{}), do: nil
+
+  defp archive_target_pid(_output_mode, %Camera{} = camera),
+    do: ArchiveTargetBroker.pid(camera.name)
+
+  defp archive_commit_pid(output_mode, %Camera{})
+       when output_mode in [@archive_fmp4_discard_mode, @archive_fmp4_temp_only_mode],
+       do: nil
+
+  defp archive_commit_pid(_output_mode, %Camera{} = camera),
+    do: ArchiveCommitQueue.pid(camera.name)
 
   @doc false
   def effective_rtsp_transport(source) do
@@ -321,6 +394,42 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
             Map.get(opts, :audio_codec, "copy"),
             "--archive-target",
             "broker"
+          ]
+
+      "archive_fmp4_discard" ->
+        [
+          "ffmpeg_nif",
+          "--output-mode",
+          "archive_fmp4_discard",
+          "--source",
+          LogRedactor.redact_url(Map.fetch!(opts, :source)),
+          "--segment-duration",
+          to_string(Map.fetch!(opts, :segment_duration))
+        ] ++
+          compact_rtsp_transport_args(opts) ++
+          [
+            "--audio-codec",
+            Map.get(opts, :audio_codec, "copy"),
+            "--archive-target",
+            "none"
+          ]
+
+      "archive_fmp4_temp_only" ->
+        [
+          "ffmpeg_nif",
+          "--output-mode",
+          "archive_fmp4_temp_only",
+          "--source",
+          LogRedactor.redact_url(Map.fetch!(opts, :source)),
+          "--segment-duration",
+          to_string(Map.fetch!(opts, :segment_duration))
+        ] ++
+          compact_rtsp_transport_args(opts) ++
+          [
+            "--audio-codec",
+            Map.get(opts, :audio_codec, "copy"),
+            "--archive-target",
+            "broker-temp-only"
           ]
 
       output_mode ->

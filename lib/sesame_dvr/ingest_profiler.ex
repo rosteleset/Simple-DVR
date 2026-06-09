@@ -687,6 +687,9 @@ defmodule SesameDvr.IngestProfiler do
         ),
       directMuxMode: Map.get(stats, :directMuxMode),
       directMp4FragmentMode: Map.get(stats, :directMp4FragmentMode),
+      outputMode: Map.get(stats, :outputMode),
+      archiveWritesSuppressed: Map.get(stats, :archiveWritesSuppressed) == true,
+      archiveTempOnly: Map.get(stats, :archiveTempOnly) == true,
       rtspTransport: Map.get(stats, :rtspTransport),
       rtspInputOptions: Map.get(stats, :inputOptions, %{}),
       directReorderFallbacks: Map.get(stats, :directReorderFallbacks),
@@ -1067,6 +1070,8 @@ defmodule SesameDvr.IngestProfiler do
           totals.totalDirectOutputWriteMsPerSecond
         ),
       directOutputWriteCpuProfileStreams: totals.directOutputWriteCpuProfileStreams,
+      archiveWritesSuppressedStreams: totals.archiveWritesSuppressedStreams,
+      archiveTempOnlyStreams: totals.archiveTempOnlyStreams,
       totalDirectMuxSingleStreamMsPerSecond: totals.totalDirectMuxSingleStreamMsPerSecond,
       totalDirectMuxSingleStreamCpuMsPerSecond: totals.totalDirectMuxSingleStreamCpuMsPerSecond,
       totalDirectMuxSingleStreamCpuRatio:
@@ -1092,6 +1097,7 @@ defmodule SesameDvr.IngestProfiler do
         ),
       directMuxModes: totals.directMuxModes,
       directMp4FragmentModes: totals.directMp4FragmentModes,
+      outputModes: totals.outputModes,
       rtspTransports: totals.rtspTransports,
       sourceSchemes: totals.sourceSchemes,
       sourceBreakdown: finalize_breakdown(totals.sourceBreakdown),
@@ -1231,6 +1237,12 @@ defmodule SesameDvr.IngestProfiler do
       )
       |> add_total(:totalDirectMp4PatchMsPerSecond, Map.get(stream, :directMp4PatchMsPerSecond))
       |> add_total(:totalDirectRenameMsPerSecond, Map.get(stream, :directRenameMsPerSecond))
+      |> maybe_increment(
+        :archiveWritesSuppressedStreams,
+        Map.get(stream, :archiveWritesSuppressed) == true
+      )
+      |> maybe_increment(:archiveTempOnlyStreams, Map.get(stream, :archiveTempOnly) == true)
+      |> add_output_mode(stream)
       |> add_stream_breakdowns(stream)
       |> add_max(:archiveTargetMaxWaitMs, Map.get(stream, :archiveTargetMaxWaitMs))
       |> add_max(:directReorderFallbackMaxGapMs, Map.get(stream, :directReorderFallbackMaxGapMs))
@@ -1295,6 +1307,9 @@ defmodule SesameDvr.IngestProfiler do
       totalDirectMuxReorderFallbackCpuMsPerSecond: 0,
       directMuxModes: %{},
       directMp4FragmentModes: %{},
+      outputModes: %{},
+      archiveWritesSuppressedStreams: 0,
+      archiveTempOnlyStreams: 0,
       rtspTransports: %{},
       sourceSchemes: %{},
       sourceBreakdown: %{},
@@ -1320,8 +1335,14 @@ defmodule SesameDvr.IngestProfiler do
       :directOutputWriteCpuProfileStreams,
       sample.stats.directOutputWriteCpuProfileEnabled == true
     )
+    |> maybe_increment(
+      :archiveWritesSuppressedStreams,
+      sample.stats.archiveWritesSuppressed == true
+    )
+    |> maybe_increment(:archiveTempOnlyStreams, sample.stats.archiveTempOnly == true)
     |> add_direct_mux_mode(sample)
     |> add_direct_mp4_fragment_mode(sample)
+    |> add_output_mode(sample)
     |> add_rtsp_transport(sample)
     |> add_source_scheme(sample)
     |> add_ffmpeg_uptime(sample.ffmpeg_uptime_seconds)
@@ -1506,6 +1527,18 @@ defmodule SesameDvr.IngestProfiler do
   end
 
   defp add_direct_mp4_fragment_mode(totals, _sample), do: totals
+
+  defp add_output_mode(totals, %{stats: %{outputMode: mode}}) do
+    add_output_mode(totals, %{outputMode: mode})
+  end
+
+  defp add_output_mode(totals, %{outputMode: mode}) when is_binary(mode) and mode != "" do
+    Map.update!(totals, :outputModes, fn modes ->
+      Map.update(modes, mode, 1, &(&1 + 1))
+    end)
+  end
+
+  defp add_output_mode(totals, _sample), do: totals
 
   defp add_rtsp_transport(totals, %{stats: %{rtspTransport: transport}})
        when transport in ["tcp", "udp"] do
@@ -1964,6 +1997,9 @@ defmodule SesameDvr.IngestProfiler do
       audioCodec: get_stat(stats, :audioCodec),
       rtspTransport: get_stat(stats, :rtspTransport),
       inputOptions: normalize_string_map(get_stat(stats, :inputOptions)),
+      outputMode: stat_string(stats, :outputMode),
+      archiveWritesSuppressed: get_stat(stats, :archiveWritesSuppressed) == true,
+      archiveTempOnly: get_stat(stats, :archiveTempOnly) == true,
       timestampPlanKey: get_stat(stats, :timestampPlanKey),
       timestampAnchorBacked: get_stat(stats, :timestampAnchorBacked) == true,
       timestampNormalize: get_stat(stats, :timestampNormalize) == true,

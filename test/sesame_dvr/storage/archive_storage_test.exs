@@ -89,6 +89,51 @@ defmodule SesameDvr.Storage.ArchiveStorageTest do
              "/dvr/v/archive-a/cam+1/2026/05/09/10/1.fmp4"
   end
 
+  test "builds ingest archive benchmark tmp paths under volume root" do
+    volume = %Volume{id: "archive-a", root: "/mnt/a"}
+
+    assert ArchiveStorage.ingest_archive_benchmark_tmp_path(
+             volume,
+             "cam1",
+             "2026/05/09/10",
+             ".1778320800123.fmp4.42.tmp"
+           ) ==
+             "/mnt/a/ingest-archive-benchmark/cam1/2026/05/09/10/.1778320800123.fmp4.42.tmp"
+  end
+
+  test "cleans ingest archive benchmark dirs for configured volumes" do
+    root = tmp_dir()
+    volume_a = %Volume{id: "a", root: Path.join(root, "a")}
+    volume_b = %Volume{id: "b", root: Path.join(root, "b")}
+
+    config = %Config{
+      dvr_root: Path.join(root, "legacy"),
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume_a, volume_b],
+        write_policy: %WritePolicy{type: "weighted_round_robin", scope: "camera_segment"}
+      }
+    }
+
+    benchmark_a = ArchiveStorage.ingest_archive_benchmark_root(volume_a)
+    benchmark_b = ArchiveStorage.ingest_archive_benchmark_root(volume_b)
+    regular_file = Path.join(volume_a.root, "segments/cam1/keep.fmp4")
+
+    File.mkdir_p!(benchmark_a)
+    File.mkdir_p!(benchmark_b)
+    File.write!(Path.join(benchmark_a, "old.tmp"), "old")
+    File.write!(Path.join(benchmark_b, "old.tmp"), "old")
+    File.mkdir_p!(Path.dirname(regular_file))
+    File.write!(regular_file, "keep")
+
+    assert ArchiveStorage.cleanup_ingest_archive_benchmark_dirs(config) == :ok
+    refute File.exists?(benchmark_a)
+    refute File.exists?(benchmark_b)
+    assert File.exists?(regular_file)
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "resolves source-shard previews for volume fmp4 entries" do
     config = %Config{
       dvr_root: "/srv/dvr",

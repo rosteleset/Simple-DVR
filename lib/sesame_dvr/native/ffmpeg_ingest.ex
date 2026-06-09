@@ -1453,6 +1453,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
       rtspTransport: blank_to_nil(get_stat(stats, "rtspTransport")),
       inputOptions: decode_string_map(get_stat(stats, "inputOptions")),
       outputMode: blank_to_nil(get_stat(stats, "outputMode")),
+      archiveWritesSuppressed: get_stat(stats, "archiveWritesSuppressed") == true,
+      archiveTempOnly: get_stat(stats, "archiveTempOnly") == true,
       timestampPlanKey: blank_to_nil(get_stat(stats, "timestampPlanKey")),
       timestampAnchorBacked: get_stat(stats, "timestampAnchorBacked") == true,
       timestampNormalize: get_stat(stats, "timestampNormalize") == true,

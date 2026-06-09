@@ -22,6 +22,54 @@ defmodule SesameDvr.Ingest.FFmpegNifProducerTest do
            ) == "static_image_live"
   end
 
+  test "allows archive write discard canary through env" do
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream"}
+
+    with_archive_output_env("discard", nil, fn ->
+      assert FFmpegNifProducer.effective_output_mode(
+               camera,
+               camera.source,
+               "archive_fmp4_direct"
+             ) == "archive_fmp4_discard"
+    end)
+  end
+
+  test "allows archive temp-only canary through env" do
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream"}
+
+    with_archive_output_env("temp_only", nil, fn ->
+      assert FFmpegNifProducer.effective_output_mode(
+               camera,
+               camera.source,
+               "archive_fmp4_direct"
+             ) == "archive_fmp4_temp_only"
+    end)
+  end
+
+  test "archive write discard env flag wins over archive output mode" do
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream"}
+
+    with_archive_output_env("temp_only", "1", fn ->
+      assert FFmpegNifProducer.effective_output_mode(
+               camera,
+               camera.source,
+               "archive_fmp4_direct"
+             ) == "archive_fmp4_discard"
+    end)
+  end
+
+  test "does not apply archive output canary to live-only static JPEG streams" do
+    camera = %Camera{name: "stub", source: "/var/dvr/static/stub.jpg", archive_enabled: false}
+
+    with_archive_output_env("discard", nil, fn ->
+      assert FFmpegNifProducer.effective_output_mode(
+               camera,
+               camera.source,
+               "archive_fmp4_direct"
+             ) == "static_image_live"
+    end)
+  end
+
   test "keeps configured duration for archived static JPEG streams" do
     config = %Config{segment_duration: 4}
     camera = %Camera{name: "stub", source: "file:///var/dvr/static/stub.jpeg"}
@@ -99,4 +147,23 @@ defmodule SesameDvr.Ingest.FFmpegNifProducerTest do
       if is_nil(previous), do: System.delete_env(key), else: System.put_env(key, previous)
     end
   end
+
+  defp with_archive_output_env(output_mode, disable_writes, fun) do
+    output_key = "SESAME_DVR_INGEST_ARCHIVE_OUTPUT_MODE"
+    disable_key = "SESAME_DVR_DISABLE_ARCHIVE_WRITES"
+    previous_output = System.get_env(output_key)
+    previous_disable = System.get_env(disable_key)
+
+    try do
+      set_env(output_key, output_mode)
+      set_env(disable_key, disable_writes)
+      fun.()
+    after
+      set_env(output_key, previous_output)
+      set_env(disable_key, previous_disable)
+    end
+  end
+
+  defp set_env(key, nil), do: System.delete_env(key)
+  defp set_env(key, value), do: System.put_env(key, value)
 end

@@ -6,6 +6,8 @@ defmodule SesameDvr.Storage.ArchiveStorage do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.Storage.VolumeStatus
 
+  @ingest_archive_benchmark_dir "ingest-archive-benchmark"
+
   def volumes(%Config{} = config), do: Config.storage_volumes(config)
 
   def ensure_base_dirs(%Config{} = config, opts \\ []) do
@@ -101,6 +103,43 @@ defmodule SesameDvr.Storage.ArchiveStorage do
   end
 
   def timelapse_root(%Volume{root: root}) when is_binary(root), do: Path.join(root, "timelapse")
+
+  def ingest_archive_benchmark_root(%Volume{root: root}) when is_binary(root) do
+    Path.join(root, @ingest_archive_benchmark_dir)
+  end
+
+  def ingest_archive_benchmark_tmp_path(
+        %Volume{} = volume,
+        camera_name,
+        hour_key,
+        filename
+      )
+      when is_binary(camera_name) and is_binary(hour_key) and is_binary(filename) do
+    Path.join([
+      ingest_archive_benchmark_root(volume),
+      camera_name | String.split(hour_key, "/", trim: true)
+    ])
+    |> Path.join(filename)
+  end
+
+  def cleanup_ingest_archive_benchmark_dirs(%Config{} = config) do
+    config
+    |> Config.storage_volumes()
+    |> Enum.map(&cleanup_ingest_archive_benchmark_dir/1)
+    |> Enum.find(:ok, fn
+      :ok -> false
+      {:error, _reason} -> true
+    end)
+  end
+
+  defp cleanup_ingest_archive_benchmark_dir(%Volume{} = volume) do
+    path = ingest_archive_benchmark_root(volume)
+
+    case File.rm_rf(path) do
+      {:ok, _removed} -> :ok
+      {:error, reason, failed_path} -> {:error, {reason, failed_path}}
+    end
+  end
 
   def camera_path(%Volume{} = volume, camera_name) when is_binary(camera_name) do
     Path.join(segments_root(volume), camera_name)
