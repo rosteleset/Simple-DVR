@@ -7,6 +7,7 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.VolumeIndex
+  alias SesameDvr.Storage.VolumeIndexMaterializer
 
   test "rebuild prefers existing camera indexes unless indexes are forced from files" do
     root = tmp_dir()
@@ -216,6 +217,44 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
              )
 
     assert repaired_hour.summary.ranges == placement.summary.ranges
+
+    on_exit(fn ->
+      CameraIndexCache.clear()
+      HourIndexCache.clear()
+      File.rm_rf(root)
+    end)
+  end
+
+  test "volume materializer uses pending camera summary without reloading CameraIndex" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    camera = "cam1"
+
+    summary = %{
+      camera: camera,
+      from_unix_ms: 1_778_342_400_000,
+      to_unix_ms: 1_778_342_404_000,
+      latest_segment_unix_ms: 1_778_342_400_000,
+      hour_count: 1,
+      segment_count: 1,
+      bytes: 123,
+      generation: 7
+    }
+
+    CameraIndexCache.clear()
+    HourIndexCache.clear()
+
+    assert CameraIndex.load(volume, camera) == :error
+
+    assert :ok =
+             HourIndexCache.mark_volume_index_pending(volume.id, camera, volume.root,
+               camera_summary: summary
+             )
+
+    assert :ok = VolumeIndexMaterializer.flush(timeout: 5_000)
+    assert {:ok, index} = VolumeIndex.load(volume)
+    assert index.cameras[camera].bytes == 123
+    assert index.cameras[camera].generation == 7
 
     on_exit(fn ->
       CameraIndexCache.clear()

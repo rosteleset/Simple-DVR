@@ -572,7 +572,11 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   defp maybe_enqueue_volume_delta(%Volume{} = volume, camera, delta, stats)
        when is_binary(camera) and is_map(stats) do
     if volume_index_materialization_needed?(delta, stats) do
-      :ok = HourIndexCache.mark_volume_index_pending(volume.id, camera, volume.root)
+      :ok =
+        HourIndexCache.mark_volume_index_pending(volume.id, camera, volume.root,
+          camera_summary: Map.get(stats, :camera_summary)
+        )
+
       Map.update(stats, :enqueued_volume_cameras, 1, &(&1 + 1))
     else
       stats
@@ -612,10 +616,11 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
                upserts,
                camera_index_opts(volume)
              ) do
-          {:ok, _camera_index, stats} ->
+          {:ok, camera_index, stats} ->
             {:ok,
              change_stats
              |> merge_apply_stats(stats)
+             |> Map.put(:camera_summary, CameraIndex.summary(camera_index))
              |> Map.put(:materialized_cameras, 1)
              |> Map.put(:enqueued_volume_cameras, 0)}
 

@@ -256,15 +256,37 @@ defmodule SesameDvr.Storage.HourIndexCache do
         case :ets.lookup(table, key) do
           [{^key, existing, inserted_at_ms}] ->
             if delta_expired?(now_ms, inserted_at_ms, ttl_ms) do
-              new_volume_delta(volume_id, camera, volume_root, 1, now_ms)
+              new_volume_delta(
+                volume_id,
+                camera,
+                volume_root,
+                1,
+                now_ms,
+                volume_delta_summary(opts)
+              )
             else
               generation = Map.get(existing, :generation, 0) + 1
               queued_ms = Map.get(existing, :queued_ms, now_ms)
-              new_volume_delta(volume_id, camera, volume_root, generation, queued_ms)
+
+              new_volume_delta(
+                volume_id,
+                camera,
+                volume_root,
+                generation,
+                queued_ms,
+                volume_delta_summary(opts, existing)
+              )
             end
 
           _miss_or_expired ->
-            new_volume_delta(volume_id, camera, volume_root, 1, now_ms)
+            new_volume_delta(
+              volume_id,
+              camera,
+              volume_root,
+              1,
+              now_ms,
+              volume_delta_summary(opts)
+            )
         end
 
       :ets.insert(table, {key, delta, now_ms})
@@ -281,6 +303,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
       table = ensure_volume_delta_table()
       now_ms = System.monotonic_time(:millisecond)
       ttl_ms = ttl_ms(opts)
+      order = Keyword.get(opts, :order, :key)
 
       table
       |> volume_delta_rows()
@@ -289,11 +312,14 @@ defmodule SesameDvr.Storage.HourIndexCache do
           :ets.delete(table, key)
           []
         else
-          [public_volume_delta(delta)]
+          case public_volume_delta(delta) do
+            nil -> []
+            public -> [{volume_delta_sort_key(order, public, inserted_at_ms), public}]
+          end
         end
       end)
-      |> Enum.reject(&is_nil/1)
-      |> Enum.sort()
+      |> Enum.sort_by(fn {sort_key, public} -> {sort_key, public} end)
+      |> Enum.map(fn {_sort_key, public} -> public end)
     else
       []
     end
@@ -794,28 +820,56 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   defp volume_delta_key(volume_id, camera), do: {:volume_delta, volume_id, camera}
 
-  defp new_volume_delta(volume_id, camera, volume_root, generation, queued_ms) do
-    %{
+  defp volume_delta_sort_key(
+         :oldest,
+         {_volume_id, _root, _camera, _generation, queued_ms, _camera_summary},
+         inserted_at_ms
+       ),
+       do: volume_delta_queued_ms(queued_ms, inserted_at_ms)
+
+  defp volume_delta_sort_key(_order, public, _inserted_at_ms), do: public
+
+  defp volume_delta_queued_ms(queued_ms, _inserted_at_ms) when is_integer(queued_ms),
+    do: queued_ms
+
+  defp volume_delta_queued_ms(_queued_ms, inserted_at_ms), do: inserted_at_ms
+
+  defp new_volume_delta(volume_id, camera, volume_root, generation, queued_ms, camera_summary) do
+    delta = %{
       volume_id: volume_id,
       volume_root: volume_root,
       camera: camera,
       generation: generation,
       queued_ms: queued_ms
     }
+
+    case camera_summary do
+      summary when is_map(summary) -> Map.put(delta, :camera_summary, summary)
+      _missing -> delta
+    end
   end
 
-  defp public_volume_delta(%{
-         volume_id: volume_id,
-         volume_root: volume_root,
-         camera: camera,
-         generation: generation,
-         queued_ms: queued_ms
-       })
+  defp public_volume_delta(
+         %{
+           volume_id: volume_id,
+           volume_root: volume_root,
+           camera: camera,
+           generation: generation,
+           queued_ms: queued_ms
+         } = delta
+       )
        when is_binary(volume_id) and is_binary(camera) and is_integer(generation) do
-    {volume_id, volume_root, camera, generation, queued_ms}
+    {volume_id, volume_root, camera, generation, queued_ms, Map.get(delta, :camera_summary)}
   end
 
   defp public_volume_delta(_delta), do: nil
+
+  defp volume_delta_summary(opts, existing \\ nil) do
+    case Keyword.get(opts, :camera_summary) do
+      summary when is_map(summary) -> summary
+      _missing -> if(is_map(existing), do: Map.get(existing, :camera_summary), else: nil)
+    end
+  end
 
   defp volume_root(opts) do
     case Keyword.get(opts, :io_volume) do

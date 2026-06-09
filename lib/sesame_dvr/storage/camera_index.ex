@@ -1212,7 +1212,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     }
   end
 
-  defp summary(index) do
+  def summary(index) do
     %{
       camera: index.camera,
       from_unix_ms: Map.get(index, :from_unix_ms),
