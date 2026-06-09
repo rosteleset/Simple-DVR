@@ -10,6 +10,7 @@ defmodule SesameDvr.Retention.Scheduler do
   alias SesameDvr.Config.Loader
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Archive.Orphans, as: ArchiveOrphans
   alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Retention.Cleaner
   alias SesameDvr.Retention.DeleteQueue
@@ -56,6 +57,12 @@ defmodule SesameDvr.Retention.Scheduler do
     :exit, reason -> {:error, reason}
   end
 
+  def request_orphan_cleanup(timeout \\ 2_000) do
+    GenServer.call(__MODULE__, :request_orphan_cleanup, timeout)
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   @impl true
   def init(_state) do
     # Cleanup runs in short-lived Task processes so dashboard metrics stay
@@ -69,6 +76,7 @@ defmodule SesameDvr.Retention.Scheduler do
       timer_ref: nil,
       catchup_count: 0,
       retention_cursor: @startup_random_cursor,
+      orphan_cleanup_requested: false,
       last_timelapse_cleanup_mono: nil,
       last_started_mono: nil,
       last_finished_mono: nil,
@@ -91,6 +99,15 @@ defmodule SesameDvr.Retention.Scheduler do
       |> Map.put(:enabled, enabled)
       |> apply_enabled_change(enabled)
       |> Map.put(:last_metrics, runtime_enabled_metrics(state, enabled))
+
+    {:reply, :ok, state}
+  end
+
+  def handle_call(:request_orphan_cleanup, _from, state) do
+    state =
+      state
+      |> Map.put(:orphan_cleanup_requested, true)
+      |> schedule_requested_orphan_cleanup()
 
     {:reply, :ok, state}
   end
@@ -231,6 +248,13 @@ defmodule SesameDvr.Retention.Scheduler do
     end
   end
 
+  defp schedule_requested_orphan_cleanup(%{enabled: false} = state), do: state
+
+  defp schedule_requested_orphan_cleanup(%{running_ref: ref} = state) when is_reference(ref),
+    do: state
+
+  defp schedule_requested_orphan_cleanup(state), do: schedule_tick_ms(state, 0)
+
   defp runtime_enabled_metrics(state, true) do
     metrics = Map.get(state, :last_metrics, %{status: "pending"})
 
@@ -307,11 +331,27 @@ defmodule SesameDvr.Retention.Scheduler do
          finish_gap_ms
        ) do
     {cleanup_opts, state} = cleanup_opts(latest_config, state)
+    max_cameras = Keyword.get(cleanup_opts, :max_cameras, 0)
+
+    {orphan_report, orphans_ms} =
+      if Map.get(state, :orphan_cleanup_requested, false) do
+        timed(fn -> ArchiveOrphans.plan_delete_slice(latest_config, max_cameras: max_cameras) end)
+      else
+        {skipped_orphan_report(latest_config, "not_requested"), 0}
+      end
+
+    orphan_processed_cameras = Map.get(orphan_report, :processed_cameras, 0)
+    archive_max_cameras = max(max_cameras - orphan_processed_cameras, 0)
+    archive_cleanup_opts = Keyword.put(cleanup_opts, :max_cameras, archive_max_cameras)
 
     {archive_report, archive_ms} =
-      timed(fn -> Cleaner.cleanup_with_report(latest_config, now_ms, cleanup_opts) end)
+      if archive_max_cameras > 0 do
+        timed(fn -> Cleaner.cleanup_with_report(latest_config, now_ms, archive_cleanup_opts) end)
+      else
+        {skipped_archive_report(latest_config, cleanup_opts, "orphan_cleanup"), 0}
+      end
 
-    prioritize_archive_catalog_flush(latest_config, cleanup_opts, archive_report)
+    prioritize_archive_catalog_flush(latest_config, archive_cleanup_opts, archive_report)
 
     {preview_report, previews_ms} =
       timed(fn ->
@@ -348,6 +388,15 @@ defmodule SesameDvr.Retention.Scheduler do
     {next_delay_ms, next_state, catchup_reason} =
       next_schedule(latest_config, archive_report, state, total_ms)
 
+    {next_delay_ms, next_state, catchup_reason} =
+      maybe_schedule_orphan_catchup(
+        orphan_report,
+        next_delay_ms,
+        next_state,
+        catchup_reason,
+        total_ms
+      )
+
     next_state =
       next_state
       |> maybe_put_last_timelapse_cleanup_mono(timelapse_cleanup_mono)
@@ -358,6 +407,7 @@ defmodule SesameDvr.Retention.Scheduler do
       total_ms: total_ms,
       config_ms: config_ms,
       config_source: config_source,
+      orphans_ms: orphans_ms,
       archive_ms: archive_ms,
       previews_ms: previews_ms,
       timelapse_ms: timelapse_ms,
@@ -369,7 +419,14 @@ defmodule SesameDvr.Retention.Scheduler do
       catchup_reason: catchup_reason
     }
 
-    log_retention_tick(latest_config, archive_report, preview_report, timelapse_report, timings)
+    log_retention_tick(
+      latest_config,
+      orphan_report,
+      archive_report,
+      preview_report,
+      timelapse_report,
+      timings
+    )
 
     next_state =
       Map.put(
@@ -377,6 +434,7 @@ defmodule SesameDvr.Retention.Scheduler do
         :last_metrics,
         retention_metrics(
           latest_config,
+          orphan_report,
           archive_report,
           preview_report,
           timelapse_report,
@@ -426,6 +484,7 @@ defmodule SesameDvr.Retention.Scheduler do
       configMs: config_ms,
       configSource: Atom.to_string(config_source),
       archiveMs: 0,
+      orphansMs: 0,
       previewsMs: 0,
       timelapseMs: 0,
       startGapMs: start_gap_ms,
@@ -435,6 +494,7 @@ defmodule SesameDvr.Retention.Scheduler do
       catchupCount: 0,
       catchupReason: "delete_backlog",
       deleteBacklog: delete_queue_stats,
+      orphans: %{},
       archive: %{},
       previews: %{},
       timelapse: %{}
@@ -468,6 +528,10 @@ defmodule SesameDvr.Retention.Scheduler do
 
         Store.get()
     end
+  end
+
+  defp tick_config(%{orphan_cleanup_requested: true}) do
+    {Store.get(), :store}
   end
 
   defp tick_config(%{retention_cursor: cursor}) when is_integer(cursor) and cursor > 0 do
@@ -506,13 +570,21 @@ defmodule SesameDvr.Retention.Scheduler do
     |> System.convert_time_unit(:native, :millisecond)
   end
 
-  defp log_retention_tick(config, archive_report, preview_report, timelapse_report, timings) do
+  defp log_retention_tick(
+         config,
+         orphan_report,
+         archive_report,
+         preview_report,
+         timelapse_report,
+         timings
+       ) do
     Logger.info(fn ->
       [
         "retention cleanup completed",
         field(:total_ms, timings.total_ms),
         field(:config_ms, timings.config_ms),
         field(:config_source, timings.config_source),
+        field(:orphans_ms, timings.orphans_ms),
         field(:archive_ms, timings.archive_ms),
         field(:previews_ms, timings.previews_ms),
         field(:timelapse_ms, timings.timelapse_ms),
@@ -523,6 +595,7 @@ defmodule SesameDvr.Retention.Scheduler do
         field(:next_cleanup_delay_ms, timings.next_delay_ms),
         field(:catchup_count, timings.catchup_count),
         field(:catchup_reason, timings.catchup_reason),
+        report_fields(:orphans, orphan_report),
         report_fields(:archive, archive_report),
         report_fields(:previews, preview_report),
         report_fields(:timelapse, timelapse_report)
@@ -530,13 +603,21 @@ defmodule SesameDvr.Retention.Scheduler do
     end)
   end
 
-  defp retention_metrics(config, archive_report, preview_report, timelapse_report, timings) do
+  defp retention_metrics(
+         config,
+         orphan_report,
+         archive_report,
+         preview_report,
+         timelapse_report,
+         timings
+       ) do
     %{
       status: "ok",
       cleanupIntervalMinutes: config.cleanup_interval_minutes,
       totalMs: timings.total_ms,
       configMs: timings.config_ms,
       configSource: Atom.to_string(timings.config_source),
+      orphansMs: timings.orphans_ms,
       archiveMs: timings.archive_ms,
       previewsMs: timings.previews_ms,
       timelapseMs: timings.timelapse_ms,
@@ -546,6 +627,7 @@ defmodule SesameDvr.Retention.Scheduler do
       nextCleanupDelayMs: timings.next_delay_ms,
       catchupCount: timings.catchup_count,
       catchupReason: timings.catchup_reason,
+      orphans: report_metrics(orphan_report),
       archive: report_metrics(archive_report),
       previews: report_metrics(preview_report),
       timelapse: report_metrics(timelapse_report)
@@ -755,6 +837,35 @@ defmodule SesameDvr.Retention.Scheduler do
     end
   end
 
+  defp maybe_schedule_orphan_catchup(orphan_report, next_delay_ms, next_state, reason, total_ms) do
+    if cursor_incomplete?(orphan_report) do
+      delay_ms =
+        [:cursor]
+        |> cursor_catchup_delay_ms()
+        |> catchup_schedule_delay_ms(total_ms, [:orphan_cleanup])
+
+      {
+        min(next_delay_ms, delay_ms),
+        Map.put(next_state, :orphan_cleanup_requested, true),
+        append_reason(reason, "orphan_cleanup")
+      }
+    else
+      {next_delay_ms, Map.put(next_state, :orphan_cleanup_requested, false), reason}
+    end
+  end
+
+  defp append_reason("normal", reason), do: reason
+
+  defp append_reason(value, reason) when is_binary(value) and is_binary(reason) do
+    value
+    |> String.split(",", trim: true)
+    |> Kernel.++([reason])
+    |> Enum.uniq()
+    |> Enum.join(",")
+  end
+
+  defp append_reason(_value, reason), do: reason
+
   defp maybe_apply_startup_cursor_wrap(
          %{camera_cursor: cursor, next_camera_cursor: next_cursor, total_cameras: total} = report,
          %{retention_cursor_wrap_to: wrap_to}
@@ -960,6 +1071,67 @@ defmodule SesameDvr.Retention.Scheduler do
     |> Keyword.drop([:camera_cursor, :max_cameras])
     |> Keyword.put(:delete_mode, :async)
     |> Keyword.put(:max_hours_per_volume, timelapse_max_hours_per_volume())
+  end
+
+  defp skipped_orphan_report(%Config{} = config, reason) do
+    %{
+      mode: :archive_orphans,
+      cameras: 0,
+      retention_skipped_cameras: 0,
+      deleted_dirs: 0,
+      deleted_files: 0,
+      deleted_bytes: 0,
+      deleted_bytes_unknown_dirs: 0,
+      budget_exhausted: 0,
+      volume_high_usage: 0,
+      volume_full: 0,
+      volume_max_used_percent: 0.0,
+      total_cameras: length(config.cameras || []),
+      camera_cursor: 0,
+      processed_cameras: 0,
+      next_camera_cursor: 0,
+      cursor_complete: 1,
+      file_rm_count: 0,
+      file_rm_errors: 0,
+      dir_rm_count: 0,
+      cleanup_skipped: 1,
+      skip_reason: reason
+    }
+  end
+
+  defp skipped_archive_report(%Config{} = config, cleanup_opts, reason) do
+    total_cameras = retention_camera_count(config)
+    cursor = Keyword.get(cleanup_opts, :camera_cursor, 0)
+
+    %{
+      mode: :archive,
+      cameras: 0,
+      retention_skipped_cameras: total_cameras,
+      volume_placements: 0,
+      online_placements: 0,
+      pending_placements: 0,
+      deleted_dirs: 0,
+      deleted_files: 0,
+      deleted_bytes: 0,
+      deleted_hours: 0,
+      deleted_segments: 0,
+      changed_hours: 0,
+      deleted_bytes_unknown_dirs: 0,
+      budget_exhausted: 0,
+      volume_high_usage: 0,
+      volume_full: 0,
+      volume_max_used_percent: 0.0,
+      total_cameras: total_cameras,
+      camera_cursor: cursor,
+      processed_cameras: 0,
+      next_camera_cursor: cursor,
+      cursor_complete: 1,
+      file_rm_count: 0,
+      file_rm_errors: 0,
+      dir_rm_count: 0,
+      cleanup_skipped: 1,
+      skip_reason: reason
+    }
   end
 
   defp timelapse_max_hours_per_volume do

@@ -5,6 +5,8 @@ defmodule SesameDvr.Archive.OrphansTest do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
+  alias SesameDvr.Retention.DeleteQueue
+  alias SesameDvr.Retention.Scheduler
 
   setup do
     root =
@@ -194,6 +196,66 @@ defmodule SesameDvr.Archive.OrphansTest do
     refute File.exists?(Path.join(camera_root, ".segment_index.term"))
   end
 
+  test "retention scheduler enqueues orphan directories through delete queue", %{
+    root: root,
+    config: config
+  } do
+    old_store_state = :sys.get_state(Store)
+    old_max_cameras = Application.get_env(:sesame_dvr, :retention_max_cameras_per_tick)
+    old_startup_delay = Application.get_env(:sesame_dvr, :retention_startup_delay_ms)
+
+    :sys.replace_state(Store, fn _state -> config end)
+    Application.put_env(:sesame_dvr, :retention_max_cameras_per_tick, 1)
+    Application.put_env(:sesame_dvr, :retention_startup_delay_ms, 3_600_000)
+
+    unless Process.whereis(SesameDvr.RetentionTaskSupervisor) do
+      start_supervised!({Task.Supervisor, name: SesameDvr.RetentionTaskSupervisor})
+    end
+
+    scheduler = start_supervised!(Scheduler)
+    :sys.replace_state(scheduler, fn state -> %{state | retention_cursor: 1} end)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_store_state end)
+      restore_app_env(:retention_max_cameras_per_tick, old_max_cameras)
+      restore_app_env(:retention_startup_delay_ms, old_startup_delay)
+    end)
+
+    old_archive = Path.join([root, "segments", "cam-old"])
+    old_preview = Path.join([root, "previews", "cam-old"])
+    other_archive = Path.join([root, "segments", "cam-z"])
+
+    write_file([old_archive, "2026", "05", "05", "10", "old.fmp4"], "old")
+    write_file([old_preview, "2026-05-05", "10", "old_preview.jpg"], "jpg")
+    write_file([other_archive, "2026", "05", "05", "10", "other.fmp4"], "other")
+
+    initial = Orphans.delete(config)
+    assert initial.deleting == true
+
+    send(scheduler, :tick)
+
+    assert wait_until(fn ->
+             metrics = Scheduler.metrics(200)
+             get_in(metrics, [:orphans, :processedCameras]) == 1
+           end)
+
+    assert Scheduler.metrics(200).orphans.cursorComplete == 0
+    assert :ok = DeleteQueue.flush(5_000)
+    refute File.exists?(old_archive)
+    refute File.exists?(old_preview)
+    assert File.dir?(other_archive)
+
+    send(scheduler, :tick)
+
+    assert wait_until(fn ->
+             metrics = Scheduler.metrics(200)
+             get_in(metrics, [:orphans, :cursorComplete]) == 1
+           end)
+
+    assert :ok = DeleteQueue.flush(5_000)
+    refute File.exists?(other_archive)
+  end
+
   defp write_file(parts, content) when is_list(parts) do
     path = Path.join(parts)
     File.mkdir_p!(Path.dirname(path))
@@ -220,4 +282,7 @@ defmodule SesameDvr.Archive.OrphansTest do
   end
 
   defp wait_until(_fun, 0), do: false
+
+  defp restore_app_env(key, nil), do: Application.delete_env(:sesame_dvr, key)
+  defp restore_app_env(key, value), do: Application.put_env(:sesame_dvr, key, value)
 end

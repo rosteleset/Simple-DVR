@@ -7,6 +7,8 @@ defmodule SesameDvr.Archive.Orphans do
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DiskFlowMetrics
+  alias SesameDvr.Retention.DeleteQueue
+  alias SesameDvr.Retention.Scheduler, as: RetentionScheduler
   alias SesameDvr.Storage.ArchiveStorage
 
   require Logger
@@ -78,11 +80,26 @@ defmodule SesameDvr.Archive.Orphans do
 
   def delete(%Config{} = config) do
     key = cache_key(config)
-    deleting? = start_background_delete(config, key)
+    deleting? = start_planner_delete(config, key)
 
     config
     |> stats(auto_refresh: false)
     |> Map.put(:deleting, deleting? and delete_inflight?(key))
+  end
+
+  def plan_delete_slice(%Config{} = config, opts \\ []) do
+    key = cache_key(config)
+    table = ensure_table()
+    max_cameras = opts |> Keyword.get(:max_cameras, 0) |> normalize_slice_limit()
+
+    case {:ets.lookup(table, {:delete_job, key}), :ets.lookup(table, {:delete, key})} do
+      {[{{:delete_job, ^key}, job}], [{{:delete, ^key}, progress}]}
+      when is_map(job) and is_map(progress) ->
+        plan_delete_job_slice(config, key, table, job, progress, max_cameras)
+
+      _other ->
+        empty_delete_plan_report(config)
+    end
   end
 
   def clear_cache do
@@ -90,6 +107,7 @@ defmodule SesameDvr.Archive.Orphans do
     :ets.delete(table, :stats)
     :ets.match_delete(table, {{:inflight, :_}, :_})
     :ets.match_delete(table, {{:delete, :_}, :_})
+    :ets.match_delete(table, {{:delete_job, :_}, :_})
     :ets.match_delete(table, {{:delete_active, :_, :_}, :_})
     :ok
   end
@@ -469,6 +487,467 @@ defmodule SesameDvr.Archive.Orphans do
         true
     end
   end
+
+  defp start_planner_delete(config, key) do
+    case Process.whereis(RetentionScheduler) do
+      pid when is_pid(pid) ->
+        table = ensure_table()
+
+        case ensure_planner_delete_job(config, key, table) do
+          :empty ->
+            false
+
+          :ok ->
+            case RetentionScheduler.request_orphan_cleanup() do
+              :ok ->
+                true
+
+              {:error, _reason} ->
+                clear_planner_delete_job(table, key)
+                start_background_delete(config, key)
+            end
+
+          :already ->
+            _ = RetentionScheduler.request_orphan_cleanup()
+            true
+        end
+
+      nil ->
+        start_background_delete(config, key)
+    end
+  end
+
+  defp ensure_planner_delete_job(config, key, table) do
+    if :ets.member(table, {:delete, key}) do
+      :already
+    else
+      started_monotonic_ms = System.monotonic_time(:millisecond)
+      started_at = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+      job = planner_delete_job(config, key)
+
+      if job.total_entry_count <= 0 do
+        put_cached_stats(
+          key,
+          planner_delete_final_stats(config, started_at, started_monotonic_ms)
+        )
+
+        :empty
+      else
+        progress = planner_delete_progress(job, started_at, started_monotonic_ms)
+
+        case :ets.insert_new(table, {{:delete, key}, progress}) do
+          true ->
+            :ets.insert(table, {{:delete_job, key}, job})
+            :ok
+
+          false ->
+            :already
+        end
+      end
+    end
+  end
+
+  defp planner_delete_job(%Config{} = config, key) do
+    entries = collect_planner_delete_entries(config)
+
+    entries_by_camera =
+      entries
+      |> Enum.group_by(&planner_delete_group_name/1)
+      |> Enum.into(%{}, fn {name, entries} -> {name, Enum.sort_by(entries, & &1.path)} end)
+
+    camera_names = entries_by_camera |> Map.keys() |> Enum.sort()
+
+    %{
+      key: key,
+      cursor: 0,
+      camera_names: camera_names,
+      entries_by_camera: entries_by_camera,
+      total_camera_count: length(camera_names),
+      total_entry_count: length(entries),
+      total_dir_count: count_entry_type(entries, :directory),
+      total_file_count: count_entry_type(entries, :file)
+    }
+  end
+
+  defp planner_delete_progress(job, started_at, started_monotonic_ms) do
+    %{
+      status: "deleting",
+      deleting: true,
+      deleteMode: "retention_planner",
+      deleteStartedAt: started_at,
+      deleteStartedMonotonicMs: started_monotonic_ms,
+      deleteElapsedMs: 0,
+      deleteTotalCameraCount: job.total_camera_count,
+      deleteCompletedCameraCount: 0,
+      deleteCameraCursor: 0,
+      deleteTotalEntryCount: job.total_entry_count,
+      deleteTotalDirectoryCount: job.total_dir_count,
+      deleteTotalFileCount: job.total_file_count,
+      deleteCompletedEntryCount: 0,
+      deleteQueuedEntryCount: 0,
+      deleteQueuedDirectoryCount: 0,
+      deleteQueuedFileCount: 0,
+      deletedBytes: 0,
+      deletedArchiveBytes: 0,
+      deletedPreviewBytes: 0,
+      deletedEntryCount: 0,
+      deletedDirectoryCount: 0,
+      deletedFileCount: 0,
+      skippedEntryCount: 0,
+      failed: [],
+      failedCount: 0,
+      deleteConcurrency: nil,
+      deleteCurrentName: nil,
+      deleteCurrentPath: nil,
+      deleteActiveEntries: [],
+      deleteRemainingEntryCount: job.total_entry_count,
+      deleteEntryRate: nil,
+      deleteEtaMs: nil
+    }
+  end
+
+  defp collect_planner_delete_entries(%Config{} = config) do
+    active_names = config.cameras |> Enum.map(& &1.name) |> MapSet.new()
+    archive_roots = archive_roots(config)
+    preview_root = Config.previews_root(config)
+
+    archive_entries =
+      archive_roots
+      |> Enum.flat_map(&orphan_entries_without_size(&1, active_names, :archive))
+      |> Kernel.++(
+        Enum.flat_map(archive_roots, &loose_archive_file_entries_without_size(&1, active_names))
+      )
+
+    preview_entries =
+      preview_root
+      |> orphan_entries_without_size(active_names, :preview)
+      |> Kernel.++(loose_preview_file_entries_without_size(preview_root))
+
+    archive_entries ++ preview_entries
+  end
+
+  defp orphan_entries_without_size(root, active_names, kind) do
+    expanded_root = Path.expand(root)
+
+    case File.ls(expanded_root) do
+      {:ok, names} ->
+        names
+        |> Enum.sort()
+        |> Enum.reject(&MapSet.member?(active_names, &1))
+        |> Enum.reject(&reserved_name?(kind, &1))
+        |> Enum.map(&entry_for_name_without_size(expanded_root, &1, kind))
+        |> Enum.filter(& &1)
+
+      {:error, _reason} ->
+        []
+    end
+  end
+
+  defp entry_for_name_without_size(root, name, kind) do
+    path = Path.join(root, name)
+
+    if safe_child_dir?(root, path) do
+      entry_for_path(kind, name, path, :directory, :unknown, :orphan_camera)
+    else
+      nil
+    end
+  end
+
+  defp loose_archive_file_entries_without_size(root, active_names) do
+    expanded_root = Path.expand(root)
+
+    expanded_root
+    |> active_camera_paths(active_names)
+    |> Enum.flat_map(fn {camera_name, camera_path} ->
+      camera_path
+      |> safe_ls()
+      |> Enum.sort()
+      |> Enum.flat_map(fn name ->
+        path = Path.join(camera_path, name)
+
+        case loose_archive_file_reason(name, path) do
+          nil ->
+            []
+
+          reason ->
+            [
+              entry_for_path(
+                :archive,
+                Path.join(camera_name, name),
+                path,
+                :file,
+                :unknown,
+                reason
+              )
+            ]
+        end
+      end)
+    end)
+  end
+
+  defp loose_preview_file_entries_without_size(root) do
+    expanded_root = Path.expand(root)
+
+    expanded_root
+    |> safe_ls()
+    |> Enum.sort()
+    |> Enum.flat_map(fn name ->
+      path = Path.join(expanded_root, name)
+
+      if safe_child_file?(expanded_root, path) do
+        [
+          entry_for_path(
+            :preview,
+            name,
+            path,
+            :file,
+            :unknown,
+            :loose_preview_root_file
+          )
+        ]
+      else
+        []
+      end
+    end)
+  end
+
+  defp planner_delete_group_name(%{reason: :orphan_camera, name: name}) when is_binary(name),
+    do: name
+
+  defp planner_delete_group_name(%{kind: :archive, name: name}) when is_binary(name) do
+    name |> String.split("/", parts: 2) |> List.first()
+  end
+
+  defp planner_delete_group_name(%{kind: :preview, name: name}) when is_binary(name), do: name
+  defp planner_delete_group_name(_entry), do: "_orphans"
+
+  defp plan_delete_job_slice(_config, _key, _table, job, progress, max_cameras)
+       when max_cameras <= 0 do
+    delete_plan_report(job, progress, 0, 0, 0, 0, :pending)
+  end
+
+  defp plan_delete_job_slice(config, key, table, job, progress, max_cameras) do
+    cursor = max(Map.get(job, :cursor, 0), 0)
+    camera_names = Map.get(job, :camera_names, [])
+    slice_names = camera_names |> Enum.drop(cursor) |> Enum.take(max_cameras)
+    entries_by_camera = Map.get(job, :entries_by_camera, %{})
+
+    {tasks, skipped_count, queued_dirs, queued_files} =
+      slice_names
+      |> Enum.flat_map(&Map.get(entries_by_camera, &1, []))
+      |> Enum.reduce({[], 0, 0, 0}, fn entry, {tasks, skipped, dirs, files} ->
+        if skip_planner_delete_entry?(entry) do
+          {tasks, skipped + 1, dirs, files}
+        else
+          task = delete_queue_task(entry)
+
+          {
+            [task | tasks],
+            skipped,
+            dirs + if(task.type == :dir, do: 1, else: 0),
+            files + if(task.type == :file, do: 1, else: 0)
+          }
+        end
+      end)
+
+    tasks = Enum.reverse(tasks)
+
+    case DeleteQueue.enqueue_many(tasks) do
+      :ok ->
+        next_cursor = min(cursor + length(slice_names), length(camera_names))
+        completed_entries = length(tasks) + skipped_count
+
+        progress =
+          progress
+          |> Map.put(:deleteCameraCursor, next_cursor)
+          |> Map.update(
+            :deleteCompletedCameraCount,
+            length(slice_names),
+            &(&1 + length(slice_names))
+          )
+          |> Map.update(:deleteCompletedEntryCount, completed_entries, &(&1 + completed_entries))
+          |> Map.update(:deleteQueuedEntryCount, length(tasks), &(&1 + length(tasks)))
+          |> Map.update(:deleteQueuedDirectoryCount, queued_dirs, &(&1 + queued_dirs))
+          |> Map.update(:deleteQueuedFileCount, queued_files, &(&1 + queued_files))
+          |> Map.update(:skippedEntryCount, skipped_count, &(&1 + skipped_count))
+          |> Map.put(:deleteCurrentName, List.last(slice_names))
+          |> Map.put(:deleteCurrentPath, nil)
+          |> put_delete_progress_estimates(System.monotonic_time(:millisecond))
+
+        job = %{job | cursor: next_cursor}
+
+        if next_cursor >= length(camera_names) do
+          put_cached_stats(key, planner_delete_final_stats(config, progress, "delete_queued"))
+          clear_planner_delete_job(table, key)
+        else
+          :ets.insert(table, {{:delete, key}, progress})
+          :ets.insert(table, {{:delete_job, key}, job})
+        end
+
+        delete_plan_report(job, progress, length(slice_names), queued_dirs, queued_files, 0, :ok)
+
+      {:error, reason} ->
+        progress =
+          progress
+          |> Map.put(:failed, [%{error: inspect(reason)} | Map.get(progress, :failed, [])])
+          |> Map.update(:failedCount, 1, &(&1 + 1))
+
+        :ets.insert(table, {{:delete, key}, progress})
+
+        delete_plan_report(job, progress, 0, 0, 0, 1, :error)
+    end
+  end
+
+  defp skip_planner_delete_entry?(%{reason: :orphan_camera, name: name}) when is_binary(name),
+    do: active_camera_now?(name)
+
+  defp skip_planner_delete_entry?(_entry), do: false
+
+  defp delete_queue_task(%{entry_type: :directory} = entry) do
+    entry
+    |> delete_queue_task_base()
+    |> Map.put(:type, :dir)
+    |> Map.put(:metric, :orphan_dir)
+  end
+
+  defp delete_queue_task(%{entry_type: :file} = entry) do
+    entry
+    |> delete_queue_task_base()
+    |> Map.put(:type, :file)
+    |> Map.put(:metric, :orphan_file)
+  end
+
+  defp delete_queue_task_base(entry) do
+    %{
+      path: entry.path,
+      bytes: Map.get(entry, :bytes, :unknown),
+      source: :archive_orphans,
+      orphanKind: Map.get(entry, :kind),
+      orphanReason: Map.get(entry, :reason),
+      orphanName: Map.get(entry, :name)
+    }
+  end
+
+  defp delete_plan_report(
+         job,
+         progress,
+         processed_cameras,
+         queued_dirs,
+         queued_files,
+         errors,
+         status
+       ) do
+    cursor = Map.get(job, :cursor, 0)
+    total = Map.get(job, :total_camera_count, 0)
+    complete? = cursor >= total
+
+    %{
+      mode: :archive_orphans,
+      status: status,
+      cameras: processed_cameras,
+      retention_skipped_cameras: max(total - processed_cameras, 0),
+      deleted_dirs: queued_dirs,
+      deleted_files: queued_files,
+      deleted_bytes: 0,
+      deleted_bytes_unknown_dirs: queued_dirs,
+      budget_exhausted: if(complete?, do: 0, else: 1),
+      volume_high_usage: 0,
+      volume_full: 0,
+      volume_max_used_percent: 0.0,
+      total_cameras: total,
+      camera_cursor: max(cursor - processed_cameras, 0),
+      processed_cameras: processed_cameras,
+      next_camera_cursor: cursor,
+      cursor_complete: if(complete?, do: 1, else: 0),
+      file_rm_count: queued_files,
+      file_rm_errors: errors,
+      dir_rm_count: queued_dirs,
+      cleanup_skipped: 0,
+      skip_reason: nil,
+      deleteQueuedEntryCount: Map.get(progress, :deleteQueuedEntryCount, 0),
+      deleteQueuedDirectoryCount: Map.get(progress, :deleteQueuedDirectoryCount, 0),
+      deleteQueuedFileCount: Map.get(progress, :deleteQueuedFileCount, 0)
+    }
+  end
+
+  defp empty_delete_plan_report(%Config{} = config) do
+    %{
+      mode: :archive_orphans,
+      status: :idle,
+      cameras: 0,
+      retention_skipped_cameras: 0,
+      deleted_dirs: 0,
+      deleted_files: 0,
+      deleted_bytes: 0,
+      deleted_bytes_unknown_dirs: 0,
+      budget_exhausted: 0,
+      volume_high_usage: 0,
+      volume_full: 0,
+      volume_max_used_percent: 0.0,
+      total_cameras: length(config.cameras || []),
+      camera_cursor: 0,
+      processed_cameras: 0,
+      next_camera_cursor: 0,
+      cursor_complete: 1,
+      file_rm_count: 0,
+      file_rm_errors: 0,
+      dir_rm_count: 0,
+      cleanup_skipped: 1,
+      skip_reason: "not_requested"
+    }
+  end
+
+  defp planner_delete_final_stats(%Config{} = config, started_at, started_monotonic_ms)
+       when is_binary(started_at) and is_integer(started_monotonic_ms) do
+    config
+    |> pending_stats()
+    |> Map.put(:status, "deleted")
+    |> Map.put(:deleting, false)
+    |> Map.put(:scannedAt, started_at)
+    |> Map.put(
+      :scanDurationMs,
+      max(System.monotonic_time(:millisecond) - started_monotonic_ms, 0)
+    )
+    |> Map.put(:deleteMode, "retention_planner")
+    |> Map.put(:deleteTotalEntryCount, 0)
+    |> Map.put(:deleteCompletedEntryCount, 0)
+    |> Map.put(:deleteQueuedEntryCount, 0)
+    |> Map.put(:deleteRemainingEntryCount, 0)
+  end
+
+  defp planner_delete_final_stats(%Config{} = config, progress, status) do
+    started_at =
+      progress
+      |> Map.get(:deleteStartedAt)
+      |> case do
+        value when is_binary(value) -> value
+        _other -> DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+      end
+
+    started_ms = Map.get(progress, :deleteStartedMonotonicMs, System.monotonic_time(:millisecond))
+
+    config
+    |> pending_stats()
+    |> Map.merge(progress)
+    |> Map.put(:status, status)
+    |> Map.put(:deleting, false)
+    |> Map.put(:scannedAt, started_at)
+    |> Map.put(:scanDurationMs, max(System.monotonic_time(:millisecond) - started_ms, 0))
+    |> Map.put(:deleteElapsedMs, max(System.monotonic_time(:millisecond) - started_ms, 0))
+    |> Map.put(:deleteRemainingEntryCount, 0)
+    |> Map.put(:deleteEtaMs, 0)
+    |> Map.put(:deleteActiveEntries, [])
+  end
+
+  defp clear_planner_delete_job(table, key) do
+    :ets.delete(table, {:delete, key})
+    :ets.delete(table, {:delete_job, key})
+    :ets.match_delete(table, {{:delete_active, key, :_}, :_})
+    :ok
+  end
+
+  defp normalize_slice_limit(value) when is_integer(value) and value > 0, do: value
+  defp normalize_slice_limit(_value), do: 0
 
   defp start_delete_task(config, key, table, inflight) do
     fun = fn -> run_background_delete(config, key, table, inflight) end
