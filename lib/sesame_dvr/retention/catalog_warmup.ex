@@ -27,6 +27,12 @@ defmodule SesameDvr.Retention.CatalogWarmup do
     :persistent_term.get(@stats_key, default_stats())
   end
 
+  def running? do
+    stats()
+    |> Map.get(:running, false)
+    |> Kernel.==(true)
+  end
+
   @impl true
   def init(_opts) do
     if enabled?() do

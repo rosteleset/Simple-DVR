@@ -14,6 +14,8 @@ defmodule SesameDvr.Retention.SchedulerTest do
 
     old_config = Store.get()
     old_config_path = System.get_env("SESAME_DVR_CONFIG_PATH")
+    old_scheduler_enabled = Application.get_env(:sesame_dvr, :retention_scheduler_enabled)
+    old_scheduler_enabled_env = System.get_env("SESAME_DVR_RETENTION_SCHEDULER_ENABLED")
     old_max_cameras = Application.get_env(:sesame_dvr, :retention_max_cameras_per_tick)
     old_cursor_delay = Application.get_env(:sesame_dvr, :retention_cursor_catchup_delay_ms)
     old_cursor_delay_env = System.get_env("SESAME_DVR_RETENTION_CURSOR_CATCHUP_DELAY_MS")
@@ -59,6 +61,7 @@ defmodule SesameDvr.Retention.SchedulerTest do
     on_exit(fn ->
       :sys.replace_state(Store, fn _state -> old_config end)
       restore_env("SESAME_DVR_CONFIG_PATH", old_config_path)
+      restore_env("SESAME_DVR_RETENTION_SCHEDULER_ENABLED", old_scheduler_enabled_env)
       restore_env("SESAME_DVR_RETENTION_CURSOR_CATCHUP_DELAY_MS", old_cursor_delay_env)
       restore_env("SESAME_DVR_RETENTION_STARTUP_DELAY_MS", old_startup_delay_env)
 
@@ -85,6 +88,7 @@ defmodule SesameDvr.Retention.SchedulerTest do
         old_backlog_hard_pending_env
       )
 
+      restore_app_env(:retention_scheduler_enabled, old_scheduler_enabled)
       restore_app_env(:retention_max_cameras_per_tick, old_max_cameras)
       restore_app_env(:retention_cursor_catchup_delay_ms, old_cursor_delay)
       restore_app_env(:retention_startup_delay_ms, old_startup_delay)
@@ -105,6 +109,19 @@ defmodule SesameDvr.Retention.SchedulerTest do
 
     assert table != :undefined
     assert :ets.info(table, :owner) == pid
+  end
+
+  test "starts as runtime-disabled from environment but remains available" do
+    Application.delete_env(:sesame_dvr, :retention_scheduler_enabled)
+    System.put_env("SESAME_DVR_RETENTION_SCHEDULER_ENABLED", "0")
+
+    pid = start_supervised!(Scheduler)
+
+    assert Process.alive?(pid)
+    assert %{enabled: false, status: "disabled"} = Scheduler.metrics(500)
+
+    assert :ok = Scheduler.update_runtime(%{enabled: true}, 500)
+    assert %{enabled: true} = Scheduler.metrics(500)
   end
 
   test "uses stored config during cursor catch-up ticks" do

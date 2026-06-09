@@ -116,6 +116,7 @@ defmodule SesameDvr.Application do
   defp dvr_runtime_children do
     [
       web_child(),
+      {SesameDvr.Retention.Scheduler, []},
       retention_catalog_warmup_child(),
       {SesameDvr.Boot, []},
       {SesameDvr.Camera.RuntimeReconciler, []},
@@ -124,7 +125,6 @@ defmodule SesameDvr.Application do
       {SesameDvr.Failover.RepairWorker, []},
       {SesameDvr.Ingest.NativeThreadWatchdog, []},
       {SesameDvr.Retention.StartupCleanup, []},
-      retention_scheduler_child(),
       {SesameDvr.Previews.Scheduler, []}
     ]
     |> Enum.reject(&is_nil/1)
@@ -145,31 +145,12 @@ defmodule SesameDvr.Application do
     ]
   end
 
-  defp retention_scheduler_child do
-    if retention_scheduler_enabled?() do
-      {SesameDvr.Retention.Scheduler, []}
-    else
-      nil
-    end
-  end
-
   defp retention_catalog_warmup_child do
     if SesameDvr.Retention.CatalogWarmup.enabled?() do
       {SesameDvr.Retention.CatalogWarmup, []}
     else
       nil
     end
-  end
-
-  defp retention_scheduler_enabled? do
-    Application.get_env(:sesame_dvr, :retention_scheduler_enabled, true) != false and
-      System.get_env("SESAME_DVR_RETENTION_SCHEDULER_ENABLED") not in [
-        "0",
-        "false",
-        "FALSE",
-        "no",
-        "NO"
-      ]
   end
 
   defp configure_logger do

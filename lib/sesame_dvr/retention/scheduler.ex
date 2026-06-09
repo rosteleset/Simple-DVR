@@ -12,6 +12,7 @@ defmodule SesameDvr.Retention.Scheduler do
   alias SesameDvr.EventLogStore
   alias SesameDvr.Archive.Orphans, as: ArchiveOrphans
   alias SesameDvr.Ingest.ArchiveCatalogQueue
+  alias SesameDvr.Retention.CatalogWarmup
   alias SesameDvr.Retention.Cleaner
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
@@ -22,6 +23,7 @@ defmodule SesameDvr.Retention.Scheduler do
   @urgent_catchup_delay_ms 1_000
   @urgent_cursor_catchup_delay_ms 5_000
   @default_volume_pressure_cursor_catchup_delay_ms 30_000
+  @startup_warmup_wait_ms 1_000
   @max_consecutive_catchups 3
   @catchup_deleted_bytes_threshold 10 * 1024 * 1024 * 1024
   # The cleaner still processes cameras sequentially, but a larger slice keeps
@@ -71,8 +73,10 @@ defmodule SesameDvr.Retention.Scheduler do
     # cache on exit and the next tick rereads VolumeIndex/CameraIndex files.
     Cleaner.ensure_retention_catalog_cache!()
 
+    enabled = initial_enabled?()
+
     state = %{
-      enabled: true,
+      enabled: enabled,
       timer_ref: nil,
       catchup_count: 0,
       retention_cursor: @startup_random_cursor,
@@ -83,7 +87,14 @@ defmodule SesameDvr.Retention.Scheduler do
       last_metrics: %{status: "pending"}
     }
 
-    {:ok, schedule_tick_ms(state, startup_delay_ms())}
+    state =
+      if enabled do
+        schedule_tick_ms(state, initial_startup_delay_ms())
+      else
+        put_disabled_metrics(state)
+      end
+
+    {:ok, state}
   end
 
   @impl true
@@ -124,29 +135,40 @@ defmodule SesameDvr.Retention.Scheduler do
   def handle_info(:tick, state) do
     state = %{state | timer_ref: nil}
 
-    case start_tick_task(state) do
-      {:ok, %Task{} = task} ->
-        # Retention cleanup can spend seconds in index/catalog/delete planning on
-        # large nodes. Keep this GenServer as a coordinator only, so dashboard
-        # metrics do not time out while cleanup is doing metadata I/O.
-        {:noreply,
-         state
-         |> Map.put(:running_ref, task.ref)
-         |> Map.put(:running_pid, task.pid)
-         |> Map.put(:running_started_mono, System.monotonic_time())}
+    if CatalogWarmup.running?() do
+      {:noreply,
+       state
+       |> Map.put(:last_metrics, %{
+         status: "waiting_catalog_warmup",
+         enabled: true,
+         nextCleanupDelayMs: @startup_warmup_wait_ms
+       })
+       |> schedule_tick_ms(@startup_warmup_wait_ms)}
+    else
+      case start_tick_task(state) do
+        {:ok, %Task{} = task} ->
+          # Retention cleanup can spend seconds in index/catalog/delete planning on
+          # large nodes. Keep this GenServer as a coordinator only, so dashboard
+          # metrics do not time out while cleanup is doing metadata I/O.
+          {:noreply,
+           state
+           |> Map.put(:running_ref, task.ref)
+           |> Map.put(:running_pid, task.pid)
+           |> Map.put(:running_started_mono, System.monotonic_time())}
 
-      {:error, reason} ->
-        Logger.warning("retention cleanup task start failed reason=#{inspect(reason)}")
+        {:error, reason} ->
+          Logger.warning("retention cleanup task start failed reason=#{inspect(reason)}")
 
-        state =
-          state
-          |> Map.put(:last_metrics, %{status: "error", error: inspect(reason), enabled: true})
-          |> Map.delete(:running_ref)
-          |> Map.delete(:running_pid)
-          |> Map.delete(:running_started_mono)
-          |> schedule_tick_ms(@default_catchup_delay_ms)
+          state =
+            state
+            |> Map.put(:last_metrics, %{status: "error", error: inspect(reason), enabled: true})
+            |> Map.delete(:running_ref)
+            |> Map.delete(:running_pid)
+            |> Map.delete(:running_started_mono)
+            |> schedule_tick_ms(@default_catchup_delay_ms)
 
-        {:noreply, state}
+          {:noreply, state}
+      end
     end
   end
 
@@ -1406,10 +1428,32 @@ defmodule SesameDvr.Retention.Scheduler do
     end
   end
 
+  defp initial_enabled? do
+    Application.get_env(:sesame_dvr, :retention_scheduler_enabled, true) != false and
+      env_enabled?("SESAME_DVR_RETENTION_SCHEDULER_ENABLED")
+  end
+
+  defp env_enabled?(name) do
+    case System.get_env(name) do
+      nil -> true
+      value -> String.trim(value) not in ["0", "false", "FALSE", "no", "NO"]
+    end
+  end
+
   defp startup_delay_ms do
     case configured_int(:retention_startup_delay_ms, @default_startup_delay_ms) do
       value when is_integer(value) and value >= 0 -> value
       _other -> @default_startup_delay_ms
+    end
+  end
+
+  defp initial_startup_delay_ms do
+    delay_ms = startup_delay_ms()
+
+    if CatalogWarmup.enabled?() do
+      max(delay_ms, @startup_warmup_wait_ms)
+    else
+      delay_ms
     end
   end
 
