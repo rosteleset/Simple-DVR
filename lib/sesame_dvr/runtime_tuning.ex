@@ -68,9 +68,12 @@ defmodule SesameDvr.RuntimeTuning do
       key: "enabled",
       label: "Scheduler enabled",
       type: :boolean,
-      state_key: :enabled,
-      stat_key: :enabled,
-      apply: {:state, Scheduler}
+      default: true,
+      env_name: "SESAME_DVR_RETENTION_SCHEDULER_ENABLED",
+      app_key: :retention_scheduler_enabled,
+      mirror_app_env: true,
+      live_apply: {:state, Scheduler, :enabled},
+      apply: :env
     },
     %{
       key: "retention_max_cameras_per_tick",
@@ -921,6 +924,7 @@ defmodule SesameDvr.RuntimeTuning do
         restore_state(server, state_key, value)
     end)
 
+    maybe_restore_scheduler_enabled_from_config(originals)
     :persistent_term.erase(@originals_key)
 
     EventLogStore.append(:warning, "Runtime tuning reset", %{
@@ -1019,7 +1023,7 @@ defmodule SesameDvr.RuntimeTuning do
   end
 
   defp field_value(_section_id, %{apply: :app_env} = spec, _stats) do
-    app_key = String.to_atom(spec.key)
+    app_key = Map.get(spec, :app_key) || String.to_atom(spec.key)
     app_value = Application.get_env(@app, app_key)
     env_name = Map.get(spec, :env_name) || RuntimeEnv.env_name(app_key)
     env_value = System.get_env(env_name)
@@ -1250,12 +1254,52 @@ defmodule SesameDvr.RuntimeTuning do
     env_name = Map.get(spec, :env_name) || env_name_for(spec.key)
     remember_original({:env, env_name}, System.get_env(env_name))
     System.put_env(env_name, env_value(value))
+    maybe_mirror_app_env_change(spec, value)
+    maybe_apply_live_change(spec, value)
   end
 
   defp apply_app_env_change(%{spec: spec, value: value}) do
-    key = String.to_atom(spec.key)
+    key = Map.get(spec, :app_key) || String.to_atom(spec.key)
     remember_original({:app_env, key}, Application.fetch_env(@app, key))
     Application.put_env(@app, key, value)
+    maybe_apply_live_change(spec, value)
+  end
+
+  defp maybe_mirror_app_env_change(%{mirror_app_env: true} = spec, value) do
+    key = Map.get(spec, :app_key) || String.to_atom(spec.key)
+    remember_original({:app_env, key}, Application.fetch_env(@app, key))
+    Application.put_env(@app, key, value)
+  end
+
+  defp maybe_mirror_app_env_change(_spec, _value), do: :ok
+
+  defp maybe_apply_live_change(%{live_apply: {:state, server, state_key}}, value) do
+    remember_live_state_original(server, state_key)
+
+    case Process.whereis(server) do
+      nil -> :ok
+      _pid -> _ = server.update_runtime(%{state_key => value}, 200)
+    end
+
+    :ok
+  end
+
+  defp maybe_apply_live_change(_spec, _value), do: :ok
+
+  defp remember_live_state_original(server, state_key) do
+    case {Map.has_key?(originals(), {:state, server, state_key}), Process.whereis(server)} do
+      {true, _pid} ->
+        :ok
+
+      {false, nil} ->
+        :ok
+
+      {false, pid} ->
+        state = :sys.get_state(pid, 200)
+        remember_original({:state, server, state_key}, Map.get(state, state_key))
+    end
+  catch
+    :exit, _reason -> :ok
   end
 
   defp apply_disk_io_lane_changes(lane, changes) do
@@ -1463,6 +1507,35 @@ defmodule SesameDvr.RuntimeTuning do
     end
   catch
     :exit, _reason -> :ok
+  end
+
+  defp maybe_restore_scheduler_enabled_from_config(originals) do
+    changed_config? =
+      Map.has_key?(originals, {:env, "SESAME_DVR_RETENTION_SCHEDULER_ENABLED"}) or
+        Map.has_key?(originals, {:app_env, :retention_scheduler_enabled})
+
+    state_restored? = Map.has_key?(originals, {:state, Scheduler, :enabled})
+
+    if changed_config? and not state_restored? do
+      case Process.whereis(Scheduler) do
+        nil -> :ok
+        _pid -> _ = Scheduler.update_runtime(%{enabled: scheduler_enabled_from_config()}, 200)
+      end
+    end
+
+    :ok
+  end
+
+  defp scheduler_enabled_from_config do
+    Application.get_env(@app, :retention_scheduler_enabled, true) != false and
+      env_enabled?("SESAME_DVR_RETENTION_SCHEDULER_ENABLED")
+  end
+
+  defp env_enabled?(name) do
+    case System.get_env(name) do
+      nil -> true
+      value -> String.trim(value) not in ["0", "false", "FALSE", "no", "NO"]
+    end
   end
 
   defp startup_env_plan(%{sections: sections, stats: stats}) when is_list(sections) do

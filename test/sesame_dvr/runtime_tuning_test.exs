@@ -19,6 +19,7 @@ defmodule SesameDvr.RuntimeTuningTest do
       "SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_TTL_MS",
       "SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_MAX_SIZE",
       "SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_DELTA_MAX_SIZE",
+      "SESAME_DVR_RETENTION_SCHEDULER_ENABLED",
       "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_ENABLED",
       "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_IDLE_MS",
       "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_SLICE_DELAY_MS",
@@ -49,6 +50,7 @@ defmodule SesameDvr.RuntimeTuningTest do
           :recording_status_cache_ttl_ms,
           :recording_status_cache_max_entries,
           :recording_status_cache_stale_dirty_ms,
+          :retention_scheduler_enabled,
           :camera_index_materializer_enabled,
           :camera_index_materializer_idle_ms,
           :camera_index_materializer_slice_delay_ms,
@@ -188,9 +190,11 @@ defmodule SesameDvr.RuntimeTuningTest do
                }
              })
 
-    assert %{value: false, source: "runtime_state"} =
+    assert %{value: false, source: "runtime_env"} =
              field(snapshot, "retentionScheduler", "enabled")
 
+    assert Application.get_env(:sesame_dvr, :retention_scheduler_enabled) == false
+    assert System.get_env("SESAME_DVR_RETENTION_SCHEDULER_ENABLED") == "0"
     assert %{enabled: false} = Scheduler.metrics(2_000)
     assert %{enabled: false, timer_ref: nil} = :sys.get_state(DeleteQueue, 2_000)
     assert %{enabled: false} = ArchiveCatalogQueue.stats()
@@ -208,14 +212,35 @@ defmodule SesameDvr.RuntimeTuningTest do
                }
              })
 
-    assert %{value: true, source: "runtime_state"} =
+    assert %{value: true, source: "runtime_env"} =
              field(snapshot, "retentionScheduler", "enabled")
 
+    assert Application.get_env(:sesame_dvr, :retention_scheduler_enabled) == true
+    assert System.get_env("SESAME_DVR_RETENTION_SCHEDULER_ENABLED") == "1"
     assert %{enabled: true} = Scheduler.metrics(2_000)
     assert %{enabled: true} = DeleteQueue.stats(2_000)
     assert %{enabled: true} = ArchiveCatalogQueue.stats()
     assert %{enabled: true} = CameraIndexMaterializer.stats(2_000)
     assert %{enabled: true} = VolumeIndexMaterializer.stats(2_000)
+  end
+
+  test "retention scheduler enabled stays configurable while scheduler metrics are unavailable" do
+    System.delete_env("SESAME_DVR_RETENTION_SCHEDULER_ENABLED")
+    Application.delete_env(:sesame_dvr, :retention_scheduler_enabled)
+
+    pid = Process.whereis(Scheduler)
+    :sys.suspend(pid)
+
+    try do
+      snapshot = RuntimeTuning.snapshot()
+      field = field(snapshot, "retentionScheduler", "enabled")
+
+      assert %{value: true, source: "default"} = field
+      refute field[:error]
+      refute section(snapshot, "retentionScheduler")[:status] == "unavailable"
+    after
+      :sys.resume(pid)
+    end
   end
 
   test "patches archive catalog queue flush settings across shards" do
