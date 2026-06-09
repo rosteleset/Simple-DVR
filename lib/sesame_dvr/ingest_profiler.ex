@@ -465,6 +465,26 @@ defmodule SesameDvr.IngestProfiler do
         elapsed_seconds
       )
 
+    direct_io_gateway_write_wait_ms_per_second =
+      stage_rate(stats, previous_stats, :directIoGatewayWriteWaitNs, elapsed_seconds)
+
+    direct_io_gateway_write_waits_per_second =
+      counter_rate(
+        stats.directIoGatewayWriteWaits,
+        Map.get(previous_stats, :directIoGatewayWriteWaits),
+        elapsed_seconds
+      )
+
+    direct_io_gateway_commit_wait_ms_per_second =
+      stage_rate(stats, previous_stats, :directIoGatewayCommitWaitNs, elapsed_seconds)
+
+    direct_io_gateway_commit_waits_per_second =
+      counter_rate(
+        stats.directIoGatewayCommitWaits,
+        Map.get(previous_stats, :directIoGatewayCommitWaits),
+        elapsed_seconds
+      )
+
     input_read_ms_per_second =
       ns_rate(stats.inputReadNs, Map.get(previous_stats, :inputReadNs), elapsed_seconds)
 
@@ -715,6 +735,38 @@ defmodule SesameDvr.IngestProfiler do
           Map.get(previous_stats, :directIoGatewayWaitNs),
           stats.directIoGatewayWaits,
           Map.get(previous_stats, :directIoGatewayWaits)
+        )
+        |> ns_to_ms(),
+      directIoGatewayWritePermitsPerSecond:
+        counter_rate(
+          stats.directIoGatewayWritePermits,
+          Map.get(previous_stats, :directIoGatewayWritePermits),
+          elapsed_seconds
+        ),
+      directIoGatewayWriteWaitMsPerSecond: direct_io_gateway_write_wait_ms_per_second,
+      directIoGatewayWriteWaitsPerSecond: direct_io_gateway_write_waits_per_second,
+      directIoGatewayWriteAvgWaitMs:
+        avg_delta(
+          stats.directIoGatewayWriteWaitNs,
+          Map.get(previous_stats, :directIoGatewayWriteWaitNs),
+          stats.directIoGatewayWriteWaits,
+          Map.get(previous_stats, :directIoGatewayWriteWaits)
+        )
+        |> ns_to_ms(),
+      directIoGatewayCommitPermitsPerSecond:
+        counter_rate(
+          stats.directIoGatewayCommitPermits,
+          Map.get(previous_stats, :directIoGatewayCommitPermits),
+          elapsed_seconds
+        ),
+      directIoGatewayCommitWaitMsPerSecond: direct_io_gateway_commit_wait_ms_per_second,
+      directIoGatewayCommitWaitsPerSecond: direct_io_gateway_commit_waits_per_second,
+      directIoGatewayCommitAvgWaitMs:
+        avg_delta(
+          stats.directIoGatewayCommitWaitNs,
+          Map.get(previous_stats, :directIoGatewayCommitWaitNs),
+          stats.directIoGatewayCommitWaits,
+          Map.get(previous_stats, :directIoGatewayCommitWaits)
         )
         |> ns_to_ms(),
       directIoGatewayGlobalQueuedBytesMax: stats.directIoGatewayGlobalQueuedBytesMax,
@@ -1034,6 +1086,46 @@ defmodule SesameDvr.IngestProfiler do
             elapsed_seconds
           )
         )
+        |> add_total(
+          :totalDirectIoGatewayWritePermitsPerSecond,
+          counter_rate(
+            stats.directIoGatewayWritePermits,
+            Map.get(previous_stats, :directIoGatewayWritePermits),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalDirectIoGatewayWriteWaitMsPerSecond,
+          stage_rate(stats, previous_stats, :directIoGatewayWriteWaitNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectIoGatewayWriteWaitsPerSecond,
+          counter_rate(
+            stats.directIoGatewayWriteWaits,
+            Map.get(previous_stats, :directIoGatewayWriteWaits),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalDirectIoGatewayCommitPermitsPerSecond,
+          counter_rate(
+            stats.directIoGatewayCommitPermits,
+            Map.get(previous_stats, :directIoGatewayCommitPermits),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalDirectIoGatewayCommitWaitMsPerSecond,
+          stage_rate(stats, previous_stats, :directIoGatewayCommitWaitNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectIoGatewayCommitWaitsPerSecond,
+          counter_rate(
+            stats.directIoGatewayCommitWaits,
+            Map.get(previous_stats, :directIoGatewayCommitWaits),
+            elapsed_seconds
+          )
+        )
         |> add_max(
           :directIoGatewayGlobalQueuedBytesMax,
           stats.directIoGatewayGlobalQueuedBytesMax
@@ -1246,6 +1338,23 @@ defmodule SesameDvr.IngestProfiler do
           totals.totalDirectIoGatewayWaitMsPerSecond,
           totals.totalDirectIoGatewayWaitsPerSecond
         ),
+      totalDirectIoGatewayWritePermitsPerSecond: totals.totalDirectIoGatewayWritePermitsPerSecond,
+      totalDirectIoGatewayWriteWaitMsPerSecond: totals.totalDirectIoGatewayWriteWaitMsPerSecond,
+      totalDirectIoGatewayWriteWaitsPerSecond: totals.totalDirectIoGatewayWriteWaitsPerSecond,
+      totalDirectIoGatewayWriteAvgWaitMs:
+        avg_from_rates(
+          totals.totalDirectIoGatewayWriteWaitMsPerSecond,
+          totals.totalDirectIoGatewayWriteWaitsPerSecond
+        ),
+      totalDirectIoGatewayCommitPermitsPerSecond:
+        totals.totalDirectIoGatewayCommitPermitsPerSecond,
+      totalDirectIoGatewayCommitWaitMsPerSecond: totals.totalDirectIoGatewayCommitWaitMsPerSecond,
+      totalDirectIoGatewayCommitWaitsPerSecond: totals.totalDirectIoGatewayCommitWaitsPerSecond,
+      totalDirectIoGatewayCommitAvgWaitMs:
+        avg_from_rates(
+          totals.totalDirectIoGatewayCommitWaitMsPerSecond,
+          totals.totalDirectIoGatewayCommitWaitsPerSecond
+        ),
       directIoGatewayStreams: totals.directIoGatewayStreams,
       directIoGatewayGlobalQueuedBytesMax: totals.directIoGatewayGlobalQueuedBytesMax,
       directIoGatewayVolumeQueuedBytesMax: totals.directIoGatewayVolumeQueuedBytesMax,
@@ -1414,6 +1523,30 @@ defmodule SesameDvr.IngestProfiler do
         :totalDirectIoGatewayWaitsPerSecond,
         Map.get(stream, :directIoGatewayWaitsPerSecond)
       )
+      |> add_total(
+        :totalDirectIoGatewayWritePermitsPerSecond,
+        Map.get(stream, :directIoGatewayWritePermitsPerSecond)
+      )
+      |> add_total(
+        :totalDirectIoGatewayWriteWaitMsPerSecond,
+        Map.get(stream, :directIoGatewayWriteWaitMsPerSecond)
+      )
+      |> add_total(
+        :totalDirectIoGatewayWriteWaitsPerSecond,
+        Map.get(stream, :directIoGatewayWriteWaitsPerSecond)
+      )
+      |> add_total(
+        :totalDirectIoGatewayCommitPermitsPerSecond,
+        Map.get(stream, :directIoGatewayCommitPermitsPerSecond)
+      )
+      |> add_total(
+        :totalDirectIoGatewayCommitWaitMsPerSecond,
+        Map.get(stream, :directIoGatewayCommitWaitMsPerSecond)
+      )
+      |> add_total(
+        :totalDirectIoGatewayCommitWaitsPerSecond,
+        Map.get(stream, :directIoGatewayCommitWaitsPerSecond)
+      )
       |> add_max(
         :directIoGatewayGlobalQueuedBytesMax,
         Map.get(stream, :directIoGatewayGlobalQueuedBytesMax)
@@ -1546,6 +1679,12 @@ defmodule SesameDvr.IngestProfiler do
       totalDirectIoGatewayPermitsPerSecond: 0,
       totalDirectIoGatewayWaitMsPerSecond: 0,
       totalDirectIoGatewayWaitsPerSecond: 0,
+      totalDirectIoGatewayWritePermitsPerSecond: 0,
+      totalDirectIoGatewayWriteWaitMsPerSecond: 0,
+      totalDirectIoGatewayWriteWaitsPerSecond: 0,
+      totalDirectIoGatewayCommitPermitsPerSecond: 0,
+      totalDirectIoGatewayCommitWaitMsPerSecond: 0,
+      totalDirectIoGatewayCommitWaitsPerSecond: 0,
       directIoGatewayStreams: 0,
       directIoGatewayGlobalQueuedBytesMax: 0,
       directIoGatewayVolumeQueuedBytesMax: 0,
@@ -2364,6 +2503,12 @@ defmodule SesameDvr.IngestProfiler do
       directIoGatewayPermits: stat_int(stats, :directIoGatewayPermits),
       directIoGatewayWaits: stat_int(stats, :directIoGatewayWaits),
       directIoGatewayWaitNs: stat_int(stats, :directIoGatewayWaitNs),
+      directIoGatewayWritePermits: stat_int(stats, :directIoGatewayWritePermits),
+      directIoGatewayWriteWaits: stat_int(stats, :directIoGatewayWriteWaits),
+      directIoGatewayWriteWaitNs: stat_int(stats, :directIoGatewayWriteWaitNs),
+      directIoGatewayCommitPermits: stat_int(stats, :directIoGatewayCommitPermits),
+      directIoGatewayCommitWaits: stat_int(stats, :directIoGatewayCommitWaits),
+      directIoGatewayCommitWaitNs: stat_int(stats, :directIoGatewayCommitWaitNs),
       directIoGatewayGlobalQueuedBytesMax: stat_int(stats, :directIoGatewayGlobalQueuedBytesMax),
       directIoGatewayVolumeQueuedBytesMax: stat_int(stats, :directIoGatewayVolumeQueuedBytesMax),
       directIoGatewayGlobalInflightBytesMax:

@@ -249,7 +249,9 @@
         ingestProfile: { error: error.message || String(error) }
       }));
     }
-    snapshot.ingestProfile = ingestResponse && (ingestResponse.ingestProfile || ingestResponse);
+    if (ingestResponse) {
+      snapshot.ingestProfile = ingestResponse.ingestProfile || ingestResponse;
+    }
     snapshot.storage = storageResponse && storageResponse.storage;
     state.latestStatus = snapshot;
     state.latestStatusError = null;
@@ -405,7 +407,7 @@
     renderProcesses(snapshot.processes || {}, snapshot.cpu || {}, previous);
     renderStorage(snapshot.storage || {});
     renderDiskIoScheduler(snapshot.diskIoScheduler || {});
-    if (debugDiagnosticsEnabled(snapshot)) {
+    if (debugDiagnosticsEnabled(snapshot) || snapshot.ingestProfile) {
       renderIngestProfile(snapshot.ingestProfile || {});
     }
     renderNetwork(snapshot.network || {}, snapshot, previous);
@@ -4400,6 +4402,12 @@
     const gatewayStreams = numberOrNull(summary.directIoGatewayStreams);
     const gatewayWaitsPerSecond = numberOrNull(summary.totalDirectIoGatewayWaitsPerSecond);
     const gatewayAvgWaitMs = numberOrNull(summary.totalDirectIoGatewayAvgWaitMs);
+    const gatewayWriteWait = numberOrNull(summary.totalDirectIoGatewayWriteWaitMsPerSecond);
+    const gatewayWriteWaits = numberOrNull(summary.totalDirectIoGatewayWriteWaitsPerSecond);
+    const gatewayWriteAvgWait = numberOrNull(summary.totalDirectIoGatewayWriteAvgWaitMs);
+    const gatewayCommitWait = numberOrNull(summary.totalDirectIoGatewayCommitWaitMsPerSecond);
+    const gatewayCommitWaits = numberOrNull(summary.totalDirectIoGatewayCommitWaitsPerSecond);
+    const gatewayCommitAvgWait = numberOrNull(summary.totalDirectIoGatewayCommitAvgWaitMs);
     const gatewayGlobalQueued = numberOrNull(summary.directIoGatewayGlobalQueuedBytesMax);
     const gatewayVolumeQueued = numberOrNull(summary.directIoGatewayVolumeQueuedBytesMax);
     const gatewayGlobalInflight = numberOrNull(summary.directIoGatewayGlobalInflightBytesMax);
@@ -4414,6 +4422,20 @@
       parts.push(`${formatNumber(gatewayWaitsPerSecond)} waits/s`);
     }
     if (gatewayAvgWaitMs != null && gatewayAvgWaitMs > 0) parts.push(`avg wait ${formatMs(gatewayAvgWaitMs)}`);
+    if (gatewayWriteWait != null && gatewayWriteWait > 0) {
+      const detail = gatewayWriteWaits != null && gatewayWriteWaits > 0
+        ? `${formatMsPerSecond(gatewayWriteWait)} / ${formatNumber(gatewayWriteWaits)} waits/s`
+        : formatMsPerSecond(gatewayWriteWait);
+      const avg = gatewayWriteAvgWait != null && gatewayWriteAvgWait > 0 ? ` avg ${formatMs(gatewayWriteAvgWait)}` : "";
+      parts.push(`write gw ${detail}${avg}`);
+    }
+    if (gatewayCommitWait != null && gatewayCommitWait > 0) {
+      const detail = gatewayCommitWaits != null && gatewayCommitWaits > 0
+        ? `${formatMsPerSecond(gatewayCommitWait)} / ${formatNumber(gatewayCommitWaits)} waits/s`
+        : formatMsPerSecond(gatewayCommitWait);
+      const avg = gatewayCommitAvgWait != null && gatewayCommitAvgWait > 0 ? ` avg ${formatMs(gatewayCommitAvgWait)}` : "";
+      parts.push(`commit gw ${detail}${avg}`);
+    }
     if (gatewayGlobalQueued != null && gatewayGlobalQueued > 0) parts.push(`gq ${formatBytes(gatewayGlobalQueued)}`);
     if (gatewayVolumeQueued != null && gatewayVolumeQueued > 0) parts.push(`vq ${formatBytes(gatewayVolumeQueued)}`);
     if (gatewayGlobalInflight != null && gatewayGlobalInflight > 0) parts.push(`gif ${formatBytes(gatewayGlobalInflight)}`);

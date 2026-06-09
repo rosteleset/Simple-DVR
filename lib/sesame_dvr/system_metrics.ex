@@ -8,6 +8,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DiskIoScheduler
   alias SesameDvr.EdgeAgents
+  alias SesameDvr.IngestProfiler
   alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Ingest.ArchiveCommitQueue
   alias SesameDvr.Ingest.ArchiveIndexQueue
@@ -167,6 +168,7 @@ defmodule SesameDvr.SystemMetrics do
       systemPressure: system_pressure_snapshot(),
       memory: memory_snapshot(sesame_dvr_processes, processes),
       streams: stream_counts_snapshot(),
+      ingestProfile: ingest_profile_summary_snapshot(),
       processes: process_snapshot(processes, opts, sesame_dvr_processes),
       network: network_snapshot(),
       disks: disk_snapshot(opts),
@@ -260,6 +262,15 @@ defmodule SesameDvr.SystemMetrics do
   defp write_queue_stats(stats_fun) do
     stats_fun.()
     |> json_safe()
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
+  defp ingest_profile_summary_snapshot do
+    IngestProfiler.profile(include_cpu: false, include_streams: false)
+    |> Map.take([:collectedAt, :intervalMs, :logicalCores, :summary])
   rescue
     _error -> %{status: "unavailable"}
   catch

@@ -155,11 +155,18 @@ struct NativeIoGatewayConfig {
     volume_max_inflight_bytes: usize,
 }
 
+#[derive(Clone, Copy)]
+enum NativeIoGatewayClass {
+    ArchiveWrite,
+    ArchiveCommit,
+}
+
 #[derive(Default)]
 struct NativeIoGatewayState {
     global_active: usize,
     global_inflight_bytes: usize,
     global_queued_bytes: usize,
+    global_high_priority_waiters: usize,
     volumes: HashMap<String, NativeIoGatewayVolumeState>,
 }
 
@@ -168,6 +175,7 @@ struct NativeIoGatewayVolumeState {
     active: usize,
     inflight_bytes: usize,
     queued_bytes: usize,
+    high_priority_waiters: usize,
 }
 
 struct NativeIoGateway {
@@ -185,6 +193,7 @@ impl NativeIoGateway {
 
     fn acquire(
         &self,
+        class: NativeIoGatewayClass,
         volume_id: &str,
         bytes: usize,
         stats: *const IngestStats,
@@ -213,9 +222,9 @@ impl NativeIoGateway {
         };
 
         loop {
-            if native_io_gateway_can_start(&state, &volume_id, bytes, config) {
+            if native_io_gateway_can_start(&state, class, &volume_id, bytes, config) {
                 if waited {
-                    native_io_gateway_dequeue_waiter(&mut state, &volume_id, bytes);
+                    native_io_gateway_dequeue_waiter(&mut state, class, &volume_id, bytes);
                 }
 
                 state.global_active = state.global_active.saturating_add(1);
@@ -235,6 +244,7 @@ impl NativeIoGateway {
                         stats
                             .direct_io_gateway_permits
                             .fetch_add(1, Ordering::Relaxed);
+                        native_io_gateway_add_class_permit(stats, class);
                         update_atomic_max(
                             &stats.direct_io_gateway_global_inflight_bytes_max,
                             global_inflight as u64,
@@ -256,7 +266,11 @@ impl NativeIoGateway {
                             stats
                                 .direct_io_gateway_waits
                                 .fetch_add(1, Ordering::Relaxed);
-                            add_elapsed_ns(&stats.direct_io_gateway_wait_ns, wait_start);
+                            let wait_ns = duration_to_ns(wait_start.elapsed());
+                            stats
+                                .direct_io_gateway_wait_ns
+                                .fetch_add(wait_ns, Ordering::Relaxed);
+                            native_io_gateway_add_class_wait(stats, class, wait_ns);
                         }
                     }
                 }
@@ -269,7 +283,7 @@ impl NativeIoGateway {
             }
 
             if !waited {
-                native_io_gateway_enqueue_waiter(&mut state, &volume_id, bytes);
+                native_io_gateway_enqueue_waiter(&mut state, class, &volume_id, bytes);
                 waited = true;
             }
 
@@ -298,6 +312,46 @@ impl NativeIoGateway {
     }
 }
 
+fn native_io_gateway_add_class_permit(stats: &IngestStats, class: NativeIoGatewayClass) {
+    match class {
+        NativeIoGatewayClass::ArchiveWrite => {
+            stats
+                .direct_io_gateway_write_permits
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        NativeIoGatewayClass::ArchiveCommit => {
+            stats
+                .direct_io_gateway_commit_permits
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+fn native_io_gateway_add_class_wait(
+    stats: &IngestStats,
+    class: NativeIoGatewayClass,
+    wait_ns: u64,
+) {
+    match class {
+        NativeIoGatewayClass::ArchiveWrite => {
+            stats
+                .direct_io_gateway_write_waits
+                .fetch_add(1, Ordering::Relaxed);
+            stats
+                .direct_io_gateway_write_wait_ns
+                .fetch_add(wait_ns, Ordering::Relaxed);
+        }
+        NativeIoGatewayClass::ArchiveCommit => {
+            stats
+                .direct_io_gateway_commit_waits
+                .fetch_add(1, Ordering::Relaxed);
+            stats
+                .direct_io_gateway_commit_wait_ns
+                .fetch_add(wait_ns, Ordering::Relaxed);
+        }
+    }
+}
+
 struct NativeIoGatewayPermit<'a> {
     gateway: Option<&'a NativeIoGateway>,
     volume_id: String,
@@ -314,11 +368,21 @@ impl Drop for NativeIoGatewayPermit<'_> {
 
 fn native_io_gateway_can_start(
     state: &NativeIoGatewayState,
+    class: NativeIoGatewayClass,
     volume_id: &str,
     bytes: usize,
     config: NativeIoGatewayConfig,
 ) -> bool {
     let volume = state.volumes.get(volume_id);
+    let commit_waiting = state.global_high_priority_waiters > 0
+        || volume
+            .map(|volume| volume.high_priority_waiters > 0)
+            .unwrap_or(false);
+
+    if matches!(class, NativeIoGatewayClass::ArchiveWrite) && commit_waiting {
+        return false;
+    }
+
     native_io_gateway_active_fits(state.global_active, config.global_max_active)
         && native_io_gateway_active_fits(
             volume.map(|volume| volume.active).unwrap_or(0),
@@ -346,16 +410,23 @@ fn native_io_gateway_bytes_fit(current: usize, bytes: usize, limit: usize) -> bo
 
 fn native_io_gateway_enqueue_waiter(
     state: &mut NativeIoGatewayState,
+    class: NativeIoGatewayClass,
     volume_id: &str,
     bytes: usize,
 ) {
     state.global_queued_bytes = state.global_queued_bytes.saturating_add(bytes);
     let volume = state.volumes.entry(volume_id.to_string()).or_default();
     volume.queued_bytes = volume.queued_bytes.saturating_add(bytes);
+
+    if matches!(class, NativeIoGatewayClass::ArchiveCommit) {
+        state.global_high_priority_waiters = state.global_high_priority_waiters.saturating_add(1);
+        volume.high_priority_waiters = volume.high_priority_waiters.saturating_add(1);
+    }
 }
 
 fn native_io_gateway_dequeue_waiter(
     state: &mut NativeIoGatewayState,
+    class: NativeIoGatewayClass,
     volume_id: &str,
     bytes: usize,
 ) {
@@ -363,6 +434,14 @@ fn native_io_gateway_dequeue_waiter(
 
     if let Some(volume) = state.volumes.get_mut(volume_id) {
         volume.queued_bytes = volume.queued_bytes.saturating_sub(bytes);
+
+        if matches!(class, NativeIoGatewayClass::ArchiveCommit) {
+            volume.high_priority_waiters = volume.high_priority_waiters.saturating_sub(1);
+        }
+    }
+
+    if matches!(class, NativeIoGatewayClass::ArchiveCommit) {
+        state.global_high_priority_waiters = state.global_high_priority_waiters.saturating_sub(1);
     }
 }
 
@@ -708,7 +787,12 @@ unsafe extern "C" fn avio_file_write_packet(
 
     let writer = &mut *(opaque as *mut AvioFileWriter);
     let data = std::slice::from_raw_parts(buf, buf_size as usize);
-    let _permit = NATIVE_IO_GATEWAY.acquire(&writer.volume_id, data.len(), writer.stats);
+    let _permit = NATIVE_IO_GATEWAY.acquire(
+        NativeIoGatewayClass::ArchiveWrite,
+        &writer.volume_id,
+        data.len(),
+        writer.stats,
+    );
     let start = Instant::now();
 
     let result = writer.file.write_all(data);
@@ -1143,6 +1227,12 @@ struct IngestStats {
     direct_io_gateway_permits: AtomicU64,
     direct_io_gateway_waits: AtomicU64,
     direct_io_gateway_wait_ns: AtomicU64,
+    direct_io_gateway_write_permits: AtomicU64,
+    direct_io_gateway_write_waits: AtomicU64,
+    direct_io_gateway_write_wait_ns: AtomicU64,
+    direct_io_gateway_commit_permits: AtomicU64,
+    direct_io_gateway_commit_waits: AtomicU64,
+    direct_io_gateway_commit_wait_ns: AtomicU64,
     direct_io_gateway_global_queued_bytes_max: AtomicU64,
     direct_io_gateway_volume_queued_bytes_max: AtomicU64,
     direct_io_gateway_global_inflight_bytes_max: AtomicU64,
@@ -1265,6 +1355,12 @@ impl IngestStats {
             direct_io_gateway_permits: AtomicU64::new(0),
             direct_io_gateway_waits: AtomicU64::new(0),
             direct_io_gateway_wait_ns: AtomicU64::new(0),
+            direct_io_gateway_write_permits: AtomicU64::new(0),
+            direct_io_gateway_write_waits: AtomicU64::new(0),
+            direct_io_gateway_write_wait_ns: AtomicU64::new(0),
+            direct_io_gateway_commit_permits: AtomicU64::new(0),
+            direct_io_gateway_commit_waits: AtomicU64::new(0),
+            direct_io_gateway_commit_wait_ns: AtomicU64::new(0),
             direct_io_gateway_global_queued_bytes_max: AtomicU64::new(0),
             direct_io_gateway_volume_queued_bytes_max: AtomicU64::new(0),
             direct_io_gateway_global_inflight_bytes_max: AtomicU64::new(0),
@@ -2617,6 +2713,38 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         .map_put(
             "directIoGatewayWaitNs",
             stats.direct_io_gateway_wait_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayWritePermits",
+            stats
+                .direct_io_gateway_write_permits
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayWriteWaits",
+            stats.direct_io_gateway_write_waits.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayWriteWaitNs",
+            stats
+                .direct_io_gateway_write_wait_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayCommitPermits",
+            stats
+                .direct_io_gateway_commit_permits
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayCommitWaits",
+            stats.direct_io_gateway_commit_waits.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayCommitWaitNs",
+            stats
+                .direct_io_gateway_commit_wait_ns
+                .load(Ordering::Relaxed),
         )?
         .map_put(
             "directIoGatewayGlobalQueuedBytesMax",
@@ -7088,37 +7216,52 @@ fn close_direct_archive_segment(
     add_elapsed_ns(&shared.stats.direct_write_trailer_ns, trailer_start);
     segment.output.flush();
 
-    let mp4_patch_start = Instant::now();
-    let mut mp4_info =
-        patch_direct_archive_tfdt(&segment.target.tmp_path, &segment.stream_start_ticks)?;
-    patch_direct_archive_video_timeline_with_advice(
-        &segment.target.tmp_path,
-        &segment.max_sample_durations,
-        segment.duration_seconds,
-    )?;
-    let continuity_info = patch_direct_archive_continuous_timeline_with_advice(
-        &segment.target.tmp_path,
-        timeline_state,
-    )?;
-    add_elapsed_ns(&shared.stats.direct_mp4_patch_ns, mp4_patch_start);
-    mp4_info.base_decode_time = continuity_info.base_decode_time;
-    mp4_info.fragment_count = continuity_info.fragment_count;
+    let commit_bytes = fs::metadata(&segment.target.tmp_path)
+        .map(|metadata| metadata.len() as usize)
+        .unwrap_or(1);
+    let mut mp4_info;
 
-    if config.output_mode.archive_temp_only() {
-        drop(segment);
-        return Ok(());
+    {
+        let _permit = NATIVE_IO_GATEWAY.acquire(
+            NativeIoGatewayClass::ArchiveCommit,
+            &segment.target.volume_id,
+            commit_bytes,
+            &shared.stats as *const IngestStats,
+        );
+
+        let mp4_patch_start = Instant::now();
+        mp4_info =
+            patch_direct_archive_tfdt(&segment.target.tmp_path, &segment.stream_start_ticks)?;
+        patch_direct_archive_video_timeline_with_advice(
+            &segment.target.tmp_path,
+            &segment.max_sample_durations,
+            segment.duration_seconds,
+        )?;
+        let continuity_info = patch_direct_archive_continuous_timeline_with_advice(
+            &segment.target.tmp_path,
+            timeline_state,
+        )?;
+        add_elapsed_ns(&shared.stats.direct_mp4_patch_ns, mp4_patch_start);
+        mp4_info.base_decode_time = continuity_info.base_decode_time;
+        mp4_info.fragment_count = continuity_info.fragment_count;
+
+        if config.output_mode.archive_temp_only() {
+            drop(segment);
+            return Ok(());
+        }
+
+        if should_discard_direct_archive_segment(shared) {
+            drop(_permit);
+            discard_direct_archive_segment(segment);
+            return Ok(());
+        }
+
+        let rename_start = Instant::now();
+        let rename_result = fs::rename(&segment.target.tmp_path, &segment.target.segment_path)
+            .map_err(|e| format!("direct_segment_rename_failed:{e}"));
+        add_elapsed_ns(&shared.stats.direct_rename_ns, rename_start);
+        rename_result?;
     }
-
-    if should_discard_direct_archive_segment(shared) {
-        discard_direct_archive_segment(segment);
-        return Ok(());
-    }
-
-    let rename_start = Instant::now();
-    let rename_result = fs::rename(&segment.target.tmp_path, &segment.target.segment_path)
-        .map_err(|e| format!("direct_segment_rename_failed:{e}"));
-    add_elapsed_ns(&shared.stats.direct_rename_ns, rename_start);
-    rename_result?;
 
     let duration = if segment.duration_seconds > 0.0 {
         segment.duration_seconds

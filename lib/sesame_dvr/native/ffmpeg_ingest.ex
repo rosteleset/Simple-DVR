@@ -1512,6 +1512,15 @@ defmodule SesameDvr.Native.FFmpegIngest do
       directIoGatewayPermits: non_negative_int(get_stat(stats, "directIoGatewayPermits")),
       directIoGatewayWaits: non_negative_int(get_stat(stats, "directIoGatewayWaits")),
       directIoGatewayWaitNs: non_negative_int(get_stat(stats, "directIoGatewayWaitNs")),
+      directIoGatewayWritePermits:
+        non_negative_int(get_stat(stats, "directIoGatewayWritePermits")),
+      directIoGatewayWriteWaits: non_negative_int(get_stat(stats, "directIoGatewayWriteWaits")),
+      directIoGatewayWriteWaitNs: non_negative_int(get_stat(stats, "directIoGatewayWriteWaitNs")),
+      directIoGatewayCommitPermits:
+        non_negative_int(get_stat(stats, "directIoGatewayCommitPermits")),
+      directIoGatewayCommitWaits: non_negative_int(get_stat(stats, "directIoGatewayCommitWaits")),
+      directIoGatewayCommitWaitNs:
+        non_negative_int(get_stat(stats, "directIoGatewayCommitWaitNs")),
       directIoGatewayGlobalQueuedBytesMax:
         non_negative_int(get_stat(stats, "directIoGatewayGlobalQueuedBytesMax")),
       directIoGatewayVolumeQueuedBytesMax:

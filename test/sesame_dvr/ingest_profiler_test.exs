@@ -410,6 +410,12 @@ defmodule SesameDvr.IngestProfilerTest do
         directIoGatewayPermits: 2,
         directIoGatewayWaits: 1,
         directIoGatewayWaitNs: 2_000_000,
+        directIoGatewayWritePermits: 1,
+        directIoGatewayWriteWaits: 1,
+        directIoGatewayWriteWaitNs: 2_000_000,
+        directIoGatewayCommitPermits: 1,
+        directIoGatewayCommitWaits: 0,
+        directIoGatewayCommitWaitNs: 0,
         directIoGatewayGlobalQueuedBytesMax: 65_536,
         directIoGatewayVolumeQueuedBytesMax: 32_768,
         directIoGatewayGlobalInflightBytesMax: 131_072,
@@ -480,6 +486,12 @@ defmodule SesameDvr.IngestProfilerTest do
         directIoGatewayPermits: 10,
         directIoGatewayWaits: 4,
         directIoGatewayWaitNs: 14_000_000,
+        directIoGatewayWritePermits: 8,
+        directIoGatewayWriteWaits: 3,
+        directIoGatewayWriteWaitNs: 8_000_000,
+        directIoGatewayCommitPermits: 2,
+        directIoGatewayCommitWaits: 1,
+        directIoGatewayCommitWaitNs: 6_000_000,
         directIoGatewayGlobalQueuedBytesMax: 262_144,
         directIoGatewayVolumeQueuedBytesMax: 131_072,
         directIoGatewayGlobalInflightBytesMax: 524_288,
@@ -540,6 +552,14 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.totalDirectIoGatewayWaitMsPerSecond > 0
     assert profile.summary.totalDirectIoGatewayWaitsPerSecond > 0
     assert_in_delta profile.summary.totalDirectIoGatewayAvgWaitMs, 4.0, 0.001
+    assert profile.summary.totalDirectIoGatewayWritePermitsPerSecond > 0
+    assert profile.summary.totalDirectIoGatewayWriteWaitMsPerSecond > 0
+    assert profile.summary.totalDirectIoGatewayWriteWaitsPerSecond > 0
+    assert_in_delta profile.summary.totalDirectIoGatewayWriteAvgWaitMs, 3.0, 0.001
+    assert profile.summary.totalDirectIoGatewayCommitPermitsPerSecond > 0
+    assert profile.summary.totalDirectIoGatewayCommitWaitMsPerSecond > 0
+    assert profile.summary.totalDirectIoGatewayCommitWaitsPerSecond > 0
+    assert_in_delta profile.summary.totalDirectIoGatewayCommitAvgWaitMs, 6.0, 0.001
     assert profile.summary.directIoGatewayGlobalQueuedBytesMax == 262_144
     assert profile.summary.directIoGatewayVolumeQueuedBytesMax == 131_072
     assert profile.summary.directIoGatewayGlobalInflightBytesMax == 524_288
