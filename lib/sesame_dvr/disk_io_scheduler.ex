@@ -4,6 +4,7 @@ defmodule SesameDvr.DiskIoScheduler do
   use GenServer
 
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Native.FFmpegIngest
 
   @enabled_env "SESAME_DVR_DISK_IO_SCHEDULER_ENABLED"
   @max_active_env "SESAME_DVR_DISK_IO_MAX_ACTIVE"
@@ -15,6 +16,15 @@ defmodule SesameDvr.DiskIoScheduler do
   @default_rate_bucket_ms 1_000
   @default_sample_trim_interval_ms 1_000
   @default_stats_cache_interval_ms 1_000
+
+  @native_gateway_index_lanes [
+    :archive_index_hour,
+    :catalog_camera_index,
+    :camera_index_materializer,
+    :catalog_volume_index,
+    :volume_index_materializer,
+    :retention_index
+  ]
 
   @unthrottled_pressure %{
     archive_pressure_max_active: :infinity,
@@ -370,20 +380,77 @@ defmodule SesameDvr.DiskIoScheduler do
     started_ms = monotonic_ms()
     permit_key = permit_key(token.scheduler, token.lane, token.volume_key)
     put_reentrant_permit(permit_key)
+    {native_gateway_permit, native_gateway_wait_ms} = acquire_native_gateway(token, metric_spec)
 
     try do
       result = fun.()
-      release(token, started_ms, result_status(result), metrics_from_result(result, metric_spec))
+      release_native_gateway(native_gateway_permit)
+
+      metrics =
+        result
+        |> metrics_from_result(metric_spec)
+        |> add_native_gateway_metrics(native_gateway_wait_ms)
+
+      release(token, started_ms, result_status(result), metrics)
       result
     catch
       kind, reason ->
         stacktrace = __STACKTRACE__
+        release_native_gateway(native_gateway_permit)
         release(token, started_ms, :error, empty_metrics())
         :erlang.raise(kind, reason, stacktrace)
     after
       drop_reentrant_permit(permit_key)
     end
   end
+
+  defp acquire_native_gateway(%{lane: lane, volume_key: volume_key}, metric_spec) do
+    case native_gateway_class(lane) do
+      nil ->
+        {nil, 0}
+
+      class ->
+        # DiskIoScheduler still owns BEAM-side fairness and per-lane priorities.
+        # NativeIoGateway is a second, shared storage-pressure gate so metadata
+        # writes cannot race archive ingest writes outside the common IO budget.
+        started_ms = monotonic_ms()
+        volume_id = native_gateway_volume_id(volume_key)
+        bytes = native_gateway_bytes(metric_spec)
+
+        case FFmpegIngest.native_io_gateway_acquire(class, volume_id, bytes) do
+          {:ok, permit} -> {permit, max(monotonic_ms() - started_ms, 0)}
+          _fail_open -> {nil, 0}
+        end
+    end
+  end
+
+  defp native_gateway_class(lane) when lane in @native_gateway_index_lanes, do: :index_write
+  defp native_gateway_class(_lane), do: nil
+
+  defp native_gateway_volume_id({:volume, id, _root}) when is_binary(id), do: id
+  defp native_gateway_volume_id({:volume, id}) when is_binary(id), do: id
+  defp native_gateway_volume_id({:path, path}) when is_binary(path), do: "path:" <> path
+  defp native_gateway_volume_id(volume_key), do: public_volume_key(volume_key)
+
+  defp native_gateway_bytes(metric_spec) when is_function(metric_spec), do: 1
+
+  defp native_gateway_bytes(metric_spec) do
+    metric_spec
+    |> normalize_metrics()
+    |> Map.get(:bytes, 0)
+    |> max(1)
+  end
+
+  defp release_native_gateway(nil), do: :ok
+  defp release_native_gateway(permit), do: FFmpegIngest.native_io_gateway_release(permit)
+
+  defp add_native_gateway_metrics(metrics, wait_ms) when is_integer(wait_ms) and wait_ms > 0 do
+    metrics
+    |> Map.update!(:gateway_wait_ms, &(&1 + wait_ms))
+    |> Map.update!(:gateway_waits, &(&1 + 1))
+  end
+
+  defp add_native_gateway_metrics(metrics, _wait_ms), do: metrics
 
   defp reentrant_permit_held?(scheduler_pid, lane, volume_key) when is_pid(scheduler_pid) do
     Process.get(permit_key(scheduler_pid, lane, volume_key), 0) > 0
@@ -652,7 +719,18 @@ defmodule SesameDvr.DiskIoScheduler do
     |> Map.update!(:files, &(&1 + metrics.files))
     |> Map.update!(:dirs, &(&1 + metrics.dirs))
     |> Map.update!(:ops, &(&1 + metrics.ops))
+    |> Map.update!(:gateway_waits, &(&1 + metrics.gateway_waits))
+    |> Map.update!(:gateway_wait_ms_total, &(&1 + metrics.gateway_wait_ms))
+    |> maybe_record_gateway_wait(metrics.gateway_wait_ms)
   end
+
+  defp maybe_record_gateway_wait(stats, wait_ms) when is_integer(wait_ms) and wait_ms > 0 do
+    stats
+    |> Map.put(:last_gateway_wait_ms, wait_ms)
+    |> Map.update!(:max_gateway_wait_ms, &max(&1, wait_ms))
+  end
+
+  defp maybe_record_gateway_wait(stats, _wait_ms), do: stats
 
   defp maybe_record_error(stats, :ok), do: stats
   defp maybe_record_error(stats, _status), do: Map.update!(stats, :errors, &(&1 + 1))
@@ -671,7 +749,11 @@ defmodule SesameDvr.DiskIoScheduler do
       bytes: 0,
       files: 0,
       dirs: 0,
-      ops: 0
+      ops: 0,
+      gateway_waits: 0,
+      last_gateway_wait_ms: 0,
+      max_gateway_wait_ms: 0,
+      gateway_wait_ms_total: 0
     }
   end
 
@@ -765,6 +847,10 @@ defmodule SesameDvr.DiskIoScheduler do
       filesPerSecond: rate_value(rates.files),
       dirsPerSecond: rate_value(rates.dirs),
       opsPerSecond: rate_value(rates.ops),
+      gatewayWaits: stats.gateway_waits,
+      lastGatewayWaitMs: stats.last_gateway_wait_ms,
+      maxGatewayWaitMs: stats.max_gateway_wait_ms,
+      gatewayWaitMsTotal: stats.gateway_wait_ms_total,
       lastWaitMs: stats.last_wait_ms,
       maxWaitMs: stats.max_wait_ms,
       waitMsTotal: stats.wait_ms_total,
@@ -990,18 +1076,23 @@ defmodule SesameDvr.DiskIoScheduler do
     files = metric_int(metrics, :files)
     dirs = metric_int(metrics, :dirs)
     ops = metric_int(metrics, :ops)
+    gateway_wait_ms = metric_int(metrics, :gateway_wait_ms)
+    gateway_waits = metric_int(metrics, :gateway_waits)
 
     %{
       bytes: bytes,
       files: files,
       dirs: dirs,
-      ops: inferred_ops(ops, bytes, files, dirs)
+      ops: inferred_ops(ops, bytes, files, dirs),
+      gateway_wait_ms: gateway_wait_ms,
+      gateway_waits: gateway_waits
     }
   end
 
   defp normalize_metrics(_metrics), do: empty_metrics()
 
-  defp empty_metrics, do: %{bytes: 0, files: 0, dirs: 0, ops: 0}
+  defp empty_metrics,
+    do: %{bytes: 0, files: 0, dirs: 0, ops: 0, gateway_wait_ms: 0, gateway_waits: 0}
 
   defp metric_int(metrics, key) when is_map(metrics) do
     case Map.get(metrics, key) || Map.get(metrics, Atom.to_string(key)) do

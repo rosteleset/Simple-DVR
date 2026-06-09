@@ -771,6 +771,11 @@
           detail: `last ${formatMs(totals.lastWaitMs)}`
         },
         {
+          label: "Gateway wait",
+          value: formatMs(totals.maxGatewayWaitMs),
+          detail: `last ${formatMs(totals.lastGatewayWaitMs)} · waits ${formatCount(totals.gatewayWaits)}`
+        },
+        {
           label: "Run",
           value: formatMs(totals.maxRunMs),
           detail: `last ${formatMs(totals.lastRunMs)}`
@@ -802,11 +807,12 @@
           `${formatCount(row.active)} / ${formatCount(row.queued)} · throttled ${formatCount(row.archivePressureThrottled)}`,
         (row) => diskIoLimitText(row),
         (row) => `last ${formatMs(row.lastWaitMs)} · max ${formatMs(row.maxWaitMs)}`,
+        (row) => diskIoGatewayWaitText(row),
         (row) => `last ${formatMs(row.lastRunMs)} · max ${formatMs(row.maxRunMs)}`,
         (row) => diskIoThroughputText(row),
         (row) => `${formatCount(row.completed)} / ${formatCount(row.errors)}`
       ],
-      7
+      8
     );
 
     renderDiskIoRows(
@@ -817,11 +823,12 @@
         (row) =>
           `${formatCount(row.active)} / ${formatCount(row.queued)} · throttled ${formatCount(row.archivePressureThrottled)}`,
         (row) => `last ${formatMs(row.lastWaitMs)} · max ${formatMs(row.maxWaitMs)}`,
+        (row) => diskIoGatewayWaitText(row),
         (row) => `last ${formatMs(row.lastRunMs)} · max ${formatMs(row.maxRunMs)}`,
         (row) => diskIoThroughputText(row),
         (row) => `${formatCount(row.completed)} / ${formatCount(row.errors)}`
       ],
-      6
+      7
     );
   }
 
@@ -852,8 +859,11 @@
         filesPerSecond: acc.filesPerSecond + numberOrZero(lane.filesPerSecond),
         dirsPerSecond: acc.dirsPerSecond + numberOrZero(lane.dirsPerSecond),
         opsPerSecond: acc.opsPerSecond + numberOrZero(lane.opsPerSecond),
+        gatewayWaits: acc.gatewayWaits + numberOrZero(lane.gatewayWaits),
         lastWaitMs: Math.max(acc.lastWaitMs, numberOrZero(lane.lastWaitMs)),
         maxWaitMs: Math.max(acc.maxWaitMs, numberOrZero(lane.maxWaitMs)),
+        lastGatewayWaitMs: Math.max(acc.lastGatewayWaitMs, numberOrZero(lane.lastGatewayWaitMs)),
+        maxGatewayWaitMs: Math.max(acc.maxGatewayWaitMs, numberOrZero(lane.maxGatewayWaitMs)),
         lastRunMs: Math.max(acc.lastRunMs, numberOrZero(lane.lastRunMs)),
         maxRunMs: Math.max(acc.maxRunMs, numberOrZero(lane.maxRunMs))
       }),
@@ -865,8 +875,11 @@
         filesPerSecond: 0,
         dirsPerSecond: 0,
         opsPerSecond: 0,
+        gatewayWaits: 0,
         lastWaitMs: 0,
         maxWaitMs: 0,
+        lastGatewayWaitMs: 0,
+        maxGatewayWaitMs: 0,
         lastRunMs: 0,
         maxRunMs: 0
       }
@@ -889,6 +902,10 @@
 
   function diskIoThroughputText(row) {
     return `${formatRate(row.bytesPerSecond)} · ${formatNumber(row.filesPerSecond)} f/s · ${formatNumber(row.dirsPerSecond)} d/s`;
+  }
+
+  function diskIoGatewayWaitText(row) {
+    return `last ${formatMs(row.lastGatewayWaitMs)} · max ${formatMs(row.maxGatewayWaitMs)} · ${formatCount(row.gatewayWaits)}`;
   }
 
   function diskIoLimitText(row) {

@@ -19,6 +19,32 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   def version, do: nif_version()
 
+  def native_io_gateway_acquire(class, volume_id, bytes)
+      when (is_atom(class) or is_binary(class)) and is_integer(bytes) do
+    case nif_native_io_gateway_acquire(
+           to_string(class),
+           to_string(volume_id || ""),
+           max(bytes, 1)
+         ) do
+      {:ok, permit} -> {:ok, permit}
+      :disabled -> :disabled
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :disabled
+  catch
+    :exit, _reason -> :disabled
+  end
+
+  def native_io_gateway_release(permit) do
+    nif_native_io_gateway_release(permit)
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
   def license_api_available? do
     case nif_license_status() do
       %{} -> true
@@ -945,6 +971,11 @@ defmodule SesameDvr.Native.FFmpegIngest do
   end
 
   defp nif_version, do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_native_io_gateway_acquire(_class, _volume_id, _bytes),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_native_io_gateway_release(_permit), do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_license_load(_valid, _reason, _license_id, _features),
     do: :erlang.nif_error(:nif_not_loaded)

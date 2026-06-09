@@ -159,6 +159,18 @@ struct NativeIoGatewayConfig {
 enum NativeIoGatewayClass {
     ArchiveWrite,
     ArchiveCommit,
+    IndexWrite,
+}
+
+impl NativeIoGatewayClass {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "archive_write" => Some(Self::ArchiveWrite),
+            "archive_commit" | "archive_commit_rename" => Some(Self::ArchiveCommit),
+            "index_write" => Some(Self::IndexWrite),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -324,6 +336,7 @@ fn native_io_gateway_add_class_permit(stats: &IngestStats, class: NativeIoGatewa
                 .direct_io_gateway_commit_permits
                 .fetch_add(1, Ordering::Relaxed);
         }
+        NativeIoGatewayClass::IndexWrite => {}
     }
 }
 
@@ -349,6 +362,7 @@ fn native_io_gateway_add_class_wait(
                 .direct_io_gateway_commit_wait_ns
                 .fetch_add(wait_ns, Ordering::Relaxed);
         }
+        NativeIoGatewayClass::IndexWrite => {}
     }
 }
 
@@ -356,6 +370,10 @@ struct NativeIoGatewayPermit<'a> {
     gateway: Option<&'a NativeIoGateway>,
     volume_id: String,
     bytes: usize,
+}
+
+struct NativeIoGatewayPermitResource {
+    permit: Mutex<Option<NativeIoGatewayPermit<'static>>>,
 }
 
 impl Drop for NativeIoGatewayPermit<'_> {
@@ -549,6 +567,7 @@ mod atoms {
     rustler::atoms! {
         ok,
         error,
+        disabled,
         feature_disabled,
         running,
         stopped,
@@ -1984,6 +2003,7 @@ fn release_ingest_session() {
 
 fn load(env: Env, _term: Term) -> bool {
     let _ = rustler::resource!(IngestResource, env);
+    let _ = rustler::resource!(NativeIoGatewayPermitResource, env);
     srt_router::register_resource(env);
     segment_index::register_resources(env);
     true
@@ -1995,6 +2015,45 @@ fn nif_version() -> NifResult<String> {
         Ok(_) => Ok(ffmpeg::util::version().to_string()),
         Err(e) => Err(Error::Term(Box::new(e.clone()))),
     }
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_native_io_gateway_acquire<'a>(
+    env: Env<'a>,
+    class_name: String,
+    volume_id: String,
+    bytes: u64,
+) -> NifResult<Term<'a>> {
+    let config = native_io_gateway_config();
+
+    if !config.enabled {
+        return Ok(atoms::disabled().encode(env));
+    }
+
+    let Some(class) = NativeIoGatewayClass::from_name(class_name.trim()) else {
+        return Ok((
+            atoms::error(),
+            format!("unknown_gateway_class:{class_name}"),
+        )
+            .encode(env));
+    };
+
+    let gateway: &'static NativeIoGateway = &NATIVE_IO_GATEWAY;
+    let permit = gateway.acquire(class, &volume_id, bytes.max(1) as usize, ptr::null());
+    let resource = ResourceArc::new(NativeIoGatewayPermitResource {
+        permit: Mutex::new(Some(permit)),
+    });
+
+    Ok((atoms::ok(), resource).encode(env))
+}
+
+#[rustler::nif]
+fn nif_native_io_gateway_release(resource: ResourceArc<NativeIoGatewayPermitResource>) -> Atom {
+    if let Ok(mut permit) = resource.permit.lock() {
+        let _ = permit.take();
+    }
+
+    atoms::ok()
 }
 
 #[rustler::nif]
