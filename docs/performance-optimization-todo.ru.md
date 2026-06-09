@@ -1,6 +1,6 @@
 # TODO: оптимизация CPU Sesame DVR
 
-Дата актуализации: 2026-06-08.
+Дата актуализации: 2026-06-09.
 
 Этот документ оставлен как текущий список CPU follow-up после очистки
 production runtime. Исторические заметки по удаленным ingest/backend
@@ -207,6 +207,57 @@ systemctl is-active irqbalance
   больше не пересчитывается по всем оставшимся сегментам часа, а подрезается
   от timestamp первого оставшегося сегмента. Out-of-order/non-prefix удаления
   остаются на старом безопасном полном пересчёте.
+- `NativeIoGateway`: вынести запись/удаление storage IO в единый native
+  scheduler, через который монопольно проходят и native ingest writes, и BEAM
+  metadata/delete/index jobs. Цель - убрать конкурирующие независимые IO
+  контуры, где `ffmpeg_nif` пишет сегменты напрямую, а BEAM параллельно пишет
+  индексы и удаляет файлы через свои очереди.
+
+  Целевая модель:
+
+  - один `NativeIoGateway` владеет lanes по `volume_id`/mountpoint;
+  - для каждого volume есть отдельная bounded queue и лимиты active workers,
+    in-flight bytes и queued bytes;
+  - есть global queue и глобальные лимиты, чтобы 1000 native ingest threads не
+    могли одновременно продавить filesystem;
+  - классы операций имеют явные приоритеты:
+    `archive_write`, `archive_commit_rename`, `index_write`, `delete_file`,
+    `delete_dir`, `repair_background`;
+  - native ingest thread не делает `write(2)` сам: он открывает segment writer
+    через gateway, отправляет chunks в bounded queue и получает backpressure,
+    если lane или global budget заполнены;
+  - BEAM `DiskIoScheduler` на первом этапе становится adapter'ом к
+    `NativeIoGateway`, а потом постепенно теряет собственные direct file
+    operations для hot storage paths;
+  - `rename`/commit операций должны иметь более высокий приоритет, чем bulk
+    deletes и background repair, чтобы не держать готовые сегменты в tmp дольше
+    необходимого;
+  - delete jobs из retention/orphan cleanup должны идти через тот же gateway и
+    уважать per-volume pressure, а не создавать отдельную IO конкуренцию.
+
+  Минимальный rollout slice:
+
+  1. Реализовать `NativeIoGateway` только для `archive_fmp4_direct` data writes:
+     per-volume lanes, bounded queued bytes, max in-flight bytes, backpressure
+     wait metrics.
+  2. Оставить BEAM index/delete path без изменений и проверить, снижается ли
+     CPU/IO storm при 900-1017 streams.
+  3. Перенести `archive_commit_rename` в gateway как high-priority op.
+  4. Перевести BEAM `DiskIoScheduler` index writes на gateway adapter.
+  5. Перевести retention/delete queue file/dir deletes на gateway adapter.
+  6. После стабилизации удалить обходные direct storage writes из hot paths.
+
+  Метрики, без которых rollout не считается проверенным:
+
+  - per-volume queued bytes, active writes, active deletes, in-flight bytes;
+  - queue wait ms p50/p95/max по классам операций;
+  - write latency ms p50/p95/max и real `write(2)` bytes/write;
+  - backpressure wait ms в native ingest thread;
+  - dropped/failed/cancelled ops по классу;
+  - Dashboard breakdown: `archive_write`, `commit_rename`, `index_write`,
+    `delete_file`, `delete_dir`, `repair_background`;
+  - correlation с CPU spikes: starts/reconnect waves, segment close waves,
+    DeleteQueue waves, materializer/index waves.
 
 План H.265/HEVC WebRTC:
 
