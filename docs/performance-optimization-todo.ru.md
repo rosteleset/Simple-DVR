@@ -260,9 +260,10 @@ systemctl is-active irqbalance
     permit через тот же adapter. Это не делает удаление native-реализацией:
     `rm`/`rm_rf` остаются прежними, но больше не обходят общий pressure gate.
   - В runtime tuning/env доступны лимиты `NativeIoGateway`
-    (`global/per-volume active`, `global/per-volume inflight bytes`) и веса
-    классов `archive_write`, `archive_commit`, `index_write`, `delete_file`,
-    `delete_dir`, `repair_background`.
+    (`global/per-volume active`, `global/per-volume queued`,
+    `global/per-volume inflight bytes`) и веса классов `archive_write`,
+    `archive_commit`, `index_write`, `delete_file`, `delete_dir`,
+    `repair_background`.
 
   Метрики, без которых rollout не считается проверенным:
 

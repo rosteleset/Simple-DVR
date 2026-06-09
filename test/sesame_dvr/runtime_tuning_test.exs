@@ -12,6 +12,19 @@ defmodule SesameDvr.RuntimeTuningTest do
   setup do
     env_keys = [
       "SESAME_DVR_DEBUG_ENABLED",
+      "SESAME_DVR_NATIVE_IO_GATEWAY_ENABLED",
+      "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_WRITES",
+      "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_WRITES",
+      "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED",
+      "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED",
+      "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES",
+      "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES",
+      "SESAME_DVR_NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT",
+      "SESAME_DVR_NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT",
+      "SESAME_DVR_NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT",
+      "SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT",
+      "SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT",
+      "SESAME_DVR_NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT",
       "SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK",
       "SESAME_DVR_RETENTION_VOLUME_CLEANUP_CONCURRENCY",
       "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_TTL_MS",
@@ -434,6 +447,43 @@ defmodule SesameDvr.RuntimeTuningTest do
              })
 
     assert System.get_env("SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK") == "7"
+
+    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
+    refute reset_snapshot.resetAvailable
+  end
+
+  test "patches native IO gateway env settings" do
+    assert {:ok, snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "nativeIoGateway" => %{
+                   "native_io_gateway_enabled" => true,
+                   "native_io_gateway_global_max_active_writes" => 128,
+                   "native_io_gateway_volume_max_active_writes" => 8,
+                   "native_io_gateway_global_max_queued" => 512,
+                   "native_io_gateway_volume_max_queued" => 32,
+                   "native_io_gateway_archive_write_weight" => 20,
+                   "native_io_gateway_index_write_weight" => 5
+                 }
+               }
+             })
+
+    assert System.get_env("SESAME_DVR_NATIVE_IO_GATEWAY_ENABLED") == "1"
+    assert System.get_env("SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_WRITES") == "128"
+    assert System.get_env("SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_WRITES") == "8"
+    assert System.get_env("SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED") == "512"
+    assert System.get_env("SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED") == "32"
+    assert System.get_env("SESAME_DVR_NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT") == "20"
+    assert System.get_env("SESAME_DVR_NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT") == "5"
+
+    assert %{value: true, source: "runtime_env"} =
+             field(snapshot, "nativeIoGateway", "native_io_gateway_enabled")
+
+    assert %{value: 512, source: "runtime_env"} =
+             field(snapshot, "nativeIoGateway", "native_io_gateway_global_max_queued")
+
+    assert %{value: 32, source: "runtime_env"} =
+             field(snapshot, "nativeIoGateway", "native_io_gateway_volume_max_queued")
 
     assert {:ok, reset_snapshot} = RuntimeTuning.reset()
     refute reset_snapshot.resetAvailable

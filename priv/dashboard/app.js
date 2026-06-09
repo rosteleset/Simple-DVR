@@ -876,11 +876,14 @@
       .slice(0, 16);
     const totals = nativeIoGatewayTotals(rows);
     const globalMaxActive = nativeIoGatewayBoundedLimit(gateway.globalMaxActive);
+    const globalMaxQueued = nativeIoGatewayBoundedLimit(gateway.globalMaxQueued);
     const globalMaxInflightBytes = nativeIoGatewayBoundedLimit(gateway.globalMaxInflightBytes);
     const volumeMaxActive = nativeIoGatewayBoundedLimit(gateway.volumeMaxActive);
+    const volumeMaxQueued = nativeIoGatewayBoundedLimit(gateway.volumeMaxQueued);
     const volumeMaxInflightBytes = nativeIoGatewayBoundedLimit(gateway.volumeMaxInflightBytes);
     const capacityMsPerSecond = globalMaxActive == null ? null : globalMaxActive * 1000;
     const active = numberOrNull(gateway.globalActive);
+    const queued = numberOrNull(gateway.globalQueued);
     const inflightBytes = numberOrNull(gateway.globalInflightBytes);
     const pressureVolumes = volumeRows.filter((row) => numberOrZero(row.active) > 0 || numberOrZero(row.queued) > 0).length;
     const freeMsPerSecond =
@@ -898,8 +901,14 @@
         {
           label: "Active slots",
           value: `${formatCount(active)} / ${nativeIoGatewayLimitText(gateway.globalMaxActive)}`,
-          detail: `queued ${formatCount(gateway.globalQueued)}`,
+          detail: `per volume ${nativeIoGatewayLimitText(gateway.volumeMaxActive)}`,
           bar: percent(active, globalMaxActive)
+        },
+        {
+          label: "Queued slots",
+          value: `${formatCount(queued)} / ${nativeIoGatewayLimitText(gateway.globalMaxQueued)}`,
+          detail: `per volume ${nativeIoGatewayLimitText(gateway.volumeMaxQueued)}`,
+          bar: percent(queued, globalMaxQueued)
         },
         {
           label: "Inflight bytes",
@@ -949,6 +958,8 @@
       els.nativeIoGatewayVolumeTable,
       volumeRows,
       volumeMaxActive,
+      gateway.volumeMaxQueued,
+      volumeMaxQueued,
       volumeMaxInflightBytes
     );
   }
@@ -1069,7 +1080,7 @@
     });
   }
 
-  function renderNativeIoGatewayVolumeRows(tbody, rows, volumeMaxActive, volumeMaxInflightBytes) {
+  function renderNativeIoGatewayVolumeRows(tbody, rows, volumeMaxActive, volumeMaxQueuedRaw, volumeMaxQueued, volumeMaxInflightBytes) {
     if (!tbody) return;
     tbody.innerHTML = "";
 
@@ -1084,7 +1095,7 @@
       appendBarCell(
         tr,
         `${formatCount(row.active)} / ${formatCount(row.queued)}`,
-        `queued ${formatCount(row.queued)}`,
+        `queued ${formatCount(row.queued)} / ${nativeIoGatewayLimitText(volumeMaxQueuedRaw)}`,
         percent(row.active, volumeMaxActive)
       );
       appendBarCell(
