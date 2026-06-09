@@ -14,6 +14,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.ArchiveTargetBroker
   alias SesameDvr.Ingest.PushSessionRegistry
+  alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Retention.CatalogWarmup, as: RetentionCatalogWarmup
   alias SesameDvr.Retention.Cleaner, as: RetentionCleaner
   alias SesameDvr.Retention.DeleteQueue, as: RetentionDeleteQueue
@@ -136,9 +137,10 @@ defmodule SesameDvr.SystemMetrics do
     now_ms = System.monotonic_time(:millisecond)
 
     key =
-      {opts.include_process_samples, opts.include_os_processes, opts.include_beam_processes,
-       opts.include_beam_state_size, opts.include_archive_orphans, opts.include_retention_details,
-       opts.include_retention_wal_debug, opts.include_write_queue_details, opts.disk_cache_ttl_ms}
+      {opts.debug_diagnostics, opts.include_process_samples, opts.include_os_processes,
+       opts.include_beam_processes, opts.include_beam_state_size, opts.include_archive_orphans,
+       opts.include_retention_details, opts.include_retention_wal_debug,
+       opts.include_write_queue_details, opts.disk_cache_ttl_ms}
 
     cache_key = {@snapshot_cache_key, key}
 
@@ -174,6 +176,7 @@ defmodule SesameDvr.SystemMetrics do
       disks: disk_snapshot(opts),
       diskFlow: DiskFlowMetrics.counters(),
       diskIoScheduler: disk_io_scheduler_snapshot(),
+      nativeIoGateway: debug_diagnostics_snapshot(opts, &native_io_gateway_snapshot/0),
       ui: ui_snapshot(opts),
       writeQueue: retention_wal_debug_snapshot(opts, fn -> write_queue_snapshot(opts) end),
       timelapse: retention_wal_debug_snapshot(opts, &timelapse_snapshot/0),
@@ -196,6 +199,18 @@ defmodule SesameDvr.SystemMetrics do
     do: snapshot_fun.()
 
   defp retention_wal_debug_snapshot(_opts, _snapshot_fun), do: %{status: "disabled"}
+
+  defp debug_diagnostics_snapshot(%{debug_diagnostics: true}, snapshot_fun), do: snapshot_fun.()
+  defp debug_diagnostics_snapshot(_opts, _snapshot_fun), do: %{status: "disabled"}
+
+  defp native_io_gateway_snapshot do
+    FFmpegIngest.native_io_gateway_stats()
+    |> json_safe()
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
 
   defp disk_io_scheduler_snapshot do
     DiskIoScheduler.stats(@disk_io_scheduler_snapshot_timeout_ms)

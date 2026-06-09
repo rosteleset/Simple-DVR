@@ -45,6 +45,17 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> :ok
   end
 
+  def native_io_gateway_stats do
+    case nif_native_io_gateway_stats() do
+      %{} = stats -> stats
+      other -> %{status: "unavailable", reason: inspect(other)}
+    end
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
   def license_api_available? do
     case nif_license_status() do
       %{} -> true
@@ -976,6 +987,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_native_io_gateway_release(_permit), do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_native_io_gateway_stats, do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_license_load(_valid, _reason, _license_id, _features),
     do: :erlang.nif_error(:nif_not_loaded)

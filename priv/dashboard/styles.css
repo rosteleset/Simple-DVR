@@ -368,6 +368,24 @@ label {
   background: var(--accent);
 }
 
+.gateway-bar-cell {
+  display: grid;
+  min-width: 160px;
+  gap: 4px;
+}
+
+.gateway-bar-cell span,
+.gateway-bar-cell small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gateway-bar-cell small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .table-shell {
   overflow: auto;
   border: 1px solid var(--line);

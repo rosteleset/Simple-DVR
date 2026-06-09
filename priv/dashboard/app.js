@@ -147,6 +147,9 @@
     diskIoSummary: document.getElementById("disk-io-summary"),
     diskIoLaneTable: document.getElementById("disk-io-lane-table"),
     diskIoVolumeTable: document.getElementById("disk-io-volume-table"),
+    nativeIoGatewaySummary: document.getElementById("native-io-gateway-summary"),
+    nativeIoGatewayClassTable: document.getElementById("native-io-gateway-class-table"),
+    nativeIoGatewayVolumeTable: document.getElementById("native-io-gateway-volume-table"),
     ingestSummary: document.getElementById("ingest-summary"),
     ingestTable: document.getElementById("ingest-table"),
     networkTable: document.getElementById("network-table"),
@@ -407,6 +410,7 @@
     renderProcesses(snapshot.processes || {}, snapshot.cpu || {}, previous);
     renderStorage(snapshot.storage || {});
     renderDiskIoScheduler(snapshot.diskIoScheduler || {});
+    renderNativeIoGateway(snapshot.nativeIoGateway || {}, previous && previous.nativeIoGateway, elapsedSeconds(snapshot, previous));
     if (debugDiagnosticsEnabled(snapshot) || snapshot.ingestProfile) {
       renderIngestProfile(snapshot.ingestProfile || {});
     }
@@ -830,6 +834,376 @@
       ],
       7
     );
+  }
+
+  function renderNativeIoGateway(gateway, previous, elapsedSecondsValue) {
+    if (!els.nativeIoGatewaySummary && !els.nativeIoGatewayClassTable) return;
+
+    if (!gateway || gateway.status === "disabled") {
+      if (els.nativeIoGatewaySummary) {
+        renderMetricGrid(els.nativeIoGatewaySummary, [
+          { label: "Status", value: "disabled", detail: "enable debug diagnostics to inspect gateway" }
+        ]);
+      }
+      renderNativeIoGatewayRows(els.nativeIoGatewayClassTable, []);
+      renderNativeIoGatewayVolumeRows(els.nativeIoGatewayVolumeTable, []);
+      return;
+    }
+
+    if (gateway.status === "unavailable") {
+      if (els.nativeIoGatewaySummary) {
+        renderMetricGrid(els.nativeIoGatewaySummary, [
+          { label: "Status", value: "unavailable", detail: gateway.reason || "native stats are not available" }
+        ]);
+      }
+      renderNativeIoGatewayRows(els.nativeIoGatewayClassTable, []);
+      renderNativeIoGatewayVolumeRows(els.nativeIoGatewayVolumeTable, []);
+      return;
+    }
+
+    const classes = Array.isArray(gateway.classes) ? gateway.classes : [];
+    const volumes = Array.isArray(gateway.volumes) ? gateway.volumes : [];
+    const previousClasses = Array.isArray(previous && previous.classes) ? previous.classes : [];
+    const previousVolumes = Array.isArray(previous && previous.volumes) ? previous.volumes : [];
+    const previousByClass = new Map(previousClasses.map((row) => [row.class, row]));
+    const previousByVolume = new Map(previousVolumes.map((row) => [row.volumeId, row]));
+    const rows = classes
+      .map((row) => nativeIoGatewayClassView(row, previousByClass.get(row.class), elapsedSecondsValue))
+      .sort((left, right) => nativeIoGatewayClassSortValue(right) - nativeIoGatewayClassSortValue(left));
+    const volumeRows = volumes
+      .map((row) => nativeIoGatewayVolumeView(row, previousByVolume.get(row.volumeId), elapsedSecondsValue))
+      .sort((left, right) => nativeIoGatewayVolumeSortValue(right) - nativeIoGatewayVolumeSortValue(left))
+      .slice(0, 16);
+    const totals = nativeIoGatewayTotals(rows);
+    const globalMaxActive = nativeIoGatewayBoundedLimit(gateway.globalMaxActive);
+    const globalMaxInflightBytes = nativeIoGatewayBoundedLimit(gateway.globalMaxInflightBytes);
+    const volumeMaxActive = nativeIoGatewayBoundedLimit(gateway.volumeMaxActive);
+    const volumeMaxInflightBytes = nativeIoGatewayBoundedLimit(gateway.volumeMaxInflightBytes);
+    const capacityMsPerSecond = globalMaxActive == null ? null : globalMaxActive * 1000;
+    const active = numberOrNull(gateway.globalActive);
+    const inflightBytes = numberOrNull(gateway.globalInflightBytes);
+    const pressureVolumes = volumeRows.filter((row) => numberOrZero(row.active) > 0 || numberOrZero(row.queued) > 0).length;
+    const freeMsPerSecond =
+      capacityMsPerSecond == null || totals.heldMsPerSecond == null
+        ? null
+        : Math.max(capacityMsPerSecond - totals.heldMsPerSecond, 0);
+
+    if (els.nativeIoGatewaySummary) {
+      renderMetricGrid(els.nativeIoGatewaySummary, [
+        {
+          label: "Status",
+          value: gateway.enabled === false ? "disabled" : "enabled",
+          detail: `global ${nativeIoGatewayLimitText(gateway.globalMaxActive)} · volume ${nativeIoGatewayLimitText(gateway.volumeMaxActive)}`
+        },
+        {
+          label: "Active slots",
+          value: `${formatCount(active)} / ${nativeIoGatewayLimitText(gateway.globalMaxActive)}`,
+          detail: `queued ${formatCount(gateway.globalQueued)}`,
+          bar: percent(active, globalMaxActive)
+        },
+        {
+          label: "Inflight bytes",
+          value: formatBytes(inflightBytes),
+          detail: `max ${nativeIoGatewayByteLimitText(gateway.globalMaxInflightBytes)} · queued ${formatBytes(gateway.globalQueuedBytes)}`,
+          bar: percent(inflightBytes, globalMaxInflightBytes)
+        },
+        {
+          label: "Used time",
+          value: formatMsPerSecond(totals.heldMsPerSecond),
+          detail: `${formatNumber(totals.releasesPerSecond)} completed/s · cap ${formatMsPerSecond(capacityMsPerSecond)}`,
+          bar: percent(totals.heldMsPerSecond, capacityMsPerSecond)
+        },
+        {
+          label: "Free time",
+          value: formatMsPerSecond(freeMsPerSecond),
+          detail: `${formatPercent(percent(freeMsPerSecond, capacityMsPerSecond))} unused permit capacity`,
+          bar: percent(freeMsPerSecond, capacityMsPerSecond)
+        },
+        {
+          label: "Wait pressure",
+          value: formatMsPerSecond(totals.waitMsPerSecond),
+          detail: `${formatNumber(totals.waitsPerSecond)} waits/s`,
+          bar: percent(totals.waitMsPerSecond, capacityMsPerSecond)
+        },
+        {
+          label: "Archive waiters",
+          value: formatCount(gateway.globalArchiveWriteWaiters),
+          detail: "archive_write blocks lower-priority classes"
+        },
+        {
+          label: "Pressure volumes",
+          value: formatCount(pressureVolumes),
+          detail: `${formatCount(volumes.length)} observed volumes`
+        }
+      ]);
+    }
+
+    renderNativeIoGatewayRows(
+      els.nativeIoGatewayClassTable,
+      rows,
+      globalMaxActive,
+      globalMaxInflightBytes,
+      capacityMsPerSecond
+    );
+    renderNativeIoGatewayVolumeRows(
+      els.nativeIoGatewayVolumeTable,
+      volumeRows,
+      volumeMaxActive,
+      volumeMaxInflightBytes
+    );
+  }
+
+  function nativeIoGatewayClassView(row, previous, elapsedSecondsValue) {
+    const waitNsDelta = counterDelta(row.waitNs, previous && previous.waitNs);
+    const waitsDelta = counterDelta(row.waits, previous && previous.waits);
+    const heldNsDelta = counterDelta(row.heldNs, previous && previous.heldNs);
+    const releasesDelta = counterDelta(row.releases, previous && previous.releases);
+
+    return {
+      className: row.class,
+      active: numberOrNull(row.active),
+      queued: numberOrNull(row.queued),
+      inflightBytes: numberOrNull(row.inflightBytes),
+      queuedBytes: numberOrNull(row.queuedBytes),
+      permitsPerSecond: counterRate(row.permits, previous && previous.permits, elapsedSecondsValue),
+      releasesPerSecond: counterRate(row.releases, previous && previous.releases, elapsedSecondsValue),
+      waitsPerSecond: counterRate(row.waits, previous && previous.waits, elapsedSecondsValue),
+      waitMsPerSecond: nativeIoGatewayCounterNsRateMs(row, previous, "waitNs", elapsedSecondsValue),
+      heldMsPerSecond: nativeIoGatewayCounterNsRateMs(row, previous, "heldNs", elapsedSecondsValue),
+      avgWaitMs:
+        waitNsDelta == null || waitsDelta == null || waitsDelta <= 0 ? null : waitNsDelta / waitsDelta / 1_000_000,
+      avgHeldMs:
+        heldNsDelta == null || releasesDelta == null || releasesDelta <= 0
+          ? null
+          : heldNsDelta / releasesDelta / 1_000_000,
+      maxWaitMs: nativeIoGatewayNsToMs(row.maxWaitNs),
+      maxHeldMs: nativeIoGatewayNsToMs(row.maxHeldNs),
+      blockRates: nativeIoGatewayBlockRates(row, previous, elapsedSecondsValue)
+    };
+  }
+
+  function nativeIoGatewayClassSortValue(row) {
+    return (
+      numberOrZero(row.heldMsPerSecond) +
+      numberOrZero(row.waitMsPerSecond) +
+      numberOrZero(row.active) * 100 +
+      numberOrZero(row.queued)
+    );
+  }
+
+  function nativeIoGatewayVolumeView(row, previous, elapsedSecondsValue) {
+    const previousClasses = Array.isArray(previous && previous.classes) ? previous.classes : [];
+    const previousByClass = new Map(previousClasses.map((classRow) => [classRow.class, classRow]));
+    const classes = Array.isArray(row.classes) ? row.classes : [];
+    const classRows = classes
+      .map((classRow) => nativeIoGatewayClassView(classRow, previousByClass.get(classRow.class), elapsedSecondsValue))
+      .sort((left, right) => nativeIoGatewayClassSortValue(right) - nativeIoGatewayClassSortValue(left));
+
+    return {
+      volumeId: row.volumeId,
+      active: numberOrNull(row.active),
+      queued: numberOrNull(row.queued),
+      inflightBytes: numberOrNull(row.inflightBytes),
+      queuedBytes: numberOrNull(row.queuedBytes),
+      archiveWriteWaiters: numberOrNull(row.archiveWriteWaiters),
+      classes: classRows
+    };
+  }
+
+  function nativeIoGatewayVolumeSortValue(row) {
+    return numberOrZero(row.active) * 1000 + numberOrZero(row.queued) + numberOrZero(row.inflightBytes) / 1_000_000;
+  }
+
+  function nativeIoGatewayTotals(rows) {
+    const waitMsPerSecond = sumNumbers(rows.map((row) => row.waitMsPerSecond));
+    const heldMsPerSecond = sumNumbers(rows.map((row) => row.heldMsPerSecond));
+    const waitsPerSecond = sumNumbers(rows.map((row) => row.waitsPerSecond));
+    const releasesPerSecond = sumNumbers(rows.map((row) => row.releasesPerSecond));
+
+    return {
+      waitsPerSecond,
+      releasesPerSecond,
+      waitMsPerSecond,
+      heldMsPerSecond
+    };
+  }
+
+  function renderNativeIoGatewayRows(tbody, rows, globalMaxActive, globalMaxInflightBytes, capacityMsPerSecond) {
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      emptyRow(tbody, 6, tr("noData", "Нет данных"));
+      return;
+    }
+
+    rows.forEach((row) => {
+      const tr = document.createElement("tr");
+      appendCell(tr, row.className);
+      appendBarCell(
+        tr,
+        `${formatCount(row.active)} / ${formatCount(row.queued)}`,
+        `queued ${formatCount(row.queued)}`,
+        percent(row.active, globalMaxActive)
+      );
+      appendBarCell(
+        tr,
+        `${formatBytes(row.inflightBytes)} / ${formatBytes(row.queuedBytes)}`,
+        "inflight / queued",
+        percent(row.inflightBytes, globalMaxInflightBytes)
+      );
+      appendBarCell(
+        tr,
+        nativeIoGatewayWaitText(row),
+        `max ${formatMs(row.maxWaitMs)}`,
+        percent(row.waitMsPerSecond, capacityMsPerSecond)
+      );
+      appendBarCell(
+        tr,
+        nativeIoGatewayHeldText(row),
+        `max ${formatMs(row.maxHeldMs)}`,
+        percent(row.heldMsPerSecond, capacityMsPerSecond)
+      );
+      appendCell(tr, nativeIoGatewayBlockText(row));
+      tbody.appendChild(tr);
+    });
+  }
+
+  function renderNativeIoGatewayVolumeRows(tbody, rows, volumeMaxActive, volumeMaxInflightBytes) {
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      emptyRow(tbody, 6, tr("noData", "Нет данных"));
+      return;
+    }
+
+    rows.forEach((row) => {
+      const tr = document.createElement("tr");
+      appendCell(tr, row.volumeId || "-");
+      appendBarCell(
+        tr,
+        `${formatCount(row.active)} / ${formatCount(row.queued)}`,
+        `queued ${formatCount(row.queued)}`,
+        percent(row.active, volumeMaxActive)
+      );
+      appendBarCell(
+        tr,
+        `${formatBytes(row.inflightBytes)} / ${formatBytes(row.queuedBytes)}`,
+        "inflight / queued",
+        percent(row.inflightBytes, volumeMaxInflightBytes)
+      );
+      appendCell(tr, formatCount(row.archiveWriteWaiters));
+      appendCell(tr, nativeIoGatewayVolumeClassText(row));
+      appendCell(tr, nativeIoGatewayVolumeBlockText(row));
+      tbody.appendChild(tr);
+    });
+  }
+
+  function appendBarCell(tr, text, detail, bar) {
+    const td = document.createElement("td");
+    const wrap = document.createElement("div");
+    wrap.className = "gateway-bar-cell";
+    const label = document.createElement("span");
+    label.textContent = text == null || text === "" ? "-" : text;
+    wrap.appendChild(label);
+    if (detail) {
+      const small = document.createElement("small");
+      small.textContent = detail;
+      wrap.appendChild(small);
+    }
+    if (bar != null) wrap.appendChild(progressBar(bar));
+    td.appendChild(wrap);
+    tr.appendChild(td);
+  }
+
+  function nativeIoGatewayWaitText(row) {
+    return [
+      formatMsPerSecond(row.waitMsPerSecond),
+      `${formatNumber(row.waitsPerSecond)} waits/s`,
+      `avg ${formatMs(row.avgWaitMs)}`
+    ].join(" · ");
+  }
+
+  function nativeIoGatewayHeldText(row) {
+    return [
+      formatMsPerSecond(row.heldMsPerSecond),
+      `${formatNumber(row.releasesPerSecond)} done/s`,
+      `avg ${formatMs(row.avgHeldMs)}`
+    ].join(" · ");
+  }
+
+  function nativeIoGatewayBlockRates(row, previous, elapsedSecondsValue) {
+    const keys = [
+      ["active", "blockedByGlobalActive"],
+      ["volume", "blockedByVolumeActive"],
+      ["bytes", "blockedByGlobalBytes"],
+      ["volume bytes", "blockedByVolumeBytes"],
+      ["archive priority", "blockedByArchiveWritePriority"]
+    ];
+    return keys.map(([label, key]) => ({
+      label,
+      rate: counterRate(row[key], previous && previous[key], elapsedSecondsValue)
+    }));
+  }
+
+  function nativeIoGatewayBlockText(row) {
+    const parts = row.blockRates
+      .filter(({ rate }) => rate && rate > 0)
+      .map(({ label, rate }) => `${label} ${formatNumber(rate)}/s`);
+    return parts.length ? parts.join(" · ") : "-";
+  }
+
+  function nativeIoGatewayVolumeClassText(row) {
+    const parts = row.classes
+      .filter((classRow) => numberOrZero(classRow.active) > 0 || numberOrZero(classRow.queued) > 0)
+      .slice(0, 3)
+      .map((classRow) => `${classRow.className} ${formatCount(classRow.active)}/${formatCount(classRow.queued)}`);
+    return parts.length ? parts.join(" · ") : "-";
+  }
+
+  function nativeIoGatewayVolumeBlockText(row) {
+    const merged = new Map();
+    row.classes.forEach((classRow) => {
+      classRow.blockRates.forEach(({ label, rate }) => {
+        if (rate && rate > 0) merged.set(label, numberOrZero(merged.get(label)) + rate);
+      });
+    });
+
+    const parts = Array.from(merged.entries()).map(([label, rate]) => `${label} ${formatNumber(rate)}/s`);
+    return parts.length ? parts.join(" · ") : "-";
+  }
+
+  function nativeIoGatewayCounterNsRateMs(row, previous, key, elapsedSecondsValue) {
+    const nsPerSecond = counterRate(row[key], previous && previous[key], elapsedSecondsValue);
+    return nsPerSecond == null ? null : nsPerSecond / 1_000_000;
+  }
+
+  function nativeIoGatewayNsToMs(value) {
+    const ns = numberOrNull(value);
+    return ns == null ? null : ns / 1_000_000;
+  }
+
+  function nativeIoGatewayBoundedLimit(value) {
+    const limit = numberOrNull(value);
+    return limit == null || limit === 0 ? null : limit;
+  }
+
+  function nativeIoGatewayLimitText(value) {
+    const limit = numberOrNull(value);
+    return limit == null ? "-" : limit === 0 ? "unbounded" : formatCount(limit);
+  }
+
+  function nativeIoGatewayByteLimitText(value) {
+    const limit = numberOrNull(value);
+    return limit == null ? "-" : limit === 0 ? "unbounded" : formatBytes(limit);
+  }
+
+  function counterDelta(current, previous) {
+    const currentNumber = numberOrNull(current);
+    const previousNumber = numberOrNull(previous);
+    if (currentNumber == null || previousNumber == null || currentNumber < previousNumber) return null;
+    return currentNumber - previousNumber;
   }
 
   function renderDiskIoRows(tbody, rows, columns, colspan) {

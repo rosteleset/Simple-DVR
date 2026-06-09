@@ -247,6 +247,19 @@ systemctl is-active irqbalance
   5. Перевести retention/delete queue file/dir deletes на gateway adapter.
   6. После стабилизации удалить обходные direct storage writes из hot paths.
 
+  Текущий rollout state на 2026-06-10:
+
+  - `archive_fmp4_direct` data writes уже берут permit в `NativeIoGateway`;
+  - `archive_commit_rename` уже берёт permit в `NativeIoGateway`, но не должен
+    вытеснять ожидающие `archive_write`: самый высокий приоритет у горячей
+    записи пакетов, иначе сотни native ingest threads снова синхронно ждут
+    диск и дают CPU spikes;
+  - BEAM index lanes (`archive_index_hour`, camera/volume materializers,
+    `retention_index`) идут через `DiskIoScheduler` adapter в native gateway;
+  - retention `delete_file`/`delete_dir` lanes также должны брать native gateway
+    permit через тот же adapter. Это не делает удаление native-реализацией:
+    `rm`/`rm_rf` остаются прежними, но больше не обходят общий pressure gate.
+
   Метрики, без которых rollout не считается проверенным:
 
   - per-volume queued bytes, active writes, active deletes, in-flight bytes;

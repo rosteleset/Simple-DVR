@@ -115,6 +115,49 @@
         </details>
       </section>
 
+      <section class="section" data-debug-ui="debug-diagnostics" hidden>
+        <div class="section-head">
+          <h2>Native IO Gateway</h2>
+        </div>
+        <div class="metric-grid" id="native-io-gateway-summary"></div>
+        <details class="core-details" open>
+          <summary>Classes</summary>
+          <div class="table-shell">
+            <table>
+              <thead>
+                <tr>
+                  <th>Class</th>
+                  <th>Active / queued</th>
+                  <th>Inflight</th>
+                  <th>Wait</th>
+                  <th>Held</th>
+                  <th>Blocks</th>
+                </tr>
+              </thead>
+              <tbody id="native-io-gateway-class-table"></tbody>
+            </table>
+          </div>
+        </details>
+        <details class="core-details" open>
+          <summary>Volumes</summary>
+          <div class="table-shell">
+            <table>
+              <thead>
+                <tr>
+                  <th>Volume</th>
+                  <th>Active / queued</th>
+                  <th>Inflight</th>
+                  <th>Archive waiters</th>
+                  <th>Top classes</th>
+                  <th>Blocks</th>
+                </tr>
+              </thead>
+              <tbody id="native-io-gateway-volume-table"></tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+
       <div class="dashboard-row">
         <section class="section">
           <div class="section-head">

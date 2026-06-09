@@ -26,6 +26,11 @@ defmodule SesameDvr.DiskIoScheduler do
     :retention_index
   ]
 
+  @native_gateway_delete_lanes %{
+    delete_file: :delete_file,
+    delete_dir: :delete_dir
+  }
+
   @unthrottled_pressure %{
     archive_pressure_max_active: :infinity,
     archive_pressure_max_per_volume: :infinity
@@ -411,8 +416,8 @@ defmodule SesameDvr.DiskIoScheduler do
 
       class ->
         # DiskIoScheduler still owns BEAM-side fairness and per-lane priorities.
-        # NativeIoGateway is a second, shared storage-pressure gate so metadata
-        # writes cannot race archive ingest writes outside the common IO budget.
+        # NativeIoGateway is the shared storage-pressure gate with native ingest:
+        # BEAM metadata/delete work must not bypass archive-write backpressure.
         started_ms = monotonic_ms()
         volume_id = native_gateway_volume_id(volume_key)
         bytes = native_gateway_bytes(metric_spec)
@@ -425,7 +430,7 @@ defmodule SesameDvr.DiskIoScheduler do
   end
 
   defp native_gateway_class(lane) when lane in @native_gateway_index_lanes, do: :index_write
-  defp native_gateway_class(_lane), do: nil
+  defp native_gateway_class(lane), do: Map.get(@native_gateway_delete_lanes, lane)
 
   defp native_gateway_volume_id({:volume, id, _root}) when is_binary(id), do: id
   defp native_gateway_volume_id({:volume, id}) when is_binary(id), do: id
