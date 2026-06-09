@@ -313,7 +313,7 @@ impl NativeIoGateway {
         bytes: usize,
         stats: *const IngestStats,
     ) -> NativeIoGatewayPermit<'_> {
-        let config = native_io_gateway_config();
+        let mut config = native_io_gateway_config();
 
         if !config.enabled {
             return NativeIoGatewayPermit {
@@ -339,6 +339,27 @@ impl NativeIoGateway {
         };
 
         loop {
+            if waited {
+                // Runtime tuning updates gateway atomics while native ingest
+                // threads can already be blocked in this loop. Re-read the
+                // config after every wake-up so widening a limit or disabling
+                // the gateway takes effect without waiting for all old waiters
+                // to drain under the stale limits they observed initially.
+                config = native_io_gateway_config();
+
+                if !config.enabled {
+                    native_io_gateway_dequeue_waiter(&mut state, class, &volume_id, bytes);
+
+                    return NativeIoGatewayPermit {
+                        gateway: None,
+                        class: None,
+                        volume_id: String::new(),
+                        bytes: 0,
+                        acquired_at: None,
+                    };
+                }
+            }
+
             if native_io_gateway_can_start(&state, class, &volume_id, bytes, config) {
                 if waited {
                     native_io_gateway_dequeue_waiter(&mut state, class, &volume_id, bytes);
@@ -471,6 +492,10 @@ impl NativeIoGateway {
             class_stats.max_held_ns = class_stats.max_held_ns.max(held_ns);
         }
 
+        self.condvar.notify_all();
+    }
+
+    fn notify_config_changed(&self) {
         self.condvar.notify_all();
     }
 }
@@ -2511,6 +2536,7 @@ fn nif_native_io_gateway_configure(
         u64_to_usize(delete_dir_weight),
         u64_to_usize(repair_background_weight),
     );
+    NATIVE_IO_GATEWAY.notify_config_changed();
 
     atoms::ok()
 }
@@ -13263,6 +13289,8 @@ fn native_thread_id() -> i64 {
 mod tests {
     use super::*;
 
+    static NATIVE_IO_GATEWAY_TEST_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+
     fn native_io_gateway_test_config() -> NativeIoGatewayConfig {
         NativeIoGatewayConfig {
             enabled: true,
@@ -13422,6 +13450,69 @@ mod tests {
 
         config.volume_max_queued = 0;
         assert!(native_io_gateway_queue_fits(&state, "volume-a", config));
+    }
+
+    #[test]
+    fn native_io_gateway_live_config_wakes_and_reloads_waiters() {
+        let _guard = NATIVE_IO_GATEWAY_TEST_LOCK.lock().unwrap();
+        let gateway = Arc::new(NativeIoGateway::new());
+        let mut config = native_io_gateway_test_config();
+        config.global_max_active = 1;
+        config.volume_max_active = 1;
+        config.global_max_queued = 8;
+        config.volume_max_queued = 8;
+        native_io_gateway_store_config(config);
+        NATIVE_IO_GATEWAY_CONFIG_CALLS.store(1, Ordering::Relaxed);
+
+        let first = gateway.acquire(
+            NativeIoGatewayClass::ArchiveWrite,
+            "volume-live-config",
+            1,
+            ptr::null(),
+        );
+        let acquired = Arc::new(AtomicBool::new(false));
+        let waiter_acquired = Arc::clone(&acquired);
+        let waiter_gateway = Arc::clone(&gateway);
+        let waiter = thread::spawn(move || {
+            let _permit = waiter_gateway.acquire(
+                NativeIoGatewayClass::ArchiveCommit,
+                "volume-live-config",
+                1,
+                ptr::null(),
+            );
+            waiter_acquired.store(true, Ordering::SeqCst);
+        });
+
+        for _ in 0..100 {
+            let queued = gateway
+                .state
+                .lock()
+                .map(|state| state.global_queued)
+                .unwrap_or_default();
+            if queued > 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(gateway.state.lock().unwrap().global_queued, 1);
+
+        config.global_max_active = 2;
+        config.volume_max_active = 2;
+        native_io_gateway_store_config(config);
+        gateway.notify_config_changed();
+
+        for _ in 0..100 {
+            if acquired.load(Ordering::SeqCst) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        assert!(acquired.load(Ordering::SeqCst));
+        drop(first);
+        waiter.join().unwrap();
+        native_io_gateway_store_config(native_io_gateway_env_config());
+        NATIVE_IO_GATEWAY_CONFIG_CALLS.store(0, Ordering::Relaxed);
     }
 
     #[test]
