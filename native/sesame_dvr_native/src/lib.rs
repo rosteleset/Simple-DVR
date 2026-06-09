@@ -178,7 +178,7 @@ struct NativeIoGatewayState {
     global_active: usize,
     global_inflight_bytes: usize,
     global_queued_bytes: usize,
-    global_high_priority_waiters: usize,
+    global_archive_write_waiters: usize,
     volumes: HashMap<String, NativeIoGatewayVolumeState>,
 }
 
@@ -187,7 +187,7 @@ struct NativeIoGatewayVolumeState {
     active: usize,
     inflight_bytes: usize,
     queued_bytes: usize,
-    high_priority_waiters: usize,
+    archive_write_waiters: usize,
 }
 
 struct NativeIoGateway {
@@ -392,12 +392,12 @@ fn native_io_gateway_can_start(
     config: NativeIoGatewayConfig,
 ) -> bool {
     let volume = state.volumes.get(volume_id);
-    let commit_waiting = state.global_high_priority_waiters > 0
+    let archive_write_waiting = state.global_archive_write_waiters > 0
         || volume
-            .map(|volume| volume.high_priority_waiters > 0)
+            .map(|volume| volume.archive_write_waiters > 0)
             .unwrap_or(false);
 
-    if matches!(class, NativeIoGatewayClass::ArchiveWrite) && commit_waiting {
+    if !matches!(class, NativeIoGatewayClass::ArchiveWrite) && archive_write_waiting {
         return false;
     }
 
@@ -436,9 +436,9 @@ fn native_io_gateway_enqueue_waiter(
     let volume = state.volumes.entry(volume_id.to_string()).or_default();
     volume.queued_bytes = volume.queued_bytes.saturating_add(bytes);
 
-    if matches!(class, NativeIoGatewayClass::ArchiveCommit) {
-        state.global_high_priority_waiters = state.global_high_priority_waiters.saturating_add(1);
-        volume.high_priority_waiters = volume.high_priority_waiters.saturating_add(1);
+    if matches!(class, NativeIoGatewayClass::ArchiveWrite) {
+        state.global_archive_write_waiters = state.global_archive_write_waiters.saturating_add(1);
+        volume.archive_write_waiters = volume.archive_write_waiters.saturating_add(1);
     }
 }
 
@@ -453,13 +453,13 @@ fn native_io_gateway_dequeue_waiter(
     if let Some(volume) = state.volumes.get_mut(volume_id) {
         volume.queued_bytes = volume.queued_bytes.saturating_sub(bytes);
 
-        if matches!(class, NativeIoGatewayClass::ArchiveCommit) {
-            volume.high_priority_waiters = volume.high_priority_waiters.saturating_sub(1);
+        if matches!(class, NativeIoGatewayClass::ArchiveWrite) {
+            volume.archive_write_waiters = volume.archive_write_waiters.saturating_sub(1);
         }
     }
 
-    if matches!(class, NativeIoGatewayClass::ArchiveCommit) {
-        state.global_high_priority_waiters = state.global_high_priority_waiters.saturating_sub(1);
+    if matches!(class, NativeIoGatewayClass::ArchiveWrite) {
+        state.global_archive_write_waiters = state.global_archive_write_waiters.saturating_sub(1);
     }
 }
 
@@ -12633,6 +12633,87 @@ fn native_thread_id() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn native_io_gateway_test_config() -> NativeIoGatewayConfig {
+        NativeIoGatewayConfig {
+            enabled: true,
+            global_max_active: 4,
+            volume_max_active: 2,
+            global_max_inflight_bytes: 1024 * 1024,
+            volume_max_inflight_bytes: 512 * 1024,
+        }
+    }
+
+    #[test]
+    fn native_io_gateway_prioritizes_archive_writes_over_metadata_waiters() {
+        let config = native_io_gateway_test_config();
+        let mut state = NativeIoGatewayState::default();
+
+        native_io_gateway_enqueue_waiter(
+            &mut state,
+            NativeIoGatewayClass::ArchiveWrite,
+            "volume-a",
+            4096,
+        );
+
+        assert!(native_io_gateway_can_start(
+            &state,
+            NativeIoGatewayClass::ArchiveWrite,
+            "volume-a",
+            4096,
+            config
+        ));
+        assert!(!native_io_gateway_can_start(
+            &state,
+            NativeIoGatewayClass::ArchiveCommit,
+            "volume-a",
+            4096,
+            config
+        ));
+        assert!(!native_io_gateway_can_start(
+            &state,
+            NativeIoGatewayClass::IndexWrite,
+            "volume-a",
+            4096,
+            config
+        ));
+
+        native_io_gateway_dequeue_waiter(
+            &mut state,
+            NativeIoGatewayClass::ArchiveWrite,
+            "volume-a",
+            4096,
+        );
+
+        assert!(native_io_gateway_can_start(
+            &state,
+            NativeIoGatewayClass::ArchiveCommit,
+            "volume-a",
+            4096,
+            config
+        ));
+    }
+
+    #[test]
+    fn native_io_gateway_commit_waiters_do_not_block_archive_writes() {
+        let config = native_io_gateway_test_config();
+        let mut state = NativeIoGatewayState::default();
+
+        native_io_gateway_enqueue_waiter(
+            &mut state,
+            NativeIoGatewayClass::ArchiveCommit,
+            "volume-a",
+            4096,
+        );
+
+        assert!(native_io_gateway_can_start(
+            &state,
+            NativeIoGatewayClass::ArchiveWrite,
+            "volume-a",
+            4096,
+            config
+        ));
+    }
 
     #[test]
     fn ingest_output_modes_include_archive_canaries() {
