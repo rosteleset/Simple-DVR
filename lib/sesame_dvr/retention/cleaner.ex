@@ -648,7 +648,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
     if result.deleted? do
       prune_empty_child_dirs(base_dir)
-      notify_archive_retention_deleted(camera_name, retention_days, result)
+      notify_archive_retention_deleted(camera_name, result)
     end
 
     result
@@ -758,7 +758,7 @@ defmodule SesameDvr.Retention.Cleaner do
          volume,
          %Camera{name: camera_name},
          now_ms,
-         retention_days,
+         _retention_days,
          retention_ms,
          active_paths,
          retention_catalog,
@@ -847,7 +847,7 @@ defmodule SesameDvr.Retention.Cleaner do
     mark_retention_catalog_pending_delete_hours(volume, camera_name, result)
 
     if result.deleted? do
-      notify_archive_retention_deleted(camera_name, retention_days, result)
+      notify_archive_retention_deleted(camera_name, result)
     end
 
     result
@@ -4804,22 +4804,9 @@ defmodule SesameDvr.Retention.Cleaner do
   defp edquot_reason?({reason, _detail}), do: edquot_reason?(reason)
   defp edquot_reason?(_reason), do: false
 
-  defp notify_archive_retention_deleted(camera_name, retention_days, result) do
+  defp notify_archive_retention_deleted(camera_name, result) do
     deleted_hour_keys = result.deleted_hour_keys |> MapSet.to_list() |> Enum.sort()
     deleted_segment_paths = result.deleted_segment_paths |> MapSet.to_list() |> Enum.sort()
-
-    EventLogStore.append(
-      :info,
-      "Retention cleanup deleted expired archive data: #{camera_name}",
-      %{
-        source: "retention",
-        event: "retention_deleted",
-        camera: camera_name,
-        retentionDays: retention_days,
-        deletedHourCount: length(deleted_hour_keys),
-        deletedSegmentCount: length(deleted_segment_paths)
-      }
-    )
 
     SegmentIndex.retention_deleted(camera_name, %{
       hour_keys: deleted_hour_keys,
