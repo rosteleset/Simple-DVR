@@ -280,7 +280,7 @@ defmodule SesameDvr.SystemMetricsHistory do
     :exit, _reason -> {:error, :unavailable}
   end
 
-  def sample_from_snapshot(snapshot, previous_sample \\ nil) when is_map(snapshot) do
+  def sample_from_snapshot(snapshot, previous_sample \\ nil, opts \\ []) when is_map(snapshot) do
     collected_at = snapshot[:collectedAt] || snapshot["collectedAt"]
     unix_ms = unix_ms(collected_at)
     cpu = map_value(snapshot, :cpu)
@@ -317,6 +317,11 @@ defmodule SesameDvr.SystemMetricsHistory do
     ingest_native_thread_cpu_time = map_value(ingest_native_thread_cpu_sample, :cpu_time_jiffies)
     ingest_native_thread_count = map_value(ingest_native_thread_cpu_sample, :thread_count)
 
+    previous_ingest_native_thread_cpu_sample =
+      Keyword.get(opts, :previous_ingest_native_thread_cpu_sample) ||
+        map_value(previous_sample, :ingestNativeThreadCpuSample) ||
+        previous_ingest_native_thread_cpu_sample(previous_sample)
+
     beam_cpu_time =
       map_value(snapshot, :beamCpuTimeJiffies) ||
         map_value(service_processes, :beamCpuTimeJiffies) ||
@@ -348,9 +353,9 @@ defmodule SesameDvr.SystemMetricsHistory do
     nginx_cpu_percent = cpu_core_to_host_percent(nginx_cpu_core_percent, logical_cores)
 
     ingest_native_thread_cpu_core_percent =
-      process_cpu_core_percent(
-        ingest_native_thread_cpu_time,
-        map_value(previous_sample, :ingestNativeThreadCpuTimeJiffies),
+      native_thread_cpu_core_percent(
+        ingest_native_thread_cpu_sample,
+        previous_ingest_native_thread_cpu_sample,
         get_in_map(cpu, [:aggregate, :total]),
         map_value(previous_sample, :cpuTotal),
         logical_cores
@@ -986,6 +991,7 @@ defmodule SesameDvr.SystemMetricsHistory do
       interval_ms: max(interval_ms, 1_000),
       retention_ms: max(retention_ms, 60_000),
       samples: samples,
+      ingest_native_thread_cpu_sample: nil,
       history_json_cache: %{},
       last_rewrite_ms: System.monotonic_time(:millisecond)
     }
@@ -1036,10 +1042,23 @@ defmodule SesameDvr.SystemMetricsHistory do
       )
       |> maybe_put_ingest_profile()
 
+    ingest_native_thread_cpu_sample = ingest_native_thread_cpu_sample(snapshot)
+    snapshot = Map.put(snapshot, :ingestNativeThreadCpuSample, ingest_native_thread_cpu_sample)
     previous = List.first(state.samples)
-    sample = sample_from_snapshot(snapshot, previous)
+
+    sample =
+      sample_from_snapshot(snapshot, previous,
+        previous_ingest_native_thread_cpu_sample: Map.get(state, :ingest_native_thread_cpu_sample)
+      )
+
     samples = trim_samples([sample | state.samples], state.retention_ms)
-    state = state |> Map.put(:samples, samples) |> Map.put(:history_json_cache, %{})
+
+    state =
+      state
+      |> Map.put(:samples, samples)
+      |> Map.put(:ingest_native_thread_cpu_sample, ingest_native_thread_cpu_sample)
+      |> Map.put(:history_json_cache, %{})
+
     persist_sample(state, sample)
   rescue
     error ->
@@ -1524,6 +1543,88 @@ defmodule SesameDvr.SystemMetricsHistory do
          _cores
        ),
        do: nil
+
+  defp native_thread_cpu_core_percent(
+         current_sample,
+         previous_sample,
+         current_total,
+         previous_total,
+         cores
+       )
+       when is_map(current_sample) and is_map(previous_sample) and is_integer(current_total) and
+              is_integer(previous_total) and current_total > previous_total and is_number(cores) and
+              cores > 0 do
+    case native_thread_cpu_delta(current_sample, previous_sample) do
+      {:ok, delta} ->
+        delta
+        |> Kernel./(current_total - previous_total)
+        |> Kernel.*(cores * 100)
+        |> clamp(0, cores * 100)
+
+      _other ->
+        nil
+    end
+  end
+
+  defp native_thread_cpu_core_percent(
+         _current_sample,
+         _previous_sample,
+         _current_total,
+         _previous_total,
+         _cores
+       ),
+       do: nil
+
+  defp native_thread_cpu_delta(current_sample, previous_sample) do
+    case {map_value(current_sample, :by_tid), map_value(previous_sample, :by_tid)} do
+      {current_by_tid, previous_by_tid} when is_map(current_by_tid) and is_map(previous_by_tid) ->
+        native_thread_cpu_delta_by_tid(current_by_tid, previous_by_tid)
+
+      _other ->
+        native_thread_cpu_delta_by_sum(current_sample, previous_sample)
+    end
+  end
+
+  defp native_thread_cpu_delta_by_tid(current_by_tid, previous_by_tid) do
+    current_by_tid
+    |> Enum.reduce({0, 0}, fn {tid, current_cpu}, {matched, total_delta} ->
+      previous_cpu = Map.get(previous_by_tid, tid)
+
+      if is_integer(current_cpu) and is_integer(previous_cpu) and current_cpu >= previous_cpu do
+        {matched + 1, total_delta + current_cpu - previous_cpu}
+      else
+        {matched, total_delta}
+      end
+    end)
+    |> case do
+      {matched, total_delta} when matched > 0 and total_delta > 0 -> {:ok, total_delta}
+      {matched, 0} when matched > 0 -> :zero_delta
+      _other -> :no_match
+    end
+  end
+
+  defp native_thread_cpu_delta_by_sum(current_sample, previous_sample) do
+    current_cpu = map_value(current_sample, :cpu_time_jiffies)
+    previous_cpu = map_value(previous_sample, :cpu_time_jiffies)
+
+    cond do
+      is_integer(current_cpu) and is_integer(previous_cpu) and current_cpu > previous_cpu ->
+        {:ok, current_cpu - previous_cpu}
+
+      is_integer(current_cpu) and is_integer(previous_cpu) and current_cpu == previous_cpu ->
+        :zero_delta
+
+      true ->
+        :no_match
+    end
+  end
+
+  defp previous_ingest_native_thread_cpu_sample(previous_sample) do
+    case map_value(previous_sample, :ingestNativeThreadCpuTimeJiffies) do
+      cpu_time when is_integer(cpu_time) -> %{cpu_time_jiffies: cpu_time}
+      _other -> nil
+    end
+  end
 
   defp service_cpu_percent(components) when is_list(components) do
     values = Enum.filter(components, &is_number/1)

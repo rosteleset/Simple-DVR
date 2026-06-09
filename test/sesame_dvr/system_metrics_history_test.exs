@@ -530,6 +530,62 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.hostOtherCpuPercent == 20.0
   end
 
+  test "keeps native ingest CPU when native thread total decreases after restarts" do
+    previous = %{
+      unixMs: 1_000,
+      cpuTotal: 1_000,
+      cpuBusy: 200,
+      beamCpuTimeJiffies: 100,
+      ingestNativeThreadCpuTimeJiffies: 1_100
+    }
+
+    previous_native_sample = %{
+      thread_count: 2,
+      cpu_time_jiffies: 1_100,
+      by_tid: %{101 => 100, 102 => 1_000}
+    }
+
+    snapshot = %{
+      collectedAt: "1970-01-01T00:01:03Z",
+      beamCpuTimeJiffies: 150,
+      cpu: %{
+        logicalCores: 4,
+        aggregate: %{total: 1_100, busy: 280, usagePercent: 5.0}
+      },
+      ingestNativeThreadCpuSample: %{
+        thread_count: 2,
+        cpu_time_jiffies: 160,
+        by_tid: %{101 => 130, 103 => 30}
+      },
+      ingestProfile: %{
+        logicalCores: 4,
+        summary: %{
+          processCpuPercent: nil,
+          runningStreams: 2,
+          sampledCpuStreams: 2,
+          nativeThreadStreams: 2
+        }
+      },
+      memory: %{},
+      processes: %{},
+      network: %{interfaces: []},
+      disks: []
+    }
+
+    sample =
+      SystemMetricsHistory.sample_from_snapshot(snapshot, previous,
+        previous_ingest_native_thread_cpu_sample: previous_native_sample
+      )
+
+    assert sample.cpuPercent == 80.0
+    assert sample.ingestNativeThreadCpuTimeJiffies == 160
+    assert sample.ingestNativeThreadCpuCorePercent == 120.0
+    assert sample.ingestNativeThreadCpuPercent == 30.0
+    assert sample.ingestCpuCorePercent == 120.0
+    assert sample.ingestCpuPercent == 30.0
+    assert sample.beamOtherCpuPercent == 20.0
+  end
+
   test "uses aggregated Sesame DVR BEAM CPU time when snapshot includes split services" do
     previous = %{
       unixMs: 1_000,
