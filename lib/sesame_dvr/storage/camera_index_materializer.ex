@@ -759,15 +759,17 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp disk_metrics({:ok, stats}) when is_map(stats) do
+    writes =
+      if(
+        Map.get(stats, :camera_index_write_last_ms, 0) > 0 or
+          Map.get(stats, :camera_index_flushes, 0) > 0,
+        do: 1,
+        else: 0
+      )
+
     %{
-      files:
-        if(
-          Map.get(stats, :camera_index_write_last_ms, 0) > 0 or
-            Map.get(stats, :camera_index_flushes, 0) > 0,
-          do: 1,
-          else: 0
-        ),
-      ops: Map.get(stats, :upserted_hours, 0) + Map.get(stats, :deleted_hours, 0)
+      files: writes,
+      ops: writes
     }
   end
 

@@ -514,9 +514,11 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
   end
 
   defp disk_metrics({:ok, stats}) when is_map(stats) do
+    writes = Map.get(stats, :volume_index_writes, 0)
+
     %{
-      files: Map.get(stats, :volume_index_writes, 0),
-      ops: Map.get(stats, :materialized_cameras, 0)
+      files: writes,
+      ops: writes
     }
   end
 

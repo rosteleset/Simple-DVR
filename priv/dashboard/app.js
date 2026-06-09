@@ -2043,13 +2043,13 @@
       },
       {
         key: "diskIoCameraIndexMaterializerOpsPerSecond",
-        label: "camera materializer",
+        label: "camera mat writes",
         color: "#1f9d7a",
         format: formatOpsRate
       },
       {
         key: "diskIoVolumeIndexMaterializerOpsPerSecond",
-        label: "volume materializer",
+        label: "volume mat writes",
         color: "#8e61d9",
         format: formatOpsRate
       },
