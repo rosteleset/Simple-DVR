@@ -1139,7 +1139,7 @@
       ["volume", "blockedByVolumeActive"],
       ["bytes", "blockedByGlobalBytes"],
       ["volume bytes", "blockedByVolumeBytes"],
-      ["archive priority", "blockedByArchiveWritePriority"]
+      ["weighted", "blockedByWeightedPriority"]
     ];
     return keys.map(([label, key]) => ({
       label,

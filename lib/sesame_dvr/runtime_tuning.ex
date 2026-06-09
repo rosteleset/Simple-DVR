@@ -63,6 +63,107 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
+  @native_io_gateway_fields [
+    %{
+      key: "native_io_gateway_enabled",
+      label: "Gateway enabled",
+      type: :boolean,
+      default: false,
+      env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_ENABLED",
+      apply: :env
+    },
+    %{
+      key: "native_io_gateway_global_max_active_writes",
+      label: "Global active permits",
+      type: :integer,
+      min: 1,
+      default: 256,
+      env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_WRITES",
+      apply: :env
+    },
+    %{
+      key: "native_io_gateway_volume_max_active_writes",
+      label: "Per-volume active permits",
+      type: :integer,
+      min: 1,
+      default: 32,
+      env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_WRITES",
+      apply: :env
+    },
+    %{
+      key: "native_io_gateway_global_max_inflight_bytes",
+      label: "Global inflight bytes",
+      type: :integer,
+      min: 0,
+      default: 64 * 1024 * 1024,
+      env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES",
+      apply: :env
+    },
+    %{
+      key: "native_io_gateway_volume_max_inflight_bytes",
+      label: "Per-volume inflight bytes",
+      type: :integer,
+      min: 0,
+      default: 8 * 1024 * 1024,
+      env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES",
+      apply: :env
+    },
+    %{
+      key: "native_io_gateway_archive_write_weight",
+      label: "Archive write weight",
+      type: :integer,
+      min: 1,
+      default: 16,
+      env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT",
+      apply: :env
+    },
+    %{
+      key: "native_io_gateway_archive_commit_weight",
+      label: "Archive commit weight",
+      type: :integer,
+      min: 1,
+      default: 4,
+      env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT",
+      apply: :env
+    },
+    %{
+      key: "native_io_gateway_index_write_weight",
+      label: "Index write weight",
+      type: :integer,
+      min: 1,
+      default: 3,
+      env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT",
+      apply: :env
+    },
+    %{
+      key: "native_io_gateway_delete_file_weight",
+      label: "Delete file weight",
+      type: :integer,
+      min: 1,
+      default: 2,
+      env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT",
+      apply: :env
+    },
+    %{
+      key: "native_io_gateway_delete_dir_weight",
+      label: "Delete dir weight",
+      type: :integer,
+      min: 1,
+      default: 1,
+      env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT",
+      apply: :env
+    },
+    %{
+      key: "native_io_gateway_repair_background_weight",
+      label: "Repair/background weight",
+      type: :integer,
+      min: 1,
+      default: 1,
+      env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT",
+      apply: :env
+    }
+  ]
+
   @retention_scheduler_fields [
     %{
       key: "enabled",
@@ -657,6 +758,28 @@ defmodule SesameDvr.RuntimeTuning do
   @field_hints %{
     "runtimeDiagnostics.debug_enabled" =>
       "Включает расширенную диагностику Dashboard/API. Используйте временно: подробные профили могут добавлять нагрузку.",
+    "nativeIoGateway.native_io_gateway_enabled" =>
+      "Включает общий native storage pressure gate для archive writes, commit/rename, index writes и delete lanes.",
+    "nativeIoGateway.native_io_gateway_global_max_active_writes" =>
+      "Глобальный лимит одновременных native gateway permits. Меньше значение сильнее сглаживает IO, но может зажать запись.",
+    "nativeIoGateway.native_io_gateway_volume_max_active_writes" =>
+      "Лимит одновременных native gateway permits на один volume. Используйте для ограничения конкуренции на одном диске.",
+    "nativeIoGateway.native_io_gateway_global_max_inflight_bytes" =>
+      "Глобальный byte-budget активных native gateway операций. Значение 0 отключает byte-limit.",
+    "nativeIoGateway.native_io_gateway_volume_max_inflight_bytes" =>
+      "Byte-budget активных native gateway операций на один volume. Значение 0 отключает byte-limit на volume.",
+    "nativeIoGateway.native_io_gateway_archive_write_weight" =>
+      "Вес горячей записи packet data. Больше значение даёт archive_write большую долю permits при общей очереди.",
+    "nativeIoGateway.native_io_gateway_archive_commit_weight" =>
+      "Вес commit/rename после закрытия сегмента. Слишком низкое значение увеличивает commit wait и задерживает видимость сегментов.",
+    "nativeIoGateway.native_io_gateway_index_write_weight" =>
+      "Вес index writes и materializer IO. Увеличение ускоряет CameraIndex/VolumeIndex при нагрузке ingest.",
+    "nativeIoGateway.native_io_gateway_delete_file_weight" =>
+      "Вес удаления отдельных файлов через DeleteQueue в общем native gateway.",
+    "nativeIoGateway.native_io_gateway_delete_dir_weight" =>
+      "Вес удаления директорий через DeleteQueue в общем native gateway.",
+    "nativeIoGateway.native_io_gateway_repair_background_weight" =>
+      "Вес repair/background IO в общем native gateway.",
     "retentionScheduler.enabled" =>
       "Включает retention scheduler. При выключении новые cleanup ticks не запускаются, но уже поставленные delete tasks могут продолжить удаляться.",
     "retentionScheduler.retention_max_cameras_per_tick" =>
@@ -802,6 +925,13 @@ defmodule SesameDvr.RuntimeTuning do
       fields: @diagnostics_fields
     },
     %{
+      id: "nativeIoGateway",
+      title: "Native IO Gateway",
+      description:
+        "Controls shared native storage pressure gate permits and weighted scheduling classes.",
+      fields: @native_io_gateway_fields
+    },
+    %{
       id: "retentionScheduler",
       title: "Retention scheduler / cleaner",
       description: "Applied on following retention ticks and cleanup runs.",
@@ -864,6 +994,8 @@ defmodule SesameDvr.RuntimeTuning do
     "runtime_diagnostics" => "runtimeDiagnostics",
     "diagnostics" => "runtimeDiagnostics",
     "debug" => "runtimeDiagnostics",
+    "nativeIoGateway" => "nativeIoGateway",
+    "native_io_gateway" => "nativeIoGateway",
     "retentionScheduler" => "retentionScheduler",
     "retention_scheduler" => "retentionScheduler",
     "retention" => "retentionScheduler",

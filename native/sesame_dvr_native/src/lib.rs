@@ -72,10 +72,28 @@ const NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES";
 const NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES";
+const NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT_ENV: &str =
+    "SESAME_DVR_NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT";
+const NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT_ENV: &str =
+    "SESAME_DVR_NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT";
+const NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT_ENV: &str =
+    "SESAME_DVR_NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT";
+const NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT_ENV: &str =
+    "SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT";
+const NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT_ENV: &str =
+    "SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT";
+const NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_ENV: &str =
+    "SESAME_DVR_NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT";
 const NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_DEFAULT: usize = 256;
 const NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_DEFAULT: usize = 32;
 const NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_DEFAULT: usize = 64 * 1024 * 1024;
 const NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_DEFAULT: usize = 8 * 1024 * 1024;
+const NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT_DEFAULT: usize = 16;
+const NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT_DEFAULT: usize = 4;
+const NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT_DEFAULT: usize = 3;
+const NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT_DEFAULT: usize = 2;
+const NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT_DEFAULT: usize = 1;
+const NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_DEFAULT: usize = 1;
 const DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV: &str =
     "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED";
 const RTSP_INPUT_OPTION_ENV_MAP: &[(&str, &str)] = &[
@@ -142,6 +160,18 @@ static NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES: AtomicUsize =
     AtomicUsize::new(NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_DEFAULT);
 static NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES: AtomicUsize =
     AtomicUsize::new(NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_DEFAULT);
+static NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT: AtomicUsize =
+    AtomicUsize::new(NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT_DEFAULT);
+static NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT: AtomicUsize =
+    AtomicUsize::new(NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT_DEFAULT);
+static NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT: AtomicUsize =
+    AtomicUsize::new(NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT_DEFAULT);
+static NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT: AtomicUsize =
+    AtomicUsize::new(NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT_DEFAULT);
+static NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT: AtomicUsize =
+    AtomicUsize::new(NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT_DEFAULT);
+static NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT: AtomicUsize =
+    AtomicUsize::new(NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_DEFAULT);
 static ARCHIVE_TARGET_REQUESTS: Lazy<
     Mutex<HashMap<u64, SyncSender<Result<ArchiveTarget, String>>>>,
 > = Lazy::new(|| Mutex::new(HashMap::new()));
@@ -239,7 +269,7 @@ struct NativeIoGatewayClassState {
     blocked_by_volume_active: u64,
     blocked_by_global_bytes: u64,
     blocked_by_volume_bytes: u64,
-    blocked_by_archive_write_priority: u64,
+    blocked_by_weighted_priority: u64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -248,7 +278,7 @@ struct NativeIoGatewayBlockReasons {
     volume_active: bool,
     global_bytes: bool,
     volume_bytes: bool,
-    archive_write_priority: bool,
+    weighted_priority: bool,
 }
 
 struct NativeIoGateway {
@@ -514,7 +544,7 @@ fn native_io_gateway_can_start(
         || reasons.volume_active
         || reasons.global_bytes
         || reasons.volume_bytes
-        || reasons.archive_write_priority)
+        || reasons.weighted_priority)
 }
 
 fn native_io_gateway_block_reasons(
@@ -525,19 +555,14 @@ fn native_io_gateway_block_reasons(
     config: NativeIoGatewayConfig,
 ) -> NativeIoGatewayBlockReasons {
     let volume = state.volumes.get(volume_id);
-    let archive_write_waiting = state.global_archive_write_waiters > 0
-        || volume
-            .map(|volume| volume.archive_write_waiters > 0)
-            .unwrap_or(false);
 
-    // Archive ingest write is the only class allowed to bypass queued lower
-    // classes. Commit/index/delete work is still durable, but letting it jump
-    // ahead of waiting packet writes recreates the CPU spikes this gateway is
-    // meant to prevent: hundreds of native ingest threads wake, contend for
-    // disk, and then fall behind at segment boundaries.
+    // Weighted priority is intentionally a soft quota, not strict priority:
+    // archive packet writes get the largest share, but commit/index/delete
+    // classes still receive permits while ingest is continuously queued.
     NativeIoGatewayBlockReasons {
-        archive_write_priority: !matches!(class, NativeIoGatewayClass::ArchiveWrite)
-            && archive_write_waiting,
+        weighted_priority: native_io_gateway_weighted_priority_blocked(
+            state, volume, class, config,
+        ),
         global_active: !native_io_gateway_active_fits(
             state.global_active,
             config.global_max_active,
@@ -565,6 +590,145 @@ fn native_io_gateway_active_fits(active: usize, limit: usize) -> bool {
 
 fn native_io_gateway_bytes_fit(current: usize, bytes: usize, limit: usize) -> bool {
     limit == 0 || current == 0 || current.saturating_add(bytes) <= limit
+}
+
+fn native_io_gateway_weighted_priority_blocked(
+    state: &NativeIoGatewayState,
+    volume: Option<&NativeIoGatewayVolumeState>,
+    class: NativeIoGatewayClass,
+    config: NativeIoGatewayConfig,
+) -> bool {
+    native_io_gateway_weighted_priority_blocked_for(
+        &state.class_stats,
+        class,
+        state.global_active,
+        config.global_max_active,
+    ) || volume
+        .map(|volume| {
+            native_io_gateway_weighted_priority_blocked_for(
+                &volume.class_stats,
+                class,
+                volume.active,
+                config.volume_max_active,
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn native_io_gateway_weighted_priority_blocked_for(
+    stats: &HashMap<NativeIoGatewayClass, NativeIoGatewayClassState>,
+    class: NativeIoGatewayClass,
+    total_active: usize,
+    configured_limit: usize,
+) -> bool {
+    if stats.values().all(|stats| stats.queued == 0) {
+        return false;
+    }
+
+    let active_limit = native_io_gateway_effective_weight_capacity(total_active, configured_limit);
+    if active_limit <= 1 {
+        return false;
+    }
+
+    let contenders = native_io_gateway_weighted_contenders(stats, class);
+    if contenders.len() <= 1 {
+        return false;
+    }
+
+    let total_weight = contenders
+        .iter()
+        .map(|class| native_io_gateway_class_weight(*class))
+        .sum::<usize>();
+    if total_weight == 0 {
+        return false;
+    }
+
+    let current_active = native_io_gateway_class_stats_snapshot(stats, class).active;
+    let current_share = native_io_gateway_weighted_share(active_limit, class, total_weight);
+
+    if current_active < current_share {
+        return false;
+    }
+
+    contenders.into_iter().any(|other_class| {
+        if other_class == class {
+            return false;
+        }
+
+        let other_stats = native_io_gateway_class_stats_snapshot(stats, other_class);
+        if other_stats.queued == 0 {
+            return false;
+        }
+
+        let other_share = native_io_gateway_weighted_share(active_limit, other_class, total_weight);
+        other_stats.active < other_share
+    })
+}
+
+fn native_io_gateway_effective_weight_capacity(
+    total_active: usize,
+    configured_limit: usize,
+) -> usize {
+    if configured_limit == 0 {
+        total_active.saturating_add(1)
+    } else {
+        configured_limit
+    }
+}
+
+fn native_io_gateway_weighted_contenders(
+    stats: &HashMap<NativeIoGatewayClass, NativeIoGatewayClassState>,
+    class: NativeIoGatewayClass,
+) -> Vec<NativeIoGatewayClass> {
+    let mut contenders = Vec::new();
+
+    for candidate in NativeIoGatewayClass::all() {
+        let candidate_stats = native_io_gateway_class_stats_snapshot(stats, candidate);
+        if candidate == class || candidate_stats.active > 0 || candidate_stats.queued > 0 {
+            contenders.push(candidate);
+        }
+    }
+
+    contenders
+}
+
+fn native_io_gateway_weighted_share(
+    active_limit: usize,
+    class: NativeIoGatewayClass,
+    total_weight: usize,
+) -> usize {
+    let weight = native_io_gateway_class_weight(class);
+    active_limit
+        .saturating_mul(weight)
+        .saturating_div(total_weight)
+        .max(1)
+}
+
+fn native_io_gateway_class_weight(class: NativeIoGatewayClass) -> usize {
+    match class {
+        NativeIoGatewayClass::ArchiveWrite => {
+            native_io_gateway_weight_value(&NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT)
+        }
+        NativeIoGatewayClass::ArchiveCommit => {
+            native_io_gateway_weight_value(&NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT)
+        }
+        NativeIoGatewayClass::IndexWrite => {
+            native_io_gateway_weight_value(&NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT)
+        }
+        NativeIoGatewayClass::DeleteFile => {
+            native_io_gateway_weight_value(&NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT)
+        }
+        NativeIoGatewayClass::DeleteDir => {
+            native_io_gateway_weight_value(&NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT)
+        }
+        NativeIoGatewayClass::RepairBackground => {
+            native_io_gateway_weight_value(&NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT)
+        }
+    }
+}
+
+fn native_io_gateway_weight_value(weight: &AtomicUsize) -> usize {
+    weight.load(Ordering::Relaxed).max(1)
 }
 
 fn native_io_gateway_enqueue_waiter(
@@ -646,9 +810,8 @@ fn native_io_gateway_record_enqueue(
     if block_reasons.volume_bytes {
         stats.blocked_by_volume_bytes = stats.blocked_by_volume_bytes.saturating_add(1);
     }
-    if block_reasons.archive_write_priority {
-        stats.blocked_by_archive_write_priority =
-            stats.blocked_by_archive_write_priority.saturating_add(1);
+    if block_reasons.weighted_priority {
+        stats.blocked_by_weighted_priority = stats.blocked_by_weighted_priority.saturating_add(1);
     }
 }
 
@@ -2291,11 +2454,7 @@ fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
     let mut class_terms = Vec::new();
     for class in NativeIoGatewayClass::all() {
         let stats = native_io_gateway_class_stats_snapshot(&state.class_stats, class);
-        class_terms.push(native_io_gateway_class_stats_term(
-            env,
-            class.name(),
-            &stats,
-        )?);
+        class_terms.push(native_io_gateway_class_stats_term(env, class, &stats)?);
     }
 
     let mut volume_terms = Vec::new();
@@ -2313,11 +2472,7 @@ fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         let mut volume_class_terms = Vec::new();
         for class in NativeIoGatewayClass::all() {
             let stats = native_io_gateway_class_stats_snapshot(&volume.class_stats, class);
-            volume_class_terms.push(native_io_gateway_class_stats_term(
-                env,
-                class.name(),
-                &stats,
-            )?);
+            volume_class_terms.push(native_io_gateway_class_stats_term(env, class, &stats)?);
         }
 
         volume_terms.push(
@@ -2358,11 +2513,12 @@ fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
 
 fn native_io_gateway_class_stats_term<'a>(
     env: Env<'a>,
-    class_name: &str,
+    class: NativeIoGatewayClass,
     stats: &NativeIoGatewayClassState,
 ) -> NifResult<Term<'a>> {
     Term::map_new(env)
-        .map_put("class", class_name)?
+        .map_put("class", class.name())?
+        .map_put("weight", native_io_gateway_class_weight(class) as u64)?
         .map_put("active", stats.active as u64)?
         .map_put("queued", stats.queued as u64)?
         .map_put("inflightBytes", stats.inflight_bytes as u64)?
@@ -2379,8 +2535,12 @@ fn native_io_gateway_class_stats_term<'a>(
         .map_put("blockedByGlobalBytes", stats.blocked_by_global_bytes)?
         .map_put("blockedByVolumeBytes", stats.blocked_by_volume_bytes)?
         .map_put(
+            "blockedByWeightedPriority",
+            stats.blocked_by_weighted_priority,
+        )?
+        .map_put(
             "blockedByArchiveWritePriority",
-            stats.blocked_by_archive_write_priority,
+            stats.blocked_by_weighted_priority,
         )
 }
 
@@ -12818,6 +12978,54 @@ fn native_io_gateway_config() -> NativeIoGatewayConfig {
             ),
             Ordering::Relaxed,
         );
+        NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT.store(
+            env_usize(
+                NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT_ENV,
+                NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT_DEFAULT,
+            )
+            .max(1),
+            Ordering::Relaxed,
+        );
+        NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT.store(
+            env_usize(
+                NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT_ENV,
+                NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT_DEFAULT,
+            )
+            .max(1),
+            Ordering::Relaxed,
+        );
+        NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT.store(
+            env_usize(
+                NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT_ENV,
+                NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT_DEFAULT,
+            )
+            .max(1),
+            Ordering::Relaxed,
+        );
+        NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT.store(
+            env_usize(
+                NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT_ENV,
+                NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT_DEFAULT,
+            )
+            .max(1),
+            Ordering::Relaxed,
+        );
+        NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT.store(
+            env_usize(
+                NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT_ENV,
+                NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT_DEFAULT,
+            )
+            .max(1),
+            Ordering::Relaxed,
+        );
+        NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT.store(
+            env_usize(
+                NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_ENV,
+                NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_DEFAULT,
+            )
+            .max(1),
+            Ordering::Relaxed,
+        );
     }
 
     NativeIoGatewayConfig {
@@ -12973,7 +13181,53 @@ mod tests {
     }
 
     #[test]
-    fn native_io_gateway_prioritizes_archive_writes_over_metadata_waiters() {
+    fn native_io_gateway_weights_archive_writes_over_metadata_waiters() {
+        let config = native_io_gateway_test_config();
+        let mut state = NativeIoGatewayState::default();
+
+        native_io_gateway_enqueue_waiter(
+            &mut state,
+            NativeIoGatewayClass::ArchiveWrite,
+            "volume-a",
+            4096,
+            NativeIoGatewayBlockReasons::default(),
+        );
+
+        state.global_active = 1;
+        native_io_gateway_class_stats_mut(
+            &mut state.class_stats,
+            NativeIoGatewayClass::ArchiveCommit,
+        )
+        .active = 1;
+        {
+            let volume = state.volumes.entry("volume-a".to_string()).or_default();
+            volume.active = 1;
+            native_io_gateway_class_stats_mut(
+                &mut volume.class_stats,
+                NativeIoGatewayClass::ArchiveCommit,
+            )
+            .active = 1;
+        }
+
+        assert!(native_io_gateway_can_start(
+            &state,
+            NativeIoGatewayClass::ArchiveWrite,
+            "volume-a",
+            4096,
+            config
+        ));
+
+        assert!(!native_io_gateway_can_start(
+            &state,
+            NativeIoGatewayClass::ArchiveCommit,
+            "volume-a",
+            4096,
+            config
+        ));
+    }
+
+    #[test]
+    fn native_io_gateway_weighted_priority_does_not_starve_index_writes() {
         let config = native_io_gateway_test_config();
         let mut state = NativeIoGatewayState::default();
 
@@ -12987,18 +13241,28 @@ mod tests {
 
         assert!(native_io_gateway_can_start(
             &state,
-            NativeIoGatewayClass::ArchiveWrite,
+            NativeIoGatewayClass::IndexWrite,
             "volume-a",
             4096,
             config
         ));
-        assert!(!native_io_gateway_can_start(
-            &state,
-            NativeIoGatewayClass::ArchiveCommit,
-            "volume-a",
-            4096,
-            config
-        ));
+
+        state.global_active = 1;
+        native_io_gateway_class_stats_mut(
+            &mut state.class_stats,
+            NativeIoGatewayClass::IndexWrite,
+        )
+        .active = 1;
+        {
+            let volume = state.volumes.entry("volume-a".to_string()).or_default();
+            volume.active = 1;
+            native_io_gateway_class_stats_mut(
+                &mut volume.class_stats,
+                NativeIoGatewayClass::IndexWrite,
+            )
+            .active = 1;
+        }
+
         assert!(!native_io_gateway_can_start(
             &state,
             NativeIoGatewayClass::IndexWrite,
@@ -13006,17 +13270,9 @@ mod tests {
             4096,
             config
         ));
-
-        native_io_gateway_dequeue_waiter(
-            &mut state,
-            NativeIoGatewayClass::ArchiveWrite,
-            "volume-a",
-            4096,
-        );
-
         assert!(native_io_gateway_can_start(
             &state,
-            NativeIoGatewayClass::ArchiveCommit,
+            NativeIoGatewayClass::ArchiveWrite,
             "volume-a",
             4096,
             config
@@ -13046,7 +13302,7 @@ mod tests {
     }
 
     #[test]
-    fn native_io_gateway_delete_classes_are_lower_priority_than_archive_writes() {
+    fn native_io_gateway_delete_classes_are_lower_weight_than_archive_writes() {
         let config = native_io_gateway_test_config();
         let mut state = NativeIoGatewayState::default();
 
@@ -13067,16 +13323,33 @@ mod tests {
             NativeIoGatewayBlockReasons::default(),
         );
 
-        assert!(!native_io_gateway_can_start(
+        assert!(native_io_gateway_can_start(
             &state,
             NativeIoGatewayClass::DeleteFile,
             "volume-a",
             4096,
             config
         ));
+
+        state.global_active = 1;
+        native_io_gateway_class_stats_mut(
+            &mut state.class_stats,
+            NativeIoGatewayClass::DeleteFile,
+        )
+        .active = 1;
+        {
+            let volume = state.volumes.entry("volume-a".to_string()).or_default();
+            volume.active = 1;
+            native_io_gateway_class_stats_mut(
+                &mut volume.class_stats,
+                NativeIoGatewayClass::DeleteFile,
+            )
+            .active = 1;
+        }
+
         assert!(!native_io_gateway_can_start(
             &state,
-            NativeIoGatewayClass::DeleteDir,
+            NativeIoGatewayClass::DeleteFile,
             "volume-a",
             4096,
             config

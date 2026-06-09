@@ -250,15 +250,19 @@ systemctl is-active irqbalance
   Текущий rollout state на 2026-06-10:
 
   - `archive_fmp4_direct` data writes уже берут permit в `NativeIoGateway`;
-  - `archive_commit_rename` уже берёт permit в `NativeIoGateway`, но не должен
-    вытеснять ожидающие `archive_write`: самый высокий приоритет у горячей
-    записи пакетов, иначе сотни native ingest threads снова синхронно ждут
-    диск и дают CPU spikes;
+  - `archive_commit_rename` уже берёт permit в `NativeIoGateway`; gateway
+    больше не использует strict priority, а распределяет permits по весам:
+    `archive_write` получает максимальную долю, но `archive_commit`,
+    `index_write`, delete и repair/background не голодают бесконечно;
   - BEAM index lanes (`archive_index_hour`, camera/volume materializers,
     `retention_index`) идут через `DiskIoScheduler` adapter в native gateway;
   - retention `delete_file`/`delete_dir` lanes также должны брать native gateway
     permit через тот же adapter. Это не делает удаление native-реализацией:
     `rm`/`rm_rf` остаются прежними, но больше не обходят общий pressure gate.
+  - В runtime tuning/env доступны лимиты `NativeIoGateway`
+    (`global/per-volume active`, `global/per-volume inflight bytes`) и веса
+    классов `archive_write`, `archive_commit`, `index_write`, `delete_file`,
+    `delete_dir`, `repair_background`.
 
   Метрики, без которых rollout не считается проверенным:
 
