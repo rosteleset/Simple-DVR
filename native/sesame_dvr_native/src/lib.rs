@@ -15,6 +15,7 @@ use std::collections::{BinaryHeap, HashMap};
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::mem::ManuallyDrop;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use std::os::fd::AsRawFd;
 use std::ptr;
@@ -58,6 +59,10 @@ const DIRECT_ARCHIVE_MP4_KEYFRAME_MOVFLAGS: &str =
 const DIRECT_ARCHIVE_MP4_SEGMENT_MOVFLAGS: &str =
     "+frag_custom+empty_moov+default_base_moof+skip_trailer";
 const DIRECT_ARCHIVE_MP4_FRAGMENT_MODE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_FRAGMENT_MODE";
+const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_AVIO_BUFFER_SIZE";
+const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_DEFAULT: usize = 256 * 1024;
+const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MIN: usize = 4 * 1024;
+const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MAX: usize = 8 * 1024 * 1024;
 const DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV: &str =
     "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED";
 const RTSP_INPUT_OPTION_ENV_MAP: &[(&str, &str)] = &[
@@ -273,7 +278,7 @@ struct OutputStreamTemplate {
 
 struct DirectArchiveSegment {
     target: ArchiveTarget,
-    octx: format::context::Output,
+    output: DirectArchiveOutput,
     pending_packets: Vec<Option<ffmpeg::Packet>>,
     mux_mode: DirectArchiveMuxMode,
     // Used during startup buffering and by the fallback reorder mode. Direct
@@ -291,6 +296,310 @@ struct DirectArchiveSegment {
     opened_at: Instant,
     started_unix_ms: u64,
     duration_seconds: f64,
+}
+
+struct DirectArchiveOutput {
+    octx: ManuallyDrop<format::context::Output>,
+    io: Option<CustomAvioOutput>,
+}
+
+impl DirectArchiveOutput {
+    fn context_mut(&mut self) -> &mut format::context::Output {
+        &mut self.octx
+    }
+
+    fn flush(&mut self) {
+        if let Some(io) = &self.io {
+            io.flush();
+        }
+    }
+}
+
+impl Drop for DirectArchiveOutput {
+    fn drop(&mut self) {
+        unsafe {
+            let context_ptr = self.octx.as_mut_ptr();
+            if !context_ptr.is_null() {
+                (*context_ptr).pb = ptr::null_mut();
+                ffi::avformat_free_context(context_ptr);
+            }
+        }
+    }
+}
+
+unsafe impl Send for DirectArchiveOutput {}
+
+struct CustomAvioOutput {
+    avio_ctx: *mut ffi::AVIOContext,
+    opaque: *mut AvioFileWriter,
+    stats: *const IngestStats,
+}
+
+impl CustomAvioOutput {
+    fn create(path: &str, stats: &IngestStats) -> Result<Self, String> {
+        let open_start = Instant::now();
+        let file = fs::File::create(path).map_err(|e| format!("direct_file_open_failed:{e}"))?;
+        add_elapsed_ns(&stats.direct_file_open_ns, open_start);
+        let buffer_size = direct_archive_avio_buffer_size();
+        stats
+            .direct_file_avio_buffer_size
+            .store(buffer_size as u64, Ordering::Relaxed);
+
+        let buffer = unsafe { ffi::av_malloc(buffer_size) };
+        if buffer.is_null() {
+            return Err("direct_file_avio_buffer_alloc_failed".to_string());
+        }
+
+        let writer = Box::new(AvioFileWriter { file, stats });
+        let opaque = Box::into_raw(writer);
+        let avio_ctx = unsafe {
+            ffi::avio_alloc_context(
+                buffer as *mut libc::c_uchar,
+                buffer_size as libc::c_int,
+                1,
+                opaque as *mut libc::c_void,
+                None,
+                Some(avio_file_write_packet),
+                Some(avio_file_seek),
+            )
+        };
+
+        if avio_ctx.is_null() {
+            unsafe {
+                ffi::av_free(buffer);
+                drop(Box::from_raw(opaque));
+            }
+            return Err("direct_file_avio_context_alloc_failed".to_string());
+        }
+
+        Ok(Self {
+            avio_ctx,
+            opaque,
+            stats,
+        })
+    }
+
+    fn as_ptr(&self) -> *mut ffi::AVIOContext {
+        self.avio_ctx
+    }
+
+    fn flush(&self) {
+        if self.avio_ctx.is_null() || self.stats.is_null() {
+            return;
+        }
+
+        let start = Instant::now();
+        unsafe {
+            (*self.stats)
+                .direct_file_flush_calls
+                .fetch_add(1, Ordering::Relaxed);
+            ffi::avio_flush(self.avio_ctx);
+            add_elapsed_ns(&(*self.stats).direct_file_flush_ns, start);
+        }
+    }
+}
+
+impl Drop for CustomAvioOutput {
+    fn drop(&mut self) {
+        if self.stats.is_null() {
+            return;
+        }
+
+        let close_start = Instant::now();
+        self.flush();
+
+        unsafe {
+            if !self.avio_ctx.is_null() {
+                let mut ctx = self.avio_ctx;
+                ffi::avio_context_free(&mut ctx);
+                self.avio_ctx = ptr::null_mut();
+            }
+
+            if !self.opaque.is_null() {
+                drop(Box::from_raw(self.opaque));
+                self.opaque = ptr::null_mut();
+            }
+
+            add_elapsed_ns(&(*self.stats).direct_file_close_ns, close_start);
+        }
+    }
+}
+
+unsafe impl Send for CustomAvioOutput {}
+
+struct AvioFileWriter {
+    file: fs::File,
+    stats: *const IngestStats,
+}
+
+unsafe extern "C" fn avio_file_write_packet(
+    opaque: *mut libc::c_void,
+    buf: *const u8,
+    buf_size: libc::c_int,
+) -> libc::c_int {
+    if opaque.is_null() || buf.is_null() || buf_size < 0 {
+        return -libc::EINVAL;
+    }
+
+    if buf_size == 0 {
+        return 0;
+    }
+
+    let writer = &mut *(opaque as *mut AvioFileWriter);
+    let data = std::slice::from_raw_parts(buf, buf_size as usize);
+    let start = Instant::now();
+
+    let result = writer.file.write_all(data);
+    if !writer.stats.is_null() {
+        let stats = &*writer.stats;
+        stats
+            .direct_file_write_calls
+            .fetch_add(1, Ordering::Relaxed);
+        stats
+            .direct_file_write_bytes
+            .fetch_add(data.len() as u64, Ordering::Relaxed);
+        add_elapsed_ns(&stats.direct_file_write_ns, start);
+    }
+
+    match result {
+        Ok(()) => buf_size,
+        Err(error) => avio_error_code(&error),
+    }
+}
+
+unsafe extern "C" fn avio_file_seek(
+    opaque: *mut libc::c_void,
+    offset: i64,
+    whence: libc::c_int,
+) -> i64 {
+    if opaque.is_null() {
+        return i64::from(-libc::EINVAL);
+    }
+
+    let writer = &mut *(opaque as *mut AvioFileWriter);
+    if whence == ffi::AVSEEK_SIZE {
+        return match writer.file.metadata() {
+            Ok(metadata) => metadata.len() as i64,
+            Err(error) => i64::from(avio_error_code(&error)),
+        };
+    }
+
+    let start = Instant::now();
+    if !writer.stats.is_null() {
+        (*writer.stats)
+            .direct_file_seek_calls
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    let result = match avio_seek_from(offset, whence) {
+        Ok(seek_from) => {
+            if let Err(error) = flush_avio_file_writer(writer) {
+                Err(error)
+            } else {
+                writer.file.seek(seek_from)
+            }
+        }
+        Err(error_code) => return i64::from(error_code),
+    };
+
+    if !writer.stats.is_null() {
+        add_elapsed_ns(&(*writer.stats).direct_file_seek_ns, start);
+    }
+
+    match result {
+        Ok(position) => position as i64,
+        Err(error) => i64::from(avio_error_code(&error)),
+    }
+}
+
+fn flush_avio_file_writer(writer: &mut AvioFileWriter) -> Result<(), std::io::Error> {
+    let start = Instant::now();
+    let result = writer.file.flush();
+
+    if !writer.stats.is_null() {
+        unsafe {
+            (*writer.stats)
+                .direct_file_flush_calls
+                .fetch_add(1, Ordering::Relaxed);
+            add_elapsed_ns(&(*writer.stats).direct_file_flush_ns, start);
+        }
+    }
+
+    result
+}
+
+fn avio_seek_from(offset: i64, whence: libc::c_int) -> Result<SeekFrom, libc::c_int> {
+    let whence = whence & !ffi::AVSEEK_FORCE;
+
+    match whence {
+        value if value == libc::SEEK_SET => {
+            if offset < 0 {
+                Err(-libc::EINVAL)
+            } else {
+                Ok(SeekFrom::Start(offset as u64))
+            }
+        }
+        value if value == libc::SEEK_CUR => Ok(SeekFrom::Current(offset)),
+        value if value == libc::SEEK_END => Ok(SeekFrom::End(offset)),
+        _ => Err(-libc::EINVAL),
+    }
+}
+
+fn avio_error_code(error: &std::io::Error) -> libc::c_int {
+    -error.raw_os_error().unwrap_or(libc::EIO)
+}
+
+fn direct_archive_output_as(
+    path: &str,
+    format_name: &str,
+    stats: &IngestStats,
+) -> Result<DirectArchiveOutput, String> {
+    let custom_io = CustomAvioOutput::create(path, stats)?;
+    let c_path = CString::new(path).map_err(|_| "direct_output_path_contains_nul".to_string())?;
+    let c_format =
+        CString::new(format_name).map_err(|_| "direct_output_format_contains_nul".to_string())?;
+    let mut context_ptr = ptr::null_mut();
+
+    let result = unsafe {
+        ffi::avformat_alloc_output_context2(
+            &mut context_ptr,
+            ptr::null_mut(),
+            c_format.as_ptr(),
+            c_path.as_ptr(),
+        )
+    };
+
+    if result != 0 || context_ptr.is_null() {
+        unsafe {
+            if !context_ptr.is_null() {
+                ffi::avformat_free_context(context_ptr);
+            }
+        }
+        return Err(format!("direct_output_context_alloc_failed:{result}"));
+    }
+
+    unsafe {
+        (*context_ptr).pb = custom_io.as_ptr();
+        (*context_ptr).flags |= ffi::AVFMT_FLAG_CUSTOM_IO;
+        Ok(DirectArchiveOutput {
+            octx: ManuallyDrop::new(format::context::Output::wrap(context_ptr)),
+            io: Some(custom_io),
+        })
+    }
+}
+
+fn direct_archive_avio_buffer_size() -> usize {
+    std::env::var(DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .map(|value| {
+            value.clamp(
+                DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MIN,
+                DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MAX,
+            )
+        })
+        .unwrap_or(DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_DEFAULT)
 }
 
 struct ReadyMuxPacket {
@@ -558,6 +867,16 @@ struct IngestStats {
     direct_output_write_calls: AtomicU64,
     direct_output_write_bytes: AtomicU64,
     direct_output_write_thread_cpu_ns: AtomicU64,
+    direct_file_write_ns: AtomicU64,
+    direct_file_write_calls: AtomicU64,
+    direct_file_write_bytes: AtomicU64,
+    direct_file_seek_ns: AtomicU64,
+    direct_file_seek_calls: AtomicU64,
+    direct_file_flush_ns: AtomicU64,
+    direct_file_flush_calls: AtomicU64,
+    direct_file_open_ns: AtomicU64,
+    direct_file_close_ns: AtomicU64,
+    direct_file_avio_buffer_size: AtomicU64,
     direct_mux_single_stream_ns: AtomicU64,
     direct_mux_single_stream_thread_cpu_ns: AtomicU64,
     direct_mux_fast_multi_stream_ns: AtomicU64,
@@ -663,6 +982,16 @@ impl IngestStats {
             direct_output_write_calls: AtomicU64::new(0),
             direct_output_write_bytes: AtomicU64::new(0),
             direct_output_write_thread_cpu_ns: AtomicU64::new(0),
+            direct_file_write_ns: AtomicU64::new(0),
+            direct_file_write_calls: AtomicU64::new(0),
+            direct_file_write_bytes: AtomicU64::new(0),
+            direct_file_seek_ns: AtomicU64::new(0),
+            direct_file_seek_calls: AtomicU64::new(0),
+            direct_file_flush_ns: AtomicU64::new(0),
+            direct_file_flush_calls: AtomicU64::new(0),
+            direct_file_open_ns: AtomicU64::new(0),
+            direct_file_close_ns: AtomicU64::new(0),
+            direct_file_avio_buffer_size: AtomicU64::new(0),
             direct_mux_single_stream_ns: AtomicU64::new(0),
             direct_mux_single_stream_thread_cpu_ns: AtomicU64::new(0),
             direct_mux_fast_multi_stream_ns: AtomicU64::new(0),
@@ -1955,6 +2284,46 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
             stats
                 .direct_output_write_thread_cpu_ns
                 .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileWriteNs",
+            stats.direct_file_write_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileWriteCalls",
+            stats.direct_file_write_calls.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileWriteBytes",
+            stats.direct_file_write_bytes.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileSeekNs",
+            stats.direct_file_seek_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileSeekCalls",
+            stats.direct_file_seek_calls.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileFlushNs",
+            stats.direct_file_flush_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileFlushCalls",
+            stats.direct_file_flush_calls.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileOpenNs",
+            stats.direct_file_open_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileCloseNs",
+            stats.direct_file_close_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileAvioBufferSize",
+            stats.direct_file_avio_buffer_size.load(Ordering::Relaxed),
         )?
         .map_put(
             "directOutputWriteCpuProfileEnabled",
@@ -5938,7 +6307,7 @@ fn write_direct_archive_packet_with_time_base(
         &mut segment.ready_serial,
         &mut segment.ready_streams_seen,
         &mut segment.mux_mode,
-        &mut segment.octx,
+        segment.output.context_mut(),
         &shared.stats,
         max_duration_multiplier,
         max_sample_duration,
@@ -6236,12 +6605,12 @@ fn open_direct_archive_segment(
     ensure_archive_target_parent(shared, &target.tmp_path)?;
 
     let output_open_start = Instant::now();
-    let mut octx = format::output_as(&target.tmp_path, "mp4")
-        .map_err(|e| format!("direct_output_open_failed:{e}"))?;
+    let mut output = direct_archive_output_as(&target.tmp_path, "mp4", &shared.stats)?;
     add_elapsed_ns(&shared.stats.direct_output_open_ns, output_open_start);
 
     for template in output_templates {
-        let mut ost = octx
+        let mut ost = output
+            .context_mut()
             .add_stream(encoder::find(codec::Id::None))
             .map_err(|e| format!("direct_output_stream_create_failed:{e}"))?;
         ost.set_parameters(template.parameters.clone());
@@ -6252,10 +6621,14 @@ fn open_direct_archive_segment(
     }
 
     if let Some((output_stream_index, packet_data)) = hevc_repair_packet {
-        if output_hevc_extradata_needs_packet_repair(&mut octx, output_stream_index)
+        if output_hevc_extradata_needs_packet_repair(output.context_mut(), output_stream_index)
             .unwrap_or(false)
         {
-            let _ = repair_output_hevc_extradata(&mut octx, output_stream_index, packet_data)?;
+            let _ = repair_output_hevc_extradata(
+                output.context_mut(),
+                output_stream_index,
+                packet_data,
+            )?;
         }
     }
 
@@ -6268,7 +6641,9 @@ fn open_direct_archive_segment(
     output_options.set("frag_interleave", "2");
     output_options.set("flush_packets", "0");
     let write_header_start = Instant::now();
-    octx.write_header_with(output_options)
+    output
+        .context_mut()
+        .write_header_with(output_options)
         .map_err(|e| format!("direct_write_header_failed:{e}"))?;
     add_elapsed_ns(&shared.stats.direct_write_header_ns, write_header_start);
 
@@ -6284,7 +6659,7 @@ fn open_direct_archive_segment(
         .collect::<Vec<_>>();
     let mut stream_priorities = vec![2; output_templates.len()];
     for template in output_templates {
-        if let Some(stream) = octx.stream(template.mapped) {
+        if let Some(stream) = output.context_mut().stream(template.mapped) {
             output_time_bases[template.mapped] = stream.time_base();
             max_sample_durations[template.mapped] = direct_archive_stream_max_sample_duration_ticks(
                 template.parameters.medium(),
@@ -6298,7 +6673,7 @@ fn open_direct_archive_segment(
 
     Ok(DirectArchiveSegment {
         target,
-        octx,
+        output,
         pending_packets: (0..output_templates.len()).map(|_| None).collect(),
         mux_mode,
         ready_packets: BinaryHeap::new(),
@@ -6352,7 +6727,7 @@ fn close_direct_archive_segment(
                 &mut segment.ready_streams_seen,
                 &segment.stream_priorities,
                 &segment.output_time_bases,
-                &mut segment.octx,
+                segment.output.context_mut(),
                 &shared.stats,
             )?,
             DirectArchiveMuxMode::ReorderFallback => flush_direct_archive_reorder(
@@ -6362,7 +6737,7 @@ fn close_direct_archive_segment(
                 &mut segment.ready_streams_seen,
                 &segment.stream_priorities,
                 &segment.output_time_bases,
-                &mut segment.octx,
+                segment.output.context_mut(),
                 &shared.stats,
             )?,
         }
@@ -6388,10 +6763,12 @@ fn close_direct_archive_segment(
 
     let trailer_start = Instant::now();
     segment
-        .octx
+        .output
+        .context_mut()
         .write_trailer()
         .map_err(|e| format!("direct_write_trailer_failed:{e}"))?;
     add_elapsed_ns(&shared.stats.direct_write_trailer_ns, trailer_start);
+    segment.output.flush();
 
     let mp4_patch_start = Instant::now();
     let mut mp4_info =

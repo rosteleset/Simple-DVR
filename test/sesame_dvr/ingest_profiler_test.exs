@@ -396,6 +396,16 @@ defmodule SesameDvr.IngestProfilerTest do
         directOutputWriteCalls: 3,
         directOutputWriteBytes: 3_000,
         directOutputWriteThreadCpuNs: 2_000_000,
+        directFileWriteNs: 4_000_000,
+        directFileWriteCalls: 2,
+        directFileWriteBytes: 2_048,
+        directFileSeekNs: 1_000_000,
+        directFileSeekCalls: 1,
+        directFileFlushNs: 2_000_000,
+        directFileFlushCalls: 1,
+        directFileOpenNs: 500_000,
+        directFileCloseNs: 700_000,
+        directFileAvioBufferSize: 262_144,
         directOutputWriteCpuProfileEnabled: true,
         directMuxSingleStreamNs: 3_000_000,
         directMuxSingleStreamThreadCpuNs: 1_000_000,
@@ -448,6 +458,16 @@ defmodule SesameDvr.IngestProfilerTest do
         directOutputWriteCalls: 8,
         directOutputWriteBytes: 11_000,
         directOutputWriteThreadCpuNs: 5_000_000,
+        directFileWriteNs: 14_000_000,
+        directFileWriteCalls: 7,
+        directFileWriteBytes: 12_288,
+        directFileSeekNs: 3_000_000,
+        directFileSeekCalls: 3,
+        directFileFlushNs: 7_000_000,
+        directFileFlushCalls: 4,
+        directFileOpenNs: 1_500_000,
+        directFileCloseNs: 2_700_000,
+        directFileAvioBufferSize: 262_144,
         directOutputWriteCpuProfileEnabled: true,
         directMuxSingleStreamNs: 9_000_000,
         directMuxSingleStreamThreadCpuNs: 4_000_000,
@@ -495,6 +515,16 @@ defmodule SesameDvr.IngestProfilerTest do
     assert_in_delta profile.summary.totalDirectOutputWriteAvgBytes, 1_600.0, 0.001
     assert profile.summary.totalDirectOutputWriteCpuMsPerSecond > 0
     assert_in_delta profile.summary.totalDirectOutputWriteCpuRatio, 0.3, 0.001
+    assert profile.summary.totalDirectFileWriteMsPerSecond > 0
+    assert profile.summary.totalDirectFileWriteCallsPerSecond > 0
+    assert profile.summary.totalDirectFileWriteBytesPerSecond > 0
+    assert_in_delta profile.summary.totalDirectFileWriteAvgBytes, 2048.0, 0.001
+    assert profile.summary.totalDirectFileSeekMsPerSecond > 0
+    assert profile.summary.totalDirectFileSeekCallsPerSecond > 0
+    assert profile.summary.totalDirectFileFlushMsPerSecond > 0
+    assert profile.summary.totalDirectFileFlushCallsPerSecond > 0
+    assert profile.summary.totalDirectFileOpenMsPerSecond > 0
+    assert profile.summary.totalDirectFileCloseMsPerSecond > 0
     assert profile.summary.directOutputWriteCpuProfileStreams == 1
     assert profile.summary.totalDirectMuxSingleStreamMsPerSecond > 0
     assert profile.summary.totalDirectMuxSingleStreamCpuMsPerSecond > 0

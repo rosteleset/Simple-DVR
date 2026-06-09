@@ -438,6 +438,23 @@ defmodule SesameDvr.IngestProfiler do
     direct_output_write_cpu_ms_per_second =
       stage_rate(stats, previous_stats, :directOutputWriteThreadCpuNs, elapsed_seconds)
 
+    direct_file_write_ms_per_second =
+      stage_rate(stats, previous_stats, :directFileWriteNs, elapsed_seconds)
+
+    direct_file_write_calls_per_second =
+      counter_rate(
+        stats.directFileWriteCalls,
+        Map.get(previous_stats, :directFileWriteCalls),
+        elapsed_seconds
+      )
+
+    direct_file_write_bytes_per_second =
+      counter_rate(
+        stats.directFileWriteBytes,
+        Map.get(previous_stats, :directFileWriteBytes),
+        elapsed_seconds
+      )
+
     input_read_ms_per_second =
       ns_rate(stats.inputReadNs, Map.get(previous_stats, :inputReadNs), elapsed_seconds)
 
@@ -663,6 +680,37 @@ defmodule SesameDvr.IngestProfiler do
         ratio_from_rates(direct_output_write_cpu_ms_per_second, direct_output_write_ms_per_second),
       directOutputWriteCpuMsPerPacket:
         avg_from_rates(direct_output_write_cpu_ms_per_second, packets_per_second),
+      directFileWriteMsPerSecond: direct_file_write_ms_per_second,
+      directFileWriteCallsPerSecond: direct_file_write_calls_per_second,
+      directFileWriteBytesPerSecond: direct_file_write_bytes_per_second,
+      directFileWriteAvgBytes:
+        avg_delta(
+          stats.directFileWriteBytes,
+          Map.get(previous_stats, :directFileWriteBytes),
+          stats.directFileWriteCalls,
+          Map.get(previous_stats, :directFileWriteCalls)
+        ),
+      directFileSeekMsPerSecond:
+        stage_rate(stats, previous_stats, :directFileSeekNs, elapsed_seconds),
+      directFileSeekCallsPerSecond:
+        counter_rate(
+          stats.directFileSeekCalls,
+          Map.get(previous_stats, :directFileSeekCalls),
+          elapsed_seconds
+        ),
+      directFileFlushMsPerSecond:
+        stage_rate(stats, previous_stats, :directFileFlushNs, elapsed_seconds),
+      directFileFlushCallsPerSecond:
+        counter_rate(
+          stats.directFileFlushCalls,
+          Map.get(previous_stats, :directFileFlushCalls),
+          elapsed_seconds
+        ),
+      directFileOpenMsPerSecond:
+        stage_rate(stats, previous_stats, :directFileOpenNs, elapsed_seconds),
+      directFileCloseMsPerSecond:
+        stage_rate(stats, previous_stats, :directFileCloseNs, elapsed_seconds),
+      directFileAvioBufferSize: stats.directFileAvioBufferSize,
       directOutputWriteCpuProfileEnabled: stats.directOutputWriteCpuProfileEnabled == true,
       directMuxSingleStreamMsPerSecond: direct_mux_single_stream_ms_per_second,
       directMuxSingleStreamCpuMsPerSecond: direct_mux_single_stream_cpu_ms_per_second,
@@ -916,6 +964,58 @@ defmodule SesameDvr.IngestProfiler do
           )
         )
         |> add_total(
+          :totalDirectFileWriteMsPerSecond,
+          stage_rate(stats, previous_stats, :directFileWriteNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectFileWriteCallsPerSecond,
+          counter_rate(
+            stats.directFileWriteCalls,
+            Map.get(previous_stats, :directFileWriteCalls),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalDirectFileWriteBytesPerSecond,
+          counter_rate(
+            stats.directFileWriteBytes,
+            Map.get(previous_stats, :directFileWriteBytes),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalDirectFileSeekMsPerSecond,
+          stage_rate(stats, previous_stats, :directFileSeekNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectFileSeekCallsPerSecond,
+          counter_rate(
+            stats.directFileSeekCalls,
+            Map.get(previous_stats, :directFileSeekCalls),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalDirectFileFlushMsPerSecond,
+          stage_rate(stats, previous_stats, :directFileFlushNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectFileFlushCallsPerSecond,
+          counter_rate(
+            stats.directFileFlushCalls,
+            Map.get(previous_stats, :directFileFlushCalls),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalDirectFileOpenMsPerSecond,
+          stage_rate(stats, previous_stats, :directFileOpenNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectFileCloseMsPerSecond,
+          stage_rate(stats, previous_stats, :directFileCloseNs, elapsed_seconds)
+        )
+        |> add_total(
           :totalDirectOutputWriteCpuMsPerSecond,
           stage_rate(stats, previous_stats, :directOutputWriteThreadCpuNs, elapsed_seconds)
         )
@@ -1063,6 +1163,20 @@ defmodule SesameDvr.IngestProfiler do
           totals.totalDirectOutputWriteBytesPerSecond,
           totals.totalDirectOutputWriteCallsPerSecond
         ),
+      totalDirectFileWriteMsPerSecond: totals.totalDirectFileWriteMsPerSecond,
+      totalDirectFileWriteCallsPerSecond: totals.totalDirectFileWriteCallsPerSecond,
+      totalDirectFileWriteBytesPerSecond: totals.totalDirectFileWriteBytesPerSecond,
+      totalDirectFileWriteAvgBytes:
+        avg_from_rates(
+          totals.totalDirectFileWriteBytesPerSecond,
+          totals.totalDirectFileWriteCallsPerSecond
+        ),
+      totalDirectFileSeekMsPerSecond: totals.totalDirectFileSeekMsPerSecond,
+      totalDirectFileSeekCallsPerSecond: totals.totalDirectFileSeekCallsPerSecond,
+      totalDirectFileFlushMsPerSecond: totals.totalDirectFileFlushMsPerSecond,
+      totalDirectFileFlushCallsPerSecond: totals.totalDirectFileFlushCallsPerSecond,
+      totalDirectFileOpenMsPerSecond: totals.totalDirectFileOpenMsPerSecond,
+      totalDirectFileCloseMsPerSecond: totals.totalDirectFileCloseMsPerSecond,
       totalDirectOutputWriteCpuMsPerSecond: totals.totalDirectOutputWriteCpuMsPerSecond,
       totalDirectOutputWriteCpuRatio:
         ratio_from_rates(
@@ -1199,6 +1313,27 @@ defmodule SesameDvr.IngestProfiler do
         :totalDirectOutputWriteBytesPerSecond,
         Map.get(stream, :directOutputWriteBytesPerSecond)
       )
+      |> add_total(:totalDirectFileWriteMsPerSecond, Map.get(stream, :directFileWriteMsPerSecond))
+      |> add_total(
+        :totalDirectFileWriteCallsPerSecond,
+        Map.get(stream, :directFileWriteCallsPerSecond)
+      )
+      |> add_total(
+        :totalDirectFileWriteBytesPerSecond,
+        Map.get(stream, :directFileWriteBytesPerSecond)
+      )
+      |> add_total(:totalDirectFileSeekMsPerSecond, Map.get(stream, :directFileSeekMsPerSecond))
+      |> add_total(
+        :totalDirectFileSeekCallsPerSecond,
+        Map.get(stream, :directFileSeekCallsPerSecond)
+      )
+      |> add_total(:totalDirectFileFlushMsPerSecond, Map.get(stream, :directFileFlushMsPerSecond))
+      |> add_total(
+        :totalDirectFileFlushCallsPerSecond,
+        Map.get(stream, :directFileFlushCallsPerSecond)
+      )
+      |> add_total(:totalDirectFileOpenMsPerSecond, Map.get(stream, :directFileOpenMsPerSecond))
+      |> add_total(:totalDirectFileCloseMsPerSecond, Map.get(stream, :directFileCloseMsPerSecond))
       |> add_total(
         :totalDirectOutputWriteCpuMsPerSecond,
         Map.get(stream, :directOutputWriteCpuMsPerSecond)
@@ -1297,6 +1432,15 @@ defmodule SesameDvr.IngestProfiler do
       totalDirectOutputWriteMsPerSecond: 0,
       totalDirectOutputWriteCallsPerSecond: 0,
       totalDirectOutputWriteBytesPerSecond: 0,
+      totalDirectFileWriteMsPerSecond: 0,
+      totalDirectFileWriteCallsPerSecond: 0,
+      totalDirectFileWriteBytesPerSecond: 0,
+      totalDirectFileSeekMsPerSecond: 0,
+      totalDirectFileSeekCallsPerSecond: 0,
+      totalDirectFileFlushMsPerSecond: 0,
+      totalDirectFileFlushCallsPerSecond: 0,
+      totalDirectFileOpenMsPerSecond: 0,
+      totalDirectFileCloseMsPerSecond: 0,
       totalDirectOutputWriteCpuMsPerSecond: 0,
       directOutputWriteCpuProfileStreams: 0,
       totalDirectMuxSingleStreamMsPerSecond: 0,
@@ -1448,6 +1592,13 @@ defmodule SesameDvr.IngestProfiler do
       directOutputWriteCpuMsPerSecond: metric_stats(streams, :directOutputWriteCpuMsPerSecond),
       directOutputWriteCpuRatio: metric_stats(streams, :directOutputWriteCpuRatio),
       directOutputWriteCpuMsPerPacket: metric_stats(streams, :directOutputWriteCpuMsPerPacket),
+      directFileWriteMsPerSecond: metric_stats(streams, :directFileWriteMsPerSecond),
+      directFileWriteBytesPerSecond: metric_stats(streams, :directFileWriteBytesPerSecond),
+      directFileWriteCallsPerSecond: metric_stats(streams, :directFileWriteCallsPerSecond),
+      directFileWriteAvgBytes: metric_stats(streams, :directFileWriteAvgBytes),
+      directFileSeekCallsPerSecond: metric_stats(streams, :directFileSeekCallsPerSecond),
+      directFileFlushCallsPerSecond: metric_stats(streams, :directFileFlushCallsPerSecond),
+      directFileAvioBufferSize: metric_stats(streams, :directFileAvioBufferSize),
       directMuxSingleStreamCpuMsPerSecond:
         metric_stats(streams, :directMuxSingleStreamCpuMsPerSecond),
       directMuxFastMultiStreamCpuMsPerSecond:
@@ -1612,6 +1763,20 @@ defmodule SesameDvr.IngestProfiler do
           stats.directOutputWriteBytes,
           Map.get(previous_stats, :directOutputWriteBytes),
           elapsed_seconds
+        ),
+      directFileWriteMsPerSecond:
+        stage_rate(stats, previous_stats, :directFileWriteNs, elapsed_seconds),
+      directFileWriteCallsPerSecond:
+        counter_rate(
+          stats.directFileWriteCalls,
+          Map.get(previous_stats, :directFileWriteCalls),
+          elapsed_seconds
+        ),
+      directFileWriteBytesPerSecond:
+        counter_rate(
+          stats.directFileWriteBytes,
+          Map.get(previous_stats, :directFileWriteBytes),
+          elapsed_seconds
         )
     }
 
@@ -1640,7 +1805,12 @@ defmodule SesameDvr.IngestProfiler do
       packetProcessCpuMsPerMegabyte: Map.get(stream, :packetProcessCpuMsPerMegabyte),
       directOutputWriteCpuMsPerSecond: Map.get(stream, :directOutputWriteCpuMsPerSecond),
       directOutputWriteCpuMsPerPacket: Map.get(stream, :directOutputWriteCpuMsPerPacket),
-      directOutputWriteBytesPerSecond: Map.get(stream, :directOutputWriteBytesPerSecond)
+      directOutputWriteBytesPerSecond: Map.get(stream, :directOutputWriteBytesPerSecond),
+      directFileWriteMsPerSecond: Map.get(stream, :directFileWriteMsPerSecond),
+      directFileWriteCallsPerSecond: Map.get(stream, :directFileWriteCallsPerSecond),
+      directFileWriteBytesPerSecond: Map.get(stream, :directFileWriteBytesPerSecond),
+      directFileWriteAvgBytes: Map.get(stream, :directFileWriteAvgBytes),
+      directFileAvioBufferSize: Map.get(stream, :directFileAvioBufferSize)
     }
   end
 
@@ -1709,7 +1879,10 @@ defmodule SesameDvr.IngestProfiler do
       :inputReadErrorsPerSecond,
       :packetProcessCpuMsPerSecond,
       :directOutputWriteCpuMsPerSecond,
-      :directOutputWriteBytesPerSecond
+      :directOutputWriteBytesPerSecond,
+      :directFileWriteMsPerSecond,
+      :directFileWriteCallsPerSecond,
+      :directFileWriteBytesPerSecond
     ])
     |> Enum.reduce(%{streams: 1}, fn {key, value}, acc ->
       if is_number(value), do: Map.put(acc, key, value), else: acc
@@ -1766,6 +1939,13 @@ defmodule SesameDvr.IngestProfiler do
         |> Map.put(
           :directOutputWriteCpuMsPerPacket,
           avg_from_rates(Map.get(entry, :directOutputWriteCpuMsPerSecond), packets)
+        )
+        |> Map.put(
+          :directFileWriteAvgBytes,
+          avg_from_rates(
+            Map.get(entry, :directFileWriteBytesPerSecond),
+            Map.get(entry, :directFileWriteCallsPerSecond)
+          )
         )
 
       {group, entry}
@@ -2042,6 +2222,16 @@ defmodule SesameDvr.IngestProfiler do
       directOutputWriteCalls: stat_int(stats, :directOutputWriteCalls),
       directOutputWriteBytes: stat_int(stats, :directOutputWriteBytes),
       directOutputWriteThreadCpuNs: stat_int(stats, :directOutputWriteThreadCpuNs),
+      directFileWriteNs: stat_int(stats, :directFileWriteNs),
+      directFileWriteCalls: stat_int(stats, :directFileWriteCalls),
+      directFileWriteBytes: stat_int(stats, :directFileWriteBytes),
+      directFileSeekNs: stat_int(stats, :directFileSeekNs),
+      directFileSeekCalls: stat_int(stats, :directFileSeekCalls),
+      directFileFlushNs: stat_int(stats, :directFileFlushNs),
+      directFileFlushCalls: stat_int(stats, :directFileFlushCalls),
+      directFileOpenNs: stat_int(stats, :directFileOpenNs),
+      directFileCloseNs: stat_int(stats, :directFileCloseNs),
+      directFileAvioBufferSize: stat_int(stats, :directFileAvioBufferSize),
       directOutputWriteCpuProfileEnabled:
         get_stat(stats, :directOutputWriteCpuProfileEnabled) == true,
       directMuxSingleStreamNs: stat_int(stats, :directMuxSingleStreamNs),
@@ -2298,6 +2488,9 @@ defmodule SesameDvr.IngestProfiler do
       :writePacketMsPerSecond,
       :directReorderMsPerSecond,
       :directOutputWriteMsPerSecond,
+      :directFileWriteMsPerSecond,
+      :directFileFlushMsPerSecond,
+      :directFileSeekMsPerSecond,
       :directMuxSingleStreamMsPerSecond,
       :directMuxSingleStreamCpuMsPerSecond,
       :directMuxFastMultiStreamMsPerSecond,

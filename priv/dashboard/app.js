@@ -3731,6 +3731,12 @@
       "totalDirectOutputWriteMsPerSecond",
       "runningStreams"
     );
+    const directFileWriteStats = summaryStreamStat(
+      summary,
+      "directFileWriteMsPerSecond",
+      "totalDirectFileWriteMsPerSecond",
+      "runningStreams"
+    );
     renderMetricGrid(els.ingestSummary, [
       {
         label: "Ingest CPU",
@@ -3797,6 +3803,11 @@
         label: "Direct write",
         value: formatAverageStat(directWriteStats, formatMsPerSecond),
         detail: directWriteSummaryDetail(summary)
+      },
+      {
+        label: "File write",
+        value: directFileSummaryValue(summary),
+        detail: directFileSummaryDetail(summary, directFileWriteStats)
       },
       {
         label: "Direct mux",
@@ -3966,6 +3977,9 @@
       ["fallback", `${prefix}DirectMuxReorderFallbackMsPerSecond`],
       ["fallbackCPU", `${prefix}DirectMuxReorderFallbackCpuMsPerSecond`],
       ["write", `${prefix}DirectOutputWriteMsPerSecond`],
+      ["file", `${prefix}DirectFileWriteMsPerSecond`],
+      ["flush", `${prefix}DirectFileFlushMsPerSecond`],
+      ["seek", `${prefix}DirectFileSeekMsPerSecond`],
       ["trailer", `${prefix}DirectWriteTrailerMsPerSecond`],
       ["patch", `${prefix}DirectMp4PatchMsPerSecond`],
       ["rename", `${prefix}DirectRenameMsPerSecond`]
@@ -4047,6 +4061,9 @@
         ["fallbackCPU", "directMuxReorderFallbackCpuMsPerSecond"],
         ["write", "directOutputWriteMsPerSecond"],
         ["writeCPU", "directOutputWriteCpuMsPerSecond"],
+        ["file", "directFileWriteMsPerSecond"],
+        ["fileFlush", "directFileFlushMsPerSecond"],
+        ["fileSeek", "directFileSeekMsPerSecond"],
         ["patch", "directMp4PatchMsPerSecond"],
         ["rename", "directRenameMsPerSecond"]
       ], row),
@@ -4317,12 +4334,28 @@
     const callsPerSecond = numberOrNull(row.directOutputWriteCallsPerSecond);
     const avgBytes = numberOrNull(row.directOutputWriteAvgBytes);
     const cpuRatio = numberOrNull(row.directOutputWriteCpuRatio);
+    const fileBytesPerSecond = numberOrNull(row.directFileWriteBytesPerSecond);
+    const fileCallsPerSecond = numberOrNull(row.directFileWriteCallsPerSecond);
+    const fileAvgBytes = numberOrNull(row.directFileWriteAvgBytes);
+    const fileFlushCallsPerSecond = numberOrNull(row.directFileFlushCallsPerSecond);
+    const fileSeekCallsPerSecond = numberOrNull(row.directFileSeekCallsPerSecond);
+    const avioBufferSize = numberOrNull(row.directFileAvioBufferSize);
 
     if (bytesPerSecond != null && bytesPerSecond > 0) parts.push(`out ${formatRate(bytesPerSecond)}`);
     if (callsPerSecond != null && callsPerSecond > 0) {
       parts.push(`${formatNumber(callsPerSecond)} calls/s`);
     }
     if (avgBytes != null && avgBytes > 0) parts.push(`${formatBytes(avgBytes)}/write`);
+    if (fileBytesPerSecond != null && fileBytesPerSecond > 0) parts.push(`file ${formatRate(fileBytesPerSecond)}`);
+    if (fileCallsPerSecond != null && fileCallsPerSecond > 0) parts.push(`${formatNumber(fileCallsPerSecond)} file writes/s`);
+    if (fileAvgBytes != null && fileAvgBytes > 0) parts.push(`${formatBytes(fileAvgBytes)}/file write`);
+    if (fileFlushCallsPerSecond != null && fileFlushCallsPerSecond > 0) {
+      parts.push(`${formatNumber(fileFlushCallsPerSecond)} flush/s`);
+    }
+    if (fileSeekCallsPerSecond != null && fileSeekCallsPerSecond > 0) {
+      parts.push(`${formatNumber(fileSeekCallsPerSecond)} seek/s`);
+    }
+    if (avioBufferSize != null && avioBufferSize > 0) parts.push(`buf ${formatBytes(avioBufferSize)}`);
     if (cpuRatio != null) parts.push(`cpu/wall ${formatPercent(cpuRatio * 100)}`);
 
     if (row.stageSampleState === "warming") {
@@ -4332,6 +4365,31 @@
     }
 
     return parts.length > 0 ? parts.join(" ") : null;
+  }
+
+  function directFileSummaryValue(summary) {
+    const bytesPerSecond = numberOrNull(summary.totalDirectFileWriteBytesPerSecond);
+    const callsPerSecond = numberOrNull(summary.totalDirectFileWriteCallsPerSecond);
+    if (bytesPerSecond != null && bytesPerSecond > 0) return formatRate(bytesPerSecond);
+    if (callsPerSecond != null && callsPerSecond > 0) return `${formatNumber(callsPerSecond)} writes/s`;
+    return "-";
+  }
+
+  function directFileSummaryDetail(summary, writeStats) {
+    const parts = [];
+    const callsPerSecond = numberOrNull(summary.totalDirectFileWriteCallsPerSecond);
+    const avgBytes = numberOrNull(summary.totalDirectFileWriteAvgBytes);
+    const flushCallsPerSecond = numberOrNull(summary.totalDirectFileFlushCallsPerSecond);
+    const seekCallsPerSecond = numberOrNull(summary.totalDirectFileSeekCallsPerSecond);
+
+    const stage = statRangeDetail(writeStats, formatMsPerSecond);
+    if (stage && stage !== "-") parts.push(stage);
+    if (callsPerSecond != null && callsPerSecond > 0) parts.push(`${formatNumber(callsPerSecond)} writes/s`);
+    if (avgBytes != null && avgBytes > 0) parts.push(`${formatBytes(avgBytes)}/write`);
+    if (flushCallsPerSecond != null && flushCallsPerSecond > 0) parts.push(`${formatNumber(flushCallsPerSecond)} flush/s`);
+    if (seekCallsPerSecond != null && seekCallsPerSecond > 0) parts.push(`${formatNumber(seekCallsPerSecond)} seek/s`);
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
   }
 
   function compactStageText(pairs, item) {
