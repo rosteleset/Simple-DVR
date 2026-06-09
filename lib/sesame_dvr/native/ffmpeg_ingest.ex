@@ -1508,6 +1508,18 @@ defmodule SesameDvr.Native.FFmpegIngest do
       directFileOpenNs: non_negative_int(get_stat(stats, "directFileOpenNs")),
       directFileCloseNs: non_negative_int(get_stat(stats, "directFileCloseNs")),
       directFileAvioBufferSize: non_negative_int(get_stat(stats, "directFileAvioBufferSize")),
+      directIoGatewayEnabled: get_stat(stats, "directIoGatewayEnabled") == true,
+      directIoGatewayPermits: non_negative_int(get_stat(stats, "directIoGatewayPermits")),
+      directIoGatewayWaits: non_negative_int(get_stat(stats, "directIoGatewayWaits")),
+      directIoGatewayWaitNs: non_negative_int(get_stat(stats, "directIoGatewayWaitNs")),
+      directIoGatewayGlobalQueuedBytesMax:
+        non_negative_int(get_stat(stats, "directIoGatewayGlobalQueuedBytesMax")),
+      directIoGatewayVolumeQueuedBytesMax:
+        non_negative_int(get_stat(stats, "directIoGatewayVolumeQueuedBytesMax")),
+      directIoGatewayGlobalInflightBytesMax:
+        non_negative_int(get_stat(stats, "directIoGatewayGlobalInflightBytesMax")),
+      directIoGatewayVolumeInflightBytesMax:
+        non_negative_int(get_stat(stats, "directIoGatewayVolumeInflightBytesMax")),
       directOutputWriteCpuProfileEnabled:
         get_stat(stats, "directOutputWriteCpuProfileEnabled") == true,
       directMuxSingleStreamNs: non_negative_int(get_stat(stats, "directMuxSingleStreamNs")),

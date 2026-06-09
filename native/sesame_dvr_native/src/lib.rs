@@ -21,7 +21,7 @@ use std::os::fd::AsRawFd;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -63,6 +63,19 @@ const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_AVI
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_DEFAULT: usize = 32 * 1024;
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MIN: usize = 4 * 1024;
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MAX: usize = 8 * 1024 * 1024;
+const NATIVE_IO_GATEWAY_ENABLED_ENV: &str = "SESAME_DVR_NATIVE_IO_GATEWAY_ENABLED";
+const NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_ENV: &str =
+    "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_WRITES";
+const NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_ENV: &str =
+    "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_WRITES";
+const NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_ENV: &str =
+    "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES";
+const NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_ENV: &str =
+    "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES";
+const NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_DEFAULT: usize = 256;
+const NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_DEFAULT: usize = 32;
+const NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_DEFAULT: usize = 64 * 1024 * 1024;
+const NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_DEFAULT: usize = 8 * 1024 * 1024;
 const DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV: &str =
     "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED";
 const RTSP_INPUT_OPTION_ENV_MAP: &[(&str, &str)] = &[
@@ -118,9 +131,240 @@ static INGEST_THREAD_REGISTRY: Lazy<Mutex<HashMap<i64, Weak<SharedState>>>> =
 static ARCHIVE_TARGET_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 static STATIC_IMAGE_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED: AtomicBool = AtomicBool::new(false);
+static NATIVE_IO_GATEWAY: Lazy<NativeIoGateway> = Lazy::new(NativeIoGateway::new);
+static NATIVE_IO_GATEWAY_CONFIG_CALLS: AtomicU64 = AtomicU64::new(0);
+static NATIVE_IO_GATEWAY_ENABLED: AtomicBool = AtomicBool::new(false);
+static NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE: AtomicUsize =
+    AtomicUsize::new(NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_DEFAULT);
+static NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE: AtomicUsize =
+    AtomicUsize::new(NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_DEFAULT);
+static NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES: AtomicUsize =
+    AtomicUsize::new(NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_DEFAULT);
+static NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES: AtomicUsize =
+    AtomicUsize::new(NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_DEFAULT);
 static ARCHIVE_TARGET_REQUESTS: Lazy<
     Mutex<HashMap<u64, SyncSender<Result<ArchiveTarget, String>>>>,
 > = Lazy::new(|| Mutex::new(HashMap::new()));
+
+#[derive(Clone, Copy)]
+struct NativeIoGatewayConfig {
+    enabled: bool,
+    global_max_active: usize,
+    volume_max_active: usize,
+    global_max_inflight_bytes: usize,
+    volume_max_inflight_bytes: usize,
+}
+
+#[derive(Default)]
+struct NativeIoGatewayState {
+    global_active: usize,
+    global_inflight_bytes: usize,
+    global_queued_bytes: usize,
+    volumes: HashMap<String, NativeIoGatewayVolumeState>,
+}
+
+#[derive(Default)]
+struct NativeIoGatewayVolumeState {
+    active: usize,
+    inflight_bytes: usize,
+    queued_bytes: usize,
+}
+
+struct NativeIoGateway {
+    state: Mutex<NativeIoGatewayState>,
+    condvar: Condvar,
+}
+
+impl NativeIoGateway {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(NativeIoGatewayState::default()),
+            condvar: Condvar::new(),
+        }
+    }
+
+    fn acquire(
+        &self,
+        volume_id: &str,
+        bytes: usize,
+        stats: *const IngestStats,
+    ) -> NativeIoGatewayPermit<'_> {
+        let config = native_io_gateway_config();
+
+        if !config.enabled {
+            return NativeIoGatewayPermit {
+                gateway: None,
+                volume_id: String::new(),
+                bytes: 0,
+            };
+        }
+
+        let volume_id = if volume_id.is_empty() {
+            "_unknown".to_string()
+        } else {
+            volume_id.to_string()
+        };
+        let bytes = bytes.max(1);
+        let wait_start = Instant::now();
+        let mut waited = false;
+        let mut state = match self.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+
+        loop {
+            if native_io_gateway_can_start(&state, &volume_id, bytes, config) {
+                if waited {
+                    native_io_gateway_dequeue_waiter(&mut state, &volume_id, bytes);
+                }
+
+                state.global_active = state.global_active.saturating_add(1);
+                state.global_inflight_bytes = state.global_inflight_bytes.saturating_add(bytes);
+                let (global_queued, global_inflight) =
+                    (state.global_queued_bytes, state.global_inflight_bytes);
+                let (volume_queued, volume_inflight) = {
+                    let volume = state.volumes.entry(volume_id.clone()).or_default();
+                    volume.active = volume.active.saturating_add(1);
+                    volume.inflight_bytes = volume.inflight_bytes.saturating_add(bytes);
+                    (volume.queued_bytes, volume.inflight_bytes)
+                };
+
+                if !stats.is_null() {
+                    unsafe {
+                        let stats = &*stats;
+                        stats
+                            .direct_io_gateway_permits
+                            .fetch_add(1, Ordering::Relaxed);
+                        update_atomic_max(
+                            &stats.direct_io_gateway_global_inflight_bytes_max,
+                            global_inflight as u64,
+                        );
+                        update_atomic_max(
+                            &stats.direct_io_gateway_volume_inflight_bytes_max,
+                            volume_inflight as u64,
+                        );
+                        update_atomic_max(
+                            &stats.direct_io_gateway_global_queued_bytes_max,
+                            global_queued as u64,
+                        );
+                        update_atomic_max(
+                            &stats.direct_io_gateway_volume_queued_bytes_max,
+                            volume_queued as u64,
+                        );
+
+                        if waited {
+                            stats
+                                .direct_io_gateway_waits
+                                .fetch_add(1, Ordering::Relaxed);
+                            add_elapsed_ns(&stats.direct_io_gateway_wait_ns, wait_start);
+                        }
+                    }
+                }
+
+                return NativeIoGatewayPermit {
+                    gateway: Some(self),
+                    volume_id,
+                    bytes,
+                };
+            }
+
+            if !waited {
+                native_io_gateway_enqueue_waiter(&mut state, &volume_id, bytes);
+                waited = true;
+            }
+
+            state = match self.condvar.wait(state) {
+                Ok(state) => state,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+        }
+    }
+
+    fn release(&self, volume_id: &str, bytes: usize) {
+        let mut state = match self.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+
+        state.global_active = state.global_active.saturating_sub(1);
+        state.global_inflight_bytes = state.global_inflight_bytes.saturating_sub(bytes);
+
+        if let Some(volume) = state.volumes.get_mut(volume_id) {
+            volume.active = volume.active.saturating_sub(1);
+            volume.inflight_bytes = volume.inflight_bytes.saturating_sub(bytes);
+        }
+
+        self.condvar.notify_all();
+    }
+}
+
+struct NativeIoGatewayPermit<'a> {
+    gateway: Option<&'a NativeIoGateway>,
+    volume_id: String,
+    bytes: usize,
+}
+
+impl Drop for NativeIoGatewayPermit<'_> {
+    fn drop(&mut self) {
+        if let Some(gateway) = self.gateway {
+            gateway.release(&self.volume_id, self.bytes);
+        }
+    }
+}
+
+fn native_io_gateway_can_start(
+    state: &NativeIoGatewayState,
+    volume_id: &str,
+    bytes: usize,
+    config: NativeIoGatewayConfig,
+) -> bool {
+    let volume = state.volumes.get(volume_id);
+    native_io_gateway_active_fits(state.global_active, config.global_max_active)
+        && native_io_gateway_active_fits(
+            volume.map(|volume| volume.active).unwrap_or(0),
+            config.volume_max_active,
+        )
+        && native_io_gateway_bytes_fit(
+            state.global_inflight_bytes,
+            bytes,
+            config.global_max_inflight_bytes,
+        )
+        && native_io_gateway_bytes_fit(
+            volume.map(|volume| volume.inflight_bytes).unwrap_or(0),
+            bytes,
+            config.volume_max_inflight_bytes,
+        )
+}
+
+fn native_io_gateway_active_fits(active: usize, limit: usize) -> bool {
+    limit == 0 || active < limit
+}
+
+fn native_io_gateway_bytes_fit(current: usize, bytes: usize, limit: usize) -> bool {
+    limit == 0 || current == 0 || current.saturating_add(bytes) <= limit
+}
+
+fn native_io_gateway_enqueue_waiter(
+    state: &mut NativeIoGatewayState,
+    volume_id: &str,
+    bytes: usize,
+) {
+    state.global_queued_bytes = state.global_queued_bytes.saturating_add(bytes);
+    let volume = state.volumes.entry(volume_id.to_string()).or_default();
+    volume.queued_bytes = volume.queued_bytes.saturating_add(bytes);
+}
+
+fn native_io_gateway_dequeue_waiter(
+    state: &mut NativeIoGatewayState,
+    volume_id: &str,
+    bytes: usize,
+) {
+    state.global_queued_bytes = state.global_queued_bytes.saturating_sub(bytes);
+
+    if let Some(volume) = state.volumes.get_mut(volume_id) {
+        volume.queued_bytes = volume.queued_bytes.saturating_sub(bytes);
+    }
+}
 
 #[derive(Clone, Copy)]
 enum IngestOutputMode {
@@ -336,7 +580,7 @@ struct CustomAvioOutput {
 }
 
 impl CustomAvioOutput {
-    fn create(path: &str, stats: &IngestStats) -> Result<Self, String> {
+    fn create(path: &str, volume_id: &str, stats: &IngestStats) -> Result<Self, String> {
         let open_start = Instant::now();
         let file = fs::File::create(path).map_err(|e| format!("direct_file_open_failed:{e}"))?;
         add_elapsed_ns(&stats.direct_file_open_ns, open_start);
@@ -350,7 +594,11 @@ impl CustomAvioOutput {
             return Err("direct_file_avio_buffer_alloc_failed".to_string());
         }
 
-        let writer = Box::new(AvioFileWriter { file, stats });
+        let writer = Box::new(AvioFileWriter {
+            file,
+            volume_id: volume_id.to_string(),
+            stats,
+        });
         let opaque = Box::into_raw(writer);
         let write_packet =
             Some(unsafe { std::mem::transmute(avio_file_write_packet as AvioWritePacketCallback) });
@@ -441,6 +689,7 @@ type AvioWritePacketCallback =
 
 struct AvioFileWriter {
     file: fs::File,
+    volume_id: String,
     stats: *const IngestStats,
 }
 
@@ -459,6 +708,7 @@ unsafe extern "C" fn avio_file_write_packet(
 
     let writer = &mut *(opaque as *mut AvioFileWriter);
     let data = std::slice::from_raw_parts(buf, buf_size as usize);
+    let _permit = NATIVE_IO_GATEWAY.acquire(&writer.volume_id, data.len(), writer.stats);
     let start = Instant::now();
 
     let result = writer.file.write_all(data);
@@ -563,10 +813,11 @@ fn avio_error_code(error: &std::io::Error) -> libc::c_int {
 
 fn direct_archive_output_as(
     path: &str,
+    volume_id: &str,
     format_name: &str,
     stats: &IngestStats,
 ) -> Result<DirectArchiveOutput, String> {
-    let custom_io = CustomAvioOutput::create(path, stats)?;
+    let custom_io = CustomAvioOutput::create(path, volume_id, stats)?;
     let c_path = CString::new(path).map_err(|_| "direct_output_path_contains_nul".to_string())?;
     let c_format =
         CString::new(format_name).map_err(|_| "direct_output_format_contains_nul".to_string())?;
@@ -889,6 +1140,13 @@ struct IngestStats {
     direct_file_open_ns: AtomicU64,
     direct_file_close_ns: AtomicU64,
     direct_file_avio_buffer_size: AtomicU64,
+    direct_io_gateway_permits: AtomicU64,
+    direct_io_gateway_waits: AtomicU64,
+    direct_io_gateway_wait_ns: AtomicU64,
+    direct_io_gateway_global_queued_bytes_max: AtomicU64,
+    direct_io_gateway_volume_queued_bytes_max: AtomicU64,
+    direct_io_gateway_global_inflight_bytes_max: AtomicU64,
+    direct_io_gateway_volume_inflight_bytes_max: AtomicU64,
     direct_mux_single_stream_ns: AtomicU64,
     direct_mux_single_stream_thread_cpu_ns: AtomicU64,
     direct_mux_fast_multi_stream_ns: AtomicU64,
@@ -1004,6 +1262,13 @@ impl IngestStats {
             direct_file_open_ns: AtomicU64::new(0),
             direct_file_close_ns: AtomicU64::new(0),
             direct_file_avio_buffer_size: AtomicU64::new(0),
+            direct_io_gateway_permits: AtomicU64::new(0),
+            direct_io_gateway_waits: AtomicU64::new(0),
+            direct_io_gateway_wait_ns: AtomicU64::new(0),
+            direct_io_gateway_global_queued_bytes_max: AtomicU64::new(0),
+            direct_io_gateway_volume_queued_bytes_max: AtomicU64::new(0),
+            direct_io_gateway_global_inflight_bytes_max: AtomicU64::new(0),
+            direct_io_gateway_volume_inflight_bytes_max: AtomicU64::new(0),
             direct_mux_single_stream_ns: AtomicU64::new(0),
             direct_mux_single_stream_thread_cpu_ns: AtomicU64::new(0),
             direct_mux_fast_multi_stream_ns: AtomicU64::new(0),
@@ -2336,6 +2601,46 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         .map_put(
             "directFileAvioBufferSize",
             stats.direct_file_avio_buffer_size.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayEnabled",
+            NATIVE_IO_GATEWAY_ENABLED.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayPermits",
+            stats.direct_io_gateway_permits.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayWaits",
+            stats.direct_io_gateway_waits.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayWaitNs",
+            stats.direct_io_gateway_wait_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayGlobalQueuedBytesMax",
+            stats
+                .direct_io_gateway_global_queued_bytes_max
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayVolumeQueuedBytesMax",
+            stats
+                .direct_io_gateway_volume_queued_bytes_max
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayGlobalInflightBytesMax",
+            stats
+                .direct_io_gateway_global_inflight_bytes_max
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayVolumeInflightBytesMax",
+            stats
+                .direct_io_gateway_volume_inflight_bytes_max
+                .load(Ordering::Relaxed),
         )?
         .map_put(
             "directOutputWriteCpuProfileEnabled",
@@ -6617,7 +6922,8 @@ fn open_direct_archive_segment(
     ensure_archive_target_parent(shared, &target.tmp_path)?;
 
     let output_open_start = Instant::now();
-    let mut output = direct_archive_output_as(&target.tmp_path, "mp4", &shared.stats)?;
+    let mut output =
+        direct_archive_output_as(&target.tmp_path, &target.volume_id, "mp4", &shared.stats)?;
     add_elapsed_ns(&shared.stats.direct_output_open_ns, output_open_start);
 
     for template in output_templates {
@@ -11944,6 +12250,62 @@ fn native_stage_cpu_profile_enabled(sample_count: u64) -> bool {
     }
 
     DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED.load(Ordering::Relaxed)
+}
+
+fn native_io_gateway_config() -> NativeIoGatewayConfig {
+    let call_count = NATIVE_IO_GATEWAY_CONFIG_CALLS
+        .fetch_add(1, Ordering::Relaxed)
+        .saturating_add(1);
+
+    if call_count == 1 || call_count % 1024 == 0 {
+        NATIVE_IO_GATEWAY_ENABLED
+            .store(env_truthy(NATIVE_IO_GATEWAY_ENABLED_ENV), Ordering::Relaxed);
+        NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE.store(
+            env_usize(
+                NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_ENV,
+                NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_DEFAULT,
+            ),
+            Ordering::Relaxed,
+        );
+        NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE.store(
+            env_usize(
+                NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_ENV,
+                NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_DEFAULT,
+            ),
+            Ordering::Relaxed,
+        );
+        NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES.store(
+            env_usize(
+                NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_ENV,
+                NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_DEFAULT,
+            ),
+            Ordering::Relaxed,
+        );
+        NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES.store(
+            env_usize(
+                NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_ENV,
+                NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_DEFAULT,
+            ),
+            Ordering::Relaxed,
+        );
+    }
+
+    NativeIoGatewayConfig {
+        enabled: NATIVE_IO_GATEWAY_ENABLED.load(Ordering::Relaxed),
+        global_max_active: NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE.load(Ordering::Relaxed),
+        volume_max_active: NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE.load(Ordering::Relaxed),
+        global_max_inflight_bytes: NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES
+            .load(Ordering::Relaxed),
+        volume_max_inflight_bytes: NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES
+            .load(Ordering::Relaxed),
+    }
+}
+
+fn env_usize(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(default)
 }
 
 fn env_truthy(name: &str) -> bool {

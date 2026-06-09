@@ -406,6 +406,14 @@ defmodule SesameDvr.IngestProfilerTest do
         directFileOpenNs: 500_000,
         directFileCloseNs: 700_000,
         directFileAvioBufferSize: 262_144,
+        directIoGatewayEnabled: true,
+        directIoGatewayPermits: 2,
+        directIoGatewayWaits: 1,
+        directIoGatewayWaitNs: 2_000_000,
+        directIoGatewayGlobalQueuedBytesMax: 65_536,
+        directIoGatewayVolumeQueuedBytesMax: 32_768,
+        directIoGatewayGlobalInflightBytesMax: 131_072,
+        directIoGatewayVolumeInflightBytesMax: 65_536,
         directOutputWriteCpuProfileEnabled: true,
         directMuxSingleStreamNs: 3_000_000,
         directMuxSingleStreamThreadCpuNs: 1_000_000,
@@ -468,6 +476,14 @@ defmodule SesameDvr.IngestProfilerTest do
         directFileOpenNs: 1_500_000,
         directFileCloseNs: 2_700_000,
         directFileAvioBufferSize: 262_144,
+        directIoGatewayEnabled: true,
+        directIoGatewayPermits: 10,
+        directIoGatewayWaits: 4,
+        directIoGatewayWaitNs: 14_000_000,
+        directIoGatewayGlobalQueuedBytesMax: 262_144,
+        directIoGatewayVolumeQueuedBytesMax: 131_072,
+        directIoGatewayGlobalInflightBytesMax: 524_288,
+        directIoGatewayVolumeInflightBytesMax: 262_144,
         directOutputWriteCpuProfileEnabled: true,
         directMuxSingleStreamNs: 9_000_000,
         directMuxSingleStreamThreadCpuNs: 4_000_000,
@@ -519,6 +535,15 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.totalDirectFileWriteCallsPerSecond > 0
     assert profile.summary.totalDirectFileWriteBytesPerSecond > 0
     assert_in_delta profile.summary.totalDirectFileWriteAvgBytes, 2048.0, 0.001
+    assert profile.summary.directIoGatewayStreams == 1
+    assert profile.summary.totalDirectIoGatewayPermitsPerSecond > 0
+    assert profile.summary.totalDirectIoGatewayWaitMsPerSecond > 0
+    assert profile.summary.totalDirectIoGatewayWaitsPerSecond > 0
+    assert_in_delta profile.summary.totalDirectIoGatewayAvgWaitMs, 4.0, 0.001
+    assert profile.summary.directIoGatewayGlobalQueuedBytesMax == 262_144
+    assert profile.summary.directIoGatewayVolumeQueuedBytesMax == 131_072
+    assert profile.summary.directIoGatewayGlobalInflightBytesMax == 524_288
+    assert profile.summary.directIoGatewayVolumeInflightBytesMax == 262_144
     assert profile.summary.totalDirectFileSeekMsPerSecond > 0
     assert profile.summary.totalDirectFileSeekCallsPerSecond > 0
     assert profile.summary.totalDirectFileFlushMsPerSecond > 0

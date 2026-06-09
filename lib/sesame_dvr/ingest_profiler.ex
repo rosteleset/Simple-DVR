@@ -455,6 +455,16 @@ defmodule SesameDvr.IngestProfiler do
         elapsed_seconds
       )
 
+    direct_io_gateway_wait_ms_per_second =
+      stage_rate(stats, previous_stats, :directIoGatewayWaitNs, elapsed_seconds)
+
+    direct_io_gateway_waits_per_second =
+      counter_rate(
+        stats.directIoGatewayWaits,
+        Map.get(previous_stats, :directIoGatewayWaits),
+        elapsed_seconds
+      )
+
     input_read_ms_per_second =
       ns_rate(stats.inputReadNs, Map.get(previous_stats, :inputReadNs), elapsed_seconds)
 
@@ -690,6 +700,27 @@ defmodule SesameDvr.IngestProfiler do
           stats.directFileWriteCalls,
           Map.get(previous_stats, :directFileWriteCalls)
         ),
+      directIoGatewayEnabled: stats.directIoGatewayEnabled == true,
+      directIoGatewayPermitsPerSecond:
+        counter_rate(
+          stats.directIoGatewayPermits,
+          Map.get(previous_stats, :directIoGatewayPermits),
+          elapsed_seconds
+        ),
+      directIoGatewayWaitMsPerSecond: direct_io_gateway_wait_ms_per_second,
+      directIoGatewayWaitsPerSecond: direct_io_gateway_waits_per_second,
+      directIoGatewayAvgWaitMs:
+        avg_delta(
+          stats.directIoGatewayWaitNs,
+          Map.get(previous_stats, :directIoGatewayWaitNs),
+          stats.directIoGatewayWaits,
+          Map.get(previous_stats, :directIoGatewayWaits)
+        )
+        |> ns_to_ms(),
+      directIoGatewayGlobalQueuedBytesMax: stats.directIoGatewayGlobalQueuedBytesMax,
+      directIoGatewayVolumeQueuedBytesMax: stats.directIoGatewayVolumeQueuedBytesMax,
+      directIoGatewayGlobalInflightBytesMax: stats.directIoGatewayGlobalInflightBytesMax,
+      directIoGatewayVolumeInflightBytesMax: stats.directIoGatewayVolumeInflightBytesMax,
       directFileSeekMsPerSecond:
         stage_rate(stats, previous_stats, :directFileSeekNs, elapsed_seconds),
       directFileSeekCallsPerSecond:
@@ -984,6 +1015,42 @@ defmodule SesameDvr.IngestProfiler do
           )
         )
         |> add_total(
+          :totalDirectIoGatewayPermitsPerSecond,
+          counter_rate(
+            stats.directIoGatewayPermits,
+            Map.get(previous_stats, :directIoGatewayPermits),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalDirectIoGatewayWaitMsPerSecond,
+          stage_rate(stats, previous_stats, :directIoGatewayWaitNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectIoGatewayWaitsPerSecond,
+          counter_rate(
+            stats.directIoGatewayWaits,
+            Map.get(previous_stats, :directIoGatewayWaits),
+            elapsed_seconds
+          )
+        )
+        |> add_max(
+          :directIoGatewayGlobalQueuedBytesMax,
+          stats.directIoGatewayGlobalQueuedBytesMax
+        )
+        |> add_max(
+          :directIoGatewayVolumeQueuedBytesMax,
+          stats.directIoGatewayVolumeQueuedBytesMax
+        )
+        |> add_max(
+          :directIoGatewayGlobalInflightBytesMax,
+          stats.directIoGatewayGlobalInflightBytesMax
+        )
+        |> add_max(
+          :directIoGatewayVolumeInflightBytesMax,
+          stats.directIoGatewayVolumeInflightBytesMax
+        )
+        |> add_total(
           :totalDirectFileSeekMsPerSecond,
           stage_rate(stats, previous_stats, :directFileSeekNs, elapsed_seconds)
         )
@@ -1171,6 +1238,19 @@ defmodule SesameDvr.IngestProfiler do
           totals.totalDirectFileWriteBytesPerSecond,
           totals.totalDirectFileWriteCallsPerSecond
         ),
+      totalDirectIoGatewayPermitsPerSecond: totals.totalDirectIoGatewayPermitsPerSecond,
+      totalDirectIoGatewayWaitMsPerSecond: totals.totalDirectIoGatewayWaitMsPerSecond,
+      totalDirectIoGatewayWaitsPerSecond: totals.totalDirectIoGatewayWaitsPerSecond,
+      totalDirectIoGatewayAvgWaitMs:
+        avg_from_rates(
+          totals.totalDirectIoGatewayWaitMsPerSecond,
+          totals.totalDirectIoGatewayWaitsPerSecond
+        ),
+      directIoGatewayStreams: totals.directIoGatewayStreams,
+      directIoGatewayGlobalQueuedBytesMax: totals.directIoGatewayGlobalQueuedBytesMax,
+      directIoGatewayVolumeQueuedBytesMax: totals.directIoGatewayVolumeQueuedBytesMax,
+      directIoGatewayGlobalInflightBytesMax: totals.directIoGatewayGlobalInflightBytesMax,
+      directIoGatewayVolumeInflightBytesMax: totals.directIoGatewayVolumeInflightBytesMax,
       totalDirectFileSeekMsPerSecond: totals.totalDirectFileSeekMsPerSecond,
       totalDirectFileSeekCallsPerSecond: totals.totalDirectFileSeekCallsPerSecond,
       totalDirectFileFlushMsPerSecond: totals.totalDirectFileFlushMsPerSecond,
@@ -1322,6 +1402,34 @@ defmodule SesameDvr.IngestProfiler do
         :totalDirectFileWriteBytesPerSecond,
         Map.get(stream, :directFileWriteBytesPerSecond)
       )
+      |> add_total(
+        :totalDirectIoGatewayPermitsPerSecond,
+        Map.get(stream, :directIoGatewayPermitsPerSecond)
+      )
+      |> add_total(
+        :totalDirectIoGatewayWaitMsPerSecond,
+        Map.get(stream, :directIoGatewayWaitMsPerSecond)
+      )
+      |> add_total(
+        :totalDirectIoGatewayWaitsPerSecond,
+        Map.get(stream, :directIoGatewayWaitsPerSecond)
+      )
+      |> add_max(
+        :directIoGatewayGlobalQueuedBytesMax,
+        Map.get(stream, :directIoGatewayGlobalQueuedBytesMax)
+      )
+      |> add_max(
+        :directIoGatewayVolumeQueuedBytesMax,
+        Map.get(stream, :directIoGatewayVolumeQueuedBytesMax)
+      )
+      |> add_max(
+        :directIoGatewayGlobalInflightBytesMax,
+        Map.get(stream, :directIoGatewayGlobalInflightBytesMax)
+      )
+      |> add_max(
+        :directIoGatewayVolumeInflightBytesMax,
+        Map.get(stream, :directIoGatewayVolumeInflightBytesMax)
+      )
       |> add_total(:totalDirectFileSeekMsPerSecond, Map.get(stream, :directFileSeekMsPerSecond))
       |> add_total(
         :totalDirectFileSeekCallsPerSecond,
@@ -1435,6 +1543,14 @@ defmodule SesameDvr.IngestProfiler do
       totalDirectFileWriteMsPerSecond: 0,
       totalDirectFileWriteCallsPerSecond: 0,
       totalDirectFileWriteBytesPerSecond: 0,
+      totalDirectIoGatewayPermitsPerSecond: 0,
+      totalDirectIoGatewayWaitMsPerSecond: 0,
+      totalDirectIoGatewayWaitsPerSecond: 0,
+      directIoGatewayStreams: 0,
+      directIoGatewayGlobalQueuedBytesMax: 0,
+      directIoGatewayVolumeQueuedBytesMax: 0,
+      directIoGatewayGlobalInflightBytesMax: 0,
+      directIoGatewayVolumeInflightBytesMax: 0,
       totalDirectFileSeekMsPerSecond: 0,
       totalDirectFileSeekCallsPerSecond: 0,
       totalDirectFileFlushMsPerSecond: 0,
@@ -1484,6 +1600,7 @@ defmodule SesameDvr.IngestProfiler do
       sample.stats.archiveWritesSuppressed == true
     )
     |> maybe_increment(:archiveTempOnlyStreams, sample.stats.archiveTempOnly == true)
+    |> maybe_increment(:directIoGatewayStreams, sample.stats.directIoGatewayEnabled == true)
     |> add_direct_mux_mode(sample)
     |> add_direct_mp4_fragment_mode(sample)
     |> add_output_mode(sample)
@@ -1596,6 +1713,17 @@ defmodule SesameDvr.IngestProfiler do
       directFileWriteBytesPerSecond: metric_stats(streams, :directFileWriteBytesPerSecond),
       directFileWriteCallsPerSecond: metric_stats(streams, :directFileWriteCallsPerSecond),
       directFileWriteAvgBytes: metric_stats(streams, :directFileWriteAvgBytes),
+      directIoGatewayWaitMsPerSecond: metric_stats(streams, :directIoGatewayWaitMsPerSecond),
+      directIoGatewayWaitsPerSecond: metric_stats(streams, :directIoGatewayWaitsPerSecond),
+      directIoGatewayAvgWaitMs: metric_stats(streams, :directIoGatewayAvgWaitMs),
+      directIoGatewayGlobalQueuedBytesMax:
+        metric_stats(streams, :directIoGatewayGlobalQueuedBytesMax),
+      directIoGatewayVolumeQueuedBytesMax:
+        metric_stats(streams, :directIoGatewayVolumeQueuedBytesMax),
+      directIoGatewayGlobalInflightBytesMax:
+        metric_stats(streams, :directIoGatewayGlobalInflightBytesMax),
+      directIoGatewayVolumeInflightBytesMax:
+        metric_stats(streams, :directIoGatewayVolumeInflightBytesMax),
       directFileSeekCallsPerSecond: metric_stats(streams, :directFileSeekCallsPerSecond),
       directFileFlushCallsPerSecond: metric_stats(streams, :directFileFlushCallsPerSecond),
       directFileAvioBufferSize: metric_stats(streams, :directFileAvioBufferSize),
@@ -2232,6 +2360,16 @@ defmodule SesameDvr.IngestProfiler do
       directFileOpenNs: stat_int(stats, :directFileOpenNs),
       directFileCloseNs: stat_int(stats, :directFileCloseNs),
       directFileAvioBufferSize: stat_int(stats, :directFileAvioBufferSize),
+      directIoGatewayEnabled: get_stat(stats, :directIoGatewayEnabled) == true,
+      directIoGatewayPermits: stat_int(stats, :directIoGatewayPermits),
+      directIoGatewayWaits: stat_int(stats, :directIoGatewayWaits),
+      directIoGatewayWaitNs: stat_int(stats, :directIoGatewayWaitNs),
+      directIoGatewayGlobalQueuedBytesMax: stat_int(stats, :directIoGatewayGlobalQueuedBytesMax),
+      directIoGatewayVolumeQueuedBytesMax: stat_int(stats, :directIoGatewayVolumeQueuedBytesMax),
+      directIoGatewayGlobalInflightBytesMax:
+        stat_int(stats, :directIoGatewayGlobalInflightBytesMax),
+      directIoGatewayVolumeInflightBytesMax:
+        stat_int(stats, :directIoGatewayVolumeInflightBytesMax),
       directOutputWriteCpuProfileEnabled:
         get_stat(stats, :directOutputWriteCpuProfileEnabled) == true,
       directMuxSingleStreamNs: stat_int(stats, :directMuxSingleStreamNs),

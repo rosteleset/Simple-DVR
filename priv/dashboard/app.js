@@ -3737,6 +3737,12 @@
       "totalDirectFileWriteMsPerSecond",
       "runningStreams"
     );
+    const directIoGatewayStats = summaryStreamStat(
+      summary,
+      "directIoGatewayWaitMsPerSecond",
+      "totalDirectIoGatewayWaitMsPerSecond",
+      "runningStreams"
+    );
     renderMetricGrid(els.ingestSummary, [
       {
         label: "Ingest CPU",
@@ -3807,7 +3813,7 @@
       {
         label: "File write",
         value: directFileSummaryValue(summary),
-        detail: directFileSummaryDetail(summary, directFileWriteStats)
+        detail: directFileSummaryDetail(summary, directFileWriteStats, directIoGatewayStats)
       },
       {
         label: "Direct mux",
@@ -4340,6 +4346,11 @@
     const fileFlushCallsPerSecond = numberOrNull(row.directFileFlushCallsPerSecond);
     const fileSeekCallsPerSecond = numberOrNull(row.directFileSeekCallsPerSecond);
     const avioBufferSize = numberOrNull(row.directFileAvioBufferSize);
+    const gatewayWait = numberOrNull(row.directIoGatewayWaitMsPerSecond);
+    const gatewayWaits = numberOrNull(row.directIoGatewayWaitsPerSecond);
+    const gatewayAvgWait = numberOrNull(row.directIoGatewayAvgWaitMs);
+    const gatewayVolumeQueued = numberOrNull(row.directIoGatewayVolumeQueuedBytesMax);
+    const gatewayVolumeInflight = numberOrNull(row.directIoGatewayVolumeInflightBytesMax);
 
     if (bytesPerSecond != null && bytesPerSecond > 0) parts.push(`out ${formatRate(bytesPerSecond)}`);
     if (callsPerSecond != null && callsPerSecond > 0) {
@@ -4355,6 +4366,11 @@
     if (fileSeekCallsPerSecond != null && fileSeekCallsPerSecond > 0) {
       parts.push(`${formatNumber(fileSeekCallsPerSecond)} seek/s`);
     }
+    if (gatewayWait != null && gatewayWait > 0) parts.push(`gw ${formatMsPerSecond(gatewayWait)}`);
+    if (gatewayWaits != null && gatewayWaits > 0) parts.push(`${formatNumber(gatewayWaits)} gw waits/s`);
+    if (gatewayAvgWait != null && gatewayAvgWait > 0) parts.push(`gw avg ${formatMs(gatewayAvgWait)}`);
+    if (gatewayVolumeQueued != null && gatewayVolumeQueued > 0) parts.push(`gw vq ${formatBytes(gatewayVolumeQueued)}`);
+    if (gatewayVolumeInflight != null && gatewayVolumeInflight > 0) parts.push(`gw vif ${formatBytes(gatewayVolumeInflight)}`);
     if (avioBufferSize != null && avioBufferSize > 0) parts.push(`buf ${formatBytes(avioBufferSize)}`);
     if (cpuRatio != null) parts.push(`cpu/wall ${formatPercent(cpuRatio * 100)}`);
 
@@ -4375,15 +4391,33 @@
     return "-";
   }
 
-  function directFileSummaryDetail(summary, writeStats) {
+  function directFileSummaryDetail(summary, writeStats, gatewayStats) {
     const parts = [];
     const callsPerSecond = numberOrNull(summary.totalDirectFileWriteCallsPerSecond);
     const avgBytes = numberOrNull(summary.totalDirectFileWriteAvgBytes);
     const flushCallsPerSecond = numberOrNull(summary.totalDirectFileFlushCallsPerSecond);
     const seekCallsPerSecond = numberOrNull(summary.totalDirectFileSeekCallsPerSecond);
+    const gatewayStreams = numberOrNull(summary.directIoGatewayStreams);
+    const gatewayWaitsPerSecond = numberOrNull(summary.totalDirectIoGatewayWaitsPerSecond);
+    const gatewayAvgWaitMs = numberOrNull(summary.totalDirectIoGatewayAvgWaitMs);
+    const gatewayGlobalQueued = numberOrNull(summary.directIoGatewayGlobalQueuedBytesMax);
+    const gatewayVolumeQueued = numberOrNull(summary.directIoGatewayVolumeQueuedBytesMax);
+    const gatewayGlobalInflight = numberOrNull(summary.directIoGatewayGlobalInflightBytesMax);
+    const gatewayVolumeInflight = numberOrNull(summary.directIoGatewayVolumeInflightBytesMax);
 
     const stage = statRangeDetail(writeStats, formatMsPerSecond);
     if (stage && stage !== "-") parts.push(stage);
+    const gatewayStage = statRangeDetail(gatewayStats, formatMsPerSecond);
+    if (gatewayStage && gatewayStage !== "-") parts.push(`gateway wait ${gatewayStage}`);
+    if (gatewayStreams != null && gatewayStreams > 0) parts.push(`gateway ${formatNumber(gatewayStreams)} streams`);
+    if (gatewayWaitsPerSecond != null && gatewayWaitsPerSecond > 0) {
+      parts.push(`${formatNumber(gatewayWaitsPerSecond)} waits/s`);
+    }
+    if (gatewayAvgWaitMs != null && gatewayAvgWaitMs > 0) parts.push(`avg wait ${formatMs(gatewayAvgWaitMs)}`);
+    if (gatewayGlobalQueued != null && gatewayGlobalQueued > 0) parts.push(`gq ${formatBytes(gatewayGlobalQueued)}`);
+    if (gatewayVolumeQueued != null && gatewayVolumeQueued > 0) parts.push(`vq ${formatBytes(gatewayVolumeQueued)}`);
+    if (gatewayGlobalInflight != null && gatewayGlobalInflight > 0) parts.push(`gif ${formatBytes(gatewayGlobalInflight)}`);
+    if (gatewayVolumeInflight != null && gatewayVolumeInflight > 0) parts.push(`vif ${formatBytes(gatewayVolumeInflight)}`);
     if (callsPerSecond != null && callsPerSecond > 0) parts.push(`${formatNumber(callsPerSecond)} writes/s`);
     if (avgBytes != null && avgBytes > 0) parts.push(`${formatBytes(avgBytes)}/write`);
     if (flushCallsPerSecond != null && flushCallsPerSecond > 0) parts.push(`${formatNumber(flushCallsPerSecond)} flush/s`);
