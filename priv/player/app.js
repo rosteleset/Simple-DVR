@@ -5226,7 +5226,22 @@
     if (!bounds) throw new Error("Нет диапазона для MP4");
     const prefix = timelapsePlaybackActive() ? "timelapse" : "archive";
     const path = `/${encodeURIComponent(state.cameraName)}/${prefix}-${bounds.start}-${bounds.duration}.mp4`;
-    window.open(withPlaybackToken(path), "_blank", "noopener");
+    const link = document.createElement("a");
+    link.href = withPlaybackToken(path);
+    link.download = mp4ArchiveFilename(prefix, bounds);
+    link.rel = "noopener";
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
+  function mp4ArchiveFilename(prefix, bounds) {
+    const safeCameraName = String(state.cameraName || "archive").replace(/[^A-Za-z0-9._-]+/g, "_");
+    if (prefix === "timelapse") {
+      return `${safeCameraName}-timelapse-${bounds.start}-${bounds.duration}.mp4`;
+    }
+    return `${safeCameraName}-${bounds.start}-${bounds.duration}.mp4`;
   }
 
   function downloadBounds() {
