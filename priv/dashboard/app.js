@@ -1399,7 +1399,6 @@
         ? `slice ${formatCount(queue.lastSliceSize)} / ${formatCount(queue.maxVolumesPerSlice)}`
         : null,
       queue.lastSliceRemaining != null ? `remaining ${formatCount(queue.lastSliceRemaining)}` : null,
-      retentionMaterializerCursorText(queue),
       `${formatCount(queue.materializedVolumes)} materialized volumes`,
       `${formatCount(queue.materializedCameras)} cameras`,
       `${formatCount(queue.volumeIndexWrites)} writes`,

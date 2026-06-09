@@ -256,6 +256,52 @@ defmodule SesameDvr.Storage.VolumeIndex do
     end
   end
 
+  def apply_camera_summary_changes(
+        %Volume{} = volume,
+        current_index,
+        camera_summaries,
+        deleted_camera_names,
+        opts \\ []
+      )
+      when is_map(current_index) and is_map(camera_summaries) and is_list(deleted_camera_names) do
+    summaries = normalize_camera_summaries(camera_summaries)
+    updated_cameras = summaries |> Map.keys() |> MapSet.new()
+
+    deleted_camera_names =
+      deleted_camera_names
+      |> Enum.filter(&is_binary/1)
+      |> MapSet.new()
+
+    cond do
+      map_size(summaries) == 0 and MapSet.size(deleted_camera_names) == 0 ->
+        {:ok, current_index}
+
+      true ->
+        deleted =
+          current_index
+          |> deleted_cameras()
+          |> MapSet.union(deleted_camera_names)
+          |> MapSet.difference(updated_cameras)
+
+        index =
+          current_index
+          |> Map.put(:updated_at_unix, System.system_time(:second))
+          |> Map.put(:cameras, current_index |> Map.get(:cameras, %{}) |> Map.merge(summaries))
+
+        index =
+          Map.put(index, :cameras, Map.drop(Map.get(index, :cameras, %{}), MapSet.to_list(deleted)))
+
+        index =
+          if MapSet.size(deleted) == 0 do
+            Map.delete(index, :deleted_cameras)
+          else
+            Map.put(index, :deleted_cameras, deleted |> MapSet.to_list() |> Enum.sort())
+          end
+
+        save(volume, index, opts)
+    end
+  end
+
   def tombstone_cameras(%Volume{} = volume, camera_names, opts \\ [])
       when is_list(camera_names) do
     camera_set =
@@ -340,6 +386,16 @@ defmodule SesameDvr.Storage.VolumeIndex do
       fingerprint: summary_value(summary, :fingerprint)
     }
     |> drop_nil_values()
+  end
+
+  defp normalize_camera_summaries(camera_summaries) when is_map(camera_summaries) do
+    Enum.reduce(camera_summaries, %{}, fn
+      {camera_name, summary}, acc when is_binary(camera_name) and is_map(summary) ->
+        Map.put(acc, camera_name, normalize_camera_summary(camera_name, summary))
+
+      _invalid, acc ->
+        acc
+    end)
   end
 
   defp summary_value(summary, key) when is_map(summary) and is_atom(key) do

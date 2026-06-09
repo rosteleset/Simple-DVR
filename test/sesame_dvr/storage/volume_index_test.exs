@@ -247,7 +247,7 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
     assert CameraIndex.load(volume, camera) == :error
 
     assert :ok =
-             HourIndexCache.mark_volume_index_pending(volume.id, camera, volume.root,
+             CameraIndexCache.mark_volume_index_pending(volume.id, camera, volume.root,
                camera_summary: summary
              )
 
@@ -261,6 +261,40 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
       HourIndexCache.clear()
       File.rm_rf(root)
     end)
+  end
+
+  test "volume index applies camera summary upserts and deletes in one merge" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+
+    current_index = %{
+      version: 1,
+      volume_id: volume.id,
+      writer_id: HourIndex.writer_id_for_volume(volume),
+      cameras: %{
+        "cam1" => %{camera: "cam1", bytes: 10, hour_count: 1, segment_count: 1},
+        "cam2" => %{camera: "cam2", bytes: 20, hour_count: 1, segment_count: 1}
+      }
+    }
+
+    assert {:ok, index} =
+             VolumeIndex.apply_camera_summary_changes(
+               volume,
+               current_index,
+               %{"cam1" => %{camera: "cam1", bytes: 30, hour_count: 2, segment_count: 2}},
+               ["cam2"]
+             )
+
+    assert index.cameras["cam1"].bytes == 30
+    refute Map.has_key?(index.cameras, "cam2")
+    assert index.deleted_cameras == ["cam2"]
+
+    assert {:ok, loaded} = VolumeIndex.load(volume)
+    assert loaded.cameras["cam1"].bytes == 30
+    refute Map.has_key?(loaded.cameras, "cam2")
+    assert loaded.deleted_cameras == ["cam2"]
+
+    on_exit(fn -> File.rm_rf(root) end)
   end
 
   test "rebuild reports progress while camera hours are being indexed" do

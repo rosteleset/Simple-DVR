@@ -220,7 +220,7 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert HourIndexCache.size() == 1
   end
 
-  test "tracks volume index pending cameras independently from applied camera deltas" do
+  test "acks camera deltas independently from latest hour cache" do
     volume_id = "dvr-a"
     volume_root = "/archive-a"
     camera = "cam1"
@@ -239,52 +239,12 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
                  segments: []
                },
                io_volume: %{root: volume_root}
-             )
+    )
 
     assert [{^volume_id, ^camera}] = HourIndexCache.camera_delta_keys()
-    assert [] = HourIndexCache.volume_delta_keys()
 
     assert :ok = HourIndexCache.ack_camera_delta(volume_id, camera, 1)
     assert [] = HourIndexCache.camera_delta_keys()
-    assert [] = HourIndexCache.volume_delta_keys()
-
-    summary = %{camera: camera, bytes: 10, segment_count: 2}
-
-    assert :ok =
-             HourIndexCache.mark_volume_index_pending(volume_id, camera, volume_root,
-               camera_summary: summary
-             )
-
-    assert [{^volume_id, ^volume_root, ^camera, 1, queued_ms, ^summary}] =
-             HourIndexCache.volume_delta_keys()
-
-    assert is_integer(queued_ms)
-
-    assert %{
-             pending_cameras: 1,
-             pending_volumes: 1,
-             oldest_pending_age_ms: oldest_pending_age_ms
-           } = HourIndexCache.volume_delta_stats()
-
-    assert is_integer(oldest_pending_age_ms)
-
-    updated_summary = %{camera: camera, bytes: 20, segment_count: 3}
-
-    assert :ok =
-             HourIndexCache.mark_volume_index_pending(volume_id, camera, volume_root,
-               camera_summary: updated_summary
-             )
-
-    assert [{^volume_id, ^volume_root, ^camera, 2, _queued_ms, ^updated_summary}] =
-             HourIndexCache.volume_delta_keys()
-
-    assert :ok = HourIndexCache.ack_volume_index_delta(volume_id, camera, 1)
-
-    assert [{^volume_id, ^volume_root, ^camera, 2, _queued_ms, ^updated_summary}] =
-             HourIndexCache.volume_delta_keys()
-
-    assert :ok = HourIndexCache.ack_volume_index_delta(volume_id, camera, 2)
-    assert [] = HourIndexCache.volume_delta_keys()
   end
 
   test "orders camera delta keys by oldest pending entry when requested" do
@@ -423,35 +383,6 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
 
     assert oldest_age_ms >= avg_age_ms
     assert avg_age_ms >= newest_age_ms
-  end
-
-  test "orders volume delta keys by oldest pending camera when requested" do
-    volume_id = "dvr-a"
-    volume_root = "/archive-a"
-
-    assert :ok =
-             HourIndexCache.mark_volume_index_pending(volume_id, "cam-b", volume_root,
-               camera_summary: %{camera: "cam-b", bytes: 1}
-             )
-
-    Process.sleep(5)
-
-    assert :ok =
-             HourIndexCache.mark_volume_index_pending(volume_id, "cam-a", volume_root,
-               camera_summary: %{camera: "cam-a", bytes: 2}
-             )
-
-    assert [
-             {^volume_id, ^volume_root, "cam-a", 1, _queued_a, %{camera: "cam-a"}},
-             {^volume_id, ^volume_root, "cam-b", 1, _queued_b, %{camera: "cam-b"}}
-           ] = HourIndexCache.volume_delta_keys()
-
-    assert [
-             {^volume_id, ^volume_root, "cam-b", 1, queued_b, %{camera: "cam-b"}},
-             {^volume_id, ^volume_root, "cam-a", 1, queued_a, %{camera: "cam-a"}}
-           ] = HourIndexCache.volume_delta_keys(order: :oldest)
-
-    assert queued_b <= queued_a
   end
 
   test "camera delta cache is independent from full HourIndex read cache size" do

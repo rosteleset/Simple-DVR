@@ -13,6 +13,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
+  alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
 
@@ -572,9 +573,14 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   defp maybe_enqueue_volume_delta(%Volume{} = volume, camera, delta, stats)
        when is_binary(camera) and is_map(stats) do
     if volume_index_materialization_needed?(delta, stats) do
+      action = volume_index_delta_action(stats)
+
       :ok =
-        HourIndexCache.mark_volume_index_pending(volume.id, camera, volume.root,
-          camera_summary: Map.get(stats, :camera_summary)
+        CameraIndexCache.mark_volume_index_pending(
+          volume.id,
+          camera,
+          volume.root,
+          volume_index_delta_opts(action, Map.get(stats, :camera_summary))
         )
 
       Map.update(stats, :enqueued_volume_cameras, 1, &(&1 + 1))
@@ -584,6 +590,28 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp maybe_enqueue_volume_delta(_volume, _camera, _delta, stats), do: stats
+
+  defp volume_index_delta_action(stats) when is_map(stats) do
+    case Map.get(stats, :camera_summary) do
+      summary when is_map(summary) ->
+        if camera_summary_empty?(summary), do: :delete, else: :upsert
+
+      _missing ->
+        :unknown
+    end
+  end
+
+  defp camera_summary_empty?(summary) when is_map(summary) do
+    (Map.get(summary, :hour_count) || Map.get(summary, "hour_count") || 0) <= 0 and
+      (Map.get(summary, :segment_count) || Map.get(summary, "segment_count") || 0) <= 0
+  end
+
+  defp volume_index_delta_opts(:upsert, summary) when is_map(summary),
+    do: [action: :upsert, camera_summary: summary]
+
+  defp volume_index_delta_opts(:delete, _summary), do: [action: :delete]
+  defp volume_index_delta_opts(_action, summary) when is_map(summary), do: [camera_summary: summary]
+  defp volume_index_delta_opts(_action, _summary), do: []
 
   defp volume_index_materialization_needed?(delta, stats) do
     not delta_skip_volume_index?(delta) and

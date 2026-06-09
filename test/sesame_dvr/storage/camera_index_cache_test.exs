@@ -149,6 +149,80 @@ defmodule SesameDvr.Storage.CameraIndexCacheTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "tracks pending VolumeIndex camera summaries independently from CameraIndex loads" do
+    volume_id = "dvr-a"
+    volume_root = "/archive-a"
+    camera = "cam1"
+    summary = %{camera: camera, bytes: 10, segment_count: 2}
+
+    assert [] = CameraIndexCache.volume_delta_keys()
+
+    assert :ok =
+             CameraIndexCache.mark_volume_index_pending(volume_id, camera, volume_root,
+               camera_summary: summary
+             )
+
+    assert [{^volume_id, ^volume_root, ^camera, 1, queued_ms, :upsert, ^summary}] =
+             CameraIndexCache.volume_delta_keys()
+
+    assert is_integer(queued_ms)
+
+    assert %{
+             pending_cameras: 1,
+             pending_volumes: 1,
+             oldest_pending_age_ms: oldest_pending_age_ms
+           } = CameraIndexCache.volume_delta_stats()
+
+    assert is_integer(oldest_pending_age_ms)
+
+    updated_summary = %{camera: camera, bytes: 20, segment_count: 3}
+
+    assert :ok =
+             CameraIndexCache.mark_volume_index_pending(volume_id, camera, volume_root,
+               camera_summary: updated_summary
+             )
+
+    assert [{^volume_id, ^volume_root, ^camera, 2, _queued_ms, :upsert, ^updated_summary}] =
+             CameraIndexCache.volume_delta_keys()
+
+    assert :ok = CameraIndexCache.ack_volume_index_delta(volume_id, camera, 1)
+
+    assert [{^volume_id, ^volume_root, ^camera, 2, _queued_ms, :upsert, ^updated_summary}] =
+             CameraIndexCache.volume_delta_keys()
+
+    assert :ok = CameraIndexCache.ack_volume_index_delta(volume_id, camera, 2)
+    assert [] = CameraIndexCache.volume_delta_keys()
+  end
+
+  test "orders pending VolumeIndex camera summaries by oldest pending camera" do
+    volume_id = "dvr-a"
+    volume_root = "/archive-a"
+
+    assert :ok =
+             CameraIndexCache.mark_volume_index_pending(volume_id, "cam-b", volume_root,
+               camera_summary: %{camera: "cam-b", bytes: 1}
+             )
+
+    Process.sleep(5)
+
+    assert :ok =
+             CameraIndexCache.mark_volume_index_pending(volume_id, "cam-a", volume_root,
+               camera_summary: %{camera: "cam-a", bytes: 2}
+             )
+
+    assert [
+             {^volume_id, ^volume_root, "cam-a", 1, _queued_a, :upsert, %{camera: "cam-a"}},
+             {^volume_id, ^volume_root, "cam-b", 1, _queued_b, :upsert, %{camera: "cam-b"}}
+           ] = CameraIndexCache.volume_delta_keys()
+
+    assert [
+             {^volume_id, ^volume_root, "cam-b", 1, queued_b, :upsert, %{camera: "cam-b"}},
+             {^volume_id, ^volume_root, "cam-a", 1, queued_a, :upsert, %{camera: "cam-a"}}
+           ] = CameraIndexCache.volume_delta_keys(order: :oldest)
+
+    assert queued_b <= queued_a
+  end
+
   defp bulky_hours(version) do
     Map.new(1..200, fn hour ->
       {Integer.to_string(hour),

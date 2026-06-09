@@ -7,8 +7,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   @table :sesame_dvr_storage_hour_index_cache
   @delta_table :sesame_dvr_storage_hour_index_cache_camera_delta
-  @volume_delta_table :sesame_dvr_storage_hour_index_cache_volume_delta
-  @tables [@table, @delta_table, @volume_delta_table]
+  @tables [@table, @delta_table]
   @default_max_size 4_096
   @default_delta_max_size 65_536
   @default_ttl_ms 3_600_000
@@ -242,158 +241,6 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   def ack_camera_delta(_volume_id, _camera, _generation, _opts), do: :ok
 
-  def mark_volume_index_pending(volume_id, camera, volume_root, opts \\ [])
-
-  def mark_volume_index_pending(volume_id, camera, volume_root, opts)
-      when is_binary(volume_id) and is_binary(camera) do
-    if delta_cache_enabled?(opts) do
-      table = ensure_volume_delta_table()
-      key = volume_delta_key(volume_id, camera)
-      now_ms = System.monotonic_time(:millisecond)
-      ttl_ms = ttl_ms(opts)
-
-      delta =
-        case :ets.lookup(table, key) do
-          [{^key, existing, inserted_at_ms}] ->
-            if delta_expired?(now_ms, inserted_at_ms, ttl_ms) do
-              new_volume_delta(
-                volume_id,
-                camera,
-                volume_root,
-                1,
-                now_ms,
-                volume_delta_summary(opts)
-              )
-            else
-              generation = Map.get(existing, :generation, 0) + 1
-              queued_ms = Map.get(existing, :queued_ms, now_ms)
-
-              new_volume_delta(
-                volume_id,
-                camera,
-                volume_root,
-                generation,
-                queued_ms,
-                volume_delta_summary(opts, existing)
-              )
-            end
-
-          _miss_or_expired ->
-            new_volume_delta(
-              volume_id,
-              camera,
-              volume_root,
-              1,
-              now_ms,
-              volume_delta_summary(opts)
-            )
-        end
-
-      :ets.insert(table, {key, delta, now_ms})
-      prune_if_over_size(table, now_ms, ttl_ms, delta_max_size(opts))
-    end
-
-    :ok
-  end
-
-  def mark_volume_index_pending(_volume_id, _camera, _volume_root, _opts), do: :ok
-
-  def volume_delta_keys(opts \\ []) do
-    if delta_cache_enabled?(opts) do
-      table = ensure_volume_delta_table()
-      now_ms = System.monotonic_time(:millisecond)
-      ttl_ms = ttl_ms(opts)
-      order = Keyword.get(opts, :order, :key)
-
-      table
-      |> volume_delta_rows()
-      |> Enum.flat_map(fn {key, delta, inserted_at_ms} ->
-        if delta_expired?(now_ms, inserted_at_ms, ttl_ms) do
-          :ets.delete(table, key)
-          []
-        else
-          case public_volume_delta(delta) do
-            nil -> []
-            public -> [{volume_delta_sort_key(order, public, inserted_at_ms), public}]
-          end
-        end
-      end)
-      |> Enum.sort_by(fn {sort_key, public} -> {sort_key, public} end)
-      |> Enum.map(fn {_sort_key, public} -> public end)
-    else
-      []
-    end
-  end
-
-  def ack_volume_index_delta(volume_id, camera, generation, opts \\ [])
-
-  def ack_volume_index_delta(volume_id, camera, generation, opts)
-      when is_binary(volume_id) and is_binary(camera) and is_integer(generation) do
-    if delta_cache_enabled?(opts) do
-      table = ensure_volume_delta_table()
-      key = volume_delta_key(volume_id, camera)
-
-      case :ets.lookup(table, key) do
-        [{^key, delta, _inserted_at_ms}] ->
-          if Map.get(delta, :generation, 0) <= generation do
-            :ets.delete(table, key)
-          end
-
-        _miss ->
-          :ok
-      end
-    end
-
-    :ok
-  end
-
-  def ack_volume_index_delta(_volume_id, _camera, _generation, _opts), do: :ok
-
-  def volume_delta_stats(opts \\ []) do
-    if delta_cache_enabled?(opts) do
-      table = ensure_volume_delta_table()
-      now_ms = System.monotonic_time(:millisecond)
-      ttl_ms = ttl_ms(opts)
-
-      table
-      |> volume_delta_rows()
-      |> Enum.reduce(
-        %{
-          pending_cameras: 0,
-          pending_volumes: MapSet.new(),
-          oldest_pending_age_ms: 0
-        },
-        fn {key, delta, inserted_at_ms}, acc ->
-          if delta_expired?(now_ms, inserted_at_ms, ttl_ms) do
-            :ets.delete(table, key)
-            acc
-          else
-            volumes =
-              case Map.get(delta, :volume_id) do
-                volume_id when is_binary(volume_id) -> MapSet.put(acc.pending_volumes, volume_id)
-                _other -> acc.pending_volumes
-              end
-
-            queued_ms = Map.get(delta, :queued_ms, inserted_at_ms)
-
-            %{
-              pending_cameras: acc.pending_cameras + 1,
-              pending_volumes: volumes,
-              oldest_pending_age_ms: max(acc.oldest_pending_age_ms, now_ms - queued_ms)
-            }
-          end
-        end
-      )
-      |> finalize_volume_delta_stats()
-    else
-      %{
-        pending_cameras: 0,
-        pending_volumes: 0,
-        oldest_pending_age_ms: 0
-      }
-    end
-  end
-
   def camera_delta_stats(opts \\ []) do
     if delta_cache_enabled?(opts) do
       table = ensure_delta_table()
@@ -450,14 +297,10 @@ defmodule SesameDvr.Storage.HourIndexCache do
       table -> :ets.delete_all_objects(table)
     end
 
-    case :ets.whereis(@volume_delta_table) do
-      :undefined -> :ok
-      table -> :ets.delete_all_objects(table)
-    end
   end
 
   def size do
-    table_size(@table) + table_size(@delta_table) + table_size(@volume_delta_table)
+    table_size(@table) + table_size(@delta_table)
   end
 
   defp get_or_load_cached(volume_id, hour_path, generation, loader, opts) do
@@ -546,10 +389,6 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   defp ensure_delta_table do
     ensure_named_table(@delta_table)
-  end
-
-  defp ensure_volume_delta_table do
-    ensure_named_table(@volume_delta_table)
   end
 
   defp ensure_named_table(table_name) do
@@ -818,59 +657,6 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   defp camera_delta_sort_key(_order, key_tuple, _entries, _inserted_at_ms), do: key_tuple
 
-  defp volume_delta_key(volume_id, camera), do: {:volume_delta, volume_id, camera}
-
-  defp volume_delta_sort_key(
-         :oldest,
-         {_volume_id, _root, _camera, _generation, queued_ms, _camera_summary},
-         inserted_at_ms
-       ),
-       do: volume_delta_queued_ms(queued_ms, inserted_at_ms)
-
-  defp volume_delta_sort_key(_order, public, _inserted_at_ms), do: public
-
-  defp volume_delta_queued_ms(queued_ms, _inserted_at_ms) when is_integer(queued_ms),
-    do: queued_ms
-
-  defp volume_delta_queued_ms(_queued_ms, inserted_at_ms), do: inserted_at_ms
-
-  defp new_volume_delta(volume_id, camera, volume_root, generation, queued_ms, camera_summary) do
-    delta = %{
-      volume_id: volume_id,
-      volume_root: volume_root,
-      camera: camera,
-      generation: generation,
-      queued_ms: queued_ms
-    }
-
-    case camera_summary do
-      summary when is_map(summary) -> Map.put(delta, :camera_summary, summary)
-      _missing -> delta
-    end
-  end
-
-  defp public_volume_delta(
-         %{
-           volume_id: volume_id,
-           volume_root: volume_root,
-           camera: camera,
-           generation: generation,
-           queued_ms: queued_ms
-         } = delta
-       )
-       when is_binary(volume_id) and is_binary(camera) and is_integer(generation) do
-    {volume_id, volume_root, camera, generation, queued_ms, Map.get(delta, :camera_summary)}
-  end
-
-  defp public_volume_delta(_delta), do: nil
-
-  defp volume_delta_summary(opts, existing \\ nil) do
-    case Keyword.get(opts, :camera_summary) do
-      summary when is_map(summary) -> summary
-      _missing -> if(is_map(existing), do: Map.get(existing, :camera_summary), else: nil)
-    end
-  end
-
   defp volume_root(opts) do
     case Keyword.get(opts, :io_volume) do
       %{root: root} when is_binary(root) -> root
@@ -880,14 +666,6 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   defp delta_rows(table) do
     :ets.tab2list(table)
-  end
-
-  defp volume_delta_rows(table) do
-    :ets.tab2list(table)
-  end
-
-  defp finalize_volume_delta_stats(%{pending_volumes: pending_volumes} = stats) do
-    %{stats | pending_volumes: MapSet.size(pending_volumes)}
   end
 
   defp public_delta(volume_id, camera, delta, include_applied?) do
