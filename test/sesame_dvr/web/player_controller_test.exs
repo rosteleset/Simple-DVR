@@ -139,6 +139,10 @@ defmodule SesameDvr.Web.PlayerControllerTest do
   end
 
   test "serves public playback info for embed live mode selection" do
+    :sys.replace_state(Store, fn config ->
+      %{config | whep_external_base_url: "https://whep.example.test/dvr"}
+    end)
+
     RuntimeState.put_status("cam1", %{running: true, ffmpeg_started_at_unix: 1_777_658_400})
 
     FFprobeStore.complete("cam1", "rtsp://example.invalid/stream", %{
@@ -172,6 +176,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
                "running" => true,
                "videoCodec" => "h264",
                "audioCodec" => "pcma",
+               "externalBaseUrl" => "https://whep.example.test/dvr",
                "reason" => nil
              }
            } = Jason.decode!(conn.resp_body)

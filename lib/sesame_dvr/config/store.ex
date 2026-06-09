@@ -733,7 +733,11 @@ defmodule SesameDvr.Config.Store do
   end
 
   @string_global_keys MapSet.new(["dvrRoot"])
-  @optional_string_global_keys MapSet.new(["authBackendUrl", "metricsBasicUsername"])
+  @optional_string_global_keys MapSet.new([
+                                 "authBackendUrl",
+                                 "metricsBasicUsername",
+                                 "whepExternalBaseUrl"
+                               ])
   @optional_range_string_global_keys MapSet.new(["webrtcUdpPortRange"])
   @password_global_keys MapSet.new([
                           "adminUiPassword",

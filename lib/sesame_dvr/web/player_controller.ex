@@ -135,6 +135,7 @@ defmodule SesameDvr.Web.PlayerController do
         running: running?,
         videoCodec: video_codec,
         audioCodec: audio_codec,
+        externalBaseUrl: config.whep_external_base_url,
         reason: reason
       }
     }

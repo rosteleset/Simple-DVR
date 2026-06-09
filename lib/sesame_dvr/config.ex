@@ -45,6 +45,7 @@ defmodule SesameDvr.Config do
             archive_stale_restart_enabled: true,
             archive_stale_restart_after_seconds: 300,
             auth_backend_url: nil,
+            whep_external_base_url: nil,
             webrtc_udp_port_range: nil,
             storage: nil,
             cameras: [],

@@ -4,6 +4,7 @@ defmodule SesameDvr.Web.WhepController do
   import Plug.Conn
 
   alias SesameDvr.Camera.FFprobeStore
+  alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Web.ControllerHelpers
@@ -26,7 +27,10 @@ defmodule SesameDvr.Web.WhepController do
           WebRTCSessionStore.track(conn, camera.name, answer.session_id)
 
           conn
-          |> put_resp_header("location", whep_session_path(camera.name, answer.session_id))
+          |> put_resp_header(
+            "location",
+            whep_session_location(config, camera.name, answer.session_id)
+          )
           |> put_resp_content_type("application/sdp")
           |> send_resp(201, answer.answer_sdp)
         else
@@ -115,6 +119,27 @@ defmodule SesameDvr.Web.WhepController do
   defp whep_session_path(camera_name, session_id) do
     "/#{URI.encode(camera_name)}/whep/#{URI.encode(session_id)}"
   end
+
+  defp whep_session_location(%Config{} = config, camera_name, session_id) do
+    path = whep_session_path(camera_name, session_id)
+
+    case external_whep_base_url(config) do
+      nil -> path
+      base -> base <> path
+    end
+  end
+
+  defp external_whep_base_url(%Config{whep_external_base_url: value}) when is_binary(value) do
+    value
+    |> String.trim()
+    |> String.trim_trailing("/")
+    |> case do
+      "" -> nil
+      base -> base
+    end
+  end
+
+  defp external_whep_base_url(_config), do: nil
 
   defp send_error(conn, :body_too_large) do
     send_resp(conn, 413, "SDP body too large")

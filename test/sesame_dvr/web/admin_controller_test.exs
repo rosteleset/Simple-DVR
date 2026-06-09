@@ -35,7 +35,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert conn.resp_body =~ ~s(id="update-check-now")
     assert conn.resp_body =~ ~s(id="update-start")
     assert conn.resp_body =~ "Обновления"
-    refute conn.resp_body =~ "WHEP base URL"
+    assert conn.resp_body =~ "External WHEP base URL"
     assert conn.resp_body =~ "Auth backend URL"
     assert conn.resp_body =~ "WebRTC UDP port range"
     assert conn.resp_body =~ "Global config"
@@ -49,6 +49,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert conn.resp_body =~ ~s(data-global-config-field="previewMaxConcurrency")
     assert conn.resp_body =~ ~s(data-global-config-field="onvifEventPullIntervalMs")
     assert conn.resp_body =~ ~s(data-global-config-field="segmentDuration")
+    assert conn.resp_body =~ ~s(data-global-config-field="whepExternalBaseUrl")
     assert conn.resp_body =~ ~s(data-global-config-field="webrtcUdpPortRange")
     refute conn.resp_body =~ ~s(data-global-config-field="rtmpPushEnabled")
     refute conn.resp_body =~ ~s(data-global-config-field="srsStreamMonitorEnabled")
@@ -385,6 +386,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "UPDATE_BANNER_DISMISSED_KEY"
     refute js_conn.resp_body =~ "updateFfmpegArgsVisibility"
     assert js_conn.resp_body =~ "GLOBAL_CONFIG_FIELD_TYPES"
+    assert js_conn.resp_body =~ "whepExternalBaseUrl"
     assert js_conn.resp_body =~ "webrtcUdpPortRange"
     assert js_conn.resp_body =~ "serverConfigPayload"
     assert js_conn.resp_body =~ "globalConfigFields"

@@ -1161,7 +1161,12 @@ defmodule SesameDvr.Web.RouterTest do
     }
 
     :sys.replace_state(Store, fn config ->
-      %{config | cameras: [push_camera], webrtc_udp_port_range: {40_000, 40_100}}
+      %{
+        config
+        | cameras: [push_camera],
+          whep_external_base_url: "https://whep.example.test/dvr/",
+          webrtc_udp_port_range: {40_000, 40_100}
+      }
     end)
 
     assert :stored =
@@ -1189,6 +1194,10 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert conn.status == 201
     assert conn.resp_body == "answer"
+
+    assert get_resp_header(conn, "location") == [
+             "https://whep.example.test/dvr/#{camera_name}/whep/rtc-push-test"
+           ]
   end
 
   test "WHEP uses static image offer path without ffprobe metadata", %{

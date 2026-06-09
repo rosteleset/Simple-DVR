@@ -67,6 +67,7 @@ defmodule SesameDvr.Config.Writer do
     |> put_optional("metricsBasicUsername", config.metrics_basic_username)
     |> put_optional("metricsBasicPasswordHash", config.metrics_basic_password_hash)
     |> put_optional("authBackendUrl", config.auth_backend_url)
+    |> put_optional("whepExternalBaseUrl", config.whep_external_base_url)
     |> put_optional(
       "webrtcUdpPortRange",
       Config.udp_port_range_to_string(config.webrtc_udp_port_range)
@@ -88,6 +89,7 @@ defmodule SesameDvr.Config.Writer do
     |> Map.delete("agents")
     |> Map.delete("agentCameras")
     |> Map.put("authBackendUrl", config.auth_backend_url)
+    |> Map.put("whepExternalBaseUrl", config.whep_external_base_url)
     |> Map.put(
       "webrtcUdpPortRange",
       Config.udp_port_range_to_string(config.webrtc_udp_port_range)

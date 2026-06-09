@@ -3190,14 +3190,15 @@
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
 
-      const response = await fetch(whepUrl(), {
+      const url = whepUrl();
+      const response = await fetch(url, {
         method: "POST",
         headers: { "content-type": "application/sdp", accept: "application/sdp" },
         body: pc.localDescription.sdp
       });
       if (!response.ok) throw new Error(whepError(response.status));
 
-      context.sessionUrl = response.headers.get("location");
+      context.sessionUrl = resolveWhepSessionUrl(response.headers.get("location"), url);
       flushWebRtcIceCandidates(context);
       const answer = await response.text();
       await pc.setRemoteDescription({ type: "answer", sdp: answer });
@@ -3211,7 +3212,23 @@
   }
 
   function whepUrl() {
-    return withPlaybackToken(`/${encodeURIComponent(state.cameraName)}/whep/`);
+    const path = `/${encodeURIComponent(state.cameraName)}/whep/`;
+    return withPlaybackToken(joinWhepExternalBaseUrl(path));
+  }
+
+  function joinWhepExternalBaseUrl(path) {
+    const value = state.playbackInfo?.webrtc?.externalBaseUrl;
+    const base = typeof value === "string" ? value.trim().replace(/\/+$/, "") : "";
+    return base ? `${base}${path}` : path;
+  }
+
+  function resolveWhepSessionUrl(location, requestUrl) {
+    if (!location) return null;
+    try {
+      return new URL(location, requestUrl || window.location.href).toString();
+    } catch (_error) {
+      return location;
+    }
   }
 
   function handleWebRtcIceCandidate(context, candidate) {

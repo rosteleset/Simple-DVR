@@ -66,6 +66,7 @@
     archiveStaleRestartEnabled: "boolean",
     archiveStaleRestartAfterSeconds: "integer",
     authBackendUrl: "optional-string",
+    whepExternalBaseUrl: "optional-string",
     webrtcUdpPortRange: "optional-string",
     metricsAuthMode: "string",
     metricsBearerToken: "optional-password",
@@ -6651,7 +6652,7 @@
       if (!response.ok) {
         throw new Error(whepError(response.status));
       }
-      context.sessionUrl = response.headers.get("location");
+      context.sessionUrl = resolveWhepSessionUrl(response.headers.get("location"), url);
       flushWebRtcIceCandidates(context);
       const answer = await response.text();
       await pc.setRemoteDescription({ type: "answer", sdp: answer });
@@ -6664,7 +6665,22 @@
 
   function whepUrl(stream) {
     const path = `/${encodeURIComponent(stream.name)}/whep/`;
-    return withPlaybackAuth(path, stream);
+    return withPlaybackAuth(joinWhepExternalBaseUrl(path), stream);
+  }
+
+  function joinWhepExternalBaseUrl(path) {
+    const value = state.serverConfig?.whepExternalBaseUrl;
+    const base = typeof value === "string" ? value.trim().replace(/\/+$/, "") : "";
+    return base ? `${base}${path}` : path;
+  }
+
+  function resolveWhepSessionUrl(location, requestUrl) {
+    if (!location) return null;
+    try {
+      return new URL(location, requestUrl || window.location.href).toString();
+    } catch (_error) {
+      return location;
+    }
   }
 
   function handleWebRtcIceCandidate(context, candidate) {

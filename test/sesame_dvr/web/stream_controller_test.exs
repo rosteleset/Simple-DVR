@@ -1619,6 +1619,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "previewJpegScale" => "320p",
              "previewMaxConcurrency" => 1,
              "segmentDuration" => 4,
+             "whepExternalBaseUrl" => nil,
              "webrtcUdpPortRange" => nil
            } = Jason.decode!(show_conn.resp_body)
 
@@ -1642,6 +1643,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
           "previewMaxConcurrency" => 4,
           "segmentDuration" => 6.5,
           "previewEnabled" => false,
+          "whepExternalBaseUrl" => "https://whep.example.test/dvr",
           "webrtcUdpPortRange" => "40000-40100"
         })
       )
@@ -1664,6 +1666,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "previewMaxConcurrency" => 4,
              "segmentDuration" => 6.5,
              "previewEnabled" => false,
+             "whepExternalBaseUrl" => "https://whep.example.test/dvr",
              "webrtcUdpPortRange" => "40000-40100"
            } = Jason.decode!(update_conn.resp_body)
 
@@ -1676,6 +1679,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert Store.get().preview_max_concurrency == 4
     assert Store.get().segment_duration == 6.5
     assert Store.get().preview_enabled == false
+    assert Store.get().whep_external_base_url == "https://whep.example.test/dvr"
     assert Store.get().webrtc_udp_port_range == {40_000, 40_100}
 
     persisted = config_path |> File.read!() |> Jason.decode!()
@@ -1696,6 +1700,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert persisted["previewMaxConcurrency"] == 4
     assert persisted["segmentDuration"] == 6.5
     assert persisted["previewEnabled"] == false
+    assert persisted["whepExternalBaseUrl"] == "https://whep.example.test/dvr"
     assert persisted["webrtcUdpPortRange"] == "40000-40100"
     refute Map.has_key?(persisted, legacy_key("MirrorEnabled"))
     refute Map.has_key?(persisted, legacy_key("PruneMirroredLegacyEnabled"))

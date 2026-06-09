@@ -669,6 +669,7 @@ defmodule SesameDvr.Config.LoaderTest do
         "archiveStaleRestartEnabled" => false,
         "archiveStaleRestartAfterSeconds" => 180,
         "authBackendUrl" => "https://auth.example.test/play",
+        "whepExternalBaseUrl" => "https://whep.example.test/dvr",
         "webrtcUdpPortRange" => "40000-40100",
         "onvifDevices" => [
           %{
@@ -755,6 +756,7 @@ defmodule SesameDvr.Config.LoaderTest do
     assert config.archive_stale_restart_enabled == false
     assert config.archive_stale_restart_after_seconds == 180
     assert config.auth_backend_url == "https://auth.example.test/play"
+    assert config.whep_external_base_url == "https://whep.example.test/dvr"
     assert config.webrtc_udp_port_range == {40_000, 40_100}
 
     assert [
