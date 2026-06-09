@@ -231,6 +231,29 @@ defmodule SesameDvr.RuntimeTuning do
       apply: :app_env
     },
     %{
+      key: "retention_catalog_startup_warmup_enabled",
+      label: "Startup catalog warmup",
+      type: :boolean,
+      default: false,
+      apply: :app_env
+    },
+    %{
+      key: "retention_catalog_startup_warmup_max_concurrency",
+      label: "Startup warmup concurrency",
+      type: :integer,
+      min: 1,
+      default: 4,
+      apply: :app_env
+    },
+    %{
+      key: "retention_catalog_startup_warmup_timeout_ms",
+      label: "Startup warmup timeout, ms",
+      type: :integer,
+      min: 0,
+      default: 0,
+      apply: :app_env
+    },
+    %{
       key: "retention_volume_pressure_headroom_percent",
       label: "Volume pressure headroom, %",
       type: :number,
@@ -673,6 +696,12 @@ defmodule SesameDvr.RuntimeTuning do
       "TTL volume/hour catalog cache entries в retention cleaner. Больше TTL снижает disk/index reads между ticks.",
     "retentionScheduler.retention_catalog_camera_cache_ttl_ms" =>
       "TTL camera-level retention catalog cache. Увеличение снижает повторные чтения CameraIndex/HourIndex для retention.",
+    "retentionScheduler.retention_catalog_startup_warmup_enabled" =>
+      "Перед запуском потоков записи прогревает retention catalog workset cache из VolumeIndex/CameraIndex. HTTP уже стартует, но SesameDvr.Boot ждёт окончания warmup.",
+    "retentionScheduler.retention_catalog_startup_warmup_max_concurrency" =>
+      "Сколько CameraIndex worksets читать параллельно во время startup warmup. Больше значение быстрее прогревает cache, но сильнее грузит metadata IO на старте.",
+    "retentionScheduler.retention_catalog_startup_warmup_timeout_ms" =>
+      "Timeout одной операции чтения CameraIndex во время startup warmup. Значение 0 ждёт без ограничения.",
     "retentionScheduler.retention_volume_pressure_headroom_percent" =>
       "Запас ниже observed max volume usage при расчете pressure cutoff. Больше значение делает pressure retention агрессивнее.",
     "retentionScheduler.retention_volume_pressure_min_percent" =>

@@ -949,6 +949,68 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert second_stats.estimatedSavedMsTotal >= 0
   end
 
+  test "warms retention catalog camera worksets from indexes before cleanup", %{
+    dvr_root: dvr_root
+  } do
+    old_catalog_ttl = Application.get_env(:sesame_dvr, :retention_catalog_cache_ttl_ms)
+    old_camera_ttl = Application.get_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms)
+
+    Application.put_env(:sesame_dvr, :retention_catalog_cache_ttl_ms, 300_000)
+    Application.put_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms, 300_000)
+
+    on_exit(fn ->
+      restore_app_env(:retention_catalog_cache_ttl_ms, old_catalog_ttl)
+      restore_app_env(:retention_catalog_camera_cache_ttl_ms, old_camera_ttl)
+    end)
+
+    volume = %Volume{id: "archive-warmup", root: Path.join(dvr_root, "volume-warmup")}
+
+    cameras =
+      for idx <- 1..2 do
+        %Camera{
+          name: "cam-warmup-#{idx}",
+          source: "rtsp://example.invalid/#{idx}",
+          retention_days: "180m"
+        }
+      end
+
+    config = storage_config(volume, cameras)
+    segments_root = Path.join(volume.root, "segments")
+
+    Enum.each(cameras, fn camera ->
+      _segment = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:31:00Z])
+    end)
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+    assert :ok = Cleaner.clear_retention_catalog_cache(volume)
+    assert retention_catalog_known_camera_cache_names(volume) == []
+    assert retention_catalog_camera_workset_names(volume) == []
+
+    report = Cleaner.warm_retention_catalog_cache(config, max_concurrency: 2)
+
+    assert %{
+             enabled: true,
+             volumes: 1,
+             volumeErrors: 0,
+             cameras: 2,
+             loadedCameras: 2,
+             failedCameras: 0
+           } = report
+
+    assert report.hours >= 2
+
+    assert retention_catalog_known_camera_cache_names(volume) ==
+             Enum.map(cameras, & &1.name)
+
+    assert retention_catalog_camera_workset_names(volume) ==
+             Enum.map(cameras, & &1.name)
+
+    stats = Cleaner.retention_catalog_cache_stats()
+    assert stats.loadOk >= 2
+    assert stats.knownCameraEntries >= 2
+    assert stats.cameraEntries >= 2
+  end
+
   test "limits retention catalog cache bytes by pruning changed hour entries", %{
     dvr_root: dvr_root
   } do

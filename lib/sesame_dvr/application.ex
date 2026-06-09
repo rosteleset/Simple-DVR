@@ -116,6 +116,7 @@ defmodule SesameDvr.Application do
   defp dvr_runtime_children do
     [
       web_child(),
+      retention_catalog_warmup_child(),
       {SesameDvr.Boot, []},
       {SesameDvr.Camera.RuntimeReconciler, []},
       {SesameDvr.Failover.BackupTrigger, []},
@@ -147,6 +148,14 @@ defmodule SesameDvr.Application do
   defp retention_scheduler_child do
     if retention_scheduler_enabled?() do
       {SesameDvr.Retention.Scheduler, []}
+    else
+      nil
+    end
+  end
+
+  defp retention_catalog_warmup_child do
+    if SesameDvr.Retention.CatalogWarmup.enabled?() do
+      {SesameDvr.Retention.CatalogWarmup, []}
     else
       nil
     end

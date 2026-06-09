@@ -13,6 +13,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.ArchiveTargetBroker
   alias SesameDvr.Ingest.PushSessionRegistry
+  alias SesameDvr.Retention.CatalogWarmup, as: RetentionCatalogWarmup
   alias SesameDvr.Retention.Cleaner, as: RetentionCleaner
   alias SesameDvr.Retention.DeleteQueue, as: RetentionDeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue, as: RetentionIndexMutationQueue
@@ -279,6 +280,7 @@ defmodule SesameDvr.SystemMetrics do
     RetentionScheduler.metrics()
     |> Map.put(:deleteQueue, RetentionDeleteQueue.stats(@retention_queue_snapshot_timeout_ms))
     |> Map.put(:catalogCache, RetentionCleaner.retention_catalog_cache_stats())
+    |> Map.put(:catalogWarmup, RetentionCatalogWarmup.stats())
     |> Map.put(
       :indexMutationQueue,
       RetentionIndexMutationQueue.stats(

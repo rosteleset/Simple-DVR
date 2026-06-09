@@ -61,6 +61,27 @@ defmodule SesameDvr.Retention.Cleaner do
   @default_retention_filesystem_fallback_enabled true
   @default_retention_directory_delete_queue_limit 2_048
 
+  def warm_retention_catalog_cache(%Config{} = config, opts \\ []) when is_list(opts) do
+    started_at_ms = System.monotonic_time(:millisecond)
+
+    if retention_catalog_lookup_enabled?(opts) do
+      do_warm_retention_catalog_cache(config, opts, started_at_ms)
+    else
+      %{
+        enabled: false,
+        reason: :retention_catalog_lookup_disabled,
+        volumes: 0,
+        volumeErrors: 0,
+        cameras: 0,
+        loadedCameras: 0,
+        skippedCameras: 0,
+        failedCameras: 0,
+        hours: 0,
+        elapsedMs: elapsed_millisecond_clock_ms(started_at_ms)
+      }
+    end
+  end
+
   def cleanup(dvr_root, cameras) when is_binary(dvr_root) and is_list(cameras) do
     cleanup(dvr_root, cameras, System.system_time(:millisecond))
   end
@@ -891,6 +912,134 @@ defmodule SesameDvr.Retention.Cleaner do
     else
       %{}
     end
+  end
+
+  defp do_warm_retention_catalog_cache(%Config{} = config, opts, started_at_ms) do
+    camera_ttl_ms = retention_catalog_camera_cache_ttl_ms()
+
+    volumes =
+      config
+      |> Config.storage_volumes()
+      |> Enum.filter(&Map.get(&1, :enabled, true))
+
+    loaded_volumes =
+      Enum.map(volumes, &warm_retention_catalog_volume(&1, camera_ttl_ms))
+
+    {volume_ok, volume_errors, camera_targets} =
+      Enum.reduce(loaded_volumes, {0, 0, []}, fn
+        {:ok, volume, catalog, cameras}, {ok, errors, targets} ->
+          camera_targets =
+            Enum.reduce(cameras, targets, fn {camera_name, _summary}, acc ->
+              [{volume, catalog, camera_name} | acc]
+            end)
+
+          {ok + 1, errors, camera_targets}
+
+        {:error, _volume, _reason}, {ok, errors, targets} ->
+          {ok, errors + 1, targets}
+      end)
+
+    camera_report =
+      if camera_ttl_ms <= 0 do
+        %{
+          cameras: length(camera_targets),
+          loadedCameras: 0,
+          skippedCameras: length(camera_targets),
+          failedCameras: 0,
+          hours: 0
+        }
+      else
+        warm_retention_catalog_cameras(
+          Enum.reverse(camera_targets),
+          max_concurrency: Keyword.get(opts, :max_concurrency, 4),
+          timeout_ms: Keyword.get(opts, :timeout_ms, 0)
+        )
+      end
+
+    %{
+      enabled: true,
+      volumes: volume_ok,
+      volumeErrors: volume_errors,
+      cameras: camera_report.cameras,
+      loadedCameras: camera_report.loadedCameras,
+      skippedCameras: camera_report.skippedCameras,
+      failedCameras: camera_report.failedCameras,
+      hours: camera_report.hours,
+      elapsedMs: elapsed_millisecond_clock_ms(started_at_ms)
+    }
+  end
+
+  defp warm_retention_catalog_volume(volume, camera_ttl_ms) do
+    case load_retention_catalog(volume, camera_ttl_ms) do
+      {:ok, catalog, cameras} when is_map(cameras) ->
+        {:ok, volume, catalog, cameras}
+
+      :error ->
+        {:error, volume, :volume_index_unavailable}
+    end
+  rescue
+    error -> {:error, volume, Exception.message(error)}
+  catch
+    kind, reason -> {:error, volume, {kind, reason}}
+  end
+
+  defp warm_retention_catalog_cameras([], _opts) do
+    %{cameras: 0, loadedCameras: 0, skippedCameras: 0, failedCameras: 0, hours: 0}
+  end
+
+  defp warm_retention_catalog_cameras(targets, opts) when is_list(targets) do
+    concurrency =
+      opts
+      |> Keyword.get(:max_concurrency, 4)
+      |> normalize_positive_int(4)
+
+    timeout =
+      case Keyword.get(opts, :timeout_ms, 0) do
+        value when is_integer(value) and value > 0 -> value
+        _other -> :infinity
+      end
+
+    targets
+    |> Task.async_stream(&warm_retention_catalog_camera/1,
+      max_concurrency: concurrency,
+      timeout: timeout,
+      on_timeout: :kill_task,
+      ordered: false
+    )
+    |> Enum.reduce(
+      %{
+        cameras: length(targets),
+        loadedCameras: 0,
+        skippedCameras: 0,
+        failedCameras: 0,
+        hours: 0
+      },
+      fn
+        {:ok, {:ok, hour_count}}, report ->
+          %{
+            report
+            | loadedCameras: report.loadedCameras + 1,
+              hours: report.hours + hour_count
+          }
+
+        {:ok, :missing}, report ->
+          %{report | failedCameras: report.failedCameras + 1}
+
+        {:exit, _reason}, report ->
+          %{report | failedCameras: report.failedCameras + 1}
+      end
+    )
+  end
+
+  defp warm_retention_catalog_camera({volume, catalog, camera_name}) do
+    case load_retention_catalog_camera_workset_hours(catalog, volume, camera_name, MapSet.new()) do
+      hours when is_map(hours) -> {:ok, map_size(hours)}
+      _other -> :missing
+    end
+  rescue
+    _error -> :missing
+  catch
+    _kind, _reason -> :missing
   end
 
   defp retention_catalog_lookup_enabled?(opts) do
@@ -3632,6 +3781,13 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp retention_catalog(volume, camera_ttl_ms) do
+    case load_retention_catalog(volume, camera_ttl_ms) do
+      {:ok, catalog, _cameras} -> {:ok, catalog}
+      :error -> :error
+    end
+  end
+
+  defp load_retention_catalog(volume, camera_ttl_ms) do
     table = ensure_retention_catalog_cache_table()
     key = retention_catalog_change_key(volume)
 
@@ -3649,11 +3805,15 @@ defmodule SesameDvr.Retention.Cleaner do
 
         :ets.insert(table, {retention_catalog_meta_key(key), System.monotonic_time(:millisecond)})
 
-        {:ok, retention_catalog_handle(key, volume, camera_ttl_ms)}
+        {:ok, retention_catalog_handle(key, volume, camera_ttl_ms), cameras}
 
       :error ->
         :error
     end
+  end
+
+  defp elapsed_millisecond_clock_ms(started_at_ms) when is_integer(started_at_ms) do
+    max(System.monotonic_time(:millisecond) - started_at_ms, 0)
   end
 
   defp clear_retention_catalog_cache(table, key, drop_worksets?) do
