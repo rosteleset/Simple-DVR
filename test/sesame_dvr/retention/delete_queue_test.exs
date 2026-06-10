@@ -195,6 +195,48 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     send(worker_pid, :finish_delete)
   end
 
+  test "flush waits through async workers without blocking queue stats" do
+    parent = self()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_async_flush_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_workers: 1,
+         max_tasks_per_worker: 1,
+         delete_fun: fn task ->
+           send(parent, {:delete_started, self(), task})
+
+           receive do
+             :finish_delete ->
+               {:ok, %{files: 1, dirs: 0, bytes: 0, missing_files: 0, missing_dirs: 0}}
+           after
+             5_000 ->
+               {:ok, %{files: 1, dirs: 0, bytes: 0, missing_files: 0, missing_dirs: 0}}
+           end
+         end}
+      )
+
+    path = Path.join(root, "volume-a/segments/cam-a/2026/06/08/01/segment.fmp4")
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: path, bytes: 10}})
+
+    flush_task = Task.async(fn -> GenServer.call(pid, :flush, 5_000) end)
+    assert_receive {:delete_started, worker_pid, %{type: :file, path: ^path}}, 1_000
+
+    # Flush is allowed to wait for the worker, but it must not delete inside the
+    # GenServer itself. Keeping the server responsive lets update diagnostics and
+    # delete_done messages make progress while a physical unlink is still active.
+    assert %{pending: 1, activeDeleteTasks: 1} = GenServer.call(pid, :stats, 500)
+    refute Task.yield(flush_task, 100)
+
+    send(worker_pid, :finish_delete)
+    assert Task.await(flush_task, 5_000) == :ok
+  end
+
   test "tracks logical enqueue counters without double-counting duplicate tasks" do
     pid =
       start_supervised!(

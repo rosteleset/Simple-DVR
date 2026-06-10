@@ -328,16 +328,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   def handle_call(:flush, from, state) do
     if state.enabled do
-      {reply, state} =
+      state =
         state
         |> cancel_timer()
-        |> drain_all()
+        |> Map.put(:drain_budget, flush_drain_budget(state))
+        |> dispatch_workers()
 
       cond do
-        reply != :ok ->
-          {:reply, reply, state}
-
-        map_size(state.inflight) == 0 ->
+        map_size(state.tasks) == 0 and map_size(state.inflight) == 0 ->
           {reply, state} = flush_pending_index_feedback(state)
           {:reply, reply, state}
 
@@ -1039,38 +1037,15 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp merge_bytes(_left, right), do: right
 
-  defp drain_all(state) do
-    # Synchronous flush is an operator/test escape hatch: it should drain the
-    # current backlog regardless of the periodic batch cap, but it must not
-    # rewrite the steady-state limit used by background retention drains.
-    max_ops_per_drain = state.max_ops_per_drain
-    max_dirs_per_drain = state.max_dirs_per_drain
-
-    state = %{
-      state
-      | max_ops_per_drain: max(map_size(state.tasks), 1),
-        max_dirs_per_drain: max(pending_dir_count(state), 1)
+  defp flush_drain_budget(state) do
+    # Flush must not delete files synchronously inside this GenServer. Doing so
+    # blocks :delete_done messages from already-running workers and can leave an
+    # update drain waiting on stale active tasks. Give the normal async workers
+    # enough budget for the current backlog and reply from maybe_reply_flush_waiters/1.
+    %{
+      ops: max(map_size(state.tasks), 1),
+      dirs: max(pending_dir_count(state), 1)
     }
-
-    case drain_once(state) do
-      {:ok, state} ->
-        state = restore_drain_limits(state, max_ops_per_drain, max_dirs_per_drain)
-
-        if map_size(state.tasks) == 0, do: {:ok, state}, else: drain_all(state)
-
-      {{:error, _reason} = error, state} ->
-        state = restore_drain_limits(state, max_ops_per_drain, max_dirs_per_drain)
-        {error, state}
-    end
-  end
-
-  defp drain_once(state) do
-    drain_next(
-      state,
-      %{ops: state.max_ops_per_drain, dirs: state.max_dirs_per_drain},
-      System.monotonic_time(:millisecond),
-      :ok
-    )
   end
 
   defp dispatch_workers(state) do
@@ -1521,47 +1496,6 @@ defmodule SesameDvr.Retention.DeleteQueue do
     kind, reason -> {{:error, {kind, reason}}, state}
   end
 
-  defp drain_next(state, %{ops: remaining}, _started_ms, reply) when remaining <= 0,
-    do: {reply, state}
-
-  defp drain_next(state, budget, started_ms, reply) do
-    if drain_time_exhausted?(started_ms, state.max_drain_ms) do
-      {reply, state}
-    else
-      case pop_task(state) do
-        {:empty, state} ->
-          {reply, state}
-
-        {task, state} ->
-          if dir_budget_exhausted?(task, budget) do
-            {reply, put_front_task(state, task)}
-          else
-            case delete_task(task) do
-              {:ok, counters} ->
-                state = apply_successful_delete(state, task, counters)
-                drain_next(state, consume_budget(task, budget), started_ms, :ok)
-
-              {:error, reason} ->
-                Logger.warning(
-                  "retention delete queue failed path=#{task.path} reason=#{inspect(reason)}"
-                )
-
-                state =
-                  state
-                  |> Map.update!(:failures, &(&1 + 1))
-                  |> enqueue_task(task)
-
-                {{:error, reason}, state}
-            end
-          end
-      end
-    end
-  end
-
-  defp restore_drain_limits(state, max_ops_per_drain, max_dirs_per_drain) do
-    %{state | max_ops_per_drain: max_ops_per_drain, max_dirs_per_drain: max_dirs_per_drain}
-  end
-
   defp dir_budget_exhausted?(%{type: :dir}, %{dirs: remaining}) when remaining <= 0, do: true
   defp dir_budget_exhausted?(_task, _budget), do: false
 
@@ -1678,25 +1612,6 @@ defmodule SesameDvr.Retention.DeleteQueue do
               |> remove_queued_task_key(key)
 
             {task, state}
-        end
-    end
-  end
-
-  defp pop_task(state) do
-    case pop_volume_key(state, MapSet.new()) do
-      {:empty, state} ->
-        {:empty, state}
-
-      {:blocked, state} ->
-        {:empty, state}
-
-      {volume_key, state} ->
-        case pop_task_from_volume(state, volume_key) do
-          {:empty, state} ->
-            pop_task(state)
-
-          {task, state} ->
-            {task, enqueue_volume_if_pending(state, volume_key)}
         end
     end
   end
@@ -1966,18 +1881,6 @@ defmodule SesameDvr.Retention.DeleteQueue do
     queued_dir_count(state)
   end
 
-  defp drain_time_exhausted?(_started_ms, max_drain_ms)
-       when not is_integer(max_drain_ms) or max_drain_ms <= 0 do
-    false
-  end
-
-  defp drain_time_exhausted?(started_ms, max_drain_ms) do
-    # Retention may enqueue thousands of physical deletes at once. Cap each
-    # background drain window so cleanup frees space steadily without occupying
-    # the filesystem metadata path continuously while ingest is writing.
-    System.monotonic_time(:millisecond) - started_ms >= max_drain_ms
-  end
-
   defp inflight_volume_keys(state) do
     state.inflight
     |> Enum.reduce(MapSet.new(), fn {_ref, {task, _monitor_ref}}, acc ->
@@ -2232,12 +2135,6 @@ defmodule SesameDvr.Retention.DeleteQueue do
               end)
               |> Map.new()
 
-            tasks
-            |> Enum.reduce(0, fn task, acc ->
-              acc + file_bytes(task.path, Map.get(task, :bytes))
-            end)
-            |> DiskFlowMetrics.record_deleted_bytes()
-
             {:ok, counters}
 
           {output, status} ->
@@ -2278,12 +2175,6 @@ defmodule SesameDvr.Retention.DeleteQueue do
               end)
               |> Map.new()
 
-            tasks
-            |> Enum.reduce(0, fn task, acc ->
-              acc + file_bytes(task.path, Map.get(task, :bytes))
-            end)
-            |> DiskFlowMetrics.record_deleted_bytes()
-
             {:ok, counters}
 
           {output, status} ->
@@ -2317,7 +2208,6 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
     case RawFileIO.rm(path, delete_io_opts(:delete_file, task)) do
       :ok ->
-        DiskFlowMetrics.record_deleted_bytes(bytes)
         {:ok, %{files: 1, dirs: 0, bytes: bytes, missing_files: 0, missing_dirs: 0}}
 
       {:error, :enoent} ->
@@ -2336,8 +2226,6 @@ defmodule SesameDvr.Retention.DeleteQueue do
         {:ok, %{files: 0, dirs: 0, bytes: 0, missing_files: 0, missing_dirs: 1}}
 
       :ok ->
-        DiskFlowMetrics.record_deleted_bytes(bytes)
-
         {:ok,
          %{
            files: 0,
@@ -2613,6 +2501,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
     missing_dirs = Map.get(counters, :missing_dirs, 0)
     unknown_size_dirs = if unknown_size_dir_delete?(task, dirs), do: dirs, else: 0
     deleted_hours = if hour_dir_delete?(task, dirs, state), do: dirs, else: 0
+
+    if files > 0 or dirs > 0 do
+      # Physical delete bytes are recorded at result-application time, not in
+      # worker helpers. Flush and background drains share this path; centralizing
+      # here avoids double-counting batched `rm -f` / `rm -rf` worker results.
+      DiskFlowMetrics.record_deleted_bytes(bytes)
+    end
 
     %{
       state

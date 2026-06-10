@@ -1195,7 +1195,8 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert :ok = DeleteQueue.flush()
     after_delete = DeleteQueue.stats()
-    assert after_delete.missingDirs > before_delete.missingDirs
+    assert after_delete.deletedDirs > before_delete.deletedDirs
+    assert after_delete.missingDirIndexEnqueues > before_delete.missingDirIndexEnqueues
 
     assert :ok = CameraIndexMaterializer.flush()
 
