@@ -13,6 +13,15 @@ defmodule SesameDvr.DiskIoSchedulerTest do
              )
   end
 
+  test "routes background archive-volume lanes through the native gateway class" do
+    assert DiskIoScheduler.native_gateway_class_for_test(:archive_index_hour) == :index_write
+    assert DiskIoScheduler.native_gateway_class_for_test(:delete_file) == :delete_file
+    assert DiskIoScheduler.native_gateway_class_for_test(:delete_dir) == :delete_dir
+
+    assert DiskIoScheduler.native_gateway_class_for_test(:timelapse) == :repair_background
+    assert DiskIoScheduler.native_gateway_class_for_test(:preview) == :repair_background
+  end
+
   test "stats reads the cached production snapshot without calling the scheduler" do
     pid = ensure_default_scheduler_started()
 

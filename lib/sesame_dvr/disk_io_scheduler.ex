@@ -31,6 +31,11 @@ defmodule SesameDvr.DiskIoScheduler do
     delete_dir: :delete_dir
   }
 
+  @native_gateway_background_lanes [
+    :timelapse,
+    :preview
+  ]
+
   @unthrottled_pressure %{
     archive_pressure_max_active: :infinity,
     archive_pressure_max_per_volume: :infinity
@@ -431,6 +436,12 @@ defmodule SesameDvr.DiskIoScheduler do
   end
 
   defp native_gateway_class(lane) when lane in @native_gateway_index_lanes, do: :index_write
+  # Preview and timelapse are low-priority background storage work, but they
+  # still touch the same archive volumes. Route them through the shared native
+  # gate so they cannot bypass archive-write pressure under full ingest load.
+  defp native_gateway_class(lane) when lane in @native_gateway_background_lanes,
+    do: :repair_background
+
   defp native_gateway_class(lane), do: Map.get(@native_gateway_delete_lanes, lane)
 
   defp native_gateway_volume_id({:volume, id, _root}) when is_binary(id), do: id
@@ -1394,4 +1405,8 @@ defmodule SesameDvr.DiskIoScheduler do
   end
 
   defp monotonic_ms, do: System.monotonic_time(:millisecond)
+
+  if Code.ensure_loaded?(Mix) and function_exported?(Mix, :env, 0) and Mix.env() == :test do
+    def native_gateway_class_for_test(lane), do: native_gateway_class(lane)
+  end
 end

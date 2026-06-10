@@ -265,12 +265,17 @@ systemctl is-active irqbalance
     не скрывала materializer/delete work ещё до входа в `NativeIoGateway`;
   - retention `delete_file`/`delete_dir` lanes также должны брать native gateway
     permit через тот же adapter. Это не делает удаление native-реализацией:
-    `rm`/`rm_rf` остаются прежними, но больше не обходят общий pressure gate.
+    `rm`/`rm_rf` остаются прежними, но больше не обходят общий pressure gate;
+  - preview/timelapse file operations идут через `DiskIoScheduler` с BEAM-side
+    lanes `:preview`/`:timelapse`, а adapter отправляет их в native class
+    `repair_background`. Это сохраняет низкий приоритет background работы и
+    одновременно не даёт ей конкурировать с ingest write в обход gateway.
   - В runtime tuning/env доступны лимиты `NativeIoGateway`
     (`global/per-volume active`, `global/per-volume queued`,
     `global/per-volume queued bytes`, `global/per-volume inflight bytes`) и
     веса классов `archive_write`, `archive_commit`, `index_write`,
-    `delete_file`, `delete_dir`, `repair_background`.
+    `delete_file`, `delete_dir`, `repair_background`. Последний class также
+    покрывает preview/timelapse background file operations.
   - В runtime tuning/env доступны и BEAM-side лимиты `DiskIoScheduler`:
     `enabled`, `global/per-volume active`, а также `weight`,
     `max_active`, `max_per_volume` для основных lanes

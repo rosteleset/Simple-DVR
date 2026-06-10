@@ -49,11 +49,11 @@ Runtime tuning нужен для аккуратной настройки жив�
 | `native_io_gateway_index_write_weight` | `3` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT` | Вес index writes и materializer IO. Увеличение ускоряет CameraIndex/VolumeIndex при ingest pressure. |
 | `native_io_gateway_delete_file_weight` | `2` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT` | Вес удаления отдельных файлов в общем gateway. |
 | `native_io_gateway_delete_dir_weight` | `1` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT` | Вес удаления директорий в общем gateway. |
-| `native_io_gateway_repair_background_weight` | `1` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT` | Вес repair/background IO в общем gateway. |
+| `native_io_gateway_repair_background_weight` | `1` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT` | Вес низкоприоритетного background IO в общем gateway: repair, preview и timelapse файловые операции. |
 
 ## Disk IO Scheduler lanes
 
-`DiskIoScheduler` остаётся BEAM-side adapter'ом перед `NativeIoGateway` для index/materializer/delete/repair операций. Его `priority` больше не является strict ordering для очереди: scheduler выбирает следующий grantable waiter по weighted grant counter, а `priority` используется только как tie-breaker. Иначе непрерывная `archive_index_hour` или retention lane могла бы скрывать CameraIndex/VolumeIndex materializers ещё до того, как они попадут в общий native gateway.
+`DiskIoScheduler` остаётся BEAM-side adapter'ом перед `NativeIoGateway` для index/materializer/delete/background операций. Preview и timelapse проходят в native gateway как `repair_background`: они остаются низкоприоритетными, но больше не обходят общий archive-write pressure gate. `priority` больше не является strict ordering для очереди: scheduler выбирает следующий grantable waiter по weighted grant counter, а `priority` используется только как tie-breaker. Иначе непрерывная `archive_index_hour` или retention lane могла бы скрывать CameraIndex/VolumeIndex materializers ещё до того, как они попадут в общий native gateway.
 
 В UI секция `Disk IO Scheduler` показывает глобальные лимиты scheduler-а и
 основные lanes, которые конкурируют во время ingest/retention pressure. Для
