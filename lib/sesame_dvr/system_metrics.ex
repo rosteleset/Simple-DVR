@@ -329,17 +329,17 @@ defmodule SesameDvr.SystemMetrics do
     elapsed_seconds = max((now_ms - previous_ms) / 1_000, 0.001)
 
     snapshot
-    |> Map.update(:classes, [], fn classes ->
+    |> native_gateway_update(:classes, [], fn classes ->
       enrich_native_io_gateway_class_rates(
         classes,
-        map_by_key(Map.get(previous, :classes), :class),
+        map_by_key(native_gateway_get(previous, :classes), :class),
         elapsed_seconds
       )
     end)
-    |> Map.update(:volumes, [], fn volumes ->
+    |> native_gateway_update(:volumes, [], fn volumes ->
       enrich_native_io_gateway_volume_rates(
         volumes,
-        map_by_key(Map.get(previous, :volumes), :volumeId),
+        map_by_key(native_gateway_get(previous, :volumes), :volumeId),
         elapsed_seconds
       )
     end)
@@ -350,11 +350,12 @@ defmodule SesameDvr.SystemMetrics do
   defp enrich_native_io_gateway_volume_rates(volumes, previous_by_volume, elapsed_seconds)
        when is_list(volumes) do
     Enum.map(volumes, fn
-      %{volumeId: volume_id} = volume ->
+      %{} = volume ->
+        volume_id = native_gateway_get(volume, :volumeId)
         previous = Map.get(previous_by_volume, volume_id, %{})
-        previous_by_class = map_by_key(Map.get(previous, :classes), :class)
+        previous_by_class = map_by_key(native_gateway_get(previous, :classes), :class)
 
-        Map.update(volume, :classes, [], fn classes ->
+        native_gateway_update(volume, :classes, [], fn classes ->
           enrich_native_io_gateway_class_rates(classes, previous_by_class, elapsed_seconds)
         end)
 
@@ -369,7 +370,9 @@ defmodule SesameDvr.SystemMetrics do
   defp enrich_native_io_gateway_class_rates(classes, previous_by_class, elapsed_seconds)
        when is_list(classes) do
     Enum.map(classes, fn
-      %{class: class_name} = row ->
+      %{} = row ->
+        class_name = native_gateway_get(row, :class)
+
         native_io_gateway_class_rates(
           row,
           Map.get(previous_by_class, class_name, %{}),
@@ -437,13 +440,34 @@ defmodule SesameDvr.SystemMetrics do
 
   defp map_by_key(items, key) when is_list(items) do
     Map.new(items, fn
-      %{} = item -> {Map.get(item, key) || Map.get(item, Atom.to_string(key)), item}
+      %{} = item -> {native_gateway_get(item, key), item}
       other -> {nil, other}
     end)
     |> Map.delete(nil)
   end
 
   defp map_by_key(_items, _key), do: %{}
+
+  defp native_gateway_update(%{} = map, key, default, fun) when is_function(fun, 1) do
+    actual_key = native_gateway_key(map, key)
+    Map.put(map, actual_key, fun.(Map.get(map, actual_key, default)))
+  end
+
+  defp native_gateway_get(%{} = map, key) when is_atom(key) do
+    Map.get(map, key) || Map.get(map, Atom.to_string(key))
+  end
+
+  defp native_gateway_get(_map, _key), do: nil
+
+  defp native_gateway_key(%{} = map, key) when is_atom(key) do
+    string_key = Atom.to_string(key)
+
+    cond do
+      Map.has_key?(map, key) -> key
+      Map.has_key?(map, string_key) -> string_key
+      true -> key
+    end
+  end
 
   defp ns_counter_rate_ms(current, previous, key, elapsed_seconds) do
     case native_gateway_counter_rate(current, previous, key, elapsed_seconds) do
