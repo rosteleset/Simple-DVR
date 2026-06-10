@@ -254,6 +254,9 @@ systemctl is-active irqbalance
     больше не использует strict priority, а распределяет permits по весам:
     `archive_write` получает максимальную долю, но `archive_commit`,
     `index_write`, delete и repair/background не голодают бесконечно;
+    commit/rename учитывается как bounded metadata work, а не как полный размер
+    MP4-сегмента, чтобы несколько готовых сегментов не съедали весь data-write
+    byte budget;
   - BEAM index lanes (`archive_index_hour`, camera/volume materializers,
     `retention_index`) идут через `DiskIoScheduler` adapter в native gateway;
   - retention `delete_file`/`delete_dir` lanes также должны брать native gateway

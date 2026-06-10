@@ -29,6 +29,26 @@ Runtime tuning нужен для аккуратной настройки жив�
 | --- | ---: | --- | --- |
 | `debug_enabled` | `false` | `env`, `SESAME_DVR_DEBUG_ENABLED` | Включает расширенные debug diagnostics и подробные dashboard/profile секции. Использовать кратковременно: часть endpoint-ов собирает более детальные данные и может добавлять нагрузку на наблюдение. Не включает per-packet native stage CPU profiling; для него нужна отдельная явная переменная `SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED=1`. |
 
+## Native IO Gateway
+
+`NativeIoGateway` - общий pressure gate для storage hot path. Через него проходят direct archive writes, commit/rename, index writes/materializers, delete lanes и repair/background IO. Scheduler внутри gateway не использует strict priority: классы получают permits по весам, поэтому горячая запись архива может иметь самую большую долю, но commit/index/delete не должны голодать бесконечно.
+
+| Поле | Default | Применение | Назначение |
+| --- | ---: | --- | --- |
+| `native_io_gateway_enabled` | `false` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_ENABLED` | Включает общий native pressure gate. При выключении операции идут старым passthrough-путем без gateway backpressure. |
+| `native_io_gateway_global_max_active_writes` | `256` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_WRITES` | Глобальный лимит активных gateway permits. Меньше значение сглаживает storage pressure, но может зажать ingest. |
+| `native_io_gateway_volume_max_active_writes` | `32` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_WRITES` | Лимит активных gateway permits на один volume. Используется, чтобы один диск не получил слишком много параллельных операций. |
+| `native_io_gateway_global_max_queued` | `0` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED` | Глобальный лимит ожидающих permit requests. `0` означает без жесткого лимита очереди. |
+| `native_io_gateway_volume_max_queued` | `0` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED` | Лимит ожидающих permit requests на один volume. `0` отключает per-volume queue cap. |
+| `native_io_gateway_global_max_inflight_bytes` | `67108864` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES` | Глобальный byte-budget активных операций. `0` отключает byte-limit. |
+| `native_io_gateway_volume_max_inflight_bytes` | `8388608` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES` | Byte-budget активных операций на один volume. `0` отключает per-volume byte-limit. |
+| `native_io_gateway_archive_write_weight` | `16` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT` | Вес горячей записи packet data. Больше значение даёт archive writes большую долю permits при общей очереди. |
+| `native_io_gateway_archive_commit_weight` | `4` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT` | Вес commit/rename после закрытия сегмента. Слишком низкое значение увеличивает commit wait и задерживает видимость сегментов. |
+| `native_io_gateway_index_write_weight` | `3` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT` | Вес index writes и materializer IO. Увеличение ускоряет CameraIndex/VolumeIndex при ingest pressure. |
+| `native_io_gateway_delete_file_weight` | `2` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT` | Вес удаления отдельных файлов в общем gateway. |
+| `native_io_gateway_delete_dir_weight` | `1` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT` | Вес удаления директорий в общем gateway. |
+| `native_io_gateway_repair_background_weight` | `1` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT` | Вес repair/background IO в общем gateway. |
+
 ## Retention scheduler / cleaner
 
 Эта секция управляет планировщиком retention и логическим планированием удаления. Физическое удаление файлов выполняет отдельная `DeleteQueue`.

@@ -100,6 +100,10 @@ const NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT_DEFAULT: usize = 3;
 const NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT_DEFAULT: usize = 2;
 const NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT_DEFAULT: usize = 1;
 const NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_DEFAULT: usize = 1;
+// Archive commit covers bounded metadata work: MP4 header/timeline patching and
+// atomic rename. Accounting it as the full segment size makes a few pending
+// commits consume the whole data-write byte budget and stalls ingest under load.
+const NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_BYTES: usize = 64 * 1024;
 const DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV: &str =
     "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED";
 const RTSP_INPUT_OPTION_ENV_MAP: &[(&str, &str)] = &[
@@ -7863,9 +7867,7 @@ fn close_direct_archive_segment(
     add_elapsed_ns(&shared.stats.direct_write_trailer_ns, trailer_start);
     segment.output.flush();
 
-    let commit_bytes = fs::metadata(&segment.target.tmp_path)
-        .map(|metadata| metadata.len() as usize)
-        .unwrap_or(1);
+    let commit_bytes = native_io_gateway_archive_commit_bytes();
     let mut mp4_info;
 
     {
@@ -7934,6 +7936,10 @@ fn close_direct_archive_segment(
 
 fn should_discard_direct_archive_segment(shared: &SharedState) -> bool {
     shared.stop.load(Ordering::Relaxed) || input_watchdog_aborted(shared)
+}
+
+fn native_io_gateway_archive_commit_bytes() -> usize {
+    NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_BYTES
 }
 
 fn discard_direct_archive_segment(segment: DirectArchiveSegment) {
@@ -13422,6 +13428,15 @@ mod tests {
             4096,
             config
         ));
+    }
+
+    #[test]
+    fn native_io_gateway_archive_commit_uses_bounded_metadata_budget() {
+        let commit_bytes = native_io_gateway_archive_commit_bytes();
+
+        assert_eq!(commit_bytes, 64 * 1024);
+        assert!(commit_bytes < NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_DEFAULT);
+        assert!(commit_bytes < NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_DEFAULT);
     }
 
     #[test]
