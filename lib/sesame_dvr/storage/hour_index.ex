@@ -200,7 +200,7 @@ defmodule SesameDvr.Storage.HourIndex do
         |> exact_index_paths(hour_path)
 
       Keyword.get(opts, :load_writer_only, false) ->
-        [path(hour_path, opts)]
+        exact_index_paths([path(hour_path, opts)], hour_path)
 
       true ->
         index_paths(hour_path)

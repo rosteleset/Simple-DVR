@@ -644,6 +644,67 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "writer-only hidx load prefers hidx sibling before legacy term" do
+    HourIndexHidx.reset_metrics()
+
+    root = tmp_dir()
+    hour_key = "2026/05/09/15"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    first_ms = DateTime.to_unix(~U[2026-05-09 15:20:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+    first_filename = "#{first_ms}.fmp4"
+    second_filename = "#{second_ms}.fmp4"
+    File.write!(Path.join(hour_path, first_filename), "segment-1")
+
+    opts = [
+      hour_index_hidx_enabled: true,
+      hour_index_writer_id: "hdd01",
+      load_writer_only: true,
+      segment_duration: 4,
+      cache_loaded_index: false,
+      fingerprint_dir_stat: false,
+      fingerprint_samples: false,
+      validate_loaded_segments: false
+    ]
+
+    assert {:ok, first_index} =
+             HourIndex.upsert_segment(
+               "cam1",
+               hour_key,
+               hour_path,
+               %{filename: first_filename, unix_ms: first_ms, duration: 4.0},
+               opts
+             )
+
+    assert first_index.summary.count == 1
+    hidx_path = HourIndex.hidx_path(hour_path, opts)
+    term_path = HourIndex.path(hour_path, opts)
+    assert File.regular?(hidx_path)
+    refute File.exists?(term_path)
+
+    File.write!(Path.join(hour_path, second_filename), "segment-2")
+
+    assert {:ok, second_index} =
+             HourIndex.upsert_segment(
+               "cam1",
+               hour_key,
+               hour_path,
+               %{filename: second_filename, unix_ms: second_ms, duration: 4.0},
+               opts
+             )
+
+    assert Enum.map(second_index.segments, & &1.filename) == [first_filename, second_filename]
+
+    stats = HourIndexHidx.stats()
+    assert stats.append.count >= 1
+    assert stats.headerPatch.count >= 1
+    assert stats.rewrite.reasons.missingHidxFirstWrite.count >= 1
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "prefers hidx over a stale legacy term sibling" do
     root = tmp_dir()
     hour_key = "2026/05/09/14"
