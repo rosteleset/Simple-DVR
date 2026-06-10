@@ -4,6 +4,16 @@ defmodule SesameDvr.Storage.RawFileIOTest do
   alias SesameDvr.DiskIoScheduler
   alias SesameDvr.Storage.RawFileIO
 
+  setup do
+    old_enabled = RawFileIO.native_file_ops_enabled?()
+
+    on_exit(fn ->
+      RawFileIO.configure_native_file_ops(old_enabled)
+    end)
+
+    :ok
+  end
+
   test "optional io lane records raw write and rename through disk scheduler" do
     name = Module.concat(__MODULE__, "Scheduler#{System.unique_integer([:positive])}")
     root = Path.join(System.tmp_dir!(), "sms_raw_file_io_#{System.unique_integer([:positive])}")
@@ -92,6 +102,57 @@ defmodule SesameDvr.Storage.RawFileIOTest do
       assert dir_lane.completed == 2
       assert dir_lane.dirs == 2
       assert dir_lane.ops == 2
+    end)
+  end
+
+  test "native file ops backend keeps raw file operation contract" do
+    name = Module.concat(__MODULE__, "Native#{System.unique_integer([:positive])}")
+
+    root =
+      Path.join(System.tmp_dir!(), "sms_raw_file_native_#{System.unique_integer([:positive])}")
+
+    source = Path.join(root, "index.tmp")
+    target = Path.join(root, "index.term")
+    extra = Path.join(root, "extra.term")
+    tree_dir = Path.join(root, "tree")
+    volume = {:volume, "raw-file-native"}
+    opts = [scheduler: name, io_lane: :catalog_camera_index, io_volume: volume]
+
+    start_supervised!({DiskIoScheduler, name: name})
+    File.mkdir_p!(Path.join(tree_dir, "nested"))
+
+    on_exit(fn ->
+      File.rm_rf(root)
+    end)
+
+    RawFileIO.configure_native_file_ops(true)
+
+    assert :ok = RawFileIO.write(source, "pay", opts)
+    assert :ok = RawFileIO.append(source, "load", opts)
+    assert :ok = RawFileIO.rename(source, target, opts)
+    assert {:ok, "payload"} = RawFileIO.read(target)
+
+    assert :ok = RawFileIO.write(extra, "x", opts)
+    assert :ok = RawFileIO.rm(extra, scheduler: name, io_lane: :delete_file, io_volume: volume)
+    refute File.exists?(extra)
+
+    File.write!(Path.join(tree_dir, "nested/index.term"), "index")
+
+    assert :ok =
+             RawFileIO.rm_rf(tree_dir, scheduler: name, io_lane: :delete_dir, io_volume: volume)
+
+    refute File.exists?(tree_dir)
+
+    assert_wait_until(fn ->
+      stats = DiskIoScheduler.stats_for(name)
+      index_lane = Enum.find(stats.lanes, &(&1.lane == "catalog_camera_index"))
+      delete_file_lane = Enum.find(stats.lanes, &(&1.lane == "delete_file"))
+      delete_dir_lane = Enum.find(stats.lanes, &(&1.lane == "delete_dir"))
+
+      assert index_lane.completed == 4
+      assert index_lane.bytes == 8
+      assert delete_file_lane.completed == 1
+      assert delete_dir_lane.completed == 1
     end)
   end
 

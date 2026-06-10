@@ -6,7 +6,7 @@ use ffmpeg::{
 };
 use ffmpeg_next as ffmpeg;
 use once_cell::sync::Lazy;
-use rustler::types::binary::OwnedBinary;
+use rustler::types::binary::{Binary, OwnedBinary};
 use rustler::types::tuple;
 use rustler::{Atom, Encoder, Env, Error, LocalPid, NifResult, OwnedEnv, ResourceArc, Term};
 use sha2::{Digest, Sha256};
@@ -1054,6 +1054,19 @@ mod atoms {
         running,
         stopped,
         failed,
+        missing,
+        unsafe_path,
+        eacces,
+        eexist,
+        einval,
+        eisdir,
+        enoent,
+        enospc,
+        enotdir,
+        enotempty,
+        eperm,
+        exdev,
+        eio,
         base_decode_time,
         fragment_count,
         init_byterange,
@@ -2668,6 +2681,153 @@ fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         )?
         .map_put("classes", class_terms)?
         .map_put("volumes", volume_terms)
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_raw_file_write<'a>(
+    env: Env<'a>,
+    path: String,
+    payload: Binary<'a>,
+    append: bool,
+) -> NifResult<Term<'a>> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true);
+
+    if append {
+        options.append(true);
+    } else {
+        options.truncate(true);
+    }
+
+    let result = options
+        .open(path)
+        .and_then(|mut file| file.write_all(payload.as_slice()));
+
+    Ok(raw_file_io_result_term(env, result))
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_raw_file_rename<'a>(env: Env<'a>, source: String, target: String) -> NifResult<Term<'a>> {
+    Ok(raw_file_io_result_term(env, fs::rename(source, target)))
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_raw_file_rm<'a>(env: Env<'a>, path: String) -> NifResult<Term<'a>> {
+    Ok(raw_file_io_result_term(env, fs::remove_file(path)))
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_raw_file_rmdir<'a>(env: Env<'a>, path: String) -> NifResult<Term<'a>> {
+    Ok(raw_file_io_result_term(env, fs::remove_dir(path)))
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_raw_file_rm_rf<'a>(env: Env<'a>, path: String) -> NifResult<Term<'a>> {
+    Ok(raw_file_rm_rf_term(env, &path))
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_raw_file_rm_batch<'a>(
+    env: Env<'a>,
+    paths: Vec<String>,
+    recursive: bool,
+) -> NifResult<Term<'a>> {
+    for path in paths {
+        let result = if recursive {
+            raw_file_remove_tree(&path).map(|_status| ())
+        } else {
+            match fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error),
+            }
+        };
+
+        if let Err(error) = result {
+            return Ok((atoms::error(), (path, raw_file_error_atom(&error))).encode(env));
+        }
+    }
+
+    Ok(atoms::ok().encode(env))
+}
+
+fn raw_file_io_result_term<'a>(env: Env<'a>, result: std::io::Result<()>) -> Term<'a> {
+    match result {
+        Ok(()) => atoms::ok().encode(env),
+        Err(error) => (atoms::error(), raw_file_error_atom(&error)).encode(env),
+    }
+}
+
+fn raw_file_rm_rf_term<'a>(env: Env<'a>, path: &str) -> Term<'a> {
+    if raw_file_unsafe_path(path) {
+        return (atoms::error(), atoms::unsafe_path()).encode(env);
+    }
+
+    match raw_file_remove_tree(path) {
+        Ok(RawFileRemoveTreeStatus::Removed) => atoms::ok().encode(env),
+        Ok(RawFileRemoveTreeStatus::Missing) => atoms::missing().encode(env),
+        Err(error) => (atoms::error(), raw_file_error_atom(&error)).encode(env),
+    }
+}
+
+enum RawFileRemoveTreeStatus {
+    Removed,
+    Missing,
+}
+
+fn raw_file_remove_tree(path: &str) -> std::io::Result<RawFileRemoveTreeStatus> {
+    if raw_file_unsafe_path(path) {
+        return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
+    }
+
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => {
+            fs::remove_dir_all(path)?;
+            Ok(RawFileRemoveTreeStatus::Removed)
+        }
+        Ok(_metadata) => {
+            fs::remove_file(path)?;
+            Ok(RawFileRemoveTreeStatus::Removed)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(RawFileRemoveTreeStatus::Missing)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn raw_file_unsafe_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return true;
+    }
+
+    let without_trailing_slashes = trimmed.trim_end_matches('/');
+    without_trailing_slashes.is_empty()
+        || without_trailing_slashes == "."
+        || without_trailing_slashes == ".."
+}
+
+fn raw_file_error_atom(error: &std::io::Error) -> Atom {
+    match error.raw_os_error() {
+        Some(libc::EACCES) => atoms::eacces(),
+        Some(libc::EEXIST) => atoms::eexist(),
+        Some(libc::EINVAL) => atoms::einval(),
+        Some(libc::EISDIR) => atoms::eisdir(),
+        Some(libc::ENOENT) => atoms::enoent(),
+        Some(libc::ENOSPC) => atoms::enospc(),
+        Some(libc::ENOTDIR) => atoms::enotdir(),
+        Some(libc::ENOTEMPTY) => atoms::enotempty(),
+        Some(libc::EPERM) => atoms::eperm(),
+        Some(libc::EXDEV) => atoms::exdev(),
+        _ => match error.kind() {
+            std::io::ErrorKind::NotFound => atoms::enoent(),
+            std::io::ErrorKind::PermissionDenied => atoms::eacces(),
+            std::io::ErrorKind::AlreadyExists => atoms::eexist(),
+            std::io::ErrorKind::InvalidInput => atoms::einval(),
+            _ => atoms::eio(),
+        },
+    }
 }
 
 fn native_io_gateway_class_stats_term<'a>(

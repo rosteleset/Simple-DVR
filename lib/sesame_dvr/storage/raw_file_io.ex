@@ -2,8 +2,33 @@ defmodule SesameDvr.Storage.RawFileIO do
   @moduledoc false
 
   alias SesameDvr.DiskIoScheduler
+  alias SesameDvr.Native.FFmpegIngest
 
   @chunk_size 1_048_576
+  @native_file_ops_env "SESAME_DVR_NATIVE_FILE_OPS_ENABLED"
+  @native_file_ops_key {__MODULE__, :native_file_ops_enabled}
+
+  def configure_native_file_ops(enabled) when is_boolean(enabled) do
+    :persistent_term.put(@native_file_ops_key, enabled)
+    :ok
+  end
+
+  def native_file_ops_enabled? do
+    case :persistent_term.get(@native_file_ops_key, :unset) do
+      :unset ->
+        enabled =
+          case Application.get_env(:sesame_dvr, :native_file_ops_enabled, :unset) do
+            :unset -> truthy?(System.get_env(@native_file_ops_env))
+            value -> truthy?(value)
+          end
+
+        :persistent_term.put(@native_file_ops_key, enabled)
+        enabled
+
+      value ->
+        value == true
+    end
+  end
 
   def tmp_path(path) when is_binary(path) do
     suffix = :erlang.unique_integer([:monotonic, :positive])
@@ -73,27 +98,56 @@ defmodule SesameDvr.Storage.RawFileIO do
     # Index writers run on many shards; File.write/File.read route through
     # Erlang's single file_server_2 and become a VM-wide hot-path bottleneck.
     # Raw file handles keep these small term-index writes on the calling shard.
-    with {:ok, file} <- :file.open(path, [:write, :raw, :binary]) do
-      write_and_close(file, payload)
+    case native_raw_file_write(path, payload, false) do
+      :unavailable ->
+        with {:ok, file} <- :file.open(path, [:write, :raw, :binary]) do
+          write_and_close(file, payload)
+        end
+
+      result ->
+        result
     end
   end
 
   defp do_append(path, payload) do
-    with {:ok, file} <- :file.open(path, [:append, :raw, :binary]) do
-      write_and_close(file, payload)
+    case native_raw_file_write(path, payload, true) do
+      :unavailable ->
+        with {:ok, file} <- :file.open(path, [:append, :raw, :binary]) do
+          write_and_close(file, payload)
+        end
+
+      result ->
+        result
     end
   end
 
   defp do_rename(source, target) do
-    if function_exported?(:prim_file, :rename, 2) do
-      :prim_file.rename(source, target)
-    else
-      File.rename(source, target)
+    case native_raw_file_result(:raw_file_rename, [source, target]) do
+      :unavailable ->
+        if function_exported?(:prim_file, :rename, 2) do
+          :prim_file.rename(source, target)
+        else
+          File.rename(source, target)
+        end
+
+      result ->
+        result
     end
   end
 
-  defp do_rm(path), do: File.rm(path)
-  defp do_rmdir(path), do: File.rmdir(path)
+  defp do_rm(path) do
+    case native_raw_file_result(:raw_file_rm, [path]) do
+      :unavailable -> File.rm(path)
+      result -> result
+    end
+  end
+
+  defp do_rmdir(path) do
+    case native_raw_file_result(:raw_file_rmdir, [path]) do
+      :unavailable -> File.rmdir(path)
+      result -> result
+    end
+  end
 
   defp do_rm_rf(path, opts) do
     expanded = Path.expand(path)
@@ -102,6 +156,38 @@ defmodule SesameDvr.Storage.RawFileIO do
       unsafe_rm_rf_path?(expanded) ->
         {:error, :unsafe_path}
 
+      native_file_ops_enabled?() ->
+        case FFmpegIngest.raw_file_rm_rf(expanded) do
+          :unavailable -> do_rm_rf_beam(expanded, opts)
+          result -> result
+        end
+
+      true ->
+        do_rm_rf_beam(expanded, opts)
+    end
+  end
+
+  def rm_batch(paths, recursive? \\ false)
+      when is_list(paths) and is_boolean(recursive?) do
+    expanded_paths = Enum.map(paths, &Path.expand/1)
+
+    cond do
+      Enum.any?(expanded_paths, &unsafe_rm_rf_path?/1) ->
+        {:error, :unsafe_path}
+
+      native_file_ops_enabled?() ->
+        case FFmpegIngest.raw_file_rm_batch(expanded_paths, recursive?) do
+          :unavailable -> {:error, :unavailable}
+          result -> result
+        end
+
+      true ->
+        {:error, :disabled}
+    end
+  end
+
+  defp do_rm_rf_beam(expanded, opts) do
+    cond do
       not File.exists?(expanded) ->
         :missing
 
@@ -117,6 +203,24 @@ defmodule SesameDvr.Storage.RawFileIO do
           {:ok, _deleted} -> :ok
           {:error, reason, _path} -> {:error, reason}
         end
+    end
+  end
+
+  defp native_raw_file_write(path, payload, append?) when is_binary(payload) do
+    if native_file_ops_enabled?() do
+      FFmpegIngest.raw_file_write(path, payload, append?)
+    else
+      :unavailable
+    end
+  end
+
+  defp native_raw_file_write(_path, _payload, _append?), do: :unavailable
+
+  defp native_raw_file_result(function, args) do
+    if native_file_ops_enabled?() do
+      apply(FFmpegIngest, function, args)
+    else
+      :unavailable
     end
   end
 
@@ -154,6 +258,11 @@ defmodule SesameDvr.Storage.RawFileIO do
       _error -> 0
     end
   end
+
+  defp truthy?(value) when value in [true, 1, "1", "true", "TRUE", "yes", "YES", "on", "ON"],
+    do: true
+
+  defp truthy?(_value), do: false
 
   defp read_chunks(file, acc) do
     case :file.read(file, @chunk_size) do

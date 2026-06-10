@@ -9,6 +9,7 @@ defmodule SesameDvr.RuntimeTuning do
   alias SesameDvr.Retention.Scheduler
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.CameraIndexMaterializer
+  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeIndexMaterializer
 
   @originals_key {__MODULE__, :originals}
@@ -195,6 +196,18 @@ defmodule SesameDvr.RuntimeTuning do
       min: 1,
       default: 1,
       env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT",
+      apply: :env
+    }
+  ]
+
+  @native_file_ops_fields [
+    %{
+      key: "native_file_ops_enabled",
+      label: "Native file ops enabled",
+      type: :boolean,
+      default: false,
+      env_name: "SESAME_DVR_NATIVE_FILE_OPS_ENABLED",
+      live_apply: {RawFileIO, :configure_native_file_ops},
       apply: :env
     }
   ]
@@ -1049,6 +1062,8 @@ defmodule SesameDvr.RuntimeTuning do
       "Вес удаления директорий через DeleteQueue в общем native gateway.",
     "nativeIoGateway.native_io_gateway_repair_background_weight" =>
       "Вес repair/background IO в общем native gateway.",
+    "nativeFileOps.native_file_ops_enabled" =>
+      "Включает native backend для RawFileIO syscalls после получения DiskIoScheduler/NativeIoGateway permit: index writes, rename, unlink/rmdir и rm_rf batch. При выключении остаётся BEAM/raw-file fallback.",
     "diskIoScheduler.enabled" =>
       "Включает BEAM-side DiskIoScheduler для index/delete/materializer IO. При выключении операции идут напрямую в свои функции, но native gateway всё ещё может применяться к native archive writes.",
     "diskIoScheduler.max_active" =>
@@ -1239,6 +1254,13 @@ defmodule SesameDvr.RuntimeTuning do
       fields: @native_io_gateway_fields
     },
     %{
+      id: "nativeFileOps",
+      title: "Native file ops",
+      description:
+        "Controls native syscall backend for RawFileIO writes, renames, unlinks and rm_rf batches.",
+      fields: @native_file_ops_fields
+    },
+    %{
       id: "retentionScheduler",
       title: "Retention scheduler / cleaner",
       description: "Applied on following retention ticks and cleanup runs.",
@@ -1303,6 +1325,8 @@ defmodule SesameDvr.RuntimeTuning do
     "debug" => "runtimeDiagnostics",
     "nativeIoGateway" => "nativeIoGateway",
     "native_io_gateway" => "nativeIoGateway",
+    "nativeFileOps" => "nativeFileOps",
+    "native_file_ops" => "nativeFileOps",
     "retentionScheduler" => "retentionScheduler",
     "retention_scheduler" => "retentionScheduler",
     "retention" => "retentionScheduler",
@@ -1364,6 +1388,7 @@ defmodule SesameDvr.RuntimeTuning do
 
     maybe_restore_scheduler_enabled_from_config(originals)
     apply_native_io_gateway_live_config()
+    apply_native_file_ops_live_config()
     :persistent_term.erase(@originals_key)
 
     EventLogStore.append(:warning, "Runtime tuning reset", %{
@@ -1741,6 +1766,12 @@ defmodule SesameDvr.RuntimeTuning do
     :ok
   end
 
+  defp maybe_apply_live_change(%{live_apply: {module, function}}, value)
+       when is_atom(module) and is_atom(function) do
+    _ = apply(module, function, [value])
+    :ok
+  end
+
   defp maybe_apply_live_change(_spec, _value), do: :ok
 
   defp apply_native_io_gateway_live_config do
@@ -1752,6 +1783,17 @@ defmodule SesameDvr.RuntimeTuning do
       {String.to_atom(spec.key), current_env_field_value(spec)}
     end)
     |> FFmpegIngest.configure_native_io_gateway()
+
+    :ok
+  end
+
+  defp apply_native_file_ops_live_config do
+    @native_file_ops_fields
+    |> Map.new(fn spec ->
+      {String.to_atom(spec.key), current_env_field_value(spec)}
+    end)
+    |> Map.fetch!(:native_file_ops_enabled)
+    |> RawFileIO.configure_native_file_ops()
 
     :ok
   end

@@ -83,6 +83,60 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> :ok
   end
 
+  def raw_file_write(path, payload, append? \\ false)
+      when is_binary(path) and is_binary(payload) and is_boolean(append?) do
+    normalize_raw_file_result(nif_raw_file_write(path, payload, append?))
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def raw_file_rename(source, target) when is_binary(source) and is_binary(target) do
+    normalize_raw_file_result(nif_raw_file_rename(source, target))
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def raw_file_rm(path) when is_binary(path) do
+    normalize_raw_file_result(nif_raw_file_rm(path))
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def raw_file_rmdir(path) when is_binary(path) do
+    normalize_raw_file_result(nif_raw_file_rmdir(path))
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def raw_file_rm_rf(path) when is_binary(path) do
+    normalize_raw_file_result(nif_raw_file_rm_rf(path))
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def raw_file_rm_batch(paths, recursive?) when is_list(paths) and is_boolean(recursive?) do
+    normalize_raw_file_result(nif_raw_file_rm_batch(Enum.map(paths, &to_string/1), recursive?))
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  defp normalize_raw_file_result(:ok), do: :ok
+  defp normalize_raw_file_result(:missing), do: :missing
+  defp normalize_raw_file_result({:error, reason}), do: {:error, reason}
+  defp normalize_raw_file_result(other), do: {:error, {:unexpected_result, other}}
+
   def license_api_available? do
     case nif_license_status() do
       %{} -> true
@@ -1060,6 +1114,24 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _repair_background_weight
        ),
        do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_raw_file_write(_path, _payload, _append?),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_raw_file_rename(_source, _target),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_raw_file_rm(_path),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_raw_file_rmdir(_path),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_raw_file_rm_rf(_path),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_raw_file_rm_batch(_paths, _recursive?),
+    do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_license_load(_valid, _reason, _license_id, _features),
     do: :erlang.nif_error(:nif_not_loaded)

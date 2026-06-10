@@ -263,9 +263,15 @@ systemctl is-active irqbalance
     следующей lane: он распределяет grants по lane weight и оставляет priority
     только tie-breaker'ом. Это нужно, чтобы непрерывная high-priority BEAM lane
     не скрывала materializer/delete work ещё до входа в `NativeIoGateway`;
-  - retention `delete_file`/`delete_dir` lanes также должны брать native gateway
-    permit через тот же adapter. Это не делает удаление native-реализацией:
-    `rm`/`rm_rf` остаются прежними, но больше не обходят общий pressure gate;
+  - retention `delete_file`/`delete_dir` lanes также берут native gateway
+    permit через тот же adapter, поэтому физическое удаление больше не обходит
+    общий pressure gate;
+  - `RawFileIO` получил optional native syscall backend
+    `SESAME_DVR_NATIVE_FILE_OPS_ENABLED=1`: после получения
+    `DiskIoScheduler`/`NativeIoGateway` permit write/append/rename/unlink/rmdir
+    и `rm_rf` batch могут выполняться в dirty IO NIF, с BEAM fallback при
+    выключенном флаге или недоступном native module. Это не меняет fairness
+    model: scheduling и weights остаются в `DiskIoScheduler`/`NativeIoGateway`;
   - preview/timelapse file operations идут через `DiskIoScheduler` с BEAM-side
     lanes `:preview`/`:timelapse`, а adapter отправляет их в native class
     `repair_background`. Это сохраняет низкий приоритет background работы и

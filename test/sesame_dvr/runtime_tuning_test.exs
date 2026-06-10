@@ -12,6 +12,7 @@ defmodule SesameDvr.RuntimeTuningTest do
   setup do
     env_keys = [
       "SESAME_DVR_DEBUG_ENABLED",
+      "SESAME_DVR_NATIVE_FILE_OPS_ENABLED",
       "SESAME_DVR_NATIVE_IO_GATEWAY_ENABLED",
       "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_WRITES",
       "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_WRITES",
@@ -539,6 +540,25 @@ defmodule SesameDvr.RuntimeTuningTest do
     refute reset_snapshot.resetAvailable
   end
 
+  test "patches native file ops env setting" do
+    assert {:ok, snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "nativeFileOps" => %{
+                   "native_file_ops_enabled" => true
+                 }
+               }
+             })
+
+    assert System.get_env("SESAME_DVR_NATIVE_FILE_OPS_ENABLED") == "1"
+
+    assert %{value: true, source: "runtime_env"} =
+             field(snapshot, "nativeFileOps", "native_file_ops_enabled")
+
+    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
+    refute reset_snapshot.resetAvailable
+  end
+
   test "reads app-env runtime tuning fields from system env when app env is unset" do
     Application.delete_env(:sesame_dvr, :retention_volume_cleanup_concurrency)
     Application.delete_env(:sesame_dvr, :storage_camera_index_cache_ttl_ms)
@@ -645,6 +665,9 @@ defmodule SesameDvr.RuntimeTuningTest do
                    "camera_index_materializer_max_per_volume" => 1,
                    "delete_file_weight" => 5
                  },
+                 "nativeFileOps" => %{
+                   "native_file_ops_enabled" => true
+                 },
                  "nativeIoGateway" => %{
                    "native_io_gateway_global_max_queued_bytes" => 268_435_456,
                    "native_io_gateway_volume_max_queued_bytes" => 33_554_432
@@ -666,6 +689,8 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME" in result.startupConfig.writtenKeys
 
     assert "SESAME_DVR_DISK_IO_DELETE_FILE_WEIGHT" in result.startupConfig.writtenKeys
+
+    assert "SESAME_DVR_NATIVE_FILE_OPS_ENABLED" in result.startupConfig.writtenKeys
 
     assert "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES" in result.startupConfig.writtenKeys
 

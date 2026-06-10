@@ -2149,75 +2149,105 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp rm_files_without_listing(tasks) when is_list(tasks) do
-    rm = System.find_executable("rm")
-
     cond do
-      is_nil(rm) ->
-        {:error, :missing_rm}
-
       Enum.any?(tasks, &unsafe_rm_rf_path?(Path.expand(&1.path))) ->
         {:error, :unsafe_path}
 
       true ->
         paths = Enum.map(tasks, &Path.expand(&1.path))
 
-        case System.cmd(rm, ["-f", "--" | paths], stderr_to_stdout: true) do
-          {_output, 0} ->
-            counters =
-              tasks
-              |> Enum.map(fn task ->
-                bytes = file_bytes(task.path, Map.get(task, :bytes))
+        case RawFileIO.rm_batch(paths, false) do
+          :ok ->
+            {:ok, delete_file_batch_counters(tasks)}
 
-                {task.path, %{files: 1, dirs: 0, bytes: bytes, missing_files: 0, missing_dirs: 0}}
-              end)
-              |> Map.new()
+          {:error, reason} when reason in [:disabled, :unavailable] ->
+            rm_files_system(paths, tasks)
 
-            {:ok, counters}
+          {:error, {path, reason}} ->
+            {:error, {:rm_files_failed, path, reason}}
 
-          {output, status} ->
-            {:error, {:rm_files_failed, status, String.slice(output, 0, 500)}}
+          {:error, reason} ->
+            {:error, reason}
         end
     end
   end
 
   defp rm_dirs_without_listing(tasks) when is_list(tasks) do
-    rm = System.find_executable("rm")
-
     cond do
-      is_nil(rm) ->
-        {:error, :missing_rm}
-
       Enum.any?(tasks, &unsafe_rm_rf_path?(Path.expand(&1.path))) ->
         {:error, :unsafe_path}
 
       true ->
         paths = Enum.map(tasks, &Path.expand(&1.path))
 
-        case System.cmd(rm, ["-rf", "--" | paths], stderr_to_stdout: true) do
-          {_output, 0} ->
-            counters =
-              tasks
-              |> Enum.map(fn task ->
-                bytes = file_bytes(task.path, Map.get(task, :bytes))
+        case RawFileIO.rm_batch(paths, true) do
+          :ok ->
+            {:ok, delete_dir_batch_counters(tasks)}
 
-                {task.path,
-                 %{
-                   files: 0,
-                   dirs: 1,
-                   bytes: bytes,
-                   missing_files: 0,
-                   missing_dirs: 0,
-                   dir_index_tombstones: 1
-                 }}
-              end)
-              |> Map.new()
+          {:error, reason} when reason in [:disabled, :unavailable] ->
+            rm_dirs_system(paths, tasks)
 
-            {:ok, counters}
+          {:error, {path, reason}} ->
+            {:error, {:rm_dirs_failed, path, reason}}
 
-          {output, status} ->
-            {:error, {:rm_dirs_failed, status, String.slice(output, 0, 500)}}
+          {:error, reason} ->
+            {:error, reason}
         end
     end
+  end
+
+  defp rm_files_system(paths, tasks) do
+    case System.find_executable("rm") do
+      nil ->
+        {:error, :missing_rm}
+
+      rm ->
+        case System.cmd(rm, ["-f", "--" | paths], stderr_to_stdout: true) do
+          {_output, 0} -> {:ok, delete_file_batch_counters(tasks)}
+          {output, status} -> {:error, {:rm_files_failed, status, String.slice(output, 0, 500)}}
+        end
+    end
+  end
+
+  defp rm_dirs_system(paths, tasks) do
+    case System.find_executable("rm") do
+      nil ->
+        {:error, :missing_rm}
+
+      rm ->
+        case System.cmd(rm, ["-rf", "--" | paths], stderr_to_stdout: true) do
+          {_output, 0} -> {:ok, delete_dir_batch_counters(tasks)}
+          {output, status} -> {:error, {:rm_dirs_failed, status, String.slice(output, 0, 500)}}
+        end
+    end
+  end
+
+  defp delete_file_batch_counters(tasks) do
+    tasks
+    |> Enum.map(fn task ->
+      bytes = file_bytes(task.path, Map.get(task, :bytes))
+
+      {task.path, %{files: 1, dirs: 0, bytes: bytes, missing_files: 0, missing_dirs: 0}}
+    end)
+    |> Map.new()
+  end
+
+  defp delete_dir_batch_counters(tasks) do
+    tasks
+    |> Enum.map(fn task ->
+      bytes = file_bytes(task.path, Map.get(task, :bytes))
+
+      {task.path,
+       %{
+         files: 0,
+         dirs: 1,
+         bytes: bytes,
+         missing_files: 0,
+         missing_dirs: 0,
+         dir_index_tombstones: 1
+       }}
+    end)
+    |> Map.new()
   end
 
   defp delete_task(%{type: :file} = task) do
