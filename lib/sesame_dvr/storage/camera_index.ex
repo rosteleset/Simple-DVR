@@ -5,6 +5,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.CameraIndexCidx
@@ -130,6 +131,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     writer_id = writer_id(volume, opts)
     index_path = path(volume, camera_name, writer_id: writer_id)
     cidx_path = CameraIndexCidx.path_for_term_path(index_path)
+    legacy_term_exists? = RawFileIO.exists?(index_path)
 
     case CameraIndexCidx.rewrite(cidx_path, index, opts) do
       {:ok, %{index: index, bytes: bytes, encode_ms: encode_ms, write_ms: write_ms}} ->
@@ -142,6 +144,8 @@ defmodule SesameDvr.Storage.CameraIndex do
               :ok
             end
           end)
+
+        maybe_enqueue_legacy_term_delete(index_path, legacy_term_exists?)
 
         {:ok, index,
          %{
@@ -158,6 +162,18 @@ defmodule SesameDvr.Storage.CameraIndex do
       :error ->
         :error
     end
+  end
+
+  defp maybe_enqueue_legacy_term_delete(_index_path, false), do: :ok
+
+  defp maybe_enqueue_legacy_term_delete(index_path, true) when is_binary(index_path) do
+    case DeleteQueue.enqueue_file(index_path, :unknown) do
+      :ok -> :ok
+      {:error, _reason} -> :ok
+      _other -> :ok
+    end
+  catch
+    :exit, _reason -> :ok
   end
 
   defp persist_camera_index_with_stats(volume, camera_name, index, opts, changed_hour_keys) do

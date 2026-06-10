@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.HourIndex do
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.DVR.RangeBuilder
   alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.HourIndexHidx
   alias SesameDvr.Storage.IndexNaming
   alias SesameDvr.Storage.IndexWriteBudget
@@ -107,10 +108,12 @@ defmodule SesameDvr.Storage.HourIndex do
     if hidx_enabled?(opts) do
       hidx_path = HourIndexHidx.path_for_term_path(index_path)
       reason = Keyword.get(opts, :hour_index_hidx_rewrite_reason, :save)
+      legacy_term_exists? = RawFileIO.exists?(index_path)
 
       with :ok <- IndexWriteBudget.charge(opts, :hour_index, hidx_estimated_bytes(index)),
            :ok <- HourIndexHidx.rewrite(hidx_path, index, opts, reason) do
         maybe_cache_writer_index(hidx_path, index, opts)
+        maybe_enqueue_legacy_term_delete(index_path, legacy_term_exists?)
         :ok
       end
     else
@@ -191,6 +194,18 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp hidx_prefix_trim_estimated_bytes, do: 128
+
+  defp maybe_enqueue_legacy_term_delete(_index_path, false), do: :ok
+
+  defp maybe_enqueue_legacy_term_delete(index_path, true) when is_binary(index_path) do
+    case DeleteQueue.enqueue_file(index_path, :unknown) do
+      :ok -> :ok
+      {:error, _reason} -> :ok
+      _other -> :ok
+    end
+  catch
+    :exit, _reason -> :ok
+  end
 
   defp index_paths(hour_path, opts) do
     cond do
