@@ -8135,14 +8135,16 @@ fn close_direct_archive_segment(
         let mp4_patch_start = Instant::now();
         mp4_info =
             patch_direct_archive_tfdt(&segment.target.tmp_path, &segment.stream_start_ticks)?;
-        patch_direct_archive_video_timeline_with_advice(
+        patch_direct_archive_video_timeline_inner(
             &segment.target.tmp_path,
             &segment.max_sample_durations,
             segment.duration_seconds,
+            false,
         )?;
-        let continuity_info = patch_direct_archive_continuous_timeline_with_advice(
+        let continuity_info = patch_direct_archive_continuous_timeline_inner(
             &segment.target.tmp_path,
             timeline_state,
+            false,
         )?;
         add_elapsed_ns(&shared.stats.direct_mp4_patch_ns, mp4_patch_start);
         mp4_info.base_decode_time = continuity_info.base_decode_time;
@@ -8165,6 +8167,7 @@ fn close_direct_archive_segment(
         add_elapsed_ns(&shared.stats.direct_rename_ns, rename_start);
         rename_result?;
     }
+    advise_path_dontneed(&segment.target.segment_path);
 
     let duration = if segment.duration_seconds > 0.0 {
         segment.duration_seconds
@@ -8278,13 +8281,6 @@ fn patch_direct_archive_tfdt_inner(
         advise_file_dontneed(&file);
     }
     result
-}
-
-fn patch_direct_archive_continuous_timeline_with_advice(
-    path: &str,
-    state: &mut DirectArchiveTimelineState,
-) -> Result<DirectArchiveMp4Info, String> {
-    patch_direct_archive_continuous_timeline_inner(path, state, true)
 }
 
 fn patch_direct_archive_continuous_timeline_inner(
@@ -8769,19 +8765,6 @@ fn trun_duration_sum(
     }
 
     Ok(duration_sum)
-}
-
-fn patch_direct_archive_video_timeline_with_advice(
-    path: &str,
-    max_sample_durations: &[Option<i64>],
-    target_duration_seconds: f64,
-) -> Result<u32, String> {
-    patch_direct_archive_video_timeline_inner(
-        path,
-        max_sample_durations,
-        target_duration_seconds,
-        true,
-    )
 }
 
 fn patch_direct_archive_video_timeline_inner(
@@ -9423,6 +9406,16 @@ fn advise_file_dontneed(file: &fs::File) {
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn advise_file_dontneed(_file: &fs::File) {}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn advise_path_dontneed(path: &str) {
+    if let Ok(file) = fs::File::open(path) {
+        advise_file_dontneed(&file);
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn advise_path_dontneed(_path: &str) {}
 
 fn patch_mp4_mfhd_sequence_range(
     file: &mut fs::File,
