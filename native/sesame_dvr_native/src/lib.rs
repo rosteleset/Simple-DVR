@@ -72,6 +72,10 @@ const NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED";
 const NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED";
+const NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES_ENV: &str =
+    "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES";
+const NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES_ENV: &str =
+    "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES";
 const NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES";
 const NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_ENV: &str =
@@ -92,6 +96,8 @@ const NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_DEFAULT: usize = 256;
 const NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_DEFAULT: usize = 32;
 const NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_DEFAULT: usize = 0;
 const NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_DEFAULT: usize = 0;
+const NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES_DEFAULT: usize = 0;
+const NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES_DEFAULT: usize = 0;
 const NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_DEFAULT: usize = 64 * 1024 * 1024;
 const NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_DEFAULT: usize = 8 * 1024 * 1024;
 const NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT_DEFAULT: usize = 16;
@@ -170,6 +176,10 @@ static NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED: AtomicUsize =
     AtomicUsize::new(NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_DEFAULT);
 static NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED: AtomicUsize =
     AtomicUsize::new(NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_DEFAULT);
+static NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES: AtomicUsize =
+    AtomicUsize::new(NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES_DEFAULT);
+static NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES: AtomicUsize =
+    AtomicUsize::new(NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES_DEFAULT);
 static NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES: AtomicUsize =
     AtomicUsize::new(NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_DEFAULT);
 static NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES: AtomicUsize =
@@ -197,6 +207,8 @@ struct NativeIoGatewayConfig {
     volume_max_active: usize,
     global_max_queued: usize,
     volume_max_queued: usize,
+    global_max_queued_bytes: usize,
+    volume_max_queued_bytes: usize,
     global_max_inflight_bytes: usize,
     volume_max_inflight_bytes: usize,
 }
@@ -449,7 +461,7 @@ impl NativeIoGateway {
                 let block_reasons =
                     native_io_gateway_block_reasons(&state, class, &volume_id, bytes, config);
 
-                if native_io_gateway_queue_fits(&state, &volume_id, config) {
+                if native_io_gateway_queue_fits(&state, &volume_id, bytes, config) {
                     native_io_gateway_enqueue_waiter(
                         &mut state,
                         class,
@@ -639,9 +651,15 @@ fn native_io_gateway_bytes_fit(current: usize, bytes: usize, limit: usize) -> bo
 fn native_io_gateway_queue_fits(
     state: &NativeIoGatewayState,
     volume_id: &str,
+    bytes: usize,
     config: NativeIoGatewayConfig,
 ) -> bool {
     native_io_gateway_queued_fits(state.global_queued, config.global_max_queued)
+        && native_io_gateway_queued_bytes_fit(
+            state.global_queued_bytes,
+            bytes,
+            config.global_max_queued_bytes,
+        )
         && native_io_gateway_queued_fits(
             state
                 .volumes
@@ -650,10 +668,23 @@ fn native_io_gateway_queue_fits(
                 .unwrap_or(0),
             config.volume_max_queued,
         )
+        && native_io_gateway_queued_bytes_fit(
+            state
+                .volumes
+                .get(volume_id)
+                .map(|volume| volume.queued_bytes)
+                .unwrap_or(0),
+            bytes,
+            config.volume_max_queued_bytes,
+        )
 }
 
 fn native_io_gateway_queued_fits(queued: usize, limit: usize) -> bool {
     limit == 0 || queued < limit
+}
+
+fn native_io_gateway_queued_bytes_fit(queued_bytes: usize, bytes: usize, limit: usize) -> bool {
+    limit == 0 || queued_bytes.saturating_add(bytes) <= limit
 }
 
 fn native_io_gateway_weighted_priority_blocked(
@@ -2514,6 +2545,8 @@ fn nif_native_io_gateway_configure(
     volume_max_active: u64,
     global_max_queued: u64,
     volume_max_queued: u64,
+    global_max_queued_bytes: u64,
+    volume_max_queued_bytes: u64,
     global_max_inflight_bytes: u64,
     volume_max_inflight_bytes: u64,
     archive_write_weight: u64,
@@ -2529,6 +2562,8 @@ fn nif_native_io_gateway_configure(
         volume_max_active: u64_to_usize(volume_max_active),
         global_max_queued: u64_to_usize(global_max_queued),
         volume_max_queued: u64_to_usize(volume_max_queued),
+        global_max_queued_bytes: u64_to_usize(global_max_queued_bytes),
+        volume_max_queued_bytes: u64_to_usize(volume_max_queued_bytes),
         global_max_inflight_bytes: u64_to_usize(global_max_inflight_bytes),
         volume_max_inflight_bytes: u64_to_usize(volume_max_inflight_bytes),
     });
@@ -2595,6 +2630,14 @@ fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         .map_put("volumeMaxActive", config.volume_max_active as u64)?
         .map_put("globalMaxQueued", config.global_max_queued as u64)?
         .map_put("volumeMaxQueued", config.volume_max_queued as u64)?
+        .map_put(
+            "globalMaxQueuedBytes",
+            config.global_max_queued_bytes as u64,
+        )?
+        .map_put(
+            "volumeMaxQueuedBytes",
+            config.volume_max_queued_bytes as u64,
+        )?
         .map_put(
             "globalMaxInflightBytes",
             config.global_max_inflight_bytes as u64,
@@ -13054,7 +13097,7 @@ fn native_io_gateway_config() -> NativeIoGatewayConfig {
         .saturating_add(1);
 
     // Env is the startup/default source. Live runtime tuning applies through
-    // nif_native_io_gateway_configure/13 so Rust atomics change immediately.
+    // nif_native_io_gateway_configure updates Rust atomics immediately.
     // Do not periodically re-read env here: BEAM System.put_env is not a
     // reliable synchronization boundary for this native hot path, and an env
     // reload can overwrite live tuning with stale startup values.
@@ -13094,6 +13137,8 @@ fn native_io_gateway_config() -> NativeIoGatewayConfig {
         volume_max_active: NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE.load(Ordering::Relaxed),
         global_max_queued: NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED.load(Ordering::Relaxed),
         volume_max_queued: NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED.load(Ordering::Relaxed),
+        global_max_queued_bytes: NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES.load(Ordering::Relaxed),
+        volume_max_queued_bytes: NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES.load(Ordering::Relaxed),
         global_max_inflight_bytes: NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES
             .load(Ordering::Relaxed),
         volume_max_inflight_bytes: NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES
@@ -13120,6 +13165,14 @@ fn native_io_gateway_env_config() -> NativeIoGatewayConfig {
             NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_ENV,
             NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_DEFAULT,
         ),
+        global_max_queued_bytes: env_usize(
+            NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES_ENV,
+            NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES_DEFAULT,
+        ),
+        volume_max_queued_bytes: env_usize(
+            NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES_ENV,
+            NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES_DEFAULT,
+        ),
         global_max_inflight_bytes: env_usize(
             NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_ENV,
             NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_DEFAULT,
@@ -13137,6 +13190,10 @@ fn native_io_gateway_store_config(config: NativeIoGatewayConfig) {
     NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE.store(config.volume_max_active, Ordering::Relaxed);
     NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED.store(config.global_max_queued, Ordering::Relaxed);
     NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED.store(config.volume_max_queued, Ordering::Relaxed);
+    NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES
+        .store(config.global_max_queued_bytes, Ordering::Relaxed);
+    NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES
+        .store(config.volume_max_queued_bytes, Ordering::Relaxed);
     NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES
         .store(config.global_max_inflight_bytes, Ordering::Relaxed);
     NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES
@@ -13304,6 +13361,8 @@ mod tests {
             volume_max_active: 2,
             global_max_queued: 0,
             volume_max_queued: 0,
+            global_max_queued_bytes: 0,
+            volume_max_queued_bytes: 0,
             global_max_inflight_bytes: 1024 * 1024,
             volume_max_inflight_bytes: 512 * 1024,
         }
@@ -13447,7 +13506,9 @@ mod tests {
         config.global_max_queued = 2;
         config.volume_max_queued = 1;
 
-        assert!(native_io_gateway_queue_fits(&state, "volume-a", config));
+        assert!(native_io_gateway_queue_fits(
+            &state, "volume-a", 4096, config
+        ));
 
         native_io_gateway_enqueue_waiter(
             &mut state,
@@ -13457,14 +13518,38 @@ mod tests {
             NativeIoGatewayBlockReasons::default(),
         );
 
-        assert!(!native_io_gateway_queue_fits(&state, "volume-a", config));
-        assert!(native_io_gateway_queue_fits(&state, "volume-b", config));
+        assert!(!native_io_gateway_queue_fits(
+            &state, "volume-a", 4096, config
+        ));
+        assert!(native_io_gateway_queue_fits(
+            &state, "volume-b", 4096, config
+        ));
 
         config.global_max_queued = 0;
-        assert!(!native_io_gateway_queue_fits(&state, "volume-a", config));
+        assert!(!native_io_gateway_queue_fits(
+            &state, "volume-a", 4096, config
+        ));
 
         config.volume_max_queued = 0;
-        assert!(native_io_gateway_queue_fits(&state, "volume-a", config));
+        assert!(native_io_gateway_queue_fits(
+            &state, "volume-a", 4096, config
+        ));
+
+        config.global_max_queued_bytes = 8191;
+        assert!(!native_io_gateway_queue_fits(
+            &state, "volume-b", 4096, config
+        ));
+
+        config.global_max_queued_bytes = 8192;
+        config.volume_max_queued_bytes = 4095;
+        assert!(!native_io_gateway_queue_fits(
+            &state, "volume-b", 4096, config
+        ));
+
+        config.volume_max_queued_bytes = 4096;
+        assert!(native_io_gateway_queue_fits(
+            &state, "volume-b", 4096, config
+        ));
     }
 
     #[test]

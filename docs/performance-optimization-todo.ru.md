@@ -268,9 +268,9 @@ systemctl is-active irqbalance
     `rm`/`rm_rf` остаются прежними, но больше не обходят общий pressure gate.
   - В runtime tuning/env доступны лимиты `NativeIoGateway`
     (`global/per-volume active`, `global/per-volume queued`,
-    `global/per-volume inflight bytes`) и веса классов `archive_write`,
-    `archive_commit`, `index_write`, `delete_file`, `delete_dir`,
-    `repair_background`.
+    `global/per-volume queued bytes`, `global/per-volume inflight bytes`) и
+    веса классов `archive_write`, `archive_commit`, `index_write`,
+    `delete_file`, `delete_dir`, `repair_background`.
   - В runtime tuning/env доступны и BEAM-side лимиты `DiskIoScheduler`:
     `enabled`, `global/per-volume active`, а также `weight`,
     `max_active`, `max_per_volume` для основных lanes

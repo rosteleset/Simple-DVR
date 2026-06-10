@@ -108,6 +108,24 @@ defmodule SesameDvr.RuntimeTuning do
       apply: :env
     },
     %{
+      key: "native_io_gateway_global_max_queued_bytes",
+      label: "Global queued bytes",
+      type: :integer,
+      min: 0,
+      default: 0,
+      env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES",
+      apply: :env
+    },
+    %{
+      key: "native_io_gateway_volume_max_queued_bytes",
+      label: "Per-volume queued bytes",
+      type: :integer,
+      min: 0,
+      default: 0,
+      env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES",
+      apply: :env
+    },
+    %{
       key: "native_io_gateway_global_max_inflight_bytes",
       label: "Global inflight bytes",
       type: :integer,
@@ -1011,6 +1029,10 @@ defmodule SesameDvr.RuntimeTuning do
       "Глобальный лимит ожидающих native gateway permit requests. Значение 0 оставляет очередь без жесткого лимита.",
     "nativeIoGateway.native_io_gateway_volume_max_queued" =>
       "Лимит ожидающих native gateway permit requests на один volume. Значение 0 отключает per-volume queue limit.",
+    "nativeIoGateway.native_io_gateway_global_max_queued_bytes" =>
+      "Глобальный лимит суммарных bytes в ожидающих native gateway permit requests. Значение 0 отключает byte-limit очереди.",
+    "nativeIoGateway.native_io_gateway_volume_max_queued_bytes" =>
+      "Лимит суммарных bytes в ожидающих native gateway permit requests на один volume. Значение 0 отключает per-volume byte-limit очереди.",
     "nativeIoGateway.native_io_gateway_global_max_inflight_bytes" =>
       "Глобальный byte-budget активных native gateway операций. Значение 0 отключает byte-limit.",
     "nativeIoGateway.native_io_gateway_volume_max_inflight_bytes" =>

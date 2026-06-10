@@ -40,6 +40,8 @@ Runtime tuning нужен для аккуратной настройки жив�
 | `native_io_gateway_volume_max_active_writes` | `32` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_WRITES` | Лимит активных gateway permits на один volume. Используется, чтобы один диск не получил слишком много параллельных операций. |
 | `native_io_gateway_global_max_queued` | `0` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED` | Глобальный лимит ожидающих permit requests. `0` означает без жесткого лимита очереди. |
 | `native_io_gateway_volume_max_queued` | `0` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED` | Лимит ожидающих permit requests на один volume. `0` отключает per-volume queue cap. |
+| `native_io_gateway_global_max_queued_bytes` | `0` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES` | Глобальный лимит суммарных bytes в ожидающих permit requests. `0` означает без byte-limit очереди. |
+| `native_io_gateway_volume_max_queued_bytes` | `0` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES` | Лимит суммарных bytes в ожидающих permit requests на один volume. `0` отключает per-volume byte-limit очереди. |
 | `native_io_gateway_global_max_inflight_bytes` | `67108864` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES` | Глобальный byte-budget активных операций. `0` отключает byte-limit. |
 | `native_io_gateway_volume_max_inflight_bytes` | `8388608` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES` | Byte-budget активных операций на один volume. `0` отключает per-volume byte-limit. |
 | `native_io_gateway_archive_write_weight` | `16` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT` | Вес горячей записи packet data. Больше значение даёт archive writes большую долю permits при общей очереди. |

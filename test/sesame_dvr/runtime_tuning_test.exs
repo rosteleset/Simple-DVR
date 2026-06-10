@@ -502,6 +502,8 @@ defmodule SesameDvr.RuntimeTuningTest do
                    "native_io_gateway_volume_max_active_writes" => 8,
                    "native_io_gateway_global_max_queued" => 512,
                    "native_io_gateway_volume_max_queued" => 32,
+                   "native_io_gateway_global_max_queued_bytes" => 268_435_456,
+                   "native_io_gateway_volume_max_queued_bytes" => 33_554_432,
                    "native_io_gateway_archive_write_weight" => 20,
                    "native_io_gateway_index_write_weight" => 5
                  }
@@ -513,6 +515,8 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert System.get_env("SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_WRITES") == "8"
     assert System.get_env("SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED") == "512"
     assert System.get_env("SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED") == "32"
+    assert System.get_env("SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES") == "268435456"
+    assert System.get_env("SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES") == "33554432"
     assert System.get_env("SESAME_DVR_NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT") == "20"
     assert System.get_env("SESAME_DVR_NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT") == "5"
 
@@ -524,6 +528,12 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert %{value: 32, source: "runtime_env"} =
              field(snapshot, "nativeIoGateway", "native_io_gateway_volume_max_queued")
+
+    assert %{value: 268_435_456, source: "runtime_env"} =
+             field(snapshot, "nativeIoGateway", "native_io_gateway_global_max_queued_bytes")
+
+    assert %{value: 33_554_432, source: "runtime_env"} =
+             field(snapshot, "nativeIoGateway", "native_io_gateway_volume_max_queued_bytes")
 
     assert {:ok, reset_snapshot} = RuntimeTuning.reset()
     refute reset_snapshot.resetAvailable
@@ -634,6 +644,10 @@ defmodule SesameDvr.RuntimeTuningTest do
                    "camera_index_materializer_max_active" => 13,
                    "camera_index_materializer_max_per_volume" => 1,
                    "delete_file_weight" => 5
+                 },
+                 "nativeIoGateway" => %{
+                   "native_io_gateway_global_max_queued_bytes" => 268_435_456,
+                   "native_io_gateway_volume_max_queued_bytes" => 33_554_432
                  }
                }
              })
@@ -653,6 +667,10 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert "SESAME_DVR_DISK_IO_DELETE_FILE_WEIGHT" in result.startupConfig.writtenKeys
 
+    assert "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES" in result.startupConfig.writtenKeys
+
+    assert "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES" in result.startupConfig.writtenKeys
+
     assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE" in result.startupConfig.removedKeys
 
     data = File.read!(env_file)
@@ -665,6 +683,8 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert data =~ "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE='13'"
     assert data =~ "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME='1'"
     assert data =~ "SESAME_DVR_DISK_IO_DELETE_FILE_WEIGHT='5'"
+    assert data =~ "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES='268435456'"
+    assert data =~ "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES='33554432'"
     refute data =~ "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE"
     refute data =~ "SESAME_DVR_RECORDING_STATUS_CACHE_MAX_ENTRIES"
   end
