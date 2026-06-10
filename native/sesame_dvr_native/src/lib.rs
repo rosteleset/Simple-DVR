@@ -8122,7 +8122,7 @@ fn close_direct_archive_segment(
     segment.output.flush();
 
     let commit_bytes = native_io_gateway_archive_commit_bytes();
-    let mut mp4_info;
+    let mp4_info;
 
     {
         let _permit = NATIVE_IO_GATEWAY.acquire(
@@ -8133,22 +8133,20 @@ fn close_direct_archive_segment(
         );
 
         let mp4_patch_start = Instant::now();
-        mp4_info =
-            patch_direct_archive_tfdt(&segment.target.tmp_path, &segment.stream_start_ticks)?;
-        patch_direct_archive_video_timeline_inner(
-            &segment.target.tmp_path,
-            &segment.max_sample_durations,
-            segment.duration_seconds,
-            false,
-        )?;
-        let continuity_info = patch_direct_archive_continuous_timeline_inner(
+        if direct_archive_video_timeline_repair_needed(&segment.max_sample_durations) {
+            patch_direct_archive_video_timeline_inner(
+                &segment.target.tmp_path,
+                &segment.max_sample_durations,
+                segment.duration_seconds,
+                false,
+            )?;
+        }
+        mp4_info = patch_direct_archive_continuous_timeline_inner(
             &segment.target.tmp_path,
             timeline_state,
             false,
         )?;
         add_elapsed_ns(&shared.stats.direct_mp4_patch_ns, mp4_patch_start);
-        mp4_info.base_decode_time = continuity_info.base_decode_time;
-        mp4_info.fragment_count = continuity_info.fragment_count;
 
         if config.output_mode.archive_temp_only() {
             drop(segment);
@@ -8193,6 +8191,10 @@ fn close_direct_archive_segment(
 
 fn should_discard_direct_archive_segment(shared: &SharedState) -> bool {
     shared.stop.load(Ordering::Relaxed) || input_watchdog_aborted(shared)
+}
+
+fn direct_archive_video_timeline_repair_needed(max_sample_durations: &[Option<i64>]) -> bool {
+    max_sample_durations.iter().any(Option::is_some)
 }
 
 fn native_io_gateway_archive_commit_bytes() -> usize {

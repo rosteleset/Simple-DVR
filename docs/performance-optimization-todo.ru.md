@@ -302,6 +302,45 @@ systemctl is-active irqbalance
   - correlation с CPU spikes: starts/reconnect waves, segment close waves,
     DeleteQueue waves, materializer/index waves.
 
+План оптимизации `archive_commit` MP4 patch pipeline:
+
+- Проблема: direct archive close path после `write_trailer()` держит
+  `NativeIoGateway` permit класса `archive_commit` и последовательно делает
+  несколько полных проходов по tmp fMP4 segment: initial `tfdt` patch,
+  video timeline repair, continuous timeline / `mfhd` patch, затем `rename`.
+  На 900-1017 streams это может давать заметный `archive_commit HELD`, даже
+  когда очередь gateway не является узким местом.
+- Текущее назначение patch-pass-ов:
+  - initial `tfdt` patch исторически переписывает `baseMediaDecodeTime` от
+    первого DTS/PTS segment-а, но normal direct archive path затем всё равно
+    запускает continuous timeline pass, который заново переписывает `tfdt` и
+    отдаёт итоговый `base_decode_time` для BEAM metadata;
+  - video timeline repair чинит только video tracks с duration cap:
+    `tfhd.default_sample_duration`, `trun` sample durations и fragment-local
+    `tfdt` при плохих source/movenc durations;
+  - continuous timeline / `mfhd` patch делает decode timeline непрерывным
+    между archive segments и обновляет fragment sequence.
+- Минимальный safe slice:
+  1. В normal direct archive close path убрать initial `tfdt` pass и брать
+     `mp4_info` из continuous timeline pass. Static image path оставить как есть.
+  2. Не запускать video timeline repair, если в segment нет ни одного video
+     stream с `max_sample_duration`.
+  3. Сохранять один `posix_fadvise(DONTNEED)` только после успешного rename,
+     вне `archive_commit` permit.
+- Следующий slice:
+  - добавить runtime/env настройку `direct_archive_video_timeline_repair_mode`
+    (`auto`/`always`/`off`) после production A/B;
+  - в `auto` запускать repair для streams с video duration cap и/или после
+    обнаруженных packet duration/timestamp repairs;
+  - вынести per-pass timings в diagnostics: `tfdtPatch`, `videoTimelinePatch`,
+    `continuousTimelinePatch`, `rename`.
+- Rollout validation:
+  - сравнить `archive_commit run/held ms`, `directMp4Patch ms/s`,
+    `archive_commit wait`, HLS playback seek/start и recording metadata;
+  - отдельно проверить камеры, где раньше были freeze/gap проблемы из-за
+    bad video durations, чтобы `video_timeline` short-circuit не отключал
+    нужный repair.
+
 План append-friendly `HourIndex`:
 
 - Проблема: текущий `.hour_index.<writer-id>.term` является snapshot-файлом.
