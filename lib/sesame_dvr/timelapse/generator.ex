@@ -1213,7 +1213,7 @@ defmodule SesameDvr.Timelapse.Generator do
 
   defp slot_covered_by_chunk_records?(_slot_ms, _chunk_records), do: false
 
-  defp timelapse_entries_with_freeze_gaps(entries, window_start, max_count, slot_ms)
+  defp timelapse_entries_with_freeze_gaps(entries, seed_entry, window_start, max_count, slot_ms)
        when is_list(entries) and is_integer(window_start) and is_integer(max_count) and
               max_count > 0 and is_integer(slot_ms) and slot_ms > 0 do
     by_slot =
@@ -1222,7 +1222,7 @@ defmodule SesameDvr.Timelapse.Generator do
       |> Map.new(fn entry -> {entry.slot_unix_ms, entry} end)
 
     {expanded, _last_entry} =
-      Enum.reduce(0..(max_count - 1), {[], nil}, fn index, {acc, last_entry} ->
+      Enum.reduce(0..(max_count - 1), {[], seed_entry}, fn index, {acc, last_entry} ->
         slot = window_start + index * slot_ms
 
         case Map.get(by_slot, slot) do
@@ -1230,7 +1230,7 @@ defmodule SesameDvr.Timelapse.Generator do
             {[entry | acc], entry}
 
           nil when is_map(last_entry) ->
-            {[last_entry | acc], last_entry}
+            {[freeze_timelapse_entry(last_entry, slot) | acc], last_entry}
 
           nil ->
             {acc, nil}
@@ -1246,8 +1246,22 @@ defmodule SesameDvr.Timelapse.Generator do
     end
   end
 
-  defp timelapse_entries_with_freeze_gaps(_entries, _window_start, _max_count, _slot_ms),
-    do: []
+  defp timelapse_entries_with_freeze_gaps(
+         _entries,
+         _seed_entry,
+         _window_start,
+         _max_count,
+         _slot_ms
+       ),
+       do: []
+
+  defp freeze_timelapse_entry(entry, slot_ms) when is_map(entry) and is_integer(slot_ms) do
+    entry
+    |> Map.put(:slot_unix_ms, slot_ms)
+    |> Map.put(:unix_ms, slot_ms)
+    |> Map.put(:unix, div(slot_ms, 1_000))
+    |> Map.put(:timelapse_freeze_frame, true)
+  end
 
   defp ensure_timelapse_chunk(_config, _camera, entries)
        when not is_list(entries) or entries == [],
@@ -1714,6 +1728,7 @@ defmodule SesameDvr.Timelapse.Generator do
 
   defp delete_timelapse_chunk_sources(entries) do
     entries
+    |> Enum.reject(&Map.get(&1, :timelapse_freeze_frame))
     |> Enum.uniq_by(fn
       %{full_path: path} when is_binary(path) ->
         path
@@ -1819,31 +1834,99 @@ defmodule SesameDvr.Timelapse.Generator do
            Regex.run(@filename_regex, Path.basename(timelapse_path), capture: :all_but_first),
          {slot_ms, ""} <- Integer.parse(slot_string),
          slot_duration <- timelapse_slot_duration_ms(config, camera),
-         slot_index <- div(slot_ms, slot_duration),
-         true <- rem(slot_index + 1, max_count) == 0,
-         window_start <- slot_ms - (max_count - 1) * slot_duration,
-         window_end <- slot_ms + slot_duration,
-         chunk_records <-
-           timelapse_chunk_records(config, camera, window_start, window_end,
-             prefer_catalog: true,
-             seed_catalog: true,
-             scan_unindexed: true,
-             validate_index_files: false
-           ),
-         entries <-
-           config
-           |> timelapse_entries(camera.name, window_start, window_end)
-           |> reject_timelapse_entries_covered_by_chunks(chunk_records)
-           |> dedupe_timelapse_entries()
-           |> Enum.sort_by(& &1.slot_unix_ms),
-         expanded_entries <-
-           timelapse_entries_with_freeze_gaps(entries, window_start, max_count, slot_duration),
-         true <- length(expanded_entries) == max_count do
-      _ = ensure_timelapse_chunk(config, camera, expanded_entries)
+         boundary_slot_ms when is_integer(boundary_slot_ms) <-
+           latest_closed_timelapse_chunk_boundary(slot_ms, slot_duration, max_count) do
+      _ = pack_timelapse_chunk_window(config, camera, boundary_slot_ms, max_count, slot_duration)
       :ok
     else
       _other -> :ok
     end
+  end
+
+  defp latest_closed_timelapse_chunk_boundary(slot_ms, slot_duration, max_count)
+       when is_integer(slot_ms) and is_integer(slot_duration) and slot_duration > 0 and
+              is_integer(max_count) and max_count > 0 do
+    slot_index = div(slot_ms, slot_duration)
+    boundary_index = div(slot_index + 1, max_count) * max_count - 1
+
+    if boundary_index >= 0 do
+      boundary_index * slot_duration
+    else
+      nil
+    end
+  end
+
+  defp pack_timelapse_chunk_window(
+         %Config{} = config,
+         %Camera{} = camera,
+         boundary_slot_ms,
+         max_count,
+         slot_duration
+       ) do
+    window_start = boundary_slot_ms - (max_count - 1) * slot_duration
+    window_end = boundary_slot_ms + slot_duration
+
+    chunk_records =
+      timelapse_chunk_records(config, camera, window_start, window_end,
+        prefer_catalog: true,
+        seed_catalog: true,
+        scan_unindexed: true,
+        validate_index_files: false
+      )
+
+    if timelapse_chunk_window_covered?(chunk_records, window_start, window_end) do
+      :ok
+    else
+      entries =
+        config
+        |> timelapse_entries(camera.name, window_start, window_end)
+        |> reject_timelapse_entries_covered_by_chunks(chunk_records)
+        |> dedupe_timelapse_entries()
+        |> Enum.sort_by(& &1.slot_unix_ms)
+
+      seed_entry =
+        previous_timelapse_raw_entry(
+          config,
+          camera.name,
+          window_start,
+          max_count * slot_duration
+        )
+
+      expanded_entries =
+        timelapse_entries_with_freeze_gaps(
+          entries,
+          seed_entry,
+          window_start,
+          max_count,
+          slot_duration
+        )
+
+      if entries != [] and length(expanded_entries) == max_count do
+        _ = ensure_timelapse_chunk(config, camera, expanded_entries)
+      end
+
+      :ok
+    end
+  end
+
+  defp timelapse_chunk_window_covered?(chunk_records, window_start, window_end) do
+    Enum.any?(chunk_records, fn record ->
+      record.start_unix_ms <= window_start and record.end_unix_ms >= window_end
+    end)
+  end
+
+  defp previous_timelapse_raw_entry(config, camera_name, window_start, lookback_ms) do
+    start_ms = max(window_start - lookback_ms, 0)
+
+    config
+    |> timelapse_entries(camera_name, start_ms, window_start)
+    |> dedupe_timelapse_entries()
+    |> Enum.filter(fn entry ->
+      path = Map.get(entry, :full_path)
+      is_binary(path) and File.regular?(path)
+    end)
+    |> Enum.sort_by(& &1.slot_unix_ms, :desc)
+    |> List.first()
   end
 
   defp timelapse_slot_packed?(%Config{} = config, %Camera{} = camera, timelapse_path) do
