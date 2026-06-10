@@ -14,6 +14,7 @@ defmodule SesameDvr.Web.FailoverController do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
 
@@ -413,7 +414,7 @@ defmodule SesameDvr.Web.FailoverController do
          true <- is_integer(unix_ms),
          full_path <- entry_full_path(config, camera_name, entry),
          true <- is_binary(full_path),
-         {:ok, stat} <- File.stat(full_path) do
+         {:ok, stat} <- RawFileIO.stat(full_path) do
       %{
         unix: div(unix_ms, 1_000),
         unixMs: unix_ms,
