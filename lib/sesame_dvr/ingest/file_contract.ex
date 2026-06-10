@@ -245,6 +245,7 @@ defmodule SesameDvr.Ingest.FileContract do
       |> Keyword.put_new(:clear_reader_cache, false)
       |> Keyword.put_new(:fingerprint_dir_stat, false)
       |> Keyword.put_new(:fingerprint_samples, false)
+      |> Keyword.put_new(:hour_index_hidx_enabled, hour_index_hidx_enabled?())
       |> Keyword.put_new(:hour_index_writer_id, HourIndex.writer_id_for_volume(volume))
       |> Keyword.put_new(:io_lane, :archive_index_hour)
       |> Keyword.put_new(:io_volume, volume)
@@ -289,6 +290,18 @@ defmodule SesameDvr.Ingest.FileContract do
     # thousands of large current-hour maps on BEAM heaps between catalog flushes.
     Map.take(hour_index, [:generation, :summary, :folder_fingerprint])
   end
+
+  defp hour_index_hidx_enabled? do
+    case Application.get_env(:sesame_dvr, :storage_hour_index_hidx_enabled, :unset) do
+      :unset -> truthy?(System.get_env("SESAME_DVR_HOUR_INDEX_HIDX_ENABLED"))
+      value -> truthy?(value)
+    end
+  end
+
+  defp truthy?(value) when value in [true, 1, "1", "true", "TRUE", "yes", "YES", "on", "ON"],
+    do: true
+
+  defp truthy?(_value), do: false
 
   defp index_opts([registration | _registrations]) do
     registration.opts
@@ -347,6 +360,7 @@ defmodule SesameDvr.Ingest.FileContract do
           |> Map.put(:segment_byterange, info.media)
           |> maybe_put_mp4_info(:init_signature, Map.get(info, :init_signature))
           |> maybe_put_mp4_info(:base_decode_time, Map.get(info, :base_decode_time))
+          |> maybe_put_mp4_info(:fragment_count, Map.get(info, :fragment_count))
           |> maybe_put_mp4_duration(info)
 
         {:error, _reason} ->

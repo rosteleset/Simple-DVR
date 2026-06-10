@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.HourIndex do
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.DVR.RangeBuilder
   alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.Storage.HourIndexHidx
   alias SesameDvr.Storage.IndexNaming
   alias SesameDvr.Storage.IndexWriteBudget
   alias SesameDvr.Storage.RawFileIO
@@ -12,6 +13,7 @@ defmodule SesameDvr.Storage.HourIndex do
   @filename ".hour_index.term"
   @filename_prefix ".hour_index."
   @filename_suffix ".term"
+  @hidx_enabled_env "SESAME_DVR_HOUR_INDEX_HIDX_ENABLED"
   @framed_magic <<"SESAME_DVR_HOUR_INDEX_V2", 0>>
   @framed_magic_bytes byte_size(@framed_magic)
   @framed_prefix_bytes @framed_magic_bytes + 4
@@ -32,6 +34,12 @@ defmodule SesameDvr.Storage.HourIndex do
 
   def path(hour_path, opts) when is_binary(hour_path) and is_list(opts) do
     Path.join(hour_path, filename(opts))
+  end
+
+  def hidx_path(hour_path, opts \\ []) when is_binary(hour_path) and is_list(opts) do
+    hour_path
+    |> path(opts)
+    |> HourIndexHidx.path_for_term_path()
   end
 
   def paths(hour_path) when is_binary(hour_path), do: index_paths(hour_path)
@@ -94,20 +102,31 @@ defmodule SesameDvr.Storage.HourIndex do
 
   def save(hour_path, index, opts \\ []) when is_binary(hour_path) and is_map(index) do
     index = Map.put(index, :version, @version)
-    compression_level = Keyword.get(opts, :compression_level, 6)
     index_path = path(hour_path, opts)
-    tmp_path = RawFileIO.tmp_path(index_path)
-    payload = encode(index, compression_level)
 
-    with :ok <- IndexWriteBudget.charge(opts, :hour_index, byte_size(payload)),
-         :ok <- write_tmp_index(hour_path, tmp_path, payload, opts),
-         :ok <- RawFileIO.rename(tmp_path, index_path, opts) do
-      maybe_cache_writer_index(index_path, index, opts)
-      :ok
+    if hidx_enabled?(opts) do
+      hidx_path = HourIndexHidx.path_for_term_path(index_path)
+
+      with :ok <- IndexWriteBudget.charge(opts, :hour_index, hidx_estimated_bytes(index)),
+           :ok <- HourIndexHidx.rewrite(hidx_path, index, opts) do
+        maybe_cache_writer_index(hidx_path, index, opts)
+        :ok
+      end
     else
-      {:error, _reason} = error ->
-        _ = RawFileIO.rm(tmp_path, opts)
-        error
+      compression_level = Keyword.get(opts, :compression_level, 6)
+      tmp_path = RawFileIO.tmp_path(index_path)
+      payload = encode(index, compression_level)
+
+      with :ok <- IndexWriteBudget.charge(opts, :hour_index, byte_size(payload)),
+           :ok <- write_tmp_index(hour_path, tmp_path, payload, opts),
+           :ok <- RawFileIO.rename(tmp_path, index_path, opts) do
+        maybe_cache_writer_index(index_path, index, opts)
+        :ok
+      else
+        {:error, _reason} = error ->
+          _ = RawFileIO.rm(tmp_path, opts)
+          error
+      end
     end
   end
 
@@ -142,6 +161,36 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
+  defp hidx_enabled?(opts) do
+    case Keyword.get(opts, :hour_index_hidx_enabled, :unset) do
+      :unset ->
+        case Application.get_env(:sesame_dvr, :storage_hour_index_hidx_enabled, :unset) do
+          :unset -> truthy?(System.get_env(@hidx_enabled_env))
+          value -> truthy?(value)
+        end
+
+      value ->
+        truthy?(value)
+    end
+  end
+
+  defp hidx_estimated_bytes(%{segments: segments}) when is_list(segments) do
+    8_192 +
+      Enum.reduce(segments, 256, fn segment, acc ->
+        acc + 128 + byte_size(Map.get(segment, :filename, ""))
+      end)
+  end
+
+  defp hidx_estimated_bytes(_index), do: 8_192
+
+  defp hidx_append_estimated_bytes(segments) when is_list(segments) do
+    Enum.reduce(segments, 128, fn segment, acc ->
+      acc + 128 + byte_size(Map.get(segment, :filename, ""))
+    end)
+  end
+
+  defp hidx_prefix_trim_estimated_bytes, do: 128
+
   defp index_paths(hour_path, opts) do
     cond do
       is_list(Keyword.get(opts, :hour_index_paths)) ->
@@ -163,17 +212,66 @@ defmodule SesameDvr.Storage.HourIndex do
     paths
     |> Enum.filter(&is_binary/1)
     |> Enum.map(&Path.expand/1)
+    |> Enum.flat_map(&with_hidx_sibling/1)
     |> Enum.filter(&(Path.dirname(&1) == hour_path))
-    |> Enum.filter(&hour_index_term_path?/1)
+    |> Enum.filter(&hour_index_path?/1)
+    |> prefer_hidx_paths()
     |> Enum.uniq()
   end
 
   defp index_paths(hour_path) do
-    hour_path
-    |> Path.join(".hour_index*.term")
-    |> Path.wildcard(match_dot: true)
-    |> Enum.filter(&hour_index_term_path?/1)
+    term_paths =
+      hour_path
+      |> Path.join(".hour_index*.term")
+      |> Path.wildcard(match_dot: true)
+
+    hidx_paths =
+      hour_path
+      |> Path.join(".hour_index*.hidx")
+      |> Path.wildcard(match_dot: true)
+
+    (hidx_paths ++ term_paths)
+    |> Enum.filter(&hour_index_path?/1)
+    |> prefer_hidx_paths()
     |> Enum.sort_by(&index_path_sort_key/1)
+  end
+
+  defp with_hidx_sibling(path) do
+    hidx_path = HourIndexHidx.path_for_term_path(path)
+
+    cond do
+      HourIndexHidx.hidx_path?(path) ->
+        [path]
+
+      File.exists?(hidx_path) ->
+        [hidx_path, path]
+
+      true ->
+        [path]
+    end
+  end
+
+  defp prefer_hidx_paths(paths) do
+    paths
+    |> Enum.group_by(&logical_index_path_key/1)
+    |> Enum.flat_map(fn {_key, group} ->
+      case Enum.filter(group, &HourIndexHidx.hidx_path?/1) do
+        [] -> group
+        hidx_paths -> hidx_paths
+      end
+    end)
+  end
+
+  defp logical_index_path_key(path) do
+    if HourIndexHidx.hidx_path?(path) do
+      String.replace_suffix(path, HourIndexHidx.extension(), @filename_suffix)
+    else
+      path
+    end
+  end
+
+  defp hour_index_path?(path) do
+    hour_index_term_path?(path) or hour_index_hidx_path?(path)
   end
 
   defp hour_index_term_path?(path) do
@@ -183,8 +281,19 @@ defmodule SesameDvr.Storage.HourIndex do
       (String.starts_with?(name, @filename_prefix) and String.ends_with?(name, @filename_suffix))
   end
 
+  defp hour_index_hidx_path?(path) do
+    name = Path.basename(path)
+
+    name == String.replace_suffix(@filename, @filename_suffix, HourIndexHidx.extension()) or
+      (String.starts_with?(name, @filename_prefix) and
+         String.ends_with?(name, HourIndexHidx.extension()))
+  end
+
   defp index_path_sort_key(path) do
-    case Path.basename(path) do
+    path
+    |> logical_index_path_key()
+    |> Path.basename()
+    |> case do
       @filename -> {0, @filename}
       name -> {1, name}
     end
@@ -198,22 +307,37 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp load_index_path_from_disk(index_path, opts) do
-    with {:ok, body} <- RawFileIO.read(index_path),
-         {:ok, index} <- decode(body),
-         :ok <- validate(index) do
-      index = hydrate_loaded_summary(index, opts)
-      maybe_cache_writer_index(index_path, index, opts)
-      {:ok, index}
+    if HourIndexHidx.hidx_path?(index_path) do
+      case HourIndexHidx.load(index_path, opts) do
+        {:ok, index} ->
+          maybe_cache_writer_index(index_path, index, opts)
+          {:ok, index}
+
+        :error ->
+          :error
+      end
     else
-      _other -> :error
+      with {:ok, body} <- RawFileIO.read(index_path),
+           {:ok, index} <- decode(body),
+           :ok <- validate(index) do
+        index = hydrate_loaded_summary(index, opts)
+        maybe_cache_writer_index(index_path, index, opts)
+        {:ok, index}
+      else
+        _other -> :error
+      end
     end
   end
 
   defp load_summary_index_path(index_path, opts) do
-    case load_framed_summary(index_path) do
-      {:ok, index} -> {:ok, index}
-      :legacy -> load_summary_index_path_from_full_term(index_path, opts)
-      :error -> :error
+    if HourIndexHidx.hidx_path?(index_path) do
+      HourIndexHidx.load_summary(index_path, opts)
+    else
+      case load_framed_summary(index_path) do
+        {:ok, index} -> {:ok, index}
+        :legacy -> load_summary_index_path_from_full_term(index_path, opts)
+        :error -> :error
+      end
     end
   end
 
@@ -874,10 +998,33 @@ defmodule SesameDvr.Storage.HourIndex do
     if Keyword.get(opts, :write, true) == false do
       {:ok, index}
     else
-      with :ok <- save(hour_path, index, opts) do
+      with :ok <- persist_upserted_index(hour_path, index, segments_to_upsert, merge_mode, opts) do
         {:ok, index}
       end
     end
+  end
+
+  defp persist_upserted_index(hour_path, index, segments_to_upsert, :append, opts) do
+    if hidx_enabled?(opts) do
+      hidx_path = hidx_path(hour_path, opts)
+
+      with :ok <-
+             IndexWriteBudget.charge(
+               opts,
+               :hour_index,
+               hidx_append_estimated_bytes(segments_to_upsert)
+             ),
+           :ok <- HourIndexHidx.append_segments(hidx_path, index, segments_to_upsert, opts) do
+        maybe_cache_writer_index(hidx_path, index, opts)
+        :ok
+      end
+    else
+      save(hour_path, index, opts)
+    end
+  end
+
+  defp persist_upserted_index(hour_path, index, _segments_to_upsert, _merge_mode, opts) do
+    save(hour_path, index, opts)
   end
 
   defp delete_segments_from_existing(existing_segments, filenames) do
@@ -925,6 +1072,7 @@ defmodule SesameDvr.Storage.HourIndex do
     now = System.system_time(:second)
     generation = generation_now()
     segment_count = length(segments)
+    deleted_count = deleted_segment_count(index, segments)
 
     index =
       index
@@ -945,10 +1093,35 @@ defmodule SesameDvr.Storage.HourIndex do
     if read_only?(opts) do
       {:ok, index}
     else
-      with :ok <- save(hour_path, index, opts) do
+      with :ok <- persist_deleted_index(hour_path, index, deleted_count, delete_mode, opts) do
         {:ok, index}
       end
     end
+  end
+
+  defp deleted_segment_count(%{segments: existing_segments}, segments)
+       when is_list(existing_segments) and is_list(segments) do
+    max(length(existing_segments) - length(segments), 0)
+  end
+
+  defp deleted_segment_count(_index, _segments), do: 0
+
+  defp persist_deleted_index(hour_path, index, deleted_count, :prefix, opts) do
+    if hidx_enabled?(opts) do
+      hidx_path = hidx_path(hour_path, opts)
+
+      with :ok <- IndexWriteBudget.charge(opts, :hour_index, hidx_prefix_trim_estimated_bytes()),
+           :ok <- HourIndexHidx.prefix_trim(hidx_path, index, deleted_count, opts) do
+        maybe_cache_writer_index(hidx_path, index, opts)
+        :ok
+      end
+    else
+      save(hour_path, index, opts)
+    end
+  end
+
+  defp persist_deleted_index(hour_path, index, _deleted_count, _delete_mode, opts) do
+    save(hour_path, index, opts)
   end
 
   defp ranges_for_deleted_segments(index, hour_key, segments, segment_duration, :prefix) do
@@ -1368,6 +1541,7 @@ defmodule SesameDvr.Storage.HourIndex do
          segment_byterange: Map.get(attrs, :segment_byterange),
          init_signature: Map.get(attrs, :init_signature),
          base_decode_time: Map.get(attrs, :base_decode_time),
+         fragment_count: Map.get(attrs, :fragment_count),
          source_timing: Map.get(attrs, :source_timing),
          debug: Map.get(attrs, :debug)
        }
@@ -1715,4 +1889,9 @@ defmodule SesameDvr.Storage.HourIndex do
   defp drop_nil_values(map) do
     Map.reject(map, fn {_key, value} -> is_nil(value) end)
   end
+
+  defp truthy?(value) when value in [true, 1, "1", "true", "TRUE", "yes", "YES", "on", "ON"],
+    do: true
+
+  defp truthy?(_value), do: false
 end

@@ -29,6 +29,10 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.Storage.VolumeIndex
 
   setup do
+    _ = DeleteQueue.flush()
+    _ = IndexMutationQueue.flush()
+    _ = CameraIndexMaterializer.flush()
+
     DiskFlowMetrics.reset!()
     Cleaner.reset_retention_catalog_cache_metrics_for_test()
     HourIndexCache.clear()

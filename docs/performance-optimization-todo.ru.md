@@ -302,6 +302,100 @@ systemctl is-active irqbalance
   - correlation с CPU spikes: starts/reconnect waves, segment close waves,
     DeleteQueue waves, materializer/index waves.
 
+План append-friendly `HourIndex`:
+
+- Проблема: текущий `.hour_index.<writer-id>.term` является snapshot-файлом.
+  Даже для обычного monotonic append одного нового segment record hot path
+  пересобирает Elixir map, сериализует весь индекс часа, пишет tmp-файл и делает
+  rename. `CameraIndex` и `VolumeIndex` можно материализовать реже, но
+  `HourIndex` обновляется на каждый segment close, поэтому именно здесь
+  write amplification критичен.
+- Цель: заменить hot archive `HourIndex` storage на append-friendly бинарный
+  формат, где новый сегмент стоит маленький append record плюс patch
+  superblock/header, а full rewrite нужен только для compaction, repair или
+  редких non-append операций.
+- Scope первого шага: только durable archive `HourIndex`.
+  `CameraIndex`, `VolumeIndex`, preview/timelapse индексы и старый `.term`
+  compatibility path не менять в этом slice.
+- Формат:
+  - файл `.hour_index.<writer-id>.hidx` рядом с legacy `.term`;
+  - два fixed superblock slot'а A/B с `magic`, `format_version`,
+    `generation`, `committed_offset`, `record_count`, `live_count`,
+    `deleted_through_seq`, `created_at_unix`, `updated_at_unix`,
+    `from_unix_ms`, `to_unix_ms`, `latest_segment_unix_ms`, `bytes_total`,
+    `coverage_bitmap`, flags и checksum;
+  - `coverage_bitmap`: 450 bytes, 3600 bits на час, один бит на секунду.
+    Границы segment/range округляются до целых секунд (`floor` start,
+    `ceil` end). Это достаточно точно для `summary.ranges`/timeline, а
+    точный playback path всё равно читает segment records;
+  - далее append-only record frames переменной длины: `frame_magic`,
+    `frame_len`, `record_type`, `record_version`, `seq`, `payload_crc`,
+    `payload`;
+  - TLV не использовать. Расширение формата делать через `record_version`:
+    reader выбирает явный decoder `decode_segment_v1/1`,
+    `decode_segment_v2/1` и т.п.
+- `segment_append` payload v1 должен быть ручным binary layout, без
+  `term_to_binary`:
+  - `unix_ms`;
+  - `duration_ms` и флаг exact duration;
+  - `size`;
+  - `layout`;
+  - `init_offset`, `init_length`;
+  - `media_offset`, `media_length`;
+  - `base_decode_time`;
+  - `init_signature` как length-prefixed binary или fixed hash, если для read
+    path достаточно hash;
+  - `filename` не хранить, если его можно детерминированно восстановить из
+    `hour_key` и `unix_ms`; иначе хранить как length-prefixed binary.
+- Crash consistency:
+  - сначала append record frame с checksum;
+  - затем записать новый superblock в неактивный slot A/B;
+  - при чтении выбирать валидный superblock с максимальной `generation`;
+  - если committed tail повреждён, откатиться к предыдущему валидному
+    superblock или проигнорировать неполный хвост.
+- Retention:
+  - prefix delete старого хвоста должен быть дешёвым: обновить только
+    superblock (`deleted_through_seq`, summary fields), без append record и без
+    переписывания segment records;
+  - non-prefix delete можно сначала поддержать через tombstone record и
+    full rewrite;
+  - старые segment records остаются в файле до полного удаления hour directory /
+    hourIndex retention-ом.
+- Read path:
+  - `HourIndex.load/2` читает `.hidx`, если он есть, иначе fallback на legacy
+    `.term`;
+  - `HourIndex.load_summary/2` для `.hidx` читает только superblock и строит
+    `summary.ranges` из `coverage_bitmap`, без replay segment records;
+  - hot writer cache и `HourIndexCache` остаются, но durable append больше не
+    требует full snapshot rewrite.
+- Rollout:
+  1. Добавить `HourIndexHidx` module: encode/decode superblock, append frame,
+     replay frames, validate crc, legacy map conversion.
+  2. Включить read compatibility: `.hidx` preferred, `.term` fallback.
+  3. Перевести только `archive_index_hour` monotonic append на `.hidx` append.
+  4. Оставить legacy `.term` writer выключаемым compatibility mode'ом до A/B.
+  5. Добавить metrics: append bytes/op, header patch ms, replay ms,
+     compaction ms, corrupt-tail recoveries, legacy fallback count.
+  6. Production A/B: сравнить `index_write HELD`, `archive_index_hour run_ms`,
+     ingest CPU и write latency при 900-1017 streams.
+- Текущий implementation slice:
+  - добавлен `SesameDvr.Storage.HourIndexHidx`;
+  - archive `HourIndex.upsert_segments` умеет писать monotonic append в `.hidx`
+    без full snapshot rewrite;
+  - retention prefix-delete обновляет только `deleted_through_seq` в superblock
+    `.hidx` вместо full rewrite;
+  - `.hidx` superblock хранит 1-second coverage bitmap, поэтому
+    `HourIndex.load_summary/2` восстанавливает `summary.ranges` без чтения
+    append-record tail;
+  - read path предпочитает `.hidx` рядом с legacy `.term`;
+  - включается через `SESAME_DVR_HOUR_INDEX_HIDX_ENABLED=1` или app env
+    `:storage_hour_index_hidx_enabled`;
+  - diagnostic API отдаёт `hourIndexHidx` metrics: append/header patch/replay/
+    summary-header/rewrite ms+bytes, fallback rewrite count и corrupt-tail
+    recoveries;
+  - non-prefix mutation пока остаётся full rewrite `.hidx`;
+  - non-prefix tombstone records ещё не реализованы.
+
 План H.265/HEVC WebRTC:
 
 - [x] `P1`: обновить Rust WebRTC stack до версии `webrtc-rs` с

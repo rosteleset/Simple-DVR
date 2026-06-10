@@ -2,6 +2,7 @@ defmodule SesameDvr.Storage.HourIndexTest do
   use ExUnit.Case, async: true
 
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.HourIndexHidx
 
   test "builds and persists an hour index for archive fMP4 segments" do
     root = tmp_dir()
@@ -513,6 +514,249 @@ defmodule SesameDvr.Storage.HourIndexTest do
     assert [%{from: from, duration: duration}] = second_index.summary.ranges
     assert from == div(first_ms, 1_000)
     assert duration == 8.0
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "writes and appends archive segments into hidx hour index" do
+    HourIndexHidx.reset_metrics()
+
+    root = tmp_dir()
+    hour_key = "2026/05/09/14"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    first_ms = DateTime.to_unix(~U[2026-05-09 14:20:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+    first_filename = "#{first_ms}.fmp4"
+    second_filename = "#{second_ms}.fmp4"
+    File.write!(Path.join(hour_path, first_filename), "segment-1")
+
+    opts = [
+      hour_index_hidx_enabled: true,
+      segment_duration: 4,
+      fingerprint_dir_stat: false,
+      fingerprint_samples: false,
+      validate_loaded_segments: false
+    ]
+
+    assert {:ok, first_index} =
+             HourIndex.upsert_segment(
+               "cam1",
+               hour_key,
+               hour_path,
+               %{
+                 filename: first_filename,
+                 unix_ms: first_ms,
+                 duration: 4.0,
+                 init_byterange: %{offset: 0, length: 24},
+                 segment_byterange: %{offset: 24, length: 128},
+                 init_signature: "init-a",
+                 base_decode_time: 90_000,
+                 fragment_count: 2
+               },
+               opts
+             )
+
+    hidx_path = HourIndex.hidx_path(hour_path)
+    assert File.regular?(hidx_path)
+    refute File.exists?(HourIndex.path(hour_path))
+    first_size = File.stat!(hidx_path).size
+    assert first_index.summary.count == 1
+
+    File.write!(Path.join(hour_path, second_filename), "segment-2")
+
+    assert {:ok, second_index} =
+             HourIndex.upsert_segment(
+               "cam1",
+               hour_key,
+               hour_path,
+               %{
+                 filename: second_filename,
+                 unix_ms: second_ms,
+                 duration: 4.0,
+                 init_byterange: %{offset: 0, length: 24},
+                 segment_byterange: %{offset: 24, length: 128},
+                 init_signature: "init-a",
+                 base_decode_time: 180_000,
+                 fragment_count: 3
+               },
+               opts
+             )
+
+    assert File.stat!(hidx_path).size > first_size
+    assert Enum.map(second_index.segments, & &1.filename) == [first_filename, second_filename]
+
+    assert {:ok, loaded} = HourIndex.load(hour_path, segment_duration: 4)
+
+    assert [
+             %{filename: ^first_filename, fragment_count: 2, base_decode_time: 90_000},
+             %{filename: ^second_filename, fragment_count: 3, base_decode_time: 180_000}
+           ] = loaded.segments
+
+    assert loaded.summary.count == 2
+    assert [%{from: from, duration: 8.0}] = loaded.summary.ranges
+    assert from == div(first_ms, 1_000)
+
+    assert {:ok, summary} = HourIndex.load_summary(hour_path, segment_duration: 4)
+    refute Map.has_key?(summary, :segments)
+    assert summary.summary == loaded.summary
+
+    hidx_stats = HourIndexHidx.stats()
+    assert hidx_stats.rewrite.count >= 1
+    assert hidx_stats.rewrite.bytes > 0
+    assert hidx_stats.append.count >= 1
+    assert hidx_stats.append.bytes > 0
+    assert hidx_stats.headerPatch.count >= 1
+    assert hidx_stats.replay.count >= 1
+    assert hidx_stats.loadSummaryHeader.count >= 1
+
+    {:ok, hidx_file} = :file.open(hidx_path, [:read, :write, :raw, :binary])
+    assert :ok = :file.pwrite(hidx_file, 8_192, <<"BAD!">>)
+    assert :ok = :file.close(hidx_file)
+
+    assert {:ok, header_summary} = HourIndex.load_summary(hour_path, segment_duration: 4)
+    assert header_summary.summary == loaded.summary
+    assert :error = HourIndex.load(hour_path, segment_duration: 4)
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "prefers hidx over a stale legacy term sibling" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/14"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    unix_ms = DateTime.to_unix(~U[2026-05-09 14:30:00Z], :millisecond)
+    filename = "#{unix_ms}.fmp4"
+    File.write!(Path.join(hour_path, filename), "segment")
+
+    assert {:ok, _index} =
+             HourIndex.upsert_segment(
+               "cam1",
+               hour_key,
+               hour_path,
+               %{filename: filename, unix_ms: unix_ms, duration: 4.0},
+               hour_index_hidx_enabled: true,
+               segment_duration: 4,
+               fingerprint_dir_stat: false,
+               fingerprint_samples: false
+             )
+
+    File.write!(HourIndex.path(hour_path), "stale-term")
+
+    assert {:ok, loaded} = HourIndex.load(hour_path, segment_duration: 4)
+    assert Enum.map(loaded.segments, & &1.filename) == [filename]
+    assert loaded.summary.count == 1
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "prefix trims hidx hour index by patching only the header" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/14"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    first_ms = DateTime.to_unix(~U[2026-05-09 14:40:00Z], :millisecond)
+
+    segments =
+      0..3
+      |> Enum.map(fn index ->
+        unix_ms = first_ms + index * 4_000
+        filename = "#{unix_ms}.fmp4"
+        File.write!(Path.join(hour_path, filename), "segment-#{index}")
+        %{filename: filename, unix_ms: unix_ms, duration: 4.0}
+      end)
+
+    opts = [
+      hour_index_hidx_enabled: true,
+      segment_duration: 4,
+      fingerprint_dir_stat: false,
+      fingerprint_samples: false,
+      validate_loaded_segments: false
+    ]
+
+    assert {:ok, index} = HourIndex.upsert_segments("cam1", hour_key, hour_path, segments, opts)
+    assert index.summary.count == 4
+    hidx_path = HourIndex.hidx_path(hour_path)
+    initial_size = File.stat!(hidx_path).size
+
+    [first_segment, second_segment, third_segment, fourth_segment] = segments
+    File.rm!(Path.join(hour_path, first_segment.filename))
+    File.rm!(Path.join(hour_path, second_segment.filename))
+
+    assert {:ok, trimmed} =
+             HourIndex.delete_segments(
+               "cam1",
+               hour_key,
+               hour_path,
+               [first_segment.filename, second_segment.filename],
+               opts
+             )
+
+    assert File.stat!(hidx_path).size == initial_size
+
+    assert Enum.map(trimmed.segments, & &1.filename) == [
+             third_segment.filename,
+             fourth_segment.filename
+           ]
+
+    fifth_ms = first_ms + 16_000
+    fifth_filename = "#{fifth_ms}.fmp4"
+    File.write!(Path.join(hour_path, fifth_filename), "segment-4")
+
+    assert {:ok, appended} =
+             HourIndex.upsert_segment(
+               "cam1",
+               hour_key,
+               hour_path,
+               %{filename: fifth_filename, unix_ms: fifth_ms, duration: 4.0},
+               opts
+             )
+
+    assert Enum.map(appended.segments, & &1.filename) == [
+             third_segment.filename,
+             fourth_segment.filename,
+             fifth_filename
+           ]
+
+    appended_size = File.stat!(hidx_path).size
+    assert appended_size > initial_size
+
+    assert {:ok, loaded_after_append} = HourIndex.load(hour_path, segment_duration: 4)
+
+    assert Enum.map(loaded_after_append.segments, & &1.filename) == [
+             third_segment.filename,
+             fourth_segment.filename,
+             fifth_filename
+           ]
+
+    File.rm!(Path.join(hour_path, third_segment.filename))
+
+    assert {:ok, trimmed_again} =
+             HourIndex.delete_segments(
+               "cam1",
+               hour_key,
+               hour_path,
+               [third_segment.filename],
+               opts
+             )
+
+    assert Enum.map(trimmed_again.segments, & &1.filename) == [
+             fourth_segment.filename,
+             fifth_filename
+           ]
+
+    assert File.stat!(hidx_path).size == appended_size
+
+    assert {:ok, loaded_after_second_trim} = HourIndex.load(hour_path, segment_duration: 4)
+
+    assert Enum.map(loaded_after_second_trim.segments, & &1.filename) == [
+             fourth_segment.filename,
+             fifth_filename
+           ]
 
     on_exit(fn -> File.rm_rf(root) end)
   end
