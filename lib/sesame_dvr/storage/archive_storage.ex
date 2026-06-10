@@ -13,10 +13,10 @@ defmodule SesameDvr.Storage.ArchiveStorage do
   def ensure_base_dirs(%Config{} = config, opts \\ []) do
     roots = writable_roots_from_opts(config, opts)
 
-    with :ok <- File.mkdir_p(config.dvr_root),
-         :ok <- File.mkdir_p(Config.previews_root(config)) do
+    with :ok <- mkdir_p(config.dvr_root),
+         :ok <- mkdir_p(Config.previews_root(config)) do
       Enum.reduce_while(roots, :ok, fn root, :ok ->
-        case File.mkdir_p(root) do
+        case mkdir_p(root) do
           :ok -> {:cont, :ok}
           {:error, _reason} = error -> {:halt, error}
         end
@@ -29,11 +29,11 @@ defmodule SesameDvr.Storage.ArchiveStorage do
     roots = writable_roots_from_opts(config, opts)
 
     with :ok <- ensure_base_dirs(config, Keyword.put(opts, :writable_roots, roots)),
-         :ok <- File.mkdir_p(Config.preview_camera_path(config, camera_name)) do
+         :ok <- mkdir_p(Config.preview_camera_path(config, camera_name)) do
       roots
       |> Enum.map(&Path.join(&1, camera_name))
       |> Enum.reduce_while(:ok, fn path, :ok ->
-        case File.mkdir_p(path) do
+        case mkdir_p(path) do
           :ok -> {:cont, :ok}
           {:error, _reason} = error -> {:halt, error}
         end
@@ -79,6 +79,13 @@ defmodule SesameDvr.Storage.ArchiveStorage do
       [segments_root(default_write_volume(config))]
     else
       writable_roots(config, opts)
+    end
+  end
+
+  defp mkdir_p(path) when is_binary(path) do
+    case File.mkdir_p(path) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:mkdir_failed, path, reason}}
     end
   end
 

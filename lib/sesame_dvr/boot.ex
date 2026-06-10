@@ -29,11 +29,21 @@ defmodule SesameDvr.Boot do
 
     cleanup_ingest_archive_benchmark_dirs(config)
 
-    :ok = ArchiveStorage.ensure_base_dirs(config, writable_roots: writable_roots)
+    ensure_boot_storage!(
+      :base,
+      config,
+      ArchiveStorage.ensure_base_dirs(config, writable_roots: writable_roots)
+    )
+
     start_storage_catalog_audit(config)
 
     Enum.each(config.cameras, fn camera ->
-      :ok = ArchiveStorage.ensure_camera_dirs(config, camera.name, writable_roots: writable_roots)
+      ensure_boot_storage!(
+        {:camera, camera.name},
+        config,
+        ArchiveStorage.ensure_camera_dirs(config, camera.name, writable_roots: writable_roots)
+      )
+
       log_start_result(camera.name, Manager.ensure_started(camera))
     end)
 
@@ -71,6 +81,46 @@ defmodule SesameDvr.Boot do
         reason: inspect(reason)
       }
     )
+  end
+
+  defp ensure_boot_storage!(_scope, _config, :ok), do: :ok
+
+  defp ensure_boot_storage!(scope, %Config{} = config, {:error, reason}) do
+    message = storage_boot_failure_message(scope, config, reason)
+    Logger.error(message)
+    raise RuntimeError, message
+  end
+
+  defp storage_boot_failure_message(scope, %Config{} = config, {:mkdir_failed, path, reason}) do
+    [
+      "Sesame DVR storage boot failed: cannot create directory #{path}",
+      "(reason=#{inspect(reason)}#{scope_context(scope)}#{volume_context(config, path)}).",
+      "Check that the configured DVR/storage path is mounted at the expected location",
+      "and writable by the sesame-dvr service user; verify owner, group, mode, and mount options."
+    ]
+    |> Enum.join(" ")
+  end
+
+  defp storage_boot_failure_message(scope, %Config{} = _config, reason) do
+    "Sesame DVR storage boot failed#{scope_context(scope)}: #{inspect(reason)}"
+  end
+
+  defp scope_context(:base), do: ""
+  defp scope_context({:camera, camera_name}), do: " camera=#{camera_name}"
+
+  defp volume_context(%Config{} = config, path) do
+    expanded_path = Path.expand(path)
+
+    config
+    |> Config.storage_volumes()
+    |> Enum.find(fn volume ->
+      expanded_root = Path.expand(volume.root)
+      expanded_path == expanded_root or String.starts_with?(expanded_path, expanded_root <> "/")
+    end)
+    |> case do
+      nil -> ""
+      volume -> " volume=#{volume.id} root=#{volume.root}"
+    end
   end
 
   defp start_storage_catalog_audit(%Config{} = config) do

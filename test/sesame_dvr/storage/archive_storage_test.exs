@@ -73,6 +73,24 @@ defmodule SesameDvr.Storage.ArchiveStorageTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "reports the directory path when storage directory creation fails" do
+    root = tmp_dir()
+    blocked = Path.join(root, "blocked")
+    segments_root = Path.join(blocked, "segments")
+
+    File.mkdir_p!(root)
+    File.write!(blocked, "not a directory")
+
+    config = %Config{dvr_root: Path.join(root, "legacy")}
+
+    assert {:error, {:mkdir_failed, ^segments_root, reason}} =
+             ArchiveStorage.ensure_base_dirs(config, writable_roots: [segments_root])
+
+    assert reason in [:enotdir, :eexist]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "rejects relative traversal when resolving segment paths" do
     volume = %Volume{id: "v1", root: "/mnt/archive"}
 
