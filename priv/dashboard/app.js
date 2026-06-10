@@ -1307,6 +1307,15 @@
     const waitsDelta = counterDelta(row.waits, previous && previous.waits);
     const heldNsDelta = counterDelta(row.heldNs, previous && previous.heldNs);
     const releasesDelta = counterDelta(row.releases, previous && previous.releases);
+    const waitsPerSecond =
+      numberOrNull(row.waitsPerSecond) ?? counterRate(row.waits, previous && previous.waits, elapsedSecondsValue);
+    const releasesPerSecond =
+      numberOrNull(row.releasesPerSecond) ??
+      counterRate(row.releases, previous && previous.releases, elapsedSecondsValue);
+    const waitMsPerSecond =
+      numberOrNull(row.waitMsPerSecond) ?? nativeIoGatewayCounterNsRateMs(row, previous, "waitNs", elapsedSecondsValue);
+    const heldMsPerSecond =
+      numberOrNull(row.heldMsPerSecond) ?? nativeIoGatewayCounterNsRateMs(row, previous, "heldNs", elapsedSecondsValue);
 
     return {
       className: row.class,
@@ -1314,17 +1323,20 @@
       queued: numberOrNull(row.queued),
       inflightBytes: numberOrNull(row.inflightBytes),
       queuedBytes: numberOrNull(row.queuedBytes),
-      permitsPerSecond: counterRate(row.permits, previous && previous.permits, elapsedSecondsValue),
-      releasesPerSecond: counterRate(row.releases, previous && previous.releases, elapsedSecondsValue),
-      waitsPerSecond: counterRate(row.waits, previous && previous.waits, elapsedSecondsValue),
-      waitMsPerSecond: nativeIoGatewayCounterNsRateMs(row, previous, "waitNs", elapsedSecondsValue),
-      heldMsPerSecond: nativeIoGatewayCounterNsRateMs(row, previous, "heldNs", elapsedSecondsValue),
+      permitsPerSecond:
+        numberOrNull(row.permitsPerSecond) ?? counterRate(row.permits, previous && previous.permits, elapsedSecondsValue),
+      releasesPerSecond,
+      waitsPerSecond,
+      waitMsPerSecond,
+      heldMsPerSecond,
       avgWaitMs:
-        waitNsDelta == null || waitsDelta == null || waitsDelta <= 0 ? null : waitNsDelta / waitsDelta / 1_000_000,
+        numberOrNull(row.avgWaitMs) ??
+        (waitNsDelta == null || waitsDelta == null || waitsDelta <= 0 ? null : waitNsDelta / waitsDelta / 1_000_000),
       avgHeldMs:
-        heldNsDelta == null || releasesDelta == null || releasesDelta <= 0
+        numberOrNull(row.avgHeldMs) ??
+        (heldNsDelta == null || releasesDelta == null || releasesDelta <= 0
           ? null
-          : heldNsDelta / releasesDelta / 1_000_000,
+          : heldNsDelta / releasesDelta / 1_000_000),
       maxWaitMs: nativeIoGatewayNsToMs(row.maxWaitNs),
       maxHeldMs: nativeIoGatewayNsToMs(row.maxHeldNs),
       blockRates: nativeIoGatewayBlockRates(row, previous, elapsedSecondsValue)
@@ -1515,15 +1527,15 @@
 
   function nativeIoGatewayBlockRates(row, previous, elapsedSecondsValue) {
     const keys = [
-      ["active", "blockedByGlobalActive"],
-      ["volume", "blockedByVolumeActive"],
-      ["bytes", "blockedByGlobalBytes"],
-      ["volume bytes", "blockedByVolumeBytes"],
-      ["weighted", "blockedByWeightedPriority"]
+      ["active", "blockedByGlobalActive", "blockedByGlobalActivePerSecond"],
+      ["volume", "blockedByVolumeActive", "blockedByVolumeActivePerSecond"],
+      ["bytes", "blockedByGlobalBytes", "blockedByGlobalBytesPerSecond"],
+      ["volume bytes", "blockedByVolumeBytes", "blockedByVolumeBytesPerSecond"],
+      ["weighted", "blockedByWeightedPriority", "blockedByWeightedPriorityPerSecond"]
     ];
-    return keys.map(([label, key]) => ({
+    return keys.map(([label, key, rateKey]) => ({
       label,
-      rate: counterRate(row[key], previous && previous[key], elapsedSecondsValue)
+      rate: numberOrNull(row[rateKey]) ?? counterRate(row[key], previous && previous[key], elapsedSecondsValue)
     }));
   }
 

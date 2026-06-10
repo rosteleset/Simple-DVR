@@ -31,6 +31,7 @@ defmodule SesameDvr.SystemMetrics do
   @hardware_cache_key {__MODULE__, :hardware_snapshot}
   @snapshot_cache_key {__MODULE__, :snapshot_cache}
   @disk_snapshot_cache_key {__MODULE__, :disk_snapshot_cache}
+  @native_io_gateway_rate_cache_key {__MODULE__, :native_io_gateway_rate_cache}
   @usage_cache_key {__MODULE__, :usage_cache}
   @cache_table __MODULE__.Cache
   @snapshot_cache_ttl_ms 5_000
@@ -306,11 +307,187 @@ defmodule SesameDvr.SystemMetrics do
   defp native_io_gateway_snapshot do
     FFmpegIngest.native_io_gateway_stats()
     |> json_safe()
+    |> native_io_gateway_with_rates()
   rescue
     _error -> %{status: "unavailable"}
   catch
     :exit, _reason -> %{status: "unavailable"}
   end
+
+  defp native_io_gateway_with_rates(%{} = snapshot) do
+    now_ms = System.monotonic_time(:millisecond)
+    previous = cache_get(@native_io_gateway_rate_cache_key)
+    enriched = enrich_native_io_gateway_rates(snapshot, previous, now_ms)
+    cache_put(@native_io_gateway_rate_cache_key, %{at_ms: now_ms, snapshot: snapshot})
+    enriched
+  end
+
+  defp native_io_gateway_with_rates(snapshot), do: snapshot
+
+  defp enrich_native_io_gateway_rates(snapshot, %{at_ms: previous_ms, snapshot: previous}, now_ms)
+       when is_integer(previous_ms) and is_map(previous) do
+    elapsed_seconds = max((now_ms - previous_ms) / 1_000, 0.001)
+
+    snapshot
+    |> Map.update(:classes, [], fn classes ->
+      enrich_native_io_gateway_class_rates(
+        classes,
+        map_by_key(Map.get(previous, :classes), :class),
+        elapsed_seconds
+      )
+    end)
+    |> Map.update(:volumes, [], fn volumes ->
+      enrich_native_io_gateway_volume_rates(
+        volumes,
+        map_by_key(Map.get(previous, :volumes), :volumeId),
+        elapsed_seconds
+      )
+    end)
+  end
+
+  defp enrich_native_io_gateway_rates(snapshot, _previous, _now_ms), do: snapshot
+
+  defp enrich_native_io_gateway_volume_rates(volumes, previous_by_volume, elapsed_seconds)
+       when is_list(volumes) do
+    Enum.map(volumes, fn
+      %{volumeId: volume_id} = volume ->
+        previous = Map.get(previous_by_volume, volume_id, %{})
+        previous_by_class = map_by_key(Map.get(previous, :classes), :class)
+
+        Map.update(volume, :classes, [], fn classes ->
+          enrich_native_io_gateway_class_rates(classes, previous_by_class, elapsed_seconds)
+        end)
+
+      other ->
+        other
+    end)
+  end
+
+  defp enrich_native_io_gateway_volume_rates(volumes, _previous_by_volume, _elapsed_seconds),
+    do: volumes
+
+  defp enrich_native_io_gateway_class_rates(classes, previous_by_class, elapsed_seconds)
+       when is_list(classes) do
+    Enum.map(classes, fn
+      %{class: class_name} = row ->
+        native_io_gateway_class_rates(
+          row,
+          Map.get(previous_by_class, class_name, %{}),
+          elapsed_seconds
+        )
+
+      other ->
+        other
+    end)
+  end
+
+  defp enrich_native_io_gateway_class_rates(classes, _previous_by_class, _elapsed_seconds),
+    do: classes
+
+  defp native_io_gateway_class_rates(row, previous, elapsed_seconds) do
+    wait_ns_delta = native_gateway_counter_delta(row, previous, :waitNs)
+    waits_delta = native_gateway_counter_delta(row, previous, :waits)
+    held_ns_delta = native_gateway_counter_delta(row, previous, :heldNs)
+    releases_delta = native_gateway_counter_delta(row, previous, :releases)
+
+    row
+    |> maybe_put_rate(
+      :permitsPerSecond,
+      native_gateway_counter_rate(row, previous, :permits, elapsed_seconds)
+    )
+    |> maybe_put_rate(
+      :releasesPerSecond,
+      native_gateway_counter_rate(row, previous, :releases, elapsed_seconds)
+    )
+    |> maybe_put_rate(
+      :waitsPerSecond,
+      native_gateway_counter_rate(row, previous, :waits, elapsed_seconds)
+    )
+    |> maybe_put_rate(
+      :waitMsPerSecond,
+      ns_counter_rate_ms(row, previous, :waitNs, elapsed_seconds)
+    )
+    |> maybe_put_rate(
+      :heldMsPerSecond,
+      ns_counter_rate_ms(row, previous, :heldNs, elapsed_seconds)
+    )
+    |> maybe_put_rate(:avgWaitMs, avg_ns_delta_ms(wait_ns_delta, waits_delta))
+    |> maybe_put_rate(:avgHeldMs, avg_ns_delta_ms(held_ns_delta, releases_delta))
+    |> maybe_put_rate(
+      :blockedByGlobalActivePerSecond,
+      native_gateway_counter_rate(row, previous, :blockedByGlobalActive, elapsed_seconds)
+    )
+    |> maybe_put_rate(
+      :blockedByVolumeActivePerSecond,
+      native_gateway_counter_rate(row, previous, :blockedByVolumeActive, elapsed_seconds)
+    )
+    |> maybe_put_rate(
+      :blockedByGlobalBytesPerSecond,
+      native_gateway_counter_rate(row, previous, :blockedByGlobalBytes, elapsed_seconds)
+    )
+    |> maybe_put_rate(
+      :blockedByVolumeBytesPerSecond,
+      native_gateway_counter_rate(row, previous, :blockedByVolumeBytes, elapsed_seconds)
+    )
+    |> maybe_put_rate(
+      :blockedByWeightedPriorityPerSecond,
+      native_gateway_counter_rate(row, previous, :blockedByWeightedPriority, elapsed_seconds)
+    )
+  end
+
+  defp map_by_key(items, key) when is_list(items) do
+    Map.new(items, fn
+      %{} = item -> {Map.get(item, key) || Map.get(item, Atom.to_string(key)), item}
+      other -> {nil, other}
+    end)
+    |> Map.delete(nil)
+  end
+
+  defp map_by_key(_items, _key), do: %{}
+
+  defp ns_counter_rate_ms(current, previous, key, elapsed_seconds) do
+    case native_gateway_counter_rate(current, previous, key, elapsed_seconds) do
+      value when is_number(value) -> value / 1_000_000
+      _other -> nil
+    end
+  end
+
+  defp native_gateway_counter_rate(current, previous, key, elapsed_seconds) do
+    case native_gateway_counter_delta(current, previous, key) do
+      value when is_number(value) and elapsed_seconds > 0 -> value / elapsed_seconds
+      _other -> nil
+    end
+  end
+
+  defp native_gateway_counter_delta(current, previous, key) do
+    current_value = native_gateway_number(current, key)
+    previous_value = native_gateway_number(previous, key)
+
+    cond do
+      not is_number(current_value) or not is_number(previous_value) -> nil
+      current_value < previous_value -> nil
+      true -> current_value - previous_value
+    end
+  end
+
+  defp native_gateway_number(%{} = row, key) do
+    case Map.get(row, key) || Map.get(row, Atom.to_string(key)) do
+      value when is_integer(value) -> value
+      value when is_float(value) -> value
+      _other -> nil
+    end
+  end
+
+  defp native_gateway_number(_row, _key), do: nil
+
+  defp avg_ns_delta_ms(ns_delta, count_delta)
+       when is_number(ns_delta) and is_number(count_delta) and count_delta > 0,
+       do: ns_delta / count_delta / 1_000_000
+
+  defp avg_ns_delta_ms(_ns_delta, _count_delta), do: nil
+
+  defp maybe_put_rate(map, _key, nil), do: map
+  defp maybe_put_rate(map, key, value), do: Map.put(map, key, value)
 
   defp hour_index_hidx_snapshot do
     HourIndexHidx.stats()
