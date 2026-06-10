@@ -2678,12 +2678,16 @@
       { key: "ingestAvgDirectSegmentOpenMsPerSecond", label: "open", color: "#4f7cff", format: formatMsPerSecond },
       { key: "ingestAvgDirectOutputOpenMsPerSecond", label: "out open", color: "#0f9d58", format: formatMsPerSecond },
       { key: "ingestAvgDirectWriteHeaderMsPerSecond", label: "header", color: "#252a30", format: formatMsPerSecond },
-      { key: "ingestAvgDirectReorderMsPerSecond", label: "reorder", color: "#007c89", format: formatMsPerSecond },
-      { key: "ingestAvgDirectMuxSingleStreamMsPerSecond", label: "mux1", color: "#e06b2f", format: formatMsPerSecond },
+      { label: "mux total", color: "#007c89", value: historyIngestDirectMuxTotal, format: formatMsPerSecond },
+      { label: "mux self", color: "#0f9d58", value: historyIngestDirectMuxSelf, format: formatMsPerSecond },
+      { key: "ingestAvgDirectMuxSingleStreamMsPerSecond", label: "mux1 total", color: "#e06b2f", format: formatMsPerSecond },
+      { key: "ingestAvgDirectMuxSingleStreamSelfMsPerSecond", label: "mux1 self", color: "#b96500", format: formatMsPerSecond },
       { key: "ingestAvgDirectMuxSingleStreamCpuMsPerSecond", label: "mux1 cpu", color: "#d6534a", format: formatMsPerSecond },
-      { key: "ingestAvgDirectMuxFastMultiStreamMsPerSecond", label: "muxN", color: "#b96500", format: formatMsPerSecond },
+      { key: "ingestAvgDirectMuxFastMultiStreamMsPerSecond", label: "muxN total", color: "#c1964e", format: formatMsPerSecond },
+      { key: "ingestAvgDirectMuxFastMultiStreamSelfMsPerSecond", label: "muxN self", color: "#8b949e", format: formatMsPerSecond },
       { key: "ingestAvgDirectMuxFastMultiStreamCpuMsPerSecond", label: "muxN cpu", color: "#c1964e", format: formatMsPerSecond },
-      { key: "ingestAvgDirectMuxReorderFallbackMsPerSecond", label: "fallback", color: "#d6534a", format: formatMsPerSecond },
+      { key: "ingestAvgDirectMuxReorderFallbackMsPerSecond", label: "fallback total", color: "#d6534a", format: formatMsPerSecond },
+      { key: "ingestAvgDirectMuxReorderFallbackSelfMsPerSecond", label: "fallback self", color: "#8b949e", format: formatMsPerSecond },
       { key: "ingestAvgDirectMuxReorderFallbackCpuMsPerSecond", label: "fallback cpu", color: "#8b949e", format: formatMsPerSecond },
       { key: "ingestAvgDirectOutputWriteMsPerSecond", label: "write", color: "#7c5cff", format: formatMsPerSecond },
       { key: "ingestAvgDirectOutputWriteCpuMsPerSecond", label: "write cpu", color: "#252a30", format: formatMsPerSecond },
@@ -2691,6 +2695,23 @@
       { key: "ingestAvgDirectMp4PatchMsPerSecond", label: "patch", color: "#c1964e", format: formatMsPerSecond },
       { key: "ingestAvgDirectRenameMsPerSecond", label: "rename", color: "#8b949e", format: formatMsPerSecond }
     ];
+  }
+
+  function historyIngestDirectMuxTotal(row) {
+    return (
+      numberOrNull(row && row.ingestAvgDirectMuxTotalMsPerSecond) ??
+      numberOrNull(row && row.ingestAvgDirectReorderMsPerSecond)
+    );
+  }
+
+  function historyIngestDirectMuxSelf(row) {
+    const explicit = numberOrNull(row && row.ingestAvgDirectMuxSelfMsPerSecond);
+    if (explicit != null) return explicit;
+
+    const total = historyIngestDirectMuxTotal(row);
+    const write = numberOrNull(row && row.ingestAvgDirectOutputWriteMsPerSecond);
+    if (total == null || write == null) return null;
+    return Math.max(total - write, 0);
   }
 
   function historyCatalogFlushPressureSeries() {
@@ -4737,11 +4758,16 @@
     return compactStageText([
       ["out", `${prefix}DirectOutputOpenMsPerSecond`],
       ["hdr", `${prefix}DirectWriteHeaderMsPerSecond`],
-      ["mux1", `${prefix}DirectMuxSingleStreamMsPerSecond`],
+      ["mux", `${prefix}DirectMuxSelfMsPerSecond`],
+      ["muxTotal", `${prefix}DirectMuxTotalMsPerSecond`],
+      ["mux1", `${prefix}DirectMuxSingleStreamSelfMsPerSecond`],
+      ["mux1Total", `${prefix}DirectMuxSingleStreamMsPerSecond`],
       ["mux1CPU", `${prefix}DirectMuxSingleStreamCpuMsPerSecond`],
-      ["muxN", `${prefix}DirectMuxFastMultiStreamMsPerSecond`],
+      ["muxN", `${prefix}DirectMuxFastMultiStreamSelfMsPerSecond`],
+      ["muxNTotal", `${prefix}DirectMuxFastMultiStreamMsPerSecond`],
       ["muxNCPU", `${prefix}DirectMuxFastMultiStreamCpuMsPerSecond`],
-      ["fallback", `${prefix}DirectMuxReorderFallbackMsPerSecond`],
+      ["fallback", `${prefix}DirectMuxReorderFallbackSelfMsPerSecond`],
+      ["fallbackTotal", `${prefix}DirectMuxReorderFallbackMsPerSecond`],
       ["fallbackCPU", `${prefix}DirectMuxReorderFallbackCpuMsPerSecond`],
       ["write", `${prefix}DirectOutputWriteMsPerSecond`],
       ["file", `${prefix}DirectFileWriteMsPerSecond`],
@@ -4775,8 +4801,12 @@
     const fallbackRate = numberOrNull(summary.totalDirectReorderFallbacksPerSecond);
     const maxGapMs = numberOrNull(summary.directReorderFallbackMaxGapMs);
     const muxCpuParts = compactStageParts([
+      ["mux", "totalDirectMuxSelfMsPerSecond"],
       ["mux1CPU", "totalDirectMuxSingleStreamCpuMsPerSecond"],
+      ["mux1Self", "totalDirectMuxSingleStreamSelfMsPerSecond"],
       ["muxNCPU", "totalDirectMuxFastMultiStreamCpuMsPerSecond"],
+      ["muxNSelf", "totalDirectMuxFastMultiStreamSelfMsPerSecond"],
+      ["fallbackSelf", "totalDirectMuxReorderFallbackSelfMsPerSecond"],
       ["fallbackCPU", "totalDirectMuxReorderFallbackCpuMsPerSecond"]
     ], summary);
 
@@ -4820,13 +4850,18 @@
       compactStageText([
         ["open", "directSegmentOpenMsPerSecond"],
         ["close", "directSegmentCloseMsPerSecond"],
-        ["mux1", "directMuxSingleStreamMsPerSecond"],
+        ["mux", "directMuxSelfMsPerSecond"],
+        ["muxTotal", "directMuxTotalMsPerSecond"],
+        ["mux1", "directMuxSingleStreamSelfMsPerSecond"],
+        ["mux1Total", "directMuxSingleStreamMsPerSecond"],
         ["mux1CPU", "directMuxSingleStreamCpuMsPerSecond"],
         ["mux1WriteCPU", "directOutputWriteSingleStreamCpuMsPerSecond"],
-        ["muxN", "directMuxFastMultiStreamMsPerSecond"],
+        ["muxN", "directMuxFastMultiStreamSelfMsPerSecond"],
+        ["muxNTotal", "directMuxFastMultiStreamMsPerSecond"],
         ["muxNCPU", "directMuxFastMultiStreamCpuMsPerSecond"],
         ["muxNWriteCPU", "directOutputWriteFastMultiStreamCpuMsPerSecond"],
-        ["fallback", "directMuxReorderFallbackMsPerSecond"],
+        ["fallback", "directMuxReorderFallbackSelfMsPerSecond"],
+        ["fallbackTotal", "directMuxReorderFallbackMsPerSecond"],
         ["fallbackCPU", "directMuxReorderFallbackCpuMsPerSecond"],
         ["fallbackWriteCPU", "directOutputWriteReorderFallbackCpuMsPerSecond"],
         ["write", "directOutputWriteMsPerSecond"],

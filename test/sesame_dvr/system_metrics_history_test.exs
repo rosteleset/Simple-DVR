@@ -111,16 +111,21 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           totalDirectWriteHeaderMsPerSecond: 80.0,
           totalDirectSegmentCloseMsPerSecond: 60.0,
           totalDirectReorderMsPerSecond: 90.0,
+          totalDirectMuxTotalMsPerSecond: 90.0,
+          totalDirectMuxSelfMsPerSecond: 30.0,
           totalDirectOutputWriteMsPerSecond: 100.0,
           totalDirectOutputWriteCallsPerSecond: 250.0,
           totalDirectOutputWriteBytesPerSecond: 12_500_000.0,
           totalDirectOutputWriteCpuMsPerSecond: 25.0,
           totalDirectOutputWriteCpuRatio: 0.25,
           totalDirectMuxSingleStreamMsPerSecond: 110.0,
+          totalDirectMuxSingleStreamSelfMsPerSecond: 31.0,
           totalDirectMuxSingleStreamCpuMsPerSecond: 55.0,
           totalDirectMuxFastMultiStreamMsPerSecond: 120.0,
+          totalDirectMuxFastMultiStreamSelfMsPerSecond: 32.0,
           totalDirectMuxFastMultiStreamCpuMsPerSecond: 60.0,
           totalDirectMuxReorderFallbackMsPerSecond: 130.0,
+          totalDirectMuxReorderFallbackSelfMsPerSecond: 33.0,
           totalDirectMuxReorderFallbackCpuMsPerSecond: 65.0,
           totalDirectWriteTrailerMsPerSecond: 140.0,
           totalDirectMp4PatchMsPerSecond: 150.0,
@@ -436,11 +441,16 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.ingestDirectOutputWriteBytesPerSecond == 12_500_000.0
     assert sample.ingestDirectOutputWriteCpuMsPerSecond == 25.0
     assert sample.ingestDirectOutputWriteCpuRatio == 0.25
+    assert sample.ingestAvgDirectMuxTotalMsPerSecond == 9.0
+    assert sample.ingestAvgDirectMuxSelfMsPerSecond == 3.0
     assert sample.ingestAvgDirectMuxSingleStreamMsPerSecond == 11.0
+    assert sample.ingestAvgDirectMuxSingleStreamSelfMsPerSecond == 3.1
     assert sample.ingestAvgDirectMuxSingleStreamCpuMsPerSecond == 5.5
     assert sample.ingestAvgDirectMuxFastMultiStreamMsPerSecond == 12.0
+    assert sample.ingestAvgDirectMuxFastMultiStreamSelfMsPerSecond == 3.2
     assert sample.ingestAvgDirectMuxFastMultiStreamCpuMsPerSecond == 6.0
     assert sample.ingestAvgDirectMuxReorderFallbackMsPerSecond == 13.0
+    assert sample.ingestAvgDirectMuxReorderFallbackSelfMsPerSecond == 3.3
     assert sample.ingestAvgDirectMuxReorderFallbackCpuMsPerSecond == 6.5
     assert sample.ingestAvgDirectWriteTrailerMsPerSecond == 14.0
     assert sample.ingestAvgDirectMp4PatchMsPerSecond == 15.0

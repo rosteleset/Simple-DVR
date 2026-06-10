@@ -549,6 +549,8 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.totalDirectWriteHeaderMsPerSecond > 0
     assert profile.summary.totalDirectSegmentCloseMsPerSecond > 0
     assert profile.summary.totalDirectReorderMsPerSecond > 0
+    assert profile.summary.totalDirectMuxTotalMsPerSecond > 0
+    assert profile.summary.totalDirectMuxSelfMsPerSecond > 0
     assert profile.summary.totalDirectOutputWriteMsPerSecond > 0
     assert profile.summary.totalDirectOutputWriteCallsPerSecond > 0
     assert profile.summary.totalDirectOutputWriteBytesPerSecond > 0
@@ -590,12 +592,15 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.totalDirectOutputWriteReorderFallbackMsPerSecond > 0
     assert profile.summary.totalDirectOutputWriteReorderFallbackCpuMsPerSecond > 0
     assert profile.summary.totalDirectMuxSingleStreamMsPerSecond > 0
+    assert profile.summary.totalDirectMuxSingleStreamSelfMsPerSecond > 0
     assert profile.summary.totalDirectMuxSingleStreamCpuMsPerSecond > 0
     assert_in_delta profile.summary.totalDirectMuxSingleStreamCpuRatio, 0.4, 0.001
     assert profile.summary.totalDirectMuxFastMultiStreamMsPerSecond > 0
+    assert profile.summary.totalDirectMuxFastMultiStreamSelfMsPerSecond > 0
     assert profile.summary.totalDirectMuxFastMultiStreamCpuMsPerSecond > 0
     assert_in_delta profile.summary.totalDirectMuxFastMultiStreamCpuRatio, 0.4, 0.001
     assert profile.summary.totalDirectMuxReorderFallbackMsPerSecond > 0
+    assert profile.summary.totalDirectMuxReorderFallbackSelfMsPerSecond > 0
     assert profile.summary.totalDirectMuxReorderFallbackCpuMsPerSecond > 0
     assert_in_delta profile.summary.totalDirectMuxReorderFallbackCpuRatio, 0.4, 0.001
     assert profile.summary.directMuxModes == %{"reorder_fallback" => 1}

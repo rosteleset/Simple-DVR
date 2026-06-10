@@ -127,10 +127,15 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "ingestAvgDirectMp4PatchMsPerSecond",
                  "ingestAvgDirectMuxFastMultiStreamMsPerSecond",
                  "ingestAvgDirectMuxFastMultiStreamCpuMsPerSecond",
+                 "ingestAvgDirectMuxFastMultiStreamSelfMsPerSecond",
                  "ingestAvgDirectMuxReorderFallbackMsPerSecond",
                  "ingestAvgDirectMuxReorderFallbackCpuMsPerSecond",
+                 "ingestAvgDirectMuxReorderFallbackSelfMsPerSecond",
+                 "ingestAvgDirectMuxSelfMsPerSecond",
                  "ingestAvgDirectMuxSingleStreamMsPerSecond",
                  "ingestAvgDirectMuxSingleStreamCpuMsPerSecond",
+                 "ingestAvgDirectMuxSingleStreamSelfMsPerSecond",
+                 "ingestAvgDirectMuxTotalMsPerSecond",
                  "ingestAvgDirectOutputOpenMsPerSecond",
                  "ingestAvgDirectOutputWriteBytesPerSecond",
                  "ingestAvgDirectOutputWriteCallsPerSecond",
@@ -517,6 +522,10 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingest_avg_ms_per_second(ingest_profile, :totalDirectSegmentCloseMsPerSecond),
       ingestAvgDirectReorderMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectReorderMsPerSecond),
+      ingestAvgDirectMuxTotalMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxTotalMsPerSecond),
+      ingestAvgDirectMuxSelfMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxSelfMsPerSecond),
       ingestAvgDirectOutputWriteMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectOutputWriteMsPerSecond),
       ingestAvgDirectOutputWriteCallsPerSecond:
@@ -527,14 +536,20 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingest_avg_ms_per_second(ingest_profile, :totalDirectOutputWriteCpuMsPerSecond),
       ingestAvgDirectMuxSingleStreamMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxSingleStreamMsPerSecond),
+      ingestAvgDirectMuxSingleStreamSelfMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxSingleStreamSelfMsPerSecond),
       ingestAvgDirectMuxSingleStreamCpuMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxSingleStreamCpuMsPerSecond),
       ingestAvgDirectMuxFastMultiStreamMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxFastMultiStreamMsPerSecond),
+      ingestAvgDirectMuxFastMultiStreamSelfMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxFastMultiStreamSelfMsPerSecond),
       ingestAvgDirectMuxFastMultiStreamCpuMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxFastMultiStreamCpuMsPerSecond),
       ingestAvgDirectMuxReorderFallbackMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxReorderFallbackMsPerSecond),
+      ingestAvgDirectMuxReorderFallbackSelfMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxReorderFallbackSelfMsPerSecond),
       ingestAvgDirectMuxReorderFallbackCpuMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxReorderFallbackCpuMsPerSecond),
       ingestAvgDirectWriteTrailerMsPerSecond:
@@ -1597,10 +1612,15 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingestAvgDirectMp4PatchMsPerSecond: nil,
         ingestAvgDirectMuxFastMultiStreamMsPerSecond: nil,
         ingestAvgDirectMuxFastMultiStreamCpuMsPerSecond: nil,
+        ingestAvgDirectMuxFastMultiStreamSelfMsPerSecond: nil,
         ingestAvgDirectMuxReorderFallbackMsPerSecond: nil,
         ingestAvgDirectMuxReorderFallbackCpuMsPerSecond: nil,
+        ingestAvgDirectMuxReorderFallbackSelfMsPerSecond: nil,
+        ingestAvgDirectMuxSelfMsPerSecond: nil,
         ingestAvgDirectMuxSingleStreamMsPerSecond: nil,
         ingestAvgDirectMuxSingleStreamCpuMsPerSecond: nil,
+        ingestAvgDirectMuxSingleStreamSelfMsPerSecond: nil,
+        ingestAvgDirectMuxTotalMsPerSecond: nil,
         ingestAvgDirectOutputOpenMsPerSecond: nil,
         ingestAvgDirectOutputWriteBytesPerSecond: nil,
         ingestAvgDirectOutputWriteCallsPerSecond: nil,
