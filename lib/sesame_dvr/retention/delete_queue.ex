@@ -627,6 +627,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp volume_blocked_reasons(_state, _volume_key, nil, _snapshot), do: []
 
   defp volume_blocked_reasons(_state, volume_key, head_type, snapshot) do
+    dir_head_dispatchable? = dir_head_dispatchable?(volume_key, head_type, snapshot)
+
     []
     |> maybe_add_block_reason(snapshot.available_workers <= 0, "worker_limit")
     |> maybe_add_block_reason(
@@ -634,12 +636,20 @@ defmodule SesameDvr.Retention.DeleteQueue do
       "active_task_limit"
     )
     |> maybe_add_block_reason(
-      MapSet.member?(snapshot.busy_file_volumes, volume_key),
+      MapSet.member?(snapshot.busy_file_volumes, volume_key) and not dir_head_dispatchable?,
       "file_volume_busy"
     )
     |> maybe_add_dir_block_reasons(volume_key, head_type, snapshot)
     |> dispatchable_if_unblocked()
   end
+
+  defp dir_head_dispatchable?(volume_key, :dir, snapshot) do
+    not dir_budget_exhausted?(%{type: :dir}, snapshot.budget) and
+      not active_dir_slots_exhausted?(%{type: :dir}, snapshot.dir_slots) and
+      not MapSet.member?(snapshot.dir_busy_volumes, volume_key)
+  end
+
+  defp dir_head_dispatchable?(_volume_key, _head_type, _snapshot), do: false
 
   defp maybe_add_dir_block_reasons(reasons, volume_key, :dir, snapshot) do
     reasons
@@ -1096,10 +1106,16 @@ defmodule SesameDvr.Retention.DeleteQueue do
          dir_slots,
          dir_volume_counts
        ) do
-    busy_volume_keys = inflight_file_volume_keys(state)
+    busy_file_volume_keys = inflight_file_volume_keys(state)
     dir_busy_volume_keys = dir_volume_keys_at_limit(state, dir_volume_counts)
 
-    case pop_dispatchable_task(state, busy_volume_keys, budget, dir_slots, dir_busy_volume_keys) do
+    case pop_dispatchable_task(
+           state,
+           busy_file_volume_keys,
+           budget,
+           dir_slots,
+           dir_busy_volume_keys
+         ) do
       {:empty, state} ->
         state
 
@@ -1616,10 +1632,16 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
-  defp pop_dispatchable_task(state, busy_volume_keys, budget, dir_slots, dir_busy_volume_keys) do
+  defp pop_dispatchable_task(
+         state,
+         busy_file_volume_keys,
+         budget,
+         dir_slots,
+         dir_busy_volume_keys
+       ) do
     pop_dispatchable_task(
       state,
-      busy_volume_keys,
+      busy_file_volume_keys,
       budget,
       dir_slots,
       dir_busy_volume_keys,
@@ -1629,7 +1651,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp pop_dispatchable_task(
          state,
-         _busy_volume_keys,
+         _busy_file_volume_keys,
          _budget,
          _dir_slots,
          _dir_busy_volume_keys,
@@ -1640,13 +1662,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp pop_dispatchable_task(
          state,
-         busy_volume_keys,
+         busy_file_volume_keys,
          budget,
          dir_slots,
          dir_busy_volume_keys,
          remaining
        ) do
-    case pop_volume_key(state, busy_volume_keys) do
+    case pop_volume_key(state) do
       {:empty, state} ->
         {:empty, state}
 
@@ -1659,13 +1681,16 @@ defmodule SesameDvr.Retention.DeleteQueue do
                volume_key,
                budget,
                dir_slots,
-               dir_busy_volume_keys
+               dir_busy_volume_keys,
+               busy_file_volume_keys
              ) do
-          {:empty, state} ->
+          result when elem(result, 0) in [:empty, :blocked] ->
+            {_status, state} = result
+
             state
             |> enqueue_volume_if_pending(volume_key)
             |> pop_dispatchable_task(
-              busy_volume_keys,
+              busy_file_volume_keys,
               budget,
               dir_slots,
               dir_busy_volume_keys,
@@ -1683,12 +1708,21 @@ defmodule SesameDvr.Retention.DeleteQueue do
          volume_key,
          budget,
          dir_slots,
-         dir_busy_volume_keys
+         dir_busy_volume_keys,
+         busy_file_volume_keys
        ) do
     if dir_dispatch_available?(budget, dir_slots, volume_key, dir_busy_volume_keys) do
-      pop_task_from_volume(state, volume_key)
+      # A long file unlink must not serialize a whole volume when expired hour
+      # directories are queued behind it. Directory deletes have their own
+      # global/per-volume caps and are the fastest way to relieve retention
+      # pressure, so only block additional file tasks on a file-busy volume.
+      case pop_same_volume_dir_task(state, volume_key, budget) do
+        {:empty, state} -> pop_file_task_from_volume(state, volume_key, busy_file_volume_keys)
+        {:blocked, state} -> pop_file_task_from_volume(state, volume_key, busy_file_volume_keys)
+        {%{type: :dir} = task, state} -> {task, state}
+      end
     else
-      pop_file_task_from_volume(state, volume_key)
+      pop_file_task_from_volume(state, volume_key, busy_file_volume_keys)
     end
   end
 
@@ -1698,14 +1732,22 @@ defmodule SesameDvr.Retention.DeleteQueue do
       not MapSet.member?(dir_busy_volume_keys, volume_key)
   end
 
-  defp pop_volume_key(state, busy_volume_keys) do
-    pop_volume_key(state, busy_volume_keys, :queue.len(state.volume_order))
+  defp pop_file_task_from_volume(state, volume_key, busy_file_volume_keys) do
+    if MapSet.member?(busy_file_volume_keys, volume_key) do
+      {:blocked, state}
+    else
+      pop_file_task_from_volume(state, volume_key)
+    end
   end
 
-  defp pop_volume_key(state, _busy_volume_keys, remaining) when remaining <= 0,
+  defp pop_volume_key(state) do
+    pop_volume_key(state, :queue.len(state.volume_order))
+  end
+
+  defp pop_volume_key(state, remaining) when remaining <= 0,
     do: {:blocked, state}
 
-  defp pop_volume_key(%{volume_order: volume_order} = state, busy_volume_keys, remaining) do
+  defp pop_volume_key(%{volume_order: volume_order} = state, remaining) do
     case :queue.out(volume_order) do
       {:empty, _volume_order} ->
         {:empty, %{state | volume_order: :queue.new(), queued_volume_keys: MapSet.new()}}
@@ -1719,12 +1761,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
         cond do
           volume_queue_empty?(state, volume_key) ->
-            pop_volume_key(state, busy_volume_keys, remaining - 1)
-
-          MapSet.member?(busy_volume_keys, volume_key) ->
-            state
-            |> enqueue_volume_if_pending(volume_key)
-            |> pop_volume_key(busy_volume_keys, remaining - 1)
+            pop_volume_key(state, remaining - 1)
 
           true ->
             {volume_key, state}

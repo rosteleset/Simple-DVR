@@ -139,7 +139,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            } = Map.fetch!(by_volume, "volume:volume-b")
   end
 
-  test "stats explain volume blocked by an active file worker" do
+  test "dispatches directory deletes while same-volume file worker is active" do
     parent = self()
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_volume_block_#{unique_id()}")
     on_exit(fn -> File.rm_rf(root) end)
@@ -157,10 +157,13 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
            receive do
              :finish_delete ->
-               {:ok, %{files: 1, dirs: 0, bytes: 0, missing_files: 0, missing_dirs: 0}}
+               case task.type do
+                 :dir -> {:ok, %{files: 0, dirs: 1, bytes: 0, missing_files: 0, missing_dirs: 0}}
+                 :file -> {:ok, %{files: 1, dirs: 0, bytes: 0, missing_files: 0, missing_dirs: 0}}
+               end
            after
              5_000 ->
-               {:ok, %{files: 1, dirs: 0, bytes: 0, missing_files: 0, missing_dirs: 0}}
+               {:error, :test_timeout}
            end
          end}
       )
@@ -171,28 +174,35 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: volume_file, bytes: 10}})
     send(pid, :drain)
 
-    assert_receive {:delete_started, worker_pid, %{type: :file}}, 1_000
+    assert_receive {:delete_started, file_worker_pid, %{type: :file}}, 1_000
 
     :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: volume_dir, bytes: :unknown}})
     send(pid, :drain)
 
+    assert_receive {:delete_started, dir_worker_pid, %{type: :dir, path: ^volume_dir}}, 1_000
+
     assert %{
-             volumeQueues: [
-               %{
-                 volumeKey: "volume:volume-a",
-                 queuedDirs: 1,
-                 headType: "dir",
-                 inflightWorkers: 1,
-                 inflightTasks: 1,
-                 inflightFiles: 1,
-                 blockedReasons: blocked_reasons
-               }
-             ]
+             pending: 2,
+             queuedDeletes: 0,
+             activeDeletes: 2,
+             activeFileDeletes: 1,
+             activeDirDeletes: 1,
+             volumeQueues: volume_queues
            } = GenServer.call(pid, :stats, 5_000)
 
-    assert "file_volume_busy" in blocked_reasons
+    assert [
+             %{
+               volumeKey: "volume:volume-a",
+               queuedDirs: 0,
+               inflightWorkers: 2,
+               inflightTasks: 2,
+               inflightFiles: 1,
+               inflightDirs: 1
+             }
+           ] = volume_queues
 
-    send(worker_pid, :finish_delete)
+    send(file_worker_pid, :finish_delete)
+    send(dir_worker_pid, :finish_delete)
   end
 
   test "flush waits through async workers without blocking queue stats" do
