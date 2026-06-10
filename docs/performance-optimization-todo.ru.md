@@ -523,17 +523,21 @@ systemctl is-active irqbalance
   - при unsupported mutation/collision/corrupt state выполняется controlled
     full rewrite, а не silent fallback с потерей данных.
 - Rollout:
-  1. Добавить `SesameDvr.Storage.CameraIndexCidx`: encode/decode header,
+  1. [x] Добавить `SesameDvr.Storage.CameraIndexCidx`: encode/decode header,
      fixed blocks, bitmap ranges, full rewrite, patch changes, stats.
-  2. Включить read compatibility: `.cidx` preferred, `.term` fallback.
-  3. Перевести `CameraIndex.save/rebuild` на `.cidx` full rewrite за
+  2. [x] Включить read compatibility: `.cidx` preferred, `.term` fallback.
+  3. [x] Перевести `CameraIndex.save/rebuild` на `.cidx` full rewrite за
      `SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_ENABLED=1`.
-  4. Перевести `CameraIndex.apply_hour_changes_with_stats` на patch-update.
-  5. Добавить metrics: full rewrite ms/bytes, block patch ms/bytes,
+  4. [x] Перевести `CameraIndex.apply_hour_changes_with_stats` на patch-update.
+  5. [x] Добавить metrics: full rewrite ms/bytes, block patch ms/bytes,
      header patch ms, load header/full ms, fallback/collision/corrupt counts.
-  6. Добавить Dashboard/API `cameraIndexCidx` stats и production A/B:
+  6. [x] Добавить Dashboard/API `cameraIndexCidx` stats и production A/B:
      `camera_index_materializer run_ms`, `index_write HELD`, ingest CPU,
      write latency, recording_status correctness.
+  7. [x] Добавить runtime/env controls для safe rollout:
+     `SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_ENABLED`,
+     `SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_RETENTION_HOURS`,
+     `SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_SAFETY_HOURS`.
 
 План H.265/HEVC WebRTC:
 

@@ -975,6 +975,32 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
+  @camera_index_cidx_fields [
+    %{
+      key: "storage_camera_index_cidx_enabled",
+      label: "CameraIndex cidx enabled",
+      type: :boolean,
+      default: false,
+      apply: :app_env
+    },
+    %{
+      key: "storage_camera_index_cidx_retention_hours",
+      label: "CameraIndex cidx retention hours",
+      type: :integer,
+      min: 1,
+      default: 72,
+      apply: :app_env
+    },
+    %{
+      key: "storage_camera_index_cidx_safety_hours",
+      label: "CameraIndex cidx safety hours",
+      type: :integer,
+      min: 0,
+      default: 4,
+      apply: :app_env
+    }
+  ]
+
   @hour_index_cache_fields [
     %{
       key: "storage_hour_index_cache_ttl_ms",
@@ -1224,6 +1250,12 @@ defmodule SesameDvr.RuntimeTuning do
       "Максимальное число CameraIndex cache entries. Значение 0 отключает cache.",
     "cameraIndexCache.storage_camera_index_cache_max_bytes" =>
       "Приблизительный memory budget CameraIndex cache. При превышении старые entries удаляются.",
+    "cameraIndexCidx.storage_camera_index_cidx_enabled" =>
+      "Включает durable fixed-slot .cidx формат для CameraIndex: save/rebuild делает full layout, materializer патчит измененные HourSummary blocks.",
+    "cameraIndexCidx.storage_camera_index_cidx_retention_hours" =>
+      "Базовый retention horizon для capacity нового .cidx файла. При изменении capacity существующий индекс будет переписан целиком.",
+    "cameraIndexCidx.storage_camera_index_cidx_safety_hours" =>
+      "Дополнительный запас fixed slots поверх retention horizon, чтобы hot path реже попадал в controlled full rewrite.",
     "hourIndexCache.storage_hour_index_cache_ttl_ms" =>
       "TTL shared HourIndex latest/delta cache. Больше TTL снижает риск fallback-чтений HourIndex с диска между catalog/materializer стадиями.",
     "hourIndexCache.storage_hour_index_cache_max_size" =>
@@ -1304,6 +1336,12 @@ defmodule SesameDvr.RuntimeTuning do
       fields: @camera_index_cache_fields
     },
     %{
+      id: "cameraIndexCidx",
+      title: "CameraIndex cidx",
+      description: "Controls fixed-slot .cidx CameraIndex storage rollout and capacity.",
+      fields: @camera_index_cidx_fields
+    },
+    %{
       id: "hourIndexCache",
       title: "HourIndex cache",
       description:
@@ -1344,6 +1382,9 @@ defmodule SesameDvr.RuntimeTuning do
     "volume_index_materializer" => "volumeIndexMaterializer",
     "cameraIndexCache" => "cameraIndexCache",
     "camera_index_cache" => "cameraIndexCache",
+    "cameraIndexCidx" => "cameraIndexCidx",
+    "camera_index_cidx" => "cameraIndexCidx",
+    "cidx" => "cameraIndexCidx",
     "hourIndexCache" => "hourIndexCache",
     "hour_index_cache" => "hourIndexCache",
     "recordingStatusCache" => "recordingStatusCache",
