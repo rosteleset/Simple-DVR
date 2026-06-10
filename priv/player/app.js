@@ -120,6 +120,7 @@
     timelapseSegments: { chunks: [], raw: [] },
     timelapseSegmentsLoadedKey: null,
     timelapseSegmentsLoadingKey: null,
+    timelapseSegmentsScheduledKey: null,
     timelapseSegmentsLoadTimer: null,
     timelapseSegmentsTimer: null,
     timelapseSegmentsRequestSeq: 0,
@@ -345,6 +346,7 @@
       window.clearTimeout(state.timelapseSegmentsLoadTimer);
       state.timelapseSegmentsLoadTimer = null;
     }
+    state.timelapseSegmentsScheduledKey = null;
   }
 
   function cameraNameFromPath() {
@@ -1567,6 +1569,7 @@
     state.timelapseSegments = { chunks: [], raw: [] };
     state.timelapseSegmentsLoadedKey = null;
     state.timelapseSegmentsLoadingKey = null;
+    state.timelapseSegmentsScheduledKey = null;
     state.timelapseSegmentsSignature = "";
     state.timelapseSegmentsRequestSeq += 1;
   }
@@ -1586,13 +1589,24 @@
       return;
     }
     if (state.timelapseSegmentsLoadedKey === key || state.timelapseSegmentsLoadingKey === key) return;
+    if (state.timelapseSegmentsLoadTimer && state.timelapseSegmentsScheduledKey === key) return;
     if (state.timelapseSegmentsLoadTimer) window.clearTimeout(state.timelapseSegmentsLoadTimer);
-    state.timelapseSegmentsLoadTimer = window.setTimeout(() => loadTimelapseSegments(key), 120);
+    state.timelapseSegmentsScheduledKey = key;
+    state.timelapseSegmentsLoadTimer = window.setTimeout(() => {
+      state.timelapseSegmentsLoadTimer = null;
+      if (state.timelapseSegmentsScheduledKey === key) state.timelapseSegmentsScheduledKey = null;
+      loadTimelapseSegments(key);
+    }, 120);
   }
 
   async function loadTimelapseSegments(key = timelapseSegmentsViewKey(), options = {}) {
     if (!key) return;
     if (!options.force && state.timelapseSegmentsLoadingKey === key) return;
+    if (state.timelapseSegmentsScheduledKey === key) {
+      if (state.timelapseSegmentsLoadTimer) window.clearTimeout(state.timelapseSegmentsLoadTimer);
+      state.timelapseSegmentsLoadTimer = null;
+      state.timelapseSegmentsScheduledKey = null;
+    }
     const view = parseTimelapseSegmentsViewKey(key);
     if (!view) return;
 
