@@ -153,6 +153,23 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         self.assertLess(flush, stats_line)
         self.assertLess(stats_line, parse)
 
+    def test_installer_disables_needrestart_auto_restart_for_dvr(self):
+        installer = INSTALLER.read_text(encoding="utf-8")
+
+        self.assertIn("install_needrestart_policy()", installer)
+        self.assertIn("/etc/needrestart/conf.d", installer)
+        self.assertIn("99-sesame-dvr-no-auto-restart.conf", installer)
+        self.assertIn("$nrconf{override_rc}{qr(^sesame-dvr\\.service$)} = 0;", installer)
+        self.assertIn("$nrconf{override_rc}{qr(^sesame-dvr$)} = 0;", installer)
+
+        main = installer.index("main() {")
+        units = installer.index("maybe_write_systemd_units", main)
+        policy = installer.index("install_needrestart_policy", units)
+        start = installer.index("start_services", policy)
+
+        self.assertLess(units, policy)
+        self.assertLess(policy, start)
+
     def test_installer_auto_refreshes_existing_managed_nginx_publication(self):
         script = INSTALLER.read_text(encoding="utf-8")
 

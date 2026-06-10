@@ -139,13 +139,19 @@ class BuildProtectedDebPackageTest(unittest.TestCase):
                 packaged_contract = tar.extractfile(
                     "./usr/share/doc/sesame-dvr-protected/artifact.json"
                 ).read().decode("utf-8")
+                needrestart_conf = tar.extractfile(
+                    "./etc/needrestart/conf.d/99-sesame-dvr-no-auto-restart.conf"
+                ).read().decode("utf-8")
             self.assertIn("./opt/sesame-dvr/bin/sesame_dvr", names)
             self.assertIn("./lib/systemd/system/sesame-dvr.service", names)
             self.assertIn("./usr/lib/tmpfiles.d/sesame-dvr.conf", names)
             self.assertIn("./etc/default/sesame-dvr", names)
+            self.assertIn("./etc/needrestart/conf.d/99-sesame-dvr-no-auto-restart.conf", names)
             self.assertIn("./usr/sbin/sesame-dvr-update", names)
             self.assertIn("./usr/sbin/sesame-dvr-storage", names)
             self.assertIn("./usr/sbin/sesame-dvr-offline-install", names)
+            self.assertIn("controlled updater/drain path", needrestart_conf)
+            self.assertIn("$nrconf{override_rc}{qr(^sesame-dvr\\.service$)} = 0;", needrestart_conf)
             self.assertIn('"activation": "license-server"', packaged_contract)
             self.assertNotIn("must-not-be-packaged", packaged_contract)
 

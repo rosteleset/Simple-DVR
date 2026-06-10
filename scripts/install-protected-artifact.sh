@@ -3737,6 +3737,21 @@ install_support_tools() {
     "$OFFLINE_INSTALLER_PATH"
 }
 
+install_needrestart_policy() {
+  local conf_dir="/etc/needrestart/conf.d"
+  local conf_path="$conf_dir/99-sesame-dvr-no-auto-restart.conf"
+
+  install -d -m 0755 "$conf_dir"
+  cat > "$conf_path" <<'CONF'
+# SesameDVR must be restarted only by the controlled updater/drain path.
+# unattended-upgrades/needrestart may update libraries such as systemd/nginx,
+# but must not restart the DVR service behind the updater.
+$nrconf{override_rc}{qr(^sesame-dvr\.service$)} = 0;
+$nrconf{override_rc}{qr(^sesame-dvr$)} = 0;
+CONF
+  chmod 0644 "$conf_path"
+}
+
 maybe_write_systemd_units() {
   if [[ "$SKIP_START" == "1" || "$WRITE_UNITS" == "no" ]]; then
     return 0
@@ -4901,6 +4916,7 @@ main() {
   install_release_files
   install_state_files
   maybe_write_systemd_units
+  install_needrestart_policy
   install_support_tools
   write_update_stage "restarting" "Restarting Sesame DVR services"
   start_services

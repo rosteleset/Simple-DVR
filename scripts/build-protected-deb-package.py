@@ -380,6 +380,15 @@ d {DEFAULT_TMP_DIR} 0750 sesame-dvr sesame-dvr -
 """
 
 
+def needrestart_conf() -> str:
+    return """# SesameDVR must be restarted only by the controlled updater/drain path.
+# unattended-upgrades/needrestart may update libraries such as systemd/nginx,
+# but must not restart the DVR service behind the updater.
+$nrconf{override_rc}{qr(^sesame-dvr\\.service$)} = 0;
+$nrconf{override_rc}{qr(^sesame-dvr$)} = 0;
+"""
+
+
 def postinst() -> str:
     return f"""#!/bin/sh
 set -e
@@ -568,6 +577,8 @@ def build_data_tar(
             "./opt",
             "./etc",
             "./etc/default",
+            "./etc/needrestart",
+            "./etc/needrestart/conf.d",
             "./lib",
             "./lib/systemd",
             "./lib/systemd/system",
@@ -592,6 +603,7 @@ def build_data_tar(
 
         generated_files = {
             "./etc/default/sesame-dvr": default_env(args.license_server_url),
+            "./etc/needrestart/conf.d/99-sesame-dvr-no-auto-restart.conf": needrestart_conf(),
             "./lib/systemd/system/sesame-dvr.service": service_unit("dvr", "Sesame DVR"),
             "./lib/systemd/system/sesame-dvr-onvif.service": service_unit("onvif", "Sesame DVR ONVIF runtime"),
             "./lib/systemd/system/sesame-dvr-update.service": update_service_unit(),
