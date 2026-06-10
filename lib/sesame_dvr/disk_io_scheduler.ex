@@ -959,11 +959,28 @@ defmodule SesameDvr.DiskIoScheduler do
     |> Map.new()
   end
 
-  defp apply_runtime_updates(state, %{lane_limits: lane_limits}) when is_map(lane_limits) do
-    %{state | lanes: apply_lane_limit_updates(state.lanes, lane_limits)}
+  defp apply_runtime_updates(state, updates) when is_map(updates) do
+    state
+    |> apply_scheduler_runtime_update(updates, :enabled, &normalize_runtime_enabled/1)
+    |> apply_scheduler_runtime_update(updates, :max_active, &normalize_limit/1)
+    |> apply_scheduler_runtime_update(updates, :max_active_per_volume, &normalize_limit/1)
+    |> apply_lane_runtime_updates(updates)
   end
 
   defp apply_runtime_updates(state, _updates), do: state
+
+  defp apply_scheduler_runtime_update(state, updates, key, normalize_fun) do
+    case Map.fetch(updates, key) do
+      {:ok, value} -> Map.put(state, key, normalize_fun.(value))
+      :error -> state
+    end
+  end
+
+  defp apply_lane_runtime_updates(state, %{lane_limits: lane_limits}) when is_map(lane_limits) do
+    %{state | lanes: apply_lane_limit_updates(state.lanes, lane_limits)}
+  end
+
+  defp apply_lane_runtime_updates(state, _updates), do: state
 
   defp apply_lane_limit_updates(lanes, lane_limits) do
     Enum.reduce(lane_limits, lanes, fn {lane, updates}, acc ->
@@ -1073,6 +1090,14 @@ defmodule SesameDvr.DiskIoScheduler do
   end
 
   defp normalize_int(_value, default), do: default
+
+  defp normalize_runtime_enabled(value) when is_boolean(value), do: value
+
+  defp normalize_runtime_enabled(value) when is_binary(value) do
+    String.trim(value) not in ["0", "false", "FALSE", "no", "NO"]
+  end
+
+  defp normalize_runtime_enabled(_value), do: true
 
   defp normalize_positive_int(value, _default) when is_integer(value) and value > 0, do: value
 

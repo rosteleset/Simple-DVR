@@ -53,16 +53,42 @@ Runtime tuning нужен для аккуратной настройки жив�
 
 `DiskIoScheduler` остаётся BEAM-side adapter'ом перед `NativeIoGateway` для index/materializer/delete/repair операций. Его `priority` больше не является strict ordering для очереди: scheduler выбирает следующий grantable waiter по weighted grant counter, а `priority` используется только как tie-breaker. Иначе непрерывная `archive_index_hour` или retention lane могла бы скрывать CameraIndex/VolumeIndex materializers ещё до того, как они попадут в общий native gateway.
 
-Для каждой lane можно задать start-up env:
+В UI секция `Disk IO Scheduler` показывает глобальные лимиты scheduler-а и
+основные lanes, которые конкурируют во время ingest/retention pressure. Для
+лимитов `max_active` и `max_per_volume` значение `0` означает `unbounded`.
+
+| Поле | Default | Startup env | Назначение |
+| --- | ---: | --- | --- |
+| `enabled` | `true` | `SESAME_DVR_DISK_IO_SCHEDULER_ENABLED` | Включает BEAM-side scheduler для metadata/delete/materializer IO. |
+| `max_active` | `0` | `SESAME_DVR_DISK_IO_MAX_ACTIVE` | Глобальный лимит active permits; `0` - без лимита. |
+| `max_active_per_volume` | `0` | `SESAME_DVR_DISK_IO_MAX_ACTIVE_PER_VOLUME` | Лимит active permits на один volume; `0` - без лимита. |
+| `archive_index_hour_weight` | `91` | `SESAME_DVR_DISK_IO_ARCHIVE_INDEX_HOUR_WEIGHT` | Вес HourIndex writes от archive ingest. |
+| `archive_index_hour_max_active` | `64` | `SESAME_DVR_DISK_IO_ARCHIVE_INDEX_HOUR_MAX_ACTIVE` | Глобальный fan-out HourIndex lane. |
+| `archive_index_hour_max_per_volume` | `1` | `SESAME_DVR_DISK_IO_ARCHIVE_INDEX_HOUR_MAX_PER_VOLUME` | Fan-out HourIndex lane на один volume. |
+| `camera_index_materializer_weight` | `69` | `SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_WEIGHT` | Вес CameraIndex materializer lane. |
+| `camera_index_materializer_max_active` | `12` | `SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE` | Глобальный fan-out CameraIndex materializer lane. |
+| `camera_index_materializer_max_per_volume` | `1` | `SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME` | Fan-out CameraIndex materializer lane на один volume. |
+| `volume_index_materializer_weight` | `65` | `SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_WEIGHT` | Вес VolumeIndex materializer lane. |
+| `volume_index_materializer_max_active` | `4` | `SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_MAX_ACTIVE` | Глобальный fan-out VolumeIndex materializer lane. |
+| `volume_index_materializer_max_per_volume` | `1` | `SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_MAX_PER_VOLUME` | Fan-out VolumeIndex materializer lane на один volume. |
+| `retention_index_weight` | `61` | `SESAME_DVR_DISK_IO_RETENTION_INDEX_WEIGHT` | Вес retention index lane. |
+| `retention_index_max_active` | `8` | `SESAME_DVR_DISK_IO_RETENTION_INDEX_MAX_ACTIVE` | Глобальный fan-out retention index lane. |
+| `retention_index_max_per_volume` | `1` | `SESAME_DVR_DISK_IO_RETENTION_INDEX_MAX_PER_VOLUME` | Fan-out retention index lane на один volume. |
+| `delete_file_weight` | `51` | `SESAME_DVR_DISK_IO_DELETE_FILE_WEIGHT` | Вес file-delete lane. |
+| `delete_file_max_active` | `256` | `SESAME_DVR_DISK_IO_DELETE_FILE_MAX_ACTIVE` | Глобальный fan-out file-delete lane. |
+| `delete_file_max_per_volume` | `128` | `SESAME_DVR_DISK_IO_DELETE_FILE_MAX_PER_VOLUME` | Fan-out file-delete lane на один volume. |
+| `delete_dir_weight` | `41` | `SESAME_DVR_DISK_IO_DELETE_DIR_WEIGHT` | Вес dir-delete lane. |
+| `delete_dir_max_active` | `4` | `SESAME_DVR_DISK_IO_DELETE_DIR_MAX_ACTIVE` | Глобальный fan-out dir-delete lane. |
+| `delete_dir_max_per_volume` | `1` | `SESAME_DVR_DISK_IO_DELETE_DIR_MAX_PER_VOLUME` | Fan-out dir-delete lane на один volume. |
+
+Для каждой lane дополнительно можно задать start-up env, не вынесенные в UI:
 
 - `SESAME_DVR_DISK_IO_<LANE>_PRIORITY` - числовой priority/tie-breaker. Меньше число означает более высокий tie-break.
-- `SESAME_DVR_DISK_IO_<LANE>_WEIGHT` - явный вес обслуживания. Если не задан, вес выводится из priority как `max(101 - priority, 1)`.
-- `SESAME_DVR_DISK_IO_<LANE>_MAX_ACTIVE`
-- `SESAME_DVR_DISK_IO_<LANE>_MAX_PER_VOLUME`
 - `SESAME_DVR_DISK_IO_<LANE>_ARCHIVE_PRESSURE_MAX_ACTIVE`
 - `SESAME_DVR_DISK_IO_<LANE>_ARCHIVE_PRESSURE_MAX_PER_VOLUME`
 
-Пример lane name в env: `CAMERA_INDEX_MATERIALIZER`, `VOLUME_INDEX_MATERIALIZER`, `RETENTION_INDEX`, `DELETE_FILE`, `DELETE_DIR`. Runtime UI сейчас отдельно показывает только наиболее часто меняемые CameraIndex lane caps; остальные lane weights/caps можно фиксировать в env.
+Пример lane name в env: `CAMERA_INDEX_MATERIALIZER`,
+`VOLUME_INDEX_MATERIALIZER`, `RETENTION_INDEX`, `DELETE_FILE`, `DELETE_DIR`.
 
 ## Retention scheduler / cleaner
 

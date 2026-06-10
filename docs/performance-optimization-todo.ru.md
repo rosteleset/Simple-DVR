@@ -271,6 +271,13 @@ systemctl is-active irqbalance
     `global/per-volume inflight bytes`) и веса классов `archive_write`,
     `archive_commit`, `index_write`, `delete_file`, `delete_dir`,
     `repair_background`.
+  - В runtime tuning/env доступны и BEAM-side лимиты `DiskIoScheduler`:
+    `enabled`, `global/per-volume active`, а также `weight`,
+    `max_active`, `max_per_volume` для основных lanes
+    (`archive_index_hour`, `camera_index_materializer`,
+    `volume_index_materializer`, `retention_index`, `delete_file`,
+    `delete_dir`). Hard queue caps остаются на уровне `NativeIoGateway`,
+    чтобы не превращать BEAM scheduler в bypass/drop path.
 
   Метрики, без которых rollout не считается проверенным:
 

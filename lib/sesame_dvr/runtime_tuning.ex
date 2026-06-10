@@ -43,8 +43,6 @@ defmodule SesameDvr.RuntimeTuning do
     "cameraIndexMaterializer.slice_delay_ms" => 250,
     "cameraIndexMaterializer.max_cameras_per_slice" => 100,
     "cameraIndexMaterializer.max_workers" => 12,
-    "diskIoCameraIndexMaterializer.max_active" => 12,
-    "diskIoCameraIndexMaterializer.max_per_volume" => 1,
     "volumeIndexMaterializer.enabled" => true,
     "volumeIndexMaterializer.idle_delay_ms" => 10_000,
     "volumeIndexMaterializer.slice_delay_ms" => 500,
@@ -672,24 +670,250 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
-  @disk_io_camera_index_materializer_fields [
+  @disk_io_scheduler_fields [
+    %{
+      key: "enabled",
+      label: "Scheduler enabled",
+      type: :boolean,
+      default: true,
+      env_name: "SESAME_DVR_DISK_IO_SCHEDULER_ENABLED",
+      state_key: :enabled,
+      stat_key: :enabled,
+      apply: {:state, DiskIoScheduler}
+    },
     %{
       key: "max_active",
-      label: "CameraIndex lane max active",
+      label: "Global active permits",
       type: :integer,
-      min: 1,
+      min: 0,
+      default: 0,
+      env_name: "SESAME_DVR_DISK_IO_MAX_ACTIVE",
       state_key: :max_active,
       stat_key: :maxActive,
+      limit_zero_unbounded: true,
+      apply: {:state, DiskIoScheduler}
+    },
+    %{
+      key: "max_active_per_volume",
+      label: "Per-volume active permits",
+      type: :integer,
+      min: 0,
+      default: 0,
+      env_name: "SESAME_DVR_DISK_IO_MAX_ACTIVE_PER_VOLUME",
+      state_key: :max_active_per_volume,
+      stat_key: :maxActivePerVolume,
+      limit_zero_unbounded: true,
+      apply: {:state, DiskIoScheduler}
+    },
+    %{
+      key: "archive_index_hour_weight",
+      label: "Archive hour weight",
+      type: :integer,
+      min: 1,
+      default: 91,
+      env_name: "SESAME_DVR_DISK_IO_ARCHIVE_INDEX_HOUR_WEIGHT",
+      state_key: :weight,
+      stat_key: :weight,
+      apply: {:disk_io_lane, :archive_index_hour}
+    },
+    %{
+      key: "archive_index_hour_max_active",
+      label: "Archive hour max active",
+      type: :integer,
+      min: 0,
+      default: 64,
+      env_name: "SESAME_DVR_DISK_IO_ARCHIVE_INDEX_HOUR_MAX_ACTIVE",
+      state_key: :max_active,
+      stat_key: :maxActive,
+      limit_zero_unbounded: true,
+      apply: {:disk_io_lane, :archive_index_hour}
+    },
+    %{
+      key: "archive_index_hour_max_per_volume",
+      label: "Archive hour per volume",
+      type: :integer,
+      min: 0,
+      default: 1,
+      env_name: "SESAME_DVR_DISK_IO_ARCHIVE_INDEX_HOUR_MAX_PER_VOLUME",
+      state_key: :max_per_volume,
+      stat_key: :maxPerVolume,
+      limit_zero_unbounded: true,
+      apply: {:disk_io_lane, :archive_index_hour}
+    },
+    %{
+      key: "camera_index_materializer_weight",
+      label: "CameraIndex materializer weight",
+      type: :integer,
+      min: 1,
+      default: 69,
+      env_name: "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_WEIGHT",
+      state_key: :weight,
+      stat_key: :weight,
       apply: {:disk_io_lane, :camera_index_materializer}
     },
     %{
-      key: "max_per_volume",
+      key: "camera_index_materializer_max_active",
+      label: "CameraIndex lane max active",
+      type: :integer,
+      min: 0,
+      default: 12,
+      env_name: "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE",
+      state_key: :max_active,
+      stat_key: :maxActive,
+      limit_zero_unbounded: true,
+      apply: {:disk_io_lane, :camera_index_materializer}
+    },
+    %{
+      key: "camera_index_materializer_max_per_volume",
       label: "CameraIndex lane per volume",
       type: :integer,
-      min: 1,
+      min: 0,
+      default: 1,
+      env_name: "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME",
       state_key: :max_per_volume,
       stat_key: :maxPerVolume,
+      limit_zero_unbounded: true,
       apply: {:disk_io_lane, :camera_index_materializer}
+    },
+    %{
+      key: "volume_index_materializer_weight",
+      label: "VolumeIndex materializer weight",
+      type: :integer,
+      min: 1,
+      default: 65,
+      env_name: "SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_WEIGHT",
+      state_key: :weight,
+      stat_key: :weight,
+      apply: {:disk_io_lane, :volume_index_materializer}
+    },
+    %{
+      key: "volume_index_materializer_max_active",
+      label: "VolumeIndex lane max active",
+      type: :integer,
+      min: 0,
+      default: 4,
+      env_name: "SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_MAX_ACTIVE",
+      state_key: :max_active,
+      stat_key: :maxActive,
+      limit_zero_unbounded: true,
+      apply: {:disk_io_lane, :volume_index_materializer}
+    },
+    %{
+      key: "volume_index_materializer_max_per_volume",
+      label: "VolumeIndex lane per volume",
+      type: :integer,
+      min: 0,
+      default: 1,
+      env_name: "SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_MAX_PER_VOLUME",
+      state_key: :max_per_volume,
+      stat_key: :maxPerVolume,
+      limit_zero_unbounded: true,
+      apply: {:disk_io_lane, :volume_index_materializer}
+    },
+    %{
+      key: "retention_index_weight",
+      label: "Retention index weight",
+      type: :integer,
+      min: 1,
+      default: 61,
+      env_name: "SESAME_DVR_DISK_IO_RETENTION_INDEX_WEIGHT",
+      state_key: :weight,
+      stat_key: :weight,
+      apply: {:disk_io_lane, :retention_index}
+    },
+    %{
+      key: "retention_index_max_active",
+      label: "Retention index max active",
+      type: :integer,
+      min: 0,
+      default: 8,
+      env_name: "SESAME_DVR_DISK_IO_RETENTION_INDEX_MAX_ACTIVE",
+      state_key: :max_active,
+      stat_key: :maxActive,
+      limit_zero_unbounded: true,
+      apply: {:disk_io_lane, :retention_index}
+    },
+    %{
+      key: "retention_index_max_per_volume",
+      label: "Retention index per volume",
+      type: :integer,
+      min: 0,
+      default: 1,
+      env_name: "SESAME_DVR_DISK_IO_RETENTION_INDEX_MAX_PER_VOLUME",
+      state_key: :max_per_volume,
+      stat_key: :maxPerVolume,
+      limit_zero_unbounded: true,
+      apply: {:disk_io_lane, :retention_index}
+    },
+    %{
+      key: "delete_file_weight",
+      label: "Delete file weight",
+      type: :integer,
+      min: 1,
+      default: 51,
+      env_name: "SESAME_DVR_DISK_IO_DELETE_FILE_WEIGHT",
+      state_key: :weight,
+      stat_key: :weight,
+      apply: {:disk_io_lane, :delete_file}
+    },
+    %{
+      key: "delete_file_max_active",
+      label: "Delete file max active",
+      type: :integer,
+      min: 0,
+      default: 256,
+      env_name: "SESAME_DVR_DISK_IO_DELETE_FILE_MAX_ACTIVE",
+      state_key: :max_active,
+      stat_key: :maxActive,
+      limit_zero_unbounded: true,
+      apply: {:disk_io_lane, :delete_file}
+    },
+    %{
+      key: "delete_file_max_per_volume",
+      label: "Delete file per volume",
+      type: :integer,
+      min: 0,
+      default: 128,
+      env_name: "SESAME_DVR_DISK_IO_DELETE_FILE_MAX_PER_VOLUME",
+      state_key: :max_per_volume,
+      stat_key: :maxPerVolume,
+      limit_zero_unbounded: true,
+      apply: {:disk_io_lane, :delete_file}
+    },
+    %{
+      key: "delete_dir_weight",
+      label: "Delete dir weight",
+      type: :integer,
+      min: 1,
+      default: 41,
+      env_name: "SESAME_DVR_DISK_IO_DELETE_DIR_WEIGHT",
+      state_key: :weight,
+      stat_key: :weight,
+      apply: {:disk_io_lane, :delete_dir}
+    },
+    %{
+      key: "delete_dir_max_active",
+      label: "Delete dir max active",
+      type: :integer,
+      min: 0,
+      default: 4,
+      env_name: "SESAME_DVR_DISK_IO_DELETE_DIR_MAX_ACTIVE",
+      state_key: :max_active,
+      stat_key: :maxActive,
+      limit_zero_unbounded: true,
+      apply: {:disk_io_lane, :delete_dir}
+    },
+    %{
+      key: "delete_dir_max_per_volume",
+      label: "Delete dir per volume",
+      type: :integer,
+      min: 0,
+      default: 1,
+      env_name: "SESAME_DVR_DISK_IO_DELETE_DIR_MAX_PER_VOLUME",
+      state_key: :max_per_volume,
+      stat_key: :maxPerVolume,
+      limit_zero_unbounded: true,
+      apply: {:disk_io_lane, :delete_dir}
     }
   ]
 
@@ -803,6 +1027,48 @@ defmodule SesameDvr.RuntimeTuning do
       "Вес удаления директорий через DeleteQueue в общем native gateway.",
     "nativeIoGateway.native_io_gateway_repair_background_weight" =>
       "Вес repair/background IO в общем native gateway.",
+    "diskIoScheduler.enabled" =>
+      "Включает BEAM-side DiskIoScheduler для index/delete/materializer IO. При выключении операции идут напрямую в свои функции, но native gateway всё ещё может применяться к native archive writes.",
+    "diskIoScheduler.max_active" =>
+      "Глобальный лимит одновременных DiskIoScheduler permits. 0 означает без лимита; фактическое давление дальше ограничивает Native IO Gateway.",
+    "diskIoScheduler.max_active_per_volume" =>
+      "Лимит одновременных DiskIoScheduler permits на один volume. 0 означает без лимита.",
+    "diskIoScheduler.archive_index_hour_weight" =>
+      "Вес lane записи HourIndex от archive ingest. Больше значение даёт этой lane большую долю BEAM-side permits.",
+    "diskIoScheduler.archive_index_hour_max_active" =>
+      "Глобальный лимит одновременных операций HourIndex lane. 0 означает без лимита.",
+    "diskIoScheduler.archive_index_hour_max_per_volume" =>
+      "Лимит одновременных HourIndex операций на один volume. 0 означает без лимита.",
+    "diskIoScheduler.camera_index_materializer_weight" =>
+      "Вес CameraIndex materializer lane. Увеличение помогает CameraIndex догонять при постоянном ingest/index pressure.",
+    "diskIoScheduler.camera_index_materializer_max_active" =>
+      "Глобальный лимит DiskIoScheduler permits для CameraIndex materializer lane.",
+    "diskIoScheduler.camera_index_materializer_max_per_volume" =>
+      "Лимит CameraIndex materializer operations на один volume. Обычно 1, чтобы один диск не получил несколько конкурирующих metadata writes.",
+    "diskIoScheduler.volume_index_materializer_weight" =>
+      "Вес VolumeIndex materializer lane. Увеличение помогает VolumeIndex догонять CameraIndex summaries.",
+    "diskIoScheduler.volume_index_materializer_max_active" =>
+      "Глобальный лимит DiskIoScheduler permits для VolumeIndex materializer lane.",
+    "diskIoScheduler.volume_index_materializer_max_per_volume" =>
+      "Лимит VolumeIndex materializer operations на один volume.",
+    "diskIoScheduler.retention_index_weight" =>
+      "Вес retention index lane. Увеличение ускоряет индексные tombstones/updates от retention относительно остальных metadata lanes.",
+    "diskIoScheduler.retention_index_max_active" =>
+      "Глобальный лимит одновременных retention index операций.",
+    "diskIoScheduler.retention_index_max_per_volume" =>
+      "Лимит retention index операций на один volume.",
+    "diskIoScheduler.delete_file_weight" =>
+      "Вес file delete lane. Увеличение даёт физическому удалению файлов большую долю BEAM-side permits.",
+    "diskIoScheduler.delete_file_max_active" =>
+      "Глобальный DiskIoScheduler лимит одновременных file delete операций.",
+    "diskIoScheduler.delete_file_max_per_volume" =>
+      "DiskIoScheduler лимит file delete операций на один volume.",
+    "diskIoScheduler.delete_dir_weight" =>
+      "Вес directory delete lane. Увеличение ускоряет dir deletes относительно index/materializer lanes.",
+    "diskIoScheduler.delete_dir_max_active" =>
+      "Глобальный DiskIoScheduler лимит одновременных directory delete операций.",
+    "diskIoScheduler.delete_dir_max_per_volume" =>
+      "DiskIoScheduler лимит directory delete операций на один volume.",
     "retentionScheduler.enabled" =>
       "Включает retention scheduler. При выключении новые cleanup ticks не запускаются, но уже поставленные delete tasks могут продолжить удаляться.",
     "retentionScheduler.retention_max_cameras_per_tick" =>
@@ -905,10 +1171,6 @@ defmodule SesameDvr.RuntimeTuning do
       "Сколько {volume,camera} targets CameraIndex materializer обрабатывает за один slice.",
     "cameraIndexMaterializer.max_workers" =>
       "Сколько CameraIndex targets materializer может обрабатывать параллельно. DiskIoScheduler дополнительно ограничивает fan-out по lane и volume.",
-    "diskIoCameraIndexMaterializer.max_active" =>
-      "Глобальный лимит одновременных DiskIoScheduler permits для lane camera_index_materializer. Чтобы реально поднять fan-out, держите его не ниже CameraIndex materializer max workers.",
-    "diskIoCameraIndexMaterializer.max_per_volume" =>
-      "Лимит одновременных CameraIndex materializer операций на один volume. Обычно 1: разные диски параллелятся, один диск не получает несколько competing metadata writes.",
     "volumeIndexMaterializer.enabled" =>
       "Включает VolumeIndex materializer. При выключении VolumeIndex перестает догонять CameraIndex.",
     "volumeIndexMaterializer.idle_delay_ms" =>
@@ -980,10 +1242,10 @@ defmodule SesameDvr.RuntimeTuning do
       fields: @camera_index_materializer_fields
     },
     %{
-      id: "diskIoCameraIndexMaterializer",
-      title: "Disk IO CameraIndex lane",
-      description: "Controls DiskIoScheduler permits for CameraIndex materializer IO fan-out.",
-      fields: @disk_io_camera_index_materializer_fields
+      id: "diskIoScheduler",
+      title: "Disk IO Scheduler",
+      description: "Controls BEAM-side DiskIoScheduler global permits and weighted lane shares.",
+      fields: @disk_io_scheduler_fields
     },
     %{
       id: "volumeIndexMaterializer",
@@ -1030,10 +1292,8 @@ defmodule SesameDvr.RuntimeTuning do
     "catalog_queue" => "archiveCatalogQueue",
     "cameraIndexMaterializer" => "cameraIndexMaterializer",
     "camera_index_materializer" => "cameraIndexMaterializer",
-    "diskIoCameraIndexMaterializer" => "diskIoCameraIndexMaterializer",
-    "disk_io_camera_index_materializer" => "diskIoCameraIndexMaterializer",
-    "diskIoCameraIndexLane" => "diskIoCameraIndexMaterializer",
-    "disk_io_camera_index_lane" => "diskIoCameraIndexMaterializer",
+    "diskIoScheduler" => "diskIoScheduler",
+    "disk_io_scheduler" => "diskIoScheduler",
     "volumeIndexMaterializer" => "volumeIndexMaterializer",
     "volume_index_materializer" => "volumeIndexMaterializer",
     "cameraIndexCache" => "cameraIndexCache",
@@ -1202,12 +1462,15 @@ defmodule SesameDvr.RuntimeTuning do
 
   defp field_value(
          _section_id,
-         %{apply: {:state, server}, state_key: state_key, stat_key: stat_key},
+         %{apply: {:state, server}, state_key: state_key, stat_key: stat_key} = spec,
          stats
        ) do
     case state_stats(stats, server) do
       server_stats when is_map(server_stats) and is_map_key(server_stats, stat_key) ->
-        %{value: server_stats[stat_key], source: state_source(server, state_key)}
+        %{
+          value: snapshot_field_value(spec, server_stats[stat_key]),
+          source: state_source(server, state_key)
+        }
 
       %{status: "unavailable", reason: reason} ->
         %{value: nil, source: "unavailable", error: reason}
@@ -1219,13 +1482,13 @@ defmodule SesameDvr.RuntimeTuning do
 
   defp field_value(
          _section_id,
-         %{apply: {:disk_io_lane, lane}, state_key: state_key, stat_key: stat_key},
+         %{apply: {:disk_io_lane, lane}, state_key: state_key, stat_key: stat_key} = spec,
          stats
        ) do
     case disk_io_lane_stats(stats, lane) do
       lane_stats when is_map(lane_stats) and is_map_key(lane_stats, stat_key) ->
         %{
-          value: lane_stats[stat_key],
+          value: snapshot_field_value(spec, lane_stats[stat_key]),
           source: state_source(DiskIoScheduler, {:lane, lane, state_key})
         }
 
@@ -1242,7 +1505,14 @@ defmodule SesameDvr.RuntimeTuning do
   defp state_stats(stats, ArchiveCatalogQueue), do: Map.get(stats, :archiveCatalogQueue)
   defp state_stats(stats, CameraIndexMaterializer), do: Map.get(stats, :cameraIndexMaterializer)
   defp state_stats(stats, VolumeIndexMaterializer), do: Map.get(stats, :volumeIndexMaterializer)
+  defp state_stats(stats, DiskIoScheduler), do: Map.get(stats, :diskIoScheduler)
   defp state_stats(_stats, _server), do: nil
+
+  defp snapshot_field_value(%{limit_zero_unbounded: true}, value)
+       when value in [:infinity, "unbounded"],
+       do: 0
+
+  defp snapshot_field_value(_spec, value), do: value
 
   defp disk_io_lane_stats(stats, lane) do
     stats
@@ -1522,6 +1792,30 @@ defmodule SesameDvr.RuntimeTuning do
     :exit, reason -> {:error, {:runtime_tuning_state_patch_failed, DiskIoScheduler, reason}}
   end
 
+  defp apply_state_changes(DiskIoScheduler, changes) do
+    case Process.whereis(DiskIoScheduler) do
+      nil ->
+        {:error, {:runtime_tuning_process_not_running, DiskIoScheduler}}
+
+      pid ->
+        state = :sys.get_state(pid, 2_000)
+        keys = Enum.map(changes, & &1.spec.state_key)
+
+        Enum.each(keys, fn key ->
+          remember_original({:state, DiskIoScheduler, key}, Map.get(state, key))
+        end)
+
+        updates = Map.new(changes, fn %{spec: spec, value: value} -> {spec.state_key, value} end)
+
+        case DiskIoScheduler.update_runtime(updates, 2_000) do
+          :ok -> :ok
+          {:error, _reason} = error -> error
+        end
+    end
+  catch
+    :exit, reason -> {:error, {:runtime_tuning_state_patch_failed, DiskIoScheduler, reason}}
+  end
+
   defp apply_state_changes(ArchiveCatalogQueue, changes) do
     case Process.whereis(ArchiveCatalogQueue) do
       nil ->
@@ -1686,6 +1980,11 @@ defmodule SesameDvr.RuntimeTuning do
 
   defp restore_state(DiskIoScheduler, {:lane, lane, state_key}, value) do
     _ = DiskIoScheduler.update_runtime(%{lane_limits: %{lane => %{state_key => value}}}, 2_000)
+    :ok
+  end
+
+  defp restore_state(DiskIoScheduler, state_key, value) do
+    _ = DiskIoScheduler.update_runtime(%{state_key => value}, 2_000)
     :ok
   end
 
@@ -1863,12 +2162,6 @@ defmodule SesameDvr.RuntimeTuning do
 
   defp startup_env_name("cameraIndexMaterializer", %{key: "max_workers"}),
     do: "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS"
-
-  defp startup_env_name("diskIoCameraIndexMaterializer", %{key: "max_active"}),
-    do: "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE"
-
-  defp startup_env_name("diskIoCameraIndexMaterializer", %{key: "max_per_volume"}),
-    do: "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME"
 
   defp startup_env_name("volumeIndexMaterializer", %{key: "enabled"}),
     do: "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_ENABLED"

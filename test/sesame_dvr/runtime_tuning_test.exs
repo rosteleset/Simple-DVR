@@ -43,8 +43,27 @@ defmodule SesameDvr.RuntimeTuningTest do
       "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_SLICE_DELAY_MS",
       "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_VOLUMES_PER_TICK",
       "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE",
+      "SESAME_DVR_DISK_IO_SCHEDULER_ENABLED",
+      "SESAME_DVR_DISK_IO_MAX_ACTIVE",
+      "SESAME_DVR_DISK_IO_MAX_ACTIVE_PER_VOLUME",
+      "SESAME_DVR_DISK_IO_ARCHIVE_INDEX_HOUR_WEIGHT",
+      "SESAME_DVR_DISK_IO_ARCHIVE_INDEX_HOUR_MAX_ACTIVE",
+      "SESAME_DVR_DISK_IO_ARCHIVE_INDEX_HOUR_MAX_PER_VOLUME",
       "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE",
       "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME",
+      "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_WEIGHT",
+      "SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_WEIGHT",
+      "SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_MAX_ACTIVE",
+      "SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_MAX_PER_VOLUME",
+      "SESAME_DVR_DISK_IO_RETENTION_INDEX_WEIGHT",
+      "SESAME_DVR_DISK_IO_RETENTION_INDEX_MAX_ACTIVE",
+      "SESAME_DVR_DISK_IO_RETENTION_INDEX_MAX_PER_VOLUME",
+      "SESAME_DVR_DISK_IO_DELETE_FILE_WEIGHT",
+      "SESAME_DVR_DISK_IO_DELETE_FILE_MAX_ACTIVE",
+      "SESAME_DVR_DISK_IO_DELETE_FILE_MAX_PER_VOLUME",
+      "SESAME_DVR_DISK_IO_DELETE_DIR_WEIGHT",
+      "SESAME_DVR_DISK_IO_DELETE_DIR_MAX_ACTIVE",
+      "SESAME_DVR_DISK_IO_DELETE_DIR_MAX_PER_VOLUME",
       "SESAME_DVR_ARCHIVE_CATALOG_QUEUE_ENABLED"
     ]
 
@@ -362,31 +381,52 @@ defmodule SesameDvr.RuntimeTuningTest do
     refute reset_snapshot.resetAvailable
   end
 
-  test "patches DiskIoScheduler CameraIndex materializer lane limits" do
+  test "patches DiskIoScheduler global limits and weighted lane settings" do
     assert {:ok, snapshot} =
              RuntimeTuning.update(%{
                "values" => %{
                  "cameraIndexMaterializer" => %{
                    "max_workers" => 14
                  },
-                 "diskIoCameraIndexMaterializer" => %{
-                   "max_active" => 14,
-                   "max_per_volume" => 2
+                 "diskIoScheduler" => %{
+                   "max_active" => 32,
+                   "max_active_per_volume" => 4,
+                   "camera_index_materializer_weight" => 11,
+                   "camera_index_materializer_max_active" => 14,
+                   "camera_index_materializer_max_per_volume" => 2,
+                   "delete_file_weight" => 5
                  }
                }
              })
 
     assert %{max_workers: 14} = :sys.get_state(CameraIndexMaterializer, 2_000)
 
+    stats = DiskIoScheduler.stats()
+    assert stats.maxActive == 32
+    assert stats.maxActivePerVolume == 4
+
     lane = disk_io_lane("camera_index_materializer")
+    assert lane.weight == 11
     assert lane.maxActive == 14
     assert lane.maxPerVolume == 2
 
+    delete_lane = disk_io_lane("delete_file")
+    assert delete_lane.weight == 5
+
+    assert %{value: 32, source: "runtime_state"} =
+             field(snapshot, "diskIoScheduler", "max_active")
+
+    assert %{value: 4, source: "runtime_state"} =
+             field(snapshot, "diskIoScheduler", "max_active_per_volume")
+
+    assert %{value: 11, source: "runtime_state"} =
+             field(snapshot, "diskIoScheduler", "camera_index_materializer_weight")
+
     assert %{value: 14, source: "runtime_state"} =
-             field(snapshot, "diskIoCameraIndexMaterializer", "max_active")
+             field(snapshot, "diskIoScheduler", "camera_index_materializer_max_active")
 
     assert %{value: 2, source: "runtime_state"} =
-             field(snapshot, "diskIoCameraIndexMaterializer", "max_per_volume")
+             field(snapshot, "diskIoScheduler", "camera_index_materializer_max_per_volume")
 
     assert {:ok, reset_snapshot} = RuntimeTuning.reset()
     refute reset_snapshot.resetAvailable
@@ -590,9 +630,10 @@ defmodule SesameDvr.RuntimeTuningTest do
                  "volumeIndexMaterializer" => %{
                    "max_volumes_per_tick" => 6
                  },
-                 "diskIoCameraIndexMaterializer" => %{
-                   "max_active" => 13,
-                   "max_per_volume" => 1
+                 "diskIoScheduler" => %{
+                   "camera_index_materializer_max_active" => 13,
+                   "camera_index_materializer_max_per_volume" => 1,
+                   "delete_file_weight" => 5
                  }
                }
              })
@@ -610,6 +651,8 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME" in result.startupConfig.writtenKeys
 
+    assert "SESAME_DVR_DISK_IO_DELETE_FILE_WEIGHT" in result.startupConfig.writtenKeys
+
     assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE" in result.startupConfig.removedKeys
 
     data = File.read!(env_file)
@@ -621,6 +664,7 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert data =~ "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_VOLUMES_PER_TICK='6'"
     assert data =~ "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE='13'"
     assert data =~ "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME='1'"
+    assert data =~ "SESAME_DVR_DISK_IO_DELETE_FILE_WEIGHT='5'"
     refute data =~ "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE"
     refute data =~ "SESAME_DVR_RECORDING_STATUS_CACHE_MAX_ENTRIES"
   end
