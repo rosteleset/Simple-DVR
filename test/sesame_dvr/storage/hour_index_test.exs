@@ -610,6 +610,28 @@ defmodule SesameDvr.Storage.HourIndexTest do
     assert hidx_stats.headerPatch.count >= 1
     assert hidx_stats.replay.count >= 1
     assert hidx_stats.loadSummaryHeader.count >= 1
+    assert hidx_stats.rewrite.reasons.missingHidxFirstWrite.count >= 1
+
+    assert {:ok, _replaced_index} =
+             HourIndex.upsert_segment(
+               "cam1",
+               hour_key,
+               hour_path,
+               %{
+                 filename: first_filename,
+                 unix_ms: first_ms,
+                 duration: 4.0,
+                 init_byterange: %{offset: 0, length: 24},
+                 segment_byterange: %{offset: 24, length: 128},
+                 init_signature: "init-a",
+                 base_decode_time: 270_000,
+                 fragment_count: 4
+               },
+               opts
+             )
+
+    replace_stats = HourIndexHidx.stats()
+    assert replace_stats.rewrite.reasons.mergeModeReplace.count >= 1
 
     {:ok, hidx_file} = :file.open(hidx_path, [:read, :write, :raw, :binary])
     assert :ok = :file.pwrite(hidx_file, 8_192, <<"BAD!">>)

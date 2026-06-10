@@ -392,7 +392,10 @@ systemctl is-active irqbalance
     `:storage_hour_index_hidx_enabled`;
   - diagnostic API отдаёт `hourIndexHidx` metrics: append/header patch/replay/
     summary-header/rewrite ms+bytes, fallback rewrite count и corrupt-tail
-    recoveries;
+    recoveries; `rewrite.reasons` дополнительно раскладывает full rewrite по
+    причинам (`missingHidxFirstWrite`, `mergeModeReplace`, `deleteNonPrefix`,
+    `appendExistingError`, `prefixTrimError`, `rebuild`, `repairSummary`,
+    `tombstone`, `save`);
   - non-prefix mutation пока остаётся full rewrite `.hidx`;
   - non-prefix tombstone records ещё не реализованы.
 

@@ -106,9 +106,10 @@ defmodule SesameDvr.Storage.HourIndex do
 
     if hidx_enabled?(opts) do
       hidx_path = HourIndexHidx.path_for_term_path(index_path)
+      reason = Keyword.get(opts, :hour_index_hidx_rewrite_reason, :save)
 
       with :ok <- IndexWriteBudget.charge(opts, :hour_index, hidx_estimated_bytes(index)),
-           :ok <- HourIndexHidx.rewrite(hidx_path, index, opts) do
+           :ok <- HourIndexHidx.rewrite(hidx_path, index, opts, reason) do
         maybe_cache_writer_index(hidx_path, index, opts)
         :ok
       end
@@ -435,6 +436,7 @@ defmodule SesameDvr.Storage.HourIndex do
     if Keyword.get(opts, :write, true) == false or Keyword.get(opts, :read_only_indexes, false) do
       :ok
     else
+      opts = Keyword.put_new(opts, :hour_index_hidx_rewrite_reason, :repairSummary)
       save(hour_path, repaired, opts)
     end
   end
@@ -779,6 +781,7 @@ defmodule SesameDvr.Storage.HourIndex do
   def rebuild(camera, hour_key, hour_path, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) do
     index = build_index(camera, hour_key, hour_path, opts)
+    opts = Keyword.put_new(opts, :hour_index_hidx_rewrite_reason, :rebuild)
 
     with :ok <- maybe_quarantine_invalid_term(hour_path, opts),
          :ok <- save(hour_path, index, opts) do
@@ -898,6 +901,7 @@ defmodule SesameDvr.Storage.HourIndex do
         deleted_filenames: deleted |> MapSet.to_list() |> Enum.sort()
       }
 
+      opts = Keyword.put_new(opts, :hour_index_hidx_rewrite_reason, :tombstone)
       save(hour_path, index, opts)
     end
   end
@@ -1024,6 +1028,14 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp persist_upserted_index(hour_path, index, _segments_to_upsert, _merge_mode, opts) do
+    reason =
+      if hidx_enabled?(opts) and not File.exists?(hidx_path(hour_path, opts)) do
+        :missingHidxFirstWrite
+      else
+        :mergeModeReplace
+      end
+
+    opts = Keyword.put_new(opts, :hour_index_hidx_rewrite_reason, reason)
     save(hour_path, index, opts)
   end
 
@@ -1121,6 +1133,7 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp persist_deleted_index(hour_path, index, _deleted_count, _delete_mode, opts) do
+    opts = Keyword.put_new(opts, :hour_index_hidx_rewrite_reason, :deleteNonPrefix)
     save(hour_path, index, opts)
   end
 

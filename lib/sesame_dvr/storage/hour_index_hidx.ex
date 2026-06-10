@@ -43,7 +43,10 @@ defmodule SesameDvr.Storage.HourIndexHidx do
       headerPatch: metric_op_stats(table, :header_patch),
       replay: metric_op_stats(table, :replay),
       loadSummaryHeader: metric_op_stats(table, :load_summary_header),
-      rewrite: metric_op_stats(table, :rewrite),
+      rewrite:
+        table
+        |> metric_op_stats(:rewrite)
+        |> Map.put(:reasons, metric_reason_stats(table, :rewrite)),
       fallbackRewriteCount: metric_value(table, :fallback_rewrite_count),
       corruptTailRecoveries: metric_value(table, :corrupt_tail_recoveries)
     }
@@ -55,15 +58,18 @@ defmodule SesameDvr.Storage.HourIndexHidx do
     :ok
   end
 
-  defp metric_time(op, bytes, fun) when is_function(fun, 0) do
+  defp metric_time(op, bytes, fun) when is_function(fun, 0),
+    do: metric_time(op, bytes, [], fun)
+
+  defp metric_time(op, bytes, metadata, fun) when is_function(fun, 0) do
     started_us = System.monotonic_time(:microsecond)
     result = fun.()
     elapsed_us = max(System.monotonic_time(:microsecond) - started_us, 0)
-    metric_record(op, bytes, elapsed_us)
+    metric_record(op, bytes, elapsed_us, metadata)
     result
   end
 
-  defp metric_record(op, bytes, elapsed_us) when is_atom(op) do
+  defp metric_record(op, bytes, elapsed_us, metadata) when is_atom(op) do
     table = ensure_metrics_table()
     bytes = if is_integer(bytes) and bytes > 0, do: bytes, else: 0
 
@@ -72,6 +78,12 @@ defmodule SesameDvr.Storage.HourIndexHidx do
     :ets.update_counter(table, {op, :us_total}, {2, elapsed_us}, {{op, :us_total}, 0})
     :ets.insert(table, {{op, :us_last}, elapsed_us})
     metric_put_max(table, {op, :us_max}, elapsed_us)
+
+    case Keyword.get(metadata, :reason) do
+      reason when is_atom(reason) -> metric_record_reason(table, op, reason, bytes, elapsed_us)
+      reason when is_binary(reason) -> metric_record_reason(table, op, reason, bytes, elapsed_us)
+      _other -> :ok
+    end
   end
 
   defp metric_incr(key, amount \\ 1) do
@@ -93,6 +105,58 @@ defmodule SesameDvr.Storage.HourIndexHidx do
       maxMs: metric_ms(metric_value(table, {op, :us_max})),
       avgMs: metric_ms(safe_div(total_us, count))
     }
+  end
+
+  defp metric_record_reason(table, op, reason, bytes, elapsed_us) do
+    :ets.update_counter(
+      table,
+      {op, :reason, reason, :count},
+      {2, 1},
+      {{op, :reason, reason, :count}, 0}
+    )
+
+    :ets.update_counter(
+      table,
+      {op, :reason, reason, :bytes},
+      {2, bytes},
+      {{op, :reason, reason, :bytes}, 0}
+    )
+
+    :ets.update_counter(
+      table,
+      {op, :reason, reason, :us_total},
+      {2, elapsed_us},
+      {{op, :reason, reason, :us_total}, 0}
+    )
+
+    :ets.insert(table, {{op, :reason, reason, :us_last}, elapsed_us})
+    metric_put_max(table, {op, :reason, reason, :us_max}, elapsed_us)
+  end
+
+  defp metric_reason_stats(table, op) do
+    table
+    |> :ets.tab2list()
+    |> Enum.reduce(MapSet.new(), fn
+      {{^op, :reason, reason, :count}, _value}, acc -> MapSet.put(acc, reason)
+      _entry, acc -> acc
+    end)
+    |> Enum.map(fn reason ->
+      count = metric_value(table, {op, :reason, reason, :count})
+      bytes = metric_value(table, {op, :reason, reason, :bytes})
+      total_us = metric_value(table, {op, :reason, reason, :us_total})
+
+      {reason,
+       %{
+         count: count,
+         bytes: bytes,
+         avgBytes: safe_div(bytes, count),
+         totalMs: metric_ms(total_us),
+         lastMs: metric_ms(metric_value(table, {op, :reason, reason, :us_last})),
+         maxMs: metric_ms(metric_value(table, {op, :reason, reason, :us_max})),
+         avgMs: metric_ms(safe_div(total_us, count))
+       }}
+    end)
+    |> Map.new()
   end
 
   defp metric_value(table, key) do
@@ -195,10 +259,15 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   end
 
   def rewrite(path, index, opts \\ []) when is_binary(path) and is_map(index) do
+    reason = Keyword.get(opts, :hour_index_hidx_rewrite_reason, :save)
+    rewrite(path, index, opts, reason)
+  end
+
+  def rewrite(path, index, opts, reason) when is_binary(path) and is_map(index) do
     payload = encode_file(index)
     tmp_path = RawFileIO.tmp_path(path)
 
-    metric_time(:rewrite, byte_size(payload), fn ->
+    metric_time(:rewrite, byte_size(payload), [reason: reason], fn ->
       with :ok <- ensure_parent(path, opts),
            :ok <- RawFileIO.write(tmp_path, payload, opts),
            :ok <- RawFileIO.rename(tmp_path, path, opts) do
@@ -244,13 +313,13 @@ defmodule SesameDvr.Storage.HourIndexHidx do
         :ok
 
       not File.exists?(path) ->
-        rewrite(path, index, opts)
+        rewrite(path, index, opts, :missingHidxFirstWrite)
 
       true ->
         case append_existing(path, index, segments_to_append) do
           :ok -> :ok
-          {:error, _reason} -> fallback_rewrite(path, index, opts)
-          :error -> fallback_rewrite(path, index, opts)
+          {:error, _reason} -> fallback_rewrite(path, index, opts, :appendExistingError)
+          :error -> fallback_rewrite(path, index, opts, :appendExistingError)
         end
     end
   end
@@ -262,21 +331,21 @@ defmodule SesameDvr.Storage.HourIndexHidx do
         :ok
 
       not File.exists?(path) ->
-        rewrite(path, index, opts)
+        rewrite(path, index, opts, :prefixTrimMissingHidx)
 
       true ->
         case update_prefix_trim_header(path, index, deleted_count) do
           :ok -> :ok
-          {:error, _reason} -> fallback_rewrite(path, index, opts)
-          :error -> fallback_rewrite(path, index, opts)
+          {:error, _reason} -> fallback_rewrite(path, index, opts, :prefixTrimError)
+          :error -> fallback_rewrite(path, index, opts, :prefixTrimError)
         end
     end
   end
 
-  defp fallback_rewrite(path, index, opts) do
+  defp fallback_rewrite(path, index, opts, reason) do
     metric_incr(:fallback_rewrite_count)
     metric_incr(:corrupt_tail_recoveries)
-    rewrite(path, index, opts)
+    rewrite(path, index, opts, reason)
   end
 
   defp append_existing(path, index, segments_to_append) do
