@@ -49,7 +49,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
     compression_level = Keyword.get(opts, :compression_level, 6)
     payload = encode(catalog, compression_level)
 
-    with :ok <- File.mkdir_p(Path.dirname(catalog_path)),
+    with :ok <- RawFileIO.mkdir_p(Path.dirname(catalog_path)),
          :ok <- RawFileIO.write(tmp_path, payload, opts),
          :ok <- RawFileIO.rename(tmp_path, catalog_path, opts),
          :ok <- refresh_cached_catalog(catalog_path, volume.id, catalog),
@@ -323,7 +323,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
         MapSet.size(camera_filter) == 0 or MapSet.member?(camera_filter, camera)
       end)
       |> Enum.filter(fn camera ->
-        File.dir?(Path.join(segments_root, camera))
+        RawFileIO.dir?(Path.join(segments_root, camera))
       end)
       |> Enum.map(fn camera ->
         camera_path = Path.join(segments_root, camera)
@@ -1014,7 +1014,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
   defp validate(_catalog, _volume_id), do: :error
 
   defp safe_ls(path) do
-    case File.ls(path) do
+    case RawFileIO.ls(path) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end

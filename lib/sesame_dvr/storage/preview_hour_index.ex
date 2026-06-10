@@ -23,8 +23,8 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
   def paths(preview_dir) when is_binary(preview_dir) do
     PreviewIndexCache.get_or_list_paths(:preview_hour_index_paths, preview_dir, fn ->
       preview_dir
-      |> Path.join(".preview_index*.term")
-      |> Path.wildcard(match_dot: true)
+      |> safe_ls()
+      |> Enum.map(&Path.join(preview_dir, &1))
       |> Enum.filter(&preview_index_term_path?/1)
       |> Enum.sort_by(&index_path_sort_key/1)
     end)
@@ -323,7 +323,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
     if Keyword.get(opts, :assume_index_dir_exists, false) do
       write_tmp_index_assuming_dir(preview_dir, tmp_path, payload, opts)
     else
-      with :ok <- File.mkdir_p(preview_dir) do
+      with :ok <- RawFileIO.mkdir_p(preview_dir) do
         RawFileIO.write(tmp_path, payload, opts)
       end
     end
@@ -335,7 +335,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
         :ok
 
       {:error, :enoent} ->
-        with :ok <- File.mkdir_p(preview_dir) do
+        with :ok <- RawFileIO.mkdir_p(preview_dir) do
           RawFileIO.write(tmp_path, payload, opts)
         end
 
@@ -354,7 +354,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
   end
 
   defp safe_ls(path) do
-    case File.ls(path) do
+    case RawFileIO.ls(path) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end

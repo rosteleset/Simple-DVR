@@ -2,6 +2,7 @@ defmodule SesameDvr.Web.AdminController do
   @moduledoc false
 
   import Plug.Conn
+  alias SesameDvr.Storage.RawFileIO
 
   @assets %{
     "app.js" => "application/javascript",
@@ -37,7 +38,7 @@ defmodule SesameDvr.Web.AdminController do
   defp serve_file(conn, filename, content_type) do
     path = Application.app_dir(:sesame_dvr, Path.join(["priv", "admin", filename]))
 
-    if File.regular?(path) do
+    if RawFileIO.regular?(path) do
       conn
       |> put_resp_content_type(content_type)
       |> put_resp_header("cache-control", "no-cache")

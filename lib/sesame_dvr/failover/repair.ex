@@ -13,6 +13,7 @@ defmodule SesameDvr.Failover.Repair do
   alias SesameDvr.Failover.PeerUrl
   alias SesameDvr.Ingest.ArchiveTargetBroker
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.RawFileIO
 
   @request_timeout_ms 15_000
   @default_repair_attempts 3
@@ -667,10 +668,10 @@ defmodule SesameDvr.Failover.Repair do
        ) do
     tmp_path = "#{full_path}.repair.#{System.unique_integer([:positive])}.tmp"
 
-    with false <- File.exists?(full_path),
-         :ok <- File.mkdir_p(Path.dirname(full_path)),
+    with false <- RawFileIO.exists?(full_path),
+         :ok <- RawFileIO.mkdir_p(Path.dirname(full_path)),
          {:ok, _bytes} <- download_segment_to_file(peer, segment, tmp_path, opts),
-         :ok <- File.rename(tmp_path, full_path),
+         :ok <- RawFileIO.rename(tmp_path, full_path),
          :ok <- register_segment(config, camera, volume, full_path, relative_entry, segment) do
       %{status: :imported, relative: segment.relative, unix: segment.unix}
     else
@@ -691,11 +692,11 @@ defmodule SesameDvr.Failover.Repair do
         }
 
       {:error, reason} ->
-        _ = File.rm(tmp_path)
+        _ = RawFileIO.rm(tmp_path)
         %{status: :error, reason: inspect(reason), relative: segment.relative, unix: segment.unix}
 
       nil ->
-        _ = File.rm(tmp_path)
+        _ = RawFileIO.rm(tmp_path)
 
         %{
           status: :error,
@@ -1016,16 +1017,24 @@ defmodule SesameDvr.Failover.Repair do
         true -> [:write, :binary]
       end
 
-    with :ok <- File.mkdir_p(Path.dirname(tmp_path)),
-         :ok <- File.write(tmp_path, body, write_mode) do
+    with :ok <- RawFileIO.mkdir_p(Path.dirname(tmp_path)),
+         :ok <- write_download_body(tmp_path, body, write_mode) do
       {:ok, file_size(tmp_path)}
     end
   end
 
   defp file_size(path) when is_binary(path) do
-    case File.stat(path) do
+    case RawFileIO.stat(path) do
       {:ok, %{size: size}} when is_integer(size) and size > 0 -> size
       _other -> 0
+    end
+  end
+
+  defp write_download_body(tmp_path, body, write_mode) do
+    if :append in write_mode do
+      RawFileIO.append(tmp_path, body)
+    else
+      RawFileIO.write(tmp_path, body)
     end
   end
 

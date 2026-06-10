@@ -6,6 +6,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   require Logger
 
   alias SesameDvr.IngestProfiler
+  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.SystemMetrics
 
   @proc_root "/proc"
@@ -1297,11 +1298,11 @@ defmodule SesameDvr.SystemMetricsHistory do
     content = state.samples |> Enum.reverse() |> Enum.map_join("", &(Jason.encode!(&1) <> "\n"))
 
     with :ok <- write_file(tmp_path, content, []),
-         :ok <- File.rename(tmp_path, state.path) do
+         :ok <- RawFileIO.rename(tmp_path, state.path) do
       :ok
     else
       {:error, reason} ->
-        _ = File.rm(tmp_path)
+        _ = RawFileIO.rm(tmp_path)
         Logger.warning("Failed to rewrite system metrics history: #{inspect(reason)}")
     end
   rescue
@@ -1313,17 +1314,25 @@ defmodule SesameDvr.SystemMetricsHistory do
     # The history directory is stable after startup. Avoid mkdir_p on every
     # periodic sample and only repair the directory when the write proves it is
     # missing.
-    case File.write(path, content, modes) do
+    case raw_write_file(path, content, modes) do
       :ok ->
         :ok
 
       {:error, :enoent} ->
-        with :ok <- File.mkdir_p(Path.dirname(path)) do
-          File.write(path, content, modes)
+        with :ok <- RawFileIO.mkdir_p(Path.dirname(path)) do
+          raw_write_file(path, content, modes)
         end
 
       {:error, _reason} = error ->
         error
+    end
+  end
+
+  defp raw_write_file(path, content, modes) do
+    if :append in List.wrap(modes) do
+      RawFileIO.append(path, content)
+    else
+      RawFileIO.write(path, content)
     end
   end
 
@@ -2351,7 +2360,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp nginx_cpu_time_jiffies do
-    if File.dir?(@proc_root) do
+    if RawFileIO.dir?(@proc_root) do
       cached_nginx_pids()
       |> Enum.reduce(0, fn pid_text, acc ->
         case nginx_cached_process_cpu_time(pid_text) do
@@ -2392,7 +2401,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   defp live_pid_list?([]), do: false
 
   defp live_pid_list?(pids) do
-    Enum.any?(pids, &File.exists?(Path.join([@proc_root, &1, "stat"])))
+    Enum.any?(pids, &RawFileIO.exists?(Path.join([@proc_root, &1, "stat"])))
   end
 
   defp scan_nginx_pids do
@@ -2418,9 +2427,10 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp scan_nginx_pids_from_proc_stat do
-    @proc_root
-    |> File.ls!()
-    |> Enum.filter(&nginx_pid?/1)
+    case RawFileIO.ls(@proc_root) do
+      {:ok, entries} -> Enum.filter(entries, &nginx_pid?/1)
+      {:error, _reason} -> []
+    end
   end
 
   defp nginx_pid?(pid_text) do
@@ -2447,7 +2457,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp proc_stat_sample(path) do
-    with {:ok, content} <- File.read(path),
+    with {:ok, content} <- RawFileIO.read(path),
          [_pid, comm, rest] <-
            Regex.run(~r/^(\d+) \((.*)\) [A-Z] (.*)$/, content, capture: :all_but_first) do
       fields = String.split(rest, ~r/\s+/, trim: true)

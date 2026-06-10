@@ -1,6 +1,8 @@
 defmodule SesameDvr.Version do
   @moduledoc false
 
+  alias SesameDvr.Storage.RawFileIO
+
   @version_file "server-version.json"
 
   def info do
@@ -34,7 +36,7 @@ defmodule SesameDvr.Version do
     path = version_info_path()
 
     with path when is_binary(path) <- path,
-         {:ok, raw} <- File.read(path),
+         {:ok, raw} <- RawFileIO.read(path),
          {:ok, decoded} <- Jason.decode(raw),
          true <- is_map(decoded) do
       {:ok, normalize(decoded, "file")}

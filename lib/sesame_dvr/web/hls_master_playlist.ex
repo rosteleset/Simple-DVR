@@ -6,6 +6,7 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Config.Camera
   alias SesameDvr.DVR.SegmentIndex
+  alias SesameDvr.Storage.RawFileIO
 
   @fallback_bandwidth 120_000
   @video_bits_per_pixel 0.07
@@ -209,7 +210,7 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
   defp hevc_codec_string_from_init(%Camera{name: camera_name}, opts)
        when is_binary(camera_name) do
     with path when is_binary(path) <- segment_path_for_master(camera_name, opts),
-         {:ok, data} <- File.read(path),
+         {:ok, data} <- RawFileIO.read(path),
          {:ok, codec} <- hevc_codec_string_from_init_data(data) do
       {:ok, codec}
     else

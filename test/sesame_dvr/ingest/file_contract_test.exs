@@ -125,8 +125,7 @@ defmodule SesameDvr.Ingest.FileContractTest do
                size: 7,
                layout: :archive_fmp4,
                duration: 4.125,
-               duration_exact: true,
-               codecs: %{video: "h264"}
+               duration_exact: true
              }
            ] =
              hour_index.segments

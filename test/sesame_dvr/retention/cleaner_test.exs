@@ -272,7 +272,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     end)
   end
 
-  test "async multi-volume retention tombstones indexes before physical delete", %{
+  test "async multi-volume retention patches primary hour index before physical delete", %{
     dvr_root: dvr_root
   } do
     assert :ok = IndexMutationQueue.flush()
@@ -311,7 +311,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     extra_retained = write_archive_fmp4_segment(segments_root, camera.name, extra_retained_at)
     hour_path = Path.dirname(retained)
 
-    assert {:ok, extra_hour_index = %{summary: %{count: 3}}} =
+    assert {:ok, extra_hour_index = %{summary: %{count: 2}}} =
              HourIndex.upsert_segment(
                camera.name,
                "2026/04/27/09",
@@ -374,7 +374,8 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
     assert [%{summary: %{count: 2}}] = Map.fetch!(hours, "2026/04/27/09")
 
-    assert %{queuedFiles: 1} = TombstoneCleanup.enqueue_stale_deletes(config)
+    assert %{queuedFiles: 0, hourTombstoneFiles: 0} =
+             TombstoneCleanup.enqueue_stale_deletes(config)
 
     assert :ok = DeleteQueue.flush()
     refute File.exists?(expired)
@@ -569,7 +570,7 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert %{
              cleanupStarted: true,
-             cleanupReport: %{queuedFiles: 1, queuedDirs: 1}
+             cleanupReport: %{queuedFiles: 3, queuedDirs: 1}
            } = wait_for_startup_cleanup(pid)
 
     # Startup recovery only enqueues best-effort physical work. The delete queue
@@ -581,6 +582,8 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert :ok = DeleteQueue.flush()
 
     refute File.exists?(expired)
+    refute File.exists?(hour_tombstone_path)
+    refute File.exists?(camera_tombstone_path)
     refute File.exists?(stale_hour_dir)
   end
 

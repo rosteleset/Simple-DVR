@@ -5,6 +5,7 @@ defmodule SesameDvr.Storage.VolumeStatus do
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Storage.ActiveWrites
+  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeIndex
 
   @df_executable_key {__MODULE__, :df_executable}
@@ -258,7 +259,7 @@ defmodule SesameDvr.Storage.VolumeStatus do
   defp exists?(path, opts) do
     case Keyword.get(opts, :exists?) do
       fun when is_function(fun, 1) -> fun.(path)
-      _other -> File.exists?(path)
+      _other -> RawFileIO.exists?(path)
     end
   end
 
@@ -567,7 +568,10 @@ defmodule SesameDvr.Storage.VolumeStatus do
   defp percent_value(_value, _total, _used), do: nil
 
   defp read_mountinfo do
-    File.read!("/proc/self/mountinfo")
+    case RawFileIO.read("/proc/self/mountinfo") do
+      {:ok, content} -> content
+      {:error, _reason} -> ""
+    end
   rescue
     _error -> ""
   end

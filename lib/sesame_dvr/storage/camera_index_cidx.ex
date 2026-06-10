@@ -1132,7 +1132,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     if Keyword.get(opts, :assume_index_dir_exists, false) do
       :ok
     else
-      File.mkdir_p(Path.dirname(path))
+      RawFileIO.mkdir_p(Path.dirname(path))
     end
   end
 

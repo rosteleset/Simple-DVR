@@ -419,13 +419,13 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     )
   end
 
-  defp do_apply_mutation(%{volume: %Volume{} = volume} = mutation, state) do
-    writer_id = retention_writer_id(volume, state.shard_index)
-
-    # Retention writes through its own shard writer. Tombstones are merged by the
-    # read path, so retention never rewrites the ingest writer's hot index file.
+  defp do_apply_mutation(%{volume: %Volume{} = volume} = mutation, _state) do
+    # Retention now materializes the primary HourIndex before enqueueing the
+    # feedback. This queue only hands the resulting logical hour state to the
+    # in-memory cache/materializer pipeline; it must not create extra tombstone
+    # shard files for the normal .hidx path.
     hour_opts = [
-      hour_index_writer_id: writer_id,
+      hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
       compression_level: 0,
       fingerprint_dir_stat: false,
       fingerprint_samples: false,
@@ -434,8 +434,7 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
       validate_loaded_segments: false
     ]
 
-    with :ok <- tombstone_deleted_segments(mutation.upserts, hour_opts),
-         :ok <- cache_latest_hour_states(volume, mutation.upserts, hour_opts),
+    with :ok <- cache_latest_hour_states(volume, mutation.upserts, hour_opts),
          :ok <-
            cache_deleted_hour_states(volume, mutation.camera, mutation.delete_hours, hour_opts) do
       {:ok,
@@ -497,27 +496,6 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     |> Map.update!(:added_hours, &(&1 + Map.get(diagnostics, :added_hours, 0)))
     |> Map.update!(:updated_hours, &(&1 + Map.get(diagnostics, :updated_hours, 0)))
     |> Map.update!(:deleted_hours, &(&1 + Map.get(diagnostics, :deleted_hours, 0)))
-  end
-
-  defp tombstone_deleted_segments(upserts, opts) when is_list(upserts) do
-    Enum.reduce_while(upserts, :ok, fn update, :ok ->
-      deleted_filenames =
-        update
-        |> Map.get(:deleted_filenames, [])
-        |> List.wrap()
-        |> Enum.filter(&is_binary/1)
-
-      case HourIndex.tombstone_segments(
-             update.camera,
-             update.hour_key,
-             update.hour_path,
-             deleted_filenames,
-             opts
-           ) do
-        :ok -> {:cont, :ok}
-        {:error, _reason} = error -> {:halt, error}
-      end
-    end)
   end
 
   defp cache_latest_hour_states(%Volume{id: volume_id}, upserts, opts) when is_list(upserts) do

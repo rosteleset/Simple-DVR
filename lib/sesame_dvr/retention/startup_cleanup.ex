@@ -8,6 +8,7 @@ defmodule SesameDvr.Retention.StartupCleanup do
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
   alias SesameDvr.Retention.TombstoneCleanup
+  alias SesameDvr.Storage.RawFileIO
 
   @default_delay_ms 120_000
 
@@ -21,7 +22,7 @@ defmodule SesameDvr.Retention.StartupCleanup do
 
     config = Store.get()
     marker_path = marker_path(config, opts)
-    unclean? = File.exists?(marker_path)
+    unclean? = RawFileIO.exists?(marker_path)
     write_marker(marker_path)
 
     state = %{
@@ -39,12 +40,12 @@ defmodule SesameDvr.Retention.StartupCleanup do
 
   @impl true
   def terminate(reason, %{marker_path: marker_path}) when reason in [:normal, :shutdown] do
-    _ = File.rm(marker_path)
+    _ = RawFileIO.rm(marker_path)
     :ok
   end
 
   def terminate({:shutdown, _detail}, %{marker_path: marker_path}) do
-    _ = File.rm(marker_path)
+    _ = RawFileIO.rm(marker_path)
     :ok
   end
 
@@ -83,9 +84,9 @@ defmodule SesameDvr.Retention.StartupCleanup do
   defp write_marker(path) do
     path
     |> Path.dirname()
-    |> File.mkdir_p()
+    |> RawFileIO.mkdir_p()
 
-    File.write(path, Integer.to_string(System.system_time(:second)))
+    RawFileIO.write(path, Integer.to_string(System.system_time(:second)))
   end
 
   defp startup_cleanup_enabled? do

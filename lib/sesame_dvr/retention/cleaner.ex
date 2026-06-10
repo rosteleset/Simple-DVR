@@ -630,7 +630,7 @@ defmodule SesameDvr.Retention.Cleaner do
     retention_ms = trunc(retention_days * @day_ms)
 
     result =
-      if File.dir?(base_dir) do
+      if RawFileIO.dir?(base_dir) do
         base_dir
         |> StorageLayout.list_hour_dirs()
         |> Enum.reduce_while(new_cleanup_result(), fn hour_dir, result ->
@@ -681,7 +681,7 @@ defmodule SesameDvr.Retention.Cleaner do
     retention_ms = trunc(retention_days * @day_ms)
 
     result =
-      if File.dir?(base_dir) do
+      if RawFileIO.dir?(base_dir) do
         base_dir
         |> safe_ls()
         |> Enum.reduce_while(new_cleanup_result(opts), fn day_name, result ->
@@ -2755,7 +2755,7 @@ defmodule SesameDvr.Retention.Cleaner do
     with {:ok, year} <- parse_fixed_int(year_name, 4),
          true <- year <= cutoff.year,
          year_path = Path.join(base_dir, year_name),
-         {:ok, %{type: :directory}} <- File.stat(year_path) do
+         {:ok, %{type: :directory}} <- RawFileIO.stat(year_path) do
       year_path
       |> safe_ls()
       |> Enum.flat_map(&retention_filesystem_month_dirs(base_dir, year_name, year, &1, cutoff))
@@ -2770,7 +2770,7 @@ defmodule SesameDvr.Retention.Cleaner do
     with {:ok, month} <- parse_fixed_int(month_name, 2),
          true <- month >= 1 and month <= month_limit,
          month_path = Path.join([base_dir, year_name, month_name]),
-         {:ok, %{type: :directory}} <- File.stat(month_path) do
+         {:ok, %{type: :directory}} <- RawFileIO.stat(month_path) do
       month_path
       |> safe_ls()
       |> Enum.flat_map(
@@ -2801,7 +2801,7 @@ defmodule SesameDvr.Retention.Cleaner do
          true <- day >= 1 and day <= day_limit,
          {:ok, _date} <- Date.new(year, month, day),
          day_path = Path.join([base_dir, year_name, month_name, day_name]),
-         {:ok, %{type: :directory}} <- File.stat(day_path) do
+         {:ok, %{type: :directory}} <- RawFileIO.stat(day_path) do
       day_path
       |> safe_ls()
       |> Enum.flat_map(
@@ -3022,7 +3022,7 @@ defmodule SesameDvr.Retention.Cleaner do
        ) do
     before_hour_changed? = MapSet.member?(result.changed_hour_keys, hour_key)
     before_deleted_segment_paths = result.deleted_segment_paths
-    preview_dir_exists? = File.dir?(Path.join(hour_path, ".previews"))
+    preview_dir_exists? = RawFileIO.dir?(Path.join(hour_path, ".previews"))
 
     {hour_segments_result, result} =
       timed_cleanup_result(result, :hour_index_load_ms, :hour_index_load_count, fn ->
@@ -3230,7 +3230,7 @@ defmodule SesameDvr.Retention.Cleaner do
       fingerprint_dir_stat: false,
       fingerprint_samples: false,
       hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
-      write: false
+      validate_loaded_segments: false
     )
   end
 
@@ -3240,26 +3240,17 @@ defmodule SesameDvr.Retention.Cleaner do
          hour_key,
          hour_path,
          :rebuild,
-         deleted_filenames,
+         _deleted_filenames,
          :async
        ) do
-    hour_index =
-      HourIndex.build(camera_name, hour_key, hour_path,
-        fingerprint_dir_stat: false,
-        fingerprint_samples: false,
-        hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
-      )
-
-    HourIndex.delete_segments_from_index(
+    HourIndex.rebuild(
       camera_name,
       hour_key,
       hour_path,
-      hour_index,
-      deleted_filenames,
       fingerprint_dir_stat: false,
       fingerprint_samples: false,
       hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
-      write: false
+      validate_loaded_segments: false
     )
   end
 
@@ -3529,15 +3520,14 @@ defmodule SesameDvr.Retention.Cleaner do
          hour_key,
          hour_path,
          {:ok, hour_index},
-         deleted_filenames
+         _deleted_filenames
        )
        when is_map(hour_index) do
     update = %{
       camera: camera_name,
       hour_key: hour_key,
       hour_path: hour_path,
-      hour_index: retention_catalog_hour_index(hour_index),
-      deleted_filenames: deleted_filenames |> List.wrap() |> Enum.filter(&is_binary/1)
+      hour_index: retention_catalog_hour_index(hour_index)
     }
 
     HourIndexCache.put_loaded(volume.id, hour_path, Map.get(hour_index, :generation), hour_index)
@@ -3875,7 +3865,7 @@ defmodule SesameDvr.Retention.Cleaner do
   defp cleanup_preview_day(base_dir, day_name, retention_ms, now_ms, result) do
     day_path = Path.join(base_dir, day_name)
 
-    if File.dir?(day_path) and String.match?(day_name, ~r/^\d{4}-\d{2}-\d{2}$/) do
+    if RawFileIO.dir?(day_path) and String.match?(day_name, ~r/^\d{4}-\d{2}-\d{2}$/) do
       case day_end_ms(day_name) do
         {:ok, day_end_ms} when now_ms - day_end_ms > retention_ms ->
           delete_expired_dir(day_path, result)
@@ -3909,7 +3899,7 @@ defmodule SesameDvr.Retention.Cleaner do
   defp cleanup_preview_hour(day_path, day_name, hour_name, retention_ms, now_ms, result) do
     hour_path = Path.join(day_path, hour_name)
 
-    if File.dir?(hour_path) and String.match?(hour_name, ~r/^\d{2}$/) do
+    if RawFileIO.dir?(hour_path) and String.match?(hour_name, ~r/^\d{2}$/) do
       case hour_end_ms(day_name, hour_name) do
         {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
           delete_expired_dir(hour_path, result)
@@ -4734,7 +4724,7 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp regular_file_bytes(path) do
-    case File.stat(path) do
+    case RawFileIO.stat(path) do
       {:ok, %{type: :regular, size: size}} when is_integer(size) and size > 0 -> size
       {:ok, %{size: size}} when is_integer(size) and size > 0 -> size
       _other -> 0
@@ -4859,7 +4849,7 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp safe_ls(path) do
-    case File.ls(path) do
+    case RawFileIO.ls(path) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end
@@ -4902,7 +4892,7 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp prune_empty_child_dirs(base_dir) do
-    if File.dir?(base_dir) do
+    if RawFileIO.dir?(base_dir) do
       base_dir
       |> safe_ls()
       |> Enum.each(fn entry -> prune_empty_dir(Path.join(base_dir, entry)) end)
@@ -4910,7 +4900,7 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp prune_empty_dir(path) do
-    if File.dir?(path) do
+    if RawFileIO.dir?(path) do
       path
       |> safe_ls()
       |> Enum.each(fn entry -> prune_empty_dir(Path.join(path, entry)) end)

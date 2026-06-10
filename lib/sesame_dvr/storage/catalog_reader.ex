@@ -626,8 +626,13 @@ defmodule SesameDvr.Storage.CatalogReader do
   end
 
   defp file_sha256(path) when is_binary(path) do
-    case File.open(path, [:read, :binary], &sha256_stream/1) do
-      {:ok, checksum} -> {:ok, checksum}
+    with {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
+      try do
+        {:ok, sha256_stream(file)}
+      after
+        _ = :file.close(file)
+      end
+    else
       {:error, reason} -> {:error, Atom.to_string(reason)}
     end
   end

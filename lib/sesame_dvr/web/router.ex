@@ -36,6 +36,7 @@ defmodule SesameDvr.Web.Router do
   alias SesameDvr.DVR.FMP4TimelineRewriter
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.RawFileIO
 
   @default_video_timescale 90_000
   @live_aliases MapSet.new([
@@ -767,7 +768,7 @@ defmodule SesameDvr.Web.Router do
   defp ingest_request?(_path_parts), do: false
 
   defp send_dvr_file(conn, full_path, path_parts) when is_binary(full_path) do
-    case File.stat(full_path) do
+    case RawFileIO.stat(full_path) do
       {:ok, %{type: :regular, size: size}} ->
         case authorize_dvr_request(conn, path_parts) do
           :ok ->
@@ -861,7 +862,7 @@ defmodule SesameDvr.Web.Router do
          content_range,
          status
        ) do
-    with {:ok, data} <- File.read(full_path),
+    with {:ok, data} <- RawFileIO.read(full_path),
          true <- offset + length <= byte_size(data),
          chunk = binary_part(data, offset, length),
          rewritten <- rewrite_dvr_media_chunk(conn, data, chunk, path_parts) do
@@ -989,13 +990,13 @@ defmodule SesameDvr.Web.Router do
 
   defp resolve_hls_mp4_segment_alias(full_path) when is_binary(full_path) do
     cond do
-      File.exists?(full_path) ->
+      RawFileIO.exists?(full_path) ->
         full_path
 
       String.ends_with?(full_path, ".mp4") ->
         fmp4_path = String.trim_trailing(full_path, ".mp4") <> ".fmp4"
 
-        if File.exists?(fmp4_path), do: fmp4_path, else: full_path
+        if RawFileIO.exists?(fmp4_path), do: fmp4_path, else: full_path
 
       true ->
         full_path

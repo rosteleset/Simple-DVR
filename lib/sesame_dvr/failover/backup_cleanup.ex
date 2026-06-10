@@ -15,6 +15,7 @@ defmodule SesameDvr.Failover.BackupCleanup do
   alias SesameDvr.Storage.ArchiveIndexWriter
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.RawFileIO
 
   @day_seconds 86_400
   @default_delete_grace_sec 3_600
@@ -71,7 +72,7 @@ defmodule SesameDvr.Failover.BackupCleanup do
          %Volume{} = volume <- entry_volume(config, entry),
          full_path when is_binary(full_path) <-
            entry_full_path(volume, camera.name, entry, relative),
-         {:ok, stat} <- File.stat(full_path) do
+         {:ok, stat} <- RawFileIO.stat(full_path) do
       unix_ms = entry_unix_ms(entry, layout_entry.unix_ms)
 
       [
@@ -105,8 +106,12 @@ defmodule SesameDvr.Failover.BackupCleanup do
     root = ArchiveStorage.camera_path(volume, camera_name)
 
     root
-    |> Path.join("*/*/*/*/*")
-    |> Path.wildcard()
+    |> StorageLayout.list_hour_dirs()
+    |> Enum.flat_map(fn %{path: hour_path} ->
+      hour_path
+      |> safe_ls()
+      |> Enum.map(&Path.join(hour_path, &1))
+    end)
     |> Enum.flat_map(&filesystem_file_entry(volume, camera_name, root, &1))
   end
 
@@ -115,7 +120,7 @@ defmodule SesameDvr.Failover.BackupCleanup do
 
     with true <- StorageLayout.segment_file?(relative),
          {:ok, layout_entry} <- StorageLayout.segment_entry_from_relative(relative),
-         {:ok, stat} <- File.stat(path) do
+         {:ok, stat} <- RawFileIO.stat(path) do
       [
         %{
           relative: relative,
@@ -820,5 +825,12 @@ defmodule SesameDvr.Failover.BackupCleanup do
     path = Path.expand(path)
     root = Path.expand(root)
     path == root or String.starts_with?(path, root <> "/")
+  end
+
+  defp safe_ls(path) do
+    case RawFileIO.ls(path) do
+      {:ok, entries} -> entries
+      {:error, _reason} -> []
+    end
   end
 end

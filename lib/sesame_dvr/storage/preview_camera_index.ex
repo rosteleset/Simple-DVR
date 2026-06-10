@@ -123,7 +123,7 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
       |> ArchiveStorage.hour_path(camera_name, hour_key)
       |> ArchiveStorage.preview_dir_for_hour()
 
-    if File.dir?(preview_dir) do
+    if RawFileIO.dir?(preview_dir) do
       case PreviewHourIndex.rebuild(
              volume,
              camera_name,
@@ -302,7 +302,7 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
       full_path = preview_full_path(volume, path)
 
       cond do
-        File.exists?(full_path) ->
+        RawFileIO.exists?(full_path) ->
           {:halt, {unix_ms, full_path}}
 
         is_map(hour_summary) ->
@@ -421,7 +421,7 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
         {:ok, index}
 
       :error ->
-        if File.dir?(preview_dir) do
+        if RawFileIO.dir?(preview_dir) do
           index =
             PreviewHourIndex.build(
               volume,
@@ -465,7 +465,7 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
       |> Enum.flat_map(fn preview ->
         path = Path.join(volume.root, preview.path)
 
-        if File.exists?(path), do: [{preview.unix_ms, path}], else: []
+        if RawFileIO.exists?(path), do: [{preview.unix_ms, path}], else: []
       end)
     else
       _other -> []
@@ -642,8 +642,8 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
   defp index_paths(camera_path) do
     PreviewIndexCache.get_or_list_paths(:preview_camera_index_paths, camera_path, fn ->
       camera_path
-      |> Path.join(".preview_camera_index*.term")
-      |> Path.wildcard(match_dot: true)
+      |> safe_ls()
+      |> Enum.map(&Path.join(camera_path, &1))
       |> Enum.filter(&preview_camera_index_term_path?/1)
       |> Enum.sort_by(&index_path_sort_key/1)
     end)
@@ -717,7 +717,7 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
     if Keyword.get(opts, :assume_index_dir_exists, false) do
       write_tmp_index_assuming_dir(index_dir, tmp_path, payload, opts)
     else
-      with :ok <- File.mkdir_p(index_dir) do
+      with :ok <- RawFileIO.mkdir_p(index_dir) do
         RawFileIO.write(tmp_path, payload, opts)
       end
     end
@@ -729,7 +729,7 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
         :ok
 
       {:error, :enoent} ->
-        with :ok <- File.mkdir_p(index_dir) do
+        with :ok <- RawFileIO.mkdir_p(index_dir) do
           RawFileIO.write(tmp_path, payload, opts)
         end
 
@@ -745,6 +745,13 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
     end
   rescue
     ArgumentError -> :error
+  end
+
+  defp safe_ls(path) do
+    case RawFileIO.ls(path) do
+      {:ok, entries} -> Enum.sort(entries)
+      {:error, _reason} -> []
+    end
   end
 
   defp drop_nil_values(map), do: Map.reject(map, fn {_key, value} -> is_nil(value) end)

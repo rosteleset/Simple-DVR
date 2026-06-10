@@ -9,6 +9,7 @@ defmodule SesameDvr.Web.PlayerController do
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
@@ -84,7 +85,7 @@ defmodule SesameDvr.Web.PlayerController do
   defp serve_file(conn, filename, content_type) do
     path = Application.app_dir(:sesame_dvr, Path.join(["priv", "player", filename]))
 
-    if File.regular?(path) do
+    if RawFileIO.regular?(path) do
       conn
       |> put_resp_content_type(content_type)
       |> put_resp_header("cache-control", "no-cache")

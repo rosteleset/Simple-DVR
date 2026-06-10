@@ -6,6 +6,7 @@ defmodule SesameDvr.Storage.CatalogRepairQueue do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.EventLogStore
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeIndex
 
   @default_dedupe_ttl_ms 15 * 60 * 1_000
@@ -47,7 +48,7 @@ defmodule SesameDvr.Storage.CatalogRepairQueue do
   end
 
   def repair(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
-    if File.dir?(ArchiveStorage.camera_path(volume, camera_name)) do
+    if RawFileIO.dir?(ArchiveStorage.camera_path(volume, camera_name)) do
       with {:ok, %{camera_index: camera_index, source: source}} <-
              VolumeIndex.recover_camera(volume, camera_name, repair_index_opts(opts)) do
         _ = SesameDvr.Retention.Cleaner.clear_retention_catalog_cache(volume)

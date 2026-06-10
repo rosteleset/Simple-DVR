@@ -6,6 +6,7 @@ defmodule SesameDvr.StreamBitrateHistory do
   require Logger
 
   alias SesameDvr.DiskFlowMetrics
+  alias SesameDvr.Storage.RawFileIO
 
   @default_range "24h"
   @ranges %{
@@ -248,11 +249,11 @@ defmodule SesameDvr.StreamBitrateHistory do
       |> Enum.map_join("", &(Jason.encode!(compact_sample(&1)) <> "\n"))
 
     with :ok <- write_file(tmp_path, content, []),
-         :ok <- File.rename(tmp_path, state.path) do
+         :ok <- RawFileIO.rename(tmp_path, state.path) do
       :ok
     else
       {:error, reason} ->
-        _ = File.rm(tmp_path)
+        _ = RawFileIO.rm(tmp_path)
         Logger.warning("Failed to rewrite stream bitrate history: #{inspect(reason)}")
     end
   rescue
@@ -264,17 +265,25 @@ defmodule SesameDvr.StreamBitrateHistory do
     # The history directory is stable after startup. Avoid mkdir_p on every
     # periodic sample and only repair the directory when the write proves it is
     # missing.
-    case File.write(path, content, modes) do
+    case raw_write_file(path, content, modes) do
       :ok ->
         :ok
 
       {:error, :enoent} ->
-        with :ok <- File.mkdir_p(Path.dirname(path)) do
-          File.write(path, content, modes)
+        with :ok <- RawFileIO.mkdir_p(Path.dirname(path)) do
+          raw_write_file(path, content, modes)
         end
 
       {:error, _reason} = error ->
         error
+    end
+  end
+
+  defp raw_write_file(path, content, modes) do
+    if :append in List.wrap(modes) do
+      RawFileIO.append(path, content)
+    else
+      RawFileIO.write(path, content)
     end
   end
 

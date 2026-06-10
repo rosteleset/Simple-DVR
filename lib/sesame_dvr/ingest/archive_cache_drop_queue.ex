@@ -96,9 +96,9 @@ defmodule SesameDvr.Ingest.ArchiveCacheDropQueue do
   end
 
   defp drop_file_cache(path) do
-    with {:ok, file} <- File.open(path, [:read, :raw, :binary]) do
+    with {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
       _ = :file.advise(file, 0, 0, :dont_need)
-      _ = File.close(file)
+      _ = :file.close(file)
       :ok
     else
       _other -> :ok

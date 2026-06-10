@@ -36,6 +36,38 @@ defmodule SesameDvr.Storage.RawFileIO do
   end
 
   def read(path) when is_binary(path) do
+    case raw_read_file(path) do
+      :unavailable ->
+        read_open(path)
+
+      {:error, _reason} = error ->
+        error
+
+      {:ok, data} ->
+        {:ok, IO.iodata_to_binary(data)}
+    end
+  end
+
+  def read_tail(path, max_bytes)
+      when is_binary(path) and is_integer(max_bytes) and max_bytes >= 0 do
+    with {:ok, %{size: size}} <- stat(path),
+         {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
+      offset = max(size - max_bytes, 0)
+      _ = :file.position(file, offset)
+
+      result =
+        case :file.read(file, max_bytes) do
+          {:ok, data} -> {:ok, IO.iodata_to_binary(data)}
+          :eof -> {:ok, ""}
+          {:error, _reason} = error -> error
+        end
+
+      _ = :file.close(file)
+      result
+    end
+  end
+
+  defp read_open(path) do
     case :file.open(path, [:read, :raw, :binary]) do
       {:ok, file} ->
         result = read_chunks(file, [])
@@ -72,13 +104,70 @@ defmodule SesameDvr.Storage.RawFileIO do
   end
 
   def stat(path) when is_binary(path) do
-    if function_exported?(:prim_file, :read_file_info, 2) do
-      case :prim_file.read_file_info(path, time: :universal) do
-        {:ok, record} -> {:ok, File.Stat.from_record(record)}
-        {:error, _reason} = error -> error
-      end
-    else
-      File.stat(path)
+    case raw_file_info(path) do
+      :unavailable -> File.stat(path)
+      result -> result
+    end
+  end
+
+  def exists?(path) when is_binary(path) do
+    case stat(path) do
+      {:ok, _stat} -> true
+      {:error, _reason} -> false
+    end
+  end
+
+  def regular?(path) when is_binary(path) do
+    case stat(path) do
+      {:ok, %{type: :regular}} -> true
+      _other -> false
+    end
+  end
+
+  def dir?(path) when is_binary(path) do
+    case stat(path) do
+      {:ok, %{type: :directory}} -> true
+      _other -> false
+    end
+  end
+
+  def ls(path) when is_binary(path) do
+    case raw_list_dir(path) do
+      :unavailable ->
+        File.ls(path)
+
+      {:ok, entries} ->
+        {:ok, Enum.map(entries, &entry_to_string/1)}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  def mkdir_p(path) when is_binary(path) do
+    path
+    |> Path.expand()
+    |> do_mkdir_p()
+  end
+
+  defp do_mkdir_p("/"), do: :ok
+  defp do_mkdir_p(""), do: :ok
+
+  defp do_mkdir_p(path) do
+    cond do
+      dir?(path) ->
+        :ok
+
+      true ->
+        parent = Path.dirname(path)
+
+        with :ok <- do_mkdir_p(parent) do
+          case raw_make_dir(path) do
+            :ok -> :ok
+            {:error, :eexist} -> if(dir?(path), do: :ok, else: {:error, :eexist})
+            {:error, _reason} = error -> error
+          end
+        end
     end
   end
 
@@ -224,7 +313,7 @@ defmodule SesameDvr.Storage.RawFileIO do
 
   defp do_rm_rf_beam(expanded, opts) do
     cond do
-      not File.exists?(expanded) ->
+      not exists?(expanded) ->
         :missing
 
       rm = Keyword.get_lazy(opts, :rm_command, fn -> System.find_executable("rm") end) ->
@@ -263,6 +352,45 @@ defmodule SesameDvr.Storage.RawFileIO do
   defp unsafe_rm_rf_path?("/"), do: true
   defp unsafe_rm_rf_path?(path) when path in ["", ".", ".."], do: true
   defp unsafe_rm_rf_path?(_path), do: false
+
+  defp raw_read_file(path) do
+    if function_exported?(:prim_file, :read_file, 1) do
+      :prim_file.read_file(path)
+    else
+      :unavailable
+    end
+  end
+
+  defp raw_file_info(path) do
+    if function_exported?(:prim_file, :read_file_info, 2) do
+      case :prim_file.read_file_info(path, time: :universal) do
+        {:ok, record} -> {:ok, File.Stat.from_record(record)}
+        {:error, _reason} = error -> error
+      end
+    else
+      :unavailable
+    end
+  end
+
+  defp raw_list_dir(path) do
+    if function_exported?(:prim_file, :list_dir, 1) do
+      :prim_file.list_dir(path)
+    else
+      :unavailable
+    end
+  end
+
+  defp raw_make_dir(path) do
+    if function_exported?(:prim_file, :make_dir, 1) do
+      :prim_file.make_dir(path)
+    else
+      File.mkdir(path)
+    end
+  end
+
+  defp entry_to_string(entry) when is_binary(entry), do: entry
+  defp entry_to_string(entry) when is_list(entry), do: List.to_string(entry)
+  defp entry_to_string(entry), do: to_string(entry)
 
   defp schedule_raw_io(path, opts, metric_spec, fun) do
     case Keyword.get(opts, :io_lane) do

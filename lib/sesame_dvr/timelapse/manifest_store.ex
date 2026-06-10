@@ -172,7 +172,7 @@ defmodule SesameDvr.Timelapse.ManifestStore do
         is_binary(full_path) and MapSet.member?(stale_paths, full_path)
 
       file_ok? =
-        not validate_files? or (is_binary(full_path) and File.regular?(full_path))
+        not validate_files? or (is_binary(full_path) and RawFileIO.regular?(full_path))
 
       not stale? and file_ok?
     end)
@@ -256,7 +256,7 @@ defmodule SesameDvr.Timelapse.ManifestStore do
        when is_binary(path) and is_binary(payload) do
     tmp_path = RawFileIO.tmp_path(path)
 
-    with :ok <- File.mkdir_p(Path.dirname(path)),
+    with :ok <- RawFileIO.mkdir_p(Path.dirname(path)),
          :ok <- RawFileIO.write(tmp_path, payload, io_opts(volume)),
          :ok <- RawFileIO.rename(tmp_path, path, io_opts(volume)) do
       :ok

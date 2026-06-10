@@ -8,6 +8,7 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
   alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.HourIndexHidx
   alias SesameDvr.Storage.VolumeIndex
 
   test "rebuilds hour indexes and per-volume catalogs for online configured volumes" do
@@ -61,6 +62,7 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
                "09",
                "12",
                HourIndex.filename(hour_index_writer_id: HourIndex.writer_id_for_volume(volume_a))
+               |> String.replace_suffix(".term", HourIndexHidx.extension())
              ])
            )
 

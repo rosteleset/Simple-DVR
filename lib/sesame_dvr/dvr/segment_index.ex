@@ -33,6 +33,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   alias SesameDvr.ReconciliationProfiler
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogReader
+  alias SesameDvr.Storage.RawFileIO
 
   def start_link(%Camera{} = camera) do
     GenServer.start_link(__MODULE__, camera,
@@ -3577,7 +3578,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     metadata = segment_metadata(metadata)
 
     with relative when is_binary(relative) <- Map.get(metadata, :relative),
-         true <- File.regular?(full_path),
+         true <- RawFileIO.regular?(full_path),
          {:ok, entry} <- StorageLayout.segment_entry_from_relative(relative) do
       {:ok,
        entry
@@ -4503,7 +4504,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp scan_hour_dir(camera_name, camera_path, %{hour_key: hour_key, path: hour_path}) do
     entries =
-      if File.dir?(hour_path) do
+      if RawFileIO.dir?(hour_path) do
         scan_hour_entries(camera_name, camera_path, hour_key, hour_path)
       else
         []
@@ -4569,7 +4570,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp safe_ls(path) do
-    case File.ls(path) do
+    case RawFileIO.ls(path) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end

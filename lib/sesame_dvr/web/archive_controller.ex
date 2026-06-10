@@ -19,6 +19,7 @@ defmodule SesameDvr.Web.ArchiveController do
   alias SesameDvr.Profiling
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogReader
+  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Web.ControllerHelpers
@@ -1326,7 +1327,7 @@ defmodule SesameDvr.Web.ArchiveController do
   end
 
   defp send_motion_segment_response(conn, full_path, relative) do
-    with {:ok, %{size: size}} when size > 0 <- File.stat(full_path) do
+    with {:ok, %{size: size}} when size > 0 <- RawFileIO.stat(full_path) do
       if motion_hls_init_request?(conn) do
         send_motion_proxy_init_file(conn, full_path)
       else
@@ -1383,7 +1384,7 @@ defmodule SesameDvr.Web.ArchiveController do
          content_range,
          status
        ) do
-    with {:ok, data} <- File.read(full_path),
+    with {:ok, data} <- RawFileIO.read(full_path),
          true <- offset + length <= byte_size(data),
          chunk = binary_part(data, offset, length),
          rewritten <- rewrite_motion_media_chunk(conn, data, chunk, relative) do
@@ -1516,7 +1517,7 @@ defmodule SesameDvr.Web.ArchiveController do
 
     case Task.await(task, :infinity) do
       {:ok, tmp_file} ->
-        with {:ok, stats} <- File.stat(tmp_file) do
+        with {:ok, stats} <- RawFileIO.stat(tmp_file) do
           conn =
             conn
             |> put_resp_content_type("video/mp4", nil)

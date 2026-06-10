@@ -293,15 +293,15 @@ defmodule SesameDvr.Ingest.FileContract do
 
   defp hour_index_hidx_enabled? do
     case Application.get_env(:sesame_dvr, :storage_hour_index_hidx_enabled, :unset) do
-      :unset -> truthy?(System.get_env("SESAME_DVR_HOUR_INDEX_HIDX_ENABLED"))
-      value -> truthy?(value)
+      :unset -> not falsey?(System.get_env("SESAME_DVR_HOUR_INDEX_HIDX_ENABLED"))
+      value -> not falsey?(value)
     end
   end
 
-  defp truthy?(value) when value in [true, 1, "1", "true", "TRUE", "yes", "YES", "on", "ON"],
+  defp falsey?(value) when value in [false, 0, "0", "false", "FALSE", "no", "NO", "off", "OFF"],
     do: true
 
-  defp truthy?(_value), do: false
+  defp falsey?(_value), do: false
 
   defp index_opts([registration | _registrations]) do
     registration.opts
@@ -425,7 +425,7 @@ defmodule SesameDvr.Ingest.FileContract do
   end
 
   defp ensure_target_directory(%{segment_path: segment_path}) when is_binary(segment_path) do
-    File.mkdir_p(Path.dirname(segment_path))
+    RawFileIO.mkdir_p(Path.dirname(segment_path))
   end
 
   defp ensure_target_absent(%{segment_path: segment_path}) when is_binary(segment_path) do
@@ -461,11 +461,11 @@ defmodule SesameDvr.Ingest.FileContract do
   end
 
   defp cleanup_failed_stage(source_path, tmp_path) do
-    if File.exists?(tmp_path) and not File.exists?(source_path) do
+    if RawFileIO.exists?(tmp_path) and not RawFileIO.exists?(source_path) do
       _ = RawFileIO.rename(tmp_path, source_path)
     end
 
-    _ = File.rm(tmp_path)
+    _ = RawFileIO.rm(tmp_path)
     :ok
   end
 end

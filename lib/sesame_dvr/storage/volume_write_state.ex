@@ -96,7 +96,7 @@ defmodule SesameDvr.Storage.VolumeWriteState do
     if Keyword.get(opts, :assume_state_dir_exists, false) do
       write_tmp_state_assuming_dir(state_dir, tmp_path, payload, opts)
     else
-      with :ok <- File.mkdir_p(state_dir) do
+      with :ok <- RawFileIO.mkdir_p(state_dir) do
         RawFileIO.write(tmp_path, payload, opts)
       end
     end
@@ -108,7 +108,7 @@ defmodule SesameDvr.Storage.VolumeWriteState do
         :ok
 
       {:error, :enoent} ->
-        with :ok <- File.mkdir_p(state_dir) do
+        with :ok <- RawFileIO.mkdir_p(state_dir) do
           RawFileIO.write(tmp_path, payload, opts)
         end
 

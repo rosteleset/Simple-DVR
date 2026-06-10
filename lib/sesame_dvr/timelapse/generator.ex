@@ -180,7 +180,7 @@ defmodule SesameDvr.Timelapse.Generator do
 
   defp generate_enabled(%Config{} = config, %Camera{} = camera, entry) do
     with {:ok, source_path} <- entry_full_path(config, camera.name, entry),
-         true <- File.regular?(source_path),
+         true <- RawFileIO.regular?(source_path),
          {:ok, timelapse_path} <- timelapse_path_for_entry(config, camera, entry),
          {:ok, slot_key} <- timelapse_slot_claim_key(camera.name, timelapse_path),
          {:slot_claim, true} <- {:slot_claim, claim_timelapse_slot(slot_key)} do
@@ -199,13 +199,13 @@ defmodule SesameDvr.Timelapse.Generator do
   defp generate_claimed_slot(config, camera, source_path, timelapse_path) do
     with false <- timelapse_slot_exists?(timelapse_path),
          false <- timelapse_slot_packed?(config, camera, timelapse_path),
-         false <- File.exists?(timelapse_path),
+         false <- RawFileIO.exists?(timelapse_path),
          :ok <- ensure_timelapse_dir(Path.dirname(timelapse_path)) do
       tmp_path = "#{timelapse_path}.#{System.unique_integer([:positive])}.tmp"
 
       case export_timelapse_fmp4_with_metrics(source_path, tmp_path, frame_duration(camera)) do
         :ok ->
-          if File.exists?(timelapse_path) do
+          if RawFileIO.exists?(timelapse_path) do
             _ = RawFileIO.rm(tmp_path, timelapse_io_opts(tmp_path))
             {:ok, :exists}
           else
@@ -614,7 +614,7 @@ defmodule SesameDvr.Timelapse.Generator do
       # Timelapse generation writes many files into a small set of hour
       # directories. Remember prepared dirs so live ingest does not pay mkdir_p
       # metadata cost for every generated frame/chunk.
-      with :ok <- File.mkdir_p(dir) do
+      with :ok <- RawFileIO.mkdir_p(dir) do
         ets_insert(@prepared_dir_table, {dir, true})
         :ok
       end
@@ -654,7 +654,7 @@ defmodule SesameDvr.Timelapse.Generator do
              {source_ms, ""} <- Integer.parse(source_string),
              true <- timelapse_entry_in_range?(slot_ms, start_ms, end_ms),
              full_path <- Path.join(hour_path, filename),
-             true <- File.regular?(full_path) do
+             true <- RawFileIO.regular?(full_path) do
           [
             %{
               slot_unix_ms: slot_ms,
@@ -1008,7 +1008,7 @@ defmodule SesameDvr.Timelapse.Generator do
 
   defp timelapse_chunk_index_file_valid?(full_path, opts) when is_binary(full_path) do
     if Keyword.get(opts, :validate_index_files, true) do
-      File.regular?(full_path)
+      RawFileIO.regular?(full_path)
     else
       true
     end
@@ -1035,7 +1035,7 @@ defmodule SesameDvr.Timelapse.Generator do
              end_unix_ms <- last_slot_unix_ms + timelapse_slot_duration_ms(config, camera),
              true <- timelapse_chunk_in_range?(start_unix_ms, end_unix_ms, start_ms, end_ms),
              full_path <- Path.join(hour_path, filename),
-             true <- File.regular?(full_path),
+             true <- RawFileIO.regular?(full_path),
              {:ok, info} <- MP4SegmentInfo.for_file(full_path),
              %{init: init, media: media} <- info do
           [
@@ -1290,10 +1290,10 @@ defmodule SesameDvr.Timelapse.Generator do
       # the raw source frames still exist; after successful packing those raw files are
       # deleted, so legacy chunks must remain usable instead of being discarded.
       cond do
-        not File.regular?(full_path) and pack? ->
+        not RawFileIO.regular?(full_path) and pack? ->
           build_timelapse_chunk(config, camera, entries, full_path, chunk)
 
-        not File.regular?(full_path) ->
+        not RawFileIO.regular?(full_path) ->
           {:error, :chunk_not_ready}
 
         not pack? ->
@@ -1354,7 +1354,7 @@ defmodule SesameDvr.Timelapse.Generator do
   defp do_build_timelapse_chunk(config, camera, entries, full_path, chunk, opts) do
     input_paths = Enum.map(entries, & &1.full_path)
 
-    if Enum.all?(input_paths, &File.regular?/1) and
+    if Enum.all?(input_paths, &RawFileIO.regular?/1) and
          ensure_timelapse_dir(Path.dirname(full_path)) == :ok do
       tmp_path = "#{full_path}.#{System.unique_integer([:positive])}.tmp"
 
@@ -1363,13 +1363,13 @@ defmodule SesameDvr.Timelapse.Generator do
           replace_existing? = Keyword.get(opts, :replace_existing?, false)
 
           cond do
-            File.exists?(full_path) and not replace_existing? ->
+            RawFileIO.exists?(full_path) and not replace_existing? ->
               _ = RawFileIO.rm(tmp_path, timelapse_io_opts(tmp_path))
               ensure_timelapse_chunk_index_and_sources(config, camera, entries, chunk)
               {:ok, chunk}
 
             true ->
-              if File.exists?(full_path),
+              if RawFileIO.exists?(full_path),
                 do: :ok = RawFileIO.rm(full_path, timelapse_io_opts(full_path))
 
               :ok = RawFileIO.rename(tmp_path, full_path, timelapse_io_opts(full_path))
@@ -1589,7 +1589,7 @@ defmodule SesameDvr.Timelapse.Generator do
 
   defp timelapse_chunk_sources_available?(entries) do
     Enum.all?(entries, fn
-      %{full_path: path} when is_binary(path) -> File.regular?(path)
+      %{full_path: path} when is_binary(path) -> RawFileIO.regular?(path)
       _other -> false
     end)
   end
@@ -1621,7 +1621,7 @@ defmodule SesameDvr.Timelapse.Generator do
   defp read_timelapse_chunk_index(hour_path) do
     index_path = Path.join(hour_path, @chunk_index_filename)
 
-    case File.read(index_path) do
+    case RawFileIO.read(index_path) do
       {:ok, content} ->
         content
         |> String.split("\n", trim: true)
@@ -1666,7 +1666,7 @@ defmodule SesameDvr.Timelapse.Generator do
 
           is_integer(start_ms) and start_ms >= cutoff_ms and is_binary(filename) and
             not MapSet.member?(stale_chunk_paths, Path.join(hour_path, filename)) and
-            (not validate_files? or File.regular?(Path.join(hour_path, filename)))
+            (not validate_files? or RawFileIO.regular?(Path.join(hour_path, filename)))
         end)
 
       cond do
@@ -1705,7 +1705,7 @@ defmodule SesameDvr.Timelapse.Generator do
 
           is_integer(start_ms) and start_ms >= cutoff_ms and is_binary(full_path) and
             not MapSet.member?(stale_chunk_paths, full_path) and
-            (not validate_files? or File.regular?(full_path))
+            (not validate_files? or RawFileIO.regular?(full_path))
         end)
 
       cond do
@@ -1739,7 +1739,7 @@ defmodule SesameDvr.Timelapse.Generator do
     |> Enum.flat_map(fn
       %{full_path: path} = entry when is_binary(path) ->
         bytes =
-          case File.stat(path) do
+          case RawFileIO.stat(path) do
             {:ok, stat} -> Map.get(stat, :size, 0)
             {:error, _reason} -> 0
           end
@@ -1923,7 +1923,7 @@ defmodule SesameDvr.Timelapse.Generator do
     |> dedupe_timelapse_entries()
     |> Enum.filter(fn entry ->
       path = Map.get(entry, :full_path)
-      is_binary(path) and File.regular?(path)
+      is_binary(path) and RawFileIO.regular?(path)
     end)
     |> Enum.sort_by(& &1.slot_unix_ms, :desc)
     |> List.first()
@@ -2172,7 +2172,7 @@ defmodule SesameDvr.Timelapse.Generator do
 
       :error ->
         cond do
-          not File.dir?(base) ->
+          not RawFileIO.dir?(base) ->
             report
 
           bounded_timelapse_cleanup?(opts) ->
@@ -2404,7 +2404,7 @@ defmodule SesameDvr.Timelapse.Generator do
 
     chunks_base = Path.join([base, "_chunks", @chunk_version])
 
-    if File.dir?(chunks_base) do
+    if RawFileIO.dir?(chunks_base) do
       report =
         chunks_base
         |> list_hour_paths()
@@ -2508,7 +2508,7 @@ defmodule SesameDvr.Timelapse.Generator do
         with {slot_ms, ""} <- Integer.parse(slot_string),
              true <- slot_ms < cutoff_ms or slot_covered_by_chunk_records?(slot_ms, chunk_records),
              full_path <- Path.join(hour_path, filename),
-             {:ok, stat} <- File.stat(full_path),
+             {:ok, stat} <- RawFileIO.stat(full_path),
              :ok <- RawFileIO.rm(full_path, timelapse_io_opts(full_path)) do
           mark_timelapse_slot_absent(full_path)
 
@@ -2527,7 +2527,7 @@ defmodule SesameDvr.Timelapse.Generator do
   defp cleanup_timelapse_chunks(base, cutoff_ms, stale_chunk_paths, report) do
     chunks_base = Path.join([base, "_chunks", @chunk_version])
 
-    if File.dir?(chunks_base) do
+    if RawFileIO.dir?(chunks_base) do
       report =
         chunks_base
         |> list_hour_paths()
@@ -2598,7 +2598,7 @@ defmodule SesameDvr.Timelapse.Generator do
         end
 
       _other ->
-        with {:ok, stat} <- File.stat(path),
+        with {:ok, stat} <- RawFileIO.stat(path),
              :ok <- RawFileIO.rm(path, timelapse_io_opts(path)) do
           mark_timelapse_slot_absent(path)
           bytes = Map.get(stat, :size, 0)
@@ -2767,7 +2767,7 @@ defmodule SesameDvr.Timelapse.Generator do
   end
 
   defp list_files(path) do
-    case File.ls(path) do
+    case RawFileIO.ls(path) do
       {:ok, files} -> files
       {:error, _reason} -> []
     end
@@ -2783,7 +2783,7 @@ defmodule SesameDvr.Timelapse.Generator do
         hour <- list_files(Path.join([base, year, month, day])),
         valid_date_part?(hour, 2),
         path = Path.join([base, year, month, day, hour]),
-        File.dir?(path) do
+        RawFileIO.dir?(path) do
       path
     end
   end

@@ -399,17 +399,37 @@ systemctl is-active irqbalance
   - prefix delete старого хвоста должен быть дешёвым: обновить только
     superblock (`deleted_through_seq`, summary fields), без append record и без
     переписывания segment records;
-  - non-prefix delete можно сначала поддержать через tombstone record и
-    full rewrite;
+  - prefix delete должен патчить primary `.hidx` writer напрямую. Retention
+    tombstone shard не должен быть нормальным путём для `.hidx`: он был нужен
+    только snapshot `.term` модели, где удаление одного segment означало rewrite
+    всего hour index;
+  - non-prefix delete остаётся редким full rewrite `.hidx`. Это не hot path;
   - старые segment records остаются в файле до полного удаления hour directory /
     hourIndex retention-ом.
 - Read path:
-  - `HourIndex.load/2` читает `.hidx`, если он есть, иначе fallback на legacy
-    `.term`;
+  - `HourIndex.load/2` читает `.hidx`, если он есть;
+  - если найден только legacy `.term`, read path не мутирует диск. Первый
+    следующий write этого HourIndex делает full rewrite текущего состояния в
+    `.hidx`, после чего normal path больше не использует retention tombstone
+    writer-файлы;
   - `HourIndex.load_summary/2` для `.hidx` читает только superblock и строит
     `summary.ranges` из `coverage_bitmap`, без replay segment records;
   - hot writer cache и `HourIndexCache` остаются, но durable append больше не
     требует full snapshot rewrite.
+- Pending/in-memory модель следующего шага:
+  - добавить `PendingHourIndexQueue` / authoritative workset по ключу
+    `{volume_id, camera, hour_key}`;
+  - coalesce-ить многократные append/delete одного HourIndex в памяти и
+    materialize-ить X самых старых dirty ключей, как сейчас делается для
+    `CameraIndexMaterializer` и `VolumeIndexMaterializer`;
+  - не писать дополнительные delta/tombstone файлы: durable source для
+    восстановимого состояния - segment files плюс primary `.hidx`;
+  - full HourIndex cache держать role-aware, а не fixed TTL:
+    `:write_head` до конца текущего head hour + grace,
+    `:retention_tail` до конца активного tail hour + grace,
+    `:dirty_materialization` до successful ack;
+  - после истечения роли full `segments` освобождать, оставляя при необходимости
+    только compact summary/coverage bitmap для верхних индексов.
 - Rollout:
   1. Добавить `HourIndexHidx` module: encode/decode superblock, append frame,
      replay frames, validate crc, legacy map conversion.
@@ -430,16 +450,20 @@ systemctl is-active irqbalance
     `HourIndex.load_summary/2` восстанавливает `summary.ranges` без чтения
     append-record tail;
   - read path предпочитает `.hidx` рядом с legacy `.term`;
-  - включается через `SESAME_DVR_HOUR_INDEX_HIDX_ENABLED=1` или app env
-    `:storage_hour_index_hidx_enabled`;
+  - legacy `.term` мигрирует в `.hidx` на первой реальной записи, не на чтении;
+  - `.hidx` включён по умолчанию; rollback/compatibility override:
+    `SESAME_DVR_HOUR_INDEX_HIDX_ENABLED=0` или app env
+    `:storage_hour_index_hidx_enabled = false`;
   - diagnostic API отдаёт `hourIndexHidx` metrics: append/header patch/replay/
     summary-header/rewrite ms+bytes, fallback rewrite count и corrupt-tail
     recoveries; `rewrite.reasons` дополнительно раскладывает full rewrite по
     причинам (`missingHidxFirstWrite`, `mergeModeReplace`, `deleteNonPrefix`,
     `appendExistingError`, `prefixTrimError`, `rebuild`, `repairSummary`,
-    `tombstone`, `save`);
+    `save`);
   - non-prefix mutation пока остаётся full rewrite `.hidx`;
-  - non-prefix tombstone records ещё не реализованы.
+  - retention tombstone shard больше не является нормальным `.hidx` write path;
+    его читать можно только для rollback/migration совместимости со старыми
+    индексами.
 
 План fixed-slot `CameraIndex`:
 

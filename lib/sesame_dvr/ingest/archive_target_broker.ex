@@ -961,14 +961,14 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   end
 
   defp safe_ls(path) do
-    case File.ls(path) do
+    case RawFileIO.ls(path) do
       {:ok, names} -> names
       {:error, _reason} -> []
     end
   end
 
   defp path_bytes(path) do
-    case File.lstat(path) do
+    case RawFileIO.stat(path) do
       {:ok, %{type: :regular, size: size}} when is_integer(size) and size > 0 ->
         size
 
@@ -983,7 +983,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   end
 
   defp regular_file_bytes(path) do
-    case File.stat(path) do
+    case RawFileIO.stat(path) do
       {:ok, %{type: :regular, size: size}} when is_integer(size) and size > 0 -> size
       {:ok, %{size: size}} when is_integer(size) and size > 0 -> size
       _other -> 0

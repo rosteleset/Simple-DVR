@@ -23,6 +23,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndexHidx
+  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.RecordingStatusCache
   alias SesameDvr.Storage.VolumeIndexMaterializer
   alias SesameDvr.Timelapse.Metrics, as: TimelapseMetrics
@@ -754,7 +755,7 @@ defmodule SesameDvr.SystemMetrics do
   defp sys_dmi_value(name) do
     ["/sys/class/dmi/id", name]
     |> Path.join()
-    |> File.read()
+    |> RawFileIO.read()
     |> case do
       {:ok, value} -> blank_to_nil(String.trim(value))
       {:error, _reason} -> nil
@@ -775,7 +776,7 @@ defmodule SesameDvr.SystemMetrics do
 
   defp proc_cpuinfo do
     Path.join(@proc_root, "cpuinfo")
-    |> File.read()
+    |> RawFileIO.read()
     |> case do
       {:ok, content} ->
         content
@@ -930,7 +931,7 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp proc_uptime_seconds do
-    case File.read(Path.join(@proc_root, "uptime")) do
+    case RawFileIO.read(Path.join(@proc_root, "uptime")) do
       {:ok, content} ->
         content
         |> String.split()
@@ -1105,7 +1106,7 @@ defmodule SesameDvr.SystemMetrics do
 
   defp proc_cpu_samples do
     Path.join(@proc_root, "stat")
-    |> File.read()
+    |> RawFileIO.read()
     |> case do
       {:ok, content} ->
         content
@@ -1153,7 +1154,7 @@ defmodule SesameDvr.SystemMetrics do
   defp counter_at(values, index), do: Enum.at(values, index, 0) || 0
 
   defp load_average do
-    case File.read(Path.join(@proc_root, "loadavg")) do
+    case RawFileIO.read(Path.join(@proc_root, "loadavg")) do
       {:ok, content} ->
         [one, five, fifteen, process_counts | _rest] = String.split(content, ~r/\s+/, trim: true)
         {running, total} = parse_process_counts(process_counts)
@@ -1175,7 +1176,7 @@ defmodule SesameDvr.SystemMetrics do
 
   defp system_pressure_snapshot do
     Path.join(@proc_root, "stat")
-    |> File.read()
+    |> RawFileIO.read()
     |> case do
       {:ok, content} ->
         content
@@ -1438,7 +1439,7 @@ defmodule SesameDvr.SystemMetrics do
 
   defp proc_meminfo do
     Path.join(@proc_root, "meminfo")
-    |> File.read()
+    |> RawFileIO.read()
     |> case do
       {:ok, content} ->
         content
@@ -1458,7 +1459,7 @@ defmodule SesameDvr.SystemMetrics do
   defp process_samples(%{include_os_processes: false}), do: current_beam_process_samples()
 
   defp process_samples(_opts) do
-    if File.dir?(@proc_root), do: linux_process_samples(), else: fallback_process_samples()
+    if RawFileIO.dir?(@proc_root), do: linux_process_samples(), else: fallback_process_samples()
   end
 
   defp current_beam_process_samples do
@@ -1493,7 +1494,7 @@ defmodule SesameDvr.SystemMetrics do
 
   defp linux_process_samples do
     @proc_root
-    |> File.ls()
+    |> RawFileIO.ls()
     |> case do
       {:ok, entries} ->
         entries
@@ -1539,7 +1540,7 @@ defmodule SesameDvr.SystemMetrics do
 
   defp proc_status(pid_text) do
     Path.join([@proc_root, pid_text, "status"])
-    |> File.read()
+    |> RawFileIO.read()
     |> case do
       {:ok, content} ->
         content
@@ -1568,7 +1569,7 @@ defmodule SesameDvr.SystemMetrics do
 
   defp proc_smaps_rollup(pid_text) do
     Path.join([@proc_root, pid_text, "smaps_rollup"])
-    |> File.read()
+    |> RawFileIO.read()
     |> case do
       {:ok, content} ->
         content
@@ -1591,7 +1592,7 @@ defmodule SesameDvr.SystemMetrics do
   defp proc_pid_stat(pid_text) do
     path = Path.join([@proc_root, pid_text, "stat"])
 
-    with {:ok, content} <- File.read(path),
+    with {:ok, content} <- RawFileIO.read(path),
          [pid, name, state, rest] <-
            Regex.run(~r/^(\d+) \((.*)\) ([A-Z]) (.*)$/, content, capture: :all_but_first) do
       fields = String.split(rest, ~r/\s+/, trim: true)
@@ -1611,7 +1612,7 @@ defmodule SesameDvr.SystemMetrics do
 
   defp proc_service_unit(pid_text) do
     Path.join([@proc_root, pid_text, "cgroup"])
-    |> File.read()
+    |> RawFileIO.read()
     |> case do
       {:ok, content} -> service_unit_from_cgroup(content)
       {:error, _reason} -> nil
@@ -2075,7 +2076,7 @@ defmodule SesameDvr.SystemMetrics do
 
   defp proc_network_interfaces do
     Path.join([@proc_root, "net", "dev"])
-    |> File.read()
+    |> RawFileIO.read()
     |> case do
       {:ok, content} ->
         content
@@ -2114,7 +2115,7 @@ defmodule SesameDvr.SystemMetrics do
   defp proc_net_section(file, section, fields) do
     path = Path.join([@proc_root, "net", file])
 
-    with {:ok, content} <- File.read(path),
+    with {:ok, content} <- RawFileIO.read(path),
          lines <- String.split(content, "\n", trim: true),
          [header, values] <- matching_proc_net_lines(lines, section) do
       keys = String.split(header, ~r/\s+/, trim: true) |> tl()
@@ -2148,7 +2149,7 @@ defmodule SesameDvr.SystemMetrics do
 
   defp proc_softnet_stat do
     Path.join([@proc_root, "net", "softnet_stat"])
-    |> File.read()
+    |> RawFileIO.read()
     |> case do
       {:ok, content} ->
         content
@@ -2218,7 +2219,7 @@ defmodule SesameDvr.SystemMetrics do
 
   defp proc_sys_value(path) do
     Path.join([@proc_root, "sys", path])
-    |> File.read()
+    |> RawFileIO.read()
     |> case do
       {:ok, value} ->
         value
@@ -2247,7 +2248,7 @@ defmodule SesameDvr.SystemMetrics do
   defp network_queue_tuning_snapshot do
     Path.join([@proc_root, "..", "sys", "class", "net"])
     |> Path.expand()
-    |> File.ls()
+    |> RawFileIO.ls()
     |> case do
       {:ok, names} ->
         names
@@ -2267,8 +2268,8 @@ defmodule SesameDvr.SystemMetrics do
     root = Path.expand(Path.join([@proc_root, "..", "sys", "class", "net", name]))
     queues_root = Path.join(root, "queues")
 
-    with true <- File.dir?(queues_root),
-         {:ok, queues} <- File.ls(queues_root) do
+    with true <- RawFileIO.dir?(queues_root),
+         {:ok, queues} <- RawFileIO.ls(queues_root) do
       rx_queues = Enum.filter(queues, &String.starts_with?(&1, "rx-"))
       tx_queues = Enum.filter(queues, &String.starts_with?(&1, "tx-"))
       rps_samples = Enum.map(rx_queues, &rps_queue_sample(name, &1))
@@ -2318,7 +2319,7 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp sysfs_trimmed(path) do
-    case File.read(path) do
+    case RawFileIO.read(path) do
       {:ok, value} -> String.trim(value)
       {:error, _reason} -> nil
     end

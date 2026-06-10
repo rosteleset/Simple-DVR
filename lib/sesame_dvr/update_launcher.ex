@@ -1,6 +1,7 @@
 defmodule SesameDvr.UpdateLauncher do
   @moduledoc false
 
+  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.UpdateChecker
 
   @default_unit "sesame-dvr-update.service"
@@ -174,7 +175,7 @@ defmodule SesameDvr.UpdateLauncher do
   end
 
   defp read_status_doc(path) do
-    with {:ok, raw} <- File.read(path),
+    with {:ok, raw} <- RawFileIO.read(path),
          {:ok, %{} = decoded} <- Jason.decode(raw) do
       decoded
     else
@@ -183,13 +184,7 @@ defmodule SesameDvr.UpdateLauncher do
   end
 
   defp read_log_tail(path) do
-    with {:ok, stat} <- File.stat(path),
-         {:ok, file} <- File.open(path, [:read, :binary]) do
-      offset = max(stat.size - @log_tail_bytes, 0)
-      :file.position(file, offset)
-      data = IO.binread(file, @log_tail_bytes)
-      File.close(file)
-
+    with {:ok, data} <- RawFileIO.read_tail(path, @log_tail_bytes) do
       data
       |> log_tail_data_to_string()
       |> String.split("\n")
@@ -207,7 +202,7 @@ defmodule SesameDvr.UpdateLauncher do
 
   defp rollback_available?(%{"previous" => %{"releasePath" => path}})
        when is_binary(path) and path != "" do
-    File.dir?(path)
+    RawFileIO.dir?(path)
   end
 
   defp rollback_available?(_state), do: false

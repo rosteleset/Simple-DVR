@@ -7,6 +7,7 @@ defmodule SesameDvr.Storage.Migration do
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeStatus
 
@@ -92,7 +93,7 @@ defmodule SesameDvr.Storage.Migration do
     latest = CatalogReader.latest_entry(config, camera.name, opts)
     gaps = CatalogReader.gap_reasons(config, camera.name, opts)
     latest_path = latest && Map.get(latest, :full_path)
-    latest_path_exists = is_binary(latest_path) and File.regular?(latest_path)
+    latest_path_exists = is_binary(latest_path) and RawFileIO.regular?(latest_path)
 
     %{
       name: camera.name,
@@ -413,10 +414,10 @@ defmodule SesameDvr.Storage.Migration do
       source.path == target_path ->
         [{:kept, copy_result(source, target_path)}]
 
-      File.exists?(target_path) and same_file?(source.path, target_path) ->
+      RawFileIO.exists?(target_path) and same_file?(source.path, target_path) ->
         [{:kept, copy_result(source, target_path)}]
 
-      File.exists?(target_path) ->
+      RawFileIO.exists?(target_path) ->
         [{:error, copy_result(source, target_path, "target_conflict")}]
 
       true ->
@@ -428,7 +429,7 @@ defmodule SesameDvr.Storage.Migration do
   end
 
   defp copy_file(source_path, target_path) do
-    with :ok <- File.mkdir_p(Path.dirname(target_path)),
+    with :ok <- RawFileIO.mkdir_p(Path.dirname(target_path)),
          :ok <- File.cp(source_path, target_path) do
       :ok
     end

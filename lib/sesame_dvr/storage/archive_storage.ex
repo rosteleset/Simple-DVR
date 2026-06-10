@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.ArchiveStorage do
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeStatus
 
   @ingest_archive_benchmark_dir "ingest-archive-benchmark"
@@ -83,7 +84,7 @@ defmodule SesameDvr.Storage.ArchiveStorage do
   end
 
   defp mkdir_p(path) when is_binary(path) do
-    case File.mkdir_p(path) do
+    case RawFileIO.mkdir_p(path) do
       :ok -> :ok
       {:error, reason} -> {:error, {:mkdir_failed, path, reason}}
     end

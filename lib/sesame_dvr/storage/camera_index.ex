@@ -181,7 +181,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     index_path = path(volume, camera_name, writer_id: writer_id)
     cidx_path = CameraIndexCidx.path_for_term_path(index_path)
 
-    if cidx_enabled?(opts) and File.regular?(cidx_path) do
+    if cidx_enabled?(opts) and RawFileIO.regular?(cidx_path) do
       case CameraIndexCidx.patch_hours(cidx_path, index, changed_hour_keys, opts) do
         {:ok,
          %{
@@ -856,7 +856,7 @@ defmodule SesameDvr.Storage.CameraIndex do
       index_path = path(volume, camera_name, writer_id: writer_id(volume, opts))
       cidx_path = CameraIndexCidx.path_for_term_path(index_path)
 
-      if File.regular?(cidx_path) do
+      if RawFileIO.regular?(cidx_path) do
         CameraIndexCidx.summary(
           cidx_path,
           volume.id,
@@ -1425,7 +1425,7 @@ defmodule SesameDvr.Storage.CameraIndex do
       case load_volume_index_for_read(volume, camera_name, opts) do
         {:ok, %{cameras: cameras}} when is_map(cameras) ->
           Map.has_key?(cameras, camera_name) or
-            File.dir?(ArchiveStorage.camera_path(volume, camera_name))
+            RawFileIO.dir?(ArchiveStorage.camera_path(volume, camera_name))
 
         :error ->
           true
@@ -1817,8 +1817,13 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   defp file_sha256(path) when is_binary(path) do
-    case File.open(path, [:read, :binary], &sha256_stream/1) do
-      {:ok, checksum} -> {:ok, checksum}
+    with {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
+      try do
+        {:ok, sha256_stream(file)}
+      after
+        _ = :file.close(file)
+      end
+    else
       {:error, reason} -> {:error, Atom.to_string(reason)}
     end
   end
@@ -2079,13 +2084,15 @@ defmodule SesameDvr.Storage.CameraIndex do
   defp placement_has_backing_files?(_volume, _placement), do: false
 
   defp hour_has_segment_files?(hour_path) do
-    File.dir?(hour_path) and
-      Enum.any?(["*.fmp4", "*.mp4", "*.m4s"], fn pattern ->
-        hour_path
-        |> Path.join(pattern)
-        |> Path.wildcard()
-        |> Enum.any?()
-      end)
+    case RawFileIO.ls(hour_path) do
+      {:ok, entries} ->
+        Enum.any?(entries, fn entry ->
+          String.ends_with?(entry, [".fmp4", ".mp4", ".m4s"])
+        end)
+
+      {:error, _reason} ->
+        false
+    end
   end
 
   defp write_tmp_index(index_path, tmp_path, payload, opts) do
@@ -2094,7 +2101,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     if Keyword.get(opts, :assume_index_dir_exists, false) do
       write_tmp_index_assuming_dir(index_dir, tmp_path, payload, opts)
     else
-      with :ok <- File.mkdir_p(index_dir) do
+      with :ok <- RawFileIO.mkdir_p(index_dir) do
         RawFileIO.write(tmp_path, payload, opts)
       end
     end
@@ -2106,7 +2113,7 @@ defmodule SesameDvr.Storage.CameraIndex do
         :ok
 
       {:error, :enoent} ->
-        with :ok <- File.mkdir_p(index_dir) do
+        with :ok <- RawFileIO.mkdir_p(index_dir) do
           RawFileIO.write(tmp_path, payload, opts)
         end
 
@@ -2138,8 +2145,9 @@ defmodule SesameDvr.Storage.CameraIndex do
 
   defp retention_tombstone_index_paths(camera_path) do
     camera_path
-    |> Path.join(".camera_index.*-retention-shard-*.term")
-    |> Path.wildcard(match_dot: true)
+    |> safe_ls()
+    |> Enum.map(&Path.join(camera_path, &1))
+    |> Enum.filter(&retention_tombstone_index_path?/1)
     |> Enum.filter(&camera_index_term_path?/1)
     |> Enum.sort()
   end
@@ -2207,14 +2215,15 @@ defmodule SesameDvr.Storage.CameraIndex do
       fn ->
         term_paths =
           camera_path
-          |> Path.join(".camera_index*.term")
-          |> Path.wildcard(match_dot: true)
+          |> safe_ls()
+          |> Enum.map(&Path.join(camera_path, &1))
           |> Enum.filter(&camera_index_term_path?/1)
 
         cidx_paths =
           camera_path
-          |> Path.join(".camera_index*.cidx")
-          |> Path.wildcard(match_dot: true)
+          |> safe_ls()
+          |> Enum.map(&Path.join(camera_path, &1))
+          |> Enum.filter(&camera_index_cidx_path?/1)
           |> Enum.map(&CameraIndexCidx.term_path_for_cidx_path/1)
           |> Enum.filter(&camera_index_term_path?/1)
 
@@ -2231,6 +2240,27 @@ defmodule SesameDvr.Storage.CameraIndex do
 
     name == @filename or
       (String.starts_with?(name, @filename_prefix) and String.ends_with?(name, @filename_suffix))
+  end
+
+  defp camera_index_cidx_path?(path) do
+    path
+    |> Path.basename()
+    |> String.ends_with?(".cidx")
+  end
+
+  defp retention_tombstone_index_path?(path) do
+    name = Path.basename(path)
+
+    String.starts_with?(name, @filename_prefix) and
+      String.contains?(name, "-retention-shard-") and
+      String.ends_with?(name, @filename_suffix)
+  end
+
+  defp safe_ls(path) do
+    case RawFileIO.ls(path) do
+      {:ok, entries} -> Enum.sort(entries)
+      {:error, _reason} -> []
+    end
   end
 
   defp index_path_sort_key(path) do
@@ -2287,7 +2317,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     cidx_path = CameraIndexCidx.path_for_term_path(index_path)
     writer_id = writer_id_from_index_path(index_path)
 
-    if File.regular?(cidx_path) do
+    if RawFileIO.regular?(cidx_path) do
       case CameraIndexCidx.load(cidx_path, volume_id, camera_name, writer_id, opts) do
         {:ok, index} ->
           {:ok, index}

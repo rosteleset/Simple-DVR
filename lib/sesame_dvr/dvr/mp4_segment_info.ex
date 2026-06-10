@@ -3,6 +3,8 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
 
   import Bitwise
 
+  alias SesameDvr.Storage.RawFileIO
+
   @container_boxes MapSet.new(["moof", "traf"])
   @cache_table __MODULE__
   @default_cache_max_entries 4_096
@@ -19,7 +21,7 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
   @trun_sample_composition_time_offsets_present 0x000800
 
   def for_file(path) when is_binary(path) do
-    with {:ok, %{size: size, mtime: mtime}} when size > 0 <- File.stat(path) do
+    with {:ok, %{size: size, mtime: mtime}} when size > 0 <- RawFileIO.stat(path) do
       cached_or_parse(path, size, mtime)
     else
       {:ok, %{size: _size}} -> {:error, :empty_file}
@@ -32,7 +34,7 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
   def duration(path, init_path \\ nil)
 
   def duration(path, init_path) when is_binary(path) do
-    with {:ok, %{size: size, mtime: mtime}} when size > 0 <- File.stat(path) do
+    with {:ok, %{size: size, mtime: mtime}} when size > 0 <- RawFileIO.stat(path) do
       cached_or_parse_duration(path, size, mtime, init_path)
     else
       {:ok, %{size: _size}} -> {:error, :empty_file}
@@ -125,7 +127,7 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
 
   defp duration_cache_key(path, size, mtime, init_path) when is_binary(init_path) do
     init_version =
-      case File.stat(init_path) do
+      case RawFileIO.stat(init_path) do
         {:ok, %{size: init_size, mtime: init_mtime}} -> {init_path, init_size, init_mtime}
         {:error, reason} -> {init_path, reason}
       end
@@ -182,15 +184,15 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
   defp normalize_cache_max_entries(_value), do: @default_cache_max_entries
 
   defp parse_path(path, size) do
-    with {:ok, result} <- File.open(path, [:read, :binary], &parse_file(&1, size)) do
+    with {:ok, result} <- with_raw_file(path, &parse_file(&1, size)) do
       result
     end
   end
 
   defp parse_duration_path(path, init_path) do
-    with {:ok, %{size: size}} when size > 0 <- File.stat(path),
+    with {:ok, %{size: size}} when size > 0 <- RawFileIO.stat(path),
          {:ok, result} <-
-           File.open(path, [:read, :binary], &parse_duration_file(&1, size, init_path)) do
+           with_raw_file(path, &parse_duration_file(&1, size, init_path)) do
       result
     else
       {:ok, %{size: _size}} -> {:error, :empty_file}
@@ -369,9 +371,9 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
   end
 
   defp track_timescales_from_init(init_path) when is_binary(init_path) do
-    with {:ok, %{size: size}} when size > 0 <- File.stat(init_path),
+    with {:ok, %{size: size}} when size > 0 <- RawFileIO.stat(init_path),
          {:ok, result} <-
-           File.open(init_path, [:read, :binary], fn io ->
+           with_raw_file(init_path, fn io ->
              with {:ok, boxes} <- read_boxes(io, 0, size, []),
                   timescales when map_size(timescales) > 0 <- track_timescales(io, boxes) do
                {:ok, timescales}
@@ -388,6 +390,16 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
   end
 
   defp track_timescales_from_init(_init_path), do: {:error, :missing_init}
+
+  defp with_raw_file(path, fun) when is_function(fun, 1) do
+    with {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
+      try do
+        {:ok, fun.(file)}
+      after
+        _ = :file.close(file)
+      end
+    end
+  end
 
   defp track_timescales(io, boxes) do
     boxes

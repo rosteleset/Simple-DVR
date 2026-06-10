@@ -21,7 +21,8 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   @frame_magic <<"HIDX">>
   @metadata_record 1
   @segment_append_record 2
-  @metadata_version 1
+  @metadata_version_v1 1
+  @metadata_version 2
   @segment_version 1
   @flag_duration_exact 0x01
   @flag_has_duration 0x02
@@ -30,6 +31,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   @flag_has_base_decode_time 0x10
   @flag_has_init_signature 0x20
   @flag_has_fragment_count 0x40
+  @header_flag_has_deleted_filenames 0x01
   @nil_i64 -1
   @metrics_table __MODULE__.Metrics
 
@@ -245,6 +247,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
     with {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
       try do
         with {:ok, header} <- read_header(file),
+             false <- header_has_deleted_filenames?(header),
              {:ok, {camera, hour_key}} <- camera_hour_from_path(path) do
           {:ok, header_to_summary_index(header, camera, hour_key)}
         else
@@ -268,8 +271,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
     tmp_path = RawFileIO.tmp_path(path)
 
     metric_time(:rewrite, byte_size(payload), [reason: reason], fn ->
-      with :ok <- ensure_parent(path, opts),
-           :ok <- RawFileIO.write(tmp_path, payload, opts),
+      with :ok <- write_tmp_index(path, tmp_path, payload, opts),
            :ok <- RawFileIO.rename(tmp_path, path, opts) do
         :ok
       else
@@ -312,7 +314,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
       segments_to_append == [] ->
         :ok
 
-      not File.exists?(path) ->
+      not RawFileIO.exists?(path) ->
         rewrite(path, index, opts, :missingHidxFirstWrite)
 
       true ->
@@ -330,7 +332,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
       deleted_count <= 0 ->
         :ok
 
-      not File.exists?(path) ->
+      not RawFileIO.exists?(path) ->
         rewrite(path, index, opts, :prefixTrimMissingHidx)
 
       true ->
@@ -493,7 +495,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
       bytes_total: integer_value(Map.get(summary, :bytes), 0),
       layout: layout_code(Map.get(index, :layout)),
       coverage_bitmap: coverage_bitmap_from_index(index),
-      flags: 0
+      flags: header_flags(index)
     }
   end
 
@@ -628,6 +630,20 @@ defmodule SesameDvr.Storage.HourIndexHidx do
     }
   end
 
+  defp header_flags(index) do
+    0
+    |> put_flag(
+      normalize_deleted_filenames(Map.get(index, :deleted_filenames)) != [],
+      @header_flag_has_deleted_filenames
+    )
+  end
+
+  defp header_has_deleted_filenames?(%{flags: flags}) when is_integer(flags) do
+    (flags &&& @header_flag_has_deleted_filenames) != 0
+  end
+
+  defp header_has_deleted_filenames?(_header), do: false
+
   defp encode_metadata_record(index, seq) do
     payload =
       <<
@@ -635,7 +651,8 @@ defmodule SesameDvr.Storage.HourIndexHidx do
         layout_code(Map.get(index, :layout))::unsigned-big-integer-size(16),
         sized_binary(Map.get(index, :camera))::binary,
         sized_binary(Map.get(index, :hour_key))::binary,
-        encode_fingerprint(Map.get(index, :folder_fingerprint))::binary
+        encode_fingerprint(Map.get(index, :folder_fingerprint))::binary,
+        encode_deleted_filenames(Map.get(index, :deleted_filenames))::binary
       >>
 
     encode_frame(@metadata_record, @metadata_version, seq, payload)
@@ -757,34 +774,40 @@ defmodule SesameDvr.Storage.HourIndexHidx do
         segment_duration = Keyword.get(opts, :segment_duration, 4)
         ranges = ranges_for_segments(Map.fetch!(metadata, :hour_key), segments, segment_duration)
 
-        {:ok,
-         %{
-           version: 1,
-           camera: Map.fetch!(metadata, :camera),
-           hour_key: Map.fetch!(metadata, :hour_key),
-           layout: Map.get(metadata, :layout) || layout_for_segments(segments),
-           generation: header.generation,
-           created_at_unix: metadata.created_at_unix,
-           updated_at_unix: header.updated_at_unix,
-           folder_fingerprint:
-             Map.get(metadata, :folder_fingerprint) || folder_fingerprint_from_header(header),
-           summary: %{
-             count: length(segments),
-             from_unix_ms: first_segment_unix_ms(segments) || header.from_unix_ms,
-             to_unix_ms: last_segment_unix_ms(segments) || header.to_unix_ms,
-             ranges: ranges,
-             bytes: segments_bytes(segments)
-           },
-           segments: segments
-         }}
+        index =
+          %{
+            version: 1,
+            camera: Map.fetch!(metadata, :camera),
+            hour_key: Map.fetch!(metadata, :hour_key),
+            layout: Map.get(metadata, :layout) || layout_for_segments(segments),
+            generation: header.generation,
+            created_at_unix: metadata.created_at_unix,
+            updated_at_unix: header.updated_at_unix,
+            folder_fingerprint:
+              Map.get(metadata, :folder_fingerprint) || folder_fingerprint_from_header(header),
+            summary: %{
+              count: length(segments),
+              from_unix_ms: first_segment_unix_ms(segments) || header.from_unix_ms,
+              to_unix_ms: last_segment_unix_ms(segments) || header.to_unix_ms,
+              ranges: ranges,
+              bytes: segments_bytes(segments)
+            },
+            segments: segments
+          }
+          |> maybe_put_deleted_filenames(Map.get(metadata, :deleted_filenames, []))
+
+        {:ok, index}
 
       _other ->
         :error
     end
   end
 
-  defp decode_record(%{type: @metadata_record, version: @metadata_version, payload: payload}),
+  defp decode_record(%{type: @metadata_record, version: @metadata_version_v1, payload: payload}),
     do: decode_metadata_v1(payload)
+
+  defp decode_record(%{type: @metadata_record, version: @metadata_version, payload: payload}),
+    do: decode_metadata_v2(payload)
 
   defp decode_record(%{
          type: @segment_append_record,
@@ -818,6 +841,33 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   end
 
   defp decode_metadata_v1(_payload), do: :error
+
+  defp decode_metadata_v2(<<
+         created_at_unix::signed-big-integer-size(64),
+         layout::unsigned-big-integer-size(16),
+         rest::binary
+       >>) do
+    with {:ok, camera, rest} <- take_sized_binary(rest),
+         {:ok, hour_key, rest} <- take_sized_binary(rest),
+         {:ok, fingerprint, rest} <- decode_fingerprint(rest),
+         {:ok, deleted_filenames, <<>>} <- decode_deleted_filenames(rest) do
+      metadata =
+        %{
+          created_at_unix: created_at_unix,
+          layout: layout_atom(layout),
+          camera: camera,
+          hour_key: hour_key,
+          folder_fingerprint: fingerprint
+        }
+        |> maybe_put_deleted_filenames(deleted_filenames)
+
+      {:ok, {:metadata, metadata}}
+    else
+      _other -> :error
+    end
+  end
+
+  defp decode_metadata_v2(_payload), do: :error
 
   defp decode_segment_v1(<<
          unix_ms::signed-big-integer-size(64),
@@ -929,6 +979,20 @@ defmodule SesameDvr.Storage.HourIndexHidx do
 
   defp encode_fingerprint(_fingerprint), do: <<0::unsigned-big-integer-size(8)>>
 
+  defp encode_deleted_filenames(value) do
+    filenames =
+      value
+      |> normalize_deleted_filenames()
+      |> Enum.sort()
+
+    payload =
+      filenames
+      |> Enum.map(&sized_binary/1)
+      |> IO.iodata_to_binary()
+
+    <<length(filenames)::unsigned-big-integer-size(32), payload::binary>>
+  end
+
   defp decode_fingerprint(<<0::unsigned-big-integer-size(8), rest::binary>>),
     do: {:ok, nil, rest}
 
@@ -955,6 +1019,38 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   end
 
   defp decode_fingerprint(_payload), do: :error
+
+  defp decode_deleted_filenames(<<count::unsigned-big-integer-size(32), rest::binary>>) do
+    decode_deleted_filenames(rest, count, [])
+  end
+
+  defp decode_deleted_filenames(_payload), do: :error
+
+  defp decode_deleted_filenames(rest, 0, acc), do: {:ok, Enum.reverse(acc), rest}
+
+  defp decode_deleted_filenames(rest, count, acc) when count > 0 do
+    case take_sized_binary(rest) do
+      {:ok, filename, tail} when is_binary(filename) ->
+        decode_deleted_filenames(tail, count - 1, [filename | acc])
+
+      _other ->
+        :error
+    end
+  end
+
+  defp normalize_deleted_filenames(%MapSet{} = filenames), do: MapSet.to_list(filenames)
+
+  defp normalize_deleted_filenames(filenames) when is_list(filenames) do
+    Enum.filter(filenames, &is_binary/1)
+  end
+
+  defp normalize_deleted_filenames(_value), do: []
+
+  defp maybe_put_deleted_filenames(metadata, []), do: metadata
+
+  defp maybe_put_deleted_filenames(metadata, filenames) when is_list(filenames) do
+    Map.put(metadata, :deleted_filenames, Enum.sort(filenames))
+  end
 
   defp encode_mtime({{year, month, day}, {hour, minute, second}}) do
     <<
@@ -1257,11 +1353,28 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   defp nullable_i64(@nil_i64), do: nil
   defp nullable_i64(value), do: value
 
-  defp ensure_parent(path, opts) do
+  defp write_tmp_index(path, tmp_path, payload, opts) do
     if Keyword.get(opts, :assume_index_dir_exists, false) do
-      :ok
+      write_tmp_index_assuming_dir(path, tmp_path, payload, opts)
     else
-      File.mkdir_p(Path.dirname(path))
+      with :ok <- RawFileIO.mkdir_p(Path.dirname(path)) do
+        RawFileIO.write(tmp_path, payload, opts)
+      end
+    end
+  end
+
+  defp write_tmp_index_assuming_dir(path, tmp_path, payload, opts) do
+    case RawFileIO.write(tmp_path, payload, opts) do
+      :ok ->
+        :ok
+
+      {:error, :enoent} ->
+        with :ok <- RawFileIO.mkdir_p(Path.dirname(path)) do
+          RawFileIO.write(tmp_path, payload, opts)
+        end
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

@@ -27,8 +27,8 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
   def paths(hour_path) when is_binary(hour_path) do
     PreviewIndexCache.get_or_list_paths(:timelapse_hour_index_paths, hour_path, fn ->
       hour_path
-      |> Path.join(".timelapse_index*.term")
-      |> Path.wildcard(match_dot: true)
+      |> safe_ls()
+      |> Enum.map(&Path.join(hour_path, &1))
       |> Enum.filter(&timelapse_index_term_path?/1)
       |> Enum.sort_by(&index_path_sort_key/1)
     end)
@@ -186,7 +186,7 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
             index
 
           :error ->
-            if File.dir?(hour_path) do
+            if RawFileIO.dir?(hour_path) do
               build(
                 volume,
                 camera_name,
@@ -292,7 +292,7 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
         with {slot_ms, ""} <- Integer.parse(slot_string),
              {source_ms, ""} <- Integer.parse(source_string),
              full_path <- Path.join(hour_path, filename),
-             true <- File.regular?(full_path),
+             true <- RawFileIO.regular?(full_path),
              {:ok, stat} <- RawFileIO.stat(full_path) do
           [
             %{
@@ -376,7 +376,7 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
              {frame_count, ""} <- Integer.parse(count_string),
              true <- frame_count > 0,
              full_path <- Path.join(hour_path, filename),
-             true <- File.regular?(full_path),
+             true <- RawFileIO.regular?(full_path),
              {:ok, stat} <- RawFileIO.stat(full_path) do
           relative =
             Path.relative_to(full_path, ArchiveStorage.timelapse_camera_path(volume, camera_name))
@@ -585,7 +585,9 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
   end
 
   defp valid_index_file?(full_path, opts) do
-    if Keyword.get(opts, :validate_index_files, true), do: File.regular?(full_path), else: true
+    if Keyword.get(opts, :validate_index_files, true),
+      do: RawFileIO.regular?(full_path),
+      else: true
   end
 
   defp integer_value(map, key) when is_map(map) and is_binary(key) do
@@ -650,7 +652,7 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
   end
 
   defp safe_ls(path) do
-    case File.ls(path) do
+    case RawFileIO.ls(path) do
       {:ok, files} -> files
       {:error, _reason} -> []
     end
@@ -726,7 +728,7 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
     if Keyword.get(opts, :assume_index_dir_exists, false) do
       RawFileIO.write(tmp_path, payload, opts)
     else
-      with :ok <- File.mkdir_p(index_dir) do
+      with :ok <- RawFileIO.mkdir_p(index_dir) do
         RawFileIO.write(tmp_path, payload, opts)
       end
     end

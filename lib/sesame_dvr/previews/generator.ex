@@ -13,6 +13,7 @@ defmodule SesameDvr.Previews.Generator do
   alias SesameDvr.Profiling
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.PreviewCameraIndex
+  alias SesameDvr.Storage.RawFileIO
 
   @jpeg_preview_widths %{
     "240p" => 240,
@@ -170,7 +171,7 @@ defmodule SesameDvr.Previews.Generator do
 
   defp maybe_index_preview(config, camera_name, entry, format, preview_path, :ok)
        when is_binary(preview_path) and format in [:mp4, :jpg] do
-    if File.regular?(preview_path) do
+    if RawFileIO.regular?(preview_path) do
       PreviewCameraIndex.upsert_preview(config, camera_name, entry, format, preview_path,
         assume_index_dir_exists: true,
         compression_level: 0,
@@ -213,7 +214,7 @@ defmodule SesameDvr.Previews.Generator do
     |> Enum.map(&Path.dirname/1)
     |> Enum.uniq()
     |> Enum.reduce_while(:ok, fn dir, :ok ->
-      case File.mkdir_p(dir) do
+      case RawFileIO.mkdir_p(dir) do
         :ok -> {:cont, :ok}
         {:error, _reason} = error -> {:halt, error}
       end
@@ -230,7 +231,7 @@ defmodule SesameDvr.Previews.Generator do
          segment_path,
          preview_path
        ) do
-    if File.exists?(preview_path) do
+    if RawFileIO.exists?(preview_path) do
       :ok
     else
       run_self_initializing_preview_ffmpeg(
@@ -248,7 +249,7 @@ defmodule SesameDvr.Previews.Generator do
          segment_path,
          preview_path
        ) do
-    if File.exists?(preview_path) do
+    if RawFileIO.exists?(preview_path) do
       :ok
     else
       run_self_initializing_preview_jpeg_ffmpeg(config, camera_name, segment_path, preview_path)
