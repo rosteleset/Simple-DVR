@@ -991,6 +991,7 @@
     const cameraMaterializer = retention.cameraIndexMaterializer || {};
     const volumeMaterializer = retention.volumeIndexMaterializer || {};
     const recordingStatusCache = retention.recordingStatusCache || {};
+    const cameraIndexCidx = snapshot.cameraIndexCidx || {};
     const catalogCache = retention.catalogCache || {};
     const previousCatalogCache =
       previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.catalogCache;
@@ -1035,6 +1036,7 @@
           ["Camera materializer", retentionCameraMaterializerText(cameraMaterializer)],
           ["Camera materializer flush", retentionIndexFlushText(cameraMaterializer)],
           ["Camera materializer phases", retentionCameraMaterializerPhaseText(cameraMaterializer)],
+          ["CameraIndex cidx", cameraIndexCidxText(cameraIndexCidx)],
           ["Volume materializer", retentionVolumeMaterializerText(volumeMaterializer)],
           ["Volume materializer flush", retentionIndexFlushText(volumeMaterializer)],
           ["Volume materializer phases", retentionVolumeMaterializerPhaseText(volumeMaterializer)],
@@ -2235,6 +2237,34 @@
     ].filter(Boolean).join(" · ") || "-";
   }
 
+  function cameraIndexCidxText(stats) {
+    if (!stats) return "-";
+    if (stats.status) return stats.status;
+
+    return [
+      cameraIndexCidxOpText("rewrite", stats.rewrite),
+      cameraIndexCidxOpText("patch", stats.patch),
+      cameraIndexCidxOpText("load", stats.load),
+      stats.fallbackRewriteCount != null ? `fallback rewrites ${formatCount(stats.fallbackRewriteCount)}` : null,
+      stats.collisionCount != null ? `collisions ${formatCount(stats.collisionCount)}` : null,
+      stats.corruptCount != null ? `corrupt ${formatCount(stats.corruptCount)}` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function cameraIndexCidxOpText(label, op) {
+    if (!op) return null;
+    const count = numberOrNull(op.count) || 0;
+    const bytes = numberOrNull(op.bytes) || 0;
+    if (count === 0 && bytes === 0) return `${label} 0`;
+
+    return [
+      `${label} ${formatCount(count)}`,
+      op.avgMs != null ? `avg ${formatMs(op.avgMs)}` : null,
+      op.maxMs != null ? `max ${formatMs(op.maxMs)}` : null,
+      bytes > 0 ? formatBytes(bytes) : null
+    ].filter(Boolean).join(" ");
+  }
+
   function recordingStatusCacheText(cache) {
     if (!cache) return "-";
     if (cache.running === false) return "not running";
@@ -2775,6 +2805,9 @@
       { key: "ingestAvgDirectOutputWriteCpuMsPerSecond", label: "write cpu", color: "#252a30", format: formatMsPerSecond },
       { key: "ingestAvgDirectWriteTrailerMsPerSecond", label: "trailer", color: "#667079", format: formatMsPerSecond },
       { key: "ingestAvgDirectMp4PatchMsPerSecond", label: "patch", color: "#c1964e", format: formatMsPerSecond },
+      { key: "ingestAvgDirectTfdtPatchMsPerSecond", label: "tfdt", color: "#d69e2e", format: formatMsPerSecond },
+      { key: "ingestAvgDirectVideoTimelinePatchMsPerSecond", label: "video patch", color: "#b7791f", format: formatMsPerSecond },
+      { key: "ingestAvgDirectContinuousTimelinePatchMsPerSecond", label: "timeline", color: "#805ad5", format: formatMsPerSecond },
       { key: "ingestAvgDirectRenameMsPerSecond", label: "rename", color: "#8b949e", format: formatMsPerSecond }
     ];
   }
@@ -4940,6 +4973,9 @@
       ["seek", `${prefix}DirectFileSeekMsPerSecond`],
       ["trailer", `${prefix}DirectWriteTrailerMsPerSecond`],
       ["patch", `${prefix}DirectMp4PatchMsPerSecond`],
+      ["tfdt", `${prefix}DirectTfdtPatchMsPerSecond`],
+      ["videoPatch", `${prefix}DirectVideoTimelinePatchMsPerSecond`],
+      ["timelinePatch", `${prefix}DirectContinuousTimelinePatchMsPerSecond`],
       ["rename", `${prefix}DirectRenameMsPerSecond`]
     ], item);
   }
@@ -5035,6 +5071,12 @@
         ["fileFlush", "directFileFlushMsPerSecond"],
         ["fileSeek", "directFileSeekMsPerSecond"],
         ["patch", "directMp4PatchMsPerSecond"],
+        ["tfdt", "directTfdtPatchMsPerSecond"],
+        ["videoPatch", "directVideoTimelinePatchMsPerSecond"],
+        ["timelinePatch", "directContinuousTimelinePatchMsPerSecond"],
+        ["repairRun", "directVideoTimelineRepairRunsPerSecond"],
+        ["repairSkip", "directVideoTimelineRepairSkippedPerSecond"],
+        ["repairSignal", "directVideoTimelineRepairSignalsPerSecond"],
         ["rename", "directRenameMsPerSecond"]
       ], row),
       directWriteIoText(row),

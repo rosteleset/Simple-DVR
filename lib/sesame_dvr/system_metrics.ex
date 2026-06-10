@@ -20,6 +20,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Retention.DeleteQueue, as: RetentionDeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue, as: RetentionIndexMutationQueue
   alias SesameDvr.Retention.Scheduler, as: RetentionScheduler
+  alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndexHidx
   alias SesameDvr.Storage.RecordingStatusCache
@@ -216,6 +217,9 @@ defmodule SesameDvr.SystemMetrics do
     {hour_index_hidx, timings} =
       maybe_timed(opts, :hour_index_hidx, timings, &hour_index_hidx_snapshot/0)
 
+    {camera_index_cidx, timings} =
+      maybe_timed(opts, :camera_index_cidx, timings, &camera_index_cidx_snapshot/0)
+
     {ui, timings} = maybe_timed(opts, :ui, timings, fn -> ui_snapshot(opts) end)
 
     {write_queue, timings} =
@@ -254,6 +258,7 @@ defmodule SesameDvr.SystemMetrics do
       diskIoScheduler: disk_io_scheduler,
       nativeIoGateway: native_io_gateway,
       hourIndexHidx: hour_index_hidx,
+      cameraIndexCidx: camera_index_cidx,
       ui: ui,
       writeQueue: write_queue,
       timelapse: timelapse,
@@ -515,6 +520,15 @@ defmodule SesameDvr.SystemMetrics do
 
   defp hour_index_hidx_snapshot do
     HourIndexHidx.stats()
+    |> json_safe()
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
+  defp camera_index_cidx_snapshot do
+    CameraIndexCidx.stats()
     |> json_safe()
   rescue
     _error -> %{status: "unavailable"}
