@@ -742,6 +742,7 @@
   function renderHistory(data) {
     const samples = Array.isArray(data.samples) ? data.samples : [];
     const latest = data.latest || samples[samples.length - 1] || {};
+    const latestDiskFlow = latestHistorySampleWithDiskFlow(samples, latest);
     const latestDisks = mergeStorageVolumeDisks(historyDisksFromSample(latest), state.storage || {});
     const diskSeries = historyDiskSeries(samples, latestDisks);
     const maxDiskPercent = maxUsedPercent(latestDisks);
@@ -769,9 +770,9 @@
     setText(els.historyBeamCurrent, formatBytes(historyBeamRssBytes(latest)));
     setText(els.historyBeamRuntimeCurrent, formatBytes(historyBeamRuntimeBytes(latest)));
     setText(els.historyDiskCurrent, formatPercent(maxDiskPercent));
-    setText(els.historyDiskWriteCurrent, formatRate(latest.storageArchiveWriteBytesPerSecond ?? latest.diskWriteBytesPerSecond));
-    setText(els.historyDiskDeleteCurrent, formatRate(latest.storageRetentionPhysicalDeleteBytesPerSecond ?? latest.diskDeleteBytesPerSecond));
-    setText(els.historyRetentionLogicalCurrent, formatRate(latest.storageRetentionLogicalDeleteBytesPerSecond));
+    setText(els.historyDiskWriteCurrent, formatRate(diskFlowArchiveWriteRate(latestDiskFlow)));
+    setText(els.historyDiskDeleteCurrent, formatRate(diskFlowPhysicalDeleteRate(latestDiskFlow)));
+    setText(els.historyRetentionLogicalCurrent, formatRate(diskFlowLogicalDeleteRate(latestDiskFlow)));
     setText(els.historyDiskIoArchiveWriteCurrent, formatRate(latest.diskIoArchiveWriteBytesPerSecond));
     setText(els.historyDiskIoDeleteCurrent, formatRate(latest.diskIoDeleteBytesPerSecond));
     setText(els.historyDiskIoIndexOpsCurrent, formatOpsRate(historyDiskIoIndexOpsRate(latest)));
@@ -816,7 +817,7 @@
     setText(els.historyBeamNote, historyBeamNote(latest));
     renderDiskLegend(els.historyDiskLegend, diskSeries);
     renderDiskDetails(els.historyDiskNote, latestDisks, diskSeries);
-    setText(els.historyDiskFlowNote, historyDiskFlowNote(latest));
+    setText(els.historyDiskFlowNote, historyDiskFlowNote(latestDiskFlow));
     setText(els.historyDiskIoThroughputNote, historyDiskIoThroughputNote(latest));
     setText(els.historyDiskIoOpsNote, historyDiskIoOpsNote(latest));
     setText(els.historyDiskIoPressureNote, historyDiskIoPressureNote(latest));
@@ -865,10 +866,10 @@
     drawTimeChart(els.diskFlowHistoryChart, samples, {
       unit: "MB/s",
       series: [
-        { key: "storageArchiveWriteBytesPerSecond", label: tr("archiveWrite", "Архив запись"), color: "#5b84ff", scale: bytesToMb, format: formatRate },
+        { value: diskFlowArchiveWriteRate, label: tr("archiveWrite", "Архив запись"), color: "#5b84ff", scale: bytesToMb, format: formatRate },
         { key: "storagePreviewTimelapseWriteBytesPerSecond", label: tr("previewTimelapseWrite", "Preview/timelapse"), color: "#8b949e", scale: bytesToMb, format: formatRate },
-        { key: "storageRetentionPhysicalDeleteBytesPerSecond", label: tr("physicalDelete", "Физически удалено"), color: "#e06b2f", scale: bytesToMb, format: formatRate },
-        { key: "storageRetentionLogicalDeleteBytesPerSecond", label: tr("logicalDeleteQueued", "Поставлено на удаление"), color: "#d6534a", scale: bytesToMb, format: formatRate, dash: [6, 4] }
+        { value: diskFlowPhysicalDeleteRate, label: tr("physicalDelete", "Физически удалено"), color: "#e06b2f", scale: bytesToMb, format: formatRate },
+        { value: diskFlowLogicalDeleteRate, label: tr("logicalDeleteQueued", "Поставлено на удаление"), color: "#d6534a", scale: bytesToMb, format: formatRate, dash: [6, 4] }
       ]
     });
     drawTimeChart(els.diskIoThroughputHistoryChart, samples, {
@@ -3275,6 +3276,38 @@
       .map(([label, value]) => `${label} ${formatBytes(value)}`);
 
     return parts.length === 0 ? "-" : parts.join(" · ");
+  }
+
+  function latestHistorySampleWithDiskFlow(samples, fallback) {
+    const rows = Array.isArray(samples) ? samples : [];
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      if (diskFlowSampleHasValue(rows[index])) return rows[index];
+    }
+
+    return fallback || {};
+  }
+
+  function diskFlowSampleHasValue(row) {
+    return (
+      numberOrNull(diskFlowArchiveWriteRate(row)) != null ||
+      numberOrNull(diskFlowPhysicalDeleteRate(row)) != null ||
+      numberOrNull(diskFlowLogicalDeleteRate(row)) != null ||
+      numberOrNull(row && row.storageArchiveWrittenBytes) != null ||
+      numberOrNull(row && row.storageRetentionPhysicalDeletedBytes) != null ||
+      numberOrNull(row && row.storageRetentionLogicalDeletedBytes) != null
+    );
+  }
+
+  function diskFlowArchiveWriteRate(row) {
+    return row && (row.storageArchiveWriteBytesPerSecond ?? row.diskWriteBytesPerSecond);
+  }
+
+  function diskFlowPhysicalDeleteRate(row) {
+    return row && (row.storageRetentionPhysicalDeleteBytesPerSecond ?? row.diskDeleteBytesPerSecond);
+  }
+
+  function diskFlowLogicalDeleteRate(row) {
+    return row && row.storageRetentionLogicalDeleteBytesPerSecond;
   }
 
   function historyDeleteQueueNote(row) {
