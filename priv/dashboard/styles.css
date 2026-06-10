@@ -163,6 +163,14 @@ label {
   padding: 14px 16px;
 }
 
+.status-strip > div {
+  min-width: 0;
+}
+
+.status-strip strong {
+  overflow-wrap: anywhere;
+}
+
 .eyebrow {
   display: block;
   color: var(--muted);

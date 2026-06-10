@@ -273,7 +273,7 @@
     state.latestStatus = snapshot;
     state.latestStatusError = null;
     render(snapshot, state.previous);
-    els.connectionStatus.textContent = tr("online", "online");
+    updateConnectionStatus(snapshot);
     els.updatedAt.textContent = formatDateTime(snapshot.collectedAt);
     if (debugDiagnosticsEnabled(snapshot)) void loadIngestProfile(options);
 
@@ -285,7 +285,7 @@
     state.storageLoadedAt = state.storage ? Date.now() : 0;
     render(snapshot, state.previous);
     state.previous = snapshot;
-    els.connectionStatus.textContent = tr("online", "online");
+    updateConnectionStatus(snapshot);
     els.updatedAt.textContent = formatDateTime(snapshot.collectedAt);
   }
 
@@ -365,7 +365,7 @@
     } else {
       state.beamBreakdown = null;
     }
-    els.connectionStatus.textContent = tr("online", "online");
+    updateConnectionStatus(state.latestStatus);
     els.updatedAt.textContent = formatDateTime(data.collectedAt);
   }
 
@@ -404,7 +404,7 @@
       if (pending.signal && pending.signal.aborted) return;
       state.history = pending.data;
       renderHistory(pending.data);
-      els.connectionStatus.textContent = tr("online", "online");
+      updateConnectionStatus(state.latestStatus);
       els.updatedAt.textContent = formatDateTime(pending.data.collectedAt);
     });
   }
@@ -614,6 +614,43 @@
     els.retentionWalDebugSections.forEach((section) => {
       section.hidden = !retentionWalVisible;
     });
+  }
+
+  function updateConnectionStatus(snapshot) {
+    if (!els.connectionStatus) return;
+    const text = dashboardStatusText(snapshot);
+    els.connectionStatus.textContent = text;
+    els.connectionStatus.title = text;
+  }
+
+  function dashboardStatusText(snapshot) {
+    const parts = [tr("online", "online")];
+    const retention = snapshot && snapshot.retention ? snapshot.retention : {};
+    const warmup = retention.catalogWarmup || {};
+
+    if (warmup.running === true || retention.status === "waiting_catalog_warmup") {
+      parts.push("waiting_catalog_warmup");
+
+      const loaded = numberOrNull(warmup.loadedCameras);
+      const total = numberOrNull(warmup.cameras);
+      if (loaded != null && total != null && total > 0) {
+        parts.push(`${formatCount(loaded)}/${formatCount(total)} cameras`);
+      }
+
+      const hours = numberOrNull(warmup.hours);
+      if (hours != null && hours > 0) {
+        parts.push(`${formatCount(hours)} hours`);
+      }
+
+      const elapsed = numberOrNull(warmup.elapsedMs);
+      if (elapsed != null && elapsed > 0) {
+        parts.push(formatMs(elapsed));
+      }
+    } else if (retention.status && retention.status !== "ok") {
+      parts.push(retention.status);
+    }
+
+    return parts.filter(Boolean).join(" · ");
   }
 
   async function loadBeamBreakdown() {
