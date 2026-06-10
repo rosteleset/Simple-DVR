@@ -1,6 +1,7 @@
 defmodule SesameDvr.DiskIoSchedulerTest do
   use ExUnit.Case, async: false
 
+  alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DiskIoScheduler
 
   test "runs fail-open when the scheduler is not part of the test supervision tree" do
@@ -20,6 +21,22 @@ defmodule SesameDvr.DiskIoSchedulerTest do
 
     assert DiskIoScheduler.native_gateway_class_for_test(:timelapse) == :repair_background
     assert DiskIoScheduler.native_gateway_class_for_test(:preview) == :repair_background
+  end
+
+  test "normalizes path volume keys to the longest configured storage volume root" do
+    volumes = [
+      %Volume{id: "root", root: "/dvr"},
+      %Volume{id: "hdd01", root: "/dvr/hdd01"}
+    ]
+
+    assert DiskIoScheduler.path_volume_key_for_test(
+             "/dvr/hdd01/timelapse/camera/file.mp4",
+             volumes
+           ) ==
+             {:volume, "hdd01", "/dvr/hdd01"}
+
+    assert DiskIoScheduler.path_volume_key_for_test("/other/path/file.mp4", volumes) ==
+             {:path, "/other/path/file.mp4"}
   end
 
   test "stats reads the cached production snapshot without calling the scheduler" do

@@ -1207,10 +1207,10 @@
     const rows = classes
       .map((row) => nativeIoGatewayClassView(row, previousByClass.get(row.class), elapsedSecondsValue))
       .sort((left, right) => nativeIoGatewayClassSortValue(right) - nativeIoGatewayClassSortValue(left));
-    const volumeRows = volumes
+    const allVolumeRows = volumes
       .map((row) => nativeIoGatewayVolumeView(row, previousByVolume.get(row.volumeId), elapsedSecondsValue))
-      .sort((left, right) => nativeIoGatewayVolumeSortValue(right) - nativeIoGatewayVolumeSortValue(left))
-      .slice(0, 16);
+      .sort((left, right) => nativeIoGatewayVolumeSortValue(right) - nativeIoGatewayVolumeSortValue(left));
+    const volumeRows = allVolumeRows.slice(0, 16);
     const totals = nativeIoGatewayTotals(rows);
     const globalMaxActive = nativeIoGatewayBoundedLimit(gateway.globalMaxActive);
     const globalMaxQueued = nativeIoGatewayBoundedLimit(gateway.globalMaxQueued);
@@ -1222,7 +1222,8 @@
     const active = numberOrNull(gateway.globalActive);
     const queued = numberOrNull(gateway.globalQueued);
     const inflightBytes = numberOrNull(gateway.globalInflightBytes);
-    const pressureVolumes = volumeRows.filter((row) => numberOrZero(row.active) > 0 || numberOrZero(row.queued) > 0).length;
+    const pressureVolumeKeys = allVolumeRows.filter((row) => numberOrZero(row.active) > 0 || numberOrZero(row.queued) > 0);
+    const physicalPressureVolumes = nativeIoGatewayPhysicalVolumeCount(pressureVolumeKeys);
     const freeMsPerSecond =
       capacityMsPerSecond == null || totals.heldMsPerSecond == null
         ? null
@@ -1277,9 +1278,9 @@
           detail: "archive_write blocks lower-priority classes"
         },
         {
-          label: "Pressure volumes",
-          value: formatCount(pressureVolumes),
-          detail: `${formatCount(volumes.length)} observed volumes`
+          label: "Physical pressure volumes",
+          value: formatCount(physicalPressureVolumes),
+          detail: `${formatCount(pressureVolumeKeys.length)} active keys · ${formatCount(volumes.length)} observed volume keys`
         }
       ]);
     }
@@ -1360,6 +1361,37 @@
 
   function nativeIoGatewayVolumeSortValue(row) {
     return numberOrZero(row.active) * 1000 + numberOrZero(row.queued) + numberOrZero(row.inflightBytes) / 1_000_000;
+  }
+
+  function nativeIoGatewayPhysicalVolumeCount(rows) {
+    const ids = new Set();
+    rows.forEach((row) => {
+      const id = nativeIoGatewayPhysicalVolumeId(row && row.volumeId);
+      if (id) ids.add(id);
+    });
+    return ids.size;
+  }
+
+  function nativeIoGatewayPhysicalVolumeId(value) {
+    const text = value == null ? "" : String(value);
+    if (!text) return null;
+
+    if (text.startsWith("volume:")) {
+      const parts = text.split(":");
+      return parts[1] || text;
+    }
+
+    if (text.startsWith("path:")) {
+      const path = text.slice(5);
+      const parts = path.split("/").filter(Boolean);
+      const dvrIndex = parts.indexOf("dvr");
+      if (dvrIndex >= 0 && parts[dvrIndex + 1]) return parts[dvrIndex + 1];
+
+      const hddVolume = parts.find((part) => /^hdd\d+$/i.test(part));
+      if (hddVolume) return hddVolume;
+    }
+
+    return text;
   }
 
   function nativeIoGatewayTotals(rows) {

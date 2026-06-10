@@ -3,6 +3,8 @@ defmodule SesameDvr.DiskIoScheduler do
 
   use GenServer
 
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Store
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Native.FFmpegIngest
 
@@ -445,7 +447,9 @@ defmodule SesameDvr.DiskIoScheduler do
   defp native_gateway_class(lane), do: Map.get(@native_gateway_delete_lanes, lane)
 
   defp lane_io_backend(:archive_write), do: "native_ingest"
-  defp lane_io_backend(lane), do: if(native_gateway_class(lane), do: "native_io_gateway", else: "beam")
+
+  defp lane_io_backend(lane),
+    do: if(native_gateway_class(lane), do: "native_io_gateway", else: "beam")
 
   defp public_native_gateway_class(:archive_write), do: "archive_write"
 
@@ -1400,9 +1404,55 @@ defmodule SesameDvr.DiskIoScheduler do
 
   defp volume_key({:volume, _id} = key), do: key
   defp volume_key({:volume, _id, _root} = key), do: key
-  defp volume_key({:path, _path} = key), do: key
-  defp volume_key(path) when is_binary(path), do: {:path, Path.expand(path)}
+  defp volume_key({:path, path}) when is_binary(path), do: path_volume_key(path)
+  defp volume_key(path) when is_binary(path), do: path_volume_key(path)
   defp volume_key(_volume), do: :unknown
+
+  defp path_volume_key(path) when is_binary(path) do
+    path_volume_key(path, configured_storage_volumes())
+  end
+
+  defp path_volume_key(path, volumes) when is_binary(path) and is_list(volumes) do
+    expanded = Path.expand(path)
+
+    case volume_for_path(expanded, volumes) do
+      %Volume{} = volume -> volume_key(volume)
+      nil -> {:path, expanded}
+    end
+  end
+
+  defp volume_for_path(path, volumes) do
+    path
+    |> volumes_for_path(volumes)
+    |> Enum.max_by(fn %Volume{root: root} -> String.length(Path.expand(root)) end, fn -> nil end)
+  end
+
+  defp volumes_for_path(path, volumes) do
+    volumes
+    |> Enum.filter(fn
+      %Volume{root: root} when is_binary(root) and root != "" ->
+        root = Path.expand(root)
+        path == root or String.starts_with?(path, root <> "/")
+
+      _other ->
+        false
+    end)
+  end
+
+  defp configured_storage_volumes do
+    case Process.whereis(Store) do
+      pid when is_pid(pid) ->
+        Store.get()
+        |> Config.storage_volumes()
+
+      nil ->
+        []
+    end
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
+  end
 
   defp public_volume_key({:volume, id, root}), do: "volume:#{id}:#{root}"
   defp public_volume_key({:volume, id}), do: "volume:#{id}"
@@ -1422,5 +1472,7 @@ defmodule SesameDvr.DiskIoScheduler do
 
   if Code.ensure_loaded?(Mix) and function_exported?(Mix, :env, 0) and Mix.env() == :test do
     def native_gateway_class_for_test(lane), do: native_gateway_class(lane)
+    def volume_key_for_test(volume), do: volume_key(volume)
+    def path_volume_key_for_test(path, volumes), do: path_volume_key(path, volumes)
   end
 end
