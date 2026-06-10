@@ -1213,37 +1213,41 @@ defmodule SesameDvr.Timelapse.Generator do
 
   defp slot_covered_by_chunk_records?(_slot_ms, _chunk_records), do: false
 
-  defp timelapse_entry_chunks(entries, _config, _camera) when entries == [], do: []
+  defp timelapse_entries_with_freeze_gaps(entries, window_start, max_count, slot_ms)
+       when is_list(entries) and is_integer(window_start) and is_integer(max_count) and
+              max_count > 0 and is_integer(slot_ms) and slot_ms > 0 do
+    by_slot =
+      entries
+      |> Enum.reject(&(not is_integer(Map.get(&1, :slot_unix_ms))))
+      |> Map.new(fn entry -> {entry.slot_unix_ms, entry} end)
 
-  defp timelapse_entry_chunks(entries, %Config{} = config, %Camera{} = camera) do
-    max_count = timelapse_chunk_frame_count(config, camera)
-    slot_ms = timelapse_slot_duration_ms(config, camera)
+    {expanded, _last_entry} =
+      Enum.reduce(0..(max_count - 1), {[], nil}, fn index, {acc, last_entry} ->
+        slot = window_start + index * slot_ms
 
-    entries
-    |> Enum.reduce([], fn entry, chunks ->
-      case chunks do
-        [] ->
-          [[entry]]
+        case Map.get(by_slot, slot) do
+          entry when is_map(entry) ->
+            {[entry | acc], entry}
 
-        [current | rest] ->
-          previous = List.last(current)
+          nil when is_map(last_entry) ->
+            {[last_entry | acc], last_entry}
 
-          if length(current) < max_count and contiguous_timelapse_slots?(previous, entry, slot_ms) do
-            [current ++ [entry] | rest]
-          else
-            [[entry], current | rest]
-          end
-      end
-    end)
-    |> Enum.reverse()
+          nil ->
+            {acc, nil}
+        end
+      end)
+
+    expanded = Enum.reverse(expanded)
+
+    if length(expanded) == max_count do
+      expanded
+    else
+      []
+    end
   end
 
-  defp contiguous_timelapse_slots?(previous, entry, slot_ms)
-       when is_map(previous) and is_map(entry) and is_integer(slot_ms) and slot_ms > 0 do
-    entry.slot_unix_ms == previous.slot_unix_ms + slot_ms
-  end
-
-  defp contiguous_timelapse_slots?(_previous, _entry, _slot_ms), do: false
+  defp timelapse_entries_with_freeze_gaps(_entries, _window_start, _max_count, _slot_ms),
+    do: []
 
   defp ensure_timelapse_chunk(_config, _camera, entries)
        when not is_list(entries) or entries == [],
@@ -1709,7 +1713,15 @@ defmodule SesameDvr.Timelapse.Generator do
   end
 
   defp delete_timelapse_chunk_sources(entries) do
-    Enum.flat_map(entries, fn
+    entries
+    |> Enum.uniq_by(fn
+      %{full_path: path} when is_binary(path) ->
+        path
+
+      entry ->
+        {Map.get(entry, :volume_id), Map.get(entry, :relative), Map.get(entry, :slot_unix_ms)}
+    end)
+    |> Enum.flat_map(fn
       %{full_path: path} = entry when is_binary(path) ->
         bytes =
           case File.stat(path) do
@@ -1824,9 +1836,10 @@ defmodule SesameDvr.Timelapse.Generator do
            |> reject_timelapse_entries_covered_by_chunks(chunk_records)
            |> dedupe_timelapse_entries()
            |> Enum.sort_by(& &1.slot_unix_ms),
-         true <- length(entries) == max_count,
-         [entries] <- timelapse_entry_chunks(entries, config, camera) do
-      _ = ensure_timelapse_chunk(config, camera, entries)
+         expanded_entries <-
+           timelapse_entries_with_freeze_gaps(entries, window_start, max_count, slot_duration),
+         true <- length(expanded_entries) == max_count do
+      _ = ensure_timelapse_chunk(config, camera, expanded_entries)
       :ok
     else
       _other -> :ok

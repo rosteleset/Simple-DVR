@@ -528,6 +528,46 @@ defmodule SesameDvr.Timelapse.GeneratorTest do
     assert playlist =~ Path.basename(String.replace(chunk_path, ~r/\.\d+\.tmp$/, ""))
   end
 
+  test "packs timelapse chunks by freezing gaps to the previous raw frame", %{root: root} do
+    {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 1)
+    start_slot_ms = 1_777_896_000_000
+    test_pid = self()
+
+    Application.put_env(:sesame_dvr, :timelapse_fmp4_export_fun, fn input_path,
+                                                                    output_path,
+                                                                    _duration ->
+      File.cp!(input_path, output_path)
+      :ok
+    end)
+
+    Application.put_env(:sesame_dvr, :timelapse_chunk_export_fun, fn input_paths,
+                                                                     output_path,
+                                                                     frame_duration ->
+      send(test_pid, {:timelapse_chunk_export, input_paths, output_path, frame_duration})
+      File.write!(output_path, valid_fmp4())
+      :ok
+    end)
+
+    raw_paths =
+      for index <- [0, 1, 3] do
+        unix_ms = start_slot_ms + index * 60_000
+        source_path = write_archive_segment(volume, camera.name, "2026/05/04/12", unix_ms)
+
+        assert {:ok, timelapse_path} =
+                 Generator.generate(config, camera, archive_entry(volume, source_path, unix_ms))
+
+        timelapse_path
+      end
+
+    [first_raw, second_raw, last_raw] = raw_paths
+
+    assert_receive {:timelapse_chunk_export, input_paths, chunk_path, frame_duration}
+    assert input_paths == [first_raw, second_raw, second_raw, last_raw]
+    assert_in_delta frame_duration, 1.0, 0.001
+    assert chunk_path =~ "#{start_slot_ms}_#{start_slot_ms + 3 * 60_000}_4_timelapse_chunk.mp4"
+    assert Enum.all?(raw_paths, &(not File.exists?(&1)))
+  end
+
   test "builds full timelapse HLS playlist without a time range", %{root: root} do
     {config, camera, volume} = timelapse_config(root, frames_per_hour: 60, playback_fps: 25)
     first_slot_ms = 1_777_892_400_000
