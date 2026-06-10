@@ -337,6 +337,79 @@ label {
   margin: 0 12px 12px;
 }
 
+.ingest-details {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.ingest-details .table-shell {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.ingest-details table {
+  table-layout: fixed;
+  min-width: 1180px;
+}
+
+.ingest-details th,
+.ingest-details td {
+  vertical-align: top;
+}
+
+.ingest-details th:nth-child(1),
+.ingest-details td:nth-child(1) {
+  width: 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ingest-details th:nth-child(2),
+.ingest-details td:nth-child(2) {
+  width: 8%;
+}
+
+.ingest-details th:nth-child(3),
+.ingest-details td:nth-child(3) {
+  width: 5%;
+}
+
+.ingest-details th:nth-child(4),
+.ingest-details td:nth-child(4) {
+  width: 6%;
+}
+
+.ingest-details th:nth-child(5),
+.ingest-details td:nth-child(5) {
+  width: 8%;
+}
+
+.ingest-details th:nth-child(6),
+.ingest-details td:nth-child(6) {
+  width: 5%;
+}
+
+.ingest-details th:nth-child(7),
+.ingest-details td:nth-child(7) {
+  width: 8%;
+}
+
+.ingest-details th:nth-child(8),
+.ingest-details td:nth-child(8) {
+  width: 24%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
+.ingest-details th:nth-child(9),
+.ingest-details td:nth-child(9) {
+  width: 6%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .bar-row {
   display: grid;
   grid-template-columns: minmax(68px, 0.35fr) minmax(120px, 1fr) 68px;
