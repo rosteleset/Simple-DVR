@@ -107,6 +107,8 @@ defmodule SesameDvr.DiskIoSchedulerTest do
     lane = Enum.find(stats.lanes, &(&1.lane == "archive_index_hour"))
 
     assert %{active: 0, queued: 0} = stats
+    assert lane.ioBackend == "native_io_gateway"
+    assert lane.nativeGatewayClass == "index_write"
     assert lane.completed == 2
     assert lane.started == 2
     assert lane.maxWaitMs >= 0

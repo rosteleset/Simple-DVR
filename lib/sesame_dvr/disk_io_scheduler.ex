@@ -444,6 +444,18 @@ defmodule SesameDvr.DiskIoScheduler do
 
   defp native_gateway_class(lane), do: Map.get(@native_gateway_delete_lanes, lane)
 
+  defp lane_io_backend(:archive_write), do: "native_ingest"
+  defp lane_io_backend(lane), do: if(native_gateway_class(lane), do: "native_io_gateway", else: "beam")
+
+  defp public_native_gateway_class(:archive_write), do: "archive_write"
+
+  defp public_native_gateway_class(lane) do
+    case native_gateway_class(lane) do
+      class when is_atom(class) -> Atom.to_string(class)
+      _other -> nil
+    end
+  end
+
   defp native_gateway_volume_id({:volume, id, _root}) when is_binary(id), do: id
   defp native_gateway_volume_id({:volume, id}) when is_binary(id), do: id
   defp native_gateway_volume_id({:path, path}) when is_binary(path), do: "path:" <> path
@@ -838,6 +850,8 @@ defmodule SesameDvr.DiskIoScheduler do
       |> stats_to_public(rates)
       |> Map.merge(%{
         lane: Atom.to_string(lane),
+        ioBackend: lane_io_backend(lane),
+        nativeGatewayClass: public_native_gateway_class(lane),
         priority: config.priority,
         weight: config.weight,
         maxActive: public_limit(config.max_active),

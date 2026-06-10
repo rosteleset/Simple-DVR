@@ -1123,7 +1123,7 @@
       els.diskIoLaneTable,
       lanes,
       [
-        (row) => row.lane,
+        (row) => diskIoLaneText(row),
         (row) =>
           `${formatCount(row.active)} / ${formatCount(row.queued)} · throttled ${formatCount(row.archivePressureThrottled)}`,
         (row) => diskIoLimitText(row),
@@ -1604,6 +1604,24 @@
 
   function diskIoThroughputText(row) {
     return `${formatRate(row.bytesPerSecond)} · ${formatNumber(row.filesPerSecond)} f/s · ${formatNumber(row.dirsPerSecond)} d/s`;
+  }
+
+  function diskIoLaneText(row) {
+    const lane = row && row.lane ? row.lane : "-";
+    const backend = diskIoBackendText(row);
+    return backend ? `${lane} · ${backend}` : lane;
+  }
+
+  function diskIoBackendText(row) {
+    if (!row) return null;
+    if (row.ioBackend === "native_io_gateway" && row.nativeGatewayClass) {
+      return `NativeIoGateway ${row.nativeGatewayClass}`;
+    }
+    if (row.ioBackend === "native_ingest" && row.nativeGatewayClass) {
+      return `native ingest ${row.nativeGatewayClass}`;
+    }
+    if (row.ioBackend === "beam") return "BEAM";
+    return null;
   }
 
   function diskIoGatewayWaitText(row) {
