@@ -320,20 +320,23 @@ systemctl is-active irqbalance
     `tfdt` при плохих source/movenc durations;
   - continuous timeline / `mfhd` patch делает decode timeline непрерывным
     между archive segments и обновляет fragment sequence.
-- Минимальный safe slice:
+- Реализовано:
   1. В normal direct archive close path убрать initial `tfdt` pass и брать
      `mp4_info` из continuous timeline pass. Static image path оставить как есть.
-  2. Не запускать video timeline repair, если в segment нет ни одного video
-     stream с `max_sample_duration`.
+  2. Добавить runtime/env настройку `direct_archive_video_timeline_repair_mode`
+     (`auto`/`always`/`off`). `auto` запускает video timeline repair только
+     когда в segment есть video duration cap и уже были packet
+     duration/timestamp repairs; `always` сохраняет прежний cap-based repair;
+     `off` полностью отключает video timeline repair.
   3. Сохранять один `posix_fadvise(DONTNEED)` только после успешного rename,
      вне `archive_commit` permit.
-- Следующий slice:
-  - добавить runtime/env настройку `direct_archive_video_timeline_repair_mode`
-    (`auto`/`always`/`off`) после production A/B;
-  - в `auto` запускать repair для streams с video duration cap и/или после
-    обнаруженных packet duration/timestamp repairs;
-  - вынести per-pass timings в diagnostics: `tfdtPatch`, `videoTimelinePatch`,
-    `continuousTimelinePatch`, `rename`.
+  4. Вынести per-pass timings в diagnostics/history:
+     `tfdtPatch`, `videoTimelinePatch`, `continuousTimelinePatch`, `rename`,
+     плюс counters `repairRun`, `repairSkip`, `repairSignal`.
+  5. Добавить per-stream override `directArchiveVideoTimelineRepairMode` в
+     настройки потока (`default`/`auto`/`always`/`off`), передавать его в native
+     ingest opts и показывать в диагностике effective mode source
+     (`stream`/`global`).
 - Rollout validation:
   - сравнить `archive_commit run/held ms`, `directMp4Patch ms/s`,
     `archive_commit wait`, HLS playback seek/start и recording metadata;

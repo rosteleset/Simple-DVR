@@ -216,6 +216,8 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       rtsp_transport: effective_rtsp_transport(source),
       copy_audio: copy_audio?(camera),
       audio_codec: audio_codec(camera),
+      direct_archive_video_timeline_repair_mode:
+        camera.direct_archive_video_timeline_repair_mode || "default",
       output_mode: output_mode,
       target_request_pid: archive_target_pid(output_mode, camera),
       commit_event_pid: archive_commit_pid(output_mode, camera)

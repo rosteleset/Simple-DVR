@@ -83,6 +83,20 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> :ok
   end
 
+  def configure_direct_archive(config) when is_map(config) do
+    case nif_direct_archive_configure(
+           config_value(config, :direct_archive_video_timeline_repair_mode, "auto")
+           |> to_string()
+         ) do
+      :ok -> :ok
+      other -> {:error, other}
+    end
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
   def raw_file_write(path, payload, append? \\ false)
       when is_binary(path) and is_binary(payload) and is_boolean(append?) do
     normalize_raw_file_result(nif_raw_file_write(path, payload, append?))
@@ -404,6 +418,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
       Map.get(opts, :rtsp_transport, legacy_rtsp_transport(opts)),
       Map.get(opts, :copy_audio, true),
       Map.get(opts, :audio_codec, "copy"),
+      Map.get(opts, :direct_archive_video_timeline_repair_mode, "default"),
       Map.get(opts, :output_mode, "archive_fmp4_direct"),
       Map.get(opts, :target_request_pid),
       Map.get(opts, :commit_event_pid)
@@ -1115,6 +1130,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 
+  defp nif_direct_archive_configure(_video_timeline_repair_mode),
+    do: :erlang.nif_error(:nif_not_loaded)
+
   defp nif_raw_file_write(_path, _payload, _append?),
     do: :erlang.nif_error(:nif_not_loaded)
 
@@ -1181,6 +1199,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _rtsp,
          _audio,
          _audio_codec,
+         _direct_archive_video_timeline_repair_mode,
          _output_mode,
          _target_request_pid,
          _commit_event_pid
@@ -1745,7 +1764,21 @@ defmodule SesameDvr.Native.FFmpegIngest do
       directReorderFallbackMaxGapUs:
         non_negative_int(get_stat(stats, "directReorderFallbackMaxGapUs")),
       directWriteTrailerNs: non_negative_int(get_stat(stats, "directWriteTrailerNs")),
+      directVideoTimelineRepairMode:
+        blank_to_nil(get_stat(stats, "directVideoTimelineRepairMode")),
+      directVideoTimelineRepairModeSource:
+        blank_to_nil(get_stat(stats, "directVideoTimelineRepairModeSource")),
       directMp4PatchNs: non_negative_int(get_stat(stats, "directMp4PatchNs")),
+      directTfdtPatchNs: non_negative_int(get_stat(stats, "directTfdtPatchNs")),
+      directVideoTimelinePatchNs: non_negative_int(get_stat(stats, "directVideoTimelinePatchNs")),
+      directContinuousTimelinePatchNs:
+        non_negative_int(get_stat(stats, "directContinuousTimelinePatchNs")),
+      directVideoTimelineRepairRuns:
+        non_negative_int(get_stat(stats, "directVideoTimelineRepairRuns")),
+      directVideoTimelineRepairSkipped:
+        non_negative_int(get_stat(stats, "directVideoTimelineRepairSkipped")),
+      directVideoTimelineRepairSignals:
+        non_negative_int(get_stat(stats, "directVideoTimelineRepairSignals")),
       directRenameNs: non_negative_int(get_stat(stats, "directRenameNs")),
       finishNs: non_negative_int(get_stat(stats, "finishNs")),
       lastPacketUnixMs: zero_to_nil(get_stat(stats, "lastPacketUnixMs")),

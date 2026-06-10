@@ -125,6 +125,7 @@ defmodule SesameDvr.Config do
               timelapse_playback_fps: 25,
               disable_audio: false,
               audio_codec: nil,
+              direct_archive_video_timeline_repair_mode: nil,
               ingest_producer: nil,
               failover: %__MODULE__.Failover{},
               auth_mode: "none",

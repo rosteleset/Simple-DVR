@@ -59,6 +59,8 @@ const DIRECT_ARCHIVE_MP4_KEYFRAME_MOVFLAGS: &str =
 const DIRECT_ARCHIVE_MP4_SEGMENT_MOVFLAGS: &str =
     "+frag_custom+empty_moov+default_base_moof+skip_trailer";
 const DIRECT_ARCHIVE_MP4_FRAGMENT_MODE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_FRAGMENT_MODE";
+const DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE_ENV: &str =
+    "SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE";
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_AVIO_BUFFER_SIZE";
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_DEFAULT: usize = 32 * 1024;
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MIN: usize = 4 * 1024;
@@ -164,6 +166,8 @@ static INGEST_THREAD_REGISTRY: Lazy<Mutex<HashMap<i64, Weak<SharedState>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static ARCHIVE_TARGET_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 static STATIC_IMAGE_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+static DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE: AtomicUsize =
+    AtomicUsize::new(DirectArchiveVideoTimelineRepairMode::Auto as usize);
 static DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED: AtomicBool = AtomicBool::new(false);
 static NATIVE_IO_GATEWAY: Lazy<NativeIoGateway> = Lazy::new(NativeIoGateway::new);
 static NATIVE_IO_GATEWAY_CONFIG_CALLS: AtomicU64 = AtomicU64::new(0);
@@ -1091,6 +1095,7 @@ struct IngestConfig {
     input_options_snapshot: Vec<(String, String)>,
     copy_audio: bool,
     audio_codec: AudioCodecMode,
+    direct_video_timeline_repair_mode_override: Option<DirectArchiveVideoTimelineRepairMode>,
     output_mode: IngestOutputMode,
     target_request_pid: Option<LocalPid>,
     commit_event_pid: Option<LocalPid>,
@@ -1129,6 +1134,7 @@ struct DirectArchiveSegment {
     stream_priorities: Vec<u8>,
     output_time_bases: Vec<Rational>,
     max_sample_durations: Vec<Option<i64>>,
+    video_timeline_repair_observed: bool,
     stream_start_ticks: Vec<Option<i64>>,
     opened_at: Instant,
     started_unix_ms: u64,
@@ -1549,6 +1555,96 @@ fn direct_archive_mp4_fragment_mode_from_value(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirectArchiveVideoTimelineRepairMode {
+    Auto = 0,
+    Always = 1,
+    Off = 2,
+}
+
+impl DirectArchiveVideoTimelineRepairMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Always => "always",
+            Self::Off => "off",
+        }
+    }
+
+    fn as_usize(self) -> usize {
+        self as usize
+    }
+
+    fn from_usize(value: usize) -> Self {
+        match value {
+            1 => Self::Always,
+            2 => Self::Off,
+            _ => Self::Auto,
+        }
+    }
+}
+
+fn direct_archive_video_timeline_repair_mode() -> DirectArchiveVideoTimelineRepairMode {
+    DirectArchiveVideoTimelineRepairMode::from_usize(
+        DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE.load(Ordering::Relaxed),
+    )
+}
+
+fn direct_archive_effective_video_timeline_repair_mode(
+    override_mode: Option<DirectArchiveVideoTimelineRepairMode>,
+) -> (DirectArchiveVideoTimelineRepairMode, &'static str) {
+    match override_mode {
+        Some(mode) => (mode, "stream"),
+        None => (direct_archive_video_timeline_repair_mode(), "global"),
+    }
+}
+
+fn direct_archive_video_timeline_repair_mode_from_value(
+    value: Option<&str>,
+) -> DirectArchiveVideoTimelineRepairMode {
+    match value.map(|value| value.trim().to_ascii_lowercase()) {
+        Some(value) if matches!(value.as_str(), "always" | "on" | "true" | "1") => {
+            DirectArchiveVideoTimelineRepairMode::Always
+        }
+        Some(value) if matches!(value.as_str(), "off" | "false" | "0" | "disabled") => {
+            DirectArchiveVideoTimelineRepairMode::Off
+        }
+        _other => DirectArchiveVideoTimelineRepairMode::Auto,
+    }
+}
+
+fn direct_archive_video_timeline_repair_mode_override_from_value(
+    value: Option<&str>,
+) -> Option<DirectArchiveVideoTimelineRepairMode> {
+    match value.map(|value| value.trim().to_ascii_lowercase()) {
+        Some(value) if matches!(value.as_str(), "" | "default" | "global") => None,
+        Some(value) if matches!(value.as_str(), "auto") => {
+            Some(DirectArchiveVideoTimelineRepairMode::Auto)
+        }
+        Some(value) if matches!(value.as_str(), "always" | "on" | "true" | "1") => {
+            Some(DirectArchiveVideoTimelineRepairMode::Always)
+        }
+        Some(value) if matches!(value.as_str(), "off" | "false" | "0" | "disabled") => {
+            Some(DirectArchiveVideoTimelineRepairMode::Off)
+        }
+        _other => None,
+    }
+}
+
+fn direct_archive_store_video_timeline_repair_mode(mode: DirectArchiveVideoTimelineRepairMode) {
+    DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE.store(mode.as_usize(), Ordering::Relaxed);
+}
+
+fn direct_archive_store_video_timeline_repair_mode_from_env() {
+    direct_archive_store_video_timeline_repair_mode(
+        direct_archive_video_timeline_repair_mode_from_value(
+            std::env::var(DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE_ENV)
+                .ok()
+                .as_deref(),
+        ),
+    );
+}
+
 impl PartialEq for ReadyMuxPacket {
     fn eq(&self, other: &Self) -> bool {
         (
@@ -1686,6 +1782,7 @@ struct IngestStats {
     rtsp_transport: String,
     input_options: Vec<(String, String)>,
     output_mode: String,
+    direct_video_timeline_repair_mode_override: Option<DirectArchiveVideoTimelineRepairMode>,
     timestamp_plan_key: String,
     timestamp_anchor_backed: bool,
     timestamp_normalize: bool,
@@ -1768,6 +1865,12 @@ struct IngestStats {
     direct_reorder_fallback_max_gap_us: AtomicU64,
     direct_write_trailer_ns: AtomicU64,
     direct_mp4_patch_ns: AtomicU64,
+    direct_tfdt_patch_ns: AtomicU64,
+    direct_video_timeline_patch_ns: AtomicU64,
+    direct_continuous_timeline_patch_ns: AtomicU64,
+    direct_video_timeline_repair_runs: AtomicU64,
+    direct_video_timeline_repair_skipped: AtomicU64,
+    direct_video_timeline_repair_signals: AtomicU64,
     direct_rename_ns: AtomicU64,
     finish_ns: AtomicU64,
     started_unix_ms: AtomicU64,
@@ -1805,6 +1908,7 @@ impl IngestStats {
         is_rtsp_source: bool,
         input_options: Vec<(String, String)>,
         output_mode: IngestOutputMode,
+        direct_video_timeline_repair_mode_override: Option<DirectArchiveVideoTimelineRepairMode>,
         timestamp_plan: &license_guard::IngestTimestampPlan,
     ) -> Self {
         Self {
@@ -1820,6 +1924,7 @@ impl IngestStats {
             },
             input_options,
             output_mode: output_mode.as_str().to_string(),
+            direct_video_timeline_repair_mode_override,
             timestamp_plan_key: timestamp_plan.plan_key.clone(),
             timestamp_anchor_backed: timestamp_plan.anchor_backed,
             timestamp_normalize: timestamp_plan.timestamp_normalize,
@@ -1902,6 +2007,12 @@ impl IngestStats {
             direct_reorder_fallback_max_gap_us: AtomicU64::new(0),
             direct_write_trailer_ns: AtomicU64::new(0),
             direct_mp4_patch_ns: AtomicU64::new(0),
+            direct_tfdt_patch_ns: AtomicU64::new(0),
+            direct_video_timeline_patch_ns: AtomicU64::new(0),
+            direct_continuous_timeline_patch_ns: AtomicU64::new(0),
+            direct_video_timeline_repair_runs: AtomicU64::new(0),
+            direct_video_timeline_repair_skipped: AtomicU64::new(0),
+            direct_video_timeline_repair_signals: AtomicU64::new(0),
             direct_rename_ns: AtomicU64::new(0),
             finish_ns: AtomicU64::new(0),
             started_unix_ms: AtomicU64::new(unix_epoch_ms()),
@@ -2513,6 +2624,7 @@ fn load(env: Env, _term: Term) -> bool {
     let _ = rustler::resource!(NativeIoGatewayPermitResource, env);
     srt_router::register_resource(env);
     segment_index::register_resources(env);
+    direct_archive_store_video_timeline_repair_mode_from_env();
     true
 }
 
@@ -2601,6 +2713,15 @@ fn nif_native_io_gateway_configure(
         u64_to_usize(repair_background_weight),
     );
     NATIVE_IO_GATEWAY.notify_config_changed();
+
+    atoms::ok()
+}
+
+#[rustler::nif]
+fn nif_direct_archive_configure(video_timeline_repair_mode: String) -> Atom {
+    direct_archive_store_video_timeline_repair_mode(
+        direct_archive_video_timeline_repair_mode_from_value(Some(&video_timeline_repair_mode)),
+    );
 
     atoms::ok()
 }
@@ -2875,6 +2996,7 @@ fn nif_start<'a>(
     rtsp_transport: String,
     copy_audio: bool,
     audio_codec: String,
+    direct_video_timeline_repair_mode: String,
     output_mode: String,
     target_request_pid: Option<LocalPid>,
     commit_event_pid: Option<LocalPid>,
@@ -2941,6 +3063,10 @@ fn nif_start<'a>(
         input_options_snapshot: Vec::new(),
         copy_audio,
         audio_codec,
+        direct_video_timeline_repair_mode_override:
+            direct_archive_video_timeline_repair_mode_override_from_value(Some(
+                &direct_video_timeline_repair_mode,
+            )),
         output_mode,
         target_request_pid,
         commit_event_pid,
@@ -2966,6 +3092,7 @@ fn nif_start<'a>(
             rtsp_source(&config.source),
             config.input_options_snapshot.clone(),
             config.output_mode,
+            config.direct_video_timeline_repair_mode_override,
             &config.timestamp_plan,
         ),
     });
@@ -3731,9 +3858,53 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
             "directWriteTrailerNs",
             stats.direct_write_trailer_ns.load(Ordering::Relaxed),
         )?
+        .map_put("directVideoTimelineRepairMode", {
+            let (mode, _source) = direct_archive_effective_video_timeline_repair_mode(
+                stats.direct_video_timeline_repair_mode_override,
+            );
+            mode.as_str()
+        })?
+        .map_put("directVideoTimelineRepairModeSource", {
+            let (_mode, source) = direct_archive_effective_video_timeline_repair_mode(
+                stats.direct_video_timeline_repair_mode_override,
+            );
+            source
+        })?
         .map_put(
             "directMp4PatchNs",
             stats.direct_mp4_patch_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directTfdtPatchNs",
+            stats.direct_tfdt_patch_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directVideoTimelinePatchNs",
+            stats.direct_video_timeline_patch_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directContinuousTimelinePatchNs",
+            stats
+                .direct_continuous_timeline_patch_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directVideoTimelineRepairRuns",
+            stats
+                .direct_video_timeline_repair_runs
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directVideoTimelineRepairSkipped",
+            stats
+                .direct_video_timeline_repair_skipped
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directVideoTimelineRepairSignals",
+            stats
+                .direct_video_timeline_repair_signals
+                .load(Ordering::Relaxed),
         )?
         .map_put(
             "directRenameNs",
@@ -5410,7 +5581,9 @@ fn write_static_image_segment(
     };
 
     let mp4_patch_start = Instant::now();
+    let tfdt_patch_start = Instant::now();
     patch_direct_archive_tfdt(&target.tmp_path, &[Some(base_decode_time_output_ticks)])?;
+    add_elapsed_ns(&shared.stats.direct_tfdt_patch_ns, tfdt_patch_start);
     let fragment_count =
         patch_direct_archive_mfhd_sequence_with_advice(&target.tmp_path, fragment_sequence_number)?;
     add_elapsed_ns(&shared.stats.direct_mp4_patch_ns, mp4_patch_start);
@@ -5465,6 +5638,7 @@ fn build_static_image_fmp4_segment(
         false,
         Vec::new(),
         IngestOutputMode::StaticImageLive,
+        None,
         &timestamp_plan,
     );
 
@@ -7599,6 +7773,7 @@ fn write_direct_archive_packet_with_time_base(
     };
 
     let timestamp_start = Instant::now();
+    let original_duration = packet.duration();
     packet.rescale_ts(input_time_base, output_time_base);
     normalize_packet_duration_with_limits(
         &mut packet,
@@ -7621,12 +7796,17 @@ fn write_direct_archive_packet_with_time_base(
         &config.timestamp_plan,
         true,
     );
-    force_monotonic_direct_archive_timestamps(
+    let monotonic_repaired = force_monotonic_direct_archive_timestamps(
         &mut packet,
         &mut timestamp_states[mapped],
         previous_dts,
         max_sample_duration,
     );
+    if max_sample_duration.is_some()
+        && (monotonic_repaired || packet.duration() != original_duration)
+    {
+        segment.video_timeline_repair_observed = true;
+    }
     update_direct_archive_duration(segment, mapped, &packet, output_time_base);
     add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
 
@@ -8031,6 +8211,7 @@ fn open_direct_archive_segment(
         stream_priorities,
         output_time_bases,
         max_sample_durations,
+        video_timeline_repair_observed: false,
         stream_start_ticks: (0..output_templates.len()).map(|_| None).collect(),
         opened_at: Instant::now(),
         started_unix_ms,
@@ -8133,19 +8314,51 @@ fn close_direct_archive_segment(
         );
 
         let mp4_patch_start = Instant::now();
-        if direct_archive_video_timeline_repair_needed(&segment.max_sample_durations) {
+        if segment.video_timeline_repair_observed {
+            shared
+                .stats
+                .direct_video_timeline_repair_signals
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        let (repair_mode, _) = direct_archive_effective_video_timeline_repair_mode(
+            config.direct_video_timeline_repair_mode_override,
+        );
+        if direct_archive_video_timeline_repair_needed(
+            repair_mode,
+            &segment.max_sample_durations,
+            segment.video_timeline_repair_observed,
+        ) {
+            shared
+                .stats
+                .direct_video_timeline_repair_runs
+                .fetch_add(1, Ordering::Relaxed);
+            let video_patch_start = Instant::now();
             patch_direct_archive_video_timeline_inner(
                 &segment.target.tmp_path,
                 &segment.max_sample_durations,
                 segment.duration_seconds,
                 false,
             )?;
+            add_elapsed_ns(
+                &shared.stats.direct_video_timeline_patch_ns,
+                video_patch_start,
+            );
+        } else if direct_archive_video_timeline_has_caps(&segment.max_sample_durations) {
+            shared
+                .stats
+                .direct_video_timeline_repair_skipped
+                .fetch_add(1, Ordering::Relaxed);
         }
+        let continuous_patch_start = Instant::now();
         mp4_info = patch_direct_archive_continuous_timeline_inner(
             &segment.target.tmp_path,
             timeline_state,
             false,
         )?;
+        add_elapsed_ns(
+            &shared.stats.direct_continuous_timeline_patch_ns,
+            continuous_patch_start,
+        );
         add_elapsed_ns(&shared.stats.direct_mp4_patch_ns, mp4_patch_start);
 
         if config.output_mode.archive_temp_only() {
@@ -8193,8 +8406,22 @@ fn should_discard_direct_archive_segment(shared: &SharedState) -> bool {
     shared.stop.load(Ordering::Relaxed) || input_watchdog_aborted(shared)
 }
 
-fn direct_archive_video_timeline_repair_needed(max_sample_durations: &[Option<i64>]) -> bool {
+fn direct_archive_video_timeline_has_caps(max_sample_durations: &[Option<i64>]) -> bool {
     max_sample_durations.iter().any(Option::is_some)
+}
+
+fn direct_archive_video_timeline_repair_needed(
+    mode: DirectArchiveVideoTimelineRepairMode,
+    max_sample_durations: &[Option<i64>],
+    repair_observed: bool,
+) -> bool {
+    let has_caps = direct_archive_video_timeline_has_caps(max_sample_durations);
+
+    match mode {
+        DirectArchiveVideoTimelineRepairMode::Always => has_caps,
+        DirectArchiveVideoTimelineRepairMode::Off => false,
+        DirectArchiveVideoTimelineRepairMode::Auto => has_caps && repair_observed,
+    }
 }
 
 fn native_io_gateway_archive_commit_bytes() -> usize {
@@ -11116,10 +11343,11 @@ fn force_monotonic_direct_archive_timestamps(
     state: &mut TimestampState,
     previous_dts: Option<i64>,
     max_duration: Option<i64>,
-) {
+) -> bool {
     let Some(mut dts) = packet.dts() else {
-        return;
+        return false;
     };
+    let mut repaired = false;
 
     // The MP4 muxer can derive sample duration from neighboring DTS values,
     // so a bad video duration must also limit the forward-gap clamp. Otherwise
@@ -11127,6 +11355,7 @@ fn force_monotonic_direct_archive_timestamps(
     let duration_step = cap_duration(timestamp_duration_step(packet, state), max_duration);
     if packet.duration() != duration_step {
         packet.set_duration(duration_step);
+        repaired = true;
     }
 
     if let Some(previous_dts) = previous_dts {
@@ -11135,6 +11364,7 @@ fn force_monotonic_direct_archive_timestamps(
             let delta = adjusted_dts.saturating_sub(dts);
             dts = adjusted_dts;
             packet.set_dts(Some(dts));
+            repaired = true;
 
             let adjusted_pts = packet
                 .pts()
@@ -11146,6 +11376,7 @@ fn force_monotonic_direct_archive_timestamps(
             let delta = dts.saturating_sub(adjusted_dts);
             dts = adjusted_dts;
             packet.set_dts(Some(dts));
+            repaired = true;
 
             let adjusted_pts = packet
                 .pts()
@@ -11155,11 +11386,13 @@ fn force_monotonic_direct_archive_timestamps(
         }
     } else if packet.pts().is_none() {
         packet.set_pts(Some(dts));
+        repaired = true;
     }
 
     if let Some(pts) = packet.pts() {
         if pts < dts {
             packet.set_pts(Some(dts));
+            repaired = true;
         }
     }
 
@@ -11167,6 +11400,8 @@ fn force_monotonic_direct_archive_timestamps(
     if duration_step > 0 {
         state.last_duration = Some(duration_step);
     }
+
+    repaired
 }
 
 fn direct_archive_forward_gap_too_large(dts: i64, previous_dts: i64, duration_step: i64) -> bool {
@@ -14016,6 +14251,78 @@ mod tests {
     }
 
     #[test]
+    fn direct_archive_video_timeline_repair_mode_controls_patch_pass() {
+        let caps = [None, Some(90_000)];
+        let no_caps = [None, None];
+
+        assert_eq!(
+            direct_archive_video_timeline_repair_mode_from_value(Some("always")),
+            DirectArchiveVideoTimelineRepairMode::Always
+        );
+        assert_eq!(
+            direct_archive_video_timeline_repair_mode_from_value(Some("off")),
+            DirectArchiveVideoTimelineRepairMode::Off
+        );
+        assert_eq!(
+            direct_archive_video_timeline_repair_mode_from_value(Some("unknown")),
+            DirectArchiveVideoTimelineRepairMode::Auto
+        );
+        assert_eq!(
+            direct_archive_video_timeline_repair_mode_override_from_value(Some("default")),
+            None
+        );
+        assert_eq!(
+            direct_archive_video_timeline_repair_mode_override_from_value(Some("global")),
+            None
+        );
+        assert_eq!(
+            direct_archive_video_timeline_repair_mode_override_from_value(Some("always")),
+            Some(DirectArchiveVideoTimelineRepairMode::Always)
+        );
+        assert_eq!(
+            direct_archive_video_timeline_repair_mode_override_from_value(Some("off")),
+            Some(DirectArchiveVideoTimelineRepairMode::Off)
+        );
+        direct_archive_store_video_timeline_repair_mode(DirectArchiveVideoTimelineRepairMode::Off);
+        assert_eq!(
+            direct_archive_effective_video_timeline_repair_mode(None),
+            (DirectArchiveVideoTimelineRepairMode::Off, "global")
+        );
+        assert_eq!(
+            direct_archive_effective_video_timeline_repair_mode(Some(
+                DirectArchiveVideoTimelineRepairMode::Always
+            )),
+            (DirectArchiveVideoTimelineRepairMode::Always, "stream")
+        );
+        direct_archive_store_video_timeline_repair_mode(DirectArchiveVideoTimelineRepairMode::Auto);
+        assert!(!direct_archive_video_timeline_repair_needed(
+            DirectArchiveVideoTimelineRepairMode::Auto,
+            &caps,
+            false
+        ));
+        assert!(direct_archive_video_timeline_repair_needed(
+            DirectArchiveVideoTimelineRepairMode::Auto,
+            &caps,
+            true
+        ));
+        assert!(direct_archive_video_timeline_repair_needed(
+            DirectArchiveVideoTimelineRepairMode::Always,
+            &caps,
+            false
+        ));
+        assert!(!direct_archive_video_timeline_repair_needed(
+            DirectArchiveVideoTimelineRepairMode::Off,
+            &caps,
+            true
+        ));
+        assert!(!direct_archive_video_timeline_repair_needed(
+            DirectArchiveVideoTimelineRepairMode::Always,
+            &no_caps,
+            true
+        ));
+    }
+
+    #[test]
     fn direct_archive_sane_duration_rejects_short_hls_freeze_gaps() {
         assert_eq!(
             sane_duration_with_max_multiplier(
@@ -15942,6 +16249,7 @@ mod tests {
             input_options_snapshot: Vec::new(),
             copy_audio: false,
             audio_codec: AudioCodecMode::Copy,
+            direct_video_timeline_repair_mode_override: None,
             output_mode: IngestOutputMode::HlsFmp4Fragments,
             target_request_pid: None,
             commit_event_pid: None,

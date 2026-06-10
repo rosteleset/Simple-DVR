@@ -149,6 +149,12 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "ingestAvgInputReadCallsPerSecond",
                  "ingestAvgInputReadCpuMsPerSecond",
                  "ingestAvgDirectMp4PatchMsPerSecond",
+                 "ingestAvgDirectTfdtPatchMsPerSecond",
+                 "ingestAvgDirectVideoTimelinePatchMsPerSecond",
+                 "ingestAvgDirectContinuousTimelinePatchMsPerSecond",
+                 "ingestAvgDirectVideoTimelineRepairRunsPerSecond",
+                 "ingestAvgDirectVideoTimelineRepairSkippedPerSecond",
+                 "ingestAvgDirectVideoTimelineRepairSignalsPerSecond",
                  "ingestAvgDirectMuxFastMultiStreamMsPerSecond",
                  "ingestAvgDirectMuxFastMultiStreamCpuMsPerSecond",
                  "ingestAvgDirectMuxFastMultiStreamSelfMsPerSecond",
@@ -580,6 +586,18 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingest_avg_ms_per_second(ingest_profile, :totalDirectWriteTrailerMsPerSecond),
       ingestAvgDirectMp4PatchMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectMp4PatchMsPerSecond),
+      ingestAvgDirectTfdtPatchMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectTfdtPatchMsPerSecond),
+      ingestAvgDirectVideoTimelinePatchMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectVideoTimelinePatchMsPerSecond),
+      ingestAvgDirectContinuousTimelinePatchMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectContinuousTimelinePatchMsPerSecond),
+      ingestAvgDirectVideoTimelineRepairRunsPerSecond:
+        ingest_avg_per_stream(ingest_profile, :totalDirectVideoTimelineRepairRunsPerSecond),
+      ingestAvgDirectVideoTimelineRepairSkippedPerSecond:
+        ingest_avg_per_stream(ingest_profile, :totalDirectVideoTimelineRepairSkippedPerSecond),
+      ingestAvgDirectVideoTimelineRepairSignalsPerSecond:
+        ingest_avg_per_stream(ingest_profile, :totalDirectVideoTimelineRepairSignalsPerSecond),
       ingestAvgDirectRenameMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectRenameMsPerSecond),
       memoryPercent: percent(map_value(memory, :usedBytes), map_value(memory, :totalBytes)),
@@ -1757,6 +1775,12 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingestAvgInputReadCallsPerSecond: nil,
         ingestAvgInputReadCpuMsPerSecond: nil,
         ingestAvgDirectMp4PatchMsPerSecond: nil,
+        ingestAvgDirectTfdtPatchMsPerSecond: nil,
+        ingestAvgDirectVideoTimelinePatchMsPerSecond: nil,
+        ingestAvgDirectContinuousTimelinePatchMsPerSecond: nil,
+        ingestAvgDirectVideoTimelineRepairRunsPerSecond: nil,
+        ingestAvgDirectVideoTimelineRepairSkippedPerSecond: nil,
+        ingestAvgDirectVideoTimelineRepairSignalsPerSecond: nil,
         ingestAvgDirectMuxFastMultiStreamMsPerSecond: nil,
         ingestAvgDirectMuxFastMultiStreamCpuMsPerSecond: nil,
         ingestAvgDirectMuxFastMultiStreamSelfMsPerSecond: nil,

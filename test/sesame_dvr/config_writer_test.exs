@@ -50,6 +50,7 @@ defmodule SesameDvr.Config.WriterTest do
           name: "cam1",
           source: "rtsp://example.invalid/stream",
           audio_codec: "aac",
+          direct_archive_video_timeline_repair_mode: "always",
           retention_days: "180m",
           timelapse_enabled: true,
           timelapse_frames_per_hour: 120,
@@ -82,6 +83,7 @@ defmodule SesameDvr.Config.WriterTest do
     assert encoded["webrtcUdpPortRange"] == "40000-40100"
     assert Enum.at(encoded["cameras"], 0)["ingestProducer"] == "ffmpeg_nif"
     assert Enum.at(encoded["cameras"], 0)["audioCodec"] == "aac"
+    assert Enum.at(encoded["cameras"], 0)["directArchiveVideoTimelineRepairMode"] == "always"
     assert Enum.at(encoded["cameras"], 0)["retentionDays"] == "180m"
     assert Enum.at(encoded["cameras"], 0)["timelapseEnabled"] == true
     assert Enum.at(encoded["cameras"], 0)["timelapseFramesPerHour"] == 120

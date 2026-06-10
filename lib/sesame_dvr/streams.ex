@@ -61,6 +61,7 @@ defmodule SesameDvr.Streams do
     timelapse_playback_fps: "timelapsePlaybackFps",
     disable_audio: "disableAudio",
     audio_codec: "audioCodec",
+    direct_archive_video_timeline_repair_mode: "directArchiveVideoTimelineRepairMode",
     ingest_producer: "ingestProducer",
     failover: "failover",
     auth_mode: "authMode",
@@ -150,6 +151,7 @@ defmodule SesameDvr.Streams do
     :enabled,
     :disable_audio,
     :audio_codec,
+    :direct_archive_video_timeline_repair_mode,
     :ingest_producer
   ]
 
@@ -725,6 +727,7 @@ defmodule SesameDvr.Streams do
       retentionDays: camera.retention_days,
       disableAudio: camera.disable_audio,
       audioCodec: camera.audio_codec,
+      directArchiveVideoTimelineRepairMode: camera.direct_archive_video_timeline_repair_mode,
       ingestProducer: camera.ingest_producer,
       effectiveIngestProducer: effective_ingest_producer(config, camera),
       failover: failover_status(camera),

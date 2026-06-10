@@ -78,6 +78,8 @@
     "audioCodecAac": "Транскодировать в AAC",
     "audioCodecCopy": "Копировать исходный",
     "audioCodecSetting": "Аудиокодек",
+    "mp4TimelineRepairDefault": "По глобальной настройке",
+    "mp4TimelineRepairMode": "MP4 timeline repair",
     "auto": "Авто",
     "auto10s": "Авто 10с",
     "autoScroll": "auto-scroll",

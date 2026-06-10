@@ -335,6 +335,15 @@
                       <option value="aac" data-i18n="audioCodecAac">Transcode to AAC</option>
                     </select>
                   </label>
+                  <label>
+                    <span data-i18n="mp4TimelineRepairMode">MP4 timeline repair</span>
+                    <select id="stream-direct-archive-video-timeline-repair-mode" name="directArchiveVideoTimelineRepairMode">
+                      <option value="" data-i18n="mp4TimelineRepairDefault">Default/global</option>
+                      <option value="auto">auto</option>
+                      <option value="always">always</option>
+                      <option value="off">off</option>
+                    </select>
+                  </label>
                 </div>
 
 	                <div class="checks">
@@ -731,6 +740,9 @@
                     <span class="legend-item is-ingest-stage-direct">write</span>
                     <span class="legend-item is-ingest-stage-rtc">trailer</span>
                     <span class="legend-item is-ingest-stage-patch">patch</span>
+                    <span class="legend-item is-ingest-stage-patch">tfdt</span>
+                    <span class="legend-item is-ingest-stage-patch">video patch</span>
+                    <span class="legend-item is-ingest-stage-patch">timeline</span>
                     <span class="legend-item is-ingest-stage-rename">rename</span>
                   </div>
                   <div class="chart-note" id="history-ingest-direct-note">-</div>

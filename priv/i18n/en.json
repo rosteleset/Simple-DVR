@@ -78,6 +78,8 @@
     "audioCodecAac": "Transcode to AAC",
     "audioCodecCopy": "Copy/source",
     "audioCodecSetting": "Audio codec",
+    "mp4TimelineRepairDefault": "Default/global",
+    "mp4TimelineRepairMode": "MP4 timeline repair",
     "auto": "Auto",
     "auto10s": "Auto 10s",
     "autoScroll": "auto-scroll",

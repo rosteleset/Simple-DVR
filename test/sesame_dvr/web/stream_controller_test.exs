@@ -757,6 +757,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
           "archiveEnabled" => false,
           "retentionDays" => "6h",
           "ingestProducer" => "ffmpeg_nif",
+          "directArchiveVideoTimelineRepairMode" => "always",
           "authMode" => "static",
           "authToken" => "stream-secret"
         })
@@ -775,6 +776,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "supervisorRunning" => false,
              "ingestProducer" => "ffmpeg_nif",
              "effectiveIngestProducer" => "ffmpeg_nif",
+             "directArchiveVideoTimelineRepairMode" => "always",
              "authMode" => "static",
              "authToken" => "stream-secret"
            } =
@@ -785,6 +787,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert added.archive_enabled == false
     assert added.retention_days == "6h"
     assert added.ingest_producer == "ffmpeg_nif"
+    assert added.direct_archive_video_timeline_repair_mode == "always"
     assert added.auth_mode == "static"
     assert added.auth_token == "stream-secret"
 
@@ -799,6 +802,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
           "retentionDays" => "180m",
           "rtmpPushUrl" => "rtmp://127.0.0.1/live/#{name}",
           "ingestProducer" => nil,
+          "directArchiveVideoTimelineRepairMode" => nil,
           "authMode" => "authBackend",
           "authToken" => nil
         })
@@ -817,6 +821,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "retentionDays" => "180m",
              "ingestProducer" => nil,
              "effectiveIngestProducer" => "ffmpeg_nif",
+             "directArchiveVideoTimelineRepairMode" => nil,
              "authMode" => "authBackend",
              "authToken" => nil
            } = updated_body
@@ -832,6 +837,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert updated.archive_enabled == true
     assert updated.retention_days == "180m"
     assert updated.ingest_producer == nil
+    assert updated.direct_archive_video_timeline_repair_mode == nil
     assert updated.auth_mode == "authBackend"
     assert updated.auth_token == nil
 
@@ -1558,6 +1564,25 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert conn.status == 422
     assert %{"error" => "invalid_stream", "reason" => reason} = Jason.decode!(conn.resp_body)
     assert reason =~ "invalid_retention_days"
+  end
+
+  test "rejects invalid per-stream MP4 timeline repair mode" do
+    conn =
+      conn(
+        :post,
+        "/api/streams",
+        Jason.encode!(%{
+          "name" => "bad_mp4_timeline_repair",
+          "source" => "rtsp://example.invalid/stream",
+          "directArchiveVideoTimelineRepairMode" => "sometimes"
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 422
+    assert %{"error" => "invalid_stream", "reason" => reason} = Jason.decode!(conn.resp_body)
+    assert reason =~ "invalid_direct_archive_video_timeline_repair_mode"
   end
 
   test "rejects stream retention above license limit", %{camera: camera} do

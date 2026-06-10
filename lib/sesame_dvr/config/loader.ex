@@ -174,6 +174,8 @@ defmodule SesameDvr.Config.Loader do
              {:ok, auth_mode} <- auth_mode_value(raw),
              {:ok, ingest_producer} <- optional_ingest_producer(raw, "ingestProducer"),
              {:ok, audio_codec} <- optional_audio_codec(raw),
+             {:ok, direct_archive_video_timeline_repair_mode} <-
+               optional_direct_archive_video_timeline_repair_mode(raw),
              {:ok, failover} <- failover_value(raw, name, boolean_value(raw, "enabled", true)),
              :ok <- validate_source_value(source_type, raw_source),
              {:ok, push} <- push_value(raw, source_type) do
@@ -199,6 +201,7 @@ defmodule SesameDvr.Config.Loader do
              timelapse_playback_fps: timelapse_playback_fps,
              disable_audio: Map.get(raw, "disableAudio", false) == true,
              audio_codec: audio_codec,
+             direct_archive_video_timeline_repair_mode: direct_archive_video_timeline_repair_mode,
              ingest_producer: ingest_producer,
              failover: failover,
              auth_mode: auth_mode,
@@ -1144,6 +1147,32 @@ defmodule SesameDvr.Config.Loader do
       "passthrough" -> {:ok, "copy"}
       "aac" -> {:ok, "aac"}
       _other -> {:error, :invalid_audio_codec}
+    end
+  end
+
+  defp optional_direct_archive_video_timeline_repair_mode(raw) do
+    raw
+    |> optional_string("directArchiveVideoTimelineRepairMode")
+    |> normalize_optional_direct_archive_video_timeline_repair_mode()
+  end
+
+  defp normalize_optional_direct_archive_video_timeline_repair_mode(nil), do: {:ok, nil}
+
+  defp normalize_optional_direct_archive_video_timeline_repair_mode(value) do
+    case value |> String.trim() |> String.downcase() |> String.replace(~r/[\s_-]+/, "") do
+      "" -> {:ok, nil}
+      "default" -> {:ok, nil}
+      "global" -> {:ok, nil}
+      "auto" -> {:ok, "auto"}
+      "always" -> {:ok, "always"}
+      "on" -> {:ok, "always"}
+      "true" -> {:ok, "always"}
+      "1" -> {:ok, "always"}
+      "off" -> {:ok, "off"}
+      "false" -> {:ok, "off"}
+      "0" -> {:ok, "off"}
+      "disabled" -> {:ok, "off"}
+      _other -> {:error, :invalid_direct_archive_video_timeline_repair_mode}
     end
   end
 

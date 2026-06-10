@@ -707,7 +707,8 @@ defmodule SesameDvr.Config.LoaderTest do
             "timelapseRetentionDays" => "6h",
             "timelapsePlaybackFps" => 30,
             "disableAudio" => true,
-            "audioCodec" => "aac"
+            "audioCodec" => "aac",
+            "directArchiveVideoTimelineRepairMode" => "off"
           },
           %{
             "name" => "cam2",
@@ -791,6 +792,7 @@ defmodule SesameDvr.Config.LoaderTest do
     assert Enum.at(config.cameras, 0).timelapse_playback_fps == 30
     assert Enum.at(config.cameras, 0).disable_audio == true
     assert Enum.at(config.cameras, 0).audio_codec == "aac"
+    assert Enum.at(config.cameras, 0).direct_archive_video_timeline_repair_mode == "off"
     assert Enum.at(config.cameras, 1).enabled == false
     assert Enum.at(config.cameras, 1).archive_enabled == false
     assert Enum.at(config.cameras, 1).retention_days == "6h"

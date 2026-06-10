@@ -5074,12 +5074,10 @@
         ["tfdt", "directTfdtPatchMsPerSecond"],
         ["videoPatch", "directVideoTimelinePatchMsPerSecond"],
         ["timelinePatch", "directContinuousTimelinePatchMsPerSecond"],
-        ["repairRun", "directVideoTimelineRepairRunsPerSecond"],
-        ["repairSkip", "directVideoTimelineRepairSkippedPerSecond"],
-        ["repairSignal", "directVideoTimelineRepairSignalsPerSecond"],
         ["rename", "directRenameMsPerSecond"]
       ], row),
       directWriteIoText(row),
+      directVideoTimelineRepairText(row),
       directMuxModeText(row),
       archiveModeText(row),
       ingestInputText(row)
@@ -5185,6 +5183,22 @@
     if (cpuMsPerSecond != null && cpuMsPerSecond > 0) parts.push(`cpu ${formatMsPerSecond(cpuMsPerSecond)}`);
     if (cpuRatio != null) parts.push(`cpu/wall ${formatPercent(cpuRatio * 100)}`);
     if (cpuProfileStreams != null && cpuProfileStreams > 0) parts.push(`${formatCount(cpuProfileStreams)} cpu-profiled`);
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function directVideoTimelineRepairText(row) {
+    const parts = [];
+    const mode = row && row.directVideoTimelineRepairMode;
+    const source = row && row.directVideoTimelineRepairModeSource;
+    const runs = numberOrNull(row && row.directVideoTimelineRepairRunsPerSecond);
+    const skipped = numberOrNull(row && row.directVideoTimelineRepairSkippedPerSecond);
+    const signals = numberOrNull(row && row.directVideoTimelineRepairSignalsPerSecond);
+
+    if (mode) parts.push(`repair ${mode}${source ? `/${source}` : ""}`);
+    if (runs != null && runs > 0.01) parts.push(`run ${formatNumber(runs)}/s`);
+    if (skipped != null && skipped > 0.01) parts.push(`skip ${formatNumber(skipped)}/s`);
+    if (signals != null && signals > 0.01) parts.push(`signal ${formatNumber(signals)}/s`);
 
     return parts.length > 0 ? parts.join(" · ") : "-";
   }

@@ -213,6 +213,36 @@ defmodule SesameDvr.RuntimeTuningTest do
              field(snapshot, "runtimeDiagnostics", "debug_enabled")
   end
 
+  test "patches direct archive native repair mode through runtime tuning" do
+    assert {:ok, snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "directArchive" => %{
+                   "direct_archive_video_timeline_repair_mode" => "always"
+                 }
+               }
+             })
+
+    assert System.get_env("SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE") == "always"
+
+    assert %{value: "always", source: "runtime_env"} =
+             field(snapshot, "directArchive", "direct_archive_video_timeline_repair_mode")
+
+    assert {:error,
+            {:invalid_runtime_tuning_value, "directArchive",
+             "direct_archive_video_timeline_repair_mode"}} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "directArchive" => %{
+                   "direct_archive_video_timeline_repair_mode" => "sometimes"
+                 }
+               }
+             })
+
+    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
+    refute reset_snapshot.resetAvailable
+  end
+
   test "toggles background workers through runtime tuning" do
     if is_nil(Process.whereis(Scheduler)) do
       start_supervised!({Scheduler, []})
@@ -706,6 +736,9 @@ defmodule SesameDvr.RuntimeTuningTest do
                  "nativeIoGateway" => %{
                    "native_io_gateway_global_max_queued_bytes" => 268_435_456,
                    "native_io_gateway_volume_max_queued_bytes" => 33_554_432
+                 },
+                 "directArchive" => %{
+                   "direct_archive_video_timeline_repair_mode" => "off"
                  }
                }
              })
@@ -716,7 +749,9 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert "SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK" in result.startupConfig.writtenKeys
     assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_TTL_MS" in result.startupConfig.writtenKeys
     assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_ENABLED" in result.startupConfig.writtenKeys
+
     assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_RETENTION_HOURS" in result.startupConfig.writtenKeys
+
     assert "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS" in result.startupConfig.writtenKeys
 
     assert "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_VOLUMES_PER_TICK" in result.startupConfig.writtenKeys
@@ -732,6 +767,8 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES" in result.startupConfig.writtenKeys
 
     assert "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES" in result.startupConfig.writtenKeys
+
+    assert "SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE" in result.startupConfig.writtenKeys
 
     assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE" in result.startupConfig.removedKeys
 

@@ -587,15 +587,16 @@
     ingestProducer: document.getElementById("stream-ingest-producer"),
     authMode: document.getElementById("stream-auth-mode"),
     authToken: document.getElementById("stream-auth-token"),
-	    audioCodec: document.getElementById("stream-audio-codec"),
-	    enabled: document.getElementById("stream-enabled"),
-	    archiveEnabled: document.getElementById("stream-archive-enabled"),
-	    disableAudio: document.getElementById("stream-disable-audio"),
-	    timelapseEnabled: document.getElementById("stream-timelapse-enabled"),
-	    timelapsePanel: document.getElementById("stream-timelapse-panel"),
-	    timelapseFramesPerHour: document.getElementById("stream-timelapse-frames-per-hour"),
-	    timelapseRetention: document.getElementById("stream-timelapse-retention"),
-	    timelapsePlaybackFps: document.getElementById("stream-timelapse-playback-fps"),
+    audioCodec: document.getElementById("stream-audio-codec"),
+    directArchiveVideoTimelineRepairMode: document.getElementById("stream-direct-archive-video-timeline-repair-mode"),
+    enabled: document.getElementById("stream-enabled"),
+    archiveEnabled: document.getElementById("stream-archive-enabled"),
+    disableAudio: document.getElementById("stream-disable-audio"),
+    timelapseEnabled: document.getElementById("stream-timelapse-enabled"),
+    timelapsePanel: document.getElementById("stream-timelapse-panel"),
+    timelapseFramesPerHour: document.getElementById("stream-timelapse-frames-per-hour"),
+    timelapseRetention: document.getElementById("stream-timelapse-retention"),
+    timelapsePlaybackFps: document.getElementById("stream-timelapse-playback-fps"),
     failoverPanel: document.getElementById("stream-failover-panel"),
     failoverState: document.getElementById("stream-failover-state"),
     failoverMode: document.getElementById("stream-failover-mode"),
@@ -6854,15 +6855,21 @@
     if (els.ingestProducer) els.ingestProducer.value = stream ? stream.ingestProducer || "" : "";
     els.authMode.value = stream ? stream.authMode || "none" : "none";
     els.authToken.value = stream ? stream.authToken || "" : "";
-	    if (els.audioCodec) els.audioCodec.value = stream ? stream.audioCodec || "" : "";
-	    els.enabled.checked = stream ? Boolean(stream.enabled) : true;
-	    if (els.archiveEnabled) {
-	      els.archiveEnabled.checked = stream ? stream.archiveEnabled !== false : !sourceTypeIsImage();
-	    }
-	    els.disableAudio.checked = stream ? Boolean(stream.disableAudio) : false;
-	    if (els.timelapseEnabled) {
-	      els.timelapseEnabled.checked = stream ? stream.timelapseEnabled === true : false;
-	    }
+    if (els.audioCodec) els.audioCodec.value = stream ? stream.audioCodec || "" : "";
+    if (els.directArchiveVideoTimelineRepairMode) {
+      els.directArchiveVideoTimelineRepairMode.value =
+        stream && stream.directArchiveVideoTimelineRepairMode
+          ? stream.directArchiveVideoTimelineRepairMode
+          : "";
+    }
+    els.enabled.checked = stream ? Boolean(stream.enabled) : true;
+    if (els.archiveEnabled) {
+      els.archiveEnabled.checked = stream ? stream.archiveEnabled !== false : !sourceTypeIsImage();
+    }
+    els.disableAudio.checked = stream ? Boolean(stream.disableAudio) : false;
+    if (els.timelapseEnabled) {
+      els.timelapseEnabled.checked = stream ? stream.timelapseEnabled === true : false;
+    }
 	    if (els.timelapseFramesPerHour) {
 	      els.timelapseFramesPerHour.value = stream && stream.timelapseFramesPerHour ? stream.timelapseFramesPerHour : 60;
 	    }
@@ -6945,6 +6952,7 @@
     els.source.disabled = push || image || multiBitrate;
     setControlContainerHidden(els.retention, multiBitrate);
     setControlContainerHidden(els.audioCodec, multiBitrate);
+    setControlContainerHidden(els.directArchiveVideoTimelineRepairMode, multiBitrate);
     setControlContainerHidden(els.disableAudio, multiBitrate);
     setControlContainerHidden(els.archiveEnabled, multiBitrate);
     if (push) {
@@ -7369,6 +7377,9 @@
       archiveEnabled: els.archiveEnabled ? els.archiveEnabled.checked : true,
       disableAudio: els.disableAudio.checked,
       audioCodec: els.audioCodec ? els.audioCodec.value || null : null,
+      directArchiveVideoTimelineRepairMode: els.directArchiveVideoTimelineRepairMode
+        ? els.directArchiveVideoTimelineRepairMode.value || null
+        : null,
       ingestProducer: null,
       authMode: els.authMode.value,
       authToken: els.authToken.value.trim() || null
@@ -13837,6 +13848,9 @@
         if (els.archiveEnabled && (sourceTypeIsImage() || sourceTypeIsMultiBitrateHls())) els.archiveEnabled.checked = false;
         if (els.disableAudio && sourceTypeIsMultiBitrateHls()) els.disableAudio.checked = false;
         if (els.audioCodec && sourceTypeIsMultiBitrateHls()) els.audioCodec.value = "";
+        if (els.directArchiveVideoTimelineRepairMode && sourceTypeIsMultiBitrateHls()) {
+          els.directArchiveVideoTimelineRepairMode.value = "";
+        }
         if (els.timelapseEnabled && !timelapseSupportedBySourceType()) els.timelapseEnabled.checked = false;
         updateSourceTypeUi(selectedStream());
         renderPushPanel(selectedStream());
@@ -13849,6 +13863,11 @@
       els.timelapseEnabled.addEventListener("change", () => {
         state.formDirty = true;
         updateTimelapseUi();
+      });
+    }
+    if (els.directArchiveVideoTimelineRepairMode) {
+      els.directArchiveVideoTimelineRepairMode.addEventListener("change", () => {
+        state.formDirty = true;
       });
     }
     if (els.failoverMode) {

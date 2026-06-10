@@ -200,6 +200,18 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
+  @direct_archive_fields [
+    %{
+      key: "direct_archive_video_timeline_repair_mode",
+      label: "Video timeline repair mode",
+      type: :enum,
+      values: ["auto", "always", "off"],
+      default: "auto",
+      env_name: "SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE",
+      apply: :env
+    }
+  ]
+
   @native_file_ops_fields [
     %{
       key: "native_file_ops_enabled",
@@ -1088,6 +1100,8 @@ defmodule SesameDvr.RuntimeTuning do
       "Вес удаления директорий через DeleteQueue в общем native gateway.",
     "nativeIoGateway.native_io_gateway_repair_background_weight" =>
       "Вес repair/background IO в общем native gateway.",
+    "directArchive.direct_archive_video_timeline_repair_mode" =>
+      "Управляет video timeline patch на закрытии direct archive segment. auto запускает patch только после обнаруженных timestamp/duration repairs; always запускает для video streams с duration cap; off отключает patch.",
     "nativeFileOps.native_file_ops_enabled" =>
       "Включает native backend для RawFileIO syscalls после получения DiskIoScheduler/NativeIoGateway permit: index writes, rename, unlink/rmdir и rm_rf batch. При выключении остаётся BEAM/raw-file fallback.",
     "diskIoScheduler.enabled" =>
@@ -1286,6 +1300,12 @@ defmodule SesameDvr.RuntimeTuning do
       fields: @native_io_gateway_fields
     },
     %{
+      id: "directArchive",
+      title: "Direct archive",
+      description: "Controls native direct archive fMP4 close and patch behavior.",
+      fields: @direct_archive_fields
+    },
+    %{
       id: "nativeFileOps",
       title: "Native file ops",
       description:
@@ -1363,6 +1383,8 @@ defmodule SesameDvr.RuntimeTuning do
     "debug" => "runtimeDiagnostics",
     "nativeIoGateway" => "nativeIoGateway",
     "native_io_gateway" => "nativeIoGateway",
+    "directArchive" => "directArchive",
+    "direct_archive" => "directArchive",
     "nativeFileOps" => "nativeFileOps",
     "native_file_ops" => "nativeFileOps",
     "retentionScheduler" => "retentionScheduler",
@@ -1429,6 +1451,7 @@ defmodule SesameDvr.RuntimeTuning do
 
     maybe_restore_scheduler_enabled_from_config(originals)
     apply_native_io_gateway_live_config()
+    apply_direct_archive_live_config()
     apply_native_file_ops_live_config()
     :persistent_term.erase(@originals_key)
 
@@ -1768,9 +1791,13 @@ defmodule SesameDvr.RuntimeTuning do
   defp apply_post_changes(changes) do
     if Enum.any?(changes, &(&1.section == "nativeIoGateway")) do
       apply_native_io_gateway_live_config()
-    else
-      :ok
     end
+
+    if Enum.any?(changes, &(&1.section == "directArchive")) do
+      apply_direct_archive_live_config()
+    end
+
+    :ok
   end
 
   defp apply_env_change(%{spec: spec, value: value}) do
@@ -1824,6 +1851,16 @@ defmodule SesameDvr.RuntimeTuning do
       {String.to_atom(spec.key), current_env_field_value(spec)}
     end)
     |> FFmpegIngest.configure_native_io_gateway()
+
+    :ok
+  end
+
+  defp apply_direct_archive_live_config do
+    @direct_archive_fields
+    |> Map.new(fn spec ->
+      {String.to_atom(spec.key), current_env_field_value(spec)}
+    end)
+    |> FFmpegIngest.configure_direct_archive()
 
     :ok
   end

@@ -124,6 +124,10 @@ defmodule SesameDvr.Config.Writer do
     |> put_optional("timelapseRetentionDays", camera.timelapse_retention_days)
     |> put_optional("timelapsePlaybackFps", camera.timelapse_playback_fps)
     |> put_optional("audioCodec", camera.audio_codec)
+    |> put_optional(
+      "directArchiveVideoTimelineRepairMode",
+      camera.direct_archive_video_timeline_repair_mode
+    )
     |> put_optional("ingestProducer", camera.ingest_producer)
     |> put_failover(camera.failover)
     |> put_optional("authMode", camera.auth_mode)
