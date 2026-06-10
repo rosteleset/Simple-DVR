@@ -28,6 +28,9 @@
     storageLoadedAt: 0,
     latestStatus: null,
     latestStatusError: null,
+    latestIngestProfile: null,
+    ingestProfileLoading: false,
+    ingestProfileRefreshId: 0,
     beamBreakdown: null,
     beamBreakdownLoading: false,
     beamBreakdownLoadedAt: 0,
@@ -256,14 +259,10 @@
       api("/api/storage/volumes", options).catch((error) => ({ storage: { error: error.message || String(error) } }))
     ]);
     applyUiFeatures(snapshot);
-    let ingestResponse = null;
     if (debugDiagnosticsEnabled(snapshot)) {
-      ingestResponse = await api("/api/system/ingest_profile?limit=50&cpu=cached&cpuSampleIntervalMs=10000", options).catch((error) => ({
-        ingestProfile: { error: error.message || String(error) }
-      }));
-    }
-    if (ingestResponse) {
-      snapshot.ingestProfile = ingestResponse.ingestProfile || ingestResponse;
+      if (state.latestIngestProfile) snapshot.ingestProfile = state.latestIngestProfile;
+    } else {
+      state.latestIngestProfile = null;
     }
     snapshot.storage = storageResponse && storageResponse.storage;
     state.latestStatus = snapshot;
@@ -274,6 +273,34 @@
     state.previous = snapshot;
     els.connectionStatus.textContent = tr("online", "online");
     els.updatedAt.textContent = formatDateTime(snapshot.collectedAt);
+    if (debugDiagnosticsEnabled(snapshot)) void loadIngestProfile(options);
+  }
+
+  async function loadIngestProfile(options = {}) {
+    if (!debugDiagnosticsEnabled(state.latestStatus) || state.ingestProfileLoading) return;
+
+    const refreshId = state.ingestProfileRefreshId + 1;
+    state.ingestProfileRefreshId = refreshId;
+    state.ingestProfileLoading = true;
+
+    try {
+      const ingestResponse = await api("/api/system/ingest_profile?limit=50&cpu=cached&cpuSampleIntervalMs=10000", options).catch((error) => ({
+        ingestProfile: { error: error.message || String(error) }
+      }));
+      if (options.signal && options.signal.aborted) return;
+      if (refreshId !== state.ingestProfileRefreshId) return;
+      if (!dashboardVisible() || state.dashboardMode !== "current") return;
+      if (!debugDiagnosticsEnabled(state.latestStatus)) return;
+
+      const ingestProfile = ingestResponse.ingestProfile || ingestResponse;
+      state.latestIngestProfile = ingestProfile;
+      if (state.latestStatus) state.latestStatus.ingestProfile = ingestProfile;
+      renderIngestProfile(ingestProfile);
+    } finally {
+      if (refreshId === state.ingestProfileRefreshId) {
+        state.ingestProfileLoading = false;
+      }
+    }
   }
 
   async function loadHistory(options = {}) {
@@ -580,8 +607,9 @@
     renderStorage(snapshot.storage || {});
     renderDiskIoScheduler(snapshot.diskIoScheduler || {});
     renderNativeIoGateway(snapshot.nativeIoGateway || {}, previous && previous.nativeIoGateway, elapsedSeconds(snapshot, previous));
-    if (debugDiagnosticsEnabled(snapshot) || snapshot.ingestProfile) {
-      renderIngestProfile(snapshot.ingestProfile || {});
+    const ingestProfile = snapshot.ingestProfile || (debugDiagnosticsEnabled(snapshot) ? state.latestIngestProfile : null);
+    if (ingestProfile) {
+      renderIngestProfile(ingestProfile);
     }
     renderNetwork(snapshot.network || {}, snapshot, previous);
     renderDisks(snapshot.disks || [], snapshot.archiveOrphans || null, snapshot.storage || state.storage || {});
