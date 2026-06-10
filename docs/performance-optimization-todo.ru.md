@@ -258,7 +258,11 @@ systemctl is-active irqbalance
     MP4-сегмента, чтобы несколько готовых сегментов не съедали весь data-write
     byte budget;
   - BEAM index lanes (`archive_index_hour`, camera/volume materializers,
-    `retention_index`) идут через `DiskIoScheduler` adapter в native gateway;
+    `retention_index`) идут через `DiskIoScheduler` adapter в native gateway.
+    Сам `DiskIoScheduler` теперь тоже не использует strict priority при выборе
+    следующей lane: он распределяет grants по lane weight и оставляет priority
+    только tie-breaker'ом. Это нужно, чтобы непрерывная high-priority BEAM lane
+    не скрывала materializer/delete work ещё до входа в `NativeIoGateway`;
   - retention `delete_file`/`delete_dir` lanes также должны брать native gateway
     permit через тот же adapter. Это не делает удаление native-реализацией:
     `rm`/`rm_rf` остаются прежними, но больше не обходят общий pressure gate.

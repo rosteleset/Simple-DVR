@@ -231,6 +231,7 @@ defmodule SesameDvr.DiskIoScheduler do
       waiters: [],
       active: %{},
       sequence: 0,
+      lane_grants: %{},
       lane_stats: %{},
       volume_stats: %{},
       rate_buckets: %{},
@@ -545,17 +546,43 @@ defmodule SesameDvr.DiskIoScheduler do
     state =
       state
       |> put_in([:active, waiter.request_ref], active)
+      |> record_lane_grant(waiter.lane)
       |> record_wait(waiter.lane, waiter.volume_key, wait_ms)
 
     {{:ok, token}, state}
+  end
+
+  defp record_lane_grant(state, lane) do
+    update_in(state.lane_grants, fn grants ->
+      Map.update(grants, lane, 1, &(&1 + 1))
+    end)
   end
 
   defp next_grantable_waiter(%{waiters: []}), do: nil
 
   defp next_grantable_waiter(state) do
     state.waiters
-    |> Enum.sort_by(fn waiter -> {lane_priority(state, waiter.lane), waiter.sequence} end)
-    |> Enum.find(&grantable?(state, &1))
+    |> Enum.filter(&grantable?(state, &1))
+    |> Enum.sort_by(&weighted_waiter_sort_key(state, &1))
+    |> List.first()
+  end
+
+  defp weighted_waiter_sort_key(state, waiter) do
+    config = lane_config(state, waiter.lane)
+
+    # DiskIoScheduler used to be strict-priority here. That made a constantly
+    # refilled high-priority lane hide lower-priority materializer/delete work
+    # before it even reached NativeIoGateway. Priority is now only a tie-breaker;
+    # the grant counter below gives each lane a share proportional to its weight.
+    {
+      weighted_lane_grant_score(state, waiter.lane, config.weight),
+      config.priority,
+      waiter.sequence
+    }
+  end
+
+  defp weighted_lane_grant_score(state, lane, weight) do
+    Map.get(state.lane_grants, lane, 0) / max(weight, 1)
   end
 
   defp grantable?(state, waiter) do
@@ -801,6 +828,7 @@ defmodule SesameDvr.DiskIoScheduler do
       |> Map.merge(%{
         lane: Atom.to_string(lane),
         priority: config.priority,
+        weight: config.weight,
         maxActive: public_limit(config.max_active),
         maxPerVolume: public_limit(config.max_per_volume),
         archivePressureMaxActive: public_limit(config.archive_pressure_max_active),
@@ -908,13 +936,12 @@ defmodule SesameDvr.DiskIoScheduler do
       lane,
       Map.merge(@unthrottled_pressure, %{
         priority: 1_000,
+        weight: priority_weight(1_000),
         max_active: :infinity,
         max_per_volume: :infinity
       })
     )
   end
-
-  defp lane_priority(state, lane), do: lane_config(state, lane).priority
 
   defp lane_configs(opts) do
     overrides = Keyword.get(opts, :lane_limits, %{})
@@ -948,6 +975,7 @@ defmodule SesameDvr.DiskIoScheduler do
           lane,
           Map.merge(@unthrottled_pressure, %{
             priority: 1_000,
+            weight: priority_weight(1_000),
             max_active: :infinity,
             max_per_volume: :infinity
           })
@@ -975,8 +1003,11 @@ defmodule SesameDvr.DiskIoScheduler do
   end
 
   defp normalize_lane_config(config) do
+    priority = normalize_int(Map.get(config, :priority), 1_000)
+
     %{
-      priority: normalize_int(Map.get(config, :priority), 1_000),
+      priority: priority,
+      weight: normalize_int(Map.get(config, :weight), priority_weight(priority)),
       max_active: normalize_limit(Map.get(config, :max_active)),
       max_per_volume: normalize_limit(Map.get(config, :max_per_volume)),
       archive_pressure_max_active: normalize_limit(Map.get(config, :archive_pressure_max_active)),
@@ -985,10 +1016,19 @@ defmodule SesameDvr.DiskIoScheduler do
     }
   end
 
+  defp priority_weight(priority) do
+    priority
+    |> normalize_int(1_000)
+    |> then(&(101 - &1))
+    |> max(1)
+  end
+
   defp env_lane_limits(lane) do
     prefix = "SESAME_DVR_DISK_IO_" <> (lane |> Atom.to_string() |> String.upcase())
 
     %{
+      priority: env_int(prefix <> "_PRIORITY", nil),
+      weight: env_int(prefix <> "_WEIGHT", nil),
       max_active: env_limit(prefix <> "_MAX_ACTIVE"),
       max_per_volume: env_limit(prefix <> "_MAX_PER_VOLUME"),
       archive_pressure_max_active: env_limit(prefix <> "_ARCHIVE_PRESSURE_MAX_ACTIVE"),

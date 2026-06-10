@@ -49,6 +49,21 @@ Runtime tuning нужен для аккуратной настройки жив�
 | `native_io_gateway_delete_dir_weight` | `1` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT` | Вес удаления директорий в общем gateway. |
 | `native_io_gateway_repair_background_weight` | `1` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT` | Вес repair/background IO в общем gateway. |
 
+## Disk IO Scheduler lanes
+
+`DiskIoScheduler` остаётся BEAM-side adapter'ом перед `NativeIoGateway` для index/materializer/delete/repair операций. Его `priority` больше не является strict ordering для очереди: scheduler выбирает следующий grantable waiter по weighted grant counter, а `priority` используется только как tie-breaker. Иначе непрерывная `archive_index_hour` или retention lane могла бы скрывать CameraIndex/VolumeIndex materializers ещё до того, как они попадут в общий native gateway.
+
+Для каждой lane можно задать start-up env:
+
+- `SESAME_DVR_DISK_IO_<LANE>_PRIORITY` - числовой priority/tie-breaker. Меньше число означает более высокий tie-break.
+- `SESAME_DVR_DISK_IO_<LANE>_WEIGHT` - явный вес обслуживания. Если не задан, вес выводится из priority как `max(101 - priority, 1)`.
+- `SESAME_DVR_DISK_IO_<LANE>_MAX_ACTIVE`
+- `SESAME_DVR_DISK_IO_<LANE>_MAX_PER_VOLUME`
+- `SESAME_DVR_DISK_IO_<LANE>_ARCHIVE_PRESSURE_MAX_ACTIVE`
+- `SESAME_DVR_DISK_IO_<LANE>_ARCHIVE_PRESSURE_MAX_PER_VOLUME`
+
+Пример lane name в env: `CAMERA_INDEX_MATERIALIZER`, `VOLUME_INDEX_MATERIALIZER`, `RETENTION_INDEX`, `DELETE_FILE`, `DELETE_DIR`. Runtime UI сейчас отдельно показывает только наиболее часто меняемые CameraIndex lane caps; остальные lane weights/caps можно фиксировать в env.
+
 ## Retention scheduler / cleaner
 
 Эта секция управляет планировщиком retention и логическим планированием удаления. Физическое удаление файлов выполняет отдельная `DeleteQueue`.

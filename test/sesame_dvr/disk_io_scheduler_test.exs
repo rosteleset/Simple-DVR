@@ -104,7 +104,7 @@ defmodule SesameDvr.DiskIoSchedulerTest do
     assert lane.maxRunMs >= 0
   end
 
-  test "higher priority lanes are granted first when an explicit shared limit frees" do
+  test "weighted lane dispatch lets lower priority work catch up" do
     parent = self()
     name = Module.concat(__MODULE__, "Scheduler#{System.unique_integer([:positive])}")
 
@@ -174,10 +174,10 @@ defmodule SesameDvr.DiskIoSchedulerTest do
 
     send(first.pid, :release_first)
     assert Task.await(first) == :first_done
-    assert_receive :high_started, 1_000
-    assert Task.await(high) == :high_done
     assert_receive :low_started, 1_000
     assert Task.await(low) == :low_done
+    assert_receive :high_started, 1_000
+    assert Task.await(high) == :high_done
   end
 
   test "same process can reenter the same lane and volume under one permit" do
