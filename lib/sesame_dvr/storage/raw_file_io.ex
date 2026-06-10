@@ -59,6 +59,18 @@ defmodule SesameDvr.Storage.RawFileIO do
     end)
   end
 
+  def pwrite(path, writes, opts \\ []) when is_binary(path) and is_list(writes) do
+    bytes =
+      Enum.reduce(writes, 0, fn
+        {_offset, payload}, acc -> acc + payload_bytes(payload)
+        _other, acc -> acc
+      end)
+
+    schedule_raw_io(path, opts, %{bytes: bytes, files: 1, ops: length(writes)}, fn ->
+      do_pwrite(path, writes)
+    end)
+  end
+
   def stat(path) when is_binary(path) do
     if function_exported?(:prim_file, :read_file_info, 2) do
       case :prim_file.read_file_info(path, time: :universal) do
@@ -118,6 +130,30 @@ defmodule SesameDvr.Storage.RawFileIO do
 
       result ->
         result
+    end
+  end
+
+  defp do_pwrite(path, writes) do
+    with {:ok, file} <- :file.open(path, [:read, :write, :raw, :binary]) do
+      result =
+        Enum.reduce_while(writes, :ok, fn
+          {offset, payload}, :ok when is_integer(offset) and offset >= 0 and is_binary(payload) ->
+            case :file.pwrite(file, offset, payload) do
+              :ok -> {:cont, :ok}
+              {:error, _reason} = error -> {:halt, error}
+            end
+
+          _other, :ok ->
+            {:halt, {:error, :bad_pwrite}}
+        end)
+
+      close_result = :file.close(file)
+
+      case {result, close_result} do
+        {:ok, :ok} -> :ok
+        {{:error, _reason} = error, _close_result} -> error
+        {:ok, {:error, _reason} = error} -> error
+      end
     end
   end
 

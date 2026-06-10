@@ -7,6 +7,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   alias SesameDvr.EventLogStore
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndexCache
+  alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.IndexNaming
@@ -78,6 +79,15 @@ defmodule SesameDvr.Storage.CameraIndex do
       |> Map.put(:camera, camera_name)
       |> Map.put_new(:updated_at_unix, System.system_time(:second))
 
+    if cidx_enabled?(opts) do
+      save_cidx_with_stats(volume, camera_name, index, opts)
+    else
+      save_term_with_stats(volume, camera_name, index, opts)
+    end
+  end
+
+  defp save_term_with_stats(%Volume{} = volume, camera_name, index, opts) do
+    writer_id = writer_id(volume, opts)
     index_path = path(volume, camera_name, writer_id: writer_id)
     tmp_path = RawFileIO.tmp_path(index_path)
 
@@ -113,6 +123,84 @@ defmodule SesameDvr.Storage.CameraIndex do
       :error ->
         _ = RawFileIO.rm(tmp_path, opts)
         :error
+    end
+  end
+
+  defp save_cidx_with_stats(%Volume{} = volume, camera_name, index, opts) do
+    writer_id = writer_id(volume, opts)
+    index_path = path(volume, camera_name, writer_id: writer_id)
+    cidx_path = CameraIndexCidx.path_for_term_path(index_path)
+
+    case CameraIndexCidx.rewrite(cidx_path, index, opts) do
+      {:ok, %{index: index, bytes: bytes, encode_ms: encode_ms, write_ms: write_ms}} ->
+        {:ok, cache_ms} =
+          timed_ok(fn ->
+            with :ok <- maybe_clear_reader_cache(opts) do
+              CameraIndexCache.put(index_path, {:ok, index}, opts)
+              CameraIndexCache.invalidate_dir(Path.dirname(index_path))
+              RecordingStatusCache.mark_dirty(camera_name)
+              :ok
+            end
+          end)
+
+        {:ok, index,
+         %{
+           camera_index_encode_last_ms: encode_ms,
+           camera_index_write_last_ms: write_ms,
+           camera_index_rename_last_ms: 0,
+           camera_index_cache_last_ms: cache_ms,
+           camera_index_write_bytes: bytes
+         }}
+
+      {:error, _reason} = error ->
+        error
+
+      :error ->
+        :error
+    end
+  end
+
+  defp persist_camera_index_with_stats(volume, camera_name, index, opts, changed_hour_keys) do
+    writer_id = writer_id(volume, opts)
+    index_path = path(volume, camera_name, writer_id: writer_id)
+    cidx_path = CameraIndexCidx.path_for_term_path(index_path)
+
+    if cidx_enabled?(opts) and File.regular?(cidx_path) do
+      case CameraIndexCidx.patch_hours(cidx_path, index, changed_hour_keys, opts) do
+        {:ok,
+         %{
+           index: index,
+           bytes: bytes,
+           encode_ms: encode_ms,
+           write_ms: write_ms
+         }} ->
+          {:ok, cache_ms} =
+            timed_ok(fn ->
+              with :ok <- maybe_clear_reader_cache(opts) do
+                CameraIndexCache.put(index_path, {:ok, index}, opts)
+                CameraIndexCache.invalidate_dir(Path.dirname(index_path))
+                RecordingStatusCache.mark_dirty(camera_name)
+                :ok
+              end
+            end)
+
+          {:ok, index,
+           %{
+             camera_index_encode_last_ms: encode_ms,
+             camera_index_write_last_ms: write_ms,
+             camera_index_rename_last_ms: 0,
+             camera_index_cache_last_ms: cache_ms,
+             camera_index_write_bytes: bytes
+           }}
+
+        {:error, _reason} = error ->
+          error
+
+        :error ->
+          :error
+      end
+    else
+      save_with_stats(volume, camera_name, index, opts)
     end
   end
 
@@ -436,10 +524,13 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   defp delete_index_path(index_path, opts) do
-    case RawFileIO.rm(index_path, opts) do
-      :ok -> :ok
-      {:error, :enoent} -> :ok
-      {:error, _reason} = error -> error
+    term_result = rm_optional(index_path, opts)
+    cidx_result = rm_optional(CameraIndexCidx.path_for_term_path(index_path), opts)
+
+    case {term_result, cidx_result} do
+      {{:error, _reason} = error, _other} -> error
+      {_other, {:error, _reason} = error} -> error
+      _ok -> :ok
     end
     |> tap(fn
       :ok ->
@@ -449,6 +540,14 @@ defmodule SesameDvr.Storage.CameraIndex do
       _error ->
         :ok
     end)
+  end
+
+  defp rm_optional(path, opts) do
+    case RawFileIO.rm(path, opts) do
+      :ok -> :ok
+      {:error, :enoent} -> :ok
+      {:error, _reason} = error -> error
+    end
   end
 
   def delete_camera(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
@@ -809,7 +908,7 @@ defmodule SesameDvr.Storage.CameraIndex do
       camera_index_build_last_ms: elapsed_ms(build_started_ms)
     }
 
-    case save_with_stats(volume, camera_name, index, opts) do
+    case persist_camera_index_with_stats(volume, camera_name, index, opts, update_hour_keys) do
       {:ok, index, save_stats} ->
         {:ok, index, stats |> Map.merge(save_stats) |> put_upsert_timing(started_ms)}
 
@@ -893,7 +992,9 @@ defmodule SesameDvr.Storage.CameraIndex do
       camera_index_build_last_ms: elapsed_ms(build_started_ms)
     }
 
-    case save_with_stats(volume, camera_name, index, opts) do
+    changed_hour_keys = MapSet.union(update_hour_keys, deleted_hour_keys)
+
+    case persist_camera_index_with_stats(volume, camera_name, index, opts, changed_hour_keys) do
       {:ok, index, save_stats} ->
         {:ok, index, stats |> Map.merge(save_stats) |> put_upsert_timing(started_ms)}
 
@@ -2061,10 +2162,21 @@ defmodule SesameDvr.Storage.CameraIndex do
       :camera_index_paths,
       camera_path,
       fn ->
-        camera_path
-        |> Path.join(".camera_index*.term")
-        |> Path.wildcard(match_dot: true)
-        |> Enum.filter(&camera_index_term_path?/1)
+        term_paths =
+          camera_path
+          |> Path.join(".camera_index*.term")
+          |> Path.wildcard(match_dot: true)
+          |> Enum.filter(&camera_index_term_path?/1)
+
+        cidx_paths =
+          camera_path
+          |> Path.join(".camera_index*.cidx")
+          |> Path.wildcard(match_dot: true)
+          |> Enum.map(&CameraIndexCidx.term_path_for_cidx_path/1)
+          |> Enum.filter(&camera_index_term_path?/1)
+
+        (term_paths ++ cidx_paths)
+        |> Enum.uniq()
         |> Enum.sort_by(&index_path_sort_key/1)
       end,
       opts
@@ -2111,12 +2223,7 @@ defmodule SesameDvr.Storage.CameraIndex do
            CameraIndexCache.get_or_load(
              index_path,
              fn ->
-               with {:ok, body} <- RawFileIO.read(index_path),
-                    {:ok, index} <- decode(body) do
-                 {:ok, index}
-               else
-                 _other -> :error
-               end
+               load_cidx_or_term_index_path(index_path, volume_id, camera_name, opts)
              end,
              opts
            ),
@@ -2132,6 +2239,38 @@ defmodule SesameDvr.Storage.CameraIndex do
        do: :ok
 
   defp validate(_index, _volume_id, _camera_name), do: :error
+
+  defp load_cidx_or_term_index_path(index_path, volume_id, camera_name, opts) do
+    cidx_path = CameraIndexCidx.path_for_term_path(index_path)
+    writer_id = writer_id_from_index_path(index_path)
+
+    if File.regular?(cidx_path) do
+      case CameraIndexCidx.load(cidx_path, volume_id, camera_name, writer_id, opts) do
+        {:ok, index} ->
+          {:ok, index}
+
+        :error ->
+          load_term_index_path(index_path)
+      end
+    else
+      load_term_index_path(index_path)
+    end
+  end
+
+  defp load_term_index_path(index_path) do
+    with {:ok, body} <- RawFileIO.read(index_path),
+         {:ok, index} <- decode(body) do
+      {:ok, index}
+    else
+      _other -> :error
+    end
+  end
+
+  defp cidx_enabled?(opts) do
+    Keyword.get_lazy(opts, :camera_index_cidx_enabled, fn ->
+      SesameDvr.RuntimeEnv.app_env_bool(:storage_camera_index_cidx_enabled, false)
+    end)
+  end
 
   defp writer_id(%Volume{} = volume, opts) do
     Keyword.get_lazy(opts, :writer_id, fn -> HourIndex.writer_id_for_volume(volume) end)

@@ -438,6 +438,103 @@ systemctl is-active irqbalance
   - non-prefix mutation пока остаётся full rewrite `.hidx`;
   - non-prefix tombstone records ещё не реализованы.
 
+План fixed-slot `CameraIndex`:
+
+- Проблема: текущий `.camera_index.<writer-id>.term` является snapshot-файлом.
+  Даже если `CameraIndexMaterializer` меняет один `HourSummary`, `CameraIndex`
+  пересобирает map `hours`, сериализует весь индекс, пишет tmp-файл и делает
+  rename. При постоянном ingest это превращает дешёвую материализацию
+  `HourIndex -> CameraIndex` в metadata rewrite amplification.
+- Наблюдение: durable `CameraIndex` по сути состоит из `CameraSummary` и
+  ограниченного retention window массива `HourSummary`. Горизонт заранее
+  известен из глубины архива потока, поэтому формат не обязан быть append-log.
+- Цель: заменить hot archive `CameraIndex` storage на fixed-slot бинарный
+  формат `.camera_index.<writer-id>.cidx`, где обновление одного часа стоит
+  `pwrite` одного fixed `HourSummary` block плюс patch маленького header/table,
+  а full rewrite нужен только при смене глубины архива, repair или migration.
+- Scope первого шага: только durable archive `CameraIndex`.
+  `VolumeIndex`, preview/timelapse indexes и legacy `.term` compatibility path
+  остаются.
+- Формат:
+  - файл `.camera_index.<writer-id>.cidx` рядом с legacy `.term`;
+  - два fixed header/superblock slot'а A/B с `magic`, `format_version`,
+    `generation`, `capacity`, `retention_hours`, `created_at_unix`,
+    `updated_at_unix`, `camera_summary`, `active_slot_count`,
+    table checksum и body checksum;
+  - table фиксированной длины на `capacity` entries. Entry хранит:
+    `state` (`empty`/`present`/`deleted`), `epoch_hour`, `block_index`,
+    `hour_generation`, `block_crc`, `from_unix_ms`, `to_unix_ms`,
+    `latest_segment_unix_ms`, `segment_count`, `bytes`,
+    `retention_pending`;
+  - после header slots идут `capacity` fixed `HourSummary` blocks;
+  - `hour_key`, `hour_path` и `index_file` не хранить строками в hot block:
+    `hour_key` восстанавливается из `epoch_hour`, `hour_path` из
+    `segments/<camera>/<hour_key>`, `index_file` из writer id;
+  - ranges хранить не как list, а как 1-second coverage bitmap на час
+    (`3600 bits = 450 bytes`), как в `.hidx`. На load список ranges
+    восстанавливается из bitmap;
+  - block payload хранится ручным fixed binary layout с `block_crc`, без
+    `term_to_binary`.
+- Slot allocation:
+  - `capacity = retention_hours + warm_tail + safety`, например
+    `retention_hours + 4` или `ceil(retention_hours * 1.1)`;
+  - capacity считается для каждого `{volume,camera}`, не делится на число
+    volumes, потому что каждый volume может иметь summary почти для каждого
+    часа retention horizon;
+  - table хранит явное соответствие `epoch_hour -> block_index`;
+  - если час уже есть в table, обновляется его block in-place;
+  - если час новый, берётся первый `empty` block, а если таких нет — первый
+    `deleted` block;
+  - если свободного block нет, это resize case: выполнить controlled full
+    rewrite с большим capacity или fallback `.term`.
+- Crash consistency:
+  - сначала `pwrite` изменённых `HourSummary` blocks;
+  - затем записать новый header в неактивный A/B slot;
+  - при чтении выбирать валидный header с максимальной `generation`;
+  - если header указывает на block с неверным crc, считать файл повреждённым и
+    fallback на legacy `.term` или rebuild по `HourIndex`.
+- Изменение глубины архива:
+  - `capacity` считается immutable свойством конкретного `.cidx`;
+  - если retention depth/archive depth изменился, один раз сделать full rewrite:
+    прочитать `.cidx` или fallback `.term`, отбросить часы вне нового окна,
+    построить новый fixed-slot layout, записать tmp `.cidx`, rename;
+  - после rewrite hot path снова работает patch/update blocks без resize.
+- Durable delete intents:
+  - при уменьшении глубины архива перед full rewrite записать durable intent
+    для часов, выпавших из нового окна, в volume-local journal, например
+    `.retention_delete_intents/<camera>/<hour>.term`;
+  - intent хранит `volume_id`, `camera`, `hour_key`, `hour_path`, `reason`,
+    `cutoff_unix_ms`, `created_at_unix_ms`, `camera_index_generation`;
+  - `Retention.Planner` читает эти intents как дополнительный source работы и
+    ставит удаление в обычную `DeleteQueue` через существующие budgets/priority;
+  - intent ack/delete выполняется только после успешного физического удаления,
+    чтобы аварийный перезапуск не терял pending deletions.
+- Read path:
+  - `CameraIndex.load/3` читает `.cidx`, если он есть и валиден, иначе fallback
+    на legacy `.term`;
+  - `CameraIndex.summary/3`/`VolumeIndexMaterializer` могут читать только header
+    без materialize full hours map;
+  - `recording_status` и playback path получают привычный `%{hours: ...}` после
+    reconstruct из blocks, поэтому внешний contract не меняется.
+- Write path:
+  - `CameraIndex.rebuild/save` при enabled flag пишет `.cidx` full layout;
+  - `CameraIndex.apply_hour_changes_with_stats` при enabled flag применяет
+    changed hours как patch: block writes + inactive header patch;
+  - при unsupported mutation/collision/corrupt state выполняется controlled
+    full rewrite, а не silent fallback с потерей данных.
+- Rollout:
+  1. Добавить `SesameDvr.Storage.CameraIndexCidx`: encode/decode header,
+     fixed blocks, bitmap ranges, full rewrite, patch changes, stats.
+  2. Включить read compatibility: `.cidx` preferred, `.term` fallback.
+  3. Перевести `CameraIndex.save/rebuild` на `.cidx` full rewrite за
+     `SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_ENABLED=1`.
+  4. Перевести `CameraIndex.apply_hour_changes_with_stats` на patch-update.
+  5. Добавить metrics: full rewrite ms/bytes, block patch ms/bytes,
+     header patch ms, load header/full ms, fallback/collision/corrupt counts.
+  6. Добавить Dashboard/API `cameraIndexCidx` stats и production A/B:
+     `camera_index_materializer run_ms`, `index_write HELD`, ingest CPU,
+     write latency, recording_status correctness.
+
 План H.265/HEVC WebRTC:
 
 - [x] `P1`: обновить Rust WebRTC stack до версии `webrtc-rs` с

@@ -1,0 +1,1206 @@
+defmodule SesameDvr.Storage.CameraIndexCidx do
+  @moduledoc false
+
+  import Bitwise
+
+  alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.IndexWriteBudget
+  alias SesameDvr.Storage.RawFileIO
+
+  @version 1
+  @extension ".cidx"
+  @term_extension ".term"
+  @header_size 65_536
+  @header_a_offset 0
+  @header_b_offset @header_size
+  @blocks_offset @header_size * 2
+  @block_size 1_024
+  @table_entry_size 64
+  @coverage_seconds 3_600
+  @coverage_bitmap_bytes div(@coverage_seconds, 8)
+  @nil_i64 -1
+  @default_retention_hours 72
+  @default_safety_hours 4
+  @state_empty 0
+  @state_present 1
+  @state_deleted 2
+  @header_magic <<"SESAME_CIDX_HDR1">>
+  @block_magic <<"SESAME_CIDX_BLK1">>
+  @header_prefix_bytes byte_size(@header_magic) + 2 + 2 + 8 + 4 + 4 + 4 + 8 + 8 + 8 +
+                         8 + 8 + 4 + 8 + 8 + 4 + 4 + 4 + 4
+  @block_body_bytes byte_size(@block_magic) + 2 + 1 + 1 + 8 + 8 + 8 + 8 + 8 + 4 + 8 +
+                      1 + 4 + @coverage_bitmap_bytes
+  @metrics_table __MODULE__.Metrics
+
+  def extension, do: @extension
+
+  def path_for_term_path(path) when is_binary(path) do
+    if String.ends_with?(path, @term_extension) do
+      String.replace_suffix(path, @term_extension, @extension)
+    else
+      path <> @extension
+    end
+  end
+
+  def term_path_for_cidx_path(path) when is_binary(path) do
+    if String.ends_with?(path, @extension) do
+      String.replace_suffix(path, @extension, @term_extension)
+    else
+      path
+    end
+  end
+
+  def stats do
+    table = ensure_metrics_table()
+
+    %{
+      rewrite: metric_op_stats(table, :rewrite),
+      patch: metric_op_stats(table, :patch),
+      load: metric_op_stats(table, :load),
+      fallbackRewriteCount: metric_value(table, :fallback_rewrite_count),
+      corruptCount: metric_value(table, :corrupt_count),
+      collisionCount: metric_value(table, :collision_count)
+    }
+  end
+
+  def reset_metrics do
+    true = :ets.delete_all_objects(ensure_metrics_table())
+    :ok
+  end
+
+  def rewrite(path, index, opts \\ []) when is_binary(path) and is_map(index) do
+    started_us = System.monotonic_time(:microsecond)
+
+    case encode_file(index, opts) do
+      {:ok, payload, encoded_index} ->
+        encode_ms = us_to_ms(elapsed_us(started_us))
+        write_started_us = System.monotonic_time(:microsecond)
+
+        with :ok <- IndexWriteBudget.charge(opts, :camera_index, byte_size(payload)),
+             :ok <- ensure_parent(path, opts),
+             :ok <- write_payload(path, payload, opts) do
+          write_ms = us_to_ms(elapsed_us(write_started_us))
+          metric_record(:rewrite, byte_size(payload), elapsed_us(started_us))
+
+          {:ok,
+           %{
+             index: encoded_index,
+             bytes: byte_size(payload),
+             encode_ms: encode_ms,
+             write_ms: write_ms
+           }}
+        end
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  def patch_hours(path, index, changed_hour_keys, opts \\ [])
+      when is_binary(path) and is_map(index) do
+    changed_hour_keys =
+      changed_hour_keys
+      |> normalize_hour_key_list()
+      |> Enum.filter(&is_binary/1)
+      |> MapSet.new()
+
+    if MapSet.size(changed_hour_keys) == 0 do
+      {:ok, %{index: index, bytes: 0, encode_ms: 0, write_ms: 0, patched_blocks: 0}}
+    else
+      started_us = System.monotonic_time(:microsecond)
+
+      case prepare_patch(path, index, changed_hour_keys, opts) do
+        {:ok, writes, patched_blocks, encoded_index} ->
+          encode_ms = us_to_ms(elapsed_us(started_us))
+          write_started_us = System.monotonic_time(:microsecond)
+
+          case RawFileIO.pwrite(path, writes, opts) do
+            :ok ->
+              write_ms = us_to_ms(elapsed_us(write_started_us))
+
+              bytes =
+                Enum.reduce(writes, 0, fn {_offset, payload}, acc -> acc + byte_size(payload) end)
+
+              metric_record(:patch, bytes, elapsed_us(started_us))
+
+              {:ok,
+               %{
+                 index: encoded_index,
+                 bytes: bytes,
+                 encode_ms: encode_ms,
+                 write_ms: write_ms,
+                 patched_blocks: patched_blocks
+               }}
+
+            {:error, _reason} = error ->
+              error
+          end
+
+        {:rewrite, {:ok, result}} ->
+          {:ok, Map.merge(%{write_ms: 0, patched_blocks: 0}, result)}
+
+        {:rewrite, {:error, _reason} = error} ->
+          error
+
+        {:rewrite, :error} ->
+          :error
+
+        {:error, _reason} = error ->
+          error
+      end
+    end
+  end
+
+  def load(path, volume_id, camera, writer_id, opts \\ [])
+      when is_binary(path) and is_binary(camera) do
+    metric_time(:load, 0, fn ->
+      with {:ok, body} <- RawFileIO.read(path),
+           {:ok, header} <- decode_header(body),
+           {:ok, index} <- decode_index(body, header, volume_id, camera, writer_id, opts) do
+        {:ok, index}
+      else
+        _other ->
+          metric_incr(:corrupt_count)
+          :error
+      end
+    end)
+  end
+
+  defp encode_file(index, opts) do
+    hours = normalize_hours(Map.get(index, :hours, %{}))
+    deleted_hours = deleted_hour_keys(index)
+
+    entries =
+      hours
+      |> Enum.map(fn {hour_key, placement} -> {:present, hour_key, placement} end)
+      |> Kernel.++(
+        deleted_hours
+        |> MapSet.difference(MapSet.new(Map.keys(hours)))
+        |> Enum.map(&{:deleted, &1, nil})
+      )
+      |> Enum.sort_by(fn {_state, hour_key, _placement} -> hour_key end)
+
+    capacity = capacity_for(entries, opts)
+
+    case assign_slots(entries, capacity) do
+      {:ok, table_entries, blocks} ->
+        header = header_from_index(index, table_entries, capacity, opts)
+        header = %{header | slot: 0}
+        payload = encode_header(header) <> empty_header() <> encode_blocks(blocks, capacity)
+        {:ok, payload, index_from_layout(index, header, table_entries, blocks)}
+
+      {:error, :capacity_collision} = error ->
+        metric_incr(:collision_count)
+        error
+    end
+  end
+
+  defp assign_slots(entries, capacity) do
+    if length(entries) > capacity do
+      {:error, :capacity_collision}
+    else
+      {table_entries, blocks, _slot} =
+        Enum.reduce(entries, {[], %{}, 0}, fn
+          {:present, hour_key, placement}, {table_entries, blocks, slot} ->
+            epoch_hour = epoch_hour_for_key(hour_key)
+            block = block_from_placement(hour_key, epoch_hour, placement)
+            table_entry = table_entry_from_block(@state_present, slot, block)
+            {[table_entry | table_entries], Map.put(blocks, slot, block), slot + 1}
+
+          {:deleted, hour_key, _placement}, {table_entries, blocks, slot} ->
+            epoch_hour = epoch_hour_for_key(hour_key)
+            table_entry = deleted_table_entry(epoch_hour, slot)
+            {[table_entry | table_entries], blocks, slot + 1}
+        end)
+
+      {:ok, Enum.reverse(table_entries), blocks}
+    end
+  end
+
+  defp decode_index(body, header, volume_id, camera, writer_id, _opts) do
+    block_limit = @blocks_offset + header.capacity * @block_size
+
+    if byte_size(body) < block_limit do
+      :error
+    else
+      with {:ok, table_entries} <- decode_table(header.table) do
+        decoded =
+          Enum.reduce_while(table_entries, {:ok, %{}, MapSet.new()}, fn
+            %{state: @state_present} = entry, {:ok, hours, deleted} ->
+              case decode_block(body, entry) do
+                {:ok, block} ->
+                  hour_key = hour_key_from_epoch_hour(block.epoch_hour)
+
+                  placement =
+                    placement_from_block(
+                      camera,
+                      writer_id,
+                      hour_key,
+                      block
+                    )
+
+                  {:cont, {:ok, Map.put(hours, hour_key, [placement]), deleted}}
+
+                :error ->
+                  {:halt, :error}
+              end
+
+            %{state: @state_deleted, epoch_hour: epoch_hour}, {:ok, hours, deleted} ->
+              {:cont, {:ok, hours, MapSet.put(deleted, hour_key_from_epoch_hour(epoch_hour))}}
+
+            _entry, acc ->
+              {:cont, acc}
+          end)
+
+        case decoded do
+          {:ok, hours, deleted} ->
+            index =
+              %{
+                version: 1,
+                volume_id: volume_id,
+                writer_id: writer_id,
+                camera: camera,
+                updated_at_unix: header.updated_at_unix,
+                hour_count: header.hour_count,
+                segment_count: header.segment_count,
+                bytes: header.bytes,
+                retention_pending_count: header.retention_pending_count,
+                from_unix_ms: nullable_i64(header.from_unix_ms),
+                to_unix_ms: nullable_i64(header.to_unix_ms),
+                latest_segment_unix_ms: nullable_i64(header.latest_segment_unix_ms),
+                generation: header.generation,
+                hours: hours
+              }
+              |> maybe_put_deleted_hours(deleted)
+              |> drop_nil_values()
+
+            {:ok, index}
+
+          :error ->
+            :error
+        end
+      end
+    end
+  end
+
+  defp prepare_patch(path, index, changed_hour_keys, opts) do
+    with {:ok, body} <- RawFileIO.read(path),
+         {:ok, header} <- decode_header(body),
+         {:ok, table_entries} <- decode_table(header.table),
+         {:ok, table_entries, blocks, patched_blocks} <-
+           patch_table_entries(table_entries, index, changed_hour_keys) do
+      index =
+        Map.put(
+          index,
+          :generation,
+          max(integer_value(Map.get(index, :generation), 0), header.generation + 1)
+        )
+
+      header =
+        index
+        |> header_from_index(table_entries, header.capacity, opts)
+        |> Map.put(:slot, next_slot(header.slot))
+
+      encoded_header = encode_header(header)
+
+      block_writes =
+        blocks
+        |> Enum.map(fn {slot, block} ->
+          {@blocks_offset + slot * @block_size, encode_block(block)}
+        end)
+
+      writes = block_writes ++ [{header_offset(header.slot), encoded_header}]
+      encoded_index = drop_nil_values(index)
+      {:ok, writes, patched_blocks, encoded_index}
+    else
+      _other ->
+        metric_incr(:fallback_rewrite_count)
+        {:rewrite, rewrite(path, index, opts)}
+    end
+  end
+
+  defp patch_table_entries(table_entries, index, changed_hour_keys) do
+    hours = normalize_hours(Map.get(index, :hours, %{}))
+    deleted = deleted_hour_keys(index)
+    by_slot = Map.new(table_entries, &{&1.block_index, &1})
+
+    Enum.reduce_while(changed_hour_keys, {:ok, by_slot, %{}, 0}, fn hour_key,
+                                                                    {:ok, by_slot, blocks,
+                                                                     patched_blocks} ->
+      epoch_hour = epoch_hour_for_key(hour_key)
+      existing_slot = slot_for_epoch(by_slot, epoch_hour)
+
+      cond do
+        placement = Map.get(hours, hour_key) ->
+          case existing_slot || reusable_slot(by_slot) do
+            nil ->
+              {:halt, {:error, :capacity_collision}}
+
+            slot ->
+              block = block_from_placement(hour_key, epoch_hour, placement)
+              table_entry = table_entry_from_block(@state_present, slot, block)
+
+              {:cont,
+               {:ok, Map.put(by_slot, slot, table_entry), Map.put(blocks, slot, block),
+                patched_blocks + 1}}
+          end
+
+        MapSet.member?(deleted, hour_key) ->
+          case existing_slot || reusable_slot(by_slot) do
+            nil ->
+              {:halt, {:error, :capacity_collision}}
+
+            slot ->
+              {:cont,
+               {:ok, Map.put(by_slot, slot, deleted_table_entry(epoch_hour, slot)), blocks,
+                patched_blocks}}
+          end
+
+        is_integer(existing_slot) ->
+          {:cont,
+           {:ok, Map.put(by_slot, existing_slot, empty_table_entry(existing_slot)), blocks,
+            patched_blocks}}
+
+        true ->
+          {:cont, {:ok, by_slot, blocks, patched_blocks}}
+      end
+    end)
+    |> case do
+      {:ok, by_slot, blocks, patched_blocks} ->
+        table_entries =
+          0..(map_size(by_slot) - 1)
+          |> Enum.map(&Map.get(by_slot, &1, empty_table_entry(&1)))
+
+        {:ok, table_entries, blocks, patched_blocks}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp slot_for_epoch(by_slot, epoch_hour) do
+    Enum.find_value(by_slot, fn
+      {slot, %{state: state, epoch_hour: ^epoch_hour}}
+      when state in [@state_present, @state_deleted] ->
+        slot
+
+      _other ->
+        nil
+    end)
+  end
+
+  defp reusable_slot(by_slot) do
+    sorted = Enum.sort_by(by_slot, fn {slot, _entry} -> slot end)
+
+    Enum.find_value(sorted, fn
+      {slot, %{state: @state_empty}} -> slot
+      _other -> nil
+    end) ||
+      Enum.find_value(sorted, fn
+        {slot, %{state: @state_deleted}} -> slot
+        _other -> nil
+      end)
+  end
+
+  defp normalize_hour_key_list(%MapSet{} = changed_hour_keys),
+    do: MapSet.to_list(changed_hour_keys)
+
+  defp normalize_hour_key_list(changed_hour_keys) when is_list(changed_hour_keys),
+    do: changed_hour_keys
+
+  defp normalize_hour_key_list(changed_hour_key), do: List.wrap(changed_hour_key)
+
+  defp header_from_index(index, table_entries, capacity, opts) do
+    present = Enum.filter(table_entries, &(&1.state == @state_present))
+
+    %{
+      slot: 0,
+      generation: integer_value(Map.get(index, :generation), generation_now()),
+      capacity: capacity,
+      retention_hours: retention_hours(opts),
+      block_size: @block_size,
+      created_at_unix: integer_value(Map.get(index, :created_at_unix), 0),
+      updated_at_unix:
+        integer_value(Map.get(index, :updated_at_unix), System.system_time(:second)),
+      from_unix_ms: optional_i64(min_present_value(present, :from_unix_ms)),
+      to_unix_ms: optional_i64(max_present_value(present, :to_unix_ms)),
+      latest_segment_unix_ms: optional_i64(max_present_value(present, :latest_segment_unix_ms)),
+      hour_count: length(present),
+      segment_count: sum_present_value(present, :segment_count),
+      bytes: sum_present_value(present, :bytes),
+      retention_pending_count: Enum.count(present, & &1.retention_pending),
+      flags: 0,
+      table: encode_table_entries(table_entries, capacity)
+    }
+  end
+
+  defp encode_header(header) do
+    table = Map.fetch!(header, :table)
+    table_bytes = byte_size(table)
+
+    body =
+      <<
+        @header_magic::binary,
+        @version::unsigned-big-integer-size(16),
+        Map.fetch!(header, :slot)::unsigned-big-integer-size(16),
+        Map.fetch!(header, :generation)::unsigned-big-integer-size(64),
+        Map.fetch!(header, :capacity)::unsigned-big-integer-size(32),
+        Map.fetch!(header, :retention_hours)::unsigned-big-integer-size(32),
+        Map.fetch!(header, :block_size)::unsigned-big-integer-size(32),
+        Map.fetch!(header, :created_at_unix)::signed-big-integer-size(64),
+        Map.fetch!(header, :updated_at_unix)::signed-big-integer-size(64),
+        Map.fetch!(header, :from_unix_ms)::signed-big-integer-size(64),
+        Map.fetch!(header, :to_unix_ms)::signed-big-integer-size(64),
+        Map.fetch!(header, :latest_segment_unix_ms)::signed-big-integer-size(64),
+        Map.fetch!(header, :hour_count)::unsigned-big-integer-size(32),
+        Map.fetch!(header, :segment_count)::unsigned-big-integer-size(64),
+        Map.fetch!(header, :bytes)::unsigned-big-integer-size(64),
+        Map.fetch!(header, :retention_pending_count)::unsigned-big-integer-size(32),
+        Map.fetch!(header, :flags)::unsigned-big-integer-size(32),
+        table_bytes::unsigned-big-integer-size(32),
+        :erlang.crc32(table)::unsigned-big-integer-size(32),
+        table::binary
+      >>
+
+    crc = :erlang.crc32(body)
+    payload = <<body::binary, crc::unsigned-big-integer-size(32)>>
+    padding = @header_size - byte_size(payload)
+
+    if padding >= 0 do
+      payload <> :binary.copy(<<0>>, padding)
+    else
+      raise ArgumentError, "CameraIndexCidx header is larger than #{@header_size} bytes"
+    end
+  end
+
+  defp empty_header, do: :binary.copy(<<0>>, @header_size)
+
+  defp decode_header(body) when byte_size(body) >= @blocks_offset do
+    body
+    |> decode_headers()
+    |> case do
+      [] -> :error
+      [header | _rest] -> {:ok, header}
+    end
+  end
+
+  defp decode_header(_body), do: :error
+
+  defp decode_headers(body) do
+    [@header_a_offset, @header_b_offset]
+    |> Enum.flat_map(fn offset ->
+      case decode_header_slot(binary_part(body, offset, @header_size)) do
+        {:ok, header} -> [header]
+        :error -> []
+      end
+    end)
+    |> Enum.sort_by(& &1.generation, :desc)
+  end
+
+  defp decode_header_slot(
+         <<
+           @header_magic::binary,
+           @version::unsigned-big-integer-size(16),
+           slot::unsigned-big-integer-size(16),
+           generation::unsigned-big-integer-size(64),
+           capacity::unsigned-big-integer-size(32),
+           retention_hours::unsigned-big-integer-size(32),
+           @block_size::unsigned-big-integer-size(32),
+           created_at_unix::signed-big-integer-size(64),
+           updated_at_unix::signed-big-integer-size(64),
+           from_unix_ms::signed-big-integer-size(64),
+           to_unix_ms::signed-big-integer-size(64),
+           latest_segment_unix_ms::signed-big-integer-size(64),
+           hour_count::unsigned-big-integer-size(32),
+           segment_count::unsigned-big-integer-size(64),
+           bytes::unsigned-big-integer-size(64),
+           retention_pending_count::unsigned-big-integer-size(32),
+           flags::unsigned-big-integer-size(32),
+           table_bytes::unsigned-big-integer-size(32),
+           table_crc::unsigned-big-integer-size(32),
+           rest::binary
+         >> = header
+       )
+       when slot in [0, 1] and capacity > 0 and
+              table_bytes == capacity * @table_entry_size and
+              byte_size(rest) >= table_bytes + 4 do
+    header_body_bytes = @header_prefix_bytes + table_bytes
+
+    <<table::binary-size(table_bytes), crc::unsigned-big-integer-size(32), _padding::binary>> =
+      rest
+
+    cond do
+      :erlang.crc32(table) != table_crc ->
+        :error
+
+      :erlang.crc32(binary_part(header, 0, header_body_bytes)) != crc ->
+        :error
+
+      true ->
+        {:ok,
+         %{
+           slot: slot,
+           generation: generation,
+           capacity: capacity,
+           retention_hours: retention_hours,
+           block_size: @block_size,
+           created_at_unix: created_at_unix,
+           updated_at_unix: updated_at_unix,
+           from_unix_ms: from_unix_ms,
+           to_unix_ms: to_unix_ms,
+           latest_segment_unix_ms: latest_segment_unix_ms,
+           hour_count: hour_count,
+           segment_count: segment_count,
+           bytes: bytes,
+           retention_pending_count: retention_pending_count,
+           flags: flags,
+           table: table
+         }}
+    end
+  end
+
+  defp decode_header_slot(_header), do: :error
+
+  defp encode_table_entries(entries, capacity) do
+    entries_by_slot = Map.new(entries, &{&1.block_index, &1})
+
+    0..(capacity - 1)
+    |> Enum.map(fn slot ->
+      entries_by_slot
+      |> Map.get(slot, empty_table_entry(slot))
+      |> encode_table_entry()
+    end)
+    |> IO.iodata_to_binary()
+  end
+
+  defp encode_table_entry(entry) do
+    <<
+      entry.state::unsigned-big-integer-size(8),
+      entry.block_index::unsigned-big-integer-size(32),
+      entry.epoch_hour::signed-big-integer-size(64),
+      entry.hour_generation::unsigned-big-integer-size(64),
+      entry.block_crc::unsigned-big-integer-size(32),
+      optional_i64(entry.from_unix_ms)::signed-big-integer-size(64),
+      optional_i64(entry.to_unix_ms)::signed-big-integer-size(64),
+      optional_i64(entry.latest_segment_unix_ms)::signed-big-integer-size(64),
+      entry.segment_count::unsigned-big-integer-size(32),
+      bool_u8(entry.retention_pending)::unsigned-big-integer-size(8),
+      entry.bytes::unsigned-big-integer-size(64),
+      0::unsigned-big-integer-size(16)
+    >>
+  end
+
+  defp decode_table(table) when rem(byte_size(table), @table_entry_size) == 0 do
+    table
+    |> decode_table_entries([])
+    |> then(&{:ok, &1})
+  end
+
+  defp decode_table(_table), do: :error
+
+  defp decode_table_entries(<<>>, acc), do: Enum.reverse(acc)
+
+  defp decode_table_entries(
+         <<
+           state::unsigned-big-integer-size(8),
+           block_index::unsigned-big-integer-size(32),
+           epoch_hour::signed-big-integer-size(64),
+           hour_generation::unsigned-big-integer-size(64),
+           block_crc::unsigned-big-integer-size(32),
+           from_unix_ms::signed-big-integer-size(64),
+           to_unix_ms::signed-big-integer-size(64),
+           latest_segment_unix_ms::signed-big-integer-size(64),
+           segment_count::unsigned-big-integer-size(32),
+           retention_pending::unsigned-big-integer-size(8),
+           bytes::unsigned-big-integer-size(64),
+           _padding::unsigned-big-integer-size(16),
+           rest::binary
+         >>,
+         acc
+       ) do
+    entry = %{
+      state: state,
+      block_index: block_index,
+      epoch_hour: epoch_hour,
+      hour_generation: hour_generation,
+      block_crc: block_crc,
+      from_unix_ms: nullable_i64(from_unix_ms),
+      to_unix_ms: nullable_i64(to_unix_ms),
+      latest_segment_unix_ms: nullable_i64(latest_segment_unix_ms),
+      segment_count: segment_count,
+      retention_pending: retention_pending != 0,
+      bytes: bytes
+    }
+
+    decode_table_entries(rest, [entry | acc])
+  end
+
+  defp encode_blocks(blocks, capacity) do
+    0..(capacity - 1)
+    |> Enum.map(fn slot ->
+      blocks
+      |> Map.get(slot)
+      |> encode_block()
+    end)
+    |> IO.iodata_to_binary()
+  end
+
+  defp encode_block(nil), do: empty_block()
+
+  defp encode_block(block) do
+    body =
+      <<
+        @block_magic::binary,
+        @version::unsigned-big-integer-size(16),
+        @state_present::unsigned-big-integer-size(8),
+        bool_u8(block.retention_pending)::unsigned-big-integer-size(8),
+        block.epoch_hour::signed-big-integer-size(64),
+        block.generation::unsigned-big-integer-size(64),
+        optional_i64(block.from_unix_ms)::signed-big-integer-size(64),
+        optional_i64(block.to_unix_ms)::signed-big-integer-size(64),
+        optional_i64(block.latest_segment_unix_ms)::signed-big-integer-size(64),
+        block.segment_count::unsigned-big-integer-size(32),
+        block.bytes::unsigned-big-integer-size(64),
+        0::unsigned-big-integer-size(8),
+        0::unsigned-big-integer-size(32),
+        block.coverage_bitmap::binary-size(@coverage_bitmap_bytes)
+      >>
+
+    crc = :erlang.crc32(body)
+    payload = <<body::binary, crc::unsigned-big-integer-size(32)>>
+    padding = @block_size - byte_size(payload)
+
+    if padding >= 0 do
+      payload <> :binary.copy(<<0>>, padding)
+    else
+      raise ArgumentError, "CameraIndexCidx block is larger than #{@block_size} bytes"
+    end
+  end
+
+  defp empty_block, do: :binary.copy(<<0>>, @block_size)
+
+  defp decode_block(body, %{block_index: block_index, block_crc: expected_crc})
+       when is_integer(block_index) and block_index >= 0 do
+    offset = @blocks_offset + block_index * @block_size
+
+    with true <- byte_size(body) >= offset + @block_size,
+         block <- binary_part(body, offset, @block_size),
+         {:ok, decoded, crc} <- decode_block_payload(block),
+         true <- expected_crc == 0 or expected_crc == crc do
+      {:ok, decoded}
+    else
+      _other -> :error
+    end
+  end
+
+  defp decode_block(_body, _entry), do: :error
+
+  defp decode_block_payload(
+         <<
+           @block_magic::binary,
+           @version::unsigned-big-integer-size(16),
+           @state_present::unsigned-big-integer-size(8),
+           retention_pending::unsigned-big-integer-size(8),
+           epoch_hour::signed-big-integer-size(64),
+           generation::unsigned-big-integer-size(64),
+           from_unix_ms::signed-big-integer-size(64),
+           to_unix_ms::signed-big-integer-size(64),
+           latest_segment_unix_ms::signed-big-integer-size(64),
+           segment_count::unsigned-big-integer-size(32),
+           bytes::unsigned-big-integer-size(64),
+           _reserved1::unsigned-big-integer-size(8),
+           _reserved2::unsigned-big-integer-size(32),
+           coverage_bitmap::binary-size(@coverage_bitmap_bytes),
+           crc::unsigned-big-integer-size(32),
+           _padding::binary
+         >> = block
+       ) do
+    body = binary_part(block, 0, @block_body_bytes)
+
+    if :erlang.crc32(body) == crc do
+      {:ok,
+       %{
+         epoch_hour: epoch_hour,
+         generation: generation,
+         from_unix_ms: nullable_i64(from_unix_ms),
+         to_unix_ms: nullable_i64(to_unix_ms),
+         latest_segment_unix_ms: nullable_i64(latest_segment_unix_ms),
+         segment_count: segment_count,
+         bytes: bytes,
+         retention_pending: retention_pending != 0,
+         coverage_bitmap: coverage_bitmap
+       }, crc}
+    else
+      :error
+    end
+  end
+
+  defp decode_block_payload(_block), do: :error
+
+  defp block_from_placement(hour_key, epoch_hour, placement) do
+    summary = Map.get(placement, :summary, %{})
+
+    %{
+      epoch_hour: epoch_hour,
+      generation: integer_value(Map.get(placement, :generation), 0),
+      from_unix_ms: Map.get(placement, :from_unix_ms) || Map.get(summary, :from_unix_ms),
+      to_unix_ms: Map.get(placement, :to_unix_ms) || Map.get(summary, :to_unix_ms),
+      latest_segment_unix_ms:
+        Map.get(placement, :latest_segment_unix_ms) || Map.get(summary, :to_unix_ms),
+      segment_count:
+        integer_value(Map.get(placement, :segment_count) || Map.get(summary, :count), 0),
+      bytes: integer_value(Map.get(placement, :bytes) || Map.get(summary, :bytes), 0),
+      retention_pending: Map.get(placement, :retention_pending) == true,
+      coverage_bitmap: coverage_bitmap_from_ranges(hour_key, Map.get(summary, :ranges, []))
+    }
+  end
+
+  defp table_entry_from_block(state, slot, block) do
+    encoded_block = encode_block(block)
+
+    %{
+      state: state,
+      block_index: slot,
+      epoch_hour: block.epoch_hour,
+      hour_generation: block.generation,
+      block_crc: block_crc(encoded_block),
+      from_unix_ms: block.from_unix_ms,
+      to_unix_ms: block.to_unix_ms,
+      latest_segment_unix_ms: block.latest_segment_unix_ms,
+      segment_count: block.segment_count,
+      retention_pending: block.retention_pending,
+      bytes: block.bytes
+    }
+  end
+
+  defp deleted_table_entry(epoch_hour, slot) do
+    %{
+      state: @state_deleted,
+      block_index: slot,
+      epoch_hour: epoch_hour,
+      hour_generation: 0,
+      block_crc: 0,
+      from_unix_ms: nil,
+      to_unix_ms: nil,
+      latest_segment_unix_ms: nil,
+      segment_count: 0,
+      retention_pending: false,
+      bytes: 0
+    }
+  end
+
+  defp empty_table_entry(slot) do
+    %{
+      state: @state_empty,
+      block_index: slot,
+      epoch_hour: @nil_i64,
+      hour_generation: 0,
+      block_crc: 0,
+      from_unix_ms: nil,
+      to_unix_ms: nil,
+      latest_segment_unix_ms: nil,
+      segment_count: 0,
+      retention_pending: false,
+      bytes: 0
+    }
+  end
+
+  defp block_crc(encoded_block) do
+    <<_body::binary-size(@block_body_bytes), crc::unsigned-big-integer-size(32),
+      _padding::binary>> =
+      encoded_block
+
+    crc
+  end
+
+  defp placement_from_block(camera, writer_id, hour_key, block) do
+    summary =
+      %{
+        count: block.segment_count,
+        from_unix_ms: block.from_unix_ms,
+        to_unix_ms: block.to_unix_ms,
+        ranges: ranges_from_coverage_bitmap(hour_key, block.coverage_bitmap),
+        bytes: block.bytes
+      }
+      |> drop_nil_values()
+
+    %{
+      hour_key: hour_key,
+      hour_path: Path.join(["segments", camera | String.split(hour_key, "/")]),
+      index_file: HourIndex.filename(hour_index_writer_id: writer_id),
+      from_unix_ms: block.from_unix_ms,
+      to_unix_ms: block.to_unix_ms,
+      segment_count: block.segment_count,
+      bytes: block.bytes,
+      latest_segment_unix_ms: block.latest_segment_unix_ms,
+      generation: block.generation,
+      status: :online,
+      retention_pending: block.retention_pending,
+      summary: summary
+    }
+    |> drop_nil_values()
+  end
+
+  defp index_from_layout(index, header, table_entries, blocks) do
+    hours =
+      table_entries
+      |> Enum.filter(&(&1.state == @state_present))
+      |> Map.new(fn entry ->
+        hour_key = hour_key_from_epoch_hour(entry.epoch_hour)
+        block = Map.fetch!(blocks, entry.block_index)
+
+        {hour_key,
+         [
+           placement_from_block(
+             Map.fetch!(index, :camera),
+             Map.get(index, :writer_id),
+             hour_key,
+             block
+           )
+         ]}
+      end)
+
+    deleted =
+      table_entries
+      |> Enum.filter(&(&1.state == @state_deleted))
+      |> Enum.map(&hour_key_from_epoch_hour(&1.epoch_hour))
+      |> MapSet.new()
+
+    index
+    |> Map.put(:updated_at_unix, header.updated_at_unix)
+    |> Map.put(:hour_count, header.hour_count)
+    |> Map.put(:segment_count, header.segment_count)
+    |> Map.put(:bytes, header.bytes)
+    |> Map.put(:retention_pending_count, header.retention_pending_count)
+    |> Map.put(:from_unix_ms, nullable_i64(header.from_unix_ms))
+    |> Map.put(:to_unix_ms, nullable_i64(header.to_unix_ms))
+    |> Map.put(:latest_segment_unix_ms, nullable_i64(header.latest_segment_unix_ms))
+    |> Map.put(:generation, header.generation)
+    |> Map.put(:hours, hours)
+    |> maybe_put_deleted_hours(deleted)
+    |> drop_nil_values()
+  end
+
+  defp normalize_hours(hours) when is_map(hours) do
+    Map.new(hours, fn {hour_key, placements} ->
+      {hour_key, placements |> List.wrap() |> List.first()}
+    end)
+    |> Enum.reject(fn {_hour_key, placement} -> is_nil(placement) end)
+    |> Map.new()
+  end
+
+  defp normalize_hours(_hours), do: %{}
+
+  defp deleted_hour_keys(%{deleted_hours: %MapSet{} = hour_keys}), do: hour_keys
+
+  defp deleted_hour_keys(%{deleted_hours: hour_keys}) when is_list(hour_keys),
+    do: MapSet.new(hour_keys)
+
+  defp deleted_hour_keys(_index), do: MapSet.new()
+
+  defp maybe_put_deleted_hours(index, deleted) do
+    if MapSet.size(deleted) == 0 do
+      Map.delete(index, :deleted_hours)
+    else
+      Map.put(index, :deleted_hours, deleted |> MapSet.to_list() |> Enum.sort())
+    end
+  end
+
+  defp capacity_for(entries, opts) do
+    min_capacity =
+      max(length(entries) + safety_hours(opts), retention_hours(opts) + safety_hours(opts))
+
+    min_capacity = max(min_capacity, 1)
+
+    max_by_header = div(@header_size - @header_prefix_bytes - 4, @table_entry_size)
+
+    if min_capacity > max_by_header do
+      max_by_header
+    else
+      min_capacity
+    end
+  end
+
+  defp retention_hours(opts) do
+    opts
+    |> Keyword.get_lazy(:camera_index_cidx_retention_hours, fn ->
+      SesameDvr.RuntimeEnv.app_env_int(
+        :storage_camera_index_cidx_retention_hours,
+        @default_retention_hours,
+        1
+      )
+    end)
+    |> integer_value(@default_retention_hours)
+    |> max(1)
+  end
+
+  defp safety_hours(opts) do
+    opts
+    |> Keyword.get_lazy(:camera_index_cidx_safety_hours, fn ->
+      SesameDvr.RuntimeEnv.app_env_int(
+        :storage_camera_index_cidx_safety_hours,
+        @default_safety_hours,
+        0
+      )
+    end)
+    |> integer_value(@default_safety_hours)
+    |> max(0)
+  end
+
+  defp coverage_bitmap_from_ranges(hour_key, ranges) when is_list(ranges) do
+    with {:ok, hour_start_unix} <- hour_start_unix(hour_key) do
+      ranges
+      |> Enum.flat_map(&range_second_bounds(&1, hour_start_unix))
+      |> coverage_bitmap_from_second_bounds()
+    else
+      _other -> empty_coverage_bitmap()
+    end
+  end
+
+  defp coverage_bitmap_from_ranges(_hour_key, _ranges), do: empty_coverage_bitmap()
+
+  defp coverage_bitmap_from_second_bounds(bounds) do
+    bits =
+      Enum.reduce(bounds, 0, fn {start_second, end_second}, acc ->
+        start_second = min(max(start_second, 0), @coverage_seconds)
+        end_second = min(max(end_second, 0), @coverage_seconds)
+
+        if end_second <= start_second do
+          acc
+        else
+          Enum.reduce(start_second..(end_second - 1), acc, &set_coverage_bit/2)
+        end
+      end)
+
+    <<bits::unsigned-big-integer-size(@coverage_seconds)>>
+  end
+
+  defp set_coverage_bit(second, bits), do: bits ||| 1 <<< (@coverage_seconds - 1 - second)
+
+  defp range_second_bounds(%{from: from, duration: duration}, hour_start_unix)
+       when is_number(from) and is_number(duration) and duration > 0 do
+    [{floor_number(from - hour_start_unix), ceil_number(from + duration - hour_start_unix)}]
+  end
+
+  defp range_second_bounds(_range, _hour_start_unix), do: []
+
+  defp ranges_from_coverage_bitmap(hour_key, bitmap) do
+    with {:ok, hour_start_unix} <- hour_start_unix(hour_key),
+         <<bits::unsigned-big-integer-size(@coverage_seconds)>> <- bitmap do
+      ranges_from_coverage_bits(bits, hour_start_unix)
+    else
+      _other -> []
+    end
+  end
+
+  defp ranges_from_coverage_bits(bits, hour_start_unix) do
+    {ranges, current_start} =
+      Enum.reduce(0..(@coverage_seconds - 1), {[], nil}, fn second, {ranges, current_start} ->
+        if coverage_bit_set?(bits, second) do
+          {ranges, current_start || second}
+        else
+          close_coverage_range(ranges, current_start, second, hour_start_unix)
+        end
+      end)
+
+    {ranges, nil} =
+      close_coverage_range(ranges, current_start, @coverage_seconds, hour_start_unix)
+
+    Enum.reverse(ranges)
+  end
+
+  defp coverage_bit_set?(bits, second),
+    do: (bits &&& 1 <<< (@coverage_seconds - 1 - second)) != 0
+
+  defp close_coverage_range(ranges, nil, _end_second, _hour_start_unix), do: {ranges, nil}
+
+  defp close_coverage_range(ranges, start_second, end_second, hour_start_unix) do
+    range = %{from: hour_start_unix + start_second, duration: end_second - start_second}
+    {[range | ranges], nil}
+  end
+
+  defp hour_start_unix(hour_key) when is_binary(hour_key) do
+    case String.split(hour_key, "/") do
+      [year, month, day, hour] ->
+        with {year, ""} <- Integer.parse(year),
+             {month, ""} <- Integer.parse(month),
+             {day, ""} <- Integer.parse(day),
+             {hour, ""} <- Integer.parse(hour),
+             {:ok, date} <- Date.new(year, month, day),
+             {:ok, time} <- Time.new(hour, 0, 0),
+             {:ok, datetime} <- DateTime.new(date, time, "Etc/UTC") do
+          {:ok, DateTime.to_unix(datetime)}
+        else
+          _other -> :error
+        end
+
+      _other ->
+        :error
+    end
+  end
+
+  defp hour_start_unix(_hour_key), do: :error
+
+  defp epoch_hour_for_key(hour_key) do
+    case hour_start_unix(hour_key) do
+      {:ok, unix} -> div(unix, 3_600)
+      :error -> @nil_i64
+    end
+  end
+
+  defp hour_key_from_epoch_hour(epoch_hour) when is_integer(epoch_hour) and epoch_hour >= 0 do
+    epoch_hour
+    |> Kernel.*(3_600)
+    |> DateTime.from_unix!()
+    |> then(fn datetime ->
+      Enum.join(
+        [
+          pad_int(datetime.year, 4),
+          pad_int(datetime.month, 2),
+          pad_int(datetime.day, 2),
+          pad_int(datetime.hour, 2)
+        ],
+        "/"
+      )
+    end)
+  end
+
+  defp hour_key_from_epoch_hour(_epoch_hour), do: "1970/01/01/00"
+
+  defp pad_int(value, width), do: value |> Integer.to_string() |> String.pad_leading(width, "0")
+
+  defp write_payload(path, payload, opts) do
+    tmp_path = RawFileIO.tmp_path(path)
+
+    with :ok <- RawFileIO.write(tmp_path, payload, opts),
+         :ok <- RawFileIO.rename(tmp_path, path, opts) do
+      :ok
+    else
+      {:error, _reason} = error ->
+        _ = RawFileIO.rm(tmp_path, opts)
+        error
+
+      :error ->
+        _ = RawFileIO.rm(tmp_path, opts)
+        :error
+    end
+  end
+
+  defp ensure_parent(path, opts) do
+    if Keyword.get(opts, :assume_index_dir_exists, false) do
+      :ok
+    else
+      File.mkdir_p(Path.dirname(path))
+    end
+  end
+
+  defp empty_coverage_bitmap, do: :binary.copy(<<0>>, @coverage_bitmap_bytes)
+
+  defp min_present_value(entries, key) do
+    entries
+    |> Enum.map(&Map.get(&1, key))
+    |> Enum.filter(&is_integer/1)
+    |> Enum.min(fn -> nil end)
+  end
+
+  defp max_present_value(entries, key) do
+    entries
+    |> Enum.map(&Map.get(&1, key))
+    |> Enum.filter(&is_integer/1)
+    |> Enum.max(fn -> nil end)
+  end
+
+  defp sum_present_value(entries, key) do
+    Enum.reduce(entries, 0, fn entry, acc -> acc + integer_value(Map.get(entry, key), 0) end)
+  end
+
+  defp bool_u8(true), do: 1
+  defp bool_u8(false), do: 0
+
+  defp next_slot(0), do: 1
+  defp next_slot(_slot), do: 0
+
+  defp header_offset(0), do: @header_a_offset
+  defp header_offset(_slot), do: @header_b_offset
+
+  defp optional_i64(value) when is_integer(value), do: value
+  defp optional_i64(_value), do: @nil_i64
+
+  defp nullable_i64(@nil_i64), do: nil
+  defp nullable_i64(value), do: value
+
+  defp integer_value(value, _default) when is_integer(value) and value >= 0, do: value
+  defp integer_value(_value, default), do: default
+
+  defp generation_now, do: System.system_time(:millisecond)
+
+  defp floor_number(value) when is_integer(value), do: value
+  defp floor_number(value) when is_float(value), do: floor(value)
+
+  defp ceil_number(value) when is_integer(value), do: value
+  defp ceil_number(value) when is_float(value), do: ceil(value)
+
+  defp drop_nil_values(map), do: Map.reject(map, fn {_key, value} -> is_nil(value) end)
+
+  defp metric_time(op, bytes, fun) when is_function(fun, 0) do
+    started_us = System.monotonic_time(:microsecond)
+    result = fun.()
+    metric_record(op, bytes, elapsed_us(started_us))
+    result
+  end
+
+  defp metric_record(op, bytes, elapsed_us) when is_atom(op) do
+    table = ensure_metrics_table()
+    bytes = if is_integer(bytes) and bytes > 0, do: bytes, else: 0
+
+    :ets.update_counter(table, {op, :count}, {2, 1}, {{op, :count}, 0})
+    :ets.update_counter(table, {op, :bytes}, {2, bytes}, {{op, :bytes}, 0})
+    :ets.update_counter(table, {op, :us_total}, {2, elapsed_us}, {{op, :us_total}, 0})
+    :ets.insert(table, {{op, :us_last}, elapsed_us})
+    metric_put_max(table, {op, :us_max}, elapsed_us)
+    :ok
+  end
+
+  defp metric_incr(key), do: :ets.update_counter(ensure_metrics_table(), key, {2, 1}, {key, 0})
+
+  defp metric_put_max(table, key, value) do
+    case :ets.lookup(table, key) do
+      [{^key, existing}] when existing >= value -> :ok
+      _other -> :ets.insert(table, {key, value})
+    end
+  end
+
+  defp metric_op_stats(table, op) do
+    count = metric_value(table, {op, :count})
+    us_total = metric_value(table, {op, :us_total})
+
+    %{
+      count: count,
+      bytes: metric_value(table, {op, :bytes}),
+      lastMs: us_to_ms(metric_value(table, {op, :us_last})),
+      maxMs: us_to_ms(metric_value(table, {op, :us_max})),
+      totalMs: us_to_ms(us_total),
+      avgMs: if(count > 0, do: us_to_ms(div(us_total, count)), else: 0)
+    }
+  end
+
+  defp metric_value(table, key) do
+    case :ets.lookup(table, key) do
+      [{^key, value}] when is_integer(value) -> value
+      _other -> 0
+    end
+  end
+
+  defp ensure_metrics_table do
+    case :ets.whereis(@metrics_table) do
+      :undefined ->
+        :ets.new(@metrics_table, [:named_table, :public, read_concurrency: true])
+
+      table ->
+        table
+    end
+  end
+
+  defp elapsed_us(started_us), do: max(System.monotonic_time(:microsecond) - started_us, 0)
+  defp us_to_ms(us) when is_integer(us), do: div(us, 1_000)
+end

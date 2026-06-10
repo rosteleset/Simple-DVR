@@ -1,0 +1,368 @@
+defmodule SesameDvr.Storage.CameraIndexCidxTest do
+  use ExUnit.Case, async: true
+
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Storage.CameraIndex
+  alias SesameDvr.Storage.CameraIndexCache
+  alias SesameDvr.Storage.CameraIndexCidx
+
+  setup do
+    CameraIndexCache.clear()
+    on_exit(fn -> CameraIndexCache.clear() end)
+    :ok
+  end
+
+  test "writes and loads a fixed-slot camera index" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    camera = "cam1"
+    writer_id = "writer-a"
+
+    index = camera_index(volume, camera, writer_id, ["2026/05/09/12", "2026/05/09/13"])
+
+    assert {:ok, saved} =
+             CameraIndex.save(volume, camera, index,
+               writer_id: writer_id,
+               camera_index_cidx_enabled: true,
+               camera_index_cidx_retention_hours: 64
+             )
+
+    term_path = CameraIndex.path(volume, camera, writer_id: writer_id)
+    cidx_path = CameraIndexCidx.path_for_term_path(term_path)
+
+    refute File.exists?(term_path)
+    assert File.regular?(cidx_path)
+    assert saved.hour_count == 2
+
+    CameraIndexCache.clear()
+
+    assert {:ok, loaded} =
+             CameraIndex.load(volume, camera,
+               writer_id: writer_id,
+               load_writer_only: true,
+               validate_loaded_placements: false
+             )
+
+    assert loaded.writer_id == writer_id
+    assert loaded.hour_count == 2
+    assert loaded.segment_count == 20
+    assert loaded.bytes == 2_000
+    assert Map.keys(loaded.hours) == ["2026/05/09/12", "2026/05/09/13"]
+
+    assert [%{summary: %{ranges: [%{from: first_from, duration: 8}]}}] =
+             loaded.hours["2026/05/09/12"]
+
+    assert first_from == unix(~U[2026-05-09 12:00:00Z])
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "prefers cidx over stale legacy term sibling" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    camera = "cam1"
+    writer_id = "writer-a"
+
+    fresh = camera_index(volume, camera, writer_id, ["2026/05/09/12", "2026/05/09/13"])
+    stale = camera_index(volume, camera, writer_id, ["2026/05/09/12"])
+
+    assert {:ok, _saved} =
+             CameraIndex.save(volume, camera, fresh,
+               writer_id: writer_id,
+               camera_index_cidx_enabled: true
+             )
+
+    term_path = CameraIndex.path(volume, camera, writer_id: writer_id)
+    File.write!(term_path, :erlang.term_to_binary(stale))
+
+    CameraIndexCache.clear()
+
+    assert {:ok, loaded} =
+             CameraIndex.load(volume, camera,
+               writer_id: writer_id,
+               load_writer_only: true,
+               validate_loaded_placements: false
+             )
+
+    assert Map.keys(loaded.hours) == ["2026/05/09/12", "2026/05/09/13"]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "falls back to legacy term when cidx is corrupt" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    camera = "cam1"
+    writer_id = "writer-a"
+
+    fresh = camera_index(volume, camera, writer_id, ["2026/05/09/12", "2026/05/09/13"])
+    legacy = camera_index(volume, camera, writer_id, ["2026/05/09/12"])
+
+    assert {:ok, _saved} =
+             CameraIndex.save(volume, camera, fresh,
+               writer_id: writer_id,
+               camera_index_cidx_enabled: true
+             )
+
+    term_path = CameraIndex.path(volume, camera, writer_id: writer_id)
+    cidx_path = CameraIndexCidx.path_for_term_path(term_path)
+    File.write!(term_path, :erlang.term_to_binary(legacy))
+    File.write!(cidx_path, "bad-cidx")
+
+    CameraIndexCache.clear()
+
+    assert {:ok, loaded} =
+             CameraIndex.load(volume, camera,
+               writer_id: writer_id,
+               load_writer_only: true,
+               validate_loaded_placements: false
+             )
+
+    assert Map.keys(loaded.hours) == ["2026/05/09/12"]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "preserves deleted hour tombstones" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    camera = "cam1"
+    writer_id = "writer-a"
+
+    index =
+      volume
+      |> camera_index(camera, writer_id, ["2026/05/09/13"])
+      |> Map.put(:deleted_hours, ["2026/05/09/12"])
+
+    assert {:ok, _saved} =
+             CameraIndex.save(volume, camera, index,
+               writer_id: writer_id,
+               camera_index_cidx_enabled: true
+             )
+
+    CameraIndexCache.clear()
+
+    assert {:ok, loaded} =
+             CameraIndex.load(volume, camera,
+               writer_id: writer_id,
+               load_writer_only: true,
+               validate_loaded_placements: false
+             )
+
+    assert loaded.deleted_hours == ["2026/05/09/12"]
+    assert Map.keys(loaded.hours) == ["2026/05/09/13"]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "patches changed hours in existing cidx without full rewrite" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    camera = "cam1"
+    writer_id = "writer-a"
+
+    index = camera_index(volume, camera, writer_id, ["2026/05/09/12", "2026/05/09/13"])
+
+    assert {:ok, _saved} =
+             CameraIndex.save(volume, camera, index,
+               writer_id: writer_id,
+               camera_index_cidx_enabled: true
+             )
+
+    CameraIndexCidx.reset_metrics()
+
+    updated_hour =
+      hour_index(camera, "2026/05/09/13", 42,
+        count: 25,
+        bytes: 2_500,
+        duration: 20
+      )
+
+    assert {:ok, patched, stats} =
+             CameraIndex.apply_hour_changes_with_stats(
+               volume,
+               camera,
+               [],
+               [
+                 %{
+                   camera: camera,
+                   hour_key: "2026/05/09/13",
+                   hour_path: Path.join([root, "segments", camera, "2026", "05", "09", "13"]),
+                   hour_index: updated_hour
+                 }
+               ],
+               writer_id: writer_id,
+               camera_index_cidx_enabled: true,
+               load_writer_only: true,
+               validate_loaded_placements: false
+             )
+
+    assert patched.segment_count == 35
+    assert patched.bytes == 3_500
+    assert stats.camera_index_write_bytes > 0
+
+    assert %{patch: %{count: 1}, rewrite: %{count: 0}} = CameraIndexCidx.stats()
+
+    CameraIndexCache.clear()
+
+    assert {:ok, loaded} =
+             CameraIndex.load(volume, camera,
+               writer_id: writer_id,
+               load_writer_only: true,
+               validate_loaded_placements: false
+             )
+
+    assert [%{segment_count: 25, bytes: 2_500, generation: 42}] = loaded.hours["2026/05/09/13"]
+    assert loaded.segment_count == 35
+    assert loaded.bytes == 3_500
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "patches deleted hours as tombstones in existing cidx" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    camera = "cam1"
+    writer_id = "writer-a"
+
+    index = camera_index(volume, camera, writer_id, ["2026/05/09/12", "2026/05/09/13"])
+
+    assert {:ok, _saved} =
+             CameraIndex.save(volume, camera, index,
+               writer_id: writer_id,
+               camera_index_cidx_enabled: true
+             )
+
+    CameraIndexCidx.reset_metrics()
+
+    assert {:ok, patched, _stats} =
+             CameraIndex.apply_hour_changes_with_stats(
+               volume,
+               camera,
+               ["2026/05/09/12"],
+               [],
+               writer_id: writer_id,
+               camera_index_cidx_enabled: true,
+               load_writer_only: true,
+               validate_loaded_placements: false
+             )
+
+    assert Map.keys(patched.hours) == ["2026/05/09/13"]
+    assert patched.deleted_hours == ["2026/05/09/12"]
+    assert %{patch: %{count: 1}, rewrite: %{count: 0}} = CameraIndexCidx.stats()
+
+    CameraIndexCache.clear()
+
+    assert {:ok, loaded} =
+             CameraIndex.load(volume, camera,
+               writer_id: writer_id,
+               load_writer_only: true,
+               validate_loaded_placements: false
+             )
+
+    assert Map.keys(loaded.hours) == ["2026/05/09/13"]
+    assert loaded.deleted_hours == ["2026/05/09/12"]
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  defp camera_index(%Volume{id: volume_id, root: root}, camera, writer_id, hour_keys) do
+    hours =
+      hour_keys
+      |> Enum.with_index()
+      |> Map.new(fn {hour_key, index} ->
+        generation = index + 1
+        hour_index = hour_index(camera, hour_key, generation)
+
+        placement = %{
+          hour_key: hour_key,
+          hour_path: Path.join(["segments", camera | String.split(hour_key, "/")]),
+          index_file: ".hour_index.#{writer_id}.term",
+          from_unix_ms: get_in(hour_index, [:summary, :from_unix_ms]),
+          to_unix_ms: get_in(hour_index, [:summary, :to_unix_ms]),
+          segment_count: get_in(hour_index, [:summary, :count]),
+          bytes: get_in(hour_index, [:summary, :bytes]),
+          latest_segment_unix_ms: get_in(hour_index, [:summary, :to_unix_ms]),
+          generation: generation,
+          status: :online,
+          retention_pending: false,
+          summary: hour_index.summary
+        }
+
+        {hour_key, [placement]}
+      end)
+
+    %{
+      version: 1,
+      volume_id: volume_id,
+      writer_id: writer_id,
+      camera: camera,
+      updated_at_unix: System.system_time(:second),
+      hour_count: map_size(hours),
+      segment_count: map_size(hours) * 10,
+      bytes: map_size(hours) * 1_000,
+      from_unix_ms: hours_from_ms(hours),
+      to_unix_ms: hours_to_ms(hours),
+      latest_segment_unix_ms: hours_to_ms(hours),
+      hours: hours,
+      root: root
+    }
+    |> Map.delete(:root)
+  end
+
+  defp hour_index(camera, hour_key, generation, opts \\ []) do
+    from_unix = hour_key |> hour_start() |> unix()
+    from_ms = from_unix * 1_000
+    duration = Keyword.get(opts, :duration, 8)
+    count = Keyword.get(opts, :count, 10)
+    bytes = Keyword.get(opts, :bytes, 1_000)
+    to_ms = from_ms + duration * 1_000
+
+    %{
+      camera: camera,
+      hour_key: hour_key,
+      hour_path: Path.join(["segments", camera | String.split(hour_key, "/")]),
+      generation: generation,
+      summary: %{
+        count: count,
+        from_unix_ms: from_ms,
+        to_unix_ms: to_ms,
+        ranges: [%{from: from_unix, duration: duration}],
+        bytes: bytes
+      }
+    }
+  end
+
+  defp hour_start(hour_key) do
+    [year, month, day, hour] = String.split(hour_key, "/")
+
+    {:ok, date} =
+      Date.new(
+        String.to_integer(year),
+        String.to_integer(month),
+        String.to_integer(day)
+      )
+
+    {:ok, time} = Time.new(String.to_integer(hour), 0, 0)
+    {:ok, datetime} = DateTime.new(date, time, "Etc/UTC")
+    datetime
+  end
+
+  defp unix(%DateTime{} = datetime), do: DateTime.to_unix(datetime)
+
+  defp hours_from_ms(hours) do
+    hours
+    |> Enum.map(fn {_hour_key, [placement]} -> placement.from_unix_ms end)
+    |> Enum.min(fn -> nil end)
+  end
+
+  defp hours_to_ms(hours) do
+    hours
+    |> Enum.map(fn {_hour_key, [placement]} -> placement.to_unix_ms end)
+    |> Enum.max(fn -> nil end)
+  end
+
+  defp tmp_dir do
+    Path.join(System.tmp_dir!(), "camera_index_cidx_test_#{System.unique_integer([:positive])}")
+  end
+end
