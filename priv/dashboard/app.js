@@ -31,6 +31,7 @@
     storageLoadedAt: 0,
     latestStatus: null,
     latestStatusError: null,
+    historyStatusLoading: false,
     latestIngestProfile: null,
     ingestProfileLoading: false,
     ingestProfileRefreshId: 0,
@@ -338,30 +339,13 @@
     const storagePromise = loadStorageVolumesCached(60_000, options).catch((error) => ({
       storage: { error: error.message || String(error) }
     }));
-    const statusPromise = api(STATUS_SNAPSHOT_URL, options)
-      .then((statusResponse) => {
-        if (loadId === state.historyLoadId && !(options.signal && options.signal.aborted)) {
-          applyHistoryStatus(statusResponse);
-        }
-        return statusResponse;
-      })
-      .catch((error) => {
-        const statusResponse = { statusError: error.message || String(error) };
-        if (loadId === state.historyLoadId && !(options.signal && options.signal.aborted)) {
-          applyHistoryStatus(statusResponse);
-        }
-        return statusResponse;
-      });
-    const [data, storageResponse, statusResponse] = await Promise.all([
-      dataPromise,
-      storagePromise,
-      statusPromise
-    ]);
+    loadHistoryStatus(options, loadId);
+
+    const [data, storageResponse] = await Promise.all([dataPromise, storagePromise]);
     if (loadId !== state.historyLoadId) return;
     cancelScheduledHistoryRender();
 
     state.storage = storageResponse && storageResponse.storage;
-    applyHistoryStatus(statusResponse);
     state.history = data;
     renderHistory(data);
     if (debugDiagnosticsEnabled(state.latestStatus)) {
@@ -371,6 +355,30 @@
     }
     updateConnectionStatus(state.latestStatus);
     els.updatedAt.textContent = formatDateTime(data.collectedAt);
+  }
+
+  function loadHistoryStatus(options = {}, loadId = state.historyLoadId) {
+    if (state.historyStatusLoading) return;
+
+    state.historyStatusLoading = true;
+
+    api(STATUS_SNAPSHOT_URL, options)
+      .then((statusResponse) => {
+        if (loadId !== state.historyLoadId) return;
+        if (options.signal && options.signal.aborted) return;
+        applyHistoryStatus(statusResponse);
+        updateConnectionStatus(state.latestStatus);
+      })
+      .catch((error) => {
+        if (loadId !== state.historyLoadId) return;
+        if (options.signal && options.signal.aborted) return;
+        const statusResponse = { statusError: error.message || String(error) };
+        applyHistoryStatus(statusResponse);
+        updateConnectionStatus(state.latestStatus);
+      })
+      .finally(() => {
+        state.historyStatusLoading = false;
+      });
   }
 
   function applyHistoryStatus(statusResponse) {
