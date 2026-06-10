@@ -127,15 +127,22 @@ defmodule SesameDvr.Web.SystemController do
   def history(conn) do
     conn = fetch_query_params(conn)
 
+    opts = [
+      max_points:
+        parse_int(conn.query_params["max_points"]) || parse_int(conn.query_params["maxPoints"]),
+      groups: parse_csv(conn.query_params["groups"] || conn.query_params["group"]),
+      fields: parse_csv(conn.query_params["fields"] || conn.query_params["field"])
+    ]
+
+    {status, json} =
+      case SystemMetricsHistory.history_json_result(conn.query_params["range"], opts) do
+        {:ok, json} -> {200, json}
+        {:error, _reason, json} -> {503, json}
+      end
+
     conn
     |> put_resp_content_type("application/json")
-    |> send_resp(
-      200,
-      SystemMetricsHistory.history_json(conn.query_params["range"],
-        max_points:
-          parse_int(conn.query_params["max_points"]) || parse_int(conn.query_params["maxPoints"])
-      )
-    )
+    |> send_resp(status, json)
   end
 
   def stream_bitrate_history(conn) do
@@ -483,6 +490,18 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   defp parse_bool(_value), do: nil
+
+  defp parse_csv(nil), do: nil
+  defp parse_csv(""), do: nil
+
+  defp parse_csv(value) when is_binary(value) do
+    value
+    |> String.split(",", trim: true)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+  end
+
+  defp parse_csv(_value), do: nil
 
   defp read_optional_json_body(conn) do
     with {:ok, body, conn} <- read_body_chunks(conn, "") do

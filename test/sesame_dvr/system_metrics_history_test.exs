@@ -841,4 +841,54 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
                sample["retentionWalMirrorMutationsPerSecond"] == 250.0
            end)
   end
+
+  test "history json can return only requested metric groups" do
+    pid =
+      Process.whereis(SystemMetricsHistory) ||
+        start_supervised!({SystemMetricsHistory, interval_ms: 60_000})
+
+    previous_state = :sys.get_state(pid)
+
+    on_exit(fn ->
+      if is_pid(pid) and Process.alive?(pid) do
+        :sys.replace_state(pid, fn _state -> previous_state end)
+      end
+    end)
+
+    now_ms = DateTime.utc_now() |> DateTime.to_unix(:millisecond)
+
+    samples = [
+      %{
+        collectedAt: DateTime.from_unix!(div(now_ms, 1_000)) |> DateTime.to_iso8601(),
+        unixMs: now_ms,
+        cpuPercent: 42.0,
+        ingestCpuPercent: 11.0,
+        rxBitsPerSecond: 1_000_000,
+        diskIoQueued: 7,
+        storageTotalBytes: 123
+      }
+    ]
+
+    :sys.replace_state(pid, fn state ->
+      %{state | samples: Enum.reverse(samples), history_json_cache: %{}}
+    end)
+
+    decoded =
+      "1h"
+      |> SystemMetricsHistory.history_json(max_points: 120, groups: ["cpu"])
+      |> Jason.decode!()
+
+    sample = List.first(decoded["samples"])
+
+    assert sample["unixMs"] == now_ms
+    assert sample["cpuPercent"] == 42.0
+    assert sample["ingestCpuPercent"] == 11.0
+    refute Map.has_key?(sample, "rxBitsPerSecond")
+    refute Map.has_key?(sample, "diskIoQueued")
+    refute Map.has_key?(sample, "storageTotalBytes")
+
+    assert get_in(decoded, ["groups", "partial"]) == true
+    assert get_in(decoded, ["latest", "cpuPercent"]) == 42.0
+    refute Map.has_key?(decoded["latest"], "rxBitsPerSecond")
+  end
 end

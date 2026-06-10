@@ -1,10 +1,20 @@
 (() => {
   const MANAGEMENT_TOKEN_KEY = "sesame-dvr-token";
   const STATUS_SNAPSHOT_URL = "/api/system/status?noOsProcesses=true&cacheTtlMs=10000&writeQueueDetails=false";
+  const HISTORY_MAX_POINTS_BY_RANGE = {
+    "1h": 360,
+    "6h": 720,
+    "24h": 1000,
+    "7d": 1400
+  };
 
   const state = {
     previous: null,
     history: null,
+    historyGroupResponses: new Map(),
+    historyLoadedRange: null,
+    historyLazyLoadTimer: null,
+    historyObserver: null,
     timer: null,
     dashboardRefresh: {
       loading: false,
@@ -267,8 +277,14 @@
   }
 
   async function loadHistory(options = {}) {
+    if (state.historyLoadedRange !== state.historyRange) {
+      state.historyGroupResponses.clear();
+      state.historyLoadedRange = state.historyRange;
+    }
+
+    const visibleGroups = visibleHistoryGroups();
     const [data, storageResponse, statusResponse] = await Promise.all([
-      api(`/api/system/history?range=${encodeURIComponent(state.historyRange)}`, options),
+      loadHistoryGroups(visibleGroups, options),
       loadStorageVolumesCached(60_000, options).catch((error) => ({ storage: { error: error.message || String(error) } })),
       api(STATUS_SNAPSHOT_URL, options).catch((error) => ({
         statusError: error.message || String(error)
@@ -293,6 +309,159 @@
     }
     els.connectionStatus.textContent = tr("online", "online");
     els.updatedAt.textContent = formatDateTime(data.collectedAt);
+  }
+
+  async function loadHistoryGroups(groups, options = {}) {
+    const groupList = Array.from(groups || []).filter(Boolean);
+    const requests = groupList.map((group) =>
+      api(historyGroupUrl(group), options)
+        .then((data) => ({ group, data }))
+        .catch((error) => ({ group, error }))
+    );
+
+    const results = await Promise.all(requests);
+    const errors = [];
+
+    results.forEach((result) => {
+      if (result.error) {
+        errors.push(result.error);
+      } else if (result.data) {
+        state.historyGroupResponses.set(result.group, result.data);
+      }
+    });
+
+    const merged = mergeHistoryGroupResponses(Array.from(state.historyGroupResponses.values()));
+    if (merged) return merged;
+    if (errors.length > 0) throw errors[0];
+    return emptyHistoryResponse();
+  }
+
+  function historyGroupUrl(group) {
+    const params = new URLSearchParams();
+    params.set("range", state.historyRange);
+    params.set("maxPoints", String(historyMaxPoints(state.historyRange)));
+    params.set("groups", group);
+    return `/api/system/history?${params.toString()}`;
+  }
+
+  function historyMaxPoints(range) {
+    return HISTORY_MAX_POINTS_BY_RANGE[range] || 720;
+  }
+
+  function visibleHistoryGroups() {
+    const groups = new Set();
+
+    historyChartGroups().forEach(({ element, groups: chartGroups }) => {
+      if (historyElementVisible(element())) {
+        chartGroups.forEach((group) => groups.add(group));
+      }
+    });
+
+    if (groups.size === 0) {
+      ["network", "cpu", "memory"].forEach((group) => groups.add(group));
+    }
+
+    return groups;
+  }
+
+  function historyChartGroups() {
+    return [
+      { element: () => els.networkHistoryChart, groups: ["network"] },
+      { element: () => els.cpuHistoryChart, groups: ["cpu"] },
+      { element: () => els.memoryHistoryChart, groups: ["memory"] },
+      { element: () => els.beamHistoryChart, groups: ["beam"] },
+      { element: () => els.diskHistoryChart, groups: ["disk"] },
+      { element: () => els.diskFlowHistoryChart, groups: ["disk_flow"] },
+      { element: () => els.diskIoThroughputHistoryChart, groups: ["disk_io"] },
+      { element: () => els.diskIoOpsHistoryChart, groups: ["disk_io"] },
+      { element: () => els.diskIoPressureHistoryChart, groups: ["disk_io"] },
+      { element: () => els.retentionBacklogHistoryChart, groups: ["delete_queue"] },
+      { element: () => els.writeQueueHistoryChart, groups: ["write_queue", "catalog"] },
+      { element: () => els.catalogFlushHistoryChart, groups: ["catalog"] },
+      { element: () => els.catalogFlushQueueHistoryChart, groups: ["catalog"] },
+      { element: () => els.historyIngestPipelineChart, groups: ["ingest"] },
+      { element: () => els.historyIngestDirectChart, groups: ["ingest"] },
+      { element: () => els.storagePressureHistoryChart, groups: ["storage"] },
+      { element: () => els.streamCountHistoryChart, groups: ["streams"] }
+    ];
+  }
+
+  function historyElementVisible(element) {
+    if (!element) return false;
+    const target = element.closest(".chart-card") || element;
+    const rect = target.getBoundingClientRect();
+    const margin = 300;
+    return rect.width > 0 && rect.height > 0 && rect.bottom >= -margin && rect.top <= (window.innerHeight || 0) + margin;
+  }
+
+  function mergeHistoryGroupResponses(responses) {
+    const valid = responses.filter((response) => response && Array.isArray(response.samples));
+    if (valid.length === 0) return null;
+
+    const byUnixMs = new Map();
+    let latest = {};
+    let collectedAt = null;
+    let range = null;
+    let ranges = null;
+    let intervalMs = null;
+    let retentionSeconds = null;
+    let sampleCount = 0;
+    let downsampled = false;
+
+    valid.forEach((response) => {
+      collectedAt = maxIsoTimestamp(collectedAt, response.collectedAt);
+      range = response.range || range;
+      ranges = response.ranges || ranges;
+      intervalMs = response.intervalMs ?? intervalMs;
+      retentionSeconds = response.retentionSeconds ?? retentionSeconds;
+      sampleCount = Math.max(sampleCount, numberOrZero(response.sampleCount));
+      downsampled = downsampled || response.downsampled === true;
+      if (response.latest) latest = { ...latest, ...response.latest };
+
+      response.samples.forEach((sample) => {
+        const key = sample && (sample.unixMs ?? sample.collectedAt);
+        if (key == null) return;
+        byUnixMs.set(key, { ...(byUnixMs.get(key) || {}), ...sample });
+      });
+    });
+
+    const samples = Array.from(byUnixMs.values()).sort(
+      (left, right) => numberOrZero(left.unixMs) - numberOrZero(right.unixMs)
+    );
+
+    if (Object.keys(latest).length === 0 && samples.length > 0) latest = samples[samples.length - 1];
+
+    return {
+      collectedAt: collectedAt || new Date().toISOString(),
+      range: range || { id: state.historyRange },
+      ranges: ranges || ["1h", "6h", "24h", "7d"],
+      intervalMs,
+      retentionSeconds,
+      sampleCount,
+      returnedSampleCount: samples.length,
+      downsampled,
+      samples,
+      latest
+    };
+  }
+
+  function emptyHistoryResponse() {
+    return {
+      collectedAt: new Date().toISOString(),
+      range: { id: state.historyRange },
+      ranges: ["1h", "6h", "24h", "7d"],
+      sampleCount: 0,
+      returnedSampleCount: 0,
+      downsampled: false,
+      samples: [],
+      latest: null
+    };
+  }
+
+  function maxIsoTimestamp(left, right) {
+    if (!left) return right || null;
+    if (!right) return left;
+    return Date.parse(right) > Date.parse(left) ? right : left;
   }
 
   async function loadStorageVolumesCached(maxAgeMs = 60_000, options = {}) {
@@ -5530,6 +5699,33 @@
     update();
   }
 
+  function setupHistoryLazyLoading() {
+    if (state.historyObserver || typeof IntersectionObserver !== "function") return;
+
+    state.historyObserver = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        scheduleHistoryLazyLoad();
+      },
+      { root: null, rootMargin: "700px 0px", threshold: 0.01 }
+    );
+
+    historyChartGroups().forEach(({ element }) => {
+      const canvas = element();
+      const target = canvas && (canvas.closest(".chart-card") || canvas);
+      if (target) state.historyObserver.observe(target);
+    });
+  }
+
+  function scheduleHistoryLazyLoad() {
+    if (!dashboardVisible() || state.dashboardMode !== "charts") return;
+
+    window.clearTimeout(state.historyLazyLoadTimer);
+    state.historyLazyLoadTimer = window.setTimeout(() => {
+      guarded(() => loadDashboard({ force: true }));
+    }, 200);
+  }
+
   function scrollContainers() {
     return Array.from(
       document.querySelectorAll(
@@ -5593,6 +5789,9 @@
 
   function setHistoryRange(range) {
     state.historyRange = range || "1h";
+    state.historyGroupResponses.clear();
+    state.historyLoadedRange = state.historyRange;
+    state.history = null;
     els.historyRangeTabs.forEach((tab) => tab.classList.toggle("is-active", tab.dataset.historyRange === state.historyRange));
     if (state.dashboardMode === "charts") guarded(() => loadDashboard({ force: true }));
   }
@@ -5601,6 +5800,7 @@
     applyQueryToken();
     setupScrollTopButton();
     setupChartFullscreenControls();
+    setupHistoryLazyLoading();
     state.refreshMs = Number(els.refreshInterval.value) || state.refreshMs;
     els.refreshNow.addEventListener("click", () => guarded(() => loadDashboard({ force: true })));
     els.refreshInterval.addEventListener("change", () => {

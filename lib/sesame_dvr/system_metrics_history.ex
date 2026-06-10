@@ -257,6 +257,10 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "txBytes",
                  "unixMs"
                ])
+  @sample_key_atoms @sample_keys
+                    |> Enum.map(fn key -> {key, String.to_atom(key)} end)
+                    |> Map.new()
+  @base_history_keys MapSet.new(["collectedAt", "unixMs"])
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -269,9 +273,17 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   def history_json(range \\ @default_range, opts \\ []) do
-    GenServer.call(__MODULE__, {:history_json, range, opts}, @call_timeout_ms)
+    case history_json_result(range, opts) do
+      {:ok, json} -> json
+      {:error, _reason, json} -> json
+    end
+  end
+
+  def history_json_result(range \\ @default_range, opts \\ []) do
+    {:ok, GenServer.call(__MODULE__, {:history_json, range, opts}, @call_timeout_ms)}
   catch
-    :exit, _reason -> Jason.encode!(history_from_file(range, opts))
+    :exit, reason ->
+      {:error, reason, Jason.encode!(history_unavailable_response(range, opts, reason))}
   end
 
   def record_now do
@@ -1139,6 +1151,7 @@ defmodule SesameDvr.SystemMetricsHistory do
     {range_id, range_seconds} = normalize_range(range)
     now_ms = DateTime.utc_now() |> DateTime.to_unix(:millisecond)
     since_ms = now_ms - range_seconds * 1_000
+    selection = history_selection(opts)
 
     raw_samples =
       state.samples
@@ -1146,6 +1159,8 @@ defmodule SesameDvr.SystemMetricsHistory do
       |> Enum.reverse()
 
     samples = downsample_samples(raw_samples, history_max_points(opts))
+    selected_samples = Enum.map(samples, &select_history_sample(&1, selection))
+    latest = raw_samples |> List.last() |> select_history_sample(selection)
 
     %{
       collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
@@ -1153,18 +1168,21 @@ defmodule SesameDvr.SystemMetricsHistory do
       ranges: ["1h", "6h", "24h", "7d"],
       intervalMs: state.interval_ms,
       retentionSeconds: div(state.retention_ms, 1_000),
-      latest: List.last(raw_samples),
+      groups: history_group_response(opts),
+      latest: latest,
       sampleCount: length(raw_samples),
-      returnedSampleCount: length(samples),
+      returnedSampleCount: length(selected_samples),
       downsampled: length(samples) < length(raw_samples),
-      samples: samples
+      samples: selected_samples
     }
   end
 
   defp response_json(state, range, opts) do
     {range_id, _range_seconds} = normalize_range(range)
     max_points = history_max_points(opts)
-    cache_key = {range_id, latest_sample_key(state.samples), max_points}
+
+    cache_key =
+      {range_id, latest_sample_key(state.samples), max_points, history_selection_cache_key(opts)}
 
     history_json_cache = Map.get(state, :history_json_cache, %{})
 
@@ -1173,7 +1191,9 @@ defmodule SesameDvr.SystemMetricsHistory do
         {json, state}
 
       _other ->
-        json = Jason.encode!(response(state, range_id, max_points: max_points))
+        json =
+          Jason.encode!(response(state, range_id, Keyword.put(opts, :max_points, max_points)))
+
         {json, Map.put(state, :history_json_cache, Map.put(history_json_cache, cache_key, json))}
     end
   end
@@ -1189,6 +1209,237 @@ defmodule SesameDvr.SystemMetricsHistory do
       samples: path |> load_samples(retention_ms) |> Enum.reverse()
     }
     |> response(range, opts)
+  end
+
+  defp history_unavailable_response(range, opts, reason) do
+    {range_id, range_seconds} = normalize_range(range)
+
+    %{
+      status: "unavailable",
+      error: "history_busy",
+      reason: inspect(reason),
+      collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
+      range: %{id: range_id, seconds: range_seconds},
+      ranges: ["1h", "6h", "24h", "7d"],
+      intervalMs: SesameDvr.system_metrics_history_interval_ms(),
+      retentionSeconds: div(SesameDvr.system_metrics_history_retention_ms(), 1_000),
+      groups: history_group_response(opts),
+      latest: nil,
+      sampleCount: 0,
+      returnedSampleCount: 0,
+      downsampled: false,
+      samples: []
+    }
+  end
+
+  defp history_selection(opts) do
+    groups = normalize_history_list(Keyword.get(opts, :groups))
+    fields = normalize_history_list(Keyword.get(opts, :fields))
+
+    cond do
+      groups == [] and fields == [] ->
+        nil
+
+      "all" in groups ->
+        nil
+
+      true ->
+        group_keys =
+          groups
+          |> Enum.flat_map(&history_group_keys/1)
+          |> MapSet.new()
+
+        field_keys =
+          fields
+          |> Enum.filter(&MapSet.member?(@sample_keys, &1))
+          |> MapSet.new()
+
+        @base_history_keys
+        |> MapSet.union(group_keys)
+        |> MapSet.union(field_keys)
+    end
+  end
+
+  defp history_selection_cache_key(opts) do
+    case history_selection(opts) do
+      nil -> :all
+      selection -> selection |> Enum.sort() |> List.to_tuple()
+    end
+  end
+
+  defp history_group_response(opts) do
+    groups = normalize_history_list(Keyword.get(opts, :groups))
+    fields = normalize_history_list(Keyword.get(opts, :fields))
+
+    %{
+      requested: groups,
+      fields: Enum.filter(fields, &MapSet.member?(@sample_keys, &1)),
+      partial: groups != [] or fields != []
+    }
+  end
+
+  defp normalize_history_list(nil), do: []
+  defp normalize_history_list(""), do: []
+
+  defp normalize_history_list(value) when is_binary(value) do
+    value
+    |> String.split(",", trim: true)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
+  end
+
+  defp normalize_history_list(value) when is_list(value) do
+    value
+    |> Enum.flat_map(&normalize_history_list/1)
+    |> Enum.uniq()
+  end
+
+  defp normalize_history_list(value), do: normalize_history_list(to_string(value))
+
+  defp history_group_keys("base"), do: MapSet.to_list(@base_history_keys)
+
+  defp history_group_keys("overview") do
+    ["network", "cpu", "memory"]
+    |> Enum.flat_map(&history_group_keys/1)
+  end
+
+  defp history_group_keys("io") do
+    ["disk_flow", "disk_io", "delete_queue"]
+    |> Enum.flat_map(&history_group_keys/1)
+  end
+
+  defp history_group_keys("queues") do
+    ["delete_queue", "write_queue", "catalog"]
+    |> Enum.flat_map(&history_group_keys/1)
+  end
+
+  defp history_group_keys("network") do
+    history_keys_with_prefixes(["rx", "tx", "network", "systemNet"])
+  end
+
+  defp history_group_keys("cpu") do
+    history_exact_keys([
+      "cpuBusy",
+      "cpuPercent",
+      "cpuTotal",
+      "serviceCpuPercent",
+      "serviceOtherCpuPercent",
+      "beamCpuCorePercent",
+      "beamCpuPercent",
+      "beamCpuTimeJiffies",
+      "beamOtherCpuPercent",
+      "ingestCpuCorePercent",
+      "ingestCpuPercent",
+      "ingestNativeThreadCpuCorePercent",
+      "ingestNativeThreadCpuPercent",
+      "ingestNativeThreadCpuTimeJiffies",
+      "ingestProcessCpuCorePercent",
+      "ingestProcessCpuPercent",
+      "nginxCpuCorePercent",
+      "nginxCpuPercent",
+      "nginxCpuTimeJiffies",
+      "onvifCpuCorePercent",
+      "onvifCpuPercent",
+      "onvifCpuTimeJiffies",
+      "hostOtherCpuPercent"
+    ])
+  end
+
+  defp history_group_keys("memory") do
+    history_exact_keys([
+      "memoryPercent",
+      "memoryTotalBytes",
+      "memoryUsedBytes",
+      "dvrMemoryBytes",
+      "ingestMemoryBytes",
+      "ingestNativeMemoryBytes",
+      "ingestProcessMemoryBytes",
+      "onvifMemoryBytes",
+      "nginxMemoryBytes",
+      "hostOtherMemoryBytes",
+      "serviceTotalRssBytes",
+      "beamMemoryBytes",
+      "beamRuntimeBytes",
+      "serviceBeamRssBytes"
+    ])
+  end
+
+  defp history_group_keys("beam") do
+    history_exact_keys(["beamMemoryBytes", "beamRuntimeBytes", "serviceBeamRssBytes"])
+  end
+
+  defp history_group_keys("disk") do
+    history_keys_with_prefixes(["disks", "rootDisk", "dvrDisk"])
+  end
+
+  defp history_group_keys("disk_flow") do
+    history_keys_with_prefixes([
+      "diskWritten",
+      "diskWrite",
+      "diskDeleted",
+      "diskDelete",
+      "storageArchive",
+      "storagePreview",
+      "storageRetention",
+      "storageTimelapse"
+    ])
+  end
+
+  defp history_group_keys("disk_io") do
+    history_keys_with_prefixes(["diskIo"])
+  end
+
+  defp history_group_keys("delete_queue") do
+    history_keys_with_prefixes(["deleteQueue"])
+  end
+
+  defp history_group_keys("write_queue") do
+    history_keys_with_prefixes(["writeQueueTarget", "writeQueueCommit", "writeQueueIndex"])
+  end
+
+  defp history_group_keys("catalog") do
+    history_keys_with_prefixes(["writeQueueCatalog"])
+  end
+
+  defp history_group_keys("ingest") do
+    history_keys_with_prefixes(["ingest"])
+  end
+
+  defp history_group_keys("storage") do
+    history_keys_with_prefixes(["storage"])
+  end
+
+  defp history_group_keys("streams") do
+    history_keys_with_prefixes(["stream"])
+  end
+
+  defp history_group_keys(_unknown), do: []
+
+  defp history_keys_with_prefixes(prefixes) do
+    Enum.filter(@sample_keys, fn key -> String.starts_with?(key, prefixes) end)
+  end
+
+  defp history_exact_keys(keys) do
+    Enum.filter(keys, &MapSet.member?(@sample_keys, &1))
+  end
+
+  defp select_history_sample(nil, _selection), do: nil
+  defp select_history_sample(sample, nil), do: sample
+
+  defp select_history_sample(sample, selection) when is_map(sample) do
+    Enum.reduce(selection, %{}, fn key, acc ->
+      case Map.fetch(sample, Map.fetch!(@sample_key_atoms, key)) do
+        {:ok, value} ->
+          Map.put(acc, key, value)
+
+        :error ->
+          case Map.fetch(sample, key) do
+            {:ok, value} -> Map.put(acc, key, value)
+            :error -> acc
+          end
+      end
+    end)
   end
 
   defp history_max_points(opts) do
