@@ -2955,6 +2955,8 @@
     els.liveButton.classList.remove("is-live");
     updateArchivePlaybackToggle();
     updateJumpInput();
+    stopWebRtc();
+    stopHls();
     setTimelapseTimelineView(start, end);
     renderTimeline();
 
@@ -2975,7 +2977,12 @@
     const path = timelapsePlaylistUrl();
     const url = withPlaybackToken(path);
     await loadTimelapseSegments(timelapseSegmentsViewKey(), { force: true });
-    await preloadTimelapseTimeline(url);
+    const timelineLoaded = await preloadTimelapseTimeline(url);
+    if (!timelineLoaded) {
+      setStatus("Timelapse pending", "");
+      updatePlayButton();
+      return;
+    }
     let startPosition = 0;
     const seekTarget = timelapseTimelineArchiveTime(playhead);
     if (Number.isFinite(seekTarget)) {
