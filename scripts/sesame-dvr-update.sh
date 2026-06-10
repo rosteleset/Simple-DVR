@@ -50,7 +50,7 @@ UPDATE_PRE_STOP_DRAIN="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN:-1}"
 UPDATE_PRE_STOP_DRAIN_REQUIRED="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_REQUIRED:-0}"
 UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS:-3600}"
 UPDATE_PRE_STOP_DRAIN_POLL_SECONDS="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_POLL_SECONDS:-2}"
-UPDATE_PRE_STOP_DRAIN_FLUSH_TIMEOUT_SECONDS="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_FLUSH_TIMEOUT_SECONDS:-60}"
+UPDATE_PRE_STOP_DRAIN_FLUSH_TIMEOUT_SECONDS="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_FLUSH_TIMEOUT_SECONDS:-5}"
 UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY="${SESAME_DVR_UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY:-32}"
 INSTALLER_ARGS=()
 PUBLISH_SERVICE_MODE="auto"
@@ -1608,7 +1608,7 @@ drain_storage_pipeline_before_restart() {
     return 0
   fi
 
-  local timeout poll flush_timeout deadline now last_log stats_line flush_timeout_ms flush_result
+  local timeout poll flush_timeout deadline now last_log stats_line flush_timeout_ms flush_result flush_status
   local runtime_active target_mailbox commit_pending archive_pending archive_catalog_pending
   local archive_catalog_active delete_pending index_pending camera_pending camera_active
   local volume_pending planner_running status
@@ -1672,6 +1672,7 @@ drain_storage_pipeline_before_restart() {
   last_log=0
 
   while true; do
+    flush_status="ok"
     if ! flush_result="$(flush_storage_pipeline_once "$flush_timeout_ms")"; then
       resume_retention_planner || true
       resume_runtime_reconciler || true
@@ -1679,9 +1680,13 @@ drain_storage_pipeline_before_restart() {
     fi
 
     if [[ "$flush_result" != "ok" ]]; then
-      resume_retention_planner || true
-      resume_runtime_reconciler || true
-      die "storage pipeline flush failed before update restart: $flush_result"
+      if [[ "$flush_result" == *$'\t:timeout' || "$flush_result" == *":timeout"* ]]; then
+        flush_status="$flush_result"
+      else
+        resume_retention_planner || true
+        resume_runtime_reconciler || true
+        die "storage pipeline flush failed before update restart: $flush_result"
+      fi
     fi
 
     if ! stats_line="$(storage_pipeline_stats_line)"; then
@@ -1717,7 +1722,8 @@ drain_storage_pipeline_before_restart() {
           "$camera_active" =~ ^[0-9]+$ && "$camera_active" -eq 0 &&
           "$volume_pending" =~ ^[0-9]+$ && "$volume_pending" -eq 0 &&
           "$planner_running" == "0" &&
-          "$status" == "ok" ]]; then
+          "$status" == "ok" &&
+          "$flush_status" == "ok" ]]; then
       log "stream writes stopped and storage write/delete/index/materializer queues drained before update restart"
       return 0
     fi
@@ -1726,11 +1732,11 @@ drain_storage_pipeline_before_restart() {
     if [[ "$deadline" -gt 0 && "$now" -ge "$deadline" ]]; then
       resume_retention_planner || true
       resume_runtime_reconciler || true
-      die "storage pipeline did not drain before update restart: runtime_active=$runtime_active target_mailbox=$target_mailbox commit_pending=$commit_pending archive_pending=$archive_pending archive_catalog_pending=$archive_catalog_pending archive_catalog_active=$archive_catalog_active delete_pending=$delete_pending index_pending=$index_pending camera_pending=$camera_pending camera_active=$camera_active volume_pending=$volume_pending planner_running=$planner_running status=$status timeout_seconds=$timeout"
+      die "storage pipeline did not drain before update restart: runtime_active=$runtime_active target_mailbox=$target_mailbox commit_pending=$commit_pending archive_pending=$archive_pending archive_catalog_pending=$archive_catalog_pending archive_catalog_active=$archive_catalog_active delete_pending=$delete_pending index_pending=$index_pending camera_pending=$camera_pending camera_active=$camera_active volume_pending=$volume_pending planner_running=$planner_running status=$status flush_status=$flush_status timeout_seconds=$timeout"
     fi
 
-    if [[ $((now - last_log)) -ge 15 ]]; then
-      log "storage pipeline draining before restart: runtime_active=$runtime_active target_mailbox=$target_mailbox commit_pending=$commit_pending archive_pending=$archive_pending archive_catalog_pending=$archive_catalog_pending archive_catalog_active=$archive_catalog_active delete_pending=$delete_pending index_pending=$index_pending camera_pending=$camera_pending camera_active=$camera_active volume_pending=$volume_pending planner_running=$planner_running status=$status"
+    if [[ $((now - last_log)) -ge 5 ]]; then
+      log "storage pipeline draining before restart: runtime_active=$runtime_active target_mailbox=$target_mailbox commit_pending=$commit_pending archive_pending=$archive_pending archive_catalog_pending=$archive_catalog_pending archive_catalog_active=$archive_catalog_active delete_pending=$delete_pending index_pending=$index_pending camera_pending=$camera_pending camera_active=$camera_active volume_pending=$volume_pending planner_running=$planner_running status=$status flush_status=$flush_status"
       last_log="$now"
     fi
 
