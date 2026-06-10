@@ -125,6 +125,7 @@ defmodule SesameDvr.SystemMetrics do
       include_archive_orphans: Keyword.get(opts, :include_archive_orphans, true),
       include_disks: Keyword.get(opts, :include_disks, true),
       debug_diagnostics: debug_diagnostics?,
+      include_timing: Keyword.get(opts, :include_timing, false),
       include_retention_wal_debug: retention_wal_debug?,
       include_retention_details:
         retention_wal_debug? and Keyword.get(opts, :include_retention_details, false),
@@ -158,31 +159,123 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp build_snapshot(opts) do
-    processes = process_samples(opts)
-    {cpu, processes} = cpu_and_process_usage(cpu_snapshot(), processes)
-    sesame_dvr_processes = sesame_dvr_process_snapshot(processes)
+    timings = []
+
+    {processes, timings} =
+      maybe_timed(opts, :process_samples, timings, fn -> process_samples(opts) end)
+
+    {cpu_raw, timings} = maybe_timed(opts, :cpu, timings, &cpu_snapshot/0)
+
+    {{cpu, processes}, timings} =
+      maybe_timed(opts, :cpu_process_usage, timings, fn ->
+        cpu_and_process_usage(cpu_raw, processes)
+      end)
+
+    {sesame_dvr_processes, timings} =
+      maybe_timed(opts, :sesame_dvr_processes, timings, fn ->
+        sesame_dvr_process_snapshot(processes)
+      end)
+
+    {host, timings} = maybe_timed(opts, :host, timings, &host_snapshot/0)
+    {hardware, timings} = maybe_timed(opts, :hardware, timings, &hardware_snapshot/0)
+
+    {system_pressure, timings} =
+      maybe_timed(opts, :system_pressure, timings, &system_pressure_snapshot/0)
+
+    {memory, timings} =
+      maybe_timed(opts, :memory, timings, fn ->
+        memory_snapshot(sesame_dvr_processes, processes)
+      end)
+
+    {streams, timings} = maybe_timed(opts, :streams, timings, &stream_counts_snapshot/0)
+
+    {ingest_profile, timings} =
+      maybe_timed(opts, :ingest_profile, timings, &ingest_profile_summary_snapshot/0)
+
+    {process_snapshot, timings} =
+      maybe_timed(opts, :process_snapshot, timings, fn ->
+        process_snapshot(processes, opts, sesame_dvr_processes)
+      end)
+
+    {network, timings} = maybe_timed(opts, :network, timings, &network_snapshot/0)
+    {disks, timings} = maybe_timed(opts, :disks, timings, fn -> disk_snapshot(opts) end)
+    {disk_flow, timings} = maybe_timed(opts, :disk_flow, timings, &DiskFlowMetrics.counters/0)
+
+    {disk_io_scheduler, timings} =
+      maybe_timed(opts, :disk_io_scheduler, timings, &disk_io_scheduler_snapshot/0)
+
+    {native_io_gateway, timings} =
+      maybe_timed(opts, :native_io_gateway, timings, fn ->
+        debug_diagnostics_snapshot(opts, &native_io_gateway_snapshot/0)
+      end)
+
+    {ui, timings} = maybe_timed(opts, :ui, timings, fn -> ui_snapshot(opts) end)
+
+    {write_queue, timings} =
+      maybe_timed(opts, :write_queue, timings, fn ->
+        retention_wal_debug_snapshot(opts, fn -> write_queue_snapshot(opts) end)
+      end)
+
+    {timelapse, timings} =
+      maybe_timed(opts, :timelapse, timings, fn ->
+        retention_wal_debug_snapshot(opts, &timelapse_snapshot/0)
+      end)
+
+    {retention, timings} =
+      maybe_timed(opts, :retention, timings, fn ->
+        retention_wal_debug_snapshot(opts, fn -> retention_snapshot(opts) end)
+      end)
+
+    {edge_agents, timings} = maybe_timed(opts, :edge_agents, timings, &edge_agent_snapshot/0)
+
+    {archive_orphans, timings} =
+      maybe_timed(opts, :archive_orphans, timings, fn -> archive_orphan_snapshot(opts) end)
+
+    snapshot = %{
+      collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
+      host: host,
+      hardware: hardware,
+      cpu: cpu,
+      systemPressure: system_pressure,
+      memory: memory,
+      streams: streams,
+      ingestProfile: ingest_profile,
+      processes: process_snapshot,
+      network: network,
+      disks: disks,
+      diskFlow: disk_flow,
+      diskIoScheduler: disk_io_scheduler,
+      nativeIoGateway: native_io_gateway,
+      ui: ui,
+      writeQueue: write_queue,
+      timelapse: timelapse,
+      retention: retention,
+      edgeAgents: edge_agents,
+      archiveOrphans: archive_orphans
+    }
+
+    if opts.include_timing do
+      Map.put(snapshot, :metricTimings, timing_snapshot(timings))
+    else
+      snapshot
+    end
+  end
+
+  defp maybe_timed(%{include_timing: true}, phase, timings, fun) when is_function(fun, 0) do
+    {duration_us, result} = :timer.tc(fun)
+
+    {result,
+     [%{phase: phase, durationMs: duration_us / 1_000, durationUs: duration_us} | timings]}
+  end
+
+  defp maybe_timed(_opts, _phase, timings, fun) when is_function(fun, 0), do: {fun.(), timings}
+
+  defp timing_snapshot(timings) do
+    timings = Enum.reverse(timings)
 
     %{
-      collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
-      host: host_snapshot(),
-      hardware: hardware_snapshot(),
-      cpu: cpu,
-      systemPressure: system_pressure_snapshot(),
-      memory: memory_snapshot(sesame_dvr_processes, processes),
-      streams: stream_counts_snapshot(),
-      ingestProfile: ingest_profile_summary_snapshot(),
-      processes: process_snapshot(processes, opts, sesame_dvr_processes),
-      network: network_snapshot(),
-      disks: disk_snapshot(opts),
-      diskFlow: DiskFlowMetrics.counters(),
-      diskIoScheduler: disk_io_scheduler_snapshot(),
-      nativeIoGateway: debug_diagnostics_snapshot(opts, &native_io_gateway_snapshot/0),
-      ui: ui_snapshot(opts),
-      writeQueue: retention_wal_debug_snapshot(opts, fn -> write_queue_snapshot(opts) end),
-      timelapse: retention_wal_debug_snapshot(opts, &timelapse_snapshot/0),
-      retention: retention_wal_debug_snapshot(opts, fn -> retention_snapshot(opts) end),
-      edgeAgents: edge_agent_snapshot(),
-      archiveOrphans: archive_orphan_snapshot(opts)
+      totalMs: Enum.reduce(timings, 0.0, &(&1.durationMs + &2)),
+      phases: timings
     }
   end
 
