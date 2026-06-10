@@ -77,6 +77,8 @@
     historyDiskIoDeleteCurrent: document.getElementById("history-disk-io-delete-current"),
     historyDiskIoIndexOpsCurrent: document.getElementById("history-disk-io-index-ops-current"),
     historyDiskIoDeleteOpsCurrent: document.getElementById("history-disk-io-delete-ops-current"),
+    historyDiskIoIndexRunCurrent: document.getElementById("history-disk-io-index-run-current"),
+    historyDiskIoIndexAvgCurrent: document.getElementById("history-disk-io-index-avg-current"),
     historyDiskIoActiveCurrent: document.getElementById("history-disk-io-active-current"),
     historyDiskIoQueuedCurrent: document.getElementById("history-disk-io-queued-current"),
     historyDeleteQueuePendingCurrent: document.getElementById("history-delete-queue-pending-current"),
@@ -119,6 +121,7 @@
     historyDiskFlowNote: document.getElementById("history-disk-flow-note"),
     historyDiskIoThroughputNote: document.getElementById("history-disk-io-throughput-note"),
     historyDiskIoOpsNote: document.getElementById("history-disk-io-ops-note"),
+    historyDiskIoIndexRunNote: document.getElementById("history-disk-io-index-run-note"),
     historyDiskIoPressureNote: document.getElementById("history-disk-io-pressure-note"),
     historyDeleteQueueNote: document.getElementById("history-delete-queue-note"),
     historyWriteQueueNote: document.getElementById("history-write-queue-note"),
@@ -144,6 +147,7 @@
     diskFlowHistoryChart: document.getElementById("disk-flow-history-chart"),
     diskIoThroughputHistoryChart: document.getElementById("disk-io-throughput-history-chart"),
     diskIoOpsHistoryChart: document.getElementById("disk-io-ops-history-chart"),
+    diskIoIndexRunHistoryChart: document.getElementById("disk-io-index-run-history-chart"),
     diskIoPressureHistoryChart: document.getElementById("disk-io-pressure-history-chart"),
     retentionBacklogHistoryChart: document.getElementById("retention-backlog-history-chart"),
     writeQueueHistoryChart: document.getElementById("write-queue-history-chart"),
@@ -483,6 +487,7 @@
       { element: () => els.diskFlowHistoryChart, groups: ["disk_flow"] },
       { element: () => els.diskIoThroughputHistoryChart, groups: ["disk_io"] },
       { element: () => els.diskIoOpsHistoryChart, groups: ["disk_io"] },
+      { element: () => els.diskIoIndexRunHistoryChart, groups: ["disk_io"] },
       { element: () => els.diskIoPressureHistoryChart, groups: ["disk_io"] },
       { element: () => els.retentionBacklogHistoryChart, groups: ["delete_queue"] },
       { element: () => els.writeQueueHistoryChart, groups: ["write_queue", "catalog"] },
@@ -777,6 +782,8 @@
     setText(els.historyDiskIoDeleteCurrent, formatRate(latest.diskIoDeleteBytesPerSecond));
     setText(els.historyDiskIoIndexOpsCurrent, formatOpsRate(historyDiskIoIndexOpsRate(latest)));
     setText(els.historyDiskIoDeleteOpsCurrent, formatOpsRate(historyDiskIoDeleteOpsRate(latest)));
+    setText(els.historyDiskIoIndexRunCurrent, formatMsPerSecond(historyDiskIoIndexRunMsRate(latest)));
+    setText(els.historyDiskIoIndexAvgCurrent, formatMs(historyDiskIoIndexAvgRunMs(latest)));
     setText(els.historyDiskIoActiveCurrent, formatCount(latest.diskIoActive));
     setText(els.historyDiskIoQueuedCurrent, formatCount(latest.diskIoQueued));
     setText(els.historyDeleteQueuePendingCurrent, formatCount(latest.deleteQueuePendingTasks));
@@ -820,6 +827,7 @@
     setText(els.historyDiskFlowNote, historyDiskFlowNote(latestDiskFlow));
     setText(els.historyDiskIoThroughputNote, historyDiskIoThroughputNote(latest));
     setText(els.historyDiskIoOpsNote, historyDiskIoOpsNote(latest));
+    setText(els.historyDiskIoIndexRunNote, historyDiskIoIndexRunNote(latest));
     setText(els.historyDiskIoPressureNote, historyDiskIoPressureNote(latest));
     setText(els.historyDeleteQueueNote, historyDeleteQueueNote(latest));
     setText(els.historyWriteQueueNote, historyWriteQueueNote(latest));
@@ -879,6 +887,10 @@
     drawTimeChart(els.diskIoOpsHistoryChart, samples, {
       unit: "ops/s",
       series: historyDiskIoOpsSeries()
+    });
+    drawTimeChart(els.diskIoIndexRunHistoryChart, samples, {
+      unit: "ms/s",
+      series: historyDiskIoIndexRunSeries()
     });
     drawTimeChart(els.diskIoPressureHistoryChart, samples, {
       unit: "tasks",
@@ -2829,6 +2841,53 @@
     ];
   }
 
+  function historyDiskIoIndexRunSeries() {
+    return [
+      {
+        key: "diskIoIndexHourRunMsPerSecond",
+        avgKey: "diskIoIndexHourAvgRunMs",
+        label: "hour index",
+        color: "#4f7cff",
+        format: formatMsPerSecond
+      },
+      {
+        key: "diskIoCatalogCameraRunMsPerSecond",
+        avgKey: "diskIoCatalogCameraAvgRunMs",
+        label: "camera index",
+        color: "#2aa876",
+        format: formatMsPerSecond
+      },
+      {
+        key: "diskIoCameraIndexMaterializerRunMsPerSecond",
+        avgKey: "diskIoCameraIndexMaterializerAvgRunMs",
+        label: "camera mat",
+        color: "#1f9d7a",
+        format: formatMsPerSecond
+      },
+      {
+        key: "diskIoCatalogVolumeRunMsPerSecond",
+        avgKey: "diskIoCatalogVolumeAvgRunMs",
+        label: "volume index",
+        color: "#7c5cff",
+        format: formatMsPerSecond
+      },
+      {
+        key: "diskIoVolumeIndexMaterializerRunMsPerSecond",
+        avgKey: "diskIoVolumeIndexMaterializerAvgRunMs",
+        label: "volume mat",
+        color: "#8e61d9",
+        format: formatMsPerSecond
+      },
+      {
+        key: "diskIoRetentionRunMsPerSecond",
+        avgKey: "diskIoRetentionAvgRunMs",
+        label: "retention index",
+        color: "#b96500",
+        format: formatMsPerSecond
+      }
+    ];
+  }
+
   function historyDiskIoPressureSeries() {
     return [
       { key: "diskIoActive", label: "active", color: "#2aa876", format: formatCount },
@@ -2857,6 +2916,24 @@
     return historySeriesNote(row, historyDiskIoOpsSeries());
   }
 
+  function historyDiskIoIndexRunNote(row) {
+    const parts = historyDiskIoIndexRunSeries()
+      .map((item) => {
+        const value = chartRawValue(row || {}, item);
+        const avg = row ? numberOrNull(row[item.avgKey]) : null;
+        const hasValue = Number.isFinite(value);
+        if (!hasValue && avg == null) return null;
+
+        const fragments = [];
+        if (hasValue) fragments.push(formatMsPerSecond(value));
+        if (avg != null) fragments.push(`avg ${formatMs(avg)}`);
+        return `${item.label} ${fragments.join(" · ")}`;
+      })
+      .filter(Boolean);
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
   function historyDiskIoPressureNote(row) {
     return historySeriesNote(row, historyDiskIoPressureSeries());
   }
@@ -2870,6 +2947,24 @@
       row && row.diskIoCameraIndexMaterializerOpsPerSecond,
       row && row.diskIoVolumeIndexMaterializerOpsPerSecond
     ]);
+  }
+
+  function historyDiskIoIndexRunMsRate(row) {
+    return sumNumbers([
+      row && row.diskIoIndexHourRunMsPerSecond,
+      row && row.diskIoCatalogCameraRunMsPerSecond,
+      row && row.diskIoCatalogVolumeRunMsPerSecond,
+      row && row.diskIoRetentionRunMsPerSecond,
+      row && row.diskIoCameraIndexMaterializerRunMsPerSecond,
+      row && row.diskIoVolumeIndexMaterializerRunMsPerSecond
+    ]);
+  }
+
+  function historyDiskIoIndexAvgRunMs(row) {
+    const totalRun = historyDiskIoIndexRunMsRate(row);
+    const totalOps = historyDiskIoIndexOpsRate(row);
+    if (totalRun == null || totalOps == null || totalOps <= 0) return null;
+    return totalRun / totalOps;
   }
 
   function historyDiskIoDeleteOpsRate(row) {

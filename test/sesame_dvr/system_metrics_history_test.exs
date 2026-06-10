@@ -48,6 +48,18 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       storageRetentionLogicalDeletedBytes: 400,
       storageRetentionPhysicalDeletedBytes: 300,
       deleteQueueFailures: 1,
+      diskIoIndexHourRunMsTotal: 20,
+      diskIoIndexHourCompleted: 2,
+      diskIoCatalogCameraRunMsTotal: 30,
+      diskIoCatalogCameraCompleted: 3,
+      diskIoCatalogVolumeRunMsTotal: 40,
+      diskIoCatalogVolumeCompleted: 4,
+      diskIoRetentionRunMsTotal: 50,
+      diskIoRetentionCompleted: 5,
+      diskIoCameraIndexMaterializerRunMsTotal: 60,
+      diskIoCameraIndexMaterializerCompleted: 6,
+      diskIoVolumeIndexMaterializerRunMsTotal: 70,
+      diskIoVolumeIndexMaterializerCompleted: 7,
       writeQueueCatalogFlushLockWaitMsTotal: 100,
       writeQueueCatalogFlushWriteMsTotal: 200,
       writeQueueCatalogCameraIndexTotalMs: 50,
@@ -207,12 +219,22 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
         archiveWritePressure: %{volumes: 2, throttled: 3},
         lanes: [
           %{lane: "archive_write", bytesPerSecond: 700.5, filesPerSecond: 10.0},
-          %{lane: "archive_index_hour", opsPerSecond: 11.0},
-          %{lane: "catalog_camera_index", opsPerSecond: 12.0},
-          %{lane: "catalog_volume_index", opsPerSecond: 13.0},
-          %{lane: "retention_index", opsPerSecond: 14.0},
-          %{lane: "camera_index_materializer", opsPerSecond: 15.0},
-          %{lane: "volume_index_materializer", opsPerSecond: 16.0},
+          %{lane: "archive_index_hour", opsPerSecond: 11.0, runMsTotal: 50, completed: 5},
+          %{lane: "catalog_camera_index", opsPerSecond: 12.0, runMsTotal: 70, completed: 7},
+          %{lane: "catalog_volume_index", opsPerSecond: 13.0, runMsTotal: 90, completed: 9},
+          %{lane: "retention_index", opsPerSecond: 14.0, runMsTotal: 110, completed: 11},
+          %{
+            lane: "camera_index_materializer",
+            opsPerSecond: 15.0,
+            runMsTotal: 130,
+            completed: 13
+          },
+          %{
+            lane: "volume_index_materializer",
+            opsPerSecond: 16.0,
+            runMsTotal: 150,
+            completed: 15
+          },
           %{lane: "delete_file", bytesPerSecond: 400.0, filesPerSecond: 20.0, dirsPerSecond: 0.0},
           %{lane: "delete_dir", bytesPerSecond: 300.0, filesPerSecond: 0.0, dirsPerSecond: 3.0}
         ]
@@ -393,11 +415,35 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.diskIoArchiveWriteBytesPerSecond == 700.5
     assert sample.diskIoArchiveWriteFilesPerSecond == 10.0
     assert sample.diskIoIndexHourOpsPerSecond == 11.0
+    assert sample.diskIoIndexHourRunMsTotal == 50
+    assert sample.diskIoIndexHourCompleted == 5
+    assert sample.diskIoIndexHourRunMsPerSecond == 15.0
+    assert sample.diskIoIndexHourAvgRunMs == 10.0
     assert sample.diskIoCatalogCameraOpsPerSecond == 12.0
+    assert sample.diskIoCatalogCameraRunMsTotal == 70
+    assert sample.diskIoCatalogCameraCompleted == 7
+    assert sample.diskIoCatalogCameraRunMsPerSecond == 20.0
+    assert sample.diskIoCatalogCameraAvgRunMs == 10.0
     assert sample.diskIoCatalogVolumeOpsPerSecond == 13.0
+    assert sample.diskIoCatalogVolumeRunMsTotal == 90
+    assert sample.diskIoCatalogVolumeCompleted == 9
+    assert sample.diskIoCatalogVolumeRunMsPerSecond == 25.0
+    assert sample.diskIoCatalogVolumeAvgRunMs == 10.0
     assert sample.diskIoRetentionOpsPerSecond == 14.0
+    assert sample.diskIoRetentionRunMsTotal == 110
+    assert sample.diskIoRetentionCompleted == 11
+    assert sample.diskIoRetentionRunMsPerSecond == 30.0
+    assert sample.diskIoRetentionAvgRunMs == 10.0
     assert sample.diskIoCameraIndexMaterializerOpsPerSecond == 15.0
+    assert sample.diskIoCameraIndexMaterializerRunMsTotal == 130
+    assert sample.diskIoCameraIndexMaterializerCompleted == 13
+    assert sample.diskIoCameraIndexMaterializerRunMsPerSecond == 35.0
+    assert sample.diskIoCameraIndexMaterializerAvgRunMs == 10.0
     assert sample.diskIoVolumeIndexMaterializerOpsPerSecond == 16.0
+    assert sample.diskIoVolumeIndexMaterializerRunMsTotal == 150
+    assert sample.diskIoVolumeIndexMaterializerCompleted == 15
+    assert sample.diskIoVolumeIndexMaterializerRunMsPerSecond == 40.0
+    assert sample.diskIoVolumeIndexMaterializerAvgRunMs == 10.0
     assert sample.diskIoDeleteBytesPerSecond == 700.0
     assert sample.diskIoDeleteFilesPerSecond == 20.0
     assert sample.diskIoDeleteDirsPerSecond == 3.0

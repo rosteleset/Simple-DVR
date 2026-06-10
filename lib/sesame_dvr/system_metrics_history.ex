@@ -53,16 +53,40 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "diskIoArchivePressureVolumes",
                  "diskIoArchiveWriteBytesPerSecond",
                  "diskIoArchiveWriteFilesPerSecond",
+                 "diskIoCameraIndexMaterializerAvgRunMs",
+                 "diskIoCameraIndexMaterializerCompleted",
                  "diskIoCameraIndexMaterializerOpsPerSecond",
+                 "diskIoCameraIndexMaterializerRunMsPerSecond",
+                 "diskIoCameraIndexMaterializerRunMsTotal",
+                 "diskIoCatalogCameraAvgRunMs",
+                 "diskIoCatalogCameraCompleted",
                  "diskIoCatalogCameraOpsPerSecond",
+                 "diskIoCatalogCameraRunMsPerSecond",
+                 "diskIoCatalogCameraRunMsTotal",
+                 "diskIoCatalogVolumeAvgRunMs",
+                 "diskIoCatalogVolumeCompleted",
                  "diskIoCatalogVolumeOpsPerSecond",
+                 "diskIoCatalogVolumeRunMsPerSecond",
+                 "diskIoCatalogVolumeRunMsTotal",
                  "diskIoDeleteBytesPerSecond",
                  "diskIoDeleteDirsPerSecond",
                  "diskIoDeleteFilesPerSecond",
+                 "diskIoIndexHourAvgRunMs",
+                 "diskIoIndexHourCompleted",
                  "diskIoIndexHourOpsPerSecond",
+                 "diskIoIndexHourRunMsPerSecond",
+                 "diskIoIndexHourRunMsTotal",
                  "diskIoQueued",
+                 "diskIoRetentionAvgRunMs",
+                 "diskIoRetentionCompleted",
                  "diskIoRetentionOpsPerSecond",
+                 "diskIoRetentionRunMsPerSecond",
+                 "diskIoRetentionRunMsTotal",
+                 "diskIoVolumeIndexMaterializerAvgRunMs",
+                 "diskIoVolumeIndexMaterializerCompleted",
                  "diskIoVolumeIndexMaterializerOpsPerSecond",
+                 "diskIoVolumeIndexMaterializerRunMsPerSecond",
+                 "diskIoVolumeIndexMaterializerRunMsTotal",
                  "writeQueueCatalogActiveFlushPending",
                  "writeQueueCatalogCameraIndexMsPerSecond",
                  "writeQueueCatalogCameraIndexTotalMs",
@@ -856,15 +880,137 @@ defmodule SesameDvr.SystemMetricsHistory do
         disk_io_lane_number(disk_io, "archive_write", :filesPerSecond),
       diskIoIndexHourOpsPerSecond:
         disk_io_lane_number(disk_io, "archive_index_hour", :opsPerSecond),
+      diskIoIndexHourRunMsTotal: disk_io_lane_integer(disk_io, "archive_index_hour", :runMsTotal),
+      diskIoIndexHourCompleted: disk_io_lane_integer(disk_io, "archive_index_hour", :completed),
+      diskIoIndexHourRunMsPerSecond:
+        disk_io_lane_counter_rate(
+          disk_io,
+          "archive_index_hour",
+          :runMsTotal,
+          previous_sample,
+          :diskIoIndexHourRunMsTotal,
+          unix_ms
+        ),
+      diskIoIndexHourAvgRunMs:
+        disk_io_lane_avg_run_ms(
+          disk_io,
+          "archive_index_hour",
+          previous_sample,
+          :diskIoIndexHourRunMsTotal,
+          :diskIoIndexHourCompleted
+        ),
       diskIoCatalogCameraOpsPerSecond:
         disk_io_lane_number(disk_io, "catalog_camera_index", :opsPerSecond),
+      diskIoCatalogCameraRunMsTotal:
+        disk_io_lane_integer(disk_io, "catalog_camera_index", :runMsTotal),
+      diskIoCatalogCameraCompleted:
+        disk_io_lane_integer(disk_io, "catalog_camera_index", :completed),
+      diskIoCatalogCameraRunMsPerSecond:
+        disk_io_lane_counter_rate(
+          disk_io,
+          "catalog_camera_index",
+          :runMsTotal,
+          previous_sample,
+          :diskIoCatalogCameraRunMsTotal,
+          unix_ms
+        ),
+      diskIoCatalogCameraAvgRunMs:
+        disk_io_lane_avg_run_ms(
+          disk_io,
+          "catalog_camera_index",
+          previous_sample,
+          :diskIoCatalogCameraRunMsTotal,
+          :diskIoCatalogCameraCompleted
+        ),
       diskIoCatalogVolumeOpsPerSecond:
         disk_io_lane_number(disk_io, "catalog_volume_index", :opsPerSecond),
+      diskIoCatalogVolumeRunMsTotal:
+        disk_io_lane_integer(disk_io, "catalog_volume_index", :runMsTotal),
+      diskIoCatalogVolumeCompleted:
+        disk_io_lane_integer(disk_io, "catalog_volume_index", :completed),
+      diskIoCatalogVolumeRunMsPerSecond:
+        disk_io_lane_counter_rate(
+          disk_io,
+          "catalog_volume_index",
+          :runMsTotal,
+          previous_sample,
+          :diskIoCatalogVolumeRunMsTotal,
+          unix_ms
+        ),
+      diskIoCatalogVolumeAvgRunMs:
+        disk_io_lane_avg_run_ms(
+          disk_io,
+          "catalog_volume_index",
+          previous_sample,
+          :diskIoCatalogVolumeRunMsTotal,
+          :diskIoCatalogVolumeCompleted
+        ),
       diskIoRetentionOpsPerSecond: disk_io_lane_number(disk_io, "retention_index", :opsPerSecond),
+      diskIoRetentionRunMsTotal: disk_io_lane_integer(disk_io, "retention_index", :runMsTotal),
+      diskIoRetentionCompleted: disk_io_lane_integer(disk_io, "retention_index", :completed),
+      diskIoRetentionRunMsPerSecond:
+        disk_io_lane_counter_rate(
+          disk_io,
+          "retention_index",
+          :runMsTotal,
+          previous_sample,
+          :diskIoRetentionRunMsTotal,
+          unix_ms
+        ),
+      diskIoRetentionAvgRunMs:
+        disk_io_lane_avg_run_ms(
+          disk_io,
+          "retention_index",
+          previous_sample,
+          :diskIoRetentionRunMsTotal,
+          :diskIoRetentionCompleted
+        ),
       diskIoCameraIndexMaterializerOpsPerSecond:
         disk_io_lane_number(disk_io, "camera_index_materializer", :opsPerSecond),
+      diskIoCameraIndexMaterializerRunMsTotal:
+        disk_io_lane_integer(disk_io, "camera_index_materializer", :runMsTotal),
+      diskIoCameraIndexMaterializerCompleted:
+        disk_io_lane_integer(disk_io, "camera_index_materializer", :completed),
+      diskIoCameraIndexMaterializerRunMsPerSecond:
+        disk_io_lane_counter_rate(
+          disk_io,
+          "camera_index_materializer",
+          :runMsTotal,
+          previous_sample,
+          :diskIoCameraIndexMaterializerRunMsTotal,
+          unix_ms
+        ),
+      diskIoCameraIndexMaterializerAvgRunMs:
+        disk_io_lane_avg_run_ms(
+          disk_io,
+          "camera_index_materializer",
+          previous_sample,
+          :diskIoCameraIndexMaterializerRunMsTotal,
+          :diskIoCameraIndexMaterializerCompleted
+        ),
       diskIoVolumeIndexMaterializerOpsPerSecond:
         disk_io_lane_number(disk_io, "volume_index_materializer", :opsPerSecond),
+      diskIoVolumeIndexMaterializerRunMsTotal:
+        disk_io_lane_integer(disk_io, "volume_index_materializer", :runMsTotal),
+      diskIoVolumeIndexMaterializerCompleted:
+        disk_io_lane_integer(disk_io, "volume_index_materializer", :completed),
+      diskIoVolumeIndexMaterializerRunMsPerSecond:
+        disk_io_lane_counter_rate(
+          disk_io,
+          "volume_index_materializer",
+          :runMsTotal,
+          previous_sample,
+          :diskIoVolumeIndexMaterializerRunMsTotal,
+          unix_ms
+        ),
+      diskIoVolumeIndexMaterializerAvgRunMs:
+        disk_io_lane_avg_run_ms(
+          disk_io,
+          "volume_index_materializer",
+          previous_sample,
+          :diskIoVolumeIndexMaterializerRunMsTotal,
+          :diskIoVolumeIndexMaterializerCompleted
+        ),
       diskIoDeleteBytesPerSecond: disk_io_delete_rate(disk_io, :bytesPerSecond),
       diskIoDeleteFilesPerSecond: disk_io_delete_rate(disk_io, :filesPerSecond),
       diskIoDeleteDirsPerSecond: disk_io_delete_rate(disk_io, :dirsPerSecond),
@@ -2131,6 +2277,14 @@ defmodule SesameDvr.SystemMetricsHistory do
 
   defp counter_rate(_current, _previous, _unix_ms, _previous_unix_ms), do: nil
 
+  defp number_counter_rate(current, previous, unix_ms, previous_unix_ms)
+       when is_number(current) and is_number(previous) and is_number(unix_ms) and
+              is_number(previous_unix_ms) and unix_ms > previous_unix_ms and current >= previous do
+    (current - previous) / ((unix_ms - previous_unix_ms) / 1000)
+  end
+
+  defp number_counter_rate(_current, _previous, _unix_ms, _previous_unix_ms), do: nil
+
   defp sample_counter_rate(current, previous_sample, previous_key, unix_ms) do
     counter_rate(
       current,
@@ -2337,6 +2491,57 @@ defmodule SesameDvr.SystemMetricsHistory do
     |> Enum.find(&(map_value(&1, :lane) == lane_name))
     |> map_value(key)
     |> number_value()
+  end
+
+  defp disk_io_lane_integer(disk_io, lane_name, key) do
+    disk_io
+    |> map_list(:lanes)
+    |> Enum.find(&(map_value(&1, :lane) == lane_name))
+    |> map_value(key)
+    |> integer_value()
+  end
+
+  defp disk_io_lane_counter_rate(
+         disk_io,
+         lane_name,
+         lane_key,
+         previous_sample,
+         previous_key,
+         unix_ms
+       ) do
+    disk_io
+    |> disk_io_lane_number(lane_name, lane_key)
+    |> number_counter_rate(
+      map_value(previous_sample, previous_key),
+      unix_ms,
+      map_value(previous_sample, :unixMs)
+    )
+  end
+
+  defp disk_io_lane_avg_run_ms(
+         disk_io,
+         lane_name,
+         previous_sample,
+         previous_run_key,
+         previous_done_key
+       ) do
+    current_run_ms = disk_io_lane_number(disk_io, lane_name, :runMsTotal)
+    current_done = disk_io_lane_integer(disk_io, lane_name, :completed)
+    previous_run_ms = map_value(previous_sample, previous_run_key)
+    previous_done = map_value(previous_sample, previous_done_key)
+
+    cond do
+      is_number(current_run_ms) and is_number(previous_run_ms) and is_integer(current_done) and
+        is_integer(previous_done) and current_run_ms >= previous_run_ms and
+          current_done > previous_done ->
+        (current_run_ms - previous_run_ms) / (current_done - previous_done)
+
+      is_number(current_run_ms) and is_integer(current_done) and current_done > 0 ->
+        current_run_ms / current_done
+
+      true ->
+        nil
+    end
   end
 
   defp disk_io_delete_rate(disk_io, key) do
