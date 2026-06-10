@@ -713,6 +713,10 @@ defmodule SesameDvr.Web.Router do
     StatusController.motion_events(conn, camera)
   end
 
+  get "/:camera/timelapse_segments.json" do
+    StatusController.timelapse_segments(conn, camera)
+  end
+
   get "/:stream/hls-segment/:variant/*relative_parts" do
     MultiBitrateLiveController.segment(conn, stream, variant, relative_parts)
   end

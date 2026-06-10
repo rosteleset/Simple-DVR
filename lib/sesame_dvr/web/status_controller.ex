@@ -7,12 +7,16 @@ defmodule SesameDvr.Web.StatusController do
   alias SesameDvr.Profiling
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.RecordingStatusCache
+  alias SesameDvr.Storage.TimelapseCameraIndex
   alias SesameDvr.Storage.VolumeManager
+  alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
 
   @timeline_ranges_max_exact 2_000
   @timeline_ranges_max_bucket 4_000
+  @timelapse_segments_default_window_seconds 24 * 60 * 60
+  @timelapse_segments_max_window_seconds 7 * 24 * 60 * 60
 
   def show(conn, camera_name) do
     Profiling.span("web.status_controller.show", %{camera: camera_name}, fn ->
@@ -553,5 +557,225 @@ defmodule SesameDvr.Web.StatusController do
           ControllerHelpers.send_json(conn, 404, %{error: "Camera not found"})
       end
     end)
+  end
+
+  def timelapse_segments(conn, camera_name) do
+    Profiling.span("web.status_controller.timelapse_segments", %{camera: camera_name}, fn ->
+      case ControllerHelpers.fetch_camera(camera_name) do
+        {:ok, config, camera} ->
+          with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "player", true) do
+            conn = Plug.Conn.fetch_query_params(conn)
+
+            ControllerHelpers.send_json(
+              conn,
+              200,
+              timelapse_segments_status(config, camera_name, camera, conn.params)
+            )
+          else
+            {:error, conn, status, body} -> Plug.Conn.send_resp(conn, status, body)
+          end
+
+        :error ->
+          ControllerHelpers.send_json(conn, 404, %{error: "Camera not found"})
+      end
+    end)
+  end
+
+  defp timelapse_segments_status(config, camera_name, camera, params) do
+    {from_unix, to_unix} = timelapse_segments_window(params)
+
+    base = %{
+      stream: camera_name,
+      timelapseEnabled: TimelapseGenerator.enabled?(camera),
+      from: from_unix,
+      to: to_unix,
+      chunks: [],
+      raw: [],
+      chunkCount: 0,
+      rawCount: 0,
+      rawPendingCount: 0,
+      scanComplete: false,
+      framesPerHour: TimelapseGenerator.frames_per_hour(config, camera),
+      playbackFps: TimelapseGenerator.playback_fps(camera),
+      chunkFrameCount: timelapse_chunk_frame_count(config, camera)
+    }
+
+    cond do
+      not TimelapseGenerator.enabled?(camera) ->
+        base
+
+      not is_integer(from_unix) or not is_integer(to_unix) or to_unix <= from_unix ->
+        base
+
+      true ->
+        start_ms = from_unix * 1_000
+        end_ms = to_unix * 1_000
+        slot_duration_ms = timelapse_slot_duration_ms(config, camera)
+
+        case timelapse_index_entries(config, camera_name, start_ms, end_ms) do
+          {:ok, entries, scan_complete?} ->
+            chunk_entries = Enum.filter(entries, &(timelapse_entry_kind(&1) == :chunk))
+            raw_entries = Enum.filter(entries, &(timelapse_entry_kind(&1) == :raw))
+
+            chunk_ranges =
+              chunk_entries
+              |> Enum.flat_map(&timelapse_chunk_range_ms/1)
+              |> merge_timelapse_ranges(1)
+
+            raw_ranges =
+              raw_entries
+              |> Enum.flat_map(&timelapse_raw_range_ms(&1, slot_duration_ms))
+              |> Enum.reject(&timelapse_raw_covered_by_chunks?(&1, chunk_ranges))
+              |> merge_timelapse_ranges(1)
+
+            base
+            |> Map.put(:chunks, Enum.map(chunk_ranges, &timelapse_range_response/1))
+            |> Map.put(:raw, Enum.map(raw_ranges, &timelapse_range_response/1))
+            |> Map.put(:chunkCount, length(chunk_entries))
+            |> Map.put(:rawCount, length(raw_entries))
+            |> Map.put(:rawPendingCount, Enum.reduce(raw_ranges, 0, &(&1.frames + &2)))
+            |> Map.put(:scanComplete, scan_complete?)
+
+          :error ->
+            base
+        end
+    end
+  end
+
+  defp timelapse_segments_window(params) do
+    now = System.system_time(:second)
+    requested_from = integer_param(params, "from") || integer_param(params, "start")
+    requested_to = integer_param(params, "to") || integer_param(params, "end")
+    to_unix = requested_to || now
+    from_unix = requested_from || max(0, to_unix - @timelapse_segments_default_window_seconds)
+
+    if to_unix - from_unix > @timelapse_segments_max_window_seconds do
+      {to_unix - @timelapse_segments_max_window_seconds, to_unix}
+    else
+      {from_unix, to_unix}
+    end
+  end
+
+  defp timelapse_index_entries(config, camera_name, start_ms, end_ms) do
+    case TimelapseCameraIndex.indexed_entries_with_meta(
+           config,
+           camera_name,
+           start_ms,
+           end_ms,
+           read_only_indexes: true,
+           validate_index_files: false
+         ) do
+      {:ok, %{entries: entries, scan_complete: scan_complete?}} ->
+        {:ok, entries, scan_complete?}
+
+      _other ->
+        :error
+    end
+  rescue
+    _error -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp timelapse_entry_kind(entry) when is_map(entry) do
+    case Map.get(entry, :kind) || Map.get(entry, "kind") do
+      :chunk -> :chunk
+      "chunk" -> :chunk
+      _other -> :raw
+    end
+  end
+
+  defp timelapse_chunk_range_ms(entry) do
+    with start_ms when is_integer(start_ms) <-
+           Map.get(entry, :start_unix_ms) || Map.get(entry, "startUnixMs"),
+         end_ms when is_integer(end_ms) <-
+           Map.get(entry, :end_unix_ms) || Map.get(entry, "endUnixMs"),
+         true <- end_ms > start_ms do
+      [
+        %{
+          from_ms: start_ms,
+          to_ms: end_ms,
+          frames: max(integer_value(entry, :frame_count, "frameCount") || 1, 1)
+        }
+      ]
+    else
+      _other -> []
+    end
+  end
+
+  defp timelapse_raw_range_ms(entry, slot_duration_ms) do
+    with start_ms when is_integer(start_ms) <-
+           Map.get(entry, :slot_unix_ms) || Map.get(entry, :unix_ms) ||
+             Map.get(entry, "slotUnixMs") || Map.get(entry, "unixMs"),
+         duration_ms when is_integer(duration_ms) and duration_ms > 0 <- slot_duration_ms do
+      [%{from_ms: start_ms, to_ms: start_ms + duration_ms, frames: 1}]
+    else
+      _other -> []
+    end
+  end
+
+  defp timelapse_raw_covered_by_chunks?(raw, chunk_ranges) do
+    raw_start = raw.from_ms
+
+    Enum.any?(chunk_ranges, fn chunk ->
+      raw_start >= chunk.from_ms and raw_start < chunk.to_ms
+    end)
+  end
+
+  defp merge_timelapse_ranges(ranges, max_gap_ms) do
+    ranges
+    |> Enum.sort_by(&{&1.from_ms, &1.to_ms})
+    |> Enum.reduce([], fn range, acc ->
+      case acc do
+        [] ->
+          [range]
+
+        [current | rest] ->
+          if range.from_ms <= current.to_ms + max(max_gap_ms, 0) do
+            [
+              %{
+                current
+                | to_ms: max(current.to_ms, range.to_ms),
+                  frames: current.frames + range.frames
+              }
+              | rest
+            ]
+          else
+            [range | acc]
+          end
+      end
+    end)
+    |> Enum.reverse()
+  end
+
+  defp timelapse_range_response(%{from_ms: from_ms, to_ms: to_ms, frames: frames}) do
+    %{
+      from: div(from_ms, 1_000),
+      duration: max(1, ceil_div(max(to_ms - from_ms, 1), 1_000)),
+      frames: frames
+    }
+  end
+
+  defp timelapse_chunk_frame_count(config, camera) do
+    max(1, round(timelapse_segment_duration(config) * TimelapseGenerator.playback_fps(camera)))
+  end
+
+  defp timelapse_segment_duration(%Config{segment_duration: duration})
+       when is_number(duration) and duration > 0,
+       do: duration
+
+  defp timelapse_segment_duration(_config), do: struct(Config).segment_duration
+
+  defp timelapse_slot_duration_ms(config, camera) do
+    frames_per_hour = max(TimelapseGenerator.frames_per_hour(config, camera), 1)
+    max(div(3_600_000, frames_per_hour), 1)
+  end
+
+  defp integer_value(map, atom_key, string_key) do
+    case Map.get(map, atom_key) || Map.get(map, string_key) do
+      value when is_integer(value) -> value
+      value when is_binary(value) -> integer_param(%{"value" => value}, "value")
+      _other -> nil
+    end
   end
 end

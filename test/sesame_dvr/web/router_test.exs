@@ -37,6 +37,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.RecordingStatusCache
+  alias SesameDvr.Storage.TimelapseCameraIndex
   alias SesameDvr.Timelapse.ManifestStore
 
   @license_now ~U[2026-04-28 12:00:00Z]
@@ -2723,6 +2724,78 @@ defmodule SesameDvr.Web.RouterTest do
     assert conn.resp_body =~ "#EXTM3U"
     assert conn.resp_body =~ "_timelapse_chunk.mp4"
     refute conn.resp_body =~ "_timelapse.mp4"
+  end
+
+  test "serves timelapse segment state for chunks and pending raw slots", %{
+    camera_name: camera_name
+  } do
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera -> %{camera | timelapse_enabled: true}
+          camera -> camera
+        end)
+
+      %{config | cameras: updated_cameras}
+    end)
+
+    config = :sys.get_state(Store)
+    hour_key = "2024/02/28/10"
+    raw_slot_ms = @first_ms + 60_000
+    second_raw_slot_ms = @first_ms + 120_000
+
+    assert :ok =
+             TimelapseCameraIndex.upsert_entry(config, camera_name, :chunk, %{
+               volume_id: "default",
+               hour_key: hour_key,
+               relative:
+                 "_chunks/v1/2024/02/28/10/#{@first_ms}_#{@first_ms}_1_timelapse_chunk.mp4",
+               start_unix_ms: @first_ms,
+               last_slot_unix_ms: @first_ms,
+               end_unix_ms: raw_slot_ms,
+               unix_ms: @first_ms,
+               frame_count: 1,
+               duration: 0.04,
+               init_byterange: %{offset: 0, length: 16},
+               segment_byterange: %{offset: 16, length: 128}
+             })
+
+    for slot_ms <- [@first_ms, raw_slot_ms, second_raw_slot_ms] do
+      assert :ok =
+               TimelapseCameraIndex.upsert_entry(config, camera_name, :raw, %{
+                 volume_id: "default",
+                 hour_key: hour_key,
+                 relative: "#{hour_key}/#{slot_ms}_#{slot_ms + 123}_timelapse.mp4",
+                 slot_unix_ms: slot_ms,
+                 source_unix_ms: slot_ms + 123,
+                 unix_ms: slot_ms,
+                 unix: div(slot_ms, 1_000)
+               })
+    end
+
+    conn =
+      conn(
+        :get,
+        "/#{camera_name}/timelapse_segments.json?from=#{@first_unix}&to=#{@first_unix + 240}"
+      )
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "timelapseEnabled" => true,
+             "chunkCount" => 1,
+             "rawCount" => 3,
+             "rawPendingCount" => 2,
+             "chunks" => [
+               %{"from" => @first_unix, "duration" => 60, "frames" => 1}
+             ],
+             "raw" => [
+               %{"from" => raw_from, "duration" => 120, "frames" => 2}
+             ]
+           } = Jason.decode!(conn.resp_body)
+
+    assert raw_from == @first_unix + 60
   end
 
   test "serves fMP4 archive playlist through a codec-aware master playlist when ffprobe cache is current",
