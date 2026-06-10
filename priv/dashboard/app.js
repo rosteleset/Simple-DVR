@@ -13,6 +13,9 @@
     history: null,
     historyGroupResponses: new Map(),
     historyLoadedRange: null,
+    historyLoadId: 0,
+    historyRenderFrame: null,
+    historyPendingRender: null,
     historyLazyLoadTimer: null,
     historyObserver: null,
     timer: null,
@@ -254,26 +257,36 @@
   async function loadStatus(options = {}) {
     // This view refreshes every 10s; keep the regular polling path away from
     // full /proc scans and per-stream CPU walks on 800-1000 active ingests.
-    const [snapshot, storageResponse] = await Promise.all([
-      api(STATUS_SNAPSHOT_URL, options),
-      api("/api/storage/volumes", options).catch((error) => ({ storage: { error: error.message || String(error) } }))
-    ]);
+    const storagePromise = api("/api/storage/volumes", options).catch((error) => ({
+      storage: { error: error.message || String(error) }
+    }));
+    const snapshot = await api(STATUS_SNAPSHOT_URL, options);
+    if (options.signal && options.signal.aborted) return;
+
     applyUiFeatures(snapshot);
     if (debugDiagnosticsEnabled(snapshot)) {
       if (state.latestIngestProfile) snapshot.ingestProfile = state.latestIngestProfile;
     } else {
       state.latestIngestProfile = null;
     }
-    snapshot.storage = storageResponse && storageResponse.storage;
+    snapshot.storage = state.storage || null;
     state.latestStatus = snapshot;
     state.latestStatusError = null;
+    render(snapshot, state.previous);
+    els.connectionStatus.textContent = tr("online", "online");
+    els.updatedAt.textContent = formatDateTime(snapshot.collectedAt);
+    if (debugDiagnosticsEnabled(snapshot)) void loadIngestProfile(options);
+
+    const storageResponse = await storagePromise;
+    if (options.signal && options.signal.aborted) return;
+
+    snapshot.storage = storageResponse && storageResponse.storage;
     state.storage = snapshot.storage || null;
     state.storageLoadedAt = state.storage ? Date.now() : 0;
     render(snapshot, state.previous);
     state.previous = snapshot;
     els.connectionStatus.textContent = tr("online", "online");
     els.updatedAt.textContent = formatDateTime(snapshot.collectedAt);
-    if (debugDiagnosticsEnabled(snapshot)) void loadIngestProfile(options);
   }
 
   async function loadIngestProfile(options = {}) {
@@ -309,24 +322,42 @@
       state.historyLoadedRange = state.historyRange;
     }
 
+    const loadId = state.historyLoadId + 1;
+    state.historyLoadId = loadId;
     const visibleGroups = visibleHistoryGroups();
+
+    const dataPromise = loadHistoryGroups(visibleGroups, options, (partialData) => {
+      if (loadId !== state.historyLoadId) return;
+      if (options.signal && options.signal.aborted) return;
+      scheduleHistoryRender(partialData, loadId, options.signal);
+    });
+    const storagePromise = loadStorageVolumesCached(60_000, options).catch((error) => ({
+      storage: { error: error.message || String(error) }
+    }));
+    const statusPromise = api(STATUS_SNAPSHOT_URL, options)
+      .then((statusResponse) => {
+        if (loadId === state.historyLoadId && !(options.signal && options.signal.aborted)) {
+          applyHistoryStatus(statusResponse);
+        }
+        return statusResponse;
+      })
+      .catch((error) => {
+        const statusResponse = { statusError: error.message || String(error) };
+        if (loadId === state.historyLoadId && !(options.signal && options.signal.aborted)) {
+          applyHistoryStatus(statusResponse);
+        }
+        return statusResponse;
+      });
     const [data, storageResponse, statusResponse] = await Promise.all([
-      loadHistoryGroups(visibleGroups, options),
-      loadStorageVolumesCached(60_000, options).catch((error) => ({ storage: { error: error.message || String(error) } })),
-      api(STATUS_SNAPSHOT_URL, options).catch((error) => ({
-        statusError: error.message || String(error)
-      }))
+      dataPromise,
+      storagePromise,
+      statusPromise
     ]);
+    if (loadId !== state.historyLoadId) return;
+    cancelScheduledHistoryRender();
+
     state.storage = storageResponse && storageResponse.storage;
-    if (statusResponse && !statusResponse.statusError) {
-      state.latestStatus = statusResponse;
-      state.latestStatusError = null;
-      applyUiFeatures(statusResponse);
-    } else {
-      state.latestStatus = null;
-      state.latestStatusError = statusResponse && statusResponse.statusError;
-      applyUiFeatures(null);
-    }
+    applyHistoryStatus(statusResponse);
     state.history = data;
     renderHistory(data);
     if (debugDiagnosticsEnabled(state.latestStatus)) {
@@ -338,11 +369,64 @@
     els.updatedAt.textContent = formatDateTime(data.collectedAt);
   }
 
-  async function loadHistoryGroups(groups, options = {}) {
+  function applyHistoryStatus(statusResponse) {
+    const previousRetentionWalDebug = retentionWalDebugEnabled(state.latestStatus);
+
+    if (statusResponse && !statusResponse.statusError) {
+      state.latestStatus = statusResponse;
+      state.latestStatusError = null;
+      applyUiFeatures(statusResponse);
+    } else {
+      state.latestStatus = null;
+      state.latestStatusError = statusResponse && statusResponse.statusError;
+      applyUiFeatures(null);
+    }
+
+    if (
+      state.dashboardMode === "charts" &&
+      state.history &&
+      previousRetentionWalDebug !== retentionWalDebugEnabled(state.latestStatus)
+    ) {
+      scheduleHistoryRender(state.history, state.historyLoadId);
+    }
+  }
+
+  function scheduleHistoryRender(data, loadId, signal) {
+    state.historyPendingRender = { data, loadId, signal };
+    if (state.historyRenderFrame) return;
+
+    state.historyRenderFrame = window.requestAnimationFrame(() => {
+      state.historyRenderFrame = null;
+      const pending = state.historyPendingRender;
+      state.historyPendingRender = null;
+      if (!pending) return;
+      if (pending.loadId != null && pending.loadId !== state.historyLoadId) return;
+      if (pending.signal && pending.signal.aborted) return;
+      state.history = pending.data;
+      renderHistory(pending.data);
+      els.connectionStatus.textContent = tr("online", "online");
+      els.updatedAt.textContent = formatDateTime(pending.data.collectedAt);
+    });
+  }
+
+  function cancelScheduledHistoryRender() {
+    if (state.historyRenderFrame) {
+      window.cancelAnimationFrame(state.historyRenderFrame);
+      state.historyRenderFrame = null;
+    }
+    state.historyPendingRender = null;
+  }
+
+  async function loadHistoryGroups(groups, options = {}, onGroupData = null) {
     const groupList = Array.from(groups || []).filter(Boolean);
     const requests = groupList.map((group) =>
       api(historyGroupUrl(group), options)
-        .then((data) => ({ group, data }))
+        .then((data) => {
+          state.historyGroupResponses.set(group, data);
+          const merged = mergeHistoryGroupResponses(Array.from(state.historyGroupResponses.values()));
+          if (merged && typeof onGroupData === "function") onGroupData(merged);
+          return { group, data };
+        })
         .catch((error) => ({ group, error }))
     );
 
@@ -352,8 +436,6 @@
     results.forEach((result) => {
       if (result.error) {
         errors.push(result.error);
-      } else if (result.data) {
-        state.historyGroupResponses.set(result.group, result.data);
       }
     });
 
@@ -3230,6 +3312,7 @@
     ensureChartHoverHandlers(canvas);
     canvas._chartSamples = samples;
     canvas._chartOptions = options;
+    if (!chartRenderVisible(canvas)) return;
 
     const rect = canvas.getBoundingClientRect();
     const minChartWidth = window.matchMedia("(max-width: 760px)").matches ? 220 : 320;
@@ -3294,6 +3377,13 @@
       yMax,
       options.unit
     );
+  }
+
+  function chartRenderVisible(canvas) {
+    if (!canvas) return false;
+    const fullscreen = state.fullscreenChart;
+    if (fullscreen && fullscreen.canvas === canvas) return true;
+    return historyElementVisible(canvas);
   }
 
   function ensureChartHoverHandlers(canvas) {
@@ -5853,7 +5943,9 @@
       if (event.key === "Escape") closeChartFullscreen();
     });
     window.addEventListener("resize", () => {
-      if (dashboardVisible() && state.dashboardMode === "charts" && state.history) renderHistory(state.history);
+      if (dashboardVisible() && state.dashboardMode === "charts" && state.history) {
+        scheduleHistoryRender(state.history, state.historyLoadId);
+      }
       syncFullscreenChart();
     });
   }
