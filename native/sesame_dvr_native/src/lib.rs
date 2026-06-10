@@ -1715,6 +1715,12 @@ struct IngestStats {
     direct_output_write_calls: AtomicU64,
     direct_output_write_bytes: AtomicU64,
     direct_output_write_thread_cpu_ns: AtomicU64,
+    direct_output_write_single_stream_ns: AtomicU64,
+    direct_output_write_single_stream_thread_cpu_ns: AtomicU64,
+    direct_output_write_fast_multi_stream_ns: AtomicU64,
+    direct_output_write_fast_multi_stream_thread_cpu_ns: AtomicU64,
+    direct_output_write_reorder_fallback_ns: AtomicU64,
+    direct_output_write_reorder_fallback_thread_cpu_ns: AtomicU64,
     direct_file_write_ns: AtomicU64,
     direct_file_write_calls: AtomicU64,
     direct_file_write_bytes: AtomicU64,
@@ -1843,6 +1849,12 @@ impl IngestStats {
             direct_output_write_calls: AtomicU64::new(0),
             direct_output_write_bytes: AtomicU64::new(0),
             direct_output_write_thread_cpu_ns: AtomicU64::new(0),
+            direct_output_write_single_stream_ns: AtomicU64::new(0),
+            direct_output_write_single_stream_thread_cpu_ns: AtomicU64::new(0),
+            direct_output_write_fast_multi_stream_ns: AtomicU64::new(0),
+            direct_output_write_fast_multi_stream_thread_cpu_ns: AtomicU64::new(0),
+            direct_output_write_reorder_fallback_ns: AtomicU64::new(0),
+            direct_output_write_reorder_fallback_thread_cpu_ns: AtomicU64::new(0),
             direct_file_write_ns: AtomicU64::new(0),
             direct_file_write_calls: AtomicU64::new(0),
             direct_file_write_bytes: AtomicU64::new(0),
@@ -3350,6 +3362,42 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
             "directOutputWriteThreadCpuNs",
             stats
                 .direct_output_write_thread_cpu_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteSingleStreamNs",
+            stats
+                .direct_output_write_single_stream_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteSingleStreamThreadCpuNs",
+            stats
+                .direct_output_write_single_stream_thread_cpu_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteFastMultiStreamNs",
+            stats
+                .direct_output_write_fast_multi_stream_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteFastMultiStreamThreadCpuNs",
+            stats
+                .direct_output_write_fast_multi_stream_thread_cpu_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteReorderFallbackNs",
+            stats
+                .direct_output_write_reorder_fallback_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteReorderFallbackThreadCpuNs",
+            stats
+                .direct_output_write_reorder_fallback_thread_cpu_ns
                 .load(Ordering::Relaxed),
         )?
         .map_put(
@@ -7430,7 +7478,8 @@ fn write_direct_archive_packet_with_time_base(
         shared
             .stats
             .direct_output_write_calls
-            .load(Ordering::Relaxed),
+            .load(Ordering::Relaxed)
+            .saturating_add(1),
     ) {
         thread_cpu_time_ns()
     } else {
@@ -7853,7 +7902,8 @@ fn close_direct_archive_segment(
             shared
                 .stats
                 .direct_output_write_calls
-                .load(Ordering::Relaxed),
+                .load(Ordering::Relaxed)
+                .saturating_add(1),
         ) {
             thread_cpu_time_ns()
         } else {
@@ -7869,6 +7919,7 @@ fn close_direct_archive_segment(
                 &segment.output_time_bases,
                 segment.output.context_mut(),
                 &shared.stats,
+                mux_bucket,
             )?,
             DirectArchiveMuxMode::ReorderFallback => flush_direct_archive_reorder(
                 &mut segment.pending_packets,
@@ -11148,6 +11199,44 @@ fn add_direct_archive_mux_bucket_cpu_ns(
     counter.fetch_add(ns, Ordering::Relaxed);
 }
 
+fn add_direct_output_write_bucket_ns(
+    stats: &IngestStats,
+    bucket: Option<DirectArchiveMuxBucket>,
+    ns: u64,
+) {
+    let Some(bucket) = bucket else {
+        return;
+    };
+    let counter = match bucket {
+        DirectArchiveMuxBucket::SingleStream => &stats.direct_output_write_single_stream_ns,
+        DirectArchiveMuxBucket::FastMultiStream => &stats.direct_output_write_fast_multi_stream_ns,
+        DirectArchiveMuxBucket::ReorderFallback => &stats.direct_output_write_reorder_fallback_ns,
+    };
+    counter.fetch_add(ns, Ordering::Relaxed);
+}
+
+fn add_direct_output_write_bucket_cpu_ns(
+    stats: &IngestStats,
+    bucket: Option<DirectArchiveMuxBucket>,
+    ns: u64,
+) {
+    let Some(bucket) = bucket else {
+        return;
+    };
+    let counter = match bucket {
+        DirectArchiveMuxBucket::SingleStream => {
+            &stats.direct_output_write_single_stream_thread_cpu_ns
+        }
+        DirectArchiveMuxBucket::FastMultiStream => {
+            &stats.direct_output_write_fast_multi_stream_thread_cpu_ns
+        }
+        DirectArchiveMuxBucket::ReorderFallback => {
+            &stats.direct_output_write_reorder_fallback_thread_cpu_ns
+        }
+    };
+    counter.fetch_add(ns, Ordering::Relaxed);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_direct_archive_reorder_fallback_packet(
     packet: ffmpeg::Packet,
@@ -11192,6 +11281,7 @@ fn write_direct_archive_reorder_fallback_packet(
         ready_packets,
         octx,
         stats,
+        DirectArchiveMuxBucket::ReorderFallback,
         false,
     )
 }
@@ -11249,6 +11339,7 @@ fn write_direct_archive_fast_multi_stream_packet(
             ready_packets,
             octx,
             stats,
+            DirectArchiveMuxBucket::FastMultiStream,
             false,
         );
     }
@@ -11287,12 +11378,19 @@ fn write_direct_archive_fast_multi_stream_packet(
             ready_packets,
             octx,
             stats,
+            DirectArchiveMuxBucket::ReorderFallback,
             false,
         );
     }
 
     sanitize_direct_archive_packet_for_movenc(&mut previous_packet);
-    write_direct_packet_to_output(&previous_packet, octx, stats, false)
+    write_direct_packet_to_output(
+        &previous_packet,
+        octx,
+        stats,
+        false,
+        Some(DirectArchiveMuxBucket::FastMultiStream),
+    )
 }
 
 fn write_direct_archive_single_stream_packet(
@@ -11323,7 +11421,13 @@ fn write_direct_archive_single_stream_packet(
             *seen = true;
         }
         sanitize_direct_archive_packet_for_movenc(&mut previous_packet);
-        write_direct_packet_to_output(&previous_packet, octx, stats, false)?;
+        write_direct_packet_to_output(
+            &previous_packet,
+            octx,
+            stats,
+            false,
+            Some(DirectArchiveMuxBucket::SingleStream),
+        )?;
     }
 
     Ok(())
@@ -11364,6 +11468,7 @@ fn drain_direct_archive_ready_packets(
     ready_packets: &mut BinaryHeap<Reverse<ReadyMuxPacket>>,
     octx: &mut format::context::Output,
     stats: &IngestStats,
+    mux_bucket: DirectArchiveMuxBucket,
     force: bool,
 ) -> Result<(), String> {
     // Ready packets are already ordered on a common DTS timeline here. Feeding
@@ -11400,7 +11505,13 @@ fn drain_direct_archive_ready_packets(
             break;
         };
         sanitize_direct_archive_packet_for_movenc(&mut packet.packet);
-        write_direct_packet_to_output(&packet.packet, octx, stats, interleaved_output)?;
+        write_direct_packet_to_output(
+            &packet.packet,
+            octx,
+            stats,
+            interleaved_output,
+            Some(mux_bucket),
+        )?;
     }
 
     while ready_packets.len() > DIRECT_ARCHIVE_REORDER_MAX_PACKETS {
@@ -11408,7 +11519,13 @@ fn drain_direct_archive_ready_packets(
             break;
         };
         sanitize_direct_archive_packet_for_movenc(&mut packet.packet);
-        write_direct_packet_to_output(&packet.packet, octx, stats, interleaved_output)?;
+        write_direct_packet_to_output(
+            &packet.packet,
+            octx,
+            stats,
+            interleaved_output,
+            Some(mux_bucket),
+        )?;
     }
 
     Ok(())
@@ -11494,6 +11611,7 @@ fn flush_direct_archive_fast_packets(
     output_time_bases: &[Rational],
     octx: &mut format::context::Output,
     stats: &IngestStats,
+    mux_bucket: DirectArchiveMuxBucket,
 ) -> Result<(), String> {
     if !ready_packets.is_empty() {
         drain_direct_archive_ready_packets(
@@ -11503,6 +11621,7 @@ fn flush_direct_archive_fast_packets(
             ready_packets,
             octx,
             stats,
+            mux_bucket,
             true,
         )?;
     }
@@ -11521,7 +11640,7 @@ fn flush_direct_archive_fast_packets(
                 );
             } else {
                 sanitize_direct_archive_packet_for_movenc(&mut packet);
-                write_direct_packet_to_output(&packet, octx, stats, false)?;
+                write_direct_packet_to_output(&packet, octx, stats, false, Some(mux_bucket))?;
             }
         }
     }
@@ -11534,6 +11653,7 @@ fn flush_direct_archive_fast_packets(
             ready_packets,
             octx,
             stats,
+            mux_bucket,
             true,
         )?;
     }
@@ -11572,6 +11692,7 @@ fn flush_direct_archive_reorder(
         ready_packets,
         octx,
         stats,
+        DirectArchiveMuxBucket::ReorderFallback,
         true,
     )
 }
@@ -11649,6 +11770,7 @@ fn write_direct_packet_to_output(
     octx: &mut format::context::Output,
     stats: &IngestStats,
     interleaved: bool,
+    mux_bucket: Option<DirectArchiveMuxBucket>,
 ) -> Result<(), String> {
     // `writePacketNs` covers timestamp/reorder/mux bookkeeping around the
     // packet. This counter isolates the actual FFmpeg muxer write, so live
@@ -11671,12 +11793,21 @@ fn write_direct_packet_to_output(
     };
     let write_start = Instant::now();
     let result = write_packet_to_output(packet, octx, interleaved);
-    add_elapsed_ns(&stats.direct_output_write_ns, write_start);
+    let write_elapsed_ns = duration_to_ns(write_start.elapsed());
+    stats
+        .direct_output_write_ns
+        .fetch_add(write_elapsed_ns, Ordering::Relaxed);
+    // Mux bucket CPU counters intentionally wrap this call. Bucketed output-write
+    // counters let BEAM subtract the nested write cost from labels like
+    // `fallbackCPU`, so reorder diagnostics do not blame FFmpeg/syscall writes.
+    add_direct_output_write_bucket_ns(stats, mux_bucket, write_elapsed_ns);
 
     if let (Some(start), Some(finish)) = (cpu_start, thread_cpu_time_ns()) {
+        let cpu_elapsed_ns = finish.saturating_sub(start);
         stats
             .direct_output_write_thread_cpu_ns
-            .fetch_add(finish.saturating_sub(start), Ordering::Relaxed);
+            .fetch_add(cpu_elapsed_ns, Ordering::Relaxed);
+        add_direct_output_write_bucket_cpu_ns(stats, mux_bucket, cpu_elapsed_ns);
     }
 
     result

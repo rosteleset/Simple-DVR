@@ -396,6 +396,12 @@ defmodule SesameDvr.IngestProfilerTest do
         directOutputWriteCalls: 3,
         directOutputWriteBytes: 3_000,
         directOutputWriteThreadCpuNs: 2_000_000,
+        directOutputWriteSingleStreamNs: 1_000_000,
+        directOutputWriteSingleStreamThreadCpuNs: 400_000,
+        directOutputWriteFastMultiStreamNs: 1_000_000,
+        directOutputWriteFastMultiStreamThreadCpuNs: 400_000,
+        directOutputWriteReorderFallbackNs: 1_000_000,
+        directOutputWriteReorderFallbackThreadCpuNs: 400_000,
         directFileWriteNs: 4_000_000,
         directFileWriteCalls: 2,
         directFileWriteBytes: 2_048,
@@ -472,6 +478,12 @@ defmodule SesameDvr.IngestProfilerTest do
         directOutputWriteCalls: 8,
         directOutputWriteBytes: 11_000,
         directOutputWriteThreadCpuNs: 5_000_000,
+        directOutputWriteSingleStreamNs: 3_000_000,
+        directOutputWriteSingleStreamThreadCpuNs: 1_000_000,
+        directOutputWriteFastMultiStreamNs: 3_000_000,
+        directOutputWriteFastMultiStreamThreadCpuNs: 1_000_000,
+        directOutputWriteReorderFallbackNs: 3_000_000,
+        directOutputWriteReorderFallbackThreadCpuNs: 1_000_000,
         directFileWriteNs: 14_000_000,
         directFileWriteCalls: 7,
         directFileWriteBytes: 12_288,
@@ -571,15 +583,21 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.totalDirectFileOpenMsPerSecond > 0
     assert profile.summary.totalDirectFileCloseMsPerSecond > 0
     assert profile.summary.directOutputWriteCpuProfileStreams == 1
+    assert profile.summary.totalDirectOutputWriteSingleStreamMsPerSecond > 0
+    assert profile.summary.totalDirectOutputWriteSingleStreamCpuMsPerSecond > 0
+    assert profile.summary.totalDirectOutputWriteFastMultiStreamMsPerSecond > 0
+    assert profile.summary.totalDirectOutputWriteFastMultiStreamCpuMsPerSecond > 0
+    assert profile.summary.totalDirectOutputWriteReorderFallbackMsPerSecond > 0
+    assert profile.summary.totalDirectOutputWriteReorderFallbackCpuMsPerSecond > 0
     assert profile.summary.totalDirectMuxSingleStreamMsPerSecond > 0
     assert profile.summary.totalDirectMuxSingleStreamCpuMsPerSecond > 0
-    assert_in_delta profile.summary.totalDirectMuxSingleStreamCpuRatio, 0.5, 0.001
+    assert_in_delta profile.summary.totalDirectMuxSingleStreamCpuRatio, 0.4, 0.001
     assert profile.summary.totalDirectMuxFastMultiStreamMsPerSecond > 0
     assert profile.summary.totalDirectMuxFastMultiStreamCpuMsPerSecond > 0
-    assert_in_delta profile.summary.totalDirectMuxFastMultiStreamCpuRatio, 0.5, 0.001
+    assert_in_delta profile.summary.totalDirectMuxFastMultiStreamCpuRatio, 0.4, 0.001
     assert profile.summary.totalDirectMuxReorderFallbackMsPerSecond > 0
     assert profile.summary.totalDirectMuxReorderFallbackCpuMsPerSecond > 0
-    assert_in_delta profile.summary.totalDirectMuxReorderFallbackCpuRatio, 0.5, 0.001
+    assert_in_delta profile.summary.totalDirectMuxReorderFallbackCpuRatio, 0.4, 0.001
     assert profile.summary.directMuxModes == %{"reorder_fallback" => 1}
     assert profile.summary.directMp4FragmentModes == %{"segment" => 1}
     assert profile.summary.totalDirectReorderFallbacksPerSecond > 0
