@@ -166,6 +166,48 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     end)
   end
 
+  def summary(path, _volume_id, camera, _writer_id, _opts \\ [])
+      when is_binary(path) and is_binary(camera) do
+    metric_time(:load, @blocks_offset, fn ->
+      with {:ok, body} <- read_header_slots(path),
+           {:ok, header} <- decode_header(body) do
+        {:ok, summary_from_header(header, camera)}
+      else
+        _other ->
+          metric_incr(:corrupt_count)
+          :error
+      end
+    end)
+  end
+
+  defp read_header_slots(path) do
+    case :file.open(path, [:read, :raw, :binary]) do
+      {:ok, file} ->
+        result = :file.pread(file, 0, @blocks_offset)
+        _ = :file.close(file)
+        result
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp summary_from_header(header, camera) do
+    %{
+      camera: camera,
+      from_unix_ms: nullable_i64(header.from_unix_ms),
+      to_unix_ms: nullable_i64(header.to_unix_ms),
+      latest_segment_unix_ms: nullable_i64(header.latest_segment_unix_ms),
+      hour_count: header.hour_count,
+      segment_count: header.segment_count,
+      bytes: header.bytes,
+      retention_pending_count: header.retention_pending_count,
+      updated_at_unix: nullable_i64(header.updated_at_unix),
+      generation: header.generation
+    }
+    |> drop_nil_values()
+  end
+
   defp encode_file(index, opts) do
     hours = normalize_hours(Map.get(index, :hours, %{}))
     deleted_hours = deleted_hour_keys(index)

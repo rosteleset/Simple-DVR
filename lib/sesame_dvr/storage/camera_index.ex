@@ -823,9 +823,36 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   def camera_summary(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
-    case load(volume, camera_name, opts) do
-      {:ok, index} -> {:ok, summary(index)}
-      :error -> :error
+    case load_cidx_camera_summary(volume, camera_name, opts) do
+      {:ok, summary} ->
+        {:ok, summary}
+
+      :error ->
+        case load(volume, camera_name, opts) do
+          {:ok, index} -> {:ok, summary(index)}
+          :error -> :error
+        end
+    end
+  end
+
+  defp load_cidx_camera_summary(%Volume{} = volume, camera_name, opts) do
+    if Keyword.get(opts, :load_writer_only, false) do
+      index_path = path(volume, camera_name, writer_id: writer_id(volume, opts))
+      cidx_path = CameraIndexCidx.path_for_term_path(index_path)
+
+      if File.regular?(cidx_path) do
+        CameraIndexCidx.summary(
+          cidx_path,
+          volume.id,
+          camera_name,
+          writer_id_from_index_path(index_path),
+          opts
+        )
+      else
+        :error
+      end
+    else
+      :error
     end
   end
 

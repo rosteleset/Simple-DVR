@@ -57,6 +57,40 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "loads camera summary from cidx header without materializing hours" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    camera = "cam1"
+    writer_id = "writer-a"
+
+    index = camera_index(volume, camera, writer_id, ["2026/05/09/12", "2026/05/09/13"])
+
+    assert {:ok, _saved} =
+             CameraIndex.save(volume, camera, index,
+               writer_id: writer_id,
+               camera_index_cidx_enabled: true
+             )
+
+    term_path = CameraIndex.path(volume, camera, writer_id: writer_id)
+    refute File.exists?(term_path)
+
+    assert {:ok, summary} =
+             CameraIndex.camera_summary(volume, camera,
+               writer_id: writer_id,
+               load_writer_only: true
+             )
+
+    assert summary.camera == camera
+    assert summary.hour_count == 2
+    assert summary.segment_count == 20
+    assert summary.bytes == 2_000
+    assert summary.from_unix_ms == unix_ms(~U[2026-05-09 12:00:00Z])
+    assert summary.to_unix_ms == unix_ms(~U[2026-05-09 13:00:08Z])
+    assert summary.latest_segment_unix_ms == unix_ms(~U[2026-05-09 13:00:08Z])
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "prefers cidx over stale legacy term sibling" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: root}
@@ -349,6 +383,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
   end
 
   defp unix(%DateTime{} = datetime), do: DateTime.to_unix(datetime)
+  defp unix_ms(%DateTime{} = datetime), do: DateTime.to_unix(datetime, :millisecond)
 
   defp hours_from_ms(hours) do
     hours
