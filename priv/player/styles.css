@@ -584,32 +584,25 @@ video {
 }
 
 .timelapse-range-bar {
-  opacity: 0.86;
+  background: rgba(176, 183, 194, 0.35);
+  box-shadow: none;
 }
 
 .timelapse-segment-bar {
+  top: 38px;
+  height: 10px;
   z-index: 3;
-  opacity: 0.9;
+  opacity: 0.92;
 }
 
 .timelapse-segment-bar.is-chunk {
-  top: 7px;
-  height: 10px;
   background: rgba(34, 197, 94, 0.92);
   box-shadow: 0 0 8px rgba(34, 197, 94, 0.24);
 }
 
 .timelapse-segment-bar.is-raw {
-  top: 20px;
-  height: 8px;
-  background:
-    repeating-linear-gradient(
-      90deg,
-      rgba(245, 158, 11, 0.9) 0,
-      rgba(245, 158, 11, 0.9) 5px,
-      rgba(245, 158, 11, 0.45) 5px,
-      rgba(245, 158, 11, 0.45) 10px
-    );
+  background: rgba(245, 158, 11, 0.92);
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.18);
 }
 
 .gap-bar {

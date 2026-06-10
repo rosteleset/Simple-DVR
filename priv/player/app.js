@@ -1861,7 +1861,7 @@
     const mediaEnd = mediaDuration;
 
     appendTimelapseBar(mediaDuration);
-    renderTimelapseSegmentLanes();
+    renderTimelapseSegments();
     renderTimelapseTicks(mediaStart, mediaEnd);
     renderTimelapseMarkers();
     renderTimelapseLabels();
@@ -1881,7 +1881,7 @@
     els.timelineTrack.appendChild(bar);
   }
 
-  function renderTimelapseSegmentLanes() {
+  function renderTimelapseSegments() {
     const span = state.viewEnd - state.viewStart;
     if (!Number.isFinite(span) || span <= 0) return;
 
