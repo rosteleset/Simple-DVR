@@ -1,6 +1,6 @@
 (() => {
   const MANAGEMENT_TOKEN_KEY = "sesame-dvr-token";
-  const STATUS_SNAPSHOT_URL = "/api/system/status?noOsProcesses=true&cacheTtlMs=10000&writeQueueDetails=false";
+  const STATUS_SNAPSHOT_URL = "/api/system/status?noOsProcesses=true&cacheTtlMs=10000&writeQueueDetails=false&networkTuning=false";
   const HISTORY_MAX_POINTS_BY_RANGE = {
     "1h": 360,
     "6h": 720,

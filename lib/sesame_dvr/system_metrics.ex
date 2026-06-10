@@ -125,6 +125,7 @@ defmodule SesameDvr.SystemMetrics do
       include_beam_state_size: Keyword.get(opts, :include_beam_state_size, false),
       include_archive_orphans: Keyword.get(opts, :include_archive_orphans, true),
       include_disks: Keyword.get(opts, :include_disks, true),
+      include_network_tuning: Keyword.get(opts, :include_network_tuning, false),
       debug_diagnostics: debug_diagnostics?,
       include_timing: Keyword.get(opts, :include_timing, false),
       include_retention_wal_debug: retention_wal_debug?,
@@ -141,6 +142,7 @@ defmodule SesameDvr.SystemMetrics do
     key =
       {opts.debug_diagnostics, opts.include_process_samples, opts.include_os_processes,
        opts.include_beam_processes, opts.include_beam_state_size, opts.include_archive_orphans,
+       opts.include_disks, opts.include_network_tuning, opts.include_timing,
        opts.include_retention_details, opts.include_retention_wal_debug,
        opts.include_write_queue_details, opts.disk_cache_ttl_ms}
 
@@ -198,7 +200,7 @@ defmodule SesameDvr.SystemMetrics do
         process_snapshot(processes, opts, sesame_dvr_processes)
       end)
 
-    {network, timings} = maybe_timed(opts, :network, timings, &network_snapshot/0)
+    {network, timings} = maybe_timed(opts, :network, timings, fn -> network_snapshot(opts) end)
     {disks, timings} = maybe_timed(opts, :disks, timings, fn -> disk_snapshot(opts) end)
     {disk_flow, timings} = maybe_timed(opts, :disk_flow, timings, &DiskFlowMetrics.counters/0)
 
@@ -1805,15 +1807,56 @@ defmodule SesameDvr.SystemMetrics do
     |> Enum.take(limit)
   end
 
-  defp network_snapshot do
+  defp network_snapshot(%{include_timing: true} = opts) do
+    timings = []
+    {interfaces, timings} = network_part_timed(:interfaces, timings, &proc_network_interfaces/0)
+
+    {tcp, timings} =
+      network_part_timed(:tcp, timings, fn ->
+        proc_net_section("snmp", "Tcp", @tcp_snmp_fields)
+      end)
+
+    {tcp_ext, timings} =
+      network_part_timed(:tcp_ext, timings, fn ->
+        proc_net_section("netstat", "TcpExt", @tcp_ext_fields)
+      end)
+
+    {softnet, timings} = network_part_timed(:softnet, timings, &proc_softnet_stat/0)
+
+    {tuning, timings} =
+      network_part_timed(:tuning, timings, fn -> maybe_network_tuning_snapshot(opts) end)
+
+    %{
+      interfaces: interfaces,
+      tcp: tcp,
+      tcpExt: tcp_ext,
+      softnet: softnet,
+      tuning: tuning,
+      timing: timing_snapshot(timings)
+    }
+  end
+
+  defp network_snapshot(opts) do
     %{
       interfaces: proc_network_interfaces(),
       tcp: proc_net_section("snmp", "Tcp", @tcp_snmp_fields),
       tcpExt: proc_net_section("netstat", "TcpExt", @tcp_ext_fields),
       softnet: proc_softnet_stat(),
-      tuning: network_tuning_snapshot()
+      tuning: maybe_network_tuning_snapshot(opts)
     }
   end
+
+  defp network_part_timed(phase, timings, fun) when is_function(fun, 0) do
+    {duration_us, result} = :timer.tc(fun)
+
+    {result,
+     [%{phase: phase, durationMs: duration_us / 1_000, durationUs: duration_us} | timings]}
+  end
+
+  defp maybe_network_tuning_snapshot(%{include_network_tuning: true}),
+    do: network_tuning_snapshot()
+
+  defp maybe_network_tuning_snapshot(_opts), do: %{status: "disabled"}
 
   defp proc_network_interfaces do
     Path.join([@proc_root, "net", "dev"])

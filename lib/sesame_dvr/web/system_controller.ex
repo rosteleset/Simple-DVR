@@ -780,6 +780,9 @@ defmodule SesameDvr.Web.SystemController do
       include_disks:
         debug? or truthy?(params["disks"]) or truthy?(params["includeDisks"]) or
           truthy?(params["include_disks"]),
+      include_network_tuning:
+        debug? or truthy?(params["networkTuning"]) or truthy?(params["includeNetworkTuning"]) or
+          truthy?(params["include_network_tuning"]),
       include_timing:
         debug? or truthy?(params["timings"]) or truthy?(params["includeTimings"]) or
           truthy?(params["include_timing"]),

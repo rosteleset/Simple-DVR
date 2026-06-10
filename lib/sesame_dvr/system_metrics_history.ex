@@ -1211,7 +1211,8 @@ defmodule SesameDvr.SystemMetricsHistory do
         include_os_processes: false,
         include_beam_processes: false,
         include_beam_state_size: false,
-        include_archive_orphans: false
+        include_archive_orphans: false,
+        include_network_tuning: false
       )
       |> maybe_put_ingest_profile()
 
