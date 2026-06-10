@@ -2671,7 +2671,7 @@ defmodule SesameDvr.Retention.Cleaner do
       hour_path,
       retention_hour_metadata_from_placement(placement)
     ) ++
-      retention_storage_layout_hour_dir(base_dir, hour_key)
+      retention_storage_layout_hour_dir(base_dir, hour_key, stat: false)
   end
 
   defp retention_catalog_placement_hour_dir(_volume, base_dir, hour_key, _placement) do
