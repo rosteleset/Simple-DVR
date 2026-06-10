@@ -171,6 +171,8 @@
     nativeIoGatewaySummary: document.getElementById("native-io-gateway-summary"),
     nativeIoGatewayClassTable: document.getElementById("native-io-gateway-class-table"),
     nativeIoGatewayVolumeTable: document.getElementById("native-io-gateway-volume-table"),
+    rawFileIoSummary: document.getElementById("raw-file-io-summary"),
+    rawFileIoOperationTable: document.getElementById("raw-file-io-operation-table"),
     ingestSummary: document.getElementById("ingest-summary"),
     ingestTable: document.getElementById("ingest-table"),
     networkTable: document.getElementById("network-table"),
@@ -739,6 +741,7 @@
     renderStorage(snapshot.storage || {});
     renderDiskIoScheduler(snapshot.diskIoScheduler || {});
     renderNativeIoGateway(snapshot.nativeIoGateway || {}, previous && previous.nativeIoGateway, elapsedSeconds(snapshot, previous));
+    renderRawFileIO(snapshot.rawFileIO || {});
     const ingestProfile = snapshot.ingestProfile || (debugDiagnosticsEnabled(snapshot) ? state.latestIngestProfile : null);
     if (ingestProfile) {
       renderIngestProfile(ingestProfile);
@@ -1492,6 +1495,101 @@
       appendCell(tr, nativeIoGatewayVolumeBlockText(row));
       tbody.appendChild(tr);
     });
+  }
+
+  function renderRawFileIO(snapshot) {
+    if (!els.rawFileIoSummary && !els.rawFileIoOperationTable) return;
+
+    if (!snapshot || snapshot.status === "disabled") {
+      if (els.rawFileIoSummary) {
+        renderMetricGrid(els.rawFileIoSummary, [
+          { label: "Status", value: "disabled", detail: "enable debug diagnostics to inspect RawFileIO" }
+        ]);
+      }
+      renderRawFileIORows([]);
+      return;
+    }
+
+    if (snapshot.status === "unavailable") {
+      if (els.rawFileIoSummary) {
+        renderMetricGrid(els.rawFileIoSummary, [
+          { label: "Status", value: "unavailable", detail: snapshot.reason || "RawFileIO stats are not available" }
+        ]);
+      }
+      renderRawFileIORows([]);
+      return;
+    }
+
+    const rows = Array.isArray(snapshot.operations)
+      ? [...snapshot.operations].sort((left, right) => rawFileIOSortValue(right) - rawFileIOSortValue(left))
+      : [];
+    const totals = snapshot.totals || {};
+
+    if (els.rawFileIoSummary) {
+      renderMetricGrid(els.rawFileIoSummary, [
+        {
+          label: "Calls",
+          value: `${formatNumber(totals.callsPerSecond)} ops/s`,
+          detail: `${formatCount(totals.calls)} total`
+        },
+        {
+          label: "Wall time",
+          value: formatMsPerSecond(totals.wallMsPerSecond),
+          detail: `avg ${formatMs(totals.avgMs)} · max ${formatMs(totals.maxMs)}`
+        },
+        {
+          label: "Bytes",
+          value: formatRate(totals.bytesPerSecond),
+          detail: `${formatBytes(totals.bytes)} total`
+        },
+        {
+          label: "Items",
+          value: `${formatNumber(totals.itemsPerSecond)} items/s`,
+          detail: `${formatCount(totals.items)} total`
+        },
+        {
+          label: "Errors",
+          value: `${formatNumber(totals.errorsPerSecond)} /s`,
+          detail: `${formatCount(totals.errors)} total`
+        }
+      ]);
+    }
+
+    renderRawFileIORows(rows);
+  }
+
+  function renderRawFileIORows(rows) {
+    const tbody = els.rawFileIoOperationTable;
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      emptyRow(tbody, 6, tr("noData", "Нет данных"));
+      return;
+    }
+
+    rows.forEach((row) => {
+      const tr = document.createElement("tr");
+      appendCell(tr, row.operation || "-");
+      appendCell(tr, `${formatNumber(row.callsPerSecond)} /s · total ${formatCount(row.calls)}`);
+      appendCell(
+        tr,
+        `${formatMsPerSecond(row.wallMsPerSecond)} · avg ${formatMs(row.avgMs)} · max ${formatMs(row.maxMs)}`
+      );
+      appendCell(tr, `${formatRate(row.bytesPerSecond)} · total ${formatBytes(row.bytes)}`);
+      appendCell(tr, `${formatNumber(row.itemsPerSecond)} /s · total ${formatCount(row.items)}`);
+      appendCell(tr, `${formatCount(row.ok)} / ${formatCount(row.errors)}`);
+      tbody.appendChild(tr);
+    });
+  }
+
+  function rawFileIOSortValue(row) {
+    return (
+      numberOrZero(row.wallMsPerSecond) * 1000 +
+      numberOrZero(row.callsPerSecond) * 10 +
+      numberOrZero(row.bytesPerSecond) / 1_000_000 +
+      numberOrZero(row.errorsPerSecond) * 100
+    );
   }
 
   function appendBarCell(tr, text, detail, bar) {

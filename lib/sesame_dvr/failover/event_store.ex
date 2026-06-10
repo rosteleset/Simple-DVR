@@ -3,6 +3,8 @@ defmodule SesameDvr.Failover.EventStore do
 
   use GenServer
 
+  alias SesameDvr.Storage.RawFileIO
+
   @max_events_per_stream 1_000
 
   def start_link(_opts) do
@@ -222,7 +224,7 @@ defmodule SesameDvr.Failover.EventStore do
   defp normalize_meta(_meta), do: %{}
 
   defp load_state do
-    case File.read(path()) do
+    case RawFileIO.read(path()) do
       {:ok, body} ->
         case Jason.decode(body) do
           {:ok, %{} = decoded} -> decoded
@@ -237,9 +239,9 @@ defmodule SesameDvr.Failover.EventStore do
   defp persist(state) do
     path = path()
     tmp = path <> ".tmp"
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(tmp, Jason.encode!(state))
-    File.rename!(tmp, path)
+    :ok = RawFileIO.mkdir_p(Path.dirname(path))
+    :ok = RawFileIO.write(tmp, Jason.encode!(state))
+    :ok = RawFileIO.rename(tmp, path)
   rescue
     _error -> :ok
   end

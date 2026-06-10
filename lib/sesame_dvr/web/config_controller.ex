@@ -4,6 +4,7 @@ defmodule SesameDvr.Web.ConfigController do
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Writer
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.ManagementToken
@@ -158,9 +159,10 @@ defmodule SesameDvr.Web.ConfigController do
   defp sync_management_token_env(token) when is_binary(token) and token != "" do
     path = management_env_file_path()
 
-    with :ok <- File.mkdir_p(Path.dirname(path)),
+    with :ok <- RawFileIO.mkdir_p(Path.dirname(path)),
          {:ok, current} <- read_optional_file(path),
-         :ok <- File.write(path, update_env_file(current, "SESAME_DVR_MANAGEMENT_TOKEN", token)),
+         :ok <-
+           RawFileIO.write(path, update_env_file(current, "SESAME_DVR_MANAGEMENT_TOKEN", token)),
          :ok <- File.chmod(path, 0o640) do
       :ok
     else
@@ -184,7 +186,7 @@ defmodule SesameDvr.Web.ConfigController do
   end
 
   defp read_optional_file(path) do
-    case File.read(path) do
+    case RawFileIO.read(path) do
       {:ok, data} -> {:ok, data}
       {:error, :enoent} -> {:ok, ""}
       {:error, reason} -> {:error, reason}

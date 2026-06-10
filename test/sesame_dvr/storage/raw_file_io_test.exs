@@ -6,12 +6,47 @@ defmodule SesameDvr.Storage.RawFileIOTest do
 
   setup do
     old_enabled = RawFileIO.native_file_ops_enabled?()
+    RawFileIO.reset_stats()
 
     on_exit(fn ->
       RawFileIO.configure_native_file_ops(old_enabled)
+      RawFileIO.reset_stats()
     end)
 
     :ok
+  end
+
+  test "records raw file operation metrics by operation type" do
+    root =
+      Path.join(System.tmp_dir!(), "sms_raw_file_metrics_#{System.unique_integer([:positive])}")
+
+    path = Path.join(root, "sample.term")
+
+    File.mkdir_p!(root)
+
+    on_exit(fn ->
+      File.rm_rf(root)
+    end)
+
+    assert :ok = RawFileIO.write(path, "payload")
+    assert {:ok, "payload"} = RawFileIO.read(path)
+    assert {:ok, %{type: :regular}} = RawFileIO.stat(path)
+    assert {:ok, entries} = RawFileIO.ls(root)
+    assert "sample.term" in entries
+    assert :ok = RawFileIO.rm(path)
+
+    stats = RawFileIO.stats()
+    operations = Map.new(stats.operations, &{&1.operation, &1})
+
+    assert operations["write"].calls == 1
+    assert operations["write"].bytes == 7
+    assert operations["read"].calls == 1
+    assert operations["read"].bytes == 7
+    assert operations["stat"].calls == 1
+    assert operations["ls"].calls == 1
+    assert operations["rm"].calls == 1
+    assert stats.totals.calls >= 5
+    assert stats.totals.errors == 0
   end
 
   test "optional io lane records raw write and rename through disk scheduler" do

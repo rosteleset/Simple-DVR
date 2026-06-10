@@ -7,6 +7,7 @@ defmodule SesameDvr.Storage.RawFileIO do
   @chunk_size 1_048_576
   @native_file_ops_env "SESAME_DVR_NATIVE_FILE_OPS_ENABLED"
   @native_file_ops_key {__MODULE__, :native_file_ops_enabled}
+  @stats_table __MODULE__.Stats
 
   def configure_native_file_ops(enabled) when is_boolean(enabled) do
     :persistent_term.put(@native_file_ops_key, enabled)
@@ -35,36 +36,62 @@ defmodule SesameDvr.Storage.RawFileIO do
     "#{path}.#{System.os_time(:nanosecond)}-#{suffix}.tmp"
   end
 
+  def stats do
+    rows =
+      @stats_table
+      |> ensure_stats_table()
+      |> :ets.tab2list()
+      |> Enum.map(&stats_row/1)
+      |> Enum.sort_by(fn row -> {-Map.get(row, :totalMs, 0), -Map.get(row, :calls, 0)} end)
+
+    %{
+      operations: rows,
+      totals: stats_totals(rows)
+    }
+  end
+
+  def reset_stats do
+    @stats_table
+    |> ensure_stats_table()
+    |> :ets.delete_all_objects()
+
+    :ok
+  end
+
   def read(path) when is_binary(path) do
-    case raw_read_file(path) do
-      :unavailable ->
-        read_open(path)
+    with_raw_metric(:read, fn ->
+      case raw_read_file(path) do
+        :unavailable ->
+          read_open(path)
 
-      {:error, _reason} = error ->
-        error
+        {:error, _reason} = error ->
+          error
 
-      {:ok, data} ->
-        {:ok, IO.iodata_to_binary(data)}
-    end
+        {:ok, data} ->
+          {:ok, IO.iodata_to_binary(data)}
+      end
+    end)
   end
 
   def read_tail(path, max_bytes)
       when is_binary(path) and is_integer(max_bytes) and max_bytes >= 0 do
-    with {:ok, %{size: size}} <- stat(path),
-         {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
-      offset = max(size - max_bytes, 0)
-      _ = :file.position(file, offset)
+    with_raw_metric(:read_tail, fn ->
+      with {:ok, %{size: size}} <- stat(path),
+           {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
+        offset = max(size - max_bytes, 0)
+        _ = :file.position(file, offset)
 
-      result =
-        case :file.read(file, max_bytes) do
-          {:ok, data} -> {:ok, IO.iodata_to_binary(data)}
-          :eof -> {:ok, ""}
-          {:error, _reason} = error -> error
-        end
+        result =
+          case :file.read(file, max_bytes) do
+            {:ok, data} -> {:ok, IO.iodata_to_binary(data)}
+            :eof -> {:ok, ""}
+            {:error, _reason} = error -> error
+          end
 
-      _ = :file.close(file)
-      result
-    end
+        _ = :file.close(file)
+        result
+      end
+    end)
   end
 
   defp read_open(path) do
@@ -80,14 +107,22 @@ defmodule SesameDvr.Storage.RawFileIO do
   end
 
   def write(path, payload, opts \\ []) when is_binary(path) and is_binary(payload) do
-    schedule_raw_io(path, opts, %{bytes: payload_bytes(payload), files: 1, ops: 1}, fn ->
-      do_write(path, payload)
+    bytes = payload_bytes(payload)
+
+    with_raw_metric(:write, [bytes: bytes], fn ->
+      schedule_raw_io(path, opts, %{bytes: bytes, files: 1, ops: 1}, fn ->
+        do_write(path, payload)
+      end)
     end)
   end
 
   def append(path, payload, opts \\ []) when is_binary(path) do
-    schedule_raw_io(path, opts, %{bytes: payload_bytes(payload), files: 1, ops: 1}, fn ->
-      do_append(path, payload)
+    bytes = payload_bytes(payload)
+
+    with_raw_metric(:append, [bytes: bytes], fn ->
+      schedule_raw_io(path, opts, %{bytes: bytes, files: 1, ops: 1}, fn ->
+        do_append(path, payload)
+      end)
     end)
   end
 
@@ -98,56 +133,132 @@ defmodule SesameDvr.Storage.RawFileIO do
         _other, acc -> acc
       end)
 
-    schedule_raw_io(path, opts, %{bytes: bytes, files: 1, ops: length(writes)}, fn ->
-      do_pwrite(path, writes)
+    with_raw_metric(:pwrite, [bytes: bytes, items: length(writes)], fn ->
+      schedule_raw_io(path, opts, %{bytes: bytes, files: 1, ops: length(writes)}, fn ->
+        do_pwrite(path, writes)
+      end)
     end)
   end
 
   def stat(path) when is_binary(path) do
+    with_raw_metric(:stat, fn -> do_stat(path) end)
+  end
+
+  def exists?(path) when is_binary(path) do
+    with_raw_metric(:exists, fn ->
+      case do_stat(path) do
+        {:ok, _stat} -> true
+        {:error, _reason} -> false
+      end
+    end)
+  end
+
+  def regular?(path) when is_binary(path) do
+    with_raw_metric(:regular, fn ->
+      case do_stat(path) do
+        {:ok, %{type: :regular}} -> true
+        _other -> false
+      end
+    end)
+  end
+
+  def dir?(path) when is_binary(path) do
+    with_raw_metric(:dir, fn ->
+      case do_stat(path) do
+        {:ok, %{type: :directory}} -> true
+        _other -> false
+      end
+    end)
+  end
+
+  def ls(path) when is_binary(path) do
+    with_raw_metric(:ls, fn ->
+      case raw_list_dir(path) do
+        :unavailable ->
+          File.ls(path)
+
+        {:ok, entries} ->
+          {:ok, Enum.map(entries, &entry_to_string/1)}
+
+        {:error, _reason} = error ->
+          error
+      end
+    end)
+  end
+
+  def mkdir_p(path) when is_binary(path) do
+    with_raw_metric(:mkdir_p, fn ->
+      path
+      |> Path.expand()
+      |> do_mkdir_p()
+    end)
+  end
+
+  def rename(source, target, opts \\ []) when is_binary(source) and is_binary(target) do
+    with_raw_metric(:rename, fn ->
+      schedule_raw_io(target, opts, %{files: 1, ops: 1}, fn ->
+        do_rename(source, target)
+      end)
+    end)
+  end
+
+  def rm(path, opts \\ []) when is_binary(path) do
+    with_raw_metric(:rm, fn ->
+      schedule_raw_io(path, opts, %{files: 1, ops: 1}, fn ->
+        do_rm(path)
+      end)
+    end)
+  end
+
+  def rmdir(path, opts \\ []) when is_binary(path) do
+    with_raw_metric(:rmdir, fn ->
+      schedule_raw_io(path, opts, %{dirs: 1, ops: 1}, fn ->
+        do_rmdir(path)
+      end)
+    end)
+  end
+
+  def rm_rf(path, opts \\ []) when is_binary(path) do
+    with_raw_metric(:rm_rf, fn ->
+      schedule_raw_io(path, opts, &rm_rf_metrics/1, fn ->
+        do_rm_rf(path, opts)
+      end)
+    end)
+  end
+
+  def rm_batch(paths, recursive? \\ false)
+      when is_list(paths) and is_boolean(recursive?) do
+    with_raw_metric(:rm_batch, [items: length(paths)], fn ->
+      expanded_paths = Enum.map(paths, &Path.expand/1)
+
+      cond do
+        Enum.any?(expanded_paths, &unsafe_rm_rf_path?/1) ->
+          {:error, :unsafe_path}
+
+        native_file_ops_enabled?() ->
+          case FFmpegIngest.raw_file_rm_batch(expanded_paths, recursive?) do
+            :unavailable -> {:error, :unavailable}
+            result -> result
+          end
+
+        true ->
+          {:error, :disabled}
+      end
+    end)
+  end
+
+  defp do_stat(path) do
     case raw_file_info(path) do
       :unavailable -> File.stat(path)
       result -> result
     end
   end
 
-  def exists?(path) when is_binary(path) do
-    case stat(path) do
+  defp legacy_exists?(path) when is_binary(path) do
+    case do_stat(path) do
       {:ok, _stat} -> true
       {:error, _reason} -> false
     end
-  end
-
-  def regular?(path) when is_binary(path) do
-    case stat(path) do
-      {:ok, %{type: :regular}} -> true
-      _other -> false
-    end
-  end
-
-  def dir?(path) when is_binary(path) do
-    case stat(path) do
-      {:ok, %{type: :directory}} -> true
-      _other -> false
-    end
-  end
-
-  def ls(path) when is_binary(path) do
-    case raw_list_dir(path) do
-      :unavailable ->
-        File.ls(path)
-
-      {:ok, entries} ->
-        {:ok, Enum.map(entries, &entry_to_string/1)}
-
-      {:error, _reason} = error ->
-        error
-    end
-  end
-
-  def mkdir_p(path) when is_binary(path) do
-    path
-    |> Path.expand()
-    |> do_mkdir_p()
   end
 
   defp do_mkdir_p("/"), do: :ok
@@ -155,7 +266,7 @@ defmodule SesameDvr.Storage.RawFileIO do
 
   defp do_mkdir_p(path) do
     cond do
-      dir?(path) ->
+      legacy_dir?(path) ->
         :ok
 
       true ->
@@ -164,35 +275,18 @@ defmodule SesameDvr.Storage.RawFileIO do
         with :ok <- do_mkdir_p(parent) do
           case raw_make_dir(path) do
             :ok -> :ok
-            {:error, :eexist} -> if(dir?(path), do: :ok, else: {:error, :eexist})
+            {:error, :eexist} -> if(legacy_dir?(path), do: :ok, else: {:error, :eexist})
             {:error, _reason} = error -> error
           end
         end
     end
   end
 
-  def rename(source, target, opts \\ []) when is_binary(source) and is_binary(target) do
-    schedule_raw_io(target, opts, %{files: 1, ops: 1}, fn ->
-      do_rename(source, target)
-    end)
-  end
-
-  def rm(path, opts \\ []) when is_binary(path) do
-    schedule_raw_io(path, opts, %{files: 1, ops: 1}, fn ->
-      do_rm(path)
-    end)
-  end
-
-  def rmdir(path, opts \\ []) when is_binary(path) do
-    schedule_raw_io(path, opts, %{dirs: 1, ops: 1}, fn ->
-      do_rmdir(path)
-    end)
-  end
-
-  def rm_rf(path, opts \\ []) when is_binary(path) do
-    schedule_raw_io(path, opts, &rm_rf_metrics/1, fn ->
-      do_rm_rf(path, opts)
-    end)
+  defp legacy_dir?(path) when is_binary(path) do
+    case do_stat(path) do
+      {:ok, %{type: :directory}} -> true
+      _other -> false
+    end
   end
 
   defp do_write(path, payload) do
@@ -292,28 +386,9 @@ defmodule SesameDvr.Storage.RawFileIO do
     end
   end
 
-  def rm_batch(paths, recursive? \\ false)
-      when is_list(paths) and is_boolean(recursive?) do
-    expanded_paths = Enum.map(paths, &Path.expand/1)
-
-    cond do
-      Enum.any?(expanded_paths, &unsafe_rm_rf_path?/1) ->
-        {:error, :unsafe_path}
-
-      native_file_ops_enabled?() ->
-        case FFmpegIngest.raw_file_rm_batch(expanded_paths, recursive?) do
-          :unavailable -> {:error, :unavailable}
-          result -> result
-        end
-
-      true ->
-        {:error, :disabled}
-    end
-  end
-
   defp do_rm_rf_beam(expanded, opts) do
     cond do
-      not exists?(expanded) ->
+      not legacy_exists?(expanded) ->
         :missing
 
       rm = Keyword.get_lazy(opts, :rm_command, fn -> System.find_executable("rm") end) ->
@@ -414,6 +489,129 @@ defmodule SesameDvr.Storage.RawFileIO do
 
   defp rm_rf_metrics(:ok), do: %{dirs: 1, ops: 1}
   defp rm_rf_metrics(_result), do: %{}
+
+  defp with_raw_metric(operation, fun) when is_function(fun, 0) do
+    with_raw_metric(operation, [], fun)
+  end
+
+  defp with_raw_metric(operation, opts, fun) when is_atom(operation) and is_function(fun, 0) do
+    started_us = System.monotonic_time(:microsecond)
+    result = fun.()
+
+    bytes =
+      opts
+      |> Keyword.get(:bytes)
+      |> metric_bytes(result)
+
+    items = Keyword.get(opts, :items, 1)
+    record_raw_metric(operation, started_us, result, bytes, items)
+    result
+  end
+
+  defp record_raw_metric(operation, started_us, result, bytes, items) do
+    elapsed_us = max(System.monotonic_time(:microsecond) - started_us, 0)
+    status_position = if error_result?(result), do: 4, else: 3
+    table = ensure_stats_table(@stats_table)
+    default = {operation, 0, 0, 0, 0, 0, 0, 0, 0}
+
+    :ets.update_counter(
+      table,
+      operation,
+      [
+        {2, 1},
+        {status_position, 1},
+        {5, max(bytes, 0)},
+        {6, elapsed_us},
+        {9, max(items, 0)}
+      ],
+      default
+    )
+
+    :ets.update_element(table, operation, {8, elapsed_us})
+    maybe_update_max_us(table, operation, elapsed_us)
+    :ok
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp ensure_stats_table(table) do
+    case :ets.whereis(table) do
+      :undefined ->
+        try do
+          :ets.new(table, [
+            :named_table,
+            :public,
+            {:read_concurrency, true},
+            {:write_concurrency, true}
+          ])
+        rescue
+          ArgumentError -> table
+        end
+
+      _tid ->
+        table
+    end
+  end
+
+  defp maybe_update_max_us(table, operation, elapsed_us) do
+    case :ets.lookup(table, operation) do
+      [{^operation, _calls, _ok, _errors, _bytes, _total_us, max_us, _last_us, _items}]
+      when elapsed_us > max_us ->
+        :ets.update_element(table, operation, {7, elapsed_us})
+
+      _other ->
+        :ok
+    end
+  end
+
+  defp stats_row({operation, calls, ok, errors, bytes, total_us, max_us, last_us, items}) do
+    %{
+      operation: Atom.to_string(operation),
+      calls: calls,
+      ok: ok,
+      errors: errors,
+      bytes: bytes,
+      items: items,
+      totalMs: us_to_ms(total_us),
+      maxMs: us_to_ms(max_us),
+      lastMs: us_to_ms(last_us)
+    }
+  end
+
+  defp stats_totals(rows) do
+    Enum.reduce(
+      rows,
+      %{calls: 0, ok: 0, errors: 0, bytes: 0, items: 0, totalMs: 0, maxMs: 0},
+      fn row, acc ->
+        %{
+          calls: acc.calls + Map.get(row, :calls, 0),
+          ok: acc.ok + Map.get(row, :ok, 0),
+          errors: acc.errors + Map.get(row, :errors, 0),
+          bytes: acc.bytes + Map.get(row, :bytes, 0),
+          items: acc.items + Map.get(row, :items, 0),
+          totalMs: acc.totalMs + Map.get(row, :totalMs, 0),
+          maxMs: max(acc.maxMs, Map.get(row, :maxMs, 0))
+        }
+      end
+    )
+  end
+
+  defp metric_bytes(nil, result), do: result_bytes(result)
+  defp metric_bytes(bytes, _result) when is_integer(bytes), do: bytes
+  defp metric_bytes(_bytes, result), do: result_bytes(result)
+
+  defp result_bytes({:ok, payload}) when is_binary(payload), do: byte_size(payload)
+  defp result_bytes({:ok, payload}), do: payload_bytes(payload)
+  defp result_bytes(_result), do: 0
+
+  defp error_result?({:error, _reason}), do: true
+  defp error_result?(:error), do: true
+  defp error_result?(_result), do: false
+
+  defp us_to_ms(value) when is_integer(value), do: value / 1_000
+  defp us_to_ms(_value), do: 0
 
   defp payload_bytes(payload) do
     try do

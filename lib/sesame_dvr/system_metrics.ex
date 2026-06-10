@@ -34,6 +34,7 @@ defmodule SesameDvr.SystemMetrics do
   @snapshot_cache_key {__MODULE__, :snapshot_cache}
   @disk_snapshot_cache_key {__MODULE__, :disk_snapshot_cache}
   @native_io_gateway_rate_cache_key {__MODULE__, :native_io_gateway_rate_cache}
+  @raw_file_io_rate_cache_key {__MODULE__, :raw_file_io_rate_cache}
   @usage_cache_key {__MODULE__, :usage_cache}
   @cache_table __MODULE__.Cache
   @snapshot_cache_ttl_ms 5_000
@@ -215,6 +216,11 @@ defmodule SesameDvr.SystemMetrics do
         debug_diagnostics_snapshot(opts, &native_io_gateway_snapshot/0)
       end)
 
+    {raw_file_io, timings} =
+      maybe_timed(opts, :raw_file_io, timings, fn ->
+        debug_diagnostics_snapshot(opts, &raw_file_io_snapshot/0)
+      end)
+
     {hour_index_hidx, timings} =
       maybe_timed(opts, :hour_index_hidx, timings, &hour_index_hidx_snapshot/0)
 
@@ -258,6 +264,7 @@ defmodule SesameDvr.SystemMetrics do
       diskFlow: disk_flow,
       diskIoScheduler: disk_io_scheduler,
       nativeIoGateway: native_io_gateway,
+      rawFileIO: raw_file_io,
       hourIndexHidx: hour_index_hidx,
       cameraIndexCidx: camera_index_cidx,
       ui: ui,
@@ -518,6 +525,107 @@ defmodule SesameDvr.SystemMetrics do
 
   defp maybe_put_rate(map, _key, nil), do: map
   defp maybe_put_rate(map, key, value), do: Map.put(map, key, value)
+
+  defp raw_file_io_snapshot do
+    RawFileIO.stats()
+    |> json_safe()
+    |> raw_file_io_with_rates()
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
+  defp raw_file_io_with_rates(%{} = snapshot) do
+    now_ms = System.monotonic_time(:millisecond)
+    previous = cache_get(@raw_file_io_rate_cache_key)
+    enriched = enrich_raw_file_io_rates(snapshot, previous, now_ms)
+    cache_put(@raw_file_io_rate_cache_key, %{at_ms: now_ms, snapshot: snapshot})
+    enriched
+  end
+
+  defp raw_file_io_with_rates(snapshot), do: snapshot
+
+  defp enrich_raw_file_io_rates(snapshot, %{at_ms: previous_ms, snapshot: previous}, now_ms)
+       when is_integer(previous_ms) and is_map(previous) do
+    elapsed_seconds = max((now_ms - previous_ms) / 1_000, 0.001)
+
+    snapshot
+    |> native_gateway_update(:operations, [], fn operations ->
+      enrich_raw_file_io_operation_rates(
+        operations,
+        map_by_key(native_gateway_get(previous, :operations), :operation),
+        elapsed_seconds
+      )
+    end)
+    |> native_gateway_update(:totals, %{}, fn totals ->
+      raw_file_io_counter_rates(
+        totals,
+        native_gateway_get(previous, :totals) || %{},
+        elapsed_seconds
+      )
+    end)
+  end
+
+  defp enrich_raw_file_io_rates(snapshot, _previous, _now_ms), do: snapshot
+
+  defp enrich_raw_file_io_operation_rates(operations, previous_by_operation, elapsed_seconds)
+       when is_list(operations) do
+    Enum.map(operations, fn
+      %{} = row ->
+        operation = native_gateway_get(row, :operation)
+
+        raw_file_io_counter_rates(
+          row,
+          Map.get(previous_by_operation, operation, %{}),
+          elapsed_seconds
+        )
+
+      other ->
+        other
+    end)
+  end
+
+  defp enrich_raw_file_io_operation_rates(operations, _previous_by_operation, _elapsed_seconds),
+    do: operations
+
+  defp raw_file_io_counter_rates(row, previous, elapsed_seconds) do
+    calls_delta = native_gateway_counter_delta(row, previous, :calls)
+    total_ms_delta = native_gateway_counter_delta(row, previous, :totalMs)
+
+    row
+    |> maybe_put_rate(
+      :callsPerSecond,
+      native_gateway_counter_rate(row, previous, :calls, elapsed_seconds)
+    )
+    |> maybe_put_rate(
+      :okPerSecond,
+      native_gateway_counter_rate(row, previous, :ok, elapsed_seconds)
+    )
+    |> maybe_put_rate(
+      :errorsPerSecond,
+      native_gateway_counter_rate(row, previous, :errors, elapsed_seconds)
+    )
+    |> maybe_put_rate(
+      :bytesPerSecond,
+      native_gateway_counter_rate(row, previous, :bytes, elapsed_seconds)
+    )
+    |> maybe_put_rate(
+      :itemsPerSecond,
+      native_gateway_counter_rate(row, previous, :items, elapsed_seconds)
+    )
+    |> maybe_put_rate(
+      :wallMsPerSecond,
+      native_gateway_counter_rate(row, previous, :totalMs, elapsed_seconds)
+    )
+    |> maybe_put_rate(:avgMs, avg_delta(total_ms_delta, calls_delta))
+  end
+
+  defp avg_delta(total_delta, count_delta)
+       when is_number(total_delta) and is_number(count_delta) and count_delta > 0,
+       do: total_delta / count_delta
+
+  defp avg_delta(_total_delta, _count_delta), do: nil
 
   defp hour_index_hidx_snapshot do
     HourIndexHidx.stats()
