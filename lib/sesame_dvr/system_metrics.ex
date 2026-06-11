@@ -37,6 +37,7 @@ defmodule SesameDvr.SystemMetrics do
   @disk_snapshot_cache_key {__MODULE__, :disk_snapshot_cache}
   @native_io_gateway_rate_cache_key {__MODULE__, :native_io_gateway_rate_cache}
   @raw_file_io_rate_cache_key {__MODULE__, :raw_file_io_rate_cache}
+  @beam_scheduler_wall_time_cache_key {__MODULE__, :beam_scheduler_wall_time_cache}
   @usage_cache_key {__MODULE__, :usage_cache}
   @cache_table __MODULE__.Cache
   @snapshot_cache_ttl_ms 5_000
@@ -196,6 +197,9 @@ defmodule SesameDvr.SystemMetrics do
         memory_snapshot(sesame_dvr_processes, processes)
       end)
 
+    {beam_schedulers, timings} =
+      maybe_timed(opts, :beam_schedulers, timings, &beam_scheduler_snapshot/0)
+
     {streams, timings} = maybe_timed(opts, :streams, timings, &stream_counts_snapshot/0)
 
     {ingest_profile, timings} =
@@ -263,6 +267,7 @@ defmodule SesameDvr.SystemMetrics do
       cpu: cpu,
       systemPressure: system_pressure,
       memory: memory,
+      beamSchedulers: beam_schedulers,
       streams: streams,
       ingestProfile: ingest_profile,
       processes: process_snapshot,
@@ -1223,6 +1228,162 @@ defmodule SesameDvr.SystemMetrics do
       aggregate: Enum.find(samples, &(&1.name == "cpu")),
       cores: Enum.reject(samples, &(&1.name == "cpu"))
     }
+  end
+
+  defp beam_scheduler_snapshot do
+    normal = safe_system_info(:schedulers, 0)
+    dirty_cpu = safe_system_info(:dirty_cpu_schedulers, 0)
+    dirty_io = safe_system_info(:dirty_io_schedulers, 0)
+
+    case scheduler_wall_time_all_sample() do
+      {:ok, current} ->
+        previous = cache_get(@beam_scheduler_wall_time_cache_key)
+        cache_put(@beam_scheduler_wall_time_cache_key, current)
+
+        rows =
+          scheduler_wall_time_rows(
+            current,
+            previous,
+            normal,
+            dirty_cpu,
+            dirty_io
+          )
+
+        %{
+          status: "ok",
+          wallTimeEnabled: true,
+          schedulers: normal,
+          schedulersOnline: safe_system_info(:schedulers_online, normal),
+          dirtyCpuSchedulers: dirty_cpu,
+          dirtyCpuSchedulersOnline: safe_system_info(:dirty_cpu_schedulers_online, dirty_cpu),
+          dirtyIoSchedulers: dirty_io,
+          runQueue: safe_statistics(:run_queue),
+          totalRunQueueLengths: safe_statistics(:total_run_queue_lengths),
+          totalActiveTasks: safe_statistics(:total_active_tasks),
+          runQueueLengthsAllCount:
+            case safe_statistics(:run_queue_lengths_all) do
+              values when is_list(values) -> length(values)
+              _other -> nil
+            end,
+          pools: %{
+            normal: scheduler_pool_summary(rows, :normal),
+            dirtyCpu: scheduler_pool_summary(rows, :dirty_cpu),
+            dirtyIo: scheduler_pool_summary(rows, :dirty_io)
+          }
+        }
+
+      {:error, reason} ->
+        %{
+          status: "unavailable",
+          error: inspect(reason),
+          schedulers: normal,
+          dirtyCpuSchedulers: dirty_cpu,
+          dirtyIoSchedulers: dirty_io
+        }
+    end
+  end
+
+  defp scheduler_wall_time_all_sample do
+    _previous_flag = :erlang.system_flag(:scheduler_wall_time, true)
+    {:ok, :erlang.statistics(:scheduler_wall_time_all)}
+  rescue
+    error -> {:error, error}
+  catch
+    kind, reason -> {:error, {kind, reason}}
+  end
+
+  defp scheduler_wall_time_rows(current, previous, normal, dirty_cpu, dirty_io)
+       when is_list(current) do
+    previous_map =
+      case previous do
+        values when is_list(values) ->
+          Map.new(values, fn {id, active, total} -> {id, {active, total}} end)
+
+        _other ->
+          %{}
+      end
+
+    dirty_cpu_max_id = normal + dirty_cpu
+    dirty_io_max_id = dirty_cpu_max_id + dirty_io
+
+    Enum.map(current, fn {id, active, total} ->
+      {previous_active, previous_total} = Map.get(previous_map, id, {active, total})
+      active_delta = max(active - previous_active, 0)
+      total_delta = max(total - previous_total, 0)
+
+      percent =
+        if total_delta > 0 do
+          active_delta * 100.0 / total_delta
+        else
+          nil
+        end
+
+      pool =
+        cond do
+          id <= normal -> :normal
+          id <= dirty_cpu_max_id -> :dirty_cpu
+          id <= dirty_io_max_id -> :dirty_io
+          true -> :other
+        end
+
+      %{id: id, pool: pool, percent: percent}
+    end)
+  end
+
+  defp scheduler_wall_time_rows(_current, _previous, _normal, _dirty_cpu, _dirty_io), do: []
+
+  defp scheduler_pool_summary(rows, pool) do
+    pool_rows = Enum.filter(rows, &(&1.pool == pool))
+
+    values =
+      pool_rows
+      |> Enum.map(& &1.percent)
+      |> Enum.reject(&is_nil/1)
+
+    %{
+      count: length(pool_rows),
+      sumPercent: rounded_sum(values),
+      maxPercent: rounded_max(values),
+      avgPercent: rounded_avg(values),
+      top:
+        pool_rows
+        |> Enum.filter(&is_number(&1.percent))
+        |> Enum.sort_by(&(-&1.percent))
+        |> Enum.take(10)
+        |> Enum.map(fn row ->
+          %{schedulerId: row.id, percent: rounded_float(row.percent)}
+        end)
+    }
+  end
+
+  defp rounded_sum([]), do: nil
+  defp rounded_sum(values), do: values |> Enum.sum() |> rounded_float()
+
+  defp rounded_max([]), do: nil
+  defp rounded_max(values), do: values |> Enum.max() |> rounded_float()
+
+  defp rounded_avg([]), do: nil
+
+  defp rounded_avg(values),
+    do: values |> Enum.sum() |> Kernel./(length(values)) |> rounded_float()
+
+  defp rounded_float(value) when is_number(value), do: Float.round(value * 1.0, 2)
+  defp rounded_float(_value), do: nil
+
+  defp safe_system_info(item, default) do
+    :erlang.system_info(item)
+  rescue
+    _error -> default
+  catch
+    _kind, _reason -> default
+  end
+
+  defp safe_statistics(item) do
+    :erlang.statistics(item)
+  rescue
+    _error -> nil
+  catch
+    _kind, _reason -> nil
   end
 
   defp cpu_and_process_usage(cpu, processes) do

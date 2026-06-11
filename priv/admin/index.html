@@ -1115,6 +1115,31 @@
                 <div class="chart-card">
                   <div class="chart-card-head">
                     <div class="chart-title">
+                      <span class="chart-icon is-beam">◇</span>
+                      <h3>BEAM schedulers</h3>
+                    </div>
+                    <div class="chart-values">
+                      <span class="chart-value is-beam-scheduler-dirty-io"><strong id="history-beam-scheduler-dirty-io-current">-</strong><small>dirty IO</small></span>
+                      <span class="chart-value is-beam-scheduler-dirty-io-max"><strong id="history-beam-scheduler-dirty-io-max-current">-</strong><small>dirty IO max</small></span>
+                      <span class="chart-value is-beam-scheduler-dirty-cpu"><strong id="history-beam-scheduler-dirty-cpu-current">-</strong><small>dirty CPU</small></span>
+                      <span class="chart-value is-beam-scheduler-normal"><strong id="history-beam-scheduler-normal-current">-</strong><small>normal</small></span>
+                    </div>
+                  </div>
+                  <canvas id="beam-scheduler-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-beam-scheduler-normal">normal total</span>
+                    <span class="legend-item is-beam-scheduler-dirty-cpu">dirty CPU total</span>
+                    <span class="legend-item is-beam-scheduler-dirty-io">dirty IO total</span>
+                    <span class="legend-item is-beam-scheduler-dirty-io-max">dirty IO max</span>
+                    <span class="legend-item is-beam-scheduler-run-queue">run queue</span>
+                  </div>
+                  <div class="chart-note" id="history-beam-scheduler-note">-</div>
+                </div>
+
+
+                <div class="chart-card">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
                       <span class="chart-icon is-disk">▤</span>
                       <h3>Диск</h3>
                     </div>

@@ -34,6 +34,21 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "beamCpuPercent",
                  "beamCpuTimeJiffies",
                  "collectedAt",
+                 "beamSchedulerDirtyCpuAvgPercent",
+                 "beamSchedulerDirtyCpuCount",
+                 "beamSchedulerDirtyCpuMaxPercent",
+                 "beamSchedulerDirtyCpuSumPercent",
+                 "beamSchedulerDirtyIoAvgPercent",
+                 "beamSchedulerDirtyIoCount",
+                 "beamSchedulerDirtyIoMaxPercent",
+                 "beamSchedulerDirtyIoSumPercent",
+                 "beamSchedulerNormalAvgPercent",
+                 "beamSchedulerNormalCount",
+                 "beamSchedulerNormalMaxPercent",
+                 "beamSchedulerNormalSumPercent",
+                 "beamSchedulerRunQueue",
+                 "beamSchedulerTotalActiveTasks",
+                 "beamSchedulerTotalRunQueueLengths",
                  "cpuBusy",
                  "cpuPercent",
                  "cpuTotal",
@@ -356,6 +371,7 @@ defmodule SesameDvr.SystemMetricsHistory do
     cpu = map_value(snapshot, :cpu)
     ingest_profile = map_value(snapshot, :ingestProfile)
     memory = map_value(snapshot, :memory)
+    beam_schedulers = map_value(snapshot, :beamSchedulers)
     processes = map_value(snapshot, :processes)
     system_pressure = map_value(snapshot, :systemPressure)
     softirqs = map_value(system_pressure, :softirqs)
@@ -639,6 +655,28 @@ defmodule SesameDvr.SystemMetricsHistory do
       beamMemoryBytes: beam_rss_bytes || beam_runtime_bytes,
       serviceBeamRssBytes: beam_rss_bytes,
       serviceTotalRssBytes: map_value(memory, :serviceTotalRssBytes),
+      beamSchedulerNormalCount: get_in_map(beam_schedulers, [:pools, :normal, :count]),
+      beamSchedulerNormalSumPercent: get_in_map(beam_schedulers, [:pools, :normal, :sumPercent]),
+      beamSchedulerNormalMaxPercent: get_in_map(beam_schedulers, [:pools, :normal, :maxPercent]),
+      beamSchedulerNormalAvgPercent: get_in_map(beam_schedulers, [:pools, :normal, :avgPercent]),
+      beamSchedulerDirtyCpuCount: get_in_map(beam_schedulers, [:pools, :dirtyCpu, :count]),
+      beamSchedulerDirtyCpuSumPercent:
+        get_in_map(beam_schedulers, [:pools, :dirtyCpu, :sumPercent]),
+      beamSchedulerDirtyCpuMaxPercent:
+        get_in_map(beam_schedulers, [:pools, :dirtyCpu, :maxPercent]),
+      beamSchedulerDirtyCpuAvgPercent:
+        get_in_map(beam_schedulers, [:pools, :dirtyCpu, :avgPercent]),
+      beamSchedulerDirtyIoCount: get_in_map(beam_schedulers, [:pools, :dirtyIo, :count]),
+      beamSchedulerDirtyIoSumPercent:
+        get_in_map(beam_schedulers, [:pools, :dirtyIo, :sumPercent]),
+      beamSchedulerDirtyIoMaxPercent:
+        get_in_map(beam_schedulers, [:pools, :dirtyIo, :maxPercent]),
+      beamSchedulerDirtyIoAvgPercent:
+        get_in_map(beam_schedulers, [:pools, :dirtyIo, :avgPercent]),
+      beamSchedulerRunQueue: integer_value(map_value(beam_schedulers, :runQueue)),
+      beamSchedulerTotalRunQueueLengths:
+        integer_value(map_value(beam_schedulers, :totalRunQueueLengths)),
+      beamSchedulerTotalActiveTasks: integer_value(map_value(beam_schedulers, :totalActiveTasks)),
       rxBytes: network_totals.rx_bytes,
       txBytes: network_totals.tx_bytes,
       rxBitsPerSecond: network_rate(:rx, unix_ms, network_totals, previous_sample),
@@ -1657,9 +1695,7 @@ defmodule SesameDvr.SystemMetricsHistory do
     ])
   end
 
-  defp history_group_keys("beam") do
-    history_exact_keys(["beamMemoryBytes", "beamRuntimeBytes", "serviceBeamRssBytes"])
-  end
+  defp history_group_keys("beam"), do: history_keys_with_prefixes(["beam"])
 
   defp history_group_keys("disk") do
     history_keys_with_prefixes(["disks", "rootDisk", "dvrDisk"])
@@ -1930,6 +1966,21 @@ defmodule SesameDvr.SystemMetricsHistory do
         beamCpuCorePercent: nil,
         beamCpuPercent: nil,
         beamCpuTimeJiffies: nil,
+        beamSchedulerNormalCount: nil,
+        beamSchedulerNormalSumPercent: nil,
+        beamSchedulerNormalMaxPercent: nil,
+        beamSchedulerNormalAvgPercent: nil,
+        beamSchedulerDirtyCpuCount: nil,
+        beamSchedulerDirtyCpuSumPercent: nil,
+        beamSchedulerDirtyCpuMaxPercent: nil,
+        beamSchedulerDirtyCpuAvgPercent: nil,
+        beamSchedulerDirtyIoCount: nil,
+        beamSchedulerDirtyIoSumPercent: nil,
+        beamSchedulerDirtyIoMaxPercent: nil,
+        beamSchedulerDirtyIoAvgPercent: nil,
+        beamSchedulerRunQueue: nil,
+        beamSchedulerTotalRunQueueLengths: nil,
+        beamSchedulerTotalActiveTasks: nil,
         onvifCpuCorePercent: nil,
         onvifCpuPercent: nil,
         onvifCpuTimeJiffies: nil,

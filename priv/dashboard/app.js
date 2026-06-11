@@ -70,6 +70,10 @@
     historyOnvifMemoryCurrent: document.getElementById("history-onvif-memory-current"),
     historyBeamCurrent: document.getElementById("history-beam-current"),
     historyBeamRuntimeCurrent: document.getElementById("history-beam-runtime-current"),
+    historyBeamSchedulerDirtyIoCurrent: document.getElementById("history-beam-scheduler-dirty-io-current"),
+    historyBeamSchedulerDirtyIoMaxCurrent: document.getElementById("history-beam-scheduler-dirty-io-max-current"),
+    historyBeamSchedulerDirtyCpuCurrent: document.getElementById("history-beam-scheduler-dirty-cpu-current"),
+    historyBeamSchedulerNormalCurrent: document.getElementById("history-beam-scheduler-normal-current"),
     historyDiskCurrent: document.getElementById("history-disk-current"),
     historyDiskWriteCurrent: document.getElementById("history-disk-write-current"),
     historyDiskDeleteCurrent: document.getElementById("history-disk-delete-current"),
@@ -123,6 +127,7 @@
     historyCpuNote: document.getElementById("history-cpu-note"),
     historyMemoryNote: document.getElementById("history-memory-note"),
     historyBeamNote: document.getElementById("history-beam-note"),
+    historyBeamSchedulerNote: document.getElementById("history-beam-scheduler-note"),
     historyDiskLegend: document.getElementById("history-disk-legend"),
     historyDiskNote: document.getElementById("history-disk-note"),
     historyDiskFlowNote: document.getElementById("history-disk-flow-note"),
@@ -152,6 +157,7 @@
     cpuHistoryChart: document.getElementById("cpu-history-chart"),
     memoryHistoryChart: document.getElementById("memory-history-chart"),
     beamHistoryChart: document.getElementById("beam-history-chart"),
+    beamSchedulerHistoryChart: document.getElementById("beam-scheduler-history-chart"),
     diskHistoryChart: document.getElementById("disk-history-chart"),
     diskFlowHistoryChart: document.getElementById("disk-flow-history-chart"),
     diskIoThroughputHistoryChart: document.getElementById("disk-io-throughput-history-chart"),
@@ -504,6 +510,7 @@
       { element: () => els.cpuHistoryChart, groups: ["cpu"] },
       { element: () => els.memoryHistoryChart, groups: ["memory"] },
       { element: () => els.beamHistoryChart, groups: ["beam"] },
+      { element: () => els.beamSchedulerHistoryChart, groups: ["beam"] },
       { element: () => els.diskHistoryChart, groups: ["disk"] },
       { element: () => els.diskFlowHistoryChart, groups: ["disk_flow"] },
       { element: () => els.diskIoThroughputHistoryChart, groups: ["disk_io"] },
@@ -798,6 +805,10 @@
     setText(els.historyOnvifMemoryCurrent, formatBytes(historyOnvifMemoryBytes(latest)));
     setText(els.historyBeamCurrent, formatBytes(historyBeamRssBytes(latest)));
     setText(els.historyBeamRuntimeCurrent, formatBytes(historyBeamRuntimeBytes(latest)));
+    setText(els.historyBeamSchedulerDirtyIoCurrent, formatPercent(latest.beamSchedulerDirtyIoSumPercent));
+    setText(els.historyBeamSchedulerDirtyIoMaxCurrent, formatPercent(latest.beamSchedulerDirtyIoMaxPercent));
+    setText(els.historyBeamSchedulerDirtyCpuCurrent, formatPercent(latest.beamSchedulerDirtyCpuSumPercent));
+    setText(els.historyBeamSchedulerNormalCurrent, formatPercent(latest.beamSchedulerNormalSumPercent));
     setText(els.historyDiskCurrent, formatPercent(maxDiskPercent));
     setText(els.historyDiskWriteCurrent, formatRate(diskFlowArchiveWriteRate(latestDiskFlow)));
     setText(els.historyDiskDeleteCurrent, formatRate(diskFlowPhysicalDeleteRate(latestDiskFlow)));
@@ -852,6 +863,7 @@
       historyMemoryNote(latest)
     );
     setText(els.historyBeamNote, historyBeamNote(latest));
+    setText(els.historyBeamSchedulerNote, historyBeamSchedulerNote(latest));
     renderDiskLegend(els.historyDiskLegend, diskSeries);
     renderDiskDetails(els.historyDiskNote, latestDisks, diskSeries);
     setText(els.historyDiskFlowNote, historyDiskFlowNote(latestDiskFlow));
@@ -897,6 +909,10 @@
         { label: "BEAM runtime", color: "#7c5cff", value: historyBeamRuntimeBytes, scale: bytesToMb, format: formatBytes },
         { label: "BEAM RSS / native", color: "#b96500", value: historyBeamRssBytes, scale: bytesToMb, format: formatBytes }
       ]
+    });
+    drawTimeChart(els.beamSchedulerHistoryChart, samples, {
+      unit: "%",
+      series: historyBeamSchedulerSeries()
     });
     drawTimeChart(els.diskHistoryChart, samples, {
       unit: "%",
@@ -3755,6 +3771,40 @@
     return parts.length === 0 ? "-" : parts.join(" · ");
   }
 
+  function historyBeamSchedulerSeries() {
+    return [
+      { key: "beamSchedulerNormalSumPercent", label: "normal total", color: "#5b84ff", format: formatPercent },
+      { key: "beamSchedulerDirtyCpuSumPercent", label: "dirty CPU total", color: "#7c5cff", format: formatPercent },
+      { key: "beamSchedulerDirtyIoSumPercent", label: "dirty IO total", color: "#e06b2f", format: formatPercent },
+      { key: "beamSchedulerDirtyIoMaxPercent", label: "dirty IO max", color: "#d6534a", format: formatPercent, dash: [5, 4] },
+      { value: historyBeamSchedulerRunQueue, label: "run queue", color: "#8b949e", format: formatCount, dash: [3, 3] }
+    ];
+  }
+
+  function historyBeamSchedulerRunQueue(row) {
+    return row ? row.beamSchedulerTotalRunQueueLengths ?? row.beamSchedulerRunQueue : null;
+  }
+
+  function historyBeamSchedulerNote(row) {
+    if (!row) return "-";
+
+    const runQueue = historyBeamSchedulerRunQueue(row);
+    const parts = [
+      beamSchedulerHistoryPoolNote("normal", row.beamSchedulerNormalSumPercent, row.beamSchedulerNormalMaxPercent, row.beamSchedulerNormalCount),
+      beamSchedulerHistoryPoolNote("dirty CPU", row.beamSchedulerDirtyCpuSumPercent, row.beamSchedulerDirtyCpuMaxPercent, row.beamSchedulerDirtyCpuCount),
+      beamSchedulerHistoryPoolNote("dirty IO", row.beamSchedulerDirtyIoSumPercent, row.beamSchedulerDirtyIoMaxPercent, row.beamSchedulerDirtyIoCount),
+      `run queue ${formatCount(runQueue)}`,
+      `active tasks ${formatCount(row.beamSchedulerTotalActiveTasks)}`
+    ].filter(Boolean);
+
+    return parts.length === 0 ? "-" : parts.join(" · ");
+  }
+
+  function beamSchedulerHistoryPoolNote(label, total, max, count) {
+    if (total == null && max == null && count == null) return null;
+    return `${label} ${formatPercent(total)} total / ${formatPercent(max)} max / ${formatCount(count)} sched`;
+  }
+
   function historyDvrMemoryPercent(row) {
     return historyMemoryPercent(row, historyDvrMemoryBytes(row));
   }
@@ -6330,11 +6380,38 @@
     return parts.join(" · ");
   }
 
+  function beamSchedulerPoolDetail(pool) {
+    const parts = [
+      pool && pool.avgPercent != null ? `avg ${formatPercent(pool.avgPercent)}` : null,
+      pool && pool.maxPercent != null ? `max ${formatPercent(pool.maxPercent)}` : null,
+      pool && pool.count != null ? `${formatCount(pool.count)} sched` : null,
+      beamSchedulerTopText(pool)
+    ].filter(Boolean);
+
+    return parts.length === 0 ? "-" : parts.join(" · ");
+  }
+
+  function beamSchedulerTopText(pool) {
+    const top = Array.isArray(pool && pool.top) ? pool.top : [];
+    if (top.length === 0) return null;
+
+    return `top ${top
+      .slice(0, 3)
+      .map((row) => `#${row.schedulerId} ${formatPercent(row.percent)}`)
+      .join(" / ")}`;
+  }
+
   function renderBeam(snapshot) {
     const memory = snapshot.memory || {};
     const erlangMemory = memory.erlangMemory || {};
     const beam = (snapshot.processes && snapshot.processes.beam) || {};
     const beamSummary = beam.summary || {};
+    const beamSchedulers = snapshot.beamSchedulers || {};
+    const schedulerPools = beamSchedulers.pools || {};
+    const normalSchedulers = schedulerPools.normal || {};
+    const dirtyCpuSchedulers = schedulerPools.dirtyCpu || {};
+    const dirtyIoSchedulers = schedulerPools.dirtyIo || {};
+    const schedulerRunQueue = beamSchedulers.totalRunQueueLengths ?? beamSchedulers.runQueue;
     const serviceBeamRssBytes = numberOrNull(memory.serviceBeamRssBytes);
 
     renderMetricGrid(els.beamSummary, [
@@ -6347,7 +6424,27 @@
       { label: "Binary", value: formatBytes(erlangMemory.binary), detail: "binary heap" },
       { label: "ETS", value: formatBytes(erlangMemory.ets), detail: "tables" },
       { label: "BEAM processes", value: beamSummary.total || 0, detail: "count" },
-      { label: "Queues", value: beamSummary.totalMessageQueueLen || 0, detail: "messages" }
+      { label: "Queues", value: beamSummary.totalMessageQueueLen || 0, detail: "messages" },
+      {
+        label: "Normal schedulers",
+        value: formatPercent(normalSchedulers.sumPercent),
+        detail: beamSchedulerPoolDetail(normalSchedulers)
+      },
+      {
+        label: "Dirty CPU pool",
+        value: formatPercent(dirtyCpuSchedulers.sumPercent),
+        detail: beamSchedulerPoolDetail(dirtyCpuSchedulers)
+      },
+      {
+        label: "Dirty IO pool",
+        value: formatPercent(dirtyIoSchedulers.sumPercent),
+        detail: beamSchedulerPoolDetail(dirtyIoSchedulers)
+      },
+      {
+        label: "Scheduler run queue",
+        value: formatCount(schedulerRunQueue),
+        detail: `active tasks ${formatCount(beamSchedulers.totalActiveTasks)}`
+      }
     ]);
 
     renderBeamTable(els.beamTopMemory, beam.topMemory || [], [

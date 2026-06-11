@@ -976,6 +976,22 @@ tr:last-child td {
   color: #b96500;
 }
 
+.chart-value.is-beam-scheduler-normal strong {
+  color: #5b84ff;
+}
+
+.chart-value.is-beam-scheduler-dirty-cpu strong {
+  color: #7c5cff;
+}
+
+.chart-value.is-beam-scheduler-dirty-io strong {
+  color: #e06b2f;
+}
+
+.chart-value.is-beam-scheduler-dirty-io-max strong {
+  color: #d6534a;
+}
+
 .chart-value.is-disk-write strong {
   color: #5b84ff;
 }
@@ -1191,6 +1207,26 @@ body.chart-fullscreen-open {
 
 .legend-item.is-beam-rss {
   color: #b96500;
+}
+
+.legend-item.is-beam-scheduler-normal {
+  color: #5b84ff;
+}
+
+.legend-item.is-beam-scheduler-dirty-cpu {
+  color: #7c5cff;
+}
+
+.legend-item.is-beam-scheduler-dirty-io {
+  color: #e06b2f;
+}
+
+.legend-item.is-beam-scheduler-dirty-io-max {
+  color: #d6534a;
+}
+
+.legend-item.is-beam-scheduler-run-queue {
+  color: #8b949e;
 }
 
 .legend-item.is-memory-total {
