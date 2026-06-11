@@ -88,6 +88,28 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "diskIoVolumeIndexMaterializerOpsPerSecond",
                  "diskIoVolumeIndexMaterializerRunMsPerSecond",
                  "diskIoVolumeIndexMaterializerRunMsTotal",
+                 "hourIndexHidxAppendAvgMs",
+                 "hourIndexHidxAppendCount",
+                 "hourIndexHidxAppendOpsPerSecond",
+                 "hourIndexHidxFallbackRewriteCount",
+                 "hourIndexHidxFallbackRewriteOpsPerSecond",
+                 "hourIndexHidxHeaderPatchAvgMs",
+                 "hourIndexHidxHeaderPatchCount",
+                 "hourIndexHidxHeaderPatchOpsPerSecond",
+                 "hourIndexHidxRewriteAvgMs",
+                 "hourIndexHidxRewriteCount",
+                 "hourIndexHidxRewriteOpsPerSecond",
+                 "cameraIndexCidxFallbackRewriteCount",
+                 "cameraIndexCidxFallbackRewriteOpsPerSecond",
+                 "cameraIndexCidxLoadAvgMs",
+                 "cameraIndexCidxLoadCount",
+                 "cameraIndexCidxLoadOpsPerSecond",
+                 "cameraIndexCidxPatchAvgMs",
+                 "cameraIndexCidxPatchCount",
+                 "cameraIndexCidxPatchOpsPerSecond",
+                 "cameraIndexCidxRewriteAvgMs",
+                 "cameraIndexCidxRewriteCount",
+                 "cameraIndexCidxRewriteOpsPerSecond",
                  "writeQueueCatalogActiveFlushPending",
                  "writeQueueCatalogCameraIndexMsPerSecond",
                  "writeQueueCatalogCameraIndexTotalMs",
@@ -347,6 +369,8 @@ defmodule SesameDvr.SystemMetricsHistory do
     disks = map_list(snapshot, :disks)
     disk_flow = map_value(snapshot, :diskFlow)
     disk_io = map_value(snapshot, :diskIoScheduler)
+    hour_index_hidx = map_value(snapshot, :hourIndexHidx)
+    camera_index_cidx = map_value(snapshot, :cameraIndexCidx)
     write_queue = map_value(snapshot, :writeQueue)
     write_target_broker = map_value(write_queue, :targetBroker)
     write_commit_queue = map_value(write_queue, :commitQueue)
@@ -1033,6 +1057,85 @@ defmodule SesameDvr.SystemMetricsHistory do
       diskIoDeleteBytesPerSecond: disk_io_delete_rate(disk_io, :bytesPerSecond),
       diskIoDeleteFilesPerSecond: disk_io_delete_rate(disk_io, :filesPerSecond),
       diskIoDeleteDirsPerSecond: disk_io_delete_rate(disk_io, :dirsPerSecond),
+      hourIndexHidxAppendCount: index_format_op_count(hour_index_hidx, :append),
+      hourIndexHidxAppendOpsPerSecond:
+        index_format_op_rate(
+          hour_index_hidx,
+          :append,
+          previous_sample,
+          :hourIndexHidxAppendCount,
+          unix_ms
+        ),
+      hourIndexHidxAppendAvgMs: index_format_op_number(hour_index_hidx, :append, :avgMs),
+      hourIndexHidxHeaderPatchCount: index_format_op_count(hour_index_hidx, :headerPatch),
+      hourIndexHidxHeaderPatchOpsPerSecond:
+        index_format_op_rate(
+          hour_index_hidx,
+          :headerPatch,
+          previous_sample,
+          :hourIndexHidxHeaderPatchCount,
+          unix_ms
+        ),
+      hourIndexHidxHeaderPatchAvgMs:
+        index_format_op_number(hour_index_hidx, :headerPatch, :avgMs),
+      hourIndexHidxRewriteCount: index_format_op_count(hour_index_hidx, :rewrite),
+      hourIndexHidxRewriteOpsPerSecond:
+        index_format_op_rate(
+          hour_index_hidx,
+          :rewrite,
+          previous_sample,
+          :hourIndexHidxRewriteCount,
+          unix_ms
+        ),
+      hourIndexHidxRewriteAvgMs: index_format_op_number(hour_index_hidx, :rewrite, :avgMs),
+      hourIndexHidxFallbackRewriteCount:
+        integer_value(map_value(hour_index_hidx, :fallbackRewriteCount)),
+      hourIndexHidxFallbackRewriteOpsPerSecond:
+        sample_counter_rate(
+          integer_value(map_value(hour_index_hidx, :fallbackRewriteCount)),
+          previous_sample,
+          :hourIndexHidxFallbackRewriteCount,
+          unix_ms
+        ),
+      cameraIndexCidxPatchCount: index_format_op_count(camera_index_cidx, :patch),
+      cameraIndexCidxPatchOpsPerSecond:
+        index_format_op_rate(
+          camera_index_cidx,
+          :patch,
+          previous_sample,
+          :cameraIndexCidxPatchCount,
+          unix_ms
+        ),
+      cameraIndexCidxPatchAvgMs: index_format_op_number(camera_index_cidx, :patch, :avgMs),
+      cameraIndexCidxRewriteCount: index_format_op_count(camera_index_cidx, :rewrite),
+      cameraIndexCidxRewriteOpsPerSecond:
+        index_format_op_rate(
+          camera_index_cidx,
+          :rewrite,
+          previous_sample,
+          :cameraIndexCidxRewriteCount,
+          unix_ms
+        ),
+      cameraIndexCidxRewriteAvgMs: index_format_op_number(camera_index_cidx, :rewrite, :avgMs),
+      cameraIndexCidxLoadCount: index_format_op_count(camera_index_cidx, :load),
+      cameraIndexCidxLoadOpsPerSecond:
+        index_format_op_rate(
+          camera_index_cidx,
+          :load,
+          previous_sample,
+          :cameraIndexCidxLoadCount,
+          unix_ms
+        ),
+      cameraIndexCidxLoadAvgMs: index_format_op_number(camera_index_cidx, :load, :avgMs),
+      cameraIndexCidxFallbackRewriteCount:
+        integer_value(map_value(camera_index_cidx, :fallbackRewriteCount)),
+      cameraIndexCidxFallbackRewriteOpsPerSecond:
+        sample_counter_rate(
+          integer_value(map_value(camera_index_cidx, :fallbackRewriteCount)),
+          previous_sample,
+          :cameraIndexCidxFallbackRewriteCount,
+          unix_ms
+        ),
       writeQueueTargetRequestsPerSecond:
         number_value(get_in_map(ingest_profile, [:summary, :totalArchiveTargetRequestsPerSecond])),
       writeQueueTargetWaitMsPerSecond:
@@ -1494,7 +1597,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp history_group_keys("io") do
-    ["disk_flow", "disk_io", "delete_queue"]
+    ["disk_flow", "disk_io", "index_formats", "delete_queue"]
     |> Enum.flat_map(&history_group_keys/1)
   end
 
@@ -1577,6 +1680,10 @@ defmodule SesameDvr.SystemMetricsHistory do
 
   defp history_group_keys("disk_io") do
     history_keys_with_prefixes(["diskIo"])
+  end
+
+  defp history_group_keys("index_formats") do
+    history_keys_with_prefixes(["hourIndexHidx", "cameraIndexCidx"])
   end
 
   defp history_group_keys("delete_queue") do
@@ -2589,6 +2696,26 @@ defmodule SesameDvr.SystemMetricsHistory do
       [] -> nil
       values -> Enum.sum(values)
     end
+  end
+
+  defp index_format_op_count(stats, op) do
+    stats
+    |> map_value(op)
+    |> map_value(:count)
+    |> integer_value()
+  end
+
+  defp index_format_op_rate(stats, op, previous_sample, previous_key, unix_ms) do
+    stats
+    |> index_format_op_count(op)
+    |> sample_counter_rate(previous_sample, previous_key, unix_ms)
+  end
+
+  defp index_format_op_number(stats, op, key) do
+    stats
+    |> map_value(op)
+    |> map_value(key)
+    |> number_value()
   end
 
   defp percent(used, total) when is_number(used) and is_number(total) and total > 0 do

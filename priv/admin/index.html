@@ -892,6 +892,50 @@
                 <div class="chart-card">
                   <div class="chart-card-head">
                     <div class="chart-title">
+                      <span class="chart-icon is-write-queue">H</span>
+                      <h3>HourIndex hidx</h3>
+                    </div>
+                    <div class="chart-values">
+                      <span class="chart-value is-catalog-flush-write"><strong id="history-hour-index-hidx-append-current">-</strong><small>append</small></span>
+                      <span class="chart-value is-catalog-flush-camera"><strong id="history-hour-index-hidx-patch-current">-</strong><small>patch</small></span>
+                      <span class="chart-value is-disk-delete"><strong id="history-hour-index-hidx-rewrite-current">-</strong><small>rewrite</small></span>
+                    </div>
+                  </div>
+                  <canvas id="hour-index-hidx-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-catalog-flush-write">append</span>
+                    <span class="legend-item is-catalog-flush-camera">header patch</span>
+                    <span class="legend-item is-disk-delete">rewrite</span>
+                    <span class="legend-item is-retention-logical">fallback rewrite</span>
+                  </div>
+                  <div class="chart-note" id="history-hour-index-hidx-note">-</div>
+                </div>
+
+                <div class="chart-card">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
+                      <span class="chart-icon is-write-queue">C</span>
+                      <h3>CameraIndex cidx</h3>
+                    </div>
+                    <div class="chart-values">
+                      <span class="chart-value is-catalog-flush-camera"><strong id="history-camera-index-cidx-patch-current">-</strong><small>patch</small></span>
+                      <span class="chart-value is-disk-delete"><strong id="history-camera-index-cidx-rewrite-current">-</strong><small>rewrite</small></span>
+                      <span class="chart-value is-catalog-flush-write"><strong id="history-camera-index-cidx-load-current">-</strong><small>load</small></span>
+                    </div>
+                  </div>
+                  <canvas id="camera-index-cidx-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-catalog-flush-camera">patch</span>
+                    <span class="legend-item is-disk-delete">rewrite</span>
+                    <span class="legend-item is-catalog-flush-write">load</span>
+                    <span class="legend-item is-retention-logical">fallback rewrite</span>
+                  </div>
+                  <div class="chart-note" id="history-camera-index-cidx-note">-</div>
+                </div>
+
+                <div class="chart-card">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
                       <span class="chart-icon is-write-queue">⇥</span>
                       <h3>Disk IO pressure</h3>
                     </div>

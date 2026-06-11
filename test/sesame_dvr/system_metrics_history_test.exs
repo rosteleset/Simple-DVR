@@ -60,6 +60,14 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       diskIoCameraIndexMaterializerCompleted: 6,
       diskIoVolumeIndexMaterializerRunMsTotal: 70,
       diskIoVolumeIndexMaterializerCompleted: 7,
+      hourIndexHidxAppendCount: 10,
+      hourIndexHidxHeaderPatchCount: 20,
+      hourIndexHidxRewriteCount: 30,
+      hourIndexHidxFallbackRewriteCount: 1,
+      cameraIndexCidxPatchCount: 100,
+      cameraIndexCidxRewriteCount: 50,
+      cameraIndexCidxLoadCount: 80,
+      cameraIndexCidxFallbackRewriteCount: 4,
       writeQueueCatalogFlushLockWaitMsTotal: 100,
       writeQueueCatalogFlushWriteMsTotal: 200,
       writeQueueCatalogCameraIndexTotalMs: 50,
@@ -238,6 +246,18 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           %{lane: "delete_file", bytesPerSecond: 400.0, filesPerSecond: 20.0, dirsPerSecond: 0.0},
           %{lane: "delete_dir", bytesPerSecond: 300.0, filesPerSecond: 0.0, dirsPerSecond: 3.0}
         ]
+      },
+      hourIndexHidx: %{
+        append: %{count: 16, avgMs: 2},
+        headerPatch: %{count: 24, avgMs: 1},
+        rewrite: %{count: 32, avgMs: 12},
+        fallbackRewriteCount: 3
+      },
+      cameraIndexCidx: %{
+        patch: %{count: 110, avgMs: 3},
+        rewrite: %{count: 54, avgMs: 14},
+        load: %{count: 86, avgMs: 1},
+        fallbackRewriteCount: 6
       },
       writeQueue: %{
         targetBroker: %{
@@ -447,6 +467,28 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.diskIoDeleteBytesPerSecond == 700.0
     assert sample.diskIoDeleteFilesPerSecond == 20.0
     assert sample.diskIoDeleteDirsPerSecond == 3.0
+    assert sample.hourIndexHidxAppendCount == 16
+    assert sample.hourIndexHidxAppendOpsPerSecond == 3.0
+    assert sample.hourIndexHidxAppendAvgMs == 2
+    assert sample.hourIndexHidxHeaderPatchCount == 24
+    assert sample.hourIndexHidxHeaderPatchOpsPerSecond == 2.0
+    assert sample.hourIndexHidxHeaderPatchAvgMs == 1
+    assert sample.hourIndexHidxRewriteCount == 32
+    assert sample.hourIndexHidxRewriteOpsPerSecond == 1.0
+    assert sample.hourIndexHidxRewriteAvgMs == 12
+    assert sample.hourIndexHidxFallbackRewriteCount == 3
+    assert sample.hourIndexHidxFallbackRewriteOpsPerSecond == 1.0
+    assert sample.cameraIndexCidxPatchCount == 110
+    assert sample.cameraIndexCidxPatchOpsPerSecond == 5.0
+    assert sample.cameraIndexCidxPatchAvgMs == 3
+    assert sample.cameraIndexCidxRewriteCount == 54
+    assert sample.cameraIndexCidxRewriteOpsPerSecond == 2.0
+    assert sample.cameraIndexCidxRewriteAvgMs == 14
+    assert sample.cameraIndexCidxLoadCount == 86
+    assert sample.cameraIndexCidxLoadOpsPerSecond == 3.0
+    assert sample.cameraIndexCidxLoadAvgMs == 1
+    assert sample.cameraIndexCidxFallbackRewriteCount == 6
+    assert sample.cameraIndexCidxFallbackRewriteOpsPerSecond == 1.0
     assert sample.writeQueueTargetRequestsPerSecond == 12.0
     assert sample.writeQueueTargetWaitMsPerSecond == 240.0
     assert sample.writeQueueTargetAvgWaitMs == 20.0
@@ -921,6 +963,8 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
         ingestCpuPercent: 11.0,
         rxBitsPerSecond: 1_000_000,
         diskIoQueued: 7,
+        hourIndexHidxAppendOpsPerSecond: 3.0,
+        cameraIndexCidxPatchOpsPerSecond: 5.0,
         storageTotalBytes: 123
       }
     ]
@@ -946,5 +990,28 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert get_in(decoded, ["groups", "partial"]) == true
     assert get_in(decoded, ["latest", "cpuPercent"]) == 42.0
     refute Map.has_key?(decoded["latest"], "rxBitsPerSecond")
+
+    decoded =
+      "1h"
+      |> SystemMetricsHistory.history_json(max_points: 120, groups: ["index_formats"])
+      |> Jason.decode!()
+
+    sample = List.first(decoded["samples"])
+
+    assert sample["hourIndexHidxAppendOpsPerSecond"] == 3.0
+    assert sample["cameraIndexCidxPatchOpsPerSecond"] == 5.0
+    refute Map.has_key?(sample, "cpuPercent")
+    refute Map.has_key?(sample, "diskIoQueued")
+
+    decoded =
+      "1h"
+      |> SystemMetricsHistory.history_json(max_points: 120, groups: ["io"])
+      |> Jason.decode!()
+
+    sample = List.first(decoded["samples"])
+
+    assert sample["diskIoQueued"] == 7
+    assert sample["hourIndexHidxAppendOpsPerSecond"] == 3.0
+    assert sample["cameraIndexCidxPatchOpsPerSecond"] == 5.0
   end
 end

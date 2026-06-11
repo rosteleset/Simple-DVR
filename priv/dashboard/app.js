@@ -80,6 +80,12 @@
     historyDiskIoDeleteOpsCurrent: document.getElementById("history-disk-io-delete-ops-current"),
     historyDiskIoIndexRunCurrent: document.getElementById("history-disk-io-index-run-current"),
     historyDiskIoIndexAvgCurrent: document.getElementById("history-disk-io-index-avg-current"),
+    historyHourIndexHidxAppendCurrent: document.getElementById("history-hour-index-hidx-append-current"),
+    historyHourIndexHidxRewriteCurrent: document.getElementById("history-hour-index-hidx-rewrite-current"),
+    historyHourIndexHidxPatchCurrent: document.getElementById("history-hour-index-hidx-patch-current"),
+    historyCameraIndexCidxPatchCurrent: document.getElementById("history-camera-index-cidx-patch-current"),
+    historyCameraIndexCidxRewriteCurrent: document.getElementById("history-camera-index-cidx-rewrite-current"),
+    historyCameraIndexCidxLoadCurrent: document.getElementById("history-camera-index-cidx-load-current"),
     historyDiskIoActiveCurrent: document.getElementById("history-disk-io-active-current"),
     historyDiskIoQueuedCurrent: document.getElementById("history-disk-io-queued-current"),
     historyDeleteQueuePendingCurrent: document.getElementById("history-delete-queue-pending-current"),
@@ -123,6 +129,8 @@
     historyDiskIoThroughputNote: document.getElementById("history-disk-io-throughput-note"),
     historyDiskIoOpsNote: document.getElementById("history-disk-io-ops-note"),
     historyDiskIoIndexRunNote: document.getElementById("history-disk-io-index-run-note"),
+    historyHourIndexHidxNote: document.getElementById("history-hour-index-hidx-note"),
+    historyCameraIndexCidxNote: document.getElementById("history-camera-index-cidx-note"),
     historyDiskIoPressureNote: document.getElementById("history-disk-io-pressure-note"),
     historyDeleteQueueNote: document.getElementById("history-delete-queue-note"),
     historyWriteQueueNote: document.getElementById("history-write-queue-note"),
@@ -149,6 +157,8 @@
     diskIoThroughputHistoryChart: document.getElementById("disk-io-throughput-history-chart"),
     diskIoOpsHistoryChart: document.getElementById("disk-io-ops-history-chart"),
     diskIoIndexRunHistoryChart: document.getElementById("disk-io-index-run-history-chart"),
+    hourIndexHidxHistoryChart: document.getElementById("hour-index-hidx-history-chart"),
+    cameraIndexCidxHistoryChart: document.getElementById("camera-index-cidx-history-chart"),
     diskIoPressureHistoryChart: document.getElementById("disk-io-pressure-history-chart"),
     retentionBacklogHistoryChart: document.getElementById("retention-backlog-history-chart"),
     writeQueueHistoryChart: document.getElementById("write-queue-history-chart"),
@@ -499,6 +509,8 @@
       { element: () => els.diskIoThroughputHistoryChart, groups: ["disk_io"] },
       { element: () => els.diskIoOpsHistoryChart, groups: ["disk_io"] },
       { element: () => els.diskIoIndexRunHistoryChart, groups: ["disk_io"] },
+      { element: () => els.hourIndexHidxHistoryChart, groups: ["index_formats"] },
+      { element: () => els.cameraIndexCidxHistoryChart, groups: ["index_formats"] },
       { element: () => els.diskIoPressureHistoryChart, groups: ["disk_io"] },
       { element: () => els.retentionBacklogHistoryChart, groups: ["delete_queue"] },
       { element: () => els.writeQueueHistoryChart, groups: ["write_queue", "catalog"] },
@@ -796,6 +808,12 @@
     setText(els.historyDiskIoDeleteOpsCurrent, formatOpsRate(historyDiskIoDeleteOpsRate(latest)));
     setText(els.historyDiskIoIndexRunCurrent, formatMsPerSecond(historyDiskIoIndexRunMsRate(latest)));
     setText(els.historyDiskIoIndexAvgCurrent, formatMs(historyDiskIoIndexAvgRunMs(latest)));
+    setText(els.historyHourIndexHidxAppendCurrent, formatOpsRate(latest.hourIndexHidxAppendOpsPerSecond));
+    setText(els.historyHourIndexHidxPatchCurrent, formatOpsRate(latest.hourIndexHidxHeaderPatchOpsPerSecond));
+    setText(els.historyHourIndexHidxRewriteCurrent, formatOpsRate(latest.hourIndexHidxRewriteOpsPerSecond));
+    setText(els.historyCameraIndexCidxPatchCurrent, formatOpsRate(latest.cameraIndexCidxPatchOpsPerSecond));
+    setText(els.historyCameraIndexCidxRewriteCurrent, formatOpsRate(latest.cameraIndexCidxRewriteOpsPerSecond));
+    setText(els.historyCameraIndexCidxLoadCurrent, formatOpsRate(latest.cameraIndexCidxLoadOpsPerSecond));
     setText(els.historyDiskIoActiveCurrent, formatCount(latest.diskIoActive));
     setText(els.historyDiskIoQueuedCurrent, formatCount(latest.diskIoQueued));
     setText(els.historyDeleteQueuePendingCurrent, formatCount(latest.deleteQueuePendingTasks));
@@ -840,6 +858,8 @@
     setText(els.historyDiskIoThroughputNote, historyDiskIoThroughputNote(latest));
     setText(els.historyDiskIoOpsNote, historyDiskIoOpsNote(latest));
     setText(els.historyDiskIoIndexRunNote, historyDiskIoIndexRunNote(latest));
+    setText(els.historyHourIndexHidxNote, historyIndexFormatNote(latest, historyHourIndexHidxSeries()));
+    setText(els.historyCameraIndexCidxNote, historyIndexFormatNote(latest, historyCameraIndexCidxSeries()));
     setText(els.historyDiskIoPressureNote, historyDiskIoPressureNote(latest));
     setText(els.historyDeleteQueueNote, historyDeleteQueueNote(latest));
     setText(els.historyWriteQueueNote, historyWriteQueueNote(latest));
@@ -903,6 +923,14 @@
     drawTimeChart(els.diskIoIndexRunHistoryChart, samples, {
       unit: "ms/s",
       series: historyDiskIoIndexRunSeries()
+    });
+    drawTimeChart(els.hourIndexHidxHistoryChart, samples, {
+      unit: "ops/s",
+      series: historyHourIndexHidxSeries()
+    });
+    drawTimeChart(els.cameraIndexCidxHistoryChart, samples, {
+      unit: "ops/s",
+      series: historyCameraIndexCidxSeries()
     });
     drawTimeChart(els.diskIoPressureHistoryChart, samples, {
       unit: "tasks",
@@ -3401,6 +3429,72 @@
     ];
   }
 
+  function historyHourIndexHidxSeries() {
+    return [
+      {
+        key: "hourIndexHidxAppendOpsPerSecond",
+        avgKey: "hourIndexHidxAppendAvgMs",
+        label: "append",
+        color: "#5b84ff",
+        format: formatOpsRate
+      },
+      {
+        key: "hourIndexHidxHeaderPatchOpsPerSecond",
+        avgKey: "hourIndexHidxHeaderPatchAvgMs",
+        label: "header patch",
+        color: "#2aa876",
+        format: formatOpsRate
+      },
+      {
+        key: "hourIndexHidxRewriteOpsPerSecond",
+        avgKey: "hourIndexHidxRewriteAvgMs",
+        label: "rewrite",
+        color: "#e06b2f",
+        format: formatOpsRate
+      },
+      {
+        key: "hourIndexHidxFallbackRewriteOpsPerSecond",
+        label: "fallback rewrite",
+        color: "#d6534a",
+        format: formatOpsRate,
+        dash: [5, 4]
+      }
+    ];
+  }
+
+  function historyCameraIndexCidxSeries() {
+    return [
+      {
+        key: "cameraIndexCidxPatchOpsPerSecond",
+        avgKey: "cameraIndexCidxPatchAvgMs",
+        label: "patch",
+        color: "#2aa876",
+        format: formatOpsRate
+      },
+      {
+        key: "cameraIndexCidxRewriteOpsPerSecond",
+        avgKey: "cameraIndexCidxRewriteAvgMs",
+        label: "rewrite",
+        color: "#e06b2f",
+        format: formatOpsRate
+      },
+      {
+        key: "cameraIndexCidxLoadOpsPerSecond",
+        avgKey: "cameraIndexCidxLoadAvgMs",
+        label: "load",
+        color: "#5b84ff",
+        format: formatOpsRate
+      },
+      {
+        key: "cameraIndexCidxFallbackRewriteOpsPerSecond",
+        label: "fallback rewrite",
+        color: "#d6534a",
+        format: formatOpsRate,
+        dash: [5, 4]
+      }
+    ];
+  }
+
   function historyDiskIoPressureSeries() {
     return [
       { key: "diskIoActive", label: "active", color: "#2aa876", format: formatCount },
@@ -3439,6 +3533,24 @@
 
         const fragments = [];
         if (hasValue) fragments.push(formatMsPerSecond(value));
+        if (avg != null) fragments.push(`avg ${formatMs(avg)}`);
+        return `${item.label} ${fragments.join(" · ")}`;
+      })
+      .filter(Boolean);
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function historyIndexFormatNote(row, series) {
+    const parts = series
+      .map((item) => {
+        const value = chartRawValue(row || {}, item);
+        const avg = item.avgKey ? numberOrNull(row && row[item.avgKey]) : null;
+        const hasValue = Number.isFinite(value);
+        if (!hasValue && avg == null) return null;
+
+        const fragments = [];
+        if (hasValue) fragments.push(formatOpsRate(value));
         if (avg != null) fragments.push(`avg ${formatMs(avg)}`);
         return `${item.label} ${fragments.join(" · ")}`;
       })
