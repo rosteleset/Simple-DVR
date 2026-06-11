@@ -1248,7 +1248,7 @@ cond do
           {name, manager.stop_runtime(name)}
         end,
         max_concurrency: max(concurrency, 1),
-        timeout: 60_000,
+        timeout: 300_000,
         on_timeout: :kill_task,
         ordered: false
       )
