@@ -591,6 +591,12 @@
     directArchiveVideoTimelineRepairMode: document.getElementById("stream-direct-archive-video-timeline-repair-mode"),
     enabled: document.getElementById("stream-enabled"),
     archiveEnabled: document.getElementById("stream-archive-enabled"),
+    eventArchiveRetentionEnabled: document.getElementById("stream-event-archive-retention-enabled"),
+    eventArchivePanel: document.getElementById("stream-event-archive-panel"),
+    eventArchiveMaxSize: document.getElementById("stream-event-archive-max-size"),
+    eventArchiveMaxSizeUnit: document.getElementById("stream-event-archive-max-size-unit"),
+    eventArchiveMaxDuration: document.getElementById("stream-event-archive-max-duration"),
+    eventArchiveMaxAge: document.getElementById("stream-event-archive-max-age"),
     disableAudio: document.getElementById("stream-disable-audio"),
     timelapseEnabled: document.getElementById("stream-timelapse-enabled"),
     timelapsePanel: document.getElementById("stream-timelapse-panel"),
@@ -3124,6 +3130,41 @@
   function positiveInteger(value, fallback) {
     const parsed = Number(value);
     return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+  }
+
+  function eventArchiveMaxBytesPayload() {
+    if (!els.eventArchiveMaxSize || String(els.eventArchiveMaxSize.value).trim() === "") return null;
+    const value = Number(els.eventArchiveMaxSize.value);
+    if (!Number.isFinite(value) || value < 0) return null;
+    const unit = els.eventArchiveMaxSizeUnit ? els.eventArchiveMaxSizeUnit.value : "MB";
+    const multiplier = { KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3, TB: 1024 ** 4 }[unit] || 1024 ** 2;
+    return Math.round(value * multiplier);
+  }
+
+  function applyEventArchiveLimit(bytes) {
+    if (!els.eventArchiveMaxSize || !els.eventArchiveMaxSizeUnit) return;
+    if (bytes == null || bytes === "") {
+      els.eventArchiveMaxSize.value = "";
+      els.eventArchiveMaxSizeUnit.value = "MB";
+      return;
+    }
+
+    const value = Number(bytes);
+    if (!Number.isFinite(value) || value <= 0) {
+      els.eventArchiveMaxSize.value = "";
+      els.eventArchiveMaxSizeUnit.value = "MB";
+      return;
+    }
+
+    const units = [
+      ["TB", 1024 ** 4],
+      ["GB", 1024 ** 3],
+      ["MB", 1024 ** 2],
+      ["KB", 1024]
+    ];
+    const [unit, multiplier] = units.find(([, multiplier]) => value >= multiplier && value % multiplier === 0) || ["MB", 1024 ** 2];
+    els.eventArchiveMaxSize.value = value >= multiplier ? value / multiplier : value;
+    els.eventArchiveMaxSizeUnit.value = unit;
   }
 
   function optionalInteger(value) {
@@ -6866,6 +6907,16 @@
     if (els.archiveEnabled) {
       els.archiveEnabled.checked = stream ? stream.archiveEnabled !== false : !sourceTypeIsImage();
     }
+    if (els.eventArchiveRetentionEnabled) {
+      els.eventArchiveRetentionEnabled.checked = stream ? stream.eventArchiveRetentionEnabled === true : false;
+    }
+    applyEventArchiveLimit(stream && stream.eventArchiveMaxBytes);
+    if (els.eventArchiveMaxDuration) {
+      els.eventArchiveMaxDuration.value = stream && stream.eventArchiveMaxDuration != null ? stream.eventArchiveMaxDuration : "";
+    }
+    if (els.eventArchiveMaxAge) {
+      els.eventArchiveMaxAge.value = stream && stream.eventArchiveMaxAge != null ? stream.eventArchiveMaxAge : "";
+    }
     els.disableAudio.checked = stream ? Boolean(stream.disableAudio) : false;
     if (els.timelapseEnabled) {
       els.timelapseEnabled.checked = stream ? stream.timelapseEnabled === true : false;
@@ -6985,6 +7036,7 @@
         : "";
     }
     updatePushPublisherUi(stream);
+    updateEventArchiveUi(sourceType);
     updateTimelapseUi(sourceType);
     updateFailoverUi(stream);
     renderStreamMultiBitratePanel(stream);
@@ -7003,6 +7055,26 @@
     if (els.timelapseFramesPerHour) els.timelapseFramesPerHour.disabled = !enabled;
     if (els.timelapseRetention) els.timelapseRetention.disabled = !enabled;
     if (els.timelapsePlaybackFps) els.timelapsePlaybackFps.disabled = !enabled;
+  }
+
+  function eventArchiveRetentionSupportedBySourceType(value = selectedSourceType()) {
+    return licenseFeatureEnabled("event_archive_retention") && !sourceTypeIsImage(value) && !sourceTypeIsMultiBitrateHls(value);
+  }
+
+  function updateEventArchiveUi(sourceType = selectedSourceType()) {
+    const supported = eventArchiveRetentionSupportedBySourceType(sourceType);
+    if (els.eventArchiveRetentionEnabled) {
+      els.eventArchiveRetentionEnabled.disabled = !supported;
+      if (!supported) els.eventArchiveRetentionEnabled.checked = false;
+      setControlContainerHidden(els.eventArchiveRetentionEnabled, !supported);
+    }
+
+    const enabled = supported && els.eventArchiveRetentionEnabled && els.eventArchiveRetentionEnabled.checked;
+    if (els.eventArchivePanel) els.eventArchivePanel.hidden = !enabled;
+    if (els.eventArchiveMaxSize) els.eventArchiveMaxSize.disabled = !enabled;
+    if (els.eventArchiveMaxSizeUnit) els.eventArchiveMaxSizeUnit.disabled = !enabled;
+    if (els.eventArchiveMaxDuration) els.eventArchiveMaxDuration.disabled = !enabled;
+    if (els.eventArchiveMaxAge) els.eventArchiveMaxAge.disabled = !enabled;
   }
 
   function failoverSupportedBySourceType(value = selectedSourceType()) {
@@ -7405,6 +7477,18 @@
     if (includeName) payload.name = els.name.value.trim();
     const retention = els.retention.value.trim();
     payload.retentionDays = retention === "" ? null : retention;
+    const eventArchiveSupported = eventArchiveRetentionSupportedBySourceType(sourceType);
+    const eventArchiveEnabled = eventArchiveSupported && Boolean(els.eventArchiveRetentionEnabled && els.eventArchiveRetentionEnabled.checked);
+    payload.eventArchiveRetentionEnabled = eventArchiveEnabled;
+    payload.eventArchiveMaxBytes = eventArchiveEnabled ? eventArchiveMaxBytesPayload() : null;
+    payload.eventArchiveMaxDuration =
+      eventArchiveEnabled && els.eventArchiveMaxDuration && els.eventArchiveMaxDuration.value.trim() !== ""
+        ? els.eventArchiveMaxDuration.value.trim()
+        : null;
+    payload.eventArchiveMaxAge =
+      eventArchiveEnabled && els.eventArchiveMaxAge && els.eventArchiveMaxAge.value.trim() !== ""
+        ? els.eventArchiveMaxAge.value.trim()
+        : null;
     const timelapseSupported = timelapseSupportedBySourceType(sourceType);
     const timelapseEnabled = timelapseSupported && Boolean(els.timelapseEnabled && els.timelapseEnabled.checked);
     payload.timelapseEnabled = timelapseEnabled;
@@ -13846,6 +13930,7 @@
       els.sourceType.addEventListener("change", () => {
         state.formDirty = true;
         if (els.archiveEnabled && (sourceTypeIsImage() || sourceTypeIsMultiBitrateHls())) els.archiveEnabled.checked = false;
+        if (els.eventArchiveRetentionEnabled && !eventArchiveRetentionSupportedBySourceType()) els.eventArchiveRetentionEnabled.checked = false;
         if (els.disableAudio && sourceTypeIsMultiBitrateHls()) els.disableAudio.checked = false;
         if (els.audioCodec && sourceTypeIsMultiBitrateHls()) els.audioCodec.value = "";
         if (els.directArchiveVideoTimelineRepairMode && sourceTypeIsMultiBitrateHls()) {
@@ -13857,6 +13942,12 @@
         if (sourceTypeIsPush() && selectedPushPublisherKind() === "agent") {
           guarded(() => loadPushAgentsForForm());
         }
+      });
+    }
+    if (els.eventArchiveRetentionEnabled) {
+      els.eventArchiveRetentionEnabled.addEventListener("change", () => {
+        state.formDirty = true;
+        updateEventArchiveUi();
       });
     }
     if (els.timelapseEnabled) {

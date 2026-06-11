@@ -22,7 +22,8 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   @metadata_record 1
   @segment_append_record 2
   @metadata_version_v1 1
-  @metadata_version 2
+  @metadata_version_v2 2
+  @metadata_version 3
   @segment_version 1
   @flag_duration_exact 0x01
   @flag_has_duration 0x02
@@ -32,6 +33,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   @flag_has_init_signature 0x20
   @flag_has_fragment_count 0x40
   @header_flag_has_deleted_filenames 0x01
+  @header_flag_has_event_ranges 0x02
   @nil_i64 -1
   @metrics_table __MODULE__.Metrics
 
@@ -248,6 +250,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
       try do
         with {:ok, header} <- read_header(file),
              false <- header_has_deleted_filenames?(header),
+             false <- header_has_event_ranges?(header),
              {:ok, {camera, hour_key}} <- camera_hour_from_path(path) do
           {:ok, header_to_summary_index(header, camera, hour_key)}
         else
@@ -636,6 +639,10 @@ defmodule SesameDvr.Storage.HourIndexHidx do
       normalize_deleted_filenames(Map.get(index, :deleted_filenames)) != [],
       @header_flag_has_deleted_filenames
     )
+    |> put_flag(
+      normalize_event_ranges(get_in(index, [:summary, :event_ranges])) != [],
+      @header_flag_has_event_ranges
+    )
   end
 
   defp header_has_deleted_filenames?(%{flags: flags}) when is_integer(flags) do
@@ -643,6 +650,12 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   end
 
   defp header_has_deleted_filenames?(_header), do: false
+
+  defp header_has_event_ranges?(%{flags: flags}) when is_integer(flags) do
+    (flags &&& @header_flag_has_event_ranges) != 0
+  end
+
+  defp header_has_event_ranges?(_header), do: false
 
   defp encode_metadata_record(index, seq) do
     payload =
@@ -652,7 +665,8 @@ defmodule SesameDvr.Storage.HourIndexHidx do
         sized_binary(Map.get(index, :camera))::binary,
         sized_binary(Map.get(index, :hour_key))::binary,
         encode_fingerprint(Map.get(index, :folder_fingerprint))::binary,
-        encode_deleted_filenames(Map.get(index, :deleted_filenames))::binary
+        encode_deleted_filenames(Map.get(index, :deleted_filenames))::binary,
+        encode_event_ranges(get_in(index, [:summary, :event_ranges]))::binary
       >>
 
     encode_frame(@metadata_record, @metadata_version, seq, payload)
@@ -785,13 +799,15 @@ defmodule SesameDvr.Storage.HourIndexHidx do
             updated_at_unix: header.updated_at_unix,
             folder_fingerprint:
               Map.get(metadata, :folder_fingerprint) || folder_fingerprint_from_header(header),
-            summary: %{
-              count: length(segments),
-              from_unix_ms: first_segment_unix_ms(segments) || header.from_unix_ms,
-              to_unix_ms: last_segment_unix_ms(segments) || header.to_unix_ms,
-              ranges: ranges,
-              bytes: segments_bytes(segments)
-            },
+            summary:
+              %{
+                count: length(segments),
+                from_unix_ms: first_segment_unix_ms(segments) || header.from_unix_ms,
+                to_unix_ms: last_segment_unix_ms(segments) || header.to_unix_ms,
+                ranges: ranges,
+                bytes: segments_bytes(segments)
+              }
+              |> maybe_put_event_ranges(Map.get(metadata, :event_ranges, [])),
             segments: segments
           }
           |> maybe_put_deleted_filenames(Map.get(metadata, :deleted_filenames, []))
@@ -806,8 +822,11 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   defp decode_record(%{type: @metadata_record, version: @metadata_version_v1, payload: payload}),
     do: decode_metadata_v1(payload)
 
-  defp decode_record(%{type: @metadata_record, version: @metadata_version, payload: payload}),
+  defp decode_record(%{type: @metadata_record, version: @metadata_version_v2, payload: payload}),
     do: decode_metadata_v2(payload)
+
+  defp decode_record(%{type: @metadata_record, version: @metadata_version, payload: payload}),
+    do: decode_metadata_v3(payload)
 
   defp decode_record(%{
          type: @segment_append_record,
@@ -868,6 +887,35 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   end
 
   defp decode_metadata_v2(_payload), do: :error
+
+  defp decode_metadata_v3(<<
+         created_at_unix::signed-big-integer-size(64),
+         layout::unsigned-big-integer-size(16),
+         rest::binary
+       >>) do
+    with {:ok, camera, rest} <- take_sized_binary(rest),
+         {:ok, hour_key, rest} <- take_sized_binary(rest),
+         {:ok, fingerprint, rest} <- decode_fingerprint(rest),
+         {:ok, deleted_filenames, rest} <- decode_deleted_filenames(rest),
+         {:ok, event_ranges, <<>>} <- decode_event_ranges(rest) do
+      metadata =
+        %{
+          created_at_unix: created_at_unix,
+          layout: layout_atom(layout),
+          camera: camera,
+          hour_key: hour_key,
+          folder_fingerprint: fingerprint,
+          event_ranges: event_ranges
+        }
+        |> maybe_put_deleted_filenames(deleted_filenames)
+
+      {:ok, {:metadata, metadata}}
+    else
+      _other -> :error
+    end
+  end
+
+  defp decode_metadata_v3(_payload), do: :error
 
   defp decode_segment_v1(<<
          unix_ms::signed-big-integer-size(64),
@@ -1036,6 +1084,52 @@ defmodule SesameDvr.Storage.HourIndexHidx do
       _other ->
         :error
     end
+  end
+
+  defp encode_event_ranges(ranges) do
+    payload =
+      ranges
+      |> normalize_event_ranges()
+      |> :erlang.term_to_binary()
+
+    <<byte_size(payload)::unsigned-big-integer-size(32), payload::binary>>
+  end
+
+  defp decode_event_ranges(<<size::unsigned-big-integer-size(32), rest::binary>>)
+       when byte_size(rest) >= size do
+    <<payload::binary-size(size), tail::binary>> = rest
+
+    case :erlang.binary_to_term(payload) do
+      ranges when is_list(ranges) -> {:ok, normalize_event_ranges(ranges), tail}
+      _other -> :error
+    end
+  rescue
+    _error -> :error
+  end
+
+  defp decode_event_ranges(_payload), do: :error
+
+  defp normalize_event_ranges(ranges) when is_list(ranges) do
+    Enum.flat_map(ranges, fn
+      %{from_unix_ms: from_ms, to_unix_ms: to_ms}
+      when is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms ->
+        [%{from_unix_ms: from_ms, to_unix_ms: to_ms}]
+
+      %{"fromUnixMs" => from_ms, "toUnixMs" => to_ms}
+      when is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms ->
+        [%{from_unix_ms: from_ms, to_unix_ms: to_ms}]
+
+      _other ->
+        []
+    end)
+  end
+
+  defp normalize_event_ranges(_ranges), do: []
+
+  defp maybe_put_event_ranges(summary, []), do: summary
+
+  defp maybe_put_event_ranges(summary, ranges) when is_list(ranges) do
+    Map.put(summary, :event_ranges, normalize_event_ranges(ranges))
   end
 
   defp normalize_deleted_filenames(%MapSet{} = filenames), do: MapSet.to_list(filenames)

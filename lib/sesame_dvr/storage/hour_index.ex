@@ -117,6 +117,50 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
+  def upsert_event_range(camera, hour_key, hour_path, range, opts \\ [])
+      when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and is_map(range) do
+    with {:ok, event_range} <- normalize_event_range(range) do
+      index =
+        case load(
+               hour_path,
+               Keyword.merge(opts,
+                 validate_loaded_segments: false,
+                 fingerprint_dir_stat: false,
+                 fingerprint_samples: false
+               )
+             ) do
+          {:ok, index} ->
+            index
+
+          :error ->
+            build(camera, hour_key, hour_path, Keyword.put(opts, :write, false))
+        end
+
+      event_ranges =
+        index
+        |> get_in([:summary, :event_ranges])
+        |> merge_event_ranges([event_range])
+
+      index =
+        index
+        |> Map.put(:version, @version)
+        |> Map.put(:camera, camera)
+        |> Map.put(:hour_key, hour_key)
+        |> Map.put(:generation, generation_now())
+        |> Map.put_new(:created_at_unix, System.system_time(:second))
+        |> Map.put(:updated_at_unix, System.system_time(:second))
+        |> put_in([:summary, :event_ranges], event_ranges)
+
+      if Keyword.get(opts, :write, true) == false do
+        {:ok, index}
+      else
+        with :ok <- save(hour_path, index, opts) do
+          {:ok, index}
+        end
+      end
+    end
+  end
+
   def save(hour_path, index, opts \\ []) when is_binary(hour_path) and is_map(index) do
     index = Map.put(index, :version, @version)
     index_path = path(hour_path, opts)
@@ -448,7 +492,7 @@ defmodule SesameDvr.Storage.HourIndex do
     segment_duration = Keyword.get(opts, :segment_duration, 4)
     hour_key = Map.get(index, :hour_key)
     ranges = ranges_for_segments(hour_key, segments, segment_duration)
-    Map.put(index, :summary, summary(segments, ranges))
+    Map.put(index, :summary, preserve_event_ranges(summary(segments, ranges), index))
   end
 
   defp maybe_save_repaired_summary(_hour_path, index, repaired, _opts)
@@ -619,7 +663,7 @@ defmodule SesameDvr.Storage.HourIndex do
       |> Map.put(:layout, layout_for_segments(existing_segments))
       |> Map.put(:generation, index_generation(index))
       |> Map.put(:folder_fingerprint, folder_fingerprint(hour_path, existing_segments, opts))
-      |> Map.put(:summary, summary(existing_segments, ranges))
+      |> Map.put(:summary, preserve_event_ranges(summary(existing_segments, ranges), index))
       |> Map.put(:segments, existing_segments)
     end
   end
@@ -706,7 +750,7 @@ defmodule SesameDvr.Storage.HourIndex do
     |> Map.put(:created_at_unix, min_created_at(indexes))
     |> Map.put(:updated_at_unix, max_updated_at(indexes))
     |> Map.put(:folder_fingerprint, folder_fingerprint(hour_path, segments, opts))
-    |> Map.put(:summary, summary(segments, ranges))
+    |> Map.put(:summary, preserve_event_ranges(summary(segments, ranges), base))
     |> Map.put(:segments, segments)
     |> Map.put(:deleted_filenames, deleted |> MapSet.to_list() |> Enum.sort())
   end
@@ -841,8 +885,11 @@ defmodule SesameDvr.Storage.HourIndex do
 
   def rebuild(camera, hour_key, hour_path, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) do
-    index = build_index(camera, hour_key, hour_path, opts)
     opts = Keyword.put_new(opts, :hour_index_hidx_rewrite_reason, :rebuild)
+    event_source = existing_event_range_source(hour_path, opts)
+
+    index =
+      build_index(camera, hour_key, hour_path, opts) |> preserve_index_event_ranges(event_source)
 
     with :ok <- maybe_quarantine_invalid_term(hour_path, opts),
          :ok <- save(hour_path, index, opts) do
@@ -1119,7 +1166,7 @@ defmodule SesameDvr.Storage.HourIndex do
         :folder_fingerprint,
         folder_fingerprint(hour_path, segments, opts, segment_count)
       )
-      |> Map.put(:summary, summary(segments, ranges))
+      |> Map.put(:summary, preserve_event_ranges(summary(segments, ranges), index))
       |> Map.put(:segments, segments)
 
     if read_only?(opts) do
@@ -1751,7 +1798,7 @@ defmodule SesameDvr.Storage.HourIndex do
        when is_integer(segment_count) and segment_count >= 0 and segments_to_upsert != [] do
     existing_summary = Map.get(index, :summary, %{})
 
-    %{
+    summary = %{
       count: segment_count,
       from_unix_ms:
         Map.get(existing_summary, :from_unix_ms) || first_segment_unix_ms(segments_to_upsert),
@@ -1759,11 +1806,109 @@ defmodule SesameDvr.Storage.HourIndex do
       ranges: ranges,
       bytes: append_summary_bytes(existing_summary, segments, segments_to_upsert)
     }
+
+    preserve_event_ranges(summary, index)
   end
 
-  defp summary_for_upsert(_index, segments, _segments_to_upsert, ranges, _merge_mode, _count) do
-    summary(segments, ranges)
+  defp summary_for_upsert(index, segments, _segments_to_upsert, ranges, _merge_mode, _count) do
+    preserve_event_ranges(summary(segments, ranges), index)
   end
+
+  defp preserve_event_ranges(summary, index) do
+    ranges =
+      get_in(index, [:summary, :event_ranges]) ||
+        get_in(index, [:summary, "event_ranges"])
+
+    case ranges do
+      ranges when is_list(ranges) ->
+        Map.put(summary, :event_ranges, normalize_event_ranges(ranges))
+
+      _other ->
+        summary
+    end
+  end
+
+  defp preserve_index_event_ranges(index, nil), do: index
+
+  defp preserve_index_event_ranges(index, event_source) when is_map(index) do
+    Map.update!(index, :summary, &preserve_event_ranges(&1, event_source))
+  end
+
+  defp existing_event_range_source(hour_path, opts) do
+    summary_opts =
+      opts
+      |> Keyword.put(:validate_loaded_segments, false)
+      |> Keyword.put(:fingerprint_dir_stat, false)
+      |> Keyword.put(:fingerprint_samples, false)
+
+    case load(hour_path, summary_opts) do
+      {:ok, %{summary: %{event_ranges: ranges}} = index} when is_list(ranges) ->
+        index
+
+      {:ok, %{summary: %{"event_ranges" => ranges}} = index} when is_list(ranges) ->
+        index
+
+      _other ->
+        case load_summary(hour_path, summary_opts) do
+          {:ok, %{summary: %{event_ranges: ranges}} = index} when is_list(ranges) -> index
+          {:ok, %{summary: %{"event_ranges" => ranges}} = index} when is_list(ranges) -> index
+          _other -> nil
+        end
+    end
+  end
+
+  defp normalize_event_range(%{from_unix_ms: from_ms, to_unix_ms: to_ms})
+       when is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms,
+       do: {:ok, %{from_unix_ms: from_ms, to_unix_ms: to_ms}}
+
+  defp normalize_event_range(%{"fromUnixMs" => from_ms, "toUnixMs" => to_ms})
+       when is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms,
+       do: {:ok, %{from_unix_ms: from_ms, to_unix_ms: to_ms}}
+
+  defp normalize_event_range(%{from: from, duration: duration})
+       when is_integer(from) and is_integer(duration) and duration > 0,
+       do: {:ok, %{from_unix_ms: from * 1_000, to_unix_ms: (from + duration) * 1_000}}
+
+  defp normalize_event_range(_range), do: {:error, :invalid_event_range}
+
+  defp normalize_event_ranges(ranges) when is_list(ranges) do
+    ranges
+    |> Enum.flat_map(fn range ->
+      case normalize_event_range(range) do
+        {:ok, range} -> [range]
+        {:error, _reason} -> []
+      end
+    end)
+    |> merge_event_ranges([])
+  end
+
+  defp normalize_event_ranges(_ranges), do: []
+
+  defp merge_event_ranges(existing, new_ranges) do
+    (normalize_event_ranges_for_merge(existing) ++ normalize_event_ranges_for_merge(new_ranges))
+    |> Enum.sort_by(& &1.from_unix_ms)
+    |> Enum.reduce([], fn range, acc ->
+      case acc do
+        [last | rest] when range.from_unix_ms <= last.to_unix_ms + 1 ->
+          [%{last | to_unix_ms: max(last.to_unix_ms, range.to_unix_ms)} | rest]
+
+        _other ->
+          [range | acc]
+      end
+    end)
+    |> Enum.reverse()
+  end
+
+  defp normalize_event_ranges_for_merge(ranges) when is_list(ranges) do
+    Enum.flat_map(ranges, fn range ->
+      case normalize_event_range(range) do
+        {:ok, range} -> [range]
+        {:error, _reason} -> []
+      end
+    end)
+  end
+
+  defp normalize_event_ranges_for_merge(_ranges), do: []
 
   defp append_summary_bytes(summary, segments, segments_to_upsert) do
     case Map.get(summary, :bytes) do

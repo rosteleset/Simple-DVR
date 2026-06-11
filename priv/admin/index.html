@@ -350,8 +350,34 @@
 	                  <label><input id="stream-enabled" type="checkbox" /> Enabled</label>
 	                  <label><input id="stream-disable-audio" type="checkbox" /> Disable audio</label>
 	                  <label><input id="stream-archive-enabled" type="checkbox" /> <span data-i18n="archiveEnabled">Писать архив</span></label>
+	                  <label><input id="stream-event-archive-retention-enabled" type="checkbox" /> <span data-i18n="eventArchiveRetentionEnabled">Хранить архив для событий</span></label>
 	                  <label><input id="stream-timelapse-enabled" type="checkbox" /> <span data-i18n="timelapseEnabled">Писать timelapse</span></label>
 	                </div>
+
+	                <section class="stream-event-archive-panel" id="stream-event-archive-panel" hidden>
+	                  <div class="form-grid compact-grid">
+	                    <label>
+	                      <span data-i18n="eventArchiveMaxBytes">Лимит архива событий</span>
+	                      <div class="inline-fields">
+	                        <input id="stream-event-archive-max-size" type="number" min="0" step="1" />
+	                        <select id="stream-event-archive-max-size-unit">
+	                          <option value="KB">KB</option>
+	                          <option value="MB" selected>MB</option>
+	                          <option value="GB">GB</option>
+	                          <option value="TB">TB</option>
+	                        </select>
+	                      </div>
+	                    </label>
+	                    <label>
+	                      <span data-i18n="eventArchiveMaxDuration">Суммарное время сверх retention</span>
+	                      <input id="stream-event-archive-max-duration" placeholder="30m / 12h / 7d" />
+	                    </label>
+	                    <label>
+	                      <span data-i18n="eventArchiveMaxAge">Срок хранения сверх retention</span>
+	                      <input id="stream-event-archive-max-age" placeholder="30m / 12h / 7d" />
+	                    </label>
+	                  </div>
+	                </section>
 
 	                <section class="stream-timelapse-panel" id="stream-timelapse-panel" hidden>
 	                  <div class="form-grid compact-grid">

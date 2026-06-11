@@ -756,6 +756,10 @@ defmodule SesameDvr.Web.StreamControllerTest do
           "enabled" => false,
           "archiveEnabled" => false,
           "retentionDays" => "6h",
+          "eventArchiveRetentionEnabled" => true,
+          "eventArchiveMaxBytes" => 10_485_760,
+          "eventArchiveMaxDuration" => "12h",
+          "eventArchiveMaxAge" => "7d",
           "ingestProducer" => "ffmpeg_nif",
           "directArchiveVideoTimelineRepairMode" => "always",
           "authMode" => "static",
@@ -773,6 +777,10 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "enabled" => false,
              "archiveEnabled" => false,
              "retentionDays" => "6h",
+             "eventArchiveRetentionEnabled" => true,
+             "eventArchiveMaxBytes" => 10_485_760,
+             "eventArchiveMaxDuration" => "12h",
+             "eventArchiveMaxAge" => "7d",
              "supervisorRunning" => false,
              "ingestProducer" => "ffmpeg_nif",
              "effectiveIngestProducer" => "ffmpeg_nif",
@@ -786,6 +794,10 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert added.display_name == "Горячий поток"
     assert added.archive_enabled == false
     assert added.retention_days == "6h"
+    assert added.event_archive_retention_enabled == true
+    assert added.event_archive_max_bytes == 10_485_760
+    assert added.event_archive_max_duration == "12h"
+    assert added.event_archive_max_age == "7d"
     assert added.ingest_producer == "ffmpeg_nif"
     assert added.direct_archive_video_timeline_repair_mode == "always"
     assert added.auth_mode == "static"
@@ -800,6 +812,10 @@ defmodule SesameDvr.Web.StreamControllerTest do
           "source" => Path.join(System.tmp_dir!(), "missing-updated-input.mp4"),
           "archiveEnabled" => true,
           "retentionDays" => "180m",
+          "eventArchiveRetentionEnabled" => false,
+          "eventArchiveMaxBytes" => nil,
+          "eventArchiveMaxDuration" => nil,
+          "eventArchiveMaxAge" => nil,
           "rtmpPushUrl" => "rtmp://127.0.0.1/live/#{name}",
           "ingestProducer" => nil,
           "directArchiveVideoTimelineRepairMode" => nil,
@@ -819,6 +835,10 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "source" => updated_source,
              "archiveEnabled" => true,
              "retentionDays" => "180m",
+             "eventArchiveRetentionEnabled" => false,
+             "eventArchiveMaxBytes" => nil,
+             "eventArchiveMaxDuration" => nil,
+             "eventArchiveMaxAge" => nil,
              "ingestProducer" => nil,
              "effectiveIngestProducer" => "ffmpeg_nif",
              "directArchiveVideoTimelineRepairMode" => nil,

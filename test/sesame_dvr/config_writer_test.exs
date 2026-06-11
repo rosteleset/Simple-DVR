@@ -52,6 +52,10 @@ defmodule SesameDvr.Config.WriterTest do
           audio_codec: "aac",
           direct_archive_video_timeline_repair_mode: "always",
           retention_days: "180m",
+          event_archive_retention_enabled: true,
+          event_archive_max_bytes: 10_485_760,
+          event_archive_max_duration: "12h",
+          event_archive_max_age: "7d",
           timelapse_enabled: true,
           timelapse_frames_per_hour: 120,
           timelapse_retention_days: "6h",
@@ -85,6 +89,10 @@ defmodule SesameDvr.Config.WriterTest do
     assert Enum.at(encoded["cameras"], 0)["audioCodec"] == "aac"
     assert Enum.at(encoded["cameras"], 0)["directArchiveVideoTimelineRepairMode"] == "always"
     assert Enum.at(encoded["cameras"], 0)["retentionDays"] == "180m"
+    assert Enum.at(encoded["cameras"], 0)["eventArchiveRetentionEnabled"] == true
+    assert Enum.at(encoded["cameras"], 0)["eventArchiveMaxBytes"] == 10_485_760
+    assert Enum.at(encoded["cameras"], 0)["eventArchiveMaxDuration"] == "12h"
+    assert Enum.at(encoded["cameras"], 0)["eventArchiveMaxAge"] == "7d"
     assert Enum.at(encoded["cameras"], 0)["timelapseEnabled"] == true
     assert Enum.at(encoded["cameras"], 0)["timelapseFramesPerHour"] == 120
     assert Enum.at(encoded["cameras"], 0)["timelapseRetentionDays"] == "6h"

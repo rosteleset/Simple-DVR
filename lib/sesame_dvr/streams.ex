@@ -33,6 +33,8 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Streams.BulkJobStore
+
+  @event_archive_retention_feature "event_archive_retention"
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Timelapse.ManifestStore, as: TimelapseManifestStore
   alias SesameDvr.Web.ManagementToken
@@ -55,6 +57,10 @@ defmodule SesameDvr.Streams do
     enabled: "enabled",
     archive_enabled: "archiveEnabled",
     retention_days: "retentionDays",
+    event_archive_retention_enabled: "eventArchiveRetentionEnabled",
+    event_archive_max_bytes: "eventArchiveMaxBytes",
+    event_archive_max_duration: "eventArchiveMaxDuration",
+    event_archive_max_age: "eventArchiveMaxAge",
     timelapse_enabled: "timelapseEnabled",
     timelapse_frames_per_hour: "timelapseFramesPerHour",
     timelapse_retention_days: "timelapseRetentionDays",
@@ -367,6 +373,7 @@ defmodule SesameDvr.Streams do
     with {:ok, camera} <- build_camera(raw_camera),
          :ok <- validate_new_camera_name(camera.name),
          :ok <- validate_retention_days_limit(camera.retention_days),
+         :ok <- validate_event_archive_retention(camera),
          :ok <- validate_retention_days_limit(camera.timelapse_retention_days),
          :ok <- validate_source_license(camera),
          {:ok, camera} <- Store.add_camera(camera),
@@ -391,6 +398,7 @@ defmodule SesameDvr.Streams do
          :ok <- validate_failover_identity_change(identity_change, raw_patch),
          :ok <- validate_updated_camera_name(existing.name, camera.name),
          :ok <- validate_retention_days_limit(camera.retention_days),
+         :ok <- validate_event_archive_retention(camera),
          :ok <- validate_retention_days_limit(camera.timelapse_retention_days),
          :ok <- validate_source_license(camera),
          restart_ingest = ingest_restart_required?(existing, camera),
@@ -725,6 +733,10 @@ defmodule SesameDvr.Streams do
       ingestStats: Map.get(runtime, :ingest_stats, %{}),
       archiveEnabled: archive_enabled?(camera),
       retentionDays: camera.retention_days,
+      eventArchiveRetentionEnabled: camera.event_archive_retention_enabled,
+      eventArchiveMaxBytes: camera.event_archive_max_bytes,
+      eventArchiveMaxDuration: camera.event_archive_max_duration,
+      eventArchiveMaxAge: camera.event_archive_max_age,
       disableAudio: camera.disable_audio,
       audioCodec: camera.audio_codec,
       directArchiveVideoTimelineRepairMode: camera.direct_archive_video_timeline_repair_mode,
@@ -2175,6 +2187,30 @@ defmodule SesameDvr.Streams do
 
       _other ->
         :ok
+    end
+  end
+
+  defp validate_event_archive_retention(%Camera{} = camera) do
+    with :ok <- validate_retention_duration(camera.event_archive_max_duration),
+         :ok <- validate_retention_duration(camera.event_archive_max_age),
+         :ok <- validate_event_archive_retention_feature(camera) do
+      :ok
+    end
+  end
+
+  defp validate_event_archive_retention_feature(%Camera{event_archive_retention_enabled: true}) do
+    LicenseGuard.require_feature(@event_archive_retention_feature)
+  end
+
+  defp validate_event_archive_retention_feature(%Camera{}), do: :ok
+
+  defp validate_retention_duration(nil), do: :ok
+
+  defp validate_retention_duration(value) do
+    case RetentionDuration.parse(value) do
+      {:ok, days} when is_number(days) and days >= 0 -> :ok
+      {:ok, _days} -> :ok
+      {:error, reason} -> {:error, reason}
     end
   end
 

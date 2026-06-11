@@ -1882,10 +1882,83 @@ defmodule SesameDvr.Storage.CameraIndex do
       status: :online,
       retention_pending: false,
       fingerprint: Map.get(index, :folder_fingerprint),
+      event_summary: event_summary(index),
       summary: Map.get(index, :summary)
     }
     |> drop_nil_values()
   end
+
+  defp event_summary(%{summary: %{event_ranges: ranges}} = index) when is_list(ranges) do
+    ranges
+    |> normalize_event_ranges()
+    |> event_summary_from_ranges(index)
+  end
+
+  defp event_summary(%{summary: %{"event_ranges" => ranges}} = index) when is_list(ranges) do
+    ranges
+    |> normalize_event_ranges()
+    |> event_summary_from_ranges(index)
+  end
+
+  defp event_summary(_index), do: nil
+
+  defp event_summary_from_ranges([], _index), do: nil
+
+  defp event_summary_from_ranges(ranges, index) do
+    %{
+      count: length(ranges),
+      from_unix_ms: ranges |> Enum.map(& &1.from_unix_ms) |> Enum.min(),
+      to_unix_ms: ranges |> Enum.map(& &1.to_unix_ms) |> Enum.max(),
+      duration_ms: Enum.reduce(ranges, 0, &(&2 + max(&1.to_unix_ms - &1.from_unix_ms, 0))),
+      bytes: event_ranges_bytes(ranges, index)
+    }
+  end
+
+  defp normalize_event_ranges(ranges) when is_list(ranges) do
+    ranges
+    |> Enum.flat_map(fn
+      %{from_unix_ms: from_ms, to_unix_ms: to_ms}
+      when is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms ->
+        [%{from_unix_ms: from_ms, to_unix_ms: to_ms}]
+
+      %{"fromUnixMs" => from_ms, "toUnixMs" => to_ms}
+      when is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms ->
+        [%{from_unix_ms: from_ms, to_unix_ms: to_ms}]
+
+      _other ->
+        []
+    end)
+  end
+
+  defp event_ranges_bytes(ranges, %{segments: segments} = index) when is_list(segments) do
+    bytes =
+      segments
+      |> Enum.filter(fn segment ->
+        case Map.get(segment, :unix_ms) do
+          unix_ms when is_integer(unix_ms) ->
+            Enum.any?(ranges, &(unix_ms < &1.to_unix_ms and unix_ms + 1 > &1.from_unix_ms))
+
+          _other ->
+            false
+        end
+      end)
+      |> Enum.reduce(0, fn segment, acc ->
+        case Map.get(segment, :size) do
+          size when is_integer(size) and size > 0 -> acc + size
+          _other -> acc
+        end
+      end)
+
+    if bytes > 0, do: bytes, else: event_ranges_bytes_from_summary(index)
+  end
+
+  defp event_ranges_bytes(_ranges, index), do: event_ranges_bytes_from_summary(index)
+
+  defp event_ranges_bytes_from_summary(%{summary: %{bytes: bytes}})
+       when is_integer(bytes) and bytes > 0,
+       do: bytes
+
+  defp event_ranges_bytes_from_summary(_index), do: 0
 
   defp index_ranges(%{hours: hours}) when is_map(hours) do
     hours

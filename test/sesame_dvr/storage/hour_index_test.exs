@@ -215,6 +215,39 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "upserts event ranges into the hour summary and preserves them on segment changes" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/12"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+    File.write!(Path.join(hour_path, "#{first_ms}.fmp4"), "segment-1")
+    File.write!(Path.join(hour_path, "#{second_ms}.fmp4"), "segment-2")
+
+    assert {:ok, _index} = HourIndex.rebuild("cam1", hour_key, hour_path)
+
+    assert {:ok, index} =
+             HourIndex.upsert_event_range("cam1", hour_key, hour_path, %{
+               from_unix_ms: first_ms,
+               to_unix_ms: first_ms + 2_000
+             })
+
+    assert index.summary.event_ranges == [%{from_unix_ms: first_ms, to_unix_ms: first_ms + 2_000}]
+
+    assert {:ok, summary} = HourIndex.load_summary(hour_path)
+    assert summary.summary.event_ranges == index.summary.event_ranges
+
+    assert {:ok, _index} =
+             HourIndex.delete_segments("cam1", hour_key, hour_path, ["#{first_ms}.fmp4"])
+
+    assert {:ok, updated} = HourIndex.load_summary(hour_path)
+    assert updated.summary.event_ranges == index.summary.event_ranges
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "loads summary from a framed hour index header" do
     root = tmp_dir()
     hour_key = "2026/05/09/12"

@@ -25,6 +25,9 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.Storage.VolumeStatus
 
   @day_ms 24 * 60 * 60 * 1_000
+  @hour_ms 60 * 60 * 1_000
+  @event_archive_padding_ms 5_000
+  @event_archive_retention_feature "event_archive_retention"
   @preview_file_regex ~r/^(\d{8})_(\d{4})_preview\.(?:mp4|jpg)$/
   @default_max_expired_dirs_per_camera 5
   @default_max_expired_files_per_camera 200
@@ -911,7 +914,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp cleanup_storage_volume_camera(
          volume,
-         %Camera{name: camera_name},
+         %Camera{name: camera_name} = camera,
          now_ms,
          _retention_days,
          retention_ms,
@@ -922,6 +925,7 @@ defmodule SesameDvr.Retention.Cleaner do
        ) do
     base_dir = ArchiveStorage.camera_path(volume, camera_name)
     cutoff_ms = max(now_ms - retention_ms, 0)
+    event_archive_policy = event_archive_retention_policy(camera, now_ms, retention_ms)
 
     initial_result = new_cleanup_result(opts) |> put_cleanup_io_volume(volume)
 
@@ -968,6 +972,9 @@ defmodule SesameDvr.Retention.Cleaner do
             end
           )
 
+        event_archive_policy =
+          event_archive_policy_with_ranges(event_archive_policy, hour_dirs, volume, camera_name)
+
         Enum.reduce_while(hour_dirs, initial_result, fn hour_dir, result ->
           result =
             cleanup_storage_hour(
@@ -978,7 +985,8 @@ defmodule SesameDvr.Retention.Cleaner do
               retention_ms,
               now_ms,
               result,
-              active_paths
+              active_paths,
+              event_archive_policy
             )
 
           if cleanup_budget_exhausted?(result) do
@@ -1047,6 +1055,290 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp put_preview_index_update_result(_other, result), do: result
+
+  defp event_archive_retention_policy(
+         %Camera{event_archive_retention_enabled: true} = camera,
+         now_ms,
+         retention_ms
+       )
+       when is_integer(retention_ms) and retention_ms > 0 do
+    case LicenseGuard.require_feature(@event_archive_retention_feature) do
+      :ok ->
+        cutoff_ms = max(now_ms - retention_ms, 0)
+        max_age_ms = retention_duration_ms(camera.event_archive_max_age)
+        max_duration_ms = retention_duration_ms(camera.event_archive_max_duration)
+
+        from_ms =
+          case max_age_ms do
+            value when is_integer(value) and value >= 0 -> max(cutoff_ms - value, 0)
+            _other -> 0
+          end
+
+        %{
+          enabled?: true,
+          from_ms: from_ms,
+          cutoff_ms: cutoff_ms,
+          max_duration_ms: max_duration_ms,
+          max_bytes: camera.event_archive_max_bytes
+        }
+
+      {:error, _reason} ->
+        %{enabled?: false}
+    end
+  end
+
+  defp event_archive_retention_policy(_camera, _now_ms, _retention_ms) do
+    %{enabled?: false}
+  end
+
+  defp retention_duration_ms(value) do
+    case RetentionDuration.to_days(value) do
+      days when is_number(days) and days >= 0 -> trunc(days * @day_ms)
+      _other -> nil
+    end
+  end
+
+  defp event_archive_policy_with_ranges(
+         %{enabled?: true} = policy,
+         hour_dirs,
+         volume,
+         camera_name
+       )
+       when is_list(hour_dirs) do
+    ranges =
+      hour_dirs
+      |> Enum.filter(&event_archive_hour_dir_candidate?(&1, policy))
+      |> event_archive_apply_hour_budgets(policy)
+      |> Enum.flat_map(&event_archive_ranges_from_hour_dir(&1, policy, volume, camera_name))
+      |> event_archive_apply_budgets(policy)
+
+    Map.put(policy, :ranges_by_hour_path, Enum.group_by(ranges, & &1.hour_path))
+  end
+
+  defp event_archive_policy_with_ranges(policy, _hour_dirs, _volume, _camera_name), do: policy
+
+  defp event_archive_hour_dir_candidate?(%{metadata: metadata}, %{enabled?: true} = policy)
+       when is_map(metadata) do
+    case Map.get(metadata, :event_summary) do
+      %{count: count, from_unix_ms: from_ms, to_unix_ms: to_ms}
+      when is_integer(count) and count > 0 and is_integer(from_ms) and is_integer(to_ms) ->
+        to_ms > policy.from_ms and from_ms < policy.cutoff_ms
+
+      _other ->
+        false
+    end
+  end
+
+  defp event_archive_hour_dir_candidate?(_hour_dir, _policy), do: false
+
+  defp event_archive_apply_hour_budgets(hour_dirs, %{
+         max_duration_ms: max_duration_ms,
+         max_bytes: max_bytes
+       }) do
+    hour_dirs
+    |> Enum.sort_by(&event_archive_hour_dir_to_ms/1, :desc)
+    |> Enum.reduce({[], 0, 0}, fn hour_dir, {kept, used_ms, used_bytes} ->
+      duration_ms = event_archive_hour_dir_duration_ms(hour_dir)
+      bytes = event_archive_hour_dir_bytes(hour_dir)
+
+      cond do
+        is_integer(max_duration_ms) and max_duration_ms <= used_ms ->
+          {kept, used_ms, used_bytes}
+
+        is_integer(max_bytes) and max_bytes <= used_bytes ->
+          {kept, used_ms, used_bytes}
+
+        is_integer(max_bytes) and is_integer(bytes) and used_bytes > 0 and
+            used_bytes + bytes > max_bytes ->
+          {kept, used_ms, used_bytes}
+
+        true ->
+          used_ms =
+            if is_integer(duration_ms) and duration_ms > 0,
+              do: used_ms + duration_ms,
+              else: used_ms
+
+          used_bytes = if is_integer(bytes), do: used_bytes + bytes, else: used_bytes
+          {[hour_dir | kept], used_ms, used_bytes}
+      end
+    end)
+    |> elem(0)
+    |> Enum.reverse()
+  end
+
+  defp event_archive_hour_dir_to_ms(%{metadata: %{event_summary: %{to_unix_ms: to_ms}}})
+       when is_integer(to_ms),
+       do: to_ms
+
+  defp event_archive_hour_dir_to_ms(_hour_dir), do: 0
+
+  defp event_archive_hour_dir_duration_ms(%{
+         metadata: %{event_summary: %{duration_ms: duration_ms}}
+       })
+       when is_integer(duration_ms),
+       do: duration_ms
+
+  defp event_archive_hour_dir_duration_ms(_hour_dir), do: nil
+
+  defp event_archive_hour_dir_bytes(%{metadata: %{event_summary: %{bytes: bytes}}})
+       when is_integer(bytes),
+       do: bytes
+
+  defp event_archive_hour_dir_bytes(_hour_dir), do: nil
+
+  defp event_archive_ranges_from_hour_dir(
+         %{path: hour_path, metadata: metadata},
+         %{enabled?: true} = policy,
+         volume,
+         camera_name
+       )
+       when is_binary(hour_path) do
+    case retention_hour_index_segments(volume, camera_name, hour_path, metadata) do
+      {:ok, index} ->
+        event_ranges =
+          index
+          |> event_archive_ranges_from_hour_index()
+          |> event_archive_ranges_for_policy_window(policy)
+
+        Enum.map(event_ranges, fn range ->
+          range
+          |> Map.put(:hour_path, hour_path)
+          |> Map.put(:bytes, event_archive_range_bytes(range, Map.get(index, :segments, [])))
+        end)
+
+      _other ->
+        []
+    end
+  end
+
+  defp event_archive_ranges_from_hour_dir(_hour_dir, _policy, _volume, _camera_name), do: []
+
+  defp event_archive_apply_budgets(ranges, %{
+         max_duration_ms: max_duration_ms,
+         max_bytes: max_bytes
+       }) do
+    ranges
+    |> Enum.sort_by(& &1.to_ms, :desc)
+    |> Enum.reduce({[], 0, 0}, fn range, {kept, used_ms, used_bytes} ->
+      duration_ms = max(range.to_ms - range.from_ms, 0)
+      bytes = Map.get(range, :bytes)
+
+      cond do
+        duration_ms <= 0 ->
+          {kept, used_ms, used_bytes}
+
+        is_integer(max_duration_ms) and max_duration_ms <= used_ms ->
+          {kept, used_ms, used_bytes}
+
+        is_integer(max_bytes) and max_bytes <= used_bytes ->
+          {kept, used_ms, used_bytes}
+
+        is_integer(max_bytes) and is_integer(bytes) and used_bytes + bytes > max_bytes ->
+          {kept, used_ms, used_bytes}
+
+        true ->
+          keep_ms =
+            if is_integer(max_duration_ms),
+              do: min(duration_ms, max_duration_ms - used_ms),
+              else: duration_ms
+
+          clipped = %{range | from_ms: range.to_ms - keep_ms}
+          used_bytes = if is_integer(bytes), do: used_bytes + bytes, else: used_bytes
+          {[clipped | kept], used_ms + keep_ms, used_bytes}
+      end
+    end)
+    |> elem(0)
+    |> Enum.sort_by(&{&1.hour_path, &1.from_ms})
+  end
+
+  defp event_archive_range_bytes(range, segments) when is_list(segments) do
+    segments
+    |> Enum.filter(fn segment ->
+      case Map.get(segment, :unix_ms) do
+        unix_ms when is_integer(unix_ms) -> event_archive_intersects?(range, unix_ms, unix_ms + 1)
+        _other -> false
+      end
+    end)
+    |> Enum.reduce(0, fn segment, acc ->
+      case Map.get(segment, :size) do
+        size when is_integer(size) and size > 0 -> acc + size
+        _other -> acc
+      end
+    end)
+  end
+
+  defp event_archive_range_bytes(_range, _segments), do: 0
+
+  defp event_archive_hour_protected?(%{enabled?: true} = policy, from_ms, to_ms)
+       when is_integer(from_ms) and is_integer(to_ms) do
+    policy
+    |> Map.get(:ranges_by_hour_path, %{})
+    |> Map.values()
+    |> List.flatten()
+    |> Enum.any?(&event_archive_intersects?(&1, from_ms, to_ms))
+  end
+
+  defp event_archive_hour_protected?(_policy, _from_ms, _to_ms), do: false
+
+  defp event_archive_segment_protected?(
+         %{enabled?: true},
+         event_ranges,
+         segment_unix_ms,
+         _segment_size
+       )
+       when is_integer(segment_unix_ms) do
+    Enum.any?(event_ranges, &event_archive_intersects?(&1, segment_unix_ms, segment_unix_ms + 1))
+  end
+
+  defp event_archive_segment_protected?(_policy, _event_ranges, _segment_unix_ms, _segment_size),
+    do: false
+
+  defp event_archive_ranges_from_hour_index(%{summary: %{event_ranges: ranges}}), do: ranges
+  defp event_archive_ranges_from_hour_index(%{summary: %{"event_ranges" => ranges}}), do: ranges
+  defp event_archive_ranges_from_hour_index(_index), do: []
+
+  defp event_archive_ranges_for_hour(%{enabled?: true} = policy, hour_path) do
+    policy
+    |> Map.get(:ranges_by_hour_path, %{})
+    |> Map.get(hour_path, [])
+  end
+
+  defp event_archive_ranges_for_hour(_policy, _hour_path), do: []
+
+  defp event_archive_ranges_for_policy_window(ranges, %{enabled?: true} = policy) do
+    ranges
+    |> normalize_event_archive_ranges()
+    |> Enum.map(fn range ->
+      %{
+        from_ms: max(range.from_ms - @event_archive_padding_ms, policy.from_ms),
+        to_ms: min(range.to_ms + @event_archive_padding_ms, policy.cutoff_ms)
+      }
+    end)
+    |> Enum.filter(&(&1.to_ms > &1.from_ms))
+  end
+
+  defp event_archive_ranges_for_policy_window(_ranges, _policy), do: []
+
+  defp normalize_event_archive_ranges(ranges) when is_list(ranges) do
+    Enum.flat_map(ranges, fn
+      %{from_unix_ms: from_ms, to_unix_ms: to_ms}
+      when is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms ->
+        [%{from_ms: from_ms, to_ms: to_ms}]
+
+      %{"fromUnixMs" => from_ms, "toUnixMs" => to_ms}
+      when is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms ->
+        [%{from_ms: from_ms, to_ms: to_ms}]
+
+      _other ->
+        []
+    end)
+  end
+
+  defp normalize_event_archive_ranges(_ranges), do: []
+
+  defp event_archive_intersects?(%{from_ms: from_ms, to_ms: to_ms}, left_ms, right_ms) do
+    from_ms < right_ms and to_ms > left_ms
+  end
 
   defp retention_catalogs_by_volume(volumes, opts) when is_list(volumes) do
     if retention_catalog_lookup_enabled?(opts) do
@@ -3557,7 +3849,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_hour_metadata_from_placement(placement) when is_map(placement) do
     placement
-    |> Map.take([:index_file, :generation])
+    |> Map.take([:index_file, :generation, :event_summary])
     |> Map.put(:bytes, placement_bytes_estimate(placement))
     |> drop_nil_map_values()
   end
@@ -3607,13 +3899,19 @@ defmodule SesameDvr.Retention.Cleaner do
          retention_ms,
          now_ms,
          result,
-         active_paths
+         active_paths,
+         event_archive_policy
        ) do
     hour_metadata = Map.get(hour_dir, :metadata, %{})
 
     case StorageLayout.hour_end_ms(hour_key) do
       {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
-        if active_path_under?(active_paths, hour_path) do
+        if active_path_under?(active_paths, hour_path) or
+             event_archive_hour_protected?(
+               event_archive_policy,
+               hour_end_ms - @hour_ms,
+               hour_end_ms
+             ) do
           cleanup_storage_hour_segments(
             volume,
             camera_name,
@@ -3624,7 +3922,8 @@ defmodule SesameDvr.Retention.Cleaner do
             now_ms,
             result,
             active_paths,
-            hour_metadata
+            hour_metadata,
+            event_archive_policy
           )
         else
           before_dirs_left = result.expired_dirs_left
@@ -3659,7 +3958,8 @@ defmodule SesameDvr.Retention.Cleaner do
           now_ms,
           result,
           active_paths,
-          hour_metadata
+          hour_metadata,
+          event_archive_policy
         )
 
       {:error, _reason} ->
@@ -3677,7 +3977,8 @@ defmodule SesameDvr.Retention.Cleaner do
          now_ms,
          result,
          active_paths,
-         hour_metadata
+         hour_metadata,
+         event_archive_policy
        ) do
     before_hour_changed? = MapSet.member?(result.changed_hour_keys, hour_key)
     before_deleted_segment_paths = result.deleted_segment_paths
@@ -3698,6 +3999,9 @@ defmodule SesameDvr.Retention.Cleaner do
     {result, index_update_mode} =
       case hour_segments_result do
         {:ok, %{segments: segments} = hour_index} ->
+          event_ranges =
+            event_archive_ranges_for_hour(event_archive_policy, hour_path)
+
           result =
             Enum.reduce_while(segments, result, fn segment, result ->
               case cleanup_storage_index_segment(
@@ -3708,7 +4012,9 @@ defmodule SesameDvr.Retention.Cleaner do
                      now_ms,
                      result,
                      preview_dir_exists?,
-                     active_paths
+                     active_paths,
+                     event_archive_policy,
+                     event_ranges
                    ) do
                 {:cont, result} -> {:cont, result}
                 {:halt, result} -> {:halt, result}
@@ -3718,6 +4024,8 @@ defmodule SesameDvr.Retention.Cleaner do
           {result, {:indexed, hour_index}}
 
         _error ->
+          event_ranges = event_archive_ranges_for_hour(event_archive_policy, hour_path)
+
           result =
             hour_path
             |> safe_ls()
@@ -3732,7 +4040,9 @@ defmodule SesameDvr.Retention.Cleaner do
                      now_ms,
                      result,
                      preview_dir_exists?,
-                     active_paths
+                     active_paths,
+                     event_archive_policy,
+                     event_ranges
                    ) do
                 {:cont, result} -> {:cont, result}
                 {:halt, result} -> {:halt, result}
@@ -3956,7 +4266,9 @@ defmodule SesameDvr.Retention.Cleaner do
          now_ms,
          result,
          preview_dir_exists?,
-         active_paths
+         active_paths,
+         event_archive_policy,
+         event_ranges
        )
        when is_map(segment) do
     segment_unix_ms =
@@ -3981,7 +4293,9 @@ defmodule SesameDvr.Retention.Cleaner do
       now_ms,
       result,
       preview_dir_exists?,
-      active_paths
+      active_paths,
+      event_archive_policy,
+      event_ranges
     )
   end
 
@@ -3993,7 +4307,9 @@ defmodule SesameDvr.Retention.Cleaner do
          now_ms,
          result,
          preview_dir_exists?,
-         active_paths
+         active_paths,
+         event_archive_policy,
+         event_ranges
        ) do
     cleanup_storage_segment(
       hour_key,
@@ -4005,7 +4321,9 @@ defmodule SesameDvr.Retention.Cleaner do
       now_ms,
       result,
       preview_dir_exists?,
-      active_paths
+      active_paths,
+      event_archive_policy,
+      event_ranges
     )
   end
 
@@ -4019,7 +4337,9 @@ defmodule SesameDvr.Retention.Cleaner do
          _now_ms,
          result,
          _preview_dir_exists?,
-         _active_paths
+         _active_paths,
+         _event_archive_policy,
+         _event_ranges
        )
        when not is_binary(file_name) do
     {:cont, result}
@@ -4035,14 +4355,22 @@ defmodule SesameDvr.Retention.Cleaner do
          now_ms,
          result,
          preview_dir_exists?,
-         active_paths
+         active_paths,
+         event_archive_policy,
+         event_ranges
        ) do
     case retention_segment_unix_ms(file_name, segment_unix_ms) do
       {:ok, segment_unix_ms} when now_ms - segment_unix_ms > retention_ms ->
         segment_path = Path.join(hour_path, file_name)
 
         result =
-          if active_path?(active_paths, segment_path) do
+          if active_path?(active_paths, segment_path) or
+               event_archive_segment_protected?(
+                 event_archive_policy,
+                 event_ranges,
+                 segment_unix_ms,
+                 segment_size
+               ) do
             result
           else
             deleted_count_before = MapSet.size(result.deleted_segment_paths)

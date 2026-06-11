@@ -239,6 +239,65 @@ defmodule SesameDvr.OnvifTest do
     assert stored["data"]["IsMotion"] == true
   end
 
+  test "materializes motion event ranges into hour indexes without event retention feature" do
+    root =
+      Path.join(System.tmp_dir!(), "sms_onvif_event_ranges_#{System.unique_integer([:positive])}")
+
+    event_dir = Path.join(root, "events")
+    volume = %Config.Storage.Volume{id: "default", root: Path.join(root, "volume")}
+    camera_name = "cam_event_ranges"
+    hour_key = "2026/05/01/18"
+    hour_path = Path.join([volume.root, "segments", camera_name | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    first_ms = DateTime.to_unix(~U[2026-05-01 18:00:10Z], :millisecond)
+    File.write!(Path.join(hour_path, "#{first_ms}.fmp4"), "segment")
+
+    config = %Config{
+      cameras: [%Camera{name: camera_name, source: "rtsp://example.invalid/stream"}],
+      onvif_devices: [
+        %OnvifDevice{id: "dev-ranges", host: "camera.local", source_streams: [camera_name]}
+      ],
+      storage: %Config.Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %Config.Storage.WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    old_store_state = :sys.get_state(Store)
+    old_event_state = :sys.get_state(EventStore)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_store_state end)
+      :sys.replace_state(EventStore, fn _state -> old_event_state end)
+      File.rm_rf(root)
+    end)
+
+    :sys.replace_state(Store, fn _state -> config end)
+    :sys.replace_state(EventStore, fn _state -> %{dir: event_dir} end)
+
+    assert :ok =
+             EventStore.append(
+               "dev-ranges",
+               %{eventTime: "2026-05-01T18:00:10Z", motion: true},
+               7
+             )
+
+    assert :ok =
+             EventStore.append(
+               "dev-ranges",
+               %{eventTime: "2026-05-01T18:00:20Z", motion: false},
+               7
+             )
+
+    assert {:ok, %{summary: %{event_ranges: [range]}}} =
+             SesameDvr.Storage.HourIndex.load_summary(hour_path)
+
+    assert range.from_unix_ms == first_ms
+    assert range.to_unix_ms == DateTime.to_unix(~U[2026-05-01 18:00:20Z], :millisecond)
+  end
+
   test "parses ONVIF PullPoint motion false messages as boolean state" do
     body = """
     <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">

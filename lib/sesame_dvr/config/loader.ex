@@ -156,6 +156,9 @@ defmodule SesameDvr.Config.Loader do
 
       true ->
         with {:ok, retention_days} <- retention_days_value(raw),
+             {:ok, event_archive_max_bytes} <- event_archive_max_bytes_value(raw),
+             {:ok, event_archive_max_duration} <- event_archive_max_duration_value(raw),
+             {:ok, event_archive_max_age} <- event_archive_max_age_value(raw),
              {:ok, timelapse_retention_days} <- timelapse_retention_days_value(raw),
              {:ok, timelapse_frames_per_hour} <-
                positive_int_value(
@@ -192,6 +195,12 @@ defmodule SesameDvr.Config.Loader do
              archive_enabled:
                source_type != "image" and boolean_value(raw, "archiveEnabled", true),
              retention_days: retention_days,
+             event_archive_retention_enabled:
+               source_type != "image" and
+                 boolean_value(raw, "eventArchiveRetentionEnabled", false),
+             event_archive_max_bytes: event_archive_max_bytes,
+             event_archive_max_duration: event_archive_max_duration,
+             event_archive_max_age: event_archive_max_age,
              timelapse_enabled:
                source_type != "image" and
                  source_type != "multi_bitrate_hls" and
@@ -819,6 +828,22 @@ defmodule SesameDvr.Config.Loader do
   defp retention_days_value(raw) do
     raw
     |> Map.get("retentionDays")
+    |> RetentionDuration.normalize_value()
+  end
+
+  defp event_archive_max_bytes_value(raw) do
+    optional_non_negative_int(raw, "eventArchiveMaxBytes", :invalid_event_archive_max_bytes)
+  end
+
+  defp event_archive_max_duration_value(raw) do
+    raw
+    |> Map.get("eventArchiveMaxDuration")
+    |> RetentionDuration.normalize_value()
+  end
+
+  defp event_archive_max_age_value(raw) do
+    raw
+    |> Map.get("eventArchiveMaxAge")
     |> RetentionDuration.normalize_value()
   end
 

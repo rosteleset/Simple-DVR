@@ -26,6 +26,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   @state_deleted 2
   @header_magic <<"SESAME_CIDX_HDR1">>
   @block_magic <<"SESAME_CIDX_BLK1">>
+  @block_event_summary_magic <<"EVS1">>
   @header_prefix_bytes byte_size(@header_magic) + 2 + 2 + 8 + 4 + 4 + 4 + 8 + 8 + 8 +
                          8 + 8 + 4 + 8 + 8 + 4 + 4 + 4 + 4
   @block_body_bytes byte_size(@block_magic) + 2 + 1 + 1 + 8 + 8 + 8 + 8 + 8 + 4 + 8 +
@@ -1048,10 +1049,11 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
 
     crc = :erlang.crc32(body)
     payload = <<body::binary, crc::unsigned-big-integer-size(32)>>
-    padding = @block_size - byte_size(payload)
+    event_summary_payload = encode_block_event_summary(Map.get(block, :event_summary))
+    padding = @block_size - byte_size(payload) - byte_size(event_summary_payload)
 
     if padding >= 0 do
-      payload <> :binary.copy(<<0>>, padding)
+      payload <> event_summary_payload <> :binary.copy(<<0>>, padding)
     else
       raise ArgumentError, "CameraIndexCidx block is larger than #{@block_size} bytes"
     end
@@ -1092,7 +1094,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
            _reserved2::unsigned-big-integer-size(32),
            coverage_bitmap::binary-size(@coverage_bitmap_bytes),
            crc::unsigned-big-integer-size(32),
-           _padding::binary
+           padding::binary
          >> = block
        ) do
     body = binary_part(block, 0, @block_body_bytes)
@@ -1108,6 +1110,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
          segment_count: segment_count,
          bytes: bytes,
          retention_pending: retention_pending != 0,
+         event_summary: decode_block_event_summary(padding),
          coverage_bitmap: coverage_bitmap
        }, crc}
     else
@@ -1116,6 +1119,103 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   end
 
   defp decode_block_payload(_block), do: :error
+
+  defp encode_block_event_summary(nil), do: <<>>
+
+  defp encode_block_event_summary(event_summary) when is_map(event_summary) do
+    payload = :erlang.term_to_binary(normalize_event_summary(event_summary))
+
+    <<
+      @block_event_summary_magic::binary,
+      byte_size(payload)::unsigned-big-integer-size(32),
+      payload::binary
+    >>
+  end
+
+  defp encode_block_event_summary(_event_summary), do: <<>>
+
+  defp decode_block_event_summary(<<
+         @block_event_summary_magic::binary,
+         size::unsigned-big-integer-size(32),
+         rest::binary
+       >>)
+       when byte_size(rest) >= size do
+    <<payload::binary-size(size), _tail::binary>> = rest
+
+    case :erlang.binary_to_term(payload) do
+      event_summary when is_map(event_summary) -> normalize_event_summary(event_summary)
+      _other -> nil
+    end
+  rescue
+    _error -> nil
+  end
+
+  defp decode_block_event_summary(_padding), do: nil
+
+  defp event_summary_from_hour_index(%{summary: %{event_ranges: ranges}} = hour_index)
+       when is_list(ranges) do
+    ranges
+    |> normalize_event_ranges()
+    |> event_summary_from_ranges(hour_index)
+  end
+
+  defp event_summary_from_hour_index(%{summary: %{"event_ranges" => ranges}} = hour_index)
+       when is_list(ranges) do
+    ranges
+    |> normalize_event_ranges()
+    |> event_summary_from_ranges(hour_index)
+  end
+
+  defp event_summary_from_hour_index(_hour_index), do: nil
+
+  defp event_summary_from_ranges([], _hour_index), do: nil
+
+  defp event_summary_from_ranges(ranges, hour_index) do
+    %{
+      count: length(ranges),
+      from_unix_ms: ranges |> Enum.map(& &1.from_unix_ms) |> Enum.min(),
+      to_unix_ms: ranges |> Enum.map(& &1.to_unix_ms) |> Enum.max(),
+      duration_ms: Enum.reduce(ranges, 0, &(&2 + max(&1.to_unix_ms - &1.from_unix_ms, 0))),
+      bytes: get_in(hour_index, [:summary, :bytes]) || 0
+    }
+  end
+
+  defp normalize_event_ranges(ranges) when is_list(ranges) do
+    Enum.flat_map(ranges, fn
+      %{from_unix_ms: from_ms, to_unix_ms: to_ms}
+      when is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms ->
+        [%{from_unix_ms: from_ms, to_unix_ms: to_ms}]
+
+      %{"fromUnixMs" => from_ms, "toUnixMs" => to_ms}
+      when is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms ->
+        [%{from_unix_ms: from_ms, to_unix_ms: to_ms}]
+
+      _other ->
+        []
+    end)
+  end
+
+  defp normalize_event_ranges(_ranges), do: []
+
+  defp normalize_event_summary(%{
+         count: count,
+         from_unix_ms: from_ms,
+         to_unix_ms: to_ms,
+         duration_ms: duration_ms,
+         bytes: bytes
+       })
+       when is_integer(count) and count > 0 and is_integer(from_ms) and is_integer(to_ms) and
+              to_ms > from_ms do
+    %{
+      count: count,
+      from_unix_ms: from_ms,
+      to_unix_ms: to_ms,
+      duration_ms: max(integer_value(duration_ms, 0), 0),
+      bytes: max(integer_value(bytes, 0), 0)
+    }
+  end
+
+  defp normalize_event_summary(_event_summary), do: nil
 
   defp block_from_placement(hour_key, epoch_hour, placement) do
     summary = Map.get(placement, :summary, %{})
@@ -1131,6 +1231,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
         integer_value(Map.get(placement, :segment_count) || Map.get(summary, :count), 0),
       bytes: integer_value(Map.get(placement, :bytes) || Map.get(summary, :bytes), 0),
       retention_pending: Map.get(placement, :retention_pending) == true,
+      event_summary: normalize_event_summary(Map.get(placement, :event_summary)),
       coverage_bitmap: coverage_bitmap_from_ranges(hour_key, Map.get(summary, :ranges, []))
     }
   end
@@ -1147,6 +1248,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
       segment_count: integer_value(map_value(summary, :count), 0),
       bytes: integer_value(map_value(summary, :bytes), 0),
       retention_pending: map_value(hour_index, :retention_pending) == true,
+      event_summary: event_summary_from_hour_index(hour_index),
       coverage_bitmap: coverage_bitmap_from_ranges(hour_key, map_value(summary, :ranges) || [])
     }
   end
@@ -1232,6 +1334,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
       generation: block.generation,
       status: :online,
       retention_pending: block.retention_pending,
+      event_summary: Map.get(block, :event_summary),
       summary: summary
     }
     |> drop_nil_values()

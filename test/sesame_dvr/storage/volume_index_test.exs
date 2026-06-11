@@ -133,6 +133,52 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
     end)
   end
 
+  test "camera index placements include event archive summary from hour index" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    hour_key = "2026/05/09/12"
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+    writer_id = HourIndex.writer_id_for_volume(volume)
+
+    write_segment(volume.root, camera, hour_key, first_ms)
+    write_segment(volume.root, camera, hour_key, second_ms)
+
+    hour_path = Path.join([volume.root, "segments", camera | String.split(hour_key, "/")])
+
+    assert {:ok, _index} =
+             HourIndex.upsert_event_range(
+               camera,
+               hour_key,
+               hour_path,
+               %{from_unix_ms: first_ms + 1_000, to_unix_ms: first_ms + 5_000},
+               hour_index_writer_id: writer_id,
+               validate_loaded_segments: false
+             )
+
+    assert {:ok, _camera_index} = CameraIndex.rebuild(volume, camera)
+    assert {:ok, %{hours: %{^hour_key => [placement]}}} = CameraIndex.load(volume, camera)
+
+    assert %{
+             count: 1,
+             from_unix_ms: event_from_ms,
+             to_unix_ms: event_to_ms,
+             duration_ms: 4_000,
+             bytes: bytes
+           } = placement.event_summary
+
+    assert event_from_ms == first_ms + 1_000
+    assert event_to_ms == first_ms + 5_000
+    assert bytes > 0
+
+    on_exit(fn ->
+      CameraIndexCache.clear()
+      HourIndexCache.clear()
+      File.rm_rf(root)
+    end)
+  end
+
   test "strict hour-index camera rebuild does not scan segment files when summary is missing" do
     root = tmp_dir()
     volume = %Volume{id: "archive-a", root: Path.join(root, "a")}

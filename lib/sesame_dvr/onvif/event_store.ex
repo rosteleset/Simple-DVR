@@ -5,6 +5,13 @@ defmodule SesameDvr.Onvif.EventStore do
 
   require Logger
 
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Store
+  alias SesameDvr.EdgeAgents
+  alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.CameraIndexMaterializer
+  alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.RawFileIO
 
   @default_limit 200
@@ -65,7 +72,8 @@ defmodule SesameDvr.Onvif.EventStore do
        dir: Keyword.get(opts, :dir, SesameDvr.onvif_events_dir()),
        event_dirs_ready: MapSet.new(),
        trim_next_at: %{},
-       recent_ids: %{}
+       recent_ids: %{},
+       motion_started_at: %{}
      }}
   end
 
@@ -77,6 +85,9 @@ defmodule SesameDvr.Onvif.EventStore do
 
     with false <- unique? and recent_event?(state, device_id, event_id),
          {:ok, state} <- append_event_line(path, Jason.encode!(event) <> "\n", state) do
+      {state, event_range} = materialize_motion_event_range(state, device_id, event)
+      maybe_upsert_event_archive_ranges(device_id, event_range)
+
       state =
         state
         |> maybe_trim_file(path, retention_days)
@@ -202,6 +213,161 @@ defmodule SesameDvr.Onvif.EventStore do
 
     Map.put(state, :recent_ids, Map.put(recent_ids, device_id, cache))
   end
+
+  defp materialize_motion_event_range(state, device_id, event) do
+    unix_ms = event_unix_ms(event)
+    motion_started_at = Map.get(state, :motion_started_at, %{})
+
+    case motion_event_state(event) do
+      true ->
+        {Map.put(state, :motion_started_at, Map.put_new(motion_started_at, device_id, unix_ms)),
+         nil}
+
+      false ->
+        case Map.get(motion_started_at, device_id) do
+          start_ms when is_integer(start_ms) and unix_ms > start_ms ->
+            state = Map.put(state, :motion_started_at, Map.delete(motion_started_at, device_id))
+            {state, %{from_unix_ms: start_ms, to_unix_ms: unix_ms}}
+
+          _other ->
+            {Map.put(state, :motion_started_at, Map.delete(motion_started_at, device_id)), nil}
+        end
+
+      nil ->
+        {state, nil}
+    end
+  end
+
+  defp motion_event_state(%{"motionTransition" => %{"to" => to}}) when is_boolean(to), do: to
+  defp motion_event_state(%{"motion" => motion}) when is_boolean(motion), do: motion
+  defp motion_event_state(_event), do: nil
+
+  defp maybe_upsert_event_archive_ranges(_device_id, nil), do: :ok
+
+  defp maybe_upsert_event_archive_ranges(device_id, %{from_unix_ms: from_ms, to_unix_ms: to_ms}) do
+    device_id
+    |> source_streams_for_device()
+    |> Enum.each(fn camera_name ->
+      upsert_event_archive_range_for_camera(camera_name, from_ms, to_ms)
+    end)
+  rescue
+    error ->
+      Logger.debug(
+        "Failed to materialize ONVIF event archive range for #{device_id}: #{inspect(error)}"
+      )
+
+      :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp upsert_event_archive_range_for_camera(camera_name, from_ms, to_ms) do
+    Store.get()
+    |> Config.storage_volumes()
+    |> Enum.each(fn volume ->
+      from_ms
+      |> event_archive_hour_ranges(to_ms)
+      |> Enum.each(fn {hour_key, range} ->
+        hour_path = Path.join(ArchiveStorage.camera_path(volume, camera_name), hour_key)
+
+        if File.dir?(hour_path) do
+          with {:ok, hour_index} <-
+                 HourIndex.upsert_event_range(camera_name, hour_key, hour_path, range,
+                   hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
+                   validate_loaded_segments: false,
+                   fingerprint_dir_stat: false,
+                   fingerprint_samples: false
+                 ) do
+            _ =
+              CameraIndexMaterializer.enqueue(%{
+                volume: volume,
+                camera: camera_name,
+                upserts: [
+                  %{
+                    camera: camera_name,
+                    hour_key: hour_key,
+                    hour_path: hour_path,
+                    hour_index: hour_index
+                  }
+                ]
+              })
+          end
+        end
+      end)
+    end)
+  end
+
+  defp event_archive_hour_ranges(from_ms, to_ms)
+       when is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms do
+    from_ms
+    |> event_archive_hour_start_ms()
+    |> Stream.iterate(&(&1 + 3_600_000))
+    |> Enum.take_while(&(&1 < to_ms))
+    |> Enum.map(fn hour_start_ms ->
+      hour_end_ms = hour_start_ms + 3_600_000
+
+      {
+        event_archive_hour_key(hour_start_ms),
+        %{
+          from_unix_ms: max(from_ms, hour_start_ms),
+          to_unix_ms: min(to_ms, hour_end_ms)
+        }
+      }
+    end)
+  end
+
+  defp event_archive_hour_ranges(_from_ms, _to_ms), do: []
+
+  defp event_archive_hour_start_ms(unix_ms), do: div(unix_ms, 3_600_000) * 3_600_000
+
+  defp event_archive_hour_key(unix_ms) do
+    {:ok, datetime} = DateTime.from_unix(unix_ms, :millisecond)
+
+    [
+      pad(datetime.year, 4),
+      pad(datetime.month),
+      pad(datetime.day),
+      pad(datetime.hour)
+    ]
+    |> Enum.join("/")
+  end
+
+  defp pad(value, width \\ 2) do
+    value
+    |> Integer.to_string()
+    |> String.pad_leading(width, "0")
+  end
+
+  defp source_streams_for_device(device_id) do
+    config = Store.get()
+
+    onvif_streams =
+      config.onvif_devices
+      |> Enum.filter(&(&1.id == device_id))
+      |> Enum.flat_map(&(&1.source_streams || []))
+
+    agent_streams =
+      config.cameras
+      |> Enum.filter(&agent_event_camera?(&1, device_id))
+      |> Enum.map(& &1.name)
+
+    (onvif_streams ++ agent_streams)
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
+  end
+
+  defp agent_event_camera?(
+         %Camera{
+           source_type: "push",
+           push: %{publisher_kind: "agent", agent_id: agent_id, agent_camera_id: agent_camera_id}
+         },
+         device_id
+       )
+       when is_binary(agent_id) and is_binary(agent_camera_id) do
+    EdgeAgents.onvif_device_id(agent_id, agent_camera_id) == device_id
+  end
+
+  defp agent_event_camera?(_camera, _device_id), do: false
 
   defp normalize_event(device_id, event) do
     explicit_received_at = string_value(event, :receivedAt)

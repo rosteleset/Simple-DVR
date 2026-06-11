@@ -702,6 +702,10 @@ defmodule SesameDvr.Config.LoaderTest do
             "name" => "cam1",
             "source" => "rtsp://camera-source",
             "retentionDays" => "3d",
+            "eventArchiveRetentionEnabled" => true,
+            "eventArchiveMaxBytes" => 10_485_760,
+            "eventArchiveMaxDuration" => "12h",
+            "eventArchiveMaxAge" => "7d",
             "timelapseEnabled" => true,
             "timelapseFramesPerHour" => 120,
             "timelapseRetentionDays" => "6h",
@@ -759,6 +763,17 @@ defmodule SesameDvr.Config.LoaderTest do
     assert config.auth_backend_url == "https://auth.example.test/play"
     assert config.whep_external_base_url == "https://whep.example.test/dvr"
     assert config.webrtc_udp_port_range == {40_000, 40_100}
+
+    assert [
+             %{
+               event_archive_retention_enabled: true,
+               event_archive_max_bytes: 10_485_760,
+               event_archive_max_duration: "12h",
+               event_archive_max_age: "7d"
+             },
+             _,
+             _
+           ] = config.cameras
 
     assert [
              %{
