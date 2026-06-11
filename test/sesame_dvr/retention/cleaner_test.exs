@@ -631,6 +631,21 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert :ok = DeleteQueue.flush()
 
     name = Module.concat(StartupCleanup, "Test#{System.unique_integer([:positive])}")
+    previous_cleanup_enabled = Application.get_env(:sesame_dvr, :retention_startup_cleanup_enabled)
+
+    Application.put_env(:sesame_dvr, :retention_startup_cleanup_enabled, true)
+
+    on_exit(fn ->
+      if is_nil(previous_cleanup_enabled) do
+        Application.delete_env(:sesame_dvr, :retention_startup_cleanup_enabled)
+      else
+        Application.put_env(
+          :sesame_dvr,
+          :retention_startup_cleanup_enabled,
+          previous_cleanup_enabled
+        )
+      end
+    end)
 
     pid =
       start_supervised!({StartupCleanup, name: name, marker_path: marker_path, delay_ms: 0})
@@ -652,6 +667,45 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(hour_tombstone_path)
     refute File.exists?(camera_tombstone_path)
     refute File.exists?(stale_hour_dir)
+  end
+
+  test "startup cleanup is disabled by default", %{dvr_root: dvr_root} do
+    previous_cleanup_enabled = Application.get_env(:sesame_dvr, :retention_startup_cleanup_enabled)
+    previous_env = System.get_env("SESAME_DVR_RETENTION_STARTUP_CLEANUP_ENABLED")
+
+    Application.delete_env(:sesame_dvr, :retention_startup_cleanup_enabled)
+    System.delete_env("SESAME_DVR_RETENTION_STARTUP_CLEANUP_ENABLED")
+
+    on_exit(fn ->
+      if is_nil(previous_cleanup_enabled) do
+        Application.delete_env(:sesame_dvr, :retention_startup_cleanup_enabled)
+      else
+        Application.put_env(
+          :sesame_dvr,
+          :retention_startup_cleanup_enabled,
+          previous_cleanup_enabled
+        )
+      end
+
+      if is_nil(previous_env) do
+        System.delete_env("SESAME_DVR_RETENTION_STARTUP_CLEANUP_ENABLED")
+      else
+        System.put_env("SESAME_DVR_RETENTION_STARTUP_CLEANUP_ENABLED", previous_env)
+      end
+    end)
+
+    marker_path = Path.join(dvr_root, "runtime.marker")
+    File.mkdir_p!(Path.dirname(marker_path))
+    File.write!(marker_path, "unclean")
+
+    name = Module.concat(StartupCleanup, "DefaultTest#{System.unique_integer([:positive])}")
+
+    pid =
+      start_supervised!({StartupCleanup, name: name, marker_path: marker_path, delay_ms: 0})
+
+    Process.sleep(50)
+
+    assert %{cleanupStarted: false, cleanupReport: nil} = GenServer.call(pid, :stats)
   end
 
   test "marks offline multi-volume placements retention pending", %{dvr_root: dvr_root} do

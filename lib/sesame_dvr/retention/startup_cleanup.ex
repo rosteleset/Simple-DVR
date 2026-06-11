@@ -90,14 +90,18 @@ defmodule SesameDvr.Retention.StartupCleanup do
   end
 
   defp startup_cleanup_enabled? do
-    Application.get_env(:sesame_dvr, :retention_startup_cleanup_enabled, true) != false and
-      System.get_env("SESAME_DVR_RETENTION_STARTUP_CLEANUP_ENABLED") not in [
-        "0",
-        "false",
-        "FALSE",
-        "no",
-        "NO"
-      ]
+    env = System.get_env("SESAME_DVR_RETENTION_STARTUP_CLEANUP_ENABLED")
+
+    case env do
+      value when value in ["1", "true", "TRUE", "yes", "YES"] ->
+        true
+
+      value when value in ["0", "false", "FALSE", "no", "NO"] ->
+        false
+
+      _other ->
+        Application.get_env(:sesame_dvr, :retention_startup_cleanup_enabled, false) == true
+    end
   end
 
   defp startup_cleanup_delay_ms(opts) do
