@@ -2156,7 +2156,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       true ->
         paths = Enum.map(tasks, &Path.expand(&1.path))
 
-        case RawFileIO.rm_batch(paths, false) do
+        case RawFileIO.rm_batch(paths, false, delete_io_opts(:delete_file, tasks)) do
           :ok ->
             {:ok, delete_file_batch_counters(tasks)}
 
@@ -2180,7 +2180,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       true ->
         paths = Enum.map(tasks, &Path.expand(&1.path))
 
-        case RawFileIO.rm_batch(paths, true) do
+        case RawFileIO.rm_batch(paths, true, delete_io_opts(:delete_dir, tasks)) do
           :ok ->
             {:ok, delete_dir_batch_counters(tasks)}
 

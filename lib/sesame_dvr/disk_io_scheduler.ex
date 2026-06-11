@@ -355,8 +355,10 @@ defmodule SesameDvr.DiskIoScheduler do
     if reentrant_permit_held?(scheduler_pid, lane, volume_key) do
       # Low-level RawFileIO hooks can run inside a higher-level index/delete
       # lane. Acquiring the same lane+volume again would self-deadlock whenever
-      # max_per_volume is 1, so nested calls execute under the outer permit.
-      fun.()
+      # max_per_volume is 1, so nested calls execute under the outer BEAM permit.
+      # RawFileIO still takes a short NativeIoGateway permit around the syscall
+      # itself so native HELD does not include index merge/build work.
+      run_reentrant(scheduler_pid, lane, volume_key, fun, metric_spec, opts)
     else
       request = %{
         request_ref: request_ref,
@@ -367,7 +369,7 @@ defmodule SesameDvr.DiskIoScheduler do
 
       case acquire(scheduler, request, timeout) do
         {:ok, token} ->
-          run_with_token(token, fun, metric_spec)
+          run_with_token(token, fun, metric_spec, opts)
 
         :disabled ->
           fun.()
@@ -389,11 +391,13 @@ defmodule SesameDvr.DiskIoScheduler do
       {:error, :acquire_failed}
   end
 
-  defp run_with_token(token, fun, metric_spec) do
+  defp run_with_token(token, fun, metric_spec, opts) do
     started_ms = monotonic_ms()
     permit_key = permit_key(token.scheduler, token.lane, token.volume_key)
     put_reentrant_permit(permit_key)
-    {native_gateway_permit, native_gateway_wait_ms} = acquire_native_gateway(token, metric_spec)
+
+    {native_gateway_permit, native_gateway_wait_ms} =
+      acquire_native_gateway(token, metric_spec, opts)
 
     try do
       result = fun.()
@@ -417,23 +421,47 @@ defmodule SesameDvr.DiskIoScheduler do
     end
   end
 
-  defp acquire_native_gateway(%{lane: lane, volume_key: volume_key}, metric_spec) do
-    case native_gateway_class(lane) do
-      nil ->
+  defp run_reentrant(scheduler_pid, lane, volume_key, fun, metric_spec, opts) do
+    if native_gateway_enabled?(opts) do
+      token = %{scheduler: scheduler_pid, lane: lane, volume_key: volume_key}
+
+      {native_gateway_permit, _native_gateway_wait_ms} =
+        acquire_native_gateway(token, metric_spec, opts)
+
+      try do
+        fun.()
+      after
+        release_native_gateway(native_gateway_permit)
+      end
+    else
+      fun.()
+    end
+  end
+
+  defp acquire_native_gateway(%{lane: lane, volume_key: volume_key}, metric_spec, opts) do
+    with true <- native_gateway_enabled?(opts),
+         class when is_atom(class) <- native_gateway_class(lane) do
+      # DiskIoScheduler still owns BEAM-side fairness and per-lane priorities.
+      # NativeIoGateway is the shared storage-pressure gate with native ingest:
+      # BEAM metadata/delete work must not bypass archive-write backpressure.
+      started_ms = monotonic_ms()
+      volume_id = native_gateway_volume_id(volume_key)
+      bytes = native_gateway_bytes(metric_spec, opts)
+
+      case FFmpegIngest.native_io_gateway_acquire(class, volume_id, bytes) do
+        {:ok, permit} -> {permit, max(monotonic_ms() - started_ms, 0)}
+        _fail_open -> {nil, 0}
+      end
+    else
+      _other ->
         {nil, 0}
+    end
+  end
 
-      class ->
-        # DiskIoScheduler still owns BEAM-side fairness and per-lane priorities.
-        # NativeIoGateway is the shared storage-pressure gate with native ingest:
-        # BEAM metadata/delete work must not bypass archive-write backpressure.
-        started_ms = monotonic_ms()
-        volume_id = native_gateway_volume_id(volume_key)
-        bytes = native_gateway_bytes(metric_spec)
-
-        case FFmpegIngest.native_io_gateway_acquire(class, volume_id, bytes) do
-          {:ok, permit} -> {permit, max(monotonic_ms() - started_ms, 0)}
-          _fail_open -> {nil, 0}
-        end
+  defp native_gateway_enabled?(opts) do
+    case Keyword.get(opts, :native_gateway, false) do
+      value when value in [true, :raw] -> true
+      _other -> false
     end
   end
 
@@ -464,6 +492,13 @@ defmodule SesameDvr.DiskIoScheduler do
   defp native_gateway_volume_id({:volume, id}) when is_binary(id), do: id
   defp native_gateway_volume_id({:path, path}) when is_binary(path), do: "path:" <> path
   defp native_gateway_volume_id(volume_key), do: public_volume_key(volume_key)
+
+  defp native_gateway_bytes(metric_spec, opts) do
+    case Keyword.get(opts, :native_gateway_bytes) do
+      bytes when is_integer(bytes) and bytes > 0 -> bytes
+      _other -> native_gateway_bytes(metric_spec)
+    end
+  end
 
   defp native_gateway_bytes(metric_spec) when is_function(metric_spec), do: 1
 

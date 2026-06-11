@@ -226,8 +226,8 @@ defmodule SesameDvr.Storage.RawFileIO do
     end)
   end
 
-  def rm_batch(paths, recursive? \\ false)
-      when is_list(paths) and is_boolean(recursive?) do
+  def rm_batch(paths, recursive? \\ false, opts \\ [])
+      when is_list(paths) and is_boolean(recursive?) and is_list(opts) do
     with_raw_metric(:rm_batch, [items: length(paths)], fn ->
       expanded_paths = Enum.map(paths, &Path.expand/1)
 
@@ -235,14 +235,22 @@ defmodule SesameDvr.Storage.RawFileIO do
         Enum.any?(expanded_paths, &unsafe_rm_rf_path?/1) ->
           {:error, :unsafe_path}
 
-        native_file_ops_enabled?() ->
-          case FFmpegIngest.raw_file_rm_batch(expanded_paths, recursive?) do
-            :unavailable -> {:error, :unavailable}
-            result -> result
-          end
-
         true ->
-          {:error, :disabled}
+          schedule_raw_io(
+            List.first(expanded_paths) || "",
+            opts,
+            %{ops: length(expanded_paths)},
+            fn ->
+              if native_file_ops_enabled?() do
+                case FFmpegIngest.raw_file_rm_batch(expanded_paths, recursive?) do
+                  :unavailable -> {:error, :unavailable}
+                  result -> result
+                end
+              else
+                {:error, :disabled}
+              end
+            end
+          )
       end
     end)
   end
@@ -477,10 +485,17 @@ defmodule SesameDvr.Storage.RawFileIO do
 
         DiskIoScheduler.run(lane, volume, fun,
           scheduler: Keyword.get(opts, :scheduler, DiskIoScheduler),
+          native_gateway: :raw,
+          native_gateway_bytes: raw_io_native_gateway_bytes(metric_spec),
           metrics: &raw_io_metrics(&1, metric_spec)
         )
     end
   end
+
+  defp raw_io_native_gateway_bytes(%{bytes: bytes}) when is_integer(bytes) and bytes > 0,
+    do: bytes
+
+  defp raw_io_native_gateway_bytes(_metric_spec), do: nil
 
   defp raw_io_metrics(result, metric_fun) when is_function(metric_fun, 1), do: metric_fun.(result)
   defp raw_io_metrics(:ok, metrics) when is_map(metrics), do: metrics
