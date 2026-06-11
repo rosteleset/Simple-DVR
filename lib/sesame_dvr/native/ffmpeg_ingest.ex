@@ -27,6 +27,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
            max(bytes, 1)
          ) do
       {:ok, permit} -> {:ok, permit}
+      :busy -> :busy
       :disabled -> :disabled
       {:error, reason} -> {:error, reason}
       other -> {:error, {:unexpected_result, other}}

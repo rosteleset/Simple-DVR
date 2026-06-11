@@ -323,6 +323,85 @@ impl NativeIoGateway {
         }
     }
 
+    fn grant_locked<'a>(
+        &'a self,
+        state: &mut NativeIoGatewayState,
+        class: NativeIoGatewayClass,
+        volume_id: String,
+        bytes: usize,
+        stats: *const IngestStats,
+        wait_ns: Option<u64>,
+    ) -> NativeIoGatewayPermit<'a> {
+        state.global_active = state.global_active.saturating_add(1);
+        state.global_inflight_bytes = state.global_inflight_bytes.saturating_add(bytes);
+        {
+            let class_stats = native_io_gateway_class_stats_mut(&mut state.class_stats, class);
+            class_stats.active = class_stats.active.saturating_add(1);
+            class_stats.inflight_bytes = class_stats.inflight_bytes.saturating_add(bytes);
+            class_stats.permits = class_stats.permits.saturating_add(1);
+        }
+        let (global_queued, global_inflight) =
+            (state.global_queued_bytes, state.global_inflight_bytes);
+        let (volume_queued, volume_inflight) = {
+            let volume = state.volumes.entry(volume_id.clone()).or_default();
+            volume.active = volume.active.saturating_add(1);
+            volume.inflight_bytes = volume.inflight_bytes.saturating_add(bytes);
+            let class_stats = native_io_gateway_class_stats_mut(&mut volume.class_stats, class);
+            class_stats.active = class_stats.active.saturating_add(1);
+            class_stats.inflight_bytes = class_stats.inflight_bytes.saturating_add(bytes);
+            class_stats.permits = class_stats.permits.saturating_add(1);
+            (volume.queued_bytes, volume.inflight_bytes)
+        };
+
+        if let Some(wait_ns) = wait_ns {
+            native_io_gateway_record_wait(state, class, &volume_id, wait_ns);
+        }
+
+        if !stats.is_null() {
+            unsafe {
+                let stats = &*stats;
+                stats
+                    .direct_io_gateway_permits
+                    .fetch_add(1, Ordering::Relaxed);
+                native_io_gateway_add_class_permit(stats, class);
+                update_atomic_max(
+                    &stats.direct_io_gateway_global_inflight_bytes_max,
+                    global_inflight as u64,
+                );
+                update_atomic_max(
+                    &stats.direct_io_gateway_volume_inflight_bytes_max,
+                    volume_inflight as u64,
+                );
+                update_atomic_max(
+                    &stats.direct_io_gateway_global_queued_bytes_max,
+                    global_queued as u64,
+                );
+                update_atomic_max(
+                    &stats.direct_io_gateway_volume_queued_bytes_max,
+                    volume_queued as u64,
+                );
+
+                if let Some(wait_ns) = wait_ns {
+                    stats
+                        .direct_io_gateway_waits
+                        .fetch_add(1, Ordering::Relaxed);
+                    stats
+                        .direct_io_gateway_wait_ns
+                        .fetch_add(wait_ns, Ordering::Relaxed);
+                    native_io_gateway_add_class_wait(stats, class, wait_ns);
+                }
+            }
+        }
+
+        NativeIoGatewayPermit {
+            gateway: Some(self),
+            class: Some(class),
+            volume_id,
+            bytes,
+            acquired_at: Some(Instant::now()),
+        }
+    }
+
     fn acquire(
         &self,
         class: NativeIoGatewayClass,
@@ -360,80 +439,13 @@ impl NativeIoGateway {
                     native_io_gateway_dequeue_waiter(&mut state, class, &volume_id, bytes);
                 }
 
-                state.global_active = state.global_active.saturating_add(1);
-                state.global_inflight_bytes = state.global_inflight_bytes.saturating_add(bytes);
-                {
-                    let class_stats =
-                        native_io_gateway_class_stats_mut(&mut state.class_stats, class);
-                    class_stats.active = class_stats.active.saturating_add(1);
-                    class_stats.inflight_bytes = class_stats.inflight_bytes.saturating_add(bytes);
-                    class_stats.permits = class_stats.permits.saturating_add(1);
-                }
-                let (global_queued, global_inflight) =
-                    (state.global_queued_bytes, state.global_inflight_bytes);
-                let (volume_queued, volume_inflight) = {
-                    let volume = state.volumes.entry(volume_id.clone()).or_default();
-                    volume.active = volume.active.saturating_add(1);
-                    volume.inflight_bytes = volume.inflight_bytes.saturating_add(bytes);
-                    let class_stats =
-                        native_io_gateway_class_stats_mut(&mut volume.class_stats, class);
-                    class_stats.active = class_stats.active.saturating_add(1);
-                    class_stats.inflight_bytes = class_stats.inflight_bytes.saturating_add(bytes);
-                    class_stats.permits = class_stats.permits.saturating_add(1);
-                    (volume.queued_bytes, volume.inflight_bytes)
-                };
                 let wait_ns = if waited {
                     Some(duration_to_ns(wait_start.elapsed()))
                 } else {
                     None
                 };
-                if let Some(wait_ns) = wait_ns {
-                    native_io_gateway_record_wait(&mut state, class, &volume_id, wait_ns);
-                }
 
-                if !stats.is_null() {
-                    unsafe {
-                        let stats = &*stats;
-                        stats
-                            .direct_io_gateway_permits
-                            .fetch_add(1, Ordering::Relaxed);
-                        native_io_gateway_add_class_permit(stats, class);
-                        update_atomic_max(
-                            &stats.direct_io_gateway_global_inflight_bytes_max,
-                            global_inflight as u64,
-                        );
-                        update_atomic_max(
-                            &stats.direct_io_gateway_volume_inflight_bytes_max,
-                            volume_inflight as u64,
-                        );
-                        update_atomic_max(
-                            &stats.direct_io_gateway_global_queued_bytes_max,
-                            global_queued as u64,
-                        );
-                        update_atomic_max(
-                            &stats.direct_io_gateway_volume_queued_bytes_max,
-                            volume_queued as u64,
-                        );
-
-                        if waited {
-                            stats
-                                .direct_io_gateway_waits
-                                .fetch_add(1, Ordering::Relaxed);
-                            stats
-                                .direct_io_gateway_wait_ns
-                                .fetch_add(wait_ns.unwrap_or(0), Ordering::Relaxed);
-                            native_io_gateway_add_class_wait(stats, class, wait_ns.unwrap_or(0));
-                        }
-                    }
-                }
-
-                return NativeIoGatewayPermit {
-                    gateway: Some(self),
-                    class: Some(class),
-                    volume_id,
-                    bytes,
-                    acquired_at: Some(Instant::now()),
-                };
+                return self.grant_locked(&mut state, class, volume_id, bytes, stats, wait_ns);
             }
 
             if !waited {
@@ -456,6 +468,32 @@ impl NativeIoGateway {
                 Ok(state) => state,
                 Err(poisoned) => poisoned.into_inner(),
             };
+        }
+    }
+
+    fn try_acquire(
+        &self,
+        class: NativeIoGatewayClass,
+        volume_id: &str,
+        bytes: usize,
+        stats: *const IngestStats,
+    ) -> Option<NativeIoGatewayPermit<'_>> {
+        let config = native_io_gateway_config();
+        let volume_id = if volume_id.is_empty() {
+            "_unknown".to_string()
+        } else {
+            volume_id.to_string()
+        };
+        let bytes = bytes.max(1);
+        let mut state = match self.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+
+        if native_io_gateway_can_start(&state, class, &volume_id, bytes, config) {
+            Some(self.grant_locked(&mut state, class, volume_id, bytes, stats, None))
+        } else {
+            None
         }
     }
 
@@ -1028,6 +1066,7 @@ mod atoms {
     rustler::atoms! {
         ok,
         error,
+        busy,
         disabled,
         feature_disabled,
         running,
@@ -2611,7 +2650,7 @@ fn nif_version() -> NifResult<String> {
     }
 }
 
-#[rustler::nif(schedule = "DirtyIo")]
+#[rustler::nif]
 fn nif_native_io_gateway_acquire<'a>(
     env: Env<'a>,
     class_name: String,
@@ -2629,12 +2668,16 @@ fn nif_native_io_gateway_acquire<'a>(
     };
 
     let gateway: &'static NativeIoGateway = &NATIVE_IO_GATEWAY;
-    let permit = gateway.acquire(class, &volume_id, bytes.max(1) as usize, ptr::null());
-    let resource = ResourceArc::new(NativeIoGatewayPermitResource {
-        permit: Mutex::new(Some(permit)),
-    });
+    match gateway.try_acquire(class, &volume_id, bytes.max(1) as usize, ptr::null()) {
+        Some(permit) => {
+            let resource = ResourceArc::new(NativeIoGatewayPermitResource {
+                permit: Mutex::new(Some(permit)),
+            });
 
-    Ok((atoms::ok(), resource).encode(env))
+            Ok((atoms::ok(), resource).encode(env))
+        }
+        None => Ok(atoms::busy().encode(env)),
+    }
 }
 
 #[rustler::nif]
@@ -3696,10 +3739,7 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
             "directFileAvioBufferSize",
             stats.direct_file_avio_buffer_size.load(Ordering::Relaxed),
         )?
-        .map_put(
-            "directIoGatewayEnabled",
-            true,
-        )?
+        .map_put("directIoGatewayEnabled", true)?
         .map_put(
             "directIoGatewayPermits",
             stats.direct_io_gateway_permits.load(Ordering::Relaxed),
@@ -14097,6 +14137,64 @@ mod tests {
         assert!(acquired.load(Ordering::SeqCst));
         drop(first);
         waiter.join().unwrap();
+        native_io_gateway_store_config(native_io_gateway_env_config());
+        NATIVE_IO_GATEWAY_CONFIG_CALLS.store(0, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn native_io_gateway_try_acquire_does_not_block_or_queue_when_busy() {
+        let _guard = NATIVE_IO_GATEWAY_TEST_LOCK.lock().unwrap();
+        let gateway = NativeIoGateway::new();
+        let mut config = native_io_gateway_test_config();
+        config.global_max_active = 1;
+        config.volume_max_active = 1;
+        config.global_max_queued = 8;
+        config.volume_max_queued = 8;
+        native_io_gateway_store_config(config);
+        NATIVE_IO_GATEWAY_CONFIG_CALLS.store(1, Ordering::Relaxed);
+
+        let first = gateway
+            .try_acquire(
+                NativeIoGatewayClass::IndexWrite,
+                "volume-try-acquire",
+                1,
+                ptr::null(),
+            )
+            .expect("first permit");
+
+        assert!(gateway
+            .try_acquire(
+                NativeIoGatewayClass::DeleteFile,
+                "volume-try-acquire",
+                1,
+                ptr::null(),
+            )
+            .is_none());
+
+        {
+            let state = gateway.state.lock().unwrap();
+            assert_eq!(state.global_queued, 0);
+            assert_eq!(
+                state
+                    .volumes
+                    .get("volume-try-acquire")
+                    .map(|volume| volume.queued)
+                    .unwrap_or_default(),
+                0
+            );
+        }
+
+        drop(first);
+
+        assert!(gateway
+            .try_acquire(
+                NativeIoGatewayClass::DeleteFile,
+                "volume-try-acquire",
+                1,
+                ptr::null(),
+            )
+            .is_some());
+
         native_io_gateway_store_config(native_io_gateway_env_config());
         NATIVE_IO_GATEWAY_CONFIG_CALLS.store(0, Ordering::Relaxed);
     }
