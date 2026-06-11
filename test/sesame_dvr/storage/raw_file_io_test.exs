@@ -74,6 +74,35 @@ defmodule SesameDvr.Storage.RawFileIOTest do
            } in stats.errorBreakdown
   end
 
+  test "optional read treats missing files as missing without error breakdown" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_raw_file_optional_read_#{System.unique_integer([:positive])}"
+      )
+
+    path = Path.join([root, "timelapse", "cam1", ".timelapse_manifest.m3u8"])
+
+    on_exit(fn ->
+      File.rm_rf(root)
+    end)
+
+    assert :missing = RawFileIO.read_optional(path)
+
+    stats = RawFileIO.stats()
+    operations = Map.new(stats.operations, &{&1.operation, &1})
+
+    assert operations["read_optional"].calls == 1
+    assert operations["read_optional"].ok == 1
+    assert operations["read_optional"].errors == 0
+    assert stats.totals.errors == 0
+
+    refute Enum.any?(stats.errorBreakdown, fn row ->
+             row.operation == "read_optional" and row.pathClass == "timelapse" and
+               row.reason == "enoent"
+           end)
+  end
+
   test "optional ls treats missing directories as empty without error breakdown" do
     root =
       Path.join(

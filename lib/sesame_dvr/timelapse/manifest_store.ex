@@ -18,7 +18,7 @@ defmodule SesameDvr.Timelapse.ManifestStore do
   def playlist(%Config{} = config, %Camera{} = camera) do
     config
     |> playlist_path(camera.name)
-    |> RawFileIO.read()
+    |> RawFileIO.read_optional()
     |> case do
       {:ok, playlist} when is_binary(playlist) ->
         if String.contains?(playlist, "#EXTINF:") do
@@ -26,6 +26,9 @@ defmodule SesameDvr.Timelapse.ManifestStore do
         else
           {:error, :empty_timelapse}
         end
+
+      :missing ->
+        {:error, :empty_timelapse}
 
       {:error, _reason} ->
         {:error, :empty_timelapse}
@@ -102,13 +105,16 @@ defmodule SesameDvr.Timelapse.ManifestStore do
   def read_records(%Config{} = config, camera_name) when is_binary(camera_name) do
     config
     |> records_path(camera_name)
-    |> RawFileIO.read()
+    |> RawFileIO.read_optional()
     |> case do
       {:ok, body} ->
         body
         |> String.split("\n", trim: true)
         |> Enum.flat_map(&decode_record_line/1)
         |> materialized_records([])
+
+      :missing ->
+        []
 
       {:error, _reason} ->
         []

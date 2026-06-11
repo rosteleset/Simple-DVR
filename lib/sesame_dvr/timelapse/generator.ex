@@ -1621,7 +1621,7 @@ defmodule SesameDvr.Timelapse.Generator do
   defp read_timelapse_chunk_index(hour_path) do
     index_path = Path.join(hour_path, @chunk_index_filename)
 
-    case RawFileIO.read(index_path) do
+    case RawFileIO.read_optional(index_path) do
       {:ok, content} ->
         content
         |> String.split("\n", trim: true)
@@ -1631,6 +1631,9 @@ defmodule SesameDvr.Timelapse.Generator do
             _other -> []
           end
         end)
+
+      :missing ->
+        []
 
       {:error, _reason} ->
         []

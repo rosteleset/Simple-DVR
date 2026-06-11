@@ -551,7 +551,7 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
   defp read_chunk_index(hour_path) do
     index_path = Path.join(hour_path, @chunk_index_filename)
 
-    case RawFileIO.read(index_path) do
+    case RawFileIO.read_optional(index_path) do
       {:ok, body} ->
         body
         |> String.split("\n", trim: true)
@@ -561,6 +561,9 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
             {:error, _reason} -> []
           end
         end)
+
+      :missing ->
+        []
 
       {:error, _reason} ->
         []
@@ -698,7 +701,7 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
            PreviewIndexCache.get_or_load(
              index_path,
              fn ->
-               with {:ok, body} <- RawFileIO.read(index_path),
+               with {:ok, body} <- RawFileIO.read_optional(index_path),
                     {:ok, index} <- decode(body) do
                  {:ok, index}
                else

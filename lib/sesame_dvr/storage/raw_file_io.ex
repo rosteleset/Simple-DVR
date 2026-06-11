@@ -88,6 +88,24 @@ defmodule SesameDvr.Storage.RawFileIO do
     end)
   end
 
+  def read_optional(path) when is_binary(path) do
+    with_raw_metric(:read_optional, [path: path], fn ->
+      case raw_read_file(path) do
+        :unavailable ->
+          read_open_optional(path)
+
+        {:error, :enoent} ->
+          :missing
+
+        {:error, _reason} = error ->
+          error
+
+        {:ok, data} ->
+          {:ok, IO.iodata_to_binary(data)}
+      end
+    end)
+  end
+
   def read_tail(path, max_bytes)
       when is_binary(path) and is_integer(max_bytes) and max_bytes >= 0 do
     with_raw_metric(:read_tail, [path: path], fn ->
@@ -118,6 +136,13 @@ defmodule SesameDvr.Storage.RawFileIO do
 
       {:error, _reason} = error ->
         error
+    end
+  end
+
+  defp read_open_optional(path) do
+    case read_open(path) do
+      {:error, :enoent} -> :missing
+      result -> result
     end
   end
 

@@ -812,7 +812,7 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
            PreviewIndexCache.get_or_load(
              index_path,
              fn ->
-               with {:ok, body} <- RawFileIO.read(index_path),
+               with {:ok, body} <- RawFileIO.read_optional(index_path),
                     {:ok, index} <- decode(body) do
                  {:ok, index}
                else
