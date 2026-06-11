@@ -112,7 +112,16 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
     base
     |> Map.put(:pending, dirty_size())
     |> Map.put(:cacheEntries, cache_size())
+    |> Map.put(:memoryBytes, table_memory_bytes(@cache_table))
     |> Map.put(:watchedCameras, watched_size())
+    |> Map.put(:ttlMinMs, cache_ttl_ms([]))
+    |> Map.put(:ttlMaxMs, cache_ttl_ms([]))
+    |> Map.put(:maxEntries, max_entries([]))
+    |> Map.put(:runtime, %{
+      recordingStatusCacheTtlMs: cache_ttl_ms([]),
+      recordingStatusCacheMaxEntries: max_entries([]),
+      recordingStatusCacheStaleDirtyMs: stale_dirty_ms([])
+    })
     |> merge_counter_stats(counter_stats())
   end
 
@@ -229,22 +238,27 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
     ttl_ms = cache_ttl_ms(opts)
 
     case :ets.lookup(table, key) do
-      [{^key, entry, inserted_at_ms}] when now_ms - inserted_at_ms <= ttl_ms ->
-        case dirty_info(camera_name) do
-          %{generation: generation, queued_ms: queued_ms}
-          when generation > entry.generation ->
-            if now_ms - queued_ms <= stale_dirty_ms(opts) do
-              {:ok, entry.ranges, :stale_hit}
-            else
-              :miss
-            end
+      [{^key, entry, inserted_at_ms}] ->
+        if now_ms - inserted_at_ms <= ttl_ms do
+          case dirty_info(camera_name) do
+            %{generation: generation, queued_ms: queued_ms}
+            when generation > entry.generation ->
+              if now_ms - queued_ms <= stale_dirty_ms(opts) do
+                {:ok, entry.ranges, :stale_hit}
+              else
+                :miss
+              end
 
-          _clean_or_current ->
-            {:ok, entry.ranges, :hit}
+            _clean_or_current ->
+              {:ok, entry.ranges, :hit}
+          end
+        else
+          :ets.delete(table, key)
+          bump_counter(:expired)
+          :miss
         end
 
-      _miss_or_expired ->
-        :ets.delete(table, key)
+      _miss ->
         :miss
     end
   end
@@ -263,6 +277,7 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
     }
 
     :ets.insert(table, {key, entry, now_ms})
+    bump_counter(:writes)
     :ets.insert(ensure_watched_table(), {camera_name, now_ms})
     prune_cache(table, max_entries(opts))
     entry
@@ -528,6 +543,9 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
       hits: counter_value(table, :hits),
       staleHits: counter_value(table, :stale_hits),
       misses: counter_value(table, :misses),
+      expired: counter_value(table, :expired),
+      writes: counter_value(table, :writes),
+      updates: counter_value(table, :writes),
       syncBuilds: counter_value(table, :sync_builds),
       syncBuildMsTotal: counter_value(table, :sync_build_ms_total),
       failures: counter_value(table, :failures)
@@ -649,4 +667,11 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
 
   defp monotonic_ms, do: System.monotonic_time(:millisecond)
   defp elapsed_ms(started_ms), do: max(monotonic_ms() - started_ms, 0)
+
+  defp table_memory_bytes(table_name) do
+    case :ets.whereis(table_name) do
+      :undefined -> 0
+      table -> (:ets.info(table, :memory) || 0) * :erlang.system_info(:wordsize)
+    end
+  end
 end

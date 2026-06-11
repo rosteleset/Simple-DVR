@@ -997,8 +997,13 @@
     const recordingStatusCache = retention.recordingStatusCache || {};
     const cameraIndexCidx = snapshot.cameraIndexCidx || {};
     const catalogCache = retention.catalogCache || {};
-    const previousCatalogCache =
-      previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.catalogCache;
+    const caches = normalizedCacheStats(snapshot, retention, catalogCache, recordingStatusCache);
+    const previousCaches = normalizedCacheStats(
+      previousSnapshot || {},
+      (previousSnapshot && previousSnapshot.retention) || {},
+      previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.catalogCache,
+      previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.recordingStatusCache
+    );
     const writeQueue = snapshot.writeQueue || {};
     const verdict = retentionDiagnosticsVerdict(retention, deleteQueue, indexQueue);
 
@@ -1043,38 +1048,12 @@
           ["CameraIndex cidx", cameraIndexCidxText(cameraIndexCidx)],
           ["Volume materializer", retentionVolumeMaterializerText(volumeMaterializer)],
           ["Volume materializer flush", retentionIndexFlushText(volumeMaterializer)],
-          ["Volume materializer phases", retentionVolumeMaterializerPhaseText(volumeMaterializer)],
-          ["Recording status cache", recordingStatusCacheText(recordingStatusCache)],
-          ["Recording status refresh", retentionIndexFlushText(recordingStatusCache)]
+          ["Volume materializer phases", retentionVolumeMaterializerPhaseText(volumeMaterializer)]
         ]
       ),
       diagnosticsSection(
-        "Retention catalog cache",
-        [
-          [
-            "Camera summary cache",
-            retentionCatalogCacheBucketText(
-              catalogCache,
-              previousCatalogCache,
-              snapshot,
-              previousSnapshot,
-              "camera"
-            )
-          ],
-          [
-            "Changed hour lookup",
-            retentionCatalogCacheBucketText(
-              catalogCache,
-              previousCatalogCache,
-              snapshot,
-              previousSnapshot,
-              "hours"
-            )
-          ],
-          ["Full CameraIndex load", retentionCatalogCacheLoadText(catalogCache)],
-          ["Live cache size", retentionCatalogCacheSizeText(catalogCache)],
-          ["Prune", retentionCatalogCachePruneText(catalogCache)]
-        ]
+        "Caches",
+        cacheDiagnosticsRows(caches, previousCaches, snapshot, previousSnapshot)
       ),
       diagnosticsSection(
         tr("archiveWriteCatalog", "Archive write catalog"),
@@ -2585,6 +2564,195 @@
       queue.avgWaitMs != null ? `avg ${formatMs(queue.avgWaitMs)}` : null,
       queue.maxWaitMs != null ? `max ${formatMs(queue.maxWaitMs)}` : null
     ].filter(Boolean).join(" · ");
+  }
+
+  function normalizedCacheStats(snapshot, retention, catalogFallback, recordingFallback) {
+    const caches = (snapshot && snapshot.caches) || {};
+    return {
+      retentionCatalog: caches.retentionCatalog || catalogFallback || {},
+      hourIndex: caches.hourIndex || {},
+      cameraIndex: caches.cameraIndex || {},
+      recordingStatus: caches.recordingStatus || recordingFallback || {}
+    };
+  }
+
+  function cacheDiagnosticsRows(caches, previousCaches, snapshot, previousSnapshot) {
+    const catalog = caches.retentionCatalog || {};
+    const previousCatalog = (previousCaches && previousCaches.retentionCatalog) || {};
+    const buckets = catalog.buckets || {};
+    const previousBuckets = previousCatalog.buckets || {};
+    const hourIndex = caches.hourIndex || {};
+    const previousHourIndex = (previousCaches && previousCaches.hourIndex) || {};
+    const cameraIndex = caches.cameraIndex || {};
+    const previousCameraIndex = (previousCaches && previousCaches.cameraIndex) || {};
+    const recordingStatus = caches.recordingStatus || {};
+    const previousRecordingStatus = (previousCaches && previousCaches.recordingStatus) || {};
+
+    return [
+      [
+        "Retention catalog total",
+        cacheStatsText(catalog, previousCatalog, snapshot, previousSnapshot)
+      ],
+      [
+        "Live changed-hour groups",
+        cacheStatsText(
+          buckets.changedHours || {},
+          previousBuckets.changedHours || {},
+          snapshot,
+          previousSnapshot,
+          { entries: catalog.changedHourEntries, memoryBytes: catalog.memoryBytes }
+        )
+      ],
+      [
+        "Live camera worksets",
+        cacheStatsText(
+          buckets.cameraWorksets || {},
+          previousBuckets.cameraWorksets || {},
+          snapshot,
+          previousSnapshot,
+          { entries: catalog.cameraEntries, memoryBytes: catalog.memoryBytes }
+        )
+      ],
+      [
+        "Known camera summaries",
+        cacheStatsText(
+          buckets.knownCameraSummaries || {},
+          previousBuckets.knownCameraSummaries || {},
+          snapshot,
+          previousSnapshot,
+          { entries: catalog.knownCameraEntries, memoryBytes: catalog.memoryBytes }
+        )
+      ],
+      [
+        "Deleted-hour groups",
+        cacheStatsText(
+          buckets.deletedHours || {},
+          previousBuckets.deletedHours || {},
+          snapshot,
+          previousSnapshot,
+          { entries: catalog.deletedHoursEntries, memoryBytes: catalog.memoryBytes }
+        )
+      ],
+      [
+        "Full HourIndex cache",
+        cacheStatsText(hourIndex.full || {}, previousHourIndex.full || {}, snapshot, previousSnapshot)
+      ],
+      [
+        "HourIndex materializer delta",
+        cacheStatsText(hourIndex.delta || {}, previousHourIndex.delta || {}, snapshot, previousSnapshot)
+      ],
+      [
+        "CameraIndex cache",
+        cacheStatsText(cameraIndex.index || {}, previousCameraIndex.index || {}, snapshot, previousSnapshot)
+      ],
+      [
+        "CameraIndex path cache",
+        cacheStatsText(cameraIndex.paths || {}, previousCameraIndex.paths || {}, snapshot, previousSnapshot)
+      ],
+      [
+        "Volume materializer delta",
+        cacheStatsText(
+          cameraIndex.volumeDelta || {},
+          previousCameraIndex.volumeDelta || {},
+          snapshot,
+          previousSnapshot
+        )
+      ],
+      [
+        "Recording status cache",
+        cacheStatsText(
+          {
+            ...recordingStatus,
+            entries: recordingStatus.cacheEntries,
+            hits: (numberOrNull(recordingStatus.hits) || 0) + (numberOrNull(recordingStatus.staleHits) || 0)
+          },
+          {
+            ...previousRecordingStatus,
+            entries: previousRecordingStatus.cacheEntries,
+            hits:
+              (numberOrNull(previousRecordingStatus.hits) || 0) +
+              (numberOrNull(previousRecordingStatus.staleHits) || 0)
+          },
+          snapshot,
+          previousSnapshot
+        )
+      ],
+      ["Recording status refresh", retentionIndexFlushText(recordingStatus)],
+      ["Catalog load", retentionCatalogCacheLoadText(catalog)],
+      ["Catalog prune", retentionCatalogCachePruneText(catalog)]
+    ];
+  }
+
+  function cacheStatsText(cache, previousCache, snapshot, previousSnapshot, defaults = {}) {
+    if (!cache) return "-";
+    const seconds = elapsedSeconds(snapshot, previousSnapshot);
+    const entries = numberOrNull(cache.entries ?? cache.cacheEntries ?? defaults.entries);
+    const memoryBytes = numberOrNull(cache.memoryBytes ?? defaults.memoryBytes);
+    const hits = numberOrNull(cache.hits);
+    const misses = numberOrNull(cache.misses);
+    const expired = numberOrNull(cache.expired);
+    const lookups = numberOrNull(cache.lookups) ?? sumNumbers([hits, misses]);
+    const writes = numberOrNull(cache.writes);
+    const updates = numberOrNull(cache.updates);
+    const readsRate = cacheCounterRate(cache.lookups ?? sumNumbers([cache.hits, cache.misses]), previousCache && (previousCache.lookups ?? sumNumbers([previousCache.hits, previousCache.misses])), seconds);
+    const writesRate = cacheCounterRate(cache.writes, previousCache && previousCache.writes, seconds);
+    const updatesRate = cacheCounterRate(cache.updates, previousCache && previousCache.updates, seconds);
+
+    return [
+      memoryBytes != null ? formatBytes(memoryBytes) : null,
+      entries != null ? `${formatCount(entries)} entries` : null,
+      cache.hitRatePercent != null ? formatPercent(cache.hitRatePercent) : hitRateText(hits, lookups),
+      hits != null ? `${formatCount(hits)} hits` : null,
+      misses != null ? `${formatCount(misses)} misses` : null,
+      expired != null ? `${formatCount(expired)} expired` : null,
+      readsRate != null ? `read ${formatOpsRate(readsRate)}` : null,
+      writesRate != null ? `write ${formatOpsRate(writesRate)}` : null,
+      updatesRate != null && updatesRate !== writesRate ? `update ${formatOpsRate(updatesRate)}` : null,
+      cacheTtlText(cache),
+      cacheLimitsText(cache),
+      cacheRuntimeText(cache.runtime)
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function cacheCounterRate(current, previous, seconds) {
+    return counterRate(current, previous, seconds);
+  }
+
+  function hitRateText(hits, lookups) {
+    if (hits == null || lookups == null || lookups <= 0) return null;
+    return formatPercent((hits / lookups) * 100);
+  }
+
+  function cacheTtlText(cache) {
+    const minTtl = numberOrNull(cache.ttlMinMs ?? cache.ttlMs);
+    const maxTtl = numberOrNull(cache.ttlMaxMs ?? cache.ttlMs);
+    if (minTtl == null && maxTtl == null) return null;
+    if (minTtl === maxTtl || maxTtl == null) return `ttl ${formatDurationMsShort(minTtl)}`;
+    if (minTtl == null) return `ttl ${formatDurationMsShort(maxTtl)}`;
+    return `ttl ${formatDurationMsShort(minTtl)}..${formatDurationMsShort(maxTtl)}`;
+  }
+
+  function cacheLimitsText(cache) {
+    return [
+      cache.maxEntries != null ? `max ${formatCount(cache.maxEntries)}` : null,
+      cache.maxBytes != null ? `max ${formatBytes(cache.maxBytes)}` : null
+    ].filter(Boolean).join(" / ") || null;
+  }
+
+  function cacheRuntimeText(runtime) {
+    if (!runtime || typeof runtime !== "object") return null;
+    const parts = Object.entries(runtime)
+      .filter(([, value]) => value != null)
+      .map(([key, value]) => `${key}=${formatCacheRuntimeValue(key, value)}`);
+    return parts.length > 0 ? `runtime ${parts.join(", ")}` : null;
+  }
+
+  function formatCacheRuntimeValue(key, value) {
+    const number = numberOrNull(value);
+    if (number == null) return String(value);
+    if (/Bytes$/.test(key)) return formatBytes(number);
+    if (/Ms$/.test(key)) return formatDurationMsShort(number);
+    return formatCount(number);
   }
 
   function retentionCatalogCacheBucket(cache, bucket) {

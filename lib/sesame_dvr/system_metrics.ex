@@ -20,8 +20,10 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Retention.DeleteQueue, as: RetentionDeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue, as: RetentionIndexMutationQueue
   alias SesameDvr.Retention.Scheduler, as: RetentionScheduler
+  alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.CameraIndexMaterializer
+  alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.HourIndexHidx
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.RecordingStatusCache
@@ -244,6 +246,11 @@ defmodule SesameDvr.SystemMetrics do
         retention_wal_debug_snapshot(opts, fn -> retention_snapshot(opts) end)
       end)
 
+    {caches, timings} =
+      maybe_timed(opts, :caches, timings, fn ->
+        retention_wal_debug_snapshot(opts, fn -> cache_snapshot(retention) end)
+      end)
+
     {edge_agents, timings} = maybe_timed(opts, :edge_agents, timings, &edge_agent_snapshot/0)
 
     {archive_orphans, timings} =
@@ -271,6 +278,7 @@ defmodule SesameDvr.SystemMetrics do
       writeQueue: write_queue,
       timelapse: timelapse,
       retention: retention,
+      caches: caches,
       edgeAgents: edge_agents,
       archiveOrphans: archive_orphans
     }
@@ -316,6 +324,24 @@ defmodule SesameDvr.SystemMetrics do
 
   defp debug_diagnostics_snapshot(%{debug_diagnostics: true}, snapshot_fun), do: snapshot_fun.()
   defp debug_diagnostics_snapshot(_opts, _snapshot_fun), do: %{status: "disabled"}
+
+  defp cache_snapshot(retention) do
+    %{
+      retentionCatalog:
+        Map.get(retention, :catalogCache) || Map.get(retention, "catalogCache") || %{},
+      hourIndex: HourIndexCache.stats(),
+      cameraIndex: CameraIndexCache.stats(),
+      recordingStatus:
+        Map.get(retention, :recordingStatusCache) ||
+          Map.get(retention, "recordingStatusCache") ||
+          RecordingStatusCache.stats(@retention_queue_snapshot_timeout_ms)
+    }
+    |> json_safe()
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
 
   defp native_io_gateway_snapshot(disk_io_scheduler) do
     FFmpegIngest.native_io_gateway_stats()
