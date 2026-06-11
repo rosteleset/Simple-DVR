@@ -2440,7 +2440,7 @@ defmodule SesameDvr.Storage.CameraIndex do
 
   defp cidx_enabled?(opts) do
     Keyword.get_lazy(opts, :camera_index_cidx_enabled, fn ->
-      SesameDvr.RuntimeEnv.app_env_bool(:storage_camera_index_cidx_enabled, false)
+      SesameDvr.RuntimeEnv.app_env_bool(:storage_camera_index_cidx_enabled, true)
     end)
   end
 

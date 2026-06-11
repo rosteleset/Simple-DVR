@@ -730,7 +730,7 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert %{value: ^default_camera_index_cache_max_bytes, source: "default"} =
              field(snapshot, "cameraIndexCache", "storage_camera_index_cache_max_bytes")
 
-    assert %{value: false, source: "default"} =
+    assert %{value: true, source: "default"} =
              field(snapshot, "cameraIndexCidx", "storage_camera_index_cidx_enabled")
 
     assert %{value: 72, source: "default"} =

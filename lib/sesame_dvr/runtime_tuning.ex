@@ -992,7 +992,7 @@ defmodule SesameDvr.RuntimeTuning do
       key: "storage_camera_index_cidx_enabled",
       label: "CameraIndex cidx enabled",
       type: :boolean,
-      default: false,
+      default: true,
       apply: :app_env
     },
     %{
