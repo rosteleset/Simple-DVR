@@ -108,6 +108,7 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
       _rest::binary>> = payload
 
     File.write!(index_path, binary_part(payload, 0, magic_bytes + 4 + header_bytes))
+    File.rm(HourIndex.hidx_path(hour_path, hour_index_writer_id: writer_id))
 
     assert {:ok, %{summary: %{count: 2}}} =
              HourIndex.load_summary(hour_path,

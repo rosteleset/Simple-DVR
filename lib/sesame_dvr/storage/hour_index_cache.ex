@@ -8,6 +8,21 @@ defmodule SesameDvr.Storage.HourIndexCache do
   @table :sesame_dvr_storage_hour_index_cache
   @delta_table :sesame_dvr_storage_hour_index_cache_camera_delta
   @tables [@table, @delta_table]
+  @stats_key {__MODULE__, :stats_counters}
+  @stats_counters [
+    full_hit: 1,
+    full_miss: 2,
+    full_expired: 3,
+    full_write: 4,
+    delta_hit: 5,
+    delta_miss: 6,
+    delta_expired: 7,
+    delta_write: 8,
+    delta_delete: 9,
+    delta_ack: 10,
+    delta_skip_old_generation: 11
+  ]
+  @stats_counter_count length(@stats_counters)
   @default_max_size 4_096
   @default_delta_max_size 65_536
   @default_ttl_ms 3_600_000
@@ -47,6 +62,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
       drop_old_generations(table, volume_id, hour_path)
       :ets.insert(table, {{volume_id, hour_path, generation}, hour_index, now_ms})
+      increment_counter(:full_write)
       prune_if_over_size(table, now_ms, ttl_ms, max_size(opts))
     end
 
@@ -71,6 +87,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
       ttl_ms = ttl_ms(opts)
 
       put_present_delta(volume_id, hour_path, hour_index, now_ms, ttl_ms, opts)
+      increment_counter(:delta_write)
     end
 
     :ok
@@ -89,6 +106,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
       ttl_ms = ttl_ms(opts)
 
       put_deleted_delta(volume_id, hour_path, now_ms, ttl_ms, opts)
+      increment_counter(:delta_delete)
     end
 
     :ok
@@ -193,12 +211,15 @@ defmodule SesameDvr.Storage.HourIndexCache do
         [{^key, delta, inserted_at_ms}] ->
           if delta_expired?(now_ms, inserted_at_ms, ttl_ms) do
             :ets.delete(table, key)
+            increment_counter(:delta_expired)
             empty_delta(volume_id, camera)
           else
+            increment_counter(:delta_hit)
             public_delta(volume_id, camera, delta, include_applied?)
           end
 
         _miss ->
+          increment_counter(:delta_miss)
           empty_delta(volume_id, camera)
       end
     else
@@ -213,6 +234,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
   def ack_camera_delta(volume_id, camera, generation, opts)
       when is_binary(volume_id) and is_binary(camera) and is_integer(generation) do
     if delta_cache_enabled?(opts) do
+      increment_counter(:delta_ack)
       table = ensure_delta_table()
       key = camera_delta_key(volume_id, camera)
 
@@ -302,6 +324,52 @@ defmodule SesameDvr.Storage.HourIndexCache do
     table_size(@table) + table_size(@delta_table)
   end
 
+  def stats(opts \\ []) do
+    ttl = ttl_ms(opts)
+    full_max_size = max_size(opts)
+    delta_max_size = delta_max_size(opts)
+
+    %{
+      running: :ets.whereis(@table) != :undefined or :ets.whereis(@delta_table) != :undefined,
+      full: %{
+        entries: table_size(@table),
+        memoryBytes: table_memory_bytes(@table),
+        hits: counter_value(:full_hit),
+        misses: counter_value(:full_miss),
+        expired: counter_value(:full_expired),
+        writes: counter_value(:full_write),
+        updates: counter_value(:full_write),
+        ttlMinMs: ttl,
+        ttlMaxMs: ttl,
+        maxEntries: full_max_size,
+        runtime: %{
+          storageHourIndexCacheTtlMs: ttl,
+          storageHourIndexCacheMaxSize: full_max_size
+        }
+      },
+      delta: %{
+        entries: table_size(@delta_table),
+        memoryBytes: table_memory_bytes(@delta_table),
+        hits: counter_value(:delta_hit),
+        misses: counter_value(:delta_miss),
+        expired: counter_value(:delta_expired),
+        writes: counter_value(:delta_write) + counter_value(:delta_delete),
+        updates:
+          counter_value(:delta_write) + counter_value(:delta_delete) + counter_value(:delta_ack),
+        deletes: counter_value(:delta_delete),
+        acks: counter_value(:delta_ack),
+        skippedOldGeneration: counter_value(:delta_skip_old_generation),
+        ttlMinMs: ttl,
+        ttlMaxMs: ttl,
+        maxEntries: delta_max_size,
+        runtime: %{
+          storageHourIndexCacheTtlMs: ttl,
+          storageHourIndexCacheDeltaMaxSize: delta_max_size
+        }
+      }
+    }
+  end
+
   defp get_or_load_cached(volume_id, hour_path, generation, loader, opts) do
     table = ensure_table()
     key = {volume_id, hour_path, generation}
@@ -309,26 +377,37 @@ defmodule SesameDvr.Storage.HourIndexCache do
     ttl_ms = ttl_ms(opts)
 
     case :ets.lookup(table, key) do
-      [{^key, index, inserted_at_ms}] when now_ms - inserted_at_ms <= ttl_ms ->
-        {:ok, index}
-
-      _miss_or_expired ->
-        :ets.delete(table, key)
-
-        case loader.() do
-          {:ok, index} = result ->
-            if valid_generation?(index) do
-              table = ensure_table()
-              drop_old_generations(table, volume_id, hour_path)
-              :ets.insert(table, {key, index, now_ms})
-              prune_if_over_size(table, now_ms, ttl_ms, max_size(opts))
-            end
-
-            result
-
-          other ->
-            other
+      [{^key, index, inserted_at_ms}] ->
+        if now_ms - inserted_at_ms <= ttl_ms do
+          increment_counter(:full_hit)
+          {:ok, index}
+        else
+          :ets.delete(table, key)
+          increment_counter(:full_expired)
+          load_and_cache(volume_id, hour_path, key, loader, now_ms, ttl_ms, opts)
         end
+
+      _miss ->
+        increment_counter(:full_miss)
+        load_and_cache(volume_id, hour_path, key, loader, now_ms, ttl_ms, opts)
+    end
+  end
+
+  defp load_and_cache(volume_id, hour_path, key, loader, now_ms, ttl_ms, opts) do
+    case loader.() do
+      {:ok, index} = result ->
+        if valid_generation?(index) do
+          table = ensure_table()
+          drop_old_generations(table, volume_id, hour_path)
+          :ets.insert(table, {key, index, now_ms})
+          increment_counter(:full_write)
+          prune_if_over_size(table, now_ms, ttl_ms, max_size(opts))
+        end
+
+        result
+
+      other ->
+        other
     end
   end
 
@@ -557,6 +636,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
         prune_if_over_size(table, now_ms, ttl_ms, delta_max_size(opts))
 
       :skip ->
+        increment_counter(:delta_skip_old_generation)
         :ok
     end
   end
@@ -784,6 +864,44 @@ defmodule SesameDvr.Storage.HourIndexCache do
       :undefined -> 0
       table -> :ets.info(table, :size)
     end
+  end
+
+  defp table_memory_bytes(table_name) do
+    case :ets.whereis(table_name) do
+      :undefined -> 0
+      table -> (:ets.info(table, :memory) || 0) * :erlang.system_info(:wordsize)
+    end
+  end
+
+  defp stats_counters do
+    case :persistent_term.get(@stats_key, nil) do
+      nil ->
+        counters = new_counters()
+        :persistent_term.put(@stats_key, counters)
+        counters
+
+      counters ->
+        counters
+    end
+  end
+
+  defp new_counters do
+    :counters.new(@stats_counter_count, [:write_concurrency])
+  end
+
+  defp increment_counter(key, amount \\ 1)
+  defp increment_counter(_key, amount) when not is_integer(amount) or amount <= 0, do: :ok
+
+  defp increment_counter(key, amount) do
+    :counters.add(stats_counters(), counter_index(key), amount)
+  end
+
+  defp counter_value(key) do
+    :counters.get(stats_counters(), counter_index(key))
+  end
+
+  for {key, index} <- @stats_counters do
+    defp counter_index(unquote(key)), do: unquote(index)
   end
 
   defp cached_keys_with_inserted_at(table) do
