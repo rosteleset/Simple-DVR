@@ -1582,21 +1582,29 @@ defmodule SesameDvr.Storage.CameraIndex do
         {:ok, index}
 
       :error ->
-        index =
-          build(
-            volume,
-            camera_name,
-            opts
-            |> Keyword.put(:write, false)
-            |> Keyword.put(:read_only_indexes, true)
-          )
+        if rebuild_missing_camera_index?(opts) do
+          index =
+            build(
+              volume,
+              camera_name,
+              opts
+              |> Keyword.put(:write, false)
+              |> Keyword.put(:read_only_indexes, true)
+            )
 
-        if map_size(index.hours) == 0 do
-          :error
+          if map_size(index.hours) == 0 do
+            :error
+          else
+            {:ok, index}
+          end
         else
-          {:ok, index}
+          :error
         end
     end
+  end
+
+  defp rebuild_missing_camera_index?(opts) do
+    Keyword.get(opts, :rebuild_missing_camera_index, true) != false
   end
 
   defp storage_volumes(%Config{} = config, camera_name, opts) do
@@ -2563,15 +2571,15 @@ defmodule SesameDvr.Storage.CameraIndex do
       :camera_index_paths,
       camera_path,
       fn ->
+        entries = safe_ls(camera_path)
+
         term_paths =
-          camera_path
-          |> safe_ls()
+          entries
           |> Enum.map(&Path.join(camera_path, &1))
           |> Enum.filter(&camera_index_term_path?/1)
 
         cidx_paths =
-          camera_path
-          |> safe_ls()
+          entries
           |> Enum.map(&Path.join(camera_path, &1))
           |> Enum.filter(&camera_index_cidx_path?/1)
           |> Enum.map(&CameraIndexCidx.term_path_for_cidx_path/1)

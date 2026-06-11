@@ -426,6 +426,57 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "camera range reads can skip rebuilding missing camera indexes from hour dirs" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    hour_key = "2026/05/09/16"
+    unix_ms = 1_778_342_400_000
+    unix = div(unix_ms, 1_000)
+
+    hour_path = hour_path(volume.root, "cam1", hour_key)
+    config = config([volume])
+    status_snapshot = online_status([volume])
+
+    assert :ok =
+             HourIndex.save(
+               hour_path,
+               %{
+                 camera: "cam1",
+                 hour_key: hour_key,
+                 hour_path: hour_path,
+                 generation: 1,
+                 segments: [],
+                 summary: %{
+                   count: 1,
+                   bytes: 7,
+                   ranges: [%{from: unix, duration: 4}],
+                   from_unix_ms: unix_ms,
+                   to_unix_ms: unix_ms
+                 }
+               },
+               hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
+             )
+
+    refute File.exists?(CameraIndex.path(volume, "cam1"))
+
+    assert [] =
+             CameraIndex.ranges(config, "cam1",
+               status_snapshot: status_snapshot,
+               rebuild_missing_camera_index: false,
+               validate_loaded_placements: false,
+               validate_loaded_segments: false
+             )
+
+    assert [%{from: ^unix, duration: 4}] =
+             CameraIndex.ranges(config, "cam1",
+               status_snapshot: status_snapshot,
+               validate_loaded_placements: false,
+               validate_loaded_segments: false
+             )
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "ignores stale camera index placements without segment files" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}

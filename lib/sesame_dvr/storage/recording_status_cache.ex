@@ -296,6 +296,7 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
     |> Keyword.put(:use_volume_index, true)
     |> Keyword.put(:validate_loaded_placements, false)
     |> Keyword.put(:validate_loaded_segments, false)
+    |> Keyword.put(:rebuild_missing_camera_index, false)
     |> Keyword.put(:log_conflicts, false)
   end
 
