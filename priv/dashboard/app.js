@@ -1192,7 +1192,7 @@
     const previousByVolume = new Map(previousVolumes.map((row) => [row.volumeId, row]));
     const rows = classes
       .map((row) => nativeIoGatewayClassView(row, previousByClass.get(row.class), elapsedSecondsValue))
-      .sort((left, right) => nativeIoGatewayClassSortValue(right) - nativeIoGatewayClassSortValue(left));
+      .sort(nativeIoGatewayClassNameCompare);
     const allVolumeRows = volumes
       .map((row) => nativeIoGatewayVolumeView(row, previousByVolume.get(row.volumeId), elapsedSecondsValue))
       .sort((left, right) => nativeIoGatewayVolumeSortValue(right) - nativeIoGatewayVolumeSortValue(left));
@@ -1386,13 +1386,8 @@
     );
   }
 
-  function nativeIoGatewayClassSortValue(row) {
-    return (
-      numberOrZero(row.heldMsPerSecond) +
-      numberOrZero(row.waitMsPerSecond) +
-      numberOrZero(row.active) * 100 +
-      numberOrZero(row.queued)
-    );
+  function nativeIoGatewayClassNameCompare(left, right) {
+    return String(left && left.className || "").localeCompare(String(right && right.className || ""));
   }
 
   function nativeIoGatewayVolumeView(row, previous, elapsedSecondsValue) {
@@ -1401,7 +1396,7 @@
     const classes = Array.isArray(row.classes) ? row.classes : [];
     const classRows = classes
       .map((classRow) => nativeIoGatewayClassView(classRow, previousByClass.get(classRow.class), elapsedSecondsValue))
-      .sort((left, right) => nativeIoGatewayClassSortValue(right) - nativeIoGatewayClassSortValue(left));
+      .sort(nativeIoGatewayClassNameCompare);
 
     return {
       volumeId: row.volumeId,

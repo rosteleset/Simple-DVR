@@ -492,11 +492,18 @@ label {
 
 .native-io-gateway-class-table th,
 .native-io-gateway-class-table td {
+  overflow: hidden;
   vertical-align: top;
 }
 
 .native-io-gateway-class-table .gateway-bar-cell {
+  max-width: 100%;
   min-width: 0;
+}
+
+.native-io-gateway-class-table td:first-child,
+.native-io-gateway-class-table td:last-child {
+  text-overflow: ellipsis;
 }
 
 .table-shell {
