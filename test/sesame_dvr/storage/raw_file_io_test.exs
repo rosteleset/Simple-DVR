@@ -49,6 +49,31 @@ defmodule SesameDvr.Storage.RawFileIOTest do
     assert stats.totals.errors == 0
   end
 
+  test "records raw file error breakdown by operation reason and path class" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_raw_file_error_metrics_#{System.unique_integer([:positive])}"
+      )
+
+    path = Path.join([root, "segments", "cam1", "2026", "06", "10", "12", ".hour_index.term"])
+
+    on_exit(fn ->
+      File.rm_rf(root)
+    end)
+
+    assert {:error, :enoent} = RawFileIO.read(path)
+
+    stats = RawFileIO.stats()
+
+    assert %{
+             operation: "read",
+             reason: "enoent",
+             pathClass: "hour_index",
+             errors: 1
+           } in stats.errorBreakdown
+  end
+
   test "optional io lane records raw write and rename through disk scheduler" do
     name = Module.concat(__MODULE__, "Scheduler#{System.unique_integer([:positive])}")
     root = Path.join(System.tmp_dir!(), "sms_raw_file_io_#{System.unique_integer([:positive])}")

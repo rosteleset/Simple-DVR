@@ -642,6 +642,13 @@ defmodule SesameDvr.SystemMetrics do
         elapsed_seconds
       )
     end)
+    |> native_gateway_update(:errorBreakdown, [], fn rows ->
+      enrich_raw_file_io_error_rates(
+        rows,
+        raw_file_io_error_breakdown_by_key(native_gateway_get(previous, :errorBreakdown)),
+        elapsed_seconds
+      )
+    end)
     |> native_gateway_update(:totals, %{}, fn totals ->
       raw_file_io_counter_rates(
         totals,
@@ -672,6 +679,42 @@ defmodule SesameDvr.SystemMetrics do
 
   defp enrich_raw_file_io_operation_rates(operations, _previous_by_operation, _elapsed_seconds),
     do: operations
+
+  defp enrich_raw_file_io_error_rates(rows, previous_by_key, elapsed_seconds)
+       when is_list(rows) do
+    Enum.map(rows, fn
+      %{} = row ->
+        previous = Map.get(previous_by_key, raw_file_io_error_breakdown_key(row), %{})
+
+        maybe_put_rate(
+          row,
+          :errorsPerSecond,
+          native_gateway_counter_rate(row, previous, :errors, elapsed_seconds)
+        )
+
+      other ->
+        other
+    end)
+  end
+
+  defp enrich_raw_file_io_error_rates(rows, _previous_by_key, _elapsed_seconds), do: rows
+
+  defp raw_file_io_error_breakdown_by_key(rows) when is_list(rows) do
+    Map.new(rows, fn
+      %{} = row -> {raw_file_io_error_breakdown_key(row), row}
+      other -> {other, %{}}
+    end)
+  end
+
+  defp raw_file_io_error_breakdown_by_key(_rows), do: %{}
+
+  defp raw_file_io_error_breakdown_key(row) when is_map(row) do
+    {
+      native_gateway_get(row, :operation),
+      native_gateway_get(row, :reason),
+      native_gateway_get(row, :pathClass)
+    }
+  end
 
   defp raw_file_io_counter_rates(row, previous, elapsed_seconds) do
     calls_delta = native_gateway_counter_delta(row, previous, :calls)

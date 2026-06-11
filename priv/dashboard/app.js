@@ -173,6 +173,7 @@
     nativeIoGatewayVolumeTable: document.getElementById("native-io-gateway-volume-table"),
     rawFileIoSummary: document.getElementById("raw-file-io-summary"),
     rawFileIoOperationTable: document.getElementById("raw-file-io-operation-table"),
+    rawFileIoErrorTable: document.getElementById("raw-file-io-error-table"),
     ingestSummary: document.getElementById("ingest-summary"),
     ingestTable: document.getElementById("ingest-table"),
     networkTable: document.getElementById("network-table"),
@@ -1556,7 +1557,7 @@
   }
 
   function renderRawFileIO(snapshot) {
-    if (!els.rawFileIoSummary && !els.rawFileIoOperationTable) return;
+    if (!els.rawFileIoSummary && !els.rawFileIoOperationTable && !els.rawFileIoErrorTable) return;
 
     if (!snapshot || snapshot.status === "disabled") {
       if (els.rawFileIoSummary) {
@@ -1565,6 +1566,7 @@
         ]);
       }
       renderRawFileIORows([]);
+      renderRawFileIOErrorRows([]);
       return;
     }
 
@@ -1575,12 +1577,22 @@
         ]);
       }
       renderRawFileIORows([]);
+      renderRawFileIOErrorRows([]);
       return;
     }
 
     const rows = Array.isArray(snapshot.operations)
       ? [...snapshot.operations].sort((left, right) =>
           String(left.operation || "").localeCompare(String(right.operation || ""))
+        )
+      : [];
+    const errorRows = Array.isArray(snapshot.errorBreakdown)
+      ? [...snapshot.errorBreakdown].sort((left, right) =>
+          (numberOrZero(right.errorsPerSecond) - numberOrZero(left.errorsPerSecond)) ||
+          (numberOrZero(right.errors) - numberOrZero(left.errors)) ||
+          String(left.operation || "").localeCompare(String(right.operation || "")) ||
+          String(left.pathClass || "").localeCompare(String(right.pathClass || "")) ||
+          String(left.reason || "").localeCompare(String(right.reason || ""))
         )
       : [];
     const totals = snapshot.totals || {};
@@ -1616,6 +1628,7 @@
     }
 
     renderRawFileIORows(rows);
+    renderRawFileIOErrorRows(errorRows);
   }
 
   function renderRawFileIORows(rows) {
@@ -1639,6 +1652,26 @@
       appendCell(tr, `${formatRate(row.bytesPerSecond)} · total ${formatBytes(row.bytes)}`);
       appendCell(tr, `${formatNumber(row.itemsPerSecond)} /s · total ${formatCount(row.items)}`);
       appendCell(tr, `${formatCount(row.ok)} / ${formatCount(row.errors)}`);
+      tbody.appendChild(tr);
+    });
+  }
+
+  function renderRawFileIOErrorRows(rows) {
+    const tbody = els.rawFileIoErrorTable;
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      emptyRow(tbody, 4, tr("noData", "Нет данных"));
+      return;
+    }
+
+    rows.forEach((row) => {
+      const tr = document.createElement("tr");
+      appendCell(tr, row.operation || "-");
+      appendCell(tr, row.reason || "-");
+      appendCell(tr, row.pathClass || "-");
+      appendCell(tr, `${formatNumber(row.errorsPerSecond)} /s · total ${formatCount(row.errors)}`);
       tbody.appendChild(tr);
     });
   }
