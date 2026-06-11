@@ -467,6 +467,38 @@ label {
   font-size: 12px;
 }
 
+.native-io-gateway-class-table {
+  table-layout: fixed;
+  min-width: 1180px;
+}
+
+.native-io-gateway-class-table .native-io-class-col {
+  width: 11%;
+}
+
+.native-io-gateway-class-table .native-io-active-col,
+.native-io-gateway-class-table .native-io-inflight-col,
+.native-io-gateway-class-table .native-io-wait-col {
+  width: 15%;
+}
+
+.native-io-gateway-class-table .native-io-held-col {
+  width: 38%;
+}
+
+.native-io-gateway-class-table .native-io-blocks-col {
+  width: 6%;
+}
+
+.native-io-gateway-class-table th,
+.native-io-gateway-class-table td {
+  vertical-align: top;
+}
+
+.native-io-gateway-class-table .gateway-bar-cell {
+  min-width: 0;
+}
+
 .table-shell {
   overflow: auto;
   border: 1px solid var(--line);
