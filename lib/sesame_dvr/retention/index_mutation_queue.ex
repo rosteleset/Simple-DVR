@@ -359,10 +359,37 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   defp coalesce_upserts(upserts) do
     upserts
     |> Enum.reduce(%{}, fn upsert, acc ->
-      Map.put(acc, {upsert.camera, upsert.hour_key, upsert.hour_path}, upsert)
+      Map.update(
+        acc,
+        {upsert.camera, upsert.hour_key, upsert.hour_path},
+        upsert,
+        &newer_upsert(&1, upsert)
+      )
     end)
     |> Map.values()
   end
+
+  defp newer_upsert(existing, incoming) do
+    case {upsert_generation(existing), upsert_generation(incoming)} do
+      {existing_generation, incoming_generation}
+      when is_integer(existing_generation) and is_integer(incoming_generation) ->
+        if incoming_generation >= existing_generation, do: incoming, else: existing
+
+      {existing_generation, nil} when is_integer(existing_generation) ->
+        existing
+
+      {nil, incoming_generation} when is_integer(incoming_generation) ->
+        incoming
+
+      _other ->
+        incoming
+    end
+  end
+
+  defp upsert_generation(%{hour_index: %{generation: generation}}) when is_integer(generation),
+    do: generation
+
+  defp upsert_generation(_upsert), do: nil
 
   defp mutation_key(%{volume: %Volume{} = volume, camera: camera}) do
     {volume.id, volume.root, camera}
