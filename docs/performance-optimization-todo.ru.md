@@ -563,8 +563,22 @@ systemctl is-active irqbalance
      write latency, recording_status correctness.
   7. [x] Добавить runtime/env controls для safe rollout:
      `SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_ENABLED`,
-     `SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_RETENTION_HOURS`,
-     `SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_SAFETY_HOURS`.
+     `SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_SAFETY_HOURS`. Capacity horizon
+     `.cidx` берётся из `retentionDays` конкретной камеры.
+  8. [x] Включить `.cidx` по умолчанию:
+     `storage_camera_index_cidx_enabled` теперь имеет default `true` и в
+     `CameraIndex`, и в Runtime tuning/UI. Env
+     `SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_ENABLED=0` остаётся rollback-switch
+     для отключения формата без изменения кода.
+- Осталось не закрыто по `CameraIndex .cidx`:
+  - [ ] реализовать durable delete intents для resize/depth-shrink case.
+    Сейчас это зафиксировано как design contract выше, но кода
+    `.retention_delete_intents/<camera>/<hour>.term` ещё нет. Пока глубина
+    архива не меняется, hot path `.cidx` работает без этого механизма.
+  - [ ] после default-on rollout на production проверить, что
+    `cameraIndexCidx.rewrite` быстро уходит в ноль после первичной миграции,
+    `patch` становится основным путём, а `fallbackRewriteCount`,
+    `corruptCount` и `collisionCount` остаются нулевыми.
 
 План H.265/HEVC WebRTC:
 

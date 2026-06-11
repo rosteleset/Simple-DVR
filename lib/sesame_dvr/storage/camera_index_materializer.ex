@@ -889,12 +889,14 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     last_key = :"#{prefix}_last_ms"
     max_key = :"#{prefix}_max_ms"
     total_key = :"#{prefix}_ms_total"
-    elapsed_ms = Map.get(stats, last_key, 0)
+    last_ms = Map.get(stats, last_key, 0)
+    max_ms = Map.get(stats, max_key, last_ms)
+    total_ms = Map.get(stats, total_key, last_ms)
 
     state
-    |> Map.put(last_key, elapsed_ms)
-    |> Map.update!(max_key, &max(&1, elapsed_ms))
-    |> Map.update!(total_key, &(&1 + elapsed_ms))
+    |> Map.put(last_key, last_ms)
+    |> Map.update!(max_key, &max(&1, max_ms))
+    |> Map.update!(total_key, &(&1 + total_ms))
   end
 
   defp record_slice_stats(state, size, remaining, cursor, cursor_window, age_stats) do
@@ -940,7 +942,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp merge_apply_stats(left, right) do
-    %{
+    stats = %{
       materialized_cameras: sum_stat(left, right, :materialized_cameras),
       enqueued_volume_cameras: sum_stat(left, right, :enqueued_volume_cameras),
       upserted_hours: sum_stat(left, right, :upserted_hours),
@@ -956,18 +958,46 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       camera_index_apply_last_ms: Map.get(right, :camera_index_apply_last_ms, 0),
       camera_index_apply_ms_samples:
         List.wrap(Map.get(left, :camera_index_apply_ms_samples, [])) ++
-          List.wrap(Map.get(right, :camera_index_apply_ms_samples, [])),
-      camera_index_load_last_ms: Map.get(right, :camera_index_load_last_ms, 0),
-      camera_index_build_last_ms: Map.get(right, :camera_index_build_last_ms, 0),
-      camera_index_encode_last_ms: Map.get(right, :camera_index_encode_last_ms, 0),
-      camera_index_write_last_ms: Map.get(right, :camera_index_write_last_ms, 0),
-      camera_index_rename_last_ms: Map.get(right, :camera_index_rename_last_ms, 0),
-      camera_index_cache_last_ms: Map.get(right, :camera_index_cache_last_ms, 0)
+          List.wrap(Map.get(right, :camera_index_apply_ms_samples, []))
     }
+
+    [
+      :camera_index_load,
+      :camera_index_build,
+      :camera_index_encode,
+      :camera_index_write,
+      :camera_index_rename,
+      :camera_index_cache
+    ]
+    |> Enum.reduce(stats, &merge_timing_stat(&2, left, right, &1))
   end
 
   defp sum_stat(left, right, key), do: Map.get(left, key, 0) + Map.get(right, key, 0)
   defp max_stat(left, right, key), do: max(Map.get(left, key, 0), Map.get(right, key, 0))
+
+  defp merge_timing_stat(acc, left, right, prefix) do
+    last_key = :"#{prefix}_last_ms"
+    max_key = :"#{prefix}_max_ms"
+    total_key = :"#{prefix}_ms_total"
+    right_last = Map.get(right, last_key, 0)
+
+    acc
+    |> Map.put(last_key, right_last)
+    |> Map.put(
+      max_key,
+      max(timing_max(left, max_key, last_key), timing_max(right, max_key, last_key))
+    )
+    |> Map.put(
+      total_key,
+      timing_total(left, total_key, last_key) + timing_total(right, total_key, last_key)
+    )
+  end
+
+  defp timing_max(stats, max_key, last_key) when is_map(stats),
+    do: Map.get(stats, max_key, Map.get(stats, last_key, 0))
+
+  defp timing_total(stats, total_key, last_key) when is_map(stats),
+    do: Map.get(stats, total_key, Map.get(stats, last_key, 0))
 
   defp percentile_ms([], _percent), do: 0
 

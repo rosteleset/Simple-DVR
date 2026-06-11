@@ -2435,6 +2435,7 @@
     return [
       cameraIndexCidxOpText("rewrite", stats.rewrite),
       cameraIndexCidxOpText("patch", stats.patch),
+      cameraIndexCidxPatchPhasesText(stats.patchPhases),
       cameraIndexCidxOpText("load", stats.load),
       stats.fallbackRewriteCount != null ? `fallback rewrites ${formatCount(stats.fallbackRewriteCount)}` : null,
       stats.collisionCount != null ? `collisions ${formatCount(stats.collisionCount)}` : null,
@@ -2453,6 +2454,31 @@
       op.avgMs != null ? `avg ${formatMs(op.avgMs)}` : null,
       op.maxMs != null ? `max ${formatMs(op.maxMs)}` : null,
       bytes > 0 ? formatBytes(bytes) : null
+    ].filter(Boolean).join(" ");
+  }
+
+  function cameraIndexCidxPatchPhasesText(phases) {
+    if (!phases) return null;
+
+    const parts = [
+      cameraIndexCidxPhaseText("read", phases.readHeader),
+      cameraIndexCidxPhaseText("decode", phases.decodeTable),
+      cameraIndexCidxPhaseText("encode", phases.encode),
+      cameraIndexCidxPhaseText("pwrite", phases.pwrite)
+    ].filter(Boolean);
+
+    return parts.length ? `patch phases ${parts.join(" · ")}` : null;
+  }
+
+  function cameraIndexCidxPhaseText(label, op) {
+    if (!op) return null;
+    const count = numberOrNull(op.count) || 0;
+    if (count === 0) return null;
+
+    return [
+      label,
+      op.avgMs != null ? `avg ${formatMs(op.avgMs)}` : null,
+      op.maxMs != null ? `max ${formatMs(op.maxMs)}` : null
     ].filter(Boolean).join(" ");
   }
 

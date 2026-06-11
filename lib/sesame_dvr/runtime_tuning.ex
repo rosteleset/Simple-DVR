@@ -996,14 +996,6 @@ defmodule SesameDvr.RuntimeTuning do
       apply: :app_env
     },
     %{
-      key: "storage_camera_index_cidx_retention_hours",
-      label: "CameraIndex cidx retention hours",
-      type: :integer,
-      min: 1,
-      default: 72,
-      apply: :app_env
-    },
-    %{
       key: "storage_camera_index_cidx_safety_hours",
       label: "CameraIndex cidx safety hours",
       type: :integer,
@@ -1266,10 +1258,8 @@ defmodule SesameDvr.RuntimeTuning do
       "Приблизительный memory budget CameraIndex cache. При превышении старые entries удаляются.",
     "cameraIndexCidx.storage_camera_index_cidx_enabled" =>
       "Включает durable fixed-slot .cidx формат для CameraIndex: save/rebuild делает full layout, materializer патчит измененные HourSummary blocks.",
-    "cameraIndexCidx.storage_camera_index_cidx_retention_hours" =>
-      "Базовый retention horizon для capacity нового .cidx файла. При изменении capacity существующий индекс будет переписан целиком.",
     "cameraIndexCidx.storage_camera_index_cidx_safety_hours" =>
-      "Дополнительный запас fixed slots поверх retention horizon, чтобы hot path реже попадал в controlled full rewrite.",
+      "Дополнительный запас fixed slots поверх retention конкретной камеры, чтобы hot path реже попадал в controlled full rewrite.",
     "hourIndexCache.storage_hour_index_cache_ttl_ms" =>
       "TTL shared HourIndex latest/delta cache. Больше TTL снижает риск fallback-чтений HourIndex с диска между catalog/materializer стадиями.",
     "hourIndexCache.storage_hour_index_cache_max_size" =>

@@ -56,6 +56,12 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     %{
       rewrite: metric_op_stats(table, :rewrite),
       patch: metric_op_stats(table, :patch),
+      patchPhases: %{
+        readHeader: metric_op_stats(table, :patch_read_header),
+        decodeTable: metric_op_stats(table, :patch_decode_table),
+        encode: metric_op_stats(table, :patch_encode),
+        pwrite: metric_op_stats(table, :patch_pwrite)
+      },
       load: metric_op_stats(table, :load),
       fallbackRewriteCount: metric_value(table, :fallback_rewrite_count),
       corruptCount: metric_value(table, :corrupt_count),
@@ -112,15 +118,18 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
       case prepare_patch(path, index, changed_hour_keys, opts) do
         {:ok, writes, patched_blocks, encoded_index} ->
           encode_ms = us_to_ms(elapsed_us(started_us))
+
+          bytes =
+            Enum.reduce(writes, 0, fn {_offset, payload}, acc -> acc + byte_size(payload) end)
+
           write_started_us = System.monotonic_time(:microsecond)
 
           case RawFileIO.pwrite(path, writes, opts) do
             :ok ->
-              write_ms = us_to_ms(elapsed_us(write_started_us))
+              write_us = elapsed_us(write_started_us)
+              write_ms = us_to_ms(write_us)
 
-              bytes =
-                Enum.reduce(writes, 0, fn {_offset, payload}, acc -> acc + byte_size(payload) end)
-
+              metric_record(:patch_pwrite, bytes, write_us)
               metric_record(:patch, bytes, elapsed_us(started_us))
 
               {:ok,
@@ -202,15 +211,17 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
              opts
            ) do
         {:ok, writes, result} ->
+          bytes =
+            Enum.reduce(writes, 0, fn {_offset, payload}, acc -> acc + byte_size(payload) end)
+
           write_started_us = System.monotonic_time(:microsecond)
 
           case RawFileIO.pwrite(path, writes, opts) do
             :ok ->
-              write_ms = us_to_ms(elapsed_us(write_started_us))
+              write_us = elapsed_us(write_started_us)
+              write_ms = us_to_ms(write_us)
 
-              bytes =
-                Enum.reduce(writes, 0, fn {_offset, payload}, acc -> acc + byte_size(payload) end)
-
+              metric_record(:patch_pwrite, bytes, write_us)
               metric_record(:patch, bytes, elapsed_us(started_us))
 
               {:ok, %{result | bytes: bytes, write_ms: write_ms}}
@@ -400,9 +411,17 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   end
 
   defp prepare_patch(path, index, changed_hour_keys, opts) do
+    read_started_us = System.monotonic_time(:microsecond)
+
     with {:ok, body} <- RawFileIO.read(path),
+         read_us <- elapsed_us(read_started_us),
+         :ok <- metric_record(:patch_read_header, byte_size(body), read_us),
+         decode_started_us <- System.monotonic_time(:microsecond),
          {:ok, header} <- decode_header(body),
          {:ok, table_entries} <- decode_table(header.table),
+         decode_us <- elapsed_us(decode_started_us),
+         :ok <- metric_record(:patch_decode_table, 0, decode_us),
+         encode_started_us <- System.monotonic_time(:microsecond),
          {:ok, table_entries, blocks, patched_blocks} <-
            patch_table_entries(table_entries, index, changed_hour_keys) do
       index =
@@ -427,6 +446,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
 
       writes = block_writes ++ [{header_offset(header.slot), encoded_header}]
       encoded_index = drop_nil_values(index)
+      metric_record(:patch_encode, 0, elapsed_us(encode_started_us))
       {:ok, writes, patched_blocks, encoded_index}
     else
       _other ->
@@ -447,10 +467,15 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     read_started_us = System.monotonic_time(:microsecond)
 
     with {:ok, body} <- read_header_slots(path),
-         read_ms <- us_to_ms(elapsed_us(read_started_us)),
-         encode_started_us <- System.monotonic_time(:microsecond),
+         read_us <- elapsed_us(read_started_us),
+         read_ms <- us_to_ms(read_us),
+         :ok <- metric_record(:patch_read_header, byte_size(body), read_us),
+         decode_started_us <- System.monotonic_time(:microsecond),
          {:ok, header} <- decode_header(body),
          {:ok, table_entries} <- decode_table(header.table),
+         decode_us <- elapsed_us(decode_started_us),
+         :ok <- metric_record(:patch_decode_table, 0, decode_us),
+         encode_started_us <- System.monotonic_time(:microsecond),
          {:ok, table_entries, blocks, patch_stats} <-
            patch_table_entries_from_changes(
              table_entries,
@@ -482,8 +507,10 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
         end)
 
       writes = block_writes ++ [{header_offset(header.slot), encoded_header}]
-      encode_ms = us_to_ms(elapsed_us(encode_started_us))
+      encode_us = elapsed_us(encode_started_us)
+      encode_ms = us_to_ms(encode_us)
       summary = summary_from_header(header, camera)
+      metric_record(:patch_encode, 0, encode_us)
 
       {:ok, writes,
        %{
@@ -1238,13 +1265,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
 
   defp retention_hours(opts) do
     opts
-    |> Keyword.get_lazy(:camera_index_cidx_retention_hours, fn ->
-      SesameDvr.RuntimeEnv.app_env_int(
-        :storage_camera_index_cidx_retention_hours,
-        @default_retention_hours,
-        1
-      )
-    end)
+    |> Keyword.get(:camera_index_cidx_retention_hours, @default_retention_hours)
     |> integer_value(@default_retention_hours)
     |> max(1)
   end

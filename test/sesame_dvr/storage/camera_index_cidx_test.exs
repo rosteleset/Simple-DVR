@@ -57,6 +57,30 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "uses explicit retention hours only as a low-level cidx capacity override" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    camera = "cam1"
+    writer_id = "writer-a"
+
+    index = camera_index(volume, camera, writer_id, ["2026/05/09/12", "2026/05/09/13"])
+
+    assert {:ok, _saved} =
+             CameraIndex.save(volume, camera, index,
+               writer_id: writer_id,
+               camera_index_cidx_enabled: true,
+               camera_index_cidx_retention_hours: 12,
+               camera_index_cidx_safety_hours: 2
+             )
+
+    term_path = CameraIndex.path(volume, camera, writer_id: writer_id)
+    cidx_path = CameraIndexCidx.path_for_term_path(term_path)
+
+    assert File.stat!(cidx_path).size == 65_536 * 2 + 14 * 1_024
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "loads camera summary from cidx header without materializing hours" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: root}
@@ -303,8 +327,17 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     assert stats.camera_summary.segment_count == 35
     assert stats.camera_index_write_bytes > 0
 
-    assert %{patch: %{count: 1}, load: %{count: 0}, rewrite: %{count: 0}} =
-             CameraIndexCidx.stats()
+    assert %{
+             patch: %{count: 1},
+             patchPhases: %{
+               readHeader: %{count: 1},
+               decodeTable: %{count: 1},
+               encode: %{count: 1},
+               pwrite: %{count: 1}
+             },
+             load: %{count: 0},
+             rewrite: %{count: 0}
+           } = CameraIndexCidx.stats()
 
     CameraIndexCache.clear()
 

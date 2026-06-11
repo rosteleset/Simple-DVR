@@ -81,7 +81,12 @@ defmodule SesameDvr.Storage.CameraIndex do
       |> Map.put_new(:updated_at_unix, System.system_time(:second))
 
     if cidx_enabled?(opts) do
-      save_cidx_with_stats(volume, camera_name, index, opts)
+      save_cidx_with_stats(
+        volume,
+        camera_name,
+        index,
+        opts_with_camera_cidx_retention(camera_name, opts)
+      )
     else
       save_term_with_stats(volume, camera_name, index, opts)
     end
@@ -176,12 +181,42 @@ defmodule SesameDvr.Storage.CameraIndex do
     :exit, _reason -> :ok
   end
 
+  defp opts_with_camera_cidx_retention(camera_name, opts) when is_binary(camera_name) do
+    if Keyword.has_key?(opts, :camera_index_cidx_retention_hours) do
+      opts
+    else
+      case camera_cidx_retention_hours(camera_name) do
+        hours when is_integer(hours) and hours > 0 ->
+          Keyword.put(opts, :camera_index_cidx_retention_hours, hours)
+
+        _other ->
+          opts
+      end
+    end
+  end
+
+  defp camera_cidx_retention_hours(camera_name) when is_binary(camera_name) do
+    with {:ok, %Config.Camera{retention_days: retention_days}} <-
+           Config.Store.fetch_camera(camera_name),
+         days when is_number(days) and days > 0 <-
+           Config.RetentionDuration.to_days(retention_days) do
+      retention_hours = days * 24
+      retention_hours |> :math.ceil() |> trunc() |> max(1)
+    else
+      _other -> nil
+    end
+  catch
+    :exit, _reason -> nil
+  end
+
   defp persist_camera_index_with_stats(volume, camera_name, index, opts, changed_hour_keys) do
     writer_id = writer_id(volume, opts)
     index_path = path(volume, camera_name, writer_id: writer_id)
     cidx_path = CameraIndexCidx.path_for_term_path(index_path)
 
     if cidx_enabled?(opts) and RawFileIO.regular?(cidx_path) do
+      opts = opts_with_camera_cidx_retention(camera_name, opts)
+
       case CameraIndexCidx.patch_hours(cidx_path, index, changed_hour_keys, opts) do
         {:ok,
          %{
@@ -1101,6 +1136,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     cidx_path = CameraIndexCidx.path_for_term_path(index_path)
 
     if cidx_enabled?(opts) and RawFileIO.regular?(cidx_path) do
+      opts = opts_with_camera_cidx_retention(camera_name, opts)
       started_ms = monotonic_ms()
 
       case CameraIndexCidx.patch_hour_changes(
