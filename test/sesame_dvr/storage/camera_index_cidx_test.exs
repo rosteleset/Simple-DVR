@@ -253,6 +253,75 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "fast patches materializer hour changes without loading full cidx" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    camera = "cam1"
+    writer_id = "writer-a"
+
+    index = camera_index(volume, camera, writer_id, ["2026/05/09/12", "2026/05/09/13"])
+
+    assert {:ok, _saved} =
+             CameraIndex.save(volume, camera, index,
+               writer_id: writer_id,
+               camera_index_cidx_enabled: true
+             )
+
+    CameraIndexCidx.reset_metrics()
+
+    updated_hour =
+      hour_index(camera, "2026/05/09/13", 42,
+        count: 25,
+        bytes: 2_500,
+        duration: 20
+      )
+
+    assert {:ok, patched, stats} =
+             CameraIndex.apply_hour_changes_fast_with_stats(
+               volume,
+               camera,
+               [],
+               [
+                 %{
+                   camera: camera,
+                   hour_key: "2026/05/09/13",
+                   hour_path: Path.join([root, "segments", camera, "2026", "05", "09", "13"]),
+                   hour_index: updated_hour
+                 }
+               ],
+               writer_id: writer_id,
+               camera_index_cidx_enabled: true,
+               load_writer_only: true,
+               validate_loaded_placements: false
+             )
+
+    assert patched.hours == %{}
+    assert patched.segment_count == 35
+    assert patched.bytes == 3_500
+    assert stats.updated_hours == 1
+    assert stats.added_hours == 0
+    assert stats.camera_summary.segment_count == 35
+    assert stats.camera_index_write_bytes > 0
+
+    assert %{patch: %{count: 1}, load: %{count: 0}, rewrite: %{count: 0}} =
+             CameraIndexCidx.stats()
+
+    CameraIndexCache.clear()
+
+    assert {:ok, loaded} =
+             CameraIndex.load(volume, camera,
+               writer_id: writer_id,
+               load_writer_only: true,
+               validate_loaded_placements: false
+             )
+
+    assert [%{segment_count: 25, bytes: 2_500, generation: 42}] = loaded.hours["2026/05/09/13"]
+    assert loaded.segment_count == 35
+    assert loaded.bytes == 3_500
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "patches deleted hours as tombstones in existing cidx" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: root}

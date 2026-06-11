@@ -1061,7 +1061,7 @@
             )
           ],
           [
-            "Changed hour cache",
+            "Changed hour lookup",
             retentionCatalogCacheBucketText(
               catalogCache,
               previousCatalogCache,
@@ -1071,7 +1071,7 @@
             )
           ],
           ["Full CameraIndex load", retentionCatalogCacheLoadText(catalogCache)],
-          ["Cache size", retentionCatalogCacheSizeText(catalogCache)],
+          ["Live cache size", retentionCatalogCacheSizeText(catalogCache)],
           ["Prune", retentionCatalogCachePruneText(catalogCache)]
         ]
       ),
@@ -2583,7 +2583,7 @@
       bucket === "hours" && stats.empty != null ? `${formatCount(stats.empty)} no changes` : null,
       stats.expired != null ? `${formatCount(stats.expired)} expired` : null,
       bucket === "hours" && stats.entriesHit != null
-        ? `${formatCount(stats.entriesHit)} hour entries`
+        ? `${formatCount(stats.entriesHit)} served hour entries total`
         : null,
       stats.lookups != null ? `${formatCount(stats.lookups)} lookups` : null,
       hitsPerMinute != null ? `hits ${formatPerMinute(hitsPerMinute)}` : null,
@@ -2611,12 +2611,12 @@
     if (!cache) return "-";
     return [
       formatBytes(cache.memoryBytes),
-      `${formatCount(cache.entries)} entries`,
-      `${formatCount(cache.changedHourEntries ?? cache.hourEntries)} changed-hour groups`,
+      `${formatCount(cache.entries)} live ETS entries`,
+      `${formatCount(cache.changedHourEntries ?? cache.hourEntries)} live changed-hour groups`,
+      `${formatCount(cache.cameraEntries)} live camera worksets`,
       cache.legacyHourEntries ? `${formatCount(cache.legacyHourEntries)} legacy-hour` : null,
-      `${formatCount(cache.cameraEntries)} legacy-camera`,
-      `${formatCount(cache.knownCameraEntries)} known`,
-      `${formatCount(cache.deletedHoursEntries)} deleted-hours`
+      `${formatCount(cache.knownCameraEntries)} known camera summaries`,
+      `${formatCount(cache.deletedHoursEntries)} deleted-hour groups`
     ].filter(Boolean).join(" · ");
   }
 

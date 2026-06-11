@@ -436,6 +436,46 @@ defmodule SesameDvr.Storage.CameraIndex do
     end
   end
 
+  def apply_hour_changes_fast_with_stats(
+        %Volume{} = volume,
+        camera_name,
+        deleted_hour_keys,
+        updates,
+        opts \\ []
+      )
+      when is_binary(camera_name) and is_list(updates) do
+    deleted_hour_keys = hour_key_set(deleted_hour_keys)
+
+    updates =
+      updates
+      |> normalize_hour_updates()
+      |> Enum.filter(&(&1.camera == camera_name))
+
+    if MapSet.size(deleted_hour_keys) == 0 and updates == [] do
+      apply_hour_changes_with_stats(volume, camera_name, deleted_hour_keys, updates, opts)
+    else
+      case apply_camera_hour_changes_cidx_fast_with_stats(
+             volume,
+             camera_name,
+             deleted_hour_keys,
+             updates,
+             opts
+           ) do
+        {:ok, _index, _stats} = ok ->
+          ok
+
+        :error ->
+          apply_camera_hour_changes_with_stats(
+            volume,
+            camera_name,
+            deleted_hour_keys,
+            updates,
+            opts
+          )
+      end
+    end
+  end
+
   def delete_hours(%Volume{} = volume, camera_name, hour_keys, opts \\ [])
       when is_binary(camera_name) and is_list(hour_keys) do
     hour_key_set = hour_keys |> Enum.filter(&is_binary/1) |> MapSet.new()
@@ -1046,6 +1086,65 @@ defmodule SesameDvr.Storage.CameraIndex do
 
       :error ->
         :error
+    end
+  end
+
+  defp apply_camera_hour_changes_cidx_fast_with_stats(
+         %Volume{} = volume,
+         camera_name,
+         deleted_hour_keys,
+         updates,
+         opts
+       ) do
+    writer_id = writer_id(volume, opts)
+    index_path = path(volume, camera_name, writer_id: writer_id)
+    cidx_path = CameraIndexCidx.path_for_term_path(index_path)
+
+    if cidx_enabled?(opts) and RawFileIO.regular?(cidx_path) do
+      started_ms = monotonic_ms()
+
+      case CameraIndexCidx.patch_hour_changes(
+             cidx_path,
+             volume.id,
+             camera_name,
+             writer_id,
+             deleted_hour_keys,
+             updates,
+             opts
+           ) do
+        {:ok, result} ->
+          {:ok, cache_ms} =
+            timed_ok(fn ->
+              CameraIndexCache.invalidate(index_path)
+              CameraIndexCache.invalidate_dir(Path.dirname(index_path))
+              RecordingStatusCache.mark_dirty(camera_name)
+              :ok
+            end)
+
+          stats =
+            %{
+              added_hours: Map.get(result, :added_hours, 0),
+              updated_hours: Map.get(result, :updated_hours, 0),
+              upserted_hours: Map.get(result, :upserted_hours, 0),
+              deleted_hours: MapSet.size(deleted_hour_keys),
+              camera_index_load_last_ms: Map.get(result, :read_ms, 0),
+              camera_index_compact_last_ms: 0,
+              camera_index_build_last_ms: 0,
+              camera_index_encode_last_ms: Map.get(result, :encode_ms, 0),
+              camera_index_write_last_ms: Map.get(result, :write_ms, 0),
+              camera_index_rename_last_ms: 0,
+              camera_index_cache_last_ms: cache_ms,
+              camera_index_write_bytes: Map.get(result, :bytes, 0),
+              camera_summary: Map.get(result, :summary)
+            }
+
+          {:ok, Map.fetch!(result, :index), stats |> put_upsert_timing(started_ms)}
+
+        _other ->
+          :error
+      end
+    else
+      :error
     end
   end
 
