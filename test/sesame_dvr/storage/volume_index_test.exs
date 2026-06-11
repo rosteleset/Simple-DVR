@@ -95,36 +95,25 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
     write_segment(volume.root, camera, hour_key, first_ms)
     write_segment(volume.root, camera, hour_key, second_ms)
 
-    assert {:ok, %{segment_count: 2}} =
-             CameraIndex.rebuild(volume, camera, hour_index_hidx_enabled: false)
+    assert {:ok, %{segment_count: 2}} = CameraIndex.rebuild(volume, camera)
 
     hour_path = Path.join([volume.root, "segments", camera | String.split(hour_key, "/")])
-    index_path = HourIndex.path(hour_path, hour_index_writer_id: writer_id)
+    index_path = HourIndex.hidx_path(hour_path, hour_index_writer_id: writer_id)
     payload = File.read!(index_path)
-    magic = <<"SESAME_DVR_HOUR_INDEX_V2", 0>>
-    magic_bytes = byte_size(magic)
-
-    <<^magic::binary-size(magic_bytes), header_bytes::unsigned-big-integer-size(32),
-      _rest::binary>> = payload
-
-    File.write!(index_path, binary_part(payload, 0, magic_bytes + 4 + header_bytes))
-    File.rm(HourIndex.hidx_path(hour_path, hour_index_writer_id: writer_id))
+    File.write!(index_path, binary_part(payload, 0, 8_192))
 
     assert {:ok, %{summary: %{count: 2}}} =
              HourIndex.load_summary(hour_path,
                hour_index_writer_id: writer_id,
-               hour_index_hidx_enabled: false,
                load_writer_only: true
              )
 
     assert HourIndex.load(hour_path,
              hour_index_writer_id: writer_id,
-             hour_index_hidx_enabled: false,
              load_writer_only: true
            ) == :error
 
-    assert {:ok, %{segment_count: 2}} =
-             CameraIndex.rebuild(volume, camera, hour_index_hidx_enabled: false)
+    assert {:ok, %{segment_count: 2}} = CameraIndex.rebuild(volume, camera)
 
     on_exit(fn ->
       CameraIndexCache.clear()
@@ -227,8 +216,7 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
     second_path = write_segment(volume.root, camera, hour_key, second_ms)
     hour_path = Path.dirname(first_path)
 
-    assert {:ok, %{segment_count: 2}} =
-             CameraIndex.rebuild(volume, camera, hour_index_hidx_enabled: false)
+    assert {:ok, %{segment_count: 2}} = CameraIndex.rebuild(volume, camera)
 
     assert {:ok, hour_index} =
              HourIndex.load(hour_path,
@@ -248,7 +236,6 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
     assert :ok =
              HourIndex.save(hour_path, stale_hour_index,
                hour_index_writer_id: writer_id,
-               hour_index_hidx_enabled: false,
                load_writer_only: true
              )
 
@@ -259,7 +246,6 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
 
     assert {:ok, rebuilt} =
              CameraIndex.rebuild(volume, camera,
-               hour_index_hidx_enabled: false,
                prefer_existing_hour_indexes: true,
                strict_existing_hour_indexes: true,
                repair_existing_hour_index_summaries: true
@@ -273,7 +259,6 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
     assert {:ok, repaired_hour} =
              HourIndex.load_summary(hour_path,
                hour_index_writer_id: writer_id,
-               hour_index_hidx_enabled: false,
                load_writer_only: true
              )
 

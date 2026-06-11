@@ -12,7 +12,6 @@ defmodule SesameDvr.Storage.CameraIndex do
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.IndexNaming
-  alias SesameDvr.Storage.IndexWriteBudget
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.RecordingStatusCache
   alias SesameDvr.Storage.VolumeIndex
@@ -115,55 +114,12 @@ defmodule SesameDvr.Storage.CameraIndex do
       |> Map.put(:camera, camera_name)
       |> Map.put_new(:updated_at_unix, System.system_time(:second))
 
-    if cidx_enabled?(opts) do
-      save_cidx_with_stats(
-        volume,
-        camera_name,
-        index,
-        opts_with_camera_cidx_retention(camera_name, opts)
-      )
-    else
-      save_term_with_stats(volume, camera_name, index, opts)
-    end
-  end
-
-  defp save_term_with_stats(%Volume{} = volume, camera_name, index, opts) do
-    writer_id = writer_id(volume, opts)
-    index_path = path(volume, camera_name, writer_id: writer_id)
-    tmp_path = RawFileIO.tmp_path(index_path)
-
-    encode_started_ms = monotonic_ms()
-    payload = encode(index, Keyword.get(opts, :compression_level, 6))
-    encode_ms = elapsed_ms(encode_started_ms)
-
-    with :ok <- IndexWriteBudget.charge(opts, :camera_index, byte_size(payload)),
-         {:ok, write_ms} <-
-           timed_ok(fn -> write_tmp_index(index_path, tmp_path, payload, opts) end),
-         {:ok, rename_ms} <- timed_ok(fn -> RawFileIO.rename(tmp_path, index_path, opts) end),
-         {:ok, cache_ms} <-
-           timed_ok(fn ->
-             with :ok <- maybe_clear_reader_cache(opts) do
-               CameraIndexCache.put(index_path, {:ok, index}, opts)
-               CameraIndexCache.invalidate_dir(Path.dirname(index_path))
-               :ok
-             end
-           end) do
-      {:ok, index,
-       %{
-         camera_index_encode_last_ms: encode_ms,
-         camera_index_write_last_ms: write_ms,
-         camera_index_rename_last_ms: rename_ms,
-         camera_index_cache_last_ms: cache_ms
-       }}
-    else
-      {:error, _reason} = error ->
-        _ = RawFileIO.rm(tmp_path, opts)
-        error
-
-      :error ->
-        _ = RawFileIO.rm(tmp_path, opts)
-        :error
-    end
+    save_cidx_with_stats(
+      volume,
+      camera_name,
+      index,
+      opts_with_camera_cidx_retention(camera_name, opts)
+    )
   end
 
   defp save_cidx_with_stats(%Volume{} = volume, camera_name, index, opts) do
@@ -247,7 +203,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     index_path = path(volume, camera_name, writer_id: writer_id)
     cidx_path = CameraIndexCidx.path_for_term_path(index_path)
 
-    if cidx_enabled?(opts) and RawFileIO.regular?(cidx_path) do
+    if RawFileIO.regular?(cidx_path) do
       opts = opts_with_camera_cidx_retention(camera_name, opts)
 
       case CameraIndexCidx.patch_hours(cidx_path, index, changed_hour_keys, opts) do
@@ -983,7 +939,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     index_path = path(volume, camera_name, writer_id: writer_id)
     cidx_path = CameraIndexCidx.path_for_term_path(index_path)
 
-    if cidx_enabled?(opts) and RawFileIO.regular?(cidx_path) do
+    if RawFileIO.regular?(cidx_path) do
       CameraIndexCidx.hours(cidx_path, volume.id, camera_name, writer_id, hour_keys, opts)
     else
       :error
@@ -1188,7 +1144,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     index_path = path(volume, camera_name, writer_id: writer_id)
     cidx_path = CameraIndexCidx.path_for_term_path(index_path)
 
-    if cidx_enabled?(opts) and RawFileIO.regular?(cidx_path) do
+    if RawFileIO.regular?(cidx_path) do
       opts = opts_with_camera_cidx_retention(camera_name, opts)
       started_ms = monotonic_ms()
 
@@ -2448,33 +2404,6 @@ defmodule SesameDvr.Storage.CameraIndex do
     end
   end
 
-  defp write_tmp_index(index_path, tmp_path, payload, opts) do
-    index_dir = Path.dirname(index_path)
-
-    if Keyword.get(opts, :assume_index_dir_exists, false) do
-      write_tmp_index_assuming_dir(index_dir, tmp_path, payload, opts)
-    else
-      with :ok <- RawFileIO.mkdir_p(index_dir) do
-        RawFileIO.write(tmp_path, payload, opts)
-      end
-    end
-  end
-
-  defp write_tmp_index_assuming_dir(index_dir, tmp_path, payload, opts) do
-    case RawFileIO.write(tmp_path, payload, opts) do
-      :ok ->
-        :ok
-
-      {:error, :enoent} ->
-        with :ok <- RawFileIO.mkdir_p(index_dir) do
-          RawFileIO.write(tmp_path, payload, opts)
-        end
-
-      {:error, _reason} = error ->
-        error
-    end
-  end
-
   defp maybe_compact_retention_tombstones(index, volume, camera_name, protected_hour_keys, opts) do
     if Keyword.get(opts, :compact_retention_tombstones, false) do
       volume
@@ -2500,9 +2429,19 @@ defmodule SesameDvr.Storage.CameraIndex do
     camera_path
     |> safe_ls()
     |> Enum.map(&Path.join(camera_path, &1))
-    |> Enum.filter(&retention_tombstone_index_path?/1)
+    |> Enum.map(&canonical_camera_index_path/1)
     |> Enum.filter(&camera_index_term_path?/1)
+    |> Enum.filter(&retention_tombstone_index_path?/1)
+    |> Enum.uniq()
     |> Enum.sort()
+  end
+
+  defp canonical_camera_index_path(path) do
+    if camera_index_cidx_path?(path) do
+      CameraIndexCidx.term_path_for_cidx_path(path)
+    else
+      path
+    end
   end
 
   defp read_retention_tombstone_hours(index_path, volume, camera_name, opts) do
@@ -2692,12 +2631,6 @@ defmodule SesameDvr.Storage.CameraIndex do
     end
   end
 
-  defp cidx_enabled?(opts) do
-    Keyword.get_lazy(opts, :camera_index_cidx_enabled, fn ->
-      SesameDvr.RuntimeEnv.app_env_bool(:storage_camera_index_cidx_enabled, true)
-    end)
-  end
-
   defp writer_id(%Volume{} = volume, opts) do
     Keyword.get_lazy(opts, :writer_id, fn -> HourIndex.writer_id_for_volume(volume) end)
   end
@@ -2708,12 +2641,6 @@ defmodule SesameDvr.Storage.CameraIndex do
 
   defp filename_for_writer_id(writer_id),
     do: IndexNaming.filename(@filename, @filename_prefix, @filename_suffix, writer_id)
-
-  defp encode(index, compression_level)
-       when is_integer(compression_level) and compression_level > 0,
-       do: :erlang.term_to_binary(index, compressed: min(compression_level, 9))
-
-  defp encode(index, _compression_level), do: :erlang.term_to_binary(index)
 
   defp decode(body) do
     case :erlang.binary_to_term(body) do

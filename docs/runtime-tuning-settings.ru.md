@@ -31,11 +31,10 @@ Runtime tuning нужен для аккуратной настройки жив�
 
 ## Native IO Gateway
 
-`NativeIoGateway` - общий pressure gate для storage hot path. Через него проходят direct archive writes, commit/rename, index writes/materializers, delete lanes и repair/background IO. Scheduler внутри gateway не использует strict priority: классы получают permits по весам, поэтому горячая запись архива может иметь самую большую долю, но commit/index/delete не должны голодать бесконечно.
+`NativeIoGateway` - общий pressure gate для storage hot path. Через него проходят direct archive writes, commit/rename, index writes/materializers, delete lanes и repair/background IO. Scheduler внутри gateway не использует strict priority: классы получают permits по весам, поэтому горячая запись архива может иметь самую большую долю, но commit/index/delete не должны голодать бесконечно. Gateway всегда включён; runtime/env переключателя для возврата к passthrough-режиму больше нет.
 
 | Поле | Default | Применение | Назначение |
 | --- | ---: | --- | --- |
-| `native_io_gateway_enabled` | `false` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_ENABLED` | Включает общий native pressure gate. При выключении операции идут старым passthrough-путем без gateway backpressure. |
 | `native_io_gateway_global_max_active_writes` | `256` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_WRITES` | Глобальный лимит активных gateway permits. Меньше значение сглаживает storage pressure, но может зажать ingest. |
 | `native_io_gateway_volume_max_active_writes` | `32` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_WRITES` | Лимит активных gateway permits на один volume. Используется, чтобы один диск не получил слишком много параллельных операций. |
 | `native_io_gateway_global_max_queued` | `0` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED` | Глобальный лимит ожидающих permit requests. `0` означает без жесткого лимита очереди. |

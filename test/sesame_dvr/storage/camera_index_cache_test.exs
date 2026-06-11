@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.CameraIndexCacheTest do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexCache
+  alias SesameDvr.Storage.CameraIndexCidx
 
   setup do
     CameraIndexCache.clear()
@@ -153,8 +154,7 @@ defmodule SesameDvr.Storage.CameraIndexCacheTest do
     opts = [
       writer_id: "writer-a",
       load_writer_only: true,
-      cache_loaded_index: true,
-      camera_index_cidx_enabled: false
+      cache_loaded_index: true
     ]
 
     assert {:ok, _index} = CameraIndex.save(volume, "cam1", %{hours: %{}}, opts)
@@ -163,7 +163,10 @@ defmodule SesameDvr.Storage.CameraIndexCacheTest do
 
     assert {:ok, %{camera: "cam1"}} = CameraIndex.load(volume, "cam1", opts)
 
-    File.rm!(CameraIndex.path(volume, "cam1", writer_id: "writer-a"))
+    volume
+    |> CameraIndex.path("cam1", writer_id: "writer-a")
+    |> CameraIndexCidx.path_for_term_path()
+    |> File.rm!()
 
     assert {:ok, %{camera: "cam1"}} = CameraIndex.load(volume, "cam1", opts)
     assert CameraIndexCache.size() == 1

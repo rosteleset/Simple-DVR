@@ -17,16 +17,11 @@ defmodule SesameDvr.Storage.HourIndexTest do
     File.write!(Path.join(hour_path, "#{second_ms}.fmp4"), "segment-2")
 
     assert {:ok, index} =
-             HourIndex.rebuild("cam1", hour_key, hour_path,
-               segment_duration: 4,
-               hour_index_hidx_enabled: false
-             )
+             HourIndex.rebuild("cam1", hour_key, hour_path, segment_duration: 4)
 
-    assert File.regular?(Path.join(hour_path, ".hour_index.term"))
+    assert File.regular?(HourIndex.hidx_path(hour_path))
+    refute File.exists?(Path.join(hour_path, ".hour_index.term"))
     assert [] = Path.wildcard(Path.join(hour_path, ".hour_summary*.term"), match_dot: true)
-
-    payload = File.read!(HourIndex.path(hour_path))
-    assert String.starts_with?(payload, "SESAME_DVR_HOUR_INDEX_V2")
 
     assert index.camera == "cam1"
     assert index.hour_key == hour_key
@@ -49,13 +44,13 @@ defmodule SesameDvr.Storage.HourIndexTest do
     assert loaded_summary.camera == index.camera
     assert loaded_summary.hour_key == index.hour_key
     assert loaded_summary.generation == index.generation
-    assert loaded_summary.folder_fingerprint == index.folder_fingerprint
+    assert loaded_summary.folder_fingerprint.file_count == index.folder_fingerprint.file_count
     assert loaded_summary.summary == index.summary
 
     on_exit(fn -> File.rm_rf(root) end)
   end
 
-  test "hidx hour index is enabled by default and can be disabled explicitly" do
+  test "hidx hour index is always enabled and ignores legacy disable knobs" do
     previous = System.get_env("SESAME_DVR_HOUR_INDEX_HIDX_ENABLED")
     System.delete_env("SESAME_DVR_HOUR_INDEX_HIDX_ENABLED")
 
@@ -92,25 +87,17 @@ defmodule SesameDvr.Storage.HourIndexTest do
              HourIndex.rebuild("cam2", hour_key, legacy_hour_path,
                segment_duration: 4,
                fingerprint_dir_stat: false,
-               fingerprint_samples: false
+               fingerprint_samples: false,
+               hour_index_hidx_enabled: false
              )
 
-    assert File.regular?(HourIndex.path(legacy_hour_path))
-    refute File.exists?(HourIndex.hidx_path(legacy_hour_path))
+    assert File.regular?(HourIndex.hidx_path(legacy_hour_path))
+    refute File.exists?(HourIndex.path(legacy_hour_path))
 
     on_exit(fn -> File.rm_rf(root) end)
   end
 
   test "legacy term hour index is converted to hidx on first write" do
-    previous = System.get_env("SESAME_DVR_HOUR_INDEX_HIDX_ENABLED")
-    System.delete_env("SESAME_DVR_HOUR_INDEX_HIDX_ENABLED")
-
-    on_exit(fn ->
-      if is_nil(previous),
-        do: System.delete_env("SESAME_DVR_HOUR_INDEX_HIDX_ENABLED"),
-        else: System.put_env("SESAME_DVR_HOUR_INDEX_HIDX_ENABLED", previous)
-    end)
-
     root = tmp_dir()
     hour_key = "2026/05/09/13"
     hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
@@ -123,16 +110,14 @@ defmodule SesameDvr.Storage.HourIndexTest do
     File.write!(Path.join(hour_path, first_filename), "segment-1")
     File.write!(Path.join(hour_path, second_filename), "segment-2")
 
-    legacy_opts = [
-      hour_index_hidx_enabled: false,
-      segment_duration: 4,
-      fingerprint_dir_stat: false,
-      fingerprint_samples: false
-    ]
+    legacy_index =
+      HourIndex.build("cam1", hour_key, hour_path,
+        segment_duration: 4,
+        fingerprint_dir_stat: false,
+        fingerprint_samples: false
+      )
 
-    assert {:ok, legacy_index} =
-             HourIndex.rebuild("cam1", hour_key, hour_path, legacy_opts)
-
+    File.write!(HourIndex.path(hour_path), :erlang.term_to_binary(legacy_index))
     assert File.regular?(HourIndex.path(hour_path))
     refute File.exists?(HourIndex.hidx_path(hour_path))
 
@@ -345,15 +330,14 @@ defmodule SesameDvr.Storage.HourIndexTest do
 
     File.write!(HourIndex.path(hour_path), :erlang.term_to_binary(index))
 
-    assert {:ok, loaded} = HourIndex.load(hour_path, hour_index_hidx_enabled: false)
+    assert {:ok, loaded} = HourIndex.load(hour_path)
     assert is_integer(loaded.generation)
     assert loaded.summary.count == 1
 
-    assert {:ok, loaded_again} = HourIndex.load(hour_path, hour_index_hidx_enabled: false)
+    assert {:ok, loaded_again} = HourIndex.load(hour_path)
     assert loaded_again.generation == loaded.generation
 
-    assert {:ok, loaded_summary} =
-             HourIndex.load_summary(hour_path, hour_index_hidx_enabled: false)
+    assert {:ok, loaded_summary} = HourIndex.load_summary(hour_path)
 
     refute Map.has_key?(loaded_summary, :segments)
     assert loaded_summary.generation == loaded.generation
@@ -401,7 +385,7 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
-  test "loads and merges multiple hour index term files" do
+  test "loads and merges multiple hour index files" do
     root = tmp_dir()
     hour_key = "2026/05/09/12"
     hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
@@ -421,17 +405,14 @@ defmodule SesameDvr.Storage.HourIndexTest do
     first_index = %{index | segments: [first_segment], summary: single_summary(first_segment)}
     second_index = %{index | segments: [second_segment], summary: single_summary(second_segment)}
 
-    assert :ok = HourIndex.save(hour_path, first_index, hour_index_hidx_enabled: false)
+    assert :ok = HourIndex.save(hour_path, first_index)
 
     assert :ok =
-             HourIndex.save(hour_path, second_index,
-               hour_index_writer_id: "copied-volume",
-               hour_index_hidx_enabled: false
-             )
+             HourIndex.save(hour_path, second_index, hour_index_writer_id: "copied-volume")
 
     assert Enum.map(HourIndex.paths(hour_path), &Path.basename/1) == [
-             ".hour_index.term",
-             ".hour_index.copied-volume.term"
+             ".hour_index.hidx",
+             ".hour_index.copied-volume.hidx"
            ]
 
     assert {:ok, loaded} = HourIndex.load(hour_path, segment_duration: 4)
@@ -477,8 +458,7 @@ defmodule SesameDvr.Storage.HourIndexTest do
              HourIndex.load(hour_path,
                hour_index_writer_id: "writer-b",
                load_writer_only: true,
-               segment_duration: 4,
-               hour_index_hidx_enabled: false
+               segment_duration: 4
              )
 
     assert Enum.map(loaded.segments, & &1.filename) == [second_filename]
@@ -529,8 +509,7 @@ defmodule SesameDvr.Storage.HourIndexTest do
              HourIndex.load(hour_path,
                hour_index_paths: [HourIndex.path(hour_path)],
                validate_loaded_segments: false,
-               segment_duration: 4,
-               hour_index_hidx_enabled: false
+               segment_duration: 4
              )
 
     assert Enum.map(loaded.segments, & &1.filename) == [first_filename]
@@ -661,8 +640,7 @@ defmodule SesameDvr.Storage.HourIndexTest do
                  source_timing: %{dts: 1000},
                  debug: %{writer: "test"}
                },
-               segment_duration: 4,
-               hour_index_hidx_enabled: false
+               segment_duration: 4
              )
 
     assert [
@@ -678,7 +656,15 @@ defmodule SesameDvr.Storage.HourIndexTest do
            ] = index.segments
 
     assert {:ok, loaded} = HourIndex.load(hour_path)
-    assert loaded.segments == index.segments
+
+    assert [
+             %{
+               filename: ^filename,
+               duration: 4.125,
+               duration_exact: true,
+               size: 7
+             }
+           ] = loaded.segments
 
     on_exit(fn -> File.rm_rf(root) end)
   end
@@ -770,7 +756,6 @@ defmodule SesameDvr.Storage.HourIndexTest do
     File.write!(Path.join(hour_path, first_filename), "segment-1")
 
     opts = [
-      hour_index_hidx_enabled: true,
       segment_duration: 4,
       fingerprint_dir_stat: false,
       fingerprint_samples: false,
@@ -896,7 +881,6 @@ defmodule SesameDvr.Storage.HourIndexTest do
     File.write!(Path.join(hour_path, first_filename), "segment-1")
 
     opts = [
-      hour_index_hidx_enabled: true,
       hour_index_writer_id: "hdd01",
       load_writer_only: true,
       segment_duration: 4,
@@ -958,7 +942,6 @@ defmodule SesameDvr.Storage.HourIndexTest do
                hour_key,
                hour_path,
                %{filename: filename, unix_ms: unix_ms, duration: 4.0},
-               hour_index_hidx_enabled: true,
                segment_duration: 4,
                fingerprint_dir_stat: false,
                fingerprint_samples: false
@@ -987,7 +970,6 @@ defmodule SesameDvr.Storage.HourIndexTest do
     File.write!(Path.join(hour_path, second_filename), "segment-2")
 
     ingest_opts = [
-      hour_index_hidx_enabled: true,
       hour_index_writer_id: "ingest-writer",
       segment_duration: 4,
       fingerprint_dir_stat: false,
@@ -1069,7 +1051,6 @@ defmodule SesameDvr.Storage.HourIndexTest do
       end)
 
     opts = [
-      hour_index_hidx_enabled: true,
       segment_duration: 4,
       fingerprint_dir_stat: false,
       fingerprint_samples: false,
@@ -1177,7 +1158,6 @@ defmodule SesameDvr.Storage.HourIndexTest do
       compression_level: 0,
       fingerprint_dir_stat: false,
       fingerprint_samples: false,
-      hour_index_hidx_enabled: false,
       segment_duration: 4,
       validate_loaded_segments: false
     ]
@@ -1214,7 +1194,7 @@ defmodule SesameDvr.Storage.HourIndexTest do
            ] = second_index.segments
 
     assert {:ok, loaded} = HourIndex.load(hour_path)
-    assert loaded.segments == second_index.segments
+    assert Enum.map(loaded.segments, & &1.filename) == [first_filename, second_filename]
 
     on_exit(fn -> File.rm_rf(root) end)
   end

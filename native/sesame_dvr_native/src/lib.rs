@@ -65,7 +65,6 @@ const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_AVI
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_DEFAULT: usize = 32 * 1024;
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MIN: usize = 4 * 1024;
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MAX: usize = 8 * 1024 * 1024;
-const NATIVE_IO_GATEWAY_ENABLED_ENV: &str = "SESAME_DVR_NATIVE_IO_GATEWAY_ENABLED";
 const NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_WRITES";
 const NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_ENV: &str =
@@ -171,7 +170,6 @@ static DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE: AtomicUsize =
 static DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED: AtomicBool = AtomicBool::new(false);
 static NATIVE_IO_GATEWAY: Lazy<NativeIoGateway> = Lazy::new(NativeIoGateway::new);
 static NATIVE_IO_GATEWAY_CONFIG_CALLS: AtomicU64 = AtomicU64::new(0);
-static NATIVE_IO_GATEWAY_ENABLED: AtomicBool = AtomicBool::new(false);
 static NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE: AtomicUsize =
     AtomicUsize::new(NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_DEFAULT);
 static NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE: AtomicUsize =
@@ -206,7 +204,6 @@ static ARCHIVE_TARGET_REQUESTS: Lazy<
 
 #[derive(Clone, Copy)]
 struct NativeIoGatewayConfig {
-    enabled: bool,
     global_max_active: usize,
     volume_max_active: usize,
     global_max_queued: usize,
@@ -335,16 +332,6 @@ impl NativeIoGateway {
     ) -> NativeIoGatewayPermit<'_> {
         let mut config = native_io_gateway_config();
 
-        if !config.enabled {
-            return NativeIoGatewayPermit {
-                gateway: None,
-                class: None,
-                volume_id: String::new(),
-                bytes: 0,
-                acquired_at: None,
-            };
-        }
-
         let volume_id = if volume_id.is_empty() {
             "_unknown".to_string()
         } else {
@@ -362,22 +349,10 @@ impl NativeIoGateway {
             if waited {
                 // Runtime tuning updates gateway atomics while native ingest
                 // threads can already be blocked in this loop. Re-read the
-                // config after every wake-up so widening a limit or disabling
-                // the gateway takes effect without waiting for all old waiters
-                // to drain under the stale limits they observed initially.
+                // config after every wake-up so changed limits take effect
+                // without waiting for all old waiters to drain under the stale
+                // limits they observed initially.
                 config = native_io_gateway_config();
-
-                if !config.enabled {
-                    native_io_gateway_dequeue_waiter(&mut state, class, &volume_id, bytes);
-
-                    return NativeIoGatewayPermit {
-                        gateway: None,
-                        class: None,
-                        volume_id: String::new(),
-                        bytes: 0,
-                        acquired_at: None,
-                    };
-                }
             }
 
             if native_io_gateway_can_start(&state, class, &volume_id, bytes, config) {
@@ -2643,11 +2618,7 @@ fn nif_native_io_gateway_acquire<'a>(
     volume_id: String,
     bytes: u64,
 ) -> NifResult<Term<'a>> {
-    let config = native_io_gateway_config();
-
-    if !config.enabled {
-        return Ok(atoms::disabled().encode(env));
-    }
+    let _config = native_io_gateway_config();
 
     let Some(class) = NativeIoGatewayClass::from_name(class_name.trim()) else {
         return Ok((
@@ -2677,7 +2648,6 @@ fn nif_native_io_gateway_release(resource: ResourceArc<NativeIoGatewayPermitReso
 
 #[rustler::nif]
 fn nif_native_io_gateway_configure(
-    enabled: bool,
     global_max_active: u64,
     volume_max_active: u64,
     global_max_queued: u64,
@@ -2694,7 +2664,6 @@ fn nif_native_io_gateway_configure(
     repair_background_weight: u64,
 ) -> Atom {
     native_io_gateway_store_config(NativeIoGatewayConfig {
-        enabled,
         global_max_active: u64_to_usize(global_max_active),
         volume_max_active: u64_to_usize(volume_max_active),
         global_max_queued: u64_to_usize(global_max_queued),
@@ -2771,7 +2740,7 @@ fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
     }
 
     Term::map_new(env)
-        .map_put("enabled", config.enabled)?
+        .map_put("enabled", true)?
         .map_put("globalMaxActive", config.global_max_active as u64)?
         .map_put("volumeMaxActive", config.volume_max_active as u64)?
         .map_put("globalMaxQueued", config.global_max_queued as u64)?
@@ -3729,7 +3698,7 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         )?
         .map_put(
             "directIoGatewayEnabled",
-            NATIVE_IO_GATEWAY_ENABLED.load(Ordering::Relaxed),
+            true,
         )?
         .map_put(
             "directIoGatewayPermits",
@@ -13653,7 +13622,6 @@ fn native_io_gateway_config() -> NativeIoGatewayConfig {
     }
 
     NativeIoGatewayConfig {
-        enabled: NATIVE_IO_GATEWAY_ENABLED.load(Ordering::Relaxed),
         global_max_active: NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE.load(Ordering::Relaxed),
         volume_max_active: NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE.load(Ordering::Relaxed),
         global_max_queued: NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED.load(Ordering::Relaxed),
@@ -13669,7 +13637,6 @@ fn native_io_gateway_config() -> NativeIoGatewayConfig {
 
 fn native_io_gateway_env_config() -> NativeIoGatewayConfig {
     NativeIoGatewayConfig {
-        enabled: env_truthy(NATIVE_IO_GATEWAY_ENABLED_ENV),
         global_max_active: env_usize(
             NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_ENV,
             NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_DEFAULT,
@@ -13706,7 +13673,6 @@ fn native_io_gateway_env_config() -> NativeIoGatewayConfig {
 }
 
 fn native_io_gateway_store_config(config: NativeIoGatewayConfig) {
-    NATIVE_IO_GATEWAY_ENABLED.store(config.enabled, Ordering::Relaxed);
     NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE.store(config.global_max_active, Ordering::Relaxed);
     NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE.store(config.volume_max_active, Ordering::Relaxed);
     NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED.store(config.global_max_queued, Ordering::Relaxed);
@@ -13877,7 +13843,6 @@ mod tests {
 
     fn native_io_gateway_test_config() -> NativeIoGatewayConfig {
         NativeIoGatewayConfig {
-            enabled: true,
             global_max_active: 4,
             volume_max_active: 2,
             global_max_queued: 0,

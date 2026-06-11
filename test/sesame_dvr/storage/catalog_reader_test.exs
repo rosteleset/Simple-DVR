@@ -16,9 +16,9 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     volume_a = %Volume{id: "dvr-a", root: Path.join(root, "a")}
     volume_b = %Volume{id: "dvr-b", root: Path.join(root, "b")}
 
-    write_segment(volume_a.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
-    write_segment(volume_b.root, "cam1", "2026/05/09/12", 1_778_342_404_000)
-    write_segment(volume_b.root, "cam1", "2026/05/09/13", 1_778_346_000_000)
+    write_segment(volume_a.root, "cam1", "2026/05/09/16", 1_778_342_400_000)
+    write_segment(volume_b.root, "cam1", "2026/05/09/16", 1_778_342_404_000)
+    write_segment(volume_b.root, "cam1", "2026/05/09/17", 1_778_346_000_000)
 
     config = config([volume_a, volume_b])
     status_snapshot = online_status([volume_a, volume_b])
@@ -38,8 +38,8 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     assert Enum.map(entries, & &1.volume_id) == ["dvr-a", "dvr-b"]
 
     assert Enum.map(entries, & &1.relative) == [
-             "2026/05/09/12/1778342400000.fmp4",
-             "2026/05/09/12/1778342404000.fmp4"
+             "2026/05/09/16/1778342400000.fmp4",
+             "2026/05/09/16/1778342404000.fmp4"
            ]
 
     assert Enum.map(entries, & &1.full_path) == [
@@ -50,7 +50,7 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
                "2026",
                "05",
                "09",
-               "12",
+               "16",
                "1778342400000.fmp4"
              ]),
              Path.join([
@@ -60,12 +60,12 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
                "2026",
                "05",
                "09",
-               "12",
+               "16",
                "1778342404000.fmp4"
              ])
            ]
 
-    assert %{volume_id: "dvr-b", relative: "2026/05/09/13/1778346000000.fmp4"} =
+    assert %{volume_id: "dvr-b", relative: "2026/05/09/17/1778346000000.fmp4"} =
              CatalogReader.latest_entry(config, "cam1", status_snapshot: status_snapshot)
 
     assert %{volume_id: "dvr-b", unix: 1_778_346_000, unix_ms: 1_778_346_000_000} =
@@ -74,8 +74,8 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     assert %{
              total_count: 3,
              entries: [
-               %{relative: "2026/05/09/12/1778342404000.fmp4"},
-               %{relative: "2026/05/09/13/1778346000000.fmp4"}
+               %{relative: "2026/05/09/16/1778342404000.fmp4"},
+               %{relative: "2026/05/09/17/1778346000000.fmp4"}
              ]
            } = CatalogReader.live_entries(config, "cam1", 2, status_snapshot: status_snapshot)
 
@@ -87,8 +87,8 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     volume_a = %Volume{id: "dvr-a", root: Path.join(root, "a")}
     volume_b = %Volume{id: "dvr-b", root: Path.join(root, "b")}
 
-    write_segment(volume_a.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
-    write_segment(volume_b.root, "cam1", "2026/05/09/13", 1_778_346_000_000)
+    write_segment(volume_a.root, "cam1", "2026/05/09/16", 1_778_342_400_000)
+    write_segment(volume_b.root, "cam1", "2026/05/09/17", 1_778_346_000_000)
 
     config = config([volume_a, volume_b])
 
@@ -127,7 +127,7 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
 
-    write_segment(volume.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
+    write_segment(volume.root, "cam1", "2026/05/09/16", 1_778_342_400_000)
 
     config = config([volume])
     status_snapshot = online_status([volume])
@@ -148,8 +148,8 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     volume_b = %Volume{id: "dvr-b", root: Path.join(root, "b")}
     unix_ms = 1_778_342_400_000
 
-    write_segment(volume_a.root, "cam1", "2026/05/09/12", unix_ms, "same")
-    write_segment(volume_b.root, "cam1", "2026/05/09/12", unix_ms, "same")
+    write_segment(volume_a.root, "cam1", "2026/05/09/16", unix_ms, "same")
+    write_segment(volume_b.root, "cam1", "2026/05/09/16", unix_ms, "same")
 
     config = config([volume_a, volume_b])
     status_snapshot = online_status([volume_a, volume_b])
@@ -162,8 +162,8 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
              )
              |> Enum.map(&Map.put_new(&1, :conflict, nil))
 
-    write_segment(volume_b.root, "cam1", "2026/05/09/12", unix_ms, "diff")
-    remove_hour_indexes(hour_path(volume_b.root, "cam1", "2026/05/09/12"))
+    write_segment(volume_b.root, "cam1", "2026/05/09/16", unix_ms, "diff")
+    remove_hour_indexes(hour_path(volume_b.root, "cam1", "2026/05/09/16"))
 
     assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
 
@@ -181,8 +181,8 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     assert Enum.map(equal_size_alternatives, & &1.size) == [4, 4]
     assert equal_size_alternatives |> Enum.map(& &1.checksum) |> Enum.uniq() |> length() == 2
 
-    write_segment(volume_b.root, "cam1", "2026/05/09/12", unix_ms, "different-size")
-    remove_hour_indexes(hour_path(volume_b.root, "cam1", "2026/05/09/12"))
+    write_segment(volume_b.root, "cam1", "2026/05/09/16", unix_ms, "different-size")
+    remove_hour_indexes(hour_path(volume_b.root, "cam1", "2026/05/09/16"))
 
     assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
 
@@ -207,22 +207,22 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
     unix_ms = 1_778_342_400_000
 
-    write_segment(volume.root, "cam1", "2026/05/09/12", unix_ms)
+    write_segment(volume.root, "cam1", "2026/05/09/16", unix_ms)
 
     config = config([volume])
     status_snapshot = online_status([volume])
 
     assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
     assert {:ok, camera_index} = CameraIndex.load(volume, "cam1")
-    assert [placement] = camera_index.hours["2026/05/09/12"]
+    assert [placement] = camera_index.hours["2026/05/09/16"]
 
-    duplicated_index = put_in(camera_index, [:hours, "2026/05/09/12"], [placement, placement])
+    duplicated_index = put_in(camera_index, [:hours, "2026/05/09/16"], [placement, placement])
     assert {:ok, _index} = CameraIndex.save(volume, "cam1", duplicated_index)
 
     assert {:ok, normalized_index} = CameraIndex.load(volume, "cam1")
-    assert [_placement] = normalized_index.hours["2026/05/09/12"]
+    assert [_placement] = normalized_index.hours["2026/05/09/16"]
 
-    assert [%{relative: "2026/05/09/12/1778342400000.fmp4", volume_id: "dvr-a"}] =
+    assert [%{relative: "2026/05/09/16/1778342400000.fmp4", volume_id: "dvr-a"}] =
              CatalogReader.entries_in_range(config, "cam1", 1_778_342_399, 1_778_342_405,
                status_snapshot: status_snapshot
              )
@@ -234,8 +234,8 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
 
-    write_segment(volume.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
-    write_segment(volume.root, "cam1", "2026/05/09/13", 1_778_346_000_000)
+    write_segment(volume.root, "cam1", "2026/05/09/16", 1_778_342_400_000)
+    write_segment(volume.root, "cam1", "2026/05/09/17", 1_778_346_000_000)
 
     config = config([volume])
     status_snapshot = online_status([volume])
@@ -246,11 +246,11 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     assert {:ok, _index} =
              CameraIndex.save(volume, "cam1", camera_index, writer_id: "dvr-a-catalog-shard-7")
 
-    assert :ok = CameraIndex.delete_hours(volume, "cam1", ["2026/05/09/12"])
+    assert :ok = CameraIndex.delete_hours(volume, "cam1", ["2026/05/09/16"])
 
     assert {:ok, cleaned_index} = CameraIndex.load(volume, "cam1")
-    refute Map.has_key?(cleaned_index.hours, "2026/05/09/12")
-    assert Map.has_key?(cleaned_index.hours, "2026/05/09/13")
+    refute Map.has_key?(cleaned_index.hours, "2026/05/09/16")
+    assert Map.has_key?(cleaned_index.hours, "2026/05/09/17")
 
     assert [%{from: 1_778_346_000, duration: 4}] =
              CatalogReader.ranges(config, "cam1", status_snapshot: status_snapshot)
@@ -265,8 +265,8 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     base_writer_id = HourIndex.writer_id_for_volume(volume)
     catalog_writer_id = "#{base_writer_id}-catalog-shard-7"
     retention_writer_id = "#{base_writer_id}-retention-shard-7"
-    expired_hour = "2026/05/09/12"
-    retained_hour = "2026/05/09/13"
+    expired_hour = "2026/05/09/16"
+    retained_hour = "2026/05/09/17"
 
     write_segment(volume.root, camera, expired_hour, 1_778_342_400_000)
     write_segment(volume.root, camera, retained_hour, 1_778_346_000_000)
@@ -340,8 +340,8 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     base_writer_id = HourIndex.writer_id_for_volume(volume)
     catalog_writer_id = "#{base_writer_id}-catalog-shard-7"
     retention_writer_id = "#{base_writer_id}-retention-shard-7"
-    expired_hour = "2026/05/09/12"
-    retained_hour = "2026/05/09/13"
+    expired_hour = "2026/05/09/16"
+    retained_hour = "2026/05/09/17"
 
     write_segment(volume.root, camera, expired_hour, 1_778_342_400_000)
     write_segment(volume.root, camera, retained_hour, 1_778_346_000_000)
@@ -480,7 +480,7 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
   test "ignores stale camera index placements without segment files" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
-    hour_key = "2026/05/09/12"
+    hour_key = "2026/05/09/16"
     unix_ms = 1_778_342_400_000
 
     write_segment(volume.root, "cam1", hour_key, unix_ms)

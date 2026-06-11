@@ -14,7 +14,7 @@ defmodule SesameDvr.Storage.MigrationTest do
   test "audit is read-only and rebuild-catalog writes catalog files" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
-    write_segment(volume.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
+    write_segment(volume.root, "cam1", "2026/05/09/16", 1_778_342_400_000)
     config = %Config{storage: %Storage{mode: "multi_volume", volumes: [volume]}}
 
     assert {:ok, audit} = Migration.run(config, :audit, status_snapshot: online_status(volume))
@@ -35,7 +35,7 @@ defmodule SesameDvr.Storage.MigrationTest do
   test "dry-run rebuild keeps catalog files untouched" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
-    write_segment(volume.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
+    write_segment(volume.root, "cam1", "2026/05/09/16", 1_778_342_400_000)
     config = %Config{storage: %Storage{mode: "multi_volume", volumes: [volume]}}
 
     assert {:ok, report} =
@@ -59,8 +59,8 @@ defmodule SesameDvr.Storage.MigrationTest do
   test "smoke reports catalog-backed camera archive status" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
-    first = write_segment(volume.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
-    write_segment(volume.root, "cam1", "2026/05/09/12", 1_778_342_404_000)
+    first = write_segment(volume.root, "cam1", "2026/05/09/16", 1_778_342_400_000)
+    write_segment(volume.root, "cam1", "2026/05/09/16", 1_778_342_404_000)
 
     config = %Config{
       storage: %Storage{mode: "multi_volume", volumes: [volume]},
@@ -100,7 +100,7 @@ defmodule SesameDvr.Storage.MigrationTest do
   test "smoke ignores stale catalog latest entry with missing segment file" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
-    latest = write_segment(volume.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
+    latest = write_segment(volume.root, "cam1", "2026/05/09/16", 1_778_342_400_000)
 
     config = %Config{
       storage: %Storage{mode: "multi_volume", volumes: [volume]},
@@ -135,8 +135,8 @@ defmodule SesameDvr.Storage.MigrationTest do
   test "smoke reports catalog range without readable hour entries" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
-    write_segment(volume.root, "cam1", "2026/05/09/12", 1_778_342_400_000)
-    hour_path = Path.join([volume.root, "segments", "cam1", "2026", "05", "09", "12"])
+    write_segment(volume.root, "cam1", "2026/05/09/16", 1_778_342_400_000)
+    hour_path = Path.join([volume.root, "segments", "cam1", "2026", "05", "09", "16"])
 
     config = %Config{
       storage: %Storage{mode: "multi_volume", volumes: [volume]},
@@ -249,10 +249,10 @@ defmodule SesameDvr.Storage.MigrationTest do
     volume_a = %Volume{id: "dvr-a", root: Path.join(root, "a")}
     volume_b = %Volume{id: "dvr-b", root: Path.join(root, "b")}
 
-    write_segment(volume_a.root, "cam1", "2026/05/09/12", 1_778_342_400_000, "same")
-    write_segment(volume_b.root, "cam1", "2026/05/09/12", 1_778_342_400_000, "same")
-    write_segment(volume_a.root, "cam1", "2026/05/09/13", 1_778_346_000_000, "left")
-    write_segment(volume_b.root, "cam1", "2026/05/09/13", 1_778_346_000_000, "right")
+    write_segment(volume_a.root, "cam1", "2026/05/09/16", 1_778_342_400_000, "same")
+    write_segment(volume_b.root, "cam1", "2026/05/09/16", 1_778_342_400_000, "same")
+    write_segment(volume_a.root, "cam1", "2026/05/09/17", 1_778_346_000_000, "left")
+    write_segment(volume_b.root, "cam1", "2026/05/09/17", 1_778_346_000_000, "right")
 
     config = %Config{
       storage: %Storage{mode: "multi_volume", volumes: [volume_a, volume_b]}
@@ -271,12 +271,12 @@ defmodule SesameDvr.Storage.MigrationTest do
     assert report.summary.identicalDuplicates == 1
     assert report.summary.conflicts == 1
 
-    assert [%{key: "cam1/2026/05/09/12/1778342400000.fmp4", status: "duplicate_identical"}] =
+    assert [%{key: "cam1/2026/05/09/16/1778342400000.fmp4", status: "duplicate_identical"}] =
              report.duplicates
 
     assert [
              %{
-               key: "cam1/2026/05/09/13/1778346000000.fmp4",
+               key: "cam1/2026/05/09/17/1778346000000.fmp4",
                status: "conflict",
                entries: entries
              }
@@ -295,8 +295,8 @@ defmodule SesameDvr.Storage.MigrationTest do
     first_unix_ms = 1_778_342_400_000
     second_unix_ms = 1_778_342_404_000
 
-    first = write_segment(volume_a.root, "cam1", "2026/05/09/12", first_unix_ms, "left")
-    second = write_segment(volume_b.root, "cam1", "2026/05/09/12", second_unix_ms, "right")
+    first = write_segment(volume_a.root, "cam1", "2026/05/09/16", first_unix_ms, "left")
+    second = write_segment(volume_b.root, "cam1", "2026/05/09/16", second_unix_ms, "right")
 
     config = %Config{
       storage: %Storage{mode: "multi_volume", volumes: [volume_a, volume_b]}
@@ -316,7 +316,7 @@ defmodule SesameDvr.Storage.MigrationTest do
         "2026",
         "05",
         "09",
-        "12",
+        "16",
         "#{second_unix_ms}.fmp4"
       ])
 
@@ -328,7 +328,7 @@ defmodule SesameDvr.Storage.MigrationTest do
     assert File.read!(target_second) == "right"
 
     assert {:ok, camera_index} = CameraIndex.load(volume_a, "cam1")
-    assert [%{summary: %{count: 2}}] = camera_index.hours["2026/05/09/12"]
+    assert [%{summary: %{count: 2}}] = camera_index.hours["2026/05/09/16"]
 
     assert {:ok, volume_index} = VolumeIndex.load(volume_a)
     assert %{hour_count: 1, segment_count: 2} = volume_index.cameras["cam1"]
@@ -349,8 +349,8 @@ defmodule SesameDvr.Storage.MigrationTest do
     volume_b = %Volume{id: "dvr-b", root: Path.join(root, "b")}
     unix_ms = 1_778_342_400_000
 
-    write_segment(volume_a.root, "cam1", "2026/05/09/12", unix_ms, "left")
-    write_segment(volume_b.root, "cam1", "2026/05/09/12", unix_ms, "right")
+    write_segment(volume_a.root, "cam1", "2026/05/09/16", unix_ms, "left")
+    write_segment(volume_b.root, "cam1", "2026/05/09/16", unix_ms, "right")
 
     config = %Config{
       storage: %Storage{mode: "multi_volume", volumes: [volume_a, volume_b]}
@@ -376,8 +376,8 @@ defmodule SesameDvr.Storage.MigrationTest do
     volume_b = %Volume{id: "dvr-b", root: Path.join(root, "b")}
     second_unix_ms = 1_778_342_404_000
 
-    write_segment(volume_a.root, "cam1", "2026/05/09/12", 1_778_342_400_000, "left")
-    second = write_segment(volume_b.root, "cam1", "2026/05/09/12", second_unix_ms, "right")
+    write_segment(volume_a.root, "cam1", "2026/05/09/16", 1_778_342_400_000, "left")
+    second = write_segment(volume_b.root, "cam1", "2026/05/09/16", second_unix_ms, "right")
 
     config = %Config{
       storage: %Storage{mode: "multi_volume", volumes: [volume_a, volume_b]}

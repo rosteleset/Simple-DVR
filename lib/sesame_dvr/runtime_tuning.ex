@@ -9,7 +9,6 @@ defmodule SesameDvr.RuntimeTuning do
   alias SesameDvr.Retention.Scheduler
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.CameraIndexMaterializer
-  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeIndexMaterializer
 
   @originals_key {__MODULE__, :originals}
@@ -75,14 +74,6 @@ defmodule SesameDvr.RuntimeTuning do
   ]
 
   @native_io_gateway_fields [
-    %{
-      key: "native_io_gateway_enabled",
-      label: "Gateway enabled",
-      type: :boolean,
-      default: false,
-      env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_ENABLED",
-      apply: :env
-    },
     %{
       key: "native_io_gateway_global_max_active_writes",
       label: "Global active permits",
@@ -219,18 +210,6 @@ defmodule SesameDvr.RuntimeTuning do
       values: ["auto", "always", "off"],
       default: "auto",
       env_name: "SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE",
-      apply: :env
-    }
-  ]
-
-  @native_file_ops_fields [
-    %{
-      key: "native_file_ops_enabled",
-      label: "Native file ops enabled",
-      type: :boolean,
-      default: false,
-      env_name: "SESAME_DVR_NATIVE_FILE_OPS_ENABLED",
-      live_apply: {RawFileIO, :configure_native_file_ops},
       apply: :env
     }
   ]
@@ -1000,13 +979,6 @@ defmodule SesameDvr.RuntimeTuning do
 
   @camera_index_cidx_fields [
     %{
-      key: "storage_camera_index_cidx_enabled",
-      label: "CameraIndex cidx enabled",
-      type: :boolean,
-      default: true,
-      apply: :app_env
-    },
-    %{
       key: "storage_camera_index_cidx_safety_hours",
       label: "CameraIndex cidx safety hours",
       type: :integer,
@@ -1067,8 +1039,6 @@ defmodule SesameDvr.RuntimeTuning do
       "Включает расширенную диагностику Dashboard/API. Используйте временно: подробные профили могут добавлять нагрузку.",
     "streamRuntime.stream_bulk_concurrency" =>
       "Сколько потоков start/stop bulk job обрабатывает одновременно. Увеличение ускоряет массовые операции, но может одновременно нагрузить stop/flush/commit path.",
-    "nativeIoGateway.native_io_gateway_enabled" =>
-      "Включает общий native storage pressure gate для archive writes, commit/rename, index writes и delete lanes.",
     "nativeIoGateway.native_io_gateway_global_max_active_writes" =>
       "Глобальный лимит одновременных native gateway permits. Меньше значение сильнее сглаживает IO, но может зажать запись.",
     "nativeIoGateway.native_io_gateway_volume_max_active_writes" =>
@@ -1099,8 +1069,6 @@ defmodule SesameDvr.RuntimeTuning do
       "Вес repair/background IO в общем native gateway.",
     "directArchive.direct_archive_video_timeline_repair_mode" =>
       "Управляет video timeline patch на закрытии direct archive segment. auto запускает patch только после обнаруженных timestamp/duration repairs; always запускает для video streams с duration cap; off отключает patch.",
-    "nativeFileOps.native_file_ops_enabled" =>
-      "Включает native backend для RawFileIO syscalls после получения DiskIoScheduler/NativeIoGateway permit: index writes, rename, unlink/rmdir и rm_rf batch. При выключении остаётся BEAM/raw-file fallback.",
     "diskIoScheduler.enabled" =>
       "Включает BEAM-side DiskIoScheduler для index/delete/materializer IO. При выключении операции идут напрямую в свои функции, но native gateway всё ещё может применяться к native archive writes.",
     "diskIoScheduler.max_active" =>
@@ -1261,8 +1229,6 @@ defmodule SesameDvr.RuntimeTuning do
       "Максимальное число CameraIndex cache entries. Значение 0 отключает cache.",
     "cameraIndexCache.storage_camera_index_cache_max_bytes" =>
       "Приблизительный memory budget CameraIndex cache. При превышении старые entries удаляются.",
-    "cameraIndexCidx.storage_camera_index_cidx_enabled" =>
-      "Включает durable fixed-slot .cidx формат для CameraIndex: save/rebuild делает full layout, materializer патчит измененные HourSummary blocks.",
     "cameraIndexCidx.storage_camera_index_cidx_safety_hours" =>
       "Дополнительный запас fixed slots поверх retention конкретной камеры, чтобы hot path реже попадал в controlled full rewrite.",
     "hourIndexCache.storage_hour_index_cache_ttl_ms" =>
@@ -1303,13 +1269,6 @@ defmodule SesameDvr.RuntimeTuning do
       title: "Direct archive",
       description: "Controls native direct archive fMP4 close and patch behavior.",
       fields: @direct_archive_fields
-    },
-    %{
-      id: "nativeFileOps",
-      title: "Native file ops",
-      description:
-        "Controls native syscall backend for RawFileIO writes, renames, unlinks and rm_rf batches.",
-      fields: @native_file_ops_fields
     },
     %{
       id: "retentionScheduler",
@@ -1387,8 +1346,6 @@ defmodule SesameDvr.RuntimeTuning do
     "native_io_gateway" => "nativeIoGateway",
     "directArchive" => "directArchive",
     "direct_archive" => "directArchive",
-    "nativeFileOps" => "nativeFileOps",
-    "native_file_ops" => "nativeFileOps",
     "retentionScheduler" => "retentionScheduler",
     "retention_scheduler" => "retentionScheduler",
     "retention" => "retentionScheduler",
@@ -1454,7 +1411,6 @@ defmodule SesameDvr.RuntimeTuning do
     maybe_restore_scheduler_enabled_from_config(originals)
     apply_native_io_gateway_live_config()
     apply_direct_archive_live_config()
-    apply_native_file_ops_live_config()
     :persistent_term.erase(@originals_key)
 
     EventLogStore.append(:warning, "Runtime tuning reset", %{
@@ -1863,17 +1819,6 @@ defmodule SesameDvr.RuntimeTuning do
       {String.to_atom(spec.key), current_env_field_value(spec)}
     end)
     |> FFmpegIngest.configure_direct_archive()
-
-    :ok
-  end
-
-  defp apply_native_file_ops_live_config do
-    @native_file_ops_fields
-    |> Map.new(fn spec ->
-      {String.to_atom(spec.key), current_env_field_value(spec)}
-    end)
-    |> Map.fetch!(:native_file_ops_enabled)
-    |> RawFileIO.configure_native_file_ops()
 
     :ok
   end

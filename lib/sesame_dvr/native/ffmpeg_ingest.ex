@@ -58,7 +58,6 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   def configure_native_io_gateway(config) when is_map(config) do
     case nif_native_io_gateway_configure(
-           truthy?(config_value(config, :native_io_gateway_enabled, false)),
            int_value(config, :native_io_gateway_global_max_active_writes, 256),
            int_value(config, :native_io_gateway_volume_max_active_writes, 32),
            int_value(config, :native_io_gateway_global_max_queued, 0),
@@ -1080,11 +1079,6 @@ defmodule SesameDvr.Native.FFmpegIngest do
     end
   end
 
-  defp truthy?(value) when value in [true, 1, "1", "true", "TRUE", "yes", "YES", "on", "ON"],
-    do: true
-
-  defp truthy?(_value), do: false
-
   defp nif_paths do
     case :code.priv_dir(:sesame_dvr) do
       priv when is_list(priv) ->
@@ -1112,7 +1106,6 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp nif_native_io_gateway_stats, do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_native_io_gateway_configure(
-         _enabled,
          _global_max_active,
          _volume_max_active,
          _global_max_queued,

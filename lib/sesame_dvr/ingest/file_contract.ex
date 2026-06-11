@@ -245,7 +245,6 @@ defmodule SesameDvr.Ingest.FileContract do
       |> Keyword.put_new(:clear_reader_cache, false)
       |> Keyword.put_new(:fingerprint_dir_stat, false)
       |> Keyword.put_new(:fingerprint_samples, false)
-      |> Keyword.put_new(:hour_index_hidx_enabled, hour_index_hidx_enabled?())
       |> Keyword.put_new(:hour_index_writer_id, HourIndex.writer_id_for_volume(volume))
       |> Keyword.put_new(:io_lane, :archive_index_hour)
       |> Keyword.put_new(:io_volume, volume)
@@ -290,18 +289,6 @@ defmodule SesameDvr.Ingest.FileContract do
     # thousands of large current-hour maps on BEAM heaps between catalog flushes.
     Map.take(hour_index, [:generation, :summary, :folder_fingerprint])
   end
-
-  defp hour_index_hidx_enabled? do
-    case Application.get_env(:sesame_dvr, :storage_hour_index_hidx_enabled, :unset) do
-      :unset -> not falsey?(System.get_env("SESAME_DVR_HOUR_INDEX_HIDX_ENABLED"))
-      value -> not falsey?(value)
-    end
-  end
-
-  defp falsey?(value) when value in [false, 0, "0", "false", "FALSE", "no", "NO", "off", "OFF"],
-    do: true
-
-  defp falsey?(_value), do: false
 
   defp index_opts([registration | _registrations]) do
     registration.opts

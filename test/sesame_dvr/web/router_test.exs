@@ -2127,7 +2127,7 @@ defmodule SesameDvr.Web.RouterTest do
     root = Path.join(dvr_root, "multi-volume")
     volume_a = %Volume{id: "dvr-a", root: Path.join(root, "a")}
     volume_b = %Volume{id: "dvr-b", root: Path.join(root, "missing")}
-    hour_path = Path.join([volume_a.root, "segments", camera_name, "2026", "05", "09", "12"])
+    hour_path = Path.join([volume_a.root, "segments", camera_name, "2026", "05", "09", "16"])
     File.mkdir_p!(hour_path)
     File.write!(Path.join(hour_path, "1778342400000.fmp4"), "segment-a")
 

@@ -5,11 +5,9 @@ defmodule SesameDvr.Storage.RawFileIOTest do
   alias SesameDvr.Storage.RawFileIO
 
   setup do
-    old_enabled = RawFileIO.native_file_ops_enabled?()
     RawFileIO.reset_stats()
 
     on_exit(fn ->
-      RawFileIO.configure_native_file_ops(old_enabled)
       RawFileIO.reset_stats()
     end)
 
@@ -265,8 +263,6 @@ defmodule SesameDvr.Storage.RawFileIOTest do
     on_exit(fn ->
       File.rm_rf(root)
     end)
-
-    RawFileIO.configure_native_file_ops(true)
 
     assert :ok = RawFileIO.write(source, "pay", opts)
     assert :ok = RawFileIO.append(source, "load", opts)

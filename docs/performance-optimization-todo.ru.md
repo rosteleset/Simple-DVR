@@ -266,12 +266,12 @@ systemctl is-active irqbalance
   - retention `delete_file`/`delete_dir` lanes также берут native gateway
     permit через тот же adapter, поэтому физическое удаление больше не обходит
     общий pressure gate;
-  - `RawFileIO` получил optional native syscall backend
-    `SESAME_DVR_NATIVE_FILE_OPS_ENABLED=1`: после получения
-    `DiskIoScheduler`/`NativeIoGateway` permit write/append/rename/unlink/rmdir
-    и `rm_rf` batch могут выполняться в dirty IO NIF, с BEAM fallback при
-    выключенном флаге или недоступном native module. Это не меняет fairness
-    model: scheduling и weights остаются в `DiskIoScheduler`/`NativeIoGateway`;
+  - `RawFileIO` использует native syscall backend как основной путь: после
+    получения `DiskIoScheduler`/`NativeIoGateway` permit write/append/rename/
+    unlink/rmdir и `rm_rf` batch выполняются в dirty IO NIF. BEAM fallback
+    остаётся только как аварийная совместимость при недоступном native module,
+    а не как runtime/env режим. Это не меняет fairness model: scheduling и
+    weights остаются в `DiskIoScheduler`/`NativeIoGateway`;
   - preview/timelapse file operations идут через `DiskIoScheduler` с BEAM-side
     lanes `:preview`/`:timelapse`, а adapter отправляет их в native class
     `repair_background`. Это сохраняет низкий приоритет background работы и
@@ -451,9 +451,10 @@ systemctl is-active irqbalance
     append-record tail;
   - read path предпочитает `.hidx` рядом с legacy `.term`;
   - legacy `.term` мигрирует в `.hidx` на первой реальной записи, не на чтении;
-  - `.hidx` включён по умолчанию; rollback/compatibility override:
-    `SESAME_DVR_HOUR_INDEX_HIDX_ENABLED=0` или app env
-    `:storage_hour_index_hidx_enabled = false`;
+  - `.hidx` является основным и единственным write-path для `HourIndex`;
+    legacy `.term` читается только для runtime migration/compatibility, а
+    следующий write переписывает состояние в `.hidx` и ставит старый `.term`
+    на удаление;
   - diagnostic API отдаёт `hourIndexHidx` metrics: append/header patch/replay/
     summary-header/rewrite ms+bytes, fallback rewrite count и corrupt-tail
     recoveries; `rewrite.reasons` дополнительно раскладывает full rewrite по
@@ -544,32 +545,27 @@ systemctl is-active irqbalance
   - `recording_status` и playback path получают привычный `%{hours: ...}` после
     reconstruct из blocks, поэтому внешний contract не меняется.
 - Write path:
-  - `CameraIndex.rebuild/save` при enabled flag пишет `.cidx` full layout;
-  - `CameraIndex.apply_hour_changes_with_stats` при enabled flag применяет
-    changed hours как patch: block writes + inactive header patch;
+  - `CameraIndex.rebuild/save` пишет `.cidx` full layout;
+  - `CameraIndex.apply_hour_changes_with_stats` применяет changed hours как
+    patch: block writes + inactive header patch;
   - при unsupported mutation/collision/corrupt state выполняется controlled
     full rewrite, а не silent fallback с потерей данных.
 - Rollout:
   1. [x] Добавить `SesameDvr.Storage.CameraIndexCidx`: encode/decode header,
      fixed blocks, bitmap ranges, full rewrite, patch changes, stats.
   2. [x] Включить read compatibility: `.cidx` preferred, `.term` fallback.
-  3. [x] Перевести `CameraIndex.save/rebuild` на `.cidx` full rewrite за
-     `SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_ENABLED=1`.
+  3. [x] Перевести `CameraIndex.save/rebuild` на `.cidx` full rewrite.
   4. [x] Перевести `CameraIndex.apply_hour_changes_with_stats` на patch-update.
   5. [x] Добавить metrics: full rewrite ms/bytes, block patch ms/bytes,
      header patch ms, load header/full ms, fallback/collision/corrupt counts.
   6. [x] Добавить Dashboard/API `cameraIndexCidx` stats и production A/B:
      `camera_index_materializer run_ms`, `index_write HELD`, ingest CPU,
      write latency, recording_status correctness.
-  7. [x] Добавить runtime/env controls для safe rollout:
-     `SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_ENABLED`,
+  7. [x] Добавить runtime/env control для capacity safety:
      `SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_SAFETY_HOURS`. Capacity horizon
      `.cidx` берётся из `retentionDays` конкретной камеры.
-  8. [x] Включить `.cidx` по умолчанию:
-     `storage_camera_index_cidx_enabled` теперь имеет default `true` и в
-     `CameraIndex`, и в Runtime tuning/UI. Env
-     `SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_ENABLED=0` остаётся rollback-switch
-     для отключения формата без изменения кода.
+  8. [x] Сделать `.cidx` основным и единственным write-path для `CameraIndex`.
+     Legacy `.term` остаётся только read fallback для runtime migration.
 - Осталось не закрыто по `CameraIndex .cidx`:
   - [ ] реализовать durable delete intents для resize/depth-shrink case.
     Сейчас это зафиксировано как design contract выше, но кода

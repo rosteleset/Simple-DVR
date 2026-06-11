@@ -23,7 +23,6 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     assert {:ok, saved} =
              CameraIndex.save(volume, camera, index,
                writer_id: writer_id,
-               camera_index_cidx_enabled: true,
                camera_index_cidx_retention_hours: 64
              )
 
@@ -68,7 +67,6 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     assert {:ok, _saved} =
              CameraIndex.save(volume, camera, index,
                writer_id: writer_id,
-               camera_index_cidx_enabled: true,
                camera_index_cidx_retention_hours: 12,
                camera_index_cidx_safety_hours: 2
              )
@@ -90,10 +88,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     index = camera_index(volume, camera, writer_id, ["2026/05/09/12", "2026/05/09/13"])
 
     assert {:ok, _saved} =
-             CameraIndex.save(volume, camera, index,
-               writer_id: writer_id,
-               camera_index_cidx_enabled: true
-             )
+             CameraIndex.save(volume, camera, index, writer_id: writer_id)
 
     term_path = CameraIndex.path(volume, camera, writer_id: writer_id)
     refute File.exists?(term_path)
@@ -125,10 +120,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     stale = camera_index(volume, camera, writer_id, ["2026/05/09/12"])
 
     assert {:ok, _saved} =
-             CameraIndex.save(volume, camera, fresh,
-               writer_id: writer_id,
-               camera_index_cidx_enabled: true
-             )
+             CameraIndex.save(volume, camera, fresh, writer_id: writer_id)
 
     term_path = CameraIndex.path(volume, camera, writer_id: writer_id)
     File.write!(term_path, :erlang.term_to_binary(stale))
@@ -157,10 +149,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     legacy = camera_index(volume, camera, writer_id, ["2026/05/09/12"])
 
     assert {:ok, _saved} =
-             CameraIndex.save(volume, camera, fresh,
-               writer_id: writer_id,
-               camera_index_cidx_enabled: true
-             )
+             CameraIndex.save(volume, camera, fresh, writer_id: writer_id)
 
     term_path = CameraIndex.path(volume, camera, writer_id: writer_id)
     cidx_path = CameraIndexCidx.path_for_term_path(term_path)
@@ -193,10 +182,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
       |> Map.put(:deleted_hours, ["2026/05/09/12"])
 
     assert {:ok, _saved} =
-             CameraIndex.save(volume, camera, index,
-               writer_id: writer_id,
-               camera_index_cidx_enabled: true
-             )
+             CameraIndex.save(volume, camera, index, writer_id: writer_id)
 
     CameraIndexCache.clear()
 
@@ -222,10 +208,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     index = camera_index(volume, camera, writer_id, ["2026/05/09/12", "2026/05/09/13"])
 
     assert {:ok, _saved} =
-             CameraIndex.save(volume, camera, index,
-               writer_id: writer_id,
-               camera_index_cidx_enabled: true
-             )
+             CameraIndex.save(volume, camera, index, writer_id: writer_id)
 
     CameraIndexCidx.reset_metrics()
 
@@ -250,7 +233,6 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
                  }
                ],
                writer_id: writer_id,
-               camera_index_cidx_enabled: true,
                load_writer_only: true,
                validate_loaded_placements: false
              )
@@ -286,10 +268,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     index = camera_index(volume, camera, writer_id, ["2026/05/09/12", "2026/05/09/13"])
 
     assert {:ok, _saved} =
-             CameraIndex.save(volume, camera, index,
-               writer_id: writer_id,
-               camera_index_cidx_enabled: true
-             )
+             CameraIndex.save(volume, camera, index, writer_id: writer_id)
 
     CameraIndexCidx.reset_metrics()
 
@@ -314,7 +293,6 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
                  }
                ],
                writer_id: writer_id,
-               camera_index_cidx_enabled: true,
                load_writer_only: true,
                validate_loaded_placements: false
              )
@@ -364,10 +342,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     index = camera_index(volume, camera, writer_id, ["2026/05/09/12", "2026/05/09/13"])
 
     assert {:ok, _saved} =
-             CameraIndex.save(volume, camera, index,
-               writer_id: writer_id,
-               camera_index_cidx_enabled: true
-             )
+             CameraIndex.save(volume, camera, index, writer_id: writer_id)
 
     CameraIndexCidx.reset_metrics()
 
@@ -378,7 +353,6 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
                ["2026/05/09/12"],
                [],
                writer_id: writer_id,
-               camera_index_cidx_enabled: true,
                load_writer_only: true,
                validate_loaded_placements: false
              )
