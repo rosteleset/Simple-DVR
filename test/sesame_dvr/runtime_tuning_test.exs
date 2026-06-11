@@ -505,6 +505,65 @@ defmodule SesameDvr.RuntimeTuningTest do
     end
   end
 
+  test "patches materializer runtime settings while servers are busy" do
+    assert :ok =
+             CameraIndexMaterializer.update_runtime(
+               %{max_cameras_per_slice: 9, max_workers: 4},
+               2_000
+             )
+
+    assert :ok =
+             VolumeIndexMaterializer.update_runtime(
+               %{max_volumes_per_tick: 3, max_cameras_per_slice: 11},
+               2_000
+             )
+
+    camera_pid = Process.whereis(CameraIndexMaterializer)
+    volume_pid = Process.whereis(VolumeIndexMaterializer)
+    assert is_pid(camera_pid)
+    assert is_pid(volume_pid)
+
+    :sys.suspend(camera_pid)
+    :sys.suspend(volume_pid)
+
+    try do
+      assert {:ok, snapshot} =
+               RuntimeTuning.update(%{
+                 "values" => %{
+                   "cameraIndexMaterializer" => %{
+                     "max_cameras_per_slice" => 17,
+                     "max_workers" => 5
+                   },
+                   "volumeIndexMaterializer" => %{
+                     "max_volumes_per_tick" => 4,
+                     "max_cameras_per_slice" => 19
+                   }
+                 }
+               })
+
+      assert %{value: 17, source: "runtime_state"} =
+               field(snapshot, "cameraIndexMaterializer", "max_cameras_per_slice")
+
+      assert %{value: 5, source: "runtime_state"} =
+               field(snapshot, "cameraIndexMaterializer", "max_workers")
+
+      assert %{value: 4, source: "runtime_state"} =
+               field(snapshot, "volumeIndexMaterializer", "max_volumes_per_tick")
+
+      assert %{value: 19, source: "runtime_state"} =
+               field(snapshot, "volumeIndexMaterializer", "max_cameras_per_slice")
+
+      assert %{running: true, maxCamerasPerSlice: 17, maxWorkers: 5} =
+               CameraIndexMaterializer.stats(1)
+
+      assert %{running: true, maxVolumesPerTick: 4, maxCamerasPerSlice: 19} =
+               VolumeIndexMaterializer.stats(1)
+    after
+      :sys.resume(camera_pid)
+      :sys.resume(volume_pid)
+    end
+  end
+
   test "snapshot includes localized hint metadata for every field" do
     snapshot = RuntimeTuning.snapshot()
 

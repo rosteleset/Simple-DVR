@@ -2019,7 +2019,33 @@ defmodule SesameDvr.RuntimeTuning do
   end
 
   defp apply_state_changes(server, changes)
-       when server in [Scheduler, CameraIndexMaterializer, VolumeIndexMaterializer] do
+       when server in [CameraIndexMaterializer, VolumeIndexMaterializer] do
+    case Process.whereis(server) do
+      nil ->
+        {:error, {:runtime_tuning_process_not_running, server}}
+
+      _pid ->
+        stats = server.stats(500)
+
+        Enum.each(changes, fn %{spec: spec} ->
+          case Map.fetch(stats, spec.stat_key) do
+            {:ok, value} -> remember_original({:state, server, spec.state_key}, value)
+            :error -> :ok
+          end
+        end)
+
+        updates = Map.new(changes, fn %{spec: spec, value: value} -> {spec.state_key, value} end)
+
+        case server.update_runtime_async(updates) do
+          :ok -> :ok
+          {:error, _reason} = error -> error
+        end
+    end
+  catch
+    :exit, reason -> {:error, {:runtime_tuning_state_patch_failed, server, reason}}
+  end
+
+  defp apply_state_changes(server, changes) when server == Scheduler do
     case Process.whereis(server) do
       nil ->
         {:error, {:runtime_tuning_process_not_running, server}}
@@ -2115,7 +2141,13 @@ defmodule SesameDvr.RuntimeTuning do
   end
 
   defp restore_state(server, state_key, value)
-       when server in [DeleteQueue, Scheduler, CameraIndexMaterializer, VolumeIndexMaterializer] do
+       when server in [CameraIndexMaterializer, VolumeIndexMaterializer] do
+    _ = server.update_runtime_async(%{state_key => value})
+    :ok
+  end
+
+  defp restore_state(server, state_key, value)
+       when server in [DeleteQueue, Scheduler] do
     _ = server.update_runtime(%{state_key => value}, 2_000)
     :ok
   end

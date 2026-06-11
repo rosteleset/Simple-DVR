@@ -51,6 +51,20 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
     :exit, reason -> {:error, reason}
   end
 
+  def update_runtime_async(updates) when is_map(updates) do
+    case pid() do
+      nil ->
+        {:error, :volume_index_materializer_not_running}
+
+      _pid ->
+        patch_cached_runtime(updates)
+        GenServer.cast(__MODULE__, {:update_runtime, updates})
+        :ok
+    end
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   def stats(_timeout \\ 5_000) do
     case pid() do
       nil -> %{running: false, pending: 0}
@@ -180,24 +194,16 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
   end
 
   def handle_call({:update_runtime, updates}, _from, state) when is_map(updates) do
-    state =
-      updates
-      |> Map.take([
-        :enabled,
-        :idle_delay_ms,
-        :slice_delay_ms,
-        :max_cameras_per_slice,
-        :max_volumes_per_tick
-      ])
-      |> Enum.reduce(state, fn {key, value}, acc -> Map.put(acc, key, value) end)
-      |> apply_runtime_schedule()
-      |> write_cached_stats()
-
+    state = apply_runtime_updates(state, updates)
     {:reply, :ok, state}
   end
 
   @impl true
   def handle_cast({:enqueue, _changes}, state), do: {:noreply, state}
+
+  def handle_cast({:update_runtime, updates}, state) when is_map(updates) do
+    {:noreply, apply_runtime_updates(state, updates)}
+  end
 
   @impl true
   def handle_info(:materialize, state) do
@@ -287,6 +293,61 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
   defp write_cached_stats(state) do
     :ets.insert(ensure_stats_table(), {@stats_key, public_stats(state)})
     state
+  end
+
+  defp apply_runtime_updates(state, updates) do
+    updates
+    |> Map.take([
+      :enabled,
+      :idle_delay_ms,
+      :slice_delay_ms,
+      :max_cameras_per_slice,
+      :max_volumes_per_tick
+    ])
+    |> Enum.reduce(state, fn {key, value}, acc -> Map.put(acc, key, value) end)
+    |> apply_runtime_schedule()
+    |> write_cached_stats()
+  end
+
+  defp patch_cached_runtime(updates) do
+    table = ensure_stats_table()
+
+    stats =
+      case :ets.lookup(table, @stats_key) do
+        [{@stats_key, stats}] when is_map(stats) -> stats
+        _miss -> %{running: true}
+      end
+
+    patched =
+      updates
+      |> Map.take([
+        :enabled,
+        :idle_delay_ms,
+        :slice_delay_ms,
+        :max_cameras_per_slice,
+        :max_volumes_per_tick
+      ])
+      |> Enum.reduce(stats, fn
+        {:enabled, value}, acc ->
+          Map.put(acc, :enabled, value)
+
+        {:idle_delay_ms, value}, acc ->
+          Map.put(acc, :idleDelayMs, value)
+
+        {:slice_delay_ms, value}, acc ->
+          Map.put(acc, :sliceDelayMs, value)
+
+        {:max_cameras_per_slice, value}, acc ->
+          Map.put(acc, :maxCamerasPerSlice, value)
+
+        {:max_volumes_per_tick, value}, acc ->
+          acc
+          |> Map.put(:maxVolumesPerTick, value)
+          |> Map.put(:maxVolumesPerSlice, value)
+      end)
+
+    :ets.insert(table, {@stats_key, patched})
+    :ok
   end
 
   defp ensure_stats_table do

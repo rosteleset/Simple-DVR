@@ -61,6 +61,20 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     :exit, reason -> {:error, reason}
   end
 
+  def update_runtime_async(updates) when is_map(updates) do
+    case pid() do
+      nil ->
+        {:error, :camera_index_materializer_not_running}
+
+      _pid ->
+        patch_cached_runtime(updates)
+        GenServer.cast(__MODULE__, {:update_runtime, updates})
+        :ok
+    end
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   def stats(_timeout \\ 5_000) do
     case pid() do
       nil -> %{running: false, pending: 0}
@@ -211,19 +225,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   def handle_call({:update_runtime, updates}, _from, state) when is_map(updates) do
-    state =
-      updates
-      |> Map.take([
-        :enabled,
-        :idle_delay_ms,
-        :slice_delay_ms,
-        :max_cameras_per_slice,
-        :max_workers
-      ])
-      |> Enum.reduce(state, fn {key, value}, acc -> Map.put(acc, key, value) end)
-      |> apply_runtime_schedule()
-      |> write_cached_stats()
-
+    state = apply_runtime_updates(state, updates)
     {:reply, :ok, state}
   end
 
@@ -231,6 +233,10 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   def handle_cast({:enqueue, changes}, state) when is_list(changes) do
     _ = cache_compat_changes(changes)
     {:noreply, state}
+  end
+
+  def handle_cast({:update_runtime, updates}, state) when is_map(updates) do
+    {:noreply, apply_runtime_updates(state, updates)}
   end
 
   @impl true
@@ -348,6 +354,50 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   defp write_cached_stats(state) do
     :ets.insert(ensure_stats_table(), {@stats_key, public_stats(state)})
     state
+  end
+
+  defp apply_runtime_updates(state, updates) do
+    updates
+    |> Map.take([
+      :enabled,
+      :idle_delay_ms,
+      :slice_delay_ms,
+      :max_cameras_per_slice,
+      :max_workers
+    ])
+    |> Enum.reduce(state, fn {key, value}, acc -> Map.put(acc, key, value) end)
+    |> apply_runtime_schedule()
+    |> write_cached_stats()
+  end
+
+  defp patch_cached_runtime(updates) do
+    table = ensure_stats_table()
+
+    stats =
+      case :ets.lookup(table, @stats_key) do
+        [{@stats_key, stats}] when is_map(stats) -> stats
+        _miss -> %{running: true}
+      end
+
+    patched =
+      updates
+      |> Map.take([
+        :enabled,
+        :idle_delay_ms,
+        :slice_delay_ms,
+        :max_cameras_per_slice,
+        :max_workers
+      ])
+      |> Enum.reduce(stats, fn
+        {:enabled, value}, acc -> Map.put(acc, :enabled, value)
+        {:idle_delay_ms, value}, acc -> Map.put(acc, :idleDelayMs, value)
+        {:slice_delay_ms, value}, acc -> Map.put(acc, :sliceDelayMs, value)
+        {:max_cameras_per_slice, value}, acc -> Map.put(acc, :maxCamerasPerSlice, value)
+        {:max_workers, value}, acc -> Map.put(acc, :maxWorkers, value)
+      end)
+
+    :ets.insert(table, {@stats_key, patched})
+    :ok
   end
 
   defp patch_cached_worker_activity(active_workers, max_workers) do
@@ -610,7 +660,10 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     do: [action: :upsert, camera_summary: summary]
 
   defp volume_index_delta_opts(:delete, _summary), do: [action: :delete]
-  defp volume_index_delta_opts(_action, summary) when is_map(summary), do: [camera_summary: summary]
+
+  defp volume_index_delta_opts(_action, summary) when is_map(summary),
+    do: [camera_summary: summary]
+
   defp volume_index_delta_opts(_action, _summary), do: []
 
   defp volume_index_materialization_needed?(delta, stats) do
@@ -637,7 +690,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
          change_stats
          |> Map.put(:materialized_cameras, 1)}
       else
-        case CameraIndex.apply_hour_changes_with_stats(
+        case CameraIndex.apply_hour_changes_fast_with_stats(
                volume,
                camera,
                delete_hours,
@@ -645,10 +698,12 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
                camera_index_opts(volume)
              ) do
           {:ok, camera_index, stats} ->
+            camera_summary = Map.get(stats, :camera_summary) || CameraIndex.summary(camera_index)
+
             {:ok,
              change_stats
              |> merge_apply_stats(stats)
-             |> Map.put(:camera_summary, CameraIndex.summary(camera_index))
+             |> Map.put(:camera_summary, camera_summary)
              |> Map.put(:materialized_cameras, 1)
              |> Map.put(:enqueued_volume_cameras, 0)}
 
