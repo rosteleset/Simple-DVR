@@ -1885,7 +1885,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert archive_end == unix + 4
   end
 
-  test "recording status cache materializes merged camera ranges after camera index changes", %{
+  test "recording status cache keeps request cache until TTL after camera index changes", %{
     camera_name: camera_name,
     dvr_root: dvr_root
   } do
@@ -1930,12 +1930,18 @@ defmodule SesameDvr.Web.RouterTest do
              )
 
     assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
-    assert %{pending: pending} = RecordingStatusCache.stats()
-    assert pending >= 1
-    assert :ok = RecordingStatusCache.flush()
+    assert %{pending: 0} = RecordingStatusCache.stats()
+
+    assert [%{from: ^unix, duration: 4}] =
+             RecordingStatusCache.ranges(config, camera_name, status_snapshot: status_snapshot)
+
+    Process.sleep(2)
 
     assert [%{from: ^unix, duration: 8}] =
-             RecordingStatusCache.ranges(config, camera_name, status_snapshot: status_snapshot)
+             RecordingStatusCache.ranges(config, camera_name,
+               status_snapshot: status_snapshot,
+               recording_status_cache_ttl_ms: 1
+             )
   end
 
   test "recording status treats stale volume index as a conservative prefilter", %{

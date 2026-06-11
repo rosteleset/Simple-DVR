@@ -4,22 +4,15 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
   use GenServer
 
   alias SesameDvr.Config
-  alias SesameDvr.Config.Store
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.CameraIndex
-  alias SesameDvr.Storage.VolumeManager
 
   @cache_table __MODULE__.Cache
   @watched_table __MODULE__.Watched
-  @dirty_table __MODULE__.Dirty
   @stats_table __MODULE__.Stats
   @stats_key :latest
 
-  @default_idle_delay_ms 15_000
-  @default_slice_delay_ms 500
-  @default_max_cameras_per_slice 25
   @default_cache_ttl_ms 300_000
-  @default_stale_dirty_ms 60_000
   @default_max_entries 4_096
 
   def start_link(opts \\ []) do
@@ -38,40 +31,12 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
 
   def ranges(_config, _camera_name, _opts), do: []
 
-  def mark_dirty(camera_name, opts \\ [])
-
-  def mark_dirty(camera_name, opts) when is_binary(camera_name) do
-    if cache_enabled?(opts) and watched?(camera_name) do
-      table = ensure_dirty_table()
-      now_ms = monotonic_ms()
-
-      case :ets.lookup(table, camera_name) do
-        [{^camera_name, generation, queued_ms, _updated_ms}] ->
-          :ets.insert(table, {camera_name, generation + 1, queued_ms, now_ms})
-
-        _miss ->
-          :ets.insert(table, {camera_name, 1, now_ms, now_ms})
-      end
-
-      notify_materializer()
-    end
-
-    :ok
-  end
-
-  def mark_dirty(_camera_name, _opts), do: :ok
-
   def invalidate(camera_name) when is_binary(camera_name) do
     delete_camera_cache(camera_name)
 
     case :ets.whereis(@watched_table) do
       :undefined -> :ok
       _table -> :ets.delete(@watched_table, camera_name)
-    end
-
-    case :ets.whereis(@dirty_table) do
-      :undefined -> :ok
-      _table -> :ets.delete(@dirty_table, camera_name)
     end
 
     :ok
@@ -82,27 +47,15 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
   def clear do
     clear_table(@cache_table)
     clear_table(@watched_table)
-    clear_table(@dirty_table)
     clear_table(@stats_table)
   end
 
   def flush(timeout_or_opts \\ 60_000)
-
-  def flush(opts) when is_list(opts) do
-    timeout = Keyword.get(opts, :timeout, 60_000)
-    flush(timeout)
-  end
-
-  def flush(timeout) do
-    case pid() do
-      nil -> :ok
-      _pid -> GenServer.call(__MODULE__, :flush, timeout)
-    end
-  catch
-    :exit, reason -> {:error, reason}
-  end
+  def flush(_timeout_or_opts), do: :ok
 
   def stats(_timeout \\ 5_000) do
+    prune_unwatched(cache_ttl_ms([]))
+
     base =
       cached_stats() ||
         %{
@@ -110,7 +63,7 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
         }
 
     base
-    |> Map.put(:pending, dirty_size())
+    |> Map.put(:pending, 0)
     |> Map.put(:cacheEntries, cache_size())
     |> Map.put(:memoryBytes, table_memory_bytes(@cache_table))
     |> Map.put(:watchedCameras, watched_size())
@@ -119,8 +72,7 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
     |> Map.put(:maxEntries, max_entries([]))
     |> Map.put(:runtime, %{
       recordingStatusCacheTtlMs: cache_ttl_ms([]),
-      recordingStatusCacheMaxEntries: max_entries([]),
-      recordingStatusCacheStaleDirtyMs: stale_dirty_ms([])
+      recordingStatusCacheMaxEntries: max_entries([])
     })
     |> merge_counter_stats(counter_stats())
   end
@@ -128,85 +80,18 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
   def pid, do: Process.whereis(__MODULE__)
 
   @impl true
-  def init(opts) do
+  def init(_opts) do
     ensure_tables()
 
-    state = %{
-      timer_ref: nil,
-      idle_delay_ms:
-        option_int(
-          opts,
-          :idle_delay_ms,
-          RuntimeEnv.app_env_int(:recording_status_cache_idle_ms, @default_idle_delay_ms, 0),
-          0
-        ),
-      slice_delay_ms:
-        option_int(
-          opts,
-          :slice_delay_ms,
-          RuntimeEnv.app_env_int(
-            :recording_status_cache_slice_delay_ms,
-            @default_slice_delay_ms,
-            0
-          ),
-          0
-        ),
-      max_cameras_per_slice:
-        option_int(
-          opts,
-          :max_cameras_per_slice,
-          RuntimeEnv.app_env_int(
-            :recording_status_cache_max_cameras_per_slice,
-            @default_max_cameras_per_slice,
-            1
-          ),
-          1
-        ),
-      flushes: 0,
-      failures: 0,
-      materialized_cameras: 0,
-      last_flush_ms: 0,
-      max_flush_ms: 0,
-      flush_ms_total: 0,
-      last_lag_ms: 0,
-      max_lag_ms: 0,
-      lag_ms_total: 0,
-      last_range_count: 0,
-      max_range_count: 0,
-      range_count_total: 0,
-      last_slice_size: 0,
-      last_slice_remaining: 0,
-      last_cursor: nil
-    }
-
-    {:ok, state |> write_cached_stats() |> schedule_materialize(0)}
-  end
-
-  @impl true
-  def handle_call(:flush, _from, state) do
-    {reply, state} = state |> cancel_timer() |> flush_until_empty()
-    {:reply, reply, schedule_next(state)}
-  end
-
-  @impl true
-  def handle_info(:dirty, state) do
-    {:noreply, state |> cancel_timer() |> schedule_materialize(0)}
-  end
-
-  def handle_info(:materialize, state) do
-    state = %{state | timer_ref: nil}
-
-    case materialize_slice(state) do
-      {:ok, state} ->
-        {:noreply, schedule_next(state)}
-    end
+    {:ok, write_cached_stats(%{failures: 0})}
   end
 
   defp cached_ranges(%Config{} = config, camera_name, opts) do
     key = cache_key(camera_name, Keyword.get(opts, :status_snapshot))
 
-    case cache_lookup(camera_name, key, opts) do
+    case cache_lookup(key, opts) do
       {:ok, ranges, freshness} ->
+        touch_watched(camera_name)
         bump_counter(counter_key(freshness))
         ranges
 
@@ -214,9 +99,8 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
         started_ms = monotonic_ms()
         ranges = build_ranges(config, camera_name, opts)
         elapsed_ms = elapsed_ms(started_ms)
-        generation = dirty_generation(camera_name)
 
-        put_cache(key, camera_name, ranges, generation, opts)
+        put_cache(key, camera_name, ranges, opts)
         bump_counter(:misses)
         bump_counter(:sync_builds)
         bump_counter(:sync_build_ms_total, elapsed_ms)
@@ -232,7 +116,7 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
       build_ranges(config, camera_name, opts)
   end
 
-  defp cache_lookup(camera_name, key, opts) do
+  defp cache_lookup(key, opts) do
     table = ensure_cache_table()
     now_ms = monotonic_ms()
     ttl_ms = cache_ttl_ms(opts)
@@ -240,18 +124,7 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
     case :ets.lookup(table, key) do
       [{^key, entry, inserted_at_ms}] ->
         if now_ms - inserted_at_ms <= ttl_ms do
-          case dirty_info(camera_name) do
-            %{generation: generation, queued_ms: queued_ms}
-            when generation > entry.generation ->
-              if now_ms - queued_ms <= stale_dirty_ms(opts) do
-                {:ok, entry.ranges, :stale_hit}
-              else
-                :miss
-              end
-
-            _clean_or_current ->
-              {:ok, entry.ranges, :hit}
-          end
+          {:ok, entry.ranges, :hit}
         else
           :ets.delete(table, key)
           bump_counter(:expired)
@@ -263,7 +136,7 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
     end
   end
 
-  defp put_cache(key, camera_name, ranges, generation, opts) do
+  defp put_cache(key, camera_name, ranges, opts) do
     table = ensure_cache_table()
     now_ms = monotonic_ms()
 
@@ -271,14 +144,13 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
       camera: camera_name,
       ranges: ranges,
       range_count: length(ranges),
-      generation: generation,
       updated_ms: now_ms,
       online_volume_ids: elem(key, 1)
     }
 
     :ets.insert(table, {key, entry, now_ms})
     bump_counter(:writes)
-    :ets.insert(ensure_watched_table(), {camera_name, now_ms})
+    touch_watched(camera_name, now_ms)
     prune_cache(table, max_entries(opts))
     entry
   end
@@ -300,122 +172,6 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
     |> Keyword.put(:log_conflicts, false)
   end
 
-  defp materialize_slice(state) do
-    dirty = dirty_rows()
-    {batch, remaining} = Enum.split(dirty, state.max_cameras_per_slice)
-    started_ms = monotonic_ms()
-
-    if batch == [] do
-      {:ok,
-       state
-       |> Map.put(:last_slice_size, 0)
-       |> Map.put(:last_slice_remaining, 0)
-       |> Map.put(:last_cursor, nil)
-       |> write_cached_stats()}
-    else
-      materialize_batch(state, batch, remaining, started_ms)
-    end
-  end
-
-  defp materialize_batch(state, batch, remaining, started_ms) do
-    config = Store.get()
-    status_snapshot = VolumeManager.snapshot(include_catalog_counts: false)
-
-    stats =
-      Enum.reduce(batch, %{cameras: 0, range_count: 0, max_range_count: 0, lag_ms: 0}, fn
-        {camera, generation, queued_ms, _updated_ms}, acc ->
-          opts = [status_snapshot: status_snapshot]
-          ranges = build_ranges(config, camera, opts)
-          key = cache_key(camera, status_snapshot)
-          entry = put_cache(key, camera, ranges, generation, opts)
-          ack_dirty(camera, generation)
-
-          range_count = entry.range_count
-
-          %{
-            cameras: acc.cameras + 1,
-            range_count: acc.range_count + range_count,
-            max_range_count: max(acc.max_range_count, range_count),
-            lag_ms: max(acc.lag_ms, max(started_ms - queued_ms, 0))
-          }
-      end)
-
-    state =
-      state
-      |> record_flush_stats(stats, elapsed_ms(started_ms))
-      |> Map.put(:last_slice_size, length(batch))
-      |> Map.put(:last_slice_remaining, length(remaining))
-      |> Map.put(:last_cursor, last_cursor(batch))
-      |> write_cached_stats()
-
-    {:ok, state}
-  end
-
-  defp flush_until_empty(state) do
-    case materialize_slice(state) do
-      {:ok, %{last_slice_remaining: 0} = state} -> {:ok, state}
-      {:ok, state} -> flush_until_empty(state)
-    end
-  end
-
-  defp record_flush_stats(state, stats, elapsed_ms) do
-    state
-    |> Map.update!(:flushes, &(&1 + 1))
-    |> Map.update!(:materialized_cameras, &(&1 + stats.cameras))
-    |> Map.put(:last_flush_ms, elapsed_ms)
-    |> Map.update!(:max_flush_ms, &max(&1, elapsed_ms))
-    |> Map.update!(:flush_ms_total, &(&1 + elapsed_ms))
-    |> Map.put(:last_lag_ms, stats.lag_ms)
-    |> Map.update!(:max_lag_ms, &max(&1, stats.lag_ms))
-    |> Map.update!(:lag_ms_total, &(&1 + stats.lag_ms))
-    |> Map.put(:last_range_count, stats.range_count)
-    |> Map.update!(:max_range_count, &max(&1, stats.max_range_count))
-    |> Map.update!(:range_count_total, &(&1 + stats.range_count))
-  end
-
-  defp ack_dirty(camera, generation) do
-    table = ensure_dirty_table()
-
-    case :ets.lookup(table, camera) do
-      [{^camera, current_generation, _queued_ms, _updated_ms}]
-      when current_generation <= generation ->
-        :ets.delete(table, camera)
-
-      _newer_or_missing ->
-        :ok
-    end
-  end
-
-  defp dirty_rows do
-    ensure_dirty_table()
-    |> :ets.tab2list()
-    |> Enum.sort_by(fn {camera, _generation, queued_ms, _updated_ms} -> {queued_ms, camera} end)
-  end
-
-  defp dirty_info(camera) do
-    case :ets.lookup(ensure_dirty_table(), camera) do
-      [{^camera, generation, queued_ms, updated_ms}] ->
-        %{generation: generation, queued_ms: queued_ms, updated_ms: updated_ms}
-
-      _miss ->
-        nil
-    end
-  end
-
-  defp dirty_generation(camera) do
-    case dirty_info(camera) do
-      %{generation: generation} -> generation
-      _missing -> 0
-    end
-  end
-
-  defp watched?(camera) do
-    case :ets.lookup(ensure_watched_table(), camera) do
-      [{^camera, _watched_ms}] -> true
-      _miss -> false
-    end
-  end
-
   defp cache_key(camera_name, status_snapshot) do
     {camera_name, online_volume_ids(status_snapshot)}
   end
@@ -430,38 +186,6 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
   defp online_volume_ids(_status_snapshot), do: :unknown
 
   defp counter_key(:hit), do: :hits
-  defp counter_key(:stale_hit), do: :stale_hits
-
-  defp notify_materializer do
-    case pid() do
-      nil -> :ok
-      pid -> send(pid, :dirty)
-    end
-  end
-
-  defp schedule_next(%{last_slice_remaining: remaining} = state) when remaining > 0 do
-    schedule_materialize(state, state.slice_delay_ms)
-  end
-
-  defp schedule_next(state), do: schedule_materialize(state, state.idle_delay_ms)
-
-  defp schedule_materialize(%{timer_ref: timer_ref} = state, _delay_ms)
-       when not is_nil(timer_ref),
-       do: state
-
-  defp schedule_materialize(state, delay_ms) do
-    %{state | timer_ref: Process.send_after(self(), :materialize, max(delay_ms, 0))}
-  end
-
-  defp cancel_timer(%{timer_ref: nil} = state), do: state
-
-  defp cancel_timer(%{timer_ref: timer_ref} = state) do
-    Process.cancel_timer(timer_ref)
-    %{state | timer_ref: nil}
-  end
-
-  defp last_cursor([]), do: nil
-  defp last_cursor(batch), do: batch |> List.last() |> elem(0)
 
   defp cache_enabled?(opts) do
     Keyword.get(opts, :recording_status_cache, true) and cache_ttl_ms(opts) > 0
@@ -475,14 +199,6 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
     |> option_int(@default_cache_ttl_ms, 0)
   end
 
-  defp stale_dirty_ms(opts) do
-    opts
-    |> Keyword.get_lazy(:recording_status_cache_stale_dirty_ms, fn ->
-      RuntimeEnv.app_env_int(:recording_status_cache_stale_dirty_ms, @default_stale_dirty_ms, 0)
-    end)
-    |> option_int(@default_stale_dirty_ms, 0)
-  end
-
   defp max_entries(opts) do
     opts
     |> Keyword.get_lazy(:recording_status_cache_max_entries, fn ->
@@ -491,39 +207,16 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
     |> option_int(@default_max_entries, 1)
   end
 
-  defp option_int(opts, key, default, min) when is_list(opts) do
-    opts
-    |> Keyword.get(key, default)
-    |> option_int(default, min)
-  end
-
   defp option_int(value, _default, min) when is_integer(value), do: max(value, min)
   defp option_int(_value, default, min), do: max(default, min)
 
   defp write_cached_stats(state) do
     stats = %{
       running: true,
-      pending: dirty_size(),
+      pending: 0,
       cacheEntries: cache_size(),
       watchedCameras: watched_size(),
-      idleDelayMs: state.idle_delay_ms,
-      sliceDelayMs: state.slice_delay_ms,
-      maxCamerasPerSlice: state.max_cameras_per_slice,
-      flushes: state.flushes,
-      failures: state.failures,
-      materializedCameras: state.materialized_cameras,
-      lastFlushMs: state.last_flush_ms,
-      maxFlushMs: state.max_flush_ms,
-      flushMsTotal: state.flush_ms_total,
-      lastLagMs: state.last_lag_ms,
-      maxLagMs: state.max_lag_ms,
-      lagMsTotal: state.lag_ms_total,
-      lastRangeCount: state.last_range_count,
-      maxRangeCount: state.max_range_count,
-      rangeCountTotal: state.range_count_total,
-      lastSliceSize: state.last_slice_size,
-      lastSliceRemaining: state.last_slice_remaining,
-      lastCursor: state.last_cursor
+      failures: Map.get(state, :failures, 0)
     }
 
     :ets.insert(ensure_stats_table(), {@stats_key, stats})
@@ -542,7 +235,6 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
 
     %{
       hits: counter_value(table, :hits),
-      staleHits: counter_value(table, :stale_hits),
       misses: counter_value(table, :misses),
       expired: counter_value(table, :expired),
       writes: counter_value(table, :writes),
@@ -582,6 +274,31 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
     end
   end
 
+  defp touch_watched(camera_name, now_ms \\ monotonic_ms()) do
+    :ets.insert(ensure_watched_table(), {camera_name, now_ms})
+    :ok
+  end
+
+  defp prune_unwatched(ttl_ms) do
+    table = ensure_watched_table()
+    now_ms = monotonic_ms()
+
+    table
+    |> :ets.tab2list()
+    |> Enum.each(fn
+      {camera_name, watched_ms} when is_binary(camera_name) and now_ms - watched_ms > ttl_ms ->
+        forget_camera(camera_name)
+
+      _other ->
+        :ok
+    end)
+  end
+
+  defp forget_camera(camera_name) do
+    delete_camera_cache(camera_name)
+    :ets.delete(ensure_watched_table(), camera_name)
+  end
+
   defp delete_camera_cache(camera_name) do
     case :ets.whereis(@cache_table) do
       :undefined ->
@@ -602,7 +319,6 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
 
   defp cache_size, do: table_size(@cache_table)
   defp watched_size, do: table_size(@watched_table)
-  defp dirty_size, do: table_size(@dirty_table)
 
   defp table_size(table) do
     case :ets.whereis(table) do
@@ -621,7 +337,6 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
   defp ensure_tables do
     ensure_cache_table()
     ensure_watched_table()
-    ensure_dirty_table()
     ensure_stats_table()
     :ok
   end
@@ -631,16 +346,6 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
 
   defp ensure_watched_table,
     do: ensure_table(@watched_table, [:named_table, :public, :set, read_concurrency: true])
-
-  defp ensure_dirty_table,
-    do:
-      ensure_table(@dirty_table, [
-        :named_table,
-        :public,
-        :set,
-        read_concurrency: true,
-        write_concurrency: true
-      ])
 
   defp ensure_stats_table,
     do:

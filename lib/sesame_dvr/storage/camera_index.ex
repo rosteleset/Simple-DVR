@@ -145,7 +145,6 @@ defmodule SesameDvr.Storage.CameraIndex do
              with :ok <- maybe_clear_reader_cache(opts) do
                CameraIndexCache.put(index_path, {:ok, index}, opts)
                CameraIndexCache.invalidate_dir(Path.dirname(index_path))
-               RecordingStatusCache.mark_dirty(camera_name)
                :ok
              end
            end) do
@@ -180,7 +179,6 @@ defmodule SesameDvr.Storage.CameraIndex do
             with :ok <- maybe_clear_reader_cache(opts) do
               CameraIndexCache.put(index_path, {:ok, index}, opts)
               CameraIndexCache.invalidate_dir(Path.dirname(index_path))
-              RecordingStatusCache.mark_dirty(camera_name)
               :ok
             end
           end)
@@ -265,7 +263,6 @@ defmodule SesameDvr.Storage.CameraIndex do
               with :ok <- maybe_clear_reader_cache(opts) do
                 CameraIndexCache.put(index_path, {:ok, index}, opts)
                 CameraIndexCache.invalidate_dir(Path.dirname(index_path))
-                RecordingStatusCache.mark_dirty(camera_name)
                 :ok
               end
             end)
@@ -563,7 +560,6 @@ defmodule SesameDvr.Storage.CameraIndex do
       end)
       |> case do
         :ok ->
-          RecordingStatusCache.mark_dirty(camera_name)
           maybe_clear_reader_cache(opts)
 
         {:error, _reason} = error ->
@@ -1210,7 +1206,6 @@ defmodule SesameDvr.Storage.CameraIndex do
             timed_ok(fn ->
               CameraIndexCache.invalidate(index_path)
               CameraIndexCache.invalidate_dir(Path.dirname(index_path))
-              RecordingStatusCache.mark_dirty(camera_name)
               :ok
             end)
 
