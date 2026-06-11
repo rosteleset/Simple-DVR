@@ -1085,7 +1085,8 @@
           ["Flush state", writeQueueCatalogFlushStateText(writeQueue.catalogQueue)],
           ["Flush timing", writeQueueCatalogFlushText(writeQueue.catalogQueue)],
           ["Flush write", writeQueueCatalogLockText(writeQueue.catalogQueue)],
-          ["HourIndex cache", writeQueueCatalogCacheUpdatedText(writeQueue.catalogQueue)],
+          ["Materializer handoff", writeQueueCatalogHandoffTotalsText(writeQueue.catalogQueue)],
+          ["HourIndex live cache", writeQueueHourIndexLiveCacheText(writeQueue.catalogQueue)],
           ["Failures", writeQueueFailuresText(writeQueue)]
         ]
       )
@@ -2729,11 +2730,22 @@
     ].filter(Boolean).join(" · ") || "-";
   }
 
-  function writeQueueCatalogCacheUpdatedText(queue) {
+  function writeQueueCatalogHandoffTotalsText(queue) {
     if (!queue) return "-";
     return [
-      queue.cacheUpdatedCameras != null ? `${formatCount(queue.cacheUpdatedCameras)} cameras` : null,
-      queue.cacheUpdatedHours != null ? `${formatCount(queue.cacheUpdatedHours)} hours` : null
+      queue.cacheUpdatedCameras != null ? `${formatCount(queue.cacheUpdatedCameras)} camera updates` : null,
+      queue.cacheUpdatedHours != null ? `${formatCount(queue.cacheUpdatedHours)} hour updates` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function writeQueueHourIndexLiveCacheText(queue) {
+    if (!queue) return "-";
+    return [
+      queue.hourIndexCachePayloadEntries != null ? `payload ${formatCount(queue.hourIndexCachePayloadEntries)} entries` : null,
+      queue.hourIndexCacheDeltaEntries != null ? `delta ${formatCount(queue.hourIndexCacheDeltaEntries)} entries` : null,
+      queue.hourIndexCacheDeltaPendingCameras != null ? `pending ${formatCount(queue.hourIndexCacheDeltaPendingCameras)} cameras` : null,
+      queue.hourIndexCacheDeltaPendingHours != null ? `${formatCount(queue.hourIndexCacheDeltaPendingHours)} hours` : null,
+      queue.hourIndexCacheOldestPendingAgeMs != null ? `oldest ${formatMs(queue.hourIndexCacheOldestPendingAgeMs)}` : null
     ].filter(Boolean).join(" · ") || "-";
   }
 
