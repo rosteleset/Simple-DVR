@@ -12,8 +12,12 @@
   `Plug.Head`.
 - Path-параметры `:camera`, `:name`, `:id`, `:volume_id`, `:camera_id` нужно
   URL-encode'ить.
-- Management API под `/api/...` и Flussonic-compatible API под
-  `/streamer/api/v3/...` защищены management auth.
+- Management API защищается `SesameDvr.Web.ManagementAuth`. Сейчас это
+  маршруты `/api/streams*`, `/api/system*`, `/api/sessions`, `/api/config*`,
+  `/api/logs`, `/api/onvif*`, `/api/admin*`, `/api/agents*` и
+  Flussonic-compatible API `/streamer/api/v3/...`. Исключения внутри
+  `/api/agents*`: `/api/agents/enroll` и
+  `/api/agents/:id/onvif/events/batch` используют agent/enrollment auth.
 - Playback endpoints, включая player, playlists, archive metadata, previews,
   MP4 export и WebRTC, авторизуются настройками конкретного потока:
   `authMode=none`, `static` или `authBackend`.
@@ -23,8 +27,16 @@
 
 ## Management Auth
 
-Management endpoints доступны с loopback-адресов без remote-доступа. Для
-удалённого доступа должен быть включён remote management и передан токен одним
+По умолчанию management endpoints доступны только с loopback-адресов:
+`127.0.0.1`/`::1`, без внешних `X-Forwarded-For` или `X-Real-IP`.
+Удалённый доступ разрешается только если включён remote management:
+
+```bash
+SESAME_DVR_MANAGEMENT_ALLOW_REMOTE=true
+```
+
+Если задан `SESAME_DVR_MANAGEMENT_TOKEN`, либо если в `config.json` есть
+`managementTokenHash`, каждый management-запрос должен передавать токен одним
 из способов:
 
 ```http
@@ -32,6 +44,19 @@ Authorization: Bearer <token>
 Authorization: <token>
 X-Management-Token: <token>
 ```
+
+`managementTokenHash`, созданный ротацией токена в Settings или через
+`POST /api/admin/management-token/rotate`, имеет приоритет над
+`SESAME_DVR_MANAGEMENT_TOKEN`; plaintext token в `config.json` не хранится.
+Новый token возвращается один раз. Если rotated token потерян, recovery
+делается вне приложения: удалить `managementTokenHash` из config и
+перезапустить сервис, чтобы снова использовать environment token.
+
+Query-параметр `?token=...`, `management_token` или `managementToken`
+поддерживается Web UI для `/admin` и `/dashboard`: браузер сохраняет token в
+`sessionStorage`, убирает его из адресной строки и дальше отправляет API-запросы
+через `Authorization: Bearer ...`. Для прямых management API-запросов
+используйте headers выше, а не query string.
 
 Web UI также может использовать admin session cookie, полученный через
 `POST /api/admin/login`.
@@ -56,7 +81,7 @@ Web UI также может использовать admin session cookie, по
 | `GET` | `/api/admin/session` | - | `{authenticated, passwordConfigured, passwordChangeRequired}`. |
 | `POST` | `/api/admin/login` | `{"login":"admin","password":"..."}` или `{"password":"..."}` | Ставит session cookie и возвращает состояние сессии. |
 | `POST` | `/api/admin/logout` | - | Удаляет session cookie. |
-| `POST` | `/api/admin/management-token/rotate` | - | Генерирует новый management token и возвращает его один раз. |
+| `POST` | `/api/admin/management-token/rotate` | `{"currentManagementToken":"..."}` если token уже задан | Генерирует новый management token и возвращает его один раз. |
 
 ## Playback И Media API
 
@@ -79,23 +104,33 @@ stream.
 | `GET` | `/:camera/motion_dvr.m3u8` | `start`, `end`, `token`, `sliding`, `window`, `rate`, `clientStartedMs`, `maxEnd` | Archive HLS только по ONVIF motion intervals. |
 | `GET` | `/:camera/motion_dvr_map.json` | `start`, `end`, `token`, `sliding`, `window`, `rate`, `clientStartedMs`, `maxEnd` | Mapping media time -> archive time для motion-only playlist. |
 | `GET` | `/:camera/timelapse.m3u8` | `token`, опционально `start`, `end` | Timelapse archive HLS из сохранённых кадров, если `timelapseEnabled=true`. Без `start/end` отдаёт весь сохранённый timelapse. |
+| `GET` | `/:camera/motion-segment/*relative_parts` | internal | Внутренний media proxy для motion-only HLS с переписанным media time. |
+| `GET` | `/:camera/archive-segment/*relative_parts` | internal | Внутренний media proxy archive segment для player/workflows. |
 | `GET` | `/:camera/index-:from-:duration.m3u8` | `token` | Archive HLS по Unix seconds. |
 | `GET` | `/:camera/index-:from-:duration.fmp4.m3u8` | `token` | Archive fMP4 HLS по Unix seconds. |
 | `GET` | `/:camera/archive-:from-:duration.mp4` | `token` | MP4 export archive interval. |
+| `GET` | `/:camera/timelapse-:from-:duration.mp4` | `token` | MP4 export timelapse interval. |
+| `POST` | `/:camera/playback_warning.json` | JSON warning body | Приём warning/diagnostic событий от embed/player. |
 | `GET` | `/:camera/recording_status.json` | `token` | Flussonic-compatible archive ranges. `from` и `duration` всегда integer seconds. |
 | `GET` | `/:camera/timeline_ranges.json` | `from`, `to`, `bucket`, `token` | Archive ranges для UI timeline с optional bucket aggregation. |
 | `GET` | `/:camera/motion_events.json` | `from`, `to`, `bucket`/`bucketSeconds`, `token` | Агрегированные ONVIF motion intervals по потоку. |
+| `GET` | `/:camera/timelapse_segments.json` | `from`, `to`, `token` | Список/metadata timelapse segments для диагностики и UI. |
 | `GET` | `/:camera/preview.mp4` | `token` | Самый свежий MP4 preview или ближайший архивный сегмент при `previewMp4CacheEnabled=false`. |
 | `GET` | `/:camera/preview.jpg` | `token` | Самый свежий JPEG preview. |
 | `GET` | `/:camera/:timestamp-preview.jpg` | `token` | JPEG preview, ближайший к Unix timestamp. |
 | `GET` | `/:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.mp4` | `token` | Date-based MP4 preview или ближайший архивный сегмент при `previewMp4CacheEnabled=false`. |
 | `GET` | `/:camera/:yyyy/:mm/:dd/:HH/:MM/:SS-preview.jpg` | `token` | Date-based JPEG preview. |
+| `GET` | `/:camera/static-live/:resource` | `token` | Static-image live segment alias. |
+| `GET` | `/dvr/:camera/static-live/:resource` | `token` | Static-image live segment alias under `/dvr`. |
+| `GET` | `/:stream/hls-segment/:variant/*relative_parts` | `token` | Multi-bitrate child segment proxy. |
 | `GET` | `/:camera/:resource` | `token` | Generic route для live aliases, preview aliases и других single-resource playback paths. |
 | `GET` | `/:camera/:year/:month/:day/:hour/:minute/:resource` | `token` | Generic route для date-based preview resources. |
 | `POST` | `/:camera/whep/` | SDP offer body | Native WebRTC/WHEP. Возвращает `201`, SDP answer и `Location`. |
+| `PATCH` | `/:camera/whep/:session_id` | trickle ICE/SDP patch body | Обновляет WHEP session. |
 | `DELETE` | `/:camera/whep/:session_id` | - | Закрывает WHEP session. |
 | `GET` | `/dvr/*path_parts` | optional `token` | Прямой доступ к archive segment файлам default volume. |
 | `GET` | `/dvr/v/:volume_id/:camera/*relative_parts` | optional `token` | Прямой доступ к archive файлам MultiVolume. |
+| `GET` | `/dvr/t/:volume_id/:camera/*relative_parts` | optional `token` | Прямой доступ к timelapse archive файлам MultiVolume. |
 
 ### Multi-bitrate live HLS
 
@@ -224,7 +259,9 @@ Timelapse-файлы лежат отдельно от основного арх�
 | Метод | Путь | Query/Body | Назначение |
 | --- | --- | --- | --- |
 | `GET` | `/api/system/status` | `debug`, `samples`, `includeSamples`, `stateSize`, `cacheTtlMs` | Снимок CPU/RAM/disk/network/streams/runtime. |
+| `GET` | `/api/system/features` | - | Runtime feature flags/capabilities для UI. |
 | `GET` | `/api/system/history` | `range`, `max_points`/`maxPoints` | История метрик dashboard. |
+| `GET` | `/api/system/stream-bitrate-history` | `range`, `name`/`stream`, `max_points`/`maxPoints` | История bitrate по потокам для dashboard. |
 | `GET` | `/api/system/version` | - | Build id, commit, target, NIF metadata. |
 | `GET` | `/api/system/license` | - | License, lease, anchor и native guard status. |
 | `POST` | `/api/system/license/renew` | - | Принудительное продление online lease/license. |
@@ -232,6 +269,10 @@ Timelapse-файлы лежат отдельно от основного арх�
 | `POST` | `/api/system/update/check` | - | Alias status refresh для update launcher. |
 | `POST` | `/api/system/update/start` | - | Запуск update job. |
 | `POST` | `/api/system/update/rollback` | - | Запуск rollback job, если доступен. |
+| `GET` | `/api/system/runtime-tuning` | - | Текущие runtime tuning settings, sources и доступные поля. |
+| `PATCH` | `/api/system/runtime-tuning` | JSON object | Меняет поддерживаемые runtime tuning fields без рестарта. |
+| `POST` | `/api/system/runtime-tuning/reset` | optional fields/body | Сбрасывает runtime overrides к env/default. |
+| `POST` | `/api/system/runtime-tuning/persist-startup` | - | Сохраняет отличающиеся runtime settings в start-up env/config. |
 | `GET` | `/api/system/orphan-archives` | - | Статус расчёта осиротевших archive/preview данных. |
 | `POST` | `/api/system/orphan-archives/scan` | - | Запускает/обновляет расчёт осиротевших данных. |
 | `DELETE` | `/api/system/orphan-archives` | - | Удаляет найденные осиротевшие archive/preview данные. |
@@ -404,10 +445,16 @@ curl -X PATCH \
 
 ## Storage API
 
+Storage endpoints управляют рабочим состоянием хранилищ и catalog jobs. Для
+production-публикации держите их за тем же management access layer или внешней
+reverse-proxy защитой, что и `/api/system/*` и `/api/streams*`.
+
 | Метод | Путь | Body | Назначение |
 | --- | --- | --- | --- |
 | `GET` | `/api/storage/volumes` | - | Snapshot storage volumes и catalog status. |
+| `GET` | `/api/storage/catalog-jobs` | - | Список текущих/последних catalog/audit/rebuild jobs. |
 | `GET` | `/api/storage/catalog-jobs/:job_id` | - | Состояние catalog/audit/rebuild job. |
+| `POST` | `/api/storage/catalog-jobs/:job_id/cancel` | - | Отменяет running catalog/audit/rebuild job. |
 | `POST` | `/api/storage/catalog-jobs/:job_id/concurrency` | `{"concurrency": 4}` | Меняет concurrency running catalog job. |
 | `POST` | `/api/storage/volumes/:volume_id/audit` | - | Запускает read-only catalog audit. |
 | `POST` | `/api/storage/volumes/:volume_id/rebuild-catalog` | - | Пересобирает global/hour catalog volume. |
@@ -563,6 +610,7 @@ playlist при старте. Для таких потоков `recording_status
 | `GET` | `/api/streams/:name/ffprobe` | - | Cached ffprobe/libavformat metadata. |
 | `POST` | `/api/streams/:name/ffprobe` | - | Принудительный ffprobe diagnostics run. |
 | `POST` | `/api/streams/:name/rebuild-catalog` | - | Пересобирает catalog/hour indexes только для потока. |
+| `POST` | `/api/streams/:name/rebuild-timelapse-manifest` | - | Пересобирает materialized timelapse manifest для потока. |
 | `PUT` | `/api/streams/:name/static-image` | Raw JPEG body, max 15 MB | Загружает JPEG source в `dvrRoot/static-sources`. |
 | `POST` | `/api/streams/:name/start` | - | Runtime-only start; config `enabled` не меняется. |
 | `POST` | `/api/streams/:name/stop` | - | Runtime-only stop; config `enabled` не меняется. |
@@ -767,6 +815,7 @@ GET /streamer/api/v3/streams?select=name&stats.alive=false&stats.running=true&li
 | `POST` | `/api/onvif/devices/scan` | - | Сканирует ONVIF candidates из RTSP sources в config. |
 | `POST` | `/api/onvif/devices/scan-stream` | `{"name":"stream","dryRun":true}` | Сканирует ONVIF device для одного stream. |
 | `POST` | `/api/onvif/devices/capabilities/check` | `{"ids":["..."]}` | Batch capabilities check, max 200 ids. |
+| `POST` | `/api/onvif/devices/bulk` | `{"action":"...","ids":["..."]}` | Batch операции над ONVIF devices. |
 | `POST` | `/api/onvif/devices` | Device body | Добавляет устройство. |
 | `PUT` | `/api/onvif/devices/:id` | Device body | Полное обновление устройства. |
 | `PATCH` | `/api/onvif/devices/:id` | Device patch | Частичное обновление устройства. |
@@ -829,8 +878,11 @@ Events query:
 | `PUT` | `/api/agents/:id/cameras` | `{"cameras":[...]}` | Заменить список камер agent. |
 | `GET` | `/api/agents/:id/cameras/:camera_id/snapshot.jpg` | `fresh`, `timeoutMs` | Получить snapshot через agent. |
 | `GET` | `/api/agents/:id/cameras/:camera_id/onvif/events` | same as agent event store | События agent camera. |
+| `PUT` | `/api/agents/:id/cameras/:camera_id/config` | Camera config body | Создать/обновить config камеры agent. |
+| `DELETE` | `/api/agents/:id/cameras/:camera_id/config` | - | Удалить локальный config камеры agent. |
 | `POST` | `/api/agents/:id/onvif/events/batch` | Batch events | Приём ONVIF events от agent; agent-auth. |
 | `POST` | `/api/agents/:id/cameras/scan` | Optional command body | Команда agent: scan ONVIF cameras. |
+| `PUT` | `/api/agents/:id/remote-config` | Remote config body | Обновить remote config agent. |
 | `POST` | `/api/agents/:id/diagnostics` | Optional command body | Команда agent: diagnostics. |
 | `GET` | `/api/agents/:id/logs` | - | Logs agent. |
 | `GET` | `/api/agents/:id/commands` | - | Commands history/queue. |
