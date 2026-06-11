@@ -213,7 +213,7 @@ defmodule SesameDvr.SystemMetrics do
 
     {native_io_gateway, timings} =
       maybe_timed(opts, :native_io_gateway, timings, fn ->
-        debug_diagnostics_snapshot(opts, &native_io_gateway_snapshot/0)
+        debug_diagnostics_snapshot(opts, fn -> native_io_gateway_snapshot(disk_io_scheduler) end)
       end)
 
     {raw_file_io, timings} =
@@ -317,15 +317,99 @@ defmodule SesameDvr.SystemMetrics do
   defp debug_diagnostics_snapshot(%{debug_diagnostics: true}, snapshot_fun), do: snapshot_fun.()
   defp debug_diagnostics_snapshot(_opts, _snapshot_fun), do: %{status: "disabled"}
 
-  defp native_io_gateway_snapshot do
+  defp native_io_gateway_snapshot(disk_io_scheduler) do
     FFmpegIngest.native_io_gateway_stats()
     |> json_safe()
     |> native_io_gateway_with_rates()
+    |> native_io_gateway_with_disk_io_breakdown(disk_io_scheduler)
   rescue
     _error -> %{status: "unavailable"}
   catch
     :exit, _reason -> %{status: "unavailable"}
   end
+
+  defp native_io_gateway_with_disk_io_breakdown(%{} = snapshot, %{} = disk_io_scheduler) do
+    by_class = disk_io_native_gateway_breakdown(disk_io_scheduler)
+
+    native_gateway_update(snapshot, :classes, [], fn classes ->
+      Enum.map(classes, fn
+        %{} = row ->
+          class_name = native_gateway_get(row, :class) |> to_string()
+
+          case Map.get(by_class, class_name, []) do
+            [] -> row
+            breakdown -> Map.put(row, native_gateway_key(row, :breakdown), breakdown)
+          end
+
+        other ->
+          other
+      end)
+    end)
+  end
+
+  defp native_io_gateway_with_disk_io_breakdown(snapshot, _disk_io_scheduler), do: snapshot
+
+  defp disk_io_native_gateway_breakdown(%{} = disk_io_scheduler) do
+    disk_io_scheduler
+    |> native_gateway_get(:lanes)
+    |> List.wrap()
+    |> Enum.reduce(%{}, fn
+      %{} = lane, acc ->
+        case native_gateway_get(lane, :nativeGatewayClass) do
+          class when is_binary(class) and class != "" ->
+            row = disk_io_native_gateway_lane_breakdown(lane)
+            Map.update(acc, class, [row], &[row | &1])
+
+          _other ->
+            acc
+        end
+
+      _other, acc ->
+        acc
+    end)
+    |> Map.new(fn {class, rows} ->
+      {class, Enum.sort_by(rows, &{Map.get(&1, :priority, 1_000), Map.get(&1, :lane, "")})}
+    end)
+  end
+
+  defp disk_io_native_gateway_breakdown(_disk_io_scheduler), do: %{}
+
+  defp disk_io_native_gateway_lane_breakdown(%{} = lane) do
+    lane_name = native_gateway_get(lane, :lane)
+
+    %{
+      lane: lane_name,
+      label: disk_io_native_gateway_lane_label(lane_name),
+      priority: native_gateway_get(lane, :priority),
+      active: native_gateway_get(lane, :active),
+      queued: native_gateway_get(lane, :queued),
+      completed: native_gateway_get(lane, :completed),
+      errors: native_gateway_get(lane, :errors),
+      opsPerSecond: native_gateway_get(lane, :opsPerSecond),
+      bytesPerSecond: native_gateway_get(lane, :bytesPerSecond),
+      filesPerSecond: native_gateway_get(lane, :filesPerSecond),
+      dirsPerSecond: native_gateway_get(lane, :dirsPerSecond),
+      runMsTotal: native_gateway_get(lane, :runMsTotal),
+      lastRunMs: native_gateway_get(lane, :lastRunMs),
+      maxRunMs: native_gateway_get(lane, :maxRunMs),
+      gatewayWaits: native_gateway_get(lane, :gatewayWaits),
+      gatewayWaitMsTotal: native_gateway_get(lane, :gatewayWaitMsTotal),
+      lastGatewayWaitMs: native_gateway_get(lane, :lastGatewayWaitMs),
+      maxGatewayWaitMs: native_gateway_get(lane, :maxGatewayWaitMs)
+    }
+  end
+
+  defp disk_io_native_gateway_lane_label("archive_index_hour"), do: "hour"
+  defp disk_io_native_gateway_lane_label("catalog_camera_index"), do: "camera catalog"
+  defp disk_io_native_gateway_lane_label("camera_index_materializer"), do: "camera mat"
+  defp disk_io_native_gateway_lane_label("catalog_volume_index"), do: "volume catalog"
+  defp disk_io_native_gateway_lane_label("volume_index_materializer"), do: "volume mat"
+  defp disk_io_native_gateway_lane_label("retention_index"), do: "retention"
+  defp disk_io_native_gateway_lane_label("delete_file"), do: "delete files"
+  defp disk_io_native_gateway_lane_label("delete_dir"), do: "delete dirs"
+  defp disk_io_native_gateway_lane_label("timelapse"), do: "timelapse"
+  defp disk_io_native_gateway_lane_label("preview"), do: "preview"
+  defp disk_io_native_gateway_lane_label(lane), do: lane || "-"
 
   defp native_io_gateway_with_rates(%{} = snapshot) do
     now_ms = System.monotonic_time(:millisecond)

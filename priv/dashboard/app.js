@@ -1312,6 +1312,12 @@
     const waitsDelta = counterDelta(row.waits, previous && previous.waits);
     const heldNsDelta = counterDelta(row.heldNs, previous && previous.heldNs);
     const releasesDelta = counterDelta(row.releases, previous && previous.releases);
+    const previousBreakdown = new Map(
+      (Array.isArray(previous && previous.breakdown) ? previous.breakdown : []).map((breakdownRow) => [
+        breakdownRow.lane,
+        breakdownRow
+      ])
+    );
     const waitsPerSecond =
       numberOrNull(row.waitsPerSecond) ?? counterRate(row.waits, previous && previous.waits, elapsedSecondsValue);
     const releasesPerSecond =
@@ -1344,8 +1350,59 @@
           : heldNsDelta / releasesDelta / 1_000_000),
       maxWaitMs: nativeIoGatewayNsToMs(row.maxWaitNs),
       maxHeldMs: nativeIoGatewayNsToMs(row.maxHeldNs),
+      breakdown: nativeIoGatewayBreakdownRows(row.breakdown, previousBreakdown, elapsedSecondsValue),
       blockRates: nativeIoGatewayBlockRates(row, previous, elapsedSecondsValue)
     };
+  }
+
+  function nativeIoGatewayBreakdownRows(rows, previousByLane, elapsedSecondsValue) {
+    if (!Array.isArray(rows) || rows.length === 0) return [];
+
+    return rows
+      .map((row) => {
+        const previous = previousByLane.get(row.lane);
+        const runMsDelta = counterDelta(row.runMsTotal, previous && previous.runMsTotal);
+        const completedDelta = counterDelta(row.completed, previous && previous.completed);
+        const gatewayWaitMsDelta = counterDelta(row.gatewayWaitMsTotal, previous && previous.gatewayWaitMsTotal);
+        const gatewayWaitsDelta = counterDelta(row.gatewayWaits, previous && previous.gatewayWaits);
+
+        return {
+          lane: row.lane,
+          label: row.label || row.lane || "-",
+          active: numberOrNull(row.active),
+          queued: numberOrNull(row.queued),
+          opsPerSecond: numberOrNull(row.opsPerSecond),
+          bytesPerSecond: numberOrNull(row.bytesPerSecond),
+          filesPerSecond: numberOrNull(row.filesPerSecond),
+          dirsPerSecond: numberOrNull(row.dirsPerSecond),
+          runMsPerSecond: counterRate(row.runMsTotal, previous && previous.runMsTotal, elapsedSecondsValue),
+          completedPerSecond: counterRate(row.completed, previous && previous.completed, elapsedSecondsValue),
+          avgRunMs:
+            runMsDelta == null || completedDelta == null || completedDelta <= 0
+              ? null
+              : runMsDelta / completedDelta,
+          gatewayWaitMsPerSecond:
+            gatewayWaitMsDelta == null || elapsedSecondsValue <= 0 ? null : gatewayWaitMsDelta / elapsedSecondsValue,
+          avgGatewayWaitMs:
+            gatewayWaitMsDelta == null || gatewayWaitsDelta == null || gatewayWaitsDelta <= 0
+              ? null
+              : gatewayWaitMsDelta / gatewayWaitsDelta,
+          lastRunMs: numberOrNull(row.lastRunMs),
+          maxRunMs: numberOrNull(row.maxRunMs),
+          lastGatewayWaitMs: numberOrNull(row.lastGatewayWaitMs),
+          maxGatewayWaitMs: numberOrNull(row.maxGatewayWaitMs)
+        };
+      })
+      .sort((left, right) => nativeIoGatewayBreakdownSortValue(right) - nativeIoGatewayBreakdownSortValue(left));
+  }
+
+  function nativeIoGatewayBreakdownSortValue(row) {
+    return (
+      numberOrZero(row.runMsPerSecond) * 1000 +
+      numberOrZero(row.active) * 100 +
+      numberOrZero(row.queued) +
+      numberOrZero(row.opsPerSecond)
+    );
   }
 
   function nativeIoGatewayClassSortValue(row) {
@@ -1458,7 +1515,7 @@
       appendBarCell(
         tr,
         nativeIoGatewayHeldText(row),
-        `max ${formatMs(row.maxHeldMs)}`,
+        nativeIoGatewayHeldDetail(row),
         percent(row.heldMsPerSecond, capacityMsPerSecond)
       );
       appendCell(tr, nativeIoGatewayBlockText(row));
@@ -1623,6 +1680,42 @@
       `${formatNumber(row.releasesPerSecond)} done/s`,
       `avg ${formatMs(row.avgHeldMs)}`
     ].join(" · ");
+  }
+
+  function nativeIoGatewayHeldDetail(row) {
+    const breakdown = nativeIoGatewayBreakdownText(row);
+    const base = `max ${formatMs(row.maxHeldMs)}`;
+    return breakdown ? `${base} · ${breakdown}` : base;
+  }
+
+  function nativeIoGatewayBreakdownText(row) {
+    const rows = Array.isArray(row.breakdown) ? row.breakdown : [];
+    const visible = rows
+      .filter((item) =>
+        numberOrZero(item.runMsPerSecond) > 0 ||
+        numberOrZero(item.completedPerSecond) > 0 ||
+        numberOrZero(item.active) > 0 ||
+        numberOrZero(item.queued) > 0
+      )
+      .slice(0, 6);
+
+    if (visible.length === 0) return "";
+
+    return visible.map(nativeIoGatewayBreakdownItemText).join(" · ");
+  }
+
+  function nativeIoGatewayBreakdownItemText(item) {
+    const runText =
+      item.runMsPerSecond == null ? `last ${formatMs(item.lastRunMs)}` : formatMsPerSecond(item.runMsPerSecond);
+    const doneText =
+      item.completedPerSecond == null ? "" : ` / ${formatNumber(item.completedPerSecond)} done/s`;
+    const avgText = item.avgRunMs == null ? "" : ` avg ${formatMs(item.avgRunMs)}`;
+    const pressureText =
+      numberOrZero(item.active) > 0 || numberOrZero(item.queued) > 0
+        ? ` ${formatCount(item.active)}/${formatCount(item.queued)}`
+        : "";
+
+    return `${item.label}: ${runText}${doneText}${avgText}${pressureText}`;
   }
 
   function nativeIoGatewayBlockRates(row, previous, elapsedSecondsValue) {
