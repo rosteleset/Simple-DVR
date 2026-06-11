@@ -321,7 +321,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
         rewrite(path, index, opts, :missingHidxFirstWrite)
 
       true ->
-        case append_existing(path, index, segments_to_append) do
+        case append_existing(path, index, segments_to_append, opts) do
           :ok -> :ok
           {:error, _reason} -> fallback_rewrite(path, index, opts, :appendExistingError)
           :error -> fallback_rewrite(path, index, opts, :appendExistingError)
@@ -339,7 +339,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
         rewrite(path, index, opts, :prefixTrimMissingHidx)
 
       true ->
-        case update_prefix_trim_header(path, index, deleted_count) do
+        case update_prefix_trim_header(path, index, deleted_count, opts) do
           :ok -> :ok
           {:error, _reason} -> fallback_rewrite(path, index, opts, :prefixTrimError)
           :error -> fallback_rewrite(path, index, opts, :prefixTrimError)
@@ -353,8 +353,8 @@ defmodule SesameDvr.Storage.HourIndexHidx do
     rewrite(path, index, opts, reason)
   end
 
-  defp append_existing(path, index, segments_to_append) do
-    with {:ok, file} <- :file.open(path, [:read, :write, :raw, :binary]) do
+  defp append_existing(path, index, segments_to_append, opts) do
+    with {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
       try do
         with {:ok, previous_header} <- read_header(file),
              {:ok, file_size} <- :file.position(file, :eof),
@@ -375,11 +375,15 @@ defmodule SesameDvr.Storage.HourIndexHidx do
 
           with :ok <-
                  metric_time(:append, byte_size(record_payload), fn ->
-                   :file.pwrite(file, append_offset, record_payload)
+                   RawFileIO.pwrite(path, [{append_offset, record_payload}], opts)
                  end),
                :ok <-
                  metric_time(:header_patch, @superblock_size, fn ->
-                   :file.pwrite(file, superblock_offset(header.slot), encode_superblock(header))
+                   RawFileIO.pwrite(
+                     path,
+                     [{superblock_offset(header.slot), encode_superblock(header)}],
+                     opts
+                   )
                  end) do
             :ok
           end
@@ -397,8 +401,8 @@ defmodule SesameDvr.Storage.HourIndexHidx do
     end
   end
 
-  defp update_prefix_trim_header(path, index, deleted_count) do
-    with {:ok, file} <- :file.open(path, [:read, :write, :raw, :binary]) do
+  defp update_prefix_trim_header(path, index, deleted_count, opts) do
+    with {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
       try do
         with {:ok, previous_header} <- read_header(file),
              {:ok, file_size} <- :file.position(file, :eof),
@@ -414,7 +418,11 @@ defmodule SesameDvr.Storage.HourIndexHidx do
 
           with :ok <-
                  metric_time(:header_patch, @superblock_size, fn ->
-                   :file.pwrite(file, superblock_offset(header.slot), encode_superblock(header))
+                   RawFileIO.pwrite(
+                     path,
+                     [{superblock_offset(header.slot), encode_superblock(header)}],
+                     opts
+                   )
                  end) do
             :ok
           end
