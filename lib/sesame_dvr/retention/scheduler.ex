@@ -41,6 +41,7 @@ defmodule SesameDvr.Retention.Scheduler do
   @default_delete_backlog_resume_pending 50
   @default_delete_backlog_hard_pause_pending 250_000
   @default_delete_backlog_cursor_catchup_delay_ms 30_000
+  @backlog_pause_log_interval_ms 30_000
   @startup_random_cursor :startup_random
 
   def start_link(_opts) do
@@ -422,6 +423,8 @@ defmodule SesameDvr.Retention.Scheduler do
     next_state =
       next_state
       |> maybe_put_last_timelapse_cleanup_mono(timelapse_cleanup_mono)
+      |> Map.delete(:last_backlog_pause_log_mono)
+      |> Map.delete(:backlog_pause_log_suppressed)
       |> Map.put(:last_started_mono, started_at)
       |> Map.put(:last_finished_mono, finished_at)
 
@@ -481,22 +484,27 @@ defmodule SesameDvr.Retention.Scheduler do
     total_ms = elapsed_ms(started_at, finished_at)
     next_delay_ms = delete_backlog_cursor_catchup_delay_ms()
 
-    Logger.info(fn ->
-      [
-        "retention cleanup paused",
-        field(:reason, :delete_backlog),
-        field(:total_ms, total_ms),
-        field(:config_ms, config_ms),
-        field(:config_source, config_source),
-        field(:cleanup_interval_minutes, latest_config.cleanup_interval_minutes),
-        field(:next_cleanup_delay_ms, next_delay_ms),
-        field(:delete_queue_pending, Map.get(delete_queue_stats, :pending)),
-        field(:delete_queue_pending_volumes, Map.get(delete_queue_stats, :pendingVolumeCount)),
-        field(:delete_queue_active_deletes, Map.get(delete_queue_stats, :activeDeletes)),
-        field(:delete_queue_max_workers, Map.get(delete_queue_stats, :maxWorkers)),
-        field(:delete_queue_error, Map.get(delete_queue_stats, :error))
-      ]
-    end)
+    {log_pause?, suppressed_logs, state} = mark_backlog_pause_log(state, finished_at)
+
+    if log_pause? do
+      Logger.info(fn ->
+        [
+          "retention cleanup paused",
+          field(:reason, :delete_backlog),
+          field(:total_ms, total_ms),
+          field(:config_ms, config_ms),
+          field(:config_source, config_source),
+          field(:cleanup_interval_minutes, latest_config.cleanup_interval_minutes),
+          field(:next_cleanup_delay_ms, next_delay_ms),
+          field(:delete_queue_pending, Map.get(delete_queue_stats, :pending)),
+          field(:delete_queue_pending_volumes, Map.get(delete_queue_stats, :pendingVolumeCount)),
+          field(:delete_queue_active_deletes, Map.get(delete_queue_stats, :activeDeletes)),
+          field(:delete_queue_max_workers, Map.get(delete_queue_stats, :maxWorkers)),
+          field(:delete_queue_error, Map.get(delete_queue_stats, :error)),
+          field(:suppressed_pause_logs, suppressed_logs)
+        ]
+      end)
+    end
 
     metrics = %{
       status: "paused",
@@ -530,6 +538,28 @@ defmodule SesameDvr.Retention.Scheduler do
       |> Map.put(:last_metrics, metrics)
 
     {:ok, next_delay_ms, next_state, metrics}
+  end
+
+  defp mark_backlog_pause_log(state, now_mono) do
+    suppressed = Map.get(state, :backlog_pause_log_suppressed, 0)
+
+    case Map.get(state, :last_backlog_pause_log_mono) do
+      last_mono when is_integer(last_mono) ->
+        if elapsed_ms(last_mono, now_mono) >= @backlog_pause_log_interval_ms do
+          {true, suppressed,
+           state
+           |> Map.put(:last_backlog_pause_log_mono, now_mono)
+           |> Map.put(:backlog_pause_log_suppressed, 0)}
+        else
+          {false, suppressed, Map.put(state, :backlog_pause_log_suppressed, suppressed + 1)}
+        end
+
+      _other ->
+        {true, 0,
+         state
+         |> Map.put(:last_backlog_pause_log_mono, now_mono)
+         |> Map.put(:backlog_pause_log_suppressed, 0)}
+    end
   end
 
   defp load_latest_config do
