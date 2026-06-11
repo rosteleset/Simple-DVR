@@ -793,12 +793,6 @@ defmodule SesameDvr.Retention.Cleaner do
         # camera/volume pair; at 1000 streams x 12 volumes that metadata check
         # competes directly with ingest and delete I/O. Missing directories are
         # handled by the lower index/load/list paths as empty work.
-        changed_hours =
-          case cleanup_decision do
-            {:changed_hours, hours} when is_map(hours) -> hours
-            _other -> nil
-          end
-
         {hour_dirs, initial_result} =
           timed_cleanup_result_with_result(
             initial_result,
@@ -814,7 +808,7 @@ defmodule SesameDvr.Retention.Cleaner do
                 retention_ms,
                 retention_catalog,
                 filesystem_fallback?,
-                changed_hours
+                cleanup_decision
               )
             end
           )
@@ -1962,28 +1956,12 @@ defmodule SesameDvr.Retention.Cleaner do
          retention_ms,
          {:ok, catalog},
          filesystem_fallback?,
-         changed_hours
+         cleanup_decision
        ) do
     cutoff_ms = max(now_ms - retention_ms, 0)
 
-    {summary_result, result} =
-      timed_cleanup_result(result, :candidate_hour_build_ms, :candidate_hour_build_count, fn ->
-        retention_catalog_summary_hour_dirs(
-          catalog,
-          volume,
-          camera_name,
-          base_dir,
-          cutoff_ms,
-          filesystem_fallback?,
-          changed_hours
-        )
-      end)
-
-    case summary_result do
-      {:ok, hour_dirs} ->
-        {hour_dirs, result}
-
-      :unknown ->
+    case cleanup_decision do
+      :exact ->
         retention_catalog_camera_hour_dirs(
           result,
           catalog,
@@ -1992,8 +1970,67 @@ defmodule SesameDvr.Retention.Cleaner do
           base_dir,
           cutoff_ms,
           filesystem_fallback?,
+          nil
+        )
+
+      {:changed_hours, changed_hours} when is_map(changed_hours) ->
+        retention_catalog_changed_hour_dirs(
+          result,
+          catalog,
+          volume,
+          camera_name,
+          base_dir,
+          cutoff_ms,
           changed_hours
         )
+
+      {:catalog_hours, hours} when is_map(hours) ->
+        retention_catalog_exact_hour_dirs(
+          result,
+          catalog,
+          volume,
+          camera_name,
+          base_dir,
+          cutoff_ms,
+          hours,
+          nil
+        )
+
+      _other ->
+        {summary_result, result} =
+          timed_cleanup_result(
+            result,
+            :candidate_hour_build_ms,
+            :candidate_hour_build_count,
+            fn ->
+              retention_catalog_summary_hour_dirs(
+                catalog,
+                volume,
+                camera_name,
+                base_dir,
+                cutoff_ms,
+                filesystem_fallback?,
+                nil
+              )
+            end
+          )
+
+        case summary_result do
+          {:ok, hour_dirs} ->
+            {hour_dirs, result}
+
+          :unknown ->
+            retention_catalog_camera_hour_dirs(
+              result,
+              catalog,
+              volume,
+              camera_name,
+              base_dir,
+              cutoff_ms,
+              filesystem_fallback?,
+              nil
+            )
+        end
     end
   end
 
@@ -2052,33 +2089,17 @@ defmodule SesameDvr.Retention.Cleaner do
         )
       end)
 
-    exact_hours = if is_map(exact_hours_result), do: exact_hours_result, else: %{}
-
     {hour_dirs, result} =
-      timed_cleanup_result(result, :candidate_hour_build_ms, :candidate_hour_build_count, fn ->
-        hours =
-          exact_hours
-          |> Map.merge(if(is_map(changed_hours), do: changed_hours, else: %{}))
-          |> Map.drop(MapSet.to_list(deleted_hour_keys))
-
-        cond do
-          map_size(hours) > 0 ->
-            hours
-            |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms)
-            |> Kernel.++(retention_cutoff_hour_dirs(base_dir, cutoff_ms))
-            |> reject_deleted_retention_hour_dirs(deleted_hour_keys)
-            |> uniq_retention_hour_dirs()
-
-          is_map(exact_hours_result) ->
-            []
-
-          exact_hours == %{} and (is_nil(changed_hours) or changed_hours == %{}) ->
-            :missing_camera
-
-          true ->
-            []
-        end
-      end)
+      retention_catalog_exact_hour_dirs(
+        result,
+        catalog,
+        volume,
+        camera_name,
+        base_dir,
+        cutoff_ms,
+        exact_hours_result,
+        changed_hours
+      )
 
     case hour_dirs do
       :missing_camera ->
@@ -2094,6 +2115,70 @@ defmodule SesameDvr.Retention.Cleaner do
       hour_dirs ->
         {hour_dirs, result}
     end
+  end
+
+  defp retention_catalog_changed_hour_dirs(
+         result,
+         catalog,
+         volume,
+         camera_name,
+         base_dir,
+         cutoff_ms,
+         changed_hours
+       ) do
+    deleted_hour_keys = retention_catalog_deleted_hour_keys(catalog, camera_name)
+
+    timed_cleanup_result(result, :candidate_hour_build_ms, :candidate_hour_build_count, fn ->
+      changed_hours
+      |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms, deleted_hour_keys)
+      |> uniq_retention_hour_dirs()
+    end)
+  end
+
+  defp retention_catalog_exact_hour_dirs(
+         result,
+         catalog,
+         volume,
+         camera_name,
+         base_dir,
+         cutoff_ms,
+         exact_hours_result,
+         changed_hours
+       ) do
+    deleted_hour_keys = retention_catalog_deleted_hour_keys(catalog, camera_name)
+    exact_hours = if is_map(exact_hours_result), do: exact_hours_result, else: %{}
+    changed_hours = if is_map(changed_hours), do: changed_hours, else: %{}
+
+    timed_cleanup_result(result, :candidate_hour_build_ms, :candidate_hour_build_count, fn ->
+      cond do
+        map_size(exact_hours) > 0 or map_size(changed_hours) > 0 ->
+          exact_hours
+          |> retention_catalog_candidate_hour_dirs(
+            volume,
+            base_dir,
+            cutoff_ms,
+            deleted_hour_keys,
+            changed_hours
+          )
+          |> Kernel.++(
+            retention_catalog_candidate_hour_dirs(
+              changed_hours,
+              volume,
+              base_dir,
+              cutoff_ms,
+              deleted_hour_keys
+            )
+          )
+          |> Kernel.++(retention_cutoff_hour_dirs(base_dir, cutoff_ms))
+          |> uniq_retention_hour_dirs()
+
+        is_map(exact_hours_result) ->
+          []
+
+        true ->
+          :missing_camera
+      end
+    end)
   end
 
   defp retention_catalog_missing_camera_hour_dirs(
@@ -2407,11 +2492,15 @@ defmodule SesameDvr.Retention.Cleaner do
   defp retention_catalog_cleanup_needed?({:ok, catalog}, volume, camera_name, cutoff_ms, false) do
     case retention_catalog_camera_summary(catalog, camera_name) do
       {:hours, hours} ->
-        retention_catalog_hours_need_cleanup?(hours, cutoff_ms)
+        if retention_catalog_hours_need_cleanup?(hours, cutoff_ms) do
+          {:catalog_hours, hours}
+        else
+          false
+        end
 
       {:summary, summary} ->
         if retention_catalog_summary_needs_cleanup?(summary, cutoff_ms) do
-          true
+          :exact
         else
           retention_catalog_changed_hours_cleanup_decision(catalog, camera_name, cutoff_ms)
         end
@@ -2582,10 +2671,8 @@ defmodule SesameDvr.Retention.Cleaner do
       {:hours, hours} when is_map(hours) ->
         {:ok,
          hours
-         |> Map.drop(MapSet.to_list(deleted_hour_keys))
-         |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms)
+         |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms, deleted_hour_keys)
          |> Kernel.++(retention_cutoff_hour_dirs(base_dir, cutoff_ms))
-         |> reject_deleted_retention_hour_dirs(deleted_hour_keys)
          |> uniq_retention_hour_dirs()}
 
       {:summary, summary} when is_map(summary) ->
@@ -2600,8 +2687,12 @@ defmodule SesameDvr.Retention.Cleaner do
             case changed_hours || retention_catalog_camera_hours(catalog, camera_name) do
               hours when is_map(hours) ->
                 hours
-                |> Map.drop(MapSet.to_list(deleted_hour_keys))
-                |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms)
+                |> retention_catalog_candidate_hour_dirs(
+                  volume,
+                  base_dir,
+                  cutoff_ms,
+                  deleted_hour_keys
+                )
 
               _missing_or_unavailable ->
                 []
@@ -2612,7 +2703,6 @@ defmodule SesameDvr.Retention.Cleaner do
           else
             {:ok,
              changed_dirs
-             |> reject_deleted_retention_hour_dirs(deleted_hour_keys)
              |> uniq_retention_hour_dirs()}
           end
         end
@@ -2625,20 +2715,69 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp retention_catalog_candidate_hour_dirs(hours, volume, base_dir, cutoff_ms)
+  defp retention_catalog_candidate_hour_dirs(
+         hours,
+         volume,
+         base_dir,
+         cutoff_ms,
+         deleted_hour_keys
+       )
+       when is_map(hours) do
+    retention_catalog_candidate_hour_dirs(
+      hours,
+      volume,
+      base_dir,
+      cutoff_ms,
+      deleted_hour_keys,
+      %{}
+    )
+  end
+
+  defp retention_catalog_candidate_hour_dirs(
+         hours,
+         volume,
+         base_dir,
+         cutoff_ms,
+         deleted_hour_keys,
+         overlay_hours
+       )
        when is_map(hours) do
     Enum.flat_map(hours, fn {hour_key, placements} ->
-      placements = retention_catalog_active_placements(placements)
-
-      if catalog_hour_needs_retention?(hour_key, placements, cutoff_ms) do
-        Enum.flat_map(
-          placements,
-          &retention_catalog_placement_hour_dir(volume, base_dir, hour_key, &1)
-        )
-      else
+      if retention_catalog_candidate_hour_skipped?(hour_key, deleted_hour_keys, overlay_hours) do
         []
+      else
+        placements = retention_catalog_active_placements(placements)
+        retention_catalog_candidate_hour_dir(hour_key, placements, volume, base_dir, cutoff_ms)
       end
     end)
+  end
+
+  defp retention_catalog_candidate_hour_skipped?(hour_key, deleted_hour_keys, overlay_hours) do
+    retention_catalog_deleted_hour_key?(deleted_hour_keys, hour_key) or
+      retention_catalog_overlay_hour_key?(overlay_hours, hour_key)
+  end
+
+  defp retention_catalog_deleted_hour_key?(%MapSet{} = hour_keys, hour_key)
+       when is_binary(hour_key),
+       do: MapSet.member?(hour_keys, hour_key)
+
+  defp retention_catalog_deleted_hour_key?(_hour_keys, _hour_key), do: false
+
+  defp retention_catalog_overlay_hour_key?(overlay_hours, hour_key)
+       when is_map(overlay_hours) and is_binary(hour_key),
+       do: map_size(overlay_hours) > 0 and Map.has_key?(overlay_hours, hour_key)
+
+  defp retention_catalog_overlay_hour_key?(_overlay_hours, _hour_key), do: false
+
+  defp retention_catalog_candidate_hour_dir(hour_key, placements, volume, base_dir, cutoff_ms) do
+    if catalog_hour_needs_retention?(hour_key, placements, cutoff_ms) do
+      Enum.flat_map(
+        placements,
+        &retention_catalog_placement_hour_dir(volume, base_dir, hour_key, &1)
+      )
+    else
+      []
+    end
   end
 
   defp retention_catalog_active_placements(placements) do
@@ -2901,23 +3040,8 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp uniq_retention_hour_dirs(hour_dirs) when is_list(hour_dirs) do
     hour_dirs
-    |> Enum.uniq_by(&{&1.hour_key, Path.expand(&1.path)})
+    |> Enum.uniq_by(&{&1.hour_key, &1.path})
     |> Enum.sort_by(& &1.hour_key)
-  end
-
-  defp reject_deleted_retention_hour_dirs(hour_dirs, deleted_hour_keys)
-       when is_list(hour_dirs) do
-    if MapSet.size(deleted_hour_keys) == 0 do
-      hour_dirs
-    else
-      Enum.reject(hour_dirs, fn
-        %{hour_key: hour_key} when is_binary(hour_key) ->
-          MapSet.member?(deleted_hour_keys, hour_key)
-
-        _other ->
-          false
-      end)
-    end
   end
 
   defp catalog_hour_needs_retention?(hour_key, placements, cutoff_ms) do
