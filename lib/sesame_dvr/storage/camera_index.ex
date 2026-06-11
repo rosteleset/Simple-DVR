@@ -2434,7 +2434,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   defp placement_has_backing_files?(_volume, _placement), do: false
 
   defp hour_has_segment_files?(hour_path) do
-    case RawFileIO.ls(hour_path) do
+    case RawFileIO.ls_optional(hour_path) do
       {:ok, entries} ->
         Enum.any?(entries, fn entry ->
           String.ends_with?(entry, [".fmp4", ".mp4", ".m4s"])
@@ -2607,7 +2607,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   defp safe_ls(path) do
-    case RawFileIO.ls(path) do
+    case RawFileIO.ls_optional(path) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end

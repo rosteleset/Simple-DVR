@@ -159,6 +159,15 @@ defmodule SesameDvr.Storage.RawFileIO do
     with_raw_metric(:stat, [path: path], fn -> do_stat(path) end)
   end
 
+  def stat_optional(path) when is_binary(path) do
+    with_raw_metric(:stat, [path: path], fn ->
+      case do_stat(path) do
+        {:error, :enoent} -> :missing
+        result -> result
+      end
+    end)
+  end
+
   def exists?(path) when is_binary(path) do
     with_raw_metric(:exists, [path: path], fn ->
       case do_stat(path) do
@@ -188,15 +197,15 @@ defmodule SesameDvr.Storage.RawFileIO do
 
   def ls(path) when is_binary(path) do
     with_raw_metric(:ls, [path: path], fn ->
-      case raw_list_dir(path) do
-        :unavailable ->
-          File.ls(path)
+      do_ls(path)
+    end)
+  end
 
-        {:ok, entries} ->
-          {:ok, Enum.map(entries, &entry_to_string/1)}
-
-        {:error, _reason} = error ->
-          error
+  def ls_optional(path) when is_binary(path) do
+    with_raw_metric(:ls, [path: path], fn ->
+      case do_ls(path) do
+        {:error, :enoent} -> {:ok, []}
+        result -> result
       end
     end)
   end
@@ -519,6 +528,19 @@ defmodule SesameDvr.Storage.RawFileIO do
 
   defp rm_rf_metrics(:ok), do: %{dirs: 1, ops: 1}
   defp rm_rf_metrics(_result), do: %{}
+
+  defp do_ls(path) do
+    case raw_list_dir(path) do
+      :unavailable ->
+        File.ls(path)
+
+      {:ok, entries} ->
+        {:ok, Enum.map(entries, &entry_to_string/1)}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
 
   defp with_raw_metric(operation, opts, fun) when is_atom(operation) and is_function(fun, 0) do
     started_us = System.monotonic_time(:microsecond)

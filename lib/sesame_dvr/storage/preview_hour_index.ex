@@ -174,7 +174,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
     case Regex.run(@preview_filename_regex, filename, capture: :all_but_first) do
       [unix_ms, extension] ->
         with {unix_ms, ""} <- Integer.parse(unix_ms),
-             {:ok, stat} <- RawFileIO.stat(Path.join(preview_dir, filename)),
+             {:ok, stat} <- RawFileIO.stat_optional(Path.join(preview_dir, filename)),
              {:ok, format} <- preview_format(extension) do
           [
             %{
@@ -197,9 +197,10 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
 
   defp preview_entry(%Volume{} = volume, preview_path, attrs) do
     stat =
-      case RawFileIO.stat(preview_path) do
+      case RawFileIO.stat_optional(preview_path) do
         {:ok, stat} -> stat
         {:error, _reason} -> nil
+        _missing -> nil
       end
 
     %{
@@ -354,7 +355,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
   end
 
   defp safe_ls(path) do
-    case RawFileIO.ls(path) do
+    case RawFileIO.ls_optional(path) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end

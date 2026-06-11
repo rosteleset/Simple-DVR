@@ -3721,7 +3721,7 @@ defmodule SesameDvr.Retention.Cleaner do
     with {:ok, year} <- parse_fixed_int(year_name, 4),
          true <- year <= cutoff.year,
          year_path = Path.join(base_dir, year_name),
-         {:ok, %{type: :directory}} <- RawFileIO.stat(year_path) do
+         {:ok, %{type: :directory}} <- RawFileIO.stat_optional(year_path) do
       year_path
       |> safe_ls()
       |> Enum.flat_map(&retention_filesystem_month_dirs(base_dir, year_name, year, &1, cutoff))
@@ -3736,7 +3736,7 @@ defmodule SesameDvr.Retention.Cleaner do
     with {:ok, month} <- parse_fixed_int(month_name, 2),
          true <- month >= 1 and month <= month_limit,
          month_path = Path.join([base_dir, year_name, month_name]),
-         {:ok, %{type: :directory}} <- RawFileIO.stat(month_path) do
+         {:ok, %{type: :directory}} <- RawFileIO.stat_optional(month_path) do
       month_path
       |> safe_ls()
       |> Enum.flat_map(
@@ -3767,7 +3767,7 @@ defmodule SesameDvr.Retention.Cleaner do
          true <- day >= 1 and day <= day_limit,
          {:ok, _date} <- Date.new(year, month, day),
          day_path = Path.join([base_dir, year_name, month_name, day_name]),
-         {:ok, %{type: :directory}} <- RawFileIO.stat(day_path) do
+         {:ok, %{type: :directory}} <- RawFileIO.stat_optional(day_path) do
       day_path
       |> safe_ls()
       |> Enum.flat_map(
@@ -5711,7 +5711,7 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp regular_file_bytes(path) do
-    case RawFileIO.stat(path) do
+    case RawFileIO.stat_optional(path) do
       {:ok, %{type: :regular, size: size}} when is_integer(size) and size > 0 -> size
       {:ok, %{size: size}} when is_integer(size) and size > 0 -> size
       _other -> 0
@@ -5836,7 +5836,7 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp safe_ls(path) do
-    case RawFileIO.ls(path) do
+    case RawFileIO.ls_optional(path) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end

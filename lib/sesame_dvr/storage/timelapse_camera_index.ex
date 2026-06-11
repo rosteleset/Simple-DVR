@@ -873,7 +873,7 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
   end
 
   defp safe_ls(path) do
-    case RawFileIO.ls(path) do
+    case RawFileIO.ls_optional(path) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end

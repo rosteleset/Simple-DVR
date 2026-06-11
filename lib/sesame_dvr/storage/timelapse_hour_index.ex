@@ -293,7 +293,7 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
              {source_ms, ""} <- Integer.parse(source_string),
              full_path <- Path.join(hour_path, filename),
              true <- RawFileIO.regular?(full_path),
-             {:ok, stat} <- RawFileIO.stat(full_path) do
+             {:ok, stat} <- RawFileIO.stat_optional(full_path) do
           [
             %{
               kind: :raw,
@@ -333,7 +333,7 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
          end_unix_ms when is_integer(end_unix_ms) <- integer_value(record, "endUnixMs"),
          frame_count when is_integer(frame_count) and frame_count > 0 <-
            integer_value(record, "frameCount"),
-         {:ok, stat} <- RawFileIO.stat(full_path) do
+         {:ok, stat} <- RawFileIO.stat_optional(full_path) do
       [
         %{
           kind: :chunk,
@@ -377,7 +377,7 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
              true <- frame_count > 0,
              full_path <- Path.join(hour_path, filename),
              true <- RawFileIO.regular?(full_path),
-             {:ok, stat} <- RawFileIO.stat(full_path) do
+             {:ok, stat} <- RawFileIO.stat_optional(full_path) do
           relative =
             Path.relative_to(full_path, ArchiveStorage.timelapse_camera_path(volume, camera_name))
 
@@ -426,15 +426,19 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
     stat =
       cond do
         is_binary(full_path) ->
-          case RawFileIO.stat(full_path) do
+          case RawFileIO.stat_optional(full_path) do
             {:ok, stat} -> stat
             {:error, _reason} -> nil
+            _missing -> nil
           end
 
         is_binary(relative) ->
-          case RawFileIO.stat(ArchiveStorage.timelapse_path(volume, camera_name, relative)) do
+          case RawFileIO.stat_optional(
+                 ArchiveStorage.timelapse_path(volume, camera_name, relative)
+               ) do
             {:ok, stat} -> stat
             {:error, _reason} -> nil
+            _missing -> nil
           end
 
         true ->
@@ -652,7 +656,7 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
   end
 
   defp safe_ls(path) do
-    case RawFileIO.ls(path) do
+    case RawFileIO.ls_optional(path) do
       {:ok, files} -> files
       {:error, _reason} -> []
     end

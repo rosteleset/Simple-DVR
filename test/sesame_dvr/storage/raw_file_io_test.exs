@@ -74,6 +74,58 @@ defmodule SesameDvr.Storage.RawFileIOTest do
            } in stats.errorBreakdown
   end
 
+  test "optional ls treats missing directories as empty without error breakdown" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_raw_file_optional_ls_#{System.unique_integer([:positive])}"
+      )
+
+    path = Path.join([root, "segments", "cam1", "2026", "06", "10", "12"])
+
+    on_exit(fn ->
+      File.rm_rf(root)
+    end)
+
+    assert {:ok, []} = RawFileIO.ls_optional(path)
+
+    stats = RawFileIO.stats()
+    operations = Map.new(stats.operations, &{&1.operation, &1})
+
+    assert operations["ls"].calls == 1
+    assert operations["ls"].errors == 0
+
+    refute Enum.any?(stats.errorBreakdown, fn row ->
+             row.operation == "ls" and row.pathClass == "archive" and row.reason == "enoent"
+           end)
+  end
+
+  test "optional stat treats missing paths as missing without error breakdown" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_raw_file_optional_stat_#{System.unique_integer([:positive])}"
+      )
+
+    path = Path.join([root, "segments", "cam1", "2026", "06", "10", "12"])
+
+    on_exit(fn ->
+      File.rm_rf(root)
+    end)
+
+    assert :missing = RawFileIO.stat_optional(path)
+
+    stats = RawFileIO.stats()
+    operations = Map.new(stats.operations, &{&1.operation, &1})
+
+    assert operations["stat"].calls == 1
+    assert operations["stat"].errors == 0
+
+    refute Enum.any?(stats.errorBreakdown, fn row ->
+             row.operation == "stat" and row.pathClass == "archive" and row.reason == "enoent"
+           end)
+  end
+
   test "optional io lane records raw write and rename through disk scheduler" do
     name = Module.concat(__MODULE__, "Scheduler#{System.unique_integer([:positive])}")
     root = Path.join(System.tmp_dir!(), "sms_raw_file_io_#{System.unique_integer([:positive])}")

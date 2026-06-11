@@ -72,7 +72,7 @@ defmodule SesameDvr.Failover.BackupCleanup do
          %Volume{} = volume <- entry_volume(config, entry),
          full_path when is_binary(full_path) <-
            entry_full_path(volume, camera.name, entry, relative),
-         {:ok, stat} <- RawFileIO.stat(full_path) do
+         {:ok, stat} <- RawFileIO.stat_optional(full_path) do
       unix_ms = entry_unix_ms(entry, layout_entry.unix_ms)
 
       [
@@ -120,7 +120,7 @@ defmodule SesameDvr.Failover.BackupCleanup do
 
     with true <- StorageLayout.segment_file?(relative),
          {:ok, layout_entry} <- StorageLayout.segment_entry_from_relative(relative),
-         {:ok, stat} <- RawFileIO.stat(path) do
+         {:ok, stat} <- RawFileIO.stat_optional(path) do
       [
         %{
           relative: relative,
@@ -828,7 +828,7 @@ defmodule SesameDvr.Failover.BackupCleanup do
   end
 
   defp safe_ls(path) do
-    case RawFileIO.ls(path) do
+    case RawFileIO.ls_optional(path) do
       {:ok, entries} -> entries
       {:error, _reason} -> []
     end

@@ -429,9 +429,9 @@ defmodule SesameDvr.Ingest.FileContract do
   end
 
   defp ensure_target_absent(%{segment_path: segment_path}) when is_binary(segment_path) do
-    case RawFileIO.stat(segment_path) do
+    case RawFileIO.stat_optional(segment_path) do
       {:ok, _stat} -> {:error, :target_exists}
-      {:error, :enoent} -> :ok
+      :missing -> :ok
       {:error, _reason} -> :ok
     end
   end

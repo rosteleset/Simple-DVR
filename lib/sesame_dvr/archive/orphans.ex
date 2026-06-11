@@ -368,7 +368,7 @@ defmodule SesameDvr.Archive.Orphans do
   end
 
   defp safe_ls(path) do
-    case RawFileIO.ls(path) do
+    case RawFileIO.ls_optional(path) do
       {:ok, names} -> names
       {:error, _reason} -> []
     end
@@ -1470,9 +1470,10 @@ defmodule SesameDvr.Archive.Orphans do
   end
 
   defp file_size_bytes(path) do
-    case RawFileIO.stat(path) do
+    case RawFileIO.stat_optional(path) do
       {:ok, stat} -> stat.size
       {:error, _reason} -> 0
+      _missing -> 0
     end
   end
 

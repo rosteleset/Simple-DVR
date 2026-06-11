@@ -1014,7 +1014,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
   defp validate(_catalog, _volume_id), do: :error
 
   defp safe_ls(path) do
-    case RawFileIO.ls(path) do
+    case RawFileIO.ls_optional(path) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end

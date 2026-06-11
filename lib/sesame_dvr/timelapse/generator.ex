@@ -1739,9 +1739,10 @@ defmodule SesameDvr.Timelapse.Generator do
     |> Enum.flat_map(fn
       %{full_path: path} = entry when is_binary(path) ->
         bytes =
-          case RawFileIO.stat(path) do
+          case RawFileIO.stat_optional(path) do
             {:ok, stat} -> Map.get(stat, :size, 0)
             {:error, _reason} -> 0
+            _missing -> 0
           end
 
         case RawFileIO.rm(path, timelapse_io_opts(path)) do
@@ -2508,7 +2509,7 @@ defmodule SesameDvr.Timelapse.Generator do
         with {slot_ms, ""} <- Integer.parse(slot_string),
              true <- slot_ms < cutoff_ms or slot_covered_by_chunk_records?(slot_ms, chunk_records),
              full_path <- Path.join(hour_path, filename),
-             {:ok, stat} <- RawFileIO.stat(full_path),
+             {:ok, stat} <- RawFileIO.stat_optional(full_path),
              :ok <- RawFileIO.rm(full_path, timelapse_io_opts(full_path)) do
           mark_timelapse_slot_absent(full_path)
 
@@ -2598,7 +2599,7 @@ defmodule SesameDvr.Timelapse.Generator do
         end
 
       _other ->
-        with {:ok, stat} <- RawFileIO.stat(path),
+        with {:ok, stat} <- RawFileIO.stat_optional(path),
              :ok <- RawFileIO.rm(path, timelapse_io_opts(path)) do
           mark_timelapse_slot_absent(path)
           bytes = Map.get(stat, :size, 0)
@@ -2767,7 +2768,7 @@ defmodule SesameDvr.Timelapse.Generator do
   end
 
   defp list_files(path) do
-    case RawFileIO.ls(path) do
+    case RawFileIO.ls_optional(path) do
       {:ok, files} -> files
       {:error, _reason} -> []
     end

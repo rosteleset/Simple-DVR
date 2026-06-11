@@ -3,6 +3,7 @@ defmodule SesameDvr.Storage.HourIndexTest do
 
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexHidx
+  alias SesameDvr.Storage.RawFileIO
 
   test "builds and persists an hour index for archive fMP4 segments" do
     root = tmp_dir()
@@ -244,6 +245,41 @@ defmodule SesameDvr.Storage.HourIndexTest do
 
     assert {:ok, updated} = HourIndex.load_summary(hour_path)
     assert updated.summary.event_ranges == index.summary.event_ranges
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "explicit missing hour index candidates are skipped without read errors" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/12"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    writer_id = HourIndex.writer_id_for_volume(%{id: "archive/a", root: Path.join(root, "a")})
+    index = HourIndex.build("cam1", hour_key, hour_path)
+
+    assert :ok = HourIndex.save(hour_path, index, hour_index_writer_id: writer_id)
+    assert File.regular?(HourIndex.hidx_path(hour_path, hour_index_writer_id: writer_id))
+
+    missing_default_path = HourIndex.path(hour_path)
+    missing_retention_path = HourIndex.path(hour_path, hour_index_writer_id: "retention-writer")
+
+    RawFileIO.reset_stats()
+
+    assert {:ok, loaded} =
+             HourIndex.load(hour_path,
+               hour_index_paths: [
+                 missing_default_path,
+                 HourIndex.path(hour_path, hour_index_writer_id: writer_id),
+                 missing_retention_path
+               ]
+             )
+
+    assert loaded.generation == index.generation
+
+    refute Enum.any?(RawFileIO.stats().errorBreakdown, fn row ->
+             row.operation == "read" and row.pathClass == "hour_index" and row.reason == "enoent"
+           end)
 
     on_exit(fn -> File.rm_rf(root) end)
   end

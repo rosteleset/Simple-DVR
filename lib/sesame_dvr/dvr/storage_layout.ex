@@ -115,7 +115,7 @@ defmodule SesameDvr.DVR.StorageLayout do
       when is_binary(camera_path) and is_binary(hour_key) do
     with true <- valid_hour_key?(hour_key),
          hour_path = Path.join([camera_path | String.split(hour_key, "/", trim: true)]),
-         {:ok, %{type: :directory} = stat} <- RawFileIO.stat(hour_path) do
+         {:ok, %{type: :directory} = stat} <- RawFileIO.stat_optional(hour_path) do
       {:ok,
        %{
          hour_key: hour_key,
@@ -215,7 +215,7 @@ defmodule SesameDvr.DVR.StorageLayout do
         year_path = Path.join(camera_path, year)
 
         with true <- year_dir?(year),
-             {:ok, %{type: :directory}} <- RawFileIO.stat(year_path) do
+             {:ok, %{type: :directory}} <- RawFileIO.stat_optional(year_path) do
           year_path
           |> safe_ls()
           |> Enum.flat_map(&archive_fmp4_month_dirs(year_path, year, &1))
@@ -232,7 +232,7 @@ defmodule SesameDvr.DVR.StorageLayout do
     month_path = Path.join(year_path, month)
 
     with true <- month_day_dir?(month),
-         {:ok, %{type: :directory}} <- RawFileIO.stat(month_path) do
+         {:ok, %{type: :directory}} <- RawFileIO.stat_optional(month_path) do
       month_path
       |> safe_ls()
       |> Enum.flat_map(&archive_fmp4_day_dirs(month_path, year, month, &1))
@@ -246,7 +246,7 @@ defmodule SesameDvr.DVR.StorageLayout do
 
     with true <- month_day_dir?(day),
          {:ok, _date} <- valid_date(year, month, day),
-         {:ok, %{type: :directory}} <- RawFileIO.stat(day_path) do
+         {:ok, %{type: :directory}} <- RawFileIO.stat_optional(day_path) do
       day_path
       |> safe_ls()
       |> Enum.flat_map(&archive_fmp4_hour_dir(day_path, year, month, day, &1))
@@ -260,7 +260,7 @@ defmodule SesameDvr.DVR.StorageLayout do
     hour_key = Path.join([year, month, day, hour_name])
 
     with true <- hour_dir?(hour_name),
-         {:ok, %{type: :directory} = stat} <- RawFileIO.stat(hour_path) do
+         {:ok, %{type: :directory} = stat} <- RawFileIO.stat_optional(hour_path) do
       [%{hour_key: hour_key, path: hour_path, metadata: hour_metadata_from_stat(stat)}]
     else
       _other -> []
@@ -351,7 +351,7 @@ defmodule SesameDvr.DVR.StorageLayout do
   defp hour_dir?(value), do: is_binary(value) and Regex.match?(@hour_dir_regex, value)
 
   defp safe_ls(path) do
-    case RawFileIO.ls(path) do
+    case RawFileIO.ls_optional(path) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end
