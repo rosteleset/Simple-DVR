@@ -171,20 +171,23 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   def stats(timeout, opts) when is_list(opts) do
     source = Keyword.get(opts, :source, :archive_catalog_queue_stats)
 
-    case running_shards() do
-      [] ->
-        %{pending: 0, running: false}
+    stats =
+      case running_shards() do
+        [] ->
+          %{pending: 0, running: false}
 
-      shards ->
-        shards
-        |> call_shards(
-          :stats,
-          timeout,
-          &shard_stats_fallback/2,
-          source
-        )
-        |> aggregate_stats()
-    end
+        shards ->
+          shards
+          |> call_shards(
+            :stats,
+            timeout,
+            &shard_stats_fallback/2,
+            source
+          )
+          |> aggregate_stats()
+      end
+
+    Map.merge(stats, hour_index_cache_live_stats())
   end
 
   def update_runtime(updates, timeout \\ 5_000) when is_map(updates) do
@@ -431,7 +434,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     active_cameras = catalog_updates_camera_count(state.flush_inflight_updates)
     active_flush_ms = active_flush_ms(state)
     now_ms = System.monotonic_time(:millisecond)
-    hour_index_cache = hour_index_cache_live_stats()
 
     {:reply,
      %{
@@ -462,11 +464,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        catalogFlushWriteMsTotal: state.write_ms_total,
        cacheUpdatedCameras: state.cache_updated_cameras,
        cacheUpdatedHours: state.cache_updated_hours,
-       hourIndexCachePayloadEntries: hour_index_cache.payload_entries,
-       hourIndexCacheDeltaEntries: hour_index_cache.delta_entries,
-       hourIndexCacheDeltaPendingCameras: hour_index_cache.delta_pending_cameras,
-       hourIndexCacheDeltaPendingHours: hour_index_cache.delta_pending_hours,
-       hourIndexCacheOldestPendingAgeMs: hour_index_cache.oldest_pending_age_ms,
        materializerEnqueuedCameras: state.cache_updated_cameras,
        materializerEnqueuedHours: state.cache_updated_hours,
        cameraIndexFlushes: state.camera_index_flushes,
@@ -1496,11 +1493,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       catalogFlushWriteMsTotal: sum_stats(stats, :catalogFlushWriteMsTotal),
       cacheUpdatedCameras: sum_stats(stats, :cacheUpdatedCameras),
       cacheUpdatedHours: sum_stats(stats, :cacheUpdatedHours),
-      hourIndexCachePayloadEntries: max_stats(stats, :hourIndexCachePayloadEntries),
-      hourIndexCacheDeltaEntries: max_stats(stats, :hourIndexCacheDeltaEntries),
-      hourIndexCacheDeltaPendingCameras: max_stats(stats, :hourIndexCacheDeltaPendingCameras),
-      hourIndexCacheDeltaPendingHours: max_stats(stats, :hourIndexCacheDeltaPendingHours),
-      hourIndexCacheOldestPendingAgeMs: max_stats(stats, :hourIndexCacheOldestPendingAgeMs),
       materializerEnqueuedCameras: sum_stats(stats, :cacheUpdatedCameras),
       materializerEnqueuedHours: sum_stats(stats, :cacheUpdatedHours),
       cameraIndexFlushes: sum_stats(stats, :cameraIndexFlushes),
@@ -1557,20 +1549,20 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
     delta_stats = HourIndexCache.camera_delta_stats()
 
     %{
-      payload_entries: ets_table_size(@hour_index_cache_table),
-      delta_entries: ets_table_size(@hour_index_cache_delta_table),
-      delta_pending_cameras: stat_int(delta_stats, :pending_cameras),
-      delta_pending_hours: stat_int(delta_stats, :pending_entries),
-      oldest_pending_age_ms: stat_int(delta_stats, :oldest_pending_age_ms)
+      hourIndexCachePayloadEntries: ets_table_size(@hour_index_cache_table),
+      hourIndexCacheDeltaEntries: ets_table_size(@hour_index_cache_delta_table),
+      hourIndexCacheDeltaPendingCameras: stat_int(delta_stats, :pending_cameras),
+      hourIndexCacheDeltaPendingHours: stat_int(delta_stats, :pending_entries),
+      hourIndexCacheOldestPendingAgeMs: stat_int(delta_stats, :oldest_pending_age_ms)
     }
   catch
     _kind, _reason ->
       %{
-        payload_entries: 0,
-        delta_entries: 0,
-        delta_pending_cameras: 0,
-        delta_pending_hours: 0,
-        oldest_pending_age_ms: 0
+        hourIndexCachePayloadEntries: 0,
+        hourIndexCacheDeltaEntries: 0,
+        hourIndexCacheDeltaPendingCameras: 0,
+        hourIndexCacheDeltaPendingHours: 0,
+        hourIndexCacheOldestPendingAgeMs: 0
       }
   end
 
