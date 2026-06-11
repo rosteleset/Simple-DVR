@@ -100,7 +100,7 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     loader = fn path ->
       fn ->
         send(parent, {:loaded, path})
-        {:ok, %{path: path, segments: []}}
+        {:ok, %{path: path, generation: 1, segments: []}}
       end
     end
 
@@ -156,6 +156,63 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert HourIndexCache.size() == 0
   end
 
+  test "does not cache loaded index without generation even when lookup generation is present" do
+    parent = self()
+
+    loader = fn ->
+      send(parent, :loaded)
+      {:ok, %{segments: []}}
+    end
+
+    assert {:ok, %{segments: []}} =
+             HourIndexCache.get_or_load("dvr-a", "segments/cam1/2026/05/09/12", 1, loader)
+
+    assert {:ok, %{segments: []}} =
+             HourIndexCache.get_or_load("dvr-a", "segments/cam1/2026/05/09/12", 1, loader)
+
+    assert_receive :loaded
+    assert_receive :loaded
+    assert HourIndexCache.size() == 0
+  end
+
+  test "does not accept explicit loaded cache entries without generation" do
+    parent = self()
+    volume_id = "dvr-a"
+    hour_path = "segments/cam1/2026/05/09/12"
+
+    assert :ok = HourIndexCache.put_loaded(volume_id, hour_path, 1, %{segments: []})
+
+    loader = fn ->
+      send(parent, :loaded)
+      {:ok, %{generation: 1, segments: []}}
+    end
+
+    assert {:ok, %{generation: 1}} = HourIndexCache.get_or_load(volume_id, hour_path, 1, loader)
+    assert_receive :loaded
+  end
+
+  test "does not create latest camera delta without generation" do
+    volume_id = "dvr-a"
+    camera = "cam1"
+    hour_key = "2026/06/06/13"
+    hour_path = "segments/#{camera}/#{hour_key}"
+
+    assert :ok =
+             HourIndexCache.put_latest(
+               volume_id,
+               hour_path,
+               %{
+                 camera: camera,
+                 hour_key: hour_key,
+                 hour_path: hour_path,
+                 summary: %{bytes: 10},
+                 segments: []
+               }
+             )
+
+    assert [] = HourIndexCache.camera_delta_keys()
+  end
+
   test "can update and drop a cached loaded hour index" do
     parent = self()
     volume_id = "dvr-a"
@@ -204,7 +261,7 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     loader = fn path ->
       fn ->
         send(parent, {:loaded, path})
-        {:ok, %{path: path, segments: []}}
+        {:ok, %{path: path, generation: 1, segments: []}}
       end
     end
 
@@ -239,7 +296,7 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
                  segments: []
                },
                io_volume: %{root: volume_root}
-    )
+             )
 
     assert [{^volume_id, ^camera}] = HourIndexCache.camera_delta_keys()
 

@@ -40,7 +40,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   def put_loaded(volume_id, hour_path, generation, hour_index, opts)
       when is_binary(volume_id) and is_binary(hour_path) and is_map(hour_index) do
-    if cache_enabled?(generation, opts) do
+    if cache_enabled?(generation, opts) and valid_generation?(hour_index) do
       table = ensure_table()
       now_ms = System.monotonic_time(:millisecond)
       ttl_ms = ttl_ms(opts)
@@ -66,7 +66,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   def put_latest(volume_id, hour_path, hour_index, opts)
       when is_binary(volume_id) and is_binary(hour_path) and is_map(hour_index) do
-    if delta_cache_enabled?(opts) do
+    if delta_cache_enabled?(opts) and valid_generation?(hour_index) do
       now_ms = System.monotonic_time(:millisecond)
       ttl_ms = ttl_ms(opts)
 
@@ -296,7 +296,6 @@ defmodule SesameDvr.Storage.HourIndexCache do
       :undefined -> :ok
       table -> :ets.delete_all_objects(table)
     end
-
   end
 
   def size do
@@ -318,10 +317,13 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
         case loader.() do
           {:ok, index} = result ->
-            table = ensure_table()
-            drop_old_generations(table, volume_id, hour_path)
-            :ets.insert(table, {key, index, now_ms})
-            prune_if_over_size(table, now_ms, ttl_ms, max_size(opts))
+            if valid_generation?(index) do
+              table = ensure_table()
+              drop_old_generations(table, volume_id, hour_path)
+              :ets.insert(table, {key, index, now_ms})
+              prune_if_over_size(table, now_ms, ttl_ms, max_size(opts))
+            end
+
             result
 
           other ->
@@ -335,6 +337,9 @@ defmodule SesameDvr.Storage.HourIndexCache do
   defp cache_enabled?(_generation, opts) do
     Keyword.get(opts, :hour_index_cache, true) and max_size(opts) > 0 and ttl_ms(opts) > 0
   end
+
+  defp valid_generation?(%{generation: generation}) when is_integer(generation), do: true
+  defp valid_generation?(_hour_index), do: false
 
   defp delta_cache_enabled?(opts) do
     Keyword.get(opts, :hour_index_cache, true) and delta_max_size(opts) > 0 and ttl_ms(opts) > 0

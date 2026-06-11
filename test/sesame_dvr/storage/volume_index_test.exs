@@ -3,6 +3,7 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
 
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Storage.CameraIndex
+  alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
@@ -60,7 +61,10 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
 
     volume
     |> CameraIndex.paths(camera)
-    |> Enum.each(&File.rm!/1)
+    |> Enum.each(fn index_path ->
+      File.rm(index_path)
+      File.rm(CameraIndexCidx.path_for_term_path(index_path))
+    end)
 
     File.rm!(second_path)
     CameraIndexCache.clear()

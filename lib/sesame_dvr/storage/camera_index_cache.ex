@@ -52,7 +52,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
   end
 
   def put(index_path, result, opts \\ []) when is_binary(index_path) do
-    if cache_enabled?(opts) do
+    if cache_enabled?(opts) and cacheable_camera_index_result?(result) do
       table = ensure_table(@table)
       now_ms = System.monotonic_time(:millisecond)
 
@@ -298,16 +298,18 @@ defmodule SesameDvr.Storage.CameraIndexCache do
 
         case loader.() do
           {:ok, _index} = result ->
-            ets_insert(table, {index_path, result, now_ms})
+            if cacheable_camera_index_result?(result) do
+              ets_insert(table, {index_path, result, now_ms})
 
-            prune_if_over_limits(
-              table,
-              now_ms,
-              ttl_ms,
-              max_size(opts),
-              max_bytes(opts),
-              index_path
-            )
+              prune_if_over_limits(
+                table,
+                now_ms,
+                ttl_ms,
+                max_size(opts),
+                max_bytes(opts),
+                index_path
+              )
+            end
 
             result
 
@@ -339,6 +341,20 @@ defmodule SesameDvr.Storage.CameraIndexCache do
   defp cache_enabled?(opts) do
     Keyword.get(opts, :camera_index_cache, true) and max_size(opts) > 0 and ttl_ms(opts) > 0
   end
+
+  defp cacheable_camera_index_result?({:ok, %{hours: hours}}) when is_map(hours) do
+    Enum.all?(hours, fn {_hour_key, placements} ->
+      placements
+      |> List.wrap()
+      |> Enum.all?(fn
+        %{generation: generation} -> is_integer(generation)
+        _placement -> false
+      end)
+    end)
+  end
+
+  defp cacheable_camera_index_result?({:ok, _index}), do: false
+  defp cacheable_camera_index_result?(_result), do: true
 
   defp volume_delta_enabled?(opts) do
     Keyword.get(opts, :volume_delta_cache, true) and volume_delta_max_size(opts) > 0 and

@@ -57,9 +57,18 @@ defmodule SesameDvr.Storage.HourIndex do
       end
     end)
     |> case do
-      [] -> :error
-      [{_path, index}] -> {:ok, normalize_loaded_index(hour_path, index, opts)}
-      loaded_indexes -> merge_loaded_indexes(hour_path, loaded_indexes, opts)
+      [] ->
+        :error
+
+      [{_path, index}] ->
+        hour_path
+        |> normalize_loaded_index(index, opts)
+        |> maybe_repair_missing_generation(hour_path, opts)
+
+      loaded_indexes ->
+        with {:ok, index} <- merge_loaded_indexes(hour_path, loaded_indexes, opts) do
+          maybe_repair_missing_generation(index, hour_path, opts)
+        end
     end
   end
 
@@ -82,9 +91,16 @@ defmodule SesameDvr.Storage.HourIndex do
           end
         end)
         |> case do
-          [] -> load_summary_from_full_index(hour_path, opts)
-          [{_path, index}] -> {:ok, index}
-          _loaded_summaries -> load_summary_from_full_index(hour_path, opts)
+          [] ->
+            load_summary_from_full_index(hour_path, opts)
+
+          [{_path, index}] ->
+            if valid_generation?(index),
+              do: {:ok, index},
+              else: load_summary_from_full_index(hour_path, opts)
+
+          _loaded_summaries ->
+            load_summary_from_full_index(hour_path, opts)
         end
     end
   end
@@ -457,7 +473,12 @@ defmodule SesameDvr.Storage.HourIndex do
       case Map.get(cache, index_path) do
         %{index: index, cached_at_ms: cached_at_ms}
         when is_integer(cached_at_ms) and now - cached_at_ms <= ttl_ms ->
-          {:ok, index}
+          if valid_generation?(index) do
+            {:ok, index}
+          else
+            Process.put(@writer_cache_key, Map.delete(cache, index_path))
+            :miss
+          end
 
         nil ->
           :miss
@@ -472,7 +493,7 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp maybe_cache_writer_index(index_path, index, opts) do
-    if writer_cache_enabled?(opts) do
+    if writer_cache_enabled?(opts) and valid_generation?(index) do
       now = System.monotonic_time(:millisecond)
 
       cache =
@@ -542,6 +563,39 @@ defmodule SesameDvr.Storage.HourIndex do
         {:ok, merge_indexes(hour_path, indexes, opts)}
     end
   end
+
+  defp maybe_repair_missing_generation(index, _hour_path, _opts) when not is_map(index),
+    do: {:ok, index}
+
+  defp maybe_repair_missing_generation(%{generation: generation} = index, _hour_path, _opts)
+       when is_integer(generation),
+       do: {:ok, index}
+
+  defp maybe_repair_missing_generation(index, hour_path, opts) do
+    if read_repair_missing_generation?(opts) do
+      repaired = Map.put(index, :generation, generation_now())
+
+      opts =
+        opts
+        |> Keyword.put_new(:hour_index_hidx_rewrite_reason, :repairMissingGeneration)
+        |> Keyword.put(:cache_loaded_index, false)
+
+      case save(hour_path, repaired, opts) do
+        :ok -> {:ok, repaired}
+        {:error, _reason} -> {:ok, index}
+        :error -> {:ok, index}
+      end
+    else
+      {:ok, index}
+    end
+  end
+
+  defp read_repair_missing_generation?(opts) do
+    Keyword.get(opts, :read_repair_missing_generation, true) and not read_only?(opts)
+  end
+
+  defp valid_generation?(%{generation: generation}) when is_integer(generation), do: true
+  defp valid_generation?(_index), do: false
 
   defp normalize_loaded_index(hour_path, %{segments: segments} = index, opts)
        when is_list(segments) do

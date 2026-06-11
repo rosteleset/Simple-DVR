@@ -260,6 +260,39 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "read-repairs legacy hour index without generation" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/12"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    unix_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), "segment")
+
+    index =
+      "cam1"
+      |> HourIndex.build(hour_key, hour_path)
+      |> Map.drop([:generation])
+
+    File.write!(HourIndex.path(hour_path), :erlang.term_to_binary(index))
+
+    assert {:ok, loaded} = HourIndex.load(hour_path, hour_index_hidx_enabled: false)
+    assert is_integer(loaded.generation)
+    assert loaded.summary.count == 1
+
+    assert {:ok, loaded_again} = HourIndex.load(hour_path, hour_index_hidx_enabled: false)
+    assert loaded_again.generation == loaded.generation
+
+    assert {:ok, loaded_summary} =
+             HourIndex.load_summary(hour_path, hour_index_hidx_enabled: false)
+
+    refute Map.has_key?(loaded_summary, :segments)
+    assert loaded_summary.generation == loaded.generation
+    assert loaded_summary.summary == loaded.summary
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "ensure_summary rebuilds a stale summary header" do
     root = tmp_dir()
     hour_key = "2026/05/09/13"

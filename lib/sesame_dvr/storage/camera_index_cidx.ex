@@ -265,6 +265,33 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     end)
   end
 
+  def hours(path, _volume_id, camera, writer_id, hour_keys, _opts \\ [])
+      when is_binary(path) and is_binary(camera) do
+    hour_keys =
+      hour_keys
+      |> normalize_hour_key_list()
+      |> Enum.filter(&is_binary/1)
+      |> MapSet.new()
+
+    if MapSet.size(hour_keys) == 0 do
+      {:ok, %{}}
+    else
+      metric_time(:load, @blocks_offset + MapSet.size(hour_keys) * @block_size, fn ->
+        with {:ok, body} <- read_header_slots(path),
+             {:ok, header} <- decode_header(body),
+             {:ok, table_entries} <- decode_table(header.table),
+             entries <- present_entries_for_hour_keys(table_entries, hour_keys),
+             {:ok, hours} <- read_present_entry_blocks(path, entries, camera, writer_id) do
+          {:ok, hours}
+        else
+          _other ->
+            metric_incr(:corrupt_count)
+            :error
+        end
+      end)
+    end
+  end
+
   defp read_header_slots(path) do
     case :file.open(path, [:read, :raw, :binary]) do
       {:ok, file} ->
@@ -274,6 +301,53 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
 
       {:error, _reason} = error ->
         error
+    end
+  end
+
+  defp present_entries_for_hour_keys(table_entries, hour_keys) do
+    Enum.filter(table_entries, fn
+      %{state: @state_present, epoch_hour: epoch_hour} ->
+        MapSet.member?(hour_keys, hour_key_from_epoch_hour(epoch_hour))
+
+      _other ->
+        false
+    end)
+  end
+
+  defp read_present_entry_blocks(_path, [], _camera, _writer_id), do: {:ok, %{}}
+
+  defp read_present_entry_blocks(path, entries, camera, writer_id) do
+    case :file.open(path, [:read, :raw, :binary]) do
+      {:ok, file} ->
+        result =
+          Enum.reduce_while(entries, {:ok, %{}}, fn entry, {:ok, hours} ->
+            case read_present_entry_block(file, entry, camera, writer_id) do
+              {:ok, hour_key, placement} ->
+                {:cont, {:ok, Map.put(hours, hour_key, [placement])}}
+
+              :error ->
+                {:halt, :error}
+            end
+          end)
+
+        _ = :file.close(file)
+        result
+
+      {:error, _reason} ->
+        :error
+    end
+  end
+
+  defp read_present_entry_block(file, entry, camera, writer_id) do
+    offset = @blocks_offset + entry.block_index * @block_size
+
+    with {:ok, payload} <- :file.pread(file, offset, @block_size),
+         {:ok, block, crc} <- decode_block_payload(payload),
+         true <- entry.block_crc == 0 or entry.block_crc == crc do
+      hour_key = hour_key_from_epoch_hour(block.epoch_hour)
+      {:ok, hour_key, placement_from_block(camera, writer_id, hour_key, block)}
+    else
+      _other -> :error
     end
   end
 

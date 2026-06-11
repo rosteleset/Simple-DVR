@@ -49,14 +49,49 @@ defmodule SesameDvr.Storage.CameraIndex do
       end
     end)
     |> case do
-      [] -> :error
-      [{_path, index}] -> {:ok, normalize_loaded_index(index, volume, opts)}
-      loaded_indexes -> {:ok, merge_loaded_indexes(volume, camera_name, loaded_indexes, opts)}
+      [] ->
+        :error
+
+      [{_path, index}] ->
+        index =
+          index
+          |> normalize_loaded_index(volume, opts)
+          |> maybe_repair_missing_hour_generations(volume, camera_name, opts)
+
+        {:ok, index}
+
+      loaded_indexes ->
+        index =
+          volume
+          |> merge_loaded_indexes(camera_name, loaded_indexes, opts)
+          |> maybe_repair_missing_hour_generations(volume, camera_name, opts)
+
+        {:ok, index}
     end
   end
 
   def load_logical(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
     load(volume, camera_name, opts)
+  end
+
+  def load_hours(%Volume{} = volume, camera_name, hour_keys, opts \\ [])
+      when is_binary(camera_name) do
+    hour_keys =
+      hour_keys
+      |> hour_key_set()
+      |> MapSet.to_list()
+
+    if hour_keys == [] do
+      {:ok, %{}}
+    else
+      case load_cidx_hours(volume, camera_name, hour_keys, opts) do
+        {:ok, hours} ->
+          {:ok, hours}
+
+        :error ->
+          load_hours_from_index(volume, camera_name, hour_keys, opts)
+      end
+    end
   end
 
   def save(%Volume{} = volume, camera_name, index, opts \\ [])
@@ -944,6 +979,28 @@ defmodule SesameDvr.Storage.CameraIndex do
       end
     else
       :error
+    end
+  end
+
+  defp load_cidx_hours(%Volume{} = volume, camera_name, hour_keys, opts) do
+    writer_id = writer_id(volume, opts)
+    index_path = path(volume, camera_name, writer_id: writer_id)
+    cidx_path = CameraIndexCidx.path_for_term_path(index_path)
+
+    if cidx_enabled?(opts) and RawFileIO.regular?(cidx_path) do
+      CameraIndexCidx.hours(cidx_path, volume.id, camera_name, writer_id, hour_keys, opts)
+    else
+      :error
+    end
+  end
+
+  defp load_hours_from_index(%Volume{} = volume, camera_name, hour_keys, opts) do
+    case load(volume, camera_name, opts) do
+      {:ok, %{hours: hours}} when is_map(hours) ->
+        {:ok, Map.take(hours, hour_keys)}
+
+      _other ->
+        :error
     end
   end
 
@@ -2134,6 +2191,91 @@ defmodule SesameDvr.Storage.CameraIndex do
 
   defp normalize_loaded_index(index, _volume, _opts), do: index
 
+  defp maybe_repair_missing_hour_generations(index, %Volume{} = volume, camera_name, opts)
+       when is_map(index) and is_binary(camera_name) do
+    if Keyword.get(opts, :read_repair_missing_generation, true) do
+      {index, changed?} = repair_missing_hour_generations(index, volume, opts)
+
+      if changed? and camera_index_read_repair_write_enabled?(opts) do
+        case save(volume, camera_name, index, opts) do
+          {:ok, saved_index} -> saved_index
+          _error -> index
+        end
+      else
+        index
+      end
+    else
+      index
+    end
+  end
+
+  defp maybe_repair_missing_hour_generations(index, _volume, _camera_name, _opts), do: index
+
+  defp repair_missing_hour_generations(%{hours: hours} = index, %Volume{} = volume, opts)
+       when is_map(hours) do
+    {hours, changed?} =
+      Enum.map_reduce(hours, false, fn {hour_key, placements}, changed? ->
+        {placements, placement_changed?} =
+          placements
+          |> List.wrap()
+          |> Enum.map_reduce(false, fn placement, placement_changed? ->
+            {placement, changed?} = repair_missing_hour_generation(placement, volume, opts)
+            {placement, placement_changed? or changed?}
+          end)
+
+        {{hour_key, placements}, changed? or placement_changed?}
+      end)
+
+    if changed? do
+      {put_camera_totals(index, Map.new(hours)), true}
+    else
+      {index, false}
+    end
+  end
+
+  defp repair_missing_hour_generations(index, _volume, _opts), do: {index, false}
+
+  defp repair_missing_hour_generation(%{generation: generation} = placement, _volume, _opts)
+       when is_integer(generation),
+       do: {placement, false}
+
+  defp repair_missing_hour_generation(placement, %Volume{} = volume, opts)
+       when is_map(placement) do
+    with hour_path when is_binary(hour_path) <- Map.get(placement, :hour_path),
+         full_path <- camera_index_placement_full_hour_path(volume, hour_path),
+         hour_opts <-
+           Keyword.put_new(opts, :hour_index_writer_id, HourIndex.writer_id_for_volume(volume)),
+         {:ok, %{generation: generation} = hour_index} <-
+           HourIndex.load_summary(full_path, hour_opts),
+         true <- is_integer(generation) do
+      placement =
+        placement
+        |> Map.put(:generation, generation)
+        |> put_non_nil(:summary, Map.get(hour_index, :summary))
+        |> put_non_nil(:from_unix_ms, get_in(hour_index, [:summary, :from_unix_ms]))
+        |> put_non_nil(:to_unix_ms, get_in(hour_index, [:summary, :to_unix_ms]))
+        |> put_non_nil(:segment_count, get_in(hour_index, [:summary, :count]))
+        |> put_non_nil(:bytes, hour_index_bytes(hour_index))
+        |> put_non_nil(:latest_segment_unix_ms, get_in(hour_index, [:summary, :to_unix_ms]))
+        |> put_non_nil(:fingerprint, Map.get(hour_index, :folder_fingerprint))
+
+      {placement, true}
+    else
+      _other -> {placement, false}
+    end
+  end
+
+  defp repair_missing_hour_generation(placement, _volume, _opts), do: {placement, false}
+
+  defp camera_index_placement_full_hour_path(%Volume{root: root}, hour_path)
+       when is_binary(root) and is_binary(hour_path) do
+    if Path.type(hour_path) == :absolute, do: hour_path, else: Path.join(root, hour_path)
+  end
+
+  defp camera_index_read_repair_write_enabled?(opts) do
+    Keyword.get(opts, :write, true) != false and not Keyword.get(opts, :read_only_indexes, false)
+  end
+
   defp deleted_hour_keys(indexes) when is_list(indexes) do
     Enum.reduce(indexes, MapSet.new(), fn index, acc ->
       MapSet.union(acc, deleted_hour_keys(index))
@@ -2517,6 +2659,9 @@ defmodule SesameDvr.Storage.CameraIndex do
   catch
     :exit, _reason -> :ok
   end
+
+  defp put_non_nil(map, _key, nil) when is_map(map), do: map
+  defp put_non_nil(map, key, value) when is_map(map), do: Map.put(map, key, value)
 
   defp drop_nil_values(map), do: Map.reject(map, fn {_key, value} -> is_nil(value) end)
 end

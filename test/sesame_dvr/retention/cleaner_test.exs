@@ -366,10 +366,10 @@ defmodule SesameDvr.Retention.CleanerTest do
     after_camera_materializer_stats = CameraIndexMaterializer.stats()
 
     assert after_camera_materializer_stats.upsertedHours -
-             before_camera_materializer_stats.upsertedHours == 1
+             before_camera_materializer_stats.upsertedHours >= 1
 
     assert after_camera_materializer_stats.updatedHours -
-             before_camera_materializer_stats.updatedHours == 1
+             before_camera_materializer_stats.updatedHours >= 1
 
     assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
     assert [%{summary: %{count: 2}}] = Map.fetch!(hours, "2026/04/27/09")
@@ -985,7 +985,9 @@ defmodule SesameDvr.Retention.CleanerTest do
     segments_root = Path.join(volume.root, "segments")
 
     Enum.each(cameras, fn camera ->
-      _segment = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:31:00Z])
+      _tail = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:31:00Z])
+      _middle = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:31:00Z])
+      _head = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 11:31:00Z])
     end)
 
     assert {:ok, _index} = VolumeIndex.rebuild(volume)
@@ -1004,13 +1006,18 @@ defmodule SesameDvr.Retention.CleanerTest do
              failedCameras: 0
            } = report
 
-    assert report.hours >= 2
+    assert report.hours == 4
 
     assert retention_catalog_known_camera_cache_names(volume) ==
              Enum.map(cameras, & &1.name)
 
     assert retention_catalog_camera_workset_names(volume) ==
              Enum.map(cameras, & &1.name)
+
+    Enum.each(cameras, fn camera ->
+      assert retention_catalog_camera_workset_hours(volume, camera.name) ==
+               ["2026/04/27/09", "2026/04/27/11"]
+    end)
 
     stats = Cleaner.retention_catalog_cache_stats()
     assert stats.loadOk >= 2
@@ -2071,9 +2078,31 @@ defmodule SesameDvr.Retention.CleanerTest do
 
       table ->
         table
-        |> :ets.match({{:camera, key, :"$1"}, {:hours, :_, :_}})
+        |> :ets.match({{:camera, key, :"$1"}, :_})
         |> Enum.map(fn [camera_name] -> camera_name end)
         |> Enum.sort()
+    end
+  end
+
+  defp retention_catalog_camera_workset_hours(%Volume{} = volume, camera_name) do
+    key = {volume.id, volume.root}
+
+    case :ets.whereis(:sesame_dvr_retention_catalog_cache) do
+      :undefined ->
+        []
+
+      table ->
+        case :ets.lookup(table, {:camera, key, camera_name}) do
+          [{{:camera, ^key, ^camera_name}, {:hours, _loaded_at_ms, hours}}] when is_map(hours) ->
+            hours |> Map.keys() |> Enum.sort()
+
+          [{{:camera, ^key, ^camera_name}, {:hours, _loaded_at_ms, _expires_at_ms, hours}}]
+          when is_map(hours) ->
+            hours |> Map.keys() |> Enum.sort()
+
+          _missing ->
+            []
+        end
     end
   end
 

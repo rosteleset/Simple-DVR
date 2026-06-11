@@ -35,7 +35,7 @@ defmodule SesameDvr.Storage.CameraIndexCacheTest do
     loader = fn version ->
       fn ->
         send(parent, {:loaded, version})
-        {:ok, %{version: version}}
+        {:ok, %{version: version, hours: %{}}}
       end
     end
 
@@ -53,15 +53,32 @@ defmodule SesameDvr.Storage.CameraIndexCacheTest do
     parent = self()
     path = "/tmp/cam1/.camera_index.term"
 
-    CameraIndexCache.put(path, {:ok, %{version: 2}})
+    CameraIndexCache.put(path, {:ok, %{version: 2, hours: %{}}})
 
-    assert {:ok, %{version: 2}} =
+    assert {:ok, %{version: 2, hours: %{}}} =
              CameraIndexCache.get_or_load(path, fn ->
                send(parent, :loaded)
-               {:ok, %{version: 1}}
+               {:ok, %{version: 1, hours: %{}}}
              end)
 
     refute_receive :loaded, 50
+  end
+
+  test "does not cache camera index placements without generation" do
+    parent = self()
+    path = "/tmp/cam1/.camera_index.term"
+
+    loader = fn ->
+      send(parent, :loaded)
+      {:ok, %{camera: "cam1", hours: %{"2026/06/10/12" => [%{summary: %{count: 1}}]}}}
+    end
+
+    assert {:ok, %{camera: "cam1"}} = CameraIndexCache.get_or_load(path, loader)
+    assert {:ok, %{camera: "cam1"}} = CameraIndexCache.get_or_load(path, loader)
+
+    assert_receive :loaded
+    assert_receive :loaded
+    assert CameraIndexCache.size() == 0
   end
 
   test "prunes camera index loads by memory pressure" do
@@ -132,7 +149,13 @@ defmodule SesameDvr.Storage.CameraIndexCacheTest do
       )
 
     volume = %Volume{id: "volume-a", root: root}
-    opts = [writer_id: "writer-a", load_writer_only: true, cache_loaded_index: true]
+
+    opts = [
+      writer_id: "writer-a",
+      load_writer_only: true,
+      cache_loaded_index: true,
+      camera_index_cidx_enabled: false
+    ]
 
     assert {:ok, _index} = CameraIndex.save(volume, "cam1", %{hours: %{}}, opts)
     assert CameraIndexCache.size() == 1
@@ -226,7 +249,7 @@ defmodule SesameDvr.Storage.CameraIndexCacheTest do
   defp bulky_hours(version) do
     Map.new(1..200, fn hour ->
       {Integer.to_string(hour),
-       [%{summary: %{count: version, padding: String.duplicate("x", 200)}}]}
+       [%{generation: version, summary: %{count: version, padding: String.duplicate("x", 200)}}]}
     end)
   end
 end
