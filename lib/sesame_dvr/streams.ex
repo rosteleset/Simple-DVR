@@ -24,6 +24,7 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Onvif
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.Retention.DeleteQueue
+  alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ActiveWrites
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogJobStore
@@ -1944,16 +1945,11 @@ defmodule SesameDvr.Streams do
   end
 
   defp bulk_runtime_concurrency do
-    case System.get_env("SESAME_DVR_STREAM_BULK_CONCURRENCY") do
-      value when is_binary(value) ->
-        case Integer.parse(value) do
-          {parsed, ""} when parsed > 0 -> parsed
-          _other -> @default_bulk_runtime_concurrency
-        end
-
-      _other ->
-        @default_bulk_runtime_concurrency
-    end
+    RuntimeEnv.app_env_int(
+      :stream_bulk_concurrency,
+      @default_bulk_runtime_concurrency,
+      1
+    )
   end
 
   defp bulk_run_action("delete", payload) do

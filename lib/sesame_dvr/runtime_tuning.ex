@@ -63,6 +63,17 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
+  @stream_runtime_fields [
+    %{
+      key: "stream_bulk_concurrency",
+      label: "Stream bulk concurrency",
+      type: :integer,
+      min: 1,
+      default: 20,
+      apply: :app_env
+    }
+  ]
+
   @native_io_gateway_fields [
     %{
       key: "native_io_gateway_enabled",
@@ -1062,6 +1073,8 @@ defmodule SesameDvr.RuntimeTuning do
   @field_hints %{
     "runtimeDiagnostics.debug_enabled" =>
       "Включает расширенную диагностику Dashboard/API. Используйте временно: подробные профили могут добавлять нагрузку.",
+    "streamRuntime.stream_bulk_concurrency" =>
+      "Сколько потоков start/stop bulk job обрабатывает одновременно. Увеличение ускоряет массовые операции, но может одновременно нагрузить stop/flush/commit path.",
     "nativeIoGateway.native_io_gateway_enabled" =>
       "Включает общий native storage pressure gate для archive writes, commit/rename, index writes и delete lanes.",
     "nativeIoGateway.native_io_gateway_global_max_active_writes" =>
@@ -1283,6 +1296,12 @@ defmodule SesameDvr.RuntimeTuning do
       fields: @diagnostics_fields
     },
     %{
+      id: "streamRuntime",
+      title: "Stream runtime",
+      description: "Controls runtime start/stop batch behavior for camera streams.",
+      fields: @stream_runtime_fields
+    },
+    %{
       id: "nativeIoGateway",
       title: "Native IO Gateway",
       description:
@@ -1371,6 +1390,9 @@ defmodule SesameDvr.RuntimeTuning do
     "runtime_diagnostics" => "runtimeDiagnostics",
     "diagnostics" => "runtimeDiagnostics",
     "debug" => "runtimeDiagnostics",
+    "streamRuntime" => "streamRuntime",
+    "stream_runtime" => "streamRuntime",
+    "streams" => "streamRuntime",
     "nativeIoGateway" => "nativeIoGateway",
     "native_io_gateway" => "nativeIoGateway",
     "directArchive" => "directArchive",

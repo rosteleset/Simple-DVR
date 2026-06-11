@@ -12,6 +12,7 @@ defmodule SesameDvr.RuntimeTuningTest do
   setup do
     env_keys = [
       "SESAME_DVR_DEBUG_ENABLED",
+      "SESAME_DVR_STREAM_BULK_CONCURRENCY",
       "SESAME_DVR_NATIVE_FILE_OPS_ENABLED",
       "SESAME_DVR_NATIVE_IO_GATEWAY_ENABLED",
       "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_WRITES",
@@ -87,6 +88,7 @@ defmodule SesameDvr.RuntimeTuningTest do
           :recording_status_cache_ttl_ms,
           :recording_status_cache_max_entries,
           :recording_status_cache_stale_dirty_ms,
+          :stream_bulk_concurrency,
           :retention_scheduler_enabled,
           :camera_index_materializer_enabled,
           :camera_index_materializer_idle_ms,
@@ -209,6 +211,24 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert %{value: true, source: "env"} =
              field(snapshot, "runtimeDiagnostics", "debug_enabled")
+  end
+
+  test "patches stream bulk concurrency through runtime tuning" do
+    assert {:ok, snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "streamRuntime" => %{"stream_bulk_concurrency" => 48}
+               }
+             })
+
+    assert Application.get_env(:sesame_dvr, :stream_bulk_concurrency) == 48
+    assert SesameDvr.RuntimeEnv.app_env_int(:stream_bulk_concurrency, 20, 1) == 48
+
+    assert %{value: 48, source: "runtime_app_env"} =
+             field(snapshot, "streamRuntime", "stream_bulk_concurrency")
+
+    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
+    refute reset_snapshot.resetAvailable
   end
 
   test "patches direct archive native repair mode through runtime tuning" do
