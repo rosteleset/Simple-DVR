@@ -1578,7 +1578,9 @@
     }
 
     const rows = Array.isArray(snapshot.operations)
-      ? [...snapshot.operations].sort((left, right) => rawFileIOSortValue(right) - rawFileIOSortValue(left))
+      ? [...snapshot.operations].sort((left, right) =>
+          String(left.operation || "").localeCompare(String(right.operation || ""))
+        )
       : [];
     const totals = snapshot.totals || {};
 
@@ -1638,15 +1640,6 @@
       appendCell(tr, `${formatCount(row.ok)} / ${formatCount(row.errors)}`);
       tbody.appendChild(tr);
     });
-  }
-
-  function rawFileIOSortValue(row) {
-    return (
-      numberOrZero(row.wallMsPerSecond) * 1000 +
-      numberOrZero(row.callsPerSecond) * 10 +
-      numberOrZero(row.bytesPerSecond) / 1_000_000 +
-      numberOrZero(row.errorsPerSecond) * 100
-    );
   }
 
   function appendBarCell(tr, text, detail, bar) {
