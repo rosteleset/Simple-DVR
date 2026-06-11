@@ -2041,6 +2041,58 @@ video {
   overflow: auto;
 }
 
+.core-details {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.core-details .table-shell {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.disk-io-lane-table {
+  table-layout: fixed;
+  min-width: 1120px;
+}
+
+.disk-io-lane-table th,
+.disk-io-lane-table td {
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.disk-io-lane-table th:nth-child(1),
+.disk-io-lane-table td:nth-child(1) {
+  width: 22%;
+}
+
+.disk-io-lane-table th:nth-child(2),
+.disk-io-lane-table td:nth-child(2),
+.disk-io-lane-table th:nth-child(3),
+.disk-io-lane-table td:nth-child(3) {
+  width: 11%;
+}
+
+.disk-io-lane-table th:nth-child(4),
+.disk-io-lane-table td:nth-child(4),
+.disk-io-lane-table th:nth-child(5),
+.disk-io-lane-table td:nth-child(5),
+.disk-io-lane-table th:nth-child(6),
+.disk-io-lane-table td:nth-child(6),
+.disk-io-lane-table th:nth-child(7),
+.disk-io-lane-table td:nth-child(7) {
+  width: 13%;
+}
+
+.disk-io-lane-table th:nth-child(8),
+.disk-io-lane-table td:nth-child(8) {
+  width: 10%;
+}
+
 .compact-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
