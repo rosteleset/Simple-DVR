@@ -7,6 +7,22 @@ defmodule SesameDvr.Storage.CameraIndexCache do
   @path_table :sesame_dvr_storage_camera_index_path_cache
   @volume_delta_table :sesame_dvr_storage_camera_index_cache_volume_delta
   @tables [@table, @path_table, @volume_delta_table]
+  @stats_key {__MODULE__, :stats_counters}
+  @stats_counters [
+    index_hit: 1,
+    index_miss: 2,
+    index_expired: 3,
+    index_write: 4,
+    path_hit: 5,
+    path_miss: 6,
+    path_expired: 7,
+    path_write: 8,
+    volume_delta_read: 9,
+    volume_delta_expired: 10,
+    volume_delta_write: 11,
+    volume_delta_ack: 12
+  ]
+  @stats_counter_count length(@stats_counters)
   @default_max_size 25_000
   @default_max_bytes 512 * 1024 * 1024
   @default_delta_max_size 65_536
@@ -57,6 +73,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
       now_ms = System.monotonic_time(:millisecond)
 
       ets_insert(table, {index_path, result, now_ms})
+      increment_counter(:index_write)
 
       prune_if_over_limits(
         table,
@@ -75,6 +92,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
     clear_table(@table)
     clear_table(@path_table)
     clear_table(@volume_delta_table)
+    :persistent_term.put(@stats_key, new_counters())
   end
 
   def invalidate(index_path) when is_binary(index_path) do
@@ -97,6 +115,72 @@ defmodule SesameDvr.Storage.CameraIndexCache do
 
   def memory_bytes do
     table_memory_bytes(@table) + table_memory_bytes(@path_table)
+  end
+
+  def stats(opts \\ []) do
+    ttl = ttl_ms(opts)
+    max_entries = max_size(opts)
+    max_bytes = max_bytes(opts)
+    volume_delta_max_entries = volume_delta_max_size(opts)
+
+    %{
+      running:
+        :ets.whereis(@table) != :undefined or :ets.whereis(@path_table) != :undefined or
+          :ets.whereis(@volume_delta_table) != :undefined,
+      index: %{
+        entries: table_size(@table),
+        memoryBytes: table_memory_bytes(@table),
+        hits: counter_value(:index_hit),
+        misses: counter_value(:index_miss),
+        expired: counter_value(:index_expired),
+        writes: counter_value(:index_write),
+        updates: counter_value(:index_write),
+        ttlMinMs: ttl,
+        ttlMaxMs: ttl,
+        maxEntries: max_entries,
+        maxBytes: max_bytes,
+        runtime: %{
+          storageCameraIndexCacheTtlMs: ttl,
+          storageCameraIndexCacheMaxSize: max_entries,
+          storageCameraIndexCacheMaxBytes: max_bytes
+        }
+      },
+      paths: %{
+        entries: table_size(@path_table),
+        memoryBytes: table_memory_bytes(@path_table),
+        hits: counter_value(:path_hit),
+        misses: counter_value(:path_miss),
+        expired: counter_value(:path_expired),
+        writes: counter_value(:path_write),
+        updates: counter_value(:path_write),
+        ttlMinMs: ttl,
+        ttlMaxMs: ttl,
+        maxEntries: max_entries,
+        maxBytes: max_bytes,
+        runtime: %{
+          storageCameraIndexCacheTtlMs: ttl,
+          storageCameraIndexCacheMaxSize: max_entries,
+          storageCameraIndexCacheMaxBytes: max_bytes
+        }
+      },
+      volumeDelta: %{
+        entries: table_size(@volume_delta_table),
+        memoryBytes: table_memory_bytes(@volume_delta_table),
+        hits: counter_value(:volume_delta_read),
+        misses: 0,
+        expired: counter_value(:volume_delta_expired),
+        writes: counter_value(:volume_delta_write),
+        updates: counter_value(:volume_delta_write) + counter_value(:volume_delta_ack),
+        acks: counter_value(:volume_delta_ack),
+        ttlMinMs: ttl,
+        ttlMaxMs: ttl,
+        maxEntries: volume_delta_max_entries,
+        runtime: %{
+          storageCameraIndexCacheTtlMs: ttl,
+          storageCameraIndexDeltaCacheMaxSize: volume_delta_max_entries
+        }
+      }
+    }
   end
 
   def mark_volume_index_pending(volume_id, camera, volume_root, opts \\ [])
@@ -150,6 +234,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
         end
 
       ets_insert(table, {key, delta, now_ms})
+      increment_counter(:volume_delta_write)
       prune_if_over_limits(table, now_ms, ttl_ms, volume_delta_max_size(opts), 0, key)
     end
 
@@ -163,6 +248,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
       table = ensure_table(@volume_delta_table)
       now_ms = System.monotonic_time(:millisecond)
       ttl_ms = ttl_ms(opts)
+      increment_counter(:volume_delta_read)
       order = Keyword.get(opts, :order, :key)
       volume_filter = volume_delta_filter(Keyword.get(opts, :volumes, :all))
 
@@ -171,6 +257,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
       |> Enum.flat_map(fn {key, delta, inserted_at_ms} ->
         if volume_delta_expired?(now_ms, inserted_at_ms, ttl_ms) do
           ets_delete(table, key)
+          increment_counter(:volume_delta_expired)
           []
         else
           case public_volume_delta(delta) do
@@ -191,12 +278,14 @@ defmodule SesameDvr.Storage.CameraIndexCache do
       table = ensure_table(@volume_delta_table)
       now_ms = System.monotonic_time(:millisecond)
       ttl_ms = ttl_ms(opts)
+      increment_counter(:volume_delta_read)
 
       table
       |> ets_tab2list()
       |> Enum.flat_map(fn {key, delta, inserted_at_ms} ->
         if volume_delta_expired?(now_ms, inserted_at_ms, ttl_ms) do
           ets_delete(table, key)
+          increment_counter(:volume_delta_expired)
           []
         else
           case public_volume_delta(delta) do
@@ -222,6 +311,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
     if volume_delta_enabled?(opts) do
       table = ensure_table(@volume_delta_table)
       key = volume_delta_key(volume_id, camera)
+      increment_counter(:volume_delta_ack)
 
       case ets_lookup(table, key) do
         [{^key, delta, _inserted_at_ms}] ->
@@ -244,6 +334,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
       table = ensure_table(@volume_delta_table)
       now_ms = System.monotonic_time(:millisecond)
       ttl_ms = ttl_ms(opts)
+      increment_counter(:volume_delta_read)
 
       table
       |> ets_tab2list()
@@ -256,6 +347,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
         fn {key, delta, inserted_at_ms}, acc ->
           if volume_delta_expired?(now_ms, inserted_at_ms, ttl_ms) do
             ets_delete(table, key)
+            increment_counter(:volume_delta_expired)
             acc
           else
             volumes =
@@ -290,32 +382,44 @@ defmodule SesameDvr.Storage.CameraIndexCache do
     ttl_ms = ttl_ms(opts)
 
     case ets_lookup(table, index_path) do
-      [{^index_path, result, inserted_at_ms}] when now_ms - inserted_at_ms <= ttl_ms ->
+      [{^index_path, result, inserted_at_ms}] ->
+        if now_ms - inserted_at_ms <= ttl_ms do
+          increment_counter(:index_hit)
+          result
+        else
+          ets_delete(table, index_path)
+          increment_counter(:index_expired)
+          load_camera_index(index_path, loader, now_ms, ttl_ms, opts)
+        end
+
+      _miss ->
+        increment_counter(:index_miss)
+        load_camera_index(index_path, loader, now_ms, ttl_ms, opts)
+    end
+  end
+
+  defp load_camera_index(index_path, loader, now_ms, ttl_ms, opts) do
+    case loader.() do
+      {:ok, _index} = result ->
+        if cacheable_camera_index_result?(result) do
+          table = ensure_table(@table)
+          ets_insert(table, {index_path, result, now_ms})
+          increment_counter(:index_write)
+
+          prune_if_over_limits(
+            table,
+            now_ms,
+            ttl_ms,
+            max_size(opts),
+            max_bytes(opts),
+            index_path
+          )
+        end
+
         result
 
-      _miss_or_expired ->
-        ets_delete(table, index_path)
-
-        case loader.() do
-          {:ok, _index} = result ->
-            if cacheable_camera_index_result?(result) do
-              ets_insert(table, {index_path, result, now_ms})
-
-              prune_if_over_limits(
-                table,
-                now_ms,
-                ttl_ms,
-                max_size(opts),
-                max_bytes(opts),
-                index_path
-              )
-            end
-
-            result
-
-          other ->
-            other
-        end
+      other ->
+        other
     end
   end
 
@@ -326,16 +430,29 @@ defmodule SesameDvr.Storage.CameraIndexCache do
     ttl_ms = ttl_ms(opts)
 
     case ets_lookup(table, key) do
-      [{^key, paths, inserted_at_ms}] when now_ms - inserted_at_ms <= ttl_ms ->
-        paths
+      [{^key, paths, inserted_at_ms}] ->
+        if now_ms - inserted_at_ms <= ttl_ms do
+          increment_counter(:path_hit)
+          paths
+        else
+          ets_delete(table, key)
+          increment_counter(:path_expired)
+          load_path_list(key, loader, now_ms, ttl_ms, opts)
+        end
 
-      _miss_or_expired ->
-        ets_delete(table, key)
-        paths = loader.()
-        ets_insert(table, {key, paths, now_ms})
-        prune_if_over_limits(table, now_ms, ttl_ms, max_size(opts), max_bytes(opts), key)
-        paths
+      _miss ->
+        increment_counter(:path_miss)
+        load_path_list(key, loader, now_ms, ttl_ms, opts)
     end
+  end
+
+  defp load_path_list(key, loader, now_ms, ttl_ms, opts) do
+    paths = loader.()
+    table = ensure_table(@path_table)
+    ets_insert(table, {key, paths, now_ms})
+    increment_counter(:path_write)
+    prune_if_over_limits(table, now_ms, ttl_ms, max_size(opts), max_bytes(opts), key)
+    paths
   end
 
   defp cache_enabled?(opts) do
@@ -715,5 +832,36 @@ defmodule SesameDvr.Storage.CameraIndexCache do
     ArgumentError ->
       ensure_owner_tables()
       fun.(table)
+  end
+
+  defp stats_counters do
+    case :persistent_term.get(@stats_key, nil) do
+      nil ->
+        counters = new_counters()
+        :persistent_term.put(@stats_key, counters)
+        counters
+
+      counters ->
+        counters
+    end
+  end
+
+  defp new_counters do
+    :counters.new(@stats_counter_count, [:write_concurrency])
+  end
+
+  defp increment_counter(key, amount \\ 1)
+  defp increment_counter(_key, amount) when not is_integer(amount) or amount <= 0, do: :ok
+
+  defp increment_counter(key, amount) do
+    :counters.add(stats_counters(), counter_index(key), amount)
+  end
+
+  defp counter_value(key) do
+    :counters.get(stats_counters(), counter_index(key))
+  end
+
+  for {key, index} <- @stats_counters do
+    defp counter_index(unquote(key)), do: unquote(index)
   end
 end

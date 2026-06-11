@@ -318,6 +318,8 @@ defmodule SesameDvr.Storage.HourIndexCache do
       :undefined -> :ok
       table -> :ets.delete_all_objects(table)
     end
+
+    :persistent_term.put(@stats_key, new_counters())
   end
 
   def size do
