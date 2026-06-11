@@ -1918,7 +1918,20 @@ defmodule SesameDvr.Web.RouterTest do
     assert [%{from: ^unix, duration: 4}] =
              RecordingStatusCache.ranges(config, camera_name, status_snapshot: status_snapshot)
 
-    assert %{cacheEntries: 1, watchedCameras: 1} = RecordingStatusCache.stats()
+    assert %{
+             cacheEntries: 1,
+             watchedCameras: 1,
+             syncBuilds: 1,
+             syncBuildMsLast: first_build_ms,
+             syncBuildMsMin: min_build_ms,
+             syncBuildMsAvg: avg_build_ms,
+             syncBuildMsMax: max_build_ms
+           } = RecordingStatusCache.stats()
+
+    assert is_integer(first_build_ms) and first_build_ms >= 0
+    assert is_integer(min_build_ms) and min_build_ms >= 0
+    assert is_number(avg_build_ms) and avg_build_ms >= min_build_ms
+    assert is_integer(max_build_ms) and max_build_ms >= avg_build_ms
 
     File.write!(Path.join(hour_path, "#{second_ms}.fmp4"), "segment")
 
@@ -1935,6 +1948,8 @@ defmodule SesameDvr.Web.RouterTest do
     assert [%{from: ^unix, duration: 4}] =
              RecordingStatusCache.ranges(config, camera_name, status_snapshot: status_snapshot)
 
+    assert %{syncBuilds: 1} = RecordingStatusCache.stats()
+
     Process.sleep(2)
 
     assert [%{from: ^unix, duration: 8}] =
@@ -1942,6 +1957,9 @@ defmodule SesameDvr.Web.RouterTest do
                status_snapshot: status_snapshot,
                recording_status_cache_ttl_ms: 1
              )
+
+    assert %{syncBuilds: 2, syncBuildMsTotal: total_build_ms} = RecordingStatusCache.stats()
+    assert is_integer(total_build_ms) and total_build_ms >= first_build_ms
   end
 
   test "recording status treats stale volume index as a conservative prefilter", %{

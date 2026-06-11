@@ -192,7 +192,6 @@ Runtime tuning нужен для аккуратной настройки жив�
 | --- | ---: | --- | --- |
 | `recording_status_cache_ttl_ms` | `300000` | `app_env` | TTL готовых merged ranges. `0` отключает cache path. |
 | `recording_status_cache_max_entries` | `4096` | `app_env` | Максимальное число camera entries в cache. При превышении старые entries удаляются. |
-| `recording_status_cache_stale_dirty_ms` | `60000` | `app_env` | Сколько времени dirty camera может обслуживаться старым cached range, пока background refresh догоняет изменения. Меньше - свежее ranges, но больше synchronous rebuild pressure. |
 
 ## Практические замечания
 

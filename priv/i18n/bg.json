@@ -178,7 +178,6 @@
     "runtimeTuningHint.deleteQueue.max_tasks_per_worker": "Колко файлови задачи може да поеме един работник в една партида. По-големите партиди намаляват разходите за планиране.",
     "runtimeTuningHint.deleteQueue.max_workers": "Максимален брой изтрити работни процеси. Повече работници увеличават паралелизма на физическо изтриване.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_max_entries": "Максимален брой записи на камери в RecordingStatusCache.",
-    "runtimeTuningHint.recordingStatusCache.recording_status_cache_stale_dirty_ms": "Колко дълго мръсна камера може да обслужва стар кеширан диапазон, докато опресняването на фона навакса.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_ttl_ms": "TTL за готови обединени диапазони, използвани от recording_status/timeline reads. 0 деактивира пътя на кеша.",
     "runtimeTuningHint.retentionScheduler.enabled": "Активира планировчика за задържане. Когато е деактивирано, новите отметки за почистване не се изпълняват, но вече поставените в опашката задачи за изтриване може да продължат.",
     "runtimeTuningHint.retentionScheduler.retention_catalog_cache_max_bytes": "Максимален размер на кеша ETS за данни от каталога за задържане. Повече кеш намалява повтарящите се четения на индекси, но повишава RSS.",

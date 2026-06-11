@@ -87,7 +87,6 @@ defmodule SesameDvr.RuntimeTuningTest do
           :storage_hour_index_cache_delta_max_size,
           :recording_status_cache_ttl_ms,
           :recording_status_cache_max_entries,
-          :recording_status_cache_stale_dirty_ms,
           :stream_bulk_concurrency,
           :retention_scheduler_enabled,
           :camera_index_materializer_enabled,
@@ -999,24 +998,19 @@ defmodule SesameDvr.RuntimeTuningTest do
                "values" => %{
                  "recordingStatusCache" => %{
                    "recording_status_cache_ttl_ms" => "23456",
-                   "recording_status_cache_max_entries" => 123,
-                   "recording_status_cache_stale_dirty_ms" => 789
+                   "recording_status_cache_max_entries" => 123
                  }
                }
              })
 
     assert Application.get_env(:sesame_dvr, :recording_status_cache_ttl_ms) == 23_456
     assert Application.get_env(:sesame_dvr, :recording_status_cache_max_entries) == 123
-    assert Application.get_env(:sesame_dvr, :recording_status_cache_stale_dirty_ms) == 789
 
     assert %{value: 23_456, source: "runtime_app_env"} =
              field(snapshot, "recordingStatusCache", "recording_status_cache_ttl_ms")
 
     assert %{value: 123, source: "runtime_app_env"} =
              field(snapshot, "recordingStatusCache", "recording_status_cache_max_entries")
-
-    assert %{value: 789, source: "runtime_app_env"} =
-             field(snapshot, "recordingStatusCache", "recording_status_cache_stale_dirty_ms")
 
     assert {:ok, reset_snapshot} = RuntimeTuning.reset()
     refute reset_snapshot.resetAvailable

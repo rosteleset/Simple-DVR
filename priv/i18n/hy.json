@@ -843,7 +843,6 @@
     "runtimeTuningHint.deleteQueue.max_tasks_per_worker": "Քանի՞ ֆայլային առաջադրանք կարող է կատարել մեկ աշխատող մեկ խմբաքանակում: Ավելի մեծ խմբաքանակները նվազեցնում են պլանավորման ծախսերը:",
     "runtimeTuningHint.deleteQueue.max_workers": "Ջնջման աշխատանքային գործընթացների առավելագույն քանակը: Ավելի շատ աշխատողներ մեծացնում են ֆիզիկական ջնջման զուգահեռությունը:",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_max_entries": "Տեսախցիկի մուտքագրումների առավելագույն քանակը RecordingStatusCache-ում:",
-    "runtimeTuningHint.recordingStatusCache.recording_status_cache_stale_dirty_ms": "Որքա՞ն ժամանակ կեղտոտ տեսախցիկը կարող է ծառայել հին քեշավորված տիրույթին, մինչ ֆոնային թարմացումը կհասնի:",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_ttl_ms": "TTL պատրաստի միաձուլված տիրույթների համար, որոնք օգտագործվում են recording_status/timeline reads-ի կողմից: 0-ն անջատում է քեշի ուղին:",
     "runtimeTuningHint.retentionScheduler.enabled": "Միացնում է պահպանման ժամանակացույցը: Երբ անջատված է, մաքրման նոր տիզերը չեն աշխատում, բայց արդեն հերթագրված ջնջման առաջադրանքները կարող են շարունակվել:",
     "runtimeTuningHint.retentionScheduler.retention_catalog_cache_max_bytes": "Առավելագույն ETS քեշի չափը կատալոգի տվյալների պահպանման համար: Ավելի շատ քեշը նվազեցնում է ինդեքսի կրկնվող ընթերցումները, բայց բարձրացնում է RSS:",

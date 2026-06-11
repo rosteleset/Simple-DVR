@@ -178,7 +178,6 @@
     "runtimeTuningHint.deleteQueue.max_tasks_per_worker": "一名工作人员可以在一批中执行多少个文件任务。较大的批次可减少调度开销。",
     "runtimeTuningHint.deleteQueue.max_workers": "删除工作进程的最大数量。更多的工作人员增加了物理删除并行性。",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_max_entries": "RecordingStatusCache 中摄像机条目的最大数量。",
-    "runtimeTuningHint.recordingStatusCache.recording_status_cache_stale_dirty_ms": "当后台刷新赶上时，脏相机可以为旧的缓存范围提供多长时间的服务。",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_ttl_ms": "TTL 用于 recording_status/timeline reads 使用的就绪合并范围。 0 禁用缓存路径。",
     "runtimeTuningHint.retentionScheduler.enabled": "启用保留调度程序。禁用后，新的清理任务不会运行，但已排队的删除任务可能会继续。",
     "runtimeTuningHint.retentionScheduler.retention_catalog_cache_max_bytes": "保留目录数据的最大 ETS 缓存大小。更多缓存会减少重复的索引读取，但会提高 RSS。",

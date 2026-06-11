@@ -178,7 +178,6 @@
     "runtimeTuningHint.deleteQueue.max_tasks_per_worker": "كم عدد مهام الملفات التي يمكن أن يقوم بها عامل واحد في دفعة واحدة. تعمل الدُفعات الأكبر حجمًا على تقليل جدولة النفقات العامة.",
     "runtimeTuningHint.deleteQueue.max_workers": "الحد الأقصى لعدد عمليات حذف العامل. المزيد من العمال يزيدون من التوازي الحذف المادي.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_max_entries": "الحد الأقصى لعدد إدخالات الكاميرا في RecordingStatusCache.",
-    "runtimeTuningHint.recordingStatusCache.recording_status_cache_stale_dirty_ms": "إلى متى يمكن للكاميرا القذرة أن تخدم نطاقًا قديمًا مخبئًا بينما يتم تحديث الخلفية.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_ttl_ms": "TTL للنطاقات المدمجة الجاهزة المستخدمة بواسطة recording_status/timeline reads. 0 يعطل مسار ذاكرة التخزين المؤقت.",
     "runtimeTuningHint.retentionScheduler.enabled": "تمكين جدولة الاحتفاظ. عند التعطيل، لا يتم تشغيل علامات التنظيف الجديدة، ولكن قد تستمر مهام الحذف الموجودة في قائمة الانتظار بالفعل.",
     "runtimeTuningHint.retentionScheduler.retention_catalog_cache_max_bytes": "الحد الأقصى لحجم ذاكرة التخزين المؤقت ETS لبيانات كتالوج الاحتفاظ. تعمل المزيد من ذاكرة التخزين المؤقت على تقليل عمليات قراءة الفهرس المتكررة ولكنها ترفع RSS.",

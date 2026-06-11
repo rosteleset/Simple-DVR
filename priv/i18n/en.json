@@ -616,7 +616,6 @@
     "runtimeTuningHint.deleteQueue.max_tasks_per_worker": "How many file tasks one worker may take in one batch. Larger batches reduce scheduling overhead.",
     "runtimeTuningHint.deleteQueue.max_workers": "Maximum number of delete worker processes. More workers increase physical-delete parallelism.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_max_entries": "Maximum number of camera entries in RecordingStatusCache.",
-    "runtimeTuningHint.recordingStatusCache.recording_status_cache_stale_dirty_ms": "How long a dirty camera may serve an old cached range while background refresh catches up.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_ttl_ms": "TTL for ready merged ranges used by recording_status/timeline reads. 0 disables the cache path.",
     "runtimeTuningHint.retentionScheduler.enabled": "Enables the retention scheduler. When disabled, new cleanup ticks do not run, but already queued delete tasks may continue.",
     "runtimeTuningHint.retentionScheduler.retention_catalog_cache_max_bytes": "Maximum ETS cache size for retention catalog data. More cache reduces repeated index reads but raises RSS.",

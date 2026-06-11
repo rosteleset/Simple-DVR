@@ -178,7 +178,6 @@
     "runtimeTuningHint.deleteQueue.max_tasks_per_worker": "Ile zadań związanych z plikami może wykonać jeden pracownik w jednej partii. Większe partie zmniejszają obciążenie związane z planowaniem.",
     "runtimeTuningHint.deleteQueue.max_workers": "Maksymalna liczba usuniętych procesów roboczych. Więcej procesów roboczych zwiększa równoległość fizycznego usuwania.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_max_entries": "Maksymalna liczba wpisów kamer w RecordingStatusCache.",
-    "runtimeTuningHint.recordingStatusCache.recording_status_cache_stale_dirty_ms": "Jak długo zabrudzona kamera może obsługiwać stary zakres buforowany, podczas gdy odświeżanie w tle nadrabia zaległości.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_ttl_ms": "TTL dla gotowych połączonych zakresów używanych przez recording_status/timeline reads. 0 wyłącza ścieżkę pamięci podręcznej.",
     "runtimeTuningHint.retentionScheduler.enabled": "Włącza harmonogram przechowywania. Gdy ta opcja jest wyłączona, nowe znaczniki czyszczenia nie są uruchamiane, ale zadania usuwania znajdujące się już w kolejce mogą być kontynuowane.",
     "runtimeTuningHint.retentionScheduler.retention_catalog_cache_max_bytes": "Maksymalny rozmiar pamięci podręcznej ETS dla danych katalogu przechowywania. Większa pamięć podręczna zmniejsza liczbę powtarzających się odczytów indeksu, ale zwiększa wartość RSS.",

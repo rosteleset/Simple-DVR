@@ -178,7 +178,6 @@
     "runtimeTuningHint.deleteQueue.max_tasks_per_worker": "1 人のワーカーが 1 つのバッチで実行できるファイル タスクの数。バッチが大きくなると、スケジュールのオーバーヘッドが削減されます。",
     "runtimeTuningHint.deleteQueue.max_workers": "削除ワーカー プロセスの最大数。ワーカーが増えると、物理削除の並列処理が増加します。",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_max_entries": "RecordingStatusCache のカメラ エントリの最大数。",
-    "runtimeTuningHint.recordingStatusCache.recording_status_cache_stale_dirty_ms": "バックグラウンドの更新が追いつくまでに、汚れたカメラが古いキャッシュされた範囲を提供できる期間。",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_ttl_ms": "TTL は、recording_status/timeline reads によって使用される準備ができた結合範囲用です。 0 はキャッシュ パスを無効にします。",
     "runtimeTuningHint.retentionScheduler.enabled": "保存スケジューラを有効にします。無効にすると、新しいクリーンアップ ティックは実行されませんが、すでにキューに入れられている削除タスクは続行される可能性があります。",
     "runtimeTuningHint.retentionScheduler.retention_catalog_cache_max_bytes": "保持カタログ データの最大 ETS キャッシュ サイズ。キャッシュを増やすとインデックス読み取りの繰り返しが減りますが、RSS が発生します。",

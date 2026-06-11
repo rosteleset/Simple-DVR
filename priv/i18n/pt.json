@@ -178,7 +178,6 @@
     "runtimeTuningHint.deleteQueue.max_tasks_per_worker": "Quantas tarefas de arquivo um trabalhador pode realizar em um lote. Lotes maiores reduzem a sobrecarga de agendamento.",
     "runtimeTuningHint.deleteQueue.max_workers": "Número máximo de processos de trabalho de exclusão. Mais trabalhadores aumentam o paralelismo de exclusão física.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_max_entries": "Número máximo de entradas de câmeras em RecordingStatusCache.",
-    "runtimeTuningHint.recordingStatusCache.recording_status_cache_stale_dirty_ms": "Por quanto tempo uma câmera suja pode servir um intervalo antigo em cache enquanto a atualização em segundo plano é atualizada.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_ttl_ms": "TTL para intervalos mesclados prontos usados ​​por recording_status/timeline reads. 0 desativa o caminho do cache.",
     "runtimeTuningHint.retentionScheduler.enabled": "Habilita o agendador de retenção. Quando desativado, novos tiques de limpeza não são executados, mas as tarefas de exclusão já enfileiradas podem continuar.",
     "runtimeTuningHint.retentionScheduler.retention_catalog_cache_max_bytes": "Tamanho máximo do cache ETS para dados do catálogo de retenção. Mais cache reduz leituras repetidas de índice, mas aumenta RSS.",

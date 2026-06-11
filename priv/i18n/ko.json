@@ -178,7 +178,6 @@
     "runtimeTuningHint.deleteQueue.max_tasks_per_worker": "작업자 한 명이 일괄 처리할 수 있는 파일 작업 수입니다. 배치가 클수록 예약 오버헤드가 줄어듭니다.",
     "runtimeTuningHint.deleteQueue.max_workers": "작업자 프로세스 삭제의 최대 수입니다. 더 많은 작업자가 물리적 삭제 병렬성을 높입니다.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_max_entries": "RecordingStatusCache의 최대 카메라 항목 수입니다.",
-    "runtimeTuningHint.recordingStatusCache.recording_status_cache_stale_dirty_ms": "배경 새로 고침이 따라잡는 동안 더티 카메라가 오래된 캐시 범위를 제공할 수 있는 기간입니다.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_ttl_ms": "recording_status/timeline reads에서 사용되는 준비된 병합 범위의 경우 TTL입니다. 0은 캐시 경로를 비활성화합니다.",
     "runtimeTuningHint.retentionScheduler.enabled": "보존 스케줄러를 활성화합니다. 비활성화되면 새 정리 틱이 실행되지 않지만 이미 대기 중인 삭제 작업은 계속될 수 있습니다.",
     "runtimeTuningHint.retentionScheduler.retention_catalog_cache_max_bytes": "보존 카탈로그 데이터의 최대 ETS 캐시 크기입니다. 캐시가 많을수록 반복되는 인덱스 읽기는 줄어들지만 RSS는 증가합니다.",

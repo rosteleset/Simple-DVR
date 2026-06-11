@@ -616,7 +616,6 @@
     "runtimeTuningHint.deleteQueue.max_tasks_per_worker": "Сколько file tasks worker может забрать за один batch. Больше batch снижает scheduling overhead.",
     "runtimeTuningHint.deleteQueue.max_workers": "Максимальное число delete worker процессов. Больше workers повышает параллелизм физического удаления.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_max_entries": "Максимальное число camera entries в RecordingStatusCache.",
-    "runtimeTuningHint.recordingStatusCache.recording_status_cache_stale_dirty_ms": "Сколько времени dirty camera может обслуживаться старым cached range, пока background refresh догоняет изменения.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_ttl_ms": "TTL готовых merged ranges для recording_status/timeline reads. Значение 0 отключает cache path.",
     "runtimeTuningHint.retentionScheduler.enabled": "Включает retention scheduler. При выключении новые cleanup ticks не запускаются, но уже поставленные delete tasks могут продолжить удаляться.",
     "runtimeTuningHint.retentionScheduler.retention_catalog_cache_max_bytes": "Максимальный объём ETS cache для retention catalog data. Больше cache снижает повторные чтения индексов, но повышает RSS.",

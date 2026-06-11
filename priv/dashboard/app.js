@@ -2497,9 +2497,7 @@
       cache.lastSliceRemaining != null ? `remaining ${formatCount(cache.lastSliceRemaining)}` : null,
       cache.lastCursor ? `cursor ${formatMaterializerCursor(cache.lastCursor)}` : null,
       `${formatCount(cache.hits)} hits`,
-      `${formatCount(cache.staleHits)} stale`,
       `${formatCount(cache.misses)} misses`,
-      `${formatCount(cache.syncBuilds)} sync builds`,
       cache.lastRangeCount != null ? `ranges ${formatCount(cache.lastRangeCount)}` : null,
       cache.maxRangeCount != null ? `max ranges ${formatCount(cache.maxRangeCount)}` : null,
       `${formatCount(cache.failures)} failures`
@@ -2659,23 +2657,35 @@
           {
             ...recordingStatus,
             entries: recordingStatus.cacheEntries,
-            hits: (numberOrNull(recordingStatus.hits) || 0) + (numberOrNull(recordingStatus.staleHits) || 0)
+            hits: numberOrNull(recordingStatus.hits) || 0
           },
           {
             ...previousRecordingStatus,
             entries: previousRecordingStatus.cacheEntries,
-            hits:
-              (numberOrNull(previousRecordingStatus.hits) || 0) +
-              (numberOrNull(previousRecordingStatus.staleHits) || 0)
+            hits: numberOrNull(previousRecordingStatus.hits) || 0
           },
           snapshot,
           previousSnapshot
         )
       ],
-      ["Recording status refresh", retentionIndexFlushText(recordingStatus)],
+      ["Recording status build", recordingStatusBuildText(recordingStatus)],
       ["Catalog load", retentionCatalogCacheLoadText(catalog)],
       ["Catalog prune", retentionCatalogCachePruneText(catalog)]
     ];
+  }
+
+  function recordingStatusBuildText(cache) {
+    if (!cache) return "-";
+    if (cache.running === false) return "not running";
+    return [
+      `${formatCount(cache.syncBuilds)} sync builds`,
+      cache.syncBuildMsLast != null ? `last ${formatMs(cache.syncBuildMsLast)}` : null,
+      cache.syncBuildMsMin != null ? `min ${formatMs(cache.syncBuildMsMin)}` : null,
+      cache.syncBuildMsAvg != null ? `avg ${formatMs(cache.syncBuildMsAvg)}` : null,
+      cache.syncBuildMsMax != null ? `max ${formatMs(cache.syncBuildMsMax)}` : null,
+      cache.syncBuildMsTotal != null ? `total ${formatMs(cache.syncBuildMsTotal)}` : null,
+      `${formatCount(cache.failures)} failures`
+    ].filter(Boolean).join(" · ") || "-";
   }
 
   function cacheStatsText(cache, previousCache, snapshot, previousSnapshot, defaults = {}) {

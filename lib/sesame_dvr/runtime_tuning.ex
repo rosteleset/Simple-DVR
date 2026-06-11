@@ -1059,14 +1059,6 @@ defmodule SesameDvr.RuntimeTuning do
       min: 1,
       default: 4_096,
       apply: :app_env
-    },
-    %{
-      key: "recording_status_cache_stale_dirty_ms",
-      label: "Recording status stale dirty, ms",
-      type: :integer,
-      min: 0,
-      default: 60_000,
-      apply: :app_env
     }
   ]
 
@@ -1282,9 +1274,7 @@ defmodule SesameDvr.RuntimeTuning do
     "recordingStatusCache.recording_status_cache_ttl_ms" =>
       "TTL готовых merged ranges для recording_status/timeline reads. Значение 0 отключает cache path.",
     "recordingStatusCache.recording_status_cache_max_entries" =>
-      "Максимальное число camera entries в RecordingStatusCache.",
-    "recordingStatusCache.recording_status_cache_stale_dirty_ms" =>
-      "Сколько времени dirty camera может обслуживаться старым cached range, пока background refresh догоняет изменения."
+      "Максимальное число camera entries в RecordingStatusCache."
   }
 
   @sections [

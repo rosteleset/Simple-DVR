@@ -102,8 +102,7 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
 
         put_cache(key, camera_name, ranges, opts)
         bump_counter(:misses)
-        bump_counter(:sync_builds)
-        bump_counter(:sync_build_ms_total, elapsed_ms)
+        record_sync_build_ms(elapsed_ms)
         ranges
     end
   rescue
@@ -232,6 +231,8 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
 
   defp counter_stats do
     table = ensure_stats_table()
+    sync_builds = counter_value(table, :sync_builds)
+    sync_build_ms_total = counter_value(table, :sync_build_ms_total)
 
     %{
       hits: counter_value(table, :hits),
@@ -239,8 +240,12 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
       expired: counter_value(table, :expired),
       writes: counter_value(table, :writes),
       updates: counter_value(table, :writes),
-      syncBuilds: counter_value(table, :sync_builds),
-      syncBuildMsTotal: counter_value(table, :sync_build_ms_total),
+      syncBuilds: sync_builds,
+      syncBuildMsLast: counter_value_or_nil(table, :sync_build_ms_last),
+      syncBuildMsMin: counter_value_or_nil(table, :sync_build_ms_min),
+      syncBuildMsAvg: average_ms(sync_build_ms_total, sync_builds),
+      syncBuildMsMax: counter_value_or_nil(table, :sync_build_ms_max),
+      syncBuildMsTotal: sync_build_ms_total,
       failures: counter_value(table, :failures)
     }
   end
@@ -259,9 +264,43 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
     end
   end
 
+  defp counter_value_or_nil(table, key) do
+    case :ets.lookup(table, key) do
+      [{^key, value}] when is_integer(value) -> value
+      _missing -> nil
+    end
+  end
+
+  defp average_ms(_total, 0), do: nil
+  defp average_ms(total, count), do: total / count
+
   defp bump_counter(key, increment \\ 1) do
     :ets.update_counter(ensure_stats_table(), key, {2, increment}, {key, 0})
     :ok
+  end
+
+  defp record_sync_build_ms(elapsed_ms) do
+    table = ensure_stats_table()
+    :ets.update_counter(table, :sync_builds, {2, 1}, {:sync_builds, 0})
+    :ets.update_counter(table, :sync_build_ms_total, {2, elapsed_ms}, {:sync_build_ms_total, 0})
+    :ets.insert(table, {:sync_build_ms_last, elapsed_ms})
+    update_min(table, :sync_build_ms_min, elapsed_ms)
+    update_max(table, :sync_build_ms_max, elapsed_ms)
+    :ok
+  end
+
+  defp update_min(table, key, value) do
+    case :ets.lookup(table, key) do
+      [{^key, current}] when is_integer(current) and current <= value -> :ok
+      _missing_or_greater -> :ets.insert(table, {key, value})
+    end
+  end
+
+  defp update_max(table, key, value) do
+    case :ets.lookup(table, key) do
+      [{^key, current}] when is_integer(current) and current >= value -> :ok
+      _missing_or_smaller -> :ets.insert(table, {key, value})
+    end
   end
 
   defp prune_cache(table, max_entries) do

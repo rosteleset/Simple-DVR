@@ -178,7 +178,6 @@
     "runtimeTuningHint.deleteQueue.max_tasks_per_worker": "Wie viele Dateiaufgaben kann ein Mitarbeiter in einem Stapel erledigen? Größere Chargen reduzieren den Planungsaufwand.",
     "runtimeTuningHint.deleteQueue.max_workers": "Maximale Anzahl von Löscharbeitsprozessen. Mehr Worker erhöhen die Parallelität beim physischen Löschen.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_max_entries": "Maximale Anzahl von Kameraeinträgen in RecordingStatusCache.",
-    "runtimeTuningHint.recordingStatusCache.recording_status_cache_stale_dirty_ms": "Wie lange kann eine verschmutzte Kamera einen alten zwischengespeicherten Bereich bedienen, während die Hintergrundaktualisierung aufholt?",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_ttl_ms": "TTL für fertig zusammengeführte Bereiche, die von recording_status/timeline reads verwendet werden. 0 deaktiviert den Cache-Pfad.",
     "runtimeTuningHint.retentionScheduler.enabled": "Aktiviert den Aufbewahrungsplaner. Wenn diese Option deaktiviert ist, werden keine neuen Bereinigungs-Ticks ausgeführt, bereits in der Warteschlange befindliche Löschaufgaben können jedoch fortgesetzt werden.",
     "runtimeTuningHint.retentionScheduler.retention_catalog_cache_max_bytes": "Maximale ETS-Cachegröße für Aufbewahrungskatalogdaten. Mehr Cache reduziert wiederholte Indexlesevorgänge, erhöht jedoch RSS.",

@@ -178,7 +178,6 @@
     "runtimeTuningHint.deleteQueue.max_tasks_per_worker": "Quante attività sui file può eseguire un lavoratore in un batch. Lotti più grandi riducono i costi di pianificazione.",
     "runtimeTuningHint.deleteQueue.max_workers": "Numero massimo di processi di lavoro di eliminazione. Un numero maggiore di lavoratori aumenta il parallelismo di eliminazione fisica.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_max_entries": "Numero massimo di voci della telecamera in RecordingStatusCache.",
-    "runtimeTuningHint.recordingStatusCache.recording_status_cache_stale_dirty_ms": "Per quanto tempo una telecamera sporca può servire un vecchio intervallo memorizzato nella cache mentre l'aggiornamento in background viene recuperato.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_ttl_ms": "TTL per gli intervalli già uniti utilizzati da recording_status/timeline reads. 0 disabilita il percorso della cache.",
     "runtimeTuningHint.retentionScheduler.enabled": "Abilita lo strumento di pianificazione della conservazione. Se disabilitato, i nuovi tick di pulizia non vengono eseguiti, ma le attività di eliminazione già in coda possono continuare.",
     "runtimeTuningHint.retentionScheduler.retention_catalog_cache_max_bytes": "Dimensione massima della cache ETS per i dati del catalogo di conservazione. Una maggiore quantità di cache riduce le letture ripetute dell'indice ma aumenta RSS.",
