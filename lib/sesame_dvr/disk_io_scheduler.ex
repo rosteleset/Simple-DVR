@@ -1433,12 +1433,10 @@ defmodule SesameDvr.DiskIoScheduler do
   defp normalize_lane(lane) when is_binary(lane), do: String.to_atom(lane)
   defp normalize_lane(_lane), do: :unknown
 
-  defp volume_key(%Volume{id: id, root: root}) do
-    {:volume, id || root || "default", root}
-  end
+  defp volume_key(%Volume{id: id, root: root}), do: {:volume, id || root || "default"}
 
   defp volume_key({:volume, _id} = key), do: key
-  defp volume_key({:volume, _id, _root} = key), do: key
+  defp volume_key({:volume, id, root}), do: volume_key(%Volume{id: id, root: root})
   defp volume_key({:path, path}) when is_binary(path), do: path_volume_key(path)
   defp volume_key(path) when is_binary(path), do: path_volume_key(path)
   defp volume_key(_volume), do: :unknown

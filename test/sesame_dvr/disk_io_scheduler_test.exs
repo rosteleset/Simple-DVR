@@ -33,10 +33,20 @@ defmodule SesameDvr.DiskIoSchedulerTest do
              "/dvr/hdd01/timelapse/camera/file.mp4",
              volumes
            ) ==
-             {:volume, "hdd01", "/dvr/hdd01"}
+             {:volume, "hdd01"}
 
     assert DiskIoScheduler.path_volume_key_for_test("/other/path/file.mp4", volumes) ==
              {:path, "/other/path/file.mp4"}
+  end
+
+  test "canonicalizes volume structs and legacy volume triples to the same scheduler key" do
+    volume = %Volume{id: "hdd01", root: "/dvr/hdd01"}
+
+    assert DiskIoScheduler.volume_key_for_test(volume) == {:volume, "hdd01"}
+    assert DiskIoScheduler.volume_key_for_test({:volume, "hdd01"}) == {:volume, "hdd01"}
+
+    assert DiskIoScheduler.volume_key_for_test({:volume, "hdd01", "/dvr/hdd01"}) ==
+             {:volume, "hdd01"}
   end
 
   test "stats reads the cached production snapshot without calling the scheduler" do
