@@ -6,7 +6,6 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   require Logger
 
   alias SesameDvr.Config.Storage.Volume
-  alias SesameDvr.DiskIoScheduler
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.FallbackJournal
   alias SesameDvr.Storage.ArchiveStorage
@@ -437,14 +436,8 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     end)
   end
 
-  defp apply_mutation(%{volume: %Volume{} = volume} = mutation, state) do
-    DiskIoScheduler.run(
-      :retention_index,
-      volume,
-      fn -> do_apply_mutation(mutation, state) end,
-      metrics: &mutation_metrics/1
-    )
-  end
+  defp apply_mutation(%{volume: %Volume{}} = mutation, state),
+    do: do_apply_mutation(mutation, state)
 
   defp do_apply_mutation(%{volume: %Volume{} = volume} = mutation, _state) do
     # Retention now materializes the primary HourIndex before enqueueing the
@@ -500,17 +493,6 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
       deleted_hours: Map.get(left, :deleted_hours, 0) + Map.get(right, :deleted_hours, 0)
     }
   end
-
-  defp mutation_metrics({:ok, diagnostics}) when is_map(diagnostics) do
-    %{
-      files: Map.get(diagnostics, :upserted_hours, 0) + Map.get(diagnostics, :deleted_hours, 0),
-      ops:
-        Map.get(diagnostics, :applied_mutations, 0) +
-          Map.get(diagnostics, :upserted_hours, 0) + Map.get(diagnostics, :deleted_hours, 0)
-    }
-  end
-
-  defp mutation_metrics(_result), do: %{}
 
   defp apply_diagnostics(state, diagnostics) do
     state
