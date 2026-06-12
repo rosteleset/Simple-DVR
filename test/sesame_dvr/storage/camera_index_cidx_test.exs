@@ -317,6 +317,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     assert %{
              patch: %{count: 1},
              patchPhases: %{
+               prepare: %{count: 1},
                readHeader: %{count: 0},
                decodeTable: %{count: 0},
                encode: %{count: 1},

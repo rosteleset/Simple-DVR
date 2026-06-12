@@ -2778,7 +2778,7 @@
 
     return [
       cameraIndexCidxOpText("rewrite", stats.rewrite),
-      cameraIndexCidxOpText("patch", stats.patch),
+      cameraIndexCidxOpText("patch total", stats.patch),
       cameraIndexCidxPatchPhasesText(stats.patchPhases),
       cameraIndexCidxOpText("load", stats.load),
       stats.fallbackRewriteCount != null ? `fallback rewrites ${formatCount(stats.fallbackRewriteCount)}` : null,
@@ -2805,6 +2805,7 @@
     if (!phases) return null;
 
     const parts = [
+      cameraIndexCidxPhaseText("prepare total", phases.prepare),
       cameraIndexCidxPhaseText("read", phases.readHeader),
       cameraIndexCidxPhaseText("decode", phases.decodeTable),
       cameraIndexCidxPhaseText("encode", phases.encode),
@@ -3955,7 +3956,7 @@
       {
         key: "cameraIndexCidxPatchOpsPerSecond",
         avgKey: "cameraIndexCidxPatchAvgMs",
-        label: "patch",
+        label: "patch total",
         color: "#2aa876",
         format: formatOpsRate
       },

@@ -9,7 +9,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.StorageLayout
-  alias SesameDvr.DiskIoScheduler
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
@@ -614,13 +613,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       true ->
         started_ms = monotonic_ms()
 
-        DiskIoScheduler.run(
-          :camera_index_materializer,
-          volume,
-          fn -> do_apply_delta(volume, camera, delta) end,
-          metrics: &disk_metrics/1
-        )
-        |> case do
+        case do_apply_delta(volume, camera, delta) do
           {:ok, stats} ->
             apply_ms = elapsed_ms(started_ms)
 
@@ -848,23 +841,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       fingerprint_samples: false
     ]
   end
-
-  defp disk_metrics({:ok, stats}) when is_map(stats) do
-    writes =
-      if(
-        Map.get(stats, :camera_index_write_last_ms, 0) > 0 or
-          Map.get(stats, :camera_index_flushes, 0) > 0,
-        do: 1,
-        else: 0
-      )
-
-    %{
-      files: writes,
-      ops: writes
-    }
-  end
-
-  defp disk_metrics(_result), do: %{}
 
   defp record_flush_stats(state, stats, elapsed_ms, lag_ms) do
     state

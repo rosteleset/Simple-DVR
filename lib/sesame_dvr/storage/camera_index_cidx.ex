@@ -62,6 +62,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
       rewrite: metric_op_stats(table, :rewrite),
       patch: metric_op_stats(table, :patch),
       patchPhases: %{
+        prepare: metric_op_stats(table, :patch_prepare),
         readHeader: metric_op_stats(table, :patch_read_header),
         decodeTable: metric_op_stats(table, :patch_decode_table),
         encode: metric_op_stats(table, :patch_encode),
@@ -136,7 +137,8 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
 
       case prepare_patch(path, index, changed_hour_keys, opts) do
         {:ok, writes, patched_blocks, encoded_index, layout} ->
-          encode_ms = us_to_ms(elapsed_us(started_us))
+          prepare_us = elapsed_us(started_us)
+          encode_ms = us_to_ms(prepare_us)
 
           bytes =
             Enum.reduce(writes, 0, fn {_offset, payload}, acc -> acc + byte_size(payload) end)
@@ -149,6 +151,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
               write_ms = us_to_ms(write_us)
 
               put_layout_cache(path, layout)
+              metric_record(:patch_prepare, bytes, prepare_us)
               metric_record(:patch_pwrite, bytes, write_us)
               metric_record(:patch, bytes, elapsed_us(started_us))
 
@@ -233,6 +236,8 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
              opts
            ) do
         {:ok, writes, result, layout} ->
+          prepare_us = elapsed_us(started_us)
+
           bytes =
             Enum.reduce(writes, 0, fn {_offset, payload}, acc -> acc + byte_size(payload) end)
 
@@ -244,6 +249,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
               write_ms = us_to_ms(write_us)
 
               put_layout_cache(path, layout)
+              metric_record(:patch_prepare, bytes, prepare_us)
               metric_record(:patch_pwrite, bytes, write_us)
               metric_record(:patch, bytes, elapsed_us(started_us))
 
