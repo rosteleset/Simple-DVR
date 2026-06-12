@@ -13,6 +13,8 @@ defmodule SesameDvr do
   @default_segment_index_recent_mtime_grace_ms 2_000
   @default_segment_index_heap_shrink_after_ms 15_000
   @default_segment_index_heap_shrink_threshold_bytes 64 * 1024 * 1024
+  @default_segment_index_process_model :per_camera
+  @default_segment_index_shards 64
   @default_management_allow_remote false
   @default_dvr_root "/var/dvr"
   @default_state_dir "/var/lib/sesame-dvr"
@@ -322,6 +324,28 @@ defmodule SesameDvr do
     not protected_runtime_expected?() and not SesameDvr.Version.protected?()
   end
 
+  def segment_index_sharded? do
+    segment_index_process_model() == :sharded
+  end
+
+  def segment_index_process_model do
+    normalize_segment_index_process_model(env_path("SESAME_DVR_SEGMENT_INDEX_PROCESS_MODEL")) ||
+      normalize_segment_index_process_model(
+        Application.get_env(:sesame_dvr, :segment_index_process_model)
+      ) ||
+      @default_segment_index_process_model
+  end
+
+  def segment_index_shards do
+    value =
+      env_int("SESAME_DVR_SEGMENT_INDEX_SHARDS") ||
+        Application.get_env(:sesame_dvr, :segment_index_shards, @default_segment_index_shards)
+
+    value
+    |> normalize_positive_int(@default_segment_index_shards)
+    |> min(1024)
+  end
+
   defp normalize_segment_index_backend(nil), do: nil
   defp normalize_segment_index_backend(:native), do: :native
   defp normalize_segment_index_backend(:elixir), do: :elixir
@@ -338,6 +362,30 @@ defmodule SesameDvr do
   end
 
   defp normalize_segment_index_backend(_value), do: nil
+
+  defp normalize_segment_index_process_model(nil), do: nil
+  defp normalize_segment_index_process_model(:per_camera), do: :per_camera
+  defp normalize_segment_index_process_model(:legacy), do: :per_camera
+  defp normalize_segment_index_process_model(:sharded), do: :sharded
+  defp normalize_segment_index_process_model(:ets), do: :sharded
+
+  defp normalize_segment_index_process_model(value) when is_binary(value) do
+    case value |> String.trim() |> String.downcase() do
+      "per_camera" -> :per_camera
+      "per-camera" -> :per_camera
+      "legacy" -> :per_camera
+      "process" -> :per_camera
+      "sharded" -> :sharded
+      "shard" -> :sharded
+      "ets" -> :sharded
+      _other -> nil
+    end
+  end
+
+  defp normalize_segment_index_process_model(_value), do: nil
+
+  defp normalize_positive_int(value, _fallback) when is_integer(value) and value > 0, do: value
+  defp normalize_positive_int(_value, fallback), do: fallback
 
   defp protected_runtime_expected? do
     env_bool("SESAME_DVR_PROTECTED_RUNTIME") ||

@@ -1391,10 +1391,7 @@ defmodule SesameDvr.Streams do
   end
 
   defp latest_archive_entry(_config, camera_name) do
-    case Registry.lookup(SesameDvr.Registry, {:segment_index, camera_name}) do
-      [{pid, _value}] -> GenServer.call(pid, :latest_entry, 500)
-      [] -> nil
-    end
+    SegmentIndex.latest_entry(camera_name)
   catch
     :exit, _reason -> nil
   end

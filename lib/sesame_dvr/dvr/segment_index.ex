@@ -25,6 +25,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   alias SesameDvr.DVR.PlaylistBuilder
   alias SesameDvr.DVR.PlaylistEntries
   alias SesameDvr.DVR.RangeBuilder
+  alias SesameDvr.DVR.SegmentIndexShard
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.EventLogStore
   alias SesameDvr.Names
@@ -42,12 +43,20 @@ defmodule SesameDvr.DVR.SegmentIndex do
     )
   end
 
+  def ensure_started(%Camera{} = camera) do
+    SegmentIndexShard.ensure_started(camera)
+  end
+
+  def stop(camera_name) when is_binary(camera_name) do
+    SegmentIndexShard.stop(camera_name)
+  end
+
   def live_entries(camera_name, window)
       when is_binary(camera_name) and is_integer(window) and window >= 0 do
     if explicit_storage_mode?() do
       catalog_live_entries_snapshot_reply(camera_name, window)
     else
-      GenServer.call(Names.segment_index(camera_name), {:live_entries, window})
+      segment_index_call(camera_name, {:live_entries, window})
     end
   end
 
@@ -78,7 +87,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp call_segment_index(camera_name, message) do
-    GenServer.call(Names.segment_index(camera_name), message, @live_snapshot_call_timeout_ms)
+    segment_index_call(camera_name, message, @live_snapshot_call_timeout_ms)
   catch
     :exit, _reason -> :error
   end
@@ -120,7 +129,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
           catalog_live_playlist_snapshot(camera_name, window, opts)
       end
     else
-      GenServer.call(Names.segment_index(camera_name), {:live_playlist, window, opts})
+      segment_index_call(camera_name, {:live_playlist, window, opts})
     end
   end
 
@@ -130,7 +139,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     if explicit_storage_mode?() do
       catalog_entries_in_range_snapshot_reply(camera_name, from_unix, to_unix)
     else
-      GenServer.call(Names.segment_index(camera_name), {:entries_in_range, from_unix, to_unix})
+      segment_index_call(camera_name, {:entries_in_range, from_unix, to_unix})
     end
   end
 
@@ -140,10 +149,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     if explicit_storage_mode?() do
       catalog_archive_playlist_snapshot(camera_name, from_unix, to_unix, mode)
     else
-      GenServer.call(
-        Names.segment_index(camera_name),
-        {:archive_playlist, from_unix, to_unix, mode}
-      )
+      segment_index_call(camera_name, {:archive_playlist, from_unix, to_unix, mode})
     end
   end
 
@@ -153,43 +159,67 @@ defmodule SesameDvr.DVR.SegmentIndex do
       hot_entry = hot_latest_entry_snapshot(camera_name)
       newer_entry(catalog_entry, hot_entry)
     else
-      GenServer.call(Names.segment_index(camera_name), :latest_entry)
+      segment_index_call(camera_name, :latest_entry)
     end
   end
 
   def hot_latest_entry(camera_name, timeout_ms \\ 500) when is_binary(camera_name) do
-    GenServer.call(Names.segment_index(camera_name), :hot_latest_entry, timeout_ms)
+    segment_index_call(camera_name, :hot_latest_entry, timeout_ms)
   end
 
   def ranges(camera_name) when is_binary(camera_name) do
     if explicit_storage_mode?() do
       catalog_ranges_snapshot(camera_name)
     else
-      GenServer.call(Names.segment_index(camera_name), :ranges)
+      segment_index_call(camera_name, :ranges)
     end
   end
 
   def hot_ranges(camera_name, timeout_ms \\ 500) when is_binary(camera_name) do
-    GenServer.call(Names.segment_index(camera_name), :hot_ranges, timeout_ms)
+    segment_index_call(camera_name, :hot_ranges, timeout_ms)
   catch
     :exit, _reason -> nil
   end
 
   def pid(camera_name) when is_binary(camera_name) do
-    case lookup_segment_index(camera_name) do
-      [{pid, _value}] -> {:ok, pid}
-      [] -> :error
+    if SesameDvr.segment_index_sharded?() do
+      SegmentIndexShard.pid(camera_name)
+    else
+      case lookup_segment_index(camera_name) do
+        [{pid, _value}] -> {:ok, pid}
+        [] -> :error
+      end
     end
+  end
+
+  def state_snapshot(camera_name, timeout_ms \\ 500) when is_binary(camera_name) do
+    if SesameDvr.segment_index_sharded?() do
+      SegmentIndexShard.state_snapshot(camera_name, timeout_ms)
+    else
+      case pid(camera_name) do
+        {:ok, pid} -> :sys.get_state(pid, timeout_ms)
+        :error -> :error
+      end
+    end
+  catch
+    :exit, _reason -> :error
   end
 
   def segment_created(camera_name, full_path, metadata \\ %{})
       when is_binary(camera_name) and is_binary(full_path) do
-    case lookup_segment_index(camera_name) do
-      [{pid, _value}] ->
-        segment_created_pid(pid, full_path, metadata)
+    if SesameDvr.segment_index_sharded?() do
+      SegmentIndexShard.cast(
+        camera_name,
+        {:segment_created, full_path, segment_metadata(metadata)}
+      )
+    else
+      case lookup_segment_index(camera_name) do
+        [{pid, _value}] ->
+          segment_created_pid(pid, full_path, metadata)
 
-      [] ->
-        :ok
+        [] ->
+          :ok
+      end
     end
   end
 
@@ -199,23 +229,33 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   def archive_changed(camera_name, reason \\ :external) when is_binary(camera_name) do
-    case lookup_segment_index(camera_name) do
-      [{pid, _value}] -> GenServer.cast(pid, {:archive_changed, reason})
-      [] -> :ok
-    end
+    segment_index_cast(camera_name, {:archive_changed, reason})
   end
 
   def retention_deleted(camera_name, details) when is_binary(camera_name) and is_map(details) do
-    case lookup_segment_index(camera_name) do
-      [{pid, _value}] -> GenServer.cast(pid, {:retention_deleted, details})
-      [] -> :ok
-    end
+    segment_index_cast(camera_name, {:retention_deleted, details})
   end
 
   def runtime_stopped(camera_name) when is_binary(camera_name) do
-    case lookup_segment_index(camera_name) do
-      [{pid, _value}] -> GenServer.cast(pid, :runtime_stopped)
-      [] -> :ok
+    segment_index_cast(camera_name, :runtime_stopped)
+  end
+
+  defp segment_index_call(camera_name, message, timeout \\ 5_000) do
+    if SesameDvr.segment_index_sharded?() do
+      SegmentIndexShard.call(camera_name, message, timeout)
+    else
+      GenServer.call(Names.segment_index(camera_name), message, timeout)
+    end
+  end
+
+  defp segment_index_cast(camera_name, message) do
+    if SesameDvr.segment_index_sharded?() do
+      SegmentIndexShard.cast(camera_name, message)
+    else
+      case lookup_segment_index(camera_name) do
+        [{pid, _value}] -> GenServer.cast(pid, message)
+        [] -> :ok
+      end
     end
   end
 
@@ -416,7 +456,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       |> maybe_schedule_heap_shrink()
 
     if state.runtime_active and not state.catalog_storage_mode do
-      send(self(), :refresh)
+      send_segment_index_message(state, :refresh)
       schedule_reconcile_check(state)
     end
 
@@ -766,6 +806,19 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   @impl true
+  def handle_info(
+        {:segment_index_message, camera_name, message},
+        %{camera: %{name: camera_name}} = state
+      ) do
+    handle_info(message, state)
+  end
+
+  @impl true
+  def handle_info({:segment_index_message, _camera_name, _message}, state) do
+    {:noreply, state}
+  end
+
+  @impl true
   def handle_info(:refresh, %{catalog_storage_mode: true} = state) do
     {:noreply, state, :hibernate}
   end
@@ -794,6 +847,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   def handle_info(:refresh, state) do
     parent = self()
     refresh_context = refresh_context(state)
+    camera_name = state.camera.name
 
     Task.start(fn ->
       now_ms = System.monotonic_time(:millisecond)
@@ -813,7 +867,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
           )
         end
 
-      send(parent, {:refresh_complete, refresh})
+      send_segment_index_message(parent, camera_name, {:refresh_complete, refresh})
     end)
 
     {:noreply, %{state | refresh_in_progress: true}}
@@ -944,7 +998,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
           )
         end)
 
-      send(parent, {:reconcile_work_complete, work, result})
+      send_segment_index_message(parent, camera_name, {:reconcile_work_complete, work, result})
     end)
 
     {:noreply, %{state | reconcile_current: work, reconcile_queue: rest}}
@@ -1026,8 +1080,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
       |> Map.put(:reconcile_current, nil)
       |> maybe_schedule_heap_shrink()
 
-    Process.send_after(
-      self(),
+    schedule_segment_index_message(
+      state.camera.name,
       :reconcile_tick,
       SesameDvr.segment_index_reconcile_pause_ms()
     )
@@ -1076,7 +1130,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp reschedule_heap_shrink_timer(state, after_ms) do
     state = cancel_heap_shrink_timer(state)
     token = make_ref()
-    timer_ref = Process.send_after(self(), {:heap_shrink, token}, after_ms)
+    timer_ref = schedule_segment_index_message(state.camera.name, {:heap_shrink, token}, after_ms)
 
     %{state | heap_shrink_timer_ref: timer_ref, heap_shrink_token: token}
   end
@@ -2245,7 +2299,11 @@ defmodule SesameDvr.DVR.SegmentIndex do
           )
         end)
 
-      send(parent, {:reconciliation_queue_complete, reason, queue})
+      send_segment_index_message(
+        parent,
+        camera_name,
+        {:reconciliation_queue_complete, reason, queue}
+      )
     end)
 
     %{
@@ -2337,7 +2395,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
           }
         )
 
-        send(self(), :reconcile_tick)
+        send_segment_index_message(state, :reconcile_tick)
 
         %{
           state
@@ -3461,16 +3519,17 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp schedule_segment_apply(%{segment_apply_scheduled: true} = state), do: state
 
   defp schedule_segment_apply(state) do
-    schedule_segment_apply_message(SesameDvr.segment_index_apply_delay_ms())
+    schedule_segment_apply_message(state, SesameDvr.segment_index_apply_delay_ms())
     %{state | segment_apply_scheduled: true}
   end
 
-  defp schedule_segment_apply_message(delay_ms) when is_integer(delay_ms) and delay_ms > 0 do
-    Process.send_after(self(), :apply_pending_segment_paths, delay_ms)
+  defp schedule_segment_apply_message(state, delay_ms)
+       when is_integer(delay_ms) and delay_ms > 0 do
+    schedule_segment_index_message(state, :apply_pending_segment_paths, delay_ms)
   end
 
-  defp schedule_segment_apply_message(_delay_ms) do
-    send(self(), :apply_pending_segment_paths)
+  defp schedule_segment_apply_message(state, _delay_ms) do
+    send_segment_index_message(state, :apply_pending_segment_paths)
   end
 
   defp segment_apply_reply(%{pending_segment_paths: pending_segment_paths} = state)
@@ -4694,25 +4753,52 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp schedule_next_refresh(%{polling_enabled: true} = state) do
-    schedule_refresh(state.refresh_interval_ms)
+    schedule_refresh(state, state.refresh_interval_ms)
   end
 
   defp schedule_next_refresh(state) do
-    schedule_refresh(state.full_refresh_interval_ms)
+    schedule_refresh(state, state.full_refresh_interval_ms)
   end
 
-  defp schedule_refresh(interval_ms) do
-    Process.send_after(self(), :refresh, interval_ms)
+  defp schedule_refresh(state, interval_ms) do
+    schedule_segment_index_message(state, :refresh, interval_ms)
   end
 
   defp schedule_reconcile_check(
          %{runtime_active: true, recent_reconciliation_enabled: true} = state
        ) do
-    Process.send_after(self(), :reconcile_check, state.reconcile_check_interval_ms)
+    schedule_segment_index_message(
+      state.camera.name,
+      :reconcile_check,
+      state.reconcile_check_interval_ms
+    )
   end
 
   defp schedule_reconcile_check(_state) do
     :ok
+  end
+
+  defp send_segment_index_message(%{camera: %{name: camera_name}}, message) do
+    send_segment_index_message(self(), camera_name, message)
+  end
+
+  defp send_segment_index_message(pid, camera_name, message)
+       when is_pid(pid) and is_binary(camera_name) do
+    send(pid, {:segment_index_message, camera_name, message})
+  end
+
+  defp schedule_segment_index_message(%{camera: %{name: camera_name}}, message, delay_ms) do
+    schedule_segment_index_message(camera_name, message, delay_ms)
+  end
+
+  defp schedule_segment_index_message(camera_name, message, delay_ms)
+       when is_binary(camera_name) and is_integer(delay_ms) and delay_ms > 0 do
+    Process.send_after(self(), {:segment_index_message, camera_name, message}, delay_ms)
+  end
+
+  defp schedule_segment_index_message(camera_name, message, _delay_ms)
+       when is_binary(camera_name) do
+    send_segment_index_message(self(), camera_name, message)
   end
 
   defp preferred_existing_entry?(state, %{unix: unix} = entry) when is_integer(unix) do

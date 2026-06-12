@@ -79,6 +79,8 @@ defmodule SesameDvr.Application do
       {SesameDvr.Ingest.ArchiveIndexQueue, []},
       {SesameDvr.Retention.DeleteQueue, []},
       {SesameDvr.Retention.IndexMutationQueue, []},
+      segment_index_state_store_child(),
+      segment_index_shard_child(),
       {DynamicSupervisor, strategy: :one_for_one, name: SesameDvr.SegmentIndexDynamicSupervisor},
       {DynamicSupervisor, strategy: :one_for_one, name: SesameDvr.CameraDynamicSupervisor},
       {Task.Supervisor, name: SesameDvr.RetentionTaskSupervisor},
@@ -96,6 +98,14 @@ defmodule SesameDvr.Application do
       {SesameDvr.Onvif.EventStore, []},
       {DynamicSupervisor, strategy: :one_for_one, name: SesameDvr.OnvifEventDynamicSupervisor}
     ]
+  end
+
+  defp segment_index_state_store_child do
+    if SesameDvr.segment_index_sharded?(), do: {SesameDvr.DVR.SegmentIndexStateStore, []}
+  end
+
+  defp segment_index_shard_child do
+    if SesameDvr.segment_index_sharded?(), do: {SesameDvr.DVR.SegmentIndexShard, []}
   end
 
   defp runtime_children(role) do

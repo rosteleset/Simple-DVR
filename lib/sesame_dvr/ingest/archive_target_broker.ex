@@ -1061,6 +1061,10 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
+  defp notify_segment_index(_context, camera_name, path, metadata) do
+    SegmentIndex.segment_created(camera_name, path, metadata)
+  end
+
   defp config_context(%{config_cache: %{cached_at_ms: cached_at_ms} = cache} = state)
        when is_integer(cached_at_ms) do
     now_ms = System.monotonic_time(:millisecond)
@@ -1093,12 +1097,17 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   @doc false
   def build_config_context(%Config{} = config) do
-    %{
+    context = %{
       config: config,
       cameras_by_name: Map.new(config.cameras, &{&1.name, &1}),
-      volumes_by_id: config |> Config.storage_volumes() |> Map.new(&{&1.id, &1}),
-      segment_index_pids_by_name: segment_index_pids_by_name(config)
+      volumes_by_id: config |> Config.storage_volumes() |> Map.new(&{&1.id, &1})
     }
+
+    if SesameDvr.segment_index_sharded?() do
+      context
+    else
+      Map.put(context, :segment_index_pids_by_name, segment_index_pids_by_name(config))
+    end
   end
 
   defp segment_index_pids_by_name(%Config{} = config) do

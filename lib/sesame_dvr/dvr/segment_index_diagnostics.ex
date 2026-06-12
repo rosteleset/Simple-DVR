@@ -82,7 +82,7 @@ defmodule SesameDvr.DVR.SegmentIndexDiagnostics do
 
   defp live_camera_profile(config, camera, pid, opts) do
     before_process = process_snapshot(pid)
-    state_snapshot = segment_index_state_snapshot(pid)
+    state_snapshot = segment_index_state_snapshot(camera.name, pid)
     native_resource = Map.get(state_snapshot, :native_resource, false)
     native_resource_expected = native_resource_expected?(state_snapshot)
 
@@ -118,15 +118,22 @@ defmodule SesameDvr.DVR.SegmentIndexDiagnostics do
   end
 
   defp lookup_segment_index(camera_name) do
-    Registry.lookup(SesameDvr.Registry, {:segment_index, camera_name})
+    if SesameDvr.segment_index_sharded?() do
+      case SegmentIndex.pid(camera_name) do
+        {:ok, pid} -> [{pid, nil}]
+        :error -> []
+      end
+    else
+      Registry.lookup(SesameDvr.Registry, {:segment_index, camera_name})
+    end
   rescue
     ArgumentError -> []
   catch
     :exit, _reason -> []
   end
 
-  defp segment_index_state_snapshot(pid) do
-    case :sys.get_state(pid, @state_timeout_ms) do
+  defp segment_index_state_snapshot(camera_name, pid) do
+    case segment_index_state(camera_name, pid) do
       state when is_map(state) ->
         %{
           native_resource: not is_nil(Map.get(state, :native_resource)),
@@ -142,6 +149,14 @@ defmodule SesameDvr.DVR.SegmentIndexDiagnostics do
     _error -> %{}
   catch
     :exit, _reason -> %{}
+  end
+
+  defp segment_index_state(camera_name, _pid) do
+    case SegmentIndex.state_snapshot(camera_name, @state_timeout_ms) do
+      {:ok, state} -> state
+      state when is_map(state) -> state
+      _other -> %{}
+    end
   end
 
   defp latest_unix(%{unix: unix}) when is_integer(unix), do: unix

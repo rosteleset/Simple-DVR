@@ -122,58 +122,67 @@ defmodule SesameDvr.Camera.Manager do
   end
 
   def ensure_segment_index_started(%Camera{} = camera) do
-    child_spec = {SegmentIndex, camera}
+    if SesameDvr.segment_index_sharded?() do
+      SegmentIndex.ensure_started(camera)
+      |> log_segment_index_start_result(camera.name)
+    else
+      child_spec = {SegmentIndex, camera}
 
-    case DynamicSupervisor.start_child(
-           SesameDvr.SegmentIndexDynamicSupervisor,
-           child_spec
-         ) do
-      {:ok, _pid} ->
-        EventLogStore.append(:info, "Segment index started: #{camera.name}", %{
-          source: "manager",
-          event: "segment_index_started",
-          camera: camera.name
-        })
-
-        :ok
-
-      {:error, {:already_started, _pid}} ->
-        :ok
-
-      {:error, :already_present} ->
-        :ok
-
-      {:error, reason} ->
-        {:error, reason}
+      SesameDvr.SegmentIndexDynamicSupervisor
+      |> DynamicSupervisor.start_child(child_spec)
+      |> log_segment_index_start_result(camera.name)
     end
   end
 
+  defp log_segment_index_start_result({:ok, _pid}, camera_name),
+    do: log_segment_index_started(camera_name)
+
+  defp log_segment_index_start_result(:ok, camera_name),
+    do: log_segment_index_started(camera_name)
+
+  defp log_segment_index_start_result({:error, {:already_started, _pid}}, _camera_name), do: :ok
+  defp log_segment_index_start_result({:error, :already_present}, _camera_name), do: :ok
+  defp log_segment_index_start_result({:error, reason}, _camera_name), do: {:error, reason}
+
+  defp log_segment_index_started(camera_name) do
+    EventLogStore.append(:info, "Segment index started: #{camera_name}", %{
+      source: "manager",
+      event: "segment_index_started",
+      camera: camera_name
+    })
+
+    :ok
+  end
+
   defp stop_segment_index(camera_name) do
-    case Registry.lookup(SesameDvr.Registry, {:segment_index, camera_name}) do
-      [{pid, _value}] ->
-        case DynamicSupervisor.terminate_child(
-               SesameDvr.SegmentIndexDynamicSupervisor,
-               pid
-             ) do
-          :ok ->
-            EventLogStore.append(:info, "Segment index stopped: #{camera_name}", %{
-              source: "manager",
-              event: "segment_index_stopped",
-              camera: camera_name
-            })
+    if SesameDvr.segment_index_sharded?() do
+      SegmentIndex.stop(camera_name)
+      |> log_segment_index_stop_result(camera_name)
+    else
+      case Registry.lookup(SesameDvr.Registry, {:segment_index, camera_name}) do
+        [{pid, _value}] ->
+          SesameDvr.SegmentIndexDynamicSupervisor
+          |> DynamicSupervisor.terminate_child(pid)
+          |> log_segment_index_stop_result(camera_name)
 
-            :ok
-
-          {:error, :not_found} ->
-            :ok
-
-          {:error, reason} ->
-            {:error, reason}
-        end
-
-      [] ->
-        :ok
+        [] ->
+          :ok
+      end
     end
+  end
+
+  defp log_segment_index_stop_result(:ok, camera_name), do: log_segment_index_stopped(camera_name)
+  defp log_segment_index_stop_result({:error, :not_found}, _camera_name), do: :ok
+  defp log_segment_index_stop_result({:error, reason}, _camera_name), do: {:error, reason}
+
+  defp log_segment_index_stopped(camera_name) do
+    EventLogStore.append(:info, "Segment index stopped: #{camera_name}", %{
+      source: "manager",
+      event: "segment_index_stopped",
+      camera: camera_name
+    })
+
+    :ok
   end
 
   def supervisor_running?(camera_name) when is_binary(camera_name) do
