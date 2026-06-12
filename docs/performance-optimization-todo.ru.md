@@ -707,6 +707,9 @@ systemctl is-active irqbalance
   11. [x] Удалить legacy `HourIndex.upsert_event_range/5` и перестать
       сохранять `summary.event_ranges` в новые `.hidx`; старые `.hidx` с этим
       payload читаются, но ranges отбрасываются.
+  12. [x] Перевести новые `.hidx` metadata records на v4 без legacy
+      `event_ranges` payload; v3 decoder оставить только для чтения старых
+      индексов.
 - `P2`: сделать `FFmpegRunner` health-check interval конфигурируемым и
   протестировать `30s` вместо `10s` на large runtime. Более правильный вариант:
   научить Rust NIF thread отправлять BEAM-сообщение при exit/failure, чтобы

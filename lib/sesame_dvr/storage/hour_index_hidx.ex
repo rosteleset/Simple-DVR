@@ -23,7 +23,8 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   @segment_append_record 2
   @metadata_version_v1 1
   @metadata_version_v2 2
-  @metadata_version 3
+  @metadata_version_v3 3
+  @metadata_version 4
   @segment_version 1
   @flag_duration_exact 0x01
   @flag_has_duration 0x02
@@ -782,8 +783,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
         sized_binary(Map.get(index, :camera))::binary,
         sized_binary(Map.get(index, :hour_key))::binary,
         encode_fingerprint(Map.get(index, :folder_fingerprint))::binary,
-        encode_deleted_filenames(Map.get(index, :deleted_filenames))::binary,
-        encode_event_ranges([])::binary
+        encode_deleted_filenames(Map.get(index, :deleted_filenames))::binary
       >>
 
     encode_frame(@metadata_record, @metadata_version, seq, payload)
@@ -940,8 +940,11 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   defp decode_record(%{type: @metadata_record, version: @metadata_version_v2, payload: payload}),
     do: decode_metadata_v2(payload)
 
-  defp decode_record(%{type: @metadata_record, version: @metadata_version, payload: payload}),
+  defp decode_record(%{type: @metadata_record, version: @metadata_version_v3, payload: payload}),
     do: decode_metadata_v3(payload)
+
+  defp decode_record(%{type: @metadata_record, version: @metadata_version, payload: payload}),
+    do: decode_metadata_v4(payload)
 
   defp decode_record(%{
          type: @segment_append_record,
@@ -1030,6 +1033,33 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   end
 
   defp decode_metadata_v3(_payload), do: :error
+
+  defp decode_metadata_v4(<<
+         created_at_unix::signed-big-integer-size(64),
+         layout::unsigned-big-integer-size(16),
+         rest::binary
+       >>) do
+    with {:ok, camera, rest} <- take_sized_binary(rest),
+         {:ok, hour_key, rest} <- take_sized_binary(rest),
+         {:ok, fingerprint, rest} <- decode_fingerprint(rest),
+         {:ok, deleted_filenames, <<>>} <- decode_deleted_filenames(rest) do
+      metadata =
+        %{
+          created_at_unix: created_at_unix,
+          layout: layout_atom(layout),
+          camera: camera,
+          hour_key: hour_key,
+          folder_fingerprint: fingerprint
+        }
+        |> maybe_put_deleted_filenames(deleted_filenames)
+
+      {:ok, {:metadata, metadata}}
+    else
+      _other -> :error
+    end
+  end
+
+  defp decode_metadata_v4(_payload), do: :error
 
   defp decode_segment_v1(<<
          unix_ms::signed-big-integer-size(64),
@@ -1198,15 +1228,6 @@ defmodule SesameDvr.Storage.HourIndexHidx do
       _other ->
         :error
     end
-  end
-
-  defp encode_event_ranges(ranges) do
-    payload =
-      ranges
-      |> normalize_event_ranges()
-      |> :erlang.term_to_binary()
-
-    <<byte_size(payload)::unsigned-big-integer-size(32), payload::binary>>
   end
 
   defp decode_event_ranges(<<size::unsigned-big-integer-size(32), rest::binary>>)
