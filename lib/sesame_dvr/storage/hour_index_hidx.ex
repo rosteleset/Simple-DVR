@@ -44,6 +44,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
     table = ensure_metrics_table()
 
     %{
+      appendCommit: metric_op_stats(table, :append_commit),
       append: metric_op_stats(table, :append),
       headerPatch: metric_op_stats(table, :header_patch),
       replay: metric_op_stats(table, :replay),
@@ -422,13 +423,12 @@ defmodule SesameDvr.Storage.HourIndexHidx do
 
       header_writes = encode_patch_superblock_writes(header)
 
+      combined_writes = [{append_offset, record_payload} | header_writes]
+      combined_bytes = byte_size(record_payload) + pwrite_bytes(header_writes)
+
       with :ok <-
-             metric_time(:append, byte_size(record_payload), fn ->
-               RawFileIO.pwrite(path, [{append_offset, record_payload}], opts)
-             end),
-           :ok <-
-             metric_time(:header_patch, pwrite_bytes(header_writes), fn ->
-               RawFileIO.pwrite(path, header_writes, opts)
+             metric_time(:append_commit, combined_bytes, fn ->
+               RawFileIO.pwrite(path, combined_writes, opts)
              end) do
         put_header_cache(path, header)
         :ok
@@ -632,10 +632,10 @@ defmodule SesameDvr.Storage.HourIndexHidx do
     end
 
     offset = superblock_offset(header.slot)
+    payload = <<body::binary, crc::unsigned-big-integer-size(32)>>
 
     [
-      {offset, body},
-      {offset + byte_size(body), <<crc::unsigned-big-integer-size(32)>>}
+      {offset, payload}
     ]
   end
 

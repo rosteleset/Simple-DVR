@@ -60,6 +60,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       diskIoCameraIndexMaterializerCompleted: 6,
       diskIoVolumeIndexMaterializerRunMsTotal: 70,
       diskIoVolumeIndexMaterializerCompleted: 7,
+      hourIndexHidxAppendCommitCount: 12,
       hourIndexHidxAppendCount: 10,
       hourIndexHidxHeaderPatchCount: 20,
       hourIndexHidxRewriteCount: 30,
@@ -248,6 +249,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
         ]
       },
       hourIndexHidx: %{
+        appendCommit: %{count: 18, avgMs: 3},
         append: %{count: 16, avgMs: 2},
         headerPatch: %{count: 24, avgMs: 1},
         rewrite: %{count: 32, avgMs: 12},
@@ -467,6 +469,9 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.diskIoDeleteBytesPerSecond == 700.0
     assert sample.diskIoDeleteFilesPerSecond == 20.0
     assert sample.diskIoDeleteDirsPerSecond == 3.0
+    assert sample.hourIndexHidxAppendCommitCount == 18
+    assert sample.hourIndexHidxAppendCommitOpsPerSecond == 3.0
+    assert sample.hourIndexHidxAppendCommitAvgMs == 3
     assert sample.hourIndexHidxAppendCount == 16
     assert sample.hourIndexHidxAppendOpsPerSecond == 3.0
     assert sample.hourIndexHidxAppendAvgMs == 2
@@ -963,6 +968,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
         ingestCpuPercent: 11.0,
         rxBitsPerSecond: 1_000_000,
         diskIoQueued: 7,
+        hourIndexHidxAppendCommitOpsPerSecond: 4.0,
         hourIndexHidxAppendOpsPerSecond: 3.0,
         cameraIndexCidxPatchOpsPerSecond: 5.0,
         storageTotalBytes: 123
@@ -998,6 +1004,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
 
     sample = List.first(decoded["samples"])
 
+    assert sample["hourIndexHidxAppendCommitOpsPerSecond"] == 4.0
     assert sample["hourIndexHidxAppendOpsPerSecond"] == 3.0
     assert sample["cameraIndexCidxPatchOpsPerSecond"] == 5.0
     refute Map.has_key?(sample, "cpuPercent")
@@ -1011,6 +1018,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     sample = List.first(decoded["samples"])
 
     assert sample["diskIoQueued"] == 7
+    assert sample["hourIndexHidxAppendCommitOpsPerSecond"] == 4.0
     assert sample["hourIndexHidxAppendOpsPerSecond"] == 3.0
     assert sample["cameraIndexCidxPatchOpsPerSecond"] == 5.0
   end

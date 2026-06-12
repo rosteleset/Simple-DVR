@@ -828,10 +828,9 @@ defmodule SesameDvr.Storage.HourIndexTest do
     hidx_stats = HourIndexHidx.stats()
     assert hidx_stats.rewrite.count >= 1
     assert hidx_stats.rewrite.bytes > 0
-    assert hidx_stats.append.count >= 1
-    assert hidx_stats.append.bytes > 0
-    assert hidx_stats.headerPatch.count >= 1
-    assert hidx_stats.headerPatch.avgBytes < 4_096
+    assert hidx_stats.appendCommit.count >= 1
+    assert hidx_stats.appendCommit.bytes > 0
+    assert hidx_stats.appendCommit.avgBytes < 4_096
     assert hidx_stats.headerCache.hits >= 1
     assert hidx_stats.headerCache.memoryBytes > 0
     assert hidx_stats.replay.count >= 1
@@ -923,8 +922,7 @@ defmodule SesameDvr.Storage.HourIndexTest do
     assert Enum.map(second_index.segments, & &1.filename) == [first_filename, second_filename]
 
     stats = HourIndexHidx.stats()
-    assert stats.append.count >= 1
-    assert stats.headerPatch.count >= 1
+    assert stats.appendCommit.count >= 1
     assert stats.rewrite.reasons.missingHidxFirstWrite.count >= 1
 
     on_exit(fn -> File.rm_rf(root) end)

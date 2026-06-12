@@ -901,10 +901,10 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     end
 
     offset = header_offset(header.slot)
+    payload = <<body::binary, crc::unsigned-big-integer-size(32)>>
 
     [
-      {offset, body},
-      {offset + byte_size(body), <<crc::unsigned-big-integer-size(32)>>}
+      {offset, payload}
     ]
   end
 

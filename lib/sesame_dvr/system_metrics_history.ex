@@ -103,6 +103,9 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "diskIoVolumeIndexMaterializerOpsPerSecond",
                  "diskIoVolumeIndexMaterializerRunMsPerSecond",
                  "diskIoVolumeIndexMaterializerRunMsTotal",
+                 "hourIndexHidxAppendCommitAvgMs",
+                 "hourIndexHidxAppendCommitCount",
+                 "hourIndexHidxAppendCommitOpsPerSecond",
                  "hourIndexHidxAppendAvgMs",
                  "hourIndexHidxAppendCount",
                  "hourIndexHidxAppendOpsPerSecond",
@@ -1095,6 +1098,17 @@ defmodule SesameDvr.SystemMetricsHistory do
       diskIoDeleteBytesPerSecond: disk_io_delete_rate(disk_io, :bytesPerSecond),
       diskIoDeleteFilesPerSecond: disk_io_delete_rate(disk_io, :filesPerSecond),
       diskIoDeleteDirsPerSecond: disk_io_delete_rate(disk_io, :dirsPerSecond),
+      hourIndexHidxAppendCommitCount: index_format_op_count(hour_index_hidx, :appendCommit),
+      hourIndexHidxAppendCommitOpsPerSecond:
+        index_format_op_rate(
+          hour_index_hidx,
+          :appendCommit,
+          previous_sample,
+          :hourIndexHidxAppendCommitCount,
+          unix_ms
+        ),
+      hourIndexHidxAppendCommitAvgMs:
+        index_format_op_number(hour_index_hidx, :appendCommit, :avgMs),
       hourIndexHidxAppendCount: index_format_op_count(hour_index_hidx, :append),
       hourIndexHidxAppendOpsPerSecond:
         index_format_op_rate(

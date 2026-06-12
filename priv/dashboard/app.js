@@ -969,7 +969,10 @@
     setText(els.historyDiskIoDeleteOpsCurrent, formatOpsRate(historyDiskIoDeleteOpsRate(latest)));
     setText(els.historyDiskIoIndexRunCurrent, formatMsPerSecond(historyDiskIoIndexRunMsRate(latest)));
     setText(els.historyDiskIoIndexAvgCurrent, formatMs(historyDiskIoIndexAvgRunMs(latest)));
-    setText(els.historyHourIndexHidxAppendCurrent, formatOpsRate(latest.hourIndexHidxAppendOpsPerSecond));
+    setText(
+      els.historyHourIndexHidxAppendCurrent,
+      formatOpsRate(latest.hourIndexHidxAppendCommitOpsPerSecond ?? latest.hourIndexHidxAppendOpsPerSecond)
+    );
     setText(els.historyHourIndexHidxPatchCurrent, formatOpsRate(latest.hourIndexHidxHeaderPatchOpsPerSecond));
     setText(els.historyHourIndexHidxRewriteCurrent, formatOpsRate(latest.hourIndexHidxRewriteOpsPerSecond));
     setText(els.historyCameraIndexCidxPatchCurrent, formatOpsRate(latest.cameraIndexCidxPatchOpsPerSecond));
@@ -2756,6 +2759,7 @@
     if (stats.status) return stats.status;
 
     return [
+      cameraIndexCidxOpText("append commit", stats.appendCommit),
       cameraIndexCidxOpText("append", stats.append),
       cameraIndexCidxOpText("header patch", stats.headerPatch),
       cameraIndexCidxOpText("rewrite", stats.rewrite),
@@ -3793,6 +3797,13 @@
 
   function historyHourIndexHidxSeries() {
     return [
+      {
+        key: "hourIndexHidxAppendCommitOpsPerSecond",
+        avgKey: "hourIndexHidxAppendCommitAvgMs",
+        label: "append commit",
+        color: "#7c5cff",
+        format: formatOpsRate
+      },
       {
         key: "hourIndexHidxAppendOpsPerSecond",
         avgKey: "hourIndexHidxAppendAvgMs",
