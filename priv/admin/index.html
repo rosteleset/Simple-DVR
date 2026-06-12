@@ -1069,6 +1069,26 @@
                   <div class="chart-note" id="history-storage-pressure-note">-</div>
                 </div>
 
+                <div class="chart-card chart-card-wide">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
+                      <span class="chart-icon is-storage">▤</span>
+                      <h3>Архив по часам</h3>
+                    </div>
+                    <div class="chart-values">
+                      <span class="chart-value is-storage-used"><strong id="archive-storage-map-bytes-current">-</strong><small>Архив</small></span>
+                      <span class="chart-value is-storage-total"><strong id="archive-storage-map-hours-current">-</strong><small>Часов</small></span>
+                      <span class="chart-value is-storage-max"><strong id="archive-storage-map-camera-hours-current">-</strong><small>Камера-часы</small></span>
+                      <button id="archive-storage-map-refresh" type="button">Обновить</button>
+                    </div>
+                  </div>
+                  <canvas id="archive-storage-map-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-storage-used">Архив</span>
+                  </div>
+                  <div class="chart-note" id="archive-storage-map-note">Карта ещё не считалась</div>
+                </div>
+
                 <div class="chart-card">
                   <div class="chart-card-head">
                     <div class="chart-title">

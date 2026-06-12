@@ -7,6 +7,7 @@
     "24h": 1000,
     "7d": 1400
   };
+  const ARCHIVE_STORAGE_MAP_REFRESH_MS = 1500;
 
   const state = {
     previous: null,
@@ -32,6 +33,9 @@
     latestStatus: null,
     latestStatusError: null,
     historyStatusLoading: false,
+    archiveStorageMap: null,
+    archiveStorageMapLoading: false,
+    archiveStorageMapRefreshTimer: null,
     latestIngestProfile: null,
     ingestProfileLoading: false,
     ingestProfileRefreshId: 0,
@@ -117,6 +121,10 @@
     historyStorageTotalCurrent: document.getElementById("history-storage-total-current"),
     historyStorageUsedCurrent: document.getElementById("history-storage-used-current"),
     historyStorageMaxUsedCurrent: document.getElementById("history-storage-max-used-current"),
+    archiveStorageMapBytesCurrent: document.getElementById("archive-storage-map-bytes-current"),
+    archiveStorageMapHoursCurrent: document.getElementById("archive-storage-map-hours-current"),
+    archiveStorageMapCameraHoursCurrent: document.getElementById("archive-storage-map-camera-hours-current"),
+    archiveStorageMapRefresh: document.getElementById("archive-storage-map-refresh"),
     historyStreamConfigOnCurrent: document.getElementById("history-stream-config-on-current"),
     historyStreamRuntimeOnCurrent: document.getElementById("history-stream-runtime-on-current"),
     historyStreamArchiveWritingCurrent: document.getElementById("history-stream-archive-writing-current"),
@@ -142,6 +150,7 @@
     historyCatalogFlushNote: document.getElementById("history-catalog-flush-note"),
     historyCatalogFlushQueueNote: document.getElementById("history-catalog-flush-queue-note"),
     historyStoragePressureNote: document.getElementById("history-storage-pressure-note"),
+    archiveStorageMapNote: document.getElementById("archive-storage-map-note"),
     historyStreamCountNote: document.getElementById("history-stream-count-note"),
     retentionDiagnostics: document.getElementById("retention-diagnostics"),
     retentionDiagnosticsVerdict: document.getElementById("retention-diagnostics-verdict"),
@@ -171,6 +180,7 @@
     catalogFlushHistoryChart: document.getElementById("catalog-flush-history-chart"),
     catalogFlushQueueHistoryChart: document.getElementById("catalog-flush-queue-history-chart"),
     storagePressureHistoryChart: document.getElementById("storage-pressure-history-chart"),
+    archiveStorageMapChart: document.getElementById("archive-storage-map-chart"),
     streamCountHistoryChart: document.getElementById("stream-count-history-chart"),
     hostSummary: document.getElementById("host-summary"),
     hardwareInfo: document.getElementById("hardware-info"),
@@ -263,8 +273,17 @@
   }
 
   async function api(path, options = {}) {
-    const fetchOptions = { headers: apiHeaders() };
+    const headers = apiHeaders(options.headers || {});
+    const fetchOptions = { method: options.method || "GET", headers };
     if (options.signal) fetchOptions.signal = options.signal;
+    if (options.body != null) {
+      if (typeof options.body === "string") {
+        fetchOptions.body = options.body;
+      } else {
+        headers["content-type"] = headers["content-type"] || "application/json";
+        fetchOptions.body = JSON.stringify(options.body);
+      }
+    }
     const response = await fetch(path, fetchOptions);
     const text = await response.text();
     let body = text;
@@ -363,6 +382,7 @@
       storage: { error: error.message || String(error) }
     }));
     loadHistoryStatus(options, loadId);
+    loadArchiveStorageMapStatus(options, loadId);
 
     const [data, storageResponse] = await Promise.all([dataPromise, storagePromise]);
     if (loadId !== state.historyLoadId) return;
@@ -402,6 +422,84 @@
       .finally(() => {
         state.historyStatusLoading = false;
       });
+  }
+
+  function loadArchiveStorageMapStatus(options = {}, loadId = state.historyLoadId) {
+    if (state.archiveStorageMapLoading) return;
+
+    state.archiveStorageMapLoading = true;
+
+    api("/api/system/archive-storage-map", options)
+      .then((response) => {
+        if (loadId !== state.historyLoadId) return;
+        if (options.signal && options.signal.aborted) return;
+        const storageMap = response && (response.archiveStorageMap || response);
+        state.archiveStorageMap = storageMap;
+        renderArchiveStorageMap(storageMap);
+        scheduleArchiveStorageMapStatusRefresh(storageMap);
+      })
+      .catch((error) => {
+        if (loadId !== state.historyLoadId) return;
+        if (options.signal && options.signal.aborted) return;
+        state.archiveStorageMap = {
+          status: "error",
+          source: "camera_index_hours",
+          error: error.message || String(error),
+          hours: [],
+          volumes: []
+        };
+        renderArchiveStorageMap(state.archiveStorageMap);
+      })
+      .finally(() => {
+        state.archiveStorageMapLoading = false;
+        renderArchiveStorageMap(state.archiveStorageMap);
+      });
+  }
+
+  async function refreshArchiveStorageMap() {
+    if (state.archiveStorageMapLoading) return;
+
+    clearArchiveStorageMapRefreshTimer();
+    state.archiveStorageMapLoading = true;
+    renderArchiveStorageMap(state.archiveStorageMap);
+
+    try {
+      const response = await api("/api/system/archive-storage-map/refresh", { method: "POST" });
+      const storageMap = response && (response.archiveStorageMap || response);
+      state.archiveStorageMap = storageMap;
+      renderArchiveStorageMap(storageMap);
+      scheduleArchiveStorageMapStatusRefresh(storageMap);
+    } catch (error) {
+      state.archiveStorageMap = {
+        status: "error",
+        source: "camera_index_hours",
+        error: error.message || String(error),
+        hours: [],
+        volumes: []
+      };
+      renderArchiveStorageMap(state.archiveStorageMap);
+      toast(error.message || String(error));
+    } finally {
+      state.archiveStorageMapLoading = false;
+      renderArchiveStorageMap(state.archiveStorageMap);
+    }
+  }
+
+  function scheduleArchiveStorageMapStatusRefresh(storageMap) {
+    clearArchiveStorageMapRefreshTimer();
+    if (!storageMap || storageMap.status !== "running") return;
+
+    state.archiveStorageMapRefreshTimer = window.setTimeout(() => {
+      state.archiveStorageMapRefreshTimer = null;
+      if (!dashboardVisible() || state.dashboardMode !== "charts") return;
+      loadArchiveStorageMapStatus({}, state.historyLoadId);
+    }, ARCHIVE_STORAGE_MAP_REFRESH_MS);
+  }
+
+  function clearArchiveStorageMapRefreshTimer() {
+    if (!state.archiveStorageMapRefreshTimer) return;
+    window.clearTimeout(state.archiveStorageMapRefreshTimer);
+    state.archiveStorageMapRefreshTimer = null;
   }
 
   function applyHistoryStatus(statusResponse) {
@@ -4324,6 +4422,82 @@
     ].join(" · ");
   }
 
+  function renderArchiveStorageMap(storageMap = state.archiveStorageMap) {
+    const snapshot = archiveStorageMapSnapshot(storageMap);
+    const isRunning = storageMap && storageMap.status === "running";
+
+    setText(els.archiveStorageMapBytesCurrent, formatBytes(snapshot && snapshot.bytes));
+    setText(els.archiveStorageMapHoursCurrent, formatCount(snapshot && snapshot.hourCount));
+    setText(els.archiveStorageMapCameraHoursCurrent, formatCount(snapshot && snapshot.cameraHourCount));
+    setText(els.archiveStorageMapNote, archiveStorageMapNote(storageMap, snapshot));
+
+    if (els.archiveStorageMapRefresh) {
+      els.archiveStorageMapRefresh.disabled = Boolean(isRunning || state.archiveStorageMapLoading);
+      els.archiveStorageMapRefresh.classList.toggle("is-loading", Boolean(isRunning || state.archiveStorageMapLoading));
+    }
+
+    drawTimeChart(els.archiveStorageMapChart, archiveStorageMapRows(snapshot), {
+      unit: "GB",
+      timeFormatter: formatArchiveStorageMapChartTime,
+      series: [
+        {
+          key: "bytes",
+          label: tr("archive", "Архив"),
+          color: "#2aa876",
+          scale: bytesToGb,
+          format: formatBytes
+        }
+      ]
+    });
+  }
+
+  function archiveStorageMapSnapshot(storageMap) {
+    if (!storageMap) return null;
+    if (storageMap.status === "running" && storageMap.latest) return storageMap.latest;
+    return storageMap;
+  }
+
+  function archiveStorageMapRows(snapshot) {
+    const rows = Array.isArray(snapshot && snapshot.hours) ? snapshot.hours : [];
+
+    return rows
+      .map((row) => ({
+        unixMs: numberOrNull(row.fromUnixMs) ?? numberOrNull(row.unixMs),
+        bytes: numberOrNull(row.bytes),
+        hourKey: row.hourKey
+      }))
+      .filter((row) => row.unixMs != null && row.bytes != null)
+      .sort((left, right) => left.unixMs - right.unixMs);
+  }
+
+  function archiveStorageMapNote(storageMap, snapshot) {
+    if (!storageMap) return tr("archiveStorageMapNotCollected", "Карта ещё не считалась");
+    if (storageMap.status === "running") {
+      const latestText = snapshot && snapshot.collectedAt ? ` · latest ${formatDateTime(snapshot.collectedAt)}` : "";
+      return `${tr("archiveStorageMapRefreshing", "Пересчёт")} ${formatMs(storageMap.refreshElapsedMs)}${latestText}`;
+    }
+    if (storageMap.status === "empty") return tr("archiveStorageMapNotCollected", "Карта ещё не считалась");
+    if (storageMap.status === "error" || storageMap.status === "failed" || storageMap.status === "unavailable") {
+      return storageMap.error || tr("archiveStorageMapError", "Карта архива недоступна");
+    }
+    if (!snapshot) return "-";
+
+    return [
+      `${tr("updatedAt", "Обновлено")} ${formatDateTime(snapshot.collectedAt)}`,
+      `${tr("volumes", "Тома")} ${formatCount(snapshot.loadedVolumes)} / ${formatCount(snapshot.volumeCount)}`,
+      `${tr("hours", "Часы")} ${formatCount(snapshot.hourCount)}`,
+      `${tr("cameraHours", "Камера-часы")} ${formatCount(snapshot.cameraHourCount)}`,
+      `${tr("segments", "Сегменты")} ${formatCount(snapshot.segmentCount)}`,
+      `${tr("scan", "Скан")} ${formatMs(snapshot.elapsedMs)}`
+    ].join(" · ");
+  }
+
+  function formatArchiveStorageMapChartTime(unixMs) {
+    const date = new Date(unixMs);
+    if (Number.isNaN(date.getTime())) return "-";
+    return date.toLocaleString(currentLocale(), { month: "2-digit", day: "2-digit", hour: "2-digit" });
+  }
+
   function historyStorageUsedBytes(row) {
     const total = numberOrNull(row && row.storageTotalBytes);
     const available = numberOrNull(row && row.storageTotalAvailableBytes);
@@ -4386,9 +4560,10 @@
 
     const minTime = rows[0].unixMs;
     const maxTime = rows[rows.length - 1].unixMs;
+    const timeFormatter = typeof options.timeFormatter === "function" ? options.timeFormatter : formatChartTime;
 
     drawChartYAxis(ctx, pad, height, yMax, options.unit);
-    drawChartXAxis(ctx, pad, width, height, minTime, maxTime);
+    drawChartXAxis(ctx, pad, width, height, minTime, maxTime, timeFormatter);
 
     if (options.stackedArea) {
       drawStackedChartSeries(ctx, rows, series, pad, width, height, minTime, maxTime, yMax);
@@ -4581,6 +4756,7 @@
     const card = canvas.closest(".chart-card");
     const title = card && card.querySelector(".chart-title h3");
     const titleText = title ? title.textContent.trim() : tr("chart", "График");
+    if (canvas && canvas.id === "archive-storage-map-chart") return titleText;
     return `${titleText} · ${historyRangeLabel(state.historyRange)}`;
   }
 
@@ -4642,7 +4818,7 @@
     });
   }
 
-  function drawChartXAxis(ctx, pad, width, height, minTime, maxTime) {
+  function drawChartXAxis(ctx, pad, width, height, minTime, maxTime, timeFormatter = formatChartTime) {
     ctx.fillStyle = "#8b949e";
     ctx.font = "12px system-ui, sans-serif";
     ctx.textAlign = "center";
@@ -4651,7 +4827,7 @@
     for (let i = 0; i <= 4; i += 1) {
       const time = minTime + (span * i) / 4;
       const x = pad.left + (width * i) / 4;
-      ctx.fillText(formatChartTime(time), x, pad.top + height + 9);
+      ctx.fillText(timeFormatter(time), x, pad.top + height + 9);
     }
   }
 
@@ -6911,6 +7087,10 @@
     return Number(value) / (1024 * 1024);
   }
 
+  function bytesToGb(value) {
+    return Number(value) / (1024 * 1024 * 1024);
+  }
+
   function bytesToTb(value) {
     return Number(value) / (1024 * 1024 * 1024 * 1024);
   }
@@ -7053,6 +7233,9 @@
     setupHistoryLazyLoading();
     state.refreshMs = Number(els.refreshInterval.value) || state.refreshMs;
     els.refreshNow.addEventListener("click", () => guarded(() => loadDashboard({ force: true })));
+    if (els.archiveStorageMapRefresh) {
+      els.archiveStorageMapRefresh.addEventListener("click", () => guarded(refreshArchiveStorageMap));
+    }
     els.refreshInterval.addEventListener("change", () => {
       state.refreshMs = Number(els.refreshInterval.value) || 10000;
       restartTimer();
@@ -7075,6 +7258,9 @@
       if (dashboardVisible() && state.dashboardMode === "charts" && state.history) {
         scheduleHistoryRender(state.history, state.historyLoadId);
       }
+      if (dashboardVisible() && state.dashboardMode === "charts" && state.archiveStorageMap) {
+        renderArchiveStorageMap(state.archiveStorageMap);
+      }
       syncFullscreenChart();
     });
   }
@@ -7082,12 +7268,15 @@
   wireEvents();
   function renderDashboardLocale() {
     setRefreshIconButton(els.refreshNow, tr("refreshMonitoring", "Обновить мониторинг"));
+    setRefreshIconButton(els.archiveStorageMapRefresh, tr("refreshArchiveStorageMap", "Обновить карту архива"));
     if (state.history) renderHistory(state.history);
+    if (state.archiveStorageMap) renderArchiveStorageMap(state.archiveStorageMap);
     if (state.previous) render(state.previous, null);
   }
 
   document.addEventListener("sesame:i18n", renderDashboardLocale);
   setRefreshIconButton(els.refreshNow, tr("refreshMonitoring", "Обновить мониторинг"));
+  setRefreshIconButton(els.archiveStorageMapRefresh, tr("refreshArchiveStorageMap", "Обновить карту архива"));
   if (dashboardVisible()) guarded(loadDashboard);
   restartTimer();
 })();

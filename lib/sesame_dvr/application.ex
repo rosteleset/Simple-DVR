@@ -86,6 +86,7 @@ defmodule SesameDvr.Application do
       {Task.Supervisor, name: SesameDvr.RetentionTaskSupervisor},
       {Task.Supervisor, name: SesameDvr.BulkTaskSupervisor},
       {Task.Supervisor, name: SesameDvr.ArchiveTaskSupervisor},
+      {SesameDvr.Archive.StorageMap, []},
       {SesameDvr.Storage.CatalogRepairQueue, []},
       {Task.Supervisor, name: SesameDvr.PreviewTaskSupervisor},
       {Task.Supervisor, name: SesameDvr.FFprobeTaskSupervisor}

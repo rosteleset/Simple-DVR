@@ -2,6 +2,7 @@ defmodule SesameDvr.Web.SystemController do
   @moduledoc false
 
   alias SesameDvr.Archive.Orphans
+  alias SesameDvr.Archive.StorageMap
   alias SesameDvr.BeamProfiler
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.SegmentIndexDiagnostics
@@ -157,6 +158,14 @@ defmodule SesameDvr.Web.SystemController do
           parse_int(conn.query_params["max_points"]) || parse_int(conn.query_params["maxPoints"])
       )
     )
+  end
+
+  def archive_storage_map(conn) do
+    ControllerHelpers.send_json(conn, 200, %{archiveStorageMap: StorageMap.snapshot()})
+  end
+
+  def refresh_archive_storage_map(conn) do
+    ControllerHelpers.send_json(conn, 202, %{archiveStorageMap: StorageMap.refresh()})
   end
 
   def runtime_tuning(conn) do

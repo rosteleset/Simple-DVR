@@ -153,6 +153,14 @@ defmodule SesameDvr.Web.Router do
     SystemController.stream_bitrate_history(conn)
   end
 
+  get "/api/system/archive-storage-map" do
+    SystemController.archive_storage_map(conn)
+  end
+
+  post "/api/system/archive-storage-map/refresh" do
+    SystemController.refresh_archive_storage_map(conn)
+  end
+
   get "/api/system/runtime-tuning" do
     SystemController.runtime_tuning(conn)
   end
