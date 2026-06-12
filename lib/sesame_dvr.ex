@@ -15,6 +15,7 @@ defmodule SesameDvr do
   @default_segment_index_heap_shrink_threshold_bytes 64 * 1024 * 1024
   @default_segment_index_process_model :per_camera
   @default_segment_index_shards 64
+  @default_camera_runtime_process_model :direct
   @default_management_allow_remote false
   @default_dvr_root "/var/dvr"
   @default_state_dir "/var/lib/sesame-dvr"
@@ -346,6 +347,18 @@ defmodule SesameDvr do
     |> min(1024)
   end
 
+  def camera_runtime_direct? do
+    camera_runtime_process_model() == :direct
+  end
+
+  def camera_runtime_process_model do
+    normalize_camera_runtime_process_model(env_path("SESAME_DVR_CAMERA_RUNTIME_PROCESS_MODEL")) ||
+      normalize_camera_runtime_process_model(
+        Application.get_env(:sesame_dvr, :camera_runtime_process_model)
+      ) ||
+      @default_camera_runtime_process_model
+  end
+
   defp normalize_segment_index_backend(nil), do: nil
   defp normalize_segment_index_backend(:native), do: :native
   defp normalize_segment_index_backend(:elixir), do: :elixir
@@ -383,6 +396,27 @@ defmodule SesameDvr do
   end
 
   defp normalize_segment_index_process_model(_value), do: nil
+
+  defp normalize_camera_runtime_process_model(nil), do: nil
+  defp normalize_camera_runtime_process_model(:direct), do: :direct
+  defp normalize_camera_runtime_process_model(:runner), do: :direct
+  defp normalize_camera_runtime_process_model(:ffmpeg_runner), do: :direct
+  defp normalize_camera_runtime_process_model(:supervisor), do: :supervisor
+  defp normalize_camera_runtime_process_model(:legacy), do: :supervisor
+
+  defp normalize_camera_runtime_process_model(value) when is_binary(value) do
+    case value |> String.trim() |> String.downcase() do
+      "direct" -> :direct
+      "runner" -> :direct
+      "ffmpeg_runner" -> :direct
+      "ffmpeg-runner" -> :direct
+      "supervisor" -> :supervisor
+      "legacy" -> :supervisor
+      _other -> nil
+    end
+  end
+
+  defp normalize_camera_runtime_process_model(_value), do: nil
 
   defp normalize_positive_int(value, _fallback) when is_integer(value) and value > 0, do: value
   defp normalize_positive_int(_value, fallback), do: fallback

@@ -43,14 +43,15 @@ defmodule SesameDvr.Camera.Manager do
   end
 
   defp ensure_runtime_started(%Camera{} = camera, retries_left) do
-    child_spec = {SesameDvr.Camera.Supervisor, camera}
+    child_spec = runtime_child_spec(camera)
 
     case DynamicSupervisor.start_child(SesameDvr.CameraDynamicSupervisor, child_spec) do
       {:ok, _pid} ->
-        EventLogStore.append(:info, "Camera runtime supervisor started: #{camera.name}", %{
+        EventLogStore.append(:info, "Camera runtime started: #{camera.name}", %{
           source: "manager",
           event: "camera_supervisor_started",
-          camera: camera.name
+          camera: camera.name,
+          processModel: Atom.to_string(SesameDvr.camera_runtime_process_model())
         })
 
         :ok
@@ -70,6 +71,14 @@ defmodule SesameDvr.Camera.Manager do
     end
   end
 
+  defp runtime_child_spec(%Camera{} = camera) do
+    if SesameDvr.camera_runtime_direct?() do
+      {SesameDvr.Camera.FFmpegRunner, camera}
+    else
+      {SesameDvr.Camera.Supervisor, camera}
+    end
+  end
+
   def restart(%Camera{} = camera) do
     with :ok <- stop(camera.name) do
       ensure_started(camera)
@@ -83,9 +92,9 @@ defmodule SesameDvr.Camera.Manager do
   end
 
   def stop_runtime(camera_name) when is_binary(camera_name) do
-    case Registry.lookup(SesameDvr.Registry, {:camera_supervisor, camera_name}) do
-      [{pid, _value}] ->
-        case stop_runtime_supervisor(pid) do
+    case runtime_pid(camera_name) do
+      {:ok, pid, type} ->
+        case stop_runtime_process(pid, type) do
           :ok ->
             mark_runtime_stopped(camera_name)
 
@@ -98,8 +107,48 @@ defmodule SesameDvr.Camera.Manager do
     end
   end
 
+  defp runtime_pid(camera_name) do
+    case Registry.lookup(SesameDvr.Registry, {:camera_supervisor, camera_name}) do
+      [{pid, _value}] ->
+        {:ok, pid, :supervisor}
+
+      [] ->
+        case Registry.lookup(SesameDvr.Registry, {:ffmpeg_runner, camera_name}) do
+          [{pid, _value}] -> {:ok, pid, :runner}
+          [] -> []
+        end
+    end
+  end
+
+  defp stop_runtime_process(pid, :supervisor), do: stop_runtime_supervisor(pid)
+  defp stop_runtime_process(pid, :runner), do: stop_runtime_runner(pid)
+
   defp stop_runtime_supervisor(pid) when is_pid(pid) do
     Supervisor.stop(pid, :normal, @runtime_supervisor_stop_timeout_ms)
+  catch
+    :exit, {:noproc, _reason} -> :ok
+    :exit, {:shutdown, _reason} -> :ok
+    :exit, reason -> {:error, reason}
+  end
+
+  defp stop_runtime_runner(pid) when is_pid(pid) do
+    case DynamicSupervisor.terminate_child(SesameDvr.CameraDynamicSupervisor, pid) do
+      :ok -> :ok
+      {:error, :not_found} -> stop_unowned_runtime_runner(pid)
+      {:error, reason} -> {:error, reason}
+    end
+  catch
+    :exit, {:noproc, _reason} -> :ok
+    :exit, {:shutdown, _reason} -> :ok
+    :exit, reason -> {:error, reason}
+  end
+
+  defp stop_unowned_runtime_runner(pid) when is_pid(pid) do
+    if Process.alive?(pid) do
+      GenServer.stop(pid, :normal, @runtime_supervisor_stop_timeout_ms)
+    else
+      :ok
+    end
   catch
     :exit, {:noproc, _reason} -> :ok
     :exit, {:shutdown, _reason} -> :ok
@@ -111,7 +160,7 @@ defmodule SesameDvr.Camera.Manager do
     SegmentIndex.runtime_stopped(camera_name)
 
     if Keyword.get(opts, :log_event?, true) do
-      EventLogStore.append(:info, "Camera runtime supervisor stopped: #{camera_name}", %{
+      EventLogStore.append(:info, "Camera runtime stopped: #{camera_name}", %{
         source: "manager",
         event: "camera_supervisor_stopped",
         camera: camera_name
@@ -186,7 +235,7 @@ defmodule SesameDvr.Camera.Manager do
   end
 
   def supervisor_running?(camera_name) when is_binary(camera_name) do
-    Registry.lookup(SesameDvr.Registry, {:camera_supervisor, camera_name}) != []
+    match?({:ok, _pid, _type}, runtime_pid(camera_name))
   end
 
   def runtime_status(%Camera{} = camera) do

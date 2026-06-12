@@ -35,6 +35,17 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   @start_gate_max_hold_ms 10_000
   @compact_memory_threshold_bytes 1_000_000
   @metadata_persist_retry_ms 60_000
+  @supervisor_shutdown_ms 15_000
+
+  def child_spec(%Camera{} = camera) do
+    %{
+      id: {__MODULE__, camera.name},
+      start: {__MODULE__, :start_link, [camera]},
+      restart: :permanent,
+      shutdown: @supervisor_shutdown_ms,
+      type: :worker
+    }
+  end
 
   def start_link(%Camera{} = camera) do
     GenServer.start_link(__MODULE__, camera,
