@@ -42,6 +42,8 @@ defmodule SesameDvr.Retention.Scheduler do
   @default_delete_backlog_hard_pause_pending 250_000
   @default_delete_backlog_cursor_catchup_delay_ms 30_000
   @backlog_pause_log_interval_ms 30_000
+  @slow_tick_log_threshold_ms 10_000
+  @slow_gap_log_threshold_ms 10_000
   @startup_random_cursor :startup_random
 
   def start_link(_opts) do
@@ -630,30 +632,162 @@ defmodule SesameDvr.Retention.Scheduler do
          timelapse_report,
          timings
        ) do
+    reports = [
+      orphans: orphan_report,
+      archive: archive_report,
+      previews: preview_report,
+      timelapse: timelapse_report
+    ]
+
     Logger.info(fn ->
       [
         "retention cleanup completed",
-        field(:total_ms, timings.total_ms),
-        field(:config_ms, timings.config_ms),
-        field(:config_source, timings.config_source),
-        field(:orphans_ms, timings.orphans_ms),
-        field(:archive_ms, timings.archive_ms),
-        field(:previews_ms, timings.previews_ms),
-        field(:timelapse_ms, timings.timelapse_ms),
-        field(:start_gap_ms, timings.start_gap_ms),
-        field(:finish_gap_ms, timings.finish_gap_ms),
-        field(:cleanup_interval_minutes, config.cleanup_interval_minutes),
-        field(:max_cameras_per_tick, timings.max_cameras_per_tick),
-        field(:next_cleanup_delay_ms, timings.next_delay_ms),
-        field(:catchup_count, timings.catchup_count),
-        field(:catchup_reason, timings.catchup_reason),
-        report_fields(:orphans, orphan_report),
-        report_fields(:archive, archive_report),
-        report_fields(:previews, preview_report),
-        report_fields(:timelapse, timelapse_report)
+        compact_tick_fields(config, timings, reports)
       ]
     end)
+
+    Logger.debug(fn ->
+      [
+        "retention cleanup details",
+        common_tick_fields(config, timings),
+        detailed_report_fields(reports)
+      ]
+    end)
+
+    if retention_tick_anomaly?(reports, timings) do
+      Logger.warning(fn ->
+        [
+          "retention cleanup anomaly",
+          field(:reasons, retention_tick_anomaly_reasons(reports, timings)),
+          common_tick_fields(config, timings),
+          detailed_report_fields(reports)
+        ]
+      end)
+    end
   end
+
+  defp common_tick_fields(config, timings) do
+    [
+      field(:total_ms, timings.total_ms),
+      field(:config_ms, timings.config_ms),
+      field(:config_source, timings.config_source),
+      field(:orphans_ms, timings.orphans_ms),
+      field(:archive_ms, timings.archive_ms),
+      field(:previews_ms, timings.previews_ms),
+      field(:timelapse_ms, timings.timelapse_ms),
+      field(:start_gap_ms, timings.start_gap_ms),
+      field(:finish_gap_ms, timings.finish_gap_ms),
+      field(:cleanup_interval_minutes, config.cleanup_interval_minutes),
+      field(:max_cameras_per_tick, timings.max_cameras_per_tick),
+      field(:next_cleanup_delay_ms, timings.next_delay_ms),
+      field(:catchup_count, timings.catchup_count),
+      field(:catchup_reason, timings.catchup_reason)
+    ]
+  end
+
+  defp compact_tick_fields(config, timings, reports) do
+    [
+      field(:total_ms, timings.total_ms),
+      field(:archive_ms, timings.archive_ms),
+      field(:previews_ms, timings.previews_ms),
+      field(:timelapse_ms, timings.timelapse_ms),
+      field(:finish_gap_ms, timings.finish_gap_ms),
+      field(:next_cleanup_delay_ms, timings.next_delay_ms),
+      field(:catchup_count, timings.catchup_count),
+      field(:catchup_reason, timings.catchup_reason),
+      field(:cleanup_interval_minutes, config.cleanup_interval_minutes),
+      field(:max_cameras_per_tick, timings.max_cameras_per_tick),
+      field(:deleted_bytes, report_sum(reports, :deleted_bytes)),
+      field(:deleted_dirs, report_sum(reports, :deleted_dirs)),
+      field(:deleted_files, report_sum(reports, :deleted_files)),
+      field(:changed_hours, report_sum(reports, :changed_hours)),
+      field(:budget_exhausted, report_any?(reports, :budget_exhausted)),
+      field(:errors, report_error_count(reports)),
+      field(:volume_full, report_sum(reports, :volume_full)),
+      field(:cleanup_skip_anomalies, report_skip_anomaly_count(reports))
+    ]
+  end
+
+  defp detailed_report_fields(reports) do
+    Enum.flat_map(reports, fn {prefix, report} -> report_fields(prefix, report) end)
+  end
+
+  defp retention_tick_anomaly?(reports, timings) do
+    retention_tick_anomaly_reasons(reports, timings) != []
+  end
+
+  defp retention_tick_anomaly_reasons(reports, timings) do
+    []
+    |> maybe_log_reason(:report_errors, report_error_count(reports) > 0)
+    |> maybe_log_reason(:edquot_errors, report_sum(reports, :edquot_errors) > 0)
+    |> maybe_log_reason(:volume_full, report_sum(reports, :volume_full) > 0)
+    |> maybe_log_reason(:cleanup_skipped, report_skip_anomaly_count(reports) > 0)
+    |> maybe_log_reason(:slow_tick, integer_over?(timings.total_ms, @slow_tick_log_threshold_ms))
+    |> maybe_log_reason(
+      :slow_finish_gap,
+      integer_over?(timings.finish_gap_ms, @slow_gap_log_threshold_ms)
+    )
+    |> Enum.reverse()
+  end
+
+  defp maybe_log_reason(reasons, reason, true), do: [reason | reasons]
+  defp maybe_log_reason(reasons, _reason, _false), do: reasons
+
+  defp report_sum(reports, key) do
+    Enum.reduce(reports, 0, fn {_prefix, report}, total ->
+      total + positive_integer(Map.get(report || %{}, key))
+    end)
+  end
+
+  defp report_any?(reports, key) do
+    Enum.any?(reports, fn {_prefix, report} -> truthy?(Map.get(report || %{}, key)) end)
+  end
+
+  defp report_skip_anomaly_count(reports) do
+    Enum.count(reports, fn {_prefix, report} -> report_skip_anomaly?(report || %{}) end)
+  end
+
+  defp report_skip_anomaly?(report) do
+    truthy?(Map.get(report, :cleanup_skipped)) and
+      not benign_cleanup_skip_reason?(Map.get(report, :skip_reason))
+  end
+
+  defp benign_cleanup_skip_reason?(reason) when reason in ["not_requested", "interval"], do: true
+  defp benign_cleanup_skip_reason?(:not_requested), do: true
+  defp benign_cleanup_skip_reason?(:interval), do: true
+  defp benign_cleanup_skip_reason?(_reason), do: false
+
+  defp report_error_count(reports) do
+    Enum.reduce(reports, 0, fn {_prefix, report}, total ->
+      total +
+        report_error_sum(report || %{}, [
+          :index_write_errors,
+          :catalog_write_errors,
+          :edquot_errors,
+          :file_rm_errors,
+          :adjacent_preview_rm_errors,
+          :hour_index_update_errors,
+          :catalog_flush_errors
+        ])
+    end)
+  end
+
+  defp report_error_sum(report, keys) do
+    Enum.reduce(keys, 0, fn key, total ->
+      total + positive_integer(Map.get(report, key))
+    end)
+  end
+
+  defp positive_integer(value) when is_integer(value) and value > 0, do: value
+  defp positive_integer(_value), do: 0
+
+  defp truthy?(true), do: true
+  defp truthy?(value) when is_integer(value), do: value > 0
+  defp truthy?(value) when is_binary(value), do: value != ""
+  defp truthy?(_value), do: false
+
+  defp integer_over?(value, threshold) when is_integer(value), do: value >= threshold
+  defp integer_over?(_value, _threshold), do: false
 
   defp retention_metrics(
          config,
