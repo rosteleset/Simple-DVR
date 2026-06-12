@@ -1034,6 +1034,25 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
+  @timelapse_segments_cache_fields [
+    %{
+      key: "timelapse_segments_cache_ttl_ms",
+      label: "Timelapse segments cache TTL, ms",
+      type: :integer,
+      min: 0,
+      default: 10_000,
+      apply: :app_env
+    },
+    %{
+      key: "timelapse_segments_cache_max_entries",
+      label: "Timelapse segments cache max entries",
+      type: :integer,
+      min: 1,
+      default: 4_096,
+      apply: :app_env
+    }
+  ]
+
   @field_hints %{
     "runtimeDiagnostics.debug_enabled" =>
       "Включает расширенную диагностику Dashboard/API. Используйте временно: подробные профили могут добавлять нагрузку.",
@@ -1240,7 +1259,11 @@ defmodule SesameDvr.RuntimeTuning do
     "recordingStatusCache.recording_status_cache_ttl_ms" =>
       "TTL готовых merged ranges для recording_status/timeline reads. Значение 0 отключает cache path.",
     "recordingStatusCache.recording_status_cache_max_entries" =>
-      "Максимальное число camera entries в RecordingStatusCache."
+      "Максимальное число camera entries в RecordingStatusCache.",
+    "timelapseSegmentsCache.timelapse_segments_cache_ttl_ms" =>
+      "TTL готового timelapse_segments.json ответа для одного camera/from/to окна. Значение 0 отключает cache path.",
+    "timelapseSegmentsCache.timelapse_segments_cache_max_entries" =>
+      "Максимальное число cached timelapse_segments.json окон."
   }
 
   @sections [
@@ -1331,6 +1354,13 @@ defmodule SesameDvr.RuntimeTuning do
       title: "Recording status cache",
       description: "Controls in-memory merged recording_status ranges cached per watched camera.",
       fields: @recording_status_cache_fields
+    },
+    %{
+      id: "timelapseSegmentsCache",
+      title: "Timelapse segments cache",
+      description:
+        "Controls in-memory timelapse_segments.json responses cached per camera/window.",
+      fields: @timelapse_segments_cache_fields
     }
   ]
 
@@ -1369,7 +1399,9 @@ defmodule SesameDvr.RuntimeTuning do
     "hourIndexCache" => "hourIndexCache",
     "hour_index_cache" => "hourIndexCache",
     "recordingStatusCache" => "recordingStatusCache",
-    "recording_status_cache" => "recordingStatusCache"
+    "recording_status_cache" => "recordingStatusCache",
+    "timelapseSegmentsCache" => "timelapseSegmentsCache",
+    "timelapse_segments_cache" => "timelapseSegmentsCache"
   }
 
   def snapshot do

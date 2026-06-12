@@ -83,6 +83,8 @@ defmodule SesameDvr.RuntimeTuningTest do
           :storage_hour_index_cache_delta_max_size,
           :recording_status_cache_ttl_ms,
           :recording_status_cache_max_entries,
+          :timelapse_segments_cache_ttl_ms,
+          :timelapse_segments_cache_max_entries,
           :stream_bulk_concurrency,
           :retention_scheduler_enabled,
           :camera_index_materializer_enabled,
@@ -963,6 +965,30 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert %{value: 123, source: "runtime_app_env"} =
              field(snapshot, "recordingStatusCache", "recording_status_cache_max_entries")
+
+    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
+    refute reset_snapshot.resetAvailable
+  end
+
+  test "patches TimelapseSegments cache app env settings" do
+    assert {:ok, snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "timelapseSegmentsCache" => %{
+                   "timelapse_segments_cache_ttl_ms" => "34567",
+                   "timelapse_segments_cache_max_entries" => 321
+                 }
+               }
+             })
+
+    assert Application.get_env(:sesame_dvr, :timelapse_segments_cache_ttl_ms) == 34_567
+    assert Application.get_env(:sesame_dvr, :timelapse_segments_cache_max_entries) == 321
+
+    assert %{value: 34_567, source: "runtime_app_env"} =
+             field(snapshot, "timelapseSegmentsCache", "timelapse_segments_cache_ttl_ms")
+
+    assert %{value: 321, source: "runtime_app_env"} =
+             field(snapshot, "timelapseSegmentsCache", "timelapse_segments_cache_max_entries")
 
     assert {:ok, reset_snapshot} = RuntimeTuning.reset()
     refute reset_snapshot.resetAvailable

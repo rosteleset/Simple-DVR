@@ -1310,7 +1310,10 @@
     const requestSeq = ++state.rangesRequestSeq;
 
     try {
-      const response = await fetch(withPlaybackToken(timelineRangesPath(view)), { headers: { accept: "application/json" } });
+      const response = await fetch(withPlaybackToken(timelineRangesPath(view)), {
+        cache: "no-store",
+        headers: { accept: "application/json" }
+      });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
       if (requestSeq !== state.rangesRequestSeq) return;
@@ -1637,7 +1640,10 @@
   }
 
   async function fetchTimelapseSegments(path) {
-    const response = await fetch(withPlaybackToken(path), { headers: { accept: "application/json" } });
+    const response = await fetch(withPlaybackToken(path), {
+      cache: "no-store",
+      headers: { accept: "application/json" }
+    });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     return {

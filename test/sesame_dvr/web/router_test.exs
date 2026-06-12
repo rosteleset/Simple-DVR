@@ -38,6 +38,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.RecordingStatusCache
   alias SesameDvr.Storage.TimelapseCameraIndex
+  alias SesameDvr.Storage.TimelapseSegmentsCache
   alias SesameDvr.Timelapse.ManifestStore
 
   @license_now ~U[2026-04-28 12:00:00Z]
@@ -79,6 +80,7 @@ defmodule SesameDvr.Web.RouterTest do
     put_recent_ffprobe_error(camera)
     HLSSessionStore.clear()
     RecordingStatusCache.clear()
+    TimelapseSegmentsCache.clear()
 
     segments_root = Config.segments_root(config)
     previews_root = Config.previews_root(config)
@@ -105,6 +107,7 @@ defmodule SesameDvr.Web.RouterTest do
       FFmpegLogStore.clear(camera.name)
       FFprobeStore.clear(camera.name)
       RecordingStatusCache.clear()
+      TimelapseSegmentsCache.clear()
       if Process.alive?(pid), do: GenServer.stop(pid)
       File.rm_rf!(dvr_root)
     end)
@@ -1510,6 +1513,7 @@ defmodule SesameDvr.Web.RouterTest do
     conn = conn(:get, "/#{camera_name}/recording_status.json") |> Router.call([])
 
     assert conn.status == 200
+    assert get_resp_header(conn, "cache-control") == ["no-store"]
 
     assert [%{"stream" => ^camera_name, "ranges" => [%{"from" => _, "duration" => duration}]}] =
              Jason.decode!(conn.resp_body)
@@ -1817,6 +1821,7 @@ defmodule SesameDvr.Web.RouterTest do
     conn = conn(:get, "/#{camera_name}/timeline_ranges.json?bucket=60") |> Router.call([])
 
     assert conn.status == 200
+    assert get_resp_header(conn, "cache-control") == ["no-store"]
 
     assert %{
              "stream" => ^camera_name,
@@ -2884,6 +2889,7 @@ defmodule SesameDvr.Web.RouterTest do
       |> Router.call([])
 
     assert conn.status == 200
+    assert get_resp_header(conn, "cache-control") == ["no-store"]
 
     assert %{
              "timelapseEnabled" => true,
@@ -2899,6 +2905,70 @@ defmodule SesameDvr.Web.RouterTest do
            } = Jason.decode!(conn.resp_body)
 
     assert raw_from == @first_unix + 60
+  end
+
+  test "caches timelapse segment state by camera and requested window", %{
+    camera_name: camera_name
+  } do
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera -> %{camera | timelapse_enabled: true}
+          camera -> camera
+        end)
+
+      %{config | cameras: updated_cameras}
+    end)
+
+    config = :sys.get_state(Store)
+    hour_key = "2024/02/28/10"
+
+    assert :ok =
+             TimelapseCameraIndex.upsert_entry(config, camera_name, :raw, %{
+               volume_id: "default",
+               hour_key: hour_key,
+               relative: "#{hour_key}/#{@first_ms}_#{@first_ms + 123}_timelapse.mp4",
+               slot_unix_ms: @first_ms,
+               source_unix_ms: @first_ms + 123,
+               unix_ms: @first_ms,
+               unix: @first_unix
+             })
+
+    TimelapseSegmentsCache.clear()
+
+    path = "/#{camera_name}/timelapse_segments.json?from=#{@first_unix}&to=#{@first_unix + 240}"
+
+    first_conn = conn(:get, path) |> Router.call([])
+    assert first_conn.status == 200
+    assert %{"rawCount" => 1} = Jason.decode!(first_conn.resp_body)
+    assert %{cacheEntries: 1, misses: 1, hits: 0, syncBuilds: 1} = TimelapseSegmentsCache.stats()
+
+    second_conn = conn(:get, path) |> Router.call([])
+    assert second_conn.status == 200
+    assert Jason.decode!(second_conn.resp_body) == Jason.decode!(first_conn.resp_body)
+    assert %{cacheEntries: 1, misses: 1, hits: 1, syncBuilds: 1} = TimelapseSegmentsCache.stats()
+
+    new_slot_ms = @first_ms + 60_000
+
+    assert :ok =
+             TimelapseCameraIndex.upsert_entry(config, camera_name, :raw, %{
+               volume_id: "default",
+               hour_key: hour_key,
+               relative: "#{hour_key}/#{new_slot_ms}_#{new_slot_ms + 123}_timelapse.mp4",
+               slot_unix_ms: new_slot_ms,
+               source_unix_ms: new_slot_ms + 123,
+               unix_ms: new_slot_ms,
+               unix: div(new_slot_ms, 1_000)
+             })
+
+    third_conn = conn(:get, path) |> Router.call([])
+    assert third_conn.status == 200
+    assert %{"rawCount" => 2} = Jason.decode!(third_conn.resp_body)
+
+    assert %{misses: 2, hits: 1, syncBuilds: 2, invalidations: invalidations} =
+             TimelapseSegmentsCache.stats()
+
+    assert invalidations >= 1
   end
 
   test "serves fMP4 archive playlist through a codec-aware master playlist when ffprobe cache is current",

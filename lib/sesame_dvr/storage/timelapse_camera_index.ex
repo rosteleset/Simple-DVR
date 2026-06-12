@@ -11,6 +11,7 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
   alias SesameDvr.Storage.PreviewIndexCache
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.TimelapseHourIndex
+  alias SesameDvr.Storage.TimelapseSegmentsCache
 
   @version 1
   @filename ".timelapse_camera_index.term"
@@ -75,6 +76,7 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
          :ok <- RawFileIO.rename(tmp_path, index_path, opts) do
       PreviewIndexCache.invalidate(index_path)
       PreviewIndexCache.invalidate_dir(Path.dirname(index_path))
+      TimelapseSegmentsCache.invalidate(camera_name)
       {:ok, index}
     else
       {:error, _reason} = error ->
