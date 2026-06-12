@@ -136,6 +136,11 @@ class BuildProtectedDebPackageTest(unittest.TestCase):
 
             with tarfile.open(fileobj=io.BytesIO(members["data.tar.xz"]), mode="r:xz") as tar:
                 names = set(tar.getnames())
+                service_unit = (
+                    tar.extractfile("./lib/systemd/system/sesame-dvr.service")
+                    .read()
+                    .decode("utf-8")
+                )
                 packaged_contract = tar.extractfile(
                     "./usr/share/doc/sesame-dvr-protected/artifact.json"
                 ).read().decode("utf-8")
@@ -144,6 +149,7 @@ class BuildProtectedDebPackageTest(unittest.TestCase):
                 ).read().decode("utf-8")
             self.assertIn("./opt/sesame-dvr/bin/sesame_dvr", names)
             self.assertIn("./lib/systemd/system/sesame-dvr.service", names)
+            self.assertIn("Environment=MALLOC_ARENA_MAX=64", service_unit)
             self.assertIn("./usr/lib/tmpfiles.d/sesame-dvr.conf", names)
             self.assertIn("./etc/default/sesame-dvr", names)
             self.assertIn("./etc/needrestart/conf.d/99-sesame-dvr-no-auto-restart.conf", names)

@@ -192,6 +192,7 @@ Environment=SESAME_DVR_UPDATE_STATUS_PATH={DEFAULT_STATE_DIR}/update/status.json
 Environment=SESAME_DVR_UPDATE_LOG_PATH={DEFAULT_STATE_DIR}/update/update.log
 Environment=ERL_CRASH_DUMP=/dev/null
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
+Environment=MALLOC_ARENA_MAX=64
 EnvironmentFile=-/etc/default/sesame-dvr
 EnvironmentFile=-{DEFAULT_STATE_DIR}/sesame-dvr.env
 ExecStart={DEFAULT_INSTALL_DIR}/bin/sesame_dvr start
