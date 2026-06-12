@@ -9,6 +9,7 @@ defmodule SesameDvr.Boot do
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Retention.StartupExpiredHourScan
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.LegacyGlobalCatalogMigration
 
@@ -36,6 +37,7 @@ defmodule SesameDvr.Boot do
     )
 
     start_storage_catalog_audit(config)
+    enqueue_startup_expired_hour_deletes(config)
 
     Enum.each(config.cameras, fn camera ->
       ensure_boot_storage!(
@@ -131,6 +133,29 @@ defmodule SesameDvr.Boot do
     |> Enum.each(&migrate_legacy_storage_catalog/1)
 
     :ok
+  end
+
+  defp enqueue_startup_expired_hour_deletes(%Config{} = config) do
+    _report = StartupExpiredHourScan.enqueue_expired_hour_deletes(config)
+    :ok
+  rescue
+    error ->
+      EventLogStore.append(:warning, "Retention startup expired hour scan failed", %{
+        source: "retention",
+        event: "retention_startup_expired_hour_scan_failed",
+        reason: Exception.message(error)
+      })
+
+      :ok
+  catch
+    kind, reason ->
+      EventLogStore.append(:warning, "Retention startup expired hour scan failed", %{
+        source: "retention",
+        event: "retention_startup_expired_hour_scan_failed",
+        reason: inspect({kind, reason})
+      })
+
+      :ok
   end
 
   defp cleanup_ingest_archive_benchmark_dirs(%Config{} = config) do
