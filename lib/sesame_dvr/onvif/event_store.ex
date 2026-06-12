@@ -5,13 +5,10 @@ defmodule SesameDvr.Onvif.EventStore do
 
   require Logger
 
-  alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
   alias SesameDvr.EdgeAgents
-  alias SesameDvr.Storage.ArchiveStorage
-  alias SesameDvr.Storage.CameraIndexMaterializer
-  alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Storage.RawFileIO
 
   @default_limit 200
@@ -57,8 +54,24 @@ defmodule SesameDvr.Onvif.EventStore do
     :exit, _reason -> {:error, :unavailable}
   end
 
+  defp event_motion_dir do
+    {:ok, GenServer.call(__MODULE__, :motion_dir, 5_000)}
+  catch
+    :exit, _reason -> {:error, :unavailable}
+  end
+
   def clear(device_id) when is_binary(device_id) do
     GenServer.call(__MODULE__, {:clear, device_id}, 10_000)
+  catch
+    :exit, _reason -> {:error, :unavailable}
+  end
+
+  def rebuild_motion_ranges(opts \\ []) when is_list(opts) do
+    with {:ok, dir} <- event_dir(),
+         {:ok, motion_dir} <- event_motion_dir() do
+      config = Keyword.get_lazy(opts, :config, &Store.get/0)
+      {:ok, rebuild_motion_ranges(config, dir, motion_dir, opts)}
+    end
   catch
     :exit, _reason -> {:error, :unavailable}
   end
@@ -70,6 +83,12 @@ defmodule SesameDvr.Onvif.EventStore do
     {:ok,
      %{
        dir: Keyword.get(opts, :dir, SesameDvr.onvif_events_dir()),
+       motion_dir:
+         Keyword.get(
+           opts,
+           :motion_dir,
+           Path.join(Path.dirname(SesameDvr.onvif_events_dir()), "motion-event-ranges")
+         ),
        event_dirs_ready: MapSet.new(),
        trim_next_at: %{},
        recent_ids: %{},
@@ -86,7 +105,7 @@ defmodule SesameDvr.Onvif.EventStore do
     with false <- unique? and recent_event?(state, device_id, event_id),
          {:ok, state} <- append_event_line(path, Jason.encode!(event) <> "\n", state) do
       {state, event_range} = materialize_motion_event_range(state, device_id, event)
-      maybe_upsert_event_archive_ranges(device_id, event_range)
+      persist_motion_event_range(state, device_id, event_range)
 
       state =
         state
@@ -110,14 +129,26 @@ defmodule SesameDvr.Onvif.EventStore do
   end
 
   @impl true
+  def handle_call(:motion_dir, _from, state) do
+    {:reply, motion_range_dir(state), state}
+  end
+
+  @impl true
   def handle_call({:clear, device_id}, _from, state) do
     path = event_path(state.dir, device_id)
 
     result =
       case File.rm(path) do
-        :ok -> {:ok, %{deviceId: device_id, deleted: true, total: 0, events: []}}
-        {:error, :enoent} -> {:ok, %{deviceId: device_id, deleted: false, total: 0, events: []}}
-        {:error, reason} -> {:error, reason}
+        :ok ->
+          refresh_motion_ranges_after_clear(state, device_id)
+          {:ok, %{deviceId: device_id, deleted: true, total: 0, events: []}}
+
+        {:error, :enoent} ->
+          refresh_motion_ranges_after_clear(state, device_id)
+          {:ok, %{deviceId: device_id, deleted: false, total: 0, events: []}}
+
+        {:error, reason} ->
+          {:error, reason}
       end
 
     state = update_trim_next_at(state, &Map.delete(&1, path))
@@ -242,18 +273,24 @@ defmodule SesameDvr.Onvif.EventStore do
   defp motion_event_state(%{"motion" => motion}) when is_boolean(motion), do: motion
   defp motion_event_state(_event), do: nil
 
-  defp maybe_upsert_event_archive_ranges(_device_id, nil), do: :ok
+  defp persist_motion_event_range(_state, _device_id, nil), do: :ok
 
-  defp maybe_upsert_event_archive_ranges(device_id, %{from_unix_ms: from_ms, to_unix_ms: to_ms}) do
+  defp persist_motion_event_range(state, device_id, %{from_unix_ms: from_ms, to_unix_ms: to_ms}) do
+    motion_dir = motion_range_dir(state)
+
     device_id
     |> source_streams_for_device()
     |> Enum.each(fn camera_name ->
-      upsert_event_archive_range_for_camera(camera_name, from_ms, to_ms)
+      MotionEventRangeStore.append(
+        camera_name,
+        %{from_unix_ms: from_ms, to_unix_ms: to_ms},
+        dir: motion_dir
+      )
     end)
   rescue
     error ->
       Logger.debug(
-        "Failed to materialize ONVIF event archive range for #{device_id}: #{inspect(error)}"
+        "Failed to persist ONVIF motion event range for #{device_id}: #{inspect(error)}"
       )
 
       :ok
@@ -261,82 +298,13 @@ defmodule SesameDvr.Onvif.EventStore do
     :exit, _reason -> :ok
   end
 
-  defp upsert_event_archive_range_for_camera(camera_name, from_ms, to_ms) do
-    Store.get()
-    |> Config.storage_volumes()
-    |> Enum.each(fn volume ->
-      from_ms
-      |> event_archive_hour_ranges(to_ms)
-      |> Enum.each(fn {hour_key, range} ->
-        hour_path = Path.join(ArchiveStorage.camera_path(volume, camera_name), hour_key)
+  defp motion_range_dir(%{motion_dir: dir}) when is_binary(dir), do: dir
 
-        if File.dir?(hour_path) do
-          with {:ok, hour_index} <-
-                 HourIndex.upsert_event_range(camera_name, hour_key, hour_path, range,
-                   hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
-                   validate_loaded_segments: false,
-                   fingerprint_dir_stat: false,
-                   fingerprint_samples: false
-                 ) do
-            _ =
-              CameraIndexMaterializer.enqueue(%{
-                volume: volume,
-                camera: camera_name,
-                upserts: [
-                  %{
-                    camera: camera_name,
-                    hour_key: hour_key,
-                    hour_path: hour_path,
-                    hour_index: hour_index
-                  }
-                ]
-              })
-          end
-        end
-      end)
-    end)
+  defp motion_range_dir(%{dir: dir}) when is_binary(dir) do
+    Path.join(Path.dirname(dir), "motion-event-ranges")
   end
 
-  defp event_archive_hour_ranges(from_ms, to_ms)
-       when is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms do
-    from_ms
-    |> event_archive_hour_start_ms()
-    |> Stream.iterate(&(&1 + 3_600_000))
-    |> Enum.take_while(&(&1 < to_ms))
-    |> Enum.map(fn hour_start_ms ->
-      hour_end_ms = hour_start_ms + 3_600_000
-
-      {
-        event_archive_hour_key(hour_start_ms),
-        %{
-          from_unix_ms: max(from_ms, hour_start_ms),
-          to_unix_ms: min(to_ms, hour_end_ms)
-        }
-      }
-    end)
-  end
-
-  defp event_archive_hour_ranges(_from_ms, _to_ms), do: []
-
-  defp event_archive_hour_start_ms(unix_ms), do: div(unix_ms, 3_600_000) * 3_600_000
-
-  defp event_archive_hour_key(unix_ms) do
-    {:ok, datetime} = DateTime.from_unix(unix_ms, :millisecond)
-
-    [
-      pad(datetime.year, 4),
-      pad(datetime.month),
-      pad(datetime.day),
-      pad(datetime.hour)
-    ]
-    |> Enum.join("/")
-  end
-
-  defp pad(value, width \\ 2) do
-    value
-    |> Integer.to_string()
-    |> String.pad_leading(width, "0")
-  end
+  defp motion_range_dir(_state), do: MotionEventRangeStore.dir()
 
   defp source_streams_for_device(device_id) do
     config = Store.get()
@@ -368,6 +336,245 @@ defmodule SesameDvr.Onvif.EventStore do
   end
 
   defp agent_event_camera?(_camera, _device_id), do: false
+
+  defp rebuild_motion_ranges(config, event_dir, motion_dir, opts) do
+    targets = event_source_streams_by_device(config, opts)
+    target_cameras = targets |> Map.values() |> List.flatten() |> Enum.uniq()
+
+    if rebuild_replace?(opts) do
+      Enum.each(target_cameras, &MotionEventRangeStore.delete_camera(&1, dir: motion_dir))
+    end
+
+    summary = %{
+      status: "ok",
+      eventDir: event_dir,
+      motionDir: motion_dir,
+      devices: 0,
+      missingDevices: 0,
+      cameras: length(target_cameras),
+      events: 0,
+      ranges: 0,
+      errors: 0,
+      truncated: false
+    }
+
+    max_devices = positive_integer_opt(opts, :max_devices, map_size(targets))
+
+    result =
+      targets
+      |> Enum.take(max_devices)
+      |> Enum.reduce_while(summary, fn {device_id, cameras}, summary ->
+        if rebuild_limit_reached?(summary, opts) do
+          {:halt, %{summary | truncated: true}}
+        else
+          summary =
+            event_dir
+            |> event_path(device_id)
+            |> rebuild_motion_ranges_for_device(device_id, cameras, motion_dir, summary, opts)
+
+          {:cont, summary}
+        end
+      end)
+
+    if max_devices < map_size(targets) do
+      %{result | truncated: true}
+    else
+      result
+    end
+  end
+
+  defp rebuild_motion_ranges_for_device(path, _device_id, _cameras, _motion_dir, summary, _opts)
+       when not is_binary(path),
+       do: summary
+
+  defp rebuild_motion_ranges_for_device(path, _device_id, cameras, motion_dir, summary, opts) do
+    if RawFileIO.regular?(path) do
+      try do
+        {summary, _started_ms} =
+          path
+          |> File.stream!([], :line)
+          |> Enum.reduce_while({increment_summary(summary, :devices), nil}, fn line,
+                                                                               {summary,
+                                                                                started_ms} ->
+            if rebuild_limit_reached?(summary, opts) do
+              {:halt, {%{summary | truncated: true}, started_ms}}
+            else
+              case decode_line(line) do
+                [event] ->
+                  {:cont,
+                   rebuild_motion_range_event(event, cameras, motion_dir, started_ms, summary)}
+
+                [] ->
+                  {:cont, {summary, started_ms}}
+              end
+            end
+          end)
+
+        summary
+      rescue
+        _error -> increment_summary(summary, :errors)
+      end
+    else
+      increment_summary(summary, :missingDevices)
+    end
+  end
+
+  defp rebuild_motion_range_event(event, cameras, motion_dir, started_ms, summary) do
+    unix_ms = event_unix_ms(event)
+    summary = increment_summary(summary, :events)
+
+    case motion_event_state(event) do
+      true ->
+        {summary, started_ms || unix_ms}
+
+      false when is_integer(started_ms) and is_integer(unix_ms) and unix_ms > started_ms ->
+        range = %{from_unix_ms: started_ms, to_unix_ms: unix_ms}
+        summary = append_rebuild_motion_range(cameras, range, motion_dir, summary)
+        {summary, nil}
+
+      false ->
+        {summary, nil}
+
+      nil ->
+        {summary, started_ms}
+    end
+  end
+
+  defp append_rebuild_motion_range(cameras, range, motion_dir, summary) do
+    Enum.reduce(cameras, summary, fn camera_name, summary ->
+      try do
+        case MotionEventRangeStore.append(camera_name, range, dir: motion_dir) do
+          :ok -> increment_summary(summary, :ranges)
+          _other -> increment_summary(summary, :errors)
+        end
+      rescue
+        _error -> increment_summary(summary, :errors)
+      catch
+        :exit, _reason -> increment_summary(summary, :errors)
+      end
+    end)
+  end
+
+  defp refresh_motion_ranges_after_clear(state, device_id) do
+    cameras = source_streams_for_device(device_id)
+
+    if cameras != [] do
+      _ =
+        rebuild_motion_ranges(Store.get(), state.dir, motion_range_dir(state),
+          replace?: true,
+          cameras: cameras
+        )
+    end
+
+    :ok
+  rescue
+    error ->
+      Logger.debug(
+        "Failed to refresh ONVIF motion ranges after clearing #{device_id}: #{inspect(error)}"
+      )
+
+      :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp event_source_streams_by_device(config, opts) do
+    camera_filter = camera_filter(opts)
+
+    config
+    |> configured_event_source_streams()
+    |> Enum.reduce(%{}, fn {device_id, cameras}, acc ->
+      cameras =
+        cameras
+        |> Enum.filter(&is_binary/1)
+        |> Enum.map(&String.trim/1)
+        |> Enum.reject(&(&1 == ""))
+        |> filter_rebuild_cameras(camera_filter)
+
+      if device_id == "" or cameras == [] do
+        acc
+      else
+        Map.update(acc, device_id, Enum.uniq(cameras), &Enum.uniq(&1 ++ cameras))
+      end
+    end)
+  end
+
+  defp configured_event_source_streams(%{onvif_devices: devices, cameras: cameras}) do
+    onvif_streams =
+      Enum.map(devices || [], fn device ->
+        {Map.get(device, :id) || Map.get(device, "id"),
+         Map.get(device, :source_streams) || Map.get(device, "sourceStreams") || []}
+      end)
+
+    agent_streams =
+      cameras
+      |> Enum.map(&agent_event_source_stream/1)
+      |> Enum.reject(&is_nil/1)
+
+    onvif_streams ++ agent_streams
+  end
+
+  defp configured_event_source_streams(_config), do: []
+
+  defp agent_event_source_stream(%Camera{
+         name: camera_name,
+         source_type: "push",
+         push: %{publisher_kind: "agent", agent_id: agent_id, agent_camera_id: agent_camera_id}
+       })
+       when is_binary(camera_name) and is_binary(agent_id) and is_binary(agent_camera_id) do
+    {EdgeAgents.onvif_device_id(agent_id, agent_camera_id), [camera_name]}
+  end
+
+  defp agent_event_source_stream(_camera), do: nil
+
+  defp filter_rebuild_cameras(cameras, nil), do: cameras
+
+  defp filter_rebuild_cameras(cameras, camera_filter) do
+    Enum.filter(cameras, &MapSet.member?(camera_filter, &1))
+  end
+
+  defp camera_filter(opts) do
+    case Keyword.get(opts, :camera) || Keyword.get(opts, :cameras) do
+      value when is_binary(value) ->
+        MapSet.new([value])
+
+      values when is_list(values) ->
+        values
+        |> Enum.filter(&is_binary/1)
+        |> MapSet.new()
+
+      _other ->
+        nil
+    end
+  end
+
+  defp rebuild_replace?(opts),
+    do: Keyword.get(opts, :replace?, Keyword.get(opts, :replace, false)) == true
+
+  defp rebuild_limit_reached?(summary, opts) do
+    summary.events >= positive_integer_opt(opts, :max_events, 100_000) or
+      summary.ranges >= positive_integer_opt(opts, :max_ranges, 100_000)
+  end
+
+  defp positive_integer_opt(opts, key, default) do
+    case Keyword.get(opts, key, default) do
+      value when is_integer(value) and value > 0 ->
+        value
+
+      value when is_binary(value) ->
+        case Integer.parse(value) do
+          {parsed, ""} when parsed > 0 -> parsed
+          _other -> default
+        end
+
+      _other ->
+        default
+    end
+  end
+
+  defp increment_summary(summary, key, amount \\ 1) do
+    Map.update(summary, key, amount, &(&1 + amount))
+  end
 
   defp normalize_event(device_id, event) do
     explicit_received_at = string_value(event, :receivedAt)

@@ -675,6 +675,35 @@ systemctl is-active irqbalance
   каждого JSONL файла теперь throttled с jitter и выполняется не чаще одного
   раза в час на файл, поэтому обычный append больше не перечитывает всю историю
   событий камеры.
+- `P0`: вынести motion/event archive ranges из `HourIndex`/`CameraIndex` в
+  отдельный camera-level append-friendly store. Текущая старая схема
+  `motion event -> все volumes -> HourIndex.upsert_event_range -> CameraIndex`
+  создаёт fan-out на 12 дисков и не должна жить в ONVIF hot path.
+  План:
+  1. [x] Сохранить внешний API `EventStore.append/list/clear` и
+     `Onvif.motion_timeline_for_stream/2`.
+  2. [x] Добавить `MotionEventRangeStore`: один append-only `.mev` файл на
+     `{camera, UTC day}`, записи fixed-size, crash recovery по CRC/truncated
+     tail.
+  3. [x] Перестать писать `event_ranges` в `HourIndex.summary` из
+     `EventStore.append/3`.
+  4. [x] Переключить retention event-archive protection на camera-level ranges,
+     оставив старые `HourIndex.summary.event_ranges` только legacy fallback.
+  5. [x] Добавить API-метрики `MotionEventRangeStore`: append/read calls,
+     ops/s, bytes/s, errors, missing files, corrupt tail, min/avg/max ms.
+  6. [x] Добавить Dashboard-секцию `MotionEventRangeStore` после синхронизации
+     текущего Monitoring renderer с HTML-блоками диагностики.
+  7. [x] Добавить core bounded repair/rebuild:
+     `EventStore.rebuild_motion_ranges/1` читает legacy JSONL events только для
+     камер из текущего config и строит `.mev` ranges для выбранной камеры/всех
+     камер без HourIndex/CameraIndex fan-out.
+  8. [x] Добавить API запуск bounded rebuild для operator-driven миграции:
+     `POST /api/onvif/events/motion-ranges/rebuild`.
+  9. [x] Добавить UI-кнопку bounded rebuild после синхронизации ONVIF/Settings
+     frontend: ONVIF toolbar вызывает
+     `POST /api/onvif/events/motion-ranges/rebuild` с bounded лимитами.
+  10. [ ] Удалить materialization `event_summary` из `CameraIndex` write path,
+     когда legacy fallback перестанет быть нужен.
 - `P2`: сделать `FFmpegRunner` health-check interval конфигурируемым и
   протестировать `30s` вместо `10s` на large runtime. Более правильный вариант:
   научить Rust NIF thread отправлять BEAM-сообщение при exit/failure, чтобы

@@ -11,6 +11,7 @@ defmodule SesameDvr.Web.OnvifControllerTest do
   alias SesameDvr.Config.Writer
   alias SesameDvr.Onvif.EventSubscriber
   alias SesameDvr.Onvif.EventStore
+  alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Web.OnvifRuntimeRouter
   alias SesameDvr.Web.Router
 
@@ -491,6 +492,85 @@ defmodule SesameDvr.Web.OnvifControllerTest do
 
     empty_conn = conn(:get, "/api/onvif/devices/dev1/events?limit=10") |> Router.call([])
     assert %{"total" => 0, "events" => []} = Jason.decode!(empty_conn.resp_body)
+  end
+
+  test "motion range rebuild endpoint builds camera-level ranges from legacy jsonl" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_onvif_motion_rebuild_api_#{System.unique_integer([:positive])}"
+      )
+
+    event_dir = Path.join(root, "events")
+    motion_dir = Path.join(root, "motion-ranges")
+    camera_name = "api_motion_cam"
+    first_ms = DateTime.to_unix(~U[2026-05-01 18:00:10Z], :millisecond)
+    second_ms = DateTime.to_unix(~U[2026-05-01 18:00:20Z], :millisecond)
+
+    config = %Config{
+      cameras: [%Camera{name: camera_name, source: "rtsp://example.invalid/stream"}],
+      onvif_devices: [
+        %OnvifDevice{id: "dev-rebuild-api", host: "camera.local", source_streams: [camera_name]}
+      ]
+    }
+
+    File.mkdir_p!(event_dir)
+
+    File.write!(
+      Path.join(event_dir, "dev-rebuild-api.jsonl"),
+      [
+        Jason.encode!(%{"eventTime" => "2026-05-01T18:00:10Z", "motion" => true}),
+        Jason.encode!(%{"eventTime" => "2026-05-01T18:00:20Z", "motion" => false})
+      ]
+      |> Enum.join("\n")
+      |> Kernel.<>("\n")
+    )
+
+    old_store_state = :sys.get_state(Store)
+    old_event_state = :sys.get_state(EventStore)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_store_state end)
+      :sys.replace_state(EventStore, fn _state -> old_event_state end)
+      File.rm_rf(root)
+    end)
+
+    :sys.replace_state(Store, fn _state -> config end)
+    :sys.replace_state(EventStore, fn _state -> %{dir: event_dir, motion_dir: motion_dir} end)
+
+    conn =
+      conn(
+        :post,
+        "/api/onvif/events/motion-ranges/rebuild",
+        Jason.encode!(%{
+          "replace" => true,
+          "cameras" => [camera_name],
+          "maxEvents" => 10,
+          "maxRanges" => 10
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "devices" => 1,
+             "missingDevices" => 0,
+             "cameras" => 1,
+             "events" => 2,
+             "ranges" => 1,
+             "errors" => 0,
+             "truncated" => false
+           } = Jason.decode!(conn.resp_body)
+
+    assert [range] =
+             MotionEventRangeStore.ranges(camera_name, first_ms - 1, first_ms + 60_000,
+               dir: motion_dir
+             )
+
+    assert range.from_ms == first_ms
+    assert range.to_ms == second_ms
   end
 
   test "events endpoint uses received time when ONVIF event time is incorrectly in the future" do

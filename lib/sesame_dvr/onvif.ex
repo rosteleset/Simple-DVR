@@ -310,6 +310,10 @@ defmodule SesameDvr.Onvif do
     end
   end
 
+  def rebuild_motion_event_ranges(opts \\ []) when is_list(opts) do
+    EventStore.rebuild_motion_ranges(opts)
+  end
+
   def motion_timeline_for_stream(camera_name, params \\ %{}) when is_binary(camera_name) do
     {from, to} = motion_timeline_bounds(params)
     bucket_seconds = motion_timeline_bucket_seconds(params)

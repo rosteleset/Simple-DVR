@@ -11,6 +11,7 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.DiskIoScheduler
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.LicenseGuard
+  alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Retention.Cleaner
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.Diagnostics
@@ -339,6 +340,77 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert File.exists?(retained)
   end
 
+  test "keeps expired archive segments covered by camera motion range store", %{
+    dvr_root: dvr_root
+  } do
+    with_license_features(["event_archive_retention"])
+
+    volume = %Volume{
+      id: "archive-motion-events",
+      root: Path.join(dvr_root, "volume-motion-events")
+    }
+
+    camera = %Camera{
+      name: "cam-motion-event-retention",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.125,
+      event_archive_retention_enabled: true,
+      event_archive_max_age: "1d",
+      event_archive_max_duration: "1m"
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired_plain =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:20:00Z])
+
+    expired_event_over_duration =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:25:00Z])
+
+    expired_event =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:29:00Z])
+
+    retained = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:31:00Z])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    motion_dir = Path.join(dvr_root, "motion-event-ranges")
+    old_motion_dir = Application.get_env(:sesame_dvr, :motion_event_ranges_dir)
+
+    Application.put_env(:sesame_dvr, :motion_event_ranges_dir, motion_dir)
+
+    on_exit(fn ->
+      if is_nil(old_motion_dir) do
+        Application.delete_env(:sesame_dvr, :motion_event_ranges_dir)
+      else
+        Application.put_env(:sesame_dvr, :motion_event_ranges_dir, old_motion_dir)
+      end
+    end)
+
+    event_ms = DateTime.to_unix(~U[2026-04-27 09:29:00Z], :millisecond)
+
+    assert :ok =
+             MotionEventRangeStore.append(camera.name, %{
+               from_unix_ms: DateTime.to_unix(~U[2026-04-27 09:25:00Z], :millisecond),
+               to_unix_ms: DateTime.to_unix(~U[2026-04-27 09:26:00Z], :millisecond)
+             })
+
+    assert :ok =
+             MotionEventRangeStore.append(camera.name, %{
+               from_unix_ms: event_ms,
+               to_unix_ms: event_ms + 1_000
+             })
+
+    _report = cleanup_with_report(config, now_ms)
+
+    refute File.exists?(expired_plain)
+    refute File.exists?(expired_event_over_duration)
+    assert File.exists?(expired_event)
+    assert File.exists?(retained)
+  end
+
   test "async multi-volume retention patches primary hour index before physical delete", %{
     dvr_root: dvr_root
   } do
@@ -631,7 +703,9 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert :ok = DeleteQueue.flush()
 
     name = Module.concat(StartupCleanup, "Test#{System.unique_integer([:positive])}")
-    previous_cleanup_enabled = Application.get_env(:sesame_dvr, :retention_startup_cleanup_enabled)
+
+    previous_cleanup_enabled =
+      Application.get_env(:sesame_dvr, :retention_startup_cleanup_enabled)
 
     Application.put_env(:sesame_dvr, :retention_startup_cleanup_enabled, true)
 
@@ -670,7 +744,9 @@ defmodule SesameDvr.Retention.CleanerTest do
   end
 
   test "startup cleanup is disabled by default", %{dvr_root: dvr_root} do
-    previous_cleanup_enabled = Application.get_env(:sesame_dvr, :retention_startup_cleanup_enabled)
+    previous_cleanup_enabled =
+      Application.get_env(:sesame_dvr, :retention_startup_cleanup_enabled)
+
     previous_env = System.get_env("SESAME_DVR_RETENTION_STARTUP_CLEANUP_ENABLED")
 
     Application.delete_env(:sesame_dvr, :retention_startup_cleanup_enabled)

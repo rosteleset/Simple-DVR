@@ -11,8 +11,11 @@ defmodule SesameDvr.OnvifTest do
   alias SesameDvr.Onvif.EventSubscriber
   alias SesameDvr.Onvif.EventStore
   alias SesameDvr.Onvif.Events
+  alias SesameDvr.Onvif.MotionEventRangeStore
 
   setup do
+    MotionEventRangeStore.reset_metrics!()
+
     unique = System.unique_integer([:positive])
     config_path = Path.join(System.tmp_dir!(), "sms_onvif_config_#{unique}.json")
     old_config_path = System.get_env("SESAME_DVR_CONFIG_PATH")
@@ -239,11 +242,12 @@ defmodule SesameDvr.OnvifTest do
     assert stored["data"]["IsMotion"] == true
   end
 
-  test "materializes motion event ranges into hour indexes without event retention feature" do
+  test "stores motion event ranges in camera-level append log" do
     root =
       Path.join(System.tmp_dir!(), "sms_onvif_event_ranges_#{System.unique_integer([:positive])}")
 
     event_dir = Path.join(root, "events")
+    motion_dir = Path.join(root, "motion-ranges")
     volume = %Config.Storage.Volume{id: "default", root: Path.join(root, "volume")}
     camera_name = "cam_event_ranges"
     hour_key = "2026/05/01/18"
@@ -275,7 +279,7 @@ defmodule SesameDvr.OnvifTest do
     end)
 
     :sys.replace_state(Store, fn _state -> config end)
-    :sys.replace_state(EventStore, fn _state -> %{dir: event_dir} end)
+    :sys.replace_state(EventStore, fn _state -> %{dir: event_dir, motion_dir: motion_dir} end)
 
     assert :ok =
              EventStore.append(
@@ -291,11 +295,96 @@ defmodule SesameDvr.OnvifTest do
                7
              )
 
-    assert {:ok, %{summary: %{event_ranges: [range]}}} =
-             SesameDvr.Storage.HourIndex.load_summary(hour_path)
+    assert [range] =
+             MotionEventRangeStore.ranges(camera_name, first_ms - 1, first_ms + 60_000,
+               dir: motion_dir
+             )
 
-    assert range.from_unix_ms == first_ms
-    assert range.to_unix_ms == DateTime.to_unix(~U[2026-05-01 18:00:20Z], :millisecond)
+    assert range.from_ms == first_ms
+    assert range.to_ms == DateTime.to_unix(~U[2026-05-01 18:00:20Z], :millisecond)
+
+    stats = MotionEventRangeStore.stats(dir: motion_dir)
+    assert stats.append.calls == 1
+    assert stats.append.items == 1
+    assert stats.append.errors == 0
+    assert stats.read.calls == 1
+    assert stats.read.items == 1
+    assert stats.read.ranges == 1
+
+    assert :error = SesameDvr.Storage.HourIndex.load_summary(hour_path)
+
+    assert {:ok, %{deleted: true}} = EventStore.clear("dev-ranges")
+
+    assert [] =
+             MotionEventRangeStore.ranges(camera_name, first_ms - 1, first_ms + 60_000,
+               dir: motion_dir
+             )
+  end
+
+  test "rebuilds camera-level motion ranges from legacy event jsonl" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_onvif_event_rebuild_#{System.unique_integer([:positive])}"
+      )
+
+    event_dir = Path.join(root, "events")
+    motion_dir = Path.join(root, "motion-ranges")
+    camera_name = "cam_event_rebuild"
+    first_ms = DateTime.to_unix(~U[2026-05-01 18:00:10Z], :millisecond)
+    second_ms = DateTime.to_unix(~U[2026-05-01 18:00:20Z], :millisecond)
+
+    config = %Config{
+      cameras: [%Camera{name: camera_name, source: "rtsp://example.invalid/stream"}],
+      onvif_devices: [
+        %OnvifDevice{id: "dev-rebuild", host: "camera.local", source_streams: [camera_name]}
+      ]
+    }
+
+    File.mkdir_p!(event_dir)
+
+    File.write!(
+      Path.join(event_dir, "dev-rebuild.jsonl"),
+      [
+        Jason.encode!(%{"eventTime" => "2026-05-01T18:00:10Z", "motion" => true}),
+        Jason.encode!(%{"eventTime" => "2026-05-01T18:00:20Z", "motion" => false})
+      ]
+      |> Enum.join("\n")
+      |> Kernel.<>("\n")
+    )
+
+    old_event_state = :sys.get_state(EventStore)
+
+    on_exit(fn ->
+      :sys.replace_state(EventStore, fn _state -> old_event_state end)
+      File.rm_rf(root)
+    end)
+
+    :sys.replace_state(EventStore, fn _state -> %{dir: event_dir, motion_dir: motion_dir} end)
+
+    assert {:ok, summary} =
+             EventStore.rebuild_motion_ranges(
+               config: config,
+               replace?: true,
+               max_events: 10,
+               max_ranges: 10
+             )
+
+    assert summary.devices == 1
+    assert summary.missingDevices == 0
+    assert summary.cameras == 1
+    assert summary.events == 2
+    assert summary.ranges == 1
+    assert summary.errors == 0
+    refute summary.truncated
+
+    assert [range] =
+             MotionEventRangeStore.ranges(camera_name, first_ms - 1, first_ms + 60_000,
+               dir: motion_dir
+             )
+
+    assert range.from_ms == first_ms
+    assert range.to_ms == second_ms
   end
 
   test "parses ONVIF PullPoint motion false messages as boolean state" do

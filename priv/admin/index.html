@@ -1136,7 +1136,6 @@
                   <div class="chart-note" id="history-beam-scheduler-note">-</div>
                 </div>
 
-
                 <div class="chart-card">
                   <div class="chart-card-head">
                     <div class="chart-title">
@@ -1282,6 +1281,31 @@
                       </tr>
                     </thead>
                     <tbody id="raw-file-io-operation-table"></tbody>
+                  </table>
+                </div>
+              </details>
+            </section>
+
+            <section class="section">
+              <div class="section-head">
+                <h2>MotionEventRangeStore</h2>
+              </div>
+              <div class="metric-grid" id="motion-event-range-store-summary"></div>
+              <details class="core-details" open>
+                <summary>Operations</summary>
+                <div class="table-shell">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Operation</th>
+                        <th>Calls</th>
+                        <th>Items</th>
+                        <th>Bytes</th>
+                        <th>Latency</th>
+                        <th>Errors / notes</th>
+                      </tr>
+                    </thead>
+                    <tbody id="motion-event-range-store-operation-table"></tbody>
                   </table>
                 </div>
               </details>
@@ -1818,6 +1842,7 @@
                     <button id="recreate-selected-onvif-devices" type="button">Пересоздать выбранные</button>
                     <button id="stop-all-onvif-collectors" type="button" class="danger">Остановить все события</button>
                     <button id="refresh-onvif-collectors" type="button">Обновить события</button>
+                    <button id="rebuild-onvif-motion-ranges" type="button">Пересобрать motion ranges</button>
                   </div>
                 </div>
                 <div class="bulk-count" id="onvif-selection-count">0 выбрано</div>

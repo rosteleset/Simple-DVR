@@ -15,6 +15,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Ingest.ArchiveTargetBroker
   alias SesameDvr.Ingest.PushSessionRegistry
   alias SesameDvr.Native.FFmpegIngest
+  alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Retention.CatalogWarmup, as: RetentionCatalogWarmup
   alias SesameDvr.Retention.Cleaner, as: RetentionCleaner
   alias SesameDvr.Retention.DeleteQueue, as: RetentionDeleteQueue
@@ -37,6 +38,7 @@ defmodule SesameDvr.SystemMetrics do
   @disk_snapshot_cache_key {__MODULE__, :disk_snapshot_cache}
   @native_io_gateway_rate_cache_key {__MODULE__, :native_io_gateway_rate_cache}
   @raw_file_io_rate_cache_key {__MODULE__, :raw_file_io_rate_cache}
+  @motion_event_range_store_rate_cache_key {__MODULE__, :motion_event_range_store_rate_cache}
   @beam_scheduler_wall_time_cache_key {__MODULE__, :beam_scheduler_wall_time_cache}
   @usage_cache_key {__MODULE__, :usage_cache}
   @cache_table __MODULE__.Cache
@@ -233,6 +235,9 @@ defmodule SesameDvr.SystemMetrics do
     {camera_index_cidx, timings} =
       maybe_timed(opts, :camera_index_cidx, timings, &camera_index_cidx_snapshot/0)
 
+    {motion_event_range_store, timings} =
+      maybe_timed(opts, :motion_event_range_store, timings, &motion_event_range_store_snapshot/0)
+
     {ui, timings} = maybe_timed(opts, :ui, timings, fn -> ui_snapshot(opts) end)
 
     {write_queue, timings} =
@@ -279,6 +284,7 @@ defmodule SesameDvr.SystemMetrics do
       rawFileIO: raw_file_io,
       hourIndexHidx: hour_index_hidx,
       cameraIndexCidx: camera_index_cidx,
+      motionEventRangeStore: motion_event_range_store,
       ui: ui,
       writeQueue: write_queue,
       timelapse: timelapse,
@@ -802,6 +808,75 @@ defmodule SesameDvr.SystemMetrics do
   catch
     :exit, _reason -> %{status: "unavailable"}
   end
+
+  defp motion_event_range_store_snapshot do
+    MotionEventRangeStore.stats()
+    |> json_safe()
+    |> motion_event_range_store_with_rates()
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
+  defp motion_event_range_store_with_rates(%{} = snapshot) do
+    now_ms = System.monotonic_time(:millisecond)
+    previous = cache_get(@motion_event_range_store_rate_cache_key)
+    enriched = enrich_motion_event_range_store_rates(snapshot, previous, now_ms)
+    cache_put(@motion_event_range_store_rate_cache_key, %{at_ms: now_ms, snapshot: snapshot})
+    enriched
+  end
+
+  defp motion_event_range_store_with_rates(snapshot), do: snapshot
+
+  defp enrich_motion_event_range_store_rates(
+         snapshot,
+         %{at_ms: previous_ms, snapshot: previous},
+         now_ms
+       )
+       when is_integer(previous_ms) and is_map(previous) do
+    elapsed_seconds = max((now_ms - previous_ms) / 1_000, 0.001)
+
+    snapshot
+    |> native_gateway_update(:append, %{}, fn append ->
+      motion_event_range_store_operation_rates(
+        append,
+        native_gateway_get(previous, :append) || %{},
+        elapsed_seconds
+      )
+    end)
+    |> native_gateway_update(:read, %{}, fn read ->
+      motion_event_range_store_operation_rates(
+        read,
+        native_gateway_get(previous, :read) || %{},
+        elapsed_seconds
+      )
+    end)
+  end
+
+  defp enrich_motion_event_range_store_rates(snapshot, _previous, _now_ms), do: snapshot
+
+  defp motion_event_range_store_operation_rates(%{} = current, previous, elapsed_seconds) do
+    current
+    |> maybe_put_rate(
+      :callsPerSecond,
+      native_gateway_counter_rate(current, previous, :calls, elapsed_seconds)
+    )
+    |> maybe_put_rate(
+      :itemsPerSecond,
+      native_gateway_counter_rate(current, previous, :items, elapsed_seconds)
+    )
+    |> maybe_put_rate(
+      :bytesPerSecond,
+      native_gateway_counter_rate(current, previous, :bytes, elapsed_seconds)
+    )
+    |> maybe_put_rate(
+      :errorsPerSecond,
+      native_gateway_counter_rate(current, previous, :errors, elapsed_seconds)
+    )
+  end
+
+  defp motion_event_range_store_operation_rates(current, _previous, _elapsed_seconds), do: current
 
   defp disk_io_scheduler_snapshot do
     DiskIoScheduler.stats(@disk_io_scheduler_snapshot_timeout_ms)

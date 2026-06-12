@@ -11,6 +11,7 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.EventLogStore
   alias SesameDvr.FallbackJournal
   alias SesameDvr.LicenseGuard
+  alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.RuntimeEnv
@@ -1106,16 +1107,50 @@ defmodule SesameDvr.Retention.Cleaner do
        )
        when is_list(hour_dirs) do
     ranges =
-      hour_dirs
-      |> Enum.filter(&event_archive_hour_dir_candidate?(&1, policy))
-      |> event_archive_apply_hour_budgets(policy)
-      |> Enum.flat_map(&event_archive_ranges_from_hour_dir(&1, policy, volume, camera_name))
+      case event_archive_ranges_from_motion_store(hour_dirs, policy, camera_name) do
+        [] ->
+          hour_dirs
+          |> Enum.filter(&event_archive_hour_dir_candidate?(&1, policy))
+          |> event_archive_apply_hour_budgets(policy)
+          |> Enum.flat_map(&event_archive_ranges_from_hour_dir(&1, policy, volume, camera_name))
+
+        ranges ->
+          ranges
+      end
       |> event_archive_apply_budgets(policy)
 
     Map.put(policy, :ranges_by_hour_path, Enum.group_by(ranges, & &1.hour_path))
   end
 
   defp event_archive_policy_with_ranges(policy, _hour_dirs, _volume, _camera_name), do: policy
+
+  defp event_archive_ranges_from_motion_store(hour_dirs, %{enabled?: true} = policy, camera_name)
+       when is_list(hour_dirs) and is_binary(camera_name) do
+    ranges_by_hour =
+      MotionEventRangeStore.ranges_by_hour(camera_name, policy.from_ms, policy.cutoff_ms)
+
+    if map_size(ranges_by_hour) == 0 do
+      []
+    else
+      Enum.flat_map(hour_dirs, fn
+        %{hour_key: hour_key, path: hour_path} = hour_dir
+        when is_binary(hour_key) and is_binary(hour_path) ->
+          ranges_by_hour
+          |> Map.get(hour_key, [])
+          |> event_archive_ranges_for_policy_window(policy)
+          |> Enum.map(fn range ->
+            range
+            |> Map.put(:hour_path, hour_path)
+            |> Map.put(:bytes, event_archive_hour_dir_bytes(hour_dir))
+          end)
+
+        _hour_dir ->
+          []
+      end)
+    end
+  end
+
+  defp event_archive_ranges_from_motion_store(_hour_dirs, _policy, _camera_name), do: []
 
   defp event_archive_hour_dir_candidate?(%{metadata: metadata}, %{enabled?: true} = policy)
        when is_map(metadata) do
@@ -1183,6 +1218,9 @@ defmodule SesameDvr.Retention.Cleaner do
   defp event_archive_hour_dir_bytes(%{metadata: %{event_summary: %{bytes: bytes}}})
        when is_integer(bytes),
        do: bytes
+
+  defp event_archive_hour_dir_bytes(%{metadata: %{bytes: bytes}}) when is_integer(bytes),
+    do: bytes
 
   defp event_archive_hour_dir_bytes(_hour_dir), do: nil
 
@@ -1326,6 +1364,10 @@ defmodule SesameDvr.Retention.Cleaner do
         [%{from_ms: from_ms, to_ms: to_ms}]
 
       %{"fromUnixMs" => from_ms, "toUnixMs" => to_ms}
+      when is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms ->
+        [%{from_ms: from_ms, to_ms: to_ms}]
+
+      %{from_ms: from_ms, to_ms: to_ms}
       when is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms ->
         [%{from_ms: from_ms, to_ms: to_ms}]
 

@@ -69,6 +69,30 @@ defmodule SesameDvr.Web.OnvifController do
     end
   end
 
+  def rebuild_motion_ranges(conn) do
+    with {:ok, body, conn} <- read_json_object(conn),
+         {:ok, result} <- Onvif.rebuild_motion_event_ranges(motion_range_rebuild_opts(body)) do
+      ControllerHelpers.send_json(conn, 200, result)
+    else
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  defp motion_range_rebuild_opts(body) when is_map(body) do
+    []
+    |> maybe_put_opt(:replace?, truthy?(Map.get(body, "replace") || Map.get(body, "replace?")))
+    |> maybe_put_opt(:camera, Map.get(body, "camera"))
+    |> maybe_put_opt(:cameras, Map.get(body, "cameras"))
+    |> maybe_put_opt(:max_devices, Map.get(body, "maxDevices") || Map.get(body, "max_devices"))
+    |> maybe_put_opt(:max_events, Map.get(body, "maxEvents") || Map.get(body, "max_events"))
+    |> maybe_put_opt(:max_ranges, Map.get(body, "maxRanges") || Map.get(body, "max_ranges"))
+  end
+
+  defp maybe_put_opt(opts, _key, nil), do: opts
+  defp maybe_put_opt(opts, _key, false), do: opts
+  defp maybe_put_opt(opts, key, value), do: Keyword.put(opts, key, value)
+
   def bulk_devices(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
          action when is_binary(action) <- Map.get(body, "action"),

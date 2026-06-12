@@ -211,6 +211,7 @@
     onvifActiveCapability: null,
     onvifScanSummary: null,
     onvifScanning: false,
+    onvifMotionRangesRebuilding: false,
     onvifScanStartedAt: null,
     onvifScanTimer: null,
     bulkSelection: new Set(),
@@ -526,6 +527,7 @@
     stopAllOnvifCollectors: document.getElementById("stop-all-onvif-collectors"),
     deleteSelectedOnvifDevices: document.getElementById("delete-selected-onvif-devices"),
     recreateSelectedOnvifDevices: document.getElementById("recreate-selected-onvif-devices"),
+    rebuildOnvifMotionRanges: document.getElementById("rebuild-onvif-motion-ranges"),
     onvifDevices: document.getElementById("onvif-devices"),
     onvifFilter: document.getElementById("onvif-filter"),
     onvifListStatus: document.getElementById("onvif-list-status"),
@@ -12075,6 +12077,12 @@
     if (els.refreshOnvifCollectors) {
       els.refreshOnvifCollectors.disabled = state.onvifEventCollectorsLoading || state.onvifEventCollectorsBusy;
     }
+    if (els.rebuildOnvifMotionRanges) {
+      els.rebuildOnvifMotionRanges.disabled = state.onvifMotionRangesRebuilding;
+      els.rebuildOnvifMotionRanges.textContent = state.onvifMotionRangesRebuilding
+        ? tr("rebuildingMotionRangesEllipsis", "Пересборка...")
+        : tr("rebuildMotionRanges", "Пересобрать motion ranges");
+    }
     if (els.stopAllOnvifCollectors) {
       els.stopAllOnvifCollectors.disabled = state.onvifEventCollectors.length === 0 || state.onvifEventCollectorsBusy;
     }
@@ -12400,6 +12408,52 @@
     if (!window.confirm(tr("confirmRecreateSelectedOnvifDevices", "Удалить выбранные ONVIF устройства ({count}) и заново выполнить скан RTSP?", { count: ids.length }))) return;
     await bulkDeleteOnvifDevices(ids, { quiet: true });
     await scanOnvifDevices();
+  }
+
+  async function rebuildOnvifMotionRanges() {
+    if (state.onvifMotionRangesRebuilding) return;
+    if (
+      !window.confirm(
+        tr(
+          "confirmRebuildMotionRanges",
+          "Пересобрать camera-level motion ranges из legacy ONVIF событий? Операция ограничена текущим config и bounded лимитами."
+        )
+      )
+    ) {
+      return;
+    }
+
+    state.onvifMotionRangesRebuilding = true;
+    renderOnvifSelection();
+    try {
+      const result = await jsonApi("/api/onvif/events/motion-ranges/rebuild", "POST", {
+        replace: true,
+        maxEvents: 100000,
+        maxRanges: 100000
+      });
+      toast(rebuildMotionRangesToast(result));
+      if (state.onvifDetailTab === "events" && state.onvifEditingId) {
+        await loadOnvifEvents(state.onvifEditingId, { forceRanges: true });
+      }
+    } finally {
+      state.onvifMotionRangesRebuilding = false;
+      renderOnvifSelection();
+    }
+  }
+
+  function rebuildMotionRangesToast(result) {
+    const cameras = Number(result && result.cameras) || 0;
+    const devices = Number(result && result.devices) || 0;
+    const ranges = Number(result && result.ranges) || 0;
+    const errors = Number(result && result.errors) || 0;
+    const truncated = result && result.truncated === true;
+    const suffix = truncated ? ` · ${tr("truncated", "truncated")}` : "";
+
+    return tr(
+      "motionRangesRebuildComplete",
+      "Motion ranges пересобраны: cameras {cameras}, devices {devices}, ranges {ranges}, errors {errors}",
+      { cameras, devices, ranges, errors }
+    ) + suffix;
   }
 
   async function bulkDeleteOnvifDevices(ids, options = {}) {
@@ -13833,6 +13887,7 @@
     if (els.stopAllOnvifCollectors) els.stopAllOnvifCollectors.addEventListener("click", () => guarded(stopAllOnvifCollectors));
     if (els.deleteSelectedOnvifDevices) els.deleteSelectedOnvifDevices.addEventListener("click", () => guarded(deleteSelectedOnvifDevices));
     if (els.recreateSelectedOnvifDevices) els.recreateSelectedOnvifDevices.addEventListener("click", () => guarded(recreateSelectedOnvifDevices));
+    if (els.rebuildOnvifMotionRanges) els.rebuildOnvifMotionRanges.addEventListener("click", () => guarded(rebuildOnvifMotionRanges));
     if (els.onvifCollectors) {
       els.onvifCollectors.addEventListener("change", handleOnvifCollectorsChange);
       els.onvifCollectors.addEventListener("click", handleOnvifCollectorsClick);

@@ -190,6 +190,8 @@
     rawFileIoSummary: document.getElementById("raw-file-io-summary"),
     rawFileIoOperationTable: document.getElementById("raw-file-io-operation-table"),
     rawFileIoErrorTable: document.getElementById("raw-file-io-error-table"),
+    motionEventRangeStoreSummary: document.getElementById("motion-event-range-store-summary"),
+    motionEventRangeStoreOperationTable: document.getElementById("motion-event-range-store-operation-table"),
     ingestSummary: document.getElementById("ingest-summary"),
     ingestTable: document.getElementById("ingest-table"),
     networkTable: document.getElementById("network-table"),
@@ -762,6 +764,7 @@
     renderDiskIoScheduler(snapshot.diskIoScheduler || {});
     renderNativeIoGateway(snapshot.nativeIoGateway || {}, previous && previous.nativeIoGateway, elapsedSeconds(snapshot, previous));
     renderRawFileIO(snapshot.rawFileIO || {});
+    renderMotionEventRangeStore(snapshot.motionEventRangeStore);
     const ingestProfile = snapshot.ingestProfile || (debugDiagnosticsEnabled(snapshot) ? state.latestIngestProfile : null);
     if (ingestProfile) {
       renderIngestProfile(ingestProfile);
@@ -1690,6 +1693,132 @@
       appendCell(tr, row.reason || "-");
       appendCell(tr, row.pathClass || "-");
       appendCell(tr, `${formatNumber(row.errorsPerSecond)} /s · total ${formatCount(row.errors)}`);
+      tbody.appendChild(tr);
+    });
+  }
+
+  function renderMotionEventRangeStore(snapshot) {
+    if (!els.motionEventRangeStoreSummary && !els.motionEventRangeStoreOperationTable) return;
+
+    if (!snapshot || Object.keys(snapshot).length === 0 || snapshot.status === "unavailable") {
+      if (els.motionEventRangeStoreSummary) {
+        renderMetricGrid(els.motionEventRangeStoreSummary, [
+          { label: "Status", value: "unavailable", detail: snapshot && snapshot.reason ? snapshot.reason : "motion range store stats are not available" }
+        ]);
+      }
+      renderMotionEventRangeStoreRows([]);
+      return;
+    }
+
+    const append = snapshot.append || {};
+    const read = snapshot.read || {};
+
+    if (els.motionEventRangeStoreSummary) {
+      renderMetricGrid(els.motionEventRangeStoreSummary, [
+        {
+          label: "Directory",
+          value: "enabled",
+          detail: `${snapshot.dir || "-"} · record ${formatBytes(snapshot.recordSize)}`
+        },
+        {
+          label: "Append",
+          value: `${formatNumber(append.callsPerSecond)} ops/s`,
+          detail: `${formatCount(append.calls)} calls · ${formatNumber(append.itemsPerSecond)} records/s`
+        },
+        {
+          label: "Read",
+          value: `${formatNumber(read.callsPerSecond)} ops/s`,
+          detail: `${formatCount(read.calls)} calls · ${formatNumber(read.itemsPerSecond)} files/s`
+        },
+        {
+          label: "Bytes",
+          value: formatRate(sumNumbers([append.bytesPerSecond, read.bytesPerSecond])),
+          detail: `append ${formatRate(append.bytesPerSecond)} · read ${formatRate(read.bytesPerSecond)}`
+        },
+        {
+          label: "Latency",
+          value: `append ${formatMs(append.avgMs)} · read ${formatMs(read.avgMs)}`,
+          detail: `max append ${formatMs(append.maxMs)} · max read ${formatMs(read.maxMs)}`
+        },
+        {
+          label: "Errors",
+          value: `${formatNumber(sumNumbers([append.errorsPerSecond, read.errorsPerSecond]))} /s`,
+          detail: `${formatCount(numberOrZero(append.errors) + numberOrZero(read.errors))} total`
+        }
+      ]);
+    }
+
+    renderMotionEventRangeStoreRows(motionEventRangeStoreRows(snapshot));
+  }
+
+  function motionEventRangeStoreRows(snapshot) {
+    const append = snapshot && snapshot.append ? snapshot.append : {};
+    const read = snapshot && snapshot.read ? snapshot.read : {};
+
+    return [
+      {
+        operation: "append",
+        calls: append.calls,
+        callsPerSecond: append.callsPerSecond,
+        itemsLabel: "records",
+        items: append.items,
+        itemsPerSecond: append.itemsPerSecond,
+        bytes: append.bytes,
+        bytesPerSecond: append.bytesPerSecond,
+        lastMs: append.lastMs,
+        minMs: append.minMs,
+        avgMs: append.avgMs,
+        maxMs: append.maxMs,
+        errors: append.errors,
+        errorsPerSecond: append.errorsPerSecond,
+        notes: ""
+      },
+      {
+        operation: "read",
+        calls: read.calls,
+        callsPerSecond: read.callsPerSecond,
+        itemsLabel: "files",
+        items: read.items,
+        itemsPerSecond: read.itemsPerSecond,
+        bytes: read.bytes,
+        bytesPerSecond: read.bytesPerSecond,
+        lastMs: read.lastMs,
+        minMs: read.minMs,
+        avgMs: read.avgMs,
+        maxMs: read.maxMs,
+        errors: read.errors,
+        errorsPerSecond: read.errorsPerSecond,
+        notes: [
+          `${formatCount(read.ranges)} ranges`,
+          `${formatCount(read.byHourCalls)} by-hour`,
+          `${formatCount(read.missingFiles)} missing`,
+          `${formatCount(read.corruptTail)} corrupt tail`
+        ].join(" · ")
+      }
+    ];
+  }
+
+  function renderMotionEventRangeStoreRows(rows) {
+    const tbody = els.motionEventRangeStoreOperationTable;
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      emptyRow(tbody, 6, tr("noData", "Нет данных"));
+      return;
+    }
+
+    rows.forEach((row) => {
+      const tr = document.createElement("tr");
+      appendCell(tr, row.operation || "-");
+      appendCell(tr, `${formatNumber(row.callsPerSecond)} /s · total ${formatCount(row.calls)}`);
+      appendCell(tr, `${formatNumber(row.itemsPerSecond)} ${row.itemsLabel || "items"}/s · total ${formatCount(row.items)}`);
+      appendCell(tr, `${formatRate(row.bytesPerSecond)} · total ${formatBytes(row.bytes)}`);
+      appendCell(
+        tr,
+        `last ${formatMs(row.lastMs)} · min ${formatMs(row.minMs)} · avg ${formatMs(row.avgMs)} · max ${formatMs(row.maxMs)}`
+      );
+      appendCell(tr, `${formatNumber(row.errorsPerSecond)} /s · total ${formatCount(row.errors)}${row.notes ? ` · ${row.notes}` : ""}`);
       tbody.appendChild(tr);
     });
   }
