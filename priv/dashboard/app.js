@@ -3092,16 +3092,6 @@
         )
       ],
       [
-        "Deleted-hour groups",
-        cacheStatsText(
-          buckets.deletedHours || {},
-          previousBuckets.deletedHours || {},
-          snapshot,
-          previousSnapshot,
-          { entries: catalog.deletedHoursEntries, memoryBytes: catalog.memoryBytes }
-        )
-      ],
-      [
         "Full HourIndex cache",
         cacheStatsText(hourIndex.full || {}, previousHourIndex.full || {}, snapshot, previousSnapshot)
       ],
@@ -3361,8 +3351,7 @@
       `${formatCount(cache.changedHourEntries ?? cache.hourEntries)} live changed-hour groups`,
       `${formatCount(cache.cameraEntries)} live camera worksets`,
       cache.legacyHourEntries ? `${formatCount(cache.legacyHourEntries)} legacy-hour` : null,
-      `${formatCount(cache.knownCameraEntries)} known camera summaries`,
-      `${formatCount(cache.deletedHoursEntries)} deleted-hour groups`
+      `${formatCount(cache.knownCameraEntries)} known camera summaries`
     ].filter(Boolean).join(" · ");
   }
 
