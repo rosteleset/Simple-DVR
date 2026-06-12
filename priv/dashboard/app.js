@@ -47,6 +47,7 @@
       aggregate: null,
       cores: new Map()
     },
+    lastSystemPressureRates: Object.create(null),
     lastProcessCpu: new Map()
   };
 
@@ -5503,11 +5504,42 @@
     const processText = load && load.runningProcesses != null ? `${load.runningProcesses}/${load.totalProcesses}` : "-";
     const softirqs = pressure.softirqs || {};
     const previousSoftirqs = previousPressure && previousPressure.softirqs;
-    const contextSwitchRate = counterRate(pressure.contextSwitches, previousPressure && previousPressure.contextSwitches, elapsed);
-    const processesCreatedRate = counterRate(pressure.processesCreated, previousPressure && previousPressure.processesCreated, elapsed);
-    const softirqRate = counterRate(softirqs.total, previousSoftirqs && previousSoftirqs.total, elapsed);
-    const netRxSoftirqRate = counterRate(softirqs.netRx, previousSoftirqs && previousSoftirqs.netRx, elapsed);
-    const netTxSoftirqRate = counterRate(softirqs.netTx, previousSoftirqs && previousSoftirqs.netTx, elapsed);
+    const pressureRates = state.lastSystemPressureRates;
+    const contextSwitchRate = cachedCounterRate(
+      pressureRates,
+      "contextSwitches",
+      pressure.contextSwitches,
+      previousPressure && previousPressure.contextSwitches,
+      elapsed
+    );
+    const processesCreatedRate = cachedCounterRate(
+      pressureRates,
+      "processesCreated",
+      pressure.processesCreated,
+      previousPressure && previousPressure.processesCreated,
+      elapsed
+    );
+    const softirqRate = cachedCounterRate(
+      pressureRates,
+      "softirqTotal",
+      softirqs.total,
+      previousSoftirqs && previousSoftirqs.total,
+      elapsed
+    );
+    const netRxSoftirqRate = cachedCounterRate(
+      pressureRates,
+      "softirqNetRx",
+      softirqs.netRx,
+      previousSoftirqs && previousSoftirqs.netRx,
+      elapsed
+    );
+    const netTxSoftirqRate = cachedCounterRate(
+      pressureRates,
+      "softirqNetTx",
+      softirqs.netTx,
+      previousSoftirqs && previousSoftirqs.netTx,
+      elapsed
+    );
 
     renderMetricGrid(els.cpuOverview, [
       { label: "CPU", value: formatPercent(aggregateUsage), detail: tr("usage", "загрузка") },
@@ -7096,6 +7128,23 @@
     return (currentNumber - previousNumber) / elapsedNumber;
   }
 
+  function cachedCounterRate(cache, key, current, previous, elapsed) {
+    const currentNumber = numberOrNull(current);
+    const previousNumber = numberOrNull(previous);
+    if (currentNumber != null && previousNumber != null && currentNumber < previousNumber) {
+      delete cache[key];
+      return null;
+    }
+
+    const rate = counterRate(current, previous, elapsed);
+    if (rate != null) {
+      cache[key] = rate;
+      return rate;
+    }
+
+    return numberOrNull(cache[key]);
+  }
+
   function sumNumbers(values) {
     const numbers = values.map(numberOrNull).filter((value) => value != null);
     return numbers.length === 0 ? null : numbers.reduce((total, value) => total + value, 0);
@@ -7106,7 +7155,8 @@
     const currentTime = Date.parse(current.collectedAt);
     const previousTime = Date.parse(previous.collectedAt);
     if (!Number.isFinite(currentTime) || !Number.isFinite(previousTime)) return null;
-    return Math.max((currentTime - previousTime) / 1000, 0.001);
+    const elapsed = (currentTime - previousTime) / 1000;
+    return elapsed > 0 ? elapsed : null;
   }
 
   function formatBytes(value) {
