@@ -8,9 +8,11 @@ defmodule SesameDvr.Retention.StartupCleanup do
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
   alias SesameDvr.Retention.TombstoneCleanup
+  alias SesameDvr.Retention.TmpCleanup
   alias SesameDvr.Storage.RawFileIO
 
   @default_delay_ms 120_000
+  @default_tmp_cleanup_delay_ms 30_000
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -28,8 +30,14 @@ defmodule SesameDvr.Retention.StartupCleanup do
     state = %{
       marker_path: marker_path,
       cleanup_started: false,
-      cleanup_report: nil
+      cleanup_report: nil,
+      tmp_cleanup_started: false,
+      tmp_cleanup_report: nil
     }
+
+    if tmp_startup_cleanup_enabled?() do
+      Process.send_after(self(), :cleanup_tmp_after_startup, tmp_startup_cleanup_delay_ms(opts))
+    end
 
     if unclean? and startup_cleanup_enabled?() do
       Process.send_after(self(), :cleanup_after_unclean_restart, startup_cleanup_delay_ms(opts))
@@ -56,8 +64,23 @@ defmodule SesameDvr.Retention.StartupCleanup do
     {:reply,
      %{
        cleanupStarted: state.cleanup_started,
-       cleanupReport: state.cleanup_report
+       cleanupReport: state.cleanup_report,
+       tmpCleanupStarted: state.tmp_cleanup_started,
+       tmpCleanupReport: state.tmp_cleanup_report
      }, state}
+  end
+
+  @impl true
+  def handle_info(:cleanup_tmp_after_startup, state) do
+    Logger.info("tmp startup cleanup started")
+
+    config = Store.get()
+    startup_report = TmpCleanup.cleanup_startup_tmp(config)
+    export_report = TmpCleanup.enqueue_export_tmp_deletes(config)
+
+    report = Map.merge(startup_report, export_report)
+
+    {:noreply, %{state | tmp_cleanup_started: true, tmp_cleanup_report: report}}
   end
 
   @impl true
@@ -111,6 +134,41 @@ defmodule SesameDvr.Retention.StartupCleanup do
       Application.get_env(:sesame_dvr, :retention_startup_cleanup_delay_ms, @default_delay_ms)
     )
     |> normalize_ms(@default_delay_ms)
+  end
+
+  defp tmp_startup_cleanup_enabled? do
+    env = System.get_env("SESAME_DVR_TMP_STARTUP_CLEANUP_ENABLED")
+
+    case env do
+      value when value in ["1", "true", "TRUE", "yes", "YES"] ->
+        true
+
+      value when value in ["0", "false", "FALSE", "no", "NO"] ->
+        false
+
+      _other ->
+        Application.get_env(:sesame_dvr, :tmp_startup_cleanup_enabled, true) == true
+    end
+  end
+
+  defp tmp_startup_cleanup_delay_ms(opts) do
+    opts
+    |> Keyword.get(
+      :tmp_cleanup_delay_ms,
+      env_or_app_ms(
+        "SESAME_DVR_TMP_STARTUP_CLEANUP_DELAY_MS",
+        :tmp_startup_cleanup_delay_ms,
+        @default_tmp_cleanup_delay_ms
+      )
+    )
+    |> normalize_ms(@default_tmp_cleanup_delay_ms)
+  end
+
+  defp env_or_app_ms(env_name, app_key, default) do
+    case System.get_env(env_name) do
+      nil -> Application.get_env(:sesame_dvr, app_key, default)
+      value -> value
+    end
   end
 
   defp normalize_ms(value, _default) when is_integer(value) and value >= 0, do: value

@@ -17,6 +17,7 @@ defmodule SesameDvr.Web.ArchiveController do
   alias SesameDvr.FallbackJournal
   alias SesameDvr.Onvif
   alias SesameDvr.Profiling
+  alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.RawFileIO
@@ -1530,7 +1531,7 @@ defmodule SesameDvr.Web.ArchiveController do
 
           Task.start(fn ->
             Process.sleep(@mp4_export_cleanup_delay_ms)
-            _ = File.rm(tmp_file)
+            _ = DeleteQueue.enqueue_file(tmp_file, stats.size)
           end)
 
           conn
