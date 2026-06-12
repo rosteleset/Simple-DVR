@@ -351,12 +351,14 @@
     const loadId = state.historyLoadId + 1;
     state.historyLoadId = loadId;
     const visibleGroups = visibleHistoryGroups();
+    const groupResponses = new Map();
+    state.historyGroupResponses = groupResponses;
 
     const dataPromise = loadHistoryGroups(visibleGroups, options, (partialData) => {
       if (loadId !== state.historyLoadId) return;
       if (options.signal && options.signal.aborted) return;
       scheduleHistoryRender(partialData, loadId, options.signal);
-    });
+    }, groupResponses);
     const storagePromise = loadStorageVolumesCached(60_000, options).catch((error) => ({
       storage: { error: error.message || String(error) }
     }));
@@ -450,13 +452,13 @@
     state.historyPendingRender = null;
   }
 
-  async function loadHistoryGroups(groups, options = {}, onGroupData = null) {
+  async function loadHistoryGroups(groups, options = {}, onGroupData = null, groupResponses = new Map()) {
     const groupList = Array.from(groups || []).filter(Boolean);
     const requests = groupList.map((group) =>
       api(historyGroupUrl(group), options)
         .then((data) => {
-          state.historyGroupResponses.set(group, data);
-          const merged = mergeHistoryGroupResponses(Array.from(state.historyGroupResponses.values()));
+          groupResponses.set(group, data);
+          const merged = mergeHistoryGroupResponses(Array.from(groupResponses.values()));
           if (merged && typeof onGroupData === "function") onGroupData(merged);
           return { group, data };
         })
@@ -472,7 +474,7 @@
       }
     });
 
-    const merged = mergeHistoryGroupResponses(Array.from(state.historyGroupResponses.values()));
+    const merged = mergeHistoryGroupResponses(Array.from(groupResponses.values()));
     if (merged) return merged;
     if (errors.length > 0) throw errors[0];
     return emptyHistoryResponse();
@@ -553,6 +555,8 @@
     let retentionSeconds = null;
     let sampleCount = 0;
     let downsampled = false;
+    let commonStartUnixMs = null;
+    let commonEndUnixMs = null;
 
     valid.forEach((response) => {
       collectedAt = maxIsoTimestamp(collectedAt, response.collectedAt);
@@ -564,6 +568,14 @@
       downsampled = downsampled || response.downsampled === true;
       if (response.latest) latest = { ...latest, ...response.latest };
 
+      const responseWindow = historyResponseWindow(response.samples);
+      if (responseWindow) {
+        commonStartUnixMs =
+          commonStartUnixMs == null ? responseWindow.start : Math.max(commonStartUnixMs, responseWindow.start);
+        commonEndUnixMs =
+          commonEndUnixMs == null ? responseWindow.end : Math.min(commonEndUnixMs, responseWindow.end);
+      }
+
       response.samples.forEach((sample) => {
         const key = sample && (sample.unixMs ?? sample.collectedAt);
         if (key == null) return;
@@ -571,9 +583,19 @@
       });
     });
 
-    const samples = Array.from(byUnixMs.values()).sort(
+    let samples = Array.from(byUnixMs.values()).sort(
       (left, right) => numberOrZero(left.unixMs) - numberOrZero(right.unixMs)
     );
+    if (
+      Number.isFinite(commonStartUnixMs) &&
+      Number.isFinite(commonEndUnixMs) &&
+      commonEndUnixMs >= commonStartUnixMs
+    ) {
+      samples = samples.filter((sample) => {
+        const unixMs = Number(sample && sample.unixMs);
+        return Number.isFinite(unixMs) && unixMs >= commonStartUnixMs && unixMs <= commonEndUnixMs;
+      });
+    }
 
     if (Object.keys(latest).length === 0 && samples.length > 0) latest = samples[samples.length - 1];
 
@@ -589,6 +611,21 @@
       samples,
       latest
     };
+  }
+
+  function historyResponseWindow(samples) {
+    const rows = Array.isArray(samples) ? samples : [];
+    let start = null;
+    let end = null;
+
+    rows.forEach((sample) => {
+      const unixMs = Number(sample && sample.unixMs);
+      if (!Number.isFinite(unixMs)) return;
+      start = start == null ? unixMs : Math.min(start, unixMs);
+      end = end == null ? unixMs : Math.max(end, unixMs);
+    });
+
+    return start == null || end == null ? null : { start, end };
   }
 
   function emptyHistoryResponse() {
