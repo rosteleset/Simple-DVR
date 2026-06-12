@@ -52,6 +52,20 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     end
   end
 
+  def drain_once(timeout_or_opts \\ 60_000)
+
+  def drain_once(opts) when is_list(opts) do
+    timeout = Keyword.get(opts, :timeout, 60_000)
+    drain_once(timeout)
+  end
+
+  def drain_once(timeout) do
+    case pid() do
+      nil -> :ok
+      _pid -> GenServer.call(__MODULE__, :drain_once, timeout)
+    end
+  end
+
   def update_runtime(updates, timeout \\ 2_000) when is_map(updates) do
     case pid() do
       nil -> {:error, :camera_index_materializer_not_running}
@@ -206,6 +220,28 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
       _true ->
         case flush_pending(state) do
+          {:ok, state} ->
+            {:reply, :ok, state |> write_cached_stats() |> schedule_next() |> maybe_hibernate()}
+
+          {{:error, _reason} = error, state} ->
+            {:reply, error,
+             state
+             |> Map.update!(:failures, &(&1 + 1))
+             |> write_cached_stats()
+             |> schedule_retry()}
+        end
+    end
+  end
+
+  def handle_call(:drain_once, _from, state) do
+    state = cancel_timer(state)
+
+    case state.enabled do
+      false ->
+        {:reply, :ok, state |> write_cached_stats() |> maybe_hibernate()}
+
+      _true ->
+        case materialize_slice(state) do
           {:ok, state} ->
             {:reply, :ok, state |> write_cached_stats() |> schedule_next() |> maybe_hibernate()}
 

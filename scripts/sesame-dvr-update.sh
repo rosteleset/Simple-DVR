@@ -1455,13 +1455,27 @@ index_mutation_flush_args =
     [timeout]
   end
 
+camera_materializer_stage =
+  if Code.ensure_loaded?(SesameDvr.Storage.CameraIndexMaterializer) and
+       function_exported?(SesameDvr.Storage.CameraIndexMaterializer, :drain_once, 1) do
+    [{SesameDvr.Storage.CameraIndexMaterializer, :drain_once, [timeout]}]
+  else
+    []
+  end
+
+volume_materializer_stage =
+  if Code.ensure_loaded?(SesameDvr.Storage.VolumeIndexMaterializer) and
+       function_exported?(SesameDvr.Storage.VolumeIndexMaterializer, :drain_once, 1) do
+    [{SesameDvr.Storage.VolumeIndexMaterializer, :drain_once, [timeout]}]
+  else
+    []
+  end
+
 stages = [
   {SesameDvr.Ingest.ArchiveIndexQueue, :flush, [timeout]},
   {SesameDvr.Retention.DeleteQueue, :flush, [timeout]},
-  {SesameDvr.Retention.IndexMutationQueue, :flush, index_mutation_flush_args},
-  {SesameDvr.Storage.CameraIndexMaterializer, :flush, [timeout]},
-  {SesameDvr.Storage.VolumeIndexMaterializer, :flush, [timeout]}
-]
+  {SesameDvr.Retention.IndexMutationQueue, :flush, index_mutation_flush_args}
+] ++ camera_materializer_stage ++ volume_materializer_stage
 
 case Enum.find_value(stages, fn {module, fun, args} ->
        case call_stage.(module, fun, args) do
