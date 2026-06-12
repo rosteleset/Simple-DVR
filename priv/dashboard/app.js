@@ -4606,8 +4606,7 @@
     const cssWidth = Math.max(Math.floor(rect.width || canvas.clientWidth || 760), minChartWidth);
     const cssHeight = Math.max(Math.floor(rect.height || canvas.clientHeight || canvas.height || 150), 96);
     const ratio = window.devicePixelRatio || 1;
-    canvas.width = Math.floor(cssWidth * ratio);
-    canvas.height = Math.floor(cssHeight * ratio);
+    ensureCanvasBitmapSize(canvas, cssWidth, cssHeight, ratio);
     const ctx = canvas.getContext("2d");
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, cssWidth, cssHeight);
@@ -4665,6 +4664,26 @@
       yMax,
       options.unit
     );
+  }
+
+  function ensureCanvasBitmapSize(canvas, cssWidth, cssHeight, ratio) {
+    const bitmapWidth = Math.max(Math.floor(cssWidth * ratio), 1);
+    const bitmapHeight = Math.max(Math.floor(cssHeight * ratio), 1);
+    const previous = canvas._chartBitmapSize || {};
+
+    if (
+      previous.width === bitmapWidth &&
+      previous.height === bitmapHeight &&
+      previous.ratio === ratio &&
+      canvas.width === bitmapWidth &&
+      canvas.height === bitmapHeight
+    ) {
+      return;
+    }
+
+    canvas.width = bitmapWidth;
+    canvas.height = bitmapHeight;
+    canvas._chartBitmapSize = { width: bitmapWidth, height: bitmapHeight, ratio };
   }
 
   function chartRenderVisible(canvas) {
