@@ -36,6 +36,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   @header_flag_has_event_ranges 0x02
   @nil_i64 -1
   @metrics_table __MODULE__.Metrics
+  @header_cache_table __MODULE__.HeaderCache
 
   def extension, do: @extension
 
@@ -52,13 +53,19 @@ defmodule SesameDvr.Storage.HourIndexHidx do
         |> metric_op_stats(:rewrite)
         |> Map.put(:reasons, metric_reason_stats(table, :rewrite)),
       fallbackRewriteCount: metric_value(table, :fallback_rewrite_count),
-      corruptTailRecoveries: metric_value(table, :corrupt_tail_recoveries)
+      corruptTailRecoveries: metric_value(table, :corrupt_tail_recoveries),
+      headerCache: header_cache_stats(table)
     }
   end
 
   def reset_metrics do
     table = ensure_metrics_table()
     true = :ets.delete_all_objects(table)
+    :ok
+  end
+
+  def clear_header_cache do
+    true = :ets.delete_all_objects(ensure_header_cache_table())
     :ok
   end
 
@@ -170,6 +177,18 @@ defmodule SesameDvr.Storage.HourIndexHidx do
     end
   end
 
+  defp header_cache_stats(metrics_table) do
+    cache_table = ensure_header_cache_table()
+
+    %{
+      entries: :ets.info(cache_table, :size) || 0,
+      hits: metric_value(metrics_table, :header_cache_hit),
+      misses: metric_value(metrics_table, :header_cache_miss),
+      puts: metric_value(metrics_table, :header_cache_put),
+      invalidations: metric_value(metrics_table, :header_cache_invalidate)
+    }
+  end
+
   defp metric_ms(value) when is_integer(value), do: Float.round(value / 1_000, 3)
   defp metric_ms(value) when is_float(value), do: Float.round(value / 1_000, 3)
   defp metric_ms(_value), do: 0.0
@@ -205,6 +224,26 @@ defmodule SesameDvr.Storage.HourIndexHidx do
 
       _tid ->
         @metrics_table
+    end
+  end
+
+  defp ensure_header_cache_table do
+    case :ets.whereis(@header_cache_table) do
+      :undefined ->
+        try do
+          :ets.new(@header_cache_table, [
+            :named_table,
+            :public,
+            :set,
+            {:read_concurrency, true},
+            {:write_concurrency, true}
+          ])
+        rescue
+          ArgumentError -> @header_cache_table
+        end
+
+      _tid ->
+        @header_cache_table
     end
   end
 
@@ -270,19 +309,22 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   end
 
   def rewrite(path, index, opts, reason) when is_binary(path) and is_map(index) do
-    payload = encode_file(index)
+    {payload, header} = encode_file(index)
     tmp_path = RawFileIO.tmp_path(path)
 
     metric_time(:rewrite, byte_size(payload), [reason: reason], fn ->
       with :ok <- write_tmp_index(path, tmp_path, payload, opts),
            :ok <- RawFileIO.rename(tmp_path, path, opts) do
+        put_header_cache(path, header)
         :ok
       else
         {:error, _reason} = error ->
+          invalidate_header_cache(path)
           _ = RawFileIO.rm(tmp_path, opts)
           error
 
         :error ->
+          invalidate_header_cache(path)
           _ = RawFileIO.rm(tmp_path, opts)
           :error
       end
@@ -348,84 +390,119 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   end
 
   defp fallback_rewrite(path, index, opts, reason) do
+    invalidate_header_cache(path)
     metric_incr(:fallback_rewrite_count)
     metric_incr(:corrupt_tail_recoveries)
     rewrite(path, index, opts, reason)
   end
 
   defp append_existing(path, index, segments_to_append, opts) do
-    with {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
-      try do
-        with {:ok, previous_header} <- read_header(file),
-             {:ok, file_size} <- :file.position(file, :eof),
-             true <- file_size >= previous_header.committed_offset do
-          start_seq = previous_header.record_count + 1
-          record_payload = encode_segment_records(segments_to_append, start_seq)
-          append_offset = previous_header.committed_offset
-          committed_offset = append_offset + byte_size(record_payload)
+    with {:ok, previous_header, _cached?} <- patch_header(path) do
+      start_seq = previous_header.record_count + 1
+      record_payload = encode_segment_records(segments_to_append, start_seq)
+      append_offset = previous_header.committed_offset
+      committed_offset = append_offset + byte_size(record_payload)
 
-          header =
-            index
-            |> header_from_index(
-              committed_offset,
-              previous_header.record_count + length(segments_to_append),
-              deleted_through_seq: Map.get(previous_header, :deleted_through_seq, 0)
-            )
-            |> Map.put(:slot, next_slot(previous_header.slot))
+      header =
+        index
+        |> header_from_index(
+          committed_offset,
+          previous_header.record_count + length(segments_to_append),
+          deleted_through_seq: Map.get(previous_header, :deleted_through_seq, 0)
+        )
+        |> Map.put(:slot, next_slot(previous_header.slot))
 
-          with :ok <-
-                 metric_time(:append, byte_size(record_payload), fn ->
-                   RawFileIO.pwrite(path, [{append_offset, record_payload}], opts)
-                 end),
-               :ok <-
-                 metric_time(:header_patch, @superblock_size, fn ->
-                   RawFileIO.pwrite(
-                     path,
-                     [{superblock_offset(header.slot), encode_superblock(header)}],
-                     opts
-                   )
-                 end) do
-            :ok
-          end
-        else
-          false -> :error
-          {:error, _reason} = error -> error
-          _other -> :error
-        end
-      after
-        _ = :file.close(file)
+      header_writes = encode_patch_superblock_writes(header)
+
+      with :ok <-
+             metric_time(:append, byte_size(record_payload), fn ->
+               RawFileIO.pwrite(path, [{append_offset, record_payload}], opts)
+             end),
+           :ok <-
+             metric_time(:header_patch, pwrite_bytes(header_writes), fn ->
+               RawFileIO.pwrite(path, header_writes, opts)
+             end) do
+        put_header_cache(path, header)
+        :ok
+      else
+        {:error, _reason} = error ->
+          invalidate_header_cache(path)
+          error
+
+        :error ->
+          invalidate_header_cache(path)
+          :error
       end
     else
-      {:error, _reason} = error -> error
-      _other -> :error
+      {:error, _reason} = error ->
+        invalidate_header_cache(path)
+        error
+
+      _other ->
+        invalidate_header_cache(path)
+        :error
     end
   end
 
   defp update_prefix_trim_header(path, index, deleted_count, opts) do
+    with {:ok, previous_header, _cached?} <- patch_header(path),
+         {:ok, deleted_through_seq} <-
+           prefix_trim_deleted_through_seq(previous_header, deleted_count) do
+      header =
+        index
+        |> header_from_index(previous_header.committed_offset, previous_header.record_count,
+          deleted_through_seq: deleted_through_seq
+        )
+        |> Map.put(:slot, next_slot(previous_header.slot))
+
+      header_writes = encode_patch_superblock_writes(header)
+
+      with :ok <-
+             metric_time(:header_patch, pwrite_bytes(header_writes), fn ->
+               RawFileIO.pwrite(path, header_writes, opts)
+             end) do
+        put_header_cache(path, header)
+        :ok
+      else
+        {:error, _reason} = error ->
+          invalidate_header_cache(path)
+          error
+
+        :error ->
+          invalidate_header_cache(path)
+          :error
+      end
+    else
+      {:error, _reason} = error ->
+        invalidate_header_cache(path)
+        error
+
+      _other ->
+        invalidate_header_cache(path)
+        :error
+    end
+  end
+
+  defp patch_header(path) do
+    case get_header_cache(path) do
+      {:ok, header} ->
+        metric_incr(:header_cache_hit)
+        {:ok, header, true}
+
+      :miss ->
+        metric_incr(:header_cache_miss)
+        read_patch_header(path)
+    end
+  end
+
+  defp read_patch_header(path) do
     with {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
       try do
-        with {:ok, previous_header} <- read_header(file),
+        with {:ok, header} <- read_header(file),
              {:ok, file_size} <- :file.position(file, :eof),
-             true <- file_size >= previous_header.committed_offset,
-             {:ok, deleted_through_seq} <-
-               prefix_trim_deleted_through_seq(previous_header, deleted_count) do
-          header =
-            index
-            |> header_from_index(previous_header.committed_offset, previous_header.record_count,
-              deleted_through_seq: deleted_through_seq
-            )
-            |> Map.put(:slot, next_slot(previous_header.slot))
-
-          with :ok <-
-                 metric_time(:header_patch, @superblock_size, fn ->
-                   RawFileIO.pwrite(
-                     path,
-                     [{superblock_offset(header.slot), encode_superblock(header)}],
-                     opts
-                   )
-                 end) do
-            :ok
-          end
+             true <- file_size >= header.committed_offset do
+          put_header_cache(path, header)
+          {:ok, header, false}
         else
           false -> :error
           {:error, _reason} = error -> error
@@ -434,10 +511,26 @@ defmodule SesameDvr.Storage.HourIndexHidx do
       after
         _ = :file.close(file)
       end
-    else
-      {:error, _reason} = error -> error
-      _other -> :error
     end
+  end
+
+  defp get_header_cache(path) when is_binary(path) do
+    case :ets.lookup(ensure_header_cache_table(), path) do
+      [{^path, header}] -> {:ok, header}
+      _other -> :miss
+    end
+  end
+
+  defp put_header_cache(path, header) when is_binary(path) and is_map(header) do
+    :ets.insert(ensure_header_cache_table(), {path, header})
+    metric_incr(:header_cache_put)
+    :ok
+  end
+
+  defp invalidate_header_cache(path) when is_binary(path) do
+    :ets.delete(ensure_header_cache_table(), path)
+    metric_incr(:header_cache_invalidate)
+    :ok
   end
 
   defp prefix_trim_deleted_through_seq(previous_header, deleted_count) do
@@ -482,7 +575,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
       |> header_from_index(@records_offset + byte_size(records), record_count(index))
       |> Map.put(:slot, 0)
 
-    encode_superblock(header) <> empty_superblock() <> records
+    {encode_superblock(header) <> empty_superblock() <> records, header}
   end
 
   defp record_count(index), do: 1 + length(Map.get(index, :segments, []))
@@ -511,6 +604,34 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   end
 
   defp encode_superblock(header) do
+    {body, crc} = encode_superblock_body(header)
+    payload = <<body::binary, crc::unsigned-big-integer-size(32)>>
+    padding = @superblock_size - byte_size(payload)
+
+    if padding >= 0 do
+      payload <> :binary.copy(<<0>>, padding)
+    else
+      raise ArgumentError, "HourIndexHidx superblock is larger than #{@superblock_size} bytes"
+    end
+  end
+
+  defp encode_patch_superblock_writes(header) do
+    {body, crc} = encode_superblock_body(header)
+    payload_bytes = byte_size(body) + 4
+
+    if payload_bytes > @superblock_size do
+      raise ArgumentError, "HourIndexHidx superblock is larger than #{@superblock_size} bytes"
+    end
+
+    offset = superblock_offset(header.slot)
+
+    [
+      {offset, body},
+      {offset + byte_size(body), <<crc::unsigned-big-integer-size(32)>>}
+    ]
+  end
+
+  defp encode_superblock_body(header) do
     body =
       <<
         @superblock_magic::binary,
@@ -532,15 +653,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
         Map.fetch!(header, :coverage_bitmap)::binary-size(@coverage_bitmap_bytes)
       >>
 
-    crc = :erlang.crc32(body)
-    payload = <<body::binary, crc::unsigned-big-integer-size(32)>>
-    padding = @superblock_size - byte_size(payload)
-
-    if padding >= 0 do
-      payload <> :binary.copy(<<0>>, padding)
-    else
-      raise ArgumentError, "HourIndexHidx superblock is larger than #{@superblock_size} bytes"
-    end
+    {body, :erlang.crc32(body)}
   end
 
   defp empty_superblock, do: :binary.copy(<<0>>, @superblock_size)
@@ -1485,6 +1598,13 @@ defmodule SesameDvr.Storage.HourIndexHidx do
 
   defp superblock_offset(0), do: @superblock_a_offset
   defp superblock_offset(_slot), do: @superblock_b_offset
+
+  defp pwrite_bytes(writes) when is_list(writes) do
+    Enum.reduce(writes, 0, fn
+      {_offset, payload}, acc when is_binary(payload) -> acc + byte_size(payload)
+      _other, acc -> acc
+    end)
+  end
 
   defp drop_nil_values(map) do
     Map.reject(map, fn {_key, value} -> is_nil(value) end)

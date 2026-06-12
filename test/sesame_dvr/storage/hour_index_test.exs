@@ -742,6 +742,7 @@ defmodule SesameDvr.Storage.HourIndexTest do
   end
 
   test "writes and appends archive segments into hidx hour index" do
+    HourIndexHidx.clear_header_cache()
     HourIndexHidx.reset_metrics()
 
     root = tmp_dir()
@@ -830,6 +831,8 @@ defmodule SesameDvr.Storage.HourIndexTest do
     assert hidx_stats.append.count >= 1
     assert hidx_stats.append.bytes > 0
     assert hidx_stats.headerPatch.count >= 1
+    assert hidx_stats.headerPatch.avgBytes < 4_096
+    assert hidx_stats.headerCache.hits >= 1
     assert hidx_stats.replay.count >= 1
     assert hidx_stats.loadSummaryHeader.count >= 1
     assert hidx_stats.rewrite.reasons.missingHidxFirstWrite.count >= 1

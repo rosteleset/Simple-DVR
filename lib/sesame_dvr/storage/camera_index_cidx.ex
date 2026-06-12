@@ -32,6 +32,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   @block_body_bytes byte_size(@block_magic) + 2 + 1 + 1 + 8 + 8 + 8 + 8 + 8 + 4 + 8 +
                       1 + 4 + @coverage_bitmap_bytes
   @metrics_table __MODULE__.Metrics
+  @layout_cache_table __MODULE__.LayoutCache
 
   def extension, do: @extension
 
@@ -66,7 +67,8 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
       load: metric_op_stats(table, :load),
       fallbackRewriteCount: metric_value(table, :fallback_rewrite_count),
       corruptCount: metric_value(table, :corrupt_count),
-      collisionCount: metric_value(table, :collision_count)
+      collisionCount: metric_value(table, :collision_count),
+      layoutCache: layout_cache_stats(table)
     }
   end
 
@@ -75,11 +77,16 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     :ok
   end
 
+  def clear_layout_cache do
+    true = :ets.delete_all_objects(ensure_layout_cache_table())
+    :ok
+  end
+
   def rewrite(path, index, opts \\ []) when is_binary(path) and is_map(index) do
     started_us = System.monotonic_time(:microsecond)
 
     case encode_file(index, opts) do
-      {:ok, payload, encoded_index} ->
+      {:ok, payload, encoded_index, layout} ->
         encode_ms = us_to_ms(elapsed_us(started_us))
         write_started_us = System.monotonic_time(:microsecond)
 
@@ -87,6 +94,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
              :ok <- ensure_parent(path, opts),
              :ok <- write_payload(path, payload, opts) do
           write_ms = us_to_ms(elapsed_us(write_started_us))
+          put_layout_cache(path, layout)
           metric_record(:rewrite, byte_size(payload), elapsed_us(started_us))
 
           {:ok,
@@ -96,6 +104,14 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
              encode_ms: encode_ms,
              write_ms: write_ms
            }}
+        else
+          {:error, _reason} = error ->
+            invalidate_layout_cache(path)
+            error
+
+          :error ->
+            invalidate_layout_cache(path)
+            :error
         end
 
       {:error, _reason} = error ->
@@ -117,7 +133,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
       started_us = System.monotonic_time(:microsecond)
 
       case prepare_patch(path, index, changed_hour_keys, opts) do
-        {:ok, writes, patched_blocks, encoded_index} ->
+        {:ok, writes, patched_blocks, encoded_index, layout} ->
           encode_ms = us_to_ms(elapsed_us(started_us))
 
           bytes =
@@ -130,6 +146,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
               write_us = elapsed_us(write_started_us)
               write_ms = us_to_ms(write_us)
 
+              put_layout_cache(path, layout)
               metric_record(:patch_pwrite, bytes, write_us)
               metric_record(:patch, bytes, elapsed_us(started_us))
 
@@ -143,6 +160,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
                }}
 
             {:error, _reason} = error ->
+              invalidate_layout_cache(path)
               error
           end
 
@@ -180,8 +198,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     updates = normalize_patch_updates(updates)
 
     if MapSet.size(deleted_hour_keys) == 0 and updates == [] do
-      with {:ok, body} <- read_header_slots(path),
-           {:ok, header} <- decode_header(body) do
+      with {:ok, %{header: header}, _read_ms} <- patch_layout(path) do
         {:ok,
          %{
            index: summary_index_from_header(header, volume_id, camera, writer_id),
@@ -197,7 +214,9 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
            patched_blocks: 0
          }}
       else
-        _other -> {:error, :invalid_cidx}
+        _other ->
+          invalidate_layout_cache(path)
+          {:error, :invalid_cidx}
       end
     else
       started_us = System.monotonic_time(:microsecond)
@@ -211,7 +230,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
              updates,
              opts
            ) do
-        {:ok, writes, result} ->
+        {:ok, writes, result, layout} ->
           bytes =
             Enum.reduce(writes, 0, fn {_offset, payload}, acc -> acc + byte_size(payload) end)
 
@@ -222,16 +241,19 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
               write_us = elapsed_us(write_started_us)
               write_ms = us_to_ms(write_us)
 
+              put_layout_cache(path, layout)
               metric_record(:patch_pwrite, bytes, write_us)
               metric_record(:patch, bytes, elapsed_us(started_us))
 
               {:ok, %{result | bytes: bytes, write_ms: write_ms}}
 
             {:error, _reason} = error ->
+              invalidate_layout_cache(path)
               error
           end
 
         {:error, _reason} = error ->
+          invalidate_layout_cache(path)
           error
       end
     end
@@ -246,6 +268,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
         {:ok, index}
       else
         _other ->
+          invalidate_layout_cache(path)
           metric_incr(:corrupt_count)
           :error
       end
@@ -260,6 +283,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
         {:ok, summary_from_header(header, camera)}
       else
         _other ->
+          invalidate_layout_cache(path)
           metric_incr(:corrupt_count)
           :error
       end
@@ -286,6 +310,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
           {:ok, hours}
         else
           _other ->
+            invalidate_layout_cache(path)
             metric_incr(:corrupt_count)
             :error
         end
@@ -389,7 +414,9 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
         header = header_from_index(index, table_entries, capacity, opts)
         header = %{header | slot: 0}
         payload = encode_header(header) <> empty_header() <> encode_blocks(blocks, capacity)
-        {:ok, payload, index_from_layout(index, header, table_entries, blocks)}
+
+        {:ok, payload, index_from_layout(index, header, table_entries, blocks),
+         layout_from(header, table_entries)}
 
       {:error, :capacity_collision} = error ->
         metric_incr(:collision_count)
@@ -486,19 +513,10 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   end
 
   defp prepare_patch(path, index, changed_hour_keys, opts) do
-    read_started_us = System.monotonic_time(:microsecond)
-
-    with {:ok, body} <- RawFileIO.read(path),
-         read_us <- elapsed_us(read_started_us),
-         :ok <- metric_record(:patch_read_header, byte_size(body), read_us),
-         decode_started_us <- System.monotonic_time(:microsecond),
-         {:ok, header} <- decode_header(body),
-         {:ok, table_entries} <- decode_table(header.table),
-         decode_us <- elapsed_us(decode_started_us),
-         :ok <- metric_record(:patch_decode_table, 0, decode_us),
+    with {:ok, %{header: header} = layout, _read_ms} <- patch_layout(path),
          encode_started_us <- System.monotonic_time(:microsecond),
          {:ok, table_entries, blocks, patched_blocks} <-
-           patch_table_entries(table_entries, index, changed_hour_keys) do
+           patch_table_entries(layout, index, changed_hour_keys) do
       index =
         Map.put(
           index,
@@ -511,18 +529,16 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
         |> header_from_index(table_entries, header.capacity, opts)
         |> Map.put(:slot, next_slot(header.slot))
 
-      encoded_header = encode_header(header)
-
       block_writes =
         blocks
         |> Enum.map(fn {slot, block} ->
           {@blocks_offset + slot * @block_size, encode_block(block)}
         end)
 
-      writes = block_writes ++ [{header_offset(header.slot), encoded_header}]
+      writes = block_writes ++ encode_patch_header_writes(header)
       encoded_index = drop_nil_values(index)
       metric_record(:patch_encode, 0, elapsed_us(encode_started_us))
-      {:ok, writes, patched_blocks, encoded_index}
+      {:ok, writes, patched_blocks, encoded_index, layout_from(header, table_entries)}
     else
       _other ->
         metric_incr(:fallback_rewrite_count)
@@ -539,22 +555,11 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
          updates,
          opts
        ) do
-    read_started_us = System.monotonic_time(:microsecond)
-
-    with {:ok, body} <- read_header_slots(path),
-         read_us <- elapsed_us(read_started_us),
-         read_ms <- us_to_ms(read_us),
-         :ok <- metric_record(:patch_read_header, byte_size(body), read_us),
-         decode_started_us <- System.monotonic_time(:microsecond),
-         {:ok, header} <- decode_header(body),
-         {:ok, table_entries} <- decode_table(header.table),
-         decode_us <- elapsed_us(decode_started_us),
-         :ok <- metric_record(:patch_decode_table, 0, decode_us),
+    with {:ok, %{header: header} = layout, read_ms} <- patch_layout(path),
          encode_started_us <- System.monotonic_time(:microsecond),
          {:ok, table_entries, blocks, patch_stats} <-
            patch_table_entries_from_changes(
-             table_entries,
-             header.capacity,
+             layout,
              deleted_hour_keys,
              updates
            ) do
@@ -573,15 +578,13 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
         |> header_from_index(table_entries, header.capacity, opts)
         |> Map.put(:slot, next_slot(header.slot))
 
-      encoded_header = encode_header(header)
-
       block_writes =
         blocks
         |> Enum.map(fn {slot, block} ->
           {@blocks_offset + slot * @block_size, encode_block(block)}
         end)
 
-      writes = block_writes ++ [{header_offset(header.slot), encoded_header}]
+      writes = block_writes ++ encode_patch_header_writes(header)
       encode_us = elapsed_us(encode_started_us)
       encode_ms = us_to_ms(encode_us)
       summary = summary_from_header(header, camera)
@@ -600,18 +603,54 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
          deleted_hours: MapSet.size(deleted_hour_keys),
          upserted_hours: map_size(patch_stats.update_hours),
          patched_blocks: patch_stats.patched_blocks
-       }}
+       }, layout_from(header, table_entries)}
     else
       _other ->
         {:error, :patch_failed}
     end
   end
 
-  defp patch_table_entries_from_changes(table_entries, capacity, deleted_hour_keys, updates) do
+  defp patch_layout(path) do
+    case get_layout_cache(path) do
+      {:ok, %{header: _header, table_entries: _table_entries} = layout} ->
+        metric_incr(:layout_cache_hit)
+        {:ok, layout, 0}
+
+      :miss ->
+        metric_incr(:layout_cache_miss)
+        read_patch_layout(path)
+    end
+  end
+
+  defp read_patch_layout(path) do
+    read_started_us = System.monotonic_time(:microsecond)
+
+    with {:ok, body} <- read_header_slots(path),
+         read_us <- elapsed_us(read_started_us),
+         read_ms <- us_to_ms(read_us),
+         :ok <- metric_record(:patch_read_header, byte_size(body), read_us),
+         decode_started_us <- System.monotonic_time(:microsecond),
+         {:ok, header} <- decode_header(body),
+         {:ok, table_entries} <- decode_table(header.table),
+         decode_us <- elapsed_us(decode_started_us),
+         :ok <- metric_record(:patch_decode_table, 0, decode_us) do
+      layout = layout_from(header, table_entries)
+      put_layout_cache(path, layout)
+      {:ok, layout, read_ms}
+    else
+      _other ->
+        invalidate_layout_cache(path)
+        :error
+    end
+  end
+
+  defp patch_table_entries_from_changes(layout, deleted_hour_keys, updates) do
     updates_by_hour = Map.new(updates, &{&1.hour_key, &1})
     update_hour_keys = MapSet.new(Map.keys(updates_by_hour))
     changed_hour_keys = update_hour_keys |> MapSet.union(deleted_hour_keys) |> MapSet.to_list()
-    by_slot = Map.new(table_entries, &{&1.block_index, &1})
+    capacity = layout.header.capacity
+    by_slot = layout.by_slot
+    by_epoch = layout.by_epoch
 
     initial_stats = %{
       added_hours: 0,
@@ -620,80 +659,89 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
       update_hours: update_hour_keys
     }
 
-    Enum.reduce_while(changed_hour_keys, {:ok, by_slot, %{}, initial_stats}, fn hour_key,
-                                                                                {:ok, by_slot,
-                                                                                 blocks, stats} ->
-      epoch_hour = epoch_hour_for_key(hour_key)
-      existing_entry = entry_for_epoch(by_slot, epoch_hour)
-      existing_slot = if is_map(existing_entry), do: existing_entry.block_index, else: nil
+    Enum.reduce_while(
+      changed_hour_keys,
+      {:ok, by_slot, by_epoch, %{}, initial_stats},
+      fn hour_key, {:ok, by_slot, by_epoch, blocks, stats} ->
+        epoch_hour = epoch_hour_for_key(hour_key)
+        existing_entry = Map.get(by_epoch, epoch_hour)
+        existing_slot = if is_map(existing_entry), do: existing_entry.block_index, else: nil
 
-      cond do
-        update = Map.get(updates_by_hour, hour_key) ->
-          case existing_slot || reusable_slot(by_slot) do
-            nil ->
-              {:halt, {:error, :capacity_collision}}
+        cond do
+          update = Map.get(updates_by_hour, hour_key) ->
+            case existing_slot || reusable_slot(layout, by_slot) do
+              nil ->
+                {:halt, {:error, :capacity_collision}}
 
-            slot ->
-              block = block_from_update(hour_key, epoch_hour, update)
-              table_entry = table_entry_from_block(@state_present, slot, block)
+              slot ->
+                block = block_from_update(hour_key, epoch_hour, update)
+                table_entry = table_entry_from_block(@state_present, slot, block)
 
-              stats =
-                if is_map(existing_entry) and existing_entry.state == @state_present do
-                  %{stats | updated_hours: stats.updated_hours + 1}
-                else
-                  %{stats | added_hours: stats.added_hours + 1}
-                end
+                stats =
+                  if is_map(existing_entry) and existing_entry.state == @state_present do
+                    %{stats | updated_hours: stats.updated_hours + 1}
+                  else
+                    %{stats | added_hours: stats.added_hours + 1}
+                  end
 
-              {:cont,
-               {:ok, Map.put(by_slot, slot, table_entry), Map.put(blocks, slot, block),
-                %{stats | patched_blocks: stats.patched_blocks + 1}}}
-          end
+                {:cont,
+                 {:ok, put_slot_entry(by_slot, slot, table_entry),
+                  put_epoch_entry(by_epoch, table_entry), Map.put(blocks, slot, block),
+                  %{stats | patched_blocks: stats.patched_blocks + 1}}}
+            end
 
-        MapSet.member?(deleted_hour_keys, hour_key) ->
-          case existing_slot || reusable_slot(by_slot) do
-            nil ->
-              {:halt, {:error, :capacity_collision}}
+          MapSet.member?(deleted_hour_keys, hour_key) ->
+            case existing_slot || reusable_slot(layout, by_slot) do
+              nil ->
+                {:halt, {:error, :capacity_collision}}
 
-            slot ->
-              {:cont,
-               {:ok, Map.put(by_slot, slot, deleted_table_entry(epoch_hour, slot)), blocks, stats}}
-          end
+              slot ->
+                table_entry = deleted_table_entry(epoch_hour, slot)
 
-        is_integer(existing_slot) ->
-          {:cont,
-           {:ok, Map.put(by_slot, existing_slot, empty_table_entry(existing_slot)), blocks, stats}}
+                {:cont,
+                 {:ok, put_slot_entry(by_slot, slot, table_entry),
+                  put_epoch_entry(by_epoch, table_entry), blocks, stats}}
+            end
 
-        true ->
-          {:cont, {:ok, by_slot, blocks, stats}}
+          is_integer(existing_slot) ->
+            table_entry = empty_table_entry(existing_slot)
+
+            {:cont,
+             {:ok, put_slot_entry(by_slot, existing_slot, table_entry),
+              delete_epoch_entry(by_epoch, existing_entry), blocks, stats}}
+
+          true ->
+            {:cont, {:ok, by_slot, by_epoch, blocks, stats}}
+        end
       end
-    end)
+    )
     |> case do
-      {:ok, by_slot, blocks, stats} ->
-        table_entries =
-          0..(capacity - 1)
-          |> Enum.map(&Map.get(by_slot, &1, empty_table_entry(&1)))
-
-        {:ok, table_entries, blocks, stats}
+      {:ok, by_slot, _by_epoch, blocks, stats} ->
+        {:ok, table_entries_from_by_slot(by_slot, capacity), blocks, stats}
 
       {:error, _reason} = error ->
         error
     end
   end
 
-  defp patch_table_entries(table_entries, index, changed_hour_keys) do
+  defp patch_table_entries(layout, index, changed_hour_keys) do
     hours = normalize_hours(Map.get(index, :hours, %{}))
     deleted = deleted_hour_keys(index)
-    by_slot = Map.new(table_entries, &{&1.block_index, &1})
+    capacity = layout.header.capacity
+    by_slot = layout.by_slot
+    by_epoch = layout.by_epoch
 
-    Enum.reduce_while(changed_hour_keys, {:ok, by_slot, %{}, 0}, fn hour_key,
-                                                                    {:ok, by_slot, blocks,
-                                                                     patched_blocks} ->
+    Enum.reduce_while(changed_hour_keys, {:ok, by_slot, by_epoch, %{}, 0}, fn hour_key,
+                                                                              {:ok, by_slot,
+                                                                               by_epoch, blocks,
+                                                                               patched_blocks} ->
       epoch_hour = epoch_hour_for_key(hour_key)
-      existing_slot = slot_for_epoch(by_slot, epoch_hour)
+      existing_entry = Map.get(by_epoch, epoch_hour)
+      existing_slot = if is_map(existing_entry), do: existing_entry.block_index, else: nil
 
       cond do
         placement = Map.get(hours, hour_key) ->
-          case existing_slot || reusable_slot(by_slot) do
+          case existing_slot || reusable_slot(layout, by_slot) do
             nil ->
               {:halt, {:error, :capacity_collision}}
 
@@ -702,62 +750,79 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
               table_entry = table_entry_from_block(@state_present, slot, block)
 
               {:cont,
-               {:ok, Map.put(by_slot, slot, table_entry), Map.put(blocks, slot, block),
+               {:ok, put_slot_entry(by_slot, slot, table_entry),
+                put_epoch_entry(by_epoch, table_entry), Map.put(blocks, slot, block),
                 patched_blocks + 1}}
           end
 
         MapSet.member?(deleted, hour_key) ->
-          case existing_slot || reusable_slot(by_slot) do
+          case existing_slot || reusable_slot(layout, by_slot) do
             nil ->
               {:halt, {:error, :capacity_collision}}
 
             slot ->
+              table_entry = deleted_table_entry(epoch_hour, slot)
+
               {:cont,
-               {:ok, Map.put(by_slot, slot, deleted_table_entry(epoch_hour, slot)), blocks,
-                patched_blocks}}
+               {:ok, put_slot_entry(by_slot, slot, table_entry),
+                put_epoch_entry(by_epoch, table_entry), blocks, patched_blocks}}
           end
 
         is_integer(existing_slot) ->
+          table_entry = empty_table_entry(existing_slot)
+
           {:cont,
-           {:ok, Map.put(by_slot, existing_slot, empty_table_entry(existing_slot)), blocks,
-            patched_blocks}}
+           {:ok, put_slot_entry(by_slot, existing_slot, table_entry),
+            delete_epoch_entry(by_epoch, existing_entry), blocks, patched_blocks}}
 
         true ->
-          {:cont, {:ok, by_slot, blocks, patched_blocks}}
+          {:cont, {:ok, by_slot, by_epoch, blocks, patched_blocks}}
       end
     end)
     |> case do
-      {:ok, by_slot, blocks, patched_blocks} ->
-        table_entries =
-          0..(map_size(by_slot) - 1)
-          |> Enum.map(&Map.get(by_slot, &1, empty_table_entry(&1)))
-
-        {:ok, table_entries, blocks, patched_blocks}
+      {:ok, by_slot, _by_epoch, blocks, patched_blocks} ->
+        {:ok, table_entries_from_by_slot(by_slot, capacity), blocks, patched_blocks}
 
       {:error, _reason} = error ->
         error
     end
   end
 
-  defp slot_for_epoch(by_slot, epoch_hour) do
-    case entry_for_epoch(by_slot, epoch_hour) do
-      %{block_index: slot} -> slot
-      _other -> nil
-    end
+  defp table_entries_from_by_slot(by_slot, capacity) do
+    0..(capacity - 1)
+    |> Enum.map(&Map.get(by_slot, &1, empty_table_entry(&1)))
   end
 
-  defp entry_for_epoch(by_slot, epoch_hour) do
-    Enum.find_value(by_slot, fn
-      {_slot, %{state: state, epoch_hour: ^epoch_hour} = entry}
-      when state in [@state_present, @state_deleted] ->
-        entry
+  defp put_slot_entry(by_slot, slot, entry), do: Map.put(by_slot, slot, entry)
 
-      _other ->
-        nil
-    end)
+  defp put_epoch_entry(by_epoch, %{state: state, epoch_hour: epoch_hour} = entry)
+       when state in [@state_present, @state_deleted] and is_integer(epoch_hour) and
+              epoch_hour >= 0 do
+    Map.put(by_epoch, epoch_hour, entry)
   end
 
-  defp reusable_slot(by_slot) do
+  defp put_epoch_entry(by_epoch, _entry), do: by_epoch
+
+  defp delete_epoch_entry(by_epoch, %{epoch_hour: epoch_hour})
+       when is_integer(epoch_hour) and epoch_hour >= 0 do
+    Map.delete(by_epoch, epoch_hour)
+  end
+
+  defp delete_epoch_entry(by_epoch, _entry), do: by_epoch
+
+  defp reusable_slot(%{empty_slots: empty_slots, deleted_slots: deleted_slots}, by_slot) do
+    Enum.find(empty_slots, fn slot -> reusable_slot_state?(by_slot, slot, @state_empty) end) ||
+      Enum.find(deleted_slots, fn slot -> reusable_slot_state?(by_slot, slot, @state_deleted) end) ||
+      reusable_slot_from_by_slot(by_slot)
+  end
+
+  defp reusable_slot(_layout, by_slot), do: reusable_slot_from_by_slot(by_slot)
+
+  defp reusable_slot_state?(by_slot, slot, state) do
+    match?(%{state: ^state}, Map.get(by_slot, slot))
+  end
+
+  defp reusable_slot_from_by_slot(by_slot) do
     sorted = Enum.sort_by(by_slot, fn {slot, _entry} -> slot end)
 
     Enum.find_value(sorted, fn
@@ -816,6 +881,34 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   end
 
   defp encode_header(header) do
+    {body, crc} = encode_header_body(header)
+    payload = <<body::binary, crc::unsigned-big-integer-size(32)>>
+    padding = @header_size - byte_size(payload)
+
+    if padding >= 0 do
+      payload <> :binary.copy(<<0>>, padding)
+    else
+      raise ArgumentError, "CameraIndexCidx header is larger than #{@header_size} bytes"
+    end
+  end
+
+  defp encode_patch_header_writes(header) do
+    {body, crc} = encode_header_body(header)
+    payload_bytes = byte_size(body) + 4
+
+    if payload_bytes > @header_size do
+      raise ArgumentError, "CameraIndexCidx header is larger than #{@header_size} bytes"
+    end
+
+    offset = header_offset(header.slot)
+
+    [
+      {offset, body},
+      {offset + byte_size(body), <<crc::unsigned-big-integer-size(32)>>}
+    ]
+  end
+
+  defp encode_header_body(header) do
     table = Map.fetch!(header, :table)
     table_bytes = byte_size(table)
 
@@ -843,15 +936,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
         table::binary
       >>
 
-    crc = :erlang.crc32(body)
-    payload = <<body::binary, crc::unsigned-big-integer-size(32)>>
-    padding = @header_size - byte_size(payload)
-
-    if padding >= 0 do
-      payload <> :binary.copy(<<0>>, padding)
-    else
-      raise ArgumentError, "CameraIndexCidx header is larger than #{@header_size} bytes"
-    end
+    {body, :erlang.crc32(body)}
   end
 
   defp empty_header, do: :binary.copy(<<0>>, @header_size)
@@ -1400,6 +1485,60 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     |> drop_nil_values()
   end
 
+  defp layout_from(header, table_entries) when is_map(header) and is_list(table_entries) do
+    by_slot = Map.new(table_entries, &{&1.block_index, &1})
+
+    %{
+      header: header,
+      table_entries: table_entries,
+      by_slot: by_slot,
+      by_epoch: by_epoch(table_entries),
+      empty_slots: reusable_slots(table_entries, @state_empty),
+      deleted_slots: reusable_slots(table_entries, @state_deleted)
+    }
+  end
+
+  defp by_epoch(table_entries) do
+    Enum.reduce(table_entries, %{}, fn
+      %{state: state, epoch_hour: epoch_hour} = entry, acc
+      when state in [@state_present, @state_deleted] and is_integer(epoch_hour) and
+             epoch_hour >= 0 ->
+        Map.put(acc, epoch_hour, entry)
+
+      _entry, acc ->
+        acc
+    end)
+  end
+
+  defp reusable_slots(table_entries, state) do
+    table_entries
+    |> Enum.flat_map(fn
+      %{state: ^state, block_index: slot} when is_integer(slot) -> [slot]
+      _entry -> []
+    end)
+    |> Enum.sort()
+  end
+
+  defp get_layout_cache(path) when is_binary(path) do
+    case :ets.lookup(ensure_layout_cache_table(), path) do
+      [{^path, layout}] -> {:ok, layout}
+      _other -> :miss
+    end
+  end
+
+  defp put_layout_cache(path, %{header: header, table_entries: table_entries} = layout)
+       when is_binary(path) and is_map(header) and is_list(table_entries) do
+    :ets.insert(ensure_layout_cache_table(), {path, layout})
+    metric_incr(:layout_cache_put)
+    :ok
+  end
+
+  defp invalidate_layout_cache(path) when is_binary(path) do
+    :ets.delete(ensure_layout_cache_table(), path)
+    metric_incr(:layout_cache_invalidate)
+    :ok
+  end
+
   defp normalize_hours(hours) when is_map(hours) do
     Map.new(hours, fn {hour_key, placements} ->
       {hour_key, placements |> List.wrap() |> List.first()}
@@ -1709,10 +1848,45 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     end
   end
 
+  defp layout_cache_stats(metrics_table) do
+    layout_table = ensure_layout_cache_table()
+
+    %{
+      entries: :ets.info(layout_table, :size) || 0,
+      hits: metric_value(metrics_table, :layout_cache_hit),
+      misses: metric_value(metrics_table, :layout_cache_miss),
+      puts: metric_value(metrics_table, :layout_cache_put),
+      invalidations: metric_value(metrics_table, :layout_cache_invalidate)
+    }
+  end
+
   defp ensure_metrics_table do
     case :ets.whereis(@metrics_table) do
       :undefined ->
-        :ets.new(@metrics_table, [:named_table, :public, read_concurrency: true])
+        try do
+          :ets.new(@metrics_table, [:named_table, :public, read_concurrency: true])
+        rescue
+          ArgumentError -> :ets.whereis(@metrics_table)
+        end
+
+      table ->
+        table
+    end
+  end
+
+  defp ensure_layout_cache_table do
+    case :ets.whereis(@layout_cache_table) do
+      :undefined ->
+        try do
+          :ets.new(@layout_cache_table, [
+            :named_table,
+            :public,
+            read_concurrency: true,
+            write_concurrency: true
+          ])
+        rescue
+          ArgumentError -> :ets.whereis(@layout_cache_table)
+        end
 
       table ->
         table

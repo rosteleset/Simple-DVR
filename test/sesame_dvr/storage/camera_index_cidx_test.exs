@@ -1,5 +1,5 @@
 defmodule SesameDvr.Storage.CameraIndexCidxTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Storage.CameraIndex
@@ -7,8 +7,16 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
   alias SesameDvr.Storage.CameraIndexCidx
 
   setup do
+    CameraIndexCidx.clear_layout_cache()
+    CameraIndexCidx.reset_metrics()
     CameraIndexCache.clear()
-    on_exit(fn -> CameraIndexCache.clear() end)
+
+    on_exit(fn ->
+      CameraIndexCidx.clear_layout_cache()
+      CameraIndexCidx.reset_metrics()
+      CameraIndexCache.clear()
+    end)
+
     :ok
   end
 
@@ -304,15 +312,17 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     assert stats.added_hours == 0
     assert stats.camera_summary.segment_count == 35
     assert stats.camera_index_write_bytes > 0
+    assert stats.camera_index_write_bytes < 16_384
 
     assert %{
              patch: %{count: 1},
              patchPhases: %{
-               readHeader: %{count: 1},
-               decodeTable: %{count: 1},
+               readHeader: %{count: 0},
+               decodeTable: %{count: 0},
                encode: %{count: 1},
                pwrite: %{count: 1}
              },
+             layoutCache: %{hits: 1, misses: 0},
              load: %{count: 0},
              rewrite: %{count: 0}
            } = CameraIndexCidx.stats()
