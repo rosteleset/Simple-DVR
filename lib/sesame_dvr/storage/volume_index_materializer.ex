@@ -490,16 +490,22 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
        when is_binary(volume_id) and is_list(cameras) do
     case volume_from_target(volume_id, root) || Config.storage_volume(config, volume_id) do
       %Volume{} = volume ->
-        DiskIoScheduler.run(
-          :volume_index_materializer,
-          volume,
-          fn -> do_apply_volume_candidates(volume, cameras, changes) end,
-          metrics: &disk_metrics/1
-        )
-        |> case do
-          {:ok, stats} -> {:ok, stats}
-          {:error, _reason} = error -> error
-          :error -> {:error, :volume_index_materializer_failed}
+        prepared = prepare_volume_candidates(volume, cameras, changes)
+
+        if volume_write_needed?(prepared) do
+          DiskIoScheduler.run(
+            :volume_index_materializer,
+            volume,
+            fn -> write_prepared_volume_candidates(volume, prepared) end,
+            metrics: &disk_metrics/1
+          )
+          |> case do
+            {:ok, stats} -> {:ok, stats}
+            {:error, _reason} = error -> error
+            :error -> {:error, :volume_index_materializer_failed}
+          end
+        else
+          {:ok, prepared_volume_apply_stats(prepared, 0, 0)}
         end
 
       _missing ->
@@ -512,30 +518,54 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
 
   defp volume_from_target(_volume_id, _root), do: nil
 
-  defp do_apply_volume_candidates(%Volume{} = volume, cameras, changes) do
+  defp prepare_volume_candidates(%Volume{} = volume, cameras, changes) do
     cameras = cameras |> Enum.filter(&is_binary/1) |> Enum.sort()
     load_started_ms = monotonic_ms()
     current_index = current_volume_index(volume)
 
     {camera_summaries, deleted_cameras} = volume_camera_updates(current_index, changes)
 
-    load_ms = elapsed_ms(load_started_ms)
+    %{
+      cameras: cameras,
+      current_index: current_index,
+      camera_summaries: camera_summaries,
+      deleted_cameras: deleted_cameras,
+      load_ms: elapsed_ms(load_started_ms)
+    }
+  end
 
+  defp volume_write_needed?(%{
+         camera_summaries: camera_summaries,
+         deleted_cameras: deleted_cameras
+       })
+       when is_map(camera_summaries) and is_list(deleted_cameras) do
+    map_size(camera_summaries) > 0 or deleted_cameras != []
+  end
+
+  defp write_prepared_volume_candidates(%Volume{} = volume, prepared) do
     write_started_ms = monotonic_ms()
 
     with {:ok, write_count} <-
-           apply_volume_camera_updates(volume, current_index, camera_summaries, deleted_cameras) do
-      {:ok,
-       %{
-         materialized_volumes: if(cameras == [], do: 0, else: 1),
-         materialized_cameras: length(cameras),
-         upserted_cameras: map_size(camera_summaries),
-         deleted_cameras: length(deleted_cameras),
-         volume_index_writes: write_count,
-         load_camera_last_ms: load_ms,
-         write_last_ms: elapsed_ms(write_started_ms)
-       }}
+           apply_volume_camera_updates(
+             volume,
+             prepared.current_index,
+             prepared.camera_summaries,
+             prepared.deleted_cameras
+           ) do
+      {:ok, prepared_volume_apply_stats(prepared, write_count, elapsed_ms(write_started_ms))}
     end
+  end
+
+  defp prepared_volume_apply_stats(prepared, write_count, write_ms) do
+    %{
+      materialized_volumes: if(prepared.cameras == [], do: 0, else: 1),
+      materialized_cameras: length(prepared.cameras),
+      upserted_cameras: map_size(prepared.camera_summaries),
+      deleted_cameras: length(prepared.deleted_cameras),
+      volume_index_writes: write_count,
+      load_camera_last_ms: prepared.load_ms,
+      write_last_ms: write_ms
+    }
   end
 
   defp volume_camera_changes(targets) when is_list(targets) do

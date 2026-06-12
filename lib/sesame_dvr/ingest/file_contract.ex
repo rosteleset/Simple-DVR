@@ -5,7 +5,6 @@ defmodule SesameDvr.Ingest.FileContract do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DiskFlowMetrics
-  alias SesameDvr.DiskIoScheduler
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.Storage.ArchiveStorage
@@ -254,19 +253,12 @@ defmodule SesameDvr.Ingest.FileContract do
       |> Keyword.put_new(:validate_loaded_segments, false)
 
     with {:ok, hour_index} <-
-           DiskIoScheduler.run(
-             :archive_index_hour,
-             volume,
-             fn ->
-               HourIndex.upsert_segments(
-                 target.camera,
-                 target.hour_key,
-                 target.hour_path,
-                 segment_metadata,
-                 index_opts
-               )
-             end,
-             metrics: %{files: 1, ops: length(segment_metadata)}
+           HourIndex.upsert_segments(
+             target.camera,
+             target.hour_key,
+             target.hour_path,
+             segment_metadata,
+             index_opts
            ) do
       HourIndexCache.put_latest(
         volume.id,
