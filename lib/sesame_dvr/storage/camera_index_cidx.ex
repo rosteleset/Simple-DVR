@@ -1853,11 +1853,19 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
 
     %{
       entries: :ets.info(layout_table, :size) || 0,
+      memoryBytes: table_memory_bytes(layout_table),
       hits: metric_value(metrics_table, :layout_cache_hit),
       misses: metric_value(metrics_table, :layout_cache_miss),
       puts: metric_value(metrics_table, :layout_cache_put),
       invalidations: metric_value(metrics_table, :layout_cache_invalidate)
     }
+  end
+
+  defp table_memory_bytes(table) do
+    case :ets.info(table, :memory) do
+      words when is_integer(words) -> words * :erlang.system_info(:wordsize)
+      _other -> 0
+    end
   end
 
   defp ensure_metrics_table do

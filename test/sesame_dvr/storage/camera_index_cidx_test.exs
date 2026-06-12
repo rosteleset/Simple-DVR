@@ -322,10 +322,12 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
                encode: %{count: 1},
                pwrite: %{count: 1}
              },
-             layoutCache: %{hits: 1, misses: 0},
+             layoutCache: %{hits: 1, misses: 0, memoryBytes: memory_bytes},
              load: %{count: 0},
              rewrite: %{count: 0}
            } = CameraIndexCidx.stats()
+
+    assert memory_bytes > 0
 
     CameraIndexCache.clear()
 

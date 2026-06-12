@@ -182,11 +182,19 @@ defmodule SesameDvr.Storage.HourIndexHidx do
 
     %{
       entries: :ets.info(cache_table, :size) || 0,
+      memoryBytes: table_memory_bytes(cache_table),
       hits: metric_value(metrics_table, :header_cache_hit),
       misses: metric_value(metrics_table, :header_cache_miss),
       puts: metric_value(metrics_table, :header_cache_put),
       invalidations: metric_value(metrics_table, :header_cache_invalidate)
     }
+  end
+
+  defp table_memory_bytes(table) do
+    case :ets.info(table, :memory) do
+      words when is_integer(words) -> words * :erlang.system_info(:wordsize)
+      _other -> 0
+    end
   end
 
   defp metric_ms(value) when is_integer(value), do: Float.round(value / 1_000, 3)

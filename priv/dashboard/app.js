@@ -371,9 +371,11 @@
     state.historyLoadId = loadId;
     const visibleGroups = visibleHistoryGroups();
     const groupResponses = new Map();
+    const renderPartialHistory = !state.history;
     state.historyGroupResponses = groupResponses;
 
     const dataPromise = loadHistoryGroups(visibleGroups, options, (partialData) => {
+      if (!renderPartialHistory) return;
       if (loadId !== state.historyLoadId) return;
       if (options.signal && options.signal.aborted) return;
       scheduleHistoryRender(partialData, loadId, options.signal);
@@ -2812,6 +2814,7 @@
     if (!cache) return "-";
 
     const seconds = elapsedSeconds(snapshot, previousSnapshot);
+    const memoryBytes = numberOrNull(cache.memoryBytes);
     const entries = numberOrNull(cache.entries);
     const hits = numberOrNull(cache.hits);
     const misses = numberOrNull(cache.misses);
@@ -2826,6 +2829,7 @@
     );
 
     return [
+      memoryBytes != null ? formatBytes(memoryBytes) : null,
       entries != null ? `${formatCount(entries)} entries` : null,
       hitRateText(hits, lookups),
       hits != null ? `${formatCount(hits)} hits` : null,
@@ -4607,7 +4611,8 @@
     const cssHeight = Math.max(Math.floor(rect.height || canvas.clientHeight || canvas.height || 150), 96);
     const ratio = window.devicePixelRatio || 1;
     ensureCanvasBitmapSize(canvas, cssWidth, cssHeight, ratio);
-    const ctx = canvas.getContext("2d");
+    const renderCanvas = ensureChartRenderCanvas(canvas);
+    const ctx = renderCanvas.getContext("2d");
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, cssWidth, cssHeight);
 
@@ -4622,6 +4627,7 @@
 
     if (rows.length === 0) {
       drawChartEmpty(ctx, cssWidth, cssHeight);
+      commitChartBitmap(canvas, renderCanvas);
       return;
     }
 
@@ -4664,6 +4670,7 @@
       yMax,
       options.unit
     );
+    commitChartBitmap(canvas, renderCanvas);
   }
 
   function ensureCanvasBitmapSize(canvas, cssWidth, cssHeight, ratio) {
@@ -4684,6 +4691,25 @@
     canvas.width = bitmapWidth;
     canvas.height = bitmapHeight;
     canvas._chartBitmapSize = { width: bitmapWidth, height: bitmapHeight, ratio };
+  }
+
+  function ensureChartRenderCanvas(canvas) {
+    let renderCanvas = canvas._chartRenderCanvas;
+    if (!renderCanvas) {
+      renderCanvas = document.createElement("canvas");
+      canvas._chartRenderCanvas = renderCanvas;
+    }
+
+    if (renderCanvas.width !== canvas.width) renderCanvas.width = canvas.width;
+    if (renderCanvas.height !== canvas.height) renderCanvas.height = canvas.height;
+    return renderCanvas;
+  }
+
+  function commitChartBitmap(canvas, renderCanvas) {
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(renderCanvas, 0, 0);
   }
 
   function chartRenderVisible(canvas) {
