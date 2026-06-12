@@ -175,6 +175,29 @@ defmodule SesameDvr.Storage.CameraIndexCacheTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "tracks cidx layout cache separately from full CameraIndex loads" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "camera_index_layout_cache_#{System.unique_integer([:positive])}"
+      )
+
+    volume = %Volume{id: "volume-a", root: root}
+    opts = [writer_id: "writer-a", load_writer_only: true]
+
+    assert {:ok, _index} = CameraIndex.save(volume, "cam1", %{hours: %{}}, opts)
+
+    assert %{layout: %{entries: 1, memoryBytes: layout_bytes}} = CameraIndexCache.stats()
+    assert layout_bytes > 0
+    assert CameraIndexCache.size() == 1
+
+    CameraIndexCidx.clear_layout_cache()
+    assert %{layout: %{entries: 0}} = CameraIndexCache.stats()
+    assert CameraIndexCache.size() == 1
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "tracks pending VolumeIndex camera summaries independently from CameraIndex loads" do
     volume_id = "dvr-a"
     volume_root = "/archive-a"

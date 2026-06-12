@@ -5,8 +5,9 @@ defmodule SesameDvr.Storage.CameraIndexCache do
 
   @table :sesame_dvr_storage_camera_index_cache
   @path_table :sesame_dvr_storage_camera_index_path_cache
+  @layout_table :sesame_dvr_storage_camera_index_layout_cache
   @volume_delta_table :sesame_dvr_storage_camera_index_cache_volume_delta
-  @tables [@table, @path_table, @volume_delta_table]
+  @tables [@table, @path_table, @layout_table, @volume_delta_table]
   @stats_key {__MODULE__, :stats_counters}
   @stats_counters [
     index_hit: 1,
@@ -91,6 +92,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
   def clear do
     clear_table(@table)
     clear_table(@path_table)
+    clear_table(@layout_table)
     clear_table(@volume_delta_table)
     :persistent_term.put(@stats_key, new_counters())
   end
@@ -106,6 +108,52 @@ defmodule SesameDvr.Storage.CameraIndexCache do
     case :ets.whereis(@path_table) do
       :undefined -> :ok
       _table -> ets_match_delete(@path_table, {{:_, dir_path}, :_, :_})
+    end
+  end
+
+  def clear_layout_cache do
+    clear_table(@layout_table)
+  end
+
+  def get_layout(path, opts \\ []) when is_binary(path) do
+    ttl_ms = Keyword.get(opts, :ttl_ms)
+    now_ms = System.monotonic_time(:millisecond)
+
+    case ets_lookup(ensure_table(@layout_table), path) do
+      [{^path, layout, inserted_at_ms}] when is_integer(inserted_at_ms) ->
+        if layout_expired?(now_ms, inserted_at_ms, ttl_ms) do
+          ets_delete(@layout_table, path)
+          :expired
+        else
+          {:ok, layout}
+        end
+
+      [{^path, layout}] ->
+        ets_insert(@layout_table, {path, layout, now_ms})
+        {:ok, layout}
+
+      _other ->
+        :miss
+    end
+  end
+
+  def put_layout(path, layout, opts \\ [])
+
+  def put_layout(path, %{header: header, table_entries: table_entries} = layout, opts)
+      when is_binary(path) and is_map(header) and is_list(table_entries) do
+    table = ensure_table(@layout_table)
+    now_ms = System.monotonic_time(:millisecond)
+
+    ets_insert(table, {path, layout, now_ms})
+    layout_prune(table, now_ms, opts, path)
+  end
+
+  def put_layout(_path, _layout, _opts), do: {:ok, %{expired: 0, overLimit: 0}}
+
+  def invalidate_layout(path) when is_binary(path) do
+    case :ets.whereis(@layout_table) do
+      :undefined -> :ok
+      _table -> ets_delete(@layout_table, path)
     end
   end
 
@@ -126,6 +174,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
     %{
       running:
         :ets.whereis(@table) != :undefined or :ets.whereis(@path_table) != :undefined or
+          :ets.whereis(@layout_table) != :undefined or
           :ets.whereis(@volume_delta_table) != :undefined,
       index: %{
         entries: table_size(@table),
@@ -163,6 +212,7 @@ defmodule SesameDvr.Storage.CameraIndexCache do
           storageCameraIndexCacheMaxBytes: max_bytes
         }
       },
+      layout: layout_cache_stats(),
       volumeDelta: %{
         entries: table_size(@volume_delta_table),
         memoryBytes: table_memory_bytes(@volume_delta_table),
@@ -182,6 +232,57 @@ defmodule SesameDvr.Storage.CameraIndexCache do
       }
     }
   end
+
+  def layout_cache_stats do
+    %{
+      entries: table_size(@layout_table),
+      memoryBytes: table_memory_bytes(@layout_table)
+    }
+  end
+
+  defp layout_expired?(_now_ms, _inserted_at_ms, ttl_ms)
+       when not is_integer(ttl_ms) or ttl_ms <= 0,
+       do: false
+
+  defp layout_expired?(now_ms, inserted_at_ms, ttl_ms),
+    do: now_ms - inserted_at_ms > ttl_ms
+
+  defp layout_prune(table, now_ms, opts, keep_path) do
+    expired = prune_expired_layout(table, now_ms, Keyword.get(opts, :ttl_ms))
+    over_limit = prune_layout_to_max(table, Keyword.get(opts, :max_size), keep_path)
+    {:ok, %{expired: expired, overLimit: over_limit}}
+  end
+
+  defp prune_expired_layout(table, now_ms, ttl_ms) when is_integer(ttl_ms) and ttl_ms > 0 do
+    cutoff_ms = now_ms - ttl_ms
+
+    :ets.select_delete(table, [
+      {{:"$1", :_, :"$2"}, [{:<, :"$2", cutoff_ms}], [true]}
+    ])
+  end
+
+  defp prune_expired_layout(_table, _now_ms, _ttl_ms), do: 0
+
+  defp prune_layout_to_max(table, max_size, keep_path)
+       when is_integer(max_size) and max_size > 0 do
+    size = table_size(table)
+
+    if size > max_size do
+      table
+      |> cached_keys_with_inserted_at()
+      |> Enum.reject(fn {key, _inserted_at_ms} -> key == keep_path end)
+      |> Enum.sort_by(fn {_key, inserted_at_ms} -> inserted_at_ms end)
+      |> Enum.take(size - max_size)
+      |> Enum.reduce(0, fn {key, _inserted_at_ms}, acc ->
+        ets_delete(table, key)
+        acc + 1
+      end)
+    else
+      0
+    end
+  end
+
+  defp prune_layout_to_max(_table, _max_size, _keep_path), do: 0
 
   def mark_volume_index_pending(volume_id, camera, volume_root, opts \\ [])
 

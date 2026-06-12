@@ -3,6 +3,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
 
   import Bitwise
 
+  alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.IndexWriteBudget
   alias SesameDvr.Storage.RawFileIO
@@ -35,7 +36,6 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   @block_body_bytes byte_size(@block_magic) + 2 + 1 + 1 + 8 + 8 + 8 + 8 + 8 + 4 + 8 +
                       1 + 4 + @coverage_bitmap_bytes
   @metrics_table __MODULE__.Metrics
-  @layout_cache_table __MODULE__.LayoutCache
 
   def extension, do: @extension
 
@@ -81,8 +81,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   end
 
   def clear_layout_cache do
-    true = :ets.delete_all_objects(ensure_layout_cache_table())
-    :ok
+    CameraIndexCache.clear_layout_cache()
   end
 
   def rewrite(path, index, opts \\ []) when is_binary(path) and is_map(index) do
@@ -1462,26 +1461,13 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
 
   defp get_layout_cache(path) when is_binary(path) do
     if layout_cache_enabled?() do
-      now_ms = monotonic_ms()
-      ttl_ms = layout_cache_ttl_ms()
-      table = ensure_layout_cache_table()
-
-      case :ets.lookup(table, path) do
-        [{^path, layout, cached_at_ms}] when is_integer(cached_at_ms) ->
-          if now_ms - cached_at_ms <= ttl_ms do
-            {:ok, layout}
-          else
-            :ets.delete(table, path)
-            metric_incr(:layout_cache_expired)
-            :miss
-          end
-
-        [{^path, layout}] ->
-          :ets.insert(table, {path, layout, now_ms})
-          {:ok, layout}
-
-        _other ->
+      case CameraIndexCache.get_layout(path, ttl_ms: layout_cache_ttl_ms()) do
+        :expired ->
+          metric_incr(:layout_cache_expired)
           :miss
+
+        other ->
+          other
       end
     else
       :miss
@@ -1491,14 +1477,17 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   defp put_layout_cache(path, %{header: header, table_entries: table_entries} = layout)
        when is_binary(path) and is_map(header) and is_list(table_entries) do
     if layout_cache_enabled?() do
-      now_ms = monotonic_ms()
-      table = ensure_layout_cache_table()
+      {:ok, prune_stats} =
+        CameraIndexCache.put_layout(path, layout,
+          ttl_ms: layout_cache_ttl_ms(),
+          max_size: layout_cache_max_size()
+        )
 
-      :ets.insert(table, {path, layout, now_ms})
       metric_incr(:layout_cache_put)
-      prune_layout_cache(table, now_ms, layout_cache_ttl_ms(), layout_cache_max_size(), path)
+      metric_incr_by(:layout_cache_pruned_expired, Map.get(prune_stats, :expired, 0))
+      metric_incr_by(:layout_cache_pruned_over_limit, Map.get(prune_stats, :overLimit, 0))
     else
-      :ets.delete(ensure_layout_cache_table(), path)
+      CameraIndexCache.invalidate_layout(path)
       metric_incr(:layout_cache_skipped)
     end
 
@@ -1506,7 +1495,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   end
 
   defp invalidate_layout_cache(path) when is_binary(path) do
-    :ets.delete(ensure_layout_cache_table(), path)
+    CameraIndexCache.invalidate_layout(path)
     metric_incr(:layout_cache_invalidate)
     :ok
   end
@@ -1590,68 +1579,6 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
       0
     )
   end
-
-  defp prune_layout_cache(table, now_ms, ttl_ms, max_size, keep_path) do
-    prune_expired_layout_cache(table, now_ms, ttl_ms)
-    prune_layout_cache_to_max(table, max_size, keep_path)
-    :ok
-  end
-
-  defp prune_expired_layout_cache(table, now_ms, ttl_ms) when ttl_ms > 0 do
-    cutoff_ms = now_ms - ttl_ms
-
-    pruned =
-      :ets.select_delete(table, [
-        {{:"$1", :_, :"$2"}, [{:<, :"$2", cutoff_ms}], [true]}
-      ])
-
-    if pruned > 0 do
-      metric_incr_by(:layout_cache_pruned_expired, pruned)
-    end
-  end
-
-  defp prune_expired_layout_cache(_table, _now_ms, _ttl_ms), do: :ok
-
-  defp prune_layout_cache_to_max(table, max_size, keep_path) when max_size > 0 do
-    size = :ets.info(table, :size) || 0
-
-    if size > max_size do
-      candidates =
-        :ets.foldl(
-          fn
-            {^keep_path, _layout, _cached_at_ms}, acc ->
-              acc
-
-            {path, _layout, cached_at_ms}, acc
-            when is_binary(path) and is_integer(cached_at_ms) ->
-              [{cached_at_ms, path} | acc]
-
-            {path, _layout}, acc when is_binary(path) ->
-              [{0, path} | acc]
-
-            _entry, acc ->
-              acc
-          end,
-          [],
-          table
-        )
-
-      pruned =
-        candidates
-        |> Enum.sort()
-        |> Enum.take(size - max_size)
-        |> Enum.reduce(0, fn {_cached_at_ms, path}, acc ->
-          :ets.delete(table, path)
-          acc + 1
-        end)
-
-      if pruned > 0 do
-        metric_incr_by(:layout_cache_pruned_over_limit, pruned)
-      end
-    end
-  end
-
-  defp prune_layout_cache_to_max(_table, _max_size, _keep_path), do: :ok
 
   defp coverage_bitmap_from_ranges(hour_key, ranges) when is_list(ranges) do
     with {:ok, hour_start_unix} <- hour_start_unix(hour_key) do
@@ -1908,11 +1835,11 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   end
 
   defp layout_cache_stats(metrics_table) do
-    layout_table = ensure_layout_cache_table()
+    layout_stats = CameraIndexCache.layout_cache_stats()
 
     %{
-      entries: :ets.info(layout_table, :size) || 0,
-      memoryBytes: table_memory_bytes(layout_table),
+      entries: Map.get(layout_stats, :entries, 0),
+      memoryBytes: Map.get(layout_stats, :memoryBytes, 0),
       ttlMs: layout_cache_ttl_ms(),
       maxEntries: layout_cache_max_size(),
       enabled: layout_cache_enabled?(),
@@ -1925,13 +1852,6 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
       prunedOverLimit: metric_value(metrics_table, :layout_cache_pruned_over_limit),
       invalidations: metric_value(metrics_table, :layout_cache_invalidate)
     }
-  end
-
-  defp table_memory_bytes(table) do
-    case :ets.info(table, :memory) do
-      words when is_integer(words) -> words * :erlang.system_info(:wordsize)
-      _other -> 0
-    end
   end
 
   defp ensure_metrics_table do
@@ -1948,26 +1868,6 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     end
   end
 
-  defp ensure_layout_cache_table do
-    case :ets.whereis(@layout_cache_table) do
-      :undefined ->
-        try do
-          :ets.new(@layout_cache_table, [
-            :named_table,
-            :public,
-            read_concurrency: true,
-            write_concurrency: true
-          ])
-        rescue
-          ArgumentError -> :ets.whereis(@layout_cache_table)
-        end
-
-      table ->
-        table
-    end
-  end
-
   defp elapsed_us(started_us), do: max(System.monotonic_time(:microsecond) - started_us, 0)
-  defp monotonic_ms, do: System.monotonic_time(:millisecond)
   defp us_to_ms(us) when is_integer(us), do: div(us, 1_000)
 end

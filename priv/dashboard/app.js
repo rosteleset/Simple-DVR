@@ -2857,6 +2857,93 @@
     ].filter(Boolean).join(" · ") || "-";
   }
 
+  function cameraIndexLayoutCacheText(
+    layoutCache,
+    previousLayoutCache,
+    cidxCache,
+    previousCidxCache,
+    snapshot,
+    previousSnapshot
+  ) {
+    const merged = {
+      ...(cidxCache || {}),
+      ...(layoutCache || {})
+    };
+    const previousMerged = {
+      ...(previousCidxCache || {}),
+      ...(previousLayoutCache || {})
+    };
+    const text = indexWriterCacheText(merged, previousMerged, snapshot, previousSnapshot);
+    const hasLayoutStats =
+      numberOrNull(layoutCache && layoutCache.entries) != null ||
+      numberOrNull(layoutCache && layoutCache.memoryBytes) != null;
+    const hasCidxCounters =
+      numberOrNull(cidxCache && cidxCache.hits) != null ||
+      numberOrNull(cidxCache && cidxCache.misses) != null ||
+      numberOrNull(cidxCache && cidxCache.puts) != null ||
+      numberOrNull(cidxCache && cidxCache.invalidations) != null;
+
+    return [
+      text,
+      hasLayoutStats ? "storage CameraIndexCache" : null,
+      hasCidxCounters ? "counters CIDX" : null
+    ].filter((part) => part && part !== "-").join(" · ") || "-";
+  }
+
+  function cameraIndexPendingMaterializationText(
+    pendingCache,
+    previousPendingCache,
+    queue,
+    previousQueue,
+    snapshot,
+    previousSnapshot
+  ) {
+    if (!queue) return "-";
+    if (queue.running === false) return "not running";
+
+    const seconds = elapsedSeconds(snapshot, previousSnapshot);
+    const pendingCacheText = cacheStatsText(
+      pendingCache || {},
+      previousPendingCache || {},
+      snapshot,
+      previousSnapshot
+    );
+    const materializedRate = cacheCounterRate(
+      queue.materializedCameras,
+      previousQueue && previousQueue.materializedCameras,
+      seconds
+    );
+    const hoursRate = cacheCounterRate(
+      queue.upsertedHours,
+      previousQueue && previousQueue.upsertedHours,
+      seconds
+    );
+
+    return [
+      pendingCacheText && pendingCacheText !== "-" ? `cache ${pendingCacheText}` : null,
+      `${formatCount(queue.pending)} pending`,
+      `${formatCount(queue.pendingCameras)} cameras`,
+      queue.pendingUpserts != null ? `upserts ${formatCount(queue.pendingUpserts)}` : null,
+      queue.pendingDeletes != null ? `deletes ${formatCount(queue.pendingDeletes)}` : null,
+      queue.deltaHourSnapshots != null ? `snapshots ${formatCount(queue.deltaHourSnapshots)}` : null,
+      queue.missingHourSummaries != null ? `missing summaries ${formatCount(queue.missingHourSummaries)}` : null,
+      queue.activeWorkers != null && queue.maxWorkers != null
+        ? `workers ${formatCount(queue.activeWorkers)} / ${formatCount(queue.maxWorkers)}`
+        : null,
+      queue.oldestPendingAgeMs != null ? `oldest ${formatMs(queue.oldestPendingAgeMs)}` : null,
+      queue.lastLagMs != null ? `lag ${formatMs(queue.lastLagMs)}` : null,
+      queue.lastSliceSize != null && queue.maxCamerasPerSlice != null
+        ? `slice ${formatCount(queue.lastSliceSize)} / ${formatCount(queue.maxCamerasPerSlice)}`
+        : null,
+      queue.lastSliceRemaining != null ? `remaining ${formatCount(queue.lastSliceRemaining)}` : null,
+      `${formatCount(queue.materializedCameras)} materialized`,
+      materializedRate != null ? `materialize ${formatOpsRate(materializedRate)}` : null,
+      `${formatCount(queue.upsertedHours)} hours`,
+      hoursRate != null ? `hours ${formatOpsRate(hoursRate)}` : null,
+      `${formatCount(queue.failures)} failures`
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
   function recordingStatusCacheText(cache) {
     if (!cache) return "-";
     if (cache.running === false) return "not running";
@@ -2961,6 +3048,13 @@
     const previousHourIndexHidx = (previousSnapshot && previousSnapshot.hourIndexHidx) || {};
     const cameraIndexCidx = (snapshot && snapshot.cameraIndexCidx) || {};
     const previousCameraIndexCidx = (previousSnapshot && previousSnapshot.cameraIndexCidx) || {};
+    const cameraMaterializer =
+      (snapshot && snapshot.retention && snapshot.retention.cameraIndexMaterializer) || {};
+    const previousCameraMaterializer =
+      (previousSnapshot &&
+        previousSnapshot.retention &&
+        previousSnapshot.retention.cameraIndexMaterializer) ||
+      {};
 
     return [
       [
@@ -3012,10 +3106,6 @@
         cacheStatsText(hourIndex.full || {}, previousHourIndex.full || {}, snapshot, previousSnapshot)
       ],
       [
-        "HourIndex materializer delta",
-        cacheStatsText(hourIndex.delta || {}, previousHourIndex.delta || {}, snapshot, previousSnapshot)
-      ],
-      [
         "HIDX header writer cache",
         indexWriterCacheText(
           hourIndexHidx.headerCache || {},
@@ -3025,16 +3115,10 @@
         )
       ],
       [
-        "CameraIndex cache",
-        cacheStatsText(cameraIndex.index || {}, previousCameraIndex.index || {}, snapshot, previousSnapshot)
-      ],
-      [
-        "CameraIndex path cache",
-        cacheStatsText(cameraIndex.paths || {}, previousCameraIndex.paths || {}, snapshot, previousSnapshot)
-      ],
-      [
-        "CIDX layout writer cache",
-        indexWriterCacheText(
+        "CameraIndex layout",
+        cameraIndexLayoutCacheText(
+          cameraIndex.layout || {},
+          previousCameraIndex.layout || {},
           cameraIndexCidx.layoutCache || {},
           previousCameraIndexCidx.layoutCache || {},
           snapshot,
@@ -3042,7 +3126,26 @@
         )
       ],
       [
-        "Volume materializer delta",
+        "CameraIndex pending/materialization",
+        cameraIndexPendingMaterializationText(
+          hourIndex.delta || {},
+          previousHourIndex.delta || {},
+          cameraMaterializer,
+          previousCameraMaterializer,
+          snapshot,
+          previousSnapshot
+        )
+      ],
+      [
+        "CameraIndex index",
+        cacheStatsText(cameraIndex.index || {}, previousCameraIndex.index || {}, snapshot, previousSnapshot)
+      ],
+      [
+        "CameraIndex paths",
+        cacheStatsText(cameraIndex.paths || {}, previousCameraIndex.paths || {}, snapshot, previousSnapshot)
+      ],
+      [
+        "CameraIndex volumeDelta",
         cacheStatsText(
           cameraIndex.volumeDelta || {},
           previousCameraIndex.volumeDelta || {},
