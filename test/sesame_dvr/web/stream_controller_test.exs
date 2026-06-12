@@ -152,6 +152,41 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert name == camera.name
   end
 
+  test "lists streams when sharded segment index has no camera state", %{camera: camera} do
+    old_process_model = Application.get_env(:sesame_dvr, :segment_index_process_model)
+    old_shards = Application.get_env(:sesame_dvr, :segment_index_shards)
+
+    Application.put_env(:sesame_dvr, :segment_index_process_model, :sharded)
+    Application.put_env(:sesame_dvr, :segment_index_shards, 1)
+
+    start_supervised!(SesameDvr.DVR.SegmentIndexStateStore)
+    start_supervised!({SesameDvr.DVR.SegmentIndexShard, shard_count: 1})
+
+    on_exit(fn ->
+      restore_app_env(:segment_index_process_model, old_process_model)
+      restore_app_env(:segment_index_shards, old_shards)
+    end)
+
+    conn = conn(:get, "/api/streams") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "streams" => [
+               %{
+                 "name" => name,
+                 "archiveStatus" => %{
+                   "latestUnix" => nil,
+                   "latestVolumeId" => nil,
+                   "latestRelative" => nil
+                 }
+               }
+             ]
+           } = Jason.decode!(conn.resp_body)
+
+    assert name == camera.name
+  end
+
   test "uploads static JPEG source into DVR root", %{camera: camera} do
     jpeg = <<0xFF, 0xD8, 0xFF, 0xD9>>
 

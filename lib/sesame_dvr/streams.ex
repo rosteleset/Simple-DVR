@@ -1391,23 +1391,35 @@ defmodule SesameDvr.Streams do
   end
 
   defp latest_archive_entry(_config, camera_name) do
-    SegmentIndex.latest_entry(camera_name)
+    camera_name
+    |> SegmentIndex.latest_entry()
+    |> normalize_latest_entry()
   catch
     :exit, _reason -> nil
   end
 
   defp hot_latest_archive_entry(camera_name, timeout_ms \\ 500) do
-    SegmentIndex.hot_latest_entry(camera_name, timeout_ms)
+    camera_name
+    |> SegmentIndex.hot_latest_entry(timeout_ms)
+    |> normalize_latest_entry()
   catch
     :exit, _reason -> nil
   end
 
-  defp newer_latest_entry(nil, entry), do: entry
-  defp newer_latest_entry(entry, nil), do: entry
-
   defp newer_latest_entry(left, right) do
-    if latest_entry_sort_key(right) > latest_entry_sort_key(left), do: right, else: left
+    left = normalize_latest_entry(left)
+    right = normalize_latest_entry(right)
+
+    cond do
+      is_nil(left) -> right
+      is_nil(right) -> left
+      latest_entry_sort_key(right) > latest_entry_sort_key(left) -> right
+      true -> left
+    end
   end
+
+  defp normalize_latest_entry(%{} = entry), do: entry
+  defp normalize_latest_entry(_entry), do: nil
 
   defp latest_entry_sort_key(%{unix_ms: unix_ms}) when is_integer(unix_ms), do: unix_ms
   defp latest_entry_sort_key(%{unix: unix}) when is_integer(unix), do: unix * 1_000
