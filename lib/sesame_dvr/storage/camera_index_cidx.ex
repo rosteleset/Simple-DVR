@@ -1134,11 +1134,10 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
 
     crc = :erlang.crc32(body)
     payload = <<body::binary, crc::unsigned-big-integer-size(32)>>
-    event_summary_payload = encode_block_event_summary(Map.get(block, :event_summary))
-    padding = @block_size - byte_size(payload) - byte_size(event_summary_payload)
+    padding = @block_size - byte_size(payload)
 
     if padding >= 0 do
-      payload <> event_summary_payload <> :binary.copy(<<0>>, padding)
+      payload <> :binary.copy(<<0>>, padding)
     else
       raise ArgumentError, "CameraIndexCidx block is larger than #{@block_size} bytes"
     end
@@ -1205,20 +1204,6 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
 
   defp decode_block_payload(_block), do: :error
 
-  defp encode_block_event_summary(nil), do: <<>>
-
-  defp encode_block_event_summary(event_summary) when is_map(event_summary) do
-    payload = :erlang.term_to_binary(normalize_event_summary(event_summary))
-
-    <<
-      @block_event_summary_magic::binary,
-      byte_size(payload)::unsigned-big-integer-size(32),
-      payload::binary
-    >>
-  end
-
-  defp encode_block_event_summary(_event_summary), do: <<>>
-
   defp decode_block_event_summary(<<
          @block_event_summary_magic::binary,
          size::unsigned-big-integer-size(32),
@@ -1236,51 +1221,6 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   end
 
   defp decode_block_event_summary(_padding), do: nil
-
-  defp event_summary_from_hour_index(%{summary: %{event_ranges: ranges}} = hour_index)
-       when is_list(ranges) do
-    ranges
-    |> normalize_event_ranges()
-    |> event_summary_from_ranges(hour_index)
-  end
-
-  defp event_summary_from_hour_index(%{summary: %{"event_ranges" => ranges}} = hour_index)
-       when is_list(ranges) do
-    ranges
-    |> normalize_event_ranges()
-    |> event_summary_from_ranges(hour_index)
-  end
-
-  defp event_summary_from_hour_index(_hour_index), do: nil
-
-  defp event_summary_from_ranges([], _hour_index), do: nil
-
-  defp event_summary_from_ranges(ranges, hour_index) do
-    %{
-      count: length(ranges),
-      from_unix_ms: ranges |> Enum.map(& &1.from_unix_ms) |> Enum.min(),
-      to_unix_ms: ranges |> Enum.map(& &1.to_unix_ms) |> Enum.max(),
-      duration_ms: Enum.reduce(ranges, 0, &(&2 + max(&1.to_unix_ms - &1.from_unix_ms, 0))),
-      bytes: get_in(hour_index, [:summary, :bytes]) || 0
-    }
-  end
-
-  defp normalize_event_ranges(ranges) when is_list(ranges) do
-    Enum.flat_map(ranges, fn
-      %{from_unix_ms: from_ms, to_unix_ms: to_ms}
-      when is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms ->
-        [%{from_unix_ms: from_ms, to_unix_ms: to_ms}]
-
-      %{"fromUnixMs" => from_ms, "toUnixMs" => to_ms}
-      when is_integer(from_ms) and is_integer(to_ms) and to_ms > from_ms ->
-        [%{from_unix_ms: from_ms, to_unix_ms: to_ms}]
-
-      _other ->
-        []
-    end)
-  end
-
-  defp normalize_event_ranges(_ranges), do: []
 
   defp normalize_event_summary(%{
          count: count,
@@ -1316,7 +1256,6 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
         integer_value(Map.get(placement, :segment_count) || Map.get(summary, :count), 0),
       bytes: integer_value(Map.get(placement, :bytes) || Map.get(summary, :bytes), 0),
       retention_pending: Map.get(placement, :retention_pending) == true,
-      event_summary: normalize_event_summary(Map.get(placement, :event_summary)),
       coverage_bitmap: coverage_bitmap_from_ranges(hour_key, Map.get(summary, :ranges, []))
     }
   end
@@ -1333,7 +1272,6 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
       segment_count: integer_value(map_value(summary, :count), 0),
       bytes: integer_value(map_value(summary, :bytes), 0),
       retention_pending: map_value(hour_index, :retention_pending) == true,
-      event_summary: event_summary_from_hour_index(hour_index),
       coverage_bitmap: coverage_bitmap_from_ranges(hour_key, map_value(summary, :ranges) || [])
     }
   end

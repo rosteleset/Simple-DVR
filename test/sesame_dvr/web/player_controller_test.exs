@@ -28,15 +28,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     motion_ranges_dir = Path.join(System.tmp_dir!(), "sms_player_motion_ranges_#{unique}")
     old_motion_ranges_dir = Application.get_env(:sesame_dvr, :motion_event_ranges_dir)
 
-    old_legacy_fallback =
-      Application.get_env(:sesame_dvr, :motion_timeline_legacy_event_store_fallback)
-
-    old_legacy_fallback_env =
-      System.get_env("SESAME_DVR_MOTION_TIMELINE_LEGACY_EVENT_STORE_FALLBACK")
-
     Application.put_env(:sesame_dvr, :motion_event_ranges_dir, motion_ranges_dir)
-    Application.delete_env(:sesame_dvr, :motion_timeline_legacy_event_store_fallback)
-    System.delete_env("SESAME_DVR_MOTION_TIMELINE_LEGACY_EVENT_STORE_FALLBACK")
     MotionEventRangeStore.reset_metrics!()
 
     :sys.replace_state(Store, fn _old_state -> config end)
@@ -47,25 +39,6 @@ defmodule SesameDvr.Web.PlayerControllerTest do
         Application.delete_env(:sesame_dvr, :motion_event_ranges_dir)
       else
         Application.put_env(:sesame_dvr, :motion_event_ranges_dir, old_motion_ranges_dir)
-      end
-
-      if is_nil(old_legacy_fallback) do
-        Application.delete_env(:sesame_dvr, :motion_timeline_legacy_event_store_fallback)
-      else
-        Application.put_env(
-          :sesame_dvr,
-          :motion_timeline_legacy_event_store_fallback,
-          old_legacy_fallback
-        )
-      end
-
-      if is_nil(old_legacy_fallback_env) do
-        System.delete_env("SESAME_DVR_MOTION_TIMELINE_LEGACY_EVENT_STORE_FALLBACK")
-      else
-        System.put_env(
-          "SESAME_DVR_MOTION_TIMELINE_LEGACY_EVENT_STORE_FALLBACK",
-          old_legacy_fallback_env
-        )
       end
 
       File.rm_rf(motion_ranges_dir)

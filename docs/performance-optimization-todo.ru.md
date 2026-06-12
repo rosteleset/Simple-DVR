@@ -702,7 +702,7 @@ systemctl is-active irqbalance
   9. [x] Добавить UI-кнопку bounded rebuild после синхронизации ONVIF/Settings
      frontend: ONVIF toolbar вызывает
      `POST /api/onvif/events/motion-ranges/rebuild` с bounded лимитами.
-  10. [ ] Удалить materialization `event_summary` из `CameraIndex` write path,
+  10. [x] Удалить materialization `event_summary` из `CameraIndex` write path,
      когда legacy fallback перестанет быть нужен.
 - `P2`: сделать `FFmpegRunner` health-check interval конфигурируемым и
   протестировать `30s` вместо `10s` на large runtime. Более правильный вариант:

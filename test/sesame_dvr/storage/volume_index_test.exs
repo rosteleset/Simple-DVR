@@ -122,7 +122,7 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
     end)
   end
 
-  test "camera index placements include event archive summary from hour index" do
+  test "camera index rebuild does not materialize legacy event archive summary" do
     root = tmp_dir()
     volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
     camera = "cam1"
@@ -149,17 +149,7 @@ defmodule SesameDvr.Storage.VolumeIndexTest do
     assert {:ok, _camera_index} = CameraIndex.rebuild(volume, camera)
     assert {:ok, %{hours: %{^hour_key => [placement]}}} = CameraIndex.load(volume, camera)
 
-    assert %{
-             count: 1,
-             from_unix_ms: event_from_ms,
-             to_unix_ms: event_to_ms,
-             duration_ms: 4_000,
-             bytes: bytes
-           } = placement.event_summary
-
-    assert event_from_ms == first_ms + 1_000
-    assert event_to_ms == first_ms + 5_000
-    assert bytes > 0
+    refute Map.has_key?(placement, :event_summary)
 
     on_exit(fn ->
       CameraIndexCache.clear()

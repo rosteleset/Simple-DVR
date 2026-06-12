@@ -379,22 +379,11 @@ defmodule SesameDvr.Onvif do
   defp motion_timeline_intervals(_camera_name, [], _from, _to), do: []
 
   defp motion_timeline_intervals(camera_name, devices, from, to) do
-    ranges = MotionEventRangeStore.ranges(camera_name, from * 1_000, to * 1_000)
+    primary_device = List.first(devices)
 
-    cond do
-      ranges != [] ->
-        primary_device = List.first(devices)
-
-        Enum.map(ranges, fn range ->
-          motion_timeline_range_interval(range, primary_device)
-        end)
-
-      motion_timeline_legacy_event_store_fallback?() ->
-        Enum.flat_map(devices, &motion_timeline_device_intervals(&1, from, to))
-
-      true ->
-        []
-    end
+    camera_name
+    |> MotionEventRangeStore.ranges(from * 1_000, to * 1_000)
+    |> Enum.map(fn range -> motion_timeline_range_interval(range, primary_device) end)
   end
 
   defp motion_timeline_range_interval(
@@ -411,70 +400,6 @@ defmodule SesameDvr.Onvif do
       to: end_unix,
       duration: end_unix - start_unix
     }
-  end
-
-  defp motion_timeline_legacy_event_store_fallback? do
-    Application.get_env(:sesame_dvr, :motion_timeline_legacy_event_store_fallback, false) == true ||
-      motion_timeline_legacy_event_store_fallback_env?()
-  end
-
-  defp motion_timeline_legacy_event_store_fallback_env? do
-    System.get_env("SESAME_DVR_MOTION_TIMELINE_LEGACY_EVENT_STORE_FALLBACK") in [
-      "1",
-      "true",
-      "TRUE",
-      "yes",
-      "YES"
-    ]
-  end
-
-  defp motion_timeline_device_intervals(%OnvifDevice{} = device, from, to) do
-    points =
-      device.id
-      |> EventStore.list(%{
-        "events" => "false",
-        "timeline" => "true",
-        "timelineCarry" => "true",
-        "timelineFrom" => from * 1_000,
-        "timelineTo" => to * 1_000
-      })
-      |> motion_timeline_events()
-      |> Enum.flat_map(&motion_timeline_event_point/1)
-      |> Enum.filter(&(&1.unix <= to))
-      |> Enum.sort_by(& &1.unix)
-
-    {intervals, cursor, available, motion} =
-      Enum.reduce(points, {[], from, true, nil}, fn point,
-                                                    {intervals, cursor, available, motion} ->
-        if point.unix < from do
-          {available, motion} = motion_state_after_event(point, available, motion)
-          {intervals, cursor, available, motion}
-        else
-          event_unix = clamp(point.unix, from, to)
-
-          intervals =
-            append_motion_timeline_interval(
-              intervals,
-              device,
-              motion_timeline_state(available, motion),
-              cursor,
-              event_unix
-            )
-
-          {available, motion} = motion_state_after_event(point, available, motion)
-          {intervals, event_unix, available, motion}
-        end
-      end)
-
-    intervals
-    |> append_motion_timeline_interval(
-      device,
-      motion_timeline_state(available, motion),
-      cursor,
-      to
-    )
-    |> Enum.reverse()
-    |> merge_motion_timeline_intervals()
   end
 
   defp agent_event_devices(camera_name) do
@@ -510,80 +435,6 @@ defmodule SesameDvr.Onvif do
        do: agent_id != "" and agent_camera_id != ""
 
   defp agent_event_camera?(_camera, _camera_name), do: false
-
-  defp motion_timeline_events(response) when is_map(response) do
-    Map.get(response, :timelineEvents) || Map.get(response, "timelineEvents") || []
-  end
-
-  defp motion_timeline_events(_response), do: []
-
-  defp motion_timeline_event_point(event) when is_map(event) do
-    case motion_event_unix_seconds(event) do
-      nil ->
-        []
-
-      unix ->
-        [
-          %{
-            unix: unix,
-            operation: motion_event_string(event, :operation),
-            motion: motion_event_bool(event, :motion),
-            motion_transition: motion_event_transition(event)
-          }
-        ]
-    end
-  end
-
-  defp motion_timeline_event_point(_event), do: []
-
-  defp motion_state_after_event(%{operation: "collector_connection_lost"}, _available, _motion),
-    do: {false, nil}
-
-  defp motion_state_after_event(
-         %{operation: "collector_connection_restored"},
-         _available,
-         _motion
-       ),
-       do: {true, false}
-
-  defp motion_state_after_event(%{motion_transition: %{to: to}}, _available, _previous_motion)
-       when is_boolean(to),
-       do: {true, to}
-
-  defp motion_state_after_event(%{operation: "Initialized"}, available, motion),
-    do: {available, motion}
-
-  defp motion_state_after_event(%{motion: motion}, _available, _previous_motion)
-       when is_boolean(motion),
-       do: {true, motion}
-
-  defp motion_state_after_event(_point, available, motion), do: {available, motion}
-
-  defp motion_timeline_state(false, _motion), do: :unavailable
-  defp motion_timeline_state(true, true), do: :motion
-  defp motion_timeline_state(true, false), do: :idle
-  defp motion_timeline_state(_available, _motion), do: nil
-
-  defp append_motion_timeline_interval(intervals, _device, nil, _from, _to), do: intervals
-
-  defp append_motion_timeline_interval(intervals, _device, _state, from, to) when to <= from,
-    do: intervals
-
-  defp append_motion_timeline_interval(intervals, %OnvifDevice{} = device, state, from, to) do
-    start_unix = trunc(from)
-    end_unix = trunc(to)
-
-    [
-      %{
-        deviceId: device.id,
-        state: Atom.to_string(state),
-        from: start_unix,
-        to: end_unix,
-        duration: end_unix - start_unix
-      }
-      | intervals
-    ]
-  end
 
   defp merge_motion_timeline_intervals(intervals) do
     intervals
@@ -712,54 +563,6 @@ defmodule SesameDvr.Onvif do
     device.name || List.first(device.source_streams || []) || device.host || device.id
   end
 
-  defp motion_event_unix_seconds(event) do
-    motion_unix_second_param(
-      motion_event_value(event, :unixMs) ||
-        motion_event_value(event, :eventTime) ||
-        motion_event_value(event, :receivedAt)
-    )
-  end
-
-  defp motion_event_string(event, key) do
-    case motion_event_value(event, key) do
-      value when is_binary(value) -> value
-      value when is_atom(value) -> Atom.to_string(value)
-      _other -> nil
-    end
-  end
-
-  defp motion_event_bool(event, key) do
-    case motion_event_value(event, key) do
-      value when is_boolean(value) -> value
-      "true" -> true
-      "false" -> false
-      _other -> nil
-    end
-  end
-
-  defp motion_event_transition(event) do
-    case motion_event_value(event, :motionTransition) do
-      %{} = transition ->
-        case motion_event_bool(transition, :to) do
-          to when is_boolean(to) -> %{to: to}
-          _other -> nil
-        end
-
-      _other ->
-        nil
-    end
-  end
-
-  defp motion_event_value(event, key) do
-    string_key = Atom.to_string(key)
-
-    cond do
-      Map.has_key?(event, key) -> Map.get(event, key)
-      Map.has_key?(event, string_key) -> Map.get(event, string_key)
-      true -> nil
-    end
-  end
-
   defp motion_unix_second_param(nil), do: nil
 
   defp motion_unix_second_param(value) when is_integer(value),
@@ -792,8 +595,6 @@ defmodule SesameDvr.Onvif do
   defp normalize_motion_unix_seconds(value), do: value
 
   defp ceil_unix_second(unix_ms), do: div(unix_ms + 999, 1_000)
-
-  defp clamp(value, min, max), do: value |> max(min) |> min(max)
 
   def check_device(id, opts \\ []) when is_binary(id) do
     with {:ok, device} <- fetch_device(id) do
