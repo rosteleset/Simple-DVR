@@ -274,7 +274,9 @@ defmodule SesameDvr.Retention.CleanerTest do
     end)
   end
 
-  test "ignores indexed event ranges without legacy fallback", %{dvr_root: dvr_root} do
+  test "deletes expired event archive segments without camera motion ranges", %{
+    dvr_root: dvr_root
+  } do
     with_license_features(["event_archive_retention"])
 
     volume = %Volume{id: "archive-events", root: Path.join(dvr_root, "volume-events")}
@@ -302,32 +304,6 @@ defmodule SesameDvr.Retention.CleanerTest do
       write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:29:00Z])
 
     retained = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:31:00Z])
-
-    assert {:ok, _index} = VolumeIndex.rebuild(volume)
-
-    hour_path = Path.dirname(expired_event)
-    event_ms = DateTime.to_unix(~U[2026-04-27 09:29:00Z], :millisecond)
-
-    assert {:ok, _index} =
-             HourIndex.upsert_event_range(
-               camera.name,
-               "2026/04/27/09",
-               hour_path,
-               %{
-                 from_unix_ms: DateTime.to_unix(~U[2026-04-27 09:25:00Z], :millisecond),
-                 to_unix_ms: DateTime.to_unix(~U[2026-04-27 09:26:00Z], :millisecond)
-               },
-               hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
-             )
-
-    assert {:ok, _index} =
-             HourIndex.upsert_event_range(
-               camera.name,
-               "2026/04/27/09",
-               hour_path,
-               %{from_unix_ms: event_ms, to_unix_ms: event_ms + 1_000},
-               hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
-             )
 
     assert {:ok, _index} = CameraIndex.rebuild(volume, camera.name)
     assert {:ok, _index} = VolumeIndex.rebuild(volume)

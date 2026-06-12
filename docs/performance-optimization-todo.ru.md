@@ -704,6 +704,9 @@ systemctl is-active irqbalance
      `POST /api/onvif/events/motion-ranges/rebuild` с bounded лимитами.
   10. [x] Удалить materialization `event_summary` из `CameraIndex` write path,
      когда legacy fallback перестанет быть нужен.
+  11. [x] Удалить legacy `HourIndex.upsert_event_range/5` и перестать
+      сохранять `summary.event_ranges` в новые `.hidx`; старые `.hidx` с этим
+      payload читаются, но ranges отбрасываются.
 - `P2`: сделать `FFmpegRunner` health-check interval конфигурируемым и
   протестировать `30s` вместо `10s` на large runtime. Более правильный вариант:
   научить Rust NIF thread отправлять BEAM-сообщение при exit/failure, чтобы
