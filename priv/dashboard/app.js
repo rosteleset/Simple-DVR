@@ -1177,6 +1177,7 @@
     const cameraMaterializer = retention.cameraIndexMaterializer || {};
     const volumeMaterializer = retention.volumeIndexMaterializer || {};
     const recordingStatusCache = retention.recordingStatusCache || {};
+    const hourIndexHidx = snapshot.hourIndexHidx || {};
     const cameraIndexCidx = snapshot.cameraIndexCidx || {};
     const catalogCache = retention.catalogCache || {};
     const caches = normalizedCacheStats(snapshot, retention, catalogCache, recordingStatusCache);
@@ -1227,6 +1228,7 @@
           ["Camera materializer", retentionCameraMaterializerText(cameraMaterializer)],
           ["Camera materializer flush", retentionIndexFlushText(cameraMaterializer)],
           ["Camera materializer phases", retentionCameraMaterializerPhaseText(cameraMaterializer)],
+          ["HourIndex hidx", hourIndexHidxText(hourIndexHidx)],
           ["CameraIndex cidx", cameraIndexCidxText(cameraIndexCidx)],
           ["Volume materializer", retentionVolumeMaterializerText(volumeMaterializer)],
           ["Volume materializer flush", retentionIndexFlushText(volumeMaterializer)],
@@ -2737,6 +2739,21 @@
     ].filter(Boolean).join(" · ") || "-";
   }
 
+  function hourIndexHidxText(stats) {
+    if (!stats) return "-";
+    if (stats.status) return stats.status;
+
+    return [
+      cameraIndexCidxOpText("append", stats.append),
+      cameraIndexCidxOpText("header patch", stats.headerPatch),
+      cameraIndexCidxOpText("rewrite", stats.rewrite),
+      cameraIndexCidxOpText("replay", stats.replay),
+      cameraIndexCidxOpText("summary header", stats.loadSummaryHeader),
+      stats.fallbackRewriteCount != null ? `fallback rewrites ${formatCount(stats.fallbackRewriteCount)}` : null,
+      stats.corruptTailRecoveries != null ? `corrupt tail recoveries ${formatCount(stats.corruptTailRecoveries)}` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
   function cameraIndexCidxText(stats) {
     if (!stats) return "-";
     if (stats.status) return stats.status;
@@ -2789,6 +2806,35 @@
       op.avgMs != null ? `avg ${formatMs(op.avgMs)}` : null,
       op.maxMs != null ? `max ${formatMs(op.maxMs)}` : null
     ].filter(Boolean).join(" ");
+  }
+
+  function indexWriterCacheText(cache, previousCache, snapshot, previousSnapshot) {
+    if (!cache) return "-";
+
+    const seconds = elapsedSeconds(snapshot, previousSnapshot);
+    const entries = numberOrNull(cache.entries);
+    const hits = numberOrNull(cache.hits);
+    const misses = numberOrNull(cache.misses);
+    const puts = numberOrNull(cache.puts);
+    const invalidations = numberOrNull(cache.invalidations);
+    const lookups = sumNumbers([hits, misses]);
+    const putRate = cacheCounterRate(cache.puts, previousCache && previousCache.puts, seconds);
+    const invalidationRate = cacheCounterRate(
+      cache.invalidations,
+      previousCache && previousCache.invalidations,
+      seconds
+    );
+
+    return [
+      entries != null ? `${formatCount(entries)} entries` : null,
+      hitRateText(hits, lookups),
+      hits != null ? `${formatCount(hits)} hits` : null,
+      misses != null ? `${formatCount(misses)} misses` : null,
+      puts != null ? `${formatCount(puts)} puts` : null,
+      invalidations != null ? `${formatCount(invalidations)} invalidations` : null,
+      putRate != null ? `put ${formatOpsRate(putRate)}` : null,
+      invalidationRate != null ? `invalidate ${formatOpsRate(invalidationRate)}` : null
+    ].filter(Boolean).join(" · ") || "-";
   }
 
   function recordingStatusCacheText(cache) {
@@ -2888,6 +2934,10 @@
     const previousCameraIndex = (previousCaches && previousCaches.cameraIndex) || {};
     const recordingStatus = caches.recordingStatus || {};
     const previousRecordingStatus = (previousCaches && previousCaches.recordingStatus) || {};
+    const hourIndexHidx = (snapshot && snapshot.hourIndexHidx) || {};
+    const previousHourIndexHidx = (previousSnapshot && previousSnapshot.hourIndexHidx) || {};
+    const cameraIndexCidx = (snapshot && snapshot.cameraIndexCidx) || {};
+    const previousCameraIndexCidx = (previousSnapshot && previousSnapshot.cameraIndexCidx) || {};
 
     return [
       [
@@ -2943,12 +2993,30 @@
         cacheStatsText(hourIndex.delta || {}, previousHourIndex.delta || {}, snapshot, previousSnapshot)
       ],
       [
+        "HIDX header writer cache",
+        indexWriterCacheText(
+          hourIndexHidx.headerCache || {},
+          previousHourIndexHidx.headerCache || {},
+          snapshot,
+          previousSnapshot
+        )
+      ],
+      [
         "CameraIndex cache",
         cacheStatsText(cameraIndex.index || {}, previousCameraIndex.index || {}, snapshot, previousSnapshot)
       ],
       [
         "CameraIndex path cache",
         cacheStatsText(cameraIndex.paths || {}, previousCameraIndex.paths || {}, snapshot, previousSnapshot)
+      ],
+      [
+        "CIDX layout writer cache",
+        indexWriterCacheText(
+          cameraIndexCidx.layoutCache || {},
+          previousCameraIndexCidx.layoutCache || {},
+          snapshot,
+          previousSnapshot
+        )
       ],
       [
         "Volume materializer delta",
