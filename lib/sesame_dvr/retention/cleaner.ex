@@ -3345,7 +3345,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
       {:summary, summary} ->
         if retention_catalog_summary_needs_cleanup?(summary, cutoff_ms) do
-          {:exact, retention_catalog_summary_cleanup_hour_keys(summary, cutoff_ms)}
+          :exact
         else
           retention_catalog_changed_hours_cleanup_decision(catalog, camera_name, cutoff_ms)
         end
@@ -3477,14 +3477,6 @@ defmodule SesameDvr.Retention.Cleaner do
       true ->
         true
     end
-  end
-
-  defp retention_catalog_summary_cleanup_hour_keys(summary, cutoff_ms) do
-    summary
-    |> retention_catalog_summary_edge_hour_keys()
-    |> Kernel.++([cutoff_hour_key(cutoff_ms)])
-    |> Enum.filter(&is_binary/1)
-    |> Enum.uniq()
   end
 
   defp cutoff_hour_end_ms(cutoff_ms) do

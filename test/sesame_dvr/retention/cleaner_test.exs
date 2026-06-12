@@ -1153,6 +1153,50 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert second_stats.estimatedSavedMsTotal >= 0
   end
 
+  test "volume summary cleanup loads internal expired hours from camera index", %{
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{
+      id: "archive-summary-full-workset",
+      root: Path.join(dvr_root, "volume-summary-full-workset")
+    }
+
+    camera = %Camera{
+      name: "cam-summary-full-workset",
+      source: "rtsp://example.invalid/stream",
+      retention_days: "64h"
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-06-12 08:42:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired_edge =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-09 05:15:00Z])
+
+    expired_internal_a =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-09 06:15:00Z])
+
+    expired_internal_b =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-09 07:15:00Z])
+
+    fresh_tail =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-12 08:15:00Z])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+    assert :ok = Cleaner.clear_retention_catalog_cache(volume)
+
+    report = cleanup_with_report(config, now_ms, retention_filesystem_fallback_enabled: false)
+
+    refute File.exists?(Path.dirname(expired_edge))
+    refute File.exists?(Path.dirname(expired_internal_a))
+    refute File.exists?(Path.dirname(expired_internal_b))
+    assert File.exists?(fresh_tail)
+
+    assert %{deleted_dirs: 3, deleted_hours: 3} = report
+    assert report.camera_workset_load_count >= 1
+  end
+
   test "warms retention catalog camera worksets from indexes before cleanup", %{
     dvr_root: dvr_root
   } do
