@@ -23,7 +23,9 @@ defmodule SesameDvr.Web.StatusController do
       case ControllerHelpers.fetch_camera(camera_name) do
         {:ok, config, camera} ->
           with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "player", true) do
-            case archive_status(config, camera_name, camera) do
+            conn = Plug.Conn.fetch_query_params(conn)
+
+            case archive_status(config, camera_name, camera, conn.params) do
               nil ->
                 Plug.Conn.send_resp(conn, 404, "No segments")
 
@@ -40,18 +42,20 @@ defmodule SesameDvr.Web.StatusController do
     end)
   end
 
-  defp archive_status(_config, camera_name, %{archive_enabled: false}) do
+  defp archive_status(config, camera_name, camera, params \\ %{})
+
+  defp archive_status(_config, camera_name, %{archive_enabled: false}, _params) do
     archive_disabled_status(camera_name)
   end
 
-  defp archive_status(%Config{storage: %Config.Storage{}} = config, camera_name, _camera) do
+  defp archive_status(%Config{storage: %Config.Storage{}} = config, camera_name, _camera, params) do
     status_snapshot = VolumeManager.snapshot(include_catalog_counts: false)
     unavailable_volumes = storage_unavailable_volumes(config, status_snapshot)
 
     %{
       stream: camera_name,
       archiveEnabled: true,
-      ranges: storage_archive_ranges_for_response(config, camera_name, status_snapshot),
+      ranges: storage_archive_ranges_for_response(config, camera_name, status_snapshot, params),
       gapReasons: storage_gap_reasons(unavailable_volumes, camera_name),
       unavailableVolumes: unavailable_volumes
     }
@@ -61,7 +65,8 @@ defmodule SesameDvr.Web.StatusController do
     :exit, _reason -> storage_archive_status_fallback(camera_name)
   end
 
-  defp archive_status(_config, camera_name, _camera), do: legacy_archive_status(camera_name)
+  defp archive_status(_config, camera_name, _camera, params),
+    do: legacy_archive_status(camera_name, params)
 
   defp archive_disabled_status(camera_name) do
     %{
@@ -83,13 +88,16 @@ defmodule SesameDvr.Web.StatusController do
     }
   end
 
-  defp legacy_archive_status(camera_name) do
+  defp legacy_archive_status(camera_name, params) do
     case runtime_archive_ranges(camera_name) do
       ranges when is_list(ranges) ->
         %{
           stream: camera_name,
           archiveEnabled: true,
-          ranges: normalize_ranges_for_response(ranges),
+          ranges:
+            ranges
+            |> maybe_clip_ranges(explicit_window(params))
+            |> normalize_ranges_for_response(),
           gapReasons: []
         }
 
@@ -105,12 +113,31 @@ defmodule SesameDvr.Web.StatusController do
 
   def normalize_ranges_for_response(ranges), do: ranges
 
-  defp storage_archive_ranges_for_response(%Config{} = config, camera_name, status_snapshot) do
-    storage_ranges = storage_archive_ranges(config, camera_name, status_snapshot)
+  defp storage_archive_ranges_for_response(
+         %Config{} = config,
+         camera_name,
+         status_snapshot,
+         params
+       ) do
+    window = explicit_window(params)
+
+    storage_ranges =
+      case window do
+        {:ok, window_from, window_to} ->
+          case direct_archive_ranges(config, camera_name, window_from, window_to) do
+            {:ok, ranges} -> ranges
+            :error -> storage_archive_ranges(config, camera_name, status_snapshot)
+          end
+
+        :none ->
+          storage_archive_ranges(config, camera_name, status_snapshot)
+      end
+
     hot_ranges = hot_archive_ranges(camera_name) || []
 
     storage_ranges
     |> merge_ranges(hot_ranges)
+    |> maybe_clip_ranges(window)
     |> normalize_ranges_for_response()
   end
 
@@ -298,9 +325,17 @@ defmodule SesameDvr.Web.StatusController do
         response_bounds =
           timeline_response_bounds(config, camera_name, params, bounds, window_from, window_to)
 
-        {response_start, response_end} = archive_bounds(response_bounds)
-        archive_start = min_present_archive_bound(archive_start, response_start)
-        archive_end = max_present_archive_bound(archive_end, response_end)
+        {archive_start, archive_end} =
+          if match?({:ok, _from, _to}, explicit_window(params)) do
+            archive_bounds(response_bounds)
+          else
+            {response_start, response_end} = archive_bounds(response_bounds)
+
+            {
+              min_present_archive_bound(archive_start, response_start),
+              max_present_archive_bound(archive_end, response_end)
+            }
+          end
 
         bucket =
           timeline_bucket_seconds(response_bounds, window_from, window_to, requested_bucket)
@@ -402,6 +437,17 @@ defmodule SesameDvr.Web.StatusController do
     :exit, _reason -> :error
   end
 
+  defp direct_archive_ranges(%Config{} = config, camera_name, window_from, window_to) do
+    case direct_timeline_range_bounds(config, camera_name, window_from, window_to) do
+      {:ok, bounds} -> {:ok, bounds_to_ranges(bounds)}
+      :error -> :error
+    end
+  end
+
+  defp bounds_to_ranges(bounds) when is_list(bounds) do
+    Enum.map(bounds, fn {from, to} -> %{from: from, duration: max(0, to - from)} end)
+  end
+
   defp timeline_catalog_reader_opts do
     [
       validate_loaded_placements: false,
@@ -453,6 +499,36 @@ defmodule SesameDvr.Web.StatusController do
         {max(archive_start, from), min(archive_end, max(from, to))}
     end
   end
+
+  defp explicit_window(params) when is_map(params) do
+    from = integer_param(params, "from")
+    to = integer_param(params, "to")
+
+    if is_integer(from) and is_integer(to) and to > from do
+      {:ok, from, to}
+    else
+      :none
+    end
+  end
+
+  defp explicit_window(_params), do: :none
+
+  defp maybe_clip_ranges(ranges, {:ok, window_from, window_to}) when is_list(ranges) do
+    ranges
+    |> Enum.flat_map(&range_bounds/1)
+    |> Enum.flat_map(fn {from, to} ->
+      start = max(from, window_from)
+      finish = min(to, window_to)
+
+      if finish > start, do: [{start, finish}], else: []
+    end)
+    |> Enum.sort_by(fn {from, to} -> {from, to} end)
+    |> Enum.reduce([], &merge_range_bounds/2)
+    |> Enum.reverse()
+    |> bounds_to_ranges()
+  end
+
+  defp maybe_clip_ranges(ranges, _window), do: ranges
 
   defp timeline_bucket_seconds(_bounds, nil, nil, _requested_bucket), do: 0
 
