@@ -687,8 +687,8 @@ systemctl is-active irqbalance
      tail.
   3. [x] Перестать писать `event_ranges` в `HourIndex.summary` из
      `EventStore.append/3`.
-  4. [x] Переключить retention event-archive protection на camera-level ranges,
-     оставив старые `HourIndex.summary.event_ranges` только legacy fallback.
+  4. [x] Переключить retention event-archive protection на camera-level ranges;
+     runtime больше не читает старые `HourIndex.summary.event_ranges`.
   5. [x] Добавить API-метрики `MotionEventRangeStore`: append/read calls,
      ops/s, bytes/s, errors, missing files, corrupt tail, min/avg/max ms.
   6. [x] Добавить Dashboard-секцию `MotionEventRangeStore` после синхронизации

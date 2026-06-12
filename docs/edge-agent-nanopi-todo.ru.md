@@ -790,7 +790,7 @@ MVP should be intentionally small:
   NanoPi NEO3 Plus 1G.
 - [ ] Agent reconnect after WAN outage restores control connection and media
   sessions without manual restart.
-- [ ] ONVIF motion events generated in local LAN appear in SesameDVR timeline.
+- [x] ONVIF motion events generated in local LAN appear in SesameDVR timeline.
 - [x] Disabling agent on SesameDVR stops new media sessions and marks existing
   streams degraded.
 - [x] Agent secrets and camera credentials are not visible in SesameDVR browser

@@ -41,35 +41,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     dvr_root =
       Path.join(System.tmp_dir!(), "sms_retention_cleaner_#{System.unique_integer([:positive])}")
 
-    old_legacy_index_ranges_fallback =
-      Application.get_env(:sesame_dvr, :event_archive_legacy_index_ranges_fallback)
-
-    old_legacy_index_ranges_fallback_env =
-      System.get_env("SESAME_DVR_EVENT_ARCHIVE_LEGACY_INDEX_RANGES_FALLBACK")
-
-    Application.delete_env(:sesame_dvr, :event_archive_legacy_index_ranges_fallback)
-    System.delete_env("SESAME_DVR_EVENT_ARCHIVE_LEGACY_INDEX_RANGES_FALLBACK")
-
     on_exit(fn ->
-      if is_nil(old_legacy_index_ranges_fallback) do
-        Application.delete_env(:sesame_dvr, :event_archive_legacy_index_ranges_fallback)
-      else
-        Application.put_env(
-          :sesame_dvr,
-          :event_archive_legacy_index_ranges_fallback,
-          old_legacy_index_ranges_fallback
-        )
-      end
-
-      if is_nil(old_legacy_index_ranges_fallback_env) do
-        System.delete_env("SESAME_DVR_EVENT_ARCHIVE_LEGACY_INDEX_RANGES_FALLBACK")
-      else
-        System.put_env(
-          "SESAME_DVR_EVENT_ARCHIVE_LEGACY_INDEX_RANGES_FALLBACK",
-          old_legacy_index_ranges_fallback_env
-        )
-      end
-
       File.rm_rf!(dvr_root)
     end)
 
