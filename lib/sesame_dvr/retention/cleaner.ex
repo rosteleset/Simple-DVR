@@ -1109,10 +1109,14 @@ defmodule SesameDvr.Retention.Cleaner do
     ranges =
       case event_archive_ranges_from_motion_store(hour_dirs, policy, camera_name) do
         [] ->
-          hour_dirs
-          |> Enum.filter(&event_archive_hour_dir_candidate?(&1, policy))
-          |> event_archive_apply_hour_budgets(policy)
-          |> Enum.flat_map(&event_archive_ranges_from_hour_dir(&1, policy, volume, camera_name))
+          if event_archive_legacy_index_ranges_fallback?() do
+            hour_dirs
+            |> Enum.filter(&event_archive_hour_dir_candidate?(&1, policy))
+            |> event_archive_apply_hour_budgets(policy)
+            |> Enum.flat_map(&event_archive_ranges_from_hour_dir(&1, policy, volume, camera_name))
+          else
+            []
+          end
 
         ranges ->
           ranges
@@ -1151,6 +1155,21 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp event_archive_ranges_from_motion_store(_hour_dirs, _policy, _camera_name), do: []
+
+  defp event_archive_legacy_index_ranges_fallback? do
+    Application.get_env(:sesame_dvr, :event_archive_legacy_index_ranges_fallback, false) == true ||
+      event_archive_legacy_index_ranges_fallback_env?()
+  end
+
+  defp event_archive_legacy_index_ranges_fallback_env? do
+    System.get_env("SESAME_DVR_EVENT_ARCHIVE_LEGACY_INDEX_RANGES_FALLBACK") in [
+      "1",
+      "true",
+      "TRUE",
+      "yes",
+      "YES"
+    ]
+  end
 
   defp event_archive_hour_dir_candidate?(%{metadata: metadata}, %{enabled?: true} = policy)
        when is_map(metadata) do

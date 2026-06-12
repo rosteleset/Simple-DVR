@@ -41,7 +41,35 @@ defmodule SesameDvr.Retention.CleanerTest do
     dvr_root =
       Path.join(System.tmp_dir!(), "sms_retention_cleaner_#{System.unique_integer([:positive])}")
 
+    old_legacy_index_ranges_fallback =
+      Application.get_env(:sesame_dvr, :event_archive_legacy_index_ranges_fallback)
+
+    old_legacy_index_ranges_fallback_env =
+      System.get_env("SESAME_DVR_EVENT_ARCHIVE_LEGACY_INDEX_RANGES_FALLBACK")
+
+    Application.delete_env(:sesame_dvr, :event_archive_legacy_index_ranges_fallback)
+    System.delete_env("SESAME_DVR_EVENT_ARCHIVE_LEGACY_INDEX_RANGES_FALLBACK")
+
     on_exit(fn ->
+      if is_nil(old_legacy_index_ranges_fallback) do
+        Application.delete_env(:sesame_dvr, :event_archive_legacy_index_ranges_fallback)
+      else
+        Application.put_env(
+          :sesame_dvr,
+          :event_archive_legacy_index_ranges_fallback,
+          old_legacy_index_ranges_fallback
+        )
+      end
+
+      if is_nil(old_legacy_index_ranges_fallback_env) do
+        System.delete_env("SESAME_DVR_EVENT_ARCHIVE_LEGACY_INDEX_RANGES_FALLBACK")
+      else
+        System.put_env(
+          "SESAME_DVR_EVENT_ARCHIVE_LEGACY_INDEX_RANGES_FALLBACK",
+          old_legacy_index_ranges_fallback_env
+        )
+      end
+
       File.rm_rf!(dvr_root)
     end)
 
@@ -274,7 +302,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     end)
   end
 
-  test "keeps expired archive segments covered by indexed event ranges", %{dvr_root: dvr_root} do
+  test "ignores indexed event ranges without legacy fallback", %{dvr_root: dvr_root} do
     with_license_features(["event_archive_retention"])
 
     volume = %Volume{id: "archive-events", root: Path.join(dvr_root, "volume-events")}
@@ -336,7 +364,7 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     refute File.exists?(expired_plain)
     refute File.exists?(expired_event_over_duration)
-    assert File.exists?(expired_event)
+    refute File.exists?(expired_event)
     assert File.exists?(retained)
   end
 

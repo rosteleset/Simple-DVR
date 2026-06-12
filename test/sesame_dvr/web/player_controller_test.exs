@@ -12,20 +12,63 @@ defmodule SesameDvr.Web.PlayerControllerTest do
   alias SesameDvr.Config.OnvifDevice
   alias SesameDvr.Config.Store
   alias SesameDvr.Onvif.EventStore
+  alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Web.Router
 
   setup do
+    unique = System.unique_integer([:positive])
+
     config = %Config{
-      dvr_root: Path.join(System.tmp_dir!(), "sms_player_#{System.unique_integer([:positive])}"),
+      dvr_root: Path.join(System.tmp_dir!(), "sms_player_#{unique}"),
       cameras: [
         %Camera{name: "cam1", source: "rtsp://example.invalid/stream", retention_days: 1}
       ]
     }
 
+    motion_ranges_dir = Path.join(System.tmp_dir!(), "sms_player_motion_ranges_#{unique}")
+    old_motion_ranges_dir = Application.get_env(:sesame_dvr, :motion_event_ranges_dir)
+
+    old_legacy_fallback =
+      Application.get_env(:sesame_dvr, :motion_timeline_legacy_event_store_fallback)
+
+    old_legacy_fallback_env =
+      System.get_env("SESAME_DVR_MOTION_TIMELINE_LEGACY_EVENT_STORE_FALLBACK")
+
+    Application.put_env(:sesame_dvr, :motion_event_ranges_dir, motion_ranges_dir)
+    Application.delete_env(:sesame_dvr, :motion_timeline_legacy_event_store_fallback)
+    System.delete_env("SESAME_DVR_MOTION_TIMELINE_LEGACY_EVENT_STORE_FALLBACK")
+    MotionEventRangeStore.reset_metrics!()
+
     :sys.replace_state(Store, fn _old_state -> config end)
     FFmpegLogStore.clear("cam1")
 
     on_exit(fn ->
+      if is_nil(old_motion_ranges_dir) do
+        Application.delete_env(:sesame_dvr, :motion_event_ranges_dir)
+      else
+        Application.put_env(:sesame_dvr, :motion_event_ranges_dir, old_motion_ranges_dir)
+      end
+
+      if is_nil(old_legacy_fallback) do
+        Application.delete_env(:sesame_dvr, :motion_timeline_legacy_event_store_fallback)
+      else
+        Application.put_env(
+          :sesame_dvr,
+          :motion_timeline_legacy_event_store_fallback,
+          old_legacy_fallback
+        )
+      end
+
+      if is_nil(old_legacy_fallback_env) do
+        System.delete_env("SESAME_DVR_MOTION_TIMELINE_LEGACY_EVENT_STORE_FALLBACK")
+      else
+        System.put_env(
+          "SESAME_DVR_MOTION_TIMELINE_LEGACY_EVENT_STORE_FALLBACK",
+          old_legacy_fallback_env
+        )
+      end
+
+      File.rm_rf(motion_ranges_dir)
       FFmpegLogStore.clear("cam1")
       FFprobeStore.clear("cam1")
       RuntimeState.clear("cam1")
@@ -254,16 +297,6 @@ defmodule SesameDvr.Web.PlayerControllerTest do
   end
 
   test "serves ONVIF motion intervals for embed player timeline" do
-    dir = Path.join(System.tmp_dir!(), "sms_player_events_#{System.unique_integer([:positive])}")
-    old_state = :sys.get_state(EventStore)
-
-    on_exit(fn ->
-      :sys.replace_state(EventStore, fn _state -> old_state end)
-      File.rm_rf(dir)
-    end)
-
-    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
-
     :sys.replace_state(Store, fn config ->
       %{
         config
@@ -279,58 +312,12 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     end)
 
     assert :ok =
-             EventStore.append(
-               "dev1",
+             MotionEventRangeStore.append(
+               "cam1",
                %{
-                 topic: "tns1:RuleEngine/CellMotionDetector/Motion",
-                 eventTime: "2026-05-01T18:00:00Z",
-                 motion: false
-               },
-               7
-             )
-
-    assert :ok =
-             EventStore.append(
-               "dev1",
-               %{
-                 topic: "tns1:RuleEngine/CellMotionDetector/Motion",
-                 eventTime: "2026-05-01T18:00:10Z",
-                 motion: true
-               },
-               7
-             )
-
-    assert :ok =
-             EventStore.append(
-               "dev1",
-               %{
-                 topic: "tns1:RuleEngine/CellMotionDetector/Motion",
-                 eventTime: "2026-05-01T18:00:20Z",
-                 motion: false
-               },
-               7
-             )
-
-    assert :ok =
-             EventStore.append(
-               "dev1",
-               %{
-                 topic: "sesame-dvr:onvif/collector/connection",
-                 operation: "collector_connection_lost",
-                 eventTime: "2026-05-01T18:00:30Z"
-               },
-               7
-             )
-
-    assert :ok =
-             EventStore.append(
-               "dev1",
-               %{
-                 topic: "sesame-dvr:onvif/collector/connection",
-                 operation: "collector_connection_restored",
-                 eventTime: "2026-05-01T18:00:40Z"
-               },
-               7
+                 from_unix_ms: 1_777_658_410_000,
+                 to_unix_ms: 1_777_658_420_000
+               }
              )
 
     conn =
@@ -345,45 +332,22 @@ defmodule SesameDvr.Web.PlayerControllerTest do
              "intervals" => intervals
            } = Jason.decode!(conn.resp_body)
 
-    assert Enum.any?(
-             intervals,
-             &match?(%{"state" => "idle", "from" => 1_777_658_400, "to" => 1_777_658_410}, &1)
-           )
-
     assert Enum.all?(intervals, &Map.has_key?(&1, "deviceId"))
     refute Enum.any?(intervals, &Map.has_key?(&1, "deviceName"))
     refute Enum.any?(intervals, &Map.has_key?(&1, "sourceStreams"))
 
-    assert Enum.any?(
-             intervals,
-             &match?(%{"state" => "motion", "from" => 1_777_658_410, "to" => 1_777_658_420}, &1)
-           )
-
-    assert Enum.any?(
-             intervals,
-             &match?(
-               %{"state" => "unavailable", "from" => 1_777_658_430, "to" => 1_777_658_440},
-               &1
-             )
-           )
-
-    assert Enum.any?(
-             intervals,
-             &match?(%{"state" => "idle", "from" => 1_777_658_440, "to" => 1_777_658_450}, &1)
-           )
+    assert [
+             %{
+               "deviceId" => "dev1",
+               "state" => "motion",
+               "from" => 1_777_658_410,
+               "to" => 1_777_658_420,
+               "duration" => 10
+             }
+           ] = intervals
   end
 
   test "aggregates dense ONVIF motion intervals for embed player timeline" do
-    dir = Path.join(System.tmp_dir!(), "sms_player_events_#{System.unique_integer([:positive])}")
-    old_state = :sys.get_state(EventStore)
-
-    on_exit(fn ->
-      :sys.replace_state(EventStore, fn _state -> old_state end)
-      File.rm_rf(dir)
-    end)
-
-    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
-
     :sys.replace_state(Store, fn config ->
       %{
         config
@@ -398,22 +362,17 @@ defmodule SesameDvr.Web.PlayerControllerTest do
       }
     end)
 
-    for {time, motion} <- [
-          {"2026-05-01T18:00:00Z", false},
-          {"2026-05-01T18:00:10Z", true},
-          {"2026-05-01T18:00:12Z", false},
-          {"2026-05-01T18:00:20Z", true},
-          {"2026-05-01T18:00:22Z", false}
+    for {from_ms, to_ms} <- [
+          {1_777_658_410_000, 1_777_658_412_000},
+          {1_777_658_420_000, 1_777_658_422_000}
         ] do
       assert :ok =
-               EventStore.append(
-                 "dev1",
+               MotionEventRangeStore.append(
+                 "cam1",
                  %{
-                   topic: "tns1:RuleEngine/CellMotionDetector/Motion",
-                   eventTime: time,
-                   motion: motion
-                 },
-                 7
+                   from_unix_ms: from_ms,
+                   to_unix_ms: to_ms
+                 }
                )
     end
 

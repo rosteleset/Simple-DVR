@@ -38,16 +38,36 @@ defmodule SesameDvr.Web.AgentControllerTest do
     old_push_session_state = :sys.get_state(PushSessionRegistry)
     old_event_store_state = :sys.get_state(EventStore)
     event_dir = Path.join(System.tmp_dir!(), "sms_agent_api_onvif_events_#{unique}")
+    motion_ranges_dir = Path.join(Path.dirname(event_dir), "motion-event-ranges")
+    old_motion_ranges_dir = Application.get_env(:sesame_dvr, :motion_event_ranges_dir)
 
     File.write!(config_path, Jason.encode!(Writer.to_map(config)))
     System.put_env("SESAME_DVR_CONFIG_PATH", config_path)
+    Application.put_env(:sesame_dvr, :motion_event_ranges_dir, motion_ranges_dir)
     :sys.replace_state(Store, fn _old_state -> config end)
-    :sys.replace_state(EventStore, fn state -> %{state | dir: event_dir, trim_next_at: %{}} end)
+
+    :sys.replace_state(EventStore, fn state ->
+      %{
+        state
+        | dir: event_dir,
+          motion_dir: motion_ranges_dir,
+          trim_next_at: %{},
+          motion_started_at: %{}
+      }
+    end)
+
     with_license_features(["edge_agent"])
     AuthRateLimiter.reset()
 
     on_exit(fn ->
       restore_env("SESAME_DVR_CONFIG_PATH", old_config_path)
+
+      if is_nil(old_motion_ranges_dir) do
+        Application.delete_env(:sesame_dvr, :motion_event_ranges_dir)
+      else
+        Application.put_env(:sesame_dvr, :motion_event_ranges_dir, old_motion_ranges_dir)
+      end
+
       :sys.replace_state(Store, fn _old_state -> old_store_state end)
       :sys.replace_state(LicenseGuard, fn _old_state -> old_guard_state end)
       :sys.replace_state(AuthRateLimiter, fn _old_state -> old_auth_rate_state end)
@@ -62,6 +82,7 @@ defmodule SesameDvr.Web.AgentControllerTest do
       LicenseGuard.refresh()
       File.rm_rf!(dvr_root)
       File.rm_rf!(event_dir)
+      File.rm_rf!(motion_ranges_dir)
       File.rm(config_path)
     end)
 
@@ -1828,6 +1849,27 @@ defmodule SesameDvr.Web.AgentControllerTest do
   test "accepts ONVIF event batches from an authenticated agent" do
     secret = create_enrolled_agent!("agt-events")
 
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | cameras: [
+            %Config.Camera{
+              name: "agent-stream",
+              source: "push://agent-stream",
+              source_type: "push",
+              enabled: true,
+              push: %Config.Camera.Push{
+                publisher_kind: "agent",
+                stream_name: "agent-stream",
+                agent_id: "agt-events",
+                agent_camera_id: "cam-a"
+              }
+            }
+            | config.cameras
+          ]
+      }
+    end)
+
     conn =
       conn(
         :post,
@@ -1945,28 +1987,6 @@ defmodule SesameDvr.Web.AgentControllerTest do
 
     assert Enum.any?(events, &(&1["agentCameraId"] == "cam-a"))
     assert Enum.any?(events, &(&1["motionTransition"] == %{"from" => true, "to" => false}))
-
-    config = Store.get()
-
-    :sys.replace_state(Store, fn _state ->
-      %{
-        config
-        | cameras: [
-            %Config.Camera{
-              name: "agent-stream",
-              source: "push://agent-stream",
-              source_type: "push",
-              enabled: true,
-              push: %Config.Camera.Push{
-                publisher_kind: "agent",
-                stream_name: "agent-stream",
-                agent_id: "agt-events",
-                agent_camera_id: "cam-a"
-              }
-            }
-          ]
-      }
-    end)
 
     timeline =
       Onvif.motion_timeline_for_stream("agent-stream", %{

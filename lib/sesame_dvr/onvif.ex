@@ -12,6 +12,7 @@ defmodule SesameDvr.Onvif do
   alias SesameDvr.Onvif.EventStore
   alias SesameDvr.Onvif.EventSubscriber
   alias SesameDvr.Onvif.Events
+  alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Onvif.RuntimeProxy
 
   @default_path "/onvif/device_service"
@@ -324,8 +325,7 @@ defmodule SesameDvr.Onvif do
       |> Kernel.++(agent_event_devices(camera_name))
 
     intervals =
-      devices
-      |> Enum.flat_map(&motion_timeline_device_intervals(&1, from, to))
+      motion_timeline_intervals(camera_name, devices, from, to)
       |> aggregate_motion_timeline_intervals(bucket_seconds)
       |> Enum.sort_by(&{&1.from, &1.deviceId, &1.state})
 
@@ -375,6 +375,58 @@ defmodule SesameDvr.Onvif do
   end
 
   defp integer_param(_value), do: nil
+
+  defp motion_timeline_intervals(_camera_name, [], _from, _to), do: []
+
+  defp motion_timeline_intervals(camera_name, devices, from, to) do
+    ranges = MotionEventRangeStore.ranges(camera_name, from * 1_000, to * 1_000)
+
+    cond do
+      ranges != [] ->
+        primary_device = List.first(devices)
+
+        Enum.map(ranges, fn range ->
+          motion_timeline_range_interval(range, primary_device)
+        end)
+
+      motion_timeline_legacy_event_store_fallback?() ->
+        Enum.flat_map(devices, &motion_timeline_device_intervals(&1, from, to))
+
+      true ->
+        []
+    end
+  end
+
+  defp motion_timeline_range_interval(
+         %{from_ms: from_ms, to_ms: to_ms},
+         %OnvifDevice{} = device
+       ) do
+    start_unix = div(from_ms, 1_000)
+    end_unix = ceil_unix_second(to_ms)
+
+    %{
+      deviceId: device.id,
+      state: "motion",
+      from: start_unix,
+      to: end_unix,
+      duration: end_unix - start_unix
+    }
+  end
+
+  defp motion_timeline_legacy_event_store_fallback? do
+    Application.get_env(:sesame_dvr, :motion_timeline_legacy_event_store_fallback, false) == true ||
+      motion_timeline_legacy_event_store_fallback_env?()
+  end
+
+  defp motion_timeline_legacy_event_store_fallback_env? do
+    System.get_env("SESAME_DVR_MOTION_TIMELINE_LEGACY_EVENT_STORE_FALLBACK") in [
+      "1",
+      "true",
+      "TRUE",
+      "yes",
+      "YES"
+    ]
+  end
 
   defp motion_timeline_device_intervals(%OnvifDevice{} = device, from, to) do
     points =
@@ -738,6 +790,8 @@ defmodule SesameDvr.Onvif do
 
   defp normalize_motion_unix_seconds(value) when value > 10_000_000_000, do: div(value, 1000)
   defp normalize_motion_unix_seconds(value), do: value
+
+  defp ceil_unix_second(unix_ms), do: div(unix_ms + 999, 1_000)
 
   defp clamp(value, min, max), do: value |> max(min) |> min(max)
 
