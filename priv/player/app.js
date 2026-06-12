@@ -874,9 +874,11 @@
 
   function setTimelapseTimelineView(start, end) {
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
+    const changed = state.viewStart !== start || state.viewEnd !== end;
     state.viewStart = start;
     state.viewEnd = end;
     state.timelineWindow = "all";
+    if (changed) state.timelapseSegmentsLoadedKey = null;
   }
 
   function syncTimelapseTimelineFromHlsDetails(details) {
@@ -1145,7 +1147,8 @@
   function timelapsePlaylistUrl() {
     // Timelapse is a compact VOD. The backend keeps chunk metadata prepared, so
     // the player requests one full manifest and lets HLS load media segments on demand.
-    return `/${encodeURIComponent(state.cameraName)}/timelapse.m3u8`;
+    const params = new URLSearchParams({ _: String(Date.now()) });
+    return `/${encodeURIComponent(state.cameraName)}/timelapse.m3u8?${params.toString()}`;
   }
 
   function archiveTimelineFromHlsDetails(details) {
@@ -1616,8 +1619,9 @@
     try {
       const segments = await fetchTimelapseSegments(timelapseSegmentsPath(view));
       if (requestSeq !== state.timelapseSegmentsRequestSeq) return;
+      if (key !== timelapseSegmentsViewKey()) return;
 
-      const signature = timelapseSegmentsSignature(segments);
+      const signature = `${key}|${timelapseSegmentsSignature(segments)}`;
       const changed = signature !== state.timelapseSegmentsSignature;
       state.timelapseSegments = segments;
       state.timelapseSegmentsSignature = signature;
@@ -2976,13 +2980,13 @@
 
     const path = timelapsePlaylistUrl();
     const url = withPlaybackToken(path);
-    await loadTimelapseSegments(timelapseSegmentsViewKey(), { force: true });
     const timelineLoaded = await preloadTimelapseTimeline(url);
     if (!timelineLoaded) {
       setStatus("Timelapse pending", "");
       updatePlayButton();
       return;
     }
+    await loadTimelapseSegments(timelapseSegmentsViewKey(), { force: true });
     let startPosition = 0;
     const seekTarget = timelapseTimelineArchiveTime(playhead);
     if (Number.isFinite(seekTarget)) {

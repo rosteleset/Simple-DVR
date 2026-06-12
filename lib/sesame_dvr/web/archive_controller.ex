@@ -272,7 +272,7 @@ defmodule SesameDvr.Web.ArchiveController do
                  {:ok, playlist} <-
                    TimelapseGenerator.playlist(config, camera, start_unix, end_unix) do
               HLSSessionStore.track(conn, camera_name, "timelapse-playlist")
-              ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: false)
+              ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
             else
               {:error, :timelapse_disabled} -> send_resp(conn, 404, "Timelapse not enabled")
               {:error, :empty_timelapse} -> send_resp(conn, 404, "Timelapse is empty")
@@ -300,7 +300,7 @@ defmodule SesameDvr.Web.ArchiveController do
                  :ok <- PlaybackClientLimit.authorize_hls(conn, camera),
                  {:ok, playlist} <- TimelapseGenerator.playlist(config, camera) do
               HLSSessionStore.track(conn, camera_name, "timelapse-playlist")
-              ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: false)
+              ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
             else
               {:error, :timelapse_disabled} -> send_resp(conn, 404, "Timelapse not enabled")
               {:error, :empty_timelapse} -> send_resp(conn, 404, "Timelapse is empty")
