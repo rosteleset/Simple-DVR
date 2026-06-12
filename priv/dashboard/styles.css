@@ -1423,6 +1423,26 @@ body.chart-fullscreen-open {
   overflow-wrap: anywhere;
 }
 
+.chart-note-with-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chart-note-with-action span {
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.chart-note-action {
+  min-height: 28px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
 .disk-detail-row {
   display: flex;
   align-items: center;

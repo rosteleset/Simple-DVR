@@ -27,11 +27,9 @@ defmodule SesameDvr.Web.SystemController do
   def show(conn) do
     conn = fetch_query_params(conn)
 
-    ControllerHelpers.send_json(
-      conn,
-      200,
-      SystemMetrics.snapshot(snapshot_opts(conn.query_params))
-    )
+    conn
+    |> put_resp_content_type("application/json")
+    |> send_resp(200, SystemMetrics.snapshot_json(snapshot_opts(conn.query_params)))
   end
 
   def features(conn) do
@@ -70,7 +68,11 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   def update_status(conn) do
-    ControllerHelpers.send_json(conn, 200, %{update: UpdateLauncher.status()})
+    conn = fetch_query_params(conn)
+
+    ControllerHelpers.send_json(conn, 200, %{
+      update: UpdateLauncher.status(update_status_opts(conn.query_params))
+    })
   end
 
   def start_update(conn) do
@@ -772,8 +774,19 @@ defmodule SesameDvr.Web.SystemController do
   defp snapshot_opts(params) do
     debug? = truthy?(params["debug"])
 
+    include_debug_diagnostics? =
+      debug? or truthy?(params["debugDiagnostics"]) or
+        truthy?(params["includeDebugDiagnostics"]) or
+        truthy?(params["include_debug_diagnostics"])
+
+    include_retention_wal_debug? =
+      debug? or truthy?(params["retentionWalDebug"]) or
+        truthy?(params["includeRetentionWalDebug"]) or
+        truthy?(params["include_retention_wal_debug"])
+
     [
       cache_ttl_ms: parse_int(params["cache_ttl_ms"]) || parse_int(params["cacheTtlMs"]) || 5_000,
+      include_debug_diagnostics: include_debug_diagnostics?,
       include_process_samples:
         debug? or truthy?(params["samples"]) or truthy?(params["includeSamples"]),
       include_os_processes: include_os_processes?(params, debug?),
@@ -799,12 +812,20 @@ defmodule SesameDvr.Web.SystemController do
         debug? or truthy?(params["retentionDetails"]) or
           truthy?(params["includeRetentionDetails"]) or
           truthy?(params["include_retention_details"]),
+      include_retention_wal_debug: include_retention_wal_debug?,
       include_write_queue_details:
         debug? or truthy?(params["detail"]) or truthy?(params["details"]) or
           truthy?(params["writeQueueDetails"]) or
           truthy?(params["includeWriteQueueDetails"]) or
           truthy?(params["include_write_queue_details"])
     ]
+  end
+
+  defp update_status_opts(params) do
+    case parse_int(params["cache_ttl_ms"]) || parse_int(params["cacheTtlMs"]) do
+      ttl_ms when is_integer(ttl_ms) -> [cache_ttl_ms: ttl_ms]
+      _other -> []
+    end
   end
 
   defp include_os_processes?(params, debug?) do

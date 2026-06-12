@@ -713,7 +713,10 @@
                   </div>
                   <div class="chart-meter"><span id="history-cpu-meter"></span></div>
                   <div class="chart-note" id="history-cpu-note">-</div>
-                  <div class="chart-note" id="history-beam-breakdown-note" data-debug-ui="debug-diagnostics" hidden>-</div>
+                  <div class="chart-note chart-note-with-action" data-debug-ui="debug-diagnostics" hidden>
+                    <span id="history-beam-breakdown-note">-</span>
+                    <button id="history-beam-breakdown-refresh" class="chart-note-action" type="button" data-i18n="beamProfileRefresh">BEAM profile</button>
+                  </div>
                 </div>
 
                 <div class="chart-card">

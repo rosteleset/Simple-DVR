@@ -8,7 +8,9 @@ defmodule SesameDvr.Web.StreamController do
   @max_static_image_bytes 15_000_000
 
   def index(conn) do
-    ControllerHelpers.send_json(conn, 200, %{streams: Streams.list()})
+    conn = Plug.Conn.fetch_query_params(conn)
+
+    ControllerHelpers.send_json(conn, 200, %{streams: Streams.list(list_opts(conn.params))})
   end
 
   def show(conn, name) do
@@ -481,5 +483,12 @@ defmodule SesameDvr.Web.StreamController do
       error: "stream_management_failed",
       reason: inspect(reason)
     })
+  end
+
+  defp list_opts(params) do
+    case parse_int(params["cache_ttl_ms"]) || parse_int(params["cacheTtlMs"]) do
+      ttl_ms when is_integer(ttl_ms) -> [cache_ttl_ms: ttl_ms]
+      _other -> []
+    end
   end
 end

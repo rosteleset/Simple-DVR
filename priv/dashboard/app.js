@@ -131,6 +131,7 @@
     historyStreamArchiveWritingCurrent: document.getElementById("history-stream-archive-writing-current"),
     historyCpuMeter: document.getElementById("history-cpu-meter"),
     historyBeamBreakdownNote: document.getElementById("history-beam-breakdown-note"),
+    historyBeamBreakdownRefresh: document.getElementById("history-beam-breakdown-refresh"),
     historyMemoryMeter: document.getElementById("history-memory-meter"),
     historyDiskMeter: document.getElementById("history-disk-meter"),
     historyCpuNote: document.getElementById("history-cpu-note"),
@@ -403,11 +404,10 @@
     state.storage = storageResponse && storageResponse.storage;
     state.history = data;
     renderHistory(data);
-    if (debugDiagnosticsEnabled(state.latestStatus)) {
-      void loadBeamBreakdown();
-    } else {
+    if (!debugDiagnosticsEnabled(state.latestStatus)) {
       state.beamBreakdown = null;
     }
+    renderBeamBreakdownNote();
     updateConnectionStatus(state.latestStatus);
     els.updatedAt.textContent = formatDateTime(data.collectedAt);
   }
@@ -840,11 +840,11 @@
   async function loadBeamBreakdown() {
     if (!debugDiagnosticsEnabled(state.latestStatus)) {
       state.beamBreakdown = null;
+      renderBeamBreakdownNote();
       return;
     }
 
-    const now = Date.now();
-    if (state.beamBreakdownLoading || now - state.beamBreakdownLoadedAt < 30_000) {
+    if (state.beamBreakdownLoading) {
       renderBeamBreakdownNote();
       return;
     }
@@ -3499,6 +3499,11 @@
 
   function renderBeamBreakdownNote(message) {
     if (!els.historyBeamBreakdownNote) return;
+    if (els.historyBeamBreakdownRefresh) {
+      els.historyBeamBreakdownRefresh.disabled =
+        state.beamBreakdownLoading || !debugDiagnosticsEnabled(state.latestStatus);
+    }
+
     if (message) {
       setText(els.historyBeamBreakdownNote, message);
       return;
@@ -3512,7 +3517,7 @@
       .map((row) => `${beamComponentLabel(row.componentModule)} ${formatPercent(row.percent)}`);
 
     if (top.length === 0) {
-      setText(els.historyBeamBreakdownNote, tr("beamReductionsNoData", "BEAM reductions: данных пока нет"));
+      setText(els.historyBeamBreakdownNote, tr("beamReductionsManual", "BEAM reductions: нажмите BEAM profile"));
       return;
     }
 
@@ -7535,6 +7540,9 @@
     if (els.archiveStorageMapRefresh) {
       els.archiveStorageMapRefresh.addEventListener("click", () => guarded(refreshArchiveStorageMap));
     }
+    if (els.historyBeamBreakdownRefresh) {
+      els.historyBeamBreakdownRefresh.addEventListener("click", () => guarded(loadBeamBreakdown));
+    }
     if (els.ingestDetails) {
       els.ingestDetails.addEventListener("toggle", () => {
         if (els.ingestDetails.open) guarded(() => loadIngestProfile());
@@ -7573,6 +7581,9 @@
   function renderDashboardLocale() {
     setRefreshIconButton(els.refreshNow, tr("refreshMonitoring", "Обновить мониторинг"));
     setRefreshIconButton(els.archiveStorageMapRefresh, tr("refreshArchiveStorageMap", "Обновить карту архива"));
+    if (els.historyBeamBreakdownRefresh) {
+      els.historyBeamBreakdownRefresh.textContent = tr("beamProfileRefresh", "BEAM profile");
+    }
     if (state.history) renderHistory(state.history);
     if (state.archiveStorageMap) renderArchiveStorageMap(state.archiveStorageMap);
     if (state.previous) render(state.previous, null);
@@ -7581,6 +7592,9 @@
   document.addEventListener("sesame:i18n", renderDashboardLocale);
   setRefreshIconButton(els.refreshNow, tr("refreshMonitoring", "Обновить мониторинг"));
   setRefreshIconButton(els.archiveStorageMapRefresh, tr("refreshArchiveStorageMap", "Обновить карту архива"));
+  if (els.historyBeamBreakdownRefresh) {
+    els.historyBeamBreakdownRefresh.textContent = tr("beamProfileRefresh", "BEAM profile");
+  }
   if (dashboardVisible()) guarded(loadDashboard);
   restartTimer();
 })();

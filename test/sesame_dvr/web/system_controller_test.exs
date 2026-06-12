@@ -180,9 +180,21 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     body = Jason.decode!(conn.resp_body)
     assert body["ui"]["features"]["debugDiagnostics"] == true
+    assert body["ui"]["features"]["debugDiagnosticsIncluded"] == false
+    assert body["ui"]["features"]["retentionWalDebug"] == false
+    assert body["writeQueue"]["status"] == "disabled"
+    refute Map.has_key?(body, "indexWal")
+    assert body["timelapse"]["status"] == "disabled"
+    assert body["retention"]["status"] == "disabled"
+
+    conn = conn(:get, "/api/system/status?debug=1&cache_ttl_ms=0") |> Router.call([])
+    assert conn.status == 200
+
+    body = Jason.decode!(conn.resp_body)
+    assert body["ui"]["features"]["debugDiagnostics"] == true
+    assert body["ui"]["features"]["debugDiagnosticsIncluded"] == true
     assert body["ui"]["features"]["retentionWalDebug"] == true
     assert is_map(body["writeQueue"])
-    refute Map.has_key?(body, "indexWal")
     assert is_map(body["timelapse"])
     assert is_map(body["retention"])
   end
@@ -1347,11 +1359,10 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert light_conn.status == 200
     assert debug_conn.status == 200
 
-    light_queue = Jason.decode!(light_conn.resp_body)["retention"]["indexMutationQueue"]
+    light_retention = Jason.decode!(light_conn.resp_body)["retention"]
     debug_queue = Jason.decode!(debug_conn.resp_body)["retention"]["indexMutationQueue"]
 
-    assert is_map(light_queue)
-    refute Map.has_key?(light_queue, "shards")
+    assert light_retention["status"] == "disabled"
 
     if debug_queue["running"] != false do
       assert is_list(debug_queue["shards"])
@@ -1361,7 +1372,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
   test "system status exposes retention catalog cache effectiveness metrics in debug mode" do
     Application.put_env(:sesame_dvr, :debug_enabled, true)
 
-    conn = conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
+    conn = conn(:get, "/api/system/status?debug=1&cache_ttl_ms=0") |> Router.call([])
 
     assert conn.status == 200
 

@@ -14,7 +14,7 @@ defmodule SesameDvr.Web.FlussonicStreamController do
     params = conn.params
 
     streams =
-      Streams.list()
+      Streams.list(cache_ttl_ms: 0)
       |> Enum.with_index(1)
       |> Enum.map(fn {stream, position} -> to_flussonic_stream(stream, position) end)
       |> filter_streams(params)

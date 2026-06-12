@@ -48,6 +48,8 @@ defmodule SesameDvr.Streams do
   @list_latest_entry_concurrency 100
   @list_latest_entry_timeout_ms 50
   @list_onvif_status_timeout_ms 750
+  @list_cache_table __MODULE__.ListCache
+  @default_list_cache_ttl_ms 2_000
 
   @camera_keys %{
     name: "name",
@@ -162,8 +164,23 @@ defmodule SesameDvr.Streams do
     :ingest_producer
   ]
 
-  def list do
+  def list(opts \\ []) do
     config = Store.get()
+
+    case list_cache_ttl_ms(opts) do
+      ttl_ms when ttl_ms > 0 -> cached_list(config, ttl_ms)
+      _other -> build_list(config)
+    end
+  end
+
+  def clear_list_cache do
+    case :ets.whereis(@list_cache_table) do
+      :undefined -> :ok
+      table -> :ets.delete_all_objects(table)
+    end
+  end
+
+  defp build_list(config) do
     ffprobe_summaries = FFprobeStore.summaries_current(config.cameras)
     runtime_statuses = RuntimeState.runtime_statuses(config.cameras)
     active_writes = active_archive_writes_by_camera(config, runtime_statuses)
@@ -184,6 +201,76 @@ defmodule SesameDvr.Streams do
         active_writes
       )
     )
+  end
+
+  defp cached_list(config, ttl_ms) do
+    now_ms = System.monotonic_time(:millisecond)
+    cache_key = {:streams_list, list_config_cache_key(config)}
+
+    case list_cache_get(cache_key) do
+      %{cached_at_ms: cached_at_ms, streams: streams} when now_ms - cached_at_ms <= ttl_ms ->
+        streams
+
+      _other ->
+        streams = build_list(config)
+        list_cache_put(cache_key, %{cached_at_ms: now_ms, streams: streams})
+        streams
+    end
+  end
+
+  defp list_cache_ttl_ms(opts) do
+    opts
+    |> Keyword.get(:cache_ttl_ms, @default_list_cache_ttl_ms)
+    |> case do
+      value when is_integer(value) -> max(value, 0)
+      value when is_binary(value) -> max(parse_int(value) || 0, 0)
+      _other -> @default_list_cache_ttl_ms
+    end
+  end
+
+  defp list_config_cache_key(%Config{} = config) do
+    :erlang.phash2({config.cameras, config.onvif_devices, config.agents, config.agent_cameras})
+  end
+
+  defp list_cache_get(key) do
+    case :ets.whereis(@list_cache_table) do
+      :undefined ->
+        nil
+
+      table ->
+        case :ets.lookup(table, key) do
+          [{^key, value}] -> value
+          [] -> nil
+        end
+    end
+  end
+
+  defp list_cache_put(key, value) do
+    case ensure_list_cache_table() do
+      :undefined -> :ok
+      table -> :ets.insert(table, {key, value})
+    end
+
+    value
+  end
+
+  defp ensure_list_cache_table do
+    case :ets.whereis(@list_cache_table) do
+      :undefined ->
+        try do
+          :ets.new(@list_cache_table, [
+            :named_table,
+            :public,
+            read_concurrency: true,
+            write_concurrency: true
+          ])
+        rescue
+          ArgumentError -> :ets.whereis(@list_cache_table)
+        end
+
+      table ->
+        table
+    end
   end
 
   def fetch(name) when is_binary(name) do
@@ -386,6 +473,7 @@ defmodule SesameDvr.Streams do
         enabled: camera.enabled
       })
 
+      clear_list_cache()
       {:ok, stream_status(camera)}
     end
   end
@@ -415,6 +503,8 @@ defmodule SesameDvr.Streams do
         restartIngest: restart_ingest
       })
 
+      clear_list_cache()
+
       {:ok,
        maybe_put_failover_identity_change(stream_status(camera), identity_change, purge_result)}
     end
@@ -438,6 +528,8 @@ defmodule SesameDvr.Streams do
         purgeArchive: purge_archive?,
         purge: purge_result
       })
+
+      clear_list_cache()
 
       {:ok,
        %{name: camera.name, deleted: true, archivePurged: purge_archive?, purge: purge_result}}
@@ -593,6 +685,7 @@ defmodule SesameDvr.Streams do
         camera: camera.name
       })
 
+      clear_list_cache()
       {:ok, stream_status(camera)}
     else
       :error ->
@@ -616,6 +709,7 @@ defmodule SesameDvr.Streams do
         camera: camera.name
       })
 
+      clear_list_cache()
       {:ok, stream_status(camera)}
     else
       :error -> {:error, :not_found}
@@ -633,6 +727,7 @@ defmodule SesameDvr.Streams do
         camera: camera.name
       })
 
+      clear_list_cache()
       {:ok, stream_status(camera)}
     else
       :error ->
@@ -659,6 +754,8 @@ defmodule SesameDvr.Streams do
         streamName: updated.push.stream_name,
         publisherKind: updated.push.publisher_kind
       })
+
+      clear_list_cache()
 
       {:ok,
        %{
@@ -1483,6 +1580,7 @@ defmodule SesameDvr.Streams do
         }
       )
 
+      clear_list_cache()
       {:ok, stream_status(camera)}
     end
   end
@@ -1802,6 +1900,8 @@ defmodule SesameDvr.Streams do
 
     case Store.set_cameras_enabled(names, enabled) do
       {:ok, cameras, missing_names} ->
+        clear_list_cache()
+
         Enum.each(missing_names, fn name ->
           BulkJobStore.append_result(job_id, %{
             name: name,
@@ -1890,6 +1990,7 @@ defmodule SesameDvr.Streams do
         camera: camera.name
       })
 
+      clear_list_cache()
       {:ok, bulk_runtime_result(camera)}
     else
       :error ->
@@ -1913,6 +2014,7 @@ defmodule SesameDvr.Streams do
         camera: camera.name
       })
 
+      clear_list_cache()
       {:ok, bulk_runtime_result(camera)}
     else
       :error -> {:error, :not_found}
@@ -1936,6 +2038,7 @@ defmodule SesameDvr.Streams do
         }
       )
 
+      clear_list_cache()
       {:ok, bulk_runtime_result(camera)}
     end
   end
@@ -1982,6 +2085,17 @@ defmodule SesameDvr.Streams do
   end
 
   defp truthy_bulk_flag(_value), do: false
+
+  defp parse_int(value) when is_integer(value), do: value
+
+  defp parse_int(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {int, ""} -> int
+      _other -> nil
+    end
+  end
+
+  defp parse_int(_value), do: nil
 
   defp payload_flag?(payload, keys) when is_map(payload) and is_list(keys) do
     keys

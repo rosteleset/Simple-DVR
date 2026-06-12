@@ -9,8 +9,24 @@ defmodule SesameDvr.UpdateLauncher do
   @default_state_dir "/var/lib/sesame-dvr"
   @log_tail_bytes 16_384
   @log_tail_lines 80
+  @cache_table __MODULE__.Cache
+  @status_cache_key {__MODULE__, :status}
 
   def status(opts \\ []) do
+    case status_cache_ttl_ms(opts) do
+      ttl_ms when ttl_ms > 0 -> cached_status(opts, ttl_ms)
+      _other -> build_status(opts)
+    end
+  end
+
+  def clear_status_cache do
+    case :ets.whereis(@cache_table) do
+      :undefined -> :ok
+      table -> :ets.delete_all_objects(table)
+    end
+  end
+
+  defp build_status(opts) do
     opts
     |> UpdateChecker.status()
     |> Map.put(:launcher, launcher_status(opts))
@@ -18,7 +34,8 @@ defmodule SesameDvr.UpdateLauncher do
   end
 
   def start(opts \\ []) do
-    current = status(opts)
+    clear_status_cache()
+    current = build_status(opts)
     launcher = current.launcher || %{}
 
     cond do
@@ -31,6 +48,8 @@ defmodule SesameDvr.UpdateLauncher do
       true ->
         case start_unit(unit_name(opts), opts) do
           {:ok, result} ->
+            clear_status_cache()
+
             {:ok,
              current
              |> put_in([:launcher, :start], result)
@@ -43,7 +62,8 @@ defmodule SesameDvr.UpdateLauncher do
   end
 
   def rollback(opts \\ []) do
-    current = status(opts)
+    clear_status_cache()
+    current = build_status(opts)
     launcher = current.launcher || %{}
     rollback = current.rollback || %{}
 
@@ -60,6 +80,8 @@ defmodule SesameDvr.UpdateLauncher do
       true ->
         case start_unit(rollback_unit_name(opts), opts) do
           {:ok, result} ->
+            clear_status_cache()
+
             {:ok,
              current
              |> put_in([:launcher, :start], result)
@@ -90,6 +112,93 @@ defmodule SesameDvr.UpdateLauncher do
       logPath: log_path(opts),
       logTail: log_tail
     }
+  end
+
+  defp cached_status(opts, ttl_ms) do
+    now_ms = System.monotonic_time(:millisecond)
+    cache_key = {@status_cache_key, status_cache_key(opts)}
+
+    case cache_get(cache_key) do
+      %{cached_at_ms: cached_at_ms, status: status} when now_ms - cached_at_ms <= ttl_ms ->
+        status
+
+      _other ->
+        status = build_status(opts)
+        cache_put(cache_key, %{cached_at_ms: now_ms, status: status})
+        status
+    end
+  end
+
+  defp status_cache_ttl_ms(opts) do
+    opts
+    |> Keyword.get(:cache_ttl_ms, 0)
+    |> case do
+      value when is_integer(value) -> max(value, 0)
+      value when is_binary(value) -> max(parse_int(value) || 0, 0)
+      _other -> 0
+    end
+  end
+
+  defp status_cache_key(opts) do
+    {
+      unit_name(opts),
+      rollback_unit_name(opts),
+      status_path(opts),
+      rollback_state_path(opts),
+      log_path(opts),
+      Keyword.get(opts, :configured),
+      Keyword.get(opts, :systemd),
+      Keyword.get(opts, :rollback_systemd),
+      Application.get_env(:sesame_dvr, :artifact_index_url),
+      Application.get_env(:sesame_dvr, :artifact_index_json),
+      Application.get_env(:sesame_dvr, :artifact_index),
+      Application.get_env(:sesame_dvr, :artifact_host_os),
+      Application.get_env(:sesame_dvr, :artifact_host_version),
+      Application.get_env(:sesame_dvr, :artifact_host_arch),
+      env_value("SESAME_DVR_ARTIFACT_INDEX_URL"),
+      env_value("SESAME_DVR_VERSION_INFO_PATH")
+    }
+  end
+
+  defp cache_get(key) do
+    case :ets.whereis(@cache_table) do
+      :undefined ->
+        nil
+
+      table ->
+        case :ets.lookup(table, key) do
+          [{^key, value}] -> value
+          [] -> nil
+        end
+    end
+  end
+
+  defp cache_put(key, value) do
+    case ensure_cache_table() do
+      :undefined -> :ok
+      table -> :ets.insert(table, {key, value})
+    end
+
+    value
+  end
+
+  defp ensure_cache_table do
+    case :ets.whereis(@cache_table) do
+      :undefined ->
+        try do
+          :ets.new(@cache_table, [
+            :named_table,
+            :public,
+            read_concurrency: true,
+            write_concurrency: true
+          ])
+        rescue
+          ArgumentError -> :ets.whereis(@cache_table)
+        end
+
+      table ->
+        table
+    end
   end
 
   defp rollback_status(opts) do

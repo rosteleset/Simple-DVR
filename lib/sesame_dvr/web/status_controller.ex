@@ -16,6 +16,9 @@ defmodule SesameDvr.Web.StatusController do
 
   @timeline_ranges_max_exact 2_000
   @timeline_ranges_max_bucket 4_000
+  @timeline_direct_cache_table __MODULE__.TimelineDirectCache
+  @timeline_direct_cache_ttl_ms 2_000
+  @timeline_direct_cache_max_entries 4_096
   @timelapse_segments_default_window_seconds 24 * 60 * 60
   @timelapse_segments_max_window_seconds 7 * 24 * 60 * 60
 
@@ -437,6 +440,27 @@ defmodule SesameDvr.Web.StatusController do
     do: bounds
 
   defp direct_timeline_range_bounds(%Config{} = config, camera_name, window_from, window_to) do
+    cache_key = direct_timeline_cache_key(config, camera_name, window_from, window_to)
+
+    case direct_timeline_cache_get(cache_key) do
+      {:ok, bounds} ->
+        {:ok, bounds}
+
+      :miss ->
+        direct_timeline_range_bounds_uncached(config, camera_name, window_from, window_to)
+        |> tap(fn
+          {:ok, bounds} -> direct_timeline_cache_put(cache_key, bounds)
+          :error -> :ok
+        end)
+    end
+  end
+
+  defp direct_timeline_range_bounds_uncached(
+         %Config{} = config,
+         camera_name,
+         window_from,
+         window_to
+       ) do
     entries =
       CatalogReader.entries_in_range(
         config,
@@ -454,6 +478,76 @@ defmodule SesameDvr.Web.StatusController do
     _error -> :error
   catch
     :exit, _reason -> :error
+  end
+
+  defp direct_timeline_cache_key(%Config{} = config, camera_name, window_from, window_to) do
+    {
+      camera_name,
+      window_from,
+      window_to,
+      config.segment_duration,
+      :erlang.phash2(Config.storage_volumes(config))
+    }
+  end
+
+  defp direct_timeline_cache_get(key) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    case :ets.whereis(@timeline_direct_cache_table) do
+      :undefined ->
+        :miss
+
+      table ->
+        case :ets.lookup(table, key) do
+          [{^key, %{cached_at_ms: cached_at_ms, bounds: bounds}}]
+          when now_ms - cached_at_ms <= @timeline_direct_cache_ttl_ms ->
+            {:ok, bounds}
+
+          [{^key, _value}] ->
+            :ets.delete(table, key)
+            :miss
+
+          [] ->
+            :miss
+        end
+    end
+  end
+
+  defp direct_timeline_cache_put(key, bounds) when is_list(bounds) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    case ensure_direct_timeline_cache_table() do
+      :undefined ->
+        :ok
+
+      table ->
+        if :ets.info(table, :size) >= @timeline_direct_cache_max_entries do
+          :ets.delete_all_objects(table)
+        end
+
+        :ets.insert(table, {key, %{cached_at_ms: now_ms, bounds: bounds}})
+    end
+
+    bounds
+  end
+
+  defp ensure_direct_timeline_cache_table do
+    case :ets.whereis(@timeline_direct_cache_table) do
+      :undefined ->
+        try do
+          :ets.new(@timeline_direct_cache_table, [
+            :named_table,
+            :public,
+            read_concurrency: true,
+            write_concurrency: true
+          ])
+        rescue
+          ArgumentError -> :ets.whereis(@timeline_direct_cache_table)
+        end
+
+      table ->
+        table
+    end
   end
 
   defp direct_archive_ranges(%Config{} = config, camera_name, window_from, window_to) do

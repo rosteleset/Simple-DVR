@@ -36,6 +36,7 @@ defmodule SesameDvr.SystemMetrics do
   @proc_root "/proc"
   @hardware_cache_key {__MODULE__, :hardware_snapshot}
   @snapshot_cache_key {__MODULE__, :snapshot_cache}
+  @snapshot_json_cache_key {__MODULE__, :snapshot_json_cache}
   @disk_snapshot_cache_key {__MODULE__, :disk_snapshot_cache}
   @native_io_gateway_rate_cache_key {__MODULE__, :native_io_gateway_rate_cache}
   @raw_file_io_rate_cache_key {__MODULE__, :raw_file_io_rate_cache}
@@ -113,6 +114,22 @@ defmodule SesameDvr.SystemMetrics do
   def snapshot(opts \\ []) do
     opts = snapshot_opts(opts)
 
+    snapshot_from_opts(opts)
+  end
+
+  def snapshot_json(opts \\ []) do
+    opts = snapshot_opts(opts)
+
+    if opts.cache_ttl_ms > 0 do
+      cached_snapshot_json(opts)
+    else
+      opts
+      |> build_snapshot()
+      |> Jason.encode!()
+    end
+  end
+
+  defp snapshot_from_opts(opts) do
     if opts.cache_ttl_ms > 0 do
       cached_snapshot(opts)
     else
@@ -121,11 +138,15 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp snapshot_opts(opts) do
-    debug_diagnostics? = SesameDvr.debug_enabled?()
+    debug_diagnostics_available? = SesameDvr.debug_enabled?()
+
+    debug_diagnostics? =
+      debug_diagnostics_available? and
+        Keyword.get(opts, :include_debug_diagnostics, false)
 
     retention_wal_debug? =
-      debug_diagnostics? and
-        Keyword.get(opts, :include_retention_wal_debug, true)
+      debug_diagnostics_available? and
+        Keyword.get(opts, :include_retention_wal_debug, false)
 
     %{
       cache_ttl_ms: Keyword.get(opts, :cache_ttl_ms, @snapshot_cache_ttl_ms),
@@ -136,6 +157,7 @@ defmodule SesameDvr.SystemMetrics do
       include_archive_orphans: Keyword.get(opts, :include_archive_orphans, true),
       include_disks: Keyword.get(opts, :include_disks, true),
       include_network_tuning: Keyword.get(opts, :include_network_tuning, false),
+      debug_diagnostics_available: debug_diagnostics_available?,
       debug_diagnostics: debug_diagnostics?,
       include_timing: Keyword.get(opts, :include_timing, false),
       include_retention_wal_debug: retention_wal_debug?,
@@ -148,15 +170,7 @@ defmodule SesameDvr.SystemMetrics do
 
   defp cached_snapshot(opts) do
     now_ms = System.monotonic_time(:millisecond)
-
-    key =
-      {opts.debug_diagnostics, opts.include_process_samples, opts.include_os_processes,
-       opts.include_beam_processes, opts.include_beam_state_size, opts.include_archive_orphans,
-       opts.include_disks, opts.include_network_tuning, opts.include_timing,
-       opts.include_retention_details, opts.include_retention_wal_debug,
-       opts.include_write_queue_details, opts.disk_cache_ttl_ms}
-
-    cache_key = {@snapshot_cache_key, key}
+    cache_key = {@snapshot_cache_key, snapshot_cache_key(opts)}
 
     case cache_get(cache_key) do
       %{cached_at_ms: cached_at_ms, snapshot: snapshot}
@@ -169,6 +183,35 @@ defmodule SesameDvr.SystemMetrics do
 
         snapshot
     end
+  end
+
+  defp cached_snapshot_json(opts) do
+    now_ms = System.monotonic_time(:millisecond)
+    cache_key = {@snapshot_json_cache_key, snapshot_cache_key(opts)}
+
+    case cache_get(cache_key) do
+      %{cached_at_ms: cached_at_ms, json: json}
+      when now_ms - cached_at_ms <= opts.cache_ttl_ms ->
+        json
+
+      _other ->
+        json =
+          opts
+          |> snapshot_from_opts()
+          |> Jason.encode!()
+
+        cache_put(cache_key, %{cached_at_ms: now_ms, json: json})
+
+        json
+    end
+  end
+
+  defp snapshot_cache_key(opts) do
+    {opts.debug_diagnostics_available, opts.debug_diagnostics, opts.include_process_samples,
+     opts.include_os_processes, opts.include_beam_processes, opts.include_beam_state_size,
+     opts.include_archive_orphans, opts.include_disks, opts.include_network_tuning,
+     opts.include_timing, opts.include_retention_details, opts.include_retention_wal_debug,
+     opts.include_write_queue_details, opts.disk_cache_ttl_ms}
   end
 
   defp build_snapshot(opts) do
@@ -323,7 +366,8 @@ defmodule SesameDvr.SystemMetrics do
   defp ui_snapshot(opts) do
     %{
       features: %{
-        debugDiagnostics: opts.debug_diagnostics,
+        debugDiagnostics: opts.debug_diagnostics_available,
+        debugDiagnosticsIncluded: opts.debug_diagnostics,
         retentionWalDebug: opts.include_retention_wal_debug
       }
     }

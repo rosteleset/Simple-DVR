@@ -87,6 +87,8 @@
     "availableVersion": "Доступная версия",
     "back": "Назад",
     "back30Seconds": "Назад 30 секунд",
+    "beamProfileRefresh": "BEAM profile",
+    "beamReductionsManual": "BEAM reductions: нажмите BEAM profile",
     "beamReductionsNoData": "BEAM reductions: данных пока нет",
     "beamReductionsUpdating": "BEAM reductions: обновление...",
     "bitrate": "Битрейт",

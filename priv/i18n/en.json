@@ -87,6 +87,8 @@
     "availableVersion": "Available version",
     "back": "Back",
     "back30Seconds": "Back 30 seconds",
+    "beamProfileRefresh": "BEAM profile",
+    "beamReductionsManual": "BEAM reductions: press BEAM profile",
     "beamReductionsNoData": "BEAM reductions: no data yet",
     "beamReductionsUpdating": "BEAM reductions: updating...",
     "bitrate": "Bitrate",

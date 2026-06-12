@@ -1136,7 +1136,7 @@
 
   async function loadUpdateStatus(options = {}) {
     try {
-      const data = await api("/api/system/update/status");
+      const data = await api("/api/system/update/status?cacheTtlMs=10000");
       const wasAwaitingCompletion = state.updateAwaitingCompletion;
       state.updateStatus = data && data.update ? data.update : {};
       state.updateReconnectError = null;
