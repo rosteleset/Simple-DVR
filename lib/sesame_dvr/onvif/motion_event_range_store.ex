@@ -110,9 +110,11 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
   def dir(opts \\ []), do: root_dir(opts)
 
   def delete_camera(camera, opts \\ []) when is_binary(camera) do
-    root_dir(opts)
-    |> Path.join(safe_name(camera))
-    |> RawFileIO.rm_rf()
+    path =
+      root_dir(opts)
+      |> Path.join(safe_name(camera))
+
+    RawFileIO.rm_rf(path, io_opts(path))
   end
 
   def stats(opts \\ []) do
@@ -159,7 +161,7 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
     record = <<payload::binary, crc::unsigned-big-integer-size(32), 0::size(64)>>
 
     with :ok <- ensure_file(path, day_start_ms) do
-      RawFileIO.append(path, record)
+      RawFileIO.append(path, record, io_opts(path))
     end
   end
 
@@ -167,7 +169,7 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
     if RawFileIO.exists?(path) do
       :ok
     else
-      with :ok <- File.mkdir_p(Path.dirname(path)) do
+      with :ok <- RawFileIO.mkdir_p(Path.dirname(path), io_opts(path)) do
         header = <<
           @magic::binary,
           1::unsigned-big-integer-size(16),
@@ -178,7 +180,7 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
           0::size(320)
         >>
 
-        RawFileIO.write(path, header)
+        RawFileIO.write(path, header, io_opts(path))
       end
     end
   end
@@ -427,6 +429,10 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
 
   defp ms(value) when is_integer(value) or is_float(value), do: Float.round(value / 1_000, 3)
   defp ms(_value), do: 0.0
+
+  defp io_opts(path) do
+    [io_lane: :onvif_event_log, io_volume: {:path, Path.expand(path)}]
+  end
 
   defp now_us, do: System.monotonic_time(:microsecond)
 

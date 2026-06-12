@@ -211,11 +211,13 @@ defmodule SesameDvr.Storage.RawFileIO do
     end)
   end
 
-  def mkdir_p(path) when is_binary(path) do
+  def mkdir_p(path, opts \\ []) when is_binary(path) do
     with_raw_metric(:mkdir_p, [path: path], fn ->
-      path
-      |> Path.expand()
-      |> do_mkdir_p()
+      schedule_raw_io(path, opts, %{dirs: 1, ops: 1}, fn ->
+        path
+        |> Path.expand()
+        |> do_mkdir_p()
+      end)
     end)
   end
 

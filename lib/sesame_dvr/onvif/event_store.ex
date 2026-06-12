@@ -7,6 +7,7 @@ defmodule SesameDvr.Onvif.EventStore do
 
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
+  alias SesameDvr.DiskIoScheduler
   alias SesameDvr.EdgeAgents
   alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Storage.RawFileIO
@@ -138,7 +139,7 @@ defmodule SesameDvr.Onvif.EventStore do
     path = event_path(state.dir, device_id)
 
     result =
-      case File.rm(path) do
+      case RawFileIO.rm(path, event_io_opts(path)) do
         :ok ->
           refresh_motion_ranges_after_clear(state, device_id)
           {:ok, %{deviceId: device_id, deleted: true, total: 0, events: []}}
@@ -169,13 +170,15 @@ defmodule SesameDvr.Onvif.EventStore do
   end
 
   defp write_event_line(path, line, state, dir) do
-    case RawFileIO.append(path, line) do
+    opts = event_io_opts(path)
+
+    case RawFileIO.append(path, line, opts) do
       :ok ->
         {:ok, remember_event_dir(state, dir)}
 
       {:error, :enoent} ->
-        with :ok <- File.mkdir_p(dir),
-             :ok <- RawFileIO.append(path, line) do
+        with :ok <- RawFileIO.mkdir_p(dir, opts),
+             :ok <- RawFileIO.append(path, line, opts) do
           {:ok, remember_event_dir(state, dir)}
         end
 
@@ -188,7 +191,7 @@ defmodule SesameDvr.Onvif.EventStore do
     if event_dir_ready?(state, dir) do
       {:ok, state}
     else
-      with :ok <- File.mkdir_p(dir) do
+      with :ok <- RawFileIO.mkdir_p(dir, event_io_opts(dir)) do
         {:ok, remember_event_dir(state, dir)}
       end
     end
@@ -920,6 +923,23 @@ defmodule SesameDvr.Onvif.EventStore do
   end
 
   defp trim_file(path, cutoff_ms) do
+    DiskIoScheduler.run(
+      :onvif_event_log,
+      {:path, Path.expand(path)},
+      fn -> do_trim_file(path, cutoff_ms) end,
+      native_gateway: :raw,
+      metrics: fn
+        :ok -> %{files: 1, ops: 1}
+        _result -> %{}
+      end
+    )
+  rescue
+    error ->
+      Logger.warning("Failed to trim ONVIF events file #{path}: #{Exception.message(error)}")
+      :ok
+  end
+
+  defp do_trim_file(path, cutoff_ms) do
     tmp_path = "#{path}.tmp"
 
     File.open!(tmp_path, [:write], fn io ->
@@ -940,10 +960,6 @@ defmodule SesameDvr.Onvif.EventStore do
     end)
 
     File.rename!(tmp_path, path)
-  rescue
-    error ->
-      Logger.warning("Failed to trim ONVIF events file #{path}: #{Exception.message(error)}")
-      :ok
   end
 
   defp retention_cutoff_ms(nil),
@@ -969,6 +985,10 @@ defmodule SesameDvr.Onvif.EventStore do
       |> Base.encode16(case: :lower)
       |> binary_part(0, 24)
     end
+  end
+
+  defp event_io_opts(path) do
+    [io_lane: :onvif_event_log, io_volume: {:path, Path.expand(path)}]
   end
 
   defp normalize_limit(nil), do: @default_limit

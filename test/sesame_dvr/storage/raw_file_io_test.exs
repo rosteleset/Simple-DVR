@@ -183,6 +183,40 @@ defmodule SesameDvr.Storage.RawFileIOTest do
     end)
   end
 
+  test "optional io lane records directory preparation through disk scheduler" do
+    name = Module.concat(__MODULE__, "Scheduler#{System.unique_integer([:positive])}")
+
+    root =
+      Path.join(System.tmp_dir!(), "sms_raw_file_mkdir_#{System.unique_integer([:positive])}")
+
+    dir = Path.join([root, "a", "b"])
+    volume = {:volume, "raw-file-io"}
+
+    start_supervised!({DiskIoScheduler, name: name})
+
+    on_exit(fn ->
+      File.rm_rf(root)
+    end)
+
+    assert :ok =
+             RawFileIO.mkdir_p(dir,
+               scheduler: name,
+               io_lane: :onvif_event_log,
+               io_volume: volume
+             )
+
+    assert File.dir?(dir)
+
+    assert_wait_until(fn ->
+      stats = DiskIoScheduler.stats_for(name)
+      lane = Enum.find(stats.lanes, &(&1.lane == "onvif_event_log"))
+
+      assert lane.completed == 1
+      assert lane.dirs == 1
+      assert lane.ops == 1
+    end)
+  end
+
   test "optional io lane records low-level unlink and directory delete operations" do
     name = Module.concat(__MODULE__, "Scheduler#{System.unique_integer([:positive])}")
 

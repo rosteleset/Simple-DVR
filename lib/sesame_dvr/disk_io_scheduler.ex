@@ -34,6 +34,7 @@ defmodule SesameDvr.DiskIoScheduler do
   }
 
   @native_gateway_background_lanes [
+    :onvif_event_log,
     :timelapse,
     :preview
   ]
@@ -78,6 +79,8 @@ defmodule SesameDvr.DiskIoScheduler do
     },
     timelapse:
       Map.merge(@unthrottled_pressure, %{priority: 70, max_active: 2, max_per_volume: 1}),
+    onvif_event_log:
+      Map.merge(@unthrottled_pressure, %{priority: 75, max_active: 2, max_per_volume: 1}),
     preview: Map.merge(@unthrottled_pressure, %{priority: 80, max_active: 2, max_per_volume: 1})
   ]
 
