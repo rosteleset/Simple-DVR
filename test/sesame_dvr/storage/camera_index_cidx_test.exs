@@ -345,6 +345,81 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "bounds layout cache by runtime max size" do
+    old_ttl = Application.fetch_env(:sesame_dvr, :storage_camera_index_cidx_layout_cache_ttl_ms)
+    old_max = Application.fetch_env(:sesame_dvr, :storage_camera_index_cidx_layout_cache_max_size)
+
+    Application.put_env(:sesame_dvr, :storage_camera_index_cidx_layout_cache_ttl_ms, 60_000)
+    Application.put_env(:sesame_dvr, :storage_camera_index_cidx_layout_cache_max_size, 1)
+
+    on_exit(fn ->
+      restore_app_env(:storage_camera_index_cidx_layout_cache_ttl_ms, old_ttl)
+      restore_app_env(:storage_camera_index_cidx_layout_cache_max_size, old_max)
+    end)
+
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    writer_id = "writer-a"
+
+    assert {:ok, _saved} =
+             CameraIndex.save(
+               volume,
+               "cam1",
+               camera_index(volume, "cam1", writer_id, ["2026/05/09/12"]), writer_id: writer_id)
+
+    assert {:ok, _saved} =
+             CameraIndex.save(
+               volume,
+               "cam2",
+               camera_index(volume, "cam2", writer_id, ["2026/05/09/12"]), writer_id: writer_id)
+
+    assert %{
+             entries: 1,
+             enabled: true,
+             maxEntries: 1,
+             prunedOverLimit: pruned_over_limit
+           } = CameraIndexCidx.stats().layoutCache
+
+    assert pruned_over_limit >= 1
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "can disable layout cache through runtime max size" do
+    old_ttl = Application.fetch_env(:sesame_dvr, :storage_camera_index_cidx_layout_cache_ttl_ms)
+    old_max = Application.fetch_env(:sesame_dvr, :storage_camera_index_cidx_layout_cache_max_size)
+
+    Application.put_env(:sesame_dvr, :storage_camera_index_cidx_layout_cache_ttl_ms, 60_000)
+    Application.put_env(:sesame_dvr, :storage_camera_index_cidx_layout_cache_max_size, 0)
+
+    on_exit(fn ->
+      restore_app_env(:storage_camera_index_cidx_layout_cache_ttl_ms, old_ttl)
+      restore_app_env(:storage_camera_index_cidx_layout_cache_max_size, old_max)
+    end)
+
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    camera = "cam1"
+    writer_id = "writer-a"
+
+    assert {:ok, _saved} =
+             CameraIndex.save(
+               volume,
+               camera,
+               camera_index(volume, camera, writer_id, ["2026/05/09/12"]), writer_id: writer_id)
+
+    assert %{
+             entries: 0,
+             enabled: false,
+             maxEntries: 0,
+             skipped: skipped
+           } = CameraIndexCidx.stats().layoutCache
+
+    assert skipped >= 1
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "patches deleted hours as tombstones in existing cidx" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: root}
@@ -488,4 +563,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "camera_index_cidx_test_#{System.unique_integer([:positive])}")
   end
+
+  defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)
+  defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
 end

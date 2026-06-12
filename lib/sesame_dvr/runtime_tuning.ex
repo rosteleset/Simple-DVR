@@ -985,6 +985,22 @@ defmodule SesameDvr.RuntimeTuning do
       min: 0,
       default: 4,
       apply: :app_env
+    },
+    %{
+      key: "storage_camera_index_cidx_layout_cache_ttl_ms",
+      label: "CameraIndex cidx layout cache TTL, ms",
+      type: :integer,
+      min: 0,
+      default: 15 * 60 * 1_000,
+      apply: :app_env
+    },
+    %{
+      key: "storage_camera_index_cidx_layout_cache_max_size",
+      label: "CameraIndex cidx layout cache max entries",
+      type: :integer,
+      min: 0,
+      default: 8_192,
+      apply: :app_env
     }
   ]
 
@@ -1250,6 +1266,10 @@ defmodule SesameDvr.RuntimeTuning do
       "Приблизительный memory budget CameraIndex cache. При превышении старые entries удаляются.",
     "cameraIndexCidx.storage_camera_index_cidx_safety_hours" =>
       "Дополнительный запас fixed slots поверх retention конкретной камеры, чтобы hot path реже попадал в controlled full rewrite.",
+    "cameraIndexCidx.storage_camera_index_cidx_layout_cache_ttl_ms" =>
+      "TTL in-memory .cidx layout cache entry. Значение 0 отключает layout cache.",
+    "cameraIndexCidx.storage_camera_index_cidx_layout_cache_max_size" =>
+      "Максимальное число .cidx layout cache entries. Значение 0 отключает layout cache.",
     "hourIndexCache.storage_hour_index_cache_ttl_ms" =>
       "TTL shared HourIndex latest/delta cache. Больше TTL снижает риск fallback-чтений HourIndex с диска между catalog/materializer стадиями.",
     "hourIndexCache.storage_hour_index_cache_max_size" =>
