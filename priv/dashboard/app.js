@@ -203,6 +203,7 @@
     motionEventRangeStoreSummary: document.getElementById("motion-event-range-store-summary"),
     motionEventRangeStoreOperationTable: document.getElementById("motion-event-range-store-operation-table"),
     ingestSummary: document.getElementById("ingest-summary"),
+    ingestDetails: document.getElementById("ingest-details"),
     ingestTable: document.getElementById("ingest-table"),
     networkTable: document.getElementById("network-table"),
     diskList: document.getElementById("disk-list"),
@@ -309,7 +310,7 @@
     if (options.signal && options.signal.aborted) return;
 
     applyUiFeatures(snapshot);
-    if (debugDiagnosticsEnabled(snapshot)) {
+    if (shouldLoadIngestProfile(snapshot)) {
       if (state.latestIngestProfile) snapshot.ingestProfile = state.latestIngestProfile;
     } else {
       state.latestIngestProfile = null;
@@ -320,7 +321,7 @@
     render(snapshot, state.previous);
     updateConnectionStatus(snapshot);
     els.updatedAt.textContent = formatDateTime(snapshot.collectedAt);
-    if (debugDiagnosticsEnabled(snapshot)) void loadIngestProfile(options);
+    if (shouldLoadIngestProfile(snapshot)) void loadIngestProfile(options);
 
     const storageResponse = await storagePromise;
     if (options.signal && options.signal.aborted) return;
@@ -335,7 +336,7 @@
   }
 
   async function loadIngestProfile(options = {}) {
-    if (!debugDiagnosticsEnabled(state.latestStatus) || state.ingestProfileLoading) return;
+    if (!shouldLoadIngestProfile(state.latestStatus) || state.ingestProfileLoading) return;
 
     const refreshId = state.ingestProfileRefreshId + 1;
     state.ingestProfileRefreshId = refreshId;
@@ -347,8 +348,7 @@
       }));
       if (options.signal && options.signal.aborted) return;
       if (refreshId !== state.ingestProfileRefreshId) return;
-      if (!dashboardVisible() || state.dashboardMode !== "current") return;
-      if (!debugDiagnosticsEnabled(state.latestStatus)) return;
+      if (!shouldLoadIngestProfile(state.latestStatus)) return;
 
       const ingestProfile = ingestResponse.ingestProfile || ingestResponse;
       state.latestIngestProfile = ingestProfile;
@@ -359,6 +359,15 @@
         state.ingestProfileLoading = false;
       }
     }
+  }
+
+  function shouldLoadIngestProfile(snapshot = state.latestStatus) {
+    return (
+      debugDiagnosticsEnabled(snapshot) &&
+      dashboardVisible() &&
+      state.dashboardMode === "current" &&
+      Boolean(els.ingestDetails && els.ingestDetails.open)
+    );
   }
 
   async function loadHistory(options = {}) {
@@ -902,7 +911,7 @@
     renderNativeIoGateway(snapshot.nativeIoGateway || {}, previous && previous.nativeIoGateway, elapsedSeconds(snapshot, previous));
     renderRawFileIO(snapshot.rawFileIO || {});
     renderMotionEventRangeStore(snapshot.motionEventRangeStore);
-    const ingestProfile = snapshot.ingestProfile || (debugDiagnosticsEnabled(snapshot) ? state.latestIngestProfile : null);
+    const ingestProfile = els.ingestDetails && els.ingestDetails.open ? snapshot.ingestProfile || state.latestIngestProfile : null;
     if (ingestProfile) {
       renderIngestProfile(ingestProfile);
     }
@@ -7348,6 +7357,11 @@
     els.refreshNow.addEventListener("click", () => guarded(() => loadDashboard({ force: true })));
     if (els.archiveStorageMapRefresh) {
       els.archiveStorageMapRefresh.addEventListener("click", () => guarded(refreshArchiveStorageMap));
+    }
+    if (els.ingestDetails) {
+      els.ingestDetails.addEventListener("toggle", () => {
+        if (els.ingestDetails.open) guarded(() => loadIngestProfile());
+      });
     }
     els.refreshInterval.addEventListener("change", () => {
       state.refreshMs = Number(els.refreshInterval.value) || 10000;
