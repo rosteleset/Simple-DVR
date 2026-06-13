@@ -581,6 +581,27 @@ defmodule SesameDvr.Streams do
                catalogFailures: catalog_failures
              }}
 
+          {:limited, report} ->
+            {:error,
+             {:archive_purge_failed,
+              %{
+                status: "limited",
+                queuedPaths: Map.get(report, :accepted, 0),
+                rejectedPaths:
+                  Map.get(report, :rejectedFiles, 0) + Map.get(report, :rejectedDirs, 0),
+                deletedPaths: 0,
+                skippedPaths: Enum.count(purge_results, &(&1.status == "skipped")),
+                failed: [
+                  %{
+                    status: "limited",
+                    reason: "delete_queue_limit",
+                    accepted: Map.get(report, :accepted, 0),
+                    rejectedFiles: Map.get(report, :rejectedFiles, 0),
+                    rejectedDirs: Map.get(report, :rejectedDirs, 0)
+                  }
+                ]
+              }}}
+
           {:error, reason} ->
             {:error,
              {:archive_purge_failed,

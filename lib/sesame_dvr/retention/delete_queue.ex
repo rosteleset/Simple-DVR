@@ -318,12 +318,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   @impl true
   def handle_cast({:enqueue_many, tasks}, state) when is_list(tasks) do
-    {:noreply, enqueue_many_tasks(state, tasks)}
+    {state, _report} = enqueue_many_tasks(state, tasks)
+    {:noreply, state}
   end
 
   @impl true
   def handle_call({:enqueue_many, tasks}, _from, state) when is_list(tasks) do
-    {:reply, :ok, enqueue_many_tasks(state, tasks)}
+    {state, report} = enqueue_many_tasks(state, tasks)
+    {:reply, enqueue_many_reply(report), state}
   end
 
   def handle_call(:flush, from, state) do
@@ -380,14 +382,61 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp enqueue_many_tasks(state, tasks) when is_list(tasks) do
-    state
-    |> prune_completed_cache()
-    |> then(fn state ->
-      Enum.reduce(tasks, state, fn task, state ->
-        enqueue_task(state, normalize_task(task))
+    {state, report} =
+      state
+      |> prune_completed_cache()
+      |> then(fn state ->
+        Enum.reduce(tasks, {state, empty_enqueue_report()}, fn task, {state, report} ->
+          task = normalize_task(task)
+          {state, result} = enqueue_task_result(state, task)
+          {state, put_enqueue_report_result(report, result, task)}
+        end)
       end)
-    end)
-    |> schedule_drain()
+
+    {schedule_drain(state), report}
+  end
+
+  defp empty_enqueue_report do
+    %{
+      accepted: 0,
+      acceptedFiles: 0,
+      acceptedDirs: 0,
+      rejected: [],
+      rejectedFiles: 0,
+      rejectedDirs: 0
+    }
+  end
+
+  defp put_enqueue_report_result(report, :rejected, %{type: :file} = task) do
+    report
+    |> Map.update!(:rejected, &[task | &1])
+    |> Map.update!(:rejectedFiles, &(&1 + 1))
+  end
+
+  defp put_enqueue_report_result(report, :rejected, %{type: :dir} = task) do
+    report
+    |> Map.update!(:rejected, &[task | &1])
+    |> Map.update!(:rejectedDirs, &(&1 + 1))
+  end
+
+  defp put_enqueue_report_result(report, _result, %{type: :file}) do
+    report
+    |> Map.update!(:accepted, &(&1 + 1))
+    |> Map.update!(:acceptedFiles, &(&1 + 1))
+  end
+
+  defp put_enqueue_report_result(report, _result, %{type: :dir}) do
+    report
+    |> Map.update!(:accepted, &(&1 + 1))
+    |> Map.update!(:acceptedDirs, &(&1 + 1))
+  end
+
+  defp put_enqueue_report_result(report, _result, _task), do: report
+
+  defp enqueue_many_reply(%{rejectedFiles: 0, rejectedDirs: 0}), do: :ok
+
+  defp enqueue_many_reply(report) do
+    {:limited, %{report | rejected: Enum.reverse(report.rejected)}}
   end
 
   defp stats_snapshot(state) do
@@ -827,17 +876,25 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp enqueue_task(state, task, opts \\ [])
 
-  defp enqueue_task(state, %{type: type, path: path} = task, opts) when type in [:file, :dir] do
+  defp enqueue_task(state, task, opts) do
+    {state, _result} = enqueue_task_result(state, task, opts)
+    state
+  end
+
+  defp enqueue_task_result(state, task, opts \\ [])
+
+  defp enqueue_task_result(state, %{type: type, path: path} = task, opts)
+       when type in [:file, :dir] do
     key = task_key(type, path)
     task = Map.put(task, :path, elem(key, 1))
     count_metrics? = Keyword.get(opts, :count_metrics?, true)
 
     cond do
       completed_key?(state, key) ->
-        Map.update!(state, :skipped_completed, &(&1 + 1))
+        {Map.update!(state, :skipped_completed, &(&1 + 1)), :accepted}
 
       type == :file and file_covered_by_dir_delete?(state, elem(key, 1), expanded?: true) ->
-        Map.update!(state, :skipped_covered_files, &(&1 + 1))
+        {Map.update!(state, :skipped_covered_files, &(&1 + 1)), :accepted}
 
       true ->
         {tasks, metrics_delta} =
@@ -855,7 +912,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
           end
 
         if tasks == :rejected do
-          increment_rejected_task(state, type)
+          {increment_rejected_task(state, type), :rejected}
         else
           state =
             if count_metrics? do
@@ -881,8 +938,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
             end
 
           if type == :dir,
-            do: drop_child_file_tasks(state, elem(key, 1), expanded?: true),
-            else: state
+            do: {drop_child_file_tasks(state, elem(key, 1), expanded?: true), :accepted},
+            else: {state, :accepted}
         end
     end
   end

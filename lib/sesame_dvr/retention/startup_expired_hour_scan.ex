@@ -41,6 +41,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
         cameraVolumes: 0,
         expiredHourDirs: 0,
         queuedDirs: 0,
+        rejectedDirs: 0,
         enqueueFailures: 0,
         elapsedMs: elapsed_ms(started_ms)
       }
@@ -87,6 +88,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
       cameraVolumes: 0,
       expiredHourDirs: 0,
       queuedDirs: 0,
+      rejectedDirs: 0,
       enqueueFailures: 0
     }
   end
@@ -110,6 +112,16 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
       case DeleteQueue.enqueue_many(batch) do
         :ok ->
           Map.update!(acc, :queuedDirs, &(&1 + length(batch)))
+
+        {:limited, report} ->
+          Logger.warning(
+            "retention startup expired hour scan partially enqueued dirs count=#{length(batch)} accepted=#{Map.get(report, :acceptedDirs, 0)} rejected=#{Map.get(report, :rejectedDirs, 0)}"
+          )
+
+          acc
+          |> Map.update!(:queuedDirs, &(&1 + Map.get(report, :acceptedDirs, 0)))
+          |> Map.update!(:rejectedDirs, &(&1 + Map.get(report, :rejectedDirs, 0)))
+          |> Map.update!(:enqueueFailures, &(&1 + 1))
 
         {:error, reason} ->
           Logger.warning(

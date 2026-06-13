@@ -5280,23 +5280,24 @@ defmodule SesameDvr.Retention.Cleaner do
     Map.update!(result, key, &(&1 + value))
   end
 
-  defp delete_expired_dir(path, result), do: delete_expired_dir(path, result, :unknown, :dir)
+  defp delete_expired_dir(path, result), do: delete_expired_dir(path, result, :unknown, :dir, [])
 
   defp delete_expired_dir(
          _path,
          %{expired_dirs_left: dirs_left} = result,
          _bytes_estimate,
-         _metric
+         _metric,
+         _meta
        )
        when dirs_left <= 0 do
     result
   end
 
-  defp delete_expired_dir(path, result, bytes_estimate, metric) do
+  defp delete_expired_dir(path, result, bytes_estimate, metric, meta) do
     if result.delete_mode == :async do
       case take_retention_directory_delete_queue_budget(result) do
         :ok ->
-          enqueue_delete_dir(path, result, bytes_estimate, metric)
+          enqueue_delete_dir(path, result, bytes_estimate, metric, meta)
 
         :exhausted ->
           increment_result(result, :directory_enqueue_limited, 1)
@@ -5405,7 +5406,7 @@ defmodule SesameDvr.Retention.Cleaner do
           estimated_archive_hour_bytes(hour_path)
       end
 
-    result = delete_expired_dir(hour_path, result, bytes_estimate, :hour_dir)
+    result = delete_expired_dir(hour_path, result, bytes_estimate, :hour_dir, hour_key: hour_key)
 
     if result.expired_dirs_left < before_dirs_left do
       if result.delete_mode == :async do
@@ -5496,12 +5497,16 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp enqueue_delete_dir(path, result, bytes_estimate, metric) do
+  defp enqueue_delete_dir(path, result, bytes_estimate, metric, meta) do
     bytes = if is_integer(bytes_estimate) and bytes_estimate > 0, do: bytes_estimate, else: 0
 
     {enqueue_result, result} =
       timed_cleanup_result(result, :dir_rm_ms, :dir_rm_count, fn ->
-        {:queue, %{type: :dir, path: path, bytes: bytes_estimate, metric: metric}}
+        task =
+          %{type: :dir, path: path, bytes: bytes_estimate, metric: metric}
+          |> maybe_put_delete_queue_task_hour_key(Keyword.get(meta, :hour_key))
+
+        {:queue, task}
       end)
 
     case enqueue_result do
@@ -5588,6 +5593,14 @@ defmodule SesameDvr.Retention.Cleaner do
       :ok ->
         %{result | delete_queue_tasks: [], delete_queue_flushed?: true}
 
+      {:limited, report} ->
+        report
+        |> Map.get(:rejected, [])
+        |> Enum.reduce(%{result | delete_queue_tasks: [], delete_queue_flushed?: true}, fn task,
+                                                                                           result ->
+          undo_rejected_delete_queue_task(result, task)
+        end)
+
       {:error, _reason} ->
         tasks
         |> Enum.reduce(
@@ -5608,6 +5621,55 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp mark_delete_queue_enqueue_error(result, _task), do: result
+
+  defp undo_rejected_delete_queue_task(result, %{metric: :adjacent_preview}) do
+    increment_result(result, :adjacent_preview_rm_errors, 1)
+  end
+
+  defp undo_rejected_delete_queue_task(result, %{type: :dir} = task) do
+    bytes = delete_queue_task_bytes(task)
+
+    result
+    |> Map.update!(:deleted_dir_count, &max(&1 - 1, 0))
+    |> Map.update!(:deleted_bytes, &max(&1 - bytes, 0))
+    |> Map.update!(:expired_dirs_left, &(&1 + 1))
+    |> maybe_decrement_unknown_rejected_dir(task)
+    |> maybe_delete_pending_hour_key(task)
+    |> increment_result(:directory_enqueue_limited, 1)
+  end
+
+  defp undo_rejected_delete_queue_task(result, %{type: :file} = task) do
+    bytes = delete_queue_task_bytes(task)
+    path = Map.get(task, :path)
+
+    result
+    |> Map.update!(:deleted_file_count, &max(&1 - 1, 0))
+    |> Map.update!(:deleted_bytes, &max(&1 - bytes, 0))
+    |> Map.update!(:expired_files_left, &(&1 + 1))
+    |> Map.update!(:deleted_segment_paths, &MapSet.delete(&1, path))
+  end
+
+  defp undo_rejected_delete_queue_task(result, _task), do: result
+
+  defp maybe_put_delete_queue_task_hour_key(task, hour_key) when is_binary(hour_key),
+    do: Map.put(task, :hour_key, hour_key)
+
+  defp maybe_put_delete_queue_task_hour_key(task, _hour_key), do: task
+
+  defp maybe_delete_pending_hour_key(result, %{hour_key: hour_key}) when is_binary(hour_key) do
+    Map.update!(result, :pending_hour_keys, &MapSet.delete(&1, hour_key))
+  end
+
+  defp maybe_delete_pending_hour_key(result, _task), do: result
+
+  defp maybe_decrement_unknown_rejected_dir(result, %{bytes: :unknown}) do
+    Map.update!(result, :deleted_bytes_unknown_dirs, &max(&1 - 1, 0))
+  end
+
+  defp maybe_decrement_unknown_rejected_dir(result, _task), do: result
+
+  defp delete_queue_task_bytes(%{bytes: bytes}) when is_integer(bytes) and bytes > 0, do: bytes
+  defp delete_queue_task_bytes(_task), do: 0
 
   defp file_bytes_for_delete(_path, result, bytes_estimate)
        when is_integer(bytes_estimate) and bytes_estimate > 0 do

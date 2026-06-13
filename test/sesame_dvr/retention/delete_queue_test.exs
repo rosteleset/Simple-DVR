@@ -676,6 +676,53 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            } = GenServer.call(pid, :stats, 5_000)
   end
 
+  test "enqueue_many reports partially rejected tasks when hard queue limits are hit" do
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_queued_files: 1,
+         max_queued_dirs: 1}
+      )
+
+    file_a = "/tmp/delete-queue-batch-limit-a.fmp4"
+    file_b = "/tmp/delete-queue-batch-limit-b.fmp4"
+    dir_a = "/tmp/delete-queue-batch-limit-a"
+    dir_b = "/tmp/delete-queue-batch-limit-b"
+
+    assert {:limited,
+            %{
+              accepted: 2,
+              acceptedFiles: 1,
+              acceptedDirs: 1,
+              rejectedFiles: 1,
+              rejectedDirs: 1,
+              rejected: rejected
+            }} =
+             GenServer.call(
+               pid,
+               {:enqueue_many,
+                [
+                  %{type: :file, path: file_a},
+                  %{type: :file, path: file_b},
+                  %{type: :dir, path: dir_a},
+                  %{type: :dir, path: dir_b}
+                ]},
+               5_000
+             )
+
+    assert Enum.map(rejected, & &1.path) == [Path.expand(file_b), Path.expand(dir_b)]
+
+    assert %{
+             pending: 2,
+             queuedFileDeletes: 1,
+             queuedDirDeletes: 1,
+             rejectedFiles: 1,
+             rejectedDirs: 1
+           } = GenServer.call(pid, :stats, 5_000)
+  end
+
   test "uses one background delete worker per enabled storage volume" do
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_volumes_#{unique_id()}")
     on_exit(fn -> File.rm_rf(root) end)

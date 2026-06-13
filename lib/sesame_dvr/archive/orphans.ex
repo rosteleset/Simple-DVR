@@ -787,6 +787,36 @@ defmodule SesameDvr.Archive.Orphans do
 
         delete_plan_report(job, progress, length(slice_names), queued_dirs, queued_files, 0, :ok)
 
+      {:limited, report} ->
+        rejected = Map.get(report, :rejected, [])
+        rejected_count = Map.get(report, :rejectedFiles, 0) + Map.get(report, :rejectedDirs, 0)
+
+        progress =
+          progress
+          |> Map.put(:deleteQueueLimited, true)
+          |> Map.put(:deleteQueueRejectedEntryCount, rejected_count)
+          |> Map.put(:deleteQueueRejectedDirectoryCount, Map.get(report, :rejectedDirs, 0))
+          |> Map.put(:deleteQueueRejectedFileCount, Map.get(report, :rejectedFiles, 0))
+          |> Map.put(:deleteQueueAcceptedEntryCount, Map.get(report, :accepted, 0))
+          |> Map.put(:deleteQueueAcceptedDirectoryCount, Map.get(report, :acceptedDirs, 0))
+          |> Map.put(:deleteQueueAcceptedFileCount, Map.get(report, :acceptedFiles, 0))
+          |> Map.put(:deleteCurrentName, List.last(slice_names))
+          |> Map.put(:deleteCurrentPath, rejected |> List.first() |> rejected_delete_path())
+          |> put_delete_progress_estimates(System.monotonic_time(:millisecond))
+
+        :ets.insert(table, {{:delete, key}, progress})
+        :ets.insert(table, {{:delete_job, key}, job})
+
+        delete_plan_report(
+          job,
+          progress,
+          length(slice_names),
+          Map.get(report, :acceptedDirs, 0),
+          Map.get(report, :acceptedFiles, 0),
+          rejected_count,
+          :limited
+        )
+
       {:error, reason} ->
         progress =
           progress
@@ -828,6 +858,9 @@ defmodule SesameDvr.Archive.Orphans do
       orphanName: Map.get(entry, :name)
     }
   end
+
+  defp rejected_delete_path(%{path: path}) when is_binary(path), do: path
+  defp rejected_delete_path(_task), do: nil
 
   defp delete_plan_report(
          job,
