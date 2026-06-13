@@ -18,6 +18,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::mem::ManuallyDrop;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
@@ -2846,19 +2848,53 @@ fn nif_raw_file_pwrite<'a>(
     writes: Vec<(u64, Binary<'a>)>,
 ) -> NifResult<Term<'a>> {
     let result = fs::OpenOptions::new()
-        .read(true)
         .write(true)
         .open(path)
-        .and_then(|mut file| {
-            for (offset, payload) in writes {
-                file.seek(SeekFrom::Start(offset))?;
-                file.write_all(payload.as_slice())?;
-            }
-
-            Ok(())
-        });
+        .and_then(|mut file| raw_file_pwrite_all(&mut file, writes));
 
     Ok(raw_file_io_result_term(env, result))
+}
+
+fn raw_file_pwrite_all<'a>(
+    file: &mut fs::File,
+    writes: Vec<(u64, Binary<'a>)>,
+) -> std::io::Result<()> {
+    for (offset, payload) in writes {
+        raw_file_write_all_at(file, offset, payload.as_slice())?;
+    }
+
+    Ok(())
+}
+
+#[cfg(unix)]
+fn raw_file_write_all_at(
+    file: &mut fs::File,
+    mut offset: u64,
+    mut payload: &[u8],
+) -> std::io::Result<()> {
+    while !payload.is_empty() {
+        match file.write_at(payload, offset) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "failed to write whole buffer",
+                ));
+            }
+            Ok(bytes) => {
+                offset += bytes as u64;
+                payload = &payload[bytes..];
+            }
+            Err(error) => return Err(error),
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn raw_file_write_all_at(file: &mut fs::File, offset: u64, payload: &[u8]) -> std::io::Result<()> {
+    file.seek(SeekFrom::Start(offset))?;
+    file.write_all(payload)
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
