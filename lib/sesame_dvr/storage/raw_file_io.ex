@@ -348,6 +348,13 @@ defmodule SesameDvr.Storage.RawFileIO do
   end
 
   defp do_pwrite(path, writes) do
+    case native_raw_file_pwrite(path, writes) do
+      :unavailable -> do_pwrite_beam(path, writes)
+      result -> result
+    end
+  end
+
+  defp do_pwrite_beam(path, writes) do
     with {:ok, file} <- :file.open(path, [:read, :write, :raw, :binary]) do
       result =
         Enum.reduce_while(writes, :ok, fn
@@ -437,6 +444,10 @@ defmodule SesameDvr.Storage.RawFileIO do
   end
 
   defp native_raw_file_write(_path, _payload, _append?), do: :unavailable
+
+  defp native_raw_file_pwrite(path, writes) do
+    FFmpegIngest.raw_file_pwrite(path, writes)
+  end
 
   defp native_raw_file_result(function, args) do
     apply(FFmpegIngest, function, args)

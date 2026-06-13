@@ -2840,6 +2840,28 @@ fn nif_raw_file_write<'a>(
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
+fn nif_raw_file_pwrite<'a>(
+    env: Env<'a>,
+    path: String,
+    writes: Vec<(u64, Binary<'a>)>,
+) -> NifResult<Term<'a>> {
+    let result = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .and_then(|mut file| {
+            for (offset, payload) in writes {
+                file.seek(SeekFrom::Start(offset))?;
+                file.write_all(payload.as_slice())?;
+            }
+
+            Ok(())
+        });
+
+    Ok(raw_file_io_result_term(env, result))
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
 fn nif_raw_file_rename<'a>(env: Env<'a>, source: String, target: String) -> NifResult<Term<'a>> {
     Ok(raw_file_io_result_term(env, fs::rename(source, target)))
 }

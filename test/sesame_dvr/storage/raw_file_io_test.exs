@@ -302,6 +302,8 @@ defmodule SesameDvr.Storage.RawFileIOTest do
     assert :ok = RawFileIO.append(source, "load", opts)
     assert :ok = RawFileIO.rename(source, target, opts)
     assert {:ok, "payload"} = RawFileIO.read(target)
+    assert :ok = RawFileIO.pwrite(target, [{0, "PAY"}, {3, "LOAD"}], opts)
+    assert {:ok, "PAYLOAD"} = RawFileIO.read(target)
 
     assert :ok = RawFileIO.write(extra, "x", opts)
     assert :ok = RawFileIO.rm(extra, scheduler: name, io_lane: :delete_file, io_volume: volume)
@@ -320,8 +322,8 @@ defmodule SesameDvr.Storage.RawFileIOTest do
       delete_file_lane = Enum.find(stats.lanes, &(&1.lane == "delete_file"))
       delete_dir_lane = Enum.find(stats.lanes, &(&1.lane == "delete_dir"))
 
-      assert index_lane.completed == 4
-      assert index_lane.bytes == 8
+      assert index_lane.completed == 5
+      assert index_lane.bytes == 15
       assert delete_file_lane.completed == 1
       assert delete_dir_lane.completed == 1
     end)
