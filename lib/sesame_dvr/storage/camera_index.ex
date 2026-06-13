@@ -202,35 +202,24 @@ defmodule SesameDvr.Storage.CameraIndex do
     writer_id = writer_id(volume, opts)
     index_path = path(volume, camera_name, writer_id: writer_id)
     cidx_path = CameraIndexCidx.path_for_term_path(index_path)
+    opts = opts_with_camera_cidx_retention(camera_name, opts)
 
-    if RawFileIO.regular?(cidx_path) do
-      opts = opts_with_camera_cidx_retention(camera_name, opts)
-
+    if empty_hour_keys?(changed_hour_keys) do
+      persist_camera_index_noop_or_save(
+        volume,
+        camera_name,
+        index,
+        opts,
+        index_path,
+        cidx_path,
+        writer_id
+      )
+    else
+      # Do not stat the .cidx before patching. Missing/corrupt files are handled
+      # by CameraIndexCidx itself, while the normal hot path avoids an extra IO.
       case CameraIndexCidx.patch_hours(cidx_path, index, changed_hour_keys, opts) do
-        {:ok,
-         %{
-           index: index,
-           bytes: bytes,
-           encode_ms: encode_ms,
-           write_ms: write_ms
-         }} ->
-          {:ok, cache_ms} =
-            timed_ok(fn ->
-              with :ok <- maybe_clear_reader_cache(opts) do
-                CameraIndexCache.put(index_path, {:ok, index}, opts)
-                CameraIndexCache.invalidate_dir(Path.dirname(index_path))
-                :ok
-              end
-            end)
-
-          {:ok, index,
-           %{
-             camera_index_encode_last_ms: encode_ms,
-             camera_index_write_last_ms: write_ms,
-             camera_index_rename_last_ms: 0,
-             camera_index_cache_last_ms: cache_ms,
-             camera_index_write_bytes: bytes
-           }}
+        {:ok, result} ->
+          persist_camera_index_patch_result(index_path, opts, result)
 
         {:error, _reason} = error ->
           error
@@ -238,10 +227,63 @@ defmodule SesameDvr.Storage.CameraIndex do
         :error ->
           :error
       end
-    else
-      save_with_stats(volume, camera_name, index, opts)
     end
   end
+
+  defp persist_camera_index_noop_or_save(
+         volume,
+         camera_name,
+         index,
+         opts,
+         index_path,
+         cidx_path,
+         writer_id
+       ) do
+    # Empty change sets are rare but may happen during rebuild/control paths.
+    # Load is used as the existence probe here so the hot non-empty patch path
+    # stays free of a preflight stat.
+    case CameraIndexCidx.load(cidx_path, volume.id, camera_name, writer_id, opts) do
+      {:ok, _existing} ->
+        persist_camera_index_patch_result(index_path, opts, %{
+          index: index,
+          bytes: 0,
+          encode_ms: 0,
+          write_ms: 0
+        })
+
+      :error ->
+        save_with_stats(volume, camera_name, index, opts)
+    end
+  end
+
+  defp persist_camera_index_patch_result(index_path, opts, %{
+         index: index,
+         bytes: bytes,
+         encode_ms: encode_ms,
+         write_ms: write_ms
+       }) do
+    {:ok, cache_ms} =
+      timed_ok(fn ->
+        with :ok <- maybe_clear_reader_cache(opts) do
+          CameraIndexCache.put(index_path, {:ok, index}, opts)
+          CameraIndexCache.invalidate_dir(Path.dirname(index_path))
+          :ok
+        end
+      end)
+
+    {:ok, index,
+     %{
+       camera_index_encode_last_ms: encode_ms,
+       camera_index_write_last_ms: write_ms,
+       camera_index_rename_last_ms: 0,
+       camera_index_cache_last_ms: cache_ms,
+       camera_index_write_bytes: bytes
+     }}
+  end
+
+  defp empty_hour_keys?(%MapSet{} = hour_keys), do: MapSet.size(hour_keys) == 0
+  defp empty_hour_keys?(hour_keys) when is_list(hour_keys), do: hour_keys == []
+  defp empty_hour_keys?(_hour_keys), do: false
 
   defp timed_ok(fun) when is_function(fun, 0) do
     started_ms = monotonic_ms()
@@ -918,17 +960,15 @@ defmodule SesameDvr.Storage.CameraIndex do
       index_path = path(volume, camera_name, writer_id: writer_id(volume, opts))
       cidx_path = CameraIndexCidx.path_for_term_path(index_path)
 
-      if RawFileIO.regular?(cidx_path) do
-        CameraIndexCidx.summary(
-          cidx_path,
-          volume.id,
-          camera_name,
-          writer_id_from_index_path(index_path),
-          opts
-        )
-      else
-        :error
-      end
+      # Writer-only summary reads are used by materializers; try the .cidx
+      # directly and let :error fall back to the legacy/full load path.
+      CameraIndexCidx.summary(
+        cidx_path,
+        volume.id,
+        camera_name,
+        writer_id_from_index_path(index_path),
+        opts
+      )
     else
       :error
     end
@@ -939,11 +979,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     index_path = path(volume, camera_name, writer_id: writer_id)
     cidx_path = CameraIndexCidx.path_for_term_path(index_path)
 
-    if RawFileIO.regular?(cidx_path) do
-      CameraIndexCidx.hours(cidx_path, volume.id, camera_name, writer_id, hour_keys, opts)
-    else
-      :error
-    end
+    CameraIndexCidx.hours(cidx_path, volume.id, camera_name, writer_id, hour_keys, opts)
   end
 
   defp load_hours_from_index(%Volume{} = volume, camera_name, hour_keys, opts) do
@@ -1143,52 +1179,49 @@ defmodule SesameDvr.Storage.CameraIndex do
     writer_id = writer_id(volume, opts)
     index_path = path(volume, camera_name, writer_id: writer_id)
     cidx_path = CameraIndexCidx.path_for_term_path(index_path)
+    opts = opts_with_camera_cidx_retention(camera_name, opts)
+    started_ms = monotonic_ms()
 
-    if RawFileIO.regular?(cidx_path) do
-      opts = opts_with_camera_cidx_retention(camera_name, opts)
-      started_ms = monotonic_ms()
+    # Fast materialization probes the .cidx by opening it. Missing/corrupt
+    # files return :error and the caller rebuilds through the slower path.
+    case CameraIndexCidx.patch_hour_changes(
+           cidx_path,
+           volume.id,
+           camera_name,
+           writer_id,
+           deleted_hour_keys,
+           updates,
+           opts
+         ) do
+      {:ok, result} ->
+        {:ok, cache_ms} =
+          timed_ok(fn ->
+            CameraIndexCache.invalidate(index_path)
+            CameraIndexCache.invalidate_dir(Path.dirname(index_path))
+            :ok
+          end)
 
-      case CameraIndexCidx.patch_hour_changes(
-             cidx_path,
-             volume.id,
-             camera_name,
-             writer_id,
-             deleted_hour_keys,
-             updates,
-             opts
-           ) do
-        {:ok, result} ->
-          {:ok, cache_ms} =
-            timed_ok(fn ->
-              CameraIndexCache.invalidate(index_path)
-              CameraIndexCache.invalidate_dir(Path.dirname(index_path))
-              :ok
-            end)
+        stats =
+          %{
+            added_hours: Map.get(result, :added_hours, 0),
+            updated_hours: Map.get(result, :updated_hours, 0),
+            upserted_hours: Map.get(result, :upserted_hours, 0),
+            deleted_hours: MapSet.size(deleted_hour_keys),
+            camera_index_load_last_ms: Map.get(result, :read_ms, 0),
+            camera_index_compact_last_ms: 0,
+            camera_index_build_last_ms: 0,
+            camera_index_encode_last_ms: Map.get(result, :encode_ms, 0),
+            camera_index_write_last_ms: Map.get(result, :write_ms, 0),
+            camera_index_rename_last_ms: 0,
+            camera_index_cache_last_ms: cache_ms,
+            camera_index_write_bytes: Map.get(result, :bytes, 0),
+            camera_summary: Map.get(result, :summary)
+          }
 
-          stats =
-            %{
-              added_hours: Map.get(result, :added_hours, 0),
-              updated_hours: Map.get(result, :updated_hours, 0),
-              upserted_hours: Map.get(result, :upserted_hours, 0),
-              deleted_hours: MapSet.size(deleted_hour_keys),
-              camera_index_load_last_ms: Map.get(result, :read_ms, 0),
-              camera_index_compact_last_ms: 0,
-              camera_index_build_last_ms: 0,
-              camera_index_encode_last_ms: Map.get(result, :encode_ms, 0),
-              camera_index_write_last_ms: Map.get(result, :write_ms, 0),
-              camera_index_rename_last_ms: 0,
-              camera_index_cache_last_ms: cache_ms,
-              camera_index_write_bytes: Map.get(result, :bytes, 0),
-              camera_summary: Map.get(result, :summary)
-            }
+        {:ok, Map.fetch!(result, :index), stats |> put_upsert_timing(started_ms)}
 
-          {:ok, Map.fetch!(result, :index), stats |> put_upsert_timing(started_ms)}
-
-        _other ->
-          :error
-      end
-    else
-      :error
+      _other ->
+        :error
     end
   end
 
@@ -2536,16 +2569,14 @@ defmodule SesameDvr.Storage.CameraIndex do
     cidx_path = CameraIndexCidx.path_for_term_path(index_path)
     writer_id = writer_id_from_index_path(index_path)
 
-    if RawFileIO.regular?(cidx_path) do
-      case CameraIndexCidx.load(cidx_path, volume_id, camera_name, writer_id, opts) do
-        {:ok, index} ->
-          {:ok, index}
+    # Prefer .cidx without a preflight stat; old .term files remain the fallback
+    # for legacy indexes and corrupt/missing runtime migration cases.
+    case CameraIndexCidx.load(cidx_path, volume_id, camera_name, writer_id, opts) do
+      {:ok, index} ->
+        {:ok, index}
 
-        :error ->
-          load_term_index_path(index_path)
-      end
-    else
-      load_term_index_path(index_path)
+      :error ->
+        load_term_index_path(index_path)
     end
   end
 

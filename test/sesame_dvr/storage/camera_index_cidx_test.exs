@@ -5,16 +5,19 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.CameraIndexCidx
+  alias SesameDvr.Storage.RawFileIO
 
   setup do
     CameraIndexCidx.clear_layout_cache()
     CameraIndexCidx.reset_metrics()
     CameraIndexCache.clear()
+    RawFileIO.reset_stats()
 
     on_exit(fn ->
       CameraIndexCidx.clear_layout_cache()
       CameraIndexCidx.reset_metrics()
       CameraIndexCache.clear()
+      RawFileIO.reset_stats()
     end)
 
     :ok
@@ -101,6 +104,8 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     term_path = CameraIndex.path(volume, camera, writer_id: writer_id)
     refute File.exists?(term_path)
 
+    RawFileIO.reset_stats()
+
     assert {:ok, summary} =
              CameraIndex.camera_summary(volume, camera,
                writer_id: writer_id,
@@ -114,6 +119,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     assert summary.from_unix_ms == unix_ms(~U[2026-05-09 12:00:00Z])
     assert summary.to_unix_ms == unix_ms(~U[2026-05-09 13:00:08Z])
     assert summary.latest_segment_unix_ms == unix_ms(~U[2026-05-09 13:00:08Z])
+    assert raw_op_calls("regular") == 0
 
     on_exit(fn -> File.rm_rf(root) end)
   end
@@ -219,6 +225,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
              CameraIndex.save(volume, camera, index, writer_id: writer_id)
 
     CameraIndexCidx.reset_metrics()
+    RawFileIO.reset_stats()
 
     updated_hour =
       hour_index(camera, "2026/05/09/13", 42,
@@ -313,6 +320,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     assert stats.camera_summary.segment_count == 35
     assert stats.camera_index_write_bytes > 0
     assert stats.camera_index_write_bytes < 16_384
+    assert raw_op_calls("regular") == 0
 
     assert %{
              patch: %{count: 1},
@@ -602,6 +610,13 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
 
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "camera_index_cidx_test_#{System.unique_integer([:positive])}")
+  end
+
+  defp raw_op_calls(operation) do
+    RawFileIO.stats().operations
+    |> Enum.find_value(0, fn row ->
+      if row.operation == operation, do: row.calls
+    end)
   end
 
   defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)

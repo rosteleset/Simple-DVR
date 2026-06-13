@@ -228,6 +228,10 @@ systemctl is-active irqbalance
    existence checks из archive/index/materializer paths, где факт существования
    уже известен из layout/cache/protocol или может быть обработан как нормальная
    ошибка записи.
+   - 2026-06-13: убран `RawFileIO.regular?(cidx_path)` preflight из
+     `CameraIndex` writer/materializer/read paths. `.cidx` теперь пробуется
+     напрямую через open/read/patch; missing/corrupt остаётся штатным fallback
+     сигналом.
 3. `CameraIndexMaterializer` тратит заметный BEAM CPU на orchestration:
    `Task.async_stream`, per-slice merge stats, map updates и lifecycle workers.
    В профиле он давал до `~1.1M reductions/s`. После стабилизации IO нужно
