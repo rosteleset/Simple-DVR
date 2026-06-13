@@ -554,7 +554,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     config = Store.get()
     keys = interleave_keys_by_volume(keys)
     worker_limit = max(max_workers, 1)
-    worker_count = min(length(keys), worker_limit)
+    chunks = worker_key_chunks(keys, worker_limit)
+    worker_count = length(chunks)
 
     base_stats =
       empty_apply_stats()
@@ -564,36 +565,81 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     patch_cached_worker_activity(worker_count, worker_limit)
 
     try do
-      keys
-      |> Task.async_stream(
-        fn key -> apply_delta_key(config, key) end,
-        max_concurrency: worker_limit,
-        ordered: false,
-        timeout: :infinity
-      )
-      |> Enum.reduce({nil, base_stats}, fn
-        {:ok, {:ok, stats}}, {error, acc} ->
-          {error, merge_apply_stats(acc, stats)}
+      if chunks == [] do
+        {:ok, base_stats}
+      else
+        # Keep the number of BEAM tasks bounded. A slice can contain hundreds of
+        # camera keys and runs often, so one task per key adds scheduler/mailbox
+        # churn without improving IO fairness. Successful keys still ack
+        # independently inside apply_delta_key/2.
+        chunks
+        |> Task.async_stream(
+          fn chunk -> apply_delta_key_chunk(config, chunk) end,
+          max_concurrency: worker_count,
+          ordered: false,
+          timeout: :infinity
+        )
+        |> Enum.reduce({nil, base_stats}, fn
+          {:ok, {:ok, stats}}, {error, acc} ->
+            {error, merge_apply_stats(acc, stats)}
 
-        {:ok, {:error, reason}}, {nil, acc} ->
-          {{:error, reason}, acc}
+          {:ok, {{:error, reason}, stats}}, {nil, acc} ->
+            {{:error, reason}, merge_apply_stats(acc, stats)}
 
-        {:ok, {:error, _reason}}, {error, acc} ->
-          {error, acc}
+          {:ok, {{:error, _reason}, stats}}, {error, acc} ->
+            {error, merge_apply_stats(acc, stats)}
 
-        {:exit, reason}, {nil, acc} ->
-          {{:error, {:camera_index_materializer_worker_exit, reason}}, acc}
+          {:ok, {:error, reason}}, {nil, acc} ->
+            {{:error, reason}, acc}
 
-        {:exit, _reason}, {error, acc} ->
-          {error, acc}
-      end)
-      |> case do
-        {nil, stats} -> {:ok, stats}
-        {error, stats} -> {error, stats}
+          {:ok, {:error, _reason}}, {error, acc} ->
+            {error, acc}
+
+          {:exit, reason}, {nil, acc} ->
+            {{:error, {:camera_index_materializer_worker_exit, reason}}, acc}
+
+          {:exit, _reason}, {error, acc} ->
+            {error, acc}
+        end)
+        |> case do
+          {nil, stats} -> {:ok, stats}
+          {error, stats} -> {error, stats}
+        end
       end
     after
       patch_cached_worker_activity(0, worker_limit)
     end
+  end
+
+  defp apply_delta_key_chunk(%Config{} = config, keys) when is_list(keys) do
+    keys
+    |> Enum.reduce({nil, empty_apply_stats()}, fn key, {error, acc} ->
+      case apply_delta_key(config, key) do
+        {:ok, stats} ->
+          {error, merge_apply_stats(acc, stats)}
+
+        {:error, reason} ->
+          {error || {:error, reason}, acc}
+      end
+    end)
+    |> case do
+      {nil, stats} -> {:ok, stats}
+      {error, stats} -> {error, stats}
+    end
+  end
+
+  defp worker_key_chunks([], _worker_limit), do: []
+
+  defp worker_key_chunks(keys, worker_limit) when is_list(keys) do
+    worker_count = min(length(keys), max(worker_limit, 1))
+
+    keys
+    |> Enum.with_index()
+    |> Enum.reduce(List.duplicate([], worker_count), fn {key, index}, chunks ->
+      List.update_at(chunks, rem(index, worker_count), &[key | &1])
+    end)
+    |> Enum.map(&Enum.reverse/1)
+    |> Enum.reject(&(&1 == []))
   end
 
   defp apply_delta_key(%Config{} = config, {volume_id, camera})
