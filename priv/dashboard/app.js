@@ -1164,6 +1164,7 @@
         { key: "streamConfigOff", label: "Config off", color: "#8b949e", format: formatCount },
         { key: "streamRuntimeOn", label: "Runtime on", color: "#5b84ff", format: formatCount },
         { key: "streamRuntimeOff", label: "Runtime off", color: "#7c5cff", format: formatCount },
+        { key: "streamRuntimeStopping", label: "Runtime stopping", color: "#d98a2b", format: formatCount },
         { key: "streamArchiveWriting", label: tr("writingArchive", "Пишут архив"), color: "#b96500", format: formatCount },
         { key: "streamArchiveNotWriting", label: tr("notWritingArchive", "Не пишут архив"), color: "#d6534a", format: formatCount }
       ]
@@ -4741,6 +4742,7 @@
     return [
       `Config on/off ${formatCount(row.streamConfigOn)} / ${formatCount(row.streamConfigOff)}`,
       `Runtime on/off ${formatCount(row.streamRuntimeOn)} / ${formatCount(row.streamRuntimeOff)}`,
+      `Stopping ${formatCount(row.streamRuntimeStopping)}`,
       `${tr("archive", "Архив")} ${formatCount(row.streamArchiveWriting)} / ${formatCount(row.streamArchiveNotWriting)}`
     ].join(" · ");
   }

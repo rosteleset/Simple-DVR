@@ -95,6 +95,15 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   def stop(_handle, _timeout_ms, _signal_poll_ms), do: :ok
 
   @impl true
+  def request_stop(nil), do: :ok
+
+  def request_stop(%{ref: ref}) do
+    FFmpegIngest.request_stop(ref)
+  end
+
+  def request_stop(_handle), do: :ok
+
+  @impl true
   def alive?(%{ref: ref, committer_pid: committer_pid}) do
     ingest_alive?(ref) and committer_alive_or_not_required?(committer_pid)
   end

@@ -2,6 +2,7 @@ defmodule SesameDvr.SystemMetrics do
   @moduledoc false
 
   alias SesameDvr.Archive.Orphans
+  alias SesameDvr.Camera.AsyncStopper
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
@@ -1888,27 +1889,32 @@ defmodule SesameDvr.SystemMetrics do
     stale_ms = archive_writing_stale_ms(config)
     now_ms = System.system_time(:millisecond)
 
-    Enum.reduce(config.cameras, empty_stream_counts(), fn %Config.Camera{name: name} = camera,
-                                                          acc ->
-      status = Map.get(statuses, name, %{})
-      config_enabled? = camera.enabled == true
-      runtime_desired? = Map.get(status, :runtime_desired) == true
-      running? = Map.get(status, :running) == true
+    counts =
+      Enum.reduce(config.cameras, empty_stream_counts(), fn %Config.Camera{name: name} = camera,
+                                                            acc ->
+        status = Map.get(statuses, name, %{})
+        config_enabled? = camera.enabled == true
+        runtime_desired? = Map.get(status, :runtime_desired) == true
+        running? = Map.get(status, :running) == true
+        stopping? = Map.get(status, :stopping) == true
 
-      archive_writing? =
-        running? and
-          (DiskFlowMetrics.archive_writing?(name, stale_ms) or
-             recent_live_ingest_activity?(status, now_ms))
+        archive_writing? =
+          running? and
+            (DiskFlowMetrics.archive_writing?(name, stale_ms) or
+               recent_live_ingest_activity?(status, now_ms))
 
-      acc
-      |> Map.update!(:total, &(&1 + 1))
-      |> increment_bool(:configOn, config_enabled?)
-      |> increment_bool(:configOff, not config_enabled?)
-      |> increment_bool(:runtimeOn, runtime_desired?)
-      |> increment_bool(:runtimeOff, not runtime_desired?)
-      |> increment_bool(:archiveWriting, runtime_desired? and archive_writing?)
-      |> increment_bool(:archiveNotWriting, runtime_desired? and not archive_writing?)
-    end)
+        acc
+        |> Map.update!(:total, &(&1 + 1))
+        |> increment_bool(:configOn, config_enabled?)
+        |> increment_bool(:configOff, not config_enabled?)
+        |> increment_bool(:runtimeOn, runtime_desired?)
+        |> increment_bool(:runtimeOff, not runtime_desired?)
+        |> increment_bool(:runtimeStopping, stopping?)
+        |> increment_bool(:archiveWriting, runtime_desired? and archive_writing?)
+        |> increment_bool(:archiveNotWriting, runtime_desired? and not archive_writing?)
+      end)
+
+    Map.put(counts, :asyncStopper, AsyncStopper.stats())
   rescue
     _error -> Map.put(empty_stream_counts(), :error, "stream_counts_failed")
   catch
@@ -1922,6 +1928,7 @@ defmodule SesameDvr.SystemMetrics do
       configOff: 0,
       runtimeOn: 0,
       runtimeOff: 0,
+      runtimeStopping: 0,
       archiveWriting: 0,
       archiveNotWriting: 0
     }

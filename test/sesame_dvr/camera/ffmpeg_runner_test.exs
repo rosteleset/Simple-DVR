@@ -12,6 +12,13 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     def log_source, do: "ffmpeg_nif"
     def start(_config, _camera, _start_unix), do: {:error, :not_used}
     def stop(_handle, _timeout_ms, _signal_poll_ms), do: :ok
+
+    def request_stop(%{test_pid: pid}) do
+      send(pid, :producer_stop_requested)
+      :ok
+    end
+
+    def request_stop(_handle), do: :ok
     def alive?(%{alive: true}), do: true
     def alive?(_handle), do: false
 
@@ -63,6 +70,38 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     assert status.running == true
     assert status.ffmpeg_started_at_unix == started_at_unix
     assert status.ffmpeg_uptime_seconds >= 65
+  end
+
+  test "request stop asks producer to stop without blocking runner termination" do
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream", enabled: true}
+
+    state = %{
+      camera: camera,
+      recording_enabled: true,
+      producer_module: TestProducer,
+      producer_handle: %{alive: true, test_pid: self()},
+      port: nil,
+      os_pid: nil,
+      ffmpeg_started_at_unix: System.system_time(:second),
+      restart_timer: make_ref(),
+      restart_delay_ms: 5_000,
+      camera_stop_timeout_ms: 3_000,
+      start_gate_ref: nil,
+      start_gate_granted_at_ms: nil,
+      start_gate_release_timer: nil,
+      stopping_for_restart: false,
+      log_partial: ""
+    }
+
+    assert {:noreply, next_state} = FFmpegRunner.handle_cast(:request_stop, state)
+    assert_received :producer_stop_requested
+    assert next_state.recording_enabled == false
+    assert next_state.restart_timer == nil
+    assert next_state.stop_requested == true
+
+    assert {:reply, status, _state} = FFmpegRunner.handle_call(:status, self(), next_state)
+    assert status.running == true
+    assert status.stopping == true
   end
 
   test "redacts credentialed source URLs from captured ffmpeg logs" do

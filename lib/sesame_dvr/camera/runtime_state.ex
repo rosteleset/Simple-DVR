@@ -143,14 +143,17 @@ defmodule SesameDvr.Camera.RuntimeState do
     runner_status = Map.get(statuses, camera.name) || default_status()
     override = Map.get(overrides, camera.name)
     running = Map.get(runner_status, :running) == true
+    runtime_desired = runtime_enabled_from_override(override, camera.enabled)
     started_at_unix = if running, do: Map.get(runner_status, :ffmpeg_started_at_unix)
 
     runner_status
     |> Map.merge(%{
       running: running,
+      stopping:
+        Map.get(runner_status, :stopping) == true or (running and runtime_desired == false),
       restarting: Map.get(runner_status, :restarting) == true,
       supervisor_running: not is_nil(Map.get(statuses, camera.name)),
-      runtime_desired: runtime_enabled_from_override(override, camera.enabled),
+      runtime_desired: runtime_desired,
       runtime_override: override && Atom.to_string(override),
       ffmpeg_started_at_unix: started_at_unix,
       ffmpeg_uptime_seconds: ffmpeg_uptime_seconds(running, started_at_unix)
@@ -203,6 +206,7 @@ defmodule SesameDvr.Camera.RuntimeState do
     %{
       enabled: false,
       running: false,
+      stopping: false,
       restarting: false,
       restart_failures: 0,
       os_pid: nil,
@@ -221,6 +225,7 @@ defmodule SesameDvr.Camera.RuntimeState do
     |> Map.take([
       :enabled,
       :running,
+      :stopping,
       :restarting,
       :restart_failures,
       :os_pid,

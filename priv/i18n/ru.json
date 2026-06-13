@@ -576,6 +576,7 @@
     "restart": "Рестарт",
     "restartAction": "Restart",
     "restarting": "restarting",
+    "stopping": "останавливается",
     "restartRuntimeTitle": "Перезапустить runtime выбранного потока",
     "restartTitle": "Потоки, которые сейчас находятся в рестарте",
     "retention": "Хранение",

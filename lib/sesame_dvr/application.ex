@@ -86,6 +86,7 @@ defmodule SesameDvr.Application do
       {DynamicSupervisor, strategy: :one_for_one, name: SesameDvr.CameraDynamicSupervisor},
       {Task.Supervisor, name: SesameDvr.RetentionTaskSupervisor},
       {Task.Supervisor, name: SesameDvr.BulkTaskSupervisor},
+      {SesameDvr.Camera.AsyncStopper, []},
       {Task.Supervisor, name: SesameDvr.ArchiveTaskSupervisor},
       {SesameDvr.Archive.StorageMap, []},
       {SesameDvr.Storage.CatalogRepairQueue, []},

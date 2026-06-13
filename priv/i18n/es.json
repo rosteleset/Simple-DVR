@@ -195,6 +195,7 @@
     "supervisorRunning": "supervisor activo",
     "supervisorStopped": "supervisor detenido",
     "restarting": "reiniciando",
+    "stopping": "deteniendo",
     "stable": "estable",
     "archiveWritingPill": "grabando archivo",
     "onvifOn": "onvif activo",

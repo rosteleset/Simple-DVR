@@ -2,6 +2,8 @@ defmodule SesameDvr.Camera.Manager do
   @moduledoc false
 
   alias SesameDvr.Camera.RuntimeState
+  alias SesameDvr.Camera.AsyncStopper
+  alias SesameDvr.Camera.FFmpegRunner
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.SegmentIndex
@@ -107,6 +109,22 @@ defmodule SesameDvr.Camera.Manager do
     end
   end
 
+  def request_stop_runtime(camera_name) when is_binary(camera_name) do
+    RuntimeState.set(camera_name, :stopped)
+
+    case runtime_pid(camera_name) do
+      {:ok, _pid, :runner} ->
+        _ = FFmpegRunner.request_stop(camera_name)
+        enqueue_async_stop(camera_name)
+
+      {:ok, _pid, :supervisor} ->
+        enqueue_async_stop(camera_name)
+
+      [] ->
+        mark_runtime_stopped(camera_name, log_event?: false)
+    end
+  end
+
   defp runtime_pid(camera_name) do
     case Registry.lookup(SesameDvr.Registry, {:camera_supervisor, camera_name}) do
       [{pid, _value}] ->
@@ -153,6 +171,14 @@ defmodule SesameDvr.Camera.Manager do
     :exit, {:noproc, _reason} -> :ok
     :exit, {:shutdown, _reason} -> :ok
     :exit, reason -> {:error, reason}
+  end
+
+  defp enqueue_async_stop(camera_name) do
+    case AsyncStopper.request(camera_name) do
+      :ok -> :ok
+      {:error, :not_started} -> stop_runtime(camera_name)
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp mark_runtime_stopped(camera_name, opts \\ []) do

@@ -3644,6 +3644,12 @@ fn nif_stop(resource: ResourceArc<IngestResource>, timeout_ms: u64) -> (Atom, St
 }
 
 #[rustler::nif]
+fn nif_request_stop(resource: ResourceArc<IngestResource>) -> (Atom, String) {
+    resource.shared.stop.store(true, Ordering::Relaxed);
+    (atoms::ok(), String::new())
+}
+
+#[rustler::nif]
 fn nif_ingest_threads() -> Vec<(i64, String, String, String)> {
     ingest_thread_snapshots()
 }

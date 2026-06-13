@@ -820,6 +820,7 @@ defmodule SesameDvr.Streams do
       push: push,
       enabled: camera.enabled,
       running: runtime.running,
+      stopping: Map.get(runtime, :stopping) == true,
       restarting: runtime.restarting,
       restartFailures: Map.get(runtime, :restart_failures, 0),
       runtimeDesired: runtime.runtime_desired,
@@ -1612,7 +1613,13 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  defp stop_stream_runtime(%Camera{} = camera, _opts), do: Manager.stop_runtime(camera.name)
+  defp stop_stream_runtime(%Camera{} = camera, opts) do
+    if Keyword.get(opts, :async_runtime_stop, false) do
+      Manager.request_stop_runtime(camera.name)
+    else
+      Manager.stop_runtime(camera.name)
+    end
+  end
 
   defp restart_stream_runtime(camera, opts)
 
@@ -2005,9 +2012,8 @@ defmodule SesameDvr.Streams do
 
   defp run_bulk_runtime_action("stop", name, opts) do
     with {:ok, camera} <- Store.fetch_camera(name),
-         :ok <- stop_stream_runtime(camera, opts) do
-      RuntimeState.set(name, :stopped)
-
+         :ok <- temporarily_set_runtime(camera, :stopped),
+         :ok <- stop_stream_runtime(camera, Keyword.put(opts, :async_runtime_stop, true)) do
       EventLogStore.append(:info, "Stream runtime stopped: #{camera.name}", %{
         source: "streams",
         event: "stream_runtime_stopped",
@@ -2017,8 +2023,12 @@ defmodule SesameDvr.Streams do
       clear_list_cache()
       {:ok, bulk_runtime_result(camera)}
     else
-      :error -> {:error, :not_found}
-      {:error, reason} -> {:error, reason}
+      :error ->
+        {:error, :not_found}
+
+      {:error, reason} ->
+        RuntimeState.clear(name)
+        {:error, reason}
     end
   end
 
@@ -2050,6 +2060,7 @@ defmodule SesameDvr.Streams do
       name: camera.name,
       enabled: camera.enabled,
       running: runtime.running,
+      stopping: Map.get(runtime, :stopping) == true,
       runtimeDesired: runtime.runtime_desired,
       runtimeOverride: runtime.runtime_override,
       supervisorRunning: Manager.supervisor_running?(camera.name)

@@ -72,6 +72,17 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     end
   end
 
+  def request_stop(camera_name) when is_binary(camera_name) do
+    case Registry.lookup(SesameDvr.Registry, {:ffmpeg_runner, camera_name}) do
+      [{pid, _value}] ->
+        GenServer.cast(pid, :request_stop)
+        :ok
+
+      [] ->
+        {:error, :not_found}
+    end
+  end
+
   @impl true
   def init(%Camera{} = camera) do
     Process.flag(:trap_exit, true)
@@ -105,6 +116,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       restart_delay_ms: config.ffmpeg_restart_delay_ms,
       camera_stop_timeout_ms: config.camera_stop_timeout_ms,
       stopping_for_restart: false,
+      stop_requested: false,
       last_args: [],
       log_partial: "",
       metadata_persisted: false,
@@ -406,6 +418,30 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   end
 
   @impl true
+  def handle_cast(:request_stop, state) do
+    state =
+      state
+      |> refresh_runtime_state()
+      |> release_start_gate()
+
+    if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
+
+    _ = request_stop_ffmpeg(state)
+
+    noreply(
+      Map.merge(state, %{
+        recording_enabled: false,
+        restart_timer: nil,
+        start_gate_ref: nil,
+        start_gate_granted_at_ms: nil,
+        start_gate_release_timer: nil,
+        stopping_for_restart: false,
+        stop_requested: true
+      })
+    )
+  end
+
+  @impl true
   def terminate(_reason, state) do
     release_start_gate(state)
     stop_ffmpeg(state)
@@ -570,6 +606,22 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   end
 
   defp stop_ffmpeg(_state), do: :ok
+
+  defp request_stop_ffmpeg(state) do
+    case producer_handle(state) do
+      nil ->
+        :ok
+
+      handle ->
+        module = producer_module(state)
+
+        if function_exported?(module, :request_stop, 1) do
+          module.request_stop(handle)
+        else
+          :ok
+        end
+    end
+  end
 
   defp cleanup_managed_producer_handle(%{producer_handle: handle} = state) when is_map(handle) do
     _ = stop_ffmpeg(state)
@@ -764,6 +816,9 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     %{
       enabled: Map.get(state, :recording_enabled, false),
       running: running,
+      stopping:
+        running and
+          (Map.get(state, :stop_requested) == true or Map.get(state, :recording_enabled) == false),
       restarting:
         not running and
           (not is_nil(Map.get(state, :restart_timer)) or

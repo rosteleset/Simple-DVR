@@ -576,6 +576,7 @@
     "restart": "Restart",
     "restartAction": "Restart",
     "restarting": "restarting",
+    "stopping": "stopping",
     "restartRuntimeTitle": "Restart selected stream runtime",
     "restartTitle": "Streams currently restarting",
     "retention": "Retention",

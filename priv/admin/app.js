@@ -4783,6 +4783,7 @@
       variants: stream.variants || [],
       multiBitrate: true,
       running: false,
+      stopping: false,
       runtimeDesired: false,
       supervisorRunning: false,
       restarting: false,
@@ -6158,7 +6159,11 @@
       stream.supervisorRunning ? tr("supervisorRunning", "supervisor running") : tr("supervisorStopped", "supervisor stopped"),
       stream.supervisorRunning
     );
-    addPill(stream.restarting ? tr("restarting", "restarting") : tr("stable", "stable"), !stream.restarting);
+    if (stream.stopping) {
+      addPill(tr("stopping", "stopping"), false);
+    } else {
+      addPill(stream.restarting ? tr("restarting", "restarting") : tr("stable", "stable"), !stream.restarting);
+    }
     renderArchivePill(stream);
     if (stream.osPid) addPill(`pid ${stream.osPid}`, true);
     renderEmbedPlayer(stream);

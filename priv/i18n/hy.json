@@ -500,6 +500,7 @@
     "restart": "Վերագործարկել",
     "restartAction": "Վերագործարկել",
     "restarting": "վերագործարկվում է",
+    "stopping": "կանգնեցվում է",
     "restartRuntimeTitle": "Վերագործարկել ընտրված հոսքի runtime-ը",
     "restartTitle": "Հոսքեր, որոնք հիմա վերագործարկվում են",
     "retention": "Պահպանում",
