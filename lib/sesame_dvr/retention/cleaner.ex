@@ -3651,20 +3651,27 @@ defmodule SesameDvr.Retention.Cleaner do
     retention_indexed_hour_dir(
       hour_key,
       hour_path,
-      retention_hour_metadata_from_placement(placement)
+      retention_hour_metadata_from_placement(placement),
+      :catalog_hours
     ) ++
-      retention_storage_layout_hour_dir(base_dir, hour_key, stat: false)
+      retention_storage_layout_hour_dir(base_dir, hour_key,
+        stat: false,
+        source: :catalog_layout_path
+      )
   end
 
   defp retention_catalog_placement_hour_dir(_volume, base_dir, hour_key, _placement) do
-    retention_storage_layout_hour_dir(base_dir, hour_key)
+    retention_storage_layout_hour_dir(base_dir, hour_key, source: :catalog_storage_layout)
   end
 
   defp retention_cutoff_hour_dirs(base_dir, cutoff_ms) do
     with {:ok, relative} <- StorageLayout.archive_fmp4_relative_for_unix_ms(cutoff_ms),
          hour_key <- Path.dirname(relative),
          true <- StorageLayout.valid_hour_key?(hour_key) do
-      retention_storage_layout_hour_dir(base_dir, hour_key, stat: false)
+      retention_storage_layout_hour_dir(base_dir, hour_key,
+        stat: false,
+        source: :cutoff_synthetic
+      )
     else
       _other -> []
     end
@@ -3691,18 +3698,18 @@ defmodule SesameDvr.Retention.Cleaner do
     |> max(1)
   end
 
-  defp retention_storage_layout_hour_dir(base_dir, hour_key, opts \\ []) do
+  defp retention_storage_layout_hour_dir(base_dir, hour_key, opts) do
     if Keyword.get(opts, :stat, true) do
       case StorageLayout.hour_dir_for_key(base_dir, hour_key) do
-        {:ok, hour_dir} -> [hour_dir]
+        {:ok, hour_dir} -> [maybe_put_retention_hour_source(hour_dir, Keyword.get(opts, :source))]
         :error -> []
       end
     else
-      retention_storage_layout_hour_dir_no_stat(base_dir, hour_key)
+      retention_storage_layout_hour_dir_no_stat(base_dir, hour_key, Keyword.get(opts, :source))
     end
   end
 
-  defp retention_storage_layout_hour_dir_no_stat(base_dir, hour_key)
+  defp retention_storage_layout_hour_dir_no_stat(base_dir, hour_key, source)
        when is_binary(base_dir) and is_binary(hour_key) do
     if StorageLayout.valid_hour_key?(hour_key) do
       [
@@ -3711,13 +3718,14 @@ defmodule SesameDvr.Retention.Cleaner do
           path: Path.join([base_dir | String.split(hour_key, "/", trim: true)]),
           metadata: %{}
         }
+        |> maybe_put_retention_hour_source(source)
       ]
     else
       []
     end
   end
 
-  defp retention_storage_layout_hour_dir_no_stat(_base_dir, _hour_key), do: []
+  defp retention_storage_layout_hour_dir_no_stat(_base_dir, _hour_key, _source), do: []
 
   defp retention_filesystem_candidate_hour_dirs(base_dir, cutoff_ms) do
     with {:ok, relative} <- StorageLayout.archive_fmp4_relative_for_unix_ms(cutoff_ms),
@@ -3854,14 +3862,23 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp parse_fixed_int(_value, _size), do: :error
 
-  defp retention_indexed_hour_dir(hour_key, hour_path, metadata)
+  defp retention_indexed_hour_dir(hour_key, hour_path, metadata, source)
        when is_binary(hour_key) and is_binary(hour_path) do
     if StorageLayout.valid_hour_key?(hour_key) do
-      [%{hour_key: hour_key, path: hour_path, metadata: metadata}]
+      [
+        %{hour_key: hour_key, path: hour_path, metadata: metadata}
+        |> maybe_put_retention_hour_source(source)
+      ]
     else
       []
     end
   end
+
+  defp maybe_put_retention_hour_source(hour_dir, source)
+       when is_map(hour_dir) and is_atom(source),
+       do: Map.put(hour_dir, :source, source)
+
+  defp maybe_put_retention_hour_source(hour_dir, _source), do: hour_dir
 
   defp retention_hour_metadata_from_placement(placement) when is_map(placement) do
     placement
@@ -3949,7 +3966,8 @@ defmodule SesameDvr.Retention.Cleaner do
               hour_key,
               hour_path,
               result,
-              hour_bytes_estimate(hour_metadata)
+              hour_bytes_estimate(hour_metadata),
+              source: Map.get(hour_dir, :source)
             )
 
           if result.expired_dirs_left < before_dirs_left do
@@ -5496,7 +5514,8 @@ defmodule SesameDvr.Retention.Cleaner do
          hour_key,
          hour_path,
          result,
-         bytes_estimate \\ :unknown
+         bytes_estimate \\ :unknown,
+         opts \\ []
        ) do
     before_dirs_left = result.expired_dirs_left
 
@@ -5512,7 +5531,15 @@ defmodule SesameDvr.Retention.Cleaner do
           estimated_archive_hour_bytes(hour_path)
       end
 
-    result = delete_expired_dir(hour_path, result, bytes_estimate, :hour_dir, hour_key: hour_key)
+    result =
+      delete_expired_dir(
+        hour_path,
+        result,
+        bytes_estimate,
+        :hour_dir,
+        hour_key: hour_key,
+        source: Keyword.get(opts, :source)
+      )
 
     if result.expired_dirs_left < before_dirs_left do
       if result.delete_mode == :async do
@@ -5611,6 +5638,7 @@ defmodule SesameDvr.Retention.Cleaner do
         task =
           %{type: :dir, path: path, bytes: bytes_estimate, metric: metric}
           |> maybe_put_delete_queue_task_hour_key(Keyword.get(meta, :hour_key))
+          |> maybe_put_delete_queue_task_source(Keyword.get(meta, :source))
 
         {:queue, task}
       end)
@@ -5761,6 +5789,11 @@ defmodule SesameDvr.Retention.Cleaner do
     do: Map.put(task, :hour_key, hour_key)
 
   defp maybe_put_delete_queue_task_hour_key(task, _hour_key), do: task
+
+  defp maybe_put_delete_queue_task_source(task, source) when is_atom(source),
+    do: Map.put(task, :source, source)
+
+  defp maybe_put_delete_queue_task_source(task, _source), do: task
 
   defp maybe_delete_pending_hour_key(result, %{hour_key: hour_key}) when is_binary(hour_key) do
     Map.update!(result, :pending_hour_keys, &MapSet.delete(&1, hour_key))
