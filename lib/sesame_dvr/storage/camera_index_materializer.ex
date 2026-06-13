@@ -8,6 +8,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
@@ -659,6 +660,11 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       true ->
         started_ms = monotonic_ms()
 
+        trace_camera_delta(delta, :camera_materializer_started, %{
+          generation: delta.generation,
+          entries: length(delta.entries)
+        })
+
         case do_apply_delta(volume, camera, delta) do
           {:ok, stats} ->
             apply_ms = elapsed_ms(started_ms)
@@ -672,12 +678,34 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
               |> then(&maybe_enqueue_volume_delta(volume, camera, delta, &1))
 
             :ok = HourIndexCache.ack_camera_delta(volume_id, camera, delta.generation)
+
+            trace_camera_delta(delta, :camera_materializer_applied, %{
+              generation: delta.generation,
+              applyMs: apply_ms,
+              upsertedHours: Map.get(stats, :upserted_hours, 0),
+              addedHours: Map.get(stats, :added_hours, 0),
+              updatedHours: Map.get(stats, :updated_hours, 0),
+              deletedHours: Map.get(stats, :deleted_hours, 0),
+              cameraIndexFlushes: Map.get(stats, :camera_index_flushes, 0),
+              enqueuedVolumeCameras: Map.get(stats, :enqueued_volume_cameras, 0)
+            })
+
             {:ok, stats}
 
           {:error, _reason} = error ->
+            trace_camera_delta(delta, :camera_materializer_failed, %{
+              generation: delta.generation,
+              reason: inspect(error)
+            })
+
             error
 
           :error ->
+            trace_camera_delta(delta, :camera_materializer_failed, %{
+              generation: delta.generation,
+              reason: "camera_index_materializer_failed"
+            })
+
             {:error, :camera_index_materializer_failed}
         end
     end
@@ -695,6 +723,23 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
   defp delta_volume(_delta), do: nil
 
+  defp trace_camera_delta(%{entries: entries} = delta, stage, attrs) when is_list(entries) do
+    Enum.each(entries, fn entry ->
+      TraceRegistry.event_for_object(
+        %{
+          volumeId: Map.get(entry, :volume_id) || Map.get(delta, :volume_id),
+          camera: Map.get(entry, :camera) || Map.get(delta, :camera),
+          hourKey: Map.get(entry, :hour_key),
+          hourPath: Map.get(entry, :hour_path)
+        },
+        stage,
+        Map.put(attrs, :entryState, Map.get(entry, :state))
+      )
+    end)
+  end
+
+  defp trace_camera_delta(_delta, _stage, _attrs), do: :ok
+
   defp maybe_enqueue_volume_delta(%Volume{} = volume, camera, delta, stats)
        when is_binary(camera) and is_map(stats) do
     if volume_index_materialization_needed?(delta, stats) do
@@ -707,6 +752,16 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
           volume.root,
           volume_index_delta_opts(action, Map.get(stats, :camera_summary))
         )
+
+      TraceRegistry.event_for_object(
+        %{volumeId: volume.id, camera: camera},
+        :volume_materializer_enqueued,
+        %{
+          action: action,
+          source: :camera_materializer,
+          cameraIndexFlushes: Map.get(stats, :camera_index_flushes, 0)
+        }
+      )
 
       Map.update(stats, :enqueued_volume_cameras, 1, &(&1 + 1))
     else

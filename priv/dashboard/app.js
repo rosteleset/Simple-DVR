@@ -1072,7 +1072,7 @@
     const retention = snapshot && snapshot.retention ? snapshot.retention : {};
     const warmup = retention.catalogWarmup || {};
 
-    if (warmup.running === true || retention.status === "waiting_catalog_warmup") {
+    if ((warmup.running === true && warmup.ready !== true) || retention.status === "waiting_catalog_warmup") {
       parts.push("waiting_catalog_warmup");
 
       const loaded = numberOrNull(warmup.loadedCameras);
@@ -1089,6 +1089,14 @@
       const elapsed = numberOrNull(warmup.elapsedMs);
       if (elapsed != null && elapsed > 0) {
         parts.push(formatMs(elapsed));
+      }
+    } else if (warmup.running === true && warmup.ready === true) {
+      parts.push("catalog_warmup_background");
+
+      const loaded = numberOrNull(warmup.loadedCameras);
+      const total = numberOrNull(warmup.cameras);
+      if (loaded != null && total != null && total > 0) {
+        parts.push(`${formatCount(loaded)}/${formatCount(total)} cameras`);
       }
     } else if (retention.status && retention.status !== "ok") {
       parts.push(retention.status);
@@ -1354,7 +1362,8 @@
     const disabled = !debugSnapshot || !registry || registry.status === "disabled";
     actions.append(
       lifecycleTraceButton("capture-segment", "Поймать следующий segment", disabled, "segment"),
-      lifecycleTraceButton("capture-delete", "Поймать следующий delete", disabled, "delete_any"),
+      lifecycleTraceButton("capture-delete", "Поймать следующий file", disabled, "delete_file"),
+      lifecycleTraceButton("capture-delete", "Поймать следующий dir", disabled, "delete_dir"),
       lifecycleTraceButton("manual", "Добавить path вручную", disabled),
       lifecycleTraceButton("clear", "Очистить список", disabled || numberOrZero(registry.traceCount) <= 0)
     );

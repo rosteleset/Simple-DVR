@@ -3,6 +3,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   use GenServer
 
+  alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.RuntimeEnv
 
   @table :sesame_dvr_storage_hour_index_cache
@@ -602,7 +603,9 @@ defmodule SesameDvr.Storage.HourIndexCache do
         }
         |> maybe_put_delta_hour_index(hour_index)
 
-      put_delta_entry(volume_id, camera, hour_key, entry, now_ms, ttl_ms, opts)
+      if put_delta_entry(volume_id, camera, hour_key, entry, now_ms, ttl_ms, opts) == :ok do
+        trace_delta_event(entry, :hour_index_delta_cached, %{state: :present})
+      end
     else
       _missing_metadata -> :ok
     end
@@ -622,7 +625,9 @@ defmodule SesameDvr.Storage.HourIndexCache do
         queued_ms: now_ms
       }
 
-      put_delta_entry(volume_id, camera, hour_key, entry, now_ms, ttl_ms, opts)
+      if put_delta_entry(volume_id, camera, hour_key, entry, now_ms, ttl_ms, opts) == :ok do
+        trace_delta_event(entry, :hour_index_delta_cached, %{state: :deleted})
+      end
     else
       _missing_metadata -> :ok
     end
@@ -639,7 +644,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
       :skip ->
         increment_counter(:delta_skip_old_generation)
-        :ok
+        :skip
     end
   end
 
@@ -726,6 +731,21 @@ defmodule SesameDvr.Storage.HourIndexCache do
   end
 
   defp maybe_put_delta_hour_index(entry, _hour_index), do: entry
+
+  defp trace_delta_event(entry, stage, attrs) when is_map(entry) do
+    TraceRegistry.event_for_object(
+      %{
+        volumeId: Map.get(entry, :volume_id),
+        camera: Map.get(entry, :camera),
+        hourKey: Map.get(entry, :hour_key),
+        hourPath: Map.get(entry, :hour_path)
+      },
+      stage,
+      attrs
+    )
+  end
+
+  defp trace_delta_event(_entry, _stage, _attrs), do: :ok
 
   defp delta_hour_index(hour_index) when is_map(hour_index) do
     hour_index

@@ -57,6 +57,18 @@ defmodule SesameDvr.Debug.TraceRegistry do
 
   def event_for_path(_path, _stage, _attrs), do: :ok
 
+  def event_for_object(object, stage, attrs \\ %{})
+
+  def event_for_object(%{} = object, stage, attrs) do
+    if enabled?() do
+      cast({:event_for_object, object, stage, attrs})
+    else
+      :ok
+    end
+  end
+
+  def event_for_object(_object, _stage, _attrs), do: :ok
+
   def event_for_archive_registrations(registrations, stage, attrs \\ %{})
 
   def event_for_archive_registrations(registrations, stage, attrs) when is_list(registrations) do
@@ -79,6 +91,7 @@ defmodule SesameDvr.Debug.TraceRegistry do
       traces: %{},
       trace_order: [],
       path_index: %{},
+      key_index: %{},
       capture_rules: [],
       counters: %{
         created: 0,
@@ -161,7 +174,7 @@ defmodule SesameDvr.Debug.TraceRegistry do
 
   def handle_call(:clear, _from, state) do
     state =
-      %{state | traces: %{}, trace_order: [], path_index: %{}, capture_rules: []}
+      %{state | traces: %{}, trace_order: [], path_index: %{}, key_index: %{}, capture_rules: []}
       |> publish_enabled()
 
     {:reply, :ok, state}
@@ -186,6 +199,19 @@ defmodule SesameDvr.Debug.TraceRegistry do
   def handle_cast({:event_for_path, path, stage, attrs}, state) do
     now_ms = now_ms()
     object = %{path: path}
+
+    state =
+      state
+      |> record_event_for_object(object, stage, attrs, now_ms)
+      |> prune_state(now_ms)
+      |> publish_enabled()
+
+    {:noreply, state}
+  end
+
+  def handle_cast({:event_for_object, object, stage, attrs}, state) do
+    now_ms = now_ms()
+    object = normalize_object(object)
 
     state =
       state
@@ -307,7 +333,8 @@ defmodule SesameDvr.Debug.TraceRegistry do
       createdAtMs: now_ms,
       updatedAtMs: now_ms,
       events: [],
-      paths: object_paths(object)
+      paths: object_paths(object),
+      keys: object_keys(object)
     }
 
     trace =
@@ -331,7 +358,7 @@ defmodule SesameDvr.Debug.TraceRegistry do
       end
 
     %{state | traces: Map.put(state.traces, trace.id, trace)}
-    |> rebuild_path_index()
+    |> rebuild_indexes()
   end
 
   defp add_trace_event(state, trace_id, stage, attrs, now_ms) do
@@ -376,13 +403,25 @@ defmodule SesameDvr.Debug.TraceRegistry do
   end
 
   defp trace_ids_for_object(state, object) do
-    object
-    |> object_paths()
-    |> Enum.flat_map(fn path ->
-      state.path_index
-      |> Map.get(path, MapSet.new())
-      |> MapSet.to_list()
-    end)
+    path_ids =
+      object
+      |> object_paths()
+      |> Enum.flat_map(fn path ->
+        state.path_index
+        |> Map.get(path, MapSet.new())
+        |> MapSet.to_list()
+      end)
+
+    key_ids =
+      object
+      |> object_keys()
+      |> Enum.flat_map(fn key ->
+        state.key_index
+        |> Map.get(key, MapSet.new())
+        |> MapSet.to_list()
+      end)
+
+    (path_ids ++ key_ids)
     |> Enum.uniq()
   end
 
@@ -392,7 +431,7 @@ defmodule SesameDvr.Debug.TraceRegistry do
       | traces: Map.delete(state.traces, trace_id),
         trace_order: Enum.reject(state.trace_order, &(&1 == trace_id))
     }
-    |> rebuild_path_index()
+    |> rebuild_indexes()
   end
 
   defp prune_state(state, now_ms) do
@@ -420,7 +459,7 @@ defmodule SesameDvr.Debug.TraceRegistry do
         trace_order: kept_order,
         counters: Map.update!(state.counters, :pruned, &(&1 + pruned_count))
     }
-    |> rebuild_path_index()
+    |> rebuild_indexes()
   end
 
   defp drop_excess_ids(ids, max_count) when length(ids) > max_count do
@@ -429,7 +468,7 @@ defmodule SesameDvr.Debug.TraceRegistry do
 
   defp drop_excess_ids(ids, _max_count), do: ids
 
-  defp rebuild_path_index(state) do
+  defp rebuild_indexes(state) do
     path_index =
       Enum.reduce(state.traces, %{}, fn {trace_id, trace}, acc ->
         trace
@@ -439,7 +478,16 @@ defmodule SesameDvr.Debug.TraceRegistry do
         end)
       end)
 
-    %{state | path_index: path_index}
+    key_index =
+      Enum.reduce(state.traces, %{}, fn {trace_id, trace}, acc ->
+        trace
+        |> Map.get(:keys, [])
+        |> Enum.reduce(acc, fn key, acc ->
+          Map.update(acc, key, MapSet.new([trace_id]), &MapSet.put(&1, trace_id))
+        end)
+      end)
+
+    %{state | path_index: path_index, key_index: key_index}
   end
 
   defp snapshot_from_state(state, now_ms) do
@@ -449,6 +497,7 @@ defmodule SesameDvr.Debug.TraceRegistry do
       traces: Enum.map(state.trace_order, &snapshot_trace(Map.fetch!(state.traces, &1))),
       traceCount: map_size(state.traces),
       pathCount: map_size(state.path_index),
+      keyCount: map_size(state.key_index),
       pendingCaptureRules: Enum.map(state.capture_rules, &json_safe/1),
       maxTraces: state.max_traces,
       maxEventsPerTrace: state.max_events_per_trace,
@@ -515,6 +564,27 @@ defmodule SesameDvr.Debug.TraceRegistry do
   end
 
   defp object_paths(_object), do: []
+
+  defp object_keys(%{} = object) do
+    volume_id = map_get(object, :volumeId) || map_get(object, :volume_id)
+    camera = map_get(object, :camera)
+    hour_key = map_get(object, :hourKey) || map_get(object, :hour_key)
+
+    [
+      logical_key(:volume_camera_hour, [volume_id, camera, hour_key]),
+      logical_key(:volume_camera, [volume_id, camera])
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+  end
+
+  defp object_keys(_object), do: []
+
+  defp logical_key(kind, parts) do
+    if Enum.all?(parts, &is_binary/1) do
+      List.to_tuple([kind | parts])
+    end
+  end
 
   defp normalize_capture_kind(kind) do
     kind = normalize_kind(kind)
