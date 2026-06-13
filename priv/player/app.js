@@ -32,6 +32,7 @@
   const MOTION_AGGREGATION_TARGET_PX = 4;
   const MOTION_AGGREGATION_MIN_SECONDS = 2;
   const MOTION_AGGREGATION_MAX_SECONDS = 1800;
+  const INITIAL_TIMELINE_WINDOW_SECONDS = 12 * 3600;
   const MOTION_PLAYBACK_LOOKAHEAD_SECONDS = 3600;
   const MOTION_PLAYBACK_PADDING_SECONDS = 5;
   const MOTION_PLAYBACK_MERGE_GAP_SECONDS = 10;
@@ -81,7 +82,7 @@
     allEnd: null,
     viewStart: null,
     viewEnd: null,
-    timelineWindow: "all",
+    timelineWindow: String(INITIAL_TIMELINE_WINDOW_SECONDS),
     archiveStart: null,
     archiveEnd: null,
     archiveSliding: false,
@@ -1299,8 +1300,7 @@
 
       const ranges = Array.isArray(data.ranges) ? data.ranges : [];
       state.archiveGapReasons = Array.isArray(data.gapReasons) ? data.gapReasons : [];
-      state.recordingStart = finiteNumber(data.archiveStart);
-      state.recordingEnd = finiteNumber(data.archiveEnd);
+      updateRecordingBounds(data, view);
       state.ranges = normalizeRanges(ranges);
       state.rangesLoadedKey = key;
       state.rangesBucketSeconds = Math.max(0, Math.floor(Number(data.bucketSeconds) || 0));
@@ -1320,8 +1320,10 @@
       if (requestSeq !== state.rangesRequestSeq) return;
       state.ranges = [];
       state.archiveGapReasons = [];
-      state.recordingStart = null;
-      state.recordingEnd = null;
+      if (view.initial || !state.loadedOnce) {
+        state.recordingStart = null;
+        state.recordingEnd = null;
+      }
       state.rangesLoadedKey = null;
       state.rangesBucketSeconds = 0;
       state.motionIntervals = [];
@@ -1336,6 +1338,28 @@
     } finally {
       if (state.rangesLoadingKey === key) state.rangesLoadingKey = null;
     }
+  }
+
+  function updateRecordingBounds(data, view) {
+    const archiveStart = finiteNumber(data.archiveStart);
+    const archiveEnd = finiteNumber(data.archiveEnd);
+
+    if (!Number.isFinite(archiveStart) || !Number.isFinite(archiveEnd) || archiveEnd <= archiveStart) {
+      if (view.initial) {
+        state.recordingStart = null;
+        state.recordingEnd = null;
+      }
+      return;
+    }
+
+    if (view.initial || !Number.isFinite(state.recordingStart) || !Number.isFinite(state.recordingEnd)) {
+      state.recordingStart = archiveStart;
+      state.recordingEnd = archiveEnd;
+      return;
+    }
+
+    state.recordingStart = Math.min(state.recordingStart, archiveStart);
+    state.recordingEnd = Math.max(state.recordingEnd, archiveEnd);
   }
 
   function rangeViewKey() {
