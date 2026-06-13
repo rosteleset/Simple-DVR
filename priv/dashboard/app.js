@@ -6,6 +6,9 @@
     "/api/system/status?noOsProcesses=true&cacheTtlMs=10000&writeQueueDetails=false&networkTuning=false";
   const DEBUG_STATUS_SNAPSHOT_URL =
     "/api/system/status?noOsProcesses=true&cacheTtlMs=0&writeQueueDetails=false&networkTuning=false&debugDiagnostics=true&retentionWalDebug=true&retentionDetails=true";
+  const RETENTION_DEBUG_STATUS_SNAPSHOT_URL =
+    "/api/system/status?noOsProcesses=true&cacheTtlMs=0&writeQueueDetails=false&networkTuning=false&debugDiagnostics=true&retentionWalDebug=true&retentionDetails=true";
+  const RETENTION_DIAGNOSTICS_REFRESH_MS = 2000;
   const HISTORY_MAX_POINTS_BY_RANGE = {
     "1h": 360,
     "6h": 720,
@@ -42,6 +45,14 @@
     debugSnapshotLoading: false,
     debugSnapshotError: null,
     debugSnapshotLoadedAt: 0,
+    retentionDiagnosticsAutoRefresh: {
+      keys: new Set(),
+      timer: null,
+      loading: false,
+      snapshot: null,
+      previousSnapshot: null,
+      error: null
+    },
     historyStatusLoading: false,
     archiveStorageMap: null,
     archiveStorageMapLoading: false,
@@ -371,6 +382,8 @@
       state.debugSnapshot = debugDiagnosticsSnapshotIncluded(snapshot) ? snapshot : null;
       state.debugSnapshotLoadedAt = state.debugSnapshot ? Date.now() : 0;
       state.debugSnapshotError = null;
+      state.retentionDiagnosticsAutoRefresh.previousSnapshot = state.previousDebugSnapshot;
+      state.retentionDiagnosticsAutoRefresh.snapshot = state.debugSnapshot;
 
       applyUiFeatures(baseSnapshot || snapshot);
       if (state.dashboardMode === "charts" && state.history) {
@@ -380,6 +393,9 @@
       } else {
         render(snapshot, null);
       }
+      if (state.debugSnapshot && retentionWalDebugEnabled(state.debugSnapshot)) {
+        renderRetentionDiagnostics(state.debugSnapshot, latestHistoryForRetentionDiagnostics(), state.previousDebugSnapshot);
+      }
     } catch (error) {
       if (error && error.name === "AbortError") return;
       state.debugSnapshotError = error.message || String(error);
@@ -388,6 +404,85 @@
       state.debugSnapshotLoading = false;
       renderDebugSnapshotPanel(baseSnapshot || state.latestStatus || state.debugSnapshot);
     }
+  }
+
+  async function loadRetentionDiagnosticsAutoRefresh(options = {}) {
+    const autoRefresh = state.retentionDiagnosticsAutoRefresh;
+    if (autoRefresh.loading || autoRefresh.keys.size === 0) return;
+    if (!debugDiagnosticsAvailable(state.latestStatus)) return;
+
+    const onlyKeys = new Set(autoRefresh.keys);
+    autoRefresh.loading = true;
+    autoRefresh.error = null;
+
+    try {
+      const snapshot = await api(RETENTION_DEBUG_STATUS_SNAPSHOT_URL, options);
+      if (options.signal && options.signal.aborted) return;
+      if (!retentionWalDebugEnabled(snapshot)) return;
+
+      const previousSnapshot = autoRefresh.snapshot || activeDebugSnapshot() || state.previousDebugSnapshot;
+      autoRefresh.previousSnapshot = previousSnapshot;
+      autoRefresh.snapshot = snapshot;
+      renderRetentionDiagnostics(snapshot, latestHistoryForRetentionDiagnostics(), previousSnapshot, { onlyKeys });
+    } catch (error) {
+      if (error && error.name === "AbortError") return;
+      autoRefresh.error = error.message || String(error);
+      renderRetentionDiagnosticsAutoRefreshError(onlyKeys, autoRefresh.error);
+    } finally {
+      autoRefresh.loading = false;
+    }
+  }
+
+  function latestHistoryForRetentionDiagnostics() {
+    const history = state.history || {};
+    if (history.latest) return history.latest;
+    const samples = Array.isArray(history.samples) ? history.samples : [];
+    return samples[samples.length - 1] || null;
+  }
+
+  function renderRetentionDiagnosticsAutoRefreshError(keys, error) {
+    if (!els.retentionDiagnosticsGrid || !keys || keys.size === 0) return;
+    keys.forEach((key) => {
+      const section = els.retentionDiagnosticsGrid.querySelector(`[data-diagnostics-section="${key}"]`);
+      if (!section) return;
+      section.dataset.refreshError = "true";
+      section.title = error || "refresh failed";
+    });
+  }
+
+  function handleRetentionDiagnosticsAutoRefreshChange(event) {
+    const input = event.target && event.target.closest("[data-retention-diagnostics-refresh]");
+    if (!input) return;
+
+    const key = input.dataset.retentionDiagnosticsRefresh;
+    if (!key) return;
+
+    if (input.checked) {
+      state.retentionDiagnosticsAutoRefresh.keys.add(key);
+    } else {
+      state.retentionDiagnosticsAutoRefresh.keys.delete(key);
+    }
+
+    syncRetentionDiagnosticsAutoRefresh();
+  }
+
+  function syncRetentionDiagnosticsAutoRefresh() {
+    const autoRefresh = state.retentionDiagnosticsAutoRefresh;
+    if (autoRefresh.keys.size === 0) {
+      if (autoRefresh.timer) {
+        window.clearInterval(autoRefresh.timer);
+        autoRefresh.timer = null;
+      }
+      return;
+    }
+
+    if (!autoRefresh.timer) {
+      autoRefresh.timer = window.setInterval(() => {
+        guarded(loadRetentionDiagnosticsAutoRefresh);
+      }, RETENTION_DIAGNOSTICS_REFRESH_MS);
+    }
+
+    guarded(loadRetentionDiagnosticsAutoRefresh);
   }
 
   async function loadIngestProfile(options = {}) {
@@ -872,6 +967,11 @@
     state.previousDebugSnapshot = null;
     state.debugSnapshotError = null;
     state.debugSnapshotLoadedAt = 0;
+    state.retentionDiagnosticsAutoRefresh.keys.clear();
+    state.retentionDiagnosticsAutoRefresh.snapshot = null;
+    state.retentionDiagnosticsAutoRefresh.previousSnapshot = null;
+    state.retentionDiagnosticsAutoRefresh.error = null;
+    syncRetentionDiagnosticsAutoRefresh();
   }
 
   function renderDebugSnapshotPanel(snapshot = state.latestStatus) {
@@ -939,7 +1039,7 @@
     clearDebugSnapshotIfDisabled(snapshot);
     const features = systemFeatures(snapshot);
     const loadedDebugSnapshot = activeDebugSnapshot();
-    const debugVisible = Boolean(loadedDebugSnapshot || debugDiagnosticsEnabled(snapshot));
+    const debugVisible = debugDiagnosticsAvailable(snapshot);
     const retentionWalVisible = Boolean(loadedDebugSnapshot && retentionWalDebugEnabled(loadedDebugSnapshot));
     window.SesameDvrSystemFeatures = Object.assign({}, window.SesameDvrSystemFeatures || {}, features, {
       debugDiagnostics: debugVisible,
@@ -1089,7 +1189,9 @@
     renderDisks(snapshot.disks || [], snapshot.archiveOrphans || null, snapshot.storage || state.storage || {});
     renderBeam(snapshot);
     if (debugSnapshot && retentionWalDebugEnabled(debugSnapshot)) {
-      renderRetentionDiagnostics(debugSnapshot, null, previousDebugSnapshot);
+      if (state.retentionDiagnosticsAutoRefresh.keys.size === 0) {
+        renderRetentionDiagnostics(debugSnapshot, null, previousDebugSnapshot);
+      }
       renderTimelapseWorkflow(debugSnapshot);
     }
   }
@@ -1338,12 +1440,14 @@
     renderBeamBreakdownNote();
     const debugSnapshot = activeDebugSnapshot();
     if (debugSnapshot && retentionWalDebugEnabled(debugSnapshot)) {
-      renderRetentionDiagnostics(debugSnapshot, latest, state.previousDebugSnapshot);
+      if (state.retentionDiagnosticsAutoRefresh.keys.size === 0) {
+        renderRetentionDiagnostics(debugSnapshot, latest, state.previousDebugSnapshot);
+      }
       renderTimelapseWorkflow(debugSnapshot);
     }
   }
 
-  function renderRetentionDiagnostics(snapshot, latestHistory = null, previousSnapshot = null) {
+  function renderRetentionDiagnostics(snapshot, latestHistory = null, previousSnapshot = null, options = {}) {
     if (!retentionWalDebugEnabled(snapshot)) return;
     if (!els.retentionDiagnosticsGrid && !els.retentionDiagnosticsVerdict) return;
 
@@ -1376,13 +1480,18 @@
       previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.timelapseSegmentsCache
     );
     const writeQueue = snapshot.writeQueue || {};
+    const partialRefresh = options.onlyKeys && options.onlyKeys.size > 0;
     const verdict = retentionDiagnosticsVerdict(retention, deleteQueue, indexQueue);
 
-    setRetentionDiagnosticsVerdict(verdict.label, verdict.className);
-    setText(els.retentionDiagnosticsSummary, retentionDiagnosticsSummary(retention, deleteQueue, indexQueue, latestHistory));
+    if (!partialRefresh) {
+      setRetentionDiagnosticsVerdict(verdict.label, verdict.className);
+      setText(els.retentionDiagnosticsSummary, retentionDiagnosticsSummary(retention, deleteQueue, indexQueue, latestHistory));
+    }
 
     if (!els.retentionDiagnosticsGrid) return;
+    const cardOptions = { autoRefresh: true };
     const archiveWriteCatalogSection = diagnosticsSection(
+      "archive_write_catalog",
       tr("archiveWriteCatalog", "Archive write catalog"),
       [
         ["Handoff", writeQueueCatalogHandoffText(writeQueue)],
@@ -1395,9 +1504,11 @@
         ["Materializer handoff", writeQueueCatalogHandoffTotalsText(writeQueue.catalogQueue)],
         ["HourIndex live cache", writeQueueHourIndexLiveCacheText(writeQueue.catalogQueue)],
         ["Failures", writeQueueFailuresText(writeQueue)]
-      ]
+      ],
+      cardOptions
     );
     const plannerTimingSection = diagnosticsSection(
+      "planner_timing",
       tr("retentionPlannerTiming", "Planner timing"),
       [
         [tr("status", "Статус"), retentionStatusText(retention)],
@@ -1408,9 +1519,11 @@
         [tr("plannerWork", "Работа"), retentionWorkText(retention.archive || {})],
         ["Archive lookup", retentionArchiveLookupText(retention.archive || {})],
         ["Archive index", retentionArchiveIndexText(retention.archive || {})]
-      ]
+      ],
+      cardOptions
     );
     const deleteQueueSection = diagnosticsSection(
+      "delete_queue",
       tr("deleteQueue", "DeleteQueue"),
       [
         ["Pending", deleteQueuePendingSplitText(deleteQueue)],
@@ -1420,9 +1533,11 @@
         ["Queue limits", deleteQueueLimitsText(deleteQueue)],
         ["Throughput counters", deleteQueueThroughputText(deleteQueue)],
         ["Retries / failures", `${formatCount(deleteQueue.retries)} / ${formatCount(deleteQueue.failures)}`]
-      ]
+      ],
+      cardOptions
     );
     const retentionIndexSection = diagnosticsSection(
+      "retention_index",
       tr("retentionIndex", "Retention index"),
       [
         ["Index pending", formatCount(indexQueue.pending)],
@@ -1435,12 +1550,36 @@
         ["Volume materializer", retentionVolumeMaterializerText(volumeMaterializer)],
         ["Volume materializer flush", retentionIndexFlushText(volumeMaterializer)],
         ["Volume materializer phases", retentionVolumeMaterializerPhaseText(volumeMaterializer)]
-      ]
+      ],
+      cardOptions
     );
     const cachesSection = diagnosticsSection(
+      "caches",
       "Caches",
-      cacheDiagnosticsRows(caches, previousCaches, snapshot, previousSnapshot)
+      cacheDiagnosticsRows(caches, previousCaches, snapshot, previousSnapshot),
+      cardOptions
     );
+
+    const sectionsByKey = {
+      archive_write_catalog: archiveWriteCatalogSection,
+      planner_timing: plannerTimingSection,
+      delete_queue: deleteQueueSection,
+      retention_index: retentionIndexSection,
+      caches: cachesSection
+    };
+
+    if (options.onlyKeys && options.onlyKeys.size > 0 && els.retentionDiagnosticsGrid.childElementCount > 0) {
+      let replaced = 0;
+      options.onlyKeys.forEach((key) => {
+        const nextSection = sectionsByKey[key];
+        if (!nextSection) return;
+        const current = els.retentionDiagnosticsGrid.querySelector(`[data-diagnostics-section="${key}"]`);
+        if (!current) return;
+        current.replaceWith(nextSection);
+        replaced += 1;
+      });
+      if (replaced > 0) return;
+    }
 
     els.retentionDiagnosticsGrid.replaceChildren(
       diagnosticsColumn(archiveWriteCatalogSection, plannerTimingSection, deleteQueueSection),
@@ -2500,7 +2639,7 @@
   function setTimelapseWorkflowVerdict(label, className) {
     if (!els.timelapseWorkflowVerdict) return;
     els.timelapseWorkflowVerdict.textContent = label || "-";
-    els.timelapseWorkflowVerdict.className = className || "";
+    els.timelapseWorkflowVerdict.className = ["retention-diagnostics-verdict", className].filter(Boolean).join(" ");
   }
 
   function timelapseWorkflowVerdict(generate, rawExport, chunkPack, limiter) {
@@ -2593,7 +2732,7 @@
   function setRetentionDiagnosticsVerdict(label, className) {
     if (!els.retentionDiagnosticsVerdict) return;
     els.retentionDiagnosticsVerdict.textContent = label || "-";
-    els.retentionDiagnosticsVerdict.className = className || "";
+    els.retentionDiagnosticsVerdict.className = ["retention-diagnostics-verdict", className].filter(Boolean).join(" ");
   }
 
   function retentionDiagnosticsVerdict(retention, deleteQueue, indexQueue) {
@@ -3674,13 +3813,40 @@
       .toLocaleString(currentLocale());
   }
 
-  function diagnosticsSection(title, rows) {
+  function diagnosticsSection(keyOrTitle, titleOrRows, rowsOrOptions, maybeOptions) {
+    const hasExplicitKey = typeof titleOrRows === "string";
+    const key = hasExplicitKey ? keyOrTitle : null;
+    const title = hasExplicitKey ? titleOrRows : keyOrTitle;
+    const rows = hasExplicitKey ? rowsOrOptions : titleOrRows;
+    const options = hasExplicitKey ? maybeOptions || {} : rowsOrOptions || {};
     const section = document.createElement("section");
     section.className = "retention-diagnostics-card";
+    if (key) section.dataset.diagnosticsSection = key;
 
+    const headingRow = document.createElement("div");
+    headingRow.className = "retention-diagnostics-card-head";
     const heading = document.createElement("h3");
     heading.textContent = title;
-    section.appendChild(heading);
+    headingRow.appendChild(heading);
+
+    if (key && options.autoRefresh) {
+      const label = document.createElement("label");
+      label.className = "retention-diagnostics-refresh";
+      label.title = "Обновлять этот блок каждые 2 секунды";
+
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.dataset.retentionDiagnosticsRefresh = key;
+      checkbox.checked = state.retentionDiagnosticsAutoRefresh.keys.has(key);
+
+      const text = document.createElement("span");
+      text.textContent = "обновлять";
+
+      label.append(checkbox, text);
+      headingRow.appendChild(label);
+    }
+
+    section.appendChild(headingRow);
 
     const list = document.createElement("dl");
     for (const [label, value] of rows) {
@@ -7749,7 +7915,14 @@
       els.historyBeamBreakdownRefresh.addEventListener("click", () => guarded(loadBeamBreakdown));
     }
     if (els.debugSnapshotRefresh) {
-      els.debugSnapshotRefresh.addEventListener("click", () => guarded(loadDebugSnapshot));
+      els.debugSnapshotRefresh.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        guarded(loadDebugSnapshot);
+      });
+    }
+    if (els.retentionDiagnosticsGrid) {
+      els.retentionDiagnosticsGrid.addEventListener("change", handleRetentionDiagnosticsAutoRefreshChange);
     }
     if (els.ingestDetails) {
       els.ingestDetails.addEventListener("toggle", () => {

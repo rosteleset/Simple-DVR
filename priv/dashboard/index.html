@@ -43,18 +43,16 @@
         </div>
       </section>
 
-      <section class="debug-snapshot-panel" id="debug-snapshot-panel" hidden>
-        <div>
-          <span class="eyebrow">Debug diagnostics</span>
-          <strong id="debug-snapshot-status">debug snapshot not loaded</strong>
-        </div>
-        <button id="debug-snapshot-refresh" type="button">Обновить debug snapshot</button>
-      </section>
-
-      <details class="retention-diagnostics" id="retention-diagnostics" data-debug-ui="retention-wal" hidden>
-        <summary>
-          <span>Retention / WAL диагностика</span>
-          <strong id="retention-diagnostics-verdict">-</strong>
+      <details class="retention-diagnostics" id="retention-diagnostics" data-debug-ui="debug-diagnostics" hidden>
+        <summary class="debug-snapshot-panel" id="debug-snapshot-panel">
+          <div>
+            <span class="eyebrow">Debug diagnostics</span>
+            <strong id="debug-snapshot-status">debug snapshot not loaded</strong>
+          </div>
+          <span class="debug-snapshot-actions">
+            <strong class="retention-diagnostics-verdict" id="retention-diagnostics-verdict">-</strong>
+            <button id="debug-snapshot-refresh" type="button">Обновить debug snapshot</button>
+          </span>
         </summary>
         <div class="retention-diagnostics-summary" id="retention-diagnostics-summary">-</div>
         <div class="retention-diagnostics-grid" id="retention-diagnostics-grid"></div>
@@ -63,7 +61,7 @@
       <details class="retention-diagnostics" id="timelapse-workflow" data-debug-ui="retention-wal" hidden>
         <summary>
           <span>Timelapse workflow</span>
-          <strong id="timelapse-workflow-verdict">-</strong>
+          <strong class="retention-diagnostics-verdict" id="timelapse-workflow-verdict">-</strong>
         </summary>
         <div class="retention-diagnostics-summary" id="timelapse-workflow-summary">-</div>
         <div class="retention-diagnostics-grid" id="timelapse-workflow-grid"></div>

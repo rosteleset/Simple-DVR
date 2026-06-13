@@ -183,6 +183,11 @@ label {
   padding: 12px 14px;
 }
 
+.retention-diagnostics summary.debug-snapshot-panel {
+  min-height: 0;
+  padding: 12px 14px;
+}
+
 .debug-snapshot-panel[hidden] {
   display: none;
 }
@@ -191,6 +196,14 @@ label {
   display: block;
   margin-top: 2px;
   overflow-wrap: anywhere;
+}
+
+.debug-snapshot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .eyebrow {
@@ -735,7 +748,7 @@ tr:last-child td {
   list-style-position: inside;
 }
 
-.retention-diagnostics summary strong {
+.retention-diagnostics summary .retention-diagnostics-verdict {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -748,17 +761,17 @@ tr:last-child td {
   white-space: nowrap;
 }
 
-.retention-diagnostics summary strong.is-ok {
+.retention-diagnostics summary .retention-diagnostics-verdict.is-ok {
   background: #e8f6ee;
   color: #187444;
 }
 
-.retention-diagnostics summary strong.is-busy {
+.retention-diagnostics summary .retention-diagnostics-verdict.is-busy {
   background: #fff4e6;
   color: var(--warn);
 }
 
-.retention-diagnostics summary strong.is-warn {
+.retention-diagnostics summary .retention-diagnostics-verdict.is-warn {
   background: #fdeceb;
   color: var(--danger);
 }
@@ -800,9 +813,37 @@ tr:last-child td {
   padding: 10px;
 }
 
+.retention-diagnostics-card[data-refresh-error="true"] {
+  border-color: #efb4ae;
+}
+
+.retention-diagnostics-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
 .retention-diagnostics-card h3 {
   margin: 0;
   font-size: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.retention-diagnostics-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.retention-diagnostics-refresh input {
+  margin: 0;
 }
 
 .retention-diagnostics-card dl {
