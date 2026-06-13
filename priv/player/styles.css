@@ -565,8 +565,7 @@ video {
 .range-bar,
 .gap-bar,
 .future-bar,
-.motion-event-bar,
-.timelapse-segment-bar {
+.motion-event-bar {
   position: absolute;
   border-radius: 0;
 }
@@ -586,23 +585,6 @@ video {
 .timelapse-range-bar {
   background: rgba(176, 183, 194, 0.35);
   box-shadow: none;
-}
-
-.timelapse-segment-bar {
-  top: 38px;
-  height: 10px;
-  z-index: 3;
-  opacity: 0.92;
-}
-
-.timelapse-segment-bar.is-chunk {
-  background: rgba(34, 197, 94, 0.92);
-  box-shadow: 0 0 8px rgba(34, 197, 94, 0.24);
-}
-
-.timelapse-segment-bar.is-raw {
-  background: rgba(245, 158, 11, 0.92);
-  box-shadow: 0 0 8px rgba(245, 158, 11, 0.18);
 }
 
 .gap-bar {

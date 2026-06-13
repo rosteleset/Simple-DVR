@@ -117,14 +117,6 @@
     motionArchiveMapRefreshing: false,
     motionArchiveContinuing: false,
     timelapseMediaMap: [],
-    timelapseSegments: { chunks: [], raw: [] },
-    timelapseSegmentsLoadedKey: null,
-    timelapseSegmentsLoadingKey: null,
-    timelapseSegmentsScheduledKey: null,
-    timelapseSegmentsLoadTimer: null,
-    timelapseSegmentsTimer: null,
-    timelapseSegmentsRequestSeq: 0,
-    timelapseSegmentsSignature: "",
     archiveWarningReports: new Map(),
     liveFollow: false,
     timelineDrag: null,
@@ -273,7 +265,6 @@
       state.rangeTimer = window.setInterval(() => guarded(loadRanges), RANGE_REFRESH_MS);
       state.rangeGrowthTimer = window.setInterval(optimisticGrowLatestRange, RANGE_GROWTH_MS);
       state.motionTimer = window.setInterval(() => guarded(invalidateMotionIntervals), RANGE_REFRESH_MS);
-      state.timelapseSegmentsTimer = window.setInterval(() => guarded(invalidateTimelapseSegments), RANGE_REFRESH_MS);
     } else if (state.autoplay) {
       guarded(playLive);
     }
@@ -306,7 +297,6 @@
       state.motionIntervals = [];
       state.motionIntervalsSignature = "";
       state.motionRequestSeq += 1;
-      resetTimelapseSegments();
       resetMotionPlaybackWindows();
       clearDvrTimers();
       hideExportSelection();
@@ -338,15 +328,6 @@
       window.clearTimeout(state.motionLoadTimer);
       state.motionLoadTimer = null;
     }
-    if (state.timelapseSegmentsTimer) {
-      window.clearInterval(state.timelapseSegmentsTimer);
-      state.timelapseSegmentsTimer = null;
-    }
-    if (state.timelapseSegmentsLoadTimer) {
-      window.clearTimeout(state.timelapseSegmentsLoadTimer);
-      state.timelapseSegmentsLoadTimer = null;
-    }
-    state.timelapseSegmentsScheduledKey = null;
   }
 
   function cameraNameFromPath() {
@@ -874,11 +855,9 @@
 
   function setTimelapseTimelineView(start, end) {
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
-    const changed = state.viewStart !== start || state.viewEnd !== end;
     state.viewStart = start;
     state.viewEnd = end;
     state.timelineWindow = "all";
-    if (changed) state.timelapseSegmentsLoadedKey = null;
   }
 
   function syncTimelapseTimelineFromHlsDetails(details) {
@@ -1281,6 +1260,7 @@
 
   async function loadRanges() {
     if (!state.dvrEnabled) return;
+    if (timelapsePlaybackActive()) return;
     const key = rangeViewKey() || "initial";
     await loadTimelineRanges(key, { force: true });
     const viewKey = rangeViewKey();
@@ -1422,6 +1402,7 @@
 
   function optimisticGrowLatestRange() {
     if (!state.dvrEnabled || state.ranges.length === 0) return;
+    if (timelapsePlaybackActive()) return;
     if (state.timelineDrag || state.selectionDrag || state.playheadDrag) return;
 
     const last = state.ranges[state.ranges.length - 1];
@@ -1440,6 +1421,7 @@
 
   function ensureMotionIntervalsForView() {
     if (!state.dvrEnabled || !state.viewStart || !state.viewEnd || state.viewEnd <= state.viewStart) return;
+    if (timelapsePlaybackActive()) return;
     const key = motionViewKey();
     if (!key) {
       state.motionLoadedKey = null;
@@ -1539,6 +1521,7 @@
   }
 
   function invalidateMotionIntervals() {
+    if (timelapsePlaybackActive()) return;
     // Playback jump windows are refreshed on demand; periodic timeline refresh should not drop them.
     state.motionLoadedKey = null;
     ensureMotionIntervalsForView();
@@ -1565,137 +1548,6 @@
     state.motionArchiveMapUrl = "";
     state.motionArchiveMapRefreshing = false;
     state.motionArchiveContinuing = false;
-  }
-
-  function resetTimelapseSegments() {
-    if (state.timelapseSegmentsLoadTimer) {
-      window.clearTimeout(state.timelapseSegmentsLoadTimer);
-      state.timelapseSegmentsLoadTimer = null;
-    }
-    state.timelapseSegments = { chunks: [], raw: [] };
-    state.timelapseSegmentsLoadedKey = null;
-    state.timelapseSegmentsLoadingKey = null;
-    state.timelapseSegmentsScheduledKey = null;
-    state.timelapseSegmentsSignature = "";
-    state.timelapseSegmentsRequestSeq += 1;
-  }
-
-  function invalidateTimelapseSegments() {
-    if (!timelapsePlaybackActive()) return;
-    state.timelapseSegmentsLoadedKey = null;
-    ensureTimelapseSegmentsForView();
-  }
-
-  function ensureTimelapseSegmentsForView() {
-    if (!timelapsePlaybackActive()) return;
-    const key = timelapseSegmentsViewKey();
-    if (!key) {
-      state.timelapseSegmentsLoadedKey = null;
-      state.timelapseSegmentsLoadingKey = null;
-      return;
-    }
-    if (state.timelapseSegmentsLoadedKey === key || state.timelapseSegmentsLoadingKey === key) return;
-    if (state.timelapseSegmentsLoadTimer && state.timelapseSegmentsScheduledKey === key) return;
-    if (state.timelapseSegmentsLoadTimer) window.clearTimeout(state.timelapseSegmentsLoadTimer);
-    state.timelapseSegmentsScheduledKey = key;
-    state.timelapseSegmentsLoadTimer = window.setTimeout(() => {
-      state.timelapseSegmentsLoadTimer = null;
-      if (state.timelapseSegmentsScheduledKey === key) state.timelapseSegmentsScheduledKey = null;
-      loadTimelapseSegments(key);
-    }, 120);
-  }
-
-  async function loadTimelapseSegments(key = timelapseSegmentsViewKey(), options = {}) {
-    if (!key) return;
-    if (!options.force && state.timelapseSegmentsLoadingKey === key) return;
-    if (state.timelapseSegmentsScheduledKey === key) {
-      if (state.timelapseSegmentsLoadTimer) window.clearTimeout(state.timelapseSegmentsLoadTimer);
-      state.timelapseSegmentsLoadTimer = null;
-      state.timelapseSegmentsScheduledKey = null;
-    }
-    const view = parseTimelapseSegmentsViewKey(key);
-    if (!view) return;
-
-    state.timelapseSegmentsLoadingKey = key;
-    const requestSeq = ++state.timelapseSegmentsRequestSeq;
-
-    try {
-      const segments = await fetchTimelapseSegments(timelapseSegmentsPath(view));
-      if (requestSeq !== state.timelapseSegmentsRequestSeq) return;
-      if (key !== timelapseSegmentsViewKey()) return;
-
-      const signature = `${key}|${timelapseSegmentsSignature(segments)}`;
-      const changed = signature !== state.timelapseSegmentsSignature;
-      state.timelapseSegments = segments;
-      state.timelapseSegmentsSignature = signature;
-      state.timelapseSegmentsLoadedKey = key;
-      if (changed || options.force) renderTimeline();
-    } catch (_error) {
-      if (requestSeq === state.timelapseSegmentsRequestSeq) {
-        state.timelapseSegmentsLoadedKey = null;
-      }
-    } finally {
-      if (state.timelapseSegmentsLoadingKey === key) state.timelapseSegmentsLoadingKey = null;
-    }
-  }
-
-  async function fetchTimelapseSegments(path) {
-    const response = await fetch(withPlaybackToken(path), {
-      cache: "no-store",
-      headers: { accept: "application/json" }
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
-    return {
-      chunks: normalizeTimelapseSegmentRanges(data.chunks || []),
-      raw: normalizeTimelapseSegmentRanges(data.raw || []),
-      chunkCount: Math.max(0, Math.floor(Number(data.chunkCount) || 0)),
-      rawCount: Math.max(0, Math.floor(Number(data.rawCount) || 0)),
-      rawPendingCount: Math.max(0, Math.floor(Number(data.rawPendingCount) || 0)),
-      chunkFrameCount: Math.max(0, Math.floor(Number(data.chunkFrameCount) || 0))
-    };
-  }
-
-  function timelapseSegmentsPath(view) {
-    const params = new URLSearchParams({
-      from: String(view.from),
-      to: String(view.to)
-    });
-    return `/${encodeURIComponent(state.cameraName)}/timelapse_segments.json?${params.toString()}`;
-  }
-
-  function timelapseSegmentsViewKey() {
-    if (!state.viewStart || !state.viewEnd || state.viewEnd <= state.viewStart) return null;
-    return `${Math.floor(state.viewStart)}:${Math.ceil(state.viewEnd)}`;
-  }
-
-  function parseTimelapseSegmentsViewKey(key) {
-    const [from, to] = String(key).split(":").map((value) => Number(value));
-    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return null;
-    return { from: Math.floor(from), to: Math.ceil(to) };
-  }
-
-  function normalizeTimelapseSegmentRanges(ranges) {
-    return (Array.isArray(ranges) ? ranges : [])
-      .map((range) => {
-        const from = Number(range?.from);
-        const duration = Number(range?.duration);
-        if (!Number.isFinite(from) || !Number.isFinite(duration) || duration <= 0) return null;
-        return {
-          from,
-          to: from + duration,
-          duration,
-          frames: Math.max(0, Math.floor(Number(range?.frames) || 0))
-        };
-      })
-      .filter(Boolean)
-      .sort((left, right) => left.from - right.from);
-  }
-
-  function timelapseSegmentsSignature(segments) {
-    const chunks = (segments.chunks || []).map((range) => `${range.from}:${range.to}:${range.frames}`).join(",");
-    const raw = (segments.raw || []).map((range) => `${range.from}:${range.to}:${range.frames}`).join(",");
-    return `${chunks}|${raw}`;
   }
 
   function normalizeMotionDevices(devices) {
@@ -1885,13 +1737,11 @@
     const mediaEnd = mediaDuration;
 
     appendTimelapseBar(mediaDuration);
-    renderTimelapseSegments();
     renderTimelapseTicks(mediaStart, mediaEnd);
     renderTimelapseMarkers();
     renderTimelapseLabels();
 
     updateZoomButtons();
-    ensureTimelapseSegmentsForView();
   }
 
   function appendTimelapseBar(mediaDuration) {
@@ -1903,38 +1753,6 @@
     bar.style.width = "100%";
     bar.title = `Timelapse ${formatMediaClock(mediaDuration)}`;
     els.timelineTrack.appendChild(bar);
-  }
-
-  function renderTimelapseSegments() {
-    const span = state.viewEnd - state.viewStart;
-    if (!Number.isFinite(span) || span <= 0) return;
-
-    for (const range of state.timelapseSegments.chunks || []) {
-      appendTimelapseSegmentBar("chunk", range, span);
-    }
-
-    for (const range of state.timelapseSegments.raw || []) {
-      appendTimelapseSegmentBar("raw", range, span);
-    }
-  }
-
-  function appendTimelapseSegmentBar(kind, range, span) {
-    const start = Math.max(range.from, state.viewStart);
-    const end = Math.min(range.to, state.viewEnd);
-    if (end <= start) return;
-
-    const bar = document.createElement("div");
-    bar.className = `timelapse-segment-bar is-${kind}`;
-    bar.style.left = `${((start - state.viewStart) / span) * 100}%`;
-    bar.style.width = `${Math.max(((end - start) / span) * 100, 0.15)}%`;
-    bar.title = timelapseSegmentTitle(kind, range, start, end);
-    els.timelineTrack.appendChild(bar);
-  }
-
-  function timelapseSegmentTitle(kind, range, visibleStart, visibleEnd) {
-    const label = kind === "raw" ? "Timelapse raw" : "Timelapse chunk";
-    const frames = range.frames ? ` · ${range.frames} кадров` : "";
-    return `${label}: ${formatDateTime(visibleStart)} - ${formatDateTime(visibleEnd)}${frames}`;
   }
 
   function appendBar(className, start, end, span, titleSuffix = "") {
@@ -2957,7 +2775,6 @@
     state.livePlaybackMode = "hls";
     state.archivePlaybackMode = "timelapse";
     state.timelapseMediaMap = [];
-    resetTimelapseSegments();
     resetMotionArchiveMap();
     resetMotionPlaybackWindows();
     state.liveFollow = false;
@@ -2992,7 +2809,6 @@
       updatePlayButton();
       return;
     }
-    await loadTimelapseSegments(timelapseSegmentsViewKey(), { force: true });
     let startPosition = 0;
     const seekTarget = timelapseTimelineArchiveTime(playhead);
     if (Number.isFinite(seekTarget)) {
