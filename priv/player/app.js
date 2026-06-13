@@ -2612,12 +2612,10 @@
     }
     if (mode === "timelapse") {
       if (!state.dvrEnabled || !timelapseAvailable()) return;
-      const target = timelapseInitialArchiveTarget();
-      if (!Number.isFinite(target)) throw new Error("Нет записи на выбранное время");
       state.archivePlaybackMode = "timelapse";
       resetMotionArchiveMap();
       resetMotionPlaybackWindows();
-      return playTimelapseArchiveAt(target);
+      return playTimelapseArchiveAt(null, { startAtBeginning: true });
     }
     if (mode === "live-webrtc") return playLive("webrtc");
     return playLive("hls");
@@ -2799,7 +2797,7 @@
 
     state.timelapseMediaMap = timeline.segments;
     const bounds = timeline.bounds;
-    const requested = Number.isFinite(unix) ? unix : bounds.end;
+    const requested = options.startAtBeginning ? bounds.start : Number.isFinite(unix) ? unix : bounds.end;
     const snapped = timelapseArchiveTimeForTimelineValue(requested);
     const target = Number.isFinite(snapped)
       ? snapped
@@ -5464,23 +5462,22 @@
       ? Number.isFinite(current)
         ? availableArchiveTime(current)
         : archiveMenuTarget()
-      : timelapseInitialArchiveTarget();
+      : null;
 
     state.archivePlaybackMode = active ? "all" : "timelapse";
     resetMotionArchiveMap();
     resetMotionPlaybackWindows();
     updateArchivePlaybackToggle();
 
-    if (!Number.isFinite(target)) {
-      if (active) restorePlaybackStatus();
-      else throw new Error("Нет записи на выбранное время");
+    if (active && !Number.isFinite(target)) {
+      restorePlaybackStatus();
       return;
     }
 
     if (active) {
       await playArchiveAt(target, { plainArchive: true, skipMotionAlign: true });
     } else {
-      await playTimelapseArchiveAt(target);
+      await playTimelapseArchiveAt(null, { startAtBeginning: true });
     }
   }
 
