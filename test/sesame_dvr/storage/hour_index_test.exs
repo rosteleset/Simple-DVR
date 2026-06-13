@@ -901,6 +901,7 @@ defmodule SesameDvr.Storage.HourIndexTest do
     assert File.regular?(hidx_path)
     refute File.exists?(term_path)
 
+    RawFileIO.reset_stats()
     File.write!(Path.join(hour_path, second_filename), "segment-2")
 
     assert {:ok, second_index} =
@@ -917,6 +918,10 @@ defmodule SesameDvr.Storage.HourIndexTest do
     stats = HourIndexHidx.stats()
     assert stats.appendCommit.count >= 1
     assert stats.rewrite.reasons.missingHidxFirstWrite.count >= 1
+
+    refute Enum.any?(RawFileIO.stats().errorBreakdown, fn row ->
+             row.operation == "read" and row.pathClass == "hour_index" and row.reason == "enoent"
+           end)
 
     on_exit(fn -> File.rm_rf(root) end)
   end

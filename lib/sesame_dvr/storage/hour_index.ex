@@ -47,27 +47,49 @@ defmodule SesameDvr.Storage.HourIndex do
   def writer_id_for_volume(volume), do: IndexNaming.writer_id_for_volume(volume)
 
   def load(hour_path, opts \\ []) when is_binary(hour_path) do
-    hour_path
-    |> index_paths(opts)
-    |> Enum.flat_map(fn index_path ->
-      case load_index_path(index_path, opts) do
-        {:ok, index} -> [{index_path, index}]
-        :error -> []
+    if Keyword.get(opts, :load_writer_only, false) do
+      # Writer-only load is the segment-close hot path for one concrete writer
+      # id. The unchecked candidate list intentionally contains both the modern
+      # .hidx file and its legacy .term sibling so old deployments can be
+      # migrated on first write. Once .hidx loads successfully, though, reading
+      # the missing legacy sibling only creates one ENOENT per segment. Stop on
+      # the first successful candidate and keep the legacy read only as a
+      # fallback.
+      hour_path
+      |> writer_only_index_paths(opts)
+      |> load_first_writer_index(opts)
+      |> case do
+        {:ok, index} ->
+          hour_path
+          |> normalize_loaded_index(index, opts)
+          |> maybe_repair_missing_generation(hour_path, opts)
+
+        :error ->
+          :error
       end
-    end)
-    |> case do
-      [] ->
-        :error
-
-      [{_path, index}] ->
-        hour_path
-        |> normalize_loaded_index(index, opts)
-        |> maybe_repair_missing_generation(hour_path, opts)
-
-      loaded_indexes ->
-        with {:ok, index} <- merge_loaded_indexes(hour_path, loaded_indexes, opts) do
-          maybe_repair_missing_generation(index, hour_path, opts)
+    else
+      hour_path
+      |> index_paths(opts)
+      |> Enum.flat_map(fn index_path ->
+        case load_index_path(index_path, opts) do
+          {:ok, index} -> [{index_path, index}]
+          :error -> []
         end
+      end)
+      |> case do
+        [] ->
+          :error
+
+        [{_path, index}] ->
+          hour_path
+          |> normalize_loaded_index(index, opts)
+          |> maybe_repair_missing_generation(hour_path, opts)
+
+        loaded_indexes ->
+          with {:ok, index} <- merge_loaded_indexes(hour_path, loaded_indexes, opts) do
+            maybe_repair_missing_generation(index, hour_path, opts)
+          end
+      end
     end
   end
 
@@ -297,6 +319,15 @@ defmodule SesameDvr.Storage.HourIndex do
     |> case do
       @filename -> {0, @filename}
       name -> {1, name}
+    end
+  end
+
+  defp load_first_writer_index([], _opts), do: :error
+
+  defp load_first_writer_index([index_path | rest], opts) do
+    case load_index_path(index_path, opts) do
+      {:ok, index} -> {:ok, index}
+      :error -> load_first_writer_index(rest, opts)
     end
   end
 

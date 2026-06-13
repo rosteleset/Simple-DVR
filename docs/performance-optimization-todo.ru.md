@@ -222,6 +222,12 @@ systemctl is-active irqbalance
    Fairness и gateway `held` accounting при этом сохраняются, но DirtyIO pool
    перестаёт быть местом ожидания диска. Размер pool задаётся на старте через
    `SESAME_DVR_RAW_FILE_IO_WORKERS`, default `16`.
+   - 2026-06-13: кодовая проверка показала, что этот practical slice уже
+     реализован: `RawFileIO.pwrite` идёт через
+     `nif_raw_file_pwrite_async`/`SESAME_DVR_RAW_FILE_IO_WORKERS`, а BEAM ждёт
+     result message. Поэтому дальнейшая оптимизация должна уменьшать частоту
+     `.hidx/.cidx` patch/write или искать лишние read/stat/ls вокруг этих
+     операций, а не повторно переносить pwrite в native.
 2. `RawFileIO.regular?/exists?/ls` остаются дорогими hot-path проверками.
    Live срезы показывали `regular` до `~4.2 s/s`, `exists` до `~6.1 s/s`,
    `ls` до `~2.1 s/s`. Следующий шаг: убрать redundant target/index
@@ -232,6 +238,13 @@ systemctl is-active irqbalance
      `CameraIndex` writer/materializer/read paths. `.cidx` теперь пробуется
      напрямую через open/read/patch; missing/corrupt остаётся штатным fallback
      сигналом.
+   - 2026-06-13: после обновления на `631e0f53062e` live `RawFileIO` показал
+     около `106 read ENOENT/s` по `pathClass=hour_index`. Причина: writer-only
+     `HourIndex.load/2` строил unchecked пару кандидатов `.hidx + legacy .term`
+     и продолжал читать отсутствующий `.term` даже после успешной загрузки
+     `.hidx`. Исправлено stop-on-first-success: legacy `.term` остаётся
+     fallback для runtime migration, но не читается на каждом segment close при
+     рабочем `.hidx`.
 3. `CameraIndexMaterializer` тратит заметный BEAM CPU на orchestration:
    `Task.async_stream`, per-slice merge stats, map updates и lifecycle workers.
    В профиле он давал до `~1.1M reductions/s`. После стабилизации IO нужно
