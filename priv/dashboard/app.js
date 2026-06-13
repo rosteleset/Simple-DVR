@@ -1216,66 +1216,70 @@
     setText(els.retentionDiagnosticsSummary, retentionDiagnosticsSummary(retention, deleteQueue, indexQueue, latestHistory));
 
     if (!els.retentionDiagnosticsGrid) return;
+    const archiveWriteCatalogSection = diagnosticsSection(
+      tr("archiveWriteCatalog", "Archive write catalog"),
+      [
+        ["Handoff", writeQueueCatalogHandoffText(writeQueue)],
+        ["Index queue", writeQueueIndexText(writeQueue.indexQueue)],
+        ["Backlog", writeQueueCatalogBacklogText(writeQueue.catalogQueue)],
+        ["Cameras", writeQueueCatalogCameraBacklogText(writeQueue.catalogQueue)],
+        ["Flush state", writeQueueCatalogFlushStateText(writeQueue.catalogQueue)],
+        ["Flush timing", writeQueueCatalogFlushText(writeQueue.catalogQueue)],
+        ["Flush write", writeQueueCatalogLockText(writeQueue.catalogQueue)],
+        ["Materializer handoff", writeQueueCatalogHandoffTotalsText(writeQueue.catalogQueue)],
+        ["HourIndex live cache", writeQueueHourIndexLiveCacheText(writeQueue.catalogQueue)],
+        ["Failures", writeQueueFailuresText(writeQueue)]
+      ]
+    );
+    const plannerTimingSection = diagnosticsSection(
+      tr("retentionPlannerTiming", "Planner timing"),
+      [
+        [tr("status", "Статус"), retentionStatusText(retention)],
+        [tr("lastCycle", "Последний цикл"), retentionCycleTimingText(retention)],
+        [tr("plannerParts", "Фазы"), retentionPhaseTimingText(retention)],
+        [tr("cadence", "Период"), retentionCadenceText(retention)],
+        [tr("cameraSlice", "Slice камер"), retentionCameraSliceText(retention.archive || {})],
+        [tr("plannerWork", "Работа"), retentionWorkText(retention.archive || {})],
+        ["Archive lookup", retentionArchiveLookupText(retention.archive || {})],
+        ["Archive index", retentionArchiveIndexText(retention.archive || {})]
+      ]
+    );
+    const deleteQueueSection = diagnosticsSection(
+      tr("deleteQueue", "DeleteQueue"),
+      [
+        ["Pending", deleteQueuePendingSplitText(deleteQueue)],
+        ["Queued / active", deleteQueueQueuedActiveSplitText(deleteQueue)],
+        ["Dir deletes", `${formatCount(deleteQueue.activeDirDeletes)} / ${formatCount(deleteQueue.maxActiveDirDeletes)}`],
+        ["Workers", `${formatCount(deleteQueue.activeDeletes)} / ${formatCount(deleteQueue.maxWorkers)}`],
+        ["Queue limits", deleteQueueLimitsText(deleteQueue)],
+        ["Throughput counters", deleteQueueThroughputText(deleteQueue)],
+        ["Retries / failures", `${formatCount(deleteQueue.retries)} / ${formatCount(deleteQueue.failures)}`]
+      ]
+    );
+    const retentionIndexSection = diagnosticsSection(
+      tr("retentionIndex", "Retention index"),
+      [
+        ["Index pending", formatCount(indexQueue.pending)],
+        ["Index flush", retentionIndexFlushText(indexQueue)],
+        ["Camera materializer", retentionCameraMaterializerText(cameraMaterializer)],
+        ["Camera materializer flush", retentionIndexFlushText(cameraMaterializer)],
+        ["Camera materializer phases", retentionCameraMaterializerPhaseText(cameraMaterializer)],
+        ["HourIndex hidx", hourIndexHidxText(hourIndexHidx)],
+        ["CameraIndex cidx", cameraIndexCidxText(cameraIndexCidx)],
+        ["Volume materializer", retentionVolumeMaterializerText(volumeMaterializer)],
+        ["Volume materializer flush", retentionIndexFlushText(volumeMaterializer)],
+        ["Volume materializer phases", retentionVolumeMaterializerPhaseText(volumeMaterializer)]
+      ]
+    );
+    const cachesSection = diagnosticsSection(
+      "Caches",
+      cacheDiagnosticsRows(caches, previousCaches, snapshot, previousSnapshot)
+    );
+
     els.retentionDiagnosticsGrid.replaceChildren(
-      diagnosticsSection(
-        tr("retentionPlannerTiming", "Planner timing"),
-        [
-          [tr("status", "Статус"), retentionStatusText(retention)],
-          [tr("lastCycle", "Последний цикл"), retentionCycleTimingText(retention)],
-          [tr("plannerParts", "Фазы"), retentionPhaseTimingText(retention)],
-          [tr("cadence", "Период"), retentionCadenceText(retention)],
-          [tr("cameraSlice", "Slice камер"), retentionCameraSliceText(retention.archive || {})],
-          [tr("plannerWork", "Работа"), retentionWorkText(retention.archive || {})],
-          ["Archive lookup", retentionArchiveLookupText(retention.archive || {})],
-          ["Archive index", retentionArchiveIndexText(retention.archive || {})]
-        ]
-      ),
-      diagnosticsSection(
-        tr("deleteQueue", "DeleteQueue"),
-        [
-          ["Pending", deleteQueuePendingSplitText(deleteQueue)],
-          ["Queued / active", deleteQueueQueuedActiveSplitText(deleteQueue)],
-          ["Dir deletes", `${formatCount(deleteQueue.activeDirDeletes)} / ${formatCount(deleteQueue.maxActiveDirDeletes)}`],
-          ["Workers", `${formatCount(deleteQueue.activeDeletes)} / ${formatCount(deleteQueue.maxWorkers)}`],
-          ["Queue limits", deleteQueueLimitsText(deleteQueue)],
-          ["Throughput counters", deleteQueueThroughputText(deleteQueue)],
-          ["Retries / failures", `${formatCount(deleteQueue.retries)} / ${formatCount(deleteQueue.failures)}`]
-        ]
-      ),
-      diagnosticsSection(
-        tr("retentionIndex", "Retention index"),
-        [
-          ["Index pending", formatCount(indexQueue.pending)],
-          ["Index flush", retentionIndexFlushText(indexQueue)],
-          ["Camera materializer", retentionCameraMaterializerText(cameraMaterializer)],
-          ["Camera materializer flush", retentionIndexFlushText(cameraMaterializer)],
-          ["Camera materializer phases", retentionCameraMaterializerPhaseText(cameraMaterializer)],
-          ["HourIndex hidx", hourIndexHidxText(hourIndexHidx)],
-          ["CameraIndex cidx", cameraIndexCidxText(cameraIndexCidx)],
-          ["Volume materializer", retentionVolumeMaterializerText(volumeMaterializer)],
-          ["Volume materializer flush", retentionIndexFlushText(volumeMaterializer)],
-          ["Volume materializer phases", retentionVolumeMaterializerPhaseText(volumeMaterializer)]
-        ]
-      ),
-      diagnosticsSection(
-        "Caches",
-        cacheDiagnosticsRows(caches, previousCaches, snapshot, previousSnapshot)
-      ),
-      diagnosticsSection(
-        tr("archiveWriteCatalog", "Archive write catalog"),
-        [
-          ["Handoff", writeQueueCatalogHandoffText(writeQueue)],
-          ["Index queue", writeQueueIndexText(writeQueue.indexQueue)],
-          ["Backlog", writeQueueCatalogBacklogText(writeQueue.catalogQueue)],
-          ["Cameras", writeQueueCatalogCameraBacklogText(writeQueue.catalogQueue)],
-          ["Flush state", writeQueueCatalogFlushStateText(writeQueue.catalogQueue)],
-          ["Flush timing", writeQueueCatalogFlushText(writeQueue.catalogQueue)],
-          ["Flush write", writeQueueCatalogLockText(writeQueue.catalogQueue)],
-          ["Materializer handoff", writeQueueCatalogHandoffTotalsText(writeQueue.catalogQueue)],
-          ["HourIndex live cache", writeQueueHourIndexLiveCacheText(writeQueue.catalogQueue)],
-          ["Failures", writeQueueFailuresText(writeQueue)]
-        ]
-      )
+      diagnosticsColumn(archiveWriteCatalogSection, plannerTimingSection, deleteQueueSection),
+      diagnosticsColumn(retentionIndexSection),
+      diagnosticsColumn(cachesSection)
     );
   }
 
@@ -3500,6 +3504,13 @@
     }
     section.appendChild(list);
     return section;
+  }
+
+  function diagnosticsColumn(...sections) {
+    const column = document.createElement("div");
+    column.className = "retention-diagnostics-column";
+    column.append(...sections.filter(Boolean));
+    return column;
   }
 
   function renderBeamBreakdownNote(message) {

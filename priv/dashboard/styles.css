@@ -751,9 +751,20 @@ tr:last-child td {
 
 .retention-diagnostics-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns:
+    minmax(300px, 0.92fr)
+    minmax(360px, 1.04fr)
+    minmax(360px, 1.04fr);
+  align-items: start;
   gap: 10px;
   padding: 10px 14px 14px;
+}
+
+.retention-diagnostics-column {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
 }
 
 .retention-diagnostics-card {
@@ -790,6 +801,12 @@ tr:last-child td {
   margin: 0;
   overflow-wrap: anywhere;
   font-weight: 650;
+}
+
+@media (max-width: 1240px) {
+  .retention-diagnostics-grid {
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  }
 }
 
 .chart-card-wide {
