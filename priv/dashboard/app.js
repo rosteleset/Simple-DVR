@@ -1,7 +1,7 @@
 (() => {
   const MANAGEMENT_TOKEN_KEY = "sesame-dvr-token";
   const STATUS_SNAPSHOT_URL =
-    "/api/system/status?noOsProcesses=true&cacheTtlMs=10000&writeQueueDetails=false&networkTuning=false&retentionWalDebug=true&retentionDetails=true";
+    "/api/system/status?noOsProcesses=true&cacheTtlMs=10000&writeQueueDetails=false&networkTuning=false&debugDiagnostics=true&retentionWalDebug=true&retentionDetails=true";
   const HISTORY_MAX_POINTS_BY_RANGE = {
     "1h": 360,
     "6h": 720,
@@ -776,7 +776,11 @@
 
   function debugDiagnosticsEnabled(snapshot = state.latestStatus) {
     const features = systemFeatures(snapshot);
-    return features.debugDiagnostics === true || features.retentionWalDebug === true;
+    return (
+      features.debugDiagnosticsIncluded === true ||
+      features.retentionWalDebug === true ||
+      (features.debugDiagnostics === true && features.debugDiagnosticsIncluded !== false)
+    );
   }
 
   function retentionWalDebugEnabled(snapshot = state.latestStatus) {
@@ -785,7 +789,7 @@
 
   function applyUiFeatures(snapshot) {
     const features = systemFeatures(snapshot);
-    const debugVisible = features.debugDiagnostics === true || features.retentionWalDebug === true;
+    const debugVisible = debugDiagnosticsEnabled(snapshot);
     const retentionWalVisible = features.retentionWalDebug === true;
     window.SesameDvrSystemFeatures = Object.assign({}, window.SesameDvrSystemFeatures || {}, features, {
       debugDiagnostics: debugVisible,
