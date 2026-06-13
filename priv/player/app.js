@@ -2608,12 +2608,12 @@
     if (mode === "timelapse") {
       if (!state.dvrEnabled || !timelapseAvailable()) return;
       if (state.ranges.length === 0) await loadRanges();
-      const target = archiveMenuTarget();
+      const target = timelapseInitialArchiveTarget();
       if (!target) throw new Error("Нет записи на выбранное время");
       state.archivePlaybackMode = "timelapse";
       resetMotionArchiveMap();
       resetMotionPlaybackWindows();
-      return playArchiveAt(target);
+      return playTimelapseArchiveAt(target);
     }
     if (mode === "live-webrtc") return playLive("webrtc");
     return playLive("hls");
@@ -2626,6 +2626,13 @@
     if (fromCurrent) return fromCurrent;
     const last = lastRangeEnd();
     return Number.isFinite(last) ? availableArchiveTime(last - 5) : null;
+  }
+
+  function timelapseInitialArchiveTarget() {
+    if (!state.dvrEnabled) return null;
+    const first = state.ranges.find((range) => Number.isFinite(range.from) && Number(range.duration) > 0);
+    if (first) return availableArchiveTime(first.from) || first.from;
+    return archiveMenuTarget();
   }
 
   function defaultLivePlaybackMode() {
@@ -5427,7 +5434,11 @@
     const active = state.archivePlaybackMode === "timelapse";
     if (state.ranges.length === 0) await loadRanges();
     const current = currentPlaybackUnix();
-    const target = Number.isFinite(current) ? availableArchiveTime(current) : archiveMenuTarget();
+    const target = active
+      ? Number.isFinite(current)
+        ? availableArchiveTime(current)
+        : archiveMenuTarget()
+      : timelapseInitialArchiveTarget();
 
     state.archivePlaybackMode = active ? "all" : "timelapse";
     resetMotionArchiveMap();
