@@ -921,6 +921,70 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "writer-only hidx append avoids a second existence check on the write path" do
+    HourIndexHidx.clear_header_cache()
+    HourIndexHidx.reset_metrics()
+    RawFileIO.reset_stats()
+
+    root = tmp_dir()
+    hour_key = "2026/05/09/16"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    first_ms = DateTime.to_unix(~U[2026-05-09 16:20:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+    first_filename = "#{first_ms}.fmp4"
+    second_filename = "#{second_ms}.fmp4"
+    File.write!(Path.join(hour_path, first_filename), "segment-1")
+
+    opts = [
+      hour_index_writer_id: "hdd01",
+      load_writer_only: true,
+      segment_duration: 4,
+      cache_loaded_index: true,
+      fingerprint_dir_stat: false,
+      fingerprint_samples: false,
+      validate_loaded_segments: false
+    ]
+
+    assert {:ok, first_index} =
+             HourIndex.upsert_segment(
+               "cam1",
+               hour_key,
+               hour_path,
+               %{filename: first_filename, unix_ms: first_ms, duration: 4.0},
+               opts
+             )
+
+    assert first_index.summary.count == 1
+    assert File.regular?(HourIndex.hidx_path(hour_path, opts))
+
+    RawFileIO.reset_stats()
+    File.write!(Path.join(hour_path, second_filename), "segment-2")
+
+    assert {:ok, second_index} =
+             HourIndex.upsert_segment(
+               "cam1",
+               hour_key,
+               hour_path,
+               %{filename: second_filename, unix_ms: second_ms, duration: 4.0},
+               opts
+             )
+
+    assert Enum.map(second_index.segments, & &1.filename) == [first_filename, second_filename]
+
+    operations = Map.new(RawFileIO.stats().operations, &{&1.operation, &1})
+
+    # Writer-only load should hit the process-local writer cache before any
+    # filesystem preflight. ENOENT from the actual open/pwrite remains the
+    # fallback signal on cache miss or first write.
+    assert Map.get(operations, "exists", %{calls: 0}).calls == 0
+    assert Map.get(operations, "regular", %{calls: 0}).calls == 0
+    assert HourIndexHidx.stats().appendCommit.count >= 1
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "prefers hidx over a stale legacy term sibling" do
     root = tmp_dir()
     hour_key = "2026/05/09/14"

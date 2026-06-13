@@ -174,11 +174,32 @@ defmodule SesameDvr.Storage.HourIndex do
         |> exact_index_paths(hour_path)
 
       Keyword.get(opts, :load_writer_only, false) ->
-        exact_index_paths([path(hour_path, opts)], hour_path)
+        writer_only_index_paths(hour_path, opts)
 
       true ->
         index_paths(hour_path)
     end
+  end
+
+  defp writer_only_index_paths(hour_path, opts) do
+    # Writer-only load is the segment-close hot path. Return deterministic hidx
+    # and legacy candidates without exists?/regular? probes so the process-local
+    # writer cache can satisfy the common case before any filesystem touch. On a
+    # cache miss/first write, the real open/read ENOENT remains authoritative.
+    [path(hour_path, opts)]
+    |> exact_index_paths_unchecked(hour_path)
+  end
+
+  defp exact_index_paths_unchecked(paths, hour_path) when is_list(paths) do
+    hour_path = Path.expand(hour_path)
+
+    paths
+    |> Enum.filter(&is_binary/1)
+    |> Enum.map(&Path.expand/1)
+    |> Enum.flat_map(&with_hidx_sibling_unchecked/1)
+    |> Enum.filter(&(Path.dirname(&1) == hour_path))
+    |> Enum.filter(&hour_index_path?/1)
+    |> Enum.uniq()
   end
 
   defp exact_index_paths(paths, hour_path) when is_list(paths) do
@@ -218,6 +239,16 @@ defmodule SesameDvr.Storage.HourIndex do
 
       true ->
         [path]
+    end
+  end
+
+  defp with_hidx_sibling_unchecked(path) do
+    hidx_path = HourIndexHidx.path_for_term_path(path)
+
+    cond do
+      HourIndexHidx.hidx_path?(path) -> [path]
+      hidx_path == path -> [path]
+      true -> [hidx_path, path]
     end
   end
 
@@ -964,20 +995,29 @@ defmodule SesameDvr.Storage.HourIndex do
   defp persist_upserted_index(hour_path, index, segments_to_upsert, :append, opts) do
     hidx_path = hidx_path(hour_path, opts)
 
-    if RawFileIO.exists?(hidx_path) do
-      with :ok <-
-             IndexWriteBudget.charge(
-               opts,
-               :hour_index,
-               hidx_append_estimated_bytes(segments_to_upsert)
-             ),
-           :ok <- HourIndexHidx.append_segments(hidx_path, index, segments_to_upsert, opts) do
-        maybe_cache_writer_index(hidx_path, index, opts)
-        :ok
-      end
+    # The append path is the 4-second ingest hot path. `load/2` has already
+    # selected the writer index path or built a first-write index, so doing a
+    # second stat here only duplicates I/O on every segment. The hidx writer
+    # treats ENOENT from the actual append as the first-write fallback.
+    with :ok <-
+           IndexWriteBudget.charge(
+             opts,
+             :hour_index,
+             hidx_append_estimated_bytes(segments_to_upsert)
+           ),
+         :ok <- HourIndexHidx.append_segments(hidx_path, index, segments_to_upsert, opts) do
+      maybe_cache_writer_index(hidx_path, index, opts)
+      :ok
     else
-      opts = Keyword.put_new(opts, :hour_index_hidx_rewrite_reason, :missingHidxFirstWrite)
-      save(hour_path, index, opts)
+      {:error, :enoent} ->
+        opts = Keyword.put_new(opts, :hour_index_hidx_rewrite_reason, :missingHidxFirstWrite)
+        save(hour_path, index, opts)
+
+      {:error, _reason} = error ->
+        error
+
+      :error ->
+        :error
     end
   end
 

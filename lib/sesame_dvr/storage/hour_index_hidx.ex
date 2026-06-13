@@ -363,19 +363,19 @@ defmodule SesameDvr.Storage.HourIndexHidx do
 
   def append_segments(path, index, segments_to_append, opts \\ [])
       when is_binary(path) and is_map(index) and is_list(segments_to_append) do
-    cond do
-      segments_to_append == [] ->
-        :ok
-
-      not RawFileIO.exists?(path) ->
-        rewrite(path, index, opts, :missingHidxFirstWrite)
-
-      true ->
-        case append_existing(path, index, segments_to_append, opts) do
-          :ok -> :ok
-          {:error, _reason} -> fallback_rewrite(path, index, opts, :appendExistingError)
-          :error -> fallback_rewrite(path, index, opts, :appendExistingError)
-        end
+    if segments_to_append == [] do
+      :ok
+    else
+      # Do not stat the file before every append. The common ingest path has a
+      # valid hidx and pays this cost for each segment otherwise. If the file is
+      # absent, return ENOENT to the caller so the higher-level HourIndex path
+      # can do the full first-write rewrite with its normal write-budget charge.
+      case append_existing(path, index, segments_to_append, opts) do
+        :ok -> :ok
+        {:error, :enoent} = error -> error
+        {:error, _reason} -> fallback_rewrite(path, index, opts, :appendExistingError)
+        :error -> fallback_rewrite(path, index, opts, :appendExistingError)
+      end
     end
   end
 
