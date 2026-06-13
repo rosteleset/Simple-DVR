@@ -8,6 +8,7 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.FallbackJournal
+  alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
@@ -21,6 +22,7 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   # Keep the post-flush threshold low and hibernate empty shards so old batch
   # heaps do not stay resident across all 64 retention writers.
   @heap_shrink_threshold_bytes 4 * 1024 * 1024
+  @runtime_update_keys [:flush_delay_ms, :force_flush_ms]
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -102,6 +104,34 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
 
   def stats(timeout), do: stats(timeout: timeout)
 
+  def update_runtime(updates, timeout \\ 5_000) when is_map(updates) do
+    updates = Map.take(updates, @runtime_update_keys)
+
+    case running_shards() do
+      [] ->
+        {:error, :not_running}
+
+      shards ->
+        shards
+        |> call_shards(
+          {:update_runtime, updates},
+          timeout,
+          fn _index, _pid -> {:error, :timeout} end,
+          :retention_index_queue_update_runtime
+        )
+        |> Enum.find(fn
+          :ok -> false
+          {:error, _reason} -> true
+          _other -> true
+        end)
+        |> case do
+          nil -> :ok
+          {:error, _reason} = error -> error
+          other -> {:error, other}
+        end
+    end
+  end
+
   defp flush_materializers(timeout, opts) do
     _ = timeout
     _ = opts
@@ -131,18 +161,14 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
          option_int(
            opts,
            :flush_delay_ms,
-           Application.get_env(:sesame_dvr, :retention_index_mutation_flush_ms, @flush_delay_ms),
+           RuntimeEnv.app_env_int(:retention_index_mutation_flush_ms, @flush_delay_ms),
            0
          ),
        force_flush_ms:
          option_int(
            opts,
            :force_flush_ms,
-           Application.get_env(
-             :sesame_dvr,
-             :retention_index_mutation_force_flush_ms,
-             @force_flush_ms
-           ),
+           RuntimeEnv.app_env_int(:retention_index_mutation_force_flush_ms, @force_flush_ms),
            0
          ),
        retry_delay_ms: option_int(opts, :retry_delay_ms, @retry_delay_ms, 0),
@@ -214,6 +240,10 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
        maxFlushMs: state.max_flush_ms,
        flushMsTotal: state.flush_ms_total
      }, state}
+  end
+
+  def handle_call({:update_runtime, updates}, _from, state) when is_map(updates) do
+    {:reply, :ok, apply_runtime_updates(state, updates)}
   end
 
   @impl true
@@ -560,6 +590,29 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     do: Keyword.put(opts, :skip_volume_index, true)
 
   defp cache_update_opts(opts, _update), do: opts
+
+  defp apply_runtime_updates(state, updates) do
+    state =
+      updates
+      |> Map.take(@runtime_update_keys)
+      |> Enum.reduce(state, fn
+        {key, value}, acc when is_integer(value) ->
+          Map.put(acc, key, max(value, 0))
+
+        _other, acc ->
+          acc
+      end)
+
+    cond do
+      map_size(state.mutations) > 0 ->
+        state
+        |> cancel_timer()
+        |> schedule_flush(state.flush_delay_ms)
+
+      true ->
+        cancel_timer(state)
+    end
+  end
 
   defp hour_path_for_deleted_key(camera_path, hour_key)
        when is_binary(camera_path) and is_binary(hour_key) do

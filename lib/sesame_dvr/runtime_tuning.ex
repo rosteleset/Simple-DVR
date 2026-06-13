@@ -6,6 +6,7 @@ defmodule SesameDvr.RuntimeTuning do
   alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Retention.DeleteQueue
+  alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Retention.Scheduler
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.CameraIndexMaterializer
@@ -38,6 +39,8 @@ defmodule SesameDvr.RuntimeTuning do
     "archiveCatalogQueue.catalog_flush_max_cameras" => 25,
     "archiveCatalogQueue.catalog_flush_delay_ms" => 10 * 60 * 1_000,
     "archiveCatalogQueue.catalog_force_flush_ms" => 20 * 60 * 1_000,
+    "retentionIndexQueue.flush_delay_ms" => 30_000,
+    "retentionIndexQueue.force_flush_ms" => 60_000,
     "cameraIndexMaterializer.enabled" => true,
     "cameraIndexMaterializer.idle_delay_ms" => 5_000,
     "cameraIndexMaterializer.slice_delay_ms" => 250,
@@ -606,6 +609,27 @@ defmodule SesameDvr.RuntimeTuning do
       state_key: :catalog_force_flush_ms,
       stat_key: :catalogForceFlushMs,
       apply: {:state, ArchiveCatalogQueue}
+    }
+  ]
+
+  @retention_index_queue_fields [
+    %{
+      key: "flush_delay_ms",
+      label: "Index flush delay, ms",
+      type: :integer,
+      min: 0,
+      state_key: :flush_delay_ms,
+      stat_key: :flushDelayMs,
+      apply: {:state, IndexMutationQueue}
+    },
+    %{
+      key: "force_flush_ms",
+      label: "Index force flush, ms",
+      type: :integer,
+      min: 0,
+      state_key: :force_flush_ms,
+      stat_key: :forceFlushMs,
+      apply: {:state, IndexMutationQueue}
     }
   ]
 
@@ -1238,6 +1262,10 @@ defmodule SesameDvr.RuntimeTuning do
       "Idle delay до catalog flush. Позволяет собрать много мелких ingest updates в один batch.",
     "archiveCatalogQueue.catalog_force_flush_ms" =>
       "Максимальный возраст dirty updates до принудительного flush, даже если обычный delay еще не сработал.",
+    "retentionIndexQueue.flush_delay_ms" =>
+      "Idle delay до flush retention index mutations. Позволяет coalesce-ить feedback от retention/delete queue перед передачей в HourIndex cache/materializers.",
+    "retentionIndexQueue.force_flush_ms" =>
+      "Максимальный возраст pending retention index mutations до принудительного flush, даже если обычный delay еще не сработал.",
     "cameraIndexMaterializer.enabled" =>
       "Включает CameraIndex materializer. При выключении pending deltas остаются в cache, а CameraIndex отстает от HourIndex.",
     "cameraIndexMaterializer.idle_delay_ms" =>
@@ -1333,6 +1361,13 @@ defmodule SesameDvr.RuntimeTuning do
       fields: @archive_catalog_queue_fields
     },
     %{
+      id: "retentionIndexQueue",
+      title: "Retention index queue",
+      description:
+        "Patches retention/delete index feedback batching and timing across live mutation queue shards.",
+      fields: @retention_index_queue_fields
+    },
+    %{
       id: "cameraIndexMaterializer",
       title: "CameraIndex materializer",
       description: "Controls autonomous CameraIndex materialization from HourIndex cache deltas.",
@@ -1405,6 +1440,10 @@ defmodule SesameDvr.RuntimeTuning do
     "archive_catalog_queue" => "archiveCatalogQueue",
     "catalogQueue" => "archiveCatalogQueue",
     "catalog_queue" => "archiveCatalogQueue",
+    "retentionIndexQueue" => "retentionIndexQueue",
+    "retention_index_queue" => "retentionIndexQueue",
+    "retentionIndex" => "retentionIndexQueue",
+    "retention_index" => "retentionIndexQueue",
     "cameraIndexMaterializer" => "cameraIndexMaterializer",
     "camera_index_materializer" => "cameraIndexMaterializer",
     "diskIoScheduler" => "diskIoScheduler",
@@ -1624,6 +1663,7 @@ defmodule SesameDvr.RuntimeTuning do
   defp state_stats(stats, DeleteQueue), do: Map.get(stats, :deleteQueue)
   defp state_stats(stats, Scheduler), do: Map.get(stats, :retentionScheduler)
   defp state_stats(stats, ArchiveCatalogQueue), do: Map.get(stats, :archiveCatalogQueue)
+  defp state_stats(stats, IndexMutationQueue), do: Map.get(stats, :retentionIndexQueue)
   defp state_stats(stats, CameraIndexMaterializer), do: Map.get(stats, :cameraIndexMaterializer)
   defp state_stats(stats, VolumeIndexMaterializer), do: Map.get(stats, :volumeIndexMaterializer)
   defp state_stats(stats, DiskIoScheduler), do: Map.get(stats, :diskIoScheduler)
@@ -1981,6 +2021,32 @@ defmodule SesameDvr.RuntimeTuning do
     :exit, reason -> {:error, {:runtime_tuning_state_patch_failed, ArchiveCatalogQueue, reason}}
   end
 
+  defp apply_state_changes(IndexMutationQueue, changes) do
+    case Process.whereis(IndexMutationQueue) do
+      nil ->
+        {:error, {:runtime_tuning_process_not_running, IndexMutationQueue}}
+
+      _pid ->
+        stats = IndexMutationQueue.stats(timeout: 500, include_shards: false)
+
+        Enum.each(changes, fn %{spec: spec} ->
+          case Map.fetch(stats, spec.stat_key) do
+            {:ok, value} -> remember_original({:state, IndexMutationQueue, spec.state_key}, value)
+            :error -> :ok
+          end
+        end)
+
+        updates = Map.new(changes, fn %{spec: spec, value: value} -> {spec.state_key, value} end)
+
+        case IndexMutationQueue.update_runtime(updates, 2_000) do
+          :ok -> :ok
+          {:error, _reason} = error -> error
+        end
+    end
+  catch
+    :exit, reason -> {:error, {:runtime_tuning_state_patch_failed, IndexMutationQueue, reason}}
+  end
+
   defp apply_state_changes(DeleteQueue, changes) do
     case Process.whereis(DeleteQueue) do
       nil ->
@@ -2136,6 +2202,11 @@ defmodule SesameDvr.RuntimeTuning do
 
   defp restore_state(ArchiveCatalogQueue, state_key, value) do
     _ = ArchiveCatalogQueue.update_runtime(%{state_key => value}, 2_000)
+    :ok
+  end
+
+  defp restore_state(IndexMutationQueue, state_key, value) do
+    _ = IndexMutationQueue.update_runtime(%{state_key => value}, 2_000)
     :ok
   end
 
@@ -2321,6 +2392,12 @@ defmodule SesameDvr.RuntimeTuning do
   defp startup_env_name("archiveCatalogQueue", %{key: "catalog_force_flush_ms"}),
     do: "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
 
+  defp startup_env_name("retentionIndexQueue", %{key: "flush_delay_ms"}),
+    do: "SESAME_DVR_RETENTION_INDEX_MUTATION_FLUSH_MS"
+
+  defp startup_env_name("retentionIndexQueue", %{key: "force_flush_ms"}),
+    do: "SESAME_DVR_RETENTION_INDEX_MUTATION_FORCE_FLUSH_MS"
+
   defp startup_env_name("cameraIndexMaterializer", %{key: "enabled"}),
     do: "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_ENABLED"
 
@@ -2447,6 +2524,8 @@ defmodule SesameDvr.RuntimeTuning do
       deleteQueue: safe_call(fn -> DeleteQueue.stats(500) end),
       archiveCatalogQueue:
         safe_call(fn -> ArchiveCatalogQueue.stats(500, source: :runtime_tuning_snapshot) end),
+      retentionIndexQueue:
+        safe_call(fn -> IndexMutationQueue.stats(timeout: 500, include_shards: false) end),
       cameraIndexMaterializer: safe_call(fn -> CameraIndexMaterializer.stats(500) end),
       volumeIndexMaterializer: safe_call(fn -> VolumeIndexMaterializer.stats(500) end),
       diskIoScheduler: safe_call(fn -> DiskIoScheduler.stats(500) end)
