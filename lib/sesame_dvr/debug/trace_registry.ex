@@ -597,7 +597,7 @@ defmodule SesameDvr.Debug.TraceRegistry do
 
   defp option_int(opts, key, default, min_value) when is_list(opts) do
     opts
-    |> Keyword.get(key, default)
+    |> list_option(key, default)
     |> normalize_int(default, min_value)
   end
 
@@ -611,7 +611,7 @@ defmodule SesameDvr.Debug.TraceRegistry do
 
   defp option_float(opts, key, default) when is_list(opts) do
     opts
-    |> Keyword.get(key, default)
+    |> list_option(key, default)
     |> normalize_float(default)
   end
 
@@ -622,6 +622,24 @@ defmodule SesameDvr.Debug.TraceRegistry do
   end
 
   defp option_float(_opts, _key, default), do: default
+
+  defp list_option(opts, key, default) when is_atom(key), do: Keyword.get(opts, key, default)
+
+  defp list_option(opts, key, default) when is_binary(key) do
+    atom_key =
+      try do
+        String.to_existing_atom(key)
+      rescue
+        ArgumentError -> nil
+      end
+
+    cond do
+      atom_key && Keyword.has_key?(opts, atom_key) -> Keyword.get(opts, atom_key)
+      true -> default
+    end
+  end
+
+  defp list_option(_opts, _key, default), do: default
 
   defp normalize_int(value, _default, min_value) when is_integer(value), do: max(value, min_value)
 
