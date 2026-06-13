@@ -32,7 +32,6 @@
   const MOTION_AGGREGATION_TARGET_PX = 4;
   const MOTION_AGGREGATION_MIN_SECONDS = 2;
   const MOTION_AGGREGATION_MAX_SECONDS = 1800;
-  const INITIAL_TIMELINE_WINDOW_SECONDS = 12 * 3600;
   const MOTION_PLAYBACK_LOOKAHEAD_SECONDS = 3600;
   const MOTION_PLAYBACK_PADDING_SECONDS = 5;
   const MOTION_PLAYBACK_MERGE_GAP_SECONDS = 10;
@@ -82,7 +81,7 @@
     allEnd: null,
     viewStart: null,
     viewEnd: null,
-    timelineWindow: String(INITIAL_TIMELINE_WINDOW_SECONDS),
+    timelineWindow: "all",
     archiveStart: null,
     archiveEnd: null,
     archiveSliding: false,
@@ -1654,21 +1653,24 @@
     }
 
     state.allStart = recordingStart;
-    state.allEnd = Math.max(recordingEnd, nowUnix());
+    const archiveAllEnd = timelineArchiveAllEnd(recordingEnd);
     const currentSpan = state.viewStart && state.viewEnd ? state.viewEnd - state.viewStart : null;
-    state.allEnd = timelineFutureMaxEnd(currentSpan || liveTimelineSpan(nowUnix()));
 
     if (state.mode === "live" && state.liveFollow) {
+      state.allEnd = timelineFutureMaxEnd(currentSpan || liveTimelineSpan(nowUnix()));
       state.playheadUnix = nowUnix();
       syncLiveTimelineBounds(state.playheadUnix, true);
       return;
     }
 
     if (state.timelineWindow === "all") {
+      state.allEnd = archiveAllEnd;
       state.viewStart = state.allStart;
       state.viewEnd = state.allEnd;
       return;
     }
+
+    state.allEnd = timelineFutureMaxEnd(currentSpan || liveTimelineSpan(nowUnix()));
 
     if (currentSpan && currentSpan > 0) {
       const configuredSpan = Number(state.timelineWindow);
@@ -2423,7 +2425,10 @@
     if (timelapsePlaybackActive()) return;
     state.timelineWindow = value === "all" ? "all" : String(Number(value));
     if (!state.allStart || !state.allEnd) return;
-    state.allEnd = timelineFutureMaxEnd(liveTimelineSpan(state.playheadUnix || nowUnix()));
+    state.allEnd =
+      state.mode === "live"
+        ? timelineFutureMaxEnd(liveTimelineSpan(state.playheadUnix || nowUnix()))
+        : timelineArchiveAllEnd();
     if (state.mode === "live") {
       state.liveFollow = true;
       syncLiveTimelineBounds(state.playheadUnix || nowUnix(), true);
@@ -4610,6 +4615,12 @@
   function timelineFutureMaxEnd(span) {
     const safeSpan = Number.isFinite(span) && span > 0 ? span : liveTimelineSpan(nowUnix());
     return Math.max(lastRangeEnd(), nowUnix() + Math.max(TIMELINE_MIN_WINDOW_SECONDS, Math.round(safeSpan / 2)));
+  }
+
+  function timelineArchiveAllEnd(recordingEnd = state.recordingEnd) {
+    const candidates = [lastRangeEnd(), nowUnix()];
+    if (Number.isFinite(recordingEnd)) candidates.push(recordingEnd);
+    return Math.max(...candidates);
   }
 
   function liveTimelineSpan(unix) {
