@@ -366,13 +366,17 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
              CameraIndex.save(
                volume,
                "cam1",
-               camera_index(volume, "cam1", writer_id, ["2026/05/09/12"]), writer_id: writer_id)
+               camera_index(volume, "cam1", writer_id, ["2026/05/09/12"]),
+               writer_id: writer_id
+             )
 
     assert {:ok, _saved} =
              CameraIndex.save(
                volume,
                "cam2",
-               camera_index(volume, "cam2", writer_id, ["2026/05/09/12"]), writer_id: writer_id)
+               camera_index(volume, "cam2", writer_id, ["2026/05/09/12"]),
+               writer_id: writer_id
+             )
 
     assert %{
              entries: 1,
@@ -382,6 +386,39 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
            } = CameraIndexCidx.stats().layoutCache
 
     assert pruned_over_limit >= 1
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "stores compact cidx layout in layout cache" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    camera = "cam1"
+    writer_id = "writer-a"
+
+    assert {:ok, _saved} =
+             CameraIndex.save(
+               volume,
+               camera,
+               camera_index(volume, camera, writer_id, ["2026/05/09/12", "2026/05/09/13"]),
+               writer_id: writer_id
+             )
+
+    cidx_path =
+      volume
+      |> CameraIndex.path(camera, writer_id: writer_id)
+      |> CameraIndexCidx.path_for_term_path()
+
+    assert [{^cidx_path, cached_layout, _inserted_at_ms}] =
+             :ets.lookup(:sesame_dvr_storage_camera_index_layout_cache, cidx_path)
+
+    assert {:cidx_layout_cache_v1, 1, _slot, _generation, _capacity, _retention_hours,
+            _created_at_unix, _updated_at_unix, _from_unix_ms, _to_unix_ms,
+            _latest_segment_unix_ms, _hour_count, _segment_count, _bytes,
+            _retention_pending_count, _flags, table} = cached_layout
+
+    assert is_binary(table)
+    refute is_map(cached_layout)
 
     on_exit(fn -> File.rm_rf(root) end)
   end
@@ -407,7 +444,9 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
              CameraIndex.save(
                volume,
                camera,
-               camera_index(volume, camera, writer_id, ["2026/05/09/12"]), writer_id: writer_id)
+               camera_index(volume, camera, writer_id, ["2026/05/09/12"]),
+               writer_id: writer_id
+             )
 
     assert %{
              entries: 0,

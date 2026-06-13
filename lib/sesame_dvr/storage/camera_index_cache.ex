@@ -141,14 +141,22 @@ defmodule SesameDvr.Storage.CameraIndexCache do
 
   def put_layout(path, %{header: header, table_entries: table_entries} = layout, opts)
       when is_binary(path) and is_map(header) and is_list(table_entries) do
+    do_put_layout(path, layout, opts)
+  end
+
+  def put_layout(path, layout, opts) when is_binary(path) and is_tuple(layout) do
+    do_put_layout(path, layout, opts)
+  end
+
+  def put_layout(_path, _layout, _opts), do: {:ok, %{expired: 0, overLimit: 0}}
+
+  defp do_put_layout(path, layout, opts) do
     table = ensure_table(@layout_table)
     now_ms = System.monotonic_time(:millisecond)
 
     ets_insert(table, {path, layout, now_ms})
     layout_prune(table, now_ms, opts, path)
   end
-
-  def put_layout(_path, _layout, _opts), do: {:ok, %{expired: 0, overLimit: 0}}
 
   def invalidate_layout(path) when is_binary(path) do
     case :ets.whereis(@layout_table) do

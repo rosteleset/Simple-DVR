@@ -31,6 +31,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   @header_magic <<"SESAME_CIDX_HDR1">>
   @block_magic <<"SESAME_CIDX_BLK1">>
   @block_event_summary_magic <<"EVS1">>
+  @layout_cache_marker :cidx_layout_cache_v1
   @header_prefix_bytes byte_size(@header_magic) + 2 + 2 + 8 + 4 + 4 + 4 + 8 + 8 + 8 +
                          8 + 8 + 4 + 8 + 8 + 4 + 4 + 4 + 4
   @block_body_bytes byte_size(@block_magic) + 2 + 1 + 1 + 8 + 8 + 8 + 8 + 8 + 4 + 8 +
@@ -1472,6 +1473,16 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
           metric_incr(:layout_cache_expired)
           :miss
 
+        {:ok, cached_layout} ->
+          case expand_cached_layout(cached_layout) do
+            {:ok, layout} ->
+              {:ok, layout}
+
+            :error ->
+              invalidate_layout_cache(path)
+              :miss
+          end
+
         other ->
           other
       end
@@ -1483,15 +1494,22 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   defp put_layout_cache(path, %{header: header, table_entries: table_entries} = layout)
        when is_binary(path) and is_map(header) and is_list(table_entries) do
     if layout_cache_enabled?() do
-      {:ok, prune_stats} =
-        CameraIndexCache.put_layout(path, layout,
-          ttl_ms: layout_cache_ttl_ms(),
-          max_size: layout_cache_max_size()
-        )
+      case compact_layout_cache(layout) do
+        {:ok, cached_layout} ->
+          {:ok, prune_stats} =
+            CameraIndexCache.put_layout(path, cached_layout,
+              ttl_ms: layout_cache_ttl_ms(),
+              max_size: layout_cache_max_size()
+            )
 
-      metric_incr(:layout_cache_put)
-      metric_incr_by(:layout_cache_pruned_expired, Map.get(prune_stats, :expired, 0))
-      metric_incr_by(:layout_cache_pruned_over_limit, Map.get(prune_stats, :overLimit, 0))
+          metric_incr(:layout_cache_put)
+          metric_incr_by(:layout_cache_pruned_expired, Map.get(prune_stats, :expired, 0))
+          metric_incr_by(:layout_cache_pruned_over_limit, Map.get(prune_stats, :overLimit, 0))
+
+        :error ->
+          CameraIndexCache.invalidate_layout(path)
+          metric_incr(:layout_cache_skipped)
+      end
     else
       CameraIndexCache.invalidate_layout(path)
       metric_incr(:layout_cache_skipped)
@@ -1505,6 +1523,58 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     metric_incr(:layout_cache_invalidate)
     :ok
   end
+
+  defp compact_layout_cache(%{header: %{table: table} = header}) when is_binary(table) do
+    {:ok,
+     {@layout_cache_marker, 1, Map.fetch!(header, :slot), Map.fetch!(header, :generation),
+      Map.fetch!(header, :capacity), Map.fetch!(header, :retention_hours),
+      Map.get(header, :created_at_unix, 0), Map.fetch!(header, :updated_at_unix),
+      Map.fetch!(header, :from_unix_ms), Map.fetch!(header, :to_unix_ms),
+      Map.fetch!(header, :latest_segment_unix_ms), Map.fetch!(header, :hour_count),
+      Map.fetch!(header, :segment_count), Map.fetch!(header, :bytes),
+      Map.fetch!(header, :retention_pending_count), Map.get(header, :flags, 0), table}}
+  rescue
+    _error -> :error
+  end
+
+  defp compact_layout_cache(_layout), do: :error
+
+  defp expand_cached_layout(%{header: _header, table_entries: _table_entries} = layout) do
+    {:ok, layout}
+  end
+
+  defp expand_cached_layout(
+         {@layout_cache_marker, 1, slot, generation, capacity, retention_hours, created_at_unix,
+          updated_at_unix, from_unix_ms, to_unix_ms, latest_segment_unix_ms, hour_count,
+          segment_count, bytes, retention_pending_count, flags, table}
+       )
+       when is_integer(slot) and slot in [0, 1] and is_integer(capacity) and capacity > 0 and
+              is_binary(table) do
+    header = %{
+      slot: slot,
+      generation: generation,
+      capacity: capacity,
+      retention_hours: retention_hours,
+      block_size: @block_size,
+      created_at_unix: created_at_unix,
+      updated_at_unix: updated_at_unix,
+      from_unix_ms: from_unix_ms,
+      to_unix_ms: to_unix_ms,
+      latest_segment_unix_ms: latest_segment_unix_ms,
+      hour_count: hour_count,
+      segment_count: segment_count,
+      bytes: bytes,
+      retention_pending_count: retention_pending_count,
+      flags: flags,
+      table: table
+    }
+
+    with {:ok, table_entries} <- decode_table(table) do
+      {:ok, layout_from(header, table_entries)}
+    end
+  end
+
+  defp expand_cached_layout(_cached_layout), do: :error
 
   defp normalize_hours(hours) when is_map(hours) do
     Map.new(hours, fn {hour_key, placements} ->
