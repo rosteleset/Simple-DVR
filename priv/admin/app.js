@@ -3831,9 +3831,9 @@
       state.storageConfigBusy || Boolean(state.storageVolumeBusy) || storageVolumeJobRunning(volume.id);
 
     [
-      ["indexes", tr("storageRebuildModeIndexes", "по индексам")],
-      ["hour-indexes", tr("storageRebuildModeHourIndexes", "по HourIndex")],
-      ["files", tr("storageRebuildModeFiles", "по файлам")]
+      ["indexes", tr("storageRebuildModeIndexes", "из CameraIndex")],
+      ["hour-indexes", tr("storageRebuildModeHourIndexes", "из HourIndex")],
+      ["files", tr("storageRebuildModeFiles", "из файлов сегментов")]
     ].forEach(([value, label]) => {
       const option = document.createElement("option");
       option.value = value;
@@ -4238,11 +4238,11 @@
   function storageCatalogRebuildModeLabel(mode) {
     switch (mode) {
       case "files":
-        return tr("storageRebuildModeFiles", "по файлам");
+        return tr("storageRebuildModeFiles", "из файлов сегментов");
       case "indexes":
-        return tr("storageRebuildModeIndexes", "по индексам");
+        return tr("storageRebuildModeIndexes", "из CameraIndex");
       case "hour-indexes":
-        return tr("storageRebuildModeHourIndexes", "по HourIndex");
+        return tr("storageRebuildModeHourIndexes", "из HourIndex");
       default:
         return mode || "-";
     }
