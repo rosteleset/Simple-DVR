@@ -6,6 +6,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
+  alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DiskIoScheduler
   alias SesameDvr.EdgeAgents
@@ -274,6 +275,11 @@ defmodule SesameDvr.SystemMetrics do
         debug_diagnostics_snapshot(opts, &raw_file_io_snapshot/0)
       end)
 
+    {debug_trace_registry, timings} =
+      maybe_timed(opts, :debug_trace_registry, timings, fn ->
+        debug_diagnostics_snapshot(opts, &TraceRegistry.snapshot/0)
+      end)
+
     {hour_index_hidx, timings} =
       maybe_timed(opts, :hour_index_hidx, timings, &hour_index_hidx_snapshot/0)
 
@@ -327,6 +333,7 @@ defmodule SesameDvr.SystemMetrics do
       diskIoScheduler: disk_io_scheduler,
       nativeIoGateway: native_io_gateway,
       rawFileIO: raw_file_io,
+      debugTraceRegistry: debug_trace_registry,
       hourIndexHidx: hour_index_hidx,
       cameraIndexCidx: camera_index_cidx,
       motionEventRangeStore: motion_event_range_store,

@@ -962,6 +962,105 @@ tr:last-child td {
   text-align: center;
 }
 
+.segment-trace-registry {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 12px;
+}
+
+.segment-trace-registry-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.segment-trace-registry-head h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.segment-trace-registry-head span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.segment-trace-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.segment-trace-button,
+.segment-trace-remove {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--text);
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.segment-trace-button:disabled,
+.segment-trace-remove:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.segment-trace-list {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.segment-trace-item {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.segment-trace-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.segment-trace-object {
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.segment-trace-events {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.segment-trace-events li {
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 1240px) {
   .retention-diagnostics-grid {
     grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));

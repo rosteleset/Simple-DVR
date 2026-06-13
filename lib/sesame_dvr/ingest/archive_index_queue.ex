@@ -5,6 +5,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
   require Logger
 
+  alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.FallbackJournal
   alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Ingest.FileContract
@@ -176,6 +177,10 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   def handle_cast({:enqueue, []}, state), do: {:noreply, state}
 
   def handle_cast({:enqueue, registrations}, state) when is_list(registrations) do
+    TraceRegistry.event_for_archive_registrations(registrations, :archive_index_enqueued, %{
+      shardIndex: state.shard_index
+    })
+
     state =
       state
       |> Map.update!(:queue, &enqueue_registrations(&1, registrations))
@@ -341,8 +346,19 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   end
 
   defp drain_existing_batch(state, batch) do
+    TraceRegistry.event_for_archive_registrations(batch, :archive_index_register_started, %{
+      shardIndex: state.shard_index,
+      batchSize: length(batch)
+    })
+
     case FileContract.register_archive_segments(batch, defer_global_catalog: true) do
       {:ok, catalog_updates} ->
+        TraceRegistry.event_for_archive_registrations(batch, :archive_index_registered, %{
+          shardIndex: state.shard_index,
+          batchSize: length(batch),
+          catalogUpdates: length(catalog_updates)
+        })
+
         {:ok,
          state
          |> enqueue_catalog_updates(catalog_updates)
@@ -354,6 +370,12 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
       {:error, reason} = error ->
         log_failure(batch, reason)
+
+        TraceRegistry.event_for_archive_registrations(batch, :archive_index_register_failed, %{
+          shardIndex: state.shard_index,
+          batchSize: length(batch),
+          reason: inspect(reason)
+        })
 
         {error,
          %{
@@ -384,8 +406,21 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
         {:ok, state |> maybe_clear_timer()}
 
       true ->
+        TraceRegistry.event_for_archive_registrations(existing, :archive_index_retry_existing, %{
+          shardIndex: state.shard_index,
+          originalBatchSize: length(batch),
+          existingBatchSize: length(existing),
+          droppedMissing: length(dropped_missing)
+        })
+
         case FileContract.register_archive_segments(existing, defer_global_catalog: true) do
           {:ok, catalog_updates} ->
+            TraceRegistry.event_for_archive_registrations(existing, :archive_index_registered, %{
+              shardIndex: state.shard_index,
+              batchSize: length(existing),
+              catalogUpdates: length(catalog_updates)
+            })
+
             {:ok,
              state
              |> enqueue_catalog_updates(catalog_updates)
@@ -394,6 +429,16 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
           {:error, reason} = error ->
             log_failure(existing, reason)
+
+            TraceRegistry.event_for_archive_registrations(
+              existing,
+              :archive_index_register_failed,
+              %{
+                shardIndex: state.shard_index,
+                batchSize: length(existing),
+                reason: inspect(reason)
+              }
+            )
 
             {error,
              %{

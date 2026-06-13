@@ -973,9 +973,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
               |> enqueue_volume_task(volume_key, key, :back)
             end
 
-          if type == :dir,
-            do: {drop_child_file_tasks(state, elem(key, 1), expanded?: true), :accepted},
-            else: {state, :accepted}
+          trace_delete_queue_enqueued(type, task, key)
+
+          if type == :dir do
+            {drop_child_file_tasks(state, elem(key, 1), expanded?: true), :accepted}
+          else
+            {state, :accepted}
+          end
         end
     end
   end
@@ -1505,6 +1509,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
             "retention delete queue failed path=#{task.path} reason=#{inspect(reason)}"
           )
 
+          trace_delete_queue_failed(task, reason)
+
           {
             state
             |> Map.update!(:failures, &(&1 + 1))
@@ -1537,6 +1543,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp apply_worker_result(state, task, {:error, reason}) do
     Logger.warning("retention delete queue failed path=#{task.path} reason=#{inspect(reason)}")
+
+    trace_delete_queue_failed(task, reason)
 
     state =
       state
@@ -2600,6 +2608,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp unsafe_rm_rf_path?(_path), do: false
 
   defp apply_successful_delete(state, task, counters, opts \\ []) do
+    trace_delete_queue_deleted(task, counters)
+
     state
     |> maybe_enqueue_dir_index_tombstone(task, counters, opts)
     |> maybe_drop_child_file_tasks_after_dir_delete(task, counters)
@@ -2620,6 +2630,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp maybe_enqueue_dir_index_tombstone(state, %{type: :dir} = task, counters, opts) do
     if Keyword.get(opts, :index_feedback?, true) do
       {changes, skipped} = collect_dir_index_change(task, counters, state, [], 0)
+
+      if changes != [] do
+        TraceRegistry.event_for_path(task.path, :delete_index_feedback_enqueued, %{
+          hourChanges: dir_index_change_hour_count(changes),
+          skipped: skipped
+        })
+      end
 
       state
       |> enqueue_dir_index_tombstones(changes)
@@ -2949,6 +2966,55 @@ defmodule SesameDvr.Retention.DeleteQueue do
        do: true
 
   defp valid_task?(_task), do: false
+
+  defp trace_delete_queue_enqueued(type, task, key) do
+    TraceRegistry.capture_or_event(
+      delete_trace_kind(type),
+      delete_trace_object(task),
+      :delete_queue_enqueued,
+      %{
+        taskType: type,
+        key: inspect(key),
+        metric: Map.get(task, :metric),
+        bytes: Map.get(task, :bytes),
+        hourKey: Map.get(task, :hour_key),
+        source: Map.get(task, :source)
+      }
+    )
+  end
+
+  defp trace_delete_queue_deleted(task, counters) do
+    TraceRegistry.event_for_path(Map.get(task, :path), :delete_queue_deleted, %{
+      taskType: Map.get(task, :type),
+      metric: Map.get(task, :metric),
+      bytes: Map.get(task, :bytes),
+      counters: counters
+    })
+  end
+
+  defp trace_delete_queue_failed(task, reason) do
+    TraceRegistry.event_for_path(Map.get(task, :path), :delete_queue_failed, %{
+      taskType: Map.get(task, :type),
+      metric: Map.get(task, :metric),
+      reason: inspect(reason)
+    })
+  end
+
+  defp delete_trace_kind(:file), do: :delete_file
+  defp delete_trace_kind(:dir), do: :delete_dir
+  defp delete_trace_kind(:empty_dir), do: :delete_dir
+  defp delete_trace_kind(_type), do: :delete_file
+
+  defp delete_trace_object(task) when is_map(task) do
+    %{
+      path: Map.get(task, :path),
+      type: Map.get(task, :type),
+      metric: Map.get(task, :metric),
+      bytes: Map.get(task, :bytes),
+      hourKey: Map.get(task, :hour_key),
+      source: Map.get(task, :source)
+    }
+  end
 
   defp dir_task?(%{type: type}) when type in [:dir, :empty_dir], do: true
   defp dir_task?(_task), do: false

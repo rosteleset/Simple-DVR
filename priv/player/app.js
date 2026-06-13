@@ -895,15 +895,20 @@
   async function preloadTimelapseTimeline(url) {
     if (!timelapsePlaybackActive()) return false;
 
+    const timeline = await fetchTimelapseTimeline(url);
+    if (!timeline) return false;
+    state.timelapseMediaMap = timeline.segments;
+    return applyTimelapseTimelineBounds(timeline.bounds);
+  }
+
+  async function fetchTimelapseTimeline(url) {
     try {
-      const response = await fetch(url, { credentials: "same-origin" });
-      if (!response.ok) return false;
+      const response = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+      if (!response.ok) return null;
       const timeline = timelapseTimelineFromPlaylistText(await response.text());
-      if (!timeline) return false;
-      state.timelapseMediaMap = timeline.segments;
-      return applyTimelapseTimelineBounds(timeline.bounds);
+      return timeline || null;
     } catch (_error) {
-      return false;
+      return null;
     }
   }
 
@@ -2607,9 +2612,8 @@
     }
     if (mode === "timelapse") {
       if (!state.dvrEnabled || !timelapseAvailable()) return;
-      if (state.ranges.length === 0) await loadRanges();
       const target = timelapseInitialArchiveTarget();
-      if (!target) throw new Error("Нет записи на выбранное время");
+      if (!Number.isFinite(target)) throw new Error("Нет записи на выбранное время");
       state.archivePlaybackMode = "timelapse";
       resetMotionArchiveMap();
       resetMotionPlaybackWindows();
@@ -2630,9 +2634,13 @@
 
   function timelapseInitialArchiveTarget() {
     if (!state.dvrEnabled) return null;
+    const current = currentPlaybackUnix();
+    if (Number.isFinite(current)) return current;
+    const last = lastRangeEnd();
+    if (Number.isFinite(last)) return last - 5;
     const first = state.ranges.find((range) => Number.isFinite(range.from) && Number(range.duration) > 0);
     if (first) return availableArchiveTime(first.from) || first.from;
-    return archiveMenuTarget();
+    return nowUnix();
   }
 
   function defaultLivePlaybackMode() {
@@ -2779,17 +2787,29 @@
     if (!state.dvrEnabled) throw new Error("DVR disabled");
     if (!timelapseAvailable()) throw new Error("Timelapse disabled");
 
-    previewArchiveSeek(availableArchiveTime(unix));
+    if (Number.isFinite(unix)) previewArchiveSeek(unix);
 
-    await ensureArchiveRangesForUnix(unix);
+    const url = withPlaybackToken(timelapsePlaylistUrl());
+    const timeline = await fetchTimelapseTimeline(url);
+    if (!timeline) {
+      setStatus("Timelapse pending", "");
+      updatePlayButton();
+      return;
+    }
 
-    const target = availableArchiveTime(unix);
-    if (!Number.isFinite(target)) throw new Error("Нет записи на выбранное время");
+    state.timelapseMediaMap = timeline.segments;
+    const bounds = timeline.bounds;
+    const requested = Number.isFinite(unix) ? unix : bounds.end;
+    const snapped = timelapseArchiveTimeForTimelineValue(requested);
+    const target = Number.isFinite(snapped)
+      ? snapped
+      : Math.min(Math.max(requested, bounds.start), bounds.end);
 
-    const bounds = archiveTimelineBounds();
-    if (!bounds) throw new Error("Нет записи на выбранное время");
-
-    await playTimelapseArchiveWindow(bounds.start, bounds.end, target, options);
+    await playTimelapseArchiveWindow(bounds.start, bounds.end, target, {
+      ...options,
+      timelapseTimeline: timeline,
+      timelapseUrl: url
+    });
   }
 
   async function playTimelapseArchiveWindow(start, end, target, options = {}) {
@@ -2837,9 +2857,15 @@
       renderMarkers();
     };
 
-    const path = timelapsePlaylistUrl();
-    const url = withPlaybackToken(path);
-    const timelineLoaded = await preloadTimelapseTimeline(url);
+    const url = options.timelapseUrl || withPlaybackToken(timelapsePlaylistUrl());
+    const providedTimeline = options.timelapseTimeline;
+    let timelineLoaded = false;
+    if (providedTimeline) {
+      state.timelapseMediaMap = providedTimeline.segments;
+      timelineLoaded = applyTimelapseTimelineBounds(providedTimeline.bounds);
+    } else {
+      timelineLoaded = await preloadTimelapseTimeline(url);
+    }
     if (!timelineLoaded) {
       setStatus("Timelapse pending", "");
       updatePlayButton();
@@ -5432,7 +5458,7 @@
     if (!state.dvrEnabled || !timelapseAvailable()) return;
 
     const active = state.archivePlaybackMode === "timelapse";
-    if (state.ranges.length === 0) await loadRanges();
+    if (active && state.ranges.length === 0) await loadRanges();
     const current = currentPlaybackUnix();
     const target = active
       ? Number.isFinite(current)

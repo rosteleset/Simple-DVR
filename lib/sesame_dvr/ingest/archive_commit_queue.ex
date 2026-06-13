@@ -6,6 +6,7 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
   require Logger
 
   alias SesameDvr.Config.Store
+  alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.FallbackJournal
   alias SesameDvr.Ingest.ArchiveCacheDropQueue
@@ -173,6 +174,21 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
           hour_key, unix_ms, duration, metadata},
          state
        ) do
+    trace_object =
+      segment_trace_object(
+        camera_name,
+        volume_id,
+        segment_path,
+        relative,
+        hour_key,
+        unix_ms,
+        duration
+      )
+
+    TraceRegistry.capture_or_event(:segment, trace_object, :archive_commit_received, %{
+      shardIndex: state.shard_index
+    })
+
     {context, state} = config_context(state)
 
     case ArchiveTargetBroker.register_committed_segment(
@@ -189,6 +205,14 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
       :ok ->
         DiskFlowMetrics.record_archive_segment_metadata(camera_name, metadata, unix_ms)
         maybe_enqueue_cache_drop(segment_path, metadata)
+
+        TraceRegistry.event_for_path(segment_path, :archive_commit_registered, %{
+          camera: camera_name,
+          volumeId: volume_id,
+          hourKey: hour_key,
+          relative: relative
+        })
+
         Map.update!(state, :processed, &(&1 + 1))
 
       {:error, reason} ->
@@ -196,8 +220,36 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
           "Archive commit queue failed to register committed segment camera=#{camera_name} path=#{segment_path} reason=#{inspect(reason)}"
         )
 
+        TraceRegistry.event_for_path(segment_path, :archive_commit_failed, %{
+          camera: camera_name,
+          volumeId: volume_id,
+          hourKey: hour_key,
+          reason: inspect(reason)
+        })
+
         Map.update!(state, :failures, &(&1 + 1))
     end
+  end
+
+  defp segment_trace_object(
+         camera_name,
+         volume_id,
+         segment_path,
+         relative,
+         hour_key,
+         unix_ms,
+         duration
+       ) do
+    %{
+      path: segment_path,
+      segmentPath: segment_path,
+      camera: camera_name,
+      volumeId: volume_id,
+      relative: relative,
+      hourKey: hour_key,
+      unixMs: unix_ms,
+      duration: duration
+    }
   end
 
   @doc false

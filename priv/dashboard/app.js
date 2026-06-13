@@ -1225,6 +1225,8 @@
     const hourIndexCache = caches.hourIndex || {};
     const cameraIndexCache = caches.cameraIndex || {};
     const cameraIndexCidx = source.cameraIndexCidx || {};
+    const traceRegistry =
+      (debugSnapshot && debugSnapshot.debugTraceRegistry) || base.debugTraceRegistry || {};
 
     const cards = [
       lifecycleCard("ingest", "FFmpegIngest", "producer", [
@@ -1329,10 +1331,168 @@
     const note = document.createElement("p");
     note.className = "segment-lifecycle-note";
     note.textContent = debugSnapshot
-      ? "Показаны данные из последнего debug snapshot и текущего status. Это агрегированный lifecycle без segment_id trace."
+      ? "Показаны данные из последнего debug snapshot и текущего status. Trace registry ниже позволяет поймать отдельный segment/delete и смотреть его события."
       : "Показаны дешёвые status-метрики. Для NativeIo/RawFileIO/Retention деталей нажмите «Обновить debug snapshot» в блоке Debug diagnostics.";
 
-    els.segmentLifecycle.replaceChildren(note, graph);
+    els.segmentLifecycle.replaceChildren(note, graph, lifecycleTraceRegistryPanel(traceRegistry, debugSnapshot));
+  }
+
+  function lifecycleTraceRegistryPanel(registry, debugSnapshot) {
+    const panel = document.createElement("section");
+    panel.className = "segment-trace-registry";
+
+    const head = document.createElement("div");
+    head.className = "segment-trace-registry-head";
+    const title = document.createElement("h3");
+    title.textContent = "Debug trace registry";
+    const status = document.createElement("span");
+    status.textContent = lifecycleTraceRegistryStatus(registry, debugSnapshot);
+    head.append(title, status);
+
+    const actions = document.createElement("div");
+    actions.className = "segment-trace-actions";
+    const disabled = !debugSnapshot || !registry || registry.status === "disabled";
+    actions.append(
+      lifecycleTraceButton("capture-segment", "Поймать следующий segment", disabled, "segment"),
+      lifecycleTraceButton("capture-delete", "Поймать следующий delete", disabled, "delete_any"),
+      lifecycleTraceButton("manual", "Добавить path вручную", disabled),
+      lifecycleTraceButton("clear", "Очистить список", disabled || numberOrZero(registry.traceCount) <= 0)
+    );
+
+    panel.append(head, actions, lifecycleTraceList(registry));
+    return panel;
+  }
+
+  function lifecycleTraceRegistryStatus(registry, debugSnapshot) {
+    if (!debugSnapshot) return "debug snapshot не загружен";
+    if (!registry || registry.status === "disabled") return "disabled";
+    if (registry.status && registry.status !== "ok") return registry.status;
+    return `${formatCount(registry.traceCount)} traces · ${formatCount((registry.pendingCaptureRules || []).length)} capture rules`;
+  }
+
+  function lifecycleTraceButton(action, label, disabled, kind = "") {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "segment-trace-button";
+    button.dataset.traceAction = action;
+    if (kind) button.dataset.traceKind = kind;
+    button.disabled = Boolean(disabled);
+    button.textContent = label;
+    return button;
+  }
+
+  function lifecycleTraceList(registry) {
+    const traces = Array.isArray(registry && registry.traces) ? registry.traces : [];
+    const list = document.createElement("div");
+    list.className = "segment-trace-list";
+
+    if (traces.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "segment-lifecycle-note";
+      empty.textContent = "Отслеживаемых объектов пока нет.";
+      list.appendChild(empty);
+      return list;
+    }
+
+    traces.slice().reverse().forEach((trace) => {
+      const item = document.createElement("article");
+      item.className = "segment-trace-item";
+
+      const head = document.createElement("div");
+      head.className = "segment-trace-item-head";
+      const title = document.createElement("strong");
+      title.textContent = `${trace.type || "trace"} · ${trace.status || "active"}`;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "segment-trace-remove";
+      remove.dataset.traceAction = "delete";
+      remove.dataset.traceId = trace.id || "";
+      remove.textContent = "Убрать";
+      head.append(title, remove);
+
+      const object = document.createElement("div");
+      object.className = "segment-trace-object";
+      object.textContent = lifecycleTraceObjectText(trace.object || {});
+
+      const events = document.createElement("ol");
+      events.className = "segment-trace-events";
+      (Array.isArray(trace.events) ? trace.events : []).slice(-8).forEach((event) => {
+        const row = document.createElement("li");
+        row.textContent = `${formatTraceTime(event.atMs)} · ${event.stage || "-"} · ${lifecycleTraceAttrsText(event.attrs || {})}`;
+        events.appendChild(row);
+      });
+
+      item.append(head, object, events);
+      list.appendChild(item);
+    });
+
+    return list;
+  }
+
+  function lifecycleTraceObjectText(object) {
+    if (!object || typeof object !== "object") return "-";
+    const parts = [
+      object.camera,
+      object.volumeId,
+      object.hourKey,
+      object.path || object.segmentPath || object.relative
+    ].filter(Boolean);
+    return parts.length > 0 ? parts.join(" · ") : JSON.stringify(object);
+  }
+
+  function lifecycleTraceAttrsText(attrs) {
+    if (!attrs || typeof attrs !== "object") return "-";
+    const parts = Object.entries(attrs)
+      .filter(([_key, value]) => value != null && value !== "")
+      .slice(0, 4)
+      .map(([key, value]) => `${key}=${String(value)}`);
+    return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function formatTraceTime(value) {
+    const ms = Number(value);
+    return Number.isFinite(ms) && ms > 0 ? new Date(ms).toLocaleTimeString("ru-RU") : "-";
+  }
+
+  async function handleLifecycleTraceAction(event) {
+    const button = event.target && event.target.closest("[data-trace-action]");
+    if (!button) return;
+
+    event.preventDefault();
+    const action = button.dataset.traceAction;
+
+    if (action === "capture-segment" || action === "capture-delete") {
+      await api("/api/system/debug-traces/capture-next", {
+        method: "POST",
+        body: { kind: button.dataset.traceKind || "segment", count: 1 }
+      });
+      await loadDebugSnapshot();
+      return;
+    }
+
+    if (action === "manual") {
+      const path = window.prompt("Path, который надо отслеживать");
+      if (!path) return;
+      await api("/api/system/debug-traces/manual", {
+        method: "POST",
+        body: { object: { type: "manual", path } }
+      });
+      await loadDebugSnapshot();
+      return;
+    }
+
+    if (action === "delete") {
+      const traceId = button.dataset.traceId;
+      if (!traceId) return;
+      await api(`/api/system/debug-traces/${encodeURIComponent(traceId)}`, { method: "DELETE" });
+      await loadDebugSnapshot();
+      return;
+    }
+
+    if (action === "clear") {
+      await api("/api/system/debug-traces", { method: "DELETE" });
+      await loadDebugSnapshot();
+    }
   }
 
   function lifecycleCard(kind, title, subtitle, rows, options = {}) {
@@ -8165,6 +8325,11 @@
     }
     if (els.retentionDiagnosticsGrid) {
       els.retentionDiagnosticsGrid.addEventListener("change", handleRetentionDiagnosticsAutoRefreshChange);
+    }
+    if (els.segmentLifecycle) {
+      els.segmentLifecycle.addEventListener("click", (event) => {
+        guarded(() => handleLifecycleTraceAction(event));
+      });
     }
     if (els.ingestDetails) {
       els.ingestDetails.addEventListener("toggle", () => {
