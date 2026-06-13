@@ -207,6 +207,41 @@ systemctl is-active irqbalance
   больше не пересчитывается по всем оставшимся сегментам часа, а подрезается
   от timestamp первого оставшегося сегмента. Out-of-order/non-prefix удаления
   остаются на старом безопасном полном пересчёте.
+
+Главные кандидаты на оптимизацию после профиля `sesamedvr-node1`
+2026-06-13:
+
+1. `RawFileIO.pwrite` всё ещё держит BEAM DirtyIO почти заполненным. Live
+   срезы при 970+ потоках показывали `pwrite` примерно `4.9-10.4 s/s wall`,
+   avg около `49 ms`, при этом `index_write wait` в `NativeIoGateway` был
+   около нуля. Это означает, что узкое место не в ожидании permit, а в том,
+   что маленькие `.hidx/.cidx` записи физически выполняются на BEAM dirty IO
+   scheduler-ах. Первый practical slice: после получения
+   `DiskIoScheduler`/`NativeIoGateway` permit быстро копировать pwrite-batch и
+   отдавать его в native worker pool, а BEAM-процессу ждать result message.
+   Fairness и gateway `held` accounting при этом сохраняются, но DirtyIO pool
+   перестаёт быть местом ожидания диска. Размер pool задаётся на старте через
+   `SESAME_DVR_RAW_FILE_IO_WORKERS`, default `16`.
+2. `RawFileIO.regular?/exists?/ls` остаются дорогими hot-path проверками.
+   Live срезы показывали `regular` до `~4.2 s/s`, `exists` до `~6.1 s/s`,
+   `ls` до `~2.1 s/s`. Следующий шаг: убрать redundant target/index
+   existence checks из archive/index/materializer paths, где факт существования
+   уже известен из layout/cache/protocol или может быть обработан как нормальная
+   ошибка записи.
+3. `CameraIndexMaterializer` тратит заметный BEAM CPU на orchestration:
+   `Task.async_stream`, per-slice merge stats, map updates и lifecycle workers.
+   В профиле он давал до `~1.1M reductions/s`. После стабилизации IO нужно
+   заменить per-slice task churn на постоянный worker pool с per-volume queues
+   и более дешёвым ack/stat path.
+4. `DiskIoScheduler` остаётся заметным BEAM consumer из-за rich accounting на
+   каждый grant/release и выборки следующего waiter. В профиле это было около
+   `0.9M reductions/s`. Оптимизация: держать counters агрегированными,
+   периодически materialize snapshot для Dashboard, а не обновлять тяжёлые
+   структуры на каждое событие.
+5. Detailed Dashboard profiling сам становится нагрузкой. `beam_profile`
+   через полный `Process.info/2` scan виден как `Playback/API` в профиле.
+   Detailed diagnostics должны оставаться manual-refresh/debug-only и не
+   попадать в regular polling.
 - `NativeIoGateway`: вынести запись/удаление storage IO в единый native
   scheduler, через который монопольно проходят и native ingest writes, и BEAM
   metadata/delete/index jobs. Цель - убрать конкурирующие независимые IO

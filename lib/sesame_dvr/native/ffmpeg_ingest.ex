@@ -5,6 +5,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
   alias SesameDvr.Version
 
   @on_load :load_nif
+  @raw_file_io_async_timeout_ms 120_000
 
   @type ingest_ref :: reference()
 
@@ -107,7 +108,10 @@ defmodule SesameDvr.Native.FFmpegIngest do
   end
 
   def raw_file_pwrite(path, writes) when is_binary(path) and is_list(writes) do
-    normalize_raw_file_result(nif_raw_file_pwrite(path, writes))
+    case raw_file_pwrite_async(path, writes) do
+      :unavailable -> normalize_raw_file_result(nif_raw_file_pwrite(path, writes))
+      result -> result
+    end
   rescue
     _error -> :unavailable
   catch
@@ -158,6 +162,29 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp normalize_raw_file_result(:missing), do: :missing
   defp normalize_raw_file_result({:error, reason}), do: {:error, reason}
   defp normalize_raw_file_result(other), do: {:error, {:unexpected_result, other}}
+
+  defp raw_file_pwrite_async(path, writes) do
+    case nif_raw_file_pwrite_async(path, writes) do
+      {:ok, request_id} when is_integer(request_id) ->
+        receive do
+          {:sesame_dvr_raw_file_io_result, ^request_id, result} ->
+            normalize_raw_file_result(result)
+        after
+          @raw_file_io_async_timeout_ms ->
+            {:error, :timeout}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+
+      other ->
+        {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
 
   def license_api_available? do
     case nif_license_status() do
@@ -1136,6 +1163,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_raw_file_write(_path, _payload, _append?),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_raw_file_pwrite_async(_path, _writes),
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_raw_file_pwrite(_path, _writes),

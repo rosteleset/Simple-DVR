@@ -109,6 +109,9 @@ const NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT_DEFAULT: usize = 3;
 const NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT_DEFAULT: usize = 2;
 const NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT_DEFAULT: usize = 1;
 const NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_DEFAULT: usize = 1;
+const RAW_FILE_IO_WORKERS_ENV: &str = "SESAME_DVR_RAW_FILE_IO_WORKERS";
+const RAW_FILE_IO_WORKERS_DEFAULT: usize = 16;
+const RAW_FILE_IO_WORKERS_MAX: usize = 128;
 // Archive commit covers bounded metadata work: MP4 header/timeline patching and
 // atomic rename. Accounting it as the full segment size makes a few pending
 // commits consume the whole data-write byte budget and stalls ingest under load.
@@ -171,6 +174,8 @@ static DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE: AtomicUsize =
     AtomicUsize::new(DirectArchiveVideoTimelineRepairMode::Auto as usize);
 static DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED: AtomicBool = AtomicBool::new(false);
 static NATIVE_IO_GATEWAY: Lazy<NativeIoGateway> = Lazy::new(NativeIoGateway::new);
+static RAW_FILE_IO_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
+static RAW_FILE_IO_WORKER_POOL: Lazy<RawFileIoWorkerPool> = Lazy::new(RawFileIoWorkerPool::new);
 static NATIVE_IO_GATEWAY_CONFIG_CALLS: AtomicU64 = AtomicU64::new(0);
 static NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE: AtomicUsize =
     AtomicUsize::new(NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_DEFAULT);
@@ -964,6 +969,107 @@ fn native_io_gateway_class_stats_snapshot(
     stats.get(&class).cloned().unwrap_or_default()
 }
 
+enum RawFileIoJob {
+    Pwrite {
+        request_id: u64,
+        pid: LocalPid,
+        path: String,
+        writes: Vec<(u64, Vec<u8>)>,
+    },
+}
+
+struct RawFileIoWorkerPool {
+    sender: mpsc::Sender<RawFileIoJob>,
+}
+
+impl RawFileIoWorkerPool {
+    fn new() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let receiver = Arc::new(Mutex::new(receiver));
+        let worker_count = raw_file_io_worker_count();
+
+        for index in 0..worker_count {
+            let receiver = Arc::clone(&receiver);
+            let _ = thread::Builder::new()
+                .name(format!("sesame-raw-file-io-{index}"))
+                .stack_size(NIF_THREAD_STACK_SIZE)
+                .spawn(move || raw_file_io_worker_loop(receiver));
+        }
+
+        Self { sender }
+    }
+
+    fn enqueue(&self, job: RawFileIoJob) -> Result<(), mpsc::SendError<RawFileIoJob>> {
+        self.sender.send(job)
+    }
+}
+
+fn raw_file_io_worker_count() -> usize {
+    std::env::var(RAW_FILE_IO_WORKERS_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(RAW_FILE_IO_WORKERS_DEFAULT)
+        .min(RAW_FILE_IO_WORKERS_MAX)
+}
+
+fn raw_file_io_worker_loop(receiver: Arc<Mutex<mpsc::Receiver<RawFileIoJob>>>) {
+    loop {
+        let job = {
+            let receiver = match receiver.lock() {
+                Ok(receiver) => receiver,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+
+            receiver.recv()
+        };
+
+        match job {
+            Ok(job) => raw_file_io_run_job(job),
+            Err(_) => break,
+        }
+    }
+}
+
+fn raw_file_io_run_job(job: RawFileIoJob) {
+    match job {
+        RawFileIoJob::Pwrite {
+            request_id,
+            pid,
+            path,
+            writes,
+        } => {
+            let result = raw_file_pwrite_owned(&path, writes);
+            raw_file_io_send_result(pid, request_id, result);
+        }
+    }
+}
+
+fn raw_file_io_send_result(pid: LocalPid, request_id: u64, result: std::io::Result<()>) {
+    let mut env = OwnedEnv::new();
+    let _ = env.send_and_clear(&pid, |env| {
+        (
+            atoms::sesame_dvr_raw_file_io_result(),
+            request_id,
+            raw_file_io_result_term(env, result),
+        )
+            .encode(env)
+    });
+}
+
+fn raw_file_pwrite_owned(path: &str, writes: Vec<(u64, Vec<u8>)>) -> std::io::Result<()> {
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|mut file| {
+            for (offset, payload) in writes {
+                raw_file_write_all_at(&mut file, offset, &payload)?;
+            }
+
+            Ok(())
+        })
+}
+
 #[derive(Clone, Copy)]
 enum IngestOutputMode {
     HlsFmp4Fragments,
@@ -1095,7 +1201,8 @@ mod atoms {
         offset,
         segment_byterange,
         sesame_dvr_archive_target_request,
-        sesame_dvr_archive_segment_committed
+        sesame_dvr_archive_segment_committed,
+        sesame_dvr_raw_file_io_result
     }
 }
 
@@ -2839,6 +2946,33 @@ fn nif_raw_file_write<'a>(
         .and_then(|mut file| file.write_all(payload.as_slice()));
 
     Ok(raw_file_io_result_term(env, result))
+}
+
+#[rustler::nif]
+fn nif_raw_file_pwrite_async<'a>(
+    env: Env<'a>,
+    path: String,
+    writes: Vec<(u64, Binary<'a>)>,
+) -> NifResult<Term<'a>> {
+    let request_id = RAW_FILE_IO_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+    let pid = env.pid();
+    let mut owned_writes = Vec::with_capacity(writes.len());
+
+    for (offset, payload) in writes {
+        owned_writes.push((offset, payload.as_slice().to_vec()));
+    }
+
+    let job = RawFileIoJob::Pwrite {
+        request_id,
+        pid,
+        path,
+        writes: owned_writes,
+    };
+
+    match RAW_FILE_IO_WORKER_POOL.enqueue(job) {
+        Ok(()) => Ok((atoms::ok(), request_id).encode(env)),
+        Err(_) => Ok((atoms::error(), atoms::eio()).encode(env)),
+    }
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
