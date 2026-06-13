@@ -69,6 +69,7 @@ defmodule SesameDvr.Retention.Cleaner do
   @default_retention_catalog_camera_cache_ttl_ms 60 * 60 * 1_000
   @default_retention_catalog_cache_max_bytes 2 * 1024 * 1024 * 1024
   @default_retention_catalog_cache_prune_batch 512
+  @retention_catalog_cache_memory_sample_limit 256
   @retention_empty_camera_workset_reload_ms 60_000
   @retention_catalog_materialization_grace_ms 5 * 60 * 1_000
   @retention_delete_queue_pending_key :delete_queue_pending
@@ -315,30 +316,43 @@ defmodule SesameDvr.Retention.Cleaner do
         memory_bytes = retention_catalog_cache_memory_bytes(table)
         entries = retention_catalog_cache_info(table, :size)
 
-        camera_entries =
-          retention_catalog_cache_select_count(table, [
-            {{{:camera, :_, :_}, :_}, [], [true]}
-          ])
+        camera_match_spec = [{{{:camera, :_, :_}, :_}, [], [true]}]
+        camera_memory_match_spec = [{{{:camera, :_, :_}, :_}, [], [:"$_"]}]
+
+        changed_hour_match_spec = [{{{:changed_hours, :_, :_}, :_}, [], [true]}]
+
+        changed_hour_memory_match_spec = [
+          {{{:changed_hours, :_, :_}, :_}, [], [:"$_"]}
+        ]
+
+        legacy_hour_match_spec = [{{{:hour, :_, :_, :_}, :_}, [], [true]}]
+        legacy_hour_memory_match_spec = [{{{:hour, :_, :_, :_}, :_}, [], [:"$_"]}]
+
+        known_camera_match_spec = [{{{:known_camera, :_, :_}, :_}, [], [true]}]
+
+        known_camera_memory_match_spec = [
+          {{{:known_camera, :_, :_}, :_}, [], [:"$_"]}
+        ]
+
+        deleted_hours_match_spec = [{{{:deleted_hours, :_, :_}, :_}, [], [true]}]
+
+        deleted_hours_memory_match_spec = [
+          {{{:deleted_hours, :_, :_}, :_}, [], [:"$_"]}
+        ]
+
+        camera_entries = retention_catalog_cache_select_count(table, camera_match_spec)
 
         changed_hour_entries =
-          retention_catalog_cache_select_count(table, [
-            {{{:changed_hours, :_, :_}, :_}, [], [true]}
-          ])
+          retention_catalog_cache_select_count(table, changed_hour_match_spec)
 
         legacy_hour_entries =
-          retention_catalog_cache_select_count(table, [
-            {{{:hour, :_, :_, :_}, :_}, [], [true]}
-          ])
+          retention_catalog_cache_select_count(table, legacy_hour_match_spec)
 
         known_camera_entries =
-          retention_catalog_cache_select_count(table, [
-            {{{:known_camera, :_, :_}, :_}, [], [true]}
-          ])
+          retention_catalog_cache_select_count(table, known_camera_match_spec)
 
         deleted_hours_entries =
-          retention_catalog_cache_select_count(table, [
-            {{{:deleted_hours, :_, :_}, :_}, [], [true]}
-          ])
+          retention_catalog_cache_select_count(table, deleted_hours_match_spec)
 
         %{
           running: true,
@@ -346,36 +360,42 @@ defmodule SesameDvr.Retention.Cleaner do
           entries: entries,
           cameraEntries: camera_entries,
           cameraMemoryBytes:
-            retention_catalog_cache_estimated_memory_bytes(memory_bytes, entries, camera_entries),
+            retention_catalog_cache_sampled_memory_bytes(
+              table,
+              camera_memory_match_spec,
+              camera_entries
+            ),
           hourEntries: changed_hour_entries + legacy_hour_entries,
           changedHourEntries: changed_hour_entries,
           changedHourMemoryBytes:
-            retention_catalog_cache_estimated_memory_bytes(
-              memory_bytes,
-              entries,
+            retention_catalog_cache_sampled_memory_bytes(
+              table,
+              changed_hour_memory_match_spec,
               changed_hour_entries
             ),
           legacyHourEntries: legacy_hour_entries,
           legacyHourMemoryBytes:
-            retention_catalog_cache_estimated_memory_bytes(
-              memory_bytes,
-              entries,
+            retention_catalog_cache_sampled_memory_bytes(
+              table,
+              legacy_hour_memory_match_spec,
               legacy_hour_entries
             ),
           knownCameraEntries: known_camera_entries,
           knownCameraMemoryBytes:
-            retention_catalog_cache_estimated_memory_bytes(
-              memory_bytes,
-              entries,
+            retention_catalog_cache_sampled_memory_bytes(
+              table,
+              known_camera_memory_match_spec,
               known_camera_entries
             ),
           deletedHoursEntries: deleted_hours_entries,
           deletedHoursMemoryBytes:
-            retention_catalog_cache_estimated_memory_bytes(
-              memory_bytes,
-              entries,
+            retention_catalog_cache_sampled_memory_bytes(
+              table,
+              deleted_hours_memory_match_spec,
               deleted_hours_entries
             ),
+          bucketMemoryEstimated: true,
+          bucketMemorySampleLimit: @retention_catalog_cache_memory_sample_limit,
           metaEntries:
             retention_catalog_cache_select_count(table, [
               {{{:meta, :_}, :_}, [], [true]}
@@ -404,20 +424,46 @@ defmodule SesameDvr.Retention.Cleaner do
       knownCameraMemoryBytes: 0,
       deletedHoursEntries: 0,
       deletedHoursMemoryBytes: 0,
+      bucketMemoryEstimated: true,
+      bucketMemorySampleLimit: @retention_catalog_cache_memory_sample_limit,
       metaEntries: 0
     }
   end
 
-  defp retention_catalog_cache_estimated_memory_bytes(_memory_bytes, entries, _bucket_entries)
+  defp retention_catalog_cache_sampled_memory_bytes(_table, _match_spec, entries)
        when not is_integer(entries) or entries <= 0,
        do: 0
 
-  defp retention_catalog_cache_estimated_memory_bytes(memory_bytes, entries, bucket_entries)
-       when is_integer(memory_bytes) and is_integer(bucket_entries) do
-    round(memory_bytes * bucket_entries / entries)
+  defp retention_catalog_cache_sampled_memory_bytes(table, match_spec, entries) do
+    case :ets.select(table, match_spec, @retention_catalog_cache_memory_sample_limit) do
+      {sample, _continuation} when is_list(sample) ->
+        estimate_retention_catalog_cache_memory_from_sample(sample, entries)
+
+      :"$end_of_table" ->
+        0
+
+      sample when is_list(sample) ->
+        estimate_retention_catalog_cache_memory_from_sample(sample, entries)
+
+      _other ->
+        0
+    end
+  rescue
+    _error -> 0
+  catch
+    :exit, _reason -> 0
   end
 
-  defp retention_catalog_cache_estimated_memory_bytes(_memory_bytes, _entries, _bucket_entries),
+  defp estimate_retention_catalog_cache_memory_from_sample([], _entries), do: 0
+
+  defp estimate_retention_catalog_cache_memory_from_sample(sample, entries)
+       when is_list(sample) and is_integer(entries) and entries > 0 do
+    word_size = :erlang.system_info(:wordsize)
+    sample_words = Enum.reduce(sample, 0, &(&2 + :erts_debug.size(&1)))
+    round(sample_words * word_size * entries / length(sample))
+  end
+
+  defp estimate_retention_catalog_cache_memory_from_sample(_sample, _entries),
     do: 0
 
   defp retention_catalog_cache_info(table, key) do
@@ -2647,6 +2693,15 @@ defmodule SesameDvr.Retention.Cleaner do
         )
       end)
 
+    maybe_cache_retention_catalog_candidate_workset(
+      catalog,
+      camera_name,
+      exact_hours_result,
+      cutoff_ms,
+      deleted_hour_keys,
+      normalize_retention_catalog_hour_keys(target_hour_keys) == []
+    )
+
     {hour_dirs, result} =
       retention_catalog_exact_hour_dirs(
         result,
@@ -2674,6 +2729,37 @@ defmodule SesameDvr.Retention.Cleaner do
         {hour_dirs, result}
     end
   end
+
+  defp maybe_cache_retention_catalog_candidate_workset(
+         %{cache_key: key},
+         camera_name,
+         hours,
+         cutoff_ms,
+         deleted_hour_keys,
+         true
+       )
+       when is_binary(camera_name) and is_map(hours) do
+    table = ensure_retention_catalog_cache_table()
+    candidate_hours = retention_catalog_candidate_hour_subset(hours, cutoff_ms, deleted_hour_keys)
+
+    put_retention_catalog_camera_workset(
+      table,
+      retention_catalog_camera_key(key, camera_name),
+      candidate_hours,
+      System.monotonic_time(:millisecond),
+      retention_catalog_edge_cache_ttl_ms()
+    )
+  end
+
+  defp maybe_cache_retention_catalog_candidate_workset(
+         _catalog,
+         _camera_name,
+         _hours,
+         _cutoff_ms,
+         _deleted_hour_keys,
+         _full_load?
+       ),
+       do: :ok
 
   defp retention_catalog_changed_hour_dirs(
          result,
@@ -3178,13 +3264,13 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp load_retention_catalog_camera_workset(
-         table,
-         camera_key,
+         _table,
+         _camera_key,
          volume,
          camera_name,
          deleted_hour_keys,
-         now_ms,
-         camera_ttl_ms
+         _now_ms,
+         _camera_ttl_ms
        ) do
     started_at = System.monotonic_time(:millisecond)
 
@@ -3194,7 +3280,7 @@ defmodule SesameDvr.Retention.Cleaner do
         hours = Map.drop(hours, MapSet.to_list(deleted_hour_keys))
 
         if retention_catalog_valid_hours_generation?(hours) do
-          put_retention_catalog_camera_workset(table, camera_key, hours, now_ms, camera_ttl_ms)
+          :ok
         else
           increment_retention_catalog_cache_counter(:workset_missing_generation_rejected)
         end
@@ -3472,6 +3558,26 @@ defmodule SesameDvr.Retention.Cleaner do
       end
     end)
   end
+
+  defp retention_catalog_candidate_hour_subset(hours, cutoff_ms, deleted_hour_keys)
+       when is_map(hours) do
+    cutoff_hour_key = cutoff_hour_key(cutoff_ms)
+
+    Enum.reduce(hours, %{}, fn {hour_key, placements}, acc ->
+      placements = retention_catalog_active_placements(placements)
+
+      if retention_catalog_deleted_hour_key?(deleted_hour_keys, hour_key) or
+           placements == [] or
+           (hour_key != cutoff_hour_key and
+              not catalog_hour_needs_retention?(hour_key, placements, cutoff_ms)) do
+        acc
+      else
+        Map.put(acc, hour_key, placements)
+      end
+    end)
+  end
+
+  defp retention_catalog_candidate_hour_subset(_hours, _cutoff_ms, _deleted_hour_keys), do: %{}
 
   defp retention_catalog_candidate_hour_skipped?(hour_key, deleted_hour_keys, overlay_hours) do
     retention_catalog_deleted_hour_key?(deleted_hour_keys, hour_key) or
