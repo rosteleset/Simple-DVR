@@ -7,6 +7,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
+  alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DiskIoScheduler
   alias SesameDvr.Retention.IndexMutationQueue
@@ -434,7 +435,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
     |> Map.update!(:acceptedFiles, &(&1 + 1))
   end
 
-  defp put_enqueue_report_result(report, _result, %{type: type}) when type in [:dir, :empty_dir] do
+  defp put_enqueue_report_result(report, _result, %{type: type})
+       when type in [:dir, :empty_dir] do
     report
     |> Map.update!(:accepted, &(&1 + 1))
     |> Map.update!(:acceptedDirs, &(&1 + 1))
@@ -644,7 +646,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
     update_volume_task_counts(counts, volume_key, :files, -1)
   end
 
-  defp decrement_volume_task_count(counts, volume_key, {type, _path}) when type in [:dir, :empty_dir] do
+  defp decrement_volume_task_count(counts, volume_key, {type, _path})
+       when type in [:dir, :empty_dir] do
     update_volume_task_counts(counts, volume_key, :dirs, -1)
   end
 
@@ -917,7 +920,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp enqueue_task_result(state, task, opts \\ [])
 
   defp enqueue_task_result(state, %{type: type, path: path} = task, opts)
-       when type in [:file, :dir] do
+       when type in [:file, :dir, :empty_dir] do
     key = task_key(type, path)
     task = Map.put(task, :path, elem(key, 1))
     count_metrics? = Keyword.get(opts, :count_metrics?, true)
@@ -983,6 +986,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp queued_type_limit_exhausted?(state, :dir),
     do: positive_limit_reached?(state.max_queued_dirs, queued_dir_count(state))
 
+  defp queued_type_limit_exhausted?(state, :empty_dir),
+    do: positive_limit_reached?(state.max_queued_dirs, queued_dir_count(state))
+
   defp positive_limit_reached?(limit, count)
        when is_integer(limit) and limit > 0 and is_integer(count),
        do: count >= limit
@@ -991,6 +997,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp increment_rejected_task(state, :file), do: Map.update!(state, :rejected_files, &(&1 + 1))
   defp increment_rejected_task(state, :dir), do: Map.update!(state, :rejected_dirs, &(&1 + 1))
+
+  defp increment_rejected_task(state, :empty_dir),
+    do: Map.update!(state, :rejected_dirs, &(&1 + 1))
 
   defp merge_task(existing, task) do
     Map.merge(existing, task, fn
@@ -1023,6 +1032,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp enqueue_count_key(:file), do: :enqueued_files
   defp enqueue_count_key(:dir), do: :enqueued_dirs
+  defp enqueue_count_key(:empty_dir), do: :enqueued_dirs
 
   defp file_covered_by_dir_delete?(state, path, opts) when is_binary(path) do
     path
@@ -1602,19 +1612,25 @@ defmodule SesameDvr.Retention.DeleteQueue do
     kind, reason -> {{:error, {kind, reason}}, state}
   end
 
-  defp dir_budget_exhausted?(%{type: :dir}, %{dirs: remaining}) when remaining <= 0, do: true
+  defp dir_budget_exhausted?(%{type: type}, %{dirs: remaining})
+       when type in [:dir, :empty_dir] and remaining <= 0,
+       do: true
+
   defp dir_budget_exhausted?(_task, _budget), do: false
 
-  defp active_dir_slots_exhausted?(%{type: :dir}, 0), do: true
+  defp active_dir_slots_exhausted?(%{type: type}, 0) when type in [:dir, :empty_dir],
+    do: true
+
   defp active_dir_slots_exhausted?(_task, _dir_slots), do: false
 
-  defp consume_budget(%{type: :dir}, budget) do
+  defp consume_budget(%{type: type}, budget) when type in [:dir, :empty_dir] do
     %{budget | ops: budget.ops - 1, dirs: budget.dirs - 1}
   end
 
   defp consume_budget(_task, budget), do: %{budget | ops: budget.ops - 1}
 
-  defp pop_worker_batch(state, [%{type: :dir} | _rest] = tasks, budget, volume_key, batch_limit) do
+  defp pop_worker_batch(state, [%{type: type} | _rest] = tasks, budget, volume_key, batch_limit)
+       when type in [:dir, :empty_dir] do
     cond do
       length(tasks) >= batch_limit ->
         {Enum.reverse(tasks), state, budget}
@@ -1658,7 +1674,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
           {:blocked, state} ->
             {Enum.reverse(tasks), state, budget}
 
-          {%{type: :dir} = task, state} ->
+          {%{type: type} = task, state} when type in [:dir, :empty_dir] ->
             {Enum.reverse(tasks), put_front_task(state, task), budget}
 
           {task, state} ->
@@ -1809,7 +1825,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       case pop_same_volume_dir_task(state, volume_key, budget) do
         {:empty, state} -> pop_file_task_from_volume(state, volume_key, busy_file_volume_keys)
         {:blocked, state} -> pop_file_task_from_volume(state, volume_key, busy_file_volume_keys)
-        {%{type: :dir} = task, state} -> {task, state}
+        {%{type: type} = task, state} when type in [:dir, :empty_dir] -> {task, state}
       end
     else
       pop_file_task_from_volume(state, volume_key, busy_file_volume_keys)
@@ -1946,7 +1962,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
     %{dirs: :queue.new(), files: :queue.new()}
   end
 
-  defp volume_queue_bucket({:dir, _path}), do: :dirs
+  defp volume_queue_bucket({type, _path}) when type in [:dir, :empty_dir], do: :dirs
   defp volume_queue_bucket({:file, _path}), do: :files
 
   defp pop_volume_queue_key(volume_queue) do
@@ -2038,21 +2054,24 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp inflight_dir_task_count(state) do
     Enum.reduce(state.inflight, 0, fn {_ref, {tasks, _monitor_ref}}, acc ->
-      acc + Enum.count(List.wrap(tasks), &match?(%{type: :dir}, &1))
+      acc + Enum.count(List.wrap(tasks), &dir_task?/1)
     end)
   end
 
   defp inflight_dir_worker_count(state) do
     Enum.count(state.inflight, fn {_ref, {tasks, _monitor_ref}} ->
-      Enum.any?(List.wrap(tasks), &match?(%{type: :dir}, &1))
+      Enum.any?(List.wrap(tasks), &dir_task?/1)
     end)
   end
 
   defp inflight_dir_volume_counts(state) do
     Enum.reduce(state.inflight, %{}, fn {_ref, {tasks, _monitor_ref}}, acc ->
-      case Enum.find(List.wrap(tasks), &match?(%{type: :dir}, &1)) do
-        %{type: :dir} = task -> Map.update(acc, volume_key(task, state), 1, &(&1 + 1))
-        _task -> acc
+      case Enum.find(List.wrap(tasks), &dir_task?/1) do
+        %{type: type} = task when type in [:dir, :empty_dir] ->
+          Map.update(acc, volume_key(task, state), 1, &(&1 + 1))
+
+        _task ->
+          acc
       end
     end)
   end
@@ -2064,7 +2083,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp active_task_slots(_state), do: :unbounded
 
-  defp worker_batch_limit(state, %{type: :dir}, active_slots, dir_slots, available, budget) do
+  defp worker_batch_limit(state, %{type: type}, active_slots, dir_slots, available, budget)
+       when type in [:dir, :empty_dir] do
     fair_dir_limit =
       budget
       |> current_worker_dir_budget()
@@ -2130,12 +2150,12 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp consume_active_dir_slots(:unbounded, _tasks), do: :unbounded
 
   defp consume_active_dir_slots(dir_slots, tasks) when is_integer(dir_slots) do
-    decrement = if Enum.any?(List.wrap(tasks), &match?(%{type: :dir}, &1)), do: 1, else: 0
+    decrement = if Enum.any?(List.wrap(tasks), &dir_task?/1), do: 1, else: 0
     max(dir_slots - decrement, 0)
   end
 
   defp consume_dir_volume_counts(dir_volume_counts, tasks, volume_key) do
-    if Enum.any?(List.wrap(tasks), &match?(%{type: :dir}, &1)) do
+    if Enum.any?(List.wrap(tasks), &dir_task?/1) do
       Map.update(dir_volume_counts, volume_key, 1, &(&1 + 1))
     else
       dir_volume_counts
@@ -2357,6 +2377,15 @@ defmodule SesameDvr.Retention.DeleteQueue do
     )
   end
 
+  defp delete_task(%{type: :empty_dir} = task) do
+    DiskIoScheduler.run(
+      :delete_dir,
+      task_io_volume_key(task),
+      fn -> do_delete_empty_dir_task(task) end,
+      metrics: &delete_task_metrics/1
+    )
+  end
+
   defp do_delete_file_task(%{type: :file, path: path, bytes: bytes} = task) do
     bytes = file_bytes(path, bytes)
 
@@ -2386,6 +2415,35 @@ defmodule SesameDvr.Retention.DeleteQueue do
           |> maybe_prune_empty_hour_parent_dirs(task)
 
         {:ok, counters}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp do_delete_empty_dir_task(%{type: :empty_dir, path: path} = task) do
+    case RawFileIO.rmdir(path, delete_io_opts(:delete_dir, task)) do
+      :ok ->
+        parent_dirs = prune_empty_dir_parents(task)
+
+        {:ok,
+         %{
+           files: 0,
+           dirs: 1,
+           bytes: 0,
+           physical_bytes: 0,
+           missing_files: 0,
+           missing_dirs: 0,
+           parent_dirs: parent_dirs
+         }}
+
+      {:error, reason} when reason in [:enoent, :enotdir] ->
+        {:ok,
+         %{files: 0, dirs: 0, bytes: 0, physical_bytes: 0, missing_files: 0, missing_dirs: 1}}
+
+      {:error, :enotempty} ->
+        {:ok,
+         %{files: 0, dirs: 0, bytes: 0, physical_bytes: 0, missing_files: 0, missing_dirs: 0}}
 
       {:error, reason} ->
         {:error, reason}
@@ -2432,19 +2490,31 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp maybe_prune_empty_hour_parent_dirs(counters, _task), do: counters
 
+  defp prune_empty_dir_parents(%{path: path, stop_path: stop_path} = task)
+       when is_binary(path) and is_binary(stop_path) do
+    parent_cleanup_paths(Path.dirname(Path.expand(path)), Path.expand(stop_path))
+    |> prune_empty_parent_paths(task)
+  end
+
+  defp prune_empty_dir_parents(_task), do: 0
+
+  defp prune_empty_parent_paths(paths, task) do
+    opts = delete_io_opts(:delete_dir, task)
+
+    Enum.reduce_while(paths, 0, fn parent_path, count ->
+      case RawFileIO.rmdir(parent_path, opts) do
+        :ok -> {:cont, count + 1}
+        {:error, reason} when reason in [:enoent, :enotdir] -> {:cont, count}
+        {:error, _reason} -> {:halt, count}
+      end
+    end)
+  end
+
   defp prune_empty_hour_parent_dirs(%{path: path, hour_key: hour_key} = task)
        when is_binary(path) and is_binary(hour_key) do
     with true <- hour_dir_delete_task?(task),
          {:ok, cleanup_paths} <- hour_parent_cleanup_paths(path, hour_key) do
-      opts = delete_io_opts(:delete_dir, task)
-
-      Enum.reduce_while(cleanup_paths, 0, fn parent_path, count ->
-        case RawFileIO.rmdir(parent_path, opts) do
-          :ok -> {:cont, count + 1}
-          {:error, reason} when reason in [:enoent, :enotdir] -> {:cont, count}
-          {:error, _reason} -> {:halt, count}
-        end
-      end)
+      prune_empty_parent_paths(cleanup_paths, task)
     else
       _other -> 0
     end
@@ -2867,16 +2937,31 @@ defmodule SesameDvr.Retention.DeleteQueue do
     0
   end
 
-  defp normalize_task(%{type: type, path: path} = task) when type in [:file, :dir] do
+  defp normalize_task(%{type: type, path: path} = task) when type in [:file, :dir, :empty_dir] do
     task
     |> Map.put(:path, path)
     |> Map.put_new(:bytes, :unknown)
+    |> normalize_stop_path()
   end
 
-  defp valid_task?(%{type: type, path: path}) when type in [:file, :dir] and is_binary(path),
-    do: true
+  defp valid_task?(%{type: type, path: path})
+       when type in [:file, :dir, :empty_dir] and is_binary(path),
+       do: true
 
   defp valid_task?(_task), do: false
+
+  defp dir_task?(%{type: type}) when type in [:dir, :empty_dir], do: true
+  defp dir_task?(_task), do: false
+
+  defp maybe_put_stop_path(task, stop_path) when is_binary(stop_path),
+    do: Map.put(task, :stop_path, stop_path)
+
+  defp maybe_put_stop_path(task, _stop_path), do: task
+
+  defp normalize_stop_path(%{stop_path: stop_path} = task) when is_binary(stop_path),
+    do: Map.put(task, :stop_path, Path.expand(stop_path))
+
+  defp normalize_stop_path(task), do: task
 
   defp schedule_drain(state) do
     if state.enabled do

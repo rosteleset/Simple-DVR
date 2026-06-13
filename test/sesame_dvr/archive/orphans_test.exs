@@ -196,6 +196,25 @@ defmodule SesameDvr.Archive.OrphansTest do
     refute File.exists?(Path.join(camera_root, ".segment_index.term"))
   end
 
+  test "counts empty archive date parents inside active camera roots", %{
+    root: root,
+    config: config
+  } do
+    camera_root = Path.join([root, "segments", "cam1"])
+    empty_day = Path.join([camera_root, "2026", "06", "02"])
+    non_empty_day = Path.join([camera_root, "2026", "06", "03"])
+
+    File.mkdir_p!(empty_day)
+    write_file([non_empty_day, "10", "segment.fmp4"], "segment")
+
+    stats = Orphans.refresh_stats(config)
+
+    assert stats.emptyArchiveParentDirectoryCount == 1
+    assert stats.archiveDirectoryCount == 1
+    assert stats.archiveNames == ["cam1/2026/06/02"]
+    assert stats.totalBytes == 0
+  end
+
   test "retention scheduler enqueues orphan directories through delete queue", %{
     root: root,
     config: config

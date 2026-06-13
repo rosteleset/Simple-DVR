@@ -407,6 +407,57 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     assert File.dir?(camera_root)
   end
 
+  test "empty dir task removes only empty archive parents" do
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_empty_parent_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    camera_root = Path.join(root, "volume-a/segments/camera")
+    empty_day = Path.join(camera_root, "2026/06/02")
+    non_empty_day = Path.join(camera_root, "2026/06/03")
+
+    File.mkdir_p!(empty_day)
+    File.mkdir_p!(non_empty_day)
+    File.write!(Path.join(non_empty_day, "segment.fmp4"), "segment")
+    parent = self()
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_workers: 1,
+         max_tasks_per_worker: 1,
+         index_feedback_fun: fn changes ->
+           send(parent, {:unexpected_index_feedback, changes})
+           :ok
+         end,
+         index_feedback_flush_fun: fn -> :ok end}
+      )
+
+    :ok =
+      GenServer.cast(
+        pid,
+        {:enqueue,
+         %{
+           type: :empty_dir,
+           path: empty_day,
+           stop_path: camera_root,
+           bytes: 0,
+           metric: :empty_archive_parent_dir
+         }}
+      )
+
+    send(pid, :drain)
+
+    assert :ok = GenServer.call(pid, :flush, 5_000)
+    refute File.exists?(empty_day)
+    assert File.dir?(Path.join(camera_root, "2026/06"))
+    assert File.dir?(non_empty_day)
+    assert File.exists?(Path.join(non_empty_day, "segment.fmp4"))
+    refute_received {:unexpected_index_feedback, _changes}
+  end
+
   test "does not keep completed file tasks in the long-lived cache" do
     parent = self()
     path = Path.join(System.tmp_dir!(), "delete-queue-completed-cache.fmp4")

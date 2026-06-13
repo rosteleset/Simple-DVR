@@ -130,6 +130,7 @@ defmodule SesameDvr.Archive.Orphans do
       archive_roots
       |> Enum.flat_map(&orphan_entries(&1, active_names, :archive))
       |> Kernel.++(Enum.flat_map(archive_roots, &loose_archive_file_entries(&1, active_names)))
+      |> Kernel.++(Enum.flat_map(archive_roots, &empty_archive_parent_entries(&1, active_names)))
 
     preview_entries =
       config
@@ -149,6 +150,7 @@ defmodule SesameDvr.Archive.Orphans do
     entries = collected.entries
     archive_entries = Enum.filter(entries, &(&1.kind == :archive))
     preview_entries = Enum.filter(entries, &(&1.kind == :preview))
+    empty_archive_parent_entries = Enum.filter(entries, &(&1.reason == :empty_archive_parent))
     directory_entries = Enum.filter(entries, &(&1.entry_type == :directory))
     file_entries = Enum.filter(entries, &(&1.entry_type == :file))
 
@@ -170,6 +172,7 @@ defmodule SesameDvr.Archive.Orphans do
       directoryCount: length(directory_entries),
       archiveDirectoryCount: count_entry_type(archive_entries, :directory),
       previewDirectoryCount: count_entry_type(preview_entries, :directory),
+      emptyArchiveParentDirectoryCount: length(empty_archive_parent_entries),
       fileCount: length(file_entries),
       archiveFileCount: count_entry_type(archive_entries, :file),
       previewFileCount: count_entry_type(preview_entries, :file),
@@ -201,6 +204,7 @@ defmodule SesameDvr.Archive.Orphans do
       directoryCount: 0,
       archiveDirectoryCount: 0,
       previewDirectoryCount: 0,
+      emptyArchiveParentDirectoryCount: 0,
       fileCount: 0,
       archiveFileCount: 0,
       previewFileCount: 0,
@@ -273,6 +277,100 @@ defmodule SesameDvr.Archive.Orphans do
       end)
     end)
   end
+
+  defp empty_archive_parent_entries(root, active_names) do
+    root
+    |> Path.expand()
+    |> active_camera_paths(active_names)
+    |> Enum.flat_map(fn {camera_name, camera_path} ->
+      empty_archive_parent_entries_for_camera(camera_name, camera_path)
+    end)
+  end
+
+  defp empty_archive_parent_entries_for_camera(camera_name, camera_path) do
+    camera_path
+    |> date_child_dirs(&year_dir?/1)
+    |> Enum.flat_map(fn {year, year_path} ->
+      year_entries =
+        if empty_dir?(year_path) do
+          [empty_archive_parent_entry(camera_name, [year], year_path, camera_path)]
+        else
+          []
+        end
+
+      month_and_day_entries =
+        year_path
+        |> date_child_dirs(&month_day_dir?/1)
+        |> Enum.flat_map(fn {month, month_path} ->
+          month_entries =
+            if empty_dir?(month_path) do
+              [empty_archive_parent_entry(camera_name, [year, month], month_path, camera_path)]
+            else
+              []
+            end
+
+          day_entries =
+            month_path
+            |> date_child_dirs(&month_day_dir?/1)
+            |> Enum.flat_map(fn {day, day_path} ->
+              if empty_dir?(day_path) do
+                [
+                  empty_archive_parent_entry(
+                    camera_name,
+                    [year, month, day],
+                    day_path,
+                    camera_path
+                  )
+                ]
+              else
+                []
+              end
+            end)
+
+          month_entries ++ day_entries
+        end)
+
+      year_entries ++ month_and_day_entries
+    end)
+  end
+
+  defp empty_archive_parent_entry(camera_name, parts, path, camera_path) do
+    name = Path.join([camera_name | parts])
+
+    :archive
+    |> entry_for_path(name, path, :directory, 0, :empty_archive_parent)
+    |> Map.put(:stop_path, Path.expand(camera_path))
+  end
+
+  defp date_child_dirs(root, valid_name?) when is_function(valid_name?, 1) do
+    root
+    |> safe_ls()
+    |> Enum.sort()
+    |> Enum.flat_map(fn name ->
+      path = Path.join(root, name)
+
+      if valid_name?.(name) and RawFileIO.dir?(path) do
+        [{name, path}]
+      else
+        []
+      end
+    end)
+  end
+
+  defp empty_dir?(path) do
+    case RawFileIO.ls(path) do
+      {:ok, []} -> true
+      _other -> false
+    end
+  end
+
+  defp year_dir?(<<a, b, c, d>>), do: digits?([a, b, c, d])
+  defp year_dir?(_name), do: false
+
+  defp month_day_dir?(<<a, b>>), do: digits?([a, b])
+  defp month_day_dir?(_name), do: false
+
+  defp digits?(chars), do: Enum.all?(chars, &(&1 >= ?0 and &1 <= ?9))
 
   defp loose_preview_file_entries(root) do
     expanded_root = Path.expand(root)
@@ -395,6 +493,14 @@ defmodule SesameDvr.Archive.Orphans do
     case File.rm(path) do
       :ok -> :ok
       {:error, :enoent} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp remove_entry(%{entry_type: :directory, reason: :empty_archive_parent, path: path}) do
+    case RawFileIO.rmdir(path, io_lane: :delete_dir, io_volume: {:path, Path.expand(path)}) do
+      :ok -> :ok
+      {:error, reason} when reason in [:enoent, :enotdir, :enotempty] -> :ok
       {:error, reason} -> {:error, reason}
     end
   end
@@ -618,6 +724,7 @@ defmodule SesameDvr.Archive.Orphans do
       |> Kernel.++(
         Enum.flat_map(archive_roots, &loose_archive_file_entries_without_size(&1, active_names))
       )
+      |> Kernel.++(Enum.flat_map(archive_roots, &empty_archive_parent_entries(&1, active_names)))
 
     preview_entries =
       preview_root
@@ -834,6 +941,14 @@ defmodule SesameDvr.Archive.Orphans do
 
   defp skip_planner_delete_entry?(_entry), do: false
 
+  defp delete_queue_task(%{entry_type: :directory, reason: :empty_archive_parent} = entry) do
+    entry
+    |> delete_queue_task_base()
+    |> Map.put(:type, :empty_dir)
+    |> Map.put(:metric, :empty_archive_parent_dir)
+    |> maybe_put_delete_stop_path(Map.get(entry, :stop_path))
+  end
+
   defp delete_queue_task(%{entry_type: :directory} = entry) do
     entry
     |> delete_queue_task_base()
@@ -858,6 +973,11 @@ defmodule SesameDvr.Archive.Orphans do
       orphanName: Map.get(entry, :name)
     }
   end
+
+  defp maybe_put_delete_stop_path(task, stop_path) when is_binary(stop_path),
+    do: Map.put(task, :stop_path, stop_path)
+
+  defp maybe_put_delete_stop_path(task, _stop_path), do: task
 
   defp rejected_delete_path(%{path: path}) when is_binary(path), do: path
   defp rejected_delete_path(_task), do: nil
