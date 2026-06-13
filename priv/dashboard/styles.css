@@ -866,9 +866,115 @@ tr:last-child td {
   font-weight: 650;
 }
 
+.segment-lifecycle {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.segment-lifecycle-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.segment-lifecycle-graph {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(210px, 1fr));
+  gap: 12px;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.segment-lifecycle-card {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 12px;
+  box-shadow: var(--shadow);
+}
+
+.segment-lifecycle-card.needs-debug {
+  border-style: dashed;
+  background: #fffaf0;
+}
+
+.segment-lifecycle-card-head {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.segment-lifecycle-card h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.segment-lifecycle-card-head span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.segment-lifecycle-card dl {
+  display: grid;
+  grid-template-columns: minmax(86px, 0.46fr) minmax(0, 1fr);
+  gap: 5px 8px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.segment-lifecycle-card dt {
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.segment-lifecycle-card dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--text);
+  font-weight: 750;
+  overflow-wrap: anywhere;
+}
+
+.segment-lifecycle-edge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 38px;
+  border: 1px solid #ead7b3;
+  border-radius: 8px;
+  background: var(--gold-soft);
+  color: #8b6120;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 800;
+  text-align: center;
+}
+
 @media (max-width: 1240px) {
   .retention-diagnostics-grid {
     grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  }
+
+  .segment-lifecycle-graph {
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .segment-lifecycle-graph {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

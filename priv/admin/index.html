@@ -650,6 +650,7 @@
           <div class="dashboard-mode-tabs" role="tablist" aria-label="Режим Dashboard">
             <button class="dashboard-mode-tab is-active" type="button" data-dashboard-mode="charts">Графики</button>
             <button class="dashboard-mode-tab" type="button" data-dashboard-mode="current">Текущее состояние</button>
+            <button class="dashboard-mode-tab" type="button" data-dashboard-mode="lifecycle">Жизненный цикл сегмента</button>
           </div>
 
           <div class="dashboard-mode-panel is-active" id="dashboard-charts">
@@ -1491,6 +1492,18 @@
               <div id="beam-module-counts"></div>
             </section>
           </div>
+          </div>
+
+          <div class="dashboard-mode-panel" id="dashboard-lifecycle">
+            <section class="section">
+              <div class="section-head">
+                <div>
+                  <h2>Жизненный цикл сегмента</h2>
+                  <p class="section-note">Агрегированная карта пути сегмента от записи во временный файл до удаления и каскада индексов.</p>
+                </div>
+              </div>
+              <div class="segment-lifecycle" id="segment-lifecycle"></div>
+            </section>
           </div>
         </div>
       </section>

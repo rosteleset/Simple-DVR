@@ -83,7 +83,8 @@
     dashboardModeTabs: document.querySelectorAll("[data-dashboard-mode]"),
     dashboardPanels: {
       charts: document.getElementById("dashboard-charts"),
-      current: document.getElementById("dashboard-current")
+      current: document.getElementById("dashboard-current"),
+      lifecycle: document.getElementById("dashboard-lifecycle")
     },
     historyRangeTabs: document.querySelectorAll("[data-history-range]"),
     historyUpdatedAt: document.getElementById("history-updated-at"),
@@ -228,6 +229,7 @@
     rawFileIoErrorTable: document.getElementById("raw-file-io-error-table"),
     motionEventRangeStoreSummary: document.getElementById("motion-event-range-store-summary"),
     motionEventRangeStoreOperationTable: document.getElementById("motion-event-range-store-operation-table"),
+    segmentLifecycle: document.getElementById("segment-lifecycle"),
     ingestSummary: document.getElementById("ingest-summary"),
     ingestDetails: document.getElementById("ingest-details"),
     ingestTable: document.getElementById("ingest-table"),
@@ -1138,7 +1140,7 @@
     try {
       const requestOptions = controller ? { signal: controller.signal } : {};
 
-      if (state.dashboardMode === "current") {
+      if (state.dashboardMode === "current" || state.dashboardMode === "lifecycle") {
         await loadStatus(requestOptions);
       } else {
         await loadHistory(requestOptions);
@@ -1194,6 +1196,246 @@
       }
       renderTimelapseWorkflow(debugSnapshot);
     }
+    renderSegmentLifecycle(snapshot, debugSnapshot);
+  }
+
+  function renderSegmentLifecycle(snapshot, debugSnapshot = activeDebugSnapshot()) {
+    if (!els.segmentLifecycle) return;
+
+    const base = snapshot || {};
+    const source = debugSnapshot || base;
+    const retention = source.retention || base.retention || {};
+    const writeQueue = source.writeQueue || base.writeQueue || {};
+    const deleteQueue = retention.deleteQueue || {};
+    const indexQueue = retention.indexMutationQueue || {};
+    const cameraMaterializer = retention.cameraIndexMaterializer || {};
+    const volumeMaterializer = retention.volumeIndexMaterializer || {};
+    const catalogQueue = writeQueue.catalogQueue || {};
+    const nativeGateway = debugSnapshot ? debugSnapshot.nativeIoGateway || {} : debugSnapshotPlaceholder(snapshot);
+    const rawFileIO = debugSnapshot ? debugSnapshot.rawFileIO || {} : debugSnapshotPlaceholder(snapshot);
+    const ingest = source.ingestProfile || base.ingestProfile || state.latestIngestProfile || {};
+    const recordingStatusCache = retention.recordingStatusCache || {};
+    const caches = normalizedCacheStats(
+      source,
+      retention,
+      retention.catalogCache || {},
+      recordingStatusCache,
+      retention.timelapseSegmentsCache || {}
+    );
+    const hourIndexCache = caches.hourIndex || {};
+    const cameraIndexCache = caches.cameraIndex || {};
+    const cameraIndexCidx = source.cameraIndexCidx || {};
+
+    const cards = [
+      lifecycleCard("ingest", "FFmpegIngest", "producer", [
+        ["streams", formatCount(ingest.running || source.streamArchiveWriting || source.streamRuntimeOn)],
+        ["packets", formatOpsRate(ingest.packetsPerSecond)],
+        ["read", formatOpsRate(ingest.readCallsPerSecond)],
+        ["mux/write", formatMsPerSecond(ingest.muxWriteMsPerSecond || ingest.writePacketMsPerSecond)]
+      ]),
+      lifecycleCard("target", "ArchiveTargetBroker", "target/commit", [
+        ["mailbox", formatCount(writeQueue.targetMailboxPending)],
+        ["commit pending", formatCount(writeQueue.commitPending)],
+        ["target wait", formatMs(writeQueue.targetAvgWaitMs)],
+        ["flush active", formatCount(catalogQueue.activeFlushPending)]
+      ]),
+      lifecycleCard("native", "NativeIoGateway", "archive_write / commit", [
+        ["archive write", lifecycleGatewayClassText(nativeGateway, "archive_write")],
+        ["archive commit", lifecycleGatewayClassText(nativeGateway, "archive_commit")],
+        ["index write", lifecycleGatewayClassText(nativeGateway, "index_write")],
+        ["raw ops", lifecycleRawFileOpsText(rawFileIO)]
+      ], { debug: !debugSnapshot }),
+      lifecycleCard("archive-index", "ArchiveIndexQueue", "segment registrations", [
+        ["index queue", formatCount(writeQueue.indexQueuePending || writeQueue.indexPending)],
+        ["catalog backlog", `${formatCount(catalogQueue.queuedPending)} queued · ${formatCount(catalogQueue.activeFlushPending)} active`],
+        ["batch", formatCount(catalogQueue.maxCamerasPerFlush || catalogQueue.batchCameras)],
+        ["oldest", formatMs(catalogQueue.oldestAgeMs)]
+      ]),
+      lifecycleCard("hour-index", "HourIndex", ".hidx source of truth", [
+        ["retention IO", retentionArchiveIndexText(retention.archive || {})],
+        ["hidx", hourIndexHidxText(source.hourIndexHidx || {})]
+      ]),
+      lifecycleCard("hour-cache", "HourIndexCache", "full + delta", [
+        ["payload", lifecycleValue(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.payloadEntries, "entries")],
+        ["delta", lifecycleValue(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.deltaEntries, "entries")],
+        ["pending cameras", formatCount(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.pendingCameras)],
+        ["oldest", formatMs(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.oldestMs)]
+      ]),
+      lifecycleCard("camera-mat", "CameraIndexMaterializer", ".cidx materialization", [
+        ["queue", retentionCameraMaterializerText(cameraMaterializer)],
+        ["flush", retentionIndexFlushText(cameraMaterializer)],
+        ["phases", retentionCameraMaterializerPhaseText(cameraMaterializer)],
+        ["cidx", cameraIndexCidxText(source.cameraIndexCidx || {})]
+      ]),
+      lifecycleCard("camera-cache", "CameraIndexCache", "layout/index/volumeDelta", [
+        [
+          "layout",
+          cameraIndexLayoutCacheText(
+            cameraIndexCache.layout || {},
+            {},
+            cameraIndexCidx.layoutCache || {},
+            {},
+            source,
+            null
+          )
+        ],
+        [
+          "pending",
+          cameraIndexPendingMaterializationText(hourIndexCache.delta || {}, {}, cameraMaterializer, {}, source, null)
+        ],
+        ["index", cacheStatsText(cameraIndexCache.index || {}, {}, source, null)],
+        ["paths", cacheStatsText(cameraIndexCache.paths || {}, {}, source, null)],
+        ["volumeDelta", cacheStatsText(cameraIndexCache.volumeDelta || {}, {}, source, null)]
+      ]),
+      lifecycleCard("volume-mat", "VolumeIndexMaterializer", "volume index projection", [
+        ["queue", retentionVolumeMaterializerText(volumeMaterializer)],
+        ["flush", retentionIndexFlushText(volumeMaterializer)],
+        ["phases", retentionVolumeMaterializerPhaseText(volumeMaterializer)]
+      ]),
+      lifecycleCard("retention", "Retention Planner", "expired candidates", [
+        ["status", retention.status || retention.reason || "-"],
+        ["cursor", lifecycleCursorText(retention.archive || {})],
+        ["archive phase", formatMs(retention.archive && retention.archive.durationMs)],
+        ["work", retentionWorkText(retention.archive || {})]
+      ]),
+      lifecycleCard("index-mutation", "IndexMutationQueue", "HourIndex delete/tombstone", [
+        ["pending", formatCount(indexQueue.pending)],
+        ["flush last", formatMs(indexQueue.lastFlushMs)],
+        ["flush max", formatMs(indexQueue.maxFlushMs)],
+        ["failures", formatCount(indexQueue.failures)]
+      ]),
+      lifecycleCard("delete-queue", "DeleteQueue", "physical delete", [
+        ["pending", deleteQueuePendingSplitText(deleteQueue)],
+        ["active", `${formatCount(deleteQueue.activeTasks)} tasks · ${formatCount(deleteQueue.activeWorkers)} workers`],
+        ["throughput", deleteQueueThroughputText(deleteQueue)],
+        ["head", lifecycleDeleteHeadText(deleteQueue)]
+      ]),
+      lifecycleCard("status-cache", "RecordingStatusCache", "player/API ranges", [
+        ["cache", recordingStatusCacheText(recordingStatusCache)],
+        ["entries", lifecycleCacheEntries(caches.recordingStatus || recordingStatusCache)],
+        ["hit rate", lifecycleCacheHitRate(recordingStatusCache)]
+      ])
+    ];
+
+    const graph = document.createElement("div");
+    graph.className = "segment-lifecycle-graph";
+    cards.forEach((card, index) => {
+      graph.appendChild(card);
+      if (index < cards.length - 1) {
+        graph.appendChild(lifecycleEdge(lifecycleEdgeLabel(index)));
+      }
+    });
+
+    const note = document.createElement("p");
+    note.className = "segment-lifecycle-note";
+    note.textContent = debugSnapshot
+      ? "Показаны данные из последнего debug snapshot и текущего status. Это агрегированный lifecycle без segment_id trace."
+      : "Показаны дешёвые status-метрики. Для NativeIo/RawFileIO/Retention деталей нажмите «Обновить debug snapshot» в блоке Debug diagnostics.";
+
+    els.segmentLifecycle.replaceChildren(note, graph);
+  }
+
+  function lifecycleCard(kind, title, subtitle, rows, options = {}) {
+    const card = document.createElement("article");
+    card.className = `segment-lifecycle-card is-${kind}`;
+    if (options.debug) card.classList.add("needs-debug");
+
+    const head = document.createElement("div");
+    head.className = "segment-lifecycle-card-head";
+    const titleEl = document.createElement("h3");
+    titleEl.textContent = title;
+    const subtitleEl = document.createElement("span");
+    subtitleEl.textContent = subtitle;
+    head.append(titleEl, subtitleEl);
+    card.appendChild(head);
+
+    const dl = document.createElement("dl");
+    rows.forEach(([label, value]) => {
+      const dt = document.createElement("dt");
+      dt.textContent = label;
+      const dd = document.createElement("dd");
+      dd.textContent = value == null || value === "" ? "-" : String(value);
+      dl.append(dt, dd);
+    });
+    card.appendChild(dl);
+    return card;
+  }
+
+  function lifecycleEdge(label) {
+    const edge = document.createElement("div");
+    edge.className = "segment-lifecycle-edge";
+    edge.textContent = label;
+    return edge;
+  }
+
+  function lifecycleEdgeLabel(index) {
+    return [
+      "target",
+      "tmp write",
+      "rename",
+      "register",
+      "upsert",
+      "delta",
+      "patch",
+      "volume delta",
+      "project",
+      "select expired",
+      "mutate",
+      "delete",
+      "read ranges"
+    ][index] || "next";
+  }
+
+  function lifecycleGatewayClassText(snapshot, className) {
+    if (!snapshot || snapshot.status === "disabled") return "debug disabled";
+    if (snapshot.status === "not_loaded") return "not loaded";
+    const rows = Array.isArray(snapshot.classes) ? snapshot.classes : [];
+    const row = rows.find((item) => item && (item.class === className || item.className === className));
+    if (!row) return "-";
+    return `${formatCount(row.active)} active · ${formatCount(row.queued)} queued · held ${formatMsPerSecond(row.heldMsPerSecond)}`;
+  }
+
+  function lifecycleRawFileOpsText(snapshot) {
+    if (!snapshot || snapshot.status === "disabled") return "debug disabled";
+    if (snapshot.status === "not_loaded") return "not loaded";
+    const totals = snapshot.totals || {};
+    return `${formatOpsRate(totals.callsPerSecond)} · ${formatMsPerSecond(totals.wallMsPerSecond)}`;
+  }
+
+  function lifecycleValue(value, suffix) {
+    const count = formatCount(value);
+    return count === "-" || !suffix ? count : `${count} ${suffix}`;
+  }
+
+  function lifecycleCacheEntries(cache) {
+    if (!cache || typeof cache !== "object") return "-";
+    return lifecycleValue(cache.entries ?? cache.size ?? cache.count ?? cache.pending, "entries");
+  }
+
+  function lifecycleCacheHitRate(cache) {
+    if (!cache || typeof cache !== "object") return "-";
+    if (cache.hitRate != null) return formatPercent(cache.hitRate);
+    if (cache.hitRatePercent != null) return formatPercent(cache.hitRatePercent);
+    const hits = numberOrZero(cache.hits);
+    const misses = numberOrZero(cache.misses);
+    const total = hits + misses;
+    return total > 0 ? formatPercent((hits / total) * 100) : "-";
+  }
+
+  function lifecycleCursorText(archive) {
+    if (!archive || typeof archive !== "object") return "-";
+    const from = archive.cursorFrom ?? archive.cursorStart ?? archive.cursor;
+    const to = archive.cursorTo ?? archive.cursorEnd;
+    const total = archive.cameraCount ?? archive.totalCameras;
+    if (from == null && to == null && total == null) return "-";
+    return `${formatCount(from)} -> ${formatCount(to)} / ${formatCount(total)}`;
+  }
+
+  function lifecycleDeleteHeadText(deleteQueue) {
+    const breakdown = deleteQueue && deleteQueue.volumeBreakdown;
+    if (!Array.isArray(breakdown) || breakdown.length === 0) return "-";
+    const row = breakdown.find((item) => numberOrZero(item.queuedFiles) + numberOrZero(item.queuedDirs) > 0) || breakdown[0];
+    return `${row.volumeId || "-"} · ${row.headType || row.blockedReason || "-"}`;
   }
 
   function renderHistory(data) {
