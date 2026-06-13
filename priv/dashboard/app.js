@@ -1,7 +1,11 @@
 (() => {
   const MANAGEMENT_TOKEN_KEY = "sesame-dvr-token";
+  // Keep the auto-polled snapshot cheap. NativeIO/RawFileIO/Retention WAL
+  // diagnostics are intentionally fetched only by the manual debug snapshot.
   const STATUS_SNAPSHOT_URL =
-    "/api/system/status?noOsProcesses=true&cacheTtlMs=10000&writeQueueDetails=false&networkTuning=false&debugDiagnostics=true&retentionWalDebug=true&retentionDetails=true";
+    "/api/system/status?noOsProcesses=true&cacheTtlMs=10000&writeQueueDetails=false&networkTuning=false";
+  const DEBUG_STATUS_SNAPSHOT_URL =
+    "/api/system/status?noOsProcesses=true&cacheTtlMs=0&writeQueueDetails=false&networkTuning=false&debugDiagnostics=true&retentionWalDebug=true&retentionDetails=true";
   const HISTORY_MAX_POINTS_BY_RANGE = {
     "1h": 360,
     "6h": 720,
@@ -33,6 +37,11 @@
     storageLoadedAt: 0,
     latestStatus: null,
     latestStatusError: null,
+    debugSnapshot: null,
+    previousDebugSnapshot: null,
+    debugSnapshotLoading: false,
+    debugSnapshotError: null,
+    debugSnapshotLoadedAt: 0,
     historyStatusLoading: false,
     archiveStorageMap: null,
     archiveStorageMapLoading: false,
@@ -57,6 +66,9 @@
     updatedAt: document.getElementById("updated-at"),
     refreshInterval: document.getElementById("refresh-interval"),
     refreshNow: document.getElementById("refresh-now"),
+    debugSnapshotPanel: document.getElementById("debug-snapshot-panel"),
+    debugSnapshotStatus: document.getElementById("debug-snapshot-status"),
+    debugSnapshotRefresh: document.getElementById("debug-snapshot-refresh"),
     dashboardModeTabs: document.querySelectorAll("[data-dashboard-mode]"),
     dashboardPanels: {
       charts: document.getElementById("dashboard-charts"),
@@ -338,6 +350,46 @@
     els.updatedAt.textContent = formatDateTime(snapshot.collectedAt);
   }
 
+  async function loadDebugSnapshot(options = {}) {
+    if (state.debugSnapshotLoading) return;
+
+    const baseSnapshot = state.latestStatus;
+    if (!debugDiagnosticsAvailable(baseSnapshot)) {
+      renderDebugSnapshotPanel(baseSnapshot);
+      return;
+    }
+
+    state.debugSnapshotLoading = true;
+    state.debugSnapshotError = null;
+    renderDebugSnapshotPanel(baseSnapshot);
+
+    try {
+      const snapshot = await api(DEBUG_STATUS_SNAPSHOT_URL, options);
+      if (options.signal && options.signal.aborted) return;
+
+      state.previousDebugSnapshot = state.debugSnapshot;
+      state.debugSnapshot = debugDiagnosticsSnapshotIncluded(snapshot) ? snapshot : null;
+      state.debugSnapshotLoadedAt = state.debugSnapshot ? Date.now() : 0;
+      state.debugSnapshotError = null;
+
+      applyUiFeatures(baseSnapshot || snapshot);
+      if (state.dashboardMode === "charts" && state.history) {
+        renderHistory(state.history);
+      } else if (state.latestStatus) {
+        render(state.latestStatus, state.previous);
+      } else {
+        render(snapshot, null);
+      }
+    } catch (error) {
+      if (error && error.name === "AbortError") return;
+      state.debugSnapshotError = error.message || String(error);
+      applyUiFeatures(baseSnapshot);
+    } finally {
+      state.debugSnapshotLoading = false;
+      renderDebugSnapshotPanel(baseSnapshot || state.latestStatus || state.debugSnapshot);
+    }
+  }
+
   async function loadIngestProfile(options = {}) {
     if (!shouldLoadIngestProfile(state.latestStatus) || state.ingestProfileLoading) return;
 
@@ -405,7 +457,7 @@
     state.storage = storageResponse && storageResponse.storage;
     state.history = data;
     renderHistory(data);
-    if (!debugDiagnosticsEnabled(state.latestStatus)) {
+    if (!debugDiagnosticsAvailable(state.latestStatus)) {
       state.beamBreakdown = null;
     }
     renderBeamBreakdownNote();
@@ -775,11 +827,20 @@
   }
 
   function debugDiagnosticsEnabled(snapshot = state.latestStatus) {
+    return debugDiagnosticsSnapshotIncluded(snapshot);
+  }
+
+  function debugDiagnosticsSnapshotIncluded(snapshot) {
+    const features = systemFeatures(snapshot);
+    return features.debugDiagnosticsIncluded === true || features.retentionWalDebug === true;
+  }
+
+  function debugDiagnosticsAvailable(snapshot = state.latestStatus) {
     const features = systemFeatures(snapshot);
     return (
-      features.debugDiagnosticsIncluded === true ||
-      features.retentionWalDebug === true ||
-      (features.debugDiagnostics === true && features.debugDiagnosticsIncluded !== false)
+      features.debugDiagnostics === true ||
+      debugDiagnosticsSnapshotIncluded(snapshot) ||
+      debugDiagnosticsSnapshotIncluded(state.debugSnapshot)
     );
   }
 
@@ -787,14 +848,106 @@
     return systemFeatures(snapshot).retentionWalDebug === true;
   }
 
-  function applyUiFeatures(snapshot) {
+  function activeDebugSnapshot() {
+    return debugDiagnosticsSnapshotIncluded(state.debugSnapshot) ? state.debugSnapshot : null;
+  }
+
+  function debugSnapshotPlaceholder(snapshot = state.latestStatus) {
+    if (debugDiagnosticsAvailable(snapshot)) {
+      return { status: "not_loaded" };
+    }
+    return { status: "disabled" };
+  }
+
+  function clearDebugSnapshotIfDisabled(snapshot) {
     const features = systemFeatures(snapshot);
-    const debugVisible = debugDiagnosticsEnabled(snapshot);
-    const retentionWalVisible = features.retentionWalDebug === true;
+    const hasDebugFeatureInfo =
+      features.debugDiagnostics != null ||
+      features.debugDiagnosticsIncluded != null ||
+      features.retentionWalDebug != null;
+
+    if (!hasDebugFeatureInfo || debugDiagnosticsAvailable(snapshot)) return;
+
+    state.debugSnapshot = null;
+    state.previousDebugSnapshot = null;
+    state.debugSnapshotError = null;
+    state.debugSnapshotLoadedAt = 0;
+  }
+
+  function renderDebugSnapshotPanel(snapshot = state.latestStatus) {
+    if (!els.debugSnapshotPanel) return;
+
+    const hasStatus = Boolean(snapshot || state.latestStatus || state.debugSnapshot || state.debugSnapshotError);
+    const available = debugDiagnosticsAvailable(snapshot);
+    const loaded = debugDiagnosticsSnapshotIncluded(state.debugSnapshot);
+    els.debugSnapshotPanel.hidden = !hasStatus;
+
+    if (els.debugSnapshotRefresh) {
+      els.debugSnapshotRefresh.disabled = state.debugSnapshotLoading || !available;
+      els.debugSnapshotRefresh.textContent = state.debugSnapshotLoading
+        ? tr("debugSnapshotLoadingButton", "Загрузка...")
+        : loaded
+          ? tr("debugSnapshotRefreshAgain", "Обновить снова")
+          : tr("debugSnapshotRefresh", "Обновить debug snapshot");
+    }
+
+    if (!els.debugSnapshotStatus) return;
+
+    if (state.debugSnapshotLoading) {
+      setText(
+        els.debugSnapshotStatus,
+        tr("debugSnapshotLoading", "Debug diagnostics включён · debug snapshot загружается...")
+      );
+      return;
+    }
+
+    if (state.debugSnapshotError) {
+      setText(
+        els.debugSnapshotStatus,
+        tr("debugSnapshotError", "Debug diagnostics включён · ошибка: {error}", {
+          error: state.debugSnapshotError
+        })
+      );
+      return;
+    }
+
+    if (loaded) {
+      const updatedAt =
+        (state.debugSnapshot && state.debugSnapshot.collectedAt) ||
+        (state.debugSnapshotLoadedAt ? new Date(state.debugSnapshotLoadedAt).toISOString() : null);
+      setText(
+        els.debugSnapshotStatus,
+        tr("debugSnapshotLoaded", "Debug diagnostics включён · обновлено {time}", {
+          time: updatedAt ? formatDateTime(updatedAt) : "-"
+        })
+      );
+      return;
+    }
+
+    if (available) {
+      setText(
+        els.debugSnapshotStatus,
+        tr("debugSnapshotNotLoaded", "Debug diagnostics включён · debug snapshot не загружен")
+      );
+      return;
+    }
+
+    setText(els.debugSnapshotStatus, tr("debugSnapshotDisabled", "debug disabled"));
+  }
+
+  function applyUiFeatures(snapshot) {
+    clearDebugSnapshotIfDisabled(snapshot);
+    const features = systemFeatures(snapshot);
+    const loadedDebugSnapshot = activeDebugSnapshot();
+    const debugVisible = Boolean(loadedDebugSnapshot || debugDiagnosticsEnabled(snapshot));
+    const retentionWalVisible = Boolean(loadedDebugSnapshot && retentionWalDebugEnabled(loadedDebugSnapshot));
     window.SesameDvrSystemFeatures = Object.assign({}, window.SesameDvrSystemFeatures || {}, features, {
       debugDiagnostics: debugVisible,
+      debugDiagnosticsAvailable: debugDiagnosticsAvailable(snapshot),
       retentionWalDebug: retentionWalVisible
     });
+
+    renderDebugSnapshotPanel(snapshot);
 
     els.debugDiagnosticsSections.forEach((section) => {
       section.hidden = !debugVisible;
@@ -843,7 +996,7 @@
   }
 
   async function loadBeamBreakdown() {
-    if (!debugDiagnosticsEnabled(state.latestStatus)) {
+    if (!debugDiagnosticsAvailable(state.latestStatus)) {
       state.beamBreakdown = null;
       renderBeamBreakdownNote();
       return;
@@ -901,6 +1054,10 @@
   }
 
   function render(snapshot, previous) {
+    const debugSnapshot = activeDebugSnapshot();
+    const previousDebugSnapshot = debugSnapshot ? state.previousDebugSnapshot : null;
+    const debugElapsedSeconds = debugSnapshot ? elapsedSeconds(debugSnapshot, previousDebugSnapshot) : 0;
+
     renderHost(snapshot.host || {});
     renderHardware(snapshot.hardware || {});
     renderCpu(
@@ -914,19 +1071,26 @@
     renderProcesses(snapshot.processes || {}, snapshot.cpu || {}, previous);
     renderStorage(snapshot.storage || {});
     renderDiskIoScheduler(snapshot.diskIoScheduler || {});
-    renderNativeIoGateway(snapshot.nativeIoGateway || {}, previous && previous.nativeIoGateway, elapsedSeconds(snapshot, previous));
-    renderRawFileIO(snapshot.rawFileIO || {});
+    renderNativeIoGateway(
+      debugSnapshot ? debugSnapshot.nativeIoGateway || {} : debugSnapshotPlaceholder(snapshot),
+      previousDebugSnapshot && previousDebugSnapshot.nativeIoGateway,
+      debugElapsedSeconds
+    );
+    renderRawFileIO(debugSnapshot ? debugSnapshot.rawFileIO || {} : debugSnapshotPlaceholder(snapshot));
     renderMotionEventRangeStore(snapshot.motionEventRangeStore);
-    const ingestProfile = els.ingestDetails && els.ingestDetails.open ? snapshot.ingestProfile || state.latestIngestProfile : null;
+    const ingestProfile =
+      els.ingestDetails && els.ingestDetails.open
+        ? (debugSnapshot && debugSnapshot.ingestProfile) || snapshot.ingestProfile || state.latestIngestProfile
+        : null;
     if (ingestProfile) {
       renderIngestProfile(ingestProfile);
     }
     renderNetwork(snapshot.network || {}, snapshot, previous);
     renderDisks(snapshot.disks || [], snapshot.archiveOrphans || null, snapshot.storage || state.storage || {});
     renderBeam(snapshot);
-    if (retentionWalDebugEnabled(snapshot)) {
-      renderRetentionDiagnostics(snapshot, null, previous);
-      renderTimelapseWorkflow(snapshot);
+    if (debugSnapshot && retentionWalDebugEnabled(debugSnapshot)) {
+      renderRetentionDiagnostics(debugSnapshot, null, previousDebugSnapshot);
+      renderTimelapseWorkflow(debugSnapshot);
     }
   }
 
@@ -1172,9 +1336,10 @@
 
     syncFullscreenChart();
     renderBeamBreakdownNote();
-    if (retentionWalDebugEnabled(state.latestStatus)) {
-      renderRetentionDiagnostics(state.latestStatus, latest);
-      renderTimelapseWorkflow(state.latestStatus);
+    const debugSnapshot = activeDebugSnapshot();
+    if (debugSnapshot && retentionWalDebugEnabled(debugSnapshot)) {
+      renderRetentionDiagnostics(debugSnapshot, latest, state.previousDebugSnapshot);
+      renderTimelapseWorkflow(debugSnapshot);
     }
   }
 
@@ -1373,10 +1538,21 @@
   function renderNativeIoGateway(gateway, previous, elapsedSecondsValue) {
     if (!els.nativeIoGatewaySummary && !els.nativeIoGatewayClassTable) return;
 
+    if (!gateway || gateway.status === "not_loaded") {
+      if (els.nativeIoGatewaySummary) {
+        renderMetricGrid(els.nativeIoGatewaySummary, [
+          { label: "Status", value: "not loaded", detail: "click debug snapshot to inspect gateway" }
+        ]);
+      }
+      renderNativeIoGatewayRows(els.nativeIoGatewayClassTable, []);
+      renderNativeIoGatewayVolumeRows(els.nativeIoGatewayVolumeTable, []);
+      return;
+    }
+
     if (!gateway || gateway.status === "disabled") {
       if (els.nativeIoGatewaySummary) {
         renderMetricGrid(els.nativeIoGatewaySummary, [
-          { label: "Status", value: "disabled", detail: "enable debug diagnostics to inspect gateway" }
+          { label: "Status", value: "debug disabled", detail: "enable debug diagnostics to inspect gateway" }
         ]);
       }
       renderNativeIoGatewayRows(els.nativeIoGatewayClassTable, []);
@@ -1744,10 +1920,21 @@
   function renderRawFileIO(snapshot) {
     if (!els.rawFileIoSummary && !els.rawFileIoOperationTable && !els.rawFileIoErrorTable) return;
 
+    if (!snapshot || snapshot.status === "not_loaded") {
+      if (els.rawFileIoSummary) {
+        renderMetricGrid(els.rawFileIoSummary, [
+          { label: "Status", value: "not loaded", detail: "click debug snapshot to inspect RawFileIO" }
+        ]);
+      }
+      renderRawFileIORows([]);
+      renderRawFileIOErrorRows([]);
+      return;
+    }
+
     if (!snapshot || snapshot.status === "disabled") {
       if (els.rawFileIoSummary) {
         renderMetricGrid(els.rawFileIoSummary, [
-          { label: "Status", value: "disabled", detail: "enable debug diagnostics to inspect RawFileIO" }
+          { label: "Status", value: "debug disabled", detail: "enable debug diagnostics to inspect RawFileIO" }
         ]);
       }
       renderRawFileIORows([]);
@@ -3518,7 +3705,7 @@
     if (!els.historyBeamBreakdownNote) return;
     if (els.historyBeamBreakdownRefresh) {
       els.historyBeamBreakdownRefresh.disabled =
-        state.beamBreakdownLoading || !debugDiagnosticsEnabled(state.latestStatus);
+        state.beamBreakdownLoading || !debugDiagnosticsAvailable(state.latestStatus);
     }
 
     if (message) {
@@ -7561,6 +7748,9 @@
     if (els.historyBeamBreakdownRefresh) {
       els.historyBeamBreakdownRefresh.addEventListener("click", () => guarded(loadBeamBreakdown));
     }
+    if (els.debugSnapshotRefresh) {
+      els.debugSnapshotRefresh.addEventListener("click", () => guarded(loadDebugSnapshot));
+    }
     if (els.ingestDetails) {
       els.ingestDetails.addEventListener("toggle", () => {
         if (els.ingestDetails.open) guarded(() => loadIngestProfile());
@@ -7602,6 +7792,7 @@
     if (els.historyBeamBreakdownRefresh) {
       els.historyBeamBreakdownRefresh.textContent = tr("beamProfileRefresh", "BEAM profile");
     }
+    renderDebugSnapshotPanel(state.latestStatus);
     if (state.history) renderHistory(state.history);
     if (state.archiveStorageMap) renderArchiveStorageMap(state.archiveStorageMap);
     if (state.previous) render(state.previous, null);
@@ -7613,6 +7804,7 @@
   if (els.historyBeamBreakdownRefresh) {
     els.historyBeamBreakdownRefresh.textContent = tr("beamProfileRefresh", "BEAM profile");
   }
+  renderDebugSnapshotPanel(state.latestStatus);
   if (dashboardVisible()) guarded(loadDashboard);
   restartTimer();
 })();

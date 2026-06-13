@@ -171,6 +171,28 @@ label {
   overflow-wrap: anywhere;
 }
 
+.debug-snapshot-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fbfcfd;
+  box-shadow: var(--shadow);
+  padding: 12px 14px;
+}
+
+.debug-snapshot-panel[hidden] {
+  display: none;
+}
+
+.debug-snapshot-panel strong {
+  display: block;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
 .eyebrow {
   display: block;
   color: var(--muted);
@@ -1605,6 +1627,11 @@ button.square-icon-btn:disabled {
   }
 
   .status-strip {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .debug-snapshot-panel {
     align-items: stretch;
     flex-direction: column;
   }
