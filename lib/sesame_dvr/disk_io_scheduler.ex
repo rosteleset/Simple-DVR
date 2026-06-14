@@ -578,12 +578,12 @@ defmodule SesameDvr.DiskIoScheduler do
   end
 
   defp grant_waiters(state) do
-    case next_grantable_waiter(state) do
-      nil ->
+    case pop_next_grantable_waiter(state) do
+      {nil, _waiters} ->
         state
 
-      waiter ->
-        state = %{state | waiters: reject_waiter(state.waiters, waiter.request_ref)}
+      {waiter, waiters} ->
+        state = %{state | waiters: waiters}
         {reply, state} = grant_waiter(state, waiter)
         GenServer.reply(waiter.from, reply)
         grant_waiters(state)
@@ -623,13 +623,47 @@ defmodule SesameDvr.DiskIoScheduler do
     end)
   end
 
-  defp next_grantable_waiter(%{waiters: []}), do: nil
+  defp pop_next_grantable_waiter(%{waiters: []}), do: {nil, []}
 
-  defp next_grantable_waiter(state) do
-    state.waiters
-    |> Enum.filter(&grantable?(state, &1))
-    |> Enum.sort_by(&weighted_waiter_sort_key(state, &1))
-    |> List.first()
+  defp pop_next_grantable_waiter(state) do
+    # This path runs once per grant/release while index/delete pressure is high.
+    # Keep the weighted-fairness semantics from weighted_waiter_sort_key/2, but
+    # avoid building a grantable list and sorting it for every permit.
+    {best, _best_key, rev_before_best, rev_after_best} =
+      Enum.reduce(state.waiters, {nil, nil, [], []}, fn waiter,
+                                                        {best, best_key, rev_before_best,
+                                                         rev_after_best} ->
+        if grantable?(state, waiter) do
+          key = weighted_waiter_sort_key(state, waiter)
+
+          cond do
+            is_nil(best) ->
+              {waiter, key, rev_before_best, rev_after_best}
+
+            key < best_key ->
+              # The previous best is now just another waiter before the new
+              # winner. Move the already-scanned suffix back in front of it so
+              # the remaining waiters keep their original queue order.
+              {waiter, key, rev_after_best ++ [best | rev_before_best], []}
+
+            true ->
+              {best, best_key, rev_before_best, [waiter | rev_after_best]}
+          end
+        else
+          case best do
+            nil -> {best, best_key, [waiter | rev_before_best], rev_after_best}
+            _best -> {best, best_key, rev_before_best, [waiter | rev_after_best]}
+          end
+        end
+      end)
+
+    remaining_waiters =
+      case best do
+        nil -> Enum.reverse(rev_before_best)
+        _best -> Enum.reverse(rev_before_best, Enum.reverse(rev_after_best))
+      end
+
+    {best, remaining_waiters}
   end
 
   defp weighted_waiter_sort_key(state, waiter) do
@@ -733,9 +767,6 @@ defmodule SesameDvr.DiskIoScheduler do
     {_removed, waiters} = pop_waiters(state.waiters, &(&1.monitor_ref == monitor_ref))
     %{state | waiters: waiters}
   end
-
-  defp reject_waiter(waiters, request_ref),
-    do: Enum.reject(waiters, &(&1.request_ref == request_ref))
 
   defp pop_waiters(waiters, fun) do
     Enum.split_with(waiters, fun)
