@@ -6,7 +6,9 @@ defmodule SesameDvr.SystemMetricsHistory do
   require Logger
 
   alias SesameDvr.IngestProfiler
+  alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.RawFileIO
+  alias SesameDvr.Storage.VolumeIndexMaterializer
   alias SesameDvr.SystemMetrics
 
   @proc_root "/proc"
@@ -1409,6 +1411,7 @@ defmodule SesameDvr.SystemMetricsHistory do
         include_network_tuning: false
       )
       |> maybe_put_ingest_profile()
+      |> maybe_put_materialization_lag_stats()
 
     ingest_native_thread_cpu_sample = ingest_native_thread_cpu_sample(snapshot)
     snapshot = Map.put(snapshot, :ingestNativeThreadCpuSample, ingest_native_thread_cpu_sample)
@@ -1436,6 +1439,42 @@ defmodule SesameDvr.SystemMetricsHistory do
     kind, reason ->
       Logger.warning("System metrics history sample failed: #{inspect({kind, reason})}")
       state
+  end
+
+  defp maybe_put_materialization_lag_stats(snapshot) do
+    retention = map_value(snapshot, :retention)
+
+    if map_value(retention, :cameraIndexMaterializer) &&
+         map_value(retention, :volumeIndexMaterializer) do
+      snapshot
+    else
+      # Regular history sampling intentionally keeps the full Retention/WAL
+      # snapshot disabled; enabling it here would make every chart sample pay
+      # for heavy retention diagnostics. The lag chart only needs cached ETS
+      # stats from the autonomous materializers, so enrich the lightweight
+      # snapshot with those narrow stats directly.
+      retention =
+        retention
+        |> ensure_map()
+        |> put_if_missing(
+          :cameraIndexMaterializer,
+          safe_materializer_stats(CameraIndexMaterializer)
+        )
+        |> put_if_missing(
+          :volumeIndexMaterializer,
+          safe_materializer_stats(VolumeIndexMaterializer)
+        )
+
+      Map.put(snapshot, :retention, retention)
+    end
+  end
+
+  defp safe_materializer_stats(module) do
+    module.stats(50)
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
   end
 
   defp persist_sample(state, sample) do
@@ -2841,6 +2880,17 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp map_list(_map, _key), do: []
+
+  defp ensure_map(map) when is_map(map), do: map
+  defp ensure_map(_value), do: %{}
+
+  defp put_if_missing(map, key, value) when is_map(map) do
+    if map_value(map, key) do
+      map
+    else
+      Map.put(map, key, value)
+    end
+  end
 
   defp map_value(nil, _key), do: nil
 

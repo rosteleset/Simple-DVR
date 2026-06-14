@@ -982,6 +982,10 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
         hourIndexHidxAppendCommitOpsPerSecond: 4.0,
         hourIndexHidxAppendOpsPerSecond: 3.0,
         cameraIndexCidxPatchOpsPerSecond: 5.0,
+        indexMaterializationLagTotalMs: 6_000,
+        indexMaterializationLagHourMs: 1_000,
+        indexMaterializationLagCameraMs: 2_000,
+        indexMaterializationLagVolumeMs: 3_000,
         storageTotalBytes: 123
       }
     ]
@@ -1032,5 +1036,18 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample["hourIndexHidxAppendCommitOpsPerSecond"] == 4.0
     assert sample["hourIndexHidxAppendOpsPerSecond"] == 3.0
     assert sample["cameraIndexCidxPatchOpsPerSecond"] == 5.0
+
+    decoded =
+      "1h"
+      |> SystemMetricsHistory.history_json(max_points: 120, groups: ["materialization_lag"])
+      |> Jason.decode!()
+
+    sample = List.first(decoded["samples"])
+
+    assert sample["indexMaterializationLagTotalMs"] == 6_000
+    assert sample["indexMaterializationLagHourMs"] == 1_000
+    assert sample["indexMaterializationLagCameraMs"] == 2_000
+    assert sample["indexMaterializationLagVolumeMs"] == 3_000
+    refute Map.has_key?(sample, "cpuPercent")
   end
 end
