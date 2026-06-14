@@ -8,6 +8,7 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.FallbackJournal
+  alias SesameDvr.Retention.Cleaner
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
@@ -486,7 +487,13 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
 
     with :ok <- cache_latest_hour_states(volume, mutation.upserts, hour_opts),
          :ok <-
-           cache_deleted_hour_states(volume, mutation.camera, mutation.delete_hours, hour_opts) do
+           cache_deleted_hour_states(volume, mutation.camera, mutation.delete_hours, hour_opts),
+         :ok <-
+           cache_retention_catalog_deleted_hours(
+             volume,
+             mutation.camera,
+             mutation.delete_hours
+           ) do
       {:ok,
        %{
          applied_mutations: 1,
@@ -585,6 +592,12 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   end
 
   defp cache_deleted_hour_states(_volume, _camera, _hour_keys, _opts), do: :ok
+
+  defp cache_retention_catalog_deleted_hours(%Volume{} = volume, camera, hour_keys) do
+    Cleaner.record_retention_catalog_deleted_hours(volume, camera, hour_keys)
+  end
+
+  defp cache_retention_catalog_deleted_hours(_volume, _camera, _hour_keys), do: :ok
 
   defp cache_update_opts(opts, %{skip_volume_index?: true}),
     do: Keyword.put(opts, :skip_volume_index, true)

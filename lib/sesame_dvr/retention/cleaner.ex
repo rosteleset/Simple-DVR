@@ -4,6 +4,7 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.RetentionDuration
+  alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.StorageLayout
@@ -1724,6 +1725,51 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_catalog_handle(key, volume, camera_ttl_ms) do
     %{cache_key: key, volume: volume, camera_cache_ttl_ms: camera_ttl_ms}
+  end
+
+  def record_retention_catalog_deleted_hours(%Volume{} = volume, camera_name, hour_keys)
+      when is_binary(camera_name) do
+    hour_key_list =
+      hour_keys
+      |> normalize_retention_catalog_hour_keys()
+      |> Enum.filter(&is_binary/1)
+
+    if hour_key_list == [] do
+      :ok
+    else
+      case :ets.whereis(@retention_catalog_cache_table) do
+        :undefined ->
+          :ok
+
+        table ->
+          key = retention_catalog_change_key(volume)
+          now_ms = System.monotonic_time(:millisecond)
+          camera_ttl_ms = retention_catalog_camera_cache_ttl_ms()
+
+          if retention_catalog_cache_active?(table, key) do
+            apply_retention_catalog_cache_deletes(
+              table,
+              key,
+              %{camera_name => MapSet.new(hour_key_list)},
+              now_ms,
+              camera_ttl_ms
+            )
+
+            :ets.insert(table, {retention_catalog_meta_key(key), now_ms})
+          end
+
+          :ok
+      end
+    end
+  end
+
+  def record_retention_catalog_deleted_hours(_volume, _camera_name, _hour_keys), do: :ok
+
+  defp retention_catalog_cache_active?(table, key) do
+    case :ets.lookup(table, retention_catalog_meta_key(key)) do
+      [{_meta_key, _cached_at_ms}] -> true
+      _other -> retention_catalog_has_camera_worksets?(table, key)
+    end
   end
 
   defp retention_catalog_meta_key(key), do: {:meta, key}

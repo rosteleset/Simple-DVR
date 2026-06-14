@@ -420,7 +420,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert %{deleted_files: 1, deleted_segments: 1, changed_hours: 1} = report
     assert File.exists?(expired)
     assert File.exists?(retained)
-    assert %{deletedBytes: 0} = DiskFlowMetrics.counters()
+    assert %{deletedBytes: 0, retentionLogicalDeletedBytes: 16} = DiskFlowMetrics.counters()
 
     extra_retained_at = ~U[2026-04-27 09:31:04Z]
     extra_retained = write_archive_fmp4_segment(segments_root, camera.name, extra_retained_at)
@@ -496,7 +496,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(expired)
     assert File.exists?(retained)
     assert File.exists?(extra_retained)
-    assert %{deletedBytes: 16} = DiskFlowMetrics.counters()
+    assert %{deletedBytes: 16, retentionLogicalDeletedBytes: 16} = DiskFlowMetrics.counters()
   end
 
   test "camera index materializer uses cached HourIndex summaries", %{dvr_root: dvr_root} do
@@ -1129,6 +1129,71 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert second_stats.estimatedSavedMsTotal >= 0
   end
 
+  test "delete feedback removes expired hour from retention camera workset", %{
+    dvr_root: dvr_root
+  } do
+    old_catalog_ttl = Application.get_env(:sesame_dvr, :retention_catalog_cache_ttl_ms)
+    old_camera_ttl = Application.get_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms)
+
+    Application.put_env(:sesame_dvr, :retention_catalog_cache_ttl_ms, 300_000)
+    Application.put_env(:sesame_dvr, :retention_catalog_camera_cache_ttl_ms, 300_000)
+
+    on_exit(fn ->
+      restore_app_env(:retention_catalog_cache_ttl_ms, old_catalog_ttl)
+      restore_app_env(:retention_catalog_camera_cache_ttl_ms, old_camera_ttl)
+    end)
+
+    volume = %Volume{
+      id: "archive-cache-delete-feedback",
+      root: Path.join(dvr_root, "volume-cache-delete-feedback")
+    }
+
+    camera = %Camera{
+      name: "cam-cache-delete-feedback",
+      source: "rtsp://example.invalid/stream",
+      retention_days: "180m"
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    _expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:29:00Z])
+
+    _retained =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:31:00Z])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    _first =
+      cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async
+      )
+
+    assert retention_catalog_camera_workset_hours(volume, camera.name) == ["2026/04/27/09"]
+
+    assert :ok =
+             Cleaner.record_retention_catalog_deleted_hours(volume, camera.name, [
+               "2026/04/27/09"
+             ])
+
+    assert retention_catalog_camera_workset_hours(volume, camera.name) == []
+
+    stats = Cleaner.retention_catalog_cache_stats()
+    assert stats.deletedHoursEntries == 1
+    assert stats.deletedHoursWrites >= 1
+
+    second =
+      cleanup_with_report(config, now_ms,
+        retention_delete_mode: :async,
+        retention_index_flush_mode: :async
+      )
+
+    assert %{deleted_dirs: 0, deleted_hours: 0} = second
+  end
+
   test "volume summary cleanup loads internal expired hours from camera index", %{
     dvr_root: dvr_root
   } do
@@ -1371,12 +1436,12 @@ defmodule SesameDvr.Retention.CleanerTest do
              deleted_bytes_unknown_dirs: 0
            } = report
 
-    assert %{deletedBytes: 0} = DiskFlowMetrics.counters()
+    assert %{deletedBytes: 0, retentionLogicalDeletedBytes: 16} = DiskFlowMetrics.counters()
 
     assert :ok = DeleteQueue.flush()
     assert :ok = CameraIndexMaterializer.flush()
     refute File.exists?(expired)
-    assert %{deletedBytes: 16} = DiskFlowMetrics.counters()
+    assert %{deletedBytes: 0, retentionLogicalDeletedBytes: 16} = DiskFlowMetrics.counters()
 
     assert {:ok, %{hours: hours_after_flush, deleted_hours: deleted_hours}} =
              CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
