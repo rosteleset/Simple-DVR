@@ -835,13 +835,15 @@
                     </div>
                     <div class="chart-values">
                       <span class="chart-value is-disk-write"><strong id="history-disk-io-archive-write-current">-</strong><small>archive</small></span>
-                      <span class="chart-value is-disk-delete"><strong id="history-disk-io-delete-current">-</strong><small>delete</small></span>
+                      <span class="chart-value is-disk-delete"><strong id="history-disk-io-physical-delete-current">-</strong><small>phys. delete</small></span>
+                      <span class="chart-value is-retention-logical"><strong id="history-disk-io-accounted-delete-current">-</strong><small>accounted</small></span>
                     </div>
                   </div>
                   <canvas id="disk-io-throughput-history-chart" class="history-chart" height="170"></canvas>
                   <div class="chart-legend">
                     <span class="legend-item is-disk-write">archive write</span>
-                    <span class="legend-item is-disk-delete">delete bytes</span>
+                    <span class="legend-item is-disk-delete">physical delete bytes</span>
+                    <span class="legend-item is-retention-logical">accounted delete bytes</span>
                   </div>
                   <div class="chart-note" id="history-disk-io-throughput-note">-</div>
                 </div>

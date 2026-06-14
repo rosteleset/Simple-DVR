@@ -109,7 +109,8 @@
     historyDiskDeleteCurrent: document.getElementById("history-disk-delete-current"),
     historyRetentionLogicalCurrent: document.getElementById("history-retention-logical-current"),
     historyDiskIoArchiveWriteCurrent: document.getElementById("history-disk-io-archive-write-current"),
-    historyDiskIoDeleteCurrent: document.getElementById("history-disk-io-delete-current"),
+    historyDiskIoPhysicalDeleteCurrent: document.getElementById("history-disk-io-physical-delete-current"),
+    historyDiskIoAccountedDeleteCurrent: document.getElementById("history-disk-io-accounted-delete-current"),
     historyDiskIoIndexOpsCurrent: document.getElementById("history-disk-io-index-ops-current"),
     historyDiskIoDeleteOpsCurrent: document.getElementById("history-disk-io-delete-ops-current"),
     historyDiskIoIndexRunCurrent: document.getElementById("history-disk-io-index-run-current"),
@@ -1645,8 +1646,9 @@
     setText(els.historyDiskWriteCurrent, formatRate(diskFlowArchiveWriteRate(latestDiskFlow)));
     setText(els.historyDiskDeleteCurrent, formatRate(diskFlowPhysicalDeleteRate(latestDiskFlow)));
     setText(els.historyRetentionLogicalCurrent, formatRate(diskFlowLogicalDeleteRate(latestDiskFlow)));
-    setText(els.historyDiskIoArchiveWriteCurrent, formatRate(latest.diskIoArchiveWriteBytesPerSecond));
-    setText(els.historyDiskIoDeleteCurrent, formatRate(latest.diskIoDeleteBytesPerSecond));
+    setText(els.historyDiskIoArchiveWriteCurrent, formatRate(diskIoArchiveWriteRate(latest)));
+    setText(els.historyDiskIoPhysicalDeleteCurrent, formatRate(diskIoPhysicalDeleteRate(latest)));
+    setText(els.historyDiskIoAccountedDeleteCurrent, formatRate(diskIoAccountedDeleteRate(latest)));
     setText(els.historyDiskIoIndexOpsCurrent, formatOpsRate(historyDiskIoIndexOpsRate(latest)));
     setText(els.historyDiskIoDeleteOpsCurrent, formatOpsRate(historyDiskIoDeleteOpsRate(latest)));
     setText(els.historyDiskIoIndexRunCurrent, formatMsPerSecond(historyDiskIoIndexRunMsRate(latest)));
@@ -4574,18 +4576,26 @@
   function historyDiskIoThroughputSeries() {
     return [
       {
-        key: "diskIoArchiveWriteBytesPerSecond",
+        value: diskIoArchiveWriteRate,
         label: "archive write",
         color: "#5b84ff",
         scale: bytesToMb,
         format: formatRate
       },
       {
-        key: "diskIoDeleteBytesPerSecond",
-        label: "delete bytes",
+        value: diskIoPhysicalDeleteRate,
+        label: "physical delete bytes",
         color: "#e06b2f",
         scale: bytesToMb,
         format: formatRate
+      },
+      {
+        value: diskIoAccountedDeleteRate,
+        label: "accounted delete bytes",
+        color: "#d6534a",
+        scale: bytesToMb,
+        format: formatRate,
+        dash: [6, 4]
       }
     ];
   }
@@ -5376,6 +5386,22 @@
 
   function diskFlowLogicalDeleteRate(row) {
     return row && row.storageRetentionLogicalDeleteBytesPerSecond;
+  }
+
+  function diskIoArchiveWriteRate(row) {
+    return row && (row.diskIoArchiveWriteBytesPerSecond ?? row.storageArchiveWriteBytesPerSecond);
+  }
+
+  function diskIoPhysicalDeleteRate(row) {
+    return row && (row.storageRetentionPhysicalDeleteBytesPerSecond ?? row.diskDeleteBytesPerSecond);
+  }
+
+  function diskIoAccountedDeleteRate(row) {
+    // DiskIoScheduler records the logical size attached to completed delete
+    // jobs. Directory deletes can account many gigabytes at once even when the
+    // filesystem only performs metadata work, so keep this separate from
+    // physical freed bytes in the throughput chart.
+    return row && (row.diskIoDeleteBytesPerSecond ?? row.storageRetentionLogicalDeleteBytesPerSecond);
   }
 
   function historyDeleteQueueNote(row) {
