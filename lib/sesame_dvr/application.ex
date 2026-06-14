@@ -66,6 +66,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.Storage.VolumeManager, []},
       {SesameDvr.Storage.VolumeIndexCache, []},
       {SesameDvr.Storage.HourIndexCache, []},
+      {SesameDvr.Storage.CameraIndexDirtyJournal, []},
       {SesameDvr.DiskIoScheduler, []},
       {SesameDvr.Timelapse.Cache, []},
       {SesameDvr.Storage.PreviewIndexCache, []},

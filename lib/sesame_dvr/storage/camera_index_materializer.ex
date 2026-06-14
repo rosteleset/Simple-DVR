@@ -531,6 +531,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp flush_pending(state) do
+    cycle = begin_dirty_journal_cycle()
     keys = CameraIndexActualStateCache.pending_keys(order: :oldest)
     age_stats = CameraIndexActualStateCache.pending_key_age_stats(keys)
     started_ms = monotonic_ms()
@@ -538,6 +539,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
     case apply_delta_keys(keys, state) do
       {:ok, stats, state} ->
+        finish_dirty_journal_cycle(cycle)
+
         {:ok,
          state
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
@@ -564,10 +567,17 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp materialize_slice(state) do
-    keys = CameraIndexActualStateCache.pending_keys(order: :oldest)
+    cycle = begin_dirty_journal_cycle()
+    pending_keys = CameraIndexActualStateCache.pending_keys(order: :oldest)
+    cycle_keys = dirty_journal_cycle_keys(cycle)
 
     {batch, remaining, cursor_window} =
-      materializer_slice(keys, state.max_cameras_per_slice)
+      if cycle_keys == [] do
+        materializer_slice(pending_keys, state.max_cameras_per_slice)
+      else
+        batch = interleave_keys_by_volume(cycle_keys)
+        {batch, max(length(pending_keys) - length(batch), 0), cursor_window(batch, nil, batch)}
+      end
 
     age_stats = CameraIndexActualStateCache.pending_key_age_stats(batch)
     started_ms = monotonic_ms()
@@ -578,6 +588,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     # changing worker fairness.
     case apply_delta_keys(batch, state, interleaved?: true) do
       {:ok, stats, state} ->
+        finish_dirty_journal_cycle(cycle)
+
         {:ok,
          state
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
@@ -1501,6 +1513,29 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp public_cursor(_cursor), do: nil
+
+  defp begin_dirty_journal_cycle do
+    case Store.get() do
+      %Config{} = config ->
+        config
+        |> Config.storage_volumes()
+        |> CameraIndexDirtyJournal.begin_cycle()
+
+      _missing_config ->
+        empty_dirty_journal_cycle()
+    end
+  end
+
+  defp finish_dirty_journal_cycle(%{files: files} = cycle) when is_list(files) and files != [] do
+    CameraIndexDirtyJournal.finish_cycle(cycle)
+  end
+
+  defp finish_dirty_journal_cycle(_cycle), do: :ok
+
+  defp dirty_journal_cycle_keys(%{keys: keys}) when is_list(keys), do: keys
+  defp dirty_journal_cycle_keys(_cycle), do: []
+
+  defp empty_dirty_journal_cycle, do: %{files: [], keys: []}
 
   defp pending_lag_ms do
     CameraIndexActualStateCache.stats().oldest_pending_age_ms

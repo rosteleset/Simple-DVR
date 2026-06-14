@@ -1,6 +1,8 @@
 defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   @moduledoc false
 
+  use GenServer
+
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.HourIndex
@@ -8,15 +10,20 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   alias SesameDvr.Storage.RawFileIO
 
   @dir ".sesame-dvr/camera-index-dirty"
-  @shards 64
+  @call_timeout_ms 5_000
+
+  def start_link(opts \\ []) do
+    GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+  end
 
   def put_entry(entry, opts \\ [])
 
   def put_entry(entry, opts) when is_map(entry) do
     if enabled?(opts) do
-      entry
-      |> dirty_put_record()
-      |> append_record_for_entry(entry, opts)
+      case pid() do
+        nil -> put_entry_direct(entry, opts)
+        _pid -> safe_call({:put_entry, entry, opts}, :ok)
+      end
     else
       :ok
     end
@@ -24,36 +31,39 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   def put_entry(_entry, _opts), do: :ok
 
-  def ack_delta(delta, opts \\ [])
+  # Cycle-file journal does not need per-camera ack records. The materializer
+  # deletes an entire frozen cycle file only after the cycle has been applied.
+  def ack_delta(_delta, _opts \\ []), do: :ok
 
-  def ack_delta(
-        %{volume_id: volume_id, camera: camera, generation: generation, entries: entries},
-        opts
-      )
-      when is_binary(volume_id) and is_binary(camera) and is_integer(generation) and
-             is_list(entries) do
+  def begin_cycle(volumes, opts \\ [])
+
+  def begin_cycle(volumes, opts) when is_list(volumes) do
     if enabled?(opts) do
-      entries
-      |> Enum.find_value(&Map.get(&1, :volume_root))
-      |> case do
-        root when is_binary(root) ->
-          append_record(
-            root,
-            volume_id,
-            camera,
-            {:ack, %{volume_id: volume_id, camera: camera, generation: generation}},
-            opts
-          )
+      case pid() do
+        nil -> begin_cycle_direct(volumes, opts)
+        _pid -> safe_call({:begin_cycle, volumes, opts}, empty_cycle())
+      end
+    else
+      empty_cycle()
+    end
+  end
 
-        _missing_root ->
-          :ok
+  def begin_cycle(_volumes, _opts), do: empty_cycle()
+
+  def finish_cycle(cycle, opts \\ [])
+
+  def finish_cycle(%{files: files}, opts) when is_list(files) do
+    if enabled?(opts) do
+      case pid() do
+        nil -> finish_cycle_direct(files, opts)
+        _pid -> safe_call({:finish_cycle, files, opts}, :ok)
       end
     else
       :ok
     end
   end
 
-  def ack_delta(_delta, _opts), do: :ok
+  def finish_cycle(_cycle, _opts), do: :ok
 
   def replay_volumes(volumes, opts \\ []) when is_list(volumes) do
     if enabled?(opts) do
@@ -84,12 +94,13 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   def compact_volume(%Volume{} = volume, opts) do
     if enabled?(opts) do
-      pending =
-        volume
-        |> journal_records(opts)
-        |> reduce_records()
+      cycle = begin_cycle([volume], opts)
 
-      rewrite_pending_records(volume, pending, opts)
+      if dirty_cycle_empty?(cycle) do
+        finish_cycle(cycle, opts)
+      else
+        :ok
+      end
     else
       :ok
     end
@@ -97,60 +108,102 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   def compact_volume(_volume, _opts), do: :ok
 
-  defp dirty_put_record(%{} = entry) do
-    case dirty_put_record_fields(entry) do
-      nil -> nil
-      fields -> {:put, fields}
+  def pid, do: Process.whereis(__MODULE__)
+
+  @impl true
+  def init(_opts) do
+    {:ok, %{active_paths: %{}}}
+  end
+
+  @impl true
+  def handle_call({:put_entry, entry, opts}, _from, state) do
+    case dirty_put_record(entry) do
+      nil ->
+        {:reply, :ok, state}
+
+      record ->
+        {path, state} = active_path_for_entry(entry, state)
+        :ok = append_record(path, record, opts)
+        {:reply, :ok, state}
     end
   end
 
-  defp dirty_put_record(_entry), do: nil
+  def handle_call({:begin_cycle, volumes, opts}, _from, state) do
+    {cycle, state} = begin_cycle_state(volumes, opts, state)
+    {:reply, cycle, state}
+  end
 
-  defp dirty_put_record_fields(entry) do
-    with state when state in [:present, :deleted] <- Map.get(entry, :state),
-         volume_id when is_binary(volume_id) <- Map.get(entry, :volume_id),
-         volume_root when is_binary(volume_root) <- Map.get(entry, :volume_root),
-         camera when is_binary(camera) <- Map.get(entry, :camera),
-         hour_key when is_binary(hour_key) <- Map.get(entry, :hour_key),
-         hour_path when is_binary(hour_path) <- Map.get(entry, :hour_path),
-         generation when is_integer(generation) <- Map.get(entry, :generation) do
-      %{
-        state: state,
-        volume_id: volume_id,
-        volume_root: volume_root,
-        camera: camera,
-        hour_key: hour_key,
-        hour_path: hour_path,
-        generation: generation,
-        hour_generation: get_in(entry, [:hour_index, :generation]),
-        skip_volume_index?: Map.get(entry, :skip_volume_index?, false),
-        queued_ms: Map.get(entry, :queued_ms)
-      }
+  def handle_call({:finish_cycle, files, opts}, _from, state) do
+    :ok = finish_cycle_direct(files, opts)
+    {:reply, :ok, state}
+  end
+
+  defp put_entry_direct(entry, opts) do
+    with record when not is_nil(record) <- dirty_put_record(entry),
+         %{volume_root: root} when is_binary(root) <- entry do
+      root
+      |> fallback_active_path()
+      |> append_record(record, opts)
     else
-      _missing -> nil
+      _missing -> :ok
     end
   end
 
-  defp append_record_for_entry(nil, _entry, _opts), do: :ok
-
-  defp append_record_for_entry(
-         record,
-         %{volume_root: root, volume_id: volume_id, camera: camera},
-         opts
-       )
-       when is_binary(root) and is_binary(volume_id) and is_binary(camera) do
-    append_record(root, volume_id, camera, record, opts)
+  defp begin_cycle_direct(volumes, opts) do
+    volumes
+    |> Enum.flat_map(&cycle_files_for_volume(&1, opts))
+    |> cycle_from_files(opts)
   end
 
-  defp append_record_for_entry(_record, _entry, _opts), do: :ok
+  defp begin_cycle_state(volumes, opts, state) do
+    {files, active_paths} =
+      Enum.reduce(volumes, {[], state.active_paths}, fn
+        %Volume{root: root} = volume, {files, active_paths} when is_binary(root) ->
+          old_files = cycle_files_for_volume(volume, opts)
+          new_active_path = new_cycle_path(root)
+          {files ++ old_files, Map.put(active_paths, root, new_active_path)}
 
-  defp append_record(root, volume_id, camera, record, opts) do
-    path = journal_path(root, volume_id, camera)
+        _volume, acc ->
+          acc
+      end)
+
+    {cycle_from_files(files, opts), %{state | active_paths: active_paths}}
+  end
+
+  defp cycle_from_files(files, opts) when is_list(files) do
+    files = Enum.uniq(files)
+    records = Enum.flat_map(files, &read_records(&1, opts))
+    pending = reduce_records(records)
+
+    %{
+      id: System.unique_integer([:positive]),
+      files: files,
+      keys: pending_keys(pending),
+      records: length(records)
+    }
+  end
+
+  defp active_path_for_entry(%{volume_root: root}, state) when is_binary(root) do
+    case Map.fetch(state.active_paths, root) do
+      {:ok, path} ->
+        {path, state}
+
+      :error ->
+        path = new_cycle_path(root)
+        {path, %{state | active_paths: Map.put(state.active_paths, root, path)}}
+    end
+  end
+
+  defp active_path_for_entry(_entry, state), do: {nil, state}
+
+  defp append_record(nil, _record, _opts), do: :ok
+
+  defp append_record(path, record, opts) when is_binary(path) do
     payload = :erlang.term_to_binary(record)
     frame = <<byte_size(payload)::32, payload::binary>>
 
-    with :ok <- RawFileIO.mkdir_p(Path.dirname(path), io_opts(root, opts)),
-         :ok <- RawFileIO.append(path, frame, io_opts(root, opts)) do
+    with :ok <- RawFileIO.mkdir_p(Path.dirname(path), io_opts(path, opts)),
+         :ok <- RawFileIO.append(path, frame, io_opts(path, opts)) do
       :ok
     else
       _error -> :ok
@@ -159,13 +212,28 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     _kind, _reason -> :ok
   end
 
+  defp finish_cycle_direct(files, opts) when is_list(files) do
+    Enum.each(files, &RawFileIO.rm(&1, io_opts(&1, opts)))
+    :ok
+  catch
+    _kind, _reason -> :ok
+  end
+
   defp journal_records(%Volume{root: root} = volume, opts) when is_binary(root) do
-    root
-    |> journal_paths()
-    |> Enum.flat_map(fn path -> read_records(path, volume, opts) end)
+    volume
+    |> cycle_files_for_volume(opts)
+    |> Enum.flat_map(&read_records(&1, opts))
   end
 
   defp journal_records(_volume, _opts), do: []
+
+  defp cycle_files_for_volume(%Volume{root: root}, _opts) when is_binary(root) do
+    root
+    |> journal_paths()
+    |> Enum.sort()
+  end
+
+  defp cycle_files_for_volume(_volume, _opts), do: []
 
   defp journal_paths(root) do
     dir = Path.join(root, @dir)
@@ -175,14 +243,13 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
         entries
         |> Enum.filter(&String.ends_with?(&1, ".log"))
         |> Enum.map(&Path.join(dir, &1))
-        |> Enum.sort()
 
       _other ->
         []
     end
   end
 
-  defp read_records(path, _volume, _opts) do
+  defp read_records(path, _opts) do
     case RawFileIO.read_optional(path) do
       {:ok, binary} when is_binary(binary) -> decode_frames(binary, [])
       _missing_or_error -> []
@@ -237,6 +304,7 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
           end
         end)
 
+      # Backward compatibility with the first sharded put/ack journal.
       {:ack, %{volume_id: volume_id, camera: camera, generation: generation}}, acc
       when is_binary(volume_id) and is_binary(camera) and is_integer(generation) ->
         key = {volume_id, camera}
@@ -269,6 +337,18 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   defp new_delta(%{generation: generation, hour_key: hour_key} = entry) do
     %{generation: generation, applied_generation: 0, entries: %{hour_key => entry}}
+  end
+
+  defp pending_keys(pending) when is_map(pending) do
+    pending
+    |> Enum.flat_map(fn
+      {{volume_id, camera}, %{entries: entries}} when map_size(entries) > 0 ->
+        [{volume_id, camera}]
+
+      _other ->
+        []
+    end)
+    |> Enum.sort()
   end
 
   defp restore_pending_entries(pending, %Volume{} = volume, opts) when is_map(pending) do
@@ -321,51 +401,38 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   defp restore_entry(_entry, _volume, _opts), do: []
 
-  defp rewrite_pending_records(%Volume{} = volume, pending, opts) do
-    dir = Path.join(volume.root, @dir)
-
-    with :ok <- RawFileIO.mkdir_p(dir, io_opts(volume.root, opts)) do
-      _ =
-        dir
-        |> journal_paths_for_rewrite()
-        |> Enum.each(&RawFileIO.rm(&1, io_opts(volume.root, opts)))
-
-      pending
-      |> Enum.flat_map(fn
-        {_key, %{entries: entries}} -> entries |> Map.values() |> Enum.map(&{:put, &1})
-        _other -> []
-      end)
-      |> Enum.each(fn {:put, entry} ->
-        append_record(volume.root, entry.volume_id, entry.camera, {:put, entry}, opts)
-      end)
-    end
-
-    :ok
-  catch
-    _kind, _reason -> :ok
-  end
-
-  defp journal_paths_for_rewrite(dir) do
-    case RawFileIO.ls_optional(dir) do
-      {:ok, entries} ->
-        entries
-        |> Enum.filter(&String.ends_with?(&1, ".log"))
-        |> Enum.map(&Path.join(dir, &1))
-
-      _other ->
-        []
+  defp dirty_put_record(%{} = entry) do
+    case dirty_put_record_fields(entry) do
+      nil -> nil
+      fields -> {:put, fields}
     end
   end
 
-  defp journal_path(root, volume_id, camera) do
-    shard = :erlang.phash2({volume_id, camera}, @shards)
-    Path.join([root, @dir, "shard-#{pad_shard(shard)}.log"])
-  end
+  defp dirty_put_record(_entry), do: nil
 
-  defp pad_shard(shard) do
-    shard
-    |> Integer.to_string()
-    |> String.pad_leading(2, "0")
+  defp dirty_put_record_fields(entry) do
+    with state when state in [:present, :deleted] <- Map.get(entry, :state),
+         volume_id when is_binary(volume_id) <- Map.get(entry, :volume_id),
+         volume_root when is_binary(volume_root) <- Map.get(entry, :volume_root),
+         camera when is_binary(camera) <- Map.get(entry, :camera),
+         hour_key when is_binary(hour_key) <- Map.get(entry, :hour_key),
+         hour_path when is_binary(hour_path) <- Map.get(entry, :hour_path),
+         generation when is_integer(generation) <- Map.get(entry, :generation) do
+      %{
+        state: state,
+        volume_id: volume_id,
+        volume_root: volume_root,
+        camera: camera,
+        hour_key: hour_key,
+        hour_path: hour_path,
+        generation: generation,
+        hour_generation: get_in(entry, [:hour_index, :generation]),
+        skip_volume_index?: Map.get(entry, :skip_volume_index?, false),
+        queued_ms: Map.get(entry, :queued_ms)
+      }
+    else
+      _missing -> nil
+    end
   end
 
   defp enabled?(opts) do
@@ -390,12 +457,24 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     |> Keyword.put_new(:read_only, true)
   end
 
-  defp io_opts(root, opts) do
+  defp new_cycle_path(root) do
+    Path.join([root, @dir, "cycle-#{cycle_id()}.log"])
+  end
+
+  defp fallback_active_path(root), do: Path.join([root, @dir, "cycle-fallback.log"])
+
+  defp cycle_id do
+    system_ms = System.system_time(:millisecond)
+    unique = System.unique_integer([:positive])
+    "#{system_ms}-#{unique}"
+  end
+
+  defp io_opts(path, opts) do
     opts
     |> Keyword.take([:io_lane, :io_volume])
     |> case do
       [] -> []
-      io_opts -> Keyword.put_new(io_opts, :io_volume, {:path, root})
+      io_opts -> Keyword.put_new(io_opts, :io_volume, {:path, path})
     end
   end
 
@@ -403,10 +482,26 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     %{pendingCameras: 0, pendingHours: 0}
   end
 
+  defp empty_cycle do
+    %{id: nil, files: [], keys: [], records: 0}
+  end
+
+  defp dirty_cycle_empty?(%{keys: keys, records: records}) when is_list(keys) do
+    keys == [] and records == 0
+  end
+
+  defp dirty_cycle_empty?(_cycle), do: true
+
   defp merge_replay_stats(left, right) do
     %{
       pendingCameras: Map.get(left, :pendingCameras, 0) + Map.get(right, :pendingCameras, 0),
       pendingHours: Map.get(left, :pendingHours, 0) + Map.get(right, :pendingHours, 0)
     }
+  end
+
+  defp safe_call(message, fallback) do
+    GenServer.call(__MODULE__, message, @call_timeout_ms)
+  catch
+    :exit, _reason -> fallback
   end
 end
