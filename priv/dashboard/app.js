@@ -929,6 +929,12 @@
     return debugDiagnosticsSnapshotIncluded(snapshot);
   }
 
+  function segmentLifecycleEnabled() {
+    // The lifecycle graph joins NativeIO/RawFileIO/Retention details. Keep it
+    // tied to the manual debug snapshot so normal dashboard polling stays cheap.
+    return Boolean(activeDebugSnapshot());
+  }
+
   function debugDiagnosticsSnapshotIncluded(snapshot) {
     const features = systemFeatures(snapshot);
     return features.debugDiagnosticsIncluded === true || features.retentionWalDebug === true;
@@ -1060,6 +1066,25 @@
     els.retentionWalDebugSections.forEach((section) => {
       section.hidden = !retentionWalVisible;
     });
+
+    applySegmentLifecycleVisibility(segmentLifecycleEnabled());
+  }
+
+  function applySegmentLifecycleVisibility(visible) {
+    const show = Boolean(visible);
+
+    els.dashboardModeTabs.forEach((tab) => {
+      if (tab.dataset.dashboardMode === "lifecycle") tab.hidden = !show;
+    });
+
+    if (els.dashboardPanels.lifecycle) {
+      els.dashboardPanels.lifecycle.hidden = !show;
+    }
+
+    if (!show && state.dashboardMode === "lifecycle") {
+      setDashboardMode("charts");
+      if (els.segmentLifecycle) els.segmentLifecycle.replaceChildren();
+    }
   }
 
   function updateConnectionStatus(snapshot) {
@@ -1211,6 +1236,10 @@
 
   function renderSegmentLifecycle(snapshot, debugSnapshot = activeDebugSnapshot()) {
     if (!els.segmentLifecycle) return;
+    if (!debugSnapshot) {
+      els.segmentLifecycle.replaceChildren();
+      return;
+    }
 
     const base = snapshot || {};
     const source = debugSnapshot || base;
@@ -8319,12 +8348,18 @@
 
   function switchDashboardMode(mode) {
     if (!els.dashboardPanels[mode]) return;
+    if (mode === "lifecycle" && !segmentLifecycleEnabled()) mode = "charts";
+    setDashboardMode(mode);
+    guarded(() => loadDashboard({ force: true }));
+  }
+
+  function setDashboardMode(mode) {
+    if (!els.dashboardPanels[mode]) return;
     state.dashboardMode = mode;
     els.dashboardModeTabs.forEach((tab) => tab.classList.toggle("is-active", tab.dataset.dashboardMode === mode));
     Object.entries(els.dashboardPanels).forEach(([panelMode, panel]) => {
       if (panel) panel.classList.toggle("is-active", panelMode === mode);
     });
-    guarded(() => loadDashboard({ force: true }));
   }
 
   function setHistoryRange(range) {
