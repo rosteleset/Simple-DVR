@@ -13,7 +13,9 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
-  alias SesameDvr.Storage.CameraIndexCache
+  alias SesameDvr.Storage.CameraIndexActualStateCache
+  alias SesameDvr.Storage.CameraIndexDirtyJournal
+  alias SesameDvr.Storage.CameraIndexDurableStateCache
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
 
@@ -102,6 +104,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
   @impl true
   def init(opts) do
+    replay_stats = replay_dirty_journal()
+
     state = %{
       timer_ref: nil,
       enabled:
@@ -198,7 +202,9 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       last_cursor_from: nil,
       last_cursor_to: nil,
       last_cursor_total: 0,
-      last_cursor: nil
+      last_cursor: nil,
+      dirty_journal_replayed_cameras: Map.get(replay_stats, :pendingCameras, 0),
+      dirty_journal_replayed_hours: Map.get(replay_stats, :pendingHours, 0)
     }
 
     {:ok, state |> write_cached_stats() |> schedule_materialize(0)}
@@ -318,8 +324,31 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     end
   end
 
+  defp replay_dirty_journal do
+    case Store.get() do
+      %Config{} = config ->
+        config
+        |> Config.storage_volumes()
+        |> CameraIndexDirtyJournal.replay_volumes()
+
+      _missing_config ->
+        %{pendingCameras: 0, pendingHours: 0}
+    end
+  rescue
+    error ->
+      Logger.warning("camera index dirty journal replay failed reason=#{inspect(error)}")
+      %{pendingCameras: 0, pendingHours: 0}
+  catch
+    kind, reason ->
+      Logger.warning(
+        "camera index dirty journal replay failed kind=#{inspect(kind)} reason=#{inspect(reason)}"
+      )
+
+      %{pendingCameras: 0, pendingHours: 0}
+  end
+
   defp public_stats(state) do
-    pending = HourIndexCache.camera_delta_stats()
+    pending = CameraIndexActualStateCache.stats()
 
     %{
       running: true,
@@ -388,7 +417,9 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       lastCursorFrom: state.last_cursor_from,
       lastCursorTo: state.last_cursor_to,
       lastCursorTotal: state.last_cursor_total,
-      lastCursor: public_cursor(state.last_cursor)
+      lastCursor: public_cursor(state.last_cursor),
+      dirtyJournalReplayedCameras: Map.get(state, :dirty_journal_replayed_cameras, 0),
+      dirtyJournalReplayedHours: Map.get(state, :dirty_journal_replayed_hours, 0)
     }
   end
 
@@ -489,7 +520,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp refresh_pending_stats(stats) do
-    pending = HourIndexCache.camera_delta_stats()
+    pending = CameraIndexActualStateCache.stats()
 
     stats
     |> Map.put(:pending, pending.pending_cameras)
@@ -500,8 +531,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp flush_pending(state) do
-    keys = HourIndexCache.camera_delta_keys(order: :oldest)
-    age_stats = HourIndexCache.camera_delta_key_age_stats(keys)
+    keys = CameraIndexActualStateCache.pending_keys(order: :oldest)
+    age_stats = CameraIndexActualStateCache.pending_key_age_stats(keys)
     started_ms = monotonic_ms()
     lag_ms = pending_lag_ms()
 
@@ -533,12 +564,12 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp materialize_slice(state) do
-    keys = HourIndexCache.camera_delta_keys(order: :oldest)
+    keys = CameraIndexActualStateCache.pending_keys(order: :oldest)
 
     {batch, remaining, cursor_window} =
       materializer_slice(keys, state.max_cameras_per_slice)
 
-    age_stats = HourIndexCache.camera_delta_key_age_stats(batch)
+    age_stats = CameraIndexActualStateCache.pending_key_age_stats(batch)
     started_ms = monotonic_ms()
     lag_ms = pending_lag_ms()
 
@@ -835,7 +866,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
   defp apply_delta_key(%Config{} = config, {volume_id, camera})
        when is_binary(volume_id) and is_binary(camera) do
-    delta = HourIndexCache.camera_delta(volume_id, camera)
+    delta = CameraIndexActualStateCache.delta(volume_id, camera)
 
     volume = delta_volume(delta) || Config.storage_volume(config, volume_id)
 
@@ -844,7 +875,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
         {:ok, empty_apply_stats()}
 
       not match?(%Volume{}, volume) ->
-        :ok = HourIndexCache.ack_camera_delta(volume_id, camera, delta.generation)
+        :ok = CameraIndexActualStateCache.ack_delta(volume_id, camera, delta.generation)
         {:ok, empty_apply_stats()}
 
       true ->
@@ -867,7 +898,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
               |> Map.put(:camera_index_apply_last_ms, apply_ms)
               |> then(&maybe_enqueue_volume_delta(volume, camera, delta, &1))
 
-            :ok = HourIndexCache.ack_camera_delta(volume_id, camera, delta.generation)
+            :ok = CameraIndexActualStateCache.ack_delta(volume_id, camera, delta.generation)
 
             trace_camera_delta(delta, :camera_materializer_applied, %{
               generation: delta.generation,
@@ -940,7 +971,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       action = volume_index_delta_action(stats)
 
       :ok =
-        CameraIndexCache.mark_volume_index_pending(
+        CameraIndexDurableStateCache.mark_volume_index_pending(
           volume.id,
           camera,
           volume.root,
@@ -1472,11 +1503,11 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   defp public_cursor(_cursor), do: nil
 
   defp pending_lag_ms do
-    HourIndexCache.camera_delta_stats().oldest_pending_age_ms
+    CameraIndexActualStateCache.stats().oldest_pending_age_ms
   end
 
   defp schedule_next(state) do
-    pending = HourIndexCache.camera_delta_stats()
+    pending = CameraIndexActualStateCache.stats()
     delay_ms = if pending.pending_cameras > 0, do: state.slice_delay_ms, else: state.idle_delay_ms
     schedule_materialize(state, delay_ms)
   end

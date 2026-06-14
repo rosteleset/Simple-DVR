@@ -1,6 +1,9 @@
 defmodule SesameDvr.Storage.HourIndexCacheTest do
   use ExUnit.Case, async: false
 
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Storage.CameraIndexDirtyJournal
+  alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
 
   setup do
@@ -646,9 +649,96 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert [] = HourIndexCache.camera_delta_keys()
   end
 
+  test "dirty journal replays pending camera delta after cache loss" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    camera = "cam-a"
+    hour_key = "2026/06/06/13"
+    {hour_path, hour_index} = persisted_hour_index(volume, camera, hour_key)
+
+    assert :ok =
+             HourIndexCache.put_latest(volume.id, hour_path, hour_index,
+               io_volume: volume,
+               camera: camera,
+               hour_key: hour_key
+             )
+
+    assert %{generation: generation, entries: [%{hour_key: ^hour_key}]} =
+             HourIndexCache.camera_delta(volume.id, camera)
+
+    HourIndexCache.clear()
+    assert [] = HourIndexCache.camera_delta_keys()
+
+    assert %{pendingCameras: 1, pendingHours: 1} = CameraIndexDirtyJournal.replay_volume(volume)
+
+    assert [{volume.id, camera}] == HourIndexCache.camera_delta_keys()
+
+    assert %{generation: ^generation, entries: [entry]} =
+             HourIndexCache.camera_delta(volume.id, camera)
+
+    assert entry.state == :present
+    assert entry.hour_key == hour_key
+    assert entry.hour_path == hour_path
+    assert get_in(entry, [:hour_index, :summary, :count]) == 1
+    assert get_in(entry, [:hour_index, :segments]) == nil
+
+    File.rm_rf!(root)
+  end
+
+  test "dirty journal ack prevents replaying already materialized delta" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    camera = "cam-a"
+    hour_key = "2026/06/06/13"
+    {hour_path, hour_index} = persisted_hour_index(volume, camera, hour_key)
+
+    assert :ok =
+             HourIndexCache.put_latest(volume.id, hour_path, hour_index,
+               io_volume: volume,
+               camera: camera,
+               hour_key: hour_key
+             )
+
+    assert %{generation: generation, entries: [_entry]} =
+             HourIndexCache.camera_delta(volume.id, camera)
+
+    assert :ok = HourIndexCache.ack_camera_delta(volume.id, camera, generation)
+    assert [] = HourIndexCache.camera_delta_keys()
+
+    HourIndexCache.clear()
+
+    assert %{pendingCameras: 0, pendingHours: 0} = CameraIndexDirtyJournal.replay_volume(volume)
+    assert [] = HourIndexCache.camera_delta_keys()
+
+    File.rm_rf!(root)
+  end
+
   defp restore_env(key, nil), do: System.delete_env(key)
   defp restore_env(key, value), do: System.put_env(key, value)
 
   defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
   defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)
+
+  defp persisted_hour_index(%Volume{} = volume, camera, hour_key) do
+    hour_path = Path.join([volume.root, "segments", camera | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    unix_ms = DateTime.to_unix(~U[2026-06-06 13:00:00Z], :millisecond)
+    File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), "segment")
+
+    assert {:ok, hour_index} =
+             HourIndex.ensure(camera, hour_key, hour_path,
+               hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
+               compression_level: 0
+             )
+
+    {hour_path, hour_index}
+  end
+
+  defp tmp_dir do
+    Path.join(
+      System.tmp_dir!(),
+      "sms_hour_index_dirty_journal_#{System.unique_integer([:positive])}"
+    )
+  end
 end

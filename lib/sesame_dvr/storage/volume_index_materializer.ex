@@ -11,7 +11,7 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
   alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.DiskIoScheduler
   alias SesameDvr.RuntimeEnv
-  alias SesameDvr.Storage.CameraIndexCache
+  alias SesameDvr.Storage.CameraIndexDurableStateCache
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeIndex
 
@@ -415,7 +415,7 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
          |> record_slice_stats(
            length(volume_keys),
            length(targets),
-           CameraIndexCache.volume_delta_stats(),
+           CameraIndexDurableStateCache.volume_delta_stats(),
            nil,
            cursor_window(volume_keys, 0, volume_keys),
            now_ms,
@@ -440,7 +440,7 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
       |> materializer_slice(state.max_cameras_per_slice)
 
     started_ms = monotonic_ms()
-    lag_ms = CameraIndexCache.volume_delta_stats().oldest_pending_age_ms
+    lag_ms = CameraIndexDurableStateCache.volume_delta_stats().oldest_pending_age_ms
     age_stats = target_age_stats(batch, now_ms)
 
     case apply_candidate_targets(batch) do
@@ -452,7 +452,7 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
          |> record_slice_stats(
            length(selected_volume_keys),
            length(batch),
-           CameraIndexCache.volume_delta_stats(),
+           CameraIndexDurableStateCache.volume_delta_stats(),
            last_key_cursor(selected_volume_keys),
            cursor_window,
            now_ms,
@@ -765,12 +765,12 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
 
   defp sum_stat(left, right, key), do: Map.get(left, key, 0) + Map.get(right, key, 0)
 
-  defp candidate_targets, do: CameraIndexCache.volume_delta_keys(order: :oldest)
+  defp candidate_targets, do: CameraIndexDurableStateCache.volume_delta_keys(order: :oldest)
 
   defp candidate_targets(volume_keys),
-    do: CameraIndexCache.volume_delta_keys(order: :oldest, volumes: volume_keys)
+    do: CameraIndexDurableStateCache.volume_delta_keys(order: :oldest, volumes: volume_keys)
 
-  defp candidate_volume_keys, do: CameraIndexCache.volume_delta_volume_keys()
+  defp candidate_volume_keys, do: CameraIndexDurableStateCache.volume_delta_volume_keys()
 
   defp materializer_slice(keys, limit) when is_list(keys), do: Enum.split(keys, max(limit, 1))
 
@@ -915,13 +915,13 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
   defp ack_candidate_targets(targets) when is_list(targets) do
     Enum.each(targets, fn
       {volume_id, _root, camera, generation, _queued_ms} ->
-        :ok = CameraIndexCache.ack_volume_index_delta(volume_id, camera, generation)
+        :ok = CameraIndexDurableStateCache.ack_volume_index_delta(volume_id, camera, generation)
 
       {volume_id, _root, camera, generation, _queued_ms, _camera_summary} ->
-        :ok = CameraIndexCache.ack_volume_index_delta(volume_id, camera, generation)
+        :ok = CameraIndexDurableStateCache.ack_volume_index_delta(volume_id, camera, generation)
 
       {volume_id, _root, camera, generation, _queued_ms, _action, _summary} ->
-        :ok = CameraIndexCache.ack_volume_index_delta(volume_id, camera, generation)
+        :ok = CameraIndexDurableStateCache.ack_volume_index_delta(volume_id, camera, generation)
 
       _target ->
         :ok

@@ -5,6 +5,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.RuntimeEnv
+  alias SesameDvr.Storage.CameraIndexDirtyJournal
 
   @table :sesame_dvr_storage_hour_index_cache
   @delta_table :sesame_dvr_storage_hour_index_cache_camera_delta
@@ -242,6 +243,8 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
       case :ets.lookup(table, key) do
         [{^key, delta, inserted_at_ms}] ->
+          maybe_ack_dirty_journal(public_delta(volume_id, camera, delta, true), opts)
+
           applied_generation = max(delta_applied_generation(delta), generation)
           entries = pending_entries_after_ack(delta_entries(delta), applied_generation)
 
@@ -264,6 +267,75 @@ defmodule SesameDvr.Storage.HourIndexCache do
   end
 
   def ack_camera_delta(_volume_id, _camera, _generation, _opts), do: :ok
+
+  def restore_camera_delta(volume_id, camera, entries, opts \\ [])
+
+  def restore_camera_delta(volume_id, camera, entries, opts)
+      when is_binary(volume_id) and is_binary(camera) and is_list(entries) do
+    if delta_cache_enabled?(opts) do
+      restored_entries =
+        entries
+        |> Enum.flat_map(&normalize_restore_entry/1)
+        |> Enum.sort_by(&Map.get(&1, :generation, 0))
+
+      if restored_entries != [] do
+        table = ensure_delta_table()
+        key = camera_delta_key(volume_id, camera)
+        now_ms = System.monotonic_time(:millisecond)
+        ttl_ms = ttl_ms(opts)
+
+        {existing, inserted_at_ms} =
+          case :ets.lookup(table, key) do
+            [{^key, delta, inserted_at_ms}] ->
+              {delta, inserted_at_ms}
+
+            _miss ->
+              {%{generation: 0, applied_generation: 0, entries: %{}}, now_ms}
+          end
+
+        applied_generation = delta_applied_generation(existing)
+
+        entries =
+          Enum.reduce(restored_entries, delta_entries(existing), fn entry, acc ->
+            generation = Map.get(entry, :generation, 0)
+
+            cond do
+              generation <= applied_generation ->
+                acc
+
+              true ->
+                Map.update(acc, entry.hour_key, entry, fn existing_entry ->
+                  if Map.get(existing_entry, :generation, 0) <= generation,
+                    do: entry,
+                    else: existing_entry
+                end)
+            end
+          end)
+
+        if map_size(entries) > 0 do
+          generation =
+            entries
+            |> Map.values()
+            |> Enum.reduce(delta_generation(existing), fn entry, acc ->
+              max(acc, Map.get(entry, :generation, 0))
+            end)
+
+          :ets.insert(
+            table,
+            {key,
+             %{generation: generation, applied_generation: applied_generation, entries: entries},
+             inserted_at_ms}
+          )
+
+          prune_if_over_size(table, now_ms, ttl_ms, delta_max_size(opts))
+        end
+      end
+    end
+
+    :ok
+  end
+
+  def restore_camera_delta(_volume_id, _camera, _entries, _opts), do: :ok
 
   def camera_delta_stats(opts \\ []) do
     if delta_cache_enabled?(opts) do
@@ -631,6 +703,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
     case delta_for_entry(table, key, hour_key, entry, now_ms, ttl_ms) do
       {:ok, delta} ->
+        maybe_put_dirty_journal(Map.get(delta_entries(delta), hour_key), opts)
         :ets.insert(table, {key, delta, now_ms})
         prune_if_over_size(table, now_ms, ttl_ms, delta_max_size(opts))
 
@@ -882,6 +955,41 @@ defmodule SesameDvr.Storage.HourIndexCache do
     |> Enum.filter(&(Map.get(&1, :generation, 0) > applied_generation))
     |> Enum.sort_by(&{Map.get(&1, :camera), Map.get(&1, :hour_key), Map.get(&1, :hour_path)})
   end
+
+  defp normalize_restore_entry(
+         %{
+           state: state,
+           hour_key: hour_key,
+           hour_path: hour_path,
+           generation: generation
+         } = entry
+       )
+       when state in [:present, :deleted] and is_binary(hour_key) and is_binary(hour_path) and
+              is_integer(generation) do
+    [entry]
+  end
+
+  defp normalize_restore_entry(_entry), do: []
+
+  defp maybe_put_dirty_journal(entry, opts) when is_map(entry) do
+    if Keyword.get(opts, :camera_index_dirty_journal, true) do
+      CameraIndexDirtyJournal.put_entry(entry, opts)
+    end
+
+    :ok
+  end
+
+  defp maybe_put_dirty_journal(_entry, _opts), do: :ok
+
+  defp maybe_ack_dirty_journal(delta, opts) when is_map(delta) do
+    if Keyword.get(opts, :camera_index_dirty_journal, true) do
+      CameraIndexDirtyJournal.ack_delta(delta, opts)
+    end
+
+    :ok
+  end
+
+  defp maybe_ack_dirty_journal(_delta, _opts), do: :ok
 
   defp delta_expired?(_now_ms, _inserted_at_ms, ttl_ms) when ttl_ms <= 0, do: true
   defp delta_expired?(now_ms, inserted_at_ms, ttl_ms), do: now_ms - inserted_at_ms > ttl_ms
