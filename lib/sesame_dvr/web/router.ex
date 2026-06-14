@@ -437,6 +437,14 @@ defmodule SesameDvr.Web.Router do
     OnvifController.rebuild_motion_ranges(conn)
   end
 
+  get "/api/onvif/events/motion-ranges/rebuild" do
+    OnvifController.motion_ranges_rebuild_status(conn)
+  end
+
+  post "/api/onvif/events/motion-ranges/rebuild/cancel" do
+    OnvifController.cancel_motion_ranges_rebuild(conn)
+  end
+
   post "/api/onvif/devices/bulk" do
     OnvifController.bulk_devices(conn)
   end

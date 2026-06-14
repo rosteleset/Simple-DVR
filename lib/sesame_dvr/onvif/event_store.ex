@@ -10,6 +10,7 @@ defmodule SesameDvr.Onvif.EventStore do
   alias SesameDvr.DiskIoScheduler
   alias SesameDvr.EdgeAgents
   alias SesameDvr.Onvif.MotionEventRangeStore
+  alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.RawFileIO
 
   @default_limit 200
@@ -19,6 +20,7 @@ defmodule SesameDvr.Onvif.EventStore do
   @event_time_skew_ms 120_000
   @trim_interval_ms 60 * 60_000
   @recent_id_limit 5_000
+  @motion_rebuild_batch_lines 5_000
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -77,6 +79,24 @@ defmodule SesameDvr.Onvif.EventStore do
     :exit, _reason -> {:error, :unavailable}
   end
 
+  def start_motion_ranges_rebuild(opts \\ []) when is_list(opts) do
+    GenServer.call(__MODULE__, {:start_motion_ranges_rebuild, opts}, 10_000)
+  catch
+    :exit, _reason -> {:error, :unavailable}
+  end
+
+  def motion_ranges_rebuild_status do
+    GenServer.call(__MODULE__, :motion_ranges_rebuild_status, 5_000)
+  catch
+    :exit, _reason -> %{status: "unavailable", running: false}
+  end
+
+  def cancel_motion_ranges_rebuild do
+    GenServer.call(__MODULE__, :cancel_motion_ranges_rebuild, 5_000)
+  catch
+    :exit, _reason -> {:error, :unavailable}
+  end
+
   @impl true
   def init(opts) do
     Process.flag(:fullsweep_after, 10)
@@ -93,7 +113,8 @@ defmodule SesameDvr.Onvif.EventStore do
        event_dirs_ready: MapSet.new(),
        trim_next_at: %{},
        recent_ids: %{},
-       motion_started_at: %{}
+       motion_started_at: %{},
+       motion_range_rebuild_job: nil
      }}
   end
 
@@ -135,6 +156,43 @@ defmodule SesameDvr.Onvif.EventStore do
   end
 
   @impl true
+  def handle_call({:start_motion_ranges_rebuild, opts}, _from, state) do
+    case Map.get(state, :motion_range_rebuild_job) do
+      %{status: "running"} = job ->
+        {:reply, {:ok, public_motion_rebuild_job(job)}, state}
+
+      _other ->
+        {job, state} = new_motion_rebuild_job(state, opts)
+        send(self(), {:motion_range_rebuild_slice, job.id})
+        {:reply, {:ok, public_motion_rebuild_job(job)}, state}
+    end
+  end
+
+  @impl true
+  def handle_call(:motion_ranges_rebuild_status, _from, state) do
+    {:reply, public_motion_rebuild_job(Map.get(state, :motion_range_rebuild_job)), state}
+  end
+
+  @impl true
+  def handle_call(:cancel_motion_ranges_rebuild, _from, state) do
+    case Map.get(state, :motion_range_rebuild_job) do
+      %{status: "running"} = job ->
+        job =
+          job
+          |> Map.put(:status, "cancelled")
+          |> Map.put(:running, false)
+          |> Map.put(:finishedAt, utc_iso_now())
+          |> touch_motion_rebuild_job()
+
+        state = Map.put(state, :motion_range_rebuild_job, job)
+        {:reply, {:ok, public_motion_rebuild_job(job)}, state}
+
+      job ->
+        {:reply, {:ok, public_motion_rebuild_job(job)}, state}
+    end
+  end
+
+  @impl true
   def handle_call({:clear, device_id}, _from, state) do
     path = event_path(state.dir, device_id)
 
@@ -155,6 +213,24 @@ defmodule SesameDvr.Onvif.EventStore do
     state = update_trim_next_at(state, &Map.delete(&1, path))
 
     {:reply, result, state}
+  end
+
+  @impl true
+  def handle_info({:motion_range_rebuild_slice, id}, state) do
+    case Map.get(state, :motion_range_rebuild_job) do
+      %{id: ^id, status: "running"} = job ->
+        {job, continue?} = run_motion_rebuild_slice(job)
+        state = Map.put(state, :motion_range_rebuild_job, job)
+
+        if continue? do
+          Process.send_after(self(), {:motion_range_rebuild_slice, id}, 0)
+        end
+
+        {:noreply, state}
+
+      _other ->
+        {:noreply, state}
+    end
   end
 
   defp append_event_line(path, line, state) do
@@ -340,18 +416,323 @@ defmodule SesameDvr.Onvif.EventStore do
 
   defp agent_event_camera?(_camera, _device_id), do: false
 
+  defp new_motion_rebuild_job(state, opts) do
+    config = Keyword.get_lazy(opts, :config, &Store.get/0)
+    targets = event_source_streams_by_device(config, opts)
+    target_cameras = targets |> Map.values() |> List.flatten() |> Enum.uniq()
+    motion_dir = motion_range_dir(state)
+
+    target_list =
+      targets
+      |> Enum.map(fn {device_id, cameras} ->
+        %{
+          deviceId: device_id,
+          cameras: cameras,
+          path: event_path(state.dir, device_id)
+        }
+      end)
+      |> Enum.sort_by(& &1.deviceId)
+
+    now = utc_iso_now()
+
+    job = %{
+      id: motion_rebuild_job_id(),
+      status: "running",
+      running: true,
+      startedAt: now,
+      updatedAt: now,
+      finishedAt: nil,
+      eventDir: state.dir,
+      motionDir: motion_dir,
+      batchEvents: positive_integer_opt(opts, :batch_events, @motion_rebuild_batch_lines),
+      devicesTotal: length(target_list),
+      devicesDone: 0,
+      legacyFilesTotal: length(target_list),
+      legacyFilesQueued: 0,
+      legacyFilesRejected: 0,
+      devices: 0,
+      missingDevices: 0,
+      cameras: length(target_cameras),
+      events: 0,
+      ranges: 0,
+      errors: 0,
+      truncated: false,
+      currentDeviceId: nil,
+      currentPath: nil,
+      currentOffset: 0,
+      currentStartedMs: nil,
+      remainingTargets: target_list,
+      current: nil
+    }
+
+    {job, Map.put(state, :motion_range_rebuild_job, job)}
+  end
+
+  defp run_motion_rebuild_slice(job) do
+    job
+    |> do_run_motion_rebuild_slice(
+      positive_integer_opt(
+        [batch_events: job.batchEvents],
+        :batch_events,
+        @motion_rebuild_batch_lines
+      )
+    )
+    |> case do
+      {%{status: "running"} = job, _remaining_lines} -> {touch_motion_rebuild_job(job), true}
+      {job, _remaining_lines} -> {touch_motion_rebuild_job(job), false}
+    end
+  rescue
+    error ->
+      {fail_motion_rebuild_job(job, error), false}
+  catch
+    kind, reason ->
+      {fail_motion_rebuild_job(job, {kind, reason}), false}
+  end
+
+  defp do_run_motion_rebuild_slice(%{status: status} = job, remaining_lines)
+       when status != "running" do
+    {job, remaining_lines}
+  end
+
+  defp do_run_motion_rebuild_slice(job, remaining_lines) when remaining_lines <= 0 do
+    {job, remaining_lines}
+  end
+
+  defp do_run_motion_rebuild_slice(job, remaining_lines) do
+    job = ensure_motion_rebuild_current(job)
+
+    if is_nil(job.current) do
+      {complete_motion_rebuild_job(job), remaining_lines}
+    else
+      case read_motion_rebuild_current(job, remaining_lines) do
+        {:more, job, remaining_lines} ->
+          {job, remaining_lines}
+
+        {:eof, job, remaining_lines} ->
+          job
+          |> finish_motion_rebuild_current(:queue_legacy_delete)
+          |> do_run_motion_rebuild_slice(remaining_lines)
+
+        {:error, job, remaining_lines} ->
+          job
+          |> increment_summary(:errors)
+          |> finish_motion_rebuild_current(:keep_legacy)
+          |> do_run_motion_rebuild_slice(remaining_lines)
+      end
+    end
+  end
+
+  defp ensure_motion_rebuild_current(%{current: current} = job) when is_map(current), do: job
+
+  defp ensure_motion_rebuild_current(%{remainingTargets: []} = job), do: job
+
+  defp ensure_motion_rebuild_current(%{remainingTargets: [target | rest]} = job) do
+    if RawFileIO.regular?(target.path) do
+      current = Map.merge(target, %{offset: 0, startedMs: nil})
+
+      job
+      |> Map.put(:remainingTargets, rest)
+      |> increment_summary(:devices)
+      |> put_motion_rebuild_current(current)
+    else
+      job
+      |> Map.put(:remainingTargets, rest)
+      |> increment_summary(:missingDevices)
+      |> increment_summary(:devicesDone)
+      |> ensure_motion_rebuild_current()
+    end
+  end
+
+  defp read_motion_rebuild_current(%{current: %{path: path, offset: offset}} = job, line_budget)
+       when is_binary(path) do
+    case :file.open(String.to_charlist(path), [:read, :raw, :binary]) do
+      {:ok, file} ->
+        try do
+          case :file.position(file, offset || 0) do
+            {:ok, _position} -> read_motion_rebuild_lines(file, job, line_budget)
+            {:error, _reason} -> {:error, job, line_budget}
+          end
+        after
+          :file.close(file)
+        end
+
+      {:error, _reason} ->
+        {:error, job, line_budget}
+    end
+  end
+
+  defp read_motion_rebuild_current(job, line_budget), do: {:error, job, line_budget}
+
+  defp read_motion_rebuild_lines(_file, job, 0), do: {:more, job, 0}
+
+  defp read_motion_rebuild_lines(file, job, line_budget) do
+    case :file.read_line(file) do
+      {:ok, line} ->
+        current = job.current
+        {:ok, offset} = :file.position(file, :cur)
+
+        {job, started_ms} =
+          case decode_line(line) do
+            [event] ->
+              rebuild_motion_range_event(
+                event,
+                current.cameras,
+                job.motionDir,
+                current.startedMs,
+                job
+              )
+
+            [] ->
+              {job, current.startedMs}
+          end
+
+        current = %{current | offset: offset, startedMs: started_ms}
+
+        file
+        |> read_motion_rebuild_lines(put_motion_rebuild_current(job, current), line_budget - 1)
+
+      :eof ->
+        {:eof, job, line_budget}
+
+      {:error, _reason} ->
+        {:error, job, line_budget}
+    end
+  end
+
+  defp finish_motion_rebuild_current(job, legacy_delete_mode) do
+    job =
+      case legacy_delete_mode do
+        :queue_legacy_delete -> queue_legacy_event_file_delete(job, job.current.path)
+        :keep_legacy -> job
+      end
+
+    job
+    |> increment_summary(:devicesDone)
+    |> Map.put(:current, nil)
+    |> Map.put(:currentDeviceId, nil)
+    |> Map.put(:currentPath, nil)
+    |> Map.put(:currentOffset, 0)
+    |> Map.put(:currentStartedMs, nil)
+  end
+
+  defp queue_legacy_event_file_delete(job, path) when is_binary(path) do
+    task = %{
+      type: :file,
+      path: path,
+      bytes: :unknown,
+      source: :onvif_motion_range_rebuild_legacy_jsonl
+    }
+
+    case DeleteQueue.enqueue_many([task]) do
+      :ok ->
+        increment_summary(job, :legacyFilesQueued)
+
+      {:limited, _report} ->
+        job
+        |> increment_summary(:legacyFilesRejected)
+        |> increment_summary(:errors)
+
+      {:error, _reason} ->
+        job
+        |> increment_summary(:legacyFilesRejected)
+        |> increment_summary(:errors)
+    end
+  catch
+    :exit, _reason ->
+      job
+      |> increment_summary(:legacyFilesRejected)
+      |> increment_summary(:errors)
+  end
+
+  defp queue_legacy_event_file_delete(job, _path), do: job
+
+  defp put_motion_rebuild_current(job, current) do
+    job
+    |> Map.put(:current, current)
+    |> Map.put(:currentDeviceId, current.deviceId)
+    |> Map.put(:currentPath, current.path)
+    |> Map.put(:currentOffset, current.offset || 0)
+    |> Map.put(:currentStartedMs, current.startedMs)
+  end
+
+  defp complete_motion_rebuild_job(job) do
+    job
+    |> Map.put(:status, "completed")
+    |> Map.put(:running, false)
+    |> Map.put(:finishedAt, utc_iso_now())
+  end
+
+  defp fail_motion_rebuild_job(job, reason) do
+    job
+    |> Map.put(:status, "failed")
+    |> Map.put(:running, false)
+    |> Map.put(:finishedAt, utc_iso_now())
+    |> Map.put(:error, inspect(reason))
+    |> touch_motion_rebuild_job()
+  end
+
+  defp touch_motion_rebuild_job(job), do: Map.put(job, :updatedAt, utc_iso_now())
+
+  defp public_motion_rebuild_job(nil), do: %{status: "idle", running: false}
+
+  defp public_motion_rebuild_job(job) when is_map(job) do
+    job
+    |> Map.take([
+      :id,
+      :status,
+      :running,
+      :startedAt,
+      :updatedAt,
+      :finishedAt,
+      :eventDir,
+      :motionDir,
+      :batchEvents,
+      :devicesTotal,
+      :devicesDone,
+      :legacyFilesTotal,
+      :legacyFilesQueued,
+      :legacyFilesRejected,
+      :devices,
+      :missingDevices,
+      :cameras,
+      :events,
+      :ranges,
+      :errors,
+      :truncated,
+      :currentDeviceId,
+      :currentPath,
+      :currentOffset,
+      :currentStartedMs,
+      :error
+    ])
+    |> Map.put(:percent, motion_rebuild_percent(job))
+  end
+
+  defp motion_rebuild_percent(%{devicesTotal: total, devicesDone: done})
+       when is_integer(total) and total > 0 do
+    Float.round(done * 100 / total, 1)
+  end
+
+  defp motion_rebuild_percent(%{status: "completed"}), do: 100.0
+  defp motion_rebuild_percent(_job), do: 0.0
+
+  defp motion_rebuild_job_id do
+    "mev-" <> (:crypto.strong_rand_bytes(8) |> Base.url_encode64(padding: false))
+  end
+
+  defp utc_iso_now, do: DateTime.utc_now() |> DateTime.to_iso8601()
+
   defp rebuild_motion_ranges(config, event_dir, motion_dir, opts) do
     targets = event_source_streams_by_device(config, opts)
     target_cameras = targets |> Map.values() |> List.flatten() |> Enum.uniq()
-
-    if rebuild_replace?(opts) do
-      Enum.each(target_cameras, &MotionEventRangeStore.delete_camera(&1, dir: motion_dir))
-    end
 
     summary = %{
       status: "ok",
       eventDir: event_dir,
       motionDir: motion_dir,
+      legacyFilesTotal: map_size(targets),
+      legacyFilesQueued: 0,
+      legacyFilesRejected: 0,
       devices: 0,
       missingDevices: 0,
       cameras: length(target_cameras),
@@ -413,7 +794,11 @@ defmodule SesameDvr.Onvif.EventStore do
             end
           end)
 
-        summary
+        if summary.truncated do
+          summary
+        else
+          queue_legacy_event_file_delete(summary, path)
+        end
       rescue
         _error -> increment_summary(summary, :errors)
       end
@@ -462,11 +847,7 @@ defmodule SesameDvr.Onvif.EventStore do
     cameras = source_streams_for_device(device_id)
 
     if cameras != [] do
-      _ =
-        rebuild_motion_ranges(Store.get(), state.dir, motion_range_dir(state),
-          replace?: true,
-          cameras: cameras
-        )
+      _ = clear_motion_range_cameras(cameras, motion_range_dir(state), motion_rebuild_job_id())
     end
 
     :ok
@@ -551,8 +932,71 @@ defmodule SesameDvr.Onvif.EventStore do
     end
   end
 
-  defp rebuild_replace?(opts),
-    do: Keyword.get(opts, :replace?, Keyword.get(opts, :replace, false)) == true
+  defp clear_motion_range_cameras(camera_names, motion_dir, job_id) do
+    {delete_tasks, staged, stage_errors} =
+      stage_motion_range_camera_clears(camera_names, motion_dir, job_id)
+
+    %{
+      total: length(camera_names),
+      staged: staged,
+      errors: stage_errors + enqueue_motion_range_delete_tasks(delete_tasks)
+    }
+  end
+
+  defp stage_motion_range_camera_clears(camera_names, motion_dir, job_id) do
+    trash_dir = Path.join([motion_dir, ".delete-queue", job_id])
+
+    Enum.reduce(camera_names, {[], 0, 0}, fn camera_name, {tasks, staged, errors} ->
+      try do
+        case MotionEventRangeStore.stage_camera_clear(camera_name,
+               dir: motion_dir,
+               trash_dir: trash_dir
+             ) do
+          {:ok, nil} ->
+            {tasks, staged + 1, errors}
+
+          {:ok, path} ->
+            task = %{
+              type: :dir,
+              path: path,
+              bytes: :unknown,
+              source: :onvif_motion_range_clear
+            }
+
+            {[task | tasks], staged + 1, errors}
+
+          {:error, _reason} ->
+            {tasks, staged + 1, errors + 1}
+        end
+      rescue
+        _error -> {tasks, staged + 1, errors + 1}
+      catch
+        :exit, _reason -> {tasks, staged + 1, errors + 1}
+      end
+    end)
+  end
+
+  defp enqueue_motion_range_delete_tasks([]), do: 0
+
+  defp enqueue_motion_range_delete_tasks(tasks) do
+    tasks = Enum.reverse(tasks)
+
+    case DeleteQueue.enqueue_many(tasks) do
+      :ok ->
+        0
+
+      {:limited, %{rejectedDirs: rejected_dirs}} when is_integer(rejected_dirs) ->
+        rejected_dirs
+
+      {:limited, %{rejected: rejected}} when is_list(rejected) ->
+        length(rejected)
+
+      {:error, _reason} ->
+        length(tasks)
+    end
+  catch
+    :exit, _reason -> length(tasks)
+  end
 
   defp rebuild_limit_reached?(summary, opts) do
     summary.events >= positive_integer_opt(opts, :max_events, 100_000) or

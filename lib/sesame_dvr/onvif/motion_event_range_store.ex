@@ -109,12 +109,27 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
 
   def dir(opts \\ []), do: root_dir(opts)
 
-  def delete_camera(camera, opts \\ []) when is_binary(camera) do
-    path =
-      root_dir(opts)
-      |> Path.join(safe_name(camera))
+  def camera_dir(camera, opts \\ []) when is_binary(camera) do
+    root_dir(opts)
+    |> Path.join(safe_name(camera))
+  end
 
-    RawFileIO.rm_rf(path, io_opts(path))
+  def stage_camera_clear(camera, opts \\ []) when is_binary(camera) do
+    path = camera_dir(camera, opts)
+    trash_dir = Keyword.get(opts, :trash_dir) || Path.join(root_dir(opts), ".delete-queue")
+    trash_path = Path.join(trash_dir, staged_camera_dir_name(camera))
+
+    if RawFileIO.dir?(path) do
+      with :ok <- RawFileIO.mkdir_p(trash_dir, io_opts(trash_dir)) do
+        case RawFileIO.rename(path, trash_path, io_opts(path)) do
+          :ok -> {:ok, trash_path}
+          {:error, :enoent} -> {:ok, nil}
+          {:error, _reason} = error -> error
+        end
+      end
+    else
+      {:ok, nil}
+    end
   end
 
   def stats(opts \\ []) do
@@ -333,6 +348,12 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
     else
       :crypto.hash(:sha256, value) |> Base.encode16(case: :lower)
     end
+  end
+
+  defp staged_camera_dir_name(camera) do
+    safe = safe_name(camera)
+    unique = :erlang.unique_integer([:monotonic, :positive])
+    "#{safe}.#{System.os_time(:nanosecond)}-#{unique}"
   end
 
   defp day_start_ms(unix_ms), do: div(unix_ms, 86_400_000) * 86_400_000

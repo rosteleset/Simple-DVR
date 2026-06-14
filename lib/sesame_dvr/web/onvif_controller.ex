@@ -71,19 +71,45 @@ defmodule SesameDvr.Web.OnvifController do
 
   def rebuild_motion_ranges(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
-         {:ok, result} <- Onvif.rebuild_motion_event_ranges(motion_range_rebuild_opts(body)) do
-      ControllerHelpers.send_json(conn, 200, result)
+         {:ok, result} <- do_rebuild_motion_ranges(body) do
+      status = if truthy?(Map.get(body, "async")), do: 202, else: 200
+      ControllerHelpers.send_json(conn, status, result)
     else
       {:error, reason, conn} -> send_error(conn, reason)
       {:error, reason} -> send_error(conn, reason)
     end
   end
 
+  def motion_ranges_rebuild_status(conn) do
+    ControllerHelpers.send_json(conn, 200, %{
+      motionRangeRebuildJob: Onvif.motion_event_ranges_rebuild_status()
+    })
+  end
+
+  def cancel_motion_ranges_rebuild(conn) do
+    case Onvif.cancel_motion_event_ranges_rebuild() do
+      {:ok, result} -> ControllerHelpers.send_json(conn, 200, %{motionRangeRebuildJob: result})
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  defp do_rebuild_motion_ranges(body) do
+    opts = motion_range_rebuild_opts(body)
+
+    if truthy?(Map.get(body, "async")) do
+      with {:ok, job} <- Onvif.start_motion_event_ranges_rebuild(opts) do
+        {:ok, %{motionRangeRebuildJob: job}}
+      end
+    else
+      Onvif.rebuild_motion_event_ranges(opts)
+    end
+  end
+
   defp motion_range_rebuild_opts(body) when is_map(body) do
     []
-    |> maybe_put_opt(:replace?, truthy?(Map.get(body, "replace") || Map.get(body, "replace?")))
     |> maybe_put_opt(:camera, Map.get(body, "camera"))
     |> maybe_put_opt(:cameras, Map.get(body, "cameras"))
+    |> maybe_put_opt(:batch_events, Map.get(body, "batchEvents") || Map.get(body, "batch_events"))
     |> maybe_put_opt(:max_devices, Map.get(body, "maxDevices") || Map.get(body, "max_devices"))
     |> maybe_put_opt(:max_events, Map.get(body, "maxEvents") || Map.get(body, "max_events"))
     |> maybe_put_opt(:max_ranges, Map.get(body, "maxRanges") || Map.get(body, "max_ranges"))

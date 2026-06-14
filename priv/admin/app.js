@@ -212,6 +212,8 @@
     onvifScanSummary: null,
     onvifScanning: false,
     onvifMotionRangesRebuilding: false,
+    onvifMotionRangesRebuildJob: null,
+    onvifMotionRangesRebuildTimer: null,
     onvifScanStartedAt: null,
     onvifScanTimer: null,
     bulkSelection: new Set(),
@@ -10323,7 +10325,12 @@
   }
 
   async function loadOnvifPage() {
-    await Promise.all([loadOnvifDevices(), loadOnvifEventCollectors(), loadOnvifAgentCollectors()]);
+    await Promise.all([
+      loadOnvifDevices(),
+      loadOnvifEventCollectors(),
+      loadOnvifAgentCollectors(),
+      loadOnvifMotionRangesRebuildStatus({ notify: false })
+    ]);
   }
 
   function renderOnvifSections() {
@@ -12016,7 +12023,14 @@
     if (!els.onvifListStatus) return;
 
     const filter = state.onvifFilter.trim();
-    els.onvifListStatus.classList.toggle("is-loading", state.onvifDevicesLoading);
+    const rebuildRunning = state.onvifMotionRangesRebuilding;
+    els.onvifListStatus.classList.toggle("is-loading", state.onvifDevicesLoading || rebuildRunning);
+
+    if (state.onvifMotionRangesRebuildJob && state.onvifMotionRangesRebuildJob.status !== "idle") {
+      els.onvifListStatus.hidden = false;
+      els.onvifListStatus.textContent = motionRangeRebuildJobText(state.onvifMotionRangesRebuildJob);
+      return;
+    }
 
     if (state.onvifDevicesLoading) {
       els.onvifListStatus.hidden = false;
@@ -12033,6 +12047,42 @@
       els.onvifListStatus.hidden = true;
       els.onvifListStatus.textContent = "";
     }
+  }
+
+  function motionRangeRebuildJobText(job) {
+    const status = job && job.status ? String(job.status) : "idle";
+    if (status === "idle") return "";
+
+    const percent = Number(job.percent);
+    const progress = Number.isFinite(percent) ? `${percent.toFixed(1)}%` : "0%";
+    const devicesDone = Number(job.devicesDone) || 0;
+    const devicesTotal = Number(job.devicesTotal) || 0;
+    const legacyFilesQueued = Number(job.legacyFilesQueued) || 0;
+    const legacyFilesTotal = Number(job.legacyFilesTotal) || 0;
+    const legacyFilesRejected = Number(job.legacyFilesRejected) || 0;
+    const events = Number(job.events) || 0;
+    const ranges = Number(job.ranges) || 0;
+    const errors = Number(job.errors) || 0;
+    const current = job.currentDeviceId ? ` · ${job.currentDeviceId}` : "";
+    const elapsed = job.startedAt ? ` · ${formatDurationSeconds((Date.now() - Date.parse(job.startedAt)) / 1000)}` : "";
+    const cleanupProgress = legacyFilesTotal > 0
+      ? ` · jsonl cleanup ${legacyFilesQueued}/${legacyFilesTotal}`
+      : "";
+    const rejectedProgress = legacyFilesRejected > 0 ? ` · rejected ${legacyFilesRejected}` : "";
+
+    if (status === "running") {
+      return tr(
+        "motionRangesRebuildRunning",
+        "Пересборка motion ranges: {progress} · devices {devicesDone}/{devicesTotal}{cleanupProgress}{rejectedProgress} · events {events} · ranges {ranges} · errors {errors}{current}{elapsed}",
+        { progress, devicesDone, devicesTotal, cleanupProgress, rejectedProgress, events, ranges, errors, current, elapsed }
+      );
+    }
+
+    return tr(
+      "motionRangesRebuildStatus",
+      "Пересборка motion ranges: {status} · devices {devicesDone}/{devicesTotal} · events {events} · ranges {ranges} · errors {errors}",
+      { status, devicesDone, devicesTotal, events, ranges, errors }
+    );
   }
 
   function renderOnvifSelection() {
@@ -12415,13 +12465,57 @@
     await scanOnvifDevices();
   }
 
+  async function loadOnvifMotionRangesRebuildStatus(options = {}) {
+    const data = await api("/api/onvif/events/motion-ranges/rebuild");
+    applyOnvifMotionRangesRebuildJob(data && data.motionRangeRebuildJob, options);
+  }
+
+  function applyOnvifMotionRangesRebuildJob(job, options = {}) {
+    const previousRunning = state.onvifMotionRangesRebuilding;
+    const nextJob = job && typeof job === "object" ? job : { status: "idle", running: false };
+    const running = nextJob.status === "running" || nextJob.running === true;
+
+    state.onvifMotionRangesRebuildJob = nextJob;
+    state.onvifMotionRangesRebuilding = running;
+    renderOnvifSelection();
+    renderOnvifListStatus();
+
+    if (running) {
+      startOnvifMotionRangesRebuildPolling();
+      return;
+    }
+
+    stopOnvifMotionRangesRebuildPolling();
+
+    if (previousRunning && options.notify !== false) {
+      toast(rebuildMotionRangesToast(nextJob));
+      if (state.onvifDetailTab === "events" && state.onvifEditingId) {
+        guarded(() => loadOnvifEvents(state.onvifEditingId, { forceRanges: true }));
+      }
+    }
+  }
+
+  function startOnvifMotionRangesRebuildPolling() {
+    if (state.onvifMotionRangesRebuildTimer) return;
+
+    state.onvifMotionRangesRebuildTimer = window.setInterval(() => {
+      guarded(() => loadOnvifMotionRangesRebuildStatus());
+    }, 2000);
+  }
+
+  function stopOnvifMotionRangesRebuildPolling() {
+    if (!state.onvifMotionRangesRebuildTimer) return;
+    window.clearInterval(state.onvifMotionRangesRebuildTimer);
+    state.onvifMotionRangesRebuildTimer = null;
+  }
+
   async function rebuildOnvifMotionRanges() {
     if (state.onvifMotionRangesRebuilding) return;
     if (
       !window.confirm(
         tr(
           "confirmRebuildMotionRanges",
-          "Пересобрать camera-level motion ranges из legacy ONVIF событий? Операция ограничена текущим config и bounded лимитами."
+          "Пересобрать camera-level motion ranges из всех legacy ONVIF событий? Операция может занять долгое время и будет выполняться в фоне."
         )
       )
     ) {
@@ -12432,32 +12526,33 @@
     renderOnvifSelection();
     try {
       const result = await jsonApi("/api/onvif/events/motion-ranges/rebuild", "POST", {
-        replace: true,
-        maxEvents: 100000,
-        maxRanges: 100000
+        async: true
       });
-      toast(rebuildMotionRangesToast(result));
-      if (state.onvifDetailTab === "events" && state.onvifEditingId) {
-        await loadOnvifEvents(state.onvifEditingId, { forceRanges: true });
-      }
-    } finally {
+      applyOnvifMotionRangesRebuildJob(result && result.motionRangeRebuildJob, { notify: false });
+      toast(tr("motionRangesRebuildStarted", "Пересборка motion ranges запущена в фоне"));
+    } catch (error) {
       state.onvifMotionRangesRebuilding = false;
+      throw error;
+    } finally {
       renderOnvifSelection();
+      renderOnvifListStatus();
     }
   }
 
   function rebuildMotionRangesToast(result) {
-    const cameras = Number(result && result.cameras) || 0;
-    const devices = Number(result && result.devices) || 0;
-    const ranges = Number(result && result.ranges) || 0;
-    const errors = Number(result && result.errors) || 0;
-    const truncated = result && result.truncated === true;
+    const job = result && result.motionRangeRebuildJob ? result.motionRangeRebuildJob : result;
+    const status = job && job.status ? String(job.status) : "completed";
+    const cameras = Number(job && job.cameras) || 0;
+    const devices = Number(job && (job.devices || job.devicesDone)) || 0;
+    const ranges = Number(job && job.ranges) || 0;
+    const errors = Number(job && job.errors) || 0;
+    const truncated = job && job.truncated === true;
     const suffix = truncated ? ` · ${tr("truncated", "truncated")}` : "";
 
     return tr(
       "motionRangesRebuildComplete",
-      "Motion ranges пересобраны: cameras {cameras}, devices {devices}, ranges {ranges}, errors {errors}",
-      { cameras, devices, ranges, errors }
+      "Motion ranges пересобраны: status {status}, cameras {cameras}, devices {devices}, ranges {ranges}, errors {errors}",
+      { status, cameras, devices, ranges, errors }
     ) + suffix;
   }
 

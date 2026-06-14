@@ -543,7 +543,6 @@ defmodule SesameDvr.Web.OnvifControllerTest do
         :post,
         "/api/onvif/events/motion-ranges/rebuild",
         Jason.encode!(%{
-          "replace" => true,
           "cameras" => [camera_name],
           "maxEvents" => 10,
           "maxRanges" => 10
@@ -561,6 +560,7 @@ defmodule SesameDvr.Web.OnvifControllerTest do
              "events" => 2,
              "ranges" => 1,
              "errors" => 0,
+             "legacyFilesQueued" => 1,
              "truncated" => false
            } = Jason.decode!(conn.resp_body)
 
@@ -569,6 +569,112 @@ defmodule SesameDvr.Web.OnvifControllerTest do
                dir: motion_dir
              )
 
+    assert range.from_ms == first_ms
+    assert range.to_ms == second_ms
+  end
+
+  test "motion range rebuild endpoint exposes async resumable job status" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_onvif_motion_rebuild_async_api_#{System.unique_integer([:positive])}"
+      )
+
+    event_dir = Path.join(root, "events")
+    motion_dir = Path.join(root, "motion-ranges")
+    camera_name = "api_motion_async_cam"
+    existing_from_ms = DateTime.to_unix(~U[2026-05-01 17:00:00Z], :millisecond)
+    existing_to_ms = DateTime.to_unix(~U[2026-05-01 17:00:10Z], :millisecond)
+    first_ms = DateTime.to_unix(~U[2026-05-01 18:00:10Z], :millisecond)
+    second_ms = DateTime.to_unix(~U[2026-05-01 18:00:20Z], :millisecond)
+
+    config = %Config{
+      cameras: [%Camera{name: camera_name, source: "rtsp://example.invalid/stream"}],
+      onvif_devices: [
+        %OnvifDevice{
+          id: "dev-rebuild-async-api",
+          host: "camera.local",
+          source_streams: [camera_name]
+        }
+      ]
+    }
+
+    File.mkdir_p!(event_dir)
+
+    File.write!(
+      Path.join(event_dir, "dev-rebuild-async-api.jsonl"),
+      [
+        Jason.encode!(%{"eventTime" => "2026-05-01T18:00:10Z", "motion" => true}),
+        Jason.encode!(%{"eventTime" => "2026-05-01T18:00:20Z", "motion" => false})
+      ]
+      |> Enum.join("\n")
+      |> Kernel.<>("\n")
+    )
+
+    old_store_state = :sys.get_state(Store)
+    old_event_state = :sys.get_state(EventStore)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_store_state end)
+      :sys.replace_state(EventStore, fn _state -> old_event_state end)
+      File.rm_rf(root)
+    end)
+
+    :sys.replace_state(Store, fn _state -> config end)
+    :sys.replace_state(EventStore, fn _state -> %{dir: event_dir, motion_dir: motion_dir} end)
+
+    assert :ok =
+             MotionEventRangeStore.append(
+               camera_name,
+               %{from_unix_ms: existing_from_ms, to_unix_ms: existing_to_ms},
+               dir: motion_dir
+             )
+
+    conn =
+      conn(
+        :post,
+        "/api/onvif/events/motion-ranges/rebuild",
+        Jason.encode!(%{
+          "async" => true,
+          "cameras" => [camera_name],
+          "batchEvents" => 1
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 202
+    assert %{"motionRangeRebuildJob" => %{"status" => "running"}} = Jason.decode!(conn.resp_body)
+
+    job =
+      wait_until(fn ->
+        status_conn = conn(:get, "/api/onvif/events/motion-ranges/rebuild") |> Router.call([])
+        body = Jason.decode!(status_conn.resp_body)
+        job = body["motionRangeRebuildJob"]
+
+        if job["status"] == "completed", do: job, else: false
+      end)
+
+    assert %{
+             "devices" => 1,
+             "devicesDone" => 1,
+             "devicesTotal" => 1,
+             "missingDevices" => 0,
+             "cameras" => 1,
+             "events" => 2,
+             "ranges" => 1,
+             "errors" => 0,
+             "legacyFilesQueued" => 1,
+             "truncated" => false
+           } = job
+
+    assert [existing_range, range] =
+             MotionEventRangeStore.ranges(camera_name, existing_from_ms - 1, first_ms + 60_000,
+               dir: motion_dir
+             )
+
+    assert existing_range.from_ms == existing_from_ms
+    assert existing_range.to_ms == existing_to_ms
     assert range.from_ms == first_ms
     assert range.to_ms == second_ms
   end
@@ -825,6 +931,25 @@ defmodule SesameDvr.Web.OnvifControllerTest do
   defp put_json_content_type(conn) do
     put_req_header(conn, "content-type", "application/json")
   end
+
+  defp wait_until(fun, attempts \\ 50)
+
+  defp wait_until(fun, attempts) when attempts > 0 do
+    case fun.() do
+      false ->
+        Process.sleep(20)
+        wait_until(fun, attempts - 1)
+
+      nil ->
+        Process.sleep(20)
+        wait_until(fun, attempts - 1)
+
+      result ->
+        result
+    end
+  end
+
+  defp wait_until(_fun, 0), do: flunk("condition was not met")
 
   defp subscription_response do
     """
