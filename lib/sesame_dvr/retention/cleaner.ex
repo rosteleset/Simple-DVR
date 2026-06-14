@@ -1344,6 +1344,11 @@ defmodule SesameDvr.Retention.Cleaner do
           {ok, errors + 1, targets}
       end)
 
+    camera_targets =
+      camera_targets
+      |> Enum.reverse()
+      |> maybe_order_warm_retention_catalog_targets(config, opts)
+
     camera_report =
       if camera_ttl_ms <= 0 do
         %{
@@ -1355,7 +1360,7 @@ defmodule SesameDvr.Retention.Cleaner do
         }
       else
         warm_retention_catalog_cameras(
-          Enum.reverse(camera_targets),
+          camera_targets,
           max_concurrency: Keyword.get(opts, :max_concurrency, 4),
           timeout_ms: Keyword.get(opts, :timeout_ms, 0)
         )
@@ -1373,6 +1378,88 @@ defmodule SesameDvr.Retention.Cleaner do
       elapsedMs: elapsed_millisecond_clock_ms(started_at_ms)
     }
   end
+
+  defp maybe_order_warm_retention_catalog_targets(targets, %Config{} = config, opts) do
+    if Keyword.has_key?(opts, :camera_cursor) or Keyword.has_key?(opts, :max_unique_cameras) or
+         Keyword.has_key?(opts, :skip_unique_cameras) do
+      order_warm_retention_catalog_targets(targets, config, opts)
+    else
+      targets
+    end
+  end
+
+  defp order_warm_retention_catalog_targets(targets, %Config{cameras: cameras}, opts)
+       when is_list(targets) and is_list(cameras) do
+    camera_names =
+      cameras
+      |> Enum.filter(&match?(%Camera{}, &1))
+      |> Enum.map(& &1.name)
+      |> Enum.filter(&is_binary/1)
+
+    total = length(camera_names)
+
+    if total == 0 do
+      targets
+    else
+      cursor =
+        opts
+        |> Keyword.get(:camera_cursor, 0)
+        |> normalize_warmup_cursor(total)
+
+      skip =
+        opts
+        |> Keyword.get(:skip_unique_cameras, 0)
+        |> normalize_non_negative_int(0)
+
+      rotated_names = Enum.drop(camera_names, cursor) ++ Enum.take(camera_names, cursor)
+
+      selected_names =
+        rotated_names
+        |> Enum.drop(skip)
+        |> maybe_take_unique_cameras(Keyword.get(opts, :max_unique_cameras))
+
+      ranks =
+        selected_names
+        |> Enum.with_index()
+        |> Map.new()
+
+      targets
+      |> Enum.filter(fn {_volume, _catalog, camera_name, _summary} ->
+        Map.has_key?(ranks, camera_name)
+      end)
+      |> Enum.sort_by(fn {volume, _catalog, camera_name, _summary} ->
+        {Map.get(ranks, camera_name, total), warmup_volume_id(volume)}
+      end)
+    end
+  end
+
+  defp order_warm_retention_catalog_targets(targets, _config, _opts), do: targets
+
+  defp maybe_take_unique_cameras(camera_names, max_unique)
+       when is_integer(max_unique) and max_unique >= 0 do
+    Enum.take(camera_names, max_unique)
+  end
+
+  defp maybe_take_unique_cameras(camera_names, _max_unique), do: camera_names
+
+  defp normalize_warmup_cursor(cursor, total)
+       when is_integer(cursor) and is_integer(total) and total > 0 do
+    cursor
+    |> max(0)
+    |> min(total - 1)
+  end
+
+  defp normalize_warmup_cursor(_cursor, _total), do: 0
+
+  defp normalize_non_negative_int(value, _default) when is_integer(value) and value >= 0,
+    do: value
+
+  defp normalize_non_negative_int(_value, default), do: default
+
+  defp warmup_volume_id(%{id: id}) when is_binary(id), do: id
+  defp warmup_volume_id(%{name: name}) when is_binary(name), do: name
+  defp warmup_volume_id(%{root: root}) when is_binary(root), do: root
+  defp warmup_volume_id(_volume), do: ""
 
   defp warm_retention_catalog_volume(volume, camera_ttl_ms) do
     case load_retention_catalog(volume, camera_ttl_ms) do
@@ -3679,11 +3766,6 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp normalize_positive_int(value, _default) when is_integer(value) and value > 0, do: value
   defp normalize_positive_int(_value, default), do: default
-
-  defp normalize_non_negative_int(value, _default) when is_integer(value) and value >= 0,
-    do: value
-
-  defp normalize_non_negative_int(_value, default), do: default
 
   defp retention_volume_cleanup_concurrency(volume_count) when is_integer(volume_count) do
     configured =

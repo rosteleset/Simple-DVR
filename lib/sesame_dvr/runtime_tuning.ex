@@ -1213,7 +1213,7 @@ defmodule SesameDvr.RuntimeTuning do
     "retentionScheduler.retention_catalog_camera_cache_ttl_ms" =>
       "TTL camera-level retention catalog cache. Увеличение снижает повторные чтения CameraIndex/HourIndex для retention.",
     "retentionScheduler.retention_catalog_startup_warmup_enabled" =>
-      "Перед запуском потоков записи прогревает retention catalog workset cache из VolumeIndex/CameraIndex. HTTP уже стартует, но SesameDvr.Boot ждёт окончания warmup.",
+      "На старте прогревает retention catalog workset cache из VolumeIndex/CameraIndex. Boot/Planner ждут только первый slice камер плюс запас, после чего полный warmup продолжается фоном.",
     "retentionScheduler.retention_catalog_startup_warmup_max_concurrency" =>
       "Сколько CameraIndex worksets читать параллельно во время startup warmup. Больше значение быстрее прогревает cache, но сильнее грузит metadata IO на старте.",
     "retentionScheduler.retention_catalog_startup_warmup_timeout_ms" =>

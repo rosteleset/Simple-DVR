@@ -138,7 +138,7 @@ defmodule SesameDvr.Retention.Scheduler do
   def handle_info(:tick, state) do
     state = %{state | timer_ref: nil}
 
-    if CatalogWarmup.running?() do
+    if CatalogWarmup.waiting_for_planner?() do
       {:noreply,
        state
        |> Map.put(:last_metrics, %{
@@ -1140,7 +1140,7 @@ defmodule SesameDvr.Retention.Scheduler do
   end
 
   defp cleanup_cursor(config, %{retention_cursor: @startup_random_cursor} = state, max_cameras) do
-    cursor = random_start_cursor(retention_camera_count(config), max_cameras)
+    cursor = CatalogWarmup.startup_cursor(retention_camera_count(config), max_cameras)
     {cursor, put_startup_cursor(state, cursor)}
   end
 
@@ -1172,16 +1172,6 @@ defmodule SesameDvr.Retention.Scheduler do
   end
 
   defp put_startup_cursor(state, _cursor), do: reset_retention_cursor(state)
-
-  defp random_start_cursor(total, max_cameras)
-       when is_integer(total) and is_integer(max_cameras) and total > max_cameras do
-    :erlang.phash2(
-      {System.system_time(:nanosecond), System.unique_integer([:positive]), self()},
-      total
-    )
-  end
-
-  defp random_start_cursor(_total, _max_cameras), do: 0
 
   defp normalize_start_cursor(cursor, total)
        when is_integer(cursor) and is_integer(total) and total > 0 do
