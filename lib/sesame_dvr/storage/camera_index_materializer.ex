@@ -542,7 +542,10 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     started_ms = monotonic_ms()
     lag_ms = pending_lag_ms()
 
-    case apply_delta_keys(batch, state) do
+    # materializer_slice/2 already spreads this batch across volumes. Repeating
+    # that grouping here shows up in the hot path at 1000+ cameras without
+    # changing worker fairness.
+    case apply_delta_keys(batch, state, interleaved?: true) do
       {:ok, stats, state} ->
         {:ok,
          state
@@ -569,9 +572,16 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     end
   end
 
-  defp apply_delta_keys(keys, state) when is_list(keys) do
+  defp apply_delta_keys(keys, state, opts \\ []) when is_list(keys) do
     config = Store.get()
-    keys = interleave_keys_by_volume(keys)
+
+    keys =
+      if Keyword.get(opts, :interleaved?, false) do
+        keys
+      else
+        interleave_keys_by_volume(keys)
+      end
+
     worker_limit = max(state.max_workers, 1)
     chunks = worker_key_chunks(keys, worker_limit)
     worker_count = length(chunks)
@@ -904,18 +914,22 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   defp delta_volume(_delta), do: nil
 
   defp trace_camera_delta(%{entries: entries} = delta, stage, attrs) when is_list(entries) do
-    Enum.each(entries, fn entry ->
-      TraceRegistry.event_for_object(
-        %{
-          volumeId: Map.get(entry, :volume_id) || Map.get(delta, :volume_id),
-          camera: Map.get(entry, :camera) || Map.get(delta, :camera),
-          hourKey: Map.get(entry, :hour_key),
-          hourPath: Map.get(entry, :hour_path)
-        },
-        stage,
-        Map.put(attrs, :entryState, Map.get(entry, :state))
-      )
-    end)
+    if TraceRegistry.enabled?() do
+      # TraceRegistry also checks enabled?/0, but building one trace object per
+      # hour delta is avoidable work on the materialization hot path.
+      Enum.each(entries, fn entry ->
+        TraceRegistry.event_for_object(
+          %{
+            volumeId: Map.get(entry, :volume_id) || Map.get(delta, :volume_id),
+            camera: Map.get(entry, :camera) || Map.get(delta, :camera),
+            hourKey: Map.get(entry, :hour_key),
+            hourPath: Map.get(entry, :hour_path)
+          },
+          stage,
+          Map.put(attrs, :entryState, Map.get(entry, :state))
+        )
+      end)
+    end
   end
 
   defp trace_camera_delta(_delta, _stage, _attrs), do: :ok

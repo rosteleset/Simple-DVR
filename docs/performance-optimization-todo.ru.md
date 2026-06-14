@@ -261,6 +261,11 @@ systemctl is-active irqbalance
      успешные камеры ack-аются независимо, первая ошибка возвращается наружу,
      статистика worker chunks суммируется как раньше. Следующие шаги: отдельные
      per-volume queues и удешевление ack/stat path.
+   - 2026-06-14: убрана лишняя orchestration work в обычном slice:
+     `materialize_slice` больше не делает второй `interleave_keys_by_volume`
+     перед dispatch в workers, а trace payload для каждого hour delta строится
+     только когда `TraceRegistry` реально включён. Это сохраняет семантику
+     worker fairness/trace, но не держит disabled diagnostics в hot path.
 4. `DiskIoScheduler` остаётся заметным BEAM consumer из-за rich accounting на
    каждый grant/release и выборки следующего waiter. В профиле это было около
    `0.9M reductions/s`. Оптимизация: держать counters агрегированными,
