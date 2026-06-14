@@ -345,6 +345,9 @@ defmodule SesameDvr.Retention.CleanerTest do
     expired_event_over_duration =
       write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:25:00Z])
 
+    expired_event_over_duration_tail =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:25:20Z])
+
     expired_event =
       write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:29:00Z])
 
@@ -383,8 +386,88 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     refute File.exists?(expired_plain)
     refute File.exists?(expired_event_over_duration)
+    refute File.exists?(expired_event_over_duration_tail)
     assert File.exists?(expired_event)
     assert File.exists?(retained)
+  end
+
+  test "keeps event archive segment when only segment tail overlaps left padding", %{
+    dvr_root: dvr_root
+  } do
+    with_license_features(["event_archive_retention"])
+
+    volume = %Volume{
+      id: "archive-motion-left-padding",
+      root: Path.join(dvr_root, "volume-motion-left-padding")
+    }
+
+    camera = %Camera{
+      name: "cam-motion-left-padding",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.125,
+      event_archive_retention_enabled: true,
+      event_archive_max_age: "1d",
+      event_archive_max_duration: "1m"
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired_plain =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:28:00Z])
+
+    overlapping_left_padding =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:29:04Z])
+
+    hour_key = "2026/04/27/09"
+    hour_path = Path.dirname(overlapping_left_padding)
+    segment_ms = DateTime.to_unix(~U[2026-04-27 09:29:04Z], :millisecond)
+
+    assert {:ok, _index} = CameraIndex.rebuild(volume, camera.name)
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    assert {:ok, _index} =
+             HourIndex.upsert_segments(
+               camera.name,
+               hour_key,
+               hour_path,
+               [
+                 %{
+                   filename: Path.basename(overlapping_left_padding),
+                   unix_ms: segment_ms
+                 }
+               ],
+               segment_duration: 4,
+               hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
+               validate_loaded_segments: false
+             )
+
+    motion_dir = Path.join(dvr_root, "motion-event-ranges")
+    old_motion_dir = Application.get_env(:sesame_dvr, :motion_event_ranges_dir)
+
+    Application.put_env(:sesame_dvr, :motion_event_ranges_dir, motion_dir)
+
+    on_exit(fn ->
+      if is_nil(old_motion_dir) do
+        Application.delete_env(:sesame_dvr, :motion_event_ranges_dir)
+      else
+        Application.put_env(:sesame_dvr, :motion_event_ranges_dir, old_motion_dir)
+      end
+    end)
+
+    event_ms = DateTime.to_unix(~U[2026-04-27 09:29:10Z], :millisecond)
+
+    assert :ok =
+             MotionEventRangeStore.append(camera.name, %{
+               from_unix_ms: event_ms,
+               to_unix_ms: event_ms + 1_000
+             })
+
+    _report = cleanup_with_report(config, now_ms)
+
+    refute File.exists?(expired_plain)
+    assert File.exists?(overlapping_left_padding)
   end
 
   test "async multi-volume retention patches primary hour index before physical delete", %{

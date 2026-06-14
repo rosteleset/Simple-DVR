@@ -587,6 +587,7 @@ defmodule SesameDvr.Retention.Cleaner do
     retention_catalogs = retention_catalogs_by_volume(storage_volumes, opts)
     filesystem_fallback? = retention_filesystem_fallback_enabled?(opts)
 
+    opts = Keyword.put_new(opts, :segment_duration, config.segment_duration)
     opts = put_retention_directory_delete_queue_budget(opts, storage_volumes)
 
     {report, catalog_changes} =
@@ -1213,6 +1214,9 @@ defmodule SesameDvr.Retention.Cleaner do
         is_integer(max_duration_ms) and max_duration_ms <= used_ms ->
           {kept, used_ms, used_bytes}
 
+        is_integer(max_duration_ms) and used_ms + duration_ms > max_duration_ms ->
+          {kept, used_ms, used_bytes}
+
         is_integer(max_bytes) and max_bytes <= used_bytes ->
           {kept, used_ms, used_bytes}
 
@@ -1220,14 +1224,8 @@ defmodule SesameDvr.Retention.Cleaner do
           {kept, used_ms, used_bytes}
 
         true ->
-          keep_ms =
-            if is_integer(max_duration_ms),
-              do: min(duration_ms, max_duration_ms - used_ms),
-              else: duration_ms
-
-          clipped = %{range | from_ms: range.to_ms - keep_ms}
           used_bytes = if is_integer(bytes), do: used_bytes + bytes, else: used_bytes
-          {[clipped | kept], used_ms + keep_ms, used_bytes}
+          {[range | kept], used_ms + duration_ms, used_bytes}
       end
     end)
     |> elem(0)
@@ -1249,14 +1247,20 @@ defmodule SesameDvr.Retention.Cleaner do
          %{enabled?: true},
          event_ranges,
          segment_unix_ms,
-         _segment_size
+         segment_duration_ms
        )
        when is_integer(segment_unix_ms) do
-    Enum.any?(event_ranges, &event_archive_intersects?(&1, segment_unix_ms, segment_unix_ms + 1))
+    segment_to_ms = segment_unix_ms + max(segment_duration_ms || 1, 1)
+    Enum.any?(event_ranges, &event_archive_intersects?(&1, segment_unix_ms, segment_to_ms))
   end
 
-  defp event_archive_segment_protected?(_policy, _event_ranges, _segment_unix_ms, _segment_size),
-    do: false
+  defp event_archive_segment_protected?(
+         _policy,
+         _event_ranges,
+         _segment_unix_ms,
+         _segment_duration_ms
+       ),
+       do: false
 
   defp event_archive_ranges_for_hour(%{enabled?: true} = policy, hour_path) do
     policy
@@ -4198,6 +4202,7 @@ defmodule SesameDvr.Retention.Cleaner do
                      file_name,
                      nil,
                      nil,
+                     nil,
                      retention_ms,
                      now_ms,
                      result,
@@ -4451,6 +4456,7 @@ defmodule SesameDvr.Retention.Cleaner do
       Map.get(segment, :filename),
       segment_unix_ms,
       Map.get(segment, :size),
+      retention_segment_duration_ms(segment),
       retention_ms,
       now_ms,
       result,
@@ -4479,6 +4485,7 @@ defmodule SesameDvr.Retention.Cleaner do
       file_name,
       nil,
       nil,
+      nil,
       retention_ms,
       now_ms,
       result,
@@ -4495,6 +4502,7 @@ defmodule SesameDvr.Retention.Cleaner do
          file_name,
          _segment_unix_ms,
          _segment_size,
+         _segment_duration_ms,
          _retention_ms,
          _now_ms,
          result,
@@ -4513,6 +4521,7 @@ defmodule SesameDvr.Retention.Cleaner do
          file_name,
          segment_unix_ms,
          segment_size,
+         segment_duration_ms,
          retention_ms,
          now_ms,
          result,
@@ -4531,7 +4540,7 @@ defmodule SesameDvr.Retention.Cleaner do
                  event_archive_policy,
                  event_ranges,
                  segment_unix_ms,
-                 segment_size
+                 segment_duration_ms || Map.get(result, :segment_duration_ms)
                ) do
             result
           else
@@ -4579,6 +4588,22 @@ defmodule SesameDvr.Retention.Cleaner do
         error
     end
   end
+
+  defp retention_segment_duration_ms(%{duration: duration})
+       when is_number(duration) and duration > 0 do
+    retention_configured_segment_duration_ms(duration)
+  end
+
+  defp retention_segment_duration_ms(_segment), do: nil
+
+  defp retention_configured_segment_duration_ms(duration)
+       when is_number(duration) and duration > 0 do
+    duration
+    |> Kernel.*(1_000)
+    |> round()
+  end
+
+  defp retention_configured_segment_duration_ms(_duration), do: 1
 
   defp delete_adjacent_previews(_hour_path, _file_name, false, result), do: result
 
@@ -5099,6 +5124,10 @@ defmodule SesameDvr.Retention.Cleaner do
       deleted?: false,
       delete_mode: retention_delete_mode(opts),
       index_flush_mode: retention_index_flush_mode(opts),
+      segment_duration_ms:
+        opts
+        |> Keyword.get(:segment_duration, 4)
+        |> retention_configured_segment_duration_ms(),
       disk_io_scheduler: Keyword.get(opts, :disk_io_scheduler, SesameDvr.DiskIoScheduler),
       directory_delete_queue_budget: Keyword.get(opts, :retention_directory_delete_queue_budget),
       io_volume_key: nil,
