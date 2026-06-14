@@ -16,6 +16,27 @@ defmodule SesameDvr.Debug.TraceRegistryTest do
     end)
   end
 
+  test "manual traces create a trace without crashing the registry" do
+    object = %{
+      camera: "cam-1",
+      volumeId: "hdd01",
+      hourKey: "2026/06/14/10",
+      path: "/tmp/cam-1/2026/06/14/10/segment.fmp4"
+    }
+
+    assert {:ok, trace} = TraceRegistry.add_manual(object)
+    assert trace.type == "manual"
+    assert trace.source == "manual"
+    assert trace.object.camera == "cam-1"
+    assert [%{stage: "manual_added"}] = trace.events
+
+    snapshot = TraceRegistry.snapshot()
+    assert snapshot.status == "ok"
+    assert snapshot.enabled == true
+    assert snapshot.traceCount == 1
+    assert snapshot.counters.manual == 1
+  end
+
   test "reports timeout and overload instead of pretending the registry is not running" do
     Application.put_env(:sesame_dvr, :trace_registry_max_mailbox, 1)
 

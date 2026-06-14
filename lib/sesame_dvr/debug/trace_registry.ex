@@ -174,7 +174,7 @@ defmodule SesameDvr.Debug.TraceRegistry do
         kind,
         object,
         :manual_added,
-        Map.get(opts, :attrs, %{}),
+        Keyword.get(opts, :attrs, %{}),
         now_ms,
         source: :manual
       )
