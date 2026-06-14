@@ -6,6 +6,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.EventLogStore
   alias SesameDvr.Retention.DeleteQueue
+  alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.CameraIndexCidx
@@ -2299,10 +2300,23 @@ defmodule SesameDvr.Storage.CameraIndex do
   defp hour_key_set(_hour_keys), do: MapSet.new()
 
   defp maybe_drop_empty_disk_placements(hours, volume, opts) do
-    if Keyword.get(opts, :validate_loaded_placements, true) do
+    if validate_loaded_placements?(opts) do
       drop_empty_disk_placements(hours, volume)
     else
       hours
+    end
+  end
+
+  defp validate_loaded_placements?(opts) do
+    case Keyword.fetch(opts, :validate_loaded_placements) do
+      {:ok, value} ->
+        value not in [false, nil]
+
+      :error ->
+        # CameraIndex reads follow the same trust boundary as retention lookup:
+        # when filesystem fallback is disabled, indexes are authoritative and
+        # per-hour directory scans here are both expensive and surprising.
+        RuntimeEnv.app_env_bool(:retention_filesystem_fallback_enabled, true)
     end
   end
 

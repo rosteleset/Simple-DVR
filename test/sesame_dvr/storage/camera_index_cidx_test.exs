@@ -511,6 +511,52 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "defaults loaded placement validation to filesystem fallback setting" do
+    old_fallback = Application.fetch_env(:sesame_dvr, :retention_filesystem_fallback_enabled)
+    on_exit(fn -> restore_app_env(:retention_filesystem_fallback_enabled, old_fallback) end)
+
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    camera = "cam1"
+    writer_id = "writer-a"
+    hour_key = "2026/05/09/12"
+
+    index = camera_index(volume, camera, writer_id, [hour_key])
+
+    assert {:ok, _saved} =
+             CameraIndex.save(volume, camera, index, writer_id: writer_id)
+
+    Application.put_env(:sesame_dvr, :retention_filesystem_fallback_enabled, false)
+    CameraIndexCache.clear()
+
+    assert {:ok, trusted_index} =
+             CameraIndex.load(volume, camera, writer_id: writer_id, load_writer_only: true)
+
+    assert Map.has_key?(trusted_index.hours, hour_key)
+
+    Application.put_env(:sesame_dvr, :retention_filesystem_fallback_enabled, true)
+    CameraIndexCache.clear()
+
+    assert {:ok, validated_index} =
+             CameraIndex.load(volume, camera, writer_id: writer_id, load_writer_only: true)
+
+    refute Map.has_key?(validated_index.hours, hour_key)
+
+    Application.put_env(:sesame_dvr, :retention_filesystem_fallback_enabled, false)
+    CameraIndexCache.clear()
+
+    assert {:ok, explicit_validation_index} =
+             CameraIndex.load(volume, camera,
+               writer_id: writer_id,
+               load_writer_only: true,
+               validate_loaded_placements: true
+             )
+
+    refute Map.has_key?(explicit_validation_index.hours, hour_key)
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   defp camera_index(%Volume{id: volume_id, root: root}, camera, writer_id, hour_keys) do
     hours =
       hour_keys

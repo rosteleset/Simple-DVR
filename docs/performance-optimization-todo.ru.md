@@ -245,6 +245,11 @@ systemctl is-active irqbalance
      `.hidx`. Исправлено stop-on-first-success: legacy `.term` остаётся
      fallback для runtime migration, но не читается на каждом segment close при
      рабочем `.hidx`.
+   - 2026-06-14: дефолтная validation `CameraIndex.load/3` теперь следует
+     runtime-настройке `retention_filesystem_fallback_enabled`. Когда fallback
+     выключен, CameraIndex доверяет индексам и не делает `ls` hour-directory
+     только для проверки placements; repair/audit paths могут явно передать
+     `validate_loaded_placements: true`.
 3. `CameraIndexMaterializer` тратит заметный BEAM CPU на orchestration:
    `Task.async_stream`, per-slice merge stats, map updates и lifecycle workers.
    В профиле он давал до `~1.1M reductions/s`. После стабилизации IO нужно
@@ -261,10 +266,20 @@ systemctl is-active irqbalance
    `0.9M reductions/s`. Оптимизация: держать counters агрегированными,
    периодически materialize snapshot для Dashboard, а не обновлять тяжёлые
    структуры на каждое событие.
+   - 2026-06-14: выбор следующего waiter уже переведён на one-pass scan без
+     построения grantable-list и `sort_by` на каждый permit. Weighted fairness
+     сохранён через `lane_grants / weight`, `priority` оставлен только
+     tie-breaker, чтобы lower-priority materializer/delete lanes не исчезали за
+     постоянно refilled high-priority lane.
 5. Detailed Dashboard profiling сам становится нагрузкой. `beam_profile`
    через полный `Process.info/2` scan виден как `Playback/API` в профиле.
    Detailed diagnostics должны оставаться manual-refresh/debug-only и не
    попадать в regular polling.
+   - 2026-06-14: Dashboard regular polling оставлен лёгким
+     (`STATUS_SNAPSHOT_URL` без `debugDiagnostics`, `retentionWalDebug`,
+     `retentionDetails`). Native IO Gateway, RawFileIO и Retention/WAL секции
+     теперь берутся из ручного debug snapshot по кнопке, чтобы автообновление
+     графиков само не создавало storage/debug load.
 - `NativeIoGateway`: вынести запись/удаление storage IO в единый native
   scheduler, через который монопольно проходят и native ingest writes, и BEAM
   metadata/delete/index jobs. Цель - убрать конкурирующие независимые IO
