@@ -275,6 +275,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
         indexQueue: %{
           pending: 8,
           catalogUpdatesPending: 9,
+          oldestPendingAgeMs: 1_500,
           failures: 2
         },
         catalogQueue: %{
@@ -296,6 +297,12 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           activeDeleteTasks: 10,
           failures: 3,
           retries: 4
+        },
+        cameraIndexMaterializer: %{
+          oldestPendingAgeMs: 2_500
+        },
+        volumeIndexMaterializer: %{
+          oldestPendingAgeMs: 3_500
         }
       },
       streams: %{
@@ -557,6 +564,10 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.writeQueueIndexPending == 8
     assert sample.writeQueueIndexCatalogUpdatesPending == 9
     assert sample.writeQueueIndexFailures == 2
+    assert sample.indexMaterializationLagHourMs == 1_500
+    assert sample.indexMaterializationLagCameraMs == 2_500
+    assert sample.indexMaterializationLagVolumeMs == 3_500
+    assert sample.indexMaterializationLagTotalMs == 7_500
     assert sample.writeQueueCatalogPending == 10
     assert sample.writeQueueCatalogQueuedPending == 11
     assert sample.writeQueueCatalogActiveFlushPending == 12

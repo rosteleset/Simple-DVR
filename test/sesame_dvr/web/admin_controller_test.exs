@@ -81,6 +81,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert conn.resp_body =~ "disk-io-throughput-history-chart"
     assert conn.resp_body =~ "disk-io-ops-history-chart"
     assert conn.resp_body =~ "disk-io-pressure-history-chart"
+    assert conn.resp_body =~ "index-materialization-lag-history-chart"
     assert conn.resp_body =~ "stream-count-history-chart"
     assert conn.resp_body =~ "history-disk-legend"
     assert conn.resp_body =~ "history-dvr-memory-current"

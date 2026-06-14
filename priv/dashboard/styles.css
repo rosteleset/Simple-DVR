@@ -1579,6 +1579,7 @@ body.chart-fullscreen-open {
 .legend-item.is-delete-queued,
 .legend-item.is-write-target-mailbox,
 .legend-item.is-catalog-flush-write,
+.legend-item.is-materialization-hour,
 .legend-item.is-catalog-flush-queued {
   color: #5b84ff;
 }
@@ -1586,6 +1587,7 @@ body.chart-fullscreen-open {
 .legend-item.is-delete-active,
 .legend-item.is-write-commit-pending,
 .legend-item.is-catalog-flush-camera,
+.legend-item.is-materialization-camera,
 .legend-item.is-catalog-flush-active,
 .legend-item.is-storage-used {
   color: #2aa876;
@@ -1599,6 +1601,7 @@ body.chart-fullscreen-open {
 
 .legend-item.is-delete-workers,
 .legend-item.is-write-index-pending,
+.legend-item.is-materialization-volume,
 .legend-item.is-catalog-flush-volume {
   color: #7c5cff;
 }

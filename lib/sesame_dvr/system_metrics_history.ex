@@ -117,6 +117,10 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "hourIndexHidxRewriteAvgMs",
                  "hourIndexHidxRewriteCount",
                  "hourIndexHidxRewriteOpsPerSecond",
+                 "indexMaterializationLagCameraMs",
+                 "indexMaterializationLagHourMs",
+                 "indexMaterializationLagTotalMs",
+                 "indexMaterializationLagVolumeMs",
                  "cameraIndexCidxFallbackRewriteCount",
                  "cameraIndexCidxFallbackRewriteOpsPerSecond",
                  "cameraIndexCidxLoadAvgMs",
@@ -398,6 +402,8 @@ defmodule SesameDvr.SystemMetricsHistory do
     write_catalog_queue = map_value(write_queue, :catalogQueue)
     retention = map_value(snapshot, :retention)
     delete_queue = map_value(retention, :deleteQueue)
+    camera_index_materializer = map_value(retention, :cameraIndexMaterializer)
+    volume_index_materializer = map_value(retention, :volumeIndexMaterializer)
     streams = map_value(snapshot, :streams)
     network_totals = network_totals(network)
     root_disk = disk_for_path(disks, "/")
@@ -1246,6 +1252,18 @@ defmodule SesameDvr.SystemMetricsHistory do
       writeQueueIndexCatalogUpdatesPending:
         integer_value(map_value(write_index_queue, :catalogUpdatesPending)),
       writeQueueIndexFailures: integer_value(map_value(write_index_queue, :failures)),
+      indexMaterializationLagHourMs:
+        integer_value(map_value(write_index_queue, :oldestPendingAgeMs)),
+      indexMaterializationLagCameraMs:
+        integer_value(map_value(camera_index_materializer, :oldestPendingAgeMs)),
+      indexMaterializationLagVolumeMs:
+        integer_value(map_value(volume_index_materializer, :oldestPendingAgeMs)),
+      indexMaterializationLagTotalMs:
+        sum_numbers([
+          map_value(write_index_queue, :oldestPendingAgeMs),
+          map_value(camera_index_materializer, :oldestPendingAgeMs),
+          map_value(volume_index_materializer, :oldestPendingAgeMs)
+        ]),
       writeQueueCatalogPending: integer_value(map_value(write_catalog_queue, :pending)),
       writeQueueCatalogQueuedPending:
         integer_value(map_value(write_catalog_queue, :queuedPending)),
@@ -1748,6 +1766,10 @@ defmodule SesameDvr.SystemMetricsHistory do
 
   defp history_group_keys("catalog") do
     history_keys_with_prefixes(["writeQueueCatalog"])
+  end
+
+  defp history_group_keys("materialization_lag") do
+    history_keys_with_prefixes(["indexMaterializationLag"])
   end
 
   defp history_group_keys("ingest") do
@@ -2798,6 +2820,16 @@ defmodule SesameDvr.SystemMetricsHistory do
 
   defp number_value(value) when is_number(value), do: value
   defp number_value(_value), do: nil
+
+  defp sum_numbers(values) when is_list(values) do
+    values
+    |> Enum.map(&number_value/1)
+    |> Enum.reject(&is_nil/1)
+    |> case do
+      [] -> nil
+      numbers -> Enum.sum(numbers)
+    end
+  end
 
   defp map_list(nil, _key), do: []
 

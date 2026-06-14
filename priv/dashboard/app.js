@@ -180,6 +180,11 @@
     historyWriteQueueNote: document.getElementById("history-write-queue-note"),
     historyCatalogFlushNote: document.getElementById("history-catalog-flush-note"),
     historyCatalogFlushQueueNote: document.getElementById("history-catalog-flush-queue-note"),
+    historyIndexMaterializationTotalCurrent: document.getElementById("history-index-materialization-total-current"),
+    historyIndexMaterializationHourCurrent: document.getElementById("history-index-materialization-hour-current"),
+    historyIndexMaterializationCameraCurrent: document.getElementById("history-index-materialization-camera-current"),
+    historyIndexMaterializationVolumeCurrent: document.getElementById("history-index-materialization-volume-current"),
+    historyIndexMaterializationLagNote: document.getElementById("history-index-materialization-lag-note"),
     historyStoragePressureNote: document.getElementById("history-storage-pressure-note"),
     archiveStorageMapNote: document.getElementById("archive-storage-map-note"),
     historyStreamCountNote: document.getElementById("history-stream-count-note"),
@@ -210,6 +215,7 @@
     writeQueueHistoryChart: document.getElementById("write-queue-history-chart"),
     catalogFlushHistoryChart: document.getElementById("catalog-flush-history-chart"),
     catalogFlushQueueHistoryChart: document.getElementById("catalog-flush-queue-history-chart"),
+    indexMaterializationLagHistoryChart: document.getElementById("index-materialization-lag-history-chart"),
     storagePressureHistoryChart: document.getElementById("storage-pressure-history-chart"),
     archiveStorageMapChart: document.getElementById("archive-storage-map-chart"),
     streamCountHistoryChart: document.getElementById("stream-count-history-chart"),
@@ -800,6 +806,7 @@
       { element: () => els.writeQueueHistoryChart, groups: ["write_queue", "catalog"] },
       { element: () => els.catalogFlushHistoryChart, groups: ["catalog"] },
       { element: () => els.catalogFlushQueueHistoryChart, groups: ["catalog"] },
+      { element: () => els.indexMaterializationLagHistoryChart, groups: ["materialization_lag"] },
       { element: () => els.historyIngestPipelineChart, groups: ["ingest"] },
       { element: () => els.historyIngestDirectChart, groups: ["ingest"] },
       { element: () => els.storagePressureHistoryChart, groups: ["storage"] },
@@ -1735,6 +1742,10 @@
     setText(els.historyCatalogFlushPendingCurrent, formatCount(latest.writeQueueCatalogPending));
     setText(els.historyCatalogFlushQueuedCurrent, formatCount(latest.writeQueueCatalogQueuedPending));
     setText(els.historyCatalogFlushActiveCurrent, formatCount(latest.writeQueueCatalogActiveFlushPending));
+    setText(els.historyIndexMaterializationTotalCurrent, formatMaterializationLag(latest.indexMaterializationLagTotalMs));
+    setText(els.historyIndexMaterializationHourCurrent, formatMaterializationLag(latest.indexMaterializationLagHourMs));
+    setText(els.historyIndexMaterializationCameraCurrent, formatMaterializationLag(latest.indexMaterializationLagCameraMs));
+    setText(els.historyIndexMaterializationVolumeCurrent, formatMaterializationLag(latest.indexMaterializationLagVolumeMs));
     setText(els.historyIngestPipelineProcessCurrent, formatMsPerSecond(latest.ingestAvgPacketProcessMsPerSecond));
     setText(els.historyIngestPipelineWriteCurrent, formatMsPerSecond(latest.ingestAvgWritePacketMsPerSecond));
     setText(els.historyIngestPipelineBrokerCurrent, formatMsPerSecond(latest.ingestAvgArchiveTargetWaitMsPerSecond));
@@ -1773,6 +1784,7 @@
     setText(els.historyWriteQueueNote, historyWriteQueueNote(latest));
     setText(els.historyCatalogFlushNote, historyCatalogFlushNote(latest));
     setText(els.historyCatalogFlushQueueNote, historyCatalogFlushQueueNote(latest));
+    setText(els.historyIndexMaterializationLagNote, historyIndexMaterializationLagNote(latest));
     setText(els.historyIngestPipelineNote, historyIngestPipelineNote(latest));
     setText(els.historyIngestDirectNote, historyIngestDirectNote(latest));
     setText(els.historyStoragePressureNote, historyStoragePressureNote(latest));
@@ -1876,6 +1888,12 @@
     drawTimeChart(els.catalogFlushQueueHistoryChart, samples, {
       unit: "tasks",
       series: historyCatalogFlushQueueSeries()
+    });
+    drawTimeChart(els.indexMaterializationLagHistoryChart, samples, {
+      unit: "ms",
+      stackedArea: true,
+      series: historyIndexMaterializationLagSeries(),
+      overlays: historyIndexMaterializationLagOverlays()
     });
     drawTimeChart(els.historyIngestPipelineChart, samples, {
       unit: "ms/s avg",
@@ -4632,6 +4650,44 @@
     ];
   }
 
+  function historyIndexMaterializationLagSeries() {
+    return [
+      {
+        key: "indexMaterializationLagHourMs",
+        label: "HourIndex",
+        color: "#5b84ff",
+        fillColor: "rgba(91, 132, 255, 0.48)",
+        format: formatMaterializationLag
+      },
+      {
+        key: "indexMaterializationLagCameraMs",
+        label: "CameraIndex",
+        color: "#2aa876",
+        fillColor: "rgba(42, 168, 118, 0.46)",
+        format: formatMaterializationLag
+      },
+      {
+        key: "indexMaterializationLagVolumeMs",
+        label: "VolumeIndex",
+        color: "#7c5cff",
+        fillColor: "rgba(124, 92, 255, 0.42)",
+        format: formatMaterializationLag
+      }
+    ];
+  }
+
+  function historyIndexMaterializationLagOverlays() {
+    return [
+      {
+        key: "indexMaterializationLagTotalMs",
+        label: "total",
+        color: "#1f2529",
+        format: formatMaterializationLag,
+        lineWidth: 2
+      }
+    ];
+  }
+
   function historyDiskIoThroughputSeries() {
     return [
       {
@@ -4997,6 +5053,20 @@
       `active flush ${formatCount(row.writeQueueCatalogActiveFlushPending)}`,
       `index ${formatCount(row.writeQueueIndexPending)} pending`
     ].join(" · ");
+  }
+
+  function historyIndexMaterializationLagNote(row) {
+    if (!row) return "-";
+
+    const total = numberOrNull(row.indexMaterializationLagTotalMs);
+    const parts = [
+      total != null ? `total ${formatMaterializationLag(total)}` : null,
+      `HourIndex ${formatMaterializationLag(row.indexMaterializationLagHourMs)}`,
+      `CameraIndex ${formatMaterializationLag(row.indexMaterializationLagCameraMs)}`,
+      `VolumeIndex ${formatMaterializationLag(row.indexMaterializationLagVolumeMs)}`
+    ].filter(Boolean);
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
   }
 
   function historySeriesNote(row, series) {
@@ -5624,7 +5694,11 @@
 
     const rows = Array.isArray(samples) ? samples.filter((sample) => Number.isFinite(Number(sample.unixMs))) : [];
     const series = options.series || [];
-    const yMax = rows.length === 0 ? Number(options.maxY) || 1 : chartMaxY(rows, series, options.maxY);
+    const overlays = Array.isArray(options.overlays) ? options.overlays : [];
+    const yMax =
+      rows.length === 0
+        ? Number(options.maxY) || 1
+        : chartMaxY(rows, series, options.maxY, { stackedArea: options.stackedArea, overlays });
     const pad = chartPadding(ctx, options.unit, yMax);
     const width = Math.max(cssWidth - pad.left - pad.right, 1);
     const height = Math.max(cssHeight - pad.top - pad.bottom, 1);
@@ -5652,7 +5726,6 @@
       }
     }
 
-    const overlays = Array.isArray(options.overlays) ? options.overlays : [];
     for (const item of overlays) {
       drawChartSeries(ctx, rows, item, pad, width, height, minTime, maxTime, yMax);
     }
@@ -6272,10 +6345,21 @@
     ctx.fillText(tr("historyCollecting", "История ещё собирается"), width / 2, height / 2);
   }
 
-  function chartMaxY(rows, series, fixedMax) {
+  function chartMaxY(rows, series, fixedMax, opts = {}) {
     if (Number.isFinite(Number(fixedMax))) return Number(fixedMax);
     let maxValue = 0;
-    for (const item of series) {
+
+    if (opts.stackedArea) {
+      for (const row of rows) {
+        const stackedValue = series.reduce((sum, item) => {
+          const value = chartValue(row, item);
+          return sum + (Number.isFinite(value) ? Math.max(value, 0) : 0);
+        }, 0);
+        maxValue = Math.max(maxValue, stackedValue);
+      }
+    }
+
+    for (const item of [...series, ...(opts.overlays || [])]) {
       for (const row of rows) {
         const value = chartValue(row, item);
         if (Number.isFinite(value)) maxValue = Math.max(maxValue, value);
@@ -6315,6 +6399,7 @@
   function formatAxisLabel(value, unit) {
     if (unit === "Mbps" && value >= 1000) return `${formatAxisNumber(value / 1000)} Gbps`;
     if (unit === "MB" && value >= 1024) return `${formatAxisNumber(value / 1024)} GB`;
+    if (unit === "ms") return formatDurationMsShort(value);
     return `${formatAxisNumber(value)} ${unit || ""}`.trim();
   }
 
@@ -8207,6 +8292,12 @@
 
   function formatMs(value) {
     return value == null ? "-" : `${formatNumber(value)} ms`;
+  }
+
+  function formatMaterializationLag(value) {
+    const ms = numberOrNull(value);
+    if (ms == null) return "-";
+    return ms < 10_000 ? formatMs(ms) : formatDurationMsShort(ms);
   }
 
   function formatNumber(value) {
