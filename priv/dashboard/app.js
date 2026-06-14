@@ -112,7 +112,8 @@
     historyDiskIoPhysicalDeleteCurrent: document.getElementById("history-disk-io-physical-delete-current"),
     historyDiskIoAccountedDeleteCurrent: document.getElementById("history-disk-io-accounted-delete-current"),
     historyDiskIoIndexOpsCurrent: document.getElementById("history-disk-io-index-ops-current"),
-    historyDiskIoDeleteOpsCurrent: document.getElementById("history-disk-io-delete-ops-current"),
+    historyDiskIoDeleteFilesOpsCurrent: document.getElementById("history-disk-io-delete-files-ops-current"),
+    historyDiskIoDeleteDirsOpsCurrent: document.getElementById("history-disk-io-delete-dirs-ops-current"),
     historyDiskIoIndexRunCurrent: document.getElementById("history-disk-io-index-run-current"),
     historyDiskIoIndexAvgCurrent: document.getElementById("history-disk-io-index-avg-current"),
     historyHourIndexHidxAppendCurrent: document.getElementById("history-hour-index-hidx-append-current"),
@@ -1650,7 +1651,8 @@
     setText(els.historyDiskIoPhysicalDeleteCurrent, formatRate(diskIoPhysicalDeleteRate(latest)));
     setText(els.historyDiskIoAccountedDeleteCurrent, formatRate(diskIoAccountedDeleteRate(latest)));
     setText(els.historyDiskIoIndexOpsCurrent, formatOpsRate(historyDiskIoIndexOpsRate(latest)));
-    setText(els.historyDiskIoDeleteOpsCurrent, formatOpsRate(historyDiskIoDeleteOpsRate(latest)));
+    setText(els.historyDiskIoDeleteFilesOpsCurrent, formatOpsRate(latest.diskIoDeleteFilesPerSecond));
+    setText(els.historyDiskIoDeleteDirsOpsCurrent, formatOpsRate(latest.diskIoDeleteDirsPerSecond));
     setText(els.historyDiskIoIndexRunCurrent, formatMsPerSecond(historyDiskIoIndexRunMsRate(latest)));
     setText(els.historyDiskIoIndexAvgCurrent, formatMs(historyDiskIoIndexAvgRunMs(latest)));
     setText(
@@ -4875,10 +4877,6 @@
     const totalOps = historyDiskIoIndexOpsRate(row);
     if (totalRun == null || totalOps == null || totalOps <= 0) return null;
     return totalRun / totalOps;
-  }
-
-  function historyDiskIoDeleteOpsRate(row) {
-    return sumNumbers([row && row.diskIoDeleteFilesPerSecond, row && row.diskIoDeleteDirsPerSecond]);
   }
 
   function historyIngestDirectSegmentAvg(row) {
