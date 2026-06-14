@@ -1093,6 +1093,25 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
+  @motion_timeline_cache_fields [
+    %{
+      key: "motion_timeline_cache_ttl_ms",
+      label: "Motion timeline cache TTL, ms",
+      type: :integer,
+      min: 0,
+      default: 30_000,
+      apply: :app_env
+    },
+    %{
+      key: "motion_timeline_cache_max_entries",
+      label: "Motion timeline cache max entries",
+      type: :integer,
+      min: 1,
+      default: 4_096,
+      apply: :app_env
+    }
+  ]
+
   @field_hints %{
     "runtimeDiagnostics.debug_enabled" =>
       "Включает расширенную диагностику Dashboard/API. Используйте временно: подробные профили могут добавлять нагрузку.",
@@ -1311,7 +1330,11 @@ defmodule SesameDvr.RuntimeTuning do
     "timelapseSegmentsCache.timelapse_segments_cache_ttl_ms" =>
       "TTL готового timelapse_segments.json ответа для одного camera/from/to окна. Значение 0 отключает cache path.",
     "timelapseSegmentsCache.timelapse_segments_cache_max_entries" =>
-      "Максимальное число cached timelapse_segments.json окон."
+      "Максимальное число cached timelapse_segments.json окон.",
+    "motionTimelineCache.motion_timeline_cache_ttl_ms" =>
+      "TTL готового motion_events.json ответа для одного camera/from/to/bucket окна. Значение 0 отключает cache path.",
+    "motionTimelineCache.motion_timeline_cache_max_entries" =>
+      "Максимальное число cached ONVIF motion timeline окон."
   }
 
   @sections [
@@ -1416,6 +1439,12 @@ defmodule SesameDvr.RuntimeTuning do
       description:
         "Controls in-memory timelapse_segments.json responses cached per camera/window.",
       fields: @timelapse_segments_cache_fields
+    },
+    %{
+      id: "motionTimelineCache",
+      title: "Motion timeline cache",
+      description: "Controls in-memory motion_events.json responses cached per camera/window.",
+      fields: @motion_timeline_cache_fields
     }
   ]
 
@@ -1460,7 +1489,9 @@ defmodule SesameDvr.RuntimeTuning do
     "recordingStatusCache" => "recordingStatusCache",
     "recording_status_cache" => "recordingStatusCache",
     "timelapseSegmentsCache" => "timelapseSegmentsCache",
-    "timelapse_segments_cache" => "timelapseSegmentsCache"
+    "timelapse_segments_cache" => "timelapseSegmentsCache",
+    "motionTimelineCache" => "motionTimelineCache",
+    "motion_timeline_cache" => "motionTimelineCache"
   }
 
   def snapshot do

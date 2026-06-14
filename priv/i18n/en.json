@@ -618,6 +618,8 @@
     "runtimeTuningHint.deleteQueue.max_ops_per_drain": "Total budget of operations that one drain pass may start.",
     "runtimeTuningHint.deleteQueue.max_tasks_per_worker": "How many file tasks one worker may take in one batch. Larger batches reduce scheduling overhead.",
     "runtimeTuningHint.deleteQueue.max_workers": "Maximum number of delete worker processes. More workers increase physical-delete parallelism.",
+    "runtimeTuningHint.motionTimelineCache.motion_timeline_cache_max_entries": "Maximum number of cached ONVIF motion timeline windows.",
+    "runtimeTuningHint.motionTimelineCache.motion_timeline_cache_ttl_ms": "TTL for ready motion_events.json responses per camera/from/to/bucket window. 0 disables the cache path.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_max_entries": "Maximum number of camera entries in RecordingStatusCache.",
     "runtimeTuningHint.recordingStatusCache.recording_status_cache_ttl_ms": "TTL for ready merged ranges used by recording_status/timeline reads. 0 disables the cache path.",
     "runtimeTuningHint.retentionScheduler.enabled": "Enables the retention scheduler. When disabled, new cleanup ticks do not run, but already queued delete tasks may continue.",

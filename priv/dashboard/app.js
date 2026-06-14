@@ -1958,16 +1958,25 @@
     const volumeMaterializer = retention.volumeIndexMaterializer || {};
     const recordingStatusCache = retention.recordingStatusCache || {};
     const timelapseSegmentsCache = retention.timelapseSegmentsCache || {};
+    const motionTimelineCache = retention.motionTimelineCache || {};
     const hourIndexHidx = snapshot.hourIndexHidx || {};
     const cameraIndexCidx = snapshot.cameraIndexCidx || {};
     const catalogCache = retention.catalogCache || {};
-    const caches = normalizedCacheStats(snapshot, retention, catalogCache, recordingStatusCache, timelapseSegmentsCache);
+    const caches = normalizedCacheStats(
+      snapshot,
+      retention,
+      catalogCache,
+      recordingStatusCache,
+      timelapseSegmentsCache,
+      motionTimelineCache
+    );
     const previousCaches = normalizedCacheStats(
       previousSnapshot || {},
       (previousSnapshot && previousSnapshot.retention) || {},
       previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.catalogCache,
       previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.recordingStatusCache,
-      previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.timelapseSegmentsCache
+      previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.timelapseSegmentsCache,
+      previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.motionTimelineCache
     );
     const writeQueue = snapshot.writeQueue || {};
     const partialRefresh = options.onlyKeys && options.onlyKeys.size > 0;
@@ -3847,14 +3856,22 @@
     ].filter(Boolean).join(" · ");
   }
 
-  function normalizedCacheStats(snapshot, retention, catalogFallback, recordingFallback, timelapseSegmentsFallback) {
+  function normalizedCacheStats(
+    snapshot,
+    retention,
+    catalogFallback,
+    recordingFallback,
+    timelapseSegmentsFallback,
+    motionTimelineFallback
+  ) {
     const caches = (snapshot && snapshot.caches) || {};
     return {
       retentionCatalog: caches.retentionCatalog || catalogFallback || {},
       hourIndex: caches.hourIndex || {},
       cameraIndex: caches.cameraIndex || {},
       recordingStatus: caches.recordingStatus || recordingFallback || {},
-      timelapseSegments: caches.timelapseSegments || timelapseSegmentsFallback || {}
+      timelapseSegments: caches.timelapseSegments || timelapseSegmentsFallback || {},
+      motionTimeline: caches.motionTimeline || motionTimelineFallback || {}
     };
   }
 
@@ -3871,6 +3888,8 @@
     const previousRecordingStatus = (previousCaches && previousCaches.recordingStatus) || {};
     const timelapseSegments = caches.timelapseSegments || {};
     const previousTimelapseSegments = (previousCaches && previousCaches.timelapseSegments) || {};
+    const motionTimeline = caches.motionTimeline || {};
+    const previousMotionTimeline = (previousCaches && previousCaches.motionTimeline) || {};
     const hourIndexHidx = (snapshot && snapshot.hourIndexHidx) || {};
     const previousHourIndexHidx = (previousSnapshot && previousSnapshot.hourIndexHidx) || {};
     const cameraIndexCidx = (snapshot && snapshot.cameraIndexCidx) || {};
@@ -4006,6 +4025,24 @@
         )
       ],
       ["Timelapse segments build", recordingStatusBuildText(timelapseSegments)],
+      [
+        "Motion timeline cache",
+        cacheStatsText(
+          {
+            ...motionTimeline,
+            entries: motionTimeline.cacheEntries,
+            hits: numberOrNull(motionTimeline.hits) || 0
+          },
+          {
+            ...previousMotionTimeline,
+            entries: previousMotionTimeline.cacheEntries,
+            hits: numberOrNull(previousMotionTimeline.hits) || 0
+          },
+          snapshot,
+          previousSnapshot
+        )
+      ],
+      ["Motion timeline build", recordingStatusBuildText(motionTimeline)],
       ["Catalog load", retentionCatalogCacheLoadText(catalog)],
       ["Catalog prune", retentionCatalogCachePruneText(catalog)]
     ];

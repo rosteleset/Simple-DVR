@@ -13,6 +13,7 @@ defmodule SesameDvr.Onvif do
   alias SesameDvr.Onvif.EventSubscriber
   alias SesameDvr.Onvif.Events
   alias SesameDvr.Onvif.MotionEventRangeStore
+  alias SesameDvr.Onvif.MotionTimelineCache
   alias SesameDvr.Onvif.RuntimeProxy
 
   @default_path "/onvif/device_service"
@@ -324,19 +325,40 @@ defmodule SesameDvr.Onvif do
       |> Enum.filter(&(camera_name in (&1.source_streams || [])))
       |> Kernel.++(agent_event_devices(camera_name))
 
-    intervals =
-      motion_timeline_intervals(camera_name, devices, from, to)
-      |> aggregate_motion_timeline_intervals(bucket_seconds)
-      |> Enum.sort_by(&{&1.from, &1.deviceId, &1.state})
+    devices_json = Enum.map(devices, &motion_timeline_device_json/1)
+    devices_fingerprint = motion_timeline_devices_fingerprint(devices_json)
 
-    %{
-      stream: camera_name,
-      from: from,
-      to: to,
-      bucketSeconds: bucket_seconds,
-      devices: Enum.map(devices, &motion_timeline_device_json/1),
-      intervals: intervals
-    }
+    MotionTimelineCache.get(
+      camera_name,
+      from,
+      to,
+      bucket_seconds,
+      devices_fingerprint,
+      fn ->
+        intervals =
+          motion_timeline_intervals(camera_name, devices, from, to)
+          |> aggregate_motion_timeline_intervals(bucket_seconds)
+          |> Enum.sort_by(&{&1.from, &1.deviceId, &1.state})
+
+        %{
+          stream: camera_name,
+          from: from,
+          to: to,
+          bucketSeconds: bucket_seconds,
+          devices: devices_json,
+          intervals: intervals
+        }
+      end
+    )
+  end
+
+  defp motion_timeline_devices_fingerprint(devices_json) when is_list(devices_json) do
+    devices_json
+    |> Enum.sort_by(fn device ->
+      {Map.get(device, :deviceId) || Map.get(device, "deviceId") || "",
+       Map.get(device, :deviceName) || Map.get(device, "deviceName") || ""}
+    end)
+    |> :erlang.phash2()
   end
 
   defp motion_timeline_bounds(params) do

@@ -77,6 +77,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.Storage.CameraIndexMaterializer, []},
       {SesameDvr.Storage.RecordingStatusCache, []},
       {SesameDvr.Storage.TimelapseSegmentsCache, []},
+      {SesameDvr.Onvif.MotionTimelineCache, []},
       {SesameDvr.Ingest.ArchiveCatalogQueue, []},
       {SesameDvr.Ingest.ArchiveIndexQueue, []},
       {SesameDvr.Retention.DeleteQueue, []},

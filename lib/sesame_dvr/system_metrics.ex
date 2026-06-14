@@ -18,6 +18,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Ingest.PushSessionRegistry
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Onvif.MotionEventRangeStore
+  alias SesameDvr.Onvif.MotionTimelineCache
   alias SesameDvr.Retention.CatalogWarmup, as: RetentionCatalogWarmup
   alias SesameDvr.Retention.Cleaner, as: RetentionCleaner
   alias SesameDvr.Retention.DeleteQueue, as: RetentionDeleteQueue
@@ -402,7 +403,11 @@ defmodule SesameDvr.SystemMetrics do
       timelapseSegments:
         Map.get(retention, :timelapseSegmentsCache) ||
           Map.get(retention, "timelapseSegmentsCache") ||
-          TimelapseSegmentsCache.stats(@retention_queue_snapshot_timeout_ms)
+          TimelapseSegmentsCache.stats(@retention_queue_snapshot_timeout_ms),
+      motionTimeline:
+        Map.get(retention, :motionTimelineCache) ||
+          Map.get(retention, "motionTimelineCache") ||
+          MotionTimelineCache.stats(@retention_queue_snapshot_timeout_ms)
     }
     |> json_safe()
   rescue
@@ -1053,6 +1058,10 @@ defmodule SesameDvr.SystemMetrics do
     |> Map.put(
       :timelapseSegmentsCache,
       TimelapseSegmentsCache.stats(@retention_queue_snapshot_timeout_ms)
+    )
+    |> Map.put(
+      :motionTimelineCache,
+      MotionTimelineCache.stats(@retention_queue_snapshot_timeout_ms)
     )
     |> json_safe()
   rescue
