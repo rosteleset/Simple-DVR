@@ -1209,7 +1209,7 @@ ELIXIR
 }
 
 stop_stream_runtimes_before_restart() {
-  local concurrency code result stopped failed active
+  local concurrency code result stopped failed active mode
   concurrency="$(nonnegative_integer_or_default "$UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY" 32)"
   if [[ "$concurrency" -lt 1 ]]; then
     concurrency=1
@@ -1225,14 +1225,24 @@ cond do
     IO.puts("legacy_missing_runtime_stop")
 
   not function_exported?(store, :get, 0) or
-      not function_exported?(manager, :stop_runtime, 1) or
-      not function_exported?(manager, :supervisor_running?, 1) ->
+      not function_exported?(manager, :supervisor_running?, 1) or
+      (not function_exported?(manager, :request_stop_runtime, 1) and
+         not function_exported?(manager, :stop_runtime, 1)) ->
     IO.puts("legacy_missing_runtime_stop")
 
   true ->
     config = store.get()
     cameras = Map.get(config, :cameras, [])
     cameras = if is_list(cameras), do: cameras, else: []
+
+    stop_fun =
+      cond do
+        function_exported?(manager, :request_stop_runtime, 1) ->
+          {:request_stop_runtime, fn name -> manager.request_stop_runtime(name) end}
+
+        true ->
+          {:stop_runtime, fn name -> manager.stop_runtime(name) end}
+      end
 
     active =
       Enum.filter(cameras, fn camera ->
@@ -1245,7 +1255,8 @@ cond do
       |> Task.async_stream(
         fn camera ->
           name = Map.fetch!(camera, :name)
-          {name, manager.stop_runtime(name)}
+          {_mode, fun} = stop_fun
+          {name, fun.(name)}
         end,
         max_concurrency: max(concurrency, 1),
         timeout: 300_000,
@@ -1261,7 +1272,8 @@ cond do
       end)
 
     stopped = max(length(active) - failed, 0)
-    IO.puts(Enum.join(["stopped", stopped, failed, length(active)], "\t"))
+    {mode, _fun} = stop_fun
+    IO.puts(Enum.join(["stopped", stopped, failed, length(active), mode], "\t"))
 end
 ELIXIR
 )
@@ -1275,12 +1287,13 @@ ELIXIR
     return 0
   fi
 
-  IFS=$'\t' read -r _label stopped failed active <<<"$result"
+  IFS=$'\t' read -r _label stopped failed active mode <<<"$result"
   stopped="${stopped:-0}"
   failed="${failed:-0}"
   active="${active:-0}"
+  mode="${mode:-stop_runtime}"
 
-  log "stream runtimes stopped before update restart: stopped=$stopped failed=$failed active_before=$active concurrency=$concurrency"
+  log "stream runtime stops requested before update restart: requested=$stopped failed=$failed active_before=$active concurrency=$concurrency mode=$mode"
 
   if [[ "$failed" =~ ^[0-9]+$ && "$failed" -gt 0 ]]; then
     return 1
