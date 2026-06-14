@@ -250,6 +250,12 @@ systemctl is-active irqbalance
    В профиле он давал до `~1.1M reductions/s`. После стабилизации IO нужно
    заменить per-slice task churn на постоянный worker pool с per-volume queues
    и более дешёвым ack/stat path.
+   - 2026-06-14: первый slice выполнен: per-slice `Task.async_stream` заменён
+     на постоянный worker pool внутри `CameraIndexMaterializer`. Внешняя
+     семантика slice/flush сохранена: GenServer ждёт завершения slice,
+     успешные камеры ack-аются независимо, первая ошибка возвращается наружу,
+     статистика worker chunks суммируется как раньше. Следующие шаги: отдельные
+     per-volume queues и удешевление ack/stat path.
 4. `DiskIoScheduler` остаётся заметным BEAM consumer из-за rich accounting на
    каждый grant/release и выборки следующего waiter. В профиле это было около
    `0.9M reductions/s`. Оптимизация: держать counters агрегированными,

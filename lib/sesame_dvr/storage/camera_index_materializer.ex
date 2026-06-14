@@ -143,6 +143,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
           1
         ),
       retry_delay_ms: option_int(opts, :retry_delay_ms, @retry_delay_ms, 0),
+      worker_pool: [],
       active_workers: 0,
       last_worker_count: 0,
       last_worker_limit: 0,
@@ -204,7 +205,10 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   @impl true
-  def terminate(_reason, _state), do: :ok
+  def terminate(_reason, state) do
+    stop_worker_pool(Map.get(state, :worker_pool, []))
+    :ok
+  end
 
   @impl true
   def handle_call({:enqueue, changes}, _from, state) when is_list(changes) do
@@ -297,6 +301,20 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
              |> write_cached_stats()
              |> schedule_retry()}
         end
+    end
+  end
+
+  def handle_info({:DOWN, monitor_ref, :process, _pid, reason}, state) do
+    case drop_worker_by_monitor(state, monitor_ref) do
+      {:ok, state} ->
+        Logger.warning(
+          "camera index materializer worker stopped outside slice reason=#{inspect(reason)}"
+        )
+
+        {:noreply, state |> write_cached_stats() |> maybe_hibernate()}
+
+      :unknown ->
+        {:noreply, state}
     end
   end
 
@@ -487,8 +505,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     started_ms = monotonic_ms()
     lag_ms = pending_lag_ms()
 
-    case apply_delta_keys(keys, state.max_workers) do
-      {:ok, stats} ->
+    case apply_delta_keys(keys, state) do
+      {:ok, stats, state} ->
         {:ok,
          state
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
@@ -500,7 +518,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
            age_stats
          )}
 
-      {{:error, _reason} = error, stats} ->
+      {{:error, _reason} = error, stats, state} ->
         {error,
          state
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
@@ -524,8 +542,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     started_ms = monotonic_ms()
     lag_ms = pending_lag_ms()
 
-    case apply_delta_keys(batch, state.max_workers) do
-      {:ok, stats} ->
+    case apply_delta_keys(batch, state) do
+      {:ok, stats, state} ->
         {:ok,
          state
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
@@ -537,7 +555,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
            age_stats
          )}
 
-      {{:error, _reason} = error, stats} ->
+      {{:error, _reason} = error, stats, state} ->
         {error,
          state
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
@@ -551,10 +569,10 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     end
   end
 
-  defp apply_delta_keys(keys, max_workers) when is_list(keys) do
+  defp apply_delta_keys(keys, state) when is_list(keys) do
     config = Store.get()
     keys = interleave_keys_by_volume(keys)
-    worker_limit = max(max_workers, 1)
+    worker_limit = max(state.max_workers, 1)
     chunks = worker_key_chunks(keys, worker_limit)
     worker_count = length(chunks)
 
@@ -563,52 +581,214 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       |> Map.put(:worker_count, worker_count)
       |> Map.put(:worker_limit, worker_limit)
 
+    {workers, state} = ensure_worker_pool(state, worker_limit)
+    active_workers = workers |> Enum.take(worker_count)
+
     patch_cached_worker_activity(worker_count, worker_limit)
 
     try do
       if chunks == [] do
-        {:ok, base_stats}
+        {:ok, base_stats, state}
       else
-        # Keep the number of BEAM tasks bounded. A slice can contain hundreds of
-        # camera keys and runs often, so one task per key adds scheduler/mailbox
-        # churn without improving IO fairness. Successful keys still ack
-        # independently inside apply_delta_key/2.
-        chunks
-        |> Task.async_stream(
-          fn chunk -> apply_delta_key_chunk(config, chunk) end,
-          max_concurrency: worker_count,
-          ordered: false,
-          timeout: :infinity
-        )
-        |> Enum.reduce({nil, base_stats}, fn
-          {:ok, {:ok, stats}}, {error, acc} ->
-            {error, merge_apply_stats(acc, stats)}
+        {result, stats, state} =
+          active_workers
+          |> Enum.zip(chunks)
+          |> dispatch_worker_chunks(config)
+          |> await_worker_results(state, base_stats)
 
-          {:ok, {{:error, reason}, stats}}, {nil, acc} ->
-            {{:error, reason}, merge_apply_stats(acc, stats)}
-
-          {:ok, {{:error, _reason}, stats}}, {error, acc} ->
-            {error, merge_apply_stats(acc, stats)}
-
-          {:ok, {:error, reason}}, {nil, acc} ->
-            {{:error, reason}, acc}
-
-          {:ok, {:error, _reason}}, {error, acc} ->
-            {error, acc}
-
-          {:exit, reason}, {nil, acc} ->
-            {{:error, {:camera_index_materializer_worker_exit, reason}}, acc}
-
-          {:exit, _reason}, {error, acc} ->
-            {error, acc}
-        end)
-        |> case do
-          {nil, stats} -> {:ok, stats}
-          {error, stats} -> {error, stats}
+        case result do
+          nil -> {:ok, stats, state}
+          error -> {error, stats, state}
         end
       end
     after
       patch_cached_worker_activity(0, worker_limit)
+    end
+  end
+
+  defp dispatch_worker_chunks(assignments, %Config{} = config) do
+    # Keep materializer workers alive across slices. Camera deltas arrive often
+    # and each slice is small, so recreating Task.async_stream workers here shows
+    # up as BEAM scheduler/reduction churn while not changing IO fairness.
+    Enum.reduce(assignments, %{}, fn {worker, chunk}, pending ->
+      request_ref = make_ref()
+
+      send(
+        worker.pid,
+        {:camera_index_materializer_apply_chunk, self(), request_ref, config, chunk}
+      )
+
+      Map.put(pending, request_ref, worker)
+    end)
+  end
+
+  defp await_worker_results(pending, state, stats) when map_size(pending) == 0,
+    do: {nil, stats, state}
+
+  defp await_worker_results(pending, state, stats) do
+    receive do
+      {:camera_index_materializer_worker_result, request_ref, worker_pid, result} ->
+        case Map.pop(pending, request_ref) do
+          {nil, pending} ->
+            await_worker_results(pending, state, stats)
+
+          {%{pid: ^worker_pid}, pending} ->
+            {error, stats} = merge_worker_result(result, nil, stats)
+            await_worker_results_with_error(pending, state, error, stats)
+
+          {_worker, pending} ->
+            await_worker_results(pending, state, stats)
+        end
+
+      {:DOWN, monitor_ref, :process, _pid, reason} ->
+        {worker, state} = pop_worker_by_monitor(state, monitor_ref)
+
+        case pending_request_for_worker(pending, worker) do
+          {nil, pending} ->
+            await_worker_results(pending, state, stats)
+
+          {request_ref, pending} ->
+            error = {:error, {:camera_index_materializer_worker_exit, reason}}
+            _ = request_ref
+            await_worker_results_with_error(pending, state, error, stats)
+        end
+    end
+  end
+
+  defp await_worker_results_with_error(pending, state, error, stats) when map_size(pending) == 0,
+    do: {error, stats, state}
+
+  defp await_worker_results_with_error(pending, state, error, stats) do
+    receive do
+      {:camera_index_materializer_worker_result, request_ref, worker_pid, result} ->
+        case Map.pop(pending, request_ref) do
+          {nil, pending} ->
+            await_worker_results_with_error(pending, state, error, stats)
+
+          {%{pid: ^worker_pid}, pending} ->
+            {_ignored_error, stats} = merge_worker_result(result, error, stats)
+            await_worker_results_with_error(pending, state, error, stats)
+
+          {_worker, pending} ->
+            await_worker_results_with_error(pending, state, error, stats)
+        end
+
+      {:DOWN, monitor_ref, :process, _pid, _reason} ->
+        {worker, state} = pop_worker_by_monitor(state, monitor_ref)
+        {_request_ref, pending} = pending_request_for_worker(pending, worker)
+        await_worker_results_with_error(pending, state, error, stats)
+    end
+  end
+
+  defp merge_worker_result({:ok, worker_stats}, error, acc) do
+    {error, merge_apply_stats(acc, worker_stats)}
+  end
+
+  defp merge_worker_result({{:error, reason}, worker_stats}, nil, acc) do
+    {{:error, reason}, merge_apply_stats(acc, worker_stats)}
+  end
+
+  defp merge_worker_result({{:error, _reason}, worker_stats}, error, acc) do
+    {error, merge_apply_stats(acc, worker_stats)}
+  end
+
+  defp merge_worker_result({:error, reason}, nil, acc), do: {{:error, reason}, acc}
+  defp merge_worker_result({:error, _reason}, error, acc), do: {error, acc}
+
+  defp pending_request_for_worker(pending, nil), do: {nil, pending}
+
+  defp pending_request_for_worker(pending, %{pid: pid}) do
+    case Enum.find(pending, fn {_request_ref, worker} -> worker.pid == pid end) do
+      {request_ref, _worker} -> {request_ref, Map.delete(pending, request_ref)}
+      nil -> {nil, pending}
+    end
+  end
+
+  defp ensure_worker_pool(state, worker_limit) do
+    worker_limit = max(worker_limit, 1)
+    workers = Map.get(state, :worker_pool, [])
+    current = length(workers)
+
+    cond do
+      current < worker_limit ->
+        new_workers =
+          (current + 1)..worker_limit
+          |> Enum.map(&start_worker/1)
+
+        workers = workers ++ new_workers
+        {workers, %{state | worker_pool: workers}}
+
+      current > worker_limit ->
+        {keep, stop} = Enum.split(workers, worker_limit)
+        stop_worker_pool(stop)
+        {keep, %{state | worker_pool: keep}}
+
+      true ->
+        {workers, state}
+    end
+  end
+
+  defp start_worker(worker_id) do
+    parent = self()
+
+    pid =
+      spawn(fn ->
+        parent_ref = Process.monitor(parent)
+        camera_index_materializer_worker_loop(parent, parent_ref)
+      end)
+
+    %{id: worker_id, pid: pid, monitor_ref: Process.monitor(pid)}
+  end
+
+  defp camera_index_materializer_worker_loop(parent, parent_ref) do
+    receive do
+      {:camera_index_materializer_apply_chunk, ^parent, request_ref, %Config{} = config, chunk}
+      when is_list(chunk) ->
+        result = safe_apply_delta_key_chunk(config, chunk)
+        send(parent, {:camera_index_materializer_worker_result, request_ref, self(), result})
+        camera_index_materializer_worker_loop(parent, parent_ref)
+
+      :stop ->
+        :ok
+
+      {:DOWN, ^parent_ref, :process, ^parent, _reason} ->
+        :ok
+    end
+  end
+
+  defp safe_apply_delta_key_chunk(%Config{} = config, chunk) when is_list(chunk) do
+    try do
+      apply_delta_key_chunk(config, chunk)
+    catch
+      kind, reason ->
+        {:error, {:camera_index_materializer_worker_exit, {kind, reason}}}
+    end
+  end
+
+  defp stop_worker_pool(workers) when is_list(workers) do
+    Enum.each(workers, fn
+      %{pid: pid, monitor_ref: monitor_ref} ->
+        Process.demonitor(monitor_ref, [:flush])
+        send(pid, :stop)
+
+      _other ->
+        :ok
+    end)
+  end
+
+  defp drop_worker_by_monitor(state, monitor_ref) do
+    case pop_worker_by_monitor(state, monitor_ref) do
+      {nil, _state} -> :unknown
+      {_worker, state} -> {:ok, state}
+    end
+  end
+
+  defp pop_worker_by_monitor(state, monitor_ref) do
+    workers = Map.get(state, :worker_pool, [])
+
+    case Enum.split_with(workers, &(&1.monitor_ref != monitor_ref)) do
+      {keep, [worker | rest]} -> {worker, %{state | worker_pool: keep ++ rest}}
+      {_keep, []} -> {nil, state}
     end
   end
 
