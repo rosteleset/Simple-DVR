@@ -55,7 +55,9 @@
     },
     historyStatusLoading: false,
     archiveStorageMap: null,
-    archiveStorageMapLoading: false,
+    archiveStorageMapStatusLoading: false,
+    archiveStorageMapRefreshLoading: false,
+    archiveStorageMapRefreshVersion: 0,
     archiveStorageMapRefreshTimer: null,
     latestIngestProfile: null,
     ingestProfileLoading: false,
@@ -589,14 +591,16 @@
   }
 
   function loadArchiveStorageMapStatus(options = {}, loadId = state.historyLoadId) {
-    if (state.archiveStorageMapLoading) return;
+    if (state.archiveStorageMapStatusLoading || state.archiveStorageMapRefreshLoading) return;
 
-    state.archiveStorageMapLoading = true;
+    const refreshVersion = state.archiveStorageMapRefreshVersion;
+    state.archiveStorageMapStatusLoading = true;
 
     api("/api/system/archive-storage-map", options)
       .then((response) => {
         if (loadId !== state.historyLoadId) return;
         if (options.signal && options.signal.aborted) return;
+        if (refreshVersion !== state.archiveStorageMapRefreshVersion) return;
         const storageMap = response && (response.archiveStorageMap || response);
         state.archiveStorageMap = storageMap;
         renderArchiveStorageMap(storageMap);
@@ -605,6 +609,7 @@
       .catch((error) => {
         if (loadId !== state.historyLoadId) return;
         if (options.signal && options.signal.aborted) return;
+        if (refreshVersion !== state.archiveStorageMapRefreshVersion) return;
         state.archiveStorageMap = {
           status: "error",
           source: "camera_index_hours",
@@ -615,25 +620,29 @@
         renderArchiveStorageMap(state.archiveStorageMap);
       })
       .finally(() => {
-        state.archiveStorageMapLoading = false;
+        state.archiveStorageMapStatusLoading = false;
         renderArchiveStorageMap(state.archiveStorageMap);
       });
   }
 
   async function refreshArchiveStorageMap() {
-    if (state.archiveStorageMapLoading) return;
+    if (state.archiveStorageMapRefreshLoading) return;
 
     clearArchiveStorageMapRefreshTimer();
-    state.archiveStorageMapLoading = true;
+    const refreshVersion = state.archiveStorageMapRefreshVersion + 1;
+    state.archiveStorageMapRefreshVersion = refreshVersion;
+    state.archiveStorageMapRefreshLoading = true;
     renderArchiveStorageMap(state.archiveStorageMap);
 
     try {
       const response = await api("/api/system/archive-storage-map/refresh", { method: "POST" });
+      if (refreshVersion !== state.archiveStorageMapRefreshVersion) return;
       const storageMap = response && (response.archiveStorageMap || response);
       state.archiveStorageMap = storageMap;
       renderArchiveStorageMap(storageMap);
       scheduleArchiveStorageMapStatusRefresh(storageMap);
     } catch (error) {
+      if (refreshVersion !== state.archiveStorageMapRefreshVersion) return;
       state.archiveStorageMap = {
         status: "error",
         source: "camera_index_hours",
@@ -644,8 +653,10 @@
       renderArchiveStorageMap(state.archiveStorageMap);
       toast(error.message || String(error));
     } finally {
-      state.archiveStorageMapLoading = false;
-      renderArchiveStorageMap(state.archiveStorageMap);
+      if (refreshVersion === state.archiveStorageMapRefreshVersion) {
+        state.archiveStorageMapRefreshLoading = false;
+        renderArchiveStorageMap(state.archiveStorageMap);
+      }
     }
   }
 
@@ -5497,8 +5508,9 @@
     setText(els.archiveStorageMapNote, archiveStorageMapNote(storageMap, snapshot));
 
     if (els.archiveStorageMapRefresh) {
-      els.archiveStorageMapRefresh.disabled = Boolean(isRunning || state.archiveStorageMapLoading);
-      els.archiveStorageMapRefresh.classList.toggle("is-loading", Boolean(isRunning || state.archiveStorageMapLoading));
+      const refreshBusy = Boolean(isRunning || state.archiveStorageMapRefreshLoading);
+      els.archiveStorageMapRefresh.disabled = refreshBusy;
+      els.archiveStorageMapRefresh.classList.toggle("is-loading", refreshBusy);
     }
 
     drawTimeChart(els.archiveStorageMapChart, archiveStorageMapRows(snapshot), {
