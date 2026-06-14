@@ -21,7 +21,8 @@ defmodule SesameDvr.Storage.HourIndexCache do
     delta_write: 8,
     delta_delete: 9,
     delta_ack: 10,
-    delta_skip_old_generation: 11
+    delta_skip_old_generation: 11,
+    delta_skip_covered: 12
   ]
   @stats_counter_count length(@stats_counters)
   @default_max_size 4_096
@@ -362,6 +363,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
         deletes: counter_value(:delta_delete),
         acks: counter_value(:delta_ack),
         skippedOldGeneration: counter_value(:delta_skip_old_generation),
+        skippedCovered: counter_value(:delta_skip_covered),
         ttlMinMs: ttl,
         ttlMaxMs: ttl,
         maxEntries: delta_max_size,
@@ -426,16 +428,6 @@ defmodule SesameDvr.Storage.HourIndexCache do
   defp delta_cache_enabled?(opts) do
     Keyword.get(opts, :hour_index_cache, true) and delta_max_size(opts) > 0 and ttl_ms(opts) > 0
   end
-
-  defp newer_generation?(existing, incoming) when is_map(existing) and is_map(incoming) do
-    existing_generation = Map.get(existing, :generation)
-    incoming_generation = Map.get(incoming, :generation)
-
-    is_integer(existing_generation) and
-      (not is_integer(incoming_generation) or existing_generation > incoming_generation)
-  end
-
-  defp newer_generation?(_existing, _incoming), do: false
 
   defp max_size(opts) do
     opts
@@ -642,8 +634,12 @@ defmodule SesameDvr.Storage.HourIndexCache do
         :ets.insert(table, {key, delta, now_ms})
         prune_if_over_size(table, now_ms, ttl_ms, delta_max_size(opts))
 
-      :skip ->
+      {:skip, :old_generation} ->
         increment_counter(:delta_skip_old_generation)
+        :skip
+
+      {:skip, :covered} ->
+        increment_counter(:delta_skip_covered)
         :skip
     end
   end
@@ -659,23 +655,28 @@ defmodule SesameDvr.Storage.HourIndexCache do
               entries: %{hour_key => Map.put(entry, :generation, 1)}
             }
           else
-            if newer_pending_entry?(existing, hour_key, entry) do
-              :skip
-            else
-              generation = delta_generation(existing) + 1
-              entries = delta_entries(existing)
-              entry = merge_delta_entry(existing, entries, hour_key, entry, generation)
+            # Delta generation must grow only when the materializable hour state
+            # changes; otherwise CameraIndexMaterializer burns a .cidx patch for
+            # the same HourIndex generation or the same already-pending delete.
+            case pending_entry_skip_reason(existing, hour_key, entry) do
+              nil ->
+                generation = delta_generation(existing) + 1
+                entries = delta_entries(existing)
+                entry = merge_delta_entry(existing, entries, hour_key, entry, generation)
 
-              %{
-                existing
-                | generation: generation,
-                  entries:
-                    Map.put(
-                      entries,
-                      hour_key,
-                      entry
-                    )
-              }
+                %{
+                  existing
+                  | generation: generation,
+                    entries:
+                      Map.put(
+                        entries,
+                        hour_key,
+                        entry
+                      )
+                }
+
+              reason ->
+                {:skip, reason}
             end
           end
 
@@ -688,19 +689,70 @@ defmodule SesameDvr.Storage.HourIndexCache do
       end
 
     case delta do
-      :skip -> :skip
+      {:skip, _reason} = skip -> skip
       delta -> {:ok, delta}
     end
   end
 
-  defp newer_pending_entry?(delta, hour_key, entry) do
+  defp pending_entry_skip_reason(delta, hour_key, entry) do
     existing_entry =
       delta
       |> delta_entries()
       |> Map.get(hour_key)
 
-    newer_generation?(Map.get(existing_entry || %{}, :hour_index), Map.get(entry, :hour_index))
+    cond do
+      duplicate_delete_entry?(existing_entry, entry) ->
+        :covered
+
+      older_hour_generation?(existing_entry, entry) ->
+        :old_generation
+
+      covered_hour_generation?(existing_entry, entry) ->
+        :covered
+
+      true ->
+        nil
+    end
   end
+
+  defp duplicate_delete_entry?(%{state: :deleted} = existing_entry, %{state: :deleted} = entry) do
+    same_delta_context?(existing_entry, entry)
+  end
+
+  defp duplicate_delete_entry?(_existing_entry, _entry), do: false
+
+  defp covered_hour_generation?(existing_entry, entry) do
+    same_delta_context?(existing_entry, entry) and
+      Map.get(existing_entry, :hour_index) == Map.get(entry, :hour_index) and
+      compare_hour_generation(existing_entry, entry, &==/2)
+  end
+
+  defp older_hour_generation?(existing_entry, entry) do
+    same_delta_context?(existing_entry, entry) and
+      compare_hour_generation(existing_entry, entry, &>/2)
+  end
+
+  defp compare_hour_generation(existing_entry, entry, comparator)
+       when is_map(existing_entry) and is_map(entry) and is_function(comparator, 2) do
+    existing_generation = get_in(existing_entry, [:hour_index, :generation])
+    incoming_generation = get_in(entry, [:hour_index, :generation])
+
+    is_integer(existing_generation) and is_integer(incoming_generation) and
+      comparator.(existing_generation, incoming_generation)
+  end
+
+  defp compare_hour_generation(_existing_entry, _entry, _comparator), do: false
+
+  defp same_delta_context?(existing_entry, entry) when is_map(existing_entry) and is_map(entry) do
+    Enum.all?(
+      [:volume_id, :volume_root, :skip_volume_index?, :camera, :hour_key, :hour_path],
+      fn key ->
+        Map.get(existing_entry, key) == Map.get(entry, key)
+      end
+    )
+  end
+
+  defp same_delta_context?(_existing_entry, _entry), do: false
 
   defp camera_delta_key(volume_id, camera), do: {:camera_delta, volume_id, camera}
 

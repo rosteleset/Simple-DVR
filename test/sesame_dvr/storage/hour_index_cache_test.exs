@@ -479,6 +479,124 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert HourIndexCache.size() == 1
   end
 
+  test "coalesces repeated latest updates with the same hour generation" do
+    volume_id = "dvr-a"
+    volume_root = "/archive-a"
+    camera = "cam-a"
+    hour_key = "2026/06/06/13"
+    hour_path = "segments/#{camera}/#{hour_key}"
+
+    hour_index = %{
+      camera: camera,
+      hour_key: hour_key,
+      hour_path: hour_path,
+      generation: 7,
+      summary: %{bytes: 10},
+      segments: []
+    }
+
+    assert :ok =
+             HourIndexCache.put_latest(volume_id, hour_path, hour_index,
+               io_volume: %{root: volume_root}
+             )
+
+    assert %{
+             generation: 1,
+             entries: [%{generation: 1, queued_ms: queued_ms}]
+           } = HourIndexCache.camera_delta(volume_id, camera)
+
+    assert :ok =
+             HourIndexCache.put_latest(
+               volume_id,
+               hour_path,
+               %{hour_index | summary: %{bytes: 10}},
+               io_volume: %{root: volume_root}
+             )
+
+    assert %{
+             generation: 1,
+             entries: [%{generation: 1, queued_ms: ^queued_ms, hour_index: %{generation: 7}}]
+           } = HourIndexCache.camera_delta(volume_id, camera)
+
+    assert %{delta: %{skippedCovered: 1, skippedOldGeneration: 0}} = HourIndexCache.stats()
+  end
+
+  test "does not coalesce same generation when compact hour payload differs" do
+    volume_id = "dvr-a"
+    volume_root = "/archive-a"
+    camera = "cam-a"
+    hour_key = "2026/06/06/13"
+    hour_path = "segments/#{camera}/#{hour_key}"
+
+    assert :ok =
+             HourIndexCache.put_latest(
+               volume_id,
+               hour_path,
+               %{
+                 camera: camera,
+                 hour_key: hour_key,
+                 hour_path: hour_path,
+                 generation: 7,
+                 summary: %{bytes: 10},
+                 segments: []
+               },
+               io_volume: %{root: volume_root}
+             )
+
+    assert :ok =
+             HourIndexCache.put_latest(
+               volume_id,
+               hour_path,
+               %{
+                 camera: camera,
+                 hour_key: hour_key,
+                 hour_path: hour_path,
+                 generation: 7,
+                 summary: %{bytes: 20},
+                 segments: []
+               },
+               io_volume: %{root: volume_root}
+             )
+
+    assert %{
+             generation: 2,
+             entries: [%{generation: 2, hour_index: %{summary: %{bytes: 20}}}]
+           } = HourIndexCache.camera_delta(volume_id, camera)
+
+    assert %{delta: %{skippedCovered: 0}} = HourIndexCache.stats()
+  end
+
+  test "coalesces repeated latest deletes for the same hour" do
+    volume_id = "dvr-a"
+    camera = "cam-a"
+    hour_key = "2026/06/06/13"
+    hour_path = "segments/#{camera}/#{hour_key}"
+
+    assert :ok =
+             HourIndexCache.mark_latest_deleted(volume_id, hour_path,
+               camera: camera,
+               hour_key: hour_key
+             )
+
+    assert %{
+             generation: 1,
+             entries: [%{state: :deleted, generation: 1, queued_ms: queued_ms}]
+           } = HourIndexCache.camera_delta(volume_id, camera)
+
+    assert :ok =
+             HourIndexCache.mark_latest_deleted(volume_id, hour_path,
+               camera: camera,
+               hour_key: hour_key
+             )
+
+    assert %{
+             generation: 1,
+             entries: [%{state: :deleted, generation: 1, queued_ms: ^queued_ms}]
+           } = HourIndexCache.camera_delta(volume_id, camera)
+
+    assert %{delta: %{skippedCovered: 1}} = HourIndexCache.stats()
+  end
+
   test "ack camera delta prunes applied entries and keeps newer coalesced updates" do
     volume_id = "dvr-a"
     volume_root = "/archive-a"
