@@ -557,6 +557,51 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "primary cidx shadows stale legacy catalog shard during logical load" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    camera = "cam1"
+    writer_id = "writer-a"
+    stale_writer_id = "#{writer_id}-catalog-shard-27"
+    stale_hour = "2026/05/09/12"
+    live_hour = "2026/05/09/13"
+
+    assert {:ok, _saved} =
+             CameraIndex.save(
+               volume,
+               camera,
+               camera_index(volume, camera, writer_id, [live_hour]),
+               writer_id: writer_id
+             )
+
+    stale_index = camera_index(volume, camera, stale_writer_id, [stale_hour, live_hour])
+    stale_term_path = CameraIndex.path(volume, camera, writer_id: stale_writer_id)
+    File.mkdir_p!(Path.dirname(stale_term_path))
+    File.write!(stale_term_path, :erlang.term_to_binary(stale_index))
+
+    CameraIndexCache.clear()
+
+    assert {:ok, logical_index} =
+             CameraIndex.load(volume, camera,
+               writer_id: writer_id,
+               validate_loaded_placements: false
+             )
+
+    refute Map.has_key?(logical_index.hours, stale_hour)
+    assert Map.has_key?(logical_index.hours, live_hour)
+
+    assert {:ok, legacy_shard} =
+             CameraIndex.load(volume, camera,
+               writer_id: stale_writer_id,
+               load_writer_only: true,
+               validate_loaded_placements: false
+             )
+
+    assert Map.has_key?(legacy_shard.hours, stale_hour)
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   defp camera_index(%Volume{id: volume_id, root: root}, camera, writer_id, hour_keys) do
     hours =
       hour_keys

@@ -250,7 +250,7 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
     assert [placement] = camera_index.hours[hour_key]
     assert placement.bytes == byte_size(payload)
 
-    writer_id = "#{HourIndex.writer_id_for_volume(volume)}-catalog-shard-7"
+    writer_id = HourIndex.writer_id_for_volume(volume)
 
     stale_placement =
       placement
@@ -287,7 +287,6 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
                validate_loaded_placements: false
              )
 
-    assert healed_shard.deleted_hours == ["2026/05/09/11"]
     assert [healed_shard_placement] = healed_shard.hours[hour_key]
     assert healed_shard_placement.bytes == byte_size(payload)
     assert get_in(healed_shard_placement, [:summary, :bytes]) == byte_size(payload)

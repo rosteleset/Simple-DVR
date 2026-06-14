@@ -2495,6 +2495,7 @@ defmodule SesameDvr.Storage.CameraIndex do
 
         (term_paths ++ cidx_paths)
         |> Enum.uniq()
+        |> reject_shadowed_legacy_shard_paths()
         |> Enum.sort_by(&index_path_sort_key/1)
       end,
       opts
@@ -2521,6 +2522,35 @@ defmodule SesameDvr.Storage.CameraIndex do
       String.contains?(name, "-retention-shard-") and
       String.ends_with?(name, @filename_suffix)
   end
+
+  defp reject_shadowed_legacy_shard_paths(paths) when is_list(paths) do
+    primary_writer_ids =
+      paths
+      |> Enum.map(&writer_id_from_index_path/1)
+      |> Enum.reject(&(is_nil(&1) or legacy_shard_base_writer_id(&1)))
+      |> MapSet.new()
+
+    Enum.reject(paths, fn path ->
+      case path |> writer_id_from_index_path() |> legacy_shard_base_writer_id() do
+        base_writer_id when is_binary(base_writer_id) ->
+          MapSet.member?(primary_writer_ids, base_writer_id)
+
+        _other ->
+          false
+      end
+    end)
+  end
+
+  defp legacy_shard_base_writer_id(writer_id) when is_binary(writer_id) do
+    Enum.find_value(["-catalog-shard-", "-retention-shard-"], fn marker ->
+      case :binary.split(writer_id, marker) do
+        [base_writer_id, _suffix] when base_writer_id != "" -> base_writer_id
+        _other -> nil
+      end
+    end)
+  end
+
+  defp legacy_shard_base_writer_id(_writer_id), do: nil
 
   defp safe_ls(path) do
     case RawFileIO.ls_optional(path) do
