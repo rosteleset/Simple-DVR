@@ -7,7 +7,12 @@ defmodule SesameDvr.Debug.TraceRegistry do
   @default_max_traces 256
   @default_max_events_per_trace 128
   @default_trace_ttl_ms 6 * 60 * 60 * 1_000
+  @default_max_mailbox 10_000
+  @drop_stats_table __MODULE__.DropStats
+  @drop_stats_key :global
   @valid_capture_kinds MapSet.new([:segment, :delete_file, :delete_dir, :delete_any])
+
+  alias SesameDvr.RuntimeEnv
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -18,23 +23,43 @@ defmodule SesameDvr.Debug.TraceRegistry do
   end
 
   def snapshot(timeout \\ 1_000) do
-    call(:snapshot, timeout, unavailable_snapshot())
+    call(:snapshot, timeout, not_running_snapshot(), timeout_snapshot())
   end
 
   def capture_next(kind, opts \\ []) do
-    call({:capture_next, kind, opts}, 1_000, {:error, :not_running})
+    with :ok <- ensure_not_overloaded() do
+      call({:capture_next, kind, opts}, 1_000, {:error, :not_running}, {:error, :timeout})
+    end
   end
 
   def add_manual(object, opts \\ []) when is_map(object) do
-    call({:add_manual, object, opts}, 1_000, {:error, :not_running})
+    with :ok <- ensure_not_overloaded() do
+      call({:add_manual, object, opts}, 1_000, {:error, :not_running}, {:error, :timeout})
+    end
   end
 
   def delete(trace_id) when is_binary(trace_id) do
-    call({:delete, trace_id}, 1_000, {:error, :not_running})
+    with :ok <- ensure_not_overloaded() do
+      call({:delete, trace_id}, 1_000, {:error, :not_running}, {:error, :timeout})
+    end
   end
 
   def clear do
-    call(:clear, 1_000, {:error, :not_running})
+    case Process.whereis(__MODULE__) do
+      nil ->
+        {:error, :not_running}
+
+      pid ->
+        if overloaded?(pid) do
+          # A clogged registry cannot process a trailing clear call. Restarting
+          # the supervised GenServer is the recovery path that drops the mailbox.
+          Process.exit(pid, :kill)
+          reset_drop_stats()
+          :ok
+        else
+          call(:clear, 1_000, {:error, :not_running}, {:error, :timeout})
+        end
+    end
   end
 
   def capture_or_event(kind, object, stage, attrs \\ %{}) do
@@ -173,6 +198,8 @@ defmodule SesameDvr.Debug.TraceRegistry do
   end
 
   def handle_call(:clear, _from, state) do
+    reset_drop_stats()
+
     state =
       %{state | traces: %{}, trace_order: [], path_index: %{}, key_index: %{}, capture_rules: []}
       |> publish_enabled()
@@ -240,7 +267,7 @@ defmodule SesameDvr.Debug.TraceRegistry do
     {:noreply, state}
   end
 
-  defp call(message, timeout, fallback) do
+  defp call(message, timeout, fallback, timeout_fallback) do
     case Process.whereis(__MODULE__) do
       nil ->
         fallback
@@ -249,14 +276,119 @@ defmodule SesameDvr.Debug.TraceRegistry do
         GenServer.call(pid, message, timeout)
     end
   catch
+    :exit, {:timeout, _call} -> timeout_fallback
     :exit, _reason -> fallback
   end
 
   defp cast(message) do
     case Process.whereis(__MODULE__) do
-      nil -> :ok
-      pid -> GenServer.cast(pid, message)
+      nil ->
+        :ok
+
+      pid ->
+        if overloaded?(pid) do
+          record_drop(:mailbox_overflow, message_queue_len(pid))
+          :ok
+        else
+          GenServer.cast(pid, message)
+        end
     end
+  end
+
+  defp ensure_not_overloaded do
+    case Process.whereis(__MODULE__) do
+      nil ->
+        :ok
+
+      pid ->
+        if overloaded?(pid) do
+          {:error, {:overloaded, message_queue_len(pid)}}
+        else
+          :ok
+        end
+    end
+  end
+
+  defp overloaded?(pid) when is_pid(pid) do
+    max_mailbox = trace_registry_max_mailbox()
+
+    max_mailbox > 0 and
+      case message_queue_len(pid) do
+        queue_len when is_integer(queue_len) -> queue_len >= max_mailbox
+        _other -> false
+      end
+  end
+
+  defp message_queue_len(pid) when is_pid(pid) do
+    case Process.info(pid, :message_queue_len) do
+      {:message_queue_len, queue_len} -> queue_len
+      _other -> nil
+    end
+  end
+
+  defp self_message_queue_len do
+    case Process.info(self(), :message_queue_len) do
+      {:message_queue_len, queue_len} -> queue_len
+      _other -> nil
+    end
+  end
+
+  defp trace_registry_max_mailbox do
+    RuntimeEnv.app_env_int(:trace_registry_max_mailbox, @default_max_mailbox, 0)
+  end
+
+  defp record_drop(reason, queue_len) do
+    table = ensure_drop_stats_table()
+    now_ms = now_ms()
+
+    stats =
+      drop_stats()
+      |> Map.update(:dropped, 1, &(&1 + 1))
+      |> Map.update(:overloadDropped, 1, &(&1 + 1))
+      |> Map.put(:lastReason, reason)
+      |> Map.put(:lastQueueLen, queue_len)
+      |> Map.put(:lastDroppedAtMs, now_ms)
+
+    :ets.insert(table, {@drop_stats_key, stats})
+    :ok
+  end
+
+  defp drop_stats do
+    table = ensure_drop_stats_table()
+
+    case :ets.lookup(table, @drop_stats_key) do
+      [{@drop_stats_key, stats}] when is_map(stats) -> stats
+      _other -> default_drop_stats()
+    end
+  end
+
+  defp reset_drop_stats do
+    :ets.insert(ensure_drop_stats_table(), {@drop_stats_key, default_drop_stats()})
+    :persistent_term.put(@enabled_key, false)
+    :ok
+  end
+
+  defp ensure_drop_stats_table do
+    case :ets.whereis(@drop_stats_table) do
+      :undefined ->
+        try do
+          :ets.new(@drop_stats_table, [
+            :named_table,
+            :public,
+            read_concurrency: true,
+            write_concurrency: true
+          ])
+        rescue
+          ArgumentError -> @drop_stats_table
+        end
+
+      _tid ->
+        @drop_stats_table
+    end
+  end
+
+  defp default_drop_stats do
+    %{dropped: 0, overloadDropped: 0, lastReason: nil, lastQueueLen: nil, lastDroppedAtMs: nil}
   end
 
   defp record_event_for_object(state, object, stage, attrs, now_ms) do
@@ -491,6 +623,8 @@ defmodule SesameDvr.Debug.TraceRegistry do
   end
 
   defp snapshot_from_state(state, now_ms) do
+    drop_stats = drop_stats()
+
     %{
       status: "ok",
       enabled: enabled_state?(state),
@@ -502,7 +636,13 @@ defmodule SesameDvr.Debug.TraceRegistry do
       maxTraces: state.max_traces,
       maxEventsPerTrace: state.max_events_per_trace,
       traceTtlMs: state.trace_ttl_ms,
-      counters: state.counters,
+      maxMailbox: trace_registry_max_mailbox(),
+      messageQueueLen: self_message_queue_len(),
+      dropStats: drop_stats,
+      counters:
+        state.counters
+        |> Map.put(:overloadDropped, Map.get(drop_stats, :overloadDropped, 0))
+        |> Map.put(:externalDropped, Map.get(drop_stats, :dropped, 0)),
       nowMs: now_ms
     }
   end
@@ -513,8 +653,39 @@ defmodule SesameDvr.Debug.TraceRegistry do
     |> json_safe()
   end
 
-  defp unavailable_snapshot do
-    %{status: "unavailable", traces: [], traceCount: 0, pendingCaptureRules: []}
+  defp not_running_snapshot do
+    drop_stats = drop_stats()
+
+    %{
+      status: "not_running",
+      enabled: false,
+      traces: [],
+      traceCount: 0,
+      pendingCaptureRules: [],
+      maxMailbox: trace_registry_max_mailbox(),
+      messageQueueLen: nil,
+      dropStats: drop_stats,
+      counters: %{externalDropped: Map.get(drop_stats, :dropped, 0)}
+    }
+  end
+
+  defp timeout_snapshot do
+    pid = Process.whereis(__MODULE__)
+    queue_len = if is_pid(pid), do: message_queue_len(pid), else: nil
+    drop_stats = drop_stats()
+
+    %{
+      status: "timeout",
+      enabled: enabled?(),
+      traces: [],
+      traceCount: 0,
+      pendingCaptureRules: [],
+      maxMailbox: trace_registry_max_mailbox(),
+      messageQueueLen: queue_len,
+      dropStats: drop_stats,
+      counters: %{externalDropped: Map.get(drop_stats, :dropped, 0)},
+      error: "trace_registry_call_timeout"
+    }
   end
 
   defp publish_enabled(state) do

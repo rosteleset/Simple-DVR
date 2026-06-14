@@ -285,6 +285,13 @@ systemctl is-active irqbalance
      `retentionDetails`). Native IO Gateway, RawFileIO и Retention/WAL секции
      теперь берутся из ручного debug snapshot по кнопке, чтобы автообновление
      графиков само не создавало storage/debug load.
+   - 2026-06-14: `TraceRegistry` защищён от самоуничтожения диагностикой:
+     события больше не отправляются через `cast`, когда mailbox registry уже
+     выше лимита, `snapshot/capture_next` различают `timeout`, `overloaded` и
+     `not_running`, а `clear` стал recovery-операцией и может сбросить забитый
+     registry без ожидания хвоста mailbox. HTTP trace-control endpoints
+     оставлены доступными независимо от global debug flag, потому что они нужны
+     именно для аварийной очистки и ручного capture.
 - `NativeIoGateway`: вынести запись/удаление storage IO в единый native
   scheduler, через который монопольно проходят и native ingest writes, и BEAM
   metadata/delete/index jobs. Цель - убрать конкурирующие независимые IO

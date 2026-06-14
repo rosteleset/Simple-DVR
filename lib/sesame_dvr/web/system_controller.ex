@@ -295,105 +295,98 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   def debug_traces(conn) do
-    with_debug_diagnostics(conn, fn conn ->
-      ControllerHelpers.send_json(conn, 200, %{debugTraceRegistry: TraceRegistry.snapshot()})
-    end)
+    # Trace registry controls are recovery tools too: if the registry mailbox is
+    # clogged, clear/capture must stay reachable even when regular debug
+    # diagnostics are disabled.
+    ControllerHelpers.send_json(conn, 200, %{debugTraceRegistry: TraceRegistry.snapshot()})
   end
 
   def debug_trace_capture_next(conn) do
-    with_debug_diagnostics(conn, fn conn ->
-      with {:ok, params, conn} <- read_json_body(conn) do
-        kind = params["kind"] || params["type"] || params["target"]
+    with {:ok, params, conn} <- read_json_body(conn) do
+      kind = params["kind"] || params["type"] || params["target"]
 
-        opts = [
-          count: parse_int(params["count"]) || 1,
-          probability:
-            parse_float(params["probability"]) ||
-              parse_float(params["sampleRate"]) ||
-              parse_float(params["sample_rate"]) ||
-              1.0
-        ]
+      opts = [
+        count: parse_int(params["count"]) || 1,
+        probability:
+          parse_float(params["probability"]) ||
+            parse_float(params["sampleRate"]) ||
+            parse_float(params["sample_rate"]) ||
+            1.0
+      ]
 
-        case TraceRegistry.capture_next(kind, opts) do
-          {:ok, rule} ->
-            ControllerHelpers.send_json(conn, 202, %{
-              captureRule: rule,
-              debugTraceRegistry: TraceRegistry.snapshot()
-            })
+      case TraceRegistry.capture_next(kind, opts) do
+        {:ok, rule} ->
+          ControllerHelpers.send_json(conn, 202, %{
+            captureRule: rule,
+            debugTraceRegistry: TraceRegistry.snapshot()
+          })
 
-          {:error, reason} ->
-            ControllerHelpers.send_json(conn, 422, %{
-              error: "debug_trace_capture_failed",
-              reason: inspect(reason)
-            })
-        end
-      else
-        {:error, _reason, conn} ->
-          ControllerHelpers.send_json(conn, 400, %{error: "invalid_json"})
+        {:error, reason} ->
+          ControllerHelpers.send_json(conn, 422, %{
+            error: "debug_trace_capture_failed",
+            reason: inspect(reason)
+          })
       end
-    end)
+    else
+      {:error, _reason, conn} ->
+        ControllerHelpers.send_json(conn, 400, %{error: "invalid_json"})
+    end
   end
 
   def debug_trace_manual(conn) do
-    with_debug_diagnostics(conn, fn conn ->
-      with {:ok, params, conn} <- read_json_body(conn) do
-        object =
-          params
-          |> Map.get("object", params)
-          |> case do
-            object when is_map(object) -> object
-            value when is_binary(value) -> %{"path" => value}
-            value -> %{"value" => inspect(value)}
-          end
-
-        case TraceRegistry.add_manual(object) do
-          {:ok, trace} ->
-            ControllerHelpers.send_json(conn, 201, %{
-              trace: trace,
-              debugTraceRegistry: TraceRegistry.snapshot()
-            })
-
-          {:error, reason} ->
-            ControllerHelpers.send_json(conn, 503, %{
-              error: "debug_trace_manual_failed",
-              reason: inspect(reason)
-            })
+    with {:ok, params, conn} <- read_json_body(conn) do
+      object =
+        params
+        |> Map.get("object", params)
+        |> case do
+          object when is_map(object) -> object
+          value when is_binary(value) -> %{"path" => value}
+          value -> %{"value" => inspect(value)}
         end
-      else
-        {:error, _reason, conn} ->
-          ControllerHelpers.send_json(conn, 400, %{error: "invalid_json"})
+
+      case TraceRegistry.add_manual(object) do
+        {:ok, trace} ->
+          ControllerHelpers.send_json(conn, 201, %{
+            trace: trace,
+            debugTraceRegistry: TraceRegistry.snapshot()
+          })
+
+        {:error, reason} ->
+          ControllerHelpers.send_json(conn, 503, %{
+            error: "debug_trace_manual_failed",
+            reason: inspect(reason)
+          })
       end
-    end)
+    else
+      {:error, _reason, conn} ->
+        ControllerHelpers.send_json(conn, 400, %{error: "invalid_json"})
+    end
   end
 
   def debug_trace_delete(conn, trace_id) do
-    with_debug_diagnostics(conn, fn conn ->
-      case TraceRegistry.delete(trace_id) do
-        :ok ->
-          ControllerHelpers.send_json(conn, 200, %{debugTraceRegistry: TraceRegistry.snapshot()})
+    case TraceRegistry.delete(trace_id) do
+      :ok ->
+        ControllerHelpers.send_json(conn, 200, %{debugTraceRegistry: TraceRegistry.snapshot()})
 
-        {:error, reason} ->
-          ControllerHelpers.send_json(conn, 503, %{
-            error: "debug_trace_delete_failed",
-            reason: inspect(reason)
-          })
-      end
-    end)
+      {:error, reason} ->
+        ControllerHelpers.send_json(conn, 503, %{
+          error: "debug_trace_delete_failed",
+          reason: inspect(reason)
+        })
+    end
   end
 
   def debug_traces_clear(conn) do
-    with_debug_diagnostics(conn, fn conn ->
-      case TraceRegistry.clear() do
-        :ok ->
-          ControllerHelpers.send_json(conn, 200, %{debugTraceRegistry: TraceRegistry.snapshot()})
+    case TraceRegistry.clear() do
+      :ok ->
+        ControllerHelpers.send_json(conn, 200, %{debugTraceRegistry: TraceRegistry.snapshot()})
 
-        {:error, reason} ->
-          ControllerHelpers.send_json(conn, 503, %{
-            error: "debug_traces_clear_failed",
-            reason: inspect(reason)
-          })
-      end
-    end)
+      {:error, reason} ->
+        ControllerHelpers.send_json(conn, 503, %{
+          error: "debug_traces_clear_failed",
+          reason: inspect(reason)
+        })
+    end
   end
 
   def storage_volumes(conn) do

@@ -1390,13 +1390,25 @@
 
     const actions = document.createElement("div");
     actions.className = "segment-trace-actions";
-    const disabled = !debugSnapshot || !registry || registry.status === "disabled";
+    const unavailable =
+      !debugSnapshot ||
+      !registry ||
+      registry.status === "disabled" ||
+      registry.status === "not_running";
+    const timedOut = registry && registry.status === "timeout";
+    const queued = numberOrZero(registry && registry.messageQueueLen);
+    const dropped = numberOrZero(registry && registry.dropStats && registry.dropStats.dropped);
+    const hasContent =
+      numberOrZero(registry && registry.traceCount) > 0 ||
+      numberOrZero((registry && registry.pendingCaptureRules || []).length) > 0 ||
+      queued > 0 ||
+      dropped > 0;
     actions.append(
-      lifecycleTraceButton("capture-segment", "Поймать следующий segment", disabled, "segment"),
-      lifecycleTraceButton("capture-delete", "Поймать следующий file", disabled, "delete_file"),
-      lifecycleTraceButton("capture-delete", "Поймать следующий dir", disabled, "delete_dir"),
-      lifecycleTraceButton("manual", "Добавить path вручную", disabled),
-      lifecycleTraceButton("clear", "Очистить список", disabled || numberOrZero(registry.traceCount) <= 0)
+      lifecycleTraceButton("capture-segment", "Поймать следующий segment", unavailable || timedOut, "segment"),
+      lifecycleTraceButton("capture-delete", "Поймать следующий file", unavailable || timedOut, "delete_file"),
+      lifecycleTraceButton("capture-delete", "Поймать следующий dir", unavailable || timedOut, "delete_dir"),
+      lifecycleTraceButton("manual", "Добавить path вручную", unavailable || timedOut),
+      lifecycleTraceButton("clear", "Очистить список", unavailable || !hasContent)
     );
 
     panel.append(head, actions, lifecycleTraceList(registry));
@@ -1406,8 +1418,13 @@
   function lifecycleTraceRegistryStatus(registry, debugSnapshot) {
     if (!debugSnapshot) return "debug snapshot не загружен";
     if (!registry || registry.status === "disabled") return "disabled";
-    if (registry.status && registry.status !== "ok") return registry.status;
-    return `${formatCount(registry.traceCount)} traces · ${formatCount((registry.pendingCaptureRules || []).length)} capture rules`;
+    const queue = numberOrZero(registry.messageQueueLen);
+    const dropped = numberOrZero(registry.dropStats && registry.dropStats.dropped);
+    const suffix = queue > 0 || dropped > 0
+      ? ` · mailbox ${formatCount(queue)} · dropped ${formatCount(dropped)}`
+      : "";
+    if (registry.status && registry.status !== "ok") return `${registry.status}${suffix}`;
+    return `${formatCount(registry.traceCount)} traces · ${formatCount((registry.pendingCaptureRules || []).length)} capture rules${suffix}`;
   }
 
   function lifecycleTraceButton(action, label, disabled, kind = "") {

@@ -13,6 +13,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Writer
+  alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
@@ -197,6 +198,28 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert is_map(body["writeQueue"])
     assert is_map(body["timelapse"])
     assert is_map(body["retention"])
+  end
+
+  test "debug trace controls remain reachable when debug diagnostics are disabled" do
+    TraceRegistry.clear()
+
+    conn = conn(:get, "/api/system/debug-traces") |> Router.call([])
+
+    assert conn.status == 200
+    body = Jason.decode!(conn.resp_body)
+    assert body["debugTraceRegistry"]["status"] == "ok"
+
+    conn =
+      conn(:post, "/api/system/debug-traces/capture-next", Jason.encode!(%{kind: "segment"}))
+      |> put_req_header("content-type", "application/json")
+      |> Router.call([])
+
+    assert conn.status == 202
+    body = Jason.decode!(conn.resp_body)
+    assert body["captureRule"]["kind"] == "segment"
+    assert is_map(body["debugTraceRegistry"])
+
+    TraceRegistry.clear()
   end
 
   test "runtime tuning API remains available when debug diagnostics are disabled" do
