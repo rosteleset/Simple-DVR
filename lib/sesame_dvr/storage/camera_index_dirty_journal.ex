@@ -3,6 +3,8 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   use GenServer
 
+  import Bitwise, only: [band: 2]
+
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.HourIndex
@@ -11,6 +13,9 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   @dir ".sesame-dvr/camera-index-dirty"
   @call_timeout_ms 5_000
+  @default_flush_interval_ms 500
+  @compact_put_version 1
+  @nil_int -1
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -22,7 +27,7 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     if enabled?(opts) do
       case pid() do
         nil -> put_entry_direct(entry, opts)
-        _pid -> safe_call({:put_entry, entry, opts}, :ok)
+        _pid -> safe_call({:put_entry, entry, opts}, fn -> :ok end)
       end
     else
       :ok
@@ -41,7 +46,7 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     if enabled?(opts) do
       case pid() do
         nil -> begin_cycle_direct(volumes, opts)
-        _pid -> safe_call({:begin_cycle, volumes, opts}, empty_cycle())
+        _pid -> safe_call({:begin_cycle, volumes, opts}, fn -> empty_cycle() end)
       end
     else
       empty_cycle()
@@ -56,7 +61,7 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     if enabled?(opts) do
       case pid() do
         nil -> finish_cycle_direct(files, opts)
-        _pid -> safe_call({:finish_cycle, files, opts}, :ok)
+        _pid -> safe_call({:finish_cycle, files, opts}, fn -> :ok end)
       end
     else
       :ok
@@ -79,10 +84,13 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   def replay_volume(%Volume{} = volume, opts) do
     if enabled?(opts) do
-      volume
-      |> journal_records(opts)
-      |> reduce_records()
-      |> restore_pending_entries(volume, opts)
+      case pid() do
+        nil ->
+          replay_volume_direct(volume, opts)
+
+        _pid ->
+          safe_call({:replay_volume, volume, opts}, fn -> replay_volume_direct(volume, opts) end)
+      end
     else
       replay_empty_stats()
     end
@@ -110,9 +118,43 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   def pid, do: Process.whereis(__MODULE__)
 
+  def stats(timeout \\ 500) do
+    case pid() do
+      nil ->
+        %{
+          running: false,
+          status: "unavailable",
+          enabled: enabled?([]),
+          flushIntervalMs: flush_interval_ms([])
+        }
+
+      _pid ->
+        safe_call(
+          :stats,
+          fn ->
+            %{
+              running: true,
+              status: "unavailable",
+              enabled: enabled?([]),
+              flushIntervalMs: flush_interval_ms([])
+            }
+          end,
+          timeout
+        )
+    end
+  end
+
   @impl true
-  def init(_opts) do
-    {:ok, %{active_paths: %{}}}
+  def init(opts) do
+    {:ok,
+     %{
+       active_paths: %{},
+       buffers: %{},
+       buffer_io_opts: %{},
+       ensured_dirs: MapSet.new(),
+       flush_timer: nil,
+       flush_interval_ms: flush_interval_ms(opts)
+     }}
   end
 
   @impl true
@@ -123,7 +165,7 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
       record ->
         {path, state} = active_path_for_entry(entry, state)
-        :ok = append_record(path, record, opts)
+        state = enqueue_record(path, record, opts, state)
         {:reply, :ok, state}
     end
   end
@@ -134,8 +176,27 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   end
 
   def handle_call({:finish_cycle, files, opts}, _from, state) do
+    state = flush_and_close_paths(files, state, opts)
     :ok = finish_cycle_direct(files, opts)
     {:reply, :ok, state}
+  end
+
+  def handle_call({:replay_volume, %Volume{} = volume, opts}, _from, state) do
+    state = flush_and_close_roots([volume.root], state, opts)
+    {:reply, replay_volume_direct(volume, opts), state}
+  end
+
+  def handle_call(:stats, _from, state) do
+    {:reply, journal_stats(state), state}
+  end
+
+  @impl true
+  def handle_info(:flush, state) do
+    state =
+      %{state | flush_timer: nil}
+      |> flush_buffers()
+
+    {:noreply, state}
   end
 
   defp put_entry_direct(entry, opts) do
@@ -156,6 +217,15 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   end
 
   defp begin_cycle_state(volumes, opts, state) do
+    roots =
+      volumes
+      |> Enum.flat_map(fn
+        %Volume{root: root} when is_binary(root) -> [root]
+        _volume -> []
+      end)
+
+    state = flush_and_close_roots(roots, state, opts)
+
     {files, active_paths} =
       Enum.reduce(volumes, {[], state.active_paths}, fn
         %Volume{root: root} = volume, {files, active_paths} when is_binary(root) ->
@@ -196,11 +266,31 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   defp active_path_for_entry(_entry, state), do: {nil, state}
 
+  defp enqueue_record(nil, _record, _opts, state), do: state
+
+  defp enqueue_record(path, record, opts, state) when is_binary(path) do
+    frame = encode_frame(record)
+
+    state
+    |> update_in([:buffers], fn buffers ->
+      Map.update(buffers, path, [frame], &[frame | &1])
+    end)
+    |> update_in([:buffer_io_opts], fn buffer_io_opts ->
+      Map.put_new(buffer_io_opts, path, io_opts(path, opts))
+    end)
+    |> ensure_flush_timer()
+  end
+
+  defp ensure_flush_timer(%{flush_timer: nil, flush_interval_ms: interval_ms} = state) do
+    %{state | flush_timer: Process.send_after(self(), :flush, interval_ms)}
+  end
+
+  defp ensure_flush_timer(state), do: state
+
   defp append_record(nil, _record, _opts), do: :ok
 
   defp append_record(path, record, opts) when is_binary(path) do
-    payload = :erlang.term_to_binary(record)
-    frame = <<byte_size(payload)::32, payload::binary>>
+    frame = encode_frame(record)
 
     with :ok <- RawFileIO.mkdir_p(Path.dirname(path), io_opts(path, opts)),
          :ok <- RawFileIO.append(path, frame, io_opts(path, opts)) do
@@ -212,11 +302,177 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     _kind, _reason -> :ok
   end
 
+  defp encode_frame(record) do
+    payload = encode_payload(record)
+    <<byte_size(payload)::32, payload::binary>>
+  end
+
+  defp encode_payload({:put, fields} = record) when is_map(fields) do
+    with {:ok, state_byte} <- compact_state_byte(Map.get(fields, :state)),
+         {:ok, generation} <- compact_int(Map.get(fields, :generation)),
+         {:ok, hour_generation} <- compact_optional_int(Map.get(fields, :hour_generation)),
+         {:ok, queued_ms} <- compact_optional_int(Map.get(fields, :queued_ms)),
+         {:ok, strings} <- compact_strings(fields) do
+      flags = if Map.get(fields, :skip_volume_index?, false), do: 1, else: 0
+      [volume_id, volume_root, camera, hour_key, hour_path] = strings
+
+      <<
+        @compact_put_version,
+        state_byte,
+        flags,
+        generation::signed-64,
+        hour_generation::signed-64,
+        queued_ms::signed-64,
+        byte_size(volume_id)::16,
+        byte_size(volume_root)::16,
+        byte_size(camera)::16,
+        byte_size(hour_key)::16,
+        byte_size(hour_path)::16,
+        volume_id::binary,
+        volume_root::binary,
+        camera::binary,
+        hour_key::binary,
+        hour_path::binary
+      >>
+    else
+      _fallback -> :erlang.term_to_binary(record)
+    end
+  end
+
+  defp encode_payload(record), do: :erlang.term_to_binary(record)
+
+  defp compact_state_byte(:present), do: {:ok, 1}
+  defp compact_state_byte(:deleted), do: {:ok, 2}
+  defp compact_state_byte(_state), do: :error
+
+  defp compact_state(1), do: {:ok, :present}
+  defp compact_state(2), do: {:ok, :deleted}
+  defp compact_state(_state), do: :error
+
+  defp compact_int(value) when is_integer(value), do: {:ok, value}
+  defp compact_int(_value), do: :error
+
+  defp compact_optional_int(value) when is_integer(value), do: {:ok, value}
+  defp compact_optional_int(nil), do: {:ok, @nil_int}
+  defp compact_optional_int(_value), do: :error
+
+  defp expand_optional_int(@nil_int), do: nil
+  defp expand_optional_int(value), do: value
+
+  defp compact_strings(fields) do
+    strings =
+      [
+        Map.get(fields, :volume_id),
+        Map.get(fields, :volume_root),
+        Map.get(fields, :camera),
+        Map.get(fields, :hour_key),
+        Map.get(fields, :hour_path)
+      ]
+
+    if Enum.all?(strings, &(is_binary(&1) and byte_size(&1) <= 65_535)) do
+      {:ok, strings}
+    else
+      :error
+    end
+  end
+
   defp finish_cycle_direct(files, opts) when is_list(files) do
     Enum.each(files, &RawFileIO.rm(&1, io_opts(&1, opts)))
     :ok
   catch
     _kind, _reason -> :ok
+  end
+
+  defp replay_volume_direct(%Volume{} = volume, opts) do
+    volume
+    |> journal_records(opts)
+    |> reduce_records()
+    |> restore_pending_entries(volume, opts)
+  end
+
+  defp flush_and_close_roots(roots, state, opts) when is_list(roots) do
+    paths =
+      state.active_paths
+      |> Enum.flat_map(fn
+        {root, path} ->
+          if root in roots, do: [path], else: []
+
+        _other ->
+          []
+      end)
+
+    flush_and_close_paths(paths, state, opts)
+  end
+
+  defp flush_and_close_paths(paths, state, opts) when is_list(paths) do
+    paths = Enum.uniq(paths)
+    flush_buffers(state, paths, opts)
+  end
+
+  defp flush_buffers(state, paths \\ nil, opts \\ [])
+
+  defp flush_buffers(%{buffers: buffers} = state, nil, opts) when map_size(buffers) == 0 do
+    _ = opts
+    state
+  end
+
+  defp flush_buffers(%{buffers: buffers} = state, nil, opts) do
+    flush_buffers(state, Map.keys(buffers), opts)
+  end
+
+  defp flush_buffers(state, paths, opts) when is_list(paths) do
+    Enum.reduce(paths, state, fn path, acc ->
+      case Map.pop(acc.buffers, path) do
+        {nil, _buffers} ->
+          acc
+
+        {frames, buffers} when is_list(frames) ->
+          {path_io_opts, buffer_io_opts} =
+            Map.pop(acc.buffer_io_opts, path, io_opts(path, opts))
+
+          payload = frames |> Enum.reverse() |> IO.iodata_to_binary()
+
+          case write_buffer(path, payload, path_io_opts, acc) do
+            {:ok, next} ->
+              %{next | buffers: buffers, buffer_io_opts: buffer_io_opts}
+
+            {:error, next} ->
+              # Keep the records in memory and retry on the next flush tick.
+              %{
+                next
+                | buffers: Map.put(buffers, path, frames),
+                  buffer_io_opts: Map.put(buffer_io_opts, path, path_io_opts)
+              }
+              |> ensure_flush_timer()
+          end
+      end
+    end)
+  end
+
+  defp write_buffer(_path, "", _path_io_opts, state), do: {:ok, state}
+
+  defp write_buffer(path, payload, path_io_opts, state) do
+    with {:ok, state} <- ensure_dir(path, state, path_io_opts),
+         :ok <- RawFileIO.append(path, payload, path_io_opts) do
+      {:ok, state}
+    else
+      _error -> {:error, state}
+    end
+  catch
+    _kind, _reason -> {:error, state}
+  end
+
+  defp ensure_dir(path, %{ensured_dirs: ensured_dirs} = state, path_io_opts) do
+    dir = Path.dirname(path)
+
+    if MapSet.member?(ensured_dirs, dir) do
+      {:ok, state}
+    else
+      case RawFileIO.mkdir_p(dir, path_io_opts) do
+        :ok -> {:ok, %{state | ensured_dirs: MapSet.put(ensured_dirs, dir)}}
+        _error -> {:error, state}
+      end
+    end
   end
 
   defp journal_records(%Volume{root: root} = volume, opts) when is_binary(root) do
@@ -259,17 +515,66 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   defp decode_frames(<<size::32, rest::binary>>, acc) when byte_size(rest) >= size do
     <<payload::binary-size(size), tail::binary>> = rest
 
-    record =
-      try do
-        :erlang.binary_to_term(payload)
-      rescue
-        _ -> nil
-      end
+    record = decode_payload(payload)
 
     decode_frames(tail, maybe_cons(record, acc))
   end
 
   defp decode_frames(_tail, acc), do: Enum.reverse(acc)
+
+  defp decode_payload(<<
+         @compact_put_version,
+         state_byte,
+         flags,
+         generation::signed-64,
+         hour_generation::signed-64,
+         queued_ms::signed-64,
+         volume_id_size::16,
+         volume_root_size::16,
+         camera_size::16,
+         hour_key_size::16,
+         hour_path_size::16,
+         strings::binary
+       >>) do
+    with {:ok, state} <- compact_state(state_byte),
+         {:ok, volume_id, strings} <- take_string(strings, volume_id_size),
+         {:ok, volume_root, strings} <- take_string(strings, volume_root_size),
+         {:ok, camera, strings} <- take_string(strings, camera_size),
+         {:ok, hour_key, strings} <- take_string(strings, hour_key_size),
+         {:ok, hour_path, <<>>} <- take_string(strings, hour_path_size) do
+      {:put,
+       %{
+         state: state,
+         volume_id: volume_id,
+         volume_root: volume_root,
+         camera: camera,
+         hour_key: hour_key,
+         hour_path: hour_path,
+         generation: generation,
+         hour_generation: expand_optional_int(hour_generation),
+         skip_volume_index?: band(flags, 1) == 1,
+         queued_ms: expand_optional_int(queued_ms)
+       }}
+    else
+      _invalid -> nil
+    end
+  end
+
+  defp decode_payload(payload) do
+    try do
+      :erlang.binary_to_term(payload)
+    rescue
+      _ -> nil
+    end
+  end
+
+  defp take_string(binary, size)
+       when is_integer(size) and size >= 0 and byte_size(binary) >= size do
+    <<value::binary-size(size), rest::binary>> = binary
+    {:ok, value, rest}
+  end
+
+  defp take_string(_binary, _size), do: :error
 
   defp maybe_cons(nil, acc), do: acc
   defp maybe_cons(record, acc), do: [record | acc]
@@ -441,6 +746,45 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     end)
   end
 
+  defp flush_interval_ms(opts) do
+    opts
+    |> Keyword.get(:camera_index_dirty_journal_flush_interval_ms)
+    |> normalize_flush_interval_ms()
+    |> case do
+      nil ->
+        RuntimeEnv.app_env_int(
+          :camera_index_dirty_journal_flush_interval_ms,
+          @default_flush_interval_ms,
+          1
+        )
+
+      value ->
+        value
+    end
+  end
+
+  defp normalize_flush_interval_ms(value) when is_integer(value) and value >= 1, do: value
+  defp normalize_flush_interval_ms(_value), do: nil
+
+  defp journal_stats(%{buffers: buffers, active_paths: active_paths} = state) do
+    %{
+      running: true,
+      enabled: enabled?([]),
+      flushIntervalMs: state.flush_interval_ms,
+      bufferedPaths: map_size(buffers),
+      bufferedBytes: buffered_bytes(buffers),
+      bufferedIoPaths: map_size(state.buffer_io_opts),
+      activePaths: map_size(active_paths),
+      ensuredDirs: MapSet.size(state.ensured_dirs)
+    }
+  end
+
+  defp buffered_bytes(buffers) when is_map(buffers) do
+    Enum.reduce(buffers, 0, fn {_path, frames}, total ->
+      total + IO.iodata_length(frames)
+    end)
+  end
+
   defp restore_opts(%Volume{} = volume, opts) do
     [
       io_volume: volume,
@@ -499,9 +843,9 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     }
   end
 
-  defp safe_call(message, fallback) do
-    GenServer.call(__MODULE__, message, @call_timeout_ms)
+  defp safe_call(message, fallback, timeout \\ @call_timeout_ms) do
+    GenServer.call(__MODULE__, message, timeout)
   catch
-    :exit, _reason -> fallback
+    :exit, _reason -> fallback.()
   end
 end

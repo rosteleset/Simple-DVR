@@ -7,6 +7,7 @@ defmodule SesameDvr.RuntimeTuningTest do
   alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Retention.Scheduler
   alias SesameDvr.RuntimeTuning
+  alias SesameDvr.Storage.CameraIndexDirtyJournal
   alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.VolumeIndexMaterializer
 
@@ -42,6 +43,7 @@ defmodule SesameDvr.RuntimeTuningTest do
       "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_SLICE_DELAY_MS",
       "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE",
       "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS",
+      "SESAME_DVR_CAMERA_INDEX_DIRTY_JOURNAL_FLUSH_INTERVAL_MS",
       "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_ENABLED",
       "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_IDLE_MS",
       "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_SLICE_DELAY_MS",
@@ -114,9 +116,11 @@ defmodule SesameDvr.RuntimeTuningTest do
     ensure_retention_scheduler_started()
     ensure_retention_index_queue_started()
     ensure_disk_io_scheduler_started()
+    ensure_camera_index_dirty_journal_started()
     old_scheduler_state = :sys.get_state(Scheduler, 2_000)
     old_delete_queue_state = :sys.get_state(DeleteQueue, 2_000)
     old_camera_materializer_state = :sys.get_state(CameraIndexMaterializer, 2_000)
+    old_dirty_journal_state = :sys.get_state(CameraIndexDirtyJournal, 2_000)
     old_volume_materializer_state = :sys.get_state(VolumeIndexMaterializer, 2_000)
     old_disk_io_scheduler_state = :sys.get_state(DiskIoScheduler, 2_000)
 
@@ -130,6 +134,7 @@ defmodule SesameDvr.RuntimeTuningTest do
       replace_state_if_running(Scheduler, old_scheduler_state)
       :sys.replace_state(DeleteQueue, fn _state -> old_delete_queue_state end)
       :sys.replace_state(CameraIndexMaterializer, fn _state -> old_camera_materializer_state end)
+      :sys.replace_state(CameraIndexDirtyJournal, fn _state -> old_dirty_journal_state end)
       :sys.replace_state(VolumeIndexMaterializer, fn _state -> old_volume_materializer_state end)
       :sys.replace_state(DiskIoScheduler, fn _state -> old_disk_io_scheduler_state end)
       _ = Scheduler.update_runtime(%{}, 2_000)
@@ -164,6 +169,13 @@ defmodule SesameDvr.RuntimeTuningTest do
   defp ensure_disk_io_scheduler_started do
     case Process.whereis(DiskIoScheduler) do
       nil -> start_supervised!({DiskIoScheduler, []})
+      pid -> pid
+    end
+  end
+
+  defp ensure_camera_index_dirty_journal_started do
+    case Process.whereis(CameraIndexDirtyJournal) do
+      nil -> start_supervised!({CameraIndexDirtyJournal, []})
       pid -> pid
     end
   end
@@ -446,6 +458,9 @@ defmodule SesameDvr.RuntimeTuningTest do
                    "slice_delay_ms" => 33,
                    "max_volumes_per_tick" => 4,
                    "max_cameras_per_slice" => 7
+                 },
+                 "cameraIndexDirtyJournal" => %{
+                   "flush_interval_ms" => 750
                  }
                }
              })
@@ -461,11 +476,15 @@ defmodule SesameDvr.RuntimeTuningTest do
            } =
              :sys.get_state(VolumeIndexMaterializer, 2_000)
 
+    assert %{flush_interval_ms: 750} = :sys.get_state(CameraIndexDirtyJournal, 2_000)
+
     assert %{maxCamerasPerSlice: 5, maxWorkers: 3, status: nil} =
              CameraIndexMaterializer.stats(1) |> Map.put_new(:status, nil)
 
     assert %{maxVolumesPerTick: 4, maxCamerasPerSlice: 7, status: nil} =
              VolumeIndexMaterializer.stats(1) |> Map.put_new(:status, nil)
+
+    assert %{flushIntervalMs: 750, running: true} = CameraIndexDirtyJournal.stats(1)
 
     assert "runtime_state" =
              snapshot
@@ -485,6 +504,11 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert "runtime_state" =
              snapshot
              |> field("volumeIndexMaterializer", "max_volumes_per_tick")
+             |> Map.fetch!(:source)
+
+    assert "runtime_state" =
+             snapshot
+             |> field("cameraIndexDirtyJournal", "flush_interval_ms")
              |> Map.fetch!(:source)
 
     assert {:ok, reset_snapshot} = RuntimeTuning.reset()
@@ -821,6 +845,9 @@ defmodule SesameDvr.RuntimeTuningTest do
                  "cameraIndexMaterializer" => %{
                    "max_workers" => 13
                  },
+                 "cameraIndexDirtyJournal" => %{
+                   "flush_interval_ms" => 750
+                 },
                  "volumeIndexMaterializer" => %{
                    "max_volumes_per_tick" => 6
                  },
@@ -852,6 +879,8 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS" in result.startupConfig.writtenKeys
 
+    assert "SESAME_DVR_CAMERA_INDEX_DIRTY_JOURNAL_FLUSH_INTERVAL_MS" in result.startupConfig.writtenKeys
+
     assert "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_VOLUMES_PER_TICK" in result.startupConfig.writtenKeys
 
     assert "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE" in result.startupConfig.writtenKeys
@@ -877,6 +906,7 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert data =~ "SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_LAYOUT_CACHE_TTL_MS='222222'"
     assert data =~ "SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_LAYOUT_CACHE_MAX_SIZE='1111'"
     assert data =~ "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS='13'"
+    assert data =~ "SESAME_DVR_CAMERA_INDEX_DIRTY_JOURNAL_FLUSH_INTERVAL_MS='750'"
     assert data =~ "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_VOLUMES_PER_TICK='6'"
     assert data =~ "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE='13'"
     assert data =~ "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME='1'"

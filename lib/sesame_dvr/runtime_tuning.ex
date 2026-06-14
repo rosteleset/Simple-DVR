@@ -9,6 +9,7 @@ defmodule SesameDvr.RuntimeTuning do
   alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Retention.Scheduler
   alias SesameDvr.RuntimeEnv
+  alias SesameDvr.Storage.CameraIndexDirtyJournal
   alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.VolumeIndexMaterializer
 
@@ -46,6 +47,7 @@ defmodule SesameDvr.RuntimeTuning do
     "cameraIndexMaterializer.slice_delay_ms" => 250,
     "cameraIndexMaterializer.max_cameras_per_slice" => 100,
     "cameraIndexMaterializer.max_workers" => 12,
+    "cameraIndexDirtyJournal.flush_interval_ms" => 500,
     "volumeIndexMaterializer.enabled" => true,
     "volumeIndexMaterializer.idle_delay_ms" => 10_000,
     "volumeIndexMaterializer.slice_delay_ms" => 500,
@@ -727,6 +729,18 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
+  @camera_index_dirty_journal_fields [
+    %{
+      key: "flush_interval_ms",
+      label: "Dirty journal flush interval, ms",
+      type: :integer,
+      min: 1,
+      state_key: :flush_interval_ms,
+      stat_key: :flushIntervalMs,
+      apply: {:state, CameraIndexDirtyJournal}
+    }
+  ]
+
   @disk_io_scheduler_fields [
     %{
       key: "enabled",
@@ -1295,6 +1309,8 @@ defmodule SesameDvr.RuntimeTuning do
       "Сколько {volume,camera} targets CameraIndex materializer обрабатывает за один slice.",
     "cameraIndexMaterializer.max_workers" =>
       "Сколько CameraIndex targets materializer может обрабатывать параллельно. DiskIoScheduler дополнительно ограничивает fan-out по lane и volume.",
+    "cameraIndexDirtyJournal.flush_interval_ms" =>
+      "Как часто CameraIndex dirty journal сбрасывает накопленные pending hour pointers на диск. Больше значение сильнее батчит записи, но увеличивает crash-window до восстановления из журнала.",
     "volumeIndexMaterializer.enabled" =>
       "Включает VolumeIndex materializer. При выключении VolumeIndex перестает догонять CameraIndex.",
     "volumeIndexMaterializer.idle_delay_ms" =>
@@ -1397,6 +1413,13 @@ defmodule SesameDvr.RuntimeTuning do
       fields: @camera_index_materializer_fields
     },
     %{
+      id: "cameraIndexDirtyJournal",
+      title: "CameraIndex dirty journal",
+      description:
+        "Controls durable pending-hour journal batching before CameraIndex materialization.",
+      fields: @camera_index_dirty_journal_fields
+    },
+    %{
       id: "diskIoScheduler",
       title: "Disk IO Scheduler",
       description: "Controls BEAM-side DiskIoScheduler global permits and weighted lane shares.",
@@ -1475,6 +1498,10 @@ defmodule SesameDvr.RuntimeTuning do
     "retention_index" => "retentionIndexQueue",
     "cameraIndexMaterializer" => "cameraIndexMaterializer",
     "camera_index_materializer" => "cameraIndexMaterializer",
+    "cameraIndexDirtyJournal" => "cameraIndexDirtyJournal",
+    "camera_index_dirty_journal" => "cameraIndexDirtyJournal",
+    "cameraIndexDirty" => "cameraIndexDirtyJournal",
+    "camera_index_dirty" => "cameraIndexDirtyJournal",
     "diskIoScheduler" => "diskIoScheduler",
     "disk_io_scheduler" => "diskIoScheduler",
     "volumeIndexMaterializer" => "volumeIndexMaterializer",
@@ -1696,6 +1723,7 @@ defmodule SesameDvr.RuntimeTuning do
   defp state_stats(stats, ArchiveCatalogQueue), do: Map.get(stats, :archiveCatalogQueue)
   defp state_stats(stats, IndexMutationQueue), do: Map.get(stats, :retentionIndexQueue)
   defp state_stats(stats, CameraIndexMaterializer), do: Map.get(stats, :cameraIndexMaterializer)
+  defp state_stats(stats, CameraIndexDirtyJournal), do: Map.get(stats, :cameraIndexDirtyJournal)
   defp state_stats(stats, VolumeIndexMaterializer), do: Map.get(stats, :volumeIndexMaterializer)
   defp state_stats(stats, DiskIoScheduler), do: Map.get(stats, :diskIoScheduler)
   defp state_stats(_stats, _server), do: nil
@@ -2444,6 +2472,9 @@ defmodule SesameDvr.RuntimeTuning do
   defp startup_env_name("cameraIndexMaterializer", %{key: "max_workers"}),
     do: "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS"
 
+  defp startup_env_name("cameraIndexDirtyJournal", %{key: "flush_interval_ms"}),
+    do: "SESAME_DVR_CAMERA_INDEX_DIRTY_JOURNAL_FLUSH_INTERVAL_MS"
+
   defp startup_env_name("volumeIndexMaterializer", %{key: "enabled"}),
     do: "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_ENABLED"
 
@@ -2558,6 +2589,7 @@ defmodule SesameDvr.RuntimeTuning do
       retentionIndexQueue:
         safe_call(fn -> IndexMutationQueue.stats(timeout: 500, include_shards: false) end),
       cameraIndexMaterializer: safe_call(fn -> CameraIndexMaterializer.stats(500) end),
+      cameraIndexDirtyJournal: safe_call(fn -> CameraIndexDirtyJournal.stats(500) end),
       volumeIndexMaterializer: safe_call(fn -> VolumeIndexMaterializer.stats(500) end),
       diskIoScheduler: safe_call(fn -> DiskIoScheduler.stats(500) end)
     }
