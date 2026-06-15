@@ -19,6 +19,7 @@ defmodule SesameDvr.HotPatch do
   @default_allowed_modules [
     SesameDvr.Retention.Scheduler,
     SesameDvr.Retention.Cleaner,
+    SesameDvr.Failover.BackupCleanup,
     SesameDvr.Storage.CameraIndexMaterializer,
     SesameDvr.Storage.VolumeIndexMaterializer
   ]
@@ -1178,7 +1179,7 @@ defmodule SesameDvr.HotPatch do
       stage: "idle",
       patchId: nil,
       rollbackAvailable: :persistent_term.get(@rollback_key, nil) != nil,
-      allowedModules: Enum.map(@default_allowed_modules, &module_name/1)
+      allowedModules: allowed_modules() |> Enum.uniq() |> Enum.map(&module_name/1)
     }
   end
 

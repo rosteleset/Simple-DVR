@@ -18,6 +18,7 @@ PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://license.sesameware.com/sesame-dvr-ar
 ARTIFACT_SIGNING_KEY="${SESAME_DVR_ARTIFACT_SIGNING_KEY:-}"
 ARTIFACT_SIGNING_PUBLIC_KEY="${SESAME_DVR_ARTIFACT_SIGNING_PUBLIC_KEY:-}"
 BEAM_HOT_PATCH=0
+BEAM_HOT_PATCH_BEST_EFFORT=0
 BEAM_HOT_PATCH_ID=""
 BEAM_HOT_PATCH_FROM_BUILD_ID=""
 BEAM_HOT_PATCH_ALLOW_MODULES=()
@@ -63,8 +64,11 @@ Options:
                             If omitted with --artifact-signing-key, it is derived.
   --beam-hot-patch          Also publish a BEAM hot patch from the currently
                             published full release to the new full release.
-                            Requires --artifact-signing-key and at least one
-                            --beam-hot-patch-allow-module.
+                            Requires at least one --beam-hot-patch-allow-module.
+                            Signed if --artifact-signing-key is provided.
+  --beam-hot-patch-best-effort
+                            Do not fail the full artifact publish if the BEAM
+                            hot patch diff is not eligible.
   --beam-hot-patch-id ID    Patch id. Default: <fromBuildId>-to-<toBuildId>.
   --beam-hot-patch-from-build-id BUILD_ID
                             Previous build id to patch from. Default: the
@@ -146,6 +150,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --beam-hot-patch)
       BEAM_HOT_PATCH=1
+      shift
+      ;;
+    --beam-hot-patch-best-effort)
+      BEAM_HOT_PATCH_BEST_EFFORT=1
       shift
       ;;
     --beam-hot-patch-id)
@@ -246,10 +254,6 @@ if [[ -n "$ARTIFACT_SIGNING_PUBLIC_KEY" ]]; then
   [[ -f "$ARTIFACT_SIGNING_PUBLIC_KEY" ]] || { echo "artifact signing public key not found: $ARTIFACT_SIGNING_PUBLIC_KEY" >&2; exit 2; }
 fi
 if [[ "$BEAM_HOT_PATCH" == "1" ]]; then
-  if [[ -z "$ARTIFACT_SIGNING_KEY" ]]; then
-    echo "--beam-hot-patch requires --artifact-signing-key" >&2
-    exit 2
-  fi
   if [[ "${#BEAM_HOT_PATCH_ALLOW_MODULES[@]}" -eq 0 ]]; then
     echo "--beam-hot-patch requires at least one --beam-hot-patch-allow-module" >&2
     exit 2
@@ -394,6 +398,7 @@ stage_artifact() {
     "$ARTIFACT_SIGNING_PUBLIC_KEY" \
     "$UPDATE_CHANNEL" \
     "$BEAM_HOT_PATCH" \
+    "$BEAM_HOT_PATCH_BEST_EFFORT" \
     "$BEAM_HOT_PATCH_ID" \
     "$BEAM_HOT_PATCH_FROM_BUILD_ID" \
     "$HOT_PATCH_ITEMS" \
@@ -425,12 +430,13 @@ from urllib.request import urlopen
     signing_public_key_arg,
     update_channel,
     beam_hot_patch,
+    beam_hot_patch_best_effort,
     beam_hot_patch_id,
     beam_hot_patch_from_build_id,
     hot_patch_items,
     hot_patch_allow_modules_file,
     hot_patch_quiesce_file,
-) = sys.argv[1:19]
+) = sys.argv[1:20]
 artifact_dir = Path(artifact_dir)
 stage_dir = Path(stage_dir)
 index_items = Path(index_items)
@@ -441,12 +447,19 @@ hot_patch_items = Path(hot_patch_items)
 hot_patch_allow_modules_file = Path(hot_patch_allow_modules_file)
 hot_patch_quiesce_file = Path(hot_patch_quiesce_file)
 beam_hot_patch_enabled = beam_hot_patch == "1"
+beam_hot_patch_best_effort_enabled = beam_hot_patch_best_effort == "1"
 
 
 def read_lines(path):
     if not path.is_file():
         return []
     return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+def skip_beam_hot_patch(reason):
+    if beam_hot_patch_best_effort_enabled:
+        print(f"warning: BEAM hot patch skipped: {reason}", file=sys.stderr)
+        return None
+    fail(reason)
 
 contract = json.loads((artifact_dir / "artifact.json").read_text())
 manifest = json.loads((artifact_dir / "manifest.json").read_text())
@@ -611,7 +624,7 @@ def existing_artifact_for_hot_patch():
 
     if not candidates:
         detail = f"fromBuildId={beam_hot_patch_from_build_id}" if beam_hot_patch_from_build_id else "currently published build"
-        fail(f"could not find hot patch source artifact for {profile} ({detail})")
+        return skip_beam_hot_patch(f"could not find hot patch source artifact for {profile} ({detail})")
 
     return candidates[-1]
 
@@ -655,13 +668,15 @@ def publish_beam_hot_patch():
     allow_modules = read_lines(hot_patch_allow_modules_file)
     quiesce = read_lines(hot_patch_quiesce_file)
     if not allow_modules:
-        fail("--beam-hot-patch requires at least one allowlisted module")
+        return skip_beam_hot_patch("--beam-hot-patch requires at least one allowlisted module")
 
     previous = existing_artifact_for_hot_patch()
+    if not previous:
+        return None
     previous_build_id = previous.get("buildId")
     previous_package_url = tar_gz_package_url(previous)
     if not previous_package_url:
-        fail(f"hot patch source artifact has no tar.gz package URL: {previous_build_id}")
+        return skip_beam_hot_patch(f"hot patch source artifact has no tar.gz package URL: {previous_build_id}")
 
     patch_id = safe_part(beam_hot_patch_id or f"{previous_build_id}-to-{build_id}")
     patch_rel = f"{versioned_rel}/hot-patches/{patch_id}"
@@ -710,11 +725,13 @@ def publish_beam_hot_patch():
 
         result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
         if result.returncode != 0:
-            fail("beam hot patch build failed: " + (result.stderr or result.stdout).strip())
+            shutil.rmtree(patch_dir, ignore_errors=True)
+            return skip_beam_hot_patch("beam hot patch build failed: " + (result.stderr or result.stdout).strip())
 
     manifest_path = patch_dir / "manifest.json"
     if not manifest_path.is_file():
-        fail(f"beam hot patch manifest was not created: {manifest_path}")
+        shutil.rmtree(patch_dir, ignore_errors=True)
+        return skip_beam_hot_patch(f"beam hot patch manifest was not created: {manifest_path}")
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     beam_files = manifest.get("beamFiles") if isinstance(manifest.get("beamFiles"), list) else []

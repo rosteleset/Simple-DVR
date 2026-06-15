@@ -21,6 +21,7 @@ SSH_CONFIG="${SSH_CONFIG:-}"
 ARTIFACT_SIGNING_KEY="${SESAME_DVR_ARTIFACT_SIGNING_KEY:-}"
 ARTIFACT_SIGNING_PUBLIC_KEY="${SESAME_DVR_ARTIFACT_SIGNING_PUBLIC_KEY:-}"
 BEAM_HOT_PATCH=0
+BEAM_HOT_PATCH_BEST_EFFORT=0
 BEAM_HOT_PATCH_ID=""
 BEAM_HOT_PATCH_FROM_BUILD_ID=""
 BEAM_HOT_PATCH_ALLOW_MODULES=()
@@ -77,8 +78,11 @@ Options:
   --artifact-signing-key PATH  Remote absolute path to release-signing private key.
   --artifact-signing-public-key PATH
                                Remote absolute path to matching public key PEM.
-  --beam-hot-patch             Also publish a signed BEAM hot patch from the
-                               currently published full release to the new full release.
+  --beam-hot-patch             Also publish a BEAM hot patch from the currently
+                               published full release to the new full release.
+                               Signed if --artifact-signing-key is provided.
+  --beam-hot-patch-best-effort Do not fail the full artifact publish if the
+                               BEAM hot patch diff is not eligible.
   --beam-hot-patch-id ID       Patch id. Default: <fromBuildId>-to-<toBuildId>.
   --beam-hot-patch-from-build-id BUILD_ID
                                Previous build id to patch from. Default: published build.
@@ -178,6 +182,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --beam-hot-patch)
       BEAM_HOT_PATCH=1
+      shift
+      ;;
+    --beam-hot-patch-best-effort)
+      BEAM_HOT_PATCH_BEST_EFFORT=1
       shift
       ;;
     --beam-hot-patch-id)
@@ -706,6 +714,9 @@ if [[ -n "$ARTIFACT_SIGNING_PUBLIC_KEY" ]]; then
 fi
 if [[ "$BEAM_HOT_PATCH" == "1" ]]; then
   publish_args+=(--beam-hot-patch)
+fi
+if [[ "$BEAM_HOT_PATCH_BEST_EFFORT" == "1" ]]; then
+  publish_args+=(--beam-hot-patch-best-effort)
 fi
 if [[ -n "$BEAM_HOT_PATCH_ID" ]]; then
   publish_args+=(--beam-hot-patch-id "$BEAM_HOT_PATCH_ID")

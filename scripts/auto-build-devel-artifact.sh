@@ -9,6 +9,11 @@ AUTO_UPDATE_CHANNEL="${SESAME_DVR_AUTO_BUILD_UPDATE_CHANNEL:-devel}"
 LOCK_DIR="${SESAME_DVR_AUTO_BUILD_LOCK_DIR:-/var/lib/sesame-dvr-license-server/auto-devel-build.lock}"
 STATE_DIR="${SESAME_DVR_AUTO_BUILD_STATE_DIR:-/var/lib/sesame-dvr-license-server/auto-devel-build}"
 CHECK_ARTIFACT_CHANGES="${SESAME_DVR_AUTO_BUILD_CHECK_ARTIFACT_CHANGES:-1}"
+AUTO_BEAM_HOT_PATCH="${SESAME_DVR_AUTO_BUILD_BEAM_HOT_PATCH:-1}"
+AUTO_BEAM_HOT_PATCH_BEST_EFFORT="${SESAME_DVR_AUTO_BUILD_BEAM_HOT_PATCH_BEST_EFFORT:-1}"
+DEFAULT_BEAM_HOT_PATCH_ALLOW_MODULES="SesameDvr.Retention.Scheduler SesameDvr.Retention.Cleaner SesameDvr.Failover.BackupCleanup SesameDvr.Storage.CameraIndexMaterializer SesameDvr.Storage.VolumeIndexMaterializer"
+AUTO_BEAM_HOT_PATCH_ALLOW_MODULES_TEXT="${SESAME_DVR_AUTO_BUILD_BEAM_HOT_PATCH_ALLOW_MODULES:-$DEFAULT_BEAM_HOT_PATCH_ALLOW_MODULES}"
+AUTO_BEAM_HOT_PATCH_QUIESCE_TEXT="${SESAME_DVR_AUTO_BUILD_BEAM_HOT_PATCH_QUIESCE:-}"
 AUTO_PROFILES=()
 PROFILE_ARGS=()
 SYNC_GIT=1
@@ -34,6 +39,8 @@ Options:
   --force                Build even if the index already contains the commit.
   --build-on-any-change  Build HEAD even when only non-artifact files changed
                          since the latest built commit.
+  --beam-hot-patch       Try to publish compatible BEAM hot patches. Default.
+  --no-beam-hot-patch    Publish only full artifacts.
   --no-git-sync          Do not fetch/fast-forward the configured Git checkout.
   --dry-run              Print the resolved action without starting a build.
   -h, --help             Show this help.
@@ -77,6 +84,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --build-on-any-change)
       CHECK_ARTIFACT_CHANGES=0
+      shift
+      ;;
+    --beam-hot-patch)
+      AUTO_BEAM_HOT_PATCH=1
+      shift
+      ;;
+    --no-beam-hot-patch)
+      AUTO_BEAM_HOT_PATCH=0
       shift
       ;;
     --no-git-sync)
@@ -532,6 +547,18 @@ if [[ -n "${ARTIFACT_SIGNING_KEY:-}" ]]; then
 fi
 if [[ -n "${ARTIFACT_SIGNING_PUBLIC_KEY:-}" ]]; then
   command+=(--artifact-signing-public-key "$ARTIFACT_SIGNING_PUBLIC_KEY")
+fi
+if [[ "$AUTO_BEAM_HOT_PATCH" == "1" ]]; then
+  command+=(--beam-hot-patch)
+  if [[ "$AUTO_BEAM_HOT_PATCH_BEST_EFFORT" == "1" ]]; then
+    command+=(--beam-hot-patch-best-effort)
+  fi
+  for module in $AUTO_BEAM_HOT_PATCH_ALLOW_MODULES_TEXT; do
+    command+=(--beam-hot-patch-allow-module "$module")
+  done
+  for subsystem in $AUTO_BEAM_HOT_PATCH_QUIESCE_TEXT; do
+    command+=(--beam-hot-patch-quiesce "$subsystem")
+  done
 fi
 if [[ "$SKIP_BUILDER_PREPARE" == "1" ]]; then
   command+=(--skip-builder-prepare)

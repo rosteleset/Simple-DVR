@@ -23,6 +23,7 @@ Hot patch допустим только если diff между `fromBuildId` �
 
 - `SesameDvr.Retention.Scheduler`;
 - `SesameDvr.Retention.Cleaner`;
+- `SesameDvr.Failover.BackupCleanup`;
 - `SesameDvr.Storage.CameraIndexMaterializer`;
 - `SesameDvr.Storage.VolumeIndexMaterializer`.
 
@@ -109,13 +110,25 @@ release-signing ключом, что и full protected package.
 
 ## License publish
 
-Обычный full release publish не меняется. Hot patch публикуется только если
-оператор явно передал `--beam-hot-patch` в matrix publisher или builder job.
+Обычный full release publish не меняется. Hot patch публикуется как побочный
+artifact, если включён `--beam-hot-patch` в matrix publisher или builder job.
 Publisher берёт предыдущий опубликованный `tar.gz` artifact из текущего
 `protected/index.json` для того же `profile`/`updateChannel`, сравнивает его с
-новым release artifact, вызывает `scripts/build-beam-hot-patch.py`, подписывает
-`manifest.json` тем же `--artifact-signing-key` и добавляет запись в
-`hotPatches[]`.
+новым release artifact, вызывает `scripts/build-beam-hot-patch.py` и добавляет
+запись в `hotPatches[]`.
+
+Для автоматических сборок license используется best-effort режим:
+`scripts/auto-build-devel-artifact.sh` по умолчанию передаёт
+`--beam-hot-patch --beam-hot-patch-best-effort`. Если diff подходит под
+allowlist, клиенты видят `Hot patch` и кнопку `Обновить без перезапуска`. Если
+diff содержит frontend/static assets, native/NIF, boot config, denylisted или
+неallowlisted `.beam`, patch не публикуется, а обычный full artifact всё равно
+остаётся доступен как классическое обновление с restart.
+
+Если передан `--artifact-signing-key`, `manifest.json` подписывается тем же
+release-signing ключом, что и full protected package. Если signing key не
+настроен, patch публикуется без detached signature, но runtime всё равно
+проверяет `manifestBytes`/`manifestSha256` и `beamFiles[].sha256`.
 
 Пример:
 
@@ -125,14 +138,17 @@ scripts/run-protected-artifact-builder-job.sh \
   --artifact-signing-key /var/lib/sesame-dvr-artifact-signing/release-signing.pem \
   --artifact-signing-public-key /var/lib/sesame-dvr-artifact-signing/release-signing-public.pem \
   --beam-hot-patch \
+  --beam-hot-patch-best-effort \
   --beam-hot-patch-allow-module SesameDvr.Storage.CameraIndexMaterializer \
   --beam-hot-patch-quiesce camera_index_materializer
 ```
 
 Если нужно зафиксировать источник, можно передать
-`--beam-hot-patch-from-build-id <buildId>`. Если build diff содержит что-либо,
-кроме allowlisted `.beam`, publish падает и full `protected/index.json` не
-обновляется.
+`--beam-hot-patch-from-build-id <buildId>`. Без
+`--beam-hot-patch-best-effort`, если build diff содержит что-либо кроме
+allowlisted `.beam` и разрешённой release metadata, publish падает и full
+`protected/index.json` не обновляется. В best-effort режиме patch просто
+пропускается.
 
 ## Runtime flow
 
