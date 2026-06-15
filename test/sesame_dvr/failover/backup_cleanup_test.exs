@@ -90,7 +90,8 @@ defmodule SesameDvr.Failover.BackupCleanupTest do
 
     assert Enum.any?(FFmpegLogStore.list(camera.name, 10), fn entry ->
              Map.get(entry, :event) == "backup_cleanup_deleted" and
-               Map.get(entry, :deletedSegments) == 2
+               Map.get(entry, :deletedSegments) == 2 and
+               Map.get(entry, :level) == "debug"
            end)
   end
 

@@ -606,7 +606,7 @@ defmodule SesameDvr.Failover.BackupCleanup do
       if Map.get(result, :deleteReasons, %{}) |> Map.has_key?(:quota) do
         :warning
       else
-        :info
+        :debug
       end
 
     Log.append(
