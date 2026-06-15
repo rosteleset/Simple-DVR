@@ -203,7 +203,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       last_cursor_to: nil,
       last_cursor_total: 0,
       last_cursor: nil,
-      active_dirty_journal_cycle: nil,
       dirty_journal_replayed_cameras: Map.get(replay_stats, :pendingCameras, 0),
       dirty_journal_replayed_hours: Map.get(replay_stats, :pendingHours, 0)
     }
@@ -419,8 +418,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       lastCursorTo: state.last_cursor_to,
       lastCursorTotal: state.last_cursor_total,
       lastCursor: public_cursor(state.last_cursor),
-      dirtyJournalCyclePending: dirty_journal_cycle_pending_count(state),
-      dirtyJournalCycleTotal: dirty_journal_cycle_total_count(state),
       dirtyJournalReplayedCameras: Map.get(state, :dirty_journal_replayed_cameras, 0),
       dirtyJournalReplayedHours: Map.get(state, :dirty_journal_replayed_hours, 0)
     }
@@ -534,7 +531,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp flush_pending(state) do
-    active_cycle = Map.get(state.active_dirty_journal_cycle || %{}, :cycle)
     cycle = begin_dirty_journal_cycle()
     keys = CameraIndexActualStateCache.pending_keys(order: :oldest)
     age_stats = CameraIndexActualStateCache.pending_key_age_stats(keys)
@@ -543,12 +539,10 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
     case apply_delta_keys(keys, state) do
       {:ok, stats, state} ->
-        finish_dirty_journal_cycle(active_cycle)
         finish_dirty_journal_cycle(cycle)
 
         {:ok,
          state
-         |> Map.put(:active_dirty_journal_cycle, nil)
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
          |> record_slice_stats(
            length(keys),
@@ -573,8 +567,17 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp materialize_slice(state) do
-    state = ensure_active_dirty_journal_cycle(state)
-    {batch, remaining, cursor_window, journal_chunk} = next_materializer_batch(state)
+    cycle = begin_dirty_journal_cycle()
+    pending_keys = CameraIndexActualStateCache.pending_keys(order: :oldest)
+    cycle_keys = dirty_journal_cycle_keys(cycle)
+
+    {batch, remaining, cursor_window} =
+      if cycle_keys == [] do
+        materializer_slice(pending_keys, state.max_cameras_per_slice)
+      else
+        batch = interleave_keys_by_volume(cycle_keys)
+        {batch, max(length(pending_keys) - length(batch), 0), cursor_window(batch, nil, batch)}
+      end
 
     age_stats = CameraIndexActualStateCache.pending_key_age_stats(batch)
     started_ms = monotonic_ms()
@@ -585,9 +588,10 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     # changing worker fairness.
     case apply_delta_keys(batch, state, interleaved?: true) do
       {:ok, stats, state} ->
+        finish_dirty_journal_cycle(cycle)
+
         {:ok,
          state
-         |> commit_dirty_journal_chunk(journal_chunk)
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
          |> record_slice_stats(
            length(batch),
@@ -610,100 +614,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
          )}
     end
   end
-
-  defp ensure_active_dirty_journal_cycle(
-         %{active_dirty_journal_cycle: %{remaining_keys: keys}} = state
-       )
-       when is_list(keys) and keys != [],
-       do: state
-
-  defp ensure_active_dirty_journal_cycle(state) do
-    cycle = begin_dirty_journal_cycle()
-
-    case dirty_journal_cycle_keys(cycle) do
-      [] ->
-        # Empty cycle files can appear after old ack records or a rotation with
-        # no materializable entries. Remove them now, then let this slice fall
-        # back to the mutable pending cache.
-        finish_dirty_journal_cycle(cycle)
-        %{state | active_dirty_journal_cycle: nil}
-
-      keys ->
-        keys = interleave_keys_by_volume(keys)
-
-        # A frozen dirty journal cycle is the durable checkpoint for a set of
-        # camera-index targets. It must stay in state across several materializer
-        # slices; otherwise every slice rotates a new dirty file and then
-        # processes the whole frozen file at once, bypassing max_cameras_per_slice.
-        %{
-          state
-          | active_dirty_journal_cycle: %{
-              cycle: cycle,
-              remaining_keys: keys,
-              total_keys: length(keys),
-              cursor_from: 0
-            }
-        }
-    end
-  end
-
-  defp next_materializer_batch(
-         %{active_dirty_journal_cycle: %{remaining_keys: keys} = cycle} = state
-       )
-       when is_list(keys) and keys != [] do
-    limit = max(state.max_cameras_per_slice, 1)
-    {batch, rest} = Enum.split(keys, limit)
-    cursor_from = Map.get(cycle, :cursor_from, 0)
-    cursor_to = cursor_from + length(batch)
-    total = Map.get(cycle, :total_keys, length(keys))
-
-    {batch, length(rest), {cursor_from, min(cursor_to, total), total},
-     {:dirty_journal_cycle, rest, min(cursor_to, total)}}
-  end
-
-  defp next_materializer_batch(state) do
-    pending_keys = CameraIndexActualStateCache.pending_keys(order: :oldest)
-
-    {batch, remaining, cursor_window} =
-      materializer_slice(pending_keys, state.max_cameras_per_slice)
-
-    {batch, remaining, cursor_window, :pending_cache}
-  end
-
-  defp commit_dirty_journal_chunk(state, {:dirty_journal_cycle, [], _cursor_to}) do
-    cycle = Map.get(state.active_dirty_journal_cycle || %{}, :cycle)
-    finish_dirty_journal_cycle(cycle)
-    %{state | active_dirty_journal_cycle: nil}
-  end
-
-  defp commit_dirty_journal_chunk(
-         %{active_dirty_journal_cycle: active_cycle} = state,
-         {:dirty_journal_cycle, rest, cursor_to}
-       )
-       when is_map(active_cycle) and is_list(rest) do
-    %{
-      state
-      | active_dirty_journal_cycle: %{
-          active_cycle
-          | remaining_keys: rest,
-            cursor_from: cursor_to
-        }
-    }
-  end
-
-  defp commit_dirty_journal_chunk(state, _chunk), do: state
-
-  defp dirty_journal_cycle_pending_count(%{active_dirty_journal_cycle: %{remaining_keys: keys}})
-       when is_list(keys),
-       do: length(keys)
-
-  defp dirty_journal_cycle_pending_count(_state), do: 0
-
-  defp dirty_journal_cycle_total_count(%{active_dirty_journal_cycle: %{total_keys: total}})
-       when is_integer(total),
-       do: total
-
-  defp dirty_journal_cycle_total_count(_state), do: 0
 
   defp apply_delta_keys(keys, state, opts \\ []) when is_list(keys) do
     config = Store.get()
@@ -1633,12 +1543,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
   defp schedule_next(state) do
     pending = CameraIndexActualStateCache.stats()
-
-    delay_ms =
-      if pending.pending_cameras > 0 or dirty_journal_cycle_pending_count(state) > 0,
-        do: state.slice_delay_ms,
-        else: state.idle_delay_ms
-
+    delay_ms = if pending.pending_cameras > 0, do: state.slice_delay_ms, else: state.idle_delay_ms
     schedule_materialize(state, delay_ms)
   end
 
