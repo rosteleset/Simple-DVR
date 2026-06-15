@@ -755,6 +755,42 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     File.rm_rf!(root)
   end
 
+  test "dirty journal rotate checkpoints files without freezing materializer keys" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    camera = "cam-a"
+    hour_13 = "2026/06/06/13"
+    hour_14 = "2026/06/06/14"
+    {hour_13_path, hour_13_index} = persisted_hour_index(volume, camera, hour_13)
+    {hour_14_path, hour_14_index} = persisted_hour_index(volume, camera, hour_14)
+
+    assert :ok =
+             HourIndexCache.put_latest(volume.id, hour_13_path, hour_13_index,
+               io_volume: volume,
+               camera: camera,
+               hour_key: hour_13
+             )
+
+    assert %{files: [_file], keys: []} = cycle = CameraIndexDirtyJournal.rotate_cycle([volume])
+    assert [{volume.id, camera}] == HourIndexCache.camera_delta_keys()
+
+    assert :ok =
+             HourIndexCache.put_latest(volume.id, hour_14_path, hour_14_index,
+               io_volume: volume,
+               camera: camera,
+               hour_key: hour_14
+             )
+
+    assert :ok = CameraIndexDirtyJournal.finish_cycle(cycle)
+
+    HourIndexCache.clear()
+
+    assert %{pendingCameras: 1, pendingHours: 1} = CameraIndexDirtyJournal.replay_volume(volume)
+    assert %{entries: [%{hour_key: ^hour_14}]} = HourIndexCache.camera_delta(volume.id, camera)
+
+    File.rm_rf!(root)
+  end
+
   defp restore_env(key, nil), do: System.delete_env(key)
   defp restore_env(key, value), do: System.put_env(key, value)
 

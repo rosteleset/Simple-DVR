@@ -36,9 +36,24 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   def put_entry(_entry, _opts), do: :ok
 
-  # Cycle-file journal does not need per-camera ack records. The materializer
-  # deletes an entire frozen cycle file only after the cycle has been applied.
+  # Cycle-file journal is a best-effort crash recovery checkpoint. Runtime
+  # materialization batches are still selected from the live pending cache.
   def ack_delta(_delta, _opts \\ []), do: :ok
+
+  def rotate_cycle(volumes, opts \\ [])
+
+  def rotate_cycle(volumes, opts) when is_list(volumes) do
+    if enabled?(opts) do
+      case pid() do
+        nil -> empty_cycle()
+        _pid -> safe_call({:rotate_cycle, volumes, opts}, fn -> empty_cycle() end)
+      end
+    else
+      empty_cycle()
+    end
+  end
+
+  def rotate_cycle(_volumes, _opts), do: empty_cycle()
 
   def begin_cycle(volumes, opts \\ [])
 
@@ -175,6 +190,11 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     {:reply, cycle, state}
   end
 
+  def handle_call({:rotate_cycle, volumes, opts}, _from, state) do
+    {cycle, state} = rotate_cycle_state(volumes, opts, state)
+    {:reply, cycle, state}
+  end
+
   def handle_call({:finish_cycle, files, opts}, _from, state) do
     state = flush_and_close_paths(files, state, opts)
     :ok = finish_cycle_direct(files, opts)
@@ -238,6 +258,31 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
       end)
 
     {cycle_from_files(files, opts), %{state | active_paths: active_paths}}
+  end
+
+  defp rotate_cycle_state(volumes, opts, state) do
+    roots =
+      volumes
+      |> Enum.flat_map(fn
+        %Volume{root: root} when is_binary(root) -> [root]
+        _volume -> []
+      end)
+
+    state = flush_and_close_roots(roots, state, opts)
+
+    {files, active_paths} =
+      Enum.reduce(volumes, {[], state.active_paths}, fn
+        %Volume{root: root} = volume, {files, active_paths} when is_binary(root) ->
+          old_files = cycle_files_for_volume(volume, opts)
+          new_active_path = new_cycle_path(root)
+          {files ++ old_files, Map.put(active_paths, root, new_active_path)}
+
+        _volume, acc ->
+          acc
+      end)
+
+    cycle = %{empty_cycle() | id: System.unique_integer([:positive]), files: Enum.uniq(files)}
+    {cycle, %{state | active_paths: active_paths}}
   end
 
   defp cycle_from_files(files, opts) when is_list(files) do

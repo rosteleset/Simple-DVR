@@ -46,7 +46,7 @@ ONVIF_MODE="auto"
 WRITE_UNITS="auto"
 PORT="3000"
 ONVIF_PORT="3001"
-WAIT_SECONDS="60"
+WAIT_SECONDS="180"
 SMOKE_STREAMS_MAX_TIME="${SESAME_DVR_SMOKE_STREAMS_MAX_TIME:-30}"
 SMOKE_MAX_FFMPEG_CLI_PROCESSES="${SESAME_DVR_SMOKE_MAX_FFMPEG_CLI_PROCESSES:-0}"
 RELEASES_KEEP="${SESAME_DVR_RELEASES_KEEP:-5}"
@@ -221,7 +221,7 @@ Options:
   --offline-installer-url URL
                             Override support tool URL for offline installer.
   --no-install-support-tools Do not refresh /usr/local/sbin support tools.
-  --wait-seconds <seconds>   Max wait for service/API readiness before smoke. Default: 60.
+  --wait-seconds <seconds>   Max wait for service/API readiness before smoke. Default: 180.
   --smoke-streams-max-time <seconds>
                             Max time for /api/streams smoke call. Default: 30.
                             Can also be set by SESAME_DVR_SMOKE_STREAMS_MAX_TIME.
