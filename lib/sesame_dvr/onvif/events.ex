@@ -125,19 +125,8 @@ defmodule SesameDvr.Onvif.Events do
   end
 
   def motion_event?(event) when is_map(event) do
-    text =
-      [
-        event[:topic],
-        event["topic"],
-        event[:operation],
-        event["operation"],
-        inspect(event[:source] || event["source"] || %{}),
-        inspect(event[:data] || event["data"] || %{})
-      ]
-      |> Enum.join(" ")
-      |> String.downcase()
-
-    String.contains?(text, "motion")
+    motion = Map.get(event, :motion, Map.get(event, "motion"))
+    is_boolean(motion) or motion_context?(event)
   end
 
   defp create_subscription_request(device, events_url, use_motion_filter?, opts) do
@@ -510,16 +499,17 @@ defmodule SesameDvr.Onvif.Events do
     source = block |> tag_block("Source") |> simple_items()
     data = block |> tag_block("Data") |> simple_items()
 
-    %{
+    event = %{
       receivedAt: DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601(),
       eventTime: message_attrs["UtcTime"],
       topic: tag_text(block, "Topic"),
       operation: message_attrs["PropertyOperation"],
-      motion: motion_value(data),
       source: source,
       data: data,
       raw: truncate(block, 8_000)
     }
+
+    Map.put(event, :motion, motion_value(event))
   end
 
   defp simple_items(nil), do: %{}
@@ -540,7 +530,14 @@ defmodule SesameDvr.Onvif.Events do
     end)
   end
 
-  defp motion_value(data) when is_map(data) do
+  defp motion_value(%{data: data} = event) when is_map(data) do
+    case motion_item_value(data) do
+      motion when is_boolean(motion) -> motion
+      nil -> state_item_motion_value(data, event)
+    end
+  end
+
+  defp motion_item_value(data) when is_map(data) do
     data
     |> Enum.reduce_while(nil, fn {key, value}, acc ->
       if key |> to_string() |> String.downcase() |> String.contains?("motion") do
@@ -552,6 +549,46 @@ defmodule SesameDvr.Onvif.Events do
         {:cont, acc}
       end
     end)
+  end
+
+  defp state_item_motion_value(data, event) when is_map(data) do
+    if motion_context?(event) do
+      simple_item_bool(data, ["state"])
+    end
+  end
+
+  defp simple_item_bool(data, names) when is_map(data) do
+    Enum.reduce_while(data, nil, fn {key, value}, acc ->
+      name = key |> to_string() |> String.downcase()
+
+      if name in names do
+        case normalize_bool(value) do
+          motion when is_boolean(motion) -> {:halt, motion}
+          nil -> {:cont, acc}
+        end
+      else
+        {:cont, acc}
+      end
+    end)
+  end
+
+  defp motion_context?(event) when is_map(event) do
+    event
+    |> motion_context_text()
+    |> String.contains?("motion")
+  end
+
+  defp motion_context_text(event) do
+    [
+      event[:topic],
+      event["topic"],
+      event[:operation],
+      event["operation"],
+      inspect(event[:source] || event["source"] || %{}),
+      inspect(event[:data] || event["data"] || %{})
+    ]
+    |> Enum.join(" ")
+    |> String.downcase()
   end
 
   defp normalize_bool(value) when is_boolean(value), do: value

@@ -420,6 +420,63 @@ defmodule SesameDvr.OnvifTest do
     assert event.data == %{"IsMotion" => false}
   end
 
+  test "parses ONVIF motion State simple item as motion state" do
+    body = """
+    <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+      <s:Body>
+        <tev:PullMessagesResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+          <wsnt:NotificationMessage xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tt="http://www.onvif.org/ver10/schema">
+            <wsnt:Topic>tns1:RuleEngine/MotionDetector/Event</wsnt:Topic>
+            <wsnt:Message>
+              <tt:Message UtcTime="2026-05-02T07:39:10Z" PropertyOperation="Changed">
+                <tt:Source>
+                  <tt:SimpleItem Name="Rule" Value="MyMotionDetectorRule" />
+                </tt:Source>
+                <tt:Data>
+                  <tt:SimpleItem Name="State" Value="true" />
+                </tt:Data>
+              </tt:Message>
+            </wsnt:Message>
+          </wsnt:NotificationMessage>
+        </tev:PullMessagesResponse>
+      </s:Body>
+    </s:Envelope>
+    """
+
+    assert {:ok, [event]} = Events.parse_pull_messages(body)
+    assert event.topic == "tns1:RuleEngine/MotionDetector/Event"
+    assert event.motion == true
+    assert event.eventTime == "2026-05-02T07:39:10Z"
+    assert event.operation == "Changed"
+    assert event.data == %{"State" => true}
+  end
+
+  test "does not treat generic ONVIF State simple item as motion" do
+    body = """
+    <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">
+      <s:Body>
+        <tev:PullMessagesResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+          <wsnt:NotificationMessage xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tt="http://www.onvif.org/ver10/schema">
+            <wsnt:Topic>tns1:Device/Trigger/DigitalInput</wsnt:Topic>
+            <wsnt:Message>
+              <tt:Message UtcTime="2026-05-02T07:39:10Z" PropertyOperation="Changed">
+                <tt:Source>
+                  <tt:SimpleItem Name="InputToken" Value="1" />
+                </tt:Source>
+                <tt:Data>
+                  <tt:SimpleItem Name="State" Value="true" />
+                </tt:Data>
+              </tt:Message>
+            </wsnt:Message>
+          </wsnt:NotificationMessage>
+        </tev:PullMessagesResponse>
+      </s:Body>
+    </s:Envelope>
+    """
+
+    assert {:ok, []} = Events.parse_pull_messages(body)
+  end
+
   test "extracts SOAP fault text with dash-prefixed namespaces" do
     body = """
     <SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope" xmlns:ter="http://www.onvif.org/ver10/error">
