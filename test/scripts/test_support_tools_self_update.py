@@ -109,6 +109,10 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         self.assertIn("UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY", script)
         self.assertIn('"draining",', script)
         self.assertIn("suspend_runtime_reconciler()", script)
+        self.assertIn("suspend_failover_backup_trigger()", script)
+        self.assertIn("resume_failover_backup_trigger()", script)
+        self.assertIn("SesameDvr.Failover.BackupTrigger", script)
+        self.assertIn("failover backup trigger suspended before update restart", script)
         self.assertIn("stop_stream_runtimes_before_restart()", script)
         self.assertIn("suspend_retention_planner()", script)
         self.assertIn(":sys.suspend(pid, 5_000)", script)
@@ -134,6 +138,7 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
             script,
         )
         self.assertIn("resume_runtime_reconciler || true", script)
+        self.assertIn("resume_failover_backup_trigger || true", script)
         self.assertIn("resume_retention_planner || true", script)
 
         main = script.index("main() {")
@@ -141,7 +146,16 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         drain = script.index("drain_storage_pipeline_before_restart", request_anchor)
         installer = script.index("run_installer", drain)
         success = script.index('write_update_stage "success"', installer)
-        stop = script.index("stop_stream_runtimes_before_restart", script.index("drain_storage_pipeline_before_restart()"))
+        drain_body = script.index("drain_storage_pipeline_before_restart()")
+        suspend_runtime = script.index("suspend_runtime_reconciler", drain_body)
+        suspend_failover = script.index("suspend_failover_backup_trigger", suspend_runtime)
+        stop = script.index("stop_stream_runtimes_before_restart", suspend_failover)
+        stop_fun = script.index("stop_fun =", script.index("stop_stream_runtimes_before_restart()"))
+        stop_runtime = script.index('function_exported?(manager, :stop_runtime, 1)', stop_fun)
+        request_stop = script.index(
+            'function_exported?(manager, :request_stop_runtime, 1)',
+            stop_runtime,
+        )
         flush = script.index('flush_result="$(flush_storage_pipeline_once "$flush_timeout_ms")')
         stats_line = script.index('stats_line="$(storage_pipeline_stats_line)"', flush)
         parse = script.index("IFS=$'\\t' read -r runtime_active", stats_line)
@@ -149,7 +163,10 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         self.assertLess(request_anchor, drain)
         self.assertLess(drain, installer)
         self.assertLess(installer, success)
+        self.assertLess(suspend_runtime, suspend_failover)
+        self.assertLess(suspend_failover, stop)
         self.assertLess(stop, flush)
+        self.assertLess(stop_runtime, request_stop)
         self.assertLess(flush, stats_line)
         self.assertLess(stats_line, parse)
 

@@ -57,6 +57,7 @@ PUBLISH_SERVICE_MODE="auto"
 PUBLISH_SERVICE_ARGS_APPENDED=0
 RETENTION_PLANNER_SUSPENDED=0
 RUNTIME_RECONCILER_SUSPENDED=0
+FAILOVER_BACKUP_TRIGGER_SUSPENDED=0
 
 WORK_DIR=""
 ARTIFACT_DIR=""
@@ -684,6 +685,9 @@ cleanup() {
     if [[ "$RUNTIME_RECONCILER_SUSPENDED" == "1" ]]; then
       resume_runtime_reconciler || true
     fi
+    if [[ "$FAILOVER_BACKUP_TRIGGER_SUSPENDED" == "1" ]]; then
+      resume_failover_backup_trigger || true
+    fi
     if [[ "$RETENTION_PLANNER_SUSPENDED" == "1" ]]; then
       resume_retention_planner || true
     fi
@@ -1208,6 +1212,75 @@ ELIXIR
   RUNTIME_RECONCILER_SUSPENDED=0
 }
 
+suspend_failover_backup_trigger() {
+  local code result
+  code=$(cat <<'ELIXIR'
+case Process.whereis(SesameDvr.Failover.BackupTrigger) do
+  nil ->
+    IO.puts("not_running")
+
+  pid when is_pid(pid) ->
+    try do
+      :sys.suspend(pid, 5_000)
+      IO.puts("suspended")
+    catch
+      :exit, reason ->
+        IO.puts("failed\t" <> inspect(reason))
+    end
+end
+ELIXIR
+)
+
+  if ! result="$(run_current_release_rpc "$code")"; then
+    return 1
+  fi
+
+  case "$result" in
+    suspended)
+      FAILOVER_BACKUP_TRIGGER_SUSPENDED=1
+      log "failover backup trigger suspended before update restart"
+      ;;
+    not_running)
+      log "failover backup trigger is not running; pre-stop drain will still stop active runtimes"
+      ;;
+    *)
+      warn "unexpected failover backup trigger suspend result: $result"
+      return 1
+      ;;
+  esac
+}
+
+resume_failover_backup_trigger() {
+  [[ "$FAILOVER_BACKUP_TRIGGER_SUSPENDED" == "1" ]] || return 0
+
+  local code result
+  code=$(cat <<'ELIXIR'
+case Process.whereis(SesameDvr.Failover.BackupTrigger) do
+  nil ->
+    IO.puts("not_running")
+
+  pid when is_pid(pid) ->
+    try do
+      :sys.resume(pid, 5_000)
+      IO.puts("resumed")
+    catch
+      :exit, reason ->
+        IO.puts("failed\t" <> inspect(reason))
+    end
+end
+ELIXIR
+)
+
+  if result="$(run_current_release_rpc "$code")"; then
+    log "failover backup trigger resume result: $result"
+  else
+    warn "failover backup trigger resume failed"
+    return 1
+  fi
+
+  FAILOVER_BACKUP_TRIGGER_SUSPENDED=0
+}
+
 stop_stream_runtimes_before_restart() {
   local concurrency code result stopped failed active mode
   concurrency="$(nonnegative_integer_or_default "$UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY" 32)"
@@ -1237,11 +1310,11 @@ cond do
 
     stop_fun =
       cond do
+        function_exported?(manager, :stop_runtime, 1) ->
+          {:stop_runtime, fn name -> manager.stop_runtime(name) end}
+
         function_exported?(manager, :request_stop_runtime, 1) ->
           {:request_stop_runtime, fn name -> manager.request_stop_runtime(name) end}
-
-        true ->
-          {:stop_runtime, fn name -> manager.stop_runtime(name) end}
       end
 
     active =
@@ -1667,22 +1740,37 @@ drain_storage_pipeline_before_restart() {
     return 0
   fi
 
+  if ! suspend_failover_backup_trigger; then
+    if truthy_setting "$UPDATE_PRE_STOP_DRAIN_REQUIRED"; then
+      resume_runtime_reconciler || true
+      die "could not suspend failover backup trigger before update restart"
+    fi
+
+    resume_runtime_reconciler || true
+    warn "pre-stop storage drain skipped: could not suspend failover backup trigger"
+    return 0
+  fi
+
   if ! stop_stream_runtimes_before_restart; then
     if truthy_setting "$UPDATE_PRE_STOP_DRAIN_REQUIRED"; then
+      resume_failover_backup_trigger || true
       resume_runtime_reconciler || true
       die "could not stop stream runtimes before update restart"
     fi
 
+    resume_failover_backup_trigger || true
     warn "pre-stop storage drain skipped: could not stop stream runtimes"
     return 0
   fi
 
   if ! suspend_retention_planner; then
     if truthy_setting "$UPDATE_PRE_STOP_DRAIN_REQUIRED"; then
+      resume_failover_backup_trigger || true
       resume_runtime_reconciler || true
       die "could not suspend retention planner before update restart"
     fi
 
+    resume_failover_backup_trigger || true
     warn "pre-stop storage drain skipped: could not suspend retention planner"
     return 0
   fi
@@ -1702,6 +1790,7 @@ drain_storage_pipeline_before_restart() {
     flush_status="ok"
     if ! flush_result="$(flush_storage_pipeline_once "$flush_timeout_ms")"; then
       resume_retention_planner || true
+      resume_failover_backup_trigger || true
       resume_runtime_reconciler || true
       die "could not flush storage pipeline before update restart"
     fi
@@ -1711,6 +1800,7 @@ drain_storage_pipeline_before_restart() {
         flush_status="$flush_result"
       else
         resume_retention_planner || true
+        resume_failover_backup_trigger || true
         resume_runtime_reconciler || true
         die "storage pipeline flush failed before update restart: $flush_result"
       fi
@@ -1718,6 +1808,7 @@ drain_storage_pipeline_before_restart() {
 
     if ! stats_line="$(storage_pipeline_stats_line)"; then
       resume_retention_planner || true
+      resume_failover_backup_trigger || true
       resume_runtime_reconciler || true
       die "could not read storage pipeline stats before update restart"
     fi
@@ -1758,6 +1849,7 @@ drain_storage_pipeline_before_restart() {
     now="$(date +%s)"
     if [[ "$deadline" -gt 0 && "$now" -ge "$deadline" ]]; then
       resume_retention_planner || true
+      resume_failover_backup_trigger || true
       resume_runtime_reconciler || true
       die "storage pipeline did not drain before update restart: runtime_active=$runtime_active target_mailbox=$target_mailbox commit_pending=$commit_pending archive_pending=$archive_pending archive_catalog_pending=$archive_catalog_pending archive_catalog_active=$archive_catalog_active delete_pending=$delete_pending index_pending=$index_pending camera_pending=$camera_pending camera_active=$camera_active volume_pending=$volume_pending planner_running=$planner_running status=$status flush_status=$flush_status timeout_seconds=$timeout"
     fi
