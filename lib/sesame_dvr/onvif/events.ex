@@ -37,14 +37,12 @@ defmodule SesameDvr.Onvif.Events do
         {:ok, subscription} ->
           {:ok, subscription}
 
-        {:error, reason} when reason in [:topic_filter_rejected, :unexpected_response] ->
-          create_subscription_request(device, events_url, false, opts)
-
-        {:error, {:http_status, status, _fault}} when status in 500..599 ->
-          create_subscription_request(device, events_url, false, opts)
-
-        {:error, _reason} = error ->
-          error
+        {:error, reason} ->
+          if retry_unfiltered_subscription?(reason) do
+            create_subscription_request(device, events_url, false, opts)
+          else
+            {:error, reason}
+          end
       end
     end
   end
@@ -189,6 +187,31 @@ defmodule SesameDvr.Onvif.Events do
         {:error, :unexpected_response}
     end
   end
+
+  defp retry_unfiltered_subscription?(reason)
+       when reason in [:topic_filter_rejected, :unexpected_response],
+       do: true
+
+  defp retry_unfiltered_subscription?({:http_status, status, _fault}) when status in 500..599,
+    do: true
+
+  defp retry_unfiltered_subscription?({:http_status, status, fault}) when status in 400..499,
+    do: topic_filter_fault?(fault)
+
+  defp retry_unfiltered_subscription?({:soap_fault, fault}), do: topic_filter_fault?(fault)
+
+  defp retry_unfiltered_subscription?(_reason), do: false
+
+  defp topic_filter_fault?(fault) when is_binary(fault) do
+    fault = String.downcase(fault)
+
+    String.contains?(fault, "invalidfilter") or
+      String.contains?(fault, "invalid filter") or
+      String.contains?(fault, "topicexpression") or
+      String.contains?(fault, "topic expression")
+  end
+
+  defp topic_filter_fault?(_fault), do: false
 
   defp events_url(%OnvifDevice{} = device) do
     cond do

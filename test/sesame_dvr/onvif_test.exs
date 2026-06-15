@@ -999,6 +999,58 @@ defmodule SesameDvr.OnvifTest do
     assert_received :unfiltered_subscription_attempt
   end
 
+  test "falls back to unfiltered ONVIF subscription when camera rejects topic filter" do
+    old_client = Application.get_env(:sesame_dvr, :onvif_events_client)
+    parent = self()
+
+    Application.put_env(:sesame_dvr, :onvif_events_client, fn :soap_post, request ->
+      assert request.url == "http://camera.local/onvif/Events"
+      assert request.body =~ "CreatePullPointSubscription"
+
+      if request.body =~ "CellMotionDetector/Motion" do
+        send(parent, :filtered_subscription_attempt)
+        {:error, {:http_status, 400, "wsnt:InvalidFilterFault"}}
+      else
+        send(parent, :unfiltered_subscription_attempt)
+
+        {:ok,
+         """
+         <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing">
+           <s:Body>
+             <tev:CreatePullPointSubscriptionResponse xmlns:tev="http://www.onvif.org/ver10/events/wsdl">
+               <tev:SubscriptionReference>
+                 <wsa:Address>http://camera.local/onvif/subscription/400</wsa:Address>
+               </tev:SubscriptionReference>
+             </tev:CreatePullPointSubscriptionResponse>
+           </s:Body>
+         </s:Envelope>
+         """}
+      end
+    end)
+
+    on_exit(fn -> restore_app_env(:onvif_events_client, old_client) end)
+
+    device = %OnvifDevice{
+      id: "dev_invalid_filter",
+      host: "camera.local",
+      port: 8899,
+      path: "/onvif/device_service",
+      capabilities: %{
+        "events" => %{
+          "available" => true,
+          "xaddr" => "http://camera.local/onvif/Events",
+          "features" => %{"WSPullPointSupport" => "true"}
+        }
+      }
+    }
+
+    assert {:ok, %{url: "http://camera.local/onvif/subscription/400", filtered: false}} =
+             Events.create_subscription(device)
+
+    assert_received :filtered_subscription_attempt
+    assert_received :unfiltered_subscription_attempt
+  end
+
   test "PullMessages HTTP timeout is longer than the ONVIF long-poll window" do
     old_client = Application.get_env(:sesame_dvr, :onvif_events_client)
 
