@@ -83,6 +83,7 @@
     viewStart: null,
     viewEnd: null,
     timelineWindow: String(INITIAL_TIMELINE_WINDOW_SECONDS),
+    archiveTimelineSnapshot: null,
     archiveStart: null,
     archiveEnd: null,
     archiveSliding: false,
@@ -860,6 +861,49 @@
     state.timelineWindow = "all";
   }
 
+  function saveArchiveTimelineView() {
+    if (timelapsePlaybackActive()) return;
+    if (state.mode !== "archive") return;
+    if (!Number.isFinite(state.viewStart) || !Number.isFinite(state.viewEnd) || state.viewEnd <= state.viewStart) {
+      return;
+    }
+
+    state.archiveTimelineSnapshot = {
+      allStart: Number.isFinite(state.allStart) ? state.allStart : null,
+      allEnd: Number.isFinite(state.allEnd) ? state.allEnd : null,
+      viewStart: state.viewStart,
+      viewEnd: state.viewEnd,
+      timelineWindow: state.timelineWindow,
+      liveFollow: state.liveFollow
+    };
+  }
+
+  function restoreArchiveTimelineView() {
+    const snapshot = state.archiveTimelineSnapshot;
+    state.archiveTimelineSnapshot = null;
+    if (!snapshot) return false;
+    if (
+      !Number.isFinite(snapshot.viewStart) ||
+      !Number.isFinite(snapshot.viewEnd) ||
+      snapshot.viewEnd <= snapshot.viewStart
+    ) {
+      return false;
+    }
+
+    if (Number.isFinite(snapshot.allStart)) state.allStart = snapshot.allStart;
+    if (Number.isFinite(snapshot.allEnd)) state.allEnd = snapshot.allEnd;
+    state.viewStart = snapshot.viewStart;
+    state.viewEnd = snapshot.viewEnd;
+    state.timelineWindow = snapshot.timelineWindow || String(INITIAL_TIMELINE_WINDOW_SECONDS);
+    state.liveFollow = Boolean(snapshot.liveFollow);
+    return true;
+  }
+
+  function enterTimelapsePlaybackMode() {
+    saveArchiveTimelineView();
+    state.archivePlaybackMode = "timelapse";
+  }
+
   function syncTimelapseTimelineFromHlsDetails(details) {
     if (!timelapsePlaybackActive()) return false;
     const timeline = timelapseTimelineFromHlsDetails(details);
@@ -1309,6 +1353,10 @@
       state.ranges = normalizeRanges(ranges);
       state.rangesLoadedKey = key;
       state.rangesBucketSeconds = Math.max(0, Math.floor(Number(data.bucketSeconds) || 0));
+      if (timelapsePlaybackActive()) {
+        state.loadedOnce = true;
+        return;
+      }
       if (state.ranges.length === 0) {
         state.motionIntervals = [];
         state.motionIntervalsSignature = "";
@@ -1323,6 +1371,7 @@
       state.loadedOnce = true;
     } catch (error) {
       if (requestSeq !== state.rangesRequestSeq) return;
+      if (timelapsePlaybackActive()) return;
       state.ranges = [];
       state.archiveGapReasons = [];
       if (view.initial || !state.loadedOnce) {
@@ -1666,6 +1715,8 @@
   }
 
   function updateTimelineBounds() {
+    if (timelapsePlaybackActive()) return;
+
     const recordingStart = Number.isFinite(state.recordingStart)
       ? state.recordingStart
       : state.ranges[0]?.from;
@@ -2606,13 +2657,14 @@
       if (!target) throw new Error("Нет записи на выбранное время");
       if (state.mode === "archive" && state.archivePlaybackMode === "all") return;
       state.archivePlaybackMode = "all";
+      restoreArchiveTimelineView();
       resetMotionArchiveMap();
       resetMotionPlaybackWindows();
       return playArchiveAt(target, { plainArchive: true, skipMotionAlign: true });
     }
     if (mode === "timelapse") {
       if (!state.dvrEnabled || !timelapseAvailable()) return;
-      state.archivePlaybackMode = "timelapse";
+      enterTimelapsePlaybackMode();
       resetMotionArchiveMap();
       resetMotionPlaybackWindows();
       return playTimelapseArchiveAt(null, { startAtBeginning: true });
@@ -5462,7 +5514,12 @@
         : archiveMenuTarget()
       : null;
 
-    state.archivePlaybackMode = active ? "all" : "timelapse";
+    if (active) {
+      state.archivePlaybackMode = "all";
+      restoreArchiveTimelineView();
+    } else {
+      enterTimelapsePlaybackMode();
+    }
     resetMotionArchiveMap();
     resetMotionPlaybackWindows();
     updateArchivePlaybackToggle();
