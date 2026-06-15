@@ -9,6 +9,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DiskIoScheduler
+  alias SesameDvr.DVR.SegmentIndexStateStore
   alias SesameDvr.EdgeAgents
   alias SesameDvr.IngestProfiler
   alias SesameDvr.Ingest.ArchiveCatalogQueue
@@ -396,6 +397,7 @@ defmodule SesameDvr.SystemMetrics do
         Map.get(retention, :catalogCache) || Map.get(retention, "catalogCache") || %{},
       hourIndex: HourIndexCache.stats(),
       cameraIndex: CameraIndexCache.stats(),
+      segmentIndex: segment_index_live_head_stats(),
       recordingStatus:
         Map.get(retention, :recordingStatusCache) ||
           Map.get(retention, "recordingStatusCache") ||
@@ -410,6 +412,18 @@ defmodule SesameDvr.SystemMetrics do
           MotionTimelineCache.stats(@retention_queue_snapshot_timeout_ms)
     }
     |> json_safe()
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
+  defp segment_index_live_head_stats do
+    if SesameDvr.segment_index_sharded?() do
+      SegmentIndexStateStore.stats()
+    else
+      %{status: "unavailable", processModel: "per_camera"}
+    end
   rescue
     _error -> %{status: "unavailable"}
   catch

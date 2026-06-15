@@ -4241,6 +4241,7 @@
       retentionCatalog: caches.retentionCatalog || catalogFallback || {},
       hourIndex: caches.hourIndex || {},
       cameraIndex: caches.cameraIndex || {},
+      segmentIndex: caches.segmentIndex || {},
       recordingStatus: caches.recordingStatus || recordingFallback || {},
       timelapseSegments: caches.timelapseSegments || timelapseSegmentsFallback || {},
       motionTimeline: caches.motionTimeline || motionTimelineFallback || {}
@@ -4256,6 +4257,7 @@
     const previousHourIndex = (previousCaches && previousCaches.hourIndex) || {};
     const cameraIndex = caches.cameraIndex || {};
     const previousCameraIndex = (previousCaches && previousCaches.cameraIndex) || {};
+    const segmentIndex = caches.segmentIndex || {};
     const recordingStatus = caches.recordingStatus || {};
     const previousRecordingStatus = (previousCaches && previousCaches.recordingStatus) || {};
     const timelapseSegments = caches.timelapseSegments || {};
@@ -4361,6 +4363,7 @@
           previousSnapshot
         )
       ],
+      ["SegmentIndex live head", segmentIndexLiveHeadText(segmentIndex)],
       [
         "Recording status cache",
         cacheStatsText(
@@ -4418,6 +4421,41 @@
       ["Catalog load", retentionCatalogCacheLoadText(catalog)],
       ["Catalog prune", retentionCatalogCachePruneText(catalog)]
     ];
+  }
+
+  function segmentIndexLiveHeadText(stats) {
+    if (!stats) return "-";
+    if (stats.status === "unavailable") {
+      return stats.processModel ? `unavailable · ${stats.processModel}` : "unavailable";
+    }
+    if (stats.status && stats.status !== "ok") return String(stats.status);
+
+    const entriesTotal = numberOrNull(stats.entriesTotal);
+    const pendingTotal = numberOrNull(stats.pendingSegmentPathsTotal);
+    const latestLagMax = numberOrNull(stats.latestLagMsMax);
+    const latestLagP95 = numberOrNull(stats.latestLagMsP95);
+    const shardQueueTotal = numberOrNull(stats.shardQueueTotal);
+    const shardQueueMax = numberOrNull(stats.shardQueueMax);
+
+    return [
+      entriesTotal != null ? `${formatCount(entriesTotal)} entries` : null,
+      stats.cameras != null ? `${formatCount(stats.cameras)} cameras` : null,
+      stats.entriesAvg != null ? `avg ${formatNumber(stats.entriesAvg)}` : null,
+      stats.entriesP95 != null ? `p95 ${formatCount(stats.entriesP95)}` : null,
+      stats.entriesMax != null ? `max ${formatCount(stats.entriesMax)}` : null,
+      pendingTotal != null ? `pending paths ${formatCount(pendingTotal)}` : null,
+      stats.pendingSegmentPathsMax != null ? `pending max ${formatCount(stats.pendingSegmentPathsMax)}` : null,
+      latestLagP95 != null ? `lag p95 ${formatDurationMsShort(latestLagP95)}` : null,
+      latestLagMax != null ? `lag max ${formatDurationMsShort(latestLagMax)}` : null,
+      stats.memoryBytes != null ? `mem ${formatBytes(stats.memoryBytes)}` : null,
+      stats.shardProcessMemoryBytes != null ? `proc ${formatBytes(stats.shardProcessMemoryBytes)}` : null,
+      stats.runningShards != null && stats.shardCount != null
+        ? `shards ${formatCount(stats.runningShards)} / ${formatCount(stats.shardCount)}`
+        : null,
+      shardQueueTotal != null || shardQueueMax != null
+        ? `queues ${formatCount(shardQueueTotal || 0)} / ${formatCount(shardQueueMax || 0)}`
+        : null
+    ].filter(Boolean).join(" · ") || "-";
   }
 
   function recordingStatusBuildText(cache) {
