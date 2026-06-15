@@ -661,6 +661,173 @@ systemctl is-active irqbalance
     `patch` становится основным путём, а `fallbackRewriteCount`,
     `corruptCount` и `collisionCount` остаются нулевыми.
 
+Архитектурная идея: hash-local/global metadata indexes:
+
+- Статус: только идея для оценки и отдельного design review. Не реализовывать
+  автоматически в рамках текущих hotfix-ов `hidx/cidx`.
+- Наблюдение из production: при текущей схеме `CameraIndex` volume-local,
+  то есть для камеры, пишущей на 12 volumes, существует до 12 отдельных
+  `.cidx` файлов `{volume,camera}`. При segment duration `8s` конкретный
+  `{volume,camera}` получает новый segment примерно раз в `12 * 8 = 96s`.
+  Поэтому короткий materializer delay хорошо батчит разные камеры, но почти
+  не может схлопнуть несколько updates одной и той же `.cidx`: чтобы получить
+  хотя бы 2 новых segment updates для одного `{volume,camera}`, надо ждать
+  порядка `192s` и платить latency актуальности индекса.
+- Вариант для `CameraIndex`: сделать durable `.cidx` не volume-local, а
+  camera-local. Для каждой камеры выбрать один metadata volume по stable hash
+  или rendezvous hashing и хранить один `.camera_index.<writer-id>.cidx` на
+  этот volume. Тогда:
+  - число `.cidx` файлов и layout-cache entries падает примерно с
+    `volumes * cameras` до `cameras`;
+  - `recording_status`/timeline/playback metadata read path читает один
+    `CameraIndex`, а не fan-out по всем volumes;
+  - materializer queue становится keyed by `camera`, а не `{volume,camera}`;
+  - coalescing начинает работать на частоте новых segments камеры
+    (`~8s`), а не на частоте попадания этой камеры на конкретный volume
+    (`~96s`);
+  - при допустимом lag `16-32s` можно схлопывать несколько segment updates
+    одной камеры в один `.cidx` patch, а при lag около `96s` теоретически
+    получить до `~12x` меньше `.cidx` writes.
+- Требование к формату global `.cidx`: `HourSummary` должен сохранять
+  `volume_id`/placements так, чтобы retention и playback понимали, на каких
+  volumes лежат сегменты часа. Если час размазан по нескольким volumes, формат
+  должен хранить per-volume placements или компактный per-hour volume map.
+- Вариант для `HourIndex`: более радикально хранить `.hidx` тоже не рядом с
+  segment files на каждом volume, а на metadata volume, выбранном по
+  `{camera,hour}` hash, возможно с rotation по часу для равномерности. Это
+  может уменьшить metadata fan-out, но риск выше, потому что `.hidx` ближе к
+  source-of-truth для retention/repair, а segment files физически остаются на
+  data volumes.
+- Failure model:
+  - metadata files должны считаться восстановимыми derived data;
+  - при потере metadata volume потерянные `.hidx` восстанавливаются сканом
+    segment files на всех data volumes;
+  - потерянные `.cidx` восстанавливаются из `.hidx`;
+  - нужен явный repair/rebuild режим и понятный degraded read behavior, пока
+    metadata volume offline;
+  - hashing должен быть stable/rendezvous, чтобы добавление/удаление volume
+    не приводило к полному reshuffle всех metadata файлов.
+- Влияние на соседние подсистемы:
+  - `VolumeIndex` semantics надо пересмотреть: он больше не может считаться
+    простым summary локальных `CameraIndex` этого же volume;
+  - retention delete intents должны оставаться durable и идти через обычную
+    `DeleteQueue`, чтобы при аварийном restart не потерять физические удаления;
+  - rebuild/repair должен уметь восстановить metadata из segment files без
+    доверия к старому per-volume `CameraIndex`;
+  - migration должна сохранять read compatibility со старыми volume-local
+    `.cidx` до завершения rollout.
+- Предлагаемый rollout, если решим проверять идею:
+  1. Сначала реализовать global/hash `.cidx` как parallel-derived index, не
+     меняя `.hidx` и не отключая старые volume-local `.cidx`.
+  2. Сравнивать ranges/summary global `.cidx` с текущим fan-out path в
+     диагностике и repair tests.
+  3. Переключить `recording_status`/timeline на global `.cidx` + hot-tail/
+     `HourIndex` overlay.
+  4. После production A/B отключить materialization volume-local `.cidx`.
+  5. Только если `.hidx` останется bottleneck, отдельно оценивать hash/rotated
+     `.hidx` placement. Не смешивать миграцию `.cidx` и `.hidx` в один шаг.
+
+План `beam_hot_patch` для BEAM-only обновлений без restart сервиса:
+
+- Цель: дать оператору возможность обновлять код отдельных BEAM-модулей,
+  работу которых можно безопасно остановить, заменить и запустить заново, не
+  останавливая ingest/native threads и не перезапуская `beam.smp`.
+- Не цель: заменить обычный protected release. Любое изменение NIF/native
+  `.so`, dependencies, supervision tree, systemd units, installer scripts,
+  `priv/static`, assets, boot-only env/app config или persistent state schema
+  остаётся только full release/update path.
+- Начальный safe scope:
+  - `Retention.Scheduler` / `Retention.Cleaner` planner code;
+  - `Storage.CameraIndexMaterializer`;
+  - `Storage.VolumeIndexMaterializer`;
+  - read-only/dashboard helper modules вокруг их stats, если они не меняют
+    supervision/state contract;
+  - explicit denylist: `Application`, `Config.Store`, `ArchiveTargetBroker`,
+    `ArchiveCommitQueue`, `ArchiveIndexQueue`, `DeleteQueue`,
+    `IndexMutationQueue`, `Camera.Manager`, `Camera.FFmpegRunner`,
+    `Ingest.FFmpegNifProducer`, `Native.FFmpegIngest`, router/controllers с
+    изменением API contract, все NIF/native modules.
+- Runtime protocol:
+  1. Ввести `SesameDvr.HotPatch` с операциями `plan/1`, `prepare/1`,
+     `load/1`, `resume/1`, `rollback/1`, `status/0`.
+  2. `prepare/1` ставит систему в quiesce только для заявленных подсистем:
+     выключает retention planner, выключает materializer scheduling, ждёт
+     `active_workers == 0` и `running_task == nil`, но не останавливает камеры,
+     `ArchiveTargetBroker`, `ArchiveIndexQueue`, `DeleteQueue` и запись
+     сегментов.
+  3. Pending index/materializer work во время quiesce продолжает копиться в
+     существующих очередях/кешах. Это допустимо только для подсистем, где
+     backlog durable или восстановим из текущего runtime state.
+  4. Перед загрузкой нового кода проверять, что module allowlist совпадает с
+     manifest, old/new exported functions совместимы для нужных callbacks, а
+     target build совпадает с текущим `buildId`.
+  5. Загружать `.beam` через safe code path: `:code.soft_purge(module)`,
+     `:code.load_binary(module, beam_path, beam_bytes)`; если soft purge
+     возвращает `false`, abort и resume старый код без hard purge.
+  6. После загрузки выполнить smoke callbacks: `stats/0`, `update_runtime/1`,
+     `flush/1` или module-specific `hot_patch_smoke/0`, если модуль его
+     реализует.
+  7. `resume/1` снова включает materializer scheduling и retention planner,
+     фиксирует `appliedPatchId`, duration quiesce и backlog до/после.
+  8. `rollback/1` грузит сохранённые old `.beam` из текущего release или
+     staged backup и затем выполняет `resume/1`.
+- Artifact/registry на `license`:
+  1. Добавить новый тип артефакта `beam_hot_patch` рядом с full release.
+  2. Manifest должен содержать:
+     `schema`, `artifactType=beam_hot_patch`, `patchId`, `fromBuildId`,
+     `toBuildId`, `commitSha`, `moduleAllowlist`, `beamFiles`,
+     `sha256`, `bytes`, `requiresQuiesce`, `deniesRestart`,
+     `rollbackFiles`, `createdAt`.
+  3. Builder должен сравнивать два release build-а и падать, если diff
+     содержит запрещённые файлы: `priv/`, `native/`, `.so`, `erts/`,
+     `releases/COOKIE`, `sys.config`, `vm.args`, dependency app beams вне
+     allowlist.
+  4. `protected/index.json` получает optional `hotPatches[]`, где patch
+     выбирается только если `installed.buildId == fromBuildId`.
+  5. Подписывать patch тем же release-signing ключом, что и protected package;
+     updater обязан проверять detached signature и SHA256 до передачи runtime.
+     Runtime-flow для `source=available` скачивает `manifestJsonUrl`, сверяет
+     `manifestBytes`/`manifestSha256`, проверяет detached signature при
+     `signatureRequired=true`, затем stages `.beam` файлы локально и повторно
+     проверяет bytes/SHA каждого файла перед `load_binary`.
+- Update/UI flow:
+  1. `UpdateChecker` показывает два разных действия:
+     `Обновить без перезапуска` для compatible `beam_hot_patch` и
+     `Обновить с перезапуском` для full release.
+  2. `POST /api/system/update/start` принимает mode `hot_patch` или отдельный
+     endpoint `POST /api/system/update/hot-patch/start`.
+  3. Hot patch запускается внутри текущего runtime или через lightweight helper
+     без `systemctl restart`; full release остаётся через
+     `sesame-dvr-update.service`.
+  4. UI status должен явно показывать: patch id, quiesced subsystems,
+     paused duration, loaded modules, smoke result, rollback availability,
+     current backlog.
+- Safety/observability:
+  - если quiesce не завершился за timeout, patch не применяется;
+  - если хотя бы один модуль не soft-purgeable, patch не применяется;
+  - после abort/rollback подсистемы обязательно resume-ятся;
+  - runtime hot patch status пишется в
+    `/var/lib/sesame-dvr/update/hot_patch_status.json`; full release update
+    продолжает писать `/var/lib/sesame-dvr/update/status.json` и
+    `/var/lib/sesame-dvr/update/update.log`;
+  - Dashboard показывает last hot patch, status, modules, duration и ошибку.
+- Rollout:
+  1. [x] Добавить docs/contract для `beam_hot_patch` manifest.
+  2. [x] Реализовать runtime `SesameDvr.HotPatch` без интеграции с license:
+     локальный staged directory + manual RPC/API apply.
+  3. [x] Добавить module-level `hot_patch_quiesce/0` или centralized adapters
+     для Retention Scheduler, Camera materializer и Volume materializer.
+  4. [x] Добавить tests: successful patch, soft-purge busy abort, smoke fail,
+     rollback, resume after abort.
+  5. [x] Добавить update API/UI mode `hot_patch` и status rendering.
+  6. [x] Добавить builder job для генерации patch из `fromBuildId -> toBuildId`
+     с strict file-diff validation.
+  7. [x] Расширить protected artifact index и updater selection logic.
+  8. [ ] Production canary: один BEAM-only materializer change, проверить, что
+     ingest threads не останавливались, build status обновился, backlog догнал.
+  9. [ ] После canary расширять allowlist только по одному классу модулей за
+     раз; не добавлять modules со state migration без отдельного protocol.
+
 План H.265/HEVC WebRTC:
 
 - [x] `P1`: обновить Rust WebRTC stack до версии `webrtc-rs` с

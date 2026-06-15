@@ -8,6 +8,7 @@ defmodule SesameDvr.Web.SystemController do
   alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.DVR.SegmentIndexDiagnostics
   alias SesameDvr.EventLogStore
+  alias SesameDvr.HotPatch
   alias SesameDvr.IngestProfiler
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
@@ -77,6 +78,34 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   def start_update(conn) do
+    case read_optional_json_body(conn) do
+      {:ok, %{} = params, conn} ->
+        if hot_patch_mode?(params) do
+          do_start_hot_patch(conn, params)
+        else
+          do_start_update(conn)
+        end
+
+      {:error, _reason, conn} ->
+        ControllerHelpers.send_json(conn, 400, %{error: "invalid_update_start_payload"})
+    end
+  end
+
+  def hot_patch_status(conn) do
+    ControllerHelpers.send_json(conn, 200, %{hotPatch: HotPatch.status()})
+  end
+
+  def start_hot_patch(conn) do
+    case read_optional_json_body(conn) do
+      {:ok, %{} = params, conn} ->
+        do_start_hot_patch(conn, params)
+
+      {:error, _reason, conn} ->
+        ControllerHelpers.send_json(conn, 400, %{error: "invalid_hot_patch_payload"})
+    end
+  end
+
+  defp do_start_update(conn) do
     case UpdateLauncher.start() do
       {:ok, status} ->
         ControllerHelpers.send_json(conn, 202, %{update: status})
@@ -96,6 +125,36 @@ defmodule SesameDvr.Web.SystemController do
           reason: inspect(reason),
           update: status
         })
+    end
+  end
+
+  defp do_start_hot_patch(conn, params) do
+    params = normalize_hot_patch_params(params)
+
+    case HotPatch.start(params) do
+      {:ok, status} ->
+        ControllerHelpers.send_json(conn, 202, %{hotPatch: status})
+
+      {:error, :already_running, status} ->
+        ControllerHelpers.send_json(conn, 409, %{
+          error: "hot_patch_already_running",
+          hotPatch: status
+        })
+
+      {:error, reason, status} ->
+        ControllerHelpers.send_json(conn, 422, %{
+          error: "hot_patch_start_failed",
+          reason: inspect(reason),
+          hotPatch: status
+        })
+    end
+  end
+
+  defp normalize_hot_patch_params(params) do
+    if params["source"] || params["manifest"] || params["manifestPath"] || params["artifactType"] do
+      params
+    else
+      Map.put(params, "source", "available")
     end
   end
 
@@ -934,6 +993,14 @@ defmodule SesameDvr.Web.SystemController do
       ttl_ms when is_integer(ttl_ms) -> [cache_ttl_ms: ttl_ms]
       _other -> []
     end
+  end
+
+  defp hot_patch_mode?(params) when is_map(params) do
+    mode = params["mode"] || params["updateMode"] || params["update_mode"]
+
+    mode
+    |> normalized_param()
+    |> Kernel.in(["hot_patch", "beam_hot_patch", "hotpatch"])
   end
 
   defp include_os_processes?(params, debug?) do

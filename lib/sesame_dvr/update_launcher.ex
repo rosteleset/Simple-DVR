@@ -2,6 +2,7 @@ defmodule SesameDvr.UpdateLauncher do
   @moduledoc false
 
   alias SesameDvr.Storage.RawFileIO
+  alias SesameDvr.HotPatch
   alias SesameDvr.UpdateChecker
 
   @default_unit "sesame-dvr-update.service"
@@ -31,6 +32,7 @@ defmodule SesameDvr.UpdateLauncher do
     |> UpdateChecker.status()
     |> Map.put(:launcher, launcher_status(opts))
     |> Map.put(:rollback, rollback_status(opts))
+    |> Map.put(:hotPatchRuntime, HotPatch.status())
   end
 
   def start(opts \\ []) do

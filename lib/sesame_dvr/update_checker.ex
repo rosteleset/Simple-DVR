@@ -23,6 +23,7 @@ defmodule SesameDvr.UpdateChecker do
       current: current_summary(version_info, license_status),
       host: host,
       latest: nil,
+      hotPatch: nil,
       error: nil
     }
 
@@ -31,13 +32,15 @@ defmodule SesameDvr.UpdateChecker do
     with {:ok, index} <- fetch_index(index_url, opts),
          {:ok, artifact} <- select_artifact(index, host, allowed_update_channels) do
       latest = artifact_summary(artifact, fetch_artifact_contract(artifact, opts))
+      hot_patch = select_hot_patch(index, host, version_info, allowed_update_channels)
 
       %{
         base
         | status: availability_status(version_info, latest, license_status),
           available: update_available?(version_info, latest, license_status),
           availableReason: available_reason(version_info, latest, license_status),
-          latest: latest
+          latest: latest,
+          hotPatch: hot_patch
       }
     else
       {:error, {:no_matching_artifact, available}} ->
@@ -128,6 +131,73 @@ defmodule SesameDvr.UpdateChecker do
 
         {:error, {:no_matching_artifact, available}}
     end
+  end
+
+  defp select_hot_patch(index, host, version_info, allowed_update_channels) do
+    patches = Map.get(index, "hotPatches") || Map.get(index, "hot_patches") || []
+    current_build_id = map_value(version_info || %{}, :buildId)
+
+    patches
+    |> List.wrap()
+    |> Enum.filter(fn patch ->
+      hot_patch_matches_host?(patch, host) and
+        artifact_update_channel_allowed?(patch, allowed_update_channels) and
+        string_value(Map.get(patch, "fromBuildId")) == string_value(current_build_id)
+    end)
+    |> Enum.sort_by(&artifact_update_channel_rank(&1, allowed_update_channels))
+    |> List.first()
+    |> hot_patch_summary()
+  end
+
+  defp hot_patch_matches_host?(%{} = patch, host) do
+    Map.get(patch, "artifactType") == "beam_hot_patch" and
+      Map.get(patch, "os") == host.os and
+      version_equal?(Map.get(patch, "version"), host.version) and
+      Map.get(patch, "arch") == host.arch and
+      not blank?(hot_patch_manifest_url(patch))
+  end
+
+  defp hot_patch_matches_host?(_patch, _host), do: false
+
+  defp hot_patch_summary(nil), do: nil
+
+  defp hot_patch_summary(%{} = patch) do
+    %{
+      artifactType: "beam_hot_patch",
+      patchId: Map.get(patch, "patchId"),
+      fromBuildId: Map.get(patch, "fromBuildId"),
+      toBuildId: Map.get(patch, "toBuildId"),
+      sourceCommit: Map.get(patch, "sourceCommit"),
+      sourceCommitDate: Map.get(patch, "sourceCommitDate"),
+      manifestJsonUrl: hot_patch_manifest_url(patch),
+      manifestSha256: Map.get(patch, "manifestSha256"),
+      manifestBytes: Map.get(patch, "manifestBytes"),
+      manifestSignatureUrl:
+        Map.get(patch, "manifestSignatureUrl") || Map.get(patch, "signatureUrl"),
+      manifestSignatureSha256:
+        Map.get(patch, "manifestSignatureSha256") || Map.get(patch, "signatureSha256"),
+      manifestSignatureBytes:
+        Map.get(patch, "manifestSignatureBytes") || Map.get(patch, "signatureBytes"),
+      signatureRequired: Map.get(patch, "signatureRequired"),
+      signatureAlgorithm:
+        Map.get(patch, "manifestSignatureAlgorithm") || Map.get(patch, "signatureAlgorithm"),
+      releaseSigningPublicKeyUrl:
+        Map.get(patch, "releaseSigningPublicKeyUrl") || Map.get(patch, "publicKeyUrl"),
+      releaseSigningPublicKeySha256:
+        Map.get(patch, "releaseSigningPublicKeySha256") || Map.get(patch, "publicKeySha256"),
+      releaseSigningPublicKeyBytes:
+        Map.get(patch, "releaseSigningPublicKeyBytes") || Map.get(patch, "publicKeyBytes"),
+      updateChannel: artifact_update_channel(patch),
+      modules: Map.get(patch, "modules") || Map.get(patch, "moduleAllowlist") || [],
+      requiresQuiesce: Map.get(patch, "requiresQuiesce") || []
+    }
+    |> compact_map()
+  end
+
+  defp hot_patch_manifest_url(%{} = patch) do
+    Map.get(patch, "manifestJsonUrl") ||
+      Map.get(patch, "hotPatchJsonUrl") ||
+      Map.get(patch, "artifactJsonUrl")
   end
 
   defp artifact_matches_host?(%{} = artifact, host) do

@@ -33,6 +33,7 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert conn.resp_body =~ ~s(id="update-banner")
     assert conn.resp_body =~ ~s(id="update-status-badge")
     assert conn.resp_body =~ ~s(id="update-check-now")
+    assert conn.resp_body =~ ~s(id="update-hot-patch-start")
     assert conn.resp_body =~ ~s(id="update-start")
     assert conn.resp_body =~ "Обновления"
     assert conn.resp_body =~ "External WHEP base URL"
@@ -378,12 +379,14 @@ defmodule SesameDvr.Web.AdminControllerTest do
     assert js_conn.resp_body =~ "/api/system/update/status"
     assert js_conn.resp_body =~ "/api/system/update/check"
     assert js_conn.resp_body =~ "/api/system/update/start"
+    assert js_conn.resp_body =~ "/api/system/update/hot-patch/start"
     assert js_conn.resp_body =~ "loadServerConfig"
     assert js_conn.resp_body =~ "loadServerVersion"
     assert js_conn.resp_body =~ "loadLicenseStatus"
     assert js_conn.resp_body =~ "renewLicenseNow"
     assert js_conn.resp_body =~ "loadUpdateStatus"
     assert js_conn.resp_body =~ "startUpdateNow"
+    assert js_conn.resp_body =~ "startHotPatchNow"
     assert js_conn.resp_body =~ "UPDATE_BANNER_DISMISSED_KEY"
     refute js_conn.resp_body =~ "updateFfmpegArgsVisibility"
     assert js_conn.resp_body =~ "GLOBAL_CONFIG_FIELD_TYPES"

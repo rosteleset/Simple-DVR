@@ -129,6 +129,7 @@
     updateStatus: null,
     updateChecking: false,
     updateStarting: false,
+    updateHotPatchStarting: false,
     updateRollbackStarting: false,
     updateRefreshTimer: null,
     updateAwaitingCompletion: false,
@@ -345,6 +346,7 @@
     updateStatusSummary: document.getElementById("update-status-summary"),
     updateStatusDetails: document.getElementById("update-status-details"),
     updateCheckNow: document.getElementById("update-check-now"),
+    updateHotPatchStart: document.getElementById("update-hot-patch-start"),
     updateStart: document.getElementById("update-start"),
     updateRollback: document.getElementById("update-rollback"),
     updateDetailsToggle: document.getElementById("update-details-toggle"),
@@ -1221,6 +1223,33 @@
     }
   }
 
+  async function startHotPatchNow() {
+    if (state.updateHotPatchStarting) return;
+
+    const status = state.updateStatus || {};
+    if (!systemUpdateHotPatchCanStart(status)) throw new Error(systemUpdateHotPatchBlockedMessage(status));
+    if (!window.confirm(tr("confirmStartHotPatch", "Применить BEAM hot patch без перезапуска сервиса?"))) return;
+
+    state.updateHotPatchStarting = true;
+    showUpdateProgressPanel({ focusSettings: true });
+    renderUpdateStatus();
+
+    try {
+      const data = await jsonApi("/api/system/update/hot-patch/start", "POST", { source: "available" });
+      const current = state.updateStatus || {};
+      state.updateStatus = {
+        ...current,
+        hotPatchRuntime: data && data.hotPatch ? data.hotPatch : current.hotPatchRuntime
+      };
+      renderUpdateStatus();
+      toast(tr("hotPatchStarted", "Hot patch запущен"));
+    } finally {
+      state.updateHotPatchStarting = false;
+      renderUpdateStatus();
+      scheduleUpdateStatusRefresh();
+    }
+  }
+
   async function rollbackUpdateNow() {
     if (state.updateRollbackStarting) return;
 
@@ -1394,6 +1423,18 @@
       button.title = startTitle;
     });
 
+    if (els.updateHotPatchStart) {
+      els.updateHotPatchStart.disabled =
+        !systemUpdateHotPatchCanStart(status) || state.updateHotPatchStarting;
+      els.updateHotPatchStart.textContent =
+        systemUpdateHotPatchRunning(status)
+          ? tr("hotPatchApplyingEllipsis", "Применяется...")
+          : state.updateHotPatchStarting
+            ? tr("startingEllipsis", "Запуск...")
+            : tr("hotPatchUpdate", "Обновить без перезапуска");
+      els.updateHotPatchStart.title = systemUpdateHotPatchTitle(status);
+    }
+
     if (els.updateCheckNow) {
       els.updateCheckNow.disabled = state.updateChecking || polling;
       els.updateCheckNow.textContent = state.updateChecking
@@ -1413,6 +1454,7 @@
       const summaryRows = [
         [tr("currentVersion", "Текущая версия"), systemUpdateBuildLabel(status.current)],
         [tr("availableVersion", "Доступная версия"), systemUpdateBuildLabel(status.latest)],
+        ["Hot patch", systemUpdateHotPatchLabel(status.hotPatch, status.hotPatchRuntime)],
         [tr("reason", "Причина"), systemUpdateAvailableReasonLabel(status.availableReason)],
         [tr("checkedAt", "Проверено"), formatIsoDateTime(status.checkedAt)],
         ["Launcher", systemUpdateLauncherLabel(launcher)],
@@ -1432,6 +1474,10 @@
         [tr("host", "Хост"), systemUpdateHostLabel(status.host)],
         ["Unit", launcher.unit || ""],
         ["Systemd", systemUpdateSystemdLabel(launcher.systemd)],
+        ["Hot patch runtime", systemUpdateHotPatchRuntimeLabel(status.hotPatchRuntime)],
+        ["Hot patch modules", systemUpdateHotPatchModulesLabel(status.hotPatch || status.hotPatchRuntime)],
+        ["Hot patch quiesce", systemUpdateHotPatchQuiesceLabel(status.hotPatch || status.hotPatchRuntime)],
+        ["Hot patch duration", formatDurationMs(status.hotPatchRuntime && status.hotPatchRuntime.durationMs)],
         [tr("startedAt", "Запущено"), formatNonZeroIsoDateTime(launcherState.startedAt)],
         [tr("finishedAt", "Завершено"), formatNonZeroIsoDateTime(launcherState.finishedAt)],
         [tr("exitCode", "Код выхода"), launcherState.exitCode == null ? "" : launcherState.exitCode]
@@ -1510,6 +1556,7 @@
   function systemUpdatePollingActive(status = state.updateStatus) {
     return state.updateAwaitingCompletion === true ||
       state.updateReloadScheduled === true ||
+      systemUpdateHotPatchRunning(status) ||
       systemUpdateRunning(status);
   }
 
@@ -1522,6 +1569,7 @@
     return systemUpdateAvailable(status) &&
       launcher.configured === true &&
       !systemUpdateRunning(status) &&
+      !systemUpdateHotPatchRunning(status) &&
       state.updateAwaitingCompletion !== true;
   }
 
@@ -1530,6 +1578,24 @@
     return rollback.configured === true &&
       rollback.available === true &&
       !systemUpdateRunning(status) &&
+      !systemUpdateHotPatchRunning(status) &&
+      state.updateAwaitingCompletion !== true;
+  }
+
+  function systemUpdateHotPatchRunning(status) {
+    const runtime = status && status.hotPatchRuntime ? status.hotPatchRuntime : {};
+    return runtime.running === true || runtime.status === "running";
+  }
+
+  function systemUpdateHotPatchAvailable(status) {
+    const patch = status && status.hotPatch ? status.hotPatch : null;
+    return Boolean(patch && patch.artifactType === "beam_hot_patch" && patch.manifestJsonUrl);
+  }
+
+  function systemUpdateHotPatchCanStart(status) {
+    return systemUpdateHotPatchAvailable(status) &&
+      !systemUpdateRunning(status) &&
+      !systemUpdateHotPatchRunning(status) &&
       state.updateAwaitingCompletion !== true;
   }
 
@@ -1616,6 +1682,16 @@
     return tr("updateUnavailable", "Обновление сейчас недоступно");
   }
 
+  function systemUpdateHotPatchBlockedMessage(status) {
+    if (systemUpdateRunning(status) || systemUpdateHotPatchRunning(status)) {
+      return tr("updateAlreadyRunning", "Обновление уже выполняется");
+    }
+    if (!systemUpdateHotPatchAvailable(status)) {
+      return tr("hotPatchUnavailable", "Hot patch для текущей версии недоступен");
+    }
+    return tr("updateUnavailable", "Обновление сейчас недоступно");
+  }
+
   function systemUpdateRollbackBlockedMessage(status) {
     const rollback = status && status.rollback ? status.rollback : {};
     if (systemUpdateRunning(status) || systemUpdatePollingActive(status)) {
@@ -1632,6 +1708,12 @@
       : systemUpdateStartBlockedMessage(status);
   }
 
+  function systemUpdateHotPatchTitle(status) {
+    return systemUpdateHotPatchCanStart(status)
+      ? tr("startHotPatchWithoutRestart", "Применить BEAM hot patch без рестарта сервиса")
+      : systemUpdateHotPatchBlockedMessage(status);
+  }
+
   function systemUpdateRollbackTitle(status) {
     return systemUpdateRollbackCanStart(status)
       ? tr("rollbackToPreviousVersion", "Откатиться на предыдущую версию")
@@ -1641,6 +1723,37 @@
   function systemUpdateBuildLabel(build) {
     if (!build) return "";
     return [build.buildId, systemUpdateTargetLabel(build.target)].filter(Boolean).join(" · ");
+  }
+
+  function systemUpdateHotPatchLabel(patch, runtime) {
+    const runtimeLabel = systemUpdateHotPatchRuntimeLabel(runtime);
+    if (patch && patch.patchId) {
+      const target = patch.toBuildId ? ` -> ${patch.toBuildId}` : "";
+      return [patch.patchId + target, runtimeLabel].filter(Boolean).join(" · ");
+    }
+    return runtimeLabel;
+  }
+
+  function systemUpdateHotPatchRuntimeLabel(runtime) {
+    if (!runtime) return "";
+    const status = runtime.status || "";
+    const stage = runtime.stage || "";
+    const error = systemUpdateErrorLabel(runtime.error);
+    return [status, stage, error].filter(Boolean).join(" · ");
+  }
+
+  function systemUpdateHotPatchModulesLabel(patch) {
+    const modules = patch && (patch.modules || patch.loadedModules);
+    if (!Array.isArray(modules) || modules.length === 0) return "";
+    return modules.map((module) => {
+      if (typeof module === "string") return module;
+      return module.moduleName || module.name || module.module || "";
+    }).filter(Boolean).join(", ");
+  }
+
+  function systemUpdateHotPatchQuiesceLabel(patch) {
+    const quiesce = patch && (patch.requiresQuiesce || patch.quiesce || patch.quiescedSubsystems);
+    return Array.isArray(quiesce) ? quiesce.filter(Boolean).join(", ") : "";
   }
 
   function systemUpdateHostLabel(host) {
@@ -13653,6 +13766,9 @@
     }
     if (els.updateStart) {
       els.updateStart.addEventListener("click", () => guarded(startUpdateNow));
+    }
+    if (els.updateHotPatchStart) {
+      els.updateHotPatchStart.addEventListener("click", () => guarded(startHotPatchNow));
     }
     if (els.updateRollback) {
       els.updateRollback.addEventListener("click", () => guarded(rollbackUpdateNow));

@@ -1124,6 +1124,21 @@ defmodule SesameDvr.Web.SystemControllerTest do
             "buildId" => "build-new",
             "artifactJsonUrl" => "https://example.test/artifact.json"
           }
+        ],
+        "hotPatches" => [
+          %{
+            "artifactType" => "beam_hot_patch",
+            "patchId" => "hot-patch-1",
+            "fromBuildId" => "build-current",
+            "toBuildId" => "build-new",
+            "os" => "ubuntu",
+            "version" => "24.04",
+            "arch" => "amd64",
+            "updateChannel" => "release",
+            "manifestJsonUrl" => "https://example.test/hot-patch.json",
+            "modules" => ["SesameDvr.Storage.CameraIndexMaterializer"],
+            "requiresQuiesce" => ["camera_index_materializer"]
+          }
         ]
       })
     )
@@ -1145,6 +1160,12 @@ defmodule SesameDvr.Web.SystemControllerTest do
                "latest" => %{
                  "buildId" => "build-new",
                  "artifactJsonUrl" => "https://example.test/artifact.json"
+               },
+               "hotPatch" => %{
+                 "artifactType" => "beam_hot_patch",
+                 "patchId" => "hot-patch-1",
+                 "fromBuildId" => "build-current",
+                 "manifestJsonUrl" => "https://example.test/hot-patch.json"
                },
                "host" => %{"os" => "ubuntu", "version" => "24.04", "arch" => "amd64"}
              }

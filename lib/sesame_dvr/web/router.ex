@@ -141,6 +141,14 @@ defmodule SesameDvr.Web.Router do
     SystemController.start_update(conn)
   end
 
+  get "/api/system/update/hot-patch/status" do
+    SystemController.hot_patch_status(conn)
+  end
+
+  post "/api/system/update/hot-patch/start" do
+    SystemController.start_hot_patch(conn)
+  end
+
   post "/api/system/update/rollback" do
     SystemController.rollback_update(conn)
   end
