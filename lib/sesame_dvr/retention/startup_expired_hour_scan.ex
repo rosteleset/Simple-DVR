@@ -9,12 +9,16 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
+  alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.RawFileIO
 
   @day_ms 24 * 60 * 60 * 1_000
+  @hour_ms 60 * 60 * 1_000
   @default_enqueue_batch_size 1024
+  @event_archive_padding_ms 5_000
+  @event_archive_retention_feature "event_archive_retention"
 
   def enqueue_expired_hour_deletes(
         %Config{} = config,
@@ -40,6 +44,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
         cameras: 0,
         cameraVolumes: 0,
         expiredHourDirs: 0,
+        protectedHourDirs: 0,
         queuedDirs: 0,
         rejectedDirs: 0,
         enqueueFailures: 0,
@@ -65,9 +70,17 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
           retention_days when is_number(retention_days) ->
             cutoff_ms = max(now_ms - trunc(retention_days * @day_ms), 0)
             cutoff = cutoff_datetime(cutoff_ms)
+            event_archive_policy = event_archive_policy(camera, cutoff_ms)
 
             Enum.reduce(volumes, %{report | cameras: report.cameras + 1}, fn volume, acc ->
-              scan_camera_volume(acc, volume, camera_name, cutoff, batch_size)
+              scan_camera_volume(
+                acc,
+                volume,
+                camera_name,
+                cutoff,
+                batch_size,
+                event_archive_policy
+              )
             end)
 
           _no_retention ->
@@ -87,23 +100,42 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
       cameras: 0,
       cameraVolumes: 0,
       expiredHourDirs: 0,
+      protectedHourDirs: 0,
       queuedDirs: 0,
       rejectedDirs: 0,
       enqueueFailures: 0
     }
   end
 
-  defp scan_camera_volume(report, %Volume{} = volume, camera_name, cutoff, batch_size) do
+  defp scan_camera_volume(
+         report,
+         %Volume{} = volume,
+         camera_name,
+         cutoff,
+         batch_size,
+         event_archive_policy
+       ) do
     camera_path = Path.join(ArchiveStorage.segments_root(volume), camera_name)
-    tasks = expired_hour_delete_tasks(volume, camera_path, cutoff)
+
+    {tasks, protected_count} =
+      expired_hour_delete_tasks(volume, camera_path, cutoff, event_archive_policy)
 
     report
     |> Map.update!(:cameraVolumes, &(&1 + 1))
-    |> Map.update!(:expiredHourDirs, &(&1 + length(tasks)))
+    |> Map.update!(:expiredHourDirs, &(&1 + length(tasks) + protected_count))
+    |> Map.update!(:protectedHourDirs, &(&1 + protected_count))
     |> enqueue_tasks(tasks, batch_size)
   end
 
-  defp scan_camera_volume(report, _volume, _camera_name, _cutoff, _batch_size), do: report
+  defp scan_camera_volume(
+         report,
+         _volume,
+         _camera_name,
+         _cutoff,
+         _batch_size,
+         _event_archive_policy
+       ),
+       do: report
 
   defp enqueue_tasks(report, [], _batch_size), do: report
 
@@ -133,30 +165,50 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
     end)
   end
 
-  defp expired_hour_delete_tasks(%Volume{} = volume, camera_path, cutoff) do
+  defp expired_hour_delete_tasks(%Volume{} = volume, camera_path, cutoff, event_archive_policy) do
     if dir?(camera_path) do
       camera_path
       |> safe_ls()
-      |> Enum.flat_map(&expired_year_hour_tasks(volume, camera_path, &1, cutoff))
+      |> Enum.map(&expired_year_hour_tasks(volume, camera_path, &1, cutoff, event_archive_policy))
+      |> merge_task_accumulators()
     else
-      []
+      {[], 0}
     end
   end
 
-  defp expired_year_hour_tasks(volume, camera_path, year_name, cutoff) do
+  defp expired_year_hour_tasks(volume, camera_path, year_name, cutoff, event_archive_policy) do
     with {:ok, year} <- parse_fixed_int(year_name, 4),
          true <- year <= cutoff.year,
          year_path = Path.join(camera_path, year_name),
          true <- dir?(year_path) do
       year_path
       |> safe_ls()
-      |> Enum.flat_map(&expired_month_hour_tasks(volume, year_path, year_name, year, &1, cutoff))
+      |> Enum.map(
+        &expired_month_hour_tasks(
+          volume,
+          year_path,
+          year_name,
+          year,
+          &1,
+          cutoff,
+          event_archive_policy
+        )
+      )
+      |> merge_task_accumulators()
     else
-      _other -> []
+      _other -> {[], 0}
     end
   end
 
-  defp expired_month_hour_tasks(volume, year_path, year_name, year, month_name, cutoff) do
+  defp expired_month_hour_tasks(
+         volume,
+         year_path,
+         year_name,
+         year,
+         month_name,
+         cutoff,
+         event_archive_policy
+       ) do
     with {:ok, month} <- parse_fixed_int(month_name, 2),
          true <- month >= 1 and month <= 12,
          true <- date_prefix_expired_or_boundary?(year, month, cutoff),
@@ -164,7 +216,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
          true <- dir?(month_path) do
       month_path
       |> safe_ls()
-      |> Enum.flat_map(
+      |> Enum.map(
         &expired_day_hour_tasks(
           volume,
           month_path,
@@ -173,11 +225,13 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
           year,
           month,
           &1,
-          cutoff
+          cutoff,
+          event_archive_policy
         )
       )
+      |> merge_task_accumulators()
     else
-      _other -> []
+      _other -> {[], 0}
     end
   end
 
@@ -189,7 +243,8 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
          year,
          month,
          day_name,
-         cutoff
+         cutoff,
+         event_archive_policy
        ) do
     with {:ok, day} <- parse_fixed_int(day_name, 2),
          {:ok, _date} <- Date.new(year, month, day),
@@ -198,7 +253,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
          true <- dir?(day_path) do
       day_path
       |> safe_ls()
-      |> Enum.flat_map(
+      |> Enum.map(
         &expired_hour_task(
           volume,
           day_path,
@@ -209,11 +264,13 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
           month,
           day,
           &1,
-          cutoff
+          cutoff,
+          event_archive_policy
         )
       )
+      |> merge_task_accumulators()
     else
-      _other -> []
+      _other -> {[], 0}
     end
   end
 
@@ -227,27 +284,44 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
          month,
          day,
          hour_name,
-         cutoff
+         cutoff,
+         event_archive_policy
        ) do
     with {:ok, hour} <- parse_fixed_int(hour_name, 2),
          true <- hour >= 0 and hour <= 23,
          true <- hour_fully_expired?(year, month, day, hour, cutoff),
          hour_path = Path.join(day_path, hour_name),
          true <- dir?(hour_path) do
-      [
-        %{
-          type: :dir,
-          path: hour_path,
-          bytes: :unknown,
-          metric: :hour_dir,
-          source: :startup_expired_hour_scan,
-          io_volume_key: volume_key(volume),
-          hour_key: Enum.join([year_name, month_name, day_name, hour_name], "/")
-        }
-      ]
+      hour_key = Enum.join([year_name, month_name, day_name, hour_name], "/")
+
+      if event_archive_hour_protected?(event_archive_policy, hour_key) do
+        {[], 1}
+      else
+        {[
+           %{
+             type: :dir,
+             path: hour_path,
+             bytes: :unknown,
+             metric: :hour_dir,
+             source: :startup_expired_hour_scan,
+             io_volume_key: volume_key(volume),
+             hour_key: hour_key
+           }
+         ], 0}
+      end
     else
-      _other -> []
+      _other -> {[], 0}
     end
+  end
+
+  defp merge_task_accumulators(accumulators) do
+    {tasks, protected_count} =
+      Enum.reduce(accumulators, {[], 0}, fn {tasks, protected_count},
+                                            {all_tasks, all_protected} ->
+        {Enum.reverse(tasks, all_tasks), protected_count + all_protected}
+      end)
+
+    {Enum.reverse(tasks), protected_count}
   end
 
   defp date_prefix_expired_or_boundary?(year, month, cutoff) do
@@ -303,6 +377,129 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
   end
 
   defp valid_retention_days?(days), do: is_number(days) and days >= 0
+
+  defp event_archive_policy(%Camera{event_archive_retention_enabled: true} = camera, cutoff_ms) do
+    case LicenseGuard.require_feature(@event_archive_retention_feature) do
+      :ok ->
+        max_age_ms = retention_duration_ms(camera.event_archive_max_age)
+        max_duration_ms = retention_duration_ms(camera.event_archive_max_duration)
+
+        from_ms =
+          case max_age_ms do
+            value when is_integer(value) and value >= 0 -> max(cutoff_ms - value, 0)
+            _other -> 0
+          end
+
+        protected_hour_keys =
+          camera.name
+          |> event_archive_ranges(from_ms, cutoff_ms)
+          |> event_archive_apply_duration_budget(max_duration_ms)
+          |> event_archive_protected_hour_keys(from_ms, cutoff_ms)
+
+        %{protected_hour_keys: protected_hour_keys}
+
+      {:error, _reason} ->
+        %{protected_hour_keys: MapSet.new()}
+    end
+  end
+
+  defp event_archive_policy(_camera, _cutoff_ms), do: %{protected_hour_keys: MapSet.new()}
+
+  defp event_archive_ranges(camera_name, from_ms, cutoff_ms) do
+    read_from_ms = max(from_ms - @event_archive_padding_ms, 0)
+    read_to_ms = cutoff_ms + @event_archive_padding_ms
+
+    camera_name
+    |> MotionEventRangeStore.ranges(read_from_ms, read_to_ms)
+    |> Enum.map(fn range ->
+      %{
+        from_ms: max(Map.get(range, :from_ms, 0) - @event_archive_padding_ms, from_ms),
+        to_ms: min(Map.get(range, :to_ms, 0) + @event_archive_padding_ms, cutoff_ms)
+      }
+    end)
+    |> Enum.filter(&(&1.to_ms > &1.from_ms))
+  end
+
+  defp event_archive_apply_duration_budget(ranges, max_duration_ms)
+       when is_integer(max_duration_ms) and max_duration_ms >= 0 do
+    ranges
+    |> Enum.sort_by(& &1.to_ms, :desc)
+    |> Enum.reduce({[], 0}, fn range, {kept, used_ms} ->
+      duration_ms = max(range.to_ms - range.from_ms, 0)
+
+      cond do
+        duration_ms <= 0 -> {kept, used_ms}
+        used_ms >= max_duration_ms -> {kept, used_ms}
+        used_ms + duration_ms > max_duration_ms -> {kept, used_ms}
+        true -> {[range | kept], used_ms + duration_ms}
+      end
+    end)
+    |> elem(0)
+  end
+
+  defp event_archive_apply_duration_budget(ranges, _max_duration_ms), do: ranges
+
+  defp event_archive_protected_hour_keys(ranges, from_ms, cutoff_ms) do
+    ranges
+    |> Enum.flat_map(&event_archive_hour_keys_for_range(&1, from_ms, cutoff_ms))
+    |> MapSet.new()
+  end
+
+  defp event_archive_hour_keys_for_range(
+         %{from_ms: range_from_ms, to_ms: range_to_ms},
+         from_ms,
+         cutoff_ms
+       ) do
+    left_ms = max(range_from_ms, from_ms)
+    right_ms = min(range_to_ms, cutoff_ms)
+
+    if right_ms <= left_ms do
+      []
+    else
+      first_hour_ms = div(left_ms, @hour_ms) * @hour_ms
+      last_hour_ms = div(max(right_ms - 1, left_ms), @hour_ms) * @hour_ms
+
+      first_hour_ms
+      |> Stream.iterate(&(&1 + @hour_ms))
+      |> Enum.take_while(&(&1 <= last_hour_ms))
+      |> Enum.map(&hour_key_from_unix_ms/1)
+    end
+  end
+
+  defp hour_key_from_unix_ms(unix_ms) do
+    case DateTime.from_unix(unix_ms, :millisecond) do
+      {:ok, datetime} ->
+        [
+          pad_int(datetime.year, 4),
+          pad_int(datetime.month, 2),
+          pad_int(datetime.day, 2),
+          pad_int(datetime.hour, 2)
+        ]
+        |> Enum.join("/")
+
+      _error ->
+        nil
+    end
+  end
+
+  defp event_archive_hour_protected?(%{protected_hour_keys: protected_hour_keys}, hour_key) do
+    MapSet.member?(protected_hour_keys, hour_key)
+  end
+
+  defp event_archive_hour_protected?(_policy, _hour_key), do: false
+
+  defp retention_duration_ms(value) do
+    case RetentionDuration.to_days(value) do
+      days when is_number(days) and days >= 0 -> trunc(days * @day_ms)
+      _other -> nil
+    end
+  end
+
+  defp pad_int(value, size) do
+    value
+    |> Integer.to_string()
+    |> String.pad_leading(size, "0")
+  end
 
   defp parse_fixed_int(value, size) when is_binary(value) and byte_size(value) == size do
     case Integer.parse(value) do
@@ -372,7 +569,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
 
   defp log_report(%{enabled: true} = report) do
     Logger.info(
-      "retention startup expired hour scan finished volumes=#{report.volumes} cameras=#{report.cameras} camera_volumes=#{report.cameraVolumes} expired_hour_dirs=#{report.expiredHourDirs} queued_dirs=#{report.queuedDirs} enqueue_failures=#{report.enqueueFailures} elapsed_ms=#{report.elapsedMs}"
+      "retention startup expired hour scan finished volumes=#{report.volumes} cameras=#{report.cameras} camera_volumes=#{report.cameraVolumes} expired_hour_dirs=#{report.expiredHourDirs} protected_hour_dirs=#{report.protectedHourDirs} queued_dirs=#{report.queuedDirs} enqueue_failures=#{report.enqueueFailures} elapsed_ms=#{report.elapsedMs}"
     )
 
     EventLogStore.append(:info, "Retention startup expired hour scan finished", %{
