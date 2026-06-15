@@ -24,6 +24,10 @@ DENIED_SUFFIXES = {
     ".dylib",
 }
 
+IGNORED_RELEASE_METADATA_PATHS = {
+    "releases/COOKIE",
+}
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -85,6 +89,19 @@ def changed_paths(from_root: Path, to_root: Path) -> list[str]:
     return sorted(changed)
 
 
+def ignored_release_metadata_path(rel: str) -> bool:
+    if rel in IGNORED_RELEASE_METADATA_PATHS:
+        return True
+
+    parts = Path(rel).parts
+    return (
+        len(parts) == 4
+        and parts[0] == "lib"
+        and parts[2] == "priv"
+        and parts[3] == "server-version.json"
+    )
+
+
 def validate_changed_path(rel: str, allowed_modules: set[str]) -> str:
     path = Path(rel)
     parts = set(path.parts)
@@ -118,6 +135,9 @@ def main() -> int:
     beam_files = []
 
     for rel in changed:
+        if ignored_release_metadata_path(rel):
+            continue
+
         module = validate_changed_path(rel, allowed_modules)
         src = args.to_release / rel
         dst = beams_dir / beam_filename(module)
