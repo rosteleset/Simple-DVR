@@ -5,9 +5,16 @@ defmodule SesameDvr.Failover.BackupCleanupTest do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Camera.Failover
+  alias SesameDvr.Config.Storage
+  alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Store
   alias SesameDvr.Failover.BackupCleanup
   alias SesameDvr.Failover.EventStore
+  alias SesameDvr.Retention.IndexMutationQueue
+  alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.CameraIndex
+  alias SesameDvr.Storage.CameraIndexMaterializer
+  alias SesameDvr.Storage.HourIndex
 
   @first_unix DateTime.to_unix(~U[2024-02-28 10:00:00Z])
   @second_unix @first_unix + 4
@@ -203,6 +210,115 @@ defmodule SesameDvr.Failover.BackupCleanupTest do
     refute File.exists?(stale_path)
     assert File.exists?(preroll_path)
     assert File.exists?(active_path)
+  end
+
+  test "trims volume-specific hour index for standby hot-buffer cleanup", %{
+    camera: camera,
+    config: config
+  } do
+    volume = %Volume{id: "archive-a", root: Path.join(config.dvr_root, "archive-a")}
+    storage = %Storage{mode: "multi_volume", volumes: [volume]}
+    config = %{config | storage: storage}
+    segments_root = ArchiveStorage.segments_root(volume)
+    hour_key = "2024/02/28/10"
+    hour_path = Path.join([segments_root, camera.name, hour_key])
+    writer_id = HourIndex.writer_id_for_volume(volume)
+
+    camera = %{
+      camera
+      | failover: %{
+          camera.failover
+          | hot_buffer_enabled: true,
+            hot_buffer_duration_sec: 6
+        }
+    }
+
+    stale_path = write_fmp4(segments_root, camera.name, relative(@first_unix), 100)
+    active_path = write_fmp4(segments_root, camera.name, relative(@third_unix), 300)
+
+    {:ok, _index} =
+      HourIndex.upsert_segment(
+        camera.name,
+        hour_key,
+        hour_path,
+        %{filename: "#{@first_unix * 1_000}.fmp4", unix: @first_unix, size: 100},
+        hour_index_writer_id: writer_id
+      )
+
+    {:ok, _index} =
+      HourIndex.upsert_segment(
+        camera.name,
+        hour_key,
+        hour_path,
+        %{filename: "#{@third_unix * 1_000}.fmp4", unix: @third_unix, size: 300},
+        hour_index_writer_id: writer_id
+      )
+
+    assert {:ok, before_index} =
+             HourIndex.load(hour_path,
+               load_writer_only: true,
+               hour_index_writer_id: writer_id,
+               validate_loaded_segments: false
+             )
+
+    assert Enum.map(before_index.segments, & &1.filename) == [
+             "#{@first_unix * 1_000}.fmp4",
+             "#{@third_unix * 1_000}.fmp4"
+           ]
+
+    before_hour_update = %{
+      camera: camera.name,
+      hour_key: hour_key,
+      hour_path: hour_path,
+      hour_index: Map.take(before_index, [:generation, :folder_fingerprint, :summary])
+    }
+
+    assert {:ok, _camera_indexes} = CameraIndex.upsert_hours(volume, [before_hour_update])
+
+    assert {:ok, %{hours: before_hours}} =
+             CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
+
+    assert [%{summary: %{count: 2}}] = Map.fetch!(before_hours, hour_key)
+
+    assert :ok = IndexMutationQueue.flush(timeout: 5_000)
+    assert :ok = CameraIndexMaterializer.flush(timeout: 5_000)
+    before_queue_stats = IndexMutationQueue.stats()
+
+    assert {:ok, summary} =
+             BackupCleanup.run_once(camera,
+               config: config,
+               now_unix: @third_unix + 5,
+               event_state: %{}
+             )
+
+    assert summary.deletedSegments == 1
+    assert summary.deleteReasons == %{hot_buffer_age: 1}
+    refute File.exists?(stale_path)
+    assert File.exists?(active_path)
+
+    assert {:ok, after_index} =
+             HourIndex.load(hour_path,
+               load_writer_only: true,
+               hour_index_writer_id: writer_id,
+               validate_loaded_segments: false
+             )
+
+    assert Enum.map(after_index.segments, & &1.filename) == ["#{@third_unix * 1_000}.fmp4"]
+
+    assert :ok = IndexMutationQueue.flush(timeout: 5_000)
+    after_queue_stats = IndexMutationQueue.stats()
+
+    assert after_queue_stats.upsertedHours - before_queue_stats.upsertedHours == 1
+
+    assert after_queue_stats.cameraMaterializerEnqueues -
+             before_queue_stats.cameraMaterializerEnqueues == 1
+
+    assert :ok = CameraIndexMaterializer.flush(timeout: 5_000)
+
+    assert {:ok, %{hours: after_hours}} =
+             CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
+
+    assert [%{summary: %{count: 1}}] = Map.fetch!(after_hours, hour_key)
   end
 
   test "enforces separate hot-buffer byte quota", %{

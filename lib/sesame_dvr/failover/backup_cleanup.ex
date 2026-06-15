@@ -12,7 +12,7 @@ defmodule SesameDvr.Failover.BackupCleanup do
   alias SesameDvr.EventLogStore
   alias SesameDvr.Failover.EventStore
   alias SesameDvr.Failover.Log
-  alias SesameDvr.Storage.ArchiveIndexWriter
+  alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.RawFileIO
@@ -501,6 +501,8 @@ defmodule SesameDvr.Failover.BackupCleanup do
 
       {:error, :enoent} ->
         result
+        |> Map.update!(:deleted_segment_paths, &MapSet.put(&1, entry.full_path))
+        |> update_hour_index(camera_name, entry)
 
       {:error, reason} ->
         Map.update!(result, :errors, &[{entry.relative, reason} | &1])
@@ -509,9 +511,11 @@ defmodule SesameDvr.Failover.BackupCleanup do
 
   defp update_hour_index(result, camera_name, entry) do
     hour_path = ArchiveStorage.hour_path(entry.volume, camera_name, entry.hour_key)
+    hour_index_writer_id = HourIndex.writer_id_for_volume(entry.volume)
 
     case HourIndex.delete_segments(camera_name, entry.hour_key, hour_path, [entry.filename],
-           compression_level: 0
+           compression_level: 0,
+           hour_index_writer_id: hour_index_writer_id
          ) do
       {:ok, index} ->
         update = %{
@@ -538,10 +542,13 @@ defmodule SesameDvr.Failover.BackupCleanup do
       [{volume, _update} | _rest] = updates_with_volume
       updates = Enum.map(updates_with_volume, fn {_volume, update} -> update end)
 
-      case ArchiveIndexWriter.apply_retention_changes(volume, %{}, updates,
-             clear_reader_cache: true,
-             compression_level: 0
-           ) do
+      case IndexMutationQueue.enqueue([
+             %{
+               volume: volume,
+               deletes_by_camera: %{},
+               upserts: updates
+             }
+           ]) do
         :ok ->
           :ok
 
