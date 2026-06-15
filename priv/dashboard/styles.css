@@ -880,10 +880,11 @@ tr:last-child td {
 
 .segment-lifecycle-graph {
   display: grid;
-  grid-template-columns: repeat(4, minmax(210px, 1fr));
-  gap: 12px;
-  align-items: stretch;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
   min-width: 0;
+  max-width: 1080px;
 }
 
 .segment-lifecycle-card {
@@ -946,20 +947,102 @@ tr:last-child td {
   overflow-wrap: anywhere;
 }
 
+.segment-lifecycle-stage {
+  min-width: 0;
+}
+
+.segment-lifecycle-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(260px, 0.9fr);
+  gap: 12px;
+  align-items: start;
+  min-width: 0;
+}
+
+.segment-lifecycle-split-main,
+.segment-lifecycle-branches,
+.segment-lifecycle-branch {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.segment-lifecycle-branches {
+  border-left: 2px solid #ead7b3;
+  padding-left: 12px;
+}
+
 .segment-lifecycle-edge {
+  position: relative;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   min-width: 0;
-  min-height: 38px;
+  min-height: 44px;
+  color: #8b6120;
+  padding: 4px 8px 4px 44px;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.segment-lifecycle-edge::before {
+  position: absolute;
+  top: -6px;
+  bottom: -6px;
+  left: 20px;
+  width: 2px;
+  border-radius: 999px;
+  background: #d6aa56;
+  content: "";
+}
+
+.segment-lifecycle-edge::after {
+  position: absolute;
+  bottom: 1px;
+  left: 14px;
+  color: #b67400;
+  content: "↓";
+  font-size: 18px;
+  line-height: 1;
+}
+
+.segment-lifecycle-edge.is-branch {
+  min-height: 34px;
+  padding-left: 36px;
+}
+
+.segment-lifecycle-edge.is-branch::before {
+  left: 16px;
+  background: #ead7b3;
+}
+
+.segment-lifecycle-edge.is-branch::after {
+  left: 10px;
+  content: "↘";
+  font-size: 16px;
+}
+
+.segment-lifecycle-edge-label {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
   border: 1px solid #ead7b3;
   border-radius: 8px;
   background: var(--gold-soft);
-  color: #8b6120;
   padding: 6px 8px;
-  font-size: 12px;
-  font-weight: 800;
-  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.segment-lifecycle-edge-label strong,
+.segment-lifecycle-edge-label small {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.segment-lifecycle-edge-label small {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 750;
 }
 
 .segment-trace-registry {
@@ -1061,19 +1144,118 @@ tr:last-child td {
   overflow-wrap: anywhere;
 }
 
+.segment-trace-pipeline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+}
+
+.segment-trace-stage {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  padding: 8px;
+}
+
+.segment-trace-stage.is-failed {
+  border-color: #efb4a5;
+  background: #fff6f3;
+}
+
+.segment-trace-stage-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.segment-trace-stage-head strong {
+  font-size: 13px;
+}
+
+.segment-trace-stage-head span {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.segment-trace-stage-events {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.segment-trace-stage-events li {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.35fr) minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+
+.segment-trace-stage-events li strong,
+.segment-trace-stage-events li span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.segment-trace-stage-events li span {
+  color: var(--muted);
+}
+
+.segment-trace-edge {
+  position: relative;
+  min-height: 24px;
+  padding-left: 28px;
+  color: #8b6120;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.segment-trace-edge::before {
+  position: absolute;
+  top: -4px;
+  bottom: -2px;
+  left: 12px;
+  width: 2px;
+  border-radius: 999px;
+  background: #ead7b3;
+  content: "";
+}
+
+.segment-trace-edge::after {
+  position: absolute;
+  bottom: 0;
+  left: 7px;
+  content: "↓";
+  font-size: 14px;
+  line-height: 1;
+}
+
 @media (max-width: 1240px) {
   .retention-diagnostics-grid {
     grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   }
-
-  .segment-lifecycle-graph {
-    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-  }
 }
 
 @media (max-width: 720px) {
-  .segment-lifecycle-graph {
+  .segment-lifecycle-split,
+  .segment-trace-stage-events li {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .segment-lifecycle-branches {
+    border-left: 0;
+    padding-left: 0;
   }
 }
 
