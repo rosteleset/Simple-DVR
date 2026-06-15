@@ -20,6 +20,11 @@ REQUIRE_DIGEST_LOCK_PATH="${REQUIRE_DIGEST_LOCK_PATH:-}"
 SSH_CONFIG="${SSH_CONFIG:-}"
 ARTIFACT_SIGNING_KEY="${SESAME_DVR_ARTIFACT_SIGNING_KEY:-}"
 ARTIFACT_SIGNING_PUBLIC_KEY="${SESAME_DVR_ARTIFACT_SIGNING_PUBLIC_KEY:-}"
+BEAM_HOT_PATCH=0
+BEAM_HOT_PATCH_ID=""
+BEAM_HOT_PATCH_FROM_BUILD_ID=""
+BEAM_HOT_PATCH_ALLOW_MODULES=()
+BEAM_HOT_PATCH_QUIESCE=()
 JOB_ROOT="${JOB_ROOT:-"$ROOT_DIR/_build/private-builder-jobs"}"
 LOCK_DIR="${LOCK_DIR:-}"
 SKIP_BUILDER_PREPARE=0
@@ -72,6 +77,15 @@ Options:
   --artifact-signing-key PATH  Remote absolute path to release-signing private key.
   --artifact-signing-public-key PATH
                                Remote absolute path to matching public key PEM.
+  --beam-hot-patch             Also publish a signed BEAM hot patch from the
+                               currently published full release to the new full release.
+  --beam-hot-patch-id ID       Patch id. Default: <fromBuildId>-to-<toBuildId>.
+  --beam-hot-patch-from-build-id BUILD_ID
+                               Previous build id to patch from. Default: published build.
+  --beam-hot-patch-allow-module MODULE
+                               Allowlisted BEAM module. Can be repeated.
+  --beam-hot-patch-quiesce NAME
+                               Runtime subsystem to quiesce before load. Can be repeated.
   --job-root PATH              Local job log/summary root. Default: $JOB_ROOT
   --lock-dir PATH              Local lock directory. Default: ${LOCK_DIR:-$JOB_ROOT/.lock}
   --skip-builder-prepare       Do not warm/pull builder images before build.
@@ -160,6 +174,26 @@ while [[ $# -gt 0 ]]; do
       ;;
     --artifact-signing-public-key)
       ARTIFACT_SIGNING_PUBLIC_KEY="${2:?}"
+      shift 2
+      ;;
+    --beam-hot-patch)
+      BEAM_HOT_PATCH=1
+      shift
+      ;;
+    --beam-hot-patch-id)
+      BEAM_HOT_PATCH_ID="${2:?}"
+      shift 2
+      ;;
+    --beam-hot-patch-from-build-id)
+      BEAM_HOT_PATCH_FROM_BUILD_ID="${2:?}"
+      shift 2
+      ;;
+    --beam-hot-patch-allow-module)
+      BEAM_HOT_PATCH_ALLOW_MODULES+=("${2:?}")
+      shift 2
+      ;;
+    --beam-hot-patch-quiesce)
+      BEAM_HOT_PATCH_QUIESCE+=("${2:?}")
       shift 2
       ;;
     --job-root)
@@ -670,6 +704,21 @@ fi
 if [[ -n "$ARTIFACT_SIGNING_PUBLIC_KEY" ]]; then
   publish_args+=(--artifact-signing-public-key "$ARTIFACT_SIGNING_PUBLIC_KEY")
 fi
+if [[ "$BEAM_HOT_PATCH" == "1" ]]; then
+  publish_args+=(--beam-hot-patch)
+fi
+if [[ -n "$BEAM_HOT_PATCH_ID" ]]; then
+  publish_args+=(--beam-hot-patch-id "$BEAM_HOT_PATCH_ID")
+fi
+if [[ -n "$BEAM_HOT_PATCH_FROM_BUILD_ID" ]]; then
+  publish_args+=(--beam-hot-patch-from-build-id "$BEAM_HOT_PATCH_FROM_BUILD_ID")
+fi
+for module in "${BEAM_HOT_PATCH_ALLOW_MODULES[@]}"; do
+  publish_args+=(--beam-hot-patch-allow-module "$module")
+done
+for subsystem in "${BEAM_HOT_PATCH_QUIESCE[@]}"; do
+  publish_args+=(--beam-hot-patch-quiesce "$subsystem")
+done
 
 echo "Starting ISDN matrix publisher"
 ANCHOR_REQUIRED="$ANCHOR_REQUIRED" "$ROOT_DIR/scripts/publish-protected-artifact-matrix-on-isdn.sh" "${publish_args[@]}"

@@ -790,6 +790,11 @@ systemctl is-active irqbalance
      `manifestBytes`/`manifestSha256`, проверяет detached signature при
      `signatureRequired=true`, затем stages `.beam` файлы локально и повторно
      проверяет bytes/SHA каждого файла перед `load_binary`.
+  6. License publisher (`publish-protected-artifact-matrix*` и
+     `run-protected-artifact-builder-job.sh`) умеет по явному
+     `--beam-hot-patch` собрать patch между предыдущим опубликованным full
+     release и новым full release, подписать `manifest.json` и дописать
+     `hotPatches[]` в protected index.
 - Update/UI flow:
   1. `UpdateChecker` показывает два разных действия:
      `Обновить без перезапуска` для compatible `beam_hot_patch` и
@@ -823,9 +828,11 @@ systemctl is-active irqbalance
   6. [x] Добавить builder job для генерации patch из `fromBuildId -> toBuildId`
      с strict file-diff validation.
   7. [x] Расширить protected artifact index и updater selection logic.
-  8. [ ] Production canary: один BEAM-only materializer change, проверить, что
+  8. [x] Подключить генерацию/подпись/publish hot patch в license matrix
+     publisher как optional step после full release build.
+  9. [ ] Production canary: один BEAM-only materializer change, проверить, что
      ingest threads не останавливались, build status обновился, backlog догнал.
-  9. [ ] После canary расширять allowlist только по одному классу модулей за
+  10. [ ] После canary расширять allowlist только по одному классу модулей за
      раз; не добавлять modules со state migration без отдельного protocol.
 
 План H.265/HEVC WebRTC:

@@ -107,6 +107,33 @@ Full release selection продолжает работать через `artifac
 `releaseSigningPublicKeyUrl`, после чего manifest проверяется тем же
 release-signing ключом, что и full protected package.
 
+## License publish
+
+Обычный full release publish не меняется. Hot patch публикуется только если
+оператор явно передал `--beam-hot-patch` в matrix publisher или builder job.
+Publisher берёт предыдущий опубликованный `tar.gz` artifact из текущего
+`protected/index.json` для того же `profile`/`updateChannel`, сравнивает его с
+новым release artifact, вызывает `scripts/build-beam-hot-patch.py`, подписывает
+`manifest.json` тем же `--artifact-signing-key` и добавляет запись в
+`hotPatches[]`.
+
+Пример:
+
+```bash
+scripts/run-protected-artifact-builder-job.sh \
+  --commit HEAD \
+  --artifact-signing-key /var/lib/sesame-dvr-artifact-signing/release-signing.pem \
+  --artifact-signing-public-key /var/lib/sesame-dvr-artifact-signing/release-signing-public.pem \
+  --beam-hot-patch \
+  --beam-hot-patch-allow-module SesameDvr.Storage.CameraIndexMaterializer \
+  --beam-hot-patch-quiesce camera_index_materializer
+```
+
+Если нужно зафиксировать источник, можно передать
+`--beam-hot-patch-from-build-id <buildId>`. Если build diff содержит что-либо,
+кроме allowlisted `.beam`, publish падает и full `protected/index.json` не
+обновляется.
+
 ## Runtime flow
 
 1. `plan` читает manifest или берёт compatible patch из `UpdateChecker`;

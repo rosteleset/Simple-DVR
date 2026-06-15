@@ -17,6 +17,11 @@ REMOTE_ROOT="${REMOTE_ROOT:-/var/www/sesame-dvr-artifacts}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://license.sesameware.com/sesame-dvr-artifacts}"
 ARTIFACT_SIGNING_KEY="${SESAME_DVR_ARTIFACT_SIGNING_KEY:-}"
 ARTIFACT_SIGNING_PUBLIC_KEY="${SESAME_DVR_ARTIFACT_SIGNING_PUBLIC_KEY:-}"
+BEAM_HOT_PATCH=0
+BEAM_HOT_PATCH_ID=""
+BEAM_HOT_PATCH_FROM_BUILD_ID=""
+BEAM_HOT_PATCH_ALLOW_MODULES=()
+BEAM_HOT_PATCH_QUIESCE=()
 SKIP_BUILD=0
 SKIP_UPLOAD=0
 KEEP_STAGE=0
@@ -56,6 +61,18 @@ Options:
   --artifact-signing-public-key PATH
                             Optional public key PEM published next to signed packages.
                             If omitted with --artifact-signing-key, it is derived.
+  --beam-hot-patch          Also publish a BEAM hot patch from the currently
+                            published full release to the new full release.
+                            Requires --artifact-signing-key and at least one
+                            --beam-hot-patch-allow-module.
+  --beam-hot-patch-id ID    Patch id. Default: <fromBuildId>-to-<toBuildId>.
+  --beam-hot-patch-from-build-id BUILD_ID
+                            Previous build id to patch from. Default: the
+                            currently published build for the same profile.
+  --beam-hot-patch-allow-module MODULE
+                            Allowlisted BEAM module. Can be repeated.
+  --beam-hot-patch-quiesce NAME
+                            Runtime subsystem to quiesce before load. Can be repeated.
   --skip-build              Publish latest already-built matching artifacts.
   --skip-upload             Build and stage locally, but do not upload.
   --stage-dir PATH          Use this local staging directory instead of mktemp.
@@ -125,6 +142,26 @@ while [[ $# -gt 0 ]]; do
       ;;
     --artifact-signing-public-key)
       ARTIFACT_SIGNING_PUBLIC_KEY="${2:?}"
+      shift 2
+      ;;
+    --beam-hot-patch)
+      BEAM_HOT_PATCH=1
+      shift
+      ;;
+    --beam-hot-patch-id)
+      BEAM_HOT_PATCH_ID="${2:?}"
+      shift 2
+      ;;
+    --beam-hot-patch-from-build-id)
+      BEAM_HOT_PATCH_FROM_BUILD_ID="${2:?}"
+      shift 2
+      ;;
+    --beam-hot-patch-allow-module)
+      BEAM_HOT_PATCH_ALLOW_MODULES+=("${2:?}")
+      shift 2
+      ;;
+    --beam-hot-patch-quiesce)
+      BEAM_HOT_PATCH_QUIESCE+=("${2:?}")
       shift 2
       ;;
     --skip-build)
@@ -208,6 +245,16 @@ if [[ -n "$ARTIFACT_SIGNING_PUBLIC_KEY" ]]; then
   ARTIFACT_SIGNING_PUBLIC_KEY="$(cd "$(dirname "$ARTIFACT_SIGNING_PUBLIC_KEY")" && pwd)/$(basename "$ARTIFACT_SIGNING_PUBLIC_KEY")"
   [[ -f "$ARTIFACT_SIGNING_PUBLIC_KEY" ]] || { echo "artifact signing public key not found: $ARTIFACT_SIGNING_PUBLIC_KEY" >&2; exit 2; }
 fi
+if [[ "$BEAM_HOT_PATCH" == "1" ]]; then
+  if [[ -z "$ARTIFACT_SIGNING_KEY" ]]; then
+    echo "--beam-hot-patch requires --artifact-signing-key" >&2
+    exit 2
+  fi
+  if [[ "${#BEAM_HOT_PATCH_ALLOW_MODULES[@]}" -eq 0 ]]; then
+    echo "--beam-hot-patch requires at least one --beam-hot-patch-allow-module" >&2
+    exit 2
+  fi
+fi
 mkdir -p "$ARTIFACTS_ROOT"
 
 if [[ -n "$REQUESTED_STAGE_DIR" ]]; then
@@ -218,6 +265,11 @@ else
   STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sesame-dvr-protected-public.XXXXXX")"
 fi
 INDEX_ITEMS="$STAGE_DIR/.index-items.jsonl"
+HOT_PATCH_ITEMS="$STAGE_DIR/.hot-patch-items.jsonl"
+HOT_PATCH_ALLOW_MODULES_FILE="$STAGE_DIR/.beam-hot-patch-allow-modules.txt"
+HOT_PATCH_QUIESCE_FILE="$STAGE_DIR/.beam-hot-patch-quiesce.txt"
+printf '%s\n' "${BEAM_HOT_PATCH_ALLOW_MODULES[@]}" > "$HOT_PATCH_ALLOW_MODULES_FILE"
+printf '%s\n' "${BEAM_HOT_PATCH_QUIESCE[@]}" > "$HOT_PATCH_QUIESCE_FILE"
 BUILT_DIRS=()
 
 cleanup() {
@@ -340,7 +392,13 @@ stage_artifact() {
     "$ROOT_DIR" \
     "$ARTIFACT_SIGNING_KEY" \
     "$ARTIFACT_SIGNING_PUBLIC_KEY" \
-    "$UPDATE_CHANNEL" <<'PY'
+    "$UPDATE_CHANNEL" \
+    "$BEAM_HOT_PATCH" \
+    "$BEAM_HOT_PATCH_ID" \
+    "$BEAM_HOT_PATCH_FROM_BUILD_ID" \
+    "$HOT_PATCH_ITEMS" \
+    "$HOT_PATCH_ALLOW_MODULES_FILE" \
+    "$HOT_PATCH_QUIESCE_FILE" <<'PY'
 import copy
 import hashlib
 import json
@@ -348,15 +406,47 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+from urllib.error import URLError
+from urllib.request import urlopen
 
-artifact_dir, stage_dir, index_items, profile, os_id, version_id, arch, public_base_url, root_dir, signing_key_arg, signing_public_key_arg, update_channel = sys.argv[1:13]
+(
+    artifact_dir,
+    stage_dir,
+    index_items,
+    profile,
+    os_id,
+    version_id,
+    arch,
+    public_base_url,
+    root_dir,
+    signing_key_arg,
+    signing_public_key_arg,
+    update_channel,
+    beam_hot_patch,
+    beam_hot_patch_id,
+    beam_hot_patch_from_build_id,
+    hot_patch_items,
+    hot_patch_allow_modules_file,
+    hot_patch_quiesce_file,
+) = sys.argv[1:19]
 artifact_dir = Path(artifact_dir)
 stage_dir = Path(stage_dir)
 index_items = Path(index_items)
 root_dir = Path(root_dir)
 signing_key = Path(signing_key_arg) if signing_key_arg else None
 signing_public_key = Path(signing_public_key_arg) if signing_public_key_arg else None
+hot_patch_items = Path(hot_patch_items)
+hot_patch_allow_modules_file = Path(hot_patch_allow_modules_file)
+hot_patch_quiesce_file = Path(hot_patch_quiesce_file)
+beam_hot_patch_enabled = beam_hot_patch == "1"
+
+
+def read_lines(path):
+    if not path.is_file():
+        return []
+    return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 contract = json.loads((artifact_dir / "artifact.json").read_text())
 manifest = json.loads((artifact_dir / "manifest.json").read_text())
@@ -481,6 +571,203 @@ def write_release_public_key(directory):
         "bytes": key_path.stat().st_size,
         "required": True,
     }
+
+def read_existing_index():
+    try:
+        with urlopen(f"{public_base_url}/protected/index.json", timeout=10) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except (OSError, URLError, TimeoutError, json.JSONDecodeError):
+        return {}
+
+def normalized_update_channel(item):
+    if not isinstance(item, dict):
+        return "release"
+    return item.get("updateChannel") or "release"
+
+def existing_artifact_for_hot_patch():
+    if not beam_hot_patch_enabled:
+        return None
+
+    index = read_existing_index()
+    artifacts = index.get("artifacts") if isinstance(index, dict) else []
+    if not isinstance(artifacts, list):
+        artifacts = []
+
+    candidates = []
+    for item in artifacts:
+        if not isinstance(item, dict):
+            continue
+        if normalized_update_channel(item) != update_channel:
+            continue
+        if item.get("os") != os_id or item.get("arch") != arch or item.get("profile") != profile:
+            continue
+        if str(item.get("version")) != str(version_id):
+            continue
+        if beam_hot_patch_from_build_id and item.get("buildId") != beam_hot_patch_from_build_id:
+            continue
+        if item.get("buildId") == build_id:
+            continue
+        candidates.append(item)
+
+    if not candidates:
+        detail = f"fromBuildId={beam_hot_patch_from_build_id}" if beam_hot_patch_from_build_id else "currently published build"
+        fail(f"could not find hot patch source artifact for {profile} ({detail})")
+
+    return candidates[-1]
+
+def tar_gz_package_url(item):
+    packages = item.get("packages") if isinstance(item, dict) else []
+    if isinstance(packages, list):
+        for package in packages:
+            if isinstance(package, dict) and package.get("format") == "tar.gz" and package.get("packageUrl"):
+                return package["packageUrl"]
+    return item.get("packageUrl")
+
+def download_url(url, destination):
+    with urlopen(url, timeout=60) as response:
+        with destination.open("wb") as handle:
+            shutil.copyfileobj(response, handle)
+
+def extract_release_root(package_path, destination):
+    result = subprocess.run(
+        ["tar", "-xzf", str(package_path), "-C", str(destination)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        fail(f"failed to extract {package_path}: {(result.stderr or result.stdout).strip()}")
+
+    direct = destination / "sesame_dvr"
+    if (direct / "bin" / "sesame_dvr").is_file():
+        return direct
+
+    roots = sorted(destination.glob("**/bin/sesame_dvr"))
+    if not roots:
+        fail(f"could not find sesame_dvr release root in {package_path}")
+    return roots[0].parents[1]
+
+def publish_beam_hot_patch():
+    if not beam_hot_patch_enabled:
+        return None
+
+    allow_modules = read_lines(hot_patch_allow_modules_file)
+    quiesce = read_lines(hot_patch_quiesce_file)
+    if not allow_modules:
+        fail("--beam-hot-patch requires at least one allowlisted module")
+
+    previous = existing_artifact_for_hot_patch()
+    previous_build_id = previous.get("buildId")
+    previous_package_url = tar_gz_package_url(previous)
+    if not previous_package_url:
+        fail(f"hot patch source artifact has no tar.gz package URL: {previous_build_id}")
+
+    patch_id = safe_part(beam_hot_patch_id or f"{previous_build_id}-to-{build_id}")
+    patch_rel = f"{versioned_rel}/hot-patches/{patch_id}"
+    patch_url = f"{versioned_url}/hot-patches/{patch_id}"
+    patch_dir = stage_dir / patch_rel
+
+    if patch_dir.exists():
+        shutil.rmtree(patch_dir)
+    patch_dir.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="sesame-dvr-beam-hot-patch-") as temp_root:
+        temp_root = Path(temp_root)
+        previous_tar = temp_root / "from.tar.gz"
+        download_url(previous_package_url, previous_tar)
+        from_extract = temp_root / "from"
+        to_extract = temp_root / "to"
+        from_extract.mkdir()
+        to_extract.mkdir()
+        from_release = extract_release_root(previous_tar, from_extract)
+        to_release = extract_release_root(artifact_path, to_extract)
+
+        command = [
+            sys.executable,
+            str(root_dir / "scripts" / "build-beam-hot-patch.py"),
+            "--from-release",
+            str(from_release),
+            "--to-release",
+            str(to_release),
+            "--out-dir",
+            str(patch_dir),
+            "--patch-id",
+            patch_id,
+            "--from-build-id",
+            previous_build_id,
+            "--to-build-id",
+            build_id,
+            "--commit-sha",
+            source_commit,
+            "--update-channel",
+            update_channel,
+        ]
+        for module in allow_modules:
+            command.extend(["--allow-module", module])
+        for subsystem in quiesce:
+            command.extend(["--quiesce", subsystem])
+
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+        if result.returncode != 0:
+            fail("beam hot patch build failed: " + (result.stderr or result.stdout).strip())
+
+    manifest_path = patch_dir / "manifest.json"
+    if not manifest_path.is_file():
+        fail(f"beam hot patch manifest was not created: {manifest_path}")
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    beam_files = manifest.get("beamFiles") if isinstance(manifest.get("beamFiles"), list) else []
+    if not beam_files:
+        shutil.rmtree(patch_dir, ignore_errors=True)
+        print(f"warning: no changed BEAM files for hot patch {previous_build_id} -> {build_id}; skipping", file=sys.stderr)
+        return None
+
+    manifest_sha = sha256_file(manifest_path)
+    manifest_bytes = manifest_path.stat().st_size
+    manifest_signature = sign_package(manifest_path)
+    manifest_public_key = write_release_public_key(patch_dir)
+
+    entry = {
+        "artifactType": "beam_hot_patch",
+        "patchId": manifest.get("patchId") or patch_id,
+        "fromBuildId": manifest.get("fromBuildId") or previous_build_id,
+        "toBuildId": manifest.get("toBuildId") or build_id,
+        "os": os_id,
+        "version": version_id,
+        "arch": arch,
+        "profile": profile,
+        "updateChannel": update_channel,
+        "sourceCommit": source_commit,
+        "sourceCommitDate": source.get("commitDate"),
+        "manifestJsonUrl": f"{patch_url}/manifest.json",
+        "manifestSha256": manifest_sha,
+        "manifestBytes": int(manifest_bytes),
+        "registryPath": f"{patch_rel}/manifest.json",
+        "modules": [beam.get("module") for beam in beam_files if isinstance(beam, dict) and beam.get("module")],
+        "moduleAllowlist": manifest.get("moduleAllowlist") or allow_modules,
+        "requiresQuiesce": manifest.get("requiresQuiesce") or quiesce,
+        "createdAt": manifest.get("createdAt"),
+    }
+    if manifest_signature:
+        entry.update(
+            {
+                "manifestSignatureUrl": f"{patch_url}/{manifest_signature['path']}",
+                "manifestSignatureSha256": manifest_signature["sha256"],
+                "manifestSignatureBytes": int(manifest_signature["bytes"]),
+                "signatureRequired": True,
+                "signatureAlgorithm": manifest_signature.get("algorithm"),
+            }
+        )
+    if manifest_public_key:
+        entry.update(
+            {
+                "releaseSigningPublicKeyUrl": f"{patch_url}/{manifest_public_key['path']}",
+                "releaseSigningPublicKeySha256": manifest_public_key["sha256"],
+                "releaseSigningPublicKeyBytes": int(manifest_public_key["bytes"]),
+            }
+        )
+    return {key: value for key, value in entry.items() if value is not None}
 
 artifact_name = artifact.get("path")
 if not artifact_name:
@@ -826,6 +1113,11 @@ item = {
 
 with open(index_items, "a", encoding="utf-8") as handle:
     handle.write(json.dumps(item, ensure_ascii=False, sort_keys=True) + "\n")
+
+hot_patch_item = publish_beam_hot_patch()
+if hot_patch_item:
+    with open(hot_patch_items, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(hot_patch_item, ensure_ascii=False, sort_keys=True) + "\n")
 PY
 
   if [[ "$profile" == "ubuntu24-amd64" ]]; then
@@ -858,7 +1150,7 @@ finalize_index() {
     install -m 0755 "$ROOT_DIR/scripts/sesame-dvr-offline-install.sh" "$STAGE_DIR/sesame-dvr-offline-install.sh"
   fi
 
-  python3 - "$INDEX_ITEMS" "$STAGE_DIR/protected/index.json" "$PUBLIC_BASE_URL" "$STAGE_DIR/sesame-dvr-offline-install.sh" "$UPDATE_CHANNEL" <<'PY'
+  python3 - "$INDEX_ITEMS" "$HOT_PATCH_ITEMS" "$STAGE_DIR/protected/index.json" "$PUBLIC_BASE_URL" "$STAGE_DIR/sesame-dvr-offline-install.sh" "$UPDATE_CHANNEL" <<'PY'
 import datetime as dt
 import json
 import sys
@@ -866,16 +1158,33 @@ from pathlib import Path
 from urllib.request import urlopen
 from urllib.error import URLError
 
-items_path, out_path, public_base_url, offline_installer_path, update_channel = sys.argv[1:6]
+items_path, hot_patches_path, out_path, public_base_url, offline_installer_path, update_channel = sys.argv[1:7]
 items = []
 if Path(items_path).exists():
     with open(items_path, encoding="utf-8") as handle:
         items = [json.loads(line) for line in handle if line.strip()]
+hot_patches = []
+if Path(hot_patches_path).exists():
+    with open(hot_patches_path, encoding="utf-8") as handle:
+        hot_patches = [json.loads(line) for line in handle if line.strip()]
 
 def normalized_update_channel(item):
     return item.get("updateChannel") or "release"
 
 existing_items = []
+existing_hot_patches = []
+published_hot_patch_keys = {
+    (
+        normalized_update_channel(patch),
+        patch.get("os"),
+        str(patch.get("version")),
+        patch.get("arch"),
+        patch.get("profile"),
+        patch.get("fromBuildId"),
+    )
+    for patch in hot_patches
+    if isinstance(patch, dict)
+}
 try:
     with urlopen(f"{public_base_url}/protected/index.json", timeout=10) as response:
         existing_index = json.loads(response.read().decode("utf-8"))
@@ -905,11 +1214,29 @@ try:
             )
             if item_channel != update_channel and key not in published_keys:
                 existing_items.append(item)
+    raw_existing_hot_patches = existing_index.get("hotPatches") or existing_index.get("hot_patches") or []
+    if isinstance(raw_existing_hot_patches, list):
+        for patch in raw_existing_hot_patches:
+            if not isinstance(patch, dict):
+                continue
+            key = (
+                normalized_update_channel(patch),
+                patch.get("os"),
+                str(patch.get("version")),
+                patch.get("arch"),
+                patch.get("profile"),
+                patch.get("fromBuildId"),
+            )
+            if key not in published_hot_patch_keys:
+                existing_hot_patches.append(patch)
 except (OSError, URLError, TimeoutError, json.JSONDecodeError):
     existing_items = []
+    existing_hot_patches = []
 
 items = existing_items + items
 items.sort(key=lambda item: (item.get("updateChannel") != "release", item.get("updateChannel") or "release", item["os"], item["version"], item["arch"]))
+hot_patches = existing_hot_patches + hot_patches
+hot_patches.sort(key=lambda item: (item.get("updateChannel") != "release", item.get("updateChannel") or "release", item.get("os") or "", str(item.get("version") or ""), item.get("arch") or "", item.get("patchId") or ""))
 index = {
     "schema": "sesame-dvr-protected-artifact-index-v1",
     "generatedAt": dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
@@ -923,6 +1250,8 @@ index = {
     "storageHelperUrl": f"{public_base_url}/sesame-dvr-storage.sh",
     "artifacts": items,
 }
+if hot_patches:
+    index["hotPatches"] = hot_patches
 if Path(offline_installer_path).is_file():
     index["offlineInstallerUrl"] = f"{public_base_url}/sesame-dvr-offline-install.sh"
 

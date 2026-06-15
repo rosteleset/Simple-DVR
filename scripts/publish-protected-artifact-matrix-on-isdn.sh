@@ -20,6 +20,11 @@ REQUIRE_DIGEST_LOCK_PATH="${REQUIRE_DIGEST_LOCK_PATH:-}"
 SSH_CONFIG="${SSH_CONFIG:-}"
 ARTIFACT_SIGNING_KEY="${SESAME_DVR_ARTIFACT_SIGNING_KEY:-}"
 ARTIFACT_SIGNING_PUBLIC_KEY="${SESAME_DVR_ARTIFACT_SIGNING_PUBLIC_KEY:-}"
+BEAM_HOT_PATCH=0
+BEAM_HOT_PATCH_ID=""
+BEAM_HOT_PATCH_FROM_BUILD_ID=""
+BEAM_HOT_PATCH_ALLOW_MODULES=()
+BEAM_HOT_PATCH_QUIESCE=()
 SKIP_BUILDER_PREPARE=0
 SKIP_PUBLISH=0
 KEEP_REMOTE_STAGE=0
@@ -64,6 +69,15 @@ Options:
                            Remote absolute path to release-signing private key.
   --artifact-signing-public-key PATH
                            Remote absolute path to matching public key PEM.
+  --beam-hot-patch          Also publish a signed BEAM hot patch from the
+                           currently published full release to the new full release.
+  --beam-hot-patch-id ID    Patch id. Default: <fromBuildId>-to-<toBuildId>.
+  --beam-hot-patch-from-build-id BUILD_ID
+                           Previous build id to patch from. Default: published build.
+  --beam-hot-patch-allow-module MODULE
+                           Allowlisted BEAM module. Can be repeated.
+  --beam-hot-patch-quiesce NAME
+                           Runtime subsystem to quiesce before load. Can be repeated.
   --skip-builder-prepare    Do not warm/pull builder images before build.
   --rebuild-beam-images     Rebuild BEAM builder images during prepare.
   --rebuild-native-images   Rebuild native builder images during prepare.
@@ -146,6 +160,26 @@ while [[ $# -gt 0 ]]; do
       ;;
     --artifact-signing-public-key)
       ARTIFACT_SIGNING_PUBLIC_KEY="${2:?}"
+      shift 2
+      ;;
+    --beam-hot-patch)
+      BEAM_HOT_PATCH=1
+      shift
+      ;;
+    --beam-hot-patch-id)
+      BEAM_HOT_PATCH_ID="${2:?}"
+      shift 2
+      ;;
+    --beam-hot-patch-from-build-id)
+      BEAM_HOT_PATCH_FROM_BUILD_ID="${2:?}"
+      shift 2
+      ;;
+    --beam-hot-patch-allow-module)
+      BEAM_HOT_PATCH_ALLOW_MODULES+=("${2:?}")
+      shift 2
+      ;;
+    --beam-hot-patch-quiesce)
+      BEAM_HOT_PATCH_QUIESCE+=("${2:?}")
       shift 2
       ;;
     --skip-builder-prepare)
@@ -306,6 +340,8 @@ SOURCE_REPO="$(git -C "$ROOT_DIR" config --get remote.origin.url || true)"
 SOURCE_REPO="$(printf '%s' "$SOURCE_REPO" | sed -E 's#(https?://)[^/@]+@#\1#')"
 SOURCE_BRANCH="$(git -C "$ROOT_DIR" branch --show-current || true)"
 PROFILE_LIST="${PROFILES[*]}"
+BEAM_HOT_PATCH_ALLOW_MODULES_VALUE="${BEAM_HOT_PATCH_ALLOW_MODULES[*]}"
+BEAM_HOT_PATCH_QUIESCE_VALUE="${BEAM_HOT_PATCH_QUIESCE[*]}"
 SSH_OPTS=()
 if [[ -n "$SSH_CONFIG" ]]; then
   SSH_OPTS+=(-F "$SSH_CONFIG")
@@ -385,7 +421,7 @@ COPYFILE_DISABLE=1 tar --no-xattrs -C "$TMP_DIR" -czf - \
 echo "Running protected artifact matrix build on $REMOTE" >&2
 set +e
 ssh "${SSH_OPTS[@]}" "$REMOTE" \
-  "REMOTE_WORK_DIR=$REMOTE_WORK_Q UPLOAD_DIR=$UPLOAD_Q REMOTE_ROOT=$(shell_quote "$REMOTE_ROOT") REMOTE_LOG=$(shell_quote "$REMOTE_LOG") PUBLIC_BASE_URL=$(shell_quote "$PUBLIC_BASE_URL") CLIENT=$(shell_quote "$CLIENT") COMMIT_SHA=$(shell_quote "$COMMIT_SHA") SOURCE_REPO=$(shell_quote "$SOURCE_REPO") SOURCE_BRANCH=$(shell_quote "$SOURCE_BRANCH") BUNDLE_REF=$(shell_quote "$BUNDLE_REF") CHANNEL=$(shell_quote "$CHANNEL") UPDATE_CHANNEL=$(shell_quote "$UPDATE_CHANNEL") ANCHOR_REQUIRED=$(shell_quote "$ANCHOR_REQUIRED") PROFILE_LIST=$(shell_quote "$PROFILE_LIST") SKIP_PUBLISH=$(shell_quote "$SKIP_PUBLISH") KEEP_REMOTE_STAGE=$(shell_quote "$KEEP_REMOTE_STAGE") ARTIFACT_SIGNING_KEY=$(shell_quote "$ARTIFACT_SIGNING_KEY") ARTIFACT_SIGNING_PUBLIC_KEY=$(shell_quote "$ARTIFACT_SIGNING_PUBLIC_KEY") bash -s" <<'REMOTE_SCRIPT'
+  "REMOTE_WORK_DIR=$REMOTE_WORK_Q UPLOAD_DIR=$UPLOAD_Q REMOTE_ROOT=$(shell_quote "$REMOTE_ROOT") REMOTE_LOG=$(shell_quote "$REMOTE_LOG") PUBLIC_BASE_URL=$(shell_quote "$PUBLIC_BASE_URL") CLIENT=$(shell_quote "$CLIENT") COMMIT_SHA=$(shell_quote "$COMMIT_SHA") SOURCE_REPO=$(shell_quote "$SOURCE_REPO") SOURCE_BRANCH=$(shell_quote "$SOURCE_BRANCH") BUNDLE_REF=$(shell_quote "$BUNDLE_REF") CHANNEL=$(shell_quote "$CHANNEL") UPDATE_CHANNEL=$(shell_quote "$UPDATE_CHANNEL") ANCHOR_REQUIRED=$(shell_quote "$ANCHOR_REQUIRED") PROFILE_LIST=$(shell_quote "$PROFILE_LIST") SKIP_PUBLISH=$(shell_quote "$SKIP_PUBLISH") KEEP_REMOTE_STAGE=$(shell_quote "$KEEP_REMOTE_STAGE") ARTIFACT_SIGNING_KEY=$(shell_quote "$ARTIFACT_SIGNING_KEY") ARTIFACT_SIGNING_PUBLIC_KEY=$(shell_quote "$ARTIFACT_SIGNING_PUBLIC_KEY") BEAM_HOT_PATCH=$(shell_quote "$BEAM_HOT_PATCH") BEAM_HOT_PATCH_ID=$(shell_quote "$BEAM_HOT_PATCH_ID") BEAM_HOT_PATCH_FROM_BUILD_ID=$(shell_quote "$BEAM_HOT_PATCH_FROM_BUILD_ID") BEAM_HOT_PATCH_ALLOW_MODULES=$(shell_quote "$BEAM_HOT_PATCH_ALLOW_MODULES_VALUE") BEAM_HOT_PATCH_QUIESCE=$(shell_quote "$BEAM_HOT_PATCH_QUIESCE_VALUE") bash -s" <<'REMOTE_SCRIPT'
 set -euo pipefail
 
 install -d -m 0755 "$(dirname "$REMOTE_LOG")"
@@ -474,6 +510,7 @@ if [[ -f "$SOURCE_DIR/scripts/sesame-dvr-offline-install.sh" ]]; then
 fi
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-support-diagnostics.sh"
 python_syntax_check "$SOURCE_DIR/scripts/build-protected-deb-package.py"
+python_syntax_check "$SOURCE_DIR/scripts/build-beam-hot-patch.py"
 
 log "building profiles: $PROFILE_LIST"
 log "artifact update channel: $UPDATE_CHANNEL"
@@ -501,6 +538,21 @@ fi
 if [[ -n "${ARTIFACT_SIGNING_PUBLIC_KEY:-}" ]]; then
   publish_args+=(--artifact-signing-public-key "$ARTIFACT_SIGNING_PUBLIC_KEY")
 fi
+if [[ "${BEAM_HOT_PATCH:-0}" == "1" ]]; then
+  publish_args+=(--beam-hot-patch)
+fi
+if [[ -n "${BEAM_HOT_PATCH_ID:-}" ]]; then
+  publish_args+=(--beam-hot-patch-id "$BEAM_HOT_PATCH_ID")
+fi
+if [[ -n "${BEAM_HOT_PATCH_FROM_BUILD_ID:-}" ]]; then
+  publish_args+=(--beam-hot-patch-from-build-id "$BEAM_HOT_PATCH_FROM_BUILD_ID")
+fi
+for module in ${BEAM_HOT_PATCH_ALLOW_MODULES:-}; do
+  publish_args+=(--beam-hot-patch-allow-module "$module")
+done
+for subsystem in ${BEAM_HOT_PATCH_QUIESCE:-}; do
+  publish_args+=(--beam-hot-patch-quiesce "$subsystem")
+done
 ANCHOR_REQUIRED="$ANCHOR_REQUIRED" "$SOURCE_DIR/scripts/publish-protected-artifact-matrix.sh" "${publish_args[@]}"
 
 if [[ "$SKIP_PUBLISH" == "1" ]]; then
