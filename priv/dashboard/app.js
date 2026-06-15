@@ -1285,48 +1285,48 @@
     const traceRegistry =
       (debugSnapshot && debugSnapshot.debugTraceRegistry) || base.debugTraceRegistry || {};
 
-    const cards = [
-      lifecycleCard("ingest", "FFmpegIngest", "producer", [
+    const stages = {
+      ingest: lifecycleCard("ingest", "FFmpegIngest", "producer", [
         ["streams", formatCount(ingest.running || source.streamArchiveWriting || source.streamRuntimeOn)],
         ["packets", formatOpsRate(ingest.packetsPerSecond)],
         ["read", formatOpsRate(ingest.readCallsPerSecond)],
         ["mux/write", formatMsPerSecond(ingest.muxWriteMsPerSecond || ingest.writePacketMsPerSecond)]
       ]),
-      lifecycleCard("target", "ArchiveTargetBroker", "target/commit", [
+      target: lifecycleCard("target", "ArchiveTargetBroker", "target/commit", [
         ["mailbox", formatCount(writeQueue.targetMailboxPending)],
         ["commit pending", formatCount(writeQueue.commitPending)],
         ["target wait", formatMs(writeQueue.targetAvgWaitMs)],
         ["flush active", formatCount(catalogQueue.activeFlushPending)]
       ]),
-      lifecycleCard("native", "NativeIoGateway", "archive_write / commit", [
+      native: lifecycleCard("native", "NativeIoGateway", "archive_write / commit", [
         ["archive write", lifecycleGatewayClassText(nativeGateway, "archive_write")],
         ["archive commit", lifecycleGatewayClassText(nativeGateway, "archive_commit")],
         ["index write", lifecycleGatewayClassText(nativeGateway, "index_write")],
         ["raw ops", lifecycleRawFileOpsText(rawFileIO)]
       ], { debug: !debugSnapshot }),
-      lifecycleCard("archive-index", "ArchiveIndexQueue", "segment registrations", [
+      archiveIndex: lifecycleCard("archive-index", "ArchiveIndexQueue", "segment registrations", [
         ["index queue", formatCount(writeQueue.indexQueuePending || writeQueue.indexPending)],
         ["catalog backlog", `${formatCount(catalogQueue.queuedPending)} queued · ${formatCount(catalogQueue.activeFlushPending)} active`],
         ["batch", formatCount(catalogQueue.maxCamerasPerFlush || catalogQueue.batchCameras)],
         ["oldest", formatMs(catalogQueue.oldestAgeMs)]
       ]),
-      lifecycleCard("hour-index", "HourIndex", ".hidx source of truth", [
+      hourIndex: lifecycleCard("hour-index", "HourIndex", ".hidx source of truth", [
         ["retention IO", retentionArchiveIndexText(retention.archive || {})],
         ["hidx", hourIndexHidxText(source.hourIndexHidx || {})]
       ]),
-      lifecycleCard("hour-cache", "HourIndexCache", "full + delta", [
+      hourCache: lifecycleCard("hour-cache", "HourIndexCache", "full + delta", [
         ["payload", lifecycleValue(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.payloadEntries, "entries")],
         ["delta", lifecycleValue(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.deltaEntries, "entries")],
         ["pending cameras", formatCount(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.pendingCameras)],
         ["oldest", formatMs(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.oldestMs)]
       ]),
-      lifecycleCard("camera-mat", "CameraIndexMaterializer", ".cidx materialization", [
+      cameraMat: lifecycleCard("camera-mat", "CameraIndexMaterializer", ".cidx materialization", [
         ["queue", retentionCameraMaterializerText(cameraMaterializer)],
         ["flush", retentionIndexFlushText(cameraMaterializer)],
         ["phases", retentionCameraMaterializerPhaseText(cameraMaterializer)],
         ["cidx", cameraIndexCidxText(source.cameraIndexCidx || {})]
       ]),
-      lifecycleCard("camera-cache", "CameraIndexCache", "layout/index/volumeDelta", [
+      cameraCache: lifecycleCard("camera-cache", "CameraIndexCache", "layout/index/volumeDelta", [
         [
           "layout",
           cameraIndexLayoutCacheText(
@@ -1346,49 +1346,109 @@
         ["paths", cacheStatsText(cameraIndexCache.paths || {}, {}, source, null)],
         ["volumeDelta", cacheStatsText(cameraIndexCache.volumeDelta || {}, {}, source, null)]
       ]),
-      lifecycleCard("volume-mat", "VolumeIndexMaterializer", "volume index projection", [
+      volumeMat: lifecycleCard("volume-mat", "VolumeIndexMaterializer", "volume index projection", [
         ["queue", retentionVolumeMaterializerText(volumeMaterializer)],
         ["flush", retentionIndexFlushText(volumeMaterializer)],
         ["phases", retentionVolumeMaterializerPhaseText(volumeMaterializer)]
       ]),
-      lifecycleCard("retention", "Retention Planner", "expired candidates", [
+      retention: lifecycleCard("retention", "Retention Planner", "expired candidates", [
         ["status", retention.status || retention.reason || "-"],
         ["cursor", lifecycleCursorText(retention.archive || {})],
         ["archive phase", formatMs(retention.archive && retention.archive.durationMs)],
         ["work", retentionWorkText(retention.archive || {})]
       ]),
-      lifecycleCard("index-mutation", "IndexMutationQueue", "HourIndex delete/tombstone", [
+      indexMutation: lifecycleCard("index-mutation", "IndexMutationQueue", "HourIndex delete/tombstone", [
         ["pending", formatCount(indexQueue.pending)],
         ["flush last", formatMs(indexQueue.lastFlushMs)],
         ["flush max", formatMs(indexQueue.maxFlushMs)],
         ["failures", formatCount(indexQueue.failures)]
       ]),
-      lifecycleCard("delete-queue", "DeleteQueue", "physical delete", [
+      deleteQueue: lifecycleCard("delete-queue", "DeleteQueue", "physical delete", [
         ["pending", deleteQueuePendingSplitText(deleteQueue)],
         ["active", `${formatCount(deleteQueue.activeTasks)} tasks · ${formatCount(deleteQueue.activeWorkers)} workers`],
         ["throughput", deleteQueueThroughputText(deleteQueue)],
         ["head", lifecycleDeleteHeadText(deleteQueue)]
       ]),
-      lifecycleCard("status-cache", "RecordingStatusCache", "player/API ranges", [
+      statusCache: lifecycleCard("status-cache", "RecordingStatusCache", "player/API ranges", [
         ["cache", recordingStatusCacheText(recordingStatusCache)],
         ["entries", lifecycleCacheEntries(caches.recordingStatus || recordingStatusCache)],
         ["hit rate", lifecycleCacheHitRate(recordingStatusCache)]
       ])
-    ];
+    };
 
     const graph = document.createElement("div");
     graph.className = "segment-lifecycle-graph";
-    cards.forEach((card, index) => {
-      graph.appendChild(card);
-      if (index < cards.length - 1) {
-        graph.appendChild(lifecycleEdge(lifecycleEdgeLabel(index)));
-      }
-    });
+    graph.append(
+      lifecyclePipelineStage(stages.ingest),
+      lifecycleEdge(
+        "target request",
+        `${formatCount(writeQueue.targetMailboxPending)} mailbox · wait ${formatMs(writeQueue.targetAvgWaitMs)}`
+      ),
+      lifecyclePipelineStage(stages.target),
+      lifecycleEdge(
+        "tmp archive write",
+        lifecycleGatewayClassText(nativeGateway, "archive_write")
+      ),
+      lifecyclePipelineStage(stages.native),
+      lifecycleEdge(
+        "commit handoff",
+        `${formatCount(writeQueue.commitPending)} pending · ${lifecycleGatewayClassText(nativeGateway, "archive_commit")}`
+      ),
+      lifecyclePipelineStage(stages.archiveIndex),
+      lifecycleEdge(
+        "HourIndex upsert",
+        `queue ${formatCount(writeQueue.indexQueuePending || writeQueue.indexPending)} · batch ${formatCount(catalogQueue.maxCamerasPerFlush || catalogQueue.batchCameras)}`
+      ),
+      lifecyclePipelineSplit(stages.hourIndex, [
+        lifecycleBranch(
+          "live summary/delta handoff",
+          `${lifecycleValue(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.deltaEntries, "delta")} · oldest ${formatMs(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.oldestMs)}`,
+          stages.hourCache
+        ),
+        lifecycleBranch(
+          "read API cache",
+          `entries ${lifecycleCacheEntries(caches.recordingStatus || recordingStatusCache)} · hit ${lifecycleCacheHitRate(recordingStatusCache)}`,
+          stages.statusCache
+        )
+      ]),
+      lifecycleEdge(
+        "dirty {volume,camera}",
+        `${formatCount(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.pendingCameras)} cameras`
+      ),
+      lifecyclePipelineSplit(stages.cameraMat, [
+        lifecycleBranch(
+          "patch/cache update",
+          cameraIndexPendingMaterializationText(hourIndexCache.delta || {}, {}, cameraMaterializer, {}, source, null),
+          stages.cameraCache
+        )
+      ]),
+      lifecycleEdge(
+        "camera summary delta",
+        lifecycleCacheEntries(cameraIndexCache.volumeDelta || {})
+      ),
+      lifecyclePipelineStage(stages.volumeMat),
+      lifecycleEdge(
+        "VolumeIndex projection",
+        retentionVolumeMaterializerText(volumeMaterializer)
+      ),
+      lifecyclePipelineStage(stages.retention),
+      lifecycleEdge(
+        "expired work enqueue",
+        retentionWorkText(retention.archive || {})
+      ),
+      lifecyclePipelineSplit(stages.deleteQueue, [
+        lifecycleBranch(
+          "missing dir / tombstone feedback",
+          `${formatCount(deleteQueue.missingDirIndexEnqueued)} enqueued · ${formatCount(deleteQueue.missingDirIndexSkipped)} skipped`,
+          stages.indexMutation
+        )
+      ])
+    );
 
     const note = document.createElement("p");
     note.className = "segment-lifecycle-note";
     note.textContent = debugSnapshot
-      ? "Показаны данные из последнего debug snapshot и текущего status. Trace registry ниже позволяет поймать отдельный segment/delete и смотреть его события."
+      ? "Показаны данные из последнего debug snapshot и текущего status. Метрики внутри блоков относятся к стадии обработки, подписи на стрелках — к передаче работы между стадиями."
       : "Показаны дешёвые status-метрики. Для NativeIo/RawFileIO/Retention деталей нажмите «Обновить debug snapshot» в блоке Debug diagnostics.";
 
     els.segmentLifecycle.replaceChildren(note, graph, lifecycleTraceRegistryPanel(traceRegistry, debugSnapshot));
@@ -1489,19 +1549,122 @@
       object.className = "segment-trace-object";
       object.textContent = lifecycleTraceObjectText(trace.object || {});
 
-      const events = document.createElement("ol");
-      events.className = "segment-trace-events";
-      (Array.isArray(trace.events) ? trace.events : []).slice(-8).forEach((event) => {
-        const row = document.createElement("li");
-        row.textContent = `${formatTraceTime(event.atMs)} · ${event.stage || "-"} · ${lifecycleTraceAttrsText(event.attrs || {})}`;
-        events.appendChild(row);
-      });
-
-      item.append(head, object, events);
+      item.append(head, object, lifecycleTracePipeline(trace));
       list.appendChild(item);
     });
 
     return list;
+  }
+
+  function lifecycleTracePipeline(trace) {
+    const events = Array.isArray(trace && trace.events) ? trace.events : [];
+    const pipeline = document.createElement("div");
+    pipeline.className = "segment-trace-pipeline";
+
+    if (events.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "segment-lifecycle-note";
+      empty.textContent = "Событий по объекту пока нет.";
+      pipeline.appendChild(empty);
+      return pipeline;
+    }
+
+    const grouped = new Map();
+    events.forEach((event) => {
+      const stageId = lifecycleTraceStageId(event);
+      if (!grouped.has(stageId)) grouped.set(stageId, []);
+      grouped.get(stageId).push(event);
+    });
+
+    const orderedStages = lifecycleTraceStageOrder()
+      .filter(([stageId]) => grouped.has(stageId))
+      .map(([stageId, label]) => ({ stageId, label, events: grouped.get(stageId) || [] }));
+
+    orderedStages.forEach((stage, index) => {
+      if (index > 0) {
+        pipeline.appendChild(lifecycleTraceEdge(orderedStages[index - 1], stage));
+      }
+      pipeline.appendChild(lifecycleTraceStage(stage));
+    });
+
+    return pipeline;
+  }
+
+  function lifecycleTraceStageOrder() {
+    return [
+      ["capture", "Capture"],
+      ["commit", "Archive commit"],
+      ["archive-index", "ArchiveIndexQueue"],
+      ["hour-cache", "HourIndex cache"],
+      ["camera-index", "CameraIndex"],
+      ["volume-index", "VolumeIndex"],
+      ["planner", "Planner"],
+      ["delete-queue", "DeleteQueue"],
+      ["index-feedback", "Index feedback"],
+      ["failed", "Ошибка"],
+      ["other", "Прочее"]
+    ];
+  }
+
+  function lifecycleTraceStageId(event) {
+    const stage = String(event && event.stage || "").toLowerCase();
+    if (!stage) return "other";
+    if (stage.includes("failed") || stage.includes("error")) return "failed";
+    if (stage.includes("capture")) return "capture";
+    if (stage.startsWith("archive_commit")) return "commit";
+    if (stage.startsWith("archive_index")) return "archive-index";
+    if (stage.startsWith("hour_index_delta") || stage.includes("hour_index_cache")) return "hour-cache";
+    if (stage.startsWith("camera_materializer") || stage.includes("camera_index")) return "camera-index";
+    if (stage.startsWith("volume_materializer") || stage.includes("volume_index")) return "volume-index";
+    if (stage.startsWith("delete_queue")) return "delete-queue";
+    if (stage.includes("index_feedback") || stage.includes("index_tombstone")) return "index-feedback";
+    if (stage.includes("retention") || stage.includes("planner")) return "planner";
+    return "other";
+  }
+
+  function lifecycleTraceStage(stage) {
+    const node = document.createElement("article");
+    node.className = `segment-trace-stage is-${stage.stageId}`;
+
+    const head = document.createElement("div");
+    head.className = "segment-trace-stage-head";
+    const title = document.createElement("strong");
+    title.textContent = stage.label;
+    const meta = document.createElement("span");
+    meta.textContent = `${formatCount(stage.events.length)} events · ${formatTraceTime(stage.events[stage.events.length - 1] && stage.events[stage.events.length - 1].atMs)}`;
+    head.append(title, meta);
+
+    const list = document.createElement("ul");
+    list.className = "segment-trace-stage-events";
+    stage.events.slice(-4).forEach((event) => {
+      const row = document.createElement("li");
+      const eventName = document.createElement("strong");
+      eventName.textContent = event.stage || "-";
+      const attrs = document.createElement("span");
+      attrs.textContent = lifecycleTraceAttrsText(event.attrs || {});
+      row.append(eventName, attrs);
+      list.appendChild(row);
+    });
+
+    node.append(head, list);
+    return node;
+  }
+
+  function lifecycleTraceEdge(previous, next) {
+    const edge = document.createElement("div");
+    edge.className = "segment-trace-edge";
+    const lastPrevious = previous && previous.events && previous.events[previous.events.length - 1];
+    const firstNext = next && next.events && next.events[0];
+    const delta = lifecycleTraceEventDeltaMs(lastPrevious, firstNext);
+    edge.textContent = delta == null ? "handoff" : `handoff · ${formatMs(delta)}`;
+    return edge;
+  }
+
+  function lifecycleTraceEventDeltaMs(left, right) {
+    const leftMs = Number(left && left.atMs);
+    const rightMs = Number(right && right.atMs);
+    if (!Number.isFinite(leftMs) || !Number.isFinite(rightMs) || rightMs < leftMs) return null;
+    return rightMs - leftMs;
   }
 
   function lifecycleTraceObjectText(object) {
@@ -1519,9 +1682,28 @@
     if (!attrs || typeof attrs !== "object") return "-";
     const parts = Object.entries(attrs)
       .filter(([_key, value]) => value != null && value !== "")
-      .slice(0, 4)
-      .map(([key, value]) => `${key}=${String(value)}`);
+      .slice(0, 6)
+      .map(([key, value]) => `${key}=${lifecycleTraceValueText(value)}`);
     return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function lifecycleTraceValueText(value) {
+    if (value == null) return "-";
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+      return String(value);
+    }
+    if (Array.isArray(value)) {
+      const items = value.slice(0, 4).map(lifecycleTraceValueText);
+      return `[${items.join(", ")}${value.length > 4 ? ", ..." : ""}]`;
+    }
+    if (typeof value === "object") {
+      const entries = Object.entries(value)
+        .filter(([_key, nested]) => nested != null && nested !== "")
+        .slice(0, 5)
+        .map(([key, nested]) => `${key}: ${lifecycleTraceValueText(nested)}`);
+      return `{${entries.join(", ")}${Object.keys(value).length > 5 ? ", ..." : ""}}`;
+    }
+    return String(value);
   }
 
   function formatTraceTime(value) {
@@ -1596,29 +1778,55 @@
     return card;
   }
 
-  function lifecycleEdge(label) {
-    const edge = document.createElement("div");
-    edge.className = "segment-lifecycle-edge";
-    edge.textContent = label;
-    return edge;
+  function lifecyclePipelineStage(card) {
+    const row = document.createElement("div");
+    row.className = "segment-lifecycle-stage";
+    row.appendChild(card);
+    return row;
   }
 
-  function lifecycleEdgeLabel(index) {
-    return [
-      "target",
-      "tmp write",
-      "rename",
-      "register",
-      "upsert",
-      "delta",
-      "patch",
-      "volume delta",
-      "project",
-      "select expired",
-      "mutate",
-      "delete",
-      "read ranges"
-    ][index] || "next";
+  function lifecyclePipelineSplit(mainCard, branches) {
+    const split = document.createElement("div");
+    split.className = "segment-lifecycle-split";
+
+    const main = document.createElement("div");
+    main.className = "segment-lifecycle-split-main";
+    main.appendChild(mainCard);
+
+    const branchList = document.createElement("div");
+    branchList.className = "segment-lifecycle-branches";
+    branches.filter(Boolean).forEach((branch) => branchList.appendChild(branch));
+
+    split.append(main, branchList);
+    return split;
+  }
+
+  function lifecycleBranch(label, detail, card) {
+    const branch = document.createElement("div");
+    branch.className = "segment-lifecycle-branch";
+    branch.append(lifecycleEdge(label, detail, { branch: true }), card);
+    return branch;
+  }
+
+  function lifecycleEdge(label, detail = "", options = {}) {
+    const edge = document.createElement("div");
+    edge.className = "segment-lifecycle-edge";
+    if (options.branch) edge.classList.add("is-branch");
+
+    const body = document.createElement("span");
+    body.className = "segment-lifecycle-edge-label";
+    const strong = document.createElement("strong");
+    strong.textContent = label;
+    body.appendChild(strong);
+
+    if (detail != null && detail !== "") {
+      const small = document.createElement("small");
+      small.textContent = String(detail);
+      body.appendChild(small);
+    }
+
+    edge.appendChild(body);
+    return edge;
   }
 
   function lifecycleGatewayClassText(snapshot, className) {
