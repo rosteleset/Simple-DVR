@@ -1311,41 +1311,31 @@
         ["oldest", formatMs(catalogQueue.oldestAgeMs)]
       ]),
       hourIndex: lifecycleCard("hour-index", "HourIndex", ".hidx source of truth", [
-        ["retention IO", retentionArchiveIndexText(retention.archive || {})],
-        ["hidx", hourIndexHidxText(source.hourIndexHidx || {})]
+        ["retention IO", lifecycleArchiveIndexBrief(retention.archive || {})],
+        ["hidx write", lifecycleHidxWriteBrief(source.hourIndexHidx || {})],
+        ["hidx read", lifecycleHidxReadBrief(source.hourIndexHidx || {})]
       ]),
       hourCache: lifecycleCard("hour-cache", "HourIndexCache", "full + delta", [
         ["payload", lifecycleValue(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.payloadEntries, "entries")],
         ["delta", lifecycleValue(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.deltaEntries, "entries")],
         ["pending cameras", formatCount(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.pendingCameras)],
         ["oldest", formatMs(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.oldestMs)]
-      ]),
+      ], { compact: true }),
       cameraMat: lifecycleCard("camera-mat", "CameraIndexMaterializer", ".cidx materialization", [
-        ["queue", retentionCameraMaterializerText(cameraMaterializer)],
-        ["flush", retentionIndexFlushText(cameraMaterializer)],
-        ["phases", retentionCameraMaterializerPhaseText(cameraMaterializer)],
-        ["cidx", cameraIndexCidxText(source.cameraIndexCidx || {})]
+        ["queue", lifecycleCameraMaterializerQueueBrief(cameraMaterializer)],
+        ["workers", lifecycleMaterializerWorkersBrief(cameraMaterializer)],
+        ["flush", lifecycleMaterializerFlushBrief(cameraMaterializer)],
+        ["phases", lifecycleCameraMaterializerPhaseBrief(cameraMaterializer)],
+        ["cidx patch", lifecycleCidxPatchBrief(source.cameraIndexCidx || {})],
+        ["cidx read", lifecycleCidxReadBrief(source.cameraIndexCidx || {})]
       ]),
       cameraCache: lifecycleCard("camera-cache", "CameraIndexCache", "layout/index/volumeDelta", [
-        [
-          "layout",
-          cameraIndexLayoutCacheText(
-            cameraIndexCache.layout || {},
-            {},
-            cameraIndexCidx.layoutCache || {},
-            {},
-            source,
-            null
-          )
-        ],
-        [
-          "pending",
-          cameraIndexPendingMaterializationText(hourIndexCache.delta || {}, {}, cameraMaterializer, {}, source, null)
-        ],
-        ["index", cacheStatsText(cameraIndexCache.index || {}, {}, source, null)],
-        ["paths", cacheStatsText(cameraIndexCache.paths || {}, {}, source, null)],
-        ["volumeDelta", cacheStatsText(cameraIndexCache.volumeDelta || {}, {}, source, null)]
-      ]),
+        ["layout", lifecycleCacheBrief({ ...(cameraIndexCidx.layoutCache || {}), ...(cameraIndexCache.layout || {}) })],
+        ["pending", lifecyclePendingCameraIndexBrief(hourIndexCache.delta || {}, cameraMaterializer)],
+        ["index", lifecycleCacheBrief(cameraIndexCache.index || {})],
+        ["paths", lifecycleCacheBrief(cameraIndexCache.paths || {})],
+        ["volumeDelta", lifecycleCacheBrief(cameraIndexCache.volumeDelta || {})]
+      ], { compact: true }),
       volumeMat: lifecycleCard("volume-mat", "VolumeIndexMaterializer", "volume index projection", [
         ["queue", retentionVolumeMaterializerText(volumeMaterializer)],
         ["flush", retentionIndexFlushText(volumeMaterializer)],
@@ -1362,7 +1352,7 @@
         ["flush last", formatMs(indexQueue.lastFlushMs)],
         ["flush max", formatMs(indexQueue.maxFlushMs)],
         ["failures", formatCount(indexQueue.failures)]
-      ]),
+      ], { compact: true }),
       deleteQueue: lifecycleCard("delete-queue", "DeleteQueue", "physical delete", [
         ["pending", deleteQueuePendingSplitText(deleteQueue)],
         ["active", `${formatCount(deleteQueue.activeTasks)} tasks · ${formatCount(deleteQueue.activeWorkers)} workers`],
@@ -1370,10 +1360,10 @@
         ["head", lifecycleDeleteHeadText(deleteQueue)]
       ]),
       statusCache: lifecycleCard("status-cache", "RecordingStatusCache", "player/API ranges", [
-        ["cache", recordingStatusCacheText(recordingStatusCache)],
+        ["cache", lifecycleRecordingStatusBrief(recordingStatusCache)],
         ["entries", lifecycleCacheEntries(caches.recordingStatus || recordingStatusCache)],
         ["hit rate", lifecycleCacheHitRate(recordingStatusCache)]
-      ])
+      ], { compact: true })
     };
 
     const graph = document.createElement("div");
@@ -1418,7 +1408,7 @@
       lifecyclePipelineSplit(stages.cameraMat, [
         lifecycleBranch(
           "patch/cache update",
-          cameraIndexPendingMaterializationText(hourIndexCache.delta || {}, {}, cameraMaterializer, {}, source, null),
+          lifecyclePendingCameraIndexBrief(hourIndexCache.delta || {}, cameraMaterializer),
           stages.cameraCache
         )
       ]),
@@ -1756,6 +1746,7 @@
     const card = document.createElement("article");
     card.className = `segment-lifecycle-card is-${kind}`;
     if (options.debug) card.classList.add("needs-debug");
+    if (options.compact) card.classList.add("is-compact");
 
     const head = document.createElement("div");
     head.className = "segment-lifecycle-card-head";
@@ -1843,6 +1834,179 @@
     if (snapshot.status === "not_loaded") return "not loaded";
     const totals = snapshot.totals || {};
     return `${formatOpsRate(totals.callsPerSecond)} · ${formatMsPerSecond(totals.wallMsPerSecond)}`;
+  }
+
+  function lifecycleArchiveIndexBrief(archive) {
+    if (!archive || typeof archive !== "object") return "-";
+    return [
+      lifecycleCountedMs("load", archive.hourIndexLoadMs, archive.hourIndexLoadCount),
+      lifecycleCountedMs("update", archive.hourIndexUpdateMs, archive.hourIndexUpdateCount),
+      lifecycleCountedMs("flush", archive.catalogFlushMs, archive.catalogFlushCount)
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function lifecycleCountedMs(label, ms, count) {
+    if (ms == null && count == null) return null;
+    return `${label} ${formatMs(ms)} / ${formatCount(count)}`;
+  }
+
+  function lifecycleHidxWriteBrief(stats) {
+    if (!stats) return "-";
+    if (stats.status) return stats.status;
+    return [
+      lifecycleOpBrief("append", stats.appendCommit || stats.append),
+      lifecycleOpBrief("header", stats.headerPatch),
+      lifecycleOpBrief("rewrite", stats.rewrite)
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function lifecycleHidxReadBrief(stats) {
+    if (!stats) return "-";
+    if (stats.status) return stats.status;
+    return [
+      lifecycleOpBrief("summary", stats.loadSummaryHeader),
+      lifecycleOpBrief("replay", stats.replay),
+      stats.corruptTailRecoveries != null ? `recover ${formatCount(stats.corruptTailRecoveries)}` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function lifecycleCidxPatchBrief(stats) {
+    if (!stats) return "-";
+    if (stats.status) return stats.status;
+    const phases = stats.patchPhases || {};
+    return [
+      lifecycleOpBrief("patch", stats.patch),
+      lifecyclePhaseBrief("prepare", phases.prepare),
+      lifecyclePhaseBrief("pwrite", phases.pwrite)
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function lifecycleCidxReadBrief(stats) {
+    if (!stats) return "-";
+    if (stats.status) return stats.status;
+    const phases = stats.patchPhases || {};
+    return [
+      lifecycleOpBrief("load", stats.load),
+      lifecyclePhaseBrief("read", phases.readHeader),
+      lifecyclePhaseBrief("decode", phases.decodeTable),
+      stats.fallbackRewriteCount != null ? `fallback ${formatCount(stats.fallbackRewriteCount)}` : null,
+      stats.corruptCount != null ? `corrupt ${formatCount(stats.corruptCount)}` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function lifecycleOpBrief(label, op) {
+    if (!op) return null;
+    const count = numberOrNull(op.count) || 0;
+    const bytes = numberOrNull(op.bytes) || 0;
+    if (count === 0 && bytes === 0) return `${label} 0`;
+    return [
+      `${label} ${formatCount(count)}`,
+      op.avgMs != null ? `avg ${formatMs(op.avgMs)}` : null,
+      op.maxMs != null ? `max ${formatMs(op.maxMs)}` : null,
+      bytes > 0 ? formatBytes(bytes) : null
+    ].filter(Boolean).join(" ");
+  }
+
+  function lifecyclePhaseBrief(label, op) {
+    if (!op) return null;
+    const count = numberOrNull(op.count) || 0;
+    if (count === 0) return null;
+    return [
+      `${label} ${formatCount(count)}`,
+      op.avgMs != null ? `avg ${formatMs(op.avgMs)}` : null,
+      op.maxMs != null ? `max ${formatMs(op.maxMs)}` : null
+    ].filter(Boolean).join(" ");
+  }
+
+  function lifecycleCameraMaterializerQueueBrief(queue) {
+    if (!queue) return "-";
+    if (queue.running === false) return "not running";
+    return [
+      `${formatCount(queue.pending)} pending`,
+      `${formatCount(queue.pendingCameras)} cameras`,
+      queue.pendingUpserts != null ? `${formatCount(queue.pendingUpserts)} upserts` : null,
+      queue.pendingDeletes != null ? `${formatCount(queue.pendingDeletes)} deletes` : null,
+      queue.oldestPendingAgeMs != null ? `oldest ${formatMs(queue.oldestPendingAgeMs)}` : null,
+      queue.lastLagMs != null ? `lag ${formatMs(queue.lastLagMs)}` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function lifecycleMaterializerWorkersBrief(queue) {
+    if (!queue) return "-";
+    if (queue.running === false) return "not running";
+    return [
+      queue.activeWorkers != null && queue.maxWorkers != null
+        ? `${formatCount(queue.activeWorkers)} / ${formatCount(queue.maxWorkers)}`
+        : null,
+      queue.lastWorkerCount != null && queue.lastWorkerLimit != null
+        ? `last ${formatCount(queue.lastWorkerCount)} / ${formatCount(queue.lastWorkerLimit)}`
+        : null,
+      queue.lastSliceSize != null && queue.maxCamerasPerSlice != null
+        ? `slice ${formatCount(queue.lastSliceSize)} / ${formatCount(queue.maxCamerasPerSlice)}`
+        : null,
+      queue.lastSliceRemaining != null ? `remaining ${formatCount(queue.lastSliceRemaining)}` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function lifecycleMaterializerFlushBrief(queue) {
+    if (!queue) return "-";
+    if (queue.running === false) return "not running";
+    return [
+      `${formatCount(queue.flushes)} flushes`,
+      queue.lastFlushMs != null ? `last ${formatMs(queue.lastFlushMs)}` : null,
+      queue.cameraIndexApplyP95Ms != null ? `p95 ${formatMs(queue.cameraIndexApplyP95Ms)}` : null,
+      queue.maxFlushMs != null ? `max ${formatMs(queue.maxFlushMs)}` : null,
+      queue.sliceDelayMs != null ? `delay ${formatMs(queue.sliceDelayMs)}` : null,
+      `${formatCount(queue.failures)} failures`
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function lifecycleCameraMaterializerPhaseBrief(queue) {
+    if (!queue) return "-";
+    if (queue.running === false) return "not running";
+    return [
+      materializerPhaseText("load", queue.cameraIndexLoadMs, queue.cameraIndexLoadMaxMs),
+      materializerPhaseText("encode", queue.cameraIndexEncodeMs, queue.cameraIndexEncodeMaxMs),
+      materializerPhaseText("write", queue.cameraIndexWriteMs, queue.cameraIndexWriteMaxMs),
+      materializerPhaseText("cache", queue.cameraIndexCacheMs, queue.cameraIndexCacheMaxMs)
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function lifecycleCacheBrief(cache) {
+    if (!cache || typeof cache !== "object") return "-";
+    if (cache.status) return cache.status;
+    const hits = numberOrNull(cache.hits);
+    const misses = numberOrNull(cache.misses);
+    return [
+      cache.memoryBytes != null ? formatBytes(cache.memoryBytes) : null,
+      lifecycleCacheEntries(cache),
+      lifecycleCacheHitRate(cache),
+      hits != null ? `${formatCount(hits)} hits` : null,
+      misses != null ? `${formatCount(misses)} misses` : null,
+      cache.expired != null ? `${formatCount(cache.expired)} expired` : null
+    ].filter((part) => part && part !== "-").join(" · ") || "-";
+  }
+
+  function lifecyclePendingCameraIndexBrief(cache, queue) {
+    return [
+      lifecycleCacheBrief(cache),
+      queue && queue.pending != null ? `${formatCount(queue.pending)} pending` : null,
+      queue && queue.pendingCameras != null ? `${formatCount(queue.pendingCameras)} cameras` : null,
+      queue && queue.oldestPendingAgeMs != null ? `oldest ${formatMs(queue.oldestPendingAgeMs)}` : null
+    ].filter((part) => part && part !== "-").join(" · ") || "-";
+  }
+
+  function lifecycleRecordingStatusBrief(cache) {
+    if (!cache) return "-";
+    if (cache.running === false) return "not running";
+    return [
+      `${formatCount(cache.cacheEntries)} cached`,
+      `${formatCount(cache.watchedCameras)} watched`,
+      `${formatCount(cache.pending)} pending`,
+      `${formatCount(cache.hits)} hits`,
+      `${formatCount(cache.misses)} misses`,
+      `${formatCount(cache.failures)} failures`
+    ].filter(Boolean).join(" · ") || "-";
   }
 
   function lifecycleValue(value, suffix) {
