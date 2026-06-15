@@ -19,8 +19,15 @@
 - Сохраняет durable archive-сегменты в default volume `/var/dvr/segments/<camera>/...` или в настроенных `storage` volumes.
 - Использует `ffmpeg_nif` как default protected ingest producer: FFmpeg libraries работают через Rustler NIF вместо отдельного OS-процесса `ffmpeg` на совместимый поток и пишут self-initializing fMP4 segments сразу в archive volume.
 - Поддерживает статические JPEG-источники: загруженный JPEG сохраняется в `/var/dvr/static-sources`, а `ffmpeg_nif` формирует из него статический H.264/fMP4 поток для архива/HLS и WHEP.
-- Индексирует DVR-сегменты через hour indexes и per-volume catalogs для быстрых рестартов и дешёвых archive status checks.
+- Индексирует DVR-сегменты через `HourIndex`, `CameraIndex` и `VolumeIndex`;
+  основные runtime-форматы индексов - `*.hidx` и `*.cidx`, а производные
+  индексы обновляются асинхронными materializer-очередями.
+- Проводит запись сегментов, commit, index writes и retention deletes через
+  общий Native IO Gateway / Disk IO scheduler с приоритетами и per-volume
+  лимитами.
 - Отдает live и archive плейлисты по HTTP.
+- Поддерживает отдельный timelapse-архив: raw timelapse frames используются как
+  staging, затем фоновая задача собирает HLS/fMP4 chunks и готовый manifest.
 - По умолчанию генерирует MP4 preview-ролики в `/var/dvr/previews/<camera>/YYYY-MM-DD/HH/*.mp4`
   и, если включено, соответствующие JPEG preview. MP4 preview-cache можно
   отключить, тогда preview endpoints будут отдавать ближайший архивный сегмент.
@@ -200,6 +207,9 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 - `archiveStaleRestartEnabled`: watchdog stale-архива; если ingest producer жив, но новые сегменты не появляются, поток перезапускается
 - `archiveStaleRestartAfterSeconds`: задержка stale-архива перед перезапуском ingest producer, по умолчанию 300 секунд
 - `authBackendUrl`: опциональный глобальный URL auth backend, совместимый с Flussonic play auth request
+- `whepExternalBaseUrl`: опциональный внешний base URL для WHEP `Location`,
+  если Sesame DVR находится за NAT/reverse proxy и внешний origin отличается
+  от внутреннего host/port сервиса
 - `metricsAuthMode`: режим доступности/авторизации `/metrics` для Prometheus/OpenMetrics: `disabled`, `none`, `bearer` или `basic`; `disabled` заставляет `/metrics` отвечать `404`
 - `metricsBearerToken`, `metricsBasicUsername`, `metricsBasicPassword`: write-only credentials для `/metrics`; в `config.json` сохраняются только hashes
 - `webrtcUdpPortRange`: опциональный диапазон UDP-портов для native WebRTC ICE sockets, например `40000-40100`; пустое или отсутствующее значение оставляет системный ephemeral range
@@ -209,7 +219,11 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 - `source`: входной URL или путь к потоку камеры; для `sourceType=udp_multicast` используйте UDP multicast URL, например `udp://@239.10.10.10:5000?localaddr=192.168.0.1&overrun_nonfatal=1&fifo_size=5000000`; для `sourceType=image` это путь к сохранённому JPEG в `dvrRoot/static-sources`, при загрузке может добавляться version query
 - `enabled`: желаемое состояние в config; enabled-потоки стартуют при запуске сервиса, disabled-потоки остаются в config
 - `retentionDays`: retention в днях по умолчанию; строковые значения могут использовать `d`, `h` или `m`, например `1`, `3d`, `6h`, `180m`. Строковые значения сохраняются в `config.json` и отображаются в UI как были введены; числовые значения считаются днями для обратной совместимости. Если активная лицензия содержит `limits.retentionDays`, настройки потоков выше этого значения отклоняются, а cleanup ограничивает уже сохранённый или пустой stream retention лимитом лицензии.
-- `timelapseEnabled`: включает отдельную timelapse-запись для потока. Она сохраняет короткие self-initializing fMP4-фрагменты, выбранные из уже записанных архивных сегментов, и отдаёт их через `/:camera/timelapse.m3u8`; опциональные query-параметры `start`/`end` ограничивают playlist реальным окном архива.
+- `timelapseEnabled`: включает отдельную timelapse-запись для потока. Raw
+  timelapse frames сохраняются как staging, затем фоновая задача собирает из
+  них ускоренные HLS/fMP4 chunks, обновляет materialized manifest и отдаёт его
+  через `/:camera/timelapse.m3u8`; опциональные query-параметры `start`/`end`
+  ограничивают playlist реальным окном архива.
 - `timelapseFramesPerHour`: целевая частота сохранения кадров timelapse в час, по умолчанию `60`. Хранится не больше одного timelapse-кадра на архивный segment/slot, поэтому фактический максимум также ограничен частотой архивных сегментов и keyframe.
 - `timelapseRetentionDays`: отдельная глубина хранения timelapse в том же формате `d`/`h`/`m`, что и `retentionDays`; числовые значения считаются днями. Если поле пустое, timelapse чистится только по лимиту активной лицензии.
 - `timelapsePlaybackFps`: FPS итогового timelapse HLS playlist, по умолчанию `25`.
@@ -224,8 +238,13 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 - `SESAME_DVR_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`: compatibility grace-period перед `segment_index_recent_reconcile_needed` для свежего `mtime` текущей/предыдущей hour-директории, по умолчанию `2000`. Production catalog-storage path не использует старый recursive filesystem watcher; настройка оставлена для manual/test reconciliation paths. `0` отключает grace-period.
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_AFTER_MS`: idle-delay перед delayed GC/hibernate для раздутого `SegmentIndex`, по умолчанию `15000`. `0` отключает delayed heap shrink.
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_THRESHOLD_BYTES`: порог памяти одного процесса `SegmentIndex` для delayed heap shrink, по умолчанию `67108864` bytes.
-- `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS`: idle debounce перед сбросом накопленных hour-index обновлений из `ArchiveIndexQueue` в `global_segment_catalog.term`, по умолчанию `10000`.
-- `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS`: максимальная задержка dirty global catalog при постоянном ingest, по умолчанию `60000`. Hour `.term` indexes всё равно пишутся сразу; coalescing касается только global catalog snapshot.
+- `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS`: idle debounce перед flush накопленных
+  `ArchiveIndexQueue` updates в live HourIndex cache/materializer handoff, по
+  умолчанию `600000`.
+- `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS`: максимальная задержка dirty
+  catalog handoff при постоянном ingest, по умолчанию `1200000`. Primary
+  `*.hidx` hour indexes пишутся отдельно в ingest index path; coalescing
+  касается передачи summary в производные `CameraIndex`/`VolumeIndex`.
 - `SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH`: максимальное число segment registrations в одном batch `ArchiveIndexQueue`, по умолчанию `128`.
 - `SESAME_DVR_STREAM_BULK_CONCURRENCY`: максимальная параллельность runtime start/stop/enable/disable в `POST /api/streams/bulk`, по умолчанию `20`. Bulk enable/disable пишут persistent config один раз на пачку, а затем перезапускают затронутые runtime с этим лимитом параллельности. Delete остаётся последовательным.
 
@@ -244,7 +263,11 @@ scripts/build-sesame-dvr-native.sh
 Он использует live HLS, DVR-таймлайн, переход к архивному времени и MP4-выгрузку через существующие playback endpoints. При `authMode=static` передавайте playback token в query-параметре `token`; при `dvr=false` архивные элементы управления скрываются.
 По умолчанию архив воспроизводится через старый конечный VOD playlist для совместимости. Для новых интеграций можно включить растущий архивный playlist параметром `archive_playlist=sliding` в embed URL: плеер будет запрашивать `dvr.m3u8` с `sliding=1`, а сервер отдаст HLS `EVENT` playlist без `#EXT-X-ENDLIST` и будет расширять окно архива по мере продвижения playback. Этот режим используется только через hls.js; браузеры с native HLS остаются на конечном VOD playlist.
 В embed-плеере также есть режим просмотра архива только по событиям движения. Для него плеер запрашивает `motion_dvr.m3u8` и `motion_dvr_map.json`, проигрывает только ONVIF motion-окна с запасом по краям, а UI timeline продолжает показывать реальное время архива. Media fragments отдаются через внутренний proxy `motion-segment`, который переписывает fMP4 decode timestamps в непрерывную media timeline, поэтому hls.js перескакивает промежутки без движения без смены media source между событиями.
-Если у потока включена запись timelapse, embed-плеер показывает режим `Timelapse`, который использует `timelapse.m3u8`. В этом режиме UI переключается на простую media-шкалу без полос доступности архива и ONVIF-событий; подписи шкалы считаются в сжатом timelapse-времени из `timelapseFramesPerHour` и `timelapsePlaybackFps`.
+Если у потока включена запись timelapse, embed-плеер показывает режим
+`Timelapse`, который использует `timelapse.m3u8`. В этом режиме playlist
+читается из materialized timelapse manifest. Плеер показывает длительность
+ускоренного media-файла отдельно, а timeline и курсор остаются привязаны к
+реальному времени архива, как в обычном DVR-режиме.
 
 Откройте `http://127.0.0.1:3000/admin`, чтобы управлять потоками и смотреть доступность архива из браузера.
 

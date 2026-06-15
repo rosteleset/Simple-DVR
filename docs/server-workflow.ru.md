@@ -19,18 +19,20 @@
 ## Главные инварианты
 
 1. `HourIndex` - ближайший durable source of truth после файлов сегментов.
-   Новый сегмент должен быстро попасть в `.hour_index*.term`.
+   Новый сегмент должен быстро попасть в `.hour_index*.hidx`.
 2. `CameraIndex` и `VolumeIndex` - материализованные индексы верхнего уровня.
    Они ускоряют чтение и retention lookup, но могут отставать от `HourIndex`.
 3. Запись сегмента не должна ждать retention, `CameraIndexMaterializer` или
    `VolumeIndexMaterializer`.
-4. Retention сначала логически убирает сегменты из индексов, потом ставит
-   физическое удаление в `DeleteQueue`. После аварии возможны orphan-файлы, их
-   добирают repair/orphan scan.
+4. Retention ставит устаревшие files/dirs в `DeleteQueue`, физическое удаление
+   проходит через общий IO pipeline, а затем index feedback/tombstones убирают
+   удалённые часы из `HourIndex`/`CameraIndex`/`VolumeIndex`. После аварии
+   возможны orphan-файлы, их добирают repair/orphan scan.
 5. Разные уровни индекса не должны писать один и тот же файл из нескольких
    процессов. Один key - один логический writer.
-6. Тяжелое metadata IO проходит через `DiskIoScheduler` lanes, чтобы не
-   превратить запись и удаление в неограниченный параллельный шторм.
+6. Тяжелое metadata IO и delete IO проходят через Native IO Gateway /
+   Disk IO scheduler lanes, чтобы не превратить запись и удаление в
+   неограниченный параллельный шторм.
 
 ## Участники процесса
 
@@ -153,8 +155,10 @@ native WebRTC/WHEP path.
 `HourIndex` живет на каждом volume рядом с hour-директорией:
 
 ```text
-segments/<camera>/YYYY/MM/DD/HH/.hour_index.<writer>.term
+segments/<camera>/YYYY/MM/DD/HH/.hour_index.<writer>.hidx
 ```
+
+`.term` остаётся legacy fallback для старых архивов и migration/repair paths.
 
 Он описывает содержимое одного часа:
 

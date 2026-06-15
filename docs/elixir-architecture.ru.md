@@ -11,9 +11,10 @@ English version: [elixir-architecture.md](./elixir-architecture.md)
 
 Sesame DVR — это Elixir supervision tree вокруг ingest камер, индекса DVR,
 синтеза HLS-плейлистов, native WebRTC/WHEP, генерации preview, retention
-cleanup и admin API. Файловая система под `dvrRoot` остаётся
-источником истины для default volume, а в MultiVolume режиме источником истины
-являются segment files на каждом storage volume; базы данных нет.
+cleanup и admin API. Базы данных в hot path нет: источником истины являются
+segment files на каждом storage volume и primary `HourIndex` в формате `*.hidx`.
+`CameraIndex` (`*.cidx`) и `VolumeIndex` являются производными индексами,
+которые можно восстановить по `HourIndex`.
 
 `ffmpeg_nif` является default ingest producer. Он использует FFmpeg libraries
 через Rustler NIF для прямой записи self-initializing fMP4 segments в archive
@@ -46,6 +47,10 @@ SesameDvr.Supervisor
 ├─ DynamicSupervisor (SegmentIndexDynamicSupervisor)
 ├─ DynamicSupervisor (CameraDynamicSupervisor)
 ├─ Task supervisors (bulk, archive, preview, ffprobe)
+├─ Ingest.ArchiveIndexQueue
+├─ Storage.CameraIndexMaterializer
+├─ Storage.VolumeIndexMaterializer
+├─ Retention.DeleteQueue
 ├─ Boot
 ├─ Camera.RuntimeReconciler
 ├─ Retention.Scheduler
@@ -87,12 +92,24 @@ Self-initializing archive fMP4 segments используют durable layout:
 
 ```text
 dvrRoot/segments/<camera>/YYYY/MM/DD/HH/<unix_ms>.fmp4
+dvrRoot/segments/<camera>/YYYY/MM/DD/HH/.hour_index.<writer>.hidx
 ```
 
 Каждый `.fmp4` файл self-initializing: внутри одного immutable файла находятся
 MP4 init boxes и media fragment. Публичные URL сегментов остаются
 `/dvr/<camera>/...` для default volume и `/dvr/v/<volume_id>/<camera>/...` для
 MultiVolume.
+
+Primary hour index хранится рядом с сегментами. Legacy `.hour_index*.term`
+читается только для совместимости и runtime-миграции; новые записи используют
+`*.hidx`.
+
+Производные индексы хранятся в служебной области volume:
+
+```text
+<volume>/.sesame-dvr/camera_indexes/.../*.cidx
+<volume>/.sesame-dvr/volume_index*
+```
 
 Production `ffmpeg_nif` больше не пишет через staging HLS/fMP4 committer path:
 он получает target от `ArchiveTargetBroker` и передаёт native writer'у режим
@@ -149,9 +166,18 @@ segment event.
 
 Segment index больше не зависит от recursive `inotifywait` по
 `dvrRoot/segments`. Native ingest commit идёт через `ArchiveTargetBroker` и
-`ArchiveIndexQueue`, где пишется hour-index и затем доставляется coalesced
-append event в per-camera index. Старый filesystem reconciliation guard оставлен
-только для ручных/тестовых recovery-путей.
+`ArchiveIndexQueue`, где пишется primary `HourIndex`. Дальше изменение
+распространяется асинхронно:
+
+1. `ArchiveIndexQueue` обновляет `HourIndex` и передаёт live summary в cache
+   dirty `{volume, camera, hour}`.
+2. `CameraIndexMaterializer` применяет изменения часов к `CameraIndex`.
+3. `VolumeIndexMaterializer` применяет изменения камер к `VolumeIndex`.
+
+Этот каскад допускает небольшое отставание производных индексов от физической
+записи сегмента и убирает полную перезапись крупных snapshots из ingest hot
+path. Старый filesystem reconciliation guard оставлен только для
+ручных/тестовых recovery-путей.
 
 ## Путь playlist
 
@@ -192,6 +218,13 @@ NIF открывает сгенерированный archive HLS playlist че�
 native/license ошибках; CLI `ffmpeg` fallback для export удалён. Export
 requests проходят тот же `PlaybackAuth`, что и archive HLS playlists, и
 передают исходный query string во внутренний playlist URL.
+
+Timelapse playback использует отдельный materialized path. Raw fMP4 timelapse
+frames считаются staging: когда накопилось достаточно кадров для одного
+accelerated chunk, background task собирает HLS/fMP4 chunk, обновляет timelapse
+metadata/HourIndex и materialized manifest, затем удаляет staging.
+`GET /:camera/timelapse.m3u8` читает готовый manifest и не строит playlist
+полным обходом архива на каждый запрос.
 
 ## Native WebRTC/WHEP
 
@@ -240,12 +273,17 @@ native preview/export helpers из `ffmpeg_nif`; CLI `ffmpeg` fallback удал�
 генерацию отдельных MP4 preview-файлов можно отключить через
 `previewMp4CacheEnabled`.
 
-`Retention.Cleaner` удаляет expired archive hour directories и preview files в
-пределах per-camera budgets, прекращает сканирование текущего hour, когда
-filename показывает non-expired content, и отправляет
-`SegmentIndex.archive_changed/2` только если archive data реально удалялась. Для
-удаления целого archive hour cleaner берёт размер из `HourIndex`, не обходя
-директорию рекурсивно перед `rm_rf`.
+`Retention.Cleaner` планирует expired archive hour directories, segment files,
+preview files и orphan archives в пределах per-camera budgets. Физическое
+удаление не выполняется напрямую из planner: задания попадают в `DeleteQueue`,
+а дальше проходят через Native IO / Disk IO scheduler вместе с остальными IO
+классами. Для удаления целого archive hour cleaner берёт размер из `HourIndex`,
+не обходя директорию рекурсивно перед постановкой задачи.
+
+После физического удаления `DeleteQueue` отдаёт index feedback/tombstones в
+index pipeline. Это нужно, чтобы удалённые или уже missing hour directories
+были удалены из `HourIndex`/`CameraIndex`/`VolumeIndex` и не возвращались в
+planner на следующих циклах.
 `Retention.Scheduler` планирует cleanup по start-to-start интервалу
 `cleanupIntervalMinutes`, обрабатывает камеры cursor-срезами
 (`:retention_max_cameras_per_tick`, по умолчанию 200) и сразу продолжает проход,
@@ -302,6 +340,13 @@ metrics: CPU/core load, memory, processes, network, disks и BEAM diagnostics.
 Production segment updates отслеживаются через `ArchiveIndexQueue`, storage
 catalogs и SegmentIndex diagnostics. Дорогие BEAM state-size samples и полный список OS
 process samples включаются только debug query options.
+
+Расширенная storage-диагностика доступна только при debug diagnostics/manual
+snapshot, чтобы обычный polling Dashboard не нагружал production-сервер. В неё
+входят Native IO Gateway, RawFileIO, Disk IO pressure, DeleteQueue breakdown,
+cache diagnostics, BEAM normal/dirty scheduler pools и materialization lag:
+максимальное отставание `HourIndex`, `CameraIndex` и `VolumeIndex` от момента
+физической записи сегмента.
 
 `ffprobe` остаётся ручным diagnostic helper. Preview и archive export идут
 через native `ffmpeg_nif` helpers, без external CLI `ffmpeg` fallback

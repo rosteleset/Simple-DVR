@@ -180,7 +180,7 @@ Commit-событие попадает в `ArchiveCommitQueue`. Дальше в�
 `ArchiveIndexQueue` батчит обновления и пишет hour index в директории часа:
 
 ```text
-.hour_index.<writer>.term
+.hour_index.<writer>.hidx
 ```
 
 При записи индекса дополнительно читается MP4-структура через `MP4SegmentInfo`,
@@ -194,13 +194,18 @@ Commit-событие попадает в `ArchiveCommitQueue`. Дальше в�
 - base decode time;
 - layout `:archive_fmp4`.
 
-Потом обновляется per-volume global catalog:
+После записи `HourIndex` summary передаётся дальше в каскад материализации:
 
 ```text
-<volume.root>/.sesame-dvr/global_segment_catalog.term
+HourIndex (*.hidx)
+  -> CameraIndexMaterializer -> CameraIndex (*.cidx)
+  -> VolumeIndexMaterializer -> VolumeIndex
 ```
 
-Global catalog обновляется с debounce, чтобы не писать его на каждый сегмент.
+`ArchiveCatalogQueue` coalesce-ит handoff в materializer pipeline, чтобы не
+патчить производные индексы на каждый мелкий ingest event. Legacy
+`global_segment_catalog.term` может читаться/писаться compatibility paths, но
+не является основной моделью поиска архива.
 
 ## ArchiveEnabled и live buffer
 

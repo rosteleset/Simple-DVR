@@ -15,19 +15,19 @@
 - последний сегмент камеры;
 - непрерывные диапазоны архива.
 
-Source of truth для production archive path — durable storage catalog:
-per-hour `.hour_index*.term` и `global_segment_catalog.term` на каждом volume.
-`SegmentIndex` держит горячую in-memory проекцию и может пересобраться из
-catalog/hour-index, а прямой filesystem scan остался только для ручного
-recovery и тестовых сценариев.
+Source of truth для production archive path — segment files и primary per-hour
+`*.hidx` indexes на каждом volume. `CameraIndex` (`*.cidx`) и `VolumeIndex` —
+производные ускоряющие индексы. `SegmentIndex` держит горячую in-memory
+проекцию и может пересобраться из HourIndex/CameraIndex; прямой filesystem scan
+остался только для ручного recovery и тестовых сценариев.
 
 ## Кто с ним взаимодействует
 
 - `Boot` и `Camera.Manager` запускают индекс для каждой камеры под
   `SegmentIndexDynamicSupervisor`.
 - `ArchiveIndexQueue` получает native/direct archive commits, обновляет
-  `.hour_index*.term`/`global_segment_catalog.term` и сообщает индексу о новых
-  сегментах через `segment_created/3`.
+  primary `*.hidx` HourIndex, отдаёт summary в materializer pipeline и сообщает
+  индексу о новых сегментах через `segment_created/3`.
 - `Retention.Cleaner` сообщает `archive_changed(camera, :retention_deleted)`,
   если реально удалял archive data.
 - `Camera.Manager` сообщает `archive_changed(camera, :runtime_start)` при
@@ -155,7 +155,7 @@ Production путь нового archive segment:
 FFmpegNifProducer
   -> ArchiveTargetBroker
   -> ArchiveIndexQueue
-  -> durable .hour_index*.term + coalesced global_segment_catalog.term
+  -> durable .hour_index*.hidx + materializer handoff
   -> SegmentIndex.segment_created(camera, full_path, %{writer_committed: true, ...})
   -> GenServer cast {:segment_created, full_path, metadata}
   -> pending_segment_paths
@@ -220,8 +220,8 @@ hour set соответствовал текущему времени. Зате�
 
 После успешного добавления вызывается `finalize_segment_entry/2`: он помечает
 hour metadata dirty. Disk persistence старого `.segment_index.term` больше нет;
-для catalog storage новые segments фиксируются через `.hour_index*.term` и
-per-volume `global_segment_catalog.term`.
+для storage path новые segments фиксируются через primary `.hour_index*.hidx`,
+а производные `CameraIndex`/`VolumeIndex` обновляются асинхронно.
 
 ## Fast monotonic append
 
@@ -343,9 +343,10 @@ per-hour list на каждый закрытый segment.
 Текущая durable модель:
 
 - segment files являются source of truth;
-- `.hour_index*.term` лежит рядом с hour folder и описывает segments одного часа;
-- per-volume `global_segment_catalog.term` хранит placement/summary часов и
-  восстанавливается из `.hour_index*.term` или segment files.
+- `.hour_index*.hidx` лежит рядом с hour folder и описывает segments одного часа;
+- legacy `.hour_index*.term` читается только для совместимости и миграции;
+- `CameraIndex` (`*.cidx`) и `VolumeIndex` являются производными индексами и
+  восстанавливаются из HourIndex или segment files через repair/rebuild paths.
 
 ## Idle heap shrink
 

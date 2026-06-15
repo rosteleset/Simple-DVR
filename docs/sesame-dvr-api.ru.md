@@ -234,8 +234,9 @@ timestamps под последовательное воспроизведени�
 
 ### Timelapse Archive HLS
 
-Если для потока включено `timelapseEnabled`, сервер сохраняет отдельные
-self-initializing fMP4-фрагменты timelapse и отдаёт их как обычный HLS VOD:
+Если для потока включено `timelapseEnabled`, сервер сохраняет raw timelapse
+frames как staging, фоново собирает из них HLS/fMP4 chunks и отдаёт готовый
+materialized manifest как обычный HLS VOD:
 
 ```text
 GET /<camera>/timelapse.m3u8
@@ -244,15 +245,15 @@ GET /<camera>/timelapse.m3u8?start=<ISO>&end=<ISO>
 
 Без `start` и `end` endpoint отдаёт весь сохранённый timelapse для потока.
 Если передать `start` и `end`, они задают реальное окно архива. Внутри playlist
-попадают только сохранённые timelapse-кадры, а длительность каждого HLS segment
-задаётся настройкой `timelapsePlaybackFps`. Embed-плеер в режиме `Timelapse`
-показывает простую media-шкалу без полос доступности архива и ONVIF-событий,
-а seek пересчитывается обратно в archive time по `timelapseFramesPerHour`.
+попадают только уже собранные timelapse chunks. Embed-плеер в режиме
+`Timelapse` показывает длительность ускоренного media-файла отдельно, а
+timeline/seek остаются привязаны к реальному archive time.
 
-Timelapse-файлы лежат отдельно от основного архива под `timelapse/<camera>/...`
-на соответствующем storage volume и чистятся по `timelapseRetentionDays`.
-Сохранение кадров идёт из уже committed archive segments; фактическая частота
-не может быть выше частоты доступных archive segments/keyframes.
+Timelapse chunks лежат отдельно от основного архива под
+`timelapse/<camera>/...` на соответствующем storage volume и чистятся по
+`timelapseRetentionDays`. Сохранение кадров идёт из already committed archive
+segments; фактическая частота не может быть выше частоты доступных archive
+segments/keyframes.
 
 ## System API
 

@@ -891,8 +891,8 @@ SESAME_DVR_MANAGEMENT_TOKEN=<secret-channel>
 SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS=60000
 SESAME_DVR_STREAM_BULK_CONCURRENCY=20
 SESAME_DVR_CATALOG_REBUILD_CONCURRENCY=18
-SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS=10000
-SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS=60000
+SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS=600000
+SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS=1200000
 SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH=128
 ```
 
@@ -905,10 +905,12 @@ runtime start/stop/enable/disable через API/UI. Default в runtime тоже
 
 `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS` и
 `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS` управляют тем, как часто
-`ArchiveIndexQueue` сбрасывает накопленные hour-index изменения в
-`global_segment_catalog.term`. Сами `.hour_index*.term` пишутся сразу при
-коммите сегмента, а global catalog является coalesced snapshot для быстрых
-чтений; при постоянном ingest force flush ограничивает максимальную задержку.
+`ArchiveIndexQueue`/`ArchiveCatalogQueue` coalesce-ят накопленные HourIndex
+summary updates и передают их в materializer pipeline
+`HourIndex -> CameraIndex -> VolumeIndex`. Primary `*.hidx` hour indexes
+пишутся отдельно при регистрации сегмента; catalog flush управляет не
+durability сегмента, а задержкой обновления производных индексов. При
+постоянном ingest force flush ограничивает максимальную задержку handoff.
 `SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH` ограничивает размер одного
 batch регистрации сегментов.
 
@@ -930,11 +932,12 @@ RBT в `/var/dvr/onvif-events`. `SESAME_DVR_ONVIF_EVENTS_DIR` обычно не 
 если его задавать явно, он должен указывать на большой data-раздел, а не на
 `/var/lib/sesame-dvr` на маленьком `/`.
 
-Эта папка не является частью archive volume catalog: `global_segment_catalog.term`
-индексирует только `segments/<camera>/...`. Для backup/restore events надо
-копировать отдельно от segment volumes. Потеря archive volume не должна удалять
-event JSONL; обратная ситуация тоже допустима: timeline может показывать event
-markers за интервалы, где видео временно offline или уже очищено retention.
+Эта папка не является частью archive volume indexes: `HourIndex`, `CameraIndex`
+и `VolumeIndex` индексируют только `segments/<camera>/...`. Для backup/restore
+events надо копировать отдельно от segment volumes. Потеря archive volume не
+должна удалять event JSONL; обратная ситуация тоже допустима: timeline может
+показывать event markers за интервалы, где видео временно offline или уже
+очищено retention.
 
 `SESAME_DVR_MANAGEMENT_TOKEN` на RBT держать как bootstrap/fallback secret.
 Если оператор сгенерировал новый token в Settings, runtime записывает в

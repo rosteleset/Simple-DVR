@@ -372,12 +372,13 @@ motion=true участкам. Плеер строит специальный HLS
 появляется режим `Timelapse`. Он использует отдельный endpoint
 `/<camera>/timelapse.m3u8`: без параметров сервер отдаёт весь сохранённый
 timelapse, а с `start=...&end=...` ограничивает playlist окном архива. В
-playlist попадают только заранее сохранённые выбранные кадры, а плеер показывает
-простую сжатую media-шкалу без полос доступности архива и событий движения.
-Частота сохранения задаётся настройкой
-`Кадров в час`, глубина хранения задаётся в формате `d`/`h`/`m`, а скорость
-итогового HLS - через
-`FPS воспроизведения`.
+playlist попадают только заранее собранные timelapse chunks. Плеер показывает
+две системы времени: длительность ускоренного timelapse-файла и реальное время
+архивного кадра. Timeline и курсор в режиме `Timelapse` привязаны к реальному
+времени архива, как в обычном DVR-режиме, а строка `Timelapse 0:48 / 0:48`
+показывает позицию внутри ускоренного media-файла. Частота сохранения задаётся
+настройкой `Кадров в час`, глубина хранения задаётся в формате `d`/`h`/`m`, а
+скорость итогового HLS - через `FPS воспроизведения`.
 
 Если у потока выключено `Писать архив`, embed-плеер работает как live-only:
 не показывает режим `Archive`, не рисует archive timeline и не предлагает MP4
@@ -526,7 +527,15 @@ legacy поле `maxClientConnections`.
 - диски и storage volumes;
 - сеть;
 - ingest-процессы;
-- BEAM profile и top runtime consumers.
+- BEAM profile и top runtime consumers;
+- Native IO Gateway, RawFileIO, Disk IO pressure и DeleteQueue;
+- backlog/lag materializer-ов `HourIndex` -> `CameraIndex` -> `VolumeIndex`;
+- статистику hot caches для индексов, recording status и timelapse ranges.
+
+Обычный polling Dashboard должен оставаться дешёвым. Расширенные storage/BEAM
+диагностические секции обновляются через debug diagnostics/manual snapshot:
+это позволяет смотреть Native IO, RawFileIO, BEAM dirty schedulers и подробные
+кеши без постоянной нагрузки на production-сервер.
 
 Если CPU вырос, сначала проверьте:
 
@@ -665,16 +674,48 @@ volume `default`, root равным `dvrRoot`.
 Для каждого volume внутри root могут находиться:
 
 - `segments` - архивные self-initializing fMP4 сегменты;
-- `segments/<camera>/<YYYY>/<MM>/<DD>/<HH>/.hour_index*.term` - per-hour
-  индексы. Несколько таких файлов в одной часовой папке читаются вместе и
-  мержатся, что позволяет копировать `segments` между дисками без перезаписи
-  index-файла;
+- `segments/<camera>/<YYYY>/<MM>/<DD>/<HH>/.hour_index*.hidx` - primary
+  per-hour индекс сегментов для конкретного часа;
+- `segments/<camera>/<YYYY>/<MM>/<DD>/<HH>/.hour_index*.term` - legacy fallback
+  для чтения старых индексов во время runtime-миграции;
 - `previews` - cache preview, а также per-hour preview рядом с segment shard;
-- `.sesame-dvr/global_segment_catalog.term` - catalog volume;
+- `timelapse` - готовые timelapse HLS/fMP4 chunks и manifest;
+- `.sesame-dvr/camera_indexes/.../*.cidx` - производные индексы камеры;
+- `.sesame-dvr/volume_index*` - производный индекс volume;
 - `.sesame-dvr/volume_write_state.term` - состояние cursor записи.
 
-Источником истины остаются segment files. Catalog и indexes ускоряют работу и
-могут быть восстановлены пересканированием.
+Источником истины остаются segment files и primary `HourIndex` в формате
+`*.hidx`. `CameraIndex` (`*.cidx`) и `VolumeIndex` являются производными
+индексами: они ускоряют поиск архива, status endpoints и retention planner, но
+могут быть пересобраны из `HourIndex`.
+
+### Индексы и материализация
+
+Обновление индексов идёт каскадом:
+
+1. Commit нового сегмента обновляет `HourIndex` для `{volume, camera, hour}`.
+2. `CameraIndexMaterializer` асинхронно применяет изменения часов к
+   `CameraIndex`.
+3. `VolumeIndexMaterializer` асинхронно применяет изменения камер к
+   `VolumeIndex`.
+
+Такой каскад отделяет запись сегмента от более тяжёлых производных индексов.
+На Dashboard в debug diagnostics можно смотреть pending/lag materializer-ов и
+максимальное отставание materialization pipeline от физической записи сегмента.
+
+Retention planner ставит устаревшие файлы и часовые директории в `DeleteQueue`.
+Физическое удаление выполняется через общий IO pipeline; после удаления
+индексы получают feedback/tombstones, чтобы уже удалённые часы не попадали в
+планировщик повторно.
+
+### Timelapse на диске
+
+Raw fMP4 timelapse frames используются как staging, а не как playback-источник.
+Когда накопилось достаточно кадров для одного ускоренного HLS chunk, фоновая
+задача собирает chunk, атомарно кладёт его в timelapse storage, обновляет
+metadata/HourIndex и manifest, а raw staging удаляет. Поэтому запрос
+`/<camera>/timelapse.m3u8` читает готовый manifest и не должен каждый раз
+обходить архив или строить playlist заново.
 
 Новые segments пишутся на volume, выбранный текущей write policy. Если запись
 на volume выключается, уже открытый segment завершается штатно, а следующие
@@ -759,6 +800,8 @@ segments переходят на другой writable volume. Сводка arch
   unprotected/dev-сборок и будет отклонён protected runtime.
 - `Segment duration` - длительность сегмента архива, по умолчанию 4 секунды;
 - `Live window` - число live-сегментов в окне HLS;
+- `External WHEP base URL` - внешний base URL для WHEP `Location`, если DVR
+  стоит за NAT/reverse proxy и внешний hostname/port отличается от внутреннего;
 - `FFmpeg restart delay ms` - задержка перед перезапуском ingest;
 - `Camera stop timeout ms` - таймаут остановки камеры;
 - `Preview duration`, `Preview check interval ms`, `Preview max concurrency`,
@@ -1148,11 +1191,12 @@ embed-плееру для режима просмотра по событиям:
 архива.
 
 `/<camera>/timelapse.m3u8` отдаёт HLS VOD из всех сохранённых отдельных
-timelapse-файлов, если для потока включена запись timelapse. Если передать
+timelapse chunks, если для потока включена запись timelapse. Если передать
 `start=...&end=...`, playlist ограничивается этим реальным окном архива.
-Файлы хранятся под `timelapse/<camera>/YYYY/MM/DD/HH/` на том же storage volume,
-что и архивные сегменты, и чистятся по отдельной настройке глубины хранения
-timelapse.
+Playback path читает материализованный manifest; сборка chunks и обновление
+manifest выполняются фоновыми задачами при записи timelapse. Файлы хранятся под
+`timelapse/<camera>/YYYY/MM/DD/HH/` на storage volume и чистятся по отдельной
+настройке глубины хранения timelapse.
 
 Для административного API `GET /api/onvif/devices/:id/events` параметры `page`/`pageSize` и `before`/`after` загружают список кусками. `timelineFrom`/`timelineTo` задают отдельный кусок `timelineEvents`, `timelineCarry=true` добавляет последнее событие перед началом окна для восстановления состояния, а `events=false` отключает выдачу страницы списка и используется для лёгких timeline-only запросов.
 

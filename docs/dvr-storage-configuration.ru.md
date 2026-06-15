@@ -1,7 +1,8 @@
 # Настройка DVR-хранилища
 
 Этот документ описывает текущую схему хранения архива SesameDVR после перехода
-на `storage` volumes, self-initializing fMP4 segments и per-volume catalogs.
+на `storage` volumes, self-initializing fMP4 segments, `*.hidx` hour indexes и
+`*.cidx` camera indexes.
 
 ## Что хранится на volume
 
@@ -9,21 +10,24 @@
 
 - `segments/<camera>/<YYYY>/<MM>/<DD>/<HH>/*.fmp4` - самодостаточные fMP4
   segment files;
-- `segments/<camera>/<YYYY>/<MM>/<DD>/<HH>/.hour_index*.term` - индекс одного
-  часа. Старый `.hour_index.term` читается как legacy; новые записи пишутся в
-  volume-scoped файл вида `.hour_index.<volume-id>-<root-hash>.term`, чтобы при
-  копировании `segments` между дисками имена index-файлов не конфликтовали;
+- `segments/<camera>/<YYYY>/<MM>/<DD>/<HH>/.hour_index*.hidx` - primary индекс
+  одного часа. Старые `.hour_index*.term` читаются как legacy fallback во время
+  runtime-миграции;
 - `previews/<camera>/...` - cache preview рядом с исходным segment shard;
-- `.sesame-dvr/global_segment_catalog.term` - per-volume catalog;
+- `timelapse/<camera>/...` - готовые timelapse HLS/fMP4 chunks и manifest;
+- `.sesame-dvr/camera_indexes/.../*.cidx` - производный индекс камеры;
+- `.sesame-dvr/volume_index*` - производный индекс volume;
 - `.sesame-dvr/volume_write_state.term` - курсоры политики записи.
 
-Новые segments сначала атомарно попадают в hour folder и сразу обновляют
-`.hour_index*.term`. Per-volume `global_segment_catalog.term` является
-ускоряющим catalog summaries: он сбрасывается пачкой через `ArchiveIndexQueue`,
-а при потере или устаревании восстанавливается из `.hour_index*.term`. Retention
-cleanup также не переписывает этот файл на каждый изменённый час: изменения
-удалённых и частично очищенных часов собираются за проход и сохраняются одним
-batch на volume.
+Новые segments сначала атомарно попадают в hour folder и обновляют primary
+`*.hidx` индекс. Затем изменения асинхронно проходят через materializer
+pipeline: `HourIndex` -> `CameraIndex` -> `VolumeIndex`. Производные индексы
+ускоряют status, timeline и retention planner, но могут быть восстановлены из
+`HourIndex`.
+
+Legacy `global_segment_catalog.term` и `.hour_index*.term` остаются читаемыми
+для совместимости со старыми installations и repair/migration paths, но не
+являются основной моделью записи новых индексов.
 
 ONVIF events и config остаются централизованными в `dvrRoot`, потому что их
 проще бэкапить отдельно.
