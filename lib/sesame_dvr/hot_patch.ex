@@ -254,6 +254,8 @@ defmodule SesameDvr.HotPatch do
   end
 
   def compatible_artifact?(%{} = artifact, version_info \\ Version.info()) do
+    version_info = effective_version_info(version_info)
+
     with true <- value(artifact, :artifactType) == @artifact_type,
          from_build when is_binary(from_build) and from_build != "" <-
            value(artifact, :fromBuildId),
@@ -262,6 +264,26 @@ defmodule SesameDvr.HotPatch do
       from_build == current_build
     else
       _other -> false
+    end
+  end
+
+  def effective_version_info(version_info \\ Version.info()) do
+    version_info = version_info || %{}
+
+    case status() do
+      %{status: "applied", toBuildId: to_build_id} = patch
+      when is_binary(to_build_id) and to_build_id != "" ->
+        commit_sha = string_value(Map.get(patch, :commitSha))
+
+        version_info
+        |> Map.put_new(:physicalBuildId, value(version_info, :buildId))
+        |> Map.put_new(:physicalCommitSha, value(version_info, :commitSha))
+        |> Map.put(:buildId, to_build_id)
+        |> maybe_put_effective_commit(commit_sha)
+        |> Map.put(:hotPatch, base_status(patch))
+
+      _other ->
+        version_info
     end
   end
 
@@ -692,6 +714,7 @@ defmodule SesameDvr.HotPatch do
     with true <-
            value(manifest, :artifactType) == @artifact_type || {:error, :invalid_artifact_type} do
       version_info = Keyword.get_lazy(opts, :version_info, &Version.info/0)
+      version_info = effective_version_info(version_info)
       current_build_id = string_value(value(version_info || %{}, :buildId))
       from_build_id = string_value(value(manifest, :fromBuildId))
 
@@ -868,6 +891,15 @@ defmodule SesameDvr.HotPatch do
     configured = Application.get_env(:sesame_dvr, :hot_patch_allowed_modules, [])
     @default_allowed_modules ++ List.wrap(configured)
   end
+
+  defp maybe_put_effective_commit(version_info, commit_sha)
+       when is_binary(commit_sha) and commit_sha != "" do
+    version_info
+    |> Map.put(:commitSha, commit_sha)
+    |> Map.put(:commit, String.slice(commit_sha, 0, 12))
+  end
+
+  defp maybe_put_effective_commit(version_info, _commit_sha), do: version_info
 
   defp manifest_quiesce(manifest, modules) do
     explicit =

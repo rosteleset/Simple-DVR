@@ -1,6 +1,7 @@
 defmodule SesameDvr.UpdateChecker do
   @moduledoc false
 
+  alias SesameDvr.HotPatch
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Version
 
@@ -9,7 +10,12 @@ defmodule SesameDvr.UpdateChecker do
 
   def status(opts \\ []) do
     now = DateTime.utc_now()
-    version_info = Keyword.get_lazy(opts, :version_info, &Version.info/0)
+
+    version_info =
+      opts
+      |> Keyword.get_lazy(:version_info, &Version.info/0)
+      |> HotPatch.effective_version_info()
+
     license_status = license_status(opts)
     host = host_target(opts)
     index_url = index_url(opts)

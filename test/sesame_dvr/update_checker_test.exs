@@ -1,6 +1,7 @@
 defmodule SesameDvr.UpdateCheckerTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
+  alias SesameDvr.HotPatch
   alias SesameDvr.UpdateChecker
 
   @os_release %{
@@ -17,6 +18,16 @@ defmodule SesameDvr.UpdateCheckerTest do
     protected: true,
     target: %{os: "linux", arch: "amd64", distribution: "Ubuntu 24.04 LTS"}
   }
+
+  setup do
+    HotPatch.reset_for_test()
+
+    on_exit(fn ->
+      HotPatch.reset_for_test()
+    end)
+
+    :ok
+  end
 
   test "reports current when latest matching artifact has same build id" do
     status =
@@ -70,6 +81,36 @@ defmodule SesameDvr.UpdateCheckerTest do
     assert status.available == true
     assert status.latest.buildId == "build-new"
     assert status.latest.sourceCommit == "def789"
+  end
+
+  test "selects chained hot patch from effective applied build id" do
+    :persistent_term.put(
+      {HotPatch, :status},
+      %{
+        status: "applied",
+        fromBuildId: "build-current",
+        toBuildId: "build-next",
+        commitSha: "def789def789"
+      }
+    )
+
+    status =
+      UpdateChecker.status(
+        index:
+          index_with_patches(
+            [artifact("build-latest", source_commit: "fedcba")],
+            [hot_patch("build-next", "build-latest", source_commit: "fedcba")]
+          ),
+        os_release: @os_release,
+        arch: "amd64",
+        version_info: @current_version
+      )
+
+    assert status.current.buildId == "build-next"
+    assert status.current.commitSha == "def789def789"
+    assert status.hotPatch.fromBuildId == "build-next"
+    assert status.hotPatch.toBuildId == "build-latest"
+    assert status.hotPatch.sourceCommit == "fedcba"
   end
 
   test "defaults to release update channel and hides devel artifacts" do
@@ -216,6 +257,14 @@ defmodule SesameDvr.UpdateCheckerTest do
     }
   end
 
+  defp index_with_patches(artifacts, hot_patches) do
+    %{
+      "schema" => "sesame-dvr-protected-artifact-index-v1",
+      "artifacts" => artifacts,
+      "hotPatches" => hot_patches
+    }
+  end
+
   defp artifact(build_id, opts \\ []) do
     update_channel = Keyword.get(opts, :update_channel)
     source_commit = Keyword.get(opts, :source_commit, "abc123456")
@@ -237,6 +286,35 @@ defmodule SesameDvr.UpdateCheckerTest do
         Map.put(artifact, "updateChannel", update_channel)
       else
         artifact
+      end
+    end)
+  end
+
+  defp hot_patch(from_build_id, to_build_id, opts) do
+    update_channel = Keyword.get(opts, :update_channel)
+    source_commit = Keyword.get(opts, :source_commit, "abc123456")
+
+    %{
+      "artifactType" => "beam_hot_patch",
+      "patchId" => "#{from_build_id}-to-#{to_build_id}",
+      "fromBuildId" => from_build_id,
+      "toBuildId" => to_build_id,
+      "sourceCommit" => source_commit,
+      "os" => "ubuntu",
+      "version" => "24.04",
+      "arch" => "amd64",
+      "profile" => "ubuntu24-amd64",
+      "channel" => "protected",
+      "manifestJsonUrl" =>
+        "https://example.test/#{from_build_id}-to-#{to_build_id}/manifest.json",
+      "manifestSha256" => "sha256",
+      "manifestBytes" => 123
+    }
+    |> then(fn patch ->
+      if update_channel do
+        Map.put(patch, "updateChannel", update_channel)
+      else
+        patch
       end
     end)
   end

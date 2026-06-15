@@ -101,6 +101,12 @@ Hot patch допустим только если diff между `fromBuildId` �
 
 Клиент выбирает hot patch только если `installed.buildId == fromBuildId`.
 Full release selection продолжает работать через `artifacts[]`.
+После успешного применения patch runtime считает effective build равным
+`toBuildId` последнего applied patch. Поэтому цепочки patch-ей работают так:
+если сервер физически установлен на `A`, применил `A -> B`, а в index потом
+появился совместимый patch `B -> C`, `UpdateChecker` предложит следующий
+hot patch без restart. Если очередной build не hot-patchable, `hotPatches[]`
+для него не публикуется и UI остаётся на обычном full update.
 
 Перед передачей manifest в runtime updater проверяет `manifestBytes` /
 `manifestSha256`. Если в index есть `manifestSignatureUrl` или

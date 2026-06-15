@@ -111,6 +111,45 @@ defmodule SesameDvr.HotPatchTest do
              plan.modules
   end
 
+  test "uses applied patch build as effective build for chained patches" do
+    dir = tmp_dir()
+    module = SesameDvr.HotPatchTest.ChainTarget
+    beam = compile_module(dir, "SesameDvr.HotPatchTest.ChainTarget", 1)
+
+    Application.put_env(:sesame_dvr, :hot_patch_allowed_modules, [module])
+    Application.put_env(:sesame_dvr, :hot_patch_status_path, Path.join(dir, "status.json"))
+
+    manifest =
+      dir
+      |> manifest("build-a", [beam])
+      |> Map.put("toBuildId", "build-b")
+      |> Map.put("commitSha", "bbbbbbbbbbbbbbbb")
+
+    assert {:ok, status} =
+             HotPatch.run(
+               %{"manifest" => manifest, "artifactDir" => dir, "dryRun" => true},
+               version_info: %{buildId: "build-a", commitSha: "aaaaaaaaaaaaaaaa"}
+             )
+
+    assert status.status == "applied"
+    assert status.toBuildId == "build-b"
+
+    effective =
+      HotPatch.effective_version_info(%{buildId: "build-a", commitSha: "aaaaaaaaaaaaaaaa"})
+
+    assert effective.buildId == "build-b"
+    assert effective.commitSha == "bbbbbbbbbbbbbbbb"
+    assert effective.commit == "bbbbbbbbbbbb"
+    assert effective.physicalBuildId == "build-a"
+    assert effective.physicalCommitSha == "aaaaaaaaaaaaaaaa"
+    assert effective.hotPatch.toBuildId == "build-b"
+
+    assert HotPatch.compatible_artifact?(
+             %{"artifactType" => "beam_hot_patch", "fromBuildId" => "build-b"},
+             %{buildId: "build-a"}
+           )
+  end
+
   test "loads an allowed beam and rolls it back" do
     dir = tmp_dir()
     v1_dir = Path.join(dir, "v1")
