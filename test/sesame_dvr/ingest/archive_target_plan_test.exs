@@ -1,0 +1,110 @@
+defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
+  use ExUnit.Case, async: true
+
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Storage
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Config.Storage.WritePolicy
+  alias SesameDvr.Ingest.ArchiveTargetPlan
+
+  test "builds native camera-segment weighted plan from writable volumes" do
+    root = tmp_dir()
+
+    config =
+      config(root,
+        write_policy: %WritePolicy{
+          type: "weighted_round_robin",
+          scope: "camera_segment",
+          volume_id: "hdd01"
+        },
+        volumes: [
+          %Volume{id: "hdd01", root: Path.join(root, "hdd01"), weight: 1},
+          %Volume{id: "hdd02", root: Path.join(root, "hdd02"), weight: 2}
+        ]
+      )
+
+    camera = %Camera{name: "cam-a", source: "rtsp://example.invalid/live"}
+
+    assert %{
+             "version" => 1,
+             "mode" => "round_robin",
+             "initialCursor" => initial_cursor,
+             "volumes" => volumes
+           } = ArchiveTargetPlan.build(config, camera, "archive_fmp4_direct")
+
+    assert is_integer(initial_cursor)
+    assert initial_cursor in 0..2
+
+    assert volumes == [
+             %{"id" => "hdd01", "root" => Path.join(root, "hdd01")},
+             %{"id" => "hdd02", "root" => Path.join(root, "hdd02")},
+             %{"id" => "hdd02", "root" => Path.join(root, "hdd02")}
+           ]
+  end
+
+  test "builds sticky single-volume plan for camera-scoped policy" do
+    root = tmp_dir()
+
+    config =
+      config(root,
+        write_policy: %WritePolicy{
+          type: "round_robin",
+          scope: "camera",
+          volume_id: "hdd01"
+        },
+        volumes: [
+          %Volume{id: "hdd01", root: Path.join(root, "hdd01")},
+          %Volume{id: "hdd02", root: Path.join(root, "hdd02")}
+        ]
+      )
+
+    camera = %Camera{name: "cam-sticky", source: "rtsp://example.invalid/live"}
+
+    assert %{"mode" => "single", "volumes" => [%{"id" => id}]} =
+             ArchiveTargetPlan.build(config, camera, "archive_fmp4_direct")
+
+    assert id in ["hdd01", "hdd02"]
+  end
+
+  test "does not build native plan for canary/temp/static modes" do
+    root = tmp_dir()
+    config = config(root)
+    camera = %Camera{name: "cam-a", source: "rtsp://example.invalid/live"}
+    static_camera = %Camera{name: "still", source: "/tmp/still.jpg", archive_enabled: false}
+
+    assert ArchiveTargetPlan.build(config, camera, "archive_fmp4_temp_only") == nil
+    assert ArchiveTargetPlan.build(config, camera, "archive_fmp4_discard") == nil
+    assert ArchiveTargetPlan.build(config, static_camera, "static_image_live") == nil
+  end
+
+  defp config(root, opts \\ []) do
+    volumes =
+      Keyword.get(opts, :volumes, [
+        %Volume{id: "hdd01", root: Path.join(root, "hdd01")}
+      ])
+
+    write_policy =
+      Keyword.get(opts, :write_policy, %WritePolicy{
+        type: "single",
+        scope: "camera",
+        volume_id: "hdd01"
+      })
+
+    %Config{
+      dvr_root: Path.join(root, "legacy"),
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: volumes,
+        write_policy: write_policy
+      }
+    }
+  end
+
+  defp tmp_dir do
+    Path.join(
+      System.tmp_dir!(),
+      "sesame_archive_target_plan_#{System.unique_integer([:positive])}"
+    )
+  end
+end

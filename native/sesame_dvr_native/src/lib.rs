@@ -20,6 +20,7 @@ use std::mem::ManuallyDrop;
 use std::os::fd::AsRawFd;
 #[cfg(unix)]
 use std::os::unix::fs::FileExt;
+use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
@@ -1220,9 +1221,29 @@ struct IngestConfig {
     audio_codec: AudioCodecMode,
     direct_video_timeline_repair_mode_override: Option<DirectArchiveVideoTimelineRepairMode>,
     output_mode: IngestOutputMode,
+    archive_target_plan: Option<ArchiveTargetPlan>,
     target_request_pid: Option<LocalPid>,
     commit_event_pid: Option<LocalPid>,
     timestamp_plan: license_guard::IngestTimestampPlan,
+}
+
+#[derive(Clone)]
+struct ArchiveTargetPlan {
+    mode: ArchiveTargetPlanMode,
+    volumes: Vec<ArchiveTargetPlanVolume>,
+    cursor: Arc<AtomicUsize>,
+}
+
+#[derive(Clone)]
+enum ArchiveTargetPlanMode {
+    Single,
+    RoundRobin,
+}
+
+#[derive(Clone)]
+struct ArchiveTargetPlanVolume {
+    id: String,
+    root: String,
 }
 
 #[derive(Clone)]
@@ -1932,6 +1953,8 @@ struct IngestStats {
     audio_transcode_ns: AtomicU64,
     webrtc_broadcast_ns: AtomicU64,
     archive_target_requests: AtomicU64,
+    archive_target_plan_enabled: bool,
+    archive_target_local_requests: AtomicU64,
     archive_target_wait_ns: AtomicU64,
     archive_target_timeouts: AtomicU64,
     archive_target_max_wait_ns: AtomicU64,
@@ -2033,6 +2056,7 @@ impl IngestStats {
         output_mode: IngestOutputMode,
         direct_video_timeline_repair_mode_override: Option<DirectArchiveVideoTimelineRepairMode>,
         timestamp_plan: &license_guard::IngestTimestampPlan,
+        archive_target_plan_enabled: bool,
     ) -> Self {
         Self {
             camera_name,
@@ -2074,6 +2098,8 @@ impl IngestStats {
             audio_transcode_ns: AtomicU64::new(0),
             webrtc_broadcast_ns: AtomicU64::new(0),
             archive_target_requests: AtomicU64::new(0),
+            archive_target_plan_enabled,
+            archive_target_local_requests: AtomicU64::new(0),
             archive_target_wait_ns: AtomicU64::new(0),
             archive_target_timeouts: AtomicU64::new(0),
             archive_target_max_wait_ns: AtomicU64::new(0),
@@ -3202,6 +3228,7 @@ fn nif_start<'a>(
     audio_codec: String,
     direct_video_timeline_repair_mode: String,
     output_mode: String,
+    archive_target_plan_json: String,
     target_request_pid: Option<LocalPid>,
     commit_event_pid: Option<LocalPid>,
 ) -> NifResult<Term<'a>> {
@@ -3232,6 +3259,16 @@ fn nif_start<'a>(
             return Ok((
                 atoms::error(),
                 format!("invalid_rtsp_transport:{rtsp_transport}"),
+            )
+                .encode(env))
+        }
+    };
+    let archive_target_plan = match archive_target_plan_from_json(&archive_target_plan_json) {
+        Ok(plan) => plan,
+        Err(reason) => {
+            return Ok((
+                atoms::error(),
+                format!("invalid_archive_target_plan:{reason}"),
             )
                 .encode(env))
         }
@@ -3272,6 +3309,7 @@ fn nif_start<'a>(
                 &direct_video_timeline_repair_mode,
             )),
         output_mode,
+        archive_target_plan,
         target_request_pid,
         commit_event_pid,
         timestamp_plan,
@@ -3298,6 +3336,7 @@ fn nif_start<'a>(
             config.output_mode,
             config.direct_video_timeline_repair_mode_override,
             &config.timestamp_plan,
+            config.archive_target_plan.is_some(),
         ),
     });
 
@@ -3796,6 +3835,14 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
             stats.archive_target_requests.load(Ordering::Relaxed),
         )?
         .map_put(
+            "archiveTargetPlanEnabled",
+            stats.archive_target_plan_enabled,
+        )?
+        .map_put(
+            "archiveTargetLocalRequests",
+            stats.archive_target_local_requests.load(Ordering::Relaxed),
+        )?
+        .map_put(
             "archiveTargetWaitNs",
             stats.archive_target_wait_ns.load(Ordering::Relaxed),
         )?
@@ -4158,6 +4205,163 @@ fn nif_resolve_archive_target(
     }
 
     atoms::ok()
+}
+
+fn archive_target_plan_from_json(raw: &str) -> Result<Option<ArchiveTargetPlan>, String> {
+    let raw = raw.trim();
+
+    if raw.is_empty() {
+        return Ok(None);
+    }
+
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("json_decode_failed:{e}"))?;
+
+    let mode = match value.get("mode").and_then(|mode| mode.as_str()) {
+        Some("single") => ArchiveTargetPlanMode::Single,
+        Some("round_robin") => ArchiveTargetPlanMode::RoundRobin,
+        Some(other) => return Err(format!("unsupported_mode:{other}")),
+        None => return Err("missing_mode".to_string()),
+    };
+
+    let volumes_value = value
+        .get("volumes")
+        .and_then(|volumes| volumes.as_array())
+        .ok_or_else(|| "missing_volumes".to_string())?;
+
+    let mut volumes = Vec::with_capacity(volumes_value.len());
+
+    for volume_value in volumes_value {
+        let id = volume_value
+            .get("id")
+            .and_then(|id| id.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| "volume_missing_id".to_string())?;
+        let root = volume_value
+            .get("root")
+            .and_then(|root| root.as_str())
+            .map(str::trim)
+            .filter(|root| !root.is_empty())
+            .ok_or_else(|| format!("volume_missing_root:{id}"))?;
+
+        if id.contains('\0') || root.contains('\0') {
+            return Err(format!("volume_invalid_nul:{id}"));
+        }
+
+        volumes.push(ArchiveTargetPlanVolume {
+            id: id.to_string(),
+            root: root.to_string(),
+        });
+    }
+
+    if volumes.is_empty() {
+        return Err("empty_volumes".to_string());
+    }
+
+    let initial_cursor = value
+        .get("initialCursor")
+        .and_then(|cursor| cursor.as_u64())
+        .unwrap_or(0) as usize;
+
+    Ok(Some(ArchiveTargetPlan {
+        mode,
+        volumes,
+        cursor: Arc::new(AtomicUsize::new(initial_cursor)),
+    }))
+}
+
+fn select_archive_target(
+    config: &IngestConfig,
+    stats: &IngestStats,
+    unix_ms: u64,
+    timeout: Duration,
+) -> Result<ArchiveTarget, String> {
+    if let Some(plan) = config.archive_target_plan.as_ref() {
+        return archive_target_from_plan(config, stats, plan, unix_ms);
+    }
+
+    request_archive_target(config, stats, unix_ms, timeout)
+}
+
+fn archive_target_from_plan(
+    config: &IngestConfig,
+    stats: &IngestStats,
+    plan: &ArchiveTargetPlan,
+    unix_ms: u64,
+) -> Result<ArchiveTarget, String> {
+    let request_index = stats
+        .archive_target_local_requests
+        .fetch_add(1, Ordering::Relaxed)
+        + 1;
+    let volume = archive_target_plan_volume(plan)?;
+    let (hour_key, filename, relative) = archive_fmp4_target_parts(unix_ms)?;
+
+    let mut hour_path = PathBuf::from(&volume.root);
+    hour_path.push("segments");
+    hour_path.push(&config.camera_name);
+
+    for part in hour_key.split('/') {
+        hour_path.push(part);
+    }
+
+    let mut segment_path = hour_path.clone();
+    segment_path.push(&filename);
+
+    let tmp_filename = format!(".{filename}.native-{request_index}.tmp");
+    let mut tmp_path = hour_path;
+    tmp_path.push(tmp_filename);
+
+    Ok(ArchiveTarget {
+        volume_id: volume.id.clone(),
+        tmp_path: path_to_string(tmp_path)?,
+        segment_path: path_to_string(segment_path)?,
+        relative,
+        hour_key,
+    })
+}
+
+fn archive_target_plan_volume(
+    plan: &ArchiveTargetPlan,
+) -> Result<&ArchiveTargetPlanVolume, String> {
+    let count = plan.volumes.len();
+
+    if count == 0 {
+        return Err("archive_target_plan_empty".to_string());
+    }
+
+    let index = match plan.mode {
+        ArchiveTargetPlanMode::Single => 0,
+        ArchiveTargetPlanMode::RoundRobin => plan.cursor.fetch_add(1, Ordering::Relaxed) % count,
+    };
+
+    plan.volumes
+        .get(index)
+        .ok_or_else(|| "archive_target_plan_index_out_of_range".to_string())
+}
+
+fn archive_fmp4_target_parts(unix_ms: u64) -> Result<(String, String, String), String> {
+    let seconds = (unix_ms / 1_000) as i64;
+    let datetime = time::OffsetDateTime::from_unix_timestamp(seconds)
+        .map_err(|e| format!("archive_target_bad_unix:{e}"))?;
+    let month: u8 = datetime.month().into();
+    let hour_key = format!(
+        "{:04}/{:02}/{:02}/{:02}",
+        datetime.year(),
+        month,
+        datetime.day(),
+        datetime.hour()
+    );
+    let filename = format!("{unix_ms}.fmp4");
+    let relative = format!("{hour_key}/{filename}");
+
+    Ok((hour_key, filename, relative))
+}
+
+fn path_to_string(path: PathBuf) -> Result<String, String> {
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| "archive_target_non_utf8_path".to_string())
 }
 
 fn request_archive_target(
@@ -5761,7 +5965,7 @@ fn write_static_image_segment(
     fragment_sequence_number: u32,
 ) -> Result<u32, String> {
     let started_unix_ms = unix_epoch_ms();
-    let target = request_archive_target(
+    let target = select_archive_target(
         config,
         &shared.stats,
         started_unix_ms,
@@ -5847,6 +6051,7 @@ fn build_static_image_fmp4_segment(
         IngestOutputMode::StaticImageLive,
         None,
         &timestamp_plan,
+        false,
     );
 
     let write_result = write_static_image_segment_file(
@@ -8333,7 +8538,7 @@ fn open_direct_archive_segment(
         .direct_mux_mode
         .store(mux_mode.as_usize(), Ordering::Relaxed);
     let started_unix_ms = unix_epoch_ms();
-    let target = request_archive_target(
+    let target = select_archive_target(
         config,
         &shared.stats,
         started_unix_ms,
@@ -16545,6 +16750,7 @@ mod tests {
             audio_codec: AudioCodecMode::Copy,
             direct_video_timeline_repair_mode_override: None,
             output_mode: IngestOutputMode::HlsFmp4Fragments,
+            archive_target_plan: None,
             target_request_pid: None,
             commit_event_pid: None,
             timestamp_plan: license_guard::IngestTimestampPlan::default(),

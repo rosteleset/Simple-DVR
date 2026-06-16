@@ -9,6 +9,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   alias SesameDvr.Camera.FFprobeStore
   alias SesameDvr.Ingest.ArchiveCommitQueue
   alias SesameDvr.Ingest.ArchiveTargetBroker
+  alias SesameDvr.Ingest.ArchiveTargetPlan
   alias SesameDvr.Ingest.PushEndpoint
   alias SesameDvr.LicenseGuard
   alias SesameDvr.LogRedactor
@@ -228,6 +229,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       direct_archive_video_timeline_repair_mode:
         camera.direct_archive_video_timeline_repair_mode || "default",
       output_mode: output_mode,
+      archive_target_plan_json: archive_target_plan_json(config, camera, output_mode),
       target_request_pid: archive_target_pid(output_mode, camera),
       commit_event_pid: archive_commit_pid(output_mode, camera)
     }
@@ -305,6 +307,17 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
   defp archive_target_pid(_output_mode, %Camera{} = camera),
     do: ArchiveTargetBroker.pid(camera.name)
+
+  defp archive_target_plan_json(%Config{} = config, %Camera{} = camera, output_mode) do
+    case ArchiveTargetPlan.build(config, camera, output_mode) do
+      %{} = plan -> Jason.encode!(plan)
+      _other -> ""
+    end
+  rescue
+    _error -> ""
+  catch
+    :exit, _reason -> ""
+  end
 
   defp archive_commit_pid(output_mode, %Camera{})
        when output_mode in [@archive_fmp4_discard_mode, @archive_fmp4_temp_only_mode],

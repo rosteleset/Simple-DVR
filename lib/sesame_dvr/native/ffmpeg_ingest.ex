@@ -455,6 +455,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
       Map.get(opts, :audio_codec, "copy"),
       Map.get(opts, :direct_archive_video_timeline_repair_mode, "default"),
       Map.get(opts, :output_mode, "archive_fmp4_direct"),
+      Map.get(opts, :archive_target_plan_json, ""),
       Map.get(opts, :target_request_pid),
       Map.get(opts, :commit_event_pid)
     )
@@ -1248,6 +1249,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _audio_codec,
          _direct_archive_video_timeline_repair_mode,
          _output_mode,
+         _archive_target_plan_json,
          _target_request_pid,
          _commit_event_pid
        ),
@@ -1735,6 +1737,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
       audioTranscodeNs: non_negative_int(get_stat(stats, "audioTranscodeNs")),
       webrtcBroadcastNs: non_negative_int(get_stat(stats, "webrtcBroadcastNs")),
       archiveTargetRequests: non_negative_int(get_stat(stats, "archiveTargetRequests")),
+      archiveTargetPlanEnabled: get_stat(stats, "archiveTargetPlanEnabled") == true,
+      archiveTargetLocalRequests: non_negative_int(get_stat(stats, "archiveTargetLocalRequests")),
       archiveTargetWaitNs: non_negative_int(get_stat(stats, "archiveTargetWaitNs")),
       archiveTargetTimeouts: non_negative_int(get_stat(stats, "archiveTargetTimeouts")),
       archiveTargetMaxWaitNs: non_negative_int(get_stat(stats, "archiveTargetMaxWaitNs")),

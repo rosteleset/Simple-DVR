@@ -1199,6 +1199,10 @@ defmodule SesameDvr.SystemMetricsHistory do
         ),
       writeQueueTargetRequestsPerSecond:
         number_value(get_in_map(ingest_profile, [:summary, :totalArchiveTargetRequestsPerSecond])),
+      writeQueueTargetLocalRequestsPerSecond:
+        number_value(
+          get_in_map(ingest_profile, [:summary, :totalArchiveTargetLocalRequestsPerSecond])
+        ),
       writeQueueTargetWaitMsPerSecond:
         number_value(get_in_map(ingest_profile, [:summary, :totalArchiveTargetWaitMsPerSecond])),
       writeQueueTargetAvgWaitMs:
@@ -2107,6 +2111,7 @@ defmodule SesameDvr.SystemMetricsHistory do
         writeQueueTargetMailboxPending: nil,
         writeQueueTargetMaxMailboxPending: nil,
         writeQueueTargetMaxWaitMs: nil,
+        writeQueueTargetLocalRequestsPerSecond: nil,
         writeQueueTargetRequestsPerSecond: nil,
         writeQueueTargetTimeoutsPerSecond: nil,
         writeQueueTargetWaitMsPerSecond: nil,

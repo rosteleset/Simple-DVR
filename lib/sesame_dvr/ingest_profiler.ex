@@ -722,6 +722,12 @@ defmodule SesameDvr.IngestProfiler do
           Map.get(previous_stats, :archiveTargetRequests),
           elapsed_seconds
         ),
+      archiveTargetLocalRequestsPerSecond:
+        counter_rate(
+          stats.archiveTargetLocalRequests,
+          Map.get(previous_stats, :archiveTargetLocalRequests),
+          elapsed_seconds
+        ),
       archiveTargetWaitMsPerSecond:
         ns_rate(
           stats.archiveTargetWaitNs,
@@ -1088,6 +1094,14 @@ defmodule SesameDvr.IngestProfiler do
           counter_rate(
             stats.archiveTargetRequests,
             Map.get(previous_stats, :archiveTargetRequests),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalArchiveTargetLocalRequestsPerSecond,
+          counter_rate(
+            stats.archiveTargetLocalRequests,
+            Map.get(previous_stats, :archiveTargetLocalRequests),
             elapsed_seconds
           )
         )
@@ -1555,6 +1569,7 @@ defmodule SesameDvr.IngestProfiler do
       totalAudioTranscodeMsPerSecond: totals.totalAudioTranscodeMsPerSecond,
       totalWebrtcBroadcastMsPerSecond: totals.totalWebrtcBroadcastMsPerSecond,
       totalArchiveTargetRequestsPerSecond: totals.totalArchiveTargetRequestsPerSecond,
+      totalArchiveTargetLocalRequestsPerSecond: totals.totalArchiveTargetLocalRequestsPerSecond,
       totalArchiveTargetWaitMsPerSecond: totals.totalArchiveTargetWaitMsPerSecond,
       totalArchiveTargetAvgWaitMs:
         avg_from_rates(
@@ -2004,6 +2019,7 @@ defmodule SesameDvr.IngestProfiler do
       totalAudioTranscodeMsPerSecond: 0,
       totalWebrtcBroadcastMsPerSecond: 0,
       totalArchiveTargetRequestsPerSecond: 0,
+      totalArchiveTargetLocalRequestsPerSecond: 0,
       totalArchiveTargetWaitMsPerSecond: 0,
       totalArchiveTargetTimeoutsPerSecond: 0,
       totalArchiveTargetMkdirMsPerSecond: 0,
@@ -2858,6 +2874,8 @@ defmodule SesameDvr.IngestProfiler do
       audioTranscodeNs: stat_int(stats, :audioTranscodeNs),
       webrtcBroadcastNs: stat_int(stats, :webrtcBroadcastNs),
       archiveTargetRequests: stat_int(stats, :archiveTargetRequests),
+      archiveTargetPlanEnabled: Map.get(stats, :archiveTargetPlanEnabled) == true,
+      archiveTargetLocalRequests: stat_int(stats, :archiveTargetLocalRequests),
       archiveTargetWaitNs: stat_int(stats, :archiveTargetWaitNs),
       archiveTargetTimeouts: stat_int(stats, :archiveTargetTimeouts),
       archiveTargetMaxWaitNs: stat_int(stats, :archiveTargetMaxWaitNs),

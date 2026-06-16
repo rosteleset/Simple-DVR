@@ -105,6 +105,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           processStreams: 1,
           unknownCpuStreams: 2,
           totalArchiveTargetRequestsPerSecond: 12.0,
+          totalArchiveTargetLocalRequestsPerSecond: 34.0,
           totalArchiveTargetWaitMsPerSecond: 240.0,
           totalArchiveTargetAvgWaitMs: 20.0,
           totalArchiveTargetTimeoutsPerSecond: 0.5,
@@ -502,6 +503,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.cameraIndexCidxFallbackRewriteCount == 6
     assert sample.cameraIndexCidxFallbackRewriteOpsPerSecond == 1.0
     assert sample.writeQueueTargetRequestsPerSecond == 12.0
+    assert sample.writeQueueTargetLocalRequestsPerSecond == 34.0
     assert sample.writeQueueTargetWaitMsPerSecond == 240.0
     assert sample.writeQueueTargetAvgWaitMs == 20.0
     assert sample.writeQueueTargetMaxWaitMs == 55.0

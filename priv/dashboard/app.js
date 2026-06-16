@@ -5993,6 +5993,7 @@
 
     return [
       `target req/s ${formatNumber(row.writeQueueTargetRequestsPerSecond)}`,
+      `target local/s ${formatNumber(row.writeQueueTargetLocalRequestsPerSecond)}`,
       `target wait ${formatMs(row.writeQueueTargetAvgWaitMs)} avg / ${formatMs(row.writeQueueTargetMaxWaitMs)} max`,
       `target mailbox ${formatCount(row.writeQueueTargetMailboxPending)} / ${formatCount(row.writeQueueTargetMaxMailboxPending)} max`,
       `commit ${formatCount(row.writeQueueCommitPending)} pending`,
@@ -7560,8 +7561,10 @@
       ["notify", `${prefix}ArchiveCommitNotifyMsPerSecond`]
     ], item);
     const requests = numberOrNull(item[`${prefix}ArchiveTargetRequestsPerSecond`]);
+    const localRequests = numberOrNull(item[`${prefix}ArchiveTargetLocalRequestsPerSecond`]);
     const commits = numberOrNull(item[`${prefix}ArchiveCommitEventsPerSecond`]);
     if (requests != null) parts.push(`req ${formatNumber(requests)}/s`);
+    if (localRequests != null) parts.push(`local ${formatNumber(localRequests)}/s`);
     if (commits != null) parts.push(`commit ${formatNumber(commits)}/s`);
     return parts.length > 0 ? parts.join(" · ") : "-";
   }
