@@ -28,6 +28,13 @@ IGNORED_RELEASE_METADATA_PATHS = {
     "releases/COOKIE",
 }
 
+STATIC_PRIV_ROOTS = {
+    "admin",
+    "dashboard",
+    "i18n",
+    "player",
+}
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -120,23 +127,58 @@ def validate_changed_path(rel: str, allowed_modules: set[str]) -> str:
     return module
 
 
+def static_release_path(rel: str) -> bool:
+    path = Path(rel)
+    parts = path.parts
+
+    return (
+        len(parts) >= 5
+        and parts[0] == "lib"
+        and parts[2] == "priv"
+        and parts[3] in STATIC_PRIV_ROOTS
+        and path.suffix not in DENIED_SUFFIXES
+    )
+
+
 def main() -> int:
     args = parse_args()
     allowed_modules = set(args.allow_module)
 
-    if not allowed_modules:
-        raise SystemExit("at least one --allow-module is required")
-
     args.out_dir.mkdir(parents=True, exist_ok=True)
     beams_dir = args.out_dir / "beams"
     beams_dir.mkdir(parents=True, exist_ok=True)
+    static_dir = args.out_dir / "static"
+    static_dir.mkdir(parents=True, exist_ok=True)
 
     changed = changed_paths(args.from_release, args.to_release)
     beam_files = []
+    static_files = []
 
     for rel in changed:
         if ignored_release_metadata_path(rel):
             continue
+
+        if static_release_path(rel):
+            src = args.to_release / rel
+            if src.is_symlink():
+                raise SystemExit(f"hot patch static file cannot be a symlink: {rel}")
+
+            dst = static_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            data = dst.read_bytes()
+            static_files.append(
+                {
+                    "path": rel,
+                    "patchPath": dst.relative_to(args.out_dir).as_posix(),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "bytes": len(data),
+                }
+            )
+            continue
+
+        if not allowed_modules:
+            raise SystemExit("changed beam requires at least one --allow-module")
 
         module = validate_changed_path(rel, allowed_modules)
         src = args.to_release / rel
@@ -162,6 +204,7 @@ def main() -> int:
         "moduleAllowlist": sorted(allowed_modules),
         "requiresQuiesce": args.quiesce,
         "beamFiles": beam_files,
+        "staticFiles": static_files,
         "deniesRestart": True,
         "updateChannel": args.update_channel,
         "createdAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),

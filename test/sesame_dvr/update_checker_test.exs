@@ -113,6 +113,70 @@ defmodule SesameDvr.UpdateCheckerTest do
     assert status.hotPatch.sourceCommit == "fedcba"
   end
 
+  test "selects newest hot patch when several patches match effective build id" do
+    :persistent_term.put(
+      {HotPatch, :status},
+      %{
+        status: "applied",
+        fromBuildId: "build-current",
+        toBuildId: "build-next",
+        commitSha: "def789def789"
+      }
+    )
+
+    status =
+      UpdateChecker.status(
+        index:
+          index_with_patches(
+            [artifact("build-latest", source_commit: "fedcba")],
+            [
+              hot_patch("build-next", "build-mid",
+                source_commit: "111111",
+                source_commit_date: "2026-06-15T10:00:00Z"
+              ),
+              hot_patch("build-next", "build-latest",
+                source_commit: "222222",
+                source_commit_date: "2026-06-15T11:00:00Z"
+              )
+            ]
+          ),
+        os_release: @os_release,
+        arch: "amd64",
+        version_info: @current_version
+      )
+
+    assert status.hotPatch.fromBuildId == "build-next"
+    assert status.hotPatch.toBuildId == "build-latest"
+    assert status.hotPatch.sourceCommit == "222222"
+  end
+
+  test "returns hot patch chain from current effective build id" do
+    status =
+      UpdateChecker.status(
+        index:
+          index_with_patches(
+            [artifact("build-c", source_commit: "cccccc")],
+            [
+              hot_patch("build-current", "build-b",
+                source_commit: "bbbbbb",
+                source_commit_date: "2026-06-15T10:00:00Z"
+              ),
+              hot_patch("build-b", "build-c",
+                source_commit: "cccccc",
+                source_commit_date: "2026-06-15T11:00:00Z"
+              )
+            ]
+          ),
+        os_release: @os_release,
+        arch: "amd64",
+        version_info: @current_version
+      )
+
+    assert status.hotPatch.fromBuildId == "build-current"
+    assert status.hotPatch.toBuildId == "build-b"
+    assert Enum.map(status.hotPatchChain, & &1.toBuildId) == ["build-b", "build-c"]
+  end
+
   test "defaults to release update channel and hides devel artifacts" do
     status =
       UpdateChecker.status(
@@ -293,6 +357,7 @@ defmodule SesameDvr.UpdateCheckerTest do
   defp hot_patch(from_build_id, to_build_id, opts) do
     update_channel = Keyword.get(opts, :update_channel)
     source_commit = Keyword.get(opts, :source_commit, "abc123456")
+    source_commit_date = Keyword.get(opts, :source_commit_date)
 
     %{
       "artifactType" => "beam_hot_patch",
@@ -305,6 +370,7 @@ defmodule SesameDvr.UpdateCheckerTest do
       "arch" => "amd64",
       "profile" => "ubuntu24-amd64",
       "channel" => "protected",
+      "sourceCommitDate" => source_commit_date,
       "manifestJsonUrl" =>
         "https://example.test/#{from_build_id}-to-#{to_build_id}/manifest.json",
       "manifestSha256" => "sha256",

@@ -8,6 +8,23 @@ defmodule SesameDvr.HotPatchTest do
     old_allowed = Application.get_env(:sesame_dvr, :hot_patch_allowed_modules)
     old_status_path = Application.get_env(:sesame_dvr, :hot_patch_status_path)
     old_staging_dir = Application.get_env(:sesame_dvr, :hot_patch_staging_dir)
+    old_journal_path = Application.get_env(:sesame_dvr, :hot_patch_journal_path)
+
+    state_dir =
+      Path.join(
+        System.tmp_dir!(),
+        "sesame_hot_patch_state_#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(state_dir)
+    Application.put_env(:sesame_dvr, :hot_patch_status_path, Path.join(state_dir, "status.json"))
+    Application.put_env(:sesame_dvr, :hot_patch_staging_dir, Path.join(state_dir, "patches"))
+
+    Application.put_env(
+      :sesame_dvr,
+      :hot_patch_journal_path,
+      Path.join(state_dir, "journal.json")
+    )
 
     HotPatch.reset_for_test()
 
@@ -15,7 +32,9 @@ defmodule SesameDvr.HotPatchTest do
       restore_app_env(:hot_patch_allowed_modules, old_allowed)
       restore_app_env(:hot_patch_status_path, old_status_path)
       restore_app_env(:hot_patch_staging_dir, old_staging_dir)
+      restore_app_env(:hot_patch_journal_path, old_journal_path)
       HotPatch.reset_for_test()
+      File.rm_rf(state_dir)
     end)
   end
 
@@ -111,6 +130,153 @@ defmodule SesameDvr.HotPatchTest do
              plan.modules
   end
 
+  test "downloads compatible available static-only hot patch manifest and files" do
+    dir = tmp_dir()
+    source_dir = Path.join(dir, "source")
+    staging_dir = Path.join(dir, "staging")
+    release_root = Path.join(dir, "release")
+    release_path = "lib/sesame_dvr-0.1.0/priv/dashboard/app.js"
+    patch_path = "static/#{release_path}"
+    File.mkdir_p!(Path.dirname(Path.join(source_dir, patch_path)))
+    File.write!(Path.join(source_dir, patch_path), "console.log('new');\n")
+
+    manifest =
+      static_manifest("build-a", [
+        static_entry(source_dir, release_path, patch_path)
+      ])
+
+    manifest_body = Jason.encode!(manifest)
+    manifest_sha = :crypto.hash(:sha256, manifest_body) |> Base.encode16(case: :lower)
+
+    Application.put_env(:sesame_dvr, :hot_patch_staging_dir, staging_dir)
+
+    patch = %{
+      hotPatch: %{
+        manifestJsonUrl: "https://license.test/static/manifest.json",
+        manifestSha256: manifest_sha,
+        manifestBytes: byte_size(manifest_body)
+      }
+    }
+
+    static_url = "https://license.test/static/#{patch_path}"
+
+    http_get = fn
+      "https://license.test/static/manifest.json" -> {:ok, manifest_body}
+      ^static_url -> File.read(Path.join(source_dir, patch_path))
+    end
+
+    assert {:ok, plan} =
+             HotPatch.plan(%{"source" => "available", "dryRun" => true},
+               update_status: patch,
+               http_get: http_get,
+               release_root: release_root,
+               version_info: %{buildId: "build-a"}
+             )
+
+    assert plan.modules == []
+    assert [%{path: ^release_path, bytes: _bytes}] = plan.staticFiles
+  end
+
+  test "applies available hot patch chain in order" do
+    dir = tmp_dir()
+    source_dir = Path.join(dir, "source")
+    File.mkdir_p!(Path.join(source_dir, "beams"))
+    File.mkdir_p!(Path.join(dir, "v1"))
+    File.mkdir_p!(Path.join(dir, "v2"))
+    File.mkdir_p!(Path.join(dir, "v3"))
+
+    module = SesameDvr.HotPatchTest.AvailableChainTarget
+
+    beam_v1 =
+      compile_module(Path.join(dir, "v1"), "SesameDvr.HotPatchTest.AvailableChainTarget", 1)
+
+    beam_v2 =
+      compile_module(Path.join(dir, "v2"), "SesameDvr.HotPatchTest.AvailableChainTarget", 2)
+
+    beam_v3 =
+      compile_module(Path.join(dir, "v3"), "SesameDvr.HotPatchTest.AvailableChainTarget", 3)
+
+    on_exit(fn ->
+      :code.purge(module)
+      :code.delete(module)
+    end)
+
+    :code.purge(module)
+    :code.delete(module)
+    {:module, ^module} = :code.load_abs(String.to_charlist(Path.rootname(beam_v1.path)))
+
+    Application.put_env(:sesame_dvr, :hot_patch_allowed_modules, [module])
+
+    rel_v2 = "beams/v2/#{Path.basename(beam_v2.path)}"
+    rel_v3 = "beams/v3/#{Path.basename(beam_v3.path)}"
+    File.mkdir_p!(Path.dirname(Path.join(source_dir, rel_v2)))
+    File.mkdir_p!(Path.dirname(Path.join(source_dir, rel_v3)))
+    File.cp!(beam_v2.path, Path.join(source_dir, rel_v2))
+    File.cp!(beam_v3.path, Path.join(source_dir, rel_v3))
+
+    manifest1 =
+      source_dir
+      |> manifest("build-a", [
+        %{beam_v2 | path: Path.join(source_dir, rel_v2), manifest_path: rel_v2}
+      ])
+      |> Map.put("patchId", "available-a-b")
+      |> Map.put("toBuildId", "build-b")
+      |> Map.put("commitSha", "bbbbbbbbbbbbbbbb")
+
+    manifest2 =
+      source_dir
+      |> manifest("build-b", [
+        %{beam_v3 | path: Path.join(source_dir, rel_v3), manifest_path: rel_v3}
+      ])
+      |> Map.put("patchId", "available-b-c")
+      |> Map.put("toBuildId", "build-c")
+      |> Map.put("commitSha", "cccccccccccccccc")
+
+    body1 = Jason.encode!(manifest1)
+    body2 = Jason.encode!(manifest2)
+
+    patch1 =
+      available_patch(
+        "available-a-b",
+        "build-a",
+        "build-b",
+        "https://license.test/a-b/manifest.json",
+        body1
+      )
+
+    patch2 =
+      available_patch(
+        "available-b-c",
+        "build-b",
+        "build-c",
+        "https://license.test/b-c/manifest.json",
+        body2
+      )
+
+    beam_v2_url = "https://license.test/a-b/#{rel_v2}"
+    beam_v3_url = "https://license.test/b-c/#{rel_v3}"
+
+    http_get = fn
+      "https://license.test/a-b/manifest.json" -> {:ok, body1}
+      "https://license.test/b-c/manifest.json" -> {:ok, body2}
+      ^beam_v2_url -> File.read(Path.join(source_dir, rel_v2))
+      ^beam_v3_url -> File.read(Path.join(source_dir, rel_v3))
+    end
+
+    assert {:ok, status} =
+             HotPatch.run(%{"source" => "available"},
+               update_status: %{hotPatchChain: [patch1, patch2]},
+               http_get: http_get,
+               version_info: %{buildId: "build-a", commitSha: "aaaaaaaaaaaaaaaa"}
+             )
+
+    assert status.status == "applied"
+    assert status.stage == "applied_chain"
+    assert status.chainAppliedPatchCount == 2
+    assert status.effectiveBuildId == "build-c"
+    assert apply(module, :version, []) == 3
+  end
+
   test "uses applied patch build as effective build for chained patches" do
     dir = tmp_dir()
     module = SesameDvr.HotPatchTest.ChainTarget
@@ -201,6 +367,127 @@ defmodule SesameDvr.HotPatchTest do
 
     assert rollback_status.status == "rolled_back"
     assert apply(module, :version, []) == 1
+  end
+
+  test "applies static files and rolls them back" do
+    dir = tmp_dir()
+    patch_dir = Path.join(dir, "patch")
+    release_root = Path.join(dir, "release")
+    release_path = "lib/sesame_dvr-0.1.0/priv/dashboard/app.js"
+    patch_path = "static/#{release_path}"
+    target_path = Path.join(release_root, release_path)
+    source_path = Path.join(patch_dir, patch_path)
+
+    File.mkdir_p!(Path.dirname(target_path))
+    File.mkdir_p!(Path.dirname(source_path))
+    File.write!(target_path, "console.log('old');\n")
+    File.write!(source_path, "console.log('new');\n")
+
+    manifest =
+      static_manifest("build-a", [
+        static_entry(patch_dir, release_path, patch_path)
+      ])
+
+    assert {:ok, status} =
+             HotPatch.run(
+               %{"manifest" => manifest, "artifactDir" => patch_dir},
+               release_root: release_root,
+               version_info: %{buildId: "build-a"}
+             )
+
+    assert status.status == "applied"
+    assert status.loadedModules == []
+    assert status.appliedStaticFiles == [release_path]
+    assert status.rollbackAvailable == true
+    assert File.read!(target_path) == "console.log('new');\n"
+
+    assert {:ok, rollback_status} =
+             HotPatch.rollback(release_root: release_root, version_info: %{buildId: "build-a"})
+
+    assert rollback_status.status == "rolled_back"
+    assert File.read!(target_path) == "console.log('old');\n"
+  end
+
+  test "persists applied patch chain and replays it after restart" do
+    dir = tmp_dir()
+    v1_dir = Path.join(dir, "chain-v1")
+    v2_dir = Path.join(dir, "chain-v2")
+    v3_dir = Path.join(dir, "chain-v3")
+    File.mkdir_p!(v1_dir)
+    File.mkdir_p!(v2_dir)
+    File.mkdir_p!(v3_dir)
+
+    module = SesameDvr.HotPatchTest.ReplayTarget
+    beam_v1 = compile_module(v1_dir, "SesameDvr.HotPatchTest.ReplayTarget", 1)
+    beam_v2 = compile_module(v2_dir, "SesameDvr.HotPatchTest.ReplayTarget", 2)
+    beam_v3 = compile_module(v3_dir, "SesameDvr.HotPatchTest.ReplayTarget", 3)
+
+    on_exit(fn ->
+      :code.purge(module)
+      :code.delete(module)
+    end)
+
+    :code.purge(module)
+    :code.delete(module)
+    {:module, ^module} = :code.load_abs(String.to_charlist(Path.rootname(beam_v1.path)))
+
+    Application.put_env(:sesame_dvr, :hot_patch_allowed_modules, [module])
+
+    patch1_dir = stage_patch_beam(dir, "patch-a-b", beam_v2)
+    patch2_dir = stage_patch_beam(dir, "patch-b-c", beam_v3)
+
+    patch1 =
+      patch1_dir
+      |> manifest("build-a", [%{beam_v2 | manifest_path: "beams/#{Path.basename(beam_v2.path)}"}])
+      |> Map.put("patchId", "patch-a-b")
+      |> Map.put("toBuildId", "build-b")
+      |> Map.put("commitSha", "bbbbbbbbbbbbbbbb")
+
+    assert {:ok, status1} =
+             HotPatch.run(
+               %{"manifest" => patch1, "artifactDir" => patch1_dir},
+               version_info: %{buildId: "build-a", commitSha: "aaaaaaaaaaaaaaaa"}
+             )
+
+    assert status1.status == "applied"
+    assert apply(module, :version, []) == 2
+
+    patch2 =
+      patch2_dir
+      |> manifest("build-b", [%{beam_v3 | manifest_path: "beams/#{Path.basename(beam_v3.path)}"}])
+      |> Map.put("patchId", "patch-b-c")
+      |> Map.put("toBuildId", "build-c")
+      |> Map.put("commitSha", "cccccccccccccccc")
+
+    assert {:ok, status2} =
+             HotPatch.run(
+               %{"manifest" => patch2, "artifactDir" => patch2_dir},
+               version_info: %{buildId: "build-a", commitSha: "aaaaaaaaaaaaaaaa"}
+             )
+
+    assert status2.status == "applied"
+    assert status2.appliedPatchCount == 2
+    assert status2.effectiveBuildId == "build-c"
+    assert apply(module, :version, []) == 3
+
+    HotPatch.reset_for_test()
+    :code.purge(module)
+    :code.delete(module)
+    {:module, ^module} = :code.load_abs(String.to_charlist(Path.rootname(beam_v1.path)))
+    assert apply(module, :version, []) == 1
+
+    assert {:ok, %{appliedCount: 2, effectiveBuildId: "build-c"}} =
+             HotPatch.replay_journal(
+               version_info: %{buildId: "build-a", commitSha: "aaaaaaaaaaaaaaaa"}
+             )
+
+    assert apply(module, :version, []) == 3
+
+    status = HotPatch.status()
+    assert status.status == "applied"
+    assert status.stage == "replayed"
+    assert status.appliedPatchCount == 2
+    assert status.effectiveBuildId == "build-c"
   end
 
   test "aborts when current code cannot be soft-purged" do
@@ -355,6 +642,49 @@ defmodule SesameDvr.HotPatchTest do
             "bytes" => beam.bytes
           }
         end)
+    }
+  end
+
+  defp static_manifest(from_build_id, static_files) do
+    %{
+      "schema" => "sesame-dvr-beam-hot-patch-v1",
+      "artifactType" => "beam_hot_patch",
+      "patchId" => "test-static-patch",
+      "fromBuildId" => from_build_id,
+      "toBuildId" => "build-b",
+      "beamFiles" => [],
+      "staticFiles" => static_files
+    }
+  end
+
+  defp static_entry(root, release_path, patch_path) do
+    path = Path.join(root, patch_path)
+    bytes = File.read!(path)
+
+    %{
+      "path" => release_path,
+      "patchPath" => patch_path,
+      "sha256" => :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower),
+      "bytes" => byte_size(bytes)
+    }
+  end
+
+  defp stage_patch_beam(root, name, beam) do
+    patch_dir = Path.join(root, name)
+    File.mkdir_p!(Path.join(patch_dir, "beams"))
+    File.cp!(beam.path, Path.join([patch_dir, "beams", Path.basename(beam.path)]))
+    patch_dir
+  end
+
+  defp available_patch(patch_id, from_build_id, to_build_id, manifest_url, manifest_body) do
+    %{
+      artifactType: "beam_hot_patch",
+      patchId: patch_id,
+      fromBuildId: from_build_id,
+      toBuildId: to_build_id,
+      manifestJsonUrl: manifest_url,
+      manifestSha256: :crypto.hash(:sha256, manifest_body) |> Base.encode16(case: :lower),
+      manifestBytes: byte_size(manifest_body)
     }
   end
 

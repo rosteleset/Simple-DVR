@@ -62,9 +62,10 @@ Options:
   --artifact-signing-public-key PATH
                             Optional public key PEM published next to signed packages.
                             If omitted with --artifact-signing-key, it is derived.
-  --beam-hot-patch          Also publish a BEAM hot patch from the currently
+  --beam-hot-patch          Also publish a hot patch from the currently
                             published full release to the new full release.
-                            Requires at least one --beam-hot-patch-allow-module.
+                            BEAM changes require --beam-hot-patch-allow-module;
+                            safe static asset changes do not.
                             Signed if --artifact-signing-key is provided.
   --beam-hot-patch-best-effort
                             Do not fail the full artifact publish if the BEAM
@@ -667,9 +668,6 @@ def publish_beam_hot_patch():
 
     allow_modules = read_lines(hot_patch_allow_modules_file)
     quiesce = read_lines(hot_patch_quiesce_file)
-    if not allow_modules:
-        return skip_beam_hot_patch("--beam-hot-patch requires at least one allowlisted module")
-
     previous = existing_artifact_for_hot_patch()
     if not previous:
         return None
@@ -735,9 +733,10 @@ def publish_beam_hot_patch():
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     beam_files = manifest.get("beamFiles") if isinstance(manifest.get("beamFiles"), list) else []
-    if not beam_files:
+    static_files = manifest.get("staticFiles") if isinstance(manifest.get("staticFiles"), list) else []
+    if not beam_files and not static_files:
         shutil.rmtree(patch_dir, ignore_errors=True)
-        print(f"warning: no changed BEAM files for hot patch {previous_build_id} -> {build_id}; skipping", file=sys.stderr)
+        print(f"warning: no changed hot patch files for {previous_build_id} -> {build_id}; skipping", file=sys.stderr)
         return None
 
     manifest_sha = sha256_file(manifest_path)
@@ -763,6 +762,8 @@ def publish_beam_hot_patch():
         "registryPath": f"{patch_rel}/manifest.json",
         "modules": [beam.get("module") for beam in beam_files if isinstance(beam, dict) and beam.get("module")],
         "moduleAllowlist": manifest.get("moduleAllowlist") or allow_modules,
+        "staticFiles": [item.get("path") for item in static_files if isinstance(item, dict) and item.get("path")],
+        "staticFileCount": len(static_files),
         "requiresQuiesce": manifest.get("requiresQuiesce") or quiesce,
         "createdAt": manifest.get("createdAt"),
     }

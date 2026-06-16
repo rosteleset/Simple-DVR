@@ -30,6 +30,7 @@ defmodule SesameDvr.UpdateChecker do
       host: host,
       latest: nil,
       hotPatch: nil,
+      hotPatchChain: [],
       error: nil
     }
 
@@ -38,7 +39,8 @@ defmodule SesameDvr.UpdateChecker do
     with {:ok, index} <- fetch_index(index_url, opts),
          {:ok, artifact} <- select_artifact(index, host, allowed_update_channels) do
       latest = artifact_summary(artifact, fetch_artifact_contract(artifact, opts))
-      hot_patch = select_hot_patch(index, host, version_info, allowed_update_channels)
+      hot_patch_chain = select_hot_patch_chain(index, host, version_info, allowed_update_channels)
+      hot_patch = hot_patch_chain |> List.first() |> hot_patch_summary()
 
       %{
         base
@@ -46,7 +48,8 @@ defmodule SesameDvr.UpdateChecker do
           available: update_available?(version_info, latest, license_status),
           availableReason: available_reason(version_info, latest, license_status),
           latest: latest,
-          hotPatch: hot_patch
+          hotPatch: hot_patch,
+          hotPatchChain: Enum.map(hot_patch_chain, &hot_patch_summary/1)
       }
     else
       {:error, {:no_matching_artifact, available}} ->
@@ -139,20 +142,83 @@ defmodule SesameDvr.UpdateChecker do
     end
   end
 
-  defp select_hot_patch(index, host, version_info, allowed_update_channels) do
+  defp select_hot_patch_chain(index, host, version_info, allowed_update_channels) do
     patches = Map.get(index, "hotPatches") || Map.get(index, "hot_patches") || []
     current_build_id = map_value(version_info || %{}, :buildId)
 
-    patches
-    |> List.wrap()
-    |> Enum.filter(fn patch ->
-      hot_patch_matches_host?(patch, host) and
-        artifact_update_channel_allowed?(patch, allowed_update_channels) and
-        string_value(Map.get(patch, "fromBuildId")) == string_value(current_build_id)
-    end)
-    |> Enum.sort_by(&artifact_update_channel_rank(&1, allowed_update_channels))
-    |> List.first()
-    |> hot_patch_summary()
+    do_select_hot_patch_chain(
+      List.wrap(patches),
+      host,
+      string_value(current_build_id),
+      allowed_update_channels,
+      MapSet.new(),
+      []
+    )
+  end
+
+  defp do_select_hot_patch_chain(_patches, _host, "", _channels, _visited, acc),
+    do: Enum.reverse(acc)
+
+  defp do_select_hot_patch_chain(patches, host, current_build_id, channels, visited, acc) do
+    cond do
+      length(acc) >= 16 ->
+        Enum.reverse(acc)
+
+      MapSet.member?(visited, current_build_id) ->
+        Enum.reverse(acc)
+
+      patch =
+          patches
+          |> Enum.filter(fn patch ->
+            hot_patch_matches_host?(patch, host) and
+              artifact_update_channel_allowed?(patch, channels) and
+                string_value(Map.get(patch, "fromBuildId")) == current_build_id
+          end)
+          |> Enum.sort(&hot_patch_preferred?(&1, &2, channels))
+          |> List.first() ->
+        next_build_id = string_value(Map.get(patch, "toBuildId"))
+
+        if next_build_id == "" or next_build_id == current_build_id do
+          Enum.reverse([patch | acc])
+        else
+          do_select_hot_patch_chain(
+            patches,
+            host,
+            next_build_id,
+            channels,
+            MapSet.put(visited, current_build_id),
+            [patch | acc]
+          )
+        end
+
+      true ->
+        Enum.reverse(acc)
+    end
+  end
+
+  defp hot_patch_preferred?(left, right, allowed_update_channels) do
+    left_rank = artifact_update_channel_rank(left, allowed_update_channels)
+    right_rank = artifact_update_channel_rank(right, allowed_update_channels)
+
+    cond do
+      left_rank != right_rank ->
+        left_rank < right_rank
+
+      hot_patch_sort_key(left) != hot_patch_sort_key(right) ->
+        hot_patch_sort_key(left) > hot_patch_sort_key(right)
+
+      true ->
+        string_value(Map.get(left, "patchId")) > string_value(Map.get(right, "patchId"))
+    end
+  end
+
+  defp hot_patch_sort_key(patch) do
+    [
+      string_value(Map.get(patch, "sourceCommitDate")),
+      string_value(Map.get(patch, "createdAt")),
+      string_value(Map.get(patch, "toBuildId"))
+    ]
+    |> Enum.join("|")
   end
 
   defp hot_patch_matches_host?(%{} = patch, host) do
@@ -195,6 +261,8 @@ defmodule SesameDvr.UpdateChecker do
         Map.get(patch, "releaseSigningPublicKeyBytes") || Map.get(patch, "publicKeyBytes"),
       updateChannel: artifact_update_channel(patch),
       modules: Map.get(patch, "modules") || Map.get(patch, "moduleAllowlist") || [],
+      staticFiles: Map.get(patch, "staticFiles") || [],
+      staticFileCount: Map.get(patch, "staticFileCount"),
       requiresQuiesce: Map.get(patch, "requiresQuiesce") || []
     }
     |> compact_map()
