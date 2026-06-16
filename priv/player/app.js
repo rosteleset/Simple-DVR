@@ -1315,15 +1315,37 @@
     if (!state.dvrEnabled) return;
     if (timelapsePlaybackActive()) return;
     const key = rangeViewKey() || "initial";
-    await loadTimelineRanges(key, { force: forceRangeRefresh() });
+    await loadTimelineRanges(key, { force: forceRangeRefreshForKey(key) });
     const viewKey = rangeViewKey();
     if (viewKey && viewKey !== state.rangesLoadedKey) {
-      await loadTimelineRanges(viewKey, { force: forceRangeRefresh() });
+      await loadTimelineRanges(viewKey, { force: forceRangeRefreshForKey(viewKey) });
     }
   }
 
-  function forceRangeRefresh() {
-    return state.mode === "live" || state.liveFollow;
+  function forceRangeRefreshForKey(key) {
+    return state.mode === "live" || state.liveFollow || rangeViewContainsArchiveHead(key);
+  }
+
+  function rangeViewContainsArchiveHead(key) {
+    const view = parseRangeViewKey(key);
+    if (!view || view.initial) return false;
+
+    const head = archiveHeadUnix();
+    if (!Number.isFinite(head)) return false;
+
+    const tolerance = Math.max(2, Math.min(60, Math.ceil(Number(view.bucket || 0) || 0)));
+    return head >= view.from - tolerance && head <= view.to + tolerance;
+  }
+
+  function archiveHeadUnix() {
+    const candidates = [
+      finiteNumber(state.recordingEnd),
+      rangeListEnd(state.ranges),
+      Number.isFinite(state.allEnd) && state.allEnd <= nowUnix() + 120 ? state.allEnd : null
+    ].filter(Number.isFinite);
+
+    if (candidates.length === 0) return null;
+    return Math.max(...candidates);
   }
 
   function ensureRangesForView() {
