@@ -138,6 +138,7 @@
     loadedOnce: false,
     previewImage: null,
     fullscreenPointerY: null,
+    fullscreenControlsHideTimer: null,
     fullscreenFallback: false,
     nativeVideoFullscreen: false,
     mobileControlsCollapsed: false,
@@ -443,11 +444,19 @@
     if (event.type === "pointermove" && event.pointerType && event.pointerType !== "mouse") return;
     state.osdPointerType = event.pointerType === "mouse" ? "mouse" : "touch";
     showOsd();
+    if (fullscreenTouchControlsMode()) showFullscreenControlsTemporarily();
     scheduleOsdHide();
+  }
+
+  function handleControlsPointerActivity(event) {
+    if (event.pointerType === "mouse") return;
+    state.osdPointerType = "touch";
+    if (fullscreenTouchControlsMode()) showFullscreenControlsTemporarily();
   }
 
   function handlePlaybackOsdState() {
     showOsd();
+    if (fullscreenTouchControlsMode()) showFullscreenControlsTemporarily();
     scheduleOsdHide();
   }
 
@@ -497,6 +506,42 @@
     if (!state.osdHideTimer) return;
     window.clearTimeout(state.osdHideTimer);
     state.osdHideTimer = null;
+  }
+
+  function showFullscreenControlsTemporarily() {
+    els.app.classList.remove("controls-hidden");
+    scheduleFullscreenControlsHide();
+  }
+
+  function scheduleFullscreenControlsHide() {
+    clearFullscreenControlsHideTimer();
+    if (!fullscreenTouchControlsMode()) return;
+    state.fullscreenControlsHideTimer = window.setTimeout(hideFullscreenControlsWhenIdle, OSD_HIDE_DELAY_MS);
+  }
+
+  function hideFullscreenControlsWhenIdle() {
+    state.fullscreenControlsHideTimer = null;
+    if (!fullscreenTouchControlsMode()) return;
+    if (fullscreenControlsInteractionActive()) {
+      scheduleFullscreenControlsHide();
+      return;
+    }
+    els.app.classList.add("controls-hidden");
+  }
+
+  function fullscreenControlsInteractionActive() {
+    return Boolean(
+      state.timelineDrag ||
+      state.playheadDrag ||
+      state.selectionDrag ||
+      (els.playbackModeMenu && !els.playbackModeMenu.hidden)
+    );
+  }
+
+  function clearFullscreenControlsHideTimer() {
+    if (!state.fullscreenControlsHideTimer) return;
+    window.clearTimeout(state.fullscreenControlsHideTimer);
+    state.fullscreenControlsHideTimer = null;
   }
 
   function startVideoFrameTracking() {
@@ -579,6 +624,7 @@
     els.motionPlaybackToggle.addEventListener("click", () => guarded(toggleArchivePlaybackMode));
     els.timelapsePlaybackToggle?.addEventListener("click", () => guarded(toggleTimelapsePlaybackMode));
     els.mobileControlsToggle?.addEventListener("click", toggleMobileControls);
+    els.controls?.addEventListener("pointerdown", handleControlsPointerActivity, { passive: true });
     els.stage?.addEventListener("pointermove", handleStagePointerActivity, { passive: true });
     els.stage?.addEventListener("pointerdown", handleStagePointerActivity, { passive: true });
     [els.muteToggle, els.muteOverlayToggle].forEach((button) => {
@@ -5847,10 +5893,24 @@
     els.app.classList.toggle("is-fullscreen", appFullscreenActive());
     updateFullscreenButton();
     updateFullscreenControlsVisibility();
+    if (fullscreenTouchControlsMode()) {
+      showFullscreenControlsTemporarily();
+    } else {
+      clearFullscreenControlsHideTimer();
+    }
   }
 
   function fullscreenActive() {
     return appFullscreenActive() || state.nativeVideoFullscreen;
+  }
+
+  function fullscreenTouchControlsMode() {
+    return fullscreenActive() && (state.osdPointerType !== "mouse" || coarsePointerMode());
+  }
+
+  function coarsePointerMode() {
+    if (typeof window.matchMedia !== "function") return false;
+    return window.matchMedia("(hover: none)").matches || window.matchMedia("(pointer: coarse)").matches;
   }
 
   function appFullscreenActive() {
@@ -5887,6 +5947,12 @@
   function updateFullscreenControlsVisibility(pointerY = state.fullscreenPointerY, pointerButtons = 0) {
     if (!fullscreenActive()) {
       els.app.classList.remove("controls-hidden");
+      clearFullscreenControlsHideTimer();
+      return;
+    }
+
+    if (fullscreenTouchControlsMode()) {
+      if (fullscreenControlsInteractionActive()) showFullscreenControlsTemporarily();
       return;
     }
 
