@@ -35,6 +35,9 @@
   const MOTION_AGGREGATION_TARGET_PX = 4;
   const MOTION_AGGREGATION_MIN_SECONDS = 2;
   const MOTION_AGGREGATION_MAX_SECONDS = 1800;
+  const MOTION_CACHE_MAX_ENTRIES = 128;
+  const MOTION_CACHE_TTL_MS = 5 * 60 * 1000;
+  const MOTION_REQUEST_MIN_INTERVAL_MS = 500;
   const INITIAL_TIMELINE_WINDOW_SECONDS = 12 * 3600;
   const MOTION_PLAYBACK_LOOKAHEAD_SECONDS = 3600;
   const MOTION_PLAYBACK_PADDING_SECONDS = 5;
@@ -104,6 +107,10 @@
     motionIntervalsSignature: "",
     motionLoadedKey: null,
     motionLoadingKey: null,
+    motionQueuedKey: null,
+    motionCache: new Map(),
+    motionAbortController: null,
+    motionRequestStartedAt: 0,
     motionRequestSeq: 0,
     motionPlaybackWindows: [],
     motionPlaybackLoadedFrom: null,
@@ -304,6 +311,11 @@
       state.exportSelectionEnabled = false;
       state.motionIntervals = [];
       state.motionIntervalsSignature = "";
+      state.motionLoadedKey = null;
+      state.motionLoadingKey = null;
+      state.motionQueuedKey = null;
+      state.motionCache.clear();
+      abortMotionTimelineRequest();
       state.motionRequestSeq += 1;
       resetMotionPlaybackWindows();
       clearDvrTimers();
@@ -336,6 +348,8 @@
       window.clearTimeout(state.motionLoadTimer);
       state.motionLoadTimer = null;
     }
+    state.motionQueuedKey = null;
+    abortMotionTimelineRequest();
   }
 
   function cameraNameFromPath() {
@@ -1701,52 +1715,326 @@
       state.motionLoadingKey = null;
       return;
     }
-    if (state.motionLoadedKey === key || state.motionLoadingKey === key) return;
-    if (state.motionLoadTimer) window.clearTimeout(state.motionLoadTimer);
-    state.motionLoadTimer = window.setTimeout(() => loadMotionIntervals(key), 120);
+    if (state.motionLoadedKey === key) return;
+
+    const cached = motionCacheCoverageForKey(key);
+    if (cached.complete) {
+      applyMotionIntervals(key, cached.intervals);
+      return;
+    }
+
+    if (state.motionLoadingKey === key) return;
+    scheduleMotionLoad(key);
   }
 
   async function loadMotionIntervals(key = motionViewKey()) {
-    if (!key || state.motionLoadingKey === key) return;
+    if (!key) return;
     const view = parseMotionViewKey(key);
     if (!view) return;
 
+    const cached = motionCacheCoverageForView(view);
+    if (cached.complete) {
+      applyMotionIntervals(key, cached.intervals);
+      return;
+    }
+
+    const nextSpan = cached.missingSpans[0] || { from: view.from, to: view.to };
+    if (!nextSpan || nextSpan.to <= nextSpan.from) return;
+
+    if (state.motionLoadingKey && state.motionLoadingKey !== key) abortMotionTimelineRequest();
+
     state.motionLoadingKey = key;
+    const requestView = { from: nextSpan.from, to: nextSpan.to, bucket: view.bucket };
     const requestSeq = ++state.motionRequestSeq;
+    const controller = motionAbortController();
+    state.motionAbortController = controller;
+    state.motionRequestStartedAt = Date.now();
 
     try {
-      const params = new URLSearchParams({
-        from: String(view.from),
-        to: String(view.to)
+      const intervals = await fetchMotionIntervals(motionEventsPath(requestView), {
+        signal: controller?.signal
       });
-      if (view.bucket > 0) params.set("bucket", String(view.bucket));
-      const path = `/${encodeURIComponent(state.cameraName)}/motion_events.json?${params.toString()}`;
-      const intervals = await fetchMotionIntervals(path);
       if (requestSeq !== state.motionRequestSeq) return;
 
-      const signature = motionIntervalsSignature(intervals);
-      if (signature !== state.motionIntervalsSignature) {
-        resetMotionPlaybackWindows({ keepPlaybackPosition: true });
+      motionCachePut(requestView, intervals);
+      const refreshed = motionCacheCoverageForView(view);
+      if (refreshed.complete) {
+        applyMotionIntervals(key, refreshed.intervals);
+      } else if (state.motionLoadingKey === key) {
+        scheduleMotionLoad(key);
       }
-      state.motionIntervals = intervals;
-      state.motionIntervalsSignature = signature;
-      state.motionLoadedKey = key;
-      renderTimeline();
-    } catch (_error) {
+    } catch (error) {
+      if (isAbortError(error)) return;
       if (requestSeq === state.motionRequestSeq) {
         // Keep the last valid event timeline; transient refresh failures should not erase controls.
         state.motionLoadedKey = null;
       }
     } finally {
       if (state.motionLoadingKey === key) state.motionLoadingKey = null;
+      if (state.motionAbortController === controller) state.motionAbortController = null;
     }
   }
 
-  async function fetchMotionIntervals(path) {
-    const response = await fetch(withPlaybackToken(path), { headers: { accept: "application/json" } });
+  function scheduleMotionLoad(key) {
+    if (!key) return;
+    if (state.motionLoadingKey && state.motionLoadingKey !== key) {
+      abortMotionTimelineRequest();
+      state.motionLoadingKey = null;
+      state.motionRequestSeq += 1;
+    }
+    state.motionQueuedKey = key;
+    if (state.motionLoadTimer) window.clearTimeout(state.motionLoadTimer);
+
+    const elapsed = Date.now() - Number(state.motionRequestStartedAt || 0);
+    const throttleDelay = Math.max(0, MOTION_REQUEST_MIN_INTERVAL_MS - elapsed);
+    const delay = Math.max(RANGE_LOAD_DEBOUNCE_MS, throttleDelay);
+    state.motionLoadTimer = window.setTimeout(() => {
+      state.motionLoadTimer = null;
+      const queuedKey = state.motionQueuedKey;
+      state.motionQueuedKey = null;
+      loadMotionIntervals(queuedKey);
+    }, delay);
+  }
+
+  function applyMotionIntervals(key, intervals) {
+    const signature = motionIntervalsSignature(intervals);
+    if (signature !== state.motionIntervalsSignature) {
+      resetMotionPlaybackWindows({ keepPlaybackPosition: true });
+    }
+    state.motionIntervals = intervals;
+    state.motionIntervalsSignature = signature;
+    state.motionLoadedKey = key;
+    renderTimeline();
+  }
+
+  async function fetchMotionIntervals(path, options = {}) {
+    const response = await fetch(withPlaybackToken(path), {
+      headers: { accept: "application/json" },
+      signal: options.signal
+    });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     return normalizeMotionIntervals(data.intervals || [], data.devices || []);
+  }
+
+  function motionEventsPath(view) {
+    const params = new URLSearchParams({
+      from: String(Math.floor(view.from)),
+      to: String(Math.ceil(view.to))
+    });
+    if (view.bucket > 0) params.set("bucket", String(Math.floor(view.bucket)));
+    return `/${encodeURIComponent(state.cameraName)}/motion_events.json?${params.toString()}`;
+  }
+
+  function motionAbortController() {
+    return typeof AbortController === "function" ? new AbortController() : null;
+  }
+
+  function abortMotionTimelineRequest() {
+    if (!state.motionAbortController) return;
+    try {
+      state.motionAbortController.abort();
+    } catch (_error) {
+      // AbortController.abort() is best-effort here.
+    }
+    state.motionAbortController = null;
+  }
+
+  function isAbortError(error) {
+    const abortCode = typeof DOMException === "function" ? DOMException.ABORT_ERR : undefined;
+    return error && (error.name === "AbortError" || (abortCode != null && error.code === abortCode));
+  }
+
+  function motionCacheCoverageForKey(key) {
+    const view = parseMotionViewKey(key);
+    return view ? motionCacheCoverageForView(view) : { complete: false, intervals: [], missingSpans: [] };
+  }
+
+  function motionCacheCoverageForView(view) {
+    const normalizedView = normalizeMotionView(view);
+    if (!normalizedView) return { complete: false, intervals: [], missingSpans: [] };
+
+    pruneMotionCache();
+
+    const candidates = [];
+    const touchedKeys = [];
+    for (const [key, entry] of state.motionCache.entries()) {
+      if (!motionCacheEntryFresh(entry)) {
+        state.motionCache.delete(key);
+        continue;
+      }
+      if (!motionCacheEntryCoversResolution(entry, normalizedView)) continue;
+      if (entry.to <= normalizedView.from || entry.from >= normalizedView.to) continue;
+      candidates.push(entry);
+      touchedKeys.push(key);
+    }
+    touchedKeys.forEach((key) => touchMotionCacheEntry(key));
+
+    if (candidates.length === 0) {
+      return {
+        complete: false,
+        intervals: [],
+        missingSpans: [{ from: normalizedView.from, to: normalizedView.to }]
+      };
+    }
+
+    const coverage = mergeSimpleSpans(
+      candidates.map((entry) => ({
+        from: Math.max(entry.from, normalizedView.from),
+        to: Math.min(entry.to, normalizedView.to)
+      }))
+    );
+    const missingSpans = motionMissingSpans(normalizedView, coverage);
+    const intervals = aggregateMotionIntervals(
+      candidates.flatMap((entry) => clipMotionIntervals(entry.intervals, normalizedView.from, normalizedView.to)),
+      normalizedView.bucket,
+      normalizedView.from,
+      normalizedView.to
+    );
+
+    return { complete: missingSpans.length === 0, intervals, missingSpans };
+  }
+
+  function normalizeMotionView(view) {
+    const from = Math.floor(Number(view?.from));
+    const to = Math.ceil(Number(view?.to));
+    const bucket = Math.max(0, Math.floor(Number(view?.bucket) || 0));
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return null;
+    return { from, to, bucket };
+  }
+
+  function motionCacheEntryCoversResolution(entry, view) {
+    if (!entry || !view) return false;
+    if (view.bucket === 0) return entry.bucket === 0;
+    return entry.bucket === 0 || entry.bucket <= view.bucket;
+  }
+
+  function motionMissingSpans(view, coverage) {
+    const missing = [];
+    let cursor = view.from;
+    for (const span of coverage) {
+      if (span.from > cursor) missing.push({ from: cursor, to: span.from });
+      cursor = Math.max(cursor, span.to);
+    }
+    if (cursor < view.to) missing.push({ from: cursor, to: view.to });
+    return missing.filter((span) => span.to > span.from);
+  }
+
+  function mergeSimpleSpans(spans) {
+    return spans
+      .filter((span) => Number.isFinite(span.from) && Number.isFinite(span.to) && span.to > span.from)
+      .sort((left, right) => left.from - right.from || left.to - right.to)
+      .reduce((acc, span) => {
+        const last = acc[acc.length - 1];
+        if (!last || span.from > last.to) {
+          acc.push({ from: span.from, to: span.to });
+        } else {
+          last.to = Math.max(last.to, span.to);
+        }
+        return acc;
+      }, []);
+  }
+
+  function clipMotionIntervals(intervals, from, to) {
+    return (Array.isArray(intervals) ? intervals : [])
+      .map((interval) => {
+        const start = Math.max(Number(interval.from), from);
+        const end = Math.min(Number(interval.to), to);
+        return {
+          ...interval,
+          from: start,
+          to: end,
+          duration: Math.max(0, end - start)
+        };
+      })
+      .filter((interval) => Number.isFinite(interval.from) && Number.isFinite(interval.to) && interval.to > interval.from);
+  }
+
+  function aggregateMotionIntervals(intervals, bucket, from, to) {
+    const normalized = bucket > 0
+      ? intervals.map((interval) => {
+          const start = Math.max(from, Math.floor(interval.from / bucket) * bucket);
+          const end = Math.min(to, Math.ceil(interval.to / bucket) * bucket);
+          return {
+            ...interval,
+            from: start,
+            to: end,
+            duration: Math.max(0, end - start)
+          };
+        })
+      : intervals;
+
+    return mergeMotionIntervals(normalized);
+  }
+
+  function mergeMotionIntervals(intervals) {
+    return (Array.isArray(intervals) ? intervals : [])
+      .filter((interval) => Number.isFinite(interval.from) && Number.isFinite(interval.to) && interval.to > interval.from)
+      .sort((left, right) =>
+        left.from - right.from ||
+        left.to - right.to ||
+        String(left.state).localeCompare(String(right.state)) ||
+        String(left.deviceId).localeCompare(String(right.deviceId))
+      )
+      .reduce((acc, interval) => {
+        const last = acc[acc.length - 1];
+        if (
+          last &&
+          last.state === interval.state &&
+          last.deviceId === interval.deviceId &&
+          last.deviceName === interval.deviceName &&
+          interval.from <= last.to + 1
+        ) {
+          last.to = Math.max(last.to, interval.to);
+          last.duration = last.to - last.from;
+        } else {
+          acc.push({ ...interval, duration: interval.to - interval.from });
+        }
+        return acc;
+      }, []);
+  }
+
+  function motionCacheKey(view) {
+    return `${Math.floor(view.from)}:${Math.ceil(view.to)}:${Math.max(0, Math.floor(view.bucket || 0))}`;
+  }
+
+  function motionCachePut(view, intervals) {
+    const normalizedView = normalizeMotionView(view);
+    if (!normalizedView) return;
+    const key = motionCacheKey(normalizedView);
+    const entry = {
+      key,
+      from: normalizedView.from,
+      to: normalizedView.to,
+      bucket: normalizedView.bucket,
+      intervals: mergeMotionIntervals(intervals),
+      cachedAt: Date.now()
+    };
+    state.motionCache.delete(key);
+    state.motionCache.set(key, entry);
+    pruneMotionCache();
+  }
+
+  function touchMotionCacheEntry(key) {
+    const entry = state.motionCache.get(key);
+    if (!entry) return;
+    state.motionCache.delete(key);
+    state.motionCache.set(key, entry);
+  }
+
+  function pruneMotionCache() {
+    for (const [key, entry] of state.motionCache.entries()) {
+      if (!motionCacheEntryFresh(entry)) state.motionCache.delete(key);
+    }
+    while (state.motionCache.size > MOTION_CACHE_MAX_ENTRIES) {
+      const oldestKey = state.motionCache.keys().next().value;
+      if (!oldestKey) break;
+      state.motionCache.delete(oldestKey);
+    }
+  }
+
+  function motionCacheEntryFresh(entry) {
+    return Date.now() - Number(entry?.cachedAt || 0) <= MOTION_CACHE_TTL_MS;
   }
 
   function motionViewKey() {
@@ -2186,14 +2474,21 @@
 
     if (state.motionPlaybackLoading) return state.motionPlaybackLoading;
 
-    const path =
-      `/${encodeURIComponent(state.cameraName)}/motion_events.json?from=${encodeURIComponent(safeFrom)}&to=${encodeURIComponent(safeTo)}`;
+    const view = { from: safeFrom, to: safeTo, bucket: 0 };
+    const cached = motionCacheCoverageForView(view);
+    if (cached.complete) {
+      state.motionPlaybackWindows = motionPlaybackWindowsFromIntervals(cached.intervals);
+      state.motionPlaybackLoadedFrom = safeFrom;
+      state.motionPlaybackLoadedTo = safeTo;
+      return state.motionPlaybackWindows;
+    }
 
     const requestSeq = ++state.motionPlaybackRequestSeq;
 
-    state.motionPlaybackLoading = fetchMotionIntervals(path)
+    state.motionPlaybackLoading = fetchMotionIntervals(motionEventsPath(view))
       .then((intervals) => {
         if (requestSeq !== state.motionPlaybackRequestSeq) return state.motionPlaybackWindows;
+        motionCachePut(view, intervals);
         state.motionPlaybackWindows = motionPlaybackWindowsFromIntervals(intervals);
         state.motionPlaybackLoadedFrom = safeFrom;
         state.motionPlaybackLoadedTo = safeTo;
@@ -6049,6 +6344,7 @@
     if (state.rangesLoadTimer) window.clearTimeout(state.rangesLoadTimer);
     if (state.motionTimer) window.clearInterval(state.motionTimer);
     if (state.motionLoadTimer) window.clearTimeout(state.motionLoadTimer);
+    abortMotionTimelineRequest();
     stopMotionArchiveMapRefresh();
     if (state.liveTimer) window.clearInterval(state.liveTimer);
     clearOsdHideTimer();
