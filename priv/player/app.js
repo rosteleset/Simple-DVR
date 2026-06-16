@@ -202,6 +202,7 @@
     applyCameraTitle();
     setDvrEnabled(state.dvrRequested);
     configureBackButton();
+    updateViewportHeight();
     wireEvents();
     startVideoFrameTracking();
     observeControlsHeight();
@@ -645,9 +646,18 @@
     document.addEventListener("pointercancel", handleDocumentPointerRelease, { passive: true });
     document.addEventListener("click", closePlaybackModeMenu);
     window.addEventListener("resize", redrawInitialPreview);
+    window.addEventListener("resize", updateViewportHeight);
+    window.visualViewport?.addEventListener("resize", updateViewportHeight);
+    window.visualViewport?.addEventListener("scroll", updateViewportHeight);
     window.addEventListener("resize", updateControlsPanelHeight);
     window.addEventListener("resize", updateFullscreenControlsVisibility);
     window.addEventListener("pagehide", handlePageHide);
+  }
+
+  function updateViewportHeight() {
+    const height = window.visualViewport?.height || window.innerHeight;
+    if (!Number.isFinite(height) || height <= 0) return;
+    document.documentElement.style.setProperty("--player-viewport-height", `${Math.round(height)}px`);
   }
 
   function handlePageHide(event) {
