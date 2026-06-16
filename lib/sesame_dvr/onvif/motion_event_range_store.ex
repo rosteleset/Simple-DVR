@@ -26,7 +26,7 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
           to_in_day = min(to_ms - day_start_ms, 86_400_000)
 
           if to_in_day > from_in_day do
-            :ok = append_record(path, day_start_ms, from_in_day, to_in_day)
+            :ok = append_record(path, dir, day_start_ms, from_in_day, to_in_day)
             count + 1
           else
             count
@@ -115,13 +115,14 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
   end
 
   def stage_camera_clear(camera, opts \\ []) when is_binary(camera) do
-    path = camera_dir(camera, opts)
-    trash_dir = Keyword.get(opts, :trash_dir) || Path.join(root_dir(opts), ".delete-queue")
+    dir = root_dir(opts)
+    path = Path.join(dir, safe_name(camera))
+    trash_dir = Keyword.get(opts, :trash_dir) || Path.join(dir, ".delete-queue")
     trash_path = Path.join(trash_dir, staged_camera_dir_name(camera))
 
     if RawFileIO.dir?(path) do
-      with :ok <- RawFileIO.mkdir_p(trash_dir, io_opts(trash_dir)) do
-        case RawFileIO.rename(path, trash_path, io_opts(path)) do
+      with :ok <- RawFileIO.mkdir_p(trash_dir, io_opts(dir)) do
+        case RawFileIO.rename(path, trash_path, io_opts(dir)) do
           :ok -> {:ok, trash_path}
           {:error, :enoent} -> {:ok, nil}
           {:error, _reason} = error -> error
@@ -160,7 +161,7 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
     :ok
   end
 
-  defp append_record(path, day_start_ms, from_in_day, to_in_day) do
+  defp append_record(path, dir, day_start_ms, from_in_day, to_in_day) do
     payload =
       <<
         @record_magic::binary,
@@ -175,16 +176,16 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
     crc = :erlang.crc32(payload)
     record = <<payload::binary, crc::unsigned-big-integer-size(32), 0::size(64)>>
 
-    with :ok <- ensure_file(path, day_start_ms) do
-      RawFileIO.append(path, record, io_opts(path))
+    with :ok <- ensure_file(path, dir, day_start_ms) do
+      RawFileIO.append(path, record, io_opts(dir))
     end
   end
 
-  defp ensure_file(path, day_start_ms) do
+  defp ensure_file(path, dir, day_start_ms) do
     if RawFileIO.exists?(path) do
       :ok
     else
-      with :ok <- RawFileIO.mkdir_p(Path.dirname(path), io_opts(path)) do
+      with :ok <- RawFileIO.mkdir_p(Path.dirname(path), io_opts(dir)) do
         header = <<
           @magic::binary,
           1::unsigned-big-integer-size(16),
@@ -195,7 +196,7 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
           0::size(320)
         >>
 
-        RawFileIO.write(path, header, io_opts(path))
+        RawFileIO.write(path, header, io_opts(dir))
       end
     end
   end
