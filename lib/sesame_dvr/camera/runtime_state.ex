@@ -216,7 +216,9 @@ defmodule SesameDvr.Camera.RuntimeState do
       ingest_producer: nil,
       native_thread_id: nil,
       native_thread_name: nil,
-      ingest_stats: %{}
+      ingest_stats: %{},
+      last_producer_failure_reason: nil,
+      last_producer_failure_at_unix: nil
     }
   end
 
@@ -235,6 +237,8 @@ defmodule SesameDvr.Camera.RuntimeState do
       :native_thread_id,
       :native_thread_name,
       :ingest_stats,
+      :last_producer_failure_reason,
+      :last_producer_failure_at_unix,
       :runner_pid
     ])
     |> Map.put_new(:runner_pid, self())

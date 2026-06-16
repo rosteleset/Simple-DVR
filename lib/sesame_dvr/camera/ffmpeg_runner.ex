@@ -118,6 +118,8 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       stopping_for_restart: false,
       stop_requested: false,
       last_args: [],
+      last_producer_failure_reason: nil,
+      last_producer_failure_at_unix: nil,
       log_partial: "",
       metadata_persisted: false,
       metadata_persist_attempt_ms: nil
@@ -303,6 +305,8 @@ defmodule SesameDvr.Camera.FFmpegRunner do
             restart_delay_ms: config.ffmpeg_restart_delay_ms,
             camera_stop_timeout_ms: config.camera_stop_timeout_ms,
             last_args: last_args,
+            last_producer_failure_reason: nil,
+            last_producer_failure_at_unix: nil,
             log_partial: "",
             metadata_persisted: false,
             metadata_persist_attempt_ms: nil
@@ -320,7 +324,9 @@ defmodule SesameDvr.Camera.FFmpegRunner do
             Map.merge(state, %{
               producer_module: producer_module,
               restart_delay_ms: config.ffmpeg_restart_delay_ms,
-              camera_stop_timeout_ms: config.camera_stop_timeout_ms
+              camera_stop_timeout_ms: config.camera_stop_timeout_ms,
+              last_producer_failure_reason: "start_failed: executable_not_found",
+              last_producer_failure_at_unix: System.system_time(:second)
             })
           )
           |> release_start_gate()
@@ -345,7 +351,9 @@ defmodule SesameDvr.Camera.FFmpegRunner do
             Map.merge(state, %{
               producer_module: producer_module,
               restart_delay_ms: config.ffmpeg_restart_delay_ms,
-              camera_stop_timeout_ms: config.camera_stop_timeout_ms
+              camera_stop_timeout_ms: config.camera_stop_timeout_ms,
+              last_producer_failure_reason: "start_failed: #{reason_text}",
+              last_producer_failure_at_unix: System.system_time(:second)
             })
           )
           |> release_start_gate()
@@ -550,6 +558,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
         cleanup_managed_producer_handle(state)
 
         state
+        |> put_producer_failure(message)
         |> Map.put(:port, nil)
         |> Map.put(:os_pid, nil)
         |> Map.put(:producer_handle, nil)
@@ -570,6 +579,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     state =
       state
       |> tap(&cleanup_managed_producer_handle/1)
+      |> put_producer_failure("ingest producer exited (#{reason})")
       |> Map.put(:port, nil)
       |> Map.put(:os_pid, nil)
       |> Map.put(:producer_handle, nil)
@@ -647,6 +657,14 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   catch
     :exit, _reason -> nil
   end
+
+  defp put_producer_failure(state, reason) when is_binary(reason) and reason != "" do
+    state
+    |> Map.put(:last_producer_failure_reason, LogRedactor.redact_text(reason))
+    |> Map.put(:last_producer_failure_at_unix, System.system_time(:second))
+  end
+
+  defp put_producer_failure(state, _reason), do: state
 
   defp redacted_reason(reason) when is_binary(reason), do: LogRedactor.redact_text(reason)
   defp redacted_reason(reason), do: reason |> inspect() |> LogRedactor.redact_text()
@@ -832,6 +850,8 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       native_thread_id: Map.get(runtime_info, :native_thread_id),
       native_thread_name: Map.get(runtime_info, :native_thread_name),
       ingest_stats: Map.get(runtime_info, :ingest_stats, %{}),
+      last_producer_failure_reason: Map.get(state, :last_producer_failure_reason),
+      last_producer_failure_at_unix: Map.get(state, :last_producer_failure_at_unix),
       runner_pid: self()
     }
   end

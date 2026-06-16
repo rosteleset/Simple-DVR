@@ -6354,7 +6354,7 @@ fn drain_static_image_encoder_packets(
                 packet.set_position(-1);
                 packet.set_stream(0);
                 let write_start = Instant::now();
-                write_packet_to_output(&packet, octx, false)
+                write_packet_to_output(&mut packet, octx, false)
                     .map_err(|e| format!("static_h264_packet_write_failed:{e}"))?;
                 add_elapsed_ns(&stats.write_packet_ns, write_start);
                 count_ingest_packet_stats(stats, media::Type::Video, bytes);
@@ -11367,7 +11367,7 @@ fn drain_timelapse_encoder_packets(
                 packet.rescale_ts(TIMELAPSE_TRANSCODE_TIME_BASE, output_time_base);
                 packet.set_position(-1);
                 packet.set_stream(output_stream_index);
-                write_packet_to_output(&packet, octx, false)
+                write_packet_to_output(&mut packet, octx, false)
                     .map_err(|e| format!("timelapse_h264_packet_write_failed:{e}"))?;
                 packet_count += 1;
             }
@@ -11552,7 +11552,7 @@ fn write_first_video_packet_for_concat(
         packet.set_pts(Some(*next_dts));
         packet.set_dts(Some(*next_dts));
         packet.set_duration(frame_duration_ticks);
-        write_packet_to_output(&packet, octx, false)?;
+        write_packet_to_output(&mut packet, octx, false)?;
         *next_dts = (*next_dts).saturating_add(frame_duration_ticks);
         return Ok(true);
     }
@@ -11983,7 +11983,7 @@ fn write_packet_with_next_duration_with_limits(
             max_duration,
         );
         previous_packet.set_duration(duration);
-        write_packet_to_output(&previous_packet, octx, interleaved)?;
+        write_packet_to_output(&mut previous_packet, octx, interleaved)?;
     }
 
     Ok(())
@@ -12282,9 +12282,8 @@ fn write_direct_archive_fast_multi_stream_packet(
         );
     }
 
-    sanitize_direct_archive_packet_for_movenc(&mut previous_packet);
     write_direct_packet_to_output(
-        &previous_packet,
+        &mut previous_packet,
         octx,
         stats,
         false,
@@ -12319,9 +12318,8 @@ fn write_direct_archive_single_stream_packet(
         if let Some(seen) = ready_streams_seen.get_mut(0) {
             *seen = true;
         }
-        sanitize_direct_archive_packet_for_movenc(&mut previous_packet);
         write_direct_packet_to_output(
-            &previous_packet,
+            &mut previous_packet,
             octx,
             stats,
             false,
@@ -12403,9 +12401,8 @@ fn drain_direct_archive_ready_packets(
         let Some(Reverse(mut packet)) = ready_packets.pop() else {
             break;
         };
-        sanitize_direct_archive_packet_for_movenc(&mut packet.packet);
         write_direct_packet_to_output(
-            &packet.packet,
+            &mut packet.packet,
             octx,
             stats,
             interleaved_output,
@@ -12417,9 +12414,8 @@ fn drain_direct_archive_ready_packets(
         let Some(Reverse(mut packet)) = ready_packets.pop() else {
             break;
         };
-        sanitize_direct_archive_packet_for_movenc(&mut packet.packet);
         write_direct_packet_to_output(
-            &packet.packet,
+            &mut packet.packet,
             octx,
             stats,
             interleaved_output,
@@ -12538,8 +12534,7 @@ fn flush_direct_archive_fast_packets(
                     ready_streams_seen,
                 );
             } else {
-                sanitize_direct_archive_packet_for_movenc(&mut packet);
-                write_direct_packet_to_output(&packet, octx, stats, false, Some(mux_bucket))?;
+                write_direct_packet_to_output(&mut packet, octx, stats, false, Some(mux_bucket))?;
             }
         }
     }
@@ -12639,8 +12634,8 @@ fn flush_pending_packets(
     let interleaved_output = pending_packets.len() > 1;
 
     for pending_packet in pending_packets {
-        if let Some(packet) = pending_packet.take() {
-            write_packet_to_output(&packet, octx, interleaved_output)?;
+        if let Some(mut packet) = pending_packet.take() {
+            write_packet_to_output(&mut packet, octx, interleaved_output)?;
         }
     }
 
@@ -12648,10 +12643,12 @@ fn flush_pending_packets(
 }
 
 fn write_packet_to_output(
-    packet: &ffmpeg::Packet,
+    packet: &mut ffmpeg::Packet,
     octx: &mut format::context::Output,
     interleaved: bool,
 ) -> Result<(), String> {
+    sanitize_direct_archive_packet_for_movenc(packet);
+
     if interleaved {
         packet
             .write_interleaved(octx)
@@ -12665,7 +12662,7 @@ fn write_packet_to_output(
 }
 
 fn write_direct_packet_to_output(
-    packet: &ffmpeg::Packet,
+    packet: &mut ffmpeg::Packet,
     octx: &mut format::context::Output,
     stats: &IngestStats,
     interleaved: bool,
