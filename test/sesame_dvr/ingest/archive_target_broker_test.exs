@@ -244,19 +244,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     assert File.exists?(fourth.segment_path)
     assert %{pending: 0} = ArchiveIndexQueue.stats()
 
-    assert {:ok, hour_index} = HourIndex.load(Path.dirname(fourth.segment_path))
-
-    assert Enum.map(hour_index.segments, & &1.filename) == [
-             Path.basename(third.segment_path),
-             Path.basename(fourth.segment_path)
-           ]
-
-    flush_materializers()
-
-    assert {:ok, camera_index} =
-             CameraIndex.load(%Volume{id: fourth.volume_id, root: root}, camera.name)
-
-    assert Map.keys(camera_index.hours) == [fourth.hour_key]
+    assert HourIndex.load(Path.dirname(fourth.segment_path)) == :error
+    assert CameraIndex.load(%Volume{id: fourth.volume_id, root: root}, camera.name) == :error
     assert VolumeIndex.load(%Volume{id: fourth.volume_id, root: root}) == :error
   end
 

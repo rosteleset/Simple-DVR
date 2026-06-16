@@ -342,7 +342,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   @doc false
   def register_committed_segment(
-        %{config: config} = context,
+        context,
         camera_name,
         volume_id,
         segment_path,
@@ -352,6 +352,37 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
         duration,
         metadata
       ) do
+    case register_committed_segment(
+           context,
+           camera_name,
+           volume_id,
+           segment_path,
+           relative,
+           hour_key,
+           unix_ms,
+           duration,
+           metadata,
+           %{}
+         ) do
+      {:ok, _live_buffer_segments} -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @doc false
+  def register_committed_segment(
+        context,
+        camera_name,
+        volume_id,
+        segment_path,
+        relative,
+        hour_key,
+        unix_ms,
+        duration,
+        metadata,
+        live_buffer_segments
+      )
+      when is_map(live_buffer_segments) do
     with {:ok, %Camera{} = camera} <- fetch_camera(context, camera_name),
          {:ok, %Volume{} = volume} <- fetch_volume(context, volume_id),
          target <- %{
@@ -387,14 +418,17 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
              hour_key: hour_key,
              full_path: segment_path
            }),
-         :ok <-
-           register_archive_segment_for_camera(config, camera, target, segment_metadata) do
-      DiskIoScheduler.record(:archive_write, volume, archive_write_metrics(segment_metadata))
-      notify_segment_index(context, camera_name, segment_path, segment_index_metadata)
-      maybe_generate_timelapse(config, camera, segment_index_metadata)
-
-      maybe_prune_live_buffer_archive(context, camera, target)
-      :ok
+         {:ok, live_buffer_segments} <-
+           register_committed_segment_for_camera(
+             context,
+             camera,
+             volume,
+             target,
+             segment_metadata,
+             segment_index_metadata,
+             live_buffer_segments
+           ) do
+      {:ok, live_buffer_segments}
     else
       {:error, _reason} = error -> error
       :error -> {:error, :camera_or_volume_not_found}
@@ -404,6 +438,34 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     error -> {:error, Exception.message(error)}
   catch
     kind, reason -> {:error, {kind, reason}}
+  end
+
+  defp register_committed_segment_for_camera(
+         %{config: config} = context,
+         %Camera{} = camera,
+         %Volume{} = volume,
+         target,
+         segment_metadata,
+         segment_index_metadata,
+         live_buffer_segments
+       ) do
+    if live_buffer_catalog_bypass?(camera) do
+      DiskIoScheduler.record(:archive_write, volume, archive_write_metrics(segment_metadata))
+      notify_segment_index(context, camera.name, target.segment_path, segment_index_metadata)
+      maybe_generate_timelapse(config, camera, segment_index_metadata)
+
+      limit = live_buffer_segment_limit(config, camera) || live_buffer_limit(config)
+      {:ok, prune_live_buffer_ring(camera.name, target, limit, live_buffer_segments)}
+    else
+      with :ok <- register_archive_segment_for_camera(config, camera, target, segment_metadata) do
+        DiskIoScheduler.record(:archive_write, volume, archive_write_metrics(segment_metadata))
+        notify_segment_index(context, camera.name, target.segment_path, segment_index_metadata)
+        maybe_generate_timelapse(config, camera, segment_index_metadata)
+
+        maybe_prune_live_buffer_archive(context, camera, target)
+        {:ok, live_buffer_segments}
+      end
+    end
   end
 
   defp segment_metadata(duration, metadata) when is_number(duration) and duration > 0 do
@@ -518,6 +580,12 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
+  defp live_buffer_catalog_bypass?(%Camera{archive_enabled: false} = camera) do
+    not Camera.static_image?(camera)
+  end
+
+  defp live_buffer_catalog_bypass?(_camera), do: false
+
   defp live_buffer_segment_limit(%Config{} = config, %Camera{archive_enabled: true} = camera) do
     if Camera.static_image?(camera), do: static_image_live_buffer_limit(config), else: nil
   end
@@ -538,6 +606,81 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   defp static_image_live_buffer_limit(%Config{} = config) do
     max(live_buffer_limit(config), @static_image_live_buffer_min_segments)
   end
+
+  defp prune_live_buffer_ring(camera_name, target, limit, live_buffer_segments) do
+    limit = normalize_live_buffer_limit(limit)
+    entry = live_buffer_ring_entry(target)
+
+    entries =
+      live_buffer_segments
+      |> Map.get(camera_name, [])
+      |> Kernel.++([entry])
+      |> compact_live_buffer_ring_entries()
+      |> Enum.sort_by(&{&1.unix_ms, &1.segment_path})
+
+    stale_count = max(length(entries) - limit, 0)
+    {stale_entries, kept_entries} = Enum.split(entries, stale_count)
+
+    result = delete_live_buffer_ring_entries(stale_entries)
+    notify_live_buffer_pruned(camera_name, result)
+
+    if kept_entries == [] do
+      Map.delete(live_buffer_segments, camera_name)
+    else
+      Map.put(live_buffer_segments, camera_name, kept_entries)
+    end
+  end
+
+  defp live_buffer_ring_entry(target) do
+    %{
+      segment_path: target.segment_path,
+      filename: Path.basename(target.segment_path),
+      hour_path: target.hour_path,
+      hour_key: target.hour_key,
+      unix_ms: target.unix_ms,
+      volume_id: target.volume_id,
+      volume_root: target.volume.root
+    }
+  end
+
+  defp compact_live_buffer_ring_entries(entries) do
+    entries
+    |> Enum.reduce(%{}, fn entry, acc -> Map.put(acc, entry.segment_path, entry) end)
+    |> Map.values()
+  end
+
+  defp delete_live_buffer_ring_entries(entries) do
+    Enum.reduce(entries, new_live_buffer_ring_prune_result(), fn entry, result ->
+      result = %{result | io_volume_key: live_buffer_ring_io_volume_key(entry)}
+      result = delete_live_buffer_file(entry.segment_path, result)
+      delete_live_buffer_adjacent_previews(entry.hour_path, entry.filename, result)
+      remove_empty_dir(entry.hour_path, result)
+
+      case entry.volume_root do
+        root when is_binary(root) and root != "" ->
+          prune_empty_parent_dirs(entry.hour_path, Path.join(root, "segments"), result)
+          result
+
+        _other ->
+          result
+      end
+    end)
+  end
+
+  defp new_live_buffer_ring_prune_result do
+    %{
+      deleted_hour_keys: MapSet.new(),
+      deleted_segment_paths: MapSet.new(),
+      hour_updates: [],
+      io_volume_key: nil
+    }
+  end
+
+  defp live_buffer_ring_io_volume_key(%{volume_id: id}) when is_binary(id) and id != "" do
+    {:volume, id}
+  end
+
+  defp live_buffer_ring_io_volume_key(_entry), do: nil
 
   defp maybe_prune_live_buffer_archive(%{config: config} = context, %Camera{} = camera, target) do
     case live_buffer_segment_limit(config, camera) do

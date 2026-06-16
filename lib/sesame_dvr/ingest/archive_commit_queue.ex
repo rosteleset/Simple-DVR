@@ -200,9 +200,10 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
            hour_key,
            unix_ms,
            duration,
-           metadata
+           metadata,
+           state.live_buffer_segments
          ) do
-      :ok ->
+      {:ok, live_buffer_segments} ->
         DiskFlowMetrics.record_archive_segment_metadata(camera_name, metadata, unix_ms)
         maybe_enqueue_cache_drop(segment_path, metadata)
 
@@ -213,7 +214,9 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
           relative: relative
         })
 
-        Map.update!(state, :processed, &(&1 + 1))
+        state
+        |> Map.put(:live_buffer_segments, live_buffer_segments)
+        |> Map.update!(:processed, &(&1 + 1))
 
       {:error, reason} ->
         Logger.warning(
@@ -290,6 +293,9 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
         |> normalize_int(@default_config_cache_ttl_ms, 0),
       processed: 0,
       failures: 0,
+      # archiveEnabled=false keeps only an in-memory live ring. We intentionally
+      # do not scan segment directories on restart to rebuild live playlists.
+      live_buffer_segments: %{},
       last_heap_shrink_ms: nil,
       heap_shrink_timer_ref: nil
     }
