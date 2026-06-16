@@ -32,7 +32,7 @@ defmodule SesameDvr do
   @default_event_log_store_enabled true
   @default_ffmpeg_log_store_enabled true
   @default_system_metrics_history_snapshot_cache_ttl_ms 1_000
-  @default_system_metrics_history_native_cpu_sample_interval_ms 300_000
+  @default_system_metrics_history_native_cpu_sample_interval_ms 60_000
 
   def app_port do
     env_int("PORT") || Application.get_env(:sesame_dvr, :port, @default_port)
