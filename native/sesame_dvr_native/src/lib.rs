@@ -6125,7 +6125,7 @@ fn maybe_broadcast_static_image_webrtc_sample(
     duration_ms: i64,
     h264_parameter_sets: &[Vec<u8>],
 ) {
-    if !webrtc_live::has_any_sessions() {
+    if !webrtc_live::has_any_sessions() || !webrtc_live::has_h264_sessions(camera_name) {
         return;
     }
 
@@ -6144,6 +6144,7 @@ fn maybe_broadcast_static_image_webrtc_sample(
         webrtc_live::WebrtcSample {
             data: sample_data,
             duration,
+            keyframe: packet.is_key(),
         },
     );
 }
@@ -6262,6 +6263,7 @@ fn drain_static_image_webrtc_encoder_packets(
                 samples.push(webrtc_live::WebrtcSample {
                     data: sample_data,
                     duration: Duration::from_millis(duration_ms.max(1) as u64),
+                    keyframe: packet.is_key(),
                 });
             }
 
@@ -12430,10 +12432,6 @@ fn maybe_broadcast_webrtc_sample(
     input_time_base: Rational,
     estimated_duration: i64,
 ) {
-    if !webrtc_live::has_any_sessions() {
-        return;
-    }
-
     let Some(data) = packet.data() else {
         return;
     };
@@ -12442,7 +12440,7 @@ fn maybe_broadcast_webrtc_sample(
         return;
     }
 
-    let _broadcast_timer = elapsed_counter(&stats.webrtc_broadcast_ns);
+    let any_sessions = webrtc_live::has_any_sessions();
 
     match stream_info.medium {
         media::Type::Video => {
@@ -12450,6 +12448,13 @@ fn maybe_broadcast_webrtc_sample(
 
             match stream_info.codec_id {
                 codec::Id::H264 => {
+                    let has_viewers =
+                        any_sessions && webrtc_live::has_h264_sessions(&config.camera_name);
+
+                    if !has_viewers && !packet.is_key() {
+                        return;
+                    }
+
                     let parameter_sets = if packet.is_key() {
                         stream_info.h264_parameter_sets.clone()
                     } else {
@@ -12462,16 +12467,30 @@ fn maybe_broadcast_webrtc_sample(
                         return;
                     };
 
-                    webrtc_live::broadcast_h264_sample(
-                        &config.camera_name,
-                        webrtc_live::WebrtcSample {
-                            data: sample_data,
-                            duration,
-                        },
-                    );
+                    let sample = webrtc_live::WebrtcSample {
+                        data: sample_data,
+                        duration,
+                        keyframe: packet.is_key(),
+                    };
+
+                    if sample.keyframe {
+                        webrtc_live::cache_h264_keyframe(&config.camera_name, sample.clone());
+                    }
+
+                    if has_viewers {
+                        let _broadcast_timer = elapsed_counter(&stats.webrtc_broadcast_ns);
+                        webrtc_live::broadcast_h264_sample(&config.camera_name, sample);
+                    }
                 }
 
                 codec::Id::HEVC => {
+                    let has_viewers =
+                        any_sessions && webrtc_live::has_h265_sessions(&config.camera_name);
+
+                    if !has_viewers && !packet.is_key() {
+                        return;
+                    }
+
                     let parameter_sets = if packet.is_key() {
                         stream_info.hevc_parameter_sets.clone()
                     } else {
@@ -12484,13 +12503,20 @@ fn maybe_broadcast_webrtc_sample(
                         return;
                     };
 
-                    webrtc_live::broadcast_h265_sample(
-                        &config.camera_name,
-                        webrtc_live::WebrtcSample {
-                            data: sample_data,
-                            duration,
-                        },
-                    );
+                    let sample = webrtc_live::WebrtcSample {
+                        data: sample_data,
+                        duration,
+                        keyframe: packet.is_key(),
+                    };
+
+                    if sample.keyframe {
+                        webrtc_live::cache_h265_keyframe(&config.camera_name, sample.clone());
+                    }
+
+                    if has_viewers {
+                        let _broadcast_timer = elapsed_counter(&stats.webrtc_broadcast_ns);
+                        webrtc_live::broadcast_h265_sample(&config.camera_name, sample);
+                    }
                 }
 
                 _other => {}
@@ -12498,7 +12524,7 @@ fn maybe_broadcast_webrtc_sample(
         }
 
         media::Type::Audio => {
-            if !config.copy_audio {
+            if !config.copy_audio || !any_sessions {
                 return;
             }
 
@@ -12515,15 +12541,22 @@ fn maybe_broadcast_webrtc_sample(
             let sample = webrtc_live::WebrtcSample {
                 data: bytes::Bytes::copy_from_slice(data),
                 duration,
+                keyframe: false,
             };
 
             match stream_info.codec_id {
                 codec::Id::PCM_ALAW => {
-                    webrtc_live::broadcast_pcma_sample(&config.camera_name, sample);
+                    if webrtc_live::has_pcma_sessions(&config.camera_name) {
+                        let _broadcast_timer = elapsed_counter(&stats.webrtc_broadcast_ns);
+                        webrtc_live::broadcast_pcma_sample(&config.camera_name, sample);
+                    }
                 }
 
                 codec::Id::PCM_MULAW => {
-                    webrtc_live::broadcast_pcmu_sample(&config.camera_name, sample);
+                    if webrtc_live::has_pcmu_sessions(&config.camera_name) {
+                        let _broadcast_timer = elapsed_counter(&stats.webrtc_broadcast_ns);
+                        webrtc_live::broadcast_pcmu_sample(&config.camera_name, sample);
+                    }
                 }
 
                 _other => {}

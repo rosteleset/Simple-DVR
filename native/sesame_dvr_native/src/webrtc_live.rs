@@ -32,6 +32,9 @@ const GATHER_TIMEOUT: Duration = Duration::from_secs(5);
 const SAMPLE_QUEUE: usize = 180;
 const SESSION_CONNECT_TIMEOUT_MS: u64 = 60 * 1000;
 const SESSION_TTL_MS: u64 = 15 * 60 * 1000;
+const STARTUP_KEYFRAME_CACHE_TTL_MS: u64 = 15 * 1000;
+const STARTUP_KEYFRAME_CACHE_MAX_ENTRIES: usize = 4096;
+const STARTUP_KEYFRAME_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 static WEBRTC_RUNTIME: Lazy<Result<Runtime, String>> = Lazy::new(|| {
     Builder::new_multi_thread()
@@ -44,6 +47,9 @@ static WEBRTC_RUNTIME: Lazy<Result<Runtime, String>> = Lazy::new(|| {
 
 static WEBRTC_SESSIONS: Lazy<Mutex<HashMap<String, Arc<WebrtcSession>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+static WEBRTC_STARTUP_KEYFRAMES: Lazy<
+    Mutex<HashMap<(String, WebrtcVideoCodec), CachedVideoSample>>,
+> = Lazy::new(|| Mutex::new(HashMap::new()));
 
 static WEBRTC_SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 static WEBRTC_SESSION_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -52,9 +58,10 @@ static WEBRTC_SESSION_COUNT: AtomicU64 = AtomicU64::new(0);
 pub struct WebrtcSample {
     pub data: Bytes,
     pub duration: Duration,
+    pub keyframe: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum WebrtcVideoCodec {
     H264,
     H265,
@@ -187,6 +194,19 @@ struct WebrtcSession {
 }
 
 #[derive(Clone)]
+struct CachedVideoSample {
+    sample: WebrtcSample,
+    updated_unix_ms: u64,
+}
+
+#[derive(Clone)]
+struct StartupKeyframeSender {
+    camera_name: String,
+    video_codec: WebrtcVideoCodec,
+    sender: mpsc::Sender<WebrtcSample>,
+}
+
+#[derive(Clone)]
 struct WebrtcWriterState {
     id: String,
     sample_plan: WebrtcSamplePlan,
@@ -306,6 +326,10 @@ pub fn broadcast_h264_sample(camera_name: &str, sample: WebrtcSample) {
     broadcast_video_sample(camera_name, WebrtcVideoCodec::H264, sample);
 }
 
+pub fn cache_h264_keyframe(camera_name: &str, sample: WebrtcSample) {
+    cache_video_keyframe(camera_name, WebrtcVideoCodec::H264, sample);
+}
+
 pub fn send_h264_sample_to_session(
     camera_name: &str,
     session_id: &str,
@@ -325,6 +349,26 @@ pub fn session_active(camera_name: &str, session_id: &str) -> bool {
 
 pub fn broadcast_h265_sample(camera_name: &str, sample: WebrtcSample) {
     broadcast_video_sample(camera_name, WebrtcVideoCodec::H265, sample);
+}
+
+pub fn cache_h265_keyframe(camera_name: &str, sample: WebrtcSample) {
+    cache_video_keyframe(camera_name, WebrtcVideoCodec::H265, sample);
+}
+
+pub fn has_h264_sessions(camera_name: &str) -> bool {
+    has_video_sessions(camera_name, WebrtcVideoCodec::H264)
+}
+
+pub fn has_h265_sessions(camera_name: &str) -> bool {
+    has_video_sessions(camera_name, WebrtcVideoCodec::H265)
+}
+
+pub fn has_pcma_sessions(camera_name: &str) -> bool {
+    has_audio_sessions(camera_name, WebrtcAudioCodec::Pcma)
+}
+
+pub fn has_pcmu_sessions(camera_name: &str) -> bool {
+    has_audio_sessions(camera_name, WebrtcAudioCodec::Pcmu)
 }
 
 pub fn broadcast_pcma_sample(camera_name: &str, sample: WebrtcSample) {
@@ -367,6 +411,69 @@ fn broadcast_video_sample(camera_name: &str, codec: WebrtcVideoCodec, sample: We
     for id in failed_ids {
         let _ = remove_session(&id);
     }
+}
+
+fn has_video_sessions(camera_name: &str, codec: WebrtcVideoCodec) -> bool {
+    let mut sessions = sessions_guard();
+    prune_expired_sessions(&mut sessions);
+
+    sessions.values().any(|session| {
+        session.camera_name == camera_name
+            && session.video_codec == codec
+            && !session.closed.load(Ordering::Relaxed)
+    })
+}
+
+fn has_audio_sessions(camera_name: &str, codec: WebrtcAudioCodec) -> bool {
+    let mut sessions = sessions_guard();
+    prune_expired_sessions(&mut sessions);
+
+    sessions.values().any(|session| {
+        session.camera_name == camera_name
+            && session.audio_codec == Some(codec)
+            && !session.closed.load(Ordering::Relaxed)
+    })
+}
+
+fn cache_video_keyframe(camera_name: &str, codec: WebrtcVideoCodec, sample: WebrtcSample) {
+    if !sample.keyframe
+        || sample.data.is_empty()
+        || sample.data.len() > STARTUP_KEYFRAME_CACHE_MAX_BYTES
+    {
+        return;
+    }
+
+    let now_ms = unix_epoch_ms();
+    let mut cache = startup_keyframes_guard();
+    prune_expired_startup_keyframes(&mut cache, now_ms);
+
+    cache.insert(
+        (camera_name.to_owned(), codec),
+        CachedVideoSample {
+            sample,
+            updated_unix_ms: now_ms,
+        },
+    );
+
+    prune_over_limit_startup_keyframes(&mut cache);
+}
+
+fn cached_video_keyframe(camera_name: &str, codec: WebrtcVideoCodec) -> Option<WebrtcSample> {
+    let now_ms = unix_epoch_ms();
+    let mut cache = startup_keyframes_guard();
+    prune_expired_startup_keyframes(&mut cache, now_ms);
+
+    cache
+        .get(&(camera_name.to_owned(), codec))
+        .map(|entry| entry.sample.clone())
+}
+
+fn seed_startup_keyframe(seed: &StartupKeyframeSender) {
+    let Some(sample) = cached_video_keyframe(&seed.camera_name, seed.video_codec) else {
+        return;
+    };
+
+    let _ = seed.sender.try_send(sample);
 }
 
 fn send_video_sample_to_session(
@@ -563,14 +670,25 @@ async fn create_whep_session(
         audio_codec,
         sample_plan,
         pc: Arc::clone(&pc),
-        video_sender,
+        video_sender: video_sender.clone(),
         audio_sender,
         created_unix_ms: unix_epoch_ms(),
         closed: Arc::clone(&closed),
         connected: Arc::clone(&connected),
     });
 
-    install_connection_cleanup(&pc, session_id.clone(), connected);
+    let startup_keyframe_sender = StartupKeyframeSender {
+        camera_name: camera_name.clone(),
+        video_codec,
+        sender: video_sender.clone(),
+    };
+
+    install_connection_cleanup(
+        &pc,
+        session_id.clone(),
+        connected,
+        startup_keyframe_sender.clone(),
+    );
     let writer_state = WebrtcWriterState {
         id: session_id.clone(),
         sample_plan: session.sample_plan.clone(),
@@ -594,6 +712,8 @@ async fn create_whep_session(
         sessions.insert(session_id.clone(), session);
         WEBRTC_SESSION_COUNT.fetch_add(1, Ordering::Relaxed);
     }
+
+    seed_startup_keyframe(&startup_keyframe_sender);
 
     spawn_session_reaper(session_id.clone(), SESSION_CONNECT_TIMEOUT_MS);
     spawn_session_reaper(session_id.clone(), SESSION_TTL_MS);
@@ -757,21 +877,78 @@ mod tests {
     fn closed_sessions_expire_immediately() {
         assert!(session_expired(1_000_000, true, true, 1_000_001));
     }
+
+    #[test]
+    fn startup_keyframe_cache_keeps_recent_keyframes() {
+        let camera_name = "test-startup-keyframe-cache-keeps";
+        let sample = WebrtcSample {
+            data: Bytes::from_static(&[1, 2, 3]),
+            duration: Duration::from_millis(40),
+            keyframe: true,
+        };
+
+        cache_video_keyframe(camera_name, WebrtcVideoCodec::H264, sample.clone());
+
+        assert_eq!(
+            cached_video_keyframe(camera_name, WebrtcVideoCodec::H264).map(|sample| sample.data),
+            Some(sample.data)
+        );
+    }
+
+    #[test]
+    fn startup_keyframe_cache_ignores_non_keyframes() {
+        let camera_name = "test-startup-keyframe-cache-ignores";
+        let sample = WebrtcSample {
+            data: Bytes::from_static(&[1, 2, 3]),
+            duration: Duration::from_millis(40),
+            keyframe: false,
+        };
+
+        cache_video_keyframe(camera_name, WebrtcVideoCodec::H264, sample);
+
+        assert!(cached_video_keyframe(camera_name, WebrtcVideoCodec::H264).is_none());
+    }
+
+    #[test]
+    fn startup_keyframe_cache_expires_old_keyframes() {
+        let camera_name = "test-startup-keyframe-cache-expires";
+        let sample = WebrtcSample {
+            data: Bytes::from_static(&[1, 2, 3]),
+            duration: Duration::from_millis(40),
+            keyframe: true,
+        };
+
+        cache_video_keyframe(camera_name, WebrtcVideoCodec::H264, sample);
+
+        {
+            let mut cache = startup_keyframes_guard();
+            if let Some(entry) = cache.get_mut(&(camera_name.to_owned(), WebrtcVideoCodec::H264)) {
+                entry.updated_unix_ms = unix_epoch_ms()
+                    .saturating_sub(STARTUP_KEYFRAME_CACHE_TTL_MS)
+                    .saturating_sub(1);
+            }
+        }
+
+        assert!(cached_video_keyframe(camera_name, WebrtcVideoCodec::H264).is_none());
+    }
 }
 
 fn install_connection_cleanup(
     pc: &Arc<RTCPeerConnection>,
     session_id: String,
     connected: Arc<AtomicBool>,
+    startup_keyframe_sender: StartupKeyframeSender,
 ) {
     pc.on_peer_connection_state_change(Box::new(
         move |state: RTCPeerConnectionState| -> Pin<Box<dyn Future<Output = ()> + Send>> {
             let session_id = session_id.clone();
             let connected = Arc::clone(&connected);
+            let startup_keyframe_sender = startup_keyframe_sender.clone();
 
             Box::pin(async move {
                 if matches!(state, RTCPeerConnectionState::Connected) {
                     connected.store(true, Ordering::Relaxed);
+                    seed_startup_keyframe(&startup_keyframe_sender);
                 }
 
                 if matches!(
@@ -936,6 +1113,38 @@ fn sessions_guard() -> MutexGuard<'static, HashMap<String, Arc<WebrtcSession>>> 
     WEBRTC_SESSIONS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn startup_keyframes_guard(
+) -> MutexGuard<'static, HashMap<(String, WebrtcVideoCodec), CachedVideoSample>> {
+    WEBRTC_STARTUP_KEYFRAMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn prune_expired_startup_keyframes(
+    cache: &mut HashMap<(String, WebrtcVideoCodec), CachedVideoSample>,
+    now_ms: u64,
+) {
+    cache.retain(|_, entry| {
+        now_ms.saturating_sub(entry.updated_unix_ms) <= STARTUP_KEYFRAME_CACHE_TTL_MS
+    });
+}
+
+fn prune_over_limit_startup_keyframes(
+    cache: &mut HashMap<(String, WebrtcVideoCodec), CachedVideoSample>,
+) {
+    while cache.len() > STARTUP_KEYFRAME_CACHE_MAX_ENTRIES {
+        let Some(oldest_key) = cache
+            .iter()
+            .min_by_key(|(_, entry)| entry.updated_unix_ms)
+            .map(|(key, _)| key.clone())
+        else {
+            break;
+        };
+
+        cache.remove(&oldest_key);
+    }
 }
 
 fn next_session_id(camera_name: &str) -> String {
