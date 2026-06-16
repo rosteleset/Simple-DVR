@@ -8,6 +8,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
   alias SesameDvr.Storage.VolumeManager
 
   @direct_archive_mode "archive_fmp4_direct"
+  @live_buffer_archive_mode "archive_fmp4_live_buffer"
   @volume_snapshot_opts [include_catalog_counts: false, active_writes: false]
   @version 1
 
@@ -27,7 +28,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
 
   def build(_config, _camera, _output_mode), do: nil
 
-  defp native_plan_allowed?(%Camera{} = camera, @direct_archive_mode) do
+  defp native_plan_allowed?(%Camera{} = camera, output_mode)
+       when output_mode in [@direct_archive_mode, @live_buffer_archive_mode] do
     not Camera.static_image?(camera)
   end
 

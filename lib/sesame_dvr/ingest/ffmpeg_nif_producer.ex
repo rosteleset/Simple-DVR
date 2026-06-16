@@ -21,6 +21,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   @disable_archive_writes_env "SESAME_DVR_DISABLE_ARCHIVE_WRITES"
   @default_rtsp_transport "tcp"
   @archive_fmp4_direct_mode "archive_fmp4_direct"
+  @archive_fmp4_live_buffer_mode "archive_fmp4_live_buffer"
   @archive_fmp4_discard_mode "archive_fmp4_discard"
   @archive_fmp4_temp_only_mode "archive_fmp4_temp_only"
 
@@ -242,14 +243,23 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   @doc false
   def effective_output_mode(%Camera{} = camera, source, default_mode)
       when is_binary(default_mode) do
-    if Camera.static_image?(camera, source) and camera.archive_enabled == false do
-      "static_image_live"
-    else
-      archive_output_mode(default_mode)
-    end
+    base_mode =
+      cond do
+        Camera.static_image?(camera, source) and camera.archive_enabled == false ->
+          "static_image_live"
+
+        camera.archive_enabled == false and default_mode == @archive_fmp4_direct_mode ->
+          @archive_fmp4_live_buffer_mode
+
+        true ->
+          default_mode
+      end
+
+    archive_output_mode(base_mode)
   end
 
-  defp archive_output_mode(@archive_fmp4_direct_mode = default_mode) do
+  defp archive_output_mode(default_mode)
+       when default_mode in [@archive_fmp4_direct_mode, @archive_fmp4_live_buffer_mode] do
     cond do
       env_truthy?(System.get_env(@disable_archive_writes_env)) ->
         @archive_fmp4_discard_mode
@@ -284,6 +294,9 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       "normal" -> default_mode
       "default" -> default_mode
       @archive_fmp4_direct_mode -> default_mode
+      @archive_fmp4_live_buffer_mode -> @archive_fmp4_live_buffer_mode
+      "live_buffer" -> @archive_fmp4_live_buffer_mode
+      "live-buffer" -> @archive_fmp4_live_buffer_mode
       _other -> default_mode
     end
   end

@@ -7656,6 +7656,13 @@
         ["readCPU", "inputReadCpuMsPerSecond"],
         ["proc", "packetProcessMsPerSecond"],
         ["procCPU", "packetProcessCpuMsPerSecond"],
+        ["fill", "directPacketTimestampFillMsPerSecond"],
+        ["sample", "directPacketWebrtcSampleMsPerSecond"],
+        ["tpl", "directPacketTemplateRepairMsPerSecond"],
+        ["ready", "directPacketHeaderReadyCheckMsPerSecond"],
+        ["rot", "directPacketRotateCheckMsPerSecond"],
+        ["hevc", "directPacketHevcProbeMsPerSecond"],
+        ["resid", "directPacketProcessResidualMsPerSecond"],
         ["bsf", "bitstreamFilterMsPerSecond"],
         ["aac", "audioTranscodeMsPerSecond"],
         ["rtc", "webrtcBroadcastMsPerSecond"]

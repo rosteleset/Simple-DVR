@@ -1076,6 +1076,7 @@ enum IngestOutputMode {
     HlsFmp4Fragments,
     ArchiveFmp4Segments,
     ArchiveFmp4Direct,
+    ArchiveFmp4LiveBuffer,
     ArchiveFmp4Discard,
     ArchiveFmp4TempOnly,
     StaticImageLive,
@@ -1087,6 +1088,7 @@ impl IngestOutputMode {
             "" | "hls_fmp4_fragments" => Some(Self::HlsFmp4Fragments),
             "archive_fmp4_segments" => Some(Self::ArchiveFmp4Segments),
             "archive_fmp4_direct" => Some(Self::ArchiveFmp4Direct),
+            "archive_fmp4_live_buffer" => Some(Self::ArchiveFmp4LiveBuffer),
             "archive_fmp4_discard" => Some(Self::ArchiveFmp4Discard),
             "archive_fmp4_temp_only" => Some(Self::ArchiveFmp4TempOnly),
             "static_image_live" => Some(Self::StaticImageLive),
@@ -1099,6 +1101,7 @@ impl IngestOutputMode {
             Self::HlsFmp4Fragments => "hls_fmp4_fragments",
             Self::ArchiveFmp4Segments => "archive_fmp4_segments",
             Self::ArchiveFmp4Direct => "archive_fmp4_direct",
+            Self::ArchiveFmp4LiveBuffer => "archive_fmp4_live_buffer",
             Self::ArchiveFmp4Discard => "archive_fmp4_discard",
             Self::ArchiveFmp4TempOnly => "archive_fmp4_temp_only",
             Self::StaticImageLive => "static_image_live",
@@ -1106,7 +1109,10 @@ impl IngestOutputMode {
     }
 
     fn direct_archive_like(self) -> bool {
-        matches!(self, Self::ArchiveFmp4Direct | Self::ArchiveFmp4TempOnly)
+        matches!(
+            self,
+            Self::ArchiveFmp4Direct | Self::ArchiveFmp4LiveBuffer | Self::ArchiveFmp4TempOnly
+        )
     }
 
     fn archive_temp_only(self) -> bool {
@@ -1947,6 +1953,12 @@ struct IngestStats {
     input_read_errors: AtomicU64,
     packet_process_ns: AtomicU64,
     packet_process_thread_cpu_ns: AtomicU64,
+    direct_packet_timestamp_fill_ns: AtomicU64,
+    direct_packet_webrtc_sample_ns: AtomicU64,
+    direct_packet_template_repair_ns: AtomicU64,
+    direct_packet_header_ready_check_ns: AtomicU64,
+    direct_packet_rotate_check_ns: AtomicU64,
+    direct_packet_hevc_probe_ns: AtomicU64,
     timestamp_normalize_ns: AtomicU64,
     write_packet_ns: AtomicU64,
     bitstream_filter_ns: AtomicU64,
@@ -2092,6 +2104,12 @@ impl IngestStats {
             input_read_errors: AtomicU64::new(0),
             packet_process_ns: AtomicU64::new(0),
             packet_process_thread_cpu_ns: AtomicU64::new(0),
+            direct_packet_timestamp_fill_ns: AtomicU64::new(0),
+            direct_packet_webrtc_sample_ns: AtomicU64::new(0),
+            direct_packet_template_repair_ns: AtomicU64::new(0),
+            direct_packet_header_ready_check_ns: AtomicU64::new(0),
+            direct_packet_rotate_check_ns: AtomicU64::new(0),
+            direct_packet_hevc_probe_ns: AtomicU64::new(0),
             timestamp_normalize_ns: AtomicU64::new(0),
             write_packet_ns: AtomicU64::new(0),
             bitstream_filter_ns: AtomicU64::new(0),
@@ -3809,6 +3827,36 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         .map_put(
             "packetProcessThreadCpuNs",
             stats.packet_process_thread_cpu_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directPacketTimestampFillNs",
+            stats
+                .direct_packet_timestamp_fill_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directPacketWebrtcSampleNs",
+            stats.direct_packet_webrtc_sample_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directPacketTemplateRepairNs",
+            stats
+                .direct_packet_template_repair_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directPacketHeaderReadyCheckNs",
+            stats
+                .direct_packet_header_ready_check_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directPacketRotateCheckNs",
+            stats.direct_packet_rotate_check_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directPacketHevcProbeNs",
+            stats.direct_packet_hevc_probe_ns.load(Ordering::Relaxed),
         )?
         .map_put(
             "timestampNormalizeNs",
@@ -7857,6 +7905,32 @@ fn process_direct_archive_packet(
         .ok_or_else(|| "input_stream_info_missing".to_string())?;
 
     if mapped < 0 {
+        {
+            let _webrtc_sample_timer =
+                elapsed_counter(&shared.stats.direct_packet_webrtc_sample_ns);
+            maybe_broadcast_webrtc_sample(
+                config,
+                &shared.stats,
+                info,
+                &packet,
+                ist_time_bases[ist_index],
+                generated_durations[ist_index],
+            );
+        }
+        shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
+        return Ok(());
+    }
+
+    {
+        let _timestamp_fill_timer = elapsed_counter(&shared.stats.direct_packet_timestamp_fill_ns);
+        fill_missing_input_timestamps(
+            &mut packet,
+            &mut generated_next_dts[ist_index],
+            generated_durations[ist_index],
+        );
+    }
+    {
+        let _webrtc_sample_timer = elapsed_counter(&shared.stats.direct_packet_webrtc_sample_ns);
         maybe_broadcast_webrtc_sample(
             config,
             &shared.stats,
@@ -7865,23 +7939,7 @@ fn process_direct_archive_packet(
             ist_time_bases[ist_index],
             generated_durations[ist_index],
         );
-        shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
-        return Ok(());
     }
-
-    fill_missing_input_timestamps(
-        &mut packet,
-        &mut generated_next_dts[ist_index],
-        generated_durations[ist_index],
-    );
-    maybe_broadcast_webrtc_sample(
-        config,
-        &shared.stats,
-        info,
-        &packet,
-        ist_time_bases[ist_index],
-        generated_durations[ist_index],
-    );
 
     if let Some(transcoder) = audio_transcoders
         .get_mut(ist_index)
@@ -7913,12 +7971,16 @@ fn process_direct_archive_packet(
         return Ok(());
     }
 
-    repair_direct_archive_aac_template_from_packet(
-        info,
-        mapped as usize,
-        &packet,
-        output_templates,
-    )?;
+    {
+        let _template_repair_timer =
+            elapsed_counter(&shared.stats.direct_packet_template_repair_ns);
+        repair_direct_archive_aac_template_from_packet(
+            info,
+            mapped as usize,
+            &packet,
+            output_templates,
+        )?;
+    }
 
     if let Some(filter) = bitstream_filters
         .get_mut(ist_index)
@@ -7928,12 +7990,16 @@ fn process_direct_archive_packet(
             let _filter_timer = elapsed_counter(&shared.stats.bitstream_filter_ns);
             filter.filter_packet(packet)?
         };
-        repair_direct_archive_aac_template_from_filter(
-            info,
-            mapped as usize,
-            filter,
-            output_templates,
-        )?;
+        {
+            let _template_repair_timer =
+                elapsed_counter(&shared.stats.direct_packet_template_repair_ns);
+            repair_direct_archive_aac_template_from_filter(
+                info,
+                mapped as usize,
+                filter,
+                output_templates,
+            )?;
+        }
 
         for packet in filtered_packets {
             write_direct_archive_packet(
@@ -8072,32 +8138,45 @@ fn write_direct_archive_packet_with_time_base(
     }
 
     if segment.is_none() {
-        if info.medium == media::Type::Video
-            && packet.is_key()
-            && !repair_direct_archive_video_template_from_keyframe(
+        let video_template_ready = if info.medium == media::Type::Video && packet.is_key() {
+            let _template_repair_timer =
+                elapsed_counter(&shared.stats.direct_packet_template_repair_ns);
+            repair_direct_archive_video_template_from_keyframe(
                 info,
                 mapped,
                 &packet,
                 input_time_base,
                 output_templates,
             )?
-        {
-            shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
-            return Ok(());
-        }
-
-        if !output_templates_ready_for_direct_archive_header(output_templates) {
-            shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
-            return Ok(());
-        }
-
-        let hevc_repair_packet = if info.medium == media::Type::Video
-            && info.codec_id == codec::Id::HEVC
-            && packet.is_key()
-        {
-            packet.data().map(|data| (mapped, data))
         } else {
-            None
+            true
+        };
+
+        if !video_template_ready {
+            shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
+
+        let header_ready = {
+            let _header_ready_timer =
+                elapsed_counter(&shared.stats.direct_packet_header_ready_check_ns);
+            output_templates_ready_for_direct_archive_header(output_templates)
+        };
+        if !header_ready {
+            shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
+
+        let hevc_repair_packet = {
+            let _hevc_probe_timer = elapsed_counter(&shared.stats.direct_packet_hevc_probe_ns);
+            if info.medium == media::Type::Video
+                && info.codec_id == codec::Id::HEVC
+                && packet.is_key()
+            {
+                packet.data().map(|data| (mapped, data))
+            } else {
+                None
+            }
         };
 
         *segment = Some(open_direct_archive_segment(
@@ -8107,39 +8186,55 @@ fn write_direct_archive_packet_with_time_base(
             hevc_repair_packet,
             timeline_state.mux_mode,
         )?);
-    } else if should_rotate_direct_archive_segment(config, info, &packet, segment.as_ref()) {
+    } else if {
+        let _rotate_check_timer = elapsed_counter(&shared.stats.direct_packet_rotate_check_ns);
+        should_rotate_direct_archive_segment(config, info, &packet, segment.as_ref())
+    } {
         if let Some(closing) = segment.take() {
             let finish_start = Instant::now();
             close_direct_archive_segment(config, shared, closing, timeline_state)?;
             add_elapsed_ns(&shared.stats.finish_ns, finish_start);
         }
 
-        if info.medium == media::Type::Video
-            && packet.is_key()
-            && !repair_direct_archive_video_template_from_keyframe(
+        let video_template_ready = if info.medium == media::Type::Video && packet.is_key() {
+            let _template_repair_timer =
+                elapsed_counter(&shared.stats.direct_packet_template_repair_ns);
+            repair_direct_archive_video_template_from_keyframe(
                 info,
                 mapped,
                 &packet,
                 input_time_base,
                 output_templates,
             )?
-        {
-            shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
-            return Ok(());
-        }
-
-        if !output_templates_ready_for_direct_archive_header(output_templates) {
-            shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
-            return Ok(());
-        }
-
-        let hevc_repair_packet = if info.medium == media::Type::Video
-            && info.codec_id == codec::Id::HEVC
-            && packet.is_key()
-        {
-            packet.data().map(|data| (mapped, data))
         } else {
-            None
+            true
+        };
+
+        if !video_template_ready {
+            shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
+
+        let header_ready = {
+            let _header_ready_timer =
+                elapsed_counter(&shared.stats.direct_packet_header_ready_check_ns);
+            output_templates_ready_for_direct_archive_header(output_templates)
+        };
+        if !header_ready {
+            shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
+
+        let hevc_repair_packet = {
+            let _hevc_probe_timer = elapsed_counter(&shared.stats.direct_packet_hevc_probe_ns);
+            if info.medium == media::Type::Video
+                && info.codec_id == codec::Id::HEVC
+                && packet.is_key()
+            {
+                packet.data().map(|data| (mapped, data))
+            } else {
+                None
+            }
         };
 
         *segment = Some(open_direct_archive_segment(
@@ -13950,7 +14045,9 @@ fn output_context(
 
             Ok((octx, output_options))
         }
-        IngestOutputMode::ArchiveFmp4Segments | IngestOutputMode::ArchiveFmp4Direct => {
+        IngestOutputMode::ArchiveFmp4Segments
+        | IngestOutputMode::ArchiveFmp4Direct
+        | IngestOutputMode::ArchiveFmp4LiveBuffer => {
             output_options.set(
                 "segment_time",
                 &format_segment_duration(config.segment_duration),
@@ -14700,6 +14797,13 @@ mod tests {
             IngestOutputMode::from_name("archive_fmp4_temp_only").map(IngestOutputMode::as_str),
             Some("archive_fmp4_temp_only")
         );
+        assert_eq!(
+            IngestOutputMode::from_name("archive_fmp4_live_buffer").map(IngestOutputMode::as_str),
+            Some("archive_fmp4_live_buffer")
+        );
+        assert!(IngestOutputMode::from_name("archive_fmp4_live_buffer")
+            .unwrap()
+            .direct_archive_like());
         assert!(IngestOutputMode::from_name("archive_fmp4_temp_only")
             .unwrap()
             .archive_temp_only());

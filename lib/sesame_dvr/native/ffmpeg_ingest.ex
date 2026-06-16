@@ -1731,6 +1731,15 @@ defmodule SesameDvr.Native.FFmpegIngest do
       inputReadErrors: non_negative_int(get_stat(stats, "inputReadErrors")),
       packetProcessNs: non_negative_int(get_stat(stats, "packetProcessNs")),
       packetProcessThreadCpuNs: non_negative_int(get_stat(stats, "packetProcessThreadCpuNs")),
+      directPacketTimestampFillNs:
+        non_negative_int(get_stat(stats, "directPacketTimestampFillNs")),
+      directPacketWebrtcSampleNs: non_negative_int(get_stat(stats, "directPacketWebrtcSampleNs")),
+      directPacketTemplateRepairNs:
+        non_negative_int(get_stat(stats, "directPacketTemplateRepairNs")),
+      directPacketHeaderReadyCheckNs:
+        non_negative_int(get_stat(stats, "directPacketHeaderReadyCheckNs")),
+      directPacketRotateCheckNs: non_negative_int(get_stat(stats, "directPacketRotateCheckNs")),
+      directPacketHevcProbeNs: non_negative_int(get_stat(stats, "directPacketHevcProbeNs")),
       timestampNormalizeNs: non_negative_int(get_stat(stats, "timestampNormalizeNs")),
       writePacketNs: non_negative_int(get_stat(stats, "writePacketNs")),
       bitstreamFilterNs: non_negative_int(get_stat(stats, "bitstreamFilterNs")),

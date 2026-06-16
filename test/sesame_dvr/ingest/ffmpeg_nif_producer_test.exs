@@ -46,6 +46,22 @@ defmodule SesameDvr.Ingest.FFmpegNifProducerTest do
     end)
   end
 
+  test "marks live-only non-image streams separately from full archive direct mode" do
+    camera = %Camera{
+      name: "cam1",
+      source: "rtsp://example.invalid/stream",
+      archive_enabled: false
+    }
+
+    with_archive_output_env(nil, nil, fn ->
+      assert FFmpegNifProducer.effective_output_mode(
+               camera,
+               camera.source,
+               "archive_fmp4_direct"
+             ) == "archive_fmp4_live_buffer"
+    end)
+  end
+
   test "archive write discard env flag wins over archive output mode" do
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream"}
 

@@ -41,6 +41,11 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
              %{"id" => "hdd02", "root" => Path.join(root, "hdd02")},
              %{"id" => "hdd02", "root" => Path.join(root, "hdd02")}
            ]
+
+    assert %{"mode" => "round_robin", "volumes" => live_buffer_volumes} =
+             ArchiveTargetPlan.build(config, camera, "archive_fmp4_live_buffer")
+
+    assert live_buffer_volumes == volumes
   end
 
   test "builds sticky single-volume plan for camera-scoped policy" do
