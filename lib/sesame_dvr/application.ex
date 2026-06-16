@@ -9,6 +9,7 @@ defmodule SesameDvr.Application do
   def start(_type, _args) do
     SesameDvr.License.check_startup!()
     configure_logger()
+    replay_hot_patches()
 
     role = SesameDvr.runtime_role()
 
@@ -176,6 +177,19 @@ defmodule SesameDvr.Application do
       :sesame_dvr_rtsp_connection_failure_reports,
       {&drop_rtsp_connection_failure_report/2, []}
     )
+  end
+
+  defp replay_hot_patches do
+    case SesameDvr.HotPatch.replay_journal() do
+      {:ok, %{appliedCount: count, effectiveBuildId: build_id}} when count > 0 ->
+        Logger.info("Replayed #{count} BEAM hot patches effective_build_id=#{build_id}")
+
+      {:ok, _status} ->
+        :ok
+
+      {:error, reason, _status} ->
+        Logger.warning("BEAM hot patch replay failed reason=#{inspect(reason)}")
+    end
   end
 
   defp drop_rtsp_connection_failure_report(%{level: :error, msg: msg}, _config) do

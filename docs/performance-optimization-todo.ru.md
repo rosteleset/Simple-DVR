@@ -551,6 +551,96 @@ systemctl is-active irqbalance
     его читать можно только для rollback/migration совместимости со старыми
     индексами.
 
+Следующий evolution path: native segment-close index fast path + coalesced
+`CameraIndex` patch intents:
+
+- Мотивация: один закрытый archive segment логически меняет ровно один
+  `HourIndex` и ровно один `CameraIndex`, но эти две записи не одинаковы по
+  freshness contract. `.hidx` является primary durable индексом segment records
+  и должен обновляться синхронно при закрытии сегмента. `.cidx` является
+  derived summary/materialized view и не обязан физически патчиться на каждое
+  промежуточное состояние живого часа.
+- Цель первого шага: при закрытии segment-а выполнить durable `.hidx` write в
+  одном native шаге, без `ArchiveIndexQueue`/`DiskIoScheduler`/BEAM DirtyIO
+  очередей между direct ingest close и записью hour-index:
+  `native close segment -> append .hidx record -> patch .hidx superblock`.
+  BEAM получает уже готовый `HourIndex` summary/metadata result для catalog
+  handoff и diagnostics.
+- Граница безопасности: segment считается durable/registered только после
+  успешной native `.hidx` записи. Если native `.hidx` write падает, archive
+  commit должен считаться failed/retryable; нельзя silently положить segment на
+  диск без primary hour-index записи.
+- `HourIndex` upsert в этом native fast path должен сразу формировать
+  `CameraIndex` patch intent:
+  `{volume, camera, hour_key, hour_summary, generation, cidx_path, maybe_slot}`.
+  В intent кладётся уже последнее известное состояние summary часа после
+  upsert-а `.hidx`; materializer больше не должен заново выяснять, какой
+  `HourSummary` надо положить в `.cidx`.
+- `maybe_slot` заполняется, если layout/slot для `.cidx` уже известен из
+  native/BEAM layout cache. Если slot неизвестен, intent всё равно durable
+  enough для очереди: background flusher при обработке intent прочитает/создаст
+  `.cidx` header/layout, определит slot и обновит cache. Missing/corrupt/resize
+  остаются controlled full rewrite/migration case, а не hot path close case.
+- Write flow:
+  1. direct ingest закрывает segment и получает final metadata/byteranges;
+  2. native close path атомарно выполняет rename/commit segment-а и `.hidx`
+     append+superblock patch в рамках одного close transaction boundary;
+  3. тот же native result формирует `CameraIndex` patch intent;
+  4. intent кладётся в native/batched queue с ключом
+     `{volume, camera, hour_key}`;
+  5. close path возвращается без ожидания `.cidx` patch;
+  6. background flusher берёт latest intent по каждому ключу и делает batched
+     `.cidx` patch/write.
+- Coalescing rule: очередь `cidx` intents хранит только latest intent по
+  `{volume, camera, hour_key}`. Если за один hour пришло несколько segment
+  updates, более свежий intent перетирает старый. Это сохраняет смысл `.cidx`
+  как materialized latest summary и не платит disk/BEAM cost за промежуточные
+  состояния часа.
+- Durability/recovery для `cidx` intents:
+  - минимальный production-safe вариант: native queue имеет append-only
+    volume-local journal с compact/checkpoint. На restart flusher replay-ит
+    latest intents и догоняет `.cidx` до последних `.hidx` summaries;
+  - если journal повреждён/потерян, `.cidx` считается rebuildable derived data:
+    repair/warmup восстанавливает его из `.hidx`;
+  - ack intent можно делать только после успешного `.cidx` patch или после
+    controlled full rewrite, подтвердившего этот `generation`.
+- Backpressure:
+  - `.hidx` write не должен откладываться: это часть commit-а segment-а;
+  - `.cidx` queue может иметь per-volume/global limits, но при pressure должна
+    coalesce/update latest intent, а не раздувать очередь одинаковыми
+    `{volume,camera,hour}`;
+  - если queue переполнена, safe fallback - пометить `{volume,camera}` dirty
+    for rebuild/materialization, но не блокировать ingest дольше, чем нужно для
+    durable `.hidx`.
+- Метрики:
+  - `.hidx` native close: append ms, header patch ms, bytes/op, failures,
+    retry/fallback count;
+  - `cidxIntentQueue`: pending keys, replaced intents/sec, journal bytes,
+    oldest intent age, flush batch size, flush ms, patch success/error;
+  - coalescing efficiency: `intents_received`, `intents_replaced`,
+    `cidx_patches_written`, ratio `received / written`;
+  - recovery: replay ms, replayed intents, dropped stale intents.
+- Rollout:
+  1. Добавить native API для `.hidx` append+superblock patch из close path,
+     оставив текущий BEAM writer как fallback/compatibility для canary.
+  2. Вернуть из native close path `HourIndex` summary result и
+     `CameraIndex` patch intent; сначала только логировать/метрить intent, не
+     выключая текущий materializer.
+  3. Добавить native/batched `cidx` intent queue с coalescing по
+     `{volume,camera,hour}` и diagnostic counters.
+  4. Включить background `.cidx` flusher в shadow mode: сравнивать результат с
+     текущим `CameraIndexMaterializer`, но read path ещё оставлять на старом
+     `.cidx`.
+  5. Переключить production на `hidx native direct + cidx intent flusher`,
+     отключив old changed-hour materializer для normal ingest path. Retention
+     deletes/repair остаются отдельными producers patch/delete intents.
+  6. После canary удалить лишнюю BEAM orchestration вокруг normal live-head
+     `CameraIndexMaterializer`, оставив repair/rebuild/depth-resize paths.
+- Важное архитектурное правило: `.hidx` fast path оптимизируется на минимальную
+  latency и durability; `.cidx` fast path оптимизируется на coalescing latest
+  state. Нельзя снова превратить `.cidx` в синхронный write-on-every-segment
+  hot path, иначе мы возвращаемся к удвоению metadata write на каждый segment.
+
 План fixed-slot `CameraIndex`:
 
 - Проблема: текущий `.camera_index.<writer-id>.term` является snapshot-файлом.
