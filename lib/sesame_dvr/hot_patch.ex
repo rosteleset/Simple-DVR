@@ -75,6 +75,23 @@ defmodule SesameDvr.HotPatch do
     :ok
   end
 
+  def static_asset_path(priv_root, filename) when is_binary(priv_root) and is_binary(filename) do
+    fallback = Application.app_dir(:sesame_dvr, Path.join(["priv", priv_root, filename]))
+    root = release_root([])
+    expanded = Path.expand(fallback)
+
+    overlay =
+      if under_dir?(expanded, root) do
+        expanded
+        |> Path.relative_to(root)
+        |> applied_static_overlay_path()
+      else
+        applied_static_overlay_path_by_suffix(Path.join(["priv", priv_root, filename]))
+      end
+
+    overlay || fallback
+  end
+
   def plan(input, opts \\ []) do
     with {:ok, manifest, source} <- load_manifest(input, opts),
          {:ok, artifact_dir} <- artifact_dir(input, opts, source),
@@ -595,38 +612,20 @@ defmodule SesameDvr.HotPatch do
 
   defp maybe_apply_static(_patch, _opts), do: {:ok, []}
 
-  defp apply_static_file(%{} = static_plan, backup_root, _opts) do
+  defp apply_static_file(%{} = static_plan, _backup_root, _opts) do
     release_path = Map.fetch!(static_plan, :path)
     source = Map.fetch!(static_plan, :staticPath)
     target = Map.fetch!(static_plan, :targetPath)
-    backup = Path.expand(release_path, backup_root)
     existed = File.exists?(target)
 
-    with true <-
-           under_dir?(backup, backup_root) ||
-             {:error, {:static_backup_outside_root, release_path}},
-         :ok <- File.mkdir_p(Path.dirname(target)),
-         :ok <- maybe_backup_static(target, backup, existed),
-         :ok <- replace_static_file(source, target) do
+    with true <- RawFileIO.regular?(source) || {:error, {:static_overlay_missing, release_path}} do
       {:ok,
        static_plan
-       |> Map.take([:path, :targetPath, :sha256, :bytes])
+       |> Map.take([:path, :targetPath, :staticPath, :sha256, :bytes])
        |> Map.merge(%{
-         backupPath: if(existed, do: backup),
+         overlayOnly: true,
          existed: existed
        })}
-    end
-  end
-
-  defp maybe_backup_static(_target, _backup, false), do: :ok
-
-  defp maybe_backup_static(target, backup, true) do
-    if File.exists?(backup) do
-      :ok
-    else
-      with :ok <- File.mkdir_p(Path.dirname(backup)) do
-        File.cp(target, backup)
-      end
     end
   end
 
@@ -650,6 +649,8 @@ defmodule SesameDvr.HotPatch do
 
     :ok
   end
+
+  defp rollback_static_file(%{overlayOnly: true}), do: :ok
 
   defp rollback_static_file(%{existed: true, backupPath: backup, targetPath: target})
        when is_binary(backup) and is_binary(target) do
@@ -2122,6 +2123,48 @@ defmodule SesameDvr.HotPatch do
         updatedAt: string_value(value(journal, :updatedAt))
       }
       |> reject_empty_values()
+    end
+  end
+
+  defp applied_static_overlay_path(release_path) when is_binary(release_path) do
+    applied_static_overlay_path(fn path -> path == release_path end)
+  end
+
+  defp applied_static_overlay_path(match?) when is_function(match?, 1) do
+    with {:ok, %{} = journal} <- read_journal() do
+      journal
+      |> journal_entries()
+      |> Enum.reverse()
+      |> Enum.find_value(&journal_static_overlay_path(&1, match?))
+    else
+      _other -> nil
+    end
+  end
+
+  defp applied_static_overlay_path_by_suffix(suffix) when is_binary(suffix) do
+    applied_static_overlay_path(fn path -> String.ends_with?(path, suffix) end)
+  end
+
+  defp journal_static_overlay_path(entry, match?) do
+    artifact_dir = string_value(value(entry, :artifactDir))
+    files = value(entry, :staticFiles)
+
+    if is_binary(artifact_dir) and is_list(files) do
+      Enum.find_value(files, fn file ->
+        release_path = string_value(value(file, :path))
+
+        if is_binary(release_path) and match?.(release_path) do
+          patch_path = string_value(value(file, :patchPath) || value(file, :path))
+
+          if is_binary(patch_path) do
+            path = Path.expand(patch_path, artifact_dir)
+
+            if under_dir?(path, artifact_dir) and RawFileIO.regular?(path) do
+              path
+            end
+          end
+        end
+      end)
     end
   end
 

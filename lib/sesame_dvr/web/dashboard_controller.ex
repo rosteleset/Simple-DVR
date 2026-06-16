@@ -2,6 +2,7 @@ defmodule SesameDvr.Web.DashboardController do
   @moduledoc false
 
   import Plug.Conn
+  alias SesameDvr.HotPatch
   alias SesameDvr.Storage.RawFileIO
 
   @assets %{
@@ -29,7 +30,7 @@ defmodule SesameDvr.Web.DashboardController do
   end
 
   defp serve_file(conn, filename, content_type) do
-    path = Application.app_dir(:sesame_dvr, Path.join(["priv", "dashboard", filename]))
+    path = HotPatch.static_asset_path("dashboard", filename)
 
     if RawFileIO.regular?(path) do
       conn

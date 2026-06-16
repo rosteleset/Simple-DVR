@@ -10,6 +10,7 @@ defmodule SesameDvr.HotPatchTest do
     old_staging_dir = Application.get_env(:sesame_dvr, :hot_patch_staging_dir)
     old_journal_path = Application.get_env(:sesame_dvr, :hot_patch_journal_path)
     old_version_info_path = Application.get_env(:sesame_dvr, :version_info_path)
+    old_release_root = Application.get_env(:sesame_dvr, :release_root)
 
     state_dir =
       Path.join(
@@ -35,6 +36,7 @@ defmodule SesameDvr.HotPatchTest do
       restore_app_env(:hot_patch_staging_dir, old_staging_dir)
       restore_app_env(:hot_patch_journal_path, old_journal_path)
       restore_app_env(:version_info_path, old_version_info_path)
+      restore_app_env(:release_root, old_release_root)
       HotPatch.reset_for_test()
       File.rm_rf(state_dir)
     end)
@@ -437,7 +439,16 @@ defmodule SesameDvr.HotPatchTest do
     dir = tmp_dir()
     patch_dir = Path.join(dir, "patch")
     release_root = Path.join(dir, "release")
-    release_path = "lib/sesame_dvr-0.1.0/priv/dashboard/app.js"
+
+    release_path =
+      Path.join([
+        "lib",
+        Path.basename(Application.app_dir(:sesame_dvr)),
+        "priv",
+        "dashboard",
+        "app.js"
+      ])
+
     patch_path = "static/#{release_path}"
     target_path = Path.join(release_root, release_path)
     source_path = Path.join(patch_dir, patch_path)
@@ -446,6 +457,7 @@ defmodule SesameDvr.HotPatchTest do
     File.mkdir_p!(Path.dirname(source_path))
     File.write!(target_path, "console.log('old');\n")
     File.write!(source_path, "console.log('new');\n")
+    Application.put_env(:sesame_dvr, :release_root, release_root)
 
     manifest =
       static_manifest("build-a", [
@@ -463,13 +475,19 @@ defmodule SesameDvr.HotPatchTest do
     assert status.loadedModules == []
     assert status.appliedStaticFiles == [release_path]
     assert status.rollbackAvailable == true
-    assert File.read!(target_path) == "console.log('new');\n"
+    assert File.read!(target_path) == "console.log('old');\n"
+
+    assert File.read!(HotPatch.static_asset_path("dashboard", "app.js")) ==
+             "console.log('new');\n"
 
     assert {:ok, rollback_status} =
              HotPatch.rollback(release_root: release_root, version_info: %{buildId: "build-a"})
 
     assert rollback_status.status == "rolled_back"
     assert File.read!(target_path) == "console.log('old');\n"
+
+    refute File.read!(HotPatch.static_asset_path("dashboard", "app.js")) ==
+             "console.log('new');\n"
   end
 
   test "persists applied patch chain and replays it after restart" do

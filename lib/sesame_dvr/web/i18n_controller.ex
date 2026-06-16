@@ -5,6 +5,7 @@ defmodule SesameDvr.Web.I18nController do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
+  alias SesameDvr.HotPatch
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Web.ControllerHelpers
 
@@ -35,7 +36,7 @@ defmodule SesameDvr.Web.I18nController do
   end
 
   defp serve_file(conn, filename, content_type) do
-    path = Application.app_dir(:sesame_dvr, Path.join(["priv", "i18n", filename]))
+    path = HotPatch.static_asset_path("i18n", filename)
 
     if RawFileIO.regular?(path) do
       conn

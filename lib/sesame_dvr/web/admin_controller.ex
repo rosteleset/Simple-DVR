@@ -2,6 +2,7 @@ defmodule SesameDvr.Web.AdminController do
   @moduledoc false
 
   import Plug.Conn
+  alias SesameDvr.HotPatch
   alias SesameDvr.Storage.RawFileIO
 
   @assets %{
@@ -36,7 +37,7 @@ defmodule SesameDvr.Web.AdminController do
   def status_icon(conn, _variant, _filename), do: send_resp(conn, 404, "Not found")
 
   defp serve_file(conn, filename, content_type) do
-    path = Application.app_dir(:sesame_dvr, Path.join(["priv", "admin", filename]))
+    path = HotPatch.static_asset_path("admin", filename)
 
     if RawFileIO.regular?(path) do
       conn
