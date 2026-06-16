@@ -144,6 +144,20 @@ defmodule SesameDvr.Config.LoaderTest do
     File.rm(path)
   end
 
+  test "accepts camera names with dots" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "camera.test-1",
+                   "source" => "rtsp://example.invalid"
+                 }
+               ]
+             })
+
+    assert [%{name: "camera.test-1"}] = config.cameras
+  end
+
   test "rejects camera names unsafe for nginx path segments" do
     for name <- [
           "cam 1",
