@@ -1429,20 +1429,21 @@
 
   async function loadTimelineRanges(key = rangeViewKey() || "initial", options = {}) {
     if (!key || state.rangesLoadingKey === key) return;
-    if (!options.force && state.rangesLoadedKey === key && timelineRangeCacheFresh(key)) return;
+    const apply = options.apply !== false;
+    if (apply && !options.force && state.rangesLoadedKey === key && timelineRangeCacheFresh(key)) return;
     const view = parseRangeViewKey(key);
     if (!view) return;
 
     if (!options.force) {
       const cached = timelineRangeCacheGet(key);
       if (cached) {
-        applyCachedTimelineRanges(cached);
+        if (apply) applyCachedTimelineRanges(cached);
         return;
       }
     }
 
-    state.rangesLoadingKey = key;
-    const requestSeq = ++state.rangesRequestSeq;
+    if (apply) state.rangesLoadingKey = key;
+    const requestSeq = apply ? ++state.rangesRequestSeq : state.rangesRequestSeq;
 
     try {
       const response = await fetch(withPlaybackToken(timelineRangesPath(view)), {
@@ -1451,12 +1452,14 @@
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = await response.json();
-      if (requestSeq !== state.rangesRequestSeq) return;
+      if (apply && requestSeq !== state.rangesRequestSeq) return;
 
       const entry = normalizeTimelineRangeCacheEntry(key, view, data);
       timelineRangeCachePut(entry);
-      applyTimelineRangeEntry(entry);
+      if (apply) applyTimelineRangeEntry(entry);
+      return entry;
     } catch (error) {
+      if (!apply) return null;
       if (requestSeq !== state.rangesRequestSeq) return;
       if (timelapsePlaybackActive()) return;
       state.ranges = [];
@@ -1477,7 +1480,7 @@
       renderTimeline();
       if (!state.loadedOnce) setStatus(error.message || "archive unavailable", "error");
     } finally {
-      if (state.rangesLoadingKey === key) state.rangesLoadingKey = null;
+      if (apply && state.rangesLoadingKey === key) state.rangesLoadingKey = null;
     }
   }
 
@@ -1641,17 +1644,10 @@
   async function ensureExactRangesForUnix(unix) {
     const target = Number(unix);
     if (!Number.isFinite(target)) return;
-    if (state.rangesBucketSeconds === 0 && findRange(target)) return;
+    if (state.rangesBucketSeconds === 0 && findRange(target)) return { ranges: state.ranges };
 
     const cached = timelineExactRangeCacheForUnix(target);
-    if (cached) {
-      applyCachedTimelineRanges(cached);
-      if (state.rangesLoadTimer) {
-        window.clearTimeout(state.rangesLoadTimer);
-        state.rangesLoadTimer = null;
-      }
-      return;
-    }
+    if (cached) return cached;
 
     const span = Math.max(TIMELINE_MIN_WINDOW_SECONDS, Math.min(ARCHIVE_PLAY_WINDOW_SECONDS, liveTimelineSpan(target)));
     const min = Number.isFinite(state.recordingStart) ? state.recordingStart : target - span;
@@ -1660,16 +1656,15 @@
     const to = Math.min(max, Math.ceil(target + span));
     if (to <= from) return;
 
-    await loadTimelineRanges(`${from}:${to}:0`, { force: true });
-    if (state.rangesLoadTimer) {
-      window.clearTimeout(state.rangesLoadTimer);
-      state.rangesLoadTimer = null;
-    }
+    return loadTimelineRanges(`${from}:${to}:0`, { force: true, apply: false });
   }
 
   async function ensureArchiveRangesForUnix(unix) {
-    await ensureExactRangesForUnix(unix);
-    if (state.ranges.length === 0 || !availableArchiveTime(unix)) await loadRanges();
+    const exact = await ensureExactRangesForUnix(unix);
+    const exactRanges = Array.isArray(exact?.ranges) ? exact.ranges : [];
+    if (state.ranges.length === 0 && exactRanges.length === 0) await loadRanges();
+    if (exactRanges.length === 0 && !availableArchiveTime(unix)) await loadRanges();
+    return exact;
   }
 
   function finiteNumber(value) {
@@ -2964,12 +2959,13 @@
 
     previewArchiveSeek(availableArchiveTime(unix));
 
-    await ensureArchiveRangesForUnix(unix);
+    const exact = await ensureArchiveRangesForUnix(unix);
+    const exactRanges = Array.isArray(exact?.ranges) && exact.ranges.length > 0 ? exact.ranges : null;
 
-    const start = availableArchiveTime(unix);
+    const start = availableArchiveTime(unix, exactRanges);
     if (!start) throw new Error("Нет записи на выбранное время");
 
-    const range = findRange(start);
+    const range = findRange(start, exactRanges);
     const rangeEnd = archivePlaybackSearchEnd(range);
     const archiveSliding = archiveSlidingPlaylistEnabled();
     const end = Math.min(rangeEnd, start + state.requestedDuration);
@@ -3167,12 +3163,13 @@
     if (!state.dvrEnabled) throw new Error("DVR disabled");
     previewArchiveSeek(availableArchiveTime(unix));
 
-    await ensureArchiveRangesForUnix(unix);
+    const exact = await ensureArchiveRangesForUnix(unix);
+    const exactRanges = Array.isArray(exact?.ranges) && exact.ranges.length > 0 ? exact.ranges : null;
 
-    const start = availableArchiveTime(unix);
+    const start = availableArchiveTime(unix, exactRanges);
     if (!start) throw new Error("Нет записи на выбранное время");
 
-    const range = findRange(start);
+    const range = findRange(start, exactRanges);
     const rangeEnd = motionArchiveSearchEnd(range);
     const archiveSliding = archiveSlidingPlaylistEnabled();
     const playlistEnd = rangeEnd;
@@ -5513,13 +5510,14 @@
     els.tooltip.classList.remove("is-visible");
   }
 
-  function availableArchiveTime(unix) {
-    const exact = findRange(unix);
+  function availableArchiveTime(unix, ranges = state.ranges) {
+    const sourceRanges = Array.isArray(ranges) ? ranges : state.ranges;
+    const exact = findRange(unix, sourceRanges);
     if (exact) return Math.max(exact.from, Math.min(unix, exact.from + exact.duration - 1));
 
     let nearest = null;
     let nearestDistance = Infinity;
-    for (const range of state.ranges) {
+    for (const range of sourceRanges || []) {
       const startDistance = Math.abs(unix - range.from);
       if (startDistance < nearestDistance) {
         nearest = range.from;
@@ -5536,8 +5534,9 @@
     return nearest;
   }
 
-  function findRange(unix) {
-    return state.ranges.find((range) => unix >= range.from && unix < range.from + range.duration) || null;
+  function findRange(unix, ranges = state.ranges) {
+    const sourceRanges = Array.isArray(ranges) ? ranges : state.ranges;
+    return (sourceRanges || []).find((range) => unix >= range.from && unix < range.from + range.duration) || null;
   }
 
   function nextArchiveRange(unix) {
