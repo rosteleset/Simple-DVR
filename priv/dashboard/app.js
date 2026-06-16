@@ -58,6 +58,7 @@
     historyStatusLoading: false,
     archiveStorageMap: null,
     archiveStorageMapStatusLoading: false,
+    archiveStorageMapStatusLoadId: 0,
     archiveStorageMapRefreshLoading: false,
     archiveStorageMapRefreshVersion: 0,
     archiveStorageMapRefreshTimer: null,
@@ -557,7 +558,7 @@
       storage: { error: error.message || String(error) }
     }));
     loadHistoryStatus(options, loadId, { force: loadOptions.force === true });
-    if (!state.archiveStorageMap) loadArchiveStorageMapStatus(options, loadId);
+    if (!state.archiveStorageMap) loadArchiveStorageMapStatus();
 
     const [data, storageResponse] = await Promise.all([dataPromise, storagePromise]);
     if (loadId !== state.historyLoadId) return;
@@ -607,15 +608,17 @@
       });
   }
 
-  function loadArchiveStorageMapStatus(options = {}, loadId = state.historyLoadId) {
+  function loadArchiveStorageMapStatus(options = {}) {
     if (state.archiveStorageMapStatusLoading || state.archiveStorageMapRefreshLoading) return;
 
+    const loadId = state.archiveStorageMapStatusLoadId + 1;
+    state.archiveStorageMapStatusLoadId = loadId;
     const refreshVersion = state.archiveStorageMapRefreshVersion;
     state.archiveStorageMapStatusLoading = true;
 
     api("/api/system/archive-storage-map", options)
       .then((response) => {
-        if (loadId !== state.historyLoadId) return;
+        if (loadId !== state.archiveStorageMapStatusLoadId) return;
         if (options.signal && options.signal.aborted) return;
         if (refreshVersion !== state.archiveStorageMapRefreshVersion) return;
         const storageMap = response && (response.archiveStorageMap || response);
@@ -624,7 +627,7 @@
         scheduleArchiveStorageMapStatusRefresh(storageMap);
       })
       .catch((error) => {
-        if (loadId !== state.historyLoadId) return;
+        if (loadId !== state.archiveStorageMapStatusLoadId) return;
         if (options.signal && options.signal.aborted) return;
         if (refreshVersion !== state.archiveStorageMapRefreshVersion) return;
         state.archiveStorageMap = {
@@ -637,8 +640,10 @@
         renderArchiveStorageMap(state.archiveStorageMap);
       })
       .finally(() => {
-        state.archiveStorageMapStatusLoading = false;
-        renderArchiveStorageMap(state.archiveStorageMap);
+        if (loadId === state.archiveStorageMapStatusLoadId) {
+          state.archiveStorageMapStatusLoading = false;
+          renderArchiveStorageMap(state.archiveStorageMap);
+        }
       });
   }
 
@@ -684,7 +689,7 @@
     state.archiveStorageMapRefreshTimer = window.setTimeout(() => {
       state.archiveStorageMapRefreshTimer = null;
       if (!dashboardVisible() || state.dashboardMode !== "charts") return;
-      loadArchiveStorageMapStatus({}, state.historyLoadId);
+      loadArchiveStorageMapStatus();
     }, ARCHIVE_STORAGE_MAP_REFRESH_MS);
   }
 
