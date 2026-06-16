@@ -388,6 +388,12 @@ video {
   transform: translateY(100%);
 }
 
+.player-app.is-fullscreen.controls-hidden .mobile-controls-toggle {
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 6px);
+}
+
 .mobile-controls-toggle {
   position: absolute;
   bottom: calc(var(--controls-panel-height) + 4px);

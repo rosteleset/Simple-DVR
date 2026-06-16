@@ -624,6 +624,7 @@
     els.motionPlaybackToggle.addEventListener("click", () => guarded(toggleArchivePlaybackMode));
     els.timelapsePlaybackToggle?.addEventListener("click", () => guarded(toggleTimelapsePlaybackMode));
     els.mobileControlsToggle?.addEventListener("click", toggleMobileControls);
+    els.mobileControlsToggle?.addEventListener("pointerdown", handleControlsPointerActivity, { passive: true });
     els.controls?.addEventListener("pointerdown", handleControlsPointerActivity, { passive: true });
     els.stage?.addEventListener("pointermove", handleStagePointerActivity, { passive: true });
     els.stage?.addEventListener("pointerdown", handleStagePointerActivity, { passive: true });
