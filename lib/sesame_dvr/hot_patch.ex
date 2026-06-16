@@ -2055,11 +2055,34 @@ defmodule SesameDvr.HotPatch do
 
   defp persisted_status do
     with {:ok, body} <- RawFileIO.read(status_path()),
-         {:ok, %{} = decoded} <- Jason.decode(body) do
-      atomize_known_status(decoded)
+         {:ok, %{} = decoded} <- Jason.decode(body),
+         %{} = status <- atomize_known_status(decoded),
+         true <- persisted_status_matches_physical_build?(status) do
+      status
     else
       _other -> nil
     end
+  end
+
+  defp persisted_status_matches_physical_build?(%{status: "applied"} = status) do
+    physical_build = physical_build_id([])
+
+    persisted_base_build =
+      status
+      |> persisted_status_base_build_id()
+      |> string_value()
+
+    physical_build == "" or
+      (persisted_base_build != "" and persisted_base_build == physical_build)
+  end
+
+  defp persisted_status_matches_physical_build?(_status), do: true
+
+  defp persisted_status_base_build_id(status) do
+    Map.get(status, :installedBuildId) ||
+      Map.get(status, :physicalBuildId) ||
+      Map.get(status, :currentBuildId) ||
+      Map.get(status, :fromBuildId)
   end
 
   defp journal_status do

@@ -4328,6 +4328,13 @@ copy_artifact_contract_to_state() {
   fi
 }
 
+clear_hot_patch_runtime_state() {
+  local update_dir="$STATE_DIR/update"
+
+  [[ -d "$update_dir" ]] || return 0
+  rm -f -- "$update_dir/hot_patch_status.json" "$update_dir/hot-patches/journal.json" 2>/dev/null || true
+}
+
 copy_manifest_to_source() {
   if [[ -n "$MANIFEST_PATH" && -f "$WORK_MANIFEST" ]]; then
     cp "$WORK_MANIFEST" "$MANIFEST_PATH"
@@ -4442,6 +4449,7 @@ PY
   MANIFEST_UPDATED=1
   copy_manifest_to_state || true
   copy_artifact_contract_to_state || true
+  clear_hot_patch_runtime_state || true
   copy_manifest_to_source || true
 }
 

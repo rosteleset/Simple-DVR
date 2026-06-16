@@ -9,6 +9,7 @@ defmodule SesameDvr.HotPatchTest do
     old_status_path = Application.get_env(:sesame_dvr, :hot_patch_status_path)
     old_staging_dir = Application.get_env(:sesame_dvr, :hot_patch_staging_dir)
     old_journal_path = Application.get_env(:sesame_dvr, :hot_patch_journal_path)
+    old_version_info_path = Application.get_env(:sesame_dvr, :version_info_path)
 
     state_dir =
       Path.join(
@@ -33,6 +34,7 @@ defmodule SesameDvr.HotPatchTest do
       restore_app_env(:hot_patch_status_path, old_status_path)
       restore_app_env(:hot_patch_staging_dir, old_staging_dir)
       restore_app_env(:hot_patch_journal_path, old_journal_path)
+      restore_app_env(:version_info_path, old_version_info_path)
       HotPatch.reset_for_test()
       File.rm_rf(state_dir)
     end)
@@ -314,6 +316,68 @@ defmodule SesameDvr.HotPatchTest do
              %{"artifactType" => "beam_hot_patch", "fromBuildId" => "build-b"},
              %{buildId: "build-a"}
            )
+  end
+
+  test "ignores persisted applied status from a previous physical build" do
+    dir = tmp_dir()
+    status_path = Path.join(dir, "status.json")
+    version_path = Path.join(dir, "server-version.json")
+
+    Application.put_env(:sesame_dvr, :hot_patch_status_path, status_path)
+    Application.put_env(:sesame_dvr, :version_info_path, version_path)
+    write_version_info(version_path, "build-new", "cccccccccccccccc")
+
+    File.write!(
+      status_path,
+      Jason.encode!(%{
+        status: "applied",
+        stage: "applied",
+        currentBuildId: "build-old",
+        fromBuildId: "build-old",
+        toBuildId: "build-hot",
+        commitSha: "bbbbbbbbbbbbbbbb",
+        loadedModules: ["SesameDvr.Failover.BackupCleanup"]
+      })
+    )
+
+    effective =
+      HotPatch.effective_version_info(%{buildId: "build-new", commitSha: "cccccccccccccccc"})
+
+    refute Map.has_key?(effective, :hotPatch)
+    assert effective.buildId == "build-new"
+    assert effective.commitSha == "cccccccccccccccc"
+    assert HotPatch.status().status == "idle"
+  end
+
+  test "uses persisted applied status for the current physical build" do
+    dir = tmp_dir()
+    status_path = Path.join(dir, "status.json")
+    version_path = Path.join(dir, "server-version.json")
+
+    Application.put_env(:sesame_dvr, :hot_patch_status_path, status_path)
+    Application.put_env(:sesame_dvr, :version_info_path, version_path)
+    write_version_info(version_path, "build-a", "aaaaaaaaaaaaaaaa")
+
+    File.write!(
+      status_path,
+      Jason.encode!(%{
+        status: "applied",
+        stage: "applied",
+        currentBuildId: "build-a",
+        fromBuildId: "build-a",
+        toBuildId: "build-b",
+        commitSha: "bbbbbbbbbbbbbbbb",
+        loadedModules: ["SesameDvr.Failover.BackupCleanup"]
+      })
+    )
+
+    effective =
+      HotPatch.effective_version_info(%{buildId: "build-a", commitSha: "aaaaaaaaaaaaaaaa"})
+
+    assert effective.buildId == "build-b"
+    assert effective.commitSha == "bbbbbbbbbbbbbbbb"
+    assert effective.physicalBuildId == "build-a"
+    assert effective.hotPatch.toBuildId == "build-b"
   end
 
   test "loads an allowed beam and rolls it back" do
@@ -686,6 +750,19 @@ defmodule SesameDvr.HotPatchTest do
       manifestSha256: :crypto.hash(:sha256, manifest_body) |> Base.encode16(case: :lower),
       manifestBytes: byte_size(manifest_body)
     }
+  end
+
+  defp write_version_info(path, build_id, commit_sha) do
+    File.write!(
+      path,
+      Jason.encode!(%{
+        "appVersion" => "0.1.0",
+        "buildId" => build_id,
+        "commitSha" => commit_sha,
+        "commit" => String.slice(commit_sha, 0, 12),
+        "protected" => true
+      })
+    )
   end
 
   defp tmp_dir do
