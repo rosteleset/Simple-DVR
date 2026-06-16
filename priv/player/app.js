@@ -28,6 +28,8 @@
   const RANGE_AGGREGATION_TARGET_PX = 3;
   const RANGE_AGGREGATION_MIN_SECONDS = 2;
   const RANGE_AGGREGATION_MAX_SECONDS = 3600;
+  const RANGE_CACHE_MAX_ENTRIES = 64;
+  const RANGE_CACHE_TTL_MS = 5 * 60 * 1000;
   const MOTION_VIEW_BUCKET_SECONDS = 10;
   const MOTION_AGGREGATION_TARGET_PX = 4;
   const MOTION_AGGREGATION_MIN_SECONDS = 2;
@@ -78,6 +80,7 @@
     rangesLoadTimer: null,
     rangesRequestSeq: 0,
     rangesBucketSeconds: 0,
+    rangesCache: new Map(),
     allStart: null,
     allEnd: null,
     viewStart: null,
@@ -288,6 +291,7 @@
       state.rangesLoadingKey = null;
       state.rangesRequestSeq += 1;
       state.rangesBucketSeconds = 0;
+      state.rangesCache.clear();
       state.allStart = null;
       state.allEnd = null;
       state.viewStart = null;
@@ -1311,11 +1315,15 @@
     if (!state.dvrEnabled) return;
     if (timelapsePlaybackActive()) return;
     const key = rangeViewKey() || "initial";
-    await loadTimelineRanges(key, { force: true });
+    await loadTimelineRanges(key, { force: forceRangeRefresh() });
     const viewKey = rangeViewKey();
     if (viewKey && viewKey !== state.rangesLoadedKey) {
-      await loadTimelineRanges(viewKey, { force: true });
+      await loadTimelineRanges(viewKey, { force: forceRangeRefresh() });
     }
+  }
+
+  function forceRangeRefresh() {
+    return state.mode === "live" || state.liveFollow;
   }
 
   function ensureRangesForView() {
@@ -1331,9 +1339,17 @@
 
   async function loadTimelineRanges(key = rangeViewKey() || "initial", options = {}) {
     if (!key || state.rangesLoadingKey === key) return;
-    if (!options.force && state.rangesLoadedKey === key) return;
+    if (!options.force && state.rangesLoadedKey === key && timelineRangeCacheFresh(key)) return;
     const view = parseRangeViewKey(key);
     if (!view) return;
+
+    if (!options.force) {
+      const cached = timelineRangeCacheGet(key);
+      if (cached) {
+        applyCachedTimelineRanges(cached);
+        return;
+      }
+    }
 
     state.rangesLoadingKey = key;
     const requestSeq = ++state.rangesRequestSeq;
@@ -1347,28 +1363,9 @@
       const data = await response.json();
       if (requestSeq !== state.rangesRequestSeq) return;
 
-      const ranges = Array.isArray(data.ranges) ? data.ranges : [];
-      state.archiveGapReasons = Array.isArray(data.gapReasons) ? data.gapReasons : [];
-      updateRecordingBounds(data, view);
-      state.ranges = normalizeRanges(ranges);
-      state.rangesLoadedKey = key;
-      state.rangesBucketSeconds = Math.max(0, Math.floor(Number(data.bucketSeconds) || 0));
-      if (timelapsePlaybackActive()) {
-        state.loadedOnce = true;
-        return;
-      }
-      if (state.ranges.length === 0) {
-        state.motionIntervals = [];
-        state.motionIntervalsSignature = "";
-        state.motionLoadedKey = null;
-        state.motionLoadingKey = null;
-        resetMotionPlaybackWindows();
-      }
-      updateTimelineBounds();
-      ensureExportSelection();
-      renderTimeline();
-      ensureMotionIntervalsForView();
-      state.loadedOnce = true;
+      const entry = normalizeTimelineRangeCacheEntry(key, view, data);
+      timelineRangeCachePut(entry);
+      applyTimelineRangeEntry(entry);
     } catch (error) {
       if (requestSeq !== state.rangesRequestSeq) return;
       if (timelapsePlaybackActive()) return;
@@ -1392,6 +1389,105 @@
     } finally {
       if (state.rangesLoadingKey === key) state.rangesLoadingKey = null;
     }
+  }
+
+  function normalizeTimelineRangeCacheEntry(key, view, data) {
+    return {
+      key,
+      view,
+      ranges: normalizeRanges(Array.isArray(data.ranges) ? data.ranges : []),
+      gapReasons: Array.isArray(data.gapReasons) ? data.gapReasons : [],
+      archiveStart: finiteNumber(data.archiveStart),
+      archiveEnd: finiteNumber(data.archiveEnd),
+      bucketSeconds: Math.max(0, Math.floor(Number(data.bucketSeconds) || 0)),
+      cachedAt: Date.now()
+    };
+  }
+
+  function applyCachedTimelineRanges(entry) {
+    state.rangesRequestSeq += 1;
+    applyTimelineRangeEntry(entry);
+  }
+
+  function applyTimelineRangeEntry(entry) {
+    state.archiveGapReasons = entry.gapReasons.slice();
+    updateRecordingBounds(
+      {
+        archiveStart: entry.archiveStart,
+        archiveEnd: entry.archiveEnd
+      },
+      entry.view
+    );
+    state.ranges = cloneRanges(entry.ranges);
+    state.rangesLoadedKey = entry.key;
+    state.rangesBucketSeconds = entry.bucketSeconds;
+    if (timelapsePlaybackActive()) {
+      state.loadedOnce = true;
+      return;
+    }
+    if (state.ranges.length === 0) {
+      state.motionIntervals = [];
+      state.motionIntervalsSignature = "";
+      state.motionLoadedKey = null;
+      state.motionLoadingKey = null;
+      resetMotionPlaybackWindows();
+    }
+    updateTimelineBounds();
+    ensureExportSelection();
+    renderTimeline();
+    ensureMotionIntervalsForView();
+    state.loadedOnce = true;
+  }
+
+  function cloneRanges(ranges) {
+    return ranges.map((range) => ({ from: range.from, duration: range.duration }));
+  }
+
+  function timelineRangeCacheGet(key) {
+    const entry = state.rangesCache.get(key);
+    if (!entry) return null;
+    if (!timelineRangeCacheEntryFresh(entry)) {
+      state.rangesCache.delete(key);
+      return null;
+    }
+    state.rangesCache.delete(key);
+    state.rangesCache.set(key, entry);
+    return entry;
+  }
+
+  function timelineRangeCacheFresh(key) {
+    const entry = state.rangesCache.get(key);
+    return Boolean(entry && timelineRangeCacheEntryFresh(entry));
+  }
+
+  function timelineRangeCacheEntryFresh(entry) {
+    return Date.now() - Number(entry.cachedAt || 0) <= RANGE_CACHE_TTL_MS;
+  }
+
+  function timelineRangeCachePut(entry) {
+    if (!entry || !entry.key) return;
+    state.rangesCache.delete(entry.key);
+    state.rangesCache.set(entry.key, entry);
+    while (state.rangesCache.size > RANGE_CACHE_MAX_ENTRIES) {
+      const oldestKey = state.rangesCache.keys().next().value;
+      if (!oldestKey) break;
+      state.rangesCache.delete(oldestKey);
+    }
+  }
+
+  function timelineExactRangeCacheForUnix(unix) {
+    const target = Number(unix);
+    if (!Number.isFinite(target)) return null;
+
+    let best = null;
+    for (const entry of state.rangesCache.values()) {
+      const view = entry.view;
+      if (!view || view.initial || view.bucket !== 0) continue;
+      if (!timelineRangeCacheEntryFresh(entry)) continue;
+      if (target < view.from || target > view.to) continue;
+      if (!best || (entry.cachedAt || 0) > (best.cachedAt || 0)) best = entry;
+    }
+    return best;
   }
 
   function updateRecordingBounds(data, view) {
@@ -1452,6 +1548,16 @@
     const target = Number(unix);
     if (!Number.isFinite(target)) return;
     if (state.rangesBucketSeconds === 0 && findRange(target)) return;
+
+    const cached = timelineExactRangeCacheForUnix(target);
+    if (cached) {
+      applyCachedTimelineRanges(cached);
+      if (state.rangesLoadTimer) {
+        window.clearTimeout(state.rangesLoadTimer);
+        state.rangesLoadTimer = null;
+      }
+      return;
+    }
 
     const span = Math.max(TIMELINE_MIN_WINDOW_SECONDS, Math.min(ARCHIVE_PLAY_WINDOW_SECONDS, liveTimelineSpan(target)));
     const min = Number.isFinite(state.recordingStart) ? state.recordingStart : target - span;
