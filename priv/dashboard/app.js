@@ -9,6 +9,7 @@
   const RETENTION_DEBUG_STATUS_SNAPSHOT_URL =
     "/api/system/status?noOsProcesses=true&cacheTtlMs=0&writeQueueDetails=false&networkTuning=false&debugDiagnostics=true&retentionWalDebug=true&retentionDetails=true";
   const RETENTION_DIAGNOSTICS_REFRESH_MS = 2000;
+  const HISTORY_STATUS_REFRESH_MS = 10_000;
   const HISTORY_MAX_POINTS_BY_RANGE = {
     "1h": 360,
     "6h": 720,
@@ -40,6 +41,7 @@
     storageLoadedAt: 0,
     latestStatus: null,
     latestStatusError: null,
+    historyStatusLoadedAt: 0,
     debugSnapshot: null,
     previousDebugSnapshot: null,
     debugSnapshotLoading: false,
@@ -532,7 +534,7 @@
     );
   }
 
-  async function loadHistory(options = {}) {
+  async function loadHistory(options = {}, loadOptions = {}) {
     if (state.historyLoadedRange !== state.historyRange) {
       state.historyGroupResponses.clear();
       state.historyLoadedRange = state.historyRange;
@@ -554,8 +556,8 @@
     const storagePromise = loadStorageVolumesCached(60_000, options).catch((error) => ({
       storage: { error: error.message || String(error) }
     }));
-    loadHistoryStatus(options, loadId);
-    loadArchiveStorageMapStatus(options, loadId);
+    loadHistoryStatus(options, loadId, { force: loadOptions.force === true });
+    if (!state.archiveStorageMap) loadArchiveStorageMapStatus(options, loadId);
 
     const [data, storageResponse] = await Promise.all([dataPromise, storagePromise]);
     if (loadId !== state.historyLoadId) return;
@@ -572,8 +574,15 @@
     els.updatedAt.textContent = formatDateTime(data.collectedAt);
   }
 
-  function loadHistoryStatus(options = {}, loadId = state.historyLoadId) {
+  function loadHistoryStatus(options = {}, loadId = state.historyLoadId, loadOptions = {}) {
     if (state.historyStatusLoading) return;
+    if (
+      loadOptions.force !== true &&
+      state.latestStatus &&
+      Date.now() - state.historyStatusLoadedAt < HISTORY_STATUS_REFRESH_MS
+    ) {
+      return;
+    }
 
     state.historyStatusLoading = true;
 
@@ -582,6 +591,7 @@
         if (loadId !== state.historyLoadId) return;
         if (options.signal && options.signal.aborted) return;
         applyHistoryStatus(statusResponse);
+        state.historyStatusLoadedAt = Date.now();
         updateConnectionStatus(state.latestStatus);
       })
       .catch((error) => {
@@ -589,6 +599,7 @@
         if (options.signal && options.signal.aborted) return;
         const statusResponse = { statusError: error.message || String(error) };
         applyHistoryStatus(statusResponse);
+        state.historyStatusLoadedAt = Date.now();
         updateConnectionStatus(state.latestStatus);
       })
       .finally(() => {
@@ -733,37 +744,20 @@
 
   async function loadHistoryGroups(groups, options = {}, onGroupData = null, groupResponses = new Map()) {
     const groupList = Array.from(groups || []).filter(Boolean);
-    const requests = groupList.map((group) =>
-      api(historyGroupUrl(group), options)
-        .then((data) => {
-          groupResponses.set(group, data);
-          const merged = mergeHistoryGroupResponses(Array.from(groupResponses.values()));
-          if (merged && typeof onGroupData === "function") onGroupData(merged);
-          return { group, data };
-        })
-        .catch((error) => ({ group, error }))
-    );
+    if (groupList.length === 0) return emptyHistoryResponse();
 
-    const results = await Promise.all(requests);
-    const errors = [];
-
-    results.forEach((result) => {
-      if (result.error) {
-        errors.push(result.error);
-      }
-    });
-
-    const merged = mergeHistoryGroupResponses(Array.from(groupResponses.values()));
-    if (merged) return merged;
-    if (errors.length > 0) throw errors[0];
+    const data = await api(historyGroupsUrl(groupList), options);
+    groupList.forEach((group) => groupResponses.set(group, data));
+    if (data && typeof onGroupData === "function") onGroupData(data);
+    if (data) return data;
     return emptyHistoryResponse();
   }
 
-  function historyGroupUrl(group) {
+  function historyGroupsUrl(groups) {
     const params = new URLSearchParams();
     params.set("range", state.historyRange);
     params.set("maxPoints", String(historyMaxPoints(state.historyRange)));
-    params.set("groups", group);
+    params.set("groups", Array.from(groups || []).filter(Boolean).join(","));
     return `/api/system/history?${params.toString()}`;
   }
 
@@ -1196,7 +1190,7 @@
       if (state.dashboardMode === "current" || state.dashboardMode === "lifecycle") {
         await loadStatus(requestOptions);
       } else {
-        await loadHistory(requestOptions);
+        await loadHistory(requestOptions, { force });
       }
     } catch (error) {
       if (error && error.name === "AbortError") return;
