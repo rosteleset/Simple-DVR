@@ -25,9 +25,10 @@
   const RANGE_REFRESH_MS = 10000;
   const RANGE_GROWTH_MS = 1000;
   const RANGE_LOAD_DEBOUNCE_MS = 120;
-  const RANGE_AGGREGATION_TARGET_PX = 3;
+  const RANGE_AGGREGATION_TARGET_PX = 2;
   const RANGE_AGGREGATION_MIN_SECONDS = 2;
   const RANGE_AGGREGATION_MAX_SECONDS = 3600;
+  const RANGE_VISIBLE_REFRESH_MS = 30000;
   const RANGE_CACHE_MAX_ENTRIES = 64;
   const RANGE_CACHE_TTL_MS = 5 * 60 * 1000;
   const MOTION_VIEW_BUCKET_SECONDS = 10;
@@ -1323,7 +1324,18 @@
   }
 
   function forceRangeRefreshForKey(key) {
-    return state.mode === "live" || state.liveFollow || rangeViewContainsArchiveHead(key);
+    return (
+      state.mode === "live" ||
+      state.liveFollow ||
+      rangeViewContainsArchiveHead(key) ||
+      rangeViewRefreshDue(key)
+    );
+  }
+
+  function rangeViewRefreshDue(key) {
+    const entry = state.rangesCache.get(key);
+    if (!entry) return false;
+    return timelineRangeCacheAgeMs(entry) >= RANGE_VISIBLE_REFRESH_MS;
   }
 
   function rangeViewContainsArchiveHead(key) {
@@ -1483,7 +1495,11 @@
   }
 
   function timelineRangeCacheEntryFresh(entry) {
-    return Date.now() - Number(entry.cachedAt || 0) <= RANGE_CACHE_TTL_MS;
+    return timelineRangeCacheAgeMs(entry) <= RANGE_CACHE_TTL_MS;
+  }
+
+  function timelineRangeCacheAgeMs(entry) {
+    return Date.now() - Number(entry?.cachedAt || 0);
   }
 
   function timelineRangeCachePut(entry) {
