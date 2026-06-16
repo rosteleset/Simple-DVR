@@ -10,6 +10,7 @@
     "/api/system/status?noOsProcesses=true&cacheTtlMs=0&writeQueueDetails=false&networkTuning=false&debugDiagnostics=true&retentionWalDebug=true&retentionDetails=true";
   const RETENTION_DIAGNOSTICS_REFRESH_MS = 2000;
   const HISTORY_STATUS_REFRESH_MS = 10_000;
+  const STORAGE_VOLUMES_REFRESH_MS = 300_000;
   const HISTORY_MAX_POINTS_BY_RANGE = {
     "1h": 360,
     "6h": 720,
@@ -344,7 +345,7 @@
   async function loadStatus(options = {}) {
     // This view refreshes every 10s; keep the regular polling path away from
     // full /proc scans and per-stream CPU walks on 800-1000 active ingests.
-    const storagePromise = api("/api/storage/volumes", options).catch((error) => ({
+    const storagePromise = loadStorageVolumesCached(STORAGE_VOLUMES_REFRESH_MS, options).catch((error) => ({
       storage: { error: error.message || String(error) }
     }));
     const snapshot = await api(STATUS_SNAPSHOT_URL, options);
@@ -554,11 +555,11 @@
       if (options.signal && options.signal.aborted) return;
       scheduleHistoryRender(partialData, loadId, options.signal);
     }, groupResponses);
-    const storagePromise = loadStorageVolumesCached(60_000, options).catch((error) => ({
+    const storagePromise = loadStorageVolumesCached(STORAGE_VOLUMES_REFRESH_MS, options).catch((error) => ({
       storage: { error: error.message || String(error) }
     }));
     loadHistoryStatus(options, loadId, { force: loadOptions.force === true });
-    if (!state.archiveStorageMap) loadArchiveStorageMapStatus();
+    ensureArchiveStorageMapStatus(options);
 
     const [data, storageResponse] = await Promise.all([dataPromise, storagePromise]);
     if (loadId !== state.historyLoadId) return;
@@ -606,6 +607,16 @@
       .finally(() => {
         state.historyStatusLoading = false;
       });
+  }
+
+  function ensureArchiveStorageMapStatus(options = {}) {
+    if (!dashboardVisible() || state.dashboardMode !== "charts") return;
+    if (state.archiveStorageMapStatusLoading || state.archiveStorageMapRefreshLoading) return;
+    if (state.archiveStorageMapRefreshTimer) return;
+
+    if (!state.archiveStorageMap || state.archiveStorageMap.status === "running") {
+      loadArchiveStorageMapStatus(options);
+    }
   }
 
   function loadArchiveStorageMapStatus(options = {}) {
