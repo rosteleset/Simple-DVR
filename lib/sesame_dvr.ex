@@ -29,6 +29,10 @@ defmodule SesameDvr do
   @default_onvif_event_retention_days 7
   @default_onvif_event_pull_interval_ms 10_000
   @default_debug_enabled false
+  @default_event_log_store_enabled true
+  @default_ffmpeg_log_store_enabled true
+  @default_system_metrics_history_snapshot_cache_ttl_ms 1_000
+  @default_system_metrics_history_native_cpu_sample_interval_ms 300_000
 
   def app_port do
     env_int("PORT") || Application.get_env(:sesame_dvr, :port, @default_port)
@@ -109,6 +113,24 @@ defmodule SesameDvr do
         :sesame_dvr,
         :system_metrics_history_retention_ms,
         @default_system_metrics_history_retention_ms
+      )
+  end
+
+  def system_metrics_history_snapshot_cache_ttl_ms do
+    env_int("SESAME_DVR_SYSTEM_METRICS_HISTORY_SNAPSHOT_CACHE_TTL_MS") ||
+      Application.get_env(
+        :sesame_dvr,
+        :system_metrics_history_snapshot_cache_ttl_ms,
+        @default_system_metrics_history_snapshot_cache_ttl_ms
+      )
+  end
+
+  def system_metrics_history_native_cpu_sample_interval_ms do
+    env_int("SESAME_DVR_SYSTEM_METRICS_HISTORY_NATIVE_CPU_SAMPLE_INTERVAL_MS") ||
+      Application.get_env(
+        :sesame_dvr,
+        :system_metrics_history_native_cpu_sample_interval_ms,
+        @default_system_metrics_history_native_cpu_sample_interval_ms
       )
   end
 
@@ -452,6 +474,34 @@ defmodule SesameDvr do
           :sesame_dvr,
           :debug_enabled,
           @default_debug_enabled
+        ) == true
+
+      value ->
+        value
+    end
+  end
+
+  def event_log_store_enabled? do
+    case env_bool("SESAME_DVR_EVENT_LOG_STORE_ENABLED") do
+      nil ->
+        Application.get_env(
+          :sesame_dvr,
+          :event_log_store_enabled,
+          @default_event_log_store_enabled
+        ) == true
+
+      value ->
+        value
+    end
+  end
+
+  def ffmpeg_log_store_enabled? do
+    case env_bool("SESAME_DVR_FFMPEG_LOG_STORE_ENABLED") do
+      nil ->
+        Application.get_env(
+          :sesame_dvr,
+          :ffmpeg_log_store_enabled,
+          @default_ffmpeg_log_store_enabled
         ) == true
 
       value ->

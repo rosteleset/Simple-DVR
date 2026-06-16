@@ -18,7 +18,10 @@ defmodule SesameDvr.EventLogStore do
   end
 
   def append(level, message, meta \\ %{}) when is_binary(message) do
-    GenServer.cast(__MODULE__, {:append, entry(level, message, meta)})
+    if SesameDvr.event_log_store_enabled?() do
+      GenServer.cast(__MODULE__, {:append, entry(level, message, meta)})
+    end
+
     :ok
   catch
     :exit, _reason -> :ok
@@ -29,11 +32,13 @@ defmodule SesameDvr.EventLogStore do
   end
 
   def append_throttled(level, message, meta, throttle_key, throttle_ms) when is_binary(message) do
-    GenServer.cast(
-      __MODULE__,
-      {:append_throttled, entry(level, message, meta), throttle_key,
-       normalize_throttle_ms(throttle_ms)}
-    )
+    if SesameDvr.event_log_store_enabled?() do
+      GenServer.cast(
+        __MODULE__,
+        {:append_throttled, entry(level, message, meta), throttle_key,
+         normalize_throttle_ms(throttle_ms)}
+      )
+    end
 
     :ok
   catch
@@ -41,7 +46,11 @@ defmodule SesameDvr.EventLogStore do
   end
 
   def list(limit \\ @default_limit) do
-    GenServer.call(__MODULE__, {:list, normalize_limit(limit)})
+    if SesameDvr.event_log_store_enabled?() do
+      GenServer.call(__MODULE__, {:list, normalize_limit(limit)})
+    else
+      []
+    end
   catch
     :exit, _reason -> []
   end
@@ -86,7 +95,13 @@ defmodule SesameDvr.EventLogStore do
 
   @impl true
   def handle_call({:list, limit}, _from, state) do
-    {:reply, state.entries |> Enum.take(limit) |> Enum.reverse(), state}
+    logs =
+      state.entries
+      |> Enum.take(limit)
+      |> Enum.map(&entry_from_cell/1)
+      |> Enum.reverse()
+
+    {:reply, logs, state}
   end
 
   defp entry(level, message, meta) do
@@ -137,7 +152,8 @@ defmodule SesameDvr.EventLogStore do
       |> Map.put(:seq, next_seq)
       |> Map.put(:timestamp, DateTime.utc_now() |> DateTime.to_iso8601())
 
-    {entries, bytes} = trim_entries([stamped | Map.get(state, :entries, [])])
+    cell = {stamped, term_size_bytes(stamped)}
+    {entries, bytes} = trim_entries([cell | Map.get(state, :entries, [])])
 
     %{state | seq: next_seq, entries: entries, bytes: bytes}
   end
@@ -153,18 +169,26 @@ defmodule SesameDvr.EventLogStore do
 
   defp trim_entries(entries) do
     entries
-    |> Enum.take(@max_entries)
-    |> Enum.reduce_while({[], 0}, fn entry, {acc, total_bytes} ->
-      bytes = term_size_bytes(entry)
+    |> Enum.reduce_while({[], 0, 0}, fn cell, {acc, total_bytes, count} ->
+      {entry, bytes} = normalize_entry_cell(cell)
 
-      if acc == [] or total_bytes + bytes <= @max_total_bytes do
-        {:cont, {[entry | acc], total_bytes + bytes}}
+      if count == 0 or (count < @max_entries and total_bytes + bytes <= @max_total_bytes) do
+        {:cont, {[{entry, bytes} | acc], total_bytes + bytes, count + 1}}
       else
-        {:halt, {acc, total_bytes}}
+        {:halt, {acc, total_bytes, count}}
       end
     end)
-    |> then(fn {trimmed, bytes} -> {Enum.reverse(trimmed), bytes} end)
+    |> then(fn {trimmed, bytes, _count} -> {Enum.reverse(trimmed), bytes} end)
   end
+
+  defp normalize_entry_cell({entry, bytes}) when is_integer(bytes) and bytes >= 0 do
+    {entry, bytes}
+  end
+
+  defp normalize_entry_cell(entry), do: {entry, term_size_bytes(entry)}
+
+  defp entry_from_cell({entry, bytes}) when is_integer(bytes), do: entry
+  defp entry_from_cell(entry), do: entry
 
   defp term_size_bytes(term) do
     :erlang.external_size(term)

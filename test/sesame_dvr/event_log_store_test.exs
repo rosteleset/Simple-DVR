@@ -25,6 +25,21 @@ defmodule SesameDvr.EventLogStoreTest do
     assert [%{message: "sample event"}] = EventLogStore.list("bad")
   end
 
+  test "runtime toggle disables appends and reads" do
+    previous = Application.fetch_env(:sesame_dvr, :event_log_store_enabled)
+    Application.put_env(:sesame_dvr, :event_log_store_enabled, false)
+
+    on_exit(fn ->
+      restore_app_env(:event_log_store_enabled, previous)
+      EventLogStore.clear()
+    end)
+
+    EventLogStore.append(:info, "disabled event")
+
+    assert [] = EventLogStore.list(10)
+    assert %{entries: []} = :sys.get_state(EventLogStore)
+  end
+
   test "throttles repeated events by key" do
     EventLogStore.append_throttled(
       :warning,
@@ -82,4 +97,7 @@ defmodule SesameDvr.EventLogStoreTest do
     assert length(entries) < 700
     assert bytes <= 2_000_000
   end
+
+  defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)
+  defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
 end

@@ -4,12 +4,15 @@ defmodule SesameDvr.Debug.TraceRegistryTest do
   alias SesameDvr.Debug.TraceRegistry
 
   setup do
+    old_debug_enabled = Application.get_env(:sesame_dvr, :debug_enabled)
     old_max_mailbox = Application.get_env(:sesame_dvr, :trace_registry_max_mailbox)
+    Application.put_env(:sesame_dvr, :debug_enabled, true)
 
     ensure_trace_registry_started()
     TraceRegistry.clear()
 
     on_exit(fn ->
+      restore_app_env(:debug_enabled, old_debug_enabled)
       restore_app_env(:trace_registry_max_mailbox, old_max_mailbox)
       ensure_trace_registry_started()
       TraceRegistry.clear()

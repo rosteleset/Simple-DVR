@@ -1026,7 +1026,11 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp ingest_profile_summary_snapshot do
-    IngestProfiler.profile(include_cpu: false, include_streams: false)
+    IngestProfiler.profile(
+      include_cpu: :cached,
+      include_streams: false,
+      cpu_sample_interval_ms: SesameDvr.system_metrics_history_native_cpu_sample_interval_ms()
+    )
     |> Map.take([:collectedAt, :intervalMs, :logicalCores, :summary])
   rescue
     _error -> %{status: "unavailable"}

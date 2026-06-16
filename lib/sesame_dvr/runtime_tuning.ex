@@ -64,6 +64,24 @@ defmodule SesameDvr.RuntimeTuning do
       env_name: "SESAME_DVR_DEBUG_ENABLED",
       app_key: :debug_enabled,
       apply: :env
+    },
+    %{
+      key: "event_log_store_enabled",
+      label: "Event log store enabled",
+      type: :boolean,
+      default: true,
+      env_name: "SESAME_DVR_EVENT_LOG_STORE_ENABLED",
+      app_key: :event_log_store_enabled,
+      apply: :app_env
+    },
+    %{
+      key: "ffmpeg_log_store_enabled",
+      label: "FFmpeg log store enabled",
+      type: :boolean,
+      default: true,
+      env_name: "SESAME_DVR_FFMPEG_LOG_STORE_ENABLED",
+      app_key: :ffmpeg_log_store_enabled,
+      apply: :app_env
     }
   ]
 
@@ -1129,6 +1147,10 @@ defmodule SesameDvr.RuntimeTuning do
   @field_hints %{
     "runtimeDiagnostics.debug_enabled" =>
       "Включает расширенную диагностику Dashboard/API. Используйте временно: подробные профили могут добавлять нагрузку.",
+    "runtimeDiagnostics.event_log_store_enabled" =>
+      "Включает in-memory журнал системных событий. При выключении append/list возвращают пустой результат и не создают нагрузку на BEAM.",
+    "runtimeDiagnostics.ffmpeg_log_store_enabled" =>
+      "Включает in-memory журналы ffmpeg по камерам и recent warnings. При большой нагрузке можно временно выключить, чтобы убрать log-store overhead.",
     "streamRuntime.stream_bulk_concurrency" =>
       "Сколько потоков start/stop bulk job обрабатывает одновременно. Увеличение ускоряет массовые операции, но может одновременно нагрузить stop/flush/commit path.",
     "nativeIoGateway.native_io_gateway_global_max_active_writes" =>

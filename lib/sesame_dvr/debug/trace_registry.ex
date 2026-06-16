@@ -19,7 +19,7 @@ defmodule SesameDvr.Debug.TraceRegistry do
   end
 
   def enabled? do
-    :persistent_term.get(@enabled_key, false)
+    SesameDvr.debug_enabled?() and :persistent_term.get(@enabled_key, false)
   end
 
   def snapshot(timeout \\ 1_000) do
@@ -27,19 +27,22 @@ defmodule SesameDvr.Debug.TraceRegistry do
   end
 
   def capture_next(kind, opts \\ []) do
-    with :ok <- ensure_not_overloaded() do
+    with :ok <- ensure_debug_enabled(),
+         :ok <- ensure_not_overloaded() do
       call({:capture_next, kind, opts}, 1_000, {:error, :not_running}, {:error, :timeout})
     end
   end
 
   def add_manual(object, opts \\ []) when is_map(object) do
-    with :ok <- ensure_not_overloaded() do
+    with :ok <- ensure_debug_enabled(),
+         :ok <- ensure_not_overloaded() do
       call({:add_manual, object, opts}, 1_000, {:error, :not_running}, {:error, :timeout})
     end
   end
 
   def delete(trace_id) when is_binary(trace_id) do
-    with :ok <- ensure_not_overloaded() do
+    with :ok <- ensure_debug_enabled(),
+         :ok <- ensure_not_overloaded() do
       call({:delete, trace_id}, 1_000, {:error, :not_running}, {:error, :timeout})
     end
   end
@@ -209,62 +212,78 @@ defmodule SesameDvr.Debug.TraceRegistry do
 
   @impl true
   def handle_cast({:capture_or_event, kind, object, stage, attrs}, state) do
-    now_ms = now_ms()
-    kind = normalize_kind(kind)
-    object = normalize_object(object)
+    if SesameDvr.debug_enabled?() do
+      now_ms = now_ms()
+      kind = normalize_kind(kind)
+      object = normalize_object(object)
 
-    state =
-      state
-      |> record_event_for_object(object, stage, attrs, now_ms)
-      |> maybe_capture_object(kind, object, stage, attrs, now_ms)
-      |> prune_state(now_ms)
-      |> publish_enabled()
+      state =
+        state
+        |> record_event_for_object(object, stage, attrs, now_ms)
+        |> maybe_capture_object(kind, object, stage, attrs, now_ms)
+        |> prune_state(now_ms)
+        |> publish_enabled()
 
-    {:noreply, state}
+      {:noreply, state}
+    else
+      {:noreply, publish_enabled(state)}
+    end
   end
 
   def handle_cast({:event_for_path, path, stage, attrs}, state) do
-    now_ms = now_ms()
-    object = %{path: path}
+    if SesameDvr.debug_enabled?() do
+      now_ms = now_ms()
+      object = %{path: path}
 
-    state =
-      state
-      |> record_event_for_object(object, stage, attrs, now_ms)
-      |> prune_state(now_ms)
-      |> publish_enabled()
+      state =
+        state
+        |> record_event_for_object(object, stage, attrs, now_ms)
+        |> prune_state(now_ms)
+        |> publish_enabled()
 
-    {:noreply, state}
+      {:noreply, state}
+    else
+      {:noreply, publish_enabled(state)}
+    end
   end
 
   def handle_cast({:event_for_object, object, stage, attrs}, state) do
-    now_ms = now_ms()
-    object = normalize_object(object)
+    if SesameDvr.debug_enabled?() do
+      now_ms = now_ms()
+      object = normalize_object(object)
 
-    state =
-      state
-      |> record_event_for_object(object, stage, attrs, now_ms)
-      |> prune_state(now_ms)
-      |> publish_enabled()
+      state =
+        state
+        |> record_event_for_object(object, stage, attrs, now_ms)
+        |> prune_state(now_ms)
+        |> publish_enabled()
 
-    {:noreply, state}
+      {:noreply, state}
+    else
+      {:noreply, publish_enabled(state)}
+    end
   end
 
   def handle_cast({:archive_registrations_event, registrations, stage, attrs}, state) do
-    now_ms = now_ms()
+    if SesameDvr.debug_enabled?() do
+      now_ms = now_ms()
 
-    state =
-      Enum.reduce(registrations, state, fn registration, state ->
-        object =
-          registration
-          |> archive_registration_object()
-          |> normalize_object()
+      state =
+        Enum.reduce(registrations, state, fn registration, state ->
+          object =
+            registration
+            |> archive_registration_object()
+            |> normalize_object()
 
-        record_event_for_object(state, object, stage, attrs, now_ms)
-      end)
-      |> prune_state(now_ms)
-      |> publish_enabled()
+          record_event_for_object(state, object, stage, attrs, now_ms)
+        end)
+        |> prune_state(now_ms)
+        |> publish_enabled()
 
-    {:noreply, state}
+      {:noreply, state}
+    else
+      {:noreply, publish_enabled(state)}
+    end
   end
 
   defp call(message, timeout, fallback, timeout_fallback) do
@@ -307,6 +326,10 @@ defmodule SesameDvr.Debug.TraceRegistry do
           :ok
         end
     end
+  end
+
+  defp ensure_debug_enabled do
+    if SesameDvr.debug_enabled?(), do: :ok, else: {:error, :debug_disabled}
   end
 
   defp overloaded?(pid) when is_pid(pid) do
@@ -627,7 +650,8 @@ defmodule SesameDvr.Debug.TraceRegistry do
 
     %{
       status: "ok",
-      enabled: enabled_state?(state),
+      enabled: enabled?(),
+      debugEnabled: SesameDvr.debug_enabled?(),
       traces: Enum.map(state.trace_order, &snapshot_trace(Map.fetch!(state.traces, &1))),
       traceCount: map_size(state.traces),
       pathCount: map_size(state.path_index),
@@ -677,6 +701,7 @@ defmodule SesameDvr.Debug.TraceRegistry do
     %{
       status: "timeout",
       enabled: enabled?(),
+      debugEnabled: SesameDvr.debug_enabled?(),
       traces: [],
       traceCount: 0,
       pendingCaptureRules: [],
@@ -689,7 +714,7 @@ defmodule SesameDvr.Debug.TraceRegistry do
   end
 
   defp publish_enabled(state) do
-    :persistent_term.put(@enabled_key, enabled_state?(state))
+    :persistent_term.put(@enabled_key, SesameDvr.debug_enabled?() and enabled_state?(state))
     state
   end
 

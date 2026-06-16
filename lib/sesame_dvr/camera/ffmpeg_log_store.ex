@@ -18,7 +18,11 @@ defmodule SesameDvr.Camera.FFmpegLogStore do
 
   def append(camera_name, level, message, meta \\ %{})
       when is_binary(camera_name) and is_binary(message) do
-    GenServer.cast(__MODULE__, {:append, camera_name, entry(level, message, meta)})
+    if SesameDvr.ffmpeg_log_store_enabled?() do
+      GenServer.cast(__MODULE__, {:append, camera_name, entry(level, message, meta)})
+    end
+
+    :ok
   end
 
   def append_many(camera_name, entries, meta \\ %{})
@@ -28,7 +32,7 @@ defmodule SesameDvr.Camera.FFmpegLogStore do
       |> Enum.map(&normalize_entry(&1, meta))
       |> Enum.reject(&is_nil/1)
 
-    if normalized != [] do
+    if SesameDvr.ffmpeg_log_store_enabled?() and normalized != [] do
       GenServer.cast(__MODULE__, {:append_many, camera_name, normalized})
     end
 
@@ -36,7 +40,11 @@ defmodule SesameDvr.Camera.FFmpegLogStore do
   end
 
   def list(camera_name, limit \\ @default_limit) when is_binary(camera_name) do
-    GenServer.call(__MODULE__, {:list, camera_name, normalize_limit(limit)})
+    if SesameDvr.ffmpeg_log_store_enabled?() do
+      GenServer.call(__MODULE__, {:list, camera_name, normalize_limit(limit)})
+    else
+      []
+    end
   end
 
   def clear(camera_name) when is_binary(camera_name) do
@@ -45,7 +53,11 @@ defmodule SesameDvr.Camera.FFmpegLogStore do
 
   def recent_warnings(camera_names, window_seconds)
       when is_list(camera_names) and is_integer(window_seconds) do
-    GenServer.call(__MODULE__, {:recent_warnings, camera_names, window_seconds}, 1_000)
+    if SesameDvr.ffmpeg_log_store_enabled?() do
+      GenServer.call(__MODULE__, {:recent_warnings, camera_names, window_seconds}, 1_000)
+    else
+      %{}
+    end
   catch
     :exit, _reason -> %{}
   end
@@ -119,30 +131,42 @@ defmodule SesameDvr.Camera.FFmpegLogStore do
         {stamped_entry, next}
       end)
 
+    stamped_cells =
+      stamped
+      |> Enum.reverse()
+      |> Enum.map(&{&1, term_size_bytes(&1)})
+
     streams =
-      Map.update(state.streams, camera_name, Enum.reverse(stamped), fn existing ->
-        Enum.reverse(stamped) ++ stream_entries(existing)
+      Map.update(state.streams, camera_name, trim_stream(stamped_cells), fn existing ->
+        stamped_cells ++ stream_cells(existing)
       end)
       |> Map.update!(camera_name, &trim_stream/1)
 
     %{state | seq: next_seq, streams: streams}
   end
 
-  defp stream_entries(%{entries: entries}) when is_list(entries), do: entries
-  defp stream_entries(entries) when is_list(entries), do: entries
+  defp stream_entries(%{entries: entries}) when is_list(entries),
+    do: Enum.map(entries, &entry_from_cell/1)
+
+  defp stream_entries(entries) when is_list(entries), do: Enum.map(entries, &entry_from_cell/1)
   defp stream_entries(_entries), do: []
 
-  defp trim_stream(entries) when is_list(entries) do
-    {trimmed, bytes} =
-      entries
-      |> Enum.take(@max_entries)
-      |> Enum.reduce_while({[], 0}, fn entry, {acc, total_bytes} ->
-        bytes = term_size_bytes(entry)
+  defp stream_cells(%{entries: entries}) when is_list(entries),
+    do: Enum.map(entries, &normalize_entry_cell/1)
 
-        if acc == [] or total_bytes + bytes <= @max_stream_bytes do
-          {:cont, {[entry | acc], total_bytes + bytes}}
+  defp stream_cells(entries) when is_list(entries), do: Enum.map(entries, &normalize_entry_cell/1)
+  defp stream_cells(_entries), do: []
+
+  defp trim_stream(entries) when is_list(entries) do
+    {trimmed, bytes, _count} =
+      entries
+      |> Enum.reduce_while({[], 0, 0}, fn cell, {acc, total_bytes, count} ->
+        {entry, bytes} = normalize_entry_cell(cell)
+
+        if count == 0 or (count < @max_entries and total_bytes + bytes <= @max_stream_bytes) do
+          {:cont, {[{entry, bytes} | acc], total_bytes + bytes, count + 1}}
         else
-          {:halt, {acc, total_bytes}}
+          {:halt, {acc, total_bytes, count}}
         end
       end)
 
@@ -258,6 +282,15 @@ defmodule SesameDvr.Camera.FFmpegLogStore do
   defp truncate_message(message) do
     String.slice(message, 0, @max_message_bytes) <> "..."
   end
+
+  defp normalize_entry_cell({entry, bytes}) when is_integer(bytes) and bytes >= 0 do
+    {entry, bytes}
+  end
+
+  defp normalize_entry_cell(entry), do: {entry, term_size_bytes(entry)}
+
+  defp entry_from_cell({entry, bytes}) when is_integer(bytes), do: entry
+  defp entry_from_cell(entry), do: entry
 
   defp term_size_bytes(term) do
     :erlang.external_size(term)

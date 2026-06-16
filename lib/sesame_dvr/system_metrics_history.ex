@@ -459,7 +459,7 @@ defmodule SesameDvr.SystemMetricsHistory do
         get_in_map(cpu, [:aggregate, :total]),
         map_value(previous_sample, :cpuTotal),
         logical_cores
-      )
+      ) || get_in_map(ingest_profile, [:summary, :nativeThreadCpuPercent])
 
     ingest_process_cpu_core_percent = get_in_map(ingest_profile, [:summary, :processCpuPercent])
 
@@ -1403,7 +1403,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   defp record_sample(state) do
     snapshot =
       SystemMetrics.snapshot(
-        cache_ttl_ms: 0,
+        cache_ttl_ms: SesameDvr.system_metrics_history_snapshot_cache_ttl_ms(),
         include_process_samples: false,
         # History sampling runs periodically and must stay cheap on hosts with
         # thousands of ffmpeg/RTSP helper processes. Full /proc process scans are
@@ -2410,6 +2410,13 @@ defmodule SesameDvr.SystemMetricsHistory do
   defp host_other_memory_bytes(_used_bytes, _components), do: nil
 
   defp maybe_put_ingest_profile(snapshot) do
+    case map_value(snapshot, :ingestProfile) do
+      profile when is_map(profile) -> snapshot
+      _other -> maybe_put_history_ingest_profile(snapshot)
+    end
+  end
+
+  defp maybe_put_history_ingest_profile(snapshot) do
     case history_ingest_profile() do
       profile when is_map(profile) -> Map.put(snapshot, :ingestProfile, profile)
       _other -> snapshot
@@ -2417,7 +2424,11 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp history_ingest_profile do
-    IngestProfiler.profile(include_cpu: false, include_streams: false)
+    IngestProfiler.profile(
+      include_cpu: :cached,
+      include_streams: false,
+      cpu_sample_interval_ms: SesameDvr.system_metrics_history_native_cpu_sample_interval_ms()
+    )
   rescue
     error ->
       Logger.warning("System metrics history ingest sample failed: #{Exception.message(error)}")
@@ -2431,7 +2442,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   defp ingest_native_thread_cpu_sample(snapshot) do
     case map_value(snapshot, :ingestNativeThreadCpuSample) do
       %{} = sample -> sample
-      _other -> IngestProfiler.native_thread_cpu_sample()
+      _other -> nil
     end
   rescue
     error ->
