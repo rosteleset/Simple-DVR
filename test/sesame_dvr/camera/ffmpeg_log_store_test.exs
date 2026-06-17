@@ -4,12 +4,15 @@ defmodule SesameDvr.Camera.FFmpegLogStoreTest do
   alias SesameDvr.Camera.FFmpegLogStore
 
   @camera_name "ffmpeg_log_bound_test"
+  @other_camera_name "ffmpeg_log_other_test"
 
   setup do
     FFmpegLogStore.clear(@camera_name)
+    FFmpegLogStore.clear(@other_camera_name)
 
     on_exit(fn ->
       FFmpegLogStore.clear(@camera_name)
+      FFmpegLogStore.clear(@other_camera_name)
     end)
 
     :ok
@@ -43,6 +46,45 @@ defmodule SesameDvr.Camera.FFmpegLogStoreTest do
     assert [] = FFmpegLogStore.list(@camera_name, 10)
     assert %{streams: streams} = :sys.get_state(FFmpegLogStore)
     refute Map.has_key?(streams, @camera_name)
+  end
+
+  test "recent warnings are served from a bounded warning cache" do
+    FFmpegLogStore.append(@camera_name, :info, "ordinary ffmpeg line", %{source: "stdout"})
+    FFmpegLogStore.append(@camera_name, :warning, "packet loss", %{source: "stderr"})
+    FFmpegLogStore.append(@other_camera_name, :error, "producer failed", %{source: "producer"})
+
+    summaries = FFmpegLogStore.recent_warnings([@camera_name, @other_camera_name], 60)
+
+    assert %{
+             active: true,
+             count: 1,
+             sources: ["stderr"],
+             lastLevel: "warning",
+             lastMessage: "packet loss"
+           } = Map.fetch!(summaries, @camera_name)
+
+    assert %{
+             active: true,
+             count: 1,
+             sources: ["producer"],
+             lastLevel: "error",
+             lastMessage: "producer failed"
+           } = Map.fetch!(summaries, @other_camera_name)
+
+    %{warnings: warnings} = :sys.get_state(FFmpegLogStore)
+    %{entries: entries} = Map.fetch!(warnings, @camera_name)
+
+    assert length(entries) == 1
+  end
+
+  test "clear removes cached warning summaries" do
+    FFmpegLogStore.append(@camera_name, :warning, "packet loss", %{source: "stderr"})
+
+    assert Map.has_key?(FFmpegLogStore.recent_warnings([@camera_name], 60), @camera_name)
+
+    FFmpegLogStore.clear(@camera_name)
+
+    assert %{} = FFmpegLogStore.recent_warnings([@camera_name], 60)
   end
 
   defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)

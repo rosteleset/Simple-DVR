@@ -5,12 +5,14 @@ defmodule SesameDvr.Camera.FFmpegLogStore do
 
   @default_limit 300
   @max_entries 500
+  @max_warning_entries 200
   @max_message_bytes 4_000
   @max_stream_bytes 256_000
+  @max_warning_stream_bytes 96_000
   @hibernate_after_ms 5_000
 
   def start_link(_opts) do
-    GenServer.start_link(__MODULE__, %{seq: 0, streams: %{}},
+    GenServer.start_link(__MODULE__, %{seq: 0, streams: %{}, warnings: %{}},
       name: __MODULE__,
       hibernate_after: @hibernate_after_ms
     )
@@ -80,7 +82,12 @@ defmodule SesameDvr.Camera.FFmpegLogStore do
 
   @impl true
   def handle_cast({:clear, camera_name}, state) do
-    {:noreply, update_in(state.streams, &Map.delete(&1, camera_name)), :hibernate}
+    next_state =
+      state
+      |> Map.put(:streams, state |> Map.get(:streams, %{}) |> Map.delete(camera_name))
+      |> Map.put(:warnings, state |> Map.get(:warnings, %{}) |> Map.delete(camera_name))
+
+    {:noreply, next_state, :hibernate}
   end
 
   @impl true
@@ -104,9 +111,10 @@ defmodule SesameDvr.Camera.FFmpegLogStore do
       |> Enum.uniq()
       |> Enum.reduce(%{}, fn camera_name, acc ->
         entries =
-          state.streams
+          state
+          |> Map.get(:warnings, %{})
           |> Map.get(camera_name, [])
-          |> stream_entries()
+          |> warning_entries()
           |> Enum.filter(&recent_warning_entry?(&1, cutoff_unix))
 
         case warning_summary(entries) do
@@ -137,12 +145,25 @@ defmodule SesameDvr.Camera.FFmpegLogStore do
       |> Enum.map(&{&1, term_size_bytes(&1)})
 
     streams =
-      Map.update(state.streams, camera_name, trim_stream(stamped_cells), fn existing ->
-        stamped_cells ++ stream_cells(existing)
-      end)
+      Map.update(
+        Map.get(state, :streams, %{}),
+        camera_name,
+        trim_stream(stamped_cells),
+        fn existing ->
+          stamped_cells ++ stream_cells(existing)
+        end
+      )
       |> Map.update!(camera_name, &trim_stream/1)
 
-    %{state | seq: next_seq, streams: streams}
+    warnings =
+      state
+      |> Map.get(:warnings, %{})
+      |> append_warning_entries(camera_name, stamped_cells)
+
+    state
+    |> Map.put(:seq, next_seq)
+    |> Map.put(:streams, streams)
+    |> Map.put(:warnings, warnings)
   end
 
   defp stream_entries(%{entries: entries}) when is_list(entries),
@@ -175,6 +196,58 @@ defmodule SesameDvr.Camera.FFmpegLogStore do
 
   defp trim_stream(%{entries: entries}), do: trim_stream(entries)
   defp trim_stream(_entries), do: %{entries: [], bytes: 0}
+
+  defp append_warning_entries(warnings, camera_name, stamped_cells) do
+    new_warning_cells =
+      stamped_cells
+      |> Enum.filter(fn {entry, _bytes} ->
+        warning_level?(Map.get(entry, :level) || Map.get(entry, "level"))
+      end)
+
+    if new_warning_cells == [] do
+      warnings
+    else
+      warnings
+      |> Map.update(camera_name, trim_warning_stream(new_warning_cells), fn existing ->
+        new_warning_cells ++ warning_cells(existing)
+      end)
+      |> Map.update!(camera_name, &trim_warning_stream/1)
+    end
+  end
+
+  defp warning_entries(%{entries: entries}) when is_list(entries),
+    do: Enum.map(entries, &entry_from_cell/1)
+
+  defp warning_entries(entries) when is_list(entries), do: Enum.map(entries, &entry_from_cell/1)
+  defp warning_entries(_entries), do: []
+
+  defp warning_cells(%{entries: entries}) when is_list(entries),
+    do: Enum.map(entries, &normalize_entry_cell/1)
+
+  defp warning_cells(entries) when is_list(entries),
+    do: Enum.map(entries, &normalize_entry_cell/1)
+
+  defp warning_cells(_entries), do: []
+
+  defp trim_warning_stream(entries) when is_list(entries) do
+    {trimmed, bytes, _count} =
+      entries
+      |> Enum.reduce_while({[], 0, 0}, fn cell, {acc, total_bytes, count} ->
+        {entry, bytes} = normalize_entry_cell(cell)
+
+        if count == 0 or
+             (count < @max_warning_entries and total_bytes + bytes <= @max_warning_stream_bytes) do
+          {:cont, {[{entry, bytes} | acc], total_bytes + bytes, count + 1}}
+        else
+          {:halt, {acc, total_bytes, count}}
+        end
+      end)
+
+    %{entries: Enum.reverse(trimmed), bytes: bytes}
+  end
+
+  defp trim_warning_stream(%{entries: entries}), do: trim_warning_stream(entries)
+  defp trim_warning_stream(_entries), do: %{entries: [], bytes: 0}
 
   defp normalize_entry(%{message: message} = raw, meta) when is_binary(message) do
     level = Map.get(raw, :level) || Map.get(raw, "level") || :info

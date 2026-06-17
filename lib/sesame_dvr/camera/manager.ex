@@ -220,11 +220,13 @@ defmodule SesameDvr.Camera.Manager do
   defp log_segment_index_start_result({:error, reason}, _camera_name), do: {:error, reason}
 
   defp log_segment_index_started(camera_name) do
-    EventLogStore.append(:info, "Segment index started: #{camera_name}", %{
-      source: "manager",
-      event: "segment_index_started",
-      camera: camera_name
-    })
+    if SesameDvr.debug_enabled?() do
+      EventLogStore.append(:debug, "Segment index started: #{camera_name}", %{
+        source: "manager",
+        event: "segment_index_started",
+        camera: camera_name
+      })
+    end
 
     :ok
   end
@@ -251,11 +253,13 @@ defmodule SesameDvr.Camera.Manager do
   defp log_segment_index_stop_result({:error, reason}, _camera_name), do: {:error, reason}
 
   defp log_segment_index_stopped(camera_name) do
-    EventLogStore.append(:info, "Segment index stopped: #{camera_name}", %{
-      source: "manager",
-      event: "segment_index_stopped",
-      camera: camera_name
-    })
+    if SesameDvr.debug_enabled?() do
+      EventLogStore.append(:debug, "Segment index stopped: #{camera_name}", %{
+        source: "manager",
+        event: "segment_index_stopped",
+        camera: camera_name
+      })
+    end
 
     :ok
   end

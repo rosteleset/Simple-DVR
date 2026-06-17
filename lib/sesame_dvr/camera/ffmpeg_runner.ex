@@ -23,6 +23,8 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   @hibernate_after_ms 5_000
   @max_last_args 80
   @max_arg_bytes 512
+  @max_logged_args 24
+  @max_logged_arg_bytes 160
   @restart_backoff_max_ms 5 * 60_000
   @restart_jitter_max_ms 30_000
   @restart_success_reset_seconds 120
@@ -287,11 +289,12 @@ defmodule SesameDvr.Camera.FFmpegRunner do
           producer_module.runtime_info(producer_handle)
 
         last_args = compact_args(args)
+        logged_args = logged_args_text(last_args)
 
         Logger.info("Starting #{producer_module.name()} for #{state.camera.name}")
-        Logger.info("Args: #{Enum.join(last_args, " ")}")
+        Logger.debug("Args: #{logged_args}")
         log_event(state.camera.name, :info, "Starting #{producer_module.name()}")
-        log_event(state.camera.name, :info, "Args: #{Enum.join(last_args, " ")}")
+        log_event(state.camera.name, :debug, "Args: #{logged_args}")
 
         next_state =
           Map.merge(state, %{
@@ -1159,6 +1162,49 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   end
 
   defp truncate_arg(arg), do: arg
+
+  defp logged_args_text(args) when is_list(args) do
+    total = length(args)
+
+    text =
+      args
+      |> Enum.take(@max_logged_args)
+      |> Enum.map(&compact_logged_arg/1)
+      |> Enum.join(" ")
+
+    suffix =
+      if total > @max_logged_args do
+        " ... (+#{total - @max_logged_args} args)"
+      else
+        ""
+      end
+
+    LogRedactor.redact_text(text <> suffix)
+  end
+
+  defp logged_args_text(_args), do: ""
+
+  defp compact_logged_arg(arg) when is_binary(arg) do
+    arg
+    |> LogRedactor.redact_text()
+    |> truncate_logged_arg()
+  end
+
+  defp compact_logged_arg(arg) do
+    arg
+    |> inspect()
+    |> LogRedactor.redact_text()
+    |> truncate_logged_arg()
+  end
+
+  defp truncate_logged_arg(arg)
+       when is_binary(arg) and byte_size(arg) > @max_logged_arg_bytes do
+    binary_part(arg, 0, @max_logged_arg_bytes) <> "..."
+  rescue
+    ArgumentError -> String.slice(arg, 0, @max_logged_arg_bytes) <> "..."
+  end
+
+  defp truncate_logged_arg(arg), do: arg
 
   defp compact_producer_handle(handle, last_args) when is_map(handle) do
     handle
