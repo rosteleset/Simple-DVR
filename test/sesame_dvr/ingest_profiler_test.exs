@@ -708,6 +708,63 @@ defmodule SesameDvr.IngestProfilerTest do
     assert segment_avg < segment_max
   end
 
+  test "per-stream profile summarizes direct packet substage totals" do
+    camera = %Camera{
+      name: "ingest_profile_direct_packet_#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid/profile-direct-packet"
+    }
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      RuntimeState.clear_status(camera.name)
+      :persistent_term.erase({IngestProfiler, :usage_cache})
+      :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
+      :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
+      :persistent_term.erase({IngestProfiler, :usage_aggregate_cpu_cache})
+    end)
+
+    :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
+
+    put_ingest_profile_stats(camera, %{
+      packetsTotal: 10,
+      packetProcessNs: 1_000_000_000,
+      directPacketTimestampFillNs: 1_000_000,
+      directPacketWebrtcSampleNs: 2_000_000,
+      directPacketTemplateRepairNs: 3_000_000,
+      directPacketHeaderReadyCheckNs: 4_000_000,
+      directPacketRotateCheckNs: 5_000_000,
+      directPacketHevcProbeNs: 6_000_000
+    })
+
+    _first = IngestProfiler.profile(include_cpu: false, limit: 1)
+    Process.sleep(5)
+
+    put_ingest_profile_stats(camera, %{
+      packetsTotal: 20,
+      packetProcessNs: 2_000_000_000,
+      directPacketTimestampFillNs: 11_000_000,
+      directPacketWebrtcSampleNs: 22_000_000,
+      directPacketTemplateRepairNs: 33_000_000,
+      directPacketHeaderReadyCheckNs: 44_000_000,
+      directPacketRotateCheckNs: 55_000_000,
+      directPacketHevcProbeNs: 66_000_000
+    })
+
+    profile = IngestProfiler.profile(include_cpu: false, limit: 1)
+
+    assert [%{directPacketTemplateRepairMsPerSecond: repair_ms_per_second}] = profile.streams
+    assert repair_ms_per_second > 0
+    assert profile.summary.totalDirectPacketTimestampFillMsPerSecond > 0
+    assert profile.summary.totalDirectPacketWebrtcSampleMsPerSecond > 0
+    assert profile.summary.totalDirectPacketTemplateRepairMsPerSecond > 0
+    assert profile.summary.totalDirectPacketHeaderReadyCheckMsPerSecond > 0
+    assert profile.summary.totalDirectPacketRotateCheckMsPerSecond > 0
+    assert profile.summary.totalDirectPacketHevcProbeMsPerSecond > 0
+    assert profile.summary.totalDirectPacketProcessResidualMsPerSecond > 0
+  end
+
   test "summarizes recent native ingest starts from ffmpeg uptime" do
     cameras = [
       %Camera{

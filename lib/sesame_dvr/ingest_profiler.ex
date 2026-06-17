@@ -1112,6 +1112,60 @@ defmodule SesameDvr.IngestProfiler do
           stage_rate(stats, previous_stats, :packetProcessThreadCpuNs, elapsed_seconds)
         )
         |> add_total(
+          :totalDirectPacketTimestampFillMsPerSecond,
+          stage_rate(stats, previous_stats, :directPacketTimestampFillNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectPacketWebrtcSampleMsPerSecond,
+          stage_rate(stats, previous_stats, :directPacketWebrtcSampleNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectPacketTemplateRepairMsPerSecond,
+          stage_rate(stats, previous_stats, :directPacketTemplateRepairNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectPacketHeaderReadyCheckMsPerSecond,
+          stage_rate(stats, previous_stats, :directPacketHeaderReadyCheckNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectPacketRotateCheckMsPerSecond,
+          stage_rate(stats, previous_stats, :directPacketRotateCheckNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectPacketHevcProbeMsPerSecond,
+          stage_rate(stats, previous_stats, :directPacketHevcProbeNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectPacketProcessResidualMsPerSecond,
+          subtract_rate(
+            stage_rate(stats, previous_stats, :packetProcessNs, elapsed_seconds),
+            sum_rates([
+              stage_rate(stats, previous_stats, :directPacketTimestampFillNs, elapsed_seconds),
+              stage_rate(stats, previous_stats, :directPacketWebrtcSampleNs, elapsed_seconds),
+              stage_rate(stats, previous_stats, :directPacketTemplateRepairNs, elapsed_seconds),
+              stage_rate(stats, previous_stats, :directPacketHeaderReadyCheckNs, elapsed_seconds),
+              stage_rate(stats, previous_stats, :directPacketRotateCheckNs, elapsed_seconds),
+              stage_rate(stats, previous_stats, :directPacketHevcProbeNs, elapsed_seconds),
+              ns_rate(
+                stats.timestampNormalizeNs,
+                Map.get(previous_stats, :timestampNormalizeNs),
+                elapsed_seconds
+              ),
+              ns_rate(
+                stats.writePacketNs,
+                Map.get(previous_stats, :writePacketNs),
+                elapsed_seconds
+              ),
+              stage_rate(stats, previous_stats, :bitstreamFilterNs, elapsed_seconds),
+              stage_rate(stats, previous_stats, :audioTranscodeNs, elapsed_seconds),
+              stage_rate(stats, previous_stats, :directSegmentOpenNs, elapsed_seconds),
+              stage_rate(stats, previous_stats, :directSegmentCloseNs, elapsed_seconds),
+              stage_rate(stats, previous_stats, :directOutputOpenNs, elapsed_seconds),
+              stage_rate(stats, previous_stats, :directWriteHeaderNs, elapsed_seconds)
+            ])
+          )
+        )
+        |> add_total(
           :totalTimestampNormalizeMsPerSecond,
           ns_rate(
             stats.timestampNormalizeNs,
@@ -1609,6 +1663,16 @@ defmodule SesameDvr.IngestProfiler do
           totals.totalPacketProcessCpuMsPerSecond,
           totals.totalInputBytesPerSecond
         ),
+      totalDirectPacketTimestampFillMsPerSecond: totals.totalDirectPacketTimestampFillMsPerSecond,
+      totalDirectPacketWebrtcSampleMsPerSecond: totals.totalDirectPacketWebrtcSampleMsPerSecond,
+      totalDirectPacketTemplateRepairMsPerSecond:
+        totals.totalDirectPacketTemplateRepairMsPerSecond,
+      totalDirectPacketHeaderReadyCheckMsPerSecond:
+        totals.totalDirectPacketHeaderReadyCheckMsPerSecond,
+      totalDirectPacketRotateCheckMsPerSecond: totals.totalDirectPacketRotateCheckMsPerSecond,
+      totalDirectPacketHevcProbeMsPerSecond: totals.totalDirectPacketHevcProbeMsPerSecond,
+      totalDirectPacketProcessResidualMsPerSecond:
+        totals.totalDirectPacketProcessResidualMsPerSecond,
       totalTimestampNormalizeMsPerSecond: totals.totalTimestampNormalizeMsPerSecond,
       totalWritePacketMsPerSecond: totals.totalWritePacketMsPerSecond,
       totalBitstreamFilterMsPerSecond: totals.totalBitstreamFilterMsPerSecond,
@@ -2087,6 +2151,13 @@ defmodule SesameDvr.IngestProfiler do
       totalInputReadErrorsPerSecond: 0,
       totalPacketProcessMsPerSecond: 0,
       totalPacketProcessCpuMsPerSecond: 0,
+      totalDirectPacketTimestampFillMsPerSecond: 0,
+      totalDirectPacketWebrtcSampleMsPerSecond: 0,
+      totalDirectPacketTemplateRepairMsPerSecond: 0,
+      totalDirectPacketHeaderReadyCheckMsPerSecond: 0,
+      totalDirectPacketRotateCheckMsPerSecond: 0,
+      totalDirectPacketHevcProbeMsPerSecond: 0,
+      totalDirectPacketProcessResidualMsPerSecond: 0,
       totalTimestampNormalizeMsPerSecond: 0,
       totalWritePacketMsPerSecond: 0,
       totalBitstreamFilterMsPerSecond: 0,
