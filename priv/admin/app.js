@@ -2888,6 +2888,11 @@
       });
       input.value = field.value == null ? "default" : String(field.value);
       input.dataset.runtimeTuningOriginal = input.value;
+    } else if (type === "string") {
+      input = document.createElement("input");
+      input.type = "text";
+      input.value = field.value == null ? "" : String(field.value);
+      input.dataset.runtimeTuningOriginal = input.value;
     } else {
       input = document.createElement("input");
       input.type = "number";
@@ -2948,6 +2953,11 @@
     const type = input.dataset.runtimeTuningType || "integer";
     if (type === "boolean") return input.checked;
     if (type === "enum") return input.value;
+    if (type === "string") {
+      const raw = input.value.trim();
+      if (!raw) throw new Error(`${input.dataset.runtimeTuningKey}: empty value`);
+      return raw;
+    }
 
     const raw = input.value.trim();
     if (!raw) throw new Error(`${input.dataset.runtimeTuningKey}: empty value`);

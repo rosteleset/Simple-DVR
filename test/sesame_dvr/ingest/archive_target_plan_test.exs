@@ -1,5 +1,5 @@
 defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
@@ -72,6 +72,25 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
     assert id in ["hdd01", "hdd02"]
   end
 
+  test "routes live-only memory buffer plan to configured tmpfs mountpoint" do
+    root = tmp_dir()
+    tmpfs_root = Path.join(root, "tmpfs-live")
+    config = config(root)
+
+    camera = %Camera{
+      name: "cam-live-only",
+      source: "rtsp://example.invalid/live",
+      archive_enabled: false
+    }
+
+    with_live_buffer_app_env("memory", tmpfs_root, fn ->
+      assert %{"mode" => "single", "volumes" => [%{"id" => id, "root" => ^tmpfs_root}]} =
+               ArchiveTargetPlan.build(config, camera, "archive_fmp4_live_buffer")
+
+      assert id == "live-buffer-memory"
+    end)
+  end
+
   test "does not build native plan for canary/temp/static modes" do
     root = tmp_dir()
     config = config(root)
@@ -112,4 +131,21 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
       "sesame_archive_target_plan_#{System.unique_integer([:positive])}"
     )
   end
+
+  defp with_live_buffer_app_env(mode, tmpfs_root, fun) do
+    previous_mode = Application.fetch_env(:sesame_dvr, :live_buffer_mode)
+    previous_root = Application.fetch_env(:sesame_dvr, :live_buffer_tmpfs_root)
+
+    try do
+      Application.put_env(:sesame_dvr, :live_buffer_mode, mode)
+      Application.put_env(:sesame_dvr, :live_buffer_tmpfs_root, tmpfs_root)
+      fun.()
+    after
+      restore_app_env(:live_buffer_mode, previous_mode)
+      restore_app_env(:live_buffer_tmpfs_root, previous_root)
+    end
+  end
+
+  defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)
+  defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
 end

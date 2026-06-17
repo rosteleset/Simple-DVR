@@ -105,6 +105,20 @@ defmodule SesameDvr.Ingest.FFmpegNifProducerTest do
     assert FFmpegNifProducer.effective_segment_duration(config, camera, camera.source) == 4
   end
 
+  test "allows live-only segment duration override through runtime env" do
+    config = %Config{segment_duration: 8}
+
+    camera = %Camera{
+      name: "cam1",
+      source: "rtsp://example.invalid/stream",
+      archive_enabled: false
+    }
+
+    with_live_buffer_app_env([duration_ms: 2_000], fn ->
+      assert FFmpegNifProducer.effective_segment_duration(config, camera, camera.source) == 2.0
+    end)
+  end
+
   test "keeps configured segment duration for image source type without JPEG extension" do
     config = %Config{segment_duration: 4}
 
@@ -179,6 +193,23 @@ defmodule SesameDvr.Ingest.FFmpegNifProducerTest do
       set_env(disable_key, previous_disable)
     end
   end
+
+  defp with_live_buffer_app_env(opts, fun) do
+    previous_duration = Application.fetch_env(:sesame_dvr, :live_buffer_segment_duration_ms)
+
+    try do
+      if Keyword.has_key?(opts, :duration_ms) do
+        Application.put_env(:sesame_dvr, :live_buffer_segment_duration_ms, opts[:duration_ms])
+      end
+
+      fun.()
+    after
+      restore_app_env(:live_buffer_segment_duration_ms, previous_duration)
+    end
+  end
+
+  defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)
+  defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
 
   defp set_env(key, nil), do: System.delete_env(key)
   defp set_env(key, value), do: System.put_env(key, value)

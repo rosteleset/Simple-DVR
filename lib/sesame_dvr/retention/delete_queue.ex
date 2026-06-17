@@ -90,6 +90,22 @@ defmodule SesameDvr.Retention.DeleteQueue do
     :exit, reason -> {:error, reason}
   end
 
+  def enqueue_many_async(tasks) when is_list(tasks) do
+    tasks = Enum.filter(tasks, &valid_task?/1)
+
+    case {tasks, pid()} do
+      {[], _pid} ->
+        :ok
+
+      {_tasks, nil} ->
+        {:error, :not_running}
+
+      {tasks, pid} ->
+        GenServer.cast(pid, {:enqueue_many, tasks})
+        :ok
+    end
+  end
+
   def flush(timeout \\ 60_000) do
     case pid() do
       nil -> :ok
@@ -328,7 +344,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   @impl true
   def handle_cast({:enqueue_many, tasks}, state) when is_list(tasks) do
     {state, _report} = enqueue_many_tasks(state, tasks)
-    {:noreply, state}
+    {:noreply, schedule_drain(state)}
   end
 
   @impl true

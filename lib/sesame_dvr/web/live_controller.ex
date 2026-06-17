@@ -9,6 +9,7 @@ defmodule SesameDvr.Web.LiveController do
   alias SesameDvr.DVR.PlaylistBuilder
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.FallbackJournal
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Profiling
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.HLSSessionStore
@@ -53,7 +54,7 @@ defmodule SesameDvr.Web.LiveController do
     if static_image_live_only?(camera) do
       static_image_live_window(config.live_window)
     else
-      config.live_window
+      LiveBuffer.segment_count(config, camera)
     end
   end
 

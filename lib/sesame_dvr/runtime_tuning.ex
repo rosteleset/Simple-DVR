@@ -237,6 +237,46 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
+  @live_buffer_fields [
+    %{
+      key: "live_buffer_mode",
+      label: "Live buffer mode",
+      type: :enum,
+      values: ["disk", "memory"],
+      default: "disk",
+      env_name: "SESAME_DVR_LIVE_BUFFER_MODE",
+      apply: :app_env
+    },
+    %{
+      key: "live_buffer_tmpfs_root",
+      label: "Memory live buffer mount-point",
+      type: :string,
+      default: "/run/sesame-dvr/live-buffer",
+      env_name: "SESAME_DVR_LIVE_BUFFER_TMPFS_ROOT",
+      apply: :app_env
+    },
+    %{
+      key: "live_segment_duration_ms",
+      label: "Live segment duration, ms",
+      type: :integer,
+      min: 0,
+      default: 0,
+      env_name: "SESAME_DVR_LIVE_BUFFER_SEGMENT_DURATION_MS",
+      app_key: :live_buffer_segment_duration_ms,
+      apply: :app_env
+    },
+    %{
+      key: "live_segment_count",
+      label: "Live segment count",
+      type: :integer,
+      min: 0,
+      default: 0,
+      env_name: "SESAME_DVR_LIVE_BUFFER_SEGMENT_COUNT",
+      app_key: :live_buffer_segment_count,
+      apply: :app_env
+    }
+  ]
+
   @retention_scheduler_fields [
     %{
       key: "enabled",
@@ -1183,6 +1223,14 @@ defmodule SesameDvr.RuntimeTuning do
       "Вес repair/background IO в общем native gateway.",
     "directArchive.direct_archive_video_timeline_repair_mode" =>
       "Управляет video timeline patch на закрытии direct archive segment. auto запускает patch только после обнаруженных timestamp/duration repairs; always запускает для video streams с duration cap; off отключает patch.",
+    "liveBuffer.live_buffer_mode" =>
+      "Режим live-buffer для камер без архива. disk пишет короткое live-окно на обычные storage volumes; memory пишет его в заранее смонтированный tmpfs mount-point.",
+    "liveBuffer.live_buffer_tmpfs_root" =>
+      "Mount-point tmpfs для memory live-buffer. DVR не монтирует tmpfs сам: root/installer должен создать и смонтировать этот путь заранее.",
+    "liveBuffer.live_segment_duration_ms" =>
+      "Длительность live-only сегмента для камер без архива. 0 использует обычную длительность сегмента потока.",
+    "liveBuffer.live_segment_count" =>
+      "Число live-only сегментов, удерживаемых для камер без архива. 0 использует обычное live_window потока.",
     "diskIoScheduler.enabled" =>
       "Включает BEAM-side DiskIoScheduler для index/delete/materializer IO. При выключении операции идут напрямую в свои функции, но native gateway всё ещё может применяться к native archive writes.",
     "diskIoScheduler.max_active" =>
@@ -1403,6 +1451,13 @@ defmodule SesameDvr.RuntimeTuning do
       fields: @direct_archive_fields
     },
     %{
+      id: "liveBuffer",
+      title: "Live buffer",
+      description:
+        "Controls live-only segment storage for streams with archive recording disabled.",
+      fields: @live_buffer_fields
+    },
+    %{
       id: "retentionScheduler",
       title: "Retention scheduler / cleaner",
       description: "Applied on following retention ticks and cleanup runs.",
@@ -1505,6 +1560,8 @@ defmodule SesameDvr.RuntimeTuning do
     "native_io_gateway" => "nativeIoGateway",
     "directArchive" => "directArchive",
     "direct_archive" => "directArchive",
+    "liveBuffer" => "liveBuffer",
+    "live_buffer" => "liveBuffer",
     "retentionScheduler" => "retentionScheduler",
     "retention_scheduler" => "retentionScheduler",
     "retention" => "retentionScheduler",
@@ -1892,6 +1949,16 @@ defmodule SesameDvr.RuntimeTuning do
       {:error, :invalid_runtime_tuning_value}
     end
   end
+
+  defp normalize_value(%{type: :string}, value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> {:error, :invalid_runtime_tuning_value}
+      string -> {:ok, string}
+    end
+  end
+
+  defp normalize_value(%{type: :string}, value),
+    do: normalize_value(%{type: :string}, to_string(value))
 
   defp apply_changes(changes) do
     changes
@@ -2671,6 +2738,8 @@ defmodule SesameDvr.RuntimeTuning do
   defp parse_for_snapshot(%{type: :boolean}, value), do: normalize_bool(value)
   defp parse_for_snapshot(%{type: :enum}, nil), do: "default"
   defp parse_for_snapshot(%{type: :enum}, value), do: to_string(value)
+  defp parse_for_snapshot(%{type: :string}, nil), do: nil
+  defp parse_for_snapshot(%{type: :string}, value), do: to_string(value)
 
   defp normalize_snapshot_value(%{type: :enum}, nil), do: "default"
   defp normalize_snapshot_value(_spec, value), do: value

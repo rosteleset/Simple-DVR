@@ -5,6 +5,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Storage.VolumeManager
 
   @direct_archive_mode "archive_fmp4_direct"
@@ -35,7 +36,15 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
 
   defp native_plan_allowed?(_camera, _output_mode), do: false
 
-  defp build_from_policy(%Config{} = config, %Camera{name: camera_name}) do
+  defp build_from_policy(%Config{} = config, %Camera{name: camera_name} = camera) do
+    if LiveBuffer.memory_target?(config, camera, @live_buffer_archive_mode) do
+      build_single_plan({LiveBuffer.memory_volume(config), nil})
+    else
+      build_from_storage_policy(config, camera_name)
+    end
+  end
+
+  defp build_from_storage_policy(%Config{} = config, camera_name) do
     storage = Config.storage(config)
     policy = storage.write_policy || %WritePolicy{}
     candidates = writable_candidates(config)

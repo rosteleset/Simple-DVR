@@ -10,6 +10,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   alias SesameDvr.Ingest.ArchiveCommitQueue
   alias SesameDvr.Ingest.ArchiveTargetBroker
   alias SesameDvr.Ingest.ArchiveTargetPlan
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Ingest.PushEndpoint
   alias SesameDvr.LicenseGuard
   alias SesameDvr.LogRedactor
@@ -216,6 +217,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
   defp ingest_opts(%Config{} = config, %Camera{} = camera, source, output, init_filename) do
     output_mode = effective_output_mode(camera, source, Map.fetch!(output, :output_mode))
+    archive_target_plan_json = archive_target_plan_json(config, camera, output_mode)
 
     %{
       camera_name: camera.name,
@@ -231,15 +233,15 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       direct_archive_video_timeline_repair_mode:
         camera.direct_archive_video_timeline_repair_mode || "default",
       output_mode: output_mode,
-      archive_target_plan_json: archive_target_plan_json(config, camera, output_mode),
-      target_request_pid: archive_target_pid(output_mode, camera),
+      archive_target_plan_json: archive_target_plan_json,
+      target_request_pid: archive_target_pid(output_mode, camera, archive_target_plan_json),
       commit_event_pid: archive_commit_pid(output_mode, camera)
     }
   end
 
   @doc false
-  def effective_segment_duration(%Config{} = config, %Camera{}, _source),
-    do: config.segment_duration
+  def effective_segment_duration(%Config{} = config, %Camera{} = camera, _source),
+    do: LiveBuffer.segment_duration(config, camera)
 
   @doc false
   def effective_output_mode(%Camera{} = camera, source, default_mode)
@@ -317,9 +319,17 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
 
   defp env_truthy?(_value), do: false
 
-  defp archive_target_pid(@archive_fmp4_discard_mode, %Camera{}), do: nil
+  defp archive_target_pid(@archive_fmp4_discard_mode, %Camera{}, _plan_json), do: nil
 
-  defp archive_target_pid(_output_mode, %Camera{} = camera),
+  defp archive_target_pid(
+         @archive_fmp4_live_buffer_mode,
+         %Camera{archive_enabled: false},
+         plan_json
+       )
+       when is_binary(plan_json) and plan_json != "",
+       do: nil
+
+  defp archive_target_pid(_output_mode, %Camera{} = camera, _plan_json),
     do: ArchiveTargetBroker.pid(camera.name)
 
   defp archive_target_plan_json(%Config{} = config, %Camera{} = camera, output_mode) do

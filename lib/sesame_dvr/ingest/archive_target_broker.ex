@@ -16,7 +16,9 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Ingest.ArchiveCommitQueue
   alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.FileContract
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Native.FFmpegIngest
+  alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
@@ -455,7 +457,9 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       maybe_generate_timelapse(config, camera, segment_index_metadata)
 
       limit = live_buffer_segment_limit(config, camera) || live_buffer_limit(config)
-      {:ok, prune_live_buffer_ring(camera.name, target, limit, live_buffer_segments)}
+
+      {:ok,
+       prune_live_buffer_ring(camera.name, target, segment_metadata, limit, live_buffer_segments)}
     else
       with :ok <- register_archive_segment_for_camera(config, camera, target, segment_metadata) do
         DiskIoScheduler.record(:archive_write, volume, archive_write_metrics(segment_metadata))
@@ -607,21 +611,25 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     max(live_buffer_limit(config), @static_image_live_buffer_min_segments)
   end
 
-  defp prune_live_buffer_ring(camera_name, target, limit, live_buffer_segments) do
+  defp prune_live_buffer_ring(camera_name, target, segment_metadata, limit, live_buffer_segments) do
     limit = normalize_live_buffer_limit(limit)
-    entry = live_buffer_ring_entry(target)
+    entry = live_buffer_ring_entry(target, segment_metadata)
 
-    entries =
-      live_buffer_segments
-      |> Map.get(camera_name, [])
-      |> Kernel.++([entry])
-      |> compact_live_buffer_ring_entries()
-      |> Enum.sort_by(&{&1.unix_ms, &1.segment_path})
+    # Non-archive live-buffer commits arrive in recording order for a single
+    # camera. Keep the ring as an append-only bounded list: full compact/sort
+    # here turns every segment commit into avoidable BEAM work.
+    previous_entries =
+      case Map.get(live_buffer_segments, camera_name, []) do
+        entries when is_list(entries) -> entries
+        _other -> []
+      end
+
+    entries = previous_entries ++ [entry]
 
     stale_count = max(length(entries) - limit, 0)
     {stale_entries, kept_entries} = Enum.split(entries, stale_count)
 
-    result = delete_live_buffer_ring_entries(stale_entries)
+    result = enqueue_live_buffer_ring_deletes(stale_entries)
     notify_live_buffer_pruned(camera_name, result)
 
     if kept_entries == [] do
@@ -631,7 +639,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
-  defp live_buffer_ring_entry(target) do
+  defp live_buffer_ring_entry(target, segment_metadata) do
     %{
       segment_path: target.segment_path,
       filename: Path.basename(target.segment_path),
@@ -639,32 +647,47 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       hour_key: target.hour_key,
       unix_ms: target.unix_ms,
       volume_id: target.volume_id,
-      volume_root: target.volume.root
+      volume_root: target.volume.root,
+      bytes: byterange_length(Map.get(segment_metadata, :segment_byterange))
     }
   end
 
-  defp compact_live_buffer_ring_entries(entries) do
-    entries
-    |> Enum.reduce(%{}, fn entry, acc -> Map.put(acc, entry.segment_path, entry) end)
-    |> Map.values()
+  defp enqueue_live_buffer_ring_deletes([]), do: new_live_buffer_ring_prune_result()
+
+  defp enqueue_live_buffer_ring_deletes(entries) do
+    tasks = Enum.map(entries, &live_buffer_delete_queue_task/1)
+
+    case DeleteQueue.enqueue_many_async(tasks) do
+      :ok ->
+        Enum.reduce(entries, new_live_buffer_ring_prune_result(), fn entry, result ->
+          Map.update!(result, :deleted_segment_paths, &MapSet.put(&1, entry.segment_path))
+        end)
+
+      {:error, reason} ->
+        Logger.warning(
+          "Archive target broker failed to enqueue live-buffer deletes count=#{length(tasks)} reason=#{inspect(reason)}"
+        )
+
+        new_live_buffer_ring_prune_result()
+    end
   end
 
-  defp delete_live_buffer_ring_entries(entries) do
-    Enum.reduce(entries, new_live_buffer_ring_prune_result(), fn entry, result ->
-      result = %{result | io_volume_key: live_buffer_ring_io_volume_key(entry)}
-      result = delete_live_buffer_file(entry.segment_path, result)
-      delete_live_buffer_adjacent_previews(entry.hour_path, entry.filename, result)
-      remove_empty_dir(entry.hour_path, result)
+  defp live_buffer_delete_queue_task(entry) do
+    %{
+      type: :file,
+      path: entry.segment_path,
+      bytes: Map.get(entry, :bytes, :unknown),
+      source: :live_buffer,
+      metric: :live_buffer
+    }
+    |> maybe_put_live_buffer_io_volume_key(entry)
+  end
 
-      case entry.volume_root do
-        root when is_binary(root) and root != "" ->
-          prune_empty_parent_dirs(entry.hour_path, Path.join(root, "segments"), result)
-          result
-
-        _other ->
-          result
-      end
-    end)
+  defp maybe_put_live_buffer_io_volume_key(task, entry) do
+    case live_buffer_ring_io_volume_key(entry) do
+      nil -> task
+      volume_key -> Map.put(task, :io_volume_key, volume_key)
+    end
   end
 
   defp new_live_buffer_ring_prune_result do
@@ -1178,8 +1201,22 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
+  defp fetch_volume(%{volumes_by_id: volumes_by_id, config: config}, volume_id) do
+    case Map.get(volumes_by_id, volume_id) do
+      %Volume{} = volume -> {:ok, volume}
+      nil -> fetch_archive_storage_volume(config, volume_id)
+    end
+  end
+
   defp fetch_volume(%{volumes_by_id: volumes_by_id}, volume_id) do
     case Map.get(volumes_by_id, volume_id) do
+      %Volume{} = volume -> {:ok, volume}
+      nil -> :error
+    end
+  end
+
+  defp fetch_archive_storage_volume(%Config{} = config, volume_id) do
+    case ArchiveStorage.volume(config, volume_id) do
       %Volume{} = volume -> {:ok, volume}
       nil -> :error
     end
@@ -1243,7 +1280,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     context = %{
       config: config,
       cameras_by_name: Map.new(config.cameras, &{&1.name, &1}),
-      volumes_by_id: config |> Config.storage_volumes() |> Map.new(&{&1.id, &1})
+      volumes_by_id: volumes_by_id(config)
     }
 
     if SesameDvr.segment_index_sharded?() do
@@ -1261,6 +1298,23 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
         :error -> acc
       end
     end)
+  end
+
+  defp volumes_by_id(%Config{} = config) do
+    volumes =
+      config
+      |> Config.storage_volumes()
+      |> maybe_put_live_buffer_memory_volume(config)
+
+    Map.new(volumes, &{&1.id, &1})
+  end
+
+  defp maybe_put_live_buffer_memory_volume(volumes, %Config{} = config) do
+    if LiveBuffer.memory_mode?() do
+      [LiveBuffer.memory_volume(config) | volumes]
+    else
+      volumes
+    end
   end
 
   defp select_write_volume(%Config{} = config, camera_name, state) do

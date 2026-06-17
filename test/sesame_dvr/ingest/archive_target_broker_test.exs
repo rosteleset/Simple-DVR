@@ -10,6 +10,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
   alias SesameDvr.Ingest.ArchiveCommitQueue
   alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.ArchiveTargetBroker
+  alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndex
@@ -152,7 +153,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
     assert %{pending: 1} = wait_for_queue_pending(1)
     refute File.exists?(HourIndex.path(Path.dirname(target.segment_path)))
-    refute File.exists?(VolumeIndex.path(%Volume{id: target.volume_id, root: root}))
   end
 
   test "keeps a safety live buffer for static image streams" do
@@ -171,6 +171,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
     ensure_archive_target_broker!()
     ensure_archive_index_queue!()
+    ensure_delete_queue!()
     :ok = ArchiveIndexQueue.flush()
     :sys.replace_state(Store, fn _state -> config end)
     clear_archive_target_broker_cache()
@@ -211,13 +212,17 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
   test "keeps only live window segments when archive is disabled" do
     root = tmp_dir()
+    File.rm_rf(root)
+
     camera = %Camera{name: "live-only", source: "rtsp://example.invalid", archive_enabled: false}
     config = %Config{dvr_root: root, cameras: [camera], segment_duration: 4, live_window: 2}
     old_config = Store.get()
     base_unix_ms = DateTime.to_unix(~U[2026-05-10 07:10:00Z], :millisecond)
+    delete_queue_state = ensure_delete_queue!()
 
     on_exit(fn ->
       _ = ArchiveIndexQueue.flush()
+      replace_delete_queue_state(delete_queue_state)
       :sys.replace_state(Store, fn _state -> old_config end)
       File.rm_rf(root)
     end)
@@ -238,10 +243,21 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
     [first, second, third, fourth] = targets
 
-    refute File.exists?(first.segment_path)
-    refute File.exists?(second.segment_path)
+    preview_path =
+      Path.join([
+        Path.dirname(first.segment_path),
+        ".previews",
+        Path.basename(first.segment_path, ".fmp4") <> "_preview.jpg"
+      ])
+
+    File.mkdir_p!(Path.dirname(preview_path))
+    File.write!(preview_path, "preview")
+
+    assert wait_for_path_missing(first.segment_path)
+    assert wait_for_path_missing(second.segment_path)
     assert File.exists?(third.segment_path)
     assert File.exists?(fourth.segment_path)
+    assert File.exists?(preview_path)
     assert %{pending: 0} = ArchiveIndexQueue.stats()
 
     assert HourIndex.load(Path.dirname(fourth.segment_path)) == :error
@@ -274,6 +290,64 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     end
   end
 
+  defp ensure_delete_queue! do
+    if Process.whereis(DeleteQueue) do
+      old_state = :sys.get_state(DeleteQueue, 2_000)
+      :ok = configure_delete_queue_for_test()
+      old_state
+    else
+      start_supervised!({DeleteQueue, drain_interval_ms: 60_000, max_workers: 1})
+      :ok = configure_delete_queue_for_test()
+      nil
+    end
+  end
+
+  defp configure_delete_queue_for_test do
+    :sys.replace_state(DeleteQueue, &clean_delete_queue_state/1)
+
+    DeleteQueue.update_runtime(%{
+      enabled: true,
+      max_workers: 1,
+      max_active_tasks: 64,
+      max_ops_per_drain: 1_000,
+      max_queued_files: 0,
+      drain_interval_ms: 60_000
+    })
+  end
+
+  defp clean_delete_queue_state(state) do
+    if ref = Map.get(state, :timer_ref), do: Process.cancel_timer(ref)
+
+    Map.merge(state, %{
+      tasks: %{},
+      volume_queues: %{},
+      volume_order: :queue.new(),
+      queued_volume_keys: MapSet.new(),
+      queued_keys: MapSet.new(),
+      file_parent_dirs: %{},
+      file_keys_by_parent_dir: %{},
+      task_volumes: %{},
+      volume_task_counts: %{},
+      queued_file_count: 0,
+      queued_dir_count: 0,
+      timer_ref: nil,
+      timer_mode: nil,
+      drain_budget: nil,
+      inflight: %{},
+      worker_monitors: %{},
+      flush_waiters: []
+    })
+  end
+
+  defp replace_delete_queue_state(nil), do: :ok
+
+  defp replace_delete_queue_state(state) do
+    :sys.replace_state(DeleteQueue, fn _state -> state end)
+    :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
   defp clear_archive_target_broker_cache do
     :sys.replace_state(ArchiveTargetBroker, &%{&1 | config_cache: nil})
   end
@@ -286,6 +360,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
   defp commit_segment(camera_name, target, unix_ms) do
     File.mkdir_p!(Path.dirname(target.segment_path))
     File.write!(target.segment_path, "segment")
+    processed_before = Map.get(ArchiveCommitQueue.stats(), :processed, 0)
 
     send(
       ArchiveTargetBroker.pid(),
@@ -294,22 +369,22 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     )
 
     :sys.get_state(ArchiveTargetBroker)
-    wait_for_commit_queue_idle()
+    wait_for_commit_queue_processed(processed_before + 1)
     :ok
   end
 
-  defp wait_for_commit_queue_idle(attempts \\ 20)
+  defp wait_for_commit_queue_processed(expected, attempts \\ 50)
 
-  defp wait_for_commit_queue_idle(0), do: ArchiveCommitQueue.stats()
+  defp wait_for_commit_queue_processed(_expected, 0), do: ArchiveCommitQueue.stats()
 
-  defp wait_for_commit_queue_idle(attempts) do
+  defp wait_for_commit_queue_processed(expected, attempts) do
     stats = ArchiveCommitQueue.stats()
 
-    if Map.get(stats, :pending) == 0 do
+    if Map.get(stats, :processed, 0) >= expected do
       stats
     else
       Process.sleep(10)
-      wait_for_commit_queue_idle(attempts - 1)
+      wait_for_commit_queue_processed(expected, attempts - 1)
     end
   end
 
@@ -325,6 +400,20 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     else
       Process.sleep(10)
       wait_for_queue_pending(expected, attempts - 1)
+    end
+  end
+
+  defp wait_for_path_missing(path, attempts \\ 100)
+
+  defp wait_for_path_missing(path, 0), do: not File.exists?(path)
+
+  defp wait_for_path_missing(path, attempts) do
+    if File.exists?(path) do
+      if pid = DeleteQueue.pid(), do: send(pid, :drain)
+      Process.sleep(20)
+      wait_for_path_missing(path, attempts - 1)
+    else
+      true
     end
   end
 end

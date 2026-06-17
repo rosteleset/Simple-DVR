@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.ArchiveStorage do
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeStatus
 
@@ -43,7 +44,7 @@ defmodule SesameDvr.Storage.ArchiveStorage do
   end
 
   def volume(%Config{} = config, volume_id) when is_binary(volume_id) do
-    Config.storage_volume(config, volume_id)
+    Config.storage_volume(config, volume_id) || LiveBuffer.volume(config, volume_id)
   end
 
   def volume!(%Config{} = config, volume_id) when is_binary(volume_id) do
