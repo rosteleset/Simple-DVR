@@ -698,6 +698,10 @@ defmodule SesameDvr.Web.Router do
     end
   end
 
+  get "/dvr_segment_part" do
+    ArchiveController.segment_part(conn)
+  end
+
   get "/:camera/dvr.m3u8" do
     conn = fetch_query_params(conn)
     ArchiveController.playlist_from_query(conn, camera, conn.params)
@@ -1093,6 +1097,7 @@ defmodule SesameDvr.Web.Router do
   defp maybe_send_playback_cors_preflight(conn, _opts), do: conn
 
   defp playback_cors_request?(%Plug.Conn{path_info: ["dvr" | _rest]}), do: true
+  defp playback_cors_request?(%Plug.Conn{path_info: ["dvr_segment_part"]}), do: true
 
   defp playback_cors_request?(%Plug.Conn{path_info: [_stream, "hls-segment", _variant | _rest]}),
     do: true
@@ -1134,6 +1139,7 @@ defmodule SesameDvr.Web.Router do
   defp playback_cors_request?(_conn), do: false
 
   defp hot_media_request?(%Plug.Conn{path_info: ["dvr" | _rest]}), do: true
+  defp hot_media_request?(%Plug.Conn{path_info: ["dvr_segment_part"]}), do: true
 
   defp hot_media_request?(%Plug.Conn{path_info: [_stream, "hls-segment", _variant | _rest]}),
     do: true

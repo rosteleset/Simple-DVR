@@ -3377,6 +3377,52 @@ defmodule SesameDvr.Web.RouterTest do
     refute segment_conn.resp_body =~ <<200::64>>
   end
 
+  test "serves diagnostic whole-file archive playlist with virtual segment slices", %{
+    camera_name: camera_name,
+    segments_root: segments_root
+  } do
+    first_unix = @first_unix
+    {:ok, first_relative} = StorageLayout.archive_fmp4_relative_for_unix(first_unix + 8)
+    {:ok, second_relative} = StorageLayout.archive_fmp4_relative_for_unix(first_unix + 12)
+
+    first = write_fmp4(segments_root, camera_name, first_relative, 100)
+    _second = write_fmp4(segments_root, camera_name, second_relative, 200)
+
+    SegmentIndex.archive_changed(camera_name, :test)
+    wait_for_entries(camera_name, 4)
+
+    conn =
+      conn(:get, "/#{camera_name}/index-#{first_unix + 8}-8.fmp4.m3u8?mode=whole-file")
+      |> Router.call([])
+
+    assert conn.status == 200
+    refute conn.resp_body =~ "#EXT-X-BYTERANGE"
+    refute conn.resp_body =~ "BYTERANGE="
+
+    [_, init_url] = Regex.run(~r/#EXT-X-MAP:URI="([^"]+)"/, conn.resp_body)
+    [[media_url] | _rest] = Regex.scan(~r/^\/dvr_segment_part\?[^\n]+$/m, conn.resp_body)
+
+    init_params = init_url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+    media_params = media_url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+
+    assert init_params["part"] == "init"
+    assert media_params["part"] == "media"
+    assert media_params["offset"] == Integer.to_string(first.init_length)
+    assert media_params["length"] == Integer.to_string(first.media_length)
+
+    fmp4 = File.read!(Path.join([segments_root, camera_name, first_relative]))
+
+    init_conn = conn(:get, init_url) |> Router.call([])
+
+    assert init_conn.status == 200
+    assert init_conn.resp_body == binary_part(fmp4, 0, first.init_length)
+
+    media_conn = conn(:get, media_url) |> Router.call([])
+
+    assert media_conn.status == 200
+    assert media_conn.resp_body == binary_part(fmp4, first.init_length, first.media_length)
+  end
+
   test "serves ranged preview response", %{camera_name: camera_name} do
     conn =
       conn(:get, "/#{camera_name}/preview.mp4")

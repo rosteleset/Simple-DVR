@@ -158,6 +158,39 @@ defmodule SesameDvr.Web.ArchiveController do
     end
   end
 
+  def segment_part(conn) do
+    conn = fetch_query_params(conn)
+
+    with camera_name when is_binary(camera_name) and camera_name != "" <-
+           Map.get(conn.query_params, "camera"),
+         relative when is_binary(relative) and relative != "" <-
+           Map.get(conn.query_params, "relative"),
+         {:ok, config, camera} <- fetch_motion_segment_camera(camera_name),
+         :ok <- PlaybackClientLimit.authorize_hls(conn, camera),
+         {:ok, relative} <- segment_part_relative(relative),
+         {:ok, offset, length} <- segment_part_range(conn.query_params),
+         {:ok, full_path} <-
+           resolve_motion_segment_path(config, camera.name, relative, conn.query_params),
+         {:ok, %{size: size}} when offset + length <= size <- RawFileIO.stat(full_path) do
+      HLSSessionStore.track(conn, camera.name, "archive-segment-part")
+
+      conn
+      |> put_motion_mp4_content_headers()
+      |> put_resp_header("cache-control", @immutable_cache_control)
+      |> put_resp_header("content-length", Integer.to_string(length))
+      |> send_file(200, full_path, offset, length)
+    else
+      :error ->
+        send_resp(conn, 404, "Camera not found")
+
+      {:error, conn, status, body} ->
+        send_resp(conn, status, body)
+
+      _other ->
+        send_resp(conn, 404, "Not found")
+    end
+  end
+
   def playlist_from_resource(conn, camera_name, resource) do
     case Regex.run(~r/^index-(\d+)-(\d+)(?:\.fmp4)?\.m3u8$/, resource, capture: :all_but_first) do
       [from, duration] ->
@@ -373,7 +406,7 @@ defmodule SesameDvr.Web.ArchiveController do
            camera_name,
            start_unix,
            end_unix,
-           request.mode
+           request
          ) do
       {:ok, playlist} ->
         HLSSessionStore.track(conn, camera_name, "archive-playlist")
@@ -402,30 +435,41 @@ defmodule SesameDvr.Web.ArchiveController do
          end_unix,
          request
        ) do
-    case safe_segment_index_archive_playlist(camera_name, start_unix, end_unix, request.mode) do
-      {:ok, playlist} ->
-        HLSSessionStore.track(conn, camera_name, "archive-playlist")
-        ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: request.no_cache?)
+    if request.segment_mode == :whole_file do
+      maybe_send_media_playlist_from_entries(
+        conn,
+        config,
+        camera_name,
+        start_unix,
+        end_unix,
+        request
+      )
+    else
+      case safe_segment_index_archive_playlist(camera_name, start_unix, end_unix, request.mode) do
+        {:ok, playlist} ->
+          HLSSessionStore.track(conn, camera_name, "archive-playlist")
+          ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: request.no_cache?)
 
-      :error ->
-        maybe_send_media_playlist_from_entries(
-          conn,
-          config,
-          camera_name,
-          start_unix,
-          end_unix,
-          request
-        )
+        :error ->
+          maybe_send_media_playlist_from_entries(
+            conn,
+            config,
+            camera_name,
+            start_unix,
+            end_unix,
+            request
+          )
 
-      {:error, reason} ->
-        Logger.warning("archive playlist SegmentIndex path failed",
-          camera: camera_name,
-          from_unix: start_unix,
-          to_unix: end_unix,
-          reason: inspect(reason)
-        )
+        {:error, reason} ->
+          Logger.warning("archive playlist SegmentIndex path failed",
+            camera: camera_name,
+            from_unix: start_unix,
+            to_unix: end_unix,
+            reason: inspect(reason)
+          )
 
-        send_archive_playlist_error(conn, "archive_playlist_segment_index_unavailable")
+          send_archive_playlist_error(conn, "archive_playlist_segment_index_unavailable")
+      end
     end
   end
 
@@ -466,7 +510,12 @@ defmodule SesameDvr.Web.ArchiveController do
            safe_segment_index_entries_in_range(camera_name, start_unix, end_unix),
          playlist_entries <- PlaylistEntries.build(config, camera_name, selected_entries),
          playlist_entries <-
-           put_archive_segment_proxy_uris(playlist_entries, camera_name, config.segment_duration),
+           put_archive_segment_proxy_uris(
+             playlist_entries,
+             camera_name,
+             config.segment_duration,
+             request.segment_mode
+           ),
          {:ok, playlist} <-
            PlaylistBuilder.build_entries_checked(
              playlist_entries,
@@ -486,7 +535,7 @@ defmodule SesameDvr.Web.ArchiveController do
          camera_name,
          start_unix,
          end_unix,
-         mode
+         request
        ) do
     opts = catalog_reader_opts()
 
@@ -498,9 +547,17 @@ defmodule SesameDvr.Web.ArchiveController do
            PlaylistEntries.build(config, camera_name, selected_entries,
              hydrate_media_metadata: false
            )
-           |> put_archive_segment_proxy_uris(camera_name, config.segment_duration),
+           |> put_archive_segment_proxy_uris(
+             camera_name,
+             config.segment_duration,
+             request.segment_mode
+           ),
          {:ok, playlist} <-
-           PlaylistBuilder.build_entries_checked(playlist_entries, mode, config.segment_duration) do
+           PlaylistBuilder.build_entries_checked(
+             playlist_entries,
+             request.mode,
+             config.segment_duration
+           ) do
       {:ok, playlist}
     end
   rescue
@@ -525,7 +582,7 @@ defmodule SesameDvr.Web.ArchiveController do
       {:error, "archive_playlist_catalog_unavailable"}
   end
 
-  defp build_media_playlist_from_catalog(_config, _camera_name, _start_unix, _end_unix, _mode),
+  defp build_media_playlist_from_catalog(_config, _camera_name, _start_unix, _end_unix, _request),
     do: :unavailable
 
   defp build_motion_archive_playlist(config, camera_name, start_unix, request)
@@ -573,7 +630,11 @@ defmodule SesameDvr.Web.ArchiveController do
       playlist_entries =
         playlist_entries
         |> put_motion_program_date_times()
-        |> put_motion_segment_proxy_uris(camera_name, config.segment_duration)
+        |> put_motion_segment_proxy_uris(
+          camera_name,
+          config.segment_duration,
+          request.segment_mode
+        )
 
       mapping = motion_archive_mapping(playlist_entries, config.segment_duration)
       archive_to = motion_archive_payload_to(start_unix, end_unix, windows, mapping, request)
@@ -748,43 +809,98 @@ defmodule SesameDvr.Web.ArchiveController do
 
   defp motion_program_date_time(_entry), do: nil
 
-  defp put_archive_segment_proxy_uris(entries, camera_name, segment_duration) do
-    put_rewritten_segment_proxy_uris(entries, camera_name, segment_duration, "archive-segment")
+  defp put_archive_segment_proxy_uris(entries, camera_name, segment_duration, segment_mode) do
+    put_rewritten_segment_proxy_uris(
+      entries,
+      camera_name,
+      segment_duration,
+      "archive-segment",
+      segment_mode
+    )
   end
 
-  defp put_motion_segment_proxy_uris(entries, camera_name, segment_duration) do
-    put_rewritten_segment_proxy_uris(entries, camera_name, segment_duration, "motion-segment")
+  defp put_motion_segment_proxy_uris(entries, camera_name, segment_duration, segment_mode) do
+    put_rewritten_segment_proxy_uris(
+      entries,
+      camera_name,
+      segment_duration,
+      "motion-segment",
+      segment_mode
+    )
   end
 
-  defp put_rewritten_segment_proxy_uris(entries, camera_name, segment_duration, proxy_kind) do
+  defp put_rewritten_segment_proxy_uris(
+         entries,
+         camera_name,
+         segment_duration,
+         proxy_kind,
+         segment_mode
+       ) do
     {entries, _media_cursor, _fragment_sequence} =
       Enum.reduce(entries, {[], 0.0, 0}, fn entry, {acc, media_from, fragment_sequence} ->
         duration = entry_duration(entry, segment_duration)
 
-        proxy_uri =
-          rewritten_segment_proxy_uri(
-            camera_name,
-            proxy_kind,
-            entry,
-            media_from,
-            fragment_sequence
-          )
-
         fragment_count = entry_fragment_count(entry)
 
         entry =
-          if rewritten_segment_proxy_entry?(entry) do
-            entry
-            |> Map.put(:segment_uri, proxy_uri)
-            |> put_motion_init_proxy_uri(proxy_uri)
-          else
-            entry
-          end
+          put_segment_proxy_uris(
+            entry,
+            camera_name,
+            proxy_kind,
+            segment_mode,
+            media_from,
+            fragment_sequence
+          )
 
         {[entry | acc], media_from + duration, fragment_sequence + fragment_count}
       end)
 
     Enum.reverse(entries)
+  end
+
+  defp put_segment_proxy_uris(
+         entry,
+         camera_name,
+         _proxy_kind,
+         :whole_file,
+         _media_from,
+         _fragment_sequence
+       ) do
+    if rewritten_segment_proxy_entry?(entry) do
+      entry
+      |> Map.put(:segment_uri, segment_part_uri(camera_name, entry, :media))
+      |> Map.put(:init_uri, segment_part_uri(camera_name, entry, :init))
+      |> Map.delete(:segment_byterange)
+      |> Map.delete(:init_byterange)
+    else
+      entry
+    end
+  end
+
+  defp put_segment_proxy_uris(
+         entry,
+         camera_name,
+         proxy_kind,
+         _segment_mode,
+         media_from,
+         fragment_sequence
+       ) do
+    proxy_uri =
+      rewritten_segment_proxy_uri(
+        camera_name,
+        proxy_kind,
+        entry,
+        media_from,
+        fragment_sequence
+      )
+
+    if rewritten_segment_proxy_entry?(entry) do
+      entry
+      |> Map.put(:segment_uri, proxy_uri)
+      |> put_motion_init_proxy_uri(proxy_uri)
+    else
+      entry
+    end
   end
 
   defp rewritten_segment_proxy_entry?(entry) do
@@ -842,6 +958,37 @@ defmodule SesameDvr.Web.ArchiveController do
   end
 
   defp maybe_append_motion_volume_query(query, _volume_id), do: query
+
+  defp segment_part_uri(camera_name, entry, part) when part in [:init, :media] do
+    byterange =
+      case part do
+        :init -> Map.get(entry, :init_byterange)
+        :media -> Map.get(entry, :segment_byterange)
+      end
+
+    query =
+      [
+        {"camera", camera_name},
+        {"relative", Map.get(entry, :relative)},
+        {"part", Atom.to_string(part)},
+        {"offset", byterange_offset(byterange)},
+        {"length", byterange_length(byterange)}
+      ]
+      |> maybe_append_motion_volume_query(Map.get(entry, :volume_id))
+      |> URI.encode_query()
+
+    "/dvr_segment_part?" <> query
+  end
+
+  defp byterange_offset(%{offset: offset}) when is_integer(offset) and offset >= 0,
+    do: Integer.to_string(offset)
+
+  defp byterange_offset(_byterange), do: "0"
+
+  defp byterange_length(%{length: length}) when is_integer(length) and length > 0,
+    do: Integer.to_string(length)
+
+  defp byterange_length(_byterange), do: "0"
 
   defp put_motion_init_proxy_uri(%{init_uri: init_uri} = entry, proxy_uri)
        when is_binary(init_uri) do
@@ -1047,7 +1194,18 @@ defmodule SesameDvr.Web.ArchiveController do
       true ->
         %{mode: :vod, end_unix: requested_end_unix, motion_media_window: nil, no_cache?: false}
     end
+    |> Map.put(:segment_mode, archive_playlist_segment_mode(params))
   end
+
+  defp archive_playlist_segment_mode(%{"mode" => value}) when is_binary(value) do
+    case value |> String.trim() |> String.downcase() do
+      "whole-file" -> :whole_file
+      "whole_file" -> :whole_file
+      _other -> :byterange
+    end
+  end
+
+  defp archive_playlist_segment_mode(_params), do: :byterange
 
   defp motion_archive_media_window(params) when is_map(params) do
     params
@@ -1301,6 +1459,24 @@ defmodule SesameDvr.Web.ArchiveController do
         |> String.replace_suffix(".mp4", ".fmp4")
 
       {:ok, relative}
+    end
+  end
+
+  defp segment_part_relative(relative) when is_binary(relative) do
+    relative
+    |> String.split("/", trim: true)
+    |> motion_segment_relative()
+  end
+
+  defp segment_part_relative(_relative), do: {:error, :invalid_path}
+
+  defp segment_part_range(params) do
+    with offset when is_integer(offset) and offset >= 0 <-
+           integer_value(Map.get(params, "offset")),
+         length when is_integer(length) and length > 0 <- integer_value(Map.get(params, "length")) do
+      {:ok, offset, length}
+    else
+      _other -> {:error, :invalid_range}
     end
   end
 
