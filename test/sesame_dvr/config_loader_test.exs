@@ -725,6 +725,7 @@ defmodule SesameDvr.Config.LoaderTest do
             "timelapseRetentionDays" => "6h",
             "timelapsePlaybackFps" => 30,
             "disableAudio" => true,
+            "webrtcFastStart" => true,
             "audioCodec" => "aac",
             "directArchiveVideoTimelineRepairMode" => "off"
           },
@@ -758,6 +759,8 @@ defmodule SesameDvr.Config.LoaderTest do
     assert {:ok, config} = Loader.load(path)
     assert config.dvr_root == "/var/custom"
     assert Config.segments_root(config) == "/var/custom/segments"
+    assert Enum.at(config.cameras, 0).webrtc_fast_start == true
+    assert Enum.at(config.cameras, 1).webrtc_fast_start == false
     assert Config.previews_root(config) == "/var/custom/previews"
     assert config.preview_enabled == false
     assert config.preview_mp4_cache_enabled == false

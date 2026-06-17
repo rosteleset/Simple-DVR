@@ -209,6 +209,7 @@ defmodule SesameDvr.Config.Loader do
              timelapse_retention_days: timelapse_retention_days,
              timelapse_playback_fps: timelapse_playback_fps,
              disable_audio: Map.get(raw, "disableAudio", false) == true,
+             webrtc_fast_start: Map.get(raw, "webrtcFastStart", false) == true,
              audio_codec: audio_codec,
              direct_archive_video_timeline_repair_mode: direct_archive_video_timeline_repair_mode,
              ingest_producer: ingest_producer,

@@ -56,6 +56,7 @@
     "archiveAll": "Архив: все",
     "archiveDirectoryCount": "архив {bytes} / {count} каталог(ов)",
     "archiveEnabled": "Писать архив",
+    "webrtcFastStart": "WebRTC FastStart",
     "archiveGap": "Пропуск {start} - {end}",
     "archiveGapUnavailableVolumes": "возможны пропуски из-за недоступных томов: {volumes}",
     "archiveGapWithReason": "Пропуск {start} - {end}; {reason}",

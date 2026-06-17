@@ -1224,6 +1224,7 @@ struct IngestConfig {
     rtsp_transport: RtspTransport,
     input_options_snapshot: Vec<(String, String)>,
     copy_audio: bool,
+    webrtc_fast_start: bool,
     audio_codec: AudioCodecMode,
     direct_video_timeline_repair_mode_override: Option<DirectArchiveVideoTimelineRepairMode>,
     output_mode: IngestOutputMode,
@@ -1928,6 +1929,7 @@ struct IngestStats {
     thread_name: String,
     native_thread_id: AtomicI64,
     copy_audio: bool,
+    webrtc_fast_start: bool,
     audio_codec: String,
     rtsp_transport: String,
     input_options: Vec<(String, String)>,
@@ -2061,6 +2063,7 @@ impl IngestStats {
         camera_name: String,
         thread_name: String,
         copy_audio: bool,
+        webrtc_fast_start: bool,
         audio_codec: AudioCodecMode,
         rtsp_transport: RtspTransport,
         is_rtsp_source: bool,
@@ -2075,6 +2078,7 @@ impl IngestStats {
             thread_name,
             native_thread_id: AtomicI64::new(0),
             copy_audio,
+            webrtc_fast_start,
             audio_codec: effective_audio_codec_name(copy_audio, audio_codec).to_string(),
             rtsp_transport: if is_rtsp_source {
                 rtsp_transport.as_str().to_string()
@@ -3243,6 +3247,7 @@ fn nif_start<'a>(
     segment_duration: f64,
     rtsp_transport: String,
     copy_audio: bool,
+    webrtc_fast_start: bool,
     audio_codec: String,
     direct_video_timeline_repair_mode: String,
     output_mode: String,
@@ -3321,6 +3326,7 @@ fn nif_start<'a>(
         rtsp_transport,
         input_options_snapshot: Vec::new(),
         copy_audio,
+        webrtc_fast_start,
         audio_codec,
         direct_video_timeline_repair_mode_override:
             direct_archive_video_timeline_repair_mode_override_from_value(Some(
@@ -3347,6 +3353,7 @@ fn nif_start<'a>(
             camera_name,
             thread_name.clone(),
             config.copy_audio,
+            config.webrtc_fast_start,
             config.audio_codec,
             config.rtsp_transport,
             rtsp_source(&config.source),
@@ -3760,6 +3767,7 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         )?
         .map_put("nativeThreadName", stats.thread_name.clone())?
         .map_put("copyAudio", stats.copy_audio)?
+        .map_put("webrtcFastStart", stats.webrtc_fast_start)?
         .map_put("audioCodec", stats.audio_codec.clone())?
         .map_put("rtspTransport", stats.rtsp_transport.clone())?
         .map_put(
@@ -6091,6 +6099,7 @@ fn build_static_image_fmp4_segment(
     let stats = IngestStats::new(
         camera_name.to_string(),
         "static-image-hls".to_string(),
+        false,
         false,
         AudioCodecMode::Disabled,
         RtspTransport::Tcp,
@@ -12740,85 +12749,99 @@ fn maybe_broadcast_webrtc_sample(
     let any_sessions = webrtc_live::has_any_sessions();
 
     match stream_info.medium {
-        media::Type::Video => {
-            let duration = sample_duration(packet.duration(), input_time_base, estimated_duration);
+        media::Type::Video => match stream_info.codec_id {
+            codec::Id::H264 => {
+                let has_viewers =
+                    any_sessions && webrtc_live::has_h264_sessions(&config.camera_name);
 
-            match stream_info.codec_id {
-                codec::Id::H264 => {
-                    let has_viewers =
-                        any_sessions && webrtc_live::has_h264_sessions(&config.camera_name);
-
-                    if !has_viewers && !packet.is_key() {
-                        return;
-                    }
-
-                    let parameter_sets = if packet.is_key() {
-                        stream_info.h264_parameter_sets.clone()
-                    } else {
-                        Vec::new()
-                    };
-
-                    let Some(sample_data) =
-                        h264_sample_bytes(data, &parameter_sets, packet.is_key())
-                    else {
-                        return;
-                    };
-
-                    let sample = webrtc_live::WebrtcSample {
-                        data: sample_data,
-                        duration,
-                        keyframe: packet.is_key(),
-                    };
-
-                    if sample.keyframe {
-                        webrtc_live::cache_h264_keyframe(&config.camera_name, sample.clone());
-                    }
-
-                    if has_viewers {
-                        let _broadcast_timer = elapsed_counter(&stats.webrtc_broadcast_ns);
-                        webrtc_live::broadcast_h264_sample(&config.camera_name, sample);
-                    }
+                if !has_viewers && !config.webrtc_fast_start {
+                    return;
                 }
 
-                codec::Id::HEVC => {
-                    let has_viewers =
-                        any_sessions && webrtc_live::has_h265_sessions(&config.camera_name);
-
-                    if !has_viewers && !packet.is_key() {
-                        return;
-                    }
-
-                    let parameter_sets = if packet.is_key() {
-                        stream_info.hevc_parameter_sets.clone()
-                    } else {
-                        Vec::new()
-                    };
-
-                    let Some(sample_data) =
-                        hevc_sample_bytes(data, &parameter_sets, packet.is_key())
-                    else {
-                        return;
-                    };
-
-                    let sample = webrtc_live::WebrtcSample {
-                        data: sample_data,
-                        duration,
-                        keyframe: packet.is_key(),
-                    };
-
-                    if sample.keyframe {
-                        webrtc_live::cache_h265_keyframe(&config.camera_name, sample.clone());
-                    }
-
-                    if has_viewers {
-                        let _broadcast_timer = elapsed_counter(&stats.webrtc_broadcast_ns);
-                        webrtc_live::broadcast_h265_sample(&config.camera_name, sample);
-                    }
+                if !has_viewers && !packet.is_key() {
+                    return;
                 }
 
-                _other => {}
+                if !has_viewers && webrtc_live::h264_startup_keyframe_fresh(&config.camera_name) {
+                    return;
+                }
+
+                let duration =
+                    sample_duration(packet.duration(), input_time_base, estimated_duration);
+                let parameter_sets = if packet.is_key() {
+                    stream_info.h264_parameter_sets.clone()
+                } else {
+                    Vec::new()
+                };
+
+                let Some(sample_data) = h264_sample_bytes(data, &parameter_sets, packet.is_key())
+                else {
+                    return;
+                };
+
+                let sample = webrtc_live::WebrtcSample {
+                    data: sample_data,
+                    duration,
+                    keyframe: packet.is_key(),
+                };
+
+                if sample.keyframe && (has_viewers || config.webrtc_fast_start) {
+                    webrtc_live::cache_h264_keyframe(&config.camera_name, sample.clone());
+                }
+
+                if has_viewers {
+                    let _broadcast_timer = elapsed_counter(&stats.webrtc_broadcast_ns);
+                    webrtc_live::broadcast_h264_sample(&config.camera_name, sample);
+                }
             }
-        }
+
+            codec::Id::HEVC => {
+                let has_viewers =
+                    any_sessions && webrtc_live::has_h265_sessions(&config.camera_name);
+
+                if !has_viewers && !config.webrtc_fast_start {
+                    return;
+                }
+
+                if !has_viewers && !packet.is_key() {
+                    return;
+                }
+
+                if !has_viewers && webrtc_live::h265_startup_keyframe_fresh(&config.camera_name) {
+                    return;
+                }
+
+                let duration =
+                    sample_duration(packet.duration(), input_time_base, estimated_duration);
+                let parameter_sets = if packet.is_key() {
+                    stream_info.hevc_parameter_sets.clone()
+                } else {
+                    Vec::new()
+                };
+
+                let Some(sample_data) = hevc_sample_bytes(data, &parameter_sets, packet.is_key())
+                else {
+                    return;
+                };
+
+                let sample = webrtc_live::WebrtcSample {
+                    data: sample_data,
+                    duration,
+                    keyframe: packet.is_key(),
+                };
+
+                if sample.keyframe && (has_viewers || config.webrtc_fast_start) {
+                    webrtc_live::cache_h265_keyframe(&config.camera_name, sample.clone());
+                }
+
+                if has_viewers {
+                    let _broadcast_timer = elapsed_counter(&stats.webrtc_broadcast_ns);
+                    webrtc_live::broadcast_h265_sample(&config.camera_name, sample);
+                }
+            }
+
+            _other => {}
+        },
 
         media::Type::Audio => {
             if !config.copy_audio || !any_sessions {
@@ -16848,6 +16871,7 @@ mod tests {
             },
             input_options_snapshot: Vec::new(),
             copy_audio: false,
+            webrtc_fast_start: false,
             audio_codec: AudioCodecMode::Copy,
             direct_video_timeline_repair_mode_override: None,
             output_mode: IngestOutputMode::HlsFmp4Fragments,

@@ -128,6 +128,7 @@ defmodule SesameDvr.Config do
               timelapse_retention_days: nil,
               timelapse_playback_fps: 25,
               disable_audio: false,
+              webrtc_fast_start: false,
               audio_codec: nil,
               direct_archive_video_timeline_repair_mode: nil,
               ingest_producer: nil,

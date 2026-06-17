@@ -114,7 +114,8 @@ defmodule SesameDvr.Config.Writer do
       "sourceType" => camera.source_type,
       "enabled" => camera.enabled,
       "archiveEnabled" => camera.archive_enabled,
-      "disableAudio" => camera.disable_audio
+      "disableAudio" => camera.disable_audio,
+      "webrtcFastStart" => camera.webrtc_fast_start
     }
     |> put_optional("displayName", camera.display_name)
     |> put_optional("push", push_to_map(camera.push))

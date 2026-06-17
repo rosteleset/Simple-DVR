@@ -60,6 +60,7 @@ defmodule SesameDvr.Config.WriterTest do
           timelapse_frames_per_hour: 120,
           timelapse_retention_days: "6h",
           timelapse_playback_fps: 30,
+          webrtc_fast_start: true,
           ingest_producer: "ffmpeg_nif"
         },
         %Camera{name: "cam2", source: "rtsp://example.invalid/stream2"}
@@ -97,6 +98,7 @@ defmodule SesameDvr.Config.WriterTest do
     assert Enum.at(encoded["cameras"], 0)["timelapseFramesPerHour"] == 120
     assert Enum.at(encoded["cameras"], 0)["timelapseRetentionDays"] == "6h"
     assert Enum.at(encoded["cameras"], 0)["timelapsePlaybackFps"] == 30
+    assert Enum.at(encoded["cameras"], 0)["webrtcFastStart"] == true
 
     assert [
              %{

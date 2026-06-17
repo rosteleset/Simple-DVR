@@ -330,6 +330,10 @@ pub fn cache_h264_keyframe(camera_name: &str, sample: WebrtcSample) {
     cache_video_keyframe(camera_name, WebrtcVideoCodec::H264, sample);
 }
 
+pub fn h264_startup_keyframe_fresh(camera_name: &str) -> bool {
+    startup_keyframe_fresh(camera_name, WebrtcVideoCodec::H264)
+}
+
 pub fn send_h264_sample_to_session(
     camera_name: &str,
     session_id: &str,
@@ -353,6 +357,10 @@ pub fn broadcast_h265_sample(camera_name: &str, sample: WebrtcSample) {
 
 pub fn cache_h265_keyframe(camera_name: &str, sample: WebrtcSample) {
     cache_video_keyframe(camera_name, WebrtcVideoCodec::H265, sample);
+}
+
+pub fn h265_startup_keyframe_fresh(camera_name: &str) -> bool {
+    startup_keyframe_fresh(camera_name, WebrtcVideoCodec::H265)
 }
 
 pub fn has_h264_sessions(camera_name: &str) -> bool {
@@ -466,6 +474,18 @@ fn cached_video_keyframe(camera_name: &str, codec: WebrtcVideoCodec) -> Option<W
     cache
         .get(&(camera_name.to_owned(), codec))
         .map(|entry| entry.sample.clone())
+}
+
+fn startup_keyframe_fresh(camera_name: &str, codec: WebrtcVideoCodec) -> bool {
+    let now_ms = unix_epoch_ms();
+    let mut cache = startup_keyframes_guard();
+    prune_expired_startup_keyframes(&mut cache, now_ms);
+
+    cache
+        .get(&(camera_name.to_owned(), codec))
+        .is_some_and(|entry| {
+            now_ms.saturating_sub(entry.updated_unix_ms) <= STARTUP_KEYFRAME_CACHE_TTL_MS / 2
+        })
 }
 
 fn seed_startup_keyframe(seed: &StartupKeyframeSender) {

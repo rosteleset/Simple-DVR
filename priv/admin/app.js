@@ -604,6 +604,7 @@
     eventArchiveMaxDuration: document.getElementById("stream-event-archive-max-duration"),
     eventArchiveMaxAge: document.getElementById("stream-event-archive-max-age"),
     disableAudio: document.getElementById("stream-disable-audio"),
+    webrtcFastStart: document.getElementById("stream-webrtc-fast-start"),
     timelapseEnabled: document.getElementById("stream-timelapse-enabled"),
     timelapsePanel: document.getElementById("stream-timelapse-panel"),
     timelapseFramesPerHour: document.getElementById("stream-timelapse-frames-per-hour"),
@@ -7040,6 +7041,9 @@
       els.eventArchiveMaxAge.value = stream && stream.eventArchiveMaxAge != null ? stream.eventArchiveMaxAge : "";
     }
     els.disableAudio.checked = stream ? Boolean(stream.disableAudio) : false;
+    if (els.webrtcFastStart) {
+      els.webrtcFastStart.checked = stream ? stream.webrtcFastStart === true : false;
+    }
     if (els.timelapseEnabled) {
       els.timelapseEnabled.checked = stream ? stream.timelapseEnabled === true : false;
     }
@@ -7127,6 +7131,7 @@
     setControlContainerHidden(els.audioCodec, multiBitrate);
     setControlContainerHidden(els.directArchiveVideoTimelineRepairMode, multiBitrate);
     setControlContainerHidden(els.disableAudio, multiBitrate);
+    setControlContainerHidden(els.webrtcFastStart, multiBitrate);
     setControlContainerHidden(els.archiveEnabled, multiBitrate);
     if (push) {
       els.source.placeholder = "";
@@ -7570,6 +7575,7 @@
       enabled: els.enabled.checked,
       archiveEnabled: els.archiveEnabled ? els.archiveEnabled.checked : true,
       disableAudio: els.disableAudio.checked,
+      webrtcFastStart: els.webrtcFastStart ? els.webrtcFastStart.checked : false,
       audioCodec: els.audioCodec ? els.audioCodec.value || null : null,
       directArchiveVideoTimelineRepairMode: els.directArchiveVideoTimelineRepairMode
         ? els.directArchiveVideoTimelineRepairMode.value || null
