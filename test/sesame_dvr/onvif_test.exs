@@ -313,7 +313,7 @@ defmodule SesameDvr.OnvifTest do
 
     assert :error = SesameDvr.Storage.HourIndex.load_summary(hour_path)
 
-    assert {:ok, %{deleted: true}} = EventStore.clear("dev-ranges")
+    assert {:ok, %{deleted: false}} = EventStore.clear("dev-ranges")
 
     assert [] =
              MotionEventRangeStore.ranges(camera_name, first_ms - 1, first_ms + 60_000,
@@ -535,9 +535,9 @@ defmodule SesameDvr.OnvifTest do
     assert timeline_event["unixMs"] == 1_777_729_150_000
   end
 
-  test "throttles ONVIF event retention trimming outside append hot path" do
+  test "stores live ONVIF events without writing legacy jsonl" do
     dir =
-      Path.join(System.tmp_dir!(), "sms_onvif_events_trim_#{System.unique_integer([:positive])}")
+      Path.join(System.tmp_dir!(), "sms_onvif_events_live_#{System.unique_integer([:positive])}")
 
     old_state = :sys.get_state(EventStore)
     device_id = "dev_trim"
@@ -548,37 +548,22 @@ defmodule SesameDvr.OnvifTest do
       File.rm_rf(dir)
     end)
 
-    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir, trim_next_at: %{}} end)
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
 
     assert :ok =
              EventStore.append(
                device_id,
-               %{topic: "motion", eventTime: "2020-01-01T00:00:00Z", motion: false},
+               %{topic: "motion", eventTime: "2026-05-02T12:00:00Z", motion: false},
                7
              )
 
-    assert %{total: 1} = EventStore.list(device_id, %{"limit" => "10"})
+    refute File.exists?(path)
 
-    :sys.replace_state(EventStore, fn state ->
-      Map.put(state, :trim_next_at, %{path => System.monotonic_time(:millisecond) - 1})
-    end)
-
-    assert :ok =
-             EventStore.append(
-               device_id,
-               %{
-                 topic: "motion",
-                 eventTime: DateTime.utc_now() |> DateTime.to_iso8601(),
-                 motion: true
-               },
-               7
-             )
-
-    assert %{total: 1, events: [%{"motion" => true}]} =
+    assert %{total: 1, events: [%{"motion" => false}]} =
              EventStore.list(device_id, %{"limit" => "10"})
   end
 
-  test "stores ONVIF events without preparing the event directory on every append" do
+  test "stores ONVIF events without preparing the legacy event directory" do
     dir =
       Path.join(System.tmp_dir!(), "sms_onvif_events_dir_#{System.unique_integer([:positive])}")
 
@@ -589,9 +574,7 @@ defmodule SesameDvr.OnvifTest do
       File.rm_rf(dir)
     end)
 
-    :sys.replace_state(EventStore, fn _old_state ->
-      %{dir: dir, event_dirs_ready: MapSet.new(), trim_next_at: %{}, recent_ids: %{}}
-    end)
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
 
     assert :ok =
              EventStore.append(
@@ -600,7 +583,7 @@ defmodule SesameDvr.OnvifTest do
                0
              )
 
-    assert :sys.get_state(EventStore).event_dirs_ready |> MapSet.member?(dir)
+    refute File.exists?(dir)
 
     assert {:ok, _removed} = File.rm_rf(dir)
 
@@ -629,7 +612,7 @@ defmodule SesameDvr.OnvifTest do
       File.rm_rf(dir)
     end)
 
-    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir, trim_next_at: %{}} end)
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
 
     for {time, motion} <- [
           {"2026-05-01T17:59:50Z", false},
@@ -677,7 +660,7 @@ defmodule SesameDvr.OnvifTest do
       File.rm_rf(dir)
     end)
 
-    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir, trim_next_at: %{}} end)
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
 
     assert :ok =
              EventStore.append(
@@ -717,7 +700,7 @@ defmodule SesameDvr.OnvifTest do
       File.rm_rf(dir)
     end)
 
-    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir, trim_next_at: %{}} end)
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
 
     expected_unix_ms = DateTime.to_unix(~U[2026-05-04 10:12:47Z], :millisecond)
 
@@ -759,7 +742,7 @@ defmodule SesameDvr.OnvifTest do
       File.rm_rf(dir)
     end)
 
-    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir, trim_next_at: %{}} end)
+    :sys.replace_state(EventStore, fn _old_state -> %{dir: dir} end)
 
     expected_unix_ms = DateTime.to_unix(~U[2026-05-04 12:07:08Z], :millisecond)
 

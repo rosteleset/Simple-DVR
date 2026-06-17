@@ -51,7 +51,7 @@ defmodule SesameDvr.Web.AgentControllerTest do
         state
         | dir: event_dir,
           motion_dir: motion_ranges_dir,
-          trim_next_at: %{},
+          runtime_events: %{},
           motion_started_at: %{}
       }
     end)

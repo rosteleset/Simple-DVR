@@ -7,7 +7,6 @@ defmodule SesameDvr.Onvif.EventStore do
 
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
-  alias SesameDvr.DiskIoScheduler
   alias SesameDvr.EdgeAgents
   alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Retention.DeleteQueue
@@ -18,8 +17,8 @@ defmodule SesameDvr.Onvif.EventStore do
   @max_timeline_events 10_000
   @default_timeline_window_ms 6 * 60 * 60 * 1_000
   @event_time_skew_ms 120_000
-  @trim_interval_ms 60 * 60_000
   @recent_id_limit 5_000
+  @runtime_event_limit 2_000
   @motion_rebuild_batch_lines 5_000
 
   def start_link(opts) do
@@ -40,10 +39,11 @@ defmodule SesameDvr.Onvif.EventStore do
   end
 
   def list(device_id, params \\ %{}) when is_binary(device_id) do
-    with {:ok, dir} <- event_dir() do
+    with {:ok, dir} <- event_dir(),
+         {:ok, runtime_events} <- runtime_events(device_id) do
       dir
       |> event_path(device_id)
-      |> list_file(device_id, params)
+      |> list_file(device_id, params, runtime_events)
     else
       _error -> empty_response(device_id)
     end
@@ -59,6 +59,12 @@ defmodule SesameDvr.Onvif.EventStore do
 
   defp event_motion_dir do
     {:ok, GenServer.call(__MODULE__, :motion_dir, 5_000)}
+  catch
+    :exit, _reason -> {:error, :unavailable}
+  end
+
+  defp runtime_events(device_id) do
+    {:ok, GenServer.call(__MODULE__, {:runtime_events, device_id}, 5_000)}
   catch
     :exit, _reason -> {:error, :unavailable}
   end
@@ -110,28 +116,25 @@ defmodule SesameDvr.Onvif.EventStore do
            :motion_dir,
            Path.join(Path.dirname(SesameDvr.onvif_events_dir()), "motion-event-ranges")
          ),
-       event_dirs_ready: MapSet.new(),
-       trim_next_at: %{},
        recent_ids: %{},
+       runtime_events: %{},
        motion_started_at: %{},
        motion_range_rebuild_job: nil
      }}
   end
 
   @impl true
-  def handle_call({:append, device_id, event, retention_days, unique?}, _from, state) do
+  def handle_call({:append, device_id, event, _retention_days, unique?}, _from, state) do
     event = normalize_event(device_id, event)
-    path = event_path(state.dir, device_id)
     event_id = event["id"]
 
-    with false <- unique? and recent_event?(state, device_id, event_id),
-         {:ok, state} <- append_event_line(path, Jason.encode!(event) <> "\n", state) do
+    with false <- unique? and recent_event?(state, device_id, event_id) do
       {state, event_range} = materialize_motion_event_range(state, device_id, event)
       persist_motion_event_range(state, device_id, event_range)
 
       state =
         state
-        |> maybe_trim_file(path, retention_days)
+        |> remember_runtime_event(device_id, event)
         |> remember_event_id(device_id, event_id, unique?)
 
       {:reply, :ok, state}
@@ -153,6 +156,16 @@ defmodule SesameDvr.Onvif.EventStore do
   @impl true
   def handle_call(:motion_dir, _from, state) do
     {:reply, motion_range_dir(state), state}
+  end
+
+  @impl true
+  def handle_call({:runtime_events, device_id}, _from, state) do
+    events =
+      state
+      |> Map.get(:runtime_events, %{})
+      |> Map.get(device_id, [])
+
+    {:reply, events, state}
   end
 
   @impl true
@@ -210,7 +223,7 @@ defmodule SesameDvr.Onvif.EventStore do
           {:error, reason}
       end
 
-    state = update_trim_next_at(state, &Map.delete(&1, path))
+    state = forget_runtime_events(state, device_id)
 
     {:reply, result, state}
   end
@@ -231,56 +244,6 @@ defmodule SesameDvr.Onvif.EventStore do
       _other ->
         {:noreply, state}
     end
-  end
-
-  defp append_event_line(path, line, state) do
-    dir = Path.dirname(path)
-
-    # ONVIF motion/event streams can append frequently. Calling mkdir_p for
-    # every event is needless metadata I/O once the jsonl directory exists, so
-    # the GenServer remembers directories it has already prepared and only
-    # retries mkdir_p if the directory disappears under us.
-    with {:ok, state} <- ensure_event_dir(state, dir) do
-      write_event_line(path, line, state, dir)
-    end
-  end
-
-  defp write_event_line(path, line, state, dir) do
-    opts = event_io_opts(path)
-
-    case RawFileIO.append(path, line, opts) do
-      :ok ->
-        {:ok, remember_event_dir(state, dir)}
-
-      {:error, :enoent} ->
-        with :ok <- RawFileIO.mkdir_p(dir, opts),
-             :ok <- RawFileIO.append(path, line, opts) do
-          {:ok, remember_event_dir(state, dir)}
-        end
-
-      {:error, _reason} = error ->
-        error
-    end
-  end
-
-  defp ensure_event_dir(state, dir) do
-    if event_dir_ready?(state, dir) do
-      {:ok, state}
-    else
-      with :ok <- RawFileIO.mkdir_p(dir, event_io_opts(dir)) do
-        {:ok, remember_event_dir(state, dir)}
-      end
-    end
-  end
-
-  defp event_dir_ready?(state, dir) do
-    state
-    |> Map.get(:event_dirs_ready, MapSet.new())
-    |> MapSet.member?(dir)
-  end
-
-  defp remember_event_dir(state, dir) do
-    Map.update(state, :event_dirs_ready, MapSet.new([dir]), &MapSet.put(&1, dir))
   end
 
   defp recent_event?(_state, _device_id, event_id) when not is_binary(event_id), do: false
@@ -322,6 +285,32 @@ defmodule SesameDvr.Onvif.EventStore do
       end
 
     Map.put(state, :recent_ids, Map.put(recent_ids, device_id, cache))
+  end
+
+  defp remember_runtime_event(state, device_id, event) do
+    runtime_events = Map.get(state, :runtime_events, %{})
+
+    events =
+      runtime_events
+      |> Map.get(device_id, [])
+      |> Kernel.++([event])
+      |> trim_runtime_events()
+
+    Map.put(state, :runtime_events, Map.put(runtime_events, device_id, events))
+  end
+
+  defp forget_runtime_events(state, device_id) do
+    Map.update(state, :runtime_events, %{}, &Map.delete(&1, device_id))
+  end
+
+  defp trim_runtime_events(events) do
+    overflow = length(events) - @runtime_event_limit
+
+    if overflow > 0 do
+      Enum.drop(events, overflow)
+    else
+      events
+    end
   end
 
   defp materialize_motion_event_range(state, device_id, event) do
@@ -1077,14 +1066,14 @@ defmodule SesameDvr.Onvif.EventStore do
     end
   end
 
-  defp list_file(path, device_id, params) do
+  defp list_file(path, device_id, params, runtime_events) do
     query = list_query(params)
 
     {total, timeline_events} =
       if query.events? do
-        scan_file(path, query)
+        scan_file(path, runtime_events, query)
       else
-        {0, collect_timeline(path, query)}
+        {0, collect_timeline(path, runtime_events, query)}
       end
 
     total_pages = max(1, ceil(total / query.page_size))
@@ -1092,7 +1081,7 @@ defmodule SesameDvr.Onvif.EventStore do
 
     events =
       if query.events? do
-        collect_page(path, query, total, page)
+        collect_page(path, runtime_events, query, total, page)
       else
         []
       end
@@ -1148,31 +1137,40 @@ defmodule SesameDvr.Onvif.EventStore do
     }
   end
 
-  defp scan_file(path, query) do
-    reduce_file(path, {0, empty_timeline_acc(query)}, fn event, {total, timeline_acc} ->
-      unix_ms = event_unix_ms(event)
+  defp scan_file(path, runtime_events, query) do
+    {total, timeline_acc} =
+      path
+      |> reduce_file({0, empty_timeline_acc(query)}, &scan_event(&1, &2, query))
+      |> reduce_runtime_events(runtime_events, &scan_event(&1, &2, query))
 
-      total =
-        if list_event?(event, unix_ms, query) do
-          total + 1
-        else
-          total
-        end
-
-      {total, append_timeline_event(timeline_acc, event, unix_ms, query)}
-    end)
-    |> then(fn {total, timeline_acc} -> {total, timeline_acc_to_list(timeline_acc)} end)
+    {total, timeline_acc_to_list(timeline_acc)}
   end
 
-  defp collect_timeline(path, query) do
+  defp scan_event(event, {total, timeline_acc}, query) do
+    unix_ms = event_unix_ms(event)
+
+    total =
+      if list_event?(event, unix_ms, query) do
+        total + 1
+      else
+        total
+      end
+
+    {total, append_timeline_event(timeline_acc, event, unix_ms, query)}
+  end
+
+  defp collect_timeline(path, runtime_events, query) do
     path
     |> reduce_file(empty_timeline_acc(query), fn event, timeline_acc ->
+      append_timeline_event(timeline_acc, event, event_unix_ms(event), query)
+    end)
+    |> reduce_runtime_events(runtime_events, fn event, timeline_acc ->
       append_timeline_event(timeline_acc, event, event_unix_ms(event), query)
     end)
     |> timeline_acc_to_list()
   end
 
-  defp collect_page(path, query, total, page) do
+  defp collect_page(path, runtime_events, query, total, page) do
     offset = (page - 1) * query.page_size
     first_index = max(total - offset - query.page_size, 0)
     last_index = total - offset - 1
@@ -1181,25 +1179,36 @@ defmodule SesameDvr.Onvif.EventStore do
       []
     else
       {_index, events} =
-        reduce_file(path, {0, []}, fn event, {index, events} ->
-          unix_ms = event_unix_ms(event)
-
-          if list_event?(event, unix_ms, query) do
-            events =
-              if index >= first_index and index <= last_index do
-                [put_effective_unix_ms(event, unix_ms) | events]
-              else
-                events
-              end
-
-            {index + 1, events}
-          else
-            {index, events}
-          end
-        end)
+        path
+        |> reduce_file({0, []}, &collect_page_event(&1, &2, query, first_index, last_index))
+        |> reduce_runtime_events(
+          runtime_events,
+          &collect_page_event(&1, &2, query, first_index, last_index)
+        )
 
       events
     end
+  end
+
+  defp collect_page_event(event, {index, events}, query, first_index, last_index) do
+    unix_ms = event_unix_ms(event)
+
+    if list_event?(event, unix_ms, query) do
+      events =
+        if index >= first_index and index <= last_index do
+          [put_effective_unix_ms(event, unix_ms) | events]
+        else
+          events
+        end
+
+      {index + 1, events}
+    else
+      {index, events}
+    end
+  end
+
+  defp reduce_runtime_events(acc, runtime_events, fun) when is_function(fun, 2) do
+    Enum.reduce(runtime_events, acc, fun)
   end
 
   defp reduce_file(path, acc, fun) do
@@ -1331,92 +1340,6 @@ defmodule SesameDvr.Onvif.EventStore do
     end
   end
 
-  defp maybe_trim_file(state, path, retention_days) do
-    case retention_cutoff_ms(retention_days) do
-      nil ->
-        state
-
-      cutoff_ms ->
-        now_ms = System.monotonic_time(:millisecond)
-        trim_next_at = Map.get(state, :trim_next_at, %{})
-
-        case Map.get(trim_next_at, path) do
-          nil ->
-            schedule_trim(state, path, now_ms + stable_trim_jitter_ms(path))
-
-          next_at when now_ms < next_at ->
-            state
-
-          _due ->
-            trim_file(path, cutoff_ms)
-            schedule_trim(state, path, now_ms + @trim_interval_ms)
-        end
-    end
-  end
-
-  defp schedule_trim(state, path, next_at) do
-    update_trim_next_at(state, &Map.put(&1, path, next_at))
-  end
-
-  defp update_trim_next_at(state, fun) when is_function(fun, 1) do
-    Map.put(state, :trim_next_at, fun.(Map.get(state, :trim_next_at, %{})))
-  end
-
-  defp stable_trim_jitter_ms(path) do
-    :erlang.phash2(path, @trim_interval_ms)
-  end
-
-  defp trim_file(path, cutoff_ms) do
-    DiskIoScheduler.run(
-      :onvif_event_log,
-      {:path, Path.expand(path)},
-      fn -> do_trim_file(path, cutoff_ms) end,
-      native_gateway: :raw,
-      metrics: fn
-        :ok -> %{files: 1, ops: 1}
-        _result -> %{}
-      end
-    )
-  rescue
-    error ->
-      Logger.warning("Failed to trim ONVIF events file #{path}: #{Exception.message(error)}")
-      :ok
-  end
-
-  defp do_trim_file(path, cutoff_ms) do
-    tmp_path = "#{path}.tmp"
-
-    File.open!(tmp_path, [:write], fn io ->
-      path
-      |> File.stream!([], :line)
-      |> Enum.each(fn line ->
-        case decode_line(line) do
-          [event] ->
-            if event_unix_ms(event) >= cutoff_ms do
-              IO.write(io, Jason.encode!(event))
-              IO.write(io, "\n")
-            end
-
-          [] ->
-            :ok
-        end
-      end)
-    end)
-
-    File.rename!(tmp_path, path)
-  end
-
-  defp retention_cutoff_ms(nil),
-    do: retention_cutoff_ms(SesameDvr.onvif_event_retention_days())
-
-  defp retention_cutoff_ms(days) when is_number(days) and days > 0 do
-    DateTime.utc_now()
-    |> DateTime.to_unix(:millisecond)
-    |> Kernel.-(trunc(days * 86_400_000))
-  end
-
-  defp retention_cutoff_ms(_days), do: nil
-
   defp event_path(dir, device_id) do
     Path.join(dir, "#{safe_device_id(device_id)}.jsonl")
   end
@@ -1432,7 +1355,14 @@ defmodule SesameDvr.Onvif.EventStore do
   end
 
   defp event_io_opts(path) do
-    [io_lane: :onvif_event_log, io_volume: {:path, Path.expand(path)}]
+    expanded_path = Path.expand(path)
+
+    io_volume =
+      if Path.extname(expanded_path) == ".jsonl",
+        do: Path.dirname(expanded_path),
+        else: expanded_path
+
+    [io_lane: :onvif_event_log, io_volume: {:path, io_volume}]
   end
 
   defp normalize_limit(nil), do: @default_limit

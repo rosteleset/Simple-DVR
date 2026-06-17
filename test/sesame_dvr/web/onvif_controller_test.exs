@@ -484,7 +484,7 @@ defmodule SesameDvr.Web.OnvifControllerTest do
 
     assert %{
              "deviceId" => "dev1",
-             "deleted" => true,
+             "deleted" => false,
              "total" => 0,
              "events" => [],
              "status" => %{"state" => "stopped", "running" => false}
