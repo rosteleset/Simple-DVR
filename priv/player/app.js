@@ -1453,7 +1453,7 @@
       const cached = timelineRangeCacheGet(key);
       if (cached) {
         if (apply) applyCachedTimelineRanges(cached);
-        return;
+        return cached;
       }
     }
 
@@ -1671,7 +1671,7 @@
     const to = Math.min(max, Math.ceil(target + span));
     if (to <= from) return;
 
-    return loadTimelineRanges(`${from}:${to}:0`, { force: true, apply: false });
+    return loadTimelineRanges(`${from}:${to}:0`, { apply: false });
   }
 
   async function ensureArchiveRangesForUnix(unix) {
@@ -2015,6 +2015,16 @@
     pruneMotionCache();
   }
 
+  function motionCacheDeleteOverlapping(view) {
+    const normalizedView = normalizeMotionView(view);
+    if (!normalizedView) return;
+
+    for (const [key, entry] of state.motionCache.entries()) {
+      if (entry.to <= normalizedView.from || entry.from >= normalizedView.to) continue;
+      state.motionCache.delete(key);
+    }
+  }
+
   function touchMotionCacheEntry(key) {
     const entry = state.motionCache.get(key);
     if (!entry) return;
@@ -2083,9 +2093,30 @@
 
   function invalidateMotionIntervals() {
     if (timelapsePlaybackActive()) return;
-    // Playback jump windows are refreshed on demand; periodic timeline refresh should not drop them.
+    const key = motionViewKey();
+    if (!key) return;
+    if (!forceMotionRefreshForKey(key)) return;
+
+    const view = parseMotionViewKey(key);
+    if (view) motionCacheDeleteOverlapping(view);
+
     state.motionLoadedKey = null;
     ensureMotionIntervalsForView();
+  }
+
+  function forceMotionRefreshForKey(key) {
+    return state.mode === "live" || state.liveFollow || motionViewContainsArchiveHead(key);
+  }
+
+  function motionViewContainsArchiveHead(key) {
+    const view = parseMotionViewKey(key);
+    if (!view) return false;
+
+    const head = archiveHeadUnix();
+    if (!Number.isFinite(head)) return false;
+
+    const tolerance = Math.max(2, Math.min(60, Math.ceil(Number(view.bucket || 0) || 0)));
+    return head >= view.from - tolerance && head <= view.to + tolerance;
   }
 
   function resetMotionPlaybackWindows(options = {}) {

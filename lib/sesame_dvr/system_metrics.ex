@@ -409,7 +409,11 @@ defmodule SesameDvr.SystemMetrics do
       motionTimeline:
         Map.get(retention, :motionTimelineCache) ||
           Map.get(retention, "motionTimelineCache") ||
-          MotionTimelineCache.stats(@retention_queue_snapshot_timeout_ms)
+          MotionTimelineCache.stats(@retention_queue_snapshot_timeout_ms),
+      timelineDirect:
+        Map.get(retention, :timelineDirectCache) ||
+          Map.get(retention, "timelineDirectCache") ||
+          SesameDvr.Web.StatusController.timeline_direct_cache_stats()
     }
     |> json_safe()
   rescue
@@ -1080,6 +1084,10 @@ defmodule SesameDvr.SystemMetrics do
     |> Map.put(
       :motionTimelineCache,
       MotionTimelineCache.stats(@retention_queue_snapshot_timeout_ms)
+    )
+    |> Map.put(
+      :timelineDirectCache,
+      SesameDvr.Web.StatusController.timeline_direct_cache_stats()
     )
     |> json_safe()
   rescue

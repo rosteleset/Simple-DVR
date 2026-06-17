@@ -26,6 +26,8 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.LicenseLease
   alias SesameDvr.Names
   alias SesameDvr.Onvif.EventStore
+  alias SesameDvr.Onvif.MotionEventRangeStore
+  alias SesameDvr.Onvif.MotionTimelineCache
   alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.InternalPlaybackToken
@@ -81,6 +83,7 @@ defmodule SesameDvr.Web.RouterTest do
     HLSSessionStore.clear()
     RecordingStatusCache.clear()
     TimelapseSegmentsCache.clear()
+    MotionTimelineCache.clear()
 
     segments_root = Config.segments_root(config)
     previews_root = Config.previews_root(config)
@@ -108,6 +111,7 @@ defmodule SesameDvr.Web.RouterTest do
       FFprobeStore.clear(camera.name)
       RecordingStatusCache.clear()
       TimelapseSegmentsCache.clear()
+      MotionTimelineCache.clear()
       if Process.alive?(pid), do: GenServer.stop(pid)
       File.rm_rf!(dvr_root)
     end)
@@ -3019,8 +3023,11 @@ defmodule SesameDvr.Web.RouterTest do
     camera_name: camera_name,
     segments_root: segments_root
   } do
-    dir = Path.join(System.tmp_dir!(), "sms_router_events_#{System.unique_integer([:positive])}")
+    root = Path.join(System.tmp_dir!(), "sms_router_events_#{System.unique_integer([:positive])}")
+    dir = Path.join(root, "events")
+    motion_dir = Path.join(root, "motion-event-ranges")
     old_event_state = :sys.get_state(EventStore)
+    old_motion_ranges_dir = Application.fetch_env(:sesame_dvr, :motion_event_ranges_dir)
     third_unix = @first_unix + 32
     {:ok, third_relative} = StorageLayout.archive_fmp4_relative_for_unix(third_unix)
     third_hls_relative = String.trim_trailing(third_relative, ".fmp4") <> ".mp4"
@@ -3034,10 +3041,16 @@ defmodule SesameDvr.Web.RouterTest do
 
     on_exit(fn ->
       :sys.replace_state(EventStore, fn _state -> old_event_state end)
-      File.rm_rf(dir)
+      restore_app_env(:motion_event_ranges_dir, old_motion_ranges_dir)
+      MotionTimelineCache.clear()
+      MotionEventRangeStore.reset_metrics!()
+      File.rm_rf(root)
     end)
 
-    :sys.replace_state(EventStore, fn _state -> %{dir: dir} end)
+    Application.put_env(:sesame_dvr, :motion_event_ranges_dir, motion_dir)
+    MotionTimelineCache.clear()
+    MotionEventRangeStore.reset_metrics!()
+    :sys.replace_state(EventStore, fn _state -> %{dir: dir, motion_dir: motion_dir} end)
 
     :sys.replace_state(Store, fn config ->
       %{

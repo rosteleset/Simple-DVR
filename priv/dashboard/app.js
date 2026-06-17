@@ -2341,6 +2341,7 @@
     const recordingStatusCache = retention.recordingStatusCache || {};
     const timelapseSegmentsCache = retention.timelapseSegmentsCache || {};
     const motionTimelineCache = retention.motionTimelineCache || {};
+    const timelineDirectCache = retention.timelineDirectCache || {};
     const hourIndexHidx = snapshot.hourIndexHidx || {};
     const cameraIndexCidx = snapshot.cameraIndexCidx || {};
     const catalogCache = retention.catalogCache || {};
@@ -2350,7 +2351,8 @@
       catalogCache,
       recordingStatusCache,
       timelapseSegmentsCache,
-      motionTimelineCache
+      motionTimelineCache,
+      timelineDirectCache
     );
     const previousCaches = normalizedCacheStats(
       previousSnapshot || {},
@@ -2358,7 +2360,8 @@
       previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.catalogCache,
       previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.recordingStatusCache,
       previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.timelapseSegmentsCache,
-      previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.motionTimelineCache
+      previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.motionTimelineCache,
+      previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.timelineDirectCache
     );
     const writeQueue = snapshot.writeQueue || {};
     const partialRefresh = options.onlyKeys && options.onlyKeys.size > 0;
@@ -4244,7 +4247,8 @@
     catalogFallback,
     recordingFallback,
     timelapseSegmentsFallback,
-    motionTimelineFallback
+    motionTimelineFallback,
+    timelineDirectFallback
   ) {
     const caches = (snapshot && snapshot.caches) || {};
     return {
@@ -4254,7 +4258,8 @@
       segmentIndex: caches.segmentIndex || {},
       recordingStatus: caches.recordingStatus || recordingFallback || {},
       timelapseSegments: caches.timelapseSegments || timelapseSegmentsFallback || {},
-      motionTimeline: caches.motionTimeline || motionTimelineFallback || {}
+      motionTimeline: caches.motionTimeline || motionTimelineFallback || {},
+      timelineDirect: caches.timelineDirect || timelineDirectFallback || {}
     };
   }
 
@@ -4274,6 +4279,8 @@
     const previousTimelapseSegments = (previousCaches && previousCaches.timelapseSegments) || {};
     const motionTimeline = caches.motionTimeline || {};
     const previousMotionTimeline = (previousCaches && previousCaches.motionTimeline) || {};
+    const timelineDirect = caches.timelineDirect || {};
+    const previousTimelineDirect = (previousCaches && previousCaches.timelineDirect) || {};
     const hourIndexHidx = (snapshot && snapshot.hourIndexHidx) || {};
     const previousHourIndexHidx = (previousSnapshot && previousSnapshot.hourIndexHidx) || {};
     const cameraIndexCidx = (snapshot && snapshot.cameraIndexCidx) || {};
@@ -4428,6 +4435,24 @@
         )
       ],
       ["Motion timeline build", recordingStatusBuildText(motionTimeline)],
+      [
+        "Timeline direct cache",
+        cacheStatsText(
+          {
+            ...timelineDirect,
+            entries: timelineDirect.cacheEntries,
+            hits: numberOrNull(timelineDirect.hits) || 0
+          },
+          {
+            ...previousTimelineDirect,
+            entries: previousTimelineDirect.cacheEntries,
+            hits: numberOrNull(previousTimelineDirect.hits) || 0
+          },
+          snapshot,
+          previousSnapshot
+        )
+      ],
+      ["Timeline direct build", recordingStatusBuildText(timelineDirect)],
       ["Catalog load", retentionCatalogCacheLoadText(catalog)],
       ["Catalog prune", retentionCatalogCachePruneText(catalog)]
     ];
