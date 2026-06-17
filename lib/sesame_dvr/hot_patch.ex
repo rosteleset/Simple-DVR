@@ -23,7 +23,20 @@ defmodule SesameDvr.HotPatch do
     SesameDvr.Retention.Cleaner,
     SesameDvr.Failover.BackupCleanup,
     SesameDvr.Storage.CameraIndexMaterializer,
-    SesameDvr.Storage.VolumeIndexMaterializer
+    SesameDvr.Storage.VolumeIndexMaterializer,
+    SesameDvr.Onvif.EventStore,
+    SesameDvr.Onvif.MotionEventRangeStore,
+    SesameDvr.IngestProfiler,
+    SesameDvr.BeamProfiler,
+    SesameDvr.SystemMetrics,
+    SesameDvr.SystemMetricsHistory,
+    SesameDvr.DiskFlowMetrics,
+    SesameDvr.Storage.RawFileIO,
+    SesameDvr.Storage.CameraIndexCache,
+    SesameDvr.Storage.VolumeIndexCache,
+    SesameDvr.Storage.HourIndexCache,
+    SesameDvr.Storage.RecordingStatusCache,
+    SesameDvr.Storage.TimelapseSegmentsCache
   ]
 
   @deny_modules [
