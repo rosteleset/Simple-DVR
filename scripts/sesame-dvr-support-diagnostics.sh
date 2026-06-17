@@ -261,6 +261,15 @@ collect_systemd() {
       run_capture "$BUNDLE_DIR/systemd/$safe.journal.txt" journalctl -u "$service" -n "$JOURNAL_LINES" --no-pager
     fi
   done
+
+  if command -v coredumpctl >/dev/null 2>&1; then
+    run_capture "$BUNDLE_DIR/systemd/coredump-list.txt" coredumpctl list --no-pager
+    run_capture "$BUNDLE_DIR/systemd/coredump-info.txt" coredumpctl info --no-pager
+  fi
+
+  if [[ -d /var/lib/systemd/coredump ]]; then
+    run_capture "$BUNDLE_DIR/systemd/coredump-dir.txt" find /var/lib/systemd/coredump -maxdepth 1 -type f -printf '%TY-%Tm-%Td %TH:%TM %s %p\n'
+  fi
 }
 
 collect_api() {
@@ -282,6 +291,9 @@ collect_state_metadata() {
   copy_if_safe "$STATE_DIR/anchors/current.json" "$BUNDLE_DIR/state/anchors-current.json"
   copy_if_safe "$STATE_DIR/update/status.json" "$BUNDLE_DIR/state/update-status.json"
   copy_if_safe "$STATE_DIR/update/plan.json" "$BUNDLE_DIR/state/update-plan.json"
+  if [[ -d "$STATE_DIR/crash" ]]; then
+    run_capture "$BUNDLE_DIR/state/crash-files.txt" find "$STATE_DIR/crash" -maxdepth 1 -type f -printf '%TY-%Tm-%Td %TH:%TM %s %p\n'
+  fi
   collect_anchor_file_summary
   if [[ -f "$STATE_DIR/update/update.log" ]]; then
     tail -n "$JOURNAL_LINES" "$STATE_DIR/update/update.log" | redact_stream > "$BUNDLE_DIR/state/update-log-tail.txt" || true

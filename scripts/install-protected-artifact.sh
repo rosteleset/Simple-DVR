@@ -1598,11 +1598,15 @@ systemd_unit_needs_repair() {
     "Environment=SESAME_DVR_LICENSE_PATH=$STATE_DIR/license.json"
     "Environment=SESAME_DVR_UPDATE_UNIT=$UPDATE_SERVICE.service"
     "Environment=SESAME_DVR_ROLLBACK_UNIT=$ROLLBACK_SERVICE.service"
+    "Environment=ERL_CRASH_DUMP=$STATE_DIR/crash/erl_crash.dump"
+    "Environment=ERL_CRASH_DUMP_SECONDS=30"
+    "Environment=RUST_BACKTRACE=1"
     "Environment=MALLOC_ARENA_MAX=64"
     "EnvironmentFile=-$ENV_FILE"
     "ExecStart=$(runtime_install_dir)/bin/sesame_dvr start"
     "ExecStop=$(runtime_install_dir)/bin/sesame_dvr stop"
     "LimitNOFILE=65535"
+    "LimitCORE=infinity"
   )
 
   if [[ "$service" == "$ONVIF_SERVICE" ]]; then
@@ -3181,6 +3185,7 @@ PY
 
 install_state_files() {
   install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$STATE_DIR"
+  install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$STATE_DIR/crash"
   install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0755 "$DVR_ROOT" "$DVR_ROOT/segments"
   write_default_config_if_missing
   install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$WORK_LICENSE" "$STATE_DIR/license.json"
@@ -3266,8 +3271,10 @@ Environment=SESAME_DVR_UPDATE_UNIT=$UPDATE_SERVICE.service
 Environment=SESAME_DVR_ROLLBACK_UNIT=$ROLLBACK_SERVICE.service
 Environment=SESAME_DVR_UPDATE_STATUS_PATH=$STATE_DIR/update/status.json
 Environment=SESAME_DVR_UPDATE_LOG_PATH=$STATE_DIR/update/update.log
-Environment=ERL_CRASH_DUMP=/dev/null
+Environment=ERL_CRASH_DUMP=$STATE_DIR/crash/erl_crash.dump
+Environment=ERL_CRASH_DUMP_SECONDS=30
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
+Environment=RUST_BACKTRACE=1
 Environment=MALLOC_ARENA_MAX=64
 EnvironmentFile=-$ENV_FILE
 ExecStart=$runtime_dir/bin/sesame_dvr start
@@ -3278,6 +3285,7 @@ TimeoutStopSec=30
 KillSignal=SIGTERM
 SuccessExitStatus=143
 LimitNOFILE=65535
+LimitCORE=infinity
 
 [Install]
 WantedBy=multi-user.target
@@ -3752,6 +3760,27 @@ CONF
   chmod 0644 "$conf_path"
 }
 
+install_coredump_policy() {
+  local conf_dir="/etc/systemd/coredump.conf.d"
+  local conf_path="$conf_dir/50-sesame-dvr.conf"
+
+  systemd_available || return 0
+
+  install -d -m 0755 "$conf_dir"
+  cat > "$conf_path" <<'CONF'
+# Keep native/BEAM abort diagnostics available without allowing unbounded
+# coredump growth on DVR hosts.
+[Coredump]
+Storage=external
+Compress=yes
+ProcessSizeMax=8G
+ExternalSizeMax=8G
+MaxUse=16G
+KeepFree=10G
+CONF
+  chmod 0644 "$conf_path"
+}
+
 maybe_write_systemd_units() {
   if [[ "$SKIP_START" == "1" || "$WRITE_UNITS" == "no" ]]; then
     return 0
@@ -3809,6 +3838,7 @@ maybe_write_systemd_units() {
   fi
 
   write_update_launcher
+  install_coredump_policy
   systemctl daemon-reload
 }
 

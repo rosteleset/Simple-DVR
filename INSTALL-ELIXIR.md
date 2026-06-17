@@ -487,12 +487,15 @@ StateDirectory=sesame-dvr
 StateDirectoryMode=0750
 Environment=PORT=3000
 Environment=SESAME_DVR_CONFIG_PATH=/opt/sesame-dvr/config.json
-Environment=ERL_CRASH_DUMP=/dev/null
+Environment=ERL_CRASH_DUMP=/var/lib/sesame-dvr/crash/erl_crash.dump
+Environment=ERL_CRASH_DUMP_SECONDS=30
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
+Environment=RUST_BACKTRACE=1
 ExecStart=/opt/sesame-dvr/_build/prod/rel/sesame_dvr/bin/sesame_dvr start
 ExecStop=/opt/sesame-dvr/_build/prod/rel/sesame_dvr/bin/sesame_dvr stop
 Restart=always
 RestartSec=3
+LimitCORE=infinity
 
 [Install]
 WantedBy=multi-user.target
@@ -500,7 +503,7 @@ WantedBy=multi-user.target
 
 The quoted `ERL_AFLAGS` line is required for production deployments, especially hosts with hundreds of streams. It disables BEAM scheduler busy-wait for normal, dirty CPU, and dirty IO schedulers. Without it, an otherwise idle `beam.smp` process can keep burning CPU simply because the VM is spinning scheduler threads. On `video-server.freedom1.ru`, this lowered empty-service `beam.smp` CPU from roughly `13.4%` to `2.5-2.9%` of one core on a 20-second `/proc` sample.
 
-Production units should also set `ERL_CRASH_DUMP=/dev/null` by default. BEAM crash dumps can include process state, environment, config values, and license/runtime data; only override this to a private, short-lived diagnostic path when support explicitly needs it.
+Production units should keep crash diagnostics in a private service-owned path, for example `ERL_CRASH_DUMP=/var/lib/sesame-dvr/crash/erl_crash.dump` with `ERL_CRASH_DUMP_SECONDS=30`. BEAM crash dumps can include process state, environment, config values, and license/runtime data, so keep the crash directory mode `0750` and review dumps before sharing. Set `LimitCORE=infinity` if native/systemd coredumps are needed, and use a bounded `/etc/systemd/coredump.conf.d` policy on production hosts.
 
 `ffmpeg_nif` writes self-initializing `.fmp4` archive segments directly. The old HLS-fragment and BEAM `.fmp4` committer bridges through `/var/dvr/tmp/ingest` are no longer part of the runtime path.
 

@@ -874,11 +874,14 @@ Environment=SESAME_DVR_CONFIG_PATH=/var/lib/sesame-dvr/config.json
 Environment=SESAME_DVR_STATE_DIR=/var/lib/sesame-dvr
 Environment=SESAME_DVR_LICENSE_REQUIRED=true
 Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
-Environment=ERL_CRASH_DUMP=/dev/null
+Environment=ERL_CRASH_DUMP=/var/lib/sesame-dvr/crash/erl_crash.dump
+Environment=ERL_CRASH_DUMP_SECONDS=30
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
+Environment=RUST_BACKTRACE=1
 EnvironmentFile=-/var/lib/sesame-dvr/sesame-dvr.env
 ExecStart=/opt/sesame-dvr/current/bin/sesame_dvr start
 ExecStop=/opt/sesame-dvr/current/bin/sesame_dvr stop
+LimitCORE=infinity
 ```
 
 RBT-specific remote-management settings и site-specific tuning держать в

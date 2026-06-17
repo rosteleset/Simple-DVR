@@ -147,17 +147,30 @@ class BuildProtectedDebPackageTest(unittest.TestCase):
                 needrestart_conf = tar.extractfile(
                     "./etc/needrestart/conf.d/99-sesame-dvr-no-auto-restart.conf"
                 ).read().decode("utf-8")
+                coredump_conf = tar.extractfile(
+                    "./etc/systemd/coredump.conf.d/50-sesame-dvr.conf"
+                ).read().decode("utf-8")
+                tmpfiles_conf = tar.extractfile(
+                    "./usr/lib/tmpfiles.d/sesame-dvr.conf"
+                ).read().decode("utf-8")
             self.assertIn("./opt/sesame-dvr/bin/sesame_dvr", names)
             self.assertIn("./lib/systemd/system/sesame-dvr.service", names)
+            self.assertIn("Environment=ERL_CRASH_DUMP=/var/lib/sesame-dvr/crash/erl_crash.dump", service_unit)
+            self.assertIn("Environment=ERL_CRASH_DUMP_SECONDS=30", service_unit)
+            self.assertIn("Environment=RUST_BACKTRACE=1", service_unit)
             self.assertIn("Environment=MALLOC_ARENA_MAX=64", service_unit)
+            self.assertIn("LimitCORE=infinity", service_unit)
             self.assertIn("./usr/lib/tmpfiles.d/sesame-dvr.conf", names)
+            self.assertIn("d /var/lib/sesame-dvr/crash 0750 sesame-dvr sesame-dvr -", tmpfiles_conf)
             self.assertIn("./etc/default/sesame-dvr", names)
             self.assertIn("./etc/needrestart/conf.d/99-sesame-dvr-no-auto-restart.conf", names)
+            self.assertIn("./etc/systemd/coredump.conf.d/50-sesame-dvr.conf", names)
             self.assertIn("./usr/sbin/sesame-dvr-update", names)
             self.assertIn("./usr/sbin/sesame-dvr-storage", names)
             self.assertIn("./usr/sbin/sesame-dvr-offline-install", names)
             self.assertIn("controlled updater/drain path", needrestart_conf)
             self.assertIn("$nrconf{override_rc}{qr(^sesame-dvr\\.service$)} = 0;", needrestart_conf)
+            self.assertIn("MaxUse=16G", coredump_conf)
             self.assertIn('"activation": "license-server"', packaged_contract)
             self.assertNotIn("must-not-be-packaged", packaged_contract)
 

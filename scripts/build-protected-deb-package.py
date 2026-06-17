@@ -190,8 +190,10 @@ Environment=SESAME_DVR_UPDATE_UNIT=sesame-dvr-update.service
 Environment=SESAME_DVR_ROLLBACK_UNIT=sesame-dvr-rollback.service
 Environment=SESAME_DVR_UPDATE_STATUS_PATH={DEFAULT_STATE_DIR}/update/status.json
 Environment=SESAME_DVR_UPDATE_LOG_PATH={DEFAULT_STATE_DIR}/update/update.log
-Environment=ERL_CRASH_DUMP=/dev/null
+Environment=ERL_CRASH_DUMP={DEFAULT_STATE_DIR}/crash/erl_crash.dump
+Environment=ERL_CRASH_DUMP_SECONDS=30
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
+Environment=RUST_BACKTRACE=1
 Environment=MALLOC_ARENA_MAX=64
 EnvironmentFile=-/etc/default/sesame-dvr
 EnvironmentFile=-{DEFAULT_STATE_DIR}/sesame-dvr.env
@@ -203,6 +205,7 @@ TimeoutStopSec=30
 KillSignal=SIGTERM
 SuccessExitStatus=143
 LimitNOFILE=65535
+LimitCORE=infinity
 
 [Install]
 WantedBy=multi-user.target
@@ -375,6 +378,7 @@ SESAME_DVR_LICENSE_SERVER_URL={license_server_url}
 
 def tmpfiles_conf() -> str:
     return f"""d {DEFAULT_STATE_DIR} 0750 sesame-dvr sesame-dvr -
+d {DEFAULT_STATE_DIR}/crash 0750 sesame-dvr sesame-dvr -
 d {DEFAULT_STATE_DIR}/update 0750 sesame-dvr sesame-dvr -
 d /var/dvr 0755 sesame-dvr sesame-dvr -
 d {DEFAULT_TMP_DIR} 0750 sesame-dvr sesame-dvr -
@@ -387,6 +391,19 @@ def needrestart_conf() -> str:
 # but must not restart the DVR service behind the updater.
 $nrconf{override_rc}{qr(^sesame-dvr\\.service$)} = 0;
 $nrconf{override_rc}{qr(^sesame-dvr$)} = 0;
+"""
+
+
+def coredump_conf() -> str:
+    return """# Keep native/BEAM abort diagnostics available without allowing unbounded
+# coredump growth on DVR hosts.
+[Coredump]
+Storage=external
+Compress=yes
+ProcessSizeMax=8G
+ExternalSizeMax=8G
+MaxUse=16G
+KeepFree=10G
 """
 
 
@@ -580,6 +597,8 @@ def build_data_tar(
             "./etc/default",
             "./etc/needrestart",
             "./etc/needrestart/conf.d",
+            "./etc/systemd",
+            "./etc/systemd/coredump.conf.d",
             "./lib",
             "./lib/systemd",
             "./lib/systemd/system",
@@ -593,6 +612,7 @@ def build_data_tar(
             "./var",
             "./var/lib",
             f".{DEFAULT_STATE_DIR}",
+            f".{DEFAULT_STATE_DIR}/crash",
             f".{DEFAULT_STATE_DIR}/update",
             "./var/dvr",
             f".{DEFAULT_TMP_DIR}",
@@ -605,6 +625,7 @@ def build_data_tar(
         generated_files = {
             "./etc/default/sesame-dvr": default_env(args.license_server_url),
             "./etc/needrestart/conf.d/99-sesame-dvr-no-auto-restart.conf": needrestart_conf(),
+            "./etc/systemd/coredump.conf.d/50-sesame-dvr.conf": coredump_conf(),
             "./lib/systemd/system/sesame-dvr.service": service_unit("dvr", "Sesame DVR"),
             "./lib/systemd/system/sesame-dvr-onvif.service": service_unit("onvif", "Sesame DVR ONVIF runtime"),
             "./lib/systemd/system/sesame-dvr-update.service": update_service_unit(),

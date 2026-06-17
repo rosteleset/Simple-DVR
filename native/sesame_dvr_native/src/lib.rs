@@ -10,6 +10,7 @@ use rustler::types::binary::{Binary, OwnedBinary};
 use rustler::types::tuple;
 use rustler::{Atom, Encoder, Env, Error, LocalPid, NifResult, OwnedEnv, ResourceArc, Term};
 use sha2::{Digest, Sha256};
+use std::backtrace::Backtrace;
 use std::cmp::{Ordering as CmpOrdering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 use std::ffi::{CStr, CString};
@@ -20,6 +21,7 @@ use std::mem::ManuallyDrop;
 use std::os::fd::AsRawFd;
 #[cfg(unix)]
 use std::os::unix::fs::FileExt;
+use std::panic;
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
@@ -2761,6 +2763,19 @@ static FFMPEG_INIT: Lazy<Result<(), String>> = Lazy::new(|| {
     Ok(())
 });
 
+static NATIVE_PANIC_HOOK: Lazy<()> = Lazy::new(|| {
+    let previous = panic::take_hook();
+
+    panic::set_hook(Box::new(move |info| {
+        eprintln!("sesame_dvr_native panic: {info}");
+        eprintln!(
+            "sesame_dvr_native panic backtrace:\n{}",
+            Backtrace::force_capture()
+        );
+        previous(info);
+    }));
+});
+
 fn format_av_error(prefix: &str, code: libc::c_int) -> String {
     format!("{prefix}:{}", ffmpeg::Error::from(code))
 }
@@ -2791,6 +2806,7 @@ fn release_ingest_session() {
 }
 
 fn load(env: Env, _term: Term) -> bool {
+    Lazy::force(&NATIVE_PANIC_HOOK);
     let _ = rustler::resource!(IngestResource, env);
     let _ = rustler::resource!(NativeIoGatewayPermitResource, env);
     srt_router::register_resource(env);
