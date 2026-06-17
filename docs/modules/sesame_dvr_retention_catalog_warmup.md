@@ -5,6 +5,11 @@ Startup warmup catalog/hour cache перед массовым запуском �
 - Исходник: `lib/sesame_dvr/retention/catalog_warmup.ex`
 - Функций/клауза: 26
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Startup warmup catalog/hour cache перед массовым запуском потоков. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в retention/delete pipeline.

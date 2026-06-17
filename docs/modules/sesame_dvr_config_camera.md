@@ -56,3 +56,8 @@ retention/timelapse/event archive настройки, auth и failover.
 Для binary удаляет query/fragment, lower-case-ит путь и возвращает `true`, если
 source начинается с `jpeg://` или заканчивается на `.jpg`/`.jpeg`. Для
 не-binary возвращает `false`.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

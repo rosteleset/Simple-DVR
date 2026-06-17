@@ -5,6 +5,11 @@ Runtime license state, checks, protected feature gates.
 - Исходник: `lib/sesame_dvr/license_guard.ex`
 - Функций/клауза: 117
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Runtime license state, checks, protected feature gates. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в license/update/hot patch pipeline.

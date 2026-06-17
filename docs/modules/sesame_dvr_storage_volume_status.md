@@ -5,6 +5,11 @@
 - Исходник: `lib/sesame_dvr/storage/volume_status.ex`
 - Функций/клауза: 64
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Снимает mount/disk usage/status snapshot по configured volumes. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и её роль в storage pipeline.

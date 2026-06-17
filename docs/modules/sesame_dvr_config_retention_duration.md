@@ -69,3 +69,8 @@ float и переводит unit в days через `to_days/2`.
 
 Если float математически целый, возвращает integer через `trunc/1`; иначе
 оставляет исходное значение.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

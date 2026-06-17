@@ -17,3 +17,8 @@ Struct одной variant-записи внутри multi-bitrate stream.
 ## Публичные функции
 
 В модуле нет собственных public functions, кроме struct definition.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

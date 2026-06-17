@@ -5,6 +5,11 @@ Live playback для multi-bitrate streams.
 - Исходник: `lib/sesame_dvr/web/multi_bitrate_live_controller.ex`
 - Функций/клауза: 49
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Live playback для multi-bitrate streams. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в web/API/player pipeline.

@@ -1327,3 +1327,8 @@ resolution, frame rates, bitrate и sample rate.
 Параметры: `value`.
 
 Trim-ит binary и превращает пустую строку в `nil`; non-binary тоже `nil`.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

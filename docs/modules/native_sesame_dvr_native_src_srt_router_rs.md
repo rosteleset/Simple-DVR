@@ -4,6 +4,11 @@
 
 Native SRT router поднимает `srt-tokio` listener, принимает SRT stream id, сопоставляет его с route table, проксирует media payload в локальный TCP endpoint Push ingest и отправляет события/статистику в BEAM.
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Функции
 
 ### line 38: `RouterStats::new`

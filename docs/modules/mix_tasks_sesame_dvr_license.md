@@ -5,6 +5,11 @@ CLI генерация fingerprint, подпись и проверка license.
 - Исходник: `lib/mix/tasks/sesame_dvr.license.ex`
 - Функций/клауза: 22
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 CLI генерация fingerprint, подпись и проверка license. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в CLI/Mix task pipeline.

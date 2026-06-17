@@ -10,6 +10,11 @@ init signature, base decode time, fragment count и duration. Доступ к ф
 Результаты кэшируются в ETS по версии файла: путь, размер и mtime. Для duration
 ключ дополнительно учитывает init file, если он нужен для timescale.
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Функции
 
 ### `for_file`

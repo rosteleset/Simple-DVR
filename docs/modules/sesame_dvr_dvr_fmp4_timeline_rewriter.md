@@ -11,6 +11,11 @@ base decode time, нормализация подозрительно длинн
 Модуль используется playback proxy/export paths, где один и тот же fragment может
 нужно отдать с другой HLS timeline.
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Функции
 
 ### `rewrite_media_timeline`

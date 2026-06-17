@@ -5,6 +5,11 @@ ONVIF event parsing и pull message handling.
 - Исходник: `lib/sesame_dvr/onvif/events.ex`
 - Функций/клауза: 98
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 ONVIF event parsing и pull message handling. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в ONVIF/event pipeline.

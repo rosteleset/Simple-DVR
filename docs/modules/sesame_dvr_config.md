@@ -253,3 +253,8 @@ trimmed, username/path trimmed.
 
 Строит single-volume storage с volume id `"default"`, root `dvr_root`,
 write policy `%WritePolicy{type: "single", scope: "camera", volume_id: "default"}`.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

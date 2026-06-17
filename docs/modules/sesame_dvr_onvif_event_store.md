@@ -5,6 +5,11 @@ Bounded storage последних ONVIF events.
 - Исходник: `lib/sesame_dvr/onvif/event_store.ex`
 - Функций/клауза: 169
 
+## Актуальность
+
+- Описание соответствует source commit `f1813b4a` (`2026-06-17 16:05:22 +0400`) - Handle non-empty indexed retention dirs.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Bounded storage последних ONVIF events. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в ONVIF/event pipeline.

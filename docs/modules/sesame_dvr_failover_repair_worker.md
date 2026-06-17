@@ -5,6 +5,11 @@ Periodic worker для Repair.
 - Исходник: `lib/sesame_dvr/failover/repair_worker.ex`
 - Функций/клауза: 44
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Periodic worker для Repair. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в failover/backup/repair pipeline.

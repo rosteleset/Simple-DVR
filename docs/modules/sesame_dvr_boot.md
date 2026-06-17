@@ -129,3 +129,8 @@ volume через `migrate_legacy_storage_catalog/1`.
 Запускает `LegacyGlobalCatalogMigration.migrate_volume/2` с
 `compression_level: 0`. Ошибки и исключения пишутся в `EventLogStore` как
 warning с volume id/root.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

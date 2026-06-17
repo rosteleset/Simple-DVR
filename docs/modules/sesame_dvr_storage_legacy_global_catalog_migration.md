@@ -5,6 +5,11 @@
 - Исходник: `lib/sesame_dvr/storage/legacy_global_catalog_migration.ex`
 - Функций/клауза: 28
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Миграция legacy global catalog в текущую per-volume иерархию индексов. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в storage/index pipeline.

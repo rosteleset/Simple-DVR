@@ -5,6 +5,11 @@
 - Исходник: `lib/sesame_dvr/ingest/archive_commit_queue.ex`
 - Функций/клауза: 64
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Очередь commit/finalization для archive segments после native writer. Документ фиксирует каждую `def`/`defp`/`defmacro` клаузу, её параметры и роль в текущем пайплайне.

@@ -5,6 +5,11 @@ Legacy/global catalog compatibility layer для старых storage layouts.
 - Исходник: `lib/sesame_dvr/storage/global_catalog.ex`
 - Функций/клауза: 78
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Legacy/global catalog compatibility layer для старых storage layouts. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в storage/index pipeline.

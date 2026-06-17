@@ -161,3 +161,8 @@ Elixir fallback, иначе полный native `segment_index_infer_entry_durat
 Параметры: `resource`.
 
 Возвращает diagnostic snapshot native resource-а как map или `:error`.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

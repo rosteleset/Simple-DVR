@@ -5,6 +5,11 @@
 - Исходник: `lib/sesame_dvr/beam_profiler.ex`
 - Функций/клауза: 30
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Классификация BEAM reductions/process CPU по подсистемам. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в metrics/profiling/debug pipeline.

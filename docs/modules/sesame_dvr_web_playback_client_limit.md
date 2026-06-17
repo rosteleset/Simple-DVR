@@ -5,6 +5,11 @@
 - Исходник: `lib/sesame_dvr/web/playback_client_limit.ex`
 - Функций/клауза: 15
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Ограничивает число playback клиентов по license/config/failover policy. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в web/API/player pipeline.

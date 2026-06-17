@@ -110,3 +110,8 @@ Strict-версия `validate_config/1`. Возвращает `:ok` для ва�
 
 Возвращает canonical name выбранного producer-а через `module(config,
 camera).name()`.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

@@ -5,6 +5,11 @@ Durable `.hidx` формат HourIndex: superblock, records, append, prefix trim
 - Исходник: `lib/sesame_dvr/storage/hour_index_hidx.ex`
 - Функций/клауза: 184
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Durable `.hidx` формат HourIndex: superblock, records, append, prefix trim и метрики. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и её роль в storage pipeline.

@@ -330,3 +330,8 @@ sources, latest timestamp/level/message.
 - `message` - log message binary.
 
 Ограничивает message `@max_message_bytes`, добавляя `...` при truncation.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

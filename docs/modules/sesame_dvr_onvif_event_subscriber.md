@@ -5,6 +5,11 @@ Runtime process подписки/pull events для одного ONVIF устр�
 - Исходник: `lib/sesame_dvr/onvif/event_subscriber.ex`
 - Функций/клауза: 56
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Runtime process подписки/pull events для одного ONVIF устройства. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в ONVIF/event pipeline.

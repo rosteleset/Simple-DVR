@@ -5,6 +5,11 @@ Periodic worker для BackupCleanup.
 - Исходник: `lib/sesame_dvr/failover/backup_cleanup_worker.ex`
 - Функций/клауза: 15
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Periodic worker для BackupCleanup. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в failover/backup/repair pipeline.

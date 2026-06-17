@@ -5,6 +5,11 @@ Debug trace capture registry с ручным capture/snapshot.
 - Исходник: `lib/sesame_dvr/debug/trace_registry.ex`
 - Функций/клауза: 115
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Debug trace capture registry с ручным capture/snapshot. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в metrics/profiling/debug pipeline.

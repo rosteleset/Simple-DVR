@@ -5,6 +5,11 @@
 - Исходник: `lib/sesame_dvr/storage/active_writes.ex`
 - Функций/клауза: 17
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Нормализует список активных archive writes по runtime state и volume paths. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и её роль в storage pipeline.

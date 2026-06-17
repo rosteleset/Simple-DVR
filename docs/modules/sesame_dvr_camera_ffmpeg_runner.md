@@ -710,3 +710,8 @@ suffix с числом скрытых args и redacts итог.
 
 Redact-ит message, пишет в `FFmpegLogStore`, а также в общий `EventLogStore`,
 кроме debug-строк с аргументами запуска.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

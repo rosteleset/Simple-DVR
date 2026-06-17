@@ -5,6 +5,11 @@ BEAM hot patch manifest/apply/replay journal.
 - Исходник: `lib/sesame_dvr/hot_patch.ex`
 - Функций/клауза: 240
 
+## Актуальность
+
+- Описание соответствует source commit `1f863f87` (`2026-06-17 21:40:42 +0400`) - Stop writing live ONVIF jsonl logs.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 BEAM hot patch manifest/apply/replay journal. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в license/update/hot patch pipeline.

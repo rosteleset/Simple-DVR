@@ -5,6 +5,11 @@ HourIndex-подобный индекс timelapse chunks по часам.
 - Исходник: `lib/sesame_dvr/storage/timelapse_hour_index.ex`
 - Функций/клауза: 68
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 HourIndex-подобный индекс timelapse chunks по часам. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в storage/index pipeline.

@@ -13,6 +13,11 @@ fallback, если native helper вернул `:error` и runtime разреша
 - восстановить duration для segment entries, у которых нет точной длительности;
 - слить соседние entries/ranges в непрерывные ranges с допустимым небольшим gap.
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Функции
 
 ### `from_entries`

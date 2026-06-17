@@ -5,6 +5,11 @@ ETS counters workflow timelapse: attempts, chunks, errors, timings.
 - Исходник: `lib/sesame_dvr/timelapse/metrics.ex`
 - Функций/клауза: 34
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 ETS counters workflow timelapse: attempts, chunks, errors, timings. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в preview/timelapse pipeline.

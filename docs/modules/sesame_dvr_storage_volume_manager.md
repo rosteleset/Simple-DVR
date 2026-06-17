@@ -5,6 +5,11 @@ GenServer runtime-состояния storage volumes, выбора volume для
 - Исходник: `lib/sesame_dvr/storage/volume_manager.ex`
 - Функций/клауза: 135
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 GenServer runtime-состояния storage volumes, выбора volume для записи и cursor persistence. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и её роль в storage pipeline.

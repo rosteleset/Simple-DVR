@@ -5,6 +5,11 @@ Long-lived agent socket/streaming communication.
 - Исходник: `lib/sesame_dvr/web/agent_socket.ex`
 - Функций/клауза: 28
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Long-lived agent socket/streaming communication. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в web/API/player pipeline.

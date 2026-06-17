@@ -5,6 +5,11 @@
 - Исходник: `lib/sesame_dvr/storage/camera_index_cache.ex`
 - Функций/клауза: 114
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Объединённый ETS cache для CameraIndex layout/index/path reads и volume delta handoff. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в каскаде индексов.

@@ -5,6 +5,11 @@ Management/system status, metrics, debug snapshots, update/hot patch endpoints.
 - Исходник: `lib/sesame_dvr/web/system_controller.ex`
 - Функций/клауза: 101
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Management/system status, metrics, debug snapshots, update/hot patch endpoints. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в web/API/player pipeline.

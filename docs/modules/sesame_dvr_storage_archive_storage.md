@@ -5,6 +5,11 @@
 - Исходник: `lib/sesame_dvr/storage/archive_storage.ex`
 - Функций/клауза: 36
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Преобразует storage config/volume/camera/hour в реальные пути archive, preview и timelapse. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и её роль в storage pipeline.

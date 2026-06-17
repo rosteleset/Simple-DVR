@@ -22,6 +22,11 @@ Shard `0` стартует как основной процесс с имене�
 - `SegmentIndexStateStore` - внешний ETS/state store, где лежит состояние каждой
   камеры; shard только fetch/put/delete-ит записи.
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Функции
 
 ### `start_link`

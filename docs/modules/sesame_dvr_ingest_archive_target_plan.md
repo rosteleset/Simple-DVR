@@ -4,6 +4,11 @@
 
 `ArchiveTargetPlan` — чистый builder native-compatible write plan для archive target selection. Он читает текущую storage write policy, берёт writable volume candidates, строит `single` или `round_robin` plan с initial cursor и отдаёт его в native ingest path через `ArchiveTargetBroker`.
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Функции
 
 ### line 16: `def build`

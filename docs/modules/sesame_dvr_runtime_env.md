@@ -94,3 +94,8 @@ Integer возвращается как `max(value, min)`. Binary парситс
 Boolean возвращается без изменений. Binary распознаёт `1`, `true`, `yes`,
 `on` как `true`; `0`, `false`, `no`, `off` как `false`. Неизвестные значения
 заменяются на `default`.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

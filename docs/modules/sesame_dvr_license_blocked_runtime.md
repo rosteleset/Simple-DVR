@@ -5,6 +5,11 @@ Fail-closed runtime behavior при license block.
 - Исходник: `lib/sesame_dvr/license_blocked_runtime.ex`
 - Функций/клауза: 12
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Fail-closed runtime behavior при license block. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в license/update/hot patch pipeline.

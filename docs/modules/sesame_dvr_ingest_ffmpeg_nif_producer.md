@@ -392,3 +392,8 @@ archive target/HLS paths. Credentials в source маскируются чере�
 
 Для RTSP sources добавляет `["--rtsp-transport", transport]`; для остальных
 возвращает пустой список.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

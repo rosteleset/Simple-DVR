@@ -144,3 +144,8 @@ Worker проверяет `RuntimeState.get(camera_name)`: если state всё
 
 Читает runtime/app env настройку `:stream_async_stop_concurrency` через
 `RuntimeEnv.app_env_int/3`. Default - `20`, минимум - `1`.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

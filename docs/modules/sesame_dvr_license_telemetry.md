@@ -5,6 +5,11 @@ Telemetry по license/runtime для server-side license checks.
 - Исходник: `lib/sesame_dvr/license_telemetry.ex`
 - Функций/клауза: 33
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Telemetry по license/runtime для server-side license checks. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в license/update/hot patch pipeline.

@@ -938,3 +938,8 @@ Atom оставляет как есть, binary превращает в atom, in
 Параметры: `path`, `volumes`.
 
 Тестовый wrapper вокруг `path_volume_key/2`.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

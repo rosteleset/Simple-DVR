@@ -5,6 +5,11 @@ ETS cache полных HourIndex и live delta очереди для CameraIndex
 - Исходник: `lib/sesame_dvr/storage/hour_index_cache.ex`
 - Функций/клауза: 123
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 ETS cache полных HourIndex и live delta очереди для CameraIndex materializer/retention planner. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и её роль в storage pipeline.

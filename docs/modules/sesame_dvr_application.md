@@ -156,3 +156,8 @@ filter `:sesame_dvr_rtsp_connection_failure_reports`.
 Нормализует logger message в binary: строки и iodata через
 `IO.iodata_to_binary/1`, format через `:io_lib.format/2`, report и произвольные
 terms через `inspect/1`.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

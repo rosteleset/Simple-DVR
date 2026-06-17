@@ -35,3 +35,8 @@ Per-camera supervisor для classic runtime model. Запускает один 
 
 Создаёт supervision tree из одного child:
 `{SesameDvr.Camera.FFmpegRunner, camera}`. Strategy - `:one_for_one`.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

@@ -5,6 +5,11 @@
 - Исходник: `lib/sesame_dvr/failover/placement_planner.ex`
 - Функций/клауза: 111
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Планирует размещение streams по узлам/volumes при failover. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в failover/backup/repair pipeline.

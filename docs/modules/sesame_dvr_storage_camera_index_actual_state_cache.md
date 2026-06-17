@@ -5,6 +5,11 @@ Thin facade над HourIndexCache для чтения dirty camera deltas Camera
 - Исходник: `lib/sesame_dvr/storage/camera_index_actual_state_cache.ex`
 - Функций/клауза: 5
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Thin facade над HourIndexCache для чтения dirty camera deltas CameraIndexMaterializer-ом. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в каскаде индексов.

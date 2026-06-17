@@ -5,6 +5,11 @@ Elixir-обвязка native SRT router и его runtime routes/events.
 - Исходник: `lib/sesame_dvr/ingest/srt_router.ex`
 - Функций/клауза: 41
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Elixir-обвязка native SRT router и его runtime routes/events. Документ фиксирует каждую `def`/`defp`/`defmacro` клаузу, её параметры и роль в текущем пайплайне.

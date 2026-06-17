@@ -5,6 +5,11 @@
 - Исходник: `lib/sesame_dvr/failover/backup_trigger.ex`
 - Функций/клауза: 70
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Автоматически включает/выключает backup stream при failover conditions. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в failover/backup/repair pipeline.

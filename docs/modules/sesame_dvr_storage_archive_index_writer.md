@@ -5,6 +5,11 @@ Legacy/compat writer для archive index mutations и cascading index updates.
 - Исходник: `lib/sesame_dvr/storage/archive_index_writer.ex`
 - Функций/клауза: 34
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Legacy/compat writer для archive index mutations и cascading index updates. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в storage/index pipeline.

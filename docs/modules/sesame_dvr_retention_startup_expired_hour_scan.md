@@ -5,6 +5,11 @@ Startup scan уже просроченных hours для быстрой пос�
 - Исходник: `lib/sesame_dvr/retention/startup_expired_hour_scan.ex`
 - Функций/клауза: 48
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Startup scan уже просроченных hours для быстрой постановки cleanup. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в retention/delete pipeline.

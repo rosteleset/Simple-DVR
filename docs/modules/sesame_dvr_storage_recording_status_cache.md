@@ -5,6 +5,11 @@ Cache merged recording ranges per camera для recording_status.json и timelin
 - Исходник: `lib/sesame_dvr/storage/recording_status_cache.ex`
 - Функций/клауза: 55
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Cache merged recording ranges per camera для recording_status.json и timeline API. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в storage/index pipeline.

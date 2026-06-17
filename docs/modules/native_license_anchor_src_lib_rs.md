@@ -4,6 +4,11 @@
 
 Protected license anchor dynamic library. Экспортирует C ABI для license metadata, HMAC challenge-response, capabilities/init JSON, segment-index duration normalization, HLS playlist anchor tag и ingest/WebRTC policy plans. Загружается runtime-модулем `native/sesame_dvr_native/src/license_guard.rs`.
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Функции
 
 ### line 37: `sesame_anchor_abi_version`

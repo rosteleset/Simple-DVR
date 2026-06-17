@@ -635,3 +635,8 @@ multi-bitrate streams, ONVIF devices, agents и agent cameras. Если нет -
 
 Если fast reads включены, публикует indexed и public config в `:persistent_term`.
 Возвращает state без изменений.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

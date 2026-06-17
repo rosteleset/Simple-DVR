@@ -5,6 +5,11 @@ ETS/cache слой для чтения VolumeIndex и listings index paths.
 - Исходник: `lib/sesame_dvr/storage/volume_index_cache.ex`
 - Функций/клауза: 39
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 ETS/cache слой для чтения VolumeIndex и listings index paths. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в каскаде индексов.

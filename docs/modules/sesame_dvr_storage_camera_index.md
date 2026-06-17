@@ -5,6 +5,11 @@
 - Исходник: `lib/sesame_dvr/storage/camera_index.ex`
 - Функций/клауза: 224
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Логическая модель CameraIndex: чтение ranges/summaries, rebuild, upsert/delete hours и compatibility с `.cidx`/legacy `.term`. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в каскаде индексов.

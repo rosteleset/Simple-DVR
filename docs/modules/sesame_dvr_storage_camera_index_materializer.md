@@ -5,6 +5,11 @@
 - Исходник: `lib/sesame_dvr/storage/camera_index_materializer.ex`
 - Функций/клауза: 137
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Асинхронный materializer, применяющий HourIndex deltas к CameraIndex `.cidx` и передающий camera summaries в VolumeIndex stage. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в каскаде индексов.

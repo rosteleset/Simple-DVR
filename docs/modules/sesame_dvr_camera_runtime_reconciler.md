@@ -377,3 +377,8 @@ warning event `segment_index_reconcile_failed` и возвращает `{:error,
 
 Если memory текущего процесса превысила threshold, явно вызывает garbage
 collection; иначе ничего не делает.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

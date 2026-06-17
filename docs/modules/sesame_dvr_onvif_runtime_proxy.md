@@ -5,6 +5,11 @@ Proxy/adapter ONVIF runtime API в отдельной role/process.
 - Исходник: `lib/sesame_dvr/onvif/runtime_proxy.ex`
 - Функций/клауза: 15
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Proxy/adapter ONVIF runtime API в отдельной role/process. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в ONVIF/event pipeline.

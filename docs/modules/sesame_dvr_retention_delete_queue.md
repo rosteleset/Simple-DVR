@@ -5,6 +5,11 @@ Durable/worker очередь физического удаления файло
 - Исходник: `lib/sesame_dvr/retention/delete_queue.ex`
 - Функций/клауза: 374
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Durable/worker очередь физического удаления файлов и директорий через controlled IO. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в retention/delete pipeline.

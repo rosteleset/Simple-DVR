@@ -5,6 +5,11 @@ License payload parsing/signature/limits.
 - Исходник: `lib/sesame_dvr/license.ex`
 - Функций/клауза: 141
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 License payload parsing/signature/limits. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в license/update/hot patch pipeline.

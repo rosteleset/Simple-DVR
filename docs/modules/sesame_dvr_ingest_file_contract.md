@@ -5,6 +5,11 @@
 - Исходник: `lib/sesame_dvr/ingest/file_contract.ex`
 - Функций/клауза: 52
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Контракт записи и регистрации archive-сегмента в durable индексы. Документ фиксирует каждую `def`/`defp`/`defmacro` клаузу, её параметры и роль в текущем пайплайне.

@@ -4,6 +4,11 @@
 
 Build script protected license anchor crate. Он проверяет protected build env, читает anchor secret из `SESAME_DVR_ANCHOR_SECRET_HEX`/`SESAME_DVR_ANCHOR_SECRET`, генерирует obfuscated secret source в `OUT_DIR` и падает, если protected build собран без секрета.
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Функции
 
 ### line 5: `main`

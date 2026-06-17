@@ -5,6 +5,11 @@
 - Исходник: `lib/sesame_dvr/retention/tombstone_cleanup.ex`
 - Функций/клауза: 24
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Очистка старых tombstone/index mutation следов. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в retention/delete pipeline.

@@ -5,6 +5,11 @@ Durable journal dirty HourIndex/CameraIndex deltas для восстановле
 - Исходник: `lib/sesame_dvr/storage/camera_index_dirty_journal.ex`
 - Функций/клауза: 114
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Durable journal dirty HourIndex/CameraIndex deltas для восстановления materializer state после crash. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в каскаде индексов.

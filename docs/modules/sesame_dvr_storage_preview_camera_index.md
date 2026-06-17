@@ -5,6 +5,11 @@ Camera-level индекс preview artifacts и ranges.
 - Исходник: `lib/sesame_dvr/storage/preview_camera_index.ex`
 - Функций/клауза: 64
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Camera-level индекс preview artifacts и ranges. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в storage/index pipeline.

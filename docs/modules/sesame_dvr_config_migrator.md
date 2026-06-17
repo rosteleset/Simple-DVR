@@ -45,3 +45,8 @@ config struct.
 
 Читает target JSON и сравнивает decoded map с `canonical_map`. Возвращает
 `true`, если файл отсутствует, не читается, не декодируется или отличается.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

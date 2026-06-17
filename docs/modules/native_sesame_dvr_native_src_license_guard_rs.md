@@ -17,6 +17,11 @@ Native license guard хранит license/anchor state для NIF runtime, пр�
 - `tests`: 11 функций.
 - Всего: 122 функций.
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Функции
 
 ### line 53: `Default for NativeLicenseState::default`

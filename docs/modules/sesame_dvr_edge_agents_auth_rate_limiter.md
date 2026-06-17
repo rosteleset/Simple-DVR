@@ -5,6 +5,11 @@ Rate limit agent auth attempts.
 - Исходник: `lib/sesame_dvr/edge_agents/auth_rate_limiter.ex`
 - Функций/клауза: 24
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Rate limit agent auth attempts. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в edge-agent pipeline.

@@ -188,3 +188,8 @@ monitors. Значение `max_concurrent` берётся из `opts[:max_concu
 
 Возвращает pid server-а: для pid возвращает его, для atom делает
 `Process.whereis/1`, для остальных значений возвращает `nil`.
+
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.

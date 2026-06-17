@@ -5,6 +5,11 @@ CLI управление streams через HTTP API running DVR.
 - Исходник: `lib/mix/tasks/sesame_dvr.streams.ex`
 - Функций/клауза: 30
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 CLI управление streams через HTTP API running DVR. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в CLI/Mix task pipeline.

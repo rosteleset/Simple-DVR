@@ -5,6 +5,11 @@
 - Исходник: `lib/sesame_dvr/archive/storage_map.ex`
 - Функций/клауза: 66
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Строит карту storage volumes/cameras/index coverage для admin UI. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в archive tooling pipeline.

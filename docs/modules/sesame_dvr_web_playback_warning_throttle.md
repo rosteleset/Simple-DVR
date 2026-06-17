@@ -5,6 +5,11 @@ Throttle warning/log messages от player/playback paths.
 - Исходник: `lib/sesame_dvr/web/playback_warning_throttle.ex`
 - Функций/клауза: 15
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Throttle warning/log messages от player/playback paths. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в web/API/player pipeline.

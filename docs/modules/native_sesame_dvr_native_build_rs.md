@@ -4,6 +4,11 @@
 
 Build script основного NIF crate. Он ищет `libavcodec/bsf.h`, определяет layout `AVBSFContext` и выставляет Cargo cfg `libavcodec_bsf_has_internal`, чтобы `lib.rs` безопасно выбрал ABI FFmpeg bitstream filter.
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Функции
 
 ### line 5: `main`

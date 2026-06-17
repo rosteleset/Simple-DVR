@@ -5,6 +5,11 @@ Runtime accounting WebRTC/WHEP клиентов.
 - Исходник: `lib/sesame_dvr/web/webrtc_session_store.ex`
 - Функций/клауза: 22
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 Runtime accounting WebRTC/WHEP клиентов. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в web/API/player pipeline.

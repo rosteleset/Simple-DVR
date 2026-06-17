@@ -16,6 +16,11 @@ Native WebRTC live runtime обслуживает WHEP offer/answer, ICE candida
 - `tests`: 14 функций.
 - Всего: 73 функций.
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Функции
 
 ### line 83: `WebrtcUdpPortRange::new`

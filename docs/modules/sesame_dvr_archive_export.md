@@ -5,6 +5,11 @@ MP4 export/download архива через native FFmpeg remux.
 - Исходник: `lib/sesame_dvr/archive/export.ex`
 - Функций/клауза: 19
 
+## Актуальность
+
+- Описание соответствует source commit `1de7db83` (`2026-06-17 22:21:23 +0400`) - Expand default hot patch allowlist.
+- Актуальность восстановлена по пути исходника и function line/signature anchors.
+
 ## Назначение
 
 MP4 export/download архива через native FFmpeg remux. Документ перечисляет каждую `def`/`defp`/`defmacro` клаузу, параметры и роль в archive tooling pipeline.
