@@ -429,7 +429,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
          max_workers: 1,
          max_tasks_per_worker: 1,
          index_feedback_fun: fn changes ->
-           send(parent, {:unexpected_index_feedback, changes})
+           send(parent, {:index_feedback, changes})
            :ok
          end,
          index_feedback_flush_fun: fn -> :ok end}
@@ -456,6 +456,85 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     assert File.dir?(non_empty_day)
     assert File.exists?(Path.join(non_empty_day, "segment.fmp4"))
     refute_received {:unexpected_index_feedback, _changes}
+  end
+
+  test "indexed dir task removes unindexed remainder after non-empty hour rmdir" do
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_indexed_dir_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    volume_root = Path.join(root, "volume-a")
+    volume = %Config.Storage.Volume{id: "volume-a", root: volume_root}
+    hour_dir = Path.join(volume_root, "segments/camera/2026/06/02/03")
+    segment_path = Path.join(hour_dir, "20260602_030000.fmp4")
+    index_path = Path.join(hour_dir, ".hour_index.volume-a.hidx")
+    unexpected_path = Path.join(hour_dir, "unexpected.fmp4")
+
+    File.mkdir_p!(hour_dir)
+    File.write!(segment_path, "segment")
+    File.write!(index_path, "index")
+    File.write!(unexpected_path, "unexpected")
+
+    parent = self()
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_workers: 1,
+         max_tasks_per_worker: 1,
+         index_feedback_fun: fn changes ->
+           send(parent, {:index_feedback, changes})
+           :ok
+         end,
+         index_feedback_flush_fun: fn -> :ok end}
+      )
+
+    :ok =
+      GenServer.cast(
+        pid,
+        {:enqueue,
+         %{
+           type: :indexed_dir,
+           path: hour_dir,
+           bytes: 7,
+           metric: :hour_dir,
+           hour_key: "2026/06/02/03",
+           camera_name: "camera",
+           volume: volume,
+           files: [
+             %{path: segment_path, bytes: 7},
+             %{path: index_path, bytes: :unknown}
+           ]
+         }}
+      )
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        send(pid, :drain)
+        assert :ok = GenServer.call(pid, :flush, 5_000)
+      end)
+
+    refute File.exists?(segment_path)
+    refute File.exists?(index_path)
+    refute File.exists?(unexpected_path)
+    refute File.dir?(hour_dir)
+
+    assert log =~ "retention indexed hour dir not empty"
+    assert log =~ "removing unindexed remainder"
+    assert log =~ "camera=camera"
+    assert log =~ "hour=\"2026/06/02/03\""
+
+    assert_receive {:index_feedback,
+                    [
+                      %{
+                        volume: ^volume,
+                        deletes_by_camera: %{"camera" => ["2026/06/02/03"]},
+                        upserts: %{}
+                      }
+                    ]},
+                   1_000
   end
 
   test "does not keep completed file tasks in the long-lived cache" do

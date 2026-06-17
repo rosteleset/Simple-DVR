@@ -4095,10 +4095,14 @@ defmodule SesameDvr.Retention.Cleaner do
 
           result =
             delete_expired_hour_dir(
+              volume,
+              camera_name,
+              base_dir,
               hour_key,
               hour_path,
               result,
               hour_bytes_estimate(hour_metadata),
+              metadata: hour_metadata,
               source: Map.get(hour_dir, :source)
             )
 
@@ -5668,6 +5672,40 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp delete_expired_hour_dir(
+         %Volume{} = volume,
+         camera_name,
+         base_dir,
+         hour_key,
+         hour_path,
+         result,
+         bytes_estimate,
+         opts
+       )
+       when is_binary(camera_name) and is_binary(base_dir) do
+    if result.delete_mode == :async do
+      metadata = Keyword.get(opts, :metadata, %{})
+
+      case indexed_hour_delete_task(
+             volume,
+             camera_name,
+             base_dir,
+             hour_key,
+             hour_path,
+             metadata,
+             opts
+           ) do
+        {:ok, task} ->
+          enqueue_indexed_hour_dir(task, result, bytes_estimate)
+
+        :fallback ->
+          delete_expired_hour_dir(hour_key, hour_path, result, bytes_estimate, opts)
+      end
+    else
+      delete_expired_hour_dir(hour_key, hour_path, result, bytes_estimate, opts)
+    end
+  end
+
+  defp delete_expired_hour_dir(
          hour_key,
          hour_path,
          result,
@@ -5706,6 +5744,145 @@ defmodule SesameDvr.Retention.Cleaner do
       end
     else
       result
+    end
+  end
+
+  defp indexed_hour_delete_task(
+         volume,
+         camera_name,
+         base_dir,
+         hour_key,
+         hour_path,
+         metadata,
+         opts
+       ) do
+    case retention_hour_segments(volume, camera_name, hour_path, metadata, nil, MapSet.new()) do
+      {:ok, %{segments: segments}} when is_list(segments) ->
+        source = Keyword.get(opts, :source)
+        preview_dir = Path.join(hour_path, ".previews")
+        preview_dir_exists? = RawFileIO.dir?(preview_dir)
+
+        files =
+          segments
+          |> Enum.flat_map(
+            &indexed_hour_segment_files(hour_path, preview_dir, preview_dir_exists?, &1)
+          )
+          |> Kernel.++(indexed_hour_index_files(volume, camera_name, hour_path, metadata))
+          |> Enum.uniq_by(& &1.path)
+
+        {:ok,
+         %{
+           type: :indexed_dir,
+           path: hour_path,
+           bytes: indexed_hour_delete_bytes(files, metadata),
+           metric: :hour_dir,
+           hour_key: hour_key,
+           source: source,
+           camera_name: camera_name,
+           volume: volume,
+           stop_path: base_dir,
+           files: files,
+           cleanup_dirs: [preview_dir]
+         }}
+
+      _other ->
+        :fallback
+    end
+  end
+
+  defp indexed_hour_segment_files(
+         hour_path,
+         preview_dir,
+         preview_dir_exists?,
+         %{filename: filename} = segment
+       )
+       when is_binary(filename) do
+    segment_file = %{
+      path: Path.join(hour_path, filename),
+      bytes: Map.get(segment, :size, :unknown),
+      metric: :file
+    }
+
+    [segment_file | indexed_hour_preview_files(preview_dir, filename, preview_dir_exists?)]
+  end
+
+  defp indexed_hour_segment_files(hour_path, preview_dir, preview_dir_exists?, filename)
+       when is_binary(filename) do
+    segment_file = %{path: Path.join(hour_path, filename), bytes: :unknown, metric: :file}
+    [segment_file | indexed_hour_preview_files(preview_dir, filename, preview_dir_exists?)]
+  end
+
+  defp indexed_hour_segment_files(_hour_path, _preview_dir, _preview_dir_exists?, _segment),
+    do: []
+
+  defp indexed_hour_preview_files(_preview_dir, _filename, false), do: []
+
+  defp indexed_hour_preview_files(preview_dir, filename, true) do
+    basename = Path.basename(filename, Path.extname(filename))
+
+    Enum.map(["mp4", "jpg"], fn extension ->
+      %{
+        path: Path.join(preview_dir, "#{basename}_preview.#{extension}"),
+        bytes: :unknown,
+        metric: :adjacent_preview
+      }
+    end)
+  end
+
+  defp indexed_hour_index_files(volume, camera_name, hour_path, metadata) do
+    volume
+    |> retention_hour_index_paths(camera_name, hour_path, metadata)
+    |> Enum.map(&%{path: &1, bytes: :unknown, metric: :hour_index})
+  end
+
+  defp indexed_hour_delete_bytes(files, metadata) do
+    files_bytes =
+      Enum.reduce(files, 0, fn
+        %{bytes: bytes}, acc when is_integer(bytes) and bytes > 0 -> acc + bytes
+        _file, acc -> acc
+      end)
+
+    case hour_bytes_estimate(metadata) do
+      bytes when is_integer(bytes) and bytes > files_bytes -> bytes
+      _other when files_bytes > 0 -> files_bytes
+      _other -> :unknown
+    end
+  end
+
+  defp enqueue_indexed_hour_dir(_task, %{expired_dirs_left: dirs_left} = result, _bytes_estimate)
+       when dirs_left <= 0 do
+    result
+  end
+
+  defp enqueue_indexed_hour_dir(task, result, bytes_estimate) do
+    case take_retention_directory_delete_queue_budget(result) do
+      :ok ->
+        bytes =
+          cond do
+            known_bytes_estimate?(Map.get(task, :bytes)) -> Map.get(task, :bytes)
+            known_bytes_estimate?(bytes_estimate) -> bytes_estimate
+            true -> 0
+          end
+
+        result =
+          %{
+            result
+            | deleted?: true,
+              deleted_dir_count: result.deleted_dir_count + 1,
+              deleted_bytes: result.deleted_bytes + bytes,
+              expired_dirs_left: result.expired_dirs_left - 1
+          }
+
+        if bytes == 0 do
+          increment_result(result, :deleted_bytes_unknown_dirs, 1)
+        else
+          result
+        end
+        |> Map.update!(:pending_hour_keys, &MapSet.put(&1, task.hour_key))
+        |> buffer_delete_queue_task(task)
+
+      :exhausted ->
+        increment_result(result, :directory_enqueue_limited, 1)
     end
   end
 

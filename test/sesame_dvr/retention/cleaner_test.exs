@@ -1524,7 +1524,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert :ok = DeleteQueue.flush()
     assert :ok = CameraIndexMaterializer.flush()
     refute File.exists?(expired)
-    assert %{deletedBytes: 0, retentionLogicalDeletedBytes: 16} = DiskFlowMetrics.counters()
+    assert %{deletedBytes: 16, retentionLogicalDeletedBytes: 16} = DiskFlowMetrics.counters()
 
     assert {:ok, %{hours: hours_after_flush, deleted_hours: deleted_hours}} =
              CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
