@@ -16,6 +16,7 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.Diagnostics
   alias SesameDvr.Retention.IndexMutationQueue
+  alias SesameDvr.Retention.Scheduler
   alias SesameDvr.Retention.StartupCleanup
   alias SesameDvr.Retention.TombstoneCleanup
   alias SesameDvr.Storage.CameraIndex
@@ -163,6 +164,68 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     refute File.exists?(expired)
     assert File.exists?(retained)
+  end
+
+  test "skips cameras with archive disabled in storage retention cycle", %{
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+
+    archived_camera = %Camera{
+      name: "archive-enabled",
+      source: "rtsp://example.invalid/archive",
+      retention_days: 0.125,
+      archive_enabled: true
+    }
+
+    live_only_camera = %Camera{
+      name: "archive-disabled",
+      source: "rtsp://example.invalid/live",
+      retention_days: 0.125,
+      archive_enabled: false
+    }
+
+    config = storage_config(volume, [archived_camera, live_only_camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+
+    segments_root = Path.join(volume.root, "segments")
+
+    archived_expired =
+      write_archive_fmp4_segment(segments_root, archived_camera.name, ~U[2026-04-27 09:29:00Z])
+
+    live_only_expired =
+      write_archive_fmp4_segment(segments_root, live_only_camera.name, ~U[2026-04-27 09:29:00Z])
+
+    assert {:ok, %{cameras: cameras}} = VolumeIndex.rebuild(volume)
+    assert Map.has_key?(cameras, archived_camera.name)
+    assert Map.has_key?(cameras, live_only_camera.name)
+
+    report = cleanup_with_report(config, now_ms)
+
+    refute File.exists?(archived_expired)
+    assert File.exists?(live_only_expired)
+
+    assert %{
+             cameras: 1,
+             total_cameras: 1,
+             processed_cameras: 1,
+             cursor_complete: 1
+           } = report
+  end
+
+  test "scheduler priority slice excludes cameras with archive disabled" do
+    config = %Config{
+      cameras: [
+        %Camera{name: "archive-a", source: "rtsp://example.invalid/a", archive_enabled: true},
+        %Camera{name: "live-only", source: "rtsp://example.invalid/b", archive_enabled: false},
+        %Camera{name: "archive-b", source: "rtsp://example.invalid/c", archive_enabled: true}
+      ]
+    }
+
+    assert Scheduler.archive_catalog_priority_camera_names_for_test(config,
+             camera_cursor: 0,
+             max_cameras: 10
+           ) == ["archive-a", "archive-b"]
   end
 
   test "removes expired multi-volume segments and adjacent previews", %{dvr_root: dvr_root} do

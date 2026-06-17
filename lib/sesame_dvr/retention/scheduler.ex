@@ -382,7 +382,7 @@ defmodule SesameDvr.Retention.Scheduler do
       timed(fn ->
         Cleaner.cleanup_previews_with_report(
           Config.previews_root(latest_config),
-          latest_config.cameras,
+          archive_retention_cameras(latest_config.cameras),
           now_ms,
           cleanup_opts
         )
@@ -1198,7 +1198,9 @@ defmodule SesameDvr.Retention.Scheduler do
   defp max_cameras_for_cursor(_cursor, max_cameras, _state), do: max_cameras
 
   defp retention_camera_count(%Config{cameras: cameras}) when is_list(cameras) do
-    Enum.count(cameras, &match?(%Camera{}, &1))
+    cameras
+    |> archive_retention_cameras()
+    |> length()
   end
 
   defp retention_camera_count(_config), do: 0
@@ -1215,7 +1217,7 @@ defmodule SesameDvr.Retention.Scheduler do
 
   defp archive_catalog_priority_cameras(%Config{cameras: cameras}, cleanup_opts)
        when is_list(cameras) and is_list(cleanup_opts) do
-    cameras = Enum.filter(cameras, &match?(%Camera{}, &1))
+    cameras = archive_retention_cameras(cameras)
     total = length(cameras)
     cursor = cleanup_opts |> Keyword.get(:camera_cursor, 0) |> normalize_priority_cursor(total)
 
@@ -1226,6 +1228,16 @@ defmodule SesameDvr.Retention.Scheduler do
   end
 
   defp archive_catalog_priority_cameras(_config, _cleanup_opts), do: []
+
+  defp archive_retention_cameras(cameras) when is_list(cameras) do
+    Enum.filter(cameras, &archive_retention_camera?/1)
+  end
+
+  defp archive_retention_cameras(_cameras), do: []
+
+  defp archive_retention_camera?(%Camera{archive_enabled: false}), do: false
+  defp archive_retention_camera?(%Camera{}), do: true
+  defp archive_retention_camera?(_camera), do: false
 
   defp normalize_priority_cursor(cursor, total) when is_integer(cursor) and cursor >= 0 do
     min(cursor, max(total, 0))

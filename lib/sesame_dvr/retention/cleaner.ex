@@ -119,8 +119,15 @@ defmodule SesameDvr.Retention.Cleaner do
     retention_days_limit = LicenseGuard.retention_days_limit()
 
     Enum.each(cameras, fn
-      %Camera{} = camera -> cleanup_camera(dvr_root, camera, now_ms, retention_days_limit)
-      _other -> :ok
+      %Camera{} = camera ->
+        if archive_retention_camera?(camera) do
+          cleanup_camera(dvr_root, camera, now_ms, retention_days_limit)
+        else
+          :ok
+        end
+
+      _other ->
+        :ok
     end)
 
     :ok
@@ -1352,6 +1359,7 @@ defmodule SesameDvr.Retention.Cleaner do
     camera_targets =
       camera_targets
       |> Enum.reverse()
+      |> filter_warm_retention_catalog_targets(config)
       |> maybe_order_warm_retention_catalog_targets(config, opts)
 
     camera_report =
@@ -1397,7 +1405,7 @@ defmodule SesameDvr.Retention.Cleaner do
        when is_list(targets) and is_list(cameras) do
     camera_names =
       cameras
-      |> Enum.filter(&match?(%Camera{}, &1))
+      |> archive_retention_cameras()
       |> Enum.map(& &1.name)
       |> Enum.filter(&is_binary/1)
 
@@ -1439,6 +1447,21 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp order_warm_retention_catalog_targets(targets, _config, _opts), do: targets
+
+  defp filter_warm_retention_catalog_targets(targets, %Config{cameras: cameras})
+       when is_list(targets) and is_list(cameras) do
+    names =
+      cameras
+      |> archive_retention_cameras()
+      |> Enum.map(& &1.name)
+      |> MapSet.new()
+
+    Enum.filter(targets, fn {_volume, _catalog, camera_name, _summary} ->
+      MapSet.member?(names, camera_name)
+    end)
+  end
+
+  defp filter_warm_retention_catalog_targets(targets, _config), do: targets
 
   defp maybe_take_unique_cameras(camera_names, max_unique)
        when is_integer(max_unique) and max_unique >= 0 do
@@ -5250,7 +5273,7 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp camera_window(cameras, opts) when is_list(cameras) and is_list(opts) do
-    cameras = Enum.filter(cameras, &match?(%Camera{}, &1))
+    cameras = archive_retention_cameras(cameras)
     total = length(cameras)
     cursor = opts |> Keyword.get(:camera_cursor, 0) |> normalize_cursor(total)
     max_cameras = opts |> Keyword.get(:max_cameras) |> normalize_max_cameras(total)
@@ -5283,6 +5306,16 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp normalize_max_cameras(_max_cameras, total), do: max(total, 1)
+
+  defp archive_retention_cameras(cameras) when is_list(cameras) do
+    Enum.filter(cameras, &archive_retention_camera?/1)
+  end
+
+  defp archive_retention_cameras(_cameras), do: []
+
+  defp archive_retention_camera?(%Camera{archive_enabled: false}), do: false
+  defp archive_retention_camera?(%Camera{}), do: true
+  defp archive_retention_camera?(_camera), do: false
 
   defp put_camera_window(report, camera_window) when is_map(camera_window) do
     Map.merge(report, camera_window)
