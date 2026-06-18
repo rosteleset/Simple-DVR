@@ -89,6 +89,9 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "diskIoDeleteBytesPerSecond",
                  "diskIoDeleteDirsPerSecond",
                  "diskIoDeleteFilesPerSecond",
+                 "diskIoLiveBufferDeleteBytesPerSecond",
+                 "diskIoLiveBufferDeleteDirsPerSecond",
+                 "diskIoLiveBufferDeleteFilesPerSecond",
                  "diskIoIndexHourAvgRunMs",
                  "diskIoIndexHourCompleted",
                  "diskIoIndexHourOpsPerSecond",
@@ -213,6 +216,12 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "ingestAvgDirectMuxSingleStreamCpuMsPerSecond",
                  "ingestAvgDirectMuxSingleStreamSelfMsPerSecond",
                  "ingestAvgDirectMuxTotalMsPerSecond",
+                 "ingestAvgArchiveFmp4DirectMuxMsPerSecond",
+                 "ingestAvgArchiveFmp4DirectWriteMsPerSecond",
+                 "ingestAvgArchiveFmp4DirectFileWriteBytesPerSecond",
+                 "ingestAvgArchiveFmp4LiveBufferMuxMsPerSecond",
+                 "ingestAvgArchiveFmp4LiveBufferWriteMsPerSecond",
+                 "ingestAvgArchiveFmp4LiveBufferFileWriteBytesPerSecond",
                  "ingestAvgDirectOutputOpenMsPerSecond",
                  "ingestAvgDirectOutputWriteBytesPerSecond",
                  "ingestAvgDirectOutputWriteCallsPerSecond",
@@ -607,6 +616,42 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingest_avg_ms_per_second(ingest_profile, :totalDirectReorderMsPerSecond),
       ingestAvgDirectMuxTotalMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxTotalMsPerSecond),
+      ingestAvgArchiveFmp4DirectMuxMsPerSecond:
+        ingest_output_mode_avg_per_stream(
+          ingest_profile,
+          "archive_fmp4_direct",
+          :directMuxTotalMsPerSecond
+        ),
+      ingestAvgArchiveFmp4DirectWriteMsPerSecond:
+        ingest_output_mode_avg_per_stream(
+          ingest_profile,
+          "archive_fmp4_direct",
+          :directOutputWriteMsPerSecond
+        ),
+      ingestAvgArchiveFmp4DirectFileWriteBytesPerSecond:
+        ingest_output_mode_avg_per_stream(
+          ingest_profile,
+          "archive_fmp4_direct",
+          :directFileWriteBytesPerSecond
+        ),
+      ingestAvgArchiveFmp4LiveBufferMuxMsPerSecond:
+        ingest_output_mode_avg_per_stream(
+          ingest_profile,
+          "archive_fmp4_live_buffer",
+          :directMuxTotalMsPerSecond
+        ),
+      ingestAvgArchiveFmp4LiveBufferWriteMsPerSecond:
+        ingest_output_mode_avg_per_stream(
+          ingest_profile,
+          "archive_fmp4_live_buffer",
+          :directOutputWriteMsPerSecond
+        ),
+      ingestAvgArchiveFmp4LiveBufferFileWriteBytesPerSecond:
+        ingest_output_mode_avg_per_stream(
+          ingest_profile,
+          "archive_fmp4_live_buffer",
+          :directFileWriteBytesPerSecond
+        ),
       ingestAvgDirectMuxSelfMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxSelfMsPerSecond),
       ingestAvgDirectOutputWriteMsPerSecond:
@@ -1107,6 +1152,12 @@ defmodule SesameDvr.SystemMetricsHistory do
       diskIoDeleteBytesPerSecond: disk_io_delete_rate(disk_io, :bytesPerSecond),
       diskIoDeleteFilesPerSecond: disk_io_delete_rate(disk_io, :filesPerSecond),
       diskIoDeleteDirsPerSecond: disk_io_delete_rate(disk_io, :dirsPerSecond),
+      diskIoLiveBufferDeleteBytesPerSecond:
+        disk_io_live_buffer_delete_rate(disk_io, :bytesPerSecond),
+      diskIoLiveBufferDeleteFilesPerSecond:
+        disk_io_live_buffer_delete_rate(disk_io, :filesPerSecond),
+      diskIoLiveBufferDeleteDirsPerSecond:
+        disk_io_live_buffer_delete_rate(disk_io, :dirsPerSecond),
       hourIndexHidxAppendCommitCount: index_format_op_count(hour_index_hidx, :appendCommit),
       hourIndexHidxAppendCommitOpsPerSecond:
         index_format_op_rate(
@@ -1921,6 +1972,7 @@ defmodule SesameDvr.SystemMetricsHistory do
       :storageRetentionPhysicalDeleteBytesPerSecond,
       :diskIoArchiveWriteBytesPerSecond,
       :diskIoDeleteBytesPerSecond,
+      :diskIoLiveBufferDeleteBytesPerSecond,
       :diskIoQueued,
       :diskIoActive,
       :diskIoArchivePressureVolumes,
@@ -2021,6 +2073,12 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingestAvgDirectMuxReorderFallbackCpuMsPerSecond: nil,
         ingestAvgDirectMuxReorderFallbackSelfMsPerSecond: nil,
         ingestAvgDirectMuxSelfMsPerSecond: nil,
+        ingestAvgArchiveFmp4DirectMuxMsPerSecond: nil,
+        ingestAvgArchiveFmp4DirectWriteMsPerSecond: nil,
+        ingestAvgArchiveFmp4DirectFileWriteBytesPerSecond: nil,
+        ingestAvgArchiveFmp4LiveBufferMuxMsPerSecond: nil,
+        ingestAvgArchiveFmp4LiveBufferWriteMsPerSecond: nil,
+        ingestAvgArchiveFmp4LiveBufferFileWriteBytesPerSecond: nil,
         ingestAvgDirectMuxSingleStreamMsPerSecond: nil,
         ingestAvgDirectMuxSingleStreamCpuMsPerSecond: nil,
         ingestAvgDirectMuxSingleStreamSelfMsPerSecond: nil,
@@ -2365,6 +2423,34 @@ defmodule SesameDvr.SystemMetricsHistory do
       total / running_streams
     end
   end
+
+  defp ingest_output_mode_avg_per_stream(ingest_profile, mode, metric_key)
+       when is_binary(mode) do
+    entry =
+      ingest_profile
+      |> get_in_map([:summary, :outputModeBreakdown])
+      |> output_mode_entry(mode)
+
+    total = number_value(map_value(entry, metric_key))
+    streams = number_value(map_value(entry, :streams))
+
+    if is_number(total) and is_number(streams) and streams > 0 do
+      total / streams
+    end
+  end
+
+  defp output_mode_entry(map, mode) when is_map(map) and is_binary(mode) do
+    Map.get(map, mode) ||
+      Enum.find_value(map, fn
+        {key, value} when is_atom(key) ->
+          if Atom.to_string(key) == mode, do: value
+
+        _other ->
+          nil
+      end)
+  end
+
+  defp output_mode_entry(_map, _mode), do: nil
 
   defp host_other_cpu_percent(cpu_percent, components)
        when is_number(cpu_percent) and is_list(components) do
@@ -2834,6 +2920,18 @@ defmodule SesameDvr.SystemMetricsHistory do
   defp disk_io_delete_rate(disk_io, key) do
     values =
       ["delete_file", "delete_dir"]
+      |> Enum.map(&disk_io_lane_number(disk_io, &1, key))
+      |> Enum.filter(&is_number/1)
+
+    case values do
+      [] -> nil
+      values -> Enum.sum(values)
+    end
+  end
+
+  defp disk_io_live_buffer_delete_rate(disk_io, key) do
+    values =
+      ["live_buffer_delete_file", "live_buffer_delete_dir"]
       |> Enum.map(&disk_io_lane_number(disk_io, &1, key))
       |> Enum.filter(&is_number/1)
 

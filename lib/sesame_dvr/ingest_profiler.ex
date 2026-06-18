@@ -1807,6 +1807,7 @@ defmodule SesameDvr.IngestProfiler do
       sourceBreakdown: finalize_breakdown(totals.sourceBreakdown),
       rtspTransportBreakdown: finalize_breakdown(totals.rtspTransportBreakdown),
       videoProfileBreakdown: finalize_breakdown(totals.videoProfileBreakdown),
+      outputModeBreakdown: finalize_breakdown(totals.outputModeBreakdown),
       totalDirectReorderFallbacksPerSecond: totals.totalDirectReorderFallbacksPerSecond,
       directReorderFallbackMaxGapMs: totals.directReorderFallbackMaxGapMs,
       totalDirectWriteTrailerMsPerSecond: totals.totalDirectWriteTrailerMsPerSecond,
@@ -2231,6 +2232,7 @@ defmodule SesameDvr.IngestProfiler do
       sourceBreakdown: %{},
       rtspTransportBreakdown: %{},
       videoProfileBreakdown: %{},
+      outputModeBreakdown: %{},
       totalDirectReorderFallbacksPerSecond: 0,
       directReorderFallbackMaxGapMs: 0,
       totalDirectWriteTrailerMsPerSecond: 0,
@@ -2525,10 +2527,22 @@ defmodule SesameDvr.IngestProfiler do
     |> add_breakdown(:sourceBreakdown, Map.get(stream, :sourceScheme), metrics)
     |> add_breakdown(:rtspTransportBreakdown, Map.get(stream, :rtspTransport), metrics)
     |> add_breakdown(:videoProfileBreakdown, video_profile_key(stream), metrics)
+    |> add_breakdown(:outputModeBreakdown, Map.get(stream, :outputMode), metrics)
   end
 
   defp add_sample_breakdowns(totals, sample, cpu_percent, stats, previous_stats, elapsed_seconds) do
     video_metadata = primary_video_metadata(stats)
+
+    direct_output_write_ms =
+      stage_rate(stats, previous_stats, :directOutputWriteNs, elapsed_seconds)
+
+    direct_mux_total_ms =
+      stage_rate(stats, previous_stats, :directMuxTotalNs, elapsed_seconds) ||
+        stage_rate(stats, previous_stats, :directReorderNs, elapsed_seconds)
+
+    direct_mux_self_ms =
+      stage_rate(stats, previous_stats, :directMuxSelfNs, elapsed_seconds) ||
+        subtract_rate(direct_mux_total_ms, direct_output_write_ms)
 
     metrics = %{
       cpuPercent: cpu_percent,
@@ -2587,13 +2601,44 @@ defmodule SesameDvr.IngestProfiler do
           stats.directFileWriteBytes,
           Map.get(previous_stats, :directFileWriteBytes),
           elapsed_seconds
-        )
+        ),
+      directSegmentOpenMsPerSecond:
+        stage_rate(stats, previous_stats, :directSegmentOpenNs, elapsed_seconds),
+      directOutputOpenMsPerSecond:
+        stage_rate(stats, previous_stats, :directOutputOpenNs, elapsed_seconds),
+      directWriteHeaderMsPerSecond:
+        stage_rate(stats, previous_stats, :directWriteHeaderNs, elapsed_seconds),
+      directSegmentCloseMsPerSecond:
+        stage_rate(stats, previous_stats, :directSegmentCloseNs, elapsed_seconds),
+      directReorderMsPerSecond:
+        stage_rate(stats, previous_stats, :directReorderNs, elapsed_seconds),
+      directMuxTotalMsPerSecond: direct_mux_total_ms,
+      directMuxSelfMsPerSecond: direct_mux_self_ms,
+      directOutputWriteMsPerSecond: direct_output_write_ms,
+      directOutputWriteCallsPerSecond:
+        counter_rate(
+          stats.directOutputWriteCalls,
+          Map.get(previous_stats, :directOutputWriteCalls),
+          elapsed_seconds
+        ),
+      directWriteTrailerMsPerSecond:
+        stage_rate(stats, previous_stats, :directWriteTrailerNs, elapsed_seconds),
+      directMp4PatchMsPerSecond:
+        stage_rate(stats, previous_stats, :directMp4PatchNs, elapsed_seconds),
+      directTfdtPatchMsPerSecond:
+        stage_rate(stats, previous_stats, :directTfdtPatchNs, elapsed_seconds),
+      directVideoTimelinePatchMsPerSecond:
+        stage_rate(stats, previous_stats, :directVideoTimelinePatchNs, elapsed_seconds),
+      directContinuousTimelinePatchMsPerSecond:
+        stage_rate(stats, previous_stats, :directContinuousTimelinePatchNs, elapsed_seconds),
+      directRenameMsPerSecond: stage_rate(stats, previous_stats, :directRenameNs, elapsed_seconds)
     }
 
     totals
     |> add_breakdown(:sourceBreakdown, sample.source_scheme, metrics)
     |> add_breakdown(:rtspTransportBreakdown, Map.get(stats, :rtspTransport), metrics)
     |> add_breakdown(:videoProfileBreakdown, video_profile_key(video_metadata), metrics)
+    |> add_breakdown(:outputModeBreakdown, Map.get(stats, :outputMode), metrics)
   end
 
   defp breakdown_metrics_from_stream(stream) do
@@ -2616,6 +2661,29 @@ defmodule SesameDvr.IngestProfiler do
       directOutputWriteCpuMsPerSecond: Map.get(stream, :directOutputWriteCpuMsPerSecond),
       directOutputWriteCpuMsPerPacket: Map.get(stream, :directOutputWriteCpuMsPerPacket),
       directOutputWriteBytesPerSecond: Map.get(stream, :directOutputWriteBytesPerSecond),
+      directSegmentOpenMsPerSecond: Map.get(stream, :directSegmentOpenMsPerSecond),
+      directOutputOpenMsPerSecond: Map.get(stream, :directOutputOpenMsPerSecond),
+      directWriteHeaderMsPerSecond: Map.get(stream, :directWriteHeaderMsPerSecond),
+      directSegmentCloseMsPerSecond: Map.get(stream, :directSegmentCloseMsPerSecond),
+      directReorderMsPerSecond: Map.get(stream, :directReorderMsPerSecond),
+      directMuxTotalMsPerSecond:
+        Map.get(stream, :directMuxTotalMsPerSecond) || Map.get(stream, :directReorderMsPerSecond),
+      directMuxSelfMsPerSecond:
+        Map.get(stream, :directMuxSelfMsPerSecond) ||
+          subtract_rate(
+            Map.get(stream, :directMuxTotalMsPerSecond) ||
+              Map.get(stream, :directReorderMsPerSecond),
+            Map.get(stream, :directOutputWriteMsPerSecond)
+          ),
+      directOutputWriteMsPerSecond: Map.get(stream, :directOutputWriteMsPerSecond),
+      directOutputWriteCallsPerSecond: Map.get(stream, :directOutputWriteCallsPerSecond),
+      directWriteTrailerMsPerSecond: Map.get(stream, :directWriteTrailerMsPerSecond),
+      directMp4PatchMsPerSecond: Map.get(stream, :directMp4PatchMsPerSecond),
+      directTfdtPatchMsPerSecond: Map.get(stream, :directTfdtPatchMsPerSecond),
+      directVideoTimelinePatchMsPerSecond: Map.get(stream, :directVideoTimelinePatchMsPerSecond),
+      directContinuousTimelinePatchMsPerSecond:
+        Map.get(stream, :directContinuousTimelinePatchMsPerSecond),
+      directRenameMsPerSecond: Map.get(stream, :directRenameMsPerSecond),
       directFileWriteMsPerSecond: Map.get(stream, :directFileWriteMsPerSecond),
       directFileWriteCallsPerSecond: Map.get(stream, :directFileWriteCallsPerSecond),
       directFileWriteBytesPerSecond: Map.get(stream, :directFileWriteBytesPerSecond),
@@ -2690,6 +2758,21 @@ defmodule SesameDvr.IngestProfiler do
       :packetProcessCpuMsPerSecond,
       :directOutputWriteCpuMsPerSecond,
       :directOutputWriteBytesPerSecond,
+      :directSegmentOpenMsPerSecond,
+      :directOutputOpenMsPerSecond,
+      :directWriteHeaderMsPerSecond,
+      :directSegmentCloseMsPerSecond,
+      :directReorderMsPerSecond,
+      :directMuxTotalMsPerSecond,
+      :directMuxSelfMsPerSecond,
+      :directOutputWriteMsPerSecond,
+      :directOutputWriteCallsPerSecond,
+      :directWriteTrailerMsPerSecond,
+      :directMp4PatchMsPerSecond,
+      :directTfdtPatchMsPerSecond,
+      :directVideoTimelinePatchMsPerSecond,
+      :directContinuousTimelinePatchMsPerSecond,
+      :directRenameMsPerSecond,
       :directFileWriteMsPerSecond,
       :directFileWriteCallsPerSecond,
       :directFileWriteBytesPerSecond

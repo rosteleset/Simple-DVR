@@ -529,6 +529,8 @@ defmodule SesameDvr.SystemMetrics do
   defp disk_io_native_gateway_lane_label("retention_index"), do: "retention"
   defp disk_io_native_gateway_lane_label("delete_file"), do: "delete files"
   defp disk_io_native_gateway_lane_label("delete_dir"), do: "delete dirs"
+  defp disk_io_native_gateway_lane_label("live_buffer_delete_file"), do: "live-buffer files"
+  defp disk_io_native_gateway_lane_label("live_buffer_delete_dir"), do: "live-buffer dirs"
   defp disk_io_native_gateway_lane_label("timelapse"), do: "timelapse"
   defp disk_io_native_gateway_lane_label("preview"), do: "preview"
   defp disk_io_native_gateway_lane_label(lane), do: lane || "-"

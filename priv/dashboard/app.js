@@ -5098,6 +5098,19 @@
       { key: "ingestAvgDirectWriteHeaderMsPerSecond", label: "header", color: "#252a30", format: formatMsPerSecond },
       { label: "mux total", color: "#007c89", value: historyIngestDirectMuxTotal, format: formatMsPerSecond },
       { label: "mux self", color: "#0f9d58", value: historyIngestDirectMuxSelf, format: formatMsPerSecond },
+      {
+        key: "ingestAvgArchiveFmp4DirectMuxMsPerSecond",
+        label: "archive mux",
+        color: "#e06b2f",
+        format: formatMsPerSecond
+      },
+      {
+        key: "ingestAvgArchiveFmp4LiveBufferMuxMsPerSecond",
+        label: "live mux",
+        color: "#00a0b0",
+        format: formatMsPerSecond,
+        dash: [5, 4]
+      },
       { key: "ingestAvgDirectMuxSingleStreamMsPerSecond", label: "mux1 total", color: "#e06b2f", format: formatMsPerSecond },
       { key: "ingestAvgDirectMuxSingleStreamSelfMsPerSecond", label: "mux1 self", color: "#b96500", format: formatMsPerSecond },
       { key: "ingestAvgDirectMuxSingleStreamCpuMsPerSecond", label: "mux1 cpu", color: "#d6534a", format: formatMsPerSecond },
@@ -5108,6 +5121,19 @@
       { key: "ingestAvgDirectMuxReorderFallbackSelfMsPerSecond", label: "fallback self", color: "#8b949e", format: formatMsPerSecond },
       { key: "ingestAvgDirectMuxReorderFallbackCpuMsPerSecond", label: "fallback cpu", color: "#8b949e", format: formatMsPerSecond },
       { key: "ingestAvgDirectOutputWriteMsPerSecond", label: "write", color: "#7c5cff", format: formatMsPerSecond },
+      {
+        key: "ingestAvgArchiveFmp4DirectWriteMsPerSecond",
+        label: "archive write",
+        color: "#5b84ff",
+        format: formatMsPerSecond
+      },
+      {
+        key: "ingestAvgArchiveFmp4LiveBufferWriteMsPerSecond",
+        label: "live write",
+        color: "#7c5cff",
+        format: formatMsPerSecond,
+        dash: [4, 4]
+      },
       { key: "ingestAvgDirectOutputWriteCpuMsPerSecond", label: "write cpu", color: "#252a30", format: formatMsPerSecond },
       { key: "ingestAvgDirectWriteTrailerMsPerSecond", label: "trailer", color: "#667079", format: formatMsPerSecond },
       { key: "ingestAvgDirectMp4PatchMsPerSecond", label: "patch", color: "#c1964e", format: formatMsPerSecond },
@@ -5214,6 +5240,14 @@
         scale: bytesToMb,
         format: formatRate,
         dash: [6, 4]
+      },
+      {
+        key: "diskIoLiveBufferDeleteBytesPerSecond",
+        label: "live-buffer delete",
+        color: "#805ad5",
+        scale: bytesToMb,
+        format: formatRate,
+        dash: [3, 3]
       }
     ];
   }
@@ -5274,6 +5308,20 @@
         color: "#d6534a",
         format: formatOpsRate,
         dash: [5, 4]
+      },
+      {
+        key: "diskIoLiveBufferDeleteFilesPerSecond",
+        label: "live-buffer files",
+        color: "#805ad5",
+        format: formatOpsRate,
+        dash: [3, 3]
+      },
+      {
+        key: "diskIoLiveBufferDeleteDirsPerSecond",
+        label: "live-buffer dirs",
+        color: "#b7791f",
+        format: formatOpsRate,
+        dash: [2, 4]
       }
     ];
   }
@@ -7906,11 +7954,33 @@
     const parts = [];
     const suppressed = numberOrNull(summary && summary.archiveWritesSuppressedStreams);
     const tempOnly = numberOrNull(summary && summary.archiveTempOnlyStreams);
+    const modeCosts = archiveModeCostDetail(summary && summary.outputModeBreakdown);
 
     if (suppressed != null && suppressed > 0) parts.push(`discard ${formatCount(suppressed)}`);
     if (tempOnly != null && tempOnly > 0) parts.push(`temp only ${formatCount(tempOnly)}`);
+    if (modeCosts) parts.push(modeCosts);
 
     return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function archiveModeCostDetail(breakdown) {
+    const entries = breakdownEntries(breakdown);
+    if (entries.length === 0) return null;
+
+    return entries.slice(0, 3).map(([key, item]) => {
+      const parts = [`${key} ${formatCount(item.streams || 0)}`];
+      const mux = numberOrNull(item.directMuxTotalMsPerSecond);
+      const write = numberOrNull(item.directOutputWriteMsPerSecond);
+      const fileBytes = numberOrNull(item.directFileWriteBytesPerSecond);
+      const fileCalls = numberOrNull(item.directFileWriteCallsPerSecond);
+
+      if (mux != null) parts.push(`mux ${formatMsPerSecond(mux)}`);
+      if (write != null) parts.push(`write ${formatMsPerSecond(write)}`);
+      if (fileBytes != null) parts.push(`file ${formatRate(fileBytes)}`);
+      if (fileCalls != null) parts.push(`${formatNumber(fileCalls)} writes/s`);
+
+      return parts.join(" ");
+    }).join(" · ");
   }
 
   function archiveModeText(row) {

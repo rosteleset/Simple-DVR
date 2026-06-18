@@ -18,6 +18,8 @@ defmodule SesameDvr.DiskIoSchedulerTest do
     assert DiskIoScheduler.native_gateway_class_for_test(:archive_index_hour) == :index_write
     assert DiskIoScheduler.native_gateway_class_for_test(:delete_file) == :delete_file
     assert DiskIoScheduler.native_gateway_class_for_test(:delete_dir) == :delete_dir
+    assert DiskIoScheduler.native_gateway_class_for_test(:live_buffer_delete_file) == :delete_file
+    assert DiskIoScheduler.native_gateway_class_for_test(:live_buffer_delete_dir) == :delete_dir
 
     assert DiskIoScheduler.native_gateway_class_for_test(:onvif_event_log) == :repair_background
     assert DiskIoScheduler.native_gateway_class_for_test(:timelapse) == :repair_background

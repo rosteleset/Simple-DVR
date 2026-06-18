@@ -1165,10 +1165,16 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     volume_key = Map.get(result, :io_volume_key) || {:path, Path.expand(path)}
 
     # Live-buffer pruning runs from the archive target broker, close to ingest.
-    # Keep its physical unlinks on the shared delete lanes so a full buffer
-    # cannot bypass the same archive-write pressure limits as retention deletes.
-    [io_lane: lane, io_volume: volume_key]
+    # Route it through separate DiskIoScheduler lanes so dashboard/backlog
+    # diagnostics do not mix no-archive live-buffer churn with retention work.
+    # The lanes still map to the same NativeIoGateway delete classes, so they do
+    # not bypass shared archive-write pressure.
+    [io_lane: live_buffer_delete_io_lane(lane), io_volume: volume_key]
   end
+
+  defp live_buffer_delete_io_lane(:delete_file), do: :live_buffer_delete_file
+  defp live_buffer_delete_io_lane(:delete_dir), do: :live_buffer_delete_dir
+  defp live_buffer_delete_io_lane(lane), do: lane
 
   defp remove_empty_dir(path, result) do
     opts =

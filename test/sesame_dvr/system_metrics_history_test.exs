@@ -151,7 +151,21 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           totalDirectMuxReorderFallbackCpuMsPerSecond: 65.0,
           totalDirectWriteTrailerMsPerSecond: 140.0,
           totalDirectMp4PatchMsPerSecond: 150.0,
-          totalDirectRenameMsPerSecond: 160.0
+          totalDirectRenameMsPerSecond: 160.0,
+          outputModeBreakdown: %{
+            "archive_fmp4_direct" => %{
+              streams: 8,
+              directMuxTotalMsPerSecond: 64.0,
+              directOutputWriteMsPerSecond: 80.0,
+              directFileWriteBytesPerSecond: 8_000_000.0
+            },
+            "archive_fmp4_live_buffer" => %{
+              streams: 2,
+              directMuxTotalMsPerSecond: 26.0,
+              directOutputWriteMsPerSecond: 20.0,
+              directFileWriteBytesPerSecond: 4_000_000.0
+            }
+          }
         }
       },
       memory: %{
@@ -246,7 +260,19 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
             completed: 15
           },
           %{lane: "delete_file", bytesPerSecond: 400.0, filesPerSecond: 20.0, dirsPerSecond: 0.0},
-          %{lane: "delete_dir", bytesPerSecond: 300.0, filesPerSecond: 0.0, dirsPerSecond: 3.0}
+          %{lane: "delete_dir", bytesPerSecond: 300.0, filesPerSecond: 0.0, dirsPerSecond: 3.0},
+          %{
+            lane: "live_buffer_delete_file",
+            bytesPerSecond: 90.0,
+            filesPerSecond: 6.0,
+            dirsPerSecond: 0.0
+          },
+          %{
+            lane: "live_buffer_delete_dir",
+            bytesPerSecond: 10.0,
+            filesPerSecond: 0.0,
+            dirsPerSecond: 1.0
+          }
         ]
       },
       hourIndexHidx: %{
@@ -477,6 +503,9 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.diskIoDeleteBytesPerSecond == 700.0
     assert sample.diskIoDeleteFilesPerSecond == 20.0
     assert sample.diskIoDeleteDirsPerSecond == 3.0
+    assert sample.diskIoLiveBufferDeleteBytesPerSecond == 100.0
+    assert sample.diskIoLiveBufferDeleteFilesPerSecond == 6.0
+    assert sample.diskIoLiveBufferDeleteDirsPerSecond == 1.0
     assert sample.hourIndexHidxAppendCommitCount == 18
     assert sample.hourIndexHidxAppendCommitOpsPerSecond == 3.0
     assert sample.hourIndexHidxAppendCommitAvgMs == 3
@@ -544,6 +573,12 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.ingestDirectOutputWriteCpuMsPerSecond == 25.0
     assert sample.ingestDirectOutputWriteCpuRatio == 0.25
     assert sample.ingestAvgDirectMuxTotalMsPerSecond == 9.0
+    assert sample.ingestAvgArchiveFmp4DirectMuxMsPerSecond == 8.0
+    assert sample.ingestAvgArchiveFmp4DirectWriteMsPerSecond == 10.0
+    assert sample.ingestAvgArchiveFmp4DirectFileWriteBytesPerSecond == 1_000_000.0
+    assert sample.ingestAvgArchiveFmp4LiveBufferMuxMsPerSecond == 13.0
+    assert sample.ingestAvgArchiveFmp4LiveBufferWriteMsPerSecond == 10.0
+    assert sample.ingestAvgArchiveFmp4LiveBufferFileWriteBytesPerSecond == 2_000_000.0
     assert sample.ingestAvgDirectMuxSelfMsPerSecond == 3.0
     assert sample.ingestAvgDirectMuxSingleStreamMsPerSecond == 11.0
     assert sample.ingestAvgDirectMuxSingleStreamSelfMsPerSecond == 3.1

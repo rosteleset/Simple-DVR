@@ -433,8 +433,11 @@ defmodule SesameDvr.IngestProfilerTest do
         directMuxFastMultiStreamThreadCpuNs: 1_000_000,
         directMuxReorderFallbackNs: 1_000_000,
         directMuxReorderFallbackThreadCpuNs: 1_000_000,
+        directMuxTotalNs: 10_000_000,
+        directMuxSelfNs: 4_000_000,
         directMuxMode: "reorder_fallback",
         directMp4FragmentMode: "keyframe",
+        outputMode: "archive_fmp4_live_buffer",
         directReorderFallbacks: 1,
         directReorderFallbackMaxGapUs: 2_000,
         directWriteTrailerNs: 10_000_000,
@@ -515,8 +518,11 @@ defmodule SesameDvr.IngestProfilerTest do
         directMuxFastMultiStreamThreadCpuNs: 4_000_000,
         directMuxReorderFallbackNs: 7_000_000,
         directMuxReorderFallbackThreadCpuNs: 4_000_000,
+        directMuxTotalNs: 40_000_000,
+        directMuxSelfNs: 24_000_000,
         directMuxMode: "reorder_fallback",
         directMp4FragmentMode: "segment",
+        outputMode: "archive_fmp4_live_buffer",
         directReorderFallbacks: 3,
         directReorderFallbackMaxGapUs: 5_000,
         directWriteTrailerNs: 23_000_000,
@@ -605,6 +611,18 @@ defmodule SesameDvr.IngestProfilerTest do
     assert_in_delta profile.summary.totalDirectMuxReorderFallbackCpuRatio, 0.4, 0.001
     assert profile.summary.directMuxModes == %{"reorder_fallback" => 1}
     assert profile.summary.directMp4FragmentModes == %{"segment" => 1}
+    assert profile.summary.outputModes == %{"archive_fmp4_live_buffer" => 1}
+
+    assert %{
+             streams: 1,
+             directMuxTotalMsPerSecond: mux_total,
+             directOutputWriteMsPerSecond: output_write,
+             directFileWriteBytesPerSecond: file_write_bytes
+           } = profile.summary.outputModeBreakdown["archive_fmp4_live_buffer"]
+
+    assert mux_total > 0
+    assert output_write > 0
+    assert file_write_bytes > 0
     assert profile.summary.totalDirectReorderFallbacksPerSecond > 0
     assert profile.summary.directReorderFallbackMaxGapMs == 5.0
     assert profile.summary.totalDirectWriteTrailerMsPerSecond > 0

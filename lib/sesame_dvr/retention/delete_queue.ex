@@ -1494,7 +1494,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp delete_file_tasks_batch(tasks) do
     DiskIoScheduler.run(
-      :delete_file,
+      delete_lane(:delete_file, tasks),
       task_io_volume_key(tasks),
       fn ->
         do_delete_file_tasks_batch(tasks)
@@ -1529,7 +1529,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp delete_dir_tasks_batch(tasks) do
     DiskIoScheduler.run(
-      :delete_dir,
+      delete_lane(:delete_dir, tasks),
       task_io_volume_key(tasks),
       fn ->
         do_delete_dir_tasks_batch(tasks)
@@ -2469,7 +2469,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp delete_task(%{type: :file} = task) do
     DiskIoScheduler.run(
-      :delete_file,
+      delete_lane(:delete_file, task),
       task_io_volume_key(task),
       fn ->
         do_delete_file_task(task)
@@ -2480,7 +2480,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp delete_task(%{type: :dir} = task) do
     DiskIoScheduler.run(
-      :delete_dir,
+      delete_lane(:delete_dir, task),
       task_io_volume_key(task),
       fn -> do_delete_dir_task(task) end,
       metrics: &delete_task_metrics/1
@@ -2489,7 +2489,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp delete_task(%{type: :empty_dir} = task) do
     DiskIoScheduler.run(
-      :delete_dir,
+      delete_lane(:delete_dir, task),
       task_io_volume_key(task),
       fn -> do_delete_empty_dir_task(task) end,
       metrics: &delete_task_metrics/1
@@ -2498,7 +2498,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp delete_task(%{type: :indexed_dir} = task) do
     DiskIoScheduler.run(
-      :delete_dir,
+      delete_lane(:delete_dir, task),
       task_io_volume_key(task),
       fn -> do_delete_indexed_dir_task(task) end,
       metrics: &delete_task_metrics/1
@@ -2702,8 +2702,25 @@ defmodule SesameDvr.Retention.DeleteQueue do
     # keeps the final unlink/rm_rf operation on the shared low-level contract;
     # DiskIoScheduler's reentrant guard prevents a nested self-wait when the
     # volume limit is one.
-    [io_lane: lane, io_volume: task_io_volume_key(task)]
+    [io_lane: delete_lane(lane, task), io_volume: task_io_volume_key(task)]
   end
+
+  defp delete_lane(:delete_file, task_or_tasks) do
+    if live_buffer_delete_task?(task_or_tasks), do: :live_buffer_delete_file, else: :delete_file
+  end
+
+  defp delete_lane(:delete_dir, task_or_tasks) do
+    if live_buffer_delete_task?(task_or_tasks), do: :live_buffer_delete_dir, else: :delete_dir
+  end
+
+  defp delete_lane(lane, _task_or_tasks), do: lane
+
+  defp live_buffer_delete_task?(tasks) when is_list(tasks) and tasks != [] do
+    Enum.all?(tasks, &live_buffer_delete_task?/1)
+  end
+
+  defp live_buffer_delete_task?(%{source: source}), do: live_buffer_source?(source)
+  defp live_buffer_delete_task?(_task_or_tasks), do: false
 
   defp successful_dir_delete_counters(bytes, opts) do
     physical_bytes = Keyword.get(opts, :physical_bytes, bytes)

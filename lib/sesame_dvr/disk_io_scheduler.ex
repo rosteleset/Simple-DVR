@@ -30,7 +30,9 @@ defmodule SesameDvr.DiskIoScheduler do
 
   @native_gateway_delete_lanes %{
     delete_file: :delete_file,
-    delete_dir: :delete_dir
+    delete_dir: :delete_dir,
+    live_buffer_delete_file: :delete_file,
+    live_buffer_delete_dir: :delete_dir
   }
 
   @native_gateway_background_lanes [
@@ -75,6 +77,20 @@ defmodule SesameDvr.DiskIoScheduler do
       max_active: 4,
       max_per_volume: 1,
       archive_pressure_max_active: 2,
+      archive_pressure_max_per_volume: 1
+    },
+    live_buffer_delete_file: %{
+      priority: 52,
+      max_active: 128,
+      max_per_volume: 64,
+      archive_pressure_max_active: 64,
+      archive_pressure_max_per_volume: 8
+    },
+    live_buffer_delete_dir: %{
+      priority: 62,
+      max_active: 2,
+      max_per_volume: 1,
+      archive_pressure_max_active: 1,
       archive_pressure_max_per_volume: 1
     },
     timelapse:
