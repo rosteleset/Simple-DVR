@@ -144,6 +144,55 @@ defmodule SesameDvr.Web.RouterTest do
              "/dvr/#{camera_name}/#{@second_hls_relative}?base_us=4000000&frag_seq=1"
   end
 
+  test "serves diagnostic whole-file live playlist with virtual segment slices", %{
+    camera_name: camera_name,
+    segments_root: segments_root
+  } do
+    conn =
+      conn(:get, "/#{camera_name}/index.fmp4.m3u8?mode=whole-file&hls_session=session-alpha1")
+      |> Router.call([])
+
+    assert conn.status == 200
+    refute conn.resp_body =~ "#EXT-X-BYTERANGE"
+    refute conn.resp_body =~ "BYTERANGE="
+
+    [_, init_url] = Regex.run(~r/#EXT-X-MAP:URI="([^"]+)"/, conn.resp_body)
+    [[media_url] | _rest] = Regex.scan(~r/^\/dvr_segment_part\?[^\n]+$/m, conn.resp_body)
+
+    init_params = init_url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+    media_params = media_url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+
+    assert init_params["part"] == "init"
+    assert init_params["cache"] == "live"
+    assert media_params["part"] == "media"
+    assert media_params["cache"] == "live"
+    assert media_params["base_us"] == "0"
+    assert media_params["frag_seq"] == "0"
+    assert media_params["hls_session"] == "session-alpha1"
+
+    first_path = Path.join([segments_root, camera_name, @first_relative])
+
+    assert {:ok,
+            %{
+              init: %{offset: init_offset, length: init_length},
+              media: %{length: media_length}
+            }} = MP4SegmentInfo.for_file(first_path)
+
+    fmp4 = File.read!(first_path)
+
+    init_conn = conn(:get, init_url) |> Router.call([])
+
+    assert init_conn.status == 200
+    assert get_resp_header(init_conn, "cache-control") == ["no-cache"]
+    assert init_conn.resp_body == binary_part(fmp4, init_offset, init_length)
+
+    media_conn = conn(:get, media_url) |> Router.call([])
+
+    assert media_conn.status == 200
+    assert get_resp_header(media_conn, "cache-control") == ["no-cache"]
+    assert byte_size(media_conn.resp_body) == media_length
+  end
+
   test "keeps window-relative live fMP4 rewrite stable across sliding playlist updates", %{
     camera_name: camera_name,
     segments_root: segments_root

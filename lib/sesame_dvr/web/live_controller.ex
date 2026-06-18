@@ -111,15 +111,21 @@ defmodule SesameDvr.Web.LiveController do
   end
 
   defp send_indexed_media_playlist(conn, config, camera, camera_name) do
-    opts = live_playlist_opts(conn)
+    case live_playlist_segment_mode(conn) do
+      :whole_file ->
+        send_media_playlist_from_entries(conn, config, camera, camera_name, :whole_file)
 
-    case SegmentIndex.live_playlist(camera_name, effective_live_window(config, camera), opts) do
-      {:ok, playlist} ->
-        HLSSessionStore.track(conn, camera_name, "live-playlist")
-        ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
+      :byterange ->
+        opts = live_playlist_opts(conn)
 
-      :error ->
-        maybe_send_media_playlist_from_entries(conn, config, camera, camera_name)
+        case SegmentIndex.live_playlist(camera_name, effective_live_window(config, camera), opts) do
+          {:ok, playlist} ->
+            HLSSessionStore.track(conn, camera_name, "live-playlist")
+            ControllerHelpers.send_hls_playlist(conn, playlist, no_cache: true)
+
+          :error ->
+            maybe_send_media_playlist_from_entries(conn, config, camera, camera_name)
+        end
     end
   end
 
@@ -135,7 +141,7 @@ defmodule SesameDvr.Web.LiveController do
         key: {__MODULE__, :live_playlist_entries_fallback, camera_name}
       )
 
-      send_media_playlist_from_entries(conn, config, camera, camera_name)
+      send_media_playlist_from_entries(conn, config, camera, camera_name, :byterange)
     else
       ControllerHelpers.send_license_error(
         conn,
@@ -227,9 +233,10 @@ defmodule SesameDvr.Web.LiveController do
 
   defp maybe_put_hls_session_query(query, _session_id), do: query
 
-  defp send_media_playlist_from_entries(conn, config, _camera, camera_name) do
+  defp send_media_playlist_from_entries(conn, config, _camera, camera_name, segment_mode) do
     live_snapshot = SegmentIndex.live_entries(camera_name, config.live_window)
     media_sequence = live_snapshot.total_count - length(live_snapshot.entries)
+    hls_session = HLSMasterPlaylist.live_hls_session_id(conn)
 
     base_time_us =
       live_hls_fallback_base_time_us(media_sequence, config.segment_duration)
@@ -239,7 +246,7 @@ defmodule SesameDvr.Web.LiveController do
         self_initializing_fmp4_timeline: :continuous,
         self_initializing_fmp4_base_us: base_time_us,
         self_initializing_fmp4_frag_seq: max(media_sequence, 0),
-        self_initializing_fmp4_hls_session: HLSMasterPlaylist.live_hls_session_id(conn),
+        self_initializing_fmp4_hls_session: hls_session,
         # This Elixir fallback does not have SegmentIndex's stable per-entry
         # live_hls_timeline_by_identity state, but it still needs the same
         # window-relative media rewrite as the normal live playlist path. Without
@@ -247,6 +254,7 @@ defmodule SesameDvr.Web.LiveController do
         # trigger VLC "late frame" playback stalls on long-running streams.
         self_initializing_fmp4_rewrite_query: true
       )
+      |> maybe_put_live_segment_part_uris(camera_name, segment_mode)
 
     case PlaylistBuilder.build_entries_checked(
            playlist_entries,
@@ -263,6 +271,94 @@ defmodule SesameDvr.Web.LiveController do
     end
   end
 
+  defp maybe_put_live_segment_part_uris(entries, camera_name, :whole_file) do
+    Enum.map(entries, &put_live_segment_part_uris(&1, camera_name))
+  end
+
+  defp maybe_put_live_segment_part_uris(entries, _camera_name, _segment_mode), do: entries
+
+  defp put_live_segment_part_uris(entry, camera_name) do
+    if live_segment_part_entry?(entry) do
+      entry
+      |> Map.put(:segment_uri, live_segment_part_uri(camera_name, entry, :media))
+      |> Map.put(:init_uri, live_segment_part_uri(camera_name, entry, :init))
+      |> Map.delete(:segment_byterange)
+      |> Map.delete(:init_byterange)
+    else
+      entry
+    end
+  end
+
+  defp live_segment_part_entry?(entry) do
+    is_binary(Map.get(entry, :relative)) and
+      is_map(Map.get(entry, :init_byterange)) and
+      is_map(Map.get(entry, :segment_byterange))
+  end
+
+  defp live_segment_part_uri(camera_name, entry, part) when part in [:init, :media] do
+    byterange =
+      case part do
+        :init -> Map.get(entry, :init_byterange)
+        :media -> Map.get(entry, :segment_byterange)
+      end
+
+    query =
+      [
+        {"camera", camera_name},
+        {"relative", Map.get(entry, :relative)},
+        {"part", Atom.to_string(part)},
+        {"offset", byterange_offset(byterange)},
+        {"length", byterange_length(byterange)},
+        {"cache", "live"}
+      ]
+      |> maybe_append_live_segment_part_volume(Map.get(entry, :volume_id))
+      |> maybe_append_live_segment_part_timeline(entry, part)
+      |> URI.encode_query()
+
+    "/dvr_segment_part?" <> query
+  end
+
+  defp maybe_append_live_segment_part_volume(query, volume_id)
+       when is_binary(volume_id) and volume_id != "" do
+    query ++ [{"volume", volume_id}]
+  end
+
+  defp maybe_append_live_segment_part_volume(query, _volume_id), do: query
+
+  defp maybe_append_live_segment_part_timeline(query, entry, :media) do
+    entry
+    |> Map.get(:segment_uri)
+    |> segment_uri_query_params()
+    |> Enum.reduce(query, fn
+      {key, value}, acc when key in ["base_us", "frag_seq", "hls_session"] ->
+        acc ++ [{key, value}]
+
+      _other, acc ->
+        acc
+    end)
+  end
+
+  defp maybe_append_live_segment_part_timeline(query, _entry, _part), do: query
+
+  defp segment_uri_query_params(uri) when is_binary(uri) do
+    case URI.parse(uri) do
+      %URI{query: query} when is_binary(query) -> URI.decode_query(query)
+      _other -> %{}
+    end
+  end
+
+  defp segment_uri_query_params(_uri), do: %{}
+
+  defp byterange_offset(%{offset: offset}) when is_integer(offset) and offset >= 0,
+    do: Integer.to_string(offset)
+
+  defp byterange_offset(_byterange), do: "0"
+
+  defp byterange_length(%{length: length}) when is_integer(length) and length > 0,
+    do: Integer.to_string(length)
+
+  defp byterange_length(_byterange), do: "0"
+
   defp live_hls_fallback_base_time_us(media_sequence, segment_duration)
        when is_integer(media_sequence) and media_sequence > 0 and is_number(segment_duration) and
               segment_duration > 0 do
@@ -278,6 +374,14 @@ defmodule SesameDvr.Web.LiveController do
     case HLSMasterPlaylist.live_hls_session_id(conn) do
       session_id when is_binary(session_id) -> [live_hls_session: session_id]
       _other -> []
+    end
+  end
+
+  defp live_playlist_segment_mode(conn) do
+    case Map.get(conn.query_params, "mode") do
+      "whole-file" -> :whole_file
+      "whole_file" -> :whole_file
+      _other -> :byterange
     end
   end
 

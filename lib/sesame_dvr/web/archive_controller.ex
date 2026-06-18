@@ -24,6 +24,7 @@ defmodule SesameDvr.Web.ArchiveController do
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Web.ControllerHelpers
+  alias SesameDvr.Web.HLSLiveRewriteStore
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.HLSMasterPlaylist
   alias SesameDvr.Web.PlaybackAuth
@@ -174,11 +175,7 @@ defmodule SesameDvr.Web.ArchiveController do
          {:ok, %{size: size}} when offset + length <= size <- RawFileIO.stat(full_path) do
       HLSSessionStore.track(conn, camera.name, "archive-segment-part")
 
-      conn
-      |> put_motion_mp4_content_headers()
-      |> put_resp_header("cache-control", @immutable_cache_control)
-      |> put_resp_header("content-length", Integer.to_string(length))
-      |> send_file(200, full_path, offset, length)
+      send_segment_part_response(conn, camera.name, full_path, relative, offset, length)
     else
       :error ->
         send_resp(conn, 404, "Camera not found")
@@ -1479,6 +1476,126 @@ defmodule SesameDvr.Web.ArchiveController do
       _other -> {:error, :invalid_range}
     end
   end
+
+  defp send_segment_part_response(conn, camera_name, full_path, relative, offset, length) do
+    cache_control = segment_part_cache_control(conn.query_params)
+
+    if segment_part_media_rewrite?(conn.query_params) do
+      send_rewritten_segment_part_media(
+        conn,
+        camera_name,
+        full_path,
+        relative,
+        offset,
+        length,
+        cache_control
+      )
+    else
+      conn
+      |> put_motion_mp4_content_headers()
+      |> put_resp_header("cache-control", cache_control)
+      |> put_resp_header("content-length", Integer.to_string(length))
+      |> send_file(200, full_path, offset, length)
+    end
+  end
+
+  defp send_rewritten_segment_part_media(
+         conn,
+         camera_name,
+         full_path,
+         _relative,
+         offset,
+         length,
+         cache_control
+       ) do
+    with {:ok, data} <- RawFileIO.read(full_path),
+         true <- offset + length <= byte_size(data),
+         chunk = binary_part(data, offset, length),
+         rewritten <- rewrite_segment_part_media_chunk(conn, camera_name, data, chunk) do
+      conn
+      |> put_motion_mp4_content_headers()
+      |> put_resp_header("cache-control", cache_control)
+      |> put_resp_header("content-length", Integer.to_string(byte_size(rewritten)))
+      |> send_resp(200, rewritten)
+    else
+      _other -> send_resp(conn, 404, "Not found")
+    end
+  end
+
+  defp rewrite_segment_part_media_chunk(conn, camera_name, data, chunk) do
+    timescale = FMP4TimelineRewriter.first_track_timescale(data) || @default_video_timescale
+    track_timescales = FMP4TimelineRewriter.track_timescales(data)
+
+    opts =
+      []
+      |> maybe_put_segment_part_track_timescales(track_timescales)
+      |> maybe_put_segment_part_timeline(camera_name, conn.query_params, timescale)
+
+    case FMP4TimelineRewriter.rewrite_media_timeline(chunk, opts) do
+      {:ok, rewritten} -> rewritten
+      {:error, _reason} -> chunk
+    end
+  end
+
+  defp maybe_put_segment_part_track_timescales(opts, track_timescales)
+       when is_map(track_timescales) and map_size(track_timescales) > 0 do
+    Keyword.put(opts, :track_timescales, track_timescales)
+  end
+
+  defp maybe_put_segment_part_track_timescales(opts, _track_timescales), do: opts
+
+  defp maybe_put_segment_part_timeline(opts, camera_name, query_params, timescale)
+       when is_integer(timescale) and timescale > 0 do
+    with {base_time_us, ""} when base_time_us >= 0 <-
+           Integer.parse(Map.get(query_params, "base_us", "")),
+         {fragment_sequence, ""} when fragment_sequence >= 0 and fragment_sequence <= 0xFFFFFFFF <-
+           Integer.parse(Map.get(query_params, "frag_seq", "")) do
+      {base_time_us, fragment_sequence} =
+        maybe_rebase_segment_part_live_hls_timeline(
+          camera_name,
+          query_params,
+          base_time_us,
+          fragment_sequence
+        )
+
+      opts
+      |> Keyword.put(:sequence_number, fragment_sequence)
+      |> Keyword.put(:base_time_us, base_time_us)
+      |> Keyword.put(:base_decode_time, div(base_time_us * timescale, 1_000_000))
+    else
+      _other -> opts
+    end
+  end
+
+  defp maybe_put_segment_part_timeline(opts, _camera_name, _query_params, _timescale), do: opts
+
+  defp maybe_rebase_segment_part_live_hls_timeline(
+         camera_name,
+         %{"hls_session" => session_id},
+         base_time_us,
+         fragment_sequence
+       )
+       when is_binary(camera_name) do
+    HLSLiveRewriteStore.resolve(camera_name, session_id, base_time_us, fragment_sequence)
+  end
+
+  defp maybe_rebase_segment_part_live_hls_timeline(
+         _camera_name,
+         _query_params,
+         base_time_us,
+         fragment_sequence
+       ),
+       do: {base_time_us, fragment_sequence}
+
+  defp segment_part_media_rewrite?(%{"part" => "media"} = params) do
+    is_binary(Map.get(params, "base_us")) or is_binary(Map.get(params, "frag_seq"))
+  end
+
+  defp segment_part_media_rewrite?(_params), do: false
+
+  defp segment_part_cache_control(%{"cache" => "live"}), do: "no-cache"
+  defp segment_part_cache_control(%{"live" => value}) when value in ["1", "true"], do: "no-cache"
+  defp segment_part_cache_control(_params), do: @immutable_cache_control
 
   defp resolve_motion_segment_path(config, camera_name, relative, %{"volume" => volume_id})
        when is_binary(volume_id) and volume_id != "" do
