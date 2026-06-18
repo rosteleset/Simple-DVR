@@ -239,7 +239,7 @@ defmodule SesameDvr.Retention.Scheduler do
     metrics =
       state
       |> Map.get(:last_metrics, %{status: "pending"})
-      |> Map.put(:status, "running")
+      |> maybe_mark_metrics_running()
       |> Map.put(:enabled, Map.get(state, :enabled, true))
 
     case Map.get(state, :running_started_mono) do
@@ -508,29 +508,31 @@ defmodule SesameDvr.Retention.Scheduler do
       end)
     end
 
-    metrics = %{
-      status: "paused",
-      reason: "delete_backlog",
-      cleanupIntervalMinutes: latest_config.cleanup_interval_minutes,
-      totalMs: total_ms,
-      configMs: config_ms,
-      configSource: Atom.to_string(config_source),
-      archiveMs: 0,
-      orphansMs: 0,
-      previewsMs: 0,
-      timelapseMs: 0,
-      startGapMs: start_gap_ms,
-      finishGapMs: finish_gap_ms,
-      maxCamerasPerTick: 0,
-      nextCleanupDelayMs: next_delay_ms,
-      catchupCount: 0,
-      catchupReason: "delete_backlog",
-      deleteBacklog: delete_queue_stats,
-      orphans: %{},
-      archive: %{},
-      previews: %{},
-      timelapse: %{}
-    }
+    metrics =
+      %{
+        status: "paused",
+        reason: "delete_backlog",
+        cleanupIntervalMinutes: latest_config.cleanup_interval_minutes,
+        totalMs: total_ms,
+        configMs: config_ms,
+        configSource: Atom.to_string(config_source),
+        archiveMs: 0,
+        orphansMs: 0,
+        previewsMs: 0,
+        timelapseMs: 0,
+        startGapMs: start_gap_ms,
+        finishGapMs: finish_gap_ms,
+        maxCamerasPerTick: 0,
+        nextCleanupDelayMs: next_delay_ms,
+        catchupCount: 0,
+        catchupReason: "delete_backlog",
+        deleteBacklog: delete_queue_stats,
+        orphans: %{},
+        archive: %{},
+        previews: %{},
+        timelapse: %{}
+      }
+      |> carry_deferred_work_metrics(state)
 
     next_state =
       state
@@ -540,6 +542,33 @@ defmodule SesameDvr.Retention.Scheduler do
       |> Map.put(:last_metrics, metrics)
 
     {:ok, next_delay_ms, next_state, metrics}
+  end
+
+  defp maybe_mark_metrics_running(metrics) when is_map(metrics) do
+    if delete_backlog_metric?(Map.get(metrics, :reason)) do
+      # A delete-backlog tick only rechecks whether the deferred cursor slice may
+      # resume. Keep the externally visible state paused so Dashboard does not
+      # present this lightweight retry as a new planner work cycle.
+      Map.put(metrics, :running, true)
+    else
+      Map.put(metrics, :status, "running")
+    end
+  end
+
+  defp maybe_mark_metrics_running(metrics), do: metrics
+
+  defp carry_deferred_work_metrics(metrics, state) do
+    previous = Map.get(state, :last_metrics, %{})
+
+    Enum.reduce([:orphans, :archive, :previews, :timelapse], metrics, fn key, acc ->
+      case Map.get(previous, key) do
+        value when is_map(value) and map_size(value) > 0 ->
+          Map.put(acc, key, value)
+
+        _other ->
+          acc
+      end
+    end)
   end
 
   defp mark_backlog_pause_log(state, now_mono) do
@@ -1442,6 +1471,9 @@ defmodule SesameDvr.Retention.Scheduler do
 
     def delete_backlog_pressure_from_stats_for_test(stats, last_metrics),
       do: delete_backlog_pressure_from_stats?(stats, %{last_metrics: last_metrics})
+
+    def carry_deferred_work_metrics_for_test(metrics, last_metrics),
+      do: carry_deferred_work_metrics(metrics, %{last_metrics: last_metrics})
 
     def startup_delay_ms_for_test, do: startup_delay_ms()
 

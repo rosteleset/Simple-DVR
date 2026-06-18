@@ -340,6 +340,57 @@ defmodule SesameDvr.Retention.SchedulerTest do
     assert is_integer(metrics.runningMs)
   end
 
+  test "keeps delete backlog pause visible while retry task is running" do
+    pid = start_supervised!(Scheduler)
+    ref = make_ref()
+    started_at = System.monotonic_time()
+
+    :sys.replace_state(pid, fn state ->
+      state
+      |> Map.put(:running_ref, ref)
+      |> Map.put(:running_started_mono, started_at)
+      |> Map.put(:last_metrics, %{
+        status: "paused",
+        reason: "delete_backlog",
+        archive: %{processedCameras: 12, cameraCursor: 120, nextCameraCursor: 132}
+      })
+    end)
+
+    metrics = Scheduler.metrics(50)
+
+    assert metrics.status == "paused"
+    assert metrics.running == true
+    assert metrics.reason == "delete_backlog"
+    assert metrics.archive.processedCameras == 12
+    assert is_integer(metrics.runningMs)
+  end
+
+  test "delete backlog pause preserves previous planner work metrics" do
+    metrics = %{
+      status: "paused",
+      reason: "delete_backlog",
+      archive: %{},
+      orphans: %{},
+      previews: %{},
+      timelapse: %{}
+    }
+
+    previous = %{
+      archive: %{processedCameras: 25, cameraCursor: 50, nextCameraCursor: 75},
+      orphans: %{processedCameras: 2},
+      previews: %{deletedFiles: 3},
+      timelapse: %{skipReason: "interval"}
+    }
+
+    carried = Scheduler.carry_deferred_work_metrics_for_test(metrics, previous)
+
+    assert carried.archive == previous.archive
+    assert carried.orphans == previous.orphans
+    assert carried.previews == previous.previews
+    assert carried.timelapse == previous.timelapse
+    assert carried.reason == "delete_backlog"
+  end
+
   test "paces cursor catch-up under volume pressure" do
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor]) == 5_000
     assert Scheduler.cursor_catchup_delay_ms_for_test([:cursor, :volume_high_usage]) == 5_000
