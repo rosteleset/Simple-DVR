@@ -604,10 +604,10 @@ defmodule SesameDvr.Retention.CleanerTest do
              before_index_stats.cameraMaterializerEnqueues == 1
 
     assert after_camera_materializer_stats.upsertedHours -
-             before_camera_materializer_stats.upsertedHours == 0
+             before_camera_materializer_stats.upsertedHours >= 1
 
     assert after_camera_materializer_stats.updatedHours -
-             before_camera_materializer_stats.updatedHours == 0
+             before_camera_materializer_stats.updatedHours >= 1
 
     assert {:ok, %{segments: segments}} = HourIndex.load(hour_path)
 
@@ -622,15 +622,7 @@ defmodule SesameDvr.Retention.CleanerTest do
       io_volume: volume
     )
 
-    before_camera_materializer_stats = CameraIndexMaterializer.stats()
     assert :ok = CameraIndexMaterializer.flush()
-    after_camera_materializer_stats = CameraIndexMaterializer.stats()
-
-    assert after_camera_materializer_stats.upsertedHours -
-             before_camera_materializer_stats.upsertedHours >= 1
-
-    assert after_camera_materializer_stats.updatedHours -
-             before_camera_materializer_stats.updatedHours >= 1
 
     assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
     assert [%{summary: %{count: 2}}] = Map.fetch!(hours, "2026/04/27/09")
@@ -1346,7 +1338,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert stats_after_second.worksetExpired == stats_after_delete.worksetExpired
   end
 
-  test "volume summary cleanup loads internal expired hours from camera index", %{
+  test "volume summary cleanup loads requested edge hours without full camera index", %{
     dvr_root: dvr_root
   } do
     volume = %Volume{
@@ -1382,12 +1374,14 @@ defmodule SesameDvr.Retention.CleanerTest do
     report = cleanup_with_report(config, now_ms, retention_filesystem_fallback_enabled: false)
 
     refute File.exists?(Path.dirname(expired_edge))
-    refute File.exists?(Path.dirname(expired_internal_a))
-    refute File.exists?(Path.dirname(expired_internal_b))
+    assert File.exists?(Path.dirname(expired_internal_a))
+    assert File.exists?(Path.dirname(expired_internal_b))
     assert File.exists?(fresh_tail)
 
-    assert %{deleted_dirs: 3, deleted_hours: 3} = report
+    assert %{deleted_dirs: 1, deleted_hours: 1} = report
     assert report.camera_workset_load_count >= 1
+    assert report.workset_loaded_full == 0
+    assert report.workset_loaded_requested_hours >= 1
   end
 
   test "warms retention catalog camera worksets from indexes before cleanup", %{
@@ -2528,16 +2522,23 @@ defmodule SesameDvr.Retention.CleanerTest do
       table ->
         case :ets.lookup(table, {:camera, key, camera_name}) do
           [{{:camera, ^key, ^camera_name}, {:hours, _loaded_at_ms, hours}}] when is_map(hours) ->
-            hours |> Map.keys() |> Enum.sort()
+            hours |> non_empty_workset_hour_keys()
 
           [{{:camera, ^key, ^camera_name}, {:hours, _loaded_at_ms, _expires_at_ms, hours}}]
           when is_map(hours) ->
-            hours |> Map.keys() |> Enum.sort()
+            hours |> non_empty_workset_hour_keys()
 
           _missing ->
             []
         end
     end
+  end
+
+  defp non_empty_workset_hour_keys(hours) when is_map(hours) do
+    hours
+    |> Enum.reject(fn {_hour_key, placements} -> List.wrap(placements) == [] end)
+    |> Enum.map(fn {hour_key, _placements} -> hour_key end)
+    |> Enum.sort()
   end
 
   defp age_retention_catalog_camera_workset(%Volume{} = volume, camera_name, age_ms) do

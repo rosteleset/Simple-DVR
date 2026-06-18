@@ -895,6 +895,13 @@ defmodule SesameDvr.Retention.Scheduler do
       hourDirLookupCount: Map.get(report, :hour_dir_lookup_count, 0),
       cameraWorksetLoadMs: Map.get(report, :camera_workset_load_ms, 0),
       cameraWorksetLoadCount: Map.get(report, :camera_workset_load_count, 0),
+      worksetCacheHit: Map.get(report, :workset_cache_hit, 0),
+      worksetCacheMiss: Map.get(report, :workset_cache_miss, 0),
+      worksetCacheExpired: Map.get(report, :workset_cache_expired, 0),
+      worksetGenerationRejected: Map.get(report, :workset_generation_rejected, 0),
+      worksetLoadedFull: Map.get(report, :workset_loaded_full, 0),
+      worksetLoadedRequestedHours: Map.get(report, :workset_loaded_requested_hours, 0),
+      worksetNegativeCached: Map.get(report, :workset_negative_cached, 0),
       candidateHourBuildMs: Map.get(report, :candidate_hour_build_ms, 0),
       candidateHourBuildCount: Map.get(report, :candidate_hour_build_count, 0),
       filesystemFallbackMs: Map.get(report, :filesystem_fallback_ms, 0),
@@ -977,6 +984,19 @@ defmodule SesameDvr.Retention.Scheduler do
         :"#{prefix}_camera_workset_load_count",
         Map.get(report, :camera_workset_load_count, 0)
       ),
+      field(:"#{prefix}_workset_cache_hit", Map.get(report, :workset_cache_hit, 0)),
+      field(:"#{prefix}_workset_cache_miss", Map.get(report, :workset_cache_miss, 0)),
+      field(:"#{prefix}_workset_cache_expired", Map.get(report, :workset_cache_expired, 0)),
+      field(
+        :"#{prefix}_workset_generation_rejected",
+        Map.get(report, :workset_generation_rejected, 0)
+      ),
+      field(:"#{prefix}_workset_loaded_full", Map.get(report, :workset_loaded_full, 0)),
+      field(
+        :"#{prefix}_workset_loaded_requested_hours",
+        Map.get(report, :workset_loaded_requested_hours, 0)
+      ),
+      field(:"#{prefix}_workset_negative_cached", Map.get(report, :workset_negative_cached, 0)),
       field(:"#{prefix}_candidate_hour_build_ms", Map.get(report, :candidate_hour_build_ms, 0)),
       field(
         :"#{prefix}_candidate_hour_build_count",

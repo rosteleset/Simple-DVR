@@ -2402,6 +2402,7 @@
         [tr("cameraSlice", "Slice камер"), retentionCameraSliceText(retention.archive || {})],
         [tr("plannerWork", "Работа"), retentionWorkText(retention.archive || {})],
         ["Archive lookup", retentionArchiveLookupText(retention.archive || {})],
+        ["Workset cache", retentionWorksetCacheText(retention.archive || {})],
         ["Archive index", retentionArchiveIndexText(retention.archive || {})]
       ],
       cardOptions
@@ -3802,6 +3803,18 @@
     ].join(" · ");
   }
 
+  function retentionWorksetCacheText(archive) {
+    return [
+      `hit ${formatCount(archive.worksetCacheHit)}`,
+      `miss ${formatCount(archive.worksetCacheMiss)}`,
+      `expired ${formatCount(archive.worksetCacheExpired)}`,
+      `generation rejected ${formatCount(archive.worksetGenerationRejected)}`,
+      `loaded full cidx ${formatCount(archive.worksetLoadedFull)}`,
+      `loaded requested hours ${formatCount(archive.worksetLoadedRequestedHours)}`,
+      `negative cached ${formatCount(archive.worksetNegativeCached)}`
+    ].join(" · ");
+  }
+
   function retentionArchiveIndexText(archive) {
     return [
       `hour load ${formatMs(archive.hourIndexLoadMs)} / ${formatCount(archive.hourIndexLoadCount)}`,
@@ -4475,6 +4488,7 @@
       ],
       ["Timeline direct build", recordingStatusBuildText(timelineDirect)],
       ["Catalog load", retentionCatalogCacheLoadText(catalog)],
+      ["Slow workset loads", retentionCatalogSlowWorksetLoadsText(catalog)],
       ["Catalog prune", retentionCatalogCachePruneText(catalog)]
     ];
   }
@@ -4671,6 +4685,31 @@
       cache.loadMaxMs != null ? `max ${formatMs(cache.loadMaxMs)}` : null,
       cache.loadMsTotal != null ? `total ${formatMs(cache.loadMsTotal)}` : null
     ].filter(Boolean).join(" · ");
+  }
+
+  function retentionCatalogSlowWorksetLoadsText(cache) {
+    const loads = Array.isArray(cache && cache.slowWorksetLoads) ? cache.slowWorksetLoads : [];
+    if (!loads.length) return "none";
+
+    return loads.slice(0, 8).map((load) => {
+      const volume = load.volume || load.volumeId || "-";
+      const camera = load.camera || "-";
+      const reason = load.reason || "-";
+      const requested = formatCount(load.requestedHourKeys);
+      const cached = formatCount(load.cachedHours);
+      const missing = formatCount(load.missingHours);
+      const loaded = formatCount(load.loadedHours);
+      const ttl = load.ttlLeftMs == null ? null : `ttl ${formatMs(load.ttlLeftMs)}`;
+      return [
+        `${formatMs(load.loadMs)} ${reason}`,
+        `${volume}/${camera}`,
+        `req ${requested}`,
+        `cached ${cached}`,
+        `missing ${missing}`,
+        `loaded ${loaded}`,
+        ttl
+      ].filter(Boolean).join(" ");
+    }).join(" · ");
   }
 
   function retentionCatalogCacheSizeText(cache) {
