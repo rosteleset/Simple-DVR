@@ -1338,16 +1338,16 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert stats_after_second.worksetExpired == stats_after_delete.worksetExpired
   end
 
-  test "volume summary cleanup loads requested edge hours without full camera index", %{
+  test "normal volume summary cleanup loads cutoff hours without full camera index", %{
     dvr_root: dvr_root
   } do
     volume = %Volume{
-      id: "archive-summary-full-workset",
-      root: Path.join(dvr_root, "volume-summary-full-workset")
+      id: "archive-summary-cutoff-workset",
+      root: Path.join(dvr_root, "volume-summary-cutoff-workset")
     }
 
     camera = %Camera{
-      name: "cam-summary-full-workset",
+      name: "cam-summary-cutoff-workset",
       source: "rtsp://example.invalid/stream",
       retention_days: "64h"
     }
@@ -1356,14 +1356,17 @@ defmodule SesameDvr.Retention.CleanerTest do
     now_ms = DateTime.to_unix(~U[2026-06-12 08:42:00Z], :millisecond)
     segments_root = Path.join(volume.root, "segments")
 
-    expired_edge =
+    far_expired_edge =
       write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-09 05:15:00Z])
 
-    expired_internal_a =
-      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-09 06:15:00Z])
+    cutoff_previous =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-09 15:15:00Z])
 
-    expired_internal_b =
-      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-09 07:15:00Z])
+    cutoff_expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-09 16:15:00Z])
+
+    cutoff_retained =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-09 16:50:00Z])
 
     fresh_tail =
       write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-12 08:15:00Z])
@@ -1373,9 +1376,53 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     report = cleanup_with_report(config, now_ms, retention_filesystem_fallback_enabled: false)
 
-    refute File.exists?(Path.dirname(expired_edge))
-    assert File.exists?(Path.dirname(expired_internal_a))
-    assert File.exists?(Path.dirname(expired_internal_b))
+    assert File.exists?(Path.dirname(far_expired_edge))
+    refute File.exists?(Path.dirname(cutoff_previous))
+    refute File.exists?(cutoff_expired)
+    assert File.exists?(cutoff_retained)
+    assert File.exists?(fresh_tail)
+
+    assert %{deleted_dirs: 1, deleted_hours: 1} = report
+    assert report.camera_workset_load_count >= 1
+    assert report.workset_loaded_full == 0
+    assert report.workset_loaded_requested_hours <= 2
+  end
+
+  test "event volume summary cleanup can load summary edge hours without full camera index", %{
+    dvr_root: dvr_root
+  } do
+    with_license_features(["event_archive_retention"])
+
+    volume = %Volume{
+      id: "event-summary-edge-workset",
+      root: Path.join(dvr_root, "event-summary-edge-workset")
+    }
+
+    camera = %Camera{
+      name: "cam-event-summary-edge-workset",
+      source: "rtsp://example.invalid/stream",
+      retention_days: "64h",
+      event_archive_retention_enabled: true,
+      event_archive_max_age: "1d",
+      event_archive_max_duration: "1m"
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-06-12 08:42:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    far_expired_edge =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-09 05:15:00Z])
+
+    fresh_tail =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-12 08:15:00Z])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+    assert :ok = Cleaner.clear_retention_catalog_cache(volume)
+
+    report = cleanup_with_report(config, now_ms, retention_filesystem_fallback_enabled: false)
+
+    refute File.exists?(Path.dirname(far_expired_edge))
     assert File.exists?(fresh_tail)
 
     assert %{deleted_dirs: 1, deleted_hours: 1} = report
@@ -1979,8 +2026,8 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     for volume <- [volume_a, volume_b] do
       segments_root = Path.join(volume.root, "segments")
-      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:00:00Z])
-      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 10:00:00Z])
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 11:00:00Z])
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 12:20:00Z])
       assert {:ok, _index} = VolumeIndex.rebuild(volume)
     end
 
