@@ -1284,10 +1284,15 @@ ELIXIR
 }
 
 stop_stream_runtimes_before_restart() {
-  local concurrency code result stopped failed active mode
+  local concurrency poll code result stopped failed active mode
+  local result_file error_file rc_file done_file rpc_pid rc now last_log
   concurrency="$(nonnegative_integer_or_default "$UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY" 32)"
   if [[ "$concurrency" -lt 1 ]]; then
     concurrency=1
+  fi
+  poll="$(nonnegative_integer_or_default "$UPDATE_PRE_STOP_DRAIN_POLL_SECONDS" 2)"
+  if [[ "$poll" -lt 1 ]]; then
+    poll=1
   fi
 
   code=$(cat <<ELIXIR
@@ -1353,9 +1358,43 @@ end
 ELIXIR
 )
 
-  if ! result="$(run_current_release_rpc "$code")"; then
+  result_file="$WORK_DIR/runtime-stop.$RANDOM.out"
+  error_file="$WORK_DIR/runtime-stop.$RANDOM.err"
+  rc_file="$WORK_DIR/runtime-stop.$RANDOM.rc"
+  done_file="$WORK_DIR/runtime-stop.$RANDOM.done"
+
+  log "requesting stream runtime stops before update restart: concurrency=$concurrency"
+
+  (
+    set +e
+    run_current_release_rpc "$code" >"$result_file" 2>"$error_file"
+    printf '%s\n' "$?" >"$rc_file"
+    : >"$done_file"
+  ) &
+  rpc_pid="$!"
+  last_log=0
+
+  while [[ ! -f "$done_file" ]]; do
+    now="$(date +%s)"
+    if [[ $((now - last_log)) -ge 5 ]]; then
+      log_storage_pipeline_progress "stream runtime stop in progress before update restart" "stop_rpc=running" || true
+      last_log="$now"
+    fi
+
+    sleep "$poll"
+  done
+
+  wait "$rpc_pid" || true
+  rc="$(cat "$rc_file" 2>/dev/null || printf '1')"
+
+  if [[ "$rc" != "0" ]]; then
+    LC_ALL=C tail -c 1000 "$error_file" >&2 2>/dev/null || true
+    rm -f "$result_file" "$error_file" "$rc_file" "$done_file"
     return 1
   fi
+
+  result="$(tail -n 1 "$result_file" 2>/dev/null || true)"
+  rm -f "$result_file" "$error_file" "$rc_file" "$done_file"
 
   if [[ "$result" == "legacy_missing_runtime_stop" ]]; then
     warn "pre-stop runtime stop skipped: current release does not expose runtime stop APIs"
@@ -1369,6 +1408,7 @@ ELIXIR
   mode="${mode:-stop_runtime}"
 
   log "stream runtime stops requested before update restart: requested=$stopped failed=$failed active_before=$active concurrency=$concurrency mode=$mode"
+  log_storage_pipeline_progress "stream runtime stop RPC completed before queue drain" "stop_rpc=done" || true
 
   if [[ "$failed" =~ ^[0-9]+$ && "$failed" -gt 0 ]]; then
     return 1
@@ -1855,6 +1895,36 @@ ELIXIR
 )
 
   run_current_release_rpc "$code"
+}
+
+log_storage_pipeline_progress() {
+  local prefix="${1:-storage pipeline progress}"
+  local flush_status="${2:-n/a}"
+  local stats_line runtime_active target_mailbox commit_pending archive_pending archive_catalog_pending
+  local archive_catalog_active delete_pending index_pending camera_pending camera_active
+  local volume_pending planner_running status
+
+  if ! stats_line="$(storage_pipeline_stats_line)"; then
+    warn "could not read storage pipeline stats for progress log: prefix=$prefix"
+    return 1
+  fi
+
+  IFS=$'\t' read -r runtime_active target_mailbox commit_pending archive_pending archive_catalog_pending archive_catalog_active delete_pending index_pending camera_pending camera_active volume_pending planner_running status <<<"$stats_line"
+  runtime_active="${runtime_active:-0}"
+  target_mailbox="${target_mailbox:-0}"
+  commit_pending="${commit_pending:-0}"
+  archive_pending="${archive_pending:-0}"
+  archive_catalog_pending="${archive_catalog_pending:-0}"
+  archive_catalog_active="${archive_catalog_active:-0}"
+  delete_pending="${delete_pending:-0}"
+  index_pending="${index_pending:-0}"
+  camera_pending="${camera_pending:-0}"
+  camera_active="${camera_active:-0}"
+  volume_pending="${volume_pending:-0}"
+  planner_running="${planner_running:-0}"
+  status="${status:-ok}"
+
+  log "$prefix: runtime_active=$runtime_active target_mailbox=$target_mailbox commit_pending=$commit_pending archive_pending=$archive_pending archive_catalog_pending=$archive_catalog_pending archive_catalog_active=$archive_catalog_active delete_pending=$delete_pending index_pending=$index_pending camera_pending=$camera_pending camera_active=$camera_active volume_pending=$volume_pending planner_running=$planner_running status=$status flush_status=$flush_status"
 }
 
 drain_storage_pipeline_before_restart() {

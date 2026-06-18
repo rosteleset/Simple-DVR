@@ -131,6 +131,10 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         self.assertIn("legacy_missing_delete_queue", script)
         self.assertIn("Code.ensure_loaded?(delete_queue)", script)
         self.assertIn("function_exported?(delete_queue, :stats, 1)", script)
+        self.assertIn("log_storage_pipeline_progress()", script)
+        self.assertIn("requesting stream runtime stops before update restart", script)
+        self.assertIn("stream runtime stop in progress before update restart", script)
+        self.assertIn("stream runtime stop RPC completed before queue drain", script)
         self.assertNotIn("System.halt(0)", script)
         self.assertIn("running_pid = Map.get(state, :running_pid)", script)
         self.assertIn(
@@ -150,11 +154,17 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         suspend_runtime = script.index("suspend_runtime_reconciler", drain_body)
         suspend_failover = script.index("suspend_failover_backup_trigger", suspend_runtime)
         stop = script.index("stop_stream_runtimes_before_restart", suspend_failover)
-        stop_fun = script.index("stop_fun =", script.index("stop_stream_runtimes_before_restart()"))
+        stop_body = script.index("stop_stream_runtimes_before_restart()")
+        stop_fun = script.index("stop_fun =", stop_body)
         stop_runtime = script.index('function_exported?(manager, :stop_runtime, 1)', stop_fun)
         request_stop = script.index(
             'function_exported?(manager, :request_stop_runtime, 1)',
             stop_runtime,
+        )
+        progress_helper = script.index("log_storage_pipeline_progress()")
+        stop_progress = script.index(
+            'log_storage_pipeline_progress "stream runtime stop in progress before update restart"',
+            stop_body,
         )
         flush = script.index('flush_result="$(flush_storage_pipeline_once "$flush_timeout_ms")')
         stats_line = script.index('stats_line="$(storage_pipeline_stats_line)"', flush)
@@ -166,7 +176,10 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         self.assertLess(suspend_runtime, suspend_failover)
         self.assertLess(suspend_failover, stop)
         self.assertLess(stop, flush)
+        self.assertLess(stop_body, stop_progress)
         self.assertLess(stop_runtime, request_stop)
+        self.assertLess(stop_progress, flush)
+        self.assertLess(progress_helper, flush)
         self.assertLess(flush, stats_line)
         self.assertLess(stats_line, parse)
 
