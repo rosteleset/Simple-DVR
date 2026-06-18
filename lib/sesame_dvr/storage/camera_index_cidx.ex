@@ -310,20 +310,48 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     if MapSet.size(hour_keys) == 0 do
       {:ok, %{}}
     else
-      metric_time(:load, @blocks_offset + MapSet.size(hour_keys) * @block_size, fn ->
-        with {:ok, body} <- read_header_slots(path),
-             {:ok, header} <- decode_header(body),
-             {:ok, table_entries} <- decode_table(header.table),
+      started_us = System.monotonic_time(:microsecond)
+
+      {result, bytes} =
+        with {:ok, %{table_entries: table_entries}, layout_bytes} <- load_hours_layout(path),
              entries <- present_entries_for_hour_keys(table_entries, hour_keys),
              {:ok, hours} <- read_present_entry_blocks(path, entries, camera, writer_id) do
-          {:ok, hours}
+          {{:ok, hours}, layout_bytes + length(entries) * @block_size}
         else
           _other ->
             invalidate_layout_cache(path)
             metric_incr(:corrupt_count)
-            :error
+            {:error, @blocks_offset + MapSet.size(hour_keys) * @block_size}
         end
-      end)
+
+      metric_record(:load, bytes, elapsed_us(started_us))
+      result
+    end
+  end
+
+  defp load_hours_layout(path) do
+    case get_layout_cache(path) do
+      {:ok, %{header: _header, table_entries: _table_entries} = layout} ->
+        metric_incr(:layout_cache_hit)
+        {:ok, layout, 0}
+
+      :miss ->
+        metric_incr(:layout_cache_miss)
+        read_hours_layout(path)
+    end
+  end
+
+  defp read_hours_layout(path) do
+    with {:ok, body} <- read_header_slots(path),
+         {:ok, header} <- decode_header(body),
+         {:ok, table_entries} <- decode_table(header.table) do
+      layout = layout_from(header, table_entries)
+      put_layout_cache(path, layout)
+      {:ok, layout, byte_size(body)}
+    else
+      _other ->
+        invalidate_layout_cache(path)
+        :error
     end
   end
 

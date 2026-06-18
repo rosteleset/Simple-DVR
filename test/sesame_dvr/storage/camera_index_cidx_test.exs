@@ -124,6 +124,55 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "loads selected hours through cidx layout cache" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    camera = "cam1"
+    writer_id = "writer-a"
+
+    index = camera_index(volume, camera, writer_id, ["2026/05/09/12", "2026/05/09/13"])
+
+    assert {:ok, _saved} =
+             CameraIndex.save(volume, camera, index, writer_id: writer_id)
+
+    CameraIndexCidx.clear_layout_cache()
+    CameraIndexCidx.reset_metrics()
+
+    assert {:ok, hours} =
+             CameraIndex.load_hours(volume, camera, ["2026/05/09/12"],
+               writer_id: writer_id,
+               load_writer_only: true,
+               validate_loaded_placements: false
+             )
+
+    assert Map.keys(hours) == ["2026/05/09/12"]
+
+    assert %{
+             layoutCache: %{hits: 0, misses: 1},
+             load: %{count: 1, bytes: first_load_bytes}
+           } = CameraIndexCidx.stats()
+
+    assert first_load_bytes >= 65_536 * 2
+
+    assert {:ok, hours} =
+             CameraIndex.load_hours(volume, camera, ["2026/05/09/13"],
+               writer_id: writer_id,
+               load_writer_only: true,
+               validate_loaded_placements: false
+             )
+
+    assert Map.keys(hours) == ["2026/05/09/13"]
+
+    assert %{
+             layoutCache: %{hits: 1, misses: 1},
+             load: %{count: 2, bytes: total_load_bytes}
+           } = CameraIndexCidx.stats()
+
+    assert total_load_bytes == first_load_bytes + 1_024
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "prefers cidx over stale legacy term sibling" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: root}
