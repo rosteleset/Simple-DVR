@@ -305,7 +305,7 @@ defmodule SesameDvr.SystemMetrics do
 
     {retention, timings} =
       maybe_timed(opts, :retention, timings, fn ->
-        retention_wal_debug_snapshot(opts, fn -> retention_snapshot(opts) end)
+        retention_status_snapshot(opts)
       end)
 
     {caches, timings} =
@@ -387,6 +387,11 @@ defmodule SesameDvr.SystemMetrics do
     do: snapshot_fun.()
 
   defp retention_wal_debug_snapshot(_opts, _snapshot_fun), do: %{status: "disabled"}
+
+  defp retention_status_snapshot(%{include_retention_wal_debug: true} = opts),
+    do: retention_snapshot(opts)
+
+  defp retention_status_snapshot(_opts), do: retention_light_snapshot()
 
   defp debug_diagnostics_snapshot(%{debug_diagnostics: true}, snapshot_fun), do: snapshot_fun.()
   defp debug_diagnostics_snapshot(_opts, _snapshot_fun), do: %{status: "disabled"}
@@ -1094,6 +1099,18 @@ defmodule SesameDvr.SystemMetrics do
     _error -> %{status: "unavailable"}
   catch
     :exit, _reason -> %{status: "unavailable"}
+  end
+
+  defp retention_light_snapshot do
+    %{
+      status: "disabled",
+      deleteQueue: RetentionDeleteQueue.stats(@retention_queue_snapshot_timeout_ms)
+    }
+    |> json_safe()
+  rescue
+    _error -> %{status: "disabled", deleteQueue: %{status: "unavailable"}}
+  catch
+    :exit, _reason -> %{status: "disabled", deleteQueue: %{status: "unavailable"}}
   end
 
   defp json_safe(value) when is_map(value) do

@@ -158,6 +158,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
     refute Map.has_key?(body, "indexWal")
     assert body["timelapse"]["status"] == "disabled"
     assert body["retention"]["status"] == "disabled"
+    assert is_map(body["retention"]["deleteQueue"])
+    assert is_integer(body["retention"]["deleteQueue"]["pending"])
     assert is_map(body["edgeAgents"])
     assert is_integer(body["edgeAgents"]["total"])
     assert is_map(body["edgeAgents"]["pushSessions"])
@@ -187,6 +189,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
     refute Map.has_key?(body, "indexWal")
     assert body["timelapse"]["status"] == "disabled"
     assert body["retention"]["status"] == "disabled"
+    assert is_map(body["retention"]["deleteQueue"])
+    assert is_integer(body["retention"]["deleteQueue"]["pending"])
 
     conn = conn(:get, "/api/system/status?debug=1&cache_ttl_ms=0") |> Router.call([])
     assert conn.status == 200
