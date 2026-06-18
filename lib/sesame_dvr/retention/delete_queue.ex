@@ -477,12 +477,19 @@ defmodule SesameDvr.Retention.DeleteQueue do
     active_volume_count = state |> inflight_volume_keys() |> MapSet.size()
     queued_volume_count = map_size(state.volume_queues)
     volume_queues = volume_queue_stats(state)
+    queued_by_source = queued_task_counts_by_source(state)
+    active_by_source = inflight_task_counts_by_source(state)
+    pending_by_source = merge_source_counts(queued_by_source, active_by_source)
 
     %{
       running: true,
       stale: false,
       enabled: state.enabled,
       pending: queued + active_tasks,
+      plannerDeleteBacklogPending: planner_delete_backlog_pending(pending_by_source),
+      pendingBySource: pending_by_source,
+      queuedBySource: queued_by_source,
+      activeBySource: active_by_source,
       pendingFileDeletes: queued_files + active_files,
       pendingDirDeletes: queued_dirs + active_dirs,
       drainIntervalMs: state.drain_interval_ms,
@@ -682,6 +689,42 @@ defmodule SesameDvr.Retention.DeleteQueue do
     %{files: 0, dirs: 0, workers: 0, file_workers: 0, dir_workers: 0}
   end
 
+  defp queued_task_counts_by_source(state) do
+    state.tasks
+    |> Map.values()
+    |> task_counts_by_source()
+  end
+
+  defp inflight_task_counts_by_source(state) do
+    state.inflight
+    |> Enum.flat_map(fn {_ref, {tasks, _monitor_ref}} -> List.wrap(tasks) end)
+    |> task_counts_by_source()
+  end
+
+  defp task_counts_by_source(tasks) do
+    Enum.reduce(tasks, %{}, fn task, acc ->
+      Map.update(acc, task_source_key(task), 1, &(&1 + 1))
+    end)
+  end
+
+  defp task_source_key(%{} = task), do: source_key(Map.get(task, :source))
+  defp task_source_key(_task), do: "retention"
+
+  defp source_key(nil), do: "retention"
+  defp source_key(value) when is_atom(value), do: Atom.to_string(value)
+  defp source_key(value) when is_binary(value), do: value
+  defp source_key(value), do: to_string(value)
+
+  defp merge_source_counts(left, right) do
+    Map.merge(left, right, fn _source, left_count, right_count -> left_count + right_count end)
+  end
+
+  defp planner_delete_backlog_pending(pending_by_source) do
+    pending_by_source
+    |> Enum.reject(fn {source, _count} -> source == "live_buffer" end)
+    |> Enum.reduce(0, fn {_source, count}, acc -> acc + count end)
+  end
+
   defp volume_head_type(%{dirs: dirs}) when dirs > 0, do: :dir
   defp volume_head_type(%{files: files}) when files > 0, do: :file
   defp volume_head_type(_counts), do: nil
@@ -808,6 +851,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
           running: false,
           stale: true,
           pending: 0,
+          plannerDeleteBacklogPending: 0,
+          pendingBySource: %{},
+          queuedBySource: %{},
+          activeBySource: %{},
           pendingFileDeletes: 0,
           pendingDirDeletes: 0,
           queuedDeletes: 0,
@@ -1029,11 +1076,33 @@ defmodule SesameDvr.Retention.DeleteQueue do
     do: Map.update!(state, :rejected_dirs, &(&1 + 1))
 
   defp merge_task(existing, task) do
-    Map.merge(existing, task, fn
-      :bytes, left, right -> merge_bytes(left, right)
-      _key, _left, right -> right
-    end)
+    merged =
+      Map.merge(existing, task, fn
+        :bytes, left, right -> merge_bytes(left, right)
+        :source, left, right -> merge_task_source(left, right)
+        _key, _left, right -> right
+      end)
+
+    Map.put(
+      merged,
+      :source,
+      merge_task_source(Map.get(existing, :source), Map.get(task, :source))
+    )
   end
+
+  defp merge_task_source(left, right) do
+    cond do
+      live_buffer_source?(left) and live_buffer_source?(right) -> :live_buffer
+      live_buffer_source?(left) -> right
+      live_buffer_source?(right) -> left
+      is_nil(right) -> left
+      true -> right
+    end
+  end
+
+  defp live_buffer_source?(:live_buffer), do: true
+  defp live_buffer_source?("live_buffer"), do: true
+  defp live_buffer_source?(_source), do: false
 
   defp new_task_metrics_delta(task), do: task_bytes(task)
 

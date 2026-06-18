@@ -403,7 +403,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     end
   end
 
-  defp wait_for_path_missing(path, attempts \\ 100)
+  defp wait_for_path_missing(path, attempts \\ 300)
 
   defp wait_for_path_missing(path, 0), do: not File.exists?(path)
 

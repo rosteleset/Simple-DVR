@@ -2411,6 +2411,7 @@
       tr("deleteQueue", "DeleteQueue"),
       [
         ["Pending", deleteQueuePendingSplitText(deleteQueue)],
+        ["Sources", deleteQueueSourceBreakdownText(deleteQueue)],
         ["Queued / active", deleteQueueQueuedActiveSplitText(deleteQueue)],
         ["Dir deletes", `${formatCount(deleteQueue.activeDirDeletes)} / ${formatCount(deleteQueue.maxActiveDirDeletes)}`],
         ["Workers", `${formatCount(deleteQueue.activeDeletes)} / ${formatCount(deleteQueue.maxWorkers)}`],
@@ -3859,6 +3860,26 @@
       `dirs ${formatCount(dirPending || 0)}`,
       `total ${formatCount(queue.pending)}`
     ].join(" · ");
+  }
+
+  function deleteQueueSourceBreakdownText(queue) {
+    const pendingBySource = queue && queue.pendingBySource;
+    const parts = [];
+    const plannerPending = numberOrNull(queue && queue.plannerDeleteBacklogPending);
+
+    if (plannerPending != null) {
+      parts.push(`planner ${formatCount(plannerPending)}`);
+    }
+
+    if (pendingBySource && typeof pendingBySource === "object") {
+      Object.entries(pendingBySource)
+        .sort((left, right) => (numberOrNull(right[1]) || 0) - (numberOrNull(left[1]) || 0))
+        .forEach(([source, count]) => {
+          parts.push(`${source} ${formatCount(count)}`);
+        });
+    }
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
   }
 
   function deleteQueueQueuedActiveSplitText(queue) {

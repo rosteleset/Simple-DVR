@@ -145,6 +145,65 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            } = Map.fetch!(by_volume, "volume:volume-b")
   end
 
+  test "stats include queue breakdown by source" do
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000}
+      )
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: "/tmp/source-default.fmp4"}})
+
+    :ok =
+      GenServer.cast(
+        pid,
+        {:enqueue, %{type: :file, path: "/tmp/source-live-buffer.fmp4", source: :live_buffer}}
+      )
+
+    :ok =
+      GenServer.cast(
+        pid,
+        {:enqueue, %{type: :dir, path: "/tmp/source-orphan", source: :archive_orphans}}
+      )
+
+    assert %{
+             pending: 3,
+             plannerDeleteBacklogPending: 2,
+             pendingBySource: %{
+               "archive_orphans" => 1,
+               "live_buffer" => 1,
+               "retention" => 1
+             },
+             queuedBySource: %{
+               "archive_orphans" => 1,
+               "live_buffer" => 1,
+               "retention" => 1
+             },
+             activeBySource: %{}
+           } = GenServer.call(pid, :stats, 5_000)
+  end
+
+  test "merged live-buffer and retention tasks count as planner backlog" do
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000}
+      )
+
+    path = "/tmp/source-merged.fmp4"
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: path, source: :live_buffer}})
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: path}})
+
+    assert %{
+             pending: 1,
+             plannerDeleteBacklogPending: 1,
+             pendingBySource: %{"retention" => 1}
+           } = GenServer.call(pid, :stats, 5_000)
+  end
+
   test "dispatches directory deletes while same-volume file worker is active" do
     parent = self()
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_volume_block_#{unique_id()}")

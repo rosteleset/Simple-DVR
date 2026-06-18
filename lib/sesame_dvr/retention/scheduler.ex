@@ -1506,8 +1506,16 @@ defmodule SesameDvr.Retention.Scheduler do
     end
   end
 
-  defp delete_backlog_pressure_from_stats?(%{pending: value}, state)
-       when is_integer(value) do
+  defp delete_backlog_pressure_from_stats?(%{} = stats, state) do
+    case delete_backlog_pressure_pending(stats) do
+      value when is_integer(value) -> delete_backlog_pressure_value?(value, state)
+      _other -> delete_backlog_pressure_error?(stats, state)
+    end
+  end
+
+  defp delete_backlog_pressure_from_stats?(_stats, _state), do: false
+
+  defp delete_backlog_pressure_value?(value, state) when is_integer(value) do
     cond do
       value >= delete_backlog_hard_pause_pending() ->
         true
@@ -1529,10 +1537,29 @@ defmodule SesameDvr.Retention.Scheduler do
     end
   end
 
-  defp delete_backlog_pressure_from_stats?(%{error: _reason}, state),
+  defp delete_backlog_pressure_pending(%{plannerDeleteBacklogPending: value})
+       when is_integer(value),
+       do: value
+
+  defp delete_backlog_pressure_pending(%{pendingBySource: by_source}) when is_map(by_source) do
+    by_source
+    |> Enum.reject(fn {source, _count} -> live_buffer_delete_source?(source) end)
+    |> Enum.reduce(0, fn {_source, count}, acc ->
+      if is_integer(count), do: acc + count, else: acc
+    end)
+  end
+
+  defp delete_backlog_pressure_pending(%{pending: value}) when is_integer(value), do: value
+  defp delete_backlog_pressure_pending(_stats), do: nil
+
+  defp delete_backlog_pressure_error?(%{error: _reason}, state),
     do: delete_backlog_hysteresis_active?(state)
 
-  defp delete_backlog_pressure_from_stats?(_stats, _state), do: false
+  defp delete_backlog_pressure_error?(_stats, _state), do: false
+
+  defp live_buffer_delete_source?(:live_buffer), do: true
+  defp live_buffer_delete_source?("live_buffer"), do: true
+  defp live_buffer_delete_source?(_source), do: false
 
   defp delete_backlog_hysteresis_active?(%{last_metrics: metrics}) when is_map(metrics) do
     delete_backlog_metric?(Map.get(metrics, :reason)) or

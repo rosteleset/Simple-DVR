@@ -482,6 +482,38 @@ defmodule SesameDvr.Retention.SchedulerTest do
            )
   end
 
+  test "ignores live-buffer delete backlog for retention planner pressure" do
+    Application.put_env(:sesame_dvr, :retention_delete_backlog_pause_pending, 10_000)
+    Application.put_env(:sesame_dvr, :retention_delete_backlog_resume_pending, 2_500)
+    Application.put_env(:sesame_dvr, :retention_delete_backlog_hard_pause_pending, 50_000)
+
+    refute Scheduler.delete_backlog_pressure_from_stats_for_test(%{
+             pending: 100_000,
+             pendingBySource: %{"live_buffer" => 100_000}
+           })
+
+    refute Scheduler.delete_backlog_pressure_from_stats_for_test(
+             %{
+               pending: 100_000,
+               pendingBySource: %{"live_buffer" => 97_500, "retention" => 2_500}
+             },
+             %{reason: "delete_backlog"}
+           )
+
+    assert Scheduler.delete_backlog_pressure_from_stats_for_test(
+             %{
+               pending: 100_000,
+               pendingBySource: %{"live_buffer" => 97_499, "retention" => 2_501}
+             },
+             %{reason: "delete_backlog"}
+           )
+
+    assert Scheduler.delete_backlog_pressure_from_stats_for_test(%{
+             pending: 100_000,
+             pendingBySource: %{"live_buffer" => 89_999, "archive_orphans" => 10_001}
+           })
+  end
+
   test "keeps backlog hysteresis until resume threshold" do
     Application.put_env(:sesame_dvr, :retention_delete_backlog_pause_pending, 10_000)
     Application.put_env(:sesame_dvr, :retention_delete_backlog_resume_pending, 2_500)
