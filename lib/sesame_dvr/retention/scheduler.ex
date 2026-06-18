@@ -1132,16 +1132,28 @@ defmodule SesameDvr.Retention.Scheduler do
   end
 
   defp catchup_schedule_delay_ms(delay_ms, total_ms, reasons) do
-    if :delete_backlog in reasons do
-      delay_ms
-    else
-      # Pressure catch-up delays are intended as start-to-start pacing. Large
-      # nodes can spend many seconds planning index mutations and delete work;
-      # subtract that runtime so high-usage volumes are revisited on the
-      # configured cadence instead of drifting by one cleanup duration per tick.
-      max(delay_ms - max(total_ms, 0), 1_000)
+    cond do
+      :delete_backlog in reasons ->
+        delay_ms
+
+      volume_high_usage_catchup?(reasons) and not urgent_catchup?(reasons) ->
+        # High disk usage is a pressure signal, not an emergency by itself.
+        # On large nodes a cursor slice can spend many seconds loading catalog
+        # worksets; subtracting that runtime collapses the next tick to 1s and
+        # creates a feedback loop against metadata IO. Keep volume-full/EDQUOT
+        # on the emergency start-to-start cadence, but pace high-usage passes
+        # from the finish time.
+        delay_ms
+
+      true ->
+        max(delay_ms - max(total_ms, 0), 1_000)
     end
   end
+
+  defp volume_high_usage_catchup?(reasons) when is_list(reasons),
+    do: :volume_high_usage in reasons
+
+  defp volume_high_usage_catchup?(_reasons), do: false
 
   defp catchup_reasons(report, total_ms, interval_ms) when is_map(report) do
     []

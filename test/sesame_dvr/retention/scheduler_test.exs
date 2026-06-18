@@ -425,15 +425,27 @@ defmodule SesameDvr.Retention.SchedulerTest do
            ]) == 45_000
   end
 
-  test "counts pressure catch-up delay from tick start" do
+  test "paces high-usage catch-up from tick finish" do
     assert Scheduler.catchup_schedule_delay_ms_for_test(30_000, 12_500, [
              :cursor,
              :volume_high_usage
-           ]) == 17_500
+           ]) == 30_000
 
     assert Scheduler.catchup_schedule_delay_ms_for_test(30_000, 35_000, [
              :cursor,
              :volume_high_usage
+           ]) == 30_000
+  end
+
+  test "keeps emergency pressure catch-up on start-to-start cadence" do
+    assert Scheduler.catchup_schedule_delay_ms_for_test(30_000, 12_500, [
+             :cursor,
+             :volume_full
+           ]) == 17_500
+
+    assert Scheduler.catchup_schedule_delay_ms_for_test(30_000, 35_000, [
+             :cursor,
+             :edquot
            ]) == 1_000
   end
 

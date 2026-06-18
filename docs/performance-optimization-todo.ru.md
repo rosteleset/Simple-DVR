@@ -833,6 +833,43 @@ Live-only buffer optimizations for `archiveEnabled=false`:
     доверия к старому per-volume `CameraIndex`;
   - migration должна сохранять read compatibility со старыми volume-local
     `.cidx` до завершения rollout.
+- Вариант runtime/deploy режима: dedicated SSD metadata volume:
+  - сохранить текущий режим `volume_local` как default-compatible layout:
+    `volume_index.term`, preview `.term`, `.hidx` и `.cidx` лежат рядом с
+    segment files на соответствующих archive volumes;
+  - добавить альтернативный режим `dedicated_metadata`, в котором оператор
+    указывает отдельный metadata mount/volume, например SSD:
+    `SESAME_DVR_METADATA_PLACEMENT=dedicated`,
+    `SESAME_DVR_METADATA_VOLUME_ID=ssd01`,
+    `SESAME_DVR_METADATA_ROOT=/dvr/ssd01`;
+  - в dedicated режиме хранить metadata в отдельном дереве, например:
+    `metadata/volumes/<volume_id>/volume_index.term`,
+    `metadata/cameras/<camera>/.camera_index.cidx`,
+    `metadata/hours/<camera>/<yyyy>/<mm>/<dd>/<hh>.hidx`,
+    `metadata/previews/<camera>/.preview_camera_index.term`;
+  - главный выигрыш должен идти от смены cardinality, а не только от SSD:
+    `.cidx` может стать camera-local вместо `{volume,camera}` и уменьшить
+    число файлов/patch writes примерно до `cameras` вместо
+    `volumes * cameras`;
+  - `.hidx` переводить осторожнее: первый safe step - хранить volume-scoped
+    `.hidx` на SSD, сохранив семантику `{volume,camera,hour}`; отдельный
+    следующий шаг - camera/hour-local `.hidx` с `volume_id`/placements внутри
+    record-а, если `.hidx` остаётся bottleneck;
+  - `volume_index.term` и preview indexes можно перенести на SSD без большого
+    изменения semantics; выигрыш там в latency и снятии metadata IO с HDD,
+    а не в количестве файлов;
+  - нужен общий модуль path routing, например `Storage.MetadataPlacement`,
+    чтобы `HourIndex`, `CameraIndex`, `VolumeIndex`, `PreviewCameraIndex`,
+    repair/rebuild и retention не собирали пути самостоятельно;
+  - SSD становится single point of metadata failure, поэтому metadata должны
+    оставаться rebuildable: потерянные `.hidx` восстанавливаются из segment
+    files, `.cidx` - из `.hidx`, `VolumeIndex` - из camera indexes;
+  - Dashboard/diagnostics должны показывать metadata placement mode,
+    metadata volume health/free space, rebuild required/degraded state,
+    materializer lag и ошибки записи metadata volume;
+  - старый `volume_local` режим должен остаться write-compatible и
+    read-compatible как минимум на период rollout, чтобы можно было откатиться
+    без пересборки всего архива.
 - Предлагаемый rollout, если решим проверять идею:
   1. Сначала реализовать global/hash `.cidx` как parallel-derived index, не
      меняя `.hidx` и не отключая старые volume-local `.cidx`.
