@@ -56,6 +56,8 @@ INSTALLER_ARGS=()
 PUBLISH_SERVICE_MODE="auto"
 PUBLISH_SERVICE_ARGS_APPENDED=0
 RETENTION_PLANNER_SUSPENDED=0
+RETENTION_PLANNER_WAS_ENABLED=0
+RETENTION_PLANNER_SUSPEND_MODE=""
 RUNTIME_RECONCILER_SUSPENDED=0
 FAILOVER_BACKUP_TRIGGER_SUSPENDED=0
 
@@ -1376,17 +1378,43 @@ ELIXIR
 suspend_retention_planner() {
   local code result
   code=$(cat <<'ELIXIR'
-case Process.whereis(SesameDvr.Retention.Scheduler) do
+module = SesameDvr.Retention.Scheduler
+
+case Process.whereis(module) do
   nil ->
     IO.puts("not_running")
 
   pid when is_pid(pid) ->
-    try do
-      :sys.suspend(pid, 5_000)
-      IO.puts("suspended")
-    catch
-      :exit, reason ->
-        IO.puts("failed\t" <> inspect(reason))
+    cond do
+      Code.ensure_loaded?(module) and function_exported?(module, :update_runtime, 2) ->
+        enabled? =
+          try do
+            case module.metrics(5_000) do
+              %{enabled: value} -> value == true
+              _other -> true
+            end
+          catch
+            :exit, _reason -> true
+          end
+
+        try do
+          case module.update_runtime(%{enabled: false}, 5_000) do
+            :ok -> IO.puts("disabled\t" <> to_string(enabled?))
+            other -> IO.puts("failed\t" <> inspect(other))
+          end
+        catch
+          :exit, reason ->
+            IO.puts("failed\t" <> inspect(reason))
+        end
+
+      true ->
+        try do
+          :sys.suspend(pid, 5_000)
+          IO.puts("suspended_legacy")
+        catch
+          :exit, reason ->
+            IO.puts("failed\t" <> inspect(reason))
+        end
     end
 end
 ELIXIR
@@ -1397,8 +1425,22 @@ ELIXIR
   fi
 
   case "$result" in
-    suspended)
+    disabled$'\t'true)
       RETENTION_PLANNER_SUSPENDED=1
+      RETENTION_PLANNER_WAS_ENABLED=1
+      RETENTION_PLANNER_SUSPEND_MODE="runtime_disabled"
+      log "retention planner disabled before update restart"
+      ;;
+    disabled$'\t'false)
+      RETENTION_PLANNER_SUSPENDED=1
+      RETENTION_PLANNER_WAS_ENABLED=0
+      RETENTION_PLANNER_SUSPEND_MODE="runtime_disabled"
+      log "retention planner already disabled before update restart"
+      ;;
+    suspended_legacy)
+      RETENTION_PLANNER_SUSPENDED=1
+      RETENTION_PLANNER_WAS_ENABLED=1
+      RETENTION_PLANNER_SUSPEND_MODE="sys_suspend"
       log "retention planner suspended before update restart"
       ;;
     not_running)
@@ -1414,8 +1456,38 @@ ELIXIR
 resume_retention_planner() {
   [[ "$RETENTION_PLANNER_SUSPENDED" == "1" ]] || return 0
 
+  if [[ "$RETENTION_PLANNER_SUSPEND_MODE" == "runtime_disabled" && "$RETENTION_PLANNER_WAS_ENABLED" != "1" ]]; then
+    log "retention planner left disabled after update restart because it was disabled before drain"
+    RETENTION_PLANNER_SUSPENDED=0
+    RETENTION_PLANNER_SUSPEND_MODE=""
+    RETENTION_PLANNER_WAS_ENABLED=0
+    return 0
+  fi
+
   local code result
-  code=$(cat <<'ELIXIR'
+  if [[ "$RETENTION_PLANNER_SUSPEND_MODE" == "runtime_disabled" ]]; then
+    code=$(cat <<'ELIXIR'
+module = SesameDvr.Retention.Scheduler
+
+case Process.whereis(module) do
+  nil ->
+    IO.puts("not_running")
+
+  _pid ->
+    try do
+      case module.update_runtime(%{enabled: true}, 5_000) do
+        :ok -> IO.puts("resumed")
+        other -> IO.puts("failed\t" <> inspect(other))
+      end
+    catch
+      :exit, reason ->
+        IO.puts("failed\t" <> inspect(reason))
+    end
+end
+ELIXIR
+)
+  else
+    code=$(cat <<'ELIXIR'
 case Process.whereis(SesameDvr.Retention.Scheduler) do
   nil ->
     IO.puts("not_running")
@@ -1431,6 +1503,7 @@ case Process.whereis(SesameDvr.Retention.Scheduler) do
 end
 ELIXIR
 )
+  fi
 
   if result="$(run_current_release_rpc "$code")"; then
     log "retention planner resume result: $result"
@@ -1440,6 +1513,91 @@ ELIXIR
   fi
 
   RETENTION_PLANNER_SUSPENDED=0
+  RETENTION_PLANNER_SUSPEND_MODE=""
+  RETENTION_PLANNER_WAS_ENABLED=0
+}
+
+retention_planner_running_line() {
+  local code
+  code=$(cat <<'ELIXIR'
+module = SesameDvr.Retention.Scheduler
+
+case Process.whereis(module) do
+  nil ->
+    IO.puts("0\tnot_running\tfalse\t0")
+
+  pid when is_pid(pid) ->
+    try do
+      state = :sys.get_state(pid, 5_000)
+      running_pid = Map.get(state, :running_pid)
+      running? = is_pid(running_pid) and Process.alive?(running_pid)
+      enabled? = Map.get(state, :enabled, false) == true
+      metrics = Map.get(state, :last_metrics, %{})
+      status = Map.get(metrics, :status, "unknown")
+      started = Map.get(state, :running_started_mono)
+
+      running_ms =
+        if running? and is_integer(started) do
+          System.convert_time_unit(System.monotonic_time() - started, :native, :millisecond)
+        else
+          0
+        end
+
+      IO.puts("#{if running?, do: 1, else: 0}\t#{status}\t#{enabled?}\t#{running_ms}")
+    catch
+      :exit, reason ->
+        IO.puts("1\terror\tunknown\t0\t" <> inspect(reason))
+    end
+end
+ELIXIR
+)
+
+  run_current_release_rpc "$code"
+}
+
+wait_retention_planner_idle_before_drain() {
+  [[ "$RETENTION_PLANNER_SUSPEND_MODE" == "sys_suspend" ]] && return 0
+
+  local timeout poll deadline now last_log line running status enabled running_ms rest
+  timeout="$1"
+  poll="$2"
+  now="$(date +%s)"
+  if [[ "$timeout" -gt 0 ]]; then
+    deadline=$((now + timeout))
+  else
+    deadline=0
+  fi
+  last_log=0
+
+  while true; do
+    if ! line="$(retention_planner_running_line)"; then
+      return 1
+    fi
+
+    IFS=$'\t' read -r running status enabled running_ms rest <<<"$line"
+    running="${running:-1}"
+    status="${status:-unknown}"
+    enabled="${enabled:-unknown}"
+    running_ms="${running_ms:-0}"
+
+    if [[ "$running" == "0" ]]; then
+      log "retention planner idle before storage drain: status=$status enabled=$enabled"
+      return 0
+    fi
+
+    now="$(date +%s)"
+    if [[ "$deadline" -gt 0 && "$now" -ge "$deadline" ]]; then
+      warn "retention planner did not become idle before storage drain: status=$status enabled=$enabled running_ms=$running_ms"
+      return 1
+    fi
+
+    if [[ $((now - last_log)) -ge 5 ]]; then
+      log "waiting for retention planner task to finish before storage drain: status=$status enabled=$enabled running_ms=$running_ms"
+      last_log="$now"
+    fi
+
+    sleep "$poll"
+  done
 }
 
 retention_delete_queue_stats_line() {
@@ -1772,6 +1930,21 @@ drain_storage_pipeline_before_restart() {
 
     resume_failover_backup_trigger || true
     warn "pre-stop storage drain skipped: could not suspend retention planner"
+    return 0
+  fi
+
+  if ! wait_retention_planner_idle_before_drain "$timeout" "$poll"; then
+    if truthy_setting "$UPDATE_PRE_STOP_DRAIN_REQUIRED"; then
+      resume_retention_planner || true
+      resume_failover_backup_trigger || true
+      resume_runtime_reconciler || true
+      die "retention planner did not stop before update storage drain"
+    fi
+
+    resume_retention_planner || true
+    resume_failover_backup_trigger || true
+    resume_runtime_reconciler || true
+    warn "pre-stop storage drain skipped: retention planner did not stop"
     return 0
   fi
 
