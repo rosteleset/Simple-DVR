@@ -1327,9 +1327,11 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert retention_catalog_camera_workset_hours(volume, camera.name) == []
 
-    stats = Cleaner.retention_catalog_cache_stats()
-    assert stats.deletedHoursEntries == 1
-    assert stats.deletedHoursWrites >= 1
+    stats_after_delete = Cleaner.retention_catalog_cache_stats()
+    assert stats_after_delete.deletedHoursEntries == 1
+    assert stats_after_delete.deletedHoursWrites >= 1
+
+    age_retention_catalog_camera_workset(volume, camera.name, 61_000)
 
     second =
       cleanup_with_report(config, now_ms,
@@ -1338,6 +1340,10 @@ defmodule SesameDvr.Retention.CleanerTest do
       )
 
     assert %{deleted_dirs: 0, deleted_hours: 0} = second
+
+    stats_after_second = Cleaner.retention_catalog_cache_stats()
+    assert stats_after_second.loadOk == stats_after_delete.loadOk
+    assert stats_after_second.worksetExpired == stats_after_delete.worksetExpired
   end
 
   test "volume summary cleanup loads internal expired hours from camera index", %{
@@ -2530,6 +2536,33 @@ defmodule SesameDvr.Retention.CleanerTest do
 
           _missing ->
             []
+        end
+    end
+  end
+
+  defp age_retention_catalog_camera_workset(%Volume{} = volume, camera_name, age_ms) do
+    key = {volume.id, volume.root}
+    camera_key = {:camera, key, camera_name}
+    now_ms = System.monotonic_time(:millisecond)
+
+    case :ets.whereis(:sesame_dvr_retention_catalog_cache) do
+      :undefined ->
+        flunk("retention catalog cache table is missing")
+
+      table ->
+        case :ets.lookup(table, camera_key) do
+          [{^camera_key, {:hours, _loaded_at_ms, expires_at_ms, hours}}]
+          when is_integer(expires_at_ms) and is_map(hours) ->
+            :ets.insert(
+              table,
+              {camera_key, {:hours, now_ms - age_ms, max(expires_at_ms, now_ms + age_ms), hours}}
+            )
+
+          [{^camera_key, {:hours, _loaded_at_ms, hours}}] when is_map(hours) ->
+            :ets.insert(table, {camera_key, {:hours, now_ms - age_ms, hours}})
+
+          _missing ->
+            flunk("retention catalog camera workset is missing")
         end
     end
   end

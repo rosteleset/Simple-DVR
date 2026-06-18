@@ -71,7 +71,6 @@ defmodule SesameDvr.Retention.Cleaner do
   @default_retention_catalog_cache_max_bytes 2 * 1024 * 1024 * 1024
   @default_retention_catalog_cache_prune_batch 512
   @retention_catalog_cache_memory_sample_limit 256
-  @retention_empty_camera_workset_reload_ms 60_000
   @retention_catalog_materialization_grace_ms 5 * 60 * 1_000
   @retention_delete_queue_pending_key :delete_queue_pending
   @default_retention_volume_cleanup_concurrency 4
@@ -2434,11 +2433,13 @@ defmodule SesameDvr.Retention.Cleaner do
          deleted_hour_keys,
          count?
        ) do
+    # Empty worksets are valid negative-cache entries. HourIndex delta/delete
+    # feedback mutates them, so they should expire by the same TTL as non-empty
+    # worksets instead of forcing a periodic CameraIndex reload.
     case :ets.lookup(table, camera_key) do
       [{^camera_key, {:hours, loaded_at_ms, expires_at_ms, hours}}]
       when is_integer(loaded_at_ms) and is_integer(expires_at_ms) and is_map(hours) ->
-        if not empty_camera_workset_expired?(hours, loaded_at_ms, now_ms) and
-             now_ms <= expires_at_ms do
+        if now_ms <= expires_at_ms do
           hours = Map.drop(hours, MapSet.to_list(deleted_hour_keys))
 
           if retention_catalog_valid_hours_generation?(hours) do
@@ -2457,8 +2458,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
       [{^camera_key, {:hours, loaded_at_ms, hours}}]
       when is_integer(loaded_at_ms) and is_map(hours) ->
-        if not empty_camera_workset_expired?(hours, loaded_at_ms, now_ms) and
-             now_ms - loaded_at_ms <= ttl_ms do
+        if now_ms - loaded_at_ms <= ttl_ms do
           hours = Map.drop(hours, MapSet.to_list(deleted_hour_keys))
 
           if retention_catalog_valid_hours_generation?(hours) do
@@ -2483,10 +2483,6 @@ defmodule SesameDvr.Retention.Cleaner do
         count_retention_catalog_workset_miss(count?)
         :missing
     end
-  end
-
-  defp empty_camera_workset_expired?(hours, loaded_at_ms, now_ms) do
-    map_size(hours) == 0 and now_ms - loaded_at_ms > @retention_empty_camera_workset_reload_ms
   end
 
   defp count_retention_catalog_workset_hit(hours, true) do
