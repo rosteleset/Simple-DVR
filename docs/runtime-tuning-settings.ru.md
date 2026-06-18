@@ -27,7 +27,7 @@ Runtime tuning нужен для аккуратной настройки жив�
 
 | Поле | Default | Применение | Назначение |
 | --- | ---: | --- | --- |
-| `debug_enabled` | `false` | `env`, `SESAME_DVR_DEBUG_ENABLED` | Включает расширенные debug diagnostics и подробные dashboard/profile секции. Использовать кратковременно: часть endpoint-ов собирает более детальные данные и может добавлять нагрузку на наблюдение. Не включает per-packet native stage CPU profiling; для него нужна отдельная явная переменная `SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED=1`. |
+| `debug_enabled` | `false` | `env`, `SESAME_DVR_DEBUG_ENABLED` | Включает расширенные debug diagnostics и подробные dashboard/profile секции. Использовать кратковременно: часть endpoint-ов собирает более детальные данные и может добавлять нагрузку на наблюдение. Не включает per-packet native stage CPU profiling; он включается отдельной настройкой в секции `Direct archive`. |
 
 ## Native IO Gateway
 
@@ -49,6 +49,15 @@ Runtime tuning нужен для аккуратной настройки жив�
 | `native_io_gateway_delete_file_weight` | `2` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT` | Вес удаления отдельных файлов в общем gateway. |
 | `native_io_gateway_delete_dir_weight` | `1` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT` | Вес удаления директорий в общем gateway. |
 | `native_io_gateway_repair_background_weight` | `1` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT` | Вес низкоприоритетного background IO в общем gateway: repair, preview и timelapse файловые операции. |
+
+## Direct archive
+
+Эта секция управляет native direct archive writer и диагностикой вокруг FFmpeg/movenc hot path. Важно различать две метрики Dashboard: `Movenc write` показывает wall-time внутри `packet.write()`/`av_write_frame`, а `File write` показывает реальные callbacks записи bytes в файл через Native IO Gateway.
+
+| Поле | Default | Применение | Назначение |
+| --- | ---: | --- | --- |
+| `direct_archive_video_timeline_repair_mode` | `auto` | `env`, `SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE` | Управляет video timeline patch на закрытии direct archive segment. `auto` запускает patch только после обнаруженных timestamp/duration repairs; `always` запускает для video streams с duration cap; `off` отключает patch. |
+| `native_direct_write_cpu_profile_enabled` | `false` | `env`, `SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED` | Включает thread CPU profiling вокруг native `packet.write()`/movenc path. Использовать кратковременно: sampling добавляет работу в ingest hotpath, но позволяет понять, является ли высокий `Direct ingest archive -> write` реальным CPU burn или ожиданием внутри FFmpeg/kernel/IO. |
 
 ## Disk IO Scheduler lanes
 
@@ -138,6 +147,17 @@ Runtime tuning нужен для аккуратной настройки жив�
 | `drain_interval_ms` | `15000` | `state` | Обычный интервал между drain attempts, когда очередь не в fast mode. |
 | `fast_drain_pending` | `5000` | `state` | Pending threshold для fast-drain cadence. Когда backlog выше порога, очередь использует более короткий drain interval. |
 | `fast_drain_interval_ms` | `3000` | `state` | Интервал fast drain. Фактически не может быть больше обычного `drain_interval_ms`. |
+
+## Archive index queue
+
+`ArchiveIndexQueue` принимает segment commits и физически регистрирует новые сегменты в `HourIndex` (`.hidx`). Эти настройки управляют именно частотой и размером batch перед `RawFileIO.pwrite`, поэтому их удобно использовать для A/B сглаживания metadata IO.
+
+Важно для node1-подобной схемы 12 volumes и 8s segments: `hour_flush_delay_ms` почти не помогает. Он coalesce-ит только повторные регистрации одного `{volume,camera,hour}`, а при round-robin по 12 дискам тот же ключ обычно повторяется примерно через `12 * 8s = 96s`. Малые delay вроде 5-10s не уменьшают число `.hidx` pwrite и в основном добавляют lag durable HourIndex. Этот knob имеет смысл проверять для single-volume/sticky-camera layouts, reconnect/startup bursts или сильно больших задержек, если такой lag приемлем.
+
+| Поле | Release default | Применение | Назначение |
+| --- | ---: | --- | --- |
+| `max_segments_per_batch` | `512` | `state` | Сколько segment registrations один shard может записать в HourIndex за один drain batch. Больше значение уменьшает overhead на batch, но может удлинить один drain. |
+| `hour_flush_delay_ms` | `0` | `state` | Debounce перед физической записью `.hidx` для одного `{volume,camera,hour}`. Больше значение coalesce-ит несколько сегментов в один HourIndex pwrite и сглаживает metadata IO, но увеличивает lag durable HourIndex. Для 12 volumes / 8s segments малые значения не являются рабочей оптимизацией. |
 
 ## Archive catalog queue
 

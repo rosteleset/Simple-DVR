@@ -2,6 +2,7 @@ defmodule SesameDvr.RuntimeTuningTest do
   use ExUnit.Case, async: false
 
   alias SesameDvr.DiskIoScheduler
+  alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue
@@ -27,6 +28,7 @@ defmodule SesameDvr.RuntimeTuningTest do
       "SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT",
       "SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT",
       "SESAME_DVR_NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT",
+      "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED",
       "SESAME_DVR_LIVE_BUFFER_MODE",
       "SESAME_DVR_LIVE_BUFFER_TMPFS_ROOT",
       "SESAME_DVR_LIVE_BUFFER_SEGMENT_DURATION_MS",
@@ -74,6 +76,8 @@ defmodule SesameDvr.RuntimeTuningTest do
       "SESAME_DVR_DISK_IO_DELETE_DIR_WEIGHT",
       "SESAME_DVR_DISK_IO_DELETE_DIR_MAX_ACTIVE",
       "SESAME_DVR_DISK_IO_DELETE_DIR_MAX_PER_VOLUME",
+      "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH",
+      "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS",
       "SESAME_DVR_ARCHIVE_CATALOG_QUEUE_ENABLED",
       "SESAME_DVR_RETENTION_INDEX_MUTATION_FLUSH_MS",
       "SESAME_DVR_RETENTION_INDEX_MUTATION_FORCE_FLUSH_MS"
@@ -271,15 +275,20 @@ defmodule SesameDvr.RuntimeTuningTest do
              RuntimeTuning.update(%{
                "values" => %{
                  "directArchive" => %{
-                   "direct_archive_video_timeline_repair_mode" => "always"
+                   "direct_archive_video_timeline_repair_mode" => "always",
+                   "native_direct_write_cpu_profile_enabled" => true
                  }
                }
              })
 
     assert System.get_env("SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE") == "always"
+    assert System.get_env("SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED") == "1"
 
     assert %{value: "always", source: "runtime_env"} =
              field(snapshot, "directArchive", "direct_archive_video_timeline_repair_mode")
+
+    assert %{value: true, source: "runtime_env"} =
+             field(snapshot, "directArchive", "native_direct_write_cpu_profile_enabled")
 
     assert {:error,
             {:invalid_runtime_tuning_value, "directArchive",
@@ -409,6 +418,39 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert restored.catalogFlushMaxCameras == old_stats.catalogFlushMaxCameras
     assert restored.catalogFlushDelayMs == old_stats.catalogFlushDelayMs
     assert restored.catalogForceFlushMs == old_stats.catalogForceFlushMs
+  end
+
+  test "patches archive index queue hour flush settings across shards" do
+    old_stats = ArchiveIndexQueue.stats(2_000, include_catalog_queue: false)
+    assert old_stats.running
+
+    assert {:ok, snapshot} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "archiveIndexQueue" => %{
+                   "max_segments_per_batch" => 17,
+                   "hour_flush_delay_ms" => 4_321
+                 }
+               }
+             })
+
+    stats = ArchiveIndexQueue.stats(2_000, include_catalog_queue: false)
+    assert stats.maxSegmentsPerBatch == 17
+    assert stats.hourFlushDelayMs == 4_321
+
+    assert Enum.all?(stats.shards, fn shard ->
+             shard.maxSegmentsPerBatch == 17 and shard.hourFlushDelayMs == 4_321
+           end)
+
+    assert %{value: 4_321, source: "runtime_state"} =
+             field(snapshot, "archiveIndexQueue", "hour_flush_delay_ms")
+
+    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
+    refute reset_snapshot.resetAvailable
+
+    restored = ArchiveIndexQueue.stats(2_000, include_catalog_queue: false)
+    assert restored.maxSegmentsPerBatch == old_stats.maxSegmentsPerBatch
+    assert restored.hourFlushDelayMs == old_stats.hourFlushDelayMs
   end
 
   test "patches retention index queue flush settings across shards" do
@@ -896,7 +938,12 @@ defmodule SesameDvr.RuntimeTuningTest do
                    "native_io_gateway_volume_max_queued_bytes" => 33_554_432
                  },
                  "directArchive" => %{
-                   "direct_archive_video_timeline_repair_mode" => "off"
+                   "direct_archive_video_timeline_repair_mode" => "off",
+                   "native_direct_write_cpu_profile_enabled" => true
+                 },
+                 "archiveIndexQueue" => %{
+                   "max_segments_per_batch" => 2_000,
+                   "hour_flush_delay_ms" => 8_000
                  }
                }
              })
@@ -930,6 +977,12 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert "SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE" in result.startupConfig.writtenKeys
 
+    assert "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED" in result.startupConfig.writtenKeys
+
+    assert "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH" in result.startupConfig.writtenKeys
+
+    assert "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS" in result.startupConfig.writtenKeys
+
     assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE" in result.startupConfig.removedKeys
 
     data = File.read!(env_file)
@@ -948,6 +1001,9 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert data =~ "SESAME_DVR_DISK_IO_DELETE_FILE_WEIGHT='5'"
     assert data =~ "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES='268435456'"
     assert data =~ "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES='33554432'"
+    assert data =~ "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED='1'"
+    assert data =~ "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH='2000'"
+    assert data =~ "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS='8000'"
     refute data =~ "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE"
     refute data =~ "SESAME_DVR_RECORDING_STATUS_CACHE_MAX_ENTRIES"
   end

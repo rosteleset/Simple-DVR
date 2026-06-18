@@ -5159,7 +5159,7 @@
       { key: "ingestAvgDirectMuxReorderFallbackMsPerSecond", label: "fallback total", color: "#d6534a", format: formatMsPerSecond },
       { key: "ingestAvgDirectMuxReorderFallbackSelfMsPerSecond", label: "fallback self", color: "#8b949e", format: formatMsPerSecond },
       { key: "ingestAvgDirectMuxReorderFallbackCpuMsPerSecond", label: "fallback cpu", color: "#8b949e", format: formatMsPerSecond },
-      { key: "ingestAvgDirectOutputWriteMsPerSecond", label: "write", color: "#7c5cff", format: formatMsPerSecond },
+      { key: "ingestAvgDirectOutputWriteMsPerSecond", label: "movenc write", color: "#7c5cff", format: formatMsPerSecond },
       {
         key: "ingestAvgArchiveFmp4DirectWriteMsPerSecond",
         label: "archive write",
@@ -5173,7 +5173,7 @@
         format: formatMsPerSecond,
         dash: [4, 4]
       },
-      { key: "ingestAvgDirectOutputWriteCpuMsPerSecond", label: "write cpu", color: "#252a30", format: formatMsPerSecond },
+      { key: "ingestAvgDirectOutputWriteCpuMsPerSecond", label: "movenc cpu", color: "#252a30", format: formatMsPerSecond },
       { key: "ingestAvgDirectWriteTrailerMsPerSecond", label: "trailer", color: "#667079", format: formatMsPerSecond },
       { key: "ingestAvgDirectMp4PatchMsPerSecond", label: "patch", color: "#c1964e", format: formatMsPerSecond },
       { key: "ingestAvgDirectTfdtPatchMsPerSecond", label: "tfdt", color: "#d69e2e", format: formatMsPerSecond },
@@ -7544,7 +7544,7 @@
         detail: statRangeDetail(directSegmentStats, formatMsPerSecond)
       },
       {
-        label: "Direct write",
+        label: "Movenc write",
         value: formatAverageStat(directWriteStats, formatMsPerSecond),
         detail: directWriteSummaryDetail(summary)
       },
@@ -7832,8 +7832,8 @@
         ["fallbackTotal", "directMuxReorderFallbackMsPerSecond"],
         ["fallbackCPU", "directMuxReorderFallbackCpuMsPerSecond"],
         ["fallbackWriteCPU", "directOutputWriteReorderFallbackCpuMsPerSecond"],
-        ["write", "directOutputWriteMsPerSecond"],
-        ["writeCPU", "directOutputWriteCpuMsPerSecond"],
+        ["movencWrite", "directOutputWriteMsPerSecond"],
+        ["movencCPU", "directOutputWriteCpuMsPerSecond"],
         ["file", "directFileWriteMsPerSecond"],
         ["fileFlush", "directFileFlushMsPerSecond"],
         ["fileSeek", "directFileSeekMsPerSecond"],

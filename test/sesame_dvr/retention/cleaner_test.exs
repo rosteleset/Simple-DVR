@@ -1338,7 +1338,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert stats_after_second.worksetExpired == stats_after_delete.worksetExpired
   end
 
-  test "normal volume summary cleanup loads cutoff hours without full camera index", %{
+  test "normal volume summary cleanup plans existing cidx hours without workset load", %{
     dvr_root: dvr_root
   } do
     volume = %Volume{
@@ -1376,16 +1376,16 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     report = cleanup_with_report(config, now_ms, retention_filesystem_fallback_enabled: false)
 
-    assert File.exists?(Path.dirname(far_expired_edge))
+    refute File.exists?(Path.dirname(far_expired_edge))
     refute File.exists?(Path.dirname(cutoff_previous))
     refute File.exists?(cutoff_expired)
     assert File.exists?(cutoff_retained)
     assert File.exists?(fresh_tail)
 
-    assert %{deleted_dirs: 1, deleted_hours: 1} = report
-    assert report.camera_workset_load_count >= 1
+    assert %{deleted_dirs: 2, deleted_hours: 2} = report
+    assert report.camera_workset_load_count == 0
     assert report.workset_loaded_full == 0
-    assert report.workset_loaded_requested_hours <= 2
+    assert report.workset_loaded_requested_hours == 0
   end
 
   test "event volume summary cleanup can load summary edge hours without full camera index", %{

@@ -187,6 +187,13 @@ systemctl is-active irqbalance
   `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS` при постоянном ingest.
   Production A/B: сравнить `ArchiveIndexQueue` reductions/sec и частоту
   изменения `/var/dvr/.sesame-dvr/global_segment_catalog.term` до/после.
+- Не считать `ArchiveIndexQueue.hour_flush_delay_ms` практичной оптимизацией
+  для node1-режима 12 volumes / 8s segments. Этот delay coalesce-ит только
+  повторные регистрации одного `{volume,camera,hour}`, а в round-robin по 12
+  томам тот же ключ повторяется примерно через 96s. Малые значения вроде
+  5-10s не уменьшают число `.hidx` pwrite и только добавляют lag HourIndex;
+  возвращаться к этому месту имеет смысл только для single-volume/sticky-camera
+  layout, startup/reconnect bursts или сознательно больших задержек.
 - для обычного live append одного сегмента в конец `.hour_index*.term`
   `HourIndex` больше не вызывает native `RangeBuilder.from_entries`: новый
   single-segment range строится напрямую и merge-ится с последним range. NIF

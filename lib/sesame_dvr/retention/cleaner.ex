@@ -3648,17 +3648,21 @@ defmodule SesameDvr.Retention.Cleaner do
 
       {:summary, summary} ->
         if retention_catalog_summary_needs_cleanup?(summary, cutoff_ms) do
-          case retention_catalog_summary_cleanup_hour_keys(
-                 summary,
-                 cutoff_ms,
-                 event_archive_policy
-               ) do
-            [] ->
-              enqueue_catalog_repair(volume, camera_name, :missing_retention_catalog_edge_hours)
-              false
+          if event_archive_policy_enabled?(event_archive_policy) do
+            case retention_catalog_summary_cleanup_hour_keys(
+                   summary,
+                   cutoff_ms,
+                   event_archive_policy
+                 ) do
+              [] ->
+                enqueue_catalog_repair(volume, camera_name, :missing_retention_catalog_edge_hours)
+                false
 
-            hour_keys ->
-              {:exact, hour_keys}
+              hour_keys ->
+                {:exact, hour_keys}
+            end
+          else
+            :catalog_summary
           end
         else
           retention_catalog_changed_hours_cleanup_decision(catalog, camera_name, cutoff_ms)
@@ -3898,14 +3902,13 @@ defmodule SesameDvr.Retention.Cleaner do
               end
 
             true ->
-              case retention_catalog_summary_cleanup_hour_keys(
-                     summary,
-                     cutoff_ms,
-                     event_archive_policy
-                   ) do
-                [] -> :unknown
-                hour_keys -> {:hour_keys, hour_keys}
-              end
+              retention_catalog_summary_existing_hour_dirs(
+                volume,
+                camera_name,
+                base_dir,
+                cutoff_ms,
+                deleted_hour_keys
+              )
           end
         else
           changed_dirs =
@@ -3942,6 +3945,29 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp event_archive_policy_enabled?(%{enabled?: true}), do: true
   defp event_archive_policy_enabled?(_event_archive_policy), do: false
+
+  defp retention_catalog_summary_existing_hour_dirs(
+         volume,
+         camera_name,
+         base_dir,
+         cutoff_ms,
+         deleted_hour_keys
+       ) do
+    case CameraIndex.retention_candidate_hours(volume, camera_name, cutoff_ms,
+           load_writer_only: true,
+           validate_loaded_placements: false
+         ) do
+      {:ok, hours} when is_map(hours) ->
+        {:ok,
+         hours
+         |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms, deleted_hour_keys)
+         |> uniq_retention_hour_dirs()}
+
+      :error ->
+        enqueue_catalog_repair(volume, camera_name, :missing_retention_catalog_camera)
+        {:ok, []}
+    end
+  end
 
   defp retention_catalog_summary_recovery_hour_keys(summary, cutoff_ms) when is_map(summary) do
     summary

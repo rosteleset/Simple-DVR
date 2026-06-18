@@ -329,6 +329,37 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     end
   end
 
+  def retention_candidate_entries(path, cutoff_hour_key, _opts \\ [])
+      when is_binary(path) and is_binary(cutoff_hour_key) do
+    started_us = System.monotonic_time(:microsecond)
+
+    with {:ok, %{table_entries: table_entries}, layout_bytes} <- load_hours_layout(path) do
+      entries =
+        table_entries
+        |> Enum.flat_map(fn
+          %{state: @state_present, retention_pending: false, epoch_hour: epoch_hour} = entry ->
+            hour_key = hour_key_from_epoch_hour(epoch_hour)
+
+            if hour_key <= cutoff_hour_key do
+              [{hour_key, entry}]
+            else
+              []
+            end
+
+          _other ->
+            []
+        end)
+        |> Enum.sort_by(fn {hour_key, _entry} -> hour_key end)
+
+      metric_record(:load, layout_bytes, elapsed_us(started_us))
+      {:ok, entries}
+    else
+      _other ->
+        invalidate_layout_cache(path)
+        :error
+    end
+  end
+
   defp load_hours_layout(path) do
     case get_layout_cache(path) do
       {:ok, %{header: _header, table_entries: _table_entries} = layout} ->

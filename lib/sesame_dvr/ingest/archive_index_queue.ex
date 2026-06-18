@@ -21,6 +21,10 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   # I/O off the segment commit path.
   @catalog_flush_delay_ms 10 * 60 * 1_000
   @catalog_force_flush_ms 20 * 60 * 1_000
+  # This delay only coalesces multiple segment registrations for the same
+  # {volume,camera,hour}. On node1-style 12-volume round-robin with 8s
+  # segments, the same key repeats roughly every 96s, so small delays are not
+  # a useful optimization there and mostly add durable HourIndex lag.
   @hour_flush_delay_ms 0
   @stats_catalog_timeout_ms 1_000
   @default_shard_count 64
@@ -29,6 +33,10 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   @catalog_force_flush_env "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
   @hour_flush_delay_env "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS"
   @shard_count_env :archive_index_queue_shards
+  @runtime_update_keys [
+    :max_segments_per_batch,
+    :hour_flush_delay_ms
+  ]
   # ArchiveIndexQueue shards can temporarily build large heaps while batching
   # segment registration and catalog update terms during startup/reconnect
   # bursts. Shrink only after a shard drains to idle, so the hot per-segment
@@ -98,6 +106,34 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
           )
         else
           stats
+        end
+    end
+  end
+
+  def update_runtime(updates, timeout \\ 5_000) when is_map(updates) do
+    updates = Map.take(updates, @runtime_update_keys)
+
+    case running_shards() do
+      [] ->
+        {:error, :not_running}
+
+      shards ->
+        shards
+        |> call_shards(
+          {:update_runtime, updates},
+          timeout,
+          fn _index, _pid -> {:error, :timeout} end,
+          :archive_index_queue_update_runtime
+        )
+        |> Enum.find(fn
+          :ok -> false
+          {:error, _reason} -> true
+          _other -> true
+        end)
+        |> case do
+          nil -> :ok
+          {:error, _reason} = error -> error
+          other -> {:error, other}
         end
     end
   end
@@ -225,6 +261,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
        catalogFlushes: state.catalog_flushes,
        catalogFlushDelayMs: state.catalog_flush_delay_ms,
        catalogForceFlushMs: state.catalog_force_flush_ms,
+       maxSegmentsPerBatch: state.max_segments_per_batch,
        hourFlushDelayMs: state.hour_flush_delay_ms,
        pendingKeys: queue_pending_key_count(state.queue),
        dueKeys: queue_due_key_count(state.queue, state.hour_flush_delay_ms),
@@ -234,6 +271,15 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
        memoryBytes: process_info_value(self(), :memory, 0),
        mailboxPending: process_info_value(self(), :message_queue_len, 0)
      }, state}
+  end
+
+  def handle_call({:update_runtime, updates}, _from, state) when is_map(updates) do
+    state =
+      state
+      |> apply_runtime_updates(updates)
+      |> reschedule_drain_after_runtime_update()
+
+    {:reply, :ok, state}
   end
 
   @impl true
@@ -886,6 +932,33 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
 
   defp maybe_clear_timer(state), do: state
 
+  defp apply_runtime_updates(state, updates) when is_map(updates) do
+    Enum.reduce(updates, state, fn
+      {:max_segments_per_batch, value}, state ->
+        Map.put(
+          state,
+          :max_segments_per_batch,
+          normalize_int(value, state.max_segments_per_batch, 1)
+        )
+
+      {:hour_flush_delay_ms, value}, state ->
+        Map.put(state, :hour_flush_delay_ms, normalize_int(value, state.hour_flush_delay_ms, 0))
+
+      _other, state ->
+        state
+    end)
+  end
+
+  defp reschedule_drain_after_runtime_update(%{queue: queue} = state) do
+    if queue_empty?(queue) do
+      cancel_timer(state)
+    else
+      state
+      |> cancel_timer()
+      |> schedule_drain(next_drain_delay_ms(state))
+    end
+  end
+
   defp call_shards(message, timeout, source) do
     case running_shards() do
       [] ->
@@ -934,6 +1007,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
       catalogFlushes: sum_stats(stats, :catalogFlushes),
       catalogFlushDelayMs: max_stats(stats, :catalogFlushDelayMs),
       catalogForceFlushMs: max_stats(stats, :catalogForceFlushMs),
+      maxSegmentsPerBatch: max_stats(stats, :maxSegmentsPerBatch),
       hourFlushDelayMs: max_stats(stats, :hourFlushDelayMs),
       pendingKeys: sum_stats(stats, :pendingKeys),
       dueKeys: sum_stats(stats, :dueKeys),

@@ -94,6 +94,25 @@ defmodule SesameDvr.Storage.CameraIndex do
     end
   end
 
+  def retention_candidate_hours(%Volume{} = volume, camera_name, cutoff_ms, opts \\ [])
+      when is_binary(camera_name) and is_integer(cutoff_ms) do
+    with {:ok, relative} <- StorageLayout.archive_fmp4_relative_for_unix_ms(cutoff_ms),
+         cutoff_hour_key <- Path.dirname(relative),
+         true <- StorageLayout.valid_hour_key?(cutoff_hour_key),
+         writer_id <- writer_id(volume, opts),
+         index_path <- path(volume, camera_name, writer_id: writer_id),
+         cidx_path <- CameraIndexCidx.path_for_term_path(index_path),
+         {:ok, entries} <-
+           CameraIndexCidx.retention_candidate_entries(cidx_path, cutoff_hour_key, opts) do
+      {:ok,
+       Map.new(entries, fn {hour_key, entry} ->
+         {hour_key, [retention_candidate_placement(volume, camera_name, hour_key, entry)]}
+       end)}
+    else
+      _other -> :error
+    end
+  end
+
   def save(%Volume{} = volume, camera_name, index, opts \\ [])
       when is_binary(camera_name) and is_map(index) do
     case save_with_stats(volume, camera_name, index, opts) do
@@ -645,8 +664,9 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   defp delete_index_path(index_path, opts) do
+    cidx_path = CameraIndexCidx.path_for_term_path(index_path)
     term_result = rm_optional(index_path, opts)
-    cidx_result = rm_optional(CameraIndexCidx.path_for_term_path(index_path), opts)
+    cidx_result = rm_optional(cidx_path, opts)
 
     case {term_result, cidx_result} do
       {{:error, _reason} = error, _other} -> error
@@ -656,6 +676,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     |> tap(fn
       :ok ->
         CameraIndexCache.invalidate(index_path)
+        CameraIndexCache.invalidate_layout(cidx_path)
         CameraIndexCache.invalidate_dir(Path.dirname(index_path))
 
       _error ->
@@ -990,6 +1011,43 @@ defmodule SesameDvr.Storage.CameraIndex do
 
       _other ->
         :error
+    end
+  end
+
+  defp retention_candidate_placement(%Volume{} = volume, camera_name, hour_key, entry) do
+    summary =
+      %{
+        count: Map.get(entry, :segment_count, 0),
+        bytes: Map.get(entry, :bytes, 0),
+        from_unix_ms: Map.get(entry, :from_unix_ms),
+        to_unix_ms: Map.get(entry, :to_unix_ms),
+        ranges: retention_candidate_ranges(entry)
+      }
+      |> drop_nil_values()
+
+    %{
+      hour_key: hour_key,
+      hour_path: ArchiveStorage.hour_path(volume, camera_name, hour_key),
+      generation: Map.get(entry, :hour_generation, 0),
+      from_unix_ms: Map.get(entry, :from_unix_ms),
+      to_unix_ms: Map.get(entry, :to_unix_ms),
+      latest_segment_unix_ms: Map.get(entry, :latest_segment_unix_ms),
+      segment_count: Map.get(entry, :segment_count, 0),
+      bytes: Map.get(entry, :bytes, 0),
+      retention_pending: Map.get(entry, :retention_pending) == true,
+      summary: summary
+    }
+    |> drop_nil_values()
+  end
+
+  defp retention_candidate_ranges(entry) do
+    from_ms = Map.get(entry, :from_unix_ms)
+    to_ms = Map.get(entry, :to_unix_ms)
+
+    if is_integer(from_ms) and is_integer(to_ms) do
+      [%{from_unix_ms: from_ms, to_unix_ms: to_ms, count: Map.get(entry, :segment_count, 0)}]
+    else
+      []
     end
   end
 
