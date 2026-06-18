@@ -82,6 +82,30 @@ defmodule SesameDvr.Storage.RawFileIO do
     end)
   end
 
+  def read_range(path, offset, length)
+      when is_binary(path) and is_integer(offset) and offset >= 0 and is_integer(length) and
+             length > 0 do
+    with_raw_metric(:read_range, [path: path, bytes: length], fn ->
+      with {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
+        result =
+          case :file.pread(file, offset, length) do
+            {:ok, data} when byte_size(data) == length -> {:ok, data}
+            {:ok, _data} -> {:error, :short_read}
+            :eof -> {:error, :eof}
+            {:error, _reason} = error -> error
+          end
+
+        close_result = :file.close(file)
+
+        case {result, close_result} do
+          {{:ok, _data} = ok, :ok} -> ok
+          {{:error, _reason} = error, _close_result} -> error
+          {{:ok, _data}, {:error, _reason} = error} -> error
+        end
+      end
+    end)
+  end
+
   def read_tail(path, max_bytes)
       when is_binary(path) and is_integer(max_bytes) and max_bytes >= 0 do
     with_raw_metric(:read_tail, [path: path], fn ->

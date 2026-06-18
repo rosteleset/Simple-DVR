@@ -29,6 +29,7 @@ defmodule SesameDvr.Web.ArchiveController do
   alias SesameDvr.Web.HLSMasterPlaylist
   alias SesameDvr.Web.PlaybackAuth
   alias SesameDvr.Web.PlaybackClientLimit
+  alias SesameDvr.Web.SegmentPartCache
 
   @mp4_export_cleanup_delay_ms :timer.minutes(30)
   @archive_sliding_default_window_seconds 900
@@ -172,10 +173,10 @@ defmodule SesameDvr.Web.ArchiveController do
          {:ok, offset, length} <- segment_part_range(conn.query_params),
          {:ok, full_path} <-
            resolve_motion_segment_path(config, camera.name, relative, conn.query_params),
-         {:ok, %{size: size}} when offset + length <= size <- RawFileIO.stat(full_path) do
+         {:ok, stat = %{size: size}} when offset + length <= size <- RawFileIO.stat(full_path) do
       HLSSessionStore.track(conn, camera.name, "archive-segment-part")
 
-      send_segment_part_response(conn, camera.name, full_path, relative, offset, length)
+      send_segment_part_response(conn, camera.name, full_path, relative, offset, length, stat)
     else
       :error ->
         send_resp(conn, 404, "Camera not found")
@@ -1477,7 +1478,7 @@ defmodule SesameDvr.Web.ArchiveController do
     end
   end
 
-  defp send_segment_part_response(conn, camera_name, full_path, relative, offset, length) do
+  defp send_segment_part_response(conn, camera_name, full_path, relative, offset, length, stat) do
     cache_control = segment_part_cache_control(conn.query_params)
 
     if segment_part_media_rewrite?(conn.query_params) do
@@ -1488,14 +1489,25 @@ defmodule SesameDvr.Web.ArchiveController do
         relative,
         offset,
         length,
-        cache_control
+        cache_control,
+        stat
       )
     else
-      conn
-      |> put_motion_mp4_content_headers()
-      |> put_resp_header("cache-control", cache_control)
-      |> put_resp_header("content-length", Integer.to_string(length))
-      |> send_file(200, full_path, offset, length)
+      key = segment_part_cache_key(:raw, full_path, stat, offset, length, conn.query_params)
+
+      case SegmentPartCache.get_or_put(key, segment_part_cache_opts(conn.query_params), fn ->
+             RawFileIO.read_range(full_path, offset, length)
+           end) do
+        {:ok, body, _freshness} ->
+          conn
+          |> put_motion_mp4_content_headers()
+          |> put_resp_header("cache-control", cache_control)
+          |> put_resp_header("content-length", Integer.to_string(byte_size(body)))
+          |> send_resp(200, body)
+
+        _error ->
+          send_resp(conn, 404, "Not found")
+      end
     end
   end
 
@@ -1506,12 +1518,21 @@ defmodule SesameDvr.Web.ArchiveController do
          _relative,
          offset,
          length,
-         cache_control
+         cache_control,
+         stat
        ) do
-    with {:ok, data} <- RawFileIO.read(full_path),
-         true <- offset + length <= byte_size(data),
-         chunk = binary_part(data, offset, length),
-         rewritten <- rewrite_segment_part_media_chunk(conn, camera_name, data, chunk) do
+    key = segment_part_cache_key(:rewritten, full_path, stat, offset, length, conn.query_params)
+
+    with {:ok, rewritten, _freshness} <-
+           SegmentPartCache.get_or_put(key, segment_part_cache_opts(conn.query_params), fn ->
+             with {:ok, data} <- RawFileIO.read(full_path),
+                  true <- offset + length <= byte_size(data),
+                  chunk = binary_part(data, offset, length) do
+               {:ok, rewrite_segment_part_media_chunk(conn, camera_name, data, chunk)}
+             else
+               _other -> {:error, :not_found}
+             end
+           end) do
       conn
       |> put_motion_mp4_content_headers()
       |> put_resp_header("cache-control", cache_control)
@@ -1596,6 +1617,30 @@ defmodule SesameDvr.Web.ArchiveController do
   defp segment_part_cache_control(%{"cache" => "live"}), do: "no-cache"
   defp segment_part_cache_control(%{"live" => value}) when value in ["1", "true"], do: "no-cache"
   defp segment_part_cache_control(_params), do: @immutable_cache_control
+
+  defp segment_part_cache_opts(%{"cache" => "live"}), do: SegmentPartCache.live_opts()
+
+  defp segment_part_cache_opts(%{"live" => value}) when value in ["1", "true"],
+    do: SegmentPartCache.live_opts()
+
+  defp segment_part_cache_opts(_params), do: SegmentPartCache.archive_opts()
+
+  defp segment_part_cache_key(kind, full_path, stat, offset, length, params) do
+    rewrite_params =
+      params
+      |> Map.take(["part", "base_us", "frag_seq", "hls_session"])
+      |> Enum.sort()
+
+    {
+      kind,
+      full_path,
+      Map.get(stat, :size),
+      Map.get(stat, :mtime),
+      offset,
+      length,
+      rewrite_params
+    }
+  end
 
   defp resolve_motion_segment_path(config, camera_name, relative, %{"volume" => volume_id})
        when is_binary(volume_id) and volume_id != "" do

@@ -32,6 +32,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.InternalPlaybackToken
   alias SesameDvr.Web.Router
+  alias SesameDvr.Web.SegmentPartCache
   alias SesameDvr.Web.StatusController
   alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.CatalogAudit
@@ -81,6 +82,7 @@ defmodule SesameDvr.Web.RouterTest do
     FFprobeStore.clear(camera.name)
     put_recent_ffprobe_error(camera)
     HLSSessionStore.clear()
+    SegmentPartCache.clear()
     RecordingStatusCache.clear()
     TimelapseSegmentsCache.clear()
     MotionTimelineCache.clear()
@@ -107,6 +109,7 @@ defmodule SesameDvr.Web.RouterTest do
 
     on_exit(fn ->
       HLSSessionStore.clear()
+      SegmentPartCache.clear()
       FFmpegLogStore.clear(camera.name)
       FFprobeStore.clear(camera.name)
       RecordingStatusCache.clear()
@@ -185,6 +188,12 @@ defmodule SesameDvr.Web.RouterTest do
     assert init_conn.status == 200
     assert get_resp_header(init_conn, "cache-control") == ["no-cache"]
     assert init_conn.resp_body == binary_part(fmp4, init_offset, init_length)
+
+    init_cached_conn = conn(:get, init_url) |> Router.call([])
+
+    assert init_cached_conn.status == 200
+    assert init_cached_conn.resp_body == init_conn.resp_body
+    assert SegmentPartCache.stats().hits >= 1
 
     media_conn = conn(:get, media_url) |> Router.call([])
 
@@ -3465,6 +3474,12 @@ defmodule SesameDvr.Web.RouterTest do
 
     assert init_conn.status == 200
     assert init_conn.resp_body == binary_part(fmp4, 0, first.init_length)
+
+    init_cached_conn = conn(:get, init_url) |> Router.call([])
+
+    assert init_cached_conn.status == 200
+    assert init_cached_conn.resp_body == init_conn.resp_body
+    assert SegmentPartCache.stats().hits >= 1
 
     media_conn = conn(:get, media_url) |> Router.call([])
 

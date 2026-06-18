@@ -47,6 +47,29 @@ defmodule SesameDvr.Storage.RawFileIOTest do
     assert stats.totals.errors == 0
   end
 
+  test "reads byte ranges without loading the whole file" do
+    root =
+      Path.join(System.tmp_dir!(), "sms_raw_file_range_#{System.unique_integer([:positive])}")
+
+    path = Path.join(root, "sample.mp4")
+
+    File.mkdir_p!(root)
+    File.write!(path, "0123456789")
+
+    on_exit(fn ->
+      File.rm_rf(root)
+    end)
+
+    assert {:ok, "345"} = RawFileIO.read_range(path, 3, 3)
+    assert {:error, :short_read} = RawFileIO.read_range(path, 8, 8)
+
+    operations = RawFileIO.stats().operations |> Map.new(&{&1.operation, &1})
+
+    assert operations["read_range"].calls == 2
+    assert operations["read_range"].bytes == 11
+    assert operations["read_range"].errors == 1
+  end
+
   test "records raw file error breakdown by operation reason and path class" do
     root =
       Path.join(
