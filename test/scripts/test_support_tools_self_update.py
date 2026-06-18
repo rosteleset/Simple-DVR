@@ -122,6 +122,11 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         self.assertIn("SesameDvr.Ingest.ArchiveIndexQueue", script)
         self.assertIn("SesameDvr.Storage.CameraIndexMaterializer", script)
         self.assertIn("SesameDvr.Storage.VolumeIndexMaterializer", script)
+        self.assertIn("SesameDvr.Camera.AsyncStopper", script)
+        self.assertIn("SesameDvr.Camera.RuntimeState", script)
+        self.assertIn("runtime_state.set(name, :stopped)", script)
+        self.assertIn("runtime_active_sample", script)
+        self.assertIn("async_stop_pending", script)
         self.assertIn("safe_stats = fn module, fun, args ->", script)
         self.assertIn("call_stage = fn module, fun, args ->", script)
         self.assertIn("index_mutation_flush_args =", script)
@@ -156,11 +161,11 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         stop = script.index("stop_stream_runtimes_before_restart", suspend_failover)
         stop_body = script.index("stop_stream_runtimes_before_restart()")
         stop_fun = script.index("stop_fun =", stop_body)
-        stop_runtime = script.index('function_exported?(manager, :stop_runtime, 1)', stop_fun)
         request_stop = script.index(
             'function_exported?(manager, :request_stop_runtime, 1)',
-            stop_runtime,
+            stop_fun,
         )
+        stop_runtime = script.index('function_exported?(manager, :stop_runtime, 1)', request_stop)
         progress_helper = script.index("log_storage_pipeline_progress()")
         stop_progress = script.index(
             'log_storage_pipeline_progress "stream runtime stop in progress before update restart"',
@@ -177,7 +182,7 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         self.assertLess(suspend_failover, stop)
         self.assertLess(stop, flush)
         self.assertLess(stop_body, stop_progress)
-        self.assertLess(stop_runtime, request_stop)
+        self.assertLess(request_stop, stop_runtime)
         self.assertLess(stop_progress, flush)
         self.assertLess(progress_helper, flush)
         self.assertLess(flush, stats_line)

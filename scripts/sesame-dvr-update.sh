@@ -1297,6 +1297,7 @@ stop_stream_runtimes_before_restart() {
 
   code=$(cat <<ELIXIR
 manager = SesameDvr.Camera.Manager
+runtime_state = SesameDvr.Camera.RuntimeState
 store = SesameDvr.Config.Store
 concurrency = $concurrency
 
@@ -1314,27 +1315,32 @@ cond do
     config = store.get()
     cameras = Map.get(config, :cameras, [])
     cameras = if is_list(cameras), do: cameras, else: []
+    runtime_state_available? =
+      Code.ensure_loaded?(runtime_state) and function_exported?(runtime_state, :set, 2)
 
     stop_fun =
       cond do
-        function_exported?(manager, :stop_runtime, 1) ->
-          {:stop_runtime, fn name -> manager.stop_runtime(name) end}
-
         function_exported?(manager, :request_stop_runtime, 1) ->
           {:request_stop_runtime, fn name -> manager.request_stop_runtime(name) end}
+
+        function_exported?(manager, :stop_runtime, 1) ->
+          {:stop_runtime, fn name -> manager.stop_runtime(name) end}
       end
 
     active =
-      Enum.filter(cameras, fn camera ->
+      Enum.flat_map(cameras, fn camera ->
         name = Map.get(camera, :name)
-        is_binary(name) and manager.supervisor_running?(name)
+        if is_binary(name) and manager.supervisor_running?(name), do: [name], else: []
       end)
+
+    if runtime_state_available? do
+      Enum.each(active, fn name -> runtime_state.set(name, :stopped) end)
+    end
 
     results =
       active
       |> Task.async_stream(
-        fn camera ->
-          name = Map.fetch!(camera, :name)
+        fn name ->
           {_mode, fun} = stop_fun
           {name, fun.(name)}
         end,
@@ -1815,7 +1821,7 @@ error? = fn stats ->
   is_map(stats) and Map.has_key?(stats, :error)
 end
 
-runtime_active =
+runtime_active_names =
   cond do
     Code.ensure_loaded?(SesameDvr.Config.Store) and
         Code.ensure_loaded?(SesameDvr.Camera.Manager) and
@@ -1825,14 +1831,17 @@ runtime_active =
       cameras = Map.get(config, :cameras, [])
       cameras = if is_list(cameras), do: cameras, else: []
 
-      Enum.count(cameras, fn camera ->
+      Enum.flat_map(cameras, fn camera ->
         name = Map.get(camera, :name)
-        is_binary(name) and SesameDvr.Camera.Manager.supervisor_running?(name)
+        if is_binary(name) and SesameDvr.Camera.Manager.supervisor_running?(name), do: [name], else: []
       end)
 
     true ->
-      0
+      []
   end
+
+runtime_active = length(runtime_active_names)
+runtime_active_sample = runtime_active_names |> Enum.take(5) |> Enum.join(",")
 
 planner_running =
   case Process.whereis(SesameDvr.Retention.Scheduler) do
@@ -1862,10 +1871,11 @@ index = safe_stats.(SesameDvr.Retention.IndexMutationQueue, :stats, [
 ])
 camera = safe_stats.(SesameDvr.Storage.CameraIndexMaterializer, :stats, [5_000])
 volume = safe_stats.(SesameDvr.Storage.VolumeIndexMaterializer, :stats, [5_000])
+async_stop = safe_stats.(SesameDvr.Camera.AsyncStopper, :stats, [])
 catalog = Map.get(archive, :catalogQueue, %{})
 
 status =
-  if Enum.any?([target, commit, archive, delete_queue, index, camera, volume], error?) do
+  if Enum.any?([target, commit, archive, delete_queue, index, camera, volume, async_stop], error?) do
     "error"
   else
     "ok"
@@ -1886,7 +1896,13 @@ IO.puts(
       int.(camera, :activeWorkers),
       int.(volume, :pending),
       planner_running,
-      status
+      status,
+      int.(async_stop, :pending),
+      int.(async_stop, :active),
+      int.(async_stop, :completed),
+      int.(async_stop, :failures),
+      int.(async_stop, :maxConcurrency),
+      runtime_active_sample
     ],
     "\t"
   )
@@ -1902,14 +1918,15 @@ log_storage_pipeline_progress() {
   local flush_status="${2:-n/a}"
   local stats_line runtime_active target_mailbox commit_pending archive_pending archive_catalog_pending
   local archive_catalog_active delete_pending index_pending camera_pending camera_active
-  local volume_pending planner_running status
+  local volume_pending planner_running status async_stop_pending async_stop_active
+  local async_stop_completed async_stop_failures async_stop_max_concurrency runtime_active_sample
 
   if ! stats_line="$(storage_pipeline_stats_line)"; then
     warn "could not read storage pipeline stats for progress log: prefix=$prefix"
     return 1
   fi
 
-  IFS=$'\t' read -r runtime_active target_mailbox commit_pending archive_pending archive_catalog_pending archive_catalog_active delete_pending index_pending camera_pending camera_active volume_pending planner_running status <<<"$stats_line"
+  IFS=$'\t' read -r runtime_active target_mailbox commit_pending archive_pending archive_catalog_pending archive_catalog_active delete_pending index_pending camera_pending camera_active volume_pending planner_running status async_stop_pending async_stop_active async_stop_completed async_stop_failures async_stop_max_concurrency runtime_active_sample <<<"$stats_line"
   runtime_active="${runtime_active:-0}"
   target_mailbox="${target_mailbox:-0}"
   commit_pending="${commit_pending:-0}"
@@ -1923,8 +1940,14 @@ log_storage_pipeline_progress() {
   volume_pending="${volume_pending:-0}"
   planner_running="${planner_running:-0}"
   status="${status:-ok}"
+  async_stop_pending="${async_stop_pending:-0}"
+  async_stop_active="${async_stop_active:-0}"
+  async_stop_completed="${async_stop_completed:-0}"
+  async_stop_failures="${async_stop_failures:-0}"
+  async_stop_max_concurrency="${async_stop_max_concurrency:-0}"
+  runtime_active_sample="${runtime_active_sample:-none}"
 
-  log "$prefix: runtime_active=$runtime_active target_mailbox=$target_mailbox commit_pending=$commit_pending archive_pending=$archive_pending archive_catalog_pending=$archive_catalog_pending archive_catalog_active=$archive_catalog_active delete_pending=$delete_pending index_pending=$index_pending camera_pending=$camera_pending camera_active=$camera_active volume_pending=$volume_pending planner_running=$planner_running status=$status flush_status=$flush_status"
+  log "$prefix: runtime_active=$runtime_active runtime_active_sample=$runtime_active_sample target_mailbox=$target_mailbox commit_pending=$commit_pending archive_pending=$archive_pending archive_catalog_pending=$archive_catalog_pending archive_catalog_active=$archive_catalog_active delete_pending=$delete_pending index_pending=$index_pending camera_pending=$camera_pending camera_active=$camera_active volume_pending=$volume_pending planner_running=$planner_running async_stop_pending=$async_stop_pending async_stop_active=$async_stop_active async_stop_completed=$async_stop_completed async_stop_failures=$async_stop_failures async_stop_max_concurrency=$async_stop_max_concurrency status=$status flush_status=$flush_status"
 }
 
 drain_storage_pipeline_before_restart() {
@@ -1939,7 +1962,8 @@ drain_storage_pipeline_before_restart() {
   local timeout poll flush_timeout deadline now last_log stats_line flush_timeout_ms flush_result flush_status
   local runtime_active target_mailbox commit_pending archive_pending archive_catalog_pending
   local archive_catalog_active delete_pending index_pending camera_pending camera_active
-  local volume_pending planner_running status
+  local volume_pending planner_running status async_stop_pending async_stop_active
+  local async_stop_completed async_stop_failures async_stop_max_concurrency runtime_active_sample
   timeout="$(nonnegative_integer_or_default "$UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS" 3600)"
   poll="$(nonnegative_integer_or_default "$UPDATE_PRE_STOP_DRAIN_POLL_SECONDS" 2)"
   flush_timeout="$(nonnegative_integer_or_default "$UPDATE_PRE_STOP_DRAIN_FLUSH_TIMEOUT_SECONDS" 60)"
@@ -2056,7 +2080,7 @@ drain_storage_pipeline_before_restart() {
       die "could not read storage pipeline stats before update restart"
     fi
 
-    IFS=$'\t' read -r runtime_active target_mailbox commit_pending archive_pending archive_catalog_pending archive_catalog_active delete_pending index_pending camera_pending camera_active volume_pending planner_running status <<<"$stats_line"
+    IFS=$'\t' read -r runtime_active target_mailbox commit_pending archive_pending archive_catalog_pending archive_catalog_active delete_pending index_pending camera_pending camera_active volume_pending planner_running status async_stop_pending async_stop_active async_stop_completed async_stop_failures async_stop_max_concurrency runtime_active_sample <<<"$stats_line"
     runtime_active="${runtime_active:-0}"
     target_mailbox="${target_mailbox:-0}"
     commit_pending="${commit_pending:-0}"
@@ -2070,6 +2094,12 @@ drain_storage_pipeline_before_restart() {
     volume_pending="${volume_pending:-0}"
     planner_running="${planner_running:-0}"
     status="${status:-ok}"
+    async_stop_pending="${async_stop_pending:-0}"
+    async_stop_active="${async_stop_active:-0}"
+    async_stop_completed="${async_stop_completed:-0}"
+    async_stop_failures="${async_stop_failures:-0}"
+    async_stop_max_concurrency="${async_stop_max_concurrency:-0}"
+    runtime_active_sample="${runtime_active_sample:-none}"
 
     if [[ "$runtime_active" =~ ^[0-9]+$ && "$runtime_active" -eq 0 &&
           "$target_mailbox" =~ ^[0-9]+$ && "$target_mailbox" -eq 0 &&
@@ -2094,11 +2124,11 @@ drain_storage_pipeline_before_restart() {
       resume_retention_planner || true
       resume_failover_backup_trigger || true
       resume_runtime_reconciler || true
-      die "storage pipeline did not drain before update restart: runtime_active=$runtime_active target_mailbox=$target_mailbox commit_pending=$commit_pending archive_pending=$archive_pending archive_catalog_pending=$archive_catalog_pending archive_catalog_active=$archive_catalog_active delete_pending=$delete_pending index_pending=$index_pending camera_pending=$camera_pending camera_active=$camera_active volume_pending=$volume_pending planner_running=$planner_running status=$status flush_status=$flush_status timeout_seconds=$timeout"
+      die "storage pipeline did not drain before update restart: runtime_active=$runtime_active runtime_active_sample=$runtime_active_sample target_mailbox=$target_mailbox commit_pending=$commit_pending archive_pending=$archive_pending archive_catalog_pending=$archive_catalog_pending archive_catalog_active=$archive_catalog_active delete_pending=$delete_pending index_pending=$index_pending camera_pending=$camera_pending camera_active=$camera_active volume_pending=$volume_pending planner_running=$planner_running async_stop_pending=$async_stop_pending async_stop_active=$async_stop_active async_stop_completed=$async_stop_completed async_stop_failures=$async_stop_failures async_stop_max_concurrency=$async_stop_max_concurrency status=$status flush_status=$flush_status timeout_seconds=$timeout"
     fi
 
     if [[ $((now - last_log)) -ge 5 ]]; then
-      log "storage pipeline draining before restart: runtime_active=$runtime_active target_mailbox=$target_mailbox commit_pending=$commit_pending archive_pending=$archive_pending archive_catalog_pending=$archive_catalog_pending archive_catalog_active=$archive_catalog_active delete_pending=$delete_pending index_pending=$index_pending camera_pending=$camera_pending camera_active=$camera_active volume_pending=$volume_pending planner_running=$planner_running status=$status flush_status=$flush_status"
+      log "storage pipeline draining before restart: runtime_active=$runtime_active runtime_active_sample=$runtime_active_sample target_mailbox=$target_mailbox commit_pending=$commit_pending archive_pending=$archive_pending archive_catalog_pending=$archive_catalog_pending archive_catalog_active=$archive_catalog_active delete_pending=$delete_pending index_pending=$index_pending camera_pending=$camera_pending camera_active=$camera_active volume_pending=$volume_pending planner_running=$planner_running async_stop_pending=$async_stop_pending async_stop_active=$async_stop_active async_stop_completed=$async_stop_completed async_stop_failures=$async_stop_failures async_stop_max_concurrency=$async_stop_max_concurrency status=$status flush_status=$flush_status"
       last_log="$now"
     fi
 
