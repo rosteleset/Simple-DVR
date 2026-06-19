@@ -1539,8 +1539,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp do_delete_file_tasks_batch(tasks) do
     case rm_files_without_listing(tasks) do
-      {:ok, counters_by_path} ->
-        {:batch, Enum.map(tasks, &{&1, {:ok, Map.fetch!(counters_by_path, &1.path)}})}
+      {:ok, counters} ->
+        {:file_batch, counters}
 
       {:error, _reason} ->
         delete_file_tasks_individually(tasks)
@@ -1615,6 +1615,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp apply_worker_result(state, task, {:ok, counters}) do
     {apply_successful_delete(state, task, counters), :dispatch}
+  end
+
+  defp apply_worker_result(state, _tasks, {:file_batch, counters}) when is_map(counters) do
+    state = apply_successful_file_batch_delete(state, counters)
+    action = if map_size(state.tasks) == 0, do: :retry_later, else: :dispatch
+
+    {state, action}
   end
 
   defp apply_worker_result(state, _tasks, {:batch, results}) do
@@ -2477,13 +2484,12 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp delete_file_batch_counters(tasks) do
-    tasks
-    |> Enum.map(fn task ->
-      bytes = file_bytes(task.path, Map.get(task, :bytes))
+    Enum.reduce(tasks, %{files: 0, dirs: 0, bytes: 0, missing_files: 0, missing_dirs: 0}, fn
+      task, acc ->
+        bytes = file_bytes(task.path, Map.get(task, :bytes))
 
-      {task.path, %{files: 1, dirs: 0, bytes: bytes, missing_files: 0, missing_dirs: 0}}
+        %{acc | files: acc.files + 1, bytes: acc.bytes + bytes}
     end)
-    |> Map.new()
   end
 
   defp delete_dir_batch_counters(tasks) do
@@ -2860,6 +2866,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end)
   end
 
+  defp delete_batch_metrics({:file_batch, counters}) when is_map(counters) do
+    merge_delete_counters(%{bytes: 0, files: 0, dirs: 0, ops: 0}, counters)
+  end
+
   defp delete_batch_metrics(_result), do: %{}
 
   defp delete_task_metrics({:ok, counters}) when is_map(counters) do
@@ -2899,6 +2909,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
     |> maybe_drop_child_file_tasks_after_dir_delete(task, counters)
     |> apply_delete_counters(task, counters)
     |> put_completed_key(task)
+  end
+
+  defp apply_successful_file_batch_delete(state, counters) do
+    # Successful file batches do not need per-path feedback: file tasks are not
+    # completed-cached and never enqueue index tombstones. Keep DeleteQueue's
+    # GenServer work proportional to the number of batches, not segments.
+    apply_delete_counters(state, %{type: :file, bytes: Map.get(counters, :bytes, 0)}, counters)
   end
 
   defp maybe_drop_child_file_tasks_after_dir_delete(
