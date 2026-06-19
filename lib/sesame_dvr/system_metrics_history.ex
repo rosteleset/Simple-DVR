@@ -148,8 +148,30 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "cameraIndexCidxLoadCount",
                  "cameraIndexCidxLoadOpsPerSecond",
                  "cameraIndexCidxPatchAvgMs",
+                 "cameraIndexCidxPatchBatchAvgMs",
+                 "cameraIndexCidxPatchBatchCount",
+                 "cameraIndexCidxPatchBatchOpsPerSecond",
                  "cameraIndexCidxPatchCount",
                  "cameraIndexCidxPatchOpsPerSecond",
+                 "cameraIndexCidxNativeActiveFlushes",
+                 "cameraIndexCidxNativeAvgFlushMs",
+                 "cameraIndexCidxNativeErrors",
+                 "cameraIndexCidxNativeErrorsPerSecond",
+                 "cameraIndexCidxNativeFlushes",
+                 "cameraIndexCidxNativeFlushesPerSecond",
+                 "cameraIndexCidxNativeLastBatchSize",
+                 "cameraIndexCidxNativeLastFlushMs",
+                 "cameraIndexCidxNativeMaxActiveFlushes",
+                 "cameraIndexCidxNativeMaxBatchSize",
+                 "cameraIndexCidxNativeMaxFlushMs",
+                 "cameraIndexCidxNativeReceivedIntents",
+                 "cameraIndexCidxNativeReceivedIntentsPerSecond",
+                 "cameraIndexCidxNativeReplacedIntents",
+                 "cameraIndexCidxNativeReplacedIntentsPerSecond",
+                 "cameraIndexCidxNativeRequests",
+                 "cameraIndexCidxNativeRequestsPerSecond",
+                 "cameraIndexCidxNativeWrittenPatches",
+                 "cameraIndexCidxNativeWrittenPatchesPerSecond",
                  "cameraIndexCidxRewriteAvgMs",
                  "cameraIndexCidxRewriteCount",
                  "cameraIndexCidxRewriteOpsPerSecond",
@@ -437,6 +459,7 @@ defmodule SesameDvr.SystemMetricsHistory do
     retention = map_value(snapshot, :retention)
     delete_queue = map_value(retention, :deleteQueue)
     camera_index_materializer = map_value(retention, :cameraIndexMaterializer)
+    cidx_intent_flusher = map_value(camera_index_materializer, :cidxIntentFlusher)
     volume_index_materializer = map_value(retention, :volumeIndexMaterializer)
     streams = map_value(snapshot, :streams)
     network_totals = network_totals(network)
@@ -1332,6 +1355,79 @@ defmodule SesameDvr.SystemMetricsHistory do
           unix_ms
         ),
       cameraIndexCidxPatchAvgMs: index_format_op_number(camera_index_cidx, :patch, :avgMs),
+      cameraIndexCidxPatchBatchCount: index_format_op_count(camera_index_cidx, :patch),
+      cameraIndexCidxPatchBatchOpsPerSecond:
+        index_format_op_rate(
+          camera_index_cidx,
+          :patch,
+          previous_sample,
+          :cameraIndexCidxPatchBatchCount,
+          unix_ms
+        ),
+      cameraIndexCidxPatchBatchAvgMs: index_format_op_number(camera_index_cidx, :patch, :avgMs),
+      cameraIndexCidxNativeFlushes: integer_value(map_value(cidx_intent_flusher, :flushes)),
+      cameraIndexCidxNativeFlushesPerSecond:
+        sample_counter_rate(
+          integer_value(map_value(cidx_intent_flusher, :flushes)),
+          previous_sample,
+          :cameraIndexCidxNativeFlushes,
+          unix_ms
+        ),
+      cameraIndexCidxNativeRequests: integer_value(map_value(cidx_intent_flusher, :requests)),
+      cameraIndexCidxNativeRequestsPerSecond:
+        sample_counter_rate(
+          integer_value(map_value(cidx_intent_flusher, :requests)),
+          previous_sample,
+          :cameraIndexCidxNativeRequests,
+          unix_ms
+        ),
+      cameraIndexCidxNativeReceivedIntents:
+        integer_value(map_value(cidx_intent_flusher, :receivedIntents)),
+      cameraIndexCidxNativeReceivedIntentsPerSecond:
+        sample_counter_rate(
+          integer_value(map_value(cidx_intent_flusher, :receivedIntents)),
+          previous_sample,
+          :cameraIndexCidxNativeReceivedIntents,
+          unix_ms
+        ),
+      cameraIndexCidxNativeReplacedIntents:
+        integer_value(map_value(cidx_intent_flusher, :replacedIntents)),
+      cameraIndexCidxNativeReplacedIntentsPerSecond:
+        sample_counter_rate(
+          integer_value(map_value(cidx_intent_flusher, :replacedIntents)),
+          previous_sample,
+          :cameraIndexCidxNativeReplacedIntents,
+          unix_ms
+        ),
+      cameraIndexCidxNativeWrittenPatches:
+        integer_value(map_value(cidx_intent_flusher, :writtenPatches)),
+      cameraIndexCidxNativeWrittenPatchesPerSecond:
+        sample_counter_rate(
+          integer_value(map_value(cidx_intent_flusher, :writtenPatches)),
+          previous_sample,
+          :cameraIndexCidxNativeWrittenPatches,
+          unix_ms
+        ),
+      cameraIndexCidxNativeErrors: integer_value(map_value(cidx_intent_flusher, :errors)),
+      cameraIndexCidxNativeErrorsPerSecond:
+        sample_counter_rate(
+          integer_value(map_value(cidx_intent_flusher, :errors)),
+          previous_sample,
+          :cameraIndexCidxNativeErrors,
+          unix_ms
+        ),
+      cameraIndexCidxNativeAvgFlushMs: cidx_flusher_avg_flush_ms(cidx_intent_flusher),
+      cameraIndexCidxNativeLastFlushMs:
+        number_value(map_value(cidx_intent_flusher, :lastFlushMs)),
+      cameraIndexCidxNativeMaxFlushMs: number_value(map_value(cidx_intent_flusher, :maxFlushMs)),
+      cameraIndexCidxNativeLastBatchSize:
+        integer_value(map_value(cidx_intent_flusher, :lastBatchSize)),
+      cameraIndexCidxNativeMaxBatchSize:
+        integer_value(map_value(cidx_intent_flusher, :maxBatchSize)),
+      cameraIndexCidxNativeActiveFlushes:
+        integer_value(map_value(cidx_intent_flusher, :activeFlushes)),
+      cameraIndexCidxNativeMaxActiveFlushes:
+        integer_value(map_value(cidx_intent_flusher, :maxActiveFlushes)),
       cameraIndexCidxRewriteCount: index_format_op_count(camera_index_cidx, :rewrite),
       cameraIndexCidxRewriteOpsPerSecond:
         index_format_op_rate(
@@ -2292,6 +2388,28 @@ defmodule SesameDvr.SystemMetricsHistory do
         writeQueueTargetRequestsPerSecond: nil,
         writeQueueTargetTimeoutsPerSecond: nil,
         writeQueueTargetWaitMsPerSecond: nil,
+        cameraIndexCidxPatchBatchCount: nil,
+        cameraIndexCidxPatchBatchOpsPerSecond: nil,
+        cameraIndexCidxPatchBatchAvgMs: nil,
+        cameraIndexCidxNativeActiveFlushes: nil,
+        cameraIndexCidxNativeAvgFlushMs: nil,
+        cameraIndexCidxNativeErrors: nil,
+        cameraIndexCidxNativeErrorsPerSecond: nil,
+        cameraIndexCidxNativeFlushes: nil,
+        cameraIndexCidxNativeFlushesPerSecond: nil,
+        cameraIndexCidxNativeLastBatchSize: nil,
+        cameraIndexCidxNativeLastFlushMs: nil,
+        cameraIndexCidxNativeMaxActiveFlushes: nil,
+        cameraIndexCidxNativeMaxBatchSize: nil,
+        cameraIndexCidxNativeMaxFlushMs: nil,
+        cameraIndexCidxNativeReceivedIntents: nil,
+        cameraIndexCidxNativeReceivedIntentsPerSecond: nil,
+        cameraIndexCidxNativeReplacedIntents: nil,
+        cameraIndexCidxNativeReplacedIntentsPerSecond: nil,
+        cameraIndexCidxNativeRequests: nil,
+        cameraIndexCidxNativeRequestsPerSecond: nil,
+        cameraIndexCidxNativeWrittenPatches: nil,
+        cameraIndexCidxNativeWrittenPatchesPerSecond: nil,
         storageArchiveSegments: nil,
         storageArchiveWrittenBytes: nil,
         storageArchiveWriteBytesPerSecond: nil,
@@ -3094,6 +3212,15 @@ defmodule SesameDvr.SystemMetricsHistory do
     |> map_value(op)
     |> map_value(key)
     |> number_value()
+  end
+
+  defp cidx_flusher_avg_flush_ms(flusher) do
+    flushes = integer_value(map_value(flusher, :flushes))
+    total_ms = number_value(map_value(flusher, :flushMsTotal))
+
+    if is_integer(flushes) and flushes > 0 and is_number(total_ms) do
+      total_ms / flushes
+    end
   end
 
   defp percent(used, total) when is_number(used) and is_number(total) and total > 0 do

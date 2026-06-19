@@ -1336,7 +1336,8 @@
         ["workers", lifecycleMaterializerWorkersBrief(cameraMaterializer)],
         ["flush", lifecycleMaterializerFlushBrief(cameraMaterializer)],
         ["phases", lifecycleCameraMaterializerPhaseBrief(cameraMaterializer)],
-        ["cidx patch", lifecycleCidxPatchBrief(source.cameraIndexCidx || {})],
+        ["native flusher", retentionCidxIntentFlusherText(cameraMaterializer.cidxIntentFlusher || {})],
+        ["cidx batch", lifecycleCidxPatchBrief(source.cameraIndexCidx || {})],
         ["cidx read", lifecycleCidxReadBrief(source.cameraIndexCidx || {})]
       ]),
       cameraCache: lifecycleCard("camera-cache", "CameraIndexCache", "layout/index/volumeDelta", [
@@ -1888,9 +1889,9 @@
     if (stats.status) return stats.status;
     const phases = stats.patchPhases || {};
     return [
-      lifecycleOpBrief("patch", stats.patch),
+      lifecycleOpBrief("batch", stats.patch),
       lifecyclePhaseBrief("prepare", phases.prepare),
-      lifecyclePhaseBrief("pwrite", phases.pwrite)
+      lifecyclePhaseBrief("batch wall", phases.pwrite)
     ].filter(Boolean).join(" · ") || "-";
   }
 
@@ -1987,6 +1988,7 @@
 
   function retentionCidxIntentFlusherText(flusher) {
     if (!flusher || typeof flusher !== "object") return "-";
+    const avgFlushMs = cidxIntentFlusherAvgMs(flusher);
     return [
       flusher.running === false ? "not running" : "running",
       flusher.activeFlushes != null
@@ -1996,13 +1998,22 @@
       flusher.lastBatchSize != null
         ? `batch ${formatCount(flusher.lastBatchSize)} / ${formatCount(flusher.maxBatchSize)}`
         : null,
+      flusher.requests != null ? `requests ${formatCount(flusher.requests)}` : null,
       flusher.receivedIntents != null ? `received ${formatCount(flusher.receivedIntents)}` : null,
       flusher.replacedIntents != null ? `replaced ${formatCount(flusher.replacedIntents)}` : null,
       flusher.writtenPatches != null ? `written ${formatCount(flusher.writtenPatches)}` : null,
+      avgFlushMs != null ? `avg ${formatMs(avgFlushMs)}` : null,
       flusher.lastFlushMs != null ? `last ${formatMs(flusher.lastFlushMs)}` : null,
       flusher.maxFlushMs != null ? `max ${formatMs(flusher.maxFlushMs)}` : null,
       flusher.errors != null ? `${formatCount(flusher.errors)} errors` : null
     ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function cidxIntentFlusherAvgMs(flusher) {
+    const total = numberOrNull(flusher && flusher.flushMsTotal);
+    const count = numberOrNull(flusher && flusher.flushes);
+    if (total == null || count == null || count <= 0) return null;
+    return total / count;
   }
 
   function lifecycleCacheBrief(cache) {
@@ -2137,7 +2148,13 @@
       formatOpsRate(latest.hourIndexHidxNativeHeaderPatchOpsPerSecond ?? latest.hourIndexHidxHeaderPatchOpsPerSecond)
     );
     setText(els.historyHourIndexHidxRewriteCurrent, formatOpsRate(latest.hourIndexHidxRewriteOpsPerSecond));
-    setText(els.historyCameraIndexCidxPatchCurrent, formatOpsRate(latest.cameraIndexCidxPatchOpsPerSecond));
+    setText(
+      els.historyCameraIndexCidxPatchCurrent,
+      formatOpsRate(
+        latest.cameraIndexCidxNativeWrittenPatchesPerSecond ??
+          latest.cameraIndexCidxPatchOpsPerSecond
+      )
+    );
     setText(els.historyCameraIndexCidxRewriteCurrent, formatOpsRate(latest.cameraIndexCidxRewriteOpsPerSecond));
     setText(els.historyCameraIndexCidxLoadCurrent, formatOpsRate(latest.cameraIndexCidxLoadOpsPerSecond));
     setText(els.historyDiskIoActiveCurrent, formatCount(latest.diskIoActive));
@@ -4080,7 +4097,7 @@
 
     return [
       cameraIndexCidxOpText("rewrite", stats.rewrite),
-      cameraIndexCidxOpText("patch total", stats.patch),
+      cameraIndexCidxOpText("native batch wall", stats.patch),
       cameraIndexCidxPatchPhasesText(stats.patchPhases),
       cameraIndexCidxOpText("load", stats.load),
       stats.fallbackRewriteCount != null ? `fallback rewrites ${formatCount(stats.fallbackRewriteCount)}` : null,
@@ -4111,10 +4128,10 @@
       cameraIndexCidxPhaseText("read", phases.readHeader),
       cameraIndexCidxPhaseText("decode", phases.decodeTable),
       cameraIndexCidxPhaseText("encode", phases.encode),
-      cameraIndexCidxPhaseText("pwrite", phases.pwrite)
+      cameraIndexCidxPhaseText("native batch", phases.pwrite)
     ].filter(Boolean);
 
-    return parts.length ? `patch phases ${parts.join(" · ")}` : null;
+    return parts.length ? `batch phases ${parts.join(" · ")}` : null;
   }
 
   function cameraIndexCidxPhaseText(label, op) {
@@ -5576,10 +5593,29 @@
   function historyCameraIndexCidxSeries() {
     return [
       {
-        key: "cameraIndexCidxPatchOpsPerSecond",
-        avgKey: "cameraIndexCidxPatchAvgMs",
-        label: "patch total",
+        key: "cameraIndexCidxNativeWrittenPatchesPerSecond",
+        label: "written patches",
         color: "#2aa876",
+        format: formatOpsRate
+      },
+      {
+        key: "cameraIndexCidxNativeReceivedIntentsPerSecond",
+        label: "received intents",
+        color: "#b96500",
+        format: formatOpsRate
+      },
+      {
+        key: "cameraIndexCidxNativeReplacedIntentsPerSecond",
+        label: "coalesced intents",
+        color: "#a475ff",
+        format: formatOpsRate,
+        dash: [5, 4]
+      },
+      {
+        key: "cameraIndexCidxNativeFlushesPerSecond",
+        avgKey: "cameraIndexCidxNativeAvgFlushMs",
+        label: "native batches",
+        color: "#5b84ff",
         format: formatOpsRate
       },
       {
@@ -5602,6 +5638,13 @@
         color: "#d6534a",
         format: formatOpsRate,
         dash: [5, 4]
+      },
+      {
+        key: "cameraIndexCidxNativeErrorsPerSecond",
+        label: "native errors",
+        color: "#1f2937",
+        format: formatOpsRate,
+        dash: [2, 4]
       }
     ];
   }
