@@ -181,7 +181,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   defp maybe_enqueue_legacy_term_delete(_index_path, false), do: :ok
 
   defp maybe_enqueue_legacy_term_delete(index_path, true) when is_binary(index_path) do
-    case DeleteQueue.enqueue_file(index_path, :unknown) do
+    case DeleteQueue.enqueue_file(index_path, :unknown, bypass_queue_limits?: true) do
       :ok -> :ok
       {:error, _reason} -> :ok
       _other -> :ok

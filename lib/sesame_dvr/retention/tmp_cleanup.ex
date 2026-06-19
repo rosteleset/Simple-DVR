@@ -70,11 +70,13 @@ defmodule SesameDvr.Retention.TmpCleanup do
 
     tasks = Enum.reverse(tasks)
     enqueue_result = enqueue_delete_tasks(tasks, opts)
+    accepted_tasks = accepted_delete_tasks(tasks, enqueue_result)
 
     report = %{
       tmpRoot: root,
-      exportQueuedFiles: length(tasks),
-      exportQueuedBytes: sum_task_bytes(tasks),
+      exportQueuedFiles: length(accepted_tasks),
+      exportQueuedBytes: sum_task_bytes(accepted_tasks),
+      exportRejectedFiles: max(length(tasks) - length(accepted_tasks), 0),
       exportSkippedFresh: skipped_fresh,
       exportErrors: errors,
       exportListError: list_error,
@@ -214,6 +216,24 @@ defmodule SesameDvr.Retention.TmpCleanup do
     fun = Keyword.get(opts, :delete_queue_fun, &DeleteQueue.enqueue_many/1)
     fun.(tasks)
   end
+
+  defp accepted_delete_tasks(tasks, :ok), do: tasks
+
+  defp accepted_delete_tasks(tasks, {:limited, %{rejected: rejected}}) when is_list(rejected) do
+    rejected_keys =
+      rejected
+      |> Enum.map(&task_identity/1)
+      |> MapSet.new()
+
+    Enum.reject(tasks, &(task_identity(&1) in rejected_keys))
+  end
+
+  defp accepted_delete_tasks(_tasks, {:limited, _report}), do: []
+  defp accepted_delete_tasks(_tasks, {:error, _reason}), do: []
+  defp accepted_delete_tasks(_tasks, _other), do: []
+
+  defp task_identity(%{type: type, path: path}), do: {type, path}
+  defp task_identity(task), do: task
 
   defp max_entries(opts) do
     opts

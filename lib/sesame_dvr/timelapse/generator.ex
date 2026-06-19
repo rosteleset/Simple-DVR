@@ -2589,13 +2589,16 @@ defmodule SesameDvr.Timelapse.Generator do
   defp delete_timelapse_file(path, report, opts) do
     case Keyword.get(opts, :delete_mode, :sync) do
       :async ->
-        case DeleteQueue.enqueue_file(path, :unknown) do
+        case DeleteQueue.enqueue_many([%{type: :file, path: path, bytes: :unknown}]) do
           :ok ->
             mark_timelapse_slot_absent(path)
 
             report
             |> increment(:deleted_files, 1)
             |> increment(:file_rm_count, 1)
+
+          {:limited, _report} ->
+            increment(report, :file_rm_errors, 1)
 
           {:error, _reason} ->
             increment(report, :file_rm_errors, 1)
@@ -2621,12 +2624,15 @@ defmodule SesameDvr.Timelapse.Generator do
   defp delete_timelapse_dir(path, report, opts) do
     case Keyword.get(opts, :delete_mode, :sync) do
       :async ->
-        case DeleteQueue.enqueue_dir(path, :unknown) do
+        case DeleteQueue.enqueue_many([%{type: :dir, path: path, bytes: :unknown}]) do
           :ok ->
             report
             |> increment(:deleted_dirs, 1)
             |> increment(:deleted_bytes_unknown_dirs, 1)
             |> increment(:dir_rm_count, 1)
+
+          {:limited, _report} ->
+            report
 
           {:error, _reason} ->
             report

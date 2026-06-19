@@ -46,34 +46,44 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   def pid, do: Process.whereis(__MODULE__)
 
-  def enqueue_file(path, bytes \\ :unknown) when is_binary(path) do
-    enqueue(%{type: :file, path: path, bytes: bytes})
+  def enqueue_file(path, bytes \\ :unknown, opts \\ []) when is_binary(path) do
+    enqueue(%{type: :file, path: path, bytes: bytes}, opts)
   end
 
-  def enqueue_dir(path, bytes \\ :unknown) when is_binary(path) do
-    enqueue(%{type: :dir, path: path, bytes: bytes})
+  def enqueue_dir(path, bytes \\ :unknown, opts \\ []) when is_binary(path) do
+    enqueue(%{type: :dir, path: path, bytes: bytes}, opts)
   end
 
-  def enqueue_empty_dir(path, stop_path \\ nil) when is_binary(path) do
+  def enqueue_empty_dir(path, stop_path \\ nil, opts \\ []) when is_binary(path) do
     task =
       %{type: :empty_dir, path: path, bytes: 0}
       |> maybe_put_stop_path(stop_path)
 
-    enqueue(task)
+    enqueue(task, opts)
   end
 
-  def enqueue(%{path: path} = task) when is_binary(path) do
+  def enqueue(%{path: path} = task, opts \\ []) when is_binary(path) do
     case pid() do
       nil ->
         {:error, :not_running}
 
       pid ->
-        GenServer.cast(pid, {:enqueue, normalize_task(task)})
+        GenServer.cast(pid, {:enqueue, normalize_task(task), enqueue_opts(opts)})
         :ok
     end
   end
 
-  def enqueue_many(tasks, timeout \\ 60_000) when is_list(tasks) do
+  def enqueue_many(tasks, timeout_or_opts \\ 60_000)
+
+  def enqueue_many(tasks, opts) when is_list(tasks) and is_list(opts) do
+    enqueue_many(tasks, opts, 60_000)
+  end
+
+  def enqueue_many(tasks, timeout) when is_list(tasks) and is_integer(timeout) do
+    enqueue_many(tasks, [], timeout)
+  end
+
+  def enqueue_many(tasks, opts, timeout) when is_list(tasks) and is_list(opts) do
     tasks = Enum.filter(tasks, &valid_task?/1)
 
     case {tasks, pid()} do
@@ -84,13 +94,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
         {:error, :not_running}
 
       {tasks, pid} ->
-        GenServer.call(pid, {:enqueue_many, tasks}, timeout)
+        GenServer.call(pid, {:enqueue_many, tasks, enqueue_opts(opts)}, timeout)
     end
   catch
     :exit, reason -> {:error, reason}
   end
 
-  def enqueue_many_async(tasks) when is_list(tasks) do
+  def enqueue_many_async(tasks, opts \\ []) when is_list(tasks) do
     tasks = Enum.filter(tasks, &valid_task?/1)
 
     case {tasks, pid()} do
@@ -101,7 +111,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
         {:error, :not_running}
 
       {tasks, pid} ->
-        GenServer.cast(pid, {:enqueue_many, tasks})
+        GenServer.cast(pid, {:enqueue_many, tasks, enqueue_opts(opts)})
         :ok
     end
   end
@@ -341,15 +351,29 @@ defmodule SesameDvr.Retention.DeleteQueue do
     {:noreply, state |> prune_completed_cache() |> enqueue_task(task) |> schedule_drain()}
   end
 
+  def handle_cast({:enqueue, task, opts}, state) do
+    {:noreply, state |> prune_completed_cache() |> enqueue_task(task, opts) |> schedule_drain()}
+  end
+
   @impl true
   def handle_cast({:enqueue_many, tasks}, state) when is_list(tasks) do
     {state, _report} = enqueue_many_tasks(state, tasks)
     {:noreply, schedule_drain(state)}
   end
 
+  def handle_cast({:enqueue_many, tasks, opts}, state) when is_list(tasks) do
+    {state, _report} = enqueue_many_tasks(state, tasks, opts)
+    {:noreply, schedule_drain(state)}
+  end
+
   @impl true
   def handle_call({:enqueue_many, tasks}, _from, state) when is_list(tasks) do
     {state, report} = enqueue_many_tasks(state, tasks)
+    {:reply, enqueue_many_reply(report), state}
+  end
+
+  def handle_call({:enqueue_many, tasks, opts}, _from, state) when is_list(tasks) do
+    {state, report} = enqueue_many_tasks(state, tasks, opts)
     {:reply, enqueue_many_reply(report), state}
   end
 
@@ -406,14 +430,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
     {:reply, :ok, state}
   end
 
-  defp enqueue_many_tasks(state, tasks) when is_list(tasks) do
+  defp enqueue_many_tasks(state, tasks, opts \\ []) when is_list(tasks) do
     {state, report} =
       state
       |> prune_completed_cache()
       |> then(fn state ->
         Enum.reduce(tasks, {state, empty_enqueue_report()}, fn task, {state, report} ->
           task = normalize_task(task)
-          {state, result} = enqueue_task_result(state, task)
+          {state, result} = enqueue_task_result(state, task, opts)
           {state, put_enqueue_report_result(report, result, task)}
         end)
       end)
@@ -981,7 +1005,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
     state
   end
 
-  defp enqueue_task_result(state, task, opts \\ [])
+  defp enqueue_task_result(state, task, opts)
 
   defp enqueue_task_result(state, %{type: type, path: path} = task, opts)
        when type in [:file, :dir, :empty_dir, :indexed_dir] do
@@ -1000,7 +1024,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
         {tasks, metrics_delta} =
           case Map.get(state.tasks, key) do
             nil ->
-              if queued_type_limit_exhausted?(state, type) do
+              if enforce_queue_limits?(opts) and queued_type_limit_exhausted?(state, type) do
                 {:rejected, 0}
               else
                 {Map.put(state.tasks, key, task), new_task_metrics_delta(task)}
@@ -1065,6 +1089,16 @@ defmodule SesameDvr.Retention.DeleteQueue do
        do: count >= limit
 
   defp positive_limit_reached?(_limit, _count), do: false
+
+  defp enqueue_opts(opts) when is_list(opts) do
+    [
+      bypass_queue_limits?: Keyword.get(opts, :bypass_queue_limits?, false)
+    ]
+  end
+
+  defp enqueue_opts(_opts), do: []
+
+  defp enforce_queue_limits?(opts), do: not Keyword.get(opts, :bypass_queue_limits?, false)
 
   defp increment_rejected_task(state, :file), do: Map.update!(state, :rejected_files, &(&1 + 1))
   defp increment_rejected_task(state, :dir), do: Map.update!(state, :rejected_dirs, &(&1 + 1))

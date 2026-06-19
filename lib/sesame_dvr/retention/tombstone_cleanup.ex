@@ -31,18 +31,16 @@ defmodule SesameDvr.Retention.TombstoneCleanup do
         {:ok, %{deleted_filenames: filenames}} when is_list(filenames) ->
           hour_path = Path.dirname(index_path)
 
-          queued_payload_files =
+          payload_tasks =
             filenames
             |> Enum.filter(&safe_child_filename?/1)
-            |> Enum.count(fn filename ->
-              DeleteQueue.enqueue_file(Path.join(hour_path, filename), :unknown) == :ok
-            end)
+            |> Enum.map(fn filename -> file_delete_task(Path.join(hour_path, filename)) end)
 
-          queued_tombstone_files = enqueue_tombstone_file(index_path)
+          queued = enqueue_delete_tasks(payload_tasks ++ [file_delete_task(index_path)])
 
           report
           |> Map.update!(:hourTombstoneFiles, &(&1 + 1))
-          |> Map.update!(:queuedFiles, &(&1 + queued_payload_files + queued_tombstone_files))
+          |> Map.update!(:queuedFiles, &(&1 + queued.files))
 
         _other ->
           report
@@ -58,23 +56,19 @@ defmodule SesameDvr.Retention.TombstoneCleanup do
         {:ok, %{deleted_hours: hour_keys}} when is_list(hour_keys) ->
           camera_path = Path.dirname(index_path)
 
-          queued_dirs =
+          dir_tasks =
             hour_keys
             |> Enum.filter(&valid_hour_key?/1)
-            |> Enum.count(fn hour_key ->
-              DeleteQueue.enqueue_dir(
-                Path.join([camera_path | String.split(hour_key, "/")]),
-                :unknown
-              ) ==
-                :ok
+            |> Enum.map(fn hour_key ->
+              dir_delete_task(Path.join([camera_path | String.split(hour_key, "/")]))
             end)
 
-          queued_tombstone_files = enqueue_tombstone_file(index_path)
+          queued = enqueue_delete_tasks(dir_tasks ++ [file_delete_task(index_path)])
 
           report
           |> Map.update!(:cameraTombstoneFiles, &(&1 + 1))
-          |> Map.update!(:queuedDirs, &(&1 + queued_dirs))
-          |> Map.update!(:queuedFiles, &(&1 + queued_tombstone_files))
+          |> Map.update!(:queuedDirs, &(&1 + queued.dirs))
+          |> Map.update!(:queuedFiles, &(&1 + queued.files))
 
         _other ->
           report
@@ -82,9 +76,39 @@ defmodule SesameDvr.Retention.TombstoneCleanup do
     end)
   end
 
-  defp enqueue_tombstone_file(index_path) do
-    if DeleteQueue.enqueue_file(index_path, :unknown) == :ok, do: 1, else: 0
+  defp enqueue_delete_tasks([]), do: %{files: 0, dirs: 0}
+
+  defp enqueue_delete_tasks(tasks) do
+    case DeleteQueue.enqueue_many(tasks) do
+      :ok ->
+        accepted_task_counts(tasks)
+
+      {:limited, report} ->
+        %{
+          files: Map.get(report, :acceptedFiles, 0),
+          dirs: Map.get(report, :acceptedDirs, 0)
+        }
+
+      {:error, _reason} ->
+        %{files: 0, dirs: 0}
+    end
   end
+
+  defp accepted_task_counts(tasks) do
+    Enum.reduce(tasks, %{files: 0, dirs: 0}, fn
+      %{type: :file}, acc ->
+        Map.update!(acc, :files, &(&1 + 1))
+
+      %{type: type}, acc when type in [:dir, :empty_dir, :indexed_dir] ->
+        Map.update!(acc, :dirs, &(&1 + 1))
+
+      _task, acc ->
+        acc
+    end)
+  end
+
+  defp file_delete_task(path), do: %{type: :file, path: path, bytes: :unknown}
+  defp dir_delete_task(path), do: %{type: :dir, path: path, bytes: :unknown}
 
   defp hour_tombstone_index_paths(%Volume{} = volume) do
     volume

@@ -1869,7 +1869,7 @@ defmodule SesameDvr.Web.ArchiveController do
 
           Task.start(fn ->
             Process.sleep(@mp4_export_cleanup_delay_ms)
-            _ = DeleteQueue.enqueue_file(tmp_file, stats.size)
+            _ = DeleteQueue.enqueue_file(tmp_file, stats.size, bypass_queue_limits?: true)
           end)
 
           conn

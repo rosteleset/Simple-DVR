@@ -685,7 +685,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   defp enqueue_live_buffer_ring_deletes(entries) do
     tasks = Enum.map(entries, &live_buffer_delete_queue_task/1)
 
-    case DeleteQueue.enqueue_many_async(tasks) do
+    case DeleteQueue.enqueue_many_async(tasks, bypass_queue_limits?: true) do
       :ok ->
         Enum.reduce(entries, new_live_buffer_ring_prune_result(), fn entry, result ->
           Map.update!(result, :deleted_segment_paths, &MapSet.put(&1, entry.segment_path))
