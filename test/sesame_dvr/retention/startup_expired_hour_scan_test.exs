@@ -10,6 +10,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScanTest do
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Retention.StartupExpiredHourScan
+  alias SesameDvr.Storage.CameraIndex
 
   setup do
     _ = DeleteQueue.flush()
@@ -154,11 +155,114 @@ defmodule SesameDvr.Retention.StartupExpiredHourScanTest do
     assert File.dir?(retained)
   end
 
+  test "uses camera index bytes for startup expired hour dir delete tasks", %{root: root} do
+    volume = %Volume{id: "archive-indexed-startup", root: Path.join(root, "volume-indexed")}
+
+    camera = %Camera{
+      name: "cam-startup-indexed-bytes",
+      source: "rtsp://example.invalid",
+      retention_days: "3h"
+    }
+
+    config = %Config{
+      dvr_root: root,
+      cameras: [camera],
+      storage: %Storage{mode: "multi_volume", volumes: [volume]}
+    }
+
+    hour_key = "2026/04/27/07"
+    old_hour = make_hour_dir(volume, camera.name, "2026", "04", "27", "07")
+
+    assert {:ok, _index} =
+             CameraIndex.save(
+               volume,
+               camera.name,
+               camera_index(volume, camera.name, [hour_key], bytes: 12_345),
+               camera_index_cidx_retention_hours: 24
+             )
+
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+
+    assert %{queuedDirs: 1} =
+             StartupExpiredHourScan.enqueue_expired_hour_deletes(config, now_ms,
+               retention_days_limit: nil
+             )
+
+    before_stats = DeleteQueue.stats()
+    assert :ok = DeleteQueue.flush()
+    after_stats = DeleteQueue.stats()
+
+    refute File.exists?(old_hour)
+    assert after_stats.deletedBytes - before_stats.deletedBytes == 12_345
+    assert after_stats.deletedBytesUnknownDirs - before_stats.deletedBytesUnknownDirs == 0
+  end
+
   defp make_hour_dir(%Volume{} = volume, camera_name, year, month, day, hour) do
     path = Path.join([volume.root, "segments", camera_name, year, month, day, hour])
     File.mkdir_p!(path)
     File.write!(Path.join(path, "segment.fmp4"), "data")
     path
+  end
+
+  defp camera_index(%Volume{id: volume_id}, camera, hour_keys, opts) do
+    hours =
+      Map.new(hour_keys, fn hour_key ->
+        from_unix = hour_start_unix(hour_key)
+        duration = Keyword.get(opts, :duration, 8)
+        bytes = Keyword.get(opts, :bytes, 1_000)
+        from_ms = from_unix * 1_000
+        to_ms = from_ms + duration * 1_000
+
+        placement = %{
+          hour_key: hour_key,
+          hour_path: Path.join(["segments", camera | String.split(hour_key, "/")]),
+          index_file: ".hour_index.#{volume_id}.term",
+          from_unix_ms: from_ms,
+          to_unix_ms: to_ms,
+          segment_count: 1,
+          bytes: bytes,
+          latest_segment_unix_ms: to_ms,
+          generation: 1,
+          status: :online,
+          retention_pending: false,
+          summary: %{
+            count: 1,
+            from_unix_ms: from_ms,
+            to_unix_ms: to_ms,
+            ranges: [%{from: from_unix, duration: duration}],
+            bytes: bytes
+          }
+        }
+
+        {hour_key, [placement]}
+      end)
+
+    %{
+      version: 1,
+      volume_id: volume_id,
+      writer_id: volume_id,
+      camera: camera,
+      updated_at_unix: System.system_time(:second),
+      hour_count: map_size(hours),
+      segment_count: map_size(hours),
+      bytes: Keyword.get(opts, :bytes, 1_000) * map_size(hours),
+      hours: hours
+    }
+  end
+
+  defp hour_start_unix(hour_key) do
+    [year, month, day, hour] = String.split(hour_key, "/")
+
+    {:ok, date} =
+      Date.new(
+        String.to_integer(year),
+        String.to_integer(month),
+        String.to_integer(day)
+      )
+
+    {:ok, time} = Time.new(String.to_integer(hour), 0, 0)
+    {:ok, datetime} = DateTime.new(date, time, "Etc/UTC")
+    DateTime.to_unix(datetime)
   end
 
   defp with_license_features(features) when is_list(features) do

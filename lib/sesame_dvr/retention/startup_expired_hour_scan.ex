@@ -12,6 +12,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
   alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.RawFileIO
 
   @day_ms 24 * 60 * 60 * 1_000
@@ -78,6 +79,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
                 volume,
                 camera_name,
                 cutoff,
+                cutoff_ms,
                 batch_size,
                 event_archive_policy
               )
@@ -112,13 +114,21 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
          %Volume{} = volume,
          camera_name,
          cutoff,
+         cutoff_ms,
          batch_size,
          event_archive_policy
        ) do
     camera_path = Path.join(ArchiveStorage.segments_root(volume), camera_name)
 
     {tasks, protected_count} =
-      expired_hour_delete_tasks(volume, camera_path, cutoff, event_archive_policy)
+      expired_hour_delete_tasks(
+        volume,
+        camera_name,
+        camera_path,
+        cutoff,
+        cutoff_ms,
+        event_archive_policy
+      )
 
     report
     |> Map.update!(:cameraVolumes, &(&1 + 1))
@@ -132,6 +142,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
          _volume,
          _camera_name,
          _cutoff,
+         _cutoff_ms,
          _batch_size,
          _event_archive_policy
        ),
@@ -165,18 +176,43 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
     end)
   end
 
-  defp expired_hour_delete_tasks(%Volume{} = volume, camera_path, cutoff, event_archive_policy) do
+  defp expired_hour_delete_tasks(
+         %Volume{} = volume,
+         camera_name,
+         camera_path,
+         cutoff,
+         cutoff_ms,
+         event_archive_policy
+       ) do
     if dir?(camera_path) do
+      catalog_hour_bytes = catalog_hour_bytes(volume, camera_name, cutoff_ms)
+
       camera_path
       |> safe_ls()
-      |> Enum.map(&expired_year_hour_tasks(volume, camera_path, &1, cutoff, event_archive_policy))
+      |> Enum.map(
+        &expired_year_hour_tasks(
+          volume,
+          camera_path,
+          &1,
+          cutoff,
+          event_archive_policy,
+          catalog_hour_bytes
+        )
+      )
       |> merge_task_accumulators()
     else
       {[], 0}
     end
   end
 
-  defp expired_year_hour_tasks(volume, camera_path, year_name, cutoff, event_archive_policy) do
+  defp expired_year_hour_tasks(
+         volume,
+         camera_path,
+         year_name,
+         cutoff,
+         event_archive_policy,
+         catalog_hour_bytes
+       ) do
     with {:ok, year} <- parse_fixed_int(year_name, 4),
          true <- year <= cutoff.year,
          year_path = Path.join(camera_path, year_name),
@@ -191,7 +227,8 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
           year,
           &1,
           cutoff,
-          event_archive_policy
+          event_archive_policy,
+          catalog_hour_bytes
         )
       )
       |> merge_task_accumulators()
@@ -207,7 +244,8 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
          year,
          month_name,
          cutoff,
-         event_archive_policy
+         event_archive_policy,
+         catalog_hour_bytes
        ) do
     with {:ok, month} <- parse_fixed_int(month_name, 2),
          true <- month >= 1 and month <= 12,
@@ -226,7 +264,8 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
           month,
           &1,
           cutoff,
-          event_archive_policy
+          event_archive_policy,
+          catalog_hour_bytes
         )
       )
       |> merge_task_accumulators()
@@ -244,7 +283,8 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
          month,
          day_name,
          cutoff,
-         event_archive_policy
+         event_archive_policy,
+         catalog_hour_bytes
        ) do
     with {:ok, day} <- parse_fixed_int(day_name, 2),
          {:ok, _date} <- Date.new(year, month, day),
@@ -265,7 +305,8 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
           day,
           &1,
           cutoff,
-          event_archive_policy
+          event_archive_policy,
+          catalog_hour_bytes
         )
       )
       |> merge_task_accumulators()
@@ -285,7 +326,8 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
          day,
          hour_name,
          cutoff,
-         event_archive_policy
+         event_archive_policy,
+         catalog_hour_bytes
        ) do
     with {:ok, hour} <- parse_fixed_int(hour_name, 2),
          true <- hour >= 0 and hour <= 23,
@@ -301,7 +343,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
            %{
              type: :dir,
              path: hour_path,
-             bytes: :unknown,
+             bytes: Map.get(catalog_hour_bytes, hour_key, :unknown),
              metric: :hour_dir,
              source: :startup_expired_hour_scan,
              io_volume_key: volume_key(volume),
@@ -561,6 +603,41 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
         end
     end
   end
+
+  defp catalog_hour_bytes(%Volume{} = volume, camera_name, cutoff_ms)
+       when is_binary(camera_name) do
+    case CameraIndex.retention_candidate_hours(volume, camera_name, cutoff_ms,
+           load_writer_only: true,
+           validate_loaded_placements: false
+         ) do
+      {:ok, hours} when is_map(hours) ->
+        Map.new(hours, fn {hour_key, placements} ->
+          {hour_key, placements_bytes(placements)}
+        end)
+        |> Enum.reject(fn {_hour_key, bytes} -> bytes == :unknown end)
+        |> Map.new()
+
+      _other ->
+        %{}
+    end
+  rescue
+    _error -> %{}
+  catch
+    :exit, _reason -> %{}
+  end
+
+  defp placements_bytes(placements) do
+    placements
+    |> List.wrap()
+    |> Enum.find_value(:unknown, &placement_bytes/1)
+  end
+
+  defp placement_bytes(%{bytes: bytes}) when is_integer(bytes) and bytes > 0, do: bytes
+
+  defp placement_bytes(%{summary: %{bytes: bytes}}) when is_integer(bytes) and bytes > 0,
+    do: bytes
+
+  defp placement_bytes(_placement), do: nil
 
   defp truthy?(value) when value in [true, 1, "1", "true", "TRUE", "yes", "YES"], do: true
   defp truthy?(_value), do: false
