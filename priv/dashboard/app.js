@@ -2284,7 +2284,8 @@
     drawTimeChart(els.historyIngestDirectChart, samples, {
       unit: "ms/s avg",
       series: historyIngestDirectSeries(),
-      tooltipSeries: historyIngestDirectTooltipSeries()
+      tooltipSeries: historyIngestDirectTooltipSeries(),
+      tooltipSort: "desc"
     });
     drawTimeChart(els.storagePressureHistoryChart, samples, {
       unit: "TB / %",
@@ -5191,14 +5192,16 @@
         label: "archive streams",
         color: "#e06b2f",
         format: formatCount,
-        marker: false
+        marker: false,
+        tooltipSortValue: false
       },
       {
         key: "ingestArchiveFmp4LiveBufferStreams",
         label: "live streams",
         color: "#00a0b0",
         format: formatCount,
-        marker: false
+        marker: false,
+        tooltipSortValue: false
       },
       {
         key: "ingestArchiveFmp4DirectMuxTotalMsPerSecond",
@@ -6415,7 +6418,8 @@
       minTime,
       maxTime,
       yMax,
-      options.unit
+      options.unit,
+      options
     );
     commitChartBitmap(canvas, renderCanvas);
   }
@@ -6765,7 +6769,22 @@
     return pad.top + height - clamp(value / yMax, 0, 1) * height;
   }
 
-  function drawChartHover(ctx, canvas, rows, series, pad, width, height, cssWidth, cssHeight, minTime, maxTime, yMax, unit) {
+  function drawChartHover(
+    ctx,
+    canvas,
+    rows,
+    series,
+    pad,
+    width,
+    height,
+    cssWidth,
+    cssHeight,
+    minTime,
+    maxTime,
+    yMax,
+    unit,
+    options = {}
+  ) {
     const hover = canvas._chartHover;
     if (!hover || rows.length === 0) return;
 
@@ -6776,7 +6795,7 @@
 
     const span = Math.max(maxTime - minTime, 1);
     const rowX = pad.left + ((row.unixMs - minTime) / span) * width;
-    const entries = chartTooltipEntries(row, series, unit);
+    const entries = chartTooltipEntries(row, series, unit, options);
 
     ctx.save();
     ctx.strokeStyle = "rgba(31, 37, 41, 0.42)";
@@ -6819,18 +6838,34 @@
     return nearest;
   }
 
-  function chartTooltipEntries(row, series, unit) {
-    return series
+  function chartTooltipEntries(row, series, unit, options = {}) {
+    const entries = series
       .map((item) => {
         const raw = chartRawValue(row, item);
         if (!Number.isFinite(raw)) return null;
         return {
           item,
           label: item.label || item.key,
-          value: formatChartTooltipValue(raw, item, unit)
+          value: formatChartTooltipValue(raw, item, unit),
+          sortValue: chartTooltipSortValue(row, item, raw)
         };
       })
       .filter(Boolean);
+
+    if (options.tooltipSort === "desc") {
+      return entries.sort((left, right) => right.sortValue - left.sortValue);
+    }
+
+    return entries;
+  }
+
+  function chartTooltipSortValue(row, item, raw) {
+    if (item.tooltipSortValue === false) return Number.NEGATIVE_INFINITY;
+    if (typeof item.tooltipSortValue === "function") {
+      const value = item.tooltipSortValue(row, raw);
+      return Number.isFinite(Number(value)) ? Number(value) : Number.NEGATIVE_INFINITY;
+    }
+    return Math.abs(Number(raw));
   }
 
   function drawChartTooltip(ctx, cssWidth, cssHeight, anchorX, anchorY, row, entries) {
