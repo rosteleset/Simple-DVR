@@ -1223,7 +1223,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp remove_task_indexes(state, _key), do: state
 
   defp drop_child_file_tasks(state, dir_path, opts) when is_binary(dir_path) do
-    dir_path = if Keyword.get(opts, :expanded?, false), do: dir_path, else: Path.expand(dir_path)
+    dir_path = if Keyword.get(opts, :expanded?, false), do: dir_path, else: expanded_path(dir_path)
     keys = Map.get(state.file_keys_by_parent_dir, dir_path, MapSet.new())
 
     Enum.reduce(keys, state, fn key, state ->
@@ -1256,7 +1256,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp file_covering_dirs(path, opts) when is_binary(path) do
-    path = if Keyword.get(opts, :expanded?, false), do: path, else: Path.expand(path)
+    path = if Keyword.get(opts, :expanded?, false), do: path, else: expanded_path(path)
     parent = Path.dirname(path)
 
     [parent | preview_parent_dirs(parent)]
@@ -1713,7 +1713,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
-  defp task_key(type, path), do: {type, Path.expand(path)}
+  defp task_key(type, path), do: {type, expanded_path(path)}
 
   defp after_worker_action(state, :dispatch), do: dispatch_workers(state)
 
@@ -2357,7 +2357,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp volume_key(%{path: path}, %{volume_roots: volume_roots}) do
-    expanded_path = Path.expand(path)
+    expanded_path = expanded_path(path)
 
     Enum.find_value(volume_roots, {:path, Path.dirname(expanded_path)}, fn {id, root} ->
       if path_under_root?(expanded_path, root), do: {:volume, id}, else: nil
@@ -2411,11 +2411,11 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp rm_files_without_listing(tasks) when is_list(tasks) do
     cond do
-      Enum.any?(tasks, &unsafe_rm_rf_path?(Path.expand(&1.path))) ->
+      Enum.any?(tasks, &unsafe_rm_rf_path?(expanded_path(&1.path))) ->
         {:error, :unsafe_path}
 
       true ->
-        paths = Enum.map(tasks, &Path.expand(&1.path))
+        paths = Enum.map(tasks, &expanded_path(&1.path))
 
         case RawFileIO.rm_batch(paths, false, delete_io_opts(:delete_file, tasks)) do
           :ok ->
@@ -2435,11 +2435,11 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp rm_dirs_without_listing(tasks) when is_list(tasks) do
     cond do
-      Enum.any?(tasks, &unsafe_rm_rf_path?(Path.expand(&1.path))) ->
+      Enum.any?(tasks, &unsafe_rm_rf_path?(expanded_path(&1.path))) ->
         {:error, :unsafe_path}
 
       true ->
-        paths = Enum.map(tasks, &Path.expand(&1.path))
+        paths = Enum.map(tasks, &expanded_path(&1.path))
 
         case RawFileIO.rm_batch(paths, true, delete_io_opts(:delete_dir, tasks)) do
           :ok ->
@@ -2733,7 +2733,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp task_io_volume_key([task | _tasks]), do: task_io_volume_key(task)
   defp task_io_volume_key(%{io_volume_key: volume_key}), do: volume_key
-  defp task_io_volume_key(%{path: path}) when is_binary(path), do: {:path, Path.expand(path)}
+  defp task_io_volume_key(%{path: path}) when is_binary(path), do: {:path, expanded_path(path)}
   defp task_io_volume_key(_task), do: :unknown
 
   defp delete_io_opts(lane, task) do
@@ -2790,7 +2790,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp prune_empty_dir_parents(%{path: path, stop_path: stop_path} = task)
        when is_binary(path) and is_binary(stop_path) do
-    parent_cleanup_paths(Path.dirname(Path.expand(path)), Path.expand(stop_path))
+    parent_cleanup_paths(Path.dirname(expanded_path(path)), expanded_path(stop_path))
     |> prune_empty_parent_paths(task)
   end
 
@@ -2825,7 +2825,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp hour_parent_cleanup_paths(path, hour_key) do
     hour_parts = String.split(hour_key, "/", trim: true)
-    expanded = Path.expand(path)
+    expanded = expanded_path(path)
     parts = Path.split(expanded)
 
     cond do
@@ -2849,12 +2849,12 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp parent_cleanup_paths(path, stop_dir) do
-    expanded_stop = Path.expand(stop_dir)
+    expanded_stop = expanded_path(stop_dir)
 
     path
     |> Stream.iterate(&Path.dirname/1)
     |> Enum.take_while(fn parent_path ->
-      expanded = Path.expand(parent_path)
+      expanded = expanded_path(parent_path)
       expanded != expanded_stop and String.starts_with?(expanded, expanded_stop <> "/")
     end)
   end
@@ -2900,6 +2900,25 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp unsafe_rm_rf_path?("/"), do: true
   defp unsafe_rm_rf_path?(path) when path in ["", ".", ".."], do: true
   defp unsafe_rm_rf_path?(_path), do: false
+
+  defp expanded_path(path) when is_binary(path) do
+    # DeleteQueue receives normal archive paths already rooted under /dvr/...
+    # Avoid Path.expand/1 for that hot path: it spends most of its reductions in
+    # Path.expand_dot/2. Dirty/relative paths still go through the standard
+    # normalizer before they can be used as queue keys or rm targets.
+    if absolute_clean_path?(path), do: path, else: Path.expand(path)
+  end
+
+  defp absolute_clean_path?("/"), do: true
+
+  defp absolute_clean_path?(path) do
+    String.starts_with?(path, "/") and
+      not String.contains?(path, "//") and
+      not String.contains?(path, "/./") and
+      not String.contains?(path, "/../") and
+      not String.ends_with?(path, "/.") and
+      not String.ends_with?(path, "/..")
+  end
 
   defp apply_successful_delete(state, task, counters, opts \\ []) do
     trace_delete_queue_deleted(task, counters)
@@ -3067,10 +3086,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp missing_hour_dir_index_change(%{path: path}, %{volume_roots: volume_roots})
        when is_binary(path) do
-    expanded = Path.expand(path)
+    expanded = expanded_path(path)
 
     Enum.find_value(volume_roots, :ignore, fn {volume_id, root} ->
-      expanded_root = Path.expand(root)
+      expanded_root = expanded_path(root)
       segments_root = Path.join(expanded_root, "segments")
 
       if path_under_root?(expanded, segments_root) do
@@ -3336,7 +3355,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp maybe_put_stop_path(task, _stop_path), do: task
 
   defp normalize_stop_path(%{stop_path: stop_path} = task) when is_binary(stop_path),
-    do: Map.put(task, :stop_path, Path.expand(stop_path))
+    do: Map.put(task, :stop_path, expanded_path(stop_path))
 
   defp normalize_stop_path(task), do: task
 
@@ -3433,7 +3452,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
     Store.get()
     |> Config.storage_volumes()
     |> Enum.filter(&valid_volume_root?/1)
-    |> Enum.map(&{&1.id, Path.expand(&1.root)})
+    |> Enum.map(&{&1.id, expanded_path(&1.root)})
     |> Enum.uniq_by(fn {id, _root} -> id end)
     |> Enum.sort_by(fn {_id, root} -> -String.length(root) end)
   rescue
