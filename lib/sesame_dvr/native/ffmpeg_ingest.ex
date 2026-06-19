@@ -58,6 +58,17 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> %{status: "unavailable"}
   end
 
+  def native_hour_index_stats do
+    case nif_native_hour_index_stats() do
+      %{} = stats -> stats
+      other -> %{status: "unavailable", reason: inspect(other)}
+    end
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
   def configure_native_io_gateway(config) when is_map(config) do
     case nif_native_io_gateway_configure(
            int_value(config, :native_io_gateway_global_max_active_writes, 256),
@@ -1155,6 +1166,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp nif_native_io_gateway_release(_permit), do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_native_io_gateway_stats, do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_native_hour_index_stats, do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_native_io_gateway_configure(
          _global_max_active,

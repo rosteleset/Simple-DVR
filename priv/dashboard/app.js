@@ -1863,8 +1863,11 @@
   function lifecycleHidxWriteBrief(stats) {
     if (!stats) return "-";
     if (stats.status) return stats.status;
+    const native = stats.native || {};
     return [
+      lifecycleOpBrief("native", native.commit),
       lifecycleOpBrief("append", stats.appendCommit || stats.append),
+      lifecycleOpBrief("native header", native.headerPatch),
       lifecycleOpBrief("header", stats.headerPatch),
       lifecycleOpBrief("rewrite", stats.rewrite)
     ].filter(Boolean).join(" · ") || "-";
@@ -2103,9 +2106,16 @@
     setText(els.historyDiskIoIndexAvgCurrent, formatMs(historyDiskIoIndexAvgRunMs(latest)));
     setText(
       els.historyHourIndexHidxAppendCurrent,
-      formatOpsRate(latest.hourIndexHidxAppendCommitOpsPerSecond ?? latest.hourIndexHidxAppendOpsPerSecond)
+      formatOpsRate(
+        latest.hourIndexHidxNativeCommitOpsPerSecond ??
+          latest.hourIndexHidxAppendCommitOpsPerSecond ??
+          latest.hourIndexHidxAppendOpsPerSecond
+      )
     );
-    setText(els.historyHourIndexHidxPatchCurrent, formatOpsRate(latest.hourIndexHidxHeaderPatchOpsPerSecond));
+    setText(
+      els.historyHourIndexHidxPatchCurrent,
+      formatOpsRate(latest.hourIndexHidxNativeHeaderPatchOpsPerSecond ?? latest.hourIndexHidxHeaderPatchOpsPerSecond)
+    );
     setText(els.historyHourIndexHidxRewriteCurrent, formatOpsRate(latest.hourIndexHidxRewriteOpsPerSecond));
     setText(els.historyCameraIndexCidxPatchCurrent, formatOpsRate(latest.cameraIndexCidxPatchOpsPerSecond));
     setText(els.historyCameraIndexCidxRewriteCurrent, formatOpsRate(latest.cameraIndexCidxRewriteOpsPerSecond));
@@ -2388,6 +2398,7 @@
         ["Flush timing", writeQueueCatalogFlushText(writeQueue.catalogQueue)],
         ["Flush write", writeQueueCatalogLockText(writeQueue.catalogQueue)],
         ["Materializer handoff", writeQueueCatalogHandoffTotalsText(writeQueue.catalogQueue)],
+        ["Native hidx write", hourIndexHidxNativeText(hourIndexHidx && hourIndexHidx.native)],
         ["HourIndex live cache", writeQueueHourIndexLiveCacheText(writeQueue.catalogQueue)],
         ["Failures", writeQueueFailuresText(writeQueue)]
       ],
@@ -4017,6 +4028,7 @@
     if (stats.status) return stats.status;
 
     return [
+      hourIndexHidxNativeText(stats.native),
       cameraIndexCidxOpText("append commit", stats.appendCommit),
       cameraIndexCidxOpText("append", stats.append),
       cameraIndexCidxOpText("header patch", stats.headerPatch),
@@ -4026,6 +4038,19 @@
       stats.fallbackRewriteCount != null ? `fallback rewrites ${formatCount(stats.fallbackRewriteCount)}` : null,
       stats.corruptTailRecoveries != null ? `corrupt tail recoveries ${formatCount(stats.corruptTailRecoveries)}` : null
     ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function hourIndexHidxNativeText(native) {
+    if (!native || native.status) return null;
+
+    return [
+      cameraIndexCidxOpText("native commit", native.commit),
+      cameraIndexCidxOpText("native create", native.create),
+      cameraIndexCidxOpText("native append record", native.appendRecord),
+      cameraIndexCidxOpText("native header patch", native.headerPatch),
+      native.failures != null ? `native failures ${formatCount(native.failures)}` : null,
+      native.fallbacks != null ? `native fallbacks ${formatCount(native.fallbacks)}` : null
+    ].filter(Boolean).join(" · ") || null;
   }
 
   function cameraIndexCidxText(stats) {
@@ -5473,6 +5498,22 @@
         format: formatOpsRate
       },
       {
+        key: "hourIndexHidxNativeCommitOpsPerSecond",
+        avgKey: "hourIndexHidxNativeCommitAvgMs",
+        label: "native commit",
+        color: "#2aa876",
+        format: formatOpsRate,
+        dash: [2, 3]
+      },
+      {
+        key: "hourIndexHidxNativeCreateOpsPerSecond",
+        avgKey: "hourIndexHidxNativeCreateAvgMs",
+        label: "native create",
+        color: "#1f9d7a",
+        format: formatOpsRate,
+        dash: [4, 2]
+      },
+      {
         key: "hourIndexHidxAppendOpsPerSecond",
         avgKey: "hourIndexHidxAppendAvgMs",
         label: "append",
@@ -5485,6 +5526,14 @@
         label: "header patch",
         color: "#2aa876",
         format: formatOpsRate
+      },
+      {
+        key: "hourIndexHidxNativeHeaderPatchOpsPerSecond",
+        avgKey: "hourIndexHidxNativeHeaderPatchAvgMs",
+        label: "native header patch",
+        color: "#38a169",
+        format: formatOpsRate,
+        dash: [6, 3]
       },
       {
         key: "hourIndexHidxRewriteOpsPerSecond",

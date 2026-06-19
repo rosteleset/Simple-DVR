@@ -119,6 +119,22 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "hourIndexHidxHeaderPatchAvgMs",
                  "hourIndexHidxHeaderPatchCount",
                  "hourIndexHidxHeaderPatchOpsPerSecond",
+                 "hourIndexHidxNativeAppendRecordAvgMs",
+                 "hourIndexHidxNativeAppendRecordCount",
+                 "hourIndexHidxNativeAppendRecordOpsPerSecond",
+                 "hourIndexHidxNativeCommitAvgMs",
+                 "hourIndexHidxNativeCommitCount",
+                 "hourIndexHidxNativeCommitOpsPerSecond",
+                 "hourIndexHidxNativeCreateAvgMs",
+                 "hourIndexHidxNativeCreateCount",
+                 "hourIndexHidxNativeCreateOpsPerSecond",
+                 "hourIndexHidxNativeFailures",
+                 "hourIndexHidxNativeFailuresPerSecond",
+                 "hourIndexHidxNativeFallbacks",
+                 "hourIndexHidxNativeFallbacksPerSecond",
+                 "hourIndexHidxNativeHeaderPatchAvgMs",
+                 "hourIndexHidxNativeHeaderPatchCount",
+                 "hourIndexHidxNativeHeaderPatchOpsPerSecond",
                  "hourIndexHidxRewriteAvgMs",
                  "hourIndexHidxRewriteCount",
                  "hourIndexHidxRewriteOpsPerSecond",
@@ -411,6 +427,7 @@ defmodule SesameDvr.SystemMetricsHistory do
     disk_flow = map_value(snapshot, :diskFlow)
     disk_io = map_value(snapshot, :diskIoScheduler)
     hour_index_hidx = map_value(snapshot, :hourIndexHidx)
+    native_hour_index_hidx = map_value(hour_index_hidx, :native)
     camera_index_cidx = map_value(snapshot, :cameraIndexCidx)
     write_queue = map_value(snapshot, :writeQueue)
     write_target_broker = map_value(write_queue, :targetBroker)
@@ -1241,6 +1258,68 @@ defmodule SesameDvr.SystemMetricsHistory do
           integer_value(map_value(hour_index_hidx, :fallbackRewriteCount)),
           previous_sample,
           :hourIndexHidxFallbackRewriteCount,
+          unix_ms
+        ),
+      hourIndexHidxNativeCommitCount: index_format_op_count(native_hour_index_hidx, :commit),
+      hourIndexHidxNativeCommitOpsPerSecond:
+        index_format_op_rate(
+          native_hour_index_hidx,
+          :commit,
+          previous_sample,
+          :hourIndexHidxNativeCommitCount,
+          unix_ms
+        ),
+      hourIndexHidxNativeCommitAvgMs:
+        index_format_op_number(native_hour_index_hidx, :commit, :avgMs),
+      hourIndexHidxNativeCreateCount: index_format_op_count(native_hour_index_hidx, :create),
+      hourIndexHidxNativeCreateOpsPerSecond:
+        index_format_op_rate(
+          native_hour_index_hidx,
+          :create,
+          previous_sample,
+          :hourIndexHidxNativeCreateCount,
+          unix_ms
+        ),
+      hourIndexHidxNativeCreateAvgMs:
+        index_format_op_number(native_hour_index_hidx, :create, :avgMs),
+      hourIndexHidxNativeAppendRecordCount:
+        index_format_op_count(native_hour_index_hidx, :appendRecord),
+      hourIndexHidxNativeAppendRecordOpsPerSecond:
+        index_format_op_rate(
+          native_hour_index_hidx,
+          :appendRecord,
+          previous_sample,
+          :hourIndexHidxNativeAppendRecordCount,
+          unix_ms
+        ),
+      hourIndexHidxNativeAppendRecordAvgMs:
+        index_format_op_number(native_hour_index_hidx, :appendRecord, :avgMs),
+      hourIndexHidxNativeHeaderPatchCount:
+        index_format_op_count(native_hour_index_hidx, :headerPatch),
+      hourIndexHidxNativeHeaderPatchOpsPerSecond:
+        index_format_op_rate(
+          native_hour_index_hidx,
+          :headerPatch,
+          previous_sample,
+          :hourIndexHidxNativeHeaderPatchCount,
+          unix_ms
+        ),
+      hourIndexHidxNativeHeaderPatchAvgMs:
+        index_format_op_number(native_hour_index_hidx, :headerPatch, :avgMs),
+      hourIndexHidxNativeFailures: integer_value(map_value(native_hour_index_hidx, :failures)),
+      hourIndexHidxNativeFailuresPerSecond:
+        sample_counter_rate(
+          integer_value(map_value(native_hour_index_hidx, :failures)),
+          previous_sample,
+          :hourIndexHidxNativeFailures,
+          unix_ms
+        ),
+      hourIndexHidxNativeFallbacks: integer_value(map_value(native_hour_index_hidx, :fallbacks)),
+      hourIndexHidxNativeFallbacksPerSecond:
+        sample_counter_rate(
+          integer_value(map_value(native_hour_index_hidx, :fallbacks)),
+          previous_sample,
+          :hourIndexHidxNativeFallbacks,
           unix_ms
         ),
       cameraIndexCidxPatchCount: index_format_op_count(camera_index_cidx, :patch),

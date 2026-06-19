@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   import Bitwise
 
   alias SesameDvr.DVR.RangeBuilder
+  alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Storage.RawFileIO
 
   @version 1
@@ -56,8 +57,20 @@ defmodule SesameDvr.Storage.HourIndexHidx do
         |> Map.put(:reasons, metric_reason_stats(table, :rewrite)),
       fallbackRewriteCount: metric_value(table, :fallback_rewrite_count),
       corruptTailRecoveries: metric_value(table, :corrupt_tail_recoveries),
+      native: native_stats(),
       headerCache: header_cache_stats(table)
     }
+  end
+
+  defp native_stats do
+    case FFmpegIngest.native_hour_index_stats() do
+      %{} = stats -> stats
+      other -> %{status: "unavailable", reason: inspect(other)}
+    end
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
   end
 
   def reset_metrics do

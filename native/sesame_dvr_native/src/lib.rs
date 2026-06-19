@@ -197,6 +197,24 @@ static INGEST_THREAD_REGISTRY: Lazy<Mutex<HashMap<i64, Weak<SharedState>>>> =
 static ARCHIVE_TARGET_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 static STATIC_IMAGE_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static HIDX_GENERATION_COUNTER: AtomicU64 = AtomicU64::new(1);
+static NATIVE_HIDX_COMMIT_COUNT: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_COMMIT_BYTES: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_COMMIT_NS: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_COMMIT_MAX_NS: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_CREATE_COUNT: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_CREATE_BYTES: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_CREATE_NS: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_CREATE_MAX_NS: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_APPEND_RECORD_COUNT: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_APPEND_RECORD_BYTES: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_APPEND_RECORD_NS: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_APPEND_RECORD_MAX_NS: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_HEADER_PATCH_COUNT: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_HEADER_PATCH_BYTES: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_HEADER_PATCH_NS: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_HEADER_PATCH_MAX_NS: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_FAILURES: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 static DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE: AtomicUsize =
     AtomicUsize::new(DirectArchiveVideoTimelineRepairMode::Auto as usize);
 static DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -3085,6 +3103,103 @@ fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         .map_put("volumes", volume_terms)
 }
 
+#[rustler::nif]
+fn nif_native_hour_index_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    Term::map_new(env)
+        .map_put(
+            "commit",
+            native_hidx_op_stats_term(
+                env,
+                &NATIVE_HIDX_COMMIT_COUNT,
+                &NATIVE_HIDX_COMMIT_BYTES,
+                &NATIVE_HIDX_COMMIT_NS,
+                &NATIVE_HIDX_COMMIT_MAX_NS,
+            )?,
+        )?
+        .map_put(
+            "create",
+            native_hidx_op_stats_term(
+                env,
+                &NATIVE_HIDX_CREATE_COUNT,
+                &NATIVE_HIDX_CREATE_BYTES,
+                &NATIVE_HIDX_CREATE_NS,
+                &NATIVE_HIDX_CREATE_MAX_NS,
+            )?,
+        )?
+        .map_put(
+            "appendRecord",
+            native_hidx_op_stats_term(
+                env,
+                &NATIVE_HIDX_APPEND_RECORD_COUNT,
+                &NATIVE_HIDX_APPEND_RECORD_BYTES,
+                &NATIVE_HIDX_APPEND_RECORD_NS,
+                &NATIVE_HIDX_APPEND_RECORD_MAX_NS,
+            )?,
+        )?
+        .map_put(
+            "headerPatch",
+            native_hidx_op_stats_term(
+                env,
+                &NATIVE_HIDX_HEADER_PATCH_COUNT,
+                &NATIVE_HIDX_HEADER_PATCH_BYTES,
+                &NATIVE_HIDX_HEADER_PATCH_NS,
+                &NATIVE_HIDX_HEADER_PATCH_MAX_NS,
+            )?,
+        )?
+        .map_put("failures", NATIVE_HIDX_FAILURES.load(Ordering::Relaxed))?
+        .map_put("fallbacks", NATIVE_HIDX_FALLBACKS.load(Ordering::Relaxed))
+}
+
+fn native_hidx_op_stats_term<'a>(
+    env: Env<'a>,
+    count: &AtomicU64,
+    bytes: &AtomicU64,
+    total_ns: &AtomicU64,
+    max_ns: &AtomicU64,
+) -> NifResult<Term<'a>> {
+    let count = count.load(Ordering::Relaxed);
+    let bytes = bytes.load(Ordering::Relaxed);
+    let total_ns = total_ns.load(Ordering::Relaxed);
+    let max_ns = max_ns.load(Ordering::Relaxed);
+
+    Term::map_new(env)
+        .map_put("count", count)?
+        .map_put("bytes", bytes)?
+        .map_put("avgBytes", native_hidx_safe_div(bytes, count))?
+        .map_put("totalMs", native_hidx_ns_to_ms(total_ns as f64))?
+        .map_put(
+            "avgMs",
+            native_hidx_ns_to_ms(native_hidx_safe_div(total_ns, count)),
+        )?
+        .map_put("maxMs", native_hidx_ns_to_ms(max_ns as f64))
+}
+
+fn native_hidx_record_op(
+    count: &AtomicU64,
+    bytes_total: &AtomicU64,
+    ns_total: &AtomicU64,
+    max_ns: &AtomicU64,
+    bytes: usize,
+    elapsed_ns: u64,
+) {
+    count.fetch_add(1, Ordering::Relaxed);
+    bytes_total.fetch_add(bytes as u64, Ordering::Relaxed);
+    ns_total.fetch_add(elapsed_ns, Ordering::Relaxed);
+    update_atomic_max(max_ns, elapsed_ns);
+}
+
+fn native_hidx_safe_div(value: u64, count: u64) -> f64 {
+    if count == 0 {
+        0.0
+    } else {
+        value as f64 / count as f64
+    }
+}
+
+fn native_hidx_ns_to_ms(ns: f64) -> f64 {
+    ns / 1_000_000.0
+}
+
 #[rustler::nif(schedule = "DirtyIo")]
 fn nif_raw_file_write<'a>(
     env: Env<'a>,
@@ -4829,7 +4944,7 @@ fn maybe_append_native_hidx(
         .file_name()
         .and_then(|filename| filename.to_str())?;
 
-    native_hidx_append_segment(
+    match native_hidx_append_segment(
         hidx_path,
         &config.camera_name,
         &target.hour_key,
@@ -4837,8 +4952,13 @@ fn maybe_append_native_hidx(
         unix_ms,
         duration,
         mp4_info,
-    )
-    .ok()
+    ) {
+        Ok(index) => Some(index),
+        Err(_reason) => {
+            NATIVE_HIDX_FALLBACKS.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+    }
 }
 
 fn native_hidx_append_segment(
@@ -4854,7 +4974,8 @@ fn native_hidx_append_segment(
         return Err("hidx_invalid_nul".to_string());
     }
 
-    match fs::OpenOptions::new().read(true).write(true).open(path) {
+    let started = Instant::now();
+    let result = match fs::OpenOptions::new().read(true).write(true).open(path) {
         Ok(mut file) => native_hidx_append_existing(
             &mut file, camera, hour_key, filename, unix_ms, duration, mp4_info,
         ),
@@ -4862,6 +4983,25 @@ fn native_hidx_append_segment(
             path, camera, hour_key, filename, unix_ms, duration, mp4_info,
         ),
         Err(error) => Err(format!("hidx_open_failed:{error}")),
+    };
+
+    match result {
+        Ok((index, bytes)) => {
+            native_hidx_record_op(
+                &NATIVE_HIDX_COMMIT_COUNT,
+                &NATIVE_HIDX_COMMIT_BYTES,
+                &NATIVE_HIDX_COMMIT_NS,
+                &NATIVE_HIDX_COMMIT_MAX_NS,
+                bytes,
+                duration_to_ns(started.elapsed()),
+            );
+            Ok(index)
+        }
+
+        Err(reason) => {
+            NATIVE_HIDX_FAILURES.fetch_add(1, Ordering::Relaxed);
+            Err(reason)
+        }
     }
 }
 
@@ -4873,7 +5013,7 @@ fn native_hidx_append_existing(
     unix_ms: u64,
     duration: f64,
     mp4_info: &DirectArchiveMp4Info,
-) -> Result<HidxSummaryIndex, String> {
+) -> Result<(HidxSummaryIndex, usize), String> {
     let mut header_body = vec![0_u8; HIDX_RECORDS_OFFSET as usize];
     raw_file_read_exact_at(file, 0, &mut header_body)
         .map_err(|e| format!("hidx_read_header_failed:{e}"))?;
@@ -4921,12 +5061,34 @@ fn native_hidx_append_existing(
     );
     let superblock = hidx_encode_superblock(&header)?;
 
+    let append_started = Instant::now();
     raw_file_write_all_at(file, previous_header.committed_offset, &segment_record)
         .map_err(|e| format!("hidx_append_record_failed:{e}"))?;
+    native_hidx_record_op(
+        &NATIVE_HIDX_APPEND_RECORD_COUNT,
+        &NATIVE_HIDX_APPEND_RECORD_BYTES,
+        &NATIVE_HIDX_APPEND_RECORD_NS,
+        &NATIVE_HIDX_APPEND_RECORD_MAX_NS,
+        segment_record.len(),
+        duration_to_ns(append_started.elapsed()),
+    );
+
+    let header_started = Instant::now();
     raw_file_write_all_at(file, hidx_superblock_offset(header.slot), &superblock)
         .map_err(|e| format!("hidx_patch_superblock_failed:{e}"))?;
+    native_hidx_record_op(
+        &NATIVE_HIDX_HEADER_PATCH_COUNT,
+        &NATIVE_HIDX_HEADER_PATCH_BYTES,
+        &NATIVE_HIDX_HEADER_PATCH_NS,
+        &NATIVE_HIDX_HEADER_PATCH_MAX_NS,
+        superblock.len(),
+        duration_to_ns(header_started.elapsed()),
+    );
 
-    Ok(hidx_header_to_summary_index(header, camera, hour_key))
+    Ok((
+        hidx_header_to_summary_index(header, camera, hour_key),
+        segment_record.len() + superblock.len(),
+    ))
 }
 
 fn native_hidx_create(
@@ -4937,7 +5099,7 @@ fn native_hidx_create(
     unix_ms: u64,
     duration: f64,
     mp4_info: &DirectArchiveMp4Info,
-) -> Result<HidxSummaryIndex, String> {
+) -> Result<(HidxSummaryIndex, usize), String> {
     let created_at_unix = (unix_ms / 1_000) as i64;
     let metadata_record = hidx_encode_metadata_record(1, camera, hour_key, created_at_unix)?;
     let segment_record = hidx_encode_segment_record(2, filename, unix_ms, duration, mp4_info)?;
@@ -4970,15 +5132,28 @@ fn native_hidx_create(
     payload.resize(HIDX_SUPERBLOCK_SIZE * 2, 0);
     payload.extend_from_slice(&metadata_record);
     payload.extend_from_slice(&segment_record);
+    let payload_len = payload.len();
 
+    let create_started = Instant::now();
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
         .and_then(|mut file| file.write_all(&payload))
         .map_err(|e| format!("hidx_create_failed:{e}"))?;
+    native_hidx_record_op(
+        &NATIVE_HIDX_CREATE_COUNT,
+        &NATIVE_HIDX_CREATE_BYTES,
+        &NATIVE_HIDX_CREATE_NS,
+        &NATIVE_HIDX_CREATE_MAX_NS,
+        payload_len,
+        duration_to_ns(create_started.elapsed()),
+    );
 
-    Ok(hidx_header_to_summary_index(header, camera, hour_key))
+    Ok((
+        hidx_header_to_summary_index(header, camera, hour_key),
+        payload_len,
+    ))
 }
 
 fn hidx_fast_append_header(
