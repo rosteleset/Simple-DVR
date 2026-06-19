@@ -573,10 +573,12 @@ systemctl is-active irqbalance
   `native close segment -> append .hidx record -> patch .hidx superblock`.
   BEAM получает уже готовый `HourIndex` summary/metadata result для catalog
   handoff и diagnostics.
-- Граница безопасности: segment считается durable/registered только после
-  успешной native `.hidx` записи. Если native `.hidx` write падает, archive
-  commit должен считаться failed/retryable; нельзя silently положить segment на
-  диск без primary hour-index записи.
+- Граница безопасности rollout: segment считается native-indexed только после
+  успешной native `.hidx` записи. Если native `.hidx` write не может быть
+  безопасно применён (`old target request`, corrupt/out-of-order `.hidx`, IO
+  error), commit уходит в прежний BEAM fallback path через `ArchiveIndexQueue`;
+  normal ingest hot path не должен зависеть от этого fallback, но он остаётся
+  страховкой от unindexed segment-а во время canary/миграции.
 - `HourIndex` upsert в этом native fast path должен сразу формировать
   `CameraIndex` patch intent:
   `{volume, camera, hour_key, hour_summary, generation, cidx_path, maybe_slot}`.
@@ -663,16 +665,22 @@ systemctl is-active irqbalance
     `CameraIndexDirtyJournal`; `ArchiveIndexQueue` остаётся normal fallback для
     сегментов без native summary/старого target request/live-buffer special
     cases;
+  - `CameraIndexDirtyJournal` теперь пишет в durable journal не только dirty
+    pointer, но и compact `HourIndex` summary без `segments`; после restart
+    replay может восстановить latest `.cidx` intent из journal без повторного
+    чтения `.hidx` с диска. Старый v1 journal без summary остаётся
+    совместимым и при replay по-прежнему догружается из `HourIndex`;
   - старый BEAM fast append остаётся fallback/shadow path для случаев, где
     native не может безопасно приложить append: old target request без local
     plan, invalid/corrupt `.hidx`, out-of-order append, tombstone/deleted
     filenames, IO error.
 - Что это ещё не закрывает:
   - `.cidx` intent пока durability/coalescing получает через существующий
-    BEAM-side `HourIndexCache` + `CameraIndexDirtyJournal`, а не через отдельную
-    native queue; это уже убирает повторный `HourIndex` upsert и
-    `ArchiveIndexQueue` из native-indexed normal path, но ещё оставляет BEAM
-    commit handoff для materializer signal;
+    BEAM-supervised `HourIndexCache` + `CameraIndexDirtyJournal` поверх
+    `RawFileIO/native file ops`, а не через отдельный native background
+    flusher; это уже убирает повторный `HourIndex` upsert, disk read на replay
+    нового journal-format и `ArchiveIndexQueue` из native-indexed normal path,
+    но ещё оставляет BEAM commit handoff для materializer signal;
   - нужны native метрики `.hidx` append/create/fallback и, если захотим убрать
     последний BEAM handoff, отдельная native/batched durable queue для `.cidx`
     intents с replay/ack/compaction.

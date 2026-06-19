@@ -14,7 +14,8 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   @dir ".sesame-dvr/camera-index-dirty"
   @call_timeout_ms 5_000
   @default_flush_interval_ms 500
-  @compact_put_version 1
+  @compact_put_version 2
+  @compact_put_version_v1 1
   @nil_int -1
 
   def start_link(opts \\ []) do
@@ -357,7 +358,8 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
          {:ok, generation} <- compact_int(Map.get(fields, :generation)),
          {:ok, hour_generation} <- compact_optional_int(Map.get(fields, :hour_generation)),
          {:ok, queued_ms} <- compact_optional_int(Map.get(fields, :queued_ms)),
-         {:ok, strings} <- compact_strings(fields) do
+         {:ok, strings} <- compact_strings(fields),
+         {:ok, hour_index_payload} <- compact_hour_index_payload(Map.get(fields, :hour_index)) do
       flags = if Map.get(fields, :skip_volume_index?, false), do: 1, else: 0
       [volume_id, volume_root, camera, hour_key, hour_path] = strings
 
@@ -373,11 +375,13 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
         byte_size(camera)::16,
         byte_size(hour_key)::16,
         byte_size(hour_path)::16,
+        byte_size(hour_index_payload)::32,
         volume_id::binary,
         volume_root::binary,
         camera::binary,
         hour_key::binary,
-        hour_path::binary
+        hour_path::binary,
+        hour_index_payload::binary
       >>
     else
       _fallback -> :erlang.term_to_binary(record)
@@ -403,6 +407,21 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   defp expand_optional_int(@nil_int), do: nil
   defp expand_optional_int(value), do: value
+
+  defp compact_hour_index_payload(%{} = hour_index) do
+    payload =
+      hour_index
+      |> Map.drop([:segments])
+      |> :erlang.term_to_binary()
+
+    if byte_size(payload) <= 4_294_967_295 do
+      {:ok, payload}
+    else
+      :error
+    end
+  end
+
+  defp compact_hour_index_payload(_hour_index), do: {:ok, ""}
 
   defp compact_strings(fields) do
     strings =
@@ -579,6 +598,47 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
          camera_size::16,
          hour_key_size::16,
          hour_path_size::16,
+         hour_index_size::32,
+         strings::binary
+       >>) do
+    with {:ok, state} <- compact_state(state_byte),
+         {:ok, volume_id, strings} <- take_string(strings, volume_id_size),
+         {:ok, volume_root, strings} <- take_string(strings, volume_root_size),
+         {:ok, camera, strings} <- take_string(strings, camera_size),
+         {:ok, hour_key, strings} <- take_string(strings, hour_key_size),
+         {:ok, hour_path, strings} <- take_string(strings, hour_path_size),
+         {:ok, hour_index_payload, <<>>} <- take_string(strings, hour_index_size) do
+      {:put,
+       %{
+         state: state,
+         volume_id: volume_id,
+         volume_root: volume_root,
+         camera: camera,
+         hour_key: hour_key,
+         hour_path: hour_path,
+         generation: generation,
+         hour_generation: expand_optional_int(hour_generation),
+         hour_index: expand_hour_index_payload(hour_index_payload),
+         skip_volume_index?: band(flags, 1) == 1,
+         queued_ms: expand_optional_int(queued_ms)
+       }}
+    else
+      _invalid -> nil
+    end
+  end
+
+  defp decode_payload(<<
+         @compact_put_version_v1,
+         state_byte,
+         flags,
+         generation::signed-64,
+         hour_generation::signed-64,
+         queued_ms::signed-64,
+         volume_id_size::16,
+         volume_root_size::16,
+         camera_size::16,
+         hour_key_size::16,
+         hour_path_size::16,
          strings::binary
        >>) do
     with {:ok, state} <- compact_state(state_byte),
@@ -610,6 +670,15 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
       :erlang.binary_to_term(payload)
     rescue
       _ -> nil
+    end
+  end
+
+  defp expand_hour_index_payload(""), do: nil
+
+  defp expand_hour_index_payload(payload) when is_binary(payload) do
+    case decode_payload(payload) do
+      %{} = hour_index -> Map.drop(hour_index, [:segments])
+      _other -> nil
     end
   end
 
@@ -734,6 +803,14 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   defp restore_entry(%{state: :deleted} = entry, _volume, _opts), do: [entry]
 
+  defp restore_entry(%{state: :present, hour_index: %{} = hour_index} = entry, _volume, _opts) do
+    [
+      entry
+      |> Map.put(:hour_index, Map.drop(hour_index, [:segments]))
+      |> Map.put(:hour_generation, Map.get(hour_index, :generation))
+    ]
+  end
+
   defp restore_entry(%{state: :present, hour_path: hour_path} = entry, _volume, opts)
        when is_binary(hour_path) do
     case HourIndex.load_summary(hour_path, hour_summary_opts(opts)) do
@@ -777,6 +854,7 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
         hour_path: hour_path,
         generation: generation,
         hour_generation: get_in(entry, [:hour_index, :generation]),
+        hour_index: Map.get(entry, :hour_index),
         skip_volume_index?: Map.get(entry, :skip_volume_index?, false),
         queued_ms: Map.get(entry, :queued_ms)
       }

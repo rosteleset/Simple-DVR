@@ -180,6 +180,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     assert {:ok, target} = ArchiveTargetBroker.target_for("cam1", unix_ms)
     File.mkdir_p!(Path.dirname(target.segment_path))
     File.write!(target.segment_path, "segment")
+    processed_before = Map.get(ArchiveCommitQueue.stats(), :processed, 0)
 
     native_hour_index = %{
       version: 1,
@@ -206,6 +207,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     )
 
     :sys.get_state(ArchiveTargetBroker)
+    wait_for_commit_queue_processed(processed_before + 1)
 
     assert %{pending: 0} = ArchiveIndexQueue.stats()
     refute File.exists?(HourIndex.path(Path.dirname(target.segment_path)))

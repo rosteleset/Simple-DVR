@@ -649,7 +649,7 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert [] = HourIndexCache.camera_delta_keys()
   end
 
-  test "dirty journal replays pending camera delta after cache loss" do
+  test "dirty journal replays pending camera delta summary after cache loss" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: root}
     camera = "cam-a"
@@ -667,6 +667,11 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
              HourIndexCache.camera_delta(volume.id, camera)
 
     HourIndexCache.clear()
+
+    File.rm!(
+      HourIndex.hidx_path(hour_path, hour_index_writer_id: HourIndex.writer_id_for_volume(volume))
+    )
+
     assert [] = HourIndexCache.camera_delta_keys()
 
     assert %{pendingCameras: 1, pendingHours: 1} = CameraIndexDirtyJournal.replay_volume(volume)
