@@ -36,6 +36,7 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Streams.BulkJobStore
 
   @event_archive_retention_feature "event_archive_retention"
+  @source_fallback_feature "source_fallback_url"
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Timelapse.ManifestStore, as: TimelapseManifestStore
   alias SesameDvr.Web.ManagementToken
@@ -55,6 +56,7 @@ defmodule SesameDvr.Streams do
     name: "name",
     display_name: "displayName",
     source: "source",
+    fallback_source: "fallbackSource",
     source_type: "sourceType",
     push: "push",
     enabled: "enabled",
@@ -156,6 +158,7 @@ defmodule SesameDvr.Streams do
 
   @ingest_affecting_camera_fields [
     :source,
+    :fallback_source,
     :source_type,
     :push,
     :enabled,
@@ -838,6 +841,7 @@ defmodule SesameDvr.Streams do
       name: camera.name,
       displayName: camera.display_name,
       source: camera.source,
+      fallbackSource: camera.fallback_source,
       sourceType: camera.source_type,
       push: push,
       enabled: camera.enabled,
@@ -1729,7 +1733,8 @@ defmodule SesameDvr.Streams do
   defp validate_external_push_camera(%Camera{}), do: {:error, :not_push_stream}
 
   defp validate_source_license(%Camera{} = camera) do
-    with :ok <- validate_failover_license(camera) do
+    with :ok <- validate_failover_license(camera),
+         :ok <- validate_source_fallback_license(camera) do
       validate_source_feature_license(camera)
     end
   end
@@ -1740,6 +1745,13 @@ defmodule SesameDvr.Streams do
   end
 
   defp validate_failover_license(%Camera{}), do: :ok
+
+  defp validate_source_fallback_license(%Camera{fallback_source: source})
+       when is_binary(source) do
+    LicenseGuard.require_feature(@source_fallback_feature)
+  end
+
+  defp validate_source_fallback_license(%Camera{}), do: :ok
 
   defp validate_source_feature_license(%Camera{source_type: "push"}) do
     LicenseGuard.require_any_feature(EdgeAgents.license_features())

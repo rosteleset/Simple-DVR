@@ -114,6 +114,7 @@ defmodule SesameDvr.Config do
     defstruct name: nil,
               display_name: nil,
               source: nil,
+              fallback_source: nil,
               source_type: "direct",
               push: nil,
               enabled: true,

@@ -446,6 +446,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
     nif_start(
       Map.fetch!(opts, :camera_name),
       Map.fetch!(opts, :source),
+      Map.get(opts, :fallback_source),
       Map.fetch!(opts, :playlist_path),
       Map.fetch!(opts, :segment_pattern),
       Map.fetch!(opts, :init_filename),
@@ -1241,6 +1242,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp nif_start(
          _camera_name,
          _source,
+         _fallback_source,
          _playlist_path,
          _segment_pattern,
          _init_filename,

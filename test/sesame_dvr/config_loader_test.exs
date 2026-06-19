@@ -434,6 +434,55 @@ defmodule SesameDvr.Config.LoaderTest do
            ] = config.cameras
   end
 
+  test "loads fallback source for direct RTSP or HTTP stream config" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "fallback-cam",
+                   "source" => "rtsp://primary.example.invalid/stream",
+                   "fallbackSource" => "https://backup.example.invalid/live.m3u8"
+                 }
+               ]
+             })
+
+    assert [
+             %{
+               name: "fallback-cam",
+               source_type: "direct",
+               source: "rtsp://primary.example.invalid/stream",
+               fallback_source: "https://backup.example.invalid/live.m3u8"
+             }
+           ] = config.cameras
+  end
+
+  test "rejects fallback source for non-direct stream config" do
+    assert {:error, {:invalid_camera, 0, :fallback_source_not_supported}} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "multicast-cam",
+                   "sourceType" => "udp_multicast",
+                   "source" => "udp://@239.10.10.10:5000",
+                   "fallbackSource" => "rtsp://backup.example.invalid/stream"
+                 }
+               ]
+             })
+  end
+
+  test "rejects fallback source without RTSP or HTTP scheme" do
+    assert {:error, {:invalid_camera, 0, :invalid_fallback_source}} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "fallback-cam",
+                   "source" => "rtsp://primary.example.invalid/stream",
+                   "fallbackSource" => "/var/dvr/local-file.mp4"
+                 }
+               ]
+             })
+  end
+
   test "rejects UDP multicast stream config with unicast address" do
     assert {:error, {:invalid_camera, 0, :invalid_udp_multicast_source}} =
              Loader.from_map(%{

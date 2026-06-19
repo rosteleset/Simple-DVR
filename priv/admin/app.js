@@ -587,6 +587,8 @@
     sourceType: document.getElementById("stream-source-type"),
     sourceField: document.getElementById("stream-source-field"),
     source: document.getElementById("stream-source"),
+    fallbackSourceField: document.getElementById("stream-fallback-source-field"),
+    fallbackSource: document.getElementById("stream-fallback-source"),
     staticImageField: document.getElementById("stream-static-image-field"),
     staticImage: document.getElementById("stream-static-image"),
     retention: document.getElementById("stream-retention"),
@@ -7027,6 +7029,7 @@
     if (els.displayName) els.displayName.value = stream ? stream.displayName || "" : "";
     if (els.sourceType) els.sourceType.value = streamSourceType(stream);
     els.source.value = stream ? stream.source || "" : "";
+    if (els.fallbackSource) els.fallbackSource.value = stream ? stream.fallbackSource || "" : "";
     if (els.staticImage) els.staticImage.value = "";
     els.retention.value = stream && stream.retentionDays != null ? stream.retentionDays : "";
     if (els.ingestProducer) els.ingestProducer.value = stream ? stream.ingestProducer || "" : "";
@@ -7116,6 +7119,14 @@
     return !sourceTypeIsImage(value) && !sourceTypeIsMultiBitrateHls(value);
   }
 
+  function sourceFallbackSupportedBySourceType(value = selectedSourceType()) {
+    return value === "direct";
+  }
+
+  function sourceFallbackLicensed() {
+    return licenseStatusLoaded() && licenseFeatureEnabled("source_fallback_url");
+  }
+
   function pushStreamName(stream = selectedStream()) {
     const push = stream && stream.push ? stream.push : null;
     return (push && push.streamName) || els.name.value.trim();
@@ -7136,7 +7147,14 @@
     const udpMulticast = sourceTypeIsUdpMulticast(sourceType);
     const multiBitrate = sourceTypeIsMultiBitrateHls(sourceType);
     const streamName = pushStreamName(stream);
+    const fallbackSupported = sourceFallbackSupportedBySourceType(sourceType);
+    const fallbackEnabled = fallbackSupported && sourceFallbackLicensed();
     if (els.sourceField) els.sourceField.hidden = push || multiBitrate;
+    if (els.fallbackSourceField) els.fallbackSourceField.hidden = !fallbackEnabled;
+    if (els.fallbackSource) {
+      els.fallbackSource.disabled = !fallbackEnabled;
+      if (!fallbackEnabled && (!stream || !stream.fallbackSource)) els.fallbackSource.value = "";
+    }
     if (els.staticImageField) els.staticImageField.hidden = !image;
     els.source.required = !push && !image && !multiBitrate;
     els.source.disabled = push || image || multiBitrate;
@@ -7640,6 +7658,9 @@
         : null;
     payload.timelapsePlaybackFps = positiveInteger(els.timelapsePlaybackFps && els.timelapsePlaybackFps.value, 25);
     if (failoverLicensed()) payload.failover = failoverPayload(sourceType);
+    if (sourceFallbackSupportedBySourceType(sourceType) && sourceFallbackLicensed() && els.fallbackSource) {
+      payload.fallbackSource = els.fallbackSource.value.trim() || null;
+    }
     return payload;
   }
 
@@ -7786,6 +7807,9 @@
           ? tr("nameAndStaticImageRequired", "Укажите имя и выберите JPEG файл")
           : "name and source are required"
       );
+    }
+    if (payload.fallbackSource && payload.sourceType !== "direct") {
+      throw new Error("fallback source is supported only for direct streams");
     }
     if (payload.sourceType === "push" && (!payload.push || !payload.push.publisherKind)) {
       throw new Error("push publisher is required");

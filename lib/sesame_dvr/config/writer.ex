@@ -118,6 +118,7 @@ defmodule SesameDvr.Config.Writer do
       "webrtcFastStart" => camera.webrtc_fast_start
     }
     |> put_optional("displayName", camera.display_name)
+    |> put_optional("fallbackSource", camera.fallback_source)
     |> put_optional("push", push_to_map(camera.push))
     |> put_optional("retentionDays", camera.retention_days)
     |> Map.put("eventArchiveRetentionEnabled", camera.event_archive_retention_enabled)

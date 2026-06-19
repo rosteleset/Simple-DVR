@@ -1265,6 +1265,7 @@ mod atoms {
 struct IngestConfig {
     camera_name: String,
     source: String,
+    fallback_source: Option<String>,
     playlist_path: String,
     segment_pattern: String,
     init_filename: String,
@@ -2023,6 +2024,9 @@ struct IngestStats {
     audio_codec: String,
     rtsp_transport: String,
     input_options: Vec<(String, String)>,
+    source_fallback_configured: bool,
+    source_fallback_attempts: AtomicU64,
+    source_fallback_active: AtomicBool,
     output_mode: String,
     direct_video_timeline_repair_mode_override: Option<DirectArchiveVideoTimelineRepairMode>,
     timestamp_plan_key: String,
@@ -2158,6 +2162,7 @@ impl IngestStats {
         rtsp_transport: RtspTransport,
         is_rtsp_source: bool,
         input_options: Vec<(String, String)>,
+        source_fallback_configured: bool,
         output_mode: IngestOutputMode,
         direct_video_timeline_repair_mode_override: Option<DirectArchiveVideoTimelineRepairMode>,
         timestamp_plan: &license_guard::IngestTimestampPlan,
@@ -2176,6 +2181,9 @@ impl IngestStats {
                 String::new()
             },
             input_options,
+            source_fallback_configured,
+            source_fallback_attempts: AtomicU64::new(0),
+            source_fallback_active: AtomicBool::new(false),
             output_mode: output_mode.as_str().to_string(),
             direct_video_timeline_repair_mode_override,
             timestamp_plan_key: timestamp_plan.plan_key.clone(),
@@ -3345,6 +3353,7 @@ fn nif_start<'a>(
     env: Env<'a>,
     camera_name: String,
     source: String,
+    fallback_source: Option<String>,
     playlist_path: String,
     segment_pattern: String,
     init_filename: String,
@@ -3401,6 +3410,7 @@ fn nif_start<'a>(
         }
     };
     let copy_audio = copy_audio && !matches!(audio_codec, AudioCodecMode::Disabled);
+    let fallback_source = normalize_ingest_fallback_source(&source, fallback_source);
     let timestamp_plan =
         match license_guard::ingest_timestamp_plan(&camera_name, &source, copy_audio) {
             Ok(Some(plan)) => plan,
@@ -3419,6 +3429,7 @@ fn nif_start<'a>(
     let mut config = IngestConfig {
         camera_name: camera_name.clone(),
         source,
+        fallback_source,
         playlist_path,
         segment_pattern,
         init_filename,
@@ -3448,8 +3459,8 @@ fn nif_start<'a>(
         stop: AtomicBool::new(false),
         input_watchdog_abort: AtomicBool::new(false),
         input_watchdog_reset_unix_ms: AtomicU64::new(unix_epoch_ms()),
-        input_open_timeout_ms: input_open_timeout_ms_for_source(&config.source),
-        input_stall_timeout_ms: input_stall_timeout_ms_for_source(&config.source),
+        input_open_timeout_ms: input_open_timeout_ms_for_config(&config),
+        input_stall_timeout_ms: input_stall_timeout_ms_for_config(&config),
         archive_parent_dir: Mutex::new(None),
         status: Mutex::new(IngestStatus::Running),
         metadata: Mutex::new(None),
@@ -3462,6 +3473,7 @@ fn nif_start<'a>(
             config.rtsp_transport,
             rtsp_source(&config.source),
             config.input_options_snapshot.clone(),
+            config.fallback_source.is_some(),
             config.output_mode,
             config.direct_video_timeline_repair_mode_override,
             &config.timestamp_plan,
@@ -3877,6 +3889,15 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         .map_put(
             "inputOptions",
             input_options_term(env, &stats.input_options)?,
+        )?
+        .map_put("sourceFallbackConfigured", stats.source_fallback_configured)?
+        .map_put(
+            "sourceFallbackAttempts",
+            stats.source_fallback_attempts.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "sourceFallbackActive",
+            stats.source_fallback_active.load(Ordering::Relaxed),
         )?
         .map_put("outputMode", stats.output_mode.clone())?
         .map_put(
@@ -6200,6 +6221,16 @@ fn input_open_timeout_ms_for_source(source: &str) -> u64 {
     }
 }
 
+fn input_open_timeout_ms_for_config(config: &IngestConfig) -> u64 {
+    let fallback_timeout = config
+        .fallback_source
+        .as_deref()
+        .map(input_open_timeout_ms_for_source)
+        .unwrap_or(0);
+
+    input_open_timeout_ms_for_source(&config.source).max(fallback_timeout)
+}
+
 fn input_stall_timeout_ms_for_source(source: &str) -> u64 {
     if hls_playlist_source(source) {
         HLS_INGEST_NO_PACKET_STALL_TIMEOUT_MS
@@ -6208,8 +6239,24 @@ fn input_stall_timeout_ms_for_source(source: &str) -> u64 {
     }
 }
 
+fn input_stall_timeout_ms_for_config(config: &IngestConfig) -> u64 {
+    let fallback_timeout = config
+        .fallback_source
+        .as_deref()
+        .map(input_stall_timeout_ms_for_source)
+        .unwrap_or(0);
+
+    input_stall_timeout_ms_for_source(&config.source).max(fallback_timeout)
+}
+
 fn rtsp_source(source: &str) -> bool {
     source_has_scheme(source, "rtsp://") || source_has_scheme(source, "rtsps://")
+}
+
+fn normalize_ingest_fallback_source(primary: &str, fallback: Option<String>) -> Option<String> {
+    fallback
+        .and_then(|source| non_empty_value(&source))
+        .filter(|source| !source.eq_ignore_ascii_case(primary))
 }
 
 fn local_tcp_listen_source(source: &str) -> bool {
@@ -6413,6 +6460,39 @@ fn open_ingest_input(
 }
 
 fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), String> {
+    let fallback_source = config.fallback_source.clone();
+    let primary_result = run_ingest_once(config.clone(), Arc::clone(&shared));
+
+    match (primary_result, fallback_source) {
+        (Err(primary_reason), Some(source)) if !shared.stop.load(Ordering::Relaxed) => {
+            shared
+                .stats
+                .source_fallback_attempts
+                .fetch_add(1, Ordering::Relaxed);
+            shared
+                .stats
+                .source_fallback_active
+                .store(true, Ordering::Relaxed);
+
+            let mut fallback_config = config;
+            fallback_config.source = source;
+            fallback_config.fallback_source = None;
+            fallback_config.input_options_snapshot =
+                input_options_snapshot_for_config(&fallback_config);
+
+            match run_ingest_once(fallback_config, shared) {
+                Ok(()) => Ok(()),
+                Err(fallback_reason) => Err(format!(
+                    "primary_failed:{primary_reason};fallback_failed:{fallback_reason}"
+                )),
+            }
+        }
+
+        (result, _fallback_source) => result,
+    }
+}
+
+fn run_ingest_once(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), String> {
     if matches!(config.output_mode, IngestOutputMode::StaticImageLive) {
         let path = static_image_live_source_path(&config.source)
             .ok_or_else(|| "static_image_source_path_unavailable".to_string())?;
@@ -6973,6 +7053,7 @@ fn build_static_image_fmp4_segment(
         RtspTransport::Tcp,
         false,
         Vec::new(),
+        false,
         IngestOutputMode::StaticImageLive,
         None,
         &timestamp_plan,
@@ -17860,6 +17941,7 @@ mod tests {
         IngestConfig {
             camera_name: "test".to_string(),
             source: source.to_string(),
+            fallback_source: None,
             playlist_path: "/tmp/test.m3u8".to_string(),
             segment_pattern: "/tmp/test-%03d.fmp4".to_string(),
             init_filename: "init.mp4".to_string(),

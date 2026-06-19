@@ -222,6 +222,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     %{
       camera_name: camera.name,
       source: source,
+      fallback_source: fallback_source(camera),
       playlist_path: Map.fetch!(output, :playlist_path),
       segment_pattern: Map.fetch!(output, :segment_pattern),
       init_filename: init_filename,
@@ -386,6 +387,12 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   defp metadata_source(%Camera{source: source}, _ingest_source) when is_binary(source), do: source
   defp metadata_source(%Camera{}, ingest_source), do: ingest_source
 
+  defp fallback_source(%Camera{source_type: "direct", fallback_source: source})
+       when is_binary(source),
+       do: source
+
+  defp fallback_source(%Camera{}), do: nil
+
   defp producer_output(%Config{}, %Camera{}) do
     %{
       playlist_path: "archive_fmp4_direct",
@@ -436,6 +443,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
           "--segment-duration",
           to_string(Map.fetch!(opts, :segment_duration))
         ] ++
+          compact_fallback_source_args(opts) ++
           compact_rtsp_transport_args(opts) ++
           [
             "--audio-codec",
@@ -454,6 +462,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
           "--segment-duration",
           to_string(Map.fetch!(opts, :segment_duration))
         ] ++
+          compact_fallback_source_args(opts) ++
           compact_rtsp_transport_args(opts) ++
           [
             "--audio-codec",
@@ -472,6 +481,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
           "--segment-duration",
           to_string(Map.fetch!(opts, :segment_duration))
         ] ++
+          compact_fallback_source_args(opts) ++
           compact_rtsp_transport_args(opts) ++
           [
             "--audio-codec",
@@ -490,6 +500,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
           "--hls-time",
           to_string(Map.fetch!(opts, :segment_duration))
         ] ++
+          compact_fallback_source_args(opts) ++
           compact_rtsp_transport_args(opts) ++
           [
             "--audio-codec",
@@ -506,6 +517,16 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       ["--rtsp-transport", Map.get(opts, :rtsp_transport, @default_rtsp_transport)]
     else
       []
+    end
+  end
+
+  defp compact_fallback_source_args(opts) do
+    case Map.get(opts, :fallback_source) do
+      source when is_binary(source) and source != "" ->
+        ["--fallback-source", LogRedactor.redact_url(source)]
+
+      _other ->
+        []
     end
   end
 

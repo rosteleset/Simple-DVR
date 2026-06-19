@@ -143,6 +143,7 @@ defmodule SesameDvr.Config.Loader do
     name = required_string(raw, "name")
     source_type = source_type_value(raw)
     raw_source = source_value(raw)
+    fallback_source = fallback_source_value(raw)
 
     cond do
       is_nil(name) ->
@@ -181,6 +182,7 @@ defmodule SesameDvr.Config.Loader do
                optional_direct_archive_video_timeline_repair_mode(raw),
              {:ok, failover} <- failover_value(raw, name, boolean_value(raw, "enabled", true)),
              :ok <- validate_source_value(source_type, raw_source),
+             :ok <- validate_fallback_source_value(source_type, fallback_source),
              {:ok, push} <- push_value(raw, source_type) do
           source = raw_source || push_source(push)
 
@@ -189,6 +191,7 @@ defmodule SesameDvr.Config.Loader do
              name: name,
              display_name: display_name(raw),
              source: source,
+             fallback_source: fallback_source,
              source_type: source_type,
              push: push,
              enabled: boolean_value(raw, "enabled", true),
@@ -600,6 +603,10 @@ defmodule SesameDvr.Config.Loader do
     optional_string(raw, "source")
   end
 
+  defp fallback_source_value(raw) do
+    optional_string(raw, "fallbackSource")
+  end
+
   defp source_type_value(raw) do
     default =
       if map_value(raw, "push") do
@@ -627,6 +634,28 @@ defmodule SesameDvr.Config.Loader do
   end
 
   defp validate_source_value(_source_type, _source), do: :ok
+
+  defp validate_fallback_source_value(_source_type, nil), do: :ok
+
+  defp validate_fallback_source_value("direct", source) do
+    if rtsp_or_http_source?(source) do
+      :ok
+    else
+      {:error, :invalid_fallback_source}
+    end
+  end
+
+  defp validate_fallback_source_value(_source_type, _source),
+    do: {:error, :fallback_source_not_supported}
+
+  defp rtsp_or_http_source?(source) when is_binary(source) do
+    case URI.parse(source).scheme do
+      scheme when scheme in ["rtsp", "rtsps", "http", "https"] -> true
+      _other -> false
+    end
+  end
+
+  defp rtsp_or_http_source?(_source), do: false
 
   defp udp_multicast_source?(source) when is_binary(source) do
     uri = URI.parse(source)
