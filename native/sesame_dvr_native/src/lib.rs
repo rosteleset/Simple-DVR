@@ -14584,18 +14584,25 @@ fn sanitize_direct_archive_packet_for_movenc(packet: &mut ffmpeg::Packet) {
     // process-aborting asserts such as `next_dts >= 0`; because this runs inside
     // the BEAM NIF process, never let a single stream hand it negative DTS or a
     // negative duration.
-    let mut dts = packet.dts().or_else(|| packet.pts()).unwrap_or(0);
+    let original_dts = packet.dts();
+    let original_pts = packet.pts();
+
+    let mut dts = original_dts.or(original_pts).unwrap_or(0);
     if dts < 0 {
         dts = 0;
     }
 
-    let mut pts = packet.pts().unwrap_or(dts);
+    let mut pts = original_pts.unwrap_or(dts);
     if pts < dts {
         pts = dts;
     }
 
-    packet.set_dts(Some(dts));
-    packet.set_pts(Some(pts));
+    if original_dts != Some(dts) {
+        packet.set_dts(Some(dts));
+    }
+    if original_pts != Some(pts) {
+        packet.set_pts(Some(pts));
+    }
     if packet.duration() < 0 {
         packet.set_duration(0);
     }
@@ -14663,7 +14670,14 @@ fn write_packet_to_output(
     interleaved: bool,
 ) -> Result<(), String> {
     sanitize_direct_archive_packet_for_movenc(packet);
+    write_packet_to_output_raw(packet, octx, interleaved)
+}
 
+fn write_packet_to_output_raw(
+    packet: &mut ffmpeg::Packet,
+    octx: &mut format::context::Output,
+    interleaved: bool,
+) -> Result<(), String> {
     if interleaved {
         packet
             .write_interleaved(octx)
@@ -14699,18 +14713,22 @@ fn write_direct_packet_to_output(
             .fetch_add(data.len() as u64, Ordering::Relaxed);
     }
 
+    // Last guard before movenc for the direct archive path. The normal timestamp
+    // normalization runs before packets enter the one-packet delay/reorder
+    // queues, but a late malformed RTSP packet can still become non-monotonic
+    // relative to packets already handed to movenc during segment flush.
+    enforce_direct_archive_muxer_monotonicity(packet, mapped, last_mux_dts_by_stream);
+    // `enforce_direct_archive_muxer_monotonicity/3` already applies the movenc
+    // sanitize guard. Keep the hot direct path on the raw writer so every packet
+    // is sanitized once, and so directOutputWrite measures the FFmpeg write call
+    // instead of guard bookkeeping.
     let cpu_start = if direct_output_write_cpu_profile_enabled(call_count) {
         thread_cpu_time_ns()
     } else {
         None
     };
     let write_start = Instant::now();
-    // Last guard before movenc for the direct archive path. The normal timestamp
-    // normalization runs before packets enter the one-packet delay/reorder
-    // queues, but a late malformed RTSP packet can still become non-monotonic
-    // relative to packets already handed to movenc during segment flush.
-    enforce_direct_archive_muxer_monotonicity(packet, mapped, last_mux_dts_by_stream);
-    let result = write_packet_to_output(packet, octx, interleaved);
+    let result = write_packet_to_output_raw(packet, octx, interleaved);
     let write_elapsed_ns = duration_to_ns(write_start.elapsed());
     stats
         .direct_output_write_ns
