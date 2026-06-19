@@ -1289,6 +1289,7 @@ struct DirectArchiveSegment {
     max_sample_durations: Vec<Option<i64>>,
     video_timeline_repair_observed: bool,
     stream_start_ticks: Vec<Option<i64>>,
+    last_mux_dts_by_stream: Vec<Option<i64>>,
     opened_at: Instant,
     started_unix_ms: u64,
     duration_seconds: f64,
@@ -8371,6 +8372,7 @@ fn write_direct_archive_packet_with_time_base(
         &mut segment.mux_mode,
         segment.output.context_mut(),
         &shared.stats,
+        &mut segment.last_mux_dts_by_stream,
         max_duration_multiplier,
         max_sample_duration,
     );
@@ -8747,6 +8749,7 @@ fn open_direct_archive_segment(
         max_sample_durations,
         video_timeline_repair_observed: false,
         stream_start_ticks: (0..output_templates.len()).map(|_| None).collect(),
+        last_mux_dts_by_stream: (0..output_templates.len()).map(|_| None).collect(),
         opened_at: Instant::now(),
         started_unix_ms,
         duration_seconds: 0.0,
@@ -8794,6 +8797,7 @@ fn close_direct_archive_segment(
                 &segment.output_time_bases,
                 segment.output.context_mut(),
                 &shared.stats,
+                &mut segment.last_mux_dts_by_stream,
                 mux_bucket,
             )?,
             DirectArchiveMuxMode::ReorderFallback => flush_direct_archive_reorder(
@@ -8805,6 +8809,7 @@ fn close_direct_archive_segment(
                 &segment.output_time_bases,
                 segment.output.context_mut(),
                 &shared.stats,
+                &mut segment.last_mux_dts_by_stream,
             )?,
         }
         let mux_elapsed_ns = duration_to_ns(mux_start.elapsed());
@@ -12026,6 +12031,7 @@ fn write_direct_archive_packet_with_reorder(
     mux_mode: &mut DirectArchiveMuxMode,
     octx: &mut format::context::Output,
     stats: &IngestStats,
+    last_mux_dts_by_stream: &mut [Option<i64>],
     max_duration_multiplier: i64,
     max_duration: Option<i64>,
 ) -> Result<(), String> {
@@ -12036,6 +12042,7 @@ fn write_direct_archive_packet_with_reorder(
             ready_streams_seen,
             octx,
             stats,
+            last_mux_dts_by_stream,
             max_duration_multiplier,
             max_duration,
         );
@@ -12054,6 +12061,7 @@ fn write_direct_archive_packet_with_reorder(
             mux_mode,
             octx,
             stats,
+            last_mux_dts_by_stream,
             max_duration_multiplier,
             max_duration,
         );
@@ -12070,6 +12078,7 @@ fn write_direct_archive_packet_with_reorder(
         ready_streams_seen,
         octx,
         stats,
+        last_mux_dts_by_stream,
         max_duration_multiplier,
         max_duration,
     )
@@ -12173,6 +12182,7 @@ fn write_direct_archive_reorder_fallback_packet(
     ready_streams_seen: &mut [bool],
     octx: &mut format::context::Output,
     stats: &IngestStats,
+    last_mux_dts_by_stream: &mut [Option<i64>],
     max_duration_multiplier: i64,
     max_duration: Option<i64>,
 ) -> Result<(), String> {
@@ -12205,6 +12215,7 @@ fn write_direct_archive_reorder_fallback_packet(
         ready_packets,
         octx,
         stats,
+        last_mux_dts_by_stream,
         DirectArchiveMuxBucket::ReorderFallback,
         false,
     )
@@ -12223,6 +12234,7 @@ fn write_direct_archive_fast_multi_stream_packet(
     mux_mode: &mut DirectArchiveMuxMode,
     octx: &mut format::context::Output,
     stats: &IngestStats,
+    last_mux_dts_by_stream: &mut [Option<i64>],
     max_duration_multiplier: i64,
     max_duration: Option<i64>,
 ) -> Result<(), String> {
@@ -12263,6 +12275,7 @@ fn write_direct_archive_fast_multi_stream_packet(
             ready_packets,
             octx,
             stats,
+            last_mux_dts_by_stream,
             DirectArchiveMuxBucket::FastMultiStream,
             false,
         );
@@ -12302,6 +12315,7 @@ fn write_direct_archive_fast_multi_stream_packet(
             ready_packets,
             octx,
             stats,
+            last_mux_dts_by_stream,
             DirectArchiveMuxBucket::ReorderFallback,
             false,
         );
@@ -12309,8 +12323,10 @@ fn write_direct_archive_fast_multi_stream_packet(
 
     write_direct_packet_to_output(
         &mut previous_packet,
+        mapped,
         octx,
         stats,
+        last_mux_dts_by_stream,
         false,
         Some(DirectArchiveMuxBucket::FastMultiStream),
     )
@@ -12322,6 +12338,7 @@ fn write_direct_archive_single_stream_packet(
     ready_streams_seen: &mut [bool],
     octx: &mut format::context::Output,
     stats: &IngestStats,
+    last_mux_dts_by_stream: &mut [Option<i64>],
     max_duration_multiplier: i64,
     max_duration: Option<i64>,
 ) -> Result<(), String> {
@@ -12345,8 +12362,10 @@ fn write_direct_archive_single_stream_packet(
         }
         write_direct_packet_to_output(
             &mut previous_packet,
+            0,
             octx,
             stats,
+            last_mux_dts_by_stream,
             false,
             Some(DirectArchiveMuxBucket::SingleStream),
         )?;
@@ -12390,6 +12409,7 @@ fn drain_direct_archive_ready_packets(
     ready_packets: &mut BinaryHeap<Reverse<ReadyMuxPacket>>,
     octx: &mut format::context::Output,
     stats: &IngestStats,
+    last_mux_dts_by_stream: &mut [Option<i64>],
     mux_bucket: DirectArchiveMuxBucket,
     force: bool,
 ) -> Result<(), String> {
@@ -12428,8 +12448,10 @@ fn drain_direct_archive_ready_packets(
         };
         write_direct_packet_to_output(
             &mut packet.packet,
+            packet.stream,
             octx,
             stats,
+            last_mux_dts_by_stream,
             interleaved_output,
             Some(mux_bucket),
         )?;
@@ -12441,8 +12463,10 @@ fn drain_direct_archive_ready_packets(
         };
         write_direct_packet_to_output(
             &mut packet.packet,
+            packet.stream,
             octx,
             stats,
+            last_mux_dts_by_stream,
             interleaved_output,
             Some(mux_bucket),
         )?;
@@ -12531,6 +12555,7 @@ fn flush_direct_archive_fast_packets(
     output_time_bases: &[Rational],
     octx: &mut format::context::Output,
     stats: &IngestStats,
+    last_mux_dts_by_stream: &mut [Option<i64>],
     mux_bucket: DirectArchiveMuxBucket,
 ) -> Result<(), String> {
     if !ready_packets.is_empty() {
@@ -12541,6 +12566,7 @@ fn flush_direct_archive_fast_packets(
             ready_packets,
             octx,
             stats,
+            last_mux_dts_by_stream,
             mux_bucket,
             true,
         )?;
@@ -12559,7 +12585,15 @@ fn flush_direct_archive_fast_packets(
                     ready_streams_seen,
                 );
             } else {
-                write_direct_packet_to_output(&mut packet, octx, stats, false, Some(mux_bucket))?;
+                write_direct_packet_to_output(
+                    &mut packet,
+                    mapped,
+                    octx,
+                    stats,
+                    last_mux_dts_by_stream,
+                    false,
+                    Some(mux_bucket),
+                )?;
             }
         }
     }
@@ -12572,6 +12606,7 @@ fn flush_direct_archive_fast_packets(
             ready_packets,
             octx,
             stats,
+            last_mux_dts_by_stream,
             mux_bucket,
             true,
         )?;
@@ -12589,6 +12624,7 @@ fn flush_direct_archive_reorder(
     output_time_bases: &[Rational],
     octx: &mut format::context::Output,
     stats: &IngestStats,
+    last_mux_dts_by_stream: &mut [Option<i64>],
 ) -> Result<(), String> {
     for (mapped, pending_packet) in pending_packets.iter_mut().enumerate() {
         if let Some(packet) = pending_packet.take() {
@@ -12611,6 +12647,7 @@ fn flush_direct_archive_reorder(
         ready_packets,
         octx,
         stats,
+        last_mux_dts_by_stream,
         DirectArchiveMuxBucket::ReorderFallback,
         true,
     )
@@ -12652,6 +12689,47 @@ fn sanitize_direct_archive_packet_for_movenc(packet: &mut ffmpeg::Packet) {
     }
 }
 
+fn direct_archive_mux_guard_step(packet: &ffmpeg::Packet) -> i64 {
+    packet.duration().max(1)
+}
+
+fn enforce_direct_archive_muxer_monotonicity(
+    packet: &mut ffmpeg::Packet,
+    mapped: usize,
+    last_mux_dts_by_stream: &mut [Option<i64>],
+) {
+    sanitize_direct_archive_packet_for_movenc(packet);
+
+    let Some(last_mux_dts) = last_mux_dts_by_stream.get_mut(mapped) else {
+        return;
+    };
+
+    let Some(previous_dts) = *last_mux_dts else {
+        *last_mux_dts = packet.dts();
+        return;
+    };
+
+    let Some(current_dts) = packet.dts() else {
+        return;
+    };
+
+    if current_dts <= previous_dts {
+        let next_dts = previous_dts.saturating_add(direct_archive_mux_guard_step(packet));
+        let shift = next_dts.saturating_sub(current_dts);
+        packet.set_dts(Some(next_dts));
+        packet.set_pts(Some(
+            packet
+                .pts()
+                .map(|pts| pts.saturating_add(shift).max(next_dts))
+                .unwrap_or(next_dts),
+        ));
+        *last_mux_dts = Some(next_dts);
+        return;
+    }
+
+    *last_mux_dts = Some(current_dts);
+}
+
 fn flush_pending_packets(
     pending_packets: &mut [Option<ffmpeg::Packet>],
     octx: &mut format::context::Output,
@@ -12688,8 +12766,10 @@ fn write_packet_to_output(
 
 fn write_direct_packet_to_output(
     packet: &mut ffmpeg::Packet,
+    mapped: usize,
     octx: &mut format::context::Output,
     stats: &IngestStats,
+    last_mux_dts_by_stream: &mut [Option<i64>],
     interleaved: bool,
     mux_bucket: Option<DirectArchiveMuxBucket>,
 ) -> Result<(), String> {
@@ -12713,6 +12793,11 @@ fn write_direct_packet_to_output(
         None
     };
     let write_start = Instant::now();
+    // Last guard before movenc for the direct archive path. The normal timestamp
+    // normalization runs before packets enter the one-packet delay/reorder
+    // queues, but a late malformed RTSP packet can still become non-monotonic
+    // relative to packets already handed to movenc during segment flush.
+    enforce_direct_archive_muxer_monotonicity(packet, mapped, last_mux_dts_by_stream);
     let result = write_packet_to_output(packet, octx, interleaved);
     let write_elapsed_ns = duration_to_ns(write_start.elapsed());
     stats
@@ -15345,6 +15430,37 @@ mod tests {
         assert_eq!(packet.dts(), Some(9000));
         assert_eq!(packet.pts(), Some(9000));
         assert_eq!(packet.duration(), 3000);
+    }
+
+    #[test]
+    fn direct_archive_movenc_guard_keeps_written_dts_monotonic() {
+        let mut last_mux_dts_by_stream = vec![Some(9000)];
+        let mut packet = Packet::empty();
+        packet.set_dts(Some(8000));
+        packet.set_pts(Some(8500));
+        packet.set_duration(3000);
+
+        enforce_direct_archive_muxer_monotonicity(&mut packet, 0, &mut last_mux_dts_by_stream);
+
+        assert_eq!(packet.dts(), Some(12000));
+        assert_eq!(packet.pts(), Some(12500));
+        assert_eq!(packet.duration(), 3000);
+        assert_eq!(last_mux_dts_by_stream[0], Some(12000));
+    }
+
+    #[test]
+    fn direct_archive_movenc_guard_is_per_stream() {
+        let mut last_mux_dts_by_stream = vec![Some(9000), None];
+        let mut packet = Packet::empty();
+        packet.set_dts(Some(1000));
+        packet.set_pts(Some(1000));
+        packet.set_duration(3000);
+
+        enforce_direct_archive_muxer_monotonicity(&mut packet, 1, &mut last_mux_dts_by_stream);
+
+        assert_eq!(packet.dts(), Some(1000));
+        assert_eq!(packet.pts(), Some(1000));
+        assert_eq!(last_mux_dts_by_stream, vec![Some(9000), Some(1000)]);
     }
 
     #[test]
