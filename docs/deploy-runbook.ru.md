@@ -877,7 +877,7 @@ Environment=SESAME_DVR_LICENSE_PATH=/var/lib/sesame-dvr/license.json
 Environment=ERL_CRASH_DUMP=/var/lib/sesame-dvr/crash/erl_crash.dump
 Environment=ERL_CRASH_DUMP_SECONDS=30
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
-Environment=RUST_BACKTRACE=1
+Environment=RUST_BACKTRACE=full
 EnvironmentFile=-/var/lib/sesame-dvr/sesame-dvr.env
 ExecStart=/opt/sesame-dvr/current/bin/sesame_dvr start
 ExecStop=/opt/sesame-dvr/current/bin/sesame_dvr stop

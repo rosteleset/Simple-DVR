@@ -491,7 +491,7 @@ Environment=SESAME_DVR_CONFIG_PATH=/opt/sesame-dvr/config.json
 Environment=ERL_CRASH_DUMP=/var/lib/sesame-dvr/crash/erl_crash.dump
 Environment=ERL_CRASH_DUMP_SECONDS=30
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
-Environment=RUST_BACKTRACE=1
+Environment=RUST_BACKTRACE=full
 ExecStart=/opt/sesame-dvr/_build/prod/rel/sesame_dvr/bin/sesame_dvr start
 ExecStop=/opt/sesame-dvr/_build/prod/rel/sesame_dvr/bin/sesame_dvr stop
 Restart=always

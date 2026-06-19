@@ -1600,7 +1600,7 @@ systemd_unit_needs_repair() {
     "Environment=SESAME_DVR_ROLLBACK_UNIT=$ROLLBACK_SERVICE.service"
     "Environment=ERL_CRASH_DUMP=$STATE_DIR/crash/erl_crash.dump"
     "Environment=ERL_CRASH_DUMP_SECONDS=30"
-    "Environment=RUST_BACKTRACE=1"
+    "Environment=RUST_BACKTRACE=full"
     "Environment=MALLOC_ARENA_MAX=64"
     "EnvironmentFile=-$ENV_FILE"
     "ExecStart=$(runtime_install_dir)/bin/sesame_dvr start"
@@ -3274,7 +3274,7 @@ Environment=SESAME_DVR_UPDATE_LOG_PATH=$STATE_DIR/update/update.log
 Environment=ERL_CRASH_DUMP=$STATE_DIR/crash/erl_crash.dump
 Environment=ERL_CRASH_DUMP_SECONDS=30
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
-Environment=RUST_BACKTRACE=1
+Environment=RUST_BACKTRACE=full
 Environment=MALLOC_ARENA_MAX=64
 EnvironmentFile=-$ENV_FILE
 ExecStart=$runtime_dir/bin/sesame_dvr start
@@ -3779,6 +3779,27 @@ MaxUse=16G
 KeepFree=10G
 CONF
   chmod 0644 "$conf_path"
+}
+
+install_apport_policy() {
+  local conf_dir="/etc/default"
+  local conf_path="$conf_dir/apport"
+
+  install -d -m 0755 "$conf_dir"
+  if [[ -f "$conf_path" && ! -f "$conf_path.sesame-dvr.bak" ]]; then
+    cp -a "$conf_path" "$conf_path.sesame-dvr.bak" || true
+  fi
+
+  cat > "$conf_path" <<'CONF'
+# SesameDVR uses ERL_CRASH_DUMP/native logs plus systemd-coredump best-effort.
+# Do not let apport attach as a second coredump consumer on production DVR hosts.
+enabled=0
+CONF
+  chmod 0644 "$conf_path"
+
+  if systemd_available; then
+    systemctl disable --now apport.service >/dev/null 2>&1 || true
+  fi
 }
 
 maybe_write_systemd_units() {
@@ -4955,6 +4976,7 @@ main() {
   install_state_files
   maybe_write_systemd_units
   install_needrestart_policy
+  install_apport_policy
   install_support_tools
   write_update_stage "restarting" "Restarting Sesame DVR services"
   start_services

@@ -193,7 +193,7 @@ Environment=SESAME_DVR_UPDATE_LOG_PATH={DEFAULT_STATE_DIR}/update/update.log
 Environment=ERL_CRASH_DUMP={DEFAULT_STATE_DIR}/crash/erl_crash.dump
 Environment=ERL_CRASH_DUMP_SECONDS=30
 Environment="ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none"
-Environment=RUST_BACKTRACE=1
+Environment=RUST_BACKTRACE=full
 Environment=MALLOC_ARENA_MAX=64
 EnvironmentFile=-/etc/default/sesame-dvr
 EnvironmentFile=-{DEFAULT_STATE_DIR}/sesame-dvr.env
@@ -407,6 +407,23 @@ KeepFree=10G
 """
 
 
+def disable_apport_script() -> str:
+    return """install -d -m 0755 /etc/default
+if [ -f /etc/default/apport ] && [ ! -f /etc/default/apport.sesame-dvr.bak ]; then
+  cp -a /etc/default/apport /etc/default/apport.sesame-dvr.bak || true
+fi
+cat > /etc/default/apport <<'CONF'
+# SesameDVR uses ERL_CRASH_DUMP/native logs plus systemd-coredump best-effort.
+# Do not let apport attach as a second coredump consumer on production DVR hosts.
+enabled=0
+CONF
+chmod 0644 /etc/default/apport
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  systemctl disable --now apport.service >/dev/null 2>&1 || true
+fi
+"""
+
+
 def postinst() -> str:
     return f"""#!/bin/sh
 set -e
@@ -427,8 +444,10 @@ if ! id -u sesame-dvr >/dev/null 2>&1; then
   fi
 fi
 
-install -d -o sesame-dvr -g sesame-dvr -m 0750 {DEFAULT_STATE_DIR} {DEFAULT_STATE_DIR}/update {DEFAULT_TMP_DIR}
+install -d -o sesame-dvr -g sesame-dvr -m 0750 {DEFAULT_STATE_DIR} {DEFAULT_STATE_DIR}/crash {DEFAULT_STATE_DIR}/update {DEFAULT_TMP_DIR}
 install -d -o sesame-dvr -g sesame-dvr -m 0755 /var/dvr
+
+{disable_apport_script()}
 
 if command -v systemd-tmpfiles >/dev/null 2>&1; then
   systemd-tmpfiles --create sesame-dvr.conf || true
