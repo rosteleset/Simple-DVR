@@ -867,6 +867,9 @@
     if (code === "invalid_stream_name" || (code === "invalid_stream" && String(body && body.reason || "").includes("invalid_name"))) {
       return streamNameValidationMessage();
     }
+    if (code === "stream_already_exists") {
+      return tr("streamAlreadyExists", "Поток с таким техническим именем уже существует");
+    }
 
     return body && (body.message || body.error) ? body.message || body.error : `HTTP ${status}`;
   }
@@ -7769,6 +7772,9 @@
       throw new Error("name and source are required");
     }
     if (!editing) requireValidStreamName(name);
+    if (!editing && streamItemByName(name)) {
+      throw new Error(tr("streamAlreadyExists", "Поток с таким техническим именем уже существует"));
+    }
     if (payload.sourceType === "image") {
       const uploadedSource = await uploadStaticImageSource(name);
       if (uploadedSource) payload.source = uploadedSource;
@@ -14200,6 +14206,7 @@
       guarded(() => copyToClipboard(button.dataset.copy || ""));
     });
     els.form.addEventListener("submit", (event) => guarded(() => saveStream(event)));
+    els.form.addEventListener("invalid", handleStreamFormInvalid, true);
     els.form.addEventListener("input", () => {
       state.formDirty = true;
     });
@@ -14574,6 +14581,41 @@
     });
     if (name === "logs" && !isMultiBitrateStream(selectedStream())) guarded(loadLogs);
     if (name === "ffprobe" && !isMultiBitrateStream(selectedStream())) guarded(loadFfprobe);
+  }
+
+  function handleStreamFormInvalid(event) {
+    const target = event.target;
+    if (
+      !(
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLSelectElement ||
+        target instanceof HTMLTextAreaElement
+      )
+    ) {
+      return;
+    }
+
+    const label = formControlLabel(target);
+    const message =
+      target.validationMessage ||
+      tr("invalidFormField", "Проверьте поле {field}", { field: label });
+    toast(label ? `${label}: ${message}` : message);
+  }
+
+  function formControlLabel(control) {
+    const label = control.closest("label");
+    if (!label) return control.name || control.id || "";
+
+    const explicitText = label.querySelector("span")?.textContent;
+    if (explicitText && explicitText.trim()) return explicitText.trim();
+
+    const text = Array.from(label.childNodes)
+      .filter((node) => node.nodeType === Node.TEXT_NODE)
+      .map((node) => node.textContent || "")
+      .join(" ")
+      .trim();
+
+    return text || control.name || control.id || "";
   }
 
   async function guarded(fn) {
