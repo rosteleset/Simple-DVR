@@ -50,7 +50,10 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
     assert %{"mode" => "round_robin", "volumes" => live_buffer_volumes} =
              ArchiveTargetPlan.build(config, camera, "archive_fmp4_live_buffer")
 
-    assert live_buffer_volumes == volumes
+    assert Enum.map(live_buffer_volumes, &Map.take(&1, ["id", "root"])) ==
+             Enum.map(volumes, &Map.take(&1, ["id", "root"]))
+
+    refute Enum.any?(live_buffer_volumes, &Map.has_key?(&1, "hourIndexWriterId"))
   end
 
   test "builds sticky single-volume plan for camera-scoped policy" do
@@ -89,10 +92,13 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
     }
 
     with_live_buffer_app_env("memory", tmpfs_root, fn ->
-      assert %{"mode" => "single", "volumes" => [%{"id" => id, "root" => ^tmpfs_root}]} =
-               ArchiveTargetPlan.build(config, camera, "archive_fmp4_live_buffer")
+      assert %{
+               "mode" => "single",
+               "volumes" => [%{"id" => id, "root" => ^tmpfs_root} = volume]
+             } = ArchiveTargetPlan.build(config, camera, "archive_fmp4_live_buffer")
 
       assert id == "live-buffer-memory"
+      refute Map.has_key?(volume, "hourIndexWriterId")
     end)
   end
 

@@ -18,7 +18,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
   def build(%Config{} = config, %Camera{} = camera, output_mode)
       when is_binary(output_mode) do
     if native_plan_allowed?(camera, output_mode) do
-      build_from_policy(config, camera)
+      build_from_policy(config, camera, output_mode)
     else
       nil
     end
@@ -37,15 +37,15 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
 
   defp native_plan_allowed?(_camera, _output_mode), do: false
 
-  defp build_from_policy(%Config{} = config, %Camera{name: camera_name} = camera) do
+  defp build_from_policy(%Config{} = config, %Camera{name: camera_name} = camera, output_mode) do
     if LiveBuffer.memory_target?(config, camera, @live_buffer_archive_mode) do
-      build_single_plan({LiveBuffer.memory_volume(config), nil})
+      build_single_plan({LiveBuffer.memory_volume(config), nil}, output_mode)
     else
-      build_from_storage_policy(config, camera_name)
+      build_from_storage_policy(config, camera_name, output_mode)
     end
   end
 
-  defp build_from_storage_policy(%Config{} = config, camera_name) do
+  defp build_from_storage_policy(%Config{} = config, camera_name, output_mode) do
     storage = Config.storage(config)
     policy = storage.write_policy || %WritePolicy{}
     candidates = writable_candidates(config)
@@ -53,14 +53,14 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
     case policy do
       %WritePolicy{type: type, scope: "camera"}
       when type in ["single", "round_robin", "weighted_round_robin"] ->
-        build_sticky_camera_plan(candidates, policy, camera_name)
+        build_sticky_camera_plan(candidates, policy, camera_name, output_mode)
 
       %WritePolicy{type: type, scope: "camera_segment"}
       when type in ["round_robin", "weighted_round_robin"] ->
-        build_camera_segment_plan(candidates, policy, camera_name)
+        build_camera_segment_plan(candidates, policy, camera_name, output_mode)
 
       %WritePolicy{type: "single"} ->
-        build_single_plan(selected_candidate(candidates, policy))
+        build_single_plan(selected_candidate(candidates, policy), output_mode)
 
       _other ->
         nil
@@ -72,7 +72,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
     VolumeManager.writable_candidates(config, snapshot)
   end
 
-  defp build_sticky_camera_plan(candidates, %WritePolicy{} = policy, camera_name) do
+  defp build_sticky_camera_plan(candidates, %WritePolicy{} = policy, camera_name, output_mode) do
     ids =
       candidates
       |> weighted_ids(policy)
@@ -80,17 +80,17 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
     with [_ | _] <- ids,
          id <- Enum.at(ids, :erlang.phash2(camera_name, length(ids))),
          {%Volume{} = volume, _status} <- by_id(candidates, id) do
-      build_single_plan({volume, nil})
+      build_single_plan({volume, nil}, output_mode)
     else
       _other -> nil
     end
   end
 
-  defp build_camera_segment_plan(candidates, %WritePolicy{} = policy, camera_name) do
+  defp build_camera_segment_plan(candidates, %WritePolicy{} = policy, camera_name, output_mode) do
     volumes =
       candidates
       |> weighted_candidates(policy)
-      |> Enum.map(fn {%Volume{} = volume, _status} -> volume_entry(volume) end)
+      |> Enum.map(fn {%Volume{} = volume, _status} -> volume_entry(volume, output_mode) end)
 
     case volumes do
       [] ->
@@ -106,16 +106,16 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
     end
   end
 
-  defp build_single_plan({%Volume{} = volume, _status}) do
+  defp build_single_plan({%Volume{} = volume, _status}, output_mode) do
     %{
       "version" => @version,
       "mode" => "single",
       "initialCursor" => 0,
-      "volumes" => [volume_entry(volume)]
+      "volumes" => [volume_entry(volume, output_mode)]
     }
   end
 
-  defp build_single_plan(_candidate), do: nil
+  defp build_single_plan(_candidate, _output_mode), do: nil
 
   defp selected_candidate(candidates, %WritePolicy{type: "single", volume_id: volume_id} = policy) do
     by_id(candidates, volume_id) || fallback_candidate(candidates, policy)
@@ -170,13 +170,22 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
 
   defp by_id(_candidates, _id), do: nil
 
-  defp volume_entry(%Volume{id: id, root: root}) when is_binary(id) and is_binary(root) do
+  defp volume_entry(%Volume{id: id, root: root}, output_mode)
+       when is_binary(id) and is_binary(root) do
     volume = %Volume{id: id, root: root}
 
-    %{
+    entry = %{
       "id" => id,
-      "root" => Path.expand(root),
-      "hourIndexWriterId" => HourIndex.writer_id_for_volume(volume)
+      "root" => Path.expand(root)
     }
+
+    # Live-buffer segments are transient and are indexed only in SegmentIndex.
+    # Passing a writer id here makes native close append .hidx on every no-archive
+    # segment, which defeats the live-buffer catalog bypass.
+    if output_mode == @live_buffer_archive_mode do
+      entry
+    else
+      Map.put(entry, "hourIndexWriterId", HourIndex.writer_id_for_volume(volume))
+    end
   end
 end

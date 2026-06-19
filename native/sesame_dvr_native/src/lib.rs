@@ -1797,6 +1797,10 @@ impl IngestOutputMode {
     fn archive_temp_only(self) -> bool {
         matches!(self, Self::ArchiveFmp4TempOnly)
     }
+
+    fn writes_native_hidx(self) -> bool {
+        matches!(self, Self::ArchiveFmp4Direct)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -5392,7 +5396,14 @@ fn archive_target_from_plan(
     segment_path.push(&filename);
 
     let tmp_filename = format!(".{filename}.native-{request_index}.tmp");
-    let hidx_path = archive_target_hidx_path(&hour_path, &volume.hour_index_writer_id)?;
+    let hidx_path = if config.output_mode.writes_native_hidx() {
+        Some(archive_target_hidx_path(
+            &hour_path,
+            &volume.hour_index_writer_id,
+        )?)
+    } else {
+        None
+    };
     let mut tmp_path = hour_path;
     tmp_path.push(tmp_filename);
 
@@ -5402,7 +5413,7 @@ fn archive_target_from_plan(
         segment_path: path_to_string(segment_path)?,
         relative,
         hour_key,
-        hidx_path: Some(path_to_string(hidx_path)?),
+        hidx_path: hidx_path.map(path_to_string).transpose()?,
     })
 }
 
@@ -5712,6 +5723,10 @@ fn maybe_append_native_hidx(
     duration: f64,
     mp4_info: &DirectArchiveMp4Info,
 ) -> Option<HidxSummaryIndex> {
+    if !config.output_mode.writes_native_hidx() {
+        return None;
+    }
+
     let hidx_path = target.hidx_path.as_ref()?;
     let filename = std::path::Path::new(&target.segment_path)
         .file_name()
