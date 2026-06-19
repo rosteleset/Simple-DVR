@@ -561,6 +561,64 @@ defmodule SesameDvr.Storage.CameraIndex do
     end
   end
 
+  def apply_hour_changes_fast_batch_with_stats(requests) when is_list(requests) do
+    prepared =
+      requests
+      |> Enum.map(&prepare_fast_batch_request/1)
+
+    batch =
+      prepared
+      |> Enum.flat_map(fn
+        {:ok, request} -> [request]
+        _other -> []
+      end)
+
+    case apply_prepared_fast_batch(batch) do
+      {:ok, patch_results} ->
+        Enum.map(prepared, fn
+          {:ok, request} ->
+            result = Map.fetch!(patch_results, request.key)
+            finish_fast_batch_request(request, result)
+
+          {:fallback, volume, camera_name, deleted_hour_keys, updates, opts} ->
+            apply_hour_changes_fast_with_stats(
+              volume,
+              camera_name,
+              deleted_hour_keys,
+              updates,
+              opts
+            )
+
+          {:error, reason} ->
+            {:error, reason}
+        end)
+
+      {:error, _reason} ->
+        Enum.map(prepared, fn
+          {:ok, request} ->
+            apply_hour_changes_fast_with_stats(
+              request.volume,
+              request.camera,
+              request.deleted_hour_keys,
+              request.updates,
+              request.original_opts
+            )
+
+          {:fallback, volume, camera_name, deleted_hour_keys, updates, opts} ->
+            apply_hour_changes_fast_with_stats(
+              volume,
+              camera_name,
+              deleted_hour_keys,
+              updates,
+              opts
+            )
+
+          {:error, reason} ->
+            {:error, reason}
+        end)
+    end
+  end
+
   def delete_hours(%Volume{} = volume, camera_name, hour_keys, opts \\ [])
       when is_binary(camera_name) and is_list(hour_keys) do
     hour_key_set = hour_keys |> Enum.filter(&is_binary/1) |> MapSet.new()
@@ -1282,6 +1340,127 @@ defmodule SesameDvr.Storage.CameraIndex do
       _other ->
         :error
     end
+  end
+
+  defp prepare_fast_batch_request(%{
+         volume: %Volume{} = volume,
+         camera: camera_name,
+         deleted_hour_keys: deleted_hour_keys,
+         updates: updates,
+         opts: opts
+       })
+       when is_binary(camera_name) and is_list(updates) and is_list(opts) do
+    deleted_hour_keys = hour_key_set(deleted_hour_keys)
+
+    updates =
+      updates
+      |> normalize_hour_updates()
+      |> Enum.filter(&(&1.camera == camera_name))
+
+    if MapSet.size(deleted_hour_keys) == 0 and updates == [] do
+      {:fallback, volume, camera_name, deleted_hour_keys, updates, opts}
+    else
+      writer_id = writer_id(volume, opts)
+      index_path = path(volume, camera_name, writer_id: writer_id)
+      cidx_path = CameraIndexCidx.path_for_term_path(index_path)
+      cidx_opts = opts_with_camera_cidx_retention(camera_name, opts)
+
+      {:ok,
+       %{
+         key: {volume.id, camera_name},
+         volume: volume,
+         camera: camera_name,
+         writer_id: writer_id,
+         index_path: index_path,
+         cidx_path: cidx_path,
+         deleted_hour_keys: deleted_hour_keys,
+         updates: updates,
+         original_opts: opts,
+         cidx_opts: cidx_opts,
+         started_ms: monotonic_ms()
+       }}
+    end
+  end
+
+  defp prepare_fast_batch_request(_request), do: {:error, :invalid_request}
+
+  defp apply_prepared_fast_batch([]), do: {:ok, %{}}
+
+  defp apply_prepared_fast_batch(requests) do
+    requests
+    |> Enum.group_by(& &1.volume.id)
+    |> Enum.reduce_while({:ok, %{}}, fn {_volume_id, volume_requests}, {:ok, acc} ->
+      [%{volume: volume, cidx_opts: opts} | _] = volume_requests
+
+      cidx_requests =
+        Enum.map(volume_requests, fn request ->
+          %{
+            path: request.cidx_path,
+            volume_id: volume.id,
+            camera: request.camera,
+            writer_id: request.writer_id,
+            deleted_hour_keys: request.deleted_hour_keys,
+            updates: request.updates,
+            opts: request.cidx_opts
+          }
+        end)
+
+      batch_opts =
+        opts
+        |> Keyword.put(:io_lane, :camera_index_materializer)
+        |> Keyword.put(:io_volume, volume)
+
+      case CameraIndexCidx.patch_hour_changes_batch(cidx_requests, batch_opts) do
+        {:ok, results} ->
+          results =
+            volume_requests
+            |> Enum.zip(results)
+            |> Map.new(fn {request, result} -> {request.key, result} end)
+
+          {:cont, {:ok, Map.merge(acc, results)}}
+
+        {:error, _reason} = error ->
+          {:halt, error}
+      end
+    end)
+  end
+
+  defp finish_fast_batch_request(request, {:ok, result}) do
+    {:ok, cache_ms} =
+      timed_ok(fn ->
+        CameraIndexCache.invalidate(request.index_path)
+        CameraIndexCache.invalidate_dir(Path.dirname(request.index_path))
+        :ok
+      end)
+
+    stats =
+      %{
+        added_hours: Map.get(result, :added_hours, 0),
+        updated_hours: Map.get(result, :updated_hours, 0),
+        upserted_hours: Map.get(result, :upserted_hours, 0),
+        deleted_hours: MapSet.size(request.deleted_hour_keys),
+        camera_index_load_last_ms: Map.get(result, :read_ms, 0),
+        camera_index_compact_last_ms: 0,
+        camera_index_build_last_ms: 0,
+        camera_index_encode_last_ms: Map.get(result, :encode_ms, 0),
+        camera_index_write_last_ms: Map.get(result, :write_ms, 0),
+        camera_index_rename_last_ms: 0,
+        camera_index_cache_last_ms: cache_ms,
+        camera_index_write_bytes: Map.get(result, :bytes, 0),
+        camera_summary: Map.get(result, :summary)
+      }
+
+    {:ok, Map.fetch!(result, :index), stats |> put_upsert_timing(request.started_ms)}
+  end
+
+  defp finish_fast_batch_request(request, {:error, _reason}) do
+    apply_hour_changes_fast_with_stats(
+      request.volume,
+      request.camera,
+      request.deleted_hour_keys,
+      request.updates,
+      request.original_opts
+    )
   end
 
   defp empty_upsert_stats do

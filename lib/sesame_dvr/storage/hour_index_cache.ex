@@ -232,6 +232,53 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   def camera_delta(_volume_id, _camera, _opts), do: empty_delta(nil, nil)
 
+  def camera_deltas(keys, opts \\ [])
+
+  def camera_deltas(keys, opts) when is_list(keys) do
+    if delta_cache_enabled?(opts) do
+      table = ensure_delta_table()
+      now_ms = System.monotonic_time(:millisecond)
+      ttl_ms = ttl_ms(opts)
+      include_applied? = Keyword.get(opts, :include_applied?, false)
+
+      keys
+      |> Enum.reduce([], fn
+        {volume_id, camera}, acc when is_binary(volume_id) and is_binary(camera) ->
+          key = camera_delta_key(volume_id, camera)
+
+          case :ets.lookup(table, key) do
+            [{^key, delta, inserted_at_ms}] ->
+              if delta_expired?(now_ms, inserted_at_ms, ttl_ms) do
+                :ets.delete(table, key)
+                increment_counter(:delta_expired)
+                acc
+              else
+                public = public_delta(volume_id, camera, delta, include_applied?)
+
+                if public.entries == [] do
+                  acc
+                else
+                  increment_counter(:delta_hit)
+                  [public | acc]
+                end
+              end
+
+            _miss ->
+              increment_counter(:delta_miss)
+              acc
+          end
+
+        _key, acc ->
+          acc
+      end)
+      |> Enum.reverse()
+    else
+      []
+    end
+  end
+
+  def camera_deltas(_keys, _opts), do: []
+
   def ack_camera_delta(volume_id, camera, generation, opts \\ [])
 
   def ack_camera_delta(volume_id, camera, generation, opts)

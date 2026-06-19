@@ -310,6 +310,8 @@ defmodule SesameDvr.Storage.RawFileIOTest do
     source = Path.join(root, "index.tmp")
     target = Path.join(root, "index.term")
     extra = Path.join(root, "extra.term")
+    batch_a = Path.join(root, "batch-a.term")
+    batch_b = Path.join(root, "batch-b.term")
     tree_dir = Path.join(root, "tree")
     volume = {:volume, "raw-file-native"}
     opts = [scheduler: name, io_lane: :catalog_camera_index, io_volume: volume]
@@ -328,6 +330,21 @@ defmodule SesameDvr.Storage.RawFileIOTest do
     assert :ok = RawFileIO.pwrite(target, [{0, "PAY"}, {3, "LOAD"}], opts)
     assert {:ok, "PAYLOAD"} = RawFileIO.read(target)
 
+    assert :ok = RawFileIO.write(batch_a, "aaaaaa", opts)
+    assert :ok = RawFileIO.write(batch_b, "bbbbbb", opts)
+
+    assert :ok =
+             RawFileIO.pwrite_batch(
+               [
+                 {batch_a, [{1, "AA"}, {4, "A"}]},
+                 {batch_b, [{0, "B"}, {3, "BB"}]}
+               ],
+               opts
+             )
+
+    assert {:ok, "aAAaAa"} = RawFileIO.read(batch_a)
+    assert {:ok, "BbbBBb"} = RawFileIO.read(batch_b)
+
     assert :ok = RawFileIO.write(extra, "x", opts)
     assert :ok = RawFileIO.rm(extra, scheduler: name, io_lane: :delete_file, io_volume: volume)
     refute File.exists?(extra)
@@ -345,11 +362,14 @@ defmodule SesameDvr.Storage.RawFileIOTest do
       delete_file_lane = Enum.find(stats.lanes, &(&1.lane == "delete_file"))
       delete_dir_lane = Enum.find(stats.lanes, &(&1.lane == "delete_dir"))
 
-      assert index_lane.completed == 5
-      assert index_lane.bytes == 15
+      assert index_lane.completed == 8
+      assert index_lane.bytes == 33
       assert delete_file_lane.completed == 1
       assert delete_dir_lane.completed == 1
     end)
+
+    operations = RawFileIO.stats().operations |> Map.new(&{&1.operation, &1})
+    assert operations["pwrite_batch"].calls >= 1
   end
 
   defp assert_wait_until(fun, timeout_ms \\ 1_000) do

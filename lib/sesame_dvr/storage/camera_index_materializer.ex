@@ -16,6 +16,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   alias SesameDvr.Storage.CameraIndexActualStateCache
   alias SesameDvr.Storage.CameraIndexDirtyJournal
   alias SesameDvr.Storage.CameraIndexDurableStateCache
+  alias SesameDvr.Storage.CameraIndexIntentFlusher
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
 
@@ -419,7 +420,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       lastCursorTotal: state.last_cursor_total,
       lastCursor: public_cursor(state.last_cursor),
       dirtyJournalReplayedCameras: Map.get(state, :dirty_journal_replayed_cameras, 0),
-      dirtyJournalReplayedHours: Map.get(state, :dirty_journal_replayed_hours, 0)
+      dirtyJournalReplayedHours: Map.get(state, :dirty_journal_replayed_hours, 0),
+      cidxIntentFlusher: CameraIndexIntentFlusher.stats()
     }
   end
 
@@ -841,10 +843,15 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
   defp apply_delta_key_chunk(%Config{} = config, keys) when is_list(keys) do
     keys
-    |> Enum.reduce({nil, empty_apply_stats()}, fn key, {error, acc} ->
-      case apply_delta_key(config, key) do
+    |> CameraIndexActualStateCache.deltas()
+    |> Enum.group_by(&Map.get(&1, :volume_id))
+    |> Enum.reduce({nil, empty_apply_stats()}, fn {_volume_id, deltas}, {error, acc} ->
+      case apply_delta_batch(config, deltas) do
         {:ok, stats} ->
           {error, merge_apply_stats(acc, stats)}
+
+        {:error, reason, stats} ->
+          {error || {:error, reason}, merge_apply_stats(acc, stats)}
 
         {:error, reason} ->
           {error || {:error, reason}, acc}
@@ -870,10 +877,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     |> Enum.reject(&(&1 == []))
   end
 
-  defp apply_delta_key(%Config{} = config, {volume_id, camera})
+  defp apply_delta(%Config{} = config, %{volume_id: volume_id, camera: camera} = delta)
        when is_binary(volume_id) and is_binary(camera) do
-    delta = CameraIndexActualStateCache.delta(volume_id, camera)
-
     volume = delta_volume(delta) || Config.storage_volume(config, volume_id)
 
     cond do
@@ -938,7 +943,184 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     end
   end
 
-  defp apply_delta_key(_config, _key), do: {:ok, empty_apply_stats()}
+  defp apply_delta(_config, _delta), do: {:ok, empty_apply_stats()}
+
+  defp apply_delta_batch(%Config{} = config, deltas) when is_list(deltas) do
+    {pending, immediate_error, immediate_stats} =
+      Enum.reduce(deltas, {[], nil, empty_apply_stats()}, fn delta, {pending, error, stats} ->
+        case prepare_delta_application(config, delta) do
+          {:apply, request} ->
+            {[request | pending], error, stats}
+
+          {:ok, delta_stats} ->
+            {pending, error, merge_apply_stats(stats, delta_stats)}
+
+          {:error, reason} ->
+            {pending, error || {:error, reason}, stats}
+        end
+      end)
+
+    pending = Enum.reverse(pending)
+
+    {apply_error, apply_stats} =
+      if pending == [] do
+        {nil, empty_apply_stats()}
+      else
+        pending
+        |> Enum.map(& &1.camera_index_request)
+        |> CameraIndexIntentFlusher.flush_requests()
+        |> Enum.zip(pending)
+        |> Enum.reduce({nil, empty_apply_stats()}, fn {result, request}, {error, stats} ->
+          case finish_delta_application(request, result) do
+            {:ok, delta_stats} ->
+              {error, merge_apply_stats(stats, delta_stats)}
+
+            {:error, reason} ->
+              {error || {:error, reason}, stats}
+          end
+        end)
+      end
+
+    stats = merge_apply_stats(immediate_stats, apply_stats)
+
+    case immediate_error || apply_error do
+      nil -> {:ok, stats}
+      {:error, reason} -> {:error, reason, stats}
+      reason -> {:error, reason, stats}
+    end
+  end
+
+  defp apply_delta_batch(%Config{} = config, delta), do: apply_delta(config, delta)
+
+  defp prepare_delta_application(
+         %Config{} = config,
+         %{volume_id: volume_id, camera: camera} = delta
+       )
+       when is_binary(volume_id) and is_binary(camera) do
+    volume = delta_volume(delta) || Config.storage_volume(config, volume_id)
+
+    cond do
+      delta.entries == [] ->
+        {:ok, empty_apply_stats()}
+
+      not match?(%Volume{}, volume) ->
+        :ok = CameraIndexActualStateCache.ack_delta(volume_id, camera, delta.generation)
+        {:ok, empty_apply_stats()}
+
+      true ->
+        started_ms = monotonic_ms()
+
+        trace_camera_delta(delta, :camera_materializer_started, %{
+          generation: delta.generation,
+          entries: length(delta.entries)
+        })
+
+        with {:ok, upserts, delete_hours, change_stats} <-
+               current_hour_changes(volume, camera, delta.entries) do
+          action_count = length(upserts) + MapSet.size(delete_hours)
+
+          if action_count == 0 do
+            stats =
+              change_stats
+              |> Map.put(:materialized_cameras, 1)
+
+            :ok = CameraIndexActualStateCache.ack_delta(volume_id, camera, delta.generation)
+
+            trace_camera_delta(delta, :camera_materializer_applied, %{
+              generation: delta.generation,
+              applyMs: elapsed_ms(started_ms),
+              upsertedHours: 0,
+              addedHours: 0,
+              updatedHours: 0,
+              deletedHours: 0,
+              cameraIndexFlushes: 0,
+              enqueuedVolumeCameras: 0
+            })
+
+            {:ok, stats}
+          else
+            {:apply,
+             %{
+               volume: volume,
+               camera: camera,
+               delta: delta,
+               started_ms: started_ms,
+               change_stats: change_stats,
+               camera_index_request: %{
+                 volume: volume,
+                 camera: camera,
+                 deleted_hour_keys: delete_hours,
+                 updates: upserts,
+                 opts: camera_index_opts(volume)
+               }
+             }}
+          end
+        else
+          {:error, reason} ->
+            trace_camera_delta(delta, :camera_materializer_failed, %{
+              generation: delta.generation,
+              reason: inspect(reason)
+            })
+
+            {:error, reason}
+        end
+    end
+  end
+
+  defp prepare_delta_application(_config, _delta), do: {:ok, empty_apply_stats()}
+
+  defp finish_delta_application(
+         %{volume: volume, camera: camera, delta: delta, started_ms: started_ms} = request,
+         {:ok, camera_index, stats}
+       ) do
+    apply_ms = elapsed_ms(started_ms)
+    camera_summary = Map.get(stats, :camera_summary) || CameraIndex.summary(camera_index)
+
+    stats =
+      request.change_stats
+      |> merge_apply_stats(stats)
+      |> Map.put(:camera_summary, camera_summary)
+      |> Map.put(:materialized_cameras, 1)
+      |> Map.put(:enqueued_volume_cameras, 0)
+      |> Map.update(:camera_index_apply_ms_samples, [apply_ms], fn samples ->
+        [apply_ms | List.wrap(samples)]
+      end)
+      |> Map.put(:camera_index_apply_last_ms, apply_ms)
+      |> then(&maybe_enqueue_volume_delta(volume, camera, delta, &1))
+
+    :ok = CameraIndexActualStateCache.ack_delta(volume.id, camera, delta.generation)
+
+    trace_camera_delta(delta, :camera_materializer_applied, %{
+      generation: delta.generation,
+      applyMs: apply_ms,
+      upsertedHours: Map.get(stats, :upserted_hours, 0),
+      addedHours: Map.get(stats, :added_hours, 0),
+      updatedHours: Map.get(stats, :updated_hours, 0),
+      deletedHours: Map.get(stats, :deleted_hours, 0),
+      cameraIndexFlushes: Map.get(stats, :camera_index_flushes, 0),
+      enqueuedVolumeCameras: Map.get(stats, :enqueued_volume_cameras, 0)
+    })
+
+    {:ok, stats}
+  end
+
+  defp finish_delta_application(%{delta: delta}, {:error, reason}) do
+    trace_camera_delta(delta, :camera_materializer_failed, %{
+      generation: delta.generation,
+      reason: inspect(reason)
+    })
+
+    {:error, reason}
+  end
+
+  defp finish_delta_application(%{delta: delta}, :error) do
+    trace_camera_delta(delta, :camera_materializer_failed, %{
+      generation: delta.generation,
+      reason: "camera_index_materializer_failed"
+    })
+
+    {:error, :camera_index_materializer_failed}
+  end
 
   defp delta_volume(%{volume_id: volume_id, entries: entries}) when is_binary(volume_id) do
     entries

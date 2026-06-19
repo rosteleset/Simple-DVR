@@ -5,17 +5,20 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.CameraIndexCidx
+  alias SesameDvr.Storage.CameraIndexIntentFlusher
   alias SesameDvr.Storage.RawFileIO
 
   setup do
     CameraIndexCidx.clear_layout_cache()
     CameraIndexCidx.reset_metrics()
+    CameraIndexIntentFlusher.reset_stats()
     CameraIndexCache.clear()
     RawFileIO.reset_stats()
 
     on_exit(fn ->
       CameraIndexCidx.clear_layout_cache()
       CameraIndexCidx.reset_metrics()
+      CameraIndexIntentFlusher.reset_stats()
       CameraIndexCache.clear()
       RawFileIO.reset_stats()
     end)
@@ -399,6 +402,143 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     assert [%{segment_count: 25, bytes: 2_500, generation: 42}] = loaded.hours["2026/05/09/13"]
     assert loaded.segment_count == 35
     assert loaded.bytes == 3_500
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "fast patches multiple camera indexes through one cidx batch" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    writer_id = "writer-a"
+    cameras = ["cam1", "cam2"]
+
+    for camera <- cameras do
+      index = camera_index(volume, camera, writer_id, ["2026/05/09/12"])
+      assert {:ok, _saved} = CameraIndex.save(volume, camera, index, writer_id: writer_id)
+    end
+
+    CameraIndexCidx.reset_metrics()
+    RawFileIO.reset_stats()
+
+    requests =
+      for {camera, count} <- Enum.zip(cameras, [25, 30]) do
+        %{
+          volume: volume,
+          camera: camera,
+          deleted_hour_keys: [],
+          updates: [
+            %{
+              camera: camera,
+              hour_key: "2026/05/09/12",
+              hour_path: Path.join([root, "segments", camera, "2026", "05", "09", "12"]),
+              hour_index: hour_index(camera, "2026/05/09/12", 42, count: count)
+            }
+          ],
+          opts: [
+            writer_id: writer_id,
+            load_writer_only: true,
+            validate_loaded_placements: false,
+            io_lane: :camera_index_materializer,
+            io_volume: volume
+          ]
+        }
+      end
+
+    assert [{:ok, patched1, stats1}, {:ok, patched2, stats2}] =
+             CameraIndex.apply_hour_changes_fast_batch_with_stats(requests)
+
+    assert patched1.segment_count == 25
+    assert patched2.segment_count == 30
+    assert stats1.updated_hours == 1
+    assert stats2.updated_hours == 1
+
+    assert %{
+             patch: %{count: 2},
+             patchPhases: %{
+               prepare: %{count: 2},
+               pwrite: %{count: 1}
+             },
+             rewrite: %{count: 0}
+           } = CameraIndexCidx.stats()
+
+    CameraIndexCache.clear()
+
+    for {camera, count} <- Enum.zip(cameras, [25, 30]) do
+      assert {:ok, loaded} =
+               CameraIndex.load(volume, camera,
+                 writer_id: writer_id,
+                 load_writer_only: true,
+                 validate_loaded_placements: false
+               )
+
+      assert loaded.segment_count == count
+    end
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "cidx intent flusher coalesces repeated hour updates before patching" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    writer_id = "writer-a"
+    camera = "cam1"
+
+    index = camera_index(volume, camera, writer_id, ["2026/05/09/12"])
+    assert {:ok, _saved} = CameraIndex.save(volume, camera, index, writer_id: writer_id)
+
+    CameraIndexCidx.reset_metrics()
+    CameraIndexIntentFlusher.reset_stats()
+
+    request = fn count ->
+      %{
+        volume: volume,
+        camera: camera,
+        deleted_hour_keys: [],
+        updates: [
+          %{
+            camera: camera,
+            hour_key: "2026/05/09/12",
+            hour_path: Path.join([root, "segments", camera, "2026", "05", "09", "12"]),
+            hour_index: hour_index(camera, "2026/05/09/12", 42, count: count)
+          }
+        ],
+        opts: [
+          writer_id: writer_id,
+          load_writer_only: true,
+          validate_loaded_placements: false,
+          io_lane: :camera_index_materializer,
+          io_volume: volume
+        ]
+      }
+    end
+
+    assert [{:ok, patched1, _stats1}, {:ok, patched2, _stats2}] =
+             CameraIndexIntentFlusher.flush_requests([request.(25), request.(30)])
+
+    assert patched1.segment_count == 30
+    assert patched2.segment_count == 30
+
+    assert %{
+             receivedIntents: 2,
+             replacedIntents: 1,
+             writtenPatches: 1,
+             errors: 0,
+             lastBatchSize: 1
+           } = CameraIndexIntentFlusher.stats()
+
+    assert %{patch: %{count: 1}, patchPhases: %{pwrite: %{count: 1}}} =
+             CameraIndexCidx.stats()
+
+    CameraIndexCache.clear()
+
+    assert {:ok, loaded} =
+             CameraIndex.load(volume, camera,
+               writer_id: writer_id,
+               load_writer_only: true,
+               validate_loaded_placements: false
+             )
+
+    assert loaded.segment_count == 30
 
     on_exit(fn -> File.rm_rf(root) end)
   end

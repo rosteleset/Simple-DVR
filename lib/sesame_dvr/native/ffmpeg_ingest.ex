@@ -129,6 +129,37 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> :unavailable
   end
 
+  def raw_file_pwrite_batch(batch) when is_list(batch) do
+    case nif_raw_file_pwrite_batch_async(batch) do
+      {:ok, request_id} when is_integer(request_id) ->
+        receive do
+          {:sesame_dvr_raw_file_io_result, ^request_id, result} ->
+            normalize_raw_file_result(result)
+        after
+          @raw_file_io_async_timeout_ms ->
+            {:error, :timeout}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+
+      other ->
+        {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def cidx_patch_batch(requests) when is_list(requests) do
+    normalize_cidx_patch_result(nif_cidx_patch_batch(requests))
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
   def raw_file_rename(source, target) when is_binary(source) and is_binary(target) do
     normalize_raw_file_result(nif_raw_file_rename(source, target))
   rescue
@@ -173,6 +204,10 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp normalize_raw_file_result(:missing), do: :missing
   defp normalize_raw_file_result({:error, reason}), do: {:error, reason}
   defp normalize_raw_file_result(other), do: {:error, {:unexpected_result, other}}
+
+  defp normalize_cidx_patch_result({:ok, results}) when is_list(results), do: {:ok, results}
+  defp normalize_cidx_patch_result({:error, reason}), do: {:error, reason}
+  defp normalize_cidx_patch_result(other), do: {:error, {:unexpected_result, other}}
 
   defp raw_file_pwrite_async(path, writes) do
     case nif_raw_file_pwrite_async(path, writes) do
@@ -1194,6 +1229,12 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_raw_file_pwrite_async(_path, _writes),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_raw_file_pwrite_batch_async(_batch),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_cidx_patch_batch(_requests),
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_raw_file_pwrite(_path, _writes),

@@ -307,6 +307,82 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert [] = HourIndexCache.camera_delta_keys()
   end
 
+  test "reads camera deltas in batch without including acked generations" do
+    volume_id = "dvr-a"
+    volume_root = "/archive-a"
+    hour_13 = "2026/06/06/13"
+    hour_14 = "2026/06/06/14"
+
+    assert :ok =
+             HourIndexCache.put_latest(
+               volume_id,
+               "segments/cam-a/#{hour_13}",
+               %{
+                 camera: "cam-a",
+                 hour_key: hour_13,
+                 hour_path: "segments/cam-a/#{hour_13}",
+                 generation: 1,
+                 summary: %{bytes: 10},
+                 segments: []
+               },
+               io_volume: %{root: volume_root}
+             )
+
+    assert :ok =
+             HourIndexCache.put_latest(
+               volume_id,
+               "segments/cam-b/#{hour_13}",
+               %{
+                 camera: "cam-b",
+                 hour_key: hour_13,
+                 hour_path: "segments/cam-b/#{hour_13}",
+                 generation: 1,
+                 summary: %{bytes: 20},
+                 segments: []
+               },
+               io_volume: %{root: volume_root}
+             )
+
+    assert [
+             %{camera: "cam-a", generation: 1, entries: [%{hour_key: ^hour_13}]},
+             %{camera: "cam-b", generation: 1, entries: [%{hour_key: ^hour_13}]}
+           ] =
+             HourIndexCache.camera_deltas([
+               {volume_id, "cam-a"},
+               {volume_id, "cam-b"},
+               {volume_id, "missing"}
+             ])
+
+    assert :ok = HourIndexCache.ack_camera_delta(volume_id, "cam-a", 1)
+
+    assert :ok =
+             HourIndexCache.put_latest(
+               volume_id,
+               "segments/cam-b/#{hour_14}",
+               %{
+                 camera: "cam-b",
+                 hour_key: hour_14,
+                 hour_path: "segments/cam-b/#{hour_14}",
+                 generation: 1,
+                 summary: %{bytes: 30},
+                 segments: []
+               },
+               io_volume: %{root: volume_root}
+             )
+
+    assert [
+             %{
+               camera: "cam-b",
+               generation: 2,
+               entries: [%{hour_key: ^hour_13}, %{hour_key: ^hour_14}]
+             }
+           ] =
+             HourIndexCache.camera_deltas([
+               {volume_id, "cam-a"},
+               {volume_id, "cam-b"}
+             ])
+  end
+
   test "orders camera delta keys by oldest pending entry when requested" do
     volume_id = "dvr-a"
     volume_root = "/archive-a"

@@ -1021,6 +1021,11 @@ enum RawFileIoJob {
         path: String,
         writes: Vec<(u64, Vec<u8>)>,
     },
+    PwriteBatch {
+        request_id: u64,
+        pid: LocalPid,
+        batch: Vec<(String, Vec<(u64, Vec<u8>)>)>,
+    },
 }
 
 struct RawFileIoWorkerPool {
@@ -1087,6 +1092,14 @@ fn raw_file_io_run_job(job: RawFileIoJob) {
             let result = raw_file_pwrite_owned(&path, writes);
             raw_file_io_send_result(pid, request_id, result);
         }
+        RawFileIoJob::PwriteBatch {
+            request_id,
+            pid,
+            batch,
+        } => {
+            let result = raw_file_pwrite_batch_owned(batch);
+            raw_file_io_send_result(pid, request_id, result);
+        }
     }
 }
 
@@ -1113,6 +1126,628 @@ fn raw_file_pwrite_owned(path: &str, writes: Vec<(u64, Vec<u8>)>) -> std::io::Re
 
             Ok(())
         })
+}
+
+fn raw_file_pwrite_batch_owned(batch: Vec<(String, Vec<(u64, Vec<u8>)>)>) -> std::io::Result<()> {
+    for (path, writes) in batch {
+        raw_file_pwrite_owned(&path, writes)?;
+    }
+
+    Ok(())
+}
+
+const CIDX_VERSION: u16 = 1;
+const CIDX_HEADER_SIZE: usize = 65_536;
+const CIDX_HEADER_A_OFFSET: usize = 0;
+const CIDX_HEADER_B_OFFSET: usize = CIDX_HEADER_SIZE;
+const CIDX_BLOCKS_OFFSET: usize = CIDX_HEADER_SIZE * 2;
+const CIDX_BLOCK_SIZE: usize = 1_024;
+const CIDX_TABLE_ENTRY_SIZE: usize = 64;
+const CIDX_COVERAGE_SECONDS: usize = 3_600;
+const CIDX_COVERAGE_BITMAP_BYTES: usize = CIDX_COVERAGE_SECONDS / 8;
+const CIDX_NIL_I64: i64 = -1;
+const CIDX_STATE_EMPTY: u8 = 0;
+const CIDX_STATE_PRESENT: u8 = 1;
+const CIDX_STATE_DELETED: u8 = 2;
+const CIDX_HEADER_MAGIC: &[u8] = b"SESAME_CIDX_HDR1";
+const CIDX_BLOCK_MAGIC: &[u8] = b"SESAME_CIDX_BLK1";
+const CIDX_HEADER_PREFIX_BYTES: usize =
+    16 + 2 + 2 + 8 + 4 + 4 + 4 + 8 + 8 + 8 + 8 + 8 + 4 + 8 + 8 + 4 + 4 + 4 + 4;
+const CIDX_BLOCK_BODY_BYTES: usize =
+    16 + 2 + 1 + 1 + 8 + 8 + 8 + 8 + 8 + 4 + 8 + 1 + 4 + CIDX_COVERAGE_BITMAP_BYTES;
+
+type CidxNativeRange = (f64, f64);
+type CidxNativeUpdatePayload = (u64, i64, i64, i64, u32, u64, bool, Vec<CidxNativeRange>);
+type CidxNativeUpdate = (String, CidxNativeUpdatePayload);
+type CidxNativeRequest = (
+    String,
+    String,
+    String,
+    String,
+    Vec<String>,
+    Vec<CidxNativeUpdate>,
+);
+
+#[derive(Clone)]
+struct CidxHeader {
+    slot: u16,
+    generation: u64,
+    capacity: u32,
+    retention_hours: u32,
+    created_at_unix: i64,
+    updated_at_unix: i64,
+    flags: u32,
+    table: Vec<CidxTableEntry>,
+}
+
+#[derive(Clone)]
+struct CidxTableEntry {
+    state: u8,
+    block_index: u32,
+    epoch_hour: i64,
+    hour_generation: u64,
+    block_crc: u32,
+    from_unix_ms: i64,
+    to_unix_ms: i64,
+    latest_segment_unix_ms: i64,
+    segment_count: u32,
+    retention_pending: bool,
+    bytes: u64,
+}
+
+struct CidxBlock {
+    epoch_hour: i64,
+    generation: u64,
+    from_unix_ms: i64,
+    to_unix_ms: i64,
+    latest_segment_unix_ms: i64,
+    segment_count: u32,
+    bytes: u64,
+    retention_pending: bool,
+    coverage_bitmap: [u8; CIDX_COVERAGE_BITMAP_BYTES],
+}
+
+#[derive(Default)]
+struct CidxPatchStats {
+    added_hours: u32,
+    updated_hours: u32,
+    deleted_hours: u32,
+    upserted_hours: u32,
+    patched_blocks: u32,
+    written_bytes: u64,
+}
+
+fn cidx_patch_batch_owned(requests: Vec<CidxNativeRequest>) -> Vec<Result<CidxPatchResult, Atom>> {
+    requests.into_iter().map(cidx_patch_one_owned).collect()
+}
+
+struct CidxPatchResult {
+    generation: u64,
+    hour_count: u32,
+    segment_count: u64,
+    bytes: u64,
+    retention_pending_count: u32,
+    from_unix_ms: i64,
+    to_unix_ms: i64,
+    latest_segment_unix_ms: i64,
+    updated_at_unix: i64,
+    added_hours: u32,
+    updated_hours: u32,
+    deleted_hours: u32,
+    upserted_hours: u32,
+    patched_blocks: u32,
+    written_bytes: u64,
+}
+
+fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPatchResult, Atom> {
+    let (path, _volume_id, _camera, _writer_id, deleted_hour_keys, updates) = request;
+    let mut header = cidx_read_header(&path).map_err(|_| atoms::einval())?;
+
+    let mut by_epoch: HashMap<i64, usize> = HashMap::new();
+    for (slot, entry) in header.table.iter().enumerate() {
+        if matches!(entry.state, CIDX_STATE_PRESENT | CIDX_STATE_DELETED) && entry.epoch_hour >= 0 {
+            by_epoch.insert(entry.epoch_hour, slot);
+        }
+    }
+
+    let mut update_by_hour: HashMap<String, CidxNativeUpdate> = HashMap::new();
+    for update in updates {
+        update_by_hour.insert(update.0.clone(), update);
+    }
+
+    let mut changed: Vec<String> = deleted_hour_keys;
+    for hour_key in update_by_hour.keys() {
+        if !changed.iter().any(|key| key == hour_key) {
+            changed.push(hour_key.clone());
+        }
+    }
+
+    let mut blocks: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut stats = CidxPatchStats {
+        deleted_hours: changed
+            .iter()
+            .filter(|hour_key| !update_by_hour.contains_key(*hour_key))
+            .count() as u32,
+        upserted_hours: update_by_hour.len() as u32,
+        ..Default::default()
+    };
+
+    for hour_key in changed {
+        let epoch_hour = cidx_epoch_hour_for_key(&hour_key).ok_or(atoms::einval())?;
+        let existing_slot = by_epoch.get(&epoch_hour).copied();
+
+        if let Some(update) = update_by_hour.get(&hour_key) {
+            let slot = existing_slot
+                .or_else(|| cidx_reusable_slot(&header.table))
+                .ok_or(atoms::enospc())?;
+            let block = cidx_block_from_update(epoch_hour, update);
+            let encoded_block = cidx_encode_block(&block);
+            let table_entry = cidx_table_entry_from_block(
+                CIDX_STATE_PRESENT,
+                slot as u32,
+                &block,
+                &encoded_block,
+            );
+
+            if matches!(header.table.get(slot), Some(entry) if entry.state == CIDX_STATE_PRESENT) {
+                stats.updated_hours += 1;
+            } else {
+                stats.added_hours += 1;
+            }
+
+            header.table[slot] = table_entry.clone();
+            by_epoch.insert(epoch_hour, slot);
+            stats.patched_blocks += 1;
+            stats.written_bytes += encoded_block.len() as u64;
+            blocks.push((slot as u32, encoded_block));
+        } else {
+            let slot = existing_slot
+                .or_else(|| cidx_reusable_slot(&header.table))
+                .ok_or(atoms::enospc())?;
+            header.table[slot] = cidx_deleted_table_entry(epoch_hour, slot as u32);
+            by_epoch.insert(epoch_hour, slot);
+        }
+    }
+
+    header.generation = header.generation.saturating_add(1);
+    header.slot = if header.slot == 0 { 1 } else { 0 };
+    header.updated_at_unix = unix_now_seconds();
+
+    let summary = cidx_summary_from_table(&header.table);
+    let header_payload = cidx_encode_header(&header, &summary);
+    let header_offset = if header.slot == 0 {
+        CIDX_HEADER_A_OFFSET
+    } else {
+        CIDX_HEADER_B_OFFSET
+    } as u64;
+
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .map_err(|_| atoms::eio())?;
+
+    for (slot, payload) in blocks {
+        raw_file_write_all_at(
+            &mut file,
+            (CIDX_BLOCKS_OFFSET + slot as usize * CIDX_BLOCK_SIZE) as u64,
+            &payload,
+        )
+        .map_err(|_| atoms::eio())?;
+    }
+
+    raw_file_write_all_at(&mut file, header_offset, &header_payload).map_err(|_| atoms::eio())?;
+    stats.written_bytes += header_payload.len() as u64;
+
+    Ok(CidxPatchResult {
+        generation: header.generation,
+        hour_count: summary.hour_count,
+        segment_count: summary.segment_count,
+        bytes: summary.bytes,
+        retention_pending_count: summary.retention_pending_count,
+        from_unix_ms: summary.from_unix_ms,
+        to_unix_ms: summary.to_unix_ms,
+        latest_segment_unix_ms: summary.latest_segment_unix_ms,
+        updated_at_unix: header.updated_at_unix,
+        added_hours: stats.added_hours,
+        updated_hours: stats.updated_hours,
+        deleted_hours: stats.deleted_hours,
+        upserted_hours: stats.upserted_hours,
+        patched_blocks: stats.patched_blocks,
+        written_bytes: stats.written_bytes,
+    })
+}
+
+struct CidxSummary {
+    hour_count: u32,
+    segment_count: u64,
+    bytes: u64,
+    retention_pending_count: u32,
+    from_unix_ms: i64,
+    to_unix_ms: i64,
+    latest_segment_unix_ms: i64,
+}
+
+fn cidx_summary_from_table(table: &[CidxTableEntry]) -> CidxSummary {
+    let present = table
+        .iter()
+        .filter(|entry| entry.state == CIDX_STATE_PRESENT)
+        .collect::<Vec<_>>();
+
+    CidxSummary {
+        hour_count: present.len() as u32,
+        segment_count: present.iter().map(|entry| entry.segment_count as u64).sum(),
+        bytes: present.iter().map(|entry| entry.bytes).sum(),
+        retention_pending_count: present
+            .iter()
+            .filter(|entry| entry.retention_pending)
+            .count() as u32,
+        from_unix_ms: present
+            .iter()
+            .filter_map(|entry| cidx_present_i64(entry.from_unix_ms))
+            .min()
+            .unwrap_or(CIDX_NIL_I64),
+        to_unix_ms: present
+            .iter()
+            .filter_map(|entry| cidx_present_i64(entry.to_unix_ms))
+            .max()
+            .unwrap_or(CIDX_NIL_I64),
+        latest_segment_unix_ms: present
+            .iter()
+            .filter_map(|entry| cidx_present_i64(entry.latest_segment_unix_ms))
+            .max()
+            .unwrap_or(CIDX_NIL_I64),
+    }
+}
+
+fn cidx_present_i64(value: i64) -> Option<i64> {
+    if value >= 0 {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn cidx_read_header(path: &str) -> std::io::Result<CidxHeader> {
+    let mut file = fs::File::open(path)?;
+    let mut body = vec![0_u8; CIDX_BLOCKS_OFFSET];
+    file.read_exact(&mut body)?;
+
+    [CIDX_HEADER_A_OFFSET, CIDX_HEADER_B_OFFSET]
+        .iter()
+        .filter_map(|offset| cidx_decode_header_slot(&body[*offset..*offset + CIDX_HEADER_SIZE]))
+        .max_by_key(|header| header.generation)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid cidx"))
+}
+
+fn cidx_decode_header_slot(input: &[u8]) -> Option<CidxHeader> {
+    if input.len() < CIDX_HEADER_SIZE || &input[0..16] != CIDX_HEADER_MAGIC {
+        return None;
+    }
+
+    let version = read_u16(input, 16)?;
+    let slot = read_u16(input, 18)?;
+    let generation = read_u64(input, 20)?;
+    let capacity = read_u32(input, 28)?;
+    let retention_hours = read_u32(input, 32)?;
+    let block_size = read_u32(input, 36)?;
+    let created_at_unix = read_i64(input, 40)?;
+    let updated_at_unix = read_i64(input, 48)?;
+    let _from_unix_ms = read_i64(input, 56)?;
+    let _to_unix_ms = read_i64(input, 64)?;
+    let _latest_segment_unix_ms = read_i64(input, 72)?;
+    let _hour_count = read_u32(input, 80)?;
+    let _segment_count = read_u64(input, 84)?;
+    let _bytes = read_u64(input, 92)?;
+    let _retention_pending_count = read_u32(input, 100)?;
+    let flags = read_u32(input, 104)?;
+    let table_bytes = read_u32(input, 108)? as usize;
+    let table_crc = read_u32(input, 112)?;
+
+    if version != CIDX_VERSION
+        || slot > 1
+        || capacity == 0
+        || block_size != CIDX_BLOCK_SIZE as u32
+        || table_bytes != capacity as usize * CIDX_TABLE_ENTRY_SIZE
+        || CIDX_HEADER_PREFIX_BYTES + table_bytes + 4 > input.len()
+    {
+        return None;
+    }
+
+    let table_start = CIDX_HEADER_PREFIX_BYTES;
+    let table_end = table_start + table_bytes;
+    let table = &input[table_start..table_end];
+    let crc = read_u32(input, table_end)?;
+
+    if crc32fast::hash(table) != table_crc || crc32fast::hash(&input[0..table_end]) != crc {
+        return None;
+    }
+
+    Some(CidxHeader {
+        slot,
+        generation,
+        capacity,
+        retention_hours,
+        created_at_unix,
+        updated_at_unix,
+        flags,
+        table: cidx_decode_table(table)?,
+    })
+}
+
+fn cidx_decode_table(table: &[u8]) -> Option<Vec<CidxTableEntry>> {
+    if table.len() % CIDX_TABLE_ENTRY_SIZE != 0 {
+        return None;
+    }
+
+    let mut entries = Vec::with_capacity(table.len() / CIDX_TABLE_ENTRY_SIZE);
+
+    for chunk in table.chunks_exact(CIDX_TABLE_ENTRY_SIZE) {
+        entries.push(CidxTableEntry {
+            state: *chunk.get(0)?,
+            block_index: read_u32(chunk, 1)?,
+            epoch_hour: read_i64(chunk, 5)?,
+            hour_generation: read_u64(chunk, 13)?,
+            block_crc: read_u32(chunk, 21)?,
+            from_unix_ms: read_i64(chunk, 25)?,
+            to_unix_ms: read_i64(chunk, 33)?,
+            latest_segment_unix_ms: read_i64(chunk, 41)?,
+            segment_count: read_u32(chunk, 49)?,
+            retention_pending: *chunk.get(53)? != 0,
+            bytes: read_u64(chunk, 54)?,
+        });
+    }
+
+    Some(entries)
+}
+
+fn cidx_encode_header(header: &CidxHeader, summary: &CidxSummary) -> Vec<u8> {
+    let table = cidx_encode_table(&header.table);
+    let table_crc = crc32fast::hash(&table);
+    let mut body = Vec::with_capacity(CIDX_HEADER_PREFIX_BYTES + table.len());
+
+    body.extend_from_slice(CIDX_HEADER_MAGIC);
+    body.extend_from_slice(&CIDX_VERSION.to_be_bytes());
+    body.extend_from_slice(&header.slot.to_be_bytes());
+    body.extend_from_slice(&header.generation.to_be_bytes());
+    body.extend_from_slice(&header.capacity.to_be_bytes());
+    body.extend_from_slice(&header.retention_hours.to_be_bytes());
+    body.extend_from_slice(&(CIDX_BLOCK_SIZE as u32).to_be_bytes());
+    body.extend_from_slice(&header.created_at_unix.to_be_bytes());
+    body.extend_from_slice(&header.updated_at_unix.to_be_bytes());
+    body.extend_from_slice(&summary.from_unix_ms.to_be_bytes());
+    body.extend_from_slice(&summary.to_unix_ms.to_be_bytes());
+    body.extend_from_slice(&summary.latest_segment_unix_ms.to_be_bytes());
+    body.extend_from_slice(&summary.hour_count.to_be_bytes());
+    body.extend_from_slice(&summary.segment_count.to_be_bytes());
+    body.extend_from_slice(&summary.bytes.to_be_bytes());
+    body.extend_from_slice(&summary.retention_pending_count.to_be_bytes());
+    body.extend_from_slice(&header.flags.to_be_bytes());
+    body.extend_from_slice(&(table.len() as u32).to_be_bytes());
+    body.extend_from_slice(&table_crc.to_be_bytes());
+    body.extend_from_slice(&table);
+
+    let crc = crc32fast::hash(&body);
+    let mut payload = body;
+    payload.extend_from_slice(&crc.to_be_bytes());
+    payload
+}
+
+fn cidx_encode_table(table: &[CidxTableEntry]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(table.len() * CIDX_TABLE_ENTRY_SIZE);
+
+    for entry in table {
+        payload.push(entry.state);
+        payload.extend_from_slice(&entry.block_index.to_be_bytes());
+        payload.extend_from_slice(&entry.epoch_hour.to_be_bytes());
+        payload.extend_from_slice(&entry.hour_generation.to_be_bytes());
+        payload.extend_from_slice(&entry.block_crc.to_be_bytes());
+        payload.extend_from_slice(&entry.from_unix_ms.to_be_bytes());
+        payload.extend_from_slice(&entry.to_unix_ms.to_be_bytes());
+        payload.extend_from_slice(&entry.latest_segment_unix_ms.to_be_bytes());
+        payload.extend_from_slice(&entry.segment_count.to_be_bytes());
+        payload.push(if entry.retention_pending { 1 } else { 0 });
+        payload.extend_from_slice(&entry.bytes.to_be_bytes());
+        payload.extend_from_slice(&0_u16.to_be_bytes());
+    }
+
+    payload
+}
+
+fn cidx_block_from_update(epoch_hour: i64, update: &CidxNativeUpdate) -> CidxBlock {
+    let (
+        generation,
+        from_unix_ms,
+        to_unix_ms,
+        latest_segment_unix_ms,
+        segment_count,
+        bytes,
+        retention_pending,
+        ranges,
+    ) = &update.1;
+
+    CidxBlock {
+        epoch_hour,
+        generation: *generation,
+        from_unix_ms: *from_unix_ms,
+        to_unix_ms: *to_unix_ms,
+        latest_segment_unix_ms: *latest_segment_unix_ms,
+        segment_count: *segment_count,
+        bytes: *bytes,
+        retention_pending: *retention_pending,
+        coverage_bitmap: cidx_coverage_bitmap(epoch_hour, ranges),
+    }
+}
+
+fn cidx_table_entry_from_block(
+    state: u8,
+    slot: u32,
+    block: &CidxBlock,
+    encoded_block: &[u8],
+) -> CidxTableEntry {
+    let crc_offset = CIDX_BLOCK_BODY_BYTES;
+    let block_crc = u32::from_be_bytes([
+        encoded_block[crc_offset],
+        encoded_block[crc_offset + 1],
+        encoded_block[crc_offset + 2],
+        encoded_block[crc_offset + 3],
+    ]);
+
+    CidxTableEntry {
+        state,
+        block_index: slot,
+        epoch_hour: block.epoch_hour,
+        hour_generation: block.generation,
+        block_crc,
+        from_unix_ms: block.from_unix_ms,
+        to_unix_ms: block.to_unix_ms,
+        latest_segment_unix_ms: block.latest_segment_unix_ms,
+        segment_count: block.segment_count,
+        retention_pending: block.retention_pending,
+        bytes: block.bytes,
+    }
+}
+
+fn cidx_deleted_table_entry(epoch_hour: i64, slot: u32) -> CidxTableEntry {
+    CidxTableEntry {
+        state: CIDX_STATE_DELETED,
+        block_index: slot,
+        epoch_hour,
+        hour_generation: 0,
+        block_crc: 0,
+        from_unix_ms: CIDX_NIL_I64,
+        to_unix_ms: CIDX_NIL_I64,
+        latest_segment_unix_ms: CIDX_NIL_I64,
+        segment_count: 0,
+        retention_pending: false,
+        bytes: 0,
+    }
+}
+
+fn cidx_encode_block(block: &CidxBlock) -> Vec<u8> {
+    let mut body = Vec::with_capacity(CIDX_BLOCK_BODY_BYTES);
+    body.extend_from_slice(CIDX_BLOCK_MAGIC);
+    body.extend_from_slice(&CIDX_VERSION.to_be_bytes());
+    body.push(CIDX_STATE_PRESENT);
+    body.push(if block.retention_pending { 1 } else { 0 });
+    body.extend_from_slice(&block.epoch_hour.to_be_bytes());
+    body.extend_from_slice(&block.generation.to_be_bytes());
+    body.extend_from_slice(&block.from_unix_ms.to_be_bytes());
+    body.extend_from_slice(&block.to_unix_ms.to_be_bytes());
+    body.extend_from_slice(&block.latest_segment_unix_ms.to_be_bytes());
+    body.extend_from_slice(&block.segment_count.to_be_bytes());
+    body.extend_from_slice(&block.bytes.to_be_bytes());
+    body.push(0);
+    body.extend_from_slice(&0_u32.to_be_bytes());
+    body.extend_from_slice(&block.coverage_bitmap);
+
+    let crc = crc32fast::hash(&body);
+    let mut payload = body;
+    payload.extend_from_slice(&crc.to_be_bytes());
+    payload.resize(CIDX_BLOCK_SIZE, 0);
+    payload
+}
+
+fn cidx_reusable_slot(table: &[CidxTableEntry]) -> Option<usize> {
+    table
+        .iter()
+        .position(|entry| entry.state == CIDX_STATE_EMPTY)
+        .or_else(|| {
+            table
+                .iter()
+                .position(|entry| entry.state == CIDX_STATE_DELETED)
+        })
+}
+
+fn cidx_coverage_bitmap(
+    epoch_hour: i64,
+    ranges: &[CidxNativeRange],
+) -> [u8; CIDX_COVERAGE_BITMAP_BYTES] {
+    let mut bitmap = [0_u8; CIDX_COVERAGE_BITMAP_BYTES];
+    let hour_start = (epoch_hour as f64) * 3_600.0;
+
+    for (from, duration) in ranges {
+        if !from.is_finite() || !duration.is_finite() || *duration <= 0.0 {
+            continue;
+        }
+
+        let start = ((*from - hour_start).floor() as i64).clamp(0, CIDX_COVERAGE_SECONDS as i64);
+        let end =
+            ((*from + *duration - hour_start).ceil() as i64).clamp(0, CIDX_COVERAGE_SECONDS as i64);
+
+        if end <= start {
+            continue;
+        }
+
+        for second in start..end {
+            let second = second as usize;
+            let byte = second / 8;
+            let bit = 7 - (second % 8);
+            bitmap[byte] |= 1 << bit;
+        }
+    }
+
+    bitmap
+}
+
+fn cidx_epoch_hour_for_key(hour_key: &str) -> Option<i64> {
+    let parts = hour_key.split('/').collect::<Vec<_>>();
+    if parts.len() != 4 {
+        return None;
+    }
+
+    let year = parts[0].parse::<i32>().ok()?;
+    let month = parts[1].parse::<u8>().ok()?;
+    let day = parts[2].parse::<u8>().ok()?;
+    let hour = parts[3].parse::<u8>().ok()?;
+
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 {
+        return None;
+    }
+
+    let days = days_from_civil(year, month as u32, day as u32);
+    Some((days * 24) + hour as i64)
+}
+
+fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let year = year - if month <= 2 { 1 } else { 0 };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let month = month as i32;
+    let day = day as i32;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era * 146_097 + doe - 719_468) as i64
+}
+
+fn unix_now_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn read_u16(input: &[u8], offset: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(
+        input.get(offset..offset + 2)?.try_into().ok()?,
+    ))
+}
+
+fn read_u32(input: &[u8], offset: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(
+        input.get(offset..offset + 4)?.try_into().ok()?,
+    ))
+}
+
+fn read_u64(input: &[u8], offset: usize) -> Option<u64> {
+    Some(u64::from_be_bytes(
+        input.get(offset..offset + 8)?.try_into().ok()?,
+    ))
+}
+
+fn read_i64(input: &[u8], offset: usize) -> Option<i64> {
+    Some(i64::from_be_bytes(
+        input.get(offset..offset + 8)?.try_into().ok()?,
+    ))
 }
 
 #[derive(Clone, Copy)]
@@ -3250,6 +3885,111 @@ fn nif_raw_file_pwrite_async<'a>(
     }
 }
 
+#[rustler::nif]
+fn nif_raw_file_pwrite_batch_async<'a>(
+    env: Env<'a>,
+    batch: Vec<(String, Vec<(u64, Binary<'a>)>)>,
+) -> NifResult<Term<'a>> {
+    let request_id = RAW_FILE_IO_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+    let pid = env.pid();
+    let mut owned_batch = Vec::with_capacity(batch.len());
+
+    for (path, writes) in batch {
+        let mut owned_writes = Vec::with_capacity(writes.len());
+
+        for (offset, payload) in writes {
+            owned_writes.push((offset, payload.as_slice().to_vec()));
+        }
+
+        owned_batch.push((path, owned_writes));
+    }
+
+    let job = RawFileIoJob::PwriteBatch {
+        request_id,
+        pid,
+        batch: owned_batch,
+    };
+
+    match RAW_FILE_IO_WORKER_POOL.enqueue(job) {
+        Ok(()) => Ok((atoms::ok(), request_id).encode(env)),
+        Err(_) => Ok((atoms::error(), atoms::eio()).encode(env)),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_cidx_patch_batch<'a>(env: Env<'a>, requests: Vec<Term<'a>>) -> NifResult<Term<'a>> {
+    let requests = requests
+        .into_iter()
+        .map(cidx_decode_patch_request)
+        .collect::<NifResult<Vec<_>>>()?;
+
+    let results = cidx_patch_batch_owned(requests)
+        .into_iter()
+        .map(|result| cidx_patch_result_term(env, result))
+        .collect::<Vec<_>>();
+
+    Ok((atoms::ok(), results).encode(env))
+}
+
+fn cidx_decode_patch_request(term: Term) -> NifResult<CidxNativeRequest> {
+    let (path, volume_id, camera, writer_id, deleted_hour_keys, updates): (
+        String,
+        String,
+        String,
+        String,
+        Vec<String>,
+        Vec<Term>,
+    ) = term.decode()?;
+
+    let updates = updates
+        .into_iter()
+        .map(cidx_decode_patch_update)
+        .collect::<NifResult<Vec<_>>>()?;
+
+    Ok((
+        path,
+        volume_id,
+        camera,
+        writer_id,
+        deleted_hour_keys,
+        updates,
+    ))
+}
+
+fn cidx_decode_patch_update(term: Term) -> NifResult<CidxNativeUpdate> {
+    let (
+        hour_key,
+        (
+            generation,
+            from_unix_ms,
+            to_unix_ms,
+            latest_segment_unix_ms,
+            segment_count,
+            bytes,
+            retention_pending,
+        ),
+        ranges,
+    ): (
+        String,
+        (u64, i64, i64, i64, u32, u64, bool),
+        Vec<CidxNativeRange>,
+    ) = term.decode()?;
+
+    Ok((
+        hour_key,
+        (
+            generation,
+            from_unix_ms,
+            to_unix_ms,
+            latest_segment_unix_ms,
+            segment_count,
+            bytes,
+            retention_pending,
+            ranges,
+        ),
+    ))
+}
+
 #[rustler::nif(schedule = "DirtyIo")]
 fn nif_raw_file_pwrite<'a>(
     env: Env<'a>,
@@ -3355,6 +4095,39 @@ fn raw_file_io_result_term<'a>(env: Env<'a>, result: std::io::Result<()>) -> Ter
     match result {
         Ok(()) => atoms::ok().encode(env),
         Err(error) => (atoms::error(), raw_file_error_atom(&error)).encode(env),
+    }
+}
+
+fn cidx_patch_result_term<'a>(env: Env<'a>, result: Result<CidxPatchResult, Atom>) -> Term<'a> {
+    match result {
+        Ok(result) => (
+            atoms::ok(),
+            (
+                (
+                    result.generation,
+                    result.hour_count,
+                    result.segment_count,
+                    result.bytes,
+                    result.retention_pending_count,
+                ),
+                (
+                    result.from_unix_ms,
+                    result.to_unix_ms,
+                    result.latest_segment_unix_ms,
+                    result.updated_at_unix,
+                ),
+                (
+                    result.added_hours,
+                    result.updated_hours,
+                    result.deleted_hours,
+                    result.upserted_hours,
+                    result.patched_blocks,
+                    result.written_bytes,
+                ),
+            ),
+        )
+            .encode(env),
+        Err(reason) => (atoms::error(), reason).encode(env),
     }
 }
 

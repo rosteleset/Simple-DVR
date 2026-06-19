@@ -670,6 +670,39 @@ systemctl is-active irqbalance
     replay может восстановить latest `.cidx` intent из journal без повторного
     чтения `.hidx` с диска. Старый v1 journal без summary остаётся
     совместимым и при replay по-прежнему догружается из `HourIndex`;
+  - `CameraIndexMaterializer` больше не делает отдельный cache lookup на каждую
+    `{volume,camera}` внутри worker loop: slice забирает coalesced deltas
+    batch-ом из `HourIndexCache.camera_deltas/2`, после чего каждый worker
+    применяет уже готовые intent records. Это уменьшает BEAM orchestration
+    вокруг `.cidx` patch, но не переносит сам flusher/ack в Rust;
+  - нижний слой `.cidx` patch вынесен в native batch primitive:
+    `CameraIndexCidx.patch_hour_changes_batch/2` сначала пробует
+    `FFmpegIngest.cidx_patch_batch/1`, а Rust читает active `.cidx`
+    header/table, применяет deletes/upserts, пересчитывает summary, пишет
+    изменённые 1KB blocks и alternate header без BEAM encode/pwrite loop.
+    BEAM full/prepare/write path остаётся fallback при недоступном native NIF
+    или ошибке конкретного request;
+  - одиночные `.cidx` writes (`patch_hour_changes/7`, full rewrite/migration)
+    также переведены с `RawFileIO.pwrite/3` на `RawFileIO.pwrite_batch/2`,
+    чтобы даже fallback-path не делал много отдельных BEAM DirtyIO вызовов;
+  - добавлен batch `.cidx` intent flusher на BEAM-side:
+    `CameraIndexCidx.patch_hour_changes_batch/2` принимает несколько
+    `{volume,camera,hour}` intents, coalesce уже выполняется выше в
+    `HourIndexCache`, а затем применяет их через native `.cidx` batch primitive
+    или BEAM fallback. `CameraIndex.apply_hour_changes_fast_batch_with_stats/1`
+    группирует requests по volume, чтобы один raw batch не смешивал разные
+    `io_volume` permits, а `CameraIndexMaterializer` теперь применяет worker
+    deltas через этот batch path и ack-ает pending только после успешного
+    результата;
+  - выделен отдельный BEAM-side `CameraIndexIntentFlusher`: materializer теперь
+    отдаёт ему `.cidx` requests, flusher считает `received/written/errors` и
+    вызывает batch `.cidx` write. Это делает границу будущего native durable
+    flusher явной, а не спрятанной внутри worker loop materializer-а;
+  - `CameraIndexIntentFlusher` теперь является supervised process. Его
+    `flush_requests/2` остаётся синхронной ack boundary для
+    `CameraIndexMaterializer`, но сам `.cidx` write выполняется в отдельной
+    task, поэтому flusher-process не сериализует все materializer workers.
+    Dashboard показывает `running`, active/max-active flushes и batch metrics;
   - старый BEAM fast append остаётся fallback/shadow path для случаев, где
     native не может безопасно приложить append: old target request без local
     plan, invalid/corrupt `.hidx`, out-of-order append, tombstone/deleted
@@ -677,10 +710,12 @@ systemctl is-active irqbalance
 - Что это ещё не закрывает:
   - `.cidx` intent пока durability/coalescing получает через существующий
     BEAM-supervised `HourIndexCache` + `CameraIndexDirtyJournal` поверх
-    `RawFileIO/native file ops`, а не через отдельный native background
-    flusher; это уже убирает повторный `HourIndex` upsert, disk read на replay
-    нового journal-format и `ArchiveIndexQueue` из native-indexed normal path,
-    но ещё оставляет BEAM commit handoff для materializer signal;
+    `RawFileIO/native file ops` и native `.cidx` patch primitive, а не через
+    отдельный native background flusher; это уже убирает повторный `HourIndex`
+    upsert, disk read на replay нового journal-format и `ArchiveIndexQueue` из
+    native-indexed normal path, но ещё оставляет BEAM commit handoff и
+    BEAM-side `CameraIndexIntentFlusher` вместо native durable background
+    flusher;
   - нужны native метрики `.hidx` append/create/fallback и, если захотим убрать
     последний BEAM handoff, отдельная native/batched durable queue для `.cidx`
     intents с replay/ack/compaction.

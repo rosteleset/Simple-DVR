@@ -1985,6 +1985,26 @@
     ].filter(Boolean).join(" · ") || "-";
   }
 
+  function retentionCidxIntentFlusherText(flusher) {
+    if (!flusher || typeof flusher !== "object") return "-";
+    return [
+      flusher.running === false ? "not running" : "running",
+      flusher.activeFlushes != null
+        ? `active ${formatCount(flusher.activeFlushes)} / ${formatCount(flusher.maxActiveFlushes)}`
+        : null,
+      `${formatCount(flusher.flushes)} flushes`,
+      flusher.lastBatchSize != null
+        ? `batch ${formatCount(flusher.lastBatchSize)} / ${formatCount(flusher.maxBatchSize)}`
+        : null,
+      flusher.receivedIntents != null ? `received ${formatCount(flusher.receivedIntents)}` : null,
+      flusher.replacedIntents != null ? `replaced ${formatCount(flusher.replacedIntents)}` : null,
+      flusher.writtenPatches != null ? `written ${formatCount(flusher.writtenPatches)}` : null,
+      flusher.lastFlushMs != null ? `last ${formatMs(flusher.lastFlushMs)}` : null,
+      flusher.maxFlushMs != null ? `max ${formatMs(flusher.maxFlushMs)}` : null,
+      flusher.errors != null ? `${formatCount(flusher.errors)} errors` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
   function lifecycleCacheBrief(cache) {
     if (!cache || typeof cache !== "object") return "-";
     if (cache.status) return cache.status;
@@ -2444,6 +2464,7 @@
         ["Camera materializer", retentionCameraMaterializerText(cameraMaterializer)],
         ["Camera materializer flush", retentionIndexFlushText(cameraMaterializer)],
         ["Camera materializer phases", retentionCameraMaterializerPhaseText(cameraMaterializer)],
+        ["CIDX flusher", retentionCidxIntentFlusherText(cameraMaterializer.cidxIntentFlusher || {})],
         ["HourIndex hidx", hourIndexHidxText(hourIndexHidx)],
         ["CameraIndex cidx", cameraIndexCidxText(cameraIndexCidx)],
         ["Volume materializer", retentionVolumeMaterializerText(volumeMaterializer)],

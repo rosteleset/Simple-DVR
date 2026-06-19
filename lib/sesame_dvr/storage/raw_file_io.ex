@@ -180,6 +180,42 @@ defmodule SesameDvr.Storage.RawFileIO do
     end)
   end
 
+  def pwrite_batch(batch, opts \\ []) when is_list(batch) do
+    normalized_batch = normalize_pwrite_batch(batch)
+
+    bytes =
+      Enum.reduce(normalized_batch, 0, fn {_path, writes}, acc ->
+        acc +
+          Enum.reduce(writes, 0, fn
+            {_offset, payload}, item_acc -> item_acc + payload_bytes(payload)
+            _other, item_acc -> item_acc
+          end)
+      end)
+
+    ops =
+      Enum.reduce(normalized_batch, 0, fn {_path, writes}, acc ->
+        acc + length(writes)
+      end)
+
+    with_raw_metric(
+      :pwrite_batch,
+      [bytes: bytes, items: ops, path: first_batch_path(normalized_batch)],
+      fn ->
+        schedule_raw_io(
+          first_batch_path(normalized_batch) || "",
+          opts,
+          %{bytes: bytes, files: length(normalized_batch), ops: ops},
+          fn ->
+            case FFmpegIngest.raw_file_pwrite_batch(normalized_batch) do
+              :unavailable -> do_pwrite_batch(normalized_batch)
+              result -> result
+            end
+          end
+        )
+      end
+    )
+  end
+
   def stat(path) when is_binary(path) do
     with_raw_metric(:stat, [path: path], fn -> do_stat(path) end)
   end
@@ -307,6 +343,27 @@ defmodule SesameDvr.Storage.RawFileIO do
       :unavailable -> File.stat(path)
       result -> result
     end
+  end
+
+  defp normalize_pwrite_batch(batch) do
+    batch
+    |> Enum.flat_map(fn
+      {path, writes} when is_binary(path) and is_list(writes) -> [{path, writes}]
+      %{path: path, writes: writes} when is_binary(path) and is_list(writes) -> [{path, writes}]
+      _other -> []
+    end)
+  end
+
+  defp first_batch_path([{path, _writes} | _rest]), do: path
+  defp first_batch_path(_batch), do: nil
+
+  defp do_pwrite_batch(batch) do
+    Enum.reduce_while(batch, :ok, fn {path, writes}, :ok ->
+      case do_pwrite(path, writes) do
+        :ok -> {:cont, :ok}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
   end
 
   defp legacy_exists?(path) when is_binary(path) do

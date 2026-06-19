@@ -3,6 +3,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
 
   import Bitwise
 
+  alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.IndexWriteBudget
@@ -146,7 +147,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
 
           write_started_us = System.monotonic_time(:microsecond)
 
-          case RawFileIO.pwrite(path, writes, opts) do
+          case RawFileIO.pwrite_batch([{path, writes}], opts) do
             :ok ->
               write_us = elapsed_us(write_started_us)
               write_ms = us_to_ms(write_us)
@@ -244,7 +245,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
 
           write_started_us = System.monotonic_time(:microsecond)
 
-          case RawFileIO.pwrite(path, writes, opts) do
+          case RawFileIO.pwrite_batch([{path, writes}], opts) do
             :ok ->
               write_us = elapsed_us(write_started_us)
               write_ms = us_to_ms(write_us)
@@ -265,6 +266,19 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
           invalidate_layout_cache(path)
           error
       end
+    end
+  end
+
+  def patch_hour_changes_batch(requests, opts \\ []) when is_list(requests) do
+    case native_patch_hour_changes_batch(requests) do
+      {:ok, results} ->
+        results
+
+      :unavailable ->
+        requests
+        |> Enum.with_index()
+        |> Enum.map(fn {request, index} -> prepare_hour_change_batch_request(request, index) end)
+        |> flush_prepared_hour_change_batch(opts)
     end
   end
 
@@ -675,6 +689,330 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     else
       _other ->
         {:error, :patch_failed}
+    end
+  end
+
+  defp prepare_hour_change_batch_request(request, index) when is_map(request) do
+    path = Map.get(request, :path)
+    volume_id = Map.get(request, :volume_id)
+    camera = Map.get(request, :camera)
+    writer_id = Map.get(request, :writer_id)
+
+    deleted_hour_keys =
+      request
+      |> Map.get(:deleted_hour_keys, [])
+      |> normalize_hour_key_list()
+      |> Enum.filter(&is_binary/1)
+      |> MapSet.new()
+
+    updates =
+      request
+      |> Map.get(:updates, [])
+      |> normalize_patch_updates()
+
+    opts = Map.get(request, :opts, [])
+    started_us = System.monotonic_time(:microsecond)
+
+    cond do
+      not (is_binary(path) and is_binary(volume_id) and is_binary(camera)) ->
+        {:error, index, :invalid_request}
+
+      MapSet.size(deleted_hour_keys) == 0 and updates == [] ->
+        case patch_layout(path) do
+          {:ok, %{header: header}, _read_ms} ->
+            {:noop, index,
+             %{
+               index: summary_index_from_header(header, volume_id, camera, writer_id),
+               summary: summary_from_header(header, camera),
+               bytes: 0,
+               read_ms: 0,
+               encode_ms: 0,
+               write_ms: 0,
+               added_hours: 0,
+               updated_hours: 0,
+               deleted_hours: 0,
+               upserted_hours: 0,
+               patched_blocks: 0
+             }}
+
+          _other ->
+            invalidate_layout_cache(path)
+            {:error, index, :invalid_cidx}
+        end
+
+      true ->
+        case prepare_hour_change_patch(
+               path,
+               volume_id,
+               camera,
+               writer_id,
+               deleted_hour_keys,
+               updates,
+               opts
+             ) do
+          {:ok, writes, result, layout} ->
+            prepare_us = elapsed_us(started_us)
+
+            bytes =
+              Enum.reduce(writes, 0, fn {_offset, payload}, acc -> acc + byte_size(payload) end)
+
+            {:prepared, index, path, writes, result, layout, bytes, prepare_us, started_us}
+
+          {:error, reason} ->
+            invalidate_layout_cache(path)
+            {:error, index, reason}
+        end
+    end
+  end
+
+  defp prepare_hour_change_batch_request(_request, index), do: {:error, index, :invalid_request}
+
+  defp native_patch_hour_changes_batch(requests) do
+    started_us = System.monotonic_time(:microsecond)
+
+    with {:ok, native_requests} <- native_patch_requests(requests),
+         {:ok, native_results} <- FFmpegIngest.cidx_patch_batch(native_requests) do
+      elapsed_us = elapsed_us(started_us)
+
+      total_bytes =
+        native_results
+        |> Enum.reduce(0, fn
+          {:ok, result}, acc -> acc + native_patch_written_bytes(result)
+          _other, acc -> acc
+        end)
+
+      :ok = metric_record(:patch_pwrite, total_bytes, elapsed_us)
+      :ok = metric_record(:patch, total_bytes, elapsed_us)
+
+      Enum.each(requests, fn request ->
+        request
+        |> Map.get(:path)
+        |> invalidate_layout_cache()
+      end)
+
+      {:ok,
+       requests
+       |> Enum.zip(native_results)
+       |> Enum.map(fn {request, result} -> native_patch_result(request, result) end)}
+    else
+      :unavailable -> :unavailable
+      {:error, _reason} -> :unavailable
+      _other -> :unavailable
+    end
+  end
+
+  defp native_patch_written_bytes(
+         {_generation, _hour_count, _segment_count, _bytes, _retention_pending_count,
+          _from_unix_ms, _to_unix_ms, _latest_segment_unix_ms, _updated_at_unix, _added_hours,
+          _updated_hours, _deleted_hours, _upserted_hours, _patched_blocks, written_bytes}
+       )
+       when is_integer(written_bytes),
+       do: written_bytes
+
+  defp native_patch_written_bytes(_result), do: 0
+
+  defp native_patch_requests(requests) do
+    requests
+    |> Enum.map(&native_patch_request/1)
+    |> Enum.reduce_while({:ok, []}, fn
+      {:ok, request}, {:ok, acc} -> {:cont, {:ok, [request | acc]}}
+      :unavailable, _acc -> {:halt, :unavailable}
+    end)
+    |> case do
+      {:ok, requests} -> {:ok, Enum.reverse(requests)}
+      :unavailable -> :unavailable
+    end
+  end
+
+  defp native_patch_request(request) when is_map(request) do
+    path = Map.get(request, :path)
+    volume_id = Map.get(request, :volume_id)
+    camera = Map.get(request, :camera)
+    writer_id = Map.get(request, :writer_id) || ""
+
+    deleted_hour_keys =
+      request
+      |> Map.get(:deleted_hour_keys, [])
+      |> normalize_hour_key_list()
+      |> Enum.filter(&is_binary/1)
+
+    updates =
+      request
+      |> Map.get(:updates, [])
+      |> normalize_patch_updates()
+      |> Enum.map(&native_patch_update/1)
+
+    cond do
+      not (is_binary(path) and is_binary(volume_id) and is_binary(camera) and
+               is_binary(writer_id)) ->
+        :unavailable
+
+      Enum.any?(updates, &match?(:unavailable, &1)) ->
+        :unavailable
+
+      true ->
+        {:ok, {path, volume_id, camera, writer_id, deleted_hour_keys, updates}}
+    end
+  end
+
+  defp native_patch_request(_request), do: :unavailable
+
+  defp native_patch_update(%{hour_key: hour_key, hour_index: hour_index})
+       when is_binary(hour_key) and is_map(hour_index) do
+    summary = map_value(hour_index, :summary) || %{}
+
+    with generation when is_integer(generation) <-
+           integer_value(map_value(hour_index, :generation), 0),
+         from_unix_ms when is_integer(from_unix_ms) <-
+           native_i64(map_value(summary, :from_unix_ms)),
+         to_unix_ms when is_integer(to_unix_ms) <- native_i64(map_value(summary, :to_unix_ms)),
+         bytes when is_integer(bytes) <- integer_value(map_value(summary, :bytes), 0),
+         count when is_integer(count) <- integer_value(map_value(summary, :count), 0),
+         ranges when is_list(ranges) <- native_ranges(map_value(summary, :ranges) || []) do
+      {
+        hour_key,
+        {
+          generation,
+          from_unix_ms,
+          to_unix_ms,
+          to_unix_ms,
+          max(count, 0),
+          max(bytes, 0),
+          map_value(hour_index, :retention_pending) == true
+        },
+        ranges
+      }
+    else
+      _other -> :unavailable
+    end
+  end
+
+  defp native_patch_update(_update), do: :unavailable
+
+  defp native_i64(value) when is_integer(value), do: value
+  defp native_i64(_value), do: @nil_i64
+
+  defp native_ranges(ranges) when is_list(ranges) do
+    ranges
+    |> Enum.flat_map(fn
+      %{from: from, duration: duration} when is_number(from) and is_number(duration) ->
+        [{from / 1, duration / 1}]
+
+      _other ->
+        []
+    end)
+  end
+
+  defp native_patch_result(
+         request,
+         {:ok,
+          {{generation, hour_count, segment_count, bytes, retention_pending_count},
+           {from_unix_ms, to_unix_ms, latest_segment_unix_ms, updated_at_unix},
+           {added_hours, updated_hours, deleted_hours, upserted_hours, patched_blocks,
+            written_bytes}}}
+       ) do
+    summary =
+      %{
+        from_unix_ms: nullable_i64(from_unix_ms),
+        to_unix_ms: nullable_i64(to_unix_ms),
+        latest_segment_unix_ms: nullable_i64(latest_segment_unix_ms),
+        hour_count: hour_count,
+        segment_count: segment_count,
+        bytes: bytes,
+        retention_pending_count: retention_pending_count,
+        updated_at_unix: nullable_i64(updated_at_unix),
+        generation: generation
+      }
+      |> drop_nil_values()
+
+    {:ok,
+     %{
+       index:
+         summary
+         |> Map.put(:version, 1)
+         |> Map.put(:volume_id, Map.get(request, :volume_id))
+         |> Map.put(:writer_id, Map.get(request, :writer_id))
+         |> Map.put(:camera, Map.get(request, :camera))
+         |> Map.put(:hours, %{}),
+       summary: summary,
+       bytes: written_bytes,
+       read_ms: 0,
+       encode_ms: 0,
+       write_ms: 0,
+       added_hours: added_hours,
+       updated_hours: updated_hours,
+       deleted_hours: deleted_hours,
+       upserted_hours: upserted_hours,
+       patched_blocks: patched_blocks
+     }}
+  end
+
+  defp native_patch_result(_request, {:error, reason}), do: {:error, reason}
+  defp native_patch_result(_request, _result), do: {:error, :native_cidx_patch_failed}
+
+  defp flush_prepared_hour_change_batch(prepared_results, opts) do
+    initial_results =
+      List.duplicate(nil, length(prepared_results))
+
+    {prepared, results} =
+      Enum.reduce(prepared_results, {[], initial_results}, fn
+        {:prepared, index, path, writes, result, layout, bytes, prepare_us, started_us},
+        {prepared, results} ->
+          item = {index, path, writes, result, layout, bytes, prepare_us, started_us}
+          {[item | prepared], results}
+
+        {:noop, index, result}, {prepared, results} ->
+          {prepared, List.replace_at(results, index, {:ok, result})}
+
+        {:error, index, reason}, {prepared, results} ->
+          {prepared, List.replace_at(results, index, {:error, reason})}
+      end)
+
+    prepared = Enum.reverse(prepared)
+
+    if prepared == [] do
+      {:ok, results}
+    else
+      batch =
+        Enum.map(prepared, fn {_index, path, writes, _result, _layout, _bytes, _prepare_us,
+                               _started_us} ->
+          {path, writes}
+        end)
+
+      write_started_us = System.monotonic_time(:microsecond)
+
+      case RawFileIO.pwrite_batch(batch, opts) do
+        :ok ->
+          write_us = elapsed_us(write_started_us)
+          write_ms = us_to_ms(write_us)
+          total_bytes = Enum.reduce(prepared, 0, fn item, acc -> acc + elem(item, 5) end)
+
+          metric_record(:patch_pwrite, total_bytes, write_us)
+
+          results =
+            Enum.reduce(prepared, results, fn
+              {index, path, _writes, result, layout, bytes, prepare_us, started_us}, results ->
+                put_layout_cache(path, layout)
+                metric_record(:patch_prepare, bytes, prepare_us)
+                metric_record(:patch, bytes, elapsed_us(started_us))
+
+                List.replace_at(
+                  results,
+                  index,
+                  {:ok, %{result | bytes: bytes, write_ms: write_ms}}
+                )
+            end)
+
+          {:ok, results}
+
+        {:error, reason} ->
+          Enum.each(prepared, fn {_index, path, _writes, _result, _layout, _bytes, _prepare_us,
+                                  _started_us} ->
+            invalidate_layout_cache(path)
+          end)
+
+          {:error, reason}
+      end
     end
   end
 
@@ -1582,6 +1920,8 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     metric_incr(:layout_cache_invalidate)
     :ok
   end
+
+  defp invalidate_layout_cache(_path), do: :ok
 
   defp compact_layout_cache(%{header: %{table: table} = header}) when is_binary(table) do
     {:ok,
