@@ -14,6 +14,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeIndexMaterializer
 
@@ -153,6 +154,67 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
     assert %{pending: 1} = wait_for_queue_pending(1)
     refute File.exists?(HourIndex.path(Path.dirname(target.segment_path)))
+  end
+
+  test "native indexed committed segments bypass archive index queue" do
+    root = tmp_dir()
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    config = %Config{dvr_root: root, cameras: [camera], segment_duration: 4}
+    old_config = Store.get()
+    unix_ms = DateTime.to_unix(~U[2026-05-10 07:24:00Z], :millisecond)
+
+    on_exit(fn ->
+      _ = ArchiveIndexQueue.flush()
+      HourIndexCache.clear()
+      :sys.replace_state(Store, fn _state -> old_config end)
+      File.rm_rf(root)
+    end)
+
+    ensure_archive_target_broker!()
+    ensure_archive_index_queue!()
+    HourIndexCache.clear()
+    :ok = ArchiveIndexQueue.flush()
+    :sys.replace_state(Store, fn _state -> config end)
+    clear_archive_target_broker_cache()
+
+    assert {:ok, target} = ArchiveTargetBroker.target_for("cam1", unix_ms)
+    File.mkdir_p!(Path.dirname(target.segment_path))
+    File.write!(target.segment_path, "segment")
+
+    native_hour_index = %{
+      version: 1,
+      camera: camera.name,
+      hour_key: target.hour_key,
+      layout: :archive_fmp4,
+      generation: 12_345,
+      created_at_unix: div(unix_ms, 1_000),
+      updated_at_unix: div(unix_ms, 1_000),
+      folder_fingerprint: %{mtime: nil, size: nil, file_count: 1, samples: []},
+      summary: %{
+        count: 1,
+        from_unix_ms: unix_ms,
+        to_unix_ms: unix_ms,
+        ranges: [%{from: div(unix_ms, 1_000), duration: 4}],
+        bytes: 7
+      }
+    }
+
+    send(
+      ArchiveTargetBroker.pid(),
+      {:sesame_dvr_archive_segment_committed, camera.name, target.volume_id, target.segment_path,
+       target.relative, target.hour_key, unix_ms, 4.0, %{native_hour_index: native_hour_index}}
+    )
+
+    :sys.get_state(ArchiveTargetBroker)
+
+    assert %{pending: 0} = ArchiveIndexQueue.stats()
+    refute File.exists?(HourIndex.path(Path.dirname(target.segment_path)))
+
+    delta = HourIndexCache.camera_delta(target.volume_id, camera.name)
+    assert delta.generation == 1
+    assert [%{state: :present, hour_index: cached_hour_index}] = delta.entries
+    assert cached_hour_index.generation == 12_345
+    assert cached_hour_index.summary.count == 1
   end
 
   test "keeps a safety live buffer for static image streams" do

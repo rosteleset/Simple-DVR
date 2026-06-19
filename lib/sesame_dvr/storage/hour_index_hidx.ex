@@ -45,6 +45,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
 
     %{
       appendCommit: metric_op_stats(table, :append_commit),
+      fastAppend: metric_op_stats(table, :fast_append),
       append: metric_op_stats(table, :append),
       headerPatch: metric_op_stats(table, :header_patch),
       replay: metric_op_stats(table, :replay),
@@ -264,6 +265,8 @@ defmodule SesameDvr.Storage.HourIndexHidx do
     end
   end
 
+  def invalidate_cache(path) when is_binary(path), do: invalidate_header_cache(path)
+
   def hidx_path?(path) when is_binary(path), do: String.ends_with?(path, @extension)
   def hidx_path?(_path), do: false
 
@@ -379,6 +382,21 @@ defmodule SesameDvr.Storage.HourIndexHidx do
     end
   end
 
+  def append_segments_fast(path, camera, hour_key, segments_to_append, opts \\ [])
+      when is_binary(path) and is_binary(camera) and is_binary(hour_key) and
+             is_list(segments_to_append) do
+    cond do
+      segments_to_append == [] ->
+        :fallback
+
+      not sorted_segments?(segments_to_append) ->
+        :fallback
+
+      true ->
+        append_segments_fast_existing(path, camera, hour_key, segments_to_append, opts)
+    end
+  end
+
   def prefix_trim(path, index, deleted_count, opts \\ [])
       when is_binary(path) and is_map(index) and is_integer(deleted_count) do
     cond do
@@ -449,6 +467,118 @@ defmodule SesameDvr.Storage.HourIndexHidx do
         invalidate_header_cache(path)
         :error
     end
+  end
+
+  defp append_segments_fast_existing(path, camera, hour_key, segments_to_append, opts) do
+    with {:ok, previous_header, _cached?} <- patch_header(path),
+         false <- header_has_deleted_filenames?(previous_header),
+         true <- append_after_header?(previous_header, segments_to_append) do
+      start_seq = previous_header.record_count + 1
+      record_payload = encode_segment_records(segments_to_append, start_seq)
+      append_offset = previous_header.committed_offset
+      committed_offset = append_offset + byte_size(record_payload)
+
+      header =
+        fast_append_header(
+          previous_header,
+          hour_key,
+          segments_to_append,
+          generation_now(),
+          committed_offset
+        )
+
+      header_writes = encode_patch_superblock_writes(header)
+      combined_writes = [{append_offset, record_payload} | header_writes]
+      combined_bytes = byte_size(record_payload) + pwrite_bytes(header_writes)
+
+      case metric_time(:fast_append, combined_bytes, fn ->
+             RawFileIO.pwrite(path, combined_writes, opts)
+           end) do
+        :ok ->
+          put_header_cache(path, header)
+          {:ok, header_to_summary_index(header, camera, hour_key)}
+
+        {:error, :enoent} ->
+          invalidate_header_cache(path)
+          :fallback
+
+        {:error, _reason} = error ->
+          invalidate_header_cache(path)
+          error
+
+        :error ->
+          invalidate_header_cache(path)
+          :fallback
+      end
+    else
+      {:error, :enoent} ->
+        invalidate_header_cache(path)
+        :fallback
+
+      {:error, _reason} = error ->
+        invalidate_header_cache(path)
+        error
+
+      _not_fast_append ->
+        :fallback
+    end
+  end
+
+  defp append_after_header?(%{live_count: live_count}, _segments)
+       when is_integer(live_count) and live_count <= 0,
+       do: true
+
+  defp append_after_header?(%{to_unix_ms: to_unix_ms}, [%{unix_ms: first_unix_ms} | _rest])
+       when is_integer(to_unix_ms) and is_integer(first_unix_ms),
+       do: to_unix_ms < first_unix_ms
+
+  defp append_after_header?(_header, _segments), do: false
+
+  defp fast_append_header(
+         previous_header,
+         hour_key,
+         segments_to_append,
+         generation,
+         committed_offset
+       ) do
+    now = System.system_time(:second)
+    segment_count = length(segments_to_append)
+    live_count = integer_value(Map.get(previous_header, :live_count), 0) + segment_count
+
+    bytes_total =
+      integer_value(Map.get(previous_header, :bytes_total), 0) +
+        segments_bytes(segments_to_append)
+
+    last_unix_ms = last_segment_unix_ms(segments_to_append)
+
+    %{
+      slot: next_slot(previous_header.slot),
+      generation: generation,
+      committed_offset: committed_offset,
+      record_count: previous_header.record_count + segment_count,
+      live_count: live_count,
+      deleted_through_seq: Map.get(previous_header, :deleted_through_seq, 0),
+      created_at_unix: Map.get(previous_header, :created_at_unix, now),
+      updated_at_unix: now,
+      from_unix_ms:
+        Map.get(previous_header, :from_unix_ms) || first_segment_unix_ms(segments_to_append),
+      to_unix_ms: last_unix_ms,
+      latest_segment_unix_ms: last_unix_ms,
+      bytes_total: bytes_total,
+      flags: Map.get(previous_header, :flags, 0),
+      layout:
+        layout_code(
+          merge_layouts(
+            header_layout_atom(Map.get(previous_header, :layout)),
+            layout_for_segments(segments_to_append)
+          )
+        ),
+      coverage_bitmap:
+        merge_coverage_bitmaps(
+          Map.get(previous_header, :coverage_bitmap),
+          coverage_bitmap_from_segments(hour_key, segments_to_append)
+        )
+    }
   end
 
   defp update_prefix_trim_header(path, index, deleted_count, opts) do
@@ -746,7 +876,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
       version: 1,
       camera: camera,
       hour_key: hour_key,
-      layout: Map.get(header, :layout),
+      layout: header_layout_atom(Map.get(header, :layout)),
       generation: header.generation,
       created_at_unix: header.created_at_unix,
       updated_at_unix: header.updated_at_unix,
@@ -1498,6 +1628,45 @@ defmodule SesameDvr.Storage.HourIndexHidx do
     end
   end
 
+  defp merge_layouts(:mixed, _layout), do: :mixed
+  defp merge_layouts(_layout, :mixed), do: :mixed
+  defp merge_layouts(nil, layout), do: layout
+  defp merge_layouts(layout, nil), do: layout
+  defp merge_layouts(layout, layout), do: layout
+  defp merge_layouts(_left, _right), do: :mixed
+
+  defp sorted_segments?([]), do: true
+  defp sorted_segments?([_single]), do: true
+
+  defp sorted_segments?(segments) do
+    segments
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.all?(fn [left, right] -> segment_sort_key(left) < segment_sort_key(right) end)
+  end
+
+  defp segment_sort_key(segment) do
+    {Map.get(segment, :unix_ms, Map.get(segment, :unix, 0) * 1_000), Map.get(segment, :filename)}
+  end
+
+  defp merge_coverage_bitmaps(left, right)
+       when is_binary(left) and byte_size(left) == @coverage_bitmap_bytes and
+              is_binary(right) and byte_size(right) == @coverage_bitmap_bytes do
+    <<left_bits::unsigned-big-integer-size(@coverage_seconds)>> = left
+    <<right_bits::unsigned-big-integer-size(@coverage_seconds)>> = right
+    <<left_bits ||| right_bits::unsigned-big-integer-size(@coverage_seconds)>>
+  end
+
+  defp merge_coverage_bitmaps(_left, right)
+       when is_binary(right) and byte_size(right) == @coverage_bitmap_bytes,
+       do: right
+
+  defp merge_coverage_bitmaps(_left, _right), do: empty_coverage_bitmap()
+
+  defp generation_now do
+    System.system_time(:millisecond) * 1_000_000 +
+      System.unique_integer([:positive, :monotonic])
+  end
+
   defp segments_bytes(segments) when is_list(segments) do
     Enum.reduce(segments, 0, fn segment, acc ->
       case Map.get(segment, :size) do
@@ -1566,6 +1735,9 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   defp layout_atom(1), do: :archive_fmp4
   defp layout_atom(65_535), do: :mixed
   defp layout_atom(_code), do: nil
+
+  defp header_layout_atom(layout) when is_integer(layout), do: layout_atom(layout)
+  defp header_layout_atom(layout), do: layout
 
   defp integer_value(value, _default) when is_integer(value) and value >= 0, do: value
   defp integer_value(_value, default), do: default

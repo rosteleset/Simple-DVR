@@ -627,6 +627,55 @@ systemctl is-active irqbalance
   - coalescing efficiency: `intents_received`, `intents_replaced`,
     `cidx_patches_written`, ratio `received / written`;
   - recovery: replay ms, replayed intents, dropped stale intents.
+- Статус текущего implementation slice:
+  - сделан безопасный partial fast path для hot-path `FileContract ->
+    HourIndex.upsert_segments` после archive segment commit;
+  - `FileContract.register_archive_segment_group/1` включает
+    `fast_summary_append` только для writer-only archive segment registration;
+  - `HourIndex.upsert_segments/5` при `fast_summary_append=true`,
+    `load_writer_only=true` и обычном write-mode сначала пробует
+    `HourIndexHidx.append_segments_fast/5`, не загружая полный HourIndex и не
+    пересобирая `segments/ranges` в BEAM;
+  - `HourIndexHidx.append_segments_fast/5` разрешает только monotonic append без
+    non-prefix tombstones/deleted filenames: append segment frame tail + patch
+    superblock/header (`generation`, `committed_offset`, counts, bytes,
+    from/to, layout, coverage bitmap), затем возвращает compact
+    summary-only `HourIndex` для `HourIndexCache`/catalog handoff;
+  - если `.hidx` отсутствует, append не monotonic, есть deleted filenames или
+    pwrite падает, код откатывается на прежний full load/merge/save path;
+  - добавлена метрика `hourIndexHidx.fastAppend` и regression test
+    `fast summary append patches hidx header without loading full hour index`.
+  - native `archive_fmp4_direct` target plan теперь передаёт
+    `hourIndexWriterId`, а native close path после успешного MP4 patch +
+    `rename` создаёт или патчит volume-local `.hidx` прямо внутри close
+    transaction boundary;
+  - native `.hidx` writer пишет metadata record при создании файла, append
+    segment frame, alternate superblock patch и отдаёт compact `HourIndex`
+    summary в commit event как `native_hour_index`;
+  - `ArchiveTargetBroker` сохраняет `native_hour_index` в segment metadata, а
+    `FileContract.register_archive_segment_group/1` при валидном native summary
+    не делает повторный `HourIndex.upsert_segments`, а только сбрасывает stale
+    writer/header cache и передаёт summary в catalog/materializer handoff;
+  - для native-indexed commits `ArchiveTargetBroker` больше не ставит segment
+    registration в `ArchiveIndexQueue`: commit shard сразу вызывает
+    `FileContract.register_archive_segments/2`, который кладёт latest
+    `HourIndex` summary в `HourIndexCache` и append-only
+    `CameraIndexDirtyJournal`; `ArchiveIndexQueue` остаётся normal fallback для
+    сегментов без native summary/старого target request/live-buffer special
+    cases;
+  - старый BEAM fast append остаётся fallback/shadow path для случаев, где
+    native не может безопасно приложить append: old target request без local
+    plan, invalid/corrupt `.hidx`, out-of-order append, tombstone/deleted
+    filenames, IO error.
+- Что это ещё не закрывает:
+  - `.cidx` intent пока durability/coalescing получает через существующий
+    BEAM-side `HourIndexCache` + `CameraIndexDirtyJournal`, а не через отдельную
+    native queue; это уже убирает повторный `HourIndex` upsert и
+    `ArchiveIndexQueue` из native-indexed normal path, но ещё оставляет BEAM
+    commit handoff для materializer signal;
+  - нужны native метрики `.hidx` append/create/fallback и, если захотим убрать
+    последний BEAM handoff, отдельная native/batched durable queue для `.cidx`
+    intents с replay/ack/compaction.
 - Rollout:
   1. Добавить native API для `.hidx` append+superblock patch из close path,
      оставив текущий BEAM writer как fallback/compatibility для canary.

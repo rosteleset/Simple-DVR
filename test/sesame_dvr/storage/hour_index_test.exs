@@ -862,6 +862,77 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "fast summary append patches hidx header without loading full hour index" do
+    HourIndexHidx.clear_header_cache()
+    HourIndexHidx.reset_metrics()
+
+    root = tmp_dir()
+    hour_key = "2026/05/09/15"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    first_ms = DateTime.to_unix(~U[2026-05-09 15:00:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+    first_filename = "#{first_ms}.fmp4"
+    second_filename = "#{second_ms}.fmp4"
+    File.write!(Path.join(hour_path, first_filename), "segment-1")
+
+    opts = [
+      segment_duration: 4,
+      fingerprint_dir_stat: false,
+      fingerprint_samples: false,
+      validate_loaded_segments: false,
+      load_writer_only: true,
+      cache_loaded_index: true,
+      fast_summary_append: true
+    ]
+
+    assert {:ok, first_index} =
+             HourIndex.upsert_segment(
+               "cam1",
+               hour_key,
+               hour_path,
+               %{filename: first_filename, unix_ms: first_ms, duration: 4.0},
+               opts
+             )
+
+    assert first_index.summary.count == 1
+    hidx_path = HourIndex.hidx_path(hour_path)
+    assert File.regular?(hidx_path)
+
+    File.write!(Path.join(hour_path, second_filename), "segment-2")
+
+    assert {:ok, fast_index} =
+             HourIndex.upsert_segment(
+               "cam1",
+               hour_key,
+               hour_path,
+               %{filename: second_filename, unix_ms: second_ms, duration: 4.0},
+               opts
+             )
+
+    refute Map.has_key?(fast_index, :segments)
+    assert fast_index.summary.count == 2
+    assert fast_index.summary.from_unix_ms == first_ms
+    assert fast_index.summary.to_unix_ms == second_ms
+    assert [%{from: from, duration: duration}] = fast_index.summary.ranges
+    assert from == div(first_ms, 1_000)
+    assert duration == 8.0
+
+    hidx_stats = HourIndexHidx.stats()
+    assert hidx_stats.fastAppend.count == 1
+    assert hidx_stats.fastAppend.bytes > 0
+
+    assert {:ok, loaded} = HourIndex.load(hour_path, segment_duration: 4)
+    assert Enum.map(loaded.segments, & &1.filename) == [first_filename, second_filename]
+    assert loaded.summary.count == fast_index.summary.count
+    assert loaded.summary.from_unix_ms == fast_index.summary.from_unix_ms
+    assert loaded.summary.to_unix_ms == fast_index.summary.to_unix_ms
+    assert loaded.summary.bytes == fast_index.summary.bytes
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "writer-only hidx load prefers hidx sibling before legacy term" do
     HourIndexHidx.reset_metrics()
 

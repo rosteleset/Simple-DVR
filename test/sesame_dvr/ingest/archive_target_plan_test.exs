@@ -36,11 +36,16 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
     assert is_integer(initial_cursor)
     assert initial_cursor in 0..2
 
-    assert volumes == [
+    assert Enum.map(volumes, &Map.take(&1, ["id", "root"])) == [
              %{"id" => "hdd01", "root" => Path.join(root, "hdd01")},
              %{"id" => "hdd02", "root" => Path.join(root, "hdd02")},
              %{"id" => "hdd02", "root" => Path.join(root, "hdd02")}
            ]
+
+    assert Enum.all?(volumes, fn volume ->
+             is_binary(volume["hourIndexWriterId"]) and
+               String.starts_with?(volume["hourIndexWriterId"], volume["id"])
+           end)
 
     assert %{"mode" => "round_robin", "volumes" => live_buffer_volumes} =
              ArchiveTargetPlan.build(config, camera, "archive_fmp4_live_buffer")

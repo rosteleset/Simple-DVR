@@ -6,6 +6,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Ingest.LiveBuffer
+  alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeManager
 
   @direct_archive_mode "archive_fmp4_direct"
@@ -170,6 +171,12 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
   defp by_id(_candidates, _id), do: nil
 
   defp volume_entry(%Volume{id: id, root: root}) when is_binary(id) and is_binary(root) do
-    %{"id" => id, "root" => Path.expand(root)}
+    volume = %Volume{id: id, root: root}
+
+    %{
+      "id" => id,
+      "root" => Path.expand(root),
+      "hourIndexWriterId" => HourIndex.writer_id_for_volume(volume)
+    }
   end
 end

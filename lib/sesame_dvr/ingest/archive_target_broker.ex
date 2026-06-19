@@ -480,6 +480,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       debug: %{writer: "archive_fmp4_direct"}
     }
     |> Map.merge(normalize_mp4_metadata(metadata))
+    |> maybe_put_native_hour_index(metadata)
   end
 
   defp segment_metadata(_duration, metadata) do
@@ -489,6 +490,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       debug: %{writer: "archive_fmp4_direct"}
     }
     |> Map.merge(normalize_mp4_metadata(metadata))
+    |> maybe_put_native_hour_index(metadata)
   end
 
   defp normalize_mp4_metadata(metadata) when is_map(metadata) do
@@ -504,6 +506,16 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   end
 
   defp normalize_mp4_metadata(_metadata), do: %{}
+
+  defp maybe_put_native_hour_index(segment_metadata, %{native_hour_index: %{} = hour_index}) do
+    Map.put(segment_metadata, :native_hour_index, hour_index)
+  end
+
+  defp maybe_put_native_hour_index(segment_metadata, %{"native_hour_index" => %{} = hour_index}) do
+    Map.put(segment_metadata, :native_hour_index, hour_index)
+  end
+
+  defp maybe_put_native_hour_index(segment_metadata, _metadata), do: segment_metadata
 
   defp maybe_put_byterange_metadata(metadata, key, %{offset: offset, length: length})
        when is_integer(offset) and offset >= 0 and is_integer(length) and length > 0 do
@@ -567,22 +579,38 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   defp register_archive_segment_for_camera(config, camera, target, segment_metadata) do
     opts = [segment_duration: config.segment_duration, segment_metadata: segment_metadata]
 
-    if live_buffer_segment_limit(config, camera) do
-      opts =
-        Keyword.merge(opts,
-          clear_reader_cache: true,
-          compression_level: 0,
-          skip_volume_index: true
+    cond do
+      live_buffer_segment_limit(config, camera) ->
+        opts =
+          Keyword.merge(opts,
+            clear_reader_cache: true,
+            compression_level: 0,
+            skip_volume_index: true
+          )
+
+        FileContract.register_archive_segments(
+          [{target, opts}],
+          opts
         )
 
-      FileContract.register_archive_segments(
-        [{target, opts}],
-        opts
-      )
-    else
-      ArchiveIndexQueue.enqueue([{target, opts}])
+      native_hour_index_segment?(segment_metadata) ->
+        FileContract.register_archive_segments(
+          [{target, opts}],
+          opts
+        )
+
+      true ->
+        ArchiveIndexQueue.enqueue([{target, opts}])
     end
   end
+
+  defp native_hour_index_segment?(%{native_hour_index: hour_index}) when is_map(hour_index),
+    do: true
+
+  defp native_hour_index_segment?(%{"native_hour_index" => hour_index}) when is_map(hour_index),
+    do: true
+
+  defp native_hour_index_segment?(_metadata), do: false
 
   defp live_buffer_catalog_bypass?(%Camera{archive_enabled: false} = camera) do
     not Camera.static_image?(camera)

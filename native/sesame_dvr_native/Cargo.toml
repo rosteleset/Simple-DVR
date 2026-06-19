@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 [dependencies]
 base64 = "0.22"
 bytes = "1"
+crc32fast = "1"
 ffmpeg-next = "8"
 futures = "0.3"
 ice = { package = "webrtc-ice", version = "0.17" }

@@ -42,6 +42,18 @@ defmodule SesameDvr.Storage.HourIndex do
     |> HourIndexHidx.path_for_term_path()
   end
 
+  def invalidate_writer_cache(hour_path, opts \\ [])
+      when is_binary(hour_path) and is_list(opts) do
+    term_path = path(hour_path, opts)
+    hidx_path = HourIndexHidx.path_for_term_path(term_path)
+
+    drop_cached_writer_index(term_path, opts)
+    drop_cached_writer_index(hidx_path, opts)
+    HourIndexHidx.invalidate_cache(hidx_path)
+
+    :ok
+  end
+
   def paths(hour_path) when is_binary(hour_path), do: index_paths(hour_path)
 
   def writer_id_for_volume(volume), do: IndexNaming.writer_id_for_volume(volume)
@@ -509,6 +521,12 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
+  defp drop_cached_writer_index(index_path, opts) do
+    if writer_cache_enabled?(opts) do
+      Process.put(@writer_cache_key, Map.delete(writer_cache(), index_path))
+    end
+  end
+
   defp writer_cache_enabled?(opts) do
     Keyword.get(opts, :cache_loaded_index, false) == true
   end
@@ -932,18 +950,26 @@ defmodule SesameDvr.Storage.HourIndex do
              is_list(segment_attrs_list) do
     with {:ok, segments_to_upsert} <-
            normalize_segment_attrs_list(hour_key, hour_path, segment_attrs_list) do
-      index =
-        case load(hour_path, opts) do
-          {:ok, index} -> index
-          :error -> build(camera, hour_key, hour_path, opts)
-        end
-
       if segments_to_upsert == [] do
-        {:ok, index}
+        {:ok, load_or_build_index(camera, hour_key, hour_path, opts)}
       else
+        index =
+          if fast_summary_append?(opts) do
+            :fast_summary_append
+          else
+            load_or_build_index(camera, hour_key, hour_path, opts)
+          end
+
         upsert_normalized_segments(camera, hour_key, hour_path, index, segments_to_upsert, opts)
       end
     end
+  end
+
+  defp fast_summary_append?(opts) do
+    Keyword.get(opts, :fast_summary_append, false) == true and
+      Keyword.get(opts, :load_writer_only, false) == true and
+      Keyword.get(opts, :write, true) != false and
+      Keyword.get(opts, :read_only_indexes, false) != true
   end
 
   def build(camera, hour_key, hour_path, opts \\ [])
@@ -967,6 +993,39 @@ defmodule SesameDvr.Storage.HourIndex do
       summary: summary(segments, ranges),
       segments: segments
     }
+  end
+
+  defp upsert_normalized_segments(
+         camera,
+         hour_key,
+         hour_path,
+         :fast_summary_append,
+         segments_to_upsert,
+         opts
+       ) do
+    hidx_path = hidx_path(hour_path, opts)
+
+    case HourIndexHidx.append_segments_fast(
+           hidx_path,
+           camera,
+           hour_key,
+           segments_to_upsert,
+           opts
+         ) do
+      {:ok, index} ->
+        drop_cached_writer_index(hidx_path, opts)
+        {:ok, index}
+
+      _fallback_or_error ->
+        upsert_normalized_segments(
+          camera,
+          hour_key,
+          hour_path,
+          load_or_build_index(camera, hour_key, hour_path, opts),
+          segments_to_upsert,
+          opts
+        )
+    end
   end
 
   defp upsert_normalized_segments(
@@ -1062,6 +1121,13 @@ defmodule SesameDvr.Storage.HourIndex do
 
     opts = Keyword.put_new(opts, :hour_index_hidx_rewrite_reason, reason)
     save(hour_path, index, opts)
+  end
+
+  defp load_or_build_index(camera, hour_key, hour_path, opts) do
+    case load(hour_path, opts) do
+      {:ok, index} -> index
+      :error -> build(camera, hour_key, hour_path, opts)
+    end
   end
 
   defp delete_segments_from_existing(existing_segments, filenames) do

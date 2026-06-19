@@ -303,6 +303,76 @@ defmodule SesameDvr.Ingest.FileContractTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "uses native hour index summary without duplicate BEAM hour upsert" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy")}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 14:30:00Z], :millisecond)
+
+    assert {:ok, target} =
+             FileContract.archive_segment_target(config, camera, unix_ms,
+               volume: volume,
+               tmp_suffix: "native-index"
+             )
+
+    File.mkdir_p!(Path.dirname(target.segment_path))
+    File.write!(target.segment_path, "segment")
+
+    native_hour_index = %{
+      version: 1,
+      camera: "cam1",
+      hour_key: target.hour_key,
+      layout: :archive_fmp4,
+      generation: 123_456,
+      created_at_unix: div(unix_ms, 1_000),
+      updated_at_unix: div(unix_ms, 1_000),
+      folder_fingerprint: %{mtime: nil, size: nil, file_count: 1, samples: []},
+      summary: %{
+        count: 1,
+        from_unix_ms: unix_ms,
+        to_unix_ms: unix_ms,
+        ranges: [%{from: div(unix_ms, 1_000), duration: 4}],
+        bytes: 7
+      }
+    }
+
+    assert {:ok, [catalog_update]} =
+             FileContract.register_archive_segments(
+               [
+                 {target,
+                  [
+                    segment_duration: 4,
+                    segment_metadata: %{
+                      duration: 4.0,
+                      native_hour_index: native_hour_index
+                    }
+                  ]}
+               ],
+               defer_global_catalog: true
+             )
+
+    assert catalog_update.hour_index == %{
+             generation: 123_456,
+             folder_fingerprint: %{mtime: nil, size: nil, file_count: 1, samples: []},
+             summary: %{
+               count: 1,
+               from_unix_ms: unix_ms,
+               to_unix_ms: unix_ms,
+               ranges: [%{from: div(unix_ms, 1_000), duration: 4}],
+               bytes: 7
+             }
+           }
+
+    refute File.exists?(
+             HourIndex.hidx_path(target.hour_path,
+               hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
+             )
+           )
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "moves staged archive fmp4 segment when index writes are deferred" do
     root = tmp_dir()
     config = %Config{dvr_root: Path.join(root, "legacy")}
