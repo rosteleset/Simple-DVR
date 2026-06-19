@@ -477,6 +477,49 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "cidx batch patch returns tagged ok result list" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: root}
+    writer_id = "writer-a"
+    camera = "cam1"
+
+    index = camera_index(volume, camera, writer_id, ["2026/05/09/12"])
+    assert {:ok, _saved} = CameraIndex.save(volume, camera, index, writer_id: writer_id)
+
+    cidx_path =
+      volume
+      |> CameraIndex.path(camera, writer_id: writer_id)
+      |> CameraIndexCidx.path_for_term_path()
+
+    request = %{
+      path: cidx_path,
+      volume_id: volume.id,
+      camera: camera,
+      writer_id: writer_id,
+      deleted_hour_keys: [],
+      updates: [
+        %{
+          camera: camera,
+          hour_key: "2026/05/09/12",
+          hour_path: Path.join([root, "segments", camera, "2026", "05", "09", "12"]),
+          hour_index: hour_index(camera, "2026/05/09/12", 42, count: 25)
+        }
+      ],
+      opts: [writer_id: writer_id, io_lane: :camera_index_materializer, io_volume: volume]
+    }
+
+    assert {:ok, [{:ok, %{index: patched, summary: summary, updated_hours: 1}}]} =
+             CameraIndexCidx.patch_hour_changes_batch([request],
+               io_lane: :camera_index_materializer,
+               io_volume: volume
+             )
+
+    assert patched.segment_count == 25
+    assert summary.segment_count == 25
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "cidx intent flusher coalesces repeated hour updates before patching" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: root}

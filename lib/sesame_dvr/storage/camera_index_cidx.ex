@@ -272,12 +272,14 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   def patch_hour_changes_batch(requests, opts \\ []) when is_list(requests) do
     case native_patch_hour_changes_batch(requests) do
       {:ok, results} ->
-        results
+        {:ok, results}
 
       :unavailable ->
         requests
         |> Enum.with_index()
-        |> Enum.map(fn {request, index} -> prepare_hour_change_batch_request(request, index) end)
+        |> Enum.map(fn {request, index} ->
+          prepare_hour_change_batch_request(request, index)
+        end)
         |> flush_prepared_hour_change_batch(opts)
     end
   end
@@ -771,7 +773,8 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     started_us = System.monotonic_time(:microsecond)
 
     with {:ok, native_requests} <- native_patch_requests(requests),
-         {:ok, native_results} <- FFmpegIngest.cidx_patch_batch(native_requests) do
+         {:ok, native_results} <- FFmpegIngest.cidx_patch_batch(native_requests),
+         {:ok, native_results} <- normalize_native_patch_results(native_results) do
       elapsed_us = elapsed_us(started_us)
 
       total_bytes =
@@ -801,10 +804,15 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     end
   end
 
+  defp normalize_native_patch_results({:ok, results}) when is_list(results), do: {:ok, results}
+  defp normalize_native_patch_results(results) when is_list(results), do: {:ok, results}
+  defp normalize_native_patch_results(_other), do: :unavailable
+
   defp native_patch_written_bytes(
-         {_generation, _hour_count, _segment_count, _bytes, _retention_pending_count,
-          _from_unix_ms, _to_unix_ms, _latest_segment_unix_ms, _updated_at_unix, _added_hours,
-          _updated_hours, _deleted_hours, _upserted_hours, _patched_blocks, written_bytes}
+         {{_generation, _hour_count, _segment_count, _bytes, _retention_pending_count},
+          {_from_unix_ms, _to_unix_ms, _latest_segment_unix_ms, _updated_at_unix},
+          {_added_hours, _updated_hours, _deleted_hours, _upserted_hours, _patched_blocks,
+           written_bytes}}
        )
        when is_integer(written_bytes),
        do: written_bytes

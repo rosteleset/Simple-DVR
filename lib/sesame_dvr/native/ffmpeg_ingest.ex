@@ -205,6 +205,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp normalize_raw_file_result({:error, reason}), do: {:error, reason}
   defp normalize_raw_file_result(other), do: {:error, {:unexpected_result, other}}
 
+  defp normalize_cidx_patch_result({:ok, {:ok, results}}) when is_list(results),
+    do: {:ok, results}
+
   defp normalize_cidx_patch_result({:ok, results}) when is_list(results), do: {:ok, results}
   defp normalize_cidx_patch_result({:error, reason}), do: {:error, reason}
   defp normalize_cidx_patch_result(other), do: {:error, {:unexpected_result, other}}
