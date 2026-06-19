@@ -576,9 +576,15 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.ingestAvgArchiveFmp4DirectMuxMsPerSecond == 8.0
     assert sample.ingestAvgArchiveFmp4DirectWriteMsPerSecond == 10.0
     assert sample.ingestAvgArchiveFmp4DirectFileWriteBytesPerSecond == 1_000_000.0
+    assert sample.ingestArchiveFmp4DirectStreams == 8
+    assert sample.ingestArchiveFmp4DirectMuxTotalMsPerSecond == 64.0
+    assert sample.ingestArchiveFmp4DirectWriteTotalMsPerSecond == 80.0
     assert sample.ingestAvgArchiveFmp4LiveBufferMuxMsPerSecond == 13.0
     assert sample.ingestAvgArchiveFmp4LiveBufferWriteMsPerSecond == 10.0
     assert sample.ingestAvgArchiveFmp4LiveBufferFileWriteBytesPerSecond == 2_000_000.0
+    assert sample.ingestArchiveFmp4LiveBufferStreams == 2
+    assert sample.ingestArchiveFmp4LiveBufferMuxTotalMsPerSecond == 26.0
+    assert sample.ingestArchiveFmp4LiveBufferWriteTotalMsPerSecond == 20.0
     assert sample.ingestAvgDirectMuxSelfMsPerSecond == 3.0
     assert sample.ingestAvgDirectMuxSingleStreamMsPerSecond == 11.0
     assert sample.ingestAvgDirectMuxSingleStreamSelfMsPerSecond == 3.1

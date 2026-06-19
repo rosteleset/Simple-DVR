@@ -2283,7 +2283,8 @@
     });
     drawTimeChart(els.historyIngestDirectChart, samples, {
       unit: "ms/s avg",
-      series: historyIngestDirectSeries()
+      series: historyIngestDirectSeries(),
+      tooltipSeries: historyIngestDirectTooltipSeries()
     });
     drawTimeChart(els.storagePressureHistoryChart, samples, {
       unit: "TB / %",
@@ -5139,13 +5140,13 @@
       { label: "mux self", color: "#0f9d58", value: historyIngestDirectMuxSelf, format: formatMsPerSecond },
       {
         key: "ingestAvgArchiveFmp4DirectMuxMsPerSecond",
-        label: "archive mux",
+        label: "archive mux/stream",
         color: "#e06b2f",
         format: formatMsPerSecond
       },
       {
         key: "ingestAvgArchiveFmp4LiveBufferMuxMsPerSecond",
-        label: "live mux",
+        label: "live mux/stream",
         color: "#00a0b0",
         format: formatMsPerSecond,
         dash: [5, 4]
@@ -5162,13 +5163,13 @@
       { key: "ingestAvgDirectOutputWriteMsPerSecond", label: "movenc write", color: "#7c5cff", format: formatMsPerSecond },
       {
         key: "ingestAvgArchiveFmp4DirectWriteMsPerSecond",
-        label: "archive write",
+        label: "archive write/stream",
         color: "#5b84ff",
         format: formatMsPerSecond
       },
       {
         key: "ingestAvgArchiveFmp4LiveBufferWriteMsPerSecond",
-        label: "live write",
+        label: "live write/stream",
         color: "#7c5cff",
         format: formatMsPerSecond,
         dash: [4, 4]
@@ -5180,6 +5181,53 @@
       { key: "ingestAvgDirectVideoTimelinePatchMsPerSecond", label: "video patch", color: "#b7791f", format: formatMsPerSecond },
       { key: "ingestAvgDirectContinuousTimelinePatchMsPerSecond", label: "timeline", color: "#805ad5", format: formatMsPerSecond },
       { key: "ingestAvgDirectRenameMsPerSecond", label: "rename", color: "#8b949e", format: formatMsPerSecond }
+    ];
+  }
+
+  function historyIngestDirectTooltipSeries() {
+    return [
+      {
+        key: "ingestArchiveFmp4DirectStreams",
+        label: "archive streams",
+        color: "#e06b2f",
+        format: formatCount,
+        marker: false
+      },
+      {
+        key: "ingestArchiveFmp4LiveBufferStreams",
+        label: "live streams",
+        color: "#00a0b0",
+        format: formatCount,
+        marker: false
+      },
+      {
+        key: "ingestArchiveFmp4DirectMuxTotalMsPerSecond",
+        label: "archive mux total",
+        color: "#e06b2f",
+        format: formatMsPerSecond,
+        marker: false
+      },
+      {
+        key: "ingestArchiveFmp4LiveBufferMuxTotalMsPerSecond",
+        label: "live mux total",
+        color: "#00a0b0",
+        format: formatMsPerSecond,
+        marker: false
+      },
+      {
+        key: "ingestArchiveFmp4DirectWriteTotalMsPerSecond",
+        label: "archive write total",
+        color: "#5b84ff",
+        format: formatMsPerSecond,
+        marker: false
+      },
+      {
+        key: "ingestArchiveFmp4LiveBufferWriteTotalMsPerSecond",
+        label: "live write total",
+        color: "#7c5cff",
+        format: formatMsPerSecond,
+        marker: false
+      }
     ];
   }
 
@@ -5620,7 +5668,35 @@
   }
 
   function historyIngestDirectNote(row) {
-    return historySeriesNote(row, historyIngestDirectSeries());
+    const parts = [];
+    const seriesNote = historySeriesNote(row, historyIngestDirectSeries());
+    const totalsNote = historyIngestDirectModeTotalsNote(row);
+
+    if (seriesNote && seriesNote !== "-") parts.push(seriesNote);
+    if (totalsNote && totalsNote !== "-") parts.push(totalsNote);
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function historyIngestDirectModeTotalsNote(row) {
+    if (!row) return "-";
+
+    const parts = [];
+    const archiveStreams = numberOrNull(row.ingestArchiveFmp4DirectStreams);
+    const liveStreams = numberOrNull(row.ingestArchiveFmp4LiveBufferStreams);
+    const archiveMuxTotal = numberOrNull(row.ingestArchiveFmp4DirectMuxTotalMsPerSecond);
+    const liveMuxTotal = numberOrNull(row.ingestArchiveFmp4LiveBufferMuxTotalMsPerSecond);
+    const archiveWriteTotal = numberOrNull(row.ingestArchiveFmp4DirectWriteTotalMsPerSecond);
+    const liveWriteTotal = numberOrNull(row.ingestArchiveFmp4LiveBufferWriteTotalMsPerSecond);
+
+    if (archiveStreams != null) parts.push(`archive streams ${formatCount(archiveStreams)}`);
+    if (liveStreams != null) parts.push(`live streams ${formatCount(liveStreams)}`);
+    if (archiveMuxTotal != null) parts.push(`archive mux total ${formatMsPerSecond(archiveMuxTotal)}`);
+    if (liveMuxTotal != null) parts.push(`live mux total ${formatMsPerSecond(liveMuxTotal)}`);
+    if (archiveWriteTotal != null) parts.push(`archive write total ${formatMsPerSecond(archiveWriteTotal)}`);
+    if (liveWriteTotal != null) parts.push(`live write total ${formatMsPerSecond(liveWriteTotal)}`);
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
   }
 
   function historyCatalogFlushNote(row) {
@@ -6321,9 +6397,10 @@
       drawChartSeries(ctx, rows, item, pad, width, height, minTime, maxTime, yMax);
     }
 
+    const tooltipSeries = Array.isArray(options.tooltipSeries) ? options.tooltipSeries : [];
     const hoverSeries = options.stackedArea
-      ? [...overlays, ...series.map((item) => ({ ...item, marker: false }))]
-      : [...series, ...overlays];
+      ? [...overlays, ...series.map((item) => ({ ...item, marker: false })), ...tooltipSeries]
+      : [...series, ...overlays, ...tooltipSeries];
 
     drawChartHover(
       ctx,
@@ -6764,12 +6841,12 @@
     const margin = 4;
     const maxBoxWidth = Math.max(cssWidth - margin * 2, 80);
     const maxBoxHeight = Math.max(cssHeight - margin * 2, 48);
-    let fontSize = 12;
+    let fontSize = bodyLines.length > 14 ? 11 : 12;
     let paddingX = 9;
     let paddingY = 7;
-    let lineHeight = 17;
+    let lineHeight = fontSize <= 11 ? 14 : 17;
     let columnGap = 14;
-    let columnCount = 1;
+    let columnCount = preferredTooltipColumnCount(cssWidth, bodyLines.length);
     let layout = chartTooltipLayout(ctx, titleLine, bodyLines, {
       columnCount,
       columnGap,
@@ -6779,14 +6856,14 @@
       paddingY
     });
 
-    if (layout.boxHeight > maxBoxHeight && bodyLines.length > 1) {
+    if ((layout.boxHeight > maxBoxHeight || layout.boxWidth > maxBoxWidth) && bodyLines.length > 1) {
       fontSize = 11;
       paddingX = 8;
       paddingY = 6;
       lineHeight = 14;
       columnGap = 12;
 
-      const maxColumns = Math.min(bodyLines.length, cssWidth >= 520 ? 3 : 2);
+      const maxColumns = Math.min(bodyLines.length, maxTooltipColumnCount(cssWidth));
       for (let count = 2; count <= maxColumns; count += 1) {
         const candidate = chartTooltipLayout(ctx, titleLine, bodyLines, {
           columnCount: count,
@@ -6870,6 +6947,18 @@
       });
       columnX += columnWidth + columnGap;
     });
+  }
+
+  function preferredTooltipColumnCount(cssWidth, lineCount) {
+    if (lineCount <= 8) return 1;
+    return Math.min(maxTooltipColumnCount(cssWidth), Math.ceil(lineCount / 8));
+  }
+
+  function maxTooltipColumnCount(cssWidth) {
+    if (cssWidth >= 1120) return 5;
+    if (cssWidth >= 860) return 4;
+    if (cssWidth >= 520) return 3;
+    return 2;
   }
 
   function chartTooltipLayout(ctx, titleLine, bodyLines, options) {

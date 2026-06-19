@@ -222,6 +222,12 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "ingestAvgArchiveFmp4LiveBufferMuxMsPerSecond",
                  "ingestAvgArchiveFmp4LiveBufferWriteMsPerSecond",
                  "ingestAvgArchiveFmp4LiveBufferFileWriteBytesPerSecond",
+                 "ingestArchiveFmp4DirectStreams",
+                 "ingestArchiveFmp4DirectMuxTotalMsPerSecond",
+                 "ingestArchiveFmp4DirectWriteTotalMsPerSecond",
+                 "ingestArchiveFmp4LiveBufferStreams",
+                 "ingestArchiveFmp4LiveBufferMuxTotalMsPerSecond",
+                 "ingestArchiveFmp4LiveBufferWriteTotalMsPerSecond",
                  "ingestAvgDirectOutputOpenMsPerSecond",
                  "ingestAvgDirectOutputWriteBytesPerSecond",
                  "ingestAvgDirectOutputWriteCallsPerSecond",
@@ -634,6 +640,20 @@ defmodule SesameDvr.SystemMetricsHistory do
           "archive_fmp4_direct",
           :directFileWriteBytesPerSecond
         ),
+      ingestArchiveFmp4DirectStreams:
+        ingest_output_mode_streams(ingest_profile, "archive_fmp4_direct"),
+      ingestArchiveFmp4DirectMuxTotalMsPerSecond:
+        ingest_output_mode_total(
+          ingest_profile,
+          "archive_fmp4_direct",
+          :directMuxTotalMsPerSecond
+        ),
+      ingestArchiveFmp4DirectWriteTotalMsPerSecond:
+        ingest_output_mode_total(
+          ingest_profile,
+          "archive_fmp4_direct",
+          :directOutputWriteMsPerSecond
+        ),
       ingestAvgArchiveFmp4LiveBufferMuxMsPerSecond:
         ingest_output_mode_avg_per_stream(
           ingest_profile,
@@ -651,6 +671,20 @@ defmodule SesameDvr.SystemMetricsHistory do
           ingest_profile,
           "archive_fmp4_live_buffer",
           :directFileWriteBytesPerSecond
+        ),
+      ingestArchiveFmp4LiveBufferStreams:
+        ingest_output_mode_streams(ingest_profile, "archive_fmp4_live_buffer"),
+      ingestArchiveFmp4LiveBufferMuxTotalMsPerSecond:
+        ingest_output_mode_total(
+          ingest_profile,
+          "archive_fmp4_live_buffer",
+          :directMuxTotalMsPerSecond
+        ),
+      ingestArchiveFmp4LiveBufferWriteTotalMsPerSecond:
+        ingest_output_mode_total(
+          ingest_profile,
+          "archive_fmp4_live_buffer",
+          :directOutputWriteMsPerSecond
         ),
       ingestAvgDirectMuxSelfMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxSelfMsPerSecond),
@@ -2079,6 +2113,12 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingestAvgArchiveFmp4LiveBufferMuxMsPerSecond: nil,
         ingestAvgArchiveFmp4LiveBufferWriteMsPerSecond: nil,
         ingestAvgArchiveFmp4LiveBufferFileWriteBytesPerSecond: nil,
+        ingestArchiveFmp4DirectStreams: nil,
+        ingestArchiveFmp4DirectMuxTotalMsPerSecond: nil,
+        ingestArchiveFmp4DirectWriteTotalMsPerSecond: nil,
+        ingestArchiveFmp4LiveBufferStreams: nil,
+        ingestArchiveFmp4LiveBufferMuxTotalMsPerSecond: nil,
+        ingestArchiveFmp4LiveBufferWriteTotalMsPerSecond: nil,
         ingestAvgDirectMuxSingleStreamMsPerSecond: nil,
         ingestAvgDirectMuxSingleStreamCpuMsPerSecond: nil,
         ingestAvgDirectMuxSingleStreamSelfMsPerSecond: nil,
@@ -2437,6 +2477,22 @@ defmodule SesameDvr.SystemMetricsHistory do
     if is_number(total) and is_number(streams) and streams > 0 do
       total / streams
     end
+  end
+
+  defp ingest_output_mode_total(ingest_profile, mode, metric_key) when is_binary(mode) do
+    ingest_profile
+    |> get_in_map([:summary, :outputModeBreakdown])
+    |> output_mode_entry(mode)
+    |> map_value(metric_key)
+    |> number_value()
+  end
+
+  defp ingest_output_mode_streams(ingest_profile, mode) when is_binary(mode) do
+    ingest_profile
+    |> get_in_map([:summary, :outputModeBreakdown])
+    |> output_mode_entry(mode)
+    |> map_value(:streams)
+    |> number_value()
   end
 
   defp output_mode_entry(map, mode) when is_map(map) and is_binary(mode) do

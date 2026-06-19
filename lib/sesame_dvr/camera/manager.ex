@@ -219,17 +219,11 @@ defmodule SesameDvr.Camera.Manager do
   defp log_segment_index_start_result({:error, :already_present}, _camera_name), do: :ok
   defp log_segment_index_start_result({:error, reason}, _camera_name), do: {:error, reason}
 
-  defp log_segment_index_started(camera_name) do
-    if SesameDvr.debug_enabled?() do
-      EventLogStore.append(:debug, "Segment index started: #{camera_name}", %{
-        source: "manager",
-        event: "segment_index_started",
-        camera: camera_name
-      })
-    end
-
-    :ok
-  end
+  # Per-camera segment-index lifecycle events are too noisy on large installs:
+  # a bulk start/stop of 1000+ streams used to flood EventLogStore and show up
+  # as Metrics/logs BEAM reductions. Runtime state already exposes the useful
+  # aggregate signal, so keep this path silent.
+  defp log_segment_index_started(_camera_name), do: :ok
 
   defp stop_segment_index(camera_name) do
     if SesameDvr.segment_index_sharded?() do
@@ -252,17 +246,7 @@ defmodule SesameDvr.Camera.Manager do
   defp log_segment_index_stop_result({:error, :not_found}, _camera_name), do: :ok
   defp log_segment_index_stop_result({:error, reason}, _camera_name), do: {:error, reason}
 
-  defp log_segment_index_stopped(camera_name) do
-    if SesameDvr.debug_enabled?() do
-      EventLogStore.append(:debug, "Segment index stopped: #{camera_name}", %{
-        source: "manager",
-        event: "segment_index_stopped",
-        camera: camera_name
-      })
-    end
-
-    :ok
-  end
+  defp log_segment_index_stopped(_camera_name), do: :ok
 
   def supervisor_running?(camera_name) when is_binary(camera_name) do
     match?({:ok, _pid, _type}, runtime_pid(camera_name))
