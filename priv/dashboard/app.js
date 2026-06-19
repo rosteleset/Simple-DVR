@@ -5319,21 +5319,21 @@
     return [
       {
         key: "indexMaterializationLagHourMs",
-        label: "HourIndex",
+        label: "HourIndex disk flush",
         color: "#5b84ff",
         fillColor: "rgba(91, 132, 255, 0.48)",
         format: formatMaterializationLag
       },
       {
         key: "indexMaterializationLagCameraMs",
-        label: "CameraIndex",
+        label: "CameraIndex disk flush",
         color: "#2aa876",
         fillColor: "rgba(42, 168, 118, 0.46)",
         format: formatMaterializationLag
       },
       {
         key: "indexMaterializationLagVolumeMs",
-        label: "VolumeIndex",
+        label: "VolumeIndex disk flush",
         color: "#7c5cff",
         fillColor: "rgba(124, 92, 255, 0.42)",
         format: formatMaterializationLag
@@ -5345,7 +5345,7 @@
     return [
       {
         key: "indexMaterializationLagTotalMs",
-        label: "total",
+        label: "disk flush lag",
         color: "#1f2529",
         format: formatMaterializationLag,
         lineWidth: 2
@@ -5799,10 +5799,11 @@
 
     const total = numberOrNull(row.indexMaterializationLagTotalMs);
     const parts = [
-      total != null ? `total ${formatMaterializationLag(total)}` : null,
-      `HourIndex ${formatMaterializationLag(row.indexMaterializationLagHourMs)}`,
-      `CameraIndex ${formatMaterializationLag(row.indexMaterializationLagCameraMs)}`,
-      `VolumeIndex ${formatMaterializationLag(row.indexMaterializationLagVolumeMs)}`
+      total != null ? `durable disk lag ${formatMaterializationLag(total)}` : null,
+      `HourIndex disk flush ${formatMaterializationLag(row.indexMaterializationLagHourMs)}`,
+      `CameraIndex disk flush ${formatMaterializationLag(row.indexMaterializationLagCameraMs)}`,
+      `VolumeIndex disk flush ${formatMaterializationLag(row.indexMaterializationLagVolumeMs)}`,
+      "memory cache can be fresher than disk"
     ].filter(Boolean);
 
     return parts.length > 0 ? parts.join(" · ") : "-";

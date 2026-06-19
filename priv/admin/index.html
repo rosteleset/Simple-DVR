@@ -1065,20 +1065,20 @@
                   <div class="chart-card-head">
                     <div class="chart-title">
                       <span class="chart-icon is-write-queue">⇢</span>
-                      <h3>Index materialization lag</h3>
+                      <h3>Durable index flush lag</h3>
                     </div>
                     <div class="chart-values">
-                      <span class="chart-value is-materialization-total"><strong id="history-index-materialization-total-current">-</strong><small>total</small></span>
-                      <span class="chart-value is-materialization-hour"><strong id="history-index-materialization-hour-current">-</strong><small>HourIndex</small></span>
-                      <span class="chart-value is-materialization-camera"><strong id="history-index-materialization-camera-current">-</strong><small>CameraIndex</small></span>
-                      <span class="chart-value is-materialization-volume"><strong id="history-index-materialization-volume-current">-</strong><small>VolumeIndex</small></span>
+                      <span class="chart-value is-materialization-total"><strong id="history-index-materialization-total-current">-</strong><small>disk lag</small></span>
+                      <span class="chart-value is-materialization-hour"><strong id="history-index-materialization-hour-current">-</strong><small>Hour flush</small></span>
+                      <span class="chart-value is-materialization-camera"><strong id="history-index-materialization-camera-current">-</strong><small>CIDX flush</small></span>
+                      <span class="chart-value is-materialization-volume"><strong id="history-index-materialization-volume-current">-</strong><small>Volume flush</small></span>
                     </div>
                   </div>
                   <canvas id="index-materialization-lag-history-chart" class="history-chart" height="170"></canvas>
                   <div class="chart-legend">
-                    <span class="legend-item is-materialization-hour">HourIndex</span>
-                    <span class="legend-item is-materialization-camera">CameraIndex</span>
-                    <span class="legend-item is-materialization-volume">VolumeIndex</span>
+                    <span class="legend-item is-materialization-hour">HourIndex disk flush</span>
+                    <span class="legend-item is-materialization-camera">CameraIndex disk flush</span>
+                    <span class="legend-item is-materialization-volume">VolumeIndex disk flush</span>
                   </div>
                   <div class="chart-note" id="history-index-materialization-lag-note">-</div>
                 </div>
