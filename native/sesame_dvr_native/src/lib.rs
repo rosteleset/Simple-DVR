@@ -7113,10 +7113,9 @@ fn positive_u32(value: i32) -> Option<u32> {
 }
 
 fn audio_channels_from_parameters(parameters: &codec::Parameters) -> Option<u8> {
-    let context = codec::context::Context::from_parameters(parameters.clone()).ok()?;
-    let audio = context.decoder().audio().ok()?;
+    let channels = unsafe { (*parameters.as_ptr()).ch_layout.nb_channels };
 
-    u8::try_from(audio.channels())
+    u8::try_from(channels)
         .ok()
         .filter(|channels| (1..=7).contains(channels))
 }
@@ -18291,6 +18290,17 @@ mod tests {
         assert!(hls_audio_codec_compatible(codec::Id::MP3));
         assert!(!hls_audio_codec_compatible(codec::Id::PCM_ALAW));
         assert!(!hls_audio_codec_compatible(codec::Id::PCM_MULAW));
+    }
+
+    #[test]
+    fn audio_channels_are_read_from_codec_parameters() {
+        let mut parameters = codec::Parameters::new();
+        unsafe {
+            (*parameters.as_mut_ptr()).codec_type = ffi::AVMediaType::AVMEDIA_TYPE_AUDIO;
+            (*parameters.as_mut_ptr()).ch_layout.nb_channels = 2;
+        }
+
+        assert_eq!(audio_channels_from_parameters(&parameters), Some(2));
     }
 
     #[test]
