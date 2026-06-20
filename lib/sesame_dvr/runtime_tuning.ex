@@ -253,6 +253,14 @@ defmodule SesameDvr.RuntimeTuning do
       default: true,
       env_name: "SESAME_DVR_NATIVE_DIRECT_ARCHIVE_MUX_GUARD_ENABLED",
       apply: :env
+    },
+    %{
+      key: "native_direct_archive_hidx_enabled",
+      label: "Native direct archive hidx",
+      type: :boolean,
+      default: true,
+      env_name: "SESAME_DVR_NATIVE_DIRECT_ARCHIVE_HIDX_ENABLED",
+      apply: :env
     }
   ]
 
@@ -1267,6 +1275,8 @@ defmodule SesameDvr.RuntimeTuning do
       "Включает thread CPU profiling вокруг native packet.write/movenc path. Использовать кратковременно: это добавляет thread CPU sampling в ingest hotpath, но позволяет отличить CPU burn от ожидания IO/FFmpeg.",
     "directArchive.native_direct_archive_mux_guard_enabled" =>
       "Включает late monotonic DTS guard перед movenc в direct archive path. Выключать только кратковременно для A/B диагностики роста mux/write wall time; базовая защита от отрицательных DTS/duration остаётся включенной.",
+    "directArchive.native_direct_archive_hidx_enabled" =>
+      "Включает синхронную native запись .hidx при закрытии direct archive segment. Выключать кратковременно для A/B диагностики: сегменты вернутся в async ArchiveIndexQueue, а direct segment close перестанет ждать native hidx append.",
     "liveBuffer.live_buffer_mode" =>
       "Режим live-buffer для камер без архива. disk пишет короткое live-окно на обычные storage volumes; memory пишет его в заранее смонтированный tmpfs mount-point.",
     "liveBuffer.live_buffer_tmpfs_root" =>

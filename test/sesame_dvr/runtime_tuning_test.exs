@@ -276,19 +276,24 @@ defmodule SesameDvr.RuntimeTuningTest do
                "values" => %{
                  "directArchive" => %{
                    "direct_archive_video_timeline_repair_mode" => "always",
-                   "native_direct_write_cpu_profile_enabled" => true
+                   "native_direct_write_cpu_profile_enabled" => true,
+                   "native_direct_archive_hidx_enabled" => false
                  }
                }
              })
 
     assert System.get_env("SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE") == "always"
     assert System.get_env("SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED") == "1"
+    assert System.get_env("SESAME_DVR_NATIVE_DIRECT_ARCHIVE_HIDX_ENABLED") == "0"
 
     assert %{value: "always", source: "runtime_env"} =
              field(snapshot, "directArchive", "direct_archive_video_timeline_repair_mode")
 
     assert %{value: true, source: "runtime_env"} =
              field(snapshot, "directArchive", "native_direct_write_cpu_profile_enabled")
+
+    assert %{value: false, source: "runtime_env"} =
+             field(snapshot, "directArchive", "native_direct_archive_hidx_enabled")
 
     assert {:error,
             {:invalid_runtime_tuning_value, "directArchive",
@@ -939,7 +944,8 @@ defmodule SesameDvr.RuntimeTuningTest do
                  },
                  "directArchive" => %{
                    "direct_archive_video_timeline_repair_mode" => "off",
-                   "native_direct_write_cpu_profile_enabled" => true
+                   "native_direct_write_cpu_profile_enabled" => true,
+                   "native_direct_archive_hidx_enabled" => false
                  },
                  "archiveIndexQueue" => %{
                    "max_segments_per_batch" => 2_000,
