@@ -4,22 +4,32 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(libavcodec_bsf_has_internal)");
+    println!("cargo:rustc-check-cfg=cfg(libavcodec_parameters_has_ch_layout)");
 
-    let header = find_bsf_header().unwrap_or_else(|| {
+    let bsf_header = find_libavcodec_header("bsf.h").unwrap_or_else(|| {
         panic!("libavcodec/bsf.h not found; cannot choose AVBSFContext ABI layout safely")
     });
+    let codec_par_header = find_libavcodec_header("codec_par.h").unwrap_or_else(|| {
+        panic!("libavcodec/codec_par.h not found; cannot choose AVCodecParameters ABI layout safely")
+    });
 
-    println!("cargo:rerun-if-changed={}", header.display());
+    println!("cargo:rerun-if-changed={}", bsf_header.display());
+    println!("cargo:rerun-if-changed={}", codec_par_header.display());
 
-    let contents = std::fs::read_to_string(&header)
-        .unwrap_or_else(|err| panic!("failed to read {}: {err}", header.display()));
+    let bsf_contents = std::fs::read_to_string(&bsf_header)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", bsf_header.display()));
+    let codec_par_contents = std::fs::read_to_string(&codec_par_header)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", codec_par_header.display()));
 
-    if has_bsf_internal_field(&contents) {
+    if has_bsf_internal_field(&bsf_contents) {
         println!("cargo:rustc-cfg=libavcodec_bsf_has_internal");
+    }
+    if has_codec_parameters_ch_layout_field(&codec_par_contents) {
+        println!("cargo:rustc-cfg=libavcodec_parameters_has_ch_layout");
     }
 }
 
-fn find_bsf_header() -> Option<PathBuf> {
+fn find_libavcodec_header(header_name: &str) -> Option<PathBuf> {
     let mut include_dirs = Vec::new();
     let mut seen = HashSet::new();
 
@@ -44,7 +54,7 @@ fn find_bsf_header() -> Option<PathBuf> {
 
     include_dirs
         .into_iter()
-        .map(|dir| dir.join("libavcodec").join("bsf.h"))
+        .map(|dir| dir.join("libavcodec").join(header_name))
         .find(|path| path.exists())
 }
 
@@ -76,8 +86,38 @@ fn pkg_config_include_dirs(arg: &str) -> Vec<PathBuf> {
 }
 
 fn has_bsf_internal_field(header: &str) -> bool {
-    header.lines().any(|line| {
+    struct_has_compact_field(
+        header,
+        "AVBSFContext",
+        &["AVBSFInternal*internal;", "structAVBSFInternal*internal;"],
+    )
+}
+
+fn has_codec_parameters_ch_layout_field(header: &str) -> bool {
+    struct_has_compact_field(header, "AVCodecParameters", &["AVChannelLayoutch_layout;"])
+}
+
+fn struct_has_compact_field(header: &str, struct_name: &str, compact_fields: &[&str]) -> bool {
+    let start_marker = format!("struct{struct_name}{{");
+    let end_marker = format!("}}{struct_name};");
+    let mut inside = false;
+
+    for line in header.lines() {
         let compact = line.split_whitespace().collect::<String>();
-        compact == "AVBSFInternal*internal;" || compact == "structAVBSFInternal*internal;"
-    })
+        if !inside {
+            if compact.contains(&start_marker) {
+                inside = true;
+            }
+            continue;
+        }
+
+        if compact_fields.iter().any(|field| compact == *field) {
+            return true;
+        }
+        if compact.ends_with(&end_marker) {
+            return false;
+        }
+    }
+
+    false
 }

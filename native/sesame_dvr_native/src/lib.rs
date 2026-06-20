@@ -7113,11 +7113,21 @@ fn positive_u32(value: i32) -> Option<u32> {
 }
 
 fn audio_channels_from_parameters(parameters: &codec::Parameters) -> Option<u8> {
-    let channels = unsafe { (*parameters.as_ptr()).ch_layout.nb_channels };
+    let channels = audio_channel_count_from_parameters(parameters);
 
     u8::try_from(channels)
         .ok()
         .filter(|channels| (1..=7).contains(channels))
+}
+
+#[cfg(libavcodec_parameters_has_ch_layout)]
+fn audio_channel_count_from_parameters(parameters: &codec::Parameters) -> i32 {
+    unsafe { (*parameters.as_ptr()).ch_layout.nb_channels }
+}
+
+#[cfg(not(libavcodec_parameters_has_ch_layout))]
+fn audio_channel_count_from_parameters(parameters: &codec::Parameters) -> i32 {
+    unsafe { (*parameters.as_ptr()).channels }
 }
 
 extern "C" fn ingest_interrupt_callback(opaque: *mut libc::c_void) -> libc::c_int {
@@ -18345,10 +18355,24 @@ mod tests {
         let mut parameters = codec::Parameters::new();
         unsafe {
             (*parameters.as_mut_ptr()).codec_type = ffi::AVMediaType::AVMEDIA_TYPE_AUDIO;
-            (*parameters.as_mut_ptr()).ch_layout.nb_channels = 2;
+            set_audio_channel_count_for_test(&mut parameters, 2);
         }
 
         assert_eq!(audio_channels_from_parameters(&parameters), Some(2));
+    }
+
+    #[cfg(libavcodec_parameters_has_ch_layout)]
+    unsafe fn set_audio_channel_count_for_test(parameters: &mut codec::Parameters, channels: i32) {
+        unsafe {
+            (*parameters.as_mut_ptr()).ch_layout.nb_channels = channels;
+        }
+    }
+
+    #[cfg(not(libavcodec_parameters_has_ch_layout))]
+    unsafe fn set_audio_channel_count_for_test(parameters: &mut codec::Parameters, channels: i32) {
+        unsafe {
+            (*parameters.as_mut_ptr()).channels = channels;
+        }
     }
 
     #[test]
