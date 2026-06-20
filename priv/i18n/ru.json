@@ -715,6 +715,7 @@
     "source": "Source",
     "sourceType": "Тип источника",
     "sourceTypeDirect": "Прямой RTSP/HTTP",
+    "sourceTypeHlsPassthrough": "HLS без переупаковки",
     "sourceTypeImage": "JPEG изображение",
     "sourceTypeMultiBitrateHls": "Multi-bitrate HLS",
     "sourceTypePush": "Push ingest",

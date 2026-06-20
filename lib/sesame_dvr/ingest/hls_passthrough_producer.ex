@@ -152,18 +152,24 @@ defmodule SesameDvr.Ingest.HlsPassthroughProducer do
   defp poll_once(%{source: source} = state) do
     case http_get(source) do
       {:ok, playlist} ->
-        state
-        |> clear_error()
-        |> consume_playlist(playlist)
+        case media_playlist(source, playlist) do
+          {:ok, media_source, media_playlist} ->
+            state
+            |> clear_error()
+            |> consume_playlist(media_playlist, media_source)
+
+          {:error, reason} ->
+            put_error(state, "playlist_fetch_failed:#{inspect(reason)}")
+        end
 
       {:error, reason} ->
         put_error(state, "playlist_fetch_failed:#{inspect(reason)}")
     end
   end
 
-  defp consume_playlist(state, playlist) do
+  defp consume_playlist(state, playlist, source) do
     playlist
-    |> parse_playlist(state.source)
+    |> parse_playlist(source)
     |> Enum.reduce(state, &consume_segment/2)
   end
 
@@ -175,9 +181,14 @@ defmodule SesameDvr.Ingest.HlsPassthroughProducer do
       true ->
         case http_get(uri) do
           {:ok, body} ->
-            state
-            |> write_segment(segment, body)
-            |> remember_seen(uri)
+            if playlist_body?(body) do
+              put_error(state, "segment_fetch_returned_playlist:#{uri}")
+            else
+              case write_segment(segment, body, state) do
+                %{last_error: nil} = state -> remember_seen(state, uri)
+                state -> state
+              end
+            end
 
           {:error, reason} ->
             put_error(state, "segment_fetch_failed:#{inspect(reason)}")
@@ -296,6 +307,57 @@ defmodule SesameDvr.Ingest.HlsPassthroughProducer do
       _other -> nil
     end
   end
+
+  defp media_playlist(source, playlist), do: media_playlist(source, playlist, 0)
+
+  defp media_playlist(_source, _playlist, depth) when depth >= 3,
+    do: {:error, :master_playlist_depth_exceeded}
+
+  defp media_playlist(source, playlist, depth) do
+    case master_variant_uri(playlist) do
+      nil ->
+        {:ok, source, playlist}
+
+      variant_uri ->
+        media_source = resolve_uri(source, variant_uri)
+
+        case http_get(media_source) do
+          {:ok, media_playlist} -> media_playlist(media_source, media_playlist, depth + 1)
+          {:error, reason} -> {:error, {:variant_fetch_failed, media_source, reason}}
+        end
+    end
+  end
+
+  defp master_variant_uri(playlist) when is_binary(playlist) do
+    playlist
+    |> String.split(~r/\r?\n/, trim: true)
+    |> Enum.reduce_while(false, fn line, awaiting_variant? ->
+      line = String.trim(line)
+
+      cond do
+        awaiting_variant? and line != "" and not String.starts_with?(line, "#") ->
+          {:halt, line}
+
+        awaiting_variant? ->
+          {:cont, awaiting_variant?}
+
+        String.starts_with?(line, "#EXT-X-STREAM-INF") ->
+          {:cont, true}
+
+        true ->
+          {:cont, false}
+      end
+    end)
+    |> case do
+      uri when is_binary(uri) -> uri
+      _other -> nil
+    end
+  end
+
+  defp master_variant_uri(_playlist), do: nil
+
+  defp playlist_body?(body) when is_binary(body), do: String.starts_with?(body, "#EXTM3U")
+  defp playlist_body?(_body), do: false
 
   defp resolve_uri(base, uri) do
     base
