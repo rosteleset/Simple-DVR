@@ -99,7 +99,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
     case nif_direct_archive_configure(
            config_value(config, :direct_archive_video_timeline_repair_mode, "auto")
            |> to_string(),
-           bool_value(config, :native_direct_write_cpu_profile_enabled, false)
+           bool_value(config, :native_direct_write_cpu_profile_enabled, false),
+           bool_value(config, :native_direct_archive_mux_guard_enabled, true)
          ) do
       :ok -> :ok
       other -> {:error, other}
@@ -1244,7 +1245,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   defp nif_direct_archive_configure(
          _video_timeline_repair_mode,
-         _direct_write_cpu_profile_enabled
+         _direct_write_cpu_profile_enabled,
+         _direct_archive_mux_guard_enabled
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 

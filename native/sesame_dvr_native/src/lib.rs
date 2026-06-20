@@ -144,6 +144,8 @@ const RAW_FILE_IO_WORKERS_MAX: usize = 128;
 const NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_BYTES: usize = 64 * 1024;
 const DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV: &str =
     "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED";
+const DIRECT_ARCHIVE_MUX_GUARD_ENABLED_ENV: &str =
+    "SESAME_DVR_NATIVE_DIRECT_ARCHIVE_MUX_GUARD_ENABLED";
 const RTSP_INPUT_OPTION_ENV_MAP: &[(&str, &str)] = &[
     ("SESAME_DVR_FFMPEG_NIF_RTSP_BUFFER_SIZE", "buffer_size"),
     (
@@ -219,6 +221,7 @@ static DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE: AtomicUsize =
     AtomicUsize::new(DirectArchiveVideoTimelineRepairMode::Auto as usize);
 static DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED: AtomicBool = AtomicBool::new(false);
 static DIRECT_OUTPUT_WRITE_CPU_PROFILE_RUNTIME_OVERRIDE: AtomicBool = AtomicBool::new(false);
+static DIRECT_ARCHIVE_MUX_GUARD_ENABLED: AtomicBool = AtomicBool::new(true);
 static NATIVE_IO_GATEWAY: Lazy<NativeIoGateway> = Lazy::new(NativeIoGateway::new);
 static RAW_FILE_IO_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 static RAW_FILE_IO_WORKER_POOL: Lazy<RawFileIoWorkerPool> = Lazy::new(RawFileIoWorkerPool::new);
@@ -3578,6 +3581,10 @@ fn load(env: Env, _term: Term) -> bool {
         env_truthy(DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV),
         Ordering::Relaxed,
     );
+    DIRECT_ARCHIVE_MUX_GUARD_ENABLED.store(
+        env_truthy_default(DIRECT_ARCHIVE_MUX_GUARD_ENABLED_ENV, true),
+        Ordering::Relaxed,
+    );
     true
 }
 
@@ -3672,11 +3679,13 @@ fn nif_native_io_gateway_configure(
 fn nif_direct_archive_configure(
     video_timeline_repair_mode: String,
     direct_write_cpu_profile_enabled: bool,
+    direct_archive_mux_guard_enabled: bool,
 ) -> Atom {
     direct_archive_store_video_timeline_repair_mode(
         direct_archive_video_timeline_repair_mode_from_value(Some(&video_timeline_repair_mode)),
     );
     direct_output_write_store_cpu_profile_enabled(direct_write_cpu_profile_enabled);
+    direct_archive_store_mux_guard_enabled(direct_archive_mux_guard_enabled);
 
     atoms::ok()
 }
@@ -14766,11 +14775,23 @@ fn write_direct_packet_to_output(
     // normalization runs before packets enter the one-packet delay/reorder
     // queues, but a late malformed RTSP packet can still become non-monotonic
     // relative to packets already handed to movenc during segment flush.
-    enforce_direct_archive_muxer_monotonicity(packet, mapped, last_mux_dts_by_stream, Some(stats));
-    // `enforce_direct_archive_muxer_monotonicity/4` already applies the movenc
-    // sanitize guard. Keep the hot direct path on the raw writer so every packet
-    // is sanitized once, and so directOutputWrite measures the FFmpeg write call
-    // instead of guard bookkeeping.
+    if direct_archive_mux_guard_enabled() {
+        enforce_direct_archive_muxer_monotonicity(
+            packet,
+            mapped,
+            last_mux_dts_by_stream,
+            Some(stats),
+        );
+    } else {
+        // A/B diagnostic mode: keep the non-negative movenc safety sanitize but
+        // skip late monotonic DTS shifts to prove whether that guard perturbs the
+        // FFmpeg muxer hot path under production load.
+        sanitize_direct_archive_packet_for_movenc(packet);
+    }
+    // The guard/sanitize path above already applies the movenc barrier. Keep the
+    // hot direct path on the raw writer so every packet is sanitized once, and
+    // so directOutputWrite measures the FFmpeg write call instead of guard
+    // bookkeeping.
     let cpu_start = if direct_output_write_cpu_profile_enabled(call_count) {
         thread_cpu_time_ns()
     } else {
@@ -16248,6 +16269,14 @@ fn direct_output_write_store_cpu_profile_enabled(enabled: bool) {
     DIRECT_OUTPUT_WRITE_CPU_PROFILE_RUNTIME_OVERRIDE.store(true, Ordering::Relaxed);
 }
 
+fn direct_archive_store_mux_guard_enabled(enabled: bool) {
+    DIRECT_ARCHIVE_MUX_GUARD_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+fn direct_archive_mux_guard_enabled() -> bool {
+    DIRECT_ARCHIVE_MUX_GUARD_ENABLED.load(Ordering::Relaxed)
+}
+
 fn native_stage_cpu_profile_enabled(sample_count: u64) -> bool {
     if !DIRECT_OUTPUT_WRITE_CPU_PROFILE_RUNTIME_OVERRIDE.load(Ordering::Relaxed)
         && (sample_count == 1 || (sample_count > 1 && sample_count % 1024 == 0))
@@ -16402,6 +16431,16 @@ fn env_truthy(name: &str) -> bool {
             "1" | "true" | "yes" | "on" | "enabled"
         ),
         Err(_) => false,
+    }
+}
+
+fn env_truthy_default(name: &str, default: bool) -> bool {
+    match std::env::var(name) {
+        Ok(value) => matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on" | "enabled"
+        ),
+        Err(_) => default,
     }
 }
 
