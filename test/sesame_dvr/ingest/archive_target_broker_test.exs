@@ -10,6 +10,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
   alias SesameDvr.Ingest.ArchiveCommitQueue
   alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.ArchiveTargetBroker
+  alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexMaterializer
@@ -219,6 +220,59 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     assert cached_hour_index.summary.count == 1
   end
 
+  test "registers hls passthrough committed segments with ts layout" do
+    root = tmp_dir()
+
+    camera = %Camera{
+      name: "cam1",
+      source_type: "hls_passthrough",
+      source: "https://example.invalid/live.m3u8"
+    }
+
+    config = %Config{dvr_root: root, cameras: [camera], segment_duration: 4}
+    old_config = Store.get()
+    unix_ms = DateTime.to_unix(~U[2026-05-10 07:24:00Z], :millisecond)
+
+    on_exit(fn ->
+      _ = ArchiveIndexQueue.flush()
+      :sys.replace_state(Store, fn _state -> old_config end)
+      File.rm_rf(root)
+    end)
+
+    ensure_archive_target_broker!()
+    ensure_archive_index_queue!()
+    :ok = ArchiveIndexQueue.flush()
+    :sys.replace_state(Store, fn _state -> config end)
+    clear_archive_target_broker_cache()
+
+    assert {:ok, target} = FileContract.hls_passthrough_segment_target(config, camera, unix_ms)
+    File.mkdir_p!(Path.dirname(target.segment_path))
+    File.write!(target.segment_path, "ts-segment")
+    processed_before = Map.get(ArchiveCommitQueue.stats(), :processed, 0)
+
+    send(
+      ArchiveTargetBroker.pid(),
+      {:sesame_dvr_archive_segment_committed, camera.name, target.volume_id, target.segment_path,
+       target.relative, target.hour_key, unix_ms, 4.0, %{layout: :hls_passthrough, bytes: 10}}
+    )
+
+    :sys.get_state(ArchiveTargetBroker)
+    wait_for_commit_queue_processed(processed_before + 1)
+    :ok = ArchiveIndexQueue.flush()
+
+    assert {:ok, hour_index} = HourIndex.load(target.hour_path)
+
+    assert [
+             %{
+               filename: "1778397840000.ts",
+               layout: :hls_passthrough,
+               size: 10,
+               duration: 4.0,
+               duration_exact: true
+             }
+           ] = hour_index.segments
+  end
+
   test "keeps a safety live buffer for static image streams" do
     root = tmp_dir()
     image_path = Path.join(root, "static-sources/stub.jpg")
@@ -414,6 +468,13 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
   defp clear_archive_target_broker_cache do
     :sys.replace_state(ArchiveTargetBroker, &%{&1 | config_cache: nil})
+
+    if Process.whereis(ArchiveCommitQueue) do
+      :sys.replace_state(
+        ArchiveCommitQueue,
+        &%{&1 | config_cache: nil, live_buffer_segments: %{}}
+      )
+    end
   end
 
   defp flush_materializers do

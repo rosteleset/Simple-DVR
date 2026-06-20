@@ -387,8 +387,9 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       when is_map(live_buffer_segments) do
     with {:ok, %Camera{} = camera} <- fetch_camera(context, camera_name),
          {:ok, %Volume{} = volume} <- fetch_volume(context, volume_id),
+         layout <- segment_layout(metadata),
          target <- %{
-           layout: :archive_fmp4,
+           layout: layout,
            volume_id: volume_id,
            volume: volume,
            camera: camera_name,
@@ -414,7 +415,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
            |> Map.merge(%{
              relative: relative,
              volume_id: volume_id,
-             layout: :archive_fmp4,
+             layout: layout,
              writer_committed: true,
              unix: div(unix_ms, 1_000),
              unix_ms: unix_ms,
@@ -494,10 +495,16 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     |> maybe_put_native_hour_index(metadata)
   end
 
+  defp segment_layout(%{layout: :hls_passthrough}), do: :hls_passthrough
+  defp segment_layout(%{"layout" => :hls_passthrough}), do: :hls_passthrough
+  defp segment_layout(%{"layout" => "hls_passthrough"}), do: :hls_passthrough
+  defp segment_layout(_metadata), do: :archive_fmp4
+
   defp normalize_mp4_metadata(metadata) when is_map(metadata) do
     %{}
     |> maybe_put_byterange_metadata(:init_byterange, Map.get(metadata, :init_byterange))
     |> maybe_put_byterange_metadata(:segment_byterange, Map.get(metadata, :segment_byterange))
+    |> maybe_put_positive_integer_metadata(:bytes, Map.get(metadata, :bytes))
     |> maybe_put_binary_metadata(:init_signature, Map.get(metadata, :init_signature))
     |> maybe_put_binary_metadata(:payload, Map.get(metadata, :payload))
     |> maybe_put_positive_integer_metadata(
@@ -542,13 +549,16 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   defp archive_write_metrics(metadata) when is_map(metadata) do
     %{
-      bytes: byterange_length(Map.get(metadata, :segment_byterange)),
+      bytes: metadata_bytes(metadata),
       files: 1,
       ops: 1
     }
   end
 
   defp archive_write_metrics(_metadata), do: %{files: 1, ops: 1}
+
+  defp metadata_bytes(%{bytes: bytes}) when is_integer(bytes) and bytes > 0, do: bytes
+  defp metadata_bytes(metadata), do: byterange_length(Map.get(metadata, :segment_byterange))
 
   defp byterange_length(%{length: length}) when is_integer(length) and length > 0, do: length
   defp byterange_length(_byterange), do: 0

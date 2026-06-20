@@ -150,6 +150,19 @@ defmodule SesameDvr.Ingest.FileContract do
     end
   end
 
+  def write_archive_segment_direct(target, data, opts \\ [])
+      when is_map(target) and is_binary(data) do
+    with :ok <- ensure_target_directory(target),
+         :ok <- ensure_target_absent(target),
+         :ok <- RawFileIO.write(target.segment_path, data, opts),
+         :ok <- record_committed_archive_segment(target),
+         :ok <- maybe_register_archive_segment(target, opts) do
+      {:ok, target}
+    else
+      {:error, _reason} = error -> error
+    end
+  end
+
   def copy_archive_segment(target, source_path, opts \\ [])
       when is_map(target) and is_binary(source_path) do
     with :ok <- ensure_target_directory(target),

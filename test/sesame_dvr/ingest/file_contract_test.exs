@@ -187,6 +187,39 @@ defmodule SesameDvr.Ingest.FileContractTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "writes hls passthrough segments directly to their final path" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy")}
+
+    camera = %Camera{
+      name: "cam1",
+      source_type: "hls_passthrough",
+      source: "https://example.invalid/live.m3u8"
+    }
+
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 14:30:00Z], :millisecond)
+
+    assert {:ok, target} =
+             FileContract.hls_passthrough_segment_target(config, camera, unix_ms,
+               volume: volume,
+               tmp_suffix: "writer"
+             )
+
+    assert target.relative == "2024/06/15/14/1718461800000.ts"
+    assert target.layout == :hls_passthrough
+
+    assert {:ok, ^target} =
+             FileContract.write_archive_segment_direct(target, "ts-segment",
+               register_index: false
+             )
+
+    assert File.read!(target.segment_path) == "ts-segment"
+    refute File.exists?(target.tmp_path)
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "can defer archive index writes and register committed segments in a batch" do
     root = tmp_dir()
     config = %Config{dvr_root: Path.join(root, "legacy")}
