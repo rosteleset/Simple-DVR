@@ -1189,7 +1189,13 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute File.exists?(segments["cam-catalog-hour-cache-2"].expired)
     assert File.exists?(segments["cam-catalog-hour-cache-2"].retained)
 
-    assert retention_catalog_hour_cache_names(volume) == ["cam-catalog-hour-cache-2"]
+    # Expired changed-hour entries are not globally pruned on every cleanup tick:
+    # the hot path rejects them on lookup and relies on bounded memory-pressure
+    # pruning for physical ETS removal.
+    assert retention_catalog_hour_cache_names(volume) == [
+             "cam-catalog-hour-cache-1",
+             "cam-catalog-hour-cache-2"
+           ]
   end
 
   test "reuses retention camera workset without reloading CameraIndex", %{

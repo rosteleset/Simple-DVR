@@ -1817,12 +1817,12 @@ defmodule SesameDvr.Retention.Cleaner do
 
     case :ets.lookup(table, retention_catalog_meta_key(key)) do
       [{_meta_key, cached_at_ms}] when now_ms - cached_at_ms <= ttl_ms ->
-        prune_retention_catalog_camera_cache(table, key, now_ms, camera_ttl_ms)
+        enforce_retention_catalog_cache_limit(table, now_ms, camera_ttl_ms)
         {:ok, retention_catalog_handle(key, volume, camera_ttl_ms)}
 
       _other ->
         if retention_catalog_has_camera_worksets?(table, key) do
-          prune_retention_catalog_camera_cache(table, key, now_ms, camera_ttl_ms)
+          enforce_retention_catalog_cache_limit(table, now_ms, camera_ttl_ms)
           :ets.insert(table, {retention_catalog_meta_key(key), now_ms})
           {:ok, retention_catalog_handle(key, volume, camera_ttl_ms)}
         else
@@ -1908,7 +1908,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
         case :ets.lookup(table, retention_catalog_meta_key(key)) do
           [{_meta_key, _cached_at_ms}] ->
-            prune_retention_catalog_camera_cache(table, key, now_ms, camera_ttl_ms)
+            enforce_retention_catalog_cache_limit(table, now_ms, camera_ttl_ms)
 
             apply_retention_catalog_cache_deletes(
               table,
@@ -5313,15 +5313,17 @@ defmodule SesameDvr.Retention.Cleaner do
       :ets.match_delete(table, {{:deleted_hours, key, :_}, :_})
     end
 
-    # Keep active camera worksets and recently changed HourIndex summaries across
-    # the cheaper VolumeIndex summary refresh. Explicit repair/manual clears pass
-    # drop_worksets? = true and remove them before this TTL/size prune.
-    prune_retention_catalog_camera_cache(
-      table,
-      key,
-      System.monotonic_time(:millisecond),
-      retention_catalog_camera_cache_ttl_ms()
-    )
+    now_ms = System.monotonic_time(:millisecond)
+    camera_ttl_ms = retention_catalog_camera_cache_ttl_ms()
+
+    if drop_worksets? do
+      prune_retention_catalog_camera_cache(table, key, now_ms, camera_ttl_ms)
+    else
+      # VolumeIndex summary refresh happens in the retention hot path. Do not run
+      # broad ETS select_delete TTL scans here; stale worksets are rejected on
+      # lookup and bounded by memory-pressure pruning on cache writes.
+      enforce_retention_catalog_cache_limit(table, now_ms, camera_ttl_ms)
+    end
   end
 
   defp placement_needs_retention?(%{summary: %{from_unix_ms: from_ms}}, cutoff_ms)
