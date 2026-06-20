@@ -408,6 +408,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
              :fragment_count,
              :init_byterange,
              :init_signature,
+             :payload,
              :segment_byterange
            ])
            |> Map.merge(%{
@@ -498,6 +499,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     |> maybe_put_byterange_metadata(:init_byterange, Map.get(metadata, :init_byterange))
     |> maybe_put_byterange_metadata(:segment_byterange, Map.get(metadata, :segment_byterange))
     |> maybe_put_binary_metadata(:init_signature, Map.get(metadata, :init_signature))
+    |> maybe_put_binary_metadata(:payload, Map.get(metadata, :payload))
     |> maybe_put_positive_integer_metadata(
       :base_decode_time,
       Map.get(metadata, :base_decode_time)

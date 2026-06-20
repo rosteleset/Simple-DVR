@@ -15,6 +15,7 @@ defmodule SesameDvr.Web.ArchiveController do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.FallbackJournal
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Onvif
   alias SesameDvr.Profiling
   alias SesameDvr.Retention.DeleteQueue
@@ -170,13 +171,9 @@ defmodule SesameDvr.Web.ArchiveController do
          {:ok, config, camera} <- fetch_motion_segment_camera(camera_name),
          :ok <- PlaybackClientLimit.authorize_hls(conn, camera),
          {:ok, relative} <- segment_part_relative(relative),
-         {:ok, offset, length} <- segment_part_range(conn.query_params),
-         {:ok, full_path} <-
-           resolve_motion_segment_path(config, camera.name, relative, conn.query_params),
-         {:ok, stat = %{size: size}} when offset + length <= size <- RawFileIO.stat(full_path) do
+         {:ok, offset, length} <- segment_part_range(conn.query_params) do
       HLSSessionStore.track(conn, camera.name, "archive-segment-part")
-
-      send_segment_part_response(conn, camera.name, full_path, relative, offset, length, stat)
+      send_segment_part(conn, config, camera.name, relative, offset, length)
     else
       :error ->
         send_resp(conn, 404, "Camera not found")
@@ -186,6 +183,30 @@ defmodule SesameDvr.Web.ArchiveController do
 
       _other ->
         send_resp(conn, 404, "Not found")
+    end
+  end
+
+  defp send_segment_part(conn, config, camera_name, relative, offset, length) do
+    if Map.get(conn.query_params, "volume") == LiveBuffer.memory_volume_id() do
+      with {:ok, %{payload: payload}} when is_binary(payload) <-
+             SegmentIndex.hot_segment_payload(
+               camera_name,
+               LiveBuffer.memory_volume_id(),
+               relative
+             ),
+           true <- offset + length <= byte_size(payload) do
+        send_memory_segment_part_response(conn, camera_name, payload, relative, offset, length)
+      else
+        _other -> send_resp(conn, 404, "Not found")
+      end
+    else
+      with {:ok, full_path} <-
+             resolve_motion_segment_path(config, camera_name, relative, conn.query_params),
+           {:ok, stat = %{size: size}} when offset + length <= size <- RawFileIO.stat(full_path) do
+        send_segment_part_response(conn, camera_name, full_path, relative, offset, length, stat)
+      else
+        _other -> send_resp(conn, 404, "Not found")
+      end
     end
   end
 
@@ -1509,6 +1530,24 @@ defmodule SesameDvr.Web.ArchiveController do
           send_resp(conn, 404, "Not found")
       end
     end
+  end
+
+  defp send_memory_segment_part_response(conn, camera_name, payload, _relative, offset, length) do
+    cache_control = segment_part_cache_control(conn.query_params)
+    chunk = binary_part(payload, offset, length)
+
+    body =
+      if segment_part_media_rewrite?(conn.query_params) do
+        rewrite_segment_part_media_chunk(conn, camera_name, payload, chunk)
+      else
+        chunk
+      end
+
+    conn
+    |> put_motion_mp4_content_headers()
+    |> put_resp_header("cache-control", cache_control)
+    |> put_resp_header("content-length", Integer.to_string(byte_size(body)))
+    |> send_resp(200, body)
   end
 
   defp send_rewritten_segment_part_media(

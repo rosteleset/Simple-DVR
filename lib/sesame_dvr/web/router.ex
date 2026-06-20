@@ -35,6 +35,8 @@ defmodule SesameDvr.Web.Router do
   alias SesameDvr.Web.WhepController
   alias SesameDvr.DVR.FMP4TimelineRewriter
   alias SesameDvr.DVR.MP4SegmentInfo
+  alias SesameDvr.DVR.SegmentIndex
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.RawFileIO
 
@@ -632,22 +634,30 @@ defmodule SesameDvr.Web.Router do
 
   get "/dvr/v/:volume_id/:camera/*relative_parts" do
     config = SesameDvr.Config.Store.get()
-    volume = ArchiveStorage.volume(config, volume_id)
     relative = Path.join(relative_parts)
 
     cond do
-      not match?(%{enabled: true}, volume) ->
-        send_resp(conn, 404, "Not found")
-
       relative == "." ->
         send_resp(conn, 404, "Not found")
 
       ingest_request?(relative_parts) ->
         send_resp(conn, 404, "Not found")
 
+      volume_id == LiveBuffer.memory_volume_id() ->
+        send_live_buffer_memory_segment(conn, camera, relative, [camera | relative_parts])
+
       true ->
-        full_path = ArchiveStorage.segment_path(volume, camera, relative)
-        send_dvr_file(conn, resolve_hls_mp4_segment_alias(full_path), [camera | relative_parts])
+        case ArchiveStorage.volume(config, volume_id) do
+          %{enabled: true} = volume ->
+            full_path = ArchiveStorage.segment_path(volume, camera, relative)
+
+            send_dvr_file(conn, resolve_hls_mp4_segment_alias(full_path), [
+              camera | relative_parts
+            ])
+
+          _other ->
+            send_resp(conn, 404, "Not found")
+        end
     end
   end
 
@@ -838,6 +848,26 @@ defmodule SesameDvr.Web.Router do
 
   defp send_dvr_file(conn, _full_path, _path_parts), do: send_resp(conn, 404, "Not found")
 
+  defp send_live_buffer_memory_segment(conn, camera, relative, path_parts)
+       when is_binary(camera) and is_binary(relative) do
+    with :ok <- authorize_dvr_request(conn, path_parts),
+         relative <- String.replace_suffix(relative, ".mp4", ".fmp4"),
+         {:ok, %{payload: payload} = entry} when is_binary(payload) <-
+           SegmentIndex.hot_segment_payload(camera, LiveBuffer.memory_volume_id(), relative) do
+      track_dvr_request(conn, path_parts)
+      send_dvr_memory_media(conn, payload, entry, path_parts)
+    else
+      {:error, reason} ->
+        ControllerHelpers.send_license_error(conn, reason)
+
+      _other ->
+        send_resp(conn, 404, "Not found")
+    end
+  end
+
+  defp send_live_buffer_memory_segment(conn, _camera, _relative, _path_parts),
+    do: send_resp(conn, 404, "Not found")
+
   defp send_dvr_media_file(conn, full_path, size, path_parts) do
     conn = fetch_query_params(conn)
 
@@ -871,6 +901,34 @@ defmodule SesameDvr.Web.Router do
     end
   end
 
+  defp send_dvr_memory_media(conn, payload, entry, path_parts) do
+    conn = fetch_query_params(conn)
+
+    cond do
+      hls_init_request?(conn) ->
+        send_hls_init_memory(conn, payload, entry)
+
+      dvr_hls_timeline_rewrite_request?(conn) ->
+        send_rewritten_dvr_memory_media(conn, payload, entry, path_parts)
+
+      true ->
+        send_dvr_memory_range(conn, payload, entry, nil)
+    end
+  end
+
+  defp send_hls_init_memory(conn, payload, %{init_byterange: %{offset: offset, length: length}})
+       when is_integer(offset) and offset >= 0 and is_integer(length) and length > 0 and
+              offset + length <= byte_size(payload) do
+    body = binary_part(payload, offset, length)
+
+    conn
+    |> put_dvr_memory_content_headers()
+    |> put_resp_header("content-length", Integer.to_string(byte_size(body)))
+    |> send_resp(200, body)
+  end
+
+  defp send_hls_init_memory(conn, _payload, _entry), do: send_resp(conn, 404, "Not found")
+
   defp hls_init_request?(conn) do
     Map.get(conn.query_params, "init") in ["1", "true"]
   end
@@ -902,6 +960,95 @@ defmodule SesameDvr.Web.Router do
         |> put_resp_header("content-range", "bytes */#{size}")
         |> send_resp(416, "")
     end
+  end
+
+  defp send_rewritten_dvr_memory_media(conn, payload, entry, path_parts) do
+    size = byte_size(payload)
+
+    case ControllerHelpers.range_request(conn, size) do
+      :full ->
+        send_rewritten_dvr_memory_range(conn, payload, entry, path_parts, 0, size, nil, 200)
+
+      {:ok, offset, length, content_range} ->
+        send_rewritten_dvr_memory_range(
+          conn,
+          payload,
+          entry,
+          path_parts,
+          offset,
+          length,
+          content_range,
+          206
+        )
+
+      :invalid ->
+        conn
+        |> put_resp_header("content-range", "bytes */#{size}")
+        |> send_resp(416, "")
+    end
+  end
+
+  defp send_rewritten_dvr_memory_range(
+         conn,
+         payload,
+         entry,
+         path_parts,
+         offset,
+         length,
+         content_range,
+         status
+       )
+       when offset + length <= byte_size(payload) do
+    chunk = binary_part(payload, offset, length)
+    rewritten = rewrite_dvr_media_chunk(conn, payload, chunk, path_parts)
+
+    conn
+    |> put_dvr_memory_content_headers()
+    |> put_resp_header("accept-ranges", "bytes")
+    |> maybe_put_dvr_content_range(content_range)
+    |> put_resp_header("content-length", Integer.to_string(byte_size(rewritten)))
+    |> maybe_put_dvr_memory_cache_control(entry)
+    |> send_resp(status, rewritten)
+  end
+
+  defp send_rewritten_dvr_memory_range(
+         conn,
+         _payload,
+         _entry,
+         _path_parts,
+         _offset,
+         _length,
+         _range,
+         _status
+       ),
+       do: send_resp(conn, 404, "Not found")
+
+  defp send_dvr_memory_range(conn, payload, entry, _path_parts) do
+    size = byte_size(payload)
+
+    case ControllerHelpers.range_request(conn, size) do
+      :full ->
+        send_dvr_memory_response(conn, payload, entry, nil, 200)
+
+      {:ok, offset, length, content_range} ->
+        body = binary_part(payload, offset, length)
+        send_dvr_memory_response(conn, body, entry, content_range, 206)
+
+      :invalid ->
+        conn
+        |> put_resp_header("content-range", "bytes */#{size}")
+        |> send_resp(416, "")
+    end
+  end
+
+  defp send_dvr_memory_response(conn, body, entry, content_range, status) do
+    conn
+    |> put_dvr_memory_content_headers()
+    |> put_resp_header("accept-ranges", "bytes")
+    |> maybe_put_dvr_content_range(content_range)
+    |> put_resp_header("content-length", Integer.to_string(byte_size(body)))
+    |> maybe_put_dvr_memory_cache_control(entry)
+    |> send_resp(status, body)
   end
 
   defp send_rewritten_dvr_media_range(
@@ -1039,6 +1186,17 @@ defmodule SesameDvr.Web.Router do
 
   defp maybe_put_dvr_content_range(conn, content_range),
     do: put_resp_header(conn, "content-range", content_range)
+
+  defp put_dvr_memory_content_headers(conn) do
+    conn
+    |> put_resp_content_type("video/mp4", nil)
+    |> put_resp_header("content-encoding", "identity")
+    |> put_resp_header("cache-control", "no-cache")
+  end
+
+  defp maybe_put_dvr_memory_cache_control(conn, _entry) do
+    put_resp_header(conn, "cache-control", "no-cache")
+  end
 
   defp resolve_hls_mp4_segment_alias(full_path) when is_binary(full_path) do
     cond do

@@ -98,6 +98,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
              } = ArchiveTargetPlan.build(config, camera, "archive_fmp4_live_buffer")
 
       assert id == "live-buffer-memory"
+      assert volume["memoryAvio"] == true
       refute Map.has_key?(volume, "hourIndexWriterId")
     end)
   end

@@ -10,6 +10,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Native.SegmentIndex, as: NativeSegmentIndex
   alias SesameDvr.ReconciliationProfiler
   alias SesameDvr.Retention.Cleaner
@@ -516,7 +517,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     relative =
       Path.relative_to(segment_path, Path.join([volume.root, "segments", camera.name]))
 
-    SegmentIndex.segment_created(camera.name, segment_path, %{
+    SegmentIndex.segment_created_pid(pid, segment_path, %{
       relative: relative,
       volume_id: volume.id,
       layout: :archive_fmp4,
@@ -540,6 +541,61 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
              SegmentIndex.archive_playlist(camera.name, segment_unix - 1, segment_unix + 5)
 
     assert playlist =~ "/dvr/v/dvr-a/#{camera.name}/"
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "keeps live-buffer memory payload in hot entries", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    root = Path.dirname(dvr_root)
+    volume = %Volume{id: LiveBuffer.memory_volume_id(), root: Path.join(root, "memory")}
+    segment_unix = 1_778_342_400
+    {:ok, relative} = SesameDvr.DVR.StorageLayout.archive_fmp4_relative_for_unix(segment_unix)
+
+    config = %Config{
+      dvr_root: root,
+      segment_duration: 4,
+      live_window: 6,
+      cleanup_interval_minutes: 5,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    :sys.replace_state(Store, fn _old_state -> config end)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    payload = IO.iodata_to_binary(valid_fmp4())
+    segment_path = Path.join([volume.root, "segments", camera.name, relative])
+
+    File.mkdir_p!(Path.dirname(segment_path))
+    File.write!(segment_path, payload)
+
+    SegmentIndex.segment_created_pid(pid, segment_path, %{
+      relative: relative,
+      volume_id: volume.id,
+      layout: :archive_fmp4,
+      duration: 4,
+      duration_exact: true,
+      writer_committed: true,
+      payload: payload,
+      init_byterange: %{offset: 0, length: 16},
+      segment_byterange: %{offset: 16, length: byte_size(payload) - 16}
+    })
+
+    wait_for_total_count(camera.name, 1)
+
+    assert {:ok,
+            %{
+              payload: ^payload,
+              init_byterange: %{offset: 0, length: 16},
+              segment_byterange: %{offset: 16}
+            }} = SegmentIndex.hot_segment_payload(camera.name, volume.id, relative)
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end

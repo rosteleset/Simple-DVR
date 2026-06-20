@@ -1912,6 +1912,7 @@ mod atoms {
         mtime,
         native_hour_index,
         offset,
+        payload,
         ranges,
         samples,
         segment_byterange,
@@ -1966,6 +1967,7 @@ struct ArchiveTargetPlanVolume {
     id: String,
     root: String,
     hour_index_writer_id: Option<String>,
+    memory_avio: bool,
 }
 
 #[derive(Clone)]
@@ -1976,6 +1978,7 @@ struct ArchiveTarget {
     relative: String,
     hour_key: String,
     hidx_path: Option<String>,
+    memory_avio: bool,
 }
 
 #[derive(Clone)]
@@ -2063,6 +2066,13 @@ impl DirectArchiveOutput {
             io.flush();
         }
     }
+
+    fn take_memory_payload(&mut self) -> Option<Vec<u8>> {
+        self.flush();
+        self.io
+            .as_mut()
+            .and_then(CustomAvioOutput::take_memory_payload)
+    }
 }
 
 impl Drop for DirectArchiveOutput {
@@ -2081,15 +2091,36 @@ unsafe impl Send for DirectArchiveOutput {}
 
 struct CustomAvioOutput {
     avio_ctx: *mut ffi::AVIOContext,
-    opaque: *mut AvioFileWriter,
+    opaque: *mut AvioWriter,
     stats: *const IngestStats,
 }
 
 impl CustomAvioOutput {
-    fn create(path: &str, volume_id: &str, stats: &IngestStats) -> Result<Self, String> {
+    fn create_file(path: &str, volume_id: &str, stats: &IngestStats) -> Result<Self, String> {
         let open_start = Instant::now();
         let file = fs::File::create(path).map_err(|e| format!("direct_file_open_failed:{e}"))?;
         add_elapsed_ns(&stats.direct_file_open_ns, open_start);
+        Self::create(
+            AvioWriter::File(AvioFileWriter {
+                file,
+                volume_id: volume_id.to_string(),
+                stats,
+            }),
+            stats,
+        )
+    }
+
+    fn create_memory(stats: &IngestStats) -> Result<Self, String> {
+        Self::create(
+            AvioWriter::Memory(AvioMemoryWriter {
+                data: Vec::with_capacity(direct_archive_avio_buffer_size()),
+                position: 0,
+            }),
+            stats,
+        )
+    }
+
+    fn create(writer: AvioWriter, stats: &IngestStats) -> Result<Self, String> {
         let buffer_size = direct_archive_avio_buffer_size();
         stats
             .direct_file_avio_buffer_size
@@ -2100,11 +2131,7 @@ impl CustomAvioOutput {
             return Err("direct_file_avio_buffer_alloc_failed".to_string());
         }
 
-        let writer = Box::new(AvioFileWriter {
-            file,
-            volume_id: volume_id.to_string(),
-            stats,
-        });
+        let writer = Box::new(writer);
         let opaque = Box::into_raw(writer);
         let write_packet =
             Some(unsafe { std::mem::transmute(avio_file_write_packet as AvioWritePacketCallback) });
@@ -2159,6 +2186,19 @@ impl CustomAvioOutput {
             }
         }
     }
+
+    fn take_memory_payload(&mut self) -> Option<Vec<u8>> {
+        if self.opaque.is_null() {
+            return None;
+        }
+
+        unsafe {
+            match &mut *self.opaque {
+                AvioWriter::Memory(writer) => Some(std::mem::take(&mut writer.data)),
+                AvioWriter::File(_) => None,
+            }
+        }
+    }
 }
 
 impl Drop for CustomAvioOutput {
@@ -2193,10 +2233,20 @@ unsafe impl Send for CustomAvioOutput {}
 type AvioWritePacketCallback =
     unsafe extern "C" fn(*mut libc::c_void, *mut u8, libc::c_int) -> libc::c_int;
 
+enum AvioWriter {
+    File(AvioFileWriter),
+    Memory(AvioMemoryWriter),
+}
+
 struct AvioFileWriter {
     file: fs::File,
     volume_id: String,
     stats: *const IngestStats,
+}
+
+struct AvioMemoryWriter {
+    data: Vec<u8>,
+    position: usize,
 }
 
 unsafe extern "C" fn avio_file_write_packet(
@@ -2212,31 +2262,39 @@ unsafe extern "C" fn avio_file_write_packet(
         return 0;
     }
 
-    let writer = &mut *(opaque as *mut AvioFileWriter);
+    let writer = &mut *(opaque as *mut AvioWriter);
     let data = std::slice::from_raw_parts(buf, buf_size as usize);
-    let _permit = NATIVE_IO_GATEWAY.acquire(
-        NativeIoGatewayClass::ArchiveWrite,
-        &writer.volume_id,
-        data.len(),
-        writer.stats,
-    );
-    let start = Instant::now();
+    match writer {
+        AvioWriter::File(writer) => {
+            let _permit = NATIVE_IO_GATEWAY.acquire(
+                NativeIoGatewayClass::ArchiveWrite,
+                &writer.volume_id,
+                data.len(),
+                writer.stats,
+            );
+            let start = Instant::now();
 
-    let result = writer.file.write_all(data);
-    if !writer.stats.is_null() {
-        let stats = &*writer.stats;
-        stats
-            .direct_file_write_calls
-            .fetch_add(1, Ordering::Relaxed);
-        stats
-            .direct_file_write_bytes
-            .fetch_add(data.len() as u64, Ordering::Relaxed);
-        add_elapsed_ns(&stats.direct_file_write_ns, start);
-    }
+            let result = writer.file.write_all(data);
+            if !writer.stats.is_null() {
+                let stats = &*writer.stats;
+                stats
+                    .direct_file_write_calls
+                    .fetch_add(1, Ordering::Relaxed);
+                stats
+                    .direct_file_write_bytes
+                    .fetch_add(data.len() as u64, Ordering::Relaxed);
+                add_elapsed_ns(&stats.direct_file_write_ns, start);
+            }
 
-    match result {
-        Ok(()) => buf_size,
-        Err(error) => avio_error_code(&error),
+            match result {
+                Ok(()) => buf_size,
+                Err(error) => avio_error_code(&error),
+            }
+        }
+        AvioWriter::Memory(writer) => match writer.write(data) {
+            Ok(()) => buf_size,
+            Err(code) => code,
+        },
     }
 }
 
@@ -2249,7 +2307,18 @@ unsafe extern "C" fn avio_file_seek(
         return i64::from(-libc::EINVAL);
     }
 
-    let writer = &mut *(opaque as *mut AvioFileWriter);
+    let writer = &mut *(opaque as *mut AvioWriter);
+    match writer {
+        AvioWriter::File(writer) => avio_file_seek_inner(writer, offset, whence),
+        AvioWriter::Memory(writer) => writer.seek(offset, whence),
+    }
+}
+
+unsafe fn avio_file_seek_inner(
+    writer: &mut AvioFileWriter,
+    offset: i64,
+    whence: libc::c_int,
+) -> i64 {
     if whence == ffi::AVSEEK_SIZE {
         return match writer.file.metadata() {
             Ok(metadata) => metadata.len() as i64,
@@ -2282,6 +2351,48 @@ unsafe extern "C" fn avio_file_seek(
     match result {
         Ok(position) => position as i64,
         Err(error) => i64::from(avio_error_code(&error)),
+    }
+}
+
+impl AvioMemoryWriter {
+    fn write(&mut self, data: &[u8]) -> Result<(), libc::c_int> {
+        let end = self
+            .position
+            .checked_add(data.len())
+            .ok_or(-libc::EOVERFLOW)?;
+
+        if end > self.data.len() {
+            self.data.resize(end, 0);
+        }
+
+        self.data[self.position..end].copy_from_slice(data);
+        self.position = end;
+        Ok(())
+    }
+
+    fn seek(&mut self, offset: i64, whence: libc::c_int) -> i64 {
+        if whence == ffi::AVSEEK_SIZE {
+            return self.data.len() as i64;
+        }
+
+        let whence = whence & !ffi::AVSEEK_FORCE;
+        let next = match whence {
+            value if value == libc::SEEK_SET => offset,
+            value if value == libc::SEEK_CUR => self.position as i64 + offset,
+            value if value == libc::SEEK_END => self.data.len() as i64 + offset,
+            _ => return i64::from(-libc::EINVAL),
+        };
+
+        if next < 0 {
+            return i64::from(-libc::EINVAL);
+        }
+
+        let Ok(position) = usize::try_from(next) else {
+            return i64::from(-libc::EOVERFLOW);
+        };
+
+        self.position = position;
+        next
     }
 }
 
@@ -2328,7 +2439,46 @@ fn direct_archive_output_as(
     format_name: &str,
     stats: &IngestStats,
 ) -> Result<DirectArchiveOutput, String> {
-    let custom_io = CustomAvioOutput::create(path, volume_id, stats)?;
+    let custom_io = CustomAvioOutput::create_file(path, volume_id, stats)?;
+    let c_path = CString::new(path).map_err(|_| "direct_output_path_contains_nul".to_string())?;
+    let c_format =
+        CString::new(format_name).map_err(|_| "direct_output_format_contains_nul".to_string())?;
+    let mut context_ptr = ptr::null_mut();
+
+    let result = unsafe {
+        ffi::avformat_alloc_output_context2(
+            &mut context_ptr,
+            ptr::null_mut(),
+            c_format.as_ptr(),
+            c_path.as_ptr(),
+        )
+    };
+
+    if result != 0 || context_ptr.is_null() {
+        unsafe {
+            if !context_ptr.is_null() {
+                ffi::avformat_free_context(context_ptr);
+            }
+        }
+        return Err(format!("direct_output_context_alloc_failed:{result}"));
+    }
+
+    unsafe {
+        (*context_ptr).pb = custom_io.as_ptr();
+        (*context_ptr).flags |= ffi::AVFMT_FLAG_CUSTOM_IO;
+        Ok(DirectArchiveOutput {
+            octx: ManuallyDrop::new(format::context::Output::wrap(context_ptr)),
+            io: Some(custom_io),
+        })
+    }
+}
+
+fn direct_archive_output_as_memory(
+    path: &str,
+    format_name: &str,
+    stats: &IngestStats,
+) -> Result<DirectArchiveOutput, String> {
+    let custom_io = CustomAvioOutput::create_memory(stats)?;
     let c_path = CString::new(path).map_err(|_| "direct_output_path_contains_nul".to_string())?;
     let c_format =
         CString::new(format_name).map_err(|_| "direct_output_format_contains_nul".to_string())?;
@@ -5145,7 +5295,9 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         )?
         .map_put(
             "directMuxGuardMaxShiftTicks",
-            stats.direct_mux_guard_max_shift_ticks.load(Ordering::Relaxed),
+            stats
+                .direct_mux_guard_max_shift_ticks
+                .load(Ordering::Relaxed),
         )?
         .map_put(
             "directFileWriteNs",
@@ -5400,6 +5552,7 @@ fn nif_resolve_archive_target(
                 relative,
                 hour_key,
                 hidx_path: None,
+                memory_avio: false,
             })
         } else {
             Err(reason)
@@ -5454,6 +5607,10 @@ fn archive_target_plan_from_json(raw: &str) -> Result<Option<ArchiveTargetPlan>,
             .map(str::trim)
             .filter(|writer_id| !writer_id.is_empty())
             .map(str::to_string);
+        let memory_avio = volume_value
+            .get("memoryAvio")
+            .and_then(|enabled| enabled.as_bool())
+            .unwrap_or(false);
 
         if id.contains('\0')
             || root.contains('\0')
@@ -5469,6 +5626,7 @@ fn archive_target_plan_from_json(raw: &str) -> Result<Option<ArchiveTargetPlan>,
             id: id.to_string(),
             root: root.to_string(),
             hour_index_writer_id,
+            memory_avio,
         });
     }
 
@@ -5544,6 +5702,7 @@ fn archive_target_from_plan(
         relative,
         hour_key,
         hidx_path: hidx_path.map(path_to_string).transpose()?,
+        memory_avio: volume.memory_avio,
     })
 }
 
@@ -5730,6 +5889,7 @@ fn notify_archive_segment_committed(
     duration: f64,
     mp4_info: Option<&DirectArchiveMp4Info>,
     native_hour_index: Option<&HidxSummaryIndex>,
+    memory_payload: Option<&[u8]>,
 ) {
     let Some(pid) = config.commit_event_pid.or(config.target_request_pid) else {
         return;
@@ -5743,11 +5903,16 @@ fn notify_archive_segment_committed(
     let hour_key = target.hour_key.clone();
     let mp4_info = mp4_info.cloned();
     let native_hour_index = native_hour_index.cloned();
+    let memory_payload = memory_payload.map(Vec::from);
 
     let _ = env.send_and_clear(&pid, |env| {
-        let metadata =
-            direct_archive_metadata_term(env, mp4_info.as_ref(), native_hour_index.as_ref())
-                .unwrap_or_else(|_| Term::map_new(env));
+        let metadata = direct_archive_metadata_term(
+            env,
+            mp4_info.as_ref(),
+            native_hour_index.as_ref(),
+            memory_payload.as_deref(),
+        )
+        .unwrap_or_else(|_| Term::map_new(env));
 
         tuple::make_tuple(
             env,
@@ -5770,6 +5935,7 @@ fn direct_archive_metadata_term<'a>(
     env: Env<'a>,
     mp4_info: Option<&DirectArchiveMp4Info>,
     native_hour_index: Option<&HidxSummaryIndex>,
+    memory_payload: Option<&[u8]>,
 ) -> NifResult<Term<'a>> {
     let mut term = Term::map_new(env);
 
@@ -5801,6 +5967,13 @@ fn direct_archive_metadata_term<'a>(
             atoms::native_hour_index(),
             hidx_summary_index_term(env, index)?,
         )?;
+    }
+
+    if let Some(payload) = memory_payload.filter(|payload| !payload.is_empty()) {
+        let mut binary =
+            OwnedBinary::new(payload.len()).ok_or(Error::Term(Box::new("payload_alloc_failed")))?;
+        binary.as_mut_slice().copy_from_slice(payload);
+        term = term.map_put(atoms::payload(), binary.release(env))?;
     }
 
     Ok(term)
@@ -7480,8 +7653,10 @@ fn discard_audio_stream_for_config(config: &IngestConfig, codec_id: codec::Id) -
         return true;
     }
 
-    matches!(config.audio_codec, AudioCodecMode::Copy | AudioCodecMode::Aac)
-        && hls_playlist_source(&config.source)
+    matches!(
+        config.audio_codec,
+        AudioCodecMode::Copy | AudioCodecMode::Aac
+    ) && hls_playlist_source(&config.source)
         && !hls_audio_codec_compatible(codec_id)
 }
 
@@ -7599,14 +7774,13 @@ fn open_ingest_input(
 
     let input_options = input_options_for_config(config);
     let input_open_start = Instant::now();
-    let ictx =
-        input_with_dictionary_interrupt(config, input_options, shared).map_err(|e| {
-            if input_watchdog_aborted(shared) {
-                "input_watchdog_timeout".to_string()
-            } else {
-                format!("input_open_failed:{e}")
-            }
-        })?;
+    let ictx = input_with_dictionary_interrupt(config, input_options, shared).map_err(|e| {
+        if input_watchdog_aborted(shared) {
+            "input_watchdog_timeout".to_string()
+        } else {
+            format!("input_open_failed:{e}")
+        }
+    })?;
     add_elapsed_ns(&shared.stats.input_open_ns, input_open_start);
     store_metadata(shared, input_metadata(&ictx));
 
@@ -8181,6 +8355,7 @@ fn write_static_image_segment(
         &target,
         started_unix_ms,
         segment_duration.as_secs_f64().max(0.001),
+        None,
         None,
         None,
     );
@@ -10761,11 +10936,16 @@ fn open_direct_archive_segment(
         started_unix_ms,
         Duration::from_secs(10),
     )?;
-    ensure_archive_target_parent(shared, &target.tmp_path)?;
+    if !target.memory_avio {
+        ensure_archive_target_parent(shared, &target.tmp_path)?;
+    }
 
     let output_open_start = Instant::now();
-    let mut output =
-        direct_archive_output_as(&target.tmp_path, &target.volume_id, "mp4", &shared.stats)?;
+    let mut output = if target.memory_avio {
+        direct_archive_output_as_memory(&target.segment_path, "mp4", &shared.stats)?
+    } else {
+        direct_archive_output_as(&target.tmp_path, &target.volume_id, "mp4", &shared.stats)?
+    };
     add_elapsed_ns(&shared.stats.direct_output_open_ns, output_open_start);
 
     for template in output_templates {
@@ -10941,8 +11121,69 @@ fn close_direct_archive_segment(
     let commit_bytes = native_io_gateway_archive_commit_bytes();
     let mp4_info;
     let native_hour_index;
+    let mut memory_payload = None;
 
-    {
+    if segment.target.memory_avio {
+        let mp4_patch_start = Instant::now();
+        if segment.video_timeline_repair_observed {
+            shared
+                .stats
+                .direct_video_timeline_repair_signals
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        let mut payload = segment
+            .output
+            .take_memory_payload()
+            .ok_or_else(|| "direct_memory_payload_unavailable".to_string())?;
+        let (repair_mode, _) = direct_archive_effective_video_timeline_repair_mode(
+            config.direct_video_timeline_repair_mode_override,
+        );
+        if direct_archive_video_timeline_repair_needed(
+            repair_mode,
+            &segment.max_sample_durations,
+            segment.video_timeline_repair_observed,
+        ) {
+            shared
+                .stats
+                .direct_video_timeline_repair_runs
+                .fetch_add(1, Ordering::Relaxed);
+            let video_patch_start = Instant::now();
+            patch_direct_archive_video_timeline_memory(
+                &mut payload,
+                &segment.max_sample_durations,
+                segment.duration_seconds,
+            )?;
+            add_elapsed_ns(
+                &shared.stats.direct_video_timeline_patch_ns,
+                video_patch_start,
+            );
+        } else if direct_archive_video_timeline_has_caps(&segment.max_sample_durations) {
+            shared
+                .stats
+                .direct_video_timeline_repair_skipped
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        let continuous_patch_start = Instant::now();
+        mp4_info = patch_direct_archive_continuous_timeline_memory(&mut payload, timeline_state)?;
+        add_elapsed_ns(
+            &shared.stats.direct_continuous_timeline_patch_ns,
+            continuous_patch_start,
+        );
+        add_elapsed_ns(&shared.stats.direct_mp4_patch_ns, mp4_patch_start);
+
+        if config.output_mode.archive_temp_only() {
+            drop(segment);
+            return Ok(());
+        }
+
+        if should_discard_direct_archive_segment(shared) {
+            drop(segment);
+            return Ok(());
+        }
+
+        native_hour_index = None;
+        memory_payload = Some(payload);
+    } else {
         let _permit = NATIVE_IO_GATEWAY.acquire(
             NativeIoGatewayClass::ArchiveCommit,
             &segment.target.volume_id,
@@ -11030,7 +11271,9 @@ fn close_direct_archive_segment(
             &mp4_info,
         );
     }
-    advise_path_dontneed(&segment.target.segment_path);
+    if !segment.target.memory_avio {
+        advise_path_dontneed(&segment.target.segment_path);
+    }
 
     let duration = if segment.duration_seconds > 0.0 {
         segment.duration_seconds
@@ -11050,6 +11293,7 @@ fn close_direct_archive_segment(
         duration,
         Some(&mp4_info),
         native_hour_index.as_ref(),
+        memory_payload.as_deref(),
     );
     add_elapsed_ns(&shared.stats.archive_commit_notify_ns, commit_start);
     Ok(())
@@ -11082,6 +11326,11 @@ fn native_io_gateway_archive_commit_bytes() -> usize {
 }
 
 fn discard_direct_archive_segment(segment: DirectArchiveSegment) {
+    if segment.target.memory_avio {
+        drop(segment);
+        return;
+    }
+
     let tmp_path = segment.target.tmp_path.clone();
     drop(segment);
     let _ = fs::remove_file(tmp_path);
@@ -11193,8 +11442,77 @@ fn patch_direct_archive_continuous_timeline_inner(
     result
 }
 
+fn patch_direct_archive_continuous_timeline_memory(
+    data: &mut Vec<u8>,
+    state: &mut DirectArchiveTimelineState,
+) -> Result<DirectArchiveMp4Info, String> {
+    let file_len = data.as_slice().len() as u64;
+    let mut result = patch_mp4_continuous_timeline_range(data, 0, file_len, state);
+
+    if let Ok(info) = &mut result {
+        if let Some(moov_end) = info.moov_end {
+            info.init_signature = sha256_hex_range(data, 0, moov_end).ok();
+        }
+    }
+
+    result
+}
+
+trait Mp4ReadWrite {
+    fn read_exact_at(&mut self, offset: u64, buffer: &mut [u8]) -> Result<(), String>;
+    fn write_all_at(&mut self, offset: u64, payload: &[u8]) -> Result<(), String>;
+}
+
+impl Mp4ReadWrite for fs::File {
+    fn read_exact_at(&mut self, offset: u64, buffer: &mut [u8]) -> Result<(), String> {
+        self.seek(SeekFrom::Start(offset))
+            .map_err(|e| format!("direct_mp4_seek_failed:{e}"))?;
+        self.read_exact(buffer)
+            .map_err(|e| format!("direct_mp4_read_failed:{e}"))
+    }
+
+    fn write_all_at(&mut self, offset: u64, payload: &[u8]) -> Result<(), String> {
+        self.seek(SeekFrom::Start(offset))
+            .map_err(|e| format!("direct_mp4_seek_failed:{e}"))?;
+        self.write_all(payload)
+            .map_err(|e| format!("direct_mp4_write_failed:{e}"))
+    }
+}
+
+impl Mp4ReadWrite for Vec<u8> {
+    fn read_exact_at(&mut self, offset: u64, buffer: &mut [u8]) -> Result<(), String> {
+        let offset =
+            usize::try_from(offset).map_err(|_| "direct_mp4_offset_overflow".to_string())?;
+        let end = offset
+            .checked_add(buffer.len())
+            .ok_or_else(|| "direct_mp4_range_overflow".to_string())?;
+
+        if end > self.as_slice().len() {
+            return Err("direct_mp4_read_out_of_bounds".to_string());
+        }
+
+        buffer.copy_from_slice(&self.as_slice()[offset..end]);
+        Ok(())
+    }
+
+    fn write_all_at(&mut self, offset: u64, payload: &[u8]) -> Result<(), String> {
+        let offset =
+            usize::try_from(offset).map_err(|_| "direct_mp4_offset_overflow".to_string())?;
+        let end = offset
+            .checked_add(payload.len())
+            .ok_or_else(|| "direct_mp4_range_overflow".to_string())?;
+
+        if end > self.as_slice().len() {
+            return Err("direct_mp4_write_out_of_bounds".to_string());
+        }
+
+        self[offset..end].copy_from_slice(payload);
+        Ok(())
+    }
+}
+
 fn patch_mp4_continuous_timeline_range(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     start: u64,
     end: u64,
     state: &mut DirectArchiveTimelineState,
@@ -11268,7 +11586,7 @@ fn patch_mp4_continuous_timeline_range(
 }
 
 fn patch_moof_continuous_tfdt(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     start: u64,
     end: u64,
     state: &DirectArchiveTimelineState,
@@ -11315,7 +11633,7 @@ fn patch_moof_continuous_tfdt(
 }
 
 fn patch_traf_continuous_tfdt(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     start: u64,
     end: u64,
     traf_index: usize,
@@ -11454,7 +11772,7 @@ fn align_next_decode_times_to_common_duration(
 }
 
 fn read_moov_track_timescales(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     start: u64,
     end: u64,
     track_timescale_by_stream: &mut Vec<Option<u32>>,
@@ -11490,7 +11808,7 @@ fn read_moov_track_timescales(
 }
 
 fn read_trak_track_timescale(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     start: u64,
     end: u64,
 ) -> Result<Option<(u32, u32)>, String> {
@@ -11520,7 +11838,11 @@ fn read_trak_track_timescale(
     Ok(track_id.zip(timescale))
 }
 
-fn read_mdia_timescale(file: &mut fs::File, start: u64, end: u64) -> Result<Option<u32>, String> {
+fn read_mdia_timescale(
+    file: &mut dyn Mp4ReadWrite,
+    start: u64,
+    end: u64,
+) -> Result<Option<u32>, String> {
     let mut offset = start;
 
     while offset.saturating_add(8) <= end {
@@ -11546,7 +11868,11 @@ fn read_mdia_timescale(file: &mut fs::File, start: u64, end: u64) -> Result<Opti
     Ok(None)
 }
 
-fn read_tkhd_track_id(file: &mut fs::File, start: u64, end: u64) -> Result<Option<u32>, String> {
+fn read_tkhd_track_id(
+    file: &mut dyn Mp4ReadWrite,
+    start: u64,
+    end: u64,
+) -> Result<Option<u32>, String> {
     if start.saturating_add(4) > end {
         return Ok(None);
     }
@@ -11566,7 +11892,11 @@ fn read_tkhd_track_id(file: &mut fs::File, start: u64, end: u64) -> Result<Optio
     Ok(Some(read_u32_at(file, track_id_offset)?))
 }
 
-fn read_mdhd_timescale(file: &mut fs::File, start: u64, end: u64) -> Result<Option<u32>, String> {
+fn read_mdhd_timescale(
+    file: &mut dyn Mp4ReadWrite,
+    start: u64,
+    end: u64,
+) -> Result<Option<u32>, String> {
     if start.saturating_add(4) > end {
         return Ok(None);
     }
@@ -11593,7 +11923,7 @@ fn ensure_stream_slot<T: Clone>(values: &mut Vec<Option<T>>, index: usize) {
 }
 
 fn trun_duration_sum(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     trun: Mp4TrunInfo,
     default_sample_duration: Option<u32>,
 ) -> Result<u64, String> {
@@ -11678,8 +12008,23 @@ fn patch_direct_archive_video_timeline_inner(
     result
 }
 
+fn patch_direct_archive_video_timeline_memory(
+    data: &mut Vec<u8>,
+    max_sample_durations: &[Option<i64>],
+    target_duration_seconds: f64,
+) -> Result<u32, String> {
+    let file_len = data.as_slice().len() as u64;
+    patch_mp4_video_timeline_range(
+        data,
+        0,
+        file_len,
+        max_sample_durations,
+        target_duration_seconds,
+    )
+}
+
 fn patch_mp4_video_timeline_range(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     start: u64,
     end: u64,
     max_sample_durations: &[Option<i64>],
@@ -11723,7 +12068,7 @@ fn patch_mp4_video_timeline_range(
 }
 
 fn patch_moof_video_timeline(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     start: u64,
     end: u64,
     max_sample_durations: &[Option<i64>],
@@ -11763,7 +12108,7 @@ fn patch_moof_video_timeline(
 }
 
 fn patch_traf_video_timeline(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     start: u64,
     end: u64,
     traf_index: usize,
@@ -11878,7 +12223,7 @@ fn patch_traf_video_timeline(
 }
 
 fn read_tfhd_info(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     content_offset: u64,
     end: u64,
 ) -> Result<Mp4TfhdInfo, String> {
@@ -11914,7 +12259,7 @@ fn read_tfhd_info(
 }
 
 fn read_tfdt_info(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     content_offset: u64,
     end: u64,
 ) -> Result<Option<Mp4TfdtInfo>, String> {
@@ -11939,7 +12284,7 @@ fn read_tfdt_info(
 }
 
 fn mp4_duration_repairs_for_tiny_tracks(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     start: u64,
     end: u64,
     max_sample_durations: &[Option<i64>],
@@ -11996,7 +12341,7 @@ fn mp4_duration_repairs_for_tiny_tracks(
 }
 
 fn collect_mp4_duration_stats_range(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     start: u64,
     end: u64,
     max_sample_durations: &[Option<i64>],
@@ -12030,7 +12375,7 @@ fn collect_mp4_duration_stats_range(
 }
 
 fn collect_moof_duration_stats(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     start: u64,
     end: u64,
     max_sample_durations: &[Option<i64>],
@@ -12067,7 +12412,7 @@ fn collect_moof_duration_stats(
 }
 
 fn collect_traf_duration_stats(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     start: u64,
     end: u64,
     traf_index: usize,
@@ -12125,7 +12470,7 @@ fn collect_traf_duration_stats(
     Ok(())
 }
 
-fn trun_sample_count(file: &mut fs::File, trun: Mp4TrunInfo) -> Result<u32, String> {
+fn trun_sample_count(file: &mut dyn Mp4ReadWrite, trun: Mp4TrunInfo) -> Result<u32, String> {
     if trun.content_offset.saturating_add(8) > trun.end {
         return Err("direct_timeline_invalid_trun_size".to_string());
     }
@@ -12134,7 +12479,7 @@ fn trun_sample_count(file: &mut fs::File, trun: Mp4TrunInfo) -> Result<u32, Stri
 }
 
 fn find_sane_trun_duration(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     trun: Mp4TrunInfo,
     default_sample_duration: Option<u32>,
     cap: u32,
@@ -12146,7 +12491,7 @@ fn find_sane_trun_duration(
 }
 
 fn patch_trun_sample_durations(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     trun: Mp4TrunInfo,
     default_sample_duration: Option<u32>,
     replacement_duration: u32,
@@ -12166,7 +12511,7 @@ fn patch_trun_sample_durations(
 }
 
 fn scan_trun_durations(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     trun: Mp4TrunInfo,
     cap: u32,
     patch: Option<(u32, u32, u32)>,
@@ -12300,7 +12645,7 @@ fn advise_path_dontneed(path: &str) {
 fn advise_path_dontneed(_path: &str) {}
 
 fn patch_mp4_mfhd_sequence_range(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     start: u64,
     end: u64,
     mut sequence_number: u32,
@@ -12338,7 +12683,7 @@ fn patch_mp4_mfhd_sequence_range(
 }
 
 fn patch_moof_mfhd_sequence(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     start: u64,
     end: u64,
     sequence_number: u32,
@@ -12358,10 +12703,7 @@ fn patch_moof_mfhd_sequence(
                 return Err("direct_mfhd_invalid_value_size".to_string());
             }
 
-            file.seek(SeekFrom::Start(sequence_offset))
-                .map_err(|e| format!("direct_mfhd_seek_failed:{e}"))?;
-            file.write_all(&sequence_number.to_be_bytes())
-                .map_err(|e| format!("direct_mfhd_write_failed:{e}"))?;
+            file.write_all_at(sequence_offset, &sequence_number.to_be_bytes())?;
             return Ok(true);
         }
 
@@ -12376,7 +12718,7 @@ fn patch_moof_mfhd_sequence(
 }
 
 fn patch_mp4_tfdt_range(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     start: u64,
     end: u64,
     stream_start_ticks: &[Option<i64>],
@@ -12422,7 +12764,7 @@ fn patch_mp4_tfdt_range(
 }
 
 fn patch_moof_tfdt(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     start: u64,
     end: u64,
     stream_start_ticks: &[Option<i64>],
@@ -12463,7 +12805,7 @@ fn patch_moof_tfdt(
 }
 
 fn patch_traf_tfdt(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     start: u64,
     end: u64,
     traf_index: usize,
@@ -12527,7 +12869,7 @@ fn patch_traf_tfdt(
 }
 
 fn read_tfdt_base_decode_time(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     offset: u64,
     version: u8,
 ) -> Result<u64, String> {
@@ -12543,27 +12885,22 @@ fn read_tfdt_base_decode_time(
 }
 
 fn write_tfdt_base_decode_time(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     offset: u64,
     version: u8,
     ticks: u64,
 ) -> Result<(), String> {
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|e| format!("direct_tfdt_seek_failed:{e}"))?;
-
     if version == 1 {
-        file.write_all(&ticks.to_be_bytes())
-            .map_err(|e| format!("direct_tfdt_write_failed:{e}"))
+        file.write_all_at(offset, &ticks.to_be_bytes())
     } else {
         let ticks =
             u32::try_from(ticks).map_err(|_| "direct_tfdt_version0_overflow".to_string())?;
-        file.write_all(&ticks.to_be_bytes())
-            .map_err(|e| format!("direct_tfdt_write_failed:{e}"))
+        file.write_all_at(offset, &ticks.to_be_bytes())
     }
 }
 
 fn read_mp4_box_header(
-    file: &mut fs::File,
+    file: &mut dyn Mp4ReadWrite,
     offset: u64,
     limit: u64,
 ) -> Result<Option<Mp4BoxHeader>, String> {
@@ -12601,27 +12938,29 @@ fn read_mp4_box_header(
     }))
 }
 
-fn read_exact_at(file: &mut fs::File, offset: u64, buffer: &mut [u8]) -> Result<(), String> {
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|e| format!("direct_tfdt_seek_failed:{e}"))?;
-    file.read_exact(buffer)
-        .map_err(|e| format!("direct_tfdt_read_failed:{e}"))
+fn read_exact_at(
+    file: &mut dyn Mp4ReadWrite,
+    offset: u64,
+    buffer: &mut [u8],
+) -> Result<(), String> {
+    file.read_exact_at(offset, buffer)
 }
 
-fn read_u32_at(file: &mut fs::File, offset: u64) -> Result<u32, String> {
+fn read_u32_at(file: &mut dyn Mp4ReadWrite, offset: u64) -> Result<u32, String> {
     let mut value = [0_u8; 4];
     read_exact_at(file, offset, &mut value)?;
     Ok(u32::from_be_bytes(value))
 }
 
-fn write_u32_at(file: &mut fs::File, offset: u64, value: u32) -> Result<(), String> {
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|e| format!("direct_timeline_seek_failed:{e}"))?;
-    file.write_all(&value.to_be_bytes())
-        .map_err(|e| format!("direct_timeline_write_failed:{e}"))
+fn write_u32_at(file: &mut dyn Mp4ReadWrite, offset: u64, value: u32) -> Result<(), String> {
+    file.write_all_at(offset, &value.to_be_bytes())
 }
 
-fn sha256_hex_range(file: &mut fs::File, offset: u64, length: u64) -> Result<String, String> {
+fn sha256_hex_range(
+    file: &mut dyn Mp4ReadWrite,
+    offset: u64,
+    length: u64,
+) -> Result<String, String> {
     let length = usize::try_from(length).map_err(|_| "direct_mp4_init_too_large".to_string())?;
     let mut data = vec![0_u8; length];
     read_exact_at(file, offset, &mut data)?;

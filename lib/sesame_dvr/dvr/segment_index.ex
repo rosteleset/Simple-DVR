@@ -167,6 +167,13 @@ defmodule SesameDvr.DVR.SegmentIndex do
     segment_index_call(camera_name, :hot_latest_entry, timeout_ms)
   end
 
+  def hot_segment_payload(camera_name, volume_id, relative, timeout_ms \\ 500)
+      when is_binary(camera_name) and is_binary(volume_id) and is_binary(relative) do
+    segment_index_call(camera_name, {:hot_segment_payload, volume_id, relative}, timeout_ms)
+  catch
+    :exit, _reason -> :error
+  end
+
   def ranges(camera_name) when is_binary(camera_name) do
     if explicit_storage_mode?() do
       catalog_ranges_snapshot(camera_name)
@@ -283,7 +290,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
       :segment_byterange,
       :init_signature,
       :base_decode_time,
-      :fragment_count
+      :fragment_count,
+      :payload
     ])
     |> normalize_segment_metadata()
   end
@@ -359,6 +367,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     )
     |> maybe_put_binary_metadata(:hour_key, Map.get(raw_metadata, :hour_key))
     |> maybe_put_binary_metadata(:init_signature, Map.get(raw_metadata, :init_signature))
+    |> maybe_put_binary_metadata(:payload, Map.get(raw_metadata, :payload))
     |> maybe_put_byterange_metadata(:init_byterange, Map.get(raw_metadata, :init_byterange))
     |> maybe_put_byterange_metadata(:segment_byterange, Map.get(raw_metadata, :segment_byterange))
   end
@@ -613,6 +622,28 @@ defmodule SesameDvr.DVR.SegmentIndex do
   def handle_call(:hot_latest_entry, _from, state) do
     {:reply, hydrate_entry(state.latest_entry, state), maybe_schedule_heap_shrink(state),
      :hibernate}
+  end
+
+  @impl true
+  def handle_call({:hot_segment_payload, volume_id, relative}, _from, state) do
+    entry =
+      state.entries_array
+      |> entries_array_to_list()
+      |> Enum.find(fn
+        %{volume_id: ^volume_id, relative: ^relative, payload: payload} when is_binary(payload) ->
+          true
+
+        _other ->
+          false
+      end)
+
+    reply =
+      case entry do
+        nil -> :error
+        entry -> {:ok, hydrate_entry(entry, state)}
+      end
+
+    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
   end
 
   @impl true
@@ -3660,6 +3691,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     |> maybe_put_entry_integer(:base_decode_time, Map.get(metadata, :base_decode_time))
     |> maybe_put_entry_integer(:fragment_count, Map.get(metadata, :fragment_count))
     |> maybe_put_entry_string(:init_signature, Map.get(metadata, :init_signature))
+    |> maybe_put_entry_binary(:payload, Map.get(metadata, :payload))
     |> maybe_put_entry_byterange(:init_byterange, Map.get(metadata, :init_byterange))
     |> maybe_put_entry_byterange(:segment_byterange, Map.get(metadata, :segment_byterange))
   end
@@ -3673,6 +3705,11 @@ defmodule SesameDvr.DVR.SegmentIndex do
     do: Map.put(entry, key, value)
 
   defp maybe_put_entry_integer(entry, _key, _value), do: entry
+
+  defp maybe_put_entry_binary(entry, key, value) when is_binary(value) and byte_size(value) > 0,
+    do: Map.put(entry, key, value)
+
+  defp maybe_put_entry_binary(entry, _key, _value), do: entry
 
   defp maybe_put_entry_byterange(entry, key, %{offset: offset, length: length})
        when is_integer(offset) and offset >= 0 and is_integer(length) and length > 0 do

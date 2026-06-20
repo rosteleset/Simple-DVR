@@ -183,7 +183,11 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
     # Passing a writer id here makes native close append .hidx on every no-archive
     # segment, which defeats the live-buffer catalog bypass.
     if output_mode == @live_buffer_archive_mode do
-      entry
+      if id == LiveBuffer.memory_volume_id() do
+        Map.put(entry, "memoryAvio", true)
+      else
+        entry
+      end
     else
       Map.put(entry, "hourIndexWriterId", HourIndex.writer_id_for_volume(volume))
     end
