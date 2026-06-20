@@ -3003,13 +3003,17 @@ impl AudioAacTranscoder {
     fn new(ist: &ffmpeg::format::stream::Stream<'_>, mapped: usize) -> Result<Self, String> {
         let input_time_base = ist.time_base();
         let input_parameters = ist.parameters();
+        let decoder_codec_id = input_parameters.id();
+        let decoder_codec = codec::decoder::find(decoder_codec_id)
+            .ok_or_else(|| format!("aac_decoder_not_found:{decoder_codec_id:?}"))?;
         let mut decoder_builder =
             codec::context::Context::from_parameters(input_parameters.clone())
                 .map_err(|e| format!("aac_decoder_context_failed:{e}"))?
                 .decoder();
         decoder_builder.set_packet_time_base(input_time_base);
         let mut decoder = decoder_builder
-            .audio()
+            .open_as(decoder_codec)
+            .and_then(|opened| opened.audio())
             .map_err(|e| format!("aac_decoder_open_failed:{e}"))?;
         decoder
             .set_parameters(input_parameters.clone())
@@ -18348,6 +18352,11 @@ mod tests {
         assert!(!hls_audio_codec_compatible(codec::Id::MP3));
         assert!(!hls_audio_codec_compatible(codec::Id::PCM_ALAW));
         assert!(!hls_audio_codec_compatible(codec::Id::PCM_MULAW));
+    }
+
+    #[test]
+    fn aac_transcode_can_resolve_mp2_decoder_explicitly() {
+        assert!(codec::decoder::find(codec::Id::MP2).is_some());
     }
 
     #[test]
