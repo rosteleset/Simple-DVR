@@ -15,9 +15,9 @@ defmodule SesameDvr.Config.Loader do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
 
-  @source_types ~w(direct push image udp_multicast)
-  @source_required_types ~w(direct image udp_multicast)
-  @non_push_source_types ~w(direct image udp_multicast)
+  @source_types ~w(direct push image udp_multicast hls_passthrough)
+  @source_required_types ~w(direct image udp_multicast hls_passthrough)
+  @non_push_source_types ~w(direct image udp_multicast hls_passthrough)
   @failover_modes ~w(none master backup)
 
   def load(path \\ SesameDvr.config_path()) do
@@ -200,6 +200,7 @@ defmodule SesameDvr.Config.Loader do
              retention_days: retention_days,
              event_archive_retention_enabled:
                source_type != "image" and
+                 source_type != "hls_passthrough" and
                  boolean_value(raw, "eventArchiveRetentionEnabled", false),
              event_archive_max_bytes: event_archive_max_bytes,
              event_archive_max_duration: event_archive_max_duration,
@@ -207,6 +208,7 @@ defmodule SesameDvr.Config.Loader do
              timelapse_enabled:
                source_type != "image" and
                  source_type != "multi_bitrate_hls" and
+                 source_type != "hls_passthrough" and
                  boolean_value(raw, "timelapseEnabled", false),
              timelapse_frames_per_hour: timelapse_frames_per_hour,
              timelapse_retention_days: timelapse_retention_days,
@@ -625,7 +627,16 @@ defmodule SesameDvr.Config.Loader do
     |> case do
       value when value in @source_types -> value
       value when value in ["udp", "multicast", "udpmulticast"] -> "udp_multicast"
+      value when value in ["hls", "hls_passthrough", "hlspassthrough"] -> "hls_passthrough"
       _other -> default
+    end
+  end
+
+  defp validate_source_value("hls_passthrough", source) do
+    if http_hls_source?(source) do
+      :ok
+    else
+      {:error, :invalid_hls_passthrough_source}
     end
   end
 
@@ -660,6 +671,15 @@ defmodule SesameDvr.Config.Loader do
   end
 
   defp rtsp_or_http_source?(_source), do: false
+
+  defp http_hls_source?(source) when is_binary(source) do
+    case URI.parse(source).scheme do
+      scheme when scheme in ["http", "https", "hls"] -> true
+      _other -> false
+    end
+  end
+
+  defp http_hls_source?(_source), do: false
 
   defp normalize_hls_source_alias("hls://" <> rest) when rest != "" do
     "https://" <> rest

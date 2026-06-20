@@ -434,6 +434,33 @@ defmodule SesameDvr.Config.LoaderTest do
            ] = config.cameras
   end
 
+  test "loads HLS passthrough stream config" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "raw-hls-cam",
+                   "sourceType" => "hls_passthrough",
+                   "source" => "hls://example.invalid/live/index.m3u8",
+                   "timelapseEnabled" => true,
+                   "eventArchiveRetentionEnabled" => true
+                 }
+               ]
+             })
+
+    assert [
+             %{
+               name: "raw-hls-cam",
+               source_type: "hls_passthrough",
+               source: "https://example.invalid/live/index.m3u8",
+               archive_enabled: true,
+               timelapse_enabled: false,
+               event_archive_retention_enabled: false,
+               push: nil
+             }
+           ] = config.cameras
+  end
+
   test "loads fallback source for direct RTSP or HTTP stream config" do
     assert {:ok, config} =
              Loader.from_map(%{
@@ -513,6 +540,19 @@ defmodule SesameDvr.Config.LoaderTest do
                    "name" => "bad-multicast-cam",
                    "sourceType" => "udp_multicast",
                    "source" => "udp://192.168.8.10:5000"
+                 }
+               ]
+             })
+  end
+
+  test "rejects HLS passthrough stream config with non HTTP source" do
+    assert {:error, {:invalid_camera, 0, :invalid_hls_passthrough_source}} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "bad-raw-hls-cam",
+                   "sourceType" => "hls_passthrough",
+                   "source" => "rtsp://example.invalid/live"
                  }
                ]
              })

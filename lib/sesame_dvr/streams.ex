@@ -906,6 +906,10 @@ defmodule SesameDvr.Streams do
   end
 
   defp effective_ingest_producer(_config, %Camera{source_type: "push"}), do: "push"
+
+  defp effective_ingest_producer(_config, %Camera{source_type: "hls_passthrough"}),
+    do: "hls_passthrough"
+
   defp effective_ingest_producer(config, camera), do: Producer.name(config, camera)
 
   defp failover_status(%Camera{name: name, failover: %Config.Camera.Failover{} = failover}) do

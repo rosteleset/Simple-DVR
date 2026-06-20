@@ -4,6 +4,7 @@ defmodule SesameDvr.Ingest.ProducerTest do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Ingest.FFmpegNifProducer
+  alias SesameDvr.Ingest.HlsPassthroughProducer
   alias SesameDvr.Ingest.Producer
 
   test "selects ffmpeg_nif by default when camera options are compatible" do
@@ -60,6 +61,20 @@ defmodule SesameDvr.Ingest.ProducerTest do
 
     assert Producer.module(config, camera) == FFmpegNifProducer
     assert Producer.name(config, camera) == "ffmpeg_nif"
+  end
+
+  test "selects HLS passthrough producer for HLS passthrough source type" do
+    config = %Config{ingest_producer: "ffmpeg_nif"}
+
+    camera = %Camera{
+      name: "hls_cam",
+      source: "https://example.invalid/index.m3u8",
+      source_type: "hls_passthrough",
+      ingest_producer: "ffmpeg_nif"
+    }
+
+    assert Producer.module(config, camera) == HlsPassthroughProducer
+    assert Producer.name(config, camera) == "hls_passthrough"
   end
 
   test "rejects removed membrane global setting" do

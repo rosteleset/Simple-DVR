@@ -22,6 +22,19 @@ defmodule SesameDvr.DVR.StorageLayoutTest do
     assert StorageLayout.self_initializing?(entry) == true
   end
 
+  test "recognizes raw HLS passthrough ts segments" do
+    unix_ms = DateTime.to_unix(~U[2024-06-15 14:30:00Z], :millisecond)
+
+    assert {:ok, entry} =
+             StorageLayout.segment_entry_from_relative("2024/06/15/14/#{unix_ms}.ts")
+
+    assert entry.layout == :hls_passthrough
+    assert entry.unix == div(unix_ms, 1_000)
+    assert entry.unix_ms == unix_ms
+    assert entry.hour_key == "2024/06/15/14"
+    assert StorageLayout.self_initializing?(entry) == false
+  end
+
   test "timestamps parse archive fMP4 unix millisecond segment filenames" do
     unix_ms = 1_718_461_800_123
     assert Timestamps.parse_segment_filename("#{unix_ms}.fmp4") == {:ok, 1_718_461_800}
@@ -43,6 +56,18 @@ defmodule SesameDvr.DVR.StorageLayoutTest do
                 hour_key: "2024/06/15/14",
                 filename: "#{unix_ms}.fmp4",
                 relative: "2024/06/15/14/#{unix_ms}.fmp4"
+              }}
+  end
+
+  test "builds HLS passthrough target parts from unix milliseconds" do
+    unix_ms = DateTime.to_unix(~U[2024-06-15 14:30:00.123Z], :millisecond)
+
+    assert StorageLayout.hls_passthrough_target_parts_for_unix_ms(unix_ms) ==
+             {:ok,
+              %{
+                hour_key: "2024/06/15/14",
+                filename: "#{unix_ms}.ts",
+                relative: "2024/06/15/14/#{unix_ms}.ts"
               }}
   end
 end

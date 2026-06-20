@@ -8,6 +8,9 @@ defmodule SesameDvr.Ingest.ProducerSelector do
     case camera_name(config, camera) do
       "ffmpeg_nif" ->
         "ffmpeg_nif"
+
+      "hls_passthrough" ->
+        "hls_passthrough"
     end
   end
 
@@ -20,15 +23,22 @@ defmodule SesameDvr.Ingest.ProducerSelector do
   end
 
   defp requested_name(%Config{} = config, %Camera{} = camera) do
-    case camera.ingest_producer do
-      value when is_binary(value) -> normalize(value, config.ingest_producer)
-      _other -> normalize(config.ingest_producer, "ffmpeg_nif")
+    cond do
+      camera.source_type == "hls_passthrough" ->
+        "hls_passthrough"
+
+      true ->
+        case camera.ingest_producer do
+          value when is_binary(value) -> normalize(value, config.ingest_producer)
+          _other -> normalize(config.ingest_producer, "ffmpeg_nif")
+        end
     end
   end
 
   defp normalize(value, _default) when is_binary(value) do
     case value |> String.trim() |> String.downcase() |> String.replace(~r/[\s-]+/, "_") do
       "ffmpeg_nif" -> "ffmpeg_nif"
+      "hls_passthrough" -> "hls_passthrough"
       _other -> raise ArgumentError, "invalid ingest producer: #{inspect(value)}"
     end
   end

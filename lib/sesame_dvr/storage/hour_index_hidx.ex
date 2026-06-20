@@ -1742,10 +1742,12 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   defp byterange_length(_byterange), do: 0
 
   defp layout_code(:archive_fmp4), do: 1
+  defp layout_code(:hls_passthrough), do: 2
   defp layout_code(:mixed), do: 65_535
   defp layout_code(_layout), do: 0
 
   defp layout_atom(1), do: :archive_fmp4
+  defp layout_atom(2), do: :hls_passthrough
   defp layout_atom(65_535), do: :mixed
   defp layout_atom(_code), do: nil
 

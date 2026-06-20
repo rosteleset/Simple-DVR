@@ -1197,6 +1197,9 @@ defmodule SesameDvr.Web.Router do
       String.ends_with?(basename, ".mp4") ->
         put_resp_content_type(conn, "video/mp4", nil)
 
+      String.ends_with?(basename, ".ts") ->
+        put_resp_content_type(conn, "video/mp2t", nil)
+
       true ->
         conn
     end

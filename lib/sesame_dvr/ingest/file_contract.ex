@@ -44,7 +44,37 @@ defmodule SesameDvr.Ingest.FileContract do
       when is_binary(camera_name) and is_integer(unix_ms) and unix_ms >= 0 do
     with {:ok, target_parts} <- StorageLayout.archive_fmp4_target_parts_for_unix_ms(unix_ms),
          {:ok, %Volume{} = volume} <- write_volume(config, camera_name, opts) do
-      archive_segment_target_for_volume(camera_name, unix_ms, volume, target_parts, opts)
+      archive_segment_target_for_volume(
+        :archive_fmp4,
+        camera_name,
+        unix_ms,
+        volume,
+        target_parts,
+        opts
+      )
+    else
+      {:error, _reason} = error -> error
+      _other -> {:error, :archive_target_failed}
+    end
+  end
+
+  def hls_passthrough_segment_target(
+        %Config{} = config,
+        %Camera{name: camera_name},
+        unix_ms,
+        opts \\ []
+      )
+      when is_binary(camera_name) and is_integer(unix_ms) and unix_ms >= 0 do
+    with {:ok, target_parts} <- StorageLayout.hls_passthrough_target_parts_for_unix_ms(unix_ms),
+         {:ok, %Volume{} = volume} <- write_volume(config, camera_name, opts) do
+      archive_segment_target_for_volume(
+        :hls_passthrough,
+        camera_name,
+        unix_ms,
+        volume,
+        target_parts,
+        opts
+      )
     else
       {:error, _reason} = error -> error
       _other -> {:error, :archive_target_failed}
@@ -52,6 +82,7 @@ defmodule SesameDvr.Ingest.FileContract do
   end
 
   defp archive_segment_target_for_volume(
+         layout,
          camera_name,
          unix_ms,
          %Volume{} = volume,
@@ -67,7 +98,7 @@ defmodule SesameDvr.Ingest.FileContract do
 
     {:ok,
      %{
-       layout: :archive_fmp4,
+       layout: layout,
        volume_id: volume.id,
        volume: volume,
        camera: camera_name,

@@ -7092,6 +7092,7 @@
     if (stream && stream.sourceType === "push") return "push";
     if (stream && stream.sourceType === "image") return "image";
     if (stream && stream.sourceType === "udp_multicast") return "udp_multicast";
+    if (stream && stream.sourceType === "hls_passthrough") return "hls_passthrough";
     return "direct";
   }
 
@@ -7111,12 +7112,16 @@
     return value === "udp_multicast";
   }
 
+  function sourceTypeIsHlsPassthrough(value = selectedSourceType()) {
+    return value === "hls_passthrough";
+  }
+
   function sourceTypeIsMultiBitrateHls(value = selectedSourceType()) {
     return value === "multi_bitrate_hls";
   }
 
   function timelapseSupportedBySourceType(value = selectedSourceType()) {
-    return !sourceTypeIsImage(value) && !sourceTypeIsMultiBitrateHls(value);
+    return !sourceTypeIsImage(value) && !sourceTypeIsMultiBitrateHls(value) && !sourceTypeIsHlsPassthrough(value);
   }
 
   function sourceFallbackSupportedBySourceType(value = selectedSourceType()) {
@@ -7145,6 +7150,7 @@
     const push = sourceTypeIsPush(sourceType);
     const image = sourceTypeIsImage(sourceType);
     const udpMulticast = sourceTypeIsUdpMulticast(sourceType);
+    const hlsPassthrough = sourceTypeIsHlsPassthrough(sourceType);
     const multiBitrate = sourceTypeIsMultiBitrateHls(sourceType);
     const streamName = pushStreamName(stream);
     const fallbackSupported = sourceFallbackSupportedBySourceType(sourceType);
@@ -7159,10 +7165,10 @@
     els.source.required = !push && !image && !multiBitrate;
     els.source.disabled = push || image || multiBitrate;
     setControlContainerHidden(els.retention, multiBitrate);
-    setControlContainerHidden(els.audioCodec, multiBitrate);
-    setControlContainerHidden(els.directArchiveVideoTimelineRepairMode, multiBitrate);
-    setControlContainerHidden(els.disableAudio, multiBitrate);
-    setControlContainerHidden(els.webrtcFastStart, multiBitrate);
+    setControlContainerHidden(els.audioCodec, multiBitrate || hlsPassthrough);
+    setControlContainerHidden(els.directArchiveVideoTimelineRepairMode, multiBitrate || hlsPassthrough);
+    setControlContainerHidden(els.disableAudio, multiBitrate || hlsPassthrough);
+    setControlContainerHidden(els.webrtcFastStart, multiBitrate || hlsPassthrough);
     setControlContainerHidden(els.archiveEnabled, multiBitrate);
     if (push) {
       els.source.placeholder = "";
@@ -7177,6 +7183,9 @@
         els.source.value = "";
       }
       els.source.placeholder = tr("staticImageSourcePlaceholder", "JPEG будет сохранён на сервере");
+    } else if (hlsPassthrough) {
+      if (stream) els.source.value = stream.source || "";
+      els.source.placeholder = "https://example.com/live/index.m3u8";
     } else if (stream) {
       els.source.value = stream.source || "";
       els.source.placeholder = udpMulticast
@@ -7216,7 +7225,12 @@
   }
 
   function eventArchiveRetentionSupportedBySourceType(value = selectedSourceType()) {
-    return licenseFeatureEnabled("event_archive_retention") && !sourceTypeIsImage(value) && !sourceTypeIsMultiBitrateHls(value);
+    return (
+      licenseFeatureEnabled("event_archive_retention") &&
+      !sourceTypeIsImage(value) &&
+      !sourceTypeIsMultiBitrateHls(value) &&
+      !sourceTypeIsHlsPassthrough(value)
+    );
   }
 
   function updateEventArchiveUi(sourceType = selectedSourceType()) {
@@ -7236,7 +7250,7 @@
   }
 
   function failoverSupportedBySourceType(value = selectedSourceType()) {
-    return !sourceTypeIsImage(value) && !sourceTypeIsMultiBitrateHls(value);
+    return !sourceTypeIsImage(value) && !sourceTypeIsMultiBitrateHls(value) && !sourceTypeIsHlsPassthrough(value);
   }
 
   function failoverLicensed() {
@@ -7591,10 +7605,12 @@
     const sourceIsPush = sourceTypeIsPush(sourceType);
     const sourceIsImage = sourceTypeIsImage(sourceType);
     const sourceIsUdpMulticast = sourceTypeIsUdpMulticast(sourceType);
+    const sourceIsHlsPassthrough = sourceTypeIsHlsPassthrough(sourceType);
     let payloadSourceType = "direct";
     if (sourceIsPush) payloadSourceType = "push";
     else if (sourceIsImage) payloadSourceType = "image";
     else if (sourceIsUdpMulticast) payloadSourceType = "udp_multicast";
+    else if (sourceIsHlsPassthrough) payloadSourceType = "hls_passthrough";
     const streamName = els.name.value.trim();
     const existingPush = selectedStream() && selectedStream().push ? selectedStream().push : null;
     const onvifEventsRequested = Boolean(existingPush && existingPush.onvifEventsRequested);
@@ -7605,11 +7621,13 @@
       push: null,
       enabled: els.enabled.checked,
       archiveEnabled: els.archiveEnabled ? els.archiveEnabled.checked : true,
-      disableAudio: els.disableAudio.checked,
-      webrtcFastStart: els.webrtcFastStart ? els.webrtcFastStart.checked : false,
-      audioCodec: els.audioCodec ? els.audioCodec.value || null : null,
+      disableAudio: sourceIsHlsPassthrough ? false : els.disableAudio.checked,
+      webrtcFastStart: sourceIsHlsPassthrough ? false : els.webrtcFastStart ? els.webrtcFastStart.checked : false,
+      audioCodec: sourceIsHlsPassthrough ? null : els.audioCodec ? els.audioCodec.value || null : null,
       directArchiveVideoTimelineRepairMode: els.directArchiveVideoTimelineRepairMode
-        ? els.directArchiveVideoTimelineRepairMode.value || null
+        ? sourceIsHlsPassthrough
+          ? null
+          : els.directArchiveVideoTimelineRepairMode.value || null
         : null,
       ingestProducer: null,
       authMode: els.authMode.value,
@@ -14249,9 +14267,9 @@
         state.formDirty = true;
         if (els.archiveEnabled && (sourceTypeIsImage() || sourceTypeIsMultiBitrateHls())) els.archiveEnabled.checked = false;
         if (els.eventArchiveRetentionEnabled && !eventArchiveRetentionSupportedBySourceType()) els.eventArchiveRetentionEnabled.checked = false;
-        if (els.disableAudio && sourceTypeIsMultiBitrateHls()) els.disableAudio.checked = false;
-        if (els.audioCodec && sourceTypeIsMultiBitrateHls()) els.audioCodec.value = "";
-        if (els.directArchiveVideoTimelineRepairMode && sourceTypeIsMultiBitrateHls()) {
+        if (els.disableAudio && (sourceTypeIsMultiBitrateHls() || sourceTypeIsHlsPassthrough())) els.disableAudio.checked = false;
+        if (els.audioCodec && (sourceTypeIsMultiBitrateHls() || sourceTypeIsHlsPassthrough())) els.audioCodec.value = "";
+        if (els.directArchiveVideoTimelineRepairMode && (sourceTypeIsMultiBitrateHls() || sourceTypeIsHlsPassthrough())) {
           els.directArchiveVideoTimelineRepairMode.value = "";
         }
         if (els.timelapseEnabled && !timelapseSupportedBySourceType()) els.timelapseEnabled.checked = false;

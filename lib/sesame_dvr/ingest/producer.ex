@@ -4,6 +4,7 @@ defmodule SesameDvr.Ingest.Producer do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Ingest.FFmpegNifProducer
+  alias SesameDvr.Ingest.HlsPassthroughProducer
   alias SesameDvr.Ingest.ProducerSelector
 
   @callback name() :: String.t()
@@ -37,6 +38,9 @@ defmodule SesameDvr.Ingest.Producer do
     case ProducerSelector.effective_name(config, camera) do
       "ffmpeg_nif" ->
         FFmpegNifProducer
+
+      "hls_passthrough" ->
+        HlsPassthroughProducer
 
       other ->
         raise ArgumentError, "invalid ingest producer: #{inspect(other)}"

@@ -9,10 +9,11 @@ defmodule SesameDvr.DVR.StorageLayout do
   @year_dir_regex ~r/^\d{4}$/
   @month_day_dir_regex ~r/^\d{2}$/
   @archive_fmp4_segment_regex ~r/^(\d+)\.fmp4$/i
+  @hls_passthrough_segment_regex ~r/^(\d+)\.ts$/i
 
   def segment_file?(path) when is_binary(path) do
     basename = Path.basename(path)
-    String.ends_with?(basename, ".fmp4")
+    String.ends_with?(basename, ".fmp4") or String.ends_with?(basename, ".ts")
   end
 
   def segment_file?(_path), do: false
@@ -51,10 +52,14 @@ defmodule SesameDvr.DVR.StorageLayout do
   def segment_entry_from_path(_camera_path, _full_path), do: :ignore
 
   def segment_entry_from_relative(relative) when is_binary(relative) do
-    case NativeSegmentIndex.entry_from_relative(relative) do
-      {:ok, entry} -> {:ok, entry}
-      :ignore -> :ignore
-      :error -> segment_entry_from_relative_fallback(relative)
+    if hls_passthrough_relative?(relative) do
+      segment_entry_from_relative_elixir(relative)
+    else
+      case NativeSegmentIndex.entry_from_relative(relative) do
+        {:ok, entry} -> {:ok, entry}
+        :ignore -> :ignore
+        :error -> segment_entry_from_relative_fallback(relative)
+      end
     end
   end
 
@@ -81,7 +86,7 @@ defmodule SesameDvr.DVR.StorageLayout do
   defp segment_entry_from_relative_elixir(relative) do
     case Path.split(relative) do
       [year, month, day, hour_name, filename] ->
-        archive_fmp4_entry(relative, year, month, day, hour_name, filename)
+        archive_segment_entry(relative, year, month, day, hour_name, filename)
 
       _other ->
         :ignore
@@ -180,12 +185,39 @@ defmodule SesameDvr.DVR.StorageLayout do
 
   def archive_fmp4_target_parts_for_unix_ms(_unix_ms), do: {:error, :bad_unix}
 
+  def hls_passthrough_target_parts_for_unix_ms(unix_ms)
+      when is_integer(unix_ms) and unix_ms >= 0 do
+    case archive_fmp4_target_parts_for_unix_ms(unix_ms) do
+      {:ok, %{hour_key: hour_key}} ->
+        filename = "#{unix_ms}.ts"
+
+        {:ok,
+         %{
+           hour_key: hour_key,
+           filename: filename,
+           relative: hour_key <> "/" <> filename
+         }}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  def hls_passthrough_target_parts_for_unix_ms(_unix_ms), do: {:error, :bad_unix}
+
   def entry_sort_key(%{unix: unix, relative: relative}) when is_integer(unix) do
     {unix, relative}
   end
 
   def entry_sort_key(%{relative: relative}), do: {0, relative}
   def entry_sort_key(_entry), do: {0, ""}
+
+  defp archive_segment_entry(relative, year, month, day, hour_name, filename) do
+    case archive_fmp4_entry(relative, year, month, day, hour_name, filename) do
+      :ignore -> hls_passthrough_entry(relative, year, month, day, hour_name, filename)
+      result -> result
+    end
+  end
 
   defp archive_fmp4_entry(relative, year, month, day, hour_name, filename) do
     with true <- year_dir?(year),
@@ -197,6 +229,26 @@ defmodule SesameDvr.DVR.StorageLayout do
       {:ok,
        %{
          layout: :archive_fmp4,
+         relative: relative,
+         unix: div(unix_ms, 1_000),
+         unix_ms: unix_ms,
+         hour_key: Path.join([year, month, day, hour_name])
+       }}
+    else
+      _other -> :ignore
+    end
+  end
+
+  defp hls_passthrough_entry(relative, year, month, day, hour_name, filename) do
+    with true <- year_dir?(year),
+         true <- month_day_dir?(month),
+         true <- month_day_dir?(day),
+         true <- hour_dir?(hour_name),
+         {:ok, _date} <- valid_date(year, month, day),
+         {:ok, unix_ms} <- hls_passthrough_unix_ms(filename) do
+      {:ok,
+       %{
+         layout: :hls_passthrough,
          relative: relative,
          unix: div(unix_ms, 1_000),
          unix_ms: unix_ms,
@@ -327,6 +379,22 @@ defmodule SesameDvr.DVR.StorageLayout do
         :error
     end
   end
+
+  defp hls_passthrough_unix_ms(filename) do
+    case Regex.run(@hls_passthrough_segment_regex, filename, capture: :all_but_first) do
+      [raw] ->
+        case Integer.parse(raw) do
+          {unix_ms, ""} when unix_ms >= 0 -> {:ok, unix_ms}
+          _other -> :error
+        end
+
+      _other ->
+        :error
+    end
+  end
+
+  defp hls_passthrough_relative?(relative) when is_binary(relative),
+    do: String.ends_with?(String.downcase(relative), ".ts")
 
   defp valid_date(year, month, day) do
     with {year, ""} <- Integer.parse(year),
