@@ -1350,6 +1350,32 @@
               </details>
             </section>
 
+            <section class="section" data-debug-ui="debug-diagnostics" hidden>
+              <div class="section-head">
+                <h2>Kernel IO</h2>
+              </div>
+              <div class="metric-grid" id="kernel-io-summary"></div>
+              <details class="core-details" open>
+                <summary>Devices</summary>
+                <div class="table-shell">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Volume</th>
+                        <th>Device</th>
+                        <th>Write</th>
+                        <th>Read</th>
+                        <th>Await</th>
+                        <th>Queue / util</th>
+                        <th>Inflight</th>
+                      </tr>
+                    </thead>
+                    <tbody id="kernel-io-device-table"></tbody>
+                  </table>
+                </div>
+              </details>
+            </section>
+
             <section class="section">
               <div class="section-head">
                 <h2>MotionEventRangeStore</h2>

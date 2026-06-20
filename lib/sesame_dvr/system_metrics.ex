@@ -44,12 +44,15 @@ defmodule SesameDvr.SystemMetrics do
   @disk_snapshot_cache_key {__MODULE__, :disk_snapshot_cache}
   @native_io_gateway_rate_cache_key {__MODULE__, :native_io_gateway_rate_cache}
   @raw_file_io_rate_cache_key {__MODULE__, :raw_file_io_rate_cache}
+  @kernel_io_rate_cache_key {__MODULE__, :kernel_io_rate_cache}
   @motion_event_range_store_rate_cache_key {__MODULE__, :motion_event_range_store_rate_cache}
   @beam_scheduler_wall_time_cache_key {__MODULE__, :beam_scheduler_wall_time_cache}
   @usage_cache_key {__MODULE__, :usage_cache}
   @cache_table __MODULE__.Cache
   @snapshot_cache_ttl_ms 5_000
   @disk_snapshot_cache_ttl_ms 10_000
+  @diskstat_sector_bytes 512
+  @linux_page_size_bytes 4096
   @write_queue_snapshot_timeout_ms 200
   @retention_queue_snapshot_timeout_ms 500
   @disk_io_scheduler_snapshot_timeout_ms 500
@@ -277,6 +280,11 @@ defmodule SesameDvr.SystemMetrics do
         debug_diagnostics_snapshot(opts, &raw_file_io_snapshot/0)
       end)
 
+    {kernel_io, timings} =
+      maybe_timed(opts, :kernel_io, timings, fn ->
+        debug_diagnostics_snapshot(opts, fn -> kernel_io_snapshot(disks) end)
+      end)
+
     {debug_trace_registry, timings} =
       maybe_timed(opts, :debug_trace_registry, timings, fn ->
         debug_diagnostics_snapshot(opts, &TraceRegistry.snapshot/0)
@@ -335,6 +343,7 @@ defmodule SesameDvr.SystemMetrics do
       diskIoScheduler: disk_io_scheduler,
       nativeIoGateway: native_io_gateway,
       rawFileIO: raw_file_io,
+      kernelIo: kernel_io,
       debugTraceRegistry: debug_trace_registry,
       hourIndexHidx: hour_index_hidx,
       cameraIndexCidx: camera_index_cidx,
@@ -2074,6 +2083,360 @@ defmodule SesameDvr.SystemMetrics do
     MatchError -> %{}
   end
 
+  defp kernel_io_snapshot(disks) when is_list(disks) do
+    now_ms = System.monotonic_time(:millisecond)
+    diskstats = proc_diskstats()
+    pressure = proc_pressure_io()
+    vmstat = proc_vmstat()
+    meminfo = proc_meminfo()
+    previous = cache_get(@kernel_io_rate_cache_key)
+
+    cache_put(@kernel_io_rate_cache_key, %{
+      monotonicMs: now_ms,
+      diskstats: diskstats,
+      pressure: pressure,
+      vmstat: vmstat
+    })
+
+    if map_size(diskstats) == 0 and map_size(pressure) == 0 and map_size(vmstat) == 0 do
+      %{status: "unavailable", reason: "linux_proc_io_stats_unavailable"}
+    else
+      previous = if is_map(previous), do: previous, else: %{}
+      previous_ms = Map.get(previous, :monotonicMs)
+      elapsed_ms = if is_integer(previous_ms), do: now_ms - previous_ms, else: nil
+      rate_elapsed_ms = if is_integer(elapsed_ms) and elapsed_ms > 0, do: elapsed_ms, else: nil
+      previous_diskstats = Map.get(previous, :diskstats, %{})
+      previous_pressure = Map.get(previous, :pressure, %{})
+      previous_vmstat = Map.get(previous, :vmstat, %{})
+
+      devices = kernel_io_devices(disks, diskstats, previous_diskstats, rate_elapsed_ms)
+
+      %{
+        status: if(rate_elapsed_ms, do: "ok", else: "warming"),
+        elapsedMs: rate_elapsed_ms,
+        observedDevices: map_size(diskstats),
+        matchedDevices: length(devices),
+        totals: kernel_io_totals(devices),
+        pressure: kernel_io_pressure_snapshot(pressure, previous_pressure, rate_elapsed_ms),
+        vm: kernel_io_vm_snapshot(vmstat, previous_vmstat, rate_elapsed_ms),
+        memory: kernel_io_memory_snapshot(meminfo),
+        devices: devices
+      }
+    end
+  rescue
+    error -> %{status: "unavailable", reason: inspect(error)}
+  end
+
+  defp kernel_io_snapshot(_disks), do: %{status: "unavailable", reason: "disk_snapshot_missing"}
+
+  defp kernel_io_devices(disks, diskstats, previous_diskstats, elapsed_ms) do
+    disks
+    |> Enum.flat_map(fn disk ->
+      case kernel_io_device_row(disk, diskstats, previous_diskstats, elapsed_ms) do
+        nil -> []
+        row -> [row]
+      end
+    end)
+    |> Enum.uniq_by(fn row ->
+      {Map.get(row, :volumeId), Map.get(row, :diskRole), Map.get(row, :mount),
+       Map.get(row, :device)}
+    end)
+    |> Enum.sort_by(&kernel_io_device_sort_value/1, :desc)
+  end
+
+  defp kernel_io_device_row(disk, diskstats, previous_diskstats, elapsed_ms) when is_map(disk) do
+    disk
+    |> kernel_io_device_candidates()
+    |> Enum.find_value(fn device ->
+      case Map.get(diskstats, device) do
+        nil -> nil
+        stats -> {device, stats}
+      end
+    end)
+    |> case do
+      nil ->
+        nil
+
+      {device, stats} ->
+        previous = Map.get(previous_diskstats, device)
+
+        disk
+        |> Map.take([:diskRole, :volumeId, :volumeRoot, :mount, :filesystem, :path])
+        |> Map.merge(%{
+          device: device,
+          inFlight: Map.get(stats, :inFlight)
+        })
+        |> Map.merge(kernel_io_device_rates(stats, previous, elapsed_ms))
+    end
+  end
+
+  defp kernel_io_device_row(_disk, _diskstats, _previous_diskstats, _elapsed_ms), do: nil
+
+  defp kernel_io_device_candidates(%{filesystem: filesystem}) when is_binary(filesystem) do
+    filesystem
+    |> Path.basename()
+    |> case do
+      "" ->
+        []
+
+      name ->
+        [parent_block_device_name(name), name]
+        |> Enum.reject(&is_nil/1)
+        |> Enum.uniq()
+    end
+  end
+
+  defp kernel_io_device_candidates(_disk), do: []
+
+  defp parent_block_device_name(name) when is_binary(name) do
+    cond do
+      Regex.match?(~r/^nvme\d+n\d+p\d+$/, name) ->
+        Regex.replace(~r/p\d+$/, name, "")
+
+      Regex.match?(~r/^mmcblk\d+p\d+$/, name) ->
+        Regex.replace(~r/p\d+$/, name, "")
+
+      Regex.match?(~r/^(sd|vd|xvd|hd)[a-z]+\d+$/, name) ->
+        Regex.replace(~r/\d+$/, name, "")
+
+      true ->
+        nil
+    end
+  end
+
+  defp parent_block_device_name(_name), do: nil
+
+  defp kernel_io_device_rates(stats, previous, elapsed_ms)
+       when is_map(stats) and is_map(previous) and is_integer(elapsed_ms) and elapsed_ms > 0 do
+    reads_delta = kernel_io_delta(stats, previous, :readsCompleted)
+    writes_delta = kernel_io_delta(stats, previous, :writesCompleted)
+    sectors_read_delta = kernel_io_delta(stats, previous, :sectorsRead)
+    sectors_written_delta = kernel_io_delta(stats, previous, :sectorsWritten)
+    read_ms_delta = kernel_io_delta(stats, previous, :readMs)
+    write_ms_delta = kernel_io_delta(stats, previous, :writeMs)
+    io_ms_delta = kernel_io_delta(stats, previous, :ioMs)
+    weighted_io_ms_delta = kernel_io_delta(stats, previous, :weightedIoMs)
+
+    %{
+      readsPerSecond: kernel_io_rate(reads_delta, elapsed_ms),
+      writesPerSecond: kernel_io_rate(writes_delta, elapsed_ms),
+      readBytesPerSecond:
+        sectors_read_delta
+        |> kernel_io_bytes_from_sectors()
+        |> kernel_io_rate(elapsed_ms),
+      writeBytesPerSecond:
+        sectors_written_delta
+        |> kernel_io_bytes_from_sectors()
+        |> kernel_io_rate(elapsed_ms),
+      readAwaitMs: kernel_io_average_ms(read_ms_delta, reads_delta),
+      writeAwaitMs: kernel_io_average_ms(write_ms_delta, writes_delta),
+      awaitMs:
+        kernel_io_average_ms(
+          kernel_io_sum([read_ms_delta, write_ms_delta]),
+          kernel_io_sum([reads_delta, writes_delta])
+        ),
+      aquSz: kernel_io_ratio(weighted_io_ms_delta, elapsed_ms),
+      utilPercent:
+        io_ms_delta
+        |> kernel_io_ratio(elapsed_ms)
+        |> kernel_io_percent()
+    }
+  end
+
+  defp kernel_io_device_rates(_stats, _previous, _elapsed_ms) do
+    %{
+      readsPerSecond: nil,
+      writesPerSecond: nil,
+      readBytesPerSecond: nil,
+      writeBytesPerSecond: nil,
+      readAwaitMs: nil,
+      writeAwaitMs: nil,
+      awaitMs: nil,
+      aquSz: nil,
+      utilPercent: nil
+    }
+  end
+
+  defp kernel_io_device_sort_value(row) do
+    Enum.max([
+      (Map.get(row, :writeAwaitMs) || 0) / 20,
+      Map.get(row, :aquSz) || 0,
+      (Map.get(row, :utilPercent) || 0) / 100,
+      (Map.get(row, :writeBytesPerSecond) || 0) / 100_000_000
+    ])
+  end
+
+  defp kernel_io_totals(devices) do
+    %{
+      readBytesPerSecond: kernel_io_sum_key(devices, :readBytesPerSecond),
+      writeBytesPerSecond: kernel_io_sum_key(devices, :writeBytesPerSecond),
+      readsPerSecond: kernel_io_sum_key(devices, :readsPerSecond),
+      writesPerSecond: kernel_io_sum_key(devices, :writesPerSecond),
+      maxReadAwaitMs: kernel_io_max_key(devices, :readAwaitMs),
+      maxWriteAwaitMs: kernel_io_max_key(devices, :writeAwaitMs),
+      maxAwaitMs: kernel_io_max_key(devices, :awaitMs),
+      maxAquSz: kernel_io_max_key(devices, :aquSz),
+      maxUtilPercent: kernel_io_max_key(devices, :utilPercent),
+      pressureVolumes: Enum.count(devices, &kernel_io_pressure_device?/1)
+    }
+  end
+
+  defp kernel_io_pressure_device?(row) do
+    (Map.get(row, :writeAwaitMs) || 0) >= 20 or
+      (Map.get(row, :aquSz) || 0) >= 1 or
+      (Map.get(row, :utilPercent) || 0) >= 80
+  end
+
+  defp kernel_io_pressure_snapshot(pressure, previous, elapsed_ms) do
+    Map.new([:some, :full], fn key ->
+      current = Map.get(pressure, key, %{})
+      previous_row = if is_map(previous), do: Map.get(previous, key, %{}), else: %{}
+      total_delta = kernel_io_delta(current, previous_row, :totalUs)
+      ms_per_second = if elapsed_ms, do: kernel_io_ratio(total_delta, elapsed_ms), else: nil
+      {key, Map.put(current, :msPerSecond, ms_per_second)}
+    end)
+  end
+
+  defp kernel_io_vm_snapshot(vmstat, previous, elapsed_ms) do
+    nr_dirty = Map.get(vmstat, "nr_dirty")
+    nr_writeback = Map.get(vmstat, "nr_writeback")
+    nr_dirtied = Map.get(vmstat, "nr_dirtied")
+    nr_written = Map.get(vmstat, "nr_written")
+    dirtied_delta = kernel_io_delta(vmstat, previous || %{}, "nr_dirtied")
+    written_delta = kernel_io_delta(vmstat, previous || %{}, "nr_written")
+
+    %{
+      nrDirty: nr_dirty,
+      nrWriteback: nr_writeback,
+      dirtyBytes: kernel_io_pages_to_bytes(nr_dirty),
+      writebackBytes: kernel_io_pages_to_bytes(nr_writeback),
+      nrDirtied: nr_dirtied,
+      nrWritten: nr_written,
+      nrDirtiedPerSecond:
+        if(elapsed_ms, do: kernel_io_rate(dirtied_delta, elapsed_ms), else: nil),
+      nrWrittenPerSecond: if(elapsed_ms, do: kernel_io_rate(written_delta, elapsed_ms), else: nil)
+    }
+  end
+
+  defp kernel_io_memory_snapshot(meminfo) do
+    %{
+      dirtyBytes: bytes_from_kb(Map.get(meminfo, "Dirty")),
+      writebackBytes: bytes_from_kb(Map.get(meminfo, "Writeback")),
+      writebackTmpBytes: bytes_from_kb(Map.get(meminfo, "WritebackTmp"))
+    }
+  end
+
+  defp proc_diskstats do
+    Path.join(@proc_root, "diskstats")
+    |> RawFileIO.read()
+    |> case do
+      {:ok, content} ->
+        content
+        |> String.split("\n", trim: true)
+        |> Enum.reduce(%{}, fn line, acc ->
+          case parse_diskstats_line(line) do
+            nil -> acc
+            %{device: device} = row -> Map.put(acc, device, row)
+          end
+        end)
+
+      {:error, _reason} ->
+        %{}
+    end
+  rescue
+    _error -> %{}
+  end
+
+  defp parse_diskstats_line(line) when is_binary(line) do
+    case String.split(line, ~r/\s+/, trim: true) do
+      [_major, _minor, device | fields] when length(fields) >= 11 ->
+        %{
+          device: device,
+          readsCompleted: parse_int(Enum.at(fields, 0)),
+          readsMerged: parse_int(Enum.at(fields, 1)),
+          sectorsRead: parse_int(Enum.at(fields, 2)),
+          readMs: parse_int(Enum.at(fields, 3)),
+          writesCompleted: parse_int(Enum.at(fields, 4)),
+          writesMerged: parse_int(Enum.at(fields, 5)),
+          sectorsWritten: parse_int(Enum.at(fields, 6)),
+          writeMs: parse_int(Enum.at(fields, 7)),
+          inFlight: parse_int(Enum.at(fields, 8)),
+          ioMs: parse_int(Enum.at(fields, 9)),
+          weightedIoMs: parse_int(Enum.at(fields, 10))
+        }
+
+      _other ->
+        nil
+    end
+  end
+
+  defp parse_diskstats_line(_line), do: nil
+
+  defp proc_pressure_io do
+    Path.join([@proc_root, "pressure", "io"])
+    |> RawFileIO.read()
+    |> case do
+      {:ok, content} ->
+        content
+        |> String.split("\n", trim: true)
+        |> Enum.reduce(%{}, fn line, acc ->
+          case parse_pressure_line(line) do
+            nil -> acc
+            {key, row} -> Map.put(acc, key, row)
+          end
+        end)
+
+      {:error, _reason} ->
+        %{}
+    end
+  rescue
+    _error -> %{}
+  end
+
+  defp parse_pressure_line(line) when is_binary(line) do
+    case String.split(line, ~r/\s+/, trim: true) do
+      [kind | fields] when kind in ["some", "full"] ->
+        row =
+          Enum.reduce(fields, %{}, fn field, acc ->
+            case String.split(field, "=", parts: 2) do
+              ["avg10", value] -> Map.put(acc, :avg10, parse_float(value))
+              ["avg60", value] -> Map.put(acc, :avg60, parse_float(value))
+              ["avg300", value] -> Map.put(acc, :avg300, parse_float(value))
+              ["total", value] -> Map.put(acc, :totalUs, parse_int(value))
+              _other -> acc
+            end
+          end)
+
+        {String.to_atom(kind), row}
+
+      _other ->
+        nil
+    end
+  end
+
+  defp parse_pressure_line(_line), do: nil
+
+  defp proc_vmstat do
+    Path.join(@proc_root, "vmstat")
+    |> RawFileIO.read()
+    |> case do
+      {:ok, content} ->
+        content
+        |> String.split("\n", trim: true)
+        |> Enum.reduce(%{}, fn line, acc ->
+          case String.split(line, ~r/\s+/, trim: true) do
+            [key, value | _rest] -> Map.put(acc, key, parse_int(value))
+            _other -> acc
+          end
+        end)
+
+      {:error, _reason} ->
+        %{}
+    end
+  rescue
+    _error -> %{}
+  end
+
   defp process_samples(%{include_os_processes: false}), do: current_beam_process_samples()
 
   defp process_samples(_opts) do
@@ -3269,6 +3632,77 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp percent_value(_value, _total, _used), do: nil
+
+  defp kernel_io_delta(current, previous, key) when is_map(current) and is_map(previous) do
+    current_value = Map.get(current, key)
+    previous_value = Map.get(previous, key)
+
+    cond do
+      is_integer(current_value) and is_integer(previous_value) and current_value >= previous_value ->
+        current_value - previous_value
+
+      is_float(current_value) and is_float(previous_value) and current_value >= previous_value ->
+        current_value - previous_value
+
+      true ->
+        nil
+    end
+  end
+
+  defp kernel_io_delta(_current, _previous, _key), do: nil
+
+  defp kernel_io_rate(delta, elapsed_ms)
+       when is_number(delta) and is_integer(elapsed_ms) and elapsed_ms > 0 do
+    delta * 1_000 / elapsed_ms
+  end
+
+  defp kernel_io_rate(_delta, _elapsed_ms), do: nil
+
+  defp kernel_io_average_ms(ms_delta, count_delta)
+       when is_number(ms_delta) and is_number(count_delta) and count_delta > 0 do
+    ms_delta / count_delta
+  end
+
+  defp kernel_io_average_ms(_ms_delta, _count_delta), do: nil
+
+  defp kernel_io_ratio(numerator, denominator)
+       when is_number(numerator) and is_number(denominator) and denominator > 0 do
+    numerator / denominator
+  end
+
+  defp kernel_io_ratio(_numerator, _denominator), do: nil
+
+  defp kernel_io_percent(nil), do: nil
+  defp kernel_io_percent(value) when is_number(value), do: value * 100
+
+  defp kernel_io_bytes_from_sectors(nil), do: nil
+
+  defp kernel_io_bytes_from_sectors(sectors) when is_number(sectors),
+    do: sectors * @diskstat_sector_bytes
+
+  defp kernel_io_pages_to_bytes(nil), do: nil
+  defp kernel_io_pages_to_bytes(pages) when is_integer(pages), do: pages * @linux_page_size_bytes
+
+  defp kernel_io_sum(values) do
+    values = Enum.filter(values, &is_number/1)
+    if values == [], do: nil, else: Enum.sum(values)
+  end
+
+  defp kernel_io_sum_key(rows, key) do
+    rows
+    |> Enum.map(&Map.get(&1, key))
+    |> kernel_io_sum()
+  end
+
+  defp kernel_io_max_key(rows, key) do
+    rows
+    |> Enum.map(&Map.get(&1, key))
+    |> Enum.filter(&is_number/1)
+    |> case do
+      [] -> nil
+      values -> Enum.max(values)
+    end
+  end
 
   defp blocks_to_bytes(nil), do: nil
   defp blocks_to_bytes(blocks), do: blocks * 1024

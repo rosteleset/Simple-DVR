@@ -1,7 +1,7 @@
 (() => {
   const MANAGEMENT_TOKEN_KEY = "sesame-dvr-token";
-  // Keep the auto-polled snapshot cheap. NativeIO/RawFileIO/Retention WAL
-  // diagnostics are intentionally fetched only by the manual debug snapshot.
+  // Keep the auto-polled snapshot cheap. NativeIO/RawFileIO/Kernel IO/Retention
+  // WAL diagnostics are intentionally fetched only by the manual debug snapshot.
   const STATUS_SNAPSHOT_URL =
     "/api/system/status?noOsProcesses=true&cacheTtlMs=10000&writeQueueDetails=false&networkTuning=false";
   const DEBUG_STATUS_SNAPSHOT_URL =
@@ -241,6 +241,8 @@
     rawFileIoSummary: document.getElementById("raw-file-io-summary"),
     rawFileIoOperationTable: document.getElementById("raw-file-io-operation-table"),
     rawFileIoErrorTable: document.getElementById("raw-file-io-error-table"),
+    kernelIoSummary: document.getElementById("kernel-io-summary"),
+    kernelIoDeviceTable: document.getElementById("kernel-io-device-table"),
     motionEventRangeStoreSummary: document.getElementById("motion-event-range-store-summary"),
     motionEventRangeStoreOperationTable: document.getElementById("motion-event-range-store-operation-table"),
     segmentLifecycle: document.getElementById("segment-lifecycle"),
@@ -1242,6 +1244,7 @@
       debugElapsedSeconds
     );
     renderRawFileIO(debugSnapshot ? debugSnapshot.rawFileIO || {} : debugSnapshotPlaceholder(snapshot));
+    renderKernelIO(debugSnapshot ? debugSnapshot.kernelIo || {} : debugSnapshotPlaceholder(snapshot));
     renderMotionEventRangeStore(snapshot.motionEventRangeStore);
     const ingestProfile =
       els.ingestDetails && els.ingestDetails.open
@@ -2991,6 +2994,124 @@
       appendCell(tr, nativeIoGatewayVolumeBlockText(row));
       tbody.appendChild(tr);
     });
+  }
+
+  function renderKernelIO(snapshot) {
+    if (!els.kernelIoSummary && !els.kernelIoDeviceTable) return;
+
+    if (!snapshot || snapshot.status === "not_loaded") {
+      if (els.kernelIoSummary) {
+        renderMetricGrid(els.kernelIoSummary, [
+          { label: "Status", value: "not loaded", detail: "click debug snapshot to inspect kernel IO" }
+        ]);
+      }
+      renderKernelIORows([]);
+      return;
+    }
+
+    if (!snapshot || snapshot.status === "disabled") {
+      if (els.kernelIoSummary) {
+        renderMetricGrid(els.kernelIoSummary, [
+          { label: "Status", value: "debug disabled", detail: "enable debug diagnostics to inspect kernel IO" }
+        ]);
+      }
+      renderKernelIORows([]);
+      return;
+    }
+
+    if (snapshot.status === "unavailable") {
+      if (els.kernelIoSummary) {
+        renderMetricGrid(els.kernelIoSummary, [
+          { label: "Status", value: "unavailable", detail: snapshot.reason || "kernel IO stats are not available" }
+        ]);
+      }
+      renderKernelIORows([]);
+      return;
+    }
+
+    const totals = snapshot.totals || {};
+    const pressure = snapshot.pressure || {};
+    const vm = snapshot.vm || {};
+    const memory = snapshot.memory || {};
+    const rows = Array.isArray(snapshot.devices) ? snapshot.devices : [];
+    const pressureSome = pressure.some || {};
+    const pressureFull = pressure.full || {};
+    const statusText = snapshot.status === "warming" ? "warming" : "ok";
+    const elapsedText = snapshot.elapsedMs == null ? "need second sample for rates" : `window ${formatMs(snapshot.elapsedMs)}`;
+
+    if (els.kernelIoSummary) {
+      renderMetricGrid(els.kernelIoSummary, [
+        {
+          label: "Status",
+          value: statusText,
+          detail: `${formatCount(snapshot.matchedDevices)} matched · ${formatCount(snapshot.observedDevices)} observed · ${elapsedText}`
+        },
+        {
+          label: "Write",
+          value: formatRate(totals.writeBytesPerSecond),
+          detail: `${formatOpsRate(totals.writesPerSecond)} · max w_await ${formatMs(totals.maxWriteAwaitMs)}`
+        },
+        {
+          label: "Read",
+          value: formatRate(totals.readBytesPerSecond),
+          detail: `${formatOpsRate(totals.readsPerSecond)} · max r_await ${formatMs(totals.maxReadAwaitMs)}`
+        },
+        {
+          label: "Queue pressure",
+          value: `aqu ${formatNumber(totals.maxAquSz)}`,
+          detail: `util ${formatPercent(totals.maxUtilPercent)} · pressure volumes ${formatCount(totals.pressureVolumes)}`
+        },
+        {
+          label: "IO PSI",
+          value: `some ${formatMsPerSecond(pressureSome.msPerSecond)}`,
+          detail: `full ${formatMsPerSecond(pressureFull.msPerSecond)} · avg10 ${formatPercent(pressureSome.avg10)}`
+        },
+        {
+          label: "Dirty/writeback",
+          value: `${formatBytes(memory.dirtyBytes)} / ${formatBytes(memory.writebackBytes)}`,
+          detail: `nr_dirty ${formatCount(vm.nrDirty)} · nr_writeback ${formatCount(vm.nrWriteback)} · dirtied ${formatNumber(vm.nrDirtiedPerSecond)} pages/s`
+        }
+      ]);
+    }
+
+    renderKernelIORows(rows);
+  }
+
+  function renderKernelIORows(rows) {
+    const tbody = els.kernelIoDeviceTable;
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      emptyRow(tbody, 7, tr("noData", "Нет данных"));
+      return;
+    }
+
+    rows.slice(0, 24).forEach((row) => {
+      const tr = document.createElement("tr");
+      appendCell(tr, kernelIoVolumeLabel(row));
+      appendCell(tr, kernelIoDeviceLabel(row));
+      appendCell(tr, `${formatRate(row.writeBytesPerSecond)} · ${formatOpsRate(row.writesPerSecond)}`);
+      appendCell(tr, `${formatRate(row.readBytesPerSecond)} · ${formatOpsRate(row.readsPerSecond)}`);
+      appendCell(
+        tr,
+        `w ${formatMs(row.writeAwaitMs)} · r ${formatMs(row.readAwaitMs)} · all ${formatMs(row.awaitMs)}`
+      );
+      appendCell(tr, `aqu ${formatNumber(row.aquSz)} · util ${formatPercent(row.utilPercent)}`);
+      appendCell(tr, formatCount(row.inFlight));
+      tbody.appendChild(tr);
+    });
+  }
+
+  function kernelIoVolumeLabel(row) {
+    return row.volumeId || row.diskRole || row.mount || row.path || "-";
+  }
+
+  function kernelIoDeviceLabel(row) {
+    const device = row.device || "-";
+    const mount = row.mount || row.path || "";
+    const filesystem = row.filesystem || "";
+    return [device, filesystem, mount].filter(Boolean).join(" · ");
   }
 
   function renderRawFileIO(snapshot) {
