@@ -7480,7 +7480,7 @@ fn discard_audio_stream_for_config(config: &IngestConfig, codec_id: codec::Id) -
         return true;
     }
 
-    matches!(config.audio_codec, AudioCodecMode::Copy)
+    matches!(config.audio_codec, AudioCodecMode::Copy | AudioCodecMode::Aac)
         && hls_playlist_source(&config.source)
         && !hls_audio_codec_compatible(codec_id)
 }
@@ -7691,6 +7691,10 @@ fn run_ingest_once(config: IngestConfig, shared: Arc<SharedState>) -> Result<(),
     let mut selected_video_mapping = None;
 
     for (ist_index, ist) in ictx.streams().enumerate() {
+        if ist.discard() == ffmpeg::Discard::All {
+            continue;
+        }
+
         let parameters = ist.parameters();
         let medium = parameters.medium();
         let codec_id = parameters.id();
@@ -8855,6 +8859,10 @@ fn run_archive_fmp4_direct(
     let mut audio_selected = false;
 
     for (ist_index, ist) in ictx.streams().enumerate() {
+        if ist.discard() == ffmpeg::Discard::All {
+            continue;
+        }
+
         let parameters = ist.parameters();
         let medium = parameters.medium();
         let codec_id = parameters.id();
@@ -18825,6 +18833,17 @@ mod tests {
         let mut config = ingest_config("https://example.test/live.m3u8", true);
         config.copy_audio = true;
         config.audio_codec = AudioCodecMode::Copy;
+
+        assert!(discard_audio_stream_for_config(&config, codec::Id::MP2));
+        assert!(discard_audio_stream_for_config(&config, codec::Id::MP3));
+        assert!(!discard_audio_stream_for_config(&config, codec::Id::AAC));
+    }
+
+    #[test]
+    fn hls_input_discards_unsafe_audio_before_aac_transcode_probe() {
+        let mut config = ingest_config("https://example.test/live.m3u8", true);
+        config.copy_audio = true;
+        config.audio_codec = AudioCodecMode::Aac;
 
         assert!(discard_audio_stream_for_config(&config, codec::Id::MP2));
         assert!(discard_audio_stream_for_config(&config, codec::Id::MP3));
