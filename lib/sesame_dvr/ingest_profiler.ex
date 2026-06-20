@@ -471,6 +471,27 @@ defmodule SesameDvr.IngestProfiler do
         elapsed_seconds
       )
 
+    direct_mux_guard_checks_per_second =
+      counter_rate(
+        stats.directMuxGuardChecks,
+        Map.get(previous_stats, :directMuxGuardChecks),
+        elapsed_seconds
+      )
+
+    direct_mux_guard_adjustments_per_second =
+      counter_rate(
+        stats.directMuxGuardAdjustments,
+        Map.get(previous_stats, :directMuxGuardAdjustments),
+        elapsed_seconds
+      )
+
+    direct_mux_guard_shift_ticks_per_second =
+      counter_rate(
+        stats.directMuxGuardShiftTicks,
+        Map.get(previous_stats, :directMuxGuardShiftTicks),
+        elapsed_seconds
+      )
+
     direct_mux_total_ms_per_second =
       stage_rate(stats, previous_stats, :directReorderNs, elapsed_seconds)
 
@@ -858,6 +879,15 @@ defmodule SesameDvr.IngestProfiler do
         direct_output_write_reorder_fallback_ms_per_second,
       directOutputWriteReorderFallbackCpuMsPerSecond:
         direct_output_write_reorder_fallback_cpu_ms_per_second,
+      directMuxGuardChecksPerSecond: direct_mux_guard_checks_per_second,
+      directMuxGuardAdjustmentsPerSecond: direct_mux_guard_adjustments_per_second,
+      directMuxGuardAdjustmentRate:
+        ratio_from_rates(
+          direct_mux_guard_adjustments_per_second,
+          direct_mux_guard_checks_per_second
+        ),
+      directMuxGuardShiftTicksPerSecond: direct_mux_guard_shift_ticks_per_second,
+      directMuxGuardMaxShiftTicks: stats.directMuxGuardMaxShiftTicks,
       directFileWriteMsPerSecond: direct_file_write_ms_per_second,
       directFileWriteCallsPerSecond: direct_file_write_calls_per_second,
       directFileWriteBytesPerSecond: direct_file_write_bytes_per_second,
@@ -1471,6 +1501,31 @@ defmodule SesameDvr.IngestProfiler do
           )
         )
         |> add_total(
+          :totalDirectMuxGuardChecksPerSecond,
+          counter_rate(
+            stats.directMuxGuardChecks,
+            Map.get(previous_stats, :directMuxGuardChecks),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalDirectMuxGuardAdjustmentsPerSecond,
+          counter_rate(
+            stats.directMuxGuardAdjustments,
+            Map.get(previous_stats, :directMuxGuardAdjustments),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalDirectMuxGuardShiftTicksPerSecond,
+          counter_rate(
+            stats.directMuxGuardShiftTicks,
+            Map.get(previous_stats, :directMuxGuardShiftTicks),
+            elapsed_seconds
+          )
+        )
+        |> add_max(:directMuxGuardMaxShiftTicks, stats.directMuxGuardMaxShiftTicks)
+        |> add_total(
           :totalDirectMuxSingleStreamMsPerSecond,
           stage_rate(stats, previous_stats, :directMuxSingleStreamNs, elapsed_seconds)
         )
@@ -1769,6 +1824,15 @@ defmodule SesameDvr.IngestProfiler do
         totals.totalDirectOutputWriteReorderFallbackMsPerSecond,
       totalDirectOutputWriteReorderFallbackCpuMsPerSecond:
         totals.totalDirectOutputWriteReorderFallbackCpuMsPerSecond,
+      totalDirectMuxGuardChecksPerSecond: totals.totalDirectMuxGuardChecksPerSecond,
+      totalDirectMuxGuardAdjustmentsPerSecond: totals.totalDirectMuxGuardAdjustmentsPerSecond,
+      totalDirectMuxGuardAdjustmentRate:
+        ratio_from_rates(
+          totals.totalDirectMuxGuardAdjustmentsPerSecond,
+          totals.totalDirectMuxGuardChecksPerSecond
+        ),
+      totalDirectMuxGuardShiftTicksPerSecond: totals.totalDirectMuxGuardShiftTicksPerSecond,
+      directMuxGuardMaxShiftTicks: totals.directMuxGuardMaxShiftTicks,
       archiveWritesSuppressedStreams: totals.archiveWritesSuppressedStreams,
       archiveTempOnlyStreams: totals.archiveTempOnlyStreams,
       totalDirectMuxSingleStreamMsPerSecond: totals.totalDirectMuxSingleStreamMsPerSecond,
@@ -2046,6 +2110,19 @@ defmodule SesameDvr.IngestProfiler do
         Map.get(stream, :directOutputWriteReorderFallbackCpuMsPerSecond)
       )
       |> add_total(
+        :totalDirectMuxGuardChecksPerSecond,
+        Map.get(stream, :directMuxGuardChecksPerSecond)
+      )
+      |> add_total(
+        :totalDirectMuxGuardAdjustmentsPerSecond,
+        Map.get(stream, :directMuxGuardAdjustmentsPerSecond)
+      )
+      |> add_total(
+        :totalDirectMuxGuardShiftTicksPerSecond,
+        Map.get(stream, :directMuxGuardShiftTicksPerSecond)
+      )
+      |> add_max(:directMuxGuardMaxShiftTicks, Map.get(stream, :directMuxGuardMaxShiftTicks))
+      |> add_total(
         :totalDirectMuxSingleStreamMsPerSecond,
         Map.get(stream, :directMuxSingleStreamMsPerSecond)
       )
@@ -2213,6 +2290,10 @@ defmodule SesameDvr.IngestProfiler do
       totalDirectOutputWriteFastMultiStreamCpuMsPerSecond: 0,
       totalDirectOutputWriteReorderFallbackMsPerSecond: 0,
       totalDirectOutputWriteReorderFallbackCpuMsPerSecond: 0,
+      totalDirectMuxGuardChecksPerSecond: 0,
+      totalDirectMuxGuardAdjustmentsPerSecond: 0,
+      totalDirectMuxGuardShiftTicksPerSecond: 0,
+      directMuxGuardMaxShiftTicks: 0,
       totalDirectMuxSingleStreamMsPerSecond: 0,
       totalDirectMuxSingleStreamSelfMsPerSecond: 0,
       totalDirectMuxSingleStreamCpuMsPerSecond: 0,
@@ -2386,6 +2467,13 @@ defmodule SesameDvr.IngestProfiler do
       directOutputWriteCpuMsPerSecond: metric_stats(streams, :directOutputWriteCpuMsPerSecond),
       directOutputWriteCpuRatio: metric_stats(streams, :directOutputWriteCpuRatio),
       directOutputWriteCpuMsPerPacket: metric_stats(streams, :directOutputWriteCpuMsPerPacket),
+      directMuxGuardChecksPerSecond: metric_stats(streams, :directMuxGuardChecksPerSecond),
+      directMuxGuardAdjustmentsPerSecond:
+        metric_stats(streams, :directMuxGuardAdjustmentsPerSecond),
+      directMuxGuardAdjustmentRate: metric_stats(streams, :directMuxGuardAdjustmentRate),
+      directMuxGuardShiftTicksPerSecond:
+        metric_stats(streams, :directMuxGuardShiftTicksPerSecond),
+      directMuxGuardMaxShiftTicks: metric_stats(streams, :directMuxGuardMaxShiftTicks),
       directMuxSelfMsPerSecond: metric_stats(streams, :directMuxSelfMsPerSecond),
       directFileWriteMsPerSecond: metric_stats(streams, :directFileWriteMsPerSecond),
       directFileWriteBytesPerSecond: metric_stats(streams, :directFileWriteBytesPerSecond),
@@ -2621,6 +2709,18 @@ defmodule SesameDvr.IngestProfiler do
           Map.get(previous_stats, :directOutputWriteCalls),
           elapsed_seconds
         ),
+      directMuxGuardChecksPerSecond:
+        counter_rate(
+          stats.directMuxGuardChecks,
+          Map.get(previous_stats, :directMuxGuardChecks),
+          elapsed_seconds
+        ),
+      directMuxGuardAdjustmentsPerSecond:
+        counter_rate(
+          stats.directMuxGuardAdjustments,
+          Map.get(previous_stats, :directMuxGuardAdjustments),
+          elapsed_seconds
+        ),
       directWriteTrailerMsPerSecond:
         stage_rate(stats, previous_stats, :directWriteTrailerNs, elapsed_seconds),
       directMp4PatchMsPerSecond:
@@ -2677,6 +2777,8 @@ defmodule SesameDvr.IngestProfiler do
           ),
       directOutputWriteMsPerSecond: Map.get(stream, :directOutputWriteMsPerSecond),
       directOutputWriteCallsPerSecond: Map.get(stream, :directOutputWriteCallsPerSecond),
+      directMuxGuardChecksPerSecond: Map.get(stream, :directMuxGuardChecksPerSecond),
+      directMuxGuardAdjustmentsPerSecond: Map.get(stream, :directMuxGuardAdjustmentsPerSecond),
       directWriteTrailerMsPerSecond: Map.get(stream, :directWriteTrailerMsPerSecond),
       directMp4PatchMsPerSecond: Map.get(stream, :directMp4PatchMsPerSecond),
       directTfdtPatchMsPerSecond: Map.get(stream, :directTfdtPatchMsPerSecond),
@@ -3155,6 +3257,10 @@ defmodule SesameDvr.IngestProfiler do
       directOutputWriteReorderFallbackNs: stat_int(stats, :directOutputWriteReorderFallbackNs),
       directOutputWriteReorderFallbackThreadCpuNs:
         stat_int(stats, :directOutputWriteReorderFallbackThreadCpuNs),
+      directMuxGuardChecks: stat_int(stats, :directMuxGuardChecks),
+      directMuxGuardAdjustments: stat_int(stats, :directMuxGuardAdjustments),
+      directMuxGuardShiftTicks: stat_int(stats, :directMuxGuardShiftTicks),
+      directMuxGuardMaxShiftTicks: stat_int(stats, :directMuxGuardMaxShiftTicks),
       directFileWriteNs: stat_int(stats, :directFileWriteNs),
       directFileWriteCalls: stat_int(stats, :directFileWriteCalls),
       directFileWriteBytes: stat_int(stats, :directFileWriteBytes),

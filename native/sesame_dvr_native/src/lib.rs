@@ -218,6 +218,7 @@ static NATIVE_HIDX_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 static DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE: AtomicUsize =
     AtomicUsize::new(DirectArchiveVideoTimelineRepairMode::Auto as usize);
 static DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED: AtomicBool = AtomicBool::new(false);
+static DIRECT_OUTPUT_WRITE_CPU_PROFILE_RUNTIME_OVERRIDE: AtomicBool = AtomicBool::new(false);
 static NATIVE_IO_GATEWAY: Lazy<NativeIoGateway> = Lazy::new(NativeIoGateway::new);
 static RAW_FILE_IO_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 static RAW_FILE_IO_WORKER_POOL: Lazy<RawFileIoWorkerPool> = Lazy::new(RawFileIoWorkerPool::new);
@@ -2742,6 +2743,10 @@ struct IngestStats {
     direct_output_write_fast_multi_stream_thread_cpu_ns: AtomicU64,
     direct_output_write_reorder_fallback_ns: AtomicU64,
     direct_output_write_reorder_fallback_thread_cpu_ns: AtomicU64,
+    direct_mux_guard_checks: AtomicU64,
+    direct_mux_guard_adjustments: AtomicU64,
+    direct_mux_guard_shift_ticks: AtomicU64,
+    direct_mux_guard_max_shift_ticks: AtomicU64,
     direct_file_write_ns: AtomicU64,
     direct_file_write_calls: AtomicU64,
     direct_file_write_bytes: AtomicU64,
@@ -2899,6 +2904,10 @@ impl IngestStats {
             direct_output_write_fast_multi_stream_thread_cpu_ns: AtomicU64::new(0),
             direct_output_write_reorder_fallback_ns: AtomicU64::new(0),
             direct_output_write_reorder_fallback_thread_cpu_ns: AtomicU64::new(0),
+            direct_mux_guard_checks: AtomicU64::new(0),
+            direct_mux_guard_adjustments: AtomicU64::new(0),
+            direct_mux_guard_shift_ticks: AtomicU64::new(0),
+            direct_mux_guard_max_shift_ticks: AtomicU64::new(0),
             direct_file_write_ns: AtomicU64::new(0),
             direct_file_write_calls: AtomicU64::new(0),
             direct_file_write_bytes: AtomicU64::new(0),
@@ -3565,6 +3574,10 @@ fn load(env: Env, _term: Term) -> bool {
     srt_router::register_resource(env);
     segment_index::register_resources(env);
     direct_archive_store_video_timeline_repair_mode_from_env();
+    DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED.store(
+        env_truthy(DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV),
+        Ordering::Relaxed,
+    );
     true
 }
 
@@ -3656,10 +3669,14 @@ fn nif_native_io_gateway_configure(
 }
 
 #[rustler::nif]
-fn nif_direct_archive_configure(video_timeline_repair_mode: String) -> Atom {
+fn nif_direct_archive_configure(
+    video_timeline_repair_mode: String,
+    direct_write_cpu_profile_enabled: bool,
+) -> Atom {
     direct_archive_store_video_timeline_repair_mode(
         direct_archive_video_timeline_repair_mode_from_value(Some(&video_timeline_repair_mode)),
     );
+    direct_output_write_store_cpu_profile_enabled(direct_write_cpu_profile_enabled);
 
     atoms::ok()
 }
@@ -5016,6 +5033,22 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
             stats
                 .direct_output_write_reorder_fallback_thread_cpu_ns
                 .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxGuardChecks",
+            stats.direct_mux_guard_checks.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxGuardAdjustments",
+            stats.direct_mux_guard_adjustments.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxGuardShiftTicks",
+            stats.direct_mux_guard_shift_ticks.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxGuardMaxShiftTicks",
+            stats.direct_mux_guard_max_shift_ticks.load(Ordering::Relaxed),
         )?
         .map_put(
             "directFileWriteNs",
@@ -14616,8 +14649,14 @@ fn enforce_direct_archive_muxer_monotonicity(
     packet: &mut ffmpeg::Packet,
     mapped: usize,
     last_mux_dts_by_stream: &mut [Option<i64>],
+    stats: Option<&IngestStats>,
 ) {
     sanitize_direct_archive_packet_for_movenc(packet);
+    if let Some(stats) = stats {
+        stats
+            .direct_mux_guard_checks
+            .fetch_add(1, Ordering::Relaxed);
+    }
 
     let Some(last_mux_dts) = last_mux_dts_by_stream.get_mut(mapped) else {
         return;
@@ -14635,6 +14674,16 @@ fn enforce_direct_archive_muxer_monotonicity(
     if current_dts <= previous_dts {
         let next_dts = previous_dts.saturating_add(direct_archive_mux_guard_step(packet));
         let shift = next_dts.saturating_sub(current_dts);
+        if let Some(stats) = stats {
+            let shift_ticks = shift.max(0) as u64;
+            stats
+                .direct_mux_guard_adjustments
+                .fetch_add(1, Ordering::Relaxed);
+            stats
+                .direct_mux_guard_shift_ticks
+                .fetch_add(shift_ticks, Ordering::Relaxed);
+            update_atomic_max(&stats.direct_mux_guard_max_shift_ticks, shift_ticks);
+        }
         packet.set_dts(Some(next_dts));
         packet.set_pts(Some(
             packet
@@ -14717,8 +14766,8 @@ fn write_direct_packet_to_output(
     // normalization runs before packets enter the one-packet delay/reorder
     // queues, but a late malformed RTSP packet can still become non-monotonic
     // relative to packets already handed to movenc during segment flush.
-    enforce_direct_archive_muxer_monotonicity(packet, mapped, last_mux_dts_by_stream);
-    // `enforce_direct_archive_muxer_monotonicity/3` already applies the movenc
+    enforce_direct_archive_muxer_monotonicity(packet, mapped, last_mux_dts_by_stream, Some(stats));
+    // `enforce_direct_archive_muxer_monotonicity/4` already applies the movenc
     // sanitize guard. Keep the hot direct path on the raw writer so every packet
     // is sanitized once, and so directOutputWrite measures the FFmpeg write call
     // instead of guard bookkeeping.
@@ -16194,8 +16243,15 @@ fn direct_output_write_cpu_profile_enabled(call_count: u64) -> bool {
     native_stage_cpu_profile_enabled(call_count)
 }
 
+fn direct_output_write_store_cpu_profile_enabled(enabled: bool) {
+    DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED.store(enabled, Ordering::Relaxed);
+    DIRECT_OUTPUT_WRITE_CPU_PROFILE_RUNTIME_OVERRIDE.store(true, Ordering::Relaxed);
+}
+
 fn native_stage_cpu_profile_enabled(sample_count: u64) -> bool {
-    if sample_count == 1 || (sample_count > 1 && sample_count % 1024 == 0) {
+    if !DIRECT_OUTPUT_WRITE_CPU_PROFILE_RUNTIME_OVERRIDE.load(Ordering::Relaxed)
+        && (sample_count == 1 || (sample_count > 1 && sample_count % 1024 == 0))
+    {
         DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED.store(
             env_truthy(DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV),
             Ordering::Relaxed,
@@ -17370,7 +17426,7 @@ mod tests {
         packet.set_pts(Some(8500));
         packet.set_duration(3000);
 
-        enforce_direct_archive_muxer_monotonicity(&mut packet, 0, &mut last_mux_dts_by_stream);
+        enforce_direct_archive_muxer_monotonicity(&mut packet, 0, &mut last_mux_dts_by_stream, None);
 
         assert_eq!(packet.dts(), Some(12000));
         assert_eq!(packet.pts(), Some(12500));
@@ -17386,7 +17442,7 @@ mod tests {
         packet.set_pts(Some(1000));
         packet.set_duration(3000);
 
-        enforce_direct_archive_muxer_monotonicity(&mut packet, 1, &mut last_mux_dts_by_stream);
+        enforce_direct_archive_muxer_monotonicity(&mut packet, 1, &mut last_mux_dts_by_stream, None);
 
         assert_eq!(packet.dts(), Some(1000));
         assert_eq!(packet.pts(), Some(1000));

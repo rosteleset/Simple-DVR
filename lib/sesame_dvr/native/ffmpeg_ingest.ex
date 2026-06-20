@@ -98,7 +98,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
   def configure_direct_archive(config) when is_map(config) do
     case nif_direct_archive_configure(
            config_value(config, :direct_archive_video_timeline_repair_mode, "auto")
-           |> to_string()
+           |> to_string(),
+           bool_value(config, :native_direct_write_cpu_profile_enabled, false)
          ) do
       :ok -> :ok
       other -> {:error, other}
@@ -1179,6 +1180,22 @@ defmodule SesameDvr.Native.FFmpegIngest do
     end
   end
 
+  defp bool_value(config, key, default) do
+    case config_value(config, key, default) do
+      value when is_boolean(value) ->
+        value
+
+      value when is_integer(value) ->
+        value != 0
+
+      value when is_binary(value) ->
+        String.downcase(String.trim(value)) in ["1", "true", "yes", "on", "enabled"]
+
+      _other ->
+        default
+    end
+  end
+
   defp nif_paths do
     case :code.priv_dir(:sesame_dvr) do
       priv when is_list(priv) ->
@@ -1225,8 +1242,11 @@ defmodule SesameDvr.Native.FFmpegIngest do
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 
-  defp nif_direct_archive_configure(_video_timeline_repair_mode),
-    do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_direct_archive_configure(
+         _video_timeline_repair_mode,
+         _direct_write_cpu_profile_enabled
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_raw_file_write(_path, _payload, _append?),
     do: :erlang.nif_error(:nif_not_loaded)
@@ -1839,6 +1859,11 @@ defmodule SesameDvr.Native.FFmpegIngest do
         non_negative_int(get_stat(stats, "directOutputWriteReorderFallbackNs")),
       directOutputWriteReorderFallbackThreadCpuNs:
         non_negative_int(get_stat(stats, "directOutputWriteReorderFallbackThreadCpuNs")),
+      directMuxGuardChecks: non_negative_int(get_stat(stats, "directMuxGuardChecks")),
+      directMuxGuardAdjustments: non_negative_int(get_stat(stats, "directMuxGuardAdjustments")),
+      directMuxGuardShiftTicks: non_negative_int(get_stat(stats, "directMuxGuardShiftTicks")),
+      directMuxGuardMaxShiftTicks:
+        non_negative_int(get_stat(stats, "directMuxGuardMaxShiftTicks")),
       directFileWriteNs: non_negative_int(get_stat(stats, "directFileWriteNs")),
       directFileWriteCalls: non_negative_int(get_stat(stats, "directFileWriteCalls")),
       directFileWriteBytes: non_negative_int(get_stat(stats, "directFileWriteBytes")),
