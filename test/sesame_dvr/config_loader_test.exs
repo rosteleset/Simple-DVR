@@ -456,6 +456,28 @@ defmodule SesameDvr.Config.LoaderTest do
            ] = config.cameras
   end
 
+  test "normalizes hls source aliases to https for direct streams" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "hls-cam",
+                   "source" => "hls://primary.example.invalid/live.m3u8",
+                   "fallbackSource" => "HLS://backup.example.invalid/live.m3u8"
+                 }
+               ]
+             })
+
+    assert [
+             %{
+               name: "hls-cam",
+               source_type: "direct",
+               source: "https://primary.example.invalid/live.m3u8",
+               fallback_source: "https://backup.example.invalid/live.m3u8"
+             }
+           ] = config.cameras
+  end
+
   test "rejects fallback source for non-direct stream config" do
     assert {:error, {:invalid_camera, 0, :fallback_source_not_supported}} =
              Loader.from_map(%{

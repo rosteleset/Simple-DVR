@@ -216,13 +216,15 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   end
 
   defp ingest_opts(%Config{} = config, %Camera{} = camera, source, output, init_filename) do
+    source = normalize_ingest_source(source)
+    fallback_source = camera |> fallback_source() |> normalize_ingest_source()
     output_mode = effective_output_mode(camera, source, Map.fetch!(output, :output_mode))
     archive_target_plan_json = archive_target_plan_json(config, camera, output_mode)
 
     %{
       camera_name: camera.name,
       source: source,
-      fallback_source: fallback_source(camera),
+      fallback_source: fallback_source,
       playlist_path: Map.fetch!(output, :playlist_path),
       segment_pattern: Map.fetch!(output, :segment_pattern),
       init_filename: init_filename,
@@ -360,6 +362,17 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       @default_rtsp_transport
     end
   end
+
+  @doc false
+  def normalize_ingest_source("hls://" <> rest) when rest != "" do
+    "https://" <> rest
+  end
+
+  def normalize_ingest_source("HLS://" <> rest) when rest != "" do
+    "https://" <> rest
+  end
+
+  def normalize_ingest_source(source), do: source
 
   defp normalize_rtsp_transport(value) when is_binary(value) do
     case value |> String.trim() |> String.downcase() do

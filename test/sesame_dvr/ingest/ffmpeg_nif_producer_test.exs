@@ -166,6 +166,17 @@ defmodule SesameDvr.Ingest.FFmpegNifProducerTest do
     end)
   end
 
+  test "normalizes HLS source alias to HTTPS for native FFmpeg" do
+    assert FFmpegNifProducer.normalize_ingest_source("hls://example.invalid/live.m3u8") ==
+             "https://example.invalid/live.m3u8"
+
+    assert FFmpegNifProducer.normalize_ingest_source("HLS://example.invalid/live.m3u8") ==
+             "https://example.invalid/live.m3u8"
+
+    assert FFmpegNifProducer.normalize_ingest_source("http://example.invalid/live.m3u8") ==
+             "http://example.invalid/live.m3u8"
+  end
+
   defp with_rtsp_transport_env(value, fun) do
     key = "SESAME_DVR_FFMPEG_NIF_RTSP_TRANSPORT"
     previous = System.get_env(key)

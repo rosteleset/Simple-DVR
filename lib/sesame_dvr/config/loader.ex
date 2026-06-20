@@ -600,11 +600,15 @@ defmodule SesameDvr.Config.Loader do
   end
 
   defp source_value(raw) do
-    optional_string(raw, "source")
+    raw
+    |> optional_string("source")
+    |> normalize_hls_source_alias()
   end
 
   defp fallback_source_value(raw) do
-    optional_string(raw, "fallbackSource")
+    raw
+    |> optional_string("fallbackSource")
+    |> normalize_hls_source_alias()
   end
 
   defp source_type_value(raw) do
@@ -650,12 +654,22 @@ defmodule SesameDvr.Config.Loader do
 
   defp rtsp_or_http_source?(source) when is_binary(source) do
     case URI.parse(source).scheme do
-      scheme when scheme in ["rtsp", "rtsps", "http", "https"] -> true
+      scheme when scheme in ["rtsp", "rtsps", "http", "https", "hls"] -> true
       _other -> false
     end
   end
 
   defp rtsp_or_http_source?(_source), do: false
+
+  defp normalize_hls_source_alias("hls://" <> rest) when rest != "" do
+    "https://" <> rest
+  end
+
+  defp normalize_hls_source_alias("HLS://" <> rest) when rest != "" do
+    "https://" <> rest
+  end
+
+  defp normalize_hls_source_alias(source), do: source
 
   defp udp_multicast_source?(source) when is_binary(source) do
     uri = URI.parse(source)
