@@ -11,6 +11,7 @@ use rustler::types::tuple;
 use rustler::{Atom, Encoder, Env, Error, LocalPid, NifResult, OwnedEnv, ResourceArc, Term};
 use sha2::{Digest, Sha256};
 use std::backtrace::Backtrace;
+use std::cell::RefCell;
 use std::cmp::{Ordering as CmpOrdering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 use std::ffi::{CStr, CString};
@@ -3528,8 +3529,81 @@ static FFMPEG_INIT: Lazy<Result<(), String>> = Lazy::new(|| {
     ffmpeg::init().map_err(|e| format!("ffmpeg_init_failed:{e}"))?;
     ffmpeg::format::network::init();
     log::set_level(log::Level::Error);
+    unsafe {
+        ffi::av_log_set_callback(Some(sesame_ffmpeg_log_callback));
+    }
     Ok(())
 });
+
+thread_local! {
+    static FFMPEG_LOG_STREAM_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+struct FfmpegLogStreamScope;
+
+impl FfmpegLogStreamScope {
+    fn new(stream_name: &str) -> Self {
+        FFMPEG_LOG_STREAM_NAME.with(|slot| {
+            *slot.borrow_mut() = Some(stream_name.to_string());
+        });
+
+        Self
+    }
+}
+
+impl Drop for FfmpegLogStreamScope {
+    fn drop(&mut self) {
+        FFMPEG_LOG_STREAM_NAME.with(|slot| {
+            *slot.borrow_mut() = None;
+        });
+    }
+}
+
+unsafe extern "C" fn sesame_ffmpeg_log_callback(
+    avcl: *mut libc::c_void,
+    level: libc::c_int,
+    fmt: *const libc::c_char,
+    vl: *mut ffi::__va_list_tag,
+) {
+    if level > ffi::av_log_get_level() {
+        return;
+    }
+
+    let stream_name = FFMPEG_LOG_STREAM_NAME.with(|slot| slot.borrow().clone());
+    let Some(stream_name) = stream_name else {
+        ffi::av_log_default_callback(avcl, level, fmt, vl);
+        return;
+    };
+
+    let mut line = [0 as libc::c_char; 2048];
+    let mut print_prefix: libc::c_int = 1;
+    let written = ffi::av_log_format_line2(
+        avcl,
+        level,
+        fmt,
+        vl,
+        line.as_mut_ptr(),
+        line.len() as libc::c_int,
+        &mut print_prefix,
+    );
+
+    let line = if written >= 0 {
+        CStr::from_ptr(line.as_ptr()).to_bytes()
+    } else {
+        b"ffmpeg_log_format_failed\n"
+    };
+    let mut output = Vec::with_capacity(stream_name.len() + line.len() + 16);
+    output.extend_from_slice(b"[stream ");
+    output.extend_from_slice(stream_name.as_bytes());
+    output.extend_from_slice(b"] ");
+    output.extend_from_slice(line);
+
+    let _ = libc::write(
+        libc::STDERR_FILENO,
+        output.as_ptr() as *const libc::c_void,
+        output.len(),
+    );
+}
 
 static NATIVE_PANIC_HOOK: Lazy<()> = Lazy::new(|| {
     let previous = panic::take_hook();
@@ -4413,6 +4487,7 @@ fn nif_start<'a>(
         .name(thread_name)
         .stack_size(NIF_THREAD_STACK_SIZE)
         .spawn(move || {
+            let _ffmpeg_log_scope = FfmpegLogStreamScope::new(&config.camera_name);
             let thread_id = native_thread_id();
             thread_shared
                 .stats
