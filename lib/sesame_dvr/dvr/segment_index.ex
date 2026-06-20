@@ -28,6 +28,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   alias SesameDvr.DVR.SegmentIndexShard
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Names
   alias SesameDvr.Native.SegmentIndex, as: NativeSegmentIndex
   alias SesameDvr.Profiling
@@ -2842,11 +2843,18 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp retention_segment_ref(camera_path, segment_path) when is_binary(segment_path) do
-    relative =
-      segment_path
-      |> Path.expand()
-      |> Path.relative_to(Path.expand(camera_path))
+    case retention_segment_relative(camera_path, segment_path) do
+      relative when is_binary(relative) ->
+        retention_segment_ref_from_relative(relative)
 
+      nil ->
+        nil
+    end
+  end
+
+  defp retention_segment_ref(_camera_path, _segment_path), do: nil
+
+  defp retention_segment_ref_from_relative(relative) do
     case StorageLayout.segment_entry_from_relative(relative) do
       {:ok, %{relative: relative, hour_key: hour_key}} ->
         %{relative: relative, hour_key: hour_key}
@@ -2856,7 +2864,30 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  defp retention_segment_ref(_camera_path, _segment_path), do: nil
+  defp retention_segment_relative(camera_path, segment_path) do
+    relative =
+      segment_path
+      |> Path.expand()
+      |> Path.relative_to(Path.expand(camera_path))
+
+    case retention_segment_ref_from_relative(relative) do
+      %{relative: relative} ->
+        relative
+
+      nil ->
+        retention_live_buffer_relative(camera_path, segment_path)
+    end
+  end
+
+  defp retention_live_buffer_relative(camera_path, segment_path) do
+    camera_name = Path.basename(camera_path)
+    marker = "/segments/#{camera_name}/"
+
+    case String.split(segment_path, marker, parts: 2) do
+      [_prefix, relative] when relative != "" -> relative
+      _other -> nil
+    end
+  end
 
   defp drop_retention_deleted_pending_segments(state, hour_keys, segment_relatives) do
     state.pending_segment_paths
@@ -4672,7 +4703,13 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  defp compact_entry(%{volume_id: volume_id} = entry) when is_binary(volume_id), do: entry
+  defp compact_entry(%{volume_id: volume_id} = entry) when is_binary(volume_id) do
+    if volume_id == LiveBuffer.memory_volume_id() do
+      entry
+    else
+      Map.delete(entry, :payload)
+    end
+  end
 
   defp compact_entry(entry) when is_map(entry) do
     Map.drop(entry, [:full_path])

@@ -597,6 +597,13 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
               segment_byterange: %{offset: 16}
             }} = SegmentIndex.hot_segment_payload(camera.name, volume.id, relative)
 
+    SegmentIndex.retention_deleted(camera.name, %{
+      segment_paths: [segment_path]
+    })
+
+    wait_for_state_total_count(pid, 0)
+    assert :error = SegmentIndex.hot_segment_payload(camera.name, volume.id, relative)
+
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
@@ -1327,6 +1334,23 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     camera_name
     |> SegmentIndex.live_entries(0)
     |> Map.fetch!(:total_count)
+  end
+
+  defp wait_for_state_total_count(pid, expected_count, attempts \\ 40)
+
+  defp wait_for_state_total_count(_pid, _expected_count, 0) do
+    flunk("segment index state did not reach expected count in time")
+  end
+
+  defp wait_for_state_total_count(pid, expected_count, attempts) do
+    %{total_count: total_count} = :sys.get_state(pid)
+
+    if total_count == expected_count do
+      :ok
+    else
+      Process.sleep(25)
+      wait_for_state_total_count(pid, expected_count, attempts - 1)
+    end
   end
 
   defp wait_for_log_event(event_name, camera_name, attempts \\ 40)
