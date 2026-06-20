@@ -503,9 +503,13 @@ defmodule SesameDvr.Storage.CameraIndex do
     deleted_hour_keys = hour_key_set(deleted_hour_keys)
 
     updates =
-      updates
-      |> normalize_hour_updates()
-      |> Enum.filter(&(&1.camera == camera_name))
+      if Keyword.get(opts, :trusted_single_camera_updates?, false) do
+        updates
+      else
+        updates
+        |> normalize_hour_updates()
+        |> Enum.filter(&(&1.camera == camera_name))
+      end
 
     if MapSet.size(deleted_hour_keys) == 0 and updates == [] do
       case load(volume, camera_name, opts) do
@@ -532,9 +536,13 @@ defmodule SesameDvr.Storage.CameraIndex do
     deleted_hour_keys = hour_key_set(deleted_hour_keys)
 
     updates =
-      updates
-      |> normalize_hour_updates()
-      |> Enum.filter(&(&1.camera == camera_name))
+      if Keyword.get(opts, :trusted_single_camera_updates?, false) do
+        updates
+      else
+        updates
+        |> normalize_hour_updates()
+        |> Enum.filter(&(&1.camera == camera_name))
+      end
 
     if MapSet.size(deleted_hour_keys) == 0 and updates == [] do
       apply_hour_changes_with_stats(volume, camera_name, deleted_hour_keys, updates, opts)
@@ -1401,6 +1409,8 @@ defmodule SesameDvr.Storage.CameraIndex do
             writer_id: request.writer_id,
             deleted_hour_keys: request.deleted_hour_keys,
             updates: request.updates,
+            trusted_updates?:
+              Keyword.get(request.cidx_opts, :trusted_single_camera_updates?, false),
             opts: request.cidx_opts
           }
         end)

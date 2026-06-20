@@ -847,7 +847,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     updates =
       request
       |> Map.get(:updates, [])
-      |> normalize_patch_updates()
+      |> maybe_normalize_patch_updates(Map.get(request, :trusted_updates?) == true)
       |> Enum.map(&native_patch_update/1)
 
     cond do
@@ -864,6 +864,9 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   end
 
   defp native_patch_request(_request), do: :unavailable
+
+  defp maybe_normalize_patch_updates(updates, true) when is_list(updates), do: updates
+  defp maybe_normalize_patch_updates(updates, _trusted?), do: normalize_patch_updates(updates)
 
   defp native_patch_update(%{hour_key: hour_key, hour_index: hour_index})
        when is_binary(hour_key) and is_map(hour_index) do

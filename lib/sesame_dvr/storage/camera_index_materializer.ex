@@ -968,7 +968,12 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       else
         pending
         |> Enum.map(& &1.camera_index_request)
-        |> CameraIndexIntentFlusher.flush_requests()
+        # CameraIndexActualStateCache already coalesces materializer deltas by
+        # {volume,camera}. Sending this through CameraIndexIntentFlusher adds a
+        # second normalize/group/expand pass and an extra GenServer/Task hop on
+        # the hot path without replacing any intents in normal materializer
+        # slices.
+        |> CameraIndex.apply_hour_changes_fast_batch_with_stats()
         |> Enum.zip(pending)
         |> Enum.reduce({nil, empty_apply_stats()}, fn {result, request}, {error, stats} ->
           case finish_delta_application(request, result) do
@@ -1340,7 +1345,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       load_writer_only: true,
       validate_loaded_placements: false,
       compression_level: 0,
-      clear_reader_cache: false
+      clear_reader_cache: false,
+      trusted_single_camera_updates?: true
     ]
   end
 
