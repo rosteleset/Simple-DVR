@@ -7380,7 +7380,7 @@ fn source_has_scheme(source: &str, scheme: &str) -> bool {
 }
 
 fn input_with_dictionary_interrupt(
-    source: &str,
+    config: &IngestConfig,
     options: Dictionary,
     shared: &Arc<SharedState>,
 ) -> Result<format::context::Input, ffmpeg::Error> {
@@ -7395,7 +7395,7 @@ fn input_with_dictionary_interrupt(
             opaque: Arc::as_ptr(shared) as *mut libc::c_void,
         };
 
-        let source = match CString::new(source) {
+        let source = match CString::new(config.source.as_str()) {
             Ok(source) => source,
             Err(_) => {
                 close_or_free_input_context(&mut ps);
@@ -7408,19 +7408,67 @@ fn input_with_dictionary_interrupt(
         Dictionary::own(opts);
 
         match res {
-            0 => match ffi::avformat_find_stream_info(ps, ptr::null_mut()) {
-                r if r >= 0 => Ok(format::context::Input::wrap(ps)),
-                e => {
-                    ffi::avformat_close_input(&mut ps);
-                    Err(ffmpeg::Error::from(e))
+            0 => {
+                discard_input_streams_for_config(ps, config);
+
+                match ffi::avformat_find_stream_info(ps, ptr::null_mut()) {
+                    r if r >= 0 => Ok(format::context::Input::wrap(ps)),
+                    e => {
+                        ffi::avformat_close_input(&mut ps);
+                        Err(ffmpeg::Error::from(e))
+                    }
                 }
-            },
+            }
             e => {
                 close_or_free_input_context(&mut ps);
                 Err(ffmpeg::Error::from(e))
             }
         }
     }
+}
+
+unsafe fn discard_input_streams_for_config(ps: *mut ffi::AVFormatContext, config: &IngestConfig) {
+    if ps.is_null() {
+        return;
+    }
+
+    let stream_count = (*ps).nb_streams as usize;
+    let streams = (*ps).streams;
+
+    if streams.is_null() {
+        return;
+    }
+
+    for index in 0..stream_count {
+        let stream = *streams.add(index);
+
+        if stream.is_null() || (*stream).codecpar.is_null() {
+            continue;
+        }
+
+        let parameters = (*stream).codecpar;
+        let medium = media::Type::from((*parameters).codec_type);
+
+        if medium != media::Type::Audio {
+            continue;
+        }
+
+        let codec_id = codec::Id::from((*parameters).codec_id);
+
+        if discard_audio_stream_for_config(config, codec_id) {
+            (*stream).discard = ffi::AVDiscard::AVDISCARD_ALL;
+        }
+    }
+}
+
+fn discard_audio_stream_for_config(config: &IngestConfig, codec_id: codec::Id) -> bool {
+    if !config.copy_audio || matches!(config.audio_codec, AudioCodecMode::Disabled) {
+        return true;
+    }
+
+    matches!(config.audio_codec, AudioCodecMode::Copy)
+        && hls_playlist_source(&config.source)
+        && !hls_audio_codec_compatible(codec_id)
 }
 
 unsafe fn close_or_free_input_context(ps: &mut *mut ffi::AVFormatContext) {
@@ -7538,7 +7586,7 @@ fn open_ingest_input(
     let input_options = input_options_for_config(config);
     let input_open_start = Instant::now();
     let ictx =
-        input_with_dictionary_interrupt(&config.source, input_options, shared).map_err(|e| {
+        input_with_dictionary_interrupt(config, input_options, shared).map_err(|e| {
             if input_watchdog_aborted(shared) {
                 "input_watchdog_timeout".to_string()
             } else {
@@ -15142,7 +15190,7 @@ fn maybe_broadcast_webrtc_sample(
 fn hls_audio_codec_compatible(codec_id: codec::Id) -> bool {
     matches!(
         codec_id,
-        codec::Id::AAC | codec::Id::AAC_LATM | codec::Id::MP3 | codec::Id::AC3 | codec::Id::EAC3
+        codec::Id::AAC | codec::Id::AAC_LATM | codec::Id::AC3 | codec::Id::EAC3
     )
 }
 
@@ -18287,7 +18335,7 @@ mod tests {
     #[test]
     fn hls_audio_compatibility_excludes_g711_passthrough_codecs() {
         assert!(hls_audio_codec_compatible(codec::Id::AAC));
-        assert!(hls_audio_codec_compatible(codec::Id::MP3));
+        assert!(!hls_audio_codec_compatible(codec::Id::MP3));
         assert!(!hls_audio_codec_compatible(codec::Id::PCM_ALAW));
         assert!(!hls_audio_codec_compatible(codec::Id::PCM_MULAW));
     }
@@ -18737,6 +18785,25 @@ mod tests {
         let options = input_options_for_config(&config);
 
         assert_eq!(options.get("allowed_media_types"), None);
+    }
+
+    #[test]
+    fn hls_input_discards_audio_codecs_that_are_not_fmp4_copy_safe() {
+        let mut config = ingest_config("https://example.test/live.m3u8", true);
+        config.copy_audio = true;
+        config.audio_codec = AudioCodecMode::Copy;
+
+        assert!(discard_audio_stream_for_config(&config, codec::Id::MP2));
+        assert!(discard_audio_stream_for_config(&config, codec::Id::MP3));
+        assert!(!discard_audio_stream_for_config(&config, codec::Id::AAC));
+    }
+
+    #[test]
+    fn input_discards_audio_when_disabled() {
+        let mut config = ingest_config("https://example.test/live.m3u8", true);
+        config.copy_audio = false;
+
+        assert!(discard_audio_stream_for_config(&config, codec::Id::AAC));
     }
 
     #[test]
