@@ -3769,14 +3769,16 @@ install_coredump_policy() {
   install -d -m 0755 "$conf_dir"
   cat > "$conf_path" <<'CONF'
 # Keep native/BEAM abort diagnostics available without allowing unbounded
-# coredump growth on DVR hosts.
+# coredump growth on DVR hosts. SesameDVR can legitimately reach tens of GB RSS
+# under full ingest load; too-small ProcessSizeMax/ExternalSizeMax makes
+# systemd-coredump record only metadata, leaving coredumpctl without a core.
 [Coredump]
 Storage=external
 Compress=yes
-ProcessSizeMax=8G
-ExternalSizeMax=8G
-MaxUse=16G
-KeepFree=10G
+ProcessSizeMax=64G
+ExternalSizeMax=64G
+MaxUse=96G
+KeepFree=16G
 CONF
   chmod 0644 "$conf_path"
 }
